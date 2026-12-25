@@ -549,7 +549,7 @@ pub unsafe extern "C-unwind" fn cdef_filter_16_3_c(
     );
 }
 #[inline]
-unsafe extern "C-unwind" fn adjust_strength(strength: i32, var: i32) -> i32 {
+extern "C-unwind" fn adjust_strength(strength: i32, var: i32) -> i32 {
     let i: i32 = if var >> 6 != 0 {
         if get_msb((var >> 6) as u32) < 12 {
             get_msb((var >> 6) as u32) as i32

@@ -46,20 +46,18 @@ use crate::av1::common::reconinter::{
     init_subpel_params, is_sub8x8_inter, setup_pred_plane,
 };
 use crate::av1::common::scale::{av1_is_scaled, av1_is_valid_scale};
+use crate::platform::c_assert;
 use crate::types::*;
 
 #[inline]
 unsafe extern "C-unwind" fn av1_get_filter(subpel_search: i32) -> *const InterpFilterParams {
-    if cfg!(debug_assertions) as i32 != 0 && !(subpel_search >= USE_2_TAPS as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"subpel_search >= USE_2_TAPS\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/filter.h\0" as *const u8 as *const core::ffi::c_char,
-            272 as u32,
-            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"av1_get_filter\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        subpel_search >= USE_2_TAPS as i32,
+        c"subpel_search >= USE_2_TAPS",
+        c"upstream/aom/av1/common/filter.h",
+        272,
+        c"av1_get_filter"
+    );
     match subpel_search {
         1 => {
             return &*core::ptr::addr_of!(av1_interp_4tap)
@@ -79,18 +77,13 @@ unsafe extern "C-unwind" fn av1_get_filter(subpel_search: i32) -> *const InterpF
                 as *const InterpFilterParams;
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/filter.h\0" as *const u8 as *const core::ffi::c_char,
-                    278 as u32,
-                    (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(
-                        *b"av1_get_filter\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/common/filter.h",
+                278,
+                c"av1_get_filter"
+            );
             return 0 as *const InterpFilterParams;
         }
     };
@@ -183,32 +176,20 @@ unsafe extern "C-unwind" fn build_inter_predictors_sub8x8(
     let b8_w: i32 = block_size_wide[plane_bsize as usize] as i32;
     let b8_h: i32 = block_size_high[plane_bsize as usize] as i32;
     let is_compound: i32 = has_second_ref(mi) as i32;
-    if cfg!(debug_assertions) as i32 != 0 && is_compound != 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"!is_compound\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconinter_template.inc\0" as *const u8
-                as *const core::ffi::c_char,
-            108 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"build_inter_predictors_sub8x8\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && is_intrabc_block(mi) != 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"!is_intrabc_block(mi)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconinter_template.inc\0" as *const u8
-                as *const core::ffi::c_char,
-            109 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"build_inter_predictors_sub8x8\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        is_compound == 0,
+        c"!is_compound",
+        c"upstream/aom/av1/common/reconinter_template.inc",
+        108,
+        c"build_inter_predictors_sub8x8"
+    );
+    c_assert!(
+        is_intrabc_block(mi) == 0,
+        c"!is_intrabc_block(mi)",
+        c"upstream/aom/av1/common/reconinter_template.inc",
+        109,
+        c"build_inter_predictors_sub8x8"
+    );
     let row_start: i32 = if block_size_high[bsize as usize] as i32 == 4 && ss_y as i32 != 0 {
         -1
     } else {
@@ -356,19 +337,13 @@ unsafe extern "C-unwind" fn build_inter_predictors_8x8_and_bigger(
 ) {
     let is_compound: i32 = has_second_ref(mi) as i32;
     let is_intrabc: i32 = is_intrabc_block(mi) as i32;
-    if cfg!(debug_assertions) as i32 != 0 && !(is_intrabc == 0 || is_compound == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(is_intrabc, !is_compound)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconinter_template.inc\0" as *const u8
-                as *const core::ffi::c_char,
-            175 as u32,
-            (::core::mem::transmute::<[u8; 38], [core::ffi::c_char; 38]>(
-                *b"build_inter_predictors_8x8_and_bigger\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        is_intrabc == 0 || is_compound == 0,
+        c"IMPLIES(is_intrabc, !is_compound)",
+        c"upstream/aom/av1/common/reconinter_template.inc",
+        175,
+        c"build_inter_predictors_8x8_and_bigger"
+    );
     let pd: *mut macroblockd_plane =
         &raw mut *((*xd).plane).as_mut_ptr().offset(plane as isize) as *mut macroblockd_plane;
     let dst_buf: *mut buf_2d = &raw mut (*pd).dst;
@@ -535,19 +510,13 @@ unsafe extern "C-unwind" fn build_inter_predictors(
     mi_y: i32,
 ) {
     if is_sub8x8_inter(xd, plane, (*mi).bsize, is_intrabc_block(mi), build_for_obmc) {
-        if cfg!(debug_assertions) as i32 != 0 && !(bw < 8 || bh < 8) {
-            crate::platform::ferrisma_assert_fail(
-                b"bw < 8 || bh < 8\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/reconinter_template.inc\0" as *const u8
-                    as *const core::ffi::c_char,
-                263 as u32,
-                (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                    *b"build_inter_predictors\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            bw < 8 || bh < 8,
+            c"bw < 8 || bh < 8",
+            c"upstream/aom/av1/common/reconinter_template.inc",
+            263,
+            c"build_inter_predictors"
+        );
         build_inter_predictors_sub8x8(cm, xd, plane, mi, mi_x, mi_y);
     } else {
         build_inter_predictors_8x8_and_bigger(
@@ -1099,18 +1068,13 @@ pub unsafe extern "C-unwind" fn av1_build_inter_predictors_for_planes_single_buf
     ext_dst: *mut *mut u8,
     ext_dst_stride: *mut i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/reconinter_enc.c\0" as *const u8 as *const core::ffi::c_char,
-            274 as u32,
-            (::core::mem::transmute::<[u8; 49], [core::ffi::c_char; 49]>(
-                *b"av1_build_inter_predictors_for_planes_single_buf\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (bsize as i32) < BLOCK_SIZES_ALL as i32,
+        c"bsize < BLOCK_SIZES_ALL",
+        c"upstream/aom/av1/encoder/reconinter_enc.c",
+        274,
+        c"av1_build_inter_predictors_for_planes_single_buf"
+    );
     let mi: *const MB_MODE_INFO = *((*xd).mi).offset(0);
     let mi_row: i32 = (*xd).mi_row;
     let mi_col: i32 = (*xd).mi_col;
@@ -1396,18 +1360,13 @@ pub unsafe extern "C-unwind" fn av1_build_wedge_inter_predictor_from_buf(
     ext_dst_stride1: *mut i32,
 ) {
     let mut plane: i32 = 0;
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/reconinter_enc.c\0" as *const u8 as *const core::ffi::c_char,
-            412 as u32,
-            (::core::mem::transmute::<[u8; 41], [core::ffi::c_char; 41]>(
-                *b"av1_build_wedge_inter_predictor_from_buf\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (bsize as i32) < BLOCK_SIZES_ALL as i32,
+        c"bsize < BLOCK_SIZES_ALL",
+        c"upstream/aom/av1/encoder/reconinter_enc.c",
+        412,
+        c"av1_build_wedge_inter_predictor_from_buf"
+    );
     plane = plane_from;
     while plane <= plane_to {
         let plane_bsize: BLOCK_SIZE = get_plane_block_size(
@@ -1615,20 +1574,13 @@ pub unsafe extern "C-unwind" fn aom_upsampled_pred_c(
             av1_get_interp_filter_subpel_kernel(filter, subpel_y_q3 << 1) as *const i16;
         let intermediate_height: i32 =
             ((height - 1) * 8 + subpel_y_q3 >> 3) + (*filter).taps as i32;
-        if cfg!(debug_assertions) as i32 != 0 && !(intermediate_height <= (1 << 7) * 2 + 16 + 16) {
-            crate::platform::ferrisma_assert_fail(
-                b"intermediate_height <= (MAX_SB_SIZE * 2 + 16) + 16\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/reconinter_enc.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                494 as u32,
-                (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                    *b"aom_upsampled_pred_c\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            intermediate_height <= (1 << 7) * 2 + 16 + 16,
+            c"intermediate_height <= (MAX_SB_SIZE * 2 + 16) + 16",
+            c"upstream/aom/av1/encoder/reconinter_enc.c",
+            494,
+            c"aom_upsampled_pred_c"
+        );
         aom_convolve8_horiz_c(
             ref_0.offset(-((ref_stride * (((*filter).taps as i32 >> 1) - 1)) as isize)),
             ref_stride as isize,
@@ -1845,20 +1797,13 @@ pub unsafe extern "C-unwind" fn aom_highbd_upsampled_pred_c(
             av1_get_interp_filter_subpel_kernel(filter, subpel_y_q3 << 1) as *const i16;
         let intermediate_height: i32 =
             ((height - 1) * 8 + subpel_y_q3 >> 3) + (*filter).taps as i32;
-        if cfg!(debug_assertions) as i32 != 0 && !(intermediate_height <= (1 << 7) * 2 + 16 + 16) {
-            crate::platform::ferrisma_assert_fail(
-                b"intermediate_height <= (MAX_SB_SIZE * 2 + 16) + 16\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/reconinter_enc.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                577 as u32,
-                (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                    *b"aom_highbd_upsampled_pred_c\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            intermediate_height <= (1 << 7) * 2 + 16 + 16,
+            c"intermediate_height <= (MAX_SB_SIZE * 2 + 16) + 16",
+            c"upstream/aom/av1/encoder/reconinter_enc.c",
+            577,
+            c"aom_highbd_upsampled_pred_c"
+        );
         aom_highbd_convolve8_horiz_c(
             (ref_1.offset(-((ref_stride * (((*filter).taps as i32 >> 1) - 1)) as isize)) as usize
                 >> 1) as *mut u8,

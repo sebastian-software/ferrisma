@@ -13,6 +13,7 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom_mem::aom_mem::{aom_free, aom_memalign};
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{calloc, free, malloc, memcpy, memset, realloc};
 
@@ -128,33 +129,21 @@ unsafe extern "C-unwind" fn img_alloc_helper(
                             }
                         }
                         w = align_image_dimension(d_w, xcs, size_align) as u32;
-                        if cfg!(debug_assertions) as i32 != 0 && !(d_w <= w) {
-                            crate::platform::ferrisma_assert_fail(
-                                b"d_w <= w\0" as *const u8 as *const core::ffi::c_char,
-                                b"upstream/aom/aom/src/aom_image.c\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                129 as u32,
-                                (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                                    *b"img_alloc_helper\0",
-                                ))
-                                .as_ptr(),
-                            );
-                        } else {
-                        };
+                        c_assert!(
+                            d_w <= w,
+                            c"d_w <= w",
+                            c"upstream/aom/aom/src/aom_image.c",
+                            129,
+                            c"img_alloc_helper"
+                        );
                         h = align_image_dimension(d_h, ycs, size_align) as u32;
-                        if cfg!(debug_assertions) as i32 != 0 && !(d_h <= h) {
-                            crate::platform::ferrisma_assert_fail(
-                                b"d_h <= h\0" as *const u8 as *const core::ffi::c_char,
-                                b"upstream/aom/aom/src/aom_image.c\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                131 as u32,
-                                (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                                    *b"img_alloc_helper\0",
-                                ))
-                                .as_ptr(),
-                            );
-                        } else {
-                        };
+                        c_assert!(
+                            d_h <= h,
+                            c"d_h <= h",
+                            c"upstream/aom/aom/src/aom_image.c",
+                            131,
+                            c"img_alloc_helper"
+                        );
                         s = (w as u64).wrapping_add((2 as u32).wrapping_mul(border) as u64);
                         s = if fmt as u32 & AOM_IMG_FMT_PLANAR as u32 != 0 {
                             s
@@ -266,25 +255,13 @@ unsafe extern "C-unwind" fn img_alloc_helper(
                                                 ret = aom_img_set_rect(
                                                     img, 0 as u32, 0 as u32, d_w, d_h, border,
                                                 );
-                                                if cfg!(debug_assertions) as i32 != 0 && !(ret == 0)
-                                                {
-                                                    crate::platform::ferrisma_assert_fail(
-                                                        b"ret == 0\0" as *const u8
-                                                            as *const core::ffi::c_char,
-                                                        b"upstream/aom/aom/src/aom_image.c\0"
-                                                            as *const u8
-                                                            as *const core::ffi::c_char,
-                                                        202 as u32,
-                                                        (::core::mem::transmute::<
-                                                            [u8; 17],
-                                                            [core::ffi::c_char; 17],
-                                                        >(
-                                                            *b"img_alloc_helper\0"
-                                                        ))
-                                                        .as_ptr(),
-                                                    );
-                                                } else {
-                                                };
+                                                c_assert!(
+                                                    ret == 0,
+                                                    c"ret == 0",
+                                                    c"upstream/aom/aom/src/aom_image.c",
+                                                    202,
+                                                    c"img_alloc_helper"
+                                                );
                                                 return img;
                                             }
                                         }

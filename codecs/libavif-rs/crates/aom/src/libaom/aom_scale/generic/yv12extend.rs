@@ -14,6 +14,7 @@
 
 use crate::aom_mem::aom_mem::aom_memset16;
 use crate::aom_scale::generic::yv12config::{aom_alloc_frame_buffer, aom_free_frame_buffer};
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{memcpy, memset};
 
@@ -29,30 +30,22 @@ unsafe extern "C-unwind" fn extend_plane(
     v_start: i32,
     v_end: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && src.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"src != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_scale/generic/yv12extend.c\0" as *const u8
-                as *const core::ffi::c_char,
-            26 as u32,
-            (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(*b"extend_plane\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !src.is_null(),
+        c"src != NULL",
+        c"upstream/aom/aom_scale/generic/yv12extend.c",
+        26,
+        c"extend_plane"
+    );
     let mut i: i32 = 0;
     let linesize: i32 = extend_left + extend_right + width;
-    if cfg!(debug_assertions) as i32 != 0 && !(linesize <= src_stride) {
-        crate::platform::ferrisma_assert_fail(
-            b"linesize <= src_stride\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_scale/generic/yv12extend.c\0" as *const u8
-                as *const core::ffi::c_char,
-            29 as u32,
-            (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(*b"extend_plane\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        linesize <= src_stride,
+        c"linesize <= src_stride",
+        c"upstream/aom/aom_scale/generic/yv12extend.c",
+        29,
+        c"extend_plane"
+    );
     let mut src_ptr1: *mut u8 = src.offset((v_start * src_stride) as isize);
     let mut src_ptr2: *mut u8 = src
         .offset((v_start * src_stride) as isize)
@@ -119,17 +112,13 @@ unsafe extern "C-unwind" fn extend_plane_high(
 ) {
     let mut i: i32 = 0;
     let linesize: i32 = extend_left + extend_right + width;
-    if cfg!(debug_assertions) as i32 != 0 && !(linesize <= src_stride) {
-        crate::platform::ferrisma_assert_fail(
-            b"linesize <= src_stride\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_scale/generic/yv12extend.c\0" as *const u8
-                as *const core::ffi::c_char,
-            73 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"extend_plane_high\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        linesize <= src_stride,
+        c"linesize <= src_stride",
+        c"upstream/aom/aom_scale/generic/yv12extend.c",
+        73,
+        c"extend_plane_high"
+    );
     let src: *mut u16 = ((src8 as usize) << 1) as *mut u16;
     let mut src_ptr1: *mut u16 = src.offset((v_start * src_stride) as isize);
     let mut src_ptr2: *mut u16 = src
@@ -197,74 +186,42 @@ pub unsafe extern "C-unwind" fn aom_extend_frame_borders_plane_row_c(
     let ext_size: i32 = (*ybf).border;
     let ss_x: i32 = (*ybf).subsampling_x;
     let ss_y: i32 = (*ybf).subsampling_y;
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*ybf).c2rust_unnamed_0.c2rust_unnamed.y_height
+    c_assert!(
+        (*ybf).c2rust_unnamed_0.c2rust_unnamed.y_height
             - (*ybf).c2rust_unnamed_2.c2rust_unnamed.y_crop_height
-            < 16)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"ybf->y_height - ybf->y_crop_height < 16\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_scale/generic/yv12extend.c\0" as *const u8
-                as *const core::ffi::c_char,
-            118 as u32,
-            (::core::mem::transmute::<[u8; 37], [core::ffi::c_char; 37]>(
-                *b"aom_extend_frame_borders_plane_row_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*ybf).c2rust_unnamed.c2rust_unnamed.y_width
+            < 16,
+        c"ybf->y_height - ybf->y_crop_height < 16",
+        c"upstream/aom/aom_scale/generic/yv12extend.c",
+        118,
+        c"aom_extend_frame_borders_plane_row_c"
+    );
+    c_assert!(
+        (*ybf).c2rust_unnamed.c2rust_unnamed.y_width
             - (*ybf).c2rust_unnamed_1.c2rust_unnamed.y_crop_width
-            < 16)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"ybf->y_width - ybf->y_crop_width < 16\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_scale/generic/yv12extend.c\0" as *const u8
-                as *const core::ffi::c_char,
-            119 as u32,
-            (::core::mem::transmute::<[u8; 37], [core::ffi::c_char; 37]>(
-                *b"aom_extend_frame_borders_plane_row_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*ybf).c2rust_unnamed_0.c2rust_unnamed.y_height
+            < 16,
+        c"ybf->y_width - ybf->y_crop_width < 16",
+        c"upstream/aom/aom_scale/generic/yv12extend.c",
+        119,
+        c"aom_extend_frame_borders_plane_row_c"
+    );
+    c_assert!(
+        (*ybf).c2rust_unnamed_0.c2rust_unnamed.y_height
             - (*ybf).c2rust_unnamed_2.c2rust_unnamed.y_crop_height
-            >= 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"ybf->y_height - ybf->y_crop_height >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_scale/generic/yv12extend.c\0" as *const u8
-                as *const core::ffi::c_char,
-            120 as u32,
-            (::core::mem::transmute::<[u8; 37], [core::ffi::c_char; 37]>(
-                *b"aom_extend_frame_borders_plane_row_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*ybf).c2rust_unnamed.c2rust_unnamed.y_width
+            >= 0,
+        c"ybf->y_height - ybf->y_crop_height >= 0",
+        c"upstream/aom/aom_scale/generic/yv12extend.c",
+        120,
+        c"aom_extend_frame_borders_plane_row_c"
+    );
+    c_assert!(
+        (*ybf).c2rust_unnamed.c2rust_unnamed.y_width
             - (*ybf).c2rust_unnamed_1.c2rust_unnamed.y_crop_width
-            >= 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"ybf->y_width - ybf->y_crop_width >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_scale/generic/yv12extend.c\0" as *const u8
-                as *const core::ffi::c_char,
-            121 as u32,
-            (::core::mem::transmute::<[u8; 37], [core::ffi::c_char; 37]>(
-                *b"aom_extend_frame_borders_plane_row_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+            >= 0,
+        c"ybf->y_width - ybf->y_crop_width >= 0",
+        c"upstream/aom/aom_scale/generic/yv12extend.c",
+        121,
+        c"aom_extend_frame_borders_plane_row_c"
+    );
     let is_uv: i32 = (plane > 0) as i32;
     let top: i32 = ext_size >> (if is_uv != 0 { ss_y } else { 0 });
     let left: i32 = ext_size >> (if is_uv != 0 { ss_x } else { 0 });
@@ -310,66 +267,42 @@ unsafe extern "C-unwind" fn extend_frame(
 ) {
     let ss_x: i32 = (*ybf).subsampling_x;
     let ss_y: i32 = (*ybf).subsampling_y;
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*ybf).c2rust_unnamed_0.c2rust_unnamed.y_height
+    c_assert!(
+        (*ybf).c2rust_unnamed_0.c2rust_unnamed.y_height
             - (*ybf).c2rust_unnamed_2.c2rust_unnamed.y_crop_height
-            < 16)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"ybf->y_height - ybf->y_crop_height < 16\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_scale/generic/yv12extend.c\0" as *const u8
-                as *const core::ffi::c_char,
-            152 as u32,
-            (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(*b"extend_frame\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*ybf).c2rust_unnamed.c2rust_unnamed.y_width
+            < 16,
+        c"ybf->y_height - ybf->y_crop_height < 16",
+        c"upstream/aom/aom_scale/generic/yv12extend.c",
+        152,
+        c"extend_frame"
+    );
+    c_assert!(
+        (*ybf).c2rust_unnamed.c2rust_unnamed.y_width
             - (*ybf).c2rust_unnamed_1.c2rust_unnamed.y_crop_width
-            < 16)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"ybf->y_width - ybf->y_crop_width < 16\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_scale/generic/yv12extend.c\0" as *const u8
-                as *const core::ffi::c_char,
-            153 as u32,
-            (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(*b"extend_frame\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*ybf).c2rust_unnamed_0.c2rust_unnamed.y_height
+            < 16,
+        c"ybf->y_width - ybf->y_crop_width < 16",
+        c"upstream/aom/aom_scale/generic/yv12extend.c",
+        153,
+        c"extend_frame"
+    );
+    c_assert!(
+        (*ybf).c2rust_unnamed_0.c2rust_unnamed.y_height
             - (*ybf).c2rust_unnamed_2.c2rust_unnamed.y_crop_height
-            >= 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"ybf->y_height - ybf->y_crop_height >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_scale/generic/yv12extend.c\0" as *const u8
-                as *const core::ffi::c_char,
-            154 as u32,
-            (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(*b"extend_frame\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*ybf).c2rust_unnamed.c2rust_unnamed.y_width
+            >= 0,
+        c"ybf->y_height - ybf->y_crop_height >= 0",
+        c"upstream/aom/aom_scale/generic/yv12extend.c",
+        154,
+        c"extend_frame"
+    );
+    c_assert!(
+        (*ybf).c2rust_unnamed.c2rust_unnamed.y_width
             - (*ybf).c2rust_unnamed_1.c2rust_unnamed.y_crop_width
-            >= 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"ybf->y_width - ybf->y_crop_width >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_scale/generic/yv12extend.c\0" as *const u8
-                as *const core::ffi::c_char,
-            155 as u32,
-            (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(*b"extend_frame\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+            >= 0,
+        c"ybf->y_width - ybf->y_crop_width >= 0",
+        c"upstream/aom/aom_scale/generic/yv12extend.c",
+        155,
+        c"extend_frame"
+    );
     if (*ybf).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
         let mut plane: i32 = 0;
         while plane < num_planes {
@@ -447,53 +380,29 @@ pub unsafe extern "C-unwind" fn aom_yv12_copy_frame_c(
     dst_bc: *mut YV12_BUFFER_CONFIG,
     num_planes: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*src_bc).c2rust_unnamed.c2rust_unnamed.y_width
-            == (*dst_bc).c2rust_unnamed.c2rust_unnamed.y_width)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"src_bc->y_width == dst_bc->y_width\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_scale/generic/yv12extend.c\0" as *const u8
-                as *const core::ffi::c_char,
-            202 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"aom_yv12_copy_frame_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*src_bc).c2rust_unnamed_0.c2rust_unnamed.y_height
-            == (*dst_bc).c2rust_unnamed_0.c2rust_unnamed.y_height)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"src_bc->y_height == dst_bc->y_height\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_scale/generic/yv12extend.c\0" as *const u8
-                as *const core::ffi::c_char,
-            203 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"aom_yv12_copy_frame_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*src_bc).flags & 8 == (*dst_bc).flags & 8) {
-        crate::platform::ferrisma_assert_fail(
-            b"(src_bc->flags & YV12_FLAG_HIGHBITDEPTH) == (dst_bc->flags & YV12_FLAG_HIGHBITDEPTH)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_scale/generic/yv12extend.c\0" as *const u8
-                as *const core::ffi::c_char,
-            207 as u32,
-            (::core::mem::transmute::<
-                [u8; 22],
-                [core::ffi::c_char; 22],
-            >(*b"aom_yv12_copy_frame_c\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*src_bc).c2rust_unnamed.c2rust_unnamed.y_width
+            == (*dst_bc).c2rust_unnamed.c2rust_unnamed.y_width,
+        c"src_bc->y_width == dst_bc->y_width",
+        c"upstream/aom/aom_scale/generic/yv12extend.c",
+        202,
+        c"aom_yv12_copy_frame_c"
+    );
+    c_assert!(
+        (*src_bc).c2rust_unnamed_0.c2rust_unnamed.y_height
+            == (*dst_bc).c2rust_unnamed_0.c2rust_unnamed.y_height,
+        c"src_bc->y_height == dst_bc->y_height",
+        c"upstream/aom/aom_scale/generic/yv12extend.c",
+        203,
+        c"aom_yv12_copy_frame_c"
+    );
+    c_assert!(
+        (*src_bc).flags & 8 == (*dst_bc).flags & 8,
+        c"(src_bc->flags & YV12_FLAG_HIGHBITDEPTH) == (dst_bc->flags & YV12_FLAG_HIGHBITDEPTH)",
+        c"upstream/aom/aom_scale/generic/yv12extend.c",
+        207,
+        c"aom_yv12_copy_frame_c"
+    );
     if (*src_bc).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
         let mut plane: i32 = 0;
         while plane < num_planes {

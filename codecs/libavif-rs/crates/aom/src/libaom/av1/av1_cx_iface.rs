@@ -66,6 +66,7 @@ use crate::common::args_helper::{
     arg_match_helper, arg_parse_enum_helper, arg_parse_int_helper, arg_parse_list_helper,
     arg_parse_uint_helper,
 };
+use crate::platform::c_assert;
 use crate::platform::libm::log2;
 use crate::platform::pthread_mutexattr_t;
 use crate::types::*;
@@ -1303,16 +1304,13 @@ unsafe extern "C-unwind" fn validate_img(
             as *const u8 as *const core::ffi::c_char;
         return AOM_CODEC_INVALID_PARAM;
     }
-    if cfg!(debug_assertions) as i32 != 0 && (*img).fmt as u32 & 0x100 as u32 == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"img->fmt & AOM_IMG_FMT_PLANAR\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/av1_cx_iface.c\0" as *const u8 as *const core::ffi::c_char,
-            1000 as u32,
-            (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(*b"validate_img\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*img).fmt as u32 & 0x100 as u32 != 0,
+        c"img->fmt & AOM_IMG_FMT_PLANAR",
+        c"upstream/aom/av1/av1_cx_iface.c",
+        1000,
+        c"validate_img"
+    );
     if (*ctx).cfg.monochrome == 0
         && (*img).fmt as u32 != AOM_IMG_FMT_NV12 as i32 as u32
         && (*img).stride[AOM_PLANE_U as usize] != (*img).stride[AOM_PLANE_V as usize]
@@ -1373,18 +1371,13 @@ unsafe extern "C-unwind" fn get_image_bps(img: *const aom_image_t) -> i32 {
         2309 => return 32,
         2310 => return 48,
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"Invalid image format\"\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/av1_cx_iface.c\0" as *const u8 as *const core::ffi::c_char,
-                    1072 as u32,
-                    (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(
-                        *b"get_image_bps\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"Invalid image format\"",
+                c"upstream/aom/av1/av1_cx_iface.c",
+                1072,
+                c"get_image_bps"
+            );
         }
     }
     return 0;
@@ -3915,16 +3908,13 @@ unsafe extern "C-unwind" fn encoder_init(ctx: *mut aom_codec_ctx_t) -> aom_codec
         }
         (*ctx).priv_0 = priv_0 as *mut aom_codec_priv_t;
         (*(*ctx).priv_0).init_flags = (*ctx).init_flags;
-        if cfg!(debug_assertions) as i32 != 0 && ((*ctx).config.enc).is_null() {
-            crate::platform::ferrisma_assert_fail(
-                b"ctx->config.enc\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/av1_cx_iface.c\0" as *const u8 as *const core::ffi::c_char,
-                3085 as u32,
-                (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(*b"encoder_init\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            !((*ctx).config.enc).is_null(),
+            c"ctx->config.enc",
+            c"upstream/aom/av1/av1_cx_iface.c",
+            3085,
+            c"encoder_init"
+        );
         (*priv_0).cfg = *(*ctx).config.enc as aom_codec_enc_cfg_t;
         (*ctx).config.enc = &raw mut (*priv_0).cfg;
         (*priv_0).extra_cfg = default_extra_cfg;
@@ -3990,19 +3980,13 @@ unsafe extern "C-unwind" fn encoder_init(ctx: *mut aom_codec_ctx_t) -> aom_codec
             if res as u32 != AOM_CODEC_OK as i32 as u32 {
                 return res;
             }
-            if cfg!(debug_assertions) as i32 != 0 && !(48 >= 48) {
-                crate::platform::ferrisma_assert_fail(
-                    b"MAX_LAP_BUFFERS >= MAX_LAG_BUFFERS\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/av1_cx_iface.c\0" as *const u8 as *const core::ffi::c_char,
-                    3160 as u32,
-                    (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(
-                        *b"encoder_init\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                48 >= 48,
+                c"MAX_LAP_BUFFERS >= MAX_LAG_BUFFERS",
+                c"upstream/aom/av1/av1_cx_iface.c",
+                3160,
+                c"encoder_init"
+            );
             let size: i32 = get_stats_buf_size(*num_lap_buffers, MAX_LAG_BUFFERS);
             let mut i: i32 = 0;
             while i < size {
@@ -4012,18 +3996,13 @@ unsafe extern "C-unwind" fn encoder_init(ctx: *mut aom_codec_ctx_t) -> aom_codec
                 i += 1;
             }
             (*(*priv_0).ppi).twopass.stats_buf_ctx = &raw mut (*priv_0).stats_buf_context;
-            if cfg!(debug_assertions) as i32 != 0 && !((*(*priv_0).ppi).num_fp_contexts >= 1) {
-                crate::platform::ferrisma_assert_fail(
-                    b"priv->ppi->num_fp_contexts >= 1\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/av1_cx_iface.c\0" as *const u8 as *const core::ffi::c_char,
-                    3168 as u32,
-                    (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(
-                        *b"encoder_init\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*(*priv_0).ppi).num_fp_contexts >= 1,
+                c"priv->ppi->num_fp_contexts >= 1",
+                c"upstream/aom/av1/av1_cx_iface.c",
+                3168,
+                c"encoder_init"
+            );
             res = av1_create_context_and_bufferpool(
                 (*priv_0).ppi,
                 &raw mut *((*(*priv_0).ppi).parallel_cpi).as_mut_ptr().offset(0),
@@ -4791,22 +4770,13 @@ unsafe extern "C-unwind" fn encoder_encode(
                     if cpi_data.frame_size == 0 {
                         continue;
                     }
-                    if cfg!(debug_assertions) as i32 != 0
-                        && !(!(cpi_data.cx_data).is_null() && cpi_data.cx_data_sz != 0 as usize)
-                    {
-                        crate::platform::ferrisma_assert_fail(
-                            b"cpi_data.cx_data != NULL && cpi_data.cx_data_sz != 0\0" as *const u8
-                                as *const core::ffi::c_char,
-                            b"upstream/aom/av1/av1_cx_iface.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            3764 as u32,
-                            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(
-                                *b"encoder_encode\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        !(cpi_data.cx_data).is_null() && cpi_data.cx_data_sz != 0 as usize,
+                        c"cpi_data.cx_data != NULL && cpi_data.cx_data_sz != 0",
+                        c"upstream/aom/av1/av1_cx_iface.c",
+                        3764,
+                        c"encoder_encode"
+                    );
                     if cpi_data.frame_size > cpi_data.cx_data_sz {
                         aom_internal_error(
                             &raw mut (*ppi).error as *mut aom_internal_error_info,
@@ -4825,22 +4795,13 @@ unsafe extern "C-unwind" fn encoder_encode(
                             aom_uleb_size_in_bytes(obu_payload_size as u64) as usize;
                         let move_offset: usize =
                             (obu_header_size as usize).wrapping_add(length_field_size);
-                        if cfg!(debug_assertions) as i32 != 0
-                            && !((*ctx).cx_data_sz == cpi_data.cx_data_sz)
-                        {
-                            crate::platform::ferrisma_assert_fail(
-                                b"ctx->cx_data_sz == cpi_data.cx_data_sz\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                b"upstream/aom/av1/av1_cx_iface.c\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                3779 as u32,
-                                (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(
-                                    *b"encoder_encode\0",
-                                ))
-                                .as_ptr(),
-                            );
-                        } else {
-                        };
+                        c_assert!(
+                            (*ctx).cx_data_sz == cpi_data.cx_data_sz,
+                            c"ctx->cx_data_sz == cpi_data.cx_data_sz",
+                            c"upstream/aom/av1/av1_cx_iface.c",
+                            3779,
+                            c"encoder_encode"
+                        );
                         if move_offset > ((*ctx).cx_data_sz).wrapping_sub(cpi_data.frame_size) {
                             aom_internal_error(
                                 &raw mut (*ppi).error as *mut aom_internal_error_info,

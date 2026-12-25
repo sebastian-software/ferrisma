@@ -112,6 +112,7 @@ use crate::av1::encoder::tokenize::{
     av1_cost_color_map, av1_tokenize_color_map, av1_tokenize_sb_vartx,
 };
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::platform::libm::{log1p, sqrt};
 use crate::types::*;
 use libc::{abs, memcpy, memset};
@@ -182,19 +183,13 @@ unsafe extern "C-unwind" fn update_cb_offsets(
     if (*x).e_mbd.is_chroma_ref {
         let plane_bsize: BLOCK_SIZE =
             get_plane_block_size(bsize, subsampling_x, subsampling_y) as BLOCK_SIZE;
-        if cfg!(debug_assertions) as i32 != 0 && !(plane_bsize as i32 != BLOCK_INVALID as i32) {
-            crate::platform::ferrisma_assert_fail(
-                b"plane_bsize != BLOCK_INVALID\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/partition_search.h\0" as *const u8
-                    as *const core::ffi::c_char,
-                77 as u32,
-                (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                    *b"update_cb_offsets\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            plane_bsize as i32 != BLOCK_INVALID as i32,
+            c"plane_bsize != BLOCK_INVALID",
+            c"upstream/aom/av1/encoder/partition_search.h",
+            77,
+            c"update_cb_offsets"
+        );
         (*x).cb_offset[PLANE_TYPE_UV as i32 as usize] =
             ((*x).cb_offset[PLANE_TYPE_UV as i32 as usize] as i32
                 + block_size_wide[plane_bsize as usize] as i32
@@ -226,17 +221,13 @@ unsafe extern "C-unwind" fn update_txfm_count(
     if blk_row >= max_blocks_high || blk_col >= max_blocks_wide {
         return;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(tx_size as i32 > TX_4X4 as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"tx_size > TX_4X4\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            229 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"update_txfm_count\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        tx_size as i32 > TX_4X4 as i32,
+        c"tx_size > TX_4X4",
+        c"upstream/aom/av1/encoder/partition_search.c",
+        229,
+        c"update_txfm_count"
+    );
     if depth == MAX_VARTX_DEPTH {
         (*mbmi).tx_size = tx_size;
         txfm_partition_update(
@@ -566,22 +557,13 @@ unsafe extern "C-unwind" fn encode_superblock(
         while ref_0 < 1 + is_compound {
             let cfg: *const YV12_BUFFER_CONFIG =
                 get_ref_frame_yv12_buf(cm, (*mbmi).ref_frame[ref_0 as usize]);
-            if cfg!(debug_assertions) as i32 != 0
-                && !(is_intrabc_block(mbmi) != 0 || !cfg.is_null())
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"IMPLIES(!is_intrabc_block(mbmi), cfg)\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    463 as u32,
-                    (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                        *b"encode_superblock\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                is_intrabc_block(mbmi) != 0 || !cfg.is_null(),
+                c"IMPLIES(!is_intrabc_block(mbmi), cfg)",
+                c"upstream/aom/av1/encoder/partition_search.c",
+                463,
+                c"encode_superblock"
+            );
             av1_setup_pre_planes(
                 xd,
                 ref_0,
@@ -612,20 +594,13 @@ unsafe extern "C-unwind" fn encode_superblock(
             av1_num_planes(cm) - 1,
         );
         if (*mbmi).motion_mode as i32 == OBMC_CAUSAL as i32 {
-            if cfg!(debug_assertions) as i32 != 0 && !(*cpi).oxcf.motion_mode_cfg.enable_obmc {
-                crate::platform::ferrisma_assert_fail(
-                    b"cpi->oxcf.motion_mode_cfg.enable_obmc\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    478 as u32,
-                    (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                        *b"encode_superblock\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*cpi).oxcf.motion_mode_cfg.enable_obmc,
+                c"cpi->oxcf.motion_mode_cfg.enable_obmc",
+                c"upstream/aom/av1/encoder/partition_search.c",
+                478,
+                c"encode_superblock"
+            );
             av1_build_obmc_inter_predictors_sb(cm, xd);
         }
         av1_encode_sb(cpi as *const AV1_COMP, x, bsize, dry_run);
@@ -676,22 +651,13 @@ unsafe extern "C-unwind" fn encode_superblock(
                     }
                 }
             }
-            if cfg!(debug_assertions) as i32 != 0
-                && !(is_rect_tx((*mbmi).tx_size) == 0 || is_rect_tx_allowed(xd, mbmi) != 0)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"IMPLIES(is_rect_tx(mbmi->tx_size), is_rect_tx_allowed(xd, mbmi))\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    532 as u32,
-                    (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                        *b"encode_superblock\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                is_rect_tx((*mbmi).tx_size) == 0 || is_rect_tx_allowed(xd, mbmi) != 0,
+                c"IMPLIES(is_rect_tx(mbmi->tx_size), is_rect_tx_allowed(xd, mbmi))",
+                c"upstream/aom/av1/encoder/partition_search.c",
+                532,
+                c"encode_superblock"
+            );
         } else {
             let mut i: i32 = 0;
             let mut j: i32 = 0;
@@ -792,19 +758,13 @@ unsafe extern "C-unwind" fn setup_block_rdmult(
 ) {
     (*x).rdmult = (*cpi).rd.RDMULT;
     if aq_mode as i32 != NO_AQ as i32 {
-        if cfg!(debug_assertions) as i32 != 0 && mbmi.is_null() {
-            crate::platform::ferrisma_assert_fail(
-                b"mbmi != NULL\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                602 as u32,
-                (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                    *b"setup_block_rdmult\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            !mbmi.is_null(),
+            c"mbmi != NULL",
+            c"upstream/aom/av1/encoder/partition_search.c",
+            602,
+            c"setup_block_rdmult"
+        );
         if aq_mode as i32 == VARIANCE_AQ as i32 {
             if (*cpi).vaq_refresh != 0 {
                 let energy: i32 = if bsize as i32 <= BLOCK_16X16 as i32 {
@@ -860,19 +820,13 @@ pub unsafe extern "C-unwind" fn av1_set_offsets_without_segment_id(
     let cm: *const AV1_COMMON = &(*cpi).common;
     let num_planes: i32 = av1_num_planes(cm) as i32;
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            667 as u32,
-            (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
-                *b"av1_set_offsets_without_segment_id\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (bsize as i32) < BLOCK_SIZES_ALL as i32,
+        c"bsize < BLOCK_SIZES_ALL",
+        c"upstream/aom/av1/encoder/partition_search.c",
+        667,
+        c"av1_set_offsets_without_segment_id"
+    );
     let mi_width: i32 = mi_size_wide[bsize as usize] as i32;
     let mi_height: i32 = mi_size_high[bsize as usize] as i32;
     set_mode_info_offsets(
@@ -908,22 +862,13 @@ pub unsafe extern "C-unwind" fn av1_set_offsets_without_segment_id(
         (*cpi).oxcf.border_in_pixels,
     );
     set_plane_n4(xd, mi_width, mi_height, num_planes);
-    if cfg!(debug_assertions) as i32 != 0
-        && !(mi_col & mi_width - 1 == 0 && mi_row & mi_height - 1 == 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"!(mi_col & (mi_width - 1)) && !(mi_row & (mi_height - 1))\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            691 as u32,
-            (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
-                *b"av1_set_offsets_without_segment_id\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        mi_col & mi_width - 1 == 0 && mi_row & mi_height - 1 == 0,
+        c"!(mi_col & (mi_width - 1)) && !(mi_row & (mi_height - 1))",
+        c"upstream/aom/av1/encoder/partition_search.c",
+        691,
+        c"av1_set_offsets_without_segment_id"
+    );
     set_mi_row_col(
         xd,
         tile,
@@ -1009,19 +954,13 @@ unsafe extern "C-unwind" fn hybrid_intra_mode_search(
     let hybrid_intra_pickmode: i32 = (*cpi).sf.rt_sf.hybrid_intra_pickmode;
     if hybrid_intra_pickmode != 0 && (bsize as i32) < BLOCK_16X16 as i32 {
         let var_thresh: [u32; 3] = [0 as u32, 101 as u32, 201 as u32];
-        if cfg!(debug_assertions) as i32 != 0 && !(hybrid_intra_pickmode <= 3) {
-            crate::platform::ferrisma_assert_fail(
-                b"hybrid_intra_pickmode <= 3\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                766 as u32,
-                (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                    *b"hybrid_intra_mode_search\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            hybrid_intra_pickmode <= 3,
+            c"hybrid_intra_pickmode <= 3",
+            c"upstream/aom/av1/encoder/partition_search.c",
+            766,
+            c"hybrid_intra_mode_search"
+        );
         if (*x).source_variance >= var_thresh[(hybrid_intra_pickmode - 1) as usize] {
             use_rdopt = 1;
         }
@@ -1094,29 +1033,20 @@ unsafe extern "C-unwind" fn pick_sb_modes(
         bsize,
     );
     if (*cpi).sf.part_sf.reuse_prev_rd_results_for_part_ab != 0 && (*ctx).rd_mode_is_ready != 0 {
-        if cfg!(debug_assertions) as i32 != 0 && !((*ctx).mic.bsize as i32 == bsize as i32) {
-            crate::platform::ferrisma_assert_fail(
-                b"ctx->mic.bsize == bsize\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                859 as u32,
-                (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"pick_sb_modes\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
-        if cfg!(debug_assertions) as i32 != 0 && !((*ctx).mic.partition as i32 == partition as i32)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"ctx->mic.partition == partition\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                860 as u32,
-                (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"pick_sb_modes\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*ctx).mic.bsize as i32 == bsize as i32,
+            c"ctx->mic.bsize == bsize",
+            c"upstream/aom/av1/encoder/partition_search.c",
+            859,
+            c"pick_sb_modes"
+        );
+        c_assert!(
+            (*ctx).mic.partition as i32 == partition as i32,
+            c"ctx->mic.partition == partition",
+            c"upstream/aom/av1/encoder/partition_search.c",
+            860,
+            c"pick_sb_modes"
+        );
         (*rd_cost).rate = (*ctx).rd_stats.rate;
         (*rd_cost).dist = (*ctx).rd_stats.dist;
         (*rd_cost).rdcost = (*ctx).rd_stats.rdcost;
@@ -1384,19 +1314,13 @@ unsafe extern "C-unwind" fn update_stats(cm: *const AV1_COMMON, td: *mut ThreadD
                 let bit_1: i32 = (ref0 as i32 >= BWDREF_FRAME as i32) as i32;
                 update_cdf(av1_get_pred_cdf_single_ref_p1(xd), bit_1 as i8, 2);
                 if bit_1 != 0 {
-                    if cfg!(debug_assertions) as i32 != 0 && !(ref0 as i32 <= ALTREF_FRAME as i32) {
-                        crate::platform::ferrisma_assert_fail(
-                            b"ref0 <= ALTREF_FRAME\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            1180 as u32,
-                            (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(
-                                *b"update_stats\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        ref0 as i32 <= ALTREF_FRAME as i32,
+                        c"ref0 <= ALTREF_FRAME",
+                        c"upstream/aom/av1/encoder/partition_search.c",
+                        1180,
+                        c"update_stats"
+                    );
                     update_cdf(
                         av1_get_pred_cdf_single_ref_p2(xd),
                         (ref0 as i32 == ALTREF_FRAME as i32) as i32 as i8,
@@ -1493,25 +1417,9 @@ unsafe extern "C-unwind" fn update_stats(cm: *const AV1_COMMON, td: *mut ThreadD
                 }
             }
             if has_second_ref(mbmi) != 0 {
-                if cfg!(debug_assertions) as i32 != 0
-                    && !((*current_frame).reference_mode as i32 != SINGLE_REFERENCE as i32
+                c_assert!((*current_frame).reference_mode as i32 != SINGLE_REFERENCE as i32
                         && is_inter_compound_mode((*mbmi).mode) != 0
-                        && (*mbmi).motion_mode as i32 == SIMPLE_TRANSLATION as i32)
-                {
-                    crate::platform::ferrisma_assert_fail(
-                        b"current_frame->reference_mode != SINGLE_REFERENCE && is_inter_compound_mode(mbmi->mode) && mbmi->motion_mode == SIMPLE_TRANSLATION\0"
-                            as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        1277 as u32,
-                        (::core::mem::transmute::<
-                            [u8; 13],
-                            [core::ffi::c_char; 13],
-                        >(*b"update_stats\0"))
-                            .as_ptr(),
-                    );
-                } else {
-                };
+                        && (*mbmi).motion_mode as i32 == SIMPLE_TRANSLATION as i32, c"current_frame->reference_mode != SINGLE_REFERENCE && is_inter_compound_mode(mbmi->mode) && mbmi->motion_mode == SIMPLE_TRANSLATION", c"upstream/aom/av1/encoder/partition_search.c", 1277, c"update_stats");
                 let masked_compound_used: i32 = (is_any_masked_compound_used(bsize) != 0
                     && (*(*cm).seq_params).enable_masked_compound as i32 != 0)
                     as i32;
@@ -1531,19 +1439,13 @@ unsafe extern "C-unwind" fn update_stats(cm: *const AV1_COMMON, td: *mut ThreadD
                         2,
                     );
                 } else {
-                    if cfg!(debug_assertions) as i32 != 0 && masked_compound_used == 0 {
-                        crate::platform::ferrisma_assert_fail(
-                            b"masked_compound_used\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            1298 as u32,
-                            (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(
-                                *b"update_stats\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        masked_compound_used != 0,
+                        c"masked_compound_used",
+                        c"upstream/aom/av1/encoder/partition_search.c",
+                        1298,
+                        c"update_stats"
+                    );
                     if is_interinter_compound_used(COMPOUND_WEDGE as i32 as COMPOUND_TYPE, bsize)
                         != 0
                     {
@@ -1720,43 +1622,11 @@ unsafe extern "C-unwind" fn encode_b(
             (*x).cb_offset[PLANE_TYPE_Y as i32 as usize],
             (*x).cb_offset[PLANE_TYPE_UV as i32 as usize],
         );
-        if cfg!(debug_assertions) as i32 != 0
-            && !(((*x).cb_offset[PLANE_TYPE_Y as i32 as usize] as i32)
-                < 1 << num_pels_log2_lookup[(*(*cpi).common.seq_params).sb_size as usize] as i32)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"x->cb_offset[PLANE_TYPE_Y] < (1 << num_pels_log2_lookup[cpi->common.seq_params->sb_size])\0"
-                    as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                1445 as u32,
-                (::core::mem::transmute::<
-                    [u8; 9],
-                    [core::ffi::c_char; 9],
-                >(*b"encode_b\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
-        if cfg!(debug_assertions) as i32 != 0
-            && !(((*x).cb_offset[PLANE_TYPE_UV as i32 as usize] as i32)
+        c_assert!(((*x).cb_offset[PLANE_TYPE_Y as i32 as usize] as i32)
+                < 1 << num_pels_log2_lookup[(*(*cpi).common.seq_params).sb_size as usize] as i32, c"x->cb_offset[PLANE_TYPE_Y] < (1 << num_pels_log2_lookup[cpi->common.seq_params->sb_size])", c"upstream/aom/av1/encoder/partition_search.c", 1445, c"encode_b");
+        c_assert!(((*x).cb_offset[PLANE_TYPE_UV as i32 as usize] as i32)
                 < 1 << num_pels_log2_lookup[(*(*cpi).common.seq_params).sb_size as usize] as i32
-                    >> subsampling_x + subsampling_y)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"x->cb_offset[PLANE_TYPE_UV] < ((1 << num_pels_log2_lookup[cpi->common.seq_params->sb_size]) >> (subsampling_x + subsampling_y))\0"
-                    as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                1448 as u32,
-                (::core::mem::transmute::<
-                    [u8; 9],
-                    [core::ffi::c_char; 9],
-                >(*b"encode_b\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+                    >> subsampling_x + subsampling_y, c"x->cb_offset[PLANE_TYPE_UV] < ((1 << num_pels_log2_lookup[cpi->common.seq_params->sb_size]) >> (subsampling_x + subsampling_y))", c"upstream/aom/av1/encoder/partition_search.c", 1448, c"encode_b");
     }
     encode_superblock(cpi, tile_data, td, tp, dry_run, bsize, rate);
     if dry_run == 0 {
@@ -1814,30 +1684,22 @@ unsafe extern "C-unwind" fn encode_b(
         }
         let rdc: *mut RD_COUNTS = &raw mut (*td).rd_counts;
         if (*mbmi).skip_mode() != 0 {
-            if cfg!(debug_assertions) as i32 != 0 && frame_is_intra_only(cm) != 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"!frame_is_intra_only(cm)\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1495 as u32,
-                    (::core::mem::transmute::<[u8; 9], [core::ffi::c_char; 9]>(*b"encode_b\0"))
-                        .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                frame_is_intra_only(cm) == 0,
+                c"!frame_is_intra_only(cm)",
+                c"upstream/aom/av1/encoder/partition_search.c",
+                1495,
+                c"encode_b"
+            );
             (*rdc).skip_mode_used_flag = 1;
             if (*cm).current_frame.reference_mode as i32 == REFERENCE_MODE_SELECT as i32 {
-                if cfg!(debug_assertions) as i32 != 0 && has_second_ref(mbmi) == 0 {
-                    crate::platform::ferrisma_assert_fail(
-                        b"has_second_ref(mbmi)\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        1498 as u32,
-                        (::core::mem::transmute::<[u8; 9], [core::ffi::c_char; 9]>(*b"encode_b\0"))
-                            .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    has_second_ref(mbmi) != 0,
+                    c"has_second_ref(mbmi)",
+                    c"upstream/aom/av1/encoder/partition_search.c",
+                    1498,
+                    c"encode_b"
+                );
                 (*rdc).compound_ref_used_flag = 1;
             }
             set_ref_ptrs(cm, xd, (*mbmi).ref_frame[0], (*mbmi).ref_frame[1]);
@@ -1919,30 +1781,24 @@ unsafe extern "C-unwind" fn encode_sb(
     pc_tree: *mut PC_TREE,
     rate: *mut i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            1588 as u32,
-            (::core::mem::transmute::<[u8; 10], [core::ffi::c_char; 10]>(*b"encode_sb\0")).as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (bsize as i32) < BLOCK_SIZES_ALL as i32,
+        c"bsize < BLOCK_SIZES_ALL",
+        c"upstream/aom/av1/encoder/partition_search.c",
+        1588,
+        c"encode_sb"
+    );
     let cm: *const AV1_COMMON = &(*cpi).common;
     let mi_params: *const CommonModeInfoParams = &(*cm).mi_params;
     let x: *mut MACROBLOCK = &raw mut (*td).mb;
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            1593 as u32,
-            (::core::mem::transmute::<[u8; 10], [core::ffi::c_char; 10]>(*b"encode_sb\0")).as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (bsize as i32) < BLOCK_SIZES_ALL as i32,
+        c"bsize < BLOCK_SIZES_ALL",
+        c"upstream/aom/av1/encoder/partition_search.c",
+        1593,
+        c"encode_sb"
+    );
     let hbs: i32 = mi_size_wide[bsize as usize] as i32 / 2;
     let is_partition_root: i32 = (bsize as i32 >= BLOCK_8X8 as i32) as i32;
     let ctx: i32 = if is_partition_root != 0 {
@@ -2312,17 +2168,13 @@ unsafe extern "C-unwind" fn encode_sb(
             }
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"Invalid partition type.\"\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1711 as u32,
-                    (::core::mem::transmute::<[u8; 10], [core::ffi::c_char; 10]>(*b"encode_sb\0"))
-                        .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"Invalid partition type.\"",
+                c"upstream/aom/av1/encoder/partition_search.c",
+                1711,
+                c"encode_sb"
+            );
         }
     }
     update_ext_partition_context(xd, mi_row, mi_col, subsize, bsize, partition);
@@ -2452,38 +2304,20 @@ pub unsafe extern "C-unwind" fn av1_rd_use_partition(
     if mi_row >= (*mi_params).mi_rows || mi_col >= (*mi_params).mi_cols {
         return;
     }
-    if cfg!(debug_assertions) as i32 != 0
-        && !(mi_size_wide[bsize as usize] as i32 == mi_size_high[bsize as usize] as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"mi_size_wide[bsize] == mi_size_high[bsize]\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            1803 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"av1_rd_use_partition\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(bsize as i32 >= (*cpi).sf.part_sf.default_min_partition_size as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize >= cpi->sf.part_sf.default_min_partition_size\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            1805 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"av1_rd_use_partition\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        mi_size_wide[bsize as usize] as i32 == mi_size_high[bsize as usize] as i32,
+        c"mi_size_wide[bsize] == mi_size_high[bsize]",
+        c"upstream/aom/av1/encoder/partition_search.c",
+        1803,
+        c"av1_rd_use_partition"
+    );
+    c_assert!(
+        bsize as i32 >= (*cpi).sf.part_sf.default_min_partition_size as i32,
+        c"bsize >= cpi->sf.part_sf.default_min_partition_size",
+        c"upstream/aom/av1/encoder/partition_search.c",
+        1805,
+        c"av1_rd_use_partition"
+    );
     av1_invalid_rd_stats(&raw mut last_part_rdc);
     av1_invalid_rd_stats(&raw mut none_rdc);
     av1_invalid_rd_stats(&raw mut chosen_rdc);
@@ -2514,22 +2348,13 @@ pub unsafe extern "C-unwind" fn av1_rd_use_partition(
         && is_adjust_var_based_part_enabled(cm, &raw mut (*cpi).sf.part_sf, bsize) != 0
         && (mi_row + hbs < (*mi_params).mi_rows && mi_col + hbs < (*mi_params).mi_cols)
     {
-        if cfg!(debug_assertions) as i32 != 0
-            && !(bsize as i32 > (*cpi).sf.part_sf.default_min_partition_size as i32)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"bsize > cpi->sf.part_sf.default_min_partition_size\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                1833 as u32,
-                (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                    *b"av1_rd_use_partition\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            bsize as i32 > (*cpi).sf.part_sf.default_min_partition_size as i32,
+            c"bsize > cpi->sf.part_sf.default_min_partition_size",
+            c"upstream/aom/av1/encoder/partition_search.c",
+            1833,
+            c"av1_rd_use_partition"
+        );
         (**mib.offset(0)).bsize = bsize;
         (*pc_tree).partitioning = PARTITION_NONE as i32 as PARTITION_TYPE;
         (*x).try_merge_partition = 1;
@@ -2797,20 +2622,13 @@ pub unsafe extern "C-unwind" fn av1_rd_use_partition(
             current_block_88 = 2;
         }
         6 | 7 | 4 | 5 | 8 | 9 => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"Cannot handle extended partition types\"\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1977 as u32,
-                    (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                        *b"av1_rd_use_partition\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"Cannot handle extended partition types\"",
+                c"upstream/aom/av1/encoder/partition_search.c",
+                1977,
+                c"av1_rd_use_partition"
+            );
             current_block_88 = 3;
         }
         _ => {
@@ -2819,19 +2637,13 @@ pub unsafe extern "C-unwind" fn av1_rd_use_partition(
     }
     match current_block_88 {
         3 => {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1978 as u32,
-                    (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                        *b"av1_rd_use_partition\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/encoder/partition_search.c",
+                1978,
+                c"av1_rd_use_partition"
+            );
         }
         _ => {}
     }
@@ -2949,22 +2761,13 @@ pub unsafe extern "C-unwind" fn av1_rd_use_partition(
     }
     av1_restore_context(x, &raw mut x_ctx, mi_row, mi_col, bsize, num_planes);
     if bsize as i32 == (*(*cm).seq_params).sb_size as i32 {
-        if cfg!(debug_assertions) as i32 != 0
-            && !(chosen_rdc.rate < 2147483647 && chosen_rdc.dist < 9223372036854775807 as i64)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"chosen_rdc.rate < INT_MAX && chosen_rdc.dist < INT64_MAX\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                2064 as u32,
-                (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                    *b"av1_rd_use_partition\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            chosen_rdc.rate < 2147483647 && chosen_rdc.dist < 9223372036854775807 as i64,
+            c"chosen_rdc.rate < INT_MAX && chosen_rdc.dist < INT64_MAX",
+            c"upstream/aom/av1/encoder/partition_search.c",
+            2064,
+            c"av1_rd_use_partition"
+        );
     }
     if do_recon != 0 {
         if bsize as i32 == (*(*cm).seq_params).sb_size as i32 {
@@ -3039,43 +2842,11 @@ unsafe extern "C-unwind" fn encode_b_nonrd(
             (*x).cb_offset[PLANE_TYPE_Y as i32 as usize],
             (*x).cb_offset[PLANE_TYPE_UV as i32 as usize],
         );
-        if cfg!(debug_assertions) as i32 != 0
-            && !(((*x).cb_offset[PLANE_TYPE_Y as i32 as usize] as i32)
-                < 1 << num_pels_log2_lookup[(*(*cpi).common.seq_params).sb_size as usize] as i32)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"x->cb_offset[PLANE_TYPE_Y] < (1 << num_pels_log2_lookup[cpi->common.seq_params->sb_size])\0"
-                    as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                2116 as u32,
-                (::core::mem::transmute::<
-                    [u8; 15],
-                    [core::ffi::c_char; 15],
-                >(*b"encode_b_nonrd\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
-        if cfg!(debug_assertions) as i32 != 0
-            && !(((*x).cb_offset[PLANE_TYPE_UV as i32 as usize] as i32)
+        c_assert!(((*x).cb_offset[PLANE_TYPE_Y as i32 as usize] as i32)
+                < 1 << num_pels_log2_lookup[(*(*cpi).common.seq_params).sb_size as usize] as i32, c"x->cb_offset[PLANE_TYPE_Y] < (1 << num_pels_log2_lookup[cpi->common.seq_params->sb_size])", c"upstream/aom/av1/encoder/partition_search.c", 2116, c"encode_b_nonrd");
+        c_assert!(((*x).cb_offset[PLANE_TYPE_UV as i32 as usize] as i32)
                 < 1 << num_pels_log2_lookup[(*(*cpi).common.seq_params).sb_size as usize] as i32
-                    >> subsampling_x + subsampling_y)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"x->cb_offset[PLANE_TYPE_UV] < ((1 << num_pels_log2_lookup[cpi->common.seq_params->sb_size]) >> (subsampling_x + subsampling_y))\0"
-                    as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                2119 as u32,
-                (::core::mem::transmute::<
-                    [u8; 15],
-                    [core::ffi::c_char; 15],
-                >(*b"encode_b_nonrd\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+                    >> subsampling_x + subsampling_y, c"x->cb_offset[PLANE_TYPE_UV] < ((1 << num_pels_log2_lookup[cpi->common.seq_params->sb_size]) >> (subsampling_x + subsampling_y))", c"upstream/aom/av1/encoder/partition_search.c", 2119, c"encode_b_nonrd");
     }
     if is_inter_block(*((*xd).mi).offset(0)) == 0 {
         (**((*xd).mi).offset(0)).skip_txfm = 0 as u8;
@@ -3095,19 +2866,13 @@ unsafe extern "C-unwind" fn encode_b_nonrd(
         }
         let rdc: *mut RD_COUNTS = &raw mut (*td).rd_counts;
         if (*mbmi).skip_mode() != 0 {
-            if cfg!(debug_assertions) as i32 != 0 && frame_is_intra_only(cm) != 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"!frame_is_intra_only(cm)\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    2136 as u32,
-                    (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(
-                        *b"encode_b_nonrd\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                frame_is_intra_only(cm) == 0,
+                c"!frame_is_intra_only(cm)",
+                c"upstream/aom/av1/encoder/partition_search.c",
+                2136,
+                c"encode_b_nonrd"
+            );
             (*rdc).skip_mode_used_flag = 1;
             if (*cm).current_frame.reference_mode as i32 == REFERENCE_MODE_SELECT as i32
                 && has_second_ref(mbmi) != 0
@@ -3207,19 +2972,13 @@ unsafe extern "C-unwind" fn get_force_zeromv_skip_flag_for_blk(
             yv12_mb[plane as usize].buf,
             yv12_mb[plane as usize].stride,
         ) as u32;
-        if cfg!(debug_assertions) as i32 != 0 && !(plane < 3) {
-            crate::platform::ferrisma_assert_fail(
-                b"plane < MAX_MB_PLANE\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                2219 as u32,
-                (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
-                    *b"get_force_zeromv_skip_flag_for_blk\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            plane < 3,
+            c"plane < MAX_MB_PLANE",
+            c"upstream/aom/av1/encoder/partition_search.c",
+            2219,
+            c"get_force_zeromv_skip_flag_for_blk"
+        );
         if plane_sad >= thresh_exit_part[plane as usize] {
             return 0;
         }
@@ -3251,25 +3010,9 @@ unsafe extern "C-unwind" fn pick_sb_modes_nonrd(
     }
     #[cfg(debug_assertions)]
     {
-        if cfg!(debug_assertions) as i32 != 0
-            && !((*x).last_set_offsets_loc.mi_row == mi_row
+        c_assert!((*x).last_set_offsets_loc.mi_row == mi_row
                 && (*x).last_set_offsets_loc.mi_col == mi_col
-                && (*x).last_set_offsets_loc.bsize as i32 == bsize as i32)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"x->last_set_offsets_loc.mi_row == mi_row && x->last_set_offsets_loc.mi_col == mi_col && x->last_set_offsets_loc.bsize == bsize\0"
-                    as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                2269 as u32,
-                (::core::mem::transmute::<
-                    [u8; 20],
-                    [core::ffi::c_char; 20],
-                >(*b"pick_sb_modes_nonrd\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+                && (*x).last_set_offsets_loc.bsize as i32 == bsize as i32, c"x->last_set_offsets_loc.mi_row == mi_row && x->last_set_offsets_loc.mi_col == mi_col && x->last_set_offsets_loc.bsize == bsize", c"upstream/aom/av1/encoder/partition_search.c", 2269, c"pick_sb_modes_nonrd");
     }
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let num_planes: i32 = av1_num_planes(cm) as i32;
@@ -3681,19 +3424,13 @@ unsafe extern "C-unwind" fn calc_do_split_flag(
         && do_split as i32 != 0
     {
         let subsize: BLOCK_SIZE = get_partition_subsize(bsize, partition) as BLOCK_SIZE;
-        if cfg!(debug_assertions) as i32 != 0 && !((subsize as i32) < BLOCK_SIZES_ALL as i32) {
-            crate::platform::ferrisma_assert_fail(
-                b"subsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                2557 as u32,
-                (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                    *b"calc_do_split_flag\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (subsize as i32) < BLOCK_SIZES_ALL as i32,
+            c"subsize < BLOCK_SIZES_ALL",
+            c"upstream/aom/av1/encoder/partition_search.c",
+            2557,
+            c"calc_do_split_flag"
+        );
         let mut min_per_pixel_error: f64 = f64::MAX;
         let mut max_per_pixel_error: f64 = 0.0f64;
         let mut i: i32 = 0;
@@ -3799,19 +3536,13 @@ unsafe extern "C-unwind" fn try_merge(
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
     let mode_costs: *const ModeCosts = &raw mut (*x).mode_costs;
     let num_planes: i32 = av1_num_planes(cm) as i32;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(bsize as i32 >= BLOCK_8X8 as i32 && bsize as i32 <= BLOCK_128X128 as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize >= BLOCK_8X8 && bsize <= BLOCK_128X128\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            2619 as u32,
-            (::core::mem::transmute::<[u8; 10], [core::ffi::c_char; 10]>(*b"try_merge\0")).as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        bsize as i32 >= BLOCK_8X8 as i32 && bsize as i32 <= BLOCK_128X128 as i32,
+        c"bsize >= BLOCK_8X8 && bsize <= BLOCK_128X128",
+        c"upstream/aom/av1/encoder/partition_search.c",
+        2619,
+        c"try_merge"
+    );
     let bs: i32 = mi_size_wide[bsize as usize] as i32;
     let hbs: i32 = bs / 2;
     let mut do_split: bool = 0 != 0;
@@ -4252,19 +3983,13 @@ unsafe extern "C-unwind" fn direct_partition_merging(
                 num_planes,
             );
             if (*(*cpi).ppi).use_svc == 0 && is_scaled == 0 && is_y_subpel_mv == 0 {
-                if cfg!(debug_assertions) as i32 != 0 && !(is_uv_subpel_mv == 1) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"is_uv_subpel_mv == 1\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        2884 as u32,
-                        (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                            *b"direct_partition_merging\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    is_uv_subpel_mv == 1,
+                    c"is_uv_subpel_mv == 1",
+                    c"upstream/aom/av1/encoder/partition_search.c",
+                    2884,
+                    c"direct_partition_merging"
+                );
                 av1_enc_build_inter_predictor(
                     cm,
                     xd,
@@ -4374,22 +4099,13 @@ pub unsafe extern "C-unwind" fn av1_nonrd_use_partition(
     let x: *mut MACROBLOCK = &raw mut (*td).mb;
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
     let mode_costs: *const ModeCosts = &raw mut (*x).mode_costs;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(bsize as i32 >= BLOCK_8X8 as i32 && bsize as i32 <= BLOCK_128X128 as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize >= BLOCK_8X8 && bsize <= BLOCK_128X128\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            2980 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"av1_nonrd_use_partition\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        bsize as i32 >= BLOCK_8X8 as i32 && bsize as i32 <= BLOCK_128X128 as i32,
+        c"bsize >= BLOCK_8X8 && bsize <= BLOCK_128X128",
+        c"upstream/aom/av1/encoder/partition_search.c",
+        2980,
+        c"av1_nonrd_use_partition"
+    );
     let bs: i32 = mi_size_wide[bsize as usize] as i32;
     let hbs: i32 = bs / 2;
     let mut partition: PARTITION_TYPE = (if bsize as i32 >= BLOCK_8X8 as i32 {
@@ -4398,19 +4114,13 @@ pub unsafe extern "C-unwind" fn av1_nonrd_use_partition(
         PARTITION_NONE as i32
     }) as PARTITION_TYPE;
     let mut subsize: BLOCK_SIZE = get_partition_subsize(bsize, partition);
-    if cfg!(debug_assertions) as i32 != 0 && !(subsize as i32 <= BLOCK_LARGEST as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"subsize <= BLOCK_LARGEST\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            2987 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"av1_nonrd_use_partition\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        subsize as i32 <= BLOCK_LARGEST as i32,
+        c"subsize <= BLOCK_LARGEST",
+        c"upstream/aom/av1/encoder/partition_search.c",
+        2987,
+        c"av1_nonrd_use_partition"
+    );
     let pl: i32 = if bsize as i32 >= BLOCK_8X8 as i32 {
         partition_plane_context(xd, mi_row, mi_col, bsize) as i32
     } else {
@@ -4428,22 +4138,13 @@ pub unsafe extern "C-unwind" fn av1_nonrd_use_partition(
     if mi_row >= (*mi_params).mi_rows || mi_col >= (*mi_params).mi_cols {
         return;
     }
-    if cfg!(debug_assertions) as i32 != 0
-        && !(mi_size_wide[bsize as usize] as i32 == mi_size_high[bsize as usize] as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"mi_size_wide[bsize] == mi_size_high[bsize]\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            2997 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"av1_nonrd_use_partition\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        mi_size_wide[bsize as usize] as i32 == mi_size_high[bsize as usize] as i32,
+        c"mi_size_wide[bsize] == mi_size_high[bsize]",
+        c"upstream/aom/av1/encoder/partition_search.c",
+        2997,
+        c"av1_nonrd_use_partition"
+    );
     (*xd).above_txfm_context = (*((*cm).above_contexts.txfm)
         .offset((*tile_info).tile_row as isize))
     .offset(mi_col as isize);
@@ -4461,19 +4162,13 @@ pub unsafe extern "C-unwind" fn av1_nonrd_use_partition(
         if change_none_to_split != 0 {
             partition = PARTITION_SPLIT as i32 as PARTITION_TYPE;
             subsize = get_partition_subsize(bsize, partition);
-            if cfg!(debug_assertions) as i32 != 0 && !(subsize as i32 <= BLOCK_LARGEST as i32) {
-                crate::platform::ferrisma_assert_fail(
-                    b"subsize <= BLOCK_LARGEST\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    3018 as u32,
-                    (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                        *b"av1_nonrd_use_partition\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                subsize as i32 <= BLOCK_LARGEST as i32,
+                c"subsize <= BLOCK_LARGEST",
+                c"upstream/aom/av1/encoder/partition_search.c",
+                3018,
+                c"av1_nonrd_use_partition"
+            );
         }
     }
     (*pc_tree).partitioning = partition;
@@ -4725,20 +4420,13 @@ pub unsafe extern "C-unwind" fn av1_nonrd_use_partition(
             current_block_78 = 4;
         }
         6 | 7 | 4 | 5 | 8 | 9 => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"Cannot handle extended partition types\"\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    3135 as u32,
-                    (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                        *b"av1_nonrd_use_partition\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"Cannot handle extended partition types\"",
+                c"upstream/aom/av1/encoder/partition_search.c",
+                3135,
+                c"av1_nonrd_use_partition"
+            );
             current_block_78 = 5;
         }
         _ => {
@@ -4747,19 +4435,13 @@ pub unsafe extern "C-unwind" fn av1_nonrd_use_partition(
     }
     match current_block_78 {
         5 => {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    3136 as u32,
-                    (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                        *b"av1_nonrd_use_partition\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/encoder/partition_search.c",
+                3136,
+                c"av1_nonrd_use_partition"
+            );
         }
         _ => {}
     };
@@ -5033,22 +4715,13 @@ unsafe extern "C-unwind" fn set_partition_cost_for_edge_blk(
     part_search_state: *mut PartitionSearchState,
 ) {
     let blk_params: PartitionBlkParams = (*part_search_state).part_blk_params;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(blk_params.bsize_at_least_8x8 != 0 && (*part_search_state).pl_ctx_idx >= 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"blk_params.bsize_at_least_8x8 && part_search_state->pl_ctx_idx >= 0\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            3423 as u32,
-            (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
-                *b"set_partition_cost_for_edge_blk\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        blk_params.bsize_at_least_8x8 != 0 && (*part_search_state).pl_ctx_idx >= 0,
+        c"blk_params.bsize_at_least_8x8 && part_search_state->pl_ctx_idx >= 0",
+        c"upstream/aom/av1/encoder/partition_search.c",
+        3423,
+        c"set_partition_cost_for_edge_blk"
+    );
     let partition_cdf: *const aom_cdf_prob =
         ((*(*cm).fc).partition_cdf[(*part_search_state).pl_ctx_idx as usize]).as_mut_ptr();
     let max_cost: i32 = av1_cost_symbol(0 as aom_cdf_prob) as i32;
@@ -5234,24 +4907,8 @@ unsafe extern "C-unwind" fn rectangular_partition_search(
     ];
     let mut i: RECT_PART_TYPE = start_type;
     while i as i32 <= end_type as i32 {
-        if cfg!(debug_assertions) as i32 != 0
-            && !((*cpi).oxcf.part_cfg.enable_rect_partitions
-                || (*part_search_state).partition_rect_allowed[i as usize] == 0)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"IMPLIES(!cpi->oxcf.part_cfg.enable_rect_partitions, !part_search_state->partition_rect_allowed[i])\0"
-                    as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                3571 as u32,
-                (::core::mem::transmute::<
-                    [u8; 29],
-                    [core::ffi::c_char; 29],
-                >(*b"rectangular_partition_search\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!((*cpi).oxcf.part_cfg.enable_rect_partitions
+                || (*part_search_state).partition_rect_allowed[i as usize] == 0, c"IMPLIES(!cpi->oxcf.part_cfg.enable_rect_partitions, !part_search_state->partition_rect_allowed[i])", c"upstream/aom/av1/encoder/partition_search.c", 3571, c"rectangular_partition_search");
         if !(is_rect_part_allowed(
             cpi,
             part_search_state,
@@ -5263,22 +4920,13 @@ unsafe extern "C-unwind" fn rectangular_partition_search(
             let mut sub_part_idx: i32 = 0;
             let partition_type: PARTITION_TYPE = rect_partition_type[i as usize] as PARTITION_TYPE;
             blk_params.subsize = get_partition_subsize(blk_params.bsize, partition_type);
-            if cfg!(debug_assertions) as i32 != 0
-                && !(blk_params.subsize as i32 <= BLOCK_LARGEST as i32)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"blk_params.subsize <= BLOCK_LARGEST\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    3583 as u32,
-                    (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                        *b"rectangular_partition_search\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                blk_params.subsize as i32 <= BLOCK_LARGEST as i32,
+                c"blk_params.subsize <= BLOCK_LARGEST",
+                c"upstream/aom/av1/encoder/partition_search.c",
+                3583,
+                c"rectangular_partition_search"
+            );
             av1_init_rd_stats(sum_rdc);
             let mut j: i32 = 0;
             while j < SUB_PARTITIONS_RECT {
@@ -5517,20 +5165,13 @@ unsafe extern "C-unwind" fn set_mode_cache_for_partition_ab(
             copy_partition_mode_from_pc_tree(&raw mut *mode_cache.offset(2), (*pc_tree).split[3]);
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"Invalid ab partition type!\\n\"\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    3766 as u32,
-                    (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
-                        *b"set_mode_cache_for_partition_ab\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"Invalid ab partition type!\\n\"",
+                c"upstream/aom/av1/encoder/partition_search.c",
+                3766,
+                c"set_mode_cache_for_partition_ab"
+            );
         }
     };
 }
@@ -5879,19 +5520,13 @@ unsafe extern "C-unwind" fn allow_ab_partition_search(
     {
         ab_bsize_thresh = BLOCK_128X128;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(ab_bsize_thresh as i32 >= BLOCK_8X8 as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"ab_bsize_thresh >= BLOCK_8X8\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            4022 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"allow_ab_partition_search\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        ab_bsize_thresh as i32 >= BLOCK_8X8 as i32,
+        c"ab_bsize_thresh >= BLOCK_8X8",
+        c"upstream/aom/av1/encoder/partition_search.c",
+        4022,
+        c"allow_ab_partition_search"
+    );
     let ab_partition_allowed: i32 = ((*part_search_state).do_rectangular_split != 0
         && bsize as i32 > ab_bsize_thresh as i32
         && av1_blk_has_rows_and_cols(&blk_params) as i32 != 0
@@ -5957,32 +5592,20 @@ unsafe extern "C-unwind" fn prune_part4_using_sms(
         get_partition_subsize(bsize, PARTITION_HORZ_4 as i32 as PARTITION_TYPE) as BLOCK_SIZE;
     let subsize_v4: BLOCK_SIZE =
         get_partition_subsize(bsize, PARTITION_VERT_4 as i32 as PARTITION_TYPE) as BLOCK_SIZE;
-    if cfg!(debug_assertions) as i32 != 0 && !(subsize_h4 as i32 != BLOCK_INVALID as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"subsize_h4 != BLOCK_INVALID\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            4072 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"prune_part4_using_sms\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(subsize_v4 as i32 != BLOCK_INVALID as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"subsize_v4 != BLOCK_INVALID\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            4073 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"prune_part4_using_sms\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        subsize_h4 as i32 != BLOCK_INVALID as i32,
+        c"subsize_h4 != BLOCK_INVALID",
+        c"upstream/aom/av1/encoder/partition_search.c",
+        4072,
+        c"prune_part4_using_sms"
+    );
+    c_assert!(
+        subsize_v4 as i32 != BLOCK_INVALID as i32,
+        c"subsize_v4 != BLOCK_INVALID",
+        c"upstream/aom/av1/encoder/partition_search.c",
+        4073,
+        c"prune_part4_using_sms"
+    );
     let h_mi: i32 = mi_size_high[bsize as usize] as i32;
     let w_mi: i32 = mi_size_wide[bsize as usize] as i32;
     let ref_0: i32 = if (*cpi).rc.is_src_frame_alt_ref != 0 {
@@ -6085,19 +5708,13 @@ unsafe extern "C-unwind" fn prune_4_way_partition_search(
     {
         part4_bsize_thresh = BLOCK_128X128;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(part4_bsize_thresh as i32 >= BLOCK_8X8 as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"part4_bsize_thresh >= BLOCK_8X8\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            4155 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"prune_4_way_partition_search\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        part4_bsize_thresh as i32 >= BLOCK_8X8 as i32,
+        c"part4_bsize_thresh >= BLOCK_8X8",
+        c"upstream/aom/av1/encoder/partition_search.c",
+        4155,
+        c"prune_4_way_partition_search"
+    );
     let mut partition4_allowed: bool = (*part_search_state).do_rectangular_split != 0
         && bsize as i32 > part4_bsize_thresh as i32
         && av1_blk_has_rows_and_cols(&blk_params) as i32 != 0
@@ -6248,19 +5865,13 @@ unsafe extern "C-unwind" fn prune_partitions_after_none(
     let blk_params: PartitionBlkParams = (*part_search_state).part_blk_params;
     let this_rdc: *mut RD_STATS = &raw mut (*part_search_state).this_rdc;
     let bsize: BLOCK_SIZE = blk_params.bsize;
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            4269 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"prune_partitions_after_none\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (bsize as i32) < BLOCK_SIZES_ALL as i32,
+        c"bsize < BLOCK_SIZES_ALL",
+        c"upstream/aom/av1/encoder/partition_search.c",
+        4269,
+        c"prune_partitions_after_none"
+    );
     if frame_is_intra_only(cm) == 0
         && ((*part_search_state).do_square_split != 0
             || (*part_search_state).do_rectangular_split != 0)
@@ -6321,19 +5932,13 @@ unsafe extern "C-unwind" fn prune_partitions_after_split(
     let mi_row: i32 = blk_params.mi_row;
     let mi_col: i32 = blk_params.mi_col;
     let bsize: BLOCK_SIZE = blk_params.bsize;
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            4329 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"prune_partitions_after_split\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (bsize as i32) < BLOCK_SIZES_ALL as i32,
+        c"bsize < BLOCK_SIZES_ALL",
+        c"upstream/aom/av1/encoder/partition_search.c",
+        4329,
+        c"prune_partitions_after_split"
+    );
     if (*cpi).sf.part_sf.ml_early_term_after_part_split_level != 0
         && frame_is_intra_only(cm) == 0
         && (*part_search_state).terminate_partition_search == 0
@@ -6449,19 +6054,13 @@ unsafe extern "C-unwind" fn none_partition_search(
     let mi_row: i32 = blk_params.mi_row;
     let mi_col: i32 = blk_params.mi_col;
     let bsize: BLOCK_SIZE = blk_params.bsize;
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            4422 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"none_partition_search\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (bsize as i32) < BLOCK_SIZES_ALL as i32,
+        c"bsize < BLOCK_SIZES_ALL",
+        c"upstream/aom/av1/encoder/partition_search.c",
+        4422,
+        c"none_partition_search"
+    );
     if (*part_search_state).terminate_partition_search != 0
         || (*part_search_state).partition_none_allowed == 0
     {
@@ -6553,7 +6152,7 @@ unsafe extern "C-unwind" fn none_partition_search(
     av1_restore_context(x, x_ctx, mi_row, mi_col, bsize, av1_num_planes(cm));
 }
 #[inline]
-unsafe extern "C-unwind" fn get_split_partition_penalty(
+extern "C-unwind" fn get_split_partition_penalty(
     bsize: BLOCK_SIZE,
     split_partition_penalty_level: i32,
 ) -> f64 {
@@ -6565,20 +6164,13 @@ unsafe extern "C-unwind" fn get_split_partition_penalty(
         [1.100f64, 1.075f64, 1.050f64, 1.025f64, 1.000f64],
     ];
     let sqr_bsize_idx: i32 = get_sqr_bsize_idx(bsize) as i32;
-    if cfg!(debug_assertions) as i32 != 0 && !(sqr_bsize_idx > 0 && sqr_bsize_idx < 6) {
-        crate::platform::ferrisma_assert_fail(
-            b"sqr_bsize_idx > 0 && sqr_bsize_idx < SQR_BLOCK_SIZES\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            4516 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"get_split_partition_penalty\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        sqr_bsize_idx > 0 && sqr_bsize_idx < 6,
+        c"sqr_bsize_idx > 0 && sqr_bsize_idx < SQR_BLOCK_SIZES",
+        c"upstream/aom/av1/encoder/partition_search.c",
+        4516,
+        c"get_split_partition_penalty"
+    );
     let this_penalty_factor: f64 =
         penalty_factors[(split_partition_penalty_level - 1) as usize][(sqr_bsize_idx - 1) as usize];
     return this_penalty_factor;
@@ -6603,19 +6195,13 @@ unsafe extern "C-unwind" fn split_partition_search(
     let mi_row: i32 = blk_params.mi_row;
     let mi_col: i32 = blk_params.mi_col;
     let bsize: BLOCK_SIZE = blk_params.bsize;
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            4535 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"split_partition_search\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (bsize as i32) < BLOCK_SIZES_ALL as i32,
+        c"bsize < BLOCK_SIZES_ALL",
+        c"upstream/aom/av1/encoder/partition_search.c",
+        4535,
+        c"split_partition_search"
+    );
     let mut sum_rdc: RD_STATS = (*part_search_state).sum_rdc;
     let subsize: BLOCK_SIZE =
         get_partition_subsize(bsize, PARTITION_SPLIT as i32 as PARTITION_TYPE) as BLOCK_SIZE;
@@ -6950,22 +6536,13 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_partition(
         part_search_state.partition_rect_allowed[VERT as i32 as usize] &=
             (blk_params.has_cols == 0) as i32;
     }
-    if cfg!(debug_assertions) as i32 != 0
-        && !(mi_size_wide[bsize as usize] as i32 == mi_size_high[bsize as usize] as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"mi_size_wide[bsize] == mi_size_high[bsize]\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            5716 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"av1_rd_pick_partition\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        mi_size_wide[bsize as usize] as i32 == mi_size_high[bsize as usize] as i32,
+        c"mi_size_wide[bsize] == mi_size_high[bsize]",
+        c"upstream/aom/av1/encoder/partition_search.c",
+        5716,
+        c"av1_rd_pick_partition"
+    );
     av1_set_offsets(cpi, tile_info, x, mi_row, mi_col, bsize);
     if (*cpi).oxcf.mode as i32 == ALLINTRA as i32 {
         if bsize as i32 == (*(*cm).seq_params).sb_size as i32 {
@@ -7129,24 +6706,8 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_partition(
                 AOM_PLANE_Y,
             );
         }
-        if cfg!(debug_assertions) as i32 != 0
-            && !((*cpi).oxcf.part_cfg.enable_rect_partitions
-                || part_search_state.do_rectangular_split == 0)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"IMPLIES(!cpi->oxcf.part_cfg.enable_rect_partitions, !part_search_state.do_rectangular_split)\0"
-                    as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                5900 as u32,
-                (::core::mem::transmute::<
-                    [u8; 22],
-                    [core::ffi::c_char; 22],
-                >(*b"av1_rd_pick_partition\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!((*cpi).oxcf.part_cfg.enable_rect_partitions
+                || part_search_state.do_rectangular_split == 0, c"IMPLIES(!cpi->oxcf.part_cfg.enable_rect_partitions, !part_search_state.do_rectangular_split)", c"upstream/aom/av1/encoder/partition_search.c", 5900, c"av1_rd_pick_partition");
         prune_ext_part_state = prune_ext_part_none_skippable(
             (*pc_tree).none,
             (*x).must_find_valid_partition,
@@ -7191,24 +6752,14 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_partition(
             mi_col,
             part4_search_allowed.as_mut_ptr(),
         );
-        if cfg!(debug_assertions) as i32 != 0
-            && !((*cpi).oxcf.part_cfg.enable_rect_partitions
-                || part4_search_allowed[HORZ4 as i32 as usize] == 0)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"IMPLIES(!cpi->oxcf.part_cfg.enable_rect_partitions, !part4_search_allowed[HORZ4])\0"
-                    as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                5935 as u32,
-                (::core::mem::transmute::<
-                    [u8; 22],
-                    [core::ffi::c_char; 22],
-                >(*b"av1_rd_pick_partition\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*cpi).oxcf.part_cfg.enable_rect_partitions
+                || part4_search_allowed[HORZ4 as i32 as usize] == 0,
+            c"IMPLIES(!cpi->oxcf.part_cfg.enable_rect_partitions, !part4_search_allowed[HORZ4])",
+            c"upstream/aom/av1/encoder/partition_search.c",
+            5935,
+            c"av1_rd_pick_partition"
+        );
         if part_search_state.terminate_partition_search == 0
             && part4_search_allowed[HORZ4 as i32 as usize] != 0
         {
@@ -7228,24 +6779,14 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_partition(
                 PARTITION_HORZ_4 as i32 as PARTITION_TYPE,
             );
         }
-        if cfg!(debug_assertions) as i32 != 0
-            && !((*cpi).oxcf.part_cfg.enable_rect_partitions
-                || part4_search_allowed[VERT4 as i32 as usize] == 0)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"IMPLIES(!cpi->oxcf.part_cfg.enable_rect_partitions, !part4_search_allowed[VERT4])\0"
-                    as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                5948 as u32,
-                (::core::mem::transmute::<
-                    [u8; 22],
-                    [core::ffi::c_char; 22],
-                >(*b"av1_rd_pick_partition\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*cpi).oxcf.part_cfg.enable_rect_partitions
+                || part4_search_allowed[VERT4 as i32 as usize] == 0,
+            c"IMPLIES(!cpi->oxcf.part_cfg.enable_rect_partitions, !part4_search_allowed[VERT4])",
+            c"upstream/aom/av1/encoder/partition_search.c",
+            5948,
+            c"av1_rd_pick_partition"
+        );
         if part_search_state.terminate_partition_search == 0
             && part4_search_allowed[VERT4 as i32 as usize] != 0
             && blk_params.has_cols != 0
@@ -7297,19 +6838,13 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_partition(
                 pc_tree,
                 0 as *mut i32,
             );
-            if cfg!(debug_assertions) as i32 != 0 && !(pc_tree == (*td).pc_root) {
-                crate::platform::ferrisma_assert_fail(
-                    b"pc_tree == td->pc_root\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    6023 as u32,
-                    (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                        *b"av1_rd_pick_partition\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                pc_tree == (*td).pc_root,
+                c"pc_tree == td->pc_root",
+                c"upstream/aom/av1/encoder/partition_search.c",
+                6023,
+                c"av1_rd_pick_partition"
+            );
             av1_free_pc_tree_recursive(
                 pc_tree,
                 num_planes,
@@ -7350,46 +6885,28 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_partition(
         );
     }
     if bsize as i32 == (*(*cm).seq_params).sb_size as i32 {
-        if cfg!(debug_assertions) as i32 != 0 && !(best_rdc.rate < 2147483647) {
-            crate::platform::ferrisma_assert_fail(
-                b"best_rdc.rate < INT_MAX\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                6049 as u32,
-                (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                    *b"av1_rd_pick_partition\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-        if cfg!(debug_assertions) as i32 != 0 && !(best_rdc.dist < 9223372036854775807 as i64) {
-            crate::platform::ferrisma_assert_fail(
-                b"best_rdc.dist < INT64_MAX\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                6050 as u32,
-                (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                    *b"av1_rd_pick_partition\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            best_rdc.rate < 2147483647,
+            c"best_rdc.rate < INT_MAX",
+            c"upstream/aom/av1/encoder/partition_search.c",
+            6049,
+            c"av1_rd_pick_partition"
+        );
+        c_assert!(
+            best_rdc.dist < 9223372036854775807 as i64,
+            c"best_rdc.dist < INT64_MAX",
+            c"upstream/aom/av1/encoder/partition_search.c",
+            6050,
+            c"av1_rd_pick_partition"
+        );
     } else {
-        if cfg!(debug_assertions) as i32 != 0 && !(tp_orig == *tp as *const TokenExtra) {
-            crate::platform::ferrisma_assert_fail(
-                b"tp_orig == *tp\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/partition_search.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                6052 as u32,
-                (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                    *b"av1_rd_pick_partition\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            tp_orig == *tp as *const TokenExtra,
+            c"tp_orig == *tp",
+            c"upstream/aom/av1/encoder/partition_search.c",
+            6052,
+            c"av1_rd_pick_partition"
+        );
     }
     (*x).rdmult = orig_rdmult;
     return part_search_state.found_best_partition;

@@ -20,6 +20,7 @@ use crate::av1::encoder::av1_quantize::av1_quantizer_to_qindex;
 use crate::av1::encoder::encoder::av1_update_frame_size;
 use crate::av1::encoder::encoder_alloc::alloc_mb_mode_info_buffers;
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::platform::libm::round;
 use crate::types::*;
 
@@ -95,19 +96,13 @@ pub unsafe extern "C-unwind" fn av1_init_layer_context(cpi: *mut AV1_COMP) {
                 (*lc).actual_num_seg2_blocks = 0;
                 (*lc).counter_encode_maxq_scene_change = 0;
                 aom_free((*lc).map as *mut core::ffi::c_void);
-                if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-                    crate::platform::ferrisma_assert_fail(
-                        b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/svc_layercontext.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        77 as u32,
-                        (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                            *b"av1_init_layer_context\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    (*(*cm).error).setjmp != 0,
+                    c"((cm)->error)->setjmp",
+                    c"upstream/aom/av1/encoder/svc_layercontext.c",
+                    77,
+                    c"av1_init_layer_context"
+                );
                 (*lc).map = aom_calloc(
                     (mi_rows * mi_cols) as usize,
                     ::core::mem::size_of::<i8>() as usize,
@@ -157,19 +152,13 @@ pub unsafe extern "C-unwind" fn av1_alloc_layer_context(
     let svc: *mut SVC = &raw mut (*cpi).svc;
     if ((*svc).layer_context).is_null() || (*svc).num_allocated_layers < num_layers {
         av1_free_svc_cyclic_refresh(cpi);
-        if cfg!(debug_assertions) as i32 != 0 && !(num_layers > 1) {
-            crate::platform::ferrisma_assert_fail(
-                b"num_layers > 1\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/svc_layercontext.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                94 as u32,
-                (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                    *b"av1_alloc_layer_context\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            num_layers > 1,
+            c"num_layers > 1",
+            c"upstream/aom/av1/encoder/svc_layercontext.c",
+            94,
+            c"av1_alloc_layer_context"
+        );
         aom_free((*svc).layer_context as *mut core::ffi::c_void);
         (*svc).num_allocated_layers = 0;
         (*svc).layer_context = aom_calloc(
@@ -262,19 +251,13 @@ pub unsafe extern "C-unwind" fn av1_update_layer_context_change_config(
                 (*lc_0).actual_num_seg2_blocks = 0;
                 (*lc_0).counter_encode_maxq_scene_change = 0;
                 aom_free((*lc_0).map as *mut core::ffi::c_void);
-                if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-                    crate::platform::ferrisma_assert_fail(
-                        b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/svc_layercontext.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        167 as u32,
-                        (::core::mem::transmute::<[u8; 39], [core::ffi::c_char; 39]>(
-                            *b"av1_update_layer_context_change_config\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    (*(*cm).error).setjmp != 0,
+                    c"((cm)->error)->setjmp",
+                    c"upstream/aom/av1/encoder/svc_layercontext.c",
+                    167,
+                    c"av1_update_layer_context_change_config"
+                );
                 (*lc_0).map = aom_calloc(
                     (mi_rows * mi_cols) as usize,
                     ::core::mem::size_of::<i8>() as usize,
@@ -672,35 +655,20 @@ pub unsafe extern "C-unwind" fn av1_set_svc_fixed_mode(cpi: *mut AV1_COMP) {
     let svc: *mut SVC = &raw mut (*cpi).svc;
     let rtc_ref: *mut RTC_REF = &raw mut (*(*cpi).ppi).rtc_ref;
     let mut i: i32 = 0;
-    if cfg!(debug_assertions) as i32 != 0 && !((*svc).use_flexible_mode == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"svc->use_flexible_mode == 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/svc_layercontext.c\0" as *const u8
-                as *const core::ffi::c_char,
-            479 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"av1_set_svc_fixed_mode\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*svc).number_spatial_layers >= 1 && (*svc).number_temporal_layers >= 1)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"svc->number_spatial_layers >= 1 && svc->number_temporal_layers >= 1\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/svc_layercontext.c\0" as *const u8
-                as *const core::ffi::c_char,
-            480 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"av1_set_svc_fixed_mode\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*svc).use_flexible_mode == 0,
+        c"svc->use_flexible_mode == 0",
+        c"upstream/aom/av1/encoder/svc_layercontext.c",
+        479,
+        c"av1_set_svc_fixed_mode"
+    );
+    c_assert!(
+        (*svc).number_spatial_layers >= 1 && (*svc).number_temporal_layers >= 1,
+        c"svc->number_spatial_layers >= 1 && svc->number_temporal_layers >= 1",
+        c"upstream/aom/av1/encoder/svc_layercontext.c",
+        480,
+        c"av1_set_svc_fixed_mode"
+    );
     if (*svc).number_spatial_layers > 3 || (*svc).number_temporal_layers > 3 {
         aom_internal_error(
             &raw mut (*(*cpi).ppi).error as *mut aom_internal_error_info,

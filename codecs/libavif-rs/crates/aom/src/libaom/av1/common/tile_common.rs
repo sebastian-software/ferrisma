@@ -13,6 +13,7 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::av1::common::resize::av1_superres_scaled;
+use crate::platform::c_assert;
 use crate::types::*;
 
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -76,18 +77,13 @@ pub unsafe extern "C-unwind" fn av1_calculate_tile_cols(
     if (*tiles).uniform_spacing != 0 {
         let mut start_sb: i32 = 0;
         let size_sb: i32 = sb_cols + (1 << (*tiles).log2_cols) - 1 >> (*tiles).log2_cols;
-        if cfg!(debug_assertions) as i32 != 0 && !(size_sb > 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"size_sb > 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/tile_common.c\0" as *const u8 as *const core::ffi::c_char,
-                66 as u32,
-                (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                    *b"av1_calculate_tile_cols\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            size_sb > 0,
+            c"size_sb > 0",
+            c"upstream/aom/av1/common/tile_common.c",
+            66,
+            c"av1_calculate_tile_cols"
+        );
         i = 0;
         start_sb = 0;
         while start_sb < sb_cols {
@@ -165,18 +161,13 @@ pub unsafe extern "C-unwind" fn av1_calculate_tile_rows(
     let mut i: i32 = 0;
     if (*tiles).uniform_spacing != 0 {
         size_sb = sb_rows + (1 << (*tiles).log2_rows) - 1 >> (*tiles).log2_rows;
-        if cfg!(debug_assertions) as i32 != 0 && !(size_sb > 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"size_sb > 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/tile_common.c\0" as *const u8 as *const core::ffi::c_char,
-                111 as u32,
-                (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                    *b"av1_calculate_tile_rows\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            size_sb > 0,
+            c"size_sb > 0",
+            c"upstream/aom/av1/common/tile_common.c",
+            111,
+            c"av1_calculate_tile_rows"
+        );
         i = 0;
         start_sb = 0;
         while start_sb < sb_rows {
@@ -203,16 +194,13 @@ pub unsafe extern "C-unwind" fn av1_tile_set_row(
     cm: *const AV1_COMMON,
     row: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(row < (*cm).tiles.rows) {
-        crate::platform::ferrisma_assert_fail(
-            b"row < cm->tiles.rows\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/tile_common.c\0" as *const u8 as *const core::ffi::c_char,
-            127 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"av1_tile_set_row\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        row < (*cm).tiles.rows,
+        c"row < cm->tiles.rows",
+        c"upstream/aom/av1/common/tile_common.c",
+        127,
+        c"av1_tile_set_row"
+    );
     let mi_row_start: i32 =
         (*cm).tiles.row_start_sb[row as usize] << (*(*cm).seq_params).mib_size_log2;
     let mi_row_end: i32 =
@@ -224,16 +212,13 @@ pub unsafe extern "C-unwind" fn av1_tile_set_row(
     } else {
         (*cm).mi_params.mi_rows
     };
-    if cfg!(debug_assertions) as i32 != 0 && !((*tile).mi_row_end > (*tile).mi_row_start) {
-        crate::platform::ferrisma_assert_fail(
-            b"tile->mi_row_end > tile->mi_row_start\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/tile_common.c\0" as *const u8 as *const core::ffi::c_char,
-            135 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"av1_tile_set_row\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*tile).mi_row_end > (*tile).mi_row_start,
+        c"tile->mi_row_end > tile->mi_row_start",
+        c"upstream/aom/av1/common/tile_common.c",
+        135,
+        c"av1_tile_set_row"
+    );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_tile_set_col")]
@@ -242,16 +227,13 @@ pub unsafe extern "C-unwind" fn av1_tile_set_col(
     cm: *const AV1_COMMON,
     col: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(col < (*cm).tiles.cols) {
-        crate::platform::ferrisma_assert_fail(
-            b"col < cm->tiles.cols\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/tile_common.c\0" as *const u8 as *const core::ffi::c_char,
-            139 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"av1_tile_set_col\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        col < (*cm).tiles.cols,
+        c"col < cm->tiles.cols",
+        c"upstream/aom/av1/common/tile_common.c",
+        139,
+        c"av1_tile_set_col"
+    );
     let mi_col_start: i32 =
         (*cm).tiles.col_start_sb[col as usize] << (*(*cm).seq_params).mib_size_log2;
     let mi_col_end: i32 =
@@ -263,16 +245,13 @@ pub unsafe extern "C-unwind" fn av1_tile_set_col(
     } else {
         (*cm).mi_params.mi_cols
     };
-    if cfg!(debug_assertions) as i32 != 0 && !((*tile).mi_col_end > (*tile).mi_col_start) {
-        crate::platform::ferrisma_assert_fail(
-            b"tile->mi_col_end > tile->mi_col_start\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/tile_common.c\0" as *const u8 as *const core::ffi::c_char,
-            147 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"av1_tile_set_col\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*tile).mi_col_end > (*tile).mi_col_start,
+        c"tile->mi_col_end > tile->mi_col_start",
+        c"upstream/aom/av1/common/tile_common.c",
+        147,
+        c"av1_tile_set_col"
+    );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(

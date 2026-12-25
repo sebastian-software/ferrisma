@@ -13,6 +13,7 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom_dsp::aom_dsp_common::{clip_pixel, clip_pixel_highbd};
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::memmove;
 
@@ -165,47 +166,34 @@ pub unsafe extern "C-unwind" fn aom_scaled_2d_c(
 ) {
     let mut temp: [u8; 8640] = [0; 8640];
     let intermediate_height: i32 = ((h - 1) * y_step_q4 + y0_q4 >> SUBPEL_BITS) + SUBPEL_TAPS;
-    if cfg!(debug_assertions) as i32 != 0 && !(w <= 64) {
-        crate::platform::ferrisma_assert_fail(
-            b"w <= 64\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/aom_convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            137 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"aom_scaled_2d_c\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(h <= 64) {
-        crate::platform::ferrisma_assert_fail(
-            b"h <= 64\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/aom_convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            138 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"aom_scaled_2d_c\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(y_step_q4 <= 32 || y_step_q4 <= 64 && h <= 32) {
-        crate::platform::ferrisma_assert_fail(
-            b"y_step_q4 <= 32 || (y_step_q4 <= 64 && h <= 32)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/aom_convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            139 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"aom_scaled_2d_c\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(x_step_q4 <= 64) {
-        crate::platform::ferrisma_assert_fail(
-            b"x_step_q4 <= 64\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/aom_convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            140 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"aom_scaled_2d_c\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        w <= 64,
+        c"w <= 64",
+        c"upstream/aom/aom_dsp/aom_convolve.c",
+        137,
+        c"aom_scaled_2d_c"
+    );
+    c_assert!(
+        h <= 64,
+        c"h <= 64",
+        c"upstream/aom/aom_dsp/aom_convolve.c",
+        138,
+        c"aom_scaled_2d_c"
+    );
+    c_assert!(
+        y_step_q4 <= 32 || y_step_q4 <= 64 && h <= 32,
+        c"y_step_q4 <= 32 || (y_step_q4 <= 64 && h <= 32)",
+        c"upstream/aom/aom_dsp/aom_convolve.c",
+        139,
+        c"aom_scaled_2d_c"
+    );
+    c_assert!(
+        x_step_q4 <= 64,
+        c"x_step_q4 <= 64",
+        c"upstream/aom/aom_dsp/aom_convolve.c",
+        140,
+        c"aom_scaled_2d_c"
+    );
     convolve_horiz(
         src.offset(-((src_stride * (SUBPEL_TAPS / 2 - 1) as isize) as isize)),
         src_stride,

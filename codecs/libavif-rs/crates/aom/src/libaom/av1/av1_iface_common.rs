@@ -11,6 +11,7 @@
 
 // Ported from upstream/aom/av1/av1_iface_common.h: the functions and tables that more than one module uses.
 
+use crate::platform::c_assert;
 use crate::types::*;
 
 #[inline]
@@ -142,15 +143,12 @@ pub(crate) unsafe extern "C-unwind" fn yuvconfig2image(
     (*img).img_data_owner = 0;
     (*img).self_allocd = 0;
     (*img).sz = (*yv12).frame_size;
-    if cfg!(debug_assertions) as i32 != 0 && !((*yv12).metadata).is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"!yv12->metadata\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/av1_iface_common.h\0" as *const u8 as *const core::ffi::c_char,
-            82 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"yuvconfig2image\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        ((*yv12).metadata).is_null(),
+        c"!yv12->metadata",
+        c"upstream/aom/av1/av1_iface_common.h",
+        82,
+        c"yuvconfig2image"
+    );
     (*img).metadata = 0 as *mut aom_metadata_array_t;
 }

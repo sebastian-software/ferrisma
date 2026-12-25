@@ -12,75 +12,50 @@
 // Ported from upstream/aom/aom_mem/aom_mem.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{free, malloc, memset};
 
-unsafe extern "C-unwind" fn GetAllocationPaddingSize(align: usize) -> usize {
-    if cfg!(debug_assertions) as i32 != 0 && !(align > 0 as usize) {
-        crate::platform::ferrisma_assert_fail(
-            b"align > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_mem/aom_mem.c\0" as *const u8 as *const core::ffi::c_char,
-            20 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"GetAllocationPaddingSize\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(align
+extern "C-unwind" fn GetAllocationPaddingSize(align: usize) -> usize {
+    c_assert!(
+        align > 0 as usize,
+        c"align > 0",
+        c"upstream/aom/aom_mem/aom_mem.c",
+        20,
+        c"GetAllocationPaddingSize"
+    );
+    c_assert!(
+        align
             < (18446744073709551615 as usize)
-                .wrapping_sub(::core::mem::size_of::<usize>() as usize))
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"align < SIZE_MAX - ADDRESS_STORAGE_SIZE\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_mem/aom_mem.c\0" as *const u8 as *const core::ffi::c_char,
-            21 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"GetAllocationPaddingSize\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+                .wrapping_sub(::core::mem::size_of::<usize>() as usize),
+        c"align < SIZE_MAX - ADDRESS_STORAGE_SIZE",
+        c"upstream/aom/aom_mem/aom_mem.c",
+        21,
+        c"GetAllocationPaddingSize"
+    );
     return align
         .wrapping_sub(1 as usize)
         .wrapping_add(ADDRESS_STORAGE_SIZE);
 }
-unsafe extern "C-unwind" fn check_size_argument_overflow(
-    nmemb: usize,
-    size: usize,
-    align: usize,
-) -> i32 {
+extern "C-unwind" fn check_size_argument_overflow(nmemb: usize, size: usize, align: usize) -> i32 {
     if nmemb == 0 as usize {
         return 1;
     }
     let alloc_padding: usize = GetAllocationPaddingSize(align) as usize;
-    if cfg!(debug_assertions) as i32 != 0 && !(8589934592 as usize >= alloc_padding) {
-        crate::platform::ferrisma_assert_fail(
-            b"AOM_MAX_ALLOCABLE_MEMORY >= alloc_padding\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_mem/aom_mem.c\0" as *const u8 as *const core::ffi::c_char,
-            31 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"check_size_argument_overflow\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(8_589_934_592 as usize <= usize::MAX) {
-        crate::platform::ferrisma_assert_fail(
-            b"AOM_MAX_ALLOCABLE_MEMORY <= SIZE_MAX\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_mem/aom_mem.c\0" as *const u8 as *const core::ffi::c_char,
-            32 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"check_size_argument_overflow\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        8589934592 as usize >= alloc_padding,
+        c"AOM_MAX_ALLOCABLE_MEMORY >= alloc_padding",
+        c"upstream/aom/aom_mem/aom_mem.c",
+        31,
+        c"check_size_argument_overflow"
+    );
+    c_assert!(
+        8_589_934_592 as usize <= usize::MAX,
+        c"AOM_MAX_ALLOCABLE_MEMORY <= SIZE_MAX",
+        c"upstream/aom/aom_mem/aom_mem.c",
+        32,
+        c"check_size_argument_overflow"
+    );
     if size
         > (AOM_MAX_ALLOCABLE_MEMORY as usize)
             .wrapping_sub(alloc_padding)

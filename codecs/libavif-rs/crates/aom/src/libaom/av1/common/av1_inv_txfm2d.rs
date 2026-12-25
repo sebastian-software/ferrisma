@@ -23,6 +23,7 @@ use crate::av1::common::av1_txfm::{
     range_check_value, round_shift, set_flip_cfg,
 };
 use crate::av1::common::common_data::{htx_tab, tx_size_high, tx_size_wide, vtx_tab};
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{abs, memcpy, memset};
 
@@ -171,7 +172,7 @@ pub unsafe extern "C-unwind" fn av1_highbd_iwht4x4_1_add_c(
     }
 }
 #[inline]
-unsafe extern "C-unwind" fn inv_txfm_type_to_func(txfm_type: TXFM_TYPE) -> TxfmFunc {
+extern "C-unwind" fn inv_txfm_type_to_func(txfm_type: TXFM_TYPE) -> TxfmFunc {
     match txfm_type as i32 {
         0 => {
             return Some(av1_idct4);
@@ -210,19 +211,13 @@ unsafe extern "C-unwind" fn inv_txfm_type_to_func(txfm_type: TXFM_TYPE) -> TxfmF
             return Some(av1_iidentity32_c);
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/av1_inv_txfm2d.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    130 as u32,
-                    (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                        *b"inv_txfm_type_to_func\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/common/av1_inv_txfm2d.c",
+                130,
+                c"inv_txfm_type_to_func"
+            );
             return None;
         }
     };
@@ -277,18 +272,13 @@ pub unsafe extern "C-unwind" fn av1_get_inv_txfm_cfg(
     tx_size: TX_SIZE,
     cfg: *mut TXFM_2D_FLIP_CFG,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && cfg.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"cfg != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_inv_txfm2d.c\0" as *const u8 as *const core::ffi::c_char,
-            166 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"av1_get_inv_txfm_cfg\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !cfg.is_null(),
+        c"cfg != NULL",
+        c"upstream/aom/av1/common/av1_inv_txfm2d.c",
+        166,
+        c"av1_get_inv_txfm_cfg"
+    );
     (*cfg).tx_size = tx_size;
     memset(
         &raw mut (*cfg).stage_range_col as *mut [i8; 12] as *mut core::ffi::c_void,
@@ -350,19 +340,13 @@ pub unsafe extern "C-unwind" fn av1_gen_inv_stage_range(
         opt_range_row = 18 as i8;
         opt_range_col = 16 as i8;
     } else {
-        if cfg!(debug_assertions) as i32 != 0 && !(bd == 12) {
-            crate::platform::ferrisma_assert_fail(
-                b"bd == 12\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/av1_inv_txfm2d.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                203 as u32,
-                (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                    *b"av1_gen_inv_stage_range\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            bd == 12,
+            c"bd == 12",
+            c"upstream/aom/av1/common/av1_inv_txfm2d.c",
+            203,
+            c"av1_gen_inv_stage_range"
+        );
         opt_range_row = 20 as i8;
         opt_range_col = 18 as i8;
     }
@@ -372,19 +356,13 @@ pub unsafe extern "C-unwind" fn av1_gen_inv_stage_range(
         if (*cfg).txfm_type_row as i32 == TXFM_TYPE_ADST4 as i32 && i == 1 {
             *stage_range_row.offset(i as isize) = opt_range_row;
         } else {
-            if cfg!(debug_assertions) as i32 != 0 && !(opt_range_row as i32 >= real_range_row) {
-                crate::platform::ferrisma_assert_fail(
-                    b"opt_range_row >= real_range_row\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/av1_inv_txfm2d.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    216 as u32,
-                    (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                        *b"av1_gen_inv_stage_range\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                opt_range_row as i32 >= real_range_row,
+                c"opt_range_row >= real_range_row",
+                c"upstream/aom/av1/common/av1_inv_txfm2d.c",
+                216,
+                c"av1_gen_inv_stage_range"
+            );
             *stage_range_row.offset(i as isize) = opt_range_row;
         }
         i += 1;
@@ -399,19 +377,13 @@ pub unsafe extern "C-unwind" fn av1_gen_inv_stage_range(
         if (*cfg).txfm_type_col as i32 == TXFM_TYPE_ADST4 as i32 && i_0 == 1 {
             *stage_range_col.offset(i_0 as isize) = opt_range_col;
         } else {
-            if cfg!(debug_assertions) as i32 != 0 && !(opt_range_col as i32 >= real_range_col) {
-                crate::platform::ferrisma_assert_fail(
-                    b"opt_range_col >= real_range_col\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/av1_inv_txfm2d.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    230 as u32,
-                    (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                        *b"av1_gen_inv_stage_range\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                opt_range_col as i32 >= real_range_col,
+                c"opt_range_col >= real_range_col",
+                c"upstream/aom/av1/common/av1_inv_txfm2d.c",
+                230,
+                c"av1_gen_inv_stage_range"
+            );
             *stage_range_col.offset(i_0 as isize) = opt_range_col;
         }
         i_0 += 1;
@@ -433,26 +405,20 @@ unsafe extern "C-unwind" fn inv_txfm2d_add_c(
     let rect_type: i32 = get_rect_tx_log_ratio(txfm_size_col, txfm_size_row) as i32;
     let mut stage_range_row: [i8; 12] = [0; 12];
     let mut stage_range_col: [i8; 12] = [0; 12];
-    if cfg!(debug_assertions) as i32 != 0 && !((*cfg).stage_num_row <= 12) {
-        crate::platform::ferrisma_assert_fail(
-            b"cfg->stage_num_row <= MAX_TXFM_STAGE_NUM\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_inv_txfm2d.c\0" as *const u8 as *const core::ffi::c_char,
-            253 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"inv_txfm2d_add_c\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*cfg).stage_num_col <= 12) {
-        crate::platform::ferrisma_assert_fail(
-            b"cfg->stage_num_col <= MAX_TXFM_STAGE_NUM\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_inv_txfm2d.c\0" as *const u8 as *const core::ffi::c_char,
-            254 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"inv_txfm2d_add_c\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*cfg).stage_num_row <= 12,
+        c"cfg->stage_num_row <= MAX_TXFM_STAGE_NUM",
+        c"upstream/aom/av1/common/av1_inv_txfm2d.c",
+        253,
+        c"inv_txfm2d_add_c"
+    );
+    c_assert!(
+        (*cfg).stage_num_col <= 12,
+        c"cfg->stage_num_col <= MAX_TXFM_STAGE_NUM",
+        c"upstream/aom/av1/common/av1_inv_txfm2d.c",
+        254,
+        c"inv_txfm2d_add_c"
+    );
     av1_gen_inv_stage_range(
         stage_range_col.as_mut_ptr(),
         stage_range_row.as_mut_ptr(),

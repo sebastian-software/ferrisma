@@ -56,6 +56,7 @@ use crate::av1::encoder::tpl_model::{
     av1_use_tpl_for_extrc,
 };
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::platform::libm::qsort;
 use crate::types::*;
 use libc::{abs, memcpy, memset};
@@ -153,19 +154,13 @@ pub unsafe extern "C-unwind" fn av1_configure_buffer_updates(
             set_refresh_frame_flags(refresh_frame, 0 != 0, 1 != 0, 0 != 0);
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/encode_strategy.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    106 as u32,
-                    (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                        *b"av1_configure_buffer_updates\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/encoder/encode_strategy.c",
+                106,
+                c"av1_configure_buffer_updates"
+            );
         }
     }
     if (*ext_refresh_frame_flags).update_pending as i32 != 0 && is_stat_generation_stage(cpi) == 0 {
@@ -568,32 +563,22 @@ unsafe extern "C-unwind" fn get_refresh_idx(
         return oldest_arf_idx;
     }
     if oldest_idx == -1 {
-        if cfg!(debug_assertions) as i32 != 0 && !(arf_count > 2 && enable_refresh_skip != 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"arf_count > 2 && enable_refresh_skip\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/encode_strategy.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                586 as u32,
-                (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(
-                    *b"get_refresh_idx\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            arf_count > 2 && enable_refresh_skip != 0,
+            c"arf_count > 2 && enable_refresh_skip",
+            c"upstream/aom/av1/encoder/encode_strategy.c",
+            586,
+            c"get_refresh_idx"
+        );
         return oldest_arf_idx;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"0 && \"No valid refresh index found\"\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encode_strategy.c\0" as *const u8
-                as *const core::ffi::c_char,
-            589 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"get_refresh_idx\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        false,
+        c"0 && \"No valid refresh index found\"",
+        c"upstream/aom/av1/encoder/encode_strategy.c",
+        589,
+        c"get_refresh_idx"
+    );
     return -1;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -1025,18 +1010,13 @@ unsafe extern "C-unwind" fn set_unmapped_ref(
         }
         i += 1;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(unmapped_idx >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"unmapped_idx >= 0 && \"Unmapped reference not found\"\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encode_strategy.c\0" as *const u8
-                as *const core::ffi::c_char,
-            1005 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"set_unmapped_ref\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        unmapped_idx >= 0,
+        c"unmapped_idx >= 0 && \"Unmapped reference not found\"",
+        c"upstream/aom/av1/encoder/encode_strategy.c",
+        1005,
+        c"set_unmapped_ref"
+    );
     (*buffer_map.offset(unmapped_idx as isize)).used = 1;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -1195,56 +1175,22 @@ pub unsafe extern "C-unwind" fn av1_get_ref_frames(
             && (*gf_group).frame_parallel_level[(gf_index - 1) as usize] == 1
             && (*gf_group).update_type[(gf_index - 1) as usize] as i32 == INTNL_ARF_UPDATE as i32
         {
-            if cfg!(debug_assertions) as i32 != 0
-                && !((*gf_group).update_type[gf_index as usize] as i32 == INTNL_ARF_UPDATE as i32)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"gf_group->update_type[gf_index] == INTNL_ARF_UPDATE\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/encode_strategy.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1133 as u32,
-                    (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                        *b"av1_get_ref_frames\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
-            if cfg!(debug_assertions) as i32 != 0
-                && !(is_parallel_encode == 0 || (*cpi).ref_idx_to_skip != -1)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"IMPLIES(is_parallel_encode, cpi->ref_idx_to_skip != INVALID_IDX)\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/encode_strategy.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1141 as u32,
-                    (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                        *b"av1_get_ref_frames\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
-            if cfg!(debug_assertions) as i32 != 0
-                && !(is_parallel_encode != 0
-                    || (*gf_group).skip_frame_as_ref[gf_index as usize] != -1)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"IMPLIES(!is_parallel_encode, gf_group->skip_frame_as_ref[gf_index] != INVALID_IDX)\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/encode_strategy.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1143 as u32,
-                    (::core::mem::transmute::<
-                        [u8; 19],
-                        [core::ffi::c_char; 19],
-                    >(*b"av1_get_ref_frames\0"))
-                        .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*gf_group).update_type[gf_index as usize] as i32 == INTNL_ARF_UPDATE as i32,
+                c"gf_group->update_type[gf_index] == INTNL_ARF_UPDATE",
+                c"upstream/aom/av1/encoder/encode_strategy.c",
+                1133,
+                c"av1_get_ref_frames"
+            );
+            c_assert!(
+                is_parallel_encode == 0 || (*cpi).ref_idx_to_skip != -1,
+                c"IMPLIES(is_parallel_encode, cpi->ref_idx_to_skip != INVALID_IDX)",
+                c"upstream/aom/av1/encoder/encode_strategy.c",
+                1141,
+                c"av1_get_ref_frames"
+            );
+            c_assert!(is_parallel_encode != 0
+                    || (*gf_group).skip_frame_as_ref[gf_index as usize] != -1, c"IMPLIES(!is_parallel_encode, gf_group->skip_frame_as_ref[gf_index] != INVALID_IDX)", c"upstream/aom/av1/encoder/encode_strategy.c", 1143, c"av1_get_ref_frames");
             buffer_map[i_3 as usize].used = if is_parallel_encode != 0 {
                 (buffer_map[i_3 as usize].map_idx == (*cpi).ref_idx_to_skip) as i32
             } else {
@@ -1542,61 +1488,22 @@ pub unsafe extern "C-unwind" fn av1_encode_strategy(
             let mut idx: i32 = 0;
             while idx < (*cpi).gf_frame_index as i32 {
                 if cur_disp_idx == (*gf_group).display_idx[idx as usize] {
-                    if cfg!(debug_assertions) as i32 != 0
-                        && !(!((*gf_group).update_type[(*cpi).gf_frame_index as usize] as i32
+                    c_assert!(!((*gf_group).update_type[(*cpi).gf_frame_index as usize] as i32
                             == OVERLAY_UPDATE as i32)
-                            || (*gf_group).update_type[idx as usize] as i32 == ARF_UPDATE as i32)
-                    {
-                        crate::platform::ferrisma_assert_fail(
-                            b"IMPLIES( gf_group->update_type[cpi->gf_frame_index] == OVERLAY_UPDATE, gf_group->update_type[idx] == ARF_UPDATE)\0"
-                                as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/encode_strategy.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            1418 as u32,
-                            (::core::mem::transmute::<
-                                [u8; 20],
-                                [core::ffi::c_char; 20],
-                            >(*b"av1_encode_strategy\0"))
-                                .as_ptr(),
-                        );
-                    } else {
-                    };
-                    if cfg!(debug_assertions) as i32 != 0
-                        && !(!((*gf_group).update_type[(*cpi).gf_frame_index as usize] as i32
+                            || (*gf_group).update_type[idx as usize] as i32 == ARF_UPDATE as i32, c"IMPLIES( gf_group->update_type[cpi->gf_frame_index] == OVERLAY_UPDATE, gf_group->update_type[idx] == ARF_UPDATE)", c"upstream/aom/av1/encoder/encode_strategy.c", 1418, c"av1_encode_strategy");
+                    c_assert!(!((*gf_group).update_type[(*cpi).gf_frame_index as usize] as i32
                             == INTNL_OVERLAY_UPDATE as i32)
                             || (*gf_group).update_type[idx as usize] as i32
-                                == INTNL_ARF_UPDATE as i32)
-                    {
-                        crate::platform::ferrisma_assert_fail(
-                            b"IMPLIES(gf_group->update_type[cpi->gf_frame_index] == INTNL_OVERLAY_UPDATE, gf_group->update_type[idx] == INTNL_ARF_UPDATE)\0"
-                                as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/encode_strategy.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            1421 as u32,
-                            (::core::mem::transmute::<
-                                [u8; 20],
-                                [core::ffi::c_char; 20],
-                            >(*b"av1_encode_strategy\0"))
-                                .as_ptr(),
-                        );
-                    } else {
-                    };
+                                == INTNL_ARF_UPDATE as i32, c"IMPLIES(gf_group->update_type[cpi->gf_frame_index] == INTNL_OVERLAY_UPDATE, gf_group->update_type[idx] == INTNL_ARF_UPDATE)", c"upstream/aom/av1/encoder/encode_strategy.c", 1421, c"av1_encode_strategy");
                     if (*gf_group).is_frame_dropped[idx as usize] {
                         frame_params.show_existing_frame = 0;
-                        if cfg!(debug_assertions) as i32 != 0 && (*cpi).is_dropped_frame {
-                            crate::platform::ferrisma_assert_fail(
-                                b"!cpi->is_dropped_frame\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                b"upstream/aom/av1/encoder/encode_strategy.c\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                1426 as u32,
-                                (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                                    *b"av1_encode_strategy\0",
-                                ))
-                                .as_ptr(),
-                            );
-                        } else {
-                        };
+                        c_assert!(
+                            !(*cpi).is_dropped_frame,
+                            c"!cpi->is_dropped_frame",
+                            c"upstream/aom/av1/encoder/encode_strategy.c",
+                            1426,
+                            c"av1_encode_strategy"
+                        );
                         (*cpi).is_dropped_frame = 1 != 0;
                     }
                     break;
@@ -1837,20 +1744,13 @@ pub unsafe extern "C-unwind" fn av1_encode_strategy(
                 ref_frame_map_pairs.as_mut_ptr(),
             );
         } else {
-            if cfg!(debug_assertions) as i32 != 0 && !((*cpi).ref_refresh_index != -1) {
-                crate::platform::ferrisma_assert_fail(
-                    b"cpi->ref_refresh_index != INVALID_IDX\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/encode_strategy.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1680 as u32,
-                    (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                        *b"av1_encode_strategy\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*cpi).ref_refresh_index != -1,
+                c"cpi->ref_refresh_index != INVALID_IDX",
+                c"upstream/aom/av1/encoder/encode_strategy.c",
+                1680,
+                c"av1_encode_strategy"
+            );
             frame_params.refresh_frame_flags = 1 << (*cpi).ref_refresh_index;
         }
         if (*gf_group).is_frame_non_ref[(*cpi).gf_frame_index as usize] {
@@ -1919,20 +1819,13 @@ pub unsafe extern "C-unwind" fn av1_encode_strategy(
         return AOM_CODEC_ERROR as i32;
     }
     if is_psnr_calc_enabled(cpi) != 0 && (*cpi).sf.rt_sf.use_rtc_tf != 0 {
-        if cfg!(debug_assertions) as i32 != 0 && !((*cpi).orig_source.buffer_alloc_sz > 0 as usize)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"cpi->orig_source.buffer_alloc_sz > 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/encode_strategy.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                1748 as u32,
-                (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                    *b"av1_encode_strategy\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*cpi).orig_source.buffer_alloc_sz > 0 as usize,
+            c"cpi->orig_source.buffer_alloc_sz > 0",
+            c"upstream/aom/av1/encoder/encode_strategy.c",
+            1748,
+            c"av1_encode_strategy"
+        );
         (*cpi).source = &raw mut (*cpi).orig_source;
     }
     if is_stat_generation_stage(cpi) == 0 {

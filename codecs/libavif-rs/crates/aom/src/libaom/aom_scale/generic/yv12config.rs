@@ -20,6 +20,7 @@ use crate::aom_dsp::flow_estimation::corner_detect::{
 };
 use crate::aom_dsp::pyramid::{aom_alloc_pyramid, aom_free_pyramid, aom_get_pyramid_alloc_size};
 use crate::aom_mem::aom_mem::{aom_free, aom_memalign};
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::memset;
 
@@ -99,19 +100,13 @@ unsafe extern "C-unwind" fn realloc_frame_buffer_aligned(
         if cb.is_some() {
             let align_addr_extra_size: i32 = 31;
             let external_frame_size: u64 = frame_size.wrapping_add(align_addr_extra_size as u64);
-            if cfg!(debug_assertions) as i32 != 0 && fb.is_null() {
-                crate::platform::ferrisma_assert_fail(
-                    b"fb != NULL\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/aom_scale/generic/yv12config.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    102 as u32,
-                    (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                        *b"realloc_frame_buffer_aligned\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                !fb.is_null(),
+                c"fb != NULL",
+                c"upstream/aom/aom_scale/generic/yv12config.c",
+                102,
+                c"realloc_frame_buffer_aligned"
+            );
             if external_frame_size != external_frame_size as usize as u64 {
                 return AOM_CODEC_MEM_ERROR as i32;
             }

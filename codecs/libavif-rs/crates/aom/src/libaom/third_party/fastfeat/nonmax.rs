@@ -33,6 +33,7 @@
 // Ported from upstream/aom/third_party/fastfeat/nonmax.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{free, malloc};
 
@@ -104,19 +105,13 @@ pub unsafe extern "C-unwind" fn aom_nonmax_suppression(
     while i < sz {
         let score: i32 = *scores.offset(i as isize);
         let pos: xy = *corners.offset(i as isize);
-        if cfg!(debug_assertions) as i32 != 0 && !(pos.y <= last_row) {
-            crate::platform::ferrisma_assert_fail(
-                b"pos.y <= last_row\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/third_party/fastfeat/nonmax.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                107 as u32,
-                (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                    *b"aom_nonmax_suppression\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            pos.y <= last_row,
+            c"pos.y <= last_row",
+            c"upstream/aom/third_party/fastfeat/nonmax.c",
+            107,
+            c"aom_nonmax_suppression"
+        );
         if i > 0 {
             if (*corners.offset((i - 1) as isize)).x == pos.x - 1
                 && (*corners.offset((i - 1) as isize)).y == pos.y

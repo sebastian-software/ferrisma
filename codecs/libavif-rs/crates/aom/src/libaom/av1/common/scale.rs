@@ -12,6 +12,7 @@
 // Ported from upstream/aom/av1/common/scale.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::platform::c_assert;
 use crate::types::*;
 
 #[inline]
@@ -96,16 +97,13 @@ pub unsafe extern "C-unwind" fn av1_setup_scale_factors_for_frame(
 
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn av1_is_scaled(sf: *const scale_factors) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && sf.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"sf != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/scale.h\0" as *const u8 as *const core::ffi::c_char,
-            71 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"av1_is_scaled\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !sf.is_null(),
+        c"sf != NULL",
+        c"upstream/aom/av1/common/scale.h",
+        71,
+        c"av1_is_scaled"
+    );
     return (av1_is_valid_scale(sf) != 0
         && ((*sf).x_scale_fp != REF_NO_SCALE || (*sf).y_scale_fp != REF_NO_SCALE))
         as i32;
@@ -113,16 +111,13 @@ pub(crate) unsafe extern "C-unwind" fn av1_is_scaled(sf: *const scale_factors) -
 
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn av1_is_valid_scale(sf: *const scale_factors) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && sf.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"sf != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/scale.h\0" as *const u8 as *const core::ffi::c_char,
-            65 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"av1_is_valid_scale\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !sf.is_null(),
+        c"sf != NULL",
+        c"upstream/aom/av1/common/scale.h",
+        65,
+        c"av1_is_valid_scale"
+    );
     return ((*sf).x_scale_fp != REF_INVALID_SCALE && (*sf).y_scale_fp != REF_INVALID_SCALE) as i32;
 }
 

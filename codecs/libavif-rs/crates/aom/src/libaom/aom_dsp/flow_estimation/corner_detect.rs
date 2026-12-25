@@ -14,6 +14,7 @@
 
 use crate::aom_dsp::pyramid::aom_compute_pyramid;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free};
+use crate::platform::c_assert;
 use crate::platform::pthread_mutexattr_t;
 use crate::third_party::fastfeat::fast::aom_fast9_detect_nonmax;
 use crate::types::*;
@@ -92,22 +93,13 @@ unsafe extern "C-unwind" fn compute_corner_list(
         );
         let mut i_0: i32 = 0;
         while i_0 < num_corners {
-            if cfg!(debug_assertions) as i32 != 0
-                && !(18 <= *scores.offset(i_0 as isize) && *scores.offset(i_0 as isize) <= 255)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"FAST_BARRIER <= scores[i] && scores[i] <= 255\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/aom_dsp/flow_estimation/corner_detect.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    84 as u32,
-                    (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                        *b"compute_corner_list\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                18 <= *scores.offset(i_0 as isize) && *scores.offset(i_0 as isize) <= 255,
+                c"FAST_BARRIER <= scores[i] && scores[i] <= 255",
+                c"upstream/aom/aom_dsp/flow_estimation/corner_detect.c",
+                84,
+                c"compute_corner_list"
+            );
             histogram[*scores.offset(i_0 as isize) as usize] += 1;
             i_0 += 1;
         }
@@ -123,37 +115,24 @@ unsafe extern "C-unwind" fn compute_corner_list(
                 bucket -= 1;
             }
         }
-        if cfg!(debug_assertions) as i32 != 0 && !(threshold != -1) {
-            crate::platform::ferrisma_assert_fail(
-                b"threshold != -1 && \"Failed to select a valid threshold\"\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/aom_dsp/flow_estimation/corner_detect.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                98 as u32,
-                (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                    *b"compute_corner_list\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            threshold != -1,
+            c"threshold != -1 && \"Failed to select a valid threshold\"",
+            c"upstream/aom/aom_dsp/flow_estimation/corner_detect.c",
+            98,
+            c"compute_corner_list"
+        );
         let mut copied_corners: i32 = 0;
         let mut i_1: i32 = 0;
         while i_1 < num_corners {
             if *scores.offset(i_1 as isize) > threshold {
-                if cfg!(debug_assertions) as i32 != 0 && !(copied_corners < 4096) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"copied_corners < MAX_CORNERS\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/aom_dsp/flow_estimation/corner_detect.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        103 as u32,
-                        (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                            *b"compute_corner_list\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    copied_corners < 4096,
+                    c"copied_corners < MAX_CORNERS",
+                    c"upstream/aom/aom_dsp/flow_estimation/corner_detect.c",
+                    103,
+                    c"compute_corner_list"
+                );
                 (*corners).corners[(2 * copied_corners + 0) as usize] =
                     (*frame_corners_xy.offset(i_1 as isize)).x * (1 << downsample_level);
                 (*corners).corners[(2 * copied_corners + 1) as usize] =
@@ -162,19 +141,13 @@ unsafe extern "C-unwind" fn compute_corner_list(
             }
             i_1 += 1;
         }
-        if cfg!(debug_assertions) as i32 != 0 && !(copied_corners == found_corners) {
-            crate::platform::ferrisma_assert_fail(
-                b"copied_corners == found_corners\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/aom_dsp/flow_estimation/corner_detect.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                111 as u32,
-                (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                    *b"compute_corner_list\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            copied_corners == found_corners,
+            c"copied_corners == found_corners",
+            c"upstream/aom/aom_dsp/flow_estimation/corner_detect.c",
+            111,
+            c"compute_corner_list"
+        );
         (*corners).num_corners = copied_corners;
     }
     free(scores as *mut core::ffi::c_void);
@@ -192,19 +165,13 @@ pub unsafe extern "C-unwind" fn av1_compute_corner_list(
     downsample_level: i32,
     corners: *mut CornerList,
 ) -> bool {
-    if cfg!(debug_assertions) as i32 != 0 && corners.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"corners\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/flow_estimation/corner_detect.c\0" as *const u8
-                as *const core::ffi::c_char,
-            122 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"av1_compute_corner_list\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !corners.is_null(),
+        c"corners",
+        c"upstream/aom/aom_dsp/flow_estimation/corner_detect.c",
+        122,
+        c"av1_compute_corner_list"
+    );
     crate::platform::sync_op(crate::platform::SyncOp::MutexLock(
         &raw mut (*corners).mutex,
     ));
@@ -223,19 +190,13 @@ pub unsafe extern "C-unwind" fn av1_compute_corner_list(
     export_name = "ferrisma_aom_is_corner_list_valid"
 )]
 pub unsafe extern "C-unwind" fn aom_is_corner_list_valid(corners: *mut CornerList) -> bool {
-    if cfg!(debug_assertions) as i32 != 0 && corners.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"corners\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/flow_estimation/corner_detect.c\0" as *const u8
-                as *const core::ffi::c_char,
-            148 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"aom_is_corner_list_valid\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !corners.is_null(),
+        c"corners",
+        c"upstream/aom/aom_dsp/flow_estimation/corner_detect.c",
+        148,
+        c"aom_is_corner_list_valid"
+    );
     crate::platform::sync_op(crate::platform::SyncOp::MutexLock(
         &raw mut (*corners).mutex,
     ));

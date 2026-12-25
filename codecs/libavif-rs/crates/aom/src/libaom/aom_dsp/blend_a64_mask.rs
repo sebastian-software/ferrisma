@@ -13,6 +13,7 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom_dsp::aom_dsp_common::{clip_pixel, negative_to_zero};
+use crate::platform::c_assert;
 use crate::types::*;
 
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -42,86 +43,50 @@ pub unsafe extern "C-unwind" fn aom_lowbd_blend_a64_d16_mask_c(
     let round_offset: i32 = (1 << offset_bits - (*conv_params).round_1)
         + (1 << offset_bits - (*conv_params).round_1 - 1);
     let round_bits: i32 = 2 * FILTER_BITS - (*conv_params).round_0 - (*conv_params).round_1;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!(src0 as *mut core::ffi::c_void == dst as *mut core::ffi::c_void)
-            || src0_stride == dst_stride)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES((void *)src0 == dst, src0_stride == dst_stride)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            49 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"aom_lowbd_blend_a64_d16_mask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!(src1 as *mut core::ffi::c_void == dst as *mut core::ffi::c_void)
-            || src1_stride == dst_stride)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES((void *)src1 == dst, src1_stride == dst_stride)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            50 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"aom_lowbd_blend_a64_d16_mask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(h >= 4) {
-        crate::platform::ferrisma_assert_fail(
-            b"h >= 4\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            52 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"aom_lowbd_blend_a64_d16_mask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(w >= 4) {
-        crate::platform::ferrisma_assert_fail(
-            b"w >= 4\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            53 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"aom_lowbd_blend_a64_d16_mask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(h & h - 1 == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"IS_POWER_OF_TWO(h)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            54 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"aom_lowbd_blend_a64_d16_mask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(w & w - 1 == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"IS_POWER_OF_TWO(w)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            55 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"aom_lowbd_blend_a64_d16_mask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !(src0 as *mut core::ffi::c_void == dst as *mut core::ffi::c_void)
+            || src0_stride == dst_stride,
+        c"IMPLIES((void *)src0 == dst, src0_stride == dst_stride)",
+        c"upstream/aom/aom_dsp/blend_a64_mask.c",
+        49,
+        c"aom_lowbd_blend_a64_d16_mask_c"
+    );
+    c_assert!(
+        !(src1 as *mut core::ffi::c_void == dst as *mut core::ffi::c_void)
+            || src1_stride == dst_stride,
+        c"IMPLIES((void *)src1 == dst, src1_stride == dst_stride)",
+        c"upstream/aom/aom_dsp/blend_a64_mask.c",
+        50,
+        c"aom_lowbd_blend_a64_d16_mask_c"
+    );
+    c_assert!(
+        h >= 4,
+        c"h >= 4",
+        c"upstream/aom/aom_dsp/blend_a64_mask.c",
+        52,
+        c"aom_lowbd_blend_a64_d16_mask_c"
+    );
+    c_assert!(
+        w >= 4,
+        c"w >= 4",
+        c"upstream/aom/aom_dsp/blend_a64_mask.c",
+        53,
+        c"aom_lowbd_blend_a64_d16_mask_c"
+    );
+    c_assert!(
+        h & h - 1 == 0,
+        c"IS_POWER_OF_TWO(h)",
+        c"upstream/aom/aom_dsp/blend_a64_mask.c",
+        54,
+        c"aom_lowbd_blend_a64_d16_mask_c"
+    );
+    c_assert!(
+        w & w - 1 == 0,
+        c"IS_POWER_OF_TWO(w)",
+        c"upstream/aom/aom_dsp/blend_a64_mask.c",
+        55,
+        c"aom_lowbd_blend_a64_d16_mask_c"
+    );
     if subw == 0 && subh == 0 {
         i = 0;
         while i < h {
@@ -291,84 +256,48 @@ pub unsafe extern "C-unwind" fn aom_highbd_blend_a64_d16_mask_c(
         + (1 << offset_bits - (*conv_params).round_1 - 1);
     let round_bits: i32 = 2 * FILTER_BITS - (*conv_params).round_0 - (*conv_params).round_1;
     let mut dst: *mut u16 = ((dst_8 as usize) << 1) as *mut u16;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!(src0 == dst as *const CONV_BUF_TYPE) || src0_stride == dst_stride)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(src0 == dst, src0_stride == dst_stride)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            136 as u32,
-            (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
-                *b"aom_highbd_blend_a64_d16_mask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!(src1 == dst as *const CONV_BUF_TYPE) || src1_stride == dst_stride)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(src1 == dst, src1_stride == dst_stride)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            137 as u32,
-            (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
-                *b"aom_highbd_blend_a64_d16_mask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(h >= 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"h >= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            139 as u32,
-            (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
-                *b"aom_highbd_blend_a64_d16_mask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(w >= 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"w >= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            140 as u32,
-            (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
-                *b"aom_highbd_blend_a64_d16_mask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(h & h - 1 == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"IS_POWER_OF_TWO(h)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            141 as u32,
-            (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
-                *b"aom_highbd_blend_a64_d16_mask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(w & w - 1 == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"IS_POWER_OF_TWO(w)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            142 as u32,
-            (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
-                *b"aom_highbd_blend_a64_d16_mask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !(src0 == dst as *const CONV_BUF_TYPE) || src0_stride == dst_stride,
+        c"IMPLIES(src0 == dst, src0_stride == dst_stride)",
+        c"upstream/aom/aom_dsp/blend_a64_mask.c",
+        136,
+        c"aom_highbd_blend_a64_d16_mask_c"
+    );
+    c_assert!(
+        !(src1 == dst as *const CONV_BUF_TYPE) || src1_stride == dst_stride,
+        c"IMPLIES(src1 == dst, src1_stride == dst_stride)",
+        c"upstream/aom/aom_dsp/blend_a64_mask.c",
+        137,
+        c"aom_highbd_blend_a64_d16_mask_c"
+    );
+    c_assert!(
+        h >= 1,
+        c"h >= 1",
+        c"upstream/aom/aom_dsp/blend_a64_mask.c",
+        139,
+        c"aom_highbd_blend_a64_d16_mask_c"
+    );
+    c_assert!(
+        w >= 1,
+        c"w >= 1",
+        c"upstream/aom/aom_dsp/blend_a64_mask.c",
+        140,
+        c"aom_highbd_blend_a64_d16_mask_c"
+    );
+    c_assert!(
+        h & h - 1 == 0,
+        c"IS_POWER_OF_TWO(h)",
+        c"upstream/aom/aom_dsp/blend_a64_mask.c",
+        141,
+        c"aom_highbd_blend_a64_d16_mask_c"
+    );
+    c_assert!(
+        w & w - 1 == 0,
+        c"IS_POWER_OF_TWO(w)",
+        c"upstream/aom/aom_dsp/blend_a64_mask.c",
+        142,
+        c"aom_highbd_blend_a64_d16_mask_c"
+    );
     let mut saturation_value: u32 = 0;
     match bd {
         10 => {
@@ -519,84 +448,48 @@ pub unsafe extern "C-unwind" fn aom_blend_a64_mask_c(
 ) {
     let mut i: i32 = 0;
     let mut j: i32 = 0;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!(src0 == dst as *const u8) || src0_stride == dst_stride)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(src0 == dst, src0_stride == dst_stride)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            236 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"aom_blend_a64_mask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!(src1 == dst as *const u8) || src1_stride == dst_stride)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(src1 == dst, src1_stride == dst_stride)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            237 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"aom_blend_a64_mask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(h >= 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"h >= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            239 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"aom_blend_a64_mask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(w >= 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"w >= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            240 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"aom_blend_a64_mask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(h & h - 1 == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"IS_POWER_OF_TWO(h)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            241 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"aom_blend_a64_mask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(w & w - 1 == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"IS_POWER_OF_TWO(w)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            242 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"aom_blend_a64_mask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !(src0 == dst as *const u8) || src0_stride == dst_stride,
+        c"IMPLIES(src0 == dst, src0_stride == dst_stride)",
+        c"upstream/aom/aom_dsp/blend_a64_mask.c",
+        236,
+        c"aom_blend_a64_mask_c"
+    );
+    c_assert!(
+        !(src1 == dst as *const u8) || src1_stride == dst_stride,
+        c"IMPLIES(src1 == dst, src1_stride == dst_stride)",
+        c"upstream/aom/aom_dsp/blend_a64_mask.c",
+        237,
+        c"aom_blend_a64_mask_c"
+    );
+    c_assert!(
+        h >= 1,
+        c"h >= 1",
+        c"upstream/aom/aom_dsp/blend_a64_mask.c",
+        239,
+        c"aom_blend_a64_mask_c"
+    );
+    c_assert!(
+        w >= 1,
+        c"w >= 1",
+        c"upstream/aom/aom_dsp/blend_a64_mask.c",
+        240,
+        c"aom_blend_a64_mask_c"
+    );
+    c_assert!(
+        h & h - 1 == 0,
+        c"IS_POWER_OF_TWO(h)",
+        c"upstream/aom/aom_dsp/blend_a64_mask.c",
+        241,
+        c"aom_blend_a64_mask_c"
+    );
+    c_assert!(
+        w & w - 1 == 0,
+        c"IS_POWER_OF_TWO(w)",
+        c"upstream/aom/aom_dsp/blend_a64_mask.c",
+        242,
+        c"aom_blend_a64_mask_c"
+    );
     if subw == 0 && subh == 0 {
         i = 0;
         while i < h {
@@ -753,96 +646,55 @@ pub unsafe extern "C-unwind" fn aom_highbd_blend_a64_mask_c(
     let dst: *mut u16 = ((dst_8 as usize) << 1) as *mut u16;
     let src0: *const u16 = ((src0_8 as usize) << 1) as *mut u16;
     let src1: *const u16 = ((src1_8 as usize) << 1) as *mut u16;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!(src0 == dst as *const u16) || src0_stride == dst_stride)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(src0 == dst, src0_stride == dst_stride)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            298 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"aom_highbd_blend_a64_mask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!(src1 == dst as *const u16) || src1_stride == dst_stride)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(src1 == dst, src1_stride == dst_stride)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            299 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"aom_highbd_blend_a64_mask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(h >= 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"h >= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            301 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"aom_highbd_blend_a64_mask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(w >= 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"w >= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            302 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"aom_highbd_blend_a64_mask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(h & h - 1 == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"IS_POWER_OF_TWO(h)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            303 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"aom_highbd_blend_a64_mask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(w & w - 1 == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"IS_POWER_OF_TWO(w)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            304 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"aom_highbd_blend_a64_mask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(bd == 8 || bd == 10 || bd == 12) {
-        crate::platform::ferrisma_assert_fail(
-            b"bd == 8 || bd == 10 || bd == 12\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            306 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"aom_highbd_blend_a64_mask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !(src0 == dst as *const u16) || src0_stride == dst_stride,
+        c"IMPLIES(src0 == dst, src0_stride == dst_stride)",
+        c"upstream/aom/aom_dsp/blend_a64_mask.c",
+        298,
+        c"aom_highbd_blend_a64_mask_c"
+    );
+    c_assert!(
+        !(src1 == dst as *const u16) || src1_stride == dst_stride,
+        c"IMPLIES(src1 == dst, src1_stride == dst_stride)",
+        c"upstream/aom/aom_dsp/blend_a64_mask.c",
+        299,
+        c"aom_highbd_blend_a64_mask_c"
+    );
+    c_assert!(
+        h >= 1,
+        c"h >= 1",
+        c"upstream/aom/aom_dsp/blend_a64_mask.c",
+        301,
+        c"aom_highbd_blend_a64_mask_c"
+    );
+    c_assert!(
+        w >= 1,
+        c"w >= 1",
+        c"upstream/aom/aom_dsp/blend_a64_mask.c",
+        302,
+        c"aom_highbd_blend_a64_mask_c"
+    );
+    c_assert!(
+        h & h - 1 == 0,
+        c"IS_POWER_OF_TWO(h)",
+        c"upstream/aom/aom_dsp/blend_a64_mask.c",
+        303,
+        c"aom_highbd_blend_a64_mask_c"
+    );
+    c_assert!(
+        w & w - 1 == 0,
+        c"IS_POWER_OF_TWO(w)",
+        c"upstream/aom/aom_dsp/blend_a64_mask.c",
+        304,
+        c"aom_highbd_blend_a64_mask_c"
+    );
+    c_assert!(
+        bd == 8 || bd == 10 || bd == 12,
+        c"bd == 8 || bd == 10 || bd == 12",
+        c"upstream/aom/aom_dsp/blend_a64_mask.c",
+        306,
+        c"aom_highbd_blend_a64_mask_c"
+    );
     if subw == 0 && subh == 0 {
         i = 0;
         while i < h {

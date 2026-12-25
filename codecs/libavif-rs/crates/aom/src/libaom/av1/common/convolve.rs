@@ -18,6 +18,7 @@ use crate::aom_dsp::aom_convolve::{
 };
 use crate::aom_dsp::aom_dsp_common::{clamp, clip_pixel, clip_pixel_highbd};
 use crate::av1::common::filter::av1_get_interp_filter_subpel_kernel;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::memset;
 
@@ -46,19 +47,13 @@ pub unsafe extern "C-unwind" fn av1_convolve_horiz_rs_c(
             let src_x: *const u8 =
                 &*src.offset((x_qn >> RS_SCALE_SUBPEL_BITS) as isize) as *const u8;
             let x_filter_idx: i32 = (x_qn & RS_SCALE_SUBPEL_MASK) >> RS_SCALE_EXTRA_BITS;
-            if cfg!(debug_assertions) as i32 != 0 && !(x_filter_idx <= (1 << 6) - 1) {
-                crate::platform::ferrisma_assert_fail(
-                    b"x_filter_idx <= RS_SUBPEL_MASK\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/convolve.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    37 as u32,
-                    (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                        *b"av1_convolve_horiz_rs_c\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                x_filter_idx <= (1 << 6) - 1,
+                c"x_filter_idx <= RS_SUBPEL_MASK",
+                c"upstream/aom/av1/common/convolve.c",
+                37,
+                c"av1_convolve_horiz_rs_c"
+            );
             let x_filter: *const i16 =
                 &*x_filters.offset((x_filter_idx * UPSCALE_NORMATIVE_TAPS) as isize) as *const i16;
             let mut sum: i32 = 0;
@@ -102,19 +97,13 @@ pub unsafe extern "C-unwind" fn av1_highbd_convolve_horiz_rs_c(
             let src_x: *const u16 =
                 &*src.offset((x_qn >> RS_SCALE_SUBPEL_BITS) as isize) as *const u16;
             let x_filter_idx: i32 = (x_qn & RS_SCALE_SUBPEL_MASK) >> RS_SCALE_EXTRA_BITS;
-            if cfg!(debug_assertions) as i32 != 0 && !(x_filter_idx <= (1 << 6) - 1) {
-                crate::platform::ferrisma_assert_fail(
-                    b"x_filter_idx <= RS_SUBPEL_MASK\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/convolve.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    63 as u32,
-                    (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                        *b"av1_highbd_convolve_horiz_rs_c\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                x_filter_idx <= (1 << 6) - 1,
+                c"x_filter_idx <= RS_SUBPEL_MASK",
+                c"upstream/aom/av1/common/convolve.c",
+                63,
+                c"av1_highbd_convolve_horiz_rs_c"
+            );
             let x_filter: *const i16 =
                 &*x_filters.offset((x_filter_idx * UPSCALE_NORMATIVE_TAPS) as isize) as *const i16;
             let mut sum: i32 = 0;
@@ -150,18 +139,13 @@ pub unsafe extern "C-unwind" fn av1_convolve_2d_sr_c(
     let mut im_block: [i16; 17792] = [0; 17792];
     let im_h: i32 = h + (*filter_params_y).taps as i32 - 1;
     let im_stride: i32 = w;
-    if cfg!(debug_assertions) as i32 != 0 && !(w <= 1 << 7 && h <= 1 << 7) {
-        crate::platform::ferrisma_assert_fail(
-            b"w <= MAX_SB_SIZE && h <= MAX_SB_SIZE\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            87 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"av1_convolve_2d_sr_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        w <= 1 << 7 && h <= 1 << 7,
+        c"w <= MAX_SB_SIZE && h <= MAX_SB_SIZE",
+        c"upstream/aom/av1/common/convolve.c",
+        87,
+        c"av1_convolve_2d_sr_c"
+    );
     let fo_vert: i32 = (*filter_params_y).taps as i32 / 2 - 1;
     let fo_horiz: i32 = (*filter_params_x).taps as i32 / 2 - 1;
     let bd: i32 = 8;
@@ -182,23 +166,13 @@ pub unsafe extern "C-unwind" fn av1_convolve_2d_sr_c(
                     as i32;
                 k += 1;
             }
-            if cfg!(debug_assertions) as i32 != 0
-                && !((*filter_params_x).taps as i32 > 8 || 0 <= sum && sum < 1 << bd + 7 + 1)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"filter_params_x->taps > 8 || (0 <= sum && sum < (1 << (bd + FILTER_BITS + 1)))\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/convolve.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    110 as u32,
-                    (::core::mem::transmute::<
-                        [u8; 21],
-                        [core::ffi::c_char; 21],
-                    >(*b"av1_convolve_2d_sr_c\0"))
-                        .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*filter_params_x).taps as i32 > 8 || 0 <= sum && sum < 1 << bd + 7 + 1,
+                c"filter_params_x->taps > 8 || (0 <= sum && sum < (1 << (bd + FILTER_BITS + 1)))",
+                c"upstream/aom/av1/common/convolve.c",
+                110,
+                c"av1_convolve_2d_sr_c"
+            );
             im_block[(y * im_stride + x) as usize] =
                 (sum + (1 << (*conv_params).round_0 >> 1) >> (*conv_params).round_0) as i16;
             x += 1;
@@ -222,23 +196,13 @@ pub unsafe extern "C-unwind" fn av1_convolve_2d_sr_c(
                             as i32) as i32;
                 k_0 += 1;
             }
-            if cfg!(debug_assertions) as i32 != 0
-                && !((*filter_params_y).taps as i32 > 8
-                    || 0 <= sum_0 && sum_0 < 1 << offset_bits + 2)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"filter_params_y->taps > 8 || (0 <= sum && sum < (1 << (offset_bits + 2)))\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/convolve.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    128 as u32,
-                    (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                        *b"av1_convolve_2d_sr_c\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*filter_params_y).taps as i32 > 8 || 0 <= sum_0 && sum_0 < 1 << offset_bits + 2,
+                c"filter_params_y->taps > 8 || (0 <= sum && sum < (1 << (offset_bits + 2)))",
+                c"upstream/aom/av1/common/convolve.c",
+                128,
+                c"av1_convolve_2d_sr_c"
+            );
             let res: i16 = ((sum_0 + (1 << (*conv_params).round_1 >> 1) >> (*conv_params).round_1)
                 - ((1 << offset_bits - (*conv_params).round_1)
                     + (1 << offset_bits - (*conv_params).round_1 - 1)))
@@ -300,36 +264,15 @@ pub unsafe extern "C-unwind" fn av1_convolve_x_sr_c(
 ) {
     let fo_horiz: i32 = (*filter_params_x).taps as i32 / 2 - 1;
     let bits: i32 = FILTER_BITS - (*conv_params).round_0;
-    if cfg!(debug_assertions) as i32 != 0 && !(bits >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"bits >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            165 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"av1_convolve_x_sr_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(7 - (*conv_params).round_1 >= 0
-            || (*conv_params).round_0 + (*conv_params).round_1 == 2 * 7)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"(FILTER_BITS - conv_params->round_1) >= 0 || ((conv_params->round_0 + conv_params->round_1) == 2 * FILTER_BITS)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8
-                as *const core::ffi::c_char,
-            167 as u32,
-            (::core::mem::transmute::<
-                [u8; 20],
-                [core::ffi::c_char; 20],
-            >(*b"av1_convolve_x_sr_c\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        bits >= 0,
+        c"bits >= 0",
+        c"upstream/aom/av1/common/convolve.c",
+        165,
+        c"av1_convolve_x_sr_c"
+    );
+    c_assert!(7 - (*conv_params).round_1 >= 0
+            || (*conv_params).round_0 + (*conv_params).round_1 == 2 * 7, c"(FILTER_BITS - conv_params->round_1) >= 0 || ((conv_params->round_0 + conv_params->round_1) == 2 * FILTER_BITS)", c"upstream/aom/av1/common/convolve.c", 167, c"av1_convolve_x_sr_c");
     let x_filter: *const i16 =
         av1_get_interp_filter_subpel_kernel(filter_params_x, subpel_x_qn & SUBPEL_MASK);
     let mut y: i32 = 0;
@@ -371,75 +314,44 @@ pub unsafe extern "C-unwind" fn av1_convolve_2d_sr_intrabc_c(
     subpel_y_qn: i32,
     conv_params: *mut ConvolveParams,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(subpel_x_qn == 8) {
-        crate::platform::ferrisma_assert_fail(
-            b"subpel_x_qn == 8\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            198 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"av1_convolve_2d_sr_intrabc_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(subpel_y_qn == 8) {
-        crate::platform::ferrisma_assert_fail(
-            b"subpel_y_qn == 8\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            199 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"av1_convolve_2d_sr_intrabc_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*filter_params_x).taps as i32 == 2 && (*filter_params_y).taps as i32 == 2)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"filter_params_x->taps == 2 && filter_params_y->taps == 2\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            200 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"av1_convolve_2d_sr_intrabc_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*conv_params).round_0 + (*conv_params).round_1 == 2 * 7)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"(conv_params->round_0 + conv_params->round_1) == 2 * FILTER_BITS\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            201 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"av1_convolve_2d_sr_intrabc_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        subpel_x_qn == 8,
+        c"subpel_x_qn == 8",
+        c"upstream/aom/av1/common/convolve.c",
+        198,
+        c"av1_convolve_2d_sr_intrabc_c"
+    );
+    c_assert!(
+        subpel_y_qn == 8,
+        c"subpel_y_qn == 8",
+        c"upstream/aom/av1/common/convolve.c",
+        199,
+        c"av1_convolve_2d_sr_intrabc_c"
+    );
+    c_assert!(
+        (*filter_params_x).taps as i32 == 2 && (*filter_params_y).taps as i32 == 2,
+        c"filter_params_x->taps == 2 && filter_params_y->taps == 2",
+        c"upstream/aom/av1/common/convolve.c",
+        200,
+        c"av1_convolve_2d_sr_intrabc_c"
+    );
+    c_assert!(
+        (*conv_params).round_0 + (*conv_params).round_1 == 2 * 7,
+        c"(conv_params->round_0 + conv_params->round_1) == 2 * FILTER_BITS",
+        c"upstream/aom/av1/common/convolve.c",
+        201,
+        c"av1_convolve_2d_sr_intrabc_c"
+    );
     let mut im_block: [i16; 17792] = [0; 17792];
     let im_h: i32 = h + 1;
     let im_stride: i32 = w;
-    if cfg!(debug_assertions) as i32 != 0 && !(w <= 1 << 7 && h <= 1 << 7) {
-        crate::platform::ferrisma_assert_fail(
-            b"w <= MAX_SB_SIZE && h <= MAX_SB_SIZE\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            211 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"av1_convolve_2d_sr_intrabc_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        w <= 1 << 7 && h <= 1 << 7,
+        c"w <= MAX_SB_SIZE && h <= MAX_SB_SIZE",
+        c"upstream/aom/av1/common/convolve.c",
+        211,
+        c"av1_convolve_2d_sr_intrabc_c"
+    );
     let bd: i32 = 8;
     let mut im: *mut i16 = im_block.as_mut_ptr();
     let mut y: i32 = 0;
@@ -448,19 +360,13 @@ pub unsafe extern "C-unwind" fn av1_convolve_2d_sr_intrabc_c(
         while x < w {
             let sum: i32 =
                 (1 << bd) + *src.offset(x as isize) as i32 + *src.offset((x + 1) as isize) as i32;
-            if cfg!(debug_assertions) as i32 != 0 && !(0 <= sum && sum < 1 << bd + 2) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 <= sum && sum < (1 << (bd + 2))\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/convolve.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    220 as u32,
-                    (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                        *b"av1_convolve_2d_sr_intrabc_c\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                0 <= sum && sum < 1 << bd + 2,
+                c"0 <= sum && sum < (1 << (bd + 2))",
+                c"upstream/aom/av1/common/convolve.c",
+                220,
+                c"av1_convolve_2d_sr_intrabc_c"
+            );
             *im.offset(x as isize) = sum as i16;
             x += 1;
         }
@@ -476,19 +382,13 @@ pub unsafe extern "C-unwind" fn av1_convolve_2d_sr_intrabc_c(
             let sum_0: i32 = (1 << bd + 2)
                 + *src_vert.offset(x_0 as isize) as i32
                 + *src_vert.offset((im_stride + x_0) as isize) as i32;
-            if cfg!(debug_assertions) as i32 != 0 && !(0 <= sum_0 && sum_0 < 1 << bd + 4) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 <= sum && sum < (1 << (bd + 4))\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/convolve.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    234 as u32,
-                    (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                        *b"av1_convolve_2d_sr_intrabc_c\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                0 <= sum_0 && sum_0 < 1 << bd + 4,
+                c"0 <= sum && sum < (1 << (bd + 4))",
+                c"upstream/aom/av1/common/convolve.c",
+                234,
+                c"av1_convolve_2d_sr_intrabc_c"
+            );
             let res: i16 = ((sum_0 + (1 << 2 >> 1) >> 2) - ((1 << bd) + (1 << bd - 1))) as i16;
             *dst.offset(x_0 as isize) = clip_pixel(res as i32);
             x_0 += 1;
@@ -513,30 +413,20 @@ pub unsafe extern "C-unwind" fn av1_convolve_y_sr_intrabc_c(
     filter_params_y: *const InterpFilterParams,
     subpel_y_qn: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(subpel_y_qn == 8) {
-        crate::platform::ferrisma_assert_fail(
-            b"subpel_y_qn == 8\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            250 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"av1_convolve_y_sr_intrabc_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*filter_params_y).taps as i32 == 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"filter_params_y->taps == 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            251 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"av1_convolve_y_sr_intrabc_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        subpel_y_qn == 8,
+        c"subpel_y_qn == 8",
+        c"upstream/aom/av1/common/convolve.c",
+        250,
+        c"av1_convolve_y_sr_intrabc_c"
+    );
+    c_assert!(
+        (*filter_params_y).taps as i32 == 2,
+        c"filter_params_y->taps == 2",
+        c"upstream/aom/av1/common/convolve.c",
+        251,
+        c"av1_convolve_y_sr_intrabc_c"
+    );
     let mut y: i32 = 0;
     while y < h {
         let mut x: i32 = 0;
@@ -567,45 +457,27 @@ pub unsafe extern "C-unwind" fn av1_convolve_x_sr_intrabc_c(
     subpel_x_qn: i32,
     conv_params: *mut ConvolveParams,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(subpel_x_qn == 8) {
-        crate::platform::ferrisma_assert_fail(
-            b"subpel_x_qn == 8\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            274 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"av1_convolve_x_sr_intrabc_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*filter_params_x).taps as i32 == 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"filter_params_x->taps == 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            275 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"av1_convolve_x_sr_intrabc_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*conv_params).round_0 + (*conv_params).round_1 == 2 * 7)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"(conv_params->round_0 + conv_params->round_1) == 2 * FILTER_BITS\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            276 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"av1_convolve_x_sr_intrabc_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        subpel_x_qn == 8,
+        c"subpel_x_qn == 8",
+        c"upstream/aom/av1/common/convolve.c",
+        274,
+        c"av1_convolve_x_sr_intrabc_c"
+    );
+    c_assert!(
+        (*filter_params_x).taps as i32 == 2,
+        c"filter_params_x->taps == 2",
+        c"upstream/aom/av1/common/convolve.c",
+        275,
+        c"av1_convolve_x_sr_intrabc_c"
+    );
+    c_assert!(
+        (*conv_params).round_0 + (*conv_params).round_1 == 2 * 7,
+        c"(conv_params->round_0 + conv_params->round_1) == 2 * FILTER_BITS",
+        c"upstream/aom/av1/common/convolve.c",
+        276,
+        c"av1_convolve_x_sr_intrabc_c"
+    );
     let mut y: i32 = 0;
     while y < h {
         let mut x: i32 = 0;
@@ -662,23 +534,13 @@ pub unsafe extern "C-unwind" fn av1_dist_wtd_convolve_2d_c(
                     as i32;
                 k += 1;
             }
-            if cfg!(debug_assertions) as i32 != 0
-                && !((*filter_params_x).taps as i32 > 8 || 0 <= sum && sum < 1 << bd + 7 + 1)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"filter_params_x->taps > 8 || (0 <= sum && sum < (1 << (bd + FILTER_BITS + 1)))\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/convolve.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    321 as u32,
-                    (::core::mem::transmute::<
-                        [u8; 27],
-                        [core::ffi::c_char; 27],
-                    >(*b"av1_dist_wtd_convolve_2d_c\0"))
-                        .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*filter_params_x).taps as i32 > 8 || 0 <= sum && sum < 1 << bd + 7 + 1,
+                c"filter_params_x->taps > 8 || (0 <= sum && sum < (1 << (bd + FILTER_BITS + 1)))",
+                c"upstream/aom/av1/common/convolve.c",
+                321,
+                c"av1_dist_wtd_convolve_2d_c"
+            );
             im_block[(y * im_stride + x) as usize] =
                 (sum + (1 << (*conv_params).round_0 >> 1) >> (*conv_params).round_0) as i16;
             x += 1;
@@ -702,23 +564,13 @@ pub unsafe extern "C-unwind" fn av1_dist_wtd_convolve_2d_c(
                             as i32) as i32;
                 k_0 += 1;
             }
-            if cfg!(debug_assertions) as i32 != 0
-                && !((*filter_params_y).taps as i32 > 8
-                    || 0 <= sum_0 && sum_0 < 1 << offset_bits + 2)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"filter_params_y->taps > 8 || (0 <= sum && sum < (1 << (offset_bits + 2)))\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/convolve.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    339 as u32,
-                    (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                        *b"av1_dist_wtd_convolve_2d_c\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*filter_params_y).taps as i32 > 8 || 0 <= sum_0 && sum_0 < 1 << offset_bits + 2,
+                c"filter_params_y->taps > 8 || (0 <= sum && sum < (1 << (offset_bits + 2)))",
+                c"upstream/aom/av1/common/convolve.c",
+                339,
+                c"av1_dist_wtd_convolve_2d_c"
+            );
             let res: CONV_BUF_TYPE = (sum_0 + (1 << (*conv_params).round_1 >> 1)
                 >> (*conv_params).round_1) as CONV_BUF_TYPE;
             if (*conv_params).do_average != 0 {
@@ -948,18 +800,13 @@ pub unsafe extern "C-unwind" fn av1_convolve_2d_scale_c(
     let dst16: *mut CONV_BUF_TYPE = (*conv_params).dst;
     let dst16_stride: i32 = (*conv_params).dst_stride;
     let bits: i32 = FILTER_BITS * 2 - (*conv_params).round_0 - (*conv_params).round_1;
-    if cfg!(debug_assertions) as i32 != 0 && !(bits >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"bits >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            504 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"av1_convolve_2d_scale_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        bits >= 0,
+        c"bits >= 0",
+        c"upstream/aom/av1/common/convolve.c",
+        504,
+        c"av1_convolve_2d_scale_c"
+    );
     let im_stride: i32 = w;
     let fo_vert: i32 = (*filter_params_y).taps as i32 / 2 - 1;
     let fo_horiz: i32 = (*filter_params_x).taps as i32 / 2 - 1;
@@ -973,19 +820,13 @@ pub unsafe extern "C-unwind" fn av1_convolve_2d_scale_c(
             let src_x: *const u8 =
                 &*src_horiz.offset((x_qn >> SCALE_SUBPEL_BITS) as isize) as *const u8;
             let x_filter_idx: i32 = (x_qn & SCALE_SUBPEL_MASK) >> SCALE_EXTRA_BITS;
-            if cfg!(debug_assertions) as i32 != 0 && !(x_filter_idx < 1 << 4) {
-                crate::platform::ferrisma_assert_fail(
-                    b"x_filter_idx < SUBPEL_SHIFTS\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/convolve.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    517 as u32,
-                    (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                        *b"av1_convolve_2d_scale_c\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                x_filter_idx < 1 << 4,
+                c"x_filter_idx < SUBPEL_SHIFTS",
+                c"upstream/aom/av1/common/convolve.c",
+                517,
+                c"av1_convolve_2d_scale_c"
+            );
             let x_filter: *const i16 =
                 av1_get_interp_filter_subpel_kernel(filter_params_x, x_filter_idx);
             let mut sum: i32 = 1 << bd + FILTER_BITS - 1;
@@ -997,23 +838,13 @@ pub unsafe extern "C-unwind" fn av1_convolve_2d_scale_c(
                     as i32;
                 k += 1;
             }
-            if cfg!(debug_assertions) as i32 != 0
-                && !((*filter_params_x).taps as i32 > 8 || 0 <= sum && sum < 1 << bd + 7 + 1)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"filter_params_x->taps > 8 || (0 <= sum && sum < (1 << (bd + FILTER_BITS + 1)))\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/convolve.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    525 as u32,
-                    (::core::mem::transmute::<
-                        [u8; 24],
-                        [core::ffi::c_char; 24],
-                    >(*b"av1_convolve_2d_scale_c\0"))
-                        .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*filter_params_x).taps as i32 > 8 || 0 <= sum && sum < 1 << bd + 7 + 1,
+                c"filter_params_x->taps > 8 || (0 <= sum && sum < (1 << (bd + FILTER_BITS + 1)))",
+                c"upstream/aom/av1/common/convolve.c",
+                525,
+                c"av1_convolve_2d_scale_c"
+            );
             im_block[(y * im_stride + x) as usize] =
                 (sum + (1 << (*conv_params).round_0 >> 1) >> (*conv_params).round_0) as i16;
             x += 1;
@@ -1033,19 +864,13 @@ pub unsafe extern "C-unwind" fn av1_convolve_2d_scale_c(
                 .offset(((y_qn >> SCALE_SUBPEL_BITS) * im_stride) as isize)
                 as *mut i16;
             let y_filter_idx: i32 = (y_qn & SCALE_SUBPEL_MASK) >> SCALE_EXTRA_BITS;
-            if cfg!(debug_assertions) as i32 != 0 && !(y_filter_idx < 1 << 4) {
-                crate::platform::ferrisma_assert_fail(
-                    b"y_filter_idx < SUBPEL_SHIFTS\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/convolve.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    540 as u32,
-                    (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                        *b"av1_convolve_2d_scale_c\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                y_filter_idx < 1 << 4,
+                c"y_filter_idx < SUBPEL_SHIFTS",
+                c"upstream/aom/av1/common/convolve.c",
+                540,
+                c"av1_convolve_2d_scale_c"
+            );
             let y_filter: *const i16 =
                 av1_get_interp_filter_subpel_kernel(filter_params_y, y_filter_idx);
             let mut sum_0: i32 = 1 << offset_bits;
@@ -1057,23 +882,13 @@ pub unsafe extern "C-unwind" fn av1_convolve_2d_scale_c(
                     as i32;
                 k_0 += 1;
             }
-            if cfg!(debug_assertions) as i32 != 0
-                && !((*filter_params_y).taps as i32 > 8
-                    || 0 <= sum_0 && sum_0 < 1 << offset_bits + 2)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"filter_params_y->taps > 8 || (0 <= sum && sum < (1 << (offset_bits + 2)))\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/convolve.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    548 as u32,
-                    (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                        *b"av1_convolve_2d_scale_c\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*filter_params_y).taps as i32 > 8 || 0 <= sum_0 && sum_0 < 1 << offset_bits + 2,
+                c"filter_params_y->taps > 8 || (0 <= sum && sum < (1 << (offset_bits + 2)))",
+                c"upstream/aom/av1/common/convolve.c",
+                548,
+                c"av1_convolve_2d_scale_c"
+            );
             let res: CONV_BUF_TYPE = (sum_0 + (1 << (*conv_params).round_1 >> 1)
                 >> (*conv_params).round_1) as CONV_BUF_TYPE;
             if (*conv_params).is_compound != 0 {
@@ -1125,18 +940,13 @@ unsafe extern "C-unwind" fn convolve_2d_scale_wrapper(
     conv_params: *mut ConvolveParams,
 ) {
     if (*conv_params).is_compound != 0 {
-        if cfg!(debug_assertions) as i32 != 0 && ((*conv_params).dst).is_null() {
-            crate::platform::ferrisma_assert_fail(
-                b"conv_params->dst != NULL\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-                585 as u32,
-                (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                    *b"convolve_2d_scale_wrapper\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            !((*conv_params).dst).is_null(),
+            c"conv_params->dst != NULL",
+            c"upstream/aom/av1/common/convolve.c",
+            585,
+            c"convolve_2d_scale_wrapper"
+        );
     }
     av1_convolve_2d_scale_c(
         src,
@@ -1196,18 +1006,13 @@ unsafe extern "C-unwind" fn convolve_2d_facade_compound(
             conv_params,
         );
     } else {
-        if cfg!(debug_assertions) as i32 != 0 && !(need_y as i32 != 0 && need_x as i32 != 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"need_y && need_x\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-                609 as u32,
-                (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                    *b"convolve_2d_facade_compound\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            need_y as i32 != 0 && need_x as i32 != 0,
+            c"need_y && need_x",
+            c"upstream/aom/av1/common/convolve.c",
+            609,
+            c"convolve_2d_facade_compound"
+        );
         av1_dist_wtd_convolve_2d_c(
             src,
             src_stride,
@@ -1264,18 +1069,13 @@ unsafe extern "C-unwind" fn convolve_2d_facade_single(
             subpel_y_qn,
         );
     } else {
-        if cfg!(debug_assertions) as i32 != 0 && !(need_x as i32 != 0 && need_y as i32 != 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"need_x && need_y\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-                632 as u32,
-                (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                    *b"convolve_2d_facade_single\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            need_x as i32 != 0 && need_y as i32 != 0,
+            c"need_x && need_y",
+            c"upstream/aom/av1/common/convolve.c",
+            632,
+            c"convolve_2d_facade_single"
+        );
         av1_convolve_2d_sr_c(
             src,
             src_stride,
@@ -1314,33 +1114,20 @@ pub unsafe extern "C-unwind" fn av1_convolve_2d_facade(
     let filter_params_x: *const InterpFilterParams = *interp_filters.offset(0);
     let filter_params_y: *const InterpFilterParams = *interp_filters.offset(1);
     if (*filter_params_x).taps as i32 == 2 || (*filter_params_y).taps as i32 == 2 {
-        if cfg!(debug_assertions) as i32 != 0
-            && !((*filter_params_x).taps as i32 == 2 && (*filter_params_y).taps as i32 == 2)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"filter_params_x->taps == 2 && filter_params_y->taps == 2\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-                655 as u32,
-                (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                    *b"av1_convolve_2d_facade\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-        if cfg!(debug_assertions) as i32 != 0 && scaled != 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"!scaled\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-                656 as u32,
-                (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                    *b"av1_convolve_2d_facade\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*filter_params_x).taps as i32 == 2 && (*filter_params_y).taps as i32 == 2,
+            c"filter_params_x->taps == 2 && filter_params_y->taps == 2",
+            c"upstream/aom/av1/common/convolve.c",
+            655,
+            c"av1_convolve_2d_facade"
+        );
+        c_assert!(
+            scaled == 0,
+            c"!scaled",
+            c"upstream/aom/av1/common/convolve.c",
+            656,
+            c"av1_convolve_2d_facade"
+        );
         if subpel_x_qn != 0 && subpel_y_qn != 0 {
             av1_convolve_2d_sr_intrabc_c(
                 src,
@@ -1448,36 +1235,15 @@ pub unsafe extern "C-unwind" fn av1_highbd_convolve_x_sr_c(
 ) {
     let fo_horiz: i32 = (*filter_params_x).taps as i32 / 2 - 1;
     let bits: i32 = FILTER_BITS - (*conv_params).round_0;
-    if cfg!(debug_assertions) as i32 != 0 && !(bits >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"bits >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            697 as u32,
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"av1_highbd_convolve_x_sr_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(7 - (*conv_params).round_1 >= 0
-            || (*conv_params).round_0 + (*conv_params).round_1 == 2 * 7)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"(FILTER_BITS - conv_params->round_1) >= 0 || ((conv_params->round_0 + conv_params->round_1) == 2 * FILTER_BITS)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8
-                as *const core::ffi::c_char,
-            699 as u32,
-            (::core::mem::transmute::<
-                [u8; 27],
-                [core::ffi::c_char; 27],
-            >(*b"av1_highbd_convolve_x_sr_c\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        bits >= 0,
+        c"bits >= 0",
+        c"upstream/aom/av1/common/convolve.c",
+        697,
+        c"av1_highbd_convolve_x_sr_c"
+    );
+    c_assert!(7 - (*conv_params).round_1 >= 0
+            || (*conv_params).round_0 + (*conv_params).round_1 == 2 * 7, c"(FILTER_BITS - conv_params->round_1) >= 0 || ((conv_params->round_0 + conv_params->round_1) == 2 * FILTER_BITS)", c"upstream/aom/av1/common/convolve.c", 699, c"av1_highbd_convolve_x_sr_c");
     let x_filter: *const i16 =
         av1_get_interp_filter_subpel_kernel(filter_params_x, subpel_x_qn & SUBPEL_MASK);
     let mut y: i32 = 0;
@@ -1562,33 +1328,23 @@ pub unsafe extern "C-unwind" fn av1_highbd_convolve_2d_sr_c(
     let mut im_block: [i16; 17792] = [0; 17792];
     let im_h: i32 = h + (*filter_params_y).taps as i32 - 1;
     let im_stride: i32 = w;
-    if cfg!(debug_assertions) as i32 != 0 && !(w <= 1 << 7 && h <= 1 << 7) {
-        crate::platform::ferrisma_assert_fail(
-            b"w <= MAX_SB_SIZE && h <= MAX_SB_SIZE\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            746 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"av1_highbd_convolve_2d_sr_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        w <= 1 << 7 && h <= 1 << 7,
+        c"w <= MAX_SB_SIZE && h <= MAX_SB_SIZE",
+        c"upstream/aom/av1/common/convolve.c",
+        746,
+        c"av1_highbd_convolve_2d_sr_c"
+    );
     let fo_vert: i32 = (*filter_params_y).taps as i32 / 2 - 1;
     let fo_horiz: i32 = (*filter_params_x).taps as i32 / 2 - 1;
     let bits: i32 = FILTER_BITS * 2 - (*conv_params).round_0 - (*conv_params).round_1;
-    if cfg!(debug_assertions) as i32 != 0 && !(bits >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"bits >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            751 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"av1_highbd_convolve_2d_sr_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        bits >= 0,
+        c"bits >= 0",
+        c"upstream/aom/av1/common/convolve.c",
+        751,
+        c"av1_highbd_convolve_2d_sr_c"
+    );
     let src_horiz: *const u16 = src.offset(-((fo_vert * src_stride) as isize));
     let x_filter: *const i16 =
         av1_get_interp_filter_subpel_kernel(filter_params_x, subpel_x_qn & SUBPEL_MASK);
@@ -1605,23 +1361,13 @@ pub unsafe extern "C-unwind" fn av1_highbd_convolve_2d_sr_c(
                     as i32;
                 k += 1;
             }
-            if cfg!(debug_assertions) as i32 != 0
-                && !((*filter_params_x).taps as i32 > 8 || 0 <= sum && sum < 1 << bd + 7 + 1)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"filter_params_x->taps > 8 || (0 <= sum && sum < (1 << (bd + FILTER_BITS + 1)))\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/convolve.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    764 as u32,
-                    (::core::mem::transmute::<
-                        [u8; 28],
-                        [core::ffi::c_char; 28],
-                    >(*b"av1_highbd_convolve_2d_sr_c\0"))
-                        .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*filter_params_x).taps as i32 > 8 || 0 <= sum && sum < 1 << bd + 7 + 1,
+                c"filter_params_x->taps > 8 || (0 <= sum && sum < (1 << (bd + FILTER_BITS + 1)))",
+                c"upstream/aom/av1/common/convolve.c",
+                764,
+                c"av1_highbd_convolve_2d_sr_c"
+            );
             im_block[(y * im_stride + x) as usize] =
                 (sum + (1 << (*conv_params).round_0 >> 1) >> (*conv_params).round_0) as i16;
             x += 1;
@@ -1645,23 +1391,13 @@ pub unsafe extern "C-unwind" fn av1_highbd_convolve_2d_sr_c(
                             as i32) as i32;
                 k_0 += 1;
             }
-            if cfg!(debug_assertions) as i32 != 0
-                && !((*filter_params_y).taps as i32 > 8
-                    || 0 <= sum_0 && sum_0 < 1 << offset_bits + 2)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"filter_params_y->taps > 8 || (0 <= sum && sum < (1 << (offset_bits + 2)))\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/convolve.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    782 as u32,
-                    (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                        *b"av1_highbd_convolve_2d_sr_c\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*filter_params_y).taps as i32 > 8 || 0 <= sum_0 && sum_0 < 1 << offset_bits + 2,
+                c"filter_params_y->taps > 8 || (0 <= sum && sum < (1 << (offset_bits + 2)))",
+                c"upstream/aom/av1/common/convolve.c",
+                782,
+                c"av1_highbd_convolve_2d_sr_c"
+            );
             let res: i32 = (sum_0 + (1 << (*conv_params).round_1 >> 1) >> (*conv_params).round_1)
                 - ((1 << offset_bits - (*conv_params).round_1)
                     + (1 << offset_bits - (*conv_params).round_1 - 1));
@@ -1692,87 +1428,51 @@ pub unsafe extern "C-unwind" fn av1_highbd_convolve_2d_sr_intrabc_c(
     bd: i32,
 ) {
     let bits: i32 = FILTER_BITS * 2 - (*conv_params).round_0 - (*conv_params).round_1;
-    if cfg!(debug_assertions) as i32 != 0 && !(bits >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"bits >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            806 as u32,
-            (::core::mem::transmute::<[u8; 36], [core::ffi::c_char; 36]>(
-                *b"av1_highbd_convolve_2d_sr_intrabc_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(subpel_x_qn == 8) {
-        crate::platform::ferrisma_assert_fail(
-            b"subpel_x_qn == 8\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            807 as u32,
-            (::core::mem::transmute::<[u8; 36], [core::ffi::c_char; 36]>(
-                *b"av1_highbd_convolve_2d_sr_intrabc_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(subpel_y_qn == 8) {
-        crate::platform::ferrisma_assert_fail(
-            b"subpel_y_qn == 8\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            808 as u32,
-            (::core::mem::transmute::<[u8; 36], [core::ffi::c_char; 36]>(
-                *b"av1_highbd_convolve_2d_sr_intrabc_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*filter_params_x).taps as i32 == 2 && (*filter_params_y).taps as i32 == 2)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"filter_params_x->taps == 2 && filter_params_y->taps == 2\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            809 as u32,
-            (::core::mem::transmute::<[u8; 36], [core::ffi::c_char; 36]>(
-                *b"av1_highbd_convolve_2d_sr_intrabc_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*conv_params).round_0 + (*conv_params).round_1 == 2 * 7)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"(conv_params->round_0 + conv_params->round_1) == 2 * FILTER_BITS\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            810 as u32,
-            (::core::mem::transmute::<[u8; 36], [core::ffi::c_char; 36]>(
-                *b"av1_highbd_convolve_2d_sr_intrabc_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        bits >= 0,
+        c"bits >= 0",
+        c"upstream/aom/av1/common/convolve.c",
+        806,
+        c"av1_highbd_convolve_2d_sr_intrabc_c"
+    );
+    c_assert!(
+        subpel_x_qn == 8,
+        c"subpel_x_qn == 8",
+        c"upstream/aom/av1/common/convolve.c",
+        807,
+        c"av1_highbd_convolve_2d_sr_intrabc_c"
+    );
+    c_assert!(
+        subpel_y_qn == 8,
+        c"subpel_y_qn == 8",
+        c"upstream/aom/av1/common/convolve.c",
+        808,
+        c"av1_highbd_convolve_2d_sr_intrabc_c"
+    );
+    c_assert!(
+        (*filter_params_x).taps as i32 == 2 && (*filter_params_y).taps as i32 == 2,
+        c"filter_params_x->taps == 2 && filter_params_y->taps == 2",
+        c"upstream/aom/av1/common/convolve.c",
+        809,
+        c"av1_highbd_convolve_2d_sr_intrabc_c"
+    );
+    c_assert!(
+        (*conv_params).round_0 + (*conv_params).round_1 == 2 * 7,
+        c"(conv_params->round_0 + conv_params->round_1) == 2 * FILTER_BITS",
+        c"upstream/aom/av1/common/convolve.c",
+        810,
+        c"av1_highbd_convolve_2d_sr_intrabc_c"
+    );
     let mut im_block: [i16; 17792] = [0; 17792];
     let im_h: i32 = h + 1;
     let im_stride: i32 = w;
-    if cfg!(debug_assertions) as i32 != 0 && !(w <= 1 << 7 && h <= 1 << 7) {
-        crate::platform::ferrisma_assert_fail(
-            b"w <= MAX_SB_SIZE && h <= MAX_SB_SIZE\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            820 as u32,
-            (::core::mem::transmute::<[u8; 36], [core::ffi::c_char; 36]>(
-                *b"av1_highbd_convolve_2d_sr_intrabc_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        w <= 1 << 7 && h <= 1 << 7,
+        c"w <= MAX_SB_SIZE && h <= MAX_SB_SIZE",
+        c"upstream/aom/av1/common/convolve.c",
+        820,
+        c"av1_highbd_convolve_2d_sr_intrabc_c"
+    );
     let mut im: *mut i16 = im_block.as_mut_ptr();
     let mut y: i32 = 0;
     while y < im_h {
@@ -1780,20 +1480,13 @@ pub unsafe extern "C-unwind" fn av1_highbd_convolve_2d_sr_intrabc_c(
         while x < w {
             let mut sum: i32 = (1 << bd + FILTER_BITS - 1)
                 + 64 * (*src.offset(x as isize) as i32 + *src.offset((x + 1) as isize) as i32);
-            if cfg!(debug_assertions) as i32 != 0 && !(0 <= sum && sum < 1 << bd + 7 + 1) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 <= sum && sum < (1 << (bd + FILTER_BITS + 1))\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/convolve.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    828 as u32,
-                    (::core::mem::transmute::<[u8; 36], [core::ffi::c_char; 36]>(
-                        *b"av1_highbd_convolve_2d_sr_intrabc_c\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                0 <= sum && sum < 1 << bd + 7 + 1,
+                c"0 <= sum && sum < (1 << (bd + FILTER_BITS + 1))",
+                c"upstream/aom/av1/common/convolve.c",
+                828,
+                c"av1_highbd_convolve_2d_sr_intrabc_c"
+            );
             sum = sum + (1 << (*conv_params).round_0 >> 1) >> (*conv_params).round_0;
             *im.offset(x as isize) = sum as i16;
             x += 1;
@@ -1811,20 +1504,13 @@ pub unsafe extern "C-unwind" fn av1_highbd_convolve_2d_sr_intrabc_c(
             let sum_0: i32 = (1 << offset_bits)
                 + 64 * (*src_vert.offset(x_0 as isize) as i32
                     + *src_vert.offset((im_stride + x_0) as isize) as i32);
-            if cfg!(debug_assertions) as i32 != 0 && !(0 <= sum_0 && sum_0 < 1 << offset_bits + 2) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 <= sum && sum < (1 << (offset_bits + 2))\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/convolve.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    844 as u32,
-                    (::core::mem::transmute::<[u8; 36], [core::ffi::c_char; 36]>(
-                        *b"av1_highbd_convolve_2d_sr_intrabc_c\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                0 <= sum_0 && sum_0 < 1 << offset_bits + 2,
+                c"0 <= sum && sum < (1 << (offset_bits + 2))",
+                c"upstream/aom/av1/common/convolve.c",
+                844,
+                c"av1_highbd_convolve_2d_sr_intrabc_c"
+            );
             let res: i32 = (sum_0 + (1 << (*conv_params).round_1 >> 1) >> (*conv_params).round_1)
                 - ((1 << offset_bits - (*conv_params).round_1)
                     + (1 << offset_bits - (*conv_params).round_1 - 1));
@@ -1853,30 +1539,20 @@ pub unsafe extern "C-unwind" fn av1_highbd_convolve_y_sr_intrabc_c(
     subpel_y_qn: i32,
     bd: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(subpel_y_qn == 8) {
-        crate::platform::ferrisma_assert_fail(
-            b"subpel_y_qn == 8\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            862 as u32,
-            (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
-                *b"av1_highbd_convolve_y_sr_intrabc_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*filter_params_y).taps as i32 == 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"filter_params_y->taps == 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            863 as u32,
-            (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
-                *b"av1_highbd_convolve_y_sr_intrabc_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        subpel_y_qn == 8,
+        c"subpel_y_qn == 8",
+        c"upstream/aom/av1/common/convolve.c",
+        862,
+        c"av1_highbd_convolve_y_sr_intrabc_c"
+    );
+    c_assert!(
+        (*filter_params_y).taps as i32 == 2,
+        c"filter_params_y->taps == 2",
+        c"upstream/aom/av1/common/convolve.c",
+        863,
+        c"av1_highbd_convolve_y_sr_intrabc_c"
+    );
     let mut y: i32 = 0;
     while y < h {
         let mut x: i32 = 0;
@@ -1909,57 +1585,34 @@ pub unsafe extern "C-unwind" fn av1_highbd_convolve_x_sr_intrabc_c(
     bd: i32,
 ) {
     let bits: i32 = FILTER_BITS - (*conv_params).round_0;
-    if cfg!(debug_assertions) as i32 != 0 && !(bits >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"bits >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            886 as u32,
-            (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
-                *b"av1_highbd_convolve_x_sr_intrabc_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(subpel_x_qn == 8) {
-        crate::platform::ferrisma_assert_fail(
-            b"subpel_x_qn == 8\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            887 as u32,
-            (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
-                *b"av1_highbd_convolve_x_sr_intrabc_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*filter_params_x).taps as i32 == 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"filter_params_x->taps == 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            888 as u32,
-            (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
-                *b"av1_highbd_convolve_x_sr_intrabc_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*conv_params).round_0 + (*conv_params).round_1 == 2 * 7)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"(conv_params->round_0 + conv_params->round_1) == 2 * FILTER_BITS\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            889 as u32,
-            (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
-                *b"av1_highbd_convolve_x_sr_intrabc_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        bits >= 0,
+        c"bits >= 0",
+        c"upstream/aom/av1/common/convolve.c",
+        886,
+        c"av1_highbd_convolve_x_sr_intrabc_c"
+    );
+    c_assert!(
+        subpel_x_qn == 8,
+        c"subpel_x_qn == 8",
+        c"upstream/aom/av1/common/convolve.c",
+        887,
+        c"av1_highbd_convolve_x_sr_intrabc_c"
+    );
+    c_assert!(
+        (*filter_params_x).taps as i32 == 2,
+        c"filter_params_x->taps == 2",
+        c"upstream/aom/av1/common/convolve.c",
+        888,
+        c"av1_highbd_convolve_x_sr_intrabc_c"
+    );
+    c_assert!(
+        (*conv_params).round_0 + (*conv_params).round_1 == 2 * 7,
+        c"(conv_params->round_0 + conv_params->round_1) == 2 * FILTER_BITS",
+        c"upstream/aom/av1/common/convolve.c",
+        889,
+        c"av1_highbd_convolve_x_sr_intrabc_c"
+    );
     let mut y: i32 = 0;
     while y < h {
         let mut x: i32 = 0;
@@ -2005,18 +1658,13 @@ pub unsafe extern "C-unwind" fn av1_highbd_dist_wtd_convolve_2d_c(
     let fo_vert: i32 = (*filter_params_y).taps as i32 / 2 - 1;
     let fo_horiz: i32 = (*filter_params_x).taps as i32 / 2 - 1;
     let round_bits: i32 = 2 * FILTER_BITS - (*conv_params).round_0 - (*conv_params).round_1;
-    if cfg!(debug_assertions) as i32 != 0 && !(round_bits >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"round_bits >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            921 as u32,
-            (::core::mem::transmute::<[u8; 34], [core::ffi::c_char; 34]>(
-                *b"av1_highbd_dist_wtd_convolve_2d_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        round_bits >= 0,
+        c"round_bits >= 0",
+        c"upstream/aom/av1/common/convolve.c",
+        921,
+        c"av1_highbd_dist_wtd_convolve_2d_c"
+    );
     let src_horiz: *const u16 = src.offset(-((fo_vert * src_stride) as isize));
     let x_filter: *const i16 =
         av1_get_interp_filter_subpel_kernel(filter_params_x, subpel_x_qn & SUBPEL_MASK);
@@ -2033,23 +1681,13 @@ pub unsafe extern "C-unwind" fn av1_highbd_dist_wtd_convolve_2d_c(
                     as i32;
                 k += 1;
             }
-            if cfg!(debug_assertions) as i32 != 0
-                && !((*filter_params_x).taps as i32 > 8 || 0 <= sum && sum < 1 << bd + 7 + 1)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"filter_params_x->taps > 8 || (0 <= sum && sum < (1 << (bd + FILTER_BITS + 1)))\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/convolve.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    934 as u32,
-                    (::core::mem::transmute::<
-                        [u8; 34],
-                        [core::ffi::c_char; 34],
-                    >(*b"av1_highbd_dist_wtd_convolve_2d_c\0"))
-                        .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*filter_params_x).taps as i32 > 8 || 0 <= sum && sum < 1 << bd + 7 + 1,
+                c"filter_params_x->taps > 8 || (0 <= sum && sum < (1 << (bd + FILTER_BITS + 1)))",
+                c"upstream/aom/av1/common/convolve.c",
+                934,
+                c"av1_highbd_dist_wtd_convolve_2d_c"
+            );
             im_block[(y * im_stride + x) as usize] =
                 (sum + (1 << (*conv_params).round_0 >> 1) >> (*conv_params).round_0) as i16;
             x += 1;
@@ -2073,23 +1711,13 @@ pub unsafe extern "C-unwind" fn av1_highbd_dist_wtd_convolve_2d_c(
                     as i32;
                 k += 1;
             }
-            if cfg!(debug_assertions) as i32 != 0
-                && !((*filter_params_y).taps as i32 > 8
-                    || 0 <= sum_0 && sum_0 < 1 << offset_bits + 2)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"filter_params_y->taps > 8 || (0 <= sum && sum < (1 << (offset_bits + 2)))\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/convolve.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    953 as u32,
-                    (::core::mem::transmute::<[u8; 34], [core::ffi::c_char; 34]>(
-                        *b"av1_highbd_dist_wtd_convolve_2d_c\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*filter_params_y).taps as i32 > 8 || 0 <= sum_0 && sum_0 < 1 << offset_bits + 2,
+                c"filter_params_y->taps > 8 || (0 <= sum && sum < (1 << (offset_bits + 2)))",
+                c"upstream/aom/av1/common/convolve.c",
+                953,
+                c"av1_highbd_dist_wtd_convolve_2d_c"
+            );
             let res: CONV_BUF_TYPE = (sum_0 + (1 << (*conv_params).round_1 >> 1)
                 >> (*conv_params).round_1) as CONV_BUF_TYPE;
             if (*conv_params).do_average != 0 {
@@ -2141,30 +1769,20 @@ pub unsafe extern "C-unwind" fn av1_highbd_dist_wtd_convolve_x_c(
     let round_offset: i32 = (1 << offset_bits - (*conv_params).round_1)
         + (1 << offset_bits - (*conv_params).round_1 - 1);
     let round_bits: i32 = 2 * FILTER_BITS - (*conv_params).round_0 - (*conv_params).round_1;
-    if cfg!(debug_assertions) as i32 != 0 && !(round_bits >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"round_bits >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            990 as u32,
-            (::core::mem::transmute::<[u8; 33], [core::ffi::c_char; 33]>(
-                *b"av1_highbd_dist_wtd_convolve_x_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(bits >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"bits >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            991 as u32,
-            (::core::mem::transmute::<[u8; 33], [core::ffi::c_char; 33]>(
-                *b"av1_highbd_dist_wtd_convolve_x_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        round_bits >= 0,
+        c"round_bits >= 0",
+        c"upstream/aom/av1/common/convolve.c",
+        990,
+        c"av1_highbd_dist_wtd_convolve_x_c"
+    );
+    c_assert!(
+        bits >= 0,
+        c"bits >= 0",
+        c"upstream/aom/av1/common/convolve.c",
+        991,
+        c"av1_highbd_dist_wtd_convolve_x_c"
+    );
     let x_filter: *const i16 =
         av1_get_interp_filter_subpel_kernel(filter_params_x, subpel_x_qn & SUBPEL_MASK);
     let mut y: i32 = 0;
@@ -2229,30 +1847,20 @@ pub unsafe extern "C-unwind" fn av1_highbd_dist_wtd_convolve_y_c(
     let round_offset: i32 = (1 << offset_bits - (*conv_params).round_1)
         + (1 << offset_bits - (*conv_params).round_1 - 1);
     let round_bits: i32 = 2 * FILTER_BITS - (*conv_params).round_0 - (*conv_params).round_1;
-    if cfg!(debug_assertions) as i32 != 0 && !(round_bits >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"round_bits >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            1038 as u32,
-            (::core::mem::transmute::<[u8; 33], [core::ffi::c_char; 33]>(
-                *b"av1_highbd_dist_wtd_convolve_y_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(bits >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"bits >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            1039 as u32,
-            (::core::mem::transmute::<[u8; 33], [core::ffi::c_char; 33]>(
-                *b"av1_highbd_dist_wtd_convolve_y_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        round_bits >= 0,
+        c"round_bits >= 0",
+        c"upstream/aom/av1/common/convolve.c",
+        1038,
+        c"av1_highbd_dist_wtd_convolve_y_c"
+    );
+    c_assert!(
+        bits >= 0,
+        c"bits >= 0",
+        c"upstream/aom/av1/common/convolve.c",
+        1039,
+        c"av1_highbd_dist_wtd_convolve_y_c"
+    );
     let y_filter: *const i16 =
         av1_get_interp_filter_subpel_kernel(filter_params_y, subpel_y_qn & SUBPEL_MASK);
     let mut y: i32 = 0;
@@ -2313,18 +1921,13 @@ pub unsafe extern "C-unwind" fn av1_highbd_dist_wtd_convolve_2d_copy_c(
     let offset_bits: i32 = bd + 2 * FILTER_BITS - (*conv_params).round_0;
     let round_offset: i32 = (1 << offset_bits - (*conv_params).round_1)
         + (1 << offset_bits - (*conv_params).round_1 - 1);
-    if cfg!(debug_assertions) as i32 != 0 && !(bits >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"bits >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            1083 as u32,
-            (::core::mem::transmute::<[u8; 39], [core::ffi::c_char; 39]>(
-                *b"av1_highbd_dist_wtd_convolve_2d_copy_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        bits >= 0,
+        c"bits >= 0",
+        c"upstream/aom/av1/common/convolve.c",
+        1083,
+        c"av1_highbd_dist_wtd_convolve_2d_copy_c"
+    );
     let mut y: i32 = 0;
     while y < h {
         let mut x: i32 = 0;
@@ -2383,18 +1986,13 @@ pub unsafe extern "C-unwind" fn av1_highbd_convolve_2d_scale_c(
     let dst16: *mut CONV_BUF_TYPE = (*conv_params).dst;
     let dst16_stride: i32 = (*conv_params).dst_stride;
     let bits: i32 = FILTER_BITS * 2 - (*conv_params).round_0 - (*conv_params).round_1;
-    if cfg!(debug_assertions) as i32 != 0 && !(bits >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"bits >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            1125 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"av1_highbd_convolve_2d_scale_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        bits >= 0,
+        c"bits >= 0",
+        c"upstream/aom/av1/common/convolve.c",
+        1125,
+        c"av1_highbd_convolve_2d_scale_c"
+    );
     let mut src_horiz: *const u16 = src.offset(-((fo_vert * src_stride) as isize));
     let mut y: i32 = 0;
     while y < im_h {
@@ -2404,19 +2002,13 @@ pub unsafe extern "C-unwind" fn av1_highbd_convolve_2d_scale_c(
             let src_x: *const u16 =
                 &*src_horiz.offset((x_qn >> SCALE_SUBPEL_BITS) as isize) as *const u16;
             let x_filter_idx: i32 = (x_qn & SCALE_SUBPEL_MASK) >> SCALE_EXTRA_BITS;
-            if cfg!(debug_assertions) as i32 != 0 && !(x_filter_idx < 1 << 4) {
-                crate::platform::ferrisma_assert_fail(
-                    b"x_filter_idx < SUBPEL_SHIFTS\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/convolve.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1133 as u32,
-                    (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                        *b"av1_highbd_convolve_2d_scale_c\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                x_filter_idx < 1 << 4,
+                c"x_filter_idx < SUBPEL_SHIFTS",
+                c"upstream/aom/av1/common/convolve.c",
+                1133,
+                c"av1_highbd_convolve_2d_scale_c"
+            );
             let x_filter: *const i16 =
                 av1_get_interp_filter_subpel_kernel(filter_params_x, x_filter_idx);
             let mut sum: i32 = 1 << bd + FILTER_BITS - 1;
@@ -2428,23 +2020,13 @@ pub unsafe extern "C-unwind" fn av1_highbd_convolve_2d_scale_c(
                     as i32;
                 k += 1;
             }
-            if cfg!(debug_assertions) as i32 != 0
-                && !((*filter_params_x).taps as i32 > 8 || 0 <= sum && sum < 1 << bd + 7 + 1)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"filter_params_x->taps > 8 || (0 <= sum && sum < (1 << (bd + FILTER_BITS + 1)))\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/convolve.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1141 as u32,
-                    (::core::mem::transmute::<
-                        [u8; 31],
-                        [core::ffi::c_char; 31],
-                    >(*b"av1_highbd_convolve_2d_scale_c\0"))
-                        .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*filter_params_x).taps as i32 > 8 || 0 <= sum && sum < 1 << bd + 7 + 1,
+                c"filter_params_x->taps > 8 || (0 <= sum && sum < (1 << (bd + FILTER_BITS + 1)))",
+                c"upstream/aom/av1/common/convolve.c",
+                1141,
+                c"av1_highbd_convolve_2d_scale_c"
+            );
             im_block[(y * im_stride + x) as usize] =
                 (sum + (1 << (*conv_params).round_0 >> 1) >> (*conv_params).round_0) as i16;
             x += 1;
@@ -2464,19 +2046,13 @@ pub unsafe extern "C-unwind" fn av1_highbd_convolve_2d_scale_c(
                 .offset(((y_qn >> SCALE_SUBPEL_BITS) * im_stride) as isize)
                 as *mut i16;
             let y_filter_idx: i32 = (y_qn & SCALE_SUBPEL_MASK) >> SCALE_EXTRA_BITS;
-            if cfg!(debug_assertions) as i32 != 0 && !(y_filter_idx < 1 << 4) {
-                crate::platform::ferrisma_assert_fail(
-                    b"y_filter_idx < SUBPEL_SHIFTS\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/convolve.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1156 as u32,
-                    (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                        *b"av1_highbd_convolve_2d_scale_c\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                y_filter_idx < 1 << 4,
+                c"y_filter_idx < SUBPEL_SHIFTS",
+                c"upstream/aom/av1/common/convolve.c",
+                1156,
+                c"av1_highbd_convolve_2d_scale_c"
+            );
             let y_filter: *const i16 =
                 av1_get_interp_filter_subpel_kernel(filter_params_y, y_filter_idx);
             let mut sum_0: i32 = 1 << offset_bits;
@@ -2488,23 +2064,13 @@ pub unsafe extern "C-unwind" fn av1_highbd_convolve_2d_scale_c(
                     as i32;
                 k_0 += 1;
             }
-            if cfg!(debug_assertions) as i32 != 0
-                && !((*filter_params_y).taps as i32 > 8
-                    || 0 <= sum_0 && sum_0 < 1 << offset_bits + 2)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"filter_params_y->taps > 8 || (0 <= sum && sum < (1 << (offset_bits + 2)))\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/convolve.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1164 as u32,
-                    (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                        *b"av1_highbd_convolve_2d_scale_c\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*filter_params_y).taps as i32 > 8 || 0 <= sum_0 && sum_0 < 1 << offset_bits + 2,
+                c"filter_params_y->taps > 8 || (0 <= sum && sum < (1 << (offset_bits + 2)))",
+                c"upstream/aom/av1/common/convolve.c",
+                1164,
+                c"av1_highbd_convolve_2d_scale_c"
+            );
             let res: CONV_BUF_TYPE = (sum_0 + (1 << (*conv_params).round_1 >> 1)
                 >> (*conv_params).round_1) as CONV_BUF_TYPE;
             if (*conv_params).is_compound != 0 {
@@ -2594,18 +2160,13 @@ unsafe extern "C-unwind" fn highbd_convolve_2d_facade_compound(
             bd,
         );
     } else {
-        if cfg!(debug_assertions) as i32 != 0 && !(need_x as i32 != 0 && need_y as i32 != 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"need_x && need_y\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-                1215 as u32,
-                (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
-                    *b"highbd_convolve_2d_facade_compound\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            need_x as i32 != 0 && need_y as i32 != 0,
+            c"need_x && need_y",
+            c"upstream/aom/av1/common/convolve.c",
+            1215,
+            c"highbd_convolve_2d_facade_compound"
+        );
         av1_highbd_dist_wtd_convolve_2d_c(
             src,
             src_stride,
@@ -2666,18 +2227,13 @@ unsafe extern "C-unwind" fn highbd_convolve_2d_facade_single(
             bd,
         );
     } else {
-        if cfg!(debug_assertions) as i32 != 0 && !(need_x as i32 != 0 && need_y as i32 != 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"need_x && need_y\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-                1239 as u32,
-                (::core::mem::transmute::<[u8; 33], [core::ffi::c_char; 33]>(
-                    *b"highbd_convolve_2d_facade_single\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            need_x as i32 != 0 && need_y as i32 != 0,
+            c"need_x && need_y",
+            c"upstream/aom/av1/common/convolve.c",
+            1239,
+            c"highbd_convolve_2d_facade_single"
+        );
         av1_highbd_convolve_2d_sr_c(
             src,
             src_stride,
@@ -2720,33 +2276,20 @@ pub unsafe extern "C-unwind" fn av1_highbd_convolve_2d_facade(
     let filter_params_y: *const InterpFilterParams = *interp_filters.offset(1);
     let dst: *mut u16 = ((dst8 as usize) << 1) as *mut u16;
     if (*filter_params_x).taps as i32 == 2 || (*filter_params_y).taps as i32 == 2 {
-        if cfg!(debug_assertions) as i32 != 0
-            && !((*filter_params_x).taps as i32 == 2 && (*filter_params_y).taps as i32 == 2)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"filter_params_x->taps == 2 && filter_params_y->taps == 2\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-                1264 as u32,
-                (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                    *b"av1_highbd_convolve_2d_facade\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-        if cfg!(debug_assertions) as i32 != 0 && scaled != 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"!scaled\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-                1265 as u32,
-                (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                    *b"av1_highbd_convolve_2d_facade\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*filter_params_x).taps as i32 == 2 && (*filter_params_y).taps as i32 == 2,
+            c"filter_params_x->taps == 2 && filter_params_y->taps == 2",
+            c"upstream/aom/av1/common/convolve.c",
+            1264,
+            c"av1_highbd_convolve_2d_facade"
+        );
+        c_assert!(
+            scaled == 0,
+            c"!scaled",
+            c"upstream/aom/av1/common/convolve.c",
+            1265,
+            c"av1_highbd_convolve_2d_facade"
+        );
         if subpel_x_qn != 0 && subpel_y_qn != 0 {
             av1_highbd_convolve_2d_sr_intrabc_c(
                 src,
@@ -2794,19 +2337,13 @@ pub unsafe extern "C-unwind" fn av1_highbd_convolve_2d_facade(
     }
     if scaled != 0 {
         if (*conv_params).is_compound != 0 {
-            if cfg!(debug_assertions) as i32 != 0 && ((*conv_params).dst).is_null() {
-                crate::platform::ferrisma_assert_fail(
-                    b"conv_params->dst != NULL\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/convolve.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1285 as u32,
-                    (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                        *b"av1_highbd_convolve_2d_facade\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                !((*conv_params).dst).is_null(),
+                c"conv_params->dst != NULL",
+                c"upstream/aom/av1/common/convolve.c",
+                1285,
+                c"av1_highbd_convolve_2d_facade"
+            );
         }
         av1_highbd_convolve_2d_scale_c(
             src,
@@ -2962,54 +2499,34 @@ pub unsafe extern "C-unwind" fn av1_wiener_convolve_add_src_c(
         0,
         MAX_SB_SIZE as usize,
     );
-    if cfg!(debug_assertions) as i32 != 0 && !(w <= 1 << 7) {
-        crate::platform::ferrisma_assert_fail(
-            b"w <= MAX_SB_SIZE\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            1418 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"av1_wiener_convolve_add_src_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(h <= 1 << 7) {
-        crate::platform::ferrisma_assert_fail(
-            b"h <= MAX_SB_SIZE\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            1419 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"av1_wiener_convolve_add_src_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(y_step_q4 <= 32) {
-        crate::platform::ferrisma_assert_fail(
-            b"y_step_q4 <= 32\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            1420 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"av1_wiener_convolve_add_src_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(x_step_q4 <= 32) {
-        crate::platform::ferrisma_assert_fail(
-            b"x_step_q4 <= 32\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            1421 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"av1_wiener_convolve_add_src_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        w <= 1 << 7,
+        c"w <= MAX_SB_SIZE",
+        c"upstream/aom/av1/common/convolve.c",
+        1418,
+        c"av1_wiener_convolve_add_src_c"
+    );
+    c_assert!(
+        h <= 1 << 7,
+        c"h <= MAX_SB_SIZE",
+        c"upstream/aom/av1/common/convolve.c",
+        1419,
+        c"av1_wiener_convolve_add_src_c"
+    );
+    c_assert!(
+        y_step_q4 <= 32,
+        c"y_step_q4 <= 32",
+        c"upstream/aom/av1/common/convolve.c",
+        1420,
+        c"av1_wiener_convolve_add_src_c"
+    );
+    c_assert!(
+        x_step_q4 <= 32,
+        c"x_step_q4 <= 32",
+        c"upstream/aom/av1/common/convolve.c",
+        1421,
+        c"av1_wiener_convolve_add_src_c"
+    );
     convolve_add_src_horiz_hip(
         src.offset(-((src_stride * (SUBPEL_TAPS / 2 - 1) as isize) as isize)),
         src_stride,
@@ -3141,67 +2658,41 @@ pub unsafe extern "C-unwind" fn av1_highbd_wiener_convolve_add_src_c(
     let y0_q4: i32 = get_filter_offset(filter_y, filters_y) as i32;
     let mut temp: [u16; 33664] = [0; 33664];
     let intermediate_height: i32 = ((h - 1) * y_step_q4 + y0_q4 >> SUBPEL_BITS) + SUBPEL_TAPS;
-    if cfg!(debug_assertions) as i32 != 0 && !(w <= 1 << 7) {
-        crate::platform::ferrisma_assert_fail(
-            b"w <= MAX_SB_SIZE\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            1499 as u32,
-            (::core::mem::transmute::<[u8; 37], [core::ffi::c_char; 37]>(
-                *b"av1_highbd_wiener_convolve_add_src_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(h <= 1 << 7) {
-        crate::platform::ferrisma_assert_fail(
-            b"h <= MAX_SB_SIZE\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            1500 as u32,
-            (::core::mem::transmute::<[u8; 37], [core::ffi::c_char; 37]>(
-                *b"av1_highbd_wiener_convolve_add_src_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(y_step_q4 <= 32) {
-        crate::platform::ferrisma_assert_fail(
-            b"y_step_q4 <= 32\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            1501 as u32,
-            (::core::mem::transmute::<[u8; 37], [core::ffi::c_char; 37]>(
-                *b"av1_highbd_wiener_convolve_add_src_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(x_step_q4 <= 32) {
-        crate::platform::ferrisma_assert_fail(
-            b"x_step_q4 <= 32\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            1502 as u32,
-            (::core::mem::transmute::<[u8; 37], [core::ffi::c_char; 37]>(
-                *b"av1_highbd_wiener_convolve_add_src_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(bd + 7 - (*conv_params).round_0 + 2 <= 16) {
-        crate::platform::ferrisma_assert_fail(
-            b"bd + FILTER_BITS - conv_params->round_0 + 2 <= 16\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.c\0" as *const u8 as *const core::ffi::c_char,
-            1503 as u32,
-            (::core::mem::transmute::<[u8; 37], [core::ffi::c_char; 37]>(
-                *b"av1_highbd_wiener_convolve_add_src_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        w <= 1 << 7,
+        c"w <= MAX_SB_SIZE",
+        c"upstream/aom/av1/common/convolve.c",
+        1499,
+        c"av1_highbd_wiener_convolve_add_src_c"
+    );
+    c_assert!(
+        h <= 1 << 7,
+        c"h <= MAX_SB_SIZE",
+        c"upstream/aom/av1/common/convolve.c",
+        1500,
+        c"av1_highbd_wiener_convolve_add_src_c"
+    );
+    c_assert!(
+        y_step_q4 <= 32,
+        c"y_step_q4 <= 32",
+        c"upstream/aom/av1/common/convolve.c",
+        1501,
+        c"av1_highbd_wiener_convolve_add_src_c"
+    );
+    c_assert!(
+        x_step_q4 <= 32,
+        c"x_step_q4 <= 32",
+        c"upstream/aom/av1/common/convolve.c",
+        1502,
+        c"av1_highbd_wiener_convolve_add_src_c"
+    );
+    c_assert!(
+        bd + 7 - (*conv_params).round_0 + 2 <= 16,
+        c"bd + FILTER_BITS - conv_params->round_0 + 2 <= 16",
+        c"upstream/aom/av1/common/convolve.c",
+        1503,
+        c"av1_highbd_wiener_convolve_add_src_c"
+    );
     highbd_convolve_add_src_horiz_hip(
         src.offset(-((src_stride * (SUBPEL_TAPS / 2 - 1) as isize) as isize)),
         src_stride,
@@ -3232,7 +2723,7 @@ pub unsafe extern "C-unwind" fn av1_highbd_wiener_convolve_add_src_c(
 }
 
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn get_conv_params(
+pub(crate) extern "C-unwind" fn get_conv_params(
     do_average: i32,
     plane: i32,
     bd: i32,
@@ -3241,7 +2732,7 @@ pub(crate) unsafe extern "C-unwind" fn get_conv_params(
 }
 
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn get_conv_params_no_round(
+pub(crate) extern "C-unwind" fn get_conv_params_no_round(
     cmp_index: i32,
     plane: i32,
     dst: *mut CONV_BUF_TYPE,
@@ -3261,18 +2752,13 @@ pub(crate) unsafe extern "C-unwind" fn get_conv_params_no_round(
         fwd_offset: 0,
         bck_offset: 0,
     };
-    if cfg!(debug_assertions) as i32 != 0 && !(cmp_index == 0 || is_compound != 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(cmp_index, is_compound)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.h\0" as *const u8 as *const core::ffi::c_char,
-            73 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"get_conv_params_no_round\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        cmp_index == 0 || is_compound != 0,
+        c"IMPLIES(cmp_index, is_compound)",
+        c"upstream/aom/av1/common/convolve.h",
+        73,
+        c"get_conv_params_no_round"
+    );
     conv_params.is_compound = is_compound;
     conv_params.use_dist_wtd_comp_avg = 0;
     conv_params.round_0 = ROUND0_BITS;
@@ -3282,18 +2768,13 @@ pub(crate) unsafe extern "C-unwind" fn get_conv_params_no_round(
         2 * FILTER_BITS - conv_params.round_0
     };
     let intbufrange: i32 = bd + FILTER_BITS - conv_params.round_0 + 2;
-    if cfg!(debug_assertions) as i32 != 0 && !(!(bd < 12) || intbufrange <= 16) {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(bd < 12, intbufrange <= 16)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.h\0" as *const u8 as *const core::ffi::c_char,
-            82 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"get_conv_params_no_round\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !(bd < 12) || intbufrange <= 16,
+        c"IMPLIES(bd < 12, intbufrange <= 16)",
+        c"upstream/aom/av1/common/convolve.h",
+        82,
+        c"get_conv_params_no_round"
+    );
     if intbufrange > 16 {
         conv_params.round_0 += intbufrange - 16;
         if is_compound == 0 {

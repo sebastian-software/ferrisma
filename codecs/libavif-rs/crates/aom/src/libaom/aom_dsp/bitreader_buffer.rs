@@ -14,6 +14,7 @@
 
 use crate::aom_dsp::recenter::inv_recenter_finite_nonneg;
 use crate::aom_ports::bitops::get_msb;
+use crate::platform::c_assert;
 use crate::types::*;
 
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -44,18 +45,13 @@ pub unsafe extern "C-unwind" fn aom_rb_read_literal(
     rb: *mut aom_read_bit_buffer,
     bits: i32,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(bits <= 31) {
-        crate::platform::ferrisma_assert_fail(
-            b"bits <= 31\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/bitreader_buffer.c\0" as *const u8 as *const core::ffi::c_char,
-            40 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"aom_rb_read_literal\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        bits <= 31,
+        c"bits <= 31",
+        c"upstream/aom/aom_dsp/bitreader_buffer.c",
+        40,
+        c"aom_rb_read_literal"
+    );
     let mut value: i32 = 0;
     let mut bit: i32 = 0;
     bit = bits - 1;
@@ -74,18 +70,13 @@ pub unsafe extern "C-unwind" fn aom_rb_read_unsigned_literal(
     rb: *mut aom_read_bit_buffer,
     bits: i32,
 ) -> u32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(bits <= 32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bits <= 32\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/bitreader_buffer.c\0" as *const u8 as *const core::ffi::c_char,
-            48 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"aom_rb_read_unsigned_literal\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        bits <= 32,
+        c"bits <= 32",
+        c"upstream/aom/aom_dsp/bitreader_buffer.c",
+        48,
+        c"aom_rb_read_unsigned_literal"
+    );
     let mut value: u32 = 0 as u32;
     let mut bit: i32 = 0;
     bit = bits - 1;

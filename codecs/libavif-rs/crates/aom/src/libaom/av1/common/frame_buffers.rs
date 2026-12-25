@@ -13,6 +13,7 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free};
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::memset;
 
@@ -24,18 +25,13 @@ use libc::memset;
 pub unsafe extern "C-unwind" fn av1_alloc_internal_frame_buffers(
     list: *mut InternalFrameBufferList,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && list.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"list != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/frame_buffers.c\0" as *const u8 as *const core::ffi::c_char,
-            18 as u32,
-            (::core::mem::transmute::<[u8; 33], [core::ffi::c_char; 33]>(
-                *b"av1_alloc_internal_frame_buffers\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !list.is_null(),
+        c"list != NULL",
+        c"upstream/aom/av1/common/frame_buffers.c",
+        18,
+        c"av1_alloc_internal_frame_buffers"
+    );
     av1_free_internal_frame_buffers(list);
     (*list).num_internal_frame_buffers = AOM_MAXIMUM_REF_BUFFERS + AOM_MAXIMUM_WORK_BUFFERS;
     (*list).int_fb = aom_calloc(
@@ -57,18 +53,13 @@ pub unsafe extern "C-unwind" fn av1_free_internal_frame_buffers(
     list: *mut InternalFrameBufferList,
 ) {
     let mut i: i32 = 0;
-    if cfg!(debug_assertions) as i32 != 0 && list.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"list != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/frame_buffers.c\0" as *const u8 as *const core::ffi::c_char,
-            35 as u32,
-            (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
-                *b"av1_free_internal_frame_buffers\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !list.is_null(),
+        c"list != NULL",
+        c"upstream/aom/av1/common/frame_buffers.c",
+        35,
+        c"av1_free_internal_frame_buffers"
+    );
     i = 0;
     while i < (*list).num_internal_frame_buffers {
         aom_free((*((*list).int_fb).offset(i as isize)).data as *mut core::ffi::c_void);
@@ -89,18 +80,13 @@ pub unsafe extern "C-unwind" fn av1_zero_unused_internal_frame_buffers(
     list: *mut InternalFrameBufferList,
 ) {
     let mut i: i32 = 0;
-    if cfg!(debug_assertions) as i32 != 0 && list.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"list != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/frame_buffers.c\0" as *const u8 as *const core::ffi::c_char,
-            49 as u32,
-            (::core::mem::transmute::<[u8; 39], [core::ffi::c_char; 39]>(
-                *b"av1_zero_unused_internal_frame_buffers\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !list.is_null(),
+        c"list != NULL",
+        c"upstream/aom/av1/common/frame_buffers.c",
+        49,
+        c"av1_zero_unused_internal_frame_buffers"
+    );
     i = 0;
     while i < (*list).num_internal_frame_buffers {
         if !((*((*list).int_fb).offset(i as isize)).data).is_null()

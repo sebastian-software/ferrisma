@@ -26,6 +26,7 @@ use crate::av1::common::common_data::{
 use crate::av1::common::entropymode::av1_palette_color_index_context_lookup;
 use crate::av1::encoder::encodetxb::{av1_record_txb_context, av1_update_and_record_txb_context};
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::memset;
 
@@ -39,42 +40,27 @@ unsafe extern "C-unwind" fn av1_fast_palette_color_index_context_on_edge(
 ) -> i32 {
     let has_left: bool = c - 1 >= 0;
     let has_above: bool = r - 1 >= 0;
-    if cfg!(debug_assertions) as i32 != 0 && !(r > 0 || c > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"r > 0 || c > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tokenize.c\0" as *const u8 as *const core::ffi::c_char,
-            34 as u32,
-            (::core::mem::transmute::<[u8; 45], [core::ffi::c_char; 45]>(
-                *b"av1_fast_palette_color_index_context_on_edge\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && has_above as i32 ^ has_left as i32 == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"has_above ^ has_left\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tokenize.c\0" as *const u8 as *const core::ffi::c_char,
-            35 as u32,
-            (::core::mem::transmute::<[u8; 45], [core::ffi::c_char; 45]>(
-                *b"av1_fast_palette_color_index_context_on_edge\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && color_idx.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"color_idx\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tokenize.c\0" as *const u8 as *const core::ffi::c_char,
-            36 as u32,
-            (::core::mem::transmute::<[u8; 45], [core::ffi::c_char; 45]>(
-                *b"av1_fast_palette_color_index_context_on_edge\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        r > 0 || c > 0,
+        c"r > 0 || c > 0",
+        c"upstream/aom/av1/encoder/tokenize.c",
+        34,
+        c"av1_fast_palette_color_index_context_on_edge"
+    );
+    c_assert!(
+        has_above as i32 ^ has_left as i32 != 0,
+        c"has_above ^ has_left",
+        c"upstream/aom/av1/encoder/tokenize.c",
+        35,
+        c"av1_fast_palette_color_index_context_on_edge"
+    );
+    c_assert!(
+        !color_idx.is_null(),
+        c"color_idx",
+        c"upstream/aom/av1/encoder/tokenize.c",
+        36,
+        c"av1_fast_palette_color_index_context_on_edge"
+    );
     let color_neighbor: u8 = (if has_above as i32 != 0 {
         *color_map.offset(((r - 1) * stride + (c - 0)) as isize) as i32
     } else {
@@ -92,18 +78,13 @@ unsafe extern "C-unwind" fn av1_fast_palette_color_index_context_on_edge(
     let color_index_ctx_hash: u8 = (color_score as i32 * hash_multiplier as i32) as u8;
     let color_index_ctx: i32 =
         av1_palette_color_index_context_lookup[color_index_ctx_hash as usize];
-    if cfg!(debug_assertions) as i32 != 0 && !(color_index_ctx == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"color_index_ctx == 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tokenize.c\0" as *const u8 as *const core::ffi::c_char,
-            60 as u32,
-            (::core::mem::transmute::<[u8; 45], [core::ffi::c_char; 45]>(
-                *b"av1_fast_palette_color_index_context_on_edge\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        color_index_ctx == 0,
+        c"color_index_ctx == 0",
+        c"upstream/aom/av1/encoder/tokenize.c",
+        60,
+        c"av1_fast_palette_color_index_context_on_edge"
+    );
     return 0;
 }
 pub const INVALID_COLOR_IDX: i32 = 255;
@@ -115,32 +96,22 @@ unsafe extern "C-unwind" fn av1_fast_palette_color_index_context(
     c: i32,
     color_idx: *mut i32,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(r > 0 || c > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"r > 0 || c > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tokenize.c\0" as *const u8 as *const core::ffi::c_char,
-            81 as u32,
-            (::core::mem::transmute::<[u8; 37], [core::ffi::c_char; 37]>(
-                *b"av1_fast_palette_color_index_context\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        r > 0 || c > 0,
+        c"r > 0 || c > 0",
+        c"upstream/aom/av1/encoder/tokenize.c",
+        81,
+        c"av1_fast_palette_color_index_context"
+    );
     let has_above: bool = r - 1 >= 0;
     let has_left: bool = c - 1 >= 0;
-    if cfg!(debug_assertions) as i32 != 0 && !(has_above as i32 != 0 || has_left as i32 != 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"has_above || has_left\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tokenize.c\0" as *const u8 as *const core::ffi::c_char,
-            85 as u32,
-            (::core::mem::transmute::<[u8; 37], [core::ffi::c_char; 37]>(
-                *b"av1_fast_palette_color_index_context\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        has_above as i32 != 0 || has_left as i32 != 0,
+        c"has_above || has_left",
+        c"upstream/aom/av1/encoder/tokenize.c",
+        85,
+        c"av1_fast_palette_color_index_context"
+    );
     if has_above as i32 ^ has_left as i32 != 0 {
         return av1_fast_palette_color_index_context_on_edge(color_map, stride, r, c, color_idx);
     }
@@ -224,73 +195,42 @@ unsafe extern "C-unwind" fn av1_fast_palette_color_index_context(
             as u8;
         idx_0 += 1;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(color_index_ctx_hash as i32 > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"color_index_ctx_hash > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tokenize.c\0" as *const u8 as *const core::ffi::c_char,
-            168 as u32,
-            (::core::mem::transmute::<[u8; 37], [core::ffi::c_char; 37]>(
-                *b"av1_fast_palette_color_index_context\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(color_index_ctx_hash as i32 <= 8) {
-        crate::platform::ferrisma_assert_fail(
-            b"color_index_ctx_hash <= MAX_COLOR_CONTEXT_HASH\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tokenize.c\0" as *const u8 as *const core::ffi::c_char,
-            169 as u32,
-            (::core::mem::transmute::<[u8; 37], [core::ffi::c_char; 37]>(
-                *b"av1_fast_palette_color_index_context\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        color_index_ctx_hash as i32 > 0,
+        c"color_index_ctx_hash > 0",
+        c"upstream/aom/av1/encoder/tokenize.c",
+        168,
+        c"av1_fast_palette_color_index_context"
+    );
+    c_assert!(
+        color_index_ctx_hash as i32 <= 8,
+        c"color_index_ctx_hash <= MAX_COLOR_CONTEXT_HASH",
+        c"upstream/aom/av1/encoder/tokenize.c",
+        169,
+        c"av1_fast_palette_color_index_context"
+    );
     let color_index_ctx: i32 = 9 - color_index_ctx_hash as i32;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(color_index_ctx
-            == av1_palette_color_index_context_lookup[color_index_ctx_hash as usize])
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"color_index_ctx == av1_palette_color_index_context_lookup[color_index_ctx_hash]\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tokenize.c\0" as *const u8 as *const core::ffi::c_char,
-            174 as u32,
-            (::core::mem::transmute::<[u8; 37], [core::ffi::c_char; 37]>(
-                *b"av1_fast_palette_color_index_context\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(color_index_ctx >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"color_index_ctx >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tokenize.c\0" as *const u8 as *const core::ffi::c_char,
-            175 as u32,
-            (::core::mem::transmute::<[u8; 37], [core::ffi::c_char; 37]>(
-                *b"av1_fast_palette_color_index_context\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(color_index_ctx < 5) {
-        crate::platform::ferrisma_assert_fail(
-            b"color_index_ctx < PALETTE_COLOR_INDEX_CONTEXTS\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tokenize.c\0" as *const u8 as *const core::ffi::c_char,
-            176 as u32,
-            (::core::mem::transmute::<[u8; 37], [core::ffi::c_char; 37]>(
-                *b"av1_fast_palette_color_index_context\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        color_index_ctx == av1_palette_color_index_context_lookup[color_index_ctx_hash as usize],
+        c"color_index_ctx == av1_palette_color_index_context_lookup[color_index_ctx_hash]",
+        c"upstream/aom/av1/encoder/tokenize.c",
+        174,
+        c"av1_fast_palette_color_index_context"
+    );
+    c_assert!(
+        color_index_ctx >= 0,
+        c"color_index_ctx >= 0",
+        c"upstream/aom/av1/encoder/tokenize.c",
+        175,
+        c"av1_fast_palette_color_index_context"
+    );
+    c_assert!(
+        color_index_ctx < 5,
+        c"color_index_ctx < PALETTE_COLOR_INDEX_CONTEXTS",
+        c"upstream/aom/av1/encoder/tokenize.c",
+        176,
+        c"av1_fast_palette_color_index_context"
+    );
     return color_index_ctx;
 }
 unsafe extern "C-unwind" fn cost_and_tokenize_map(
@@ -323,20 +263,13 @@ unsafe extern "C-unwind" fn cost_and_tokenize_map(
                 j,
                 &raw mut color_new_idx,
             ) as i32;
-            if cfg!(debug_assertions) as i32 != 0 && !(color_new_idx >= 0 && color_new_idx < n) {
-                crate::platform::ferrisma_assert_fail(
-                    b"color_new_idx >= 0 && color_new_idx < n\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/tokenize.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    204 as u32,
-                    (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                        *b"cost_and_tokenize_map\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                color_new_idx >= 0 && color_new_idx < n,
+                c"color_new_idx >= 0 && color_new_idx < n",
+                c"upstream/aom/av1/encoder/tokenize.c",
+                204,
+                c"cost_and_tokenize_map"
+            );
             if calc_rate != 0 {
                 this_rate += (*color_cost.offset(palette_size_idx as isize))[color_ctx as usize]
                     [color_new_idx as usize];
@@ -411,19 +344,13 @@ unsafe extern "C-unwind" fn get_color_map_params(
             get_palette_params(x, plane, bsize, params);
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"Invalid color map type\"\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/tokenize.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    253 as u32,
-                    (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                        *b"get_color_map_params\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"Invalid color map type\"",
+                c"upstream/aom/av1/encoder/tokenize.c",
+                253,
+                c"get_color_map_params"
+            );
             return;
         }
     };
@@ -437,16 +364,13 @@ pub unsafe extern "C-unwind" fn av1_cost_color_map(
     tx_size: TX_SIZE,
     type_0: COLOR_MAP_TYPE,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(plane == 0 || plane == 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"plane == 0 || plane == 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tokenize.c\0" as *const u8 as *const core::ffi::c_char,
-            259 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"av1_cost_color_map\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        plane == 0 || plane == 1,
+        c"plane == 0 || plane == 1",
+        c"upstream/aom/av1/encoder/tokenize.c",
+        259,
+        c"av1_cost_color_map"
+    );
     let mut color_map_params: Av1ColorMapParam = Av1ColorMapParam {
         rows: 0,
         cols: 0,
@@ -482,18 +406,13 @@ pub unsafe extern "C-unwind" fn av1_tokenize_color_map(
     allow_update_cdf: i32,
     counts: *mut FRAME_COUNTS,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(plane == 0 || plane == 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"plane == 0 || plane == 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tokenize.c\0" as *const u8 as *const core::ffi::c_char,
-            269 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"av1_tokenize_color_map\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        plane == 0 || plane == 1,
+        c"plane == 0 || plane == 1",
+        c"upstream/aom/av1/encoder/tokenize.c",
+        269,
+        c"av1_tokenize_color_map"
+    );
     let mut color_map_params: Av1ColorMapParam = Av1ColorMapParam {
         rows: 0,
         cols: 0,
@@ -573,16 +492,13 @@ unsafe extern "C-unwind" fn tokenize_vartx(
         } else {
             max_blocks_wide - blk_col
         };
-        if cfg!(debug_assertions) as i32 != 0 && !(bsw > 0 && bsh > 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"bsw > 0 && bsh > 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/tokenize.c\0" as *const u8 as *const core::ffi::c_char,
-                321 as u32,
-                (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"tokenize_vartx\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            bsw > 0 && bsh > 0,
+            c"bsw > 0 && bsh > 0",
+            c"upstream/aom/av1/encoder/tokenize.c",
+            321,
+            c"tokenize_vartx"
+        );
         let mut row: i32 = 0;
         while row < row_end {
             let offsetr: i32 = blk_row + row;
@@ -616,18 +532,13 @@ pub unsafe extern "C-unwind" fn av1_tokenize_sb_vartx(
     rate: *mut i32,
     allow_update_cdf: u8,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tokenize.c\0" as *const u8 as *const core::ffi::c_char,
-            339 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"av1_tokenize_sb_vartx\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (bsize as i32) < BLOCK_SIZES_ALL as i32,
+        c"bsize < BLOCK_SIZES_ALL",
+        c"upstream/aom/av1/encoder/tokenize.c",
+        339,
+        c"av1_tokenize_sb_vartx"
+    );
     let cm: *const AV1_COMMON = &(*cpi).common;
     let x: *mut MACROBLOCK = &raw mut (*td).mb;
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
@@ -662,18 +573,13 @@ pub unsafe extern "C-unwind" fn av1_tokenize_sb_vartx(
         let ss_x: i32 = (*pd).subsampling_x;
         let ss_y: i32 = (*pd).subsampling_y;
         let plane_bsize: BLOCK_SIZE = get_plane_block_size(bsize, ss_x, ss_y) as BLOCK_SIZE;
-        if cfg!(debug_assertions) as i32 != 0 && !((plane_bsize as i32) < BLOCK_SIZES_ALL as i32) {
-            crate::platform::ferrisma_assert_fail(
-                b"plane_bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/tokenize.c\0" as *const u8 as *const core::ffi::c_char,
-                363 as u32,
-                (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                    *b"av1_tokenize_sb_vartx\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (plane_bsize as i32) < BLOCK_SIZES_ALL as i32,
+            c"plane_bsize < BLOCK_SIZES_ALL",
+            c"upstream/aom/av1/encoder/tokenize.c",
+            363,
+            c"av1_tokenize_sb_vartx"
+        );
         let mi_width: i32 = mi_size_wide[plane_bsize as usize] as i32;
         let mi_height: i32 = mi_size_high[plane_bsize as usize] as i32;
         let max_tx_size: TX_SIZE = get_vartx_max_txsize(xd, plane_bsize, plane) as TX_SIZE;

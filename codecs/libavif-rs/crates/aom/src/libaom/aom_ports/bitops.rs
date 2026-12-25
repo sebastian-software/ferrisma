@@ -11,8 +11,12 @@
 
 // Ported from upstream/aom/aom_ports/bitops.h: the functions and tables that more than one module uses.
 
+#![forbid(unsafe_code)]
+
+use crate::platform::c_assert;
+
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn aom_ceil_log2(n: i32) -> i32 {
+pub(crate) extern "C-unwind" fn aom_ceil_log2(n: i32) -> i32 {
     if n < 2 {
         return 0;
     }
@@ -20,15 +24,13 @@ pub(crate) unsafe extern "C-unwind" fn aom_ceil_log2(n: i32) -> i32 {
 }
 
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn get_msb(n: u32) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(n != 0 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"n != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_ports/bitops.h\0" as *const u8 as *const core::ffi::c_char,
-            43 as u32,
-            (::core::mem::transmute::<[u8; 8], [core::ffi::c_char; 8]>(*b"get_msb\0")).as_ptr(),
-        );
-    } else {
-    };
+pub(crate) extern "C-unwind" fn get_msb(n: u32) -> i32 {
+    c_assert!(
+        n != 0 as u32,
+        c"n != 0",
+        c"upstream/aom/aom_ports/bitops.h",
+        43,
+        c"get_msb"
+    );
     return 31 ^ n.leading_zeros() as i32;
 }

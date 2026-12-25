@@ -14,6 +14,7 @@
 
 use crate::aom_dsp::mathutils::approx_exp;
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::platform::libm::expf;
 
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -44,35 +45,26 @@ pub unsafe extern "C-unwind" fn av1_nn_predict_c(
     let mut buf_index: i32 = 0;
     let mut buf: [[f32; 128]; 2] = [[0.; 128]; 2];
     let num_layers: i32 = (*nn_config).num_hidden_layers;
-    if cfg!(debug_assertions) as i32 != 0 && !(num_layers <= 10) {
-        crate::platform::ferrisma_assert_fail(
-            b"num_layers <= NN_MAX_HIDDEN_LAYERS\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ml.c\0" as *const u8 as *const core::ffi::c_char,
-            40 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"av1_nn_predict_c\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        num_layers <= 10,
+        c"num_layers <= NN_MAX_HIDDEN_LAYERS",
+        c"upstream/aom/av1/encoder/ml.c",
+        40,
+        c"av1_nn_predict_c"
+    );
     let mut layer: i32 = 0;
     while layer < num_layers {
         let layer_weights: *const f32 = (*nn_config).weights[layer as usize];
         let layer_bias: *const f32 = (*nn_config).bias[layer as usize];
         let output_nodes: *mut f32 = (buf[buf_index as usize]).as_mut_ptr();
         let num_output_nodes: i32 = (*nn_config).num_hidden_nodes[layer as usize];
-        if cfg!(debug_assertions) as i32 != 0 && !(num_output_nodes < 128) {
-            crate::platform::ferrisma_assert_fail(
-                b"num_output_nodes < NN_MAX_NODES_PER_LAYER\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/ml.c\0" as *const u8 as *const core::ffi::c_char,
-                46 as u32,
-                (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                    *b"av1_nn_predict_c\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            num_output_nodes < 128,
+            c"num_output_nodes < NN_MAX_NODES_PER_LAYER",
+            c"upstream/aom/av1/encoder/ml.c",
+            46,
+            c"av1_nn_predict_c"
+        );
         let mut node: i32 = 0;
         while node < num_output_nodes {
             let mut val: f32 = *layer_bias.offset(node as isize);

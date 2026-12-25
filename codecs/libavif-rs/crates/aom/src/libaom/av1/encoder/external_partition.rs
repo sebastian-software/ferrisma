@@ -13,6 +13,7 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::memset;
 
@@ -41,19 +42,13 @@ pub unsafe extern "C-unwind" fn av1_ext_part_create(
         (*ext_part_controller).ready = 0;
         return AOM_CODEC_OK;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(status as u32 == AOM_EXT_PART_OK as i32 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"status == AOM_EXT_PART_OK\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/external_partition.c\0" as *const u8
-                as *const core::ffi::c_char,
-            36 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"av1_ext_part_create\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        status as u32 == AOM_EXT_PART_OK as i32 as u32,
+        c"status == AOM_EXT_PART_OK",
+        c"upstream/aom/av1/encoder/external_partition.c",
+        36,
+        c"av1_ext_part_create"
+    );
     (*ext_part_controller).ready = 1;
     return AOM_CODEC_OK;
 }
@@ -98,45 +93,27 @@ pub unsafe extern "C-unwind" fn av1_ext_part_get_partition_decision(
     ext_part_controller: *mut ExtPartController,
     decision: *mut aom_partition_decision_t,
 ) -> bool {
-    if cfg!(debug_assertions) as i32 != 0 && ext_part_controller.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"ext_part_controller != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/external_partition.c\0" as *const u8
-                as *const core::ffi::c_char,
-            65 as u32,
-            (::core::mem::transmute::<[u8; 36], [core::ffi::c_char; 36]>(
-                *b"av1_ext_part_get_partition_decision\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && (*ext_part_controller).ready == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"ext_part_controller->ready\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/external_partition.c\0" as *const u8
-                as *const core::ffi::c_char,
-            66 as u32,
-            (::core::mem::transmute::<[u8; 36], [core::ffi::c_char; 36]>(
-                *b"av1_ext_part_get_partition_decision\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && decision.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"decision != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/external_partition.c\0" as *const u8
-                as *const core::ffi::c_char,
-            67 as u32,
-            (::core::mem::transmute::<[u8; 36], [core::ffi::c_char; 36]>(
-                *b"av1_ext_part_get_partition_decision\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !ext_part_controller.is_null(),
+        c"ext_part_controller != NULL",
+        c"upstream/aom/av1/encoder/external_partition.c",
+        65,
+        c"av1_ext_part_get_partition_decision"
+    );
+    c_assert!(
+        (*ext_part_controller).ready != 0,
+        c"ext_part_controller->ready",
+        c"upstream/aom/av1/encoder/external_partition.c",
+        66,
+        c"av1_ext_part_get_partition_decision"
+    );
+    c_assert!(
+        !decision.is_null(),
+        c"decision != NULL",
+        c"upstream/aom/av1/encoder/external_partition.c",
+        67,
+        c"av1_ext_part_get_partition_decision"
+    );
     let status: aom_ext_part_status_t = ((*ext_part_controller).funcs.get_partition_decision)
         .expect("non-null function pointer")(
         (*ext_part_controller).model, decision
@@ -155,45 +132,27 @@ pub unsafe extern "C-unwind" fn av1_ext_part_send_features(
     ext_part_controller: *mut ExtPartController,
     features: *const aom_partition_features_t,
 ) -> bool {
-    if cfg!(debug_assertions) as i32 != 0 && ext_part_controller.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"ext_part_controller != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/external_partition.c\0" as *const u8
-                as *const core::ffi::c_char,
-            77 as u32,
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"av1_ext_part_send_features\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && (*ext_part_controller).ready == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"ext_part_controller->ready\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/external_partition.c\0" as *const u8
-                as *const core::ffi::c_char,
-            78 as u32,
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"av1_ext_part_send_features\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && features.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"features != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/external_partition.c\0" as *const u8
-                as *const core::ffi::c_char,
-            79 as u32,
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"av1_ext_part_send_features\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !ext_part_controller.is_null(),
+        c"ext_part_controller != NULL",
+        c"upstream/aom/av1/encoder/external_partition.c",
+        77,
+        c"av1_ext_part_send_features"
+    );
+    c_assert!(
+        (*ext_part_controller).ready != 0,
+        c"ext_part_controller->ready",
+        c"upstream/aom/av1/encoder/external_partition.c",
+        78,
+        c"av1_ext_part_send_features"
+    );
+    c_assert!(
+        !features.is_null(),
+        c"features != NULL",
+        c"upstream/aom/av1/encoder/external_partition.c",
+        79,
+        c"av1_ext_part_send_features"
+    );
     let status: aom_ext_part_status_t = ((*ext_part_controller).funcs.send_features)
         .expect("non-null function pointer")(
         (*ext_part_controller).model, features

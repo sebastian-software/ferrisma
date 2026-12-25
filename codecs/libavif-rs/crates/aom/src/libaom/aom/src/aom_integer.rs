@@ -12,6 +12,8 @@
 // Ported from upstream/aom/aom/src/aom_integer.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::platform::c_assert;
+
 static kMaximumLeb128Size: usize = 8 as usize;
 static kLeb128ByteMask: u8 = 0x7f as u8;
 static kMaximumLeb128Value: u64 = u32::MAX as u64;
@@ -124,18 +126,13 @@ pub unsafe extern "C-unwind" fn aom_uleb_encode_fixed_size(
         *coded_value.offset(i as isize) = byte;
         i = i.wrapping_add(1);
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(value == 0 as u64) {
-        crate::platform::ferrisma_assert_fail(
-            b"value == 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom/src/aom_integer.c\0" as *const u8 as *const core::ffi::c_char,
-            101 as u32,
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"aom_uleb_encode_fixed_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        value == 0 as u64,
+        c"value == 0",
+        c"upstream/aom/aom/src/aom_integer.c",
+        101,
+        c"aom_uleb_encode_fixed_size"
+    );
     *coded_size = pad_to_size;
     return 0;
 }

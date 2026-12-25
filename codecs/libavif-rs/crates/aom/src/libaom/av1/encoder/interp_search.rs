@@ -30,6 +30,7 @@ use crate::av1::encoder::rd::{av1_init_rd_stats, av1_merge_rd_stats};
 use crate::av1::encoder::rdopt_utils::{restore_dst_buf, swap_dst_buf};
 use crate::av1::encoder::reconinter_enc::av1_enc_build_inter_predictor;
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::abs;
 
@@ -315,118 +316,55 @@ unsafe extern "C-unwind" fn interpolation_filter_rd(
         (*mbmi).interp_filters = last_best;
         return 0 as i64;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !((*rd_stats_luma).rate >= 0 && (*rd_stats).rate >= 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"(rd_stats_luma->rate >= 0) && (rd_stats->rate >= 0)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/interp_search.c\0" as *const u8 as *const core::ffi::c_char,
-            191 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"interpolation_filter_rd\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*rd_stats_luma).dist >= 0 as i64 && (*rd_stats).dist >= 0 as i64)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"(rd_stats_luma->dist >= 0) && (rd_stats->dist >= 0)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/interp_search.c\0" as *const u8 as *const core::ffi::c_char,
-            192 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"interpolation_filter_rd\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*rd_stats_luma).sse >= 0 as i64 && (*rd_stats).sse >= 0 as i64)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"(rd_stats_luma->sse >= 0) && (rd_stats->sse >= 0)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/interp_search.c\0" as *const u8 as *const core::ffi::c_char,
-            193 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"interpolation_filter_rd\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*rd_stats_luma).skip_txfm as i32 == 0 || (*rd_stats_luma).skip_txfm as i32 == 1)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"(rd_stats_luma->skip_txfm == 0) || (rd_stats_luma->skip_txfm == 1)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/interp_search.c\0" as *const u8 as *const core::ffi::c_char,
-            194 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"interpolation_filter_rd\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*rd_stats).skip_txfm as i32 == 0 || (*rd_stats).skip_txfm as i32 == 1)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"(rd_stats->skip_txfm == 0) || (rd_stats->skip_txfm == 1)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/interp_search.c\0" as *const u8 as *const core::ffi::c_char,
-            195 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"interpolation_filter_rd\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(skip_pred >= 0 && skip_pred <= (*interp_search_flags).default_interp_skip_flags)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"(skip_pred >= 0) && (skip_pred <= interp_search_flags->default_interp_skip_flags)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/interp_search.c\0" as *const u8 as *const core::ffi::c_char,
-            197 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"interpolation_filter_rd\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*rd_stats_luma).rate >= 0 && (*rd_stats).rate >= 0,
+        c"(rd_stats_luma->rate >= 0) && (rd_stats->rate >= 0)",
+        c"upstream/aom/av1/encoder/interp_search.c",
+        191,
+        c"interpolation_filter_rd"
+    );
+    c_assert!(
+        (*rd_stats_luma).dist >= 0 as i64 && (*rd_stats).dist >= 0 as i64,
+        c"(rd_stats_luma->dist >= 0) && (rd_stats->dist >= 0)",
+        c"upstream/aom/av1/encoder/interp_search.c",
+        192,
+        c"interpolation_filter_rd"
+    );
+    c_assert!(
+        (*rd_stats_luma).sse >= 0 as i64 && (*rd_stats).sse >= 0 as i64,
+        c"(rd_stats_luma->sse >= 0) && (rd_stats->sse >= 0)",
+        c"upstream/aom/av1/encoder/interp_search.c",
+        193,
+        c"interpolation_filter_rd"
+    );
+    c_assert!(
+        (*rd_stats_luma).skip_txfm as i32 == 0 || (*rd_stats_luma).skip_txfm as i32 == 1,
+        c"(rd_stats_luma->skip_txfm == 0) || (rd_stats_luma->skip_txfm == 1)",
+        c"upstream/aom/av1/encoder/interp_search.c",
+        194,
+        c"interpolation_filter_rd"
+    );
+    c_assert!(
+        (*rd_stats).skip_txfm as i32 == 0 || (*rd_stats).skip_txfm as i32 == 1,
+        c"(rd_stats->skip_txfm == 0) || (rd_stats->skip_txfm == 1)",
+        c"upstream/aom/av1/encoder/interp_search.c",
+        195,
+        c"interpolation_filter_rd"
+    );
+    c_assert!(
+        skip_pred >= 0 && skip_pred <= (*interp_search_flags).default_interp_skip_flags,
+        c"(skip_pred >= 0) && (skip_pred <= interp_search_flags->default_interp_skip_flags)",
+        c"upstream/aom/av1/encoder/interp_search.c",
+        197,
+        c"interpolation_filter_rd"
+    );
     let tmp_skip_pred: i32 = if skip_pred == (*interp_search_flags).default_interp_skip_flags {
         INTERP_SKIP_LUMA_SKIP_CHROMA as i32
     } else {
         skip_pred
     };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!(tmp_skip_pred == INTERP_EVAL_LUMA_SKIP_CHROMA as i32)
-            || (*cpi).sf.interp_sf.skip_model_rd_uv != 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(tmp_skip_pred == INTERP_EVAL_LUMA_SKIP_CHROMA, cpi->sf.interp_sf.skip_model_rd_uv)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/interp_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            211 as u32,
-            (::core::mem::transmute::<
-                [u8; 24],
-                [core::ffi::c_char; 24],
-            >(*b"interpolation_filter_rd\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(!(tmp_skip_pred == INTERP_EVAL_LUMA_SKIP_CHROMA as i32)
+            || (*cpi).sf.interp_sf.skip_model_rd_uv != 0, c"IMPLIES(tmp_skip_pred == INTERP_EVAL_LUMA_SKIP_CHROMA, cpi->sf.interp_sf.skip_model_rd_uv)", c"upstream/aom/av1/encoder/interp_search.c", 211, c"interpolation_filter_rd");
     if tmp_skip_pred == INTERP_SKIP_LUMA_SKIP_CHROMA as i32 {
         this_rd_stats = *rd_stats;
     } else {
@@ -605,34 +543,20 @@ unsafe extern "C-unwind" fn pred_dual_interp_filter_rd(
     af: *mut int_interpfilters,
     lf: *mut int_interpfilters,
 ) {
-    if cfg!(debug_assertions) as i32 != 0
-        && !(pred_filt_type as i32 > INTERP_HORZ_NEQ_VERT_NEQ as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"pred_filt_type > INTERP_HORZ_NEQ_VERT_NEQ\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/interp_search.c\0" as *const u8 as *const core::ffi::c_char,
-            355 as u32,
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"pred_dual_interp_filter_rd\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((pred_filt_type as i32) < INTERP_PRED_TYPE_ALL as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"pred_filt_type < INTERP_PRED_TYPE_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/interp_search.c\0" as *const u8 as *const core::ffi::c_char,
-            356 as u32,
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"pred_dual_interp_filter_rd\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        pred_filt_type as i32 > INTERP_HORZ_NEQ_VERT_NEQ as i32,
+        c"pred_filt_type > INTERP_HORZ_NEQ_VERT_NEQ",
+        c"upstream/aom/av1/encoder/interp_search.c",
+        355,
+        c"pred_dual_interp_filter_rd"
+    );
+    c_assert!(
+        (pred_filt_type as i32) < INTERP_PRED_TYPE_ALL as i32,
+        c"pred_filt_type < INTERP_PRED_TYPE_ALL",
+        c"upstream/aom/av1/encoder/interp_search.c",
+        356,
+        c"pred_dual_interp_filter_rd"
+    );
     let mut allowed_interp_mask: u16 = 0 as u16;
     if pred_filt_type as i32 == INTERP_HORZ_EQ_VERT_NEQ as i32 {
         allowed_interp_mask = av1_interp_dual_filt_mask[(pred_filt_type as i32 - 1) as usize]
@@ -812,23 +736,14 @@ unsafe extern "C-unwind" fn find_best_non_dual_interp_filter(
         let thresh: i32 = thr[update_type as usize];
         i = 0 as i8;
         while (i as i32) < SWITCHABLE_FILTERS as i32 {
-            if cfg!(debug_assertions) as i32 != 0
-                && !(*switchable_interp_p0.offset(i as isize)
-                    == *switchable_interp_p1.offset(i as isize))
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"switchable_interp_p0[i] == switchable_interp_p1[i]\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/interp_search.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    479 as u32,
-                    (::core::mem::transmute::<[u8; 33], [core::ffi::c_char; 33]>(
-                        *b"find_best_non_dual_interp_filter\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                *switchable_interp_p0.offset(i as isize)
+                    == *switchable_interp_p1.offset(i as isize),
+                c"switchable_interp_p0[i] == switchable_interp_p1[i]",
+                c"upstream/aom/av1/encoder/interp_search.c",
+                479,
+                c"find_best_non_dual_interp_filter"
+            );
             if *switchable_interp_p0.offset(i as isize) < thresh
                 && *switchable_interp_p1.offset(i as isize) < thresh
             {
@@ -844,21 +759,13 @@ unsafe extern "C-unwind" fn find_best_non_dual_interp_filter(
             i += 1;
         }
     }
-    if cfg!(debug_assertions) as i32 != 0
-        && !((**((*x).e_mbd.mi).offset(0)).interp_filters.as_int == filter_sets[0].as_int)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"x->e_mbd.mi[0]->interp_filters.as_int == filter_sets[0].as_int\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/interp_search.c\0" as *const u8 as *const core::ffi::c_char,
-            495 as u32,
-            (::core::mem::transmute::<[u8; 33], [core::ffi::c_char; 33]>(
-                *b"find_best_non_dual_interp_filter\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (**((*x).e_mbd.mi).offset(0)).interp_filters.as_int == filter_sets[0].as_int,
+        c"x->e_mbd.mi[0]->interp_filters.as_int == filter_sets[0].as_int",
+        c"upstream/aom/av1/encoder/interp_search.c",
+        495,
+        c"find_best_non_dual_interp_filter"
+    );
     if skip_hor & skip_ver != (*interp_search_flags).default_interp_skip_flags {
         let mut pred_filter_type: INTERP_PRED_TYPE =
             INTERP_HORZ_NEQ_VERT_NEQ as i32 as INTERP_PRED_TYPE;
@@ -866,41 +773,16 @@ unsafe extern "C-unwind" fn find_best_non_dual_interp_filter(
         let mut lf: int_interpfilters = af;
         pred_filter_type = is_pred_filter_search_allowed(cpi, xd, bsize, &raw mut af, &raw mut lf);
         if pred_filter_type != 0 {
-            if cfg!(debug_assertions) as i32 != 0
-                && !(af.as_filters.x_filter as i32 != INTERP_INVALID as i32)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"af.as_filters.x_filter != INTERP_INVALID\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/interp_search.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    503 as u32,
-                    (::core::mem::transmute::<[u8; 33], [core::ffi::c_char; 33]>(
-                        *b"find_best_non_dual_interp_filter\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                af.as_filters.x_filter as i32 != INTERP_INVALID as i32,
+                c"af.as_filters.x_filter != INTERP_INVALID",
+                c"upstream/aom/av1/encoder/interp_search.c",
+                503,
+                c"find_best_non_dual_interp_filter"
+            );
             let filter_idx: i32 = SWITCHABLE as i32 * af.as_filters.x_filter as i32;
-            if cfg!(debug_assertions) as i32 != 0
-                && !(filter_sets[filter_idx as usize].as_filters.x_filter as i32
-                    == filter_sets[filter_idx as usize].as_filters.y_filter as i32)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"filter_sets[filter_idx].as_filters.x_filter == filter_sets[filter_idx].as_filters.y_filter\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/interp_search.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    507 as u32,
-                    (::core::mem::transmute::<
-                        [u8; 33],
-                        [core::ffi::c_char; 33],
-                    >(*b"find_best_non_dual_interp_filter\0"))
-                        .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(filter_sets[filter_idx as usize].as_filters.x_filter as i32
+                    == filter_sets[filter_idx as usize].as_filters.y_filter as i32, c"filter_sets[filter_idx].as_filters.x_filter == filter_sets[filter_idx].as_filters.y_filter", c"upstream/aom/av1/encoder/interp_search.c", 507, c"find_best_non_dual_interp_filter");
             if (*cpi).sf.interp_sf.adaptive_interp_filter_search != 0
                 && get_interp_filter_allowed_mask(
                     interp_filter_search_mask,
@@ -969,23 +851,14 @@ unsafe extern "C-unwind" fn find_best_non_dual_interp_filter(
         let skip_pred_0: i32 = skip_hor & skip_ver;
         i = (SWITCHABLE_FILTERS as i32 + 1) as i8;
         while (i as i32) < SWITCHABLE_FILTERS as i32 * SWITCHABLE_FILTERS as i32 {
-            if cfg!(debug_assertions) as i32 != 0
-                && !(filter_sets[i as usize].as_filters.x_filter as i32
-                    == filter_sets[i as usize].as_filters.y_filter as i32)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"filter_sets[i].as_filters.x_filter == filter_sets[i].as_filters.y_filter\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/interp_search.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    556 as u32,
-                    (::core::mem::transmute::<[u8; 33], [core::ffi::c_char; 33]>(
-                        *b"find_best_non_dual_interp_filter\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                filter_sets[i as usize].as_filters.x_filter as i32
+                    == filter_sets[i as usize].as_filters.y_filter as i32,
+                c"filter_sets[i].as_filters.x_filter == filter_sets[i].as_filters.y_filter",
+                c"upstream/aom/av1/encoder/interp_search.c",
+                556,
+                c"find_best_non_dual_interp_filter"
+            );
             if !((*cpi).sf.interp_sf.adaptive_interp_filter_search != 0
                 && get_interp_filter_allowed_mask(interp_filter_search_mask, i as DUAL_FILTER_TYPE)
                     == 0)
@@ -1031,18 +904,13 @@ unsafe extern "C-unwind" fn calc_interp_skip_pred_flag(
     let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
     let num_planes: i32 = av1_num_planes(cm) as i32;
     let is_compound: i32 = has_second_ref(mbmi) as i32;
-    if cfg!(debug_assertions) as i32 != 0 && !(is_intrabc_block(mbmi) == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"is_intrabc_block(mbmi) == 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/interp_search.c\0" as *const u8 as *const core::ffi::c_char,
-            586 as u32,
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"calc_interp_skip_pred_flag\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        is_intrabc_block(mbmi) == 0,
+        c"is_intrabc_block(mbmi) == 0",
+        c"upstream/aom/av1/encoder/interp_search.c",
+        586,
+        c"calc_interp_skip_pred_flag"
+    );
     let mut ref_0: i32 = 0;
     while ref_0 < 1 + is_compound {
         let sf: *const scale_factors =
@@ -1085,32 +953,20 @@ unsafe extern "C-unwind" fn calc_interp_skip_pred_flag(
             }
             *skip_hor &= skip_hor_plane;
             *skip_ver &= skip_ver_plane;
-            if cfg!(debug_assertions) as i32 != 0 && !(*skip_hor != 2) {
-                crate::platform::ferrisma_assert_fail(
-                    b"*skip_hor != 2\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/interp_search.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    614 as u32,
-                    (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                        *b"calc_interp_skip_pred_flag\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
-            if cfg!(debug_assertions) as i32 != 0 && !(*skip_ver != 2) {
-                crate::platform::ferrisma_assert_fail(
-                    b"*skip_ver != 2\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/interp_search.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    615 as u32,
-                    (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                        *b"calc_interp_skip_pred_flag\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                *skip_hor != 2,
+                c"*skip_hor != 2",
+                c"upstream/aom/av1/encoder/interp_search.c",
+                614,
+                c"calc_interp_skip_pred_flag"
+            );
+            c_assert!(
+                *skip_ver != 2,
+                c"*skip_ver != 2",
+                c"upstream/aom/av1/encoder/interp_search.c",
+                615,
+                c"calc_interp_skip_pred_flag"
+            );
             ref_0 += 1;
         }
     }
@@ -1118,19 +974,13 @@ unsafe extern "C-unwind" fn calc_interp_skip_pred_flag(
         && (*mbmi).compound_idx() as i32 == 1
         && (*mbmi).interinter_comp.type_0 as i32 == COMPOUND_DIFFWTD as i32
     {
-        if cfg!(debug_assertions) as i32 != 0 && !((*mbmi).comp_group_idx() as i32 == 1) {
-            crate::platform::ferrisma_assert_fail(
-                b"mbmi->comp_group_idx == 1\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/interp_search.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                625 as u32,
-                (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                    *b"calc_interp_skip_pred_flag\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*mbmi).comp_group_idx() as i32 == 1,
+            c"mbmi->comp_group_idx == 1",
+            c"upstream/aom/av1/encoder/interp_search.c",
+            625,
+            c"calc_interp_skip_pred_flag"
+        );
         if *skip_hor == 0 && *skip_ver == 1 {
             *skip_ver = 0;
         }
@@ -1238,18 +1088,13 @@ pub unsafe extern "C-unwind" fn av1_interpolation_filter_search(
         INTERP_SKIP_LUMA_SKIP_CHROMA as i32
     };
     av1_merge_rd_stats(&raw mut rd_stats, &raw mut rd_stats_luma);
-    if cfg!(debug_assertions) as i32 != 0 && !(rd_stats.rate >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"rd_stats.rate >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/interp_search.c\0" as *const u8 as *const core::ffi::c_char,
-            737 as u32,
-            (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
-                *b"av1_interpolation_filter_search\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        rd_stats.rate >= 0,
+        c"rd_stats.rate >= 0",
+        c"upstream/aom/av1/encoder/interp_search.c",
+        737,
+        c"av1_interpolation_filter_search"
+    );
     *rd = ((*switchable_rate + rd_stats.rate) as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64
         >> 9)
         + rd_stats.dist * (1 << RDDIV_BITS) as i64;
@@ -1259,21 +1104,13 @@ pub unsafe extern "C-unwind" fn av1_interpolation_filter_search(
     }
     if need_search == 0 {
         let filters: int_interpfilters = av1_broadcast_interp_filter(EIGHTTAP_REGULAR);
-        if cfg!(debug_assertions) as i32 != 0 && !((*mbmi).interp_filters.as_int == filters.as_int)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"mbmi->interp_filters.as_int == filters.as_int\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/interp_search.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                747 as u32,
-                (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
-                    *b"av1_interpolation_filter_search\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*mbmi).interp_filters.as_int == filters.as_int,
+            c"mbmi->interp_filters.as_int == filters.as_int",
+            c"upstream/aom/av1/encoder/interp_search.c",
+            747,
+            c"av1_interpolation_filter_search"
+        );
         return 0 as i64;
     }
     if !((*args).modelled_rd).is_null() {
@@ -1363,19 +1200,13 @@ pub unsafe extern "C-unwind" fn av1_interpolation_filter_search(
     }
     swap_dst_buf(xd, dst_bufs.as_mut_ptr(), num_planes);
     if (*x).recalc_luma_mc_data == 1 {
-        if cfg!(debug_assertions) as i32 != 0 && !(skip_hor == 1 || skip_ver == 1) {
-            crate::platform::ferrisma_assert_fail(
-                b"(skip_hor == 1) || (skip_ver == 1)\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/interp_search.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                809 as u32,
-                (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
-                    *b"av1_interpolation_filter_search\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            skip_hor == 1 || skip_ver == 1,
+            c"(skip_hor == 1) || (skip_ver == 1)",
+            c"upstream/aom/av1/encoder/interp_search.c",
+            809,
+            c"av1_interpolation_filter_search"
+        );
         let mi_row: i32 = (*xd).mi_row;
         let mi_col: i32 = (*xd).mi_col;
         av1_enc_build_inter_predictor(
@@ -1391,19 +1222,13 @@ pub unsafe extern "C-unwind" fn av1_interpolation_filter_search(
     }
     (*x).pred_sse[ref_frame as usize] = (rd_stats_luma.sse >> 4) as u32;
     if (*cpi).sf.interp_sf.use_interp_filter != 0 {
-        if cfg!(debug_assertions) as i32 != 0 && !(match_found_idx == -1) {
-            crate::platform::ferrisma_assert_fail(
-                b"match_found_idx == -1\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/interp_search.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                819 as u32,
-                (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
-                    *b"av1_interpolation_filter_search\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            match_found_idx == -1,
+            c"match_found_idx == -1",
+            c"upstream/aom/av1/encoder/interp_search.c",
+            819,
+            c"av1_interpolation_filter_search"
+        );
         (*args).interp_filter_stats_idx = save_interp_filter_search_stat(
             mbmi,
             *rd,

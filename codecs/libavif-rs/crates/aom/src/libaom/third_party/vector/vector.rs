@@ -23,22 +23,18 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 // Ported from upstream/aom/third_party/vector/vector.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{free, malloc, memcpy};
 
 unsafe extern "C-unwind" fn _vector_should_grow(vector: *mut Vector) -> bool {
-    if cfg!(debug_assertions) as i32 != 0 && !((*vector).size <= (*vector).capacity) {
-        crate::platform::ferrisma_assert_fail(
-            b"vector->size <= vector->capacity\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/third_party/vector/vector.c\0" as *const u8 as *const core::ffi::c_char,
-            35 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"_vector_should_grow\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*vector).size <= (*vector).capacity,
+        c"vector->size <= vector->capacity",
+        c"upstream/aom/third_party/vector/vector.c",
+        35,
+        c"_vector_should_grow"
+    );
     return (*vector).size == (*vector).capacity;
 }
 unsafe extern "C-unwind" fn _vector_offset(
@@ -62,16 +58,13 @@ unsafe extern "C-unwind" fn _vector_reallocate(
 ) -> i32 {
     let mut new_capacity_in_bytes: usize = 0;
     let mut old: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
-    if cfg!(debug_assertions) as i32 != 0 && vector.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"vector != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/third_party/vector/vector.c\0" as *const u8 as *const core::ffi::c_char,
-            116 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"_vector_reallocate\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !vector.is_null(),
+        c"vector != NULL",
+        c"upstream/aom/third_party/vector/vector.c",
+        116,
+        c"_vector_reallocate"
+    );
     if new_capacity < VECTOR_MINIMUM_CAPACITY as usize {
         if (*vector).capacity > VECTOR_MINIMUM_CAPACITY as usize {
             new_capacity = VECTOR_MINIMUM_CAPACITY as usize;
@@ -107,16 +100,13 @@ pub unsafe extern "C-unwind" fn aom_vector_setup(
     capacity: usize,
     element_size: usize,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && vector.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"vector != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/third_party/vector/vector.c\0" as *const u8 as *const core::ffi::c_char,
-            168 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"aom_vector_setup\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !vector.is_null(),
+        c"vector != NULL",
+        c"upstream/aom/third_party/vector/vector.c",
+        168,
+        c"aom_vector_setup"
+    );
     if vector.is_null() {
         return VECTOR_ERROR;
     }
@@ -137,16 +127,13 @@ pub unsafe extern "C-unwind" fn aom_vector_setup(
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_vector_destroy")]
 pub unsafe extern "C-unwind" fn aom_vector_destroy(vector: *mut Vector) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && vector.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"vector != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/third_party/vector/vector.c\0" as *const u8 as *const core::ffi::c_char,
-            266 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"aom_vector_destroy\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !vector.is_null(),
+        c"vector != NULL",
+        c"upstream/aom/third_party/vector/vector.c",
+        266,
+        c"aom_vector_destroy"
+    );
     if vector.is_null() {
         return VECTOR_ERROR;
     }
@@ -160,30 +147,20 @@ pub unsafe extern "C-unwind" fn aom_vector_push_back(
     vector: *mut Vector,
     element: *mut core::ffi::c_void,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && vector.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"vector != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/third_party/vector/vector.c\0" as *const u8 as *const core::ffi::c_char,
-            278 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"aom_vector_push_back\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && element.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"element != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/third_party/vector/vector.c\0" as *const u8 as *const core::ffi::c_char,
-            279 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"aom_vector_push_back\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !vector.is_null(),
+        c"vector != NULL",
+        c"upstream/aom/third_party/vector/vector.c",
+        278,
+        c"aom_vector_push_back"
+    );
+    c_assert!(
+        !element.is_null(),
+        c"element != NULL",
+        c"upstream/aom/third_party/vector/vector.c",
+        279,
+        c"aom_vector_push_back"
+    );
     if _vector_should_grow(vector) {
         if _vector_adjust_capacity(vector) == VECTOR_ERROR {
             return VECTOR_ERROR;
@@ -224,30 +201,20 @@ pub unsafe extern "C-unwind" fn aom_vector_iterator(
         };
         init
     };
-    if cfg!(debug_assertions) as i32 != 0 && vector.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"vector != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/third_party/vector/vector.c\0" as *const u8 as *const core::ffi::c_char,
-            480 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"aom_vector_iterator\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(index <= (*vector).size) {
-        crate::platform::ferrisma_assert_fail(
-            b"index <= vector->size\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/third_party/vector/vector.c\0" as *const u8 as *const core::ffi::c_char,
-            481 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"aom_vector_iterator\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !vector.is_null(),
+        c"vector != NULL",
+        c"upstream/aom/third_party/vector/vector.c",
+        480,
+        c"aom_vector_iterator"
+    );
+    c_assert!(
+        index <= (*vector).size,
+        c"index <= vector->size",
+        c"upstream/aom/third_party/vector/vector.c",
+        481,
+        c"aom_vector_iterator"
+    );
     if vector.is_null() {
         return iterator;
     }
@@ -274,18 +241,13 @@ pub unsafe extern "C-unwind" fn aom_iterator_get(
     export_name = "ferrisma_aom_iterator_increment"
 )]
 pub unsafe extern "C-unwind" fn aom_iterator_increment(iterator: *mut VectorIterator) {
-    if cfg!(debug_assertions) as i32 != 0 && iterator.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"iterator != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/third_party/vector/vector.c\0" as *const u8 as *const core::ffi::c_char,
-            510 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"aom_iterator_increment\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !iterator.is_null(),
+        c"iterator != NULL",
+        c"upstream/aom/third_party/vector/vector.c",
+        510,
+        c"aom_iterator_increment"
+    );
     (*iterator).pointer = ((*iterator).pointer as *mut u8).offset((*iterator).element_size as isize)
         as *mut core::ffi::c_void;
 }

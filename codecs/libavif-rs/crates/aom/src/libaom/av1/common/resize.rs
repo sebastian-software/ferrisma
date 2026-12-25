@@ -25,6 +25,7 @@ use crate::av1::common::av1_common_int::{av1_num_planes, lock_buffer_pool, unloc
 use crate::av1::common::convolve::{av1_convolve_horiz_rs_c, av1_highbd_convolve_horiz_rs_c};
 use crate::av1::common::filter::av1_interp_filter_params_list;
 use crate::av1::common::tile_common::av1_tile_set_col;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{memcpy, memset};
 
@@ -793,18 +794,13 @@ unsafe extern "C-unwind" fn resize_multistep(
     if steps > 0 {
         let mut out: *mut u8 = 0 as *mut u8;
         let mut filteredlength: i32 = length;
-        if cfg!(debug_assertions) as i32 != 0 && otmp.is_null() {
-            crate::platform::ferrisma_assert_fail(
-                b"otmp != NULL\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/resize.c\0" as *const u8 as *const core::ffi::c_char,
-                482 as u32,
-                (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                    *b"resize_multistep\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            !otmp.is_null(),
+            c"otmp != NULL",
+            c"upstream/aom/av1/common/resize.c",
+            482,
+            c"resize_multistep"
+        );
         let otmp2: *mut u8 = otmp.offset(get_down2_length(length, 1) as isize);
         let mut s: i32 = 0;
         while s < steps {
@@ -983,54 +979,34 @@ pub unsafe extern "C-unwind" fn av1_resize_plane(
     if intbuf.is_null() || tmpbuf.is_null() || arrbuf.is_null() || arrbuf2.is_null() {
         mem_status = 0 != 0;
     } else {
-        if cfg!(debug_assertions) as i32 != 0 && !(width > 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"width > 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/resize.c\0" as *const u8 as *const core::ffi::c_char,
-                592 as u32,
-                (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                    *b"av1_resize_plane\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-        if cfg!(debug_assertions) as i32 != 0 && !(height > 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"height > 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/resize.c\0" as *const u8 as *const core::ffi::c_char,
-                593 as u32,
-                (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                    *b"av1_resize_plane\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-        if cfg!(debug_assertions) as i32 != 0 && !(width2 > 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"width2 > 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/resize.c\0" as *const u8 as *const core::ffi::c_char,
-                594 as u32,
-                (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                    *b"av1_resize_plane\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-        if cfg!(debug_assertions) as i32 != 0 && !(height2 > 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"height2 > 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/resize.c\0" as *const u8 as *const core::ffi::c_char,
-                595 as u32,
-                (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                    *b"av1_resize_plane\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            width > 0,
+            c"width > 0",
+            c"upstream/aom/av1/common/resize.c",
+            592,
+            c"av1_resize_plane"
+        );
+        c_assert!(
+            height > 0,
+            c"height > 0",
+            c"upstream/aom/av1/common/resize.c",
+            593,
+            c"av1_resize_plane"
+        );
+        c_assert!(
+            width2 > 0,
+            c"width2 > 0",
+            c"upstream/aom/av1/common/resize.c",
+            594,
+            c"av1_resize_plane"
+        );
+        c_assert!(
+            height2 > 0,
+            c"height2 > 0",
+            c"upstream/aom/av1/common/resize.c",
+            595,
+            c"av1_resize_plane"
+        );
         i = 0;
         while i < height {
             resize_multistep(
@@ -1070,66 +1046,41 @@ unsafe extern "C-unwind" fn upscale_normative_rect(
     pad_left: i32,
     pad_right: i32,
 ) -> bool {
-    if cfg!(debug_assertions) as i32 != 0 && !(width > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"width > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/resize.c\0" as *const u8 as *const core::ffi::c_char,
-            618 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"upscale_normative_rect\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(height > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"height > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/resize.c\0" as *const u8 as *const core::ffi::c_char,
-            619 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"upscale_normative_rect\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(width2 > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"width2 > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/resize.c\0" as *const u8 as *const core::ffi::c_char,
-            620 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"upscale_normative_rect\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(height2 > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"height2 > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/resize.c\0" as *const u8 as *const core::ffi::c_char,
-            621 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"upscale_normative_rect\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(height2 == height) {
-        crate::platform::ferrisma_assert_fail(
-            b"height2 == height\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/resize.c\0" as *const u8 as *const core::ffi::c_char,
-            622 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"upscale_normative_rect\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        width > 0,
+        c"width > 0",
+        c"upstream/aom/av1/common/resize.c",
+        618,
+        c"upscale_normative_rect"
+    );
+    c_assert!(
+        height > 0,
+        c"height > 0",
+        c"upstream/aom/av1/common/resize.c",
+        619,
+        c"upscale_normative_rect"
+    );
+    c_assert!(
+        width2 > 0,
+        c"width2 > 0",
+        c"upstream/aom/av1/common/resize.c",
+        620,
+        c"upscale_normative_rect"
+    );
+    c_assert!(
+        height2 > 0,
+        c"height2 > 0",
+        c"upstream/aom/av1/common/resize.c",
+        621,
+        c"upscale_normative_rect"
+    );
+    c_assert!(
+        height2 == height,
+        c"height2 == height",
+        c"upstream/aom/av1/common/resize.c",
+        622,
+        c"upscale_normative_rect"
+    );
     let border_cols: i32 = UPSCALE_NORMATIVE_TAPS / 2 + 1;
     let mut tmp_left: *mut u8 = 0 as *mut u8;
     let mut tmp_right: *mut u8 = 0 as *mut u8;
@@ -1589,18 +1540,13 @@ unsafe extern "C-unwind" fn highbd_resize_multistep(
     if steps > 0 {
         let mut out: *mut u16 = 0 as *mut u16;
         let mut filteredlength: i32 = length;
-        if cfg!(debug_assertions) as i32 != 0 && otmp.is_null() {
-            crate::platform::ferrisma_assert_fail(
-                b"otmp != NULL\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/resize.c\0" as *const u8 as *const core::ffi::c_char,
-                892 as u32,
-                (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                    *b"highbd_resize_multistep\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            !otmp.is_null(),
+            c"otmp != NULL",
+            c"upstream/aom/av1/common/resize.c",
+            892,
+            c"highbd_resize_multistep"
+        );
         let otmp2: *mut u16 = otmp.offset(get_down2_length(length, 1) as isize);
         let mut s: i32 = 0;
         while s < steps {
@@ -1735,66 +1681,41 @@ unsafe extern "C-unwind" fn highbd_upscale_normative_rect(
     pad_right: i32,
     bd: i32,
 ) -> bool {
-    if cfg!(debug_assertions) as i32 != 0 && !(width > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"width > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/resize.c\0" as *const u8 as *const core::ffi::c_char,
-            970 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"highbd_upscale_normative_rect\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(height > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"height > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/resize.c\0" as *const u8 as *const core::ffi::c_char,
-            971 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"highbd_upscale_normative_rect\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(width2 > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"width2 > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/resize.c\0" as *const u8 as *const core::ffi::c_char,
-            972 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"highbd_upscale_normative_rect\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(height2 > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"height2 > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/resize.c\0" as *const u8 as *const core::ffi::c_char,
-            973 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"highbd_upscale_normative_rect\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(height2 == height) {
-        crate::platform::ferrisma_assert_fail(
-            b"height2 == height\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/resize.c\0" as *const u8 as *const core::ffi::c_char,
-            974 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"highbd_upscale_normative_rect\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        width > 0,
+        c"width > 0",
+        c"upstream/aom/av1/common/resize.c",
+        970,
+        c"highbd_upscale_normative_rect"
+    );
+    c_assert!(
+        height > 0,
+        c"height > 0",
+        c"upstream/aom/av1/common/resize.c",
+        971,
+        c"highbd_upscale_normative_rect"
+    );
+    c_assert!(
+        width2 > 0,
+        c"width2 > 0",
+        c"upstream/aom/av1/common/resize.c",
+        972,
+        c"highbd_upscale_normative_rect"
+    );
+    c_assert!(
+        height2 > 0,
+        c"height2 > 0",
+        c"upstream/aom/av1/common/resize.c",
+        973,
+        c"highbd_upscale_normative_rect"
+    );
+    c_assert!(
+        height2 == height,
+        c"height2 == height",
+        c"upstream/aom/av1/common/resize.c",
+        974,
+        c"highbd_upscale_normative_rect"
+    );
     let border_cols: i32 = UPSCALE_NORMATIVE_TAPS / 2 + 1;
     let border_size: i32 =
         (border_cols as usize).wrapping_mul(::core::mem::size_of::<u16>() as usize) as i32;
@@ -1904,23 +1825,15 @@ pub unsafe extern "C-unwind" fn av1_resize_and_extend_frame_c(
     phase_scaler: i32,
     num_planes: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0
-        && !(filter as i32 == BILINEAR as i32
+    c_assert!(
+        filter as i32 == BILINEAR as i32
             || filter as i32 == EIGHTTAP_SMOOTH as i32
-            || filter as i32 == EIGHTTAP_REGULAR as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"filter == BILINEAR || filter == EIGHTTAP_SMOOTH || filter == EIGHTTAP_REGULAR\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/resize.c\0" as *const u8 as *const core::ffi::c_char,
-            1040 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"av1_resize_and_extend_frame_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+            || filter as i32 == EIGHTTAP_REGULAR as i32,
+        c"filter == BILINEAR || filter == EIGHTTAP_SMOOTH || filter == EIGHTTAP_REGULAR",
+        c"upstream/aom/av1/common/resize.c",
+        1040,
+        c"av1_resize_and_extend_frame_c"
+    );
     let kernel: *const InterpKernel =
         av1_interp_filter_params_list[filter as usize].filter_ptr as *const InterpKernel;
     let mut i: i32 = 0;
@@ -2401,34 +2314,20 @@ pub unsafe extern "C-unwind" fn av1_superres_upscale(
         );
     }
     aom_yv12_copy_frame_c(frame_to_show, &raw mut copy_buffer, num_planes);
-    if cfg!(debug_assertions) as i32 != 0
-        && !(copy_buffer.c2rust_unnamed_1.c2rust_unnamed.y_crop_width == aligned_width)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"copy_buffer.y_crop_width == aligned_width\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/resize.c\0" as *const u8 as *const core::ffi::c_char,
-            1341 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"av1_superres_upscale\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(copy_buffer.c2rust_unnamed_2.c2rust_unnamed.y_crop_height == (*cm).height)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"copy_buffer.y_crop_height == cm->height\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/resize.c\0" as *const u8 as *const core::ffi::c_char,
-            1342 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"av1_superres_upscale\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        copy_buffer.c2rust_unnamed_1.c2rust_unnamed.y_crop_width == aligned_width,
+        c"copy_buffer.y_crop_width == aligned_width",
+        c"upstream/aom/av1/common/resize.c",
+        1341,
+        c"av1_superres_upscale"
+    );
+    c_assert!(
+        copy_buffer.c2rust_unnamed_2.c2rust_unnamed.y_crop_height == (*cm).height,
+        c"copy_buffer.y_crop_height == cm->height",
+        c"upstream/aom/av1/common/resize.c",
+        1342,
+        c"av1_superres_upscale"
+    );
     if !pool.is_null() {
         let fb: *mut aom_codec_frame_buffer_t = &raw mut (*(*cm).cur_frame).raw_frame_buffer;
         let release_fb_cb: aom_release_frame_buffer_cb_fn_t = (*pool).release_fb_cb;
@@ -2493,62 +2392,39 @@ pub unsafe extern "C-unwind" fn av1_superres_upscale(
         }
         copy_buffer_config(&raw mut copy_buffer, frame_to_show);
     }
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*frame_to_show)
+    c_assert!(
+        (*frame_to_show)
             .c2rust_unnamed_1
             .c2rust_unnamed
             .y_crop_width
-            == (*cm).superres_upscaled_width)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"frame_to_show->y_crop_width == cm->superres_upscaled_width\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/resize.c\0" as *const u8 as *const core::ffi::c_char,
-            1395 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"av1_superres_upscale\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*frame_to_show)
+            == (*cm).superres_upscaled_width,
+        c"frame_to_show->y_crop_width == cm->superres_upscaled_width",
+        c"upstream/aom/av1/common/resize.c",
+        1395,
+        c"av1_superres_upscale"
+    );
+    c_assert!(
+        (*frame_to_show)
             .c2rust_unnamed_2
             .c2rust_unnamed
             .y_crop_height
-            == (*cm).superres_upscaled_height)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"frame_to_show->y_crop_height == cm->superres_upscaled_height\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/resize.c\0" as *const u8 as *const core::ffi::c_char,
-            1396 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"av1_superres_upscale\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*frame_to_show)
+            == (*cm).superres_upscaled_height,
+        c"frame_to_show->y_crop_height == cm->superres_upscaled_height",
+        c"upstream/aom/av1/common/resize.c",
+        1396,
+        c"av1_superres_upscale"
+    );
+    c_assert!(
+        (*frame_to_show)
             .c2rust_unnamed_1
             .c2rust_unnamed
             .y_crop_width
-            != (*cm).width)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"frame_to_show->y_crop_width != cm->width\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/resize.c\0" as *const u8 as *const core::ffi::c_char,
-            1399 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"av1_superres_upscale\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+            != (*cm).width,
+        c"frame_to_show->y_crop_width != cm->width",
+        c"upstream/aom/av1/common/resize.c",
+        1399,
+        c"av1_superres_upscale"
+    );
     upscale_normative_and_extend_frame(cm, &raw mut copy_buffer, frame_to_show);
     aom_free_frame_buffer(&raw mut copy_buffer);
 }

@@ -16,6 +16,7 @@ use crate::aom_dsp::aom_dsp_common::clamp;
 use crate::aom_dsp::sad::{aom_highbd_sad32x32_c, aom_sad32x32_c};
 use crate::av1::common::convolve::get_conv_params;
 use crate::av1::common::warped_motion::{av1_get_shear_params, highbd_warp_plane, warp_plane};
+use crate::platform::c_assert;
 use crate::platform::libm::{floor, lrint};
 use crate::types::*;
 use libc::{abs, memset};
@@ -129,19 +130,13 @@ unsafe extern "C-unwind" fn force_wmtype(wm: *mut WarpedMotionParams, wmtype: Tr
             current_block_12 = 2;
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/global_motion.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    108 as u32,
-                    (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(
-                        *b"force_wmtype\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/encoder/global_motion.c",
+                108,
+                c"force_wmtype"
+            );
             current_block_12 = 2;
         }
     }
@@ -171,17 +166,13 @@ unsafe extern "C-unwind" fn generic_sad_highbd(
     p_width: i32,
     p_height: i32,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(p_width <= 1 << 5 && p_height <= 1 << 5) {
-        crate::platform::ferrisma_assert_fail(
-            b"p_width <= WARP_ERROR_BLOCK && p_height <= WARP_ERROR_BLOCK\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/global_motion.c\0" as *const u8 as *const core::ffi::c_char,
-            120 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"generic_sad_highbd\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        p_width <= 1 << 5 && p_height <= 1 << 5,
+        c"p_width <= WARP_ERROR_BLOCK && p_height <= WARP_ERROR_BLOCK",
+        c"upstream/aom/av1/encoder/global_motion.c",
+        120,
+        c"generic_sad_highbd"
+    );
     let mut sad: i32 = 0;
     let mut i: i32 = 0;
     while i < p_height {
@@ -350,17 +341,13 @@ unsafe extern "C-unwind" fn generic_sad(
     p_width: i32,
     p_height: i32,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(p_width <= 1 << 5 && p_height <= 1 << 5) {
-        crate::platform::ferrisma_assert_fail(
-            b"p_width <= WARP_ERROR_BLOCK && p_height <= WARP_ERROR_BLOCK\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/global_motion.c\0" as *const u8 as *const core::ffi::c_char,
-            225 as u32,
-            (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"generic_sad\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        p_width <= 1 << 5 && p_height <= 1 << 5,
+        c"p_width <= WARP_ERROR_BLOCK && p_height <= WARP_ERROR_BLOCK",
+        c"upstream/aom/av1/encoder/global_motion.c",
+        225,
+        c"generic_sad"
+    );
     let mut sad: i32 = 0;
     let mut i: i32 = 0;
     while i < p_height {
@@ -812,19 +799,13 @@ pub unsafe extern "C-unwind" fn av1_refine_integerized_param(
     }
     (*wm).wmtype = get_wmtype(wm);
     if av1_get_shear_params(wm) == 0 {
-        if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/global_motion.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                476 as u32,
-                (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                    *b"av1_refine_integerized_param\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            false,
+            c"0",
+            c"upstream/aom/av1/encoder/global_motion.c",
+            476,
+            c"av1_refine_integerized_param"
+        );
     }
     return best_error;
 }

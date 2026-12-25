@@ -52,6 +52,7 @@ use crate::av1::encoder::tx_search::{
     av1_pick_uniform_tx_size_type_yrd, av1_txfm_rd_in_plane, av1_txfm_uvrd, tx_size_cost,
 };
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::platform::libm::log1p;
 use crate::types::*;
 use libc::{abs, memcpy, memset};
@@ -426,20 +427,13 @@ unsafe extern "C-unwind" fn lowbd_generate_hog(
                         *hist.offset((BINS - 1) as isize) += (temp / 2) as f32;
                     } else {
                         let idx: i32 = get_hist_bin_idx(dx, dy) as i32;
-                        if cfg!(debug_assertions) as i32 != 0 && !(idx >= 0 && idx < 32) {
-                            crate::platform::ferrisma_assert_fail(
-                                b"idx >= 0 && idx < BINS\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                b"upstream/aom/av1/encoder/intra_mode_search_utils.h\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                173 as u32,
-                                (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                                    *b"lowbd_generate_hog\0",
-                                ))
-                                .as_ptr(),
-                            );
-                        } else {
-                        };
+                        c_assert!(
+                            idx >= 0 && idx < 32,
+                            c"idx >= 0 && idx < BINS",
+                            c"upstream/aom/av1/encoder/intra_mode_search_utils.h",
+                            173,
+                            c"lowbd_generate_hog"
+                        );
                         *hist.offset(idx as isize) += temp as f32;
                     }
                 }
@@ -491,20 +485,13 @@ unsafe extern "C-unwind" fn highbd_generate_hog(
                         *hist.offset((BINS - 1) as isize) += (temp / 2) as f32;
                     } else {
                         let idx: i32 = get_hist_bin_idx(dx, dy) as i32;
-                        if cfg!(debug_assertions) as i32 != 0 && !(idx >= 0 && idx < 32) {
-                            crate::platform::ferrisma_assert_fail(
-                                b"idx >= 0 && idx < BINS\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                b"upstream/aom/av1/encoder/intra_mode_search_utils.h\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                244 as u32,
-                                (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                                    *b"highbd_generate_hog\0",
-                                ))
-                                .as_ptr(),
-                            );
-                        } else {
-                        };
+                        c_assert!(
+                            idx >= 0 && idx < 32,
+                            c"idx >= 0 && idx < BINS",
+                            c"upstream/aom/av1/encoder/intra_mode_search_utils.h",
+                            244,
+                            c"highbd_generate_hog"
+                        );
                         *hist.offset(idx as isize) += temp as f32;
                     }
                 }
@@ -566,20 +553,13 @@ unsafe extern "C-unwind" fn generate_hog_using_gradient_cache(
                     *hist.offset((BINS - 1) as isize) += (abs_dx_abs_dy_sum as i32 >> 1) as f32;
                 } else {
                     let idx: i8 = (*grad_info_blk.offset((r * sb_width + c) as isize)).hist_bin_idx;
-                    if cfg!(debug_assertions) as i32 != 0 && !(idx as i32 >= 0 && (idx as i32) < 32)
-                    {
-                        crate::platform::ferrisma_assert_fail(
-                            b"idx >= 0 && idx < BINS\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/intra_mode_search_utils.h\0" as *const u8
-                                as *const core::ffi::c_char,
-                            398 as u32,
-                            (::core::mem::transmute::<[u8; 34], [core::ffi::c_char; 34]>(
-                                *b"generate_hog_using_gradient_cache\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        idx as i32 >= 0 && (idx as i32) < 32,
+                        c"idx >= 0 && idx < BINS",
+                        c"upstream/aom/av1/encoder/intra_mode_search_utils.h",
+                        398,
+                        c"generate_hog_using_gradient_cache"
+                    );
                     *hist.offset(idx as isize) += abs_dx_abs_dy_sum as i32 as f32;
                 }
             }
@@ -674,17 +654,13 @@ unsafe extern "C-unwind" fn intra_model_rd(
     let bd_info: BitDepthInfo = get_bit_depth_info(xd) as BitDepthInfo;
     let mut row: i32 = 0;
     let mut col: i32 = 0;
-    if cfg!(debug_assertions) as i32 != 0 && is_inter_block(*((*xd).mi).offset(0)) != 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"!is_inter_block(xd->mi[0])\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/intra_mode_search_utils.h\0" as *const u8
-                as *const core::ffi::c_char,
-            629 as u32,
-            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"intra_model_rd\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        is_inter_block(*((*xd).mi).offset(0)) == 0,
+        c"!is_inter_block(xd->mi[0])",
+        c"upstream/aom/av1/encoder/intra_mode_search_utils.h",
+        629,
+        c"intra_model_rd"
+    );
     let stepr: i32 = tx_size_high_unit[tx_size as usize];
     let stepc: i32 = tx_size_wide_unit[tx_size as usize];
     let txbw: i32 = tx_size_wide[tx_size as usize];
@@ -1106,19 +1082,13 @@ pub unsafe extern "C-unwind" fn av1_count_colors(
         let mut c: i32 = 0;
         while c < cols {
             let this_val: i32 = *src.offset((r * stride + c) as isize) as i32;
-            if cfg!(debug_assertions) as i32 != 0 && !(this_val < max_pix_val) {
-                crate::platform::ferrisma_assert_fail(
-                    b"this_val < max_pix_val\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/intra_mode_search.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    327 as u32,
-                    (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                        *b"av1_count_colors\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                this_val < max_pix_val,
+                c"this_val < max_pix_val",
+                c"upstream/aom/av1/encoder/intra_mode_search.c",
+                327,
+                c"av1_count_colors"
+            );
             let fresh0 = &raw mut *val_count.offset(this_val as isize);
             *fresh0 += 1;
             c += 1;
@@ -1151,19 +1121,13 @@ pub unsafe extern "C-unwind" fn av1_count_colors_highbd(
     num_color_bins: *mut i32,
     num_colors: *mut i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(bit_depth <= 12) {
-        crate::platform::ferrisma_assert_fail(
-            b"bit_depth <= 12\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/intra_mode_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            342 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"av1_count_colors_highbd\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        bit_depth <= 12,
+        c"bit_depth <= 12",
+        c"upstream/aom/av1/encoder/intra_mode_search.c",
+        342,
+        c"av1_count_colors_highbd"
+    );
     let max_bin_val: i32 = 1 << 8;
     let max_pix_val: i32 = 1 << bit_depth;
     let src: *const u16 = ((src8 as usize) << 1) as *mut u16;
@@ -1184,19 +1148,13 @@ pub unsafe extern "C-unwind" fn av1_count_colors_highbd(
         let mut c: i32 = 0;
         while c < cols {
             let this_val: i32 = *src.offset((r * stride + c) as isize) as i32 >> bit_depth - 8;
-            if cfg!(debug_assertions) as i32 != 0 && !(this_val < max_bin_val) {
-                crate::platform::ferrisma_assert_fail(
-                    b"this_val < max_bin_val\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/intra_mode_search.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    358 as u32,
-                    (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                        *b"av1_count_colors_highbd\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                this_val < max_bin_val,
+                c"this_val < max_bin_val",
+                c"upstream/aom/av1/encoder/intra_mode_search.c",
+                358,
+                c"av1_count_colors_highbd"
+            );
             if !(this_val >= max_bin_val) {
                 let fresh1 = &raw mut *bin_val_count.offset(this_val as isize);
                 *fresh1 += 1;
@@ -1639,19 +1597,13 @@ unsafe extern "C-unwind" fn pick_intra_angle_routine_sbuv(
     best_rd: *mut i64,
 ) -> i64 {
     let mbmi: *mut MB_MODE_INFO = *((*x).e_mbd.mi).offset(0);
-    if cfg!(debug_assertions) as i32 != 0 && is_inter_block(mbmi) != 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"!is_inter_block(mbmi)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/intra_mode_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            501 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"pick_intra_angle_routine_sbuv\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        is_inter_block(mbmi) == 0,
+        c"!is_inter_block(mbmi)",
+        c"upstream/aom/av1/encoder/intra_mode_search.c",
+        501,
+        c"pick_intra_angle_routine_sbuv"
+    );
     let mut this_rate: i32 = 0;
     let mut this_rd: i64 = 0;
     let mut tokenonly_rd_stats: RD_STATS = RD_STATS {
@@ -1690,19 +1642,13 @@ unsafe extern "C-unwind" fn rd_pick_intra_angle_sbuv(
 ) -> i32 {
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
     let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    if cfg!(debug_assertions) as i32 != 0 && is_inter_block(mbmi) != 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"!is_inter_block(mbmi)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/intra_mode_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            537 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"rd_pick_intra_angle_sbuv\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        is_inter_block(mbmi) == 0,
+        c"!is_inter_block(mbmi)",
+        c"upstream/aom/av1/encoder/intra_mode_search.c",
+        537,
+        c"rd_pick_intra_angle_sbuv"
+    );
     let mut i: i32 = 0;
     let mut angle_delta: i32 = 0;
     let mut best_angle_delta: i32 = 0;
@@ -1751,19 +1697,13 @@ unsafe extern "C-unwind" fn rd_pick_intra_angle_sbuv(
         }
         angle_delta += 2;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(best_rd != 9223372036854775807 as i64) {
-        crate::platform::ferrisma_assert_fail(
-            b"best_rd != INT64_MAX\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/intra_mode_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            564 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"rd_pick_intra_angle_sbuv\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        best_rd != 9223372036854775807 as i64,
+        c"best_rd != INT64_MAX",
+        c"upstream/aom/av1/encoder/intra_mode_search.c",
+        564,
+        c"rd_pick_intra_angle_sbuv"
+    );
     angle_delta = 1;
     while angle_delta <= MAX_ANGLE_DELTA {
         let mut rd_thresh: i64 = 0;
@@ -1826,17 +1766,13 @@ unsafe extern "C-unwind" fn cfl_compute_rd(
     fast_mode: i32,
     rd_stats: *mut RD_STATS,
 ) -> i64 {
-    if cfg!(debug_assertions) as i32 != 0 && !(fast_mode == 0 || rd_stats.is_null()) {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(fast_mode, rd_stats == NULL)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/intra_mode_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            605 as u32,
-            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"cfl_compute_rd\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        fast_mode == 0 || rd_stats.is_null(),
+        c"IMPLIES(fast_mode, rd_stats == NULL)",
+        c"upstream/aom/av1/encoder/intra_mode_search.c",
+        605,
+        c"cfl_compute_rd"
+    );
     let cm: *const AV1_COMMON = &(*cpi).common;
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
     let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
@@ -1884,40 +1820,25 @@ unsafe extern "C-unwind" fn cfl_pick_plane_parameter(
     tx_size: TX_SIZE,
     cfl_search_range: i32,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0
-        && !(cfl_search_range >= 1 && cfl_search_range <= (2 << 4) + 1)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"cfl_search_range >= 1 && cfl_search_range <= CFL_MAGS_SIZE\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/intra_mode_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            643 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"cfl_pick_plane_parameter\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        cfl_search_range >= 1 && cfl_search_range <= (2 << 4) + 1,
+        c"cfl_search_range >= 1 && cfl_search_range <= CFL_MAGS_SIZE",
+        c"upstream/aom/av1/encoder/intra_mode_search.c",
+        643,
+        c"cfl_pick_plane_parameter"
+    );
     if cfl_search_range == CFL_MAGS_SIZE {
         return CFL_INDEX_ZERO;
     }
     let xd: *const MACROBLOCKD = &raw mut (*x).e_mbd;
     let mbmi: *const MB_MODE_INFO = *((*xd).mi).offset(0);
-    if cfg!(debug_assertions) as i32 != 0 && !((*mbmi).uv_mode as i32 == UV_CFL_PRED as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"mbmi->uv_mode == UV_CFL_PRED\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/intra_mode_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            649 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"cfl_pick_plane_parameter\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*mbmi).uv_mode as i32 == UV_CFL_PRED as i32,
+        c"mbmi->uv_mode == UV_CFL_PRED",
+        c"upstream/aom/av1/encoder/intra_mode_search.c",
+        649,
+        c"cfl_pick_plane_parameter"
+    );
     let pd: *const MACROBLOCKD_PLANE =
         &*((*xd).plane).as_ptr().offset(plane as isize) as *const MACROBLOCKD_PLANE;
     let plane_bsize: BLOCK_SIZE =
@@ -1982,33 +1903,22 @@ unsafe extern "C-unwind" fn cfl_pick_plane_rd(
     cfl_rd_arr: *mut RD_STATS,
     est_best_cfl_idx: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0
-        && !(cfl_search_range >= 1 && cfl_search_range <= (2 << 4) + 1)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"cfl_search_range >= 1 && cfl_search_range <= CFL_MAGS_SIZE\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/intra_mode_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            687 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"cfl_pick_plane_rd\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        cfl_search_range >= 1 && cfl_search_range <= (2 << 4) + 1,
+        c"cfl_search_range >= 1 && cfl_search_range <= CFL_MAGS_SIZE",
+        c"upstream/aom/av1/encoder/intra_mode_search.c",
+        687,
+        c"cfl_pick_plane_rd"
+    );
     let xd: *const MACROBLOCKD = &raw mut (*x).e_mbd;
     let mbmi: *const MB_MODE_INFO = *((*xd).mi).offset(0);
-    if cfg!(debug_assertions) as i32 != 0 && !((*mbmi).uv_mode as i32 == UV_CFL_PRED as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"mbmi->uv_mode == UV_CFL_PRED\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/intra_mode_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            690 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"cfl_pick_plane_rd\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*mbmi).uv_mode as i32 == UV_CFL_PRED as i32,
+        c"mbmi->uv_mode == UV_CFL_PRED",
+        c"upstream/aom/av1/encoder/intra_mode_search.c",
+        690,
+        c"cfl_pick_plane_rd"
+    );
     let pd: *const MACROBLOCKD_PLANE =
         &*((*xd).plane).as_ptr().offset(plane as isize) as *const MACROBLOCKD_PLANE;
     let plane_bsize: BLOCK_SIZE =
@@ -2067,20 +1977,13 @@ unsafe extern "C-unwind" fn cfl_rd_pick_alpha(
     best_cfl_alpha_idx: *mut u8,
     best_cfl_alpha_signs: *mut i8,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0
-        && !(cfl_search_range >= 1 && cfl_search_range <= (2 << 4) + 1)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"cfl_search_range >= 1 && cfl_search_range <= CFL_MAGS_SIZE\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/intra_mode_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            750 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"cfl_rd_pick_alpha\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        cfl_search_range >= 1 && cfl_search_range <= (2 << 4) + 1,
+        c"cfl_search_range >= 1 && cfl_search_range <= CFL_MAGS_SIZE",
+        c"upstream/aom/av1/encoder/intra_mode_search.c",
+        750,
+        c"cfl_rd_pick_alpha"
+    );
     let mode_costs: *const ModeCosts = &raw mut (*x).mode_costs;
     let mut cfl_rd_arr_u: [RD_STATS; 33] = [RD_STATS {
         rate: 0,
@@ -2254,19 +2157,13 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_intra_sbuv_mode(
     let cm: *const AV1_COMMON = &(*cpi).common;
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
     let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    if cfg!(debug_assertions) as i32 != 0 && is_inter_block(mbmi) != 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"!is_inter_block(mbmi)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/intra_mode_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            871 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"av1_rd_pick_intra_sbuv_mode\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        is_inter_block(mbmi) == 0,
+        c"!is_inter_block(mbmi)",
+        c"upstream/aom/av1/encoder/intra_mode_search.c",
+        871,
+        c"av1_rd_pick_intra_sbuv_mode"
+    );
     let mut best_mbmi: MB_MODE_INFO = *mbmi;
     let mut best_rd: i64 = i64::MAX as i64;
     let mut this_rd: i64 = 0;
@@ -2348,23 +2245,13 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_intra_sbuv_mode(
                             if !(!(*intra_mode_cfg).enable_paeth_intra
                                 && uv_mode as i32 == UV_PAETH_PRED as i32)
                             {
-                                if cfg!(debug_assertions) as i32 != 0
-                                    && !(((*mbmi).mode as i32) < INTRA_MODES as i32)
-                                {
-                                    crate::platform::ferrisma_assert_fail(
-                                        b"mbmi->mode < INTRA_MODES\0" as *const u8
-                                            as *const core::ffi::c_char,
-                                        b"upstream/aom/av1/encoder/intra_mode_search.c\0"
-                                            as *const u8 as *const core::ffi::c_char,
-                                        938 as u32,
-                                        (::core::mem::transmute::<
-                                            [u8; 28],
-                                            [core::ffi::c_char; 28],
-                                        >(*b"av1_rd_pick_intra_sbuv_mode\0"))
-                                            .as_ptr(),
-                                    );
-                                } else {
-                                };
+                                c_assert!(
+                                    ((*mbmi).mode as i32) < INTRA_MODES as i32,
+                                    c"mbmi->mode < INTRA_MODES",
+                                    c"upstream/aom/av1/encoder/intra_mode_search.c",
+                                    938,
+                                    c"av1_rd_pick_intra_sbuv_mode"
+                                );
                                 if !((*cpi).sf.intra_sf.prune_chroma_modes_using_luma_winner != 0
                                     && av1_derived_chroma_intra_mode_used_flag
                                         [(*mbmi).mode as usize]
@@ -2379,23 +2266,13 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_intra_sbuv_mode(
                                         if cfl_allowed == 0 || !(*intra_mode_cfg).enable_cfl_intra {
                                             current_block_32 = 0;
                                         } else {
-                                            if cfg!(debug_assertions) as i32 != 0
-                                                && is_directional_mode != 0
-                                            {
-                                                crate::platform::ferrisma_assert_fail(
-                                                    b"!is_directional_mode\0" as *const u8
-                                                        as *const core::ffi::c_char,
-                                                    b"upstream/aom/av1/encoder/intra_mode_search.c\0"
-                                                        as *const u8 as *const core::ffi::c_char,
-                                                    950 as u32,
-                                                    (::core::mem::transmute::<
-                                                        [u8; 28],
-                                                        [core::ffi::c_char; 28],
-                                                    >(*b"av1_rd_pick_intra_sbuv_mode\0"))
-                                                        .as_ptr(),
-                                                );
-                                            } else {
-                                            };
+                                            c_assert!(
+                                                is_directional_mode == 0,
+                                                c"!is_directional_mode",
+                                                c"upstream/aom/av1/encoder/intra_mode_search.c",
+                                                950,
+                                                c"av1_rd_pick_intra_sbuv_mode"
+                                            );
                                             let uv_tx_size: TX_SIZE =
                                                 av1_get_tx_size(AOM_PLANE_U, xd) as TX_SIZE;
                                             if cfl_rd_pick_alpha(
@@ -2546,19 +2423,13 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_intra_sbuv_mode(
         );
     }
     *mbmi = best_mbmi;
-    if cfg!(debug_assertions) as i32 != 0 && !(best_rd < 9223372036854775807 as i64) {
-        crate::platform::ferrisma_assert_fail(
-            b"best_rd < INT64_MAX\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/intra_mode_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            1027 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"av1_rd_pick_intra_sbuv_mode\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        best_rd < 9223372036854775807 as i64,
+        c"best_rd < INT64_MAX",
+        c"upstream/aom/av1/encoder/intra_mode_search.c",
+        1027,
+        c"av1_rd_pick_intra_sbuv_mode"
+    );
     return best_rd;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -2872,23 +2743,14 @@ unsafe extern "C-unwind" fn handle_filter_intra_mode(
 ) {
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
     let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*mbmi).mode as i32 == DC_PRED as i32
-            && av1_filter_intra_allowed_bsize(&(*cpi).common, bsize) != 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"mbmi->mode == DC_PRED && av1_filter_intra_allowed_bsize(&cpi->common, bsize)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/intra_mode_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            1247 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"handle_filter_intra_mode\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*mbmi).mode as i32 == DC_PRED as i32
+            && av1_filter_intra_allowed_bsize(&(*cpi).common, bsize) != 0,
+        c"mbmi->mode == DC_PRED && av1_filter_intra_allowed_bsize(&cpi->common, bsize)",
+        c"upstream/aom/av1/encoder/intra_mode_search.c",
+        1247,
+        c"handle_filter_intra_mode"
+    );
     let mut rd_stats_y_fi: RD_STATS = RD_STATS {
         rate: 0,
         zero_rate: 0,
@@ -2972,19 +2834,13 @@ pub unsafe extern "C-unwind" fn av1_handle_intra_y_mode(
     let intra_sf: *const INTRA_MODE_SPEED_FEATURES = &(*cpi).sf.intra_sf;
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
     let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    if cfg!(debug_assertions) as i32 != 0 && !((*mbmi).ref_frame[0] as i32 == INTRA_FRAME as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"mbmi->ref_frame[0] == INTRA_FRAME\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/intra_mode_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            1303 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"av1_handle_intra_y_mode\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*mbmi).ref_frame[0] as i32 == INTRA_FRAME as i32,
+        c"mbmi->ref_frame[0] == INTRA_FRAME",
+        c"upstream/aom/av1/encoder/intra_mode_search.c",
+        1303,
+        c"av1_handle_intra_y_mode"
+    );
     let mode: PREDICTION_MODE = (*mbmi).mode;
     let mode_costs: *const ModeCosts = &raw mut (*x).mode_costs;
     let mode_cost: i32 = ((*mode_costs).mbmode_cost[size_group_lookup[bsize as usize] as usize]
@@ -3110,39 +2966,26 @@ pub unsafe extern "C-unwind" fn av1_search_intra_uv_modes_in_interframe(
     let cm: *const AV1_COMMON = &(*cpi).common;
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
     let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    if cfg!(debug_assertions) as i32 != 0 && !((*mbmi).ref_frame[0] as i32 == INTRA_FRAME as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"mbmi->ref_frame[0] == INTRA_FRAME\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/intra_mode_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            1393 as u32,
-            (::core::mem::transmute::<[u8; 40], [core::ffi::c_char; 40]>(
-                *b"av1_search_intra_uv_modes_in_interframe\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*mbmi).ref_frame[0] as i32 == INTRA_FRAME as i32,
+        c"mbmi->ref_frame[0] == INTRA_FRAME",
+        c"upstream/aom/av1/encoder/intra_mode_search.c",
+        1393,
+        c"av1_search_intra_uv_modes_in_interframe"
+    );
     let pmi: *mut PALETTE_MODE_INFO = &raw mut (*mbmi).palette_mode_info;
     let try_palette: i32 = ((*cpi).oxcf.tool_cfg.enable_palette as i32 != 0
         && av1_allow_palette(
             (*cm).features.allow_screen_content_tools as i32,
             (*mbmi).bsize,
         ) != 0) as i32;
-    if cfg!(debug_assertions) as i32 != 0 && !((*intra_search_state).rate_uv_intra == 2147483647) {
-        crate::platform::ferrisma_assert_fail(
-            b"intra_search_state->rate_uv_intra == INT_MAX\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/intra_mode_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            1401 as u32,
-            (::core::mem::transmute::<[u8; 40], [core::ffi::c_char; 40]>(
-                *b"av1_search_intra_uv_modes_in_interframe\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*intra_search_state).rate_uv_intra == 2147483647,
+        c"intra_search_state->rate_uv_intra == INT_MAX",
+        c"upstream/aom/av1/encoder/intra_mode_search.c",
+        1401,
+        c"av1_search_intra_uv_modes_in_interframe"
+    );
     let uv_tx: TX_SIZE = av1_get_tx_size(AOM_PLANE_U, xd) as TX_SIZE;
     av1_rd_pick_intra_sbuv_mode(
         cpi,
@@ -3226,19 +3069,13 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_intra_sby_mode(
 ) -> i64 {
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
     let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    if cfg!(debug_assertions) as i32 != 0 && is_inter_block(mbmi) != 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"!is_inter_block(mbmi)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/intra_mode_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            1476 as u32,
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"av1_rd_pick_intra_sby_mode\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        is_inter_block(mbmi) == 0,
+        c"!is_inter_block(mbmi)",
+        c"upstream/aom/av1/encoder/intra_mode_search.c",
+        1476,
+        c"av1_rd_pick_intra_sby_mode"
+    );
     let mut best_model_rd: i64 = i64::MAX as i64;
     let mut is_directional_mode: i32 = 0;
     let mut directional_mode_skip_mask: [u8; 13] = [0 as u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];

@@ -15,6 +15,7 @@ use crate::av1::common::common_data::{
     block_size_high, block_size_wide, max_txsize_rect_lookup, sub_tx_size_map,
 };
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::memset;
 
@@ -57,27 +58,19 @@ pub(crate) extern "C-unwind" fn is_rect_tx_allowed_bsize(bsize: BLOCK_SIZE) -> i
 }
 
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn tx_size_to_depth(
-    tx_size: TX_SIZE,
-    bsize: BLOCK_SIZE,
-) -> i32 {
+pub(crate) extern "C-unwind" fn tx_size_to_depth(tx_size: TX_SIZE, bsize: BLOCK_SIZE) -> i32 {
     let mut ctx_size: TX_SIZE = max_txsize_rect_lookup[bsize as usize];
     let mut depth: i32 = 0;
     while tx_size as i32 != ctx_size as i32 {
         depth += 1;
         ctx_size = sub_tx_size_map[ctx_size as usize];
-        if cfg!(debug_assertions) as i32 != 0 && !(depth <= 2) {
-            crate::platform::ferrisma_assert_fail(
-                b"depth <= MAX_TX_DEPTH\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/block.h\0" as *const u8 as *const core::ffi::c_char,
-                1527 as u32,
-                (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                    *b"tx_size_to_depth\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            depth <= 2,
+            c"depth <= MAX_TX_DEPTH",
+            c"upstream/aom/av1/encoder/block.h",
+            1527,
+            c"tx_size_to_depth"
+        );
     }
     return depth;
 }

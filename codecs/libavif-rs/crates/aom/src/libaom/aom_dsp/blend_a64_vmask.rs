@@ -12,6 +12,8 @@
 // Ported from upstream/aom/aom_dsp/blend_a64_vmask.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::platform::c_assert;
+
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_blend_a64_vmask_c")]
 pub unsafe extern "C-unwind" fn aom_blend_a64_vmask_c(
@@ -27,84 +29,48 @@ pub unsafe extern "C-unwind" fn aom_blend_a64_vmask_c(
 ) {
     let mut i: i32 = 0;
     let mut j: i32 = 0;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!(src0 == dst as *const u8) || src0_stride == dst_stride)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(src0 == dst, src0_stride == dst_stride)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_vmask.c\0" as *const u8 as *const core::ffi::c_char,
-            27 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"aom_blend_a64_vmask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!(src1 == dst as *const u8) || src1_stride == dst_stride)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(src1 == dst, src1_stride == dst_stride)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_vmask.c\0" as *const u8 as *const core::ffi::c_char,
-            28 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"aom_blend_a64_vmask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(h >= 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"h >= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_vmask.c\0" as *const u8 as *const core::ffi::c_char,
-            30 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"aom_blend_a64_vmask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(w >= 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"w >= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_vmask.c\0" as *const u8 as *const core::ffi::c_char,
-            31 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"aom_blend_a64_vmask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(h & h - 1 == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"IS_POWER_OF_TWO(h)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_vmask.c\0" as *const u8 as *const core::ffi::c_char,
-            32 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"aom_blend_a64_vmask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(w & w - 1 == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"IS_POWER_OF_TWO(w)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_vmask.c\0" as *const u8 as *const core::ffi::c_char,
-            33 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"aom_blend_a64_vmask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !(src0 == dst as *const u8) || src0_stride == dst_stride,
+        c"IMPLIES(src0 == dst, src0_stride == dst_stride)",
+        c"upstream/aom/aom_dsp/blend_a64_vmask.c",
+        27,
+        c"aom_blend_a64_vmask_c"
+    );
+    c_assert!(
+        !(src1 == dst as *const u8) || src1_stride == dst_stride,
+        c"IMPLIES(src1 == dst, src1_stride == dst_stride)",
+        c"upstream/aom/aom_dsp/blend_a64_vmask.c",
+        28,
+        c"aom_blend_a64_vmask_c"
+    );
+    c_assert!(
+        h >= 1,
+        c"h >= 1",
+        c"upstream/aom/aom_dsp/blend_a64_vmask.c",
+        30,
+        c"aom_blend_a64_vmask_c"
+    );
+    c_assert!(
+        w >= 1,
+        c"w >= 1",
+        c"upstream/aom/aom_dsp/blend_a64_vmask.c",
+        31,
+        c"aom_blend_a64_vmask_c"
+    );
+    c_assert!(
+        h & h - 1 == 0,
+        c"IS_POWER_OF_TWO(h)",
+        c"upstream/aom/aom_dsp/blend_a64_vmask.c",
+        32,
+        c"aom_blend_a64_vmask_c"
+    );
+    c_assert!(
+        w & w - 1 == 0,
+        c"IS_POWER_OF_TWO(w)",
+        c"upstream/aom/aom_dsp/blend_a64_vmask.c",
+        33,
+        c"aom_blend_a64_vmask_c"
+    );
     i = 0;
     while i < h {
         let m: i32 = *mask.offset(i as isize) as i32;
@@ -147,96 +113,55 @@ pub unsafe extern "C-unwind" fn aom_highbd_blend_a64_vmask_c(
     let dst: *mut u16 = ((dst_8 as usize) << 1) as *mut u16;
     let src0: *const u16 = ((src0_8 as usize) << 1) as *mut u16;
     let src1: *const u16 = ((src1_8 as usize) << 1) as *mut u16;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!(src0 == dst as *const u16) || src0_stride == dst_stride)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(src0 == dst, src0_stride == dst_stride)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_vmask.c\0" as *const u8 as *const core::ffi::c_char,
-            55 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"aom_highbd_blend_a64_vmask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!(src1 == dst as *const u16) || src1_stride == dst_stride)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(src1 == dst, src1_stride == dst_stride)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_vmask.c\0" as *const u8 as *const core::ffi::c_char,
-            56 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"aom_highbd_blend_a64_vmask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(h >= 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"h >= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_vmask.c\0" as *const u8 as *const core::ffi::c_char,
-            58 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"aom_highbd_blend_a64_vmask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(w >= 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"w >= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_vmask.c\0" as *const u8 as *const core::ffi::c_char,
-            59 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"aom_highbd_blend_a64_vmask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(h & h - 1 == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"IS_POWER_OF_TWO(h)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_vmask.c\0" as *const u8 as *const core::ffi::c_char,
-            60 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"aom_highbd_blend_a64_vmask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(w & w - 1 == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"IS_POWER_OF_TWO(w)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_vmask.c\0" as *const u8 as *const core::ffi::c_char,
-            61 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"aom_highbd_blend_a64_vmask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(bd == 8 || bd == 10 || bd == 12) {
-        crate::platform::ferrisma_assert_fail(
-            b"bd == 8 || bd == 10 || bd == 12\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_vmask.c\0" as *const u8 as *const core::ffi::c_char,
-            63 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"aom_highbd_blend_a64_vmask_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !(src0 == dst as *const u16) || src0_stride == dst_stride,
+        c"IMPLIES(src0 == dst, src0_stride == dst_stride)",
+        c"upstream/aom/aom_dsp/blend_a64_vmask.c",
+        55,
+        c"aom_highbd_blend_a64_vmask_c"
+    );
+    c_assert!(
+        !(src1 == dst as *const u16) || src1_stride == dst_stride,
+        c"IMPLIES(src1 == dst, src1_stride == dst_stride)",
+        c"upstream/aom/aom_dsp/blend_a64_vmask.c",
+        56,
+        c"aom_highbd_blend_a64_vmask_c"
+    );
+    c_assert!(
+        h >= 1,
+        c"h >= 1",
+        c"upstream/aom/aom_dsp/blend_a64_vmask.c",
+        58,
+        c"aom_highbd_blend_a64_vmask_c"
+    );
+    c_assert!(
+        w >= 1,
+        c"w >= 1",
+        c"upstream/aom/aom_dsp/blend_a64_vmask.c",
+        59,
+        c"aom_highbd_blend_a64_vmask_c"
+    );
+    c_assert!(
+        h & h - 1 == 0,
+        c"IS_POWER_OF_TWO(h)",
+        c"upstream/aom/aom_dsp/blend_a64_vmask.c",
+        60,
+        c"aom_highbd_blend_a64_vmask_c"
+    );
+    c_assert!(
+        w & w - 1 == 0,
+        c"IS_POWER_OF_TWO(w)",
+        c"upstream/aom/aom_dsp/blend_a64_vmask.c",
+        61,
+        c"aom_highbd_blend_a64_vmask_c"
+    );
+    c_assert!(
+        bd == 8 || bd == 10 || bd == 12,
+        c"bd == 8 || bd == 10 || bd == 12",
+        c"upstream/aom/aom_dsp/blend_a64_vmask.c",
+        63,
+        c"aom_highbd_blend_a64_vmask_c"
+    );
     i = 0;
     while i < h {
         let m: i32 = *mask.offset(i as isize) as i32;

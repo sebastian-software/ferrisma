@@ -16,6 +16,7 @@ use crate::av1::common::av1_common_int::get_ref_frame_buf;
 use crate::av1::common::entropy::av1_default_coef_probs;
 use crate::av1::common::entropymv::av1_init_mv_probs;
 use crate::av1::common::seg_common::av1_clearall_segfeatures;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{memcpy, memset};
 
@@ -7890,30 +7891,20 @@ pub unsafe extern "C-unwind" fn av1_get_palette_color_index_context(
     color_order: *mut u8,
     color_idx: *mut i32,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(palette_size <= 8) {
-        crate::platform::ferrisma_assert_fail(
-            b"palette_size <= PALETTE_MAX_SIZE\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/entropymode.c\0" as *const u8 as *const core::ffi::c_char,
-            896 as u32,
-            (::core::mem::transmute::<[u8; 36], [core::ffi::c_char; 36]>(
-                *b"av1_get_palette_color_index_context\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(r > 0 || c > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"r > 0 || c > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/entropymode.c\0" as *const u8 as *const core::ffi::c_char,
-            897 as u32,
-            (::core::mem::transmute::<[u8; 36], [core::ffi::c_char; 36]>(
-                *b"av1_get_palette_color_index_context\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        palette_size <= 8,
+        c"palette_size <= PALETTE_MAX_SIZE",
+        c"upstream/aom/av1/common/entropymode.c",
+        896,
+        c"av1_get_palette_color_index_context"
+    );
+    c_assert!(
+        r > 0 || c > 0,
+        c"r > 0 || c > 0",
+        c"upstream/aom/av1/common/entropymode.c",
+        897,
+        c"av1_get_palette_color_index_context"
+    );
     let mut color_neighbors: [i32; 3] = [0; 3];
     color_neighbors[0] = if c - 1 >= 0 {
         *color_map.offset((r * stride + c - 1) as isize) as i32
@@ -7985,58 +7976,36 @@ pub unsafe extern "C-unwind" fn av1_get_palette_color_index_context(
         color_index_ctx_hash += scores[i as usize] * hash_multipliers[i as usize];
         i += 1;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(color_index_ctx_hash > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"color_index_ctx_hash > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/entropymode.c\0" as *const u8 as *const core::ffi::c_char,
-            959 as u32,
-            (::core::mem::transmute::<[u8; 36], [core::ffi::c_char; 36]>(
-                *b"av1_get_palette_color_index_context\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(color_index_ctx_hash <= 8) {
-        crate::platform::ferrisma_assert_fail(
-            b"color_index_ctx_hash <= MAX_COLOR_CONTEXT_HASH\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/entropymode.c\0" as *const u8 as *const core::ffi::c_char,
-            960 as u32,
-            (::core::mem::transmute::<[u8; 36], [core::ffi::c_char; 36]>(
-                *b"av1_get_palette_color_index_context\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        color_index_ctx_hash > 0,
+        c"color_index_ctx_hash > 0",
+        c"upstream/aom/av1/common/entropymode.c",
+        959,
+        c"av1_get_palette_color_index_context"
+    );
+    c_assert!(
+        color_index_ctx_hash <= 8,
+        c"color_index_ctx_hash <= MAX_COLOR_CONTEXT_HASH",
+        c"upstream/aom/av1/common/entropymode.c",
+        960,
+        c"av1_get_palette_color_index_context"
+    );
     let color_index_ctx: i32 =
         av1_palette_color_index_context_lookup[color_index_ctx_hash as usize];
-    if cfg!(debug_assertions) as i32 != 0 && !(color_index_ctx >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"color_index_ctx >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/entropymode.c\0" as *const u8 as *const core::ffi::c_char,
-            965 as u32,
-            (::core::mem::transmute::<[u8; 36], [core::ffi::c_char; 36]>(
-                *b"av1_get_palette_color_index_context\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(color_index_ctx < 5) {
-        crate::platform::ferrisma_assert_fail(
-            b"color_index_ctx < PALETTE_COLOR_INDEX_CONTEXTS\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/entropymode.c\0" as *const u8 as *const core::ffi::c_char,
-            966 as u32,
-            (::core::mem::transmute::<[u8; 36], [core::ffi::c_char; 36]>(
-                *b"av1_get_palette_color_index_context\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        color_index_ctx >= 0,
+        c"color_index_ctx >= 0",
+        c"upstream/aom/av1/common/entropymode.c",
+        965,
+        c"av1_get_palette_color_index_context"
+    );
+    c_assert!(
+        color_index_ctx < 5,
+        c"color_index_ctx < PALETTE_COLOR_INDEX_CONTEXTS",
+        c"upstream/aom/av1/common/entropymode.c",
+        966,
+        c"av1_get_palette_color_index_context"
+    );
     return color_index_ctx;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -8362,18 +8331,13 @@ pub unsafe extern "C-unwind" fn av1_init_mode_probs(fc: *mut FRAME_CONTEXT) {
     export_name = "ferrisma_av1_set_default_ref_deltas"
 )]
 pub unsafe extern "C-unwind" fn av1_set_default_ref_deltas(ref_deltas: *mut i8) {
-    if cfg!(debug_assertions) as i32 != 0 && ref_deltas.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"ref_deltas != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/entropymode.c\0" as *const u8 as *const core::ffi::c_char,
-            1028 as u32,
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"av1_set_default_ref_deltas\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !ref_deltas.is_null(),
+        c"ref_deltas != NULL",
+        c"upstream/aom/av1/common/entropymode.c",
+        1028,
+        c"av1_set_default_ref_deltas"
+    );
     *ref_deltas.offset(INTRA_FRAME as i32 as isize) = 1 as i8;
     *ref_deltas.offset(LAST_FRAME as i32 as isize) = 0 as i8;
     *ref_deltas.offset(LAST2_FRAME as i32 as isize) =
@@ -8392,18 +8356,13 @@ pub unsafe extern "C-unwind" fn av1_set_default_ref_deltas(ref_deltas: *mut i8) 
     export_name = "ferrisma_av1_set_default_mode_deltas"
 )]
 pub unsafe extern "C-unwind" fn av1_set_default_mode_deltas(mode_deltas: *mut i8) {
-    if cfg!(debug_assertions) as i32 != 0 && mode_deltas.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"mode_deltas != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/entropymode.c\0" as *const u8 as *const core::ffi::c_char,
-            1041 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"av1_set_default_mode_deltas\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !mode_deltas.is_null(),
+        c"mode_deltas != NULL",
+        c"upstream/aom/av1/common/entropymode.c",
+        1041,
+        c"av1_set_default_mode_deltas"
+    );
     *mode_deltas.offset(0) = 0 as i8;
     *mode_deltas.offset(1) = 0 as i8;
 }

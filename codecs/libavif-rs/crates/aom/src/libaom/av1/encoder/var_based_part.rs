@@ -45,6 +45,7 @@ use crate::av1::encoder::mcomp::{
 use crate::av1::encoder::rd::av1_get_scaled_ref_frame;
 use crate::av1::encoder::reconinter_enc::av1_enc_build_inter_predictor;
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{abs, memset};
 
@@ -128,19 +129,13 @@ unsafe extern "C-unwind" fn tree_to_node(
         }
         _ => {
             let vt_4: *mut VP4x4 = data as *mut VP4x4;
-            if cfg!(debug_assertions) as i32 != 0 && !(bsize as i32 == BLOCK_4X4 as i32) {
-                crate::platform::ferrisma_assert_fail(
-                    b"bsize == BLOCK_4X4\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/var_based_part.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    93 as u32,
-                    (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(
-                        *b"tree_to_node\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                bsize as i32 == BLOCK_4X4 as i32,
+                c"bsize == BLOCK_4X4",
+                c"upstream/aom/av1/encoder/var_based_part.c",
+                93,
+                c"tree_to_node"
+            );
             (*node).part_variances = &raw mut (*vt_4).part_variances;
             let mut split_idx_4: i32 = 0;
             while split_idx_4 < 4 {
@@ -171,16 +166,13 @@ unsafe extern "C-unwind" fn sum_2_variances(
     b: *const VPartVar,
     r: *mut VPartVar,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !((*a).log2_count == (*b).log2_count) {
-        crate::platform::ferrisma_assert_fail(
-            b"a->log2_count == b->log2_count\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/var_based_part.c\0" as *const u8 as *const core::ffi::c_char,
-            119 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"sum_2_variances\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*a).log2_count == (*b).log2_count,
+        c"a->log2_count == b->log2_count",
+        c"upstream/aom/av1/encoder/var_based_part.c",
+        119,
+        c"sum_2_variances"
+    );
     fill_variance(
         ((*a).sum_square_error).wrapping_add((*b).sum_square_error),
         (*a).sum_error + (*b).sum_error,
@@ -277,18 +269,13 @@ unsafe extern "C-unwind" fn set_vt_partitioning(
             bs_height_horiz_check = (block_height >> 2) + 1;
         }
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(block_height == block_width) {
-        crate::platform::ferrisma_assert_fail(
-            b"block_height == block_width\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/var_based_part.c\0" as *const u8 as *const core::ffi::c_char,
-            176 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"set_vt_partitioning\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        block_height == block_width,
+        c"block_height == block_width",
+        c"upstream/aom/av1/encoder/var_based_part.c",
+        176,
+        c"set_vt_partitioning"
+    );
     tree_to_node(data, bsize, &raw mut vt);
     if mi_col + bs_width_check <= (*tile).mi_col_end
         && mi_row + bs_height_check <= (*tile).mi_row_end
@@ -792,19 +779,13 @@ unsafe extern "C-unwind" fn set_vbp_thresholds_key_frame(
             } else {
                 8
             });
-        if cfg!(debug_assertions) as i32 != 0 && !(shift_steps >= 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"shift_steps >= 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/var_based_part.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                542 as u32,
-                (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                    *b"set_vbp_thresholds_key_frame\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            shift_steps >= 0,
+            c"shift_steps >= 0",
+            c"upstream/aom/av1/encoder/var_based_part.c",
+            542,
+            c"set_vbp_thresholds_key_frame"
+        );
         threshold_base <<= shift_steps;
     }
     *thresholds.offset(0) = threshold_base;
@@ -1361,36 +1342,24 @@ pub unsafe extern "C-unwind" fn av1_get_force_skip_low_temp_var(
             force_skip_low_temp_var = *variance_low.offset(0) as i32;
         }
         14 => {
-            if cfg!(debug_assertions) as i32 != 0 && !(mi_col & 0x1f == 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"(mi_col & 0x1F) == 0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/var_based_part.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    926 as u32,
-                    (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
-                        *b"av1_get_force_skip_low_temp_var\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                mi_col & 0x1f == 0,
+                c"(mi_col & 0x1F) == 0",
+                c"upstream/aom/av1/encoder/var_based_part.c",
+                926,
+                c"av1_get_force_skip_low_temp_var"
+            );
             force_skip_low_temp_var =
                 *variance_low.offset((1 + (mi_row & 0x1f != 0) as i32) as isize) as i32;
         }
         13 => {
-            if cfg!(debug_assertions) as i32 != 0 && !(mi_row & 0x1f == 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"(mi_row & 0x1F) == 0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/var_based_part.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    930 as u32,
-                    (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
-                        *b"av1_get_force_skip_low_temp_var\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                mi_row & 0x1f == 0,
+                c"(mi_row & 0x1F) == 0",
+                c"upstream/aom/av1/encoder/var_based_part.c",
+                930,
+                c"av1_get_force_skip_low_temp_var"
+            );
             force_skip_low_temp_var =
                 *variance_low.offset((3 + (mi_col & 0x1f != 0) as i32) as isize) as i32;
         }
@@ -1671,18 +1640,13 @@ unsafe extern "C-unwind" fn fill_variance_tree_leaves(
     let mut pixels_high: i32 = 128;
     let mut border_offset_4x4: i32 = 0;
     let temporal_denoising: i32 = (*cpi).sf.rt_sf.use_rtc_tf;
-    if cfg!(debug_assertions) as i32 != 0 && !(!is_key_frame || dst_buf.is_null()) {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(is_key_frame, dst_buf == NULL)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/var_based_part.c\0" as *const u8 as *const core::ffi::c_char,
-            1120 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"fill_variance_tree_leaves\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !is_key_frame || dst_buf.is_null(),
+        c"IMPLIES(is_key_frame, dst_buf == NULL)",
+        c"upstream/aom/av1/encoder/var_based_part.c",
+        1120,
+        c"fill_variance_tree_leaves"
+    );
     if is_small_sb {
         pixels_wide = 64;
         pixels_high = 64;
@@ -2131,16 +2095,13 @@ unsafe extern "C-unwind" fn setup_planes(
     } else {
         get_ref_frame_yv12_buf(cm, LAST_FRAME as i32 as MV_REFERENCE_FRAME)
     };
-    if cfg!(debug_assertions) as i32 != 0 && yv12.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"yv12 != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/var_based_part.c\0" as *const u8 as *const core::ffi::c_char,
-            1405 as u32,
-            (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(*b"setup_planes\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !yv12.is_null(),
+        c"yv12 != NULL",
+        c"upstream/aom/av1/encoder/var_based_part.c",
+        1405,
+        c"setup_planes"
+    );
     let mut yv12_g: *const YV12_BUFFER_CONFIG = 0 as *const YV12_BUFFER_CONFIG;
     let mut yv12_alt: *const YV12_BUFFER_CONFIG = 0 as *const YV12_BUFFER_CONFIG;
     let use_last_ref: i32 = ((*cpi).ref_frame_flags & AOM_LAST_FLAG as i32 != 0
@@ -2459,22 +2420,14 @@ pub unsafe extern "C-unwind" fn av1_choose_var_based_partitioning(
             && (*((*cpi).svc.layer_context).offset((*cpi).svc.temporal_layer_id as isize))
                 .is_key_frame
                 != 0;
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*(*cm).seq_params).sb_size as i32 == BLOCK_64X64 as i32
-            || (*(*cm).seq_params).sb_size as i32 == BLOCK_128X128 as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"cm->seq_params->sb_size == BLOCK_64X64 || cm->seq_params->sb_size == BLOCK_128X128\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/var_based_part.c\0" as *const u8 as *const core::ffi::c_char,
-            1638 as u32,
-            (::core::mem::transmute::<[u8; 34], [core::ffi::c_char; 34]>(
-                *b"av1_choose_var_based_partitioning\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).seq_params).sb_size as i32 == BLOCK_64X64 as i32
+            || (*(*cm).seq_params).sb_size as i32 == BLOCK_128X128 as i32,
+        c"cm->seq_params->sb_size == BLOCK_64X64 || cm->seq_params->sb_size == BLOCK_128X128",
+        c"upstream/aom/av1/encoder/var_based_part.c",
+        1638,
+        c"av1_choose_var_based_partitioning"
+    );
     let is_small_sb: bool = (*(*cm).seq_params).sb_size as i32 == BLOCK_64X64 as i32;
     let num_64x64_blocks: i32 = if is_small_sb as i32 != 0 { 1 } else { 4 };
     let mut y_sad: u32 = u32::MAX;
@@ -2632,18 +2585,13 @@ pub unsafe extern "C-unwind" fn av1_choose_var_based_partitioning(
     );
     (*x).force_zeromv_skip_for_sb = 0;
     let mut vt: *mut VP128x128 = 0 as *mut VP128x128;
-    if cfg!(debug_assertions) as i32 != 0 && (*(*xd).error_info).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"(xd->error_info)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/var_based_part.c\0" as *const u8 as *const core::ffi::c_char,
-            1761 as u32,
-            (::core::mem::transmute::<[u8; 34], [core::ffi::c_char; 34]>(
-                *b"av1_choose_var_based_partitioning\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*xd).error_info).setjmp != 0,
+        c"(xd->error_info)->setjmp",
+        c"upstream/aom/av1/encoder/var_based_part.c",
+        1761,
+        c"av1_choose_var_based_partitioning"
+    );
     vt = aom_malloc(::core::mem::size_of::<VP128x128>() as usize) as *mut VP128x128;
     if vt.is_null() {
         if cfg!(debug_assertions) {

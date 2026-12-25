@@ -33,6 +33,7 @@ use crate::av1::common::restoration::{
 };
 use crate::av1::encoder::rd::av1_fill_lr_rates;
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::platform::libm::llabs;
 use crate::types::*;
 use libc::memset;
@@ -230,54 +231,36 @@ unsafe extern "C-unwind" fn init_rsc(
         &raw mut plane_w,
         &raw mut plane_h,
     );
-    if cfg!(debug_assertions) as i32 != 0
-        && !(plane_w == (*src).c2rust_unnamed_1.crop_widths[is_uv as usize])
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"plane_w == src->crop_widths[is_uv]\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/pickrst.c\0" as *const u8 as *const core::ffi::c_char,
-            192 as u32,
-            (::core::mem::transmute::<[u8; 9], [core::ffi::c_char; 9]>(*b"init_rsc\0")).as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(plane_h == (*src).c2rust_unnamed_2.crop_heights[is_uv as usize])
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"plane_h == src->crop_heights[is_uv]\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/pickrst.c\0" as *const u8 as *const core::ffi::c_char,
-            193 as u32,
-            (::core::mem::transmute::<[u8; 9], [core::ffi::c_char; 9]>(*b"init_rsc\0")).as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*src).c2rust_unnamed_1.crop_widths[is_uv as usize]
-            == (*dgd).c2rust_unnamed_1.crop_widths[is_uv as usize])
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"src->crop_widths[is_uv] == dgd->crop_widths[is_uv]\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/pickrst.c\0" as *const u8 as *const core::ffi::c_char,
-            194 as u32,
-            (::core::mem::transmute::<[u8; 9], [core::ffi::c_char; 9]>(*b"init_rsc\0")).as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*src).c2rust_unnamed_2.crop_heights[is_uv as usize]
-            == (*dgd).c2rust_unnamed_2.crop_heights[is_uv as usize])
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"src->crop_heights[is_uv] == dgd->crop_heights[is_uv]\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/pickrst.c\0" as *const u8 as *const core::ffi::c_char,
-            195 as u32,
-            (::core::mem::transmute::<[u8; 9], [core::ffi::c_char; 9]>(*b"init_rsc\0")).as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        plane_w == (*src).c2rust_unnamed_1.crop_widths[is_uv as usize],
+        c"plane_w == src->crop_widths[is_uv]",
+        c"upstream/aom/av1/encoder/pickrst.c",
+        192,
+        c"init_rsc"
+    );
+    c_assert!(
+        plane_h == (*src).c2rust_unnamed_2.crop_heights[is_uv as usize],
+        c"plane_h == src->crop_heights[is_uv]",
+        c"upstream/aom/av1/encoder/pickrst.c",
+        193,
+        c"init_rsc"
+    );
+    c_assert!(
+        (*src).c2rust_unnamed_1.crop_widths[is_uv as usize]
+            == (*dgd).c2rust_unnamed_1.crop_widths[is_uv as usize],
+        c"src->crop_widths[is_uv] == dgd->crop_widths[is_uv]",
+        c"upstream/aom/av1/encoder/pickrst.c",
+        194,
+        c"init_rsc"
+    );
+    c_assert!(
+        (*src).c2rust_unnamed_2.crop_heights[is_uv as usize]
+            == (*dgd).c2rust_unnamed_2.crop_heights[is_uv as usize],
+        c"src->crop_heights[is_uv] == dgd->crop_heights[is_uv]",
+        c"upstream/aom/av1/encoder/pickrst.c",
+        195,
+        c"init_rsc"
+    );
     (*rsc).plane_w = plane_w;
     (*rsc).plane_h = plane_h;
     (*rsc).src_buffer = (*src).c2rust_unnamed_4.buffers[plane as usize];
@@ -353,40 +336,20 @@ pub unsafe extern "C-unwind" fn av1_lowbd_pixel_proj_error_c(
         while i < height {
             j = 0;
             while j < width {
-                if cfg!(debug_assertions) as i32 != 0
-                    && !(*flt1.offset(j as isize) < 1 << 15
-                        && *flt1.offset(j as isize) > -(1 << 15))
-                {
-                    crate::platform::ferrisma_assert_fail(
-                        b"flt1[j] < (1 << 15) && flt1[j] > -(1 << 15)\0" as *const u8
-                            as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/pickrst.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        244 as u32,
-                        (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                            *b"av1_lowbd_pixel_proj_error_c\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
-                if cfg!(debug_assertions) as i32 != 0
-                    && !(*flt0.offset(j as isize) < 1 << 15
-                        && *flt0.offset(j as isize) > -(1 << 15))
-                {
-                    crate::platform::ferrisma_assert_fail(
-                        b"flt0[j] < (1 << 15) && flt0[j] > -(1 << 15)\0" as *const u8
-                            as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/pickrst.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        245 as u32,
-                        (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                            *b"av1_lowbd_pixel_proj_error_c\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    *flt1.offset(j as isize) < 1 << 15 && *flt1.offset(j as isize) > -(1 << 15),
+                    c"flt1[j] < (1 << 15) && flt1[j] > -(1 << 15)",
+                    c"upstream/aom/av1/encoder/pickrst.c",
+                    244,
+                    c"av1_lowbd_pixel_proj_error_c"
+                );
+                c_assert!(
+                    *flt0.offset(j as isize) < 1 << 15 && *flt0.offset(j as isize) > -(1 << 15),
+                    c"flt0[j] < (1 << 15) && flt0[j] > -(1 << 15)",
+                    c"upstream/aom/av1/encoder/pickrst.c",
+                    245,
+                    c"av1_lowbd_pixel_proj_error_c"
+                );
                 let u: i32 = ((*dat.offset(j as isize) as i32) << SGRPROJ_RST_BITS) as i32;
                 let mut v: i32 = u << SGRPROJ_PRJ_BITS;
                 v = (v as i32
@@ -408,23 +371,13 @@ pub unsafe extern "C-unwind" fn av1_lowbd_pixel_proj_error_c(
         while i < height {
             j = 0;
             while j < width {
-                if cfg!(debug_assertions) as i32 != 0
-                    && !(*flt0.offset(j as isize) < 1 << 15
-                        && *flt0.offset(j as isize) > -(1 << 15))
-                {
-                    crate::platform::ferrisma_assert_fail(
-                        b"flt0[j] < (1 << 15) && flt0[j] > -(1 << 15)\0" as *const u8
-                            as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/pickrst.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        261 as u32,
-                        (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                            *b"av1_lowbd_pixel_proj_error_c\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    *flt0.offset(j as isize) < 1 << 15 && *flt0.offset(j as isize) > -(1 << 15),
+                    c"flt0[j] < (1 << 15) && flt0[j] > -(1 << 15)",
+                    c"upstream/aom/av1/encoder/pickrst.c",
+                    261,
+                    c"av1_lowbd_pixel_proj_error_c"
+                );
                 let u_0: i32 = ((*dat.offset(j as isize) as i32) << SGRPROJ_RST_BITS) as i32;
                 let mut v_0: i32 = u_0 << SGRPROJ_PRJ_BITS;
                 v_0 =
@@ -443,23 +396,13 @@ pub unsafe extern "C-unwind" fn av1_lowbd_pixel_proj_error_c(
         while i < height {
             j = 0;
             while j < width {
-                if cfg!(debug_assertions) as i32 != 0
-                    && !(*flt1.offset(j as isize) < 1 << 15
-                        && *flt1.offset(j as isize) > -(1 << 15))
-                {
-                    crate::platform::ferrisma_assert_fail(
-                        b"flt1[j] < (1 << 15) && flt1[j] > -(1 << 15)\0" as *const u8
-                            as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/pickrst.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        276 as u32,
-                        (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                            *b"av1_lowbd_pixel_proj_error_c\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    *flt1.offset(j as isize) < 1 << 15 && *flt1.offset(j as isize) > -(1 << 15),
+                    c"flt1[j] < (1 << 15) && flt1[j] > -(1 << 15)",
+                    c"upstream/aom/av1/encoder/pickrst.c",
+                    276,
+                    c"av1_lowbd_pixel_proj_error_c"
+                );
                 let u_1: i32 = ((*dat.offset(j as isize) as i32) << SGRPROJ_RST_BITS) as i32;
                 let mut v_1: i32 = u_1 << SGRPROJ_PRJ_BITS;
                 v_1 =
@@ -1427,36 +1370,14 @@ unsafe extern "C-unwind" fn search_selfguided_restoration(
     let mut exqd: [i32; 2] = [0; 2];
     let mut bestxqd: [i32; 2] = [0, 0];
     let flt_stride: i32 = (width + 7 & !(7)) + 8;
-    if cfg!(debug_assertions) as i32 != 0 && !(pu_width == 64 >> 1 || pu_width == 64) {
-        crate::platform::ferrisma_assert_fail(
-            b"pu_width == (RESTORATION_PROC_UNIT_SIZE >> 1) || pu_width == RESTORATION_PROC_UNIT_SIZE\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/pickrst.c\0" as *const u8
-                as *const core::ffi::c_char,
-            830 as u32,
-            (::core::mem::transmute::<
-                [u8; 30],
-                [core::ffi::c_char; 30],
-            >(*b"search_selfguided_restoration\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(pu_height == 64 >> 1 || pu_height == 64) {
-        crate::platform::ferrisma_assert_fail(
-            b"pu_height == (RESTORATION_PROC_UNIT_SIZE >> 1) || pu_height == RESTORATION_PROC_UNIT_SIZE\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/pickrst.c\0" as *const u8
-                as *const core::ffi::c_char,
-            832 as u32,
-            (::core::mem::transmute::<
-                [u8; 30],
-                [core::ffi::c_char; 30],
-            >(*b"search_selfguided_restoration\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        pu_width == 64 >> 1 || pu_width == 64,
+        c"pu_width == (RESTORATION_PROC_UNIT_SIZE >> 1) || pu_width == RESTORATION_PROC_UNIT_SIZE",
+        c"upstream/aom/av1/encoder/pickrst.c",
+        830,
+        c"search_selfguided_restoration"
+    );
+    c_assert!(pu_height == 64 >> 1 || pu_height == 64, c"pu_height == (RESTORATION_PROC_UNIT_SIZE >> 1) || pu_height == RESTORATION_PROC_UNIT_SIZE", c"upstream/aom/av1/encoder/pickrst.c", 832, c"search_selfguided_restoration");
     if enable_sgr_ep_pruning == 0 {
         ep = 0;
         while ep < SGRPROJ_PARAMS {
@@ -1754,18 +1675,13 @@ unsafe extern "C-unwind" fn acc_stat_one_line(
             }
             k += 1;
         }
-        if cfg!(debug_assertions) as i32 != 0 && !(idx == wiener_win2) {
-            crate::platform::ferrisma_assert_fail(
-                b"idx == wiener_win2\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/pickrst.c\0" as *const u8 as *const core::ffi::c_char,
-                991 as u32,
-                (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                    *b"acc_stat_one_line\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            idx == wiener_win2,
+            c"idx == wiener_win2",
+            c"upstream/aom/av1/encoder/pickrst.c",
+            991,
+            c"acc_stat_one_line"
+        );
         k = 0;
         while k < wiener_win2 {
             let fresh0 = &raw mut *M_int32.offset(k as isize);
@@ -1944,19 +1860,13 @@ pub unsafe extern "C-unwind" fn av1_compute_stats_highbd_c(
                 }
                 k += 1;
             }
-            if cfg!(debug_assertions) as i32 != 0 && !(idx == wiener_win2) {
-                crate::platform::ferrisma_assert_fail(
-                    b"idx == wiener_win2\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/pickrst.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1091 as u32,
-                    (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                        *b"av1_compute_stats_highbd_c\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                idx == wiener_win2,
+                c"idx == wiener_win2",
+                c"upstream/aom/av1/encoder/pickrst.c",
+                1091,
+                c"av1_compute_stats_highbd_c"
+            );
             k = 0;
             while k < wiener_win2 {
                 *M.offset(k as isize) += Y[k as usize] as i64 * X as i64;
@@ -2007,23 +1917,15 @@ unsafe extern "C-unwind" fn split_wiener_filter_coefficients(
         *w2.offset(i as isize) = (*w.offset(i as isize) as i64
             - *w1.offset(i as isize) as i64 * WIENER_TAP_SCALE_FACTOR)
             as i32;
-        if cfg!(debug_assertions) as i32 != 0
-            && !(*w.offset(i as isize) as i64
+        c_assert!(
+            *w.offset(i as isize) as i64
                 == *w1.offset(i as isize) as i64 * ((1 as i64) << 16)
-                    + *w2.offset(i as isize) as i64)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"w[i] == w1[i] * WIENER_TAP_SCALE_FACTOR + w2[i]\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/pickrst.c\0" as *const u8 as *const core::ffi::c_char,
-                1127 as u32,
-                (::core::mem::transmute::<[u8; 33], [core::ffi::c_char; 33]>(
-                    *b"split_wiener_filter_coefficients\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+                    + *w2.offset(i as isize) as i64,
+            c"w[i] == w1[i] * WIENER_TAP_SCALE_FACTOR + w2[i]",
+            c"upstream/aom/av1/encoder/pickrst.c",
+            1127,
+            c"split_wiener_filter_coefficients"
+        );
         i += 1;
     }
 }
@@ -2879,34 +2781,22 @@ unsafe extern "C-unwind" fn search_wiener(
         finer_search_wiener(rsc, limits, &raw mut rui, reduced_wiener_win);
     (*rusi).wiener = rui.wiener_info;
     if reduced_wiener_win != WIENER_WIN {
-        if cfg!(debug_assertions) as i32 != 0
-            && !(rui.wiener_info.vfilter[0] as i32 == 0
-                && rui.wiener_info.vfilter[(2 * 3 + 1 - 1) as usize] as i32 == 0)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"rui.wiener_info.vfilter[0] == 0 && rui.wiener_info.vfilter[WIENER_WIN - 1] == 0\0"
-                    as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/pickrst.c\0" as *const u8 as *const core::ffi::c_char,
-                1713 as u32,
-                (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"search_wiener\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
-        if cfg!(debug_assertions) as i32 != 0
-            && !(rui.wiener_info.hfilter[0] as i32 == 0
-                && rui.wiener_info.hfilter[(2 * 3 + 1 - 1) as usize] as i32 == 0)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"rui.wiener_info.hfilter[0] == 0 && rui.wiener_info.hfilter[WIENER_WIN - 1] == 0\0"
-                    as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/pickrst.c\0" as *const u8 as *const core::ffi::c_char,
-                1715 as u32,
-                (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"search_wiener\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            rui.wiener_info.vfilter[0] as i32 == 0
+                && rui.wiener_info.vfilter[(2 * 3 + 1 - 1) as usize] as i32 == 0,
+            c"rui.wiener_info.vfilter[0] == 0 && rui.wiener_info.vfilter[WIENER_WIN - 1] == 0",
+            c"upstream/aom/av1/encoder/pickrst.c",
+            1713,
+            c"search_wiener"
+        );
+        c_assert!(
+            rui.wiener_info.hfilter[0] as i32 == 0
+                && rui.wiener_info.hfilter[(2 * 3 + 1 - 1) as usize] as i32 == 0,
+            c"rui.wiener_info.hfilter[0] == 0 && rui.wiener_info.hfilter[WIENER_WIN - 1] == 0",
+            c"upstream/aom/av1/encoder/pickrst.c",
+            1715,
+            c"search_wiener"
+        );
     }
     let bits_wiener: i64 = ((*x).mode_costs.wiener_restore_cost[1]
         + (count_wiener_bits(
@@ -3025,19 +2915,13 @@ unsafe extern "C-unwind" fn search_switchable(
                         ) as i64;
                     }
                     _ => {
-                        if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                            crate::platform::ferrisma_assert_fail(
-                                b"0\0" as *const u8 as *const core::ffi::c_char,
-                                b"upstream/aom/av1/encoder/pickrst.c\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                1820 as u32,
-                                (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                                    *b"search_switchable\0",
-                                ))
-                                .as_ptr(),
-                            );
-                        } else {
-                        };
+                        c_assert!(
+                            false,
+                            c"0",
+                            c"upstream/aom/av1/encoder/pickrst.c",
+                            1820,
+                            c"search_switchable"
+                        );
                     }
                 }
                 let coeff_bits: i64 = coeff_pcost << AV1_PROB_COST_SHIFT;
@@ -3087,16 +2971,13 @@ unsafe extern "C-unwind" fn copy_unit_info(
     rusi: *const RestUnitSearchInfo,
     rui: *mut RestorationUnitInfo,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(frame_rtype as u32 > 0 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"frame_rtype > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/pickrst.c\0" as *const u8 as *const core::ffi::c_char,
-            1859 as u32,
-            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"copy_unit_info\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        frame_rtype as u32 > 0 as u32,
+        c"frame_rtype > 0",
+        c"upstream/aom/av1/encoder/pickrst.c",
+        1859,
+        c"copy_unit_info"
+    );
     (*rui).restoration_type =
         (*rusi).best_rtype[(frame_rtype as u32).wrapping_sub(1 as u32) as usize];
     if (*rui).restoration_type as u32 == RESTORE_WIENER as i32 as u32 {
@@ -3184,20 +3065,13 @@ unsafe extern "C-unwind" fn restoration_search(
                             };
                             limits.v_start = y0;
                             limits.v_end = y0 + h;
-                            if cfg!(debug_assertions) as i32 != 0 && !(limits.v_end <= plane_h) {
-                                crate::platform::ferrisma_assert_fail(
-                                    b"limits.v_end <= plane_h\0" as *const u8
-                                        as *const core::ffi::c_char,
-                                    b"upstream/aom/av1/encoder/pickrst.c\0" as *const u8
-                                        as *const core::ffi::c_char,
-                                    1927 as u32,
-                                    (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                                        *b"restoration_search\0",
-                                    ))
-                                    .as_ptr(),
-                                );
-                            } else {
-                            };
+                            c_assert!(
+                                limits.v_end <= plane_h,
+                                c"limits.v_end <= plane_h",
+                                c"upstream/aom/av1/encoder/pickrst.c",
+                                1927,
+                                c"restoration_search"
+                            );
                             let voffset: i32 = RESTORATION_UNIT_OFFSET >> ss_y;
                             limits.v_start = if 0 > limits.v_start - voffset {
                                 0
@@ -3218,22 +3092,13 @@ unsafe extern "C-unwind" fn restoration_search(
                                 };
                                 limits.h_start = x0;
                                 limits.h_end = x0 + w;
-                                if cfg!(debug_assertions) as i32 != 0 && !(limits.h_end <= plane_w)
-                                {
-                                    crate::platform::ferrisma_assert_fail(
-                                        b"limits.h_end <= plane_w\0" as *const u8
-                                            as *const core::ffi::c_char,
-                                        b"upstream/aom/av1/encoder/pickrst.c\0" as *const u8
-                                            as *const core::ffi::c_char,
-                                        1940 as u32,
-                                        (::core::mem::transmute::<
-                                            [u8; 19],
-                                            [core::ffi::c_char; 19],
-                                        >(*b"restoration_search\0"))
-                                            .as_ptr(),
-                                    );
-                                } else {
-                                };
+                                c_assert!(
+                                    limits.h_end <= plane_w,
+                                    c"limits.h_end <= plane_w",
+                                    c"upstream/aom/av1/encoder/pickrst.c",
+                                    1940,
+                                    c"restoration_search"
+                                );
                                 let unit_idx: i32 = rrow * (*rsi).horz_units + rcol;
                                 (*rsc).skip_sgr_eval = 0 as u8;
                                 let mut r: RestorationType = RESTORE_NONE;
@@ -3293,18 +3158,13 @@ unsafe extern "C-unwind" fn allocate_search_structs(
     let max_vert_units: i32 = av1_lr_count_units(min_unit_size, plane_h) as i32;
     let max_num_units: i32 = max_horz_units * max_vert_units;
     aom_free((*rsi).unit_info as *mut core::ffi::c_void);
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/pickrst.c\0" as *const u8 as *const core::ffi::c_char,
-            2005 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"allocate_search_structs\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/encoder/pickrst.c",
+        2005,
+        c"allocate_search_structs"
+    );
     (*rsi).unit_info = aom_memalign(
         16 as usize,
         (::core::mem::size_of::<RestorationUnitInfo>() as usize)
@@ -3329,18 +3189,13 @@ unsafe extern "C-unwind" fn allocate_search_structs(
         }
     }
     let mut rusi: *mut RestUnitSearchInfo = 0 as *mut RestUnitSearchInfo;
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/pickrst.c\0" as *const u8 as *const core::ffi::c_char,
-            2010 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"allocate_search_structs\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/encoder/pickrst.c",
+        2010,
+        c"allocate_search_structs"
+    );
     rusi = aom_memalign(
         16 as usize,
         (::core::mem::size_of::<RestUnitSearchInfo>() as usize)
@@ -3404,18 +3259,13 @@ pub unsafe extern "C-unwind" fn av1_pick_filter_restoration(
     let lpf_sf: *const LOOP_FILTER_SPEED_FEATURES = &raw mut (*cpi).sf.lpf_sf;
     let num_planes: i32 = av1_num_planes(cm) as i32;
     let highbd: i32 = (*(*cm).seq_params).use_highbitdepth as i32;
-    if cfg!(debug_assertions) as i32 != 0 && (*cm).features.all_lossless {
-        crate::platform::ferrisma_assert_fail(
-            b"!cm->features.all_lossless\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/pickrst.c\0" as *const u8 as *const core::ffi::c_char,
-            2052 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"av1_pick_filter_restoration\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !(*cm).features.all_lossless,
+        c"!cm->features.all_lossless",
+        c"upstream/aom/av1/encoder/pickrst.c",
+        2052,
+        c"av1_pick_filter_restoration"
+    );
     av1_fill_lr_rates(&raw mut (*x).mode_costs, (*x).e_mbd.tile_ctx);
     let mut min_lr_unit_size: i32 = (*cpi).sf.lpf_sf.min_lr_unit_size;
     let mut max_lr_unit_size: i32 = (*cpi).sf.lpf_sf.max_lr_unit_size;

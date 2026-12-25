@@ -257,6 +257,7 @@ use crate::av1::common::common_data::{
     block_size_high, block_size_wide, mi_size_high, mi_size_high_log2, mi_size_wide,
     mi_size_wide_log2, tx_size_high, tx_size_high_unit, tx_size_wide, tx_size_wide_unit,
 };
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{abs, memcpy, memset};
 
@@ -448,32 +449,24 @@ unsafe extern "C-unwind" fn get_has_tr_table(
 ) -> *const u8 {
     let mut ret: *const u8 = 0 as *const u8;
     if partition as i32 == PARTITION_VERT_A as i32 || partition as i32 == PARTITION_VERT_B as i32 {
-        if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES as i32) {
-            crate::platform::ferrisma_assert_fail(
-                b"bsize < BLOCK_SIZES\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-                187 as u32,
-                (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                    *b"get_has_tr_table\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (bsize as i32) < BLOCK_SIZES as i32,
+            c"bsize < BLOCK_SIZES",
+            c"upstream/aom/av1/common/reconintra.c",
+            187,
+            c"get_has_tr_table"
+        );
         ret = has_tr_vert_tables[bsize as usize];
     } else {
         ret = has_tr_tables[bsize as usize];
     }
-    if cfg!(debug_assertions) as i32 != 0 && ret.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"ret\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            192 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"get_has_tr_table\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !ret.is_null(),
+        c"ret",
+        c"upstream/aom/av1/common/reconintra.c",
+        192,
+        c"get_has_tr_table"
+    );
     return ret;
 }
 unsafe extern "C-unwind" fn has_top_right(
@@ -639,32 +632,24 @@ unsafe extern "C-unwind" fn get_has_bl_table(
 ) -> *const u8 {
     let mut ret: *const u8 = 0 as *const u8;
     if partition as i32 == PARTITION_VERT_A as i32 || partition as i32 == PARTITION_VERT_B as i32 {
-        if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES as i32) {
-            crate::platform::ferrisma_assert_fail(
-                b"bsize < BLOCK_SIZES\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-                372 as u32,
-                (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                    *b"get_has_bl_table\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (bsize as i32) < BLOCK_SIZES as i32,
+            c"bsize < BLOCK_SIZES",
+            c"upstream/aom/av1/common/reconintra.c",
+            372,
+            c"get_has_bl_table"
+        );
         ret = has_bl_vert_tables[bsize as usize];
     } else {
         ret = has_bl_tables[bsize as usize];
     }
-    if cfg!(debug_assertions) as i32 != 0 && ret.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"ret\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            377 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"get_has_bl_table\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !ret.is_null(),
+        c"ret",
+        c"upstream/aom/av1/common/reconintra.c",
+        377,
+        c"get_has_bl_table"
+    );
     return ret;
 }
 unsafe extern "C-unwind" fn has_bottom_left(
@@ -743,23 +728,15 @@ static mut pred_high: [[intra_high_pred_fn; 19]; 13] = [[None; 19]; 13];
 static mut dc_pred_high: [[[intra_high_pred_fn; 19]; 2]; 2] = [[[None; 19]; 2]; 2];
 #[cfg(target_arch = "aarch64")]
 unsafe extern "C-unwind" fn init_intra_predictors_internal() {
-    if cfg!(debug_assertions) as i32 != 0
-        && !((::core::mem::size_of::<[u8; 13]>() as usize)
+    c_assert!(
+        (::core::mem::size_of::<[u8; 13]>() as usize)
             .wrapping_div(::core::mem::size_of::<u8>() as usize) as i32
-            == INTRA_MODES as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"NELEMENTS(mode_to_angle_map) == INTRA_MODES\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            465 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"init_intra_predictors_internal\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+            == INTRA_MODES as i32,
+        c"NELEMENTS(mode_to_angle_map) == INTRA_MODES",
+        c"upstream/aom/av1/common/reconintra.c",
+        465,
+        c"init_intra_predictors_internal"
+    );
     pred[V_PRED as i32 as usize][TX_4X4 as i32 as usize] = aom_v_predictor_4x4 as intra_pred_fn;
     pred[V_PRED as i32 as usize][TX_8X8 as i32 as usize] = aom_v_predictor_8x8 as intra_pred_fn;
     pred[V_PRED as i32 as usize][TX_16X16 as i32 as usize] = aom_v_predictor_16x16 as intra_pred_fn;
@@ -1405,23 +1382,15 @@ unsafe extern "C-unwind" fn init_intra_predictors_internal() {
 }
 #[cfg(target_arch = "x86_64")]
 unsafe extern "C-unwind" fn init_intra_predictors_internal() {
-    if cfg!(debug_assertions) as i32 != 0
-        && !((::core::mem::size_of::<[u8; 13]>() as usize)
+    c_assert!(
+        (::core::mem::size_of::<[u8; 13]>() as usize)
             .wrapping_div(::core::mem::size_of::<u8>() as usize) as i32
-            == INTRA_MODES as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"NELEMENTS(mode_to_angle_map) == INTRA_MODES\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            465 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"init_intra_predictors_internal\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+            == INTRA_MODES as i32,
+        c"NELEMENTS(mode_to_angle_map) == INTRA_MODES",
+        c"upstream/aom/av1/common/reconintra.c",
+        465,
+        c"init_intra_predictors_internal"
+    );
     pred[V_PRED as i32 as usize][TX_4X4 as i32 as usize] = Some(aom_v_predictor_4x4_c);
     pred[V_PRED as i32 as usize][TX_8X8 as i32 as usize] = Some(aom_v_predictor_8x8_c);
     pred[V_PRED as i32 as usize][TX_16X16 as i32 as usize] = Some(aom_v_predictor_16x16_c);
@@ -2047,30 +2016,20 @@ pub unsafe extern "C-unwind" fn av1_dr_prediction_z1_c(
     let mut base: i32 = 0;
     let mut shift: i32 = 0;
     let mut val: i32 = 0;
-    if cfg!(debug_assertions) as i32 != 0 && !(dy == 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"dy == 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            539 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"av1_dr_prediction_z1_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(dx > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"dx > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            540 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"av1_dr_prediction_z1_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        dy == 1,
+        c"dy == 1",
+        c"upstream/aom/av1/common/reconintra.c",
+        539,
+        c"av1_dr_prediction_z1_c"
+    );
+    c_assert!(
+        dx > 0,
+        c"dx > 0",
+        c"upstream/aom/av1/common/reconintra.c",
+        540,
+        c"av1_dr_prediction_z1_c"
+    );
     let max_base_x: i32 = (bw + bh - 1) << upsample_above;
     let frac_bits: i32 = 6 - upsample_above;
     let base_inc: i32 = 1 << upsample_above;
@@ -2126,30 +2085,20 @@ pub unsafe extern "C-unwind" fn av1_dr_prediction_z2_c(
     dx: i32,
     dy: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(dx > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"dx > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            574 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"av1_dr_prediction_z2_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(dy > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"dy > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            575 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"av1_dr_prediction_z2_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        dx > 0,
+        c"dx > 0",
+        c"upstream/aom/av1/common/reconintra.c",
+        574,
+        c"av1_dr_prediction_z2_c"
+    );
+    c_assert!(
+        dy > 0,
+        c"dy > 0",
+        c"upstream/aom/av1/common/reconintra.c",
+        575,
+        c"av1_dr_prediction_z2_c"
+    );
     let min_base_x: i32 = -(1 << upsample_above);
     let min_base_y: i32 = -(1 << upsample_left);
     let frac_bits_x: i32 = 6 - upsample_above;
@@ -2171,19 +2120,13 @@ pub unsafe extern "C-unwind" fn av1_dr_prediction_z2_c(
                 x = c + 1;
                 y = (r << 6) - x * dy;
                 let base_y: i32 = y >> frac_bits_y;
-                if cfg!(debug_assertions) as i32 != 0 && !(base_y >= min_base_y) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"base_y >= min_base_y\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/common/reconintra.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        597 as u32,
-                        (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                            *b"av1_dr_prediction_z2_c\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    base_y >= min_base_y,
+                    c"base_y >= min_base_y",
+                    c"upstream/aom/av1/common/reconintra.c",
+                    597,
+                    c"av1_dr_prediction_z2_c"
+                );
                 let shift_0: i32 = (y * (1 << upsample_left) & 0x3f) >> 1;
                 val = *left.offset(base_y as isize) as i32 * (32 - shift_0)
                     + *left.offset((base_y + 1) as isize) as i32 * shift_0;
@@ -2218,30 +2161,20 @@ pub unsafe extern "C-unwind" fn av1_dr_prediction_z3_c(
     let mut base: i32 = 0;
     let mut shift: i32 = 0;
     let mut val: i32 = 0;
-    if cfg!(debug_assertions) as i32 != 0 && !(dx == 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"dx == 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            617 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"av1_dr_prediction_z3_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(dy > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"dy > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            618 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"av1_dr_prediction_z3_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        dx == 1,
+        c"dx == 1",
+        c"upstream/aom/av1/common/reconintra.c",
+        617,
+        c"av1_dr_prediction_z3_c"
+    );
+    c_assert!(
+        dy > 0,
+        c"dy > 0",
+        c"upstream/aom/av1/common/reconintra.c",
+        618,
+        c"av1_dr_prediction_z3_c"
+    );
     let max_base_y: i32 = (bw + bh - 1) << upsample_left;
     let frac_bits: i32 = 6 - upsample_left;
     let base_inc: i32 = 1 << upsample_left;
@@ -2286,16 +2219,13 @@ unsafe extern "C-unwind" fn dr_predictor(
     let dy: i32 = av1_get_dy(angle) as i32;
     let bw: i32 = tx_size_wide[tx_size as usize];
     let bh: i32 = tx_size_high[tx_size as usize];
-    if cfg!(debug_assertions) as i32 != 0 && !(angle > 0 && angle < 270) {
-        crate::platform::ferrisma_assert_fail(
-            b"angle > 0 && angle < 270\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            647 as u32,
-            (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(*b"dr_predictor\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        angle > 0 && angle < 270,
+        c"angle > 0 && angle < 270",
+        c"upstream/aom/av1/common/reconintra.c",
+        647,
+        c"dr_predictor"
+    );
     if angle > 0 && angle < 90 {
         av1_dr_prediction_z1.expect("non-null function pointer")(
             dst,
@@ -2366,30 +2296,20 @@ pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z1_c(
     let mut base: i32 = 0;
     let mut shift: i32 = 0;
     let mut val: i32 = 0;
-    if cfg!(debug_assertions) as i32 != 0 && !(dy == 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"dy == 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            676 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"av1_highbd_dr_prediction_z1_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(dx > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"dx > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            677 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"av1_highbd_dr_prediction_z1_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        dy == 1,
+        c"dy == 1",
+        c"upstream/aom/av1/common/reconintra.c",
+        676,
+        c"av1_highbd_dr_prediction_z1_c"
+    );
+    c_assert!(
+        dx > 0,
+        c"dx > 0",
+        c"upstream/aom/av1/common/reconintra.c",
+        677,
+        c"av1_highbd_dr_prediction_z1_c"
+    );
     let max_base_x: i32 = (bw + bh - 1) << upsample_above;
     let frac_bits: i32 = 6 - upsample_above;
     let base_inc: i32 = 1 << upsample_above;
@@ -2446,30 +2366,20 @@ pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z2_c(
     dy: i32,
     bd: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(dx > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"dx > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            712 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"av1_highbd_dr_prediction_z2_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(dy > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"dy > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            713 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"av1_highbd_dr_prediction_z2_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        dx > 0,
+        c"dx > 0",
+        c"upstream/aom/av1/common/reconintra.c",
+        712,
+        c"av1_highbd_dr_prediction_z2_c"
+    );
+    c_assert!(
+        dy > 0,
+        c"dy > 0",
+        c"upstream/aom/av1/common/reconintra.c",
+        713,
+        c"av1_highbd_dr_prediction_z2_c"
+    );
     let min_base_x: i32 = -(1 << upsample_above);
     let min_base_y: i32 = -(1 << upsample_left);
     let frac_bits_x: i32 = 6 - upsample_above;
@@ -2491,19 +2401,13 @@ pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z2_c(
                 x = c + 1;
                 y = (r << 6) - x * dy;
                 let base_y: i32 = y >> frac_bits_y;
-                if cfg!(debug_assertions) as i32 != 0 && !(base_y >= min_base_y) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"base_y >= min_base_y\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/common/reconintra.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        735 as u32,
-                        (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                            *b"av1_highbd_dr_prediction_z2_c\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    base_y >= min_base_y,
+                    c"base_y >= min_base_y",
+                    c"upstream/aom/av1/common/reconintra.c",
+                    735,
+                    c"av1_highbd_dr_prediction_z2_c"
+                );
                 let shift_0: i32 = (y * (1 << upsample_left) & 0x3f) >> 1;
                 val = *left.offset(base_y as isize) as i32 * (32 - shift_0)
                     + *left.offset((base_y + 1) as isize) as i32 * shift_0;
@@ -2539,30 +2443,20 @@ pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z3_c(
     let mut base: i32 = 0;
     let mut shift: i32 = 0;
     let mut val: i32 = 0;
-    if cfg!(debug_assertions) as i32 != 0 && !(dx == 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"dx == 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            756 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"av1_highbd_dr_prediction_z3_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(dy > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"dy > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            757 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"av1_highbd_dr_prediction_z3_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        dx == 1,
+        c"dx == 1",
+        c"upstream/aom/av1/common/reconintra.c",
+        756,
+        c"av1_highbd_dr_prediction_z3_c"
+    );
+    c_assert!(
+        dy > 0,
+        c"dy > 0",
+        c"upstream/aom/av1/common/reconintra.c",
+        757,
+        c"av1_highbd_dr_prediction_z3_c"
+    );
     let max_base_y: i32 = (bw + bh - 1) << upsample_left;
     let frac_bits: i32 = 6 - upsample_left;
     let base_inc: i32 = 1 << upsample_left;
@@ -2608,18 +2502,13 @@ unsafe extern "C-unwind" fn highbd_dr_predictor(
     let dy: i32 = av1_get_dy(angle) as i32;
     let bw: i32 = tx_size_wide[tx_size as usize];
     let bh: i32 = tx_size_high[tx_size as usize];
-    if cfg!(debug_assertions) as i32 != 0 && !(angle > 0 && angle < 270) {
-        crate::platform::ferrisma_assert_fail(
-            b"angle > 0 && angle < 270\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            787 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"highbd_dr_predictor\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        angle > 0 && angle < 270,
+        c"angle > 0 && angle < 270",
+        c"upstream/aom/av1/common/reconintra.c",
+        787,
+        c"highbd_dr_predictor"
+    );
     if angle > 0 && angle < 90 {
         av1_highbd_dr_prediction_z1.expect("non-null function pointer")(
             dst,
@@ -2743,18 +2632,13 @@ pub unsafe extern "C-unwind" fn av1_filter_intra_predictor_c(
     let mut buffer: [[u8; 33]; 33] = [[0; 33]; 33];
     let bw: i32 = tx_size_wide[tx_size as usize];
     let bh: i32 = tx_size_high[tx_size as usize];
-    if cfg!(debug_assertions) as i32 != 0 && !(bw <= 32 && bh <= 32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bw <= 32 && bh <= 32\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            868 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"av1_filter_intra_predictor_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        bw <= 32 && bh <= 32,
+        c"bw <= 32 && bh <= 32",
+        c"upstream/aom/av1/common/reconintra.c",
+        868,
+        c"av1_filter_intra_predictor_c"
+    );
     r = 0;
     while r < bh {
         buffer[(r + 1) as usize][0] = *left.offset(r as isize);
@@ -2823,18 +2707,13 @@ unsafe extern "C-unwind" fn highbd_filter_intra_predictor(
     let mut buffer: [[u16; 33]; 33] = [[0; 33]; 33];
     let bw: i32 = tx_size_wide[tx_size as usize];
     let bh: i32 = tx_size_high[tx_size as usize];
-    if cfg!(debug_assertions) as i32 != 0 && !(bw <= 32 && bh <= 32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bw <= 32 && bh <= 32\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            918 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"highbd_filter_intra_predictor\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        bw <= 32 && bh <= 32,
+        c"bw <= 32 && bh <= 32",
+        c"upstream/aom/av1/common/reconintra.c",
+        918,
+        c"highbd_filter_intra_predictor"
+    );
     r = 0;
     while r < bh {
         buffer[(r + 1) as usize][0] = *left.offset(r as isize);
@@ -3034,18 +2913,13 @@ unsafe extern "C-unwind" fn filter_intra_edge_corner(p_above: *mut u8, p_left: *
     export_name = "ferrisma_av1_upsample_intra_edge_c"
 )]
 pub unsafe extern "C-unwind" fn av1_upsample_intra_edge_c(p: *mut u8, sz: i32) {
-    if cfg!(debug_assertions) as i32 != 0 && !(sz <= 16) {
-        crate::platform::ferrisma_assert_fail(
-            b"sz <= MAX_UPSAMPLE_SZ\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            1063 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"av1_upsample_intra_edge_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        sz <= 16,
+        c"sz <= MAX_UPSAMPLE_SZ",
+        c"upstream/aom/av1/common/reconintra.c",
+        1063,
+        c"av1_upsample_intra_edge_c"
+    );
     let mut in_0: [u8; 19] = [0; 19];
     in_0[0] = *p.offset(-1 as isize);
     in_0[1] = *p.offset(-1 as isize);
@@ -3099,18 +2973,13 @@ unsafe extern "C-unwind" fn build_directional_and_filter_intra_predictors(
     let mut need_above_left: i32 = extend_modes[mode as usize] as i32 & NEED_ABOVELEFT as i32;
     let is_dr_mode: i32 = av1_is_directional_mode(mode) as i32;
     let use_filter_intra: i32 = (filter_intra_mode as i32 != FILTER_INTRA_MODES as i32) as i32;
-    if cfg!(debug_assertions) as i32 != 0 && !(use_filter_intra != 0 || is_dr_mode != 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"use_filter_intra || is_dr_mode\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            1103 as u32,
-            (::core::mem::transmute::<[u8; 46], [core::ffi::c_char; 46]>(
-                *b"build_directional_and_filter_intra_predictors\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        use_filter_intra != 0 || is_dr_mode != 0,
+        c"use_filter_intra || is_dr_mode",
+        c"upstream/aom/av1/common/reconintra.c",
+        1103,
+        c"build_directional_and_filter_intra_predictors"
+    );
     memset(
         left_data.0.as_mut_ptr() as *mut core::ffi::c_void,
         129,
@@ -3141,54 +3010,34 @@ unsafe extern "C-unwind" fn build_directional_and_filter_intra_predictors(
         need_above = need_above_left;
         need_left = need_above;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(n_top_px >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"n_top_px >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            1129 as u32,
-            (::core::mem::transmute::<[u8; 46], [core::ffi::c_char; 46]>(
-                *b"build_directional_and_filter_intra_predictors\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(n_topright_px >= -1) {
-        crate::platform::ferrisma_assert_fail(
-            b"n_topright_px >= -1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            1130 as u32,
-            (::core::mem::transmute::<[u8; 46], [core::ffi::c_char; 46]>(
-                *b"build_directional_and_filter_intra_predictors\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(n_left_px >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"n_left_px >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            1131 as u32,
-            (::core::mem::transmute::<[u8; 46], [core::ffi::c_char; 46]>(
-                *b"build_directional_and_filter_intra_predictors\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(n_bottomleft_px >= -1) {
-        crate::platform::ferrisma_assert_fail(
-            b"n_bottomleft_px >= -1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            1132 as u32,
-            (::core::mem::transmute::<[u8; 46], [core::ffi::c_char; 46]>(
-                *b"build_directional_and_filter_intra_predictors\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        n_top_px >= 0,
+        c"n_top_px >= 0",
+        c"upstream/aom/av1/common/reconintra.c",
+        1129,
+        c"build_directional_and_filter_intra_predictors"
+    );
+    c_assert!(
+        n_topright_px >= -1,
+        c"n_topright_px >= -1",
+        c"upstream/aom/av1/common/reconintra.c",
+        1130,
+        c"build_directional_and_filter_intra_predictors"
+    );
+    c_assert!(
+        n_left_px >= 0,
+        c"n_left_px >= 0",
+        c"upstream/aom/av1/common/reconintra.c",
+        1131,
+        c"build_directional_and_filter_intra_predictors"
+    );
+    c_assert!(
+        n_bottomleft_px >= -1,
+        c"n_bottomleft_px >= -1",
+        c"upstream/aom/av1/common/reconintra.c",
+        1132,
+        c"build_directional_and_filter_intra_predictors"
+    );
     if need_above == 0 && n_left_px == 0 || need_left == 0 && n_top_px == 0 {
         let mut val: i32 = 0;
         if need_left != 0 {
@@ -3221,19 +3070,13 @@ unsafe extern "C-unwind" fn build_directional_and_filter_intra_predictors(
                 i += 1;
             }
             if n_bottomleft_px > 0 {
-                if cfg!(debug_assertions) as i32 != 0 && !(i == txhpx) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"i == txhpx\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/common/reconintra.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        1156 as u32,
-                        (::core::mem::transmute::<[u8; 46], [core::ffi::c_char; 46]>(
-                            *b"build_directional_and_filter_intra_predictors\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    i == txhpx,
+                    c"i == txhpx",
+                    c"upstream/aom/av1/common/reconintra.c",
+                    1156,
+                    c"build_directional_and_filter_intra_predictors"
+                );
                 while i < txhpx + n_bottomleft_px {
                     *left_col.offset(i as isize) = *left_ref.offset((i * ref_stride) as isize);
                     i += 1;
@@ -3264,19 +3107,13 @@ unsafe extern "C-unwind" fn build_directional_and_filter_intra_predictors(
             );
             i = n_top_px;
             if n_topright_px > 0 {
-                if cfg!(debug_assertions) as i32 != 0 && !(n_top_px == txwpx) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"n_top_px == txwpx\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/common/reconintra.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        1174 as u32,
-                        (::core::mem::transmute::<[u8; 46], [core::ffi::c_char; 46]>(
-                            *b"build_directional_and_filter_intra_predictors\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    n_top_px == txwpx,
+                    c"n_top_px == txwpx",
+                    c"upstream/aom/av1/common/reconintra.c",
+                    1174,
+                    c"build_directional_and_filter_intra_predictors"
+                );
                 memcpy(
                     above_row.offset(txwpx as isize) as *mut core::ffi::c_void,
                     above_ref.offset(txwpx as isize) as *const core::ffi::c_void,
@@ -3322,37 +3159,26 @@ unsafe extern "C-unwind" fn build_directional_and_filter_intra_predictors(
         );
         return;
     }
-    if cfg!(debug_assertions) as i32 != 0 && is_dr_mode == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"is_dr_mode\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            1204 as u32,
-            (::core::mem::transmute::<[u8; 46], [core::ffi::c_char; 46]>(
-                *b"build_directional_and_filter_intra_predictors\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        is_dr_mode != 0,
+        c"is_dr_mode",
+        c"upstream/aom/av1/common/reconintra.c",
+        1204,
+        c"build_directional_and_filter_intra_predictors"
+    );
     let mut upsample_above: i32 = 0;
     let mut upsample_left: i32 = 0;
     if disable_edge_filter == 0 {
         let need_right: i32 = (p_angle < 90) as i32;
         let need_bottom: i32 = (p_angle > 180) as i32;
         if p_angle != 90 && p_angle != 180 {
-            if cfg!(debug_assertions) as i32 != 0 && need_above_left == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"need_above_left\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/reconintra.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1211 as u32,
-                    (::core::mem::transmute::<[u8; 46], [core::ffi::c_char; 46]>(
-                        *b"build_directional_and_filter_intra_predictors\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                need_above_left != 0,
+                c"need_above_left",
+                c"upstream/aom/av1/common/reconintra.c",
+                1211,
+                c"build_directional_and_filter_intra_predictors"
+            );
             let ab_le: i32 = 1;
             if need_above != 0 && need_left != 0 && txwpx + txhpx >= 24 {
                 filter_intra_edge_corner(above_row, left_col);
@@ -3422,51 +3248,25 @@ unsafe extern "C-unwind" fn build_non_directional_intra_predictors(
     let need_above: i32 = extend_modes[mode as usize] as i32 & NEED_ABOVE as i32 as i32;
     let need_above_left: i32 = extend_modes[mode as usize] as i32 & NEED_ABOVELEFT as i32 as i32;
     let mut i: i32 = 0;
-    if cfg!(debug_assertions) as i32 != 0 && !(n_top_px >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"n_top_px >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            1259 as u32,
-            (::core::mem::transmute::<[u8; 39], [core::ffi::c_char; 39]>(
-                *b"build_non_directional_intra_predictors\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(n_left_px >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"n_left_px >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            1260 as u32,
-            (::core::mem::transmute::<[u8; 39], [core::ffi::c_char; 39]>(
-                *b"build_non_directional_intra_predictors\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(mode as i32 == DC_PRED as i32
+    c_assert!(
+        n_top_px >= 0,
+        c"n_top_px >= 0",
+        c"upstream/aom/av1/common/reconintra.c",
+        1259,
+        c"build_non_directional_intra_predictors"
+    );
+    c_assert!(
+        n_left_px >= 0,
+        c"n_left_px >= 0",
+        c"upstream/aom/av1/common/reconintra.c",
+        1260,
+        c"build_non_directional_intra_predictors"
+    );
+    c_assert!(mode as i32 == DC_PRED as i32
             || mode as i32 == SMOOTH_PRED as i32
             || mode as i32 == SMOOTH_V_PRED as i32
             || mode as i32 == SMOOTH_H_PRED as i32
-            || mode as i32 == PAETH_PRED as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"mode == DC_PRED || mode == SMOOTH_PRED || mode == SMOOTH_V_PRED || mode == SMOOTH_H_PRED || mode == PAETH_PRED\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8
-                as *const core::ffi::c_char,
-            1262 as u32,
-            (::core::mem::transmute::<
-                [u8; 39],
-                [core::ffi::c_char; 39],
-            >(*b"build_non_directional_intra_predictors\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+            || mode as i32 == PAETH_PRED as i32, c"mode == DC_PRED || mode == SMOOTH_PRED || mode == SMOOTH_V_PRED || mode == SMOOTH_H_PRED || mode == PAETH_PRED", c"upstream/aom/av1/common/reconintra.c", 1262, c"build_non_directional_intra_predictors");
     if need_above == 0 && n_left_px == 0 || need_left == 0 && n_top_px == 0 {
         let mut val: i32 = 0;
         if need_left != 0 {
@@ -3629,18 +3429,13 @@ unsafe extern "C-unwind" fn highbd_filter_intra_edge_corner(p_above: *mut u16, p
     export_name = "ferrisma_av1_highbd_upsample_intra_edge_c"
 )]
 pub unsafe extern "C-unwind" fn av1_highbd_upsample_intra_edge_c(p: *mut u16, sz: i32, bd: i32) {
-    if cfg!(debug_assertions) as i32 != 0 && !(sz <= 16) {
-        crate::platform::ferrisma_assert_fail(
-            b"sz <= MAX_UPSAMPLE_SZ\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            1362 as u32,
-            (::core::mem::transmute::<[u8; 33], [core::ffi::c_char; 33]>(
-                *b"av1_highbd_upsample_intra_edge_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        sz <= 16,
+        c"sz <= MAX_UPSAMPLE_SZ",
+        c"upstream/aom/av1/common/reconintra.c",
+        1362,
+        c"av1_highbd_upsample_intra_edge_c"
+    );
     let mut in_0: [u16; 19] = [0; 19];
     in_0[0] = *p.offset(-1 as isize);
     in_0[1] = *p.offset(-1 as isize);
@@ -3699,18 +3494,13 @@ unsafe extern "C-unwind" fn highbd_build_directional_and_filter_intra_predictors
     let left_ref: *const u16 = ref_0.offset(-(1 as isize));
     let is_dr_mode: i32 = av1_is_directional_mode(mode) as i32;
     let use_filter_intra: i32 = (filter_intra_mode as i32 != FILTER_INTRA_MODES as i32) as i32;
-    if cfg!(debug_assertions) as i32 != 0 && !(use_filter_intra != 0 || is_dr_mode != 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"use_filter_intra || is_dr_mode\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            1406 as u32,
-            (::core::mem::transmute::<[u8; 53], [core::ffi::c_char; 53]>(
-                *b"highbd_build_directional_and_filter_intra_predictors\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        use_filter_intra != 0 || is_dr_mode != 0,
+        c"use_filter_intra || is_dr_mode",
+        c"upstream/aom/av1/common/reconintra.c",
+        1406,
+        c"highbd_build_directional_and_filter_intra_predictors"
+    );
     let base: i32 = 128 << bit_depth - 8;
     aom_memset16(
         left_data.0.as_mut_ptr() as *mut core::ffi::c_void,
@@ -3742,54 +3532,34 @@ unsafe extern "C-unwind" fn highbd_build_directional_and_filter_intra_predictors
         need_above = need_above_left;
         need_left = need_above;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(n_top_px >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"n_top_px >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            1432 as u32,
-            (::core::mem::transmute::<[u8; 53], [core::ffi::c_char; 53]>(
-                *b"highbd_build_directional_and_filter_intra_predictors\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(n_topright_px >= -1) {
-        crate::platform::ferrisma_assert_fail(
-            b"n_topright_px >= -1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            1433 as u32,
-            (::core::mem::transmute::<[u8; 53], [core::ffi::c_char; 53]>(
-                *b"highbd_build_directional_and_filter_intra_predictors\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(n_left_px >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"n_left_px >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            1434 as u32,
-            (::core::mem::transmute::<[u8; 53], [core::ffi::c_char; 53]>(
-                *b"highbd_build_directional_and_filter_intra_predictors\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(n_bottomleft_px >= -1) {
-        crate::platform::ferrisma_assert_fail(
-            b"n_bottomleft_px >= -1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            1435 as u32,
-            (::core::mem::transmute::<[u8; 53], [core::ffi::c_char; 53]>(
-                *b"highbd_build_directional_and_filter_intra_predictors\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        n_top_px >= 0,
+        c"n_top_px >= 0",
+        c"upstream/aom/av1/common/reconintra.c",
+        1432,
+        c"highbd_build_directional_and_filter_intra_predictors"
+    );
+    c_assert!(
+        n_topright_px >= -1,
+        c"n_topright_px >= -1",
+        c"upstream/aom/av1/common/reconintra.c",
+        1433,
+        c"highbd_build_directional_and_filter_intra_predictors"
+    );
+    c_assert!(
+        n_left_px >= 0,
+        c"n_left_px >= 0",
+        c"upstream/aom/av1/common/reconintra.c",
+        1434,
+        c"highbd_build_directional_and_filter_intra_predictors"
+    );
+    c_assert!(
+        n_bottomleft_px >= -1,
+        c"n_bottomleft_px >= -1",
+        c"upstream/aom/av1/common/reconintra.c",
+        1435,
+        c"highbd_build_directional_and_filter_intra_predictors"
+    );
     if need_above == 0 && n_left_px == 0 || need_left == 0 && n_top_px == 0 {
         let mut val: i32 = 0;
         if need_left != 0 {
@@ -3822,19 +3592,13 @@ unsafe extern "C-unwind" fn highbd_build_directional_and_filter_intra_predictors
                 i += 1;
             }
             if n_bottomleft_px > 0 {
-                if cfg!(debug_assertions) as i32 != 0 && !(i == txhpx) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"i == txhpx\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/common/reconintra.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        1459 as u32,
-                        (::core::mem::transmute::<[u8; 53], [core::ffi::c_char; 53]>(
-                            *b"highbd_build_directional_and_filter_intra_predictors\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    i == txhpx,
+                    c"i == txhpx",
+                    c"upstream/aom/av1/common/reconintra.c",
+                    1459,
+                    c"highbd_build_directional_and_filter_intra_predictors"
+                );
                 while i < txhpx + n_bottomleft_px {
                     *left_col.offset(i as isize) = *left_ref.offset((i * ref_stride) as isize);
                     i += 1;
@@ -3865,19 +3629,13 @@ unsafe extern "C-unwind" fn highbd_build_directional_and_filter_intra_predictors
             );
             i = n_top_px;
             if n_topright_px > 0 {
-                if cfg!(debug_assertions) as i32 != 0 && !(n_top_px == txwpx) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"n_top_px == txwpx\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/common/reconintra.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        1477 as u32,
-                        (::core::mem::transmute::<[u8; 53], [core::ffi::c_char; 53]>(
-                            *b"highbd_build_directional_and_filter_intra_predictors\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    n_top_px == txwpx,
+                    c"n_top_px == txwpx",
+                    c"upstream/aom/av1/common/reconintra.c",
+                    1477,
+                    c"highbd_build_directional_and_filter_intra_predictors"
+                );
                 memcpy(
                     above_row.offset(txwpx as isize) as *mut core::ffi::c_void,
                     above_ref.offset(txwpx as isize) as *const core::ffi::c_void,
@@ -3924,37 +3682,26 @@ unsafe extern "C-unwind" fn highbd_build_directional_and_filter_intra_predictors
         );
         return;
     }
-    if cfg!(debug_assertions) as i32 != 0 && is_dr_mode == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"is_dr_mode\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            1509 as u32,
-            (::core::mem::transmute::<[u8; 53], [core::ffi::c_char; 53]>(
-                *b"highbd_build_directional_and_filter_intra_predictors\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        is_dr_mode != 0,
+        c"is_dr_mode",
+        c"upstream/aom/av1/common/reconintra.c",
+        1509,
+        c"highbd_build_directional_and_filter_intra_predictors"
+    );
     let mut upsample_above: i32 = 0;
     let mut upsample_left: i32 = 0;
     if disable_edge_filter == 0 {
         let need_right: i32 = (p_angle < 90) as i32;
         let need_bottom: i32 = (p_angle > 180) as i32;
         if p_angle != 90 && p_angle != 180 {
-            if cfg!(debug_assertions) as i32 != 0 && need_above_left == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"need_above_left\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/reconintra.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1516 as u32,
-                    (::core::mem::transmute::<[u8; 53], [core::ffi::c_char; 53]>(
-                        *b"highbd_build_directional_and_filter_intra_predictors\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                need_above_left != 0,
+                c"need_above_left",
+                c"upstream/aom/av1/common/reconintra.c",
+                1516,
+                c"highbd_build_directional_and_filter_intra_predictors"
+            );
             let ab_le: i32 = 1;
             if need_above != 0 && need_left != 0 && txwpx + txhpx >= 24 {
                 highbd_filter_intra_edge_corner(above_row, left_col);
@@ -4033,51 +3780,25 @@ unsafe extern "C-unwind" fn highbd_build_non_directional_intra_predictors(
     let above_ref: *const u16 = ref_0.offset(-(ref_stride as isize));
     let left_ref: *const u16 = ref_0.offset(-(1 as isize));
     let base: i32 = 128 << bit_depth - 8;
-    if cfg!(debug_assertions) as i32 != 0 && !(n_top_px >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"n_top_px >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            1570 as u32,
-            (::core::mem::transmute::<[u8; 46], [core::ffi::c_char; 46]>(
-                *b"highbd_build_non_directional_intra_predictors\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(n_left_px >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"n_left_px >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            1571 as u32,
-            (::core::mem::transmute::<[u8; 46], [core::ffi::c_char; 46]>(
-                *b"highbd_build_non_directional_intra_predictors\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(mode as i32 == DC_PRED as i32
+    c_assert!(
+        n_top_px >= 0,
+        c"n_top_px >= 0",
+        c"upstream/aom/av1/common/reconintra.c",
+        1570,
+        c"highbd_build_non_directional_intra_predictors"
+    );
+    c_assert!(
+        n_left_px >= 0,
+        c"n_left_px >= 0",
+        c"upstream/aom/av1/common/reconintra.c",
+        1571,
+        c"highbd_build_non_directional_intra_predictors"
+    );
+    c_assert!(mode as i32 == DC_PRED as i32
             || mode as i32 == SMOOTH_PRED as i32
             || mode as i32 == SMOOTH_V_PRED as i32
             || mode as i32 == SMOOTH_H_PRED as i32
-            || mode as i32 == PAETH_PRED as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"mode == DC_PRED || mode == SMOOTH_PRED || mode == SMOOTH_V_PRED || mode == SMOOTH_H_PRED || mode == PAETH_PRED\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8
-                as *const core::ffi::c_char,
-            1573 as u32,
-            (::core::mem::transmute::<
-                [u8; 46],
-                [core::ffi::c_char; 46],
-            >(*b"highbd_build_non_directional_intra_predictors\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+            || mode as i32 == PAETH_PRED as i32, c"mode == DC_PRED || mode == SMOOTH_PRED || mode == SMOOTH_V_PRED || mode == SMOOTH_H_PRED || mode == PAETH_PRED", c"upstream/aom/av1/common/reconintra.c", 1573, c"highbd_build_non_directional_intra_predictors");
     if need_above == 0 && n_left_px == 0 || need_left == 0 && n_top_px == 0 {
         let mut val: i32 = 0;
         if need_left != 0 {
@@ -4195,31 +3916,25 @@ unsafe extern "C-unwind" fn highbd_build_non_directional_intra_predictors(
     };
 }
 #[inline]
-unsafe extern "C-unwind" fn scale_chroma_bsize(
+extern "C-unwind" fn scale_chroma_bsize(
     bsize: BLOCK_SIZE,
     subsampling_x: i32,
     subsampling_y: i32,
 ) -> BLOCK_SIZE {
-    if cfg!(debug_assertions) as i32 != 0 && !(subsampling_x >= 0 && subsampling_x < 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"subsampling_x >= 0 && subsampling_x < 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            1639 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"scale_chroma_bsize\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(subsampling_y >= 0 && subsampling_y < 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"subsampling_y >= 0 && subsampling_y < 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            1640 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"scale_chroma_bsize\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        subsampling_x >= 0 && subsampling_x < 2,
+        c"subsampling_x >= 0 && subsampling_x < 2",
+        c"upstream/aom/av1/common/reconintra.c",
+        1639,
+        c"scale_chroma_bsize"
+    );
+    c_assert!(
+        subsampling_y >= 0 && subsampling_y < 2,
+        c"subsampling_y >= 0 && subsampling_y < 2",
+        c"upstream/aom/av1/common/reconintra.c",
+        1640,
+        c"scale_chroma_bsize"
+    );
     let mut bs: BLOCK_SIZE = bsize;
     match bsize as i32 {
         0 => {
@@ -4301,18 +4016,13 @@ pub unsafe extern "C-unwind" fn av1_predict_intra_block(
     let x: i32 = col_off << MI_SIZE_LOG2;
     let y: i32 = row_off << MI_SIZE_LOG2;
     let is_hbd: i32 = is_cur_buf_hbd(xd) as i32;
-    if cfg!(debug_assertions) as i32 != 0 && !((mode as i32) < INTRA_MODES as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"mode < INTRA_MODES\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconintra.c\0" as *const u8 as *const core::ffi::c_char,
-            1703 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"av1_predict_intra_block\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (mode as i32) < INTRA_MODES as i32,
+        c"mode < INTRA_MODES",
+        c"upstream/aom/av1/common/reconintra.c",
+        1703,
+        c"av1_predict_intra_block"
+    );
     if use_palette != 0 {
         let mut r: i32 = 0;
         let mut c: i32 = 0;
@@ -4562,98 +4272,52 @@ pub unsafe extern "C-unwind" fn av1_predict_intra_block_facade(
     if plane != AOM_PLANE_Y && (*mbmi).uv_mode as i32 == UV_CFL_PRED as i32 {
         #[cfg(debug_assertions)]
         {
-            if cfg!(debug_assertions) as i32 != 0 && is_cfl_allowed(xd) == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"is_cfl_allowed(xd)\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/reconintra.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1856 as u32,
-                    (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                        *b"av1_predict_intra_block_facade\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                is_cfl_allowed(xd) != 0,
+                c"is_cfl_allowed(xd)",
+                c"upstream/aom/av1/common/reconintra.c",
+                1856,
+                c"av1_predict_intra_block_facade"
+            );
             let plane_bsize: BLOCK_SIZE =
                 get_plane_block_size((*mbmi).bsize, (*pd).subsampling_x, (*pd).subsampling_y)
                     as BLOCK_SIZE;
-            if cfg!(debug_assertions) as i32 != 0
-                && !((plane_bsize as i32) < BLOCK_SIZES_ALL as i32)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"plane_bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/reconintra.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1860 as u32,
-                    (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                        *b"av1_predict_intra_block_facade\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (plane_bsize as i32) < BLOCK_SIZES_ALL as i32,
+                c"plane_bsize < BLOCK_SIZES_ALL",
+                c"upstream/aom/av1/common/reconintra.c",
+                1860,
+                c"av1_predict_intra_block_facade"
+            );
             if (*xd).lossless[(*mbmi).segment_id() as usize] == 0 {
-                if cfg!(debug_assertions) as i32 != 0 && !(blk_col == 0) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"blk_col == 0\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/common/reconintra.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        1862 as u32,
-                        (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                            *b"av1_predict_intra_block_facade\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
-                if cfg!(debug_assertions) as i32 != 0 && !(blk_row == 0) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"blk_row == 0\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/common/reconintra.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        1863 as u32,
-                        (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                            *b"av1_predict_intra_block_facade\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
-                if cfg!(debug_assertions) as i32 != 0
-                    && !(block_size_wide[plane_bsize as usize] as i32
-                        == tx_size_wide[tx_size as usize])
-                {
-                    crate::platform::ferrisma_assert_fail(
-                        b"block_size_wide[plane_bsize] == tx_size_wide[tx_size]\0" as *const u8
-                            as *const core::ffi::c_char,
-                        b"upstream/aom/av1/common/reconintra.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        1864 as u32,
-                        (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                            *b"av1_predict_intra_block_facade\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
-                if cfg!(debug_assertions) as i32 != 0
-                    && !(block_size_high[plane_bsize as usize] as i32
-                        == tx_size_high[tx_size as usize])
-                {
-                    crate::platform::ferrisma_assert_fail(
-                        b"block_size_high[plane_bsize] == tx_size_high[tx_size]\0" as *const u8
-                            as *const core::ffi::c_char,
-                        b"upstream/aom/av1/common/reconintra.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        1865 as u32,
-                        (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                            *b"av1_predict_intra_block_facade\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    blk_col == 0,
+                    c"blk_col == 0",
+                    c"upstream/aom/av1/common/reconintra.c",
+                    1862,
+                    c"av1_predict_intra_block_facade"
+                );
+                c_assert!(
+                    blk_row == 0,
+                    c"blk_row == 0",
+                    c"upstream/aom/av1/common/reconintra.c",
+                    1863,
+                    c"av1_predict_intra_block_facade"
+                );
+                c_assert!(
+                    block_size_wide[plane_bsize as usize] as i32 == tx_size_wide[tx_size as usize],
+                    c"block_size_wide[plane_bsize] == tx_size_wide[tx_size]",
+                    c"upstream/aom/av1/common/reconintra.c",
+                    1864,
+                    c"av1_predict_intra_block_facade"
+                );
+                c_assert!(
+                    block_size_high[plane_bsize as usize] as i32 == tx_size_high[tx_size as usize],
+                    c"block_size_high[plane_bsize] == tx_size_high[tx_size]",
+                    c"upstream/aom/av1/common/reconintra.c",
+                    1865,
+                    c"av1_predict_intra_block_facade"
+                );
             }
         }
         let cfl: *mut CFL_CTX = &raw mut (*xd).cfl;

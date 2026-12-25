@@ -26,6 +26,7 @@ use crate::av1::encoder::encoder::is_stat_consumption_stage_twopass;
 use crate::av1::encoder::ratectrl::av1_compute_qdelta_by_rate;
 use crate::av1::encoder::segmentation::{av1_disable_segmentation, av1_enable_segmentation};
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::platform::libm::{log1p, qsort, round};
 use crate::types::*;
 use libc::memset;
@@ -189,20 +190,13 @@ pub unsafe extern "C-unwind" fn av1_compute_q_from_energy_level_deltaq_mode(
     let mut rate_level: i32 = 0;
     let cm: *const AV1_COMMON = &(*cpi).common;
     if DELTA_Q_PERCEPTUAL_MODULATION == 1 {
-        if cfg!(debug_assertions) as i32 != 0 && !(block_var_level >= -4 && block_var_level <= 1) {
-            crate::platform::ferrisma_assert_fail(
-                b"(block_var_level) >= ENERGY_MIN && (block_var_level) <= ENERGY_MAX\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/aq_variance.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                159 as u32,
-                (::core::mem::transmute::<[u8; 44], [core::ffi::c_char; 44]>(
-                    *b"av1_compute_q_from_energy_level_deltaq_mode\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            block_var_level >= -4 && block_var_level <= 1,
+            c"(block_var_level) >= ENERGY_MIN && (block_var_level) <= ENERGY_MAX",
+            c"upstream/aom/av1/encoder/aq_variance.c",
+            159,
+            c"av1_compute_q_from_energy_level_deltaq_mode"
+        );
         rate_level = segment_id[(block_var_level - ENERGY_MIN) as usize];
     } else {
         rate_level = block_var_level;
@@ -278,18 +272,13 @@ pub unsafe extern "C-unwind" fn av1_get_variance_boost_block_variance(
         ::core::mem::size_of::<u32>() as usize,
         Some(comp_unsigned_int),
     );
-    if cfg!(debug_assertions) as i32 != 0 && !(octile >= 1 && octile <= 8) {
-        crate::platform::ferrisma_assert_fail(
-            b"octile >= 1 && octile <= 8\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/aq_variance.c\0" as *const u8 as *const core::ffi::c_char,
-            232 as u32,
-            (::core::mem::transmute::<[u8; 38], [core::ffi::c_char; 38]>(
-                *b"av1_get_variance_boost_block_variance\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        octile >= 1 && octile <= 8,
+        c"octile >= 1 && octile <= 8",
+        c"upstream/aom/av1/encoder/aq_variance.c",
+        232,
+        c"av1_get_variance_boost_block_variance"
+    );
     let middle_index: i32 = octile * SUBBLOCKS_IN_OCTILE - 1;
     let lower_index: i32 = if 64 / 8 * (64 / 8) / 8 - 1 > middle_index - 64 / 8 * (64 / 8) / 8 {
         64 / 8 * (64 / 8) / 8 - 1

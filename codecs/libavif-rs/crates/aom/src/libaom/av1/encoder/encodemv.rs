@@ -20,6 +20,7 @@ use crate::av1::common::entropymv::{mv_joint_horizontal, mv_joint_vertical};
 use crate::av1::common::mvref_common::{av1_ref_frame_type, lower_mv_precision};
 use crate::av1::encoder::cost::av1_cost_tokens_from_cdf;
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::abs;
 
@@ -36,32 +37,26 @@ extern "C-unwind" fn av1_mv_class_base(c: MV_CLASS_TYPE) -> i32 {
     };
 }
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn av1_log_in_base_2(n: u32) -> u8 {
+pub(crate) extern "C-unwind" fn av1_log_in_base_2(n: u32) -> u8 {
     return (if n == 0 as u32 { 0 } else { get_msb(n) }) as u8;
 }
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn av1_get_mv_class(z: i32, offset: *mut i32) -> MV_CLASS_TYPE {
-    if cfg!(debug_assertions) as i32 != 0 && !(z >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"z >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodemv.h\0" as *const u8 as *const core::ffi::c_char,
-            68 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"av1_get_mv_class\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        z >= 0,
+        c"z >= 0",
+        c"upstream/aom/av1/encoder/encodemv.h",
+        68,
+        c"av1_get_mv_class"
+    );
     let c: MV_CLASS_TYPE = av1_log_in_base_2((z >> 3) as u32);
-    if cfg!(debug_assertions) as i32 != 0 && !(c as i32 <= MV_CLASS_10 as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"c <= MV_CLASS_10\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodemv.h\0" as *const u8 as *const core::ffi::c_char,
-            70 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"av1_get_mv_class\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        c as i32 <= MV_CLASS_10 as i32,
+        c"c <= MV_CLASS_10",
+        c"upstream/aom/av1/encoder/encodemv.h",
+        70,
+        c"av1_get_mv_class"
+    );
     if !offset.is_null() {
         *offset = z - av1_mv_class_base(c);
     }
@@ -72,18 +67,13 @@ unsafe extern "C-unwind" fn update_mv_component_stats(
     mvcomp: *mut nmv_component,
     precision: MvSubpelPrecision,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(comp != 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"comp != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodemv.c\0" as *const u8 as *const core::ffi::c_char,
-            25 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"update_mv_component_stats\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        comp != 0,
+        c"comp != 0",
+        c"upstream/aom/av1/encoder/encodemv.c",
+        25,
+        c"update_mv_component_stats"
+    );
     let mut offset: i32 = 0;
     let sign: i32 = (comp < 0) as i32;
     let mag: i32 = if sign != 0 { -comp } else { comp };
@@ -166,18 +156,13 @@ unsafe extern "C-unwind" fn encode_mv_component(
     mvcomp: *mut nmv_component,
     precision: MvSubpelPrecision,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(comp != 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"comp != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodemv.c\0" as *const u8 as *const core::ffi::c_char,
-            79 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"encode_mv_component\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        comp != 0,
+        c"comp != 0",
+        c"upstream/aom/av1/encoder/encodemv.c",
+        79,
+        c"encode_mv_component"
+    );
     let mut offset: i32 = 0;
     let sign: i32 = (comp < 0) as i32;
     let mag: i32 = if sign != 0 { -comp } else { comp };
@@ -416,16 +401,13 @@ pub unsafe extern "C-unwind" fn av1_encode_mv(
         init
     };
     let j: MV_JOINT_TYPE = av1_get_mv_joint(&diff) as MV_JOINT_TYPE;
-    if cfg!(debug_assertions) as i32 != 0 && !(j as i32 != MV_JOINT_ZERO as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"j != MV_JOINT_ZERO\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodemv.c\0" as *const u8 as *const core::ffi::c_char,
-            257 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"av1_encode_mv\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        j as i32 != MV_JOINT_ZERO as i32,
+        c"j != MV_JOINT_ZERO",
+        c"upstream/aom/av1/encoder/encodemv.c",
+        257,
+        c"av1_encode_mv"
+    );
     if (*cpi).common.features.cur_frame_force_integer_mv {
         usehp = MV_SUBPEL_NONE as i32;
     }
@@ -467,46 +449,34 @@ pub unsafe extern "C-unwind" fn av1_encode_dv(
     ref_0: *const MV,
     mvctx: *mut nmv_context,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !((*mv).col as i32 & 7 == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"(mv->col & 7) == 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodemv.c\0" as *const u8 as *const core::ffi::c_char,
-            279 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"av1_encode_dv\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*mv).row as i32 & 7 == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"(mv->row & 7) == 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodemv.c\0" as *const u8 as *const core::ffi::c_char,
-            280 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"av1_encode_dv\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*ref_0).col as i32 & 7 == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"(ref->col & 7) == 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodemv.c\0" as *const u8 as *const core::ffi::c_char,
-            281 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"av1_encode_dv\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*ref_0).row as i32 & 7 == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"(ref->row & 7) == 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodemv.c\0" as *const u8 as *const core::ffi::c_char,
-            282 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"av1_encode_dv\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*mv).col as i32 & 7 == 0,
+        c"(mv->col & 7) == 0",
+        c"upstream/aom/av1/encoder/encodemv.c",
+        279,
+        c"av1_encode_dv"
+    );
+    c_assert!(
+        (*mv).row as i32 & 7 == 0,
+        c"(mv->row & 7) == 0",
+        c"upstream/aom/av1/encoder/encodemv.c",
+        280,
+        c"av1_encode_dv"
+    );
+    c_assert!(
+        (*ref_0).col as i32 & 7 == 0,
+        c"(ref->col & 7) == 0",
+        c"upstream/aom/av1/encoder/encodemv.c",
+        281,
+        c"av1_encode_dv"
+    );
+    c_assert!(
+        (*ref_0).row as i32 & 7 == 0,
+        c"(ref->row & 7) == 0",
+        c"upstream/aom/av1/encoder/encodemv.c",
+        282,
+        c"av1_encode_dv"
+    );
     let diff: MV = {
         let init = mv {
             row: ((*mv).row as i32 - (*ref_0).row as i32) as i16,
@@ -571,36 +541,26 @@ pub unsafe extern "C-unwind" fn av1_get_ref_mv_from_stack(
     let curr_ref_mv_stack: *const CANDIDATE_MV =
         ((*mbmi_ext).ref_mv_stack[ref_frame_type as usize]).as_ptr();
     if *ref_frame.offset(1) as i32 > INTRA_FRAME as i32 {
-        if cfg!(debug_assertions) as i32 != 0 && !(ref_idx == 0 || ref_idx == 1) {
-            crate::platform::ferrisma_assert_fail(
-                b"ref_idx == 0 || ref_idx == 1\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/encodemv.c\0" as *const u8 as *const core::ffi::c_char,
-                311 as u32,
-                (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                    *b"av1_get_ref_mv_from_stack\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            ref_idx == 0 || ref_idx == 1,
+            c"ref_idx == 0 || ref_idx == 1",
+            c"upstream/aom/av1/encoder/encodemv.c",
+            311,
+            c"av1_get_ref_mv_from_stack"
+        );
         return if ref_idx != 0 {
             (*curr_ref_mv_stack.offset(ref_mv_idx as isize)).comp_mv
         } else {
             (*curr_ref_mv_stack.offset(ref_mv_idx as isize)).this_mv
         };
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(ref_idx == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"ref_idx == 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodemv.c\0" as *const u8 as *const core::ffi::c_char,
-            316 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"av1_get_ref_mv_from_stack\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        ref_idx == 0,
+        c"ref_idx == 0",
+        c"upstream/aom/av1/encoder/encodemv.c",
+        316,
+        c"av1_get_ref_mv_from_stack"
+    );
     return if ref_mv_idx < (*mbmi_ext).ref_mv_count[ref_frame_type as usize] as i32 {
         (*curr_ref_mv_stack.offset(ref_mv_idx as isize)).this_mv
     } else {
@@ -614,16 +574,13 @@ pub unsafe extern "C-unwind" fn av1_get_ref_mv(x: *const MACROBLOCK, ref_idx: i3
     let mbmi: *const MB_MODE_INFO = *((*xd).mi).offset(0);
     let mut ref_mv_idx: i32 = (*mbmi).ref_mv_idx() as i32;
     if (*mbmi).mode as i32 == NEAR_NEWMV as i32 || (*mbmi).mode as i32 == NEW_NEARMV as i32 {
-        if cfg!(debug_assertions) as i32 != 0 && has_second_ref(mbmi) == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"has_second_ref(mbmi)\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/encodemv.c\0" as *const u8 as *const core::ffi::c_char,
-                327 as u32,
-                (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"av1_get_ref_mv\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            has_second_ref(mbmi) != 0,
+            c"has_second_ref(mbmi)",
+            c"upstream/aom/av1/encoder/encodemv.c",
+            327,
+            c"av1_get_ref_mv"
+        );
         ref_mv_idx += 1;
     }
     return av1_get_ref_mv_from_stack(

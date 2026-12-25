@@ -16,6 +16,7 @@ use crate::aom_dsp::bitreader::{aom_read_literal_, aom_read_symbol_};
 use crate::av1::common::blockd::av1_get_block_dimensions;
 use crate::av1::common::common::get_unsigned_bits;
 use crate::av1::common::entropymode::av1_get_palette_color_index_context;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{memcpy, memset};
 
@@ -24,16 +25,13 @@ unsafe extern "C-unwind" fn av1_read_uniform(r: *mut aom_reader, n: i32) -> i32 
     let l: i32 = get_unsigned_bits(n as u32) as i32;
     let m: i32 = (1 << l) - n;
     let v: i32 = aom_read_literal_(r, l - 1) as i32;
-    if cfg!(debug_assertions) as i32 != 0 && !(l != 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"l != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/decoder/decoder.h\0" as *const u8 as *const core::ffi::c_char,
-            492 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"av1_read_uniform\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        l != 0,
+        c"l != 0",
+        c"upstream/aom/av1/decoder/decoder.h",
+        492,
+        c"av1_read_uniform"
+    );
     if v < m {
         return v;
     } else {
@@ -53,18 +51,13 @@ unsafe extern "C-unwind" fn decode_color_map_tokens(
     let rows: i32 = (*param).rows;
     let cols: i32 = (*param).cols;
     *color_map.offset(0) = av1_read_uniform(r, n) as u8;
-    if cfg!(debug_assertions) as i32 != 0 && !((*color_map.offset(0) as i32) < n) {
-        crate::platform::ferrisma_assert_fail(
-            b"color_map[0] < n\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/decoder/detokenize.c\0" as *const u8 as *const core::ffi::c_char,
-            37 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"decode_color_map_tokens\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*color_map.offset(0) as i32) < n,
+        c"color_map[0] < n",
+        c"upstream/aom/av1/decoder/detokenize.c",
+        37,
+        c"decode_color_map_tokens"
+    );
     let mut i: i32 = 1;
     while i < rows + cols - 1 {
         let mut j: i32 = if i < cols - 1 { i } else { cols - 1 };
@@ -83,19 +76,13 @@ unsafe extern "C-unwind" fn decode_color_map_tokens(
                 ((*color_map_cdf.offset((n - 2) as isize))[color_ctx as usize]).as_mut_ptr(),
                 n,
             ) as i32;
-            if cfg!(debug_assertions) as i32 != 0 && !(color_idx >= 0 && color_idx < n) {
-                crate::platform::ferrisma_assert_fail(
-                    b"color_idx >= 0 && color_idx < n\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/decoder/detokenize.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    46 as u32,
-                    (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                        *b"decode_color_map_tokens\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                color_idx >= 0 && color_idx < n,
+                c"color_idx >= 0 && color_idx < n",
+                c"upstream/aom/av1/decoder/detokenize.c",
+                46,
+                c"decode_color_map_tokens"
+            );
             *color_map.offset(((i - j) * plane_block_width + j) as isize) =
                 color_order[color_idx as usize];
             j -= 1;
@@ -135,18 +122,13 @@ pub unsafe extern "C-unwind" fn av1_decode_palette_tokens(
     plane: i32,
     r: *mut aom_reader,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(plane == 0 || plane == 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"plane == 0 || plane == 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/decoder/detokenize.c\0" as *const u8 as *const core::ffi::c_char,
-            67 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"av1_decode_palette_tokens\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        plane == 0 || plane == 1,
+        c"plane == 0 || plane == 1",
+        c"upstream/aom/av1/decoder/detokenize.c",
+        67,
+        c"av1_decode_palette_tokens"
+    );
     let mut params: Av1ColorMapParam = Av1ColorMapParam {
         rows: 0,
         cols: 0,

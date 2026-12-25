@@ -21,6 +21,7 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free};
+use crate::platform::c_assert;
 use crate::platform::pthread_attr_t;
 #[cfg(unix)]
 use crate::platform::pthread_t;
@@ -88,41 +89,23 @@ unsafe extern "C-unwind" fn thread_loop(ptr: *mut core::ffi::c_void) -> *mut cor
             #[cfg(unix)]
             execute(worker);
             sync_op(SyncOp::MutexLock(&raw mut (*(*worker).impl_).mutex_));
-            if cfg!(debug_assertions) as i32 != 0
-                && !((*worker).status_ as u32 == AVX_WORKER_STATUS_WORKING as i32 as u32)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"worker->status_ == AVX_WORKER_STATUS_WORKING\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/aom_util/aom_thread.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    86 as u32,
-                    (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(
-                        *b"thread_loop\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*worker).status_ as u32 == AVX_WORKER_STATUS_WORKING as i32 as u32,
+                c"worker->status_ == AVX_WORKER_STATUS_WORKING",
+                c"upstream/aom/aom_util/aom_thread.c",
+                86,
+                c"thread_loop"
+            );
             (*worker).status_ = AVX_WORKER_STATUS_OK;
             sync_op(SyncOp::CondSignal(&raw mut (*(*worker).impl_).condition_));
         } else {
-            if cfg!(debug_assertions) as i32 != 0
-                && !((*worker).status_ as u32 == AVX_WORKER_STATUS_NOT_OK as i32 as u32)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"worker->status_ == AVX_WORKER_STATUS_NOT_OK\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/aom_util/aom_thread.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    91 as u32,
-                    (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(
-                        *b"thread_loop\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*worker).status_ as u32 == AVX_WORKER_STATUS_NOT_OK as i32 as u32,
+                c"worker->status_ == AVX_WORKER_STATUS_NOT_OK",
+                c"upstream/aom/aom_util/aom_thread.c",
+                91,
+                c"thread_loop"
+            );
             break;
         }
     }
@@ -160,17 +143,13 @@ unsafe extern "C-unwind" fn init(worker: *mut AVxWorker) {
 }
 unsafe extern "C-unwind" fn sync(worker: *mut AVxWorker) -> i32 {
     change_state(worker, AVX_WORKER_STATUS_OK);
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*worker).status_ as u32 <= AVX_WORKER_STATUS_OK as i32 as u32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"worker->status_ <= AVX_WORKER_STATUS_OK\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_util/aom_thread.c\0" as *const u8 as *const core::ffi::c_char,
-            134 as u32,
-            (::core::mem::transmute::<[u8; 5], [core::ffi::c_char; 5]>(*b"sync\0")).as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*worker).status_ as u32 <= AVX_WORKER_STATUS_OK as i32 as u32,
+        c"worker->status_ <= AVX_WORKER_STATUS_OK",
+        c"upstream/aom/aom_util/aom_thread.c",
+        134,
+        c"sync"
+    );
     return ((*worker).had_error == 0) as i32;
 }
 unsafe extern "C-unwind" fn reset(worker: *mut AVxWorker) -> i32 {
@@ -272,18 +251,13 @@ unsafe extern "C-unwind" fn reset(worker: *mut AVxWorker) -> i32 {
     } else if (*worker).status_ as u32 > AVX_WORKER_STATUS_OK as i32 as u32 {
         ok = sync(worker);
     }
-    if cfg!(debug_assertions) as i32 != 0
-        && !(ok == 0 || (*worker).status_ as u32 == AVX_WORKER_STATUS_OK as i32 as u32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"!ok || (worker->status_ == AVX_WORKER_STATUS_OK)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_util/aom_thread.c\0" as *const u8 as *const core::ffi::c_char,
-            193 as u32,
-            (::core::mem::transmute::<[u8; 6], [core::ffi::c_char; 6]>(*b"reset\0")).as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        ok == 0 || (*worker).status_ as u32 == AVX_WORKER_STATUS_OK as i32 as u32,
+        c"!ok || (worker->status_ == AVX_WORKER_STATUS_OK)",
+        c"upstream/aom/aom_util/aom_thread.c",
+        193,
+        c"reset"
+    );
     return ok;
 }
 unsafe extern "C-unwind" fn execute(worker: *mut AVxWorker) {
@@ -322,18 +296,13 @@ unsafe extern "C-unwind" fn end(worker: *mut AVxWorker) {
             std::panic::resume_unwind(payload);
         }
     }
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*worker).status_ as u32 == AVX_WORKER_STATUS_NOT_OK as i32 as u32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"worker->status_ == AVX_WORKER_STATUS_NOT_OK\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_util/aom_thread.c\0" as *const u8 as *const core::ffi::c_char,
-            225 as u32,
-            (::core::mem::transmute::<[u8; 4], [core::ffi::c_char; 4]>(*b"end\0")).as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*worker).status_ as u32 == AVX_WORKER_STATUS_NOT_OK as i32 as u32,
+        c"worker->status_ == AVX_WORKER_STATUS_NOT_OK",
+        c"upstream/aom/aom_util/aom_thread.c",
+        225,
+        c"end"
+    );
 }
 static mut g_worker_interface: AVxWorkerInterface = {
     let init = AVxWorkerInterface {

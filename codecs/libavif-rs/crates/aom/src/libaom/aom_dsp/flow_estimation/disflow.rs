@@ -20,6 +20,7 @@ use crate::aom_dsp::flow_estimation::corner_detect::av1_compute_corner_list;
 use crate::aom_dsp::flow_estimation::ransac::ransac;
 use crate::aom_dsp::pyramid::aom_compute_pyramid;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc};
+use crate::platform::c_assert;
 use crate::platform::libm::{fabs, floor, rint};
 use crate::types::*;
 use libc::{memcpy, memset};
@@ -46,19 +47,13 @@ static flow_upscale_filter: [[f64; 4]; 2] = [
 ];
 #[inline]
 unsafe extern "C-unwind" fn get_cubic_kernel_dbl(x: f64, kernel: *mut f64) {
-    if cfg!(debug_assertions) as i32 != 0 && !(0 as f64 <= x && x <= 1 as f64) {
-        crate::platform::ferrisma_assert_fail(
-            b"0 <= x && x <= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/flow_estimation/disflow.c\0" as *const u8
-                as *const core::ffi::c_char,
-            73 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"get_cubic_kernel_dbl\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        0 as f64 <= x && x <= 1 as f64,
+        c"0 <= x && x <= 1",
+        c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
+        73,
+        c"get_cubic_kernel_dbl"
+    );
     let x2: f64 = x * x;
     let x3: f64 = x2 * x;
     *kernel.offset(0) = -0.5f64 * x + x2 - 0.5f64 * x3;
@@ -334,17 +329,13 @@ unsafe extern "C-unwind" fn compute_flow_matrix(
 #[inline]
 unsafe extern "C-unwind" fn invert_2x2(M: *const f64, M_inv: *mut f64) {
     let det: f64 = *M.offset(0) * *M.offset(3) - *M.offset(1) * *M.offset(2);
-    if cfg!(debug_assertions) as i32 != 0 && !(det >= 1 as f64) {
-        crate::platform::ferrisma_assert_fail(
-            b"det >= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/flow_estimation/disflow.c\0" as *const u8
-                as *const core::ffi::c_char,
-            404 as u32,
-            (::core::mem::transmute::<[u8; 11], [core::ffi::c_char; 11]>(*b"invert_2x2\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        det >= 1 as f64,
+        c"det >= 1",
+        c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
+        404,
+        c"invert_2x2"
+    );
     let det_inv: f64 = 1 as f64 / det;
     *M_inv.offset(0) = *M.offset(3) * det_inv;
     *M_inv.offset(1) = -*M.offset(1) * det_inv;
@@ -482,19 +473,13 @@ unsafe extern "C-unwind" fn upscale_flow_component(
     tmpbuf: *mut f64,
 ) {
     let half_len: i32 = FLOW_UPSCALE_TAPS / 2;
-    if cfg!(debug_assertions) as i32 != 0 && !(half_len <= 4 / 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"half_len <= FLOW_BORDER_OUTER\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/flow_estimation/disflow.c\0" as *const u8
-                as *const core::ffi::c_char,
-            548 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"upscale_flow_component\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        half_len <= 4 / 2,
+        c"half_len <= FLOW_BORDER_OUTER",
+        c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
+        548,
+        c"upscale_flow_component"
+    );
     let mut i: i32 = 0;
     while i < cur_height {
         let mut j: i32 = 0;
@@ -621,32 +606,20 @@ unsafe extern "C-unwind" fn compute_flow_field(
                         let patch_center_y: i32 = (i << DOWNSAMPLE_SHIFT) + UPSAMPLE_CENTER_OFFSET;
                         let patch_tl_x: i32 = patch_center_x - DISFLOW_PATCH_CENTER;
                         let patch_tl_y: i32 = patch_center_y - DISFLOW_PATCH_CENTER;
-                        if cfg!(debug_assertions) as i32 != 0 && !(patch_tl_x >= 0) {
-                            crate::platform::ferrisma_assert_fail(
-                                b"patch_tl_x >= 0\0" as *const u8 as *const core::ffi::c_char,
-                                b"upstream/aom/aom_dsp/flow_estimation/disflow.c\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                669 as u32,
-                                (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                                    *b"compute_flow_field\0",
-                                ))
-                                .as_ptr(),
-                            );
-                        } else {
-                        };
-                        if cfg!(debug_assertions) as i32 != 0 && !(patch_tl_y >= 0) {
-                            crate::platform::ferrisma_assert_fail(
-                                b"patch_tl_y >= 0\0" as *const u8 as *const core::ffi::c_char,
-                                b"upstream/aom/aom_dsp/flow_estimation/disflow.c\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                670 as u32,
-                                (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                                    *b"compute_flow_field\0",
-                                ))
-                                .as_ptr(),
-                            );
-                        } else {
-                        };
+                        c_assert!(
+                            patch_tl_x >= 0,
+                            c"patch_tl_x >= 0",
+                            c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
+                            669,
+                            c"compute_flow_field"
+                        );
+                        c_assert!(
+                            patch_tl_y >= 0,
+                            c"patch_tl_y >= 0",
+                            c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
+                            670,
+                            c"compute_flow_field"
+                        );
                         aom_compute_flow_at_point_c(
                             src_buffer,
                             ref_buffer,
@@ -688,22 +661,13 @@ unsafe extern "C-unwind" fn compute_flow_field(
                     let next_flow_width: i32 = (*next_layer).width >> DOWNSAMPLE_SHIFT;
                     let next_flow_height: i32 = (*next_layer).height >> DOWNSAMPLE_SHIFT;
                     if next_flow_width > upscale_flow_width {
-                        if cfg!(debug_assertions) as i32 != 0
-                            && !(next_flow_width == upscale_flow_width + 1)
-                        {
-                            crate::platform::ferrisma_assert_fail(
-                                b"next_flow_width == upscale_flow_width + 1\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                b"upstream/aom/aom_dsp/flow_estimation/disflow.c\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                705 as u32,
-                                (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                                    *b"compute_flow_field\0",
-                                ))
-                                .as_ptr(),
-                            );
-                        } else {
-                        };
+                        c_assert!(
+                            next_flow_width == upscale_flow_width + 1,
+                            c"next_flow_width == upscale_flow_width + 1",
+                            c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
+                            705,
+                            c"compute_flow_field"
+                        );
                         let mut i_0: i32 = 0;
                         while i_0 < upscale_flow_height {
                             let index: i32 = i_0 * upscale_stride + upscale_flow_width;
@@ -713,22 +677,13 @@ unsafe extern "C-unwind" fn compute_flow_field(
                         }
                     }
                     if next_flow_height > upscale_flow_height {
-                        if cfg!(debug_assertions) as i32 != 0
-                            && !(next_flow_height == upscale_flow_height + 1)
-                        {
-                            crate::platform::ferrisma_assert_fail(
-                                b"next_flow_height == upscale_flow_height + 1\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                b"upstream/aom/aom_dsp/flow_estimation/disflow.c\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                715 as u32,
-                                (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                                    *b"compute_flow_field\0",
-                                ))
-                                .as_ptr(),
-                            );
-                        } else {
-                        };
+                        c_assert!(
+                            next_flow_height == upscale_flow_height + 1,
+                            c"next_flow_height == upscale_flow_height + 1",
+                            c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
+                            715,
+                            c"compute_flow_field"
+                        );
                         let mut j_0: i32 = 0;
                         while j_0 < next_flow_width {
                             let index_0: i32 = upscale_flow_height * upscale_stride + j_0;
@@ -810,52 +765,29 @@ pub unsafe extern "C-unwind" fn av1_compute_global_motion_disflow(
         *mem_alloc_failed = 1 != 0;
         return 0 != 0;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(src_layers == ref_layers) {
-        crate::platform::ferrisma_assert_fail(
-            b"src_layers == ref_layers\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/flow_estimation/disflow.c\0" as *const u8
-                as *const core::ffi::c_char,
-            788 as u32,
-            (::core::mem::transmute::<[u8; 34], [core::ffi::c_char; 34]>(
-                *b"av1_compute_global_motion_disflow\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        src_layers == ref_layers,
+        c"src_layers == ref_layers",
+        c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
+        788,
+        c"av1_compute_global_motion_disflow"
+    );
     let src_width: i32 = (*((*src_pyramid).layers).offset(0)).width;
     let src_height: i32 = (*((*src_pyramid).layers).offset(0)).height;
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*((*ref_pyramid).layers).offset(0)).width == src_width)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"ref_pyramid->layers[0].width == src_width\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/flow_estimation/disflow.c\0" as *const u8
-                as *const core::ffi::c_char,
-            792 as u32,
-            (::core::mem::transmute::<[u8; 34], [core::ffi::c_char; 34]>(
-                *b"av1_compute_global_motion_disflow\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*((*ref_pyramid).layers).offset(0)).height == src_height)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"ref_pyramid->layers[0].height == src_height\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/flow_estimation/disflow.c\0" as *const u8
-                as *const core::ffi::c_char,
-            793 as u32,
-            (::core::mem::transmute::<[u8; 34], [core::ffi::c_char; 34]>(
-                *b"av1_compute_global_motion_disflow\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*((*ref_pyramid).layers).offset(0)).width == src_width,
+        c"ref_pyramid->layers[0].width == src_width",
+        c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
+        792,
+        c"av1_compute_global_motion_disflow"
+    );
+    c_assert!(
+        (*((*ref_pyramid).layers).offset(0)).height == src_height,
+        c"ref_pyramid->layers[0].height == src_height",
+        c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
+        793,
+        c"av1_compute_global_motion_disflow"
+    );
     let flow: *mut FlowField = alloc_flow_field(src_width, src_height);
     if flow.is_null() {
         *mem_alloc_failed = 1 != 0;

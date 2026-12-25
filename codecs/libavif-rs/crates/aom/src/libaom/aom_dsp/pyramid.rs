@@ -17,6 +17,7 @@ use crate::aom_ports::bitops::get_msb;
 use crate::av1::common::resize::{
     av1_resize_plane, av1_resize_plane_to_half, should_resize_by_half,
 };
+use crate::platform::c_assert;
 use crate::platform::pthread_mutexattr_t;
 use crate::types::*;
 use libc::{memcpy, memset};
@@ -190,71 +191,51 @@ unsafe extern "C-unwind" fn fill_pyramid(
     frame_pyr: *mut ImagePyramid,
 ) -> i32 {
     let mut already_filled_levels: i32 = (*frame_pyr).filled_levels;
-    if cfg!(debug_assertions) as i32 != 0 && !(n_levels <= (*frame_pyr).max_levels) {
-        crate::platform::ferrisma_assert_fail(
-            b"n_levels <= frame_pyr->max_levels\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/pyramid.c\0" as *const u8 as *const core::ffi::c_char,
-            262 as u32,
-            (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(*b"fill_pyramid\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        n_levels <= (*frame_pyr).max_levels,
+        c"n_levels <= frame_pyr->max_levels",
+        c"upstream/aom/aom_dsp/pyramid.c",
+        262,
+        c"fill_pyramid"
+    );
     if already_filled_levels >= n_levels {
         return n_levels;
     }
     let frame_width: i32 = (*frame).c2rust_unnamed_1.c2rust_unnamed.y_crop_width;
     let frame_height: i32 = (*frame).c2rust_unnamed_2.c2rust_unnamed.y_crop_height;
     let frame_stride: i32 = (*frame).c2rust_unnamed_3.c2rust_unnamed.y_stride;
-    if cfg!(debug_assertions) as i32 != 0 && !(frame_width >> n_levels >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"(frame_width >> n_levels) >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/pyramid.c\0" as *const u8 as *const core::ffi::c_char,
-            271 as u32,
-            (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(*b"fill_pyramid\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(frame_height >> n_levels >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"(frame_height >> n_levels) >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/pyramid.c\0" as *const u8 as *const core::ffi::c_char,
-            272 as u32,
-            (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(*b"fill_pyramid\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        frame_width >> n_levels >= 0,
+        c"(frame_width >> n_levels) >= 0",
+        c"upstream/aom/aom_dsp/pyramid.c",
+        271,
+        c"fill_pyramid"
+    );
+    c_assert!(
+        frame_height >> n_levels >= 0,
+        c"(frame_height >> n_levels) >= 0",
+        c"upstream/aom/aom_dsp/pyramid.c",
+        272,
+        c"fill_pyramid"
+    );
     if already_filled_levels == 0 {
         let first_layer: *mut PyramidLayer =
             &raw mut *((*frame_pyr).layers).offset(0) as *mut PyramidLayer;
         if (*frame).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
-            if cfg!(debug_assertions) as i32 != 0 && !((*first_layer).width == frame_width) {
-                crate::platform::ferrisma_assert_fail(
-                    b"first_layer->width == frame_width\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/aom_dsp/pyramid.c\0" as *const u8 as *const core::ffi::c_char,
-                    279 as u32,
-                    (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(
-                        *b"fill_pyramid\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
-            if cfg!(debug_assertions) as i32 != 0 && !((*first_layer).height == frame_height) {
-                crate::platform::ferrisma_assert_fail(
-                    b"first_layer->height == frame_height\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/aom_dsp/pyramid.c\0" as *const u8 as *const core::ffi::c_char,
-                    280 as u32,
-                    (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(
-                        *b"fill_pyramid\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*first_layer).width == frame_width,
+                c"first_layer->width == frame_width",
+                c"upstream/aom/aom_dsp/pyramid.c",
+                279,
+                c"fill_pyramid"
+            );
+            c_assert!(
+                (*first_layer).height == frame_height,
+                c"first_layer->height == frame_height",
+                c"upstream/aom/aom_dsp/pyramid.c",
+                280,
+                c"fill_pyramid"
+            );
             let frame_buffer: *mut u16 =
                 (((*frame).c2rust_unnamed_4.c2rust_unnamed.y_buffer as usize) << 1) as *mut u16;
             let pyr_buffer: *mut u8 = (*first_layer).buffer;
@@ -301,23 +282,7 @@ unsafe extern "C-unwind" fn fill_pyramid(
             this_height,
             this_width,
         ) {
-            if cfg!(debug_assertions) as i32 != 0
-                && !(input_layer_height % 2 == 0 && input_layer_width % 2 == 0)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"input_layer_height % 2 == 0 && input_layer_width % 2 == 0 && \"Input width or height cannot be odd.\"\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/aom_dsp/pyramid.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    346 as u32,
-                    (::core::mem::transmute::<
-                        [u8; 13],
-                        [core::ffi::c_char; 13],
-                    >(*b"fill_pyramid\0"))
-                        .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(input_layer_height % 2 == 0 && input_layer_width % 2 == 0, c"input_layer_height % 2 == 0 && input_layer_width % 2 == 0 && \"Input width or height cannot be odd.\"", c"upstream/aom/aom_dsp/pyramid.c", 346, c"fill_pyramid");
             mem_status = av1_resize_plane_to_half(
                 prev_buffer,
                 input_layer_height,
@@ -358,18 +323,13 @@ pub unsafe extern "C-unwind" fn aom_compute_pyramid(
     mut n_levels: i32,
     pyr: *mut ImagePyramid,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && pyr.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"pyr\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/pyramid.c\0" as *const u8 as *const core::ffi::c_char,
-            385 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"aom_compute_pyramid\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !pyr.is_null(),
+        c"pyr",
+        c"upstream/aom/aom_dsp/pyramid.c",
+        385,
+        c"aom_compute_pyramid"
+    );
     crate::platform::sync_op(crate::platform::SyncOp::MutexLock(&raw mut (*pyr).mutex));
     n_levels = if n_levels < (*pyr).max_levels {
         n_levels
@@ -380,19 +340,13 @@ pub unsafe extern "C-unwind" fn aom_compute_pyramid(
     if (*pyr).filled_levels < n_levels {
         result = fill_pyramid(frame, bit_depth, n_levels, pyr);
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(!(result >= 0) || (*pyr).filled_levels >= n_levels) {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(result >= 0, pyr->filled_levels >= n_levels)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/pyramid.c\0" as *const u8 as *const core::ffi::c_char,
-            405 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"aom_compute_pyramid\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !(result >= 0) || (*pyr).filled_levels >= n_levels,
+        c"IMPLIES(result >= 0, pyr->filled_levels >= n_levels)",
+        c"upstream/aom/aom_dsp/pyramid.c",
+        405,
+        c"aom_compute_pyramid"
+    );
     crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(&raw mut (*pyr).mutex));
     return result;
 }
@@ -405,18 +359,13 @@ pub unsafe extern "C-unwind" fn aom_is_pyramid_valid(
     pyr: *mut ImagePyramid,
     n_levels: i32,
 ) -> bool {
-    if cfg!(debug_assertions) as i32 != 0 && pyr.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"pyr\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/pyramid.c\0" as *const u8 as *const core::ffi::c_char,
-            425 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"aom_is_pyramid_valid\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !pyr.is_null(),
+        c"pyr",
+        c"upstream/aom/aom_dsp/pyramid.c",
+        425,
+        c"aom_is_pyramid_valid"
+    );
     crate::platform::sync_op(crate::platform::SyncOp::MutexLock(&raw mut (*pyr).mutex));
     let result: bool = (*pyr).filled_levels >= n_levels;
     crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(&raw mut (*pyr).mutex));

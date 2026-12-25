@@ -24,6 +24,7 @@ use crate::av1::common::av1_rtcd::{
     av1_fwd_txfm2d_8x32, av1_fwd_txfm2d_8x4, av1_fwd_txfm2d_8x8, av1_fwht4x4, av1_lowbd_fwd_txfm,
 };
 use crate::av1::common::blockd::av1_ext_tx_used;
+use crate::platform::c_assert;
 use crate::types::*;
 
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -97,19 +98,13 @@ unsafe extern "C-unwind" fn highbd_fwd_txfm_4x4(
     let tx_type: TX_TYPE = (*txfm_param).tx_type;
     let bd: i32 = (*txfm_param).bd;
     if (*txfm_param).lossless != 0 {
-        if cfg!(debug_assertions) as i32 != 0 && !(tx_type as i32 == DCT_DCT as i32) {
-            crate::platform::ferrisma_assert_fail(
-                b"tx_type == DCT_DCT\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/hybrid_fwd_txfm.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                84 as u32,
-                (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                    *b"highbd_fwd_txfm_4x4\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            tx_type as i32 == DCT_DCT as i32,
+            c"tx_type == DCT_DCT",
+            c"upstream/aom/av1/encoder/hybrid_fwd_txfm.c",
+            84,
+            c"highbd_fwd_txfm_4x4"
+        );
         av1_fwht4x4.expect("non-null function pointer")(src_diff, coeff, diff_stride);
         return;
     }
@@ -332,19 +327,13 @@ unsafe extern "C-unwind" fn highbd_fwd_txfm_32x64(
     diff_stride: i32,
     txfm_param: *mut TxfmParam,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !((*txfm_param).tx_type as i32 == DCT_DCT as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"txfm_param->tx_type == DCT_DCT\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/hybrid_fwd_txfm.c\0" as *const u8
-                as *const core::ffi::c_char,
-            191 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"highbd_fwd_txfm_32x64\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*txfm_param).tx_type as i32 == DCT_DCT as i32,
+        c"txfm_param->tx_type == DCT_DCT",
+        c"upstream/aom/av1/encoder/hybrid_fwd_txfm.c",
+        191,
+        c"highbd_fwd_txfm_32x64"
+    );
     let dst_coeff: *mut i32 = coeff as *mut i32;
     let bd: i32 = (*txfm_param).bd;
     av1_fwd_txfm2d_32x64.expect("non-null function pointer")(
@@ -361,19 +350,13 @@ unsafe extern "C-unwind" fn highbd_fwd_txfm_64x32(
     diff_stride: i32,
     txfm_param: *mut TxfmParam,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !((*txfm_param).tx_type as i32 == DCT_DCT as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"txfm_param->tx_type == DCT_DCT\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/hybrid_fwd_txfm.c\0" as *const u8
-                as *const core::ffi::c_char,
-            200 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"highbd_fwd_txfm_64x32\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*txfm_param).tx_type as i32 == DCT_DCT as i32,
+        c"txfm_param->tx_type == DCT_DCT",
+        c"upstream/aom/av1/encoder/hybrid_fwd_txfm.c",
+        200,
+        c"highbd_fwd_txfm_64x32"
+    );
     let dst_coeff: *mut i32 = coeff as *mut i32;
     let bd: i32 = (*txfm_param).bd;
     av1_fwd_txfm2d_64x32.expect("non-null function pointer")(
@@ -390,19 +373,13 @@ unsafe extern "C-unwind" fn highbd_fwd_txfm_16x64(
     diff_stride: i32,
     txfm_param: *mut TxfmParam,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !((*txfm_param).tx_type as i32 == DCT_DCT as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"txfm_param->tx_type == DCT_DCT\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/hybrid_fwd_txfm.c\0" as *const u8
-                as *const core::ffi::c_char,
-            210 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"highbd_fwd_txfm_16x64\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*txfm_param).tx_type as i32 == DCT_DCT as i32,
+        c"txfm_param->tx_type == DCT_DCT",
+        c"upstream/aom/av1/encoder/hybrid_fwd_txfm.c",
+        210,
+        c"highbd_fwd_txfm_16x64"
+    );
     let dst_coeff: *mut i32 = coeff as *mut i32;
     let bd: i32 = (*txfm_param).bd;
     av1_fwd_txfm2d_16x64.expect("non-null function pointer")(
@@ -419,19 +396,13 @@ unsafe extern "C-unwind" fn highbd_fwd_txfm_64x16(
     diff_stride: i32,
     txfm_param: *mut TxfmParam,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !((*txfm_param).tx_type as i32 == DCT_DCT as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"txfm_param->tx_type == DCT_DCT\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/hybrid_fwd_txfm.c\0" as *const u8
-                as *const core::ffi::c_char,
-            218 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"highbd_fwd_txfm_64x16\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*txfm_param).tx_type as i32 == DCT_DCT as i32,
+        c"txfm_param->tx_type == DCT_DCT",
+        c"upstream/aom/av1/encoder/hybrid_fwd_txfm.c",
+        218,
+        c"highbd_fwd_txfm_64x16"
+    );
     let dst_coeff: *mut i32 = coeff as *mut i32;
     let bd: i32 = (*txfm_param).bd;
     av1_fwd_txfm2d_64x16.expect("non-null function pointer")(
@@ -448,19 +419,13 @@ unsafe extern "C-unwind" fn highbd_fwd_txfm_64x64(
     diff_stride: i32,
     txfm_param: *mut TxfmParam,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !((*txfm_param).tx_type as i32 == DCT_DCT as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"txfm_param->tx_type == DCT_DCT\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/hybrid_fwd_txfm.c\0" as *const u8
-                as *const core::ffi::c_char,
-            227 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"highbd_fwd_txfm_64x64\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*txfm_param).tx_type as i32 == DCT_DCT as i32,
+        c"txfm_param->tx_type == DCT_DCT",
+        c"upstream/aom/av1/encoder/hybrid_fwd_txfm.c",
+        227,
+        c"highbd_fwd_txfm_64x64"
+    );
     let dst_coeff: *mut i32 = coeff as *mut i32;
     let bd: i32 = (*txfm_param).bd;
     av1_fwd_txfm2d_64x64.expect("non-null function pointer")(
@@ -508,22 +473,13 @@ pub unsafe extern "C-unwind" fn av1_highbd_fwd_txfm(
     diff_stride: i32,
     txfm_param: *mut TxfmParam,
 ) {
-    if cfg!(debug_assertions) as i32 != 0
-        && av1_ext_tx_used[(*txfm_param).tx_set_type as usize][(*txfm_param).tx_type as usize] == 0
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"av1_ext_tx_used[txfm_param->tx_set_type][txfm_param->tx_type]\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/hybrid_fwd_txfm.c\0" as *const u8
-                as *const core::ffi::c_char,
-            248 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"av1_highbd_fwd_txfm\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        av1_ext_tx_used[(*txfm_param).tx_set_type as usize][(*txfm_param).tx_type as usize] != 0,
+        c"av1_ext_tx_used[txfm_param->tx_set_type][txfm_param->tx_type]",
+        c"upstream/aom/av1/encoder/hybrid_fwd_txfm.c",
+        248,
+        c"av1_highbd_fwd_txfm"
+    );
     let tx_size: TX_SIZE = (*txfm_param).tx_size;
     match tx_size as i32 {
         4 => {
@@ -584,19 +540,13 @@ pub unsafe extern "C-unwind" fn av1_highbd_fwd_txfm(
             highbd_fwd_txfm_64x16(src_diff, coeff, diff_stride, txfm_param);
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/hybrid_fwd_txfm.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    311 as u32,
-                    (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                        *b"av1_highbd_fwd_txfm\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/encoder/hybrid_fwd_txfm.c",
+                311,
+                c"av1_highbd_fwd_txfm"
+            );
         }
     };
 }
@@ -627,19 +577,13 @@ unsafe extern "C-unwind" fn highbd_wht_fwd_txfm(
             );
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/hybrid_fwd_txfm.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    331 as u32,
-                    (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                        *b"highbd_wht_fwd_txfm\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/encoder/hybrid_fwd_txfm.c",
+                331,
+                c"highbd_wht_fwd_txfm"
+            );
         }
     };
 }
@@ -664,19 +608,13 @@ unsafe extern "C-unwind" fn wht_fwd_txfm(
             aom_hadamard_32x32.expect("non-null function pointer")(src_diff, src_stride, coeff);
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/hybrid_fwd_txfm.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    343 as u32,
-                    (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(
-                        *b"wht_fwd_txfm\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/encoder/hybrid_fwd_txfm.c",
+                343,
+                c"wht_fwd_txfm"
+            );
         }
     };
 }

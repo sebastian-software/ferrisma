@@ -32,7 +32,7 @@ unsafe extern "C-unwind" fn write_primitive_quniform(w: *mut aom_writer, n: u16,
         aom_write_bit(w, v as i32 - m & 1);
     };
 }
-unsafe extern "C-unwind" fn count_primitive_quniform(n: u16, v: u16) -> i32 {
+extern "C-unwind" fn count_primitive_quniform(n: u16, v: u16) -> i32 {
     if n as i32 <= 1 {
         return 0;
     }
@@ -62,7 +62,7 @@ unsafe extern "C-unwind" fn write_primitive_subexpfin(w: *mut aom_writer, n: u16
         }
     }
 }
-unsafe extern "C-unwind" fn count_primitive_subexpfin(n: u16, k: u16, v: u16) -> i32 {
+extern "C-unwind" fn count_primitive_subexpfin(n: u16, k: u16, v: u16) -> i32 {
     let mut count: i32 = 0;
     let mut i: i32 = 0;
     let mut mk: i32 = 0;

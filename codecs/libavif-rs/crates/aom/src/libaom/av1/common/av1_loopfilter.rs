@@ -36,6 +36,7 @@ use crate::av1::common::common_data::{
     tx_size_wide, tx_size_wide_unit,
 };
 use crate::av1::common::seg_common::{get_segdata, segfeature_active};
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::memset;
 
@@ -117,19 +118,13 @@ unsafe extern "C-unwind" fn get_filter_level(
             base_level = (*cm).lf.filter_level_v;
         }
         let mut lvl_seg: i32 = clamp(delta_lf as i32 + base_level, 0, MAX_LOOP_FILTER);
-        if cfg!(debug_assertions) as i32 != 0 && !(plane >= 0 && plane <= 2) {
-            crate::platform::ferrisma_assert_fail(
-                b"plane >= 0 && plane <= 2\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                89 as u32,
-                (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                    *b"get_filter_level\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            plane >= 0 && plane <= 2,
+            c"plane >= 0 && plane <= 2",
+            c"upstream/aom/av1/common/av1_loopfilter.c",
+            89,
+            c"get_filter_level"
+        );
         let seg_lf_feature_id: i32 = seg_lvl_lf_lut[plane as usize][dir_idx as usize] as i32;
         if segfeature_active(
             &(*cm).seg,
@@ -162,22 +157,15 @@ unsafe extern "C-unwind" fn get_filter_level(
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_loop_filter_init")]
 pub unsafe extern "C-unwind" fn av1_loop_filter_init(cm: *mut AV1_COMMON) {
-    if cfg!(debug_assertions) as i32 != 0
-        && !(MB_MODE_COUNT as i32
+    c_assert!(
+        MB_MODE_COUNT as i32
             == (::core::mem::size_of::<[i32; 25]>() as usize)
-                .wrapping_div(::core::mem::size_of::<i32>() as usize) as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"MB_MODE_COUNT == NELEMENTS(mode_lf_lut)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8 as *const core::ffi::c_char,
-            111 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"av1_loop_filter_init\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+                .wrapping_div(::core::mem::size_of::<i32>() as usize) as i32,
+        c"MB_MODE_COUNT == NELEMENTS(mode_lf_lut)",
+        c"upstream/aom/av1/common/av1_loopfilter.c",
+        111,
+        c"av1_loop_filter_init"
+    );
     let lfi: *mut loop_filter_info_n = &raw mut (*cm).lf_info;
     let lf: *mut loopfilter = &raw mut (*cm).lf;
     let mut lvl: i32 = 0;
@@ -216,30 +204,20 @@ pub unsafe extern "C-unwind" fn av1_loop_filter_frame_init(
     filt_lvl_r[0] = (*cm).lf.filter_level[1];
     filt_lvl_r[1] = (*cm).lf.filter_level_u;
     filt_lvl_r[2] = (*cm).lf.filter_level_v;
-    if cfg!(debug_assertions) as i32 != 0 && !(plane_start >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"plane_start >= AOM_PLANE_Y\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8 as *const core::ffi::c_char,
-            150 as u32,
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"av1_loop_filter_frame_init\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(plane_end <= 3) {
-        crate::platform::ferrisma_assert_fail(
-            b"plane_end <= MAX_MB_PLANE\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8 as *const core::ffi::c_char,
-            151 as u32,
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"av1_loop_filter_frame_init\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        plane_start >= 0,
+        c"plane_start >= AOM_PLANE_Y",
+        c"upstream/aom/av1/common/av1_loopfilter.c",
+        150,
+        c"av1_loop_filter_frame_init"
+    );
+    c_assert!(
+        plane_end <= 3,
+        c"plane_end <= MAX_MB_PLANE",
+        c"upstream/aom/av1/common/av1_loopfilter.c",
+        151,
+        c"av1_loop_filter_frame_init"
+    );
     plane = plane_start;
     while plane < plane_end {
         if plane == 0 && filt_lvl[0] == 0 && filt_lvl_r[0] == 0 {
@@ -322,16 +300,13 @@ unsafe extern "C-unwind" fn get_transform_size(
     ss_x: i32,
     ss_y: i32,
 ) -> TX_SIZE {
-    if cfg!(debug_assertions) as i32 != 0 && mbmi.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"mbmi != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8 as *const core::ffi::c_char,
-            200 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"get_transform_size\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !mbmi.is_null(),
+        c"mbmi != NULL",
+        c"upstream/aom/av1/common/av1_loopfilter.c",
+        200,
+        c"get_transform_size"
+    );
     if !xd.is_null() && (*xd).lossless[(*mbmi).segment_id() as usize] != 0 {
         return TX_4X4 as i32 as TX_SIZE;
     }
@@ -340,35 +315,26 @@ unsafe extern "C-unwind" fn get_transform_size(
     } else {
         av1_get_max_uv_txsize((*mbmi).bsize, ss_x, ss_y) as i32
     }) as TX_SIZE;
-    if cfg!(debug_assertions) as i32 != 0 && !((tx_size as i32) < TX_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"tx_size < TX_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8 as *const core::ffi::c_char,
-            206 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"get_transform_size\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (tx_size as i32) < TX_SIZES_ALL as i32,
+        c"tx_size < TX_SIZES_ALL",
+        c"upstream/aom/av1/common/av1_loopfilter.c",
+        206,
+        c"get_transform_size"
+    );
     if plane == AOM_PLANE_Y && is_inter_block(mbmi) != 0 && (*mbmi).skip_txfm == 0 {
         let sb_type: BLOCK_SIZE = (*mbmi).bsize;
         let blk_row: i32 = mi_row & mi_size_high[sb_type as usize] as i32 - 1;
         let blk_col: i32 = mi_col & mi_size_wide[sb_type as usize] as i32 - 1;
         let mb_tx_size: TX_SIZE =
             (*mbmi).inter_tx_size[av1_get_txb_size_index(sb_type, blk_row, blk_col) as usize];
-        if cfg!(debug_assertions) as i32 != 0 && !((mb_tx_size as i32) < TX_SIZES_ALL as i32) {
-            crate::platform::ferrisma_assert_fail(
-                b"mb_tx_size < TX_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                213 as u32,
-                (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                    *b"get_transform_size\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (mb_tx_size as i32) < TX_SIZES_ALL as i32,
+            c"mb_tx_size < TX_SIZES_ALL",
+            c"upstream/aom/av1/common/av1_loopfilter.c",
+            213,
+            c"get_transform_size"
+        );
         tx_size = mb_tx_size;
     }
     return tx_size;
@@ -461,19 +427,13 @@ unsafe extern "C-unwind" fn set_lpf_parameters(
             (*plane_ptr).subsampling_x,
             (*plane_ptr).subsampling_y,
         ) as BLOCK_SIZE;
-        if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-            crate::platform::ferrisma_assert_fail(
-                b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                291 as u32,
-                (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                    *b"set_lpf_parameters\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (bsize as i32) < BLOCK_SIZES_ALL as i32,
+            c"bsize < BLOCK_SIZES_ALL",
+            c"upstream/aom/av1/common/av1_loopfilter.c",
+            291,
+            c"set_lpf_parameters"
+        );
         let prediction_masks: i32 = if edge_dir as i32 == VERT_EDGE as i32 {
             block_size_wide[bsize as usize] as i32 - 1
         } else {
@@ -497,32 +457,20 @@ unsafe extern "C-unwind" fn set_lpf_parameters(
             if plane != 0 {
                 (*params).filter_length = (if dim == 0 { 4 } else { 6 }) as u8;
             } else {
-                if cfg!(debug_assertions) as i32 != 0 && !(dim < TX_SIZES as i32) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"dim < TX_SIZES\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        308 as u32,
-                        (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                            *b"set_lpf_parameters\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
-                if cfg!(debug_assertions) as i32 != 0 && !(dim >= 0) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"dim >= 0\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        309 as u32,
-                        (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                            *b"set_lpf_parameters\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    dim < TX_SIZES as i32,
+                    c"dim < TX_SIZES",
+                    c"upstream/aom/av1/common/av1_loopfilter.c",
+                    308,
+                    c"set_lpf_parameters"
+                );
+                c_assert!(
+                    dim >= 0,
+                    c"dim >= 0",
+                    c"upstream/aom/av1/common/av1_loopfilter.c",
+                    309,
+                    c"set_lpf_parameters"
+                );
                 (*params).filter_length = tx_dim_to_filter_length[dim as usize] as u8;
             }
             level = if curr_level != 0 { curr_level } else { pv_lvl };
@@ -683,42 +631,21 @@ unsafe extern "C-unwind" fn set_one_param_for_line_luma(
     mode_step: isize,
     min_dim: *mut i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0
-        && !((mi_col << 2) < (*plane_ptr).dst.width as u32
-            && (mi_row << 2) < (*plane_ptr).dst.height as u32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"mi_col << MI_SIZE_LOG2 < (uint32_t)plane_ptr->dst.width && mi_row << MI_SIZE_LOG2 < (uint32_t)plane_ptr->dst.height\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                as *const core::ffi::c_char,
-            655 as u32,
-            (::core::mem::transmute::<
-                [u8; 28],
-                [core::ffi::c_char; 28],
-            >(*b"set_one_param_for_line_luma\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!((mi_col << 2) < (*plane_ptr).dst.width as u32
+            && (mi_row << 2) < (*plane_ptr).dst.height as u32, c"mi_col << MI_SIZE_LOG2 < (uint32_t)plane_ptr->dst.width && mi_row << MI_SIZE_LOG2 < (uint32_t)plane_ptr->dst.height", c"upstream/aom/av1/common/av1_loopfilter.c", 655, c"set_one_param_for_line_luma");
     let is_vert: i32 = (edge_dir as i32 == VERT_EDGE as i32) as i32;
     (*params).filter_length = 0 as u8;
     let mi: *mut *mut MB_MODE_INFO = ((*cm).mi_params.mi_grid_base)
         .offset(mi_row.wrapping_mul((*cm).mi_params.mi_stride as u32) as isize)
         .offset(mi_col as isize);
     let mbmi: *const MB_MODE_INFO = *mi.offset(0);
-    if cfg!(debug_assertions) as i32 != 0 && mbmi.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"mbmi\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8 as *const core::ffi::c_char,
-            663 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"set_one_param_for_line_luma\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !mbmi.is_null(),
+        c"mbmi",
+        c"upstream/aom/av1/common/av1_loopfilter.c",
+        663,
+        c"set_one_param_for_line_luma"
+    );
     let ts: TX_SIZE = get_transform_size(
         xd,
         *mi.offset(0),
@@ -740,19 +667,13 @@ unsafe extern "C-unwind" fn set_one_param_for_line_luma(
         } else {
             1
         };
-        if cfg!(debug_assertions) as i32 != 0 && tu_edge == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"tu_edge\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                672 as u32,
-                (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                    *b"set_one_param_for_line_luma\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            tu_edge != 0,
+            c"tu_edge",
+            c"upstream/aom/av1/common/av1_loopfilter.c",
+            672,
+            c"set_one_param_for_line_luma"
+        );
     }
     let mut curr_skipped: bool = 0 != 0;
     if !is_first_block || coord != 0 {
@@ -779,45 +700,23 @@ unsafe extern "C-unwind" fn set_one_param_for_line_luma(
                 block_size_wide[(*mi_prev).bsize as usize] as i32
             };
         }
-        if cfg!(debug_assertions) as i32 != 0 && mi_prev.is_null() {
-            crate::platform::ferrisma_assert_fail(
-                b"mi_prev\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                691 as u32,
-                (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                    *b"set_one_param_for_line_luma\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            !mi_prev.is_null(),
+            c"mi_prev",
+            c"upstream/aom/av1/common/av1_loopfilter.c",
+            691,
+            c"set_one_param_for_line_luma"
+        );
         let mut level: u8 =
             get_filter_level(cm, &(*cm).lf_info, edge_dir as i32, AOM_PLANE_Y, mbmi);
         if level == 0 {
             level = get_filter_level(cm, &(*cm).lf_info, edge_dir as i32, AOM_PLANE_Y, mi_prev);
         }
         let pu_edge: i32 = (mi_prev != mbmi) as i32;
-        if cfg!(debug_assertions) as i32 != 0
-            && !(!(pu_edge == 0
+        c_assert!(!(pu_edge == 0
                 && ((*mbmi).bsize as i32 >= BLOCK_8X16 as i32
                     && (*mbmi).bsize as i32 <= BLOCK_16X16 as i32))
-                || pv_ts as i32 == ts as i32)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"IMPLIES( !pu_edge && (mbmi->bsize >= BLOCK_8X16 && mbmi->bsize <= BLOCK_16X16), pv_ts == ts)\0"
-                    as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                705 as u32,
-                (::core::mem::transmute::<
-                    [u8; 28],
-                    [core::ffi::c_char; 28],
-                >(*b"set_one_param_for_line_luma\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+                || pv_ts as i32 == ts as i32, c"IMPLIES( !pu_edge && (mbmi->bsize >= BLOCK_8X16 && mbmi->bsize <= BLOCK_16X16), pv_ts == ts)", c"upstream/aom/av1/common/av1_loopfilter.c", 705, c"set_one_param_for_line_luma");
         if pu_edge == 0 {
             curr_skipped = (*mbmi).skip_txfm as i32 != 0 && is_inter_block(mbmi) != 0;
         }
@@ -939,24 +838,8 @@ unsafe extern "C-unwind" fn set_one_param_for_line_chroma(
     joint_filter_chroma: i32,
 ) {
     let is_vert: i32 = (edge_dir as i32 == VERT_EDGE as i32) as i32;
-    if cfg!(debug_assertions) as i32 != 0
-        && !((mi_col << 2) < ((*plane_ptr).dst.width << scale_horz) as u32
-            && (mi_row << 2) < ((*plane_ptr).dst.height << scale_vert) as u32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"(mi_col << MI_SIZE_LOG2) < (uint32_t)(plane_ptr->dst.width << scale_horz) && (mi_row << MI_SIZE_LOG2) < (uint32_t)(plane_ptr->dst.height << scale_vert)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                as *const core::ffi::c_char,
-            782 as u32,
-            (::core::mem::transmute::<
-                [u8; 30],
-                [core::ffi::c_char; 30],
-            >(*b"set_one_param_for_line_chroma\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!((mi_col << 2) < ((*plane_ptr).dst.width << scale_horz) as u32
+            && (mi_row << 2) < ((*plane_ptr).dst.height << scale_vert) as u32, c"(mi_col << MI_SIZE_LOG2) < (uint32_t)(plane_ptr->dst.width << scale_horz) && (mi_row << MI_SIZE_LOG2) < (uint32_t)(plane_ptr->dst.height << scale_vert)", c"upstream/aom/av1/common/av1_loopfilter.c", 782, c"set_one_param_for_line_chroma");
     (*params).filter_length = 0 as u8;
     mi_row |= scale_vert as u32;
     mi_col |= scale_horz as u32;
@@ -964,18 +847,13 @@ unsafe extern "C-unwind" fn set_one_param_for_line_chroma(
         .offset(mi_row.wrapping_mul((*cm).mi_params.mi_stride as u32) as isize)
         .offset(mi_col as isize);
     let mbmi: *const MB_MODE_INFO = *mi.offset(0);
-    if cfg!(debug_assertions) as i32 != 0 && mbmi.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"mbmi\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8 as *const core::ffi::c_char,
-            795 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"set_one_param_for_line_chroma\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !mbmi.is_null(),
+        c"mbmi",
+        c"upstream/aom/av1/common/av1_loopfilter.c",
+        795,
+        c"set_one_param_for_line_chroma"
+    );
     let ts: TX_SIZE = get_transform_size(
         xd,
         *mi.offset(0),
@@ -998,36 +876,24 @@ unsafe extern "C-unwind" fn set_one_param_for_line_chroma(
         } else {
             1
         };
-        if cfg!(debug_assertions) as i32 != 0 && tu_edge == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"tu_edge\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                805 as u32,
-                (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                    *b"set_one_param_for_line_chroma\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            tu_edge != 0,
+            c"tu_edge",
+            c"upstream/aom/av1/common/av1_loopfilter.c",
+            805,
+            c"set_one_param_for_line_chroma"
+        );
     }
     let mut curr_skipped: bool = 0 != 0;
     if !is_first_block || coord != 0 {
         let mi_prev: *const MB_MODE_INFO = *mi.offset(-(mode_step as isize));
-        if cfg!(debug_assertions) as i32 != 0 && mi_prev.is_null() {
-            crate::platform::ferrisma_assert_fail(
-                b"mi_prev\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                815 as u32,
-                (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                    *b"set_one_param_for_line_chroma\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            !mi_prev.is_null(),
+            c"mi_prev",
+            c"upstream/aom/av1/common/av1_loopfilter.c",
+            815,
+            c"set_one_param_for_line_chroma"
+        );
         let pv_row: i32 = (if is_vert != 0 {
             mi_row
         } else {
@@ -1063,19 +929,13 @@ unsafe extern "C-unwind" fn set_one_param_for_line_chroma(
                     v_level =
                         get_filter_level(cm, &(*cm).lf_info, edge_dir as i32, AOM_PLANE_V, mi_prev);
                 }
-                if cfg!(debug_assertions) as i32 != 0 && !(level as i32 == v_level as i32) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"level == v_level\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        838 as u32,
-                        (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                            *b"set_one_param_for_line_chroma\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    level as i32 == v_level as i32,
+                    c"level == v_level",
+                    c"upstream/aom/av1/common/av1_loopfilter.c",
+                    838,
+                    c"set_one_param_for_line_chroma"
+                );
             }
         }
         let pu_edge: i32 = (mi_prev != mbmi) as i32;
@@ -1356,20 +1216,13 @@ unsafe extern "C-unwind" fn filter_vert(
                 _ => {}
             }
         } else {
-            if cfg!(debug_assertions) as i32 != 0 && !(use_filter_type as i32 == USE_SINGLE as i32)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"use_filter_type == USE_SINGLE\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    997 as u32,
-                    (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(
-                        *b"filter_vert\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                use_filter_type as i32 == USE_SINGLE as i32,
+                c"use_filter_type == USE_SINGLE",
+                c"upstream/aom/av1/common/av1_loopfilter.c",
+                997,
+                c"filter_vert"
+            );
             match (*params).filter_length as i32 {
                 4 => {
                     aom_highbd_lpf_vertical_4.expect("non-null function pointer")(
@@ -1509,17 +1362,13 @@ unsafe extern "C-unwind" fn filter_vert(
             _ => {}
         }
     } else {
-        if cfg!(debug_assertions) as i32 != 0 && !(use_filter_type as i32 == USE_SINGLE as i32) {
-            crate::platform::ferrisma_assert_fail(
-                b"use_filter_type == USE_SINGLE\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                1082 as u32,
-                (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"filter_vert\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            use_filter_type as i32 == USE_SINGLE as i32,
+            c"use_filter_type == USE_SINGLE",
+            c"upstream/aom/av1/common/av1_loopfilter.c",
+            1082,
+            c"filter_vert"
+        );
         match (*params).filter_length as i32 {
             4 => {
                 aom_lpf_vertical_4.expect("non-null function pointer")(
@@ -1672,19 +1521,13 @@ unsafe extern "C-unwind" fn filter_vert_chroma(
                     );
                 }
                 8 | 14 => {
-                    if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                        crate::platform::ferrisma_assert_fail(
-                            b"0\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            1165 as u32,
-                            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                                *b"filter_vert_chroma\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        false,
+                        c"0",
+                        c"upstream/aom/av1/common/av1_loopfilter.c",
+                        1165,
+                        c"filter_vert_chroma"
+                    );
                 }
                 _ => {}
             }
@@ -1739,37 +1582,24 @@ unsafe extern "C-unwind" fn filter_vert_chroma(
                     );
                 }
                 8 | 14 => {
-                    if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                        crate::platform::ferrisma_assert_fail(
-                            b"0\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            1193 as u32,
-                            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                                *b"filter_vert_chroma\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        false,
+                        c"0",
+                        c"upstream/aom/av1/common/av1_loopfilter.c",
+                        1193,
+                        c"filter_vert_chroma"
+                    );
                 }
                 _ => {}
             }
         } else {
-            if cfg!(debug_assertions) as i32 != 0 && !(use_filter_type as i32 == USE_SINGLE as i32)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"use_filter_type == USE_SINGLE\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1198 as u32,
-                    (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                        *b"filter_vert_chroma\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                use_filter_type as i32 == USE_SINGLE as i32,
+                c"use_filter_type == USE_SINGLE",
+                c"upstream/aom/av1/common/av1_loopfilter.c",
+                1198,
+                c"filter_vert_chroma"
+            );
             match (*params).filter_length as i32 {
                 4 => {
                     aom_highbd_lpf_vertical_4.expect("non-null function pointer")(
@@ -1808,19 +1638,13 @@ unsafe extern "C-unwind" fn filter_vert_chroma(
                     );
                 }
                 8 | 14 => {
-                    if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                        crate::platform::ferrisma_assert_fail(
-                            b"0\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            1218 as u32,
-                            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                                *b"filter_vert_chroma\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        false,
+                        c"0",
+                        c"upstream/aom/av1/common/av1_loopfilter.c",
+                        1218,
+                        c"filter_vert_chroma"
+                    );
                 }
                 _ => {}
             }
@@ -1862,19 +1686,13 @@ unsafe extern "C-unwind" fn filter_vert_chroma(
                 );
             }
             8 | 14 => {
-                if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                    crate::platform::ferrisma_assert_fail(
-                        b"0\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        1246 as u32,
-                        (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                            *b"filter_vert_chroma\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    false,
+                    c"0",
+                    c"upstream/aom/av1/common/av1_loopfilter.c",
+                    1246,
+                    c"filter_vert_chroma"
+                );
             }
             _ => {}
         }
@@ -1925,36 +1743,24 @@ unsafe extern "C-unwind" fn filter_vert_chroma(
                 );
             }
             8 | 14 => {
-                if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                    crate::platform::ferrisma_assert_fail(
-                        b"0\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        1274 as u32,
-                        (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                            *b"filter_vert_chroma\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    false,
+                    c"0",
+                    c"upstream/aom/av1/common/av1_loopfilter.c",
+                    1274,
+                    c"filter_vert_chroma"
+                );
             }
             _ => {}
         }
     } else {
-        if cfg!(debug_assertions) as i32 != 0 && !(use_filter_type as i32 == USE_SINGLE as i32) {
-            crate::platform::ferrisma_assert_fail(
-                b"use_filter_type == USE_SINGLE\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                1279 as u32,
-                (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                    *b"filter_vert_chroma\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            use_filter_type as i32 == USE_SINGLE as i32,
+            c"use_filter_type == USE_SINGLE",
+            c"upstream/aom/av1/common/av1_loopfilter.c",
+            1279,
+            c"filter_vert_chroma"
+        );
         match (*params).filter_length as i32 {
             4 => {
                 aom_lpf_vertical_4.expect("non-null function pointer")(
@@ -1989,19 +1795,13 @@ unsafe extern "C-unwind" fn filter_vert_chroma(
                 );
             }
             8 | 14 => {
-                if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                    crate::platform::ferrisma_assert_fail(
-                        b"0\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        1295 as u32,
-                        (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                            *b"filter_vert_chroma\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    false,
+                    c"0",
+                    c"upstream/aom/av1/common/av1_loopfilter.c",
+                    1295,
+                    c"filter_vert_chroma"
+                );
             }
             _ => {}
         }
@@ -2447,20 +2247,13 @@ unsafe extern "C-unwind" fn filter_horz(
                 _ => {}
             }
         } else {
-            if cfg!(debug_assertions) as i32 != 0 && !(use_filter_type as i32 == USE_SINGLE as i32)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"use_filter_type == USE_SINGLE\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1599 as u32,
-                    (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(
-                        *b"filter_horz\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                use_filter_type as i32 == USE_SINGLE as i32,
+                c"use_filter_type == USE_SINGLE",
+                c"upstream/aom/av1/common/av1_loopfilter.c",
+                1599,
+                c"filter_horz"
+            );
             match (*params).filter_length as i32 {
                 4 => {
                     aom_highbd_lpf_horizontal_4.expect("non-null function pointer")(
@@ -2600,17 +2393,13 @@ unsafe extern "C-unwind" fn filter_horz(
             _ => {}
         }
     } else {
-        if cfg!(debug_assertions) as i32 != 0 && !(use_filter_type as i32 == USE_SINGLE as i32) {
-            crate::platform::ferrisma_assert_fail(
-                b"use_filter_type == USE_SINGLE\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                1684 as u32,
-                (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"filter_horz\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            use_filter_type as i32 == USE_SINGLE as i32,
+            c"use_filter_type == USE_SINGLE",
+            c"upstream/aom/av1/common/av1_loopfilter.c",
+            1684,
+            c"filter_horz"
+        );
         match (*params).filter_length as i32 {
             4 => {
                 aom_lpf_horizontal_4.expect("non-null function pointer")(
@@ -2763,19 +2552,13 @@ unsafe extern "C-unwind" fn filter_horz_chroma(
                     );
                 }
                 8 | 14 => {
-                    if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                        crate::platform::ferrisma_assert_fail(
-                            b"0\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            1767 as u32,
-                            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                                *b"filter_horz_chroma\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        false,
+                        c"0",
+                        c"upstream/aom/av1/common/av1_loopfilter.c",
+                        1767,
+                        c"filter_horz_chroma"
+                    );
                 }
                 _ => {}
             }
@@ -2830,37 +2613,24 @@ unsafe extern "C-unwind" fn filter_horz_chroma(
                     );
                 }
                 8 | 14 => {
-                    if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                        crate::platform::ferrisma_assert_fail(
-                            b"0\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            1795 as u32,
-                            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                                *b"filter_horz_chroma\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        false,
+                        c"0",
+                        c"upstream/aom/av1/common/av1_loopfilter.c",
+                        1795,
+                        c"filter_horz_chroma"
+                    );
                 }
                 _ => {}
             }
         } else {
-            if cfg!(debug_assertions) as i32 != 0 && !(use_filter_type as i32 == USE_SINGLE as i32)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"use_filter_type == USE_SINGLE\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1800 as u32,
-                    (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                        *b"filter_horz_chroma\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                use_filter_type as i32 == USE_SINGLE as i32,
+                c"use_filter_type == USE_SINGLE",
+                c"upstream/aom/av1/common/av1_loopfilter.c",
+                1800,
+                c"filter_horz_chroma"
+            );
             match (*params).filter_length as i32 {
                 4 => {
                     aom_highbd_lpf_horizontal_4.expect("non-null function pointer")(
@@ -2899,19 +2669,13 @@ unsafe extern "C-unwind" fn filter_horz_chroma(
                     );
                 }
                 8 | 14 => {
-                    if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                        crate::platform::ferrisma_assert_fail(
-                            b"0\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            1820 as u32,
-                            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                                *b"filter_horz_chroma\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        false,
+                        c"0",
+                        c"upstream/aom/av1/common/av1_loopfilter.c",
+                        1820,
+                        c"filter_horz_chroma"
+                    );
                 }
                 _ => {}
             }
@@ -2953,19 +2717,13 @@ unsafe extern "C-unwind" fn filter_horz_chroma(
                 );
             }
             8 | 14 => {
-                if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                    crate::platform::ferrisma_assert_fail(
-                        b"0\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        1848 as u32,
-                        (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                            *b"filter_horz_chroma\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    false,
+                    c"0",
+                    c"upstream/aom/av1/common/av1_loopfilter.c",
+                    1848,
+                    c"filter_horz_chroma"
+                );
             }
             _ => {}
         }
@@ -3016,36 +2774,24 @@ unsafe extern "C-unwind" fn filter_horz_chroma(
                 );
             }
             8 | 14 => {
-                if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                    crate::platform::ferrisma_assert_fail(
-                        b"0\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        1876 as u32,
-                        (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                            *b"filter_horz_chroma\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    false,
+                    c"0",
+                    c"upstream/aom/av1/common/av1_loopfilter.c",
+                    1876,
+                    c"filter_horz_chroma"
+                );
             }
             _ => {}
         }
     } else {
-        if cfg!(debug_assertions) as i32 != 0 && !(use_filter_type as i32 == USE_SINGLE as i32) {
-            crate::platform::ferrisma_assert_fail(
-                b"use_filter_type == USE_SINGLE\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                1881 as u32,
-                (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                    *b"filter_horz_chroma\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            use_filter_type as i32 == USE_SINGLE as i32,
+            c"use_filter_type == USE_SINGLE",
+            c"upstream/aom/av1/common/av1_loopfilter.c",
+            1881,
+            c"filter_horz_chroma"
+        );
         match (*params).filter_length as i32 {
             4 => {
                 aom_lpf_horizontal_4.expect("non-null function pointer")(
@@ -3080,19 +2826,13 @@ unsafe extern "C-unwind" fn filter_horz_chroma(
                 );
             }
             8 | 14 => {
-                if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                    crate::platform::ferrisma_assert_fail(
-                        b"0\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/common/av1_loopfilter.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        1897 as u32,
-                        (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                            *b"filter_horz_chroma\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    false,
+                    c"0",
+                    c"upstream/aom/av1/common/av1_loopfilter.c",
+                    1897,
+                    c"filter_horz_chroma"
+                );
             }
             _ => {}
         }

@@ -23,6 +23,7 @@ use crate::av1::common::common_data::{
     mi_size_wide, mi_size_wide_log2, partition_context_lookup, tx_size_high, tx_size_wide,
     txsize_sqr_up_map, txsize_to_bsize,
 };
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::memset;
 
@@ -58,19 +59,13 @@ pub(crate) unsafe extern "C-unwind" fn assign_frame_buffer_p(
 ) {
     let old_ptr: *mut RefCntBuffer = *lhs_ptr;
     if !old_ptr.is_null() {
-        if cfg!(debug_assertions) as i32 != 0 && !((*old_ptr).ref_count > 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"old_ptr->ref_count > 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/av1_common_int.h\0" as *const u8
-                    as *const core::ffi::c_char,
-                1166 as u32,
-                (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                    *b"assign_frame_buffer_p\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*old_ptr).ref_count > 0,
+            c"old_ptr->ref_count > 0",
+            c"upstream/aom/av1/common/av1_common_int.h",
+            1166,
+            c"assign_frame_buffer_p"
+        );
         (*old_ptr).ref_count -= 1;
     }
     *lhs_ptr = rhs_ptr;
@@ -134,16 +129,13 @@ pub(crate) unsafe extern "C-unwind" fn cdf_element_prob(
     cdf: *const aom_cdf_prob,
     element: usize,
 ) -> aom_cdf_prob {
-    if cfg!(debug_assertions) as i32 != 0 && cdf.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"cdf != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_common_int.h\0" as *const u8 as *const core::ffi::c_char,
-            1468 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"cdf_element_prob\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !cdf.is_null(),
+        c"cdf != NULL",
+        c"upstream/aom/av1/common/av1_common_int.h",
+        1468,
+        c"cdf_element_prob"
+    );
     return ((if element > 0 as usize {
         *cdf.offset(element.wrapping_sub(1 as usize) as isize) as i32
     } else {
@@ -166,19 +158,13 @@ pub(crate) unsafe extern "C-unwind" fn ensure_mv_buffer(
         aom_free((*buf).mvs as *mut core::ffi::c_void);
         (*buf).mi_rows = (*mi_params).mi_rows;
         (*buf).mi_cols = (*mi_params).mi_cols;
-        if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/av1_common_int.h\0" as *const u8
-                    as *const core::ffi::c_char,
-                1250 as u32,
-                (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                    *b"ensure_mv_buffer\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*(*cm).error).setjmp != 0,
+            c"((cm)->error)->setjmp",
+            c"upstream/aom/av1/common/av1_common_int.h",
+            1250,
+            c"ensure_mv_buffer"
+        );
         (*buf).mvs = aom_calloc(
             (((*mi_params).mi_rows + 1 >> 1) * ((*mi_params).mi_cols + 1 >> 1)) as usize,
             ::core::mem::size_of::<MV_REF>() as usize,
@@ -203,19 +189,13 @@ pub(crate) unsafe extern "C-unwind" fn ensure_mv_buffer(
             }
         }
         aom_free((*buf).seg_map as *mut core::ffi::c_void);
-        if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/av1_common_int.h\0" as *const u8
-                    as *const core::ffi::c_char,
-                1255 as u32,
-                (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                    *b"ensure_mv_buffer\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*(*cm).error).setjmp != 0,
+            c"((cm)->error)->setjmp",
+            c"upstream/aom/av1/common/av1_common_int.h",
+            1255,
+            c"ensure_mv_buffer"
+        );
         (*buf).seg_map = aom_calloc(
             ((*mi_params).mi_rows * (*mi_params).mi_cols) as usize,
             ::core::mem::size_of::<u8>() as usize,
@@ -243,19 +223,13 @@ pub(crate) unsafe extern "C-unwind" fn ensure_mv_buffer(
     let mem_size: i32 = ((*mi_params).mi_rows + MAX_MIB_SIZE >> 1) * ((*mi_params).mi_stride >> 1);
     if ((*cm).tpl_mvs).is_null() || (*cm).tpl_mvs_mem_size < mem_size {
         aom_free((*cm).tpl_mvs as *mut core::ffi::c_void);
-        if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/av1_common_int.h\0" as *const u8
-                    as *const core::ffi::c_char,
-                1264 as u32,
-                (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                    *b"ensure_mv_buffer\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*(*cm).error).setjmp != 0,
+            c"((cm)->error)->setjmp",
+            c"upstream/aom/av1/common/av1_common_int.h",
+            1264,
+            c"ensure_mv_buffer"
+        );
         (*cm).tpl_mvs = aom_calloc(
             mem_size as usize,
             ::core::mem::size_of::<TPL_MV_REF>() as usize,
@@ -352,18 +326,13 @@ pub(crate) unsafe extern "C-unwind" fn get_free_fb(cm: *mut AV1_COMMON) -> i32 {
         }
         (*frame_bufs.offset(i as isize)).ref_count = 1;
     } else {
-        if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"0 && \"Ran out of free frame buffers. Likely a reference leak.\"\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/av1_common_int.h\0" as *const u8
-                    as *const core::ffi::c_char,
-                1131 as u32,
-                (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"get_free_fb\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            false,
+            c"0 && \"Ran out of free frame buffers. Likely a reference leak.\"",
+            c"upstream/aom/av1/common/av1_common_int.h",
+            1131,
+            c"get_free_fb"
+        );
         i = INVALID_IDX;
     }
     unlock_buffer_pool((*cm).buffer_pool);
@@ -393,16 +362,13 @@ pub(crate) unsafe extern "C-unwind" fn get_partition(
     let offset: i32 = mi_row * (*mi_params).mi_stride + mi_col;
     let mi: *mut *mut MB_MODE_INFO = ((*mi_params).mi_grid_base).offset(offset as isize);
     let subsize: BLOCK_SIZE = (**mi.offset(0)).bsize;
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_common_int.h\0" as *const u8 as *const core::ffi::c_char,
-            1786 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"get_partition\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (bsize as i32) < BLOCK_SIZES_ALL as i32,
+        c"bsize < BLOCK_SIZES_ALL",
+        c"upstream/aom/av1/common/av1_common_int.h",
+        1786,
+        c"get_partition"
+    );
     if subsize as i32 == bsize as i32 {
         return PARTITION_NONE as i32 as PARTITION_TYPE;
     }
@@ -421,19 +387,13 @@ pub(crate) unsafe extern "C-unwind" fn get_partition(
             if sshigh * 4 == bhigh {
                 return PARTITION_HORZ_4 as i32 as PARTITION_TYPE;
             }
-            if cfg!(debug_assertions) as i32 != 0 && !(sshigh * 2 == bhigh) {
-                crate::platform::ferrisma_assert_fail(
-                    b"sshigh * 2 == bhigh\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/av1_common_int.h\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1807 as u32,
-                    (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(
-                        *b"get_partition\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                sshigh * 2 == bhigh,
+                c"sshigh * 2 == bhigh",
+                c"upstream/aom/av1/common/av1_common_int.h",
+                1807,
+                c"get_partition"
+            );
             if (*mbmi_below).bsize as i32 == subsize as i32 {
                 return PARTITION_HORZ as i32 as PARTITION_TYPE;
             } else {
@@ -443,19 +403,13 @@ pub(crate) unsafe extern "C-unwind" fn get_partition(
             if sswide * 4 == bwide {
                 return PARTITION_VERT_4 as i32 as PARTITION_TYPE;
             }
-            if cfg!(debug_assertions) as i32 != 0 && !(sswide * 2 == bwide) {
-                crate::platform::ferrisma_assert_fail(
-                    b"sswide * 2 == bwide\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/av1_common_int.h\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1818 as u32,
-                    (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(
-                        *b"get_partition\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                sswide * 2 == bwide,
+                c"sswide * 2 == bwide",
+                c"upstream/aom/av1/common/av1_common_int.h",
+                1818,
+                c"get_partition"
+            );
             if (*mbmi_right).bsize as i32 == subsize as i32 {
                 return PARTITION_VERT as i32 as PARTITION_TYPE;
             } else {
@@ -477,16 +431,13 @@ pub(crate) unsafe extern "C-unwind" fn get_partition(
     let vert_split: i32 = (sswide < bwide) as i32;
     let horz_split: i32 = (sshigh < bhigh) as i32;
     let split_idx: i32 = vert_split << 1 | horz_split;
-    if cfg!(debug_assertions) as i32 != 0 && !(split_idx != 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"split_idx != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_common_int.h\0" as *const u8 as *const core::ffi::c_char,
-            1843 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"get_partition\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        split_idx != 0,
+        c"split_idx != 0",
+        c"upstream/aom/av1/common/av1_common_int.h",
+        1843,
+        c"get_partition"
+    );
     static base_partitions: [PARTITION_TYPE; 4] = [
         PARTITION_INVALID as i32 as PARTITION_TYPE,
         PARTITION_HORZ as i32 as PARTITION_TYPE,
@@ -673,16 +624,13 @@ pub(crate) unsafe extern "C-unwind" fn max_block_wide(
     bsize: BLOCK_SIZE,
     plane: i32,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_common_int.h\0" as *const u8 as *const core::ffi::c_char,
-            1569 as u32,
-            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"max_block_wide\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (bsize as i32) < BLOCK_SIZES_ALL as i32,
+        c"bsize < BLOCK_SIZES_ALL",
+        c"upstream/aom/av1/common/av1_common_int.h",
+        1569,
+        c"max_block_wide"
+    );
     let mut max_blocks_wide: i32 = block_size_wide[bsize as usize] as i32;
     if (*xd).mb_to_right_edge < 0 {
         let pd: *const macroblockd_plane =
@@ -782,33 +730,20 @@ pub(crate) unsafe extern "C-unwind" fn partition_plane_context(
         - mi_size_wide_log2[BLOCK_8X8 as i32 as usize] as i32;
     let above: i32 = *above_ctx as i32 >> bsl & 1;
     let left: i32 = *left_ctx as i32 >> bsl & 1;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(mi_size_wide_log2[bsize as usize] as i32 == mi_size_high_log2[bsize as usize] as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"mi_size_wide_log2[bsize] == mi_size_high_log2[bsize]\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_common_int.h\0" as *const u8 as *const core::ffi::c_char,
-            1550 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"partition_plane_context\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(bsl >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsl >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_common_int.h\0" as *const u8 as *const core::ffi::c_char,
-            1551 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"partition_plane_context\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        mi_size_wide_log2[bsize as usize] as i32 == mi_size_high_log2[bsize as usize] as i32,
+        c"mi_size_wide_log2[bsize] == mi_size_high_log2[bsize]",
+        c"upstream/aom/av1/common/av1_common_int.h",
+        1550,
+        c"partition_plane_context"
+    );
+    c_assert!(
+        bsl >= 0,
+        c"bsl >= 0",
+        c"upstream/aom/av1/common/av1_common_int.h",
+        1551,
+        c"partition_plane_context"
+    );
     return left * 2 + above + bsl * PARTITION_PLOFFSET;
 }
 
@@ -1039,20 +974,13 @@ pub(crate) unsafe extern "C-unwind" fn txfm_partition_context(
             && max_tx_size as i32 > TX_8X8 as i32) as i32
             + (TX_SIZES as i32 - 1 - max_tx_size as i32) * 2;
     }
-    if cfg!(debug_assertions) as i32 != 0
-        && !(category != (TX_SIZES as i32 - TX_8X8 as i32) * 6 - 3)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"category != TXFM_PARTITION_CONTEXTS\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_common_int.h\0" as *const u8 as *const core::ffi::c_char,
-            1769 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"txfm_partition_context\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        category != (TX_SIZES as i32 - TX_8X8 as i32) * 6 - 3,
+        c"category != TXFM_PARTITION_CONTEXTS",
+        c"upstream/aom/av1/common/av1_common_int.h",
+        1769,
+        c"txfm_partition_context"
+    );
     return category * 3 + above + left;
 }
 
@@ -1133,20 +1061,13 @@ pub(crate) unsafe extern "C-unwind" fn update_ext_partition_context(
                 current_block_11 = 0;
             }
             _ => {
-                if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"0 && \"Invalid partition type\"\0" as *const u8
-                            as *const core::ffi::c_char,
-                        b"upstream/aom/av1/common/av1_common_int.h\0" as *const u8
-                            as *const core::ffi::c_char,
-                        1536 as u32,
-                        (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                            *b"update_ext_partition_context\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    false,
+                    c"0 && \"Invalid partition type\"",
+                    c"upstream/aom/av1/common/av1_common_int.h",
+                    1536,
+                    c"update_ext_partition_context"
+                );
                 current_block_11 = 0;
             }
         }

@@ -29,6 +29,7 @@ use crate::av1::encoder::tx_search::{
     av1_pick_uniform_tx_size_type_yrd, av1_txfm_uvrd, tx_size_cost,
 };
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::platform::libm::qsort;
 use crate::types::*;
 use libc::{abs, memcmp, memcpy, memmove, memset};
@@ -48,44 +49,32 @@ unsafe extern "C-unwind" fn av1_calc_indices(
     k: i32,
     dim: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(n > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"n > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/palette.h\0" as *const u8 as *const core::ffi::c_char,
-            57 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"av1_calc_indices\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(k > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"k > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/palette.h\0" as *const u8 as *const core::ffi::c_char,
-            58 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"av1_calc_indices\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        n > 0,
+        c"n > 0",
+        c"upstream/aom/av1/encoder/palette.h",
+        57,
+        c"av1_calc_indices"
+    );
+    c_assert!(
+        k > 0,
+        c"k > 0",
+        c"upstream/aom/av1/encoder/palette.h",
+        58,
+        c"av1_calc_indices"
+    );
     if dim == 1 {
         av1_calc_indices_dim1_c(data, centroids, indices, 0 as *mut i64, n, k);
     } else if dim == 2 {
         av1_calc_indices_dim2_c(data, centroids, indices, 0 as *mut i64, n, k);
     } else {
-        if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"0 && \"Untemplated k means dimension\"\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/palette.h\0" as *const u8 as *const core::ffi::c_char,
-                64 as u32,
-                (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                    *b"av1_calc_indices\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            false,
+            c"0 && \"Untemplated k means dimension\"",
+            c"upstream/aom/av1/encoder/palette.h",
+            64,
+            c"av1_calc_indices"
+        );
     };
 }
 #[inline]
@@ -98,42 +87,32 @@ unsafe extern "C-unwind" fn av1_k_means(
     dim: i32,
     max_itr: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(n > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"n > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/palette.h\0" as *const u8 as *const core::ffi::c_char,
-            91 as u32,
-            (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"av1_k_means\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(k > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"k > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/palette.h\0" as *const u8 as *const core::ffi::c_char,
-            92 as u32,
-            (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"av1_k_means\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        n > 0,
+        c"n > 0",
+        c"upstream/aom/av1/encoder/palette.h",
+        91,
+        c"av1_k_means"
+    );
+    c_assert!(
+        k > 0,
+        c"k > 0",
+        c"upstream/aom/av1/encoder/palette.h",
+        92,
+        c"av1_k_means"
+    );
     if dim == 1 {
         av1_k_means_dim1(data, centroids, indices, n, k, max_itr);
     } else if dim == 2 {
         av1_k_means_dim2(data, centroids, indices, n, k, max_itr);
     } else {
-        if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"0 && \"Untemplated k means dimension\"\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/palette.h\0" as *const u8 as *const core::ffi::c_char,
-                98 as u32,
-                (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"av1_k_means\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            false,
+            c"0 && \"Untemplated k means dimension\"",
+            c"upstream/aom/av1/encoder/palette.h",
+            98,
+            c"av1_k_means"
+        );
     };
 }
 pub const AV1_K_MEANS_DIM: i32 = 1;
@@ -186,18 +165,13 @@ unsafe extern "C-unwind" fn delta_encode_cost(
     while i < num {
         let delta: i32 = *colors.offset(i as isize) - *colors.offset((i - 1) as isize);
         deltas[(i - 1) as usize] = delta;
-        if cfg!(debug_assertions) as i32 != 0 && !(delta >= min_val) {
-            crate::platform::ferrisma_assert_fail(
-                b"delta >= min_val\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/palette.c\0" as *const u8 as *const core::ffi::c_char,
-                77 as u32,
-                (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                    *b"delta_encode_cost\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            delta >= min_val,
+            c"delta >= min_val",
+            c"upstream/aom/av1/encoder/palette.c",
+            77,
+            c"delta_encode_cost"
+        );
         if delta > max_delta {
             max_delta = delta;
         }
@@ -208,16 +182,13 @@ unsafe extern "C-unwind" fn delta_encode_cost(
     } else {
         min_bits
     };
-    if cfg!(debug_assertions) as i32 != 0 && !(bits_per_delta <= bit_depth) {
-        crate::platform::ferrisma_assert_fail(
-            b"bits_per_delta <= bit_depth\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/palette.c\0" as *const u8 as *const core::ffi::c_char,
-            81 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"delta_encode_cost\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        bits_per_delta <= bit_depth,
+        c"bits_per_delta <= bit_depth",
+        c"upstream/aom/av1/encoder/palette.c",
+        81,
+        c"delta_encode_cost"
+    );
     let mut range: i32 = (1 << bit_depth) - *colors.offset(0) - min_val;
     let mut i_0: i32 = 0;
     while i_0 < num - 1 {
@@ -287,18 +258,13 @@ pub unsafe extern "C-unwind" fn av1_index_color_cache(
         }
         i_1 += 1;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(j_0 == n_colors - n_in_cache) {
-        crate::platform::ferrisma_assert_fail(
-            b"j == n_colors - n_in_cache\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/palette.c\0" as *const u8 as *const core::ffi::c_char,
-            115 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"av1_index_color_cache\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        j_0 == n_colors - n_in_cache,
+        c"j == n_colors - n_in_cache",
+        c"upstream/aom/av1/encoder/palette.c",
+        115,
+        c"av1_index_color_cache"
+    );
     return j_0;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -414,30 +380,20 @@ unsafe extern "C-unwind" fn extend_palette_color_map(
     new_height: i32,
 ) {
     let mut j: i32 = 0;
-    if cfg!(debug_assertions) as i32 != 0 && !(new_width >= orig_width) {
-        crate::platform::ferrisma_assert_fail(
-            b"new_width >= orig_width\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/palette.c\0" as *const u8 as *const core::ffi::c_char,
-            184 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"extend_palette_color_map\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(new_height >= orig_height) {
-        crate::platform::ferrisma_assert_fail(
-            b"new_height >= orig_height\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/palette.c\0" as *const u8 as *const core::ffi::c_char,
-            185 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"extend_palette_color_map\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        new_width >= orig_width,
+        c"new_width >= orig_width",
+        c"upstream/aom/av1/encoder/palette.c",
+        184,
+        c"extend_palette_color_map"
+    );
+    c_assert!(
+        new_height >= orig_height,
+        c"new_height >= orig_height",
+        c"upstream/aom/av1/encoder/palette.c",
+        185,
+        c"extend_palette_color_map"
+    );
     if new_width == orig_width && new_height == orig_height {
         return;
     }
@@ -597,16 +553,13 @@ unsafe extern "C-unwind" fn palette_rd_y(
     };
     let mut this_rate: i32 = 0;
     if do_header_rd_based_gating {
-        if cfg!(debug_assertions) as i32 != 0 && do_header_rd_based_breakout.is_null() {
-            crate::platform::ferrisma_assert_fail(
-                b"do_header_rd_based_breakout != NULL\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/palette.c\0" as *const u8 as *const core::ffi::c_char,
-                272 as u32,
-                (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(*b"palette_rd_y\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            !do_header_rd_based_breakout.is_null(),
+            c"do_header_rd_based_breakout != NULL",
+            c"upstream/aom/av1/encoder/palette.c",
+            272,
+            c"palette_rd_y"
+        );
         let palette_mode_rate: i32 =
             intra_mode_info_cost_y(cpi, x, mbmi, bsize, dc_mode_cost, discount_color_cost) as i32;
         let header_rd: i64 = (palette_mode_rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64
@@ -691,17 +644,14 @@ unsafe extern "C-unwind" fn palette_rd_y(
     }
 }
 #[inline]
-unsafe extern "C-unwind" fn is_iter_over(curr_idx: i32, end_idx: i32, step_size: i32) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(step_size != 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"step_size != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/palette.c\0" as *const u8 as *const core::ffi::c_char,
-            327 as u32,
-            (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(*b"is_iter_over\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+extern "C-unwind" fn is_iter_over(curr_idx: i32, end_idx: i32, step_size: i32) -> i32 {
+    c_assert!(
+        step_size != 0,
+        c"step_size != 0",
+        c"upstream/aom/av1/encoder/palette.c",
+        327,
+        c"is_iter_over"
+    );
     return if step_size > 0 {
         (curr_idx >= end_idx) as i32
     } else {
@@ -739,30 +689,20 @@ unsafe extern "C-unwind" fn perform_top_color_palette_search(
     let mut centroids: [i16; 8] = [0; 8];
     let mut n: i32 = start_n;
     let mut top_color_winner: i32 = end_n;
-    if cfg!(debug_assertions) as i32 != 0 && !(!(step_size < 0) || start_n > end_n) {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(step_size < 0, start_n > end_n)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/palette.c\0" as *const u8 as *const core::ffi::c_char,
-            348 as u32,
-            (::core::mem::transmute::<[u8; 33], [core::ffi::c_char; 33]>(
-                *b"perform_top_color_palette_search\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(!(step_size > 0) || start_n < end_n) {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(step_size > 0, start_n < end_n)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/palette.c\0" as *const u8 as *const core::ffi::c_char,
-            350 as u32,
-            (::core::mem::transmute::<[u8; 33], [core::ffi::c_char; 33]>(
-                *b"perform_top_color_palette_search\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !(step_size < 0) || start_n > end_n,
+        c"IMPLIES(step_size < 0, start_n > end_n)",
+        c"upstream/aom/av1/encoder/palette.c",
+        348,
+        c"perform_top_color_palette_search"
+    );
+    c_assert!(
+        !(step_size > 0) || start_n < end_n,
+        c"IMPLIES(step_size > 0, start_n < end_n)",
+        c"upstream/aom/av1/encoder/palette.c",
+        350,
+        c"perform_top_color_palette_search"
+    );
     while is_iter_over(n, end_n, step_size) == 0 {
         let mut beat_best_palette_rd: i32 = 0;
         let mut do_header_rd_based_breakout: bool = 0 != 0;
@@ -847,30 +787,20 @@ unsafe extern "C-unwind" fn perform_k_means_palette_search(
     let max_itr: i32 = 50;
     let mut n: i32 = start_n;
     let mut top_color_winner: i32 = end_n;
-    if cfg!(debug_assertions) as i32 != 0 && !(!(step_size < 0) || start_n > end_n) {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(step_size < 0, start_n > end_n)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/palette.c\0" as *const u8 as *const core::ffi::c_char,
-            397 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"perform_k_means_palette_search\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(!(step_size > 0) || start_n < end_n) {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(step_size > 0, start_n < end_n)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/palette.c\0" as *const u8 as *const core::ffi::c_char,
-            399 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"perform_k_means_palette_search\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !(step_size < 0) || start_n > end_n,
+        c"IMPLIES(step_size < 0, start_n > end_n)",
+        c"upstream/aom/av1/encoder/palette.c",
+        397,
+        c"perform_k_means_palette_search"
+    );
+    c_assert!(
+        !(step_size > 0) || start_n < end_n,
+        c"IMPLIES(step_size > 0, start_n < end_n)",
+        c"upstream/aom/av1/encoder/palette.c",
+        399,
+        c"perform_k_means_palette_search"
+    );
     while is_iter_over(n, end_n, step_size) == 0 {
         let mut beat_best_palette_rd: i32 = 0;
         let mut do_header_rd_based_breakout: bool = 0 != 0;
@@ -1096,16 +1026,13 @@ unsafe extern "C-unwind" fn find_top_colors(
         }
         i += 1;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(n_color_count == n_colors) {
-        crate::platform::ferrisma_assert_fail(
-            b"n_color_count == n_colors\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/palette.c\0" as *const u8 as *const core::ffi::c_char,
-            533 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"find_top_colors\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        n_color_count == n_colors,
+        c"n_color_count == n_colors",
+        c"upstream/aom/av1/encoder/palette.c",
+        533,
+        c"find_top_colors"
+    );
     let mut i_0: i32 = 0;
     while i_0 < n_colors {
         *top_colors.offset(i_0 as isize) = top_color_counts[i_0 as usize].index as i16;
@@ -1135,60 +1062,37 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_palette_intra_sby(
 ) {
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
     let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    if cfg!(debug_assertions) as i32 != 0 && is_inter_block(mbmi) != 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"!is_inter_block(mbmi)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/palette.c\0" as *const u8 as *const core::ffi::c_char,
-            547 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"av1_rd_pick_palette_intra_sby\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && av1_allow_palette(
+    c_assert!(
+        is_inter_block(mbmi) == 0,
+        c"!is_inter_block(mbmi)",
+        c"upstream/aom/av1/encoder/palette.c",
+        547,
+        c"av1_rd_pick_palette_intra_sby"
+    );
+    c_assert!(
+        av1_allow_palette(
             (*cpi).common.features.allow_screen_content_tools as i32,
             bsize,
-        ) == 0
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"av1_allow_palette(cpi->common.features.allow_screen_content_tools, bsize)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/palette.c\0" as *const u8 as *const core::ffi::c_char,
-            549 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"av1_rd_pick_palette_intra_sby\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(8 == 8) {
-        crate::platform::ferrisma_assert_fail(
-            b"PALETTE_MAX_SIZE == 8\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/palette.c\0" as *const u8 as *const core::ffi::c_char,
-            550 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"av1_rd_pick_palette_intra_sby\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(2 == 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"PALETTE_MIN_SIZE == 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/palette.c\0" as *const u8 as *const core::ffi::c_char,
-            551 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"av1_rd_pick_palette_intra_sby\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+        ) != 0,
+        c"av1_allow_palette(cpi->common.features.allow_screen_content_tools, bsize)",
+        c"upstream/aom/av1/encoder/palette.c",
+        549,
+        c"av1_rd_pick_palette_intra_sby"
+    );
+    c_assert!(
+        8 == 8,
+        c"PALETTE_MAX_SIZE == 8",
+        c"upstream/aom/av1/encoder/palette.c",
+        550,
+        c"av1_rd_pick_palette_intra_sby"
+    );
+    c_assert!(
+        2 == 2,
+        c"PALETTE_MIN_SIZE == 2",
+        c"upstream/aom/av1/encoder/palette.c",
+        551,
+        c"av1_rd_pick_palette_intra_sby"
+    );
     let src_stride: i32 = (*x).plane[0].src.stride;
     let src: *const u8 = (*x).plane[0].src.buf;
     let mut block_width: i32 = 0;
@@ -1294,19 +1198,13 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_palette_intra_sby(
             let max_n: i32 = if colors < 8 { colors } else { 8 };
             let min_n: i32 = start_n_lookup_table[max_n as usize] as i32;
             let step_size: i32 = step_size_lookup_table[max_n as usize] as i32;
-            if cfg!(debug_assertions) as i32 != 0 && !(min_n >= 2) {
-                crate::platform::ferrisma_assert_fail(
-                    b"min_n >= PALETTE_MIN_SIZE\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/palette.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    656 as u32,
-                    (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                        *b"av1_rd_pick_palette_intra_sby\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                min_n >= 2,
+                c"min_n >= PALETTE_MIN_SIZE",
+                c"upstream/aom/av1/encoder/palette.c",
+                656,
+                c"av1_rd_pick_palette_intra_sby"
+            );
             let top_color_winner: i32 = perform_top_color_palette_search(
                 cpi,
                 x,
@@ -1506,19 +1404,13 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_palette_intra_sby(
                 );
             }
             if colors == PALETTE_MIN_SIZE {
-                if cfg!(debug_assertions) as i32 != 0 && !(colors == 2) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"colors == 2\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/palette.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        725 as u32,
-                        (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                            *b"av1_rd_pick_palette_intra_sby\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    colors == 2,
+                    c"colors == 2",
+                    c"upstream/aom/av1/encoder/palette.c",
+                    725,
+                    c"av1_rd_pick_palette_intra_sby"
+                );
                 centroids[0] = lower_bound as i16;
                 centroids[1] = upper_bound as i16;
                 palette_rd_y(
@@ -1643,36 +1535,23 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_palette_intra_sbuv(
 ) {
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
     let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    if cfg!(debug_assertions) as i32 != 0 && is_inter_block(mbmi) != 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"!is_inter_block(mbmi)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/palette.c\0" as *const u8 as *const core::ffi::c_char,
-            772 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"av1_rd_pick_palette_intra_sbuv\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && av1_allow_palette(
+    c_assert!(
+        is_inter_block(mbmi) == 0,
+        c"!is_inter_block(mbmi)",
+        c"upstream/aom/av1/encoder/palette.c",
+        772,
+        c"av1_rd_pick_palette_intra_sbuv"
+    );
+    c_assert!(
+        av1_allow_palette(
             (*cpi).common.features.allow_screen_content_tools as i32,
             (*mbmi).bsize,
-        ) == 0
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"av1_allow_palette(cpi->common.features.allow_screen_content_tools, mbmi->bsize)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/palette.c\0" as *const u8 as *const core::ffi::c_char,
-            774 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"av1_rd_pick_palette_intra_sbuv\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+        ) != 0,
+        c"av1_allow_palette(cpi->common.features.allow_screen_content_tools, mbmi->bsize)",
+        c"upstream/aom/av1/encoder/palette.c",
+        774,
+        c"av1_rd_pick_palette_intra_sbuv"
+    );
     let pmi: *mut PALETTE_MODE_INFO = &raw mut (*mbmi).palette_mode_info;
     let bsize: BLOCK_SIZE = (*mbmi).bsize;
     let seq_params: *const SequenceHeader = (*cpi).common.seq_params;
@@ -2084,19 +1963,13 @@ unsafe extern "C-unwind" fn calc_centroids_dim1(
     let mut count: [i32; 8] = [0; 8];
     let mut centroids_sum: [i32; 8] = [0; 8];
     let mut rand_state: u32 = *data.offset(0) as u32;
-    if cfg!(debug_assertions) as i32 != 0 && !(n <= 32768) {
-        crate::platform::ferrisma_assert_fail(
-            b"n <= 32768\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/k_means_template.h\0" as *const u8
-                as *const core::ffi::c_char,
-            79 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"calc_centroids_dim1\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        n <= 32768,
+        c"n <= 32768",
+        c"upstream/aom/av1/encoder/k_means_template.h",
+        79,
+        c"calc_centroids_dim1"
+    );
     memset(
         centroids_sum.as_mut_ptr() as *mut core::ffi::c_void,
         0,
@@ -2107,19 +1980,13 @@ unsafe extern "C-unwind" fn calc_centroids_dim1(
     i = 0;
     while i < n {
         let index: i32 = *indices.offset(i as isize) as i32;
-        if cfg!(debug_assertions) as i32 != 0 && !(index < k) {
-            crate::platform::ferrisma_assert_fail(
-                b"index < k\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/k_means_template.h\0" as *const u8
-                    as *const core::ffi::c_char,
-                84 as u32,
-                (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                    *b"calc_centroids_dim1\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            index < k,
+            c"index < k",
+            c"upstream/aom/av1/encoder/k_means_template.h",
+            84,
+            c"calc_centroids_dim1"
+        );
         count[index as usize] += 1;
         j = 0;
         while j < AV1_K_MEANS_DIM {
@@ -2172,18 +2039,13 @@ pub unsafe extern "C-unwind" fn av1_k_means_dim1(
     let mut prev_l: i32 = 0;
     let mut best_l: i32 = 0;
     let mut this_dist: i64 = 0;
-    if cfg!(debug_assertions) as i32 != 0 && !(n <= 64 * 64) {
-        crate::platform::ferrisma_assert_fail(
-            b"n <= MAX_PALETTE_BLOCK_WIDTH * MAX_PALETTE_BLOCK_HEIGHT\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/k_means_template.h\0" as *const u8
-                as *const core::ffi::c_char,
-            115 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"av1_k_means_dim1\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        n <= 64 * 64,
+        c"n <= MAX_PALETTE_BLOCK_WIDTH * MAX_PALETTE_BLOCK_HEIGHT",
+        c"upstream/aom/av1/encoder/k_means_template.h",
+        115,
+        c"av1_k_means_dim1"
+    );
     av1_calc_indices_dim1_c(data, centroids, indices, &raw mut this_dist, n, k);
     i = 0;
     while i < max_itr {
@@ -2301,19 +2163,13 @@ unsafe extern "C-unwind" fn calc_centroids_dim2(
     let mut count: [i32; 8] = [0; 8];
     let mut centroids_sum: [i32; 16] = [0; 16];
     let mut rand_state: u32 = *data.offset(0) as u32;
-    if cfg!(debug_assertions) as i32 != 0 && !(n <= 32768) {
-        crate::platform::ferrisma_assert_fail(
-            b"n <= 32768\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/k_means_template.h\0" as *const u8
-                as *const core::ffi::c_char,
-            79 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"calc_centroids_dim2\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        n <= 32768,
+        c"n <= 32768",
+        c"upstream/aom/av1/encoder/k_means_template.h",
+        79,
+        c"calc_centroids_dim2"
+    );
     memset(
         centroids_sum.as_mut_ptr() as *mut core::ffi::c_void,
         0,
@@ -2324,19 +2180,13 @@ unsafe extern "C-unwind" fn calc_centroids_dim2(
     i = 0;
     while i < n {
         let index: i32 = *indices.offset(i as isize) as i32;
-        if cfg!(debug_assertions) as i32 != 0 && !(index < k) {
-            crate::platform::ferrisma_assert_fail(
-                b"index < k\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/k_means_template.h\0" as *const u8
-                    as *const core::ffi::c_char,
-                84 as u32,
-                (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                    *b"calc_centroids_dim2\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            index < k,
+            c"index < k",
+            c"upstream/aom/av1/encoder/k_means_template.h",
+            84,
+            c"calc_centroids_dim2"
+        );
         count[index as usize] += 1;
         j = 0;
         while j < AV1_K_MEANS_DIM_0 {
@@ -2389,18 +2239,13 @@ pub unsafe extern "C-unwind" fn av1_k_means_dim2(
     let mut prev_l: i32 = 0;
     let mut best_l: i32 = 0;
     let mut this_dist: i64 = 0;
-    if cfg!(debug_assertions) as i32 != 0 && !(n <= 64 * 64) {
-        crate::platform::ferrisma_assert_fail(
-            b"n <= MAX_PALETTE_BLOCK_WIDTH * MAX_PALETTE_BLOCK_HEIGHT\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/k_means_template.h\0" as *const u8
-                as *const core::ffi::c_char,
-            115 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"av1_k_means_dim2\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        n <= 64 * 64,
+        c"n <= MAX_PALETTE_BLOCK_WIDTH * MAX_PALETTE_BLOCK_HEIGHT",
+        c"upstream/aom/av1/encoder/k_means_template.h",
+        115,
+        c"av1_k_means_dim2"
+    );
     av1_calc_indices_dim2_c(data, centroids, indices, &raw mut this_dist, n, k);
     i = 0;
     while i < max_itr {

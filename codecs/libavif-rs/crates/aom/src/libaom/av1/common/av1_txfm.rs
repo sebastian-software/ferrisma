@@ -14,20 +14,18 @@
 
 use crate::aom_dsp::aom_dsp_common::clamp64;
 use crate::av1::common::common_data::{tx_size_high_log2, tx_size_wide_log2};
+use crate::platform::c_assert;
 use crate::types::*;
 
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn round_shift(value: i64, bit: i32) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(bit >= 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"bit >= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_txfm.h\0" as *const u8 as *const core::ffi::c_char,
-            119 as u32,
-            (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"round_shift\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+pub(crate) extern "C-unwind" fn round_shift(value: i64, bit: i32) -> i32 {
+    c_assert!(
+        bit >= 1,
+        c"bit >= 1",
+        c"upstream/aom/av1/common/av1_txfm.h",
+        119,
+        c"round_shift"
+    );
     return (value + ((1 as i64) << bit - 1) >> bit) as i32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -186,25 +184,19 @@ pub(crate) unsafe extern "C-unwind" fn get_flip_cfg(
         _ => {
             *ud_flip = 0;
             *lr_flip = 0;
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/av1_txfm.h\0" as *const u8
-                        as *const core::ffi::c_char,
-                    244 as u32,
-                    (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(
-                        *b"get_flip_cfg\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/common/av1_txfm.h",
+                244,
+                c"get_flip_cfg"
+            );
         }
     };
 }
 
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn get_rect_tx_log_ratio(col: i32, row: i32) -> i32 {
+pub(crate) extern "C-unwind" fn get_rect_tx_log_ratio(col: i32, row: i32) -> i32 {
     if col == row {
         return 0;
     }
@@ -215,18 +207,13 @@ pub(crate) unsafe extern "C-unwind" fn get_rect_tx_log_ratio(col: i32, row: i32)
         if col == row * 4 {
             return 2;
         }
-        if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"0 && \"Unsupported transform size\"\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/av1_txfm.h\0" as *const u8 as *const core::ffi::c_char,
-                259 as u32,
-                (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                    *b"get_rect_tx_log_ratio\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            false,
+            c"0 && \"Unsupported transform size\"",
+            c"upstream/aom/av1/common/av1_txfm.h",
+            259,
+            c"get_rect_tx_log_ratio"
+        );
     } else {
         if row == col * 2 {
             return -1;
@@ -234,18 +221,13 @@ pub(crate) unsafe extern "C-unwind" fn get_rect_tx_log_ratio(col: i32, row: i32)
         if row == col * 4 {
             return -2;
         }
-        if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"0 && \"Unsupported transform size\"\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/av1_txfm.h\0" as *const u8 as *const core::ffi::c_char,
-                263 as u32,
-                (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                    *b"get_rect_tx_log_ratio\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            false,
+            c"0 && \"Unsupported transform size\"",
+            c"upstream/aom/av1/common/av1_txfm.h",
+            263,
+            c"get_rect_tx_log_ratio"
+        );
     }
     return 0;
 }

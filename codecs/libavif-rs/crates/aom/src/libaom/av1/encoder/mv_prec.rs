@@ -23,6 +23,7 @@ use crate::av1::encoder::cost::av1_cost_symbol;
 use crate::av1::encoder::encodemv::{av1_get_mv_class, av1_get_mv_joint};
 use crate::av1::encoder::encoder::get_mi_ext_idx;
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{abs, memset};
 
@@ -796,54 +797,39 @@ unsafe extern "C-unwind" fn get_ref_mv_for_mv_stats(
 ) -> int_mv {
     let mut ref_mv_idx: i32 = (*mbmi).ref_mv_idx() as i32;
     if (*mbmi).mode as i32 == NEAR_NEWMV as i32 || (*mbmi).mode as i32 == NEW_NEARMV as i32 {
-        if cfg!(debug_assertions) as i32 != 0 && has_second_ref(mbmi) == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"has_second_ref(mbmi)\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/mv_prec.c\0" as *const u8 as *const core::ffi::c_char,
-                26 as u32,
-                (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                    *b"get_ref_mv_for_mv_stats\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            has_second_ref(mbmi) != 0,
+            c"has_second_ref(mbmi)",
+            c"upstream/aom/av1/encoder/mv_prec.c",
+            26,
+            c"get_ref_mv_for_mv_stats"
+        );
         ref_mv_idx += 1;
     }
     let ref_frames: *const MV_REFERENCE_FRAME = ((*mbmi).ref_frame).as_ptr();
     let ref_frame_type: i8 = av1_ref_frame_type(ref_frames) as i8;
     let curr_ref_mv_stack: *const CANDIDATE_MV = ((*mbmi_ext_frame).ref_mv_stack).as_ptr();
     if *ref_frames.offset(1) as i32 > INTRA_FRAME as i32 {
-        if cfg!(debug_assertions) as i32 != 0 && !(ref_idx == 0 || ref_idx == 1) {
-            crate::platform::ferrisma_assert_fail(
-                b"ref_idx == 0 || ref_idx == 1\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/mv_prec.c\0" as *const u8 as *const core::ffi::c_char,
-                35 as u32,
-                (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                    *b"get_ref_mv_for_mv_stats\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            ref_idx == 0 || ref_idx == 1,
+            c"ref_idx == 0 || ref_idx == 1",
+            c"upstream/aom/av1/encoder/mv_prec.c",
+            35,
+            c"get_ref_mv_for_mv_stats"
+        );
         return if ref_idx != 0 {
             (*curr_ref_mv_stack.offset(ref_mv_idx as isize)).comp_mv
         } else {
             (*curr_ref_mv_stack.offset(ref_mv_idx as isize)).this_mv
         };
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(ref_idx == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"ref_idx == 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/mv_prec.c\0" as *const u8 as *const core::ffi::c_char,
-            40 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"get_ref_mv_for_mv_stats\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        ref_idx == 0,
+        c"ref_idx == 0",
+        c"upstream/aom/av1/encoder/mv_prec.c",
+        40,
+        c"get_ref_mv_for_mv_stats"
+    );
     return if ref_mv_idx < (*mbmi_ext_frame).ref_mv_count as i32 {
         (*curr_ref_mv_stack.offset(ref_mv_idx as isize)).this_mv
     } else {
@@ -874,17 +860,13 @@ unsafe extern "C-unwind" fn keep_one_comp_stat(
     cpi: *const AV1_COMP,
     rates: *mut i32,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(comp_val != 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"comp_val != 0 && \"mv component should not have zero value!\"\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/mv_prec.c\0" as *const u8 as *const core::ffi::c_char,
-            57 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"keep_one_comp_stat\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        comp_val != 0,
+        c"comp_val != 0 && \"mv component should not have zero value!\"",
+        c"upstream/aom/av1/encoder/mv_prec.c",
+        57,
+        c"keep_one_comp_stat"
+    );
     let sign: i32 = (comp_val < 0) as i32;
     let mag: i32 = if sign != 0 { -comp_val } else { comp_val };
     let mag_minus_1: i32 = mag - 1;
@@ -1172,18 +1154,13 @@ unsafe extern "C-unwind" fn collect_mv_stats_sb(
     mi_col: i32,
     bsize: BLOCK_SIZE,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/mv_prec.c\0" as *const u8 as *const core::ffi::c_char,
-            265 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"collect_mv_stats_sb\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (bsize as i32) < BLOCK_SIZES_ALL as i32,
+        c"bsize < BLOCK_SIZES_ALL",
+        c"upstream/aom/av1/encoder/mv_prec.c",
+        265,
+        c"collect_mv_stats_sb"
+    );
     let cm: *const AV1_COMMON = &(*cpi).common;
     if mi_row >= (*cm).mi_params.mi_rows || mi_col >= (*cm).mi_params.mi_cols {
         return;
@@ -1247,19 +1224,13 @@ unsafe extern "C-unwind" fn collect_mv_stats_sb(
             }
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/mv_prec.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    326 as u32,
-                    (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                        *b"collect_mv_stats_sb\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/encoder/mv_prec.c",
+                326,
+                c"collect_mv_stats_sb"
+            );
         }
     };
 }
