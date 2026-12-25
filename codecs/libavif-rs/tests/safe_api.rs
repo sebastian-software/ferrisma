@@ -522,6 +522,64 @@ fn multi_frame_sequence_and_reset_safety() {
     assert_eq!(first_pass_frame1, second_pass_frame1);
 }
 
+/// The chroma quantization matrix level used to run past libaom's tables here,
+/// and the panic ended the process (libavif-rs ADR 0059).
+#[cfg(feature = "codec-aom-encode")]
+#[test]
+fn sequence_with_the_highest_chroma_matrix_level_round_trips() {
+    let sample = |x: usize, y: u32, frame: u32| (60 + x as u32 * 3 + y * 8 + frame * 10) as u8;
+    let channels = [Channel::Y, Channel::U, Channel::V];
+    let mut encoder = Encoder::new().unwrap();
+    encoder.set_speed(5).unwrap().set_quality(0).unwrap();
+    for (key, value) in [
+        ("aq-mode", "1"),
+        ("qm-max", "15"),
+        ("enable-chroma-deltaq", "1"),
+        ("enable-qm", "1"),
+        ("enable-tx64", "0"),
+    ] {
+        encoder.set_codec_specific_option(key, Some(value)).unwrap();
+    }
+    for frame in 0..4 {
+        let mut image = Image::new(33, 3, 8, PixelFormat::Yuv422).unwrap();
+        image.set_yuv_range(YuvRange::Full);
+        image.allocate_planes(Planes::YUV).unwrap();
+        for channel in channels {
+            for y in 0..image.plane_height(channel) {
+                let row = image.plane_row_u8_mut(channel, y).unwrap();
+                for (x, value) in row.iter_mut().enumerate() {
+                    *value = sample(x, y, frame);
+                }
+            }
+        }
+        encoder.add_image(&image, 1, AddImageFlags::NONE).unwrap();
+    }
+    let encoded = encoder.finish().unwrap();
+
+    let mut decoder = Decoder::new().unwrap();
+    decoder.set_io_memory(&encoded).unwrap();
+    decoder.parse().unwrap();
+    assert_eq!(decoder.image_count(), 4);
+    for frame in 0..4 {
+        decoder.next_image().unwrap();
+        let image = decoder.image().unwrap();
+        for channel in channels {
+            let (mut error, mut count) = (0, 0);
+            for y in 0..image.plane_height(channel) {
+                for (x, value) in image.plane_row_u8(channel, y).unwrap().iter().enumerate() {
+                    error += u32::from(value.abs_diff(sample(x, y, frame)));
+                    count += 1;
+                }
+            }
+            // The lowest quality keeps little more than the mean of a gradient.
+            assert!(
+                error < 32 * count,
+                "frame {frame} {channel:?}: {error}/{count}"
+            );
+        }
+    }
+}
+
 /// Custom `IoSource` that caps each read to `max_chunk` bytes, tracks read
 /// counts and drops, and optionally hides its `size_hint`.
 #[cfg(feature = "codec-aom-encode")]
