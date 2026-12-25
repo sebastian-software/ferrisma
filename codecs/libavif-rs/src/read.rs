@@ -455,8 +455,12 @@ unsafe fn avifDecoderItemRead(
     };
     let totalSize = offset + readSize;
 
-    let isBorrowed = item.extents.len() == 1 && (item.is_in_item_data || (*io).persistent != 0);
-    if !isBorrowed && !matches!(item.data, ItemData::Owned(_)) {
+    // The AV1 decoder can still use bytes of an earlier sample, so an owned buffer stays, even
+    // if the caller has changed to a reader with persistent memory.
+    let isOwned = matches!(item.data, ItemData::Owned(_));
+    let isBorrowed =
+        !isOwned && item.extents.len() == 1 && (item.is_in_item_data || (*io).persistent != 0);
+    if !isBorrowed && !isOwned {
         item.data = ItemData::Owned(vec_with_capacity(item.size)?);
     }
     item.is_data_partial = true;
@@ -515,7 +519,7 @@ unsafe fn avifDecoderItemRead(
         }
         data.size = size;
         match &mut item.data {
-            ItemData::Owned(bytes) if !isBorrowed => bytes.extend_from_slice(data.as_slice()),
+            ItemData::Owned(bytes) => bytes.extend_from_slice(data.as_slice()),
             borrowed => *borrowed = ItemData::Borrowed(data),
         }
         remaining -= size;
@@ -1579,7 +1583,8 @@ unsafe fn prepareSample(
     if (*sample).itemID != 0 {
         let meta = &mut (*(*decoder).data).meta;
         let item = meta.find_or_create((*sample).itemID)?;
-        let offset = (*sample).offset as usize;
+        let offset =
+            usize::try_from((*sample).offset).map_err(|_| AVIF_RESULT_BMFF_PARSE_FAILED)?;
         let diag = &raw mut (*decoder).diag;
         (*sample).data = avifDecoderItemRead(meta, item, io, offset, bytesToRead, diag)?;
         (*sample).ownsData = AVIF_FALSE;
@@ -3399,4 +3404,57 @@ pub unsafe extern "C" fn avifDecoderReadFile(
         return result;
     }
     avifDecoderRead(decoder, image)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static FILE: [u8; 6] = *b"012345";
+
+    /// Gives a part of `FILE`.
+    unsafe extern "C" fn read_file(
+        _: *mut avifIO,
+        _: u32,
+        offset: u64,
+        size: usize,
+        out: *mut avifROData,
+    ) -> avifResult {
+        let bytes = &FILE[offset as usize..][..size];
+        *out = avifROData {
+            data: bytes.as_ptr(),
+            size,
+        };
+        AVIF_RESULT_OK
+    }
+
+    #[test]
+    fn bytes_of_an_item_stay_where_they_are_after_a_change_of_the_reader() {
+        let mut item = Item::new(1);
+        item.size = 4;
+        item.extents.push(avifExtent { offset: 1, size: 4 });
+        let mut meta = Meta::default();
+        meta.items.push(item);
+        let mut read = |persistent, offset, size| {
+            let mut io = avifIO {
+                destroy: None,
+                read: Some(read_file),
+                write: None,
+                sizeHint: 0,
+                persistent,
+                data: ptr::null_mut(),
+            };
+            let data = unsafe {
+                avifDecoderItemRead(&mut meta, 0, &mut io, offset, size, ptr::null_mut())
+            };
+            data.ok().unwrap()
+        };
+        let first = read(AVIF_FALSE, 0, 2);
+        let second = read(AVIF_TRUE, 2, 0);
+        // The second call did not free the bytes of the first one.
+        assert_eq!(unsafe { first.as_slice() }, b"12");
+        assert_eq!(unsafe { second.as_slice() }, b"34");
+        assert_eq!(second.data, first.data.wrapping_add(2));
+        assert_ne!(first.data, &raw const FILE[1]);
+    }
 }

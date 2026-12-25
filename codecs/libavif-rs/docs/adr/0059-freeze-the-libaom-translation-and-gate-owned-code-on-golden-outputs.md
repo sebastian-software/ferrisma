@@ -1144,7 +1144,8 @@ Resolved:
   changes `imageContentToDecode` after the parser and resets the decoder, there can be
   no tile, and C reads the first one through a null pointer. The port leaves the
   progressive state as unavailable. If a caller changes to a reader with persistent memory after
-  bytes were read, C frees a pointer that it does not own.
+  bytes were read, C frees a pointer that it does not own. The port keeps its own buffer
+  for the item, because the AV1 decoder may still use it.
 - 2026-12-25 — The tracks of `read.rs` are safe Rust, in the new `tracks.rs`: the
   `moov` box with everything below it, the sample tables and the queries on them. The
   arrays of the C code are vectors, and the union for the item properties is the enum

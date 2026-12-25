@@ -133,7 +133,7 @@ impl fmt::Display for FourCc {
 }
 
 impl Item {
-    fn new(id: u32) -> Self {
+    pub fn new(id: u32) -> Self {
         Self {
             id,
             item_type: [0; 4],
@@ -315,7 +315,7 @@ impl Item {
             if remaining == 0 {
                 return Ok(avifExtent {
                     offset: min,
-                    size: (max - min) as usize,
+                    size: usize::try_from(max - min).map_err(|_| PARSE_FAILED)?,
                 });
             }
         }
@@ -478,12 +478,18 @@ impl Meta {
                     // The index of the item reference
                     s.read_uint(index_size.into())?;
                     let offset = s.read_uint(offset_size.into())?;
-                    let size = s.read_uint(length_size.into())? as usize;
+                    let size = s.read_uint(length_size.into())?;
                     let extent = push(&mut item.extents, avifExtent { offset: 0, size: 0 })?;
                     extent.offset = base_offset.checked_add(offset).ok_or_else(|| {
                         diag.report(format_args!(
                             "Item ID [{id}] contains an extent offset which overflows: \
                              [base: {base_offset} offset:{offset}]"
+                        ));
+                        PARSE_FAILED
+                    })?;
+                    let size = usize::try_from(size).map_err(|_| {
+                        diag.report(format_args!(
+                            "Item ID [{id}] contains an extent length which overflows: [{size}]"
                         ));
                         PARSE_FAILED
                     })?;
