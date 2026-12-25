@@ -60,6 +60,8 @@ class OwnedProductionProof(unittest.TestCase):
     def make_compiled(self):
         compiled = {
             'src/lib.rs': 'root',
+            'src/c_api.rs': 'C entry points',
+            'src/fraction.rs': 'fraction',
             'src/libyuv/mod.rs': 'libyuv',
             'src/platform.rs': 'platform',
             'src/read_sample_access.rs': 'owned',
