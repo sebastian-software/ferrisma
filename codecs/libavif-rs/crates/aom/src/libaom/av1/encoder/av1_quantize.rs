@@ -38,9 +38,16 @@ use crate::platform::c_assert;
 use crate::types::*;
 use libc::{memcpy, memset};
 
+/// Maps a qindex to a quantization matrix level from `first` to `last`.
+///
+/// `av1_set_quantizer` adds the chroma delta to the qindex, so it can pass 256
+/// or 257. The level is then `last + 1`, as in C. For `last` = 15 the original
+/// reads past its matrix tables and writes the level to the frame header as 0.
+/// This port uses level 15 there (ADR 0059).
 #[inline]
 extern "C-unwind" fn aom_get_qmlevel(qindex: i32, first: i32, last: i32) -> i32 {
-    return first + qindex * (last + 1 - first) / QINDEX_RANGE;
+    let level = first + qindex * (last + 1 - first) / QINDEX_RANGE;
+    level.min(NUM_QM_LEVELS - 1)
 }
 #[inline]
 extern "C-unwind" fn aom_get_qmlevel_allintra(qindex: i32, first: i32, last: i32) -> i32 {
@@ -1953,4 +1960,33 @@ pub extern "C-unwind" fn port_aom_inline_aom_get_qmlevel_allintra(
     last: i32,
 ) -> i32 {
     aom_get_qmlevel_allintra(qindex, first, last)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The level equals the C formula wherever that stays inside the matrix
+    /// tables, also above `last`, and is the last level elsewhere.
+    #[test]
+    fn qmlevel_stays_inside_the_matrix_tables() {
+        for first in 0..NUM_QM_LEVELS {
+            for last in 0..NUM_QM_LEVELS {
+                // The chroma delta of `av1_set_quantizer` is at most 2 here.
+                for qindex in 0..QINDEX_RANGE + 2 {
+                    let original = first + qindex * (last + 1 - first) / QINDEX_RANGE;
+                    let level = aom_get_qmlevel(qindex, first, last);
+                    assert!((0..NUM_QM_LEVELS).contains(&level));
+                    if original < NUM_QM_LEVELS {
+                        assert_eq!(level, original, "{qindex} {first} {last}");
+                    } else {
+                        assert_eq!((level, last), (15, 15), "{qindex} {first} {last}");
+                        assert!(qindex >= QINDEX_RANGE);
+                    }
+                }
+            }
+        }
+        // Only the exact level that C writes keeps the output identical.
+        assert_eq!(aom_get_qmlevel(257, 0, 14), 15);
+    }
 }

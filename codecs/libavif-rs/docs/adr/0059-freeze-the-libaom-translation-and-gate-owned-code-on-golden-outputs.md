@@ -1,6 +1,6 @@
 # Freeze the libaom translation and gate owned code on golden outputs
 
-Status: Accepted (superseded in part by engine [ADR-0041](../../../../docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md), 2026-11-13; finalized 2026-11-26 as a living record, owner decision; last reviewed 2026-12-24)
+Status: Accepted (superseded in part by engine [ADR-0041](../../../../docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md), 2026-11-13; finalized 2026-11-26 as a living record, owner decision; last reviewed 2026-12-25)
 
 > **2026-12-24: identical copies may be merged, and new ones are refused.** By owner decision, the safety ratchet lets a function move to another module when identical copies of it disappear and the crate has fewer `unsafe` regions afterwards, even if the safe share falls with the safe copies. The tool finds the merged copies itself by comparing with the sources of the base revision. In return no change may add an identical copy of a function or table. See [Merging identical copies](#merging-identical-copies).
 
@@ -1126,6 +1126,22 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-25 — Deviation from the C original where it has undefined behavior:
+  the quantization matrix level stops at 15. With `enable-chroma-deltaq=1`,
+  `av1_set_quantizer` adds 2 to the chroma qindex without limiting it to 255, so
+  frame qindex 254 and 255 give `aom_get_qmlevel` 256 or 257 and a level of
+  `qm-max` + 1. For `qm-max=15` that is level 16. C then reads past
+  `gqmatrix` and `giqmatrix` and writes the level to the 4-bit header field as
+  0, so a decoder uses other matrices than the encoder and reconstructs another
+  picture. The port panicked instead, which ended the process. It now uses and
+  signals level 15 (no matrix), the level of luma at the same qindex. This
+  concerns the good-quality and realtime modes in every chroma format and bit
+  depth, not all-intra encodes or `tune=iq` and `tune=ssimulacra2`, whose level
+  functions limit their result. For a lower `qm-max` the level is still
+  `qm-max` + 1 as in C, because limiting it to `qm-max`, or the qindex to 255,
+  would change valid C output. libaom's main branch has the same code as of
+  this date. `crates/aom/tests/qmatrix_level.rs` compares the encoder's
+  reconstruction with the decoder's.
 - 2026-12-25 — The first libavif modules are safe Rust: `obu.rs`, `colr.rs`,
   `colrconvert.rs`, `exif.rs`, `properties.rs` and `fraction.rs`, which takes the
   fractions out of `utils.rs`. They take slices and references, return `Option`
