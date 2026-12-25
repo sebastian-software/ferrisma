@@ -18,7 +18,7 @@ use core::ffi::{c_char, c_void, CStr, VaList};
 
 use crate::colr::{self, Primaries};
 use crate::colrconvert::{self, Mat3};
-use crate::diag::{store_message, ErrorBuffer};
+use crate::diag::{Diagnostics, ErrorBuffer};
 use crate::exif::{self, InvalidExif};
 use crate::rawdata::{avifRWDataSet, slice_from_raw, GrowableBuffer};
 use crate::stream::{ReadError, Reader, Writer};
@@ -527,6 +527,16 @@ unsafe fn error_buffer<'a>(diag: *mut avifDiagnostics) -> Option<&'a mut ErrorBu
     }
 }
 
+/// The diagnostics for the functions in safe Rust. `diag` may be null.
+///
+/// # Safety
+///
+/// As for [`error_buffer`].
+pub(crate) unsafe fn diagnostics<'a>(diag: *mut avifDiagnostics) -> Diagnostics<'a> {
+    // SAFETY: the caller guarantees it.
+    Diagnostics::new(unsafe { error_buffer(diag) })
+}
+
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDiagnosticsPrintf")]
 pub unsafe extern "C" fn avifDiagnosticsPrintf(
@@ -570,11 +580,13 @@ unsafe fn with_reader<'a, T>(
     match result {
         Ok(value) => Some(value),
         Err(error) => {
-            // SAFETY: the caller guarantees it.
-            if let Some(buffer) = unsafe { error_buffer(stream.diag) } {
+            // The context may be null without diagnostics.
+            if !stream.diag.is_null() {
                 // SAFETY: the caller guarantees it.
                 let context = unsafe { CStr::from_ptr(stream.diagContext) };
-                store_message(buffer, context.to_bytes(), error);
+                // SAFETY: the caller guarantees it.
+                let mut diag = unsafe { diagnostics(stream.diag) };
+                diag.report_in(context.to_bytes(), error);
             }
             None
         }
@@ -603,7 +615,7 @@ unsafe fn with_writer<T>(stream: *mut avifRWStream, write: impl FnOnce(&mut Writ
     result
 }
 
-fn status(result: Result<(), avifResult>) -> avifResult {
+pub(crate) fn status(result: Result<(), avifResult>) -> avifResult {
     match result {
         Ok(()) => AVIF_RESULT_OK,
         Err(error) => error,
@@ -1384,6 +1396,18 @@ mod tests {
             assert_eq!(value, 7);
             assert_eq!(message(&diag), expected);
         }
+    }
+
+    #[test]
+    fn diagnostics_keep_the_first_message() {
+        let mut diag = new_diagnostics();
+        for text in ["first", "second"] {
+            // SAFETY: the pointer is valid.
+            unsafe { diagnostics(diag.as_mut_ptr()) }.report(text);
+            assert_eq!(message(&diag), b"first");
+        }
+        // SAFETY: null is valid.
+        unsafe { diagnostics(null_mut()) }.report("ignored");
     }
 
     #[test]

@@ -69,6 +69,7 @@ extern crate sharpyuv as _;
 
 pub mod alpha;
 pub mod avif;
+mod boxes;
 pub mod c_api;
 mod colr;
 mod colrconvert;

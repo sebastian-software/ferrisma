@@ -1126,6 +1126,19 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-25 — The first parsers of `read.rs` are safe Rust, in the new `boxes.rs`:
+  the item properties, the `grid`, `tmap` and `sato` items, the handler, the
+  headers and the edit list of a track, and the file type. These are the boxes
+  whose content stands on its own. The functions take a slice and return a value
+  or an `avifResult`. `Diagnostics` in `diag.rs` keeps the first message, with the
+  text of the C code. `read.rs` stores the values in the C structures and still
+  has the parsers that fill several arrays. A program changed bytes, sizes and
+  types in the AVIF files of the libavif tests and parsed each result with the C
+  build and with the port on macOS ARM64: 59 million files with the same
+  result, message, image properties, gain map metadata and timing. They
+  include every message of the new module. One thing differs on purpose: a file
+  type box of 2 GiB or more keeps its compatible brands, where C converts the size
+  to a negative `int` and ignores them.
 - 2026-12-25 — Three more libavif modules are safe Rust: `sampletransform.rs`,
   `stream.rs` and `diag.rs`. An expression is parsed into an enum once and then
   evaluated per sample. `plane.rs` gives safe code the planes of an image

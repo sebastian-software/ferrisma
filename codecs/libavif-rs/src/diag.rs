@@ -17,17 +17,46 @@ use core::mem::MaybeUninit;
 /// values, except for the first element.
 pub(crate) type ErrorBuffer = [MaybeUninit<c_char>; 256];
 
-/// Stores `context: message` with a terminator. A text that is too long is cut.
-pub(crate) fn store_message(buffer: &mut ErrorBuffer, context: &[u8], message: impl fmt::Display) {
-    // Like the C code, the last element always becomes a terminator.
-    let (last, text) = buffer.split_last_mut().expect("the buffer has elements");
-    last.write(0);
-    let mut text = Text { free: text };
-    text.push(context);
-    // `Text` does not fail.
-    let _ = write!(text, ": {message}");
-    if let Some(terminator) = text.free.first_mut() {
-        terminator.write(0);
+/// Stores the first message of an operation. Later messages have no effect.
+pub(crate) struct Diagnostics<'a> {
+    /// `None` if there is a message or nobody wants one.
+    buffer: Option<&'a mut ErrorBuffer>,
+}
+
+impl<'a> Diagnostics<'a> {
+    pub fn new(buffer: Option<&'a mut ErrorBuffer>) -> Self {
+        Self { buffer }
+    }
+
+    /// Diagnostics that drop all messages.
+    pub fn ignored() -> Self {
+        Self::new(None)
+    }
+
+    pub fn report(&mut self, message: impl fmt::Display) {
+        self.store(b"", message);
+    }
+
+    /// Reports `context: message`.
+    pub fn report_in(&mut self, context: &[u8], message: impl fmt::Display) {
+        self.store(context, format_args!(": {message}"));
+    }
+
+    /// Stores both parts with a terminator. A text that is too long is cut.
+    fn store(&mut self, context: &[u8], message: impl fmt::Display) {
+        let Some(buffer) = self.buffer.take() else {
+            return;
+        };
+        // Like the C code, the last element always becomes a terminator.
+        let (last, text) = buffer.split_last_mut().expect("the buffer has elements");
+        last.write(0);
+        let mut text = Text { free: text };
+        text.push(context);
+        // `Text` does not fail.
+        let _ = write!(text, "{message}");
+        if let Some(terminator) = text.free.first_mut() {
+            terminator.write(0);
+        }
     }
 }
 
