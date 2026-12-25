@@ -5,16 +5,14 @@
 //! read and write them. `avifImage::input_planes` and `avifImage::output_planes`
 //! make them.
 //!
-//! The samples are cells because the C API allows an operation to write to one of
-//! its inputs. The bytes can have no value yet: those of a new output, and the
-//! padding between two rows of any plane.
+//! A plane can overlap another one, because the C API allows an operation to write
+//! to one of its inputs. An input can be read-only, and the padding between two rows
+//! can have no value. So the planes have pointers, not slices, and access only their
+//! samples.
 
 #![warn(nonstandard_style, unused, unsafe_op_in_unsafe_fn, clippy::all)]
 
-use core::cell::Cell;
-use core::mem::MaybeUninit;
-
-pub(crate) type PlaneByte = Cell<MaybeUninit<u8>>;
+use core::marker::PhantomData;
 
 /// The planes that were selected from an image, by channel: Y, U, V, A.
 pub(crate) type Planes<P> = [Option<P>; 4];
@@ -36,20 +34,8 @@ impl PlaneLayout {
         (self.width, self.height)
     }
 
-    /// The number of bytes from the first to the last sample.
-    pub fn size(&self) -> usize {
-        if self.width == 0 || self.height == 0 {
-            return 0;
-        }
-        self.row_bytes * (self.height - 1) + self.width * self.sample_bytes()
-    }
-
-    fn sample_bytes(&self) -> usize {
-        if self.depth > 8 {
-            2
-        } else {
-            1
-        }
+    fn is_u16(&self) -> bool {
+        self.depth > 8
     }
 }
 
@@ -57,135 +43,188 @@ impl PlaneLayout {
 #[derive(Clone, Copy)]
 pub(crate) struct OutputPlane<'a> {
     pub layout: PlaneLayout,
-    /// The bytes from the first to the last sample, or `None` if the image has no
-    /// buffer for the plane.
-    bytes: Option<&'a [PlaneByte]>,
+    /// Null if the image has no buffer for the plane.
+    data: *mut u8,
+    lifetime: PhantomData<&'a [u8]>,
 }
 
-impl<'a> OutputPlane<'a> {
-    pub fn new(layout: PlaneLayout, bytes: Option<&'a [PlaneByte]>) -> Self {
-        Self { layout, bytes }
-    }
-
-    /// The row `y`, or `None` if the plane has no buffer.
-    pub fn row(&self, y: usize) -> Option<OutputRow<'a>> {
-        Some(OutputRow(row(&self.layout, self.bytes?, y)))
-    }
-}
-
-/// A plane whose samples have values.
-#[derive(Clone, Copy)]
-pub(crate) struct InputPlane<'a>(OutputPlane<'a>);
-
-impl<'a> InputPlane<'a> {
+impl OutputPlane<'_> {
     /// # Safety
     ///
-    /// The bytes of all samples must have values.
-    pub unsafe fn new(plane: OutputPlane<'a>) -> Self {
-        Self(plane)
-    }
-
-    /// A plane whose bytes are known to have values.
-    #[cfg(test)]
-    pub fn of_values(plane: OutputPlane<'a>) -> Self {
-        // SAFETY: the tests make the plane from an array of values.
-        unsafe { Self::new(plane) }
-    }
-
-    pub fn layout(&self) -> &PlaneLayout {
-        &self.0.layout
+    /// Unless `data` is null, the samples at the positions of `layout` must be valid
+    /// for writes during the lifetime of the plane and its rows, and no other thread
+    /// may access them. Only planes and rows access them during that time.
+    pub unsafe fn new(layout: PlaneLayout, data: *mut u8) -> Self {
+        Self {
+            layout,
+            data,
+            lifetime: PhantomData,
+        }
     }
 
     /// The row `y`, or `None` if the plane has no buffer.
-    pub fn row(&self, y: usize) -> Option<InputRow<'a>> {
-        self.0.row(y).map(|OutputRow(row)| InputRow(row))
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Row<'a> {
-    U8(&'a [PlaneByte]),
-    U16(&'a [[PlaneByte; 2]]),
-}
-
-fn row<'a>(layout: &PlaneLayout, bytes: &'a [PlaneByte], y: usize) -> Row<'a> {
-    let bytes = &bytes[layout.row_bytes * y..][..layout.width * layout.sample_bytes()];
-    if layout.depth > 8 {
-        Row::U16(bytes.as_chunks().0)
-    } else {
-        Row::U8(bytes)
+    pub fn row(&self, y: usize) -> Option<OutputRow<'_>> {
+        assert!(y < self.layout.height);
+        (!self.data.is_null()).then(|| OutputRow {
+            layout: &self.layout,
+            // SAFETY: `new` guarantees that the plane has the row.
+            data: unsafe { self.data.add(y * self.layout.row_bytes) },
+        })
     }
 }
 
 /// The samples of one row of an [`OutputPlane`].
-#[derive(Clone, Copy)]
-pub(crate) struct OutputRow<'a>(Row<'a>);
+pub(crate) struct OutputRow<'a> {
+    layout: &'a PlaneLayout,
+    data: *mut u8,
+}
 
 impl OutputRow<'_> {
-    /// Stores a sample. A row of bytes keeps the low byte of `value`.
+    /// Stores a sample. A sample of one byte keeps the low byte of `value`.
     pub fn set(&self, x: usize, value: u16) {
-        match self.0 {
-            Row::U8(samples) => samples[x].set(MaybeUninit::new(value as u8)),
-            Row::U16(samples) => {
-                let [first, second] = value.to_ne_bytes();
-                samples[x][0].set(MaybeUninit::new(first));
-                samples[x][1].set(MaybeUninit::new(second));
+        assert!(x < self.layout.width);
+        // SAFETY: `OutputPlane::new` guarantees that the sample is valid for writes.
+        unsafe {
+            if self.layout.is_u16() {
+                self.data.cast::<u16>().add(x).write_unaligned(value);
+            } else {
+                self.data.add(x).write(value as u8);
             }
         }
+    }
+}
+
+/// A plane that can be read.
+#[derive(Clone, Copy)]
+pub(crate) struct InputPlane<'a> {
+    pub layout: PlaneLayout,
+    /// Null if the image has no buffer for the plane.
+    data: *const u8,
+    lifetime: PhantomData<&'a [u8]>,
+}
+
+impl<'a> InputPlane<'a> {
+    /// # Safety
+    ///
+    /// Unless `data` is null, the samples at the positions of `layout` must be valid
+    /// for reads during `'a`, and no other thread may write to them. Samples that are
+    /// read must have values. Only an [`OutputRow`] writes to them during `'a`.
+    pub unsafe fn new(layout: PlaneLayout, data: *const u8) -> Self {
+        Self {
+            layout,
+            data,
+            lifetime: PhantomData,
+        }
+    }
+
+    /// The row `y`, or `None` if the plane has no buffer.
+    pub fn row(&self, y: usize) -> Option<InputRow<'a>> {
+        assert!(y < self.layout.height);
+        (!self.data.is_null()).then(|| InputRow {
+            width: self.layout.width,
+            is_u16: self.layout.is_u16(),
+            // SAFETY: `new` guarantees that the plane has the row.
+            data: unsafe { self.data.add(y * self.layout.row_bytes) },
+            lifetime: PhantomData,
+        })
     }
 }
 
 /// The samples of one row of an [`InputPlane`].
 #[derive(Clone, Copy)]
-pub(crate) struct InputRow<'a>(Row<'a>);
+pub(crate) struct InputRow<'a> {
+    width: usize,
+    is_u16: bool,
+    data: *const u8,
+    lifetime: PhantomData<&'a [u8]>,
+}
 
 impl InputRow<'_> {
     pub fn get(&self, x: usize) -> u16 {
-        // SAFETY: `InputPlane::new` guarantees that samples have values, and this
-        // module stores only bytes that have one.
-        let value = |byte: &PlaneByte| unsafe { byte.get().assume_init() };
-        match self.0 {
-            Row::U8(samples) => value(&samples[x]).into(),
-            Row::U16(samples) => {
-                let [first, second] = &samples[x];
-                u16::from_ne_bytes([value(first), value(second)])
+        assert!(x < self.width);
+        // SAFETY: `InputPlane::new` guarantees that the sample is valid for reads and
+        // has a value.
+        unsafe {
+            if self.is_u16 {
+                self.data.cast::<u16>().add(x).read_unaligned()
+            } else {
+                self.data.add(x).read().into()
             }
         }
+    }
+}
+
+/// Planes of one row for the tests of safe modules.
+#[cfg(test)]
+pub(crate) mod test {
+    use super::*;
+    use core::cell::Cell;
+
+    fn layout(width: usize) -> PlaneLayout {
+        PlaneLayout {
+            width,
+            height: 1,
+            row_bytes: width,
+            depth: 8,
+        }
+    }
+
+    pub fn output(bytes: &[Cell<u8>]) -> OutputPlane<'_> {
+        // SAFETY: the plane has the bytes as samples, and cells can be written.
+        unsafe { OutputPlane::new(layout(bytes.len()), bytes.as_ptr().cast_mut().cast()) }
+    }
+
+    pub fn input(bytes: &[Cell<u8>]) -> InputPlane<'_> {
+        // SAFETY: the plane has the bytes as samples.
+        unsafe { InputPlane::new(layout(bytes.len()), bytes.as_ptr().cast()) }
+    }
+
+    pub fn input_without_buffer(width: usize) -> InputPlane<'static> {
+        // SAFETY: null is allowed.
+        unsafe { InputPlane::new(layout(width), core::ptr::null()) }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::mem::MaybeUninit;
 
     #[test]
     fn padding_needs_no_value_and_rows_need_no_alignment() {
-        let bytes = [const { Cell::new(MaybeUninit::uninit()) }; 9];
-        let mut layout = PlaneLayout {
+        let mut bytes = [MaybeUninit::<u8>::uninit(); 10];
+        let layout = PlaneLayout {
             width: 2,
             height: 2,
             row_bytes: 5,
             depth: 10,
         };
-        assert_eq!(layout.size(), 9);
-        assert!(OutputPlane::new(layout, None).row(0).is_none());
-
-        let output = OutputPlane::new(layout, Some(&bytes));
-        for (y, values) in [[1, 2], [3, 0x3ff]].iter().enumerate() {
-            for (x, value) in values.iter().enumerate() {
-                output.row(y).unwrap().set(x, *value);
+        // SAFETY: the array has two rows of four bytes at a distance of five bytes. The
+        // loop stores all samples before they are read.
+        unsafe {
+            let data = bytes.as_mut_ptr().cast::<u8>();
+            let output = OutputPlane::new(layout, data);
+            let input = InputPlane::new(layout, data);
+            for (y, values) in [[1, 2], [3, 0x3ff]].iter().enumerate() {
+                for (x, value) in values.iter().enumerate() {
+                    output.row(y).unwrap().set(x, *value);
+                    assert_eq!(input.row(y).unwrap().get(x), *value);
+                }
             }
         }
-        // SAFETY: the loop above stored all samples.
-        let input = unsafe { InputPlane::new(output) };
-        assert_eq!(input.row(0).unwrap().get(1), 2);
-        assert_eq!(input.row(1).unwrap().get(1), 0x3ff);
+    }
 
-        layout.depth = 8;
-        let output = OutputPlane::new(layout, Some(&bytes));
-        output.row(0).unwrap().set(0, 0x1fe);
-        // SAFETY: only the sample that was stored is read.
-        let input = unsafe { InputPlane::new(output) };
-        assert_eq!(input.row(0).unwrap().get(0), 0xfe);
+    #[test]
+    fn inputs_can_be_read_only() {
+        static BYTES: [u8; 3] = [7, 8, 9];
+        let layout = PlaneLayout {
+            width: 3,
+            height: 1,
+            row_bytes: 3,
+            depth: 8,
+        };
+        // SAFETY: the plane has the bytes as samples.
+        let input = unsafe { InputPlane::new(layout, BYTES.as_ptr()) };
+        assert_eq!(input.row(0).unwrap().get(2), 9);
     }
 }

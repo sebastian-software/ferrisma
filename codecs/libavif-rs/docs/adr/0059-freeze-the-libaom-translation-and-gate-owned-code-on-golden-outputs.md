@@ -1128,9 +1128,9 @@ Resolved:
 
 - 2026-12-25 — Three more libavif modules are safe Rust: `sampletransform.rs`,
   `stream.rs` and `diag.rs`. An expression is parsed into an enum once and then
-  evaluated per sample. `plane.rs` gives safe code the planes of an image as
-  cells, because an operation may write to one of its inputs; only the samples of
-  an input need a value, not new outputs or padding. The reader works on a slice
+  evaluated per sample. `plane.rs` gives safe code the planes of an image
+  through pointers with checked positions, because an operation may write to one of
+  its inputs, an input may be read-only, and new outputs and padding have no value. The reader works on a slice
   and returns typed errors with the C messages. The writer grows its buffer
   through a small type in `rawdata.rs`, which fills the new bytes with zeros. The
   parsers in `read.rs` and `write.rs` still use the C entry points of the
@@ -1140,7 +1140,8 @@ Resolved:
   and of `c_api.rs` without an error. Three things differ on purpose, and the
   program leaves them out: a token type that the C enum does not name makes an
   expression invalid, where C accepts some of them; a failed read leaves its
-  output unchanged, where C may store a part of a bit field or of a box header;
+  output unchanged, where C may store a part of a bit field or of a box header, or
+  the flags of a box with another version;
   and skipping almost `SIZE_MAX` bits fails, where the sum in C wraps around.
   cells, because an operation may write to one of its inputs. The reader works on
   a slice and returns typed errors with the C messages. The writer grows its

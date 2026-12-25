@@ -487,6 +487,8 @@ unsafe extern "C" fn avifItemPropertyDedupCreate() -> *mut avifItemPropertyDedup
         avifFree(dedup as *mut core::ffi::c_void);
         return core::ptr::null_mut();
     }
+    // C leaves the buffer without values, but a stream needs them.
+    (*dedup).buffer.data.write_bytes(0, (*dedup).buffer.size);
     dedup
 }
 unsafe extern "C" fn avifItemPropertyDedupDestroy(dedup: *mut avifItemPropertyDedup) {

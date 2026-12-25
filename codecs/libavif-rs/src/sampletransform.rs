@@ -129,7 +129,7 @@ pub(crate) fn is_valid(tokens: &[avifSampleTransformToken], input_count: usize) 
 }
 
 /// Computes each sample of `output` from the samples of `inputs`. All images have
-/// the same selection of planes.
+/// the same selection of planes. Reads only the images that the expression uses.
 pub(crate) fn apply(
     output: &Planes<OutputPlane>,
     bit_depth: avifSampleTransformBitDepth,
@@ -143,7 +143,7 @@ pub(crate) fn apply(
         .iter()
         .flat_map(|input| input.iter().zip(output))
         .all(|(input, output)| {
-            let input = input.map(|plane| plane.layout().dimensions());
+            let input = input.map(|plane| plane.layout.dimensions());
             input == output.map(|plane| plane.layout.dimensions())
         });
     if !same_dimensions {
@@ -319,31 +319,11 @@ fn evaluate(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plane::{PlaneByte, PlaneLayout};
+    use crate::plane::test;
     use core::cell::Cell;
-    use core::mem::MaybeUninit;
 
-    fn cells<const N: usize>(bytes: [u8; N]) -> [PlaneByte; N] {
-        bytes.map(|byte| Cell::new(MaybeUninit::new(byte)))
-    }
-
-    fn output(width: usize, bytes: Option<&[PlaneByte]>) -> Planes<OutputPlane<'_>> {
-        let layout = PlaneLayout {
-            width,
-            height: 1,
-            row_bytes: width,
-            depth: 8,
-        };
-        [Some(OutputPlane::new(layout, bytes)), None, None, None]
-    }
-
-    fn input_image(width: usize, bytes: Option<&[PlaneByte]>) -> Planes<InputPlane<'_>> {
-        output(width, bytes).map(|plane| plane.map(InputPlane::of_values))
-    }
-
-    fn value(byte: &PlaneByte) -> u16 {
-        let row = input_image(1, Some(core::slice::from_ref(byte)))[0];
-        row.unwrap().row(0).unwrap().get(0)
+    fn only<P>(plane: P) -> Planes<P> {
+        [Some(plane), None, None, None]
     }
 
     fn apply_32b(
@@ -408,7 +388,7 @@ mod tests {
 
     #[test]
     fn output_can_be_an_input_and_is_clamped() {
-        let bytes = cells([0, 100, 200]);
+        let bytes = [0, 100, 200].map(Cell::new);
         let tokens = [
             input(1),
             constant(2),
@@ -416,22 +396,19 @@ mod tests {
             constant(1),
             operator(AVIF_SAMPLE_TRANSFORM_DIFFERENCE),
         ];
-        let result = apply_32b(
-            &output(3, Some(&bytes)),
-            &tokens,
-            &[input_image(3, Some(&bytes))],
-        );
+        let output = only(test::output(&bytes));
+        let result = apply_32b(&output, &tokens, &[only(test::input(&bytes))]);
         assert_eq!(result, Ok(()));
-        assert_eq!(bytes.each_ref().map(value), [0, 199, 255]);
+        assert_eq!(bytes.map(Cell::into_inner), [0, 199, 255]);
     }
 
     #[test]
     fn errors_have_the_order_of_the_c_code() {
-        let bytes = cells([9, 9]);
-        let output = output(1, Some(&bytes));
+        let bytes = [9, 9].map(Cell::new);
+        let output = only(test::output(&bytes[..1]));
         let depth_16 = AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_16;
 
-        let wider = [input_image(2, Some(&bytes))];
+        let wider = [only(test::input(&bytes))];
         let result = apply(&output, depth_16, &[], &wider);
         assert_eq!(result, Err(AVIF_RESULT_INTERNAL_ERROR));
         let result = apply(&output, depth_16, &[constant(1)], &wider);
@@ -440,10 +417,10 @@ mod tests {
         assert_eq!(result, Err(AVIF_RESULT_NOT_IMPLEMENTED));
 
         // A plane without a buffer is an error only if the expression reads it.
-        let missing = [input_image(1, None)];
+        let missing = [only(test::input_without_buffer(1))];
         assert_eq!(apply_32b(&output, &[constant(1)], &missing), Ok(()));
         let result = apply_32b(&output, &[input(1)], &missing);
         assert_eq!(result, Err(AVIF_RESULT_INTERNAL_ERROR));
-        assert_eq!(value(&bytes[0]), 1);
+        assert_eq!(bytes[0].get(), 1);
     }
 }

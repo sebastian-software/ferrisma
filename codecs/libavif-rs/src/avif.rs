@@ -8,7 +8,7 @@ use crate::c_api::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
 use crate::codec_aom::{avifCodecCreateAOM, avifCodecVersionAOM};
 use crate::codec_dav1d::{avifCodecCreateDav1d, avifCodecVersionDav1d};
 use crate::mem::{avifAlloc, avifCalloc, avifFree};
-use crate::plane::{InputPlane, OutputPlane, PlaneByte, PlaneLayout, Planes};
+use crate::plane::{InputPlane, OutputPlane, PlaneLayout, Planes};
 use crate::properties::{is_known_property_type, is_valid_uuid};
 use crate::rawdata::{avifRWDataFree, avifRWDataSet};
 use crate::types::*;
@@ -886,16 +886,8 @@ pub unsafe extern "C" fn avifImagePlaneHeight(image: *const avifImage, channel: 
     0
 }
 impl avifImage {
-    /// The planes that `selection` names, for a safe module that writes them.
-    ///
-    /// # Safety
-    ///
-    /// Each selected plane that is not null must be valid for writes of its samples
-    /// during `'a`, and no other thread may access it.
-    pub(crate) unsafe fn output_planes<'a>(
-        &self,
-        selection: avifPlanesFlags,
-    ) -> Planes<OutputPlane<'a>> {
+    /// The layout and the address of each plane that `selection` names.
+    fn plane_addresses(&self, selection: avifPlanesFlags) -> Planes<(PlaneLayout, *mut u8)> {
         [AVIF_CHAN_Y, AVIF_CHAN_U, AVIF_CHAN_V, AVIF_CHAN_A].map(|channel| {
             let flag = if channel == AVIF_CHAN_A {
                 AVIF_PLANES_A
@@ -907,21 +899,30 @@ impl avifImage {
             }
             let channel = channel as i32;
             // SAFETY: the functions only read the fields of `self`.
-            let (layout, data) = unsafe {
+            unsafe {
                 let layout = PlaneLayout {
                     width: avifImagePlaneWidth(self, channel) as usize,
                     height: avifImagePlaneHeight(self, channel) as usize,
                     row_bytes: avifImagePlaneRowBytes(self, channel) as usize,
                     depth: self.depth,
                 };
-                (layout, avifImagePlane(self, channel))
-            };
-            let bytes = (!data.is_null()).then(|| {
-                // SAFETY: the caller guarantees it. The slice ends at the last
-                // sample, and its elements need no value.
-                unsafe { core::slice::from_raw_parts(data.cast::<PlaneByte>(), layout.size()) }
-            });
-            Some(OutputPlane::new(layout, bytes))
+                Some((layout, avifImagePlane(self, channel)))
+            }
+        })
+    }
+
+    /// The planes that `selection` names, for a safe module that writes them.
+    ///
+    /// # Safety
+    ///
+    /// As for [`OutputPlane::new`], for each selected plane.
+    pub(crate) unsafe fn output_planes<'a>(
+        &self,
+        selection: avifPlanesFlags,
+    ) -> Planes<OutputPlane<'a>> {
+        self.plane_addresses(selection).map(|plane| {
+            // SAFETY: the caller guarantees it.
+            plane.map(|(layout, data)| unsafe { OutputPlane::new(layout, data) })
         })
     }
 
@@ -929,16 +930,15 @@ impl avifImage {
     ///
     /// # Safety
     ///
-    /// Each selected plane that is not null must be valid for reads of its samples
-    /// during `'a`, the samples must have values, and no other thread may write to
-    /// them.
+    /// As for [`InputPlane::new`], for each selected plane.
     pub(crate) unsafe fn input_planes<'a>(
         &self,
         selection: avifPlanesFlags,
     ) -> Planes<InputPlane<'a>> {
-        // SAFETY: the caller guarantees it. An `InputPlane` does not write.
-        unsafe { self.output_planes(selection) }
-            .map(|plane| plane.map(|plane| unsafe { InputPlane::new(plane) }))
+        self.plane_addresses(selection).map(|plane| {
+            // SAFETY: the caller guarantees it.
+            plane.map(|(layout, data)| unsafe { InputPlane::new(layout, data) })
+        })
     }
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]

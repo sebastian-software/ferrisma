@@ -9,6 +9,7 @@
 //! The functions keep the contract of the C headers. Pointers are valid for the
 //! accesses that the C function documents, no other thread accesses their targets
 //! during the call, and a pointer with a size of zero may be null.
+//! The buffer that a writing stream starts with has values.
 
 #![warn(unused, unsafe_op_in_unsafe_fn, clippy::all)]
 #![allow(clippy::missing_safety_doc)] // See the module documentation.
@@ -589,8 +590,7 @@ unsafe fn with_reader<'a, T>(
 unsafe fn with_writer<T>(stream: *mut avifRWStream, write: impl FnOnce(&mut Writer) -> T) -> T {
     // SAFETY: the caller guarantees it.
     let stream = unsafe { &mut *stream };
-    // SAFETY: the caller guarantees it. A byte that was written in part has a value,
-    // and a C caller that seeks before the rest names a byte with a value.
+    // SAFETY: the caller guarantees it.
     let buffer = unsafe { GrowableBuffer::new(&mut *stream.raw) };
     let mut writer = Writer {
         buffer,
@@ -1236,8 +1236,15 @@ pub unsafe extern "C" fn avifImageApplyExpression(
 ) -> avifResult {
     // SAFETY: see the module documentation.
     unsafe {
-        let inputs = slice_from_raw(inputImageItems, numInputImageItems.into());
-        applySampleTransform(dstImage, bitDepth, tokens(expression), inputs, planes)
+        let tokens = tokens(expression);
+        applySampleTransform(
+            dstImage,
+            bitDepth,
+            tokens,
+            numInputImageItems,
+            inputImageItems,
+            planes,
+        )
     }
 }
 
@@ -1262,21 +1269,35 @@ pub unsafe extern "C" fn avifImageApplyOperations(
     // SAFETY: see the module documentation.
     unsafe {
         let tokens = slice_from_raw(tokens, numTokens as usize);
-        let inputs = slice_from_raw(inputImageItems, numInputImageItems.into());
-        applySampleTransform(dstImage, bitDepth, tokens, inputs, planes)
+        applySampleTransform(
+            dstImage,
+            bitDepth,
+            tokens,
+            numInputImageItems,
+            inputImageItems,
+            planes,
+        )
     }
 }
 
 /// # Safety
 ///
-/// As for the functions of this module. `output` can be one of the inputs.
+/// As for the functions of this module. `output` can be one of the inputs, and an
+/// input that the expression does not use needs no values.
 unsafe fn applySampleTransform(
     output: *mut avifImage,
     bitDepth: avifSampleTransformBitDepth,
     tokens: &[avifSampleTransformToken],
-    inputImageItems: &[*const avifImage],
+    numInputImageItems: u8,
+    inputImageItems: *const *const avifImage,
     planes: avifPlanesFlags,
 ) -> avifResult {
+    if !sampletransform::is_valid(tokens, numInputImageItems.into()) {
+        // As in C, the images may be null then.
+        return AVIF_RESULT_INTERNAL_ERROR;
+    }
+    // SAFETY: the caller guarantees it.
+    let inputImageItems = unsafe { slice_from_raw(inputImageItems, numInputImageItems.into()) };
     let mut inputs = match vec_with_capacity(inputImageItems.len()) {
         Ok(inputs) => inputs,
         Err(error) => return error,
@@ -1297,7 +1318,7 @@ unsafe fn applySampleTransform(
 mod tests {
     use super::*;
     use crate::avif::{avifImageAllocatePlanes, avifImageCreate, avifImageDestroy};
-    use crate::rawdata::{avifRWDataFree, avifRWDataRealloc};
+    use crate::rawdata::avifRWDataFree;
     use core::mem::MaybeUninit;
     use core::ptr::{null, null_mut};
     use std::ffi::CString;
@@ -1355,6 +1376,7 @@ mod tests {
                 let stream = stream.as_mut_ptr();
                 avifROStreamStart(stream, &mut raw, diag.as_mut_ptr(), context.as_ptr());
                 assert_eq!(avifROStreamReadU32(stream, &mut value), AVIF_FALSE);
+                assert_eq!(avifROStreamRead(stream, null_mut(), 0), AVIF_TRUE);
                 assert_eq!(avifROStreamSkip(stream, 3), AVIF_FALSE);
                 assert_eq!(avifROStreamSkip(stream, 2), AVIF_TRUE);
                 assert_eq!(avifROStreamOffset(stream), 2);
@@ -1375,12 +1397,12 @@ mod tests {
         let mut marker = 0;
         // SAFETY: the pointers are valid. The sizes that are too large are errors.
         unsafe {
-            // Like the encoder, start with a buffer without values.
-            assert_eq!(avifRWDataRealloc(&mut raw, 4), AVIF_RESULT_OK);
             let stream = stream.as_mut_ptr();
             avifRWStreamStart(stream, &mut raw);
-            assert_eq!(avifRWStreamWriteBits(stream, 5, 8), AVIF_RESULT_OK);
-            avifRWStreamSetOffset(stream, 0);
+            // Null is valid for no bytes.
+            assert_eq!(avifRWStreamWrite(stream, null(), 0), AVIF_RESULT_OK);
+            assert_eq!(avifRWStreamWriteZeros(stream, 0), AVIF_RESULT_OK);
+            assert!(raw.data.is_null());
             assert_eq!(
                 avifRWStreamWrite(stream, bytes.as_ptr().cast(), 10),
                 AVIF_RESULT_OK
@@ -1438,10 +1460,11 @@ mod tests {
                 constant,
                 sampletransform::operator(AVIF_SAMPLE_TRANSFORM_SUM),
             ];
-            assert_eq!(apply(images[0], &[constant], 0), AVIF_RESULT_OK);
+            assert_eq!(apply(images[0], &[constant], 1), AVIF_RESULT_OK);
             assert_eq!(apply(images[1], &sum, 1), AVIF_RESULT_OK);
             assert_eq!(apply(images[0], &sum, 1), AVIF_RESULT_OK);
             assert_eq!(apply(images[0], &[], 0), AVIF_RESULT_OUT_OF_MEMORY);
+            assert_eq!(apply(null_mut(), &sum[..2], 1), AVIF_RESULT_INTERNAL_ERROR);
             for image in images {
                 assert_eq!((*image).yuvPlanes[2].cast::<u16>().read(), 1023);
                 avifImageDestroy(image);
