@@ -1136,7 +1136,9 @@ Resolved:
   samples: for still images, sequences and layers, for the test files of libavif, for files
   with errors and missing parts, and for conversions to and from RGB, alpha and scaling.
   They take a few seconds and are a part of `cargo xtask codecs --codec avif --stage test`,
-  so each pull request runs them on Linux x86-64 and ARM64. `avif::safe` has no gain maps,
+  so each pull request runs them on Linux x86-64 and ARM64. Their first run on x86-64 found
+  an error: since the platform copies became one (#638), bilinear scaling of 8-bit samples
+  rounded as on ARM, but libyuv rounds differently on the two architectures. `avif::safe` has no gain maps,
   sample transforms, custom properties or encoding of grids, so these still depend on the
   test suite of the original.
 - 2026-12-26 — `write.rs` is rewritten, so the encoder of libavif has no translated code
