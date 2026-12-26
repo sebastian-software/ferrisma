@@ -29,7 +29,7 @@ pub(crate) struct EncoderData {
     /// The item with the ID `n` is at the index `n - 1`.
     pub items: Vec<Item>,
     pub primary_item: Option<u32>,
-    /// The highest ID of an item or a group
+    /// The highest ID of an item
     pub last_id: u32,
     /// The durations of the images in timescales
     pub durations: Vec<u64>,

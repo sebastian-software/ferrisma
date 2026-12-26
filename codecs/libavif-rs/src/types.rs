@@ -564,7 +564,7 @@ pub type avifItemCategory = u32;
 
 pub const AVIF_ITEM_COLOR: avifItemCategory = 0;
 pub const AVIF_ITEM_ALPHA: avifItemCategory = 1;
-pub const AVIF_ITEM_CATEGORY_COUNT: avifItemCategory = 8;
+pub const AVIF_ITEM_CATEGORY_COUNT: avifItemCategory = 2;
 
 pub const AVIF_SPATIAL_ID_UNSET: i32 = 0xff;
 

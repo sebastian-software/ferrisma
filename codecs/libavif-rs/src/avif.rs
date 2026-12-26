@@ -97,20 +97,8 @@ pub unsafe fn avifResultToString(result: avifResult) -> *const core::ffi::c_char
             return c"The image is incompatible with already encoded images".as_ptr();
         }
         29 => return c"Internal error".as_ptr(),
-        30 => {
-            return c"Encoding of gain map planes failed".as_ptr();
-        }
-        31 => {
-            return c"Decoding of gain map planes failed".as_ptr();
-        }
         32 => {
             return c"Invalid tone mapped image item".as_ptr();
-        }
-        33 => {
-            return c"Encoding of sample transformed image failed".as_ptr();
-        }
-        34 => {
-            return c"Decoding of sample transformed image failed".as_ptr();
         }
         1 | _ => {}
     }

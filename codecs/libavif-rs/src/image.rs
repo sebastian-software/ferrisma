@@ -83,7 +83,7 @@ impl Image {
         unsafe { ImageView::new(&self.0) }
     }
 
-    /// Replaces all metadata, including those of the gain map, and frees the planes.
+    /// Replaces all metadata and frees the planes.
     pub fn copy_metadata(&mut self, source: ImageView) -> Result<(), avifResult> {
         // SAFETY: both images are valid. `source` is borrowed, so it is not this image.
         check(unsafe { avifImageCopy(&mut self.0, &*source, 0) })

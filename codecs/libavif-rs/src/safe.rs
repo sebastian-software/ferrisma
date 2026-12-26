@@ -1431,8 +1431,8 @@ impl<'a> ImageRef<'a> {
         Some(unsafe { slice::from_raw_parts(row_ptr.cast::<u16>(), width) })
     }
 
-    /// Perform a deep copy into a newly owned [`Image`] (including metadata,
-    /// selected planes, and any gain map).
+    /// Perform a deep copy into a newly owned [`Image`] (including metadata
+    /// and selected planes).
     pub fn to_owned_image(&self, planes: Planes) -> Result<Image> {
         let dst = Image::new_empty()?;
         // SAFETY: Both `dst.raw` and `self.raw` are distinct valid `avifImage`
@@ -1508,7 +1508,7 @@ pub struct Image {
 }
 
 // SAFETY: `Image` uniquely owns its `avifImage` and its `avifAlloc`-allocated
-// planes, metadata buffers, and optional gain map with no thread-affine state.
+// planes and metadata buffers with no thread-affine state.
 unsafe impl Send for Image {}
 
 impl Image {
