@@ -1131,9 +1131,10 @@ Resolved:
   a file to the tiles, `decode.rs` from the tiles to the image, `tiles.rs` has the tiles
   with their positions, grids and codecs, `input.rs` the reader and the samples,
   `codec.rs` the function table of an AV1 decoder, and `image.rs` the images with their
-  planes. `decode.rs` and `tiles.rs` forbid `unsafe`. The others need it for the
-  structures of the C API, the readers and codecs behind function pointers, and the
-  functions of modules that are still translated. The settings of the caller are read
+  planes. `tiles.rs` forbids `unsafe`. The others need it for the structures of the C
+  API, the readers and codecs behind function pointers, and the functions of modules that
+  are still translated. In `decode.rs`, four calls are `unsafe`, because a codec keeps
+  pointers to the samples and lends out its planes, and new planes have no values yet. The settings of the caller are read
   once at the start of a call. The C functions `avifCodecDecodeInputCreate` and
   `avifCodecDecodeInputDestroy` are gone with their types: only the internal header
   declares them, and only `read.c` calls them.
@@ -1144,7 +1145,8 @@ Resolved:
   files, most of them generated, gave the same results as with the C build on macOS
   ARM64, apart from the differences below. New unit tests decode with a small codec of their own, so Miri can check this
   part too. It found one pointer in the new code that a later read of the same item made
-  invalid, which is fixed.
+  invalid, which is fixed. The review found a second reference to the diagnostics, for
+  tracks without color, so there is no reference to the whole `avifDecoder` any more.
   Four things differ on purpose. If a tile was decoded but did not fit into the image,
   C counts it as done. The next call then goes on without it, and either returns
   `AVIF_RESULT_OK` with memory that was never written, or writes to a null pointer. The

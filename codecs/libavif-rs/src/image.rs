@@ -26,10 +26,11 @@ use crate::reformat::avifLimitedToFullY;
 use crate::scale::avifImageScaleWithLimit;
 use crate::types::*;
 
-/// An image with valid planes, metadata and properties.
+/// An image with valid planes, metadata and properties. All samples have values.
 ///
-/// A plane that the image does not own is memory of a codec. It is valid until this codec
-/// decodes the next image or is destroyed.
+/// There are two exceptions, and it is `unsafe` to make them: a plane that the image does
+/// not own is memory of a codec, see [`Codec::decode`](crate::codec::Codec::decode), and new
+/// planes have no values yet, see [`Image::allocate_planes`].
 #[repr(transparent)]
 pub(crate) struct Image(avifImage);
 
@@ -213,7 +214,12 @@ impl Image {
         }
     }
 
-    pub fn allocate_planes(&mut self, planes: avifPlanesFlags) -> Result<(), avifResult> {
+    /// Adds planes that are not there yet.
+    ///
+    /// # Safety
+    ///
+    /// New planes have no values. Nothing may read a sample before it is written.
+    pub unsafe fn allocate_planes(&mut self, planes: avifPlanesFlags) -> Result<(), avifResult> {
         // SAFETY: planes that are there have the size of the image.
         check(unsafe { avifImageAllocatePlanes(&mut self.0, planes) })
     }
@@ -258,18 +264,26 @@ impl Image {
     ) -> Result<(), avifResult> {
         const FAILED: avifResult = AVIF_RESULT_INTERNAL_ERROR;
 
-        let is_alpha = planes == AVIF_PLANES_A;
+        let is_alpha = match planes {
+            AVIF_PLANES_A => true,
+            AVIF_PLANES_YUV => false,
+            _ => return Err(FAILED),
+        };
         // A view of the planes that change.
         let mut target = self.0;
         let has_planes = if is_alpha {
             target.yuvFormat = AVIF_PIXEL_FORMAT_NONE;
             target.yuvPlanes = [ptr::null_mut(); 3];
             target.yuvRowBytes = [0; 3];
-            !target.alphaPlane.is_null()
+            !target.alphaPlane.is_null() && target.imageOwnsAlphaPlane != 0
         } else {
             target.alphaPlane = ptr::null_mut();
             target.alphaRowBytes = 0;
-            !target.yuvPlanes[0].is_null() && source.yuvFormat == target.yuvFormat
+            let has_chroma = target.yuvFormat != AVIF_PIXEL_FORMAT_YUV400;
+            let [y, u, v] = target.yuvPlanes.map(|plane| !plane.is_null());
+            y && (!has_chroma || u && v)
+                && target.imageOwnsYUVPlanes != 0
+                && source.yuvFormat == target.yuvFormat
         };
         if !has_planes || source.depth != target.depth {
             return Err(FAILED);
@@ -284,7 +298,8 @@ impl Image {
         };
         // SAFETY: the views have no buffers of their own, and nothing frees those that they
         // point to. `avifImageSetViewRect` checks that the rectangles are in the images.
-        // Both views have the same format, depth and size.
+        // Both views have the same format, depth and size, and the target has all planes that
+        // the function writes.
         unsafe {
             let mut target_view = mem::zeroed();
             let mut source_view = mem::zeroed();
@@ -304,11 +319,15 @@ impl Image {
         if self.imageOwnsAlphaPlane != 0 {
             return Err(AVIF_RESULT_NOT_IMPLEMENTED);
         }
+        if self.alphaPlane.is_null() {
+            return Err(AVIF_RESULT_INTERNAL_ERROR);
+        }
         // SAFETY: the plane belongs to the codec, so freeing the planes of the image does not
         // free it.
         let [.., limited] = unsafe { self.0.input_planes(AVIF_PLANES_A) };
         self.free_planes(AVIF_PLANES_A);
-        self.allocate_planes(AVIF_PLANES_A)?;
+        // SAFETY: the loop writes all samples.
+        unsafe { self.allocate_planes(AVIF_PLANES_A)? };
         let [.., full] = self.output_planes(AVIF_PLANES_A);
         let (Some(limited), Some(full)) = (limited, full) else {
             return Err(AVIF_RESULT_INTERNAL_ERROR);
@@ -351,12 +370,21 @@ impl Image {
     /// The selected planes to read them.
     pub fn input_planes(&self, planes: avifPlanesFlags) -> Planes<InputPlane<'_>> {
         // SAFETY: the planes have the layout of the image, and they stay while it is borrowed.
+        // The type guarantees that the samples have values.
         unsafe { self.0.input_planes(planes) }
     }
 
-    /// The selected planes to write them. They can be inputs too, and they need no values.
-    pub fn output_planes(&self, planes: avifPlanesFlags) -> Planes<OutputPlane<'_>> {
-        // SAFETY: as for `input_planes`. An image is not shared with other threads.
+    /// The selected planes to write them, without those that the image does not own. They can
+    /// be inputs too, and they need no values.
+    pub fn output_planes(&self, mut planes: avifPlanesFlags) -> Planes<OutputPlane<'_>> {
+        if self.imageOwnsYUVPlanes == 0 {
+            planes &= !AVIF_PLANES_YUV;
+        }
+        if self.imageOwnsAlphaPlane == 0 {
+            planes &= !AVIF_PLANES_A;
+        }
+        // SAFETY: as for `input_planes`. The image can write to its own planes, and it is not
+        // shared with other threads.
         unsafe { self.0.output_planes(planes) }
     }
 }

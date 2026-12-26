@@ -104,18 +104,51 @@ impl Settings {
     }
 }
 
-/// The structure of the C API. The caller can also access it while its reader runs, so there
-/// is no reference to it at that time.
+/// The structure of the C API. The caller can also access it while its reader runs, and the
+/// diagnostics are a part of it, so there is never a reference to the whole structure.
 pub(crate) struct Shared(*mut avifDecoder);
 
+/// What the C API says about the images of a file.
+pub(crate) struct ImageInfo<'a> {
+    pub sequence_track_present: &'a mut avifBool,
+    pub alpha_present: &'a mut avifBool,
+    pub progressive_state: &'a mut avifProgressiveState,
+    pub io_stats: &'a mut avifIOStats,
+    /// The current image, or -1 before the first one
+    pub index: &'a mut i32,
+    pub count: &'a mut i32,
+    pub timing: &'a mut avifImageTiming,
+    pub timescale: &'a mut u64,
+    pub duration: &'a mut f64,
+    pub duration_in_timescales: &'a mut u64,
+    pub repetition_count: &'a mut i32,
+}
+
 impl Shared {
-    pub fn get(&mut self) -> &mut avifDecoder {
-        // SAFETY: `Decoder::from_raw` guarantees it.
-        unsafe { &mut *self.0 }
+    pub fn info(&mut self) -> ImageInfo<'_> {
+        let decoder = self.0;
+        // SAFETY: `Decoder::from_raw` guarantees that the fields are valid. Nothing else in
+        // `Decoder` points to them.
+        unsafe {
+            ImageInfo {
+                sequence_track_present: &mut (*decoder).imageSequenceTrackPresent,
+                alpha_present: &mut (*decoder).alphaPresent,
+                progressive_state: &mut (*decoder).progressiveState,
+                io_stats: &mut (*decoder).ioStats,
+                index: &mut (*decoder).imageIndex,
+                count: &mut (*decoder).imageCount,
+                timing: &mut (*decoder).imageTiming,
+                timescale: &mut (*decoder).timescale,
+                duration: &mut (*decoder).duration,
+                duration_in_timescales: &mut (*decoder).durationInTimescales,
+                repetition_count: &mut (*decoder).repetitionCount,
+            }
+        }
     }
 
     pub fn image(&mut self) -> Result<&mut Image, avifResult> {
-        let image = self.get().image;
+        // SAFETY: `Decoder::from_raw` guarantees it.
+        let image = unsafe { (*self.0).image };
         if image.is_null() {
             return Err(AVIF_RESULT_INTERNAL_ERROR);
         }
@@ -125,11 +158,11 @@ impl Shared {
 
     /// Replaces the image with an empty one.
     fn reset_image(&mut self) -> Result<&mut Image, avifResult> {
-        let decoder = self.get();
-        let old = mem::replace(&mut decoder.image, core::ptr::null_mut());
         // SAFETY: the image belongs to the decoder.
-        unsafe { destroy_image(old) };
-        decoder.image = ImageBox::empty()?.into_raw();
+        unsafe {
+            destroy_image(mem::replace(&mut (*self.0).image, core::ptr::null_mut()));
+            (*self.0).image = ImageBox::empty()?.into_raw();
+        }
         self.image()
     }
 }
@@ -292,7 +325,7 @@ impl<'a> Decoder<'a> {
                         diag,
                     )?;
                     has_movie = true;
-                    self.shared.get().imageSequenceTrackPresent = AVIF_TRUE;
+                    *self.shared.info().sequence_track_present = AVIF_TRUE;
                 }
             }
             if has_file_type
@@ -328,9 +361,9 @@ impl<'a> Decoder<'a> {
         data.tiles.clear();
         data.sample_transform = None;
         self.shared.reset_image()?;
-        let shared = self.shared.get();
-        shared.progressiveState = AVIF_PROGRESSIVE_STATE_UNAVAILABLE;
-        shared.ioStats = avifIOStats {
+        let info = self.shared.info();
+        *info.progressive_state = AVIF_PROGRESSIVE_STATE_UNAVAILABLE;
+        *info.io_stats = avifIOStats {
             colorOBUSize: 0,
             alphaOBUSize: 0,
         };
@@ -379,7 +412,7 @@ impl<'a> Decoder<'a> {
 
     /// Adds up the sizes of the coded data. No sample may be empty.
     fn sum_sizes(&mut self) -> Result<(), avifResult> {
-        let stats = &mut self.shared.get().ioStats;
+        let stats = self.shared.info().io_stats;
         for tile in &self.data.tiles.list {
             for sample in &tile.samples {
                 if sample.size == 0 {
@@ -462,7 +495,8 @@ impl<'a> Decoder<'a> {
         let mut size = 0;
         loop {
             size = sample.size.min(size + CHUNK_SIZE);
-            sample.read(meta, &mut self.input, size, &mut self.diag)?;
+            // SAFETY: `DecoderData` has the tiles and their items.
+            unsafe { sample.read(meta, &mut self.input, size, &mut self.diag)? };
             if let Some(header) = parse_sequence_header(sample.data.as_slice(), tile.codec_type) {
                 *has_color = true;
                 self.shared.image()?.set_color(&Nclx {
@@ -556,32 +590,31 @@ impl<'a> Decoder<'a> {
         }
 
         *source_track = Some(color);
-        let shared = self.shared.get();
-        shared.imageIndex = -1;
+        let info = self.shared.info();
+        *info.index = -1;
         let image_count = match color_sample_count {
             Some(count) => count,
             None => color_table.sample_count(&mut self.diag.get())? as usize,
         };
-        shared.imageCount = i32::try_from(image_count).map_err(|_| {
+        *info.count = i32::try_from(image_count).map_err(|_| {
             self.diag.report("Total number of samples exceeds INT_MAX");
             PARSE_FAILED
         })?;
-        let shared = self.shared.get();
-        shared.timescale = color_track.media_timescale.into();
-        shared.durationInTimescales = color_track.media_duration;
-        shared.duration = match color_track.media_timescale {
+        *info.timescale = color_track.media_timescale.into();
+        *info.duration_in_timescales = color_track.media_duration;
+        *info.duration = match color_track.media_timescale {
             0 => 0.0,
             timescale => color_track.media_duration as f64 / f64::from(timescale),
         };
-        shared.repetitionCount = color_track.repetition_count;
-        shared.imageTiming = avifImageTiming {
+        *info.repetition_count = color_track.repetition_count;
+        *info.timing = avifImageTiming {
             timescale: 0,
             pts: 0.0,
             ptsInTimescales: 0,
             duration: 0.0,
             durationInTimescales: 0,
         };
-        shared.alphaPresent = alpha_track.is_some().into();
+        *info.alpha_present = alpha_track.is_some().into();
         let is_premultiplied = alpha_track
             .is_some_and(|(_, track, ..)| color_track.references.contains(b"prem", track.id));
         let image = self.shared.image()?;
@@ -643,19 +676,19 @@ impl<'a> Decoder<'a> {
         )?;
 
         // An image has the timing of a sequence with one second.
-        let shared = self.shared.get();
-        shared.imageIndex = -1;
-        shared.imageCount = 1;
-        shared.imageTiming = avifImageTiming {
+        let info = self.shared.info();
+        *info.index = -1;
+        *info.count = 1;
+        *info.timing = avifImageTiming {
             timescale: 1,
             pts: 0.0,
             ptsInTimescales: 0,
             duration: 1.0,
             durationInTimescales: 1,
         };
-        shared.timescale = 1;
-        shared.duration = 1.0;
-        shared.durationInTimescales = 1;
+        *info.timescale = 1;
+        *info.duration = 1.0;
+        *info.duration_in_timescales = 1;
 
         let Item { width, height, .. } = self.data.meta.items[color];
         for (category, item) in (0..).zip(main_items.0) {
@@ -677,18 +710,18 @@ impl<'a> Decoder<'a> {
         }
 
         let DecoderData { meta, tiles, .. } = &*self.data;
-        let shared = self.shared.get();
+        let info = self.shared.info();
         if meta.items[color].is_progressive {
             // There can be no tile if the caller has changed the content after the parser.
             if let Some(tile) = tiles.list.first() {
-                shared.progressiveState = AVIF_PROGRESSIVE_STATE_AVAILABLE;
+                *info.progressive_state = AVIF_PROGRESSIVE_STATE_AVAILABLE;
                 if tile.samples.len() > 1 {
-                    shared.progressiveState = AVIF_PROGRESSIVE_STATE_ACTIVE;
-                    shared.imageCount = tile.samples.len() as i32;
+                    *info.progressive_state = AVIF_PROGRESSIVE_STATE_ACTIVE;
+                    *info.count = tile.samples.len() as i32;
                 }
             }
         }
-        shared.alphaPresent = alpha.is_some().into();
+        *info.alpha_present = alpha.is_some().into();
         let image = self.shared.image()?;
         image.set_layout(width, height, image.depth);
         image.set_premultiplied(main_items.is_premultiplied(
@@ -886,9 +919,10 @@ impl<'a> Decoder<'a> {
     ) -> Result<Vec<avifItemCategory>, avifResult> {
         const MAX_EXTRA_INPUTS: u32 =
             AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA - AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR;
+        const MAX_INPUTS: usize = 1 + MAX_EXTRA_INPUTS as usize;
 
         let &Item { id, ref inputs, .. } = &self.data.meta.items[transform];
-        // Like in C, the count has 8 bits.
+        // Like in C, the count has 8 bits, so there can be more inputs than it says.
         let count = inputs.len() as u8;
         if count == 0 {
             self.diag
@@ -901,11 +935,11 @@ impl<'a> Decoder<'a> {
             ));
             return Err(PARSE_FAILED);
         }
-        if u32::from(count) > 1 + MAX_EXTRA_INPUTS {
+        if usize::from(count) > MAX_INPUTS {
             return Err(AVIF_RESULT_NOT_IMPLEMENTED);
         }
-        let mut categories = vec_with_capacity(count.into())?;
-        categories.resize(count.into(), AVIF_ITEM_COLOR);
+        let mut categories = vec_with_capacity(MAX_INPUTS)?;
+        categories.resize(MAX_INPUTS, AVIF_ITEM_COLOR);
 
         let color = main_items.get(AVIF_ITEM_COLOR);
         let is_premultiplied =
@@ -968,6 +1002,7 @@ impl<'a> Decoder<'a> {
                 check_codec_type(meta, alpha)?;
             }
         }
+        categories.truncate(count.into());
         Ok(categories)
     }
 
@@ -1345,5 +1380,59 @@ fn check_properties(
     match is_valid {
         AVIF_FALSE => Err(PARSE_FAILED),
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::read::{avifDecoderCreate, avifDecoderDestroy};
+
+    /// The categories of the inputs of a sample transform with the IDs from 1 to `count`. The
+    /// items with `ids` are images, and the first one is the image itself.
+    fn transform_inputs(count: u32, ids: &[u32]) -> Result<Vec<avifItemCategory>, avifResult> {
+        let mut data = Box::<DecoderData>::default();
+        let mut transform = Item::new(1000);
+        transform.inputs = (1..=count).collect();
+        data.meta.items.push(transform);
+        for &id in ids {
+            let mut item = Item::new(id);
+            item.item_type = *b"av01";
+            item.size = 1;
+            data.meta.items.push(item);
+        }
+        // SAFETY: the decoder is valid, and there is no other pointer to it.
+        unsafe {
+            let pointer = avifDecoderCreate();
+            (*pointer).data = Box::into_raw(data);
+            let mut decoder = Decoder::from_raw(pointer).unwrap();
+            let mut main_items = MainItems::default();
+            main_items.set(AVIF_ITEM_COLOR, 1);
+            let result = decoder.find_transform_inputs(0, &mut main_items, false);
+            avifDecoderDestroy(pointer);
+            result
+        }
+    }
+
+    #[test]
+    fn a_sample_transform_has_at_most_three_inputs() {
+        const INPUT_0: avifItemCategory = AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR;
+        let categories = |list: &[avifItemCategory]| Ok(list.to_vec());
+        assert_eq!(transform_inputs(1, &[1]), categories(&[AVIF_ITEM_COLOR]));
+        assert_eq!(
+            transform_inputs(3, &[1, 3, 2]),
+            categories(&[AVIF_ITEM_COLOR, INPUT_0 + 1, INPUT_0])
+        );
+        let error = Err(AVIF_RESULT_NOT_IMPLEMENTED);
+        assert_eq!(transform_inputs(4, &[1]), error);
+        assert_eq!(transform_inputs(33, &[1]), Err(PARSE_FAILED));
+        assert_eq!(transform_inputs(256, &[1]), Err(PARSE_FAILED));
+        // As in C, the count wraps around, and only a fourth input is an error.
+        assert_eq!(
+            transform_inputs(257, &[1, 2]),
+            categories(&[AVIF_ITEM_COLOR])
+        );
+        let error = Err(AVIF_RESULT_INTERNAL_ERROR);
+        assert_eq!(transform_inputs(257, &[1, 2, 4]), error);
     }
 }

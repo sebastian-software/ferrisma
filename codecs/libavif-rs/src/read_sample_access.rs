@@ -434,7 +434,8 @@ pub unsafe fn avif_decoder_tile_headers(
             Some(sample) if tile.codec_type == AVIF_CODEC_TYPE_AV1 => sample,
             _ => return Err(AVIF_RESULT_NOT_IMPLEMENTED),
         };
-        sample.read(meta, &mut input, 0, &mut diag)?;
+        // SAFETY: `DecoderData` has the tiles and their items.
+        unsafe { sample.read(meta, &mut input, 0, &mut diag)? };
         let Some(sequence) = parse_sequence_header(sample.data.as_slice(), tile.codec_type) else {
             return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
         };

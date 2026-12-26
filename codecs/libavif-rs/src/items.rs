@@ -32,7 +32,7 @@ const PARSE_FAILED: avifResult = AVIF_RESULT_BMFF_PARSE_FAILED;
 #[derive(Default)]
 pub(crate) struct Meta {
     pub items: Vec<Item>,
-    /// The content of the `idat` box
+    /// The content of the `idat` box. Items can point to it, so only the parser changes it.
     pub item_data: Vec<u8>,
     /// Zero, if there is no primary item
     pub primary_item_id: u32,
@@ -64,7 +64,8 @@ pub(crate) struct Item {
     has_input_references: bool,
     /// Whether the item has layers, and the decoder may show each of them
     pub is_progressive: bool,
-    /// What was read. An owned buffer has the capacity for the whole item.
+    /// What was read. An owned buffer has the capacity for the whole item. Samples can point
+    /// to the bytes, so only [`Meta::read_item`] changes them.
     pub data: Bytes,
     /// Whether `data` has not all bytes of the item yet
     pub is_data_partial: bool,

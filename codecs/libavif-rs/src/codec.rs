@@ -85,9 +85,12 @@ impl Codec {
     /// Decodes a sample. The planes of `image` stay memory of the codec. The result says
     /// whether an alpha plane has the limited range.
     ///
-    /// The codec keeps pointers to the data of the sample. It can use them in later calls,
-    /// but not when it is destroyed.
-    pub fn decode(
+    /// # Safety
+    ///
+    /// The codec keeps pointers to the data of the sample, so this must stay valid until the
+    /// codec is destroyed. Afterwards, or after the codec has decoded another sample, nothing
+    /// may use samples that are still in `image` or that another image took from there.
+    pub unsafe fn decode(
         &mut self,
         sample: &Sample,
         category: avifItemCategory,

@@ -105,10 +105,11 @@ const CATEGORY_COUNT: usize = AVIF_ITEM_CATEGORY_COUNT as usize;
 /// All tiles of a decoder.
 #[derive(Default)]
 pub(crate) struct Tiles {
+    // The codecs have pointers to the data of the samples.
+    codecs: Vec<Codec>,
     /// The tiles, ordered by category
     pub list: Vec<Tile>,
     pub infos: [TileInfo; CATEGORY_COUNT],
-    codecs: Vec<Codec>,
 }
 
 impl Tiles {
@@ -130,8 +131,8 @@ impl Tiles {
 
     /// Destroys the tiles. This keeps the positions that they had.
     pub fn clear(&mut self) {
-        self.list.clear();
         self.codecs.clear();
+        self.list.clear();
         for info in &mut self.infos {
             *info = TileInfo {
                 first_tile: info.first_tile,

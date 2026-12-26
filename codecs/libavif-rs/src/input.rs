@@ -26,7 +26,8 @@ pub(crate) struct SharedDiagnostics(*mut avifDiagnostics);
 impl SharedDiagnostics {
     /// # Safety
     ///
-    /// `diag` must be valid as long as the result, and its buffer must start with a value.
+    /// `diag` must not be null, and be valid as long as the result. Its buffer must start with
+    /// a value.
     pub unsafe fn new(diag: *mut avifDiagnostics) -> Self {
         Self(diag)
     }
@@ -135,7 +136,7 @@ impl Bytes {
     pub fn as_slice(&self) -> &[u8] {
         match self {
             Self::None => &[],
-            // SAFETY: `borrowed` guarantees it.
+            // SAFETY: `borrowed` or `part` guarantees it.
             Self::Borrowed(BorrowedBytes(bytes)) => unsafe { &**bytes },
             Self::Owned(bytes) => bytes,
         }
@@ -186,7 +187,12 @@ impl Sample {
 
     /// Reads the data, or at least `limit` bytes of it if this is not zero. `meta` has the
     /// item of the sample.
-    pub fn read(
+    ///
+    /// # Safety
+    ///
+    /// The data can be a part of that of the item. So `meta` must stay as long as something
+    /// uses `data`, and only [`Meta::read_item`] may change the data of the item.
+    pub unsafe fn read(
         &mut self,
         meta: &mut Meta,
         input: &mut Input,
@@ -205,8 +211,8 @@ impl Sample {
             let offset = usize::try_from(self.offset).map_err(|_| AVIF_RESULT_BMFF_PARSE_FAILED)?;
             let size = meta.read_item(item, input, offset, size, diag)?.len();
             let item = &meta.items[item];
-            // SAFETY: the decoder destroys its samples before the items, and `read_item` keeps
-            // the bytes of an item where they are.
+            // SAFETY: `read_item` keeps the bytes of an item where they are, and the caller
+            // guarantees the rest.
             self.data = unsafe { item.data.part(offset, size) };
             self.is_partial = item.is_data_partial;
             return Ok(());
@@ -417,9 +423,24 @@ mod tests {
         }
     }
 
-    fn no_diagnostics() -> SharedDiagnostics {
-        // SAFETY: null stands for no diagnostics.
-        unsafe { SharedDiagnostics::new(ptr::null_mut()) }
+    fn no_message() -> avifDiagnostics {
+        // SAFETY: zeros are an empty message.
+        unsafe { core::mem::zeroed() }
+    }
+
+    fn read(
+        sample: &mut Sample,
+        meta: &mut Meta,
+        io: &mut avifIO,
+        limit: usize,
+    ) -> Result<(), avifResult> {
+        let mut diag = no_message();
+        // SAFETY: the reader and the diagnostics are valid until the end of the function. The
+        // tests keep the metadata longer than the sample.
+        unsafe {
+            let diag = &mut SharedDiagnostics::new(&mut diag);
+            sample.read(meta, &mut Input::new(io), limit, diag)
+        }
     }
 
     #[test]
@@ -429,18 +450,15 @@ mod tests {
         item.extents.push(avifExtent { offset: 1, size: 4 });
         let mut meta = Meta::default();
         meta.items.push(item);
-        let mut read = |persistent, offset| {
-            let mut io = io(persistent);
-            // SAFETY: `io` is valid until the end of the closure.
-            let mut input = unsafe { Input::new(&mut io) };
+        let mut sample = |persistent, offset| {
             let mut sample = Sample::in_file(offset, 2);
             sample.item_id = 1;
-            let result = sample.read(&mut meta, &mut input, 0, &mut no_diagnostics());
+            let result = read(&mut sample, &mut meta, &mut io(persistent), 0);
             assert_eq!(result, Ok(()));
             sample
         };
-        let first = read(AVIF_FALSE, 0);
-        let second = read(AVIF_TRUE, 2);
+        let first = sample(AVIF_FALSE, 0);
+        let second = sample(AVIF_TRUE, 2);
         // The second call did not free the bytes of the first one.
         let [first, second] = [&first, &second].map(|sample| sample.data.as_slice());
         assert_eq!((first, second), (&b"12"[..], &b"34"[..]));
@@ -452,18 +470,9 @@ mod tests {
     fn a_sample_of_a_track_is_a_copy_unless_the_reader_keeps_its_memory() {
         for persistent in [AVIF_FALSE, AVIF_TRUE] {
             let mut io = io(persistent);
-            // SAFETY: `io` is valid until the end of the loop body.
-            let mut input = unsafe { Input::new(&mut io) };
             let mut sample = Sample::in_file(2, 3);
             let mut read = |limit| {
-                sample
-                    .read(
-                        &mut Meta::default(),
-                        &mut input,
-                        limit,
-                        &mut no_diagnostics(),
-                    )
-                    .unwrap();
+                read(&mut sample, &mut Meta::default(), &mut io, limit).unwrap();
                 let bytes = sample.data.as_slice();
                 (bytes.to_vec(), sample.has_all_data(), bytes.as_ptr())
             };
@@ -479,11 +488,8 @@ mod tests {
 
     #[test]
     fn a_sample_beyond_the_end_of_the_file_is_truncated() {
-        let mut io = io(AVIF_TRUE);
-        // SAFETY: `io` is valid until the end of the function.
-        let mut input = unsafe { Input::new(&mut io) };
-        let result =
-            Sample::in_file(4, 3).read(&mut Meta::default(), &mut input, 0, &mut no_diagnostics());
+        let mut sample = Sample::in_file(4, 3);
+        let result = read(&mut sample, &mut Meta::default(), &mut io(AVIF_TRUE), 0);
         assert_eq!(result, Err(AVIF_RESULT_TRUNCATED_DATA));
     }
 
@@ -494,5 +500,57 @@ mod tests {
         assert!(!input.can_read());
         assert_eq!(input.size_hint(), 0);
         assert_eq!(input.read(0, 1), Err(AVIF_RESULT_IO_NOT_SET));
+    }
+
+    /// Like `read_file`, but the memory only has values until the next call, and there is
+    /// nothing after the offset that `data` points to.
+    unsafe extern "C" fn read_available(
+        io: *mut avifIO,
+        _: u32,
+        offset: u64,
+        size: usize,
+        out: *mut avifROData,
+    ) -> avifResult {
+        // SAFETY: the test keeps the end valid. The other pointers come from `Input::read`.
+        unsafe {
+            if offset + size as u64 > *(*io).data.cast::<u64>() {
+                return AVIF_RESULT_WAITING_ON_IO;
+            }
+            read_file(io, 0, offset, size, out)
+        }
+    }
+
+    #[test]
+    fn a_layer_keeps_its_bytes_while_the_next_one_waits() {
+        let mut item = Item::new(1);
+        item.size = 4;
+        // The first extent has the first layer.
+        item.extents.push(avifExtent { offset: 1, size: 2 });
+        item.extents.push(avifExtent { offset: 3, size: 2 });
+        let mut meta = Meta::default();
+        meta.items.push(item);
+        let mut end = 3_u64;
+        let end = &raw mut end;
+        let mut io = avifIO {
+            read: Some(read_available),
+            data: end.cast(),
+            ..io(AVIF_FALSE)
+        };
+        let [mut first, mut second] = [0, 2].map(|offset| {
+            let mut sample = Sample::in_file(offset, 2);
+            sample.item_id = 1;
+            sample
+        });
+        assert_eq!(read(&mut first, &mut meta, &mut io, 0), Ok(()));
+        for _ in 0..2 {
+            let result = read(&mut second, &mut meta, &mut io, 0);
+            assert_eq!(result, Err(AVIF_RESULT_WAITING_ON_IO));
+            assert_eq!(first.data.as_slice(), b"12");
+        }
+        // SAFETY: there is no reference to the value.
+        unsafe { *end = 5 };
+        assert_eq!(read(&mut second, &mut meta, &mut io, 0), Ok(()));
+        let [first, second] = [&first, &second].map(|sample| sample.data.as_slice());
+        assert_eq!((first, second), (&b"12"[..], &b"34"[..]));
     }
 }

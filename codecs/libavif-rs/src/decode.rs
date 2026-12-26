@@ -5,8 +5,7 @@
 
 //! The decoder: from the tiles to an image, and the questions about the images.
 
-#![forbid(unsafe_code)]
-#![warn(nonstandard_style, unused, clippy::all)]
+#![warn(nonstandard_style, unused, unsafe_op_in_unsafe_fn, clippy::all)]
 
 use crate::boxes::Nclx;
 use crate::codec::Codec;
@@ -36,7 +35,7 @@ impl Decoder<'_> {
         if !tiles.has_valid_positions() {
             return Err(AVIF_RESULT_INTERNAL_ERROR);
         }
-        let next_index = self.shared.get().imageIndex.wrapping_add(1);
+        let next_index = self.shared.info().index.wrapping_add(1);
         let frame = next_index as u32 as usize;
         if !tiles.has_codecs() {
             self.create_codecs()?;
@@ -70,10 +69,13 @@ impl Decoder<'_> {
                 apply_sample_transform(transform, tiles, self.shared.image()?, &mut self.diag)?;
             }
         }
-        let shared = self.shared.get();
-        shared.imageIndex = next_index;
+        let info = self.shared.info();
+        *info.index = next_index;
         if self.data.source_table().is_some() {
-            shared.imageTiming = self.data.image_timing(shared, next_index as u32)?;
+            image_index(next_index as u32, *info.count)?;
+        }
+        if let Some(timing) = self.data.image_timing(next_index as u32, *info.timescale) {
+            *info.timing = timing;
         }
         Ok(())
     }
@@ -81,32 +83,32 @@ impl Decoder<'_> {
     /// Decodes an image that does not have to be the next one.
     pub fn nth_image(&mut self, frame: u32) -> Result<(), avifResult> {
         self.diag.clear();
-        let shared = self.shared.get();
-        let index = image_index(shared, frame)?;
-        let next_index = shared.imageIndex.wrapping_add(1);
+        let info = self.shared.info();
+        let index = image_index(frame, *info.count)?;
+        let next_index = info.index.wrapping_add(1);
         if index == next_index {
             return self.next_image();
         }
         let tiles = &mut self.data.tiles;
-        if index == shared.imageIndex && tiles.is_frame_decoded() {
+        if index == *info.index && tiles.is_frame_decoded() {
             return Ok(());
         }
         let keyframe = tiles.nearest_keyframe(frame) as i32;
-        if keyframe > next_index || index <= shared.imageIndex {
+        if keyframe > next_index || index <= *info.index {
             // Start again, with the image before the keyframe as the current one.
-            shared.imageIndex = keyframe - 1;
+            *info.index = keyframe - 1;
             tiles.reset_codecs();
         }
         loop {
             self.next_image()?;
-            if self.shared.get().imageIndex == index {
+            if *self.shared.info().index == index {
                 return Ok(());
             }
         }
     }
 
     fn create_codecs(&mut self) -> Result<(), avifResult> {
-        let image_count = self.shared.get().imageCount;
+        let image_count = *self.shared.info().count;
         let DecoderData {
             tiles,
             source,
@@ -131,7 +133,8 @@ impl Decoder<'_> {
                 .samples
                 .get_mut(frame)
                 .ok_or(AVIF_RESULT_NO_IMAGES_REMAINING)?;
-            sample.read(meta, &mut self.input, 0, &mut self.diag)?;
+            // SAFETY: `DecoderData` has the tiles and their items.
+            unsafe { sample.read(meta, &mut self.input, 0, &mut self.diag)? };
         }
         Ok(())
     }
@@ -159,12 +162,15 @@ impl Decoder<'_> {
                 };
             }
             let image = &mut *tile.image;
-            let is_limited_range = codec
-                .decode(sample, category, limits, diag, image)
+            // SAFETY: `Tiles` destroys its codecs before the samples, and a sample with all of
+            // its data does not change. Tiles only share a codec if each image is copied before
+            // the codec has the next sample. If the image of the decoder takes the planes,
+            // nothing here reads them, and the C API says how long the caller can.
+            let is_limited_range = unsafe { codec.decode(sample, category, limits, diag, image) }
                 .map_err(|_| {
-                    diag.report("tile->codec->getNextImage() failed");
-                    decode_error(category)
-                })?;
+                diag.report("tile->codec->getNextImage() failed");
+                decode_error(category)
+            })?;
             if is_limited_range && is_alpha(category) {
                 image
                     .expand_alpha_range()
@@ -308,12 +314,12 @@ fn allocate_target(
             });
         }
     }
-    target
-        .allocate_planes(planes_of(first_tile.category))
-        .map_err(|_| {
-            diag.report("Image allocation failure");
-            AVIF_RESULT_OUT_OF_MEMORY
-        })
+    // SAFETY: the tiles cover the image, and a sample transform only reads it after all of them
+    // are copied.
+    unsafe { target.allocate_planes(planes_of(first_tile.category)) }.map_err(|_| {
+        diag.report("Image allocation failure");
+        AVIF_RESULT_OUT_OF_MEMORY
+    })
 }
 
 /// Copies one of the tiles to its position in the image.
@@ -365,10 +371,12 @@ fn apply_sample_transform(
     }
     let mut result = ImageBox::new(image.width, image.height, transform.depth, image.yuvFormat)?;
     result.set_range(image.yuvRange);
-    result.allocate_planes(match image.alphaPlane.is_null() {
+    let planes = match image.alphaPlane.is_null() {
         true => AVIF_PLANES_YUV,
         false => AVIF_PLANES_ALL,
-    })?;
+    };
+    // SAFETY: the function below writes the samples before the image takes them.
+    unsafe { result.allocate_planes(planes)? };
     transform_samples(transform, tiles, image, &result, diag)?;
     image.steal_planes(&mut result, AVIF_PLANES_ALL);
     Ok(())
@@ -443,33 +451,26 @@ fn transform_samples(
 }
 
 /// The index of an image, if there is one with this number.
-fn image_index(decoder: &avifDecoder, frame: u32) -> Result<i32, avifResult> {
+pub(crate) fn image_index(frame: u32, image_count: i32) -> Result<i32, avifResult> {
     i32::try_from(frame)
         .ok()
-        .filter(|index| *index < decoder.imageCount)
+        .filter(|index| *index < image_count)
         .ok_or(AVIF_RESULT_NO_IMAGES_REMAINING)
 }
 
 impl DecoderData {
-    /// When an image is shown, and how long.
-    pub fn image_timing(
-        &self,
-        decoder: &avifDecoder,
-        frame: u32,
-    ) -> Result<avifImageTiming, avifResult> {
-        image_index(decoder, frame)?;
-        let Some(table) = self.source_table() else {
-            return Ok(decoder.imageTiming);
-        };
+    /// When an image of a track is shown, and how long.
+    pub fn image_timing(&self, frame: u32, timescale: u64) -> Option<avifImageTiming> {
+        let table = self.source_table()?;
         let deltas = (0..frame).map(|image| u64::from(table.image_delta(image)));
         let start = deltas.fold(0, u64::wrapping_add);
         let duration = u64::from(table.image_delta(frame));
-        let seconds = |value: u64| match decoder.timescale {
+        let seconds = |value: u64| match timescale {
             0 => 0.0,
             timescale => value as f64 / timescale as f64,
         };
-        Ok(avifImageTiming {
-            timescale: decoder.timescale,
+        Some(avifImageTiming {
+            timescale,
             pts: seconds(start),
             ptsInTimescales: start,
             duration: seconds(duration),
