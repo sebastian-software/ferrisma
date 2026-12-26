@@ -4,7 +4,7 @@
 
 use super::{ColorPlanes, MIN_PIXELS_PER_BAND, Sample, band_rows};
 use crate::codec_identity_tests::corpus;
-use crate::{Decoder, ReadError, Samples, api, build_yuv_plane, reformat, types};
+use crate::{Decoder, ReadError, Samples, build_yuv_plane, raw};
 use std::fmt::Debug;
 use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -12,16 +12,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// BT.709, FCC, BT.470BG, BT.601, SMPTE 240M, BT.2020 NCL, unspecified, and
 /// chromaticity-derived NCL.
 const MATRICES: [u16; 8] = [1, 4, 5, 6, 7, 9, 2, 12];
-const FORMATS: [types::avifPixelFormat; 3] = [
-    types::AVIF_PIXEL_FORMAT_YUV444,
-    types::AVIF_PIXEL_FORMAT_YUV422,
-    types::AVIF_PIXEL_FORMAT_YUV420,
+const FORMATS: [raw::avifPixelFormat; 3] = [
+    raw::AVIF_PIXEL_FORMAT_YUV444,
+    raw::AVIF_PIXEL_FORMAT_YUV422,
+    raw::AVIF_PIXEL_FORMAT_YUV420,
 ];
 
 /// Owned planes and an `avifImage` header that points into them. As in dav1d's
 /// pictures, the stride padding is never initialized.
 struct Image<T> {
-    header: types::avifImage,
+    header: raw::avifImage,
     planes: [Vec<MaybeUninit<T>>; 4],
 }
 
@@ -30,7 +30,7 @@ struct Shape {
     width: u32,
     height: u32,
     depth: u32,
-    format: types::avifPixelFormat,
+    format: raw::avifPixelFormat,
     matrix: u16,
     full_range: bool,
     alpha: bool,
@@ -52,12 +52,12 @@ fn synthesize<T: Sample + TryFrom<u64, Error: Debug>>(shape: Shape, seed: u64) -
             })
             .collect()
     };
-    let chroma_width = if shape.format == types::AVIF_PIXEL_FORMAT_YUV444 {
+    let chroma_width = if shape.format == raw::AVIF_PIXEL_FORMAT_YUV444 {
         shape.width
     } else {
         shape.width.div_ceil(2)
     };
-    let chroma_height = if shape.format == types::AVIF_PIXEL_FORMAT_YUV420 {
+    let chroma_height = if shape.format == raw::AVIF_PIXEL_FORMAT_YUV420 {
         shape.height.div_ceil(2)
     } else {
         shape.height
@@ -73,7 +73,7 @@ fn synthesize<T: Sample + TryFrom<u64, Error: Debug>>(shape: Shape, seed: u64) -
     let bytes = u32::try_from(size_of::<T>()).unwrap();
     // SAFETY: an all-zero `avifImage` is a valid value of the C struct:
     // numbers, C enums with a zero variant, and null pointers.
-    let mut header: types::avifImage = unsafe { std::mem::zeroed() };
+    let mut header: raw::avifImage = unsafe { std::mem::zeroed() };
     header.width = shape.width;
     header.height = shape.height;
     header.depth = shape.depth;
@@ -96,7 +96,7 @@ fn synthesize<T: Sample + TryFrom<u64, Error: Debug>>(shape: Shape, seed: u64) -
 ///
 /// # Safety
 /// `image` must be a valid image whose planes cover their rows.
-unsafe fn port<T: Sample + Default>(image: &types::avifImage, samples: Samples) -> Vec<T> {
+unsafe fn port<T: Sample + Default>(image: &raw::avifImage, samples: Samples) -> Vec<T> {
     let row = image.width as usize * samples.channels();
     let len = row * image.height as usize;
     // Allocate one extra pixel of slack so libavif's RGB/alpha loops (which
@@ -107,18 +107,18 @@ unsafe fn port<T: Sample + Default>(image: &types::avifImage, samples: Samples) 
     // `rowBytes * height` bytes (plus one pixel of slack), and the caller
     // guarantees `image`.
     unsafe {
-        let mut rgb: types::avifRGBImage = std::mem::zeroed();
-        api::avifRGBImageSetDefaults(&raw mut rgb, std::ptr::from_ref(image));
+        let mut rgb: raw::avifRGBImage = std::mem::zeroed();
+        raw::avifRGBImageSetDefaults(&raw mut rgb, std::ptr::from_ref(image));
         rgb.depth = T::RGB_DEPTH;
         rgb.format = samples.format();
         rgb.alphaPremultiplied = 0;
-        rgb.chromaUpsampling = types::AVIF_CHROMA_UPSAMPLING_NEAREST;
+        rgb.chromaUpsampling = raw::AVIF_CHROMA_UPSAMPLING_NEAREST;
         rgb.maxThreads = 1;
         rgb.pixels = pixels.as_mut_ptr().cast();
         rgb.rowBytes = u32::try_from(row * size_of::<T>()).unwrap();
         assert_eq!(
-            reformat::avifImageYUVToRGB(image, &raw mut rgb),
-            types::AVIF_RESULT_OK
+            raw::avifImageYUVToRGB(image, &raw mut rgb),
+            raw::AVIF_RESULT_OK
         );
     }
     pixels.truncate(len);
@@ -130,7 +130,7 @@ unsafe fn port<T: Sample + Default>(image: &types::avifImage, samples: Samples) 
 /// # Safety
 /// As for [`port`].
 unsafe fn simd<T: Sample + Default>(
-    image: &types::avifImage,
+    image: &raw::avifImage,
     samples: Samples,
     threads: u32,
 ) -> Option<Vec<T>> {
@@ -209,7 +209,7 @@ fn simd_conversion_matches_the_port_on_every_layout() {
 /// reports a violation (docs/fuzzing.md); natively this checks the values.
 #[test]
 fn uninitialized_stride_padding_is_never_read() {
-    fn planes_and_pixels<T>(depth: u32, format: types::avifPixelFormat)
+    fn planes_and_pixels<T>(depth: u32, format: raw::avifPixelFormat)
     where
         T: Sample + Default + PartialEq + Debug + TryFrom<u64, Error: Debug>,
     {
@@ -314,7 +314,7 @@ fn other_images_are_left_to_the_port() {
         width: 40,
         height: 4,
         depth: 8,
-        format: types::AVIF_PIXEL_FORMAT_YUV444,
+        format: raw::AVIF_PIXEL_FORMAT_YUV444,
         matrix: 6,
         full_range: true,
         alpha: true,
@@ -337,7 +337,7 @@ fn other_images_are_left_to_the_port() {
         assert!(!accepts(&image, Samples::Rgba), "matrix {matrix}");
     }
     image.header.matrixCoefficients = 6;
-    image.header.yuvFormat = types::AVIF_PIXEL_FORMAT_YUV400;
+    image.header.yuvFormat = raw::AVIF_PIXEL_FORMAT_YUV400;
     assert!(!accepts(&image, Samples::Rgba));
     image.header.yuvFormat = base.format;
     // A 10-bit header needs the 16-bit output, and the reverse.

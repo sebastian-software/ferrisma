@@ -4,10 +4,42 @@ on:
 permissions:
   contents: read
 jobs:
-  root:
-    uses: ./.github/workflows/avif-root.yml
-    with:
-      tier: nightly
+  # Random comparisons with the original libavif (engine ADR-0027, amendment
+  # 2026-12-26). Each night takes other cases, and AddressSanitizer checks the
+  # same tests once more.
+  oracle:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: macos-26
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: never
+      ORACLE_SCALE: 12
+      ORACLE_SEED: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain
+      - name: Compare with the original libavif
+        run: cargo test --locked --release -p ferrisma-libavif-oracle
+      - name: Compare with the original libavif under AddressSanitizer
+        run: >-
+          cargo test --locked --release -p ferrisma-libavif-oracle
+          --target ${{ matrix.target }} --target-dir target/oracle-asan
+        env:
+          RUSTFLAGS: -Zsanitizer=address --cfg libavif_rs_asan
+          # Some broken files need more memory than there is. Both libraries
+          # report that, but AddressSanitizer stops the program by default.
+          ASAN_OPTIONS: allocator_may_return_null=1
   sharpyuv:
     uses: ./.github/workflows/avif-sharpyuv.yml
     with:
@@ -28,7 +60,7 @@ jobs:
       debug: true
   gate:
     if: always()
-    needs: [root, sharpyuv, dav1d, goldens, simd]
+    needs: [oracle, sharpyuv, dav1d, goldens, simd]
     runs-on: ubuntu-24.04
     env:
       RESULTS: ${{ join(needs.*.result, ' ') }}

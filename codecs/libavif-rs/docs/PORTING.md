@@ -11,27 +11,28 @@ scaling the conversion.
 
 ## Equivalence boundary
 
-Preserve public and internal C ABI contracts, AVIF bytes, error results and
-messages, metadata, image planes, encoder/decoder behavior, I/O callbacks,
-cleanup, and threading behavior. Preserve the complete upstream test tree and
-its feature gates. SharpYUV, the portable dav1d decoder, and portable libaom
-are delivered by the Rust workspace crates `crates/sharpyuv`, `crates/dav1d`,
-and `crates/aom`; the original C builds remain their independent references
-(ADRs 0010 to 0019). The optional engines (libgav1, rav1e, SVT-AV1, full external
-libyuv, and AVM), their adapters, and the experimental Mini, Extended PIXI, and
-AV2 container branches are outside the port since 2026-12-24 (ADR 0007).
-Applications and C/C++ test harnesses remain original
-consumers of the port.
+Preserve AVIF bytes, error results and messages, metadata, image planes,
+encoder/decoder behavior, I/O callbacks, cleanup, and threading behavior.
+libavif has no C interface since 2026-12-26 (ADR 0059): `avif::safe` is what
+must behave like the original. libaom, dav1d, and SharpYUV keep the C ABI for
+their tests until they get the same treatment. Keep the upstream tree unchanged.
+SharpYUV, the portable dav1d decoder, and portable libaom are delivered by the
+Rust workspace crates `crates/sharpyuv`, `crates/dav1d`, and `crates/aom`; the
+original C builds remain their independent references (ADRs 0010 to 0019). The
+optional engines (libgav1, rav1e, SVT-AV1, full external libyuv, and AVM), their
+adapters, and the experimental Mini, Extended PIXI, and AV2 container branches
+are outside the port since 2026-12-24 (ADR 0007). The applications of libavif
+are not ported.
 
 ## Semantic mapping
 
 | Concern | Rule |
 | --- | --- |
-| Layout and ABI | Use C representation, C-width types, and original calling conventions. |
+| Layout and ABI | Where C code calls the port (libaom, dav1d, SharpYUV): C representation, C-width types, and original calling conventions. |
 | Ownership | Keep original allocation/free pairs and callback ownership. |
 | Numbers | Preserve casts, unsigned wrapping, shifts, and floating-point evaluation order. |
 | Text | Keep byte strings, NUL termination, and original diagnostics. |
-| Errors | Keep return values, early exits, and cleanup paths; do not unwind across C. |
+| Errors | Keep error kinds, messages, and early exits; do not unwind across C. |
 | Assertions | Preserve upstream debug/release semantics and document translation differences. |
 | Features | Record the exact preprocessor configuration used for each translation. |
 | Platforms | Validate each platform explicitly; a host build does not prove portability. |
@@ -41,8 +42,10 @@ consumers of the port.
 1. Record exact upstream provenance and verify the untouched snapshot.
 2. Build and execute the original configured C baseline, recording test counts.
 3. Translate all library code for the selected configuration with no C fallback.
-4. Compile and link the Rust implementation through the original headers.
-5. Execute the identical original suite against Rust and compare results/counts.
+4. Compare the port with the original: libavif with the random comparisons in
+   `oracle`, libaom, dav1d, and SharpYUV with C programs linked through the
+   original headers.
+5. Run these comparisons at the same SIMD level on both sides, on each target.
 6. Cover remaining upstream feature configurations and supported platforms.
 7. Record sanitizer, fuzzing, and release verification gaps explicitly, as
    GitHub issues.

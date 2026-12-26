@@ -2,6 +2,8 @@
 
 Status: Accepted (finalized 2026-11-26 as a living record, owner decision)
 
+> **2026-12-26: superseded in part.** libavif has no C interface any more, so no C or C++ program is linked with it and compared under AddressSanitizer. The nightly `oracle` job of `nightly-avif.yml` runs the comparison of `avif::safe` with the original under AddressSanitizer instead, see [ADR 0059](0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md). The rules for the runtime stay for the C programs that test libaom, dav1d, and sharpyuv.
+
 The host AppleClang runtime uses an Apple-specific ABI guard, while Rust's
 instrumentation uses the standard ASan v8 guard. Compile native parity consumers
 with LLVM 16 and link both implementations to the selected Rust nightly's v8

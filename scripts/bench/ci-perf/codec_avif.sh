@@ -394,7 +394,7 @@ record = {
                   "source": "codecs/libavif-rs/upstream/dav1d (tracked snapshot)",
                   "meson_flags": dav1d,
                   "config": defines(work / "dav1d-release/config.h", r"(?:HAVE_ASM|ARCH_\w+|CONFIG_\w+|HAVE_AVX512ICL|HAVE_DOTPROD|HAVE_I8MM|HAVE_SVE2?)")},
-        "repo_tooling": ("not reused: tools/build_aom.py and tools/build.py build the portable "
+        "repo_tooling": ("not reused: tools/build_aom.py builds the portable "
                          "AOM_TARGET_CPU=generic, -ffp-contract=off oracle (no SIMD); this script "
                          "builds the upstream release configuration instead"),
         "compiler": cc,

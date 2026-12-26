@@ -2,107 +2,17 @@
 // SPDX-License-Identifier: BSD-2-Clause
 
 // Ported from upstream/libavif/src/reformat_libsharpyuv.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+// Pointer validity and bounds follow the original headers.
+
+use sharpyuv::{
+    kSharpYuvRangeFull, kSharpYuvRangeLimited, SharpYuvColorSpace, SharpYuvComputeConversionMatrix,
+    SharpYuvConversionMatrix, SharpYuvConvertWithOptions, SharpYuvOptions, SharpYuvOptionsInit,
+    SharpYuvTransferFunctionType,
+};
 
 use crate::types::*;
 
-extern "C" {
-    #[cfg_attr(
-        not(feature = "c-abi"),
-        link_name = "ferrisma_SharpYuvOptionsInitInternal"
-    )]
-    fn SharpYuvOptionsInitInternal(
-        _: *const SharpYuvConversionMatrix,
-        _: *mut SharpYuvOptions,
-        _: i32,
-    ) -> i32;
-    #[cfg_attr(
-        not(feature = "c-abi"),
-        link_name = "ferrisma_SharpYuvConvertWithOptions"
-    )]
-    fn SharpYuvConvertWithOptions(
-        r_ptr: *const core::ffi::c_void,
-        g_ptr: *const core::ffi::c_void,
-        b_ptr: *const core::ffi::c_void,
-        rgb_step: i32,
-        rgb_stride: i32,
-        rgb_bit_depth: i32,
-        y_ptr: *mut core::ffi::c_void,
-        y_stride: i32,
-        u_ptr: *mut core::ffi::c_void,
-        u_stride: i32,
-        v_ptr: *mut core::ffi::c_void,
-        v_stride: i32,
-        yuv_bit_depth: i32,
-        width: i32,
-        height: i32,
-        options: *const SharpYuvOptions,
-    ) -> i32;
-    #[cfg_attr(
-        not(feature = "c-abi"),
-        link_name = "ferrisma_SharpYuvComputeConversionMatrix"
-    )]
-    fn SharpYuvComputeConversionMatrix(
-        yuv_color_space: *const SharpYuvColorSpace,
-        matrix: *mut SharpYuvConversionMatrix,
-    );
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct SharpYuvOptions {
-    pub yuv_matrix: *const SharpYuvConversionMatrix,
-    pub transfer_type: SharpYuvTransferFunctionType,
-}
-pub type SharpYuvTransferFunctionType = u32;
-pub const kSharpYuvTransferFunctionNum: SharpYuvTransferFunctionType = 19;
-pub const kSharpYuvTransferFunctionHlg: SharpYuvTransferFunctionType = 18;
-pub const kSharpYuvTransferFunctionSmpte428: SharpYuvTransferFunctionType = 17;
-pub const kSharpYuvTransferFunctionSmpte2084: SharpYuvTransferFunctionType = 16;
-pub const kSharpYuvTransferFunctionBt2020_12Bit: SharpYuvTransferFunctionType = 15;
-pub const kSharpYuvTransferFunctionBt2020_10Bit: SharpYuvTransferFunctionType = 14;
-pub const kSharpYuvTransferFunctionSrgb: SharpYuvTransferFunctionType = 13;
-pub const kSharpYuvTransferFunctionBt1361: SharpYuvTransferFunctionType = 12;
-pub const kSharpYuvTransferFunctionIec61966: SharpYuvTransferFunctionType = 11;
-pub const kSharpYuvTransferFunctionLog100_Sqrt10: SharpYuvTransferFunctionType = 10;
-pub const kSharpYuvTransferFunctionLog100: SharpYuvTransferFunctionType = 9;
-pub const kSharpYuvTransferFunctionLinear: SharpYuvTransferFunctionType = 8;
-pub const kSharpYuvTransferFunctionSmpte240: SharpYuvTransferFunctionType = 7;
-pub const kSharpYuvTransferFunctionBt601: SharpYuvTransferFunctionType = 6;
-pub const kSharpYuvTransferFunctionBt470Bg: SharpYuvTransferFunctionType = 5;
-pub const kSharpYuvTransferFunctionBt470M: SharpYuvTransferFunctionType = 4;
-pub const kSharpYuvTransferFunctionBt709: SharpYuvTransferFunctionType = 1;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct SharpYuvConversionMatrix {
-    pub rgb_to_y: [i32; 4],
-    pub rgb_to_u: [i32; 4],
-    pub rgb_to_v: [i32; 4],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct SharpYuvColorSpace {
-    pub kr: f32,
-    pub kb: f32,
-    pub bit_depth: i32,
-    pub range: SharpYuvRange,
-}
-pub type SharpYuvRange = u32;
-pub const kSharpYuvRangeLimited: SharpYuvRange = 1;
-pub const kSharpYuvRangeFull: SharpYuvRange = 0;
-pub const SHARPYUV_VERSION: i32 = ((4) << 16) | 2;
-#[inline]
-unsafe extern "C" fn SharpYuvOptionsInit(
-    yuv_matrix: *const SharpYuvConversionMatrix,
-    options: *mut SharpYuvOptions,
-) -> i32 {
-    SharpYuvOptionsInitInternal(yuv_matrix, options, SHARPYUV_VERSION)
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifImageRGBToYUVLibSharpYUV"
-)]
-pub unsafe extern "C" fn avifImageRGBToYUVLibSharpYUV(
+pub unsafe fn avifImageRGBToYUVLibSharpYUV(
     image: *mut avifImage,
     rgb: *const avifRGBImage,
     state: *const avifReformatState,
@@ -118,11 +28,11 @@ pub unsafe extern "C" fn avifImageRGBToYUVLibSharpYUV(
         kr: (*state).yuv.kr,
         kb: (*state).yuv.kb,
         bit_depth: (*image).depth as i32,
-        range: (if (*state).yuv.range == AVIF_RANGE_LIMITED {
-            kSharpYuvRangeLimited as i32
+        range: if (*state).yuv.range == AVIF_RANGE_LIMITED {
+            kSharpYuvRangeLimited
         } else {
-            kSharpYuvRangeFull as i32
-        }) as SharpYuvRange,
+            kSharpYuvRangeFull
+        },
     };
     let mut matrix: SharpYuvConversionMatrix = SharpYuvConversionMatrix {
         rgb_to_y: [0; 4],

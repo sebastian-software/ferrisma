@@ -5,11 +5,9 @@ use std::mem::offset_of;
 use std::ptr::{null, NonNull};
 use std::slice;
 
-use avif::types::*;
-
+use crate::c::*;
 use crate::{Look, Plane};
 
-#[allow(improper_ctypes)] // The data of the port behind a pointer is not C.
 extern "C" {
     fn oracle_layout(count: *mut usize) -> *const usize;
 
@@ -94,8 +92,7 @@ macro_rules! layout {
     };
 }
 
-/// The declarations of the port must describe the objects of the original, and the functions
-/// here must not be those of the port.
+/// The declarations in [`c`](crate::c) must describe the objects of the original.
 pub fn check_declarations() {
     let expected = layout! {
         avifImage { width height depth yuvFormat yuvRange yuvChromaSamplePosition yuvPlanes yuvRowBytes imageOwnsYUVPlanes alphaPlane alphaRowBytes imageOwnsAlphaPlane alphaPremultiplied icc colorPrimaries transferCharacteristics matrixCoefficients clli transformFlags pasp clap irot imir exif xmp properties numProperties gainMap }
@@ -119,14 +116,9 @@ pub fn check_declarations() {
         slice::from_raw_parts(start, count)
     };
     assert_eq!(original.len(), expected.len());
-    for ((structure, field, port), original) in expected.into_iter().zip(original) {
-        assert_eq!(port, *original, "{structure} {field}");
+    for ((structure, field, declared), original) in expected.into_iter().zip(original) {
+        assert_eq!(declared, *original, "{structure} {field}");
     }
-    // This happens with the feature `c-abi` of the port, which exports the same names.
-    assert_ne!(
-        avifDecoderParse as *const () as usize,
-        avif::read::avifDecoderParse as *const () as usize
-    );
 }
 
 /// The message of a function that failed.

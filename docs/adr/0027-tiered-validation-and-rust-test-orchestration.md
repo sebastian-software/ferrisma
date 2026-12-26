@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-10
-- **Last reviewed:** 2026-12-24
+- **Last reviewed:** 2026-12-26
 - **Supersedes:** The cadence requirement in [0026](0026-codecs-in-one-repository-and-workspace.md), decision 7; the ordinary PR C++ oracle and every-change local macOS requirements in JXL's imported ADR-0002 and PR #61, as described below
 - **Superseded in part by:** [0041](0041-v1-quality-gate-equivalence-with-the-ported-original.md) (the binding platforms for the v1.0 quality gate)
 - **Related:** [0025](0025-codec-selection-reference-conformance-and-image-scope.md), [0026](0026-codecs-in-one-repository-and-workspace.md)
@@ -357,3 +357,4 @@ measured, a supported host changes, or fixture and live oracle results diverge.
 - 2026-12-18 — Recorded in Decision that Ferrisma validates its pinned workspace crate combination and three-tier CI matrix rather than upstream `libavif`'s C dependency-version grid or CMake matrix (`#151`, `#153` closed `wontfix`; platform expansion follows `#627`, `#158`, `#159`).
 - 2026-12-20 — Increased Linux JXL sanitized deep sharding from 8 to 16 shards (`codecs/libjxl-rs/tools/check.py`, `max-parallel: 16` in `.github/workflows/jxl-check.yml`) after `deep.yml` run [50539659614](https://github.com/sebastian-software/ferrisma/actions/runs/50539659614) observed sanitized deep shards `3/8` (320 min), `4/8` (321 min), and `7/8` (325 min) approaching the 330-minute timeout and shard `6/8` timing out at 330 min on its 10th of 11 runner-gate tests.
 - 2026-12-24 — `avif-root.yml` runs one configuration, because the optional features of `ferrisma-libavif` are removed ([libavif-rs ADR 0007](../../codecs/libavif-rs/docs/adr/0007-optional-codec-boundaries.md)): daily Release and Debug parity on Linux and `macos-26` plus Linux AddressSanitizer parity, weekly macOS AddressSanitizer parity. `linux-asan-deep` only tested removed engines. `macos-production-nightly` repeated the Release half of `macos-nightly` and is gone too.
+- 2026-12-26 — libavif has no C interface any more ([libavif-rs ADR 0059](../../codecs/libavif-rs/docs/adr/0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md)), so the runs that linked C and C++ programs with it are gone: `avif-root.yml` (nightly parity and ASan, weekly macOS ASan), `avif-fuzztest.yml`, `avif-mp4box-golden.yml`, and `avif-compliance-warden.yml`. The nightly job `oracle` in `nightly-avif.yml` replaces them with random comparisons with the original on Linux x86-64, Linux ARM64, and `macos-26`, once normally and once under AddressSanitizer; ordinary pull requests run the same tests with fewer cases. `avif-deep` and `avif-sanitizers` stay in the deep tier.

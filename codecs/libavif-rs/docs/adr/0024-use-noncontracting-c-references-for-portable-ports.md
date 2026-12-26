@@ -2,6 +2,8 @@
 
 Status: Accepted (finalized 2026-11-26 as a living record, owner decision; last reviewed 2026-12-18)
 
+> **2026-12-26: the tools for libavif are gone.** `tools/build.py`, `tools/validate_root_profile.py`, `tools/check_abi.py`, and `tools/root_production.py` are removed together with the C interface of libavif, see [ADR 0059](0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md). The rule stays: `oracle/build.rs` builds the original libavif with `-ffp-contract=off`.
+
 Set `-ffp-contract=off` explicitly in the primary original C reference and
 original C test consumers, using pinned Clang (Apple Clang on macOS, Clang on
 Linux, and `clang-cl` with `-ffp-contract=off` on Windows MSVC when `#159`

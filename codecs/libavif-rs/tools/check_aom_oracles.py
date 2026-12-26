@@ -36,7 +36,7 @@ import xml.etree.ElementTree as ET
 import aom_manifest
 from aom_reference import PREFIX, reference_archive
 from build_aom import library_entries, test_names
-from check_abi import compiler_flags
+from abi_probe import compiler_flags
 from check_aom_linkage import consumer_owners
 
 ROOT = Path(__file__).resolve().parents[1]

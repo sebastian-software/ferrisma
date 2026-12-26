@@ -6,23 +6,13 @@
 
 use crate::types::*;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifImageRGBToYUVLibYUV"
-)]
-pub unsafe extern "C" fn avifImageRGBToYUVLibYUV(
+pub unsafe fn avifImageRGBToYUVLibYUV(
     image: *mut avifImage,
     rgb: *const avifRGBImage,
 ) -> avifResult {
     AVIF_RESULT_NOT_IMPLEMENTED
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifImageYUVToRGBLibYUV"
-)]
-pub unsafe extern "C" fn avifImageYUVToRGBLibYUV(
+pub unsafe fn avifImageYUVToRGBLibYUV(
     image: *const avifImage,
     rgb: *mut avifRGBImage,
     reformatAlpha: avifBool,
@@ -31,34 +21,15 @@ pub unsafe extern "C" fn avifImageYUVToRGBLibYUV(
     *alphaReformattedWithLibYUV = AVIF_FALSE;
     AVIF_RESULT_NOT_IMPLEMENTED
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifRGBImagePremultiplyAlphaLibYUV"
-)]
-pub unsafe extern "C" fn avifRGBImagePremultiplyAlphaLibYUV(rgb: *mut avifRGBImage) -> avifResult {
+pub unsafe fn avifRGBImagePremultiplyAlphaLibYUV(rgb: *mut avifRGBImage) -> avifResult {
     AVIF_RESULT_NOT_IMPLEMENTED
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifRGBImageUnpremultiplyAlphaLibYUV"
-)]
-pub unsafe extern "C" fn avifRGBImageUnpremultiplyAlphaLibYUV(
-    rgb: *mut avifRGBImage,
-) -> avifResult {
+pub unsafe fn avifRGBImageUnpremultiplyAlphaLibYUV(rgb: *mut avifRGBImage) -> avifResult {
     AVIF_RESULT_NOT_IMPLEMENTED
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifRGBImageToF16LibYUV"
-)]
-pub unsafe extern "C" fn avifRGBImageToF16LibYUV(rgb: *mut avifRGBImage) -> avifResult {
+pub unsafe fn avifRGBImageToF16LibYUV(rgb: *mut avifRGBImage) -> avifResult {
     AVIF_RESULT_NOT_IMPLEMENTED
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifLibYUVVersion")]
-pub unsafe extern "C" fn avifLibYUVVersion() -> u32 {
+pub unsafe fn avifLibYUVVersion() -> u32 {
     0
 }

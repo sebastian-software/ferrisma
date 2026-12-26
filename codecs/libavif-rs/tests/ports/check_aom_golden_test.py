@@ -1,7 +1,6 @@
 """Unit tests for the fail-closed C-equivalence AOM golden gate (issue #502, ADR 0059)."""
 from __future__ import annotations
 
-import argparse
 import contextlib
 import copy
 import io
@@ -505,12 +504,6 @@ class HostProfileTest(unittest.TestCase):
                     return_value='rustc 1.99.0\nhost: aarch64-unknown-linux-musl\n',
                 ):
             self.assertEqual(golden_mod.host_profile('release'), 'linux-aarch64-musl-release')
-
-    def test_build_c_encoder_rejects_unknown_triple_without_explicit_references(self):
-        args = argparse.Namespace(c_baseline=None, c_aom=None, c_references=None)
-        with self.assertRaises(SystemExit) as ctx:
-            golden_mod.build_c_encoder(args, 'linux', None)
-        self.assertIn('--c-references', str(ctx.exception))
 
     def test_windows_host_profile_and_encoder_binary_suffix(self):
         with mock.patch.object(golden_mod.platform, 'system', return_value='Windows'), \

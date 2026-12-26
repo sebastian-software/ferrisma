@@ -26,7 +26,7 @@ use crate::libyuv::scale_common::{
 use libc::{free, malloc, memset};
 
 #[inline]
-unsafe extern "C" fn Abs(v: i32) -> i32 {
+unsafe fn Abs(v: i32) -> i32 {
     if v >= 0 {
         v
     } else {
@@ -34,7 +34,7 @@ unsafe extern "C" fn Abs(v: i32) -> i32 {
     }
 }
 #[inline]
-unsafe extern "C" fn SumPixels(iboxwidth: i32, src_ptr: *const u16) -> u32 {
+unsafe fn SumPixels(iboxwidth: i32, src_ptr: *const u16) -> u32 {
     let mut sum: u32 = 0;
     let mut x: i32 = 0;
     x = 0;
@@ -45,7 +45,7 @@ unsafe extern "C" fn SumPixels(iboxwidth: i32, src_ptr: *const u16) -> u32 {
     sum
 }
 #[inline]
-unsafe extern "C" fn SumPixels_16(iboxwidth: i32, src_ptr: *const u32) -> u32 {
+unsafe fn SumPixels_16(iboxwidth: i32, src_ptr: *const u32) -> u32 {
     let mut sum: u32 = 0;
     let mut x: i32 = 0;
     x = 0;
@@ -55,7 +55,7 @@ unsafe extern "C" fn SumPixels_16(iboxwidth: i32, src_ptr: *const u32) -> u32 {
     }
     sum
 }
-unsafe extern "C" fn ScaleAddCols2_C(
+unsafe fn ScaleAddCols2_C(
     dst_width: i32,
     boxheight: i32,
     mut x: i32,
@@ -92,7 +92,7 @@ unsafe extern "C" fn ScaleAddCols2_C(
         i += 1;
     }
 }
-unsafe extern "C" fn ScaleAddCols2_16_C(
+unsafe fn ScaleAddCols2_16_C(
     dst_width: i32,
     boxheight: i32,
     mut x: i32,
@@ -129,7 +129,7 @@ unsafe extern "C" fn ScaleAddCols2_16_C(
         i += 1;
     }
 }
-unsafe extern "C" fn ScaleAddCols0_C(
+unsafe fn ScaleAddCols0_C(
     dst_width: i32,
     boxheight: i32,
     x: i32,
@@ -148,7 +148,7 @@ unsafe extern "C" fn ScaleAddCols0_C(
         i += 1;
     }
 }
-unsafe extern "C" fn ScaleAddCols1_C(
+unsafe fn ScaleAddCols1_C(
     dst_width: i32,
     boxheight: i32,
     mut x: i32,
@@ -170,7 +170,7 @@ unsafe extern "C" fn ScaleAddCols1_C(
         i += 1;
     }
 }
-unsafe extern "C" fn ScaleAddCols1_16_C(
+unsafe fn ScaleAddCols1_16_C(
     dst_width: i32,
     boxheight: i32,
     mut x: i32,
@@ -191,7 +191,7 @@ unsafe extern "C" fn ScaleAddCols1_16_C(
         i += 1;
     }
 }
-unsafe extern "C" fn ScalePlaneBox(
+unsafe fn ScalePlaneBox(
     mut src_width: i32,
     src_height: i32,
     dst_width: i32,
@@ -217,25 +217,16 @@ unsafe extern "C" fn ScalePlaneBox(
     if row16.is_null() {
         return 1;
     }
-    let ScaleAddCols: Option<unsafe extern "C" fn(i32, i32, i32, i32, *const u16, *mut u8) -> ()> =
+    let ScaleAddCols: Option<unsafe fn(i32, i32, i32, i32, *const u16, *mut u8) -> ()> =
         if dx & 0xffff != 0 {
-            Some(
-                ScaleAddCols2_C
-                    as unsafe extern "C" fn(i32, i32, i32, i32, *const u16, *mut u8) -> (),
-            )
+            Some(ScaleAddCols2_C as unsafe fn(i32, i32, i32, i32, *const u16, *mut u8) -> ())
         } else if dx != 0x10000 {
-            Some(
-                ScaleAddCols1_C
-                    as unsafe extern "C" fn(i32, i32, i32, i32, *const u16, *mut u8) -> (),
-            )
+            Some(ScaleAddCols1_C as unsafe fn(i32, i32, i32, i32, *const u16, *mut u8) -> ())
         } else {
-            Some(
-                ScaleAddCols0_C
-                    as unsafe extern "C" fn(i32, i32, i32, i32, *const u16, *mut u8) -> (),
-            )
+            Some(ScaleAddCols0_C as unsafe fn(i32, i32, i32, i32, *const u16, *mut u8) -> ())
         };
-    let ScaleAddRow: Option<unsafe extern "C" fn(*const u8, *mut u16, i32) -> ()> =
-        Some(ScaleAddRow_C as unsafe extern "C" fn(*const u8, *mut u16, i32) -> ());
+    let ScaleAddRow: Option<unsafe fn(*const u8, *mut u16, i32) -> ()> =
+        Some(ScaleAddRow_C as unsafe fn(*const u8, *mut u16, i32) -> ());
     j = 0;
     while j < dst_height {
         let mut boxheight: i32 = 0;
@@ -272,7 +263,7 @@ unsafe extern "C" fn ScalePlaneBox(
     row16 = core::ptr::null_mut();
     0
 }
-unsafe extern "C" fn ScalePlaneBox_16(
+unsafe fn ScalePlaneBox_16(
     mut src_width: i32,
     src_height: i32,
     dst_width: i32,
@@ -298,20 +289,14 @@ unsafe extern "C" fn ScalePlaneBox_16(
     if row32.is_null() {
         return 1;
     }
-    let ScaleAddCols: Option<unsafe extern "C" fn(i32, i32, i32, i32, *const u32, *mut u16) -> ()> =
+    let ScaleAddCols: Option<unsafe fn(i32, i32, i32, i32, *const u32, *mut u16) -> ()> =
         if dx & 0xffff != 0 {
-            Some(
-                ScaleAddCols2_16_C
-                    as unsafe extern "C" fn(i32, i32, i32, i32, *const u32, *mut u16) -> (),
-            )
+            Some(ScaleAddCols2_16_C as unsafe fn(i32, i32, i32, i32, *const u32, *mut u16) -> ())
         } else {
-            Some(
-                ScaleAddCols1_16_C
-                    as unsafe extern "C" fn(i32, i32, i32, i32, *const u32, *mut u16) -> (),
-            )
+            Some(ScaleAddCols1_16_C as unsafe fn(i32, i32, i32, i32, *const u32, *mut u16) -> ())
         };
-    let ScaleAddRow: Option<unsafe extern "C" fn(*const u16, *mut u32, i32) -> ()> =
-        Some(ScaleAddRow_16_C as unsafe extern "C" fn(*const u16, *mut u32, i32) -> ());
+    let ScaleAddRow: Option<unsafe fn(*const u16, *mut u32, i32) -> ()> =
+        Some(ScaleAddRow_16_C as unsafe fn(*const u16, *mut u32, i32) -> ());
     j = 0;
     while j < dst_height {
         let mut boxheight: i32 = 0;
@@ -348,7 +333,7 @@ unsafe extern "C" fn ScalePlaneBox_16(
     row32 = core::ptr::null_mut();
     0
 }
-unsafe extern "C" fn ScalePlaneBilinearDown(
+unsafe fn ScalePlaneBilinearDown(
     mut src_width: i32,
     src_height: i32,
     dst_width: i32,
@@ -370,17 +355,14 @@ unsafe extern "C" fn ScalePlaneBilinearDown(
     }
     let max_y: i32 = (src_height - 1) << 16;
     let mut j: i32 = 0;
-    let ScaleFilterCols: Option<unsafe extern "C" fn(*mut u8, *const u8, i32, i32, i32) -> ()> =
+    let ScaleFilterCols: Option<unsafe fn(*mut u8, *const u8, i32, i32, i32) -> ()> =
         if src_width >= 32768 {
-            Some(
-                ScaleFilterCols64_C
-                    as unsafe extern "C" fn(*mut u8, *const u8, i32, i32, i32) -> (),
-            )
+            Some(ScaleFilterCols64_C as unsafe fn(*mut u8, *const u8, i32, i32, i32) -> ())
         } else {
-            Some(ScaleFilterCols_C as unsafe extern "C" fn(*mut u8, *const u8, i32, i32, i32) -> ())
+            Some(ScaleFilterCols_C as unsafe fn(*mut u8, *const u8, i32, i32, i32) -> ())
         };
-    let InterpolateRow: Option<unsafe extern "C" fn(*mut u8, *const u8, isize, i32, i32) -> ()> =
-        Some(InterpolateRow_C as unsafe extern "C" fn(*mut u8, *const u8, isize, i32, i32) -> ());
+    let InterpolateRow: Option<unsafe fn(*mut u8, *const u8, isize, i32, i32) -> ()> =
+        Some(InterpolateRow_C as unsafe fn(*mut u8, *const u8, isize, i32, i32) -> ());
     ScaleSlope(
         src_width, src_height, dst_width, dst_height, filtering, &mut x, &mut y, &mut dx, &mut dy,
     );
@@ -416,7 +398,7 @@ unsafe extern "C" fn ScalePlaneBilinearDown(
     row = core::ptr::null_mut();
     0
 }
-unsafe extern "C" fn ScalePlaneBilinearDown_16(
+unsafe fn ScalePlaneBilinearDown_16(
     mut src_width: i32,
     src_height: i32,
     dst_width: i32,
@@ -438,23 +420,14 @@ unsafe extern "C" fn ScalePlaneBilinearDown_16(
     }
     let max_y: i32 = (src_height - 1) << 16;
     let mut j: i32 = 0;
-    let ScaleFilterCols: Option<unsafe extern "C" fn(*mut u16, *const u16, i32, i32, i32) -> ()> =
+    let ScaleFilterCols: Option<unsafe fn(*mut u16, *const u16, i32, i32, i32) -> ()> =
         if src_width >= 32768 {
-            Some(
-                ScaleFilterCols64_16_C
-                    as unsafe extern "C" fn(*mut u16, *const u16, i32, i32, i32) -> (),
-            )
+            Some(ScaleFilterCols64_16_C as unsafe fn(*mut u16, *const u16, i32, i32, i32) -> ())
         } else {
-            Some(
-                ScaleFilterCols_16_C
-                    as unsafe extern "C" fn(*mut u16, *const u16, i32, i32, i32) -> (),
-            )
+            Some(ScaleFilterCols_16_C as unsafe fn(*mut u16, *const u16, i32, i32, i32) -> ())
         };
-    let InterpolateRow: Option<unsafe extern "C" fn(*mut u16, *const u16, isize, i32, i32) -> ()> =
-        Some(
-            InterpolateRow_16_C
-                as unsafe extern "C" fn(*mut u16, *const u16, isize, i32, i32) -> (),
-        );
+    let InterpolateRow: Option<unsafe fn(*mut u16, *const u16, isize, i32, i32) -> ()> =
+        Some(InterpolateRow_16_C as unsafe fn(*mut u16, *const u16, isize, i32, i32) -> ());
     ScaleSlope(
         src_width, src_height, dst_width, dst_height, filtering, &mut x, &mut y, &mut dx, &mut dy,
     );
@@ -496,7 +469,7 @@ unsafe extern "C" fn ScalePlaneBilinearDown_16(
     row = core::ptr::null_mut();
     0
 }
-unsafe extern "C" fn ScalePlaneBilinearUp(
+unsafe fn ScalePlaneBilinearUp(
     mut src_width: i32,
     src_height: i32,
     dst_width: i32,
@@ -513,28 +486,26 @@ unsafe extern "C" fn ScalePlaneBilinearUp(
     let mut dx: i32 = 0;
     let mut dy: i32 = 0;
     let max_y: i32 = (src_height - 1) << 16;
-    let InterpolateRow: Option<unsafe extern "C" fn(*mut u8, *const u8, isize, i32, i32) -> ()> =
-        Some(InterpolateRow_C as unsafe extern "C" fn(*mut u8, *const u8, isize, i32, i32) -> ());
-    let mut ScaleFilterCols: Option<unsafe extern "C" fn(*mut u8, *const u8, i32, i32, i32) -> ()> =
+    let InterpolateRow: Option<unsafe fn(*mut u8, *const u8, isize, i32, i32) -> ()> =
+        Some(InterpolateRow_C as unsafe fn(*mut u8, *const u8, isize, i32, i32) -> ());
+    let mut ScaleFilterCols: Option<unsafe fn(*mut u8, *const u8, i32, i32, i32) -> ()> =
         if filtering != 0 {
-            Some(ScaleFilterCols_C as unsafe extern "C" fn(*mut u8, *const u8, i32, i32, i32) -> ())
+            Some(ScaleFilterCols_C as unsafe fn(*mut u8, *const u8, i32, i32, i32) -> ())
         } else {
-            Some(ScaleCols_C as unsafe extern "C" fn(*mut u8, *const u8, i32, i32, i32) -> ())
+            Some(ScaleCols_C as unsafe fn(*mut u8, *const u8, i32, i32, i32) -> ())
         };
     ScaleSlope(
         src_width, src_height, dst_width, dst_height, filtering, &mut x, &mut y, &mut dx, &mut dy,
     );
     src_width = Abs(src_width);
     if filtering != 0 && src_width >= 32768 {
-        ScaleFilterCols = Some(
-            ScaleFilterCols64_C as unsafe extern "C" fn(*mut u8, *const u8, i32, i32, i32) -> (),
-        )
-            as Option<unsafe extern "C" fn(*mut u8, *const u8, i32, i32, i32) -> ()>;
+        ScaleFilterCols =
+            Some(ScaleFilterCols64_C as unsafe fn(*mut u8, *const u8, i32, i32, i32) -> ())
+                as Option<unsafe fn(*mut u8, *const u8, i32, i32, i32) -> ()>;
     }
     if filtering as u64 == 0 && src_width * 2 == dst_width && x < 0x8000 {
-        ScaleFilterCols =
-            Some(ScaleColsUp2_C as unsafe extern "C" fn(*mut u8, *const u8, i32, i32, i32) -> ())
-                as Option<unsafe extern "C" fn(*mut u8, *const u8, i32, i32, i32) -> ()>;
+        ScaleFilterCols = Some(ScaleColsUp2_C as unsafe fn(*mut u8, *const u8, i32, i32, i32) -> ())
+            as Option<unsafe fn(*mut u8, *const u8, i32, i32, i32) -> ()>;
     }
     if y > max_y {
         y = max_y;
@@ -603,7 +574,7 @@ unsafe extern "C" fn ScalePlaneBilinearUp(
     row = core::ptr::null_mut();
     0
 }
-unsafe extern "C" fn ScalePlaneUp2_Linear(
+unsafe fn ScalePlaneUp2_Linear(
     src_width: i32,
     src_height: i32,
     dst_width: i32,
@@ -613,8 +584,8 @@ unsafe extern "C" fn ScalePlaneUp2_Linear(
     src_ptr: *const u8,
     mut dst_ptr: *mut u8,
 ) {
-    let ScaleRowUp: Option<unsafe extern "C" fn(*const u8, *mut u8, i32) -> ()> =
-        Some(ScaleRowUp2_Linear_Any_C as unsafe extern "C" fn(*const u8, *mut u8, i32) -> ());
+    let ScaleRowUp: Option<unsafe fn(*const u8, *mut u8, i32) -> ()> =
+        Some(ScaleRowUp2_Linear_Any_C as unsafe fn(*const u8, *mut u8, i32) -> ());
     let mut i: i32 = 0;
     let mut y: i32 = 0;
     let mut dy: i32 = 0;
@@ -640,7 +611,7 @@ unsafe extern "C" fn ScalePlaneUp2_Linear(
         }
     };
 }
-unsafe extern "C" fn ScalePlaneUp2_Bilinear(
+unsafe fn ScalePlaneUp2_Bilinear(
     src_width: i32,
     src_height: i32,
     dst_width: i32,
@@ -650,11 +621,8 @@ unsafe extern "C" fn ScalePlaneUp2_Bilinear(
     mut src_ptr: *const u8,
     mut dst_ptr: *mut u8,
 ) {
-    let Scale2RowUp: Option<unsafe extern "C" fn(*const u8, isize, *mut u8, isize, i32) -> ()> =
-        Some(
-            ScaleRowUp2_Bilinear_Any_C
-                as unsafe extern "C" fn(*const u8, isize, *mut u8, isize, i32) -> (),
-        );
+    let Scale2RowUp: Option<unsafe fn(*const u8, isize, *mut u8, isize, i32) -> ()> =
+        Some(ScaleRowUp2_Bilinear_Any_C as unsafe fn(*const u8, isize, *mut u8, isize, i32) -> ());
     let mut x: i32 = 0;
     Scale2RowUp.expect("non-null function pointer")(src_ptr, 0, dst_ptr, 0, dst_width);
     dst_ptr = dst_ptr.offset(dst_stride as isize);
@@ -675,7 +643,7 @@ unsafe extern "C" fn ScalePlaneUp2_Bilinear(
         Scale2RowUp.expect("non-null function pointer")(src_ptr, 0, dst_ptr, 0, dst_width);
     }
 }
-unsafe extern "C" fn ScalePlaneUp2_12_Linear(
+unsafe fn ScalePlaneUp2_12_Linear(
     src_width: i32,
     src_height: i32,
     dst_width: i32,
@@ -685,8 +653,8 @@ unsafe extern "C" fn ScalePlaneUp2_12_Linear(
     src_ptr: *const u16,
     mut dst_ptr: *mut u16,
 ) {
-    let ScaleRowUp: Option<unsafe extern "C" fn(*const u16, *mut u16, i32) -> ()> =
-        Some(ScaleRowUp2_Linear_16_Any_C as unsafe extern "C" fn(*const u16, *mut u16, i32) -> ());
+    let ScaleRowUp: Option<unsafe fn(*const u16, *mut u16, i32) -> ()> =
+        Some(ScaleRowUp2_Linear_16_Any_C as unsafe fn(*const u16, *mut u16, i32) -> ());
     let mut i: i32 = 0;
     let mut y: i32 = 0;
     let mut dy: i32 = 0;
@@ -712,7 +680,7 @@ unsafe extern "C" fn ScalePlaneUp2_12_Linear(
         }
     };
 }
-unsafe extern "C" fn ScalePlaneUp2_12_Bilinear(
+unsafe fn ScalePlaneUp2_12_Bilinear(
     src_width: i32,
     src_height: i32,
     dst_width: i32,
@@ -722,11 +690,9 @@ unsafe extern "C" fn ScalePlaneUp2_12_Bilinear(
     mut src_ptr: *const u16,
     mut dst_ptr: *mut u16,
 ) {
-    let Scale2RowUp: Option<unsafe extern "C" fn(*const u16, isize, *mut u16, isize, i32) -> ()> =
-        Some(
-            ScaleRowUp2_Bilinear_16_Any_C
-                as unsafe extern "C" fn(*const u16, isize, *mut u16, isize, i32) -> (),
-        );
+    let Scale2RowUp: Option<unsafe fn(*const u16, isize, *mut u16, isize, i32) -> ()> = Some(
+        ScaleRowUp2_Bilinear_16_Any_C as unsafe fn(*const u16, isize, *mut u16, isize, i32) -> (),
+    );
     let mut x: i32 = 0;
     Scale2RowUp.expect("non-null function pointer")(src_ptr, 0, dst_ptr, 0, dst_width);
     dst_ptr = dst_ptr.offset(dst_stride as isize);
@@ -747,7 +713,7 @@ unsafe extern "C" fn ScalePlaneUp2_12_Bilinear(
         Scale2RowUp.expect("non-null function pointer")(src_ptr, 0, dst_ptr, 0, dst_width);
     }
 }
-unsafe extern "C" fn ScalePlaneUp2_16_Linear(
+unsafe fn ScalePlaneUp2_16_Linear(
     src_width: i32,
     src_height: i32,
     dst_width: i32,
@@ -757,8 +723,8 @@ unsafe extern "C" fn ScalePlaneUp2_16_Linear(
     src_ptr: *const u16,
     mut dst_ptr: *mut u16,
 ) {
-    let ScaleRowUp: Option<unsafe extern "C" fn(*const u16, *mut u16, i32) -> ()> =
-        Some(ScaleRowUp2_Linear_16_Any_C as unsafe extern "C" fn(*const u16, *mut u16, i32) -> ());
+    let ScaleRowUp: Option<unsafe fn(*const u16, *mut u16, i32) -> ()> =
+        Some(ScaleRowUp2_Linear_16_Any_C as unsafe fn(*const u16, *mut u16, i32) -> ());
     let mut i: i32 = 0;
     let mut y: i32 = 0;
     let mut dy: i32 = 0;
@@ -784,7 +750,7 @@ unsafe extern "C" fn ScalePlaneUp2_16_Linear(
         }
     };
 }
-unsafe extern "C" fn ScalePlaneUp2_16_Bilinear(
+unsafe fn ScalePlaneUp2_16_Bilinear(
     src_width: i32,
     src_height: i32,
     dst_width: i32,
@@ -794,11 +760,9 @@ unsafe extern "C" fn ScalePlaneUp2_16_Bilinear(
     mut src_ptr: *const u16,
     mut dst_ptr: *mut u16,
 ) {
-    let Scale2RowUp: Option<unsafe extern "C" fn(*const u16, isize, *mut u16, isize, i32) -> ()> =
-        Some(
-            ScaleRowUp2_Bilinear_16_Any_C
-                as unsafe extern "C" fn(*const u16, isize, *mut u16, isize, i32) -> (),
-        );
+    let Scale2RowUp: Option<unsafe fn(*const u16, isize, *mut u16, isize, i32) -> ()> = Some(
+        ScaleRowUp2_Bilinear_16_Any_C as unsafe fn(*const u16, isize, *mut u16, isize, i32) -> (),
+    );
     let mut x: i32 = 0;
     Scale2RowUp.expect("non-null function pointer")(src_ptr, 0, dst_ptr, 0, dst_width);
     dst_ptr = dst_ptr.offset(dst_stride as isize);
@@ -819,7 +783,7 @@ unsafe extern "C" fn ScalePlaneUp2_16_Bilinear(
         Scale2RowUp.expect("non-null function pointer")(src_ptr, 0, dst_ptr, 0, dst_width);
     }
 }
-unsafe extern "C" fn ScalePlaneBilinearUp_16(
+unsafe fn ScalePlaneBilinearUp_16(
     mut src_width: i32,
     src_height: i32,
     dst_width: i32,
@@ -836,36 +800,27 @@ unsafe extern "C" fn ScalePlaneBilinearUp_16(
     let mut dx: i32 = 0;
     let mut dy: i32 = 0;
     let max_y: i32 = (src_height - 1) << 16;
-    let InterpolateRow: Option<unsafe extern "C" fn(*mut u16, *const u16, isize, i32, i32) -> ()> =
-        Some(
-            InterpolateRow_16_C
-                as unsafe extern "C" fn(*mut u16, *const u16, isize, i32, i32) -> (),
-        );
-    let mut ScaleFilterCols: Option<
-        unsafe extern "C" fn(*mut u16, *const u16, i32, i32, i32) -> (),
-    > = if filtering != 0 {
-        Some(
-            ScaleFilterCols_16_C as unsafe extern "C" fn(*mut u16, *const u16, i32, i32, i32) -> (),
-        )
-    } else {
-        Some(ScaleCols_16_C as unsafe extern "C" fn(*mut u16, *const u16, i32, i32, i32) -> ())
-    };
+    let InterpolateRow: Option<unsafe fn(*mut u16, *const u16, isize, i32, i32) -> ()> =
+        Some(InterpolateRow_16_C as unsafe fn(*mut u16, *const u16, isize, i32, i32) -> ());
+    let mut ScaleFilterCols: Option<unsafe fn(*mut u16, *const u16, i32, i32, i32) -> ()> =
+        if filtering != 0 {
+            Some(ScaleFilterCols_16_C as unsafe fn(*mut u16, *const u16, i32, i32, i32) -> ())
+        } else {
+            Some(ScaleCols_16_C as unsafe fn(*mut u16, *const u16, i32, i32, i32) -> ())
+        };
     ScaleSlope(
         src_width, src_height, dst_width, dst_height, filtering, &mut x, &mut y, &mut dx, &mut dy,
     );
     src_width = Abs(src_width);
     if filtering != 0 && src_width >= 32768 {
-        ScaleFilterCols = Some(
-            ScaleFilterCols64_16_C
-                as unsafe extern "C" fn(*mut u16, *const u16, i32, i32, i32) -> (),
-        )
-            as Option<unsafe extern "C" fn(*mut u16, *const u16, i32, i32, i32) -> ()>;
+        ScaleFilterCols =
+            Some(ScaleFilterCols64_16_C as unsafe fn(*mut u16, *const u16, i32, i32, i32) -> ())
+                as Option<unsafe fn(*mut u16, *const u16, i32, i32, i32) -> ()>;
     }
     if filtering as u64 == 0 && src_width * 2 == dst_width && x < 0x8000 {
-        ScaleFilterCols = Some(
-            ScaleColsUp2_16_C as unsafe extern "C" fn(*mut u16, *const u16, i32, i32, i32) -> (),
-        )
-            as Option<unsafe extern "C" fn(*mut u16, *const u16, i32, i32, i32) -> ()>;
+        ScaleFilterCols =
+            Some(ScaleColsUp2_16_C as unsafe fn(*mut u16, *const u16, i32, i32, i32) -> ())
+                as Option<unsafe fn(*mut u16, *const u16, i32, i32, i32) -> ()>;
     }
     if y > max_y {
         y = max_y;
@@ -934,7 +889,7 @@ unsafe extern "C" fn ScalePlaneBilinearUp_16(
     row = core::ptr::null_mut();
     0
 }
-unsafe extern "C" fn ScalePlaneSimple(
+unsafe fn ScalePlaneSimple(
     mut src_width: i32,
     src_height: i32,
     dst_width: i32,
@@ -945,8 +900,8 @@ unsafe extern "C" fn ScalePlaneSimple(
     mut dst_ptr: *mut u8,
 ) {
     let mut i: i32 = 0;
-    let mut ScaleCols: Option<unsafe extern "C" fn(*mut u8, *const u8, i32, i32, i32) -> ()> =
-        Some(ScaleCols_C as unsafe extern "C" fn(*mut u8, *const u8, i32, i32, i32) -> ());
+    let mut ScaleCols: Option<unsafe fn(*mut u8, *const u8, i32, i32, i32) -> ()> =
+        Some(ScaleCols_C as unsafe fn(*mut u8, *const u8, i32, i32, i32) -> ());
     let mut x: i32 = 0;
     let mut y: i32 = 0;
     let mut dx: i32 = 0;
@@ -964,9 +919,8 @@ unsafe extern "C" fn ScalePlaneSimple(
     );
     src_width = Abs(src_width);
     if src_width * 2 == dst_width && x < 0x8000 {
-        ScaleCols =
-            Some(ScaleColsUp2_C as unsafe extern "C" fn(*mut u8, *const u8, i32, i32, i32) -> ())
-                as Option<unsafe extern "C" fn(*mut u8, *const u8, i32, i32, i32) -> ()>;
+        ScaleCols = Some(ScaleColsUp2_C as unsafe fn(*mut u8, *const u8, i32, i32, i32) -> ())
+            as Option<unsafe fn(*mut u8, *const u8, i32, i32, i32) -> ()>;
     }
     i = 0;
     while i < dst_height {
@@ -982,7 +936,7 @@ unsafe extern "C" fn ScalePlaneSimple(
         i += 1;
     }
 }
-unsafe extern "C" fn ScalePlaneSimple_16(
+unsafe fn ScalePlaneSimple_16(
     mut src_width: i32,
     src_height: i32,
     dst_width: i32,
@@ -993,8 +947,8 @@ unsafe extern "C" fn ScalePlaneSimple_16(
     mut dst_ptr: *mut u16,
 ) {
     let mut i: i32 = 0;
-    let mut ScaleCols: Option<unsafe extern "C" fn(*mut u16, *const u16, i32, i32, i32) -> ()> =
-        Some(ScaleCols_16_C as unsafe extern "C" fn(*mut u16, *const u16, i32, i32, i32) -> ());
+    let mut ScaleCols: Option<unsafe fn(*mut u16, *const u16, i32, i32, i32) -> ()> =
+        Some(ScaleCols_16_C as unsafe fn(*mut u16, *const u16, i32, i32, i32) -> ());
     let mut x: i32 = 0;
     let mut y: i32 = 0;
     let mut dx: i32 = 0;
@@ -1012,10 +966,8 @@ unsafe extern "C" fn ScalePlaneSimple_16(
     );
     src_width = Abs(src_width);
     if src_width * 2 == dst_width && x < 0x8000 {
-        ScaleCols = Some(
-            ScaleColsUp2_16_C as unsafe extern "C" fn(*mut u16, *const u16, i32, i32, i32) -> (),
-        )
-            as Option<unsafe extern "C" fn(*mut u16, *const u16, i32, i32, i32) -> ()>;
+        ScaleCols = Some(ScaleColsUp2_16_C as unsafe fn(*mut u16, *const u16, i32, i32, i32) -> ())
+            as Option<unsafe fn(*mut u16, *const u16, i32, i32, i32) -> ()>;
     }
     i = 0;
     while i < dst_height {
@@ -1031,9 +983,7 @@ unsafe extern "C" fn ScalePlaneSimple_16(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScalePlane")]
-pub unsafe extern "C" fn ScalePlane(
+pub unsafe fn ScalePlane(
     mut src: *const u8,
     mut src_stride: i32,
     src_width: i32,
@@ -1110,9 +1060,7 @@ pub unsafe extern "C" fn ScalePlane(
     );
     0
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScalePlane_16")]
-pub unsafe extern "C" fn ScalePlane_16(
+pub unsafe fn ScalePlane_16(
     mut src: *const u16,
     mut src_stride: i32,
     src_width: i32,
@@ -1189,9 +1137,7 @@ pub unsafe extern "C" fn ScalePlane_16(
     );
     0
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScalePlane_12")]
-pub unsafe extern "C" fn ScalePlane_12(
+pub unsafe fn ScalePlane_12(
     mut src: *const u16,
     mut src_stride: i32,
     src_width: i32,

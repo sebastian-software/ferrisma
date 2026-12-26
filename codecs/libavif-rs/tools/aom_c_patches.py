@@ -357,7 +357,8 @@ def _relative_or_label(path: Path, isolated_root: Path | None = None) -> str:
     return resolved.name
 
 
-def _library_c_entries(build_dir: Path) -> list[dict]:
+def _library_unit_count(build_dir: Path) -> int:
+    """Counts the units of `libaom.a`. With Ninja, checks that all of them are C."""
     ninja_file = build_dir / 'build.ninja'
     compile_db = build_dir / 'compile_commands.json'
     if ninja_file.is_file() and compile_db.is_file():
@@ -373,11 +374,10 @@ def _library_c_entries(build_dir: Path) -> list[dict]:
         ]
         if len(entries) != len(objects) or not all(e['file'].endswith('.c') for e in entries):
             raise PatchError('Patched libaom.a archive closure does not match C compilation database')
-        return entries
-    if compile_db.is_file():
-        database = json.loads(compile_db.read_text(encoding='utf-8'))
-        return [entry for entry in database if entry['file'].endswith('.c')]
-    return []
+        return len(entries)
+    # The compilation database of Make does not say which objects the archive takes.
+    members = subprocess.check_output(['ar', 't', str(build_dir / 'libaom.a')], text=True)
+    return sum(member.endswith('.o') for member in members.splitlines())
 
 
 def _verify_libavif_upstream() -> None:
@@ -462,9 +462,9 @@ def build_patched_c_reference(
             if value != '0':
                 raise PatchError(f'Unexpected SIMD configuration in portable C reference: {line}')
 
-    entries = _library_c_entries(aom_build)
-    if not applied and entries and len(entries) != LIBRARY_UNITS:
-        raise PatchError(f'Unexpected unpatched portable source closure: {len(entries)}')
+    units = _library_unit_count(aom_build)
+    if not applied and units != LIBRARY_UNITS:
+        raise PatchError(f'Unexpected unpatched portable source closure: {units}')
 
     compiler = os.environ.get('CC', 'cc')
     compiler_version = (_tool_version([compiler, '--version']) or compiler).splitlines()[0]
@@ -489,7 +489,7 @@ def build_patched_c_reference(
         'c_flags': flags.replace(str(source_dir), '<source>'),
         'compiler': compiler_version,
         'library_only_reference': True,
-        'library_translation_units': len(entries),
+        'library_translation_units': units,
         'config_sha256': digest_bytes(config_text.encode('utf-8')),
         'upstream_source': staged,
         'applied_patches': applied,

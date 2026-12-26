@@ -15,9 +15,6 @@ Checks (issue #497):
    `dav1d_open`, `aom_codec_version`, and `SharpYuvInit` links cleanly into a
    C/Rust executable alongside default `ferrisma-libavif` with zero duplicate
    symbol errors and zero symbol interposition.
-4. Building `ferrisma-libavif` with `--features c-abi --crate-type staticlib`
-   still exports the exact unprefixed C ABI symbols (`avifDecoderCreate`,
-   `dav1d_open`, `aom_codec_version`, `SharpYuvInit`, etc.).
 """
 from __future__ import annotations
 
@@ -36,15 +33,6 @@ PACKAGES = (
     ('ferrisma-dav1d', 'libdav1d'),
     ('ferrisma-libavif-sharpyuv', 'libsharpyuv'),
 )
-REQUIRED_C_ABI_SYMBOLS = (
-    'avifDecoderCreate',
-    'avifVersion',
-    'dav1d_open',
-    'dav1d_version',
-    'aom_codec_version',
-    'SharpYuvInit',
-    'SharpYuvGetVersion',
-)
 # Rust-mangled symbols (v0 `_R...` and legacy `_ZN...`), compiler-internal helpers,
 # and DWARF/Mach-O/ELF metadata symbols are not C ABI exports.
 ALLOWED_NON_FERRISMA_RE = re.compile(
@@ -61,19 +49,10 @@ ALLOWED_NON_FERRISMA_RE = re.compile(
 )
 
 
-def defined_symbols_in_archive(
-    archive: Path,
-    work_dir: Path,
-    stem: str,
-    prefixes: tuple[str, ...] | None = None,
-) -> set[str]:
+def defined_symbols_in_archive(archive: Path, work_dir: Path, stem: str) -> set[str]:
     """Return all globally defined symbol names in codec `.rcgu.o` members of `archive`."""
     members = subprocess.check_output(['ar', '-t', str(archive)], text=True).splitlines()
-    rcgu = [
-        m
-        for m in members
-        if m.endswith('.rcgu.o') and (prefixes is None or m.startswith(prefixes))
-    ]
+    rcgu = [m for m in members if m.endswith('.rcgu.o')]
     if not rcgu:
         raise SystemExit(f'No .rcgu.o members found in {archive}')
     obj_dir = work_dir / f'objs-{stem}'
@@ -171,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
         subprocess.run([cc, '-std=c11', '-O2', '-c', str(c_src), '-o', str(c_obj)], check=True)
         subprocess.run(['ar', 'rcs', str(c_lib), str(c_obj)], check=True)
 
-        # Build a default staticlib of ferrisma-libavif (still WITHOUT c-abi) and link
+        # Build a default staticlib of ferrisma-libavif and link
         # it together with our colliding C static library and a C main driver!
         default_static_dir = work / 'target-default-static'
         subprocess.run(
@@ -198,18 +177,16 @@ def main(argv: list[str] | None = None) -> int:
             '#include <stdio.h>\n'
             '#include <string.h>\n'
             'extern int colliding_c_check(void);\n'
-            'extern const char *ferrisma_avifVersion(void);\n'
             'extern int ferrisma_aom_codec_version(void);\n'
             'extern const char *ferrisma_dav1d_version(void);\n'
             'extern int ferrisma_SharpYuvGetVersion(void);\n'
             'int main(void) {\n'
             '    if (colliding_c_check() != 42) return 10;\n'
-            '    const char *av = ferrisma_avifVersion();\n'
             '    const char *dv = ferrisma_dav1d_version();\n'
             '    int aomv = ferrisma_aom_codec_version();\n'
             '    int syv = ferrisma_SharpYuvGetVersion();\n'
-            '    if (!av || av[0] != \'1\' || !dv || dv[0] != \'1\' || aomv <= 0 || syv <= 0) return 11;\n'
-            '    printf("C collision link OK: avif=%s dav1d=%s aom=%d sharpyuv=%d\\n", av, dv, aomv, syv);\n'
+            '    if (!dv || dv[0] != \'1\' || aomv <= 0 || syv <= 0) return 11;\n'
+            '    printf("C collision link OK: dav1d=%s aom=%d sharpyuv=%d\\n", dv, aomv, syv);\n'
             '    return 0;\n'
             '}\n',
             encoding='utf-8',
@@ -225,44 +202,6 @@ def main(argv: list[str] | None = None) -> int:
         )
         out = subprocess.check_output([str(driver_bin)], text=True).strip()
         print(out)
-
-        # 4. Build with `--features c-abi --crate-type staticlib` and confirm unprefixed exports.
-        c_abi_dir = work / 'target-c-abi'
-        subprocess.run(
-            [
-                'cargo',
-                'rustc',
-                '-p',
-                'ferrisma-libavif',
-                '--locked',
-                '--offline',
-                '--lib',
-                '--features',
-                'c-abi',
-                '--crate-type',
-                'staticlib',
-                '--target-dir',
-                str(c_abi_dir),
-            ],
-            cwd=ROOT,
-            check=True,
-        )
-        c_abi_archive = c_abi_dir / 'debug/libavif.a'
-        # Inspect codec codegen objects directly (Apple's nm cannot parse newer
-        # LLVM bitcode embedded in prebuilt Rust std runtime members).
-        c_abi_syms = defined_symbols_in_archive(
-            c_abi_archive,
-            work,
-            'c-abi',
-            prefixes=('avif.', 'avif-', 'aom.', 'aom-', 'dav1d.', 'dav1d-', 'sharpyuv.', 'sharpyuv-'),
-        )
-        missing = [s for s in REQUIRED_C_ABI_SYMBOLS if s not in c_abi_syms]
-        if missing:
-            raise SystemExit(f'--features c-abi missing expected unprefixed symbols: {missing}')
-        print(
-            f'--features c-abi staticlib OK: verified {len(REQUIRED_C_ABI_SYMBOLS)} unprefixed '
-            f'C ABI symbols ({len(c_abi_syms)} total defined symbols)'
-        )
 
     return 0
 

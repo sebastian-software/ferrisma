@@ -6,7 +6,7 @@
 //! runs the port's own converter.
 
 use crate::{ReadError, Samples, YuvPlane, build_yuv_plane};
-use avif::{reformat, reformat_libyuv, types};
+use avif::raw;
 use ferrisma_kernels::{KernelError, Kernels, YuvChroma, YuvRow, YuvToRgbParams};
 use std::marker::PhantomData;
 
@@ -82,7 +82,7 @@ impl<'a, T: Sample> ColorPlanes<'a, T> {
     /// `image` must be a decoded image whose non-null plane pointers cover
     /// their rows of initialized samples and stay valid and unmodified for
     /// `'a`.
-    pub(crate) unsafe fn new(image: &'a types::avifImage, samples: Samples) -> Option<Self> {
+    pub(crate) unsafe fn new(image: &'a raw::avifImage, samples: Samples) -> Option<Self> {
         let channels = match samples {
             Samples::Rgb => 3,
             Samples::Rgba => 4,
@@ -100,29 +100,29 @@ impl<'a, T: Sample> ColorPlanes<'a, T> {
             return None;
         }
         let chroma = match image.yuvFormat {
-            types::AVIF_PIXEL_FORMAT_YUV444 => YuvChroma::Yuv444,
-            types::AVIF_PIXEL_FORMAT_YUV422 => YuvChroma::Yuv422,
-            types::AVIF_PIXEL_FORMAT_YUV420 => YuvChroma::Yuv420,
+            raw::AVIF_PIXEL_FORMAT_YUV444 => YuvChroma::Yuv444,
+            raw::AVIF_PIXEL_FORMAT_YUV422 => YuvChroma::Yuv422,
+            raw::AVIF_PIXEL_FORMAT_YUV420 => YuvChroma::Yuv420,
             _ => return None,
         };
         if matches!(
             image.matrixCoefficients,
-            types::AVIF_MATRIX_COEFFICIENTS_IDENTITY
-                | types::AVIF_MATRIX_COEFFICIENTS_YCGCO
-                | types::AVIF_MATRIX_COEFFICIENTS_YCGCO_RE
-                | types::AVIF_MATRIX_COEFFICIENTS_YCGCO_RO
+            raw::AVIF_MATRIX_COEFFICIENTS_IDENTITY
+                | raw::AVIF_MATRIX_COEFFICIENTS_YCGCO
+                | raw::AVIF_MATRIX_COEFFICIENTS_YCGCO_RE
+                | raw::AVIF_MATRIX_COEFFICIENTS_YCGCO_RO
         ) {
             return None;
         }
         // SAFETY: the function reads no memory.
-        if unsafe { reformat_libyuv::avifLibYUVVersion() } != 0 {
+        if unsafe { raw::avifLibYUVVersion() } != 0 {
             return None;
         }
         // SAFETY: an all-zero `avifYUVColorSpaceInfo` is a valid value of the C
         // struct (numbers and C enums with a zero variant).
-        let mut info: types::avifYUVColorSpaceInfo = unsafe { std::mem::zeroed() };
+        let mut info: raw::avifYUVColorSpaceInfo = unsafe { std::mem::zeroed() };
         // SAFETY: `image` is a live image and `info` a writable struct.
-        if unsafe { reformat::avifGetYUVColorSpaceInfo(image, &raw mut info) } == 0 {
+        if unsafe { raw::avifGetYUVColorSpaceInfo(image, &raw mut info) } == 0 {
             return None;
         }
         let params = YuvToRgbParams {
