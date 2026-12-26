@@ -6,8 +6,8 @@ It is the backend of the `avif-write` feature (formerly `avif-own-write`) of
 [`ferrisma`](https://crates.io/crates/ferrisma) and is not meant to be used on
 its own.
 
-- The port's raw C-shaped API stays behind this crate; callers see safe
-  functions only.
+- It uses only the safe interface of the port (`avif::safe`) and has no
+  `unsafe` code of its own.
 - Input rows are straight-alpha sRGB8 RGBA; the output uses CICP 1/13/6 and
   full range. Codec-owned memory is not bounded by Ferrisma's memory budget.
 - It builds on stable Rust 1.99 or later (see `rust-version`; the pinned

@@ -112,10 +112,8 @@ mod write;
 pub mod raw {
     pub use crate::avif::{
         avifCodecCreate, avifCodecDestroy, avifCodecName, avifCodecVersions,
-        avifGetPixelFormatInfo, avifImageAllocatePlanes, avifImageCreate, avifImageCreateEmpty,
-        avifImageDestroy, avifImageSetMetadataExif, avifImageSetMetadataXMP, avifImageSetViewRect,
+        avifGetPixelFormatInfo, avifImageCreate, avifImageCreateEmpty, avifImageDestroy,
         avifRGBImageAllocatePixels, avifRGBImageFreePixels, avifRGBImageSetDefaults,
-        avifResultToString,
     };
     pub use crate::codec_aom::{avifCodecCreateAOM, avifCodecInternal, AOM_CODEC_MEM_ERROR};
     pub use crate::codec_dav1d::avifCodecCreateDav1d;
@@ -135,9 +133,9 @@ pub mod raw {
     };
     pub use crate::reformat_libyuv::avifLibYUVVersion;
     pub use crate::types::{
-        avifChromaSamplePosition, avifCodec, avifCodecChoice, avifCropRect, avifDecoder,
-        avifEncoder, avifImage, avifPixelFormat, avifPixelFormatInfo, avifRGBColorSpaceInfo,
-        avifRGBFormat, avifRGBImage, avifRWData, avifRange, avifResult, avifYUVColorSpaceInfo,
+        avifChromaSamplePosition, avifCodec, avifCodecChoice, avifDecoder, avifEncoder, avifImage,
+        avifPixelFormat, avifPixelFormatInfo, avifRGBColorSpaceInfo, avifRGBFormat, avifRGBImage,
+        avifRWData, avifRange, avifResult, avifYUVColorSpaceInfo,
         AVIF_CHROMA_SAMPLE_POSITION_COLOCATED, AVIF_CHROMA_SAMPLE_POSITION_RESERVED,
         AVIF_CHROMA_SAMPLE_POSITION_VERTICAL, AVIF_CHROMA_UPSAMPLING_NEAREST,
         AVIF_CODEC_CHOICE_AOM, AVIF_CODEC_CHOICE_DAV1D, AVIF_CODEC_FLAG_CAN_DECODE,
@@ -146,12 +144,11 @@ pub mod raw {
         AVIF_MATRIX_COEFFICIENTS_YCGCO, AVIF_MATRIX_COEFFICIENTS_YCGCO_RE,
         AVIF_MATRIX_COEFFICIENTS_YCGCO_RO, AVIF_PIXEL_FORMAT_NONE, AVIF_PIXEL_FORMAT_YUV400,
         AVIF_PIXEL_FORMAT_YUV420, AVIF_PIXEL_FORMAT_YUV422, AVIF_PIXEL_FORMAT_YUV444,
-        AVIF_PLANES_ALL, AVIF_PLANES_YUV, AVIF_RANGE_FULL, AVIF_RESULT_BMFF_PARSE_FAILED,
-        AVIF_RESULT_DECODE_ALPHA_FAILED, AVIF_RESULT_DECODE_COLOR_FAILED,
-        AVIF_RESULT_MISSING_IMAGE_ITEM, AVIF_RESULT_NOT_IMPLEMENTED,
-        AVIF_RESULT_NO_CODEC_AVAILABLE, AVIF_RESULT_OK, AVIF_RESULT_OUT_OF_MEMORY,
-        AVIF_RESULT_REFORMAT_FAILED, AVIF_RGB_FORMAT_GRAY, AVIF_RGB_FORMAT_GRAYA,
-        AVIF_RGB_FORMAT_RGB, AVIF_RGB_FORMAT_RGBA,
+        AVIF_RANGE_FULL, AVIF_RESULT_BMFF_PARSE_FAILED, AVIF_RESULT_DECODE_ALPHA_FAILED,
+        AVIF_RESULT_DECODE_COLOR_FAILED, AVIF_RESULT_MISSING_IMAGE_ITEM,
+        AVIF_RESULT_NOT_IMPLEMENTED, AVIF_RESULT_NO_CODEC_AVAILABLE, AVIF_RESULT_OK,
+        AVIF_RESULT_OUT_OF_MEMORY, AVIF_RESULT_REFORMAT_FAILED, AVIF_RGB_FORMAT_GRAY,
+        AVIF_RGB_FORMAT_GRAYA, AVIF_RGB_FORMAT_RGB, AVIF_RGB_FORMAT_RGBA,
     };
     pub use crate::write::{
         avifEncoderCreate, avifEncoderDestroy, avifEncoderSetCodecSpecificOption, avifEncoderWrite,
