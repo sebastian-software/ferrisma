@@ -88,7 +88,7 @@ debug = "line-tables-only"
 
 [package]
 name = "ferrisma"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.99"
 authors = ["Sebastian Software GmbH"]
@@ -179,22 +179,22 @@ cli = ["full"]
 # with it (ADR-0040 problem 7, amendment of 2026-11-16). Release Please drops
 # the `=`; `scripts/release/preserve-exact-pins.mjs` restores it.
 # First-party, unconditional: the engine's kernels with runtime ISA dispatch.
-ferrisma-kernels = { path = "crates/ferrisma-kernels", version = "=0.4.0" }
-ferrisma-avif-read = { path = "crates/ferrisma-avif-read", version = "=0.4.0", optional = true }
-ferrisma-avif-write = { path = "crates/ferrisma-avif-write", version = "=0.4.0", optional = true }
+ferrisma-kernels = { path = "crates/ferrisma-kernels", version = "=0.5.0" }
+ferrisma-avif-read = { path = "crates/ferrisma-avif-read", version = "=0.5.0", optional = true }
+ferrisma-avif-write = { path = "crates/ferrisma-avif-write", version = "=0.5.0", optional = true }
 moxcms = { version = "0.9.2", optional = true, features = ["extended_range"] }
 # The workspace decoder exposes safe RGB scanlines; SIMD stays inside its codec boundary.
-ferrisma-libjpeg-turbo = { path = "codecs/libjpeg-turbo-rs", version = "0.4.0", optional = true }
-ferrisma-libwebp = { path = "codecs/libwebp-rs", version = "0.4.0", optional = true }
-ferrisma-jxl-decoder = { path = "crates/ferrisma-jxl-decoder", version = "=0.4.0", optional = true }
+ferrisma-libjpeg-turbo = { path = "codecs/libjpeg-turbo-rs", version = "0.5.0", optional = true }
+ferrisma-libwebp = { path = "codecs/libwebp-rs", version = "0.5.0", optional = true }
+ferrisma-jxl-decoder = { path = "crates/ferrisma-jxl-decoder", version = "=0.5.0", optional = true }
 # Safe fixed-profile encoder entry point of the workspace port (ADR-0039).
-ferrisma-libjxl = { path = "codecs/libjxl-rs", version = "0.4.0", optional = true }
+ferrisma-libjxl = { path = "codecs/libjxl-rs", version = "0.5.0", optional = true }
 # Safe bridge to the port's public (raw-pointer) encoder API for lossy output.
-ferrisma-jxl-encoder = { path = "crates/ferrisma-jxl-encoder", version = "=0.4.0", optional = true }
+ferrisma-jxl-encoder = { path = "crates/ferrisma-jxl-encoder", version = "=0.5.0", optional = true }
 # Ferrisma-owned streaming PNG codec with SIMD scanline filters (ADR-0050).
-ferrisma-png = { path = "crates/ferrisma-png", version = "=0.4.0", optional = true }
+ferrisma-png = { path = "crates/ferrisma-png", version = "=0.5.0", optional = true }
 # Ferrisma-owned pure-Rust ITU-T.81 / JFIF JPEG encoder with SIMD kernels (ADR-0053).
-ferrisma-jpeg-enc = { path = "crates/ferrisma-jpeg-enc", version = "=0.4.0", optional = true }
+ferrisma-jpeg-enc = { path = "crates/ferrisma-jpeg-enc", version = "=0.5.0", optional = true }
 
 [dev-dependencies]
 ferrisma-testkit = { path = "crates/ferrisma-testkit" }

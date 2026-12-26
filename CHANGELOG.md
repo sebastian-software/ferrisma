@@ -1,5 +1,44 @@
 # Changelog
 
+## [0.5.0](https://github.com/sebastian-software/ferrisma/compare/ferrisma-v0.4.0...ferrisma-v0.5.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* **aom:** the Rust paths of the raw libaom items changed. Types are in `aom::types`, functions in modules such as `aom::av1::encoder::encoder`. `aom::raw` still holds the C API.
+* **dav1d:** share the dav1d types and call its modules directly ([#704](https://github.com/sebastian-software/ferrisma/issues/704))
+* **avif:** share the libavif types and call its modules directly ([#703](https://github.com/sebastian-software/ferrisma/issues/703))
+* **avif:** ferrisma-libavif no longer has the features mini, extended-pixi, libgav1, rav1e, svt, libyuv, and avm. They were off by default; code that enables one of them no longer builds.
+
+### Features
+
+* **cargo:** enable all formats and icc by default (ADR-0018) ([#686](https://github.com/sebastian-software/ferrisma/issues/686)) ([2a8cd6a](https://github.com/sebastian-software/ferrisma/commit/2a8cd6a0d1b2122f5a8725ad71eba2f75bb26648))
+
+
+### Bug Fixes
+
+* **aom:** keep the chroma quantization matrix level inside its tables ([#717](https://github.com/sebastian-software/ferrisma/issues/717)) ([4b49e20](https://github.com/sebastian-software/ferrisma/commit/4b49e201811c896481b51573d79dd76c7539b7b4))
+* **avif:** scale like the original libavif on x86-64, and test against it ([#726](https://github.com/sebastian-software/ferrisma/issues/726)) ([0cdddc2](https://github.com/sebastian-software/ferrisma/commit/0cdddc29c74249a7e3fe7180e0dca5113b2272e4))
+* **release:** order ferrisma-libjpeg-turbo before ferrisma-jpeg-enc and enforce publish order ([#685](https://github.com/sebastian-software/ferrisma/issues/685)) ([2df633e](https://github.com/sebastian-software/ferrisma/commit/2df633e8b967f86ae6125f4ebfa028917aeb9f72))
+
+
+### Performance Improvements
+
+* **avif:** add bit-identical SIMD YUV-to-RGB kernels and 16-bit sRGB LUT ([#693](https://github.com/sebastian-software/ferrisma/issues/693)) ([054c339](https://github.com/sebastian-software/ferrisma/commit/054c3399c1bc216f63f2a0509edced3d3a6eb80c))
+* faster JPEG XL and AVIF photo pipelines with the same output ([#708](https://github.com/sebastian-software/ferrisma/issues/708)) ([d49bfcf](https://github.com/sebastian-software/ferrisma/commit/d49bfcf2e9cd8c5718d028a570ed0ebbbb69a8a4))
+* **jxl:** parallelize libjxl-rs encode/decode and add linear-sRGB XYB decode path ([#694](https://github.com/sebastian-software/ferrisma/issues/694)) ([db69abe](https://github.com/sebastian-software/ferrisma/commit/db69abead27ee54bda5abbc940035609a1e9a5a0))
+* **jxl:** remove hard-to-predict branches from entropy coding ([#698](https://github.com/sebastian-software/ferrisma/issues/698)) ([38925d1](https://github.com/sebastian-software/ferrisma/commit/38925d1657c60f1525b387c18e82b8d0ec2edebc))
+* **resize:** speed up the row stages around the resampler ([#697](https://github.com/sebastian-software/ferrisma/issues/697)) ([d36882d](https://github.com/sebastian-software/ferrisma/commit/d36882d8fd714e80ee1243571265f940a987647b))
+* **webp:** speed up the lossy encoder on NEON and SSE2 ([#695](https://github.com/sebastian-software/ferrisma/issues/695)) ([c29b13f](https://github.com/sebastian-software/ferrisma/commit/c29b13f5007bd783ee3ab71fa6b324dce5a951d7))
+
+
+### Code Refactoring
+
+* **aom:** share the libaom types and call its modules directly ([#705](https://github.com/sebastian-software/ferrisma/issues/705)) ([e51ed7c](https://github.com/sebastian-software/ferrisma/commit/e51ed7c00f655d2df0135823463f6d9cc0a94dbf))
+* **avif:** remove the seven optional libavif configurations ([#702](https://github.com/sebastian-software/ferrisma/issues/702)) ([1c2a437](https://github.com/sebastian-software/ferrisma/commit/1c2a4377308ca883e9a22179a901ec9e3fc5b1ea))
+* **avif:** share the libavif types and call its modules directly ([#703](https://github.com/sebastian-software/ferrisma/issues/703)) ([60f309e](https://github.com/sebastian-software/ferrisma/commit/60f309e574617fa7967d26bf738d4ceac72e83c7))
+* **dav1d:** share the dav1d types and call its modules directly ([#704](https://github.com/sebastian-software/ferrisma/issues/704)) ([4ec3b86](https://github.com/sebastian-software/ferrisma/commit/4ec3b86b025ecfcbdf17f504d3ced88bcac9ba1b))
+
 ## [0.4.0](https://github.com/sebastian-software/ferrisma/compare/ferrisma-v0.3.0...ferrisma-v0.4.0) (2026-12-22)
 
 
