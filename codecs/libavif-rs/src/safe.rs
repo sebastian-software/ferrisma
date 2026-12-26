@@ -38,6 +38,10 @@ use std::slice;
 
 use crate::{alpha, avif, rawdata, read, reformat, scale, types, write};
 
+mod rows;
+
+pub use rows::{ImageRowsMut, PlaneMut};
+
 /// Result alias returned by safe libavif operations.
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -987,6 +991,27 @@ impl Cicp {
     };
 }
 
+/// How the YUV samples of an image relate to RGB (`avifYUVColorSpaceInfo`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct YuvColorSpace {
+    /// The part of red in luma.
+    pub kr: f32,
+    /// The part of green in luma.
+    pub kg: f32,
+    /// The part of blue in luma.
+    pub kb: f32,
+    /// The luma sample of black.
+    pub bias_y: f32,
+    /// The distance between the luma samples of black and white.
+    pub range_y: f32,
+    /// The chroma sample of gray.
+    pub bias_uv: f32,
+    /// The distance between the lowest and the highest chroma sample.
+    pub range_uv: f32,
+    /// The highest value that a sample can have.
+    pub max_sample: u16,
+}
+
 /// Content Light Level Information (`avifContentLightLevelInformationBox`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ContentLightLevelInfo {
@@ -1268,6 +1293,31 @@ impl<'a> ImageRef<'a> {
             transfer_characteristics: TransferCharacteristics(raw.transferCharacteristics),
             matrix_coefficients: MatrixCoefficients(raw.matrixCoefficients),
         }
+    }
+
+    /// How the samples relate to RGB, or `None` if this library cannot convert them.
+    ///
+    /// The matrices [`IDENTITY`](MatrixCoefficients::IDENTITY) and
+    /// [`YCGCO`](MatrixCoefficients::YCGCO) with its variants have no weights for red, green
+    /// and blue, so `kr`, `kg` and `kb` do not describe them.
+    #[must_use]
+    pub fn yuv_color_space(&self) -> Option<YuvColorSpace> {
+        // SAFETY: the structure has only numbers, so it can be all zeros.
+        let mut info: types::avifYUVColorSpaceInfo = unsafe { mem::zeroed() };
+        // SAFETY: the image is valid.
+        if unsafe { reformat::avifGetYUVColorSpaceInfo(self.raw.as_ptr(), &mut info) } == 0 {
+            return None;
+        }
+        Some(YuvColorSpace {
+            kr: info.kr,
+            kg: info.kg,
+            kb: info.kb,
+            bias_y: info.biasY,
+            range_y: info.rangeY,
+            bias_uv: info.biasUV,
+            range_uv: info.rangeUV,
+            max_sample: info.maxChannel as u16,
+        })
     }
 
     /// Whether the alpha plane is present.
@@ -1638,6 +1688,12 @@ impl Image {
         self
     }
 
+    /// See [`ImageRef::yuv_color_space`].
+    #[must_use]
+    pub fn yuv_color_space(&self) -> Option<YuvColorSpace> {
+        self.as_ref().yuv_color_space()
+    }
+
     /// Whether the alpha plane is allocated/present.
     #[must_use]
     pub fn has_alpha_plane(&self) -> bool {
@@ -1768,8 +1824,7 @@ impl Image {
         self.set_xmp(&[])
     }
 
-    /// Allocate the requested planes (zero-initialized so safe slice access
-    /// never observes uninitialized memory).
+    /// Allocate the requested planes. All samples are zero.
     ///
     /// Already-allocated planes are left intact.
     pub fn allocate_planes(&mut self, planes: Planes) -> Result<()> {
@@ -1779,27 +1834,6 @@ impl Image {
         if result != types::AVIF_RESULT_OK {
             self.free_newly_allocated_planes(had);
             return Err(Error::from_result(result));
-        }
-        // Zero-initialize any newly allocated planes because `avifImageAllocatePlanes`
-        // uses uninitialized `avifAlloc`.
-        for (channel, was_present) in [
-            (Channel::Y, had[0]),
-            (Channel::U, had[1]),
-            (Channel::V, had[2]),
-            (Channel::A, had[3]),
-        ] {
-            if !was_present {
-                let row_bytes = self.plane_row_bytes(channel) as usize;
-                let height = self.plane_height(channel) as usize;
-                // SAFETY: `self.raw` is uniquely owned by `self`.
-                let ptr = unsafe { avif::avifImagePlane(self.raw.as_ptr(), channel.to_raw()) };
-                if !ptr.is_null() && row_bytes > 0 && height > 0 {
-                    let byte_len = row_bytes.saturating_mul(height);
-                    // SAFETY: `ptr` was just allocated by `avifImageAllocatePlanes`
-                    // with `row_bytes * height` writable bytes.
-                    unsafe { ptr::write_bytes(ptr, 0, byte_len) };
-                }
-            }
         }
         Ok(())
     }

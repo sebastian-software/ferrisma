@@ -1034,9 +1034,9 @@ mod tests {
             Some(_) => AVIF_PLANES_ALL,
             None => AVIF_PLANES_YUV,
         };
-        // SAFETY: all samples get values here.
+        image.allocate_planes(planes).unwrap();
+        // SAFETY: the planes have these sizes.
         unsafe {
-            image.allocate_planes(planes).unwrap();
             for (plane, row_bytes, height, value) in [
                 (image.yuvPlanes[0], image.yuvRowBytes[0], height, value),
                 (

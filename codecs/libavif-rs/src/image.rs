@@ -28,9 +28,8 @@ use crate::utils::check;
 
 /// An image with valid planes, metadata and properties. All samples have values.
 ///
-/// There are two exceptions, and it is `unsafe` to make them: a plane that the image does
-/// not own is memory of a codec, see [`Codec::decode`](crate::codec::Codec::decode), and new
-/// planes have no values yet, see [`Image::allocate_planes`].
+/// There is one exception, and it is `unsafe` to make it: a plane that the image does not
+/// own is memory of a codec, see [`Codec::decode`](crate::codec::Codec::decode).
 #[repr(transparent)]
 pub(crate) struct Image(avifImage);
 
@@ -159,12 +158,8 @@ impl Image {
         set_bytes(&mut self.0.xmp, payload)
     }
 
-    /// Adds planes that are not there yet.
-    ///
-    /// # Safety
-    ///
-    /// New planes have no values. Nothing may read a sample before it is written.
-    pub unsafe fn allocate_planes(&mut self, planes: avifPlanesFlags) -> Result<(), avifResult> {
+    /// Adds planes that are not there yet. Their samples are zero.
+    pub fn allocate_planes(&mut self, planes: avifPlanesFlags) -> Result<(), avifResult> {
         // SAFETY: planes that are there have the size of the image.
         check(unsafe { avifImageAllocatePlanes(&mut self.0, planes) })
     }
@@ -255,8 +250,7 @@ impl Image {
         // free it.
         let [.., limited] = unsafe { self.0.input_planes(AVIF_PLANES_A) };
         self.free_planes(AVIF_PLANES_A);
-        // SAFETY: the loop writes all samples.
-        unsafe { self.allocate_planes(AVIF_PLANES_A)? };
+        self.allocate_planes(AVIF_PLANES_A)?;
         let [.., full] = self.output_planes(AVIF_PLANES_A);
         let (Some(limited), Some(full)) = (limited, full) else {
             return Err(AVIF_RESULT_INTERNAL_ERROR);
