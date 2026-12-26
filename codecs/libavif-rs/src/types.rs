@@ -8,7 +8,7 @@
 //! compares every record with the original C layout.
 
 use crate::decoder::DecoderData;
-use crate::write::avifEncoderData;
+use crate::encoder::EncoderData;
 
 // ---- avif.h ----
 
@@ -303,7 +303,8 @@ pub struct avifEncoder {
     pub scalingMode: avifScalingMode,
     pub ioStats: avifIOStats,
     pub diag: avifDiagnostics,
-    pub data: *mut avifEncoderData,
+    #[allow(private_interfaces)] // As for `avifDecoder`.
+    pub data: *mut EncoderData,
     pub csOptions: *mut avifCodecSpecificOptions,
     pub headerFormat: avifHeaderFormatFlags,
     pub qualityGainMap: i32,
@@ -314,7 +315,7 @@ pub struct avifEncoder {
     pub height: u32,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct avifFraction {
     pub n: i32,
@@ -573,7 +574,7 @@ pub struct avifCodecSpecificOptions {
     pub capacity: u32,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct avifScalingMode {
     pub horizontal: avifFraction,
@@ -875,7 +876,7 @@ pub struct avifRWStream {
     pub numUsedBitsInPartialByte: usize,
 }
 
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Copy, Clone, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct avifCodecConfigurationBox {
     pub seqProfile: u8,

@@ -9,7 +9,8 @@
 //! The functions keep the contract of the C headers. Pointers are valid for the
 //! accesses that the C function documents, no other thread accesses their targets
 //! during the call, and a pointer with a size of zero may be null.
-//! The buffer that a writing stream starts with has values.
+//! In the buffer of a writing stream, all bytes before the offset have values. So in a
+//! buffer without values, a caller must not seek beyond the bytes that were written.
 
 #![warn(unused, unsafe_op_in_unsafe_fn, clippy::all)]
 #![allow(clippy::missing_safety_doc)] // See the module documentation.
@@ -597,11 +598,14 @@ unsafe fn with_reader<'a, T>(
 /// # Safety
 ///
 /// As for the functions of this module.
-unsafe fn with_writer<T>(stream: *mut avifRWStream, write: impl FnOnce(&mut Writer) -> T) -> T {
+unsafe fn with_writer<T>(
+    stream: *mut avifRWStream,
+    write: impl FnOnce(&mut Writer<GrowableBuffer>) -> T,
+) -> T {
     // SAFETY: the caller guarantees it.
     let stream = unsafe { &mut *stream };
-    // SAFETY: the caller guarantees it.
-    let buffer = unsafe { GrowableBuffer::new(&mut *stream.raw) };
+    // SAFETY: the caller guarantees it, and wrote the bytes before the offset.
+    let buffer = unsafe { GrowableBuffer::new(&mut *stream.raw, stream.offset) };
     let mut writer = Writer {
         buffer,
         offset: stream.offset,
@@ -1010,7 +1014,7 @@ pub unsafe extern "C" fn avifRWStreamOffset(stream: *const avifRWStream) -> usiz
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamSetOffset")]
 pub unsafe extern "C" fn avifRWStreamSetOffset(stream: *mut avifRWStream, offset: usize) {
     // SAFETY: see the module documentation.
-    unsafe { with_writer(stream, |writer| writer.set_offset(offset)) };
+    unsafe { (*stream).offset = offset.min((*(*stream).raw).size) };
 }
 
 #[cfg_attr(feature = "c-abi", no_mangle)]

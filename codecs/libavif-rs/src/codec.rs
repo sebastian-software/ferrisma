@@ -1,21 +1,25 @@
 // Copyright 2019 Joe Drago. All rights reserved.
 // SPDX-License-Identifier: BSD-2-Clause
 
-// Ported from upstream/libavif/src/read.c.
+// Ported from upstream/libavif/src/read.c and upstream/libavif/src/write.c.
 
-//! An AV1 decoder behind the function table of the C API.
+//! An AV1 codec behind the function table of the C API.
 
 #![warn(nonstandard_style, unused, unsafe_op_in_unsafe_fn, clippy::all)]
 
 use core::ffi::CStr;
 use core::ptr::{self, NonNull};
+use core::slice;
 
 use crate::avif::{avifCodecCreate, avifCodecDestroy, avifCodecName, avifCodecTypeFromChoice};
 use crate::c_api::check;
 use crate::image::Image;
 use crate::input::{Sample, SharedDiagnostics};
+use crate::rawdata::slice_from_raw;
+use crate::source::ImageView;
 use crate::tiles::{is_alpha, Tile};
 use crate::types::*;
+use crate::write::{avifCodecEncodeOutputCreate, avifCodecEncodeOutputDestroy};
 
 /// The settings that a codec gets before each image.
 pub(crate) struct Limits {
@@ -29,6 +33,39 @@ pub(crate) struct Codec(NonNull<avifCodec>);
 
 /// The codec could not decode a sample.
 pub(crate) struct DecodeError;
+
+/// How a codec encodes an image. The other settings are in the [`avifEncoder`].
+pub(crate) struct ImageSettings {
+    pub is_alpha: bool,
+    pub tile_rows_log2: i32,
+    pub tile_columns_log2: i32,
+    pub quality: i32,
+    /// What is different from the settings of the last image
+    pub changes: avifEncoderChanges,
+    /// Whether the codec shall return the sample of an image before it gets the next one
+    pub disable_lagged_output: bool,
+    pub flags: avifAddImageFlags,
+}
+
+/// The samples of an [`EncodeOutput`].
+#[derive(Clone, Default)]
+pub(crate) struct EncodedSamples<'a>(slice::Iter<'a, avifEncodeSample>);
+
+/// The samples that a codec has encoded.
+pub(crate) struct EncodeOutput(NonNull<avifCodecEncodeOutput>);
+
+#[derive(Clone, Copy)]
+pub(crate) struct EncodedSample<'a> {
+    pub data: &'a [u8],
+    /// Whether a decoder can start with this sample
+    pub is_sync: bool,
+}
+
+/// Whether there is a codec with this name that encodes. All of them make AV1.
+pub(crate) fn can_encode(choice: avifCodecChoice) -> bool {
+    // SAFETY: the function only searches a table.
+    unsafe { !avifCodecName(choice, AVIF_CODEC_FLAG_CAN_ENCODE).is_null() }
+}
 
 impl Codec {
     /// A codec with the settings that a tile needs. It writes its messages to `diag`.
@@ -57,17 +94,48 @@ impl Codec {
             ));
             return Err(AVIF_RESULT_DECODE_COLOR_FAILED);
         }
-        let mut codec = ptr::null_mut();
-        // SAFETY: the function stores the address of a new codec or null.
-        check(unsafe { avifCodecCreate(choice, CAN_DECODE, &mut codec) })?;
-        let codec = Self(NonNull::new(codec).ok_or(AVIF_RESULT_OUT_OF_MEMORY)?);
+        let codec = Self::create(choice, CAN_DECODE, diag)?;
         // SAFETY: the codec is valid and not in use.
         unsafe {
             let codec = codec.0.as_ptr();
-            (*codec).diag = diag.as_ptr();
             (*codec).operatingPoint = tile.operating_point;
             (*codec).allLayers = tile.all_layers.into();
         }
+        Ok(codec)
+    }
+
+    /// A codec that decodes what another one has encoded.
+    pub fn for_encoded_image(diag: &mut SharedDiagnostics) -> Result<Self, avifResult> {
+        Self::create(AVIF_CODEC_CHOICE_AUTO, AVIF_CODEC_FLAG_CAN_DECODE, diag)
+    }
+
+    /// A codec that encodes images.
+    ///
+    /// # Safety
+    ///
+    /// `options` must be valid as long as the result.
+    pub unsafe fn for_encoding(
+        choice: avifCodecChoice,
+        options: *const avifCodecSpecificOptions,
+        diag: &mut SharedDiagnostics,
+    ) -> Result<Self, avifResult> {
+        let codec = Self::create(choice, AVIF_CODEC_FLAG_CAN_ENCODE, diag)?;
+        // SAFETY: the codec is valid and not in use.
+        unsafe { (*codec.0.as_ptr()).csOptions = options };
+        Ok(codec)
+    }
+
+    fn create(
+        choice: avifCodecChoice,
+        flags: avifCodecFlags,
+        diag: &mut SharedDiagnostics,
+    ) -> Result<Self, avifResult> {
+        let mut codec = ptr::null_mut();
+        // SAFETY: the function stores the address of a new codec or null.
+        check(unsafe { avifCodecCreate(choice, flags, &mut codec) })?;
+        let codec = Self(NonNull::new(codec).ok_or(AVIF_RESULT_OUT_OF_MEMORY)?);
+        // SAFETY: the codec is valid and not in use.
+        unsafe { (*codec.0.as_ptr()).diag = diag.as_ptr() };
         Ok(codec)
     }
 
@@ -135,11 +203,117 @@ impl Codec {
             _ => Ok(is_limited_range != AVIF_FALSE),
         }
     }
+
+    /// Encodes an image. A codec without another reason for an error returns
+    /// [`AVIF_RESULT_UNKNOWN_ERROR`].
+    ///
+    /// # Safety
+    ///
+    /// `encoder` must be valid, and there must be no reference to its settings. The codec
+    /// must come from [`for_encoding`](Self::for_encoding).
+    pub unsafe fn encode(
+        &mut self,
+        encoder: *mut avifEncoder,
+        image: ImageView,
+        settings: &ImageSettings,
+        diag: &mut SharedDiagnostics,
+        output: &mut EncodeOutput,
+    ) -> Result<(), avifResult> {
+        // SAFETY: the caller guarantees it for the encoder. The codec only reads the image,
+        // and it adds samples to the output with `avifCodecEncodeOutputAddSample`.
+        check(unsafe {
+            let codec = self.0.as_ptr();
+            (*codec).diag = diag.as_ptr();
+            let encode = (*codec).encodeImage.ok_or(AVIF_RESULT_INTERNAL_ERROR)?;
+            encode(
+                codec,
+                encoder,
+                &*image,
+                settings.is_alpha.into(),
+                settings.tile_rows_log2,
+                settings.tile_columns_log2,
+                settings.quality,
+                settings.changes,
+                settings.disable_lagged_output.into(),
+                settings.flags,
+                output.0.as_ptr(),
+            )
+        })
+    }
+
+    /// Replaces the functions that encode.
+    #[cfg(test)]
+    pub fn set_encoder(
+        &mut self,
+        encode: <avifCodecEncodeImageFunc as IntoIterator>::Item,
+        finish: <avifCodecEncodeFinishFunc as IntoIterator>::Item,
+    ) {
+        // SAFETY: the codec is valid and not in use.
+        unsafe {
+            (*self.0.as_ptr()).encodeImage = Some(encode);
+            (*self.0.as_ptr()).encodeFinish = Some(finish);
+        }
+    }
+
+    /// Adds the samples that the codec has not returned yet, and says whether that worked.
+    pub fn finish(&mut self, diag: &mut SharedDiagnostics, output: &mut EncodeOutput) -> bool {
+        // SAFETY: the codec and the diagnostics are valid. For the output, see `encode`.
+        unsafe {
+            let codec = self.0.as_ptr();
+            (*codec).diag = diag.as_ptr();
+            (*codec)
+                .encodeFinish
+                .is_some_and(|finish| finish(codec, output.0.as_ptr()) != AVIF_FALSE)
+        }
+    }
 }
 
 impl Drop for Codec {
     fn drop(&mut self) {
         // SAFETY: the codec belongs to `self`.
         unsafe { avifCodecDestroy(self.0.as_ptr()) };
+    }
+}
+
+impl EncodeOutput {
+    pub fn new() -> Result<Self, avifResult> {
+        // SAFETY: the function has no precondition.
+        let output = unsafe { avifCodecEncodeOutputCreate() };
+        Ok(Self(NonNull::new(output).ok_or(AVIF_RESULT_OUT_OF_MEMORY)?))
+    }
+
+    pub fn samples(&self) -> EncodedSamples<'_> {
+        // SAFETY: the output is valid.
+        let samples = unsafe {
+            let samples = &self.0.as_ref().samples;
+            slice_from_raw(samples.sample, samples.count as usize)
+        };
+        EncodedSamples(samples.iter())
+    }
+}
+
+impl<'a> Iterator for EncodedSamples<'a> {
+    type Item = EncodedSample<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let sample = self.0.next()?;
+        Some(EncodedSample {
+            // SAFETY: the sample comes from a valid output and owns its data.
+            data: unsafe { sample.data.as_slice() },
+            is_sync: sample.sync != AVIF_FALSE,
+        })
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl ExactSizeIterator for EncodedSamples<'_> {}
+
+impl Drop for EncodeOutput {
+    fn drop(&mut self) {
+        // SAFETY: the output belongs to `self`.
+        unsafe { avifCodecEncodeOutputDestroy(self.0.as_ptr()) };
     }
 }

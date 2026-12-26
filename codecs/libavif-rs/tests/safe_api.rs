@@ -522,6 +522,35 @@ fn multi_frame_sequence_and_reset_safety() {
     assert_eq!(first_pass_frame1, second_pass_frame1);
 }
 
+/// libavif writes the content light level of a sequence through a null pointer, and so did the
+/// translation of it (libavif-rs ADR 0059).
+#[cfg(feature = "codec-aom-encode")]
+#[test]
+fn sequences_can_have_a_content_light_level() {
+    let clli = ContentLightLevelInfo {
+        max_cll: 1000,
+        max_pall: 400,
+    };
+    let mut encoder = Encoder::new().unwrap();
+    encoder.set_speed(SPEED_FASTEST).unwrap();
+    for value in [20, 220] {
+        let mut frame = Image::new(8, 8, 8, PixelFormat::Yuv444).unwrap();
+        frame.set_clli(clli);
+        let pixels = [value; 8 * 8 * 3];
+        let rgb = RgbImage::from_borrowed_u8(8, 8, RgbFormat::Rgb, &pixels, 8 * 3).unwrap();
+        frame.from_rgb(&rgb).unwrap();
+        encoder.add_image(&frame, 1, AddImageFlags::NONE).unwrap();
+    }
+    let encoded = encoder.finish().unwrap();
+
+    let mut decoder = Decoder::new().unwrap();
+    decoder.set_source(DecoderSource::Tracks).unwrap();
+    decoder.set_io_memory(&encoded).unwrap();
+    decoder.parse().unwrap();
+    assert_eq!(decoder.image_count(), 2);
+    assert_eq!(decoder.image().unwrap().clli(), clli);
+}
+
 /// The chroma quantization matrix level used to run past libaom's tables here,
 /// and the panic ended the process (libavif-rs ADR 0059).
 #[cfg(feature = "codec-aom-encode")]

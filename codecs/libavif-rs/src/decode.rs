@@ -285,7 +285,7 @@ fn allocate_target(
             );
             return Err(INVALID);
         }
-        if !source.can_be_cell_of(grid.width, grid.height, diag) {
+        if !source.view().can_be_cell_of(grid.width, grid.height, diag) {
             return Err(INVALID);
         }
     }
