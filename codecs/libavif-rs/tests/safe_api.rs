@@ -402,6 +402,10 @@ fn roundtrip_direct_8bit_yuv420_planes() {
         image.plane_row_u8_mut(Channel::Y, y).unwrap().fill(180);
         image.plane_row_u8_mut(Channel::A, y).unwrap().fill(200);
     }
+    assert!(image.plane_row_u16_mut(Channel::Y, 0).is_none());
+    for y in [height, u32::MAX] {
+        assert!(image.plane_row_u8_mut(Channel::Y, y).is_none());
+    }
     for ch in [Channel::U, Channel::V] {
         for y in 0..image.plane_height(ch) {
             image.plane_row_u8_mut(ch, y).unwrap().fill(128);

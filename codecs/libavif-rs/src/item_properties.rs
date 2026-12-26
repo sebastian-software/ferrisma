@@ -11,7 +11,7 @@
 
 use crate::boxes::Nclx;
 use crate::encoder::{CodedImage, Content, EncoderData, Item};
-use crate::source::ImageView;
+use crate::image::Image;
 use crate::stream::write_part;
 use crate::tiles::is_alpha;
 use crate::types::*;
@@ -101,11 +101,11 @@ fn write_item(data: &EncoderData, item: &Item, add: &mut Sink) -> Result<(), avi
         // Metadata
         return Ok(());
     };
-    let image = data.metadata.view();
+    let image = &data.metadata;
     let is_alpha = is_alpha(item.category);
     let (width, height) = image.size();
     descriptive(add, spatial_extents(width, height))?;
-    let is_monochrome = is_alpha || image.yuvFormat == AVIF_PIXEL_FORMAT_YUV400;
+    let is_monochrome = is_alpha || image.format == AVIF_PIXEL_FORMAT_YUV400;
     let channel_count = if is_monochrome { 1 } else { 3 };
     descriptive(add, pixel_information(channel_count, image.depth as u8))?;
     if let Some(configuration) = item.configuration()? {
@@ -124,7 +124,7 @@ fn write_item(data: &EncoderData, item: &Item, add: &mut Sink) -> Result<(), avi
 }
 
 /// The properties for the sample entry of a track with color.
-pub(crate) fn write_track_properties(image: ImageView, add: &mut Sink) -> Result<(), avifResult> {
+pub(crate) fn write_track_properties(image: &Image, add: &mut Sink) -> Result<(), avifResult> {
     write_color(image, add)?;
     write_light_level(image, add)?;
     write_transforms(image, add)
@@ -132,7 +132,7 @@ pub(crate) fn write_track_properties(image: ImageView, add: &mut Sink) -> Result
 
 /// HEIF Section 6.5.5.1 (Amendment 3) allows one `colr` box for each type of the content, so
 /// the code points are always there, also after an ICC profile.
-fn write_color(image: ImageView, add: &mut Sink) -> Result<(), avifResult> {
+fn write_color(image: &Image, add: &mut Sink) -> Result<(), avifResult> {
     let icc = image.icc();
     if !icc.is_empty() {
         let bytes = write_part(|w| {
@@ -143,12 +143,12 @@ fn write_color(image: ImageView, add: &mut Sink) -> Result<(), avifResult> {
         });
         descriptive(add, bytes)?;
     }
-    descriptive(add, colour_code_points(&image.color()))?;
+    descriptive(add, colour_code_points(&image.color))?;
     write_aspect_ratio(image, add)
 }
 
-fn write_aspect_ratio(image: ImageView, add: &mut Sink) -> Result<(), avifResult> {
-    let Some(pasp) = image.transforms().pixel_aspect_ratio else {
+fn write_aspect_ratio(image: &Image, add: &mut Sink) -> Result<(), avifResult> {
+    let Some(pasp) = image.transforms.pixel_aspect_ratio else {
         return Ok(());
     };
     let bytes = write_part(|w| {
@@ -160,8 +160,8 @@ fn write_aspect_ratio(image: ImageView, add: &mut Sink) -> Result<(), avifResult
     descriptive(add, bytes)
 }
 
-fn write_light_level(image: ImageView, add: &mut Sink) -> Result<(), avifResult> {
-    let clli = image.clli;
+fn write_light_level(image: &Image, add: &mut Sink) -> Result<(), avifResult> {
+    let clli = image.content_light_level;
     if clli.maxCLL == 0 && clli.maxPALL == 0 {
         return Ok(());
     }
@@ -174,8 +174,8 @@ fn write_light_level(image: ImageView, add: &mut Sink) -> Result<(), avifResult>
     descriptive(add, bytes)
 }
 
-fn write_transforms(image: ImageView, add: &mut Sink) -> Result<(), avifResult> {
-    let transforms = image.transforms();
+fn write_transforms(image: &Image, add: &mut Sink) -> Result<(), avifResult> {
+    let transforms = image.transforms;
     if let Some(clap) = transforms.clean_aperture {
         let values = [
             clap.widthN,

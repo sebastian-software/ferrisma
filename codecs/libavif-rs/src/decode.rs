@@ -147,7 +147,7 @@ impl Decoder<'_> {
                 // These planes can belong to the codec, which replaces them.
                 self.shared.image()?.free_planes(planes_of(category));
             }
-            let image = &mut *tile.image;
+            let image = &mut tile.image;
             // SAFETY: `Tiles` destroys its codecs before the samples, and a sample with all of
             // its data does not change. Tiles only share a codec if each image is copied before
             // the codec has the next sample. The image of the decoder does not have planes of
@@ -178,11 +178,15 @@ impl Decoder<'_> {
             if let Some(grid) = grid {
                 let range = tiles.info(category).range();
                 let index = position - range.start;
-                let tiles = tiles.list.get(range).ok_or(FAILED)?;
-                if index == 0 {
-                    allocate_target(target, &tiles[0], grid, has_color, diag)?;
+                let tiles = tiles.list.get_mut(range).ok_or(FAILED)?;
+                let result = match index {
+                    0 => allocate_target(target, &tiles[0], grid, has_color, diag),
+                    _ => Ok(()),
                 }
-                copy_tile(target, tiles, index, grid, diag)?;
+                .and_then(|()| copy_tile(target, tiles, index, grid, diag));
+                // The next tile can have the same codec, which then replaces these planes.
+                tiles[index].image.free_planes(AVIF_PLANES_ALL);
+                result?;
             } else {
                 move_planes(target, &mut tiles.list[position], diag)?;
             }
@@ -239,7 +243,7 @@ fn allocate_target(
 ) -> Result<(), avifResult> {
     const INVALID: avifResult = AVIF_RESULT_INVALID_IMAGE_GRID;
 
-    let source = &*first_tile.image;
+    let source = &first_tile.image;
     let covered = |size: u32, count: u32| u64::from(size) * u64::from(count);
     if covered(source.width, grid.columns) < grid.width.into()
         || covered(source.height, grid.rows) < grid.height.into()
@@ -260,12 +264,12 @@ fn allocate_target(
         );
         return Err(INVALID);
     }
-    if !source.view().can_be_cell_of(grid.width, grid.height, diag) {
+    if !can_be_cell(source, grid, diag) {
         return Err(INVALID);
     }
 
     let is_alpha = is_alpha(first_tile.category);
-    if is_alpha && source.yuvFormat != AVIF_PIXEL_FORMAT_NONE {
+    if is_alpha && source.format != AVIF_PIXEL_FORMAT_NONE {
         return Err(AVIF_RESULT_INTERNAL_ERROR);
     }
     let (width, height) = (grid.width, grid.height);
@@ -275,16 +279,14 @@ fn allocate_target(
         diag.report("Alpha plane dimensions do not match color plane dimensions");
         return Err(INVALID);
     }
-    if is_other_layout || !is_alpha && target.yuvFormat != source.yuvFormat {
+    if is_other_layout || !is_alpha && target.format != source.format {
         target.set_layout(width, height, source.depth);
-        target.set_format(source.yuvFormat);
+        target.set_format(source.format);
         if !*has_color {
             *has_color = true;
-            target.set_color(&Nclx {
-                primaries: source.colorPrimaries,
-                transfer: source.transferCharacteristics,
-                matrix: source.matrixCoefficients,
-                range: target.yuvRange,
+            target.set_color(Nclx {
+                range: target.color.range,
+                ..source.color
             });
         }
     }
@@ -293,6 +295,34 @@ fn allocate_target(
         diag.report("Image allocation failure");
         AVIF_RESULT_OUT_OF_MEMORY
     })
+}
+
+/// Whether an image can be a cell of the grid.
+fn can_be_cell(image: &Image, grid: Grid, diag: &mut SharedDiagnostics) -> bool {
+    let (width, height) = image.size();
+    if width < 64 || height < 64 {
+        diag.report(format_args!(
+            "Grid image tile width ({width}) or height ({height}) cannot be smaller than 64. See \
+             MIAF (ISO/IEC 23000-22:2019), Section 7.3.11.4.2"
+        ));
+        return false;
+    }
+    let (is_width_even, is_height_even) = match image.format {
+        AVIF_PIXEL_FORMAT_YUV420 => (true, true),
+        AVIF_PIXEL_FORMAT_YUV422 => (true, false),
+        _ => (false, false),
+    };
+    let is_odd = |a: u32, b: u32| !a.is_multiple_of(2) || !b.is_multiple_of(2);
+    if is_width_even && is_odd(grid.width, width) || is_height_even && is_odd(grid.height, height) {
+        diag.report(format_args!(
+            "Grid image width ({}) or height ({}) or tile width ({width}) or height ({height}) \
+             shall be even if chroma is subsampled in that dimension. See MIAF (ISO/IEC \
+             23000-22:2019), Section 7.3.11.4.2",
+            grid.width, grid.height
+        ));
+        return false;
+    }
+    true
 }
 
 /// Copies one of the tiles to its position in the image.
@@ -306,11 +336,8 @@ fn copy_tile(
     let layout = |tile: &Tile| {
         let image = &tile.image;
         (
-            (image.width, image.height, image.depth, image.yuvFormat),
-            image.yuvRange,
-            image.colorPrimaries,
-            image.transferCharacteristics,
-            image.matrixCoefficients,
+            (image.width, image.height, image.depth, image.format),
+            image.color,
         )
     };
     let tile = &tiles[index];
@@ -382,7 +409,7 @@ impl DecoderData {
     }
 
     /// How many rows from the top have all their samples, if the image is not complete yet.
-    pub fn decoded_row_count(&self, image: &avifImage) -> u32 {
+    pub fn decoded_row_count(&self, image: &Image) -> u32 {
         let infos = &self.tiles.infos;
         if infos[AVIF_ITEM_COLOR as usize].tile_count == 0 {
             return 0;

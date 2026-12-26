@@ -4,12 +4,8 @@
 // Ported from upstream/libavif/src/codec_aom.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-#[cfg(feature = "codec-aom-decode")]
-use crate::avif::avifImageFreePlanes;
 #[cfg(feature = "codec-aom-encode")]
-use crate::avif::{
-    avifGetPixelFormatInfo, avifImagePlaneHeight, avifImagePlaneWidth, avifResultToString,
-};
+use crate::avif::{avifGetPixelFormatInfo, avifImagePlaneHeight, avifImagePlaneWidth, result_text};
 use crate::mem::{avifCalloc, avifFree};
 use crate::raw_diag::avifDiagnosticsPrintf;
 use crate::types::*;
@@ -246,7 +242,6 @@ unsafe fn aomCodecGetNextImage(
         (*image).transferCharacteristics =
             (*(*codecInternal(codec)).image).tc as avifTransferCharacteristics;
         (*image).matrixCoefficients = (*(*codecInternal(codec)).image).mc as avifMatrixCoefficients;
-        avifImageFreePlanes(image, AVIF_PLANES_YUV);
         let yuvPlaneCount: i32 = if yuvFormat == AVIF_PIXEL_FORMAT_YUV400 {
             1
         } else {
@@ -260,17 +255,14 @@ unsafe fn aomCodecGetNextImage(
                 (*(*codecInternal(codec)).image).stride[yuvPlane as usize] as u32;
             yuvPlane += 1;
         }
-        (*image).imageOwnsYUVPlanes = AVIF_FALSE;
     } else {
         (*image).width = (*(*codecInternal(codec)).image).d_w;
         (*image).height = (*(*codecInternal(codec)).image).d_h;
         (*image).depth = (*(*codecInternal(codec)).image).bit_depth;
-        avifImageFreePlanes(image, AVIF_PLANES_A);
         (*image).alphaPlane = (*(*codecInternal(codec)).image).planes[0] as *mut u8;
         (*image).alphaRowBytes = (*(*codecInternal(codec)).image).stride[0] as u32;
         *isLimitedRangeAlpha =
             ((*(*codecInternal(codec)).image).range == AOM_CR_STUDIO_RANGE) as i32 as avifBool;
-        (*image).imageOwnsAlphaPlane = AVIF_FALSE;
     }
     AVIF_TRUE
 }
@@ -1436,7 +1428,7 @@ unsafe fn aomCodecEncodeFinish(
                     avifDiagnosticsPrintf(
                         (*codec).diag,
                         c"avifCodecEncodeOutputAddSample() failed: %s".as_ptr(),
-                        avifResultToString(result),
+                        result_text(result).as_ptr(),
                     );
                     return AVIF_FALSE;
                 }

@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 #![warn(nonstandard_style, unused, clippy::all)]
 
+use crate::image::Transforms;
 use crate::types::*;
 
 const TIFF_HEADER_BE: [u8; 4] = *b"MM\0\x2a";
@@ -100,30 +101,26 @@ pub(crate) fn orientation_offset_in_tiff(
     Ok(None)
 }
 
-/// Sets the `irot` and `imir` properties of the image for an Exif orientation.
+/// Sets the rotation and the mirroring for an Exif orientation.
 ///
 /// This maps the orientations of JEITA CP-3451C section 4.6.4.A to the boxes of
 /// ISO/IEC 23008-12:2021 sections 6.5.10 and 6.5.12. The rotation comes before
 /// the mirroring according to ISO/IEC 23000-22 section 7.3.6.7.
-pub(crate) fn set_orientation(image: &mut avifImage, orientation: Option<u8>) {
-    const IROT: avifTransformFlags = AVIF_TRANSFORM_IROT;
-    const IMIR: avifTransformFlags = AVIF_TRANSFORM_IMIR;
-    // Without a flag, its value is ignored.
-    let (flags, angle, axis) = match orientation {
-        Some(2) => (IMIR, 0, 1),
-        Some(3) => (IROT, 2, 0),
-        Some(4) => (IMIR, 0, 0),
-        Some(5) => (IROT | IMIR, 1, 0),
-        Some(6) => (IROT, 3, 0),
-        Some(7) => (IROT | IMIR, 3, 0),
-        Some(8) => (IROT, 1, 0),
+pub(crate) fn set_orientation(transforms: &mut Transforms, orientation: Option<u8>) {
+    let (angle, axis) = match orientation {
+        Some(2) => (None, Some(1)),
+        Some(3) => (Some(2), None),
+        Some(4) => (None, Some(0)),
+        Some(5) => (Some(1), Some(0)),
+        Some(6) => (Some(3), None),
+        Some(7) => (Some(3), Some(0)),
+        Some(8) => (Some(1), None),
         // The tag is recommended but not mandatory according to JEITA CP-3451C
         // section 4.6.8.A, and its default is 1.
-        _ => (AVIF_TRANSFORM_NONE, 0, 0),
+        _ => (None, None),
     };
-    image.transformFlags = image.transformFlags & !(IROT | IMIR) | flags;
-    image.irot.angle = angle;
-    image.imir.axis = axis;
+    transforms.rotation = angle.map(|angle| avifImageRotation { angle });
+    transforms.mirror = axis.map(|axis| avifImageMirror { axis });
 }
 
 #[cfg(test)]

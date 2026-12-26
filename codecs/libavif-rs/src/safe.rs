@@ -26,28 +26,31 @@
 
 use std::alloc::{handle_alloc_error, Layout};
 use std::any::Any;
-use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::marker::PhantomData;
 use std::mem::{self, align_of};
-use std::ops::{BitAnd, BitOr, Deref};
+use std::ops::{BitAnd, BitOr, Deref, Range};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::ptr::{self, NonNull};
 use std::slice;
 
-use crate::{alpha, avif, encoder, rawdata, read, reformat, scale, types, write};
+use crate::input::SharedDiagnostics;
+use crate::plane::SamplesMut;
+use crate::utils::check;
+use crate::{alpha, avif, boxes, encoder, image, rawdata, read, reformat, types, write};
 
 mod container;
-mod planes;
 mod resource;
 mod rows;
 
 pub use container::{
     ContainerFindings, ContainerMetadata, Nclx, SequenceHeader, TileHeader, TileHeaders,
 };
-pub use planes::Plane;
 pub use rows::{ImageRowsMut, PlaneMut};
+
+pub use crate::plane::{Channel, Plane};
 
 /// Result alias returned by safe libavif operations.
 pub type Result<T> = std::result::Result<T, Error>;
@@ -227,18 +230,10 @@ impl Error {
         self.raw_result
     }
 
-    /// Static libavif description string from `avifResultToString`.
+    /// The description that libavif has for the result.
     #[must_use]
     pub fn result_message(&self) -> &'static str {
-        // SAFETY: `avifResultToString` returns a valid pointer to a static,
-        // NUL-terminated UTF-8/ASCII string for every `avifResult` value,
-        // including unknown numeric values.
-        let ptr = unsafe { avif::avifResultToString(self.raw_result) };
-        if ptr.is_null() {
-            return "Unknown Error";
-        }
-        // SAFETY: `ptr` is non-null and points to a static NUL-terminated string.
-        unsafe { CStr::from_ptr(ptr) }
+        avif::result_text(self.raw_result)
             .to_str()
             .unwrap_or("Unknown Error")
     }
@@ -729,30 +724,6 @@ impl BitAnd for Planes {
     }
 }
 
-/// Channel index for accessing individual image planes (`avifChannelIndex`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Channel {
-    /// Luma plane (`AVIF_CHAN_Y`).
-    Y,
-    /// Chroma U / Cb plane (`AVIF_CHAN_U`).
-    U,
-    /// Chroma V / Cr plane (`AVIF_CHAN_V`).
-    V,
-    /// Alpha plane (`AVIF_CHAN_A`).
-    A,
-}
-
-impl Channel {
-    fn to_raw(self) -> c_int {
-        match self {
-            Self::Y => types::AVIF_CHAN_Y as c_int,
-            Self::U => types::AVIF_CHAN_U as c_int,
-            Self::V => types::AVIF_CHAN_V as c_int,
-            Self::A => types::AVIF_CHAN_A as c_int,
-        }
-    }
-}
-
 /// Strictness bitflags for decoding (`avifStrictFlags`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct StrictFlags(u32);
@@ -1235,51 +1206,28 @@ impl Drop for RwData {
 // ---------------------------------------------------------------------------
 // Image & ImageRef
 
-/// Borrowed immutable view of an `avifImage`, such as the decoder's current
-/// frame returned by [`Decoder::image`].
-///
-/// The lifetime `'a` binds this view to its owner (`&'a Decoder` or
-/// `&'a Image`), preventing mutation or destruction of the underlying
-/// `avifImage` while the view is live.
+/// Borrowed immutable view of an [`Image`], or of the decoder's current frame
+/// returned by [`Decoder::image`].
 #[derive(Clone, Copy)]
-pub struct ImageRef<'a> {
-    raw: NonNull<types::avifImage>,
-    _owner: PhantomData<&'a types::avifImage>,
-}
+pub struct ImageRef<'a>(&'a image::Image);
 
 impl<'a> ImageRef<'a> {
-    /// Construct a borrowed view from a valid live `avifImage` pointer.
-    ///
-    /// # Safety
-    /// `raw` must remain valid and unmodified for the entire lifetime `'a`.
-    unsafe fn from_raw(raw: NonNull<types::avifImage>) -> Self {
-        Self {
-            raw,
-            _owner: PhantomData,
-        }
-    }
-
-    fn as_raw(&self) -> &types::avifImage {
-        // SAFETY: `self.raw` is valid for `'a` by construction invariant.
-        unsafe { self.raw.as_ref() }
-    }
-
     /// Image width in pixels.
     #[must_use]
     pub fn width(&self) -> u32 {
-        self.as_raw().width
+        self.0.width
     }
 
     /// Image height in pixels.
     #[must_use]
     pub fn height(&self) -> u32 {
-        self.as_raw().height
+        self.0.height
     }
 
     /// Bit depth per channel (typically `8`, `10`, or `12`).
     #[must_use]
     pub fn depth(&self) -> u32 {
-        self.as_raw().depth
+        self.0.depth
     }
 
     /// Whether planes store `u16` samples (`depth > 8`).
@@ -1291,29 +1239,29 @@ impl<'a> ImageRef<'a> {
     /// YUV pixel format.
     #[must_use]
     pub fn yuv_format(&self) -> PixelFormat {
-        PixelFormat::from_raw(self.as_raw().yuvFormat)
+        PixelFormat::from_raw(self.0.format)
     }
 
     /// YUV sample range (limited or full).
     #[must_use]
     pub fn yuv_range(&self) -> YuvRange {
-        YuvRange::from_raw(self.as_raw().yuvRange)
+        YuvRange::from_raw(self.0.color.range)
     }
 
     /// Chroma sample position.
     #[must_use]
     pub fn chroma_sample_position(&self) -> ChromaSamplePosition {
-        ChromaSamplePosition::from_raw(self.as_raw().yuvChromaSamplePosition)
+        ChromaSamplePosition::from_raw(self.0.chroma_sample_position)
     }
 
     /// Combined CICP color properties.
     #[must_use]
     pub fn cicp(&self) -> Cicp {
-        let raw = self.as_raw();
+        let color = self.0.color;
         Cicp {
-            color_primaries: ColorPrimaries(raw.colorPrimaries),
-            transfer_characteristics: TransferCharacteristics(raw.transferCharacteristics),
-            matrix_coefficients: MatrixCoefficients(raw.matrixCoefficients),
+            color_primaries: ColorPrimaries(color.primaries),
+            transfer_characteristics: TransferCharacteristics(color.transfer),
+            matrix_coefficients: MatrixCoefficients(color.matrix),
         }
     }
 
@@ -1327,7 +1275,7 @@ impl<'a> ImageRef<'a> {
         // SAFETY: the structure has only numbers, so it can be all zeros.
         let mut info: types::avifYUVColorSpaceInfo = unsafe { mem::zeroed() };
         // SAFETY: the image is valid.
-        if unsafe { reformat::avifGetYUVColorSpaceInfo(self.raw.as_ptr(), &mut info) } == 0 {
+        if unsafe { reformat::avifGetYUVColorSpaceInfo(&self.0.as_c(), &mut info) } == 0 {
             return None;
         }
         Some(YuvColorSpace {
@@ -1345,34 +1293,26 @@ impl<'a> ImageRef<'a> {
     /// Whether the alpha plane is present.
     #[must_use]
     pub fn has_alpha_plane(&self) -> bool {
-        !self.as_raw().alphaPlane.is_null()
+        self.0.has_plane(Channel::A)
     }
 
     /// Whether color samples are premultiplied by alpha.
     #[must_use]
     pub fn alpha_premultiplied(&self) -> bool {
-        self.as_raw().alphaPremultiplied != 0
+        self.0.is_premultiplied
     }
 
     /// Returns `true` if the image has no alpha plane or all alpha samples are
     /// fully opaque.
     #[must_use]
     pub fn is_opaque(&self) -> bool {
-        let raw = self.as_raw();
-        if raw.alphaPlane.is_null() {
-            return true;
-        }
-        if raw.width == 0 || raw.height == 0 || raw.depth == 0 || raw.depth > 16 {
-            return true;
-        }
-        // SAFETY: `self.raw` is a valid `avifImage` with valid depth and alpha plane.
-        unsafe { avif::avifImageIsOpaque(self.raw.as_ptr()) != 0 }
+        self.0.is_opaque()
     }
 
     /// Content Light Level Information (`clli`).
     #[must_use]
     pub fn clli(&self) -> ContentLightLevelInfo {
-        let clli = self.as_raw().clli;
+        let clli = self.0.content_light_level;
         ContentLightLevelInfo {
             max_cll: clli.maxCLL,
             max_pall: clli.maxPALL,
@@ -1382,68 +1322,80 @@ impl<'a> ImageRef<'a> {
     /// Active transformation flags (`pasp`, `clap`, `irot`, `imir`).
     #[must_use]
     pub fn transform_flags(&self) -> TransformFlags {
-        TransformFlags(self.as_raw().transformFlags)
+        let transforms = &self.0.transforms;
+        let flags = [
+            (
+                transforms.pixel_aspect_ratio.is_some(),
+                TransformFlags::PASP,
+            ),
+            (transforms.clean_aperture.is_some(), TransformFlags::CLAP),
+            (transforms.rotation.is_some(), TransformFlags::IROT),
+            (transforms.mirror.is_some(), TransformFlags::IMIR),
+        ];
+        let flags = flags.into_iter().filter(|(is_set, _)| *is_set);
+        TransformFlags(flags.fold(0, |all, (_, flag)| all | flag.bits()))
     }
 
     /// Anticlockwise rotation in quarter turns (`0..=3`), if `IROT` is set.
     #[must_use]
     pub fn rotation(&self) -> Option<u8> {
-        let raw = self.as_raw();
-        if (raw.transformFlags & types::AVIF_TRANSFORM_IROT) != 0 {
-            Some(raw.irot.angle)
-        } else {
-            None
-        }
+        self.0.transforms.rotation.map(|irot| irot.angle)
     }
 
     /// Mirror axis (`0` top-bottom, `1` left-right), if `IMIR` is set.
     #[must_use]
     pub fn mirror(&self) -> Option<u8> {
-        let raw = self.as_raw();
-        if (raw.transformFlags & types::AVIF_TRANSFORM_IMIR) != 0 {
-            Some(raw.imir.axis)
-        } else {
-            None
-        }
+        self.0.transforms.mirror.map(|imir| imir.axis)
     }
 
     /// Embedded ICC profile bytes, if present and non-empty.
     #[must_use]
     pub fn icc_profile(&self) -> Option<&'a [u8]> {
-        rwdata_as_opt_slice(&self.as_raw().icc)
+        non_empty(self.0.icc())
     }
 
     /// Embedded EXIF metadata bytes, if present and non-empty.
     #[must_use]
     pub fn exif(&self) -> Option<&'a [u8]> {
-        rwdata_as_opt_slice(&self.as_raw().exif)
+        non_empty(self.0.exif())
     }
 
     /// Embedded XMP metadata bytes, if present and non-empty.
     #[must_use]
     pub fn xmp(&self) -> Option<&'a [u8]> {
-        rwdata_as_opt_slice(&self.as_raw().xmp)
+        non_empty(self.0.xmp())
     }
 
     /// Width in samples of `channel` (`0` if the plane is absent).
     #[must_use]
     pub fn plane_width(&self, channel: Channel) -> u32 {
-        // SAFETY: `self.raw` is a valid `avifImage`; `channel.to_raw()` is in `0..=3`.
-        unsafe { avif::avifImagePlaneWidth(self.raw.as_ptr(), channel.to_raw()) }
+        self.plane_size(channel).0
     }
 
     /// Height in rows of `channel` (`0` if the plane is absent).
     #[must_use]
     pub fn plane_height(&self, channel: Channel) -> u32 {
-        // SAFETY: `self.raw` is a valid `avifImage`; `channel.to_raw()` is in `0..=3`.
-        unsafe { avif::avifImagePlaneHeight(self.raw.as_ptr(), channel.to_raw()) }
+        self.plane_size(channel).1
+    }
+
+    /// As in C, luma and chroma have the size that the format says, even without samples.
+    fn plane_size(&self, channel: Channel) -> (u32, u32) {
+        if channel == Channel::A && !self.has_alpha_plane() {
+            return (0, 0);
+        }
+        self.0.plane_size(channel)
     }
 
     /// Byte stride between consecutive rows of `channel`.
     #[must_use]
     pub fn plane_row_bytes(&self, channel: Channel) -> u32 {
-        // SAFETY: `self.raw` is a valid `avifImage`; `channel.to_raw()` is in `0..=3`.
-        unsafe { avif::avifImagePlaneRowBytes(self.raw.as_ptr(), channel.to_raw()) }
+        self.0.row_bytes(channel)
+    }
+
+    /// The plane of `channel`. `None` if the image does not have it.
+    #[must_use]
+    pub fn plane(&self, channel: Channel) -> Option<Plane<'a>> {
+        self.0.plane(channel)
     }
 
     /// Borrow one active row of an 8-bit plane (`depth <= 8`).
@@ -1466,13 +1418,8 @@ impl<'a> ImageRef<'a> {
     /// Perform a deep copy into a newly owned [`Image`] (including metadata
     /// and selected planes).
     pub fn to_owned_image(&self, planes: Planes) -> Result<Image> {
-        let dst = Image::new_empty()?;
-        // SAFETY: Both `dst.raw` and `self.raw` are distinct valid `avifImage`
-        // pointers. `avifImageCopy` performs a deep copy owned by `dst`.
-        let result =
-            unsafe { avif::avifImageCopy(dst.raw.as_ptr(), self.raw.as_ptr(), planes.bits()) };
-        check_result(result)?;
-        Ok(dst)
+        let image = self.0.copy(planes.bits());
+        image.map(Image).map_err(Error::from_result)
     }
 
     /// Convert this YUV(A) image into a mutable [`RgbImage`].
@@ -1489,15 +1436,16 @@ impl<'a> ImageRef<'a> {
                 self.height(),
             )));
         }
+        let image = self.0.as_c();
         rgb.with_raw_mut(|raw_rgb| {
-            // SAFETY: `self.raw` is a valid `avifImage`; `raw_rgb` points
+            // SAFETY: `image` has the planes of a valid image; `raw_rgb` points
             // to a valid `avifRGBImage` with a writable, appropriately aligned
             // and sized pixel buffer of `rowBytes * height` bytes.
-            let result = unsafe { reformat::avifImageYUVToRGB(self.raw.as_ptr(), raw_rgb) };
+            let result = unsafe { reformat::avifImageYUVToRGB(&image, raw_rgb) };
             check_result(result).map_err(|error| Error {
                 // SAFETY: as above.
                 missing_resource: resource::missing_for_conversion(
-                    self.as_raw(),
+                    &image,
                     unsafe { &*raw_rgb },
                     result,
                 ),
@@ -1528,27 +1476,19 @@ impl fmt::Debug for ImageRef<'_> {
     }
 }
 
-fn rwdata_as_opt_slice<'a>(raw: &types::avifRWData) -> Option<&'a [u8]> {
-    if raw.size == 0 || raw.data.is_null() {
-        None
-    } else {
-        // SAFETY: `raw.data` is non-null and initialized for `raw.size` bytes
-        // for the lifetime of the owning `avifImage`.
-        Some(unsafe { slice::from_raw_parts(raw.data, raw.size) })
-    }
+fn non_empty(bytes: &[u8]) -> Option<&[u8]> {
+    (!bytes.is_empty()).then_some(bytes)
 }
 
-/// Owned `avifImage` with explicit RAII destruction (`avifImageDestroy`).
+/// An image that owns its planes and its metadata.
 ///
 /// Use [`Image::new`] to create an image for encoding (and populate planes via
 /// [`Image::from_rgb`] or [`Image::allocate_planes`]), or obtain one from
 /// [`Decoder::read`] / [`ImageRef::to_owned_image`].
-pub struct Image {
-    raw: NonNull<types::avifImage>,
-}
+pub struct Image(image::Image);
 
-// SAFETY: `Image` uniquely owns its `avifImage` and its `avifAlloc`-allocated
-// planes and metadata buffers with no thread-affine state.
+// SAFETY: only images of a decoder can have planes that belong to a codec. This one has its
+// own planes, and does not share them.
 unsafe impl Send for Image {}
 
 impl Image {
@@ -1571,28 +1511,19 @@ impl Image {
                 )),
             ));
         }
-        // SAFETY: Arguments are validated above; a null return is handled as OOM.
-        let ptr = unsafe { avif::avifImageCreate(width, height, depth, yuv_format.to_raw()) };
-        let raw = NonNull::new(ptr)
-            .ok_or_else(|| Error::out_of_memory("avifImageCreate returned null"))?;
-        Ok(Self { raw })
+        let format = yuv_format.to_raw();
+        Ok(Self(image::Image::new(width, height, depth, format)))
     }
 
-    /// Allocate an empty `Image` (`0x0`, depth `0`, [`PixelFormat::None`]),
-    /// suitable as a decode destination.
+    /// An empty `Image` (`0x0`, depth `0`, [`PixelFormat::None`]).
     pub fn new_empty() -> Result<Self> {
-        // SAFETY: `avifImageCreateEmpty` takes no arguments; null is checked.
-        let ptr = unsafe { avif::avifImageCreateEmpty() };
-        let raw = NonNull::new(ptr)
-            .ok_or_else(|| Error::out_of_memory("avifImageCreateEmpty returned null"))?;
-        Ok(Self { raw })
+        Ok(Self(image::Image::default()))
     }
 
     /// Borrow this image as an immutable [`ImageRef`].
     #[must_use]
     pub fn as_ref(&self) -> ImageRef<'_> {
-        // SAFETY: `self.raw` is valid and owned by `self` for the borrow duration.
-        unsafe { ImageRef::from_raw(self.raw) }
+        ImageRef(&self.0)
     }
 
     /// Deep-copy this image into a new owned `Image`.
@@ -1638,10 +1569,10 @@ impl Image {
 
     /// Set YUV sample range (`Limited` or `Full`).
     pub fn set_yuv_range(&mut self, range: YuvRange) -> &mut Self {
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe {
-            (*self.raw.as_ptr()).yuvRange = range.to_raw();
-        }
+        self.0.set_color(boxes::Nclx {
+            range: range.to_raw(),
+            ..self.0.color
+        });
         self
     }
 
@@ -1653,10 +1584,7 @@ impl Image {
 
     /// Set chroma sample position.
     pub fn set_chroma_sample_position(&mut self, pos: ChromaSamplePosition) -> &mut Self {
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe {
-            (*self.raw.as_ptr()).yuvChromaSamplePosition = pos.to_raw();
-        }
+        self.0.set_chroma_sample_position(pos.to_raw());
         self
     }
 
@@ -1668,13 +1596,12 @@ impl Image {
 
     /// Set CICP color primaries, transfer characteristics, and matrix coefficients.
     pub fn set_cicp(&mut self, cicp: Cicp) -> &mut Self {
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe {
-            let img = &mut *self.raw.as_ptr();
-            img.colorPrimaries = cicp.color_primaries.0;
-            img.transferCharacteristics = cicp.transfer_characteristics.0;
-            img.matrixCoefficients = cicp.matrix_coefficients.0;
-        }
+        self.0.set_color(boxes::Nclx {
+            primaries: cicp.color_primaries.0,
+            transfer: cicp.transfer_characteristics.0,
+            matrix: cicp.matrix_coefficients.0,
+            ..self.0.color
+        });
         self
     }
 
@@ -1698,10 +1625,7 @@ impl Image {
 
     /// Set whether color values are premultiplied by alpha.
     pub fn set_alpha_premultiplied(&mut self, premultiplied: bool) -> &mut Self {
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe {
-            (*self.raw.as_ptr()).alphaPremultiplied = i32::from(premultiplied);
-        }
+        self.0.set_premultiplied(premultiplied);
         self
     }
 
@@ -1719,12 +1643,10 @@ impl Image {
 
     /// Set Content Light Level Information (`clli`).
     pub fn set_clli(&mut self, clli: ContentLightLevelInfo) -> &mut Self {
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe {
-            let img = &mut *self.raw.as_ptr();
-            img.clli.maxCLL = clli.max_cll;
-            img.clli.maxPALL = clli.max_pall;
-        }
+        self.0.content_light_level = types::avifContentLightLevelInformationBox {
+            maxCLL: clli.max_cll,
+            maxPALL: clli.max_pall,
+        };
         self
     }
 
@@ -1754,11 +1676,7 @@ impl Image {
 
     /// Set or clear the embedded ICC profile (an empty slice clears it).
     pub fn set_icc_profile(&mut self, icc: &[u8]) -> Result<&mut Self> {
-        // SAFETY: `self.raw` is uniquely owned by `self`; `icc.as_ptr()` is
-        // valid for `icc.len()` bytes.
-        let result =
-            unsafe { avif::avifImageSetProfileICC(self.raw.as_ptr(), icc.as_ptr(), icc.len()) };
-        check_result(result)?;
+        self.0.set_icc(icc).map_err(Error::from_result)?;
         Ok(self)
     }
 
@@ -1775,15 +1693,11 @@ impl Image {
 
     /// Set or clear EXIF metadata (an empty slice clears it).
     ///
-    /// Note: libavif parses the EXIF orientation tag if valid and updates
-    /// `transformFlags`, `irot`, and `imir` accordingly.
+    /// Note: a valid EXIF payload also sets the rotation and the mirroring to those of its
+    /// orientation tag.
     pub fn set_exif(&mut self, exif_bytes: &[u8]) -> Result<&mut Self> {
-        // SAFETY: `self.raw` is uniquely owned by `self`; `exif_bytes.as_ptr()` is
-        // valid for `exif_bytes.len()` bytes.
-        let result = unsafe {
-            avif::avifImageSetMetadataExif(self.raw.as_ptr(), exif_bytes.as_ptr(), exif_bytes.len())
-        };
-        check_result(result)?;
+        self.0.set_exif(exif_bytes).map_err(Error::from_result)?;
+        self.0.apply_exif_orientation();
         Ok(self)
     }
 
@@ -1800,12 +1714,7 @@ impl Image {
 
     /// Set or clear XMP metadata (an empty slice clears it).
     pub fn set_xmp(&mut self, xmp_bytes: &[u8]) -> Result<&mut Self> {
-        // SAFETY: `self.raw` is uniquely owned by `self`; `xmp_bytes.as_ptr()`
-        // is valid for `xmp_bytes.len()` bytes.
-        let result = unsafe {
-            avif::avifImageSetMetadataXMP(self.raw.as_ptr(), xmp_bytes.as_ptr(), xmp_bytes.len())
-        };
-        check_result(result)?;
+        self.0.set_xmp(xmp_bytes).map_err(Error::from_result)?;
         Ok(self)
     }
 
@@ -1818,47 +1727,13 @@ impl Image {
     ///
     /// Already-allocated planes are left intact.
     pub fn allocate_planes(&mut self, planes: Planes) -> Result<()> {
-        let had = self.plane_presence();
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        let result = unsafe { avif::avifImageAllocatePlanes(self.raw.as_ptr(), planes.bits()) };
-        if result != types::AVIF_RESULT_OK {
-            self.free_newly_allocated_planes(had);
-            return Err(Error::from_result(result));
-        }
-        Ok(())
+        let result = self.0.allocate_planes(planes.bits());
+        result.map_err(Error::from_result)
     }
 
     /// Free the requested planes. Already-freed planes are ignored.
     pub fn free_planes(&mut self, planes: Planes) {
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe { avif::avifImageFreePlanes(self.raw.as_ptr(), planes.bits()) };
-    }
-
-    fn plane_presence(&self) -> [bool; 4] {
-        let image_ref = self.as_ref();
-        let raw = image_ref.as_raw();
-        [
-            !raw.yuvPlanes[0].is_null(),
-            !raw.yuvPlanes[1].is_null(),
-            !raw.yuvPlanes[2].is_null(),
-            !raw.alphaPlane.is_null(),
-        ]
-    }
-
-    fn free_newly_allocated_planes(&mut self, had: [bool; 4]) {
-        let mut to_free = 0u32;
-        let now = self.plane_presence();
-        if (!had[0] && now[0]) || (!had[1] && now[1]) || (!had[2] && now[2]) {
-            to_free |= types::AVIF_PLANES_YUV;
-        }
-        if !had[3] && now[3] {
-            to_free |= types::AVIF_PLANES_A;
-        }
-        if to_free != 0 {
-            // SAFETY: `self.raw` is uniquely owned by `self` and only newly
-            // allocated planes are freed.
-            unsafe { avif::avifImageFreePlanes(self.raw.as_ptr(), to_free) };
-        }
+        self.0.free_planes(planes.bits());
     }
 
     /// Width in samples of `channel`.
@@ -1888,23 +1763,11 @@ impl Image {
     /// Mutably borrow one active row of an 8-bit plane (`depth <= 8`).
     #[must_use]
     pub fn plane_row_u8_mut(&mut self, channel: Channel, y: u32) -> Option<&mut [u8]> {
-        if self.uses_u16() {
-            return None;
+        let row = self.row_range(channel, y)?;
+        match self.0.samples_mut().into_iter().nth(channel as usize)? {
+            Some(SamplesMut::U8(samples)) => samples.get_mut(row),
+            _ => None,
         }
-        let width = self.plane_width(channel) as usize;
-        let height = self.plane_height(channel);
-        let row_bytes = self.plane_row_bytes(channel) as usize;
-        if width == 0 || y >= height || row_bytes < width {
-            return None;
-        }
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        let base = unsafe { avif::avifImagePlane(self.raw.as_ptr(), channel.to_raw()) };
-        if base.is_null() {
-            return None;
-        }
-        let offset = (y as usize).checked_mul(row_bytes)?;
-        // SAFETY: `self` has exclusive ownership, `y < height`, and `row_bytes >= width`.
-        Some(unsafe { slice::from_raw_parts_mut(base.add(offset), width) })
     }
 
     /// Borrow one active row of a high-bit-depth plane (`depth > 8`).
@@ -1916,30 +1779,21 @@ impl Image {
     /// Mutably borrow one active row of a high-bit-depth plane (`depth > 8`).
     #[must_use]
     pub fn plane_row_u16_mut(&mut self, channel: Channel, y: u32) -> Option<&mut [u16]> {
-        if !self.uses_u16() {
+        let row = self.row_range(channel, y)?;
+        match self.0.samples_mut().into_iter().nth(channel as usize)? {
+            Some(SamplesMut::U16(samples)) => samples.get_mut(row),
+            _ => None,
+        }
+    }
+
+    /// The samples of a row. The planes have no padding.
+    fn row_range(&self, channel: Channel, y: u32) -> Option<Range<usize>> {
+        let (width, height) = self.as_ref().plane_size(channel);
+        if y >= height {
             return None;
         }
-        let width = self.plane_width(channel) as usize;
-        let height = self.plane_height(channel);
-        let row_bytes = self.plane_row_bytes(channel) as usize;
-        let active_bytes = width.checked_mul(2)?;
-        if width == 0 || y >= height || row_bytes < active_bytes {
-            return None;
-        }
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        let base = unsafe { avif::avifImagePlane(self.raw.as_ptr(), channel.to_raw()) };
-        if base.is_null() {
-            return None;
-        }
-        let offset = (y as usize).checked_mul(row_bytes)?;
-        // SAFETY: `offset` lies within the plane allocation (`y < height`).
-        let row_ptr = unsafe { base.add(offset) };
-        if !(row_ptr as usize).is_multiple_of(align_of::<u16>()) {
-            return None;
-        }
-        // SAFETY: `self` has exclusive ownership, `row_ptr` is 2-byte aligned,
-        // and `width` `u16` samples lie within the row.
-        Some(unsafe { slice::from_raw_parts_mut(row_ptr.cast::<u16>(), width) })
+        let start = (y as usize).checked_mul(width as usize)?;
+        Some(start..start.checked_add(width as usize)?)
     }
 
     /// Populate this image's YUV (and alpha, if present on `rgb`) planes by
@@ -1954,18 +1808,16 @@ impl Image {
                 self.height(),
             )));
         }
-        let had = self.plane_presence();
-        let result = rgb.with_raw_const(|raw_rgb| {
-            // SAFETY: `self.raw` is uniquely owned by `self`; `raw_rgb` is
-            // a valid `avifRGBImage` with readable pixel memory of size
+        rgb.with_raw_const(|rgb| {
+            // SAFETY: `rgb` is a valid `avifRGBImage` with readable pixel memory of size
             // `rowBytes * height` and valid alignment for its depth.
-            unsafe { reformat::avifImageRGBToYUV(self.raw.as_ptr(), raw_rgb) }
-        });
-        if result != types::AVIF_RESULT_OK {
-            self.free_newly_allocated_planes(had);
-            return Err(Error::from_result(result));
-        }
-        Ok(())
+            let planes = unsafe { reformat::planes_for_rgb(&self.0.as_c(), rgb) }?;
+            self.0.write_planes(planes, |image| {
+                // SAFETY: as above. The image has the planes that the function writes.
+                check(unsafe { reformat::avifImageRGBToYUV(image, rgb) })
+            })
+        })
+        .map_err(Error::from_result)
     }
 
     /// Convert this image's YUV(A) planes into a mutable [`RgbImage`].
@@ -1982,19 +1834,17 @@ impl Image {
     /// Scale this image's YUV/A planes in place.
     pub fn scale(&mut self, dst_width: u32, dst_height: u32) -> Result<()> {
         let mut diag = types::avifDiagnostics { error: [0; 256] };
-        // SAFETY: `self.raw` is uniquely owned by `self`; `diag` is valid and
-        // zero-initialized.
-        let result = unsafe {
-            scale::avifImageScale(self.raw.as_ptr(), dst_width, dst_height, &raw mut diag)
-        };
-        if result == types::AVIF_RESULT_OK {
-            Ok(())
-        } else {
-            Err(Error::from_result_with_diag(
-                result,
-                read_diagnostics_buf(&diag.error),
-            ))
-        }
+        // SAFETY: nothing else uses the diagnostics.
+        let mut messages = unsafe { SharedDiagnostics::new(&raw mut diag) };
+        let result = self.0.scale(
+            dst_width,
+            dst_height,
+            types::AVIF_DEFAULT_IMAGE_SIZE_LIMIT as u32,
+            types::AVIF_DEFAULT_IMAGE_DIMENSION_LIMIT as u32,
+            &mut messages,
+        );
+        result
+            .map_err(|error| Error::from_result_with_diag(error, read_diagnostics_buf(&diag.error)))
     }
 }
 
@@ -2008,14 +1858,6 @@ impl fmt::Debug for Image {
             .field("yuv_range", &self.yuv_range())
             .field("has_alpha_plane", &self.has_alpha_plane())
             .finish()
-    }
-}
-
-impl Drop for Image {
-    fn drop(&mut self) {
-        // SAFETY: `self.raw` came from `avifImageCreate` / `avifImageCreateEmpty`
-        // and is destroyed exactly once here.
-        unsafe { avif::avifImageDestroy(self.raw.as_ptr()) };
     }
 }
 
@@ -2176,8 +2018,8 @@ impl RgbImage<'static> {
     /// with the specified [`RgbFormat`].
     pub fn from_image(image: ImageRef<'_>, format: RgbFormat) -> Result<Self> {
         let mut raw = default_raw_rgb(0, 0, 0, format);
-        // SAFETY: `raw` is writable and `image.raw` is a valid `avifImage`.
-        unsafe { avif::avifRGBImageSetDefaults(&raw mut raw, image.raw.as_ptr()) };
+        // SAFETY: `raw` is writable and the image is valid.
+        unsafe { avif::avifRGBImageSetDefaults(&raw mut raw, &image.0.as_c()) };
         raw.format = format.to_raw();
         if raw.width == 0 || raw.height == 0 {
             return Err(Error::invalid_argument(
@@ -3312,10 +3154,10 @@ impl<'io> Decoder<'io> {
     /// Parse and decode a single image from the currently configured IO source
     /// into a newly owned [`Image`].
     pub fn read(&mut self) -> Result<Image> {
-        let dst = Image::new_empty()?;
+        let mut dst = Image::new_empty()?;
         self.parsed = false;
-        // SAFETY: `self.raw` and `dst.raw` are distinct valid live objects.
-        let result = unsafe { read::avifDecoderRead(self.raw.as_ptr(), dst.raw.as_ptr()) };
+        // SAFETY: `self.raw` is live and uniquely owned by `self`.
+        let result = unsafe { read::avifDecoderRead(self.raw.as_ptr(), &mut dst.0) };
         self.check_decoder_result(result)?;
         self.parsed = true;
         Ok(dst)
@@ -3331,7 +3173,7 @@ impl<'io> Decoder<'io> {
     /// nor cached container items can retain pointers into `data`.
     pub fn read_memory(&mut self, data: &[u8]) -> Result<Image> {
         self.try_clear_io()?;
-        let dst = Image::new_empty()?;
+        let mut dst = Image::new_empty()?;
 
         struct TempDecoder {
             raw: NonNull<types::avifDecoder>,
@@ -3357,9 +3199,8 @@ impl<'io> Decoder<'io> {
             return Err(Error::from_result(set_result));
         }
 
-        // SAFETY: `temp.raw` has a live memory reader for `data` and `dst.raw`
-        // is a distinct valid `avifImage`.
-        let result = unsafe { read::avifDecoderRead(temp.raw.as_ptr(), dst.raw.as_ptr()) };
+        // SAFETY: `temp.raw` has a live memory reader for `data`.
+        let result = unsafe { read::avifDecoderRead(temp.raw.as_ptr(), &mut dst.0) };
 
         // Propagate scalar stats and diagnostics (no pointers) back to `self`.
         // SAFETY: `self.raw` and `temp.raw` are distinct live `avifDecoder`
@@ -3387,7 +3228,7 @@ impl<'io> Decoder<'io> {
         }
     }
 
-    /// Borrow the decoder's current `avifImage` (populated with container
+    /// Borrow the decoder's current image (populated with container
     /// metadata after [`Self::parse`] and decoded planes after
     /// [`Self::next_image`] / [`Self::nth_image`]).
     #[must_use]
@@ -3395,12 +3236,9 @@ impl<'io> Decoder<'io> {
         if !self.parsed {
             return None;
         }
-        // SAFETY: `self.raw` is live and owned by `self`.
-        let img_ptr = unsafe { self.raw.as_ref().image }.cast::<types::avifImage>();
-        let non_null = NonNull::new(img_ptr)?;
-        // SAFETY: `decoder->image` is owned by `self` and stays unmodified for
-        // the duration of the `&self` borrow.
-        Some(unsafe { ImageRef::from_raw(non_null) })
+        // SAFETY: `self.raw` is live and owned by `self`. Its image stays unmodified for the
+        // duration of the `&self` borrow.
+        unsafe { self.raw.as_ref() }.image.as_deref().map(ImageRef)
     }
 
     /// 0-based index of the most recently decoded frame (`-1` before the first frame).
@@ -3503,11 +3341,10 @@ impl<'io> Decoder<'io> {
         }
         // SAFETY: `self.raw` is live and owned by `self`.
         let raw = unsafe { self.raw.as_ref() };
-        if raw.data.is_null() || raw.image.is_null() {
+        if raw.data.is_null() || raw.image.is_none() {
             return 0;
         }
-        // SAFETY: `self.raw` is live, parsed, and both `decoder->data` and
-        // `decoder->image` are non-null.
+        // SAFETY: `self.raw` is live, and it has data and an image.
         unsafe { read::avifDecoderDecodedRowCount(self.raw.as_ptr()) }
     }
 
@@ -3617,7 +3454,7 @@ impl<'io> Decoder<'io> {
         // SAFETY: `self.raw` is uniquely owned by `self`.
         let has_parsed_state = unsafe {
             let raw = self.raw.as_ref();
-            !raw.data.is_null() || !raw.image.is_null()
+            !raw.data.is_null() || raw.image.is_some()
         };
         if has_parsed_state {
             // Allocate the replacement before mutating `self` so OOM leaves
@@ -4009,12 +3846,11 @@ impl Encoder {
         duration_in_timescales: u64,
         flags: AddImageFlags,
     ) -> Result<()> {
-        // SAFETY: `self.raw` is uniquely owned by `self` and `image.raw` is a
-        // valid `avifImage`.
+        // SAFETY: `self.raw` is uniquely owned by `self`.
         let result = unsafe {
             write::avifEncoderAddImage(
                 self.raw.as_ptr(),
-                image.raw.as_ptr(),
+                image.0,
                 duration_in_timescales,
                 flags.bits(),
             )
@@ -4074,11 +3910,10 @@ impl Encoder {
     /// bytes and [`IoStats`].
     pub fn write_ref_with_stats(self, image: ImageRef<'_>) -> Result<(RwData, IoStats)> {
         let mut output = RwData::new();
-        // SAFETY: `self.raw` is uniquely owned by `self`, `image.raw` is a
-        // valid `avifImage`, and `output.raw` is a zero-initialized `avifRWData`.
-        let result = unsafe {
-            write::avifEncoderWrite(self.raw.as_ptr(), image.raw.as_ptr(), &raw mut output.raw)
-        };
+        // SAFETY: `self.raw` is uniquely owned by `self`, and `output.raw` is a
+        // zero-initialized `avifRWData`.
+        let result =
+            unsafe { write::avifEncoderWrite(self.raw.as_ptr(), image.0, &raw mut output.raw) };
         if result == types::AVIF_RESULT_OK {
             let stats = self.io_stats();
             Ok((output, stats))

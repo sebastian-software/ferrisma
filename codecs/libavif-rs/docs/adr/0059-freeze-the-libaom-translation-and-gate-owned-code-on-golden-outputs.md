@@ -1126,6 +1126,23 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-26 — The image is the first C structure of libavif that became a Rust type
+  (`src/image.rs`). `Image` owns its planes as vectors of `u8` or `u16`, and its metadata
+  as vectors of bytes. Only this module can change the size, the depth and the format, so
+  the planes always match them. The transforms are `Option`s instead of flags, `Plane` and
+  `Channel` moved from `safe` to `src/plane.rs`, and `source.rs` with its read-only view
+  is gone, because a reference does the same.
+  Two places still need the C form. A decoder returns planes that stay memory of the codec;
+  the image can hold such a plane, and only `Image::set_codec_planes`, which is `unsafe`,
+  makes one. And the code that is still translated (the conversion between RGB and YUV and
+  the adapters of the codecs) gets an `avifImage`, which is now only a view with the
+  addresses of the planes: it owns nothing and has no metadata.
+  Rewritten with it: the scaling of an image (`scale.rs`, still with the scaler of libyuv),
+  the join of grid tiles, the check of the cell size, and the split of an image into rows
+  for several threads, which is now a split of slices.
+  After an error, more is left as it was than in the original: a failed scaling or copy
+  does not change the image, and a failed decoding leaves no planes. The encoded files and
+  the decoded samples are the same, and the time to read and to write is too.
 - 2026-12-26 — The engine's AVIF read package (`ferrisma-avif-read`) uses `avif::safe` as
   well and forbids `unsafe`. The hidden module `avif::raw` and `read_sample_access.rs` are
   gone, so nothing outside libavif names its translated structures any more, and they can

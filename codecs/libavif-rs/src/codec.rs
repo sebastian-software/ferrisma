@@ -17,7 +17,6 @@ use crate::avif::{
 use crate::image::Image;
 use crate::input::{Sample, SharedDiagnostics};
 use crate::rawdata::slice_from_raw;
-use crate::source::ImageView;
 use crate::tiles::{is_alpha, Tile};
 use crate::types::*;
 use crate::utils::check;
@@ -160,7 +159,7 @@ impl Codec {
     }
 
     /// Decodes a sample. The planes of `image` stay memory of the codec. The result says
-    /// whether an alpha plane has the limited range.
+    /// whether an alpha plane has the limited range. After an error, the image has no planes.
     ///
     /// # Safety
     ///
@@ -189,9 +188,12 @@ impl Codec {
             spatialID: sample.spatial_id,
             sync: sample.is_sync.into(),
         };
+        // The codec replaces what these planes point to.
+        image.free_planes(AVIF_PLANES_ALL);
+        let is_alpha = is_alpha(category);
         let mut is_limited_range = AVIF_FALSE;
-        // SAFETY: the codec, the sample, the diagnostics and the image are valid. The codec
-        // only gives the image planes that match its other fields.
+        let mut decoded = avifImage::EMPTY;
+        // SAFETY: the codec, the sample, the diagnostics and the image are valid.
         let is_decoded = unsafe {
             let codec = self.raw.as_ptr();
             (*codec).diag = diag.as_ptr();
@@ -202,14 +204,19 @@ impl Codec {
             decode(
                 codec,
                 &sample,
-                is_alpha(category).into(),
+                is_alpha.into(),
                 &mut is_limited_range,
-                image.as_ptr(),
+                &mut decoded,
             )
         };
         match is_decoded {
             AVIF_FALSE => Err(DecodeError),
-            _ => Ok(is_limited_range != AVIF_FALSE),
+            _ => {
+                // SAFETY: a codec only returns planes that match the other fields. The caller
+                // guarantees that nobody uses them for too long.
+                unsafe { image.set_codec_planes(&decoded, is_alpha) };
+                Ok(is_limited_range != AVIF_FALSE)
+            }
         }
     }
 
@@ -223,7 +230,7 @@ impl Codec {
     pub unsafe fn encode(
         &mut self,
         encoder: *mut avifEncoder,
-        image: ImageView,
+        image: &Image,
         settings: &ImageSettings,
         diag: &mut SharedDiagnostics,
         output: &mut EncodeOutput,
@@ -237,7 +244,7 @@ impl Codec {
             encode(
                 codec,
                 encoder,
-                &*image,
+                &image.as_c(),
                 settings.is_alpha.into(),
                 settings.tile_rows_log2,
                 settings.tile_columns_log2,

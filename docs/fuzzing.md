@@ -860,11 +860,12 @@ that. This run is local and not part of CI.
 
 Since 2026-12-26 the plane view is `avif::safe::Plane` in libavif, and
 `ferrisma-avif-read` forbids `unsafe`, so the test moved with the view. It covers
-the rows of `Plane`; the conversion to RGB only sees slices of these rows:
+the rows of `Plane`; the conversion to RGB only sees slices of these rows. The tests of
+the image check the planes of a codec, which have such padding too:
 
 ```sh
 MIRIFLAGS=-Zmiri-recursive-validation \
-  cargo miri test -p ferrisma-libavif --lib safe::planes
+  cargo miri test -p ferrisma-libavif --lib -- plane:: image::
 ```
 
 ### Sanitizers and what has not run

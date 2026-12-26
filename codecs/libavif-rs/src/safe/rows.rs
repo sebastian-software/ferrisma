@@ -1,30 +1,22 @@
 //! Some rows of an [`Image`], to write them.
 
-use std::marker::PhantomData;
-use std::mem;
 use std::ops::Range;
-use std::slice;
 
-use super::{check_result, Channel, Error, Image, Result, RgbImage};
-use crate::avif::{
-    avifImagePlane, avifImagePlaneHeight, avifImagePlaneRowBytes, avifImagePlaneWidth,
-    avifImageSetViewRect,
-};
+use super::{check_result, Error, Image, Result, RgbImage};
+use crate::image::Header;
+use crate::plane::{Channel, SamplesMut};
 use crate::reformat::avifImageRGBToYUV;
-use crate::types::{avifCropRect, avifImage, AVIF_PIXEL_FORMAT_YUV400};
+use crate::types::AVIF_PIXEL_FORMAT_YUV400;
 
 /// Some rows of the planes of an [`Image`].
 ///
 /// [`split_at`](Self::split_at) makes parts of them that different threads can write.
 pub struct ImageRowsMut<'a> {
-    /// An image with only these rows. Its planes point into those of the [`Image`], and it
-    /// has no buffers of its own.
-    view: avifImage,
-    lifetime: PhantomData<&'a mut Image>,
+    /// The header of an image with only these rows
+    header: Header,
+    /// By [`Channel`]. A plane has the rows that the header says.
+    planes: [Option<SamplesMut<'a>>; 4],
 }
-
-// SAFETY: this is the only access to the samples of these rows, like a mutable slice.
-unsafe impl Send for ImageRowsMut<'_> {}
 
 /// Rows of one plane.
 pub struct PlaneMut<'a, T> {
@@ -37,58 +29,75 @@ pub struct PlaneMut<'a, T> {
 impl Image {
     /// The selected rows of all planes that are allocated.
     ///
-    /// With 4:2:0, the first row must have an even number, unless there are no rows.
+    /// With 4:2:0, the start of the range must be even, and the end must be even or
+    /// [`height`](Self::height), unless there are no rows.
     pub fn rows_mut(&mut self, rows: Range<u32>) -> Result<ImageRowsMut<'_>> {
-        Ok(ImageRowsMut {
-            // SAFETY: the image is valid, and it is borrowed as long as the rows are.
-            view: view(unsafe { self.raw.as_ref() }, rows)?,
-            lifetime: PhantomData,
-        })
-    }
-}
-
-fn view(image: &avifImage, rows: Range<u32>) -> Result<avifImage> {
-    if rows.start > rows.end || rows.end > image.height {
-        return Err(Error::invalid_argument("the range of rows is not valid"));
-    }
-    let rect = avifCropRect {
-        x: 0,
+        if rows.start > rows.end || rows.end > self.height() {
+            return Err(Error::invalid_argument("the range of rows is not valid"));
+        }
+        let all = ImageRowsMut {
+            header: *self.0,
+            planes: self.0.samples_mut(),
+        };
         // No rows can come after a last one with an odd number.
-        y: if rows.is_empty() { 0 } else { rows.start },
-        width: image.width,
-        height: rows.end - rows.start,
-    };
-    // SAFETY: an image can be all zeros. Then it has no buffers.
-    let mut view = unsafe { mem::zeroed() };
-    // SAFETY: both images are valid. The rows are in the image.
-    check_result(unsafe { avifImageSetViewRect(&mut view, image, &rect) })?;
-    Ok(view)
+        let start = if rows.is_empty() { 0 } else { rows.start };
+        let (_, rest) = all.split_at(start)?;
+        let (rows, _) = rest.split_at(rows.end - rows.start)?;
+        Ok(rows)
+    }
 }
 
 impl<'a> ImageRowsMut<'a> {
     /// Width of the image in pixels.
     #[must_use]
     pub fn width(&self) -> u32 {
-        self.view.width
+        self.header.width
     }
 
     /// How many rows these are.
     #[must_use]
     pub fn height(&self) -> u32 {
-        self.view.height
+        self.header.height
     }
 
     /// The first `rows` rows and the others.
     ///
     /// With 4:2:0, `rows` must be even or [`height`](Self::height).
     pub fn split_at(self, rows: u32) -> Result<(Self, Self)> {
-        let part = |rows| {
-            Ok(Self {
-                view: view(&self.view, rows)?,
-                lifetime: PhantomData,
-            })
+        let Some(rest) = self.height().checked_sub(rows) else {
+            return Err(Error::invalid_argument("the range of rows is not valid"));
         };
-        Ok((part(0..rows)?, part(rows..self.view.height)?))
+        let has_shared_rows =
+            self.header.format != AVIF_PIXEL_FORMAT_YUV400 && self.header.chroma_shift().1 != 0;
+        if has_shared_rows && !rows.is_multiple_of(2) && rest != 0 {
+            return Err(Error::invalid_argument(
+                "both parts have pixels of the same chroma samples",
+            ));
+        }
+        let part = |height| Header {
+            height,
+            ..self.header
+        };
+        let (first, second) = (part(rows), part(rest));
+        let mut first_planes = [const { None }; 4];
+        let mut second_planes = [const { None }; 4];
+        for (channel, samples) in Channel::ALL.into_iter().zip(self.planes) {
+            let (width, height) = first.plane_size(channel);
+            let Some(samples) = samples else { continue };
+            let (above, below) = samples.split_at(width as usize * height as usize);
+            first_planes[channel as usize] = Some(above);
+            second_planes[channel as usize] = Some(below);
+        }
+        Ok((
+            Self {
+                header: first,
+                planes: first_planes,
+            },
+            Self {
+                header: second,
+                planes: second_planes,
+            },
+        ))
     }
 
     /// Converts RGB to the samples of these rows, as [`Image::from_rgb`] does.
@@ -104,66 +113,57 @@ impl<'a> ImageRowsMut<'a> {
                 self.height(),
             )));
         }
-        let [y, u, v] = self.view.yuvPlanes.map(|plane| !plane.is_null());
-        let has_color = y && (u && v || self.view.yuvFormat == AVIF_PIXEL_FORMAT_YUV400);
-        let has_alpha = !self.view.alphaPlane.is_null();
-        if !has_color || rgb.format().has_alpha() && !rgb.ignore_alpha() && !has_alpha {
+        let [y, u, v, a] = self.planes.each_ref().map(Option::is_some);
+        let has_color = y && (u && v || self.header.format == AVIF_PIXEL_FORMAT_YUV400);
+        if !has_color || rgb.format().has_alpha() && !rgb.ignore_alpha() && !a {
             return Err(Error::invalid_argument("the image has no planes"));
         }
+        let mut image = self.header.as_c_mut(&mut self.planes);
         check_result(rgb.with_raw_const(|rgb| {
-            // SAFETY: the RGB image is valid and has the size of the view. The view has all
-            // planes that the function writes, so it does not allocate any.
-            unsafe { avifImageRGBToYUV(&mut self.view, rgb) }
+            // SAFETY: the RGB image is valid and has the size of these rows. The image has all
+            // planes that the function writes.
+            unsafe { avifImageRGBToYUV(&mut image, rgb) }
         }))
     }
 
     /// The planes as 8-bit samples, by [`Channel`]. `None` if the image has a higher depth.
     pub fn planes_u8_mut(&mut self) -> Option<[Option<PlaneMut<'_, u8>>; 4]> {
-        // SAFETY: samples of images with this depth are `u8`.
-        (self.view.depth <= 8).then(|| CHANNELS.map(|channel| unsafe { self.plane(channel) }))
+        (self.header.sample_bytes() == 1).then(|| {
+            self.planes_mut(|samples| match samples {
+                SamplesMut::U8(samples) => Some(samples),
+                SamplesMut::U16(_) => None,
+            })
+        })
     }
 
     /// The planes as samples of more than 8 bits, by [`Channel`]. `None` if the image has a
     /// lower depth.
     pub fn planes_u16_mut(&mut self) -> Option<[Option<PlaneMut<'_, u16>>; 4]> {
-        // SAFETY: samples of images with this depth are `u16`.
-        (self.view.depth > 8).then(|| CHANNELS.map(|channel| unsafe { self.plane(channel) }))
+        (self.header.sample_bytes() == 2).then(|| {
+            self.planes_mut(|samples| match samples {
+                SamplesMut::U8(_) => None,
+                SamplesMut::U16(samples) => Some(samples),
+            })
+        })
     }
 
-    /// # Safety
-    ///
-    /// `T` must be the type of the samples. During `'b`, nothing else may access the plane.
-    unsafe fn plane<'b, T>(&self, channel: Channel) -> Option<PlaneMut<'b, T>> {
-        let channel = channel.to_raw();
-        // SAFETY: the view is valid.
-        let (data, row_bytes, width, height) = unsafe {
-            (
-                avifImagePlane(&self.view, channel).cast::<T>(),
-                avifImagePlaneRowBytes(&self.view, channel) as usize,
-                avifImagePlaneWidth(&self.view, channel) as usize,
-                avifImagePlaneHeight(&self.view, channel) as usize,
-            )
-        };
-        let stride = row_bytes / mem::size_of::<T>();
-        let is_valid = data.is_aligned() && row_bytes.is_multiple_of(mem::size_of::<T>());
-        if data.is_null() || !is_valid || width == 0 || stride < width {
-            return None;
-        }
-        let len = height
-            .checked_sub(1)?
-            .checked_mul(stride)?
-            .checked_add(width)?;
-        isize::try_from(len.checked_mul(mem::size_of::<T>())?).ok()?;
-        Some(PlaneMut {
-            // SAFETY: the plane has these samples. All of them have values, because planes
-            // are allocated with zeros. The caller guarantees the rest.
-            samples: unsafe { slice::from_raw_parts_mut(data, len) },
-            stride,
+    /// The planes with samples of the type that `get` returns.
+    fn planes_mut<'b, T>(
+        &'b mut self,
+        get: impl Fn(&'b mut SamplesMut<'a>) -> Option<&'b mut [T]>,
+    ) -> [Option<PlaneMut<'b, T>>; 4] {
+        let header = self.header;
+        let mut channels = Channel::ALL.into_iter();
+        self.planes.each_mut().map(|samples| {
+            let (width, _) = header.plane_size(channels.next()?);
+            let samples = samples.as_mut().filter(|samples| !samples.is_empty())?;
+            Some(PlaneMut {
+                samples: get(samples)?,
+                stride: width as usize,
+            })
         })
     }
 }
-
-const CHANNELS: [Channel; 4] = [Channel::Y, Channel::U, Channel::V, Channel::A];
 
 #[cfg(test)]
 mod tests {
@@ -222,10 +222,10 @@ mod tests {
     }
 
     #[test]
-    fn rows_must_be_in_the_image_and_start_with_a_row_of_chroma() {
+    fn rows_must_be_in_the_image_and_have_whole_rows_of_chroma() {
         let mut image = image(8, PixelFormat::Yuv420, Planes::YUV);
         #[allow(clippy::reversed_empty_ranges)]
-        for rows in [0..8, 8..8, 1..3, 4..2] {
+        for rows in [0..8, 8..8, 1..3, 0..3, 4..2] {
             assert!(image.rows_mut(rows).is_err());
         }
         for rows in [3, 8] {
@@ -256,7 +256,7 @@ mod tests {
         first.from_rgb(&rgb(0..2)).unwrap();
         second.from_rgb(&rgb(2..7)).unwrap();
         assert!(second.from_rgb(&rgb(0..2)).is_err());
-        for channel in CHANNELS {
+        for channel in Channel::ALL {
             for y in 0..7 {
                 assert_eq!(
                     whole.plane_row_u8(channel, y),

@@ -4,7 +4,6 @@
 // Ported from upstream/libavif/src/codec_dav1d.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::avif::avifImageFreePlanes;
 use crate::mem::{avifCalloc, avifFree};
 use crate::types::*;
 use dav1d::types::{Dav1dContext, Dav1dData, Dav1dPicture, Dav1dSettings};
@@ -196,7 +195,6 @@ unsafe fn dav1dCodecGetNextImage(
         (*image).transferCharacteristics =
             (*(*dav1dImage).seq_hdr).trc as avifTransferCharacteristics;
         (*image).matrixCoefficients = (*(*dav1dImage).seq_hdr).mtrx as avifMatrixCoefficients;
-        avifImageFreePlanes(image, AVIF_PLANES_YUV);
         let yuvPlaneCount: i32 = if yuvFormat == AVIF_PIXEL_FORMAT_YUV400 {
             1
         } else {
@@ -211,17 +209,14 @@ unsafe fn dav1dCodecGetNextImage(
                 as u32;
             yuvPlane += 1;
         }
-        (*image).imageOwnsYUVPlanes = AVIF_FALSE;
     } else {
         (*image).width = (*dav1dImage).p.w as u32;
         (*image).height = (*dav1dImage).p.h as u32;
         (*image).depth = (*dav1dImage).p.bpc as u32;
-        avifImageFreePlanes(image, AVIF_PLANES_A);
         (*image).alphaPlane = (*dav1dImage).data[0] as *mut u8;
         (*image).alphaRowBytes = (*dav1dImage).stride[0] as u32;
         *isLimitedRangeAlpha =
             ((*codecInternal(codec)).colorRange == AVIF_RANGE_LIMITED) as i32 as avifBool;
-        (*image).imageOwnsAlphaPlane = AVIF_FALSE;
     }
     AVIF_TRUE
 }

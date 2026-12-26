@@ -2,298 +2,145 @@
 // SPDX-License-Identifier: BSD-2-Clause
 
 // Ported from upstream/libavif/src/scale.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::avif::{
-    avifDimensionsTooLarge, avifImageAllocatePlanes, avifImagePlaneHeight, avifImagePlaneWidth,
-    avifResultToString,
-};
+//! Changes the size of an image.
+
+#![warn(nonstandard_style, unused, unsafe_op_in_unsafe_fn, clippy::all)]
+
+use crate::avif::{dimensions_too_large, result_text};
+use crate::image::{Header, Image};
+use crate::input::SharedDiagnostics;
 use crate::libyuv::scale::{ScalePlane, ScalePlane_12};
 use crate::libyuv::scale_common::kFilterBox;
-use crate::mem::avifFree;
-use crate::raw_diag::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
+use crate::plane::{Channel, Plane, SamplesMut};
 use crate::types::*;
 
-pub unsafe fn avifImageScaleWithLimit(
-    image: *mut avifImage,
-    dstWidth: u32,
-    dstHeight: u32,
-    imageSizeLimit: u32,
-    imageDimensionLimit: u32,
-    diag: *mut avifDiagnostics,
-) -> avifResult {
-    let mut current_block: u64;
-    if (*image).width == dstWidth && (*image).height == dstHeight {
-        return AVIF_RESULT_OK;
-    }
-    if dstWidth == 0 || dstHeight == 0 {
-        avifDiagnosticsPrintf(
-            diag,
-            c"avifImageScaleWithLimit requested invalid dst dimensions [%ux%u]".as_ptr(),
-            dstWidth,
-            dstHeight,
-        );
-        return AVIF_RESULT_INVALID_ARGUMENT;
-    }
-    if avifDimensionsTooLarge(dstWidth, dstHeight, imageSizeLimit, imageDimensionLimit) != 0 {
-        avifDiagnosticsPrintf(
-            diag,
-            c"avifImageScaleWithLimit requested dst dimensions that are too large [%ux%u]".as_ptr(),
-            dstWidth,
-            dstHeight,
-        );
-        return AVIF_RESULT_NOT_IMPLEMENTED;
-    }
-    let mut srcYUVPlanes: [*mut u8; 3] = [core::ptr::null_mut(); 3];
-    let mut srcYUVRowBytes: [u32; 3] = [0; 3];
-    let mut i: i32 = 0;
-    while i < AVIF_PLANE_COUNT_YUV {
-        srcYUVPlanes[i as usize] = (*image).yuvPlanes[i as usize];
-        (*image).yuvPlanes[i as usize] = core::ptr::null_mut();
-        srcYUVRowBytes[i as usize] = (*image).yuvRowBytes[i as usize];
-        (*image).yuvRowBytes[i as usize] = 0;
-        i += 1;
-    }
-    let srcImageOwnsYUVPlanes: avifBool = (*image).imageOwnsYUVPlanes;
-    (*image).imageOwnsYUVPlanes = AVIF_FALSE;
-    let srcAlphaPlane: *mut u8 = (*image).alphaPlane;
-    (*image).alphaPlane = core::ptr::null_mut();
-    let srcAlphaRowBytes: u32 = (*image).alphaRowBytes;
-    (*image).alphaRowBytes = 0;
-    let srcImageOwnsAlphaPlane: avifBool = (*image).imageOwnsAlphaPlane;
-    (*image).imageOwnsAlphaPlane = AVIF_FALSE;
-    let srcWidth: u32 = (*image).width;
-    let srcHeight: u32 = (*image).height;
-    let srcUVWidth: u32 = avifImagePlaneWidth(image, AVIF_CHAN_U as i32);
-    let srcUVHeight: u32 = avifImagePlaneHeight(image, AVIF_CHAN_U as i32);
-    (*image).width = dstWidth;
-    (*image).height = dstHeight;
-    let mut result: avifResult = AVIF_RESULT_OK;
-    if !(srcYUVPlanes[0]).is_null() || !srcAlphaPlane.is_null() {
-        if srcWidth > 16384 {
-            avifDiagnosticsPrintf(
-                diag,
-                c"avifImageScaleWithLimit requested invalid width scale for libyuv [%u -> %u]"
-                    .as_ptr(),
-                srcWidth,
-                dstWidth,
-            );
-            result = AVIF_RESULT_NOT_IMPLEMENTED;
-            current_block = 0;
-        } else if srcHeight > 16384 {
-            avifDiagnosticsPrintf(
-                diag,
-                c"avifImageScaleWithLimit requested invalid height scale for libyuv [%u -> %u]"
-                    .as_ptr(),
-                srcHeight,
-                dstHeight,
-            );
-            result = AVIF_RESULT_NOT_IMPLEMENTED;
-            current_block = 0;
-        } else {
-            current_block = 1;
+/// The largest size that the scaler can read.
+const MAX_SOURCE_SIZE: u32 = 16384;
+
+impl Image {
+    /// Scales all planes. After an error, the image is as before.
+    pub fn scale(
+        &mut self,
+        width: u32,
+        height: u32,
+        size_limit: u32,
+        dimension_limit: u32,
+        diag: &mut SharedDiagnostics,
+    ) -> Result<(), avifResult> {
+        if self.size() == (width, height) {
+            return Ok(());
         }
-    } else {
-        current_block = 1;
-    }
-    if current_block == 1 {
-        if !(srcYUVPlanes[0]).is_null() {
-            let allocationResult: avifResult = avifImageAllocatePlanes(image, AVIF_PLANES_YUV);
-            if allocationResult != AVIF_RESULT_OK {
-                avifDiagnosticsPrintf(
-                    diag,
-                    c"Allocation of YUV planes failed: %s".as_ptr(),
-                    avifResultToString(allocationResult),
-                );
-                result = AVIF_RESULT_OUT_OF_MEMORY;
-                current_block = 0;
-            } else {
-                let mut i_0: i32 = 0;
-                loop {
-                    if i_0 >= AVIF_PLANE_COUNT_YUV {
-                        current_block = 2;
-                        break;
-                    }
-                    if !(srcYUVPlanes[i_0 as usize]).is_null() {
-                        let srcW: u32 = if i_0 == AVIF_CHAN_Y as i32 {
-                            srcWidth
-                        } else {
-                            srcUVWidth
-                        };
-                        let srcH: u32 = if i_0 == AVIF_CHAN_Y as i32 {
-                            srcHeight
-                        } else {
-                            srcUVHeight
-                        };
-                        let dstW: u32 = avifImagePlaneWidth(image, i_0);
-                        let dstH: u32 = avifImagePlaneHeight(image, i_0);
-                        if (*image).depth > 8 {
-                            let srcPlane: *mut u16 = srcYUVPlanes[i_0 as usize] as *mut u16;
-                            let srcStride: u32 = srcYUVRowBytes[i_0 as usize].wrapping_div(2);
-                            let dstPlane: *mut u16 = (*image).yuvPlanes[i_0 as usize] as *mut u16;
-                            let dstStride: u32 = (*image).yuvRowBytes[i_0 as usize].wrapping_div(2);
-                            let failure: i32 = ScalePlane_12(
-                                srcPlane,
-                                srcStride as i32,
-                                srcW as i32,
-                                srcH as i32,
-                                dstPlane,
-                                dstStride as i32,
-                                dstW as i32,
-                                dstH as i32,
-                                kFilterBox,
-                            );
-                            if failure != 0 {
-                                avifDiagnosticsPrintf(
-                                    diag,
-                                    c"ScalePlane_12() failed (%d)".as_ptr(),
-                                    failure,
-                                );
-                                result = (if failure == 1 {
-                                    AVIF_RESULT_OUT_OF_MEMORY as i32
-                                } else {
-                                    AVIF_RESULT_UNKNOWN_ERROR as i32
-                                }) as avifResult;
-                                current_block = 0;
-                                break;
-                            }
-                        } else {
-                            let srcPlane_0: *mut u8 = srcYUVPlanes[i_0 as usize];
-                            let srcStride_0: u32 = srcYUVRowBytes[i_0 as usize];
-                            let dstPlane_0: *mut u8 = (*image).yuvPlanes[i_0 as usize];
-                            let dstStride_0: u32 = (*image).yuvRowBytes[i_0 as usize];
-                            let failure_0: i32 = ScalePlane(
-                                srcPlane_0,
-                                srcStride_0 as i32,
-                                srcW as i32,
-                                srcH as i32,
-                                dstPlane_0,
-                                dstStride_0 as i32,
-                                dstW as i32,
-                                dstH as i32,
-                                kFilterBox,
-                            );
-                            if failure_0 != 0 {
-                                avifDiagnosticsPrintf(
-                                    diag,
-                                    c"ScalePlane() failed (%d)".as_ptr(),
-                                    failure_0,
-                                );
-                                result = (if failure_0 == 1 {
-                                    AVIF_RESULT_OUT_OF_MEMORY as i32
-                                } else {
-                                    AVIF_RESULT_UNKNOWN_ERROR as i32
-                                }) as avifResult;
-                                current_block = 0;
-                                break;
-                            }
-                        }
-                    }
-                    i_0 += 1;
-                }
-            }
-        } else {
-            current_block = 2;
+        if width == 0 || height == 0 {
+            diag.report(format_args!(
+                "avifImageScaleWithLimit requested invalid dst dimensions [{width}x{height}]"
+            ));
+            return Err(AVIF_RESULT_INVALID_ARGUMENT);
         }
-        match current_block {
-            0 => {}
-            _ => {
-                if !srcAlphaPlane.is_null() {
-                    let allocationResult_0: avifResult =
-                        avifImageAllocatePlanes(image, AVIF_PLANES_A);
-                    if allocationResult_0 != AVIF_RESULT_OK {
-                        avifDiagnosticsPrintf(
-                            diag,
-                            c"Allocation of alpha plane failed: %s".as_ptr(),
-                            avifResultToString(allocationResult_0),
-                        );
-                        result = AVIF_RESULT_OUT_OF_MEMORY;
-                    } else if (*image).depth > 8 {
-                        let srcPlane_1: *mut u16 = srcAlphaPlane as *mut u16;
-                        let srcStride_1: u32 = srcAlphaRowBytes.wrapping_div(2);
-                        let dstPlane_1: *mut u16 = (*image).alphaPlane as *mut u16;
-                        let dstStride_1: u32 = (*image).alphaRowBytes.wrapping_div(2);
-                        let failure_1: i32 = ScalePlane_12(
-                            srcPlane_1,
-                            srcStride_1 as i32,
-                            srcWidth as i32,
-                            srcHeight as i32,
-                            dstPlane_1,
-                            dstStride_1 as i32,
-                            dstWidth as i32,
-                            dstHeight as i32,
-                            kFilterBox,
-                        );
-                        if failure_1 != 0 {
-                            avifDiagnosticsPrintf(
-                                diag,
-                                c"ScalePlane_12() failed (%d)".as_ptr(),
-                                failure_1,
-                            );
-                            result = (if failure_1 == 1 {
-                                AVIF_RESULT_OUT_OF_MEMORY as i32
-                            } else {
-                                AVIF_RESULT_UNKNOWN_ERROR as i32
-                            }) as avifResult;
-                        }
-                    } else {
-                        let srcPlane_2: *mut u8 = srcAlphaPlane;
-                        let srcStride_2: u32 = srcAlphaRowBytes;
-                        let dstPlane_2: *mut u8 = (*image).alphaPlane;
-                        let dstStride_2: u32 = (*image).alphaRowBytes;
-                        let failure_2: i32 = ScalePlane(
-                            srcPlane_2,
-                            srcStride_2 as i32,
-                            srcWidth as i32,
-                            srcHeight as i32,
-                            dstPlane_2,
-                            dstStride_2 as i32,
-                            dstWidth as i32,
-                            dstHeight as i32,
-                            kFilterBox,
-                        );
-                        if failure_2 != 0 {
-                            avifDiagnosticsPrintf(
-                                diag,
-                                c"ScalePlane() failed (%d)".as_ptr(),
-                                failure_2,
-                            );
-                            result = (if failure_2 == 1 {
-                                AVIF_RESULT_OUT_OF_MEMORY as i32
-                            } else {
-                                AVIF_RESULT_UNKNOWN_ERROR as i32
-                            }) as avifResult;
-                        }
-                    }
+        if dimensions_too_large(width, height, size_limit, dimension_limit) {
+            diag.report(format_args!(
+                "avifImageScaleWithLimit requested dst dimensions that are too large \
+                 [{width}x{height}]"
+            ));
+            return Err(AVIF_RESULT_NOT_IMPLEMENTED);
+        }
+        let mut scaled = Image::from(Header {
+            width,
+            height,
+            ..**self
+        });
+        if self.has_plane(Channel::Y) || self.has_plane(Channel::A) {
+            for (name, from, to) in [
+                ("width", self.width, width),
+                ("height", self.height, height),
+            ] {
+                if from > MAX_SOURCE_SIZE {
+                    diag.report(format_args!(
+                        "avifImageScaleWithLimit requested invalid {name} scale for libyuv \
+                         [{from} -> {to}]"
+                    ));
+                    return Err(AVIF_RESULT_NOT_IMPLEMENTED);
                 }
             }
         }
-    }
-    if !(srcYUVPlanes[0]).is_null() && srcImageOwnsYUVPlanes != 0 {
-        let mut i_1: i32 = 0;
-        while i_1 < AVIF_PLANE_COUNT_YUV {
-            avifFree(srcYUVPlanes[i_1 as usize] as *mut core::ffi::c_void);
-            i_1 += 1;
+        for (first, name, planes) in [
+            (Channel::Y, "YUV planes", AVIF_PLANES_YUV),
+            (Channel::A, "alpha plane", AVIF_PLANES_A),
+        ] {
+            if !self.has_plane(first) {
+                continue;
+            }
+            scaled.allocate_planes(planes).map_err(|error| {
+                let error = result_text(error).to_string_lossy();
+                diag.report(format_args!("Allocation of {name} failed: {error}"));
+                AVIF_RESULT_OUT_OF_MEMORY
+            })?;
+            for channel in Channel::ALL
+                .into_iter()
+                .filter(|channel| channel.is_in(planes))
+            {
+                let size = scaled.plane_size(channel);
+                let target = &mut scaled.samples_mut()[channel as usize];
+                if let (Some(source), Some(target)) = (self.plane(channel), target) {
+                    scale_plane(&source, target, size, diag)?;
+                }
+            }
         }
+        self.replace_samples(scaled);
+        Ok(())
     }
-    if !srcAlphaPlane.is_null() && srcImageOwnsAlphaPlane != 0 {
-        avifFree(srcAlphaPlane as *mut core::ffi::c_void);
-    }
-    result
 }
-pub unsafe fn avifImageScale(
-    image: *mut avifImage,
-    dstWidth: u32,
-    dstHeight: u32,
-    diag: *mut avifDiagnostics,
-) -> avifResult {
-    avifDiagnosticsClearError(diag);
-    avifImageScaleWithLimit(
-        image,
-        dstWidth,
-        dstHeight,
-        AVIF_DEFAULT_IMAGE_SIZE_LIMIT as u32,
-        AVIF_DEFAULT_IMAGE_DIMENSION_LIMIT as u32,
-        diag,
-    )
+
+fn scale_plane(
+    source: &Plane,
+    target: &mut SamplesMut,
+    (width, height): (u32, u32),
+    diag: &mut SharedDiagnostics,
+) -> Result<(), avifResult> {
+    let (source_width, source_height) = (source.width() as i32, source.height() as i32);
+    let source_stride = (source.row_bytes() / source.sample_bytes()) as i32;
+    let (width, height) = (width as i32, height as i32);
+    // SAFETY: the function reads the samples of the source. The target has space for all rows,
+    // which have no padding. Its samples have the same type, because both images have the same
+    // depth.
+    let (name, failure) = unsafe {
+        match target {
+            SamplesMut::U8(target) => {
+                let failure = ScalePlane(
+                    source.as_ptr(),
+                    source_stride,
+                    source_width,
+                    source_height,
+                    target.as_mut_ptr(),
+                    width,
+                    width,
+                    height,
+                    kFilterBox,
+                );
+                ("ScalePlane", failure)
+            }
+            SamplesMut::U16(target) => {
+                let failure = ScalePlane_12(
+                    source.as_ptr().cast(),
+                    source_stride,
+                    source_width,
+                    source_height,
+                    target.as_mut_ptr(),
+                    width,
+                    width,
+                    height,
+                    kFilterBox,
+                );
+                ("ScalePlane_12", failure)
+            }
+        }
+    };
+    if failure == 0 {
+        return Ok(());
+    }
+    diag.report(format_args!("{name}() failed ({failure})"));
+    Err(match failure {
+        1 => AVIF_RESULT_OUT_OF_MEMORY,
+        _ => AVIF_RESULT_UNKNOWN_ERROR,
+    })
 }

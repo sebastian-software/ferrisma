@@ -8,8 +8,8 @@ use crate::alpha::{
     avifFillAlpha, avifRGBImagePremultiplyAlpha, avifRGBImageUnpremultiplyAlpha, avifReformatAlpha,
 };
 use crate::avif::{
-    avifGetPixelFormatInfo, avifImageAllocatePlanes, avifImageSetViewRect,
-    avifRGBFormatChannelCount, avifRGBFormatHasAlpha, avifRGBFormatIsGray, avifRGBImagePixelSize,
+    avifGetPixelFormatInfo, avifRGBFormatChannelCount, avifRGBFormatHasAlpha, avifRGBFormatIsGray,
+    avifRGBImagePixelSize,
 };
 use crate::colr::yuv_coefficients;
 use crate::mem::{avifAlloc, avifFree};
@@ -288,10 +288,41 @@ unsafe fn avifYUVColorSpaceInfoUVToUNorm(info: *mut avifYUVColorSpaceInfo, v: f3
         unorm
     }
 }
-pub unsafe fn avifImageRGBToYUV(image: *mut avifImage, rgb: *const avifRGBImage) -> avifResult {
+/// Prepares [`avifImageRGBToYUV`], and returns the planes that it needs.
+unsafe fn prepare_rgb_to_yuv(
+    image: *const avifImage,
+    rgb: *const avifRGBImage,
+    state: *mut avifReformatState,
+) -> Result<avifPlanesFlags, avifResult> {
     if (*rgb).pixels.is_null() || (*rgb).format == AVIF_RGB_FORMAT_RGB_565 {
-        return AVIF_RESULT_REFORMAT_FAILED;
+        return Err(AVIF_RESULT_REFORMAT_FAILED);
     }
+    if avifPrepareReformatState(image, rgb, state) == 0 {
+        return Err(AVIF_RESULT_REFORMAT_FAILED);
+    }
+    if (*rgb).isFloat != 0 {
+        return Err(AVIF_RESULT_NOT_IMPLEMENTED);
+    }
+    if avifRGBFormatHasAlpha((*rgb).format) != 0 && (*rgb).ignoreAlpha == 0 {
+        return Ok(AVIF_PLANES_ALL);
+    }
+    Ok(AVIF_PLANES_YUV)
+}
+/// The planes that the image must have for [`avifImageRGBToYUV`], if this supports the images.
+///
+/// # Safety
+///
+/// Both images must be valid.
+pub unsafe fn planes_for_rgb(
+    image: &avifImage,
+    rgb: *const avifRGBImage,
+) -> Result<avifPlanesFlags, avifResult> {
+    // SAFETY: the structure has only numbers, so it can be all zeros. The caller guarantees the
+    // rest.
+    unsafe { prepare_rgb_to_yuv(image, rgb, &mut core::mem::zeroed()) }
+}
+/// Unlike in C, the image must have the planes already, see [`planes_for_rgb`].
+pub unsafe fn avifImageRGBToYUV(image: *mut avifImage, rgb: *const avifRGBImage) -> avifResult {
     let mut state: avifReformatState = avifReformatState {
         rgb: avifRGBColorSpaceInfo {
             channelBytes: 0,
@@ -324,25 +355,10 @@ pub unsafe fn avifImageRGBToYUV(image: *mut avifImage, rgb: *const avifRGBImage)
             mode: AVIF_REFORMAT_MODE_YUV_COEFFICIENTS,
         },
     };
-    if avifPrepareReformatState(image, rgb, &mut state) == 0 {
-        return AVIF_RESULT_REFORMAT_FAILED;
-    }
-    if (*rgb).isFloat != 0 {
-        return AVIF_RESULT_NOT_IMPLEMENTED;
-    }
-    let hasAlpha: avifBool =
-        (avifRGBFormatHasAlpha((*rgb).format) != 0 && (*rgb).ignoreAlpha == 0) as i32;
-    let allocationResult: avifResult = avifImageAllocatePlanes(
-        image,
-        (if hasAlpha != 0 {
-            AVIF_PLANES_ALL as i32
-        } else {
-            AVIF_PLANES_YUV as i32
-        }) as avifPlanesFlags,
-    );
-    if allocationResult != AVIF_RESULT_OK {
-        return allocationResult;
-    }
+    let hasAlpha: avifBool = match prepare_rgb_to_yuv(image, rgb, &mut state) {
+        Ok(planes) => (planes & AVIF_PLANES_A != 0) as i32,
+        Err(result) => return result,
+    };
     let mut alphaMode: avifAlphaMultiplyMode = AVIF_ALPHA_MULTIPLY_MODE_NO_OP;
     if hasAlpha != 0 {
         if (*rgb).alphaPremultiplied == 0 && (*image).alphaPremultiplied != 0 {
@@ -2438,6 +2454,34 @@ unsafe fn avifCreateYUVToRGBThread(tdata: *mut YUVToRGBThreadData) -> avifBool {
 unsafe fn avifJoinYUVToRGBThread(tdata: *mut YUVToRGBThreadData) -> avifBool {
     (pthread_join((*tdata).thread, core::ptr::null_mut()) == 0) as i32
 }
+/// An image with some of the rows. Its planes are those of `image`.
+///
+/// # Safety
+///
+/// The planes must have these rows. With subsampled rows, `start` must be even.
+unsafe fn rows_of(image: &avifImage, start: u32, height: u32) -> avifImage {
+    let mut rows = *image;
+    rows.height = height;
+    let shift = match image.yuvFormat {
+        AVIF_PIXEL_FORMAT_YUV420 => 1,
+        _ => 0,
+    };
+    // SAFETY: the caller guarantees that these rows are in the planes.
+    unsafe {
+        let planes = rows.yuvPlanes.iter_mut().zip(image.yuvRowBytes);
+        for ((plane, row_bytes), shift) in planes.zip([0, shift, shift]) {
+            if !plane.is_null() {
+                *plane = plane.add((start >> shift) as usize * row_bytes as usize);
+            }
+        }
+        if !rows.alphaPlane.is_null() {
+            rows.alphaPlane = rows
+                .alphaPlane
+                .add(start as usize * image.alphaRowBytes as usize);
+        }
+    }
+    rows
+}
 pub unsafe fn avifImageYUVToRGB(image: *const avifImage, rgb: *mut avifRGBImage) -> avifResult {
     if (*image).yuvPlanes[AVIF_CHAN_Y as i32 as usize].is_null() || (*rgb).maxThreads < 0 {
         return AVIF_RESULT_REFORMAT_FAILED;
@@ -2529,38 +2573,29 @@ pub unsafe fn avifImageYUVToRGB(image: *const avifImage, rgb: *mut avifRGBImage)
     i = 0;
     while i < jobs {
         let tdata: *mut YUVToRGBThreadData = threadData.offset(i as isize);
-        let rect: avifCropRect = avifCropRect {
-            x: 0,
-            y: startRow,
-            width: (*image).width,
-            height: if i == jobs.wrapping_sub(1) {
-                rowsForLastJob
-            } else {
-                rowsPerJob
-            },
-        };
-        if avifImageSetViewRect(&mut (*tdata).image, image, &rect) != AVIF_RESULT_OK {
-            (*tdata).result = AVIF_RESULT_REFORMAT_FAILED;
-            break;
+        let rows: u32 = if i == jobs.wrapping_sub(1) {
+            rowsForLastJob
         } else {
-            (*tdata).rgb = *rgb;
-            (*tdata).rgb.pixels = (*tdata)
-                .rgb
-                .pixels
-                .add((startRow as usize).wrapping_mul((*rgb).rowBytes as usize));
-            (*tdata).rgb.height = (*tdata).image.height;
-            (*tdata).state = &mut state;
-            (*tdata).alphaMultiplyMode = alphaMultiplyMode;
-            if i > 0 {
-                (*tdata).threadCreated = avifCreateYUVToRGBThread(tdata);
-                if (*tdata).threadCreated == 0 {
-                    (*tdata).result = AVIF_RESULT_REFORMAT_FAILED;
-                    break;
-                }
+            rowsPerJob
+        };
+        (*tdata).image = rows_of(&*image, startRow, rows);
+        (*tdata).rgb = *rgb;
+        (*tdata).rgb.pixels = (*tdata)
+            .rgb
+            .pixels
+            .add((startRow as usize).wrapping_mul((*rgb).rowBytes as usize));
+        (*tdata).rgb.height = (*tdata).image.height;
+        (*tdata).state = &mut state;
+        (*tdata).alphaMultiplyMode = alphaMultiplyMode;
+        if i > 0 {
+            (*tdata).threadCreated = avifCreateYUVToRGBThread(tdata);
+            if (*tdata).threadCreated == 0 {
+                (*tdata).result = AVIF_RESULT_REFORMAT_FAILED;
+                break;
             }
-            i = i.wrapping_add(1);
-            startRow = startRow.wrapping_add(rowsPerJob);
         }
+        i = i.wrapping_add(1);
+        startRow = startRow.wrapping_add(rowsPerJob);
     }
     if i == jobs {
         avifImageYUVToRGBThreadWorker(
@@ -2581,40 +2616,4 @@ pub unsafe fn avifImageYUVToRGB(image: *const avifImage, rgb: *mut avifRGBImage)
     }
     avifFree(threadData as *mut core::ffi::c_void);
     result
-}
-pub unsafe fn avifLimitedToFullY(depth: u32, mut v: i32) -> i32 {
-    match depth {
-        8 => {
-            v = ((v - 16) * 255 + (235 - 16) / 2) / (235 - 16);
-            v = if v < 0 {
-                0
-            } else if (255) < v {
-                255
-            } else {
-                v
-            };
-        }
-        10 => {
-            v = ((v - 64) * 1023 + (940 - 64) / 2) / (940 - 64);
-            v = if v < 0 {
-                0
-            } else if (1023) < v {
-                1023
-            } else {
-                v
-            };
-        }
-        12 => {
-            v = ((v - 256) * 4095 + (3760 - 256) / 2) / (3760 - 256);
-            v = if v < 0 {
-                0
-            } else if (4095) < v {
-                4095
-            } else {
-                v
-            };
-        }
-        _ => {}
-    }
-    v
 }
