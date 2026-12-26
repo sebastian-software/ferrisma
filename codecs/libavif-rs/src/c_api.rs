@@ -603,8 +603,8 @@ unsafe fn with_writer<T>(
 ) -> T {
     // SAFETY: the caller guarantees it.
     let stream = unsafe { &mut *stream };
-    // SAFETY: the caller guarantees it.
-    let buffer = unsafe { GrowableBuffer::new(&mut *stream.raw) };
+    // SAFETY: the caller guarantees it, and wrote the bytes before the offset.
+    let buffer = unsafe { GrowableBuffer::new(&mut *stream.raw, stream.offset) };
     let mut writer = Writer {
         buffer,
         offset: stream.offset,
@@ -1013,7 +1013,7 @@ pub unsafe extern "C" fn avifRWStreamOffset(stream: *const avifRWStream) -> usiz
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamSetOffset")]
 pub unsafe extern "C" fn avifRWStreamSetOffset(stream: *mut avifRWStream, offset: usize) {
     // SAFETY: see the module documentation.
-    unsafe { with_writer(stream, |writer| writer.set_offset(offset)) };
+    unsafe { (*stream).offset = offset.min((*(*stream).raw).size) };
 }
 
 #[cfg_attr(feature = "c-abi", no_mangle)]

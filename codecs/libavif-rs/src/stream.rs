@@ -221,11 +221,12 @@ impl<'a> Reader<'a> {
 
 /// The memory that a [`Writer`] fills.
 pub(crate) trait Buffer {
+    /// The bytes that have values.
     fn as_slice(&self) -> &[u8];
 
     fn as_mut_slice(&mut self) -> &mut [u8];
 
-    /// Makes the buffer at least `size` bytes long. The new bytes are zero.
+    /// Gives values to at least `size` bytes. The new ones are zero.
     fn grow(&mut self, size: usize) -> Result<(), avifResult>;
 
     /// Changes the size to a smaller one.
@@ -276,6 +277,7 @@ pub(crate) fn write_part(
 ) -> Result<Vec<u8>, avifResult> {
     let mut writer = Writer::new(Vec::new());
     write(&mut writer)?;
+    writer.finish();
     Ok(writer.buffer)
 }
 
@@ -292,13 +294,6 @@ impl<B: Buffer> Writer<B> {
     /// The bytes before the offset.
     pub fn written(&self) -> &[u8] {
         &self.buffer.as_slice()[..self.offset]
-    }
-
-    /// Moves to an offset, but not beyond the end of the buffer. After a part of a
-    /// byte, the rest of the bits go to the byte before the new offset, which must
-    /// exist.
-    pub fn set_offset(&mut self, offset: usize) {
-        self.offset = offset.min(self.buffer.as_slice().len());
     }
 
     /// Removes the bytes after the offset from the buffer.

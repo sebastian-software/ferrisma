@@ -117,14 +117,15 @@ impl<'a> ImageView<'a> {
         unsafe { avifImageIsOpaque(self.0) != AVIF_FALSE }
     }
 
-    /// The properties that tell a reader how to show the samples.
+    /// The properties that tell a reader how to show the samples. As in C, those without a
+    /// flag need no values.
     pub fn transforms(&self) -> Transforms {
         let has = |flag: avifTransformFlag| self.transformFlags & flag != 0;
         Transforms {
-            pixel_aspect_ratio: has(AVIF_TRANSFORM_PASP).then_some(self.pasp),
-            clean_aperture: has(AVIF_TRANSFORM_CLAP).then_some(self.clap),
-            rotation: has(AVIF_TRANSFORM_IROT).then_some(self.irot),
-            mirror: has(AVIF_TRANSFORM_IMIR).then_some(self.imir),
+            pixel_aspect_ratio: has(AVIF_TRANSFORM_PASP).then(|| self.pasp),
+            clean_aperture: has(AVIF_TRANSFORM_CLAP).then(|| self.clap),
+            rotation: has(AVIF_TRANSFORM_IROT).then(|| self.irot),
+            mirror: has(AVIF_TRANSFORM_IMIR).then(|| self.imir),
         }
     }
 

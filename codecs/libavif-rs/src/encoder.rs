@@ -779,10 +779,10 @@ impl<'a> Encoder<'a> {
         let color = self.add_image_items(&grid, AVIF_ITEM_COLOR)?;
         self.data.primary_item = Some(color);
         self.data.has_alpha = first.has_alpha();
-        if flags & AVIF_ADD_IMAGE_FLAG_SINGLE != 0 {
+        if self.data.has_alpha && flags & AVIF_ADD_IMAGE_FLAG_SINGLE != 0 {
             // Without an alpha plane in the file, the image is opaque too. In a sequence, a
             // later image could have transparent samples.
-            self.data.has_alpha &= cells.images().iter().any(|image| !image.is_opaque());
+            self.data.has_alpha = cells.images().iter().any(|image| !image.is_opaque());
         }
         if self.data.has_alpha {
             self.add_alpha_items(&grid, AVIF_ITEM_ALPHA, color)?;

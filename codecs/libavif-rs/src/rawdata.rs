@@ -4,6 +4,7 @@
 // Ported from upstream/libavif/src/rawdata.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::c_api::check;
 use crate::mem::{avifAlloc, avifFree};
 use crate::stream::Buffer;
 use crate::types::*;
@@ -51,62 +52,71 @@ impl avifRWData {
 const BUFFER_INCREMENT: usize = 1024 * 1024;
 
 /// A buffer of the C allocator that a [`Writer`](crate::stream::Writer) fills.
-pub(crate) struct GrowableBuffer<'a>(&'a mut avifRWData);
+pub(crate) struct GrowableBuffer<'a> {
+    raw: &'a mut avifRWData,
+    /// How many bytes at the start of `raw` have values. The caller of the C API can have
+    /// allocated the others without setting them.
+    initialized: usize,
+}
 
 impl<'a> GrowableBuffer<'a> {
     /// # Safety
     ///
-    /// `raw` must be empty or own an allocation of `avifAlloc` with `raw.size` bytes
-    /// that have values.
-    pub unsafe fn new(raw: &'a mut avifRWData) -> Self {
-        Self(raw)
+    /// `raw` must be empty or own an allocation of `avifAlloc` with `raw.size` bytes. The
+    /// first `initialized` bytes must exist and have values.
+    pub unsafe fn new(raw: &'a mut avifRWData, initialized: usize) -> Self {
+        Self { raw, initialized }
     }
 }
 
 impl Buffer for GrowableBuffer<'_> {
     fn as_slice(&self) -> &[u8] {
-        // SAFETY: `new` and `grow` guarantee that all bytes have values.
-        unsafe { self.0.as_slice() }
+        // SAFETY: `new` and `grow` guarantee that these bytes have values.
+        unsafe { slice_from_raw(self.raw.data, self.initialized) }
     }
 
     fn as_mut_slice(&mut self) -> &mut [u8] {
-        if self.0.size == 0 {
+        if self.initialized == 0 {
             return &mut [];
         }
         // SAFETY: as for `as_slice`. The buffer is borrowed mutably.
-        unsafe { core::slice::from_raw_parts_mut(self.0.data, self.0.size) }
+        unsafe { core::slice::from_raw_parts_mut(self.raw.data, self.initialized) }
     }
 
     fn grow(&mut self, size: usize) -> Result<(), avifResult> {
-        let old_size = self.0.size;
-        let size = size
-            .max(old_size)
-            .checked_next_multiple_of(BUFFER_INCREMENT)
-            .ok_or(AVIF_RESULT_OUT_OF_MEMORY)?;
-        // SAFETY: `new` guarantees that the allocation belongs to `raw`. The new bytes get
-        // values before anything can use them.
-        unsafe {
-            match avifRWDataRealloc(self.0, size) {
-                AVIF_RESULT_OK => {
-                    let added = self.0.data.add(old_size);
-                    added.write_bytes(0, size - old_size);
-                    Ok(())
-                }
-                error => Err(error),
-            }
+        if size <= self.initialized {
+            return Ok(());
         }
+        let mut size = size;
+        if size > self.raw.size {
+            size = size
+                .checked_next_multiple_of(BUFFER_INCREMENT)
+                .ok_or(AVIF_RESULT_OUT_OF_MEMORY)?;
+            // SAFETY: `new` guarantees that the allocation belongs to `raw`.
+            check(unsafe { avifRWDataRealloc(self.raw, size) })?;
+        }
+        // All bytes of a new allocation get values, because the C API can skip some.
+        // SAFETY: the allocation has at least `size` bytes, which are more than the ones with
+        // values.
+        unsafe {
+            let added = self.raw.data.add(self.initialized);
+            added.write_bytes(0, size - self.initialized);
+        }
+        self.initialized = size;
+        Ok(())
     }
 
     /// An empty buffer has no allocation.
     fn truncate(&mut self, size: usize) {
-        if size >= self.0.size {
+        if size >= self.raw.size {
             return;
         }
+        self.initialized = self.initialized.min(size);
         if size == 0 {
             // SAFETY: `new` guarantees that the allocation belongs to `raw`.
-            unsafe { avifRWDataFree(self.0) };
+            unsafe { avifRWDataFree(self.raw) };
         } else {
-            self.0.size = size;
+            self.raw.size = size;
         }
     }
 }
@@ -168,4 +178,43 @@ pub unsafe extern "C" fn avifRWDataFree(raw: *mut avifRWData) {
     avifFree((*raw).data as *mut core::ffi::c_void);
     (*raw).data = core::ptr::null_mut();
     (*raw).size = 0;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stream::Writer;
+
+    #[test]
+    fn writers_accept_buffers_without_values() {
+        let mut raw = avifRWData {
+            data: core::ptr::null_mut(),
+            size: 0,
+        };
+        unsafe {
+            assert_eq!(avifRWDataRealloc(&mut raw, 5), AVIF_RESULT_OK);
+            let mut writer = Writer::new(GrowableBuffer::new(&mut raw, 0));
+            writer.write_bits(0b101, 3).unwrap();
+            writer.write(b"abc").unwrap();
+            assert_eq!(writer.written(), b"\xa0abc");
+            writer.finish();
+            assert_eq!(raw.as_slice(), b"\xa0abc");
+
+            // The next bytes do not fit into the allocation.
+            let mut writer = Writer::new(GrowableBuffer::new(&mut raw, 0));
+            writer.write(b"123456").unwrap();
+            writer.finish();
+            assert_eq!(raw.as_slice(), b"123456");
+
+            // Only the bytes that are written change.
+            let mut writer = Writer::new(GrowableBuffer::new(&mut raw, 0));
+            writer.write(b"xy").unwrap();
+            assert_eq!(raw.as_slice(), b"xy3456");
+
+            let mut writer = Writer::new(GrowableBuffer::new(&mut raw, 0));
+            writer.reserve(0).unwrap();
+            writer.finish();
+        }
+        assert!(raw.data.is_null());
+    }
 }

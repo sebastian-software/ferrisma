@@ -290,7 +290,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
             &settings,
             &mut diag,
             &mut (*encoder).ioStats,
-            &mut Writer::new(GrowableBuffer::new(&mut *output)),
+            &mut Writer::new(GrowableBuffer::new(&mut *output, 0)),
         ))
     }
 }
