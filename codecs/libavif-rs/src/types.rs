@@ -7,7 +7,7 @@
 //! pinned original, in the order of those headers. `tools/check_abi.py`
 //! compares every record with the original C layout.
 
-use crate::read::avifDecoderData;
+use crate::decoder::DecoderData;
 use crate::write::avifEncoderData;
 
 // ---- avif.h ----
@@ -143,7 +143,7 @@ pub struct avifDecoder {
     pub diag: avifDiagnostics,
     pub io: *mut avifIO,
     #[allow(private_interfaces)] // An opaque pointer for users of the library, as in C.
-    pub data: *mut avifDecoderData,
+    pub data: *mut DecoderData,
     pub imageSequenceTrackPresent: avifBool,
     pub imageContentToDecode: avifImageContentTypeFlags,
     pub ignoreICC: avifBool,
@@ -728,14 +728,6 @@ pub const AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA: avifItemCategory = 6;
 pub const AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_1_ALPHA: avifItemCategory = 7;
 pub const AVIF_ITEM_CATEGORY_COUNT: avifItemCategory = 8;
 
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifCodecDecodeInput {
-    pub samples: avifDecodeSampleArray,
-    pub allLayers: avifBool,
-    pub itemCategory: avifItemCategory,
-}
-
 pub const AVIF_SPATIAL_ID_UNSET: i32 = 0xff;
 
 #[derive(Copy, Clone)]
@@ -749,15 +741,6 @@ pub struct avifDecodeSample {
     pub size: usize,
     pub spatialID: u8,
     pub sync: avifBool,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifDecodeSampleArray {
-    pub sample: *mut avifDecodeSample,
-    pub elementSize: u32,
-    pub count: u32,
-    pub capacity: u32,
 }
 
 #[derive(Copy, Clone)]

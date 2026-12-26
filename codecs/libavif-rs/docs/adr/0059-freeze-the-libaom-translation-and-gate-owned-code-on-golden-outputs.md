@@ -1,6 +1,6 @@
 # Freeze the libaom translation and gate owned code on golden outputs
 
-Status: Accepted (superseded in part by engine [ADR-0041](../../../../docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md), 2026-11-13; finalized 2026-11-26 as a living record, owner decision; last reviewed 2026-12-25)
+Status: Accepted (superseded in part by engine [ADR-0041](../../../../docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md), 2026-11-13; finalized 2026-11-26 as a living record, owner decision; last reviewed 2026-12-26)
 
 > **2026-12-24: identical copies may be merged, and new ones are refused.** By owner decision, the safety ratchet lets a function move to another module when identical copies of it disappear and the crate has fewer `unsafe` regions afterwards, even if the safe share falls with the safe copies. The tool finds the merged copies itself by comparing with the sources of the base revision. In return no change may add an identical copy of a function or table. See [Merging identical copies](#merging-identical-copies).
 
@@ -1126,6 +1126,35 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-26 — The rest of `read.rs` is rewritten, so the decoder of libavif has no
+  translated code any more. `read.rs` only has the C entry points. `decoder.rs` goes from
+  a file to the tiles, `decode.rs` from the tiles to the image, `tiles.rs` has the tiles
+  with their positions, grids and codecs, `input.rs` the reader and the samples,
+  `codec.rs` the function table of an AV1 decoder, and `image.rs` the images with their
+  planes. `decode.rs` and `tiles.rs` forbid `unsafe`. The others need it for the
+  structures of the C API, the readers and codecs behind function pointers, and the
+  functions of modules that are still translated. The settings of the caller are read
+  once at the start of a call. The C functions `avifCodecDecodeInputCreate` and
+  `avifCodecDecodeInputDestroy` are gone with their types: only the internal header
+  declares them, and only `read.c` calls them.
+  The comparison program now decodes every file with calls in a random order: the next or
+  any image, resets, keyframes, extents, timing and the number of decoded rows, also with
+  a reader that gets its data piece by piece. It compares the samples of all planes, also
+  those of gain maps, partly decoded grids and alpha with the limited range. 38 million
+  files, most of them generated, gave the same results as with the C build on macOS
+  ARM64, apart from the differences below. New unit tests decode with a small codec of their own, so Miri can check this
+  part too. It found one pointer in the new code that a later read of the same item made
+  invalid, which is fixed.
+  Four things differ on purpose. If a tile was decoded but did not fit into the image,
+  C counts it as done. The next call then goes on without it, and either returns
+  `AVIF_RESULT_OK` with memory that was never written, or writes to a null pointer. The
+  port only counts a tile that is in the image, so the next call returns the same error
+  again. After a codec could not be created for one of several tiles, C calls it through
+  a null pointer in the next call, and the port returns `AVIF_RESULT_INTERNAL_ERROR`.
+  After a reset that failed, C still has the old positions of the tiles and can read
+  beyond the end of their list, where the port returns an error. A
+  decoder without a reader, or without a file, gives an error or zero in the calls where
+  C reads a null pointer.
 - 2026-12-25 — The items of `read.rs` are safe Rust, in the new `items.rs`: the
   `meta` box with everything below it, the questions that the decoder has about the
   items, and the layers of a progressive image. An item owns its extents, properties

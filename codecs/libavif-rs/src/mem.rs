@@ -4,7 +4,24 @@
 // Ported from upstream/libavif/src/mem.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use std::alloc::{alloc, Layout};
+
 use libc::{calloc, free, malloc};
+
+/// A box, or `None` if the allocation fails. `Box::new` would end the process.
+pub(crate) fn try_box<T>(value: T) -> Option<Box<T>> {
+    const { assert!(size_of::<T>() != 0) };
+    // SAFETY: the layout has a size. The memory is new and has this layout, so the box can
+    // own it as soon as it has a value.
+    unsafe {
+        let memory = alloc(Layout::new::<T>()).cast::<T>();
+        if memory.is_null() {
+            return None;
+        }
+        memory.write(value);
+        Some(Box::from_raw(memory))
+    }
+}
 
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifAlloc")]

@@ -20,8 +20,9 @@ use crate::boxes::{
     References, SpatialExtents,
 };
 use crate::diag::Diagnostics;
-use crate::read::avifImageGrid;
+use crate::input::Bytes;
 use crate::stream::{ReadError, Reader};
+use crate::tiles::Grid;
 use crate::types::*;
 use crate::utils::{push, vec_with_capacity};
 
@@ -63,32 +64,10 @@ pub(crate) struct Item {
     has_input_references: bool,
     /// Whether the item has layers, and the decoder may show each of them
     pub is_progressive: bool,
-    pub data: ItemData,
+    /// What was read. An owned buffer has the capacity for the whole item.
+    pub data: Bytes,
     /// Whether `data` has not all bytes of the item yet
     pub is_data_partial: bool,
-}
-
-/// What was read of the data of an item.
-pub(crate) enum ItemData {
-    None,
-    /// Bytes in the `idat` box or in memory of `avifIO` that stays valid
-    Borrowed(avifROData),
-    /// The capacity is the size of the item.
-    Owned(Vec<u8>),
-}
-
-impl ItemData {
-    /// The bytes that the item has now.
-    pub fn bytes(&self) -> Option<avifROData> {
-        match self {
-            Self::None => None,
-            Self::Borrowed(data) => Some(*data),
-            Self::Owned(bytes) => Some(avifROData {
-                data: bytes.as_ptr(),
-                size: bytes.len(),
-            }),
-        }
-    }
 }
 
 struct EntityGroup {
@@ -150,7 +129,7 @@ impl Item {
             inputs: Vec::new(),
             has_input_references: false,
             is_progressive: false,
-            data: ItemData::None,
+            data: Bytes::None,
             is_data_partial: false,
         }
     }
@@ -902,7 +881,7 @@ impl Meta {
     pub fn alpha_item(
         &mut self,
         color: usize,
-        color_grid: &avifImageGrid,
+        color_grid: Option<Grid>,
     ) -> Result<Option<AlphaItem>, avifResult> {
         let color = &self.items[color];
         if let Some(index) = self
@@ -912,10 +891,10 @@ impl Meta {
         {
             return Ok(Some(AlphaItem::InFile(index)));
         }
-        let Some(cell_count) = color_grid.cell_count().filter(|_| color.is_grid()) else {
+        let Some(color_grid) = color_grid else {
             return Ok(None);
         };
-        let cell_count = cell_count as usize;
+        let cell_count = color_grid.cell_count();
 
         let mut alpha_ids = vec_with_capacity(cell_count)?;
         alpha_ids.resize(cell_count, None);
@@ -1006,9 +985,9 @@ impl Meta {
     }
 
     /// The index of the item for each cell of a grid.
-    pub fn grid_cells(&self, grid: usize, count: u32) -> Result<Vec<usize>, avifResult> {
+    pub fn grid_cells(&self, grid: usize, count: usize) -> Result<Vec<usize>, avifResult> {
         let ids = &self.items[grid].inputs;
-        if ids.len() != count as usize {
+        if ids.len() != count {
             return Err(AVIF_RESULT_INVALID_IMAGE_GRID);
         }
         let mut cells = vec_with_capacity(ids.len())?;
@@ -1325,13 +1304,13 @@ mod tests {
         item
     }
 
-    fn grid(rows: u32, columns: u32) -> avifImageGrid {
-        avifImageGrid {
+    fn grid(rows: u32, columns: u32) -> Option<Grid> {
+        Some(Grid {
             rows,
             columns,
-            outputWidth: 1,
-            outputHeight: 1,
-        }
+            width: 1,
+            height: 1,
+        })
     }
 
     #[test]
@@ -1688,7 +1667,7 @@ mod tests {
         let cell = |id| item(id, b"av01", Vec::new());
         let find = |items, grid| {
             let mut meta = with_items(items);
-            let result = meta.alpha_item(0, &grid);
+            let result = meta.alpha_item(0, grid);
             (result, meta)
         };
 
@@ -1724,7 +1703,7 @@ mod tests {
             assert_eq!(find(items(), grid).0, Err(INVALID_GRID));
         }
         // Not a grid
-        assert_eq!(find(vec![cell(1)], grid(0, 0)).0, Ok(None));
+        assert_eq!(find(vec![cell(1)], None).0, Ok(None));
     }
 
     #[test]
@@ -1736,10 +1715,10 @@ mod tests {
             let mut items = vec![grid];
             items.extend(cells);
             let mut meta = with_items(items);
-            let count = meta.items.len() as u32 - 1;
+            let count = meta.items.len() - 1;
             assert_eq!(meta.grid_cells(0, count + 1), Err(INVALID_GRID));
             let indices = meta.grid_cells(0, count)?;
-            assert!(indices.iter().copied().eq((1..=count as usize).rev()));
+            assert!(indices.iter().copied().eq((1..=count).rev()));
             meta.adopt_cell_configuration(0, &indices, &mut diag)?;
             meta.check_configuration(0, true, &mut diag)
         };
