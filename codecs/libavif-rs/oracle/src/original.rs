@@ -11,8 +11,7 @@ use crate::{Look, Plane};
 
 #[allow(improper_ctypes)] // The data of the port behind a pointer is not C.
 extern "C" {
-    static oracle_layout: [usize; 0]; // Its length is the next one.
-    static oracle_layout_count: usize;
+    fn oracle_layout(count: *mut usize) -> *const usize;
 
     pub fn avifDecoderCreate() -> *mut avifDecoder;
     pub fn avifDecoderDecodedRowCount(decoder: *const avifDecoder) -> u32;
@@ -113,9 +112,12 @@ pub fn check_declarations() {
         avifDiagnostics { error }
         avifGainMap { image gainMapMin gainMapMax gainMapGamma baseOffset alternateOffset baseHdrHeadroom alternateHdrHeadroom useBaseColorSpace altICC altColorPrimaries altTransferCharacteristics altMatrixCoefficients altYUVRange altDepth altPlaneCount altCLLI }
     };
-    // SAFETY: `layout.c` defines both, and the second is the length of the first.
-    let original: &[usize] =
-        unsafe { slice::from_raw_parts((&raw const oracle_layout).cast(), oracle_layout_count) };
+    let mut count = 0;
+    // SAFETY: `layout.c` returns a constant array and sets its length.
+    let original = unsafe {
+        let start = oracle_layout(&mut count);
+        slice::from_raw_parts(start, count)
+    };
     assert_eq!(original.len(), expected.len());
     for ((structure, field, port), original) in expected.into_iter().zip(original) {
         assert_eq!(port, *original, "{structure} {field}");

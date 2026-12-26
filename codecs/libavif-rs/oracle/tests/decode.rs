@@ -92,6 +92,9 @@ impl Settings {
     }
 }
 
+/// The error of the reader after the end of a file
+const READ_ERROR: io::ErrorKind = io::ErrorKind::UnexpectedEof;
+
 /// A file of which only the first bytes can be read
 #[derive(Clone)]
 struct File {
@@ -122,7 +125,7 @@ impl IoSource for File {
                 Ok(IoReadStatus::Read(bytes.len()))
             }
             Err(AVIF_RESULT_WAITING_ON_IO) => Ok(IoReadStatus::WaitingOnIo),
-            Err(_) => Err(io::ErrorKind::UnexpectedEof.into()),
+            Err(_) => Err(READ_ERROR.into()),
         }
     }
 
@@ -414,6 +417,8 @@ struct Both<'a> {
     original: Original,
     port: Port<'a>,
     incremental: bool,
+    /// There is no image, or the original cannot go on after an error.
+    ended: bool,
 }
 
 impl<'a> Both<'a> {
@@ -422,31 +427,37 @@ impl<'a> Both<'a> {
             original: Original::new(file, settings),
             port: Port::new(file, settings),
             incremental: settings.incremental,
+            ended: false,
         }
     }
 
     /// Runs an action on both sides, compares everything after it and returns the result.
-    /// `None` means that the original cannot go on.
-    fn run(&mut self, action: Action) -> Option<avifResult> {
+    fn run(&mut self, action: Action) -> avifResult {
         let expected = self.original.run(action);
         let mut actual = self.port.run(action);
         let result = expected
             .as_ref()
             .err()
             .map_or(AVIF_RESULT_OK, |error| error.0);
-        if result == AVIF_RESULT_IO_ERROR {
+        if let (Err((AVIF_RESULT_IO_ERROR, None)), Err((_, message))) = (&expected, &mut actual) {
             // Without a message of libavif, the port has the one of the reader.
-            if let (Err((_, None)), Err((_, message))) = (&expected, &mut actual) {
-                *message = None;
-            }
+            let reader = io::Error::from(READ_ERROR).to_string();
+            message.take_if(|message| *message == reader);
         }
         assert_eq!(expected, actual, "{action:?}");
         assert_eq!(self.original.state(), self.port.state(), "{action:?}");
-        if self.original.get().image.is_null() || self.port.0.image().is_none() {
-            assert_ne!(result, AVIF_RESULT_OK, "no image after {action:?}");
-            return None;
-        }
         let decodes = matches!(action, Action::Next | Action::Nth(_));
+        let original_has_image = !self.original.get().image.is_null();
+        let port_has_image = self.port.0.image().is_some();
+        if decodes || result == AVIF_RESULT_OK {
+            // After an error of the parser, only the original has an image.
+            assert_eq!(original_has_image, port_has_image, "{action:?}");
+        }
+        self.ended = !(original_has_image && port_has_image);
+        if self.ended {
+            assert_ne!(result, AVIF_RESULT_OK, "no image after {action:?}");
+            return result;
+        }
         let rows = match result {
             // After these errors, the original counts the tile as decoded.
             AVIF_RESULT_INVALID_IMAGE_GRID
@@ -454,7 +465,8 @@ impl<'a> Both<'a> {
             | AVIF_RESULT_DECODE_ALPHA_FAILED
                 if decodes =>
             {
-                return None
+                self.ended = true;
+                return result;
             }
             AVIF_RESULT_OK if decodes => u32::MAX,
             AVIF_RESULT_WAITING_ON_IO if self.incremental => self.original.rows(),
@@ -468,7 +480,7 @@ impl<'a> Both<'a> {
             "different samples in {rows} rows after {action:?}"
         );
         assert_eq!(expected, look, "{action:?}");
-        Some(result)
+        result
     }
 
     fn compare_frame(&self, index: u32) {
@@ -527,14 +539,14 @@ fn test_files_of_libavif() {
                 ..Settings::DEFAULT
             };
             let mut both = Both::new(&file, &settings);
-            if both.run(Action::Parse) != Some(AVIF_RESULT_OK) {
+            if both.run(Action::Parse) != AVIF_RESULT_OK {
                 continue;
             }
             for index in 0..both.original.get().imageCount.min(20) as u32 + 1 {
                 both.compare_frame(index);
             }
             for _ in 0..5 {
-                if both.run(Action::Next) != Some(AVIF_RESULT_OK) {
+                if both.run(Action::Next) != AVIF_RESULT_OK {
                     break;
                 }
                 decoded += 1;
@@ -752,19 +764,15 @@ fn files_with_errors_and_missing_parts() {
             file.available.set(file.available.get() + count);
         };
         let mut both = Both::new(&file, &settings);
-        // There is no image to compare, so `run` returns `None` when the parser waits.
         let mut result = both.run(Action::Parse);
-        if file.available.get() < size {
-            for _ in 0..20 {
-                if result == Some(AVIF_RESULT_OK) {
-                    break;
-                }
+        if result == AVIF_RESULT_WAITING_ON_IO {
+            while result == AVIF_RESULT_WAITING_ON_IO {
                 more(random);
                 result = both.run(Action::Parse);
             }
-            parsed_later.set(parsed_later.get() + u32::from(result == Some(AVIF_RESULT_OK)));
+            parsed_later.set(parsed_later.get() + u32::from(result == AVIF_RESULT_OK));
         }
-        if result != Some(AVIF_RESULT_OK) {
+        if result != AVIF_RESULT_OK {
             return;
         }
         parsed.set(parsed.get() + 1);
@@ -787,20 +795,24 @@ fn files_with_errors_and_missing_parts() {
                 }
                 _ => Action::Next,
             };
-            match both.run(action) {
-                Some(AVIF_RESULT_OK) => decoded.set(decoded.get() + 1),
-                Some(AVIF_RESULT_WAITING_ON_IO) => {
+            let result = both.run(action);
+            let decodes = matches!(action, Action::Next | Action::Nth(_));
+            match result {
+                AVIF_RESULT_OK => decoded.set(decoded.get() + u32::from(decodes)),
+                AVIF_RESULT_WAITING_ON_IO => {
                     waited.set(waited.get() + 1);
                     more(random);
                 }
-                Some(_) if matches!(action, Action::Reset | Action::SetSource(_)) => return,
-                Some(_) => {}
-                None => return,
+                _ if !decodes => return,
+                _ => {}
+            }
+            if both.ended {
+                return;
             }
         }
     });
     assert_often("parsed files", &parsed, 400);
-    assert_often("files that were not complete", &parsed_later, 100);
+    assert_often("files that the parser had to wait for", &parsed_later, 100);
     assert_often("decoded images", &decoded, 400);
     assert_often("images that were not complete", &waited, 400);
 }

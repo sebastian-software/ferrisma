@@ -5,7 +5,7 @@ use std::cell::Cell;
 use avif::safe::{self, AddImageFlags};
 use oracle::original::{self, Output};
 use oracle::{
-    assert_often, for_each_case, outcome, port, random_image, random_planes, Look, Outcome, Random,
+    assert_often, for_each_case, port, random_image, random_planes, Look, Outcome, Random,
 };
 
 const CODECS: [safe::CodecChoice; 3] = [
@@ -346,6 +346,6 @@ fn images_without_samples_are_errors() {
             duration: 1,
             flags: AddImageFlags::SINGLE,
         }]);
-        assert_ne!(encoded.outcomes, [outcome(0, None)]);
+        assert!(encoded.outcomes.iter().any(Result::is_err));
     });
 }

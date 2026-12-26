@@ -4,7 +4,7 @@
 
 #include "avif/avif.h"
 
-const size_t oracle_layout[] = {
+static const size_t layout[] = {
     sizeof(avifImage),
     offsetof(avifImage, width),
     offsetof(avifImage, height),
@@ -156,4 +156,7 @@ const size_t oracle_layout[] = {
     offsetof(avifGainMap, altCLLI),
 };
 
-const size_t oracle_layout_count = sizeof(oracle_layout) / sizeof(oracle_layout[0]);
+const size_t* oracle_layout(size_t* count) {
+    *count = sizeof(layout) / sizeof(layout[0]);
+    return layout;
+}
