@@ -80,23 +80,6 @@ pub(crate) unsafe fn ftello(stream: *mut libc::FILE) -> i64 {
     }
 }
 
-/// Current Unix timestamp in seconds (`time(NULL)` on Unix, `_time64(NULL)` on Windows).
-pub(crate) unsafe fn current_time() -> u64 {
-    #[cfg(unix)]
-    {
-        // SAFETY: passing null to `time` queries the current wall-clock time without writing.
-        libc::time(core::ptr::null_mut()) as u64
-    }
-    #[cfg(target_os = "windows")]
-    {
-        extern "C" {
-            fn _time64(timer: *mut i64) -> i64;
-        }
-        // SAFETY: passing null to `_time64` queries the current 64-bit Unix timestamp.
-        _time64(core::ptr::null_mut()) as u64
-    }
-}
-
 #[cfg(unix)]
 pub type pthread_t = libc::pthread_t;
 #[cfg(unix)]

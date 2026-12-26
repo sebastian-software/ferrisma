@@ -597,7 +597,10 @@ unsafe fn with_reader<'a, T>(
 /// # Safety
 ///
 /// As for the functions of this module.
-unsafe fn with_writer<T>(stream: *mut avifRWStream, write: impl FnOnce(&mut Writer) -> T) -> T {
+unsafe fn with_writer<T>(
+    stream: *mut avifRWStream,
+    write: impl FnOnce(&mut Writer<GrowableBuffer>) -> T,
+) -> T {
     // SAFETY: the caller guarantees it.
     let stream = unsafe { &mut *stream };
     // SAFETY: the caller guarantees it.

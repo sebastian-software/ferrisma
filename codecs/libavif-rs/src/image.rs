@@ -1,10 +1,10 @@
 // Copyright 2019 Joe Drago. All rights reserved.
 // SPDX-License-Identifier: BSD-2-Clause
 
-//! The images that the decoder fills.
+//! The images that belong to the decoder or the encoder.
 //!
 //! [`Image`] is an [`avifImage`] whose pointers match its other fields. Only this module
-//! changes the fields, so the rest of the decoder needs no `unsafe` for an image.
+//! changes the fields, so the rest of the library needs no `unsafe` for an image.
 
 #![warn(nonstandard_style, unused, unsafe_op_in_unsafe_fn, clippy::all)]
 
@@ -13,9 +13,9 @@ use core::ops::{Deref, DerefMut};
 use core::ptr::{self, NonNull};
 
 use crate::avif::{
-    avifAreGridDimensionsValid, avifGainMapCreate, avifGainMapDestroy, avifGainMapSetDefaults,
-    avifImageAllocatePlanes, avifImageCopySamples, avifImageCreate, avifImageDestroy,
-    avifImageFreePlanes, avifImagePushProperty, avifImageSetViewRect, avifImageStealPlanes,
+    avifGainMapCreate, avifGainMapDestroy, avifGainMapSetDefaults, avifImageAllocatePlanes,
+    avifImageCopy, avifImageCopySamples, avifImageCreate, avifImageDestroy, avifImageFreePlanes,
+    avifImagePushProperty, avifImageSetViewRect, avifImageStealPlanes,
 };
 use crate::boxes::{Nclx, OpaqueProperty, Properties};
 use crate::c_api::check;
@@ -24,6 +24,7 @@ use crate::plane::{InputPlane, OutputPlane, Planes};
 use crate::rawdata::avifRWDataSet;
 use crate::reformat::avifLimitedToFullY;
 use crate::scale::avifImageScaleWithLimit;
+use crate::source::ImageView;
 use crate::types::*;
 
 /// An image with valid planes, metadata and properties. All samples have values.
@@ -35,7 +36,7 @@ use crate::types::*;
 pub(crate) struct Image(avifImage);
 
 /// The properties that tell a reader how to show the samples.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Transforms {
     pub pixel_aspect_ratio: Option<avifPixelAspectRatioBox>,
     pub clean_aperture: Option<avifCleanApertureBox>,
@@ -74,6 +75,19 @@ impl Image {
 
     pub fn as_ptr(&mut self) -> *mut avifImage {
         &mut self.0
+    }
+
+    /// The image for code that only reads it.
+    pub fn view(&self) -> ImageView<'_> {
+        // SAFETY: the type guarantees it. Only an `OutputPlane` can change samples while the
+        // image is borrowed.
+        unsafe { ImageView::new(&self.0) }
+    }
+
+    /// Replaces all metadata, including those of the gain map, and frees the planes.
+    pub fn copy_metadata(&mut self, source: ImageView) -> Result<(), avifResult> {
+        // SAFETY: both images are valid. `source` is borrowed, so it is not this image.
+        check(unsafe { avifImageCopy(&mut self.0, &*source, 0) })
     }
 
     /// Changes the size and the depth. This frees planes that have others.
@@ -237,22 +251,6 @@ impl Image {
         unsafe { avifImageStealPlanes(&mut self.0, &mut source.0, planes) };
     }
 
-    /// Whether a grid of images like this one can be an image with that size.
-    pub fn can_be_cell_of(&self, width: u32, height: u32, diag: &mut SharedDiagnostics) -> bool {
-        // SAFETY: the diagnostics are valid.
-        let is_valid = unsafe {
-            avifAreGridDimensionsValid(
-                self.yuvFormat,
-                width,
-                height,
-                self.width,
-                self.height,
-                diag.as_ptr(),
-            )
-        };
-        is_valid != AVIF_FALSE
-    }
-
     /// Copies either the planes with color or the one with alpha to a position in this
     /// image. Samples beyond its right and bottom edge are dropped.
     pub fn copy_from(
@@ -369,9 +367,7 @@ impl Image {
 
     /// The selected planes to read them.
     pub fn input_planes(&self, planes: avifPlanesFlags) -> Planes<InputPlane<'_>> {
-        // SAFETY: the planes have the layout of the image, and they stay while it is borrowed.
-        // The type guarantees that the samples have values.
-        unsafe { self.0.input_planes(planes) }
+        self.view().input_planes(planes)
     }
 
     /// The selected planes to write them, without those that the image does not own. They can
@@ -383,7 +379,7 @@ impl Image {
         if self.imageOwnsAlphaPlane == 0 {
             planes &= !AVIF_PLANES_A;
         }
-        // SAFETY: as for `input_planes`. The image can write to its own planes, and it is not
+        // SAFETY: the planes have the layout of the image, and they stay while it is borrowed. It can write to its own planes, and it is not
         // shared with other threads.
         unsafe { self.0.output_planes(planes) }
     }

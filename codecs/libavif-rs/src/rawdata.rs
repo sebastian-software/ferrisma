@@ -5,6 +5,7 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::mem::{avifAlloc, avifFree};
+use crate::stream::Buffer;
 use crate::types::*;
 use libc::memcpy;
 
@@ -46,6 +47,9 @@ impl avifRWData {
     }
 }
 
+/// A [`GrowableBuffer`] grows in steps of this size.
+const BUFFER_INCREMENT: usize = 1024 * 1024;
+
 /// A buffer of the C allocator that a [`Writer`](crate::stream::Writer) fills.
 pub(crate) struct GrowableBuffer<'a>(&'a mut avifRWData);
 
@@ -57,28 +61,45 @@ impl<'a> GrowableBuffer<'a> {
     pub unsafe fn new(raw: &'a mut avifRWData) -> Self {
         Self(raw)
     }
+}
 
-    pub fn len(&self) -> usize {
-        self.0.size
+impl Buffer for GrowableBuffer<'_> {
+    fn as_slice(&self) -> &[u8] {
+        // SAFETY: `new` and `grow` guarantee that all bytes have values.
+        unsafe { self.0.as_slice() }
     }
 
-    /// Changes the size to a larger one. The new bytes are zero.
-    pub fn grow(&mut self, size: usize) -> Result<(), avifResult> {
-        let old_size = self.len();
-        debug_assert!(size >= old_size);
-        // SAFETY: `new` guarantees that the allocation belongs to `raw`.
-        match unsafe { avifRWDataRealloc(self.0, size) } {
-            AVIF_RESULT_OK => {
-                self.write_zeros(old_size, size - old_size);
-                Ok(())
+    fn as_mut_slice(&mut self) -> &mut [u8] {
+        if self.0.size == 0 {
+            return &mut [];
+        }
+        // SAFETY: as for `as_slice`. The buffer is borrowed mutably.
+        unsafe { core::slice::from_raw_parts_mut(self.0.data, self.0.size) }
+    }
+
+    fn grow(&mut self, size: usize) -> Result<(), avifResult> {
+        let old_size = self.0.size;
+        let size = size
+            .max(old_size)
+            .checked_next_multiple_of(BUFFER_INCREMENT)
+            .ok_or(AVIF_RESULT_OUT_OF_MEMORY)?;
+        // SAFETY: `new` guarantees that the allocation belongs to `raw`. The new bytes get
+        // values before anything can use them.
+        unsafe {
+            match avifRWDataRealloc(self.0, size) {
+                AVIF_RESULT_OK => {
+                    let added = self.0.data.add(old_size);
+                    added.write_bytes(0, size - old_size);
+                    Ok(())
+                }
+                error => Err(error),
             }
-            error => Err(error),
         }
     }
 
-    /// Changes the size to a smaller one. An empty buffer has no allocation.
-    pub fn truncate(&mut self, size: usize) {
-        if size >= self.len() {
+    /// An empty buffer has no allocation.
+    fn truncate(&mut self, size: usize) {
+        if size >= self.0.size {
             return;
         }
         if size == 0 {
@@ -87,34 +108,6 @@ impl<'a> GrowableBuffer<'a> {
         } else {
             self.0.size = size;
         }
-    }
-
-    pub fn write(&mut self, offset: usize, bytes: &[u8]) {
-        let target = self.range(offset, bytes.len());
-        // SAFETY: `range` checked the target. `bytes` cannot overlap it, because the
-        // buffer is borrowed mutably.
-        unsafe { target.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len()) };
-    }
-
-    pub fn write_zeros(&mut self, offset: usize, count: usize) {
-        let target = self.range(offset, count);
-        // An empty buffer has a null pointer.
-        if count != 0 {
-            // SAFETY: `range` checked the target.
-            unsafe { target.write_bytes(0, count) };
-        }
-    }
-
-    pub fn byte_mut(&mut self, offset: usize) -> &mut u8 {
-        // SAFETY: `range` checked the byte. `new` and `grow` guarantee that it has a
-        // value.
-        unsafe { &mut *self.range(offset, 1) }
-    }
-
-    /// The address of `count` bytes in the buffer.
-    fn range(&mut self, offset: usize, count: usize) -> *mut u8 {
-        assert!(offset <= self.len() && count <= self.len() - offset);
-        self.0.data.wrapping_add(offset)
     }
 }
 
