@@ -142,6 +142,7 @@ pub struct avifDecoder {
     pub ioStats: avifIOStats,
     pub diag: avifDiagnostics,
     pub io: *mut avifIO,
+    #[allow(private_interfaces)] // An opaque pointer for users of the library, as in C.
     pub data: *mut avifDecoderData,
     pub imageSequenceTrackPresent: avifBool,
     pub imageContentToDecode: avifImageContentTypeFlags,
@@ -344,14 +345,14 @@ pub const AVIF_TRANSFORM_IMIR: avifTransformFlag = 8;
 
 pub type avifTransformFlags = u32;
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct avifPixelAspectRatioBox {
     pub hSpacing: u32,
     pub vSpacing: u32,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct avifCleanApertureBox {
     pub widthN: u32,
@@ -364,13 +365,13 @@ pub struct avifCleanApertureBox {
     pub vertOffD: u32,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct avifImageRotation {
     pub angle: u8,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct avifImageMirror {
     pub axis: u8,
@@ -891,7 +892,7 @@ pub struct avifRWStream {
     pub numUsedBitsInPartialByte: usize,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct avifCodecConfigurationBox {
     pub seqProfile: u8,

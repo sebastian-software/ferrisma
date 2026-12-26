@@ -12,7 +12,7 @@ MACOS = 'aarch64-apple-darwin'
 TYPES = 'src/types.rs'
 # Modules without an original C unit.
 OWNED = ['src/boxes.rs', 'src/c_api.rs', 'src/fraction.rs', 'src/libyuv/mod.rs', 'src/plane.rs', 'src/platform.rs',
-         'src/read_sample_access.rs', 'src/safe.rs', TYPES]
+         'src/read_sample_access.rs', 'src/safe.rs', 'src/tracks.rs', TYPES]
 # The one libavif configuration that the package contains, as `tools/build.py` sets it for the original C build.
 CMAKE_OPTIONS = {'AVIF_CODEC_AOM': 'SYSTEM', 'AVIF_CODEC_AOM_DECODE': 'ON', 'AVIF_CODEC_AOM_ENCODE': 'ON',
                  'AVIF_CODEC_DAV1D': 'SYSTEM', 'AVIF_CODEC_LIBGAV1': 'OFF', 'AVIF_CODEC_RAV1E': 'OFF',

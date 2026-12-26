@@ -91,6 +91,7 @@ pub mod reformat_libyuv;
 mod sampletransform;
 pub mod scale;
 mod stream;
+mod tracks;
 pub mod types;
 pub mod utils;
 pub mod write;

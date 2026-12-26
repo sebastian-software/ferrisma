@@ -29,6 +29,14 @@ pub(crate) fn vec_with_capacity<T>(capacity: usize) -> Result<Vec<T>, avifResult
         .map_err(|_| AVIF_RESULT_OUT_OF_MEMORY)?;
     Ok(vec)
 }
+/// Appends a value. As in `avifArrayPush`, an array has at most 2^31 elements, and an
+/// allocation that fails is an error of the caller.
+pub(crate) fn push<T>(vec: &mut Vec<T>, value: T) -> Result<&mut T, avifResult> {
+    if vec.len() >= 1 << 31 || vec.try_reserve(1).is_err() {
+        return Err(AVIF_RESULT_OUT_OF_MEMORY);
+    }
+    Ok(vec.push_mut(value))
+}
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifArrayCreate")]
 pub unsafe extern "C" fn avifArrayCreate(
