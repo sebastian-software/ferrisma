@@ -49,7 +49,7 @@ the current workspace revision.
 | Capability | Delivered scope |
 | --- | --- |
 | Source provenance and licenses | Pinned original sources, unchanged tests and fixtures, and generated notices ([notice generator](tools/generate_licenses.py), [`docs/NATIVE-LICENSES.md`](docs/NATIVE-LICENSES.md)). |
-| libavif library | Reading, writing, metadata, and conversion, with the libaom and dav1d adapters and the five bundled scalar libyuv files, as a Rust library. See [the contract](docs/PORTING.md). |
+| libavif library | Reading, writing, metadata, and conversion, with the libaom and dav1d adapters and the bundled scalar scaler of libyuv, as a Rust library. See [the contract](docs/PORTING.md). |
 | Default codecs and conversion | Portable libaom (encoder and decoder), dav1d (8/10/12-bit output and film grain), and SharpYUV are mandatory workspace Rust crates with no native implementation fallback ([ADR 0049](docs/adr/0049-use-rust-aom-as-the-mandatory-root-codec.md)). |
 | Verified parity | The package `oracle` gives random images, sequences, and broken files to the port and to the original library; bytes, samples, metadata, and errors must be equal. The nightly run takes new cases and repeats them under AddressSanitizer. |
 | Platforms | macOS ARM64 (`aarch64-apple-darwin`), GNU Linux x86-64/ARM64 (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`), Linux musl (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`), and Windows x86-64 MSVC (`x86_64-pc-windows-msvc`) from one owned Rust tree per crate. |

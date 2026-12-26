@@ -5,14 +5,14 @@
 
 //! Changes the size of an image.
 
-#![warn(nonstandard_style, unused, unsafe_op_in_unsafe_fn, clippy::all)]
+#![forbid(unsafe_code)]
+#![warn(nonstandard_style, unused, clippy::all)]
 
 use crate::avif::{dimensions_too_large, result_text};
 use crate::diag::Diagnostics;
 use crate::image::{Header, Image};
-use crate::libyuv::scale::{ScalePlane, ScalePlane_12};
-use crate::libyuv::scale_common::kFilterBox;
-use crate::plane::{Channel, Plane, SamplesMut};
+use crate::libyuv;
+use crate::plane::{Channel, SamplesMut};
 use crate::types::*;
 
 /// The largest size that the scaler can read.
@@ -79,68 +79,24 @@ impl Image {
                 .into_iter()
                 .filter(|channel| channel.is_in(planes))
             {
-                let size = scaled.plane_size(channel);
+                let width = scaled.plane_size(channel).0 as usize;
                 let target = &mut scaled.samples_mut()[channel as usize];
-                if let (Some(source), Some(target)) = (self.plane(channel), target) {
-                    scale_plane(&source, target, size, diag)?;
-                }
+                let result = match (self.plane(channel), target) {
+                    (Some(source), Some(SamplesMut::U8(target))) => {
+                        libyuv::scale(&source, target, width)
+                    }
+                    (Some(source), Some(SamplesMut::U16(target))) => {
+                        libyuv::scale(&source, target, width)
+                    }
+                    _ => continue,
+                };
+                result.inspect_err(|error| {
+                    let error = result_text(*error);
+                    diag.report(format_args!("Scaling a plane failed: {error}"));
+                })?;
             }
         }
         self.replace_samples(scaled);
         Ok(())
     }
-}
-
-fn scale_plane(
-    source: &Plane,
-    target: &mut SamplesMut,
-    (width, height): (u32, u32),
-    diag: &mut Diagnostics,
-) -> Result<(), avifResult> {
-    let (source_width, source_height) = (source.width() as i32, source.height() as i32);
-    let source_stride = (source.row_bytes() / source.sample_bytes()) as i32;
-    let (width, height) = (width as i32, height as i32);
-    // SAFETY: the function reads the samples of the source. The target has space for all rows,
-    // which have no padding. Its samples have the same type, because both images have the same
-    // depth.
-    let (name, failure) = unsafe {
-        match target {
-            SamplesMut::U8(target) => {
-                let failure = ScalePlane(
-                    source.as_ptr(),
-                    source_stride,
-                    source_width,
-                    source_height,
-                    target.as_mut_ptr(),
-                    width,
-                    width,
-                    height,
-                    kFilterBox,
-                );
-                ("ScalePlane", failure)
-            }
-            SamplesMut::U16(target) => {
-                let failure = ScalePlane_12(
-                    source.as_ptr().cast(),
-                    source_stride,
-                    source_width,
-                    source_height,
-                    target.as_mut_ptr(),
-                    width,
-                    width,
-                    height,
-                    kFilterBox,
-                );
-                ("ScalePlane_12", failure)
-            }
-        }
-    };
-    if failure == 0 {
-        return Ok(());
-    }
-    diag.report(format_args!("{name}() failed ({failure})"));
-    Err(match failure {
-        1 => AVIF_RESULT_OUT_OF_MEMORY,
-        _ => AVIF_RESULT_UNKNOWN_ERROR,
-    })
 }

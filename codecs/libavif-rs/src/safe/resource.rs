@@ -18,8 +18,7 @@ pub(super) fn missing_for_decoding(decoder: &Decoder, result: avifResult) -> Opt
     let message = decoder.diag.message().unwrap_or_default();
     if message.starts_with("Allocation of YUV planes failed:")
         || message.starts_with("Allocation of alpha plane failed:")
-        || message == "ScalePlane() failed (1)"
-        || message == "ScalePlane_12() failed (1)"
+        || message == "Scaling a plane failed: Out of memory"
     {
         return Some(Resource::Memory);
     }
@@ -86,8 +85,7 @@ mod tests {
         for message in [
             "Allocation of YUV planes failed: Out of memory",
             "Allocation of alpha plane failed: Out of memory",
-            "ScalePlane() failed (1)",
-            "ScalePlane_12() failed (1)",
+            "Scaling a plane failed: Out of memory",
         ] {
             decoder.inner.diag.clear();
             decoder.inner.diag.report(message);

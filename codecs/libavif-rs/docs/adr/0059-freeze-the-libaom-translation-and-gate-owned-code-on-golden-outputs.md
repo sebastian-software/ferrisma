@@ -1126,6 +1126,16 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-27 — The scaler of libyuv is safe Rust. `src/libyuv.rs` replaces the five
+  translated files in `src/libyuv/`. libavif only asks for the box filter, and libyuv then
+  chooses a simpler filter for most sizes; the new code has just the filters that can come
+  out of this choice, once for 8 and 16 bits. `scale.rs` and `libyuv.rs` forbid `unsafe`.
+  The samples are the same as in C. The random images of `oracle/tests/samples.rs` now
+  also have the sizes for which libyuv has special cases, and heights for which the sum of
+  a column of 8-bit samples wraps around.
+  For 1200x900 pixels on an Apple M1 Ultra, scaling takes about the same time as before
+  (at most 4% more), 26% to 33% less when the size is less than half, and 80% to 89% less
+  for exactly twice the size.
 - 2026-12-26 — The encoder and the codecs behind it are Rust types. `avifEncoder`,
   `avifRWData`, `avifCodec` with its function pointers, and the C functions around them
   (`write.rs`, `rawdata.rs`, most of `avif.rs`, the allocator and the arrays) are gone.
@@ -1143,7 +1153,7 @@ Resolved:
   files with errors have such samples, and the comparison with the original allows the
   difference only for these files and libaom.
   The encoded files are the same as before. On an Apple M1 Ultra, encoding took the same time
-  for 1024x768 and 64x64 pixels with alpha, and about 7 % less for 16x16 pixels.
+  for 1024x768 and 64x64 pixels with alpha, and about 7% less for 16x16 pixels.
 - 2026-12-26 — The decoder is a Rust type. `avifDecoder`, `avifIO`, `avifDiagnostics` and the
   C functions around them (`read.rs`, `io.rs`, `raw_diag.rs`) are gone, and
   `src/decoder.rs`, `src/input.rs`, `src/items.rs`, `src/tracks.rs`, `src/tiles.rs` and

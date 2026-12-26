@@ -88,10 +88,12 @@ impl<'a> Plane<'a> {
         })
     }
 
+    #[cfg(feature = "codec-aom-encode")]
     pub(crate) fn as_ptr(&self) -> *const u8 {
         self.bytes.as_ptr().cast()
     }
 
+    #[cfg(feature = "codec-aom-encode")]
     pub(crate) fn row_bytes(&self) -> usize {
         self.row_bytes
     }
