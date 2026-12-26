@@ -2,7 +2,7 @@
 //!
 //! Every arithmetic operation preserves `libavif`'s exact IEEE-754 `f32`
 //! evaluation order (`AVIF_REFORMAT_MODE_YUV_COEFFICIENTS` in
-//! `codecs/libavif-rs/src/reformat.rs`): separate multiply and add (no FMA),
+//! `codecs/libavif-rs/src/rgb_to_yuv.rs`): separate multiply and add (no FMA),
 //! exact IEEE-754 `f32` divisions, row-major 2x2 chroma averaging, and
 //! `floor(x * range + bias + 0.5)` clamped to `0..=yuv_max`. As a result,
 //! `Scalar`, `Neon`, and `Avx2` produce bit-identical Y, U, and V planes that

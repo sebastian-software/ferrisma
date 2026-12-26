@@ -5,7 +5,6 @@
 
 use super::Resource;
 use crate::codec::Codec;
-use crate::reformat;
 use crate::types::*;
 
 /// The resource that a decoder lacked, directly after it returned `result`.
@@ -84,32 +83,12 @@ unsafe fn aom_is_out_of_memory(codec: &Codec) -> bool {
     internal.is_some_and(|internal| internal.decoder.err == aom::raw::AOM_CODEC_MEM_ERROR)
 }
 
-/// The resource that a conversion to RGB lacked, after it returned `result`.
-pub(super) fn missing_for_conversion(
-    image: &avifImage,
-    rgb: &avifRGBImage,
-    result: avifResult,
-) -> Option<Resource> {
-    match result {
-        AVIF_RESULT_OUT_OF_MEMORY => Some(Resource::Memory),
-        // Only a thread that did not start can stop a conversion that libavif supports.
-        AVIF_RESULT_REFORMAT_FAILED if rgb.maxThreads > 1 => {
-            // SAFETY: both images are valid.
-            unsafe { reformat::can_convert_to_rgb(image, rgb) }.then_some(Resource::Threads)
-        }
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::ffi::c_char;
     use std::ptr::NonNull;
 
-    use super::super::{Channel, RgbFormat, RgbImage};
-    use super::super::{
-        Cicp, CodecChoice, Decoder, Image, MatrixCoefficients, PixelFormat, Planes,
-    };
+    use super::super::{CodecChoice, Decoder};
     use super::*;
 
     const COLOR: &[u8] =
@@ -225,35 +204,5 @@ mod tests {
             missing(&mut decoder, "", AVIF_RESULT_OUT_OF_MEMORY),
             Some(Resource::Memory)
         );
-    }
-
-    #[test]
-    fn a_conversion_that_is_possible_lacks_threads() {
-        let mut image = Image::new(16, 16, 8, PixelFormat::Yuv444).unwrap();
-        image.allocate_planes(Planes::YUV).unwrap();
-        let mut rgb = RgbImage::new(16, 16, 8, RgbFormat::Rgb).unwrap();
-        let missing = |image: &Image, rgb: &mut RgbImage, result| {
-            rgb.with_raw_mut(|rgb| {
-                // SAFETY: both images are valid.
-                Ok(unsafe { missing_for_conversion(&image.0.as_c(), &*rgb, result) })
-            })
-            .unwrap()
-        };
-        const FAILED: avifResult = AVIF_RESULT_REFORMAT_FAILED;
-        assert_eq!(missing(&image, &mut rgb, FAILED), None);
-        rgb.set_max_threads(4);
-        assert_eq!(missing(&image, &mut rgb, FAILED), Some(Resource::Threads));
-        assert_eq!(
-            missing(&image, &mut rgb, AVIF_RESULT_OUT_OF_MEMORY),
-            Some(Resource::Memory)
-        );
-        image.set_cicp(Cicp {
-            matrix_coefficients: MatrixCoefficients::BT2020_CL,
-            ..Cicp::SRGB
-        });
-        assert_eq!(missing(&image, &mut rgb, FAILED), None);
-        let error = image.to_rgb(&mut rgb).unwrap_err();
-        assert_eq!(error.missing_resource(), None);
-        assert!(image.as_ref().plane(Channel::Y).is_some());
     }
 }

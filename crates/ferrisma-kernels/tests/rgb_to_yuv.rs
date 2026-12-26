@@ -62,7 +62,7 @@ fn params_for(
 }
 
 /// Independent textbook translation of `libavif`'s `avifImageRGBToYUV` 2x2
-/// block loop (`codecs/libavif-rs/src/reformat.rs:859-1280`).
+/// block loop (`codecs/libavif-rs/upstream/libavif/src/reformat.c`).
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn reference_rgb_to_yuv<S: Copy + Into<u32>>(
     params: &RgbToYuvParams,

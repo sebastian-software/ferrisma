@@ -120,23 +120,6 @@ impl Header {
             ..avifImage::EMPTY
         }
     }
-
-    /// The same with these planes, which must have the size of the header. The pointers can
-    /// be used to write as long as nobody else uses `planes`.
-    pub fn as_c_mut(&self, planes: &mut [Option<SamplesMut>; 4]) -> avifImage {
-        let mut image = self.as_c();
-        for (channel, samples) in Channel::ALL.into_iter().zip(planes) {
-            if let Some(samples) = samples {
-                let (width, _) = self.plane_size(channel);
-                image.set_plane(
-                    channel,
-                    samples.as_mut_ptr(),
-                    width * self.sample_bytes() as u32,
-                );
-            }
-        }
-        image
-    }
 }
 
 impl avifImage {
@@ -477,13 +460,12 @@ impl Image {
     pub fn write_planes(
         &mut self,
         planes: avifPlanesFlags,
-        write: impl FnOnce(&mut avifImage) -> Result<(), avifResult>,
+        write: impl FnOnce(&Header, &mut [Option<SamplesMut>; 4]) -> Result<(), avifResult>,
     ) -> Result<(), avifResult> {
         let was_there = Channel::ALL.map(|channel| self.has_plane(channel));
         self.allocate_planes(planes)?;
         let header = self.header;
-        let mut samples = self.samples_mut();
-        write(&mut header.as_c_mut(&mut samples)).inspect_err(|_| {
+        write(&header, &mut self.samples_mut()).inspect_err(|_| {
             for (plane, was_there) in self.planes.iter_mut().zip(was_there) {
                 if !was_there {
                     *plane = None;
@@ -900,10 +882,12 @@ mod tests {
         let mut image = Image::new(2, 2, 8, YUV420);
         image.allocate_planes(AVIF_PLANES_A).unwrap();
         let mut write = |result| {
-            let result = image.write_planes(AVIF_PLANES_ALL, |raw| {
-                assert_eq!((raw.yuvRowBytes, raw.alphaRowBytes), ([2, 1, 1], 2));
-                // SAFETY: the plane has four samples.
-                unsafe { raw.yuvPlanes[0].write_bytes(7, 4) };
+            let result = image.write_planes(AVIF_PLANES_ALL, |header, planes| {
+                assert_eq!((header.size(), header.format), ((2, 2), YUV420));
+                let Some(SamplesMut::U8(luma)) = &mut planes[0] else {
+                    unreachable!()
+                };
+                luma.fill(7);
                 result
             });
             (

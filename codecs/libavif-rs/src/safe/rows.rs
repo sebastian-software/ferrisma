@@ -2,10 +2,10 @@
 
 use std::ops::Range;
 
-use super::{check_result, Error, Image, Result, RgbImage};
+use super::{Error, Image, Result, RgbImage};
 use crate::image::Header;
 use crate::plane::{Channel, SamplesMut};
-use crate::reformat::avifImageRGBToYUV;
+use crate::rgb_to_yuv;
 use crate::types::AVIF_PIXEL_FORMAT_YUV400;
 
 /// Some rows of the planes of an [`Image`].
@@ -118,12 +118,8 @@ impl<'a> ImageRowsMut<'a> {
         if !has_color || rgb.format().has_alpha() && !rgb.ignore_alpha() && !a {
             return Err(Error::invalid_argument("the image has no planes"));
         }
-        let mut image = self.header.as_c_mut(&mut self.planes);
-        check_result(rgb.with_raw_const(|rgb| {
-            // SAFETY: the RGB image is valid and has the size of these rows. The image has all
-            // planes that the function writes.
-            unsafe { avifImageRGBToYUV(&mut image, rgb) }
-        }))
+        let result = rgb_to_yuv::convert(&rgb.to_ref(), &self.header, &mut self.planes);
+        result.map_err(Error::from_result)
     }
 
     /// The planes as 8-bit samples, by [`Channel`]. `None` if the image has a higher depth.

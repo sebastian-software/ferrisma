@@ -30,7 +30,7 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::marker::PhantomData;
-use std::mem::{self, align_of};
+use std::mem;
 use std::ops::{BitAnd, BitOr, Deref, Range};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::ptr::{self, NonNull};
@@ -38,19 +38,23 @@ use std::slice;
 
 use crate::input::SharedDiagnostics;
 use crate::plane::SamplesMut;
-use crate::utils::check;
-use crate::{alpha, avif, boxes, encoder, image, rawdata, read, reformat, types, write};
+use crate::reformat::YuvModel;
+use crate::yuv_to_rgb::Failure;
+use crate::{avif, boxes, encoder, image, rawdata, read, rgb_to_yuv, types, write, yuv_to_rgb};
 
 mod container;
 mod resource;
+mod rgb;
 mod rows;
 
 pub use container::{
     ContainerFindings, ContainerMetadata, Nclx, SequenceHeader, TileHeader, TileHeaders,
 };
+pub use rgb::RgbImage;
 pub use rows::{ImageRowsMut, PlaneMut};
 
 pub use crate::plane::{Channel, Plane};
+pub use crate::rgb::{ChromaDownsampling, ChromaUpsampling, RgbFormat};
 
 /// Result alias returned by safe libavif operations.
 pub type Result<T> = std::result::Result<T, Error>;
@@ -348,95 +352,6 @@ impl PixelFormat {
     }
 }
 
-/// Interleaved RGB or grayscale format (`avifRGBFormat`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum RgbFormat {
-    /// 3-channel RGB (`AVIF_RGB_FORMAT_RGB`).
-    Rgb,
-    /// 4-channel RGBA (`AVIF_RGB_FORMAT_RGBA`).
-    Rgba,
-    /// 4-channel ARGB (`AVIF_RGB_FORMAT_ARGB`).
-    Argb,
-    /// 3-channel BGR (`AVIF_RGB_FORMAT_BGR`).
-    Bgr,
-    /// 4-channel BGRA (`AVIF_RGB_FORMAT_BGRA`).
-    Bgra,
-    /// 4-channel ABGR (`AVIF_RGB_FORMAT_ABGR`).
-    Abgr,
-    /// Packed 16-bit RGB565 (`AVIF_RGB_FORMAT_RGB_565`, decode only, depth 8).
-    Rgb565,
-    /// 1-channel gray (`AVIF_RGB_FORMAT_GRAY`).
-    Gray,
-    /// 2-channel gray + alpha (`AVIF_RGB_FORMAT_GRAYA`).
-    GrayAlpha,
-    /// 2-channel alpha + gray (`AVIF_RGB_FORMAT_AGRAY`).
-    AGray,
-}
-
-impl RgbFormat {
-    fn to_raw(self) -> types::avifRGBFormat {
-        match self {
-            Self::Rgb => types::AVIF_RGB_FORMAT_RGB,
-            Self::Rgba => types::AVIF_RGB_FORMAT_RGBA,
-            Self::Argb => types::AVIF_RGB_FORMAT_ARGB,
-            Self::Bgr => types::AVIF_RGB_FORMAT_BGR,
-            Self::Bgra => types::AVIF_RGB_FORMAT_BGRA,
-            Self::Abgr => types::AVIF_RGB_FORMAT_ABGR,
-            Self::Rgb565 => types::AVIF_RGB_FORMAT_RGB_565,
-            Self::Gray => types::AVIF_RGB_FORMAT_GRAY,
-            Self::GrayAlpha => types::AVIF_RGB_FORMAT_GRAYA,
-            Self::AGray => types::AVIF_RGB_FORMAT_AGRAY,
-        }
-    }
-
-    fn from_raw(raw: types::avifRGBFormat) -> Self {
-        match raw {
-            types::AVIF_RGB_FORMAT_RGB => Self::Rgb,
-            types::AVIF_RGB_FORMAT_RGBA => Self::Rgba,
-            types::AVIF_RGB_FORMAT_ARGB => Self::Argb,
-            types::AVIF_RGB_FORMAT_BGR => Self::Bgr,
-            types::AVIF_RGB_FORMAT_BGRA => Self::Bgra,
-            types::AVIF_RGB_FORMAT_ABGR => Self::Abgr,
-            types::AVIF_RGB_FORMAT_RGB_565 => Self::Rgb565,
-            types::AVIF_RGB_FORMAT_GRAY => Self::Gray,
-            types::AVIF_RGB_FORMAT_GRAYA => Self::GrayAlpha,
-            types::AVIF_RGB_FORMAT_AGRAY => Self::AGray,
-            _ => Self::Rgba,
-        }
-    }
-
-    /// Number of channels per pixel.
-    #[must_use]
-    pub fn channel_count(self) -> u32 {
-        // SAFETY: `to_raw` always yields a valid `avifRGBFormat` enum value.
-        unsafe { avif::avifRGBFormatChannelCount(self.to_raw()) }
-    }
-
-    /// Whether this format carries an alpha channel.
-    #[must_use]
-    pub fn has_alpha(self) -> bool {
-        // SAFETY: `to_raw` always yields a valid `avifRGBFormat` enum value.
-        unsafe { avif::avifRGBFormatHasAlpha(self.to_raw()) != 0 }
-    }
-
-    /// Whether this format is a grayscale format.
-    #[must_use]
-    pub fn is_gray(self) -> bool {
-        // SAFETY: `to_raw` always yields a valid `avifRGBFormat` enum value.
-        unsafe { avif::avifRGBFormatIsGray(self.to_raw()) != 0 }
-    }
-
-    /// Bytes per pixel for a given bit depth (`8`, `10`, `12`, or `16`).
-    #[must_use]
-    pub fn pixel_size(self, depth: u32) -> u32 {
-        if self == Self::Rgb565 {
-            2
-        } else {
-            self.channel_count() * if depth > 8 { 2 } else { 1 }
-        }
-    }
-}
-
 /// YUV sample range (`avifRange`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum YuvRange {
@@ -491,80 +406,6 @@ impl ChromaSamplePosition {
             types::AVIF_CHROMA_SAMPLE_POSITION_COLOCATED => Self::Colocated,
             types::AVIF_CHROMA_SAMPLE_POSITION_RESERVED => Self::Reserved,
             _ => Self::Unknown,
-        }
-    }
-}
-
-/// Chroma upsampling filter for YUV-to-RGB conversion (`avifChromaUpsampling`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ChromaUpsampling {
-    /// `AVIF_CHROMA_UPSAMPLING_AUTOMATIC`
-    Automatic,
-    /// `AVIF_CHROMA_UPSAMPLING_FASTEST`
-    Fastest,
-    /// `AVIF_CHROMA_UPSAMPLING_BEST_QUALITY`
-    BestQuality,
-    /// `AVIF_CHROMA_UPSAMPLING_NEAREST`
-    Nearest,
-    /// `AVIF_CHROMA_UPSAMPLING_BILINEAR`
-    Bilinear,
-}
-
-impl ChromaUpsampling {
-    fn to_raw(self) -> types::avifChromaUpsampling {
-        match self {
-            Self::Automatic => types::AVIF_CHROMA_UPSAMPLING_AUTOMATIC,
-            Self::Fastest => types::AVIF_CHROMA_UPSAMPLING_FASTEST,
-            Self::BestQuality => types::AVIF_CHROMA_UPSAMPLING_BEST_QUALITY,
-            Self::Nearest => types::AVIF_CHROMA_UPSAMPLING_NEAREST,
-            Self::Bilinear => types::AVIF_CHROMA_UPSAMPLING_BILINEAR,
-        }
-    }
-
-    fn from_raw(raw: types::avifChromaUpsampling) -> Self {
-        match raw {
-            types::AVIF_CHROMA_UPSAMPLING_FASTEST => Self::Fastest,
-            types::AVIF_CHROMA_UPSAMPLING_BEST_QUALITY => Self::BestQuality,
-            types::AVIF_CHROMA_UPSAMPLING_NEAREST => Self::Nearest,
-            types::AVIF_CHROMA_UPSAMPLING_BILINEAR => Self::Bilinear,
-            _ => Self::Automatic,
-        }
-    }
-}
-
-/// Chroma downsampling filter for RGB-to-YUV conversion (`avifChromaDownsampling`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ChromaDownsampling {
-    /// `AVIF_CHROMA_DOWNSAMPLING_AUTOMATIC`
-    Automatic,
-    /// `AVIF_CHROMA_DOWNSAMPLING_FASTEST`
-    Fastest,
-    /// `AVIF_CHROMA_DOWNSAMPLING_BEST_QUALITY`
-    BestQuality,
-    /// `AVIF_CHROMA_DOWNSAMPLING_AVERAGE`
-    Average,
-    /// `AVIF_CHROMA_DOWNSAMPLING_SHARP_YUV`
-    SharpYuv,
-}
-
-impl ChromaDownsampling {
-    fn to_raw(self) -> types::avifChromaDownsampling {
-        match self {
-            Self::Automatic => types::AVIF_CHROMA_DOWNSAMPLING_AUTOMATIC,
-            Self::Fastest => types::AVIF_CHROMA_DOWNSAMPLING_FASTEST,
-            Self::BestQuality => types::AVIF_CHROMA_DOWNSAMPLING_BEST_QUALITY,
-            Self::Average => types::AVIF_CHROMA_DOWNSAMPLING_AVERAGE,
-            Self::SharpYuv => types::AVIF_CHROMA_DOWNSAMPLING_SHARP_YUV,
-        }
-    }
-
-    fn from_raw(raw: types::avifChromaDownsampling) -> Self {
-        match raw {
-            types::AVIF_CHROMA_DOWNSAMPLING_FASTEST => Self::Fastest,
-            types::AVIF_CHROMA_DOWNSAMPLING_BEST_QUALITY => Self::BestQuality,
-            types::AVIF_CHROMA_DOWNSAMPLING_AVERAGE => Self::Average,
-            types::AVIF_CHROMA_DOWNSAMPLING_SHARP_YUV => Self::SharpYuv,
-            _ => Self::Automatic,
         }
     }
 }
@@ -1272,21 +1113,17 @@ impl<'a> ImageRef<'a> {
     /// and blue, so `kr`, `kg` and `kb` do not describe them.
     #[must_use]
     pub fn yuv_color_space(&self) -> Option<YuvColorSpace> {
-        // SAFETY: the structure has only numbers, so it can be all zeros.
-        let mut info: types::avifYUVColorSpaceInfo = unsafe { mem::zeroed() };
-        // SAFETY: the image is valid.
-        if unsafe { reformat::avifGetYUVColorSpaceInfo(&self.0.as_c(), &mut info) } == 0 {
-            return None;
-        }
+        let model = YuvModel::of_image(self.0)?;
+        let [kr, kg, kb] = model.coefficients;
         Some(YuvColorSpace {
-            kr: info.kr,
-            kg: info.kg,
-            kb: info.kb,
-            bias_y: info.biasY,
-            range_y: info.rangeY,
-            bias_uv: info.biasUV,
-            range_uv: info.rangeUV,
-            max_sample: info.maxChannel as u16,
+            kr,
+            kg,
+            kb,
+            bias_y: model.luma.bias,
+            range_y: model.luma.range,
+            bias_uv: model.chroma.bias,
+            range_uv: model.chroma.range,
+            max_sample: model.max as u16,
         })
     }
 
@@ -1436,21 +1273,12 @@ impl<'a> ImageRef<'a> {
                 self.height(),
             )));
         }
-        let image = self.0.as_c();
-        rgb.with_raw_mut(|raw_rgb| {
-            // SAFETY: `image` has the planes of a valid image; `raw_rgb` points
-            // to a valid `avifRGBImage` with a writable, appropriately aligned
-            // and sized pixel buffer of `rowBytes * height` bytes.
-            let result = unsafe { reformat::avifImageYUVToRGB(&image, raw_rgb) };
-            check_result(result).map_err(|error| Error {
-                // SAFETY: as above.
-                missing_resource: resource::missing_for_conversion(
-                    &image,
-                    unsafe { &*raw_rgb },
-                    result,
-                ),
-                ..error
-            })
+        yuv_to_rgb::convert(self.0, rgb.to_mut()?).map_err(|failure| match failure {
+            Failure::Result(result) => Error::from_result(result),
+            Failure::NoThread => Error {
+                missing_resource: Some(Resource::Threads),
+                ..Error::from_result(types::AVIF_RESULT_REFORMAT_FAILED)
+            },
         })
     }
 
@@ -1808,16 +1636,14 @@ impl Image {
                 self.height(),
             )));
         }
-        rgb.with_raw_const(|rgb| {
-            // SAFETY: `rgb` is a valid `avifRGBImage` with readable pixel memory of size
-            // `rowBytes * height` and valid alignment for its depth.
-            let planes = unsafe { reformat::planes_for_rgb(&self.0.as_c(), rgb) }?;
-            self.0.write_planes(planes, |image| {
-                // SAFETY: as above. The image has the planes that the function writes.
-                check(unsafe { reformat::avifImageRGBToYUV(image, rgb) })
+        let rgb = rgb.to_ref();
+        rgb_to_yuv::needed_planes(&self.0, &rgb.header)
+            .and_then(|planes| {
+                self.0.write_planes(planes, |header, planes| {
+                    rgb_to_yuv::convert(&rgb, header, planes)
+                })
             })
-        })
-        .map_err(Error::from_result)
+            .map_err(Error::from_result)
     }
 
     /// Convert this image's YUV(A) planes into a mutable [`RgbImage`].
@@ -1858,616 +1684,6 @@ impl fmt::Debug for Image {
             .field("yuv_range", &self.yuv_range())
             .field("has_alpha_plane", &self.has_alpha_plane())
             .finish()
-    }
-}
-
-// ---------------------------------------------------------------------------
-// RgbImage
-
-/// Backing pixel storage for [`RgbImage`].
-///
-/// Keeping borrowed slices inside this enum (while keeping `raw.pixels` null at
-/// rest for borrowed variants) prevents Stacked Borrows pointer invalidation
-/// when [`RgbImage`] is moved, and enforces immutability vs mutability.
-enum RgbStorage<'a> {
-    /// Pixel buffer allocated via `avifRGBImageAllocatePixels` and freed via
-    /// `avifRGBImageFreePixels` on [`Drop`].
-    Owned {
-        /// Total allocated bytes (`row_bytes * height`).
-        byte_len: usize,
-    },
-    /// Immutably borrowed 8-bit pixel slice (usable for RGB-to-YUV input only).
-    BorrowedU8(&'a [u8]),
-    /// Mutably borrowed 8-bit pixel slice (usable for both RGB-to-YUV and YUV-to-RGB).
-    BorrowedU8Mut(&'a mut [u8]),
-    /// Immutably borrowed 16-bit pixel slice (depth > 8 or `Rgb565`, input only).
-    BorrowedU16(&'a [u16]),
-    /// Mutably borrowed 16-bit pixel slice (depth > 8 or `Rgb565`).
-    BorrowedU16Mut(&'a mut [u16]),
-}
-
-/// Safe wrapper around `avifRGBImage` with either an owned libavif pixel buffer
-/// or a lifetime-bound borrowed view.
-///
-/// - Owned buffers (`RgbImage<'static>`) are allocated via
-///   `avifRGBImageAllocatePixels`, zero-initialized, and freed via
-///   `avifRGBImageFreePixels` on [`Drop`].
-/// - Borrowed views (`RgbImage<'a>`) validate buffer length, row stride, depth,
-///   and `u16` alignment at construction time and never free caller memory.
-pub struct RgbImage<'a> {
-    raw: types::avifRGBImage,
-    storage: RgbStorage<'a>,
-}
-
-// SAFETY: `RgbImage` owns its heap allocation or borrows a slice whose
-// reference types (`&'a [u8]`, `&'a mut [u8]`, `&'a [u16]`, `&'a mut [u16]`)
-// are all `Send`; `avifRGBImage` has no thread-affine state.
-unsafe impl Send for RgbImage<'_> {}
-
-fn validate_rgb_depth_and_format(depth: u32, format: RgbFormat) -> Result<()> {
-    if !matches!(depth, 8 | 10 | 12 | 16) {
-        return Err(Error::from_result_with_diag(
-            types::AVIF_RESULT_UNSUPPORTED_DEPTH,
-            Some(format!(
-                "unsupported RGB depth {depth}; expected 8, 10, 12, or 16"
-            )),
-        ));
-    }
-    if format == RgbFormat::Rgb565 && depth != 8 {
-        return Err(Error::invalid_argument(
-            "RgbFormat::Rgb565 requires depth 8",
-        ));
-    }
-    Ok(())
-}
-
-fn default_raw_rgb(width: u32, height: u32, depth: u32, format: RgbFormat) -> types::avifRGBImage {
-    types::avifRGBImage {
-        width,
-        height,
-        depth,
-        format: format.to_raw(),
-        chromaUpsampling: types::AVIF_CHROMA_UPSAMPLING_AUTOMATIC,
-        chromaDownsampling: types::AVIF_CHROMA_DOWNSAMPLING_AUTOMATIC,
-        avoidLibYUV: 0,
-        ignoreAlpha: 0,
-        alphaPremultiplied: 0,
-        isFloat: 0,
-        maxThreads: 1,
-        pixels: ptr::null_mut(),
-        rowBytes: 0,
-    }
-}
-
-fn validate_borrowed_layout(
-    width: u32,
-    height: u32,
-    depth: u32,
-    format: RgbFormat,
-    row_bytes: u32,
-    buffer_bytes: usize,
-) -> Result<()> {
-    if width == 0 || height == 0 {
-        return Err(Error::invalid_argument(
-            "RGB image width and height must be nonzero",
-        ));
-    }
-    validate_rgb_depth_and_format(depth, format)?;
-    let pixel_size = format.pixel_size(depth);
-    let min_row_bytes = width
-        .checked_mul(pixel_size)
-        .ok_or_else(|| Error::invalid_argument("RGB row byte size overflows u32"))?;
-    if row_bytes < min_row_bytes {
-        return Err(Error::invalid_argument(format!(
-            "row_bytes ({row_bytes}) is smaller than minimum required ({min_row_bytes})"
-        )));
-    }
-    if (depth > 8 || format == RgbFormat::Rgb565) && !row_bytes.is_multiple_of(2) {
-        return Err(Error::invalid_argument(format!(
-            "row_bytes ({row_bytes}) must be a multiple of 2 for 16-bit pixel storage"
-        )));
-    }
-    let required_bytes = (row_bytes as usize)
-        .checked_mul(height as usize)
-        .ok_or_else(|| Error::invalid_argument("RGB buffer byte size overflows usize"))?;
-    if isize::try_from(required_bytes).is_err() {
-        return Err(Error::invalid_argument(
-            "RGB buffer byte size exceeds isize::MAX",
-        ));
-    }
-    if buffer_bytes < required_bytes {
-        return Err(Error::invalid_argument(format!(
-            "borrowed RGB buffer too small: got {buffer_bytes} bytes, need at least {required_bytes}"
-        )));
-    }
-    Ok(())
-}
-
-impl RgbImage<'static> {
-    /// Allocate an owned `RgbImage` backed by `avifRGBImageAllocatePixels` and
-    /// zero-initialized.
-    pub fn new(width: u32, height: u32, depth: u32, format: RgbFormat) -> Result<Self> {
-        if width == 0 || height == 0 {
-            return Err(Error::invalid_argument(
-                "RGB image width and height must be nonzero",
-            ));
-        }
-        validate_rgb_depth_and_format(depth, format)?;
-        let mut raw = default_raw_rgb(width, height, depth, format);
-        // SAFETY: `raw` is a valid `avifRGBImage` with null `pixels`.
-        let result = unsafe { avif::avifRGBImageAllocatePixels(&raw mut raw) };
-        check_result(result)?;
-        let byte_len = (raw.rowBytes as usize)
-            .checked_mul(height as usize)
-            .ok_or_else(|| {
-                // SAFETY: `raw.pixels` was just allocated and must be freed on error.
-                unsafe { avif::avifRGBImageFreePixels(&raw mut raw) };
-                Error::invalid_argument("RGB buffer byte size overflows usize")
-            })?;
-        if !raw.pixels.is_null() && byte_len > 0 {
-            // SAFETY: `avifRGBImageAllocatePixels` allocated `byte_len` writable bytes.
-            unsafe { ptr::write_bytes(raw.pixels, 0, byte_len) };
-        }
-        Ok(Self {
-            raw,
-            storage: RgbStorage::Owned { byte_len },
-        })
-    }
-
-    /// Allocate an owned `RgbImage` matching `image`'s dimensions and bit depth
-    /// with the specified [`RgbFormat`].
-    pub fn from_image(image: ImageRef<'_>, format: RgbFormat) -> Result<Self> {
-        let mut raw = default_raw_rgb(0, 0, 0, format);
-        // SAFETY: `raw` is writable and the image is valid.
-        unsafe { avif::avifRGBImageSetDefaults(&raw mut raw, &image.0.as_c()) };
-        raw.format = format.to_raw();
-        if raw.width == 0 || raw.height == 0 {
-            return Err(Error::invalid_argument(
-                "source image dimensions must be nonzero",
-            ));
-        }
-        validate_rgb_depth_and_format(raw.depth, format)?;
-        // SAFETY: `raw` has validated dimensions, depth, and format, and null `pixels`.
-        let result = unsafe { avif::avifRGBImageAllocatePixels(&raw mut raw) };
-        check_result(result)?;
-        let byte_len = (raw.rowBytes as usize)
-            .checked_mul(raw.height as usize)
-            .ok_or_else(|| {
-                // SAFETY: `raw.pixels` was just allocated and must be freed on error.
-                unsafe { avif::avifRGBImageFreePixels(&raw mut raw) };
-                Error::invalid_argument("RGB buffer byte size overflows usize")
-            })?;
-        if !raw.pixels.is_null() && byte_len > 0 {
-            // SAFETY: `avifRGBImageAllocatePixels` allocated `byte_len` writable bytes.
-            unsafe { ptr::write_bytes(raw.pixels, 0, byte_len) };
-        }
-        Ok(Self {
-            raw,
-            storage: RgbStorage::Owned { byte_len },
-        })
-    }
-}
-
-impl<'a> RgbImage<'a> {
-    /// Wrap an immutably borrowed 8-bit pixel slice for RGB-to-YUV input.
-    ///
-    /// Rejects `RgbFormat::Rgb565` (use [`Self::from_borrowed_u16`] for 16-bit
-    /// alignment).
-    pub fn from_borrowed_u8(
-        width: u32,
-        height: u32,
-        format: RgbFormat,
-        pixels: &'a [u8],
-        row_bytes: u32,
-    ) -> Result<Self> {
-        if format == RgbFormat::Rgb565 {
-            return Err(Error::invalid_argument(
-                "RgbFormat::Rgb565 requires u16-aligned storage; use from_borrowed_u16",
-            ));
-        }
-        validate_borrowed_layout(width, height, 8, format, row_bytes, pixels.len())?;
-        let mut raw = default_raw_rgb(width, height, 8, format);
-        raw.rowBytes = row_bytes;
-        Ok(Self {
-            raw,
-            storage: RgbStorage::BorrowedU8(pixels),
-        })
-    }
-
-    /// Wrap a mutably borrowed 8-bit pixel slice for YUV-to-RGB output or
-    /// RGB-to-YUV input.
-    pub fn from_borrowed_u8_mut(
-        width: u32,
-        height: u32,
-        format: RgbFormat,
-        pixels: &'a mut [u8],
-        row_bytes: u32,
-    ) -> Result<Self> {
-        if format == RgbFormat::Rgb565 {
-            return Err(Error::invalid_argument(
-                "RgbFormat::Rgb565 requires u16-aligned storage; use from_borrowed_u16_mut",
-            ));
-        }
-        validate_borrowed_layout(width, height, 8, format, row_bytes, pixels.len())?;
-        let mut raw = default_raw_rgb(width, height, 8, format);
-        raw.rowBytes = row_bytes;
-        Ok(Self {
-            raw,
-            storage: RgbStorage::BorrowedU8Mut(pixels),
-        })
-    }
-
-    /// Wrap an immutably borrowed `u16` pixel slice for high-bit-depth
-    /// (`10`, `12`, or `16`) RGB-to-YUV input (or `Rgb565` at depth 8).
-    pub fn from_borrowed_u16(
-        width: u32,
-        height: u32,
-        depth: u32,
-        format: RgbFormat,
-        pixels: &'a [u16],
-        row_bytes: u32,
-    ) -> Result<Self> {
-        if depth <= 8 && format != RgbFormat::Rgb565 {
-            return Err(Error::invalid_argument(
-                "from_borrowed_u16 requires depth > 8 (10, 12, or 16) or RgbFormat::Rgb565",
-            ));
-        }
-        let buffer_bytes = pixels
-            .len()
-            .checked_mul(2)
-            .ok_or_else(|| Error::invalid_argument("borrowed u16 slice byte size overflows"))?;
-        validate_borrowed_layout(width, height, depth, format, row_bytes, buffer_bytes)?;
-        let mut raw = default_raw_rgb(width, height, depth, format);
-        raw.rowBytes = row_bytes;
-        Ok(Self {
-            raw,
-            storage: RgbStorage::BorrowedU16(pixels),
-        })
-    }
-
-    /// Wrap a mutably borrowed `u16` pixel slice for high-bit-depth (`10`,
-    /// `12`, or `16`) YUV-to-RGB output or RGB-to-YUV input (or `Rgb565` at
-    /// depth 8).
-    pub fn from_borrowed_u16_mut(
-        width: u32,
-        height: u32,
-        depth: u32,
-        format: RgbFormat,
-        pixels: &'a mut [u16],
-        row_bytes: u32,
-    ) -> Result<Self> {
-        if depth <= 8 && format != RgbFormat::Rgb565 {
-            return Err(Error::invalid_argument(
-                "from_borrowed_u16_mut requires depth > 8 (10, 12, or 16) or RgbFormat::Rgb565",
-            ));
-        }
-        let buffer_bytes = pixels
-            .len()
-            .checked_mul(2)
-            .ok_or_else(|| Error::invalid_argument("borrowed u16 slice byte size overflows"))?;
-        validate_borrowed_layout(width, height, depth, format, row_bytes, buffer_bytes)?;
-        let mut raw = default_raw_rgb(width, height, depth, format);
-        raw.rowBytes = row_bytes;
-        Ok(Self {
-            raw,
-            storage: RgbStorage::BorrowedU16Mut(pixels),
-        })
-    }
-
-    /// Returns `true` if this `RgbImage` owns its libavif-allocated pixel buffer.
-    #[must_use]
-    pub fn is_owned(&self) -> bool {
-        matches!(self.storage, RgbStorage::Owned { .. })
-    }
-
-    /// Returns `true` if the backing pixel buffer can be written to.
-    #[must_use]
-    pub fn is_mutable(&self) -> bool {
-        matches!(
-            self.storage,
-            RgbStorage::Owned { .. } | RgbStorage::BorrowedU8Mut(_) | RgbStorage::BorrowedU16Mut(_)
-        )
-    }
-
-    /// Image width in pixels.
-    #[must_use]
-    pub fn width(&self) -> u32 {
-        self.raw.width
-    }
-
-    /// Image height in pixels.
-    #[must_use]
-    pub fn height(&self) -> u32 {
-        self.raw.height
-    }
-
-    /// Bit depth per channel (`8`, `10`, `12`, or `16`).
-    #[must_use]
-    pub fn depth(&self) -> u32 {
-        self.raw.depth
-    }
-
-    /// RGB/gray channel format.
-    #[must_use]
-    pub fn format(&self) -> RgbFormat {
-        RgbFormat::from_raw(self.raw.format)
-    }
-
-    /// Stride in bytes between consecutive pixel rows.
-    #[must_use]
-    pub fn row_bytes(&self) -> u32 {
-        self.raw.rowBytes
-    }
-
-    /// Chroma upsampling filter used for YUV-to-RGB conversion.
-    #[must_use]
-    pub fn chroma_upsampling(&self) -> ChromaUpsampling {
-        ChromaUpsampling::from_raw(self.raw.chromaUpsampling)
-    }
-
-    /// Set chroma upsampling filter used for YUV-to-RGB conversion.
-    pub fn set_chroma_upsampling(&mut self, upsampling: ChromaUpsampling) -> &mut Self {
-        self.raw.chromaUpsampling = upsampling.to_raw();
-        self
-    }
-
-    /// Chroma downsampling filter used for RGB-to-YUV conversion.
-    #[must_use]
-    pub fn chroma_downsampling(&self) -> ChromaDownsampling {
-        ChromaDownsampling::from_raw(self.raw.chromaDownsampling)
-    }
-
-    /// Set chroma downsampling filter used for RGB-to-YUV conversion.
-    pub fn set_chroma_downsampling(&mut self, downsampling: ChromaDownsampling) -> &mut Self {
-        self.raw.chromaDownsampling = downsampling.to_raw();
-        self
-    }
-
-    /// Whether libyuv fast paths are disabled for conversions.
-    #[must_use]
-    pub fn avoid_libyuv(&self) -> bool {
-        self.raw.avoidLibYUV != 0
-    }
-
-    /// Disable or allow libyuv conversion fast paths.
-    pub fn set_avoid_libyuv(&mut self, avoid: bool) -> &mut Self {
-        self.raw.avoidLibYUV = i32::from(avoid);
-        self
-    }
-
-    /// Whether the alpha channel is ignored during conversions.
-    #[must_use]
-    pub fn ignore_alpha(&self) -> bool {
-        self.raw.ignoreAlpha != 0
-    }
-
-    /// Set whether to ignore the alpha channel during conversions.
-    pub fn set_ignore_alpha(&mut self, ignore: bool) -> &mut Self {
-        self.raw.ignoreAlpha = i32::from(ignore);
-        self
-    }
-
-    /// Whether RGB values are premultiplied by alpha.
-    #[must_use]
-    pub fn alpha_premultiplied(&self) -> bool {
-        self.raw.alphaPremultiplied != 0
-    }
-
-    /// Set whether RGB values are premultiplied by alpha.
-    pub fn set_alpha_premultiplied(&mut self, premultiplied: bool) -> &mut Self {
-        self.raw.alphaPremultiplied = i32::from(premultiplied);
-        self
-    }
-
-    /// Whether 16-bit pixels are half-float (`f16`).
-    #[must_use]
-    pub fn is_float(&self) -> bool {
-        self.raw.isFloat != 0
-    }
-
-    /// Enable or disable half-float (`f16`) interpretation (valid only when `depth == 16`).
-    pub fn set_is_float(&mut self, is_float: bool) -> Result<&mut Self> {
-        if is_float && self.raw.depth != 16 {
-            return Err(Error::invalid_argument("is_float requires depth == 16"));
-        }
-        self.raw.isFloat = i32::from(is_float);
-        Ok(self)
-    }
-
-    /// Number of threads used for YUV-to-RGB conversion.
-    #[must_use]
-    pub fn max_threads(&self) -> u32 {
-        u32::try_from(self.raw.maxThreads.max(1)).unwrap_or(1)
-    }
-
-    /// Set the number of threads used for YUV-to-RGB conversion (clamped to `1..=i32::MAX`).
-    pub fn set_max_threads(&mut self, threads: u32) -> &mut Self {
-        let clamped = threads.max(1).min(i32::MAX as u32) as i32;
-        self.raw.maxThreads = clamped;
-        self
-    }
-
-    /// View 8-bit pixel data as `&[u8]`.
-    ///
-    /// Returns `None` for high-bit-depth (`depth > 8`) or `Rgb565` images.
-    #[must_use]
-    pub fn pixels_u8(&self) -> Option<&[u8]> {
-        if self.raw.depth > 8 || self.format() == RgbFormat::Rgb565 {
-            return None;
-        }
-        match &self.storage {
-            RgbStorage::Owned { byte_len } => {
-                if *byte_len == 0 || self.raw.pixels.is_null() {
-                    Some(&[])
-                } else {
-                    // SAFETY: Owned pixel buffer was allocated and initialized
-                    // for `*byte_len` bytes.
-                    Some(unsafe { slice::from_raw_parts(self.raw.pixels, *byte_len) })
-                }
-            }
-            RgbStorage::BorrowedU8(slice) => Some(slice),
-            RgbStorage::BorrowedU8Mut(slice) => Some(slice),
-            RgbStorage::BorrowedU16(_) | RgbStorage::BorrowedU16Mut(_) => None,
-        }
-    }
-
-    /// Mutably view 8-bit pixel data as `&mut [u8]`.
-    ///
-    /// Returns `None` for immutably borrowed, high-bit-depth, or `Rgb565` images.
-    #[must_use]
-    pub fn pixels_u8_mut(&mut self) -> Option<&mut [u8]> {
-        if self.raw.depth > 8 || self.format() == RgbFormat::Rgb565 {
-            return None;
-        }
-        match &mut self.storage {
-            RgbStorage::Owned { byte_len } => {
-                if *byte_len == 0 || self.raw.pixels.is_null() {
-                    Some(&mut [])
-                } else {
-                    // SAFETY: Exclusive access to owned initialized buffer of `*byte_len` bytes.
-                    Some(unsafe { slice::from_raw_parts_mut(self.raw.pixels, *byte_len) })
-                }
-            }
-            RgbStorage::BorrowedU8Mut(slice) => Some(slice),
-            RgbStorage::BorrowedU8(_)
-            | RgbStorage::BorrowedU16(_)
-            | RgbStorage::BorrowedU16Mut(_) => None,
-        }
-    }
-
-    /// View 16-bit pixel data (`depth > 8` or `Rgb565`) as `&[u16]`.
-    #[must_use]
-    pub fn pixels_u16(&self) -> Option<&[u16]> {
-        if self.raw.depth <= 8 && self.format() != RgbFormat::Rgb565 {
-            return None;
-        }
-        match &self.storage {
-            RgbStorage::Owned { byte_len } => {
-                if *byte_len == 0 || self.raw.pixels.is_null() {
-                    return Some(&[]);
-                }
-                if !(*byte_len).is_multiple_of(2)
-                    || !(self.raw.pixels as usize).is_multiple_of(align_of::<u16>())
-                {
-                    return None;
-                }
-                // SAFETY: Owned buffer is initialized, 2-byte aligned, and has
-                // `*byte_len / 2` `u16` elements.
-                Some(unsafe { slice::from_raw_parts(self.raw.pixels.cast::<u16>(), *byte_len / 2) })
-            }
-            RgbStorage::BorrowedU16(slice) => Some(slice),
-            RgbStorage::BorrowedU16Mut(slice) => Some(slice),
-            RgbStorage::BorrowedU8(_) | RgbStorage::BorrowedU8Mut(_) => None,
-        }
-    }
-
-    /// Mutably view 16-bit pixel data (`depth > 8` or `Rgb565`) as `&mut [u16]`.
-    ///
-    /// Returns `None` for immutably borrowed or 8-bit non-`Rgb565` images.
-    #[must_use]
-    pub fn pixels_u16_mut(&mut self) -> Option<&mut [u16]> {
-        if self.raw.depth <= 8 && self.format() != RgbFormat::Rgb565 {
-            return None;
-        }
-        match &mut self.storage {
-            RgbStorage::Owned { byte_len } => {
-                if *byte_len == 0 || self.raw.pixels.is_null() {
-                    return Some(&mut []);
-                }
-                if !(*byte_len).is_multiple_of(2)
-                    || !(self.raw.pixels as usize).is_multiple_of(align_of::<u16>())
-                {
-                    return None;
-                }
-                // SAFETY: Exclusive access to initialized, 2-byte-aligned owned buffer.
-                Some(unsafe {
-                    slice::from_raw_parts_mut(self.raw.pixels.cast::<u16>(), *byte_len / 2)
-                })
-            }
-            RgbStorage::BorrowedU16Mut(slice) => Some(slice),
-            RgbStorage::BorrowedU16(_)
-            | RgbStorage::BorrowedU8(_)
-            | RgbStorage::BorrowedU8Mut(_) => None,
-        }
-    }
-
-    /// Premultiply RGB channels by alpha in place.
-    pub fn premultiply_alpha(&mut self) -> Result<()> {
-        self.with_raw_mut(|raw| {
-            // SAFETY: `raw` is a valid mutable `avifRGBImage` with writable
-            // pixel storage.
-            let result = unsafe { alpha::avifRGBImagePremultiplyAlpha(raw) };
-            check_result(result)
-        })?;
-        self.raw.alphaPremultiplied = 1;
-        Ok(())
-    }
-
-    /// Unpremultiply RGB channels by alpha in place.
-    pub fn unpremultiply_alpha(&mut self) -> Result<()> {
-        self.with_raw_mut(|raw| {
-            // SAFETY: `raw` is a valid mutable `avifRGBImage` with writable
-            // pixel storage.
-            let result = unsafe { alpha::avifRGBImageUnpremultiplyAlpha(raw) };
-            check_result(result)
-        })?;
-        self.raw.alphaPremultiplied = 0;
-        Ok(())
-    }
-
-    fn with_raw_const<R>(&self, f: impl FnOnce(*const types::avifRGBImage) -> R) -> R {
-        let mut transient = self.raw;
-        transient.pixels = match &self.storage {
-            RgbStorage::Owned { .. } => self.raw.pixels,
-            RgbStorage::BorrowedU8(s) => s.as_ptr().cast_mut(),
-            RgbStorage::BorrowedU8Mut(s) => s.as_ptr().cast_mut(),
-            RgbStorage::BorrowedU16(s) => s.as_ptr().cast::<u8>().cast_mut(),
-            RgbStorage::BorrowedU16Mut(s) => s.as_ptr().cast::<u8>().cast_mut(),
-        };
-        f(&raw const transient)
-    }
-
-    fn with_raw_mut<R>(
-        &mut self,
-        f: impl FnOnce(*mut types::avifRGBImage) -> Result<R>,
-    ) -> Result<R> {
-        let pixels = match &mut self.storage {
-            RgbStorage::Owned { .. } => self.raw.pixels,
-            RgbStorage::BorrowedU8Mut(s) => s.as_mut_ptr(),
-            RgbStorage::BorrowedU16Mut(s) => s.as_mut_ptr().cast::<u8>(),
-            RgbStorage::BorrowedU8(_) | RgbStorage::BorrowedU16(_) => {
-                return Err(Error::invalid_argument(
-                    "cannot mutate an immutably borrowed RgbImage",
-                ));
-            }
-        };
-        let mut transient = self.raw;
-        transient.pixels = pixels;
-        f(&raw mut transient)
-    }
-}
-
-impl fmt::Debug for RgbImage<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RgbImage")
-            .field("width", &self.width())
-            .field("height", &self.height())
-            .field("depth", &self.depth())
-            .field("format", &self.format())
-            .field("row_bytes", &self.row_bytes())
-            .field("is_owned", &self.is_owned())
-            .field("is_mutable", &self.is_mutable())
-            .finish()
-    }
-}
-
-impl Drop for RgbImage<'_> {
-    fn drop(&mut self) {
-        if matches!(self.storage, RgbStorage::Owned { .. }) {
-            // SAFETY: `self.raw.pixels` was allocated by
-            // `avifRGBImageAllocatePixels` and is freed exactly once here.
-            unsafe { avif::avifRGBImageFreePixels(&raw mut self.raw) };
-        }
     }
 }
 

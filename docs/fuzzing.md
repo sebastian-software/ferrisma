@@ -854,18 +854,19 @@ The flag is required: without it, Miri does not look at the bytes behind a
 reference. With the former plane view, one `&[u8]` over all rows, the same command
 reports uninitialized memory at the first padding byte. The NEON kernels cannot
 run, because Miri does not support `vminnmq_f32`. The test skips its comparison
-with the port under Miri: `avifReformatAlpha` advances its row pointers past the
-end of the buffers after the last pixel, as the C original does, and Miri rejects
-that. This run is local and not part of CI.
+with the port under Miri: `avifReformatAlpha` advanced its row pointers past the
+end of the buffers after the last pixel, as the C original does, and Miri rejected
+that. The conversion has no pointers any more since 2026-12-26. This run is local and not part of CI.
 
 Since 2026-12-26 the plane view is `avif::safe::Plane` in libavif, and
 `ferrisma-avif-read` forbids `unsafe`, so the test moved with the view. It covers
 the rows of `Plane`; the conversion to RGB only sees slices of these rows. The tests of
-the image check the planes of a codec, which have such padding too:
+the image check the planes of a codec, which have such padding too, and `safe::rows`
+converts RGB to YUV:
 
 ```sh
 MIRIFLAGS=-Zmiri-recursive-validation \
-  cargo miri test -p ferrisma-libavif --lib -- plane:: image::
+  cargo miri test -p ferrisma-libavif --lib -- plane:: image:: safe::rows
 ```
 
 ### Sanitizers and what has not run

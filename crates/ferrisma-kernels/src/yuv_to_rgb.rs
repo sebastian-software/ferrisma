@@ -2,7 +2,7 @@
 //!
 //! Every arithmetic operation preserves `libavif`'s exact IEEE-754 `f32`
 //! evaluation order (`avifImageYUV8ToRGB8Color` and
-//! `avifImageYUV16ToRGB16Color` in `codecs/libavif-rs/src/reformat.rs`):
+//! `avifImageYUV16ToRGB16Color`, now in `codecs/libavif-rs/src/yuv_to_rgb.rs`):
 //! separate multiply and add (no FMA), exact `f32` divisions, nearest-neighbor
 //! chroma upsampling, and truncation of `0.5 + c * rgb_max`. The original looks
 //! up `(code - bias) / range` in a table built with the same two operations, so
