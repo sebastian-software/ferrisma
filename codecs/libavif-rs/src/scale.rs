@@ -8,18 +8,13 @@ use crate::avif::{
     avifDimensionsTooLarge, avifImageAllocatePlanes, avifImagePlaneHeight, avifImagePlaneWidth,
     avifResultToString,
 };
-use crate::c_api::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
 use crate::libyuv::scale::{ScalePlane, ScalePlane_12};
 use crate::libyuv::scale_common::kFilterBox;
 use crate::mem::avifFree;
+use crate::raw_diag::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
 use crate::types::*;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifImageScaleWithLimit"
-)]
-pub unsafe extern "C" fn avifImageScaleWithLimit(
+pub unsafe fn avifImageScaleWithLimit(
     image: *mut avifImage,
     dstWidth: u32,
     dstHeight: u32,
@@ -286,9 +281,7 @@ pub unsafe extern "C" fn avifImageScaleWithLimit(
     }
     result
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageScale")]
-pub unsafe extern "C" fn avifImageScale(
+pub unsafe fn avifImageScale(
     image: *mut avifImage,
     dstWidth: u32,
     dstHeight: u32,

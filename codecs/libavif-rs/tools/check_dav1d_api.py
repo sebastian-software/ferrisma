@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 from aom_sanitizer import llvm_prefix, native_runtime
-from check_abi import compiler_flags
+from abi_probe import compiler_flags
 
 ROOT = Path(__file__).resolve().parents[1]
 

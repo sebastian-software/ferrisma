@@ -10,8 +10,8 @@ use crate::avif::avifImageFreePlanes;
 use crate::avif::{
     avifGetPixelFormatInfo, avifImagePlaneHeight, avifImagePlaneWidth, avifResultToString,
 };
-use crate::c_api::avifDiagnosticsPrintf;
 use crate::mem::{avifCalloc, avifFree};
+use crate::raw_diag::avifDiagnosticsPrintf;
 use crate::types::*;
 #[cfg(feature = "codec-aom-encode")]
 use crate::write::avifCodecEncodeOutputAddSample;
@@ -57,7 +57,7 @@ pub const TWO_LAYER_ALL_INTRA_QUALITY_THRESHOLD: i32 = 10;
 unsafe fn codecInternal(codec: *mut avifCodec) -> *mut avifCodecInternal {
     (*codec).internal.cast()
 }
-unsafe extern "C" fn aomCodecDestroyInternal(codec: *mut avifCodec) {
+unsafe fn aomCodecDestroyInternal(codec: *mut avifCodec) {
     #[cfg(feature = "codec-aom-decode")]
     if (*codecInternal(codec)).decoderInitialized != 0 {
         aom_codec_destroy(&mut (*codecInternal(codec)).decoder);
@@ -68,7 +68,7 @@ unsafe extern "C" fn aomCodecDestroyInternal(codec: *mut avifCodec) {
     }
     avifFree((*codec).internal as *mut core::ffi::c_void);
 }
-unsafe extern "C" fn aomDiagPrintf(
+unsafe fn aomDiagPrintf(
     diag: *mut avifDiagnostics,
     func: *const core::ffi::c_char,
     ctx: *const aom_codec_ctx_t,
@@ -88,7 +88,7 @@ unsafe extern "C" fn aomDiagPrintf(
     );
 }
 #[cfg(feature = "codec-aom-decode")]
-unsafe extern "C" fn aomCodecGetNextImage(
+unsafe fn aomCodecGetNextImage(
     codec: *mut avifCodec,
     mut sample: *const avifDecodeSample,
     alpha: avifBool,
@@ -276,10 +276,7 @@ unsafe extern "C" fn aomCodecGetNextImage(
     }
     AVIF_TRUE
 }
-unsafe extern "C" fn avifImageCalcAOMFmt(
-    image: *const avifImage,
-    alpha: avifBool,
-) -> aom_img_fmt_t {
+unsafe fn avifImageCalcAOMFmt(image: *const avifImage, alpha: avifBool) -> aom_img_fmt_t {
     let mut fmt: aom_img_fmt_t = AOM_IMG_FMT_NONE;
     if alpha != 0 {
         fmt = AOM_IMG_FMT_I420;
@@ -349,7 +346,7 @@ static endUsageEnum: &[aomOptionEnumList] = &[
         val: AOM_Q as i32,
     },
 ];
-unsafe extern "C" fn avifKeyEqualsName(
+unsafe fn avifKeyEqualsName(
     key: *const core::ffi::c_char,
     name: *const core::ffi::c_char,
     alpha: avifBool,
@@ -375,7 +372,7 @@ static tuneIqEnum: &[aomOptionEnumList] = &[aomOptionEnumList {
     name: c"iq",
     val: AOM_TUNE_IQ as i32,
 }];
-unsafe extern "C" fn avifAOMOptionsContainExplicitTuning(
+unsafe fn avifAOMOptionsContainExplicitTuning(
     codec: *const avifCodec,
     alpha: avifBool,
     useTuneIq: *mut avifBool,
@@ -399,7 +396,7 @@ unsafe extern "C" fn avifAOMOptionsContainExplicitTuning(
     }
     isAnyTuneDefined
 }
-unsafe extern "C" fn avifProcessAOMOptionsPreInit(
+unsafe fn avifProcessAOMOptionsPreInit(
     codec: *mut avifCodec,
     alpha: avifBool,
     cfg: *mut aom_codec_enc_cfg,
@@ -424,10 +421,7 @@ unsafe extern "C" fn avifProcessAOMOptionsPreInit(
     }
     AVIF_TRUE
 }
-unsafe extern "C" fn avifProcessAOMOptionsPostInit(
-    codec: *mut avifCodec,
-    alpha: avifBool,
-) -> avifBool {
+unsafe fn avifProcessAOMOptionsPostInit(codec: *mut avifCodec, alpha: avifBool) -> avifBool {
     let mut i: u32 = 0;
     while i < (*(*codec).csOptions).count {
         let entry: *const avifCodecSpecificOption =
@@ -521,7 +515,7 @@ static scalingModeMap: [aomScalingModeMapList; 7] = [
         aomMode: AOME_FOURFIVE,
     },
 ];
-unsafe extern "C" fn avifFindAOMScalingMode(
+unsafe fn avifFindAOMScalingMode(
     avifMode: *const avifFraction,
     aomMode: *mut AOM_SCALING_MODE,
 ) -> avifBool {
@@ -538,7 +532,7 @@ unsafe extern "C" fn avifFindAOMScalingMode(
     }
     AVIF_FALSE
 }
-unsafe extern "C" fn doesLevelMatch(
+unsafe fn doesLevelMatch(
     width: i32,
     height: i32,
     levelWidth: i32,
@@ -558,7 +552,7 @@ static tuneIqQualityToQuantizer: [i32; 101] = [
     21, 21, 20, 19, 18, 18, 17, 16, 15, 15, 14, 13, 12, 12, 11, 10, 9, 9, 8, 7, 6, 6, 5, 4, 3, 3,
     2, 1, 0,
 ];
-unsafe extern "C" fn aomQualityToQuantizer(quality: i32, isTuneIq: avifBool) -> i32 {
+unsafe fn aomQualityToQuantizer(quality: i32, isTuneIq: avifBool) -> i32 {
     let mut quantizer: i32 = 0;
     if isTuneIq != 0 {
         quantizer = tuneIqQualityToQuantizer[quality as usize];
@@ -568,7 +562,7 @@ unsafe extern "C" fn aomQualityToQuantizer(quality: i32, isTuneIq: avifBool) -> 
     quantizer
 }
 #[cfg(feature = "codec-aom-encode")]
-unsafe extern "C" fn aomCodecEncodeImage(
+unsafe fn aomCodecEncodeImage(
     codec: *mut avifCodec,
     encoder: *mut avifEncoder,
     image: *const avifImage,
@@ -1401,7 +1395,7 @@ unsafe extern "C" fn aomCodecEncodeImage(
     AVIF_RESULT_OK
 }
 #[cfg(feature = "codec-aom-encode")]
-unsafe extern "C" fn aomCodecEncodeFinish(
+unsafe fn aomCodecEncodeFinish(
     codec: *mut avifCodec,
     output: *mut avifCodecEncodeOutput,
 ) -> avifBool {
@@ -1456,14 +1450,10 @@ unsafe extern "C" fn aomCodecEncodeFinish(
     }
     AVIF_TRUE
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecVersionAOM")]
-pub unsafe extern "C" fn avifCodecVersionAOM() -> *const core::ffi::c_char {
+pub unsafe fn avifCodecVersionAOM() -> *const core::ffi::c_char {
     aom_codec_version_str()
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecCreateAOM")]
-pub unsafe extern "C" fn avifCodecCreateAOM() -> *mut avifCodec {
+pub unsafe fn avifCodecCreateAOM() -> *mut avifCodec {
     let codec: *mut avifCodec = avifCalloc(1, size_of::<avifCodec>()) as *mut avifCodec;
     if codec.is_null() {
         return core::ptr::null_mut();
@@ -1472,7 +1462,7 @@ pub unsafe extern "C" fn avifCodecCreateAOM() -> *mut avifCodec {
     {
         (*codec).getNextImage = Some(
             aomCodecGetNextImage
-                as unsafe extern "C" fn(
+                as unsafe fn(
                     *mut avifCodec,
                     *const avifDecodeSample,
                     avifBool,
@@ -1485,7 +1475,7 @@ pub unsafe extern "C" fn avifCodecCreateAOM() -> *mut avifCodec {
     {
         (*codec).encodeImage = Some(
             aomCodecEncodeImage
-                as unsafe extern "C" fn(
+                as unsafe fn(
                     *mut avifCodec,
                     *mut avifEncoder,
                     *const avifImage,
@@ -1501,12 +1491,11 @@ pub unsafe extern "C" fn avifCodecCreateAOM() -> *mut avifCodec {
         ) as avifCodecEncodeImageFunc;
         (*codec).encodeFinish = Some(
             aomCodecEncodeFinish
-                as unsafe extern "C" fn(*mut avifCodec, *mut avifCodecEncodeOutput) -> avifBool,
+                as unsafe fn(*mut avifCodec, *mut avifCodecEncodeOutput) -> avifBool,
         ) as avifCodecEncodeFinishFunc;
     }
-    (*codec).destroyInternal =
-        Some(aomCodecDestroyInternal as unsafe extern "C" fn(*mut avifCodec) -> ())
-            as avifCodecDestroyInternalFunc;
+    (*codec).destroyInternal = Some(aomCodecDestroyInternal as unsafe fn(*mut avifCodec) -> ())
+        as avifCodecDestroyInternalFunc;
     (*codec).internal =
         avifCalloc(1, size_of::<avifCodecInternal>()) as *mut crate::types::avifCodecInternal;
     if (*codec).internal.is_null() {

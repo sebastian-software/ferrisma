@@ -9,7 +9,7 @@
 
 #![deny(clippy::undocumented_unsafe_blocks)]
 
-use avif::{avif as api, read, read_sample_access, reformat, types};
+use avif::raw;
 use std::cell::Cell;
 use std::marker::PhantomData;
 use std::mem::MaybeUninit;
@@ -109,12 +109,12 @@ pub enum YuvFormat {
 }
 
 impl YuvFormat {
-    fn from_raw(raw: types::avifPixelFormat) -> Result<Self, ReadError> {
+    fn from_raw(raw: raw::avifPixelFormat) -> Result<Self, ReadError> {
         match raw {
-            types::AVIF_PIXEL_FORMAT_YUV444 => Ok(Self::Yuv444),
-            types::AVIF_PIXEL_FORMAT_YUV422 => Ok(Self::Yuv422),
-            types::AVIF_PIXEL_FORMAT_YUV420 => Ok(Self::Yuv420),
-            types::AVIF_PIXEL_FORMAT_YUV400 => Ok(Self::Yuv400),
+            raw::AVIF_PIXEL_FORMAT_YUV444 => Ok(Self::Yuv444),
+            raw::AVIF_PIXEL_FORMAT_YUV422 => Ok(Self::Yuv422),
+            raw::AVIF_PIXEL_FORMAT_YUV420 => Ok(Self::Yuv420),
+            raw::AVIF_PIXEL_FORMAT_YUV400 => Ok(Self::Yuv400),
             _ => Err(ReadError::Unsupported),
         }
     }
@@ -132,19 +132,19 @@ impl YuvFormat {
     }
 }
 
-fn yuv_range_from_raw(raw: types::avifRange) -> YuvRange {
-    if raw == types::AVIF_RANGE_FULL {
+fn yuv_range_from_raw(raw: raw::avifRange) -> YuvRange {
+    if raw == raw::AVIF_RANGE_FULL {
         YuvRange::Full
     } else {
         YuvRange::Limited
     }
 }
 
-fn chroma_sample_position_from_raw(raw: types::avifChromaSamplePosition) -> ChromaSamplePosition {
+fn chroma_sample_position_from_raw(raw: raw::avifChromaSamplePosition) -> ChromaSamplePosition {
     match raw {
-        types::AVIF_CHROMA_SAMPLE_POSITION_VERTICAL => ChromaSamplePosition::Vertical,
-        types::AVIF_CHROMA_SAMPLE_POSITION_COLOCATED => ChromaSamplePosition::Colocated,
-        types::AVIF_CHROMA_SAMPLE_POSITION_RESERVED => ChromaSamplePosition::Reserved,
+        raw::AVIF_CHROMA_SAMPLE_POSITION_VERTICAL => ChromaSamplePosition::Vertical,
+        raw::AVIF_CHROMA_SAMPLE_POSITION_COLOCATED => ChromaSamplePosition::Colocated,
+        raw::AVIF_CHROMA_SAMPLE_POSITION_RESERVED => ChromaSamplePosition::Reserved,
         _ => ChromaSamplePosition::Unknown,
     }
 }
@@ -308,12 +308,12 @@ impl Samples {
         }
     }
 
-    fn format(self) -> types::avifRGBFormat {
+    fn format(self) -> raw::avifRGBFormat {
         match self {
-            Self::Gray => types::AVIF_RGB_FORMAT_GRAY,
-            Self::GrayAlpha => types::AVIF_RGB_FORMAT_GRAYA,
-            Self::Rgb => types::AVIF_RGB_FORMAT_RGB,
-            Self::Rgba => types::AVIF_RGB_FORMAT_RGBA,
+            Self::Gray => raw::AVIF_RGB_FORMAT_GRAY,
+            Self::GrayAlpha => raw::AVIF_RGB_FORMAT_GRAYA,
+            Self::Rgb => raw::AVIF_RGB_FORMAT_RGB,
+            Self::Rgba => raw::AVIF_RGB_FORMAT_RGBA,
         }
     }
 }
@@ -340,10 +340,10 @@ pub enum Codec {
 }
 
 impl Codec {
-    fn choice(self) -> types::avifCodecChoice {
+    fn choice(self) -> raw::avifCodecChoice {
         match self {
-            Self::Dav1d => types::AVIF_CODEC_CHOICE_DAV1D,
-            Self::Libaom => types::AVIF_CODEC_CHOICE_AOM,
+            Self::Dav1d => raw::AVIF_CODEC_CHOICE_DAV1D,
+            Self::Libaom => raw::AVIF_CODEC_CHOICE_AOM,
         }
     }
 }
@@ -360,7 +360,7 @@ impl Codec {
 ///
 /// The raw decoder pointer also keeps the type `!Send` and `!Sync`.
 pub struct Decoder<'a> {
-    raw: NonNull<types::avifDecoder>,
+    raw: NonNull<raw::avifDecoder>,
     /// The AV1 decoder libavif runs for every item.
     codec: Codec,
     /// Row jobs of the YUV-to-RGB conversion, and dav1d's worker threads.
@@ -373,7 +373,7 @@ pub struct Decoder<'a> {
 impl Drop for Decoder<'_> {
     fn drop(&mut self) {
         // SAFETY: `raw` came from avifDecoderCreate and is destroyed once.
-        unsafe { read::avifDecoderDestroy(self.raw.as_ptr()) };
+        unsafe { raw::avifDecoderDestroy(self.raw.as_ptr()) };
     }
 }
 
@@ -400,8 +400,7 @@ impl<'a> Decoder<'a> {
         let (owner, result) = Self::parse_container(bytes, codec)?;
         // SAFETY: `parse_container` finished `avifDecoderParse`; `owner`
         // exclusively holds the live decoder.
-        let meta =
-            unsafe { read_sample_access::avif_decoder_container_metadata(owner.raw.as_ptr()) };
+        let meta = unsafe { raw::avif_decoder_container_metadata(owner.raw.as_ptr()) };
         Self::finish_parse(owner, result, bytes, max_pixels, meta)
     }
 
@@ -419,8 +418,7 @@ impl<'a> Decoder<'a> {
         // SAFETY: `parse_container` finished `avifDecoderParse`; `owner`
         // exclusively holds the live decoder (including on non-OK parse results,
         // where `data.meta` and `diag` retain parsed box state until drop).
-        let meta =
-            unsafe { read_sample_access::avif_decoder_container_metadata(owner.raw.as_ptr()) };
+        let meta = unsafe { raw::avif_decoder_container_metadata(owner.raw.as_ptr()) };
         if let Some(meta) = meta {
             if let Some(kind) = meta.unsupported_essential_property {
                 return Err(StrictReadError::UnsupportedEssentialProperty(kind));
@@ -461,15 +459,11 @@ impl<'a> Decoder<'a> {
         // certain explicit mismatches. Neither path has decoded pixels yet.
         let alpha_orientation_mismatch = matches!(
             result,
-            types::AVIF_RESULT_OK | types::AVIF_RESULT_NOT_IMPLEMENTED
+            raw::AVIF_RESULT_OK | raw::AVIF_RESULT_NOT_IMPLEMENTED
         ) && {
             // SAFETY: Parse returned a supported status for this query. The
             // owner exclusively holds the decoder and its input is still live.
-            unsafe {
-                read_sample_access::avif_decoder_has_mismatched_alpha_orientation(
-                    owner.raw.as_ptr(),
-                )
-            }
+            unsafe { raw::avif_decoder_has_mismatched_alpha_orientation(owner.raw.as_ptr()) }
         };
         if alpha_orientation_mismatch {
             return Err(StrictReadError::AlphaOrientationMismatch);
@@ -480,10 +474,9 @@ impl<'a> Decoder<'a> {
     fn parse_container(
         bytes: &'a [u8],
         codec: Codec,
-    ) -> Result<(Self, types::avifResult), ReadError> {
+    ) -> Result<(Self, raw::avifResult), ReadError> {
         // SAFETY: The returned pointer is checked and guarded immediately.
-        let raw =
-            NonNull::new(unsafe { read::avifDecoderCreate() }).ok_or(ReadError::Allocation)?;
+        let raw = NonNull::new(unsafe { raw::avifDecoderCreate() }).ok_or(ReadError::Allocation)?;
         let mut owner = Self {
             raw,
             codec,
@@ -496,7 +489,7 @@ impl<'a> Decoder<'a> {
         let result = unsafe {
             let decoder = &mut *owner.raw.as_ptr();
             decoder.codecChoice = codec.choice();
-            decoder.requestedSource = types::AVIF_DECODER_SOURCE_PRIMARY_ITEM;
+            decoder.requestedSource = raw::AVIF_DECODER_SOURCE_PRIMARY_ITEM;
             // Parse does not allocate pixel surfaces. Use libavif's largest
             // representable parser limits so exact rendered and coded sizes
             // reach our typed caller limit checks below.
@@ -506,17 +499,17 @@ impl<'a> Decoder<'a> {
             // Skip libavif's eager ICC copy during parse so we enforce
             // MAX_ICC_BYTES on `colr.iccSize` before copying a single byte.
             decoder.ignoreICC = 1;
-            read::avifDecoderSetIOMemory(owner.raw.as_ptr(), bytes.as_ptr(), bytes.len())
+            raw::avifDecoderSetIOMemory(owner.raw.as_ptr(), bytes.as_ptr(), bytes.len())
         };
-        if result != types::AVIF_RESULT_OK {
-            return Err(if result == types::AVIF_RESULT_OUT_OF_MEMORY {
+        if result != raw::AVIF_RESULT_OK {
+            return Err(if result == raw::AVIF_RESULT_OUT_OF_MEMORY {
                 ReadError::Allocation
             } else {
                 ReadError::InvalidInput
             });
         }
         // SAFETY: The live decoder has a persistent memory reader.
-        let result = unsafe { read::avifDecoderParse(owner.raw.as_ptr()) };
+        let result = unsafe { raw::avifDecoderParse(owner.raw.as_ptr()) };
         owner.parse_count += 1;
         CONTAINER_PARSES.with(|count| count.set(count.get() + 1));
         Ok((owner, result))
@@ -546,7 +539,7 @@ impl<'a> Decoder<'a> {
         Ok(Some(profile))
     }
 
-    fn container_info(meta: Option<read_sample_access::AvifContainerMetadata>) -> ContainerInfo {
+    fn container_info(meta: Option<raw::AvifContainerMetadata>) -> ContainerInfo {
         let Some(meta) = meta else {
             return ContainerInfo::default();
         };
@@ -575,27 +568,27 @@ impl<'a> Decoder<'a> {
 
     fn finish_parse(
         owner: Self,
-        result: types::avifResult,
+        result: raw::avifResult,
         bytes: &[u8],
         max_pixels: u64,
-        meta: Option<read_sample_access::AvifContainerMetadata>,
+        meta: Option<raw::AvifContainerMetadata>,
     ) -> Result<(Self, ImageInfo), ReadError> {
-        if result == types::AVIF_RESULT_OUT_OF_MEMORY {
+        if result == raw::AVIF_RESULT_OUT_OF_MEMORY {
             return Err(ReadError::Allocation);
         }
         // SAFETY: Parse may have initialized decoder data even when no primary
         // item is present (e.g. a track-only `avis` sequence). A file carrying
         // tracks is outside the still-image contract.
-        let has_tracks = unsafe { read_sample_access::avif_decoder_has_tracks(owner.raw.as_ptr()) };
+        let has_tracks = unsafe { raw::avif_decoder_has_tracks(owner.raw.as_ptr()) };
         if has_tracks
             && matches!(
                 result,
-                types::AVIF_RESULT_OK | types::AVIF_RESULT_MISSING_IMAGE_ITEM
+                raw::AVIF_RESULT_OK | raw::AVIF_RESULT_MISSING_IMAGE_ITEM
             )
         {
             return Err(ReadError::Animation);
         }
-        if result == types::AVIF_RESULT_BMFF_PARSE_FAILED
+        if result == raw::AVIF_RESULT_BMFF_PARSE_FAILED
             && let Some(meta) = meta
         {
             if let Some((w, h)) = meta.extent {
@@ -616,7 +609,7 @@ impl<'a> Decoder<'a> {
                 });
             }
         }
-        if result != types::AVIF_RESULT_OK {
+        if result != raw::AVIF_RESULT_OK {
             return Err(ReadError::InvalidInput);
         }
         // SAFETY: Parse succeeded and owns `image` until decoder destruction.
@@ -674,7 +667,7 @@ impl<'a> Decoder<'a> {
                 image.colorPrimaries,
                 image.transferCharacteristics,
                 image.matrixCoefficients,
-                image.yuvRange == types::AVIF_RANGE_FULL,
+                image.yuvRange == raw::AVIF_RANGE_FULL,
                 image.transformFlags,
                 decoder.imageCount,
                 clli,
@@ -686,15 +679,13 @@ impl<'a> Decoder<'a> {
         // SAFETY: Parse succeeded; owner exclusively holds the decoder and
         // keeps the input memory reader alive for sample preparation.
         let parsed_tiles =
-            unsafe { read_sample_access::avif_decoder_tile_headers(owner.raw.as_ptr()) }.map_err(
-                |result| {
-                    if result == types::AVIF_RESULT_OUT_OF_MEMORY {
-                        ReadError::Allocation
-                    } else {
-                        ReadError::InvalidInput
-                    }
-                },
-            )?;
+            unsafe { raw::avif_decoder_tile_headers(owner.raw.as_ptr()) }.map_err(|result| {
+                if result == raw::AVIF_RESULT_OUT_OF_MEMORY {
+                    ReadError::Allocation
+                } else {
+                    ReadError::InvalidInput
+                }
+            })?;
         let mut max_decode_pixels = u64::from(width) * u64::from(height);
         let mut max_decode_dimension = width.max(height);
         for (grid_width, grid_height) in parsed_tiles.grid_extents {
@@ -741,7 +732,7 @@ impl<'a> Decoder<'a> {
                 .max(header.maxWidth)
                 .max(header.maxHeight);
 
-            if tile.item_category != types::AVIF_ITEM_COLOR {
+            if tile.item_category != raw::AVIF_ITEM_COLOR {
                 continue;
             }
             let yuv_format = YuvFormat::from_raw(header.yuvFormat)?;
@@ -760,7 +751,7 @@ impl<'a> Decoder<'a> {
                     .map_err(|_| ReadError::Unsupported)?,
                 matrix: u8::try_from(header.matrixCoefficients)
                     .map_err(|_| ReadError::Unsupported)?,
-                full_range: header.range == types::AVIF_RANGE_FULL,
+                full_range: header.range == raw::AVIF_RANGE_FULL,
             };
             if let Some(first) = sequence {
                 if first != current {
@@ -786,12 +777,12 @@ impl<'a> Decoder<'a> {
             decoder.imageSizeLimit = decode_size_limit;
             decoder.imageDimensionLimit = decode_dimension_limit;
         }
-        let yuv_format = if image_yuv_format == types::AVIF_PIXEL_FORMAT_NONE {
+        let yuv_format = if image_yuv_format == raw::AVIF_PIXEL_FORMAT_NONE {
             sequence.yuv_format
         } else {
             YuvFormat::from_raw(image_yuv_format)?
         };
-        let chroma_sample_position = if image_yuv_format == types::AVIF_PIXEL_FORMAT_NONE {
+        let chroma_sample_position = if image_yuv_format == raw::AVIF_PIXEL_FORMAT_NONE {
             sequence.chroma_sample_position
         } else {
             chroma_sample_position_from_raw(image_chroma_pos)
@@ -860,19 +851,18 @@ impl<'a> Decoder<'a> {
         }
     }
 
-    fn next_image(&mut self) -> Result<*mut types::avifImage, ReadError> {
+    fn next_image(&mut self) -> Result<*mut raw::avifImage, ReadError> {
         // SAFETY: The live decoder has a parsed image and a valid memory reader.
-        let result = unsafe { read::avifDecoderNthImage(self.raw.as_ptr(), 0) };
-        if result != types::AVIF_RESULT_OK {
+        let result = unsafe { raw::avifDecoderNthImage(self.raw.as_ptr(), 0) };
+        if result != raw::AVIF_RESULT_OK {
             // SAFETY: `self.raw` is a live, exclusively accessed decoder
             // immediately after `avifDecoderNthImage` returned `result`.
-            let kind = unsafe {
-                read_sample_access::avif_decoder_classify_decode_failure(self.raw.as_ptr(), result)
-            };
+            let kind =
+                unsafe { raw::avif_decoder_classify_decode_failure(self.raw.as_ptr(), result) };
             return Err(match kind {
-                read_sample_access::AvifDecodeFailureKind::Allocation => ReadError::Allocation,
-                read_sample_access::AvifDecodeFailureKind::ThreadSpawn => ReadError::ThreadSpawn,
-                read_sample_access::AvifDecodeFailureKind::Decode => ReadError::InvalidInput,
+                raw::AvifDecodeFailureKind::Allocation => ReadError::Allocation,
+                raw::AvifDecodeFailureKind::ThreadSpawn => ReadError::ThreadSpawn,
+                raw::AvifDecodeFailureKind::Decode => ReadError::InvalidInput,
             });
         }
         // SAFETY: NextImage succeeded and the decoder owns the non-null image.
@@ -887,17 +877,17 @@ impl<'a> Decoder<'a> {
     /// after `avifPrepareReformatState` would succeed) from unsupported layouts.
     ///
     /// # Safety
-    /// `image` must point to a live decoded `types::avifImage` and `rgb` to
-    /// the matching `types::avifRGBImage` passed to `avifImageYUVToRGB`.
+    /// `image` must point to a live decoded `raw::avifImage` and `rgb` to
+    /// the matching `raw::avifRGBImage` passed to `avifImageYUVToRGB`.
     unsafe fn classify_reformat_error(
-        image: *const types::avifImage,
-        rgb: &types::avifRGBImage,
-        result: types::avifResult,
+        image: *const raw::avifImage,
+        rgb: &raw::avifRGBImage,
+        result: raw::avifResult,
     ) -> ReadError {
-        if result == types::AVIF_RESULT_OUT_OF_MEMORY {
+        if result == raw::AVIF_RESULT_OUT_OF_MEMORY {
             return ReadError::Allocation;
         }
-        if result == types::AVIF_RESULT_REFORMAT_FAILED && rgb.maxThreads > 1 {
+        if result == raw::AVIF_RESULT_REFORMAT_FAILED && rgb.maxThreads > 1 {
             // SAFETY: Caller guarantees `image` is a live decoded `avifImage`.
             let img = unsafe { &*image };
             let jobs = u32::try_from(rgb.maxThreads.clamp(1, 8)).unwrap_or(1);
@@ -907,8 +897,8 @@ impl<'a> Decoder<'a> {
                 && rgb.width == img.width
                 && rgb.height == img.height
             {
-                let ycgco_re = img.matrixCoefficients == types::AVIF_MATRIX_COEFFICIENTS_YCGCO_RE;
-                let ycgco_ro = img.matrixCoefficients == types::AVIF_MATRIX_COEFFICIENTS_YCGCO_RO;
+                let ycgco_re = img.matrixCoefficients == raw::AVIF_MATRIX_COEFFICIENTS_YCGCO_RE;
+                let ycgco_ro = img.matrixCoefficients == raw::AVIF_MATRIX_COEFFICIENTS_YCGCO_RO;
                 let bit_offset_ok = if ycgco_re {
                     img.depth.wrapping_sub(2) == rgb.depth
                 } else if ycgco_ro {
@@ -921,11 +911,11 @@ impl<'a> Decoder<'a> {
                     // buffers are valid outputs for libavif's color-space info
                     // checks.
                     let (rgb_ok, yuv_ok) = unsafe {
-                        let mut rgb_info: types::avifRGBColorSpaceInfo = std::mem::zeroed();
-                        let mut yuv_info: types::avifYUVColorSpaceInfo = std::mem::zeroed();
+                        let mut rgb_info: raw::avifRGBColorSpaceInfo = std::mem::zeroed();
+                        let mut yuv_info: raw::avifYUVColorSpaceInfo = std::mem::zeroed();
                         (
-                            reformat::avifGetRGBColorSpaceInfo(rgb, &raw mut rgb_info) != 0,
-                            reformat::avifGetYUVColorSpaceInfo(image, &raw mut yuv_info) != 0,
+                            raw::avifGetRGBColorSpaceInfo(rgb, &raw mut rgb_info) != 0,
+                            raw::avifGetYUVColorSpaceInfo(image, &raw mut yuv_info) != 0,
                         )
                     };
                     if rgb_ok && yuv_ok {
@@ -958,7 +948,7 @@ impl<'a> Decoder<'a> {
         if Some(pixels.len()) != row_samples.checked_mul(height as usize) {
             return Err(ReadError::OutputSize);
         }
-        let image: *mut types::avifImage = self.next_image()?;
+        let image: *mut raw::avifImage = self.next_image()?;
         // SAFETY: The decoder owns the non-null decoded image, whose planes stay valid
         // and unmodified while `self` is borrowed here.
         let planes = unsafe {
@@ -977,17 +967,17 @@ impl<'a> Decoder<'a> {
         // `row_bytes * height` initialized writable bytes, checked above, and
         // the decoder outlives the conversion.
         unsafe {
-            let mut rgb: types::avifRGBImage = std::mem::zeroed();
-            api::avifRGBImageSetDefaults(&raw mut rgb, image);
+            let mut rgb: raw::avifRGBImage = std::mem::zeroed();
+            raw::avifRGBImageSetDefaults(&raw mut rgb, image);
             rgb.depth = T::RGB_DEPTH;
             rgb.format = samples.format();
             rgb.alphaPremultiplied = 0;
-            rgb.chromaUpsampling = types::AVIF_CHROMA_UPSAMPLING_NEAREST;
+            rgb.chromaUpsampling = raw::AVIF_CHROMA_UPSAMPLING_NEAREST;
             rgb.maxThreads = i32::try_from(self.threads).unwrap_or(1);
             rgb.pixels = pixels.as_mut_ptr().cast();
             rgb.rowBytes = row_bytes;
-            let result = reformat::avifImageYUVToRGB(image, &raw mut rgb);
-            if result != types::AVIF_RESULT_OK {
+            let result = raw::avifImageYUVToRGB(image, &raw mut rgb);
+            if result != raw::AVIF_RESULT_OK {
                 return Err(Self::classify_reformat_error(image, &rgb, result));
             }
         }
@@ -1996,14 +1986,14 @@ mod tests {
     #[test]
     fn decode_and_reformat_resource_failures_are_classified_without_false_positives() {
         use super::{Codec, Samples};
-        use avif::{avif as api, codec_aom, codec_dav1d, read_sample_access, types};
+        use avif::raw;
 
         let bytes = include_bytes!(
             "../../../codecs/libavif-rs/upstream/libavif/tests/data/paris_icc_exif_xmp.avif"
         );
         let alpha_bytes = include_bytes!("../../../tests/fixtures/parity/premultiplied-alpha.avif");
 
-        let set_diag = |decoder: *mut types::avifDecoder, msg: &[u8]| {
+        let set_diag = |decoder: *mut raw::avifDecoder, msg: &[u8]| {
             // SAFETY: `decoder` is live and `diag.error` is a 256-byte inline buffer.
             unsafe {
                 let buf = &mut (*decoder).diag.error;
@@ -2022,31 +2012,31 @@ mod tests {
             // to tile 0, matching the exact post-failure state of `dav1d_open`.
             unsafe {
                 let raw = decoder.raw.as_ptr();
-                let codec = codec_dav1d::avifCodecCreateDav1d();
+                let codec = raw::avifCodecCreateDav1d();
                 assert!(!codec.is_null());
-                assert!(read_sample_access::avif_decoder_attach_codec(
+                assert!(raw::avif_decoder_attach_codec(
                     raw,
-                    types::AVIF_ITEM_COLOR,
+                    raw::AVIF_ITEM_COLOR,
                     codec
                 ));
                 set_diag(raw, b"tile->codec->getNextImage() failed");
 
                 (*codec).maxThreads = 1;
                 assert_eq!(
-                    read_sample_access::avif_decoder_classify_decode_failure(
+                    raw::avif_decoder_classify_decode_failure(
                         raw,
-                        types::AVIF_RESULT_DECODE_COLOR_FAILED,
+                        raw::AVIF_RESULT_DECODE_COLOR_FAILED,
                     ),
-                    read_sample_access::AvifDecodeFailureKind::Allocation
+                    raw::AvifDecodeFailureKind::Allocation
                 );
 
                 (*codec).maxThreads = 4;
                 assert_eq!(
-                    read_sample_access::avif_decoder_classify_decode_failure(
+                    raw::avif_decoder_classify_decode_failure(
                         raw,
-                        types::AVIF_RESULT_DECODE_COLOR_FAILED,
+                        raw::AVIF_RESULT_DECODE_COLOR_FAILED,
                     ),
-                    read_sample_access::AvifDecodeFailureKind::ThreadSpawn
+                    raw::AvifDecodeFailureKind::ThreadSpawn
                 );
             }
             // Drop destroys `decoder`, which frees `tile.codec` via `avifCodecDestroy`.
@@ -2059,30 +2049,30 @@ mod tests {
             // SAFETY: Attach a freshly created dav1d codec to the first alpha tile.
             unsafe {
                 let raw = decoder.raw.as_ptr();
-                let codec = codec_dav1d::avifCodecCreateDav1d();
+                let codec = raw::avifCodecCreateDav1d();
                 assert!(!codec.is_null());
-                assert!(read_sample_access::avif_decoder_attach_codec(
+                assert!(raw::avif_decoder_attach_codec(
                     raw,
-                    types::AVIF_ITEM_ALPHA,
+                    raw::AVIF_ITEM_ALPHA,
                     codec
                 ));
                 set_diag(raw, b"tile->codec->getNextImage() failed");
 
                 (*codec).maxThreads = 4;
                 assert_eq!(
-                    read_sample_access::avif_decoder_classify_decode_failure(
+                    raw::avif_decoder_classify_decode_failure(
                         raw,
-                        types::AVIF_RESULT_DECODE_ALPHA_FAILED,
+                        raw::AVIF_RESULT_DECODE_ALPHA_FAILED,
                     ),
-                    read_sample_access::AvifDecodeFailureKind::ThreadSpawn
+                    raw::AvifDecodeFailureKind::ThreadSpawn
                 );
                 (*codec).maxThreads = 1;
                 assert_eq!(
-                    read_sample_access::avif_decoder_classify_decode_failure(
+                    raw::avif_decoder_classify_decode_failure(
                         raw,
-                        types::AVIF_RESULT_DECODE_ALPHA_FAILED,
+                        raw::AVIF_RESULT_DECODE_ALPHA_FAILED,
                     ),
-                    read_sample_access::AvifDecodeFailureKind::Allocation
+                    raw::AvifDecodeFailureKind::Allocation
                 );
             }
             drop(decoder);
@@ -2121,11 +2111,11 @@ mod tests {
             // both `diag` and `aom_internal.decoder.err`.
             unsafe {
                 let raw = decoder.raw.as_ptr();
-                let codec = codec_aom::avifCodecCreateAOM();
+                let codec = raw::avifCodecCreateAOM();
                 assert!(!codec.is_null());
-                assert!(read_sample_access::avif_decoder_attach_codec(
+                assert!(raw::avif_decoder_attach_codec(
                     raw,
-                    types::AVIF_ITEM_COLOR,
+                    raw::AVIF_ITEM_COLOR,
                     codec
                 ));
 
@@ -2134,24 +2124,24 @@ mod tests {
                     b"aom_codec_dec_init() failed: Memory allocation error: no error detail",
                 );
                 assert_eq!(
-                    read_sample_access::avif_decoder_classify_decode_failure(
+                    raw::avif_decoder_classify_decode_failure(
                         raw,
-                        types::AVIF_RESULT_DECODE_COLOR_FAILED,
+                        raw::AVIF_RESULT_DECODE_COLOR_FAILED,
                     ),
-                    read_sample_access::AvifDecodeFailureKind::Allocation
+                    raw::AvifDecodeFailureKind::Allocation
                 );
 
                 // Even with generic diagnostic text, `decoder.err == AOM_CODEC_MEM_ERROR`
                 // classifies as `Allocation`.
                 set_diag(raw, b"tile->codec->getNextImage() failed");
-                let aom_internal = (*codec).internal.cast::<codec_aom::avifCodecInternal>();
-                (*aom_internal).decoder.err = codec_aom::AOM_CODEC_MEM_ERROR;
+                let aom_internal = (*codec).internal.cast::<raw::avifCodecInternal>();
+                (*aom_internal).decoder.err = raw::AOM_CODEC_MEM_ERROR;
                 assert_eq!(
-                    read_sample_access::avif_decoder_classify_decode_failure(
+                    raw::avif_decoder_classify_decode_failure(
                         raw,
-                        types::AVIF_RESULT_DECODE_COLOR_FAILED,
+                        raw::AVIF_RESULT_DECODE_COLOR_FAILED,
                     ),
-                    read_sample_access::AvifDecodeFailureKind::Allocation
+                    raw::AvifDecodeFailureKind::Allocation
                 );
 
                 // Scaler OOM diagnostics also classify as `Allocation`.
@@ -2164,21 +2154,18 @@ mod tests {
                 ] {
                     set_diag(raw, msg);
                     assert_eq!(
-                        read_sample_access::avif_decoder_classify_decode_failure(
+                        raw::avif_decoder_classify_decode_failure(
                             raw,
-                            types::AVIF_RESULT_DECODE_COLOR_FAILED,
+                            raw::AVIF_RESULT_DECODE_COLOR_FAILED,
                         ),
-                        read_sample_access::AvifDecodeFailureKind::Allocation
+                        raw::AvifDecodeFailureKind::Allocation
                     );
                 }
 
                 // Direct `AVIF_RESULT_OUT_OF_MEMORY` classifies as `Allocation`.
                 assert_eq!(
-                    read_sample_access::avif_decoder_classify_decode_failure(
-                        raw,
-                        types::AVIF_RESULT_OUT_OF_MEMORY
-                    ),
-                    read_sample_access::AvifDecodeFailureKind::Allocation
+                    raw::avif_decoder_classify_decode_failure(raw, raw::AVIF_RESULT_OUT_OF_MEMORY),
+                    raw::AvifDecodeFailureKind::Allocation
                 );
             }
             drop(decoder);
@@ -2193,47 +2180,39 @@ mod tests {
             let image = decoder.next_image().unwrap();
             // SAFETY: `image` is a live decoded `avifImage` owned by `decoder`.
             unsafe {
-                let mut rgb: types::avifRGBImage = std::mem::zeroed();
-                api::avifRGBImageSetDefaults(&raw mut rgb, image);
+                let mut rgb: raw::avifRGBImage = std::mem::zeroed();
+                raw::avifRGBImageSetDefaults(&raw mut rgb, image);
                 rgb.depth = 8;
                 rgb.format = Samples::Rgb.format();
-                rgb.chromaUpsampling = types::AVIF_CHROMA_UPSAMPLING_NEAREST;
+                rgb.chromaUpsampling = raw::AVIF_CHROMA_UPSAMPLING_NEAREST;
                 assert!(info.height >= 16);
 
                 rgb.maxThreads = 4;
                 assert_eq!(
-                    Decoder::classify_reformat_error(image, &rgb, types::AVIF_RESULT_OUT_OF_MEMORY,),
+                    Decoder::classify_reformat_error(image, &rgb, raw::AVIF_RESULT_OUT_OF_MEMORY,),
                     ReadError::Allocation
                 );
                 assert_eq!(
-                    Decoder::classify_reformat_error(
-                        image,
-                        &rgb,
-                        types::AVIF_RESULT_REFORMAT_FAILED,
-                    ),
+                    Decoder::classify_reformat_error(image, &rgb, raw::AVIF_RESULT_REFORMAT_FAILED,),
                     ReadError::ThreadSpawn
                 );
 
                 rgb.maxThreads = 1;
                 assert_eq!(
-                    Decoder::classify_reformat_error(
-                        image,
-                        &rgb,
-                        types::AVIF_RESULT_REFORMAT_FAILED,
-                    ),
+                    Decoder::classify_reformat_error(image, &rgb, raw::AVIF_RESULT_REFORMAT_FAILED,),
                     ReadError::Unsupported
                 );
 
                 // Unsupported constant-luminance BT.2020 matrix stays `Unsupported`
                 // even when `maxThreads > 1`.
-                let mut bad_image = *image.cast::<types::avifImage>();
-                bad_image.matrixCoefficients = types::AVIF_MATRIX_COEFFICIENTS_BT2020_CL;
+                let mut bad_image = *image.cast::<raw::avifImage>();
+                bad_image.matrixCoefficients = raw::AVIF_MATRIX_COEFFICIENTS_BT2020_CL;
                 rgb.maxThreads = 4;
                 assert_eq!(
                     Decoder::classify_reformat_error(
                         &raw const bad_image,
                         &rgb,
-                        types::AVIF_RESULT_REFORMAT_FAILED,
+                        raw::AVIF_RESULT_REFORMAT_FAILED,
                     ),
                     ReadError::Unsupported
                 );

@@ -26,6 +26,8 @@
   [ADR-0044](../../../../docs/adr/0044-no-assembly-acceleration-through-rust-intrinsics.md),
   [supported matrix](../../../../docs/supported-matrix.md)
 
+> **2026-12-26: the C and C++ programs of libavif no longer test the port.** `tools/build.py`, `differential.py`, `run_fuzztest.py`, and `check_abi.py` are removed with the C interface of libavif, see [ADR 0059](0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md). The decision stays: the I/O libraries of the applications are not ported.
+
 ## Context
 
 [ADR 0010](0010-port-native-libraries-from-their-original-sources.md) established
@@ -367,7 +369,7 @@ dependency and license boundary for every published Rust crate:
   - Contributors and CI jobs that run `codecs/libavif-rs`'s full CMake
     differential or FuzzTest harnesses still need host system packages for
     `libpng`, `zlib`, `libjpeg-turbo`/`libjpeg`, and `libxml2` (documented in
-    [fuzztest.md](../fuzztest.md) line 47).
+    `fuzztest.md` line 47).
   - Standalone `avifenc`/`avifdec`/`avifgainmaputil` binaries are not delivered
     as pure-Rust executables by `ferrisma-libavif`; Rust users invoke the
     `ferrisma` CLI or `ferrisma-libavif`'s library APIs (`avif::safe` or C ABI).

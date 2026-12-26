@@ -12,11 +12,12 @@
 
 use core::{fmt, ptr};
 
-use crate::c_api::{avifDiagnosticsClearError, check, diagnostics};
 use crate::diag::Diagnostics;
 use crate::items::{ItemSample, Meta};
+use crate::raw_diag::{avifDiagnosticsClearError, diagnostics};
 use crate::rawdata::slice_from_raw;
 use crate::types::*;
+use crate::utils::check;
 use crate::utils::vec_with_capacity;
 
 /// The diagnostics of a decoder. Codecs and readers of the caller can write to them too, so
@@ -393,7 +394,7 @@ mod tests {
     static FILE: [u8; 6] = *b"012345";
 
     /// Gives a part of `FILE`.
-    unsafe extern "C" fn read_file(
+    unsafe fn read_file(
         _: *mut avifIO,
         _: u32,
         offset: u64,
@@ -504,7 +505,7 @@ mod tests {
 
     /// Like `read_file`, but the memory only has values until the next call, and there is
     /// nothing after the offset that `data` points to.
-    unsafe extern "C" fn read_available(
+    unsafe fn read_available(
         io: *mut avifIO,
         _: u32,
         offset: u64,

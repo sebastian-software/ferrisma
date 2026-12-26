@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: BSD-2-Clause
 
 // Ported from upstream/libavif/src/diag.c.
-// The C entry points are in `c_api.rs`.
 
 //! The message that describes the first error of an encoder or a decoder.
 
@@ -35,11 +34,6 @@ impl<'a> Diagnostics<'a> {
 
     pub fn report(&mut self, message: impl fmt::Display) {
         self.store(b"", message);
-    }
-
-    /// Reports `context: message`.
-    pub fn report_in(&mut self, context: &[u8], message: impl fmt::Display) {
-        self.store(context, format_args!(": {message}"));
     }
 
     /// Stores both parts with a terminator. A text that is too long is cut.

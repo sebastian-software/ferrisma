@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: BSD-2-Clause
 
 // Ported from upstream/libavif/src/stream.c.
-// The C entry points are in `c_api.rs`.
 
 //! Big-endian readers and writers for ISO base media files.
 
@@ -66,12 +65,6 @@ impl<'a> Reader<'a> {
         &self.data[self.offset..]
     }
 
-    /// Moves to an offset, but not beyond the end. After a part of a byte, the rest
-    /// of the bits come from the byte before the new offset, which must exist.
-    pub fn set_offset(&mut self, offset: usize) {
-        self.offset = offset.min(self.data.len());
-    }
-
     pub fn skip(&mut self, size: usize) -> Result<(), ReadError> {
         self.take(size).ok_or(ReadError::Skip { size })?;
         Ok(())
@@ -112,20 +105,6 @@ impl<'a> Reader<'a> {
             8 => self.read_u64(),
             _ => Err(ReadError::UnsupportedFactor(size)),
         }
-    }
-
-    pub fn skip_bits(&mut self, mut count: usize) -> Result<(), ReadError> {
-        if self.used_bits != 0 {
-            let padding = count.min(8 - self.used_bits);
-            self.used_bits = (self.used_bits + padding) % 8;
-            count -= padding;
-            if count == 0 {
-                return Ok(());
-            }
-        }
-        self.skip(count.div_ceil(8))?;
-        self.used_bits = count % 8;
-        Ok(())
     }
 
     /// Reads an integer of at most 32 bits.
@@ -453,8 +432,7 @@ mod tests {
         let mut reader = reader(&[0b1010_0101, 0xff, 0x0f, 0x80]);
         assert_eq!(reader.read_bits(3), Ok(0b101));
         assert_eq!(reader.read_bits(9), Ok(0b0_0101_1111));
-        assert_eq!(reader.skip_bits(8), Ok(()));
-        assert_eq!(reader.read_bits(5), Ok(0b11111));
+        assert_eq!(reader.read_bits(13), Ok(0b1_1110_0001_1111));
         assert_eq!((reader.offset, reader.used_bits), (4, 1));
         assert_eq!(reader.read_bits(8), Err(ReadError::Skip { size: 1 }));
     }

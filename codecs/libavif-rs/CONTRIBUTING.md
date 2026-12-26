@@ -5,33 +5,31 @@ See the [Ferrisma README](../../README.md), [project status](../../docs/status.m
 and [codec guide](../../docs/codecs.md) for workspace setup and current gates.
 
 Use US English and Conventional Commits. Commit coherent verified steps
-separately. Keep algorithms, names, data layout, numeric behavior, and ownership
-close to the pinned C source. Record lasting decisions in `docs/adr/`. Open work,
+separately. Keep results, error codes, and messages identical to the pinned C
+source. Record lasting decisions in `docs/adr/`. Open work,
 including later redesign and optimization candidates, belongs in a GitHub issue;
 do not add planning or status documents to the repository.
 
 Treat `upstream/libavif`, `upstream/libwebp`, `upstream/dav1d`, and `upstream/aom` as immutable.
 `cargo xtask provenance --codec avif` checks every file, including tests and fixtures.
 Do not replace missing functionality with
-stubs or a C fallback. The original C/C++ tests and applications are deliberately
-retained as independent consumers of the Rust library.
+stubs or a C fallback.
 
 Normal Rust builds always use the workspace AOM, dav1d, and SharpYUV crates,
-with no system implementation as a fallback. Use the complete pinned portable C AOM reference
-for acceptance comparisons:
+with no system implementation as a fallback.
+
+`ferrisma-libavif` is a library for Rust only and has no C interface (ADR 0002).
+The package `oracle` builds the original libavif with a C compiler, gives the
+same random input to both, and compares everything that comes out:
 
 ```sh
-python3 tools/build_aom.py --jobs 1
-python3 tools/build.py baseline --aom-reference-build build/aom-native-release
-python3 tools/build.py port
+cargo test -p ferrisma-libavif-oracle --release
+ORACLE_SCALE=12 ORACLE_SEED=7 cargo test -p ferrisma-libavif-oracle --release
 ```
 
-The matching C results live under `build/baseline-aom-reference`. Pass that
-directory to the differential tool and its results/log paths to the comparison
-tool. The original standalone AOM suite includes long video-encoding cases;
-ADR 0048 requires complete Release acceptance and focused Debug checks rather
-than exhaustive unoptimized Debug execution. ASan acceptance requires the
-separate complete instrumented C AOM reference closure.
+A failure names its case; `ORACLE_CASE` runs only that one. Add cases there when
+you change what the library can do. AddressSanitizer checks the same tests with
+`RUSTFLAGS="-Zsanitizer=address --cfg libavif_rs_asan"` and a `--target`.
 
 ## Change source
 
@@ -42,60 +40,16 @@ printer, not its output, because CI compares the two (ADR 0058).
 Prefer ordinary, safe Rust when you touch a unit, and keep its results
 identical to the C original (ADR 0059). `src/types.rs` holds the libavif types
 and constants that modules share, and libaom and dav1d have `types.rs` files of
-their own; do not redeclare them in a module.
-`TRANSLATION.json` records where each unit came from.
+their own; do not redeclare them in a module. Each file names the C source that
+it comes from.
 
-## Sanitizer and differential checks
+## Sanitizers
 
-`--asan` uses LLVM 16 native compilers and the selected nightly's standard ASan
-v8 runtime. Set `LIBAVIF_RS_LLVM_PREFIX` for a regular LLVM installation; otherwise
-the helper uses the task-local prefix shown above. Extracted Homebrew toolchains
-must have their native library paths relocated before use, as a normal Homebrew
-installation does.
-
-```sh
-python3 tools/build.py baseline --asan
-CARGO_BUILD_JOBS=1 python3 - <<'PY'
-import pathlib
-import sys
-sys.path.insert(0, 'tools')
-from aom_sanitizer import instrumented_libraries
-original, _, _, _, _ = instrumented_libraries()
-directory = pathlib.Path('build/aom-root-asan-libs')
-directory.mkdir(exist_ok=True)
-archive = directory / 'libaom.a'
-if not archive.exists():
-    archive.symlink_to(original.resolve())
-assert archive.resolve() == original.resolve()
-PY
-cmake -S upstream/libavif -B build/baseline-asan-llvm16 \
-  -DLIBAVIF_RS_AOM_REFERENCE_BUILD="$PWD/build/aom-root-asan-libs" \
-  -DCMAKE_DISABLE_FIND_PACKAGE_aom=TRUE
-cmake --build build/baseline-asan-llvm16 --parallel 1
-python3 tools/run_tests.py build/baseline-asan-llvm16
-python3 tools/build.py port --asan
-python3 tools/run_tests.py build/port-asan-llvm16
-python3 tools/compare_results.py \
-  --baseline build/baseline-asan-llvm16-results.xml \
-  --port build/port-asan-llvm16-results.xml
-python3 tools/differential.py --baseline build/baseline-aom-reference \
-  --port build/port --decoder-codec aom
-```
-
-Build the ordinary pinned AOM reference first. The sanitizer helper instruments
-all 166 original portable units and the Rust crate with one matching runtime.
-The explicit CMake overlay relinks the original baseline against that complete
-instrumented archive without changing original test objects or parameters.
-The differential command uses the
-ordinary Release references and requires exact AVIF and decoded PNG bytes.
-
-The sanitizer runner defaults to the same allocation-failure setting as upstream
-CI. It does not disable memory findings. Run separate suites through
-`tools/run_tests.py` to isolate upstream tests' fixed temporary file names.
-
-The differential tool requires exact AVIF and PNG bytes against the primary C
-reference. Its separate float diagnostic builds a C decoder to explain
-contraction-related rounding; that diagnostic does not establish acceptance.
+The `--asan` checks of the codec crates below use LLVM 16 native compilers and
+the selected nightly's standard ASan v8 runtime. Set `LIBAVIF_RS_LLVM_PREFIX` for
+a regular LLVM installation. Extracted Homebrew toolchains must have their native
+library paths relocated before use, as a normal Homebrew installation does.
+[`docs/sanitizers.md`](docs/sanitizers.md) describes the other sanitizers.
 
 ## Standalone SharpYUV crate
 
@@ -148,11 +102,6 @@ test-build compatibility overlays. The docstrings of `tools/check_sharpyuv.py` a
 `tools/check_sharpyuv_alloc.py` and `crates/sharpyuv/README.md` describe the
 executed scope and its exclusions.
 
-For the separate original libavif compiler-default diagnostic, use
-`python3 tools/build.py baseline --compiler-default-diagnostic`, then
-`python3 tools/differential.py --baseline build/baseline-compiler-default --diagnose-float`.
-Restore the primary report with `python3 tools/differential.py` afterward.
-
 ## Standalone dav1d crate
 
 The selected configuration, the test-only bridges, and the validation limits
@@ -194,8 +143,6 @@ python3 tools/check_dav1d_api.py --asan
 python3 tools/check_dav1d_faults.py
 python3 tools/check_dav1d_faults.py --debug
 python3 tools/check_dav1d_faults.py --asan
-python3 tools/build.py port
-python3 tools/check_dav1d_linkage.py --root-library
 ```
 
 Run the original C suites separately:
@@ -209,9 +156,7 @@ The owned dav1d units live in one portable Rust tree (`crates/dav1d/src/`)
 shared across Debug and Release profiles (ADR 0059, issue #627). They take
 their C-ABI types from `types.rs`, `b8/types.rs`, and `b16/types.rs`. The candidate
 consumers keep the exact original Meson test definitions with only the
-executable location replaced. Run the root build with its default features
-before `python3 tools/check_dav1d_linkage.py --root-library` if the shared Cargo
-output was most recently built with optional features.
+executable location replaced.
 
 ## Standalone AOM crate
 
@@ -294,56 +239,16 @@ builder, the symbol audit, and the runner so that a task worktree reuses native
 reference sources, objects, and executables. Download the fixtures once and
 select them with the runner's `--fixtures` option.
 
-## Native root profiles
+## Continuous integration
 
-The root harness builds the original C library with the pinned original decoder
-and conversion archives, and compares the original consumers against the Rust
-package (ADRs 0050, 0052, and 0054). Prepare Meson 1.7.2, LLVM 16, the pinned Rust
-nightly, and the native development dependencies first. For a native Linux Release profile:
-
-```sh
-python3 tools/build_root_references.py --jobs 2
-python3 tools/build_aom.py --jobs 2 --library-only
-python3 tools/build.py baseline --fetch-deps --jobs 2 \
-  --aom-reference-build build/aom-native-release \
-  --root-references build/root-references-x86_64-unknown-linux-gnu-release \
-  --build-dir build/root-c-linux-release-default
-python3 tools/build.py port --jobs 2 \
-  --root-references build/root-references-x86_64-unknown-linux-gnu-release \
-  --owned-production --build-dir build/root-rust-linux-release-default
-python3 tools/validate_root_profile.py --baseline build/root-c-linux-release-default \
-  --port build/root-rust-linux-release-default \
-  --profile release --tier full --jobs 2
-```
-
-Use the Debug counterparts with `--debug` (or `--debug --upstream-debug`, where
-`--debug` always selects matching noncontracting original C Debug preprocessing:
-`CMAKE_BUILD_TYPE=Debug`, `-ffp-contract=off`, no `-DNDEBUG`, and debug symbols
-`-g`, recording `reference-profile.json`) for both the original C and the Rust
-consumers. `tools/validate_root_profile.py`, `tools/check_abi.py`, and
-`tools/root_production.py` enforce exact Release-vs-Release and Debug-vs-Debug
-reference pairing (rejecting mismatched Release-vs-Debug C references, missing
-`-ffp-contract=off`, missing `-g` in Debug, or mismatched `NDEBUG` flags) and
-record the exact C reference configuration under `c_reference` in
-`root-validation/*/summary.json`. `tools/root_pipeline.py` runs the same phases
-and documents the AddressSanitizer option. The `smoke` tier selects eight original test
-executables; the `full` tier requires every registration from the native CMake
-inventory and the exact ordered original GoogleTest cases. Both link the
-consumers to the `ferrisma-libavif` package.
-
-The nightly AVIF run calls
-[`avif-root.yml`](../../.github/workflows/avif-root.yml) with `tier: nightly`,
-running the `full` tier on GNU Linux x86-64 and macOS ARM64 in Release and
-Debug against the matching C references, and on Linux under AddressSanitizer in
-Release. Dispatching `tier: debug` runs only the comparison with the C Debug
-reference on both hosts. The weekly `deep` tier (and manual `tier: all`
-dispatches) adds macOS ARM64 AddressSanitizer parity (`macos-asan-deep`, ADRs
-0009 and 0052). Dispatch
-[`avif-root-translate-linux.yml`](../../.github/workflows/avif-root-translate-linux.yml)
-manually to run one host and profile. The shared [PR workflow](../../.github/workflows/ci.yml) instead
-selects affected components and runs the bounded Rust, provenance, license, SharpYUV cross-port, and C-confirmed AOM golden checks. The central
-nightly and manual deep runs retain broader reference coverage; some exhaustive
-AOM original-consumer and recovery workflows remain manual. See
+The shared [PR workflow](../../.github/workflows/ci.yml) selects affected
+components and runs the bounded Rust, provenance, license, SharpYUV cross-port,
+and C-confirmed AOM golden checks, and the oracle of libavif. The
+[nightly AVIF run](../../.github/workflows/nightly-avif.yml) runs the oracle with
+more and new cases on Linux and macOS, also under AddressSanitizer, and the codec
+crates against their originals. The central nightly and manual deep runs retain
+broader reference coverage; some exhaustive AOM original-consumer and recovery
+workflows remain manual. See
 [Ferrisma ADR-0027](../../docs/adr/0027-tiered-validation-and-rust-test-orchestration.md).
 A workflow status alone does not establish complete target or release acceptance:
 review the reports for the exact revision and configuration.

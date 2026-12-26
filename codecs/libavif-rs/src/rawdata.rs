@@ -4,10 +4,10 @@
 // Ported from upstream/libavif/src/rawdata.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::c_api::check;
 use crate::mem::{avifAlloc, avifFree};
 use crate::stream::Buffer;
 use crate::types::*;
+use crate::utils::check;
 use libc::memcpy;
 
 /// Like `slice::from_raw_parts`, but accepts null for no data, as C does.
@@ -121,9 +121,7 @@ impl Buffer for GrowableBuffer<'_> {
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWDataRealloc")]
-pub unsafe extern "C" fn avifRWDataRealloc(raw: *mut avifRWData, newSize: usize) -> avifResult {
+pub unsafe fn avifRWDataRealloc(raw: *mut avifRWData, newSize: usize) -> avifResult {
     if (*raw).size != newSize {
         if newSize == 0 {
             avifRWDataFree(raw);
@@ -150,13 +148,7 @@ pub unsafe extern "C" fn avifRWDataRealloc(raw: *mut avifRWData, newSize: usize)
     }
     AVIF_RESULT_OK
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWDataSet")]
-pub unsafe extern "C" fn avifRWDataSet(
-    raw: *mut avifRWData,
-    data: *const u8,
-    len: usize,
-) -> avifResult {
+pub unsafe fn avifRWDataSet(raw: *mut avifRWData, data: *const u8, len: usize) -> avifResult {
     if len != 0 {
         let result__: avifResult = avifRWDataRealloc(raw, len);
         if result__ != AVIF_RESULT_OK {
@@ -172,9 +164,7 @@ pub unsafe extern "C" fn avifRWDataSet(
     }
     AVIF_RESULT_OK
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWDataFree")]
-pub unsafe extern "C" fn avifRWDataFree(raw: *mut avifRWData) {
+pub unsafe fn avifRWDataFree(raw: *mut avifRWData) {
     avifFree((*raw).data as *mut core::ffi::c_void);
     (*raw).data = core::ptr::null_mut();
     (*raw).size = 0;

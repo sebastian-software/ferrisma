@@ -16,6 +16,20 @@ pub struct avifArrayInternal {
     pub count: u32,
     pub capacity: u32,
 }
+/// The opposite of [`status`].
+pub(crate) fn check(result: avifResult) -> Result<(), avifResult> {
+    match result {
+        AVIF_RESULT_OK => Ok(()),
+        error => Err(error),
+    }
+}
+
+pub(crate) fn status(result: Result<(), avifResult>) -> avifResult {
+    match result {
+        Ok(()) => AVIF_RESULT_OK,
+        Err(error) => error,
+    }
+}
 /// Rounds halves up, as the C source does everywhere.
 #[inline]
 pub(crate) fn round_half_up(value: f32) -> f32 {
@@ -37,9 +51,7 @@ pub(crate) fn push<T>(vec: &mut Vec<T>, value: T) -> Result<&mut T, avifResult> 
     }
     Ok(vec.push_mut(value))
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifArrayCreate")]
-pub unsafe extern "C" fn avifArrayCreate(
+pub unsafe fn avifArrayCreate(
     arrayStruct: *mut core::ffi::c_void,
     elementSize: u32,
     initialCapacity: u32,
@@ -62,11 +74,7 @@ pub unsafe extern "C" fn avifArrayCreate(
     memset((*arr).ptr as *mut core::ffi::c_void, 0, byteCount);
     AVIF_TRUE
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifArrayPush")]
-pub unsafe extern "C" fn avifArrayPush(
-    arrayStruct: *mut core::ffi::c_void,
-) -> *mut core::ffi::c_void {
+pub unsafe fn avifArrayPush(arrayStruct: *mut core::ffi::c_void) -> *mut core::ffi::c_void {
     let arr: *mut avifArrayInternal = arrayStruct as *mut avifArrayInternal;
     if (*arr).count == (*arr).capacity {
         let oldPtr: *mut u8 = (*arr).ptr;
@@ -100,9 +108,7 @@ pub unsafe extern "C" fn avifArrayPush(
         .add(((*arr).count.wrapping_sub(1) as usize).wrapping_mul((*arr).elementSize as usize))
         as *mut core::ffi::c_void
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifArrayPop")]
-pub unsafe extern "C" fn avifArrayPop(arrayStruct: *mut core::ffi::c_void) {
+pub unsafe fn avifArrayPop(arrayStruct: *mut core::ffi::c_void) {
     let arr: *mut avifArrayInternal = arrayStruct as *mut avifArrayInternal;
     (*arr).count = (*arr).count.wrapping_sub(1);
     memset(
@@ -114,9 +120,7 @@ pub unsafe extern "C" fn avifArrayPop(arrayStruct: *mut core::ffi::c_void) {
         (*arr).elementSize as usize,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifArrayDestroy")]
-pub unsafe extern "C" fn avifArrayDestroy(arrayStruct: *mut core::ffi::c_void) {
+pub unsafe fn avifArrayDestroy(arrayStruct: *mut core::ffi::c_void) {
     let arr: *mut avifArrayInternal = arrayStruct as *mut avifArrayInternal;
     if !(*arr).ptr.is_null() {
         avifFree((*arr).ptr as *mut core::ffi::c_void);

@@ -5,14 +5,13 @@ use std::ffi::{c_char, CStr};
 #[cfg(feature = "codec-aom-decode")]
 use std::path::PathBuf;
 
-use avif::codec_aom as raw_codec_aom;
+use avif::raw;
 use avif::safe::{
     codec_versions, peek_compatible_file_type, Channel, Cicp, CodecChoice, Decoder, Encoder,
     ErrorCode, Image, PixelFormat, Planes, RgbFormat, YuvRange,
 };
 #[cfg(feature = "codec-aom-encode")]
 use avif::safe::{RgbImage, QUALITY_LOSSLESS, SPEED_FASTEST};
-use avif::{avif as raw_avif, types};
 
 #[cfg(feature = "codec-aom-decode")]
 fn fixture_path(name: &str) -> PathBuf {
@@ -64,14 +63,10 @@ fn aom_capability_flags_versions_and_vtable_match_selected_features() {
     // Raw C ABI capability queries via avifCodecName.
     // SAFETY: `avifCodecName` returns either null or a static NUL-terminated C string.
     unsafe {
-        let enc_ptr = raw_avif::avifCodecName(
-            types::AVIF_CODEC_CHOICE_AOM,
-            types::AVIF_CODEC_FLAG_CAN_ENCODE,
-        );
-        let dec_ptr = raw_avif::avifCodecName(
-            types::AVIF_CODEC_CHOICE_AOM,
-            types::AVIF_CODEC_FLAG_CAN_DECODE,
-        );
+        let enc_ptr =
+            raw::avifCodecName(raw::AVIF_CODEC_CHOICE_AOM, raw::AVIF_CODEC_FLAG_CAN_ENCODE);
+        let dec_ptr =
+            raw::avifCodecName(raw::AVIF_CODEC_CHOICE_AOM, raw::AVIF_CODEC_FLAG_CAN_DECODE);
         if has_encode {
             assert!(!enc_ptr.is_null(), "expected AOM CAN_ENCODE capability");
             assert_eq!(CStr::from_ptr(enc_ptr).to_str().unwrap(), "aom");
@@ -122,7 +117,7 @@ fn aom_capability_flags_versions_and_vtable_match_selected_features() {
     // SAFETY: Buffer has the required 256-byte capacity for `avifCodecVersions`.
     unsafe {
         let mut buf = [0 as c_char; 256];
-        raw_avif::avifCodecVersions(buf.as_mut_ptr());
+        raw::avifCodecVersions(buf.as_mut_ptr());
         let raw_versions = CStr::from_ptr(buf.as_ptr()).to_str().unwrap();
         assert_eq!(raw_versions, versions);
     }
@@ -130,30 +125,30 @@ fn aom_capability_flags_versions_and_vtable_match_selected_features() {
     // avifCodecCreateAOM populates only the configured callbacks.
     // SAFETY: `avifCodecCreateAOM` allocates a valid `avifCodec` destroyed below.
     unsafe {
-        let codec = raw_codec_aom::avifCodecCreateAOM();
+        let codec = raw::avifCodecCreateAOM();
         assert!(!codec.is_null());
         assert_eq!((*codec).getNextImage.is_some(), has_decode);
         assert_eq!((*codec).encodeImage.is_some(), has_encode);
         assert_eq!((*codec).encodeFinish.is_some(), has_encode);
         assert!((*codec).destroyInternal.is_some());
-        raw_avif::avifCodecDestroy(codec);
+        raw::avifCodecDestroy(codec);
     }
 
     // avifCodecCreate enforces required flags against the compiled capability set.
     // SAFETY: Out-pointer is valid and any created codec is destroyed before return.
     unsafe {
         for (flag, enabled) in [
-            (types::AVIF_CODEC_FLAG_CAN_ENCODE, has_encode),
-            (types::AVIF_CODEC_FLAG_CAN_DECODE, has_decode),
+            (raw::AVIF_CODEC_FLAG_CAN_ENCODE, has_encode),
+            (raw::AVIF_CODEC_FLAG_CAN_DECODE, has_decode),
         ] {
-            let mut codec: *mut types::avifCodec = core::ptr::null_mut();
-            let res = raw_avif::avifCodecCreate(types::AVIF_CODEC_CHOICE_AOM, flag, &raw mut codec);
+            let mut codec: *mut raw::avifCodec = core::ptr::null_mut();
+            let res = raw::avifCodecCreate(raw::AVIF_CODEC_CHOICE_AOM, flag, &raw mut codec);
             if enabled {
-                assert_eq!(res, types::AVIF_RESULT_OK);
+                assert_eq!(res, raw::AVIF_RESULT_OK);
                 assert!(!codec.is_null());
-                raw_avif::avifCodecDestroy(codec);
+                raw::avifCodecDestroy(codec);
             } else {
-                assert_eq!(res, types::AVIF_RESULT_NO_CODEC_AVAILABLE);
+                assert_eq!(res, raw::AVIF_RESULT_NO_CODEC_AVAILABLE);
                 assert!(codec.is_null());
             }
         }

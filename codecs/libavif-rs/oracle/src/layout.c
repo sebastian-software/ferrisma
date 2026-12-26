@@ -1,5 +1,5 @@
 // The sizes of the structures and the positions of their fields. The Rust declarations in
-// `original.rs` must have the same ones, in the order of this list.
+// `c.rs` must have the same ones, in the order of this list.
 #include <stddef.h>
 
 #include "avif/avif.h"

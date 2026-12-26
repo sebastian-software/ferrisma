@@ -13,7 +13,7 @@
 //! RGBA, 8-bit for 8-bit images and 16-bit otherwise.
 use std::io::Write;
 
-use avif::{avif as image_api, read, reformat, types};
+use avif::raw;
 
 const AVIF_RESULT_OK: u32 = 0;
 const AVIF_CODEC_CHOICE_AOM: u32 = 1;
@@ -52,7 +52,7 @@ fn main() {
     // SAFETY: the libavif C ABI is used as documented in `avif.h`; the decoder
     // is created, used and destroyed once, and `bytes` outlives it.
     unsafe {
-        let decoder = read::avifDecoderCreate();
+        let decoder = raw::avifDecoderCreate();
         assert!(!decoder.is_null());
         (*decoder).codecChoice = AVIF_CODEC_CHOICE_AOM;
         (*decoder).maxThreads = 1;
@@ -60,19 +60,19 @@ fn main() {
         (*decoder).imageSizeLimit = u32::MAX;
         (*decoder).imageCountLimit = 1;
         assert_eq!(
-            read::avifDecoderSetIOMemory(decoder, bytes.as_ptr(), bytes.len()),
+            raw::avifDecoderSetIOMemory(decoder, bytes.as_ptr(), bytes.len()),
             AVIF_RESULT_OK
         );
-        assert_eq!(read::avifDecoderParse(decoder), AVIF_RESULT_OK, "parse");
+        assert_eq!(raw::avifDecoderParse(decoder), AVIF_RESULT_OK, "parse");
         assert_eq!(
-            read::avifDecoderNthImage(decoder, 0),
+            raw::avifDecoderNthImage(decoder, 0),
             AVIF_RESULT_OK,
             "decode"
         );
         let image = &*(*decoder).image;
         let sample = if image.depth > 8 { 2 } else { 1 };
-        let mut info: types::avifPixelFormatInfo = std::mem::zeroed();
-        image_api::avifGetPixelFormatInfo(image.yuvFormat, &raw mut info);
+        let mut info: raw::avifPixelFormatInfo = std::mem::zeroed();
+        raw::avifGetPixelFormatInfo(image.yuvFormat, &raw mut info);
         let mut planes = Vec::new();
         write_plane(
             &mut planes,
@@ -109,8 +109,8 @@ fn main() {
         }
         std::fs::write(planes_path, planes).expect("write planes");
 
-        let mut rgb: types::avifRGBImage = std::mem::zeroed();
-        image_api::avifRGBImageSetDefaults(&raw mut rgb, (*decoder).image);
+        let mut rgb: raw::avifRGBImage = std::mem::zeroed();
+        raw::avifRGBImageSetDefaults(&raw mut rgb, (*decoder).image);
         rgb.depth = if image.depth > 8 { 16 } else { 8 };
         rgb.format = if alpha {
             AVIF_RGB_FORMAT_RGBA
@@ -121,11 +121,11 @@ fn main() {
         rgb.chromaUpsampling = AVIF_CHROMA_UPSAMPLING_NEAREST;
         rgb.maxThreads = 1;
         assert_eq!(
-            image_api::avifRGBImageAllocatePixels(&raw mut rgb),
+            raw::avifRGBImageAllocatePixels(&raw mut rgb),
             AVIF_RESULT_OK
         );
         assert_eq!(
-            reformat::avifImageYUVToRGB((*decoder).image, &raw mut rgb),
+            raw::avifImageYUVToRGB((*decoder).image, &raw mut rgb),
             AVIF_RESULT_OK,
             "YUV to RGB"
         );
@@ -149,7 +149,7 @@ fn main() {
             i32::from(alpha)
         );
         std::io::stdout().flush().expect("flush");
-        image_api::avifRGBImageFreePixels(&raw mut rgb);
-        read::avifDecoderDestroy(decoder);
+        raw::avifRGBImageFreePixels(&raw mut rgb);
+        raw::avifDecoderDestroy(decoder);
     }
 }

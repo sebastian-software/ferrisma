@@ -5,7 +5,6 @@
 //! lifetime-checked, panic-safe callback ownership for custom [`IoSource`]
 //! readers.
 //!
-//! All existing C ABI symbols and layouts in sibling modules remain untouched.
 //! Every `unsafe` block in this crate's safe wrapper is isolated inside this
 //! module and documented with its safety invariant.
 
@@ -37,7 +36,7 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::ptr::{self, NonNull};
 use std::slice;
 
-use crate::{alpha, avif, c_api, rawdata, read, reformat, scale, types, write};
+use crate::{alpha, avif, rawdata, read, reformat, scale, types, write};
 
 /// Result alias returned by safe libavif operations.
 pub type Result<T> = std::result::Result<T, Error>;
@@ -1748,11 +1747,7 @@ impl Image {
         // SAFETY: `self.raw` is uniquely owned by `self`; `exif_bytes.as_ptr()` is
         // valid for `exif_bytes.len()` bytes.
         let result = unsafe {
-            c_api::avifImageSetMetadataExif(
-                self.raw.as_ptr(),
-                exif_bytes.as_ptr(),
-                exif_bytes.len(),
-            )
+            avif::avifImageSetMetadataExif(self.raw.as_ptr(), exif_bytes.as_ptr(), exif_bytes.len())
         };
         check_result(result)?;
         Ok(self)
@@ -2827,7 +2822,7 @@ impl Drop for CustomIo<'_> {
     }
 }
 
-unsafe extern "C" fn io_read_trampoline(
+unsafe fn io_read_trampoline(
     io: *mut types::avifIO,
     read_flags: u32,
     offset: u64,

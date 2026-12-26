@@ -131,8 +131,8 @@ upstream change.
 
 | Tier | Runs on | Content | Target |
 | --- | --- | --- | --- |
-| Pull request | pull requests touching AVIF (`ci.yml`, `avif-aom-bench-pr.yml`, `avif-aom-golden-c.yml`) | build, `cargo test`, static/provenance checks, safety ratchet, C-confirmed Rust golden outputs (`cargo xtask codecs --codec avif --stage pr`, no C build); informational paired benchmark (`avif-aom-bench-pr.yml`) on hot-path PRs; Linux C reference golden check (`avif-aom-golden-c.yml`) on PRs changing golden records, the divergence allowlist, C patches, or golden tooling | about 10 minutes |
-| Nightly | `main` (`nightly-avif.yml`) | C reference golden check on Linux and macOS plus macOS Rust golden and Release/`checked` Neon kernel tests (`avif-aom-golden-c.yml`); x86 SIMD kernel tests (Release, `checked`, and unoptimized Debug), SIMD/scalar identity corpus, SIMD-vs-original check, and Linux Rust golden (`avif-aom-simd-linux.yml`, moved from per-push to nightly in `8e253d58`, 2026-11-10); `avif-root.yml`, `avif-sharpyuv.yml`, `avif-dav1d.yml` | under 60 minutes per job |
+| Pull request | pull requests touching AVIF (`ci.yml`, `avif-aom-bench-pr.yml`, `avif-aom-golden-c.yml`) | build, `cargo test`, static/provenance checks, safety ratchet, C-confirmed Rust golden outputs (`cargo xtask codecs --codec avif --stage pr`, no C build except the original libavif in the package `oracle` since 2026-12-26); informational paired benchmark (`avif-aom-bench-pr.yml`) on hot-path PRs; Linux C reference golden check (`avif-aom-golden-c.yml`) on PRs changing golden records, the divergence allowlist, C patches, or golden tooling | about 10 minutes |
+| Nightly | `main` (`nightly-avif.yml`) | C reference golden check on Linux and macOS plus macOS Rust golden and Release/`checked` Neon kernel tests (`avif-aom-golden-c.yml`); x86 SIMD kernel tests (Release, `checked`, and unoptimized Debug), SIMD/scalar identity corpus, SIMD-vs-original check, and Linux Rust golden (`avif-aom-simd-linux.yml`, moved from per-push to nightly in `8e253d58`, 2026-11-10); random comparisons with the original libavif, also under AddressSanitizer (job `oracle`, since 2026-12-26 instead of `avif-root.yml`); `avif-sharpyuv.yml`, `avif-dav1d.yml` | under 60 minutes per job |
 | Deep | weekly + pre-RC (`nightly-family.yml`) | live independent C oracles, allocation and worker-creation fault sweeps, and ABI layouts (`avif-aom-translate-linux.yml`, `mode: compile`; see 2026-12-03 amendment) | hours allowed |
 | Reference change | upstream feature port | rebuild the C reference, record golden outputs, review their diff | once per change |
 
@@ -1126,6 +1126,24 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-26 — libavif has no C interface any more, as decided below. Its modules are
+  private; `avif::safe` is the interface, and the hidden module `avif::raw` keeps the few
+  functions that the engine's AVIF packages still call. The compiler now reports dead code
+  in libavif, which showed about 3,700 lines that only the C interface had used. The
+  `c-abi` feature stays in libaom, dav1d and sharpyuv.
+  What tested the port through that interface is removed: the test suite of the original in
+  Release and Debug (`avif-root.yml`), its FuzzTest, MP4Box and ComplianceWarden runs, the
+  comparison of the C layouts, `tools/differential.py`, and `TRANSLATION.json` of libavif,
+  which described the C units that the translation came from. The nightly job `oracle`
+  replaces them: it runs the comparison with the original on Linux x86-64 and ARM64 and on
+  macOS ARM64 with twelve times the cases and a new seed each night, and once more under
+  AddressSanitizer. Three things have no replacement: a second parser (MP4Box,
+  ComplianceWarden) reads the files no longer, FuzzTest no longer mutates files with
+  coverage as a guide, and the parts that only the C interface offers (gain maps, sample
+  transforms, encoding of grids, custom properties) are not compared with the original
+  until they are removed too, which is the next step.
+  `tools/check_aom_golden.py --implementation c` now always builds its own C reference
+  with the original libavif, so it does not need the removed tools.
 - 2026-12-26 — Owner decision: the AVIF packages are libraries for Rust only, so their C
   interface and everything that exists only for it will go, first in libavif. Until now, the
   test suite of the original and its other C programs were the proof that libavif gives the

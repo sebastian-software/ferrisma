@@ -2,6 +2,8 @@
 
 Status: Accepted (finalized 2026-11-26 as a living record, owner decision)
 
+> **2026-12-26: superseded.** Without the C interface of libavif, no C program can be linked with it. The nightly `oracle` job of `nightly-avif.yml` runs the comparison with the original under AddressSanitizer instead, on Linux x86-64 and ARM64 and on macOS ARM64, see [ADR 0059](0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md).
+
 Extend ADR 0009's AddressSanitizer parity to native root profiles. Generate
 each source profile only from the ordinary original C reference. Build a
 separate sanitized C baseline whose 28 libavif units match that reference's

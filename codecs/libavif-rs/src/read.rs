@@ -12,34 +12,27 @@
 #![warn(unused, unsafe_op_in_unsafe_fn, clippy::all)]
 #![allow(clippy::missing_safety_doc)] // See above.
 
-use core::ffi::c_char;
 use core::{mem, ptr};
 
 use crate::avif::avifImageCopy;
 use crate::boxes;
-use crate::c_api::{avifDiagnosticsClearError, status};
 use crate::decode::image_index;
 use crate::decoder::{check_content, destroy_image, Decoder, DecoderData};
 use crate::input::{Input, SharedDiagnostics};
-use crate::io::{avifIOCreateFileReader, avifIOCreateMemoryReader, avifIODestroy};
+use crate::io::{avifIOCreateMemoryReader, avifIODestroy};
 use crate::mem::{avifAlloc, avifFree, try_box};
+use crate::raw_diag::avifDiagnosticsClearError;
 use crate::types::*;
+use crate::utils::status;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifPeekCompatibleFileType"
-)]
-pub unsafe extern "C" fn avifPeekCompatibleFileType(input: *const avifROData) -> avifBool {
+pub unsafe fn avifPeekCompatibleFileType(input: *const avifROData) -> avifBool {
     // SAFETY: the caller guarantees it.
     let data = unsafe { (*input).as_slice() };
     boxes::is_compatible_file(data).into()
 }
 
 /// Returns null if there is no memory.
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDecoderCreate")]
-pub unsafe extern "C" fn avifDecoderCreate() -> *mut avifDecoder {
+pub unsafe fn avifDecoderCreate() -> *mut avifDecoder {
     // SAFETY: zeros are valid for all fields, and the memory has the size of a decoder.
     unsafe {
         let decoder = avifAlloc(size_of::<avifDecoder>()).cast::<avifDecoder>();
@@ -72,9 +65,7 @@ unsafe fn clean_up(decoder: *mut avifDecoder) {
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDecoderDestroy")]
-pub unsafe extern "C" fn avifDecoderDestroy(decoder: *mut avifDecoder) {
+pub unsafe fn avifDecoderDestroy(decoder: *mut avifDecoder) {
     // SAFETY: the reader and the memory belong to the decoder.
     unsafe {
         clean_up(decoder);
@@ -83,9 +74,7 @@ pub unsafe extern "C" fn avifDecoderDestroy(decoder: *mut avifDecoder) {
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDecoderSetSource")]
-pub unsafe extern "C" fn avifDecoderSetSource(
+pub unsafe fn avifDecoderSetSource(
     decoder: *mut avifDecoder,
     source: avifDecoderSource,
 ) -> avifResult {
@@ -97,9 +86,7 @@ pub unsafe extern "C" fn avifDecoderSetSource(
 }
 
 /// The decoder owns `io` from here on. It can be null.
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDecoderSetIO")]
-pub unsafe extern "C" fn avifDecoderSetIO(decoder: *mut avifDecoder, io: *mut avifIO) {
+pub unsafe fn avifDecoderSetIO(decoder: *mut avifDecoder, io: *mut avifIO) {
     // SAFETY: the old reader belongs to the decoder.
     unsafe {
         avifIODestroy((*decoder).io);
@@ -107,12 +94,7 @@ pub unsafe extern "C" fn avifDecoderSetIO(decoder: *mut avifDecoder, io: *mut av
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifDecoderSetIOMemory"
-)]
-pub unsafe extern "C" fn avifDecoderSetIOMemory(
+pub unsafe fn avifDecoderSetIOMemory(
     decoder: *mut avifDecoder,
     data: *const u8,
     size: usize,
@@ -128,30 +110,8 @@ pub unsafe extern "C" fn avifDecoderSetIOMemory(
     AVIF_RESULT_OK
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDecoderSetIOFile")]
-pub unsafe extern "C" fn avifDecoderSetIOFile(
-    decoder: *mut avifDecoder,
-    filename: *const c_char,
-) -> avifResult {
-    // SAFETY: the caller guarantees it.
-    unsafe {
-        let io = avifIOCreateFileReader(filename);
-        if io.is_null() {
-            return AVIF_RESULT_IO_ERROR;
-        }
-        avifDecoderSetIO(decoder, io);
-    }
-    AVIF_RESULT_OK
-}
-
 /// Stores the part of the file that the decoder needs for an image.
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifDecoderNthImageMaxExtent"
-)]
-pub unsafe extern "C" fn avifDecoderNthImageMaxExtent(
+pub unsafe fn avifDecoderNthImageMaxExtent(
     decoder: *const avifDecoder,
     frameIndex: u32,
     outExtent: *mut avifExtent,
@@ -166,9 +126,7 @@ pub unsafe extern "C" fn avifDecoderNthImageMaxExtent(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDecoderParse")]
-pub unsafe extern "C" fn avifDecoderParse(decoder: *mut avifDecoder) -> avifResult {
+pub unsafe fn avifDecoderParse(decoder: *mut avifDecoder) -> avifResult {
     // SAFETY: the caller guarantees it.
     unsafe {
         let mut diag = SharedDiagnostics::new(&raw mut (*decoder).diag);
@@ -207,26 +165,17 @@ unsafe fn with_file<'a>(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDecoderReset")]
-pub unsafe extern "C" fn avifDecoderReset(decoder: *mut avifDecoder) -> avifResult {
+pub unsafe fn avifDecoderReset(decoder: *mut avifDecoder) -> avifResult {
     // SAFETY: the caller guarantees it.
     unsafe { with_file(decoder, AVIF_RESULT_OK, Decoder::reset) }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDecoderNextImage")]
-pub unsafe extern "C" fn avifDecoderNextImage(decoder: *mut avifDecoder) -> avifResult {
+pub unsafe fn avifDecoderNextImage(decoder: *mut avifDecoder) -> avifResult {
     // SAFETY: the caller guarantees it.
     unsafe { with_file(decoder, AVIF_RESULT_NO_CONTENT, Decoder::next_image) }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifDecoderNthImageTiming"
-)]
-pub unsafe extern "C" fn avifDecoderNthImageTiming(
+pub unsafe fn avifDecoderNthImageTiming(
     decoder: *const avifDecoder,
     frameIndex: u32,
     outTiming: *mut avifImageTiming,
@@ -246,12 +195,7 @@ pub unsafe extern "C" fn avifDecoderNthImageTiming(
     AVIF_RESULT_OK
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDecoderNthImage")]
-pub unsafe extern "C" fn avifDecoderNthImage(
-    decoder: *mut avifDecoder,
-    frameIndex: u32,
-) -> avifResult {
+pub unsafe fn avifDecoderNthImage(decoder: *mut avifDecoder, frameIndex: u32) -> avifResult {
     // SAFETY: the caller guarantees it.
     unsafe {
         with_file(decoder, AVIF_RESULT_NO_CONTENT, |decoder| {
@@ -260,38 +204,20 @@ pub unsafe extern "C" fn avifDecoderNthImage(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDecoderIsKeyframe")]
-pub unsafe extern "C" fn avifDecoderIsKeyframe(
-    decoder: *const avifDecoder,
-    frameIndex: u32,
-) -> avifBool {
+pub unsafe fn avifDecoderIsKeyframe(decoder: *const avifDecoder, frameIndex: u32) -> avifBool {
     // SAFETY: the caller guarantees it.
     let data = unsafe { (*decoder).data.as_ref() };
     data.is_some_and(|data| data.tiles.is_keyframe(frameIndex as usize))
         .into()
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifDecoderNearestKeyframe"
-)]
-pub unsafe extern "C" fn avifDecoderNearestKeyframe(
-    decoder: *const avifDecoder,
-    frameIndex: u32,
-) -> u32 {
+pub unsafe fn avifDecoderNearestKeyframe(decoder: *const avifDecoder, frameIndex: u32) -> u32 {
     // SAFETY: the caller guarantees it.
     let data = unsafe { (*decoder).data.as_ref() };
     data.map_or(0, |data| data.tiles.nearest_keyframe(frameIndex))
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifDecoderDecodedRowCount"
-)]
-pub unsafe extern "C" fn avifDecoderDecodedRowCount(decoder: *const avifDecoder) -> u32 {
+pub unsafe fn avifDecoderDecodedRowCount(decoder: *const avifDecoder) -> u32 {
     // SAFETY: the caller guarantees it. The image owns its gain map.
     unsafe {
         let (Some(data), Some(image)) = ((*decoder).data.as_ref(), (*decoder).image.as_ref())
@@ -304,12 +230,7 @@ pub unsafe extern "C" fn avifDecoderDecodedRowCount(decoder: *const avifDecoder)
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDecoderRead")]
-pub unsafe extern "C" fn avifDecoderRead(
-    decoder: *mut avifDecoder,
-    image: *mut avifImage,
-) -> avifResult {
+pub unsafe fn avifDecoderRead(decoder: *mut avifDecoder, image: *mut avifImage) -> avifResult {
     // SAFETY: the caller guarantees it.
     unsafe {
         let mut result = avifDecoderParse(decoder);
@@ -323,9 +244,7 @@ pub unsafe extern "C" fn avifDecoderRead(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDecoderReadMemory")]
-pub unsafe extern "C" fn avifDecoderReadMemory(
+pub unsafe fn avifDecoderReadMemory(
     decoder: *mut avifDecoder,
     image: *mut avifImage,
     data: *const u8,
@@ -335,23 +254,6 @@ pub unsafe extern "C" fn avifDecoderReadMemory(
     unsafe {
         avifDiagnosticsClearError(&raw mut (*decoder).diag);
         match avifDecoderSetIOMemory(decoder, data, size) {
-            AVIF_RESULT_OK => avifDecoderRead(decoder, image),
-            result => result,
-        }
-    }
-}
-
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDecoderReadFile")]
-pub unsafe extern "C" fn avifDecoderReadFile(
-    decoder: *mut avifDecoder,
-    image: *mut avifImage,
-    filename: *const c_char,
-) -> avifResult {
-    // SAFETY: the caller guarantees it.
-    unsafe {
-        avifDiagnosticsClearError(&raw mut (*decoder).diag);
-        match avifDecoderSetIOFile(decoder, filename) {
             AVIF_RESULT_OK => avifDecoderRead(decoder, image),
             result => result,
         }
@@ -409,7 +311,7 @@ mod tests {
             }
         }
 
-        unsafe extern "C" fn decode(
+        unsafe fn decode(
             codec: *mut avifCodec,
             _: *const avifDecodeSample,
             is_alpha: avifBool,
@@ -441,14 +343,14 @@ mod tests {
             AVIF_TRUE
         }
 
-        unsafe extern "C" fn destroy(codec: *mut avifCodec) {
+        unsafe fn destroy(codec: *mut avifCodec) {
             // SAFETY: `create` made the frame.
             unsafe { drop(Box::from_raw((*codec).internal.cast::<Frame>())) };
         }
     }
 
     /// Has data up to the offset that `data` points to.
-    unsafe extern "C" fn read_available(
+    unsafe fn read_available(
         io: *mut avifIO,
         _: u32,
         offset: u64,

@@ -234,7 +234,6 @@ jobs:
       - run: cargo test --locked --offline --release -p ferrisma-libaom --lib --test dispatch_scope --test feature_configs
       - run: cargo run --locked --offline --release -p ferrisma-libaom --example raw_api
       - run: cargo test --locked --offline --release -p ferrisma-libavif --test symbol_isolation
-      - run: cargo test --locked --offline --release -p ferrisma-libavif --features c-abi --test symbol_isolation
       - run: cargo test --locked --offline --release -p ferrisma-avif-read -p ferrisma-avif-write -p ferrisma-avif-adapter --all-targets
       - run: cargo test --locked --offline --release -p ferrisma --all-targets --all-features
       - name: Verify C-confirmed AV1 golden outputs on Windows MSVC

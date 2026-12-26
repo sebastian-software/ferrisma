@@ -187,7 +187,7 @@ impl<'a> GainMapView<'a> {
 
     pub fn check_metadata(&self, diag: &mut SharedDiagnostics) -> Result<(), avifResult> {
         // SAFETY: the gain map and the diagnostics are valid.
-        crate::c_api::check(unsafe { avifGainMapValidateMetadata(self.0, diag.as_ptr()) })
+        crate::utils::check(unsafe { avifGainMapValidateMetadata(self.0, diag.as_ptr()) })
     }
 
     pub fn has_same_metadata(&self, other: GainMapView) -> bool {

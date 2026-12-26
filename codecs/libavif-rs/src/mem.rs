@@ -23,21 +23,15 @@ pub(crate) fn try_box<T>(value: T) -> Option<Box<T>> {
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifAlloc")]
-pub unsafe extern "C" fn avifAlloc(size: usize) -> *mut core::ffi::c_void {
+pub unsafe fn avifAlloc(size: usize) -> *mut core::ffi::c_void {
     if size == 0 {
         return core::ptr::null_mut();
     }
     malloc(size)
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCalloc")]
-pub unsafe extern "C" fn avifCalloc(count: usize, size: usize) -> *mut core::ffi::c_void {
+pub unsafe fn avifCalloc(count: usize, size: usize) -> *mut core::ffi::c_void {
     calloc(count, size)
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifFree")]
-pub unsafe extern "C" fn avifFree(p: *mut core::ffi::c_void) {
+pub unsafe fn avifFree(p: *mut core::ffi::c_void) {
     free(p);
 }

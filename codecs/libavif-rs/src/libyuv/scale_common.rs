@@ -19,20 +19,14 @@ pub const kFilterBilinear: FilterMode = 2;
 pub const kFilterLinear: FilterMode = 1;
 pub const kFilterNone: FilterMode = 0;
 #[inline]
-unsafe extern "C" fn Abs(v: i32) -> i32 {
+unsafe fn Abs(v: i32) -> i32 {
     if v >= 0 {
         v
     } else {
         -v
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScaleRowUp2_Linear_C")]
-pub unsafe extern "C" fn ScaleRowUp2_Linear_C(
-    src_ptr: *const u8,
-    dst_ptr: *mut u8,
-    dst_width: i32,
-) {
+pub unsafe fn ScaleRowUp2_Linear_C(src_ptr: *const u8, dst_ptr: *mut u8, dst_width: i32) {
     let src_width: i32 = dst_width >> 1;
     let mut x: i32 = 0;
     x = 0;
@@ -48,12 +42,7 @@ pub unsafe extern "C" fn ScaleRowUp2_Linear_C(
         x += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_ScaleRowUp2_Bilinear_C"
-)]
-pub unsafe extern "C" fn ScaleRowUp2_Bilinear_C(
+pub unsafe fn ScaleRowUp2_Bilinear_C(
     src_ptr: *const u8,
     src_stride: isize,
     dst_ptr: *mut u8,
@@ -95,16 +84,7 @@ pub unsafe extern "C" fn ScaleRowUp2_Bilinear_C(
         x += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_ScaleRowUp2_Linear_16_C"
-)]
-pub unsafe extern "C" fn ScaleRowUp2_Linear_16_C(
-    src_ptr: *const u16,
-    dst_ptr: *mut u16,
-    dst_width: i32,
-) {
+pub unsafe fn ScaleRowUp2_Linear_16_C(src_ptr: *const u16, dst_ptr: *mut u16, dst_width: i32) {
     let src_width: i32 = dst_width >> 1;
     let mut x: i32 = 0;
     x = 0;
@@ -120,12 +100,7 @@ pub unsafe extern "C" fn ScaleRowUp2_Linear_16_C(
         x += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_ScaleRowUp2_Bilinear_16_C"
-)]
-pub unsafe extern "C" fn ScaleRowUp2_Bilinear_16_C(
+pub unsafe fn ScaleRowUp2_Bilinear_16_C(
     src_ptr: *const u16,
     src_stride: isize,
     dst_ptr: *mut u16,
@@ -167,9 +142,7 @@ pub unsafe extern "C" fn ScaleRowUp2_Bilinear_16_C(
         x += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScaleCols_C")]
-pub unsafe extern "C" fn ScaleCols_C(
+pub unsafe fn ScaleCols_C(
     mut dst_ptr: *mut u8,
     src_ptr: *const u8,
     dst_width: i32,
@@ -190,9 +163,7 @@ pub unsafe extern "C" fn ScaleCols_C(
         *dst_ptr = *src_ptr.offset((x >> 16) as isize);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScaleCols_16_C")]
-pub unsafe extern "C" fn ScaleCols_16_C(
+pub unsafe fn ScaleCols_16_C(
     mut dst_ptr: *mut u16,
     src_ptr: *const u16,
     dst_width: i32,
@@ -213,9 +184,7 @@ pub unsafe extern "C" fn ScaleCols_16_C(
         *dst_ptr = *src_ptr.offset((x >> 16) as isize);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScaleColsUp2_C")]
-pub unsafe extern "C" fn ScaleColsUp2_C(
+pub unsafe fn ScaleColsUp2_C(
     mut dst_ptr: *mut u8,
     mut src_ptr: *const u8,
     dst_width: i32,
@@ -236,9 +205,7 @@ pub unsafe extern "C" fn ScaleColsUp2_C(
         *dst_ptr = *src_ptr;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScaleColsUp2_16_C")]
-pub unsafe extern "C" fn ScaleColsUp2_16_C(
+pub unsafe fn ScaleColsUp2_16_C(
     mut dst_ptr: *mut u16,
     mut src_ptr: *const u16,
     dst_width: i32,
@@ -270,9 +237,7 @@ fn blend(a: i32, b: i32, fraction: i32) -> u8 {
     (a + change) as u8
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScaleFilterCols_C")]
-pub unsafe extern "C" fn ScaleFilterCols_C(
+pub unsafe fn ScaleFilterCols_C(
     mut dst_ptr: *mut u8,
     src_ptr: *const u8,
     dst_width: i32,
@@ -302,9 +267,7 @@ pub unsafe extern "C" fn ScaleFilterCols_C(
         *dst_ptr = blend(a_0, b_0, x & 0xffff);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScaleFilterCols64_C")]
-pub unsafe extern "C" fn ScaleFilterCols64_C(
+pub unsafe fn ScaleFilterCols64_C(
     mut dst_ptr: *mut u8,
     src_ptr: *const u8,
     dst_width: i32,
@@ -335,9 +298,7 @@ pub unsafe extern "C" fn ScaleFilterCols64_C(
         *dst_ptr = blend(a_0, b_0, (x & 0xffff) as i32);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScaleFilterCols_16_C")]
-pub unsafe extern "C" fn ScaleFilterCols_16_C(
+pub unsafe fn ScaleFilterCols_16_C(
     mut dst_ptr: *mut u16,
     src_ptr: *const u16,
     dst_width: i32,
@@ -369,12 +330,7 @@ pub unsafe extern "C" fn ScaleFilterCols_16_C(
             (a_0 + ((x & 0xffff) as i64 * (b_0 as i64 - a_0 as i64) + 0x8000 >> 16) as i32) as u16;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_ScaleFilterCols64_16_C"
-)]
-pub unsafe extern "C" fn ScaleFilterCols64_16_C(
+pub unsafe fn ScaleFilterCols64_16_C(
     mut dst_ptr: *mut u16,
     src_ptr: *const u16,
     dst_width: i32,
@@ -405,13 +361,7 @@ pub unsafe extern "C" fn ScaleFilterCols64_16_C(
         *dst_ptr = (a_0 + ((x & 0xffff) * (b_0 as i64 - a_0 as i64) + 0x8000 >> 16) as i32) as u16;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScaleAddRow_C")]
-pub unsafe extern "C" fn ScaleAddRow_C(
-    mut src_ptr: *const u8,
-    mut dst_ptr: *mut u16,
-    src_width: i32,
-) {
+pub unsafe fn ScaleAddRow_C(mut src_ptr: *const u8, mut dst_ptr: *mut u16, src_width: i32) {
     let mut x: i32 = 0;
     x = 0;
     while x < src_width - 1 {
@@ -428,13 +378,7 @@ pub unsafe extern "C" fn ScaleAddRow_C(
         *fresh4 = (*fresh4 as i32 + *src_ptr as i32) as u16;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScaleAddRow_16_C")]
-pub unsafe extern "C" fn ScaleAddRow_16_C(
-    mut src_ptr: *const u16,
-    mut dst_ptr: *mut u32,
-    src_width: i32,
-) {
+pub unsafe fn ScaleAddRow_16_C(mut src_ptr: *const u16, mut dst_ptr: *mut u32, src_width: i32) {
     let mut x: i32 = 0;
     x = 0;
     while x < src_width - 1 {
@@ -451,9 +395,7 @@ pub unsafe extern "C" fn ScaleAddRow_16_C(
         *fresh7 = (*fresh7).wrapping_add(*src_ptr as u32);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScalePlaneVertical")]
-pub unsafe extern "C" fn ScalePlaneVertical(
+pub unsafe fn ScalePlaneVertical(
     src_height: i32,
     dst_width: i32,
     dst_height: i32,
@@ -468,8 +410,8 @@ pub unsafe extern "C" fn ScalePlaneVertical(
     filtering: FilterMode,
 ) {
     let dst_width_bytes: i32 = dst_width * bpp;
-    let InterpolateRow: Option<unsafe extern "C" fn(*mut u8, *const u8, isize, i32, i32) -> ()> =
-        Some(InterpolateRow_C as unsafe extern "C" fn(*mut u8, *const u8, isize, i32, i32) -> ());
+    let InterpolateRow: Option<unsafe fn(*mut u8, *const u8, isize, i32, i32) -> ()> =
+        Some(InterpolateRow_C as unsafe fn(*mut u8, *const u8, isize, i32, i32) -> ());
     let max_y: i32 = if src_height > 1 {
         ((src_height - 1) << 16) - 1
     } else {
@@ -498,9 +440,7 @@ pub unsafe extern "C" fn ScalePlaneVertical(
         j += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScalePlaneVertical_16")]
-pub unsafe extern "C" fn ScalePlaneVertical_16(
+pub unsafe fn ScalePlaneVertical_16(
     src_height: i32,
     dst_width: i32,
     dst_height: i32,
@@ -515,11 +455,8 @@ pub unsafe extern "C" fn ScalePlaneVertical_16(
     filtering: FilterMode,
 ) {
     let dst_width_words: i32 = dst_width * wpp;
-    let InterpolateRow: Option<unsafe extern "C" fn(*mut u16, *const u16, isize, i32, i32) -> ()> =
-        Some(
-            InterpolateRow_16_C
-                as unsafe extern "C" fn(*mut u16, *const u16, isize, i32, i32) -> (),
-        );
+    let InterpolateRow: Option<unsafe fn(*mut u16, *const u16, isize, i32, i32) -> ()> =
+        Some(InterpolateRow_16_C as unsafe fn(*mut u16, *const u16, isize, i32, i32) -> ());
     let max_y: i32 = if src_height > 1 {
         ((src_height - 1) << 16) - 1
     } else {
@@ -548,9 +485,7 @@ pub unsafe extern "C" fn ScalePlaneVertical_16(
         j += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScaleFilterReduce")]
-pub unsafe extern "C" fn ScaleFilterReduce(
+pub unsafe fn ScaleFilterReduce(
     mut src_width: i32,
     mut src_height: i32,
     dst_width: i32,
@@ -589,19 +524,13 @@ pub unsafe extern "C" fn ScaleFilterReduce(
     }
     filtering
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_FixedDiv_C")]
-pub unsafe extern "C" fn FixedDiv_C(num: i32, div: i32) -> i32 {
+pub unsafe fn FixedDiv_C(num: i32, div: i32) -> i32 {
     (((num as i64) << 16) / div as i64) as i32
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_FixedDiv1_C")]
-pub unsafe extern "C" fn FixedDiv1_C(num: i32, div: i32) -> i32 {
+pub unsafe fn FixedDiv1_C(num: i32, div: i32) -> i32 {
     ((((num as i64) << 16) - 0x10001) / (div - 1) as i64) as i32
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScaleSlope")]
-pub unsafe extern "C" fn ScaleSlope(
+pub unsafe fn ScaleSlope(
     src_width: i32,
     src_height: i32,
     mut dst_width: i32,

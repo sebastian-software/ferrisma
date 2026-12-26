@@ -47,7 +47,7 @@ unsafe extern "C" fn avifDav1dLogCallback(
         ap,
     );
 }
-unsafe extern "C" fn dav1dCodecDestroyInternal(codec: *mut avifCodec) {
+unsafe fn dav1dCodecDestroyInternal(codec: *mut avifCodec) {
     if (*codecInternal(codec)).hasPicture != 0 {
         dav1d_picture_unref(&mut (*codecInternal(codec)).dav1dPicture);
     }
@@ -56,7 +56,7 @@ unsafe extern "C" fn dav1dCodecDestroyInternal(codec: *mut avifCodec) {
     }
     avifFree((*codec).internal as *mut core::ffi::c_void);
 }
-unsafe extern "C" fn dav1dCodecGetNextImage(
+unsafe fn dav1dCodecGetNextImage(
     codec: *mut avifCodec,
     sample: *const avifDecodeSample,
     alpha: avifBool,
@@ -225,21 +225,17 @@ unsafe extern "C" fn dav1dCodecGetNextImage(
     }
     AVIF_TRUE
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecVersionDav1d")]
-pub unsafe extern "C" fn avifCodecVersionDav1d() -> *const core::ffi::c_char {
+pub unsafe fn avifCodecVersionDav1d() -> *const core::ffi::c_char {
     dav1d_version()
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecCreateDav1d")]
-pub unsafe extern "C" fn avifCodecCreateDav1d() -> *mut avifCodec {
+pub unsafe fn avifCodecCreateDav1d() -> *mut avifCodec {
     let codec: *mut avifCodec = avifCalloc(1, size_of::<avifCodec>()) as *mut avifCodec;
     if codec.is_null() {
         return core::ptr::null_mut();
     }
     (*codec).getNextImage = Some(
         dav1dCodecGetNextImage
-            as unsafe extern "C" fn(
+            as unsafe fn(
                 *mut avifCodec,
                 *const avifDecodeSample,
                 avifBool,
@@ -247,9 +243,8 @@ pub unsafe extern "C" fn avifCodecCreateDav1d() -> *mut avifCodec {
                 *mut avifImage,
             ) -> avifBool,
     ) as avifCodecGetNextImageFunc;
-    (*codec).destroyInternal =
-        Some(dav1dCodecDestroyInternal as unsafe extern "C" fn(*mut avifCodec) -> ())
-            as avifCodecDestroyInternalFunc;
+    (*codec).destroyInternal = Some(dav1dCodecDestroyInternal as unsafe fn(*mut avifCodec) -> ())
+        as avifCodecDestroyInternalFunc;
     (*codec).internal =
         avifCalloc(1, size_of::<avifCodecInternal>()) as *mut crate::types::avifCodecInternal;
     if (*codec).internal.is_null() {

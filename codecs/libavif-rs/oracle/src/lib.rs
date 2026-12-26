@@ -14,13 +14,14 @@ extern crate aom as _;
 extern crate dav1d as _;
 extern crate sharpyuv as _;
 
+pub mod c;
 pub mod original;
 pub mod port;
 
 use std::cell::Cell;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 
-use avif::types::avifResult;
+use c::avifResult;
 
 /// The samples of a plane without padding
 pub type Plane = Vec<u16>;

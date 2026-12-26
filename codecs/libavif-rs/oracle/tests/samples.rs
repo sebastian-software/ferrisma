@@ -1,7 +1,7 @@
 //! Conversions between YUV and RGB, premultiplied alpha and scaling
 
 use avif::safe::*;
-use avif::types::{avifRGBImage, AVIF_RESULT_OK};
+use oracle::c::{avifRGBImage, AVIF_RESULT_OK};
 use oracle::original::{self, NO_DIAGNOSTICS};
 use oracle::{assert_often, for_each_case, outcome, port, random_image, Look, Outcome, Random};
 

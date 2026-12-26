@@ -18,7 +18,7 @@
 //! kernels (ADR 0056).
 use std::time::Instant;
 
-use avif::{avif as image_api, rawdata, reformat, types, write};
+use avif::raw;
 
 const AVIF_RESULT_OK: u32 = 0;
 const AVIF_PIXEL_FORMAT_YUV444: u32 = 1;
@@ -151,14 +151,14 @@ fn main() {
         // object is created, used, and destroyed exactly once in this block,
         // and `rgb` outlives the conversion that reads it.
         unsafe {
-            let image = image_api::avifImageCreate(width, height, options.depth, format);
+            let image = raw::avifImageCreate(width, height, options.depth, format);
             assert!(!image.is_null());
             (*image).colorPrimaries = 1;
             (*image).transferCharacteristics = 13;
             (*image).matrixCoefficients = 6;
             (*image).yuvRange = AVIF_RANGE_FULL;
-            let mut rgb_image: types::avifRGBImage = std::mem::zeroed();
-            image_api::avifRGBImageSetDefaults(&raw mut rgb_image, image);
+            let mut rgb_image: raw::avifRGBImage = std::mem::zeroed();
+            raw::avifRGBImageSetDefaults(&raw mut rgb_image, image);
             rgb_image.format = if options.alpha {
                 AVIF_RGB_FORMAT_RGBA
             } else {
@@ -168,26 +168,26 @@ fn main() {
             rgb_image.alphaPremultiplied = 0;
             rgb_image.pixels = rgb.as_mut_ptr();
             rgb_image.rowBytes = width * if options.alpha { 4 } else { 3 };
-            let result = reformat::avifImageRGBToYUV(image, &raw const rgb_image);
+            let result = raw::avifImageRGBToYUV(image, &raw const rgb_image);
             assert_eq!(result, AVIF_RESULT_OK, "avifImageRGBToYUV");
 
-            let encoder = write::avifEncoderCreate();
+            let encoder = raw::avifEncoderCreate();
             assert!(!encoder.is_null());
             (*encoder).quality = options.quality;
             (*encoder).qualityAlpha = options.alpha_quality.unwrap_or(options.quality);
             (*encoder).speed = options.speed;
             (*encoder).maxThreads = options.threads;
             (*encoder).autoTiling = i32::from(options.threads != 1);
-            let mut output: types::avifRWData = std::mem::zeroed();
+            let mut output: raw::avifRWData = std::mem::zeroed();
             let start = Instant::now();
-            let result = write::avifEncoderWrite(encoder, image, &raw mut output);
+            let result = raw::avifEncoderWrite(encoder, image, &raw mut output);
             let elapsed = start.elapsed();
             assert_eq!(result, AVIF_RESULT_OK, "avifEncoderWrite");
             println!("encode_us={} bytes={}", elapsed.as_micros(), output.size);
             last = std::slice::from_raw_parts(output.data, output.size).to_vec();
-            rawdata::avifRWDataFree(&raw mut output);
-            write::avifEncoderDestroy(encoder);
-            image_api::avifImageDestroy(image);
+            raw::avifRWDataFree(&raw mut output);
+            raw::avifEncoderDestroy(encoder);
+            raw::avifImageDestroy(image);
         }
     }
     std::fs::write(&options.output, last).expect("write output");
@@ -204,7 +204,7 @@ fn rtcd_selection() -> &'static str {
     extern "C" {
         // RTCD pointer defined by the translated av1_rtcd.c (aom_ports/arm.h
         // dispatch); only its address value is read.
-        #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_quantize_fp")]
+        #[link_name = "ferrisma_av1_highbd_quantize_fp"]
         static av1_highbd_quantize_fp: usize;
     }
     // SAFETY: setup_rtcd_internal() assigned the pointer during encoder
@@ -227,12 +227,9 @@ fn rtcd_selection() -> &'static str {
     extern "C" {
         // RTCD pointers defined by the translated av1_rtcd.c (aom_ports/x86.h
         // dispatch); only their address values are read.
-        #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_block_error")]
+        #[link_name = "ferrisma_av1_block_error"]
         static av1_block_error: usize;
-        #[cfg_attr(
-            not(feature = "c-abi"),
-            link_name = "ferrisma_av1_filter_intra_predictor"
-        )]
+        #[link_name = "ferrisma_av1_filter_intra_predictor"]
         static av1_filter_intra_predictor: usize;
     }
     // SAFETY: setup_rtcd_internal() assigned the pointers during encoder

@@ -13,9 +13,7 @@
 
 use crate::libyuv::row_common::CopyRow_C;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_CopyPlane")]
-pub unsafe extern "C" fn CopyPlane(
+pub unsafe fn CopyPlane(
     mut src_y: *const u8,
     mut src_stride_y: i32,
     mut dst_y: *mut u8,
@@ -24,8 +22,8 @@ pub unsafe extern "C" fn CopyPlane(
     mut height: i32,
 ) {
     let mut y: i32 = 0;
-    let CopyRow: Option<unsafe extern "C" fn(*const u8, *mut u8, i32) -> ()> =
-        Some(CopyRow_C as unsafe extern "C" fn(*const u8, *mut u8, i32) -> ());
+    let CopyRow: Option<unsafe fn(*const u8, *mut u8, i32) -> ()> =
+        Some(CopyRow_C as unsafe fn(*const u8, *mut u8, i32) -> ());
     if width <= 0 || height == 0 {
         return;
     }
@@ -51,9 +49,7 @@ pub unsafe extern "C" fn CopyPlane(
         y += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_CopyPlane_16")]
-pub unsafe extern "C" fn CopyPlane_16(
+pub unsafe fn CopyPlane_16(
     src_y: *const u16,
     src_stride_y: i32,
     dst_y: *mut u16,

@@ -18,24 +18,20 @@ use core::{mem, ptr};
 use crate::avif::{
     avifCodecSpecificOptionsCreate, avifCodecSpecificOptionsDestroy, avifCodecSpecificOptionsSet,
 };
-use crate::c_api::{avifDiagnosticsClearError, status};
 use crate::cells::Cells;
 use crate::encoder::{tile_configuration, Encoder, EncoderData};
 use crate::finish::{finish, FileSettings};
 use crate::input::SharedDiagnostics;
 use crate::mem::{avifAlloc, avifFree, try_box};
+use crate::raw_diag::avifDiagnosticsClearError;
 use crate::rawdata::{avifRWDataFree, avifRWDataSet, GrowableBuffer};
 use crate::source::ImageView;
 use crate::stream::Writer;
 use crate::types::*;
+use crate::utils::status;
 use crate::utils::{avifArrayCreate, avifArrayDestroy, avifArrayPop, avifArrayPush};
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifSetTileConfiguration"
-)]
-pub unsafe extern "C" fn avifSetTileConfiguration(
+pub unsafe fn avifSetTileConfiguration(
     threads: i32,
     width: u32,
     height: u32,
@@ -51,12 +47,7 @@ pub unsafe extern "C" fn avifSetTileConfiguration(
 }
 
 /// Returns null if there is no memory.
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifCodecEncodeOutputCreate"
-)]
-pub unsafe extern "C" fn avifCodecEncodeOutputCreate() -> *mut avifCodecEncodeOutput {
+pub unsafe fn avifCodecEncodeOutputCreate() -> *mut avifCodecEncodeOutput {
     // SAFETY: the memory has the size of an output, whose array gets its values here.
     unsafe {
         let output = avifAlloc(size_of::<avifCodecEncodeOutput>()).cast::<avifCodecEncodeOutput>();
@@ -74,12 +65,7 @@ pub unsafe extern "C" fn avifCodecEncodeOutputCreate() -> *mut avifCodecEncodeOu
 }
 
 /// Copies the data of a sample.
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifCodecEncodeOutputAddSample"
-)]
-pub unsafe extern "C" fn avifCodecEncodeOutputAddSample(
+pub unsafe fn avifCodecEncodeOutputAddSample(
     encodeOutput: *mut avifCodecEncodeOutput,
     data: *const u8,
     len: usize,
@@ -102,12 +88,7 @@ pub unsafe extern "C" fn avifCodecEncodeOutputAddSample(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifCodecEncodeOutputDestroy"
-)]
-pub unsafe extern "C" fn avifCodecEncodeOutputDestroy(encodeOutput: *mut avifCodecEncodeOutput) {
+pub unsafe fn avifCodecEncodeOutputDestroy(encodeOutput: *mut avifCodecEncodeOutput) {
     // SAFETY: the samples and their data belong to the output.
     unsafe {
         let samples = &raw mut (*encodeOutput).samples;
@@ -120,9 +101,7 @@ pub unsafe extern "C" fn avifCodecEncodeOutputDestroy(encodeOutput: *mut avifCod
 }
 
 /// Returns null if there is no memory.
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifEncoderCreate")]
-pub unsafe extern "C" fn avifEncoderCreate() -> *mut avifEncoder {
+pub unsafe fn avifEncoderCreate() -> *mut avifEncoder {
     const NOT_SCALED: avifFraction = avifFraction { n: 1, d: 1 };
 
     // SAFETY: zeros are valid for all fields, and the memory has the size of an encoder.
@@ -160,9 +139,7 @@ pub unsafe extern "C" fn avifEncoderCreate() -> *mut avifEncoder {
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifEncoderDestroy")]
-pub unsafe extern "C" fn avifEncoderDestroy(encoder: *mut avifEncoder) {
+pub unsafe fn avifEncoderDestroy(encoder: *mut avifEncoder) {
     // SAFETY: the data and the options belong to the encoder. The data comes from a box, and
     // its codecs have pointers to the options.
     unsafe {
@@ -177,29 +154,13 @@ pub unsafe extern "C" fn avifEncoderDestroy(encoder: *mut avifEncoder) {
 }
 
 /// A `value` of null removes the option.
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifEncoderSetCodecSpecificOption"
-)]
-pub unsafe extern "C" fn avifEncoderSetCodecSpecificOption(
+pub unsafe fn avifEncoderSetCodecSpecificOption(
     encoder: *mut avifEncoder,
     key: *const c_char,
     value: *const c_char,
 ) -> avifResult {
     // SAFETY: the options belong to the encoder. The caller guarantees the rest.
     unsafe { avifCodecSpecificOptionsSet((*encoder).csOptions, key, value) }
-}
-
-/// The size of the gain map in the file, after [`avifEncoderFinish`].
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifEncoderGetGainMapSizeBytes"
-)]
-pub unsafe extern "C" fn avifEncoderGetGainMapSizeBytes(encoder: *mut avifEncoder) -> usize {
-    // SAFETY: the data belongs to the encoder.
-    unsafe { (*(*encoder).data).gain_map_size }
 }
 
 /// Adds an image that has `columns` times `rows` cells.
@@ -222,9 +183,7 @@ unsafe fn add_image(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifEncoderAddImage")]
-pub unsafe extern "C" fn avifEncoderAddImage(
+pub unsafe fn avifEncoderAddImage(
     encoder: *mut avifEncoder,
     image: *const avifImage,
     durationInTimescales: u64,
@@ -243,43 +202,8 @@ pub unsafe extern "C" fn avifEncoderAddImage(
     }
 }
 
-/// `cellImages` has the cells of the first row, then those of the second one, and so on.
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifEncoderAddImageGrid"
-)]
-pub unsafe extern "C" fn avifEncoderAddImageGrid(
-    encoder: *mut avifEncoder,
-    gridCols: u32,
-    gridRows: u32,
-    cellImages: *const *const avifImage,
-    mut addImageFlags: avifAddImageFlags,
-) -> avifResult {
-    // SAFETY: the caller guarantees it.
-    unsafe {
-        avifDiagnosticsClearError(&raw mut (*encoder).diag);
-        // The number of references from an item to others has 16 bits in the file.
-        let sizes = 1..=256;
-        if !sizes.contains(&gridCols) || !sizes.contains(&gridRows) || gridCols * gridRows > 65535 {
-            return AVIF_RESULT_INVALID_IMAGE_GRID;
-        }
-        if (*encoder).extraLayerCount == 0 {
-            // There are no sequences of grids.
-            addImageFlags |= AVIF_ADD_IMAGE_FLAG_SINGLE;
-        }
-        let grid = (gridCols, gridRows);
-        status(add_image(encoder, grid, cellImages, 1, addImageFlags))
-    }
-}
-
 /// Replaces the content of `output`.
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifEncoderFinish")]
-pub unsafe extern "C" fn avifEncoderFinish(
-    encoder: *mut avifEncoder,
-    output: *mut avifRWData,
-) -> avifResult {
+pub unsafe fn avifEncoderFinish(encoder: *mut avifEncoder, output: *mut avifRWData) -> avifResult {
     // SAFETY: the caller guarantees it. The data belongs to the encoder.
     unsafe {
         let mut diag = SharedDiagnostics::new(&raw mut (*encoder).diag);
@@ -296,9 +220,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
 }
 
 /// Makes a file with only one image.
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifEncoderWrite")]
-pub unsafe extern "C" fn avifEncoderWrite(
+pub unsafe fn avifEncoderWrite(
     encoder: *mut avifEncoder,
     image: *const avifImage,
     output: *mut avifRWData,

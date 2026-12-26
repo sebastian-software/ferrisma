@@ -12,13 +12,13 @@ use core::ptr::{self, NonNull};
 use core::slice;
 
 use crate::avif::{avifCodecCreate, avifCodecDestroy, avifCodecName, avifCodecTypeFromChoice};
-use crate::c_api::check;
 use crate::image::Image;
 use crate::input::{Sample, SharedDiagnostics};
 use crate::rawdata::slice_from_raw;
 use crate::source::ImageView;
 use crate::tiles::{is_alpha, Tile};
 use crate::types::*;
+use crate::utils::check;
 use crate::write::{avifCodecEncodeOutputCreate, avifCodecEncodeOutputDestroy};
 
 /// The settings that a codec gets before each image.

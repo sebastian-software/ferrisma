@@ -49,25 +49,15 @@ jobs:
       run: |
         test "$(uname -m)" = x86_64
         sudo apt-get update
-        sudo apt-get install -y clang-16 llvm-16 ninja-build pkg-config python3-venv cmake libpng-dev libjpeg-dev libxml2-dev
+        sudo apt-get install -y clang-16 ninja-build cmake
     - name: Prepare macOS ARM64 reference tools
       if: matrix.runner == 'macos-26'
       run: |
         test "$(uname -m)" = arm64
-        for tool in cmake ninja pkg-config libpng jpeg-turbo libxml2; do
+        for tool in cmake ninja; do
           brew list --formula "$tool" >/dev/null 2>&1 || brew install "$tool"
         done
-        echo "PKG_CONFIG_PATH=$(brew --prefix libxml2)/lib/pkgconfig" >> "$GITHUB_ENV"
-    - name: Install Meson for the dav1d reference
-      run: |
-        python3 -m venv build/root-tools
-        build/root-tools/bin/python -m pip install meson==1.7.2
-        echo "$GITHUB_WORKSPACE/codecs/libavif-rs/build/root-tools/bin" >> "$GITHUB_PATH"
-    - name: Build the original C references of root parity validation
-      run: |
-        python3 tools/root_pipeline.py --phase references --profile release \
-          --tier smoke --jobs 4
-    - name: Compare C reference output with the golden record
+    - name: Build the original C libraries and compare their output with the golden record
       run: |
         python3 tools/check_aom_golden.py --implementation c \
           --output "build/aom-golden-c-${{ startsWith(matrix.runner, 'macos-') && 'macos' || 'linux' }}.json"
@@ -76,10 +66,7 @@ jobs:
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: aom-golden-c-${{ startsWith(matrix.runner, 'macos-') && 'macos' || 'linux' }}
-        path: |
-          codecs/libavif-rs/build/aom-golden-c-*.json
-          codecs/libavif-rs/build/aom-native-release/reference-profile.json
-          codecs/libavif-rs/build/root-references-*/reference-profile.json
+        path: codecs/libavif-rs/build/aom-golden-c-*.json
         if-no-files-found: ignore
     defaults:
       run:

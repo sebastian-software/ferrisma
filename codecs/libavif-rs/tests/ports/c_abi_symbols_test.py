@@ -122,7 +122,8 @@ class CAbiSymbolsTest(unittest.TestCase):
     def test_owned_sources_name_every_symbol_after_its_item(self):
         paths = [path for path in sorted(ROOT.rglob('*.rs'))
                  # `oracle` declares the functions of the original C library on purpose.
-                 if path.relative_to(ROOT).parts[0] not in ('build', 'oracle', 'target', 'tools', 'upstream')
+                 # The package of `examples` has no `c-abi` feature, so they link one name.
+                 if path.relative_to(ROOT).parts[0] not in ('build', 'examples', 'oracle', 'target', 'tools', 'upstream')
                  # It defines and links the unprefixed names on purpose.
                  and path != ROOT / 'tests/symbol_isolation.rs']
         exports, linked = set(), 0
@@ -133,7 +134,7 @@ class CAbiSymbolsTest(unittest.TestCase):
             for item, kinds, _ in symbol_items(source).values():
                 linked += 'link' in kinds
                 exports |= {item} if 'export' in kinds else set()
-        self.assertGreater(len(exports), 4500)
+        self.assertGreater(len(exports), 4300)
         # Not the count itself: it falls when modules call each other directly.
         self.assertGreater(linked, 700)
         self.assertEqual([name for name in exports if is_external(name)], [])

@@ -2,6 +2,8 @@
 
 Status: Accepted (finalized 2026-11-26 as a living record, owner decision)
 
+> **2026-12-26: superseded.** The C interface of libavif is removed, and with it the test suites of the original that ran against the port, `tools/root_pipeline.py`, and `avif-root.yml`. The package `oracle` compares each target with the original instead, see [ADR 0059](0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md).
+
 Extend the verified macOS ARM64 root pipeline to GNU Linux x86-64 first, then
 Windows x86-64. Generate isolated profiles from each native original C build,
 with matching Debug/Release preprocessing, pinned dependencies, and unchanged

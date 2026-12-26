@@ -12,9 +12,8 @@ This check builds no C library and fits the pull-request tier.
 Next to each Rust output, the record holds `c_reference_sha256`: the output
 of the C reference for the same case. `--implementation c` links
 `tools/encode_still.c`, which makes the same libavif calls, to the original
-libavif, portable libaom (`_c` functions only) and SharpYUV builds of root
-parity validation (`tools/root_pipeline.py --phase references`) and compares
-its outputs with that field. A case is C-confirmed when `c_reference_sha256`
+libavif and portable libaom (`_c` functions only), which it builds in a
+temporary directory, and compares its outputs with that field. A case is C-confirmed when `c_reference_sha256`
 is present and equals `avif_sha256`. Both Rust and C check modes fail closed
 on any unconfirmed or diverging case unless that case is explicitly listed in
 the reviewed divergence allowlist
@@ -71,7 +70,7 @@ GOLDEN = ROOT / 'crates/aom/golden'
 DEFAULT_ALLOWLIST = GOLDEN / 'c-divergence-allowlist.txt'
 RECORDED_FROM = ('avif_sha256: the Rust port (crates/aom, frozen libaom 3.15.2 translation) through the '
                  'root libavif port. c_reference_sha256: the C reference (tools/encode_still.c linked to the '
-                 'original libavif, portable libaom, and SharpYUV builds of root parity validation; see '
+                 'original libavif and portable libaom; see '
                  'c_reference). A case is C-confirmed when both hashes are equal.')
 
 
@@ -370,80 +369,16 @@ def relative(path):
     return str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path)
 
 
-def build_c_encoder(args, native, triple, applied_patches=None):
-    """Link tools/encode_still.c to the original C reference that root parity
-    validation builds (`tools/root_pipeline.py --phase references`)."""
-    if args.c_references is None and triple is None:
-        raise SystemExit(
-            'No default C reference triple is defined for this host profile; '
-            'pass --c-references explicitly or run --implementation c on macOS ARM64 or GNU Linux.'
-        )
-    baseline = (args.c_baseline or ROOT / f'build/root-c-{native}-release-default').resolve()
-    aom = (args.c_aom or ROOT / 'build/aom-native-release').resolve()
-    references = (args.c_references or ROOT / f'build/root-references-{triple}-release').resolve()
-    libavif = sorted(path for path in baseline.rglob('libavif.a') if '_deps' not in path.parts)
-    if not libavif:
-        libavif = sorted(path for path in baseline.rglob('libavif_internal.a') if '_deps' not in path.parts)
-    if len(libavif) != 1:
-        raise SystemExit(f'Expected one C libavif baseline archive under {baseline}, found {len(libavif)}')
-    profile = json.loads((aom / 'reference-profile.json').read_text())
-    if (profile['profile'] != 'release' or '-DAOM_TARGET_CPU=generic' not in profile['options']
-            or '-ffp-contract=off' not in profile['c_flags'].split()):
-        raise SystemExit('The C golden reference requires the noncontracting portable Release libaom reference')
-    recorded_patches = profile.get('applied_patches', [])
-    if applied_patches is not None and recorded_patches != applied_patches:
-        raise SystemExit(
-            f'Prebuilt C libaom reference at {aom} has applied_patches={recorded_patches}, '
-            f'expected {applied_patches}; rebuild with --rebuild-c-ref or omit --c-aom.'
-        )
-    archives = [libavif[0], aom / 'libaom.a']
-    archives += [path for path in (references / 'dav1d/src/libdav1d.a', references / 'sharpyuv/libsharpyuv.a')
-                 if path.exists()]
-    compiler = os.environ.get('CC', 'cc')
-    binary = ROOT / 'build/aom-golden/encode_still_c'
-    binary.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run([compiler, '-O2', '-ffp-contract=off', '-I', ROOT / 'upstream/libavif/include',
-                    ROOT / 'tools/encode_still.c', *archives, '-lm', '-lpthread', '-o', binary],
-                   check=True)
-    cache = baseline / 'CMakeCache.txt'
-    options = {}
-    if cache.exists():
-        for line in cache.read_text().splitlines():
-            name = line.split(':', 1)[0]
-            if name.startswith(('AVIF_CODEC_', 'AVIF_LIB')) and '-' not in name and '=' in line:
-                options[name] = line.split('=', 1)[1]
-    provenance = dict(
-        harness='tools/encode_still.c', harness_sha256=digest_file(ROOT / 'tools/encode_still.c'),
-        archives={relative(path): digest_file(path) for path in archives},
-        libavif_options=options,
-        libaom=dict(options=profile['options'], c_flags=profile['c_flags'], compiler=profile['compiler'],
-                    config_sha256=profile['config_sha256']),
-        applied_patches=recorded_patches if applied_patches is None else list(applied_patches),
-        compiler=tool_version([compiler, '--version']).splitlines()[0],
-        host=dict(system=platform.platform(), machine=platform.machine()),
-        evidence=evidence(),
-    )
-    return binary, provenance
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--implementation', choices=['rust', 'c'], default=None,
                         help='Encode with the Rust port (default) or with the C reference '
-                             '(implied when --patches-dir or --rebuild-c-ref is given)')
+                             '(implied when --patches-dir is given)')
     parser.add_argument('--binary', type=Path, help='Use an already built encoder')
-    parser.add_argument('--c-baseline', type=Path,
-                        help='C libavif baseline build (default: build/root-c-<os>-release-default)')
-    parser.add_argument('--c-aom', type=Path, help='C libaom reference (default: build/aom-native-release)')
-    parser.add_argument('--c-references', type=Path,
-                        help='dav1d and SharpYUV references (default: build/root-references-<target>-release)')
     parser.add_argument('--patches-dir', type=Path,
                         help='Ordered C patch series for the libaom C reference '
                              '(default: crates/aom/patches; implies --implementation c if omitted)')
-    parser.add_argument('--rebuild-c-ref', action='store_true',
-                        help='Build an isolated portable C reference (libaom + libavif + encode_still_c) '
-                             'in a temporary directory on top of the pinned libaom 3.15.2 snapshot')
     parser.add_argument('--jobs', type=int, default=os.cpu_count() or 4,
                         help='Parallel build jobs when building an isolated C reference')
     parser.add_argument('--diff-golden', action='store_true',
@@ -462,8 +397,8 @@ def main():
                         help='With --record: replace outputs that changed on purpose (a reviewed diff)')
     parser.add_argument('--output', type=Path, help='Also write the observed report here')
     args = parser.parse_args()
-    if args.implementation == 'rust' and (args.patches_dir is not None or args.rebuild_c_ref):
-        parser.error('--patches-dir and --rebuild-c-ref apply only to --implementation c')
+    if args.implementation == 'rust' and args.patches_dir is not None:
+        parser.error('--patches-dir applies only to --implementation c')
     if args.jobs < 1:
         parser.error('--jobs must be positive')
     allowlist_path = args.allowlist
@@ -474,15 +409,9 @@ def main():
     implementation = (
         args.implementation
         if args.implementation is not None
-        else ('c' if (args.patches_dir is not None or args.rebuild_c_ref) else 'rust')
+        else ('c' if args.patches_dir is not None else 'rust')
     )
     profile = host_profile('release')
-    native = profile.split('-')[0]
-    triple = {
-        'macos-aarch64-release': 'aarch64-apple-darwin',
-        'linux-x86_64-release': 'x86_64-unknown-linux-gnu',
-        'linux-aarch64-release': 'aarch64-unknown-linux-gnu',
-    }.get(profile)
     golden_path = golden_file(profile, args.golden)
     reference = implementation == 'c'
 
@@ -496,22 +425,15 @@ def main():
                 raise SystemExit(str(error)) from error
             applied_patches = aom_c_patches.provenance_entries(patches)
             if binary is None:
-                need_isolated_build = (
-                    args.rebuild_c_ref
-                    or (args.c_aom is None and (bool(patches) or args.patches_dir is not None))
-                )
-                if need_isolated_build:
-                    tmp_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='aom-c-ref-')))
-                    try:
-                        built = aom_c_patches.build_patched_c_reference(
-                            patches, tmp_dir, jobs=args.jobs
-                        )
-                    except aom_c_patches.PatchError as error:
-                        raise SystemExit(str(error)) from error
-                    binary = built['binary']
-                    provenance = built['provenance']
-                else:
-                    binary, provenance = build_c_encoder(args, native, triple, applied_patches=applied_patches)
+                tmp_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='aom-c-ref-')))
+                try:
+                    built = aom_c_patches.build_patched_c_reference(
+                        patches, tmp_dir, jobs=args.jobs
+                    )
+                except aom_c_patches.PatchError as error:
+                    raise SystemExit(str(error)) from error
+                binary = built['binary']
+                provenance = built['provenance']
             else:
                 provenance = dict(harness='tools/encode_still.c', binary=relative(binary),
                                   applied_patches=applied_patches,

@@ -9,7 +9,7 @@
 //! skipped, and the test asserts how many files decoded so a shrinking
 //! corpus cannot pass silently.
 
-use super::{Codec, Decoder, ImageInfo, ReadError, Samples, types};
+use super::{Codec, Decoder, ImageInfo, ReadError, Samples, raw};
 use std::path::{Path, PathBuf};
 
 const MAX_PIXELS: u64 = 100_000_000;
@@ -62,10 +62,10 @@ fn try_planes_with(bytes: &[u8], codec: Codec, threads: u32) -> Result<DecodedPl
         let image = &*image;
         let sample_bytes = if image.depth > 8 { 2 } else { 1 };
         let (shift_x, shift_y, chroma) = match image.yuvFormat {
-            types::AVIF_PIXEL_FORMAT_YUV444 => (0, 0, true),
-            types::AVIF_PIXEL_FORMAT_YUV422 => (1, 0, true),
-            types::AVIF_PIXEL_FORMAT_YUV420 => (1, 1, true),
-            types::AVIF_PIXEL_FORMAT_YUV400 => (0, 0, false),
+            raw::AVIF_PIXEL_FORMAT_YUV444 => (0, 0, true),
+            raw::AVIF_PIXEL_FORMAT_YUV422 => (1, 0, true),
+            raw::AVIF_PIXEL_FORMAT_YUV420 => (1, 1, true),
+            raw::AVIF_PIXEL_FORMAT_YUV400 => (0, 0, false),
             other => panic!("unexpected YUV format {other}"),
         };
         let plane = |data: *mut u8, row_bytes: u32, width: u32, height: u32| -> Vec<u8> {

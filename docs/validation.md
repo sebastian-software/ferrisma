@@ -39,8 +39,9 @@ upstream provenance (`cargo xtask provenance`), the license inventory, port tool
 unit tests, and the `cargo xtask aom-unsafe` safety ratchet (accepting
 `--base <rev>` to compare against a base commit; the legacy C2Rust replay lock
 was retired under `#627`, see [libavif-rs ADR 0059](../codecs/libavif-rs/docs/adr/0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md)).
-The PR stage checks retained fixtures and provenance;
-it does not build a live C/C++ oracle. Do not run `--all-features` across the
+The PR stage checks retained fixtures and provenance. For `avif`, it also builds
+the original libavif and compares random cases with it (package `oracle`); it
+builds no other live C/C++ oracle. Do not run `--all-features` across the
 entire workspace; use scoped package checks for the engine, adapters, and
 [codec components](codecs.md#checks). The workspace AVIF reader and encoder
 share the same port and can link together
@@ -75,17 +76,16 @@ runner gates on Linux plus NEON photograph gates on Linux ARM64 and macOS,
 with the full macOS scalar/sanitized/audit matrices opt-in via `macos_full`,
 [JXL's Rust sanitizers, Miri, cross-target C ABI matrix, and direct fuzz smoke](../.github/workflows/jxl-sanitizers.yml)
 in `full` mode, AVIF's complete Linux libaom compile run with the independent
-C oracles, fault sweeps and ABI layouts plus extra macOS root feature and ASan
-variants, [AVIF's extended sanitizers including MSan](../.github/workflows/avif-sanitizers.yml)
-in `full` mode, [AVIF's upstream Google FuzzTest suite](../.github/workflows/avif-fuzztest.yml),
-[AVIF's upstream MP4Box golden box-dump suite](../.github/workflows/avif-mp4box-golden.yml),
-[AVIF's ComplianceWarden bitstream-conformance suite](../.github/workflows/avif-compliance-warden.yml),
-and the M1 fuzz campaign).
-The five codec sanitizer, fuzz, golden, and conformance workflows are invoked
+C oracles, fault sweeps and ABI layouts, [AVIF's extended sanitizers including MSan](../.github/workflows/avif-sanitizers.yml)
+in `full` mode, and the M1 fuzz campaign). The nightly also compares `avif::safe`
+with the original libavif on random inputs, once normally and once under
+AddressSanitizer (job `oracle` in
+[`nightly-avif.yml`](../.github/workflows/nightly-avif.yml)).
+The two codec sanitizer workflows are invoked
 through [`nightly-family.yml`](../.github/workflows/nightly-family.yml) when
 `tier: deep` rather than running on standalone Sunday crons, so both D5 issue
 reporting and the release gate cover them; they also run path-scoped on pull
-requests touching their port sources (with bounded `smoke` mode for sanitizers
+requests touching their port sources (with bounded `smoke` mode
 and AVIF's `linux-msan-deep` job reserved for deep and manual dispatch runs)
 and retain `workflow_dispatch` for targeted debugging.
 The nightly and the deep

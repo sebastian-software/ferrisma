@@ -26,7 +26,7 @@ use aom::raw::{
     aom_codec_set_option, aom_img_alloc, aom_img_free, AOM_CODEC_USE_HIGHBITDEPTH,
     AOM_ENCODER_ABI_VERSION, AOM_IMG_FMT_I420, AOM_USAGE_ALL_INTRA,
 };
-use avif::{avif as image_api, rawdata, reformat, types, write};
+use avif::raw;
 
 const AVIF_RESULT_OK: u32 = 0;
 const AVIF_PIXEL_FORMAT_YUV444: u32 = 1;
@@ -208,11 +208,11 @@ fn peak_rss_mib() -> f64 {
     0.0
 }
 
-struct OwnedImage(*mut types::avifImage);
+struct OwnedImage(*mut raw::avifImage);
 impl Drop for OwnedImage {
     fn drop(&mut self) {
         // SAFETY: uniquely owned image created by `avifImageCreate`.
-        unsafe { image_api::avifImageDestroy(self.0) };
+        unsafe { raw::avifImageDestroy(self.0) };
     }
 }
 
@@ -224,20 +224,20 @@ fn make_yuv_image(w: u32, h: u32, rgb: &[u8], depth: u32, yuv444: bool) -> Owned
     };
     // SAFETY: valid libavif C ABI sequence; `rgb` lives through `avifImageRGBToYUV`.
     unsafe {
-        let img = image_api::avifImageCreate(w, h, depth, fmt);
+        let img = raw::avifImageCreate(w, h, depth, fmt);
         assert!(!img.is_null());
         (*img).colorPrimaries = 1;
         (*img).transferCharacteristics = 13;
         (*img).matrixCoefficients = 6;
         (*img).yuvRange = AVIF_RANGE_FULL;
-        let mut rgb_img: types::avifRGBImage = std::mem::zeroed();
-        image_api::avifRGBImageSetDefaults(&raw mut rgb_img, img);
+        let mut rgb_img: raw::avifRGBImage = std::mem::zeroed();
+        raw::avifRGBImageSetDefaults(&raw mut rgb_img, img);
         rgb_img.format = AVIF_RGB_FORMAT_RGB;
         rgb_img.depth = 8;
         rgb_img.alphaPremultiplied = 0;
         rgb_img.pixels = rgb.as_ptr().cast_mut();
         rgb_img.rowBytes = w * 3;
-        let res = reformat::avifImageRGBToYUV(img, &raw const rgb_img);
+        let res = raw::avifImageRGBToYUV(img, &raw const rgb_img);
         assert_eq!(res, AVIF_RESULT_OK, "avifImageRGBToYUV failed");
         OwnedImage(img)
     }
@@ -275,9 +275,9 @@ fn bench_encode(
     for r in 0..reps {
         // SAFETY: valid `avifEncoder` and `OwnedImage` lifecycle.
         unsafe {
-            let enc = write::avifEncoderCreate();
+            let enc = raw::avifEncoderCreate();
             assert!(!enc.is_null());
-            (*enc).codecChoice = types::AVIF_CODEC_CHOICE_AOM;
+            (*enc).codecChoice = raw::AVIF_CODEC_CHOICE_AOM;
             (*enc).quality = quality;
             (*enc).qualityAlpha = quality;
             (*enc).speed = speed;
@@ -302,12 +302,12 @@ fn bench_encode(
                 } else {
                     CStr::from_bytes_with_nul(b"0\0").unwrap()
                 };
-                let res = write::avifEncoderSetCodecSpecificOption(enc, key.as_ptr(), val.as_ptr());
+                let res = raw::avifEncoderSetCodecSpecificOption(enc, key.as_ptr(), val.as_ptr());
                 assert_eq!(res, AVIF_RESULT_OK, "set row-mt failed");
             }
-            let mut output: types::avifRWData = std::mem::zeroed();
+            let mut output: raw::avifRWData = std::mem::zeroed();
             let t0 = Instant::now();
-            let res = write::avifEncoderWrite(enc, img.0, &raw mut output);
+            let res = raw::avifEncoderWrite(enc, img.0, &raw mut output);
             let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
             assert_eq!(res, AVIF_RESULT_OK, "avifEncoderWrite failed: {res}");
             let slice = std::slice::from_raw_parts(output.data, output.size);
@@ -329,8 +329,8 @@ fn bench_encode(
             if keep_bytes && r + 1 == reps {
                 last_bytes = slice.to_vec();
             }
-            rawdata::avifRWDataFree(&raw mut output);
-            write::avifEncoderDestroy(enc);
+            raw::avifRWDataFree(&raw mut output);
+            raw::avifEncoderDestroy(enc);
             times_ms.push(elapsed_ms);
         }
     }
@@ -476,7 +476,7 @@ fn run_tiling(
         let (auto_cols, auto_rows) = unsafe {
             let mut rows_log2 = 0;
             let mut cols_log2 = 0;
-            write::avifSetTileConfiguration(8, w, h, &raw mut rows_log2, &raw mut cols_log2);
+            raw::avifSetTileConfiguration(8, w, h, &raw mut rows_log2, &raw mut cols_log2);
             (1 << cols_log2, 1 << rows_log2)
         };
         let auto_grid = format!("{auto_cols}x{auto_rows}");

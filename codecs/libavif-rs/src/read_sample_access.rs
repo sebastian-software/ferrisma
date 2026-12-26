@@ -455,30 +455,6 @@ pub unsafe fn avif_decoder_tile_headers(
     })
 }
 
-/// Return each parsed primary color tile's coded AV1 sequence header.
-/// This only prepares compressed samples; it does not decode image pixels.
-///
-/// # Safety
-/// `decoder` must be a live decoder after a successful `avifDecoderParse`.
-/// Its input reader must remain valid for the whole call. This helper mutates
-/// retained sample storage and must not race another decoder operation.
-pub unsafe fn avif_decoder_color_sequence_headers(
-    decoder: *mut avifDecoder,
-) -> Result<Vec<avifSequenceHeader>, avifResult> {
-    // SAFETY: Caller upholds the same preconditions as `avif_decoder_tile_headers`.
-    let parsed = unsafe { avif_decoder_tile_headers(decoder)? };
-    let headers: Vec<avifSequenceHeader> = parsed
-        .tiles
-        .into_iter()
-        .filter(|tile| tile.item_category == AVIF_ITEM_COLOR)
-        .map(|tile| tile.sequence)
-        .collect();
-    if headers.is_empty() {
-        return Err(AVIF_RESULT_NO_CONTENT);
-    }
-    Ok(headers)
-}
-
 /// Classification of a failed `avifDecoderNthImage` / `avifDecoderNextImage`
 /// call so callers can distinguish resource failures (codec memory allocation
 /// or worker thread startup) from corrupt or unsupported bitstreams.

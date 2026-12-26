@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 
 from aom_inline_bridges import FILTER, SUBJECTS
 from build_aom import library_entries, test_names
-from check_abi import compiler_flags
+from abi_probe import compiler_flags
 
 ROOT = Path(__file__).resolve().parents[1]
 
