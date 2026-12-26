@@ -1,7 +1,4 @@
 //! The public API of the library.
-//!
-//! The decoder and the images are Rust types without `unsafe` here. The encoder still wraps C
-//! structures: each `unsafe` block says why it is valid.
 
 #![warn(
     clippy::all,
@@ -17,13 +14,11 @@
     unused_unsafe,
     missing_docs
 )]
-#![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
+#![forbid(unsafe_code)]
 
-use std::ffi::{c_char, CStr, CString};
+use std::ffi::CString;
 use std::fmt;
-use std::ops::{BitAnd, BitOr, Deref, Range};
-use std::ptr::{self, NonNull};
-use std::slice;
+use std::ops::{BitAnd, BitOr, Range};
 
 use crate::decoder::{self, DecoderData};
 use crate::diag::Diagnostics;
@@ -31,7 +26,7 @@ use crate::input::Input;
 use crate::plane::SamplesMut;
 use crate::reformat::YuvModel;
 use crate::yuv_to_rgb::Failure;
-use crate::{avif, boxes, encoder, image, rawdata, rgb_to_yuv, types, write, yuv_to_rgb};
+use crate::{avif, boxes, codec, encoder, image, rgb_to_yuv, types, yuv_to_rgb};
 
 mod container;
 mod resource;
@@ -44,6 +39,7 @@ pub use container::{
 pub use rgb::RgbImage;
 pub use rows::{ImageRowsMut, PlaneMut};
 
+pub use crate::codec::Resource;
 pub use crate::decoder::{DecoderSource, ImageTiming, IoStats, ProgressiveState, StrictFlags};
 pub use crate::input::{Extent, IoReadStatus, IoSource, SeekReader};
 pub use crate::plane::{Channel, Plane};
@@ -187,20 +183,10 @@ impl ErrorCode {
     }
 }
 
-/// What the machine did not have enough of.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Resource {
-    /// Memory
-    Memory,
-    /// Threads: one could not start.
-    Threads,
-}
-
 /// Error returned by safe libavif operations.
 ///
-/// Carries both the typed [`ErrorCode`] (and raw `avifResult`) and any
-/// diagnostic message populated by libavif in `avifDecoder.diag` or
-/// `avifEncoder.diag`.
+/// Carries both the typed [`ErrorCode`] (and raw `avifResult`) and the message of the
+/// decoder or the encoder, if there is one.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error {
@@ -227,8 +213,6 @@ impl Error {
     #[must_use]
     pub fn result_message(&self) -> &'static str {
         avif::result_text(self.raw_result)
-            .to_str()
-            .unwrap_or("Unknown Error")
     }
 
     /// The resource that the operation lacked. `None` if the data is the reason, or if the
@@ -238,8 +222,7 @@ impl Error {
         self.missing_resource
     }
 
-    /// Detailed diagnostic string from `avifDecoder.diag` or
-    /// `avifEncoder.diag`, or validation context from this wrapper, if present.
+    /// The message of the decoder or the encoder with the details, if there is one.
     #[must_use]
     pub fn diagnostics(&self) -> Option<&str> {
         self.diagnostics.as_deref()
@@ -262,10 +245,6 @@ impl Error {
     fn invalid_argument(message: impl Into<String>) -> Self {
         Self::from_result_with_diag(types::AVIF_RESULT_INVALID_ARGUMENT, Some(message.into()))
     }
-
-    fn out_of_memory(message: impl Into<String>) -> Self {
-        Self::from_result_with_diag(types::AVIF_RESULT_OUT_OF_MEMORY, Some(message.into()))
-    }
 }
 
 impl fmt::Display for Error {
@@ -279,27 +258,6 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
-
-fn read_diagnostics_buf(error_buf: &[c_char; 256]) -> Option<String> {
-    let bytes: Vec<u8> = error_buf
-        .iter()
-        .take_while(|&&c| c != 0)
-        .map(|&c| c as u8)
-        .collect();
-    if bytes.is_empty() {
-        None
-    } else {
-        Some(String::from_utf8_lossy(&bytes).into_owned())
-    }
-}
-
-fn check_result(result: types::avifResult) -> Result<()> {
-    if result == types::AVIF_RESULT_OK {
-        Ok(())
-    } else {
-        Err(Error::from_result(result))
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Value types & enums
@@ -450,29 +408,13 @@ impl CodecChoice {
     /// Return the codec name if available for decoding.
     #[must_use]
     pub fn decode_name(self) -> Option<&'static str> {
-        // SAFETY: `avifCodecName` returns either null or a pointer to a static
-        // NUL-terminated ASCII string.
-        let ptr = unsafe { avif::avifCodecName(self.to_raw(), types::AVIF_CODEC_FLAG_CAN_DECODE) };
-        if ptr.is_null() {
-            None
-        } else {
-            // SAFETY: `ptr` is non-null and points to a static NUL-terminated string.
-            unsafe { CStr::from_ptr(ptr) }.to_str().ok()
-        }
+        codec::decoder_name(self.to_raw())
     }
 
     /// Return the codec name if available for encoding.
     #[must_use]
     pub fn encode_name(self) -> Option<&'static str> {
-        // SAFETY: `avifCodecName` returns either null or a pointer to a static
-        // NUL-terminated ASCII string.
-        let ptr = unsafe { avif::avifCodecName(self.to_raw(), types::AVIF_CODEC_FLAG_CAN_ENCODE) };
-        if ptr.is_null() {
-            None
-        } else {
-            // SAFETY: `ptr` is non-null and points to a static NUL-terminated string.
-            unsafe { CStr::from_ptr(ptr) }.to_str().ok()
-        }
+        codec::encoder_name(self.to_raw())
     }
 }
 
@@ -757,162 +699,6 @@ pub struct ContentLightLevelInfo {
 }
 
 // ---------------------------------------------------------------------------
-// RwData
-
-/// Owned raw byte buffer managed by libavif's allocator (`avifRWData`).
-///
-/// Freed automatically via `avifRWDataFree` on [`Drop`].
-pub struct RwData {
-    raw: types::avifRWData,
-}
-
-// SAFETY: `RwData` uniquely owns a heap byte buffer allocated via `avifAlloc`
-// with no thread-affine state or interior mutability.
-unsafe impl Send for RwData {}
-// SAFETY: Sharing `&RwData` only exposes immutable byte slices.
-unsafe impl Sync for RwData {}
-
-impl Default for RwData {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl RwData {
-    /// Create an empty `RwData` without allocating.
-    #[must_use]
-    pub const fn new() -> Self {
-        Self {
-            raw: types::avifRWData {
-                data: ptr::null_mut(),
-                size: 0,
-            },
-        }
-    }
-
-    /// Allocate a new `RwData` copied from `bytes`.
-    pub fn from_slice(bytes: &[u8]) -> Result<Self> {
-        let mut out = Self::new();
-        out.set(bytes)?;
-        Ok(out)
-    }
-
-    /// Replace the buffer contents with a copy of `bytes`.
-    pub fn set(&mut self, bytes: &[u8]) -> Result<()> {
-        // SAFETY: `self.raw` is a valid `avifRWData`; `bytes.as_ptr()` is valid
-        // for `bytes.len()` bytes (when `bytes.is_empty()`, `avifRWDataSet`
-        // frees the buffer without reading `data`).
-        let result =
-            unsafe { rawdata::avifRWDataSet(&raw mut self.raw, bytes.as_ptr(), bytes.len()) };
-        check_result(result)
-    }
-
-    /// Free the buffer and reset its length to `0`.
-    pub fn clear(&mut self) {
-        // SAFETY: `self.raw` is a valid `avifRWData`; `avifRWDataFree` accepts
-        // empty buffers and resets `data` to null and `size` to 0.
-        unsafe { rawdata::avifRWDataFree(&raw mut self.raw) };
-    }
-
-    /// Resize the buffer to `new_size`, filling any newly added bytes with
-    /// `fill` so uninitialized memory is never exposed.
-    pub fn resize(&mut self, new_size: usize, fill: u8) -> Result<()> {
-        let old_size = self.raw.size;
-        // SAFETY: `self.raw` is a valid `avifRWData`. On OOM `avifRWDataRealloc`
-        // leaves `self.raw` unchanged.
-        let result = unsafe { rawdata::avifRWDataRealloc(&raw mut self.raw, new_size) };
-        check_result(result)?;
-        if new_size > old_size && !self.raw.data.is_null() {
-            // SAFETY: `avifRWDataRealloc` succeeded with `new_size > old_size`,
-            // so `self.raw.data` points to `new_size` writable bytes.
-            unsafe {
-                ptr::write_bytes(self.raw.data.add(old_size), fill, new_size - old_size);
-            }
-        }
-        Ok(())
-    }
-
-    /// View the owned bytes as a slice.
-    #[must_use]
-    pub fn as_slice(&self) -> &[u8] {
-        if self.raw.size == 0 || self.raw.data.is_null() {
-            &[]
-        } else {
-            // SAFETY: `self.raw.data` is non-null and initialized for
-            // `self.raw.size` bytes by `avifRWDataSet`, `resize`, or libavif's
-            // encoder output.
-            unsafe { slice::from_raw_parts(self.raw.data, self.raw.size) }
-        }
-    }
-
-    /// View the owned bytes as a mutable slice.
-    #[must_use]
-    pub fn as_mut_slice(&mut self) -> &mut [u8] {
-        if self.raw.size == 0 || self.raw.data.is_null() {
-            &mut []
-        } else {
-            // SAFETY: `self` has exclusive access and `self.raw.data` is
-            // non-null and initialized for `self.raw.size` bytes.
-            unsafe { slice::from_raw_parts_mut(self.raw.data, self.raw.size) }
-        }
-    }
-
-    /// Length of the buffer in bytes.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.raw.size
-    }
-
-    /// Returns `true` if the buffer contains zero bytes.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.raw.size == 0
-    }
-
-    /// Copy the buffer into a Rust `Vec<u8>`.
-    #[must_use]
-    pub fn to_vec(&self) -> Vec<u8> {
-        self.as_slice().to_vec()
-    }
-}
-
-impl Deref for RwData {
-    type Target = [u8];
-
-    fn deref(&self) -> &Self::Target {
-        self.as_slice()
-    }
-}
-
-impl AsRef<[u8]> for RwData {
-    fn as_ref(&self) -> &[u8] {
-        self.as_slice()
-    }
-}
-
-impl AsMut<[u8]> for RwData {
-    fn as_mut(&mut self) -> &mut [u8] {
-        self.as_mut_slice()
-    }
-}
-
-impl fmt::Debug for RwData {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RwData")
-            .field("len", &self.len())
-            .finish_non_exhaustive()
-    }
-}
-
-impl Drop for RwData {
-    fn drop(&mut self) {
-        // SAFETY: `self.raw` is zero-initialized or allocated via libavif's
-        // allocator; `avifRWDataFree` frees it at most once.
-        unsafe { rawdata::avifRWDataFree(&raw mut self.raw) };
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Image & ImageRef
 
 /// Borrowed immutable view of an [`Image`], or of the decoder's current frame
@@ -1182,10 +968,6 @@ fn non_empty(bytes: &[u8]) -> Option<&[u8]> {
 /// [`Image::from_rgb`] or [`Image::allocate_planes`]), or obtain one from
 /// [`Decoder::read`] / [`ImageRef::to_owned_image`].
 pub struct Image(image::Image);
-
-// SAFETY: only images of a decoder can have planes that belong to a codec. This one has its
-// own planes, and does not share them.
-unsafe impl Send for Image {}
 
 impl Image {
     /// Allocate a new `Image` with the given geometry, bit depth (`8`, `10`, or
@@ -1992,7 +1774,7 @@ impl fmt::Debug for Decoder<'_> {
 // ---------------------------------------------------------------------------
 // Encoder
 
-/// Safe RAII wrapper around `avifEncoder` (`avifEncoderCreate` / `avifEncoderDestroy`).
+/// Encodes images to an AVIF file.
 ///
 /// Consuming methods ([`Encoder::write`] and [`Encoder::finish`]) enforce
 /// libavif's single-use encoder contract at compile time:
@@ -2005,62 +1787,47 @@ impl fmt::Debug for Decoder<'_> {
 /// let _ = enc.write(&img);
 /// ```
 pub struct Encoder {
-    raw: NonNull<types::avifEncoder>,
+    inner: encoder::Encoder,
 }
-
-// SAFETY: `Encoder` uniquely owns its `avifEncoder` allocation and internal
-// codec state with no thread-local affinity.
-unsafe impl Send for Encoder {}
 
 impl Encoder {
     /// Create a new `Encoder` initialized with libavif's default settings.
     pub fn new() -> Result<Self> {
-        // SAFETY: `avifEncoderCreate` takes no arguments; null is checked.
-        let ptr = unsafe { write::avifEncoderCreate() };
-        let raw = NonNull::new(ptr)
-            .ok_or_else(|| Error::out_of_memory("avifEncoderCreate returned null"))?;
-        Ok(Self { raw })
+        Ok(Self {
+            inner: encoder::Encoder::default(),
+        })
     }
 
     /// Selected encoder codec choice.
     #[must_use]
     pub fn codec_choice(&self) -> CodecChoice {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        CodecChoice::from_raw(unsafe { self.raw.as_ref().codecChoice })
+        CodecChoice::from_raw(self.inner.settings.fixed.codec_choice)
     }
 
     /// Select the underlying AV1/AV2 encoder codec.
     pub fn set_codec_choice(&mut self, choice: CodecChoice) -> &mut Self {
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe {
-            (*self.raw.as_ptr()).codecChoice = choice.to_raw();
-        }
+        self.inner.settings.fixed.codec_choice = choice.to_raw();
         self
     }
 
     /// Maximum thread count configured on the encoder.
     #[must_use]
     pub fn max_threads(&self) -> u32 {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        let threads = unsafe { self.raw.as_ref().maxThreads };
+        let threads = self.inner.settings.fixed.max_threads;
         u32::try_from(threads.max(1)).unwrap_or(1)
     }
 
     /// Set the maximum thread count (clamped to `1..=i32::MAX`).
     pub fn set_max_threads(&mut self, max_threads: u32) -> &mut Self {
         let clamped = max_threads.max(1).min(i32::MAX as u32) as i32;
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe {
-            (*self.raw.as_ptr()).maxThreads = clamped;
-        }
+        self.inner.settings.fixed.max_threads = clamped;
         self
     }
 
     /// Configured encoder speed (`SPEED_DEFAULT` or `0..=10`).
     #[must_use]
     pub fn speed(&self) -> i32 {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        unsafe { self.raw.as_ref().speed }
+        self.inner.settings.fixed.speed
     }
 
     /// Set encoder speed (`SPEED_DEFAULT` (`-1`) or `0..=10`).
@@ -2070,18 +1837,14 @@ impl Encoder {
                 "speed ({speed}) must be SPEED_DEFAULT (-1) or in 0..=10"
             )));
         }
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe {
-            (*self.raw.as_ptr()).speed = speed;
-        }
+        self.inner.settings.fixed.speed = speed;
         Ok(self)
     }
 
     /// Configured color quality (`QUALITY_DEFAULT` or `0..=100`).
     #[must_use]
     pub fn quality(&self) -> i32 {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        unsafe { self.raw.as_ref().quality }
+        self.inner.settings.quality
     }
 
     /// Set color quality (`QUALITY_DEFAULT` (`-1`) or `0..=100`).
@@ -2091,18 +1854,14 @@ impl Encoder {
                 "quality ({quality}) must be QUALITY_DEFAULT (-1) or in 0..=100"
             )));
         }
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe {
-            (*self.raw.as_ptr()).quality = quality;
-        }
+        self.inner.settings.quality = quality;
         Ok(self)
     }
 
     /// Configured alpha quality (`QUALITY_DEFAULT` or `0..=100`).
     #[must_use]
     pub fn quality_alpha(&self) -> i32 {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        unsafe { self.raw.as_ref().qualityAlpha }
+        self.inner.settings.quality_alpha
     }
 
     /// Set alpha quality (`QUALITY_DEFAULT` (`-1`) or `0..=100`).
@@ -2112,18 +1871,14 @@ impl Encoder {
                 "quality_alpha ({quality}) must be QUALITY_DEFAULT (-1) or in 0..=100"
             )));
         }
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe {
-            (*self.raw.as_ptr()).qualityAlpha = quality;
-        }
+        self.inner.settings.quality_alpha = quality;
         Ok(self)
     }
 
     /// Keyframe interval for image sequences (`0` = unrestricted).
     #[must_use]
     pub fn keyframe_interval(&self) -> i32 {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        unsafe { self.raw.as_ref().keyframeInterval }
+        self.inner.settings.fixed.keyframe_interval
     }
 
     /// Set keyframe interval for image sequences (`>= 0`).
@@ -2133,50 +1888,38 @@ impl Encoder {
                 "keyframe_interval must be non-negative",
             ));
         }
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe {
-            (*self.raw.as_ptr()).keyframeInterval = interval;
-        }
+        self.inner.settings.fixed.keyframe_interval = interval;
         Ok(self)
     }
 
     /// Media timescale in Hz for image sequences.
     #[must_use]
     pub fn timescale(&self) -> u64 {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        unsafe { self.raw.as_ref().timescale }
+        self.inner.settings.fixed.timescale
     }
 
     /// Set media timescale in Hz for image sequences.
     pub fn set_timescale(&mut self, timescale: u64) -> &mut Self {
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe {
-            (*self.raw.as_ptr()).timescale = timescale;
-        }
+        self.inner.settings.fixed.timescale = timescale;
         self
     }
 
     /// Sequence repetition count.
     #[must_use]
     pub fn repetition_count(&self) -> i32 {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        unsafe { self.raw.as_ref().repetitionCount }
+        self.inner.settings.fixed.repetition_count
     }
 
     /// Set sequence repetition count (non-negative or [`REPETITION_COUNT_INFINITE`]).
     pub fn set_repetition_count(&mut self, count: i32) -> &mut Self {
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe {
-            (*self.raw.as_ptr()).repetitionCount = count;
-        }
+        self.inner.settings.fixed.repetition_count = count;
         self
     }
 
     /// Log2 of horizontal tile rows (`0..=6`).
     #[must_use]
     pub fn tile_rows_log2(&self) -> i32 {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        unsafe { self.raw.as_ref().tileRowsLog2 }
+        self.inner.settings.tile_rows_log2
     }
 
     /// Set log2 of tile rows (`0..=6`).
@@ -2186,18 +1929,14 @@ impl Encoder {
                 "tile_rows_log2 ({log2}) must be in 0..=6"
             )));
         }
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe {
-            (*self.raw.as_ptr()).tileRowsLog2 = log2;
-        }
+        self.inner.settings.tile_rows_log2 = log2;
         Ok(self)
     }
 
     /// Log2 of vertical tile columns (`0..=6`).
     #[must_use]
     pub fn tile_cols_log2(&self) -> i32 {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        unsafe { self.raw.as_ref().tileColsLog2 }
+        self.inner.settings.tile_columns_log2
     }
 
     /// Set log2 of tile columns (`0..=6`).
@@ -2207,34 +1946,26 @@ impl Encoder {
                 "tile_cols_log2 ({log2}) must be in 0..=6"
             )));
         }
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe {
-            (*self.raw.as_ptr()).tileColsLog2 = log2;
-        }
+        self.inner.settings.tile_columns_log2 = log2;
         Ok(self)
     }
 
     /// Whether automatic tiling is enabled.
     #[must_use]
     pub fn auto_tiling(&self) -> bool {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        unsafe { self.raw.as_ref().autoTiling != 0 }
+        self.inner.settings.auto_tiling
     }
 
     /// Enable or disable automatic tiling.
     pub fn set_auto_tiling(&mut self, auto: bool) -> &mut Self {
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe {
-            (*self.raw.as_ptr()).autoTiling = i32::from(auto);
-        }
+        self.inner.settings.auto_tiling = auto;
         self
     }
 
     /// Number of extra spatial layers (`0..MAX_AV1_LAYER_COUNT`).
     #[must_use]
     pub fn extra_layer_count(&self) -> u32 {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        unsafe { self.raw.as_ref().extraLayerCount }
+        self.inner.settings.fixed.extra_layer_count
     }
 
     /// Set the number of extra spatial layers (`0..MAX_AV1_LAYER_COUNT`).
@@ -2244,10 +1975,7 @@ impl Encoder {
                 "extra_layer_count ({count}) must be < {MAX_AV1_LAYER_COUNT}"
             )));
         }
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe {
-            (*self.raw.as_ptr()).extraLayerCount = count;
-        }
+        self.inner.settings.fixed.extra_layer_count = count;
         Ok(self)
     }
 
@@ -2257,26 +1985,14 @@ impl Encoder {
         key: &str,
         value: Option<&str>,
     ) -> Result<&mut Self> {
-        let c_key = CString::new(key).map_err(|_| {
+        let key = CString::new(key).map_err(|_| {
             Error::invalid_argument("codec-specific option key contains interior NUL")
         })?;
-        let c_value = match value {
-            Some(v) => Some(CString::new(v).map_err(|_| {
-                Error::invalid_argument("codec-specific option value contains interior NUL")
-            })?),
-            None => None,
-        };
-        let value_ptr = c_value.as_ref().map_or(ptr::null(), |v| v.as_ptr());
-        // SAFETY: `self.raw` is uniquely owned by `self`; `c_key` and `c_value`
-        // are valid NUL-terminated C strings live for the duration of the call.
-        let result = unsafe {
-            write::avifEncoderSetCodecSpecificOption(self.raw.as_ptr(), c_key.as_ptr(), value_ptr)
-        };
-        if result == types::AVIF_RESULT_OK {
-            Ok(self)
-        } else {
-            Err(self.error_from_result(result))
-        }
+        let value = value.map(CString::new).transpose().map_err(|_| {
+            Error::invalid_argument("codec-specific option value contains interior NUL")
+        })?;
+        self.inner.set_option(&key, value.as_deref());
+        Ok(self)
     }
 
     /// Add one image frame to the encoder (for multi-frame sequences or custom
@@ -2297,94 +2013,67 @@ impl Encoder {
         duration_in_timescales: u64,
         flags: AddImageFlags,
     ) -> Result<()> {
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        let result = unsafe {
-            write::avifEncoderAddImage(
-                self.raw.as_ptr(),
-                image.0,
-                duration_in_timescales,
-                flags.bits(),
-            )
-        };
-        if result == types::AVIF_RESULT_OK {
-            Ok(())
-        } else {
-            Err(self.error_from_result(result))
-        }
+        let result = self
+            .inner
+            .add_image(image.0, duration_in_timescales, flags.bits());
+        result.map_err(|result| self.error_from_result(result))
     }
 
     /// Finish encoding all added frames and return the encoded AVIF bytes.
     ///
-    /// Consumes `self` because a libavif `avifEncoder` cannot be reused after
-    /// `avifEncoderFinish`.
-    pub fn finish(self) -> Result<RwData> {
+    /// Consumes `self`, because an encoder cannot get other images afterwards.
+    pub fn finish(self) -> Result<Vec<u8>> {
         let (data, _) = self.finish_with_stats()?;
         Ok(data)
     }
 
     /// Finish encoding all added frames and return both the encoded AVIF bytes
     /// and [`IoStats`].
-    pub fn finish_with_stats(self) -> Result<(RwData, IoStats)> {
-        let mut output = RwData::new();
-        // SAFETY: `self.raw` is uniquely owned by `self`; `output.raw` is a
-        // zero-initialized `avifRWData`.
-        let result = unsafe { write::avifEncoderFinish(self.raw.as_ptr(), &raw mut output.raw) };
-        if result == types::AVIF_RESULT_OK {
-            let stats = self.io_stats();
-            Ok((output, stats))
-        } else {
-            Err(self.error_from_result(result))
+    pub fn finish_with_stats(mut self) -> Result<(Vec<u8>, IoStats)> {
+        match self.inner.finish() {
+            Ok(file) => Ok((file, self.io_stats())),
+            Err(result) => Err(self.error_from_result(result)),
         }
     }
 
     /// Encode a single still [`Image`] and return the encoded AVIF bytes.
     ///
-    /// Consumes `self` because a libavif `avifEncoder` cannot be reused after
-    /// `avifEncoderWrite`.
-    pub fn write(self, image: &Image) -> Result<RwData> {
+    /// Consumes `self`, because an encoder cannot get other images afterwards.
+    pub fn write(self, image: &Image) -> Result<Vec<u8>> {
         self.write_ref(image.as_ref())
     }
 
     /// Encode a single still [`ImageRef`] and return the encoded AVIF bytes.
-    pub fn write_ref(self, image: ImageRef<'_>) -> Result<RwData> {
+    pub fn write_ref(self, image: ImageRef<'_>) -> Result<Vec<u8>> {
         let (data, _) = self.write_ref_with_stats(image)?;
         Ok(data)
     }
 
     /// Encode a single still [`Image`] and return both the encoded AVIF bytes
     /// and [`IoStats`].
-    pub fn write_with_stats(self, image: &Image) -> Result<(RwData, IoStats)> {
+    pub fn write_with_stats(self, image: &Image) -> Result<(Vec<u8>, IoStats)> {
         self.write_ref_with_stats(image.as_ref())
     }
 
     /// Encode a single still [`ImageRef`] and return both the encoded AVIF
     /// bytes and [`IoStats`].
-    pub fn write_ref_with_stats(self, image: ImageRef<'_>) -> Result<(RwData, IoStats)> {
-        let mut output = RwData::new();
-        // SAFETY: `self.raw` is uniquely owned by `self`, and `output.raw` is a
-        // zero-initialized `avifRWData`.
-        let result =
-            unsafe { write::avifEncoderWrite(self.raw.as_ptr(), image.0, &raw mut output.raw) };
-        if result == types::AVIF_RESULT_OK {
-            let stats = self.io_stats();
-            Ok((output, stats))
-        } else {
-            Err(self.error_from_result(result))
+    pub fn write_ref_with_stats(mut self, image: ImageRef<'_>) -> Result<(Vec<u8>, IoStats)> {
+        match self.inner.write(image.0) {
+            Ok(file) => Ok((file, self.io_stats())),
+            Err(result) => Err(self.error_from_result(result)),
         }
     }
 
     /// OBU byte-size statistics from the most recent write.
     #[must_use]
     pub fn io_stats(&self) -> IoStats {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        unsafe { self.raw.as_ref().ioStats }
+        self.inner.io_stats
     }
 
-    /// Return the current diagnostic string from `avifEncoder.diag`, if non-empty.
+    /// Return the message about the last error, if there is one.
     #[must_use]
     pub fn diagnostics(&self) -> Option<String> {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        unsafe { self.raw.as_ref() }.diag.message()
+        self.inner.diag.message()
     }
 
     fn error_from_result(&self, result: types::avifResult) -> Error {
@@ -2401,14 +2090,6 @@ impl fmt::Debug for Encoder {
             .field("quality", &self.quality())
             .field("quality_alpha", &self.quality_alpha())
             .finish()
-    }
-}
-
-impl Drop for Encoder {
-    fn drop(&mut self) {
-        // SAFETY: `self.raw` came from `avifEncoderCreate` and is destroyed
-        // exactly once here.
-        unsafe { write::avifEncoderDestroy(self.raw.as_ptr()) };
     }
 }
 
@@ -2432,20 +2113,11 @@ pub fn peek_compatible_file_type(input: &[u8]) -> bool {
 /// Return libavif's version string (e.g. `"1.4.2"`).
 #[must_use]
 pub fn version() -> &'static str {
-    // SAFETY: `avifVersion` returns a pointer to a static NUL-terminated ASCII string.
-    let ptr = unsafe { avif::avifVersion() };
-    if ptr.is_null() {
-        return "";
-    }
-    // SAFETY: `ptr` is non-null and points to a static NUL-terminated string.
-    unsafe { CStr::from_ptr(ptr) }.to_str().unwrap_or("")
+    avif::VERSION
 }
 
 /// Return a human-readable summary of available codec versions.
 #[must_use]
 pub fn codec_versions() -> String {
-    let mut buf = [0 as c_char; 256];
-    // SAFETY: `buf` has length 256 as required by `avifCodecVersions(char outBuffer[256])`.
-    unsafe { avif::avifCodecVersions(buf.as_mut_ptr()) };
-    read_diagnostics_buf(&buf).unwrap_or_default()
+    codec::versions()
 }

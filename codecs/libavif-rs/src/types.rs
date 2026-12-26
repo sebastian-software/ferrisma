@@ -6,24 +6,14 @@
 //! They follow `include/avif/avif.h` and `include/avif/internal.h` of the
 //! pinned original, in the order of those headers.
 
-use crate::decoder::IoStats;
-use crate::diag::Diagnostics;
-use crate::encoder::EncoderData;
-
 // ---- avif.h ----
 
-pub type avifBool = i32;
-
-pub const AVIF_TRUE: avifBool = 1;
-pub const AVIF_FALSE: avifBool = 0;
 pub const AVIF_DEFAULT_IMAGE_SIZE_LIMIT: i32 = 16384 * 16384;
 pub const AVIF_DEFAULT_IMAGE_DIMENSION_LIMIT: i32 = 32768;
 pub const AVIF_DEFAULT_IMAGE_COUNT_LIMIT: i32 = 12 * 3600 * 60;
 pub const AVIF_QUALITY_DEFAULT: i32 = -1;
+#[cfg(feature = "codec-aom-encode")]
 pub const AVIF_QUALITY_LOSSLESS: i32 = 100;
-pub const AVIF_QUANTIZER_LOSSLESS: i32 = 0;
-pub const AVIF_QUANTIZER_BEST_QUALITY: i32 = 0;
-pub const AVIF_QUANTIZER_WORST_QUALITY: i32 = 63;
 pub const AVIF_SPEED_DEFAULT: i32 = -1;
 pub const AVIF_REPETITION_COUNT_INFINITE: i32 = -1;
 pub const AVIF_REPETITION_COUNT_UNKNOWN: i32 = -2;
@@ -36,37 +26,6 @@ pub const AVIF_PLANES_A: avifPlanesFlag = 2;
 pub const AVIF_PLANES_ALL: avifPlanesFlag = 255;
 
 pub type avifPlanesFlags = u32;
-
-pub type avifChannelIndex = u32;
-
-/// The planes of an [`Image`](crate::image::Image), for the code that still has its form from C. They belong to
-/// the image or to a codec.
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifImage {
-    pub width: u32,
-    pub height: u32,
-    pub depth: u32,
-    pub yuvFormat: avifPixelFormat,
-    pub yuvRange: avifRange,
-    pub yuvChromaSamplePosition: avifChromaSamplePosition,
-    pub yuvPlanes: [*mut u8; 3],
-    pub yuvRowBytes: [u32; 3],
-    pub alphaPlane: *mut u8,
-    pub alphaRowBytes: u32,
-    pub alphaPremultiplied: avifBool,
-    pub colorPrimaries: avifColorPrimaries,
-    pub transferCharacteristics: avifTransferCharacteristics,
-    pub matrixCoefficients: avifMatrixCoefficients,
-}
-
-pub const AVIF_CHAN_Y: avifChannelIndex = 0;
-#[cfg(feature = "codec-aom-encode")]
-pub const AVIF_CHAN_U: avifChannelIndex = 1;
-#[cfg(feature = "codec-aom-encode")]
-pub const AVIF_CHAN_V: avifChannelIndex = 2;
-#[cfg(feature = "codec-aom-encode")]
-pub const AVIF_CHAN_A: avifChannelIndex = 3;
 
 pub type avifResult = u32;
 
@@ -103,20 +62,6 @@ pub const AVIF_RESULT_INCOMPATIBLE_IMAGE: avifResult = 28;
 pub const AVIF_RESULT_INTERNAL_ERROR: avifResult = 29;
 pub const AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE: avifResult = 32;
 
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifROData {
-    pub data: *const u8,
-    pub size: usize,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifRWData {
-    pub data: *mut u8,
-    pub size: usize,
-}
-
 pub type avifPixelFormat = u32;
 
 pub const AVIF_PIXEL_FORMAT_NONE: avifPixelFormat = 0;
@@ -124,14 +69,6 @@ pub const AVIF_PIXEL_FORMAT_YUV444: avifPixelFormat = 1;
 pub const AVIF_PIXEL_FORMAT_YUV422: avifPixelFormat = 2;
 pub const AVIF_PIXEL_FORMAT_YUV420: avifPixelFormat = 3;
 pub const AVIF_PIXEL_FORMAT_YUV400: avifPixelFormat = 4;
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifPixelFormatInfo {
-    pub monochrome: avifBool,
-    pub chromaShiftX: i32,
-    pub chromaShiftY: i32,
-}
 
 pub type avifChromaSamplePosition = u32;
 
@@ -182,36 +119,6 @@ pub const AVIF_MATRIX_COEFFICIENTS_YCGCO_RE: avifMatrixCoefficients = 16;
 pub const AVIF_MATRIX_COEFFICIENTS_YCGCO_RO: avifMatrixCoefficients = 17;
 
 pub type avifMatrixCoefficients = u16;
-
-pub struct avifEncoder {
-    pub codecChoice: avifCodecChoice,
-    pub maxThreads: i32,
-    pub speed: i32,
-    pub keyframeInterval: i32,
-    pub timescale: u64,
-    pub repetitionCount: i32,
-    pub extraLayerCount: u32,
-    pub quality: i32,
-    pub qualityAlpha: i32,
-    pub minQuantizer: i32,
-    pub maxQuantizer: i32,
-    pub minQuantizerAlpha: i32,
-    pub maxQuantizerAlpha: i32,
-    pub tileRowsLog2: i32,
-    pub tileColsLog2: i32,
-    pub autoTiling: avifBool,
-    pub scalingMode: avifScalingMode,
-    pub ioStats: IoStats,
-    #[allow(private_interfaces)] // As for `data`.
-    pub diag: Diagnostics,
-    #[allow(private_interfaces)] // Only this crate uses it.
-    pub data: *mut EncoderData,
-    pub csOptions: *mut avifCodecSpecificOptions,
-    pub creationTime: u64,
-    pub modificationTime: u64,
-    pub width: u32,
-    pub height: u32,
-}
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 #[repr(C)]
@@ -277,29 +184,6 @@ pub const AVIF_CODEC_CHOICE_RAV1E: avifCodecChoice = 4;
 pub const AVIF_CODEC_CHOICE_SVT: avifCodecChoice = 5;
 pub const AVIF_CODEC_CHOICE_AVM: avifCodecChoice = 6;
 
-pub type avifCodecFlag = u32;
-
-pub const AVIF_CODEC_FLAG_CAN_DECODE: avifCodecFlag = 1;
-pub const AVIF_CODEC_FLAG_CAN_ENCODE: avifCodecFlag = 2;
-
-pub type avifCodecFlags = u32;
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifCodecSpecificOptions {
-    pub entries: *mut avifCodecSpecificOption,
-    pub elementSize: u32,
-    pub count: u32,
-    pub capacity: u32,
-}
-
-#[derive(Copy, Clone, PartialEq, Eq)]
-#[repr(C)]
-pub struct avifScalingMode {
-    pub horizontal: avifFraction,
-    pub vertical: avifFraction,
-}
-
 pub type avifAddImageFlag = u32;
 
 pub const AVIF_ADD_IMAGE_FLAG_NONE: avifAddImageFlag = 0;
@@ -322,129 +206,17 @@ pub const AVIF_ITEM_CATEGORY_COUNT: avifItemCategory = 2;
 
 pub const AVIF_SPATIAL_ID_UNSET: i32 = 0xff;
 
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifDecodeSample {
-    pub data: avifROData,
-    pub ownsData: avifBool,
-    pub partialData: avifBool,
-    pub itemID: u32,
-    pub offset: u64,
-    pub size: usize,
-    pub spatialID: u8,
-    pub sync: avifBool,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifCodecEncodeOutput {
-    pub samples: avifEncodeSampleArray,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifEncodeSample {
-    pub data: avifRWData,
-    pub sync: avifBool,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifEncodeSampleArray {
-    pub sample: *mut avifEncodeSample,
-    pub elementSize: u32,
-    pub count: u32,
-    pub capacity: u32,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifCodecSpecificOption {
-    pub key: *mut core::ffi::c_char,
-    pub value: *mut core::ffi::c_char,
-}
-
 pub type avifCodecType = u32;
 
 pub const AVIF_CODEC_TYPE_UNKNOWN: avifCodecType = 0;
 pub const AVIF_CODEC_TYPE_AV1: avifCodecType = 1;
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifCodec {
-    pub csOptions: *const avifCodecSpecificOptions,
-    pub internal: *mut avifCodecInternal,
-    #[allow(private_interfaces)] // Only this crate uses it.
-    pub diag: *mut Diagnostics,
-    pub maxThreads: i32,
-    pub imageSizeLimit: u32,
-    pub imageDimensionLimit: u32,
-    pub operatingPoint: u8,
-    pub allLayers: avifBool,
-    pub getNextImage: avifCodecGetNextImageFunc,
-    pub encodeImage: avifCodecEncodeImageFunc,
-    pub encodeFinish: avifCodecEncodeFinishFunc,
-    pub destroyInternal: avifCodecDestroyInternalFunc,
-}
-
-#[repr(C)]
-pub struct avifCodecInternal(
-    [u8; 0],
-    core::marker::PhantomData<(*mut u8, core::marker::PhantomPinned)>,
-);
-
-pub type avifEncoderChange = u32;
-
-pub const AVIF_ENCODER_CHANGE_MIN_QUANTIZER: avifEncoderChange = 1;
-pub const AVIF_ENCODER_CHANGE_MAX_QUANTIZER: avifEncoderChange = 2;
-pub const AVIF_ENCODER_CHANGE_MIN_QUANTIZER_ALPHA: avifEncoderChange = 4;
-pub const AVIF_ENCODER_CHANGE_MAX_QUANTIZER_ALPHA: avifEncoderChange = 8;
-pub const AVIF_ENCODER_CHANGE_TILE_ROWS_LOG2: avifEncoderChange = 16;
-pub const AVIF_ENCODER_CHANGE_TILE_COLS_LOG2: avifEncoderChange = 32;
-pub const AVIF_ENCODER_CHANGE_QUALITY: avifEncoderChange = 64;
-pub const AVIF_ENCODER_CHANGE_QUALITY_ALPHA: avifEncoderChange = 128;
-pub const AVIF_ENCODER_CHANGE_SCALING_MODE: avifEncoderChange = 256;
-pub const AVIF_ENCODER_CHANGE_CODEC_SPECIFIC: avifEncoderChange = 1073741824;
-
-pub type avifEncoderChanges = i32;
-
-pub type avifCodecGetNextImageFunc = Option<
-    unsafe fn(
-        *mut avifCodec,
-        *const avifDecodeSample,
-        avifBool,
-        *mut avifBool,
-        *mut avifImage,
-    ) -> avifBool,
->;
-
-pub type avifCodecEncodeImageFunc = Option<
-    unsafe fn(
-        *mut avifCodec,
-        *mut avifEncoder,
-        *const avifImage,
-        avifBool,
-        i32,
-        i32,
-        i32,
-        avifEncoderChanges,
-        avifBool,
-        avifAddImageFlags,
-        *mut avifCodecEncodeOutput,
-    ) -> avifResult,
->;
-
-pub type avifCodecEncodeFinishFunc =
-    Option<unsafe fn(*mut avifCodec, *mut avifCodecEncodeOutput) -> avifBool>;
-
-pub type avifCodecDestroyInternalFunc = Option<unsafe fn(*mut avifCodec) -> ()>;
 
 pub type avifBoxMarker = usize;
 
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifBoxHeader {
-    pub isSizeZeroBox: avifBool,
+    pub isSizeZeroBox: bool,
     pub size: usize,
     pub type_0: [u8; 4],
 }

@@ -6,8 +6,6 @@
 
 use std::alloc::{alloc, alloc_zeroed, Layout};
 
-use libc::{calloc, free, malloc};
-
 use crate::types::{avifResult, AVIF_RESULT_OUT_OF_MEMORY};
 
 /// A type of samples.
@@ -53,17 +51,4 @@ pub(crate) fn try_box<T>(value: T) -> Option<Box<T>> {
         memory.write(value);
         Some(Box::from_raw(memory))
     }
-}
-
-pub unsafe fn avifAlloc(size: usize) -> *mut core::ffi::c_void {
-    if size == 0 {
-        return core::ptr::null_mut();
-    }
-    malloc(size)
-}
-pub unsafe fn avifCalloc(count: usize, size: usize) -> *mut core::ffi::c_void {
-    calloc(count, size)
-}
-pub unsafe fn avifFree(p: *mut core::ffi::c_void) {
-    free(p);
 }

@@ -20,8 +20,8 @@ use avif::safe::{
 #[cfg(feature = "codec-aom-encode")]
 use avif::safe::{
     AddImageFlags, Channel, ChromaSamplePosition, Cicp, ColorPrimaries, ContentLightLevelInfo,
-    MatrixCoefficients, Planes, RwData, SeekReader, TransferCharacteristics, YuvRange,
-    QUALITY_LOSSLESS, SPEED_FASTEST,
+    MatrixCoefficients, Planes, SeekReader, TransferCharacteristics, YuvRange, QUALITY_LOSSLESS,
+    SPEED_FASTEST,
 };
 
 /// Build a small deterministic 8-bit RGB or RGBA pattern.
@@ -87,7 +87,7 @@ fn minimal_valid_exif() -> Vec<u8> {
 
 /// Encode a simple 8-bit RGB still image for reuse across tests.
 #[cfg(feature = "codec-aom-encode")]
-fn encode_simple_rgb_avif(width: u32, height: u32) -> RwData {
+fn encode_simple_rgb_avif(width: u32, height: u32) -> Vec<u8> {
     let mut image = Image::new(width, height, 8, PixelFormat::Yuv444).unwrap();
     image.set_cicp(Cicp::SRGB).set_yuv_range(YuvRange::Full);
 
@@ -1038,17 +1038,6 @@ fn drop_ordering_io_replacement_and_rwdata_lifecycle() {
         // After read_memory, no IO is attached (no dangling pointer).
         assert_eq!(decoder.parse().unwrap_err().code(), ErrorCode::IoNotSet);
     }
-
-    // 3. RwData resize/set/clear lifecycle.
-    let mut buf = RwData::from_slice(b"hello").unwrap();
-    assert_eq!(&*buf, b"hello");
-    buf.resize(10, b'x').unwrap();
-    assert_eq!(&*buf, b"helloxxxxx");
-    buf.resize(3, 0).unwrap();
-    assert_eq!(&*buf, b"hel");
-    buf.clear();
-    assert!(buf.is_empty());
-    assert_eq!(&*buf, b"");
 }
 
 fn upstream_test_data(name: &str) -> Vec<u8> {

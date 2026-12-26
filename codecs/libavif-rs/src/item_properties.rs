@@ -251,10 +251,7 @@ pub(crate) fn auxiliary_type(box_type: &[u8; 4]) -> Result<Vec<u8>, avifResult> 
 /// The sizes of all layers but the last one.
 fn layer_sizes(image: &CodedImage) -> Result<Vec<u8>, avifResult> {
     let mut sizes = [0; AVIF_MAX_AV1_LAYER_COUNT as usize - 1];
-    let samples = image
-        .output
-        .samples()
-        .take(image.extra_layer_count as usize);
+    let samples = image.samples.iter().take(image.extra_layer_count as usize);
     for (size, sample) in sizes.iter_mut().zip(samples) {
         *size = sample.data.len() as u32;
     }

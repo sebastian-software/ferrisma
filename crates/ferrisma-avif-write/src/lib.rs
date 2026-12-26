@@ -11,7 +11,7 @@
 
 use avif::safe::{
     Channel, Cicp, CodecChoice, ColorPrimaries, Encoder, ErrorCode, Image, ImageRowsMut,
-    MatrixCoefficients, PixelFormat, PlaneMut, Planes, RgbFormat, RgbImage, RwData,
+    MatrixCoefficients, PixelFormat, PlaneMut, Planes, RgbFormat, RgbImage,
     TransferCharacteristics,
 };
 use ferrisma_kernels::{KernelError, Kernels, RgbPlane, RgbToYuvParams, YuvChroma, YuvPlanesMut};
@@ -618,11 +618,11 @@ impl Frame {
     /// Returns an error for a poisoned frame, incomplete input, failed
     /// encoding or allocation.
     pub fn finish(self) -> Result<Vec<u8>, EncodeError> {
-        copy_output(&self.encode()?)
+        self.encode()
     }
 
-    /// Encode the complete frame and limit the bytes copied from libavif.
-    /// The codec first materializes its own output buffer.
+    /// Encode the complete frame and refuse a file that is larger than the limit.
+    /// The encoder makes the complete file before the check.
     ///
     /// # Errors
     /// The errors from [`Self::finish`], or
@@ -636,10 +636,10 @@ impl Frame {
                 limit: max_output_bytes,
             });
         }
-        copy_output(&output).map_err(BoundedEncodeError::from)
+        Ok(output)
     }
 
-    fn encode(self) -> Result<RwData, EncodeError> {
+    fn encode(self) -> Result<Vec<u8>, EncodeError> {
         self.check_not_poisoned()?;
         if self.next != self.request.height || self.buffered != 0 {
             return Err(EncodeError::new(
@@ -1018,7 +1018,7 @@ impl YuvFrame {
     /// # Errors
     /// Returns an error if any plane is incomplete or if encoding fails.
     pub fn finish(self) -> Result<Vec<u8>, EncodeError> {
-        copy_output(&self.encode()?)
+        self.encode()
     }
 
     /// Encode the populated native YUV(A) planes and enforce `max_output_bytes`.
@@ -1034,10 +1034,10 @@ impl YuvFrame {
                 limit: max_output_bytes,
             });
         }
-        copy_output(&output).map_err(BoundedEncodeError::from)
+        Ok(output)
     }
 
-    fn encode(self) -> Result<RwData, EncodeError> {
+    fn encode(self) -> Result<Vec<u8>, EncodeError> {
         let (_, chroma_height) = self
             .request
             .chroma
@@ -1129,18 +1129,6 @@ fn allocate_planes(image: &mut Image, has_alpha: bool) -> Result<(), EncodeError
     image
         .allocate_planes(planes)
         .map_err(|error| failure(&error, "plane allocation"))
-}
-
-fn copy_output(output: &RwData) -> Result<Vec<u8>, EncodeError> {
-    let mut bytes = Vec::new();
-    bytes.try_reserve_exact(output.len()).map_err(|_| {
-        EncodeError::new(
-            ErrorKind::ResourceExhausted,
-            "cannot allocate the encoded AVIF output",
-        )
-    })?;
-    bytes.extend_from_slice(output);
-    Ok(bytes)
 }
 
 /// Row bands for the RGB-to-YUV conversion: one per encoder thread, at most
@@ -1613,7 +1601,7 @@ fn new_yuv_image(
     Ok(image)
 }
 
-fn encode_image(request: &Config, image: &Image) -> Result<RwData, EncodeError> {
+fn encode_image(request: &Config, image: &Image) -> Result<Vec<u8>, EncodeError> {
     encode_image_params(
         request.quality,
         request.alpha_quality,
@@ -1629,7 +1617,7 @@ fn encode_image_params(
     speed: u8,
     threads: usize,
     image: &Image,
-) -> Result<RwData, EncodeError> {
+) -> Result<Vec<u8>, EncodeError> {
     let mut encoder = Encoder::new().map_err(|_| {
         EncodeError::new(
             ErrorKind::ResourceExhausted,

@@ -317,7 +317,7 @@ impl Session<'_, '_> {
                 return Err(AVIF_RESULT_INTERNAL_ERROR);
             }
 
-            let is_open_ended = header.isSizeZeroBox != 0;
+            let is_open_ended = header.isSizeZeroBox;
             let has_content = matches!(&header.type_0, b"ftyp" | b"meta" | b"moov");
             if &header.type_0 == b"meta" {
                 is_meta_open_ended = is_open_ended;

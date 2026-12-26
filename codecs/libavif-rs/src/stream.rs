@@ -160,7 +160,7 @@ impl<'a> Reader<'a> {
             return Err(ReadError::EmptyChildBox);
         };
         Ok(avifBoxHeader {
-            isSizeZeroBox: (size == 0).into(),
+            isSizeZeroBox: size == 0,
             size: content_size,
             type_0: box_type,
         })
@@ -197,51 +197,15 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// The memory that a [`Writer`] fills.
-pub(crate) trait Buffer {
-    /// The bytes that have values.
-    fn as_slice(&self) -> &[u8];
-
-    fn as_mut_slice(&mut self) -> &mut [u8];
-
-    /// Gives values to at least `size` bytes. The new ones are zero.
-    fn grow(&mut self, size: usize) -> Result<(), avifResult>;
-
-    /// Changes the size to a smaller one.
-    fn truncate(&mut self, size: usize);
-}
-
-/// A buffer for a part of a file. It does not become larger than its content.
-impl Buffer for Vec<u8> {
-    fn as_slice(&self) -> &[u8] {
-        self
-    }
-
-    fn as_mut_slice(&mut self) -> &mut [u8] {
-        self
-    }
-
-    fn grow(&mut self, size: usize) -> Result<(), avifResult> {
-        self.try_reserve(size.saturating_sub(self.len()))
-            .map_err(|_| AVIF_RESULT_OUT_OF_MEMORY)?;
-        self.resize(size, 0);
-        Ok(())
-    }
-
-    fn truncate(&mut self, size: usize) {
-        self.truncate(size);
-    }
-}
-
 /// The version and the flags of a full box.
 pub(crate) type FullBox = (u8, u32);
 
 /// Writes bytes and bits to a buffer that grows. The errors are `avifResult` codes.
 ///
 /// The order of the bits is that of [`Reader`].
-pub(crate) struct Writer<B> {
+pub(crate) struct Writer {
     /// Can contain unused bytes at its end until [`finish`](Self::finish).
-    pub buffer: B,
+    pub buffer: Vec<u8>,
     /// The number of bytes that were written, including a byte that was written in
     /// part.
     pub offset: usize,
@@ -251,7 +215,7 @@ pub(crate) struct Writer<B> {
 
 /// A part of a file that `write` makes.
 pub(crate) fn write_part(
-    write: impl FnOnce(&mut Writer<Vec<u8>>) -> Result<(), avifResult>,
+    write: impl FnOnce(&mut Writer) -> Result<(), avifResult>,
 ) -> Result<Vec<u8>, avifResult> {
     let mut writer = Writer::new(Vec::new());
     write(&mut writer)?;
@@ -259,9 +223,9 @@ pub(crate) fn write_part(
     Ok(writer.buffer)
 }
 
-impl<B: Buffer> Writer<B> {
+impl Writer {
     /// A writer that starts at the first byte of the buffer.
-    pub fn new(buffer: B) -> Self {
+    pub fn new(buffer: Vec<u8>) -> Self {
         Self {
             buffer,
             offset: 0,
@@ -271,7 +235,7 @@ impl<B: Buffer> Writer<B> {
 
     /// The bytes before the offset.
     pub fn written(&self) -> &[u8] {
-        &self.buffer.as_slice()[..self.offset]
+        &self.buffer[..self.offset]
     }
 
     /// Removes the bytes after the offset from the buffer.
@@ -319,7 +283,7 @@ impl<B: Buffer> Writer<B> {
             count -= taken;
             // The value has only zeros above its 32 bits.
             let bits = (u64::from(value) >> count.min(63)) as u8 & (0xff >> (8 - taken));
-            self.buffer.as_mut_slice()[self.offset - 1] |= bits << (8 - self.used_bits);
+            self.buffer[self.offset - 1] |= bits << (8 - self.used_bits);
             self.used_bits %= 8;
         }
         Ok(())
@@ -390,7 +354,7 @@ impl<B: Buffer> Writer<B> {
 
     /// Replaces four bytes that were written before.
     pub fn overwrite_u32(&mut self, offset: usize, value: u32) {
-        self.buffer.as_mut_slice()[offset..][..4].copy_from_slice(&value.to_be_bytes());
+        self.buffer[offset..][..4].copy_from_slice(&value.to_be_bytes());
     }
 
     /// Makes the buffer large enough for `size` more bytes.
@@ -399,10 +363,13 @@ impl<B: Buffer> Writer<B> {
             .offset
             .checked_add(size)
             .ok_or(AVIF_RESULT_OUT_OF_MEMORY)?;
-        if needed <= self.buffer.as_slice().len() {
-            return Ok(());
+        let missing = needed.saturating_sub(self.buffer.len());
+        if missing != 0 {
+            let result = self.buffer.try_reserve(missing);
+            result.map_err(|_| AVIF_RESULT_OUT_OF_MEMORY)?;
+            self.buffer.resize(needed, 0);
         }
-        self.buffer.grow(needed)
+        Ok(())
     }
 
     /// The next `size` bytes, which count as written from now on.
@@ -410,7 +377,7 @@ impl<B: Buffer> Writer<B> {
         self.reserve(size)?;
         let start = self.offset;
         self.offset += size;
-        Ok(&mut self.buffer.as_mut_slice()[start..][..size])
+        Ok(&mut self.buffer[start..][..size])
     }
 }
 
@@ -448,7 +415,7 @@ mod tests {
 
         let to_the_end = b"\0\0\0\0mdat";
         let header = reader(to_the_end).read_box_header_partial(true).unwrap();
-        assert_eq!((header.size, header.isSizeZeroBox), (0, AVIF_TRUE));
+        assert_eq!((header.size, header.isSizeZeroBox), (0, true));
         assert_eq!(
             reader(to_the_end).read_box_header().err(),
             Some(ReadError::EmptyChildBox)

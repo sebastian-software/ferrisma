@@ -1126,6 +1126,24 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-26 — The encoder and the codecs behind it are Rust types. `avifEncoder`,
+  `avifRWData`, `avifCodec` with its function pointers, and the C functions around them
+  (`write.rs`, `rawdata.rs`, most of `avif.rs`, the allocator and the arrays) are gone.
+  dav1d and libaom are now two traits in `src/codec.rs`: `SampleDecoder` and `ImageEncoder`.
+  `safe` and `src/encoder.rs` forbid `unsafe`. It remains in the modules that call the codecs
+  (`src/codec_dav1d.rs`, `src/codec_aom.rs`), and for the planes that a codec returns.
+  `safe::RwData` is removed, because the encoder returns a `Vec<u8>`. The engine's write
+  package no longer copies the file.
+  Settings that only the C interface had are removed as well: the ranges of quantizers, the
+  scaling mode, a size other than that of the image, and the times in a file, which are
+  always the current one. So are the cases for other versions of libaom.
+  One thing differs from the original on purpose. If a sample for alpha has no image, C
+  returns the last one of libaom again. libaom may have reused or freed its memory by then,
+  so the picture could be wrong. This is now an error, as it already is with dav1d. Only
+  files with errors have such samples, and the comparison with the original allows the
+  difference only for these files and libaom.
+  The encoded files are the same as before. On an Apple M1 Ultra, encoding took the same time
+  for 1024x768 and 64x64 pixels with alpha, and about 7 % less for 16x16 pixels.
 - 2026-12-26 — The decoder is a Rust type. `avifDecoder`, `avifIO`, `avifDiagnostics` and the
   C functions around them (`read.rs`, `io.rs`, `raw_diag.rs`) are gone, and
   `src/decoder.rs`, `src/input.rs`, `src/items.rs`, `src/tracks.rs`, `src/tiles.rs` and

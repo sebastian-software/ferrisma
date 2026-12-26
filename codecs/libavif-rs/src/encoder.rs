@@ -2,21 +2,24 @@
 // SPDX-License-Identifier: BSD-2-Clause
 
 // Ported from upstream/libavif/src/write.c.
-// The C entry points are in `write.rs`, and `finish.rs` makes the file.
+// `finish.rs` makes the file.
 
 //! The encoder: from images to the items of a file.
 //!
 //! The messages in the diagnostics are those of the C code. After an error, the encoder has
 //! the results of the steps before it, like in C.
 
-#![warn(nonstandard_style, unused, unsafe_op_in_unsafe_fn, clippy::all)]
+#![forbid(unsafe_code)]
+#![warn(nonstandard_style, unused, clippy::all)]
 
 use core::ffi::CStr;
 
-use crate::avif::avifCodecSpecificOptionsClear;
-use crate::clean_aperture::is_valid_clean_aperture;
-use crate::codec::{can_encode, Codec, EncodeOutput, EncodedSamples, ImageSettings};
+use crate::codec::{
+    encoder_name, new_encoder, Changes, CodecOption, EncodedSample, ImageEncoder, ImageSettings,
+};
+use crate::decoder::IoStats;
 use crate::diag::Diagnostics;
+use crate::finish::finish;
 use crate::image::Image;
 use crate::obu::parse_sequence_header;
 use crate::payloads;
@@ -25,7 +28,64 @@ use crate::tiles::is_alpha;
 use crate::types::*;
 use crate::utils::push;
 
-/// The part of an encoder that C code does not see.
+/// The settings that are the same for all images.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FixedSettings {
+    pub codec_choice: avifCodecChoice,
+    pub max_threads: i32,
+    pub speed: i32,
+    /// Zero is no limit.
+    pub keyframe_interval: i32,
+    pub timescale: u64,
+    pub repetition_count: i32,
+    pub extra_layer_count: u32,
+}
+
+/// The settings of the caller.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Settings {
+    pub fixed: FixedSettings,
+    pub quality: i32,
+    pub quality_alpha: i32,
+    pub tile_rows_log2: i32,
+    pub tile_columns_log2: i32,
+    pub auto_tiling: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            fixed: FixedSettings {
+                codec_choice: AVIF_CODEC_CHOICE_AUTO,
+                max_threads: 1,
+                speed: AVIF_SPEED_DEFAULT,
+                keyframe_interval: 0,
+                timescale: 1,
+                repetition_count: AVIF_REPETITION_COUNT_INFINITE,
+                extra_layer_count: 0,
+            },
+            quality: AVIF_QUALITY_DEFAULT,
+            quality_alpha: AVIF_QUALITY_DEFAULT,
+            tile_rows_log2: 0,
+            tile_columns_log2: 0,
+            auto_tiling: false,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Encoder {
+    pub settings: Settings,
+    /// Settings for the codec that the next image gets
+    pub options: Vec<CodecOption>,
+    pub diag: Diagnostics,
+    /// The sizes in the last file
+    pub io_stats: IoStats,
+    data: EncoderData,
+}
+
+/// What an encoder has made of its images.
+#[derive(Default)]
 pub(crate) struct EncoderData {
     /// The item with the ID `n` is at the index `n - 1`.
     pub items: Vec<Item>,
@@ -40,7 +100,7 @@ pub(crate) struct EncoderData {
     /// Whether the caller has promised that there is only one image
     is_single_image: bool,
     /// The settings of the last image
-    last_settings: Option<Settings>,
+    last_settings: Option<(FixedSettings, FrameSettings)>,
 }
 
 /// An item of the file.
@@ -61,8 +121,8 @@ pub(crate) enum Content {
 
 /// An image that a codec encodes.
 pub(crate) struct CodedImage {
-    pub codec: Codec<'static>,
-    pub output: EncodeOutput,
+    pub codec: Box<dyn ImageEncoder>,
+    pub samples: Vec<EncodedSample>,
     /// How many layers there are besides the first one
     pub extra_layer_count: u32,
 }
@@ -82,9 +142,8 @@ impl Item {
     }
 
     /// The samples of a coded image. Other items have none.
-    pub fn samples(&self) -> EncodedSamples<'_> {
-        let samples = self.coded_image().map(|image| image.output.samples());
-        samples.unwrap_or_default()
+    pub fn samples(&self) -> &[EncodedSample] {
+        self.coded_image().map_or(&[], |image| &image.samples)
     }
 
     /// What a decoder has to know about a coded image.
@@ -92,29 +151,16 @@ impl Item {
         if self.coded_image().is_none() {
             return Ok(None);
         }
-        let Some(sample) = self.samples().next() else {
+        let Some(sample) = self.samples().first() else {
             return Ok(Some(avifCodecConfigurationBox::default()));
         };
-        let header = parse_sequence_header(sample.data, AVIF_CODEC_TYPE_AV1);
+        let header = parse_sequence_header(&sample.data, AVIF_CODEC_TYPE_AV1);
         let header = header.ok_or_else(|| encode_error(self.category))?;
         Ok(Some(header.av1C))
     }
 }
 
 impl EncoderData {
-    pub fn new() -> Result<Self, avifResult> {
-        Ok(Self {
-            items: Vec::new(),
-            primary_item: None,
-            last_id: 0,
-            durations: Vec::new(),
-            metadata: Image::default(),
-            has_alpha: false,
-            is_single_image: false,
-            last_settings: None,
-        })
-    }
-
     fn item(&mut self, id: u32) -> &mut Item {
         &mut self.items[id as usize - 1]
     }
@@ -146,155 +192,53 @@ impl EncoderData {
 
     /// Whether the codec shall make a keyframe of the next image with alpha, because it did
     /// so for the image with color.
-    fn needs_alpha_keyframe(&self, color: &EncodeOutput, flags: avifAddImageFlags) -> bool {
+    fn needs_alpha_keyframe(&self, samples: &[EncodedSample], flags: avifAddImageFlags) -> bool {
         let frame_count = self.durations.len();
         if !self.has_alpha || flags & AVIF_ADD_IMAGE_FLAG_SINGLE != 0 || frame_count == 0 {
             return false;
         }
-        let samples = color.samples();
         // With a delayed output, it is too late when the codec says what it did.
         samples.len() == frame_count + 1 && samples.last().is_some_and(|sample| sample.is_sync)
     }
 }
 
-/// The settings that C code makes in an [`avifEncoder`].
-#[derive(Clone, Copy)]
-struct Settings {
-    fixed: FixedSettings,
+/// The settings for an image that can be different for the next one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FrameSettings {
     quality: i32,
     quality_alpha: i32,
-    quantizers: Quantizers,
-    quantizers_alpha: Quantizers,
     tile_rows_log2: i32,
     tile_columns_log2: i32,
-    scaling_mode: avifScalingMode,
 }
 
-/// The settings that are the same for all images.
-#[derive(Clone, Copy, PartialEq)]
-struct FixedSettings {
-    codec_choice: avifCodecChoice,
-    max_threads: i32,
-    speed: i32,
-    keyframe_interval: i32,
-    timescale: u64,
-    repetition_count: i32,
-    extra_layer_count: u32,
-    width: u32,
-    height: u32,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-struct Quantizers {
-    min: i32,
-    max: i32,
-}
-
-const ALL_QUANTIZERS: Quantizers = Quantizers {
-    min: AVIF_QUANTIZER_BEST_QUALITY,
-    max: AVIF_QUANTIZER_WORST_QUALITY,
-};
-
-impl FixedSettings {
-    fn new(encoder: &avifEncoder) -> Self {
-        Self {
-            codec_choice: encoder.codecChoice,
-            max_threads: encoder.maxThreads,
-            speed: encoder.speed,
-            keyframe_interval: encoder.keyframeInterval,
-            timescale: encoder.timescale,
-            repetition_count: encoder.repetitionCount,
-            extra_layer_count: encoder.extraLayerCount,
-            width: encoder.width,
-            height: encoder.height,
-        }
-    }
-
-    /// Whether the caller has set the size of a layered image.
-    fn has_size(&self) -> bool {
-        self.width != 0 || self.height != 0
-    }
-}
-
-impl Settings {
+impl FrameSettings {
     /// The settings for an image with this size.
-    fn new(encoder: &avifEncoder, (width, height): (u32, u32)) -> Self {
-        let quantizers = Quantizers {
-            min: encoder.minQuantizer,
-            max: encoder.maxQuantizer,
+    fn new(settings: &Settings, (width, height): (u32, u32)) -> Self {
+        // In C, the default comes from the settings that older versions had.
+        const DEFAULT_QUALITY: i32 = 51;
+
+        let quality = match settings.quality {
+            AVIF_QUALITY_DEFAULT => DEFAULT_QUALITY,
+            quality => quality.clamp(0, 100),
         };
-        let quantizers_alpha = Quantizers {
-            min: encoder.minQuantizerAlpha,
-            max: encoder.maxQuantizerAlpha,
+        let quality_alpha = match settings.quality_alpha {
+            AVIF_QUALITY_DEFAULT => quality,
+            quality => quality.clamp(0, 100),
         };
-        let quality = resolve_quality(encoder.quality, quantizers);
-        let quality_alpha = match encoder.qualityAlpha {
-            AVIF_QUALITY_DEFAULT if quantizers_alpha == ALL_QUANTIZERS => quality,
-            quality_alpha => resolve_quality(quality_alpha, quantizers_alpha),
-        };
-        let (tile_rows_log2, tile_columns_log2) = if encoder.autoTiling != 0 {
+        let (tile_rows_log2, tile_columns_log2) = if settings.auto_tiling {
             tile_configuration(AUTO_TILING_THREADS, width, height)
         } else {
             (
-                encoder.tileRowsLog2.clamp(0, 6),
-                encoder.tileColsLog2.clamp(0, 6),
+                settings.tile_rows_log2.clamp(0, 6),
+                settings.tile_columns_log2.clamp(0, 6),
             )
         };
         Self {
-            fixed: FixedSettings::new(encoder),
             quality,
             quality_alpha,
-            quantizers,
-            quantizers_alpha,
             tile_rows_log2,
             tile_columns_log2,
-            scaling_mode: encoder.scalingMode,
         }
-    }
-
-    /// The bits for the settings that are different from those of the last image.
-    fn changes(&self, last: Option<&Self>, has_codec_options: bool) -> avifEncoderChanges {
-        let Some(last) = last else {
-            return 0;
-        };
-        let changes = [
-            (self.quality != last.quality, AVIF_ENCODER_CHANGE_QUALITY),
-            (
-                self.quality_alpha != last.quality_alpha,
-                AVIF_ENCODER_CHANGE_QUALITY_ALPHA,
-            ),
-            (
-                self.quantizers.min != last.quantizers.min,
-                AVIF_ENCODER_CHANGE_MIN_QUANTIZER,
-            ),
-            (
-                self.quantizers.max != last.quantizers.max,
-                AVIF_ENCODER_CHANGE_MAX_QUANTIZER,
-            ),
-            (
-                self.quantizers_alpha.min != last.quantizers_alpha.min,
-                AVIF_ENCODER_CHANGE_MIN_QUANTIZER_ALPHA,
-            ),
-            (
-                self.quantizers_alpha.max != last.quantizers_alpha.max,
-                AVIF_ENCODER_CHANGE_MAX_QUANTIZER_ALPHA,
-            ),
-            (
-                self.tile_rows_log2 != last.tile_rows_log2,
-                AVIF_ENCODER_CHANGE_TILE_ROWS_LOG2,
-            ),
-            (
-                self.tile_columns_log2 != last.tile_columns_log2,
-                AVIF_ENCODER_CHANGE_TILE_COLS_LOG2,
-            ),
-            (
-                self.scaling_mode != last.scaling_mode,
-                AVIF_ENCODER_CHANGE_SCALING_MODE,
-            ),
-            (has_codec_options, AVIF_ENCODER_CHANGE_CODEC_SPECIFIC),
-        ];
-        let bits = changes.iter().filter(|(is_changed, _)| *is_changed);
-        bits.fold(0, |bits, (_, bit)| bits | *bit as avifEncoderChanges)
     }
 
     fn quality_of(&self, category: avifItemCategory) -> i32 {
@@ -304,16 +248,14 @@ impl Settings {
             self.quality
         }
     }
-}
 
-/// Older versions of libavif had only quantizers, so the default comes from them.
-fn resolve_quality(quality: i32, quantizers: Quantizers) -> i32 {
-    match quality {
-        AVIF_QUALITY_DEFAULT => {
-            let quantizer = (quantizers.min.wrapping_add(quantizers.max) / 2).clamp(0, 63);
-            ((63 - quantizer) * 100 + 31) / 63
-        }
-        quality => quality.clamp(0, 100),
+    /// What is different from the settings of the last image, for the images of an item.
+    fn changes(&self, last: Option<&Self>, category: avifItemCategory) -> Changes {
+        last.map_or(Changes::default(), |last| Changes {
+            quality: self.quality_of(category) != last.quality_of(category),
+            tile_rows: self.tile_rows_log2 != last.tile_rows_log2,
+            tile_columns: self.tile_columns_log2 != last.tile_columns_log2,
+        })
     }
 }
 
@@ -357,60 +299,22 @@ pub(crate) fn encode_error(category: avifItemCategory) -> avifResult {
     }
 }
 
-/// The structure of the C API. The codec can also access it, so there is no reference to its
-/// settings while a function of the codec runs.
-struct Shared(*mut avifEncoder);
-
-impl Shared {
-    fn settings(&self, size: (u32, u32)) -> Settings {
-        // SAFETY: `Encoder::from_raw` guarantees it.
-        Settings::new(unsafe { &*self.0 }, size)
-    }
-
-    fn codec_options(&self) -> *mut avifCodecSpecificOptions {
-        // SAFETY: `Encoder::from_raw` guarantees it.
-        unsafe { (*self.0).csOptions }
-    }
-
-    fn has_codec_options(&self) -> bool {
-        // SAFETY: the options belong to the encoder.
-        unsafe { (*self.codec_options()).count != 0 }
-    }
-
-    fn clear_codec_options(&mut self) {
-        // SAFETY: the options belong to the encoder.
-        unsafe { avifCodecSpecificOptionsClear(self.codec_options()) };
+/// The error for an item, if the codec returned `error` for it.
+pub(crate) fn codec_error(error: avifResult, category: avifItemCategory) -> avifResult {
+    match error {
+        AVIF_RESULT_UNKNOWN_ERROR => encode_error(category),
+        error => error,
     }
 }
 
-/// An encoder while it gets an image.
-pub(crate) struct Encoder<'a> {
-    shared: Shared,
-    settings: Settings,
-    data: &'a mut EncoderData,
-    diag: &'a mut Diagnostics,
+/// The settings of an image and of the one before.
+#[derive(Clone, Copy)]
+struct Frame {
+    settings: FrameSettings,
+    last: Option<FrameSettings>,
 }
 
-impl<'a> Encoder<'a> {
-    /// `size` is that of the image.
-    ///
-    /// # Safety
-    ///
-    /// `encoder` must come from `avifEncoderCreate`. During `'a`, only the result may access
-    /// it.
-    pub unsafe fn from_raw(encoder: *mut avifEncoder, size: (u32, u32)) -> Self {
-        let shared = Shared(encoder);
-        // SAFETY: the caller guarantees it, and `avifEncoderCreate` made the data.
-        unsafe {
-            Self {
-                settings: shared.settings(size),
-                shared,
-                data: &mut *(*encoder).data,
-                diag: &mut (*encoder).diag,
-            }
-        }
-    }
-
+impl Encoder {
     /// Encodes an image. It is the first one, the next one of a sequence, or the next layer.
     pub fn add_image(
         &mut self,
@@ -418,22 +322,49 @@ impl<'a> Encoder<'a> {
         duration: u64,
         flags: avifAddImageFlags,
     ) -> Result<(), avifResult> {
-        let changes = self.prepare(image, flags)?;
-        self.encode(image, flags, changes)?;
+        self.diag.clear();
+        let frame = self.prepare(image, flags)?;
+        self.encode(image, flags, frame)?;
         push(&mut self.data.durations, duration.max(1))?;
-        self.shared.clear_codec_options();
+        self.options.clear();
         Ok(())
     }
 
-    /// Checks an image, and creates the items for the first one. Returns what is different from
-    /// the settings of the last image.
-    fn prepare(
-        &mut self,
-        image: &Image,
-        flags: avifAddImageFlags,
-    ) -> Result<avifEncoderChanges, avifResult> {
+    /// Sets an option, or removes it. An option that is there keeps its position.
+    pub fn set_option(&mut self, key: &CStr, value: Option<&CStr>) {
+        let position = self.options.iter().position(|option| *option.key == *key);
+        match (position, value) {
+            (Some(position), Some(value)) => self.options[position].value = value.into(),
+            (Some(position), None) => drop(self.options.remove(position)),
+            (None, Some(value)) => self.options.push(CodecOption {
+                key: key.into(),
+                value: value.into(),
+            }),
+            (None, None) => {}
+        }
+    }
+
+    /// Ends the encoding and makes the file.
+    pub fn finish(&mut self) -> Result<Vec<u8>, avifResult> {
+        self.diag.clear();
+        finish(
+            &mut self.data,
+            &self.settings.fixed,
+            &mut self.diag,
+            &mut self.io_stats,
+        )
+    }
+
+    /// Makes a file with only one image.
+    pub fn write(&mut self, image: &Image) -> Result<Vec<u8>, avifResult> {
+        self.add_image(image, 1, AVIF_ADD_IMAGE_FLAG_SINGLE)?;
+        self.finish()
+    }
+
+    /// Checks an image, and creates the items for the first one.
+    fn prepare(&mut self, image: &Image, flags: avifAddImageFlags) -> Result<Frame, avifResult> {
         let fixed = self.settings.fixed;
-        if !can_encode(fixed.codec_choice) {
+        if encoder_name(fixed.codec_choice).is_none() {
             return Err(AVIF_RESULT_NO_CODEC_AVAILABLE);
         }
         if fixed.extra_layer_count >= AVIF_MAX_AV1_LAYER_COUNT as u32 {
@@ -456,12 +387,12 @@ impl<'a> Encoder<'a> {
             }
         }
 
-        let last = self.data.last_settings.as_ref();
-        if last.is_some_and(|last| last.fixed != fixed) {
+        let last = self.data.last_settings;
+        if last.is_some_and(|(last, _)| last != fixed) {
             return Err(AVIF_RESULT_CANNOT_CHANGE_SETTING);
         }
-        let changes = self.settings.changes(last, self.shared.has_codec_options());
-        self.data.last_settings = Some(self.settings);
+        let settings = FrameSettings::new(&self.settings, image.size());
+        self.data.last_settings = Some((fixed, settings));
 
         if is_first {
             self.create_items(image, flags)?;
@@ -477,7 +408,10 @@ impl<'a> Encoder<'a> {
             }
         }
 
-        Ok(changes)
+        Ok(Frame {
+            settings,
+            last: last.map(|(_, settings)| settings),
+        })
     }
 
     /// Encodes the parts of an image for all items.
@@ -485,13 +419,12 @@ impl<'a> Encoder<'a> {
         &mut self,
         image: &Image,
         mut flags: avifAddImageFlags,
-        changes: avifEncoderChanges,
+        frame: Frame,
     ) -> Result<(), avifResult> {
         for index in 0..self.data.items.len() {
-            self.encode_item(index, image, flags, changes)?;
-            let output = self.data.items[index].coded_image();
-            let output = output.filter(|_| index == 0).map(|image| &image.output);
-            if output.is_some_and(|output| self.data.needs_alpha_keyframe(output, flags)) {
+            self.encode_item(index, image, flags, frame)?;
+            let samples = self.data.items[index].samples();
+            if index == 0 && self.data.needs_alpha_keyframe(samples, flags) {
                 flags |= AVIF_ADD_IMAGE_FLAG_FORCE_KEYFRAME;
             }
         }
@@ -509,7 +442,11 @@ impl<'a> Encoder<'a> {
         if width == 0 || height == 0 {
             return Err(AVIF_RESULT_NO_CONTENT);
         }
-        self.check_size(image)?;
+        if !self.data.items.is_empty() && image.size() != self.data.metadata.size() {
+            self.diag
+                .report("All images must have the same width/height");
+            return Err(AVIF_RESULT_INVALID_ARGUMENT);
+        }
         if width > 65536 || height > 65536 {
             // In C, a single image is a grid with one cell.
             self.diag.report(format_args!(
@@ -528,109 +465,6 @@ impl<'a> Encoder<'a> {
         }
         if !image.has_plane(Channel::Y) {
             return Err(AVIF_RESULT_NO_CONTENT);
-        }
-        Ok(())
-    }
-
-    /// Checks the size of an image.
-    ///
-    /// Only the layers of an image can have different sizes, and there are two ways to make
-    /// them: either the codec scales large images, or the caller sets the size of the last
-    /// layer and gives smaller images before it. An encoder can use only one of them.
-    fn check_size(&mut self, image: &Image) -> Result<(), avifResult> {
-        const INVALID: avifResult = AVIF_RESULT_INVALID_ARGUMENT;
-        const INCOMPATIBLE: avifResult = AVIF_RESULT_INCOMPATIBLE_IMAGE;
-
-        let Self {
-            settings:
-                Settings {
-                    fixed,
-                    scaling_mode,
-                    ..
-                },
-            data,
-            diag,
-            ..
-        } = self;
-        let avifScalingMode {
-            horizontal,
-            vertical,
-        } = *scaling_mode;
-        let is_scaled = horizontal.n != horizontal.d || vertical.n != vertical.d;
-        let is_first = data.items.is_empty();
-        // The AV1 Image File Format Specification v1.2.0, Section 2.2.2 requires that the size
-        // of the last layer is that in the `ispe` box.
-        let is_last_layer = data.durations.len() == fixed.extra_layer_count as usize;
-        let (width, height) = (fixed.width, fixed.height);
-
-        if !fixed.has_size() {
-            if is_first {
-                return Ok(());
-            }
-            if image.size() != data.metadata.size() {
-                diag.report(
-                    "All images must have the same width/height unless avifEncoder.width/height \
-                     is set",
-                );
-                return Err(INVALID);
-            }
-            if is_last_layer && is_scaled {
-                diag.report(format_args!(
-                    "The last layer must not be scaled, but got scalingMode=({}/{}, {}/{})",
-                    horizontal.n, horizontal.d, vertical.n, vertical.d
-                ));
-                return Err(INVALID);
-            }
-            return Ok(());
-        }
-
-        if width == 0 || height == 0 {
-            diag.report(
-                "avifEncoder.width and avifEncoder.height must either both be zero or both be \
-                 nonzero",
-            );
-            return Err(INVALID);
-        }
-        if is_scaled {
-            diag.report(
-                "avifEncoder.width/height cannot be set together with encoder->scalingMode",
-            );
-            return Err(INVALID);
-        }
-        if fixed.extra_layer_count == 0 {
-            diag.report(
-                "avifEncoder.width/height can only be set for layered images (extraLayerCount > 0)",
-            );
-            return Err(INVALID);
-        }
-        // Codecs do not support that a layer is larger than the next one.
-        if width < image.width || height < image.height {
-            diag.report(format_args!(
-                "avifEncoder.width/height {width}x{height} must be at least the coded image size \
-                 {}x{}",
-                image.width, image.height
-            ));
-            return Err(INCOMPATIBLE);
-        }
-        if is_last_layer && (width, height) != image.size() {
-            diag.report(format_args!(
-                "avifEncoder.width/height {width}x{height} must exactly match the coded size \
-                 {}x{} of the last layer",
-                image.width, image.height
-            ));
-            return Err(INCOMPATIBLE);
-        }
-        if let Some(clean_aperture) = image.transforms.clean_aperture {
-            if !is_valid_clean_aperture(&clean_aperture, (width, height), diag) {
-                return Err(INVALID);
-            }
-        }
-        if !is_first && image.transforms != data.metadata.transforms {
-            diag.report(
-                "When avifEncoder.width/height is set, 'pasp', 'clap', 'irot' and 'imir' must \
-                 match across layers",
-            );
-            return Err(INCOMPATIBLE);
         }
         Ok(())
     }
@@ -654,12 +488,7 @@ impl<'a> Encoder<'a> {
 
     /// Creates all items for the first image.
     fn create_items(&mut self, image: &Image, flags: avifAddImageFlags) -> Result<(), avifResult> {
-        let fixed = self.settings.fixed;
         self.data.metadata = image.copy_metadata()?;
-        if fixed.has_size() {
-            let metadata = &mut self.data.metadata;
-            metadata.set_layout(fixed.width, fixed.height, image.depth);
-        }
 
         let color = self.add_image_item(AVIF_ITEM_COLOR)?;
         self.data.primary_item = Some(color);
@@ -705,11 +534,9 @@ impl<'a> Encoder<'a> {
             extra_layer_count,
             ..
         } = self.settings.fixed;
-        let options = self.shared.codec_options();
         let content = Content::Image(CodedImage {
-            // SAFETY: the encoder destroys its items before the options.
-            codec: unsafe { Codec::for_encoding(codec_choice, options)? },
-            output: EncodeOutput::new()?,
+            codec: new_encoder(codec_choice)?,
+            samples: Vec::new(),
             extra_layer_count,
         });
         Ok(self.data.push_item(b"av01", name, category, content)?.id)
@@ -737,37 +564,28 @@ impl<'a> Encoder<'a> {
         index: usize,
         image: &Image,
         flags: avifAddImageFlags,
-        changes: avifEncoderChanges,
+        Frame { settings, last }: Frame,
     ) -> Result<(), avifResult> {
+        let has_alpha = self.data.has_alpha;
         let item = &mut self.data.items[index];
         let category = item.category;
-        let Content::Image(coded) = &mut item.content else {
+        let Content::Image(CodedImage { codec, samples, .. }) = &mut item.content else {
             return Ok(());
         };
         let settings = ImageSettings {
+            fixed: &self.settings.fixed,
             is_alpha: is_alpha(category),
-            tile_rows_log2: self.settings.tile_rows_log2,
-            tile_columns_log2: self.settings.tile_columns_log2,
-            quality: self.settings.quality_of(category),
-            changes,
-            disable_lagged_output: self.data.has_alpha,
-            flags,
+            quality: settings.quality_of(category),
+            tile_rows_log2: settings.tile_rows_log2,
+            tile_columns_log2: settings.tile_columns_log2,
+            changes: settings.changes(last.as_ref(), category),
+            options: &self.options,
+            disable_lagged_output: has_alpha,
+            is_single: flags & AVIF_ADD_IMAGE_FLAG_SINGLE != 0,
+            force_keyframe: flags & AVIF_ADD_IMAGE_FLAG_FORCE_KEYFRAME != 0,
         };
-        // SAFETY: `from_raw` guarantees that the encoder is valid, and there is no reference to
-        // its fields. `add_image_item` made the codec.
-        let result = unsafe {
-            coded.codec.encode(
-                self.shared.0,
-                image,
-                &settings,
-                self.diag,
-                &mut coded.output,
-            )
-        };
-        result.map_err(|error| match error {
-            AVIF_RESULT_UNKNOWN_ERROR => encode_error(category),
-            error => error,
-        })
+        let result = codec.encode(image, &settings, &mut self.diag, samples);
+        result.map_err(|error| codec_error(error, category))
     }
 }
 
@@ -779,15 +597,13 @@ mod tests {
     use crate::image::Transforms;
     use crate::input::Input;
     use crate::plane::SamplesMut;
-    use crate::rawdata::avifRWDataFree;
-    use crate::write::*;
 
     const SIZE: u32 = 64;
 
     /// The sequence header for an image with 8 bits and 4:2:0.
     const SEQUENCE_HEADER: [u8; 10] = [0x12, 0, 0x0a, 6, 0x18, 0x15, 0x7f, 0xfd, 0xb1, 8];
 
-    /// The settings that a sample of [`encode`] has after the header.
+    /// What a sample of [`TestCodec`] has after the header.
     #[derive(Debug, PartialEq)]
     struct Sample {
         /// The luma or alpha sample at the top left
@@ -797,143 +613,119 @@ mod tests {
         width: u8,
         height: u8,
         quality: u8,
-        max_quantizer: u8,
         tile_columns_log2: u8,
         /// Makes the sample larger, like an image with more details
         padding: usize,
     }
 
     impl Sample {
-        const SIZE: usize = SEQUENCE_HEADER.len() + 7;
+        const SIZE: usize = SEQUENCE_HEADER.len() + 6;
 
         fn new(bytes: &[u8]) -> Self {
             assert!(bytes.starts_with(&SEQUENCE_HEADER));
-            let (settings, padding) = bytes[SEQUENCE_HEADER.len()..].split_at(7);
+            let (settings, padding) = bytes[SEQUENCE_HEADER.len()..].split_at(6);
             Self {
                 first: settings[0],
                 last: settings[1],
                 width: settings[2],
                 height: settings[3],
                 quality: settings[4],
-                max_quantizer: settings[5],
-                tile_columns_log2: settings[6],
+                tile_columns_log2: settings[5],
                 padding: padding.len(),
             }
         }
     }
 
-    /// Stores some samples and settings instead of the image. Like a real codec, it uses the
-    /// encoder and the image through their pointers. An image with the value 13 is an error.
-    #[allow(clippy::too_many_arguments)] // The type of the function comes from C.
-    unsafe fn encode(
-        codec: *mut avifCodec,
-        encoder: *mut avifEncoder,
-        image: *const avifImage,
-        is_alpha: avifBool,
-        _: i32,
-        tile_columns_log2: i32,
-        quality: i32,
-        _: avifEncoderChanges,
-        _: avifBool,
-        flags: avifAddImageFlags,
-        output: *mut avifCodecEncodeOutput,
-    ) -> avifResult {
-        // SAFETY: `Codec::encode` passes valid pointers.
-        unsafe {
-            let (width, height) = ((*image).width as usize, (*image).height as usize);
-            let (plane, row_bytes, quantizer) = if is_alpha != AVIF_FALSE {
-                let quantizer = (*encoder).maxQuantizerAlpha;
-                ((*image).alphaPlane, (*image).alphaRowBytes, quantizer)
-            } else {
-                let quantizer = (*encoder).maxQuantizer;
-                ((*image).yuvPlanes[0], (*image).yuvRowBytes[0], quantizer)
+    /// A codec that stores some samples and settings instead of the image. An image with the
+    /// value 13 is an error.
+    struct TestCodec;
+
+    impl ImageEncoder for TestCodec {
+        fn encode(
+            &mut self,
+            image: &Image,
+            settings: &ImageSettings,
+            diag: &mut Diagnostics,
+            output: &mut Vec<EncodedSample>,
+        ) -> Result<(), avifResult> {
+            let (width, height) = image.size();
+            let channel = match settings.is_alpha {
+                true => Channel::A,
+                false => Channel::Y,
             };
-            let last = plane.add((height - 1) * row_bytes as usize + width - 1);
-            if *plane == 13 {
-                (*(*codec).diag).report("!");
-                return AVIF_RESULT_UNKNOWN_ERROR;
+            let plane = image.plane(channel).unwrap();
+            let first = plane.row_u8(0).unwrap()[0];
+            let last = plane.row_u8(height - 1).unwrap()[width as usize - 1];
+            if first == 13 {
+                diag.report("!");
+                return Err(AVIF_RESULT_UNKNOWN_ERROR);
             }
             let mut data = SEQUENCE_HEADER.to_vec();
-            data.extend([*plane, *last, width as u8, height as u8]);
-            data.extend([quality as u8, quantizer as u8, tile_columns_log2 as u8]);
-            data.resize(data.len() + (*encoder).speed.max(0) as usize, 0);
-            let is_sync =
-                (*output).samples.count == 0 || flags & AVIF_ADD_IMAGE_FLAG_FORCE_KEYFRAME != 0;
-            avifCodecEncodeOutputAddSample(output, data.as_ptr(), data.len(), is_sync.into())
+            data.extend([first, last, width as u8, height as u8]);
+            data.extend([settings.quality as u8, settings.tile_columns_log2 as u8]);
+            data.resize(data.len() + settings.fixed.speed.max(0) as usize, 0);
+            output.push(EncodedSample {
+                data,
+                is_sync: output.is_empty() || settings.force_keyframe,
+            });
+            Ok(())
+        }
+
+        fn finish(
+            &mut self,
+            _: &mut Diagnostics,
+            _: &mut Vec<EncodedSample>,
+        ) -> Result<(), avifResult> {
+            Ok(())
         }
     }
 
-    unsafe fn finish(_: *mut avifCodec, _: *mut avifCodecEncodeOutput) -> avifBool {
-        AVIF_TRUE
-    }
-
-    /// An encoder with the codec [`encode`].
-    struct TestEncoder(*mut avifEncoder);
+    /// An encoder with [`TestCodec`].
+    struct TestEncoder(Encoder);
 
     impl TestEncoder {
         fn new() -> Self {
-            // SAFETY: the function has no precondition.
-            let encoder = Self(unsafe { avifEncoderCreate() });
-            // The current time is not available under Miri.
-            encoder.settings().creationTime = 1;
-            encoder.settings().modificationTime = 2;
-            encoder.settings().timescale = 30;
+            let mut encoder = Self(Encoder::default());
+            encoder.fixed().timescale = 30;
             encoder
         }
 
-        #[allow(clippy::mut_from_ref)]
-        fn settings(&self) -> &mut avifEncoder {
-            // SAFETY: the tests do not keep the reference.
-            unsafe { &mut *self.0 }
+        fn settings(&mut self) -> &mut Settings {
+            &mut self.0.settings
+        }
+
+        fn fixed(&mut self) -> &mut FixedSettings {
+            &mut self.0.settings.fixed
         }
 
         fn add_with(
-            &self,
+            &mut self,
             image: &Image,
             duration: u64,
             flags: avifAddImageFlags,
         ) -> Result<(), avifResult> {
-            // SAFETY: there is no other pointer to the encoder in use.
-            let mut encoder = unsafe { Encoder::from_raw(self.0, image.size()) };
             // These are the steps of `add_image`, but with another codec.
-            let changes = encoder.prepare(image, flags)?;
-            for item in &mut encoder.data.items {
+            let frame = self.0.prepare(image, flags)?;
+            for item in &mut self.0.data.items {
                 if let Content::Image(image) = &mut item.content {
-                    image.codec.set_encoder(encode, finish);
+                    image.codec = Box::new(TestCodec);
                 }
             }
-            encoder.encode(image, flags, changes)?;
-            encoder.data.durations.push(duration);
+            self.0.encode(image, flags, frame)?;
+            self.0.data.durations.push(duration);
             Ok(())
         }
 
-        fn add(&self, image: &Image) -> Result<(), avifResult> {
+        fn add(&mut self, image: &Image) -> Result<(), avifResult> {
             self.add_with(image, 1, AVIF_ADD_IMAGE_FLAG_NONE)
         }
 
-        fn finish(&self) -> Result<File, avifResult> {
-            let mut output = avifRWData {
-                data: core::ptr::null_mut(),
-                size: 0,
-            };
-            // SAFETY: the pointers are valid, and nothing else uses the output.
-            unsafe {
-                let result = avifEncoderFinish(self.0, &mut output);
-                let bytes = output.as_slice().to_vec();
-                avifRWDataFree(&mut output);
-                crate::utils::check(result).map(|()| File::new(bytes))
-            }
+        fn finish(&mut self) -> Result<File, avifResult> {
+            self.0.finish().map(File::new)
         }
 
         fn message(&self) -> String {
-            self.settings().diag.message().unwrap_or_default()
-        }
-    }
-
-    impl Drop for TestEncoder {
-        fn drop(&mut self) {
-            // SAFETY: the encoder belongs to `self`.
-            unsafe { avifEncoderDestroy(self.0) };
+            self.0.diag.message().unwrap_or_default()
         }
     }
 
@@ -1049,10 +841,9 @@ mod tests {
             range: AVIF_RANGE_LIMITED,
         };
         source.set_color(color);
-        let encoder = TestEncoder::new();
-        encoder.settings().qualityAlpha = 30;
-        encoder.settings().maxQuantizerAlpha = 40;
-        encoder.settings().tileColsLog2 = 9;
+        let mut encoder = TestEncoder::new();
+        encoder.settings().quality_alpha = 30;
+        encoder.settings().tile_columns_log2 = 9;
         encoder.add(&source).unwrap();
         let file = encoder.finish().unwrap();
         let decoded = file.image();
@@ -1078,27 +869,23 @@ mod tests {
             .map(|sample| (sample.first, sample.quality))
             .collect();
         assert_eq!(values, [(60, 30), (50, 51)]);
-        assert_eq!(
-            (samples[0].max_quantizer, samples[1].max_quantizer),
-            (40, 63)
-        );
         assert_eq!(samples[0].tile_columns_log2, 6);
-        let statistics = encoder.settings().ioStats;
+        let statistics = encoder.0.io_stats;
         assert_eq!(statistics.color_obu_size, Sample::SIZE);
         assert_eq!(statistics.alpha_obu_size, Sample::SIZE);
     }
 
     #[test]
     fn equal_data_is_in_the_file_only_once() {
-        let encoder = TestEncoder::new();
+        let mut encoder = TestEncoder::new();
         let mut source = image(7, Some(7));
         source.set_xmp(b"xmp").unwrap();
         encoder.add(&source).unwrap();
         let file = encoder.finish().unwrap();
         assert_eq!(file.samples(0).len(), 1);
         // The statistics count what is in the file.
-        assert_eq!(encoder.settings().ioStats.alpha_obu_size, Sample::SIZE);
-        assert_eq!(encoder.settings().ioStats.color_obu_size, 0);
+        assert_eq!(encoder.0.io_stats.alpha_obu_size, Sample::SIZE);
+        assert_eq!(encoder.0.io_stats.color_obu_size, 0);
         // The file is the same each time.
         assert_eq!(encoder.finish().unwrap().bytes, file.bytes);
     }
@@ -1106,7 +893,7 @@ mod tests {
     #[test]
     fn a_single_image_needs_no_alpha_if_it_is_opaque() {
         for (alpha, expected) in [(255, vec![1]), (254, vec![254, 1])] {
-            let encoder = TestEncoder::new();
+            let mut encoder = TestEncoder::new();
             let source = image(1, Some(alpha));
             let flags = AVIF_ADD_IMAGE_FLAG_SINGLE;
             encoder.add_with(&source, 1, flags).unwrap();
@@ -1122,8 +909,8 @@ mod tests {
 
     #[test]
     fn a_track_has_the_properties_of_the_image() {
-        let encoder = TestEncoder::new();
-        encoder.settings().repetitionCount = 4;
+        let mut encoder = TestEncoder::new();
+        encoder.fixed().repetition_count = 4;
         let keyframe = AVIF_ADD_IMAGE_FLAG_FORCE_KEYFRAME;
         let durations = [10, 10, 20, 1];
         for (index, duration) in (0..).zip(durations) {
@@ -1160,7 +947,7 @@ mod tests {
 
     #[test]
     fn a_sequence_of_keyframes_has_its_own_brand() {
-        let encoder = TestEncoder::new();
+        let mut encoder = TestEncoder::new();
         for value in 0..2 {
             let flags = AVIF_ADD_IMAGE_FLAG_FORCE_KEYFRAME;
             encoder.add_with(&image(value, None), 1, flags).unwrap();
@@ -1176,10 +963,10 @@ mod tests {
 
     #[test]
     fn layers_of_alpha_and_color_alternate() {
-        let encoder = TestEncoder::new();
-        encoder.settings().extraLayerCount = 1;
+        let mut encoder = TestEncoder::new();
+        encoder.fixed().extra_layer_count = 1;
         for (value, size) in [(1, 0), (2, 5)] {
-            encoder.settings().speed = 4;
+            encoder.fixed().speed = 4;
             encoder.settings().quality = 10 * i32::from(value) + size;
             encoder.add(&image(value, Some(100 + value))).unwrap();
         }
@@ -1200,8 +987,8 @@ mod tests {
 
     #[test]
     fn a_layered_image_needs_all_layers() {
-        let encoder = TestEncoder::new();
-        encoder.settings().extraLayerCount = 2;
+        let mut encoder = TestEncoder::new();
+        encoder.fixed().extra_layer_count = 2;
         encoder.add(&image(1, None)).unwrap();
         let result = encoder.finish().err();
         assert_eq!(result, Some(AVIF_RESULT_INVALID_ARGUMENT));
@@ -1210,7 +997,7 @@ mod tests {
 
     #[test]
     fn a_codec_can_fail() {
-        let encoder = TestEncoder::new();
+        let mut encoder = TestEncoder::new();
         assert_eq!(
             encoder.add(&image(13, None)),
             Err(AVIF_RESULT_ENCODE_COLOR_FAILED)
@@ -1218,7 +1005,7 @@ mod tests {
         assert_eq!(encoder.message(), "!");
         // The items are there, but not the image.
         assert_eq!(encoder.add(&image(1, Some(2))), Ok(()));
-        let encoder = TestEncoder::new();
+        let mut encoder = TestEncoder::new();
         let result = encoder.add(&image(1, Some(13)));
         assert_eq!(result, Err(AVIF_RESULT_ENCODE_ALPHA_FAILED));
         assert_eq!(
@@ -1230,7 +1017,7 @@ mod tests {
 
     #[test]
     fn an_encoder_without_images_makes_no_file() {
-        let encoder = TestEncoder::new();
+        let mut encoder = TestEncoder::new();
         assert_eq!(encoder.finish().err(), Some(AVIF_RESULT_NO_CONTENT));
         let empty = Image::new(0, 0, 8, AVIF_PIXEL_FORMAT_YUV420);
         assert_eq!(encoder.add(&empty), Err(AVIF_RESULT_NO_CONTENT));
@@ -1242,12 +1029,12 @@ mod tests {
 
     #[test]
     fn some_settings_cannot_change() {
-        let encoder = TestEncoder::new();
+        let mut encoder = TestEncoder::new();
         encoder.add(&image(1, None)).unwrap();
-        encoder.settings().timescale = 31;
+        encoder.fixed().timescale = 31;
         let result = encoder.add(&image(1, None));
         assert_eq!(result, Err(AVIF_RESULT_CANNOT_CHANGE_SETTING));
-        encoder.settings().timescale = 30;
+        encoder.fixed().timescale = 30;
         let result = encoder.add(&image_with_size((64, 32), 1, None));
         assert_eq!(result, Err(AVIF_RESULT_INVALID_ARGUMENT));
         encoder.settings().quality = 3;
@@ -1255,26 +1042,49 @@ mod tests {
     }
 
     #[test]
-    fn changes_have_a_bit_for_each_setting() {
-        let encoder = TestEncoder::new();
-        let size = (SIZE, SIZE);
-        let last = Settings::new(encoder.settings(), size);
-        assert_eq!(last.changes(None, true), 0);
-        assert_eq!(last.changes(Some(&last), false), 0);
-        encoder.settings().maxQuantizer = 20;
-        encoder.settings().tileRowsLog2 = 2;
-        encoder.settings().scalingMode.vertical.d = 2;
-        let settings = Settings::new(encoder.settings(), size);
-        let expected = AVIF_ENCODER_CHANGE_QUALITY
-            | AVIF_ENCODER_CHANGE_QUALITY_ALPHA
-            | AVIF_ENCODER_CHANGE_MAX_QUANTIZER
-            | AVIF_ENCODER_CHANGE_TILE_ROWS_LOG2
-            | AVIF_ENCODER_CHANGE_SCALING_MODE
-            | AVIF_ENCODER_CHANGE_CODEC_SPECIFIC;
-        assert_eq!(
-            settings.changes(Some(&last), true),
-            expected as avifEncoderChanges
-        );
+    fn the_codec_gets_what_has_changed() {
+        let mut settings = Settings::default();
+        let last = FrameSettings::new(&settings, (SIZE, SIZE));
+        assert_eq!((last.quality, last.quality_alpha), (51, 51));
+        let changes = |settings: &Settings, last, category| {
+            let settings = FrameSettings::new(settings, (SIZE, SIZE));
+            settings.changes(last, category)
+        };
+        let nothing = Changes::default();
+        assert_eq!(changes(&settings, None, AVIF_ITEM_COLOR), nothing);
+        assert_eq!(changes(&settings, Some(&last), AVIF_ITEM_COLOR), nothing);
+        settings.quality_alpha = 20;
+        settings.tile_rows_log2 = 2;
+        let tiles = Changes {
+            tile_rows: true,
+            ..nothing
+        };
+        assert_eq!(changes(&settings, Some(&last), AVIF_ITEM_COLOR), tiles);
+        let expected = Changes {
+            quality: true,
+            ..tiles
+        };
+        assert_eq!(changes(&settings, Some(&last), AVIF_ITEM_ALPHA), expected);
+    }
+
+    #[test]
+    fn options_can_be_replaced_and_removed() {
+        let mut encoder = Encoder::default();
+        for (key, value) in [
+            (c"a", Some(c"1")),
+            (c"b", Some(c"2")),
+            (c"c", Some(c"3")),
+            (c"a", Some(c"4")),
+            (c"b", None),
+            (c"d", None),
+        ] {
+            encoder.set_option(key, value);
+        }
+        let options = encoder.options.iter();
+        let options: Vec<_> = options
+            .map(|option| (&*option.key, &*option.value))
+            .collect();
+        assert_eq!(options, [(c"a", c"4"), (c"c", c"3")]);
     }
 
     #[test]
@@ -1294,13 +1104,12 @@ mod tests {
     /// If there is an ID with more than 16 bits, all IDs have 32 bits.
     #[test]
     fn a_file_can_have_large_ids() {
-        let encoder = TestEncoder::new();
+        let mut encoder = TestEncoder::new();
         let mut source = image(1, Some(2));
         source.set_xmp(b"<x/>").unwrap();
         encoder.add(&source).unwrap();
         let small = encoder.finish().unwrap();
-        // SAFETY: the encoder is valid, and there is no other reference to its data.
-        unsafe { (*(*encoder.0).data).last_id = 0x1_0000 };
+        encoder.0.data.last_id = 0x1_0000;
         let large = encoder.finish().unwrap();
         for (file, versions) in [(&small, [0, 0, 0, 2, 0, 0]), (&large, [1, 2, 1, 3, 1, 1])] {
             let boxes = [b"pitm", b"iloc", b"iinf", b"infe", b"iref", b"ipma"];

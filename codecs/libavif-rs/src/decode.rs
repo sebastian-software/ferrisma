@@ -452,13 +452,13 @@ impl DecoderData<'_> {
 #[cfg(test)]
 mod tests {
     use core::cell::Cell;
-    use core::mem;
     use core::ptr::NonNull;
 
     use super::*;
+    use crate::boxes::Nclx;
+    use crate::codec::{CodecImage, CodecPlane, DecodeError, Limits, Resource, SampleDecoder};
     use crate::input::tests::GrowingFile;
     use crate::input::{Input, Sample};
-    use crate::mem::avifAlloc;
     use crate::plane::Channel;
     use crate::tiles::{Grid, Tile};
 
@@ -484,56 +484,38 @@ mod tests {
                 8 => self.value * 0x101,
                 _ => self.value,
             };
-            let frame = Box::new(Frame {
+            Codec::from_decoder(Box::new(Frame {
                 codec: self,
                 samples: vec![value; (SIZE * SIZE) as usize],
-            });
-            // SAFETY: `avifCodecDestroy` frees the memory, and calls `destroy` for the frame.
-            unsafe {
-                let codec = avifAlloc(size_of::<avifCodec>()).cast::<avifCodec>();
-                codec.write(avifCodec {
-                    internal: Box::into_raw(frame).cast(),
-                    getNextImage: Some(Self::decode),
-                    destroyInternal: Some(Self::destroy),
-                    ..mem::zeroed()
-                });
-                // It is none of the real codecs.
-                Codec::from_raw(NonNull::new(codec).unwrap(), AVIF_CODEC_CHOICE_AUTO)
-            }
+            }))
         }
+    }
 
+    impl SampleDecoder for Frame {
         unsafe fn decode(
-            codec: *mut avifCodec,
-            _: *const avifDecodeSample,
-            is_alpha: avifBool,
-            is_limited_range_alpha: *mut avifBool,
-            image: *mut avifImage,
-        ) -> avifBool {
-            // SAFETY: `Codec::decode` passes valid pointers, and `create` made the frame.
-            unsafe {
-                let frame = (*codec).internal.cast::<Frame>();
-                let samples = (*frame).samples.as_mut_ptr().cast::<u8>();
-                let depth = (*frame).codec.depth;
-                let row_bytes = if depth == 8 { SIZE } else { 2 * SIZE };
-                let image = &mut *image;
-                (image.width, image.height, image.depth) = (SIZE, SIZE, depth);
-                image.yuvRange = (*frame).codec.range;
-                if is_alpha == AVIF_FALSE {
-                    image.yuvFormat = AVIF_PIXEL_FORMAT_YUV400;
-                    image.yuvPlanes[0] = samples;
-                    image.yuvRowBytes[0] = row_bytes;
-                } else {
-                    image.alphaPlane = samples;
-                    image.alphaRowBytes = row_bytes;
-                    *is_limited_range_alpha = (image.yuvRange == AVIF_RANGE_LIMITED).into();
-                }
-            }
-            AVIF_TRUE
+            &mut self,
+            _: &Sample,
+            _: &Limits,
+            _: &mut Diagnostics,
+        ) -> Result<CodecImage, DecodeError> {
+            let FixedCodec { depth, range, .. } = self.codec;
+            let plane = CodecPlane {
+                data: NonNull::new(self.samples.as_mut_ptr()).unwrap().cast(),
+                row_bytes: if depth == 8 { SIZE } else { 2 * SIZE },
+            };
+            let mut image = Image::new(SIZE, SIZE, depth, AVIF_PIXEL_FORMAT_YUV400);
+            image.set_color(Nclx {
+                range,
+                ..image.color
+            });
+            Ok(CodecImage {
+                header: *image,
+                planes: [Some(plane), None, None],
+            })
         }
 
-        unsafe fn destroy(codec: *mut avifCodec) {
-            // SAFETY: `create` made the frame.
-            unsafe { drop(Box::from_raw((*codec).internal.cast::<Frame>())) };
+        fn missing_resource(&self) -> Option<Resource> {
+            None
         }
     }
 

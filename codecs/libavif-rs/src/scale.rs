@@ -71,7 +71,7 @@ impl Image {
                 continue;
             }
             scaled.allocate_planes(planes).map_err(|error| {
-                let error = result_text(error).to_string_lossy();
+                let error = result_text(error);
                 diag.report(format_args!("Allocation of {name} failed: {error}"));
                 AVIF_RESULT_OUT_OF_MEMORY
             })?;
