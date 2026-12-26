@@ -11,7 +11,8 @@
 //! - Git tracks an assembly source (`*.S`, `*.s`, `*.asm`, `*.nasm`) outside
 //!   `codecs/*/upstream/`;
 //! - a tracked `build.rs` outside `codecs/*/upstream/` mentions `cc::`,
-//!   NASM or an `.S` source.
+//!   NASM or an `.S` source. The build scripts in `C_REFERENCES` may use
+//!   `cc::`, if their package is never published.
 //!
 //! The upstream snapshots keep their assembly: they build only the reference
 //! builds the gate compares against (ADR-0044, D1).
@@ -25,6 +26,10 @@ use crate::Result;
 pub const ALLOWLIST: &str = "tools/xtask/assembly-allowlist.txt";
 const MACROS: [&str; 3] = ["asm", "global_asm", "naked_asm"];
 const ASSEMBLY_SOURCES: [&str; 4] = ["*.S", "*.s", "*.asm", "*.nasm"];
+
+/// Build scripts of test-only packages that compile the C files of an upstream
+/// snapshot for the comparison with the port.
+const C_REFERENCES: [&str; 1] = ["codecs/libavif-rs/oracle/build.rs"];
 
 /// The snapshots of the originals, `codecs/<port>/upstream/...`.
 pub fn in_upstream(path: &str) -> bool {
@@ -68,10 +73,15 @@ pub fn assembly_sites(text: &str) -> usize {
     sites
 }
 
-/// Whether a build script compiles or assembles foreign sources: `cc::`,
-/// NASM, or an `.S` file name (the extension as a whole word).
+/// Whether a build script compiles foreign sources or assembles.
 pub fn build_script_assembles(text: &str) -> bool {
-    if text.contains("cc::") || text.to_ascii_lowercase().contains("nasm") {
+    text.contains("cc::") || build_script_names_assembly(text)
+}
+
+/// Whether a build script mentions NASM or an `.S` file name (the extension as
+/// a whole word).
+fn build_script_names_assembly(text: &str) -> bool {
+    if text.to_ascii_lowercase().contains("nasm") {
         return true;
     }
     text.match_indices(".S").any(|(at, _)| {
@@ -138,6 +148,13 @@ fn tracked(root: &Path, patterns: &[&str]) -> Result<Vec<String>> {
         .collect())
 }
 
+/// Whether the manifest next to a build script has `publish = false`.
+fn is_unpublished(root: &Path, build_script: &str) -> bool {
+    let manifest = root.join(build_script).with_file_name("Cargo.toml");
+    fs::read_to_string(manifest)
+        .is_ok_and(|text| text.lines().any(|line| line.trim() == "publish = false"))
+}
+
 /// Every violation of ADR-0044 in the Git checkout at `root`, compared with
 /// the allowlist text.
 pub fn problems(root: &Path, allowlist: &str) -> Result<Vec<String>> {
@@ -178,7 +195,8 @@ pub fn problems(root: &Path, allowlist: &str) -> Result<Vec<String>> {
     }
     for path in tracked(root, &["build.rs", "*/build.rs"])? {
         let text = fs::read_to_string(root.join(&path)).unwrap_or_default();
-        if build_script_assembles(&text) {
+        let c_reference = C_REFERENCES.contains(&path.as_str()) && is_unpublished(root, &path);
+        if build_script_names_assembly(&text) || build_script_assembles(&text) && !c_reference {
             problems.push(format!(
                 "{path}: build script mentions cc::, NASM or an .S source (ADR-0044)"
             ));
@@ -342,6 +360,22 @@ mod tests {
         let found = problems(&dir, allowed).unwrap();
         assert_eq!(found.len(), 2, "{found:?}");
         assert!(found[0].starts_with("src/kernel.S") && found[1].starts_with("crates/c/build.rs"));
+
+        // A C reference may compile C while it is unpublished, but never assembly.
+        let oracle = C_REFERENCES[0];
+        let manifest = "codecs/libavif-rs/oracle/Cargo.toml";
+        let cases = [
+            ("publish = false\n", "cc::Build::new();", 2),
+            ("", "cc::Build::new();", 3),
+            ("publish = false\n", "cc::Build::new().file(\"x.S\");", 3),
+        ];
+        for (package, script, expected) in cases {
+            write(manifest, package);
+            write(oracle, script);
+            git(&["add", "."]);
+            let found = problems(&dir, allowed).unwrap();
+            assert_eq!(found.len(), expected, "{package}{script}: {found:?}");
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 
