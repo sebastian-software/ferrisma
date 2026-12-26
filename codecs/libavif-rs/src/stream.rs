@@ -146,10 +146,10 @@ impl<'a> Reader<'a> {
             1 => self.read_u64()?,
             size => size.into(),
         };
-        let usertype = match &box_type {
-            b"uuid" => self.read_array()?,
-            _ => [0; 16],
-        };
+        if &box_type == b"uuid" {
+            // The type in a UUID, which no box that is read has.
+            self.read_array::<16>()?;
+        }
         let content_size = if size != 0 {
             size.checked_sub((self.offset - start) as u64)
                 .and_then(|size| usize::try_from(size).ok())
@@ -163,7 +163,6 @@ impl<'a> Reader<'a> {
             isSizeZeroBox: (size == 0).into(),
             size: content_size,
             type_0: box_type,
-            usertype,
         })
     }
 
@@ -445,7 +444,7 @@ mod tests {
 
         let mut large = reader(b"\0\0\0\x01uuid\0\0\0\0\0\0\0\x210123456789abcdef!");
         let header = large.read_box_header().unwrap();
-        assert_eq!((header.size, header.usertype), (1, *b"0123456789abcdef"));
+        assert_eq!((header.size, large.remaining()), (1, &b"!"[..]));
 
         let to_the_end = b"\0\0\0\0mdat";
         let header = reader(to_the_end).read_box_header_partial(true).unwrap();

@@ -42,47 +42,20 @@ pub(crate) struct ItemProperties {
 }
 
 impl ItemProperties {
-    pub fn new(data: &EncoderData, recipe: avifSampleTransformRecipe) -> Result<Self, avifResult> {
+    pub fn new(data: &EncoderData) -> Result<Self, avifResult> {
         let mut properties = Self {
             boxes: Vec::new(),
             associations: vec_with_capacity(data.items.len())?,
         };
         for item in &data.items {
-            let associations = match properties.of_similar_cell(data, item) {
-                Some(associations) => {
-                    let mut copy = vec_with_capacity(associations.len())?;
-                    copy.extend_from_slice(associations);
-                    copy
-                }
-                None => {
-                    let mut associations = Vec::new();
-                    write_item(data, item, recipe, &mut |property| {
-                        push(&mut associations, properties.add(property)?)?;
-                        Ok(())
-                    })?;
-                    associations
-                }
-            };
+            let mut associations = Vec::new();
+            write_item(data, item, &mut |property| {
+                push(&mut associations, properties.add(property)?)?;
+                Ok(())
+            })?;
             properties.associations.push(associations);
         }
         Ok(properties)
-    }
-
-    /// The properties of another cell of the same grid. All cells have the same ones, unless
-    /// they have layers, whose sizes are properties.
-    fn of_similar_cell(&self, data: &EncoderData, item: &Item) -> Option<&[Association]> {
-        let has_layers = |item: &Item| {
-            item.coded_image()
-                .is_some_and(|image| image.extra_layer_count != 0)
-        };
-        let grid = data.items.get(item.derived_image? as usize - 1)?;
-        if grid.grid.is_none() || has_layers(item) {
-            return None;
-        }
-        let mut items = data.items.iter().zip(&self.associations);
-        let (_, associations) = items
-            .find(|(other, _)| other.derived_image == item.derived_image && !has_layers(other))?;
-        Some(associations)
     }
 
     fn add(&mut self, property: PropertyBox) -> Result<Association, avifResult> {
@@ -123,130 +96,31 @@ fn essential(add: &mut Sink, bytes: Result<Vec<u8>, avifResult>) -> Result<(), a
     })
 }
 
-fn write_item(
-    data: &EncoderData,
-    item: &Item,
-    recipe: avifSampleTransformRecipe,
-    add: &mut Sink,
-) -> Result<(), avifResult> {
-    let image = data.metadata.view();
-    let is_tone_mapped = &item.item_type == b"tmap";
-    let coded_image = match &item.content {
-        Content::Image(image) => Some(image),
-        Content::Payload(_)
-            if item.grid.is_some() || is_tone_mapped || &item.item_type == b"sato" =>
-        {
-            None
-        }
+fn write_item(data: &EncoderData, item: &Item, add: &mut Sink) -> Result<(), avifResult> {
+    let Content::Image(coded_image) = &item.content else {
         // Metadata
-        Content::Payload(_) => return Ok(()),
+        return Ok(());
     };
-    let item_image = if is_tone_mapped {
-        data.alternate_metadata.view()
-    } else if item.category == AVIF_ITEM_GAIN_MAP {
-        image.gain_map_image().ok_or(AVIF_RESULT_INTERNAL_ERROR)?
-    } else {
-        image
-    };
-    let (width, height) = match &item.grid {
-        Some(grid) => (grid.width, grid.height),
-        None => item_image.size(),
-    };
+    let image = data.metadata.view();
+    let is_alpha = is_alpha(item.category);
+    let (width, height) = image.size();
     descriptive(add, spatial_extents(width, height))?;
-
-    let depth = depth(item.category, item_image.depth as u8, recipe)?;
-    let has_pixel_information = !is_tone_mapped
-        || image
-            .gain_map()
-            .is_none_or(|gain_map| gain_map.altDepth != 0 || gain_map.altPlaneCount != 0);
-    if has_pixel_information {
-        let is_monochrome =
-            is_alpha(item.category) || item_image.yuvFormat == AVIF_PIXEL_FORMAT_YUV400;
-        let channel_count = if is_monochrome { 1 } else { 3 };
-        descriptive(add, pixel_information(channel_count, depth))?;
-    }
+    let is_monochrome = is_alpha || image.yuvFormat == AVIF_PIXEL_FORMAT_YUV400;
+    let channel_count = if is_monochrome { 1 } else { 3 };
+    descriptive(add, pixel_information(channel_count, image.depth as u8))?;
     if let Some(configuration) = item.configuration()? {
         essential(add, codec_configuration(&configuration))?;
     }
-
-    let category = item.category;
-    if is_alpha(category) {
+    if is_alpha {
         descriptive(add, auxiliary_type(b"auxC"))?;
-    } else if category == AVIF_ITEM_COLOR {
-        write_color(item_image, add)?;
-        write_light_level(item_image, add)?;
-    } else if category == AVIF_ITEM_GAIN_MAP {
-        descriptive(add, colour_code_points(&item_image.color()))?;
-        write_aspect_ratio(image, add)?;
+    } else {
+        write_color(image, add)?;
+        write_light_level(image, add)?;
     }
-    if let Some(coded_image) = coded_image.filter(|image| image.extra_layer_count > 0) {
+    if coded_image.extra_layer_count > 0 {
         descriptive(add, layer_sizes(coded_image))?;
     }
-    for property in item_image.opaque_properties() {
-        let bytes = write_part(|w| {
-            w.write_box(property.box_type, |w| {
-                if property.box_type == b"uuid" {
-                    w.write(property.user_type)?;
-                }
-                w.write(property.content)
-            })
-        });
-        descriptive(add, bytes)?;
-    }
-
-    match category {
-        AVIF_ITEM_COLOR | AVIF_ITEM_ALPHA => write_transforms(item_image, add),
-        AVIF_ITEM_GAIN_MAP => {
-            // The base image and the gain map have the same transforms, and the image that is
-            // computed from both has none. The API has only one place for them. The AV1 Image
-            // File Format does not allow transforms of the inputs yet, but the alternatives
-            // are worse: samples that are already rotated, or a base image that looks
-            // different alone.
-            if image.transforms().clean_aperture.is_some() && image.size() == item_image.size() {
-                return Err(AVIF_RESULT_NOT_IMPLEMENTED);
-            }
-            if item_image.transformFlags != AVIF_TRANSFORM_NONE {
-                return Err(AVIF_RESULT_ENCODE_GAIN_MAP_FAILED);
-            }
-            write_transforms(image, add)
-        }
-        _ => Ok(()),
-    }
-}
-
-/// The depth of an item, if the image that it belongs to has `depth` bits.
-fn depth(
-    category: avifItemCategory,
-    depth: u8,
-    recipe: avifSampleTransformRecipe,
-) -> Result<u8, avifResult> {
-    match (recipe, category) {
-        (AVIF_SAMPLE_TRANSFORM_NONE, _) => Ok(depth),
-        (
-            AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B
-            | AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_4B
-            | AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_8B_OVERLAP_4B,
-            AVIF_ITEM_SAMPLE_TRANSFORM,
-        ) if depth == 16 => Ok(16),
-        (AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B, category)
-            if category != AVIF_ITEM_SAMPLE_TRANSFORM =>
-        {
-            Ok(8)
-        }
-        (
-            AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_4B
-            | AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_8B_OVERLAP_4B,
-            category,
-        ) => match category {
-            AVIF_ITEM_COLOR | AVIF_ITEM_ALPHA => Ok(12),
-            AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR | AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA => {
-                Ok(8)
-            }
-            _ => Err(AVIF_RESULT_INTERNAL_ERROR),
-        },
-        (AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B, _) => Err(AVIF_RESULT_INTERNAL_ERROR),
-        _ => Err(AVIF_RESULT_NOT_IMPLEMENTED),
-    }
+    write_transforms(image, add)
 }
 
 /// The properties for the sample entry of a track with color.

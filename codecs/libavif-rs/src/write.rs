@@ -18,7 +18,6 @@ use core::{mem, ptr};
 use crate::avif::{
     avifCodecSpecificOptionsCreate, avifCodecSpecificOptionsDestroy, avifCodecSpecificOptionsSet,
 };
-use crate::cells::Cells;
 use crate::encoder::{tile_configuration, Encoder, EncoderData};
 use crate::finish::{finish, FileSettings};
 use crate::input::SharedDiagnostics;
@@ -118,7 +117,6 @@ pub unsafe fn avifEncoderCreate() -> *mut avifEncoder {
             repetitionCount: AVIF_REPETITION_COUNT_INFINITE,
             quality: AVIF_QUALITY_DEFAULT,
             qualityAlpha: AVIF_QUALITY_DEFAULT,
-            qualityGainMap: AVIF_QUALITY_DEFAULT,
             minQuantizer: AVIF_QUANTIZER_BEST_QUALITY,
             maxQuantizer: AVIF_QUANTIZER_WORST_QUALITY,
             minQuantizerAlpha: AVIF_QUANTIZER_BEST_QUALITY,
@@ -163,23 +161,19 @@ pub unsafe fn avifEncoderSetCodecSpecificOption(
     unsafe { avifCodecSpecificOptionsSet((*encoder).csOptions, key, value) }
 }
 
-/// Adds an image that has `columns` times `rows` cells.
-///
 /// # Safety
 ///
-/// `images` must point to pointers to the cells. See [`ImageView::new`] for them.
+/// `image` must point to an image. See [`ImageView::new`] for it.
 unsafe fn add_image(
     encoder: *mut avifEncoder,
-    (columns, rows): (u32, u32),
-    images: *const *const avifImage,
+    image: *const avifImage,
     duration: u64,
     flags: avifAddImageFlags,
 ) -> Result<(), avifResult> {
     // SAFETY: the caller guarantees it.
     unsafe {
-        let images = ImageView::from_array(images, columns as usize * rows as usize);
-        let cells = Cells::new(columns, rows, images)?;
-        Encoder::from_raw(encoder, cells.first().size()).add_image(&cells, duration, flags)
+        let image = ImageView::new(&*image);
+        Encoder::from_raw(encoder, image.size()).add_image(image, duration, flags)
     }
 }
 
@@ -194,8 +188,7 @@ pub unsafe fn avifEncoderAddImage(
         avifDiagnosticsClearError(&raw mut (*encoder).diag);
         status(add_image(
             encoder,
-            (1, 1),
-            &image,
+            image,
             durationInTimescales,
             addImageFlags,
         ))

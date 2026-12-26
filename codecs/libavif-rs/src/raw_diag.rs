@@ -108,7 +108,6 @@ mod tests {
                 isSizeZeroBox: AVIF_FALSE,
                 size: content.len(),
                 type_0: *box_type,
-                usertype: [0; 16],
             };
             assert!(boxes::property(&header, 0, content, false, &mut diagnostics).is_err());
             String::from_utf8(message(&diag).to_vec()).unwrap()

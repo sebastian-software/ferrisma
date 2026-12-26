@@ -106,18 +106,6 @@ impl SampleTable {
         })
     }
 
-    pub fn sample_count(&self, diag: &mut Diagnostics) -> Result<u32, avifResult> {
-        let mut sum = 0_u32;
-        for (_, sample_count) in self.chunks() {
-            check_sample_count(sample_count, diag)?;
-            sum = sum.checked_add(sample_count).ok_or_else(|| {
-                diag.report("Total number of samples exceeds UINT32_MAX");
-                AVIF_RESULT_BMFF_PARSE_FAILED
-            })?;
-        }
-        Ok(sum)
-    }
-
     /// Calls `push` with the offset and the size of each sample, also of the one that
     /// ends the function with an error. A limit or a hint of zero is none.
     pub fn for_each_sample(
@@ -622,7 +610,6 @@ mod tests {
         }
         assert_eq!(samples(&table, 4, 0), Err(PARSE_FAILED));
         assert_eq!(samples(&table, 0, end - 1), Err(PARSE_FAILED));
-        assert_eq!(table.sample_count(&mut Diagnostics::ignored()), Ok(5));
         assert!(table.sync_samples().eq([0, 2, 8]));
     }
 
@@ -685,22 +672,6 @@ mod tests {
         });
         assert_eq!(result, Err(PARSE_FAILED));
         assert_eq!(samples, [(100, 7)]);
-    }
-
-    #[test]
-    fn the_number_of_samples_has_32_bits() {
-        let count = |samples_per_chunk| {
-            let table = sample_table(&[
-                (b"stco", &words(&[2, 0, 0])),
-                (b"stsc", &words(&[2, 1, 1, 1, 2, samples_per_chunk, 1])),
-            ]);
-            table
-                .ok()
-                .unwrap()
-                .sample_count(&mut Diagnostics::ignored())
-        };
-        assert_eq!(count(u32::MAX - 1), Ok(u32::MAX));
-        assert_eq!(count(u32::MAX), Err(PARSE_FAILED));
     }
 
     #[test]

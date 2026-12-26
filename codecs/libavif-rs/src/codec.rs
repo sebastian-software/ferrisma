@@ -104,11 +104,6 @@ impl Codec {
         Ok(codec)
     }
 
-    /// A codec that decodes what another one has encoded.
-    pub fn for_encoded_image(diag: &mut SharedDiagnostics) -> Result<Self, avifResult> {
-        Self::create(AVIF_CODEC_CHOICE_AUTO, AVIF_CODEC_FLAG_CAN_DECODE, diag)
-    }
-
     /// A codec that encodes images.
     ///
     /// # Safety

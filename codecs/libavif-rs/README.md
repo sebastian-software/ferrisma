@@ -16,7 +16,9 @@ The C library sources of one configuration are represented in Rust: the
 container code, the libaom and dav1d adapters, and the bundled scalar scaler.
 The experimental container branches (Mini, Extended PIXI, AV2) and the adapters
 for other codec engines are not part of the port
-([ADR 0007](docs/adr/0007-optional-codec-boundaries.md)). It is a library for
+([ADR 0007](docs/adr/0007-optional-codec-boundaries.md)). Neither are gain maps,
+sample transforms, the encoding of grids, and custom item properties; files that
+have them are read without them, and grids are decoded. It is a library for
 Rust only: the C interface of libavif is not part of it
 ([ADR 0002](docs/adr/0002-preserve-upstream-tests.md)). The modules that are
 not rewritten yet keep the names and the control flow of the source.

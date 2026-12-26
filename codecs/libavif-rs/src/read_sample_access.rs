@@ -222,7 +222,7 @@ pub unsafe fn avif_decoder_container_metadata(
                 && result.unsupported_essential_property.is_none()
             {
                 let mut opaque = item.properties.opaque();
-                let kind = opaque.next().map_or(*b"????", |prop| prop.box_type);
+                let kind = opaque.next().unwrap_or(*b"????");
                 result.unsupported_essential_property = Some(kind);
             }
             for prop in &item.properties.0 {
@@ -236,7 +236,7 @@ pub unsafe fn avif_decoder_container_metadata(
                         );
                     }
                     Property::ContentLightLevel(_) => result.findings.unknown_properties = true,
-                    Property::Opaque(prop) if &prop.box_type == b"mdcv" => {
+                    Property::Opaque(box_type) if box_type == b"mdcv" => {
                         result.findings.unknown_properties = true;
                         result.findings.mastering_display = true;
                     }

@@ -21,8 +21,9 @@ Rust workspace crates `crates/sharpyuv`, `crates/dav1d`, and `crates/aom`; the
 original C builds remain their independent references (ADRs 0010 to 0019). The
 optional engines (libgav1, rav1e, SVT-AV1, full external libyuv, and AVM), their
 adapters, and the experimental Mini, Extended PIXI, and AV2 container branches
-are outside the port since 2026-12-24 (ADR 0007). The applications of libavif
-are not ported.
+are outside the port since 2026-12-24 (ADR 0007). So are gain maps, sample
+transforms, the encoding of grids, and custom item properties since 2026-12-26
+(ADR 0059). The applications of libavif are not ported.
 
 ## Semantic mapping
 

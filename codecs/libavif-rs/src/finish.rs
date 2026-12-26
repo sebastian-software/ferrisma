@@ -30,7 +30,6 @@ type FileWriter<'a> = Writer<GrowableBuffer<'a>>;
 pub(crate) struct FileSettings {
     codec_choice: avifCodecChoice,
     extra_layer_count: u32,
-    recipe: avifSampleTransformRecipe,
     timescale: u64,
     repetition_count: i32,
     creation_time: u64,
@@ -53,7 +52,6 @@ impl FileSettings {
         Self {
             codec_choice: encoder.codecChoice,
             extra_layer_count: encoder.extraLayerCount,
-            recipe: encoder.sampleTransformRecipe,
             timescale: encoder.timescale,
             repetition_count: encoder.repetitionCount,
             creation_time: encoder.creationTime,
@@ -165,7 +163,7 @@ pub(crate) fn finish(
     let is_sequence = settings.extra_layer_count == 0 && data.durations.len() > 1;
     let mut places = OffsetPlaces::new(data.items.len())?;
     write_file_type(w, data, is_sequence)?;
-    write_meta(w, data, settings.recipe, &mut places)?;
+    write_meta(w, data, &mut places)?;
     if is_sequence {
         write_movie(w, data, settings, times, &mut places)?;
     }
@@ -177,7 +175,6 @@ pub(crate) fn finish(
     });
     statistics.colorOBUSize = media_data.color_size;
     statistics.alphaOBUSize = media_data.alpha_size;
-    data.gain_map_size = media_data.gain_map_size;
     result?;
     w.finish();
     Ok(())
@@ -221,7 +218,6 @@ fn write_file_type(
             let mut samples = item.samples();
             samples.len() != 0 && samples.all(|sample| sample.is_sync)
         });
-    let has_tone_mapped_image = data.items.iter().any(|item| &item.item_type == b"tmap");
     let profile = match (image.depth, image.yuvFormat) {
         (8 | 10, AVIF_PIXEL_FORMAT_YUV420) => Some(b"MA1B"),
         (8 | 10, AVIF_PIXEL_FORMAT_YUV444) => Some(b"MA1A"),
@@ -241,17 +237,13 @@ fn write_file_type(
         if let Some(profile) = profile {
             w.write(profile)?;
         }
-        if has_tone_mapped_image {
-            w.write(b"tmap")?;
-        }
         Ok(())
     })
 }
 
 fn write_meta(
     w: &mut FileWriter,
-    data: &mut EncoderData,
-    recipe: avifSampleTransformRecipe,
+    data: &EncoderData,
     places: &mut OffsetPlaces,
 ) -> Result<(), avifResult> {
     let ids = IdFormat::new(data.last_id, data.items.len());
@@ -267,17 +259,7 @@ fn write_meta(
         write_item_locations(w, &items, ids, places)?;
         write_item_infos(w, &items, ids)?;
         write_item_references(w, &items, ids)?;
-        write_item_properties(w, data, recipe, ids)?;
-        if !data.alternatives.is_empty() {
-            // The ID of the group must be different from those of the items.
-            let group_id = data
-                .last_id
-                .checked_add(1)
-                .ok_or(AVIF_RESULT_INTERNAL_ERROR)?;
-            data.last_id = group_id;
-            write_alternatives(w, group_id, &data.alternatives)?;
-        }
-        Ok(())
+        write_item_properties(w, data, ids)
     })
 }
 
@@ -329,8 +311,7 @@ fn write_item_infos(w: &mut FileWriter, items: &[&Item], ids: IdFormat) -> Resul
     w.write_full_box(b"iinf", (ids.version(0, 1), 0), |w| {
         ids.write(w, items.len() as u32)?;
         for item in items {
-            let flags = item.is_hidden.into();
-            w.write_full_box(b"infe", (ids.version(2, 3), flags), |w| {
+            w.write_full_box(b"infe", (ids.version(2, 3), 0), |w| {
                 ids.write(w, item.id)?;
                 w.write_u16(0)?; // item_protection_index
                 w.write(&item.item_type)?;
@@ -350,28 +331,11 @@ fn write_item_references(
     items: &[&Item],
     ids: IdFormat,
 ) -> Result<(), avifResult> {
-    let mut inputs = vec_with_capacity(items.len())?;
-    inputs.extend(
-        items
-            .iter()
-            .filter_map(|item| Some((item.derived_image?, item.id))),
-    );
-    inputs.sort_unstable();
-    if inputs.is_empty() && items.iter().all(|item| item.reference.is_none()) {
+    if items.iter().all(|item| item.reference.is_none()) {
         return Ok(());
     }
     w.write_full_box(b"iref", (ids.version(0, 1), 0), |w| {
         for item in items {
-            let start = inputs.partition_point(|(derived, _)| *derived < item.id);
-            let end = inputs.partition_point(|(derived, _)| *derived <= item.id);
-            let inputs = &inputs[start..end];
-            if !inputs.is_empty() {
-                w.write_box(b"dimg", |w| {
-                    ids.write(w, item.id)?;
-                    w.write_u16(inputs.len() as u16)?;
-                    inputs.iter().try_for_each(|(_, id)| ids.write(w, *id))
-                })?;
-            }
             if let Some(reference) = item.reference {
                 w.write_box(&reference.kind, |w| {
                     ids.write(w, item.id)?;
@@ -387,10 +351,9 @@ fn write_item_references(
 fn write_item_properties(
     w: &mut FileWriter,
     data: &EncoderData,
-    recipe: avifSampleTransformRecipe,
     ids: IdFormat,
 ) -> Result<(), avifResult> {
-    let properties = ItemProperties::new(data, recipe)?;
+    let properties = ItemProperties::new(data)?;
     w.write_box(b"iprp", |w| {
         w.write_box(b"ipco", |w| {
             properties.boxes.iter().try_for_each(|bytes| w.write(bytes))
@@ -408,16 +371,6 @@ fn write_item_properties(
                 }
             }
             Ok(())
-        })
-    })
-}
-
-fn write_alternatives(w: &mut FileWriter, group_id: u32, items: &[u32]) -> Result<(), avifResult> {
-    w.write_box(b"grpl", |w| {
-        w.write_full_box(b"altr", (0, 0), |w| {
-            w.write_u32(group_id)?;
-            w.write_u32(items.len() as u32)?;
-            items.iter().try_for_each(|id| w.write_u32(*id))
         })
     })
 }
@@ -576,9 +529,6 @@ impl Track<'_> {
         let Some(last) = items.last() else {
             return Ok(());
         };
-        if items.iter().any(|item| item.is_hidden) {
-            return Err(AVIF_RESULT_INTERNAL_ERROR);
-        }
         let ids = IdFormat::new(last.id, items.len());
         w.write_full_box(b"meta", (0, 0), |w| {
             write_handler(w, b"pict")?;
@@ -682,7 +632,6 @@ struct MediaData {
     start: usize,
     color_size: usize,
     alpha_size: usize,
-    gain_map_size: usize,
 }
 
 /// The order of the items in the file. A reader needs the metadata first, and alpha before
@@ -690,19 +639,17 @@ struct MediaData {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pass {
     Metadata,
-    AlphaAndGainMap,
+    Alpha,
     Other,
 }
 
 impl Pass {
-    const ALL: [Self; 3] = [Self::Metadata, Self::AlphaAndGainMap, Self::Other];
+    const ALL: [Self; 3] = [Self::Metadata, Self::Alpha, Self::Other];
 
     fn of(item: &Item) -> Self {
         match &item.item_type {
-            b"mime" | b"Exif" | b"tmap" => Self::Metadata,
-            _ if is_alpha(item.category) || item.category == AVIF_ITEM_GAIN_MAP => {
-                Self::AlphaAndGainMap
-            }
+            b"mime" | b"Exif" => Self::Metadata,
+            _ if is_alpha(item.category) => Self::Alpha,
             _ => Self::Other,
         }
     }
@@ -770,18 +717,16 @@ impl MediaData {
         let offset = w.offset;
         for sample in samples {
             w.write(sample.data)?;
-            match item.category {
-                category if is_alpha(category) => self.alpha_size += sample.data.len(),
-                AVIF_ITEM_COLOR => self.color_size += sample.data.len(),
-                AVIF_ITEM_GAIN_MAP => self.gain_map_size += sample.data.len(),
-                _ => {}
+            if is_alpha(item.category) {
+                self.alpha_size += sample.data.len();
+            } else {
+                self.color_size += sample.data.len();
             }
         }
         Ok(offset)
     }
 
-    /// Writes the first layers of all images, then the second ones, and so on. For each cell,
-    /// alpha comes before color.
+    /// Writes the first layers of alpha and color, then the second ones, and so on.
     fn write_layers(
         &mut self,
         w: &mut FileWriter,
