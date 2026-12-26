@@ -456,9 +456,9 @@ impl Image {
     /// # Safety
     ///
     /// The planes must have the size, the depth and the format in the header, and their samples
-    /// must have values. An image with alpha has it in the first plane. They must be valid and nothing may write to them until the image that
-    /// has them is dropped or loses them. This can be another image, because of
-    /// [`steal_planes`](Self::steal_planes).
+    /// must have values. An image with alpha has it in the first plane. They must be valid and
+    /// nothing may write to them until the image that has them is dropped or loses them. This
+    /// can be another image, because of [`steal_planes`](Self::steal_planes).
     pub unsafe fn set_codec_planes(&mut self, decoded: &CodecImage, is_alpha: bool) {
         let CodecImage { header, planes } = decoded;
         self.set_layout(header.width, header.height, header.depth);

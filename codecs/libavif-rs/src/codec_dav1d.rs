@@ -10,6 +10,7 @@
 
 use core::ffi::{c_char, c_void, CStr, VaList};
 use core::mem;
+use core::ops::Deref;
 use core::ptr::{self, NonNull};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -35,6 +36,12 @@ extern "C" {
 /// before somebody gets the next picture.
 const AGAIN: i32 = -libc::EAGAIN;
 
+/// The error of dav1d without memory. It also has it if a thread does not start.
+const OUT_OF_MEMORY: i32 = -libc::ENOMEM;
+
+/// The error for data that dav1d cannot decode
+const INVALID: i32 = -libc::EINVAL;
+
 const MAX_THREADS: i32 = 256;
 
 pub(crate) struct Dav1dDecoder {
@@ -43,7 +50,7 @@ pub(crate) struct Dav1dDecoder {
     /// The last picture that the caller got
     picture: Option<Picture>,
     context: Option<Context>,
-    log: Box<Log>,
+    log: SharedLog,
     missing_resource: Option<Resource>,
 }
 
@@ -54,28 +61,23 @@ impl Dav1dDecoder {
             layers,
             picture: None,
             context: None,
-            log: try_box(Log::default())?,
+            log: SharedLog::new()?,
             missing_resource: None,
         })
     }
 
+    /// The error is the one of dav1d.
+    ///
     /// # Safety
     ///
     /// The data of the sample must be valid as long as the context.
-    unsafe fn next_picture(
-        &mut self,
-        sample: &Sample,
-        limits: &Limits,
-    ) -> Result<Picture, DecodeError> {
+    unsafe fn next_picture(&mut self, sample: &Sample, limits: &Limits) -> Result<Picture, i32> {
         let context = match &mut self.context {
             Some(context) => context,
             None => {
                 // SAFETY: the log has a fixed address, and is dropped after the context.
-                let context = unsafe { Context::open(self.layers, limits, &self.log) };
-                if context.is_err() {
-                    self.missing_resource = missing_to_open(limits, &self.log.lock());
-                }
-                self.context.insert(context?)
+                let context = unsafe { Context::open(self.layers, limits, &self.log)? };
+                self.context.insert(context)
             }
         };
         // SAFETY: the caller guarantees it.
@@ -83,7 +85,7 @@ impl Dav1dDecoder {
         let picture = loop {
             context.send(&mut data)?;
             match context.get_picture()? {
-                None if data.is_empty() => return Err(DecodeError::Failed),
+                None if data.is_empty() => return Err(INVALID),
                 None => {}
                 Some(picture) if !picture.is_layer(sample.spatial_id) => {}
                 Some(picture) => break picture,
@@ -112,7 +114,13 @@ impl SampleDecoder for Dav1dDecoder {
             diag.clear();
             diag.report(message);
         }
-        Ok(self.picture.insert(picture?).image())
+        match picture {
+            Ok(picture) => Ok(self.picture.insert(picture).image()),
+            Err(error) => {
+                self.missing_resource = missing(error, self.context.is_some(), limits);
+                Err(DecodeError::Failed)
+            }
+        }
     }
 
     fn missing_resource(&self) -> Option<Resource> {
@@ -120,13 +128,12 @@ impl SampleDecoder for Dav1dDecoder {
     }
 }
 
-/// Why dav1d does not open. With the settings of libavif, only memory or the threads can be the
-/// reason, unless there is a message.
-fn missing_to_open(limits: &Limits, log: &Diagnostics) -> Option<Resource> {
-    match log.message() {
-        Some(_) => None,
-        None if limits.max_threads > 1 => Some(Resource::Threads),
-        None => Some(Resource::Memory),
+/// The resource that dav1d lacked. It starts its threads when it opens.
+fn missing(error: i32, is_open: bool, limits: &Limits) -> Option<Resource> {
+    match error {
+        OUT_OF_MEMORY if !is_open && limits.max_threads > 1 => Some(Resource::Threads),
+        OUT_OF_MEMORY => Some(Resource::Memory),
+        _ => None,
     }
 }
 
@@ -140,30 +147,59 @@ impl Log {
     }
 }
 
+/// The owner of a log that dav1d also has a pointer to. A `Box` must have the only one when it
+/// moves.
+struct SharedLog(NonNull<Log>);
+
+impl SharedLog {
+    /// `None` if there is no memory.
+    fn new() -> Option<Self> {
+        let log = try_box(Log::default())?;
+        Some(Self(NonNull::from(Box::leak(log))))
+    }
+}
+
+impl Deref for SharedLog {
+    type Target = Log;
+
+    fn deref(&self) -> &Log {
+        // SAFETY: the log belongs to `self`, and nobody has a mutable reference to it.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl Drop for SharedLog {
+    fn drop(&mut self) {
+        // SAFETY: the pointer comes from a box, and is not used again.
+        drop(unsafe { Box::from_raw(self.0.as_ptr()) });
+    }
+}
+
 /// # Safety
 ///
 /// `cookie` must be a valid [`Log`], and `args` must match the format.
 unsafe extern "C" fn write_log(cookie: *mut c_void, format: *const c_char, args: VaList) {
-    let mut text = [0; 256];
-    // SAFETY: the caller guarantees it for the format. The function writes at most the size of
-    // the buffer, with a terminator.
-    let (log, message) = unsafe {
-        vsnprintf(text.as_mut_ptr(), text.len(), format, args);
-        (&*cookie.cast::<Log>(), CStr::from_ptr(text.as_ptr()))
+    let mut text = [0_u8; 256];
+    // SAFETY: the caller guarantees it for the format and the log. The function writes at most
+    // the size of the buffer.
+    let log = unsafe {
+        vsnprintf(text.as_mut_ptr().cast(), text.len(), format, args);
+        &*cookie.cast::<Log>()
     };
+    let message = CStr::from_bytes_until_nul(&text).unwrap_or_default();
     let mut log = log.lock();
     log.clear();
     log.report(message.to_string_lossy());
 }
 
-/// An open decoder of dav1d.
+/// An open decoder of dav1d. The errors are those of dav1d.
 struct Context(NonNull<Dav1dContext>);
 
 impl Context {
     /// # Safety
     ///
     /// The log must be valid as long as the context.
-    unsafe fn open(layers: Layers, limits: &Limits, log: &Log) -> Result<Self, DecodeError> {
+    unsafe fn open(layers: Layers, limits: &Limits, log: &Log) -> Result<Self, i32> {
         let mut context = ptr::null_mut();
         // SAFETY: zeros are valid for all settings, and `dav1d_default_settings` has no other
         // precondition. The caller guarantees that the log is valid for the callback.
@@ -182,31 +218,31 @@ impl Context {
         };
         match NonNull::new(context) {
             Some(context) if result == 0 => Ok(Self(context)),
-            _ => Err(DecodeError::Failed),
+            _ => Err(result),
         }
     }
 
     /// Takes a part of the data, or nothing if there are pictures to get before.
-    fn send(&mut self, data: &mut Data) -> Result<(), DecodeError> {
+    fn send(&mut self, data: &mut Data) -> Result<(), i32> {
         if data.is_empty() {
             return Ok(());
         }
         // SAFETY: the context and the data are valid.
         match unsafe { dav1d_send_data(self.0.as_ptr(), &mut data.0) } {
-            result if result < 0 && result != AGAIN => Err(DecodeError::Failed),
+            result if result < 0 && result != AGAIN => Err(result),
             _ => Ok(()),
         }
     }
 
     /// The next picture, or `None` if the context needs more data.
-    fn get_picture(&mut self) -> Result<Option<Picture>, DecodeError> {
+    fn get_picture(&mut self) -> Result<Option<Picture>, i32> {
         // SAFETY: zeros are a picture without data.
         let mut picture = Picture(unsafe { mem::zeroed() });
         // SAFETY: the context is valid, and the picture has no data that would be lost.
         let result = unsafe { dav1d_get_picture(self.0.as_ptr(), &mut picture.0) };
         match result {
             AGAIN => Ok(None),
-            result if result < 0 => Err(DecodeError::Failed),
+            result if result < 0 => Err(result),
             _ => Ok(Some(picture)),
         }
     }
@@ -226,10 +262,14 @@ impl Data {
     /// # Safety
     ///
     /// The bytes must be valid as long as the context that gets the data.
-    unsafe fn new(bytes: &[u8]) -> Result<Self, DecodeError> {
+    unsafe fn new(bytes: &[u8]) -> Result<Self, i32> {
         /// The memory does not belong to dav1d.
         unsafe extern "C" fn free(_: *const u8, _: *mut c_void) {}
 
+        // dav1d would stop the program with its debug assertions.
+        if bytes.is_empty() {
+            return Err(INVALID);
+        }
         // SAFETY: zeros are no data. The caller guarantees the rest.
         let (data, result) = unsafe {
             let mut data = Self(mem::zeroed());
@@ -239,7 +279,7 @@ impl Data {
         };
         match result {
             0 => Ok(data),
-            _ => Err(DecodeError::Failed),
+            error => Err(error),
         }
     }
 
@@ -338,17 +378,20 @@ mod tests {
     use crate::input::Bytes;
 
     #[test]
-    fn a_context_that_does_not_open_lacks_memory_or_threads() {
+    fn dav1d_can_lack_memory_or_threads() {
         for (max_threads, resource) in [(1, Resource::Memory), (4, Resource::Threads)] {
             let limits = Limits {
                 max_threads,
                 size_limit: 0,
                 dimension_limit: 0,
             };
-            let mut log = Diagnostics::default();
-            assert_eq!(missing_to_open(&limits, &log), Some(resource));
-            log.report("another reason");
-            assert_eq!(missing_to_open(&limits, &log), None);
+            assert_eq!(missing(OUT_OF_MEMORY, false, &limits), Some(resource));
+            // The threads run already.
+            let resource = Some(Resource::Memory);
+            assert_eq!(missing(OUT_OF_MEMORY, true, &limits), resource);
+            for is_open in [false, true] {
+                assert_eq!(missing(INVALID, is_open, &limits), None);
+            }
         }
     }
 
@@ -365,8 +408,9 @@ mod tests {
         };
         let mut decoder = Dav1dDecoder::new(layers).unwrap();
         let mut sample = Sample::in_file(0, 2);
-        // A temporal delimiter, and an OBU that is not complete
-        for (data, has_message) in [(&[0x12, 0], false), (&[0x0a, 5], true)] {
+        // Nothing, a temporal delimiter, and an OBU that is not complete
+        let samples: [(&[u8], bool); 3] = [(&[], false), (&[0x12, 0], false), (&[0x0a, 5], true)];
+        for (data, has_message) in samples {
             sample.data = Bytes::Borrowed(data);
             let mut diag = Diagnostics::default();
             // SAFETY: the data is a constant.

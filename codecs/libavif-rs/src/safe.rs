@@ -2021,7 +2021,7 @@ impl Encoder {
 
     /// Finish encoding all added frames and return the encoded AVIF bytes.
     ///
-    /// Consumes `self`, because an encoder cannot get other images afterwards.
+    /// Consumes `self`, because an encoder cannot take more images afterwards.
     pub fn finish(self) -> Result<Vec<u8>> {
         let (data, _) = self.finish_with_stats()?;
         Ok(data)
@@ -2038,7 +2038,7 @@ impl Encoder {
 
     /// Encode a single still [`Image`] and return the encoded AVIF bytes.
     ///
-    /// Consumes `self`, because an encoder cannot get other images afterwards.
+    /// Consumes `self`, because an encoder cannot take more images afterwards.
     pub fn write(self, image: &Image) -> Result<Vec<u8>> {
         self.write_ref(image.as_ref())
     }

@@ -107,17 +107,26 @@ impl SampleDecoder for AomDecoder {
             Ok(image) => return codec_image(image).ok_or(DecodeError::Failed),
             Err(failure) => failure,
         };
-        if let Some(Failure { code, message }) = failure {
-            diag.report(message);
-            if code == AOM_CODEC_MEM_ERROR {
-                self.missing_resource = Some(Resource::Memory);
-            }
+        if let Some(failure) = failure {
+            self.missing_resource = missing(&failure);
+            diag.report(failure.message);
         }
         Err(DecodeError::Failed)
     }
 
     fn missing_resource(&self) -> Option<Resource> {
         self.missing_resource
+    }
+}
+
+fn missing(failure: &Failure) -> Option<Resource> {
+    if failure.code == AOM_CODEC_MEM_ERROR {
+        Some(Resource::Memory)
+    } else if failure.message.ends_with("thread creation failed") {
+        // libaom has no code for this error.
+        Some(Resource::Threads)
+    } else {
+        None
     }
 }
 
@@ -164,7 +173,7 @@ impl Session {
     }
 
     /// The next image of the last sample. It is valid until the next call of a function, but
-    /// its planes are valid until the context decodes another sample.
+    /// its planes are valid until the context decodes another sample or is dropped.
     fn get_image(&mut self) -> Option<NonNull<aom_image_t>> {
         // SAFETY: the context is valid, and the position belongs to its last sample.
         NonNull::new(unsafe { aom_codec_get_frame(&mut self.context.0, &mut self.position) })
@@ -216,6 +225,22 @@ mod tests {
     use super::*;
     use crate::decoder::Decoder;
     use crate::input::{Bytes, Input};
+
+    #[test]
+    fn libaom_can_lack_memory_or_threads() {
+        for (code, detail, resource) in [
+            (AOM_CODEC_MEM_ERROR, "Failed", Some(Resource::Memory)),
+            (
+                1,
+                "Tile decoder thread creation failed",
+                Some(Resource::Threads),
+            ),
+            (1, "Failed", None),
+        ] {
+            let message = format!("aom_codec_decode() failed: Unspecified: {detail}");
+            assert_eq!(missing(&Failure { code, message }), resource);
+        }
+    }
 
     #[test]
     fn a_sample_without_an_image_does_not_give_the_last_image() {
