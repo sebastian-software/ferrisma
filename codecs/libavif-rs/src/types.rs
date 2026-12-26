@@ -1,11 +1,10 @@
 // Copyright 2019 Joe Drago. All rights reserved.
 // SPDX-License-Identifier: BSD-2-Clause
 
-//! The C-ABI types and constants that the libavif modules share.
+//! The C types and constants that the libavif modules share.
 //!
 //! They follow `include/avif/avif.h` and `include/avif/internal.h` of the
-//! pinned original, in the order of those headers. `tools/check_abi.py`
-//! compares every record with the original C layout.
+//! pinned original, in the order of those headers.
 
 use crate::decoder::DecoderData;
 use crate::encoder::EncoderData;
@@ -162,12 +161,6 @@ pub const AVIF_RESULT_DECODE_GAIN_MAP_FAILED: avifResult = 31;
 pub const AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE: avifResult = 32;
 pub const AVIF_RESULT_ENCODE_SAMPLE_TRANSFORM_FAILED: avifResult = 33;
 pub const AVIF_RESULT_DECODE_SAMPLE_TRANSFORM_FAILED: avifResult = 34;
-pub const AVIF_RESULT_NO_AV1_ITEMS_FOUND: avifResult = 10;
-
-pub type avifHeaderFormat = u32;
-
-pub const AVIF_HEADER_DEFAULT: avifHeaderFormat = 0;
-pub const AVIF_HEADER_FULL: avifHeaderFormat = 0;
 
 pub type avifHeaderFormatFlags = i32;
 
@@ -215,8 +208,6 @@ pub const AVIF_RANGE_LIMITED: avifRange = 0;
 pub const AVIF_RANGE_FULL: avifRange = 1;
 pub const AVIF_COLOR_PRIMARIES_UNKNOWN: avifColorPrimaries = 0;
 pub const AVIF_COLOR_PRIMARIES_BT709: avifColorPrimaries = 1;
-pub const AVIF_COLOR_PRIMARIES_SRGB: avifColorPrimaries = 1;
-pub const AVIF_COLOR_PRIMARIES_IEC61966_2_4: avifColorPrimaries = 1;
 pub const AVIF_COLOR_PRIMARIES_UNSPECIFIED: avifColorPrimaries = 2;
 pub const AVIF_COLOR_PRIMARIES_BT470M: avifColorPrimaries = 4;
 pub const AVIF_COLOR_PRIMARIES_BT470BG: avifColorPrimaries = 5;
@@ -224,34 +215,16 @@ pub const AVIF_COLOR_PRIMARIES_BT601: avifColorPrimaries = 6;
 pub const AVIF_COLOR_PRIMARIES_SMPTE240: avifColorPrimaries = 7;
 pub const AVIF_COLOR_PRIMARIES_GENERIC_FILM: avifColorPrimaries = 8;
 pub const AVIF_COLOR_PRIMARIES_BT2020: avifColorPrimaries = 9;
-pub const AVIF_COLOR_PRIMARIES_BT2100: avifColorPrimaries = 9;
 pub const AVIF_COLOR_PRIMARIES_XYZ: avifColorPrimaries = 10;
 pub const AVIF_COLOR_PRIMARIES_SMPTE431: avifColorPrimaries = 11;
 pub const AVIF_COLOR_PRIMARIES_SMPTE432: avifColorPrimaries = 12;
-pub const AVIF_COLOR_PRIMARIES_DCI_P3: avifColorPrimaries = 12;
 pub const AVIF_COLOR_PRIMARIES_EBU3213: avifColorPrimaries = 22;
 
 pub type avifColorPrimaries = u16;
 
 pub const AVIF_TRANSFER_CHARACTERISTICS_UNKNOWN: avifTransferCharacteristics = 0;
-pub const AVIF_TRANSFER_CHARACTERISTICS_BT709: avifTransferCharacteristics = 1;
 pub const AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED: avifTransferCharacteristics = 2;
-pub const AVIF_TRANSFER_CHARACTERISTICS_BT470M: avifTransferCharacteristics = 4;
-pub const AVIF_TRANSFER_CHARACTERISTICS_BT470BG: avifTransferCharacteristics = 5;
-pub const AVIF_TRANSFER_CHARACTERISTICS_BT601: avifTransferCharacteristics = 6;
-pub const AVIF_TRANSFER_CHARACTERISTICS_SMPTE240: avifTransferCharacteristics = 7;
-pub const AVIF_TRANSFER_CHARACTERISTICS_LINEAR: avifTransferCharacteristics = 8;
-pub const AVIF_TRANSFER_CHARACTERISTICS_LOG100: avifTransferCharacteristics = 9;
-pub const AVIF_TRANSFER_CHARACTERISTICS_LOG100_SQRT10: avifTransferCharacteristics = 10;
-pub const AVIF_TRANSFER_CHARACTERISTICS_IEC61966: avifTransferCharacteristics = 11;
-pub const AVIF_TRANSFER_CHARACTERISTICS_BT1361: avifTransferCharacteristics = 12;
 pub const AVIF_TRANSFER_CHARACTERISTICS_SRGB: avifTransferCharacteristics = 13;
-pub const AVIF_TRANSFER_CHARACTERISTICS_BT2020_10BIT: avifTransferCharacteristics = 14;
-pub const AVIF_TRANSFER_CHARACTERISTICS_BT2020_12BIT: avifTransferCharacteristics = 15;
-pub const AVIF_TRANSFER_CHARACTERISTICS_PQ: avifTransferCharacteristics = 16;
-pub const AVIF_TRANSFER_CHARACTERISTICS_SMPTE2084: avifTransferCharacteristics = 16;
-pub const AVIF_TRANSFER_CHARACTERISTICS_SMPTE428: avifTransferCharacteristics = 17;
-pub const AVIF_TRANSFER_CHARACTERISTICS_HLG: avifTransferCharacteristics = 18;
 
 pub type avifTransferCharacteristics = u16;
 
@@ -259,8 +232,6 @@ pub const AVIF_MATRIX_COEFFICIENTS_IDENTITY: avifMatrixCoefficients = 0;
 pub const AVIF_MATRIX_COEFFICIENTS_BT709: avifMatrixCoefficients = 1;
 pub const AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED: avifMatrixCoefficients = 2;
 pub const AVIF_MATRIX_COEFFICIENTS_FCC: avifMatrixCoefficients = 4;
-pub const AVIF_MATRIX_COEFFICIENTS_BT470BG: avifMatrixCoefficients = 5;
-pub const AVIF_MATRIX_COEFFICIENTS_BT601: avifMatrixCoefficients = 6;
 pub const AVIF_MATRIX_COEFFICIENTS_SMPTE240: avifMatrixCoefficients = 7;
 pub const AVIF_MATRIX_COEFFICIENTS_YCGCO: avifMatrixCoefficients = 8;
 pub const AVIF_MATRIX_COEFFICIENTS_BT2020_NCL: avifMatrixCoefficients = 9;
@@ -498,13 +469,12 @@ pub const AVIF_CODEC_FLAG_CAN_ENCODE: avifCodecFlag = 2;
 
 pub type avifCodecFlags = u32;
 
-pub type avifIODestroyFunc = Option<unsafe extern "C" fn(*mut avifIO) -> ()>;
+pub type avifIODestroyFunc = Option<unsafe fn(*mut avifIO) -> ()>;
 
 pub type avifIOReadFunc =
-    Option<unsafe extern "C" fn(*mut avifIO, u32, u64, usize, *mut avifROData) -> avifResult>;
+    Option<unsafe fn(*mut avifIO, u32, u64, usize, *mut avifROData) -> avifResult>;
 
-pub type avifIOWriteFunc =
-    Option<unsafe extern "C" fn(*mut avifIO, u32, u64, *const u8, usize) -> avifResult>;
+pub type avifIOWriteFunc = Option<unsafe fn(*mut avifIO, u32, u64, *const u8, usize) -> avifResult>;
 
 pub type avifStrictFlag = u32;
 
@@ -552,7 +522,6 @@ pub const AVIF_IMAGE_CONTENT_COLOR: avifImageContentTypeFlag = 1;
 pub const AVIF_IMAGE_CONTENT_ALPHA: avifImageContentTypeFlag = 2;
 pub const AVIF_IMAGE_CONTENT_COLOR_AND_ALPHA: avifImageContentTypeFlag = 3;
 pub const AVIF_IMAGE_CONTENT_GAIN_MAP: avifImageContentTypeFlag = 4;
-pub const AVIF_IMAGE_CONTENT_ALL: avifImageContentTypeFlag = 7;
 pub const AVIF_IMAGE_CONTENT_SAMPLE_TRANSFORMS: avifImageContentTypeFlag = 8;
 pub const AVIF_IMAGE_CONTENT_DECODE_DEFAULT: avifImageContentTypeFlag = 3;
 
@@ -595,14 +564,9 @@ pub const AVIF_URN_ALPHA0: &core::ffi::CStr = c"urn:mpeg:mpegB:cicp:systems:auxi
 pub const AVIF_URN_ALPHA1: &core::ffi::CStr = c"urn:mpeg:hevc:2015:auxid:1";
 pub const AVIF_CONTENT_TYPE_XMP: &core::ffi::CStr = c"application/rdf+xml";
 
-pub type avifTransferFunction = Option<unsafe extern "C" fn(f32) -> f32>;
-
 pub type avifSampleTransformBitDepth = u32;
 
-pub const AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_8: avifSampleTransformBitDepth = 0;
-pub const AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_16: avifSampleTransformBitDepth = 1;
 pub const AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_32: avifSampleTransformBitDepth = 2;
-pub const AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_64: avifSampleTransformBitDepth = 3;
 
 pub type avifSampleTransformTokenType = u32;
 
@@ -636,15 +600,6 @@ pub struct avifSampleTransformToken {
     pub type_0: avifSampleTransformTokenType,
     pub constant: i32,
     pub inputImageItemIndex: u8,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifSampleTransformExpression {
-    pub tokens: *mut avifSampleTransformToken,
-    pub elementSize: u32,
-    pub count: u32,
-    pub capacity: u32,
 }
 
 #[derive(Copy, Clone)]
@@ -724,7 +679,6 @@ pub const AVIF_ITEM_ALPHA: avifItemCategory = 1;
 pub const AVIF_ITEM_GAIN_MAP: avifItemCategory = 2;
 pub const AVIF_ITEM_SAMPLE_TRANSFORM: avifItemCategory = 3;
 pub const AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR: avifItemCategory = 4;
-pub const AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_1_COLOR: avifItemCategory = 5;
 pub const AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA: avifItemCategory = 6;
 pub const AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_1_ALPHA: avifItemCategory = 7;
 pub const AVIF_ITEM_CATEGORY_COUNT: avifItemCategory = 8;
@@ -817,7 +771,7 @@ pub const AVIF_ENCODER_CHANGE_CODEC_SPECIFIC: avifEncoderChange = 1073741824;
 pub type avifEncoderChanges = i32;
 
 pub type avifCodecGetNextImageFunc = Option<
-    unsafe extern "C" fn(
+    unsafe fn(
         *mut avifCodec,
         *const avifDecodeSample,
         avifBool,
@@ -827,7 +781,7 @@ pub type avifCodecGetNextImageFunc = Option<
 >;
 
 pub type avifCodecEncodeImageFunc = Option<
-    unsafe extern "C" fn(
+    unsafe fn(
         *mut avifCodec,
         *mut avifEncoder,
         *const avifImage,
@@ -843,9 +797,9 @@ pub type avifCodecEncodeImageFunc = Option<
 >;
 
 pub type avifCodecEncodeFinishFunc =
-    Option<unsafe extern "C" fn(*mut avifCodec, *mut avifCodecEncodeOutput) -> avifBool>;
+    Option<unsafe fn(*mut avifCodec, *mut avifCodecEncodeOutput) -> avifBool>;
 
-pub type avifCodecDestroyInternalFunc = Option<unsafe extern "C" fn(*mut avifCodec) -> ()>;
+pub type avifCodecDestroyInternalFunc = Option<unsafe fn(*mut avifCodec) -> ()>;
 
 pub type avifBoxMarker = usize;
 
@@ -856,24 +810,6 @@ pub struct avifBoxHeader {
     pub size: usize,
     pub type_0: [u8; 4],
     pub usertype: [u8; 16],
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifROStream {
-    pub raw: *mut avifROData,
-    pub offset: usize,
-    pub numUsedBitsInPartialByte: usize,
-    pub diag: *mut avifDiagnostics,
-    pub diagContext: *const core::ffi::c_char,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifRWStream {
-    pub raw: *mut avifRWData,
-    pub offset: usize,
-    pub numUsedBitsInPartialByte: usize,
 }
 
 #[derive(Copy, Clone, Default, PartialEq, Eq)]

@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: BSD-2-Clause
 
 // Ported from upstream/libavif/src/sampletransform.c.
-// The C entry points are in `c_api.rs`.
 
 //! Sample transform expressions: arithmetic in postfix notation that computes
 //! each sample of an image from the samples at the same position of other images.
@@ -13,12 +12,6 @@
 use crate::plane::{InputPlane, InputRow, OutputPlane, Planes};
 use crate::types::*;
 use crate::utils::vec_with_capacity;
-
-const RECIPES: [avifSampleTransformRecipe; 3] = [
-    AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B,
-    AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_4B,
-    AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_8B_OVERLAP_4B,
-];
 
 pub(crate) const fn constant(constant: i32) -> avifSampleTransformToken {
     avifSampleTransformToken {
@@ -90,29 +83,6 @@ pub(crate) fn recipe_tokens(
         ),
         _ => None,
     }
-}
-
-/// The recipe that has an equivalent expression, or `AVIF_SAMPLE_TRANSFORM_NONE`.
-pub(crate) fn find_recipe(tokens: &[avifSampleTransformToken]) -> avifSampleTransformRecipe {
-    RECIPES
-        .into_iter()
-        .find(|&recipe| {
-            recipe_tokens(recipe).is_some_and(|candidate| is_equivalent(tokens, candidate))
-        })
-        .unwrap_or(AVIF_SAMPLE_TRANSFORM_NONE)
-}
-
-/// Whether two expressions have the same tokens. As in C, the indices of the input
-/// images are not compared.
-pub(crate) fn is_equivalent(
-    a: &[avifSampleTransformToken],
-    b: &[avifSampleTransformToken],
-) -> bool {
-    a.len() == b.len()
-        && a.iter().zip(b).all(|(a, b)| {
-            a.type_0 == b.type_0
-                && (a.type_0 != AVIF_SAMPLE_TRANSFORM_CONSTANT || a.constant == b.constant)
-        })
 }
 
 /// Whether the expression has one result and uses only the given number of input
@@ -335,18 +305,6 @@ mod tests {
     }
 
     #[test]
-    fn recipes_are_found_and_need_two_inputs() {
-        for recipe in RECIPES {
-            let tokens = recipe_tokens(recipe).unwrap();
-            assert_eq!(find_recipe(tokens), recipe);
-            assert!(!is_valid(tokens, 1));
-            assert!(is_valid(tokens, 2));
-        }
-        assert!(recipe_tokens(AVIF_SAMPLE_TRANSFORM_NONE).is_none());
-        assert_eq!(find_recipe(&[]), AVIF_SAMPLE_TRANSFORM_NONE);
-    }
-
-    #[test]
     fn expressions_without_exactly_one_result_are_not_valid() {
         let sum = operator(AVIF_SAMPLE_TRANSFORM_SUM);
         assert!(!is_valid(&[], 0));
@@ -406,7 +364,7 @@ mod tests {
     fn errors_have_the_order_of_the_c_code() {
         let bytes = [9, 9].map(Cell::new);
         let output = only(test::output(&bytes[..1]));
-        let depth_16 = AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_16;
+        let depth_16 = AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_32 - 1;
 
         let wider = [only(test::input(&bytes))];
         let result = apply(&output, depth_16, &[], &wider);

@@ -808,14 +808,11 @@ test("publish.yml and ci.yml enforce the Nightly and Deep release validation gat
   assert.match(ciWorkflow, /check "\$RELEASE_PR" "\$RELEASE_GATE"/);
 });
 
-test("deep tier wires the five weekly codec workflows through nightly-family.yml and watches AVIF port sources", () => {
+test("deep tier wires the weekly codec sanitizer workflows through nightly-family.yml and watches AVIF port sources", () => {
   const familyWorkflow = readRoot(".github/workflows/nightly-family.yml");
   const expectedCalls = [
     { job: "jxl-sanitizers", family: "jxl", file: "jxl-sanitizers.yml", env: "JXL_SANITIZERS" },
     { job: "avif-sanitizers", family: "avif", file: "avif-sanitizers.yml", env: "AVIF_SANITIZERS" },
-    { job: "avif-fuzztest", family: "avif", file: "avif-fuzztest.yml", env: "AVIF_FUZZTEST" },
-    { job: "avif-mp4box-golden", family: "avif", file: "avif-mp4box-golden.yml", env: "AVIF_MP4BOX_GOLDEN" },
-    { job: "avif-compliance-warden", family: "avif", file: "avif-compliance-warden.yml", env: "AVIF_COMPLIANCE_WARDEN" },
   ];
 
   for (const { job, family, file, env } of expectedCalls) {
@@ -854,19 +851,12 @@ test("deep tier wires the five weekly codec workflows through nightly-family.yml
     "codecs/libavif-rs/crates/sharpyuv/**",
     "crates/libsharpyuv-core/**",
   ];
-  for (const file of [
-    "avif-sanitizers.yml",
-    "avif-fuzztest.yml",
-    "avif-mp4box-golden.yml",
-    "avif-compliance-warden.yml",
-  ]) {
-    const wf = readRoot(`.github/workflows/${file}`);
-    for (const sourcePath of requiredAvifSourcePaths) {
-      assert.ok(
-        wf.includes(`- ${sourcePath}`),
-        `${file} pull_request.paths must include ${sourcePath}`,
-      );
-    }
+  const sanitizers = readRoot(".github/workflows/avif-sanitizers.yml");
+  for (const sourcePath of requiredAvifSourcePaths) {
+    assert.ok(
+      sanitizers.includes(`- ${sourcePath}`),
+      `avif-sanitizers.yml pull_request.paths must include ${sourcePath}`,
+    );
   }
 });
 

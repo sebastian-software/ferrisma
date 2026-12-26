@@ -1,11 +1,9 @@
 // C counterpart of examples/encode_still.rs for the golden outputs of ADR 0059.
 //
 // It makes the same libavif calls with the same settings (avifImageRGBToYUV,
-// then avifEncoderWrite) and is linked to the original C reference: the
-// libavif baseline, the complete portable libaom reference (scalar `_c`
-// functions only), and the dav1d and SharpYUV root references, all built by
-// `tools/root_pipeline.py --phase references`. tools/check_aom_golden.py
-// builds and runs it with `--implementation c`.
+// then avifEncoderWrite) and is linked to the original libavif and portable
+// libaom (scalar `_c` functions only). tools/check_aom_golden.py builds and
+// runs all of them with `--implementation c`.
 //
 //   encode_still input.bmp output.avif --quality=56 --speed=6 --threads=1
 //       --depth=10 [--yuv444] [--alpha] [--repeat=N] [--report-rtcd]

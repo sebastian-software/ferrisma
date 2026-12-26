@@ -46,7 +46,7 @@ pub union avifF16 {
     pub f: f32,
     pub u32_0: u32,
 }
-unsafe extern "C" fn avifMemset16(
+unsafe fn avifMemset16(
     dest: *mut core::ffi::c_void,
     val: i32,
     count: usize,
@@ -61,12 +61,7 @@ unsafe extern "C" fn avifMemset16(
     }
     dest
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifGetRGBColorSpaceInfo"
-)]
-pub unsafe extern "C" fn avifGetRGBColorSpaceInfo(
+pub unsafe fn avifGetRGBColorSpaceInfo(
     rgb: *const avifRGBImage,
     info: *mut avifRGBColorSpaceInfo,
 ) -> avifBool {
@@ -151,12 +146,7 @@ pub unsafe extern "C" fn avifGetRGBColorSpaceInfo(
     (*info).maxChannelF = (*info).maxChannel as f32;
     AVIF_TRUE
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifGetYUVColorSpaceInfo"
-)]
-pub unsafe extern "C" fn avifGetYUVColorSpaceInfo(
+pub unsafe fn avifGetYUVColorSpaceInfo(
     image: *const avifImage,
     info: *mut avifYUVColorSpaceInfo,
 ) -> avifBool {
@@ -219,7 +209,7 @@ pub unsafe extern "C" fn avifGetYUVColorSpaceInfo(
     }) as f32;
     AVIF_TRUE
 }
-unsafe extern "C" fn avifPrepareReformatState(
+unsafe fn avifPrepareReformatState(
     image: *const avifImage,
     rgb: *const avifRGBImage,
     state: *mut avifReformatState,
@@ -260,10 +250,7 @@ unsafe extern "C" fn avifPrepareReformatState(
     }
     AVIF_TRUE
 }
-unsafe extern "C" fn avifYUVColorSpaceInfoYToUNorm(
-    info: *mut avifYUVColorSpaceInfo,
-    v: f32,
-) -> i32 {
+unsafe fn avifYUVColorSpaceInfoYToUNorm(info: *mut avifYUVColorSpaceInfo, v: f32) -> i32 {
     let unorm: i32 = round_half_up(v * (*info).rangeY + (*info).biasY) as i32;
     if unorm < 0 {
         0
@@ -273,10 +260,7 @@ unsafe extern "C" fn avifYUVColorSpaceInfoYToUNorm(
         unorm
     }
 }
-unsafe extern "C" fn avifYUVColorSpaceInfoUVToUNorm(
-    info: *mut avifYUVColorSpaceInfo,
-    v: f32,
-) -> i32 {
+unsafe fn avifYUVColorSpaceInfoUVToUNorm(info: *mut avifYUVColorSpaceInfo, v: f32) -> i32 {
     let mut unorm: i32 = 0;
     if (*info).mode == AVIF_REFORMAT_MODE_IDENTITY {
         unorm = round_half_up(v * (*info).rangeY + (*info).biasY) as i32;
@@ -291,12 +275,7 @@ unsafe extern "C" fn avifYUVColorSpaceInfoUVToUNorm(
         unorm
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageRGBToYUV")]
-pub unsafe extern "C" fn avifImageRGBToYUV(
-    image: *mut avifImage,
-    rgb: *const avifRGBImage,
-) -> avifResult {
+pub unsafe fn avifImageRGBToYUV(image: *mut avifImage, rgb: *const avifRGBImage) -> avifResult {
     if (*rgb).pixels.is_null() || (*rgb).format == AVIF_RGB_FORMAT_RGB_565 {
         return AVIF_RESULT_REFORMAT_FAILED;
     }
@@ -837,7 +816,7 @@ pub unsafe extern "C" fn avifImageRGBToYUV(
     }
     AVIF_RESULT_OK
 }
-unsafe extern "C" fn avifCreateYUVToRGBLookUpTables(
+unsafe fn avifCreateYUVToRGBLookUpTables(
     unormFloatTableY: *mut *mut f32,
     unormFloatTableUV: *mut *mut f32,
     depth: u32,
@@ -874,7 +853,7 @@ unsafe extern "C" fn avifCreateYUVToRGBLookUpTables(
     }
     AVIF_TRUE
 }
-unsafe extern "C" fn avifFreeYUVToRGBLookUpTables(
+unsafe fn avifFreeYUVToRGBLookUpTables(
     unormFloatTableY: *mut *mut f32,
     unormFloatTableUV: *mut *mut f32,
 ) {
@@ -887,7 +866,7 @@ unsafe extern "C" fn avifFreeYUVToRGBLookUpTables(
     avifFree(*unormFloatTableY as *mut core::ffi::c_void);
     *unormFloatTableY = core::ptr::null_mut();
 }
-unsafe extern "C" fn avifStoreRGB8Pixel(
+unsafe fn avifStoreRGB8Pixel(
     format: avifRGBFormat,
     R: u8,
     G: u8,
@@ -904,16 +883,7 @@ unsafe extern "C" fn avifStoreRGB8Pixel(
     *ptrG = G;
     *ptrB = B;
 }
-unsafe extern "C" fn avifGetRGB565(ptrR: *const u8, R: *mut u8, G: *mut u8, B: *mut u8) {
-    let rgb656: u16 = *(ptrR as *const u16);
-    let r5: u16 = ((rgb656 as i32 & 0xf800) >> 11) as u16;
-    let g6: u16 = ((rgb656 as i32 & 0x7e0) >> 5) as u16;
-    let b5: u16 = (rgb656 as i32 & 0x1f) as u16;
-    *R = ((r5 as i32) << 3 | r5 as i32 >> 2) as u8;
-    *G = ((g6 as i32) << 2 | g6 as i32 >> 4) as u8;
-    *B = ((b5 as i32) << 3 | b5 as i32 >> 2) as u8;
-}
-unsafe extern "C" fn avifImageYUVAnyToRGBAnySlow(
+unsafe fn avifImageYUVAnyToRGBAnySlow(
     image: *const avifImage,
     rgb: *mut avifRGBImage,
     state: *const avifReformatState,
@@ -1309,7 +1279,7 @@ unsafe extern "C" fn avifImageYUVAnyToRGBAnySlow(
     avifFreeYUVToRGBLookUpTables(&mut unormFloatTableY, &mut unormFloatTableUV);
     AVIF_RESULT_OK
 }
-unsafe extern "C" fn avifImageYUV16ToRGB16Color(
+unsafe fn avifImageYUV16ToRGB16Color(
     image: *const avifImage,
     rgb: *mut avifRGBImage,
     state: *mut avifReformatState,
@@ -1440,7 +1410,7 @@ unsafe extern "C" fn avifImageYUV16ToRGB16Color(
     avifFreeYUVToRGBLookUpTables(&mut unormFloatTableY, &mut unormFloatTableUV);
     AVIF_RESULT_OK
 }
-unsafe extern "C" fn avifImageYUV16ToRGB16Mono(
+unsafe fn avifImageYUV16ToRGB16Mono(
     image: *const avifImage,
     rgb: *mut avifRGBImage,
     state: *mut avifReformatState,
@@ -1534,7 +1504,7 @@ unsafe extern "C" fn avifImageYUV16ToRGB16Mono(
     avifFreeYUVToRGBLookUpTables(&mut unormFloatTableY, core::ptr::null_mut());
     AVIF_RESULT_OK
 }
-unsafe extern "C" fn avifImageYUV16ToRGB8Color(
+unsafe fn avifImageYUV16ToRGB8Color(
     image: *const avifImage,
     rgb: *mut avifRGBImage,
     state: *mut avifReformatState,
@@ -1671,7 +1641,7 @@ unsafe extern "C" fn avifImageYUV16ToRGB8Color(
     avifFreeYUVToRGBLookUpTables(&mut unormFloatTableY, &mut unormFloatTableUV);
     AVIF_RESULT_OK
 }
-unsafe extern "C" fn avifImageYUV16ToRGB8Mono(
+unsafe fn avifImageYUV16ToRGB8Mono(
     image: *const avifImage,
     rgb: *mut avifRGBImage,
     state: *mut avifReformatState,
@@ -1771,7 +1741,7 @@ unsafe extern "C" fn avifImageYUV16ToRGB8Mono(
     avifFreeYUVToRGBLookUpTables(&mut unormFloatTableY, core::ptr::null_mut());
     AVIF_RESULT_OK
 }
-unsafe extern "C" fn avifImageYUV8ToRGB16Color(
+unsafe fn avifImageYUV8ToRGB16Color(
     image: *const avifImage,
     rgb: *mut avifRGBImage,
     state: *mut avifReformatState,
@@ -1886,7 +1856,7 @@ unsafe extern "C" fn avifImageYUV8ToRGB16Color(
     avifFreeYUVToRGBLookUpTables(&mut unormFloatTableY, &mut unormFloatTableUV);
     AVIF_RESULT_OK
 }
-unsafe extern "C" fn avifImageYUV8ToRGB16Mono(
+unsafe fn avifImageYUV8ToRGB16Mono(
     image: *const avifImage,
     rgb: *mut avifRGBImage,
     state: *mut avifReformatState,
@@ -1974,7 +1944,7 @@ unsafe extern "C" fn avifImageYUV8ToRGB16Mono(
     avifFreeYUVToRGBLookUpTables(&mut unormFloatTableY, core::ptr::null_mut());
     AVIF_RESULT_OK
 }
-unsafe extern "C" fn avifImageIdentity8ToRGB8ColorFullRange(
+unsafe fn avifImageIdentity8ToRGB8ColorFullRange(
     image: *const avifImage,
     rgb: *mut avifRGBImage,
     state: *mut avifReformatState,
@@ -2056,7 +2026,7 @@ unsafe extern "C" fn avifImageIdentity8ToRGB8ColorFullRange(
     }
     AVIF_RESULT_OK
 }
-unsafe extern "C" fn avifImageYUV8ToRGB8Color(
+unsafe fn avifImageYUV8ToRGB8Color(
     image: *const avifImage,
     rgb: *mut avifRGBImage,
     state: *mut avifReformatState,
@@ -2177,7 +2147,7 @@ unsafe extern "C" fn avifImageYUV8ToRGB8Color(
     avifFreeYUVToRGBLookUpTables(&mut unormFloatTableY, &mut unormFloatTableUV);
     AVIF_RESULT_OK
 }
-unsafe extern "C" fn avifImageYUV8ToRGB8Mono(
+unsafe fn avifImageYUV8ToRGB8Mono(
     image: *const avifImage,
     rgb: *mut avifRGBImage,
     state: *mut avifReformatState,
@@ -2272,7 +2242,7 @@ unsafe extern "C" fn avifImageYUV8ToRGB8Mono(
     AVIF_RESULT_OK
 }
 pub const F16_MULTIPLIER: f32 = 1.9259299444e-34;
-unsafe extern "C" fn avifRGBImageToF16(rgb: *mut avifRGBImage) -> avifResult {
+unsafe fn avifRGBImageToF16(rgb: *mut avifRGBImage) -> avifResult {
     let mut libyuvResult: avifResult = AVIF_RESULT_NOT_IMPLEMENTED;
     if (*rgb).avoidLibYUV == 0 {
         libyuvResult = avifRGBImageToF16LibYUV(rgb);
@@ -2301,7 +2271,7 @@ unsafe extern "C" fn avifRGBImageToF16(rgb: *mut avifRGBImage) -> avifResult {
     }
     AVIF_RESULT_OK
 }
-unsafe extern "C" fn avifImageYUVToRGBImpl(
+unsafe fn avifImageYUVToRGBImpl(
     image: *const avifImage,
     rgb: *mut avifRGBImage,
     state: *mut avifReformatState,
@@ -2441,7 +2411,7 @@ unsafe extern "C" fn avifImageYUVToRGBThreadWorker(
     );
     core::ptr::null_mut()
 }
-unsafe extern "C" fn avifCreateYUVToRGBThread(tdata: *mut YUVToRGBThreadData) -> avifBool {
+unsafe fn avifCreateYUVToRGBThread(tdata: *mut YUVToRGBThreadData) -> avifBool {
     (pthread_create(
         &mut (*tdata).thread,
         core::ptr::null(),
@@ -2452,15 +2422,10 @@ unsafe extern "C" fn avifCreateYUVToRGBThread(tdata: *mut YUVToRGBThreadData) ->
         tdata as *mut core::ffi::c_void,
     ) == 0) as i32
 }
-unsafe extern "C" fn avifJoinYUVToRGBThread(tdata: *mut YUVToRGBThreadData) -> avifBool {
+unsafe fn avifJoinYUVToRGBThread(tdata: *mut YUVToRGBThreadData) -> avifBool {
     (pthread_join((*tdata).thread, core::ptr::null_mut()) == 0) as i32
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageYUVToRGB")]
-pub unsafe extern "C" fn avifImageYUVToRGB(
-    image: *const avifImage,
-    rgb: *mut avifRGBImage,
-) -> avifResult {
+pub unsafe fn avifImageYUVToRGB(image: *const avifImage, rgb: *mut avifRGBImage) -> avifResult {
     if (*image).yuvPlanes[AVIF_CHAN_Y as i32 as usize].is_null() || (*rgb).maxThreads < 0 {
         return AVIF_RESULT_REFORMAT_FAILED;
     }
@@ -2604,9 +2569,7 @@ pub unsafe extern "C" fn avifImageYUVToRGB(
     avifFree(threadData as *mut core::ffi::c_void);
     result
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifLimitedToFullY")]
-pub unsafe extern "C" fn avifLimitedToFullY(depth: u32, mut v: i32) -> i32 {
+pub unsafe fn avifLimitedToFullY(depth: u32, mut v: i32) -> i32 {
     match depth {
         8 => {
             v = ((v - 16) * 255 + (235 - 16) / 2) / (235 - 16);
@@ -2641,249 +2604,4 @@ pub unsafe extern "C" fn avifLimitedToFullY(depth: u32, mut v: i32) -> i32 {
         _ => {}
     }
     v
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifLimitedToFullUV")]
-pub unsafe extern "C" fn avifLimitedToFullUV(depth: u32, mut v: i32) -> i32 {
-    match depth {
-        8 => {
-            v = ((v - 16) * 255 + (240 - 16) / 2) / (240 - 16);
-            v = if v < 0 {
-                0
-            } else if (255) < v {
-                255
-            } else {
-                v
-            };
-        }
-        10 => {
-            v = ((v - 64) * 1023 + (960 - 64) / 2) / (960 - 64);
-            v = if v < 0 {
-                0
-            } else if (1023) < v {
-                1023
-            } else {
-                v
-            };
-        }
-        12 => {
-            v = ((v - 256) * 4095 + (3840 - 256) / 2) / (3840 - 256);
-            v = if v < 0 {
-                0
-            } else if (4095) < v {
-                4095
-            } else {
-                v
-            };
-        }
-        _ => {}
-    }
-    v
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifFullToLimitedY")]
-pub unsafe extern "C" fn avifFullToLimitedY(depth: u32, mut v: i32) -> i32 {
-    match depth {
-        8 => {
-            v = (v * (235 - 16) + 255 / 2) / 255 + 16;
-            v = if v < 16 {
-                16
-            } else if (235) < v {
-                235
-            } else {
-                v
-            };
-        }
-        10 => {
-            v = (v * (940 - 64) + 1023 / 2) / 1023 + 64;
-            v = if v < 64 {
-                64
-            } else if (940) < v {
-                940
-            } else {
-                v
-            };
-        }
-        12 => {
-            v = (v * (3760 - 256) + 4095 / 2) / 4095 + 256;
-            v = if v < 256 {
-                256
-            } else if (3760) < v {
-                3760
-            } else {
-                v
-            };
-        }
-        _ => {}
-    }
-    v
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifFullToLimitedUV")]
-pub unsafe extern "C" fn avifFullToLimitedUV(depth: u32, mut v: i32) -> i32 {
-    match depth {
-        8 => {
-            v = (v * (240 - 16) + 255 / 2) / 255 + 16;
-            v = if v < 16 {
-                16
-            } else if (240) < v {
-                240
-            } else {
-                v
-            };
-        }
-        10 => {
-            v = (v * (960 - 64) + 1023 / 2) / 1023 + 64;
-            v = if v < 64 {
-                64
-            } else if (960) < v {
-                960
-            } else {
-                v
-            };
-        }
-        12 => {
-            v = (v * (3840 - 256) + 4095 / 2) / 4095 + 256;
-            v = if v < 256 {
-                256
-            } else if (3840) < v {
-                3840
-            } else {
-                v
-            };
-        }
-        _ => {}
-    }
-    v
-}
-#[inline]
-unsafe extern "C" fn avifFloatToF16(v: f32) -> u16 {
-    let mut f16: avifF16 = avifF16 { f: 0. };
-    f16.f = v * F16_MULTIPLIER;
-    (f16.u32_0 >> 13) as u16
-}
-#[inline]
-unsafe extern "C" fn avifF16ToFloat(v: u16) -> f32 {
-    let mut f16: avifF16 = avifF16 { f: 0. };
-    f16.u32_0 = ((v as i32) << 13) as u32;
-    f16.f / F16_MULTIPLIER
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifGetRGBAPixel")]
-pub unsafe extern "C" fn avifGetRGBAPixel(
-    src: *const avifRGBImage,
-    x: u32,
-    y: u32,
-    info: *const avifRGBColorSpaceInfo,
-    rgbaPixel: *mut f32,
-) {
-    let srcPixel: *const u8 = (*src).pixels.add(
-        (y as usize)
-            .wrapping_mul((*src).rowBytes as usize)
-            .wrapping_add((x as usize).wrapping_mul((*info).pixelBytes as usize)),
-    );
-    if (*info).channelBytes > 1 {
-        let r: u16 = *(srcPixel.offset((*info).offsetBytesR as isize) as *const u16);
-        let g: u16 = *(srcPixel.offset((*info).offsetBytesG as isize) as *const u16);
-        let b: u16 = *(srcPixel.offset((*info).offsetBytesB as isize) as *const u16);
-        let a: u16 = (if avifRGBFormatHasAlpha((*src).format) != 0 {
-            *(srcPixel.offset((*info).offsetBytesA as isize) as *const u16) as i32
-        } else {
-            (*info).maxChannel as u16 as i32
-        }) as u16;
-        if (*src).isFloat != 0 {
-            *rgbaPixel = avifF16ToFloat(r);
-            *rgbaPixel.add(1) = avifF16ToFloat(g);
-            *rgbaPixel.add(2) = avifF16ToFloat(b);
-            *rgbaPixel.add(3) = if avifRGBFormatHasAlpha((*src).format) != 0 {
-                avifF16ToFloat(a)
-            } else {
-                1.0
-            };
-        } else {
-            *rgbaPixel = r as i32 as f32 / (*info).maxChannelF;
-            *rgbaPixel.add(1) = g as i32 as f32 / (*info).maxChannelF;
-            *rgbaPixel.add(2) = b as i32 as f32 / (*info).maxChannelF;
-            *rgbaPixel.add(3) = a as i32 as f32 / (*info).maxChannelF;
-        }
-    } else if (*src).format == AVIF_RGB_FORMAT_RGB_565 {
-        let mut r_0: u8 = 0;
-        let mut g_0: u8 = 0;
-        let mut b_0: u8 = 0;
-        avifGetRGB565(
-            srcPixel.offset((*info).offsetBytesR as isize),
-            &mut r_0,
-            &mut g_0,
-            &mut b_0,
-        );
-        *rgbaPixel = r_0 as i32 as f32 / (*info).maxChannelF;
-        *rgbaPixel.add(1) = g_0 as i32 as f32 / (*info).maxChannelF;
-        *rgbaPixel.add(2) = b_0 as i32 as f32 / (*info).maxChannelF;
-        *rgbaPixel.add(3) = 1.0;
-    } else {
-        *rgbaPixel =
-            *srcPixel.offset((*info).offsetBytesR as isize) as i32 as f32 / (*info).maxChannelF;
-        *rgbaPixel.add(1) =
-            *srcPixel.offset((*info).offsetBytesG as isize) as i32 as f32 / (*info).maxChannelF;
-        *rgbaPixel.add(2) =
-            *srcPixel.offset((*info).offsetBytesB as isize) as i32 as f32 / (*info).maxChannelF;
-        *rgbaPixel.add(3) = if avifRGBFormatHasAlpha((*src).format) != 0 {
-            *srcPixel.offset((*info).offsetBytesA as isize) as i32 as f32 / (*info).maxChannelF
-        } else {
-            1.0
-        };
-    };
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifSetRGBAPixel")]
-pub unsafe extern "C" fn avifSetRGBAPixel(
-    dst: *const avifRGBImage,
-    x: u32,
-    y: u32,
-    info: *const avifRGBColorSpaceInfo,
-    rgbaPixel: *const f32,
-) {
-    let dstPixel: *mut u8 = (*dst).pixels.add(
-        (y as usize)
-            .wrapping_mul((*dst).rowBytes as usize)
-            .wrapping_add((x as usize).wrapping_mul((*info).pixelBytes as usize)),
-    );
-    let ptrR: *mut u8 = dstPixel.offset((*info).offsetBytesR as isize);
-    let ptrG: *mut u8 = dstPixel.offset((*info).offsetBytesG as isize);
-    let ptrB: *mut u8 = dstPixel.offset((*info).offsetBytesB as isize);
-    let ptrA: *mut u8 = if avifRGBFormatHasAlpha((*dst).format) != 0 {
-        dstPixel.offset((*info).offsetBytesA as isize)
-    } else {
-        core::ptr::null_mut()
-    };
-    if (*dst).depth > 8 {
-        if (*dst).isFloat != 0 {
-            *(ptrR as *mut u16) = avifFloatToF16(*rgbaPixel);
-            *(ptrG as *mut u16) = avifFloatToF16(*rgbaPixel.add(1));
-            *(ptrB as *mut u16) = avifFloatToF16(*rgbaPixel.add(2));
-            if !ptrA.is_null() {
-                *(ptrA as *mut u16) = avifFloatToF16(*rgbaPixel.add(3));
-            }
-        } else {
-            *(ptrR as *mut u16) = (0.5 + *rgbaPixel * (*info).maxChannelF) as u16;
-            *(ptrG as *mut u16) = (0.5 + *rgbaPixel.add(1) * (*info).maxChannelF) as u16;
-            *(ptrB as *mut u16) = (0.5 + *rgbaPixel.add(2) * (*info).maxChannelF) as u16;
-            if !ptrA.is_null() {
-                *(ptrA as *mut u16) = (0.5 + *rgbaPixel.add(3) * (*info).maxChannelF) as u16;
-            }
-        }
-    } else {
-        avifStoreRGB8Pixel(
-            (*dst).format,
-            (0.5 + *rgbaPixel * (*info).maxChannelF) as u8,
-            (0.5 + *rgbaPixel.add(1) * (*info).maxChannelF) as u8,
-            (0.5 + *rgbaPixel.add(2) * (*info).maxChannelF) as u8,
-            ptrR,
-            ptrG,
-            ptrB,
-        );
-        if !ptrA.is_null() {
-            *ptrA = (0.5 + *rgbaPixel.add(3) * (*info).maxChannelF) as u8;
-        }
-    };
 }

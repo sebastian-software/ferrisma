@@ -16,16 +16,7 @@ use crate::libyuv::scale_common::{
     ScaleRowUp2_Linear_C,
 };
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_ScaleRowUp2_Linear_Any_C"
-)]
-pub unsafe extern "C" fn ScaleRowUp2_Linear_Any_C(
-    src_ptr: *const u8,
-    dst_ptr: *mut u8,
-    dst_width: i32,
-) {
+pub unsafe fn ScaleRowUp2_Linear_Any_C(src_ptr: *const u8, dst_ptr: *mut u8, dst_width: i32) {
     let work_width: i32 = dst_width - 1 & !(1);
     let r: i32 = work_width & 0;
     let n: i32 = work_width;
@@ -42,16 +33,7 @@ pub unsafe extern "C" fn ScaleRowUp2_Linear_Any_C(
     }
     *dst_ptr.offset((dst_width - 1) as isize) = *src_ptr.offset(((dst_width - 1) / 2) as isize);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_ScaleRowUp2_Linear_16_Any_C"
-)]
-pub unsafe extern "C" fn ScaleRowUp2_Linear_16_Any_C(
-    src_ptr: *const u16,
-    dst_ptr: *mut u16,
-    dst_width: i32,
-) {
+pub unsafe fn ScaleRowUp2_Linear_16_Any_C(src_ptr: *const u16, dst_ptr: *mut u16, dst_width: i32) {
     let work_width: i32 = dst_width - 1 & !(1);
     let r: i32 = work_width & 0;
     let n: i32 = work_width;
@@ -68,12 +50,7 @@ pub unsafe extern "C" fn ScaleRowUp2_Linear_16_Any_C(
     }
     *dst_ptr.offset((dst_width - 1) as isize) = *src_ptr.offset(((dst_width - 1) / 2) as isize);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_ScaleRowUp2_Bilinear_Any_C"
-)]
-pub unsafe extern "C" fn ScaleRowUp2_Bilinear_Any_C(
+pub unsafe fn ScaleRowUp2_Bilinear_Any_C(
     src_ptr: *const u8,
     src_stride: isize,
     dst_ptr: *mut u8,
@@ -110,12 +87,7 @@ pub unsafe extern "C" fn ScaleRowUp2_Bilinear_Any_C(
         + 2
         >> 2) as u8;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_ScaleRowUp2_Bilinear_16_Any_C"
-)]
-pub unsafe extern "C" fn ScaleRowUp2_Bilinear_16_Any_C(
+pub unsafe fn ScaleRowUp2_Bilinear_16_Any_C(
     src_ptr: *const u16,
     src_stride: isize,
     dst_ptr: *mut u16,

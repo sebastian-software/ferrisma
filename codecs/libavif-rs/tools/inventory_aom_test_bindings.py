@@ -14,7 +14,7 @@ import re
 import subprocess
 import sys
 
-from check_abi import compiler_flags
+from abi_probe import compiler_flags
 from check_aom_linkage import definitions
 import aom_manifest
 

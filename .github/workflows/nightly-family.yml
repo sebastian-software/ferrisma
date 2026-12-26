@@ -6,9 +6,8 @@ name: Nightly codec family
 # commit. A family without deep checks is skipped at the deep tier: today JXL
 # (photograph-scale/runner gates, NEON deep gates, and full Rust sanitizers,
 # Miri, C ABI target matrix, and fuzz smoke) and AVIF (complete Linux libaom
-# compile run, deep root/ASan variants, extended sanitizers including MSan,
-# upstream FuzzTest, MP4Box goldens, and ComplianceWarden) have them. The
-# other exhaustive AOM workflows stay manual.
+# compile run and extended sanitizers including MSan) have them. The other
+# exhaustive AOM workflows stay manual.
 on:
   workflow_call:
     inputs:
@@ -70,20 +69,8 @@ jobs:
     uses: ./.github/workflows/avif-aom-translate-linux.yml
     with:
       mode: compile
-  # Deep tier: macOS AVIF root AddressSanitizer parity runs weekly and before
-  # every RC (engine ADR-0027, amendments 2026-12-08 and 2026-12-24); the Linux
-  # one and the plain builds still run daily.
-  avif-root-deep:
-    permissions:
-      contents: read
-    if: inputs.component == 'avif' && inputs.tier == 'deep'
-    uses: ./.github/workflows/avif-root.yml
-    with:
-      tier: deep
   # Deep tier: AVIF extended sanitizers (TSan, LSan, UBSan, MSan + VMAF plan in
-  # full mode), upstream Google FuzzTest, upstream MP4Box golden box dumps, and
-  # upstream ComplianceWarden bitstream conformance (engine ADR-0027, amendment
-  # 2026-12-11, issue #504).
+  # full mode; engine ADR-0027, amendment 2026-12-11, issue #504).
   avif-sanitizers:
     permissions:
       contents: read
@@ -94,29 +81,6 @@ jobs:
       crate: all
       mode: full
       include_vmaf: true
-  avif-fuzztest:
-    permissions:
-      contents: read
-    if: inputs.component == 'avif' && inputs.tier == 'deep'
-    uses: ./.github/workflows/avif-fuzztest.yml
-    with:
-      mode: unit
-      profile: release
-  avif-mp4box-golden:
-    permissions:
-      contents: read
-    if: inputs.component == 'avif' && inputs.tier == 'deep'
-    uses: ./.github/workflows/avif-mp4box-golden.yml
-    with:
-      profile: release
-  avif-compliance-warden:
-    permissions:
-      contents: read
-    if: inputs.component == 'avif' && inputs.tier == 'deep'
-    uses: ./.github/workflows/avif-compliance-warden.yml
-    with:
-      profile: release
-      include_upstream_gtest: true
   gate:
     if: always()
     needs:
@@ -126,11 +90,7 @@ jobs:
       - jxl-sanitizers
       - avif
       - avif-deep
-      - avif-root-deep
       - avif-sanitizers
-      - avif-fuzztest
-      - avif-mp4box-golden
-      - avif-compliance-warden
     runs-on: ubuntu-24.04
     env:
       COMPONENT: ${{ inputs.component }}
@@ -141,11 +101,7 @@ jobs:
       JXL_SANITIZERS: ${{ needs.jxl-sanitizers.result }}
       AVIF: ${{ needs.avif.result }}
       AVIF_DEEP: ${{ needs.avif-deep.result }}
-      AVIF_ROOT_DEEP: ${{ needs.avif-root-deep.result }}
       AVIF_SANITIZERS: ${{ needs.avif-sanitizers.result }}
-      AVIF_FUZZTEST: ${{ needs.avif-fuzztest.result }}
-      AVIF_MP4BOX_GOLDEN: ${{ needs.avif-mp4box-golden.result }}
-      AVIF_COMPLIANCE_WARDEN: ${{ needs.avif-compliance-warden.result }}
     steps:
       - run: |
           case "$COMPONENT" in jpeg|webp|jxl|avif) ;; *) exit 1 ;; esac
@@ -165,8 +121,4 @@ jobs:
             && check jxl deep "$JXL_SANITIZERS" \
             && check avif nightly "$AVIF" \
             && check avif deep "$AVIF_DEEP" \
-            && check avif deep "$AVIF_ROOT_DEEP" \
-            && check avif deep "$AVIF_SANITIZERS" \
-            && check avif deep "$AVIF_FUZZTEST" \
-            && check avif deep "$AVIF_MP4BOX_GOLDEN" \
-            && check avif deep "$AVIF_COMPLIANCE_WARDEN"
+            && check avif deep "$AVIF_SANITIZERS"

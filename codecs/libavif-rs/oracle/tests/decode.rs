@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::{fs, io};
 
 use avif::safe::{self, AddImageFlags, IoReadStatus, IoSource, PixelFormat};
-use avif::types::*;
+use oracle::c::*;
 use oracle::original::{self, message};
 use oracle::{assert_often, for_each_case, outcome, port, Look, Outcome, Random};
 

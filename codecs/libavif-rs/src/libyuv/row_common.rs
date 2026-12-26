@@ -13,21 +13,14 @@
 
 use libc::memcpy;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_CopyRow_C")]
-pub unsafe extern "C" fn CopyRow_C(src: *const u8, dst: *mut u8, count: i32) {
+pub unsafe fn CopyRow_C(src: *const u8, dst: *mut u8, count: i32) {
     memcpy(
         dst as *mut core::ffi::c_void,
         src as *const core::ffi::c_void,
         count as usize,
     );
 }
-unsafe extern "C" fn HalfRow_C(
-    src_uv: *const u8,
-    src_uv_stride: isize,
-    dst_uv: *mut u8,
-    width: i32,
-) {
+unsafe fn HalfRow_C(src_uv: *const u8, src_uv_stride: isize, dst_uv: *mut u8, width: i32) {
     let mut x: i32 = 0;
     x = 0;
     while x < width {
@@ -38,12 +31,7 @@ unsafe extern "C" fn HalfRow_C(
         x += 1;
     }
 }
-unsafe extern "C" fn HalfRow_16_C(
-    src_uv: *const u16,
-    src_uv_stride: isize,
-    dst_uv: *mut u16,
-    width: i32,
-) {
+unsafe fn HalfRow_16_C(src_uv: *const u16, src_uv_stride: isize, dst_uv: *mut u16, width: i32) {
     let mut x: i32 = 0;
     x = 0;
     while x < width {
@@ -54,9 +42,7 @@ unsafe extern "C" fn HalfRow_16_C(
         x += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_InterpolateRow_C")]
-pub unsafe extern "C" fn InterpolateRow_C(
+pub unsafe fn InterpolateRow_C(
     mut dst_ptr: *mut u8,
     mut src_ptr: *const u8,
     src_stride: isize,
@@ -89,9 +75,7 @@ pub unsafe extern "C" fn InterpolateRow_C(
         x += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_InterpolateRow_16_C")]
-pub unsafe extern "C" fn InterpolateRow_16_C(
+pub unsafe fn InterpolateRow_16_C(
     mut dst_ptr: *mut u16,
     mut src_ptr: *const u16,
     src_stride: isize,

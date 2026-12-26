@@ -13,7 +13,7 @@
 //! decode and YUV to RGB; reading the input and writing the PPM are outside.
 use std::time::Instant;
 
-use avif::{avif as image_api, read, reformat, types};
+use avif::raw;
 
 const AVIF_RESULT_OK: u32 = 0;
 const AVIF_CODEC_CHOICE_AOM: u32 = 1;
@@ -45,7 +45,7 @@ fn main() {
     // `data` outlives the decoder.
     unsafe {
         let start = Instant::now();
-        let decoder = read::avifDecoderCreate();
+        let decoder = raw::avifDecoderCreate();
         if decoder.is_null() {
             fail("avifDecoderCreate");
         }
@@ -54,22 +54,22 @@ fn main() {
         (*decoder).requestedSource = AVIF_DECODER_SOURCE_PRIMARY_ITEM;
         (*decoder).imageSizeLimit = u32::MAX;
         (*decoder).imageCountLimit = 1;
-        if read::avifDecoderSetIOMemory(decoder, data.as_ptr(), data.len()) != AVIF_RESULT_OK
-            || read::avifDecoderParse(decoder) != AVIF_RESULT_OK
+        if raw::avifDecoderSetIOMemory(decoder, data.as_ptr(), data.len()) != AVIF_RESULT_OK
+            || raw::avifDecoderParse(decoder) != AVIF_RESULT_OK
         {
             fail("parse");
         }
-        if read::avifDecoderNthImage(decoder, 0) != AVIF_RESULT_OK {
+        if raw::avifDecoderNthImage(decoder, 0) != AVIF_RESULT_OK {
             fail("decode");
         }
-        let mut rgb: types::avifRGBImage = std::mem::zeroed();
-        image_api::avifRGBImageSetDefaults(&raw mut rgb, (*decoder).image);
+        let mut rgb: raw::avifRGBImage = std::mem::zeroed();
+        raw::avifRGBImageSetDefaults(&raw mut rgb, (*decoder).image);
         rgb.depth = 8;
         rgb.format = AVIF_RGB_FORMAT_RGB;
         rgb.alphaPremultiplied = 0;
         rgb.chromaUpsampling = AVIF_CHROMA_UPSAMPLING_NEAREST;
-        if image_api::avifRGBImageAllocatePixels(&raw mut rgb) != AVIF_RESULT_OK
-            || reformat::avifImageYUVToRGB((*decoder).image, &raw mut rgb) != AVIF_RESULT_OK
+        if raw::avifRGBImageAllocatePixels(&raw mut rgb) != AVIF_RESULT_OK
+            || raw::avifImageYUVToRGB((*decoder).image, &raw mut rgb) != AVIF_RESULT_OK
         {
             fail("YUV to RGB");
         }
@@ -90,7 +90,7 @@ fn main() {
             rgb.width,
             rgb.height
         );
-        image_api::avifRGBImageFreePixels(&raw mut rgb);
-        read::avifDecoderDestroy(decoder);
+        raw::avifRGBImageFreePixels(&raw mut rgb);
+        raw::avifDecoderDestroy(decoder);
     }
 }

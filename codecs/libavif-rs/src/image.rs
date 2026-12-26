@@ -18,7 +18,6 @@ use crate::avif::{
     avifImagePushProperty, avifImageSetViewRect, avifImageStealPlanes,
 };
 use crate::boxes::{Nclx, OpaqueProperty, Properties};
-use crate::c_api::check;
 use crate::input::SharedDiagnostics;
 use crate::plane::{InputPlane, OutputPlane, Planes};
 use crate::rawdata::avifRWDataSet;
@@ -26,6 +25,7 @@ use crate::reformat::avifLimitedToFullY;
 use crate::scale::avifImageScaleWithLimit;
 use crate::source::ImageView;
 use crate::types::*;
+use crate::utils::check;
 
 /// An image with valid planes, metadata and properties. All samples have values.
 ///

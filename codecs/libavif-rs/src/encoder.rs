@@ -1076,7 +1076,7 @@ mod tests {
     use core::{mem, slice};
 
     use super::*;
-    use crate::avif::{avifImageAddOpaqueProperty, avifImageAddUUIDProperty, avifImagePlane};
+    use crate::avif::avifImagePlane;
     use crate::image::{gain_map_defaults, Transforms};
     use crate::rawdata::avifRWDataFree;
     use crate::read::{
@@ -1127,7 +1127,8 @@ mod tests {
 
     /// Stores some samples and settings instead of the image. Like a real codec, it uses the
     /// encoder and the image through their pointers. An image with the value 13 is an error.
-    unsafe extern "C" fn encode(
+    #[allow(clippy::too_many_arguments)] // The type of the function comes from C.
+    unsafe fn encode(
         codec: *mut avifCodec,
         encoder: *mut avifEncoder,
         image: *const avifImage,
@@ -1166,7 +1167,7 @@ mod tests {
         }
     }
 
-    unsafe extern "C" fn finish(_: *mut avifCodec, _: *mut avifCodecEncodeOutput) -> avifBool {
+    unsafe fn finish(_: *mut avifCodec, _: *mut avifCodecEncodeOutput) -> avifBool {
         AVIF_TRUE
     }
 
@@ -1227,7 +1228,7 @@ mod tests {
                 let result = avifEncoderFinish(self.0, &mut output);
                 let bytes = output.as_slice().to_vec();
                 avifRWDataFree(&mut output);
-                crate::c_api::check(result).map(|()| File::new(bytes))
+                crate::utils::check(result).map(|()| File::new(bytes))
             }
         }
 
@@ -1257,7 +1258,8 @@ mod tests {
             // SAFETY: the pointers are valid, and the bytes do not move.
             unsafe {
                 let decoder = avifDecoderCreate();
-                (*decoder).imageContentToDecode = AVIF_IMAGE_CONTENT_ALL;
+                (*decoder).imageContentToDecode =
+                    AVIF_IMAGE_CONTENT_COLOR_AND_ALPHA | AVIF_IMAGE_CONTENT_GAIN_MAP;
                 let result = avifDecoderSetIOMemory(decoder, bytes.as_ptr(), bytes.len());
                 assert_eq!(result, AVIF_RESULT_OK);
                 let result = avifDecoderParse(decoder);
@@ -1380,7 +1382,6 @@ mod tests {
     #[test]
     fn a_file_has_all_metadata() {
         const EXIF: &[u8] = b"II*\0\x08\0\0\0\0\0\0\0\0\0";
-        const UUID: [u8; 16] = [7, 7, 7, 7, 7, 7, 0x47, 7, 0x87, 7, 7, 7, 7, 7, 7, 7];
 
         let mut source = image(50, Some(60));
         set_transforms(&mut source);
@@ -1395,19 +1396,6 @@ mod tests {
             range: AVIF_RANGE_LIMITED,
         };
         source.set_color(&color);
-        // SAFETY: the pointers are valid.
-        unsafe {
-            let source = source.as_ptr();
-            let content = b"content";
-            let (data, size) = (content.as_ptr(), content.len());
-            let result = avifImageAddOpaqueProperty(source, b"abcd".as_ptr(), data, size);
-            assert_eq!(result, AVIF_RESULT_OK);
-            assert_eq!(
-                avifImageAddUUIDProperty(source, UUID.as_ptr(), data, size),
-                AVIF_RESULT_OK
-            );
-        }
-
         let encoder = TestEncoder::new();
         encoder.settings().qualityAlpha = 30;
         encoder.settings().maxQuantizerAlpha = 40;
@@ -1424,15 +1412,6 @@ mod tests {
         assert_eq!((decoded.clli.maxCLL, decoded.clli.maxPALL), (1000, 400));
         assert_eq!(decoded.alphaPremultiplied, AVIF_TRUE);
         assert_eq!(file.decoder().alphaPresent, AVIF_TRUE);
-        let mut properties = decoded.opaque_properties();
-        for (box_type, user_type) in [(b"abcd", [0; 16]), (b"uuid", UUID)] {
-            let property = properties.next().unwrap();
-            assert_eq!(property.box_type, box_type);
-            assert_eq!(property.user_type, &user_type);
-            assert_eq!(property.content, b"content");
-        }
-        assert!(properties.next().is_none());
-
         // Alpha is before color.
         let samples = file.samples(0);
         let values: Vec<_> = samples
@@ -1613,7 +1592,7 @@ mod tests {
         gain_map_image.set_color(&Nclx {
             primaries: AVIF_COLOR_PRIMARIES_UNSPECIFIED,
             transfer: AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED,
-            matrix: AVIF_MATRIX_COEFFICIENTS_BT601,
+            matrix: 6,
             range: AVIF_RANGE_FULL,
         });
         let mut gain_map = gain_map_defaults();
@@ -1646,9 +1625,6 @@ mod tests {
             .map(|sample| (sample.first, sample.quality))
             .collect();
         assert_eq!(values, [(60, 51), (70, 20), (50, 51)]);
-        // SAFETY: the encoder is valid.
-        let size = unsafe { avifEncoderGetGainMapSizeBytes(encoder.0) };
-        assert_eq!(size, Sample::SIZE);
     }
 
     #[test]

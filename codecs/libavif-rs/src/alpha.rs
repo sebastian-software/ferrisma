@@ -11,9 +11,7 @@ use crate::reformat_libyuv::{
 use crate::types::*;
 use crate::utils::round_half_up;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifFillAlpha")]
-pub unsafe extern "C" fn avifFillAlpha(params: *const avifAlphaParams) {
+pub unsafe fn avifFillAlpha(params: *const avifAlphaParams) {
     if (*params).dstDepth > 8 {
         let maxChannel: u16 = (((1) << (*params).dstDepth) - 1) as u16;
         let mut dstRow: *mut u8 = (*params).dstPlane.offset((*params).dstOffsetBytes as isize);
@@ -46,9 +44,7 @@ pub unsafe extern "C" fn avifFillAlpha(params: *const avifAlphaParams) {
         }
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifReformatAlpha")]
-pub unsafe extern "C" fn avifReformatAlpha(params: *const avifAlphaParams) {
+pub unsafe fn avifReformatAlpha(params: *const avifAlphaParams) {
     let srcMaxChannel: i32 = ((1) << (*params).srcDepth) - 1;
     let dstMaxChannel: i32 = ((1) << (*params).dstDepth) - 1;
     let srcMaxChannelF: f32 = srcMaxChannel as f32;
@@ -186,12 +182,7 @@ pub unsafe extern "C" fn avifReformatAlpha(params: *const avifAlphaParams) {
         }
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifRGBImagePremultiplyAlpha"
-)]
-pub unsafe extern "C" fn avifRGBImagePremultiplyAlpha(rgb: *mut avifRGBImage) -> avifResult {
+pub unsafe fn avifRGBImagePremultiplyAlpha(rgb: *mut avifRGBImage) -> avifResult {
     if (*rgb).pixels.is_null() || (*rgb).rowBytes == 0 {
         return AVIF_RESULT_REFORMAT_FAILED;
     }
@@ -409,12 +400,7 @@ pub unsafe extern "C" fn avifRGBImagePremultiplyAlpha(rgb: *mut avifRGBImage) ->
     }
     AVIF_RESULT_OK
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifRGBImageUnpremultiplyAlpha"
-)]
-pub unsafe extern "C" fn avifRGBImageUnpremultiplyAlpha(rgb: *mut avifRGBImage) -> avifResult {
+pub unsafe fn avifRGBImageUnpremultiplyAlpha(rgb: *mut avifRGBImage) -> avifResult {
     if (*rgb).pixels.is_null() || (*rgb).rowBytes == 0 {
         return AVIF_RESULT_REFORMAT_FAILED;
     }
