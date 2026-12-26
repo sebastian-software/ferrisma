@@ -7,7 +7,7 @@
 use crate::codec_aom::{avifCodecCreateAOM, avifCodecVersionAOM};
 use crate::codec_dav1d::{avifCodecCreateDav1d, avifCodecVersionDav1d};
 use crate::exif::{self, InvalidExif};
-use crate::mem::{avifAlloc, avifFree};
+use crate::mem::{avifAlloc, avifCalloc, avifFree};
 use crate::plane::{InputPlane, OutputPlane, PlaneLayout, Planes};
 use crate::raw_diag::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
 use crate::rawdata::{avifRWDataFree, avifRWDataSet, slice_from_raw};
@@ -366,6 +366,7 @@ pub unsafe fn avifImageSetMetadataXMP(
 ) -> avifResult {
     avifRWDataSet(&mut (*image).xmp, xmp, xmpSize)
 }
+/// Allocates the planes that are not there yet. Unlike in C, their samples are zero.
 pub unsafe fn avifImageAllocatePlanes(
     image: *mut avifImage,
     planes: avifPlanesFlags,
@@ -391,7 +392,7 @@ pub unsafe fn avifImageAllocatePlanes(
         avifGetPixelFormatInfo((*image).yuvFormat, &mut info);
         (*image).imageOwnsYUVPlanes = AVIF_TRUE;
         if (*image).yuvPlanes[AVIF_CHAN_Y as i32 as usize].is_null() {
-            (*image).yuvPlanes[AVIF_CHAN_Y as i32 as usize] = avifAlloc(fullSize) as *mut u8;
+            (*image).yuvPlanes[AVIF_CHAN_Y as i32 as usize] = avifCalloc(1, fullSize) as *mut u8;
             if (*image).yuvPlanes[AVIF_CHAN_Y as i32 as usize].is_null() {
                 return AVIF_RESULT_OUT_OF_MEMORY;
             }
@@ -407,7 +408,7 @@ pub unsafe fn avifImageAllocatePlanes(
             let mut uvPlane: i32 = AVIF_CHAN_U as i32;
             while uvPlane <= AVIF_CHAN_V as i32 {
                 if (*image).yuvPlanes[uvPlane as usize].is_null() {
-                    (*image).yuvPlanes[uvPlane as usize] = avifAlloc(uvSize) as *mut u8;
+                    (*image).yuvPlanes[uvPlane as usize] = avifCalloc(1, uvSize) as *mut u8;
                     if (*image).yuvPlanes[uvPlane as usize].is_null() {
                         return AVIF_RESULT_OUT_OF_MEMORY;
                     }
@@ -420,7 +421,7 @@ pub unsafe fn avifImageAllocatePlanes(
     if planes & AVIF_PLANES_A != 0 {
         (*image).imageOwnsAlphaPlane = AVIF_TRUE;
         if (*image).alphaPlane.is_null() {
-            (*image).alphaPlane = avifAlloc(fullSize) as *mut u8;
+            (*image).alphaPlane = avifCalloc(1, fullSize) as *mut u8;
             if (*image).alphaPlane.is_null() {
                 return AVIF_RESULT_OUT_OF_MEMORY;
             }

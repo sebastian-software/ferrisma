@@ -280,8 +280,8 @@ fn allocate_target(
             });
         }
     }
-    // SAFETY: the tiles cover the image, and nothing here reads it before all of them are copied.
-    unsafe { target.allocate_planes(planes_of(first_tile.category)) }.map_err(|_| {
+    let planes = planes_of(first_tile.category);
+    target.allocate_planes(planes).map_err(|_| {
         diag.report("Image allocation failure");
         AVIF_RESULT_OUT_OF_MEMORY
     })

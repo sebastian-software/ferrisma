@@ -1126,6 +1126,13 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-26 — The engine's AVIF write package (`ferrisma-avif-write`) uses `avif::safe`
+  instead of `avif::raw` and forbids `unsafe`. For that, `safe` has `Image::rows_mut`:
+  a mutable range of rows that several threads can fill, because it splits into parts
+  that share no sample. It also has `yuv_color_space`, the coefficients and ranges that
+  the SIMD kernels of the engine need. `avifImageAllocatePlanes` returns zeroed samples,
+  where the original leaves them uninitialized, so that they can be borrowed as slices. The encoded files are the same,
+  byte for byte, in 24 combinations of depth, chroma format, alpha and matrix.
 - 2026-12-26 — libavif has no gain maps, sample transforms, encoding of grids and custom
   properties any more. Only the C interface offered them, and nothing in this
   repository used them. `gainmap.rs`, `sampletransform.rs` and `cells.rs` are gone, and

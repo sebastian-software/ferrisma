@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-11
-- **Last reviewed:** 2026-11-27
+- **Last reviewed:** 2026-12-26
 - **Superseded in part by:** [0041](0041-v1-quality-gate-equivalence-with-the-ported-original.md) (the comparison with rav1e is context, not a criterion); the owner decision of 2026-11-15 recorded [below](#the-only-avif-writer-2026-11-15-owner-decision) (the selection is gone: the workspace AOM writer is the only AVIF writer)
 - **Related:** [0018](0018-optional-codec-and-cms-dependencies.md), [0024](0024-pluggable-encoders-and-libavif-rs-backend.md), [0025](0025-codec-selection-reference-conformance-and-image-scope.md), [0031](0031-workspace-libavif-input-experiment.md)
 
@@ -340,3 +340,5 @@ if hosted x86-64 golden evidence fails.
   | 10-bit 4:2:0 opaque, 8T | 264.0 → 90.4 MB (−65.7%) | 558.3 → 521.5 MiB (−36.8 MiB) | 347.5 (110.8 + 236.7) | `8a112180e26da729` |
   | 10-bit 4:4:4 alpha, 1T | 384.0 → 192.1 MB (−50.0%) | 1,100.8 → 993.8 MiB (−107.0 MiB) | 2,968.2 (355.7 + 2,612.5) | `ac709a2dcd84c230` |
   | 10-bit 4:4:4 alpha, 8T | 384.0 → 216.6 MB (−43.6%) | 1,123.7 → 1,027.7 MiB (−96.0 MiB) | 630.5 (113.8 + 516.7) | `37c16675a2269e38` |
+
+- 2026-12-26 — `ferrisma-avif-write` calls libavif through its safe interface only and forbids `unsafe`. The row bands of issue #60 are now `ImageRowsMut` of libavif, which owns the rule that no two bands share a chroma row. In 24 configurations the encoded files are byte-identical to the ones before.
