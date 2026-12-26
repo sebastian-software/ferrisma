@@ -20,7 +20,7 @@ crate-type = ["rlib"]
 
 [dependencies]
 libc = "0.2.191"
-ferrisma-libavif-sharpyuv = { path = "crates/sharpyuv", version = "0.4.0" }
+ferrisma-sharpyuv = { path = "../../crates/libsharpyuv-core", version = "0.4.0" }
 ferrisma-dav1d = { path = "crates/dav1d", version = "0.4.0" }
 ferrisma-libaom = { path = "crates/aom", version = "0.4.0", default-features = false }
 

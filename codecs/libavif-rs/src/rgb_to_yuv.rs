@@ -12,8 +12,8 @@ use crate::alpha::{change_depth, AlphaChange};
 use crate::image::Header;
 use crate::plane::{SampleType, SamplesMut};
 use crate::reformat::{Matrix, YuvModel};
-use crate::reformat_libsharpyuv;
 use crate::rgb::{ChromaDownsampling, RgbFormat, RgbHeader, RgbRef, Samples};
+use crate::sharp_yuv;
 use crate::types::*;
 use crate::utils::{round_half_up, vec_with_capacity};
 
@@ -55,7 +55,7 @@ pub(crate) fn convert(
         let [Some(y), Some(u), Some(v), _] = planes else {
             return Err(AVIF_RESULT_INTERNAL_ERROR);
         };
-        reformat_libsharpyuv::convert(rgb, header, &model, [y, u, v])?;
+        sharp_yuv::convert(rgb, header, &model, [y, u, v])?;
     }
     let converter = Converter {
         rgb: rgb.header,

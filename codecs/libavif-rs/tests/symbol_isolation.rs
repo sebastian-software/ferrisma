@@ -1,11 +1,10 @@
 //! Linker-level symbol-isolation and collision-resistance tests (issue #497).
 //!
-//! `ferrisma-libavif` exports no C symbols. `ferrisma-libaom`, `ferrisma-dav1d` and
-//! `ferrisma-libavif-sharpyuv` export their internal C symbols with a `ferrisma_` prefix
-//! rather than the names of the originals.
+//! `ferrisma-libavif` exports no C symbols. `ferrisma-libaom` and `ferrisma-dav1d` export
+//! their internal C symbols with a `ferrisma_` prefix rather than the names of the originals.
 //!
 //! This test binary defines its own C symbols with the names of the originals and links them
-//! alongside `ferrisma-libavif`. Any symbol without the prefix from any of the four crates
+//! alongside `ferrisma-libavif`. Any symbol without the prefix from any of the crates
 //! causes a duplicate-symbol linker error or silent interposition returning a sentinel value
 //! instead of the real codec result.
 
@@ -14,7 +13,6 @@ use std::ffi::{c_char, c_int, c_void, CStr};
 const DUMMY_AVIF_VERSION: &[u8] = b"DUMMY-COLLISION-AVIF\0";
 const DUMMY_DAV1D_VERSION: &[u8] = b"DUMMY-COLLISION-DAV1D\0";
 const DUMMY_AOM_VERSION: c_int = -999_999;
-const DUMMY_SHARPYUV_VERSION: c_int = -888_888;
 const DUMMY_DAV1D_OPEN_RC: c_int = -777_777;
 
 #[export_name = "avifDecoderCreate"]
@@ -47,14 +45,6 @@ extern "C" fn colliding_aom_codec_av1_cx() -> *const c_void {
     core::ptr::null()
 }
 
-#[export_name = "SharpYuvInit"]
-extern "C" fn colliding_sharpyuv_init(_cpu_info: *const c_void) {}
-
-#[export_name = "SharpYuvGetVersion"]
-extern "C" fn colliding_sharpyuv_get_version() -> c_int {
-    DUMMY_SHARPYUV_VERSION
-}
-
 #[test]
 fn default_build_coexists_with_unprefixed_c_codec_symbols_without_collision_or_interposition() {
     // 1. Confirm our colliding C symbols are actually linked into this binary.
@@ -67,14 +57,12 @@ fn default_build_coexists_with_unprefixed_c_codec_symbols_without_collision_or_i
         .unwrap();
     assert_eq!(dummy_dav1d, "DUMMY-COLLISION-DAV1D");
     assert_eq!(colliding_aom_codec_version(), DUMMY_AOM_VERSION);
-    assert_eq!(colliding_sharpyuv_get_version(), DUMMY_SHARPYUV_VERSION);
     assert!(colliding_avif_decoder_create().is_null());
     assert_eq!(
         colliding_dav1d_open(core::ptr::null_mut(), core::ptr::null()),
         DUMMY_DAV1D_OPEN_RC
     );
     assert!(colliding_aom_codec_av1_cx().is_null());
-    colliding_sharpyuv_init(core::ptr::null());
 
     // 2. Confirm the real Rust port APIs bind to their `ferrisma_*` symbols
     //    and are NOT interposed by the colliding unprefixed C definitions.
@@ -101,14 +89,7 @@ fn default_build_coexists_with_unprefixed_c_codec_symbols_without_collision_or_i
         "unexpected real dav1d version: {real_dav1d_version}"
     );
 
-    let real_sharpyuv_version = unsafe { sharpyuv::SharpYuvGetVersion() };
-    assert_ne!(real_sharpyuv_version, DUMMY_SHARPYUV_VERSION);
-    assert!(
-        real_sharpyuv_version > 0,
-        "unexpected sharpyuv version: {real_sharpyuv_version}"
-    );
-
-    // 3. Exercise full encode + decode (touching libavif, libaom, dav1d, and SharpYUV)
+    // 3. Exercise full encode + decode (touching libavif, libaom, and dav1d)
     //    to verify zero internal symbol interposition across crate boundaries.
     #[cfg(feature = "codec-aom-encode")]
     {

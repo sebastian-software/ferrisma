@@ -38,6 +38,16 @@ const UNITS: [&str; 28] = [
     "third_party/libyuv/source/scale_common.c",
 ];
 
+const SHARP_YUV_UNITS: [&str; 7] = [
+    "sharpyuv.c",
+    "sharpyuv_cpu.c",
+    "sharpyuv_csp.c",
+    "sharpyuv_dsp.c",
+    "sharpyuv_gamma.c",
+    "sharpyuv_neon.c",
+    "sharpyuv_sse2.c",
+];
+
 /// The functions of the codecs that libavif calls. The codecs of this repository export them
 /// with a prefix.
 const CODEC_FUNCTIONS: &str = "
@@ -49,8 +59,6 @@ const CODEC_FUNCTIONS: &str = "
     aom_codec_version aom_codec_version_str aom_img_alloc aom_img_free
     dav1d_close dav1d_data_unref dav1d_data_wrap dav1d_default_settings dav1d_get_picture
     dav1d_open dav1d_picture_unref dav1d_send_data dav1d_version
-    SharpYuvComputeConversionMatrix SharpYuvConvert SharpYuvConvertWithOptions
-    SharpYuvGetVersion SharpYuvOptionsInitInternal
 ";
 
 fn main() {
@@ -91,6 +99,7 @@ fn main() {
     }
     build
         .files(UNITS.map(|unit| upstream.join("libavif").join(unit)))
+        .files(SHARP_YUV_UNITS.map(|unit| upstream.join("libwebp/sharpyuv").join(unit)))
         .file("src/layout.c")
         .compile("avif_original");
     println!("cargo:rerun-if-changed=src/layout.c");

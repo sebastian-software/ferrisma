@@ -24,7 +24,7 @@ use core::mem::swap;
 
 use crate::plane::{Plane, SampleType};
 use crate::types::*;
-use crate::utils::vec_with_capacity;
+use crate::utils::zeros;
 
 const ONE: usize = 1 << 16;
 const HALF: usize = ONE / 2;
@@ -250,12 +250,6 @@ pub(crate) fn scale<T: Sample>(
         }
     }
     Ok(())
-}
-
-fn zeros<T: Copy + Default>(count: usize) -> Result<Vec<T>, avifResult> {
-    let mut values = vec_with_capacity(count)?;
-    values.resize(count, T::default());
-    Ok(values)
 }
 
 /// `ScalePlaneBox`: each new sample is the average of a box of old ones.

@@ -12,7 +12,6 @@
 // They define the codecs for the original.
 extern crate aom as _;
 extern crate dav1d as _;
-extern crate sharpyuv as _;
 
 pub mod c;
 pub mod original;
