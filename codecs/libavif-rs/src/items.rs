@@ -20,7 +20,7 @@ use crate::boxes::{
     References, SpatialExtents,
 };
 use crate::diag::Diagnostics;
-use crate::input::Bytes;
+use crate::input::{Bytes, Extent};
 use crate::stream::{ReadError, Reader};
 use crate::tiles::Grid;
 use crate::types::*;
@@ -30,10 +30,10 @@ const PARSE_FAILED: avifResult = AVIF_RESULT_BMFF_PARSE_FAILED;
 
 /// The content of a `meta` box.
 #[derive(Default)]
-pub(crate) struct Meta {
-    pub items: Vec<Item>,
-    /// The content of the `idat` box. Items can point to it, so only the parser changes it.
-    pub item_data: Vec<u8>,
+pub(crate) struct Meta<'io> {
+    pub items: Vec<Item<'io>>,
+    /// The content of the `idat` box
+    pub item_data: Bytes<'io>,
     /// Zero, if there is no primary item
     pub primary_item_id: u32,
     /// All properties. Each item has copies of those that belong to it.
@@ -41,7 +41,7 @@ pub(crate) struct Meta {
     entity_groups: Vec<EntityGroup>,
 }
 
-pub(crate) struct Item {
+pub(crate) struct Item<'io> {
     /// Not zero
     pub id: u32,
     pub item_type: [u8; 4],
@@ -49,7 +49,7 @@ pub(crate) struct Item {
     pub is_xmp: bool,
     /// The sum of the sizes of the extents
     pub size: usize,
-    pub extents: Vec<avifExtent>,
+    pub extents: Vec<Extent>,
     /// Whether the extents are in the `idat` box and not in the file
     pub is_in_item_data: bool,
     pub width: u32,
@@ -64,9 +64,8 @@ pub(crate) struct Item {
     has_input_references: bool,
     /// Whether the item has layers, and the decoder may show each of them
     pub is_progressive: bool,
-    /// What was read. An owned buffer has the capacity for the whole item. Samples can point
-    /// to the bytes, so only [`Meta::read_item`] changes them.
-    pub data: Bytes,
+    /// What [`Meta::read_item`] has read, from the start of the item
+    pub data: Option<Bytes<'io>>,
     /// Whether `data` has not all bytes of the item yet
     pub is_data_partial: bool,
 }
@@ -112,7 +111,7 @@ impl fmt::Display for FourCc {
     }
 }
 
-impl Item {
+impl Item<'_> {
     pub fn new(id: u32) -> Self {
         Self {
             id,
@@ -130,7 +129,7 @@ impl Item {
             inputs: Vec::new(),
             has_input_references: false,
             is_progressive: false,
-            data: Bytes::None,
+            data: None,
             is_data_partial: false,
         }
     }
@@ -264,14 +263,14 @@ impl Item {
         item_data: &[u8],
         offset: u64,
         size: usize,
-    ) -> Result<avifExtent, avifResult> {
+    ) -> Result<Extent, avifResult> {
         if self.extents.is_empty() {
             return Err(AVIF_RESULT_TRUNCATED_DATA);
         }
         if self.is_in_item_data {
             return match item_data {
                 [] => Err(AVIF_RESULT_NO_CONTENT),
-                _ => Ok(avifExtent { offset: 0, size: 0 }),
+                _ => Ok(Extent { offset: 0, size: 0 }),
             };
         }
         if size == 0 {
@@ -293,7 +292,7 @@ impl Item {
             max = max.max(end);
             remaining -= used;
             if remaining == 0 {
-                return Ok(avifExtent {
+                return Ok(Extent {
                     offset: min,
                     size: usize::try_from(max - min).map_err(|_| PARSE_FAILED)?,
                 });
@@ -305,7 +304,7 @@ impl Item {
 
 /// The index of the item with an ID, which must not be zero. If there is none, it becomes
 /// the last item.
-fn find_or_create(items: &mut Vec<Item>, id: u32) -> Result<usize, avifResult> {
+fn find_or_create(items: &mut Vec<Item<'_>>, id: u32) -> Result<usize, avifResult> {
     if id == 0 {
         return Err(AVIF_RESULT_INTERNAL_ERROR);
     }
@@ -335,7 +334,7 @@ fn check_item_id(name: &str, id: u32, diag: &mut Diagnostics) -> Result<(), avif
 
 // Parsers
 
-impl Meta {
+impl<'io> Meta<'io> {
     /// Reads the content of a `meta` box. `offset` is its position in the file.
     pub fn parse(
         &mut self,
@@ -459,7 +458,7 @@ impl Meta {
                     s.read_uint(index_size.into())?;
                     let offset = s.read_uint(offset_size.into())?;
                     let size = s.read_uint(length_size.into())?;
-                    let extent = push(&mut item.extents, avifExtent { offset: 0, size: 0 })?;
+                    let extent = push(&mut item.extents, Extent { offset: 0, size: 0 })?;
                     extent.offset = base_offset.checked_add(offset).ok_or_else(|| {
                         diag.report(format_args!(
                             "Item ID [{id}] contains an extent offset which overflows: \
@@ -510,7 +509,7 @@ impl Meta {
         content: &[u8],
         diag: &mut Diagnostics,
     ) -> Result<(), avifResult> {
-        if !self.item_data.is_empty() {
+        if !self.item_data.as_slice().is_empty() {
             diag.report("Meta box contains multiple idat boxes");
             return Err(PARSE_FAILED);
         }
@@ -518,7 +517,7 @@ impl Meta {
             diag.report("idat box has a length of 0");
             return Err(PARSE_FAILED);
         }
-        self.item_data = copy_bytes(content).map_err(|_| PARSE_FAILED)?;
+        self.item_data = copy_bytes(content).map_err(|_| PARSE_FAILED)?.into();
         Ok(())
     }
 
@@ -751,7 +750,7 @@ impl Meta {
     }
 }
 
-impl Item {
+impl Item<'_> {
     /// Adds a copy of a property. The first property has the number 1, and zero is none.
     fn associate(
         &mut self,
@@ -811,7 +810,7 @@ impl Item {
 
 // Queries
 
-impl Meta {
+impl<'io> Meta<'io> {
     /// The index of the item with an ID. If there is none, it becomes the last item.
     pub fn find_or_create(&mut self, id: u32) -> Result<usize, avifResult> {
         find_or_create(&mut self.items, id)
@@ -823,7 +822,7 @@ impl Meta {
 
     /// The inputs of a derived image in the order of the items. This is not always the
     /// order of the references.
-    fn inputs<'a>(&'a self, derived: &'a Item) -> impl Iterator<Item = &'a Item> + 'a {
+    fn inputs<'a>(&'a self, derived: &'a Item) -> impl Iterator<Item = &'a Item<'io>> + 'a {
         self.items
             .iter()
             .filter(|item| derived.inputs.contains(&item.id))
@@ -1114,17 +1113,17 @@ mod tests {
     type Boxes<'a> = &'a [(&'a [u8; 4], &'a [u8])];
 
     /// Parses a `meta` box with these boxes after the handler.
-    fn parse(list: Boxes) -> (Result<(), avifResult>, Meta) {
+    fn parse(list: Boxes) -> (Result<(), avifResult>, Meta<'static>) {
         let handler = [&words(&[0])[..], b"pict", &[0; 13]].concat();
         let mut content = words(&[]);
         content.extend(boxes(&[(b"hdlr", &handler)]));
         content.extend(boxes(list));
         let mut meta = Meta::default();
-        let result = meta.parse(0, &content, &mut Diagnostics::ignored());
+        let result = meta.parse(0, &content, &mut Diagnostics::default());
         (result, meta)
     }
 
-    fn parsed(list: Boxes) -> Meta {
+    fn parsed(list: Boxes) -> Meta<'static> {
         let (result, meta) = parse(list);
         assert_eq!(result, Ok(()));
         meta
@@ -1138,7 +1137,7 @@ mod tests {
             .collect()
     }
 
-    fn item(id: u32, item_type: &[u8; 4], properties: Vec<Property>) -> Item {
+    fn item(id: u32, item_type: &[u8; 4], properties: Vec<Property>) -> Item<'static> {
         Item {
             item_type: *item_type,
             size: 100,
@@ -1147,7 +1146,7 @@ mod tests {
         }
     }
 
-    fn with_items(items: Vec<Item>) -> Meta {
+    fn with_items(items: Vec<Item<'static>>) -> Meta<'static> {
         Meta {
             items,
             primary_item_id: 1,
@@ -1184,7 +1183,7 @@ mod tests {
         Property::AuxiliaryType(boxes::AuxiliaryType { is_alpha: true })
     }
 
-    fn alpha_of(id: u32, color_id: u32) -> Item {
+    fn alpha_of(id: u32, color_id: u32) -> Item<'static> {
         let mut item = item(id, b"av01", vec![alpha()]);
         item.references.push(*b"auxl", color_id).unwrap();
         item
@@ -1202,7 +1201,7 @@ mod tests {
     #[test]
     fn a_meta_box_needs_a_handler_and_has_other_boxes_once() {
         let mut meta = Meta::default();
-        let mut diag = Diagnostics::ignored();
+        let mut diag = Diagnostics::default();
         assert_eq!(meta.parse(0, &words(&[]), &mut diag), Err(PARSE_FAILED));
         let mut content = words(&[]);
         content.extend(boxes(&[(b"free", b"")]));
@@ -1216,7 +1215,7 @@ mod tests {
         let (result, meta) = parse(&[primary, primary]);
         assert_eq!((result, meta.primary_item_id), (Err(PARSE_FAILED), 7));
 
-        assert_eq!(parsed(&[(b"idat", b"abc")]).item_data, b"abc");
+        assert_eq!(parsed(&[(b"idat", b"abc")]).item_data.as_slice(), b"abc");
         assert_eq!(parse(&[(b"idat", b"")]).0, Err(PARSE_FAILED));
     }
 
@@ -1431,7 +1430,7 @@ mod tests {
                     layer.map(|layer| Property::LayerSelector(boxes::LayerSelector(layer))),
                 );
                 let mut item = item(1, b"av01", properties);
-                let samples = item.samples(is_progressive, limit, 100, &mut Diagnostics::ignored());
+                let samples = item.samples(is_progressive, limit, 100, &mut Diagnostics::default());
                 samples.map(|samples| {
                     let list = samples.samples.iter();
                     let list = list.map(|sample| {
@@ -1491,7 +1490,7 @@ mod tests {
             Err(AVIF_RESULT_TRUNCATED_DATA)
         );
         for (offset, size) in [(100, 10), (50, 20), (u64::MAX - 5, 10)] {
-            item.extents.push(avifExtent { offset, size });
+            item.extents.push(Extent { offset, size });
         }
         assert_eq!(max_extent(&item, b"", 0, 10), Ok((100, 10)));
         assert_eq!(max_extent(&item, b"", 5, 10), Ok((50, 60)));
@@ -1513,7 +1512,7 @@ mod tests {
     fn images_have_valid_dimensions() {
         let check = |item, limit, is_required_for_alpha| {
             let mut meta = with_items(vec![item]);
-            let mut diag = Diagnostics::ignored();
+            let mut diag = Diagnostics::default();
             let result = meta.set_dimensions(limit, 0, is_required_for_alpha, &mut diag);
             result.map(|()| (meta.items[0].width, meta.items[0].height))
         };
@@ -1587,8 +1586,8 @@ mod tests {
 
     #[test]
     fn a_grid_has_the_configuration_of_its_cells() {
-        let check = |cells: Vec<Item>| {
-            let mut diag = Diagnostics::ignored();
+        let check = |cells: Vec<Item<'static>>| {
+            let mut diag = Diagnostics::default();
             let mut grid = item(1, b"grid", vec![pixi(8)]);
             grid.inputs = cells.iter().rev().map(|cell| cell.id).collect();
             let mut items = vec![grid];
@@ -1622,7 +1621,7 @@ mod tests {
     fn the_depth_of_an_image_is_that_of_its_configuration() {
         let check = |properties, is_pixi_required| {
             let meta = with_items(vec![item(1, b"av01", properties)]);
-            meta.check_configuration(0, is_pixi_required, &mut Diagnostics::ignored())
+            meta.check_configuration(0, is_pixi_required, &mut Diagnostics::default())
         };
         assert_eq!(check(vec![configuration(false), pixi(8)], true), Ok(()));
         assert_eq!(
@@ -1643,7 +1642,7 @@ mod tests {
             });
             let meta = with_items(items.collect());
             assert!(meta.has_tone_mapped_image());
-            meta.tone_mapped_item(8, &mut Diagnostics::ignored())
+            meta.tone_mapped_item(8, &mut Diagnostics::default())
         };
         assert_eq!(find(&[&[9, 8], &[8, 7], &[8, 6]]), Ok(Some((1, 7))));
         assert_eq!(find(&[&[9, 8]]), Ok(None));

@@ -3,11 +3,11 @@
 //! None of this decodes a sample.
 
 use super::{
-    ChromaSamplePosition, Cicp, ColorPrimaries, Decoder, Error, MatrixCoefficients, PixelFormat,
-    Result, TransferCharacteristics, YuvRange,
+    ChromaSamplePosition, Cicp, ColorPrimaries, Decoder, MatrixCoefficients, PixelFormat, Result,
+    TransferCharacteristics, YuvRange,
 };
 use crate::boxes::{self, ColourInformation, Properties, Property};
-use crate::decoder;
+use crate::decoder::{DecoderData, Session};
 use crate::items::Meta;
 use crate::obu::parse_sequence_header;
 use crate::tiles::{is_alpha, Grid};
@@ -118,22 +118,21 @@ pub struct TileHeaders {
 }
 
 impl Decoder<'_> {
-    fn data(&self) -> Option<&decoder::DecoderData> {
-        // SAFETY: the decoder is valid, and it owns its data or has none.
-        unsafe { self.raw.as_ref().data.as_ref() }
-    }
-
     /// What the items of the file say. This works after [`Self::parse`] has returned, also
     /// with an error. `None` if there is nothing to look at.
     #[must_use]
     pub fn container_metadata(&self) -> Option<ContainerMetadata> {
-        let mut metadata = metadata(&self.data()?.meta);
+        let mut metadata = metadata(&self.inner.data.as_ref()?.meta);
         // The parser refuses a `clap` that is not essential, so the item does not have it.
         let item = self
             .diagnostics()
             .and_then(|message| non_essential_clap_item(&message));
         metadata.clean_aperture |= item.is_some_and(|item| {
-            let primary = self.data().map_or(0, |data| data.meta.primary_item_id);
+            let primary = self
+                .inner
+                .data
+                .as_ref()
+                .map_or(0, |data| data.meta.primary_item_id);
             primary == 0 || item == primary
         });
         Some(metadata)
@@ -143,30 +142,28 @@ impl Decoder<'_> {
     /// an error.
     #[must_use]
     pub fn has_tracks(&self) -> bool {
-        self.data().is_some_and(|data| !data.tracks.is_empty())
+        self.inner
+            .data
+            .as_ref()
+            .is_some_and(|data| !data.tracks.is_empty())
     }
 
     /// Whether the alpha item is rotated or mirrored in another way than the primary item.
     /// This works after [`Self::parse`] has returned, also with an error.
     #[must_use]
     pub fn has_mismatched_alpha_orientation(&self) -> bool {
-        self.data()
+        self.inner
+            .data
+            .as_ref()
             .is_some_and(|data| has_mismatched_alpha_orientation(&data.meta))
     }
 
     /// The sizes and sequence headers of all tiles of the first image. This reads their
     /// samples, but does not decode them.
     pub fn tile_headers(&mut self) -> Result<TileHeaders> {
-        if !self.parsed {
-            return Err(Error::invalid_argument(
-                "Decoder::parse must succeed before calling tile_headers",
-            ));
-        }
-        // SAFETY: the decoder comes from `avifDecoderCreate`, and nothing else accesses it.
-        let decoder = unsafe { decoder::Decoder::from_raw(self.raw.as_ptr()) };
-        let headers = decoder.ok_or(AVIF_RESULT_NO_CONTENT).and_then(tile_headers);
-        self.resume_if_io_panicked();
-        headers.map_err(|result| self.error_from_result(result))
+        self.check_parsed("tile_headers")?;
+        let headers = self.inner.session().and_then(tile_headers);
+        self.check(headers)
     }
 }
 
@@ -411,14 +408,11 @@ fn cicp(primaries: u16, transfer: u16, matrix: u16) -> Cicp {
     }
 }
 
-fn tile_headers(decoder: decoder::Decoder) -> core::result::Result<TileHeaders, avifResult> {
-    let decoder::Decoder {
-        data,
-        mut input,
-        mut diag,
-        ..
-    } = decoder;
-    let decoder::DecoderData { tiles, meta, .. } = data;
+fn tile_headers(session: Session) -> core::result::Result<TileHeaders, avifResult> {
+    let Session {
+        data, input, diag, ..
+    } = session;
+    let DecoderData { tiles, meta, .. } = data;
     let mut headers = TileHeaders {
         tiles: vec_with_capacity(tiles.list.len())?,
         grid_extents: Vec::new(),
@@ -431,8 +425,7 @@ fn tile_headers(decoder: decoder::Decoder) -> core::result::Result<TileHeaders, 
             Some(sample) if tile.codec_type == AVIF_CODEC_TYPE_AV1 => sample,
             _ => return Err(AVIF_RESULT_NOT_IMPLEMENTED),
         };
-        // SAFETY: `DecoderData` has the tiles and their items.
-        unsafe { sample.read(meta, &mut input, 0, &mut diag)? };
+        sample.read(meta, input, 0, diag)?;
         let header = parse_sequence_header(sample.data.as_slice(), tile.codec_type);
         headers.tiles.push(TileHeader {
             is_alpha: is_alpha(tile.category),

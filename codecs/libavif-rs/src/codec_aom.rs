@@ -4,10 +4,12 @@
 // Ported from upstream/libavif/src/codec_aom.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use core::ffi::CStr;
+
 #[cfg(feature = "codec-aom-encode")]
 use crate::avif::{avifGetPixelFormatInfo, avifImagePlaneHeight, avifImagePlaneWidth, result_text};
+use crate::diag::Diagnostics;
 use crate::mem::{avifCalloc, avifFree};
-use crate::raw_diag::avifDiagnosticsPrintf;
 use crate::types::*;
 #[cfg(feature = "codec-aom-encode")]
 use crate::write::avifCodecEncodeOutputAddSample;
@@ -62,24 +64,20 @@ unsafe fn aomCodecDestroyInternal(codec: *mut avifCodec) {
     }
     avifFree((*codec).internal as *mut core::ffi::c_void);
 }
-unsafe fn aomDiagPrintf(
-    diag: *mut avifDiagnostics,
-    func: *const core::ffi::c_char,
-    ctx: *const aom_codec_ctx_t,
-) {
-    let error: *const core::ffi::c_char = aom_codec_error(ctx);
-    let error_detail: *const core::ffi::c_char = aom_codec_error_detail(ctx);
-    avifDiagnosticsPrintf(
-        diag,
-        c"%s failed: %s: %s".as_ptr(),
-        func,
-        error,
-        if !error_detail.is_null() {
-            error_detail
-        } else {
-            c"no error detail".as_ptr()
-        },
-    );
+/// Reports why a function of libaom has failed.
+unsafe fn aomDiagPrintf(diag: *mut Diagnostics, func: &str, ctx: *const aom_codec_ctx_t) {
+    (*diag).report(format_args!("{func} failed: {}", aomErrorText(ctx)));
+}
+/// The error of a codec, with its details.
+unsafe fn aomErrorText(ctx: *const aom_codec_ctx_t) -> String {
+    let error = CStr::from_ptr(aom_codec_error(ctx)).to_string_lossy();
+    let detail = aom_codec_error_detail(ctx);
+    let detail = if detail.is_null() {
+        c"no error detail"
+    } else {
+        CStr::from_ptr(detail)
+    };
+    format!("{error}: {}", detail.to_string_lossy())
 }
 #[cfg(feature = "codec-aom-decode")]
 unsafe fn aomCodecGetNextImage(
@@ -115,7 +113,7 @@ unsafe fn aomCodecGetNextImage(
         {
             aomDiagPrintf(
                 (*codec).diag,
-                c"aom_codec_dec_init()".as_ptr(),
+                "aom_codec_dec_init()",
                 &(*codecInternal(codec)).decoder,
             );
             return AVIF_FALSE;
@@ -131,7 +129,7 @@ unsafe fn aomCodecGetNextImage(
         {
             aomDiagPrintf(
                 (*codec).diag,
-                c"aom_codec_control(AOMD_SET_FRAME_SIZE_LIMIT)".as_ptr(),
+                "aom_codec_control(AOMD_SET_FRAME_SIZE_LIMIT)",
                 &(*codecInternal(codec)).decoder,
             );
             return AVIF_FALSE;
@@ -145,7 +143,7 @@ unsafe fn aomCodecGetNextImage(
         {
             aomDiagPrintf(
                 (*codec).diag,
-                c"aom_codec_control(AV1D_SET_OUTPUT_ALL_LAYERS)".as_ptr(),
+                "aom_codec_control(AV1D_SET_OUTPUT_ALL_LAYERS)",
                 &(*codecInternal(codec)).decoder,
             );
             return AVIF_FALSE;
@@ -159,7 +157,7 @@ unsafe fn aomCodecGetNextImage(
         {
             aomDiagPrintf(
                 (*codec).diag,
-                c"aom_codec_control(AV1D_SET_OPERATING_POINT)".as_ptr(),
+                "aom_codec_control(AV1D_SET_OPERATING_POINT)",
                 &(*codecInternal(codec)).decoder,
             );
             return AVIF_FALSE;
@@ -195,7 +193,7 @@ unsafe fn aomCodecGetNextImage(
             {
                 aomDiagPrintf(
                     (*codec).diag,
-                    c"aom_codec_decode()".as_ptr(),
+                    "aom_codec_decode()",
                     &(*codecInternal(codec)).decoder,
                 );
                 return AVIF_FALSE;
@@ -398,11 +396,10 @@ unsafe fn avifProcessAOMOptionsPreInit(
         let mut val: i32 = 0;
         if avifKeyEqualsName((*entry).key, c"end-usage".as_ptr(), alpha) != 0 {
             if aomOptionParseEnum((*entry).value, endUsageEnum, &mut val) == 0 {
-                avifDiagnosticsPrintf(
-                    (*codec).diag,
-                    c"Invalid value for end-usage: %s".as_ptr(),
-                    (*entry).value,
-                );
+                (*(*codec).diag).report(format_args!(
+                    "Invalid value for end-usage: {}",
+                    CStr::from_ptr((*entry).value).to_string_lossy()
+                ));
                 return AVIF_FALSE;
             }
             (*cfg).rc_end_usage = val as aom_rc_mode;
@@ -453,20 +450,12 @@ unsafe fn avifProcessAOMOptionsPostInit(codec: *mut avifCodec, alpha: avifBool) 
                 if aom_codec_set_option(&mut (*codecInternal(codec)).encoder, key, (*entry).value)
                     != AOM_CODEC_OK
                 {
-                    let error_detail: *const core::ffi::c_char =
-                        aom_codec_error_detail(&(*codecInternal(codec)).encoder);
-                    avifDiagnosticsPrintf(
-                        (*codec).diag,
-                        c"aom_codec_set_option(\"%s\", \"%s\") failed: %s: %s".as_ptr(),
-                        key,
-                        (*entry).value,
-                        aom_codec_error(&(*codecInternal(codec)).encoder),
-                        if !error_detail.is_null() {
-                            error_detail
-                        } else {
-                            c"no error detail".as_ptr()
-                        },
-                    );
+                    (*(*codec).diag).report(format_args!(
+                        "aom_codec_set_option(\"{}\", \"{}\") failed: {}",
+                        CStr::from_ptr(key).to_string_lossy(),
+                        CStr::from_ptr((*entry).value).to_string_lossy(),
+                        aomErrorText(&(*codecInternal(codec)).encoder)
+                    ));
                     return AVIF_FALSE;
                 }
             }
@@ -597,10 +586,7 @@ unsafe fn aomCodecEncodeImage(
     }
     const aomVersion_2_0_0: i32 = (2) << 16;
     if aomVersion <= aomVersion_2_0_0 {
-        avifDiagnosticsPrintf(
-            (*codec).diag,
-            c"a libaom version strictly greater than 2.0.0 is required".as_ptr(),
-        );
+        (*(*codec).diag).report("a libaom version strictly greater than 2.0.0 is required");
         return AVIF_RESULT_UNKNOWN_ERROR;
     }
     let mut useLibavifDefaultTuneMetric: avifBool = AVIF_FALSE;
@@ -648,11 +634,10 @@ unsafe fn aomCodecEncodeImage(
             aomUsage,
         );
         if err != AOM_CODEC_OK {
-            avifDiagnosticsPrintf(
-                (*codec).diag,
-                c"aom_codec_enc_config_default() failed: %s".as_ptr(),
-                aom_codec_err_to_string(err),
-            );
+            (*(*codec).diag).report(format_args!(
+                "aom_codec_enc_config_default() failed: {}",
+                CStr::from_ptr(aom_codec_err_to_string(err)).to_string_lossy()
+            ));
             return AVIF_RESULT_UNKNOWN_ERROR;
         }
         match aomUsage {
@@ -714,10 +699,7 @@ unsafe fn aomCodecEncodeImage(
                         2,
                     ) != 0)
             {
-                avifDiagnosticsPrintf(
-                    (*codec).diag,
-                    c"Detected libaom v3.6.0 bug with large images. Upgrade to libaom v3.6.1 or later.".as_ptr(),
-                );
+                (*(*codec).diag).report("Detected libaom v3.6.0 bug with large images. Upgrade to libaom v3.6.1 or later.");
                 return AVIF_RESULT_UNKNOWN_ERROR;
             }
         }
@@ -822,7 +804,7 @@ unsafe fn aomCodecEncodeImage(
         {
             aomDiagPrintf(
                 (*codec).diag,
-                c"aom_codec_enc_init()".as_ptr(),
+                "aom_codec_enc_init()",
                 &(*codecInternal(codec)).encoder,
             );
             return AVIF_RESULT_UNKNOWN_ERROR;
@@ -868,7 +850,7 @@ unsafe fn aomCodecEncodeImage(
             {
                 aomDiagPrintf(
                     (*codec).diag,
-                    c"aom_codec_control(AOME_SET_NUMBER_SPATIAL_LAYERS)".as_ptr(),
+                    "aom_codec_control(AOME_SET_NUMBER_SPATIAL_LAYERS)",
                     &(*codecInternal(codec)).encoder,
                 );
                 return AVIF_RESULT_UNKNOWN_ERROR;
@@ -884,7 +866,7 @@ unsafe fn aomCodecEncodeImage(
             {
                 aomDiagPrintf(
                     (*codec).diag,
-                    c"aom_codec_control(AOME_SET_CPUUSED)".as_ptr(),
+                    "aom_codec_control(AOME_SET_CPUUSED)",
                     &(*codecInternal(codec)).encoder,
                 );
                 return AVIF_RESULT_UNKNOWN_ERROR;
@@ -950,7 +932,7 @@ unsafe fn aomCodecEncodeImage(
         {
             aomDiagPrintf(
                 (*codec).diag,
-                c"aom_codec_control(AOME_SET_TUNING)".as_ptr(),
+                "aom_codec_control(AOME_SET_TUNING)",
                 &(*codecInternal(codec)).encoder,
             );
             return AVIF_RESULT_UNKNOWN_ERROR;
@@ -969,7 +951,7 @@ unsafe fn aomCodecEncodeImage(
             {
                 aomDiagPrintf(
                     (*codec).diag,
-                    c"aom_codec_control(AV1E_SET_ENABLE_RESTORATION)".as_ptr(),
+                    "aom_codec_control(AV1E_SET_ENABLE_RESTORATION)",
                     &(*codecInternal(codec)).encoder,
                 );
                 return AVIF_RESULT_UNKNOWN_ERROR;
@@ -1078,7 +1060,7 @@ unsafe fn aomCodecEncodeImage(
             if err_0 != AOM_CODEC_OK {
                 aomDiagPrintf(
                     (*codec).diag,
-                    c"aom_codec_enc_config_set()".as_ptr(),
+                    "aom_codec_enc_config_set()",
                     &(*codecInternal(codec)).encoder,
                 );
                 return AVIF_RESULT_UNKNOWN_ERROR;
@@ -1120,12 +1102,11 @@ unsafe fn aomCodecEncodeImage(
         }
     }
     if (*codecInternal(codec)).currentLayer > (*encoder).extraLayerCount {
-        avifDiagnosticsPrintf(
-            (*codec).diag,
-            c"Too many layers sent. Expected %u layers, but got %u layers.".as_ptr(),
+        (*(*codec).diag).report(format_args!(
+            "Too many layers sent. Expected {} layers, but got {} layers.",
             (*encoder).extraLayerCount.wrapping_add(1),
-            (*codecInternal(codec)).currentLayer.wrapping_add(1),
-        );
+            (*codecInternal(codec)).currentLayer.wrapping_add(1)
+        ));
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
     if (*encoder).extraLayerCount > 0 {
@@ -1345,7 +1326,7 @@ unsafe fn aomCodecEncodeImage(
     if encodeErr != AOM_CODEC_OK {
         aomDiagPrintf(
             (*codec).diag,
-            c"aom_codec_encode()".as_ptr(),
+            "aom_codec_encode()",
             &(*codecInternal(codec)).encoder,
         );
         return AVIF_RESULT_UNKNOWN_ERROR;
@@ -1403,7 +1384,7 @@ unsafe fn aomCodecEncodeFinish(
         {
             aomDiagPrintf(
                 (*codec).diag,
-                c"aom_codec_encode() with img=NULL".as_ptr(),
+                "aom_codec_encode() with img=NULL",
                 &(*codecInternal(codec)).encoder,
             );
             return AVIF_FALSE;
@@ -1425,11 +1406,10 @@ unsafe fn aomCodecEncodeFinish(
                     ((*pkt).data.frame.flags & AOM_FRAME_IS_KEY) as avifBool,
                 ) as avifResult;
                 if result != AVIF_RESULT_OK {
-                    avifDiagnosticsPrintf(
-                        (*codec).diag,
-                        c"avifCodecEncodeOutputAddSample() failed: %s".as_ptr(),
-                        result_text(result).as_ptr(),
-                    );
+                    (*(*codec).diag).report(format_args!(
+                        "avifCodecEncodeOutputAddSample() failed: {}",
+                        result_text(result).to_string_lossy()
+                    ));
                     return AVIF_FALSE;
                 }
             }

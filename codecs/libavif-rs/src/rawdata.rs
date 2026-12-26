@@ -24,18 +24,6 @@ pub(crate) unsafe fn slice_from_raw<'a, T>(data: *const T, len: usize) -> &'a [T
     unsafe { core::slice::from_raw_parts(data, len) }
 }
 
-impl avifROData {
-    /// The bytes that the structure points to.
-    ///
-    /// # Safety
-    ///
-    /// As for [`slice_from_raw`], for as long as `self` is borrowed.
-    pub(crate) unsafe fn as_slice(&self) -> &[u8] {
-        // SAFETY: the caller guarantees it.
-        unsafe { slice_from_raw(self.data, self.size) }
-    }
-}
-
 impl avifRWData {
     /// The bytes that the structure points to.
     ///

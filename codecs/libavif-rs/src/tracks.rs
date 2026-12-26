@@ -23,7 +23,7 @@ use crate::utils::push;
 /// Section 12.1.3.
 const VISUAL_SAMPLE_ENTRY_SIZE: usize = 78;
 
-pub(crate) struct Track {
+pub(crate) struct Track<'io> {
     pub id: u32,
     pub handler_type: [u8; 4],
     pub references: References,
@@ -33,7 +33,7 @@ pub(crate) struct Track {
     pub width: u32,
     pub height: u32,
     pub sample_table: Option<SampleTable>,
-    pub meta: Meta,
+    pub meta: Meta<'io>,
 }
 
 #[derive(Default)]
@@ -362,7 +362,7 @@ fn parse_children(
     })
 }
 
-impl Track {
+impl Track<'_> {
     fn new() -> Self {
         Self {
             id: 0,
@@ -523,7 +523,7 @@ fn repetition_count(
 /// Appends the tracks in a `moov` box. `offset` is the position of the content in the
 /// file. A limit of zero is no limit.
 pub(crate) fn parse_movie(
-    tracks: &mut Vec<Track>,
+    tracks: &mut Vec<Track<'_>>,
     offset: u64,
     content: &[u8],
     size_limit: u32,
@@ -573,7 +573,7 @@ mod tests {
 
     fn sample_table(list: &[(&[u8; 4], &[u8])]) -> Result<SampleTable, avifResult> {
         let mut table = SampleTable::default();
-        table.parse(0, &boxes(list), &mut Diagnostics::ignored())?;
+        table.parse(0, &boxes(list), &mut Diagnostics::default())?;
         Ok(table)
     }
 
@@ -584,7 +584,7 @@ mod tests {
         size_hint: u64,
     ) -> Result<Vec<(u64, u32)>, avifResult> {
         let mut samples = Vec::new();
-        let mut diag = Diagnostics::ignored();
+        let mut diag = Diagnostics::default();
         table.for_each_sample(count_limit, size_hint, &mut diag, |offset, size| {
             samples.push((offset, size));
             Ok(())
@@ -661,12 +661,12 @@ mod tests {
             (b"stsc", &words(&[1, 1, 2, 1])),
             (b"stsz", &words(&[0, 2, 7])),
         ]);
-        let result = table.parse(0, &content, &mut Diagnostics::ignored());
+        let result = table.parse(0, &content, &mut Diagnostics::default());
         assert_eq!(result, Err(PARSE_FAILED));
         assert_eq!(table.sample_sizes, [7, 0]);
 
         let mut samples = Vec::new();
-        let result = table.for_each_sample(0, 106, &mut Diagnostics::ignored(), |offset, size| {
+        let result = table.for_each_sample(0, 106, &mut Diagnostics::default(), |offset, size| {
             samples.push((offset, size));
             Ok(())
         });
@@ -736,7 +736,7 @@ mod tests {
         content
     }
 
-    fn movie(track: &[(&[u8; 4], &[u8])]) -> Result<Track, avifResult> {
+    fn movie(track: &[(&[u8; 4], &[u8])]) -> Result<Track<'static>, avifResult> {
         let content = boxes(&[(b"free", b""), (b"trak", &boxes(track))]);
         let mut tracks = Vec::new();
         parse_movie(
@@ -745,7 +745,7 @@ mod tests {
             &content,
             100,
             50,
-            &mut Diagnostics::ignored(),
+            &mut Diagnostics::default(),
         )?;
         assert_eq!(tracks.len(), 1);
         Ok(tracks.remove(0))

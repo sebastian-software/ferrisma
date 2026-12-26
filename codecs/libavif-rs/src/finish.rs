@@ -12,9 +12,10 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::codec::{can_encode, EncodedSample};
+use crate::decoder::IoStats;
+use crate::diag::Diagnostics;
 use crate::encoder::{encode_error, Content, EncoderData, Item};
 use crate::image::Image;
-use crate::input::SharedDiagnostics;
 use crate::item_properties::{
     auxiliary_type, codec_configuration, write_track_properties, ItemProperties,
 };
@@ -143,8 +144,8 @@ impl OffsetPlaces {
 pub(crate) fn finish(
     data: &mut EncoderData,
     settings: &FileSettings,
-    diag: &mut SharedDiagnostics,
-    statistics: &mut avifIOStats,
+    diag: &mut Diagnostics,
+    statistics: &mut IoStats,
     w: &mut FileWriter,
 ) -> Result<(), avifResult> {
     if data.items.is_empty() {
@@ -173,15 +174,15 @@ pub(crate) fn finish(
         media_data.start = w.offset;
         media_data.write(w, &data.items, is_layered, &mut places)
     });
-    statistics.colorOBUSize = media_data.color_size;
-    statistics.alphaOBUSize = media_data.alpha_size;
+    statistics.color_obu_size = media_data.color_size;
+    statistics.alpha_obu_size = media_data.alpha_size;
     result?;
     w.finish();
     Ok(())
 }
 
 /// Gets the last samples from the codecs. There must be one for each image or layer.
-fn finish_codecs(data: &mut EncoderData, diag: &mut SharedDiagnostics) -> Result<(), avifResult> {
+fn finish_codecs(data: &mut EncoderData, diag: &mut Diagnostics) -> Result<(), avifResult> {
     for item in &mut data.items {
         let Content::Image(image) = &mut item.content else {
             continue;

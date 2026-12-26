@@ -13,10 +13,11 @@
 
 use core::ffi::CStr;
 
-use crate::avif::{avifCodecSpecificOptionsClear, avifCropRectFromCleanApertureBox};
+use crate::avif::avifCodecSpecificOptionsClear;
+use crate::clean_aperture::is_valid_clean_aperture;
 use crate::codec::{can_encode, Codec, EncodeOutput, EncodedSamples, ImageSettings};
+use crate::diag::Diagnostics;
 use crate::image::Image;
-use crate::input::SharedDiagnostics;
 use crate::obu::parse_sequence_header;
 use crate::payloads;
 use crate::plane::Channel;
@@ -60,7 +61,7 @@ pub(crate) enum Content {
 
 /// An image that a codec encodes.
 pub(crate) struct CodedImage {
-    pub codec: Codec,
+    pub codec: Codec<'static>,
     pub output: EncodeOutput,
     /// How many layers there are besides the first one
     pub extra_layer_count: u32,
@@ -387,7 +388,7 @@ pub(crate) struct Encoder<'a> {
     shared: Shared,
     settings: Settings,
     data: &'a mut EncoderData,
-    diag: SharedDiagnostics,
+    diag: &'a mut Diagnostics,
 }
 
 impl<'a> Encoder<'a> {
@@ -405,7 +406,7 @@ impl<'a> Encoder<'a> {
                 settings: shared.settings(size),
                 shared,
                 data: &mut *(*encoder).data,
-                diag: SharedDiagnostics::new(&raw mut (*encoder).diag),
+                diag: &mut (*encoder).diag,
             }
         }
     }
@@ -620,23 +621,7 @@ impl<'a> Encoder<'a> {
             return Err(INCOMPATIBLE);
         }
         if let Some(clean_aperture) = image.transforms.clean_aperture {
-            let mut rect = avifCropRect {
-                x: 0,
-                y: 0,
-                width: 0,
-                height: 0,
-            };
-            // SAFETY: the pointers are valid.
-            let is_valid = unsafe {
-                avifCropRectFromCleanApertureBox(
-                    &mut rect,
-                    &clean_aperture,
-                    width,
-                    height,
-                    diag.as_ptr(),
-                )
-            };
-            if is_valid == AVIF_FALSE {
+            if !is_valid_clean_aperture(&clean_aperture, (width, height), diag) {
                 return Err(INVALID);
             }
         }
@@ -723,7 +708,7 @@ impl<'a> Encoder<'a> {
         let options = self.shared.codec_options();
         let content = Content::Image(CodedImage {
             // SAFETY: the encoder destroys its items before the options.
-            codec: unsafe { Codec::for_encoding(codec_choice, options, &mut self.diag)? },
+            codec: unsafe { Codec::for_encoding(codec_choice, options)? },
             output: EncodeOutput::new()?,
             extra_layer_count,
         });
@@ -775,7 +760,7 @@ impl<'a> Encoder<'a> {
                 self.shared.0,
                 image,
                 &settings,
-                &mut self.diag,
+                self.diag,
                 &mut coded.output,
             )
         };
@@ -788,17 +773,13 @@ impl<'a> Encoder<'a> {
 
 #[cfg(test)]
 mod tests {
-    use core::mem;
-
     use super::*;
     use crate::boxes::Nclx;
+    use crate::decoder::{Decoder, DecoderData, ProgressiveState};
     use crate::image::Transforms;
+    use crate::input::Input;
     use crate::plane::SamplesMut;
     use crate::rawdata::avifRWDataFree;
-    use crate::read::{
-        avifDecoderCreate, avifDecoderDestroy, avifDecoderNthImageMaxExtent,
-        avifDecoderNthImageTiming, avifDecoderParse, avifDecoderSetIOMemory,
-    };
     use crate::write::*;
 
     const SIZE: u32 = 64;
@@ -869,7 +850,7 @@ mod tests {
             };
             let last = plane.add((height - 1) * row_bytes as usize + width - 1);
             if *plane == 13 {
-                (*(*codec).diag).error[0] = b'!' as _;
+                (*(*codec).diag).report("!");
                 return AVIF_RESULT_UNKNOWN_ERROR;
             }
             let mut data = SEQUENCE_HEADER.to_vec();
@@ -945,10 +926,7 @@ mod tests {
         }
 
         fn message(&self) -> String {
-            let error = &self.settings().diag.error;
-            let bytes = error.iter().map(|byte| *byte as u8);
-            let bytes: Vec<_> = bytes.take_while(|byte| *byte != 0).collect();
-            String::from_utf8(bytes).unwrap()
+            self.settings().diag.message().unwrap_or_default()
         }
     }
 
@@ -962,37 +940,28 @@ mod tests {
     /// A file and the decoder that has read it.
     struct File {
         bytes: Vec<u8>,
-        decoder: *mut avifDecoder,
+        decoder: Decoder<'static>,
     }
 
     impl File {
         fn new(bytes: Vec<u8>) -> Self {
-            // SAFETY: the pointers are valid, and the bytes do not move.
-            unsafe {
-                let decoder = avifDecoderCreate();
-                let result = avifDecoderSetIOMemory(decoder, bytes.as_ptr(), bytes.len());
-                assert_eq!(result, AVIF_RESULT_OK);
-                let result = avifDecoderParse(decoder);
-                assert_eq!(result, AVIF_RESULT_OK);
-                Self { bytes, decoder }
-            }
+            let mut decoder = Decoder::default();
+            decoder.set_input(Some(Input::from_source(bytes.clone())));
+            assert_eq!(decoder.parse(), Ok(()));
+            Self { bytes, decoder }
         }
 
-        fn decoder(&self) -> &avifDecoder {
-            // SAFETY: the decoder is valid.
-            unsafe { &*self.decoder }
+        fn data(&self) -> &DecoderData<'static> {
+            self.decoder.data.as_ref().unwrap()
         }
 
         fn image(&self) -> &Image {
-            self.decoder().image.as_deref().unwrap()
+            &self.data().image
         }
 
         /// The data for an image, which can also contain what is between its items.
         fn extent(&self, index: u32) -> &[u8] {
-            let mut extent = avifExtent { offset: 0, size: 0 };
-            // SAFETY: the pointers are valid.
-            let result = unsafe { avifDecoderNthImageMaxExtent(self.decoder, index, &mut extent) };
-            assert_eq!(result, AVIF_RESULT_OK);
+            let extent = self.data().image_extent(index).unwrap();
             &self.bytes[extent.offset as usize..][..extent.size]
         }
 
@@ -1014,13 +983,6 @@ mod tests {
             self.bytes
                 .windows(bytes.len())
                 .any(|window| window == bytes)
-        }
-    }
-
-    impl Drop for File {
-        fn drop(&mut self) {
-            // SAFETY: the decoder belongs to `self`.
-            unsafe { avifDecoderDestroy(self.decoder) };
         }
     }
 
@@ -1108,7 +1070,7 @@ mod tests {
             (1000, 400)
         );
         assert!(decoded.is_premultiplied);
-        assert_eq!(file.decoder().alphaPresent, AVIF_TRUE);
+        assert!(file.decoder.info.has_alpha);
         // Alpha is before color.
         let samples = file.samples(0);
         let values: Vec<_> = samples
@@ -1122,8 +1084,8 @@ mod tests {
         );
         assert_eq!(samples[0].tile_columns_log2, 6);
         let statistics = encoder.settings().ioStats;
-        assert_eq!(statistics.colorOBUSize, Sample::SIZE);
-        assert_eq!(statistics.alphaOBUSize, Sample::SIZE);
+        assert_eq!(statistics.color_obu_size, Sample::SIZE);
+        assert_eq!(statistics.alpha_obu_size, Sample::SIZE);
     }
 
     #[test]
@@ -1135,8 +1097,8 @@ mod tests {
         let file = encoder.finish().unwrap();
         assert_eq!(file.samples(0).len(), 1);
         // The statistics count what is in the file.
-        assert_eq!(encoder.settings().ioStats.alphaOBUSize, Sample::SIZE);
-        assert_eq!(encoder.settings().ioStats.colorOBUSize, 0);
+        assert_eq!(encoder.settings().ioStats.alpha_obu_size, Sample::SIZE);
+        assert_eq!(encoder.settings().ioStats.color_obu_size, 0);
         // The file is the same each time.
         assert_eq!(encoder.finish().unwrap().bytes, file.bytes);
     }
@@ -1174,24 +1136,20 @@ mod tests {
         let file = encoder.finish().unwrap();
         assert!(file.bytes[4..].starts_with(b"ftypavis"));
         assert!(!file.contains(b"avio"));
-        let decoder = file.decoder();
-        assert_eq!(decoder.imageCount, 4);
-        assert_eq!(decoder.repetitionCount, 4);
-        assert_eq!(decoder.timescale, 30);
-        assert_eq!(decoder.durationInTimescales, 41);
-        assert_eq!(decoder.alphaPresent, AVIF_TRUE);
+        let info = &file.decoder.info;
+        assert_eq!(info.count, 4);
+        assert_eq!(info.repetition_count, 4);
+        assert_eq!(info.timescale, 30);
+        assert_eq!(info.duration_in_timescales, 41);
+        assert!(info.has_alpha);
         let mut expected = image(0, None);
         set_transforms(&mut expected);
         assert!(file.image().transforms == expected.transforms);
         assert_eq!(file.image().content_light_level.maxCLL, 1000);
         assert_eq!(file.image().xmp(), b"<x/>");
         for (index, duration) in (0..).zip(durations) {
-            // SAFETY: zeros are valid for all fields.
-            let mut timing: avifImageTiming = unsafe { mem::zeroed() };
-            // SAFETY: the pointers are valid.
-            let result = unsafe { avifDecoderNthImageTiming(decoder, index, &mut timing) };
-            assert_eq!(result, AVIF_RESULT_OK);
-            assert_eq!(timing.durationInTimescales, duration);
+            let timing = file.decoder.image_timing(index).unwrap();
+            assert_eq!(timing.duration_in_timescales, duration);
             // The third image needs no other one, neither for color nor for alpha.
             let samples = file.samples(index);
             let first = if index < 2 { 0 } else { 2 };
@@ -1211,7 +1169,7 @@ mod tests {
         assert!(file.contains(b"avio"));
         assert!(!file.contains(b"stss"));
         assert_eq!(
-            file.decoder().repetitionCount,
+            file.decoder.info.repetition_count,
             AVIF_REPETITION_COUNT_INFINITE
         );
     }
@@ -1227,8 +1185,8 @@ mod tests {
         }
         let file = encoder.finish().unwrap();
         assert_eq!(
-            file.decoder().progressiveState,
-            AVIF_PROGRESSIVE_STATE_AVAILABLE
+            file.decoder.info.progressive_state,
+            ProgressiveState::Available
         );
         let samples = file.samples(0);
         let values: Vec<_> = samples.iter().map(|sample| sample.first).collect();
@@ -1350,7 +1308,7 @@ mod tests {
                 assert!(file.contains(&[box_type.as_slice(), &[version]].concat()));
             }
             assert_eq!(file.image().xmp(), b"<x/>");
-            assert_eq!(file.decoder().alphaPresent, AVIF_TRUE);
+            assert!(file.decoder.info.has_alpha);
             let values: Vec<_> = file.samples(0).iter().map(|sample| sample.first).collect();
             assert_eq!(values, [2, 1]);
         }

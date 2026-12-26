@@ -914,7 +914,7 @@ pub(crate) fn is_compatible_file(data: &[u8]) -> bool {
         .filter(|header| &header.type_0 == b"ftyp" && header.isSizeZeroBox == AVIF_FALSE)
         .and_then(|header| s.read(header.size).ok());
     content
-        .and_then(|content| file_type(content, &mut Diagnostics::ignored()).ok())
+        .and_then(|content| file_type(content, &mut Diagnostics::default()).ok())
         .is_some_and(|file_type| file_type.is_compatible())
 }
 
@@ -961,7 +961,7 @@ pub(crate) mod tests {
             1000,
             content,
             is_track,
-            &mut Diagnostics::ignored(),
+            &mut Diagnostics::default(),
         )
     }
 
@@ -1077,7 +1077,7 @@ pub(crate) mod tests {
         push_box(&mut content, b"uuid", &[&user_type[..], b"abc"].concat());
         push_box(&mut content, b"irot", &[2]);
         push_box(&mut content, b"free", b"");
-        let mut diag = Diagnostics::ignored();
+        let mut diag = Diagnostics::default();
         let mut properties = Properties::default();
         assert_eq!(properties.parse(0, &content, false, &mut diag), Ok(()));
         // A second container appends its properties.
@@ -1112,7 +1112,7 @@ pub(crate) mod tests {
     #[test]
     fn a_grid_has_nonzero_dimensions_within_the_limits() {
         let grid = |content: &[u8]| {
-            image_grid(content, 6, 0, &mut Diagnostics::ignored())
+            image_grid(content, 6, 0, &mut Diagnostics::default())
                 .map(|grid| (grid.rows, grid.columns, grid.width, grid.height))
         };
         assert_eq!(grid(&[0, 0, 0, 255, 0, 2, 0, 3]), Ok((1, 256, 2, 3)));
@@ -1131,7 +1131,7 @@ pub(crate) mod tests {
     fn the_metadata_of_a_gain_map_has_one_or_three_channels() {
         const INVALID: Result<(), avifResult> = Err(AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE);
 
-        let check = |content: &[u8]| check_tone_mapped_image(content, &mut Diagnostics::ignored());
+        let check = |content: &[u8]| check_tone_mapped_image(content, &mut Diagnostics::default());
         // Two headrooms, and the minimum, the maximum, the gamma and two offsets of a channel
         let bytes = |values: &[u32]| values.iter().flat_map(|v| v.to_be_bytes()).collect();
         let headrooms: Vec<u8> = bytes(&[0, 1, 1, 1]);
@@ -1190,7 +1190,7 @@ pub(crate) mod tests {
     #[test]
     fn an_unknown_duration_has_all_bits_set() {
         let header = |content: &[u8]| {
-            track_header(content, &mut Diagnostics::ignored())
+            track_header(content, &mut Diagnostics::default())
                 .map(|header| (header.id, header.duration, header.width, header.height))
         };
         let mut content = vec![0; 84];
@@ -1219,7 +1219,7 @@ pub(crate) mod tests {
     #[test]
     fn media_headers_have_two_versions() {
         let header = |content: &[u8]| {
-            media_header(content, &mut Diagnostics::ignored())
+            media_header(content, &mut Diagnostics::default())
                 .map(|header| (header.timescale, header.duration))
         };
         let mut content = vec![0; 20];
@@ -1239,7 +1239,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_handler_has_a_name() {
-        let parse = |content: &[u8]| handler(content, &mut Diagnostics::ignored());
+        let parse = |content: &[u8]| handler(content, &mut Diagnostics::default());
         let mut content = [0; 25];
         content[8..12].copy_from_slice(b"pict");
         assert_eq!(parse(&content), Ok(*b"pict"));
@@ -1250,7 +1250,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_edit_box_has_one_edit_list() {
-        let parse = |content: &[u8]| edit(content, &mut Diagnostics::ignored());
+        let parse = |content: &[u8]| edit(content, &mut Diagnostics::default());
         let mut content = Vec::new();
         push_box(&mut content, b"free", &[]);
         assert_eq!(parse(&content), Err(PARSE_FAILED));

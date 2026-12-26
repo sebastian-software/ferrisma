@@ -98,15 +98,14 @@ candidate remains.
 `avif::safe` (`src/safe.rs`) is the interface of the package:
 
 - **RAII ownership**: `Image` (owns its planes and metadata), `ImageRef<'_>`, `RgbImage<'_>`
-  (owns its pixels, or borrows a checked `&[u8]`, `&mut [u8]`, `&[u16]` or `&mut [u16]`), `RwData` (`avifRWData`), `Decoder<'io>`
-  (`avifDecoder`), and single-use `Encoder` (`avifEncoder`).
+  (owns its pixels, or borrows a checked `&[u8]`, `&mut [u8]`, `&[u16]` or `&mut [u16]`), `RwData` (`avifRWData`), `Decoder<'io>`,
+  and single-use `Encoder` (`avifEncoder`).
 - **Typed errors with diagnostics**: `Error` (`#[non_exhaustive]`) carries a
-  typed `ErrorCode`, raw `avifResult`, and any diagnostic string recorded in
-  `avifDecoder.diag` or `avifEncoder.diag`.
-- **Safe callback ownership**: custom `avifIO` readers implement `IoSource`
-  (or wrap any `std::io::Read + std::io::Seek` with `SeekReader`), owned by
-  `Decoder<'io>` across its lifetime with a panic-safe callback and clean drop
-  ordering.
+  typed `ErrorCode`, raw `avifResult`, and the message that the decoder or the
+  encoder has for the error.
+- **Own readers**: a type that implements `IoSource` (or `SeekReader` around any
+  `std::io::Read + std::io::Seek`) belongs to `Decoder<'io>`. A panic in it
+  unwinds through the decoder like through any other Rust code.
 - **Full still and sequence workflows**: 8/10/12-bit YUV and RGB/RGBA
   conversions, CICP color properties, ICC/EXIF/XMP metadata, quality/speed/thread
   controls, and incremental/reset decoding.

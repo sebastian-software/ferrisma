@@ -2,23 +2,26 @@
 // SPDX-License-Identifier: BSD-2-Clause
 
 // Ported from upstream/libavif/src/read.c.
-// The C entry points are in `read.rs`, and `decode.rs` has the part that makes images.
+// `decode.rs` has the part that makes images.
 
 //! The decoder: from a file to the list of tiles that it has to decode.
 //!
 //! The messages in the diagnostics are those of the C code. After an error, the decoder has
 //! the results of the steps before it, like in C.
 
-#![warn(nonstandard_style, unused, unsafe_op_in_unsafe_fn, clippy::all)]
+#![forbid(unsafe_code)]
+#![warn(nonstandard_style, unused, missing_docs, clippy::all)]
 
-use crate::avif::avifCropRectFromCleanApertureBox;
+use core::ops::{BitAnd, BitOr};
+
 use crate::boxes::{self, Brand, ColourInformation, Nclx, Properties};
+use crate::clean_aperture::is_valid_clean_aperture;
 use crate::codec::Limits;
+use crate::diag::Diagnostics;
 use crate::exif::tiff_header_offset;
 use crate::image::{Image, Transforms};
-use crate::input::{Input, Sample, SharedDiagnostics};
+use crate::input::{Input, Sample};
 use crate::items::{self, AlphaItem, Item, ItemSamples, Meta};
-use crate::mem::try_box;
 use crate::obu::parse_sequence_header;
 use crate::tiles::{is_alpha, Grid, Tile, Tiles};
 use crate::tracks::{self, SampleTable, Track};
@@ -27,15 +30,113 @@ use crate::utils::{push, vec_with_capacity};
 
 const PARSE_FAILED: avifResult = AVIF_RESULT_BMFF_PARSE_FAILED;
 
-/// The part of a decoder that C code does not see.
+/// Source selection for multi-item/track AVIF files (`avifDecoderSource`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DecoderSource {
+    /// Automatic selection based on major brand (`AVIF_DECODER_SOURCE_AUTO`).
+    #[default]
+    Auto,
+    /// Primary item and auxiliary alpha item (`AVIF_DECODER_SOURCE_PRIMARY_ITEM`).
+    PrimaryItem,
+    /// Sequence tracks in `moov` (`AVIF_DECODER_SOURCE_TRACKS`).
+    Tracks,
+}
+
+/// Progressive decoding availability state (`avifProgressiveState`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ProgressiveState {
+    /// Progressive decoding is not available (`AVIF_PROGRESSIVE_STATE_UNAVAILABLE`).
+    #[default]
+    Unavailable,
+    /// Progressive layers exist but `allow_progressive` is false (`AVIF_PROGRESSIVE_STATE_AVAILABLE`).
+    Available,
+    /// Progressive decoding is active (`AVIF_PROGRESSIVE_STATE_ACTIVE`).
+    Active,
+}
+
+/// Strictness bitflags for decoding (`avifStrictFlags`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StrictFlags(u32);
+
+impl StrictFlags {
+    /// Disable all strict checks (`AVIF_STRICT_DISABLED`).
+    pub const DISABLED: Self = Self(0);
+    /// Require `pixi` property (`AVIF_STRICT_PIXI_REQUIRED`).
+    pub const PIXI_REQUIRED: Self = Self(1);
+    /// Require valid `clap` box (`AVIF_STRICT_CLAP_VALID`).
+    pub const CLAP_VALID: Self = Self(2);
+    /// Require `ispe` property on alpha auxiliary items (`AVIF_STRICT_ALPHA_ISPE_REQUIRED`).
+    pub const ALPHA_ISPE_REQUIRED: Self = Self(4);
+    /// All strict checks enabled (`AVIF_STRICT_ENABLED`, decoder default).
+    pub const ENABLED: Self = Self(7);
+
+    /// Construct from raw `avifStrictFlags` bits.
+    #[must_use]
+    pub const fn from_bits(bits: u32) -> Self {
+        Self(bits)
+    }
+
+    /// Raw `avifStrictFlags` bitmask.
+    #[must_use]
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    fn contains(self, flag: Self) -> bool {
+        self & flag == flag
+    }
+}
+
+impl BitOr for StrictFlags {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self::Output {
+        Self(self.0 | rhs.0)
+    }
+}
+
+impl BitAnd for StrictFlags {
+    type Output = Self;
+
+    fn bitand(self, rhs: Self) -> Self::Output {
+        Self(self.0 & rhs.0)
+    }
+}
+
+/// Read/write OBU size statistics (`avifIOStats`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct IoStats {
+    /// Size in bytes of the color AV1 OBU data.
+    pub color_obu_size: usize,
+    /// Size in bytes of the alpha AV1 OBU data.
+    pub alpha_obu_size: usize,
+}
+
+/// Sequence frame timing information (`avifImageTiming`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ImageTiming {
+    /// Media timescale in Hz.
+    pub timescale: u64,
+    /// Presentation timestamp in seconds.
+    pub pts: f64,
+    /// Presentation timestamp in timescale units.
+    pub pts_in_timescales: u64,
+    /// Frame duration in seconds.
+    pub duration: f64,
+    /// Frame duration in timescale units.
+    pub duration_in_timescales: u64,
+}
+
+/// What the decoder has read from its file.
 #[derive(Default)]
-pub(crate) struct DecoderData {
-    // The samples of the tiles have pointers to the data of the items.
-    pub tiles: Tiles,
-    pub meta: Meta,
-    pub tracks: Vec<Track>,
-    /// Where the tiles come from
-    pub source: avifDecoderSource,
+pub(crate) struct DecoderData<'io> {
+    /// The current image. Before the first one it has no planes.
+    pub image: Image,
+    pub tiles: Tiles<'io>,
+    pub meta: Meta<'io>,
+    pub tracks: Vec<Track<'io>>,
+    /// Where the tiles come from. This is never the automatic choice.
+    pub source: DecoderSource,
     /// The track that has the timing of the images
     pub source_track: Option<usize>,
     /// Whether the image has color signaling from the file
@@ -45,147 +146,139 @@ pub(crate) struct DecoderData {
     has_tone_mapped_brand: bool,
 }
 
-impl DecoderData {
+impl DecoderData<'_> {
     /// The sample table that has the timing of the images.
     pub fn source_table(&self) -> Option<&SampleTable> {
         self.tracks.get(self.source_track?)?.sample_table.as_ref()
     }
 }
 
-/// The settings that C code makes in an [`avifDecoder`].
+/// How a decoder reads its file.
+#[derive(Clone)]
 pub(crate) struct Settings {
     pub codec_choice: avifCodecChoice,
-    requested_source: avifDecoderSource,
-    allow_progressive: bool,
+    pub source: DecoderSource,
+    pub allow_progressive: bool,
     pub allow_incremental: bool,
-    ignore_exif: bool,
-    ignore_xmp: bool,
-    ignore_icc: bool,
-    image_count_limit: u32,
-    strict_flags: avifStrictFlags,
+    pub ignore_exif: bool,
+    pub ignore_xmp: bool,
+    pub ignore_icc: bool,
+    /// Zero is no limit.
+    pub image_count_limit: u32,
+    pub strict_flags: StrictFlags,
     pub limits: Limits,
 }
 
-impl Settings {
-    fn new(decoder: &avifDecoder) -> Self {
+impl Default for Settings {
+    fn default() -> Self {
         Self {
-            codec_choice: decoder.codecChoice,
-            requested_source: decoder.requestedSource,
-            allow_progressive: decoder.allowProgressive != 0,
-            allow_incremental: decoder.allowIncremental != 0,
-            ignore_exif: decoder.ignoreExif != 0,
-            ignore_xmp: decoder.ignoreXMP != 0,
-            ignore_icc: decoder.ignoreICC != 0,
-            image_count_limit: decoder.imageCountLimit,
-            strict_flags: decoder.strictFlags,
+            codec_choice: AVIF_CODEC_CHOICE_AUTO,
+            source: DecoderSource::Auto,
+            allow_progressive: false,
+            allow_incremental: false,
+            ignore_exif: false,
+            ignore_xmp: false,
+            ignore_icc: false,
+            image_count_limit: AVIF_DEFAULT_IMAGE_COUNT_LIMIT as u32,
+            strict_flags: StrictFlags::ENABLED,
             limits: Limits {
-                max_threads: decoder.maxThreads,
-                size_limit: decoder.imageSizeLimit,
-                dimension_limit: decoder.imageDimensionLimit,
+                max_threads: 1,
+                size_limit: AVIF_DEFAULT_IMAGE_SIZE_LIMIT as u32,
+                dimension_limit: AVIF_DEFAULT_IMAGE_DIMENSION_LIMIT as u32,
             },
         }
     }
 }
 
-/// The structure of the C API. The caller can also access it while its reader runs, and the
-/// diagnostics are a part of it, so there is never a reference to the whole structure.
-pub(crate) struct Shared(*mut avifDecoder);
-
-/// What the C API says about the images of a file.
-pub(crate) struct ImageInfo<'a> {
-    pub sequence_track_present: &'a mut avifBool,
-    pub alpha_present: &'a mut avifBool,
-    pub progressive_state: &'a mut avifProgressiveState,
-    pub io_stats: &'a mut avifIOStats,
+/// What the file says about its images.
+#[derive(Clone, Default)]
+pub(crate) struct Info {
+    pub has_sequence_track: bool,
+    pub has_alpha: bool,
+    pub progressive_state: ProgressiveState,
+    pub io_stats: IoStats,
     /// The current image, or -1 before the first one
-    pub index: &'a mut i32,
-    pub count: &'a mut i32,
-    pub timing: &'a mut avifImageTiming,
-    pub timescale: &'a mut u64,
-    pub duration: &'a mut f64,
-    pub duration_in_timescales: &'a mut u64,
-    pub repetition_count: &'a mut i32,
+    pub index: i32,
+    pub count: i32,
+    pub timing: ImageTiming,
+    pub timescale: u64,
+    pub duration: f64,
+    pub duration_in_timescales: u64,
+    pub repetition_count: i32,
 }
 
-impl Shared {
-    pub fn info(&mut self) -> ImageInfo<'_> {
-        let decoder = self.0;
-        // SAFETY: `Decoder::from_raw` guarantees that the fields are valid. Nothing else in
-        // `Decoder` points to them.
-        unsafe {
-            ImageInfo {
-                sequence_track_present: &mut (*decoder).imageSequenceTrackPresent,
-                alpha_present: &mut (*decoder).alphaPresent,
-                progressive_state: &mut (*decoder).progressiveState,
-                io_stats: &mut (*decoder).ioStats,
-                index: &mut (*decoder).imageIndex,
-                count: &mut (*decoder).imageCount,
-                timing: &mut (*decoder).imageTiming,
-                timescale: &mut (*decoder).timescale,
-                duration: &mut (*decoder).duration,
-                duration_in_timescales: &mut (*decoder).durationInTimescales,
-                repetition_count: &mut (*decoder).repetitionCount,
-            }
-        }
-    }
-
-    pub fn image(&mut self) -> Result<&mut Image, avifResult> {
-        // SAFETY: `Decoder::from_raw` guarantees it. Nothing else in `Decoder` points to it.
-        let image = unsafe { &mut (*self.0).image };
-        image.as_deref_mut().ok_or(AVIF_RESULT_INTERNAL_ERROR)
-    }
-
-    /// Replaces the image with an empty one.
-    fn reset_image(&mut self) -> Result<(), avifResult> {
-        // SAFETY: as for `image`.
-        let image = unsafe { &mut (*self.0).image };
-        // Its planes can belong to a codec that is gone now.
-        *image = None;
-        *image = Some(try_box(Image::default()).ok_or(AVIF_RESULT_OUT_OF_MEMORY)?);
-        Ok(())
-    }
-}
-
-/// A decoder during a call of the C API.
-pub(crate) struct Decoder<'a> {
-    pub shared: Shared,
+#[derive(Default)]
+pub(crate) struct Decoder<'io> {
     pub settings: Settings,
-    pub data: &'a mut DecoderData,
-    pub input: Input,
-    pub diag: SharedDiagnostics,
+    pub info: Info,
+    pub diag: Diagnostics,
+    /// `None` before the decoder has started to parse the file
+    pub data: Option<DecoderData<'io>>,
+    pub input: Option<Input<'io>>,
 }
 
-impl<'a> Decoder<'a> {
-    /// `None`, if there is no file.
-    ///
-    /// # Safety
-    ///
-    /// `decoder` must come from `avifDecoderCreate`. During `'a`, only the result and the
-    /// reader of the decoder may access it. The reader must be valid, or null.
-    pub unsafe fn from_raw(decoder: *mut avifDecoder) -> Option<Self> {
-        // SAFETY: the caller guarantees it. The parser allocated the data.
-        unsafe {
-            Some(Self {
-                data: (*decoder).data.as_mut()?,
-                shared: Shared(decoder),
-                settings: Settings::new(&*decoder),
-                input: Input::new((*decoder).io),
-                diag: SharedDiagnostics::new(&raw mut (*decoder).diag),
-            })
-        }
+/// A decoder that has a file and is about to read it.
+pub(crate) struct Session<'a, 'io> {
+    pub settings: &'a Settings,
+    pub info: &'a mut Info,
+    pub diag: &'a mut Diagnostics,
+    pub data: &'a mut DecoderData<'io>,
+    pub input: &'a mut Input<'io>,
+}
+
+impl<'io> Decoder<'io> {
+    /// Replaces the file. The decoder keeps only its settings.
+    pub fn set_input(&mut self, input: Option<Input<'io>>) {
+        *self = Self {
+            settings: self.settings.clone(),
+            input,
+            ..Self::default()
+        };
     }
 
+    /// Parses the file, and prepares the decoder for the first image.
+    pub fn parse(&mut self) -> Result<(), avifResult> {
+        self.diag.clear();
+        if self.input.is_none() {
+            return Err(AVIF_RESULT_IO_NOT_SET);
+        }
+        self.data = Some(DecoderData::default());
+        self.session()?.parse()
+    }
+
+    /// The parts of a decoder that has parsed a file.
+    pub fn session(&mut self) -> Result<Session<'_, 'io>, avifResult> {
+        Ok(Session {
+            settings: &self.settings,
+            info: &mut self.info,
+            diag: &mut self.diag,
+            data: self.data.as_mut().ok_or(AVIF_RESULT_NO_CONTENT)?,
+            input: self.input.as_mut().ok_or(AVIF_RESULT_IO_NOT_SET)?,
+        })
+    }
+
+    /// Parses the file and returns a copy of its first image.
+    pub fn read(&mut self) -> Result<Image, avifResult> {
+        self.parse()?;
+        let mut session = self.session()?;
+        session.next_image()?;
+        session.data.image.copy(AVIF_PLANES_ALL)
+    }
+}
+
+impl Session<'_, '_> {
     // Parser
 
-    /// Parses the file of a new decoder, and prepares it for the first image.
-    pub fn parse(&mut self) -> Result<(), avifResult> {
+    fn parse(&mut self) -> Result<(), avifResult> {
         self.parse_file()?;
         let limits = &self.settings.limits;
         self.data.meta.set_dimensions(
             limits.size_limit,
             limits.dimension_limit,
-            self.settings.strict_flags & AVIF_STRICT_ALPHA_ISPE_REQUIRED != 0,
-            &mut self.diag.get(),
+            self.settings
+                .strict_flags
+                .contains(StrictFlags::ALPHA_ISPE_REQUIRED),
+            self.diag,
         )?;
         self.reset()
     }
@@ -215,7 +308,7 @@ impl<'a> Decoder<'a> {
                 "File-level box header",
                 PARSE_FAILED,
                 bytes,
-                &mut self.diag.get(),
+                self.diag,
                 |s, _| Ok((s.read_box_header_partial(true)?, s.offset)),
             )?;
             offset = offset.wrapping_add(header_size as u64);
@@ -256,7 +349,7 @@ impl<'a> Decoder<'a> {
             }
             let content_offset = offset;
             offset = offset.wrapping_add(content.len() as u64);
-            let diag = &mut self.diag.get();
+            let diag = &mut *self.diag;
             match &header.type_0 {
                 b"ftyp" => {
                     if has_file_type {
@@ -294,7 +387,7 @@ impl<'a> Decoder<'a> {
                         diag,
                     )?;
                     has_movie = true;
-                    *self.shared.info().sequence_track_present = AVIF_TRUE;
+                    self.info.has_sequence_track = true;
                 }
             }
             if has_file_type
@@ -328,25 +421,19 @@ impl<'a> Decoder<'a> {
         self.diag.clear();
         let data = &mut *self.data;
         data.tiles.clear();
-        self.shared.reset_image()?;
-        let info = self.shared.info();
-        *info.progressive_state = AVIF_PROGRESSIVE_STATE_UNAVAILABLE;
-        *info.io_stats = avifIOStats {
-            colorOBUSize: 0,
-            alphaOBUSize: 0,
-        };
+        data.image = Image::default();
+        self.info.progressive_state = ProgressiveState::Unavailable;
+        self.info.io_stats = IoStats::default();
         data.has_color = false;
         data.source_track = None;
-        data.source = match (self.settings.requested_source, &data.major_brand) {
-            (AVIF_DECODER_SOURCE_AUTO, b"avis") => AVIF_DECODER_SOURCE_TRACKS,
-            (AVIF_DECODER_SOURCE_AUTO, b"avif") => AVIF_DECODER_SOURCE_PRIMARY_ITEM,
-            (AVIF_DECODER_SOURCE_AUTO, _) if data.tracks.is_empty() => {
-                AVIF_DECODER_SOURCE_PRIMARY_ITEM
-            }
-            (AVIF_DECODER_SOURCE_AUTO, _) => AVIF_DECODER_SOURCE_TRACKS,
+        data.source = match (self.settings.source, &data.major_brand) {
+            (DecoderSource::Auto, b"avis") => DecoderSource::Tracks,
+            (DecoderSource::Auto, b"avif") => DecoderSource::PrimaryItem,
+            (DecoderSource::Auto, _) if data.tracks.is_empty() => DecoderSource::PrimaryItem,
+            (DecoderSource::Auto, _) => DecoderSource::Tracks,
             (source, _) => source,
         };
-        let places = if data.source == AVIF_DECODER_SOURCE_TRACKS {
+        let places = if data.source == DecoderSource::Tracks {
             self.reset_from_tracks()?
         } else {
             self.reset_from_items()?
@@ -360,22 +447,26 @@ impl<'a> Decoder<'a> {
         }
 
         // Reading a sample may have changed the items, but not their properties.
-        let color = places.color.properties(self.data)?;
-        let image = self.shared.image()?;
-        set_configuration(image, color)
+        let DecoderData {
+            image,
+            meta,
+            tracks,
+            ..
+        } = &mut *self.data;
+        set_configuration(image, places.color.properties(meta, tracks)?)
     }
 
     /// Adds up the sizes of the coded data. No sample may be empty.
     fn sum_sizes(&mut self) -> Result<(), avifResult> {
-        let stats = self.shared.info().io_stats;
+        let stats = &mut self.info.io_stats;
         for tile in &self.data.tiles.list {
             for sample in &tile.samples {
                 if sample.size == 0 {
                     return Err(PARSE_FAILED);
                 }
                 let sum = match tile.category {
-                    AVIF_ITEM_COLOR => &mut stats.colorOBUSize,
-                    _ => &mut stats.alphaOBUSize,
+                    AVIF_ITEM_COLOR => &mut stats.color_obu_size,
+                    _ => &mut stats.alpha_obu_size,
                 };
                 *sum = sum.wrapping_add(sample.size);
             }
@@ -386,19 +477,22 @@ impl<'a> Decoder<'a> {
     /// Takes the color signaling and the transforms from the properties. The other images
     /// must have the same transforms.
     fn set_image_properties(&mut self, places: &ImagePlaces) -> Result<(), avifResult> {
-        let color = places.color.properties(self.data)?;
-        read_profile(
-            &mut self.input,
-            color,
-            self.settings.ignore_icc,
-            |profile| self.shared.image()?.set_icc(profile),
-        )?;
-        let image = self.shared.image()?;
+        let DecoderData {
+            image,
+            meta,
+            tracks,
+            has_color,
+            ..
+        } = &mut *self.data;
+        let color = places.color.properties(meta, tracks)?;
+        read_profile(self.input, color, self.settings.ignore_icc, |profile| {
+            image.set_icc(profile)
+        })?;
         let (signaling, result) = color_signaling(color);
         if let Some(signaling) = signaling {
             image.set_color(*signaling);
         }
-        let has_color = signaling.is_some();
+        *has_color = signaling.is_some();
         let transforms = Transforms::new(color);
         if result.is_ok() {
             if let Some(level) = color.content_light_level() {
@@ -406,12 +500,11 @@ impl<'a> Decoder<'a> {
             }
             image.add_transforms(&transforms);
         }
+        result?;
         let alpha = match places.alpha {
-            Some(alpha) => Some(Transforms::new(alpha.properties(self.data)?)),
+            Some(alpha) => Some(Transforms::new(alpha.properties(meta, tracks)?)),
             None => None,
         };
-        self.data.has_color = has_color;
-        result?;
 
         if let Some(message) = alpha.and_then(|alpha| alpha_mismatch(&transforms, &alpha)) {
             self.diag.report(message);
@@ -427,6 +520,7 @@ impl<'a> Decoder<'a> {
         const MAX_SIZE: usize = 4096;
 
         let DecoderData {
+            image,
             tiles,
             meta,
             has_color,
@@ -441,11 +535,10 @@ impl<'a> Decoder<'a> {
         let mut size = 0;
         loop {
             size = sample.size.min(size + CHUNK_SIZE);
-            // SAFETY: `DecoderData` has the tiles and their items.
-            unsafe { sample.read(meta, &mut self.input, size, &mut self.diag)? };
+            sample.read(meta, self.input, size, self.diag)?;
             if let Some(header) = parse_sequence_header(sample.data.as_slice(), tile.codec_type) {
                 *has_color = true;
-                self.shared.image()?.set_color(Nclx {
+                image.set_color(Nclx {
                     primaries: header.colorPrimaries,
                     transfer: header.transferCharacteristics,
                     matrix: header.matrixCoefficients,
@@ -470,22 +563,16 @@ impl<'a> Decoder<'a> {
             self.diag.report("Failed to find AV1 color track");
             return Err(AVIF_RESULT_NO_CONTENT);
         };
-        let meta = &mut self.data.tracks[color].meta;
-        read_metadata(
-            meta,
-            None,
-            &self.settings,
-            &mut self.input,
-            &mut self.diag,
-            &mut self.shared,
-        )?;
-
         let DecoderData {
+            image,
             tracks,
             tiles,
             source_track,
             ..
         } = &mut *self.data;
+        let meta = &mut tracks[color].meta;
+        read_metadata(meta, None, self.settings, self.input, self.diag, image)?;
+
         let color_track = &tracks[color];
         let (Some(color_table), Some((color_codec, _))) = (
             &color_track.sample_table,
@@ -512,7 +599,7 @@ impl<'a> Decoder<'a> {
             table.for_each_sample(
                 self.settings.image_count_limit,
                 self.input.size_hint(),
-                &mut self.diag.get(),
+                self.diag,
                 |offset, size| push(samples, Sample::in_file(offset, size as usize)).map(|_| ()),
             )?;
             for index in table.sync_samples() {
@@ -530,30 +617,23 @@ impl<'a> Decoder<'a> {
         }
 
         *source_track = Some(color);
-        let info = self.shared.info();
-        *info.index = -1;
-        *info.count = i32::try_from(image_count).map_err(|_| {
+        let info = &mut *self.info;
+        info.index = -1;
+        info.count = i32::try_from(image_count).map_err(|_| {
             self.diag.report("Total number of samples exceeds INT_MAX");
             PARSE_FAILED
         })?;
-        *info.timescale = color_track.media_timescale.into();
-        *info.duration_in_timescales = color_track.media_duration;
-        *info.duration = match color_track.media_timescale {
+        info.timescale = color_track.media_timescale.into();
+        info.duration_in_timescales = color_track.media_duration;
+        info.duration = match color_track.media_timescale {
             0 => 0.0,
             timescale => color_track.media_duration as f64 / f64::from(timescale),
         };
-        *info.repetition_count = color_track.repetition_count;
-        *info.timing = avifImageTiming {
-            timescale: 0,
-            pts: 0.0,
-            ptsInTimescales: 0,
-            duration: 0.0,
-            durationInTimescales: 0,
-        };
-        *info.alpha_present = alpha_track.is_some().into();
+        info.repetition_count = color_track.repetition_count;
+        info.timing = ImageTiming::default();
+        info.has_alpha = alpha_track.is_some();
         let is_premultiplied = alpha_track
             .is_some_and(|(_, track, ..)| color_track.references.contains(b"prem", track.id));
-        let image = self.shared.image()?;
         image.set_layout(color_track.width, color_track.height, image.depth);
         image.set_premultiplied(is_premultiplied);
         Ok(ImagePlaces {
@@ -578,30 +658,23 @@ impl<'a> Decoder<'a> {
             self.check_tone_mapped_image(color)?;
         }
 
-        let color_id = self.data.meta.items[color].id;
-        read_metadata(
-            &mut self.data.meta,
-            Some(color_id),
-            &self.settings,
-            &mut self.input,
-            &mut self.diag,
-            &mut self.shared,
-        )?;
+        let DecoderData { image, meta, .. } = &mut *self.data;
+        let color_id = Some(meta.items[color].id);
+        read_metadata(meta, color_id, self.settings, self.input, self.diag, image)?;
 
         // An image has the timing of a sequence with one second.
-        let info = self.shared.info();
-        *info.index = -1;
-        *info.count = 1;
-        *info.timing = avifImageTiming {
+        let info = &mut *self.info;
+        info.index = -1;
+        info.count = 1;
+        info.timing = ImageTiming {
             timescale: 1,
-            pts: 0.0,
-            ptsInTimescales: 0,
             duration: 1.0,
-            durationInTimescales: 1,
+            duration_in_timescales: 1,
+            ..ImageTiming::default()
         };
-        *info.timescale = 1;
-        *info.duration = 1.0;
-        *info.duration_in_timescales = 1;
+        info.timescale = 1;
+        info.duration = 1.0;
+        info.duration_in_timescales = 1;
 
         let Item { width, height, .. } = self.data.meta.items[color];
         self.push_tiles(AVIF_ITEM_COLOR, color, is_alpha_in_file)?;
@@ -609,7 +682,8 @@ impl<'a> Decoder<'a> {
             let item = &mut self.data.meta.items[alpha];
             if (item.width, item.height) == (0, 0) {
                 // The parser has checked this.
-                if self.settings.strict_flags & AVIF_STRICT_ALPHA_ISPE_REQUIRED != 0 {
+                let strict_flags = self.settings.strict_flags;
+                if strict_flags.contains(StrictFlags::ALPHA_ISPE_REQUIRED) {
                     return Err(AVIF_RESULT_INTERNAL_ERROR);
                 }
                 item.width = width;
@@ -618,19 +692,20 @@ impl<'a> Decoder<'a> {
             self.push_tiles(AVIF_ITEM_ALPHA, alpha, is_alpha_in_file)?;
         }
 
-        let DecoderData { meta, tiles, .. } = &*self.data;
-        let info = self.shared.info();
+        let DecoderData {
+            image, meta, tiles, ..
+        } = &mut *self.data;
+        let info = &mut *self.info;
         if meta.items[color].is_progressive {
             if let Some(tile) = tiles.list.first() {
-                *info.progressive_state = AVIF_PROGRESSIVE_STATE_AVAILABLE;
+                info.progressive_state = ProgressiveState::Available;
                 if tile.samples.len() > 1 {
-                    *info.progressive_state = AVIF_PROGRESSIVE_STATE_ACTIVE;
-                    *info.count = tile.samples.len() as i32;
+                    info.progressive_state = ProgressiveState::Active;
+                    info.count = tile.samples.len() as i32;
                 }
             }
         }
-        *info.alpha_present = alpha.is_some().into();
-        let image = self.shared.image()?;
+        info.has_alpha = alpha.is_some();
         image.set_layout(width, height, image.depth);
         // Whether the color values are multiplied with those of the alpha image.
         image.set_premultiplied(alpha.is_some_and(|alpha| {
@@ -649,12 +724,12 @@ impl<'a> Decoder<'a> {
         let mut grid = None;
         if meta.items[item].is_grid() {
             let limits = &self.settings.limits;
-            let content = meta.read_item(item, &mut self.input, 0, 0, &mut self.diag)?;
+            let content = meta.read_item(item, self.input, 0, 0, self.diag)?;
             let new_grid = boxes::image_grid(
-                content,
+                content.as_slice(),
                 limits.size_limit,
                 limits.dimension_limit,
-                &mut self.diag.get(),
+                self.diag,
             )?;
             if meta.items[item].inputs.len() != new_grid.cell_count() {
                 return Err(AVIF_RESULT_INVALID_IMAGE_GRID);
@@ -692,15 +767,15 @@ impl<'a> Decoder<'a> {
             height,
             ..
         } = meta.items[color];
-        let found = meta.tone_mapped_item(color_id, &mut self.diag.get())?;
+        let found = meta.tone_mapped_item(color_id, self.diag)?;
         let Some((tone_mapped, gain_map_id)) = found else {
             return Ok(());
         };
         if !meta.is_preferred_alternative(meta.items[tone_mapped].id, color_id) {
             return Ok(());
         }
-        let content = meta.read_item(tone_mapped, &mut self.input, 0, 0, &mut self.diag)?;
-        match boxes::check_tone_mapped_image(content, &mut self.diag.get()) {
+        let content = meta.read_item(tone_mapped, self.input, 0, 0, self.diag)?;
+        match boxes::check_tone_mapped_image(content.as_slice(), self.diag) {
             Err(AVIF_RESULT_NOT_IMPLEMENTED) => return Ok(()),
             result => result?,
         }
@@ -716,12 +791,7 @@ impl<'a> Decoder<'a> {
 
         let items = &self.data.meta.items;
         let properties = &items[tone_mapped].properties;
-        read_profile(
-            &mut self.input,
-            properties,
-            self.settings.ignore_icc,
-            |_| Ok(()),
-        )?;
+        read_profile(self.input, properties, self.settings.ignore_icc, |_| Ok(()))?;
         color_signaling(properties).1?;
         let Some(ispe) = properties.spatial_extents() else {
             self.diag
@@ -763,20 +833,13 @@ impl<'a> Decoder<'a> {
         let mut cells = None;
         if let Some(grid) = tiles.info(category).grid {
             let items = meta.grid_cells(item, grid.cell_count())?;
-            meta.adopt_cell_configuration(item, &items, &mut self.diag.get())?;
+            meta.adopt_cell_configuration(item, &items, self.diag)?;
             cells = Some(items);
         }
         let old_tile_count = tiles.list.len();
         let size_hint = self.input.size_hint();
         let mut push_tile = |item: &mut Item| {
-            push_item_tile(
-                tiles,
-                category,
-                item,
-                &self.settings,
-                size_hint,
-                &mut self.diag,
-            )
+            push_item_tile(tiles, category, item, self.settings, size_hint, self.diag)
         };
         if let Some(cells) = cells {
             let mut is_progressive = true;
@@ -806,9 +869,9 @@ impl<'a> Decoder<'a> {
         let mut strict_flags = self.settings.strict_flags;
         if is_alpha(category) && !is_alpha_in_file {
             // A grid that is not in the file has no property for the depth.
-            strict_flags &= !AVIF_STRICT_PIXI_REQUIRED;
+            strict_flags = strict_flags & StrictFlags(!StrictFlags::PIXI_REQUIRED.0);
         }
-        check_properties(meta, item, strict_flags, &mut self.diag)
+        check_properties(meta, item, strict_flags, self.diag)
     }
 }
 
@@ -821,15 +884,19 @@ enum Place {
 }
 
 impl Place {
-    fn properties(self, data: &DecoderData) -> Result<&Properties, avifResult> {
+    fn properties<'a>(
+        self,
+        meta: &'a Meta,
+        tracks: &'a [Track],
+    ) -> Result<&'a Properties, avifResult> {
         match self {
-            Self::Track(track) => data.tracks[track]
+            Self::Track(track) => tracks[track]
                 .sample_table
                 .as_ref()
                 .and_then(SampleTable::codec)
                 .map(|(_, properties)| properties)
                 .ok_or(AVIF_RESULT_INTERNAL_ERROR),
-            Self::Item(item) => Ok(&data.meta.items[item].properties),
+            Self::Item(item) => Ok(&meta.items[item].properties),
         }
     }
 }
@@ -840,13 +907,13 @@ struct ImagePlaces {
 }
 
 /// Reads the Exif and XMP metadata of an image, or that of all images without an ID.
-fn read_metadata(
-    meta: &mut Meta,
+fn read_metadata<'io>(
+    meta: &mut Meta<'io>,
     color_id: Option<u32>,
     settings: &Settings,
-    input: &mut Input,
-    diag: &mut SharedDiagnostics,
-    shared: &mut Shared,
+    input: &mut Input<'io>,
+    diag: &mut Diagnostics,
+    image: &mut Image,
 ) -> Result<(), avifResult> {
     for index in 0..meta.items.len() {
         let item = &meta.items[index];
@@ -860,6 +927,7 @@ fn read_metadata(
             continue;
         }
         let content = meta.read_item(index, input, 0, 0, diag)?;
+        let content = content.as_slice();
         if is_exif {
             let Some((offset, payload)) = content.split_first_chunk() else {
                 diag.report("Exif header: Failed to read 4 bytes, truncated data?");
@@ -868,9 +936,9 @@ fn read_metadata(
             if tiff_header_offset(payload) != Ok(u32::from_be_bytes(*offset) as usize) {
                 return Err(AVIF_RESULT_INVALID_EXIF_PAYLOAD);
             }
-            shared.image()?.set_exif(payload)?;
+            image.set_exif(payload)?;
         } else {
-            shared.image()?.set_xmp(content)?;
+            image.set_xmp(content)?;
         }
     }
     Ok(())
@@ -971,7 +1039,7 @@ fn push_item_tile(
     item: &mut Item,
     settings: &Settings,
     size_hint: u64,
-    diag: &mut SharedDiagnostics,
+    diag: &mut Diagnostics,
 ) -> Result<(), avifResult> {
     let tile = tiles.push(Tile::new(
         category,
@@ -987,7 +1055,7 @@ fn push_item_tile(
         settings.allow_progressive,
         settings.image_count_limit,
         size_hint,
-        &mut diag.get(),
+        diag,
     )?;
     tile.all_layers = all_layers;
     tile.samples = vec_with_capacity(samples.len())?;
@@ -1001,15 +1069,15 @@ fn push_item_tile(
 fn check_properties(
     meta: &Meta,
     item: usize,
-    strict_flags: avifStrictFlags,
-    diag: &mut SharedDiagnostics,
+    strict_flags: StrictFlags,
+    diag: &mut Diagnostics,
 ) -> Result<(), avifResult> {
-    let is_pixi_required = strict_flags & AVIF_STRICT_PIXI_REQUIRED != 0;
-    meta.check_configuration(item, is_pixi_required, &mut diag.get())?;
+    let is_pixi_required = strict_flags.contains(StrictFlags::PIXI_REQUIRED);
+    meta.check_configuration(item, is_pixi_required, diag)?;
     let Item { id, properties, .. } = &meta.items[item];
     let Some(clean_aperture) = properties
         .clean_aperture()
-        .filter(|_| strict_flags & AVIF_STRICT_CLAP_VALID != 0)
+        .filter(|_| strict_flags.contains(StrictFlags::CLAP_VALID))
     else {
         return Ok(());
     };
@@ -1020,24 +1088,8 @@ fn check_properties(
         ));
         return Err(PARSE_FAILED);
     };
-    let mut rect = avifCropRect {
-        x: 0,
-        y: 0,
-        width: 0,
-        height: 0,
-    };
-    // SAFETY: all pointers are valid.
-    let is_valid = unsafe {
-        avifCropRectFromCleanApertureBox(
-            &mut rect,
-            clean_aperture,
-            ispe.width,
-            ispe.height,
-            diag.as_ptr(),
-        )
-    };
-    match is_valid {
-        AVIF_FALSE => Err(PARSE_FAILED),
-        _ => Ok(()),
+    if !is_valid_clean_aperture(clean_aperture, (ispe.width, ispe.height), diag) {
+        return Err(PARSE_FAILED);
     }
+    Ok(())
 }

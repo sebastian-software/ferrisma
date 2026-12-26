@@ -8,71 +8,108 @@
 #![forbid(unsafe_code)]
 #![warn(nonstandard_style, unused, clippy::all)]
 
-use core::ffi::c_char;
 use core::fmt::{self, Write};
-use core::mem::MaybeUninit;
 
-/// The elements of `avifDiagnostics::error`. C callers give a new one without
-/// values, except for the first element.
-pub(crate) type ErrorBuffer = [MaybeUninit<c_char>; 256];
-
-/// Stores the first message of an operation. Later messages have no effect.
-pub(crate) struct Diagnostics<'a> {
-    /// `None` if there is a message or nobody wants one. The first element has a value.
-    buffer: Option<&'a mut ErrorBuffer>,
+/// The first message of an operation. Later messages have no effect.
+#[derive(Clone)]
+pub(crate) struct Diagnostics {
+    /// The length of the message, or zero if there is none
+    len: usize,
+    // Not a string, so that a message about missing memory needs none.
+    text: [u8; Self::MAX_LEN],
 }
 
-impl<'a> Diagnostics<'a> {
-    pub fn new(buffer: Option<&'a mut ErrorBuffer>) -> Self {
-        Self { buffer }
+impl Default for Diagnostics {
+    fn default() -> Self {
+        Self {
+            len: 0,
+            text: [0; Self::MAX_LEN],
+        }
     }
+}
 
-    /// Diagnostics that drop all messages.
-    pub fn ignored() -> Self {
-        Self::new(None)
-    }
+impl Diagnostics {
+    /// A longer message is cut. In C, the buffer also has a terminator.
+    const MAX_LEN: usize = 255;
 
     pub fn report(&mut self, message: impl fmt::Display) {
-        self.store(b"", message);
-    }
-
-    /// Stores both parts with a terminator. A text that is too long is cut.
-    fn store(&mut self, context: &[u8], message: impl fmt::Display) {
-        let Some(buffer) = self.buffer.take() else {
-            return;
-        };
-        // Like the C code, the last element always becomes a terminator.
-        let (last, text) = buffer.split_last_mut().expect("the buffer has elements");
-        last.write(0);
-        let mut text = Text { free: text };
-        text.push(context);
-        // `Text` does not fail.
-        let _ = write!(text, "{message}");
-        if let Some(terminator) = text.free.first_mut() {
-            terminator.write(0);
+        if self.len == 0 {
+            // `write_str` does not fail.
+            let _ = write!(Text(self), "{message}");
         }
     }
-}
 
-/// The part of a buffer that has no text yet.
-struct Text<'a> {
-    free: &'a mut [MaybeUninit<c_char>],
-}
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
 
-impl Text<'_> {
-    fn push(&mut self, bytes: &[u8]) {
-        let length = bytes.len().min(self.free.len());
-        let (used, free) = core::mem::take(&mut self.free).split_at_mut(length);
-        for (slot, byte) in used.iter_mut().zip(bytes) {
-            slot.write(*byte as c_char);
-        }
-        self.free = free;
+    pub fn message(&self) -> Option<String> {
+        let text = &self.text[..self.len];
+        (!text.is_empty()).then(|| String::from_utf8_lossy(text).into_owned())
     }
 }
+
+/// Appends to the message.
+struct Text<'a>(&'a mut Diagnostics);
 
 impl Write for Text<'_> {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        self.push(text.as_bytes());
+        let Diagnostics { len, text: buffer } = &mut *self.0;
+        let free = &mut buffer[*len..];
+        let added = text.len().min(free.len());
+        free[..added].copy_from_slice(&text.as_bytes()[..added]);
+        *len += added;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::boxes;
+    use crate::types::{avifBoxHeader, AVIF_FALSE};
+
+    #[test]
+    fn diagnostics_keep_the_first_message() {
+        let mut diag = Diagnostics::default();
+        assert_eq!(diag.message(), None);
+        for text in ["first", "second"] {
+            diag.report(format_args!("{text} message"));
+            assert_eq!(diag.message().unwrap(), "first message");
+        }
+        diag.clear();
+        diag.report(format_args!("{}{}", "a".repeat(250), "b".repeat(10)));
+        let message = "a".repeat(250) + "bbbbb";
+        assert_eq!(diag.message(), Some(message));
+    }
+
+    #[test]
+    fn errors_of_boxes_have_the_message_of_the_c_code() {
+        let property = |box_type: &[u8; 4], content: &[u8]| {
+            let mut diag = Diagnostics::default();
+            let header = avifBoxHeader {
+                isSizeZeroBox: AVIF_FALSE,
+                size: content.len(),
+                type_0: *box_type,
+            };
+            assert!(boxes::property(&header, 0, content, false, &mut diag).is_err());
+            diag.message().unwrap()
+        };
+        assert_eq!(
+            property(b"ispe", &[0; 11]),
+            "Box[ispe]: Failed to read 4 bytes, truncated data?"
+        );
+        assert_eq!(
+            property(b"clli", &[0; 3]),
+            "Box[clli]: Failed to skip 1 bytes, truncated data?"
+        );
+        assert_eq!(
+            property(b"irot", &[7]),
+            "Box[irot] contains nonzero reserved bits [1]"
+        );
+        assert_eq!(
+            property(b"pixi", &[0, 0, 0, 0, 2, 8, 10]),
+            "Box[pixi] contains unsupported mismatched plane depths [10 != 8]"
+        );
     }
 }
