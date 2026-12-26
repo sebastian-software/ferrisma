@@ -22,6 +22,7 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: never
+      ORACLE_SCALE: 12
       ORACLE_SEED: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -30,14 +31,15 @@ jobs:
       - run: rustup show active-toolchain
       - name: Compare with the original libavif
         run: cargo test --locked --release -p ferrisma-libavif-oracle
-        env:
-          ORACLE_SCALE: 12
       - name: Compare with the original libavif under AddressSanitizer
         run: >-
           cargo test --locked --release -p ferrisma-libavif-oracle
           --target ${{ matrix.target }} --target-dir target/oracle-asan
         env:
           RUSTFLAGS: -Zsanitizer=address --cfg libavif_rs_asan
+          # Some broken files need more memory than there is. Both libraries
+          # report that, but AddressSanitizer stops the program by default.
+          ASAN_OPTIONS: allocator_may_return_null=1
   sharpyuv:
     uses: ./.github/workflows/avif-sharpyuv.yml
     with:

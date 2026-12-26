@@ -39,8 +39,9 @@ upstream provenance (`cargo xtask provenance`), the license inventory, port tool
 unit tests, and the `cargo xtask aom-unsafe` safety ratchet (accepting
 `--base <rev>` to compare against a base commit; the legacy C2Rust replay lock
 was retired under `#627`, see [libavif-rs ADR 0059](../codecs/libavif-rs/docs/adr/0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md)).
-The PR stage checks retained fixtures and provenance;
-it does not build a live C/C++ oracle. Do not run `--all-features` across the
+The PR stage checks retained fixtures and provenance. For `avif`, it also builds
+the original libavif and compares random cases with it (package `oracle`); it
+builds no other live C/C++ oracle. Do not run `--all-features` across the
 entire workspace; use scoped package checks for the engine, adapters, and
 [codec components](codecs.md#checks). The workspace AVIF reader and encoder
 share the same port and can link together
