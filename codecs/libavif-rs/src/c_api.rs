@@ -9,7 +9,8 @@
 //! The functions keep the contract of the C headers. Pointers are valid for the
 //! accesses that the C function documents, no other thread accesses their targets
 //! during the call, and a pointer with a size of zero may be null.
-//! The buffer that a writing stream starts with has values.
+//! In the buffer of a writing stream, all bytes before the offset have values. So in a
+//! buffer without values, a caller must not seek beyond the bytes that were written.
 
 #![warn(unused, unsafe_op_in_unsafe_fn, clippy::all)]
 #![allow(clippy::missing_safety_doc)] // See the module documentation.
