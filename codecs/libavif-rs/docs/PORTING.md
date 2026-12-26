@@ -45,7 +45,7 @@ transforms, the encoding of grids, and custom item properties since 2026-12-26
 2. Build and execute the original configured C baseline, recording test counts.
 3. Translate all library code for the selected configuration with no C fallback.
 4. Compare the port with the original: libavif with the random comparisons in
-   `oracle`, which also builds the original SharpYUV, libaom and dav1d with C
+   `oracle`, which also builds the original SharpYUV; libaom and dav1d with C
    programs linked through the original headers.
 5. Run these comparisons at the same SIMD level on both sides, on each target.
 6. Cover remaining upstream feature configurations and supported platforms.

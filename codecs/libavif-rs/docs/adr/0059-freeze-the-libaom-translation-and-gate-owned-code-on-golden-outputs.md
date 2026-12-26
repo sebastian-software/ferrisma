@@ -1133,7 +1133,11 @@ Resolved:
   directly with the samples of the image, and forbids `unsafe`.
   The package `oracle` now builds the original C SharpYUV instead of using the Rust package,
   so its random images compare the whole way from RGB to the planes with C. The tests of the
-  WebP port still compare matrices, gamma tables and conversions one by one.
+  WebP port still compare matrices, gamma tables and conversions one by one. The core has
+  tests of its own now, with the results of C as hashes.
+  Two things differ from the original on purpose, where C reads behind its tables or makes a
+  black picture: samples of RGB that are too large for the depth count as the largest one,
+  and a transfer function that SharpYUV does not know is not supported.
   If the memory for the conversion is missing, the error is now "out of memory", as elsewhere,
   and not a failed conversion. The time is the same within about 1 % (Apple M1 Ultra).
 - 2026-12-27 — The scaler of libyuv is safe Rust. `src/libyuv.rs` replaces the five

@@ -122,7 +122,7 @@ C/C++ oracle, natively and for `x86_64-apple-darwin` under Rosetta 2
 with and without default features for JPEG and WebP: JPEG 96 and 95 tests
 (x86-64: 114 and 95), WebP 410 and 367 (x86-64: 376 and 368), `ferrisma-libjxl`
 x86-64 436, all passed; `ferrisma-sharpyuv` has no tests of its own (its
-cross-port tests ran through `ferrisma-libavif-sharpyuv`, removed on 2026-12-27). `ferrisma-libjxl` on AArch64:
+cross-port tests ran through `ferrisma-libavif-sharpyuv`, removed on 2026-12-27; it has tests of its own since then). `ferrisma-libjxl` on AArch64:
 444 passed and one failed, `patches::selected_original_alpha_max_retains_comparison_result`
 (a signaling-NaN alpha: the port should keep `kSmallAlpha` as libjxl's
 `std::max` does and returns the NaN instead). It fails identically with

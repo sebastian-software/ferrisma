@@ -29,7 +29,7 @@ The complete upstream snapshot, including its tests and fixtures, lives in
 
 The supported and tested targets are **macOS on AArch64**, **GNU Linux on
 x86-64 and AArch64**, **Linux musl on x86-64 and AArch64**, and **Windows on
-x86-64 MSVC**. All four AVIF
+x86-64 MSVC**. All three AVIF
 crates compile one portable owned Rust tree per crate across these targets, and
 unsupported targets fail at compile time (see
 [ADR 0059](docs/adr/0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md)).

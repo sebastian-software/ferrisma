@@ -14,5 +14,5 @@ slices, fallible Rust allocation, and the scalar DSP. See
 
 The files in `LICENSES/` are unchanged copies of upstream `COPYING`,
 `PATENTS`, and `AUTHORS`. Source comments retain upstream copyright notices.
-The pinned C source remains the independent reference: the tests of the WebP
-crate and the package `ferrisma-libavif-oracle` compare the results with it.
+The pinned C source remains the independent reference: the tests here have its
+results as hashes, and the tests of the WebP crate and the package `ferrisma-libavif-oracle` compare the results with it.

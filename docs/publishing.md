@@ -111,7 +111,7 @@ committed); dev-dependencies are not resolved for consumers.
 
 ## Packages
 
-The table follows the 18-crate upload order in
+The table follows the 17-crate upload order in
 [`.github/workflows/publish.yml`](../.github/workflows/publish.yml),
 [`scripts/release/verify-release-source.mjs`](../scripts/release/verify-release-source.mjs),
 and [`scripts/publish-initial-crates.py`](../scripts/publish-initial-crates.py)

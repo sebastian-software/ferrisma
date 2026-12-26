@@ -80,6 +80,7 @@ fn convert_samples<S: SampleType, D: SampleType>(
     if !is_valid {
         return Err(INTERNAL_ERROR);
     }
+    // C also has a limit for the bytes of a row, because it is an `int` for SharpYUV.
     if width.max(height) >= i32::MAX as u32 {
         return Err(AVIF_RESULT_NOT_IMPLEMENTED);
     }
@@ -98,7 +99,9 @@ fn convert_samples<S: SampleType, D: SampleType>(
         AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED => {
             SharpYuvTransferFunctionType::kSharpYuvTransferFunctionSrgb
         }
-        transfer => SharpYuvTransferFunctionType(transfer.into()),
+        1 | 4..=18 => SharpYuvTransferFunctionType(header.color.transfer.into()),
+        // C stops with its asserts, and makes a wrong picture without them.
+        _ => return Err(AVIF_RESULT_NOT_IMPLEMENTED),
     };
 
     let (width, height) = (width as usize, height as usize);
@@ -107,6 +110,7 @@ fn convert_samples<S: SampleType, D: SampleType>(
         &mut Access {
             rgb: [red, green, blue].map(|position| &samples[position..]),
             rgb_stride: rgb.stride,
+            rgb_max: rgb.header.max_value() as u16,
             pixel_samples: format.pixel_samples(),
             planes,
             widths: sizes.map(|(width, _)| width as usize),
@@ -139,6 +143,7 @@ struct Access<'a, S, D> {
     /// Red, green and blue, each from its first sample on
     rgb: [&'a [S]; 3],
     rgb_stride: usize,
+    rgb_max: u16,
     pixel_samples: usize,
     planes: [&'a mut [D]; 3],
     widths: [usize; 3],
@@ -148,7 +153,8 @@ impl<S: SampleType, D: SampleType> SampleAccess for Access<'_, S, D> {
     #[inline]
     fn read(&self, channel: usize, row: usize, column: usize, _: i32) -> u16 {
         let sample = self.rgb[channel][row * self.rgb_stride + column * self.pixel_samples];
-        sample.into() as u16
+        // With larger samples, C reads behind its tables.
+        (sample.into() as u16).min(self.rgb_max)
     }
 
     #[inline]
@@ -160,8 +166,71 @@ impl<S: SampleType, D: SampleType> SampleAccess for Access<'_, S, D> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::boxes::Nclx;
     use crate::image::Image;
     use crate::rgb::{ChromaDownsampling, ChromaUpsampling, RgbFormat, RgbHeader};
+
+    /// Converts one color with 10 bits.
+    fn convert_color(sample: u16, transfer: u16) -> Result<Vec<u16>, avifResult> {
+        let image = Image::new(2, 2, 10, AVIF_PIXEL_FORMAT_YUV420);
+        let color = Nclx {
+            transfer,
+            ..image.color
+        };
+        let header = Header { color, ..*image };
+        let gray = Image::new(1, 1, 10, AVIF_PIXEL_FORMAT_YUV400);
+        let rgb = RgbRef {
+            header: RgbHeader {
+                depth: 10,
+                ..HEADER
+            },
+            samples: Samples::U16(&[sample; 12]),
+            stride: 6,
+        };
+        let (mut y, mut u, mut v) = ([0; 4], [0; 1], [0; 1]);
+        let planes = [
+            &mut SamplesMut::U16(&mut y),
+            &mut SamplesMut::U16(&mut u),
+            &mut SamplesMut::U16(&mut v),
+        ];
+        convert(&rgb, &header, &YuvModel::of_image(&gray).unwrap(), planes)?;
+        Ok([&y[..], &u, &v].concat())
+    }
+
+    #[test]
+    fn samples_that_are_too_large_are_the_largest() {
+        for transfer in [2, 8, 16] {
+            let white = convert_color(1023, transfer).unwrap();
+            for sample in [1024, 4099, 16383, u16::MAX] {
+                assert_eq!(convert_color(sample, transfer).as_ref(), Ok(&white));
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_transfer_functions_are_not_supported() {
+        for transfer in 0..=300 {
+            let is_known = matches!(transfer, 1 | 2 | 4..=18);
+            let expected = match is_known {
+                true => None,
+                false => Some(AVIF_RESULT_NOT_IMPLEMENTED),
+            };
+            assert_eq!(convert_color(500, transfer).err(), expected, "{transfer}");
+        }
+    }
+
+    const HEADER: RgbHeader = RgbHeader {
+        width: 2,
+        height: 2,
+        depth: 8,
+        format: RgbFormat::Rgb,
+        upsampling: ChromaUpsampling::Automatic,
+        downsampling: ChromaDownsampling::SharpYuv,
+        ignore_alpha: false,
+        is_premultiplied: false,
+        is_float: false,
+        max_threads: 1,
+    };
 
     #[test]
     fn samples_have_to_match_the_header() {
@@ -176,13 +245,7 @@ mod tests {
                     width: size.0,
                     height: size.1,
                     depth: rgb_depth,
-                    format: RgbFormat::Rgb,
-                    upsampling: ChromaUpsampling::Automatic,
-                    downsampling: ChromaDownsampling::SharpYuv,
-                    ignore_alpha: false,
-                    is_premultiplied: false,
-                    is_float: false,
-                    max_threads: 1,
+                    ..HEADER
                 },
                 samples: Samples::U8(&[100; 12]),
                 stride,
