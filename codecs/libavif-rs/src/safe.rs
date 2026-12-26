@@ -1789,8 +1789,11 @@ impl Image {
     /// The samples of a row. The planes have no padding.
     fn row_range(&self, channel: Channel, y: u32) -> Option<Range<usize>> {
         let (width, height) = self.as_ref().plane_size(channel);
-        let start = y as usize * width as usize;
-        (y < height).then_some(start..start + width as usize)
+        if y >= height {
+            return None;
+        }
+        let start = (y as usize).checked_mul(width as usize)?;
+        Some(start..start.checked_add(width as usize)?)
     }
 
     /// Populate this image's YUV (and alpha, if present on `rgb`) planes by

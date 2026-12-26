@@ -178,11 +178,15 @@ impl Decoder<'_> {
             if let Some(grid) = grid {
                 let range = tiles.info(category).range();
                 let index = position - range.start;
-                let tiles = tiles.list.get(range).ok_or(FAILED)?;
-                if index == 0 {
-                    allocate_target(target, &tiles[0], grid, has_color, diag)?;
+                let tiles = tiles.list.get_mut(range).ok_or(FAILED)?;
+                let result = match index {
+                    0 => allocate_target(target, &tiles[0], grid, has_color, diag),
+                    _ => Ok(()),
                 }
-                copy_tile(target, tiles, index, grid, diag)?;
+                .and_then(|()| copy_tile(target, tiles, index, grid, diag));
+                // The next tile can have the same codec, which then replaces these planes.
+                tiles[index].image.free_planes(AVIF_PLANES_ALL);
+                result?;
             } else {
                 move_planes(target, &mut tiles.list[position], diag)?;
             }

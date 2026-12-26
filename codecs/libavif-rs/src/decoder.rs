@@ -139,6 +139,8 @@ impl Shared {
     fn reset_image(&mut self) -> Result<(), avifResult> {
         // SAFETY: as for `image`.
         let image = unsafe { &mut (*self.0).image };
+        // Its planes can belong to a codec that is gone now.
+        *image = None;
         *image = Some(try_box(Image::default()).ok_or(AVIF_RESULT_OUT_OF_MEMORY)?);
         Ok(())
     }

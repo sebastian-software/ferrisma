@@ -29,7 +29,8 @@ pub struct PlaneMut<'a, T> {
 impl Image {
     /// The selected rows of all planes that are allocated.
     ///
-    /// With 4:2:0, the first row must have an even number, unless there are no rows.
+    /// With 4:2:0, the start of the range must be even, and the end must be even or
+    /// [`height`](Self::height), unless there are no rows.
     pub fn rows_mut(&mut self, rows: Range<u32>) -> Result<ImageRowsMut<'_>> {
         if rows.start > rows.end || rows.end > self.height() {
             return Err(Error::invalid_argument("the range of rows is not valid"));
@@ -221,10 +222,10 @@ mod tests {
     }
 
     #[test]
-    fn rows_must_be_in_the_image_and_start_with_a_row_of_chroma() {
+    fn rows_must_be_in_the_image_and_have_whole_rows_of_chroma() {
         let mut image = image(8, PixelFormat::Yuv420, Planes::YUV);
         #[allow(clippy::reversed_empty_ranges)]
-        for rows in [0..8, 8..8, 1..3, 4..2] {
+        for rows in [0..8, 8..8, 1..3, 0..3, 4..2] {
             assert!(image.rows_mut(rows).is_err());
         }
         for rows in [3, 8] {

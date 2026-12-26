@@ -430,6 +430,13 @@ mod tests {
                 assert_eq!(sample(decoder, Channel::Y, x, 59), color);
                 assert_eq!(sample(decoder, Channel::A, x, 59), alpha);
             }
+            // A codec can have several tiles, so no tile keeps the planes of the codec.
+            for tile in &(*decoder).data.as_ref().unwrap().tiles.list {
+                assert_eq!(tile.image.size(), (64, 64));
+                assert!(Channel::ALL
+                    .iter()
+                    .all(|&channel| !tile.image.has_plane(channel)));
+            }
         });
     }
 

@@ -552,7 +552,8 @@ impl Image {
     }
 
     /// Copies either the planes with color or the one with alpha to a position in this
-    /// image. Samples beyond its right and bottom edge are dropped.
+    /// image. Samples beyond its right and bottom edge are dropped. After an error, the image
+    /// is as before.
     pub fn copy_from(
         &mut self,
         source: &Self,
@@ -580,14 +581,22 @@ impl Image {
             ..header
         };
         let mut targets = self.samples_mut();
+        let shift = |channel: Channel| match channel.is_chroma() {
+            true => header.chroma_shift(),
+            false => (0, 0),
+        };
+        let can_copy = |&channel: &Channel| {
+            let (shift_x, shift_y) = shift(channel);
+            x.is_multiple_of(1 << shift_x)
+                && y.is_multiple_of(1 << shift_y)
+                && source.plane(channel).is_some()
+                && targets[channel as usize].is_some()
+        };
+        if !channels.iter().all(can_copy) {
+            return Err(INTERNAL_ERROR);
+        }
         for &channel in channels {
-            let (shift_x, shift_y) = match channel.is_chroma() {
-                true => header.chroma_shift(),
-                false => (0, 0),
-            };
-            if !x.is_multiple_of(1 << shift_x) || !y.is_multiple_of(1 << shift_y) {
-                return Err(INTERNAL_ERROR);
-            }
+            let (shift_x, shift_y) = shift(channel);
             let (x, y) = ((x >> shift_x) as usize, (y >> shift_y) as usize);
             let (stride, _) = header.plane_size(channel);
             let (width, height) = part.plane_size(channel);
@@ -798,6 +807,9 @@ mod tests {
         assert_eq!(copy(&tile, 2, 2), Ok(()));
         // This is directly after the last column.
         assert_eq!(copy(&tile, 4, 0), Ok(()));
+        let mut without_chroma = image(2, 2, 8, YUV420, 3);
+        without_chroma.planes[Channel::V as usize] = None;
+        assert_eq!(copy(&without_chroma, 0, 0), Err(INTERNAL_ERROR));
         for (x, y) in [(5, 0), (0, 5), (1, 0), (0, 1)] {
             assert_eq!(copy(&tile, x, y), Err(INTERNAL_ERROR));
         }
@@ -810,6 +822,10 @@ mod tests {
         }
         let all = target.copy_from(&tile, 0, 0, AVIF_PLANES_ALL);
         assert_eq!(all, Err(INTERNAL_ERROR));
+        // The errors did not change any samples.
+        let luma = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 1, 2, 12, 13, 3, 4];
+        assert_eq!(samples(&target, Channel::Y), luma);
+        assert_eq!(samples(&target, Channel::U), [50, 51, 52, 51]);
     }
 
     /// The image has planes with padding that has no values, like those of a codec.
