@@ -7,7 +7,7 @@
 use crate::codec_aom::{avifCodecCreateAOM, avifCodecVersionAOM};
 use crate::codec_dav1d::{avifCodecCreateDav1d, avifCodecVersionDav1d};
 use crate::exif::{self, InvalidExif};
-use crate::mem::{avifAlloc, avifCalloc, avifFree};
+use crate::mem::{avifAlloc, avifFree};
 use crate::plane::{InputPlane, OutputPlane, PlaneLayout, Planes};
 use crate::raw_diag::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
 use crate::rawdata::{avifRWDataFree, avifRWDataSet, slice_from_raw};
@@ -208,53 +208,6 @@ pub unsafe fn avifImageCopySamples(
         c += 1;
     }
 }
-unsafe fn avifImageCopyProperties(
-    dstImage: *mut avifImage,
-    srcImage: *const avifImage,
-) -> avifResult {
-    let mut i: usize = 0;
-    while i < (*dstImage).numProperties {
-        avifRWDataFree(&mut (*(*dstImage).properties.add(i)).boxPayload);
-        i = i.wrapping_add(1);
-    }
-    avifFree((*dstImage).properties as *mut core::ffi::c_void);
-    (*dstImage).properties = core::ptr::null_mut();
-    (*dstImage).numProperties = 0;
-    if (*srcImage).numProperties != 0 {
-        (*dstImage).properties = avifCalloc(
-            (*srcImage).numProperties,
-            size_of::<avifImageItemProperty>(),
-        ) as *mut avifImageItemProperty;
-        if (*dstImage).properties.is_null() {
-            return AVIF_RESULT_OUT_OF_MEMORY;
-        }
-        (*dstImage).numProperties = (*srcImage).numProperties;
-        let mut i_0: usize = 0;
-        while i_0 < (*srcImage).numProperties {
-            memcpy(
-                (*(*dstImage).properties.add(i_0)).boxtype.as_mut_ptr() as *mut core::ffi::c_void,
-                (*(*srcImage).properties.add(i_0)).boxtype.as_mut_ptr() as *const core::ffi::c_void,
-                size_of::<[u8; 4]>(),
-            );
-            memcpy(
-                (*(*dstImage).properties.add(i_0)).usertype.as_mut_ptr() as *mut core::ffi::c_void,
-                (*(*srcImage).properties.add(i_0)).usertype.as_mut_ptr()
-                    as *const core::ffi::c_void,
-                size_of::<[u8; 16]>(),
-            );
-            let result__: avifResult = avifRWDataSet(
-                &mut (*(*dstImage).properties.add(i_0)).boxPayload,
-                (*(*srcImage).properties.add(i_0)).boxPayload.data,
-                (*(*srcImage).properties.add(i_0)).boxPayload.size,
-            ) as avifResult;
-            if result__ != AVIF_RESULT_OK {
-                return result__;
-            }
-            i_0 = i_0.wrapping_add(1);
-        }
-    }
-    AVIF_RESULT_OK
-}
 pub unsafe fn avifImageCopy(
     dstImage: *mut avifImage,
     srcImage: *const avifImage,
@@ -283,10 +236,6 @@ pub unsafe fn avifImageCopy(
     if result___1 != AVIF_RESULT_OK {
         return result___1;
     }
-    let result___2: avifResult = avifImageCopyProperties(dstImage, srcImage);
-    if result___2 != AVIF_RESULT_OK {
-        return result___2;
-    }
     if planes & AVIF_PLANES_YUV != 0
         && !((*srcImage).yuvPlanes[AVIF_CHAN_Y as i32 as usize]).is_null()
     {
@@ -308,68 +257,6 @@ pub unsafe fn avifImageCopy(
         }
     }
     avifImageCopySamples(dstImage, srcImage, planes);
-    if !(*srcImage).gainMap.is_null() {
-        if (*dstImage).gainMap.is_null() {
-            (*dstImage).gainMap = avifGainMapCreate();
-            if (*dstImage).gainMap.is_null() {
-                return AVIF_RESULT_OUT_OF_MEMORY;
-            }
-        }
-        let mut c: i32 = 0;
-        while c < 3 {
-            (*(*dstImage).gainMap).gainMapMin[c as usize] =
-                (*(*srcImage).gainMap).gainMapMin[c as usize];
-            (*(*dstImage).gainMap).gainMapMax[c as usize] =
-                (*(*srcImage).gainMap).gainMapMax[c as usize];
-            (*(*dstImage).gainMap).gainMapGamma[c as usize] =
-                (*(*srcImage).gainMap).gainMapGamma[c as usize];
-            (*(*dstImage).gainMap).baseOffset[c as usize] =
-                (*(*srcImage).gainMap).baseOffset[c as usize];
-            (*(*dstImage).gainMap).alternateOffset[c as usize] =
-                (*(*srcImage).gainMap).alternateOffset[c as usize];
-            c += 1;
-        }
-        (*(*dstImage).gainMap).baseHdrHeadroom = (*(*srcImage).gainMap).baseHdrHeadroom;
-        (*(*dstImage).gainMap).alternateHdrHeadroom = (*(*srcImage).gainMap).alternateHdrHeadroom;
-        (*(*dstImage).gainMap).useBaseColorSpace = (*(*srcImage).gainMap).useBaseColorSpace;
-        let result___3: avifResult = avifRWDataSet(
-            &mut (*(*dstImage).gainMap).altICC,
-            (*(*srcImage).gainMap).altICC.data,
-            (*(*srcImage).gainMap).altICC.size,
-        );
-        if result___3 != AVIF_RESULT_OK {
-            return result___3;
-        }
-        (*(*dstImage).gainMap).altColorPrimaries = (*(*srcImage).gainMap).altColorPrimaries;
-        (*(*dstImage).gainMap).altTransferCharacteristics =
-            (*(*srcImage).gainMap).altTransferCharacteristics;
-        (*(*dstImage).gainMap).altMatrixCoefficients = (*(*srcImage).gainMap).altMatrixCoefficients;
-        (*(*dstImage).gainMap).altDepth = (*(*srcImage).gainMap).altDepth;
-        (*(*dstImage).gainMap).altPlaneCount = (*(*srcImage).gainMap).altPlaneCount;
-        (*(*dstImage).gainMap).altCLLI = (*(*srcImage).gainMap).altCLLI;
-        if !((*(*srcImage).gainMap).image).is_null() {
-            if (*(*dstImage).gainMap).image.is_null() {
-                (*(*dstImage).gainMap).image = avifImageCreateEmpty() as *mut avifImage;
-                if (*(*dstImage).gainMap).image.is_null() {
-                    return AVIF_RESULT_OUT_OF_MEMORY;
-                }
-            }
-            let result___4: avifResult = avifImageCopy(
-                (*(*dstImage).gainMap).image as *mut avifImage,
-                (*(*srcImage).gainMap).image,
-                planes,
-            );
-            if result___4 != AVIF_RESULT_OK {
-                return result___4;
-            }
-        } else if !((*(*dstImage).gainMap).image).is_null() {
-            avifImageDestroy((*(*dstImage).gainMap).image as *mut avifImage);
-            (*(*dstImage).gainMap).image = core::ptr::null_mut();
-        }
-    } else if !(*dstImage).gainMap.is_null() {
-        avifGainMapDestroy((*dstImage).gainMap);
-        (*dstImage).gainMap = core::ptr::null_mut();
-    }
     AVIF_RESULT_OK
 }
 pub unsafe fn avifImageSetViewRect(
@@ -438,21 +325,10 @@ pub unsafe fn avifImageSetViewRect(
     AVIF_RESULT_OK
 }
 pub unsafe fn avifImageDestroy(image: *mut avifImage) {
-    if !(*image).gainMap.is_null() {
-        avifGainMapDestroy((*image).gainMap);
-    }
     avifImageFreePlanes(image, AVIF_PLANES_ALL);
     avifRWDataFree(&mut (*image).icc);
     avifRWDataFree(&mut (*image).exif);
     avifRWDataFree(&mut (*image).xmp);
-    let mut i: usize = 0;
-    while i < (*image).numProperties {
-        avifRWDataFree(&mut (*(*image).properties.add(i)).boxPayload);
-        i = i.wrapping_add(1);
-    }
-    avifFree((*image).properties as *mut core::ffi::c_void);
-    (*image).properties = core::ptr::null_mut();
-    (*image).numProperties = 0;
     avifFree(image as *mut core::ffi::c_void);
 }
 pub unsafe fn avifImageSetProfileICC(
@@ -501,62 +377,6 @@ pub unsafe fn avifImageSetMetadataXMP(
     xmpSize: usize,
 ) -> avifResult {
     avifRWDataSet(&mut (*image).xmp, xmp, xmpSize)
-}
-pub unsafe fn avifImagePushProperty(
-    image: *mut avifImage,
-    boxtype: *const u8,
-    usertype: *const u8,
-    boxPayload: *const u8,
-    boxPayloadSize: usize,
-) -> avifResult {
-    if (*image).numProperties
-        >= (18446744073709551615_usize).wrapping_div(size_of::<avifImageItemProperty>())
-    {
-        return AVIF_RESULT_INVALID_ARGUMENT;
-    }
-    let numProperties: usize = (*image).numProperties.wrapping_add(1_usize);
-    let properties: *mut avifImageItemProperty =
-        avifAlloc(numProperties.wrapping_mul(size_of::<avifImageItemProperty>()))
-            as *mut avifImageItemProperty;
-    if properties.is_null() {
-        return AVIF_RESULT_OUT_OF_MEMORY;
-    }
-    if (*image).numProperties != 0 {
-        memcpy(
-            properties as *mut core::ffi::c_void,
-            (*image).properties as *const core::ffi::c_void,
-            (*image)
-                .numProperties
-                .wrapping_mul(size_of::<avifImageItemProperty>()),
-        );
-    }
-    avifFree((*image).properties as *mut core::ffi::c_void);
-    (*image).properties = properties;
-    (*image).numProperties = numProperties;
-    let property: *mut avifImageItemProperty = (*image)
-        .properties
-        .add((*image).numProperties.wrapping_sub(1));
-    memset(
-        property as *mut core::ffi::c_void,
-        0,
-        size_of::<avifImageItemProperty>(),
-    );
-    memcpy(
-        (*property).boxtype.as_mut_ptr() as *mut core::ffi::c_void,
-        boxtype as *const core::ffi::c_void,
-        size_of::<[u8; 4]>(),
-    );
-    memcpy(
-        (*property).usertype.as_mut_ptr() as *mut core::ffi::c_void,
-        usertype as *const core::ffi::c_void,
-        size_of::<[u8; 16]>(),
-    );
-    let result__: avifResult =
-        avifRWDataSet(&mut (*property).boxPayload, boxPayload, boxPayloadSize);
-    if result__ != AVIF_RESULT_OK {
-        return result__;
-    }
-    AVIF_RESULT_OK
 }
 pub unsafe fn avifImageAllocatePlanes(
     image: *mut avifImage,
@@ -1339,43 +1159,4 @@ pub unsafe fn avifCodecVersions(outBuffer: *mut core::ffi::c_char) {
         append(&mut writePos, &mut remainingLen, c":".as_ptr());
         append(&mut writePos, &mut remainingLen, (codec.version)());
     }
-}
-pub unsafe fn avifGainMapCreate() -> *mut avifGainMap {
-    let gainMap: *mut avifGainMap = avifAlloc(size_of::<avifGainMap>()) as *mut avifGainMap;
-    if gainMap.is_null() {
-        return core::ptr::null_mut();
-    }
-    avifGainMapSetDefaults(gainMap);
-    gainMap
-}
-pub unsafe fn avifGainMapSetDefaults(gainMap: *mut avifGainMap) {
-    memset(
-        gainMap as *mut core::ffi::c_void,
-        0,
-        size_of::<avifGainMap>(),
-    );
-    (*gainMap).altColorPrimaries = AVIF_COLOR_PRIMARIES_UNSPECIFIED;
-    (*gainMap).altTransferCharacteristics = AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED;
-    (*gainMap).altMatrixCoefficients = AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED;
-    (*gainMap).altYUVRange = AVIF_RANGE_FULL;
-    (*gainMap).useBaseColorSpace = AVIF_TRUE;
-    let mut i: i32 = 0;
-    while i < 3 {
-        (*gainMap).gainMapMin[i as usize].d = 1;
-        (*gainMap).gainMapMax[i as usize].d = 1;
-        (*gainMap).gainMapGamma[i as usize].n = 1;
-        (*gainMap).gainMapGamma[i as usize].d = 1;
-        (*gainMap).baseOffset[i as usize].d = 1;
-        (*gainMap).alternateOffset[i as usize].d = 1;
-        i += 1;
-    }
-    (*gainMap).baseHdrHeadroom.d = 1;
-    (*gainMap).alternateHdrHeadroom.d = 1;
-}
-pub unsafe fn avifGainMapDestroy(gainMap: *mut avifGainMap) {
-    if !(*gainMap).image.is_null() {
-        avifImageDestroy((*gainMap).image as *mut avifImage);
-    }
-    avifRWDataFree(&mut (*gainMap).altICC);
-    avifFree(gainMap as *mut core::ffi::c_void);
 }

@@ -14,15 +14,13 @@
 use core::ffi::CStr;
 
 use crate::avif::{avifCodecSpecificOptionsClear, avifCropRectFromCleanApertureBox};
-use crate::boxes::Nclx;
-use crate::cells::{padded, Cells, TransformInput};
 use crate::codec::{can_encode, Codec, EncodeOutput, EncodedSamples, ImageSettings};
 use crate::image::ImageBox;
 use crate::input::SharedDiagnostics;
 use crate::obu::parse_sequence_header;
 use crate::payloads;
-use crate::source::{GainMapView, ImageView};
-use crate::tiles::{is_alpha, is_transform_input, Grid};
+use crate::source::ImageView;
+use crate::tiles::is_alpha;
 use crate::types::*;
 use crate::utils::push;
 
@@ -31,17 +29,12 @@ pub(crate) struct EncoderData {
     /// The item with the ID `n` is at the index `n - 1`.
     pub items: Vec<Item>,
     pub primary_item: Option<u32>,
-    /// The items of which a reader shall show the first one that it supports
-    pub alternatives: Vec<u32>,
     /// The highest ID of an item or a group
     pub last_id: u32,
     /// The durations of the images in timescales
     pub durations: Vec<u64>,
-    /// The metadata of the first image. For a grid, this is the first cell.
+    /// The metadata of the first image
     pub metadata: ImageBox,
-    /// The metadata of the image to which a gain map leads
-    pub alternate_metadata: ImageBox,
-    pub gain_map_size: usize,
     has_alpha: bool,
     /// Whether the caller has promised that there is only one image
     is_single_image: bool,
@@ -56,18 +49,12 @@ pub(crate) struct Item {
     pub name: &'static CStr,
     pub category: avifItemCategory,
     pub content: Content,
-    /// Only for the type `grid`
-    pub grid: Option<Grid>,
-    /// Whether the item is only a part of another one
-    pub is_hidden: bool,
     pub reference: Option<Reference>,
-    /// The image that is computed from this one
-    pub derived_image: Option<u32>,
 }
 
 pub(crate) enum Content {
     Image(CodedImage),
-    /// Metadata, or how an image is derived from others
+    /// Metadata
     Payload(Vec<u8>),
 }
 
@@ -75,8 +62,6 @@ pub(crate) enum Content {
 pub(crate) struct CodedImage {
     pub codec: Codec,
     pub output: EncodeOutput,
-    /// The index of the cell of a grid
-    pub cell: usize,
     /// How many layers there are besides the first one
     pub extra_layer_count: u32,
 }
@@ -120,12 +105,9 @@ impl EncoderData {
         Ok(Self {
             items: Vec::new(),
             primary_item: None,
-            alternatives: Vec::new(),
             last_id: 0,
             durations: Vec::new(),
             metadata: ImageBox::empty()?,
-            alternate_metadata: ImageBox::empty()?,
-            gain_map_size: 0,
             has_alpha: false,
             is_single_image: false,
             last_settings: None,
@@ -154,10 +136,7 @@ impl EncoderData {
             name,
             category,
             content,
-            grid: None,
-            is_hidden: false,
             reference: None,
-            derived_image: None,
         };
         let item = push(&mut self.items, item)?;
         self.last_id = id;
@@ -183,7 +162,6 @@ struct Settings {
     fixed: FixedSettings,
     quality: i32,
     quality_alpha: i32,
-    quality_gain_map: i32,
     quantizers: Quantizers,
     quantizers_alpha: Quantizers,
     tile_rows_log2: i32,
@@ -201,7 +179,6 @@ struct FixedSettings {
     timescale: u64,
     repetition_count: i32,
     extra_layer_count: u32,
-    recipe: avifSampleTransformRecipe,
     width: u32,
     height: u32,
 }
@@ -212,10 +189,6 @@ struct Quantizers {
     max: i32,
 }
 
-const LOSSLESS: Quantizers = Quantizers {
-    min: AVIF_QUANTIZER_LOSSLESS,
-    max: AVIF_QUANTIZER_LOSSLESS,
-};
 const ALL_QUANTIZERS: Quantizers = Quantizers {
     min: AVIF_QUANTIZER_BEST_QUALITY,
     max: AVIF_QUANTIZER_WORST_QUALITY,
@@ -231,7 +204,6 @@ impl FixedSettings {
             timescale: encoder.timescale,
             repetition_count: encoder.repetitionCount,
             extra_layer_count: encoder.extraLayerCount,
-            recipe: encoder.sampleTransformRecipe,
             width: encoder.width,
             height: encoder.height,
         }
@@ -259,10 +231,6 @@ impl Settings {
             AVIF_QUALITY_DEFAULT if quantizers_alpha == ALL_QUANTIZERS => quality,
             quality_alpha => resolve_quality(quality_alpha, quantizers_alpha),
         };
-        let quality_gain_map = match encoder.qualityGainMap {
-            AVIF_QUALITY_DEFAULT => quality,
-            quality_gain_map => resolve_quality(quality_gain_map, ALL_QUANTIZERS),
-        };
         let (tile_rows_log2, tile_columns_log2) = if encoder.autoTiling != 0 {
             tile_configuration(8, width, height)
         } else {
@@ -275,7 +243,6 @@ impl Settings {
             fixed: FixedSettings::new(encoder),
             quality,
             quality_alpha,
-            quality_gain_map,
             quantizers,
             quantizers_alpha,
             tile_rows_log2,
@@ -330,18 +297,10 @@ impl Settings {
     }
 
     fn quality_of(&self, category: avifItemCategory) -> i32 {
-        match category {
-            AVIF_ITEM_GAIN_MAP => self.quality_gain_map,
-            category if is_alpha(category) => self.quality_alpha,
-            _ => self.quality,
-        }
-    }
-
-    fn quantizers_of(&mut self, category: avifItemCategory) -> &mut Quantizers {
         if is_alpha(category) {
-            &mut self.quantizers_alpha
+            self.quality_alpha
         } else {
-            &mut self.quantizers
+            self.quality
         }
     }
 }
@@ -387,12 +346,10 @@ pub(crate) fn tile_configuration(threads: i32, width: u32, height: u32) -> (i32,
 
 /// The error for an item that a codec cannot encode.
 pub(crate) fn encode_error(category: avifItemCategory) -> avifResult {
-    match category {
-        AVIF_ITEM_GAIN_MAP => AVIF_RESULT_ENCODE_GAIN_MAP_FAILED,
-        AVIF_ITEM_SAMPLE_TRANSFORM => AVIF_RESULT_ENCODE_SAMPLE_TRANSFORM_FAILED,
-        category if is_transform_input(category) => AVIF_RESULT_ENCODE_SAMPLE_TRANSFORM_FAILED,
-        category if is_alpha(category) => AVIF_RESULT_ENCODE_ALPHA_FAILED,
-        _ => AVIF_RESULT_ENCODE_COLOR_FAILED,
+    if is_alpha(category) {
+        AVIF_RESULT_ENCODE_ALPHA_FAILED
+    } else {
+        AVIF_RESULT_ENCODE_COLOR_FAILED
     }
 }
 
@@ -404,19 +361,6 @@ impl Shared {
     fn settings(&self, size: (u32, u32)) -> Settings {
         // SAFETY: `Encoder::from_raw` guarantees it.
         Settings::new(unsafe { &*self.0 }, size)
-    }
-
-    fn set_quantizers(&mut self, category: avifItemCategory, quantizers: Quantizers) {
-        // SAFETY: `Encoder::from_raw` guarantees it.
-        unsafe {
-            if is_alpha(category) {
-                (*self.0).minQuantizerAlpha = quantizers.min;
-                (*self.0).maxQuantizerAlpha = quantizers.max;
-            } else {
-                (*self.0).minQuantizer = quantizers.min;
-                (*self.0).maxQuantizer = quantizers.max;
-            }
-        }
     }
 
     fn codec_options(&self) -> *mut avifCodecSpecificOptions {
@@ -444,7 +388,7 @@ pub(crate) struct Encoder<'a> {
 }
 
 impl<'a> Encoder<'a> {
-    /// `size` is that of the first cell of the image.
+    /// `size` is that of the image.
     ///
     /// # Safety
     ///
@@ -466,24 +410,24 @@ impl<'a> Encoder<'a> {
     /// Encodes an image. It is the first one, the next one of a sequence, or the next layer.
     pub fn add_image(
         &mut self,
-        cells: &Cells,
+        image: ImageView,
         duration: u64,
         flags: avifAddImageFlags,
     ) -> Result<(), avifResult> {
-        let (gain_maps, changes) = self.prepare(cells, flags)?;
-        self.encode(cells, gain_maps.as_ref(), flags, changes)?;
+        let changes = self.prepare(image, flags)?;
+        self.encode(image, flags, changes)?;
         push(&mut self.data.durations, duration.max(1))?;
         self.shared.clear_codec_options();
         Ok(())
     }
 
-    /// Checks an image, and creates the items for the first one. Returns the gain maps and
-    /// what is different from the settings of the last image.
-    fn prepare<'b>(
+    /// Checks an image, and creates the items for the first one. Returns what is different from
+    /// the settings of the last image.
+    fn prepare(
         &mut self,
-        cells: &Cells<'b>,
+        image: ImageView,
         flags: avifAddImageFlags,
-    ) -> Result<(Option<Cells<'b>>, avifEncoderChanges), avifResult> {
+    ) -> Result<avifEncoderChanges, avifResult> {
         let fixed = self.settings.fixed;
         if !can_encode(fixed.codec_choice) {
             return Err(AVIF_RESULT_NO_CODEC_AVAILABLE);
@@ -495,7 +439,7 @@ impl<'a> Encoder<'a> {
             ));
             return Err(AVIF_RESULT_INVALID_ARGUMENT);
         }
-        let gain_maps = self.check_cells(cells)?;
+        self.check_image(image)?;
 
         if self.data.is_single_image {
             return Err(AVIF_RESULT_ENCODE_COLOR_FAILED);
@@ -516,9 +460,9 @@ impl<'a> Encoder<'a> {
         self.data.last_settings = Some(self.settings);
 
         if is_first {
-            self.create_items(cells, gain_maps.as_ref(), flags)?;
+            self.create_items(image, flags)?;
         } else {
-            self.check_next_image(cells, gain_maps.is_some())?;
+            self.check_next_image(image)?;
         }
         if self.data.durations.len() == 1 {
             // It becomes a sequence, whose size has 16 bits in the file. An AV1 image can have
@@ -529,19 +473,18 @@ impl<'a> Encoder<'a> {
             }
         }
 
-        Ok((gain_maps, changes))
+        Ok(changes)
     }
 
     /// Encodes the parts of an image for all items.
     fn encode(
         &mut self,
-        cells: &Cells,
-        gain_maps: Option<&Cells>,
+        image: ImageView,
         mut flags: avifAddImageFlags,
-        mut changes: avifEncoderChanges,
+        changes: avifEncoderChanges,
     ) -> Result<(), avifResult> {
         for index in 0..self.data.items.len() {
-            self.encode_item(index, cells, gain_maps, flags, &mut changes)?;
+            self.encode_item(index, image, flags, changes)?;
             let output = self.data.items[index].coded_image();
             let output = output.filter(|_| index == 0).map(|image| &image.output);
             if output.is_some_and(|output| self.data.needs_alpha_keyframe(output, flags)) {
@@ -551,45 +494,38 @@ impl<'a> Encoder<'a> {
         Ok(())
     }
 
-    /// Checks an image, and returns its gain maps.
-    fn check_cells<'b>(&mut self, cells: &Cells<'b>) -> Result<Option<Cells<'b>>, avifResult> {
-        let first = cells.first();
-        let has_recipe = self.settings.fixed.recipe != AVIF_SAMPLE_TRANSFORM_NONE;
-        if !matches!(first.depth, 8 | 10 | 12) && !(first.depth == 16 && has_recipe) {
+    fn check_image(&mut self, image: ImageView) -> Result<(), avifResult> {
+        if !matches!(image.depth, 8 | 10 | 12) {
             return Err(AVIF_RESULT_UNSUPPORTED_DEPTH);
         }
-        if first.yuvFormat == AVIF_PIXEL_FORMAT_NONE {
+        if image.yuvFormat == AVIF_PIXEL_FORMAT_NONE {
             return Err(AVIF_RESULT_NO_YUV_FORMAT_SELECTED);
         }
-        let is_empty = |image: ImageView| image.width == 0 || image.height == 0;
-        if is_empty(first) || is_empty(cells.last()) {
+        let (width, height) = image.size();
+        if width == 0 || height == 0 {
             return Err(AVIF_RESULT_NO_CONTENT);
         }
-        self.check_size(cells)?;
-        cells.validate(&mut self.diag)?;
-
-        let gain_maps = cells.gain_maps(&mut self.diag)?;
-        if let Some(gain_maps) = &gain_maps {
-            let first = gain_maps.first();
-            // The sample transforms for more bits do not support gain maps.
-            if !matches!(first.depth, 8 | 10 | 12) {
-                return Err(AVIF_RESULT_UNSUPPORTED_DEPTH);
-            }
-            if first.yuvFormat == AVIF_PIXEL_FORMAT_NONE {
-                return Err(AVIF_RESULT_NO_YUV_FORMAT_SELECTED);
-            }
-            gain_maps.validate(&mut self.diag)?;
-            if first.colorPrimaries != AVIF_COLOR_PRIMARIES_UNSPECIFIED
-                || first.transferCharacteristics != AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED
-            {
-                self.diag.report(
-                    "the gain map image must have colorPrimaries = 2 and \
-                     transferCharacteristics = 2",
-                );
-                return Err(AVIF_RESULT_INVALID_ARGUMENT);
-            }
+        self.check_size(image)?;
+        if width > 65536 || height > 65536 {
+            // In C, a single image is a grid with one cell.
+            self.diag.report(format_args!(
+                "the first image cell has invalid dimensions for AV1 and AV2: {width}x{height}"
+            ));
+            return Err(AVIF_RESULT_INVALID_ARGUMENT);
         }
-        Ok(gain_maps)
+        // AV1 (Version 1.0.0 with Errata 1), Section 6.4.2. The matrix is in the `colr` box and
+        // not in the sequence header, but the rule applies anyway.
+        if image.matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_IDENTITY
+            && image.yuvFormat != AVIF_PIXEL_FORMAT_YUV444
+        {
+            self.diag
+                .report("subsampling must be 0 (4:4:4) with identity matrix coefficients");
+            return Err(AVIF_RESULT_INVALID_ARGUMENT);
+        }
+        if !image.has_luma() {
+            return Err(AVIF_RESULT_NO_CONTENT);
+        }
+        Ok(())
     }
 
     /// Checks the size of an image.
@@ -597,10 +533,9 @@ impl<'a> Encoder<'a> {
     /// Only the layers of an image can have different sizes, and there are two ways to make
     /// them: either the codec scales large images, or the caller sets the size of the last
     /// layer and gives smaller images before it. An encoder can use only one of them.
-    fn check_size(&mut self, cells: &Cells) -> Result<(), avifResult> {
+    fn check_size(&mut self, image: ImageView) -> Result<(), avifResult> {
         const INVALID: avifResult = AVIF_RESULT_INVALID_ARGUMENT;
         const INCOMPATIBLE: avifResult = AVIF_RESULT_INCOMPATIBLE_IMAGE;
-        const NOT_IMPLEMENTED: avifResult = AVIF_RESULT_NOT_IMPLEMENTED;
 
         let Self {
             settings:
@@ -618,7 +553,6 @@ impl<'a> Encoder<'a> {
             vertical,
         } = *scaling_mode;
         let is_scaled = horizontal.n != horizontal.d || vertical.n != vertical.d;
-        let first = cells.first();
         let is_first = data.items.is_empty();
         // The AV1 Image File Format Specification v1.2.0, Section 2.2.2 requires that the size
         // of the last layer is that in the `ispe` box.
@@ -629,7 +563,7 @@ impl<'a> Encoder<'a> {
             if is_first {
                 return Ok(());
             }
-            if first.size() != data.metadata.view().size() {
+            if image.size() != data.metadata.view().size() {
                 diag.report(
                     "All images must have the same width/height unless avifEncoder.width/height \
                      is set",
@@ -653,23 +587,11 @@ impl<'a> Encoder<'a> {
             );
             return Err(INVALID);
         }
-        if cells.is_grid() {
-            diag.report("avifEncoder.width/height cannot be set with grid images");
-            return Err(NOT_IMPLEMENTED);
-        }
         if is_scaled {
             diag.report(
                 "avifEncoder.width/height cannot be set together with encoder->scalingMode",
             );
             return Err(INVALID);
-        }
-        if fixed.recipe != AVIF_SAMPLE_TRANSFORM_NONE {
-            diag.report("avifEncoder.width/height cannot be set with sample transforms");
-            return Err(NOT_IMPLEMENTED);
-        }
-        if first.gain_map_image().is_some() {
-            diag.report("avifEncoder.width/height cannot be set with gain maps");
-            return Err(NOT_IMPLEMENTED);
         }
         if fixed.extra_layer_count == 0 {
             diag.report(
@@ -678,23 +600,23 @@ impl<'a> Encoder<'a> {
             return Err(INVALID);
         }
         // Codecs do not support that a layer is larger than the next one.
-        if width < first.width || height < first.height {
+        if width < image.width || height < image.height {
             diag.report(format_args!(
                 "avifEncoder.width/height {width}x{height} must be at least the coded image size \
                  {}x{}",
-                first.width, first.height
+                image.width, image.height
             ));
             return Err(INCOMPATIBLE);
         }
-        if is_last_layer && (width, height) != first.size() {
+        if is_last_layer && (width, height) != image.size() {
             diag.report(format_args!(
                 "avifEncoder.width/height {width}x{height} must exactly match the coded size \
                  {}x{} of the last layer",
-                first.width, first.height
+                image.width, image.height
             ));
             return Err(INCOMPATIBLE);
         }
-        if let Some(clean_aperture) = first.transforms().clean_aperture {
+        if let Some(clean_aperture) = image.transforms().clean_aperture {
             let mut rect = avifCropRect {
                 x: 0,
                 y: 0,
@@ -715,7 +637,7 @@ impl<'a> Encoder<'a> {
                 return Err(INVALID);
             }
         }
-        if !is_first && first.transforms() != data.metadata.view().transforms() {
+        if !is_first && image.transforms() != data.metadata.view().transforms() {
             diag.report(
                 "When avifEncoder.width/height is set, 'pasp', 'clap', 'irot' and 'imir' must \
                  match across layers",
@@ -726,15 +648,9 @@ impl<'a> Encoder<'a> {
     }
 
     /// Checks an image after the first one.
-    fn check_next_image(&mut self, cells: &Cells, has_gain_map: bool) -> Result<(), avifResult> {
-        if has_gain_map {
-            self.diag
-                .report("gain maps are not supported for image sequences or layered images");
-            return Err(AVIF_RESULT_NOT_IMPLEMENTED);
-        }
+    fn check_next_image(&mut self, image: ImageView) -> Result<(), avifResult> {
         // The file has only one place for these properties. If the first image had alpha, even
         // without transparent samples, all others must have it too.
-        let image = cells.first();
         let first = self.data.metadata.view();
         if image.depth != first.depth
             || image.yuvFormat != first.yuvFormat
@@ -745,74 +661,32 @@ impl<'a> Encoder<'a> {
         {
             return Err(AVIF_RESULT_INCOMPATIBLE_IMAGE);
         }
-        // The C code reads after the end of the array here.
-        let mut images = self.data.items.iter().filter_map(Item::coded_image);
-        if images.any(|image| image.cell >= cells.images().len()) {
-            return Err(AVIF_RESULT_INVALID_IMAGE_GRID);
-        }
         Ok(())
     }
 
     /// Creates all items for the first image.
     fn create_items(
         &mut self,
-        cells: &Cells,
-        gain_maps: Option<&Cells>,
+        image: ImageView,
         flags: avifAddImageFlags,
     ) -> Result<(), avifResult> {
         let fixed = self.settings.fixed;
-        let first = cells.first();
-        let grid = cells.grid();
-        let EncoderData {
-            metadata,
-            alternate_metadata,
-            ..
-        } = self.data;
-        metadata.copy_metadata(first)?;
+        self.data.metadata.copy_metadata(image)?;
         if fixed.has_size() {
-            metadata.set_layout(fixed.width, fixed.height, first.depth);
-        }
-        if let Some(gain_map) = metadata.view().gain_map().filter(|_| gain_maps.is_some()) {
-            set_alternate_metadata(alternate_metadata, metadata.view(), gain_map, &grid)?;
+            let metadata = &mut self.data.metadata;
+            metadata.set_layout(fixed.width, fixed.height, image.depth);
         }
 
-        let color = self.add_image_items(&grid, AVIF_ITEM_COLOR)?;
+        let color = self.add_image_item(AVIF_ITEM_COLOR)?;
         self.data.primary_item = Some(color);
-        self.data.has_alpha = first.has_alpha();
+        self.data.has_alpha = image.has_alpha();
         if self.data.has_alpha && flags & AVIF_ADD_IMAGE_FLAG_SINGLE != 0 {
             // Without an alpha plane in the file, the image is opaque too. In a sequence, a
             // later image could have transparent samples.
-            self.data.has_alpha = cells.images().iter().any(|image| !image.is_opaque());
+            self.data.has_alpha = !image.is_opaque();
         }
         if self.data.has_alpha {
-            self.add_alpha_items(&grid, AVIF_ITEM_ALPHA, color)?;
-        }
-
-        if let (Some(gain_maps), Some(gain_map)) = (gain_maps, first.gain_map()) {
-            let payload = payloads::tone_mapped_image(gain_map, &mut self.diag)?;
-            // The item stands for an image with color, so it has that category.
-            let content = Content::Payload(payload);
-            let item = self
-                .data
-                .push_item(b"tmap", c"GMap", AVIF_ITEM_COLOR, content)?;
-            let tone_mapped = item.id;
-            self.add_derived_image(tone_mapped, color)?;
-            let gain_map = self.add_image_items(&gain_maps.grid(), AVIF_ITEM_GAIN_MAP)?;
-            self.set_second_input(tone_mapped, gain_map);
-        }
-
-        match fixed.recipe {
-            AVIF_SAMPLE_TRANSFORM_NONE => {}
-            AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B
-            | AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_4B
-            | AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_8B_OVERLAP_4B
-                if first.depth == 16 && first.gain_map().is_none() =>
-            {
-                self.add_sample_transform(&grid, color)?;
-            }
-            // Other depths are not supported. Together with a gain map, there would have to be
-            // two groups of alternatives.
-            _ => return Err(AVIF_RESULT_NOT_IMPLEMENTED),
+            self.add_alpha_item(color)?;
         }
 
         let mut push_metadata = |item_type, name, payload| -> Result<(), avifResult> {
@@ -826,64 +700,40 @@ impl<'a> Encoder<'a> {
             });
             Ok(())
         };
-        if !first.exif().is_empty() {
-            push_metadata(b"Exif", c"Exif", payloads::exif(first.exif())?)?;
+        if !image.exif().is_empty() {
+            push_metadata(b"Exif", c"Exif", payloads::exif(image.exif())?)?;
         }
-        if !first.xmp().is_empty() {
-            push_metadata(b"mime", c"XMP", crate::boxes::copy_bytes(first.xmp())?)?;
+        if !image.xmp().is_empty() {
+            push_metadata(b"mime", c"XMP", crate::boxes::copy_bytes(image.xmp())?)?;
         }
         Ok(())
     }
 
-    /// Adds the item of an image. If there is more than one cell, this is a grid, and the cells
-    /// have their own items.
-    fn add_image_items(
-        &mut self,
-        grid: &Grid,
-        category: avifItemCategory,
-    ) -> Result<u32, avifResult> {
-        let name = match category {
-            category if is_alpha(category) => c"Alpha",
-            AVIF_ITEM_GAIN_MAP => c"GMap",
-            category if is_transform_input(category) => c"SampleTransform",
-            _ => c"Color",
+    /// Adds the item of an image, and returns its ID.
+    fn add_image_item(&mut self, category: avifItemCategory) -> Result<u32, avifResult> {
+        let name = if is_alpha(category) {
+            c"Alpha"
+        } else {
+            c"Color"
         };
         let FixedSettings {
             codec_choice,
             extra_layer_count,
             ..
         } = self.settings.fixed;
-        let mut grid_id = None;
-        if grid.cell_count() > 1 {
-            let content = Content::Payload(payloads::image_grid(grid)?);
-            let item = self.data.push_item(b"grid", name, category, content)?;
-            item.grid = Some(*grid);
-            grid_id = Some(item.id);
-        }
-        for cell in 0..grid.cell_count() {
-            let options = self.shared.codec_options();
-            let content = Content::Image(CodedImage {
-                // SAFETY: the encoder destroys its items before the options.
-                codec: unsafe { Codec::for_encoding(codec_choice, options, &mut self.diag)? },
-                output: EncodeOutput::new()?,
-                cell,
-                extra_layer_count,
-            });
-            let item = self.data.push_item(b"av01", name, category, content)?;
-            item.derived_image = grid_id;
-            item.is_hidden = grid_id.is_some();
-        }
-        Ok(grid_id.unwrap_or(self.data.last_id))
+        let options = self.shared.codec_options();
+        let content = Content::Image(CodedImage {
+            // SAFETY: the encoder destroys its items before the options.
+            codec: unsafe { Codec::for_encoding(codec_choice, options, &mut self.diag)? },
+            output: EncodeOutput::new()?,
+            extra_layer_count,
+        });
+        Ok(self.data.push_item(b"av01", name, category, content)?.id)
     }
 
-    /// Adds the items with the alpha of the image `color`.
-    fn add_alpha_items(
-        &mut self,
-        grid: &Grid,
-        category: avifItemCategory,
-        color: u32,
-    ) -> Result<(), avifResult> {
-        let alpha = self.add_image_items(grid, category)?;
+    /// Adds the item with the alpha of the image `color`.
+    fn add_alpha_item(&mut self, color: u32) -> Result<(), avifResult> {
+        let alpha = self.add_image_item(AVIF_ITEM_ALPHA)?;
         self.data.item(alpha).reference = Some(Reference {
             kind: *b"auxl",
             to_id: color,
@@ -897,131 +747,30 @@ impl<'a> Encoder<'a> {
         Ok(())
     }
 
-    /// Makes `derived` an alternative to its first input.
-    fn add_derived_image(&mut self, derived: u32, input: u32) -> Result<(), avifResult> {
-        push(&mut self.data.alternatives, derived)?;
-        push(&mut self.data.alternatives, input)?;
-        self.data.item(input).derived_image = Some(derived);
-        Ok(())
-    }
-
-    /// The order of the inputs in the file is that of their IDs.
-    fn set_second_input(&mut self, derived: u32, input: u32) {
-        let input = self.data.item(input);
-        input.derived_image = Some(derived);
-        input.is_hidden = true;
-    }
-
-    /// Adds an image that is computed from two others, of which the first one is the primary
-    /// item. So decoders without support for it can show that one. The alpha has no such item.
-    fn add_sample_transform(&mut self, grid: &Grid, color: u32) -> Result<(), avifResult> {
-        let recipe = self.settings.fixed.recipe;
-        let content = Content::Payload(payloads::sample_transform(recipe)?);
-        let category = AVIF_ITEM_SAMPLE_TRANSFORM;
-        let item = self
-            .data
-            .push_item(b"sato", c"SampleTransform", category, content)?;
-        let transform = item.id;
-        self.add_derived_image(transform, color)?;
-        let second = self.add_image_items(grid, AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR)?;
-        self.set_second_input(transform, second);
-        if self.data.has_alpha {
-            self.add_alpha_items(grid, AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA, second)?;
-        }
-        Ok(())
-    }
-
-    /// Encodes the part of an image that belongs to an item. `changes` stays for the next item.
+    /// Encodes the part of an image that belongs to an item.
     fn encode_item(
         &mut self,
         index: usize,
-        cells: &Cells,
-        gain_maps: Option<&Cells>,
+        image: ImageView,
         flags: avifAddImageFlags,
-        changes: &mut avifEncoderChanges,
+        changes: avifEncoderChanges,
     ) -> Result<(), avifResult> {
-        let item = &self.data.items[index];
-        let Some(coded) = item.coded_image() else {
+        let item = &mut self.data.items[index];
+        let category = item.category;
+        let Content::Image(coded) = &mut item.content else {
             return Ok(());
         };
-        let (category, cell) = (item.category, coded.cell);
-        let cells = match category {
-            AVIF_ITEM_GAIN_MAP => gain_maps.ok_or(AVIF_RESULT_INTERNAL_ERROR)?,
-            _ => cells,
-        };
-        let mut image = cells.images()[cell];
-        let fixed = self.settings.fixed;
-        let mut quality = self.settings.quality_of(category);
-
-        // All cells need the same size, so those at the right and the bottom get more samples.
-        let first = cells.first();
-        let larger;
-        if image.size() != first.size() {
-            larger = padded(image, first.width, first.height)?;
-            image = larger.view();
-        }
-
-        let mut new_quantizers = None;
-        let transformed;
-        if fixed.recipe != AVIF_SAMPLE_TRANSFORM_NONE {
-            if matches!(category, AVIF_ITEM_COLOR | AVIF_ITEM_ALPHA)
-                && matches!(
-                    fixed.recipe,
-                    AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B
-                        | AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_4B
-                )
-            {
-                // The lower bits of a sample have no use if the upper bits are not exact.
-                quality = AVIF_QUALITY_LOSSLESS;
-                new_quantizers = Some(LOSSLESS);
-            }
-            let input = TransformInput {
-                recipe: fixed.recipe,
-                category,
-                planes: if is_alpha(category) {
-                    AVIF_PLANES_A
-                } else {
-                    AVIF_PLANES_YUV
-                },
-                is_lossless: quality == AVIF_QUALITY_LOSSLESS,
-            };
-            let items = &self.data.items;
-            let encoded_base = || {
-                let base = items
-                    .iter()
-                    .filter(|item| item.category == input.category_of_base())
-                    .filter_map(Item::coded_image)
-                    .find(|image| image.cell == cell);
-                Ok(&base.ok_or(AVIF_RESULT_INTERNAL_ERROR)?.output)
-            };
-            transformed = input.image(image, encoded_base, fixed.max_threads, &mut self.diag)?;
-            image = transformed.view();
-        }
-
-        // The codec reads the quantizers from the C structure.
-        let old_quantizers = *self.settings.quantizers_of(category);
-        if let Some(new_quantizers) = new_quantizers {
-            *self.settings.quantizers_of(category) = new_quantizers;
-            self.shared.set_quantizers(category, new_quantizers);
-            *changes = self.settings.changes(
-                self.data.last_settings.as_ref(),
-                self.shared.has_codec_options(),
-            );
-        }
         let settings = ImageSettings {
             is_alpha: is_alpha(category),
             tile_rows_log2: self.settings.tile_rows_log2,
             tile_columns_log2: self.settings.tile_columns_log2,
-            quality,
-            changes: *changes,
+            quality: self.settings.quality_of(category),
+            changes,
             disable_lagged_output: self.data.has_alpha,
             flags,
         };
-        let Content::Image(coded) = &mut self.data.items[index].content else {
-            return Err(AVIF_RESULT_INTERNAL_ERROR);
-        };
         // SAFETY: `from_raw` guarantees that the encoder is valid, and there is no reference to
-        // its fields. `add_image_items` made the codec.
+        // its fields. `add_image_item` made the codec.
         let result = unsafe {
             coded.codec.encode(
                 self.shared.0,
@@ -1031,11 +780,6 @@ impl<'a> Encoder<'a> {
                 &mut coded.output,
             )
         };
-        if new_quantizers.is_some_and(|new| new != old_quantizers) {
-            self.data.last_settings = Some(self.settings);
-            *self.settings.quantizers_of(category) = old_quantizers;
-            self.shared.set_quantizers(category, old_quantizers);
-        }
         result.map_err(|error| match error {
             AVIF_RESULT_UNKNOWN_ERROR => encode_error(category),
             error => error,
@@ -1043,41 +787,13 @@ impl<'a> Encoder<'a> {
     }
 }
 
-/// Fills the metadata of the image to which the gain map of `image` leads.
-fn set_alternate_metadata(
-    target: &mut ImageBox,
-    image: ImageView,
-    gain_map: GainMapView,
-    grid: &Grid,
-) -> Result<(), avifResult> {
-    let depth = match gain_map.altDepth {
-        0 => gain_map
-            .image()
-            .map_or(image.depth, |map| map.depth.max(image.depth)),
-        depth => depth,
-    };
-    target.set_layout(grid.width, grid.height, depth);
-    target.set_format(match gain_map.altPlaneCount {
-        1 => AVIF_PIXEL_FORMAT_YUV400,
-        _ => AVIF_PIXEL_FORMAT_YUV444,
-    });
-    target.set_color(&Nclx {
-        primaries: gain_map.altColorPrimaries,
-        transfer: gain_map.altTransferCharacteristics,
-        matrix: gain_map.altMatrixCoefficients,
-        range: gain_map.altYUVRange,
-    });
-    target.set_content_light_level(gain_map.altCLLI);
-    target.set_icc(gain_map.alternate_icc())
-}
-
 #[cfg(test)]
 mod tests {
-    use core::{mem, slice};
+    use core::mem;
 
     use super::*;
     use crate::avif::avifImagePlane;
-    use crate::image::{gain_map_defaults, Transforms};
+    use crate::boxes::Nclx;
     use crate::rawdata::avifRWDataFree;
     use crate::read::{
         avifDecoderCreate, avifDecoderDestroy, avifDecoderNthImageMaxExtent,
@@ -1191,31 +907,29 @@ mod tests {
             unsafe { &mut *self.0 }
         }
 
-        fn add_cells(
+        fn add_with(
             &self,
-            (columns, rows): (u32, u32),
-            images: &[&ImageBox],
+            image: &ImageBox,
             duration: u64,
             flags: avifAddImageFlags,
         ) -> Result<(), avifResult> {
-            let views: Vec<_> = images.iter().map(|image| image.view()).collect();
-            let cells = Cells::new(columns, rows, &views)?;
+            let image = image.view();
             // SAFETY: there is no other pointer to the encoder in use.
-            let mut encoder = unsafe { Encoder::from_raw(self.0, cells.first().size()) };
+            let mut encoder = unsafe { Encoder::from_raw(self.0, image.size()) };
             // These are the steps of `add_image`, but with another codec.
-            let (gain_maps, changes) = encoder.prepare(&cells, flags)?;
+            let changes = encoder.prepare(image, flags)?;
             for item in &mut encoder.data.items {
                 if let Content::Image(image) = &mut item.content {
                     image.codec.set_encoder(encode, finish);
                 }
             }
-            encoder.encode(&cells, gain_maps.as_ref(), flags, changes)?;
+            encoder.encode(image, flags, changes)?;
             encoder.data.durations.push(duration);
             Ok(())
         }
 
         fn add(&self, image: &ImageBox) -> Result<(), avifResult> {
-            self.add_cells((1, 1), &[image], 1, AVIF_ADD_IMAGE_FLAG_NONE)
+            self.add_with(image, 1, AVIF_ADD_IMAGE_FLAG_NONE)
         }
 
         fn finish(&self) -> Result<File, avifResult> {
@@ -1258,8 +972,6 @@ mod tests {
             // SAFETY: the pointers are valid, and the bytes do not move.
             unsafe {
                 let decoder = avifDecoderCreate();
-                (*decoder).imageContentToDecode =
-                    AVIF_IMAGE_CONTENT_COLOR_AND_ALPHA | AVIF_IMAGE_CONTENT_GAIN_MAP;
                 let result = avifDecoderSetIOMemory(decoder, bytes.as_ptr(), bytes.len());
                 assert_eq!(result, AVIF_RESULT_OK);
                 let result = avifDecoderParse(decoder);
@@ -1445,31 +1157,20 @@ mod tests {
     }
 
     #[test]
-    fn cells_at_the_edges_get_the_size_of_the_others() {
-        let encoder = TestEncoder::new();
-        let sizes = [(64, 64), (20, 64), (64, 30), (20, 30)];
-        let mut value = 0;
-        let images = sizes.map(|size| {
-            value += 1;
-            image_with_size(size, value, Some(255))
-        });
-        let cells = images.each_ref();
-        let flags = AVIF_ADD_IMAGE_FLAG_SINGLE;
-        encoder.add_cells((2, 2), &cells, 1, flags).unwrap();
-        let file = encoder.finish().unwrap();
-        assert_eq!(file.image().size(), (84, 94));
-        let samples = file.samples(0);
-        // All of them are opaque, so there is no alpha in the file.
-        let values: Vec<_> = samples.iter().map(|sample| sample.first).collect();
-        assert_eq!(values, [1, 2, 3, 4]);
-        for sample in &samples {
-            assert_eq!((sample.width, sample.height), (64, 64));
-            assert_eq!(sample.first, sample.last);
-        }
+    fn a_single_image_needs_no_alpha_if_it_is_opaque() {
+        for (alpha, expected) in [(255, vec![1]), (254, vec![254, 1])] {
+            let encoder = TestEncoder::new();
+            let source = image(1, Some(alpha));
+            let flags = AVIF_ADD_IMAGE_FLAG_SINGLE;
+            encoder.add_with(&source, 1, flags).unwrap();
+            let file = encoder.finish().unwrap();
+            let values: Vec<_> = file.samples(0).iter().map(|sample| sample.first).collect();
+            assert_eq!(values, expected);
 
-        // There is only one image, and only one with the flag.
-        let result = encoder.add_cells((2, 2), &cells, 1, flags);
-        assert_eq!(result, Err(AVIF_RESULT_ENCODE_COLOR_FAILED));
+            // There is only one image, and only one with the flag.
+            let result = encoder.add_with(&source, 1, flags);
+            assert_eq!(result, Err(AVIF_RESULT_ENCODE_COLOR_FAILED));
+        }
     }
 
     #[test]
@@ -1483,9 +1184,7 @@ mod tests {
             set_transforms(&mut source);
             source.set_xmp(b"<x/>").unwrap();
             let flags = if index == 2 { keyframe } else { 0 };
-            encoder
-                .add_cells((1, 1), &[&source], duration, flags)
-                .unwrap();
+            encoder.add_with(&source, duration, flags).unwrap();
         }
         let file = encoder.finish().unwrap();
         assert!(file.bytes[4..].starts_with(b"ftypavis"));
@@ -1521,9 +1220,7 @@ mod tests {
         let encoder = TestEncoder::new();
         for value in 0..2 {
             let flags = AVIF_ADD_IMAGE_FLAG_FORCE_KEYFRAME;
-            encoder
-                .add_cells((1, 1), &[&image(value, None)], 1, flags)
-                .unwrap();
+            encoder.add_with(&image(value, None), 1, flags).unwrap();
         }
         let file = encoder.finish().unwrap();
         assert!(file.contains(b"avio"));
@@ -1566,140 +1263,6 @@ mod tests {
         let result = encoder.finish().err();
         assert_eq!(result, Some(AVIF_RESULT_INVALID_ARGUMENT));
         assert!(encoder.message().ends_with("but got 1 frames."));
-    }
-
-    #[test]
-    fn the_layers_of_a_grid_need_the_same_cells() {
-        let encoder = TestEncoder::new();
-        encoder.settings().extraLayerCount = 1;
-        let cell = image(1, None);
-        encoder.add_cells((2, 1), &[&cell, &cell], 1, 0).unwrap();
-        let result = encoder.add(&cell);
-        assert_eq!(result, Err(AVIF_RESULT_INVALID_IMAGE_GRID));
-        encoder.add_cells((2, 1), &[&cell, &cell], 1, 0).unwrap();
-        assert_eq!(encoder.finish().unwrap().image().size(), (2 * SIZE, SIZE));
-    }
-
-    fn image_with_gain_map() -> ImageBox {
-        let mut source = image(50, Some(60));
-        source.set_transforms(&Transforms {
-            pixel_aspect_ratio: None,
-            clean_aperture: None,
-            rotation: Some(avifImageRotation { angle: 1 }),
-            mirror: None,
-        });
-        let mut gain_map_image = image_with_size((32, 32), 70, None);
-        gain_map_image.set_color(&Nclx {
-            primaries: AVIF_COLOR_PRIMARIES_UNSPECIFIED,
-            transfer: AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED,
-            matrix: 6,
-            range: AVIF_RANGE_FULL,
-        });
-        let mut gain_map = gain_map_defaults();
-        gain_map.alternateHdrHeadroom.n = 3;
-        gain_map.altDepth = 10;
-        gain_map.altPlaneCount = 3;
-        gain_map.altCLLI.maxCLL = 500;
-        source
-            .set_gain_map(&gain_map, b"alternate", Some(gain_map_image))
-            .unwrap();
-        source
-    }
-
-    #[test]
-    fn a_gain_map_has_its_own_items() {
-        let encoder = TestEncoder::new();
-        encoder.settings().qualityGainMap = 20;
-        encoder.add(&image_with_gain_map()).unwrap();
-        let file = encoder.finish().unwrap();
-        assert!(file.contains(b"altr"));
-        let gain_map = file.image().gain_map().unwrap();
-        assert_eq!(gain_map.alternate_icc(), b"alternate");
-        assert_eq!(gain_map.alternateHdrHeadroom.n, 3);
-        assert_eq!((gain_map.altDepth, gain_map.altPlaneCount), (10, 3));
-        assert_eq!(gain_map.altCLLI.maxCLL, 500);
-        assert_eq!(gain_map.image().unwrap().size(), (32, 32));
-        let samples = file.samples(0);
-        let values: Vec<_> = samples
-            .iter()
-            .map(|sample| (sample.first, sample.quality))
-            .collect();
-        assert_eq!(values, [(60, 51), (70, 20), (50, 51)]);
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "the message comes from `vsnprintf`")]
-    fn an_encoder_with_a_wrong_gain_map_has_no_item_for_it() {
-        let mut source = image_with_gain_map();
-        // SAFETY: the gain map is valid.
-        unsafe { (*source.gainMap).gainMapGamma[0].n = 0 };
-        let encoder = TestEncoder::new();
-        assert!(encoder.add(&source).is_err());
-        // SAFETY: the encoder is valid.
-        let data = unsafe { &*(*encoder.0).data };
-        assert!(data.items.iter().all(|item| &item.item_type != b"tmap"));
-    }
-
-    #[test]
-    fn the_second_input_of_a_sample_transform_has_the_lower_bits() {
-        let encoder = TestEncoder::new();
-        encoder.settings().sampleTransformRecipe = AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B;
-        encoder.settings().maxQuantizer = 40;
-        let mut sources = [(64, 0x0a0b), (30, 0x0c0e)].map(|(width, value)| {
-            let mut source = ImageBox::new(width, 64, 16, AVIF_PIXEL_FORMAT_YUV420).unwrap();
-            // SAFETY: all samples get values here.
-            unsafe {
-                source.allocate_planes(AVIF_PLANES_YUV).unwrap();
-                for (plane, row_bytes, height) in [
-                    (source.yuvPlanes[0], source.yuvRowBytes[0], 64),
-                    (source.yuvPlanes[1], source.yuvRowBytes[1], 32),
-                    (source.yuvPlanes[2], source.yuvRowBytes[2], 32),
-                ] {
-                    let count = row_bytes as usize * height / 2;
-                    slice::from_raw_parts_mut(plane.cast::<mem::MaybeUninit<u16>>(), count)
-                        .fill(mem::MaybeUninit::new(value));
-                }
-            }
-            source
-        });
-        let cells = sources.each_ref();
-        let flags = AVIF_ADD_IMAGE_FLAG_SINGLE;
-        encoder.add_cells((2, 1), &cells, 1, flags).unwrap();
-        assert_eq!(encoder.settings().maxQuantizer, 40);
-        let file = encoder.finish().unwrap();
-        assert!(file.contains(b"sato"));
-        // SAFETY: the encoder is valid.
-        let data = unsafe { &*(*encoder.0).data };
-        let samples: Vec<_> = data
-            .items
-            .iter()
-            .flat_map(Item::samples)
-            .map(|sample| Sample::new(sample.data))
-            .map(|sample| {
-                (
-                    sample.first,
-                    sample.last,
-                    sample.quality,
-                    sample.max_quantizer,
-                )
-            })
-            .collect();
-        let quality = 68;
-        assert_eq!(
-            samples,
-            [
-                (0x0a, 0x0a, 100, 0),
-                (0x0c, 0x0c, 100, 0),
-                (0x0b, 0x0b, quality, 40),
-                (0x0e, 0x0e, quality, 40),
-            ]
-        );
-
-        // Without the second image, there is nothing for the edge.
-        sources[1].free_planes(AVIF_PLANES_YUV);
-        let encoder = TestEncoder::new();
-        let result = encoder.add_cells((2, 1), &sources.each_ref(), 1, flags);
-        assert!(result.is_err());
     }
 
     #[test]

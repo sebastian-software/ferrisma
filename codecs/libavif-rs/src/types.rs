@@ -68,9 +68,6 @@ pub struct avifImage {
     pub imir: avifImageMirror,
     pub exif: avifRWData,
     pub xmp: avifRWData,
-    pub properties: *mut avifImageItemProperty,
-    pub numProperties: usize,
-    pub gainMap: *mut avifGainMap,
 }
 
 pub const AVIF_CHAN_Y: avifChannelIndex = 0;
@@ -144,7 +141,6 @@ pub struct avifDecoder {
     #[allow(private_interfaces)] // An opaque pointer for users of the library, as in C.
     pub data: *mut DecoderData,
     pub imageSequenceTrackPresent: avifBool,
-    pub imageContentToDecode: avifImageContentTypeFlags,
     pub ignoreICC: avifBool,
 }
 
@@ -156,11 +152,7 @@ pub const AVIF_RESULT_OUT_OF_MEMORY: avifResult = 26;
 pub const AVIF_RESULT_CANNOT_CHANGE_SETTING: avifResult = 27;
 pub const AVIF_RESULT_INCOMPATIBLE_IMAGE: avifResult = 28;
 pub const AVIF_RESULT_INTERNAL_ERROR: avifResult = 29;
-pub const AVIF_RESULT_ENCODE_GAIN_MAP_FAILED: avifResult = 30;
-pub const AVIF_RESULT_DECODE_GAIN_MAP_FAILED: avifResult = 31;
 pub const AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE: avifResult = 32;
-pub const AVIF_RESULT_ENCODE_SAMPLE_TRANSFORM_FAILED: avifResult = 33;
-pub const AVIF_RESULT_DECODE_SAMPLE_TRANSFORM_FAILED: avifResult = 34;
 
 pub type avifHeaderFormatFlags = i32;
 
@@ -278,10 +270,8 @@ pub struct avifEncoder {
     pub data: *mut EncoderData,
     pub csOptions: *mut avifCodecSpecificOptions,
     pub headerFormat: avifHeaderFormatFlags,
-    pub qualityGainMap: i32,
     pub creationTime: u64,
     pub modificationTime: u64,
-    pub sampleTransformRecipe: avifSampleTransformRecipe,
     pub width: u32,
     pub height: u32,
 }
@@ -291,20 +281,6 @@ pub struct avifEncoder {
 pub struct avifFraction {
     pub n: i32,
     pub d: i32,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifSignedFraction {
-    pub n: i32,
-    pub d: u32,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifUnsignedFraction {
-    pub n: u32,
-    pub d: u32,
 }
 
 pub type avifTransformFlag = u32;
@@ -381,44 +357,6 @@ pub struct avifRGBImage {
 pub struct avifContentLightLevelInformationBox {
     pub maxCLL: u16,
     pub maxPALL: u16,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifGainMap {
-    pub image: *mut avifImage,
-    pub gainMapMin: [avifSignedFraction; 3],
-    pub gainMapMax: [avifSignedFraction; 3],
-    pub gainMapGamma: [avifUnsignedFraction; 3],
-    pub baseOffset: [avifSignedFraction; 3],
-    pub alternateOffset: [avifSignedFraction; 3],
-    pub baseHdrHeadroom: avifUnsignedFraction,
-    pub alternateHdrHeadroom: avifUnsignedFraction,
-    pub useBaseColorSpace: avifBool,
-    pub altICC: avifRWData,
-    pub altColorPrimaries: avifColorPrimaries,
-    pub altTransferCharacteristics: avifTransferCharacteristics,
-    pub altMatrixCoefficients: avifMatrixCoefficients,
-    pub altYUVRange: avifRange,
-    pub altDepth: u32,
-    pub altPlaneCount: u32,
-    pub altCLLI: avifContentLightLevelInformationBox,
-}
-
-pub type avifSampleTransformRecipe = u32;
-
-pub const AVIF_SAMPLE_TRANSFORM_NONE: avifSampleTransformRecipe = 0;
-pub const AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B: avifSampleTransformRecipe = 1;
-pub const AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_4B: avifSampleTransformRecipe = 2;
-pub const AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_8B_OVERLAP_4B: avifSampleTransformRecipe =
-    3;
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifImageItemProperty {
-    pub boxtype: [u8; 4],
-    pub usertype: [u8; 16],
-    pub boxPayload: avifRWData,
 }
 
 pub const AVIF_CHROMA_UPSAMPLING_BEST_QUALITY: avifChromaUpsampling = 2;
@@ -515,18 +453,6 @@ pub const AVIF_PROGRESSIVE_STATE_UNAVAILABLE: avifProgressiveState = 0;
 pub const AVIF_PROGRESSIVE_STATE_AVAILABLE: avifProgressiveState = 1;
 pub const AVIF_PROGRESSIVE_STATE_ACTIVE: avifProgressiveState = 2;
 
-pub type avifImageContentTypeFlag = u32;
-
-pub const AVIF_IMAGE_CONTENT_NONE: avifImageContentTypeFlag = 0;
-pub const AVIF_IMAGE_CONTENT_COLOR: avifImageContentTypeFlag = 1;
-pub const AVIF_IMAGE_CONTENT_ALPHA: avifImageContentTypeFlag = 2;
-pub const AVIF_IMAGE_CONTENT_COLOR_AND_ALPHA: avifImageContentTypeFlag = 3;
-pub const AVIF_IMAGE_CONTENT_GAIN_MAP: avifImageContentTypeFlag = 4;
-pub const AVIF_IMAGE_CONTENT_SAMPLE_TRANSFORMS: avifImageContentTypeFlag = 8;
-pub const AVIF_IMAGE_CONTENT_DECODE_DEFAULT: avifImageContentTypeFlag = 3;
-
-pub type avifImageContentTypeFlags = u32;
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifExtent {
@@ -563,44 +489,6 @@ pub type avifAddImageFlags = u32;
 pub const AVIF_URN_ALPHA0: &core::ffi::CStr = c"urn:mpeg:mpegB:cicp:systems:auxiliary:alpha";
 pub const AVIF_URN_ALPHA1: &core::ffi::CStr = c"urn:mpeg:hevc:2015:auxid:1";
 pub const AVIF_CONTENT_TYPE_XMP: &core::ffi::CStr = c"application/rdf+xml";
-
-pub type avifSampleTransformBitDepth = u32;
-
-pub const AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_32: avifSampleTransformBitDepth = 2;
-
-pub type avifSampleTransformTokenType = u32;
-
-pub const AVIF_SAMPLE_TRANSFORM_CONSTANT: avifSampleTransformTokenType = 0;
-pub const AVIF_SAMPLE_TRANSFORM_INPUT_IMAGE_ITEM_INDEX: avifSampleTransformTokenType = 1;
-pub const AVIF_SAMPLE_TRANSFORM_FIRST_INPUT_IMAGE_ITEM_INDEX: avifSampleTransformTokenType = 1;
-pub const AVIF_SAMPLE_TRANSFORM_LAST_INPUT_IMAGE_ITEM_INDEX: avifSampleTransformTokenType = 32;
-pub const AVIF_SAMPLE_TRANSFORM_FIRST_UNARY_OPERATOR: avifSampleTransformTokenType = 64;
-pub const AVIF_SAMPLE_TRANSFORM_NEGATION: avifSampleTransformTokenType = 64;
-pub const AVIF_SAMPLE_TRANSFORM_ABSOLUTE: avifSampleTransformTokenType = 65;
-pub const AVIF_SAMPLE_TRANSFORM_NOT: avifSampleTransformTokenType = 66;
-pub const AVIF_SAMPLE_TRANSFORM_BSR: avifSampleTransformTokenType = 67;
-pub const AVIF_SAMPLE_TRANSFORM_LAST_UNARY_OPERATOR: avifSampleTransformTokenType = 67;
-pub const AVIF_SAMPLE_TRANSFORM_FIRST_BINARY_OPERATOR: avifSampleTransformTokenType = 128;
-pub const AVIF_SAMPLE_TRANSFORM_SUM: avifSampleTransformTokenType = 128;
-pub const AVIF_SAMPLE_TRANSFORM_DIFFERENCE: avifSampleTransformTokenType = 129;
-pub const AVIF_SAMPLE_TRANSFORM_PRODUCT: avifSampleTransformTokenType = 130;
-pub const AVIF_SAMPLE_TRANSFORM_QUOTIENT: avifSampleTransformTokenType = 131;
-pub const AVIF_SAMPLE_TRANSFORM_AND: avifSampleTransformTokenType = 132;
-pub const AVIF_SAMPLE_TRANSFORM_OR: avifSampleTransformTokenType = 133;
-pub const AVIF_SAMPLE_TRANSFORM_XOR: avifSampleTransformTokenType = 134;
-pub const AVIF_SAMPLE_TRANSFORM_POW: avifSampleTransformTokenType = 135;
-pub const AVIF_SAMPLE_TRANSFORM_MIN: avifSampleTransformTokenType = 136;
-pub const AVIF_SAMPLE_TRANSFORM_MAX: avifSampleTransformTokenType = 137;
-pub const AVIF_SAMPLE_TRANSFORM_LAST_BINARY_OPERATOR: avifSampleTransformTokenType = 137;
-pub const AVIF_SAMPLE_TRANSFORM_RESERVED: avifSampleTransformTokenType = 138;
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifSampleTransformToken {
-    pub type_0: avifSampleTransformTokenType,
-    pub constant: i32,
-    pub inputImageItemIndex: u8,
-}
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -676,11 +564,6 @@ pub type avifItemCategory = u32;
 
 pub const AVIF_ITEM_COLOR: avifItemCategory = 0;
 pub const AVIF_ITEM_ALPHA: avifItemCategory = 1;
-pub const AVIF_ITEM_GAIN_MAP: avifItemCategory = 2;
-pub const AVIF_ITEM_SAMPLE_TRANSFORM: avifItemCategory = 3;
-pub const AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR: avifItemCategory = 4;
-pub const AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA: avifItemCategory = 6;
-pub const AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_1_ALPHA: avifItemCategory = 7;
 pub const AVIF_ITEM_CATEGORY_COUNT: avifItemCategory = 8;
 
 pub const AVIF_SPATIAL_ID_UNSET: i32 = 0xff;
@@ -809,7 +692,6 @@ pub struct avifBoxHeader {
     pub isSizeZeroBox: avifBool,
     pub size: usize,
     pub type_0: [u8; 4],
-    pub usertype: [u8; 16],
 }
 
 #[derive(Copy, Clone, Default, PartialEq, Eq)]

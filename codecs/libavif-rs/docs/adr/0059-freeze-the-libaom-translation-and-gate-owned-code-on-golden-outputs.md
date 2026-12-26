@@ -1126,6 +1126,18 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-26 — libavif has no gain maps, sample transforms, encoding of grids and custom
+  properties any more. Only the C interface offered them, and nothing in this
+  repository used them. `gainmap.rs`, `sampletransform.rs` and `cells.rs` are gone, and
+  the encoder writes one image per frame instead of cells.
+  Reading does not change for the callers of `avif::safe`. Grids are decoded as before.
+  A file with a gain map or a sample transform gives its base image, which is what the
+  original does with its default settings. The parser still checks the metadata of a gain
+  map and refuses a file with the errors of the original, and the engine still reports
+  the gain map as discarded. An unknown property of an item is no longer kept
+  with the image. The engine reports it from the parsed items, as before.
+  The error codes for failed gain maps and sample transforms are removed from
+  `safe::ErrorCode`, because nothing returns them.
 - 2026-12-26 — libavif has no C interface any more, as decided below. Its modules are
   private; `avif::safe` is the interface, and the hidden module `avif::raw` keeps the few
   functions that the engine's AVIF packages still call. The compiler now reports dead code
@@ -1141,7 +1153,7 @@ Resolved:
   ComplianceWarden) reads the files no longer, FuzzTest no longer mutates files with
   coverage as a guide, and the parts that only the C interface offers (gain maps, sample
   transforms, encoding of grids, custom properties) are not compared with the original
-  until they are removed too, which is the next step.
+  until they are removed too, which is the next step (see the entry above).
   `tools/check_aom_golden.py --implementation c` now always builds its own C reference
   with the original libavif, so it does not need the removed tools.
 - 2026-12-26 — Owner decision: the AVIF packages are libraries for Rust only, so their C

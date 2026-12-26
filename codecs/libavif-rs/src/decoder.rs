@@ -14,15 +14,14 @@
 use core::mem;
 
 use crate::avif::avifCropRectFromCleanApertureBox;
-use crate::boxes::{self, Brand, ColourInformation, GainMapMetadata, Nclx, Properties};
+use crate::boxes::{self, Brand, ColourInformation, Nclx, Properties};
 use crate::codec::Limits;
 use crate::exif::tiff_header_offset;
-use crate::gainmap::avifGainMapValidateMetadata;
-use crate::image::{gain_map_defaults, Image, ImageBox, Transforms};
+use crate::image::{Image, ImageBox, Transforms};
 use crate::input::{Input, Sample, SharedDiagnostics};
 use crate::items::{self, AlphaItem, Item, ItemSamples, Meta};
 use crate::obu::parse_sequence_header;
-use crate::tiles::{is_alpha, Tile, Tiles};
+use crate::tiles::{is_alpha, Grid, Tile, Tiles};
 use crate::tracks::{self, SampleTable, Track};
 use crate::types::*;
 use crate::utils::{push, vec_with_capacity};
@@ -42,18 +41,9 @@ pub(crate) struct DecoderData {
     pub source_track: Option<usize>,
     /// Whether the image has color signaling from the file
     pub has_color: bool,
-    pub sample_transform: Option<SampleTransform>,
     major_brand: Brand,
     /// Whether `tmap` is one of the compatible brands
     has_tone_mapped_brand: bool,
-}
-
-/// The image is computed from the samples of other images.
-pub(crate) struct SampleTransform {
-    /// The category of each input
-    pub inputs: Vec<avifItemCategory>,
-    pub expression: Vec<avifSampleTransformToken>,
-    pub depth: u32,
 }
 
 impl DecoderData {
@@ -74,7 +64,6 @@ pub(crate) struct Settings {
     ignore_icc: bool,
     image_count_limit: u32,
     strict_flags: avifStrictFlags,
-    content: avifImageContentTypeFlags,
     pub limits: Limits,
 }
 
@@ -90,17 +79,12 @@ impl Settings {
             ignore_icc: decoder.ignoreICC != 0,
             image_count_limit: decoder.imageCountLimit,
             strict_flags: decoder.strictFlags,
-            content: decoder.imageContentToDecode,
             limits: Limits {
                 max_threads: decoder.maxThreads,
                 size_limit: decoder.imageSizeLimit,
                 dimension_limit: decoder.imageDimensionLimit,
             },
         }
-    }
-
-    fn has_content(&self, content: avifImageContentTypeFlags) -> bool {
-        self.content & content != 0
     }
 }
 
@@ -359,7 +343,6 @@ impl<'a> Decoder<'a> {
         self.diag.clear();
         let data = &mut *self.data;
         data.tiles.clear();
-        data.sample_transform = None;
         self.shared.reset_image()?;
         let info = self.shared.info();
         *info.progressive_state = AVIF_PROGRESSIVE_STATE_UNAVAILABLE;
@@ -368,7 +351,6 @@ impl<'a> Decoder<'a> {
             alphaOBUSize: 0,
         };
         data.has_color = false;
-        check_content(self.settings.content, &mut self.diag)?;
         data.source_track = None;
         data.source = match (self.settings.requested_source, &data.major_brand) {
             (AVIF_DECODER_SOURCE_AUTO, b"avis") => AVIF_DECODER_SOURCE_TRACKS,
@@ -395,19 +377,7 @@ impl<'a> Decoder<'a> {
         // Reading a sample may have changed the items, but not their properties.
         let color = places.color.properties(self.data)?;
         let image = self.shared.image()?;
-        set_configuration(image, color)?;
-        if let Some(transform) = &self.data.sample_transform {
-            if transform.depth == 0 {
-                return Err(AVIF_RESULT_INTERNAL_ERROR);
-            }
-            image.set_layout(image.width, image.height, transform.depth);
-        }
-        image.push_opaque_properties(color)?;
-        if let Some(place) = places.gain_map {
-            let gain_map = image.gain_map_image().ok_or(AVIF_RESULT_INTERNAL_ERROR)?;
-            gain_map.push_opaque_properties(place.properties(self.data)?)?;
-        }
-        Ok(())
+        set_configuration(image, color)
     }
 
     /// Adds up the sizes of the coded data. No sample may be empty.
@@ -420,8 +390,7 @@ impl<'a> Decoder<'a> {
                 }
                 let sum = match tile.category {
                     AVIF_ITEM_COLOR => &mut stats.colorOBUSize,
-                    AVIF_ITEM_ALPHA => &mut stats.alphaOBUSize,
-                    _ => continue,
+                    _ => &mut stats.alphaOBUSize,
                 };
                 *sum = sum.wrapping_add(sample.size);
             }
@@ -456,20 +425,12 @@ impl<'a> Decoder<'a> {
             Some(alpha) => Some(Transforms::new(alpha.properties(self.data)?)),
             None => None,
         };
-        let gain_map = match places.gain_map {
-            Some(gain_map) => Some(Transforms::new(gain_map.properties(self.data)?)),
-            None => None,
-        };
         self.data.has_color = has_color;
         result?;
 
         if let Some(message) = alpha.and_then(|alpha| alpha_mismatch(&transforms, &alpha)) {
             self.diag.report(message);
             return Err(AVIF_RESULT_NOT_IMPLEMENTED);
-        }
-        if let Some(message) = gain_map.and_then(|map| gain_map_mismatch(&transforms, &map)) {
-            self.diag.report(message);
-            return Err(AVIF_RESULT_DECODE_GAIN_MAP_FAILED);
         }
         Ok(())
     }
@@ -578,24 +539,14 @@ impl<'a> Decoder<'a> {
             tiles.info(category).tile_count = 1;
             Ok::<_, avifResult>(count)
         };
-        let mut color_sample_count = None;
-        if self.settings.has_content(AVIF_IMAGE_CONTENT_COLOR) {
-            let count = push_tile(color_track, color_table, color_codec, AVIF_ITEM_COLOR)?;
-            color_sample_count = Some(count);
-        }
-        if self.settings.has_content(AVIF_IMAGE_CONTENT_ALPHA) {
-            if let Some((_, track, table, codec_type)) = alpha_track {
-                push_tile(track, table, codec_type, AVIF_ITEM_ALPHA)?;
-            }
+        let image_count = push_tile(color_track, color_table, color_codec, AVIF_ITEM_COLOR)?;
+        if let Some((_, track, table, codec_type)) = alpha_track {
+            push_tile(track, table, codec_type, AVIF_ITEM_ALPHA)?;
         }
 
         *source_track = Some(color);
         let info = self.shared.info();
         *info.index = -1;
-        let image_count = match color_sample_count {
-            Some(count) => count,
-            None => color_table.sample_count(&mut self.diag.get())? as usize,
-        };
         *info.count = i32::try_from(image_count).map_err(|_| {
             self.diag.report("Total number of samples exceeds INT_MAX");
             PARSE_FAILED
@@ -623,12 +574,10 @@ impl<'a> Decoder<'a> {
         Ok(ImagePlaces {
             color: Place::Track(color),
             alpha: alpha_track.map(|(index, ..)| Place::Track(index)),
-            gain_map: None,
         })
     }
 
     fn reset_from_items(&mut self) -> Result<ImagePlaces, avifResult> {
-        let content = self.settings.content;
         if self.data.meta.primary_item_id == 0 {
             self.diag.report("Primary item not specified");
             return Err(AVIF_RESULT_MISSING_IMAGE_ITEM);
@@ -637,32 +586,11 @@ impl<'a> Decoder<'a> {
             self.diag.report("Primary item not found");
             return Err(AVIF_RESULT_MISSING_IMAGE_ITEM);
         };
-        let mut main_items = MainItems::default();
-        main_items.set(AVIF_ITEM_COLOR, color);
-        self.read_grid(AVIF_ITEM_COLOR, color)?;
-
-        let (alpha, is_alpha_in_file) = self.find_alpha(color, AVIF_ITEM_COLOR, AVIF_ITEM_ALPHA)?;
-        if let Some(alpha) = alpha {
-            main_items.set(AVIF_ITEM_ALPHA, alpha);
-        }
-
+        self.data.tiles.info(AVIF_ITEM_COLOR).grid = self.read_grid(color)?;
+        let (alpha, is_alpha_in_file) = self.find_alpha(color)?;
         // Without the brand, the file is not valid, but the parser may not have seen all items.
-        let mut gain_map = None;
         if self.data.has_tone_mapped_brand {
-            gain_map = self
-                .find_gain_map(color)?
-                .filter(|_| content & AVIF_IMAGE_CONTENT_GAIN_MAP != 0);
-        }
-        if let Some(gain_map) = gain_map {
-            main_items.set(AVIF_ITEM_GAIN_MAP, gain_map);
-        }
-
-        if content & AVIF_IMAGE_CONTENT_COLOR != 0
-            && content & AVIF_IMAGE_CONTENT_SAMPLE_TRANSFORMS != 0
-        {
-            if let Some(item) = self.data.meta.sample_transform_item() {
-                self.read_sample_transform(item, &mut main_items, is_alpha_in_file)?;
-            }
+            self.check_tone_mapped_image(color)?;
         }
 
         let color_id = self.data.meta.items[color].id;
@@ -691,28 +619,23 @@ impl<'a> Decoder<'a> {
         *info.duration_in_timescales = 1;
 
         let Item { width, height, .. } = self.data.meta.items[color];
-        for (category, item) in (0..).zip(main_items.0) {
-            let Some(item) = item else {
-                continue;
-            };
-            if is_alpha(category) {
-                let alpha = &mut self.data.meta.items[item];
-                if (alpha.width, alpha.height) == (0, 0) {
-                    // The parser has checked this.
-                    if self.settings.strict_flags & AVIF_STRICT_ALPHA_ISPE_REQUIRED != 0 {
-                        return Err(AVIF_RESULT_INTERNAL_ERROR);
-                    }
-                    alpha.width = width;
-                    alpha.height = height;
+        self.push_tiles(AVIF_ITEM_COLOR, color, is_alpha_in_file)?;
+        if let Some(alpha) = alpha {
+            let item = &mut self.data.meta.items[alpha];
+            if (item.width, item.height) == (0, 0) {
+                // The parser has checked this.
+                if self.settings.strict_flags & AVIF_STRICT_ALPHA_ISPE_REQUIRED != 0 {
+                    return Err(AVIF_RESULT_INTERNAL_ERROR);
                 }
+                item.width = width;
+                item.height = height;
             }
-            self.push_tiles(category, item, is_alpha_in_file)?;
+            self.push_tiles(AVIF_ITEM_ALPHA, alpha, is_alpha_in_file)?;
         }
 
         let DecoderData { meta, tiles, .. } = &*self.data;
         let info = self.shared.info();
         if meta.items[color].is_progressive {
-            // There can be no tile if the caller has changed the content after the parser.
             if let Some(tile) = tiles.list.first() {
                 *info.progressive_state = AVIF_PROGRESSIVE_STATE_AVAILABLE;
                 if tile.samples.len() > 1 {
@@ -724,70 +647,59 @@ impl<'a> Decoder<'a> {
         *info.alpha_present = alpha.is_some().into();
         let image = self.shared.image()?;
         image.set_layout(width, height, image.depth);
-        image.set_premultiplied(main_items.is_premultiplied(
-            meta,
-            AVIF_ITEM_COLOR,
-            AVIF_ITEM_ALPHA,
-        ));
-        if let Some(gain_map) = gain_map {
-            let image = image.gain_map_image().ok_or(AVIF_RESULT_INTERNAL_ERROR)?;
-            let item = &meta.items[gain_map];
-            image.set_layout(item.width, item.height, image.depth);
-            set_configuration(image, &item.properties)?;
-        }
+        // Whether the color values are multiplied with those of the alpha image.
+        image.set_premultiplied(alpha.is_some_and(|alpha| {
+            let references = &meta.items[color].references;
+            references.contains(b"prem", meta.items[alpha].id)
+        }));
         Ok(ImagePlaces {
             color: Place::Item(color),
             alpha: alpha.map(Place::Item),
-            gain_map: gain_map.map(Place::Item),
         })
     }
 
     /// Reads the grid of an item if it is one, and checks that the decoder knows the codec.
-    fn read_grid(&mut self, category: avifItemCategory, item: usize) -> Result<(), avifResult> {
-        let DecoderData { meta, tiles, .. } = &mut *self.data;
+    fn read_grid(&mut self, item: usize) -> Result<Option<Grid>, avifResult> {
+        let meta = &mut self.data.meta;
+        let mut grid = None;
         if meta.items[item].is_grid() {
             let limits = &self.settings.limits;
             let content = meta.read_item(item, &mut self.input, 0, 0, &mut self.diag)?;
-            let grid = boxes::image_grid(
+            let new_grid = boxes::image_grid(
                 content,
                 limits.size_limit,
                 limits.dimension_limit,
                 &mut self.diag.get(),
             )?;
-            tiles.info(category).grid = Some(grid);
-            if meta.items[item].inputs.len() != grid.cell_count() {
+            if meta.items[item].inputs.len() != new_grid.cell_count() {
                 return Err(AVIF_RESULT_INVALID_IMAGE_GRID);
             }
+            grid = Some(new_grid);
         }
-        check_codec_type(meta, item)
+        check_codec_type(meta, item)?;
+        Ok(grid)
     }
 
-    /// Finds the alpha image of a color image. It is not always in the file, because the
-    /// alpha images of the cells of a grid can make up another grid.
-    fn find_alpha(
-        &mut self,
-        color: usize,
-        color_category: avifItemCategory,
-        alpha_category: avifItemCategory,
-    ) -> Result<(Option<usize>, bool), avifResult> {
+    /// Finds the alpha image, and whether it is in the file: the alpha images of the cells of
+    /// a grid can make up another grid, which is not.
+    fn find_alpha(&mut self, color: usize) -> Result<(Option<usize>, bool), avifResult> {
         let DecoderData { meta, tiles, .. } = &mut *self.data;
-        let grid = tiles.info(color_category).grid;
-        match meta.alpha_item(color, grid)? {
-            None => Ok((None, false)),
-            Some(AlphaItem::InFile(item)) => {
-                self.read_grid(alpha_category, item)?;
-                Ok((Some(item), true))
-            }
+        let color_grid = tiles.info(AVIF_ITEM_COLOR).grid;
+        let (alpha, grid, is_in_file) = match meta.alpha_item(color, color_grid)? {
+            None => return Ok((None, false)),
+            Some(AlphaItem::InFile(item)) => (item, self.read_grid(item)?, true),
             Some(AlphaItem::Synthetic(item)) => {
-                tiles.info(alpha_category).grid = grid;
                 check_codec_type(meta, item)?;
-                Ok((Some(item), false))
+                (item, color_grid, false)
             }
-        }
+        };
+        self.data.tiles.info(AVIF_ITEM_ALPHA).grid = grid;
+        Ok((Some(alpha), is_in_file))
     }
 
-    /// Finds the gain map of the image, and stores its metadata.
-    fn find_gain_map(&mut self, color: usize) -> Result<Option<usize>, avifResult> {
+    /// Checks the image that is computed from this one and a gain map, if there is one. The
+    /// decoder does not support them, but like in C, an invalid one is an error.
+    fn check_tone_mapped_image(&mut self, color: usize) -> Result<(), avifResult> {
         let meta = &mut self.data.meta;
         let Item {
             id: color_id,
@@ -797,57 +709,35 @@ impl<'a> Decoder<'a> {
         } = meta.items[color];
         let found = meta.tone_mapped_item(color_id, &mut self.diag.get())?;
         let Some((tone_mapped, gain_map_id)) = found else {
-            return Ok(None);
+            return Ok(());
         };
         if !meta.is_preferred_alternative(meta.items[tone_mapped].id, color_id) {
-            return Ok(None);
+            return Ok(());
         }
         let content = meta.read_item(tone_mapped, &mut self.input, 0, 0, &mut self.diag)?;
-        let mut metadata = match boxes::tone_mapped_image(content, &mut self.diag.get()) {
-            Err(AVIF_RESULT_NOT_IMPLEMENTED) => return Ok(None),
-            result => gain_map_metadata(&result?),
-        };
-        // SAFETY: the metadata and the diagnostics are valid.
-        if unsafe { avifGainMapValidateMetadata(&metadata, self.diag.as_ptr()) } != AVIF_RESULT_OK {
-            return Err(AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE);
+        match boxes::check_tone_mapped_image(content, &mut self.diag.get()) {
+            Err(AVIF_RESULT_NOT_IMPLEMENTED) => return Ok(()),
+            result => result?,
         }
 
         let gain_map = meta.find_or_create(gain_map_id)?;
         if !meta.items[gain_map].is_usable_image() {
             return Err(AVIF_RESULT_NOT_IMPLEMENTED);
         }
-        match self.read_grid(AVIF_ITEM_GAIN_MAP, gain_map) {
-            Err(AVIF_RESULT_NOT_IMPLEMENTED) => return Ok(None),
+        match self.read_grid(gain_map) {
+            Err(AVIF_RESULT_NOT_IMPLEMENTED) => return Ok(()),
             result => result?,
-        }
+        };
 
         let items = &self.data.meta.items;
         let properties = &items[tone_mapped].properties;
-        let mut icc = Vec::new();
         read_profile(
             &mut self.input,
             properties,
             self.settings.ignore_icc,
-            |profile| {
-                icc = boxes::copy_bytes(profile)?;
-                Ok(())
-            },
+            |_| Ok(()),
         )?;
-        let (signaling, result) = color_signaling(properties);
-        result?;
-        if let Some(signaling) = signaling {
-            metadata.altColorPrimaries = signaling.primaries;
-            metadata.altTransferCharacteristics = signaling.transfer;
-            metadata.altMatrixCoefficients = signaling.matrix;
-            metadata.altYUVRange = signaling.range;
-        }
-        if let Some(level) = properties.content_light_level() {
-            metadata.altCLLI = *level;
-        }
-        if let Some(pixi) = properties.pixel_information() {
-            metadata.altPlaneCount = pixi.plane_count.into();
-            metadata.altDepth = pixi.depth.into();
-        }
+        color_signaling(properties).1?;
         let Some(ispe) = properties.spatial_extents() else {
             self.diag
                 .report("Box[tmap] missing mandatory ispe property");
@@ -874,139 +764,10 @@ impl<'a> Decoder<'a> {
             return Err(AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE);
         }
 
-        let (signaling, result) = color_signaling(&items[gain_map].properties);
-        result?;
-        let mut image = None;
-        if self.settings.has_content(AVIF_IMAGE_CONTENT_GAIN_MAP) {
-            let mut empty = ImageBox::empty()?;
-            if let Some(signaling) = signaling {
-                empty.set_color(signaling);
-            }
-            image = Some(empty);
-        }
-        self.shared.image()?.set_gain_map(&metadata, &icc, image)?;
-        Ok(Some(gain_map))
+        color_signaling(&items[gain_map].properties).1
     }
 
-    /// Reads a `sato` item, which computes the image from others.
-    fn read_sample_transform(
-        &mut self,
-        item: usize,
-        main_items: &mut MainItems,
-        is_alpha_in_file: bool,
-    ) -> Result<(), avifResult> {
-        let inputs = self.find_transform_inputs(item, main_items, is_alpha_in_file)?;
-        let meta = &mut self.data.meta;
-        let content = meta.read_item(item, &mut self.input, 0, 0, &mut self.diag)?;
-        let expression = boxes::sample_transform(content, inputs.len(), &mut self.diag.get())?;
-        let depth = meta.check_sample_transform(item, &mut self.diag.get())?;
-        self.data.sample_transform = Some(SampleTransform {
-            inputs,
-            expression,
-            depth: depth.into(),
-        });
-        Ok(())
-    }
-
-    /// Finds the images that a `sato` item transforms, and their alpha images. They get
-    /// categories of their own, unless they are the image itself. The result has the category
-    /// of each input.
-    fn find_transform_inputs(
-        &mut self,
-        transform: usize,
-        main_items: &mut MainItems,
-        is_alpha_in_file: bool,
-    ) -> Result<Vec<avifItemCategory>, avifResult> {
-        const MAX_EXTRA_INPUTS: u32 =
-            AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA - AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR;
-        const MAX_INPUTS: usize = 1 + MAX_EXTRA_INPUTS as usize;
-
-        let &Item { id, ref inputs, .. } = &self.data.meta.items[transform];
-        // Like in C, the count has 8 bits, so there can be more inputs than it says.
-        let count = inputs.len() as u8;
-        if count == 0 {
-            self.diag
-                .report(format_args!("Box[sato] item {id} has no input image items"));
-            return Err(PARSE_FAILED);
-        }
-        if count > 32 {
-            self.diag.report(format_args!(
-                "Box[sato] too many input items, format allows up to 32, got {count}"
-            ));
-            return Err(PARSE_FAILED);
-        }
-        if usize::from(count) > MAX_INPUTS {
-            return Err(AVIF_RESULT_NOT_IMPLEMENTED);
-        }
-        let mut categories = vec_with_capacity(MAX_INPUTS)?;
-        categories.resize(MAX_INPUTS, AVIF_ITEM_COLOR);
-
-        let color = main_items.get(AVIF_ITEM_COLOR);
-        let is_premultiplied =
-            main_items.is_premultiplied(&self.data.meta, AVIF_ITEM_COLOR, AVIF_ITEM_ALPHA);
-        let mut extra_input_count = 0;
-        // An alpha image that is not in the file becomes a new item.
-        let mut input = 0;
-        while let Some(item) = self.data.meta.items.get(input) {
-            let index = input;
-            input += 1;
-            let input_id = item.id;
-            let inputs = &self.data.meta.items[transform].inputs;
-            let Some(position) = inputs.iter().position(|id| *id == input_id) else {
-                continue;
-            };
-            if !item.is_usable_image() {
-                self.diag.report(format_args!(
-                    "Box[sato] input item {input_id} is not a supported image type"
-                ));
-                return Err(AVIF_RESULT_DECODE_SAMPLE_TRANSFORM_FAILED);
-            }
-            let input_category = categories
-                .get_mut(position)
-                .ok_or(AVIF_RESULT_INTERNAL_ERROR)?;
-            if color == Some(index) {
-                continue;
-            }
-            if main_items.0.contains(&Some(index)) || extra_input_count >= MAX_EXTRA_INPUTS {
-                return Err(AVIF_RESULT_NOT_IMPLEMENTED);
-            }
-            let category = AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR + extra_input_count;
-            let alpha_category = AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA + extra_input_count;
-            extra_input_count += 1;
-            *input_category = category;
-            main_items.set(category, index);
-            self.read_grid(category, index)?;
-            if !self.settings.has_content(AVIF_IMAGE_CONTENT_ALPHA) {
-                continue;
-            }
-
-            let DecoderData { meta, tiles, .. } = &mut *self.data;
-            let grid = tiles.info(category).grid;
-            let alpha = meta.alpha_item(index, grid)?;
-            let (alpha, is_in_file) = match (alpha, main_items.get(AVIF_ITEM_ALPHA)) {
-                (None, None) => continue,
-                (Some(AlphaItem::InFile(alpha)), Some(_)) => (alpha, true),
-                (Some(AlphaItem::Synthetic(alpha)), Some(_)) => (alpha, false),
-                _ => return Err(AVIF_RESULT_NOT_IMPLEMENTED),
-            };
-            main_items.set(alpha_category, alpha);
-            if is_in_file != is_alpha_in_file
-                || main_items.is_premultiplied(meta, category, alpha_category) != is_premultiplied
-            {
-                return Err(AVIF_RESULT_NOT_IMPLEMENTED);
-            }
-            if is_in_file {
-                self.read_grid(alpha_category, alpha)?;
-            } else {
-                tiles.info(alpha_category).grid = grid;
-                check_codec_type(meta, alpha)?;
-            }
-        }
-        categories.truncate(count.into());
-        Ok(categories)
-    }
-
-    /// Makes the tiles of an image, if the caller wants it, and checks its properties.
+    /// Makes the tiles of an image, and checks its properties.
     fn push_tiles(
         &mut self,
         category: avifItemCategory,
@@ -1020,16 +781,6 @@ impl<'a> Decoder<'a> {
             meta.adopt_cell_configuration(item, &items, &mut self.diag.get())?;
             cells = Some(items);
         }
-        // The items of the other categories are only there if the decoder needs them.
-        let needed_content = match category {
-            AVIF_ITEM_COLOR => AVIF_IMAGE_CONTENT_COLOR,
-            AVIF_ITEM_ALPHA => AVIF_IMAGE_CONTENT_ALPHA,
-            _ => AVIF_IMAGE_CONTENT_NONE,
-        };
-        if needed_content != AVIF_IMAGE_CONTENT_NONE && !self.settings.has_content(needed_content) {
-            return Ok(());
-        }
-
         let old_tile_count = tiles.list.len();
         let size_hint = self.input.size_hint();
         let mut push_tile = |item: &mut Item| {
@@ -1076,34 +827,6 @@ impl<'a> Decoder<'a> {
     }
 }
 
-/// The item of each category, for example a grid.
-#[derive(Default)]
-struct MainItems([Option<usize>; AVIF_ITEM_CATEGORY_COUNT as usize]);
-
-impl MainItems {
-    fn get(&self, category: avifItemCategory) -> Option<usize> {
-        self.0[category as usize]
-    }
-
-    fn set(&mut self, category: avifItemCategory, item: usize) {
-        self.0[category as usize] = Some(item);
-    }
-
-    /// Whether the color values of an image are multiplied with those of its alpha image.
-    fn is_premultiplied(
-        &self,
-        meta: &Meta,
-        color: avifItemCategory,
-        alpha: avifItemCategory,
-    ) -> bool {
-        let (Some(color), Some(alpha)) = (self.get(color), self.get(alpha)) else {
-            return false;
-        };
-        let alpha_id = meta.items[alpha].id;
-        meta.items[color].references.contains(b"prem", alpha_id)
-    }
-}
-
 /// Where the properties of an image are, as an index.
 #[derive(Clone, Copy)]
 enum Place {
@@ -1129,19 +852,6 @@ impl Place {
 struct ImagePlaces {
     color: Place,
     alpha: Option<Place>,
-    gain_map: Option<Place>,
-}
-
-/// The decoder cannot return alpha without color.
-pub(crate) fn check_content(
-    content: avifImageContentTypeFlags,
-    diag: &mut SharedDiagnostics,
-) -> Result<(), avifResult> {
-    if content & AVIF_IMAGE_CONTENT_COLOR_AND_ALPHA == AVIF_IMAGE_CONTENT_ALPHA {
-        diag.report("imageContentToDecode set to only alpha is not supported");
-        return Err(AVIF_RESULT_NOT_IMPLEMENTED);
-    }
-    Ok(())
 }
 
 /// Reads the Exif and XMP metadata of an image, or that of all images without an ID.
@@ -1269,42 +979,6 @@ fn alpha_mismatch(color: &Transforms, alpha: &Transforms) -> Option<&'static str
     }
 }
 
-/// The message for a gain map that has other transforms than the color image.
-fn gain_map_mismatch(color: &Transforms, gain_map: &Transforms) -> Option<&'static str> {
-    if gain_map.pixel_aspect_ratio != color.pixel_aspect_ratio {
-        Some(
-            "Pixel aspect ratio property mismatch between input items of tone-mapping derived \
-             image item",
-        )
-    } else if gain_map.clean_aperture != color.clean_aperture {
-        Some(
-            "Clean aperture property mismatch between input items of tone-mapping derived image \
-             item",
-        )
-    } else if gain_map.rotation != color.rotation {
-        Some("Rotation property mismatch between input items of tone-mapping derived image item")
-    } else if gain_map.mirror != color.mirror {
-        Some("Mirroring property mismatch between input items of tone-mapping derived image item")
-    } else {
-        None
-    }
-}
-
-fn gain_map_metadata(parsed: &GainMapMetadata) -> avifGainMap {
-    let channels = &parsed.channels;
-    avifGainMap {
-        useBaseColorSpace: parsed.use_base_color_space.into(),
-        baseHdrHeadroom: parsed.base_hdr_headroom,
-        alternateHdrHeadroom: parsed.alternate_hdr_headroom,
-        gainMapMin: channels.each_ref().map(|channel| channel.min),
-        gainMapMax: channels.each_ref().map(|channel| channel.max),
-        gainMapGamma: channels.each_ref().map(|channel| channel.gamma),
-        baseOffset: channels.each_ref().map(|channel| channel.base_offset),
-        alternateOffset: channels.each_ref().map(|channel| channel.alternate_offset),
-        ..gain_map_defaults()
-    }
-}
-
 /// Makes the tile of a coded image. This also finds out whether the item is progressive.
 fn push_item_tile(
     tiles: &mut Tiles,
@@ -1380,59 +1054,5 @@ fn check_properties(
     match is_valid {
         AVIF_FALSE => Err(PARSE_FAILED),
         _ => Ok(()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::read::{avifDecoderCreate, avifDecoderDestroy};
-
-    /// The categories of the inputs of a sample transform with the IDs from 1 to `count`. The
-    /// items with `ids` are images, and the first one is the image itself.
-    fn transform_inputs(count: u32, ids: &[u32]) -> Result<Vec<avifItemCategory>, avifResult> {
-        let mut data = Box::<DecoderData>::default();
-        let mut transform = Item::new(1000);
-        transform.inputs = (1..=count).collect();
-        data.meta.items.push(transform);
-        for &id in ids {
-            let mut item = Item::new(id);
-            item.item_type = *b"av01";
-            item.size = 1;
-            data.meta.items.push(item);
-        }
-        // SAFETY: the decoder is valid, and there is no other pointer to it.
-        unsafe {
-            let pointer = avifDecoderCreate();
-            (*pointer).data = Box::into_raw(data);
-            let mut decoder = Decoder::from_raw(pointer).unwrap();
-            let mut main_items = MainItems::default();
-            main_items.set(AVIF_ITEM_COLOR, 1);
-            let result = decoder.find_transform_inputs(0, &mut main_items, false);
-            avifDecoderDestroy(pointer);
-            result
-        }
-    }
-
-    #[test]
-    fn a_sample_transform_has_at_most_three_inputs() {
-        const INPUT_0: avifItemCategory = AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR;
-        let categories = |list: &[avifItemCategory]| Ok(list.to_vec());
-        assert_eq!(transform_inputs(1, &[1]), categories(&[AVIF_ITEM_COLOR]));
-        assert_eq!(
-            transform_inputs(3, &[1, 3, 2]),
-            categories(&[AVIF_ITEM_COLOR, INPUT_0 + 1, INPUT_0])
-        );
-        let error = Err(AVIF_RESULT_NOT_IMPLEMENTED);
-        assert_eq!(transform_inputs(4, &[1]), error);
-        assert_eq!(transform_inputs(33, &[1]), Err(PARSE_FAILED));
-        assert_eq!(transform_inputs(256, &[1]), Err(PARSE_FAILED));
-        // As in C, the count wraps around, and only a fourth input is an error.
-        assert_eq!(
-            transform_inputs(257, &[1, 2]),
-            categories(&[AVIF_ITEM_COLOR])
-        );
-        let error = Err(AVIF_RESULT_INTERNAL_ERROR);
-        assert_eq!(transform_inputs(257, &[1, 2, 4]), error);
     }
 }

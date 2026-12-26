@@ -134,16 +134,8 @@ pub enum ErrorCode {
     IncompatibleImage,
     /// `AVIF_RESULT_INTERNAL_ERROR`
     InternalError,
-    /// `AVIF_RESULT_ENCODE_GAIN_MAP_FAILED`
-    EncodeGainMapFailed,
-    /// `AVIF_RESULT_DECODE_GAIN_MAP_FAILED`
-    DecodeGainMapFailed,
     /// `AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE`
     InvalidToneMappedImage,
-    /// `AVIF_RESULT_ENCODE_SAMPLE_TRANSFORM_FAILED`
-    EncodeSampleTransformFailed,
-    /// `AVIF_RESULT_DECODE_SAMPLE_TRANSFORM_FAILED`
-    DecodeSampleTransformFailed,
     /// An `avifResult` numeric value not mapped to a named variant.
     Other(u32),
 }
@@ -182,11 +174,7 @@ impl ErrorCode {
             types::AVIF_RESULT_CANNOT_CHANGE_SETTING => Self::CannotChangeSetting,
             types::AVIF_RESULT_INCOMPATIBLE_IMAGE => Self::IncompatibleImage,
             types::AVIF_RESULT_INTERNAL_ERROR => Self::InternalError,
-            types::AVIF_RESULT_ENCODE_GAIN_MAP_FAILED => Self::EncodeGainMapFailed,
-            types::AVIF_RESULT_DECODE_GAIN_MAP_FAILED => Self::DecodeGainMapFailed,
             types::AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE => Self::InvalidToneMappedImage,
-            types::AVIF_RESULT_ENCODE_SAMPLE_TRANSFORM_FAILED => Self::EncodeSampleTransformFailed,
-            types::AVIF_RESULT_DECODE_SAMPLE_TRANSFORM_FAILED => Self::DecodeSampleTransformFailed,
             other => Self::Other(other),
         }
     }
@@ -3579,7 +3567,6 @@ impl<'io> Decoder<'io> {
         dst.imageDimensionLimit = src.imageDimensionLimit;
         dst.imageCountLimit = src.imageCountLimit;
         dst.strictFlags = src.strictFlags;
-        dst.imageContentToDecode = src.imageContentToDecode;
         dst.ignoreICC = src.ignoreICC;
     }
 

@@ -13,13 +13,12 @@ use core::ops::{Deref, DerefMut};
 use core::ptr::{self, NonNull};
 
 use crate::avif::{
-    avifGainMapCreate, avifGainMapDestroy, avifGainMapSetDefaults, avifImageAllocatePlanes,
-    avifImageCopy, avifImageCopySamples, avifImageCreate, avifImageDestroy, avifImageFreePlanes,
-    avifImagePushProperty, avifImageSetViewRect, avifImageStealPlanes,
+    avifImageAllocatePlanes, avifImageCopy, avifImageCopySamples, avifImageCreate,
+    avifImageDestroy, avifImageFreePlanes, avifImageSetViewRect, avifImageStealPlanes,
 };
-use crate::boxes::{Nclx, OpaqueProperty, Properties};
+use crate::boxes::{Nclx, Properties};
 use crate::input::SharedDiagnostics;
-use crate::plane::{InputPlane, OutputPlane, Planes};
+use crate::plane::{OutputPlane, Planes};
 use crate::rawdata::avifRWDataSet;
 use crate::reformat::avifLimitedToFullY;
 use crate::scale::avifImageScaleWithLimit;
@@ -115,10 +114,6 @@ impl Image {
         self.0.yuvRange = color.range;
     }
 
-    pub fn set_range(&mut self, range: avifRange) {
-        self.0.yuvRange = range;
-    }
-
     pub fn set_chroma_sample_position(&mut self, position: avifChromaSamplePosition) {
         self.0.yuvChromaSamplePosition = position;
     }
@@ -162,70 +157,6 @@ impl Image {
 
     pub fn set_xmp(&mut self, payload: &[u8]) -> Result<(), avifResult> {
         set_bytes(&mut self.0.xmp, payload)
-    }
-
-    pub fn push_opaque_properties(&mut self, properties: &Properties) -> Result<(), avifResult> {
-        properties.opaque().try_for_each(|property| {
-            let OpaqueProperty {
-                box_type,
-                user_type,
-                content,
-            } = property;
-            // SAFETY: the properties of an image belong to it, and the pointers are those of
-            // the arrays and the slice that the function copies.
-            check(unsafe {
-                avifImagePushProperty(
-                    &mut self.0,
-                    box_type.as_ptr(),
-                    user_type.as_ptr(),
-                    content.as_ptr(),
-                    content.len(),
-                )
-            })
-        })
-    }
-
-    /// Gives the image a gain map. The pointers in `metadata` have no effect.
-    pub fn set_gain_map(
-        &mut self,
-        metadata: &avifGainMap,
-        icc: &[u8],
-        image: Option<ImageBox>,
-    ) -> Result<(), avifResult> {
-        // SAFETY: a new gain map owns nothing. The image owns its old gain map.
-        unsafe {
-            let gain_map = avifGainMapCreate();
-            if gain_map.is_null() {
-                return Err(AVIF_RESULT_OUT_OF_MEMORY);
-            }
-            *gain_map = avifGainMap {
-                image: image.map_or(ptr::null_mut(), ImageBox::into_raw),
-                altICC: avifRWData {
-                    data: ptr::null_mut(),
-                    size: 0,
-                },
-                ..*metadata
-            };
-            let result = set_bytes(&mut (*gain_map).altICC, icc);
-            if result.is_err() {
-                avifGainMapDestroy(gain_map);
-                return result;
-            }
-            let old = mem::replace(&mut self.0.gainMap, gain_map);
-            if !old.is_null() {
-                avifGainMapDestroy(old);
-            }
-        }
-        Ok(())
-    }
-
-    /// The image of the gain map, if the decoder shall fill it.
-    pub fn gain_map_image(&mut self) -> Option<&mut Image> {
-        // SAFETY: the image owns the gain map, which owns its image.
-        unsafe {
-            let image = self.gainMap.as_ref()?.image;
-            (!image.is_null()).then(|| Self::from_raw(image))
-        }
     }
 
     /// Adds planes that are not there yet.
@@ -365,11 +296,6 @@ impl Image {
         })
     }
 
-    /// The selected planes to read them.
-    pub fn input_planes(&self, planes: avifPlanesFlags) -> Planes<InputPlane<'_>> {
-        self.view().input_planes(planes)
-    }
-
     /// The selected planes to write them, without those that the image does not own. They can
     /// be inputs too, and they need no values.
     pub fn output_planes(&self, mut planes: avifPlanesFlags) -> Planes<OutputPlane<'_>> {
@@ -437,15 +363,5 @@ impl Drop for ImageBox {
     fn drop(&mut self) {
         // SAFETY: the image belongs to `self`.
         unsafe { avifImageDestroy(self.0.as_ptr().cast()) };
-    }
-}
-
-/// The metadata of a gain map that has no values yet.
-pub(crate) fn gain_map_defaults() -> avifGainMap {
-    // SAFETY: zeros are valid for all fields, and the function sets the other values.
-    unsafe {
-        let mut metadata = mem::zeroed();
-        avifGainMapSetDefaults(&mut metadata);
-        metadata
     }
 }
