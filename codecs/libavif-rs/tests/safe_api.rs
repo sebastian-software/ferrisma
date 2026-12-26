@@ -1247,8 +1247,8 @@ fn a_failed_image_leaves_no_planes() {
         decoder.set_codec_choice(choice);
         let limit = decoder.image_size_limit();
         decoder.set_io_memory(&bytes).unwrap().parse().unwrap();
-        decoder.next_image().unwrap();
-        decoder.next_image().unwrap();
+        while decoder.next_image().is_ok() {}
+        // There is no image after the last one, which stays.
         assert!(has_planes(&decoder));
         decoder.set_image_size_limit(1);
         decoder.nth_image(0).unwrap_err();

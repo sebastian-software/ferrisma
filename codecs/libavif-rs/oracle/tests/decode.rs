@@ -419,6 +419,11 @@ struct Both<'a> {
     incremental: bool,
     /// There is no image, or the original cannot go on after an error.
     ended: bool,
+    /// The channels whose planes the port may not have. Without a new image, the original can
+    /// keep pointers to planes that its codec has already freed, and the port has none then:
+    /// none at all if it had to start with another image, and otherwise none of the color
+    /// that its codec could not decode.
+    freed: [bool; 4],
 }
 
 impl<'a> Both<'a> {
@@ -428,6 +433,7 @@ impl<'a> Both<'a> {
             port: Port::new(file, settings),
             incremental: settings.incremental,
             ended: false,
+            freed: [false; 4],
         }
     }
 
@@ -475,11 +481,15 @@ impl<'a> Both<'a> {
         assert_eq!(self.original.rows(), self.port.0.decoded_row_count());
         let look = port::look(self.port.0.image().unwrap(), rows);
         let mut expected = self.original.look(rows);
-        if decodes && rows == 0 {
-            // Without a new image, the original can keep pointers to planes that its codec has
-            // already freed. The port has no planes then.
-            for (expected, actual) in expected.planes.iter_mut().zip(&look.planes) {
-                expected.take_if(|_| actual.is_none());
+        match (action, result) {
+            (_, AVIF_RESULT_OK) => self.freed = [false; 4],
+            (Action::Nth(_), _) => self.freed = [true; 4],
+            (Action::Next, AVIF_RESULT_DECODE_COLOR_FAILED) => self.freed[..3].fill(true),
+            _ => {}
+        }
+        if rows == 0 {
+            for channel in (0..4).filter(|&channel| self.freed[channel]) {
+                expected.planes[channel].take_if(|_| look.planes[channel].is_none());
             }
         }
         assert!(
