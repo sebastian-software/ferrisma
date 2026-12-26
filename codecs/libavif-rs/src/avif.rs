@@ -256,8 +256,9 @@ pub unsafe extern "C" fn avifImageCopySamples(
                         srcRow as *const core::ffi::c_void,
                         planeWidthBytes,
                     );
-                    srcRow = srcRow.offset(srcRowBytes as isize);
-                    dstRow = dstRow.offset(dstRowBytes as isize);
+                    // In a view, the row after the last one can be out of bounds.
+                    srcRow = srcRow.wrapping_add(srcRowBytes as usize);
+                    dstRow = dstRow.wrapping_add(dstRowBytes as usize);
                     y = y.wrapping_add(1);
                 }
             }

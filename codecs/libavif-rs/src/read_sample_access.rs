@@ -1,10 +1,14 @@
 //! Rust-side access to parsed containers and coded samples, without a C original.
 
+use core::ptr::NonNull;
+
 use crate::boxes::{ColourInformation, Properties, Property};
+use crate::codec::Codec;
+use crate::decoder::{Decoder, DecoderData};
 use crate::items::Meta;
 use crate::obu::parse_sequence_header;
-use crate::read::*;
 use crate::types::*;
+use crate::utils::vec_with_capacity;
 
 /// ISO/IEC 23091-2 `nclx` color signaling from the primary item's `colr` box.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -310,19 +314,20 @@ pub unsafe fn avif_decoder_attach_codec(
     category: avifItemCategory,
     codec: *mut avifCodec,
 ) -> bool {
-    // SAFETY: Parse allocated the data and its tiles, and the index is checked.
-    unsafe {
-        let data = (*decoder).data;
-        let index = (*data).tileInfos[category as usize].firstTileIndex;
-        if index >= (*data).tiles.count {
-            return false;
-        }
-        let tile = (*data).tiles.tile.add(index as usize);
-        if !(*tile).codec.is_null() {
-            return false;
-        }
-        (*tile).codec = codec;
+    // SAFETY: The caller owns the live decoder, which owns its data.
+    let Some(data) = (unsafe { (*decoder).data.as_mut() }) else {
+        return false;
+    };
+    let tiles = &mut data.tiles;
+    let position = tiles.info(category).first_tile;
+    if position >= tiles.list.len() || tiles.codec(position).is_some() {
+        return false;
     }
+    let Some(codec) = NonNull::new(codec) else {
+        return false;
+    };
+    // SAFETY: The caller gives away the live codec.
+    tiles.attach_codec(position, unsafe { Codec::from_raw(codec) });
     true
 }
 
@@ -407,66 +412,38 @@ pub unsafe fn avif_decoder_tile_headers(
     if decoder.is_null() {
         return Err(AVIF_RESULT_INVALID_ARGUMENT);
     }
-    // SAFETY: Successful Parse allocates decoder data and its tile array.
-    // Keep raw pointers here because PrepareSample mutates decoder-owned data.
-    let data = unsafe { (*decoder).data };
-    if data.is_null() {
+    // SAFETY: The caller owns the live decoder and its reader.
+    let decoder = unsafe { Decoder::from_raw(decoder) };
+    let Decoder {
+        data,
+        mut input,
+        mut diag,
+        ..
+    } = decoder.ok_or(AVIF_RESULT_NO_CONTENT)?;
+    let DecoderData { tiles, meta, .. } = data;
+    let grids = tiles.infos.iter().filter_map(|info| info.grid);
+    let grid_extents = grids.map(|grid| (grid.width, grid.height)).collect();
+    if tiles.list.is_empty() {
         return Err(AVIF_RESULT_NO_CONTENT);
     }
-    let mut grid_extents = Vec::new();
-    for category in 0..AVIF_ITEM_CATEGORY_COUNT as usize {
-        // SAFETY: `tileInfos` is an inline array of `AVIF_ITEM_CATEGORY_COUNT` entries.
-        let grid = unsafe { &(*data).tileInfos[category].grid };
-        if grid.rows > 0 && grid.columns > 0 {
-            grid_extents.push((grid.outputWidth, grid.outputHeight));
-        }
-    }
-    let tile_count = unsafe { (*data).tiles.count };
-    let tiles = unsafe { (*data).tiles.tile };
-    if tile_count == 0 || tiles.is_null() {
-        return Err(AVIF_RESULT_NO_CONTENT);
-    }
-    let mut parsed_tiles = Vec::new();
-    parsed_tiles
-        .try_reserve(tile_count as usize)
-        .map_err(|_| AVIF_RESULT_OUT_OF_MEMORY)?;
+    let mut parsed_tiles = vec_with_capacity(tiles.list.len())?;
     let mut has_color = false;
-    for index in 0..tile_count as usize {
-        // SAFETY: index is within the parser-owned tile allocation.
-        let tile = unsafe { tiles.add(index) };
-        // SAFETY: Parse initializes each tile's input.
-        let input = unsafe { (*tile).input };
-        if input.is_null() {
-            return Err(AVIF_RESULT_NO_CONTENT);
-        }
-        let item_category = unsafe { (*input).itemCategory };
-        if item_category == AVIF_ITEM_COLOR {
-            has_color = true;
-        }
-        if unsafe { (*tile).codecType } != AVIF_CODEC_TYPE_AV1
-            || unsafe { (*input).samples.count } == 0
-            || unsafe { (*input).samples.sample.is_null() }
-        {
-            return Err(AVIF_RESULT_NOT_IMPLEMENTED);
-        }
-        // SAFETY: The tile has at least one parser-owned sample.
-        let sample = unsafe { (*input).samples.sample };
-        // SAFETY: Parsed decoder and sample are live and exclusively borrowed.
-        let result = unsafe { avifDecoderPrepareSample(decoder, sample, 0) };
-        if result != AVIF_RESULT_OK {
-            return Err(result);
-        }
-        // SAFETY: PrepareSample made sample.data readable for its size.
-        let data = unsafe { (*sample).data.as_slice() };
-        let codec_type = unsafe { (*tile).codecType };
-        let Some(header) = parse_sequence_header(data, codec_type) else {
+    for tile in &mut tiles.list {
+        has_color |= tile.category == AVIF_ITEM_COLOR;
+        let sample = match tile.samples.first_mut() {
+            Some(sample) if tile.codec_type == AVIF_CODEC_TYPE_AV1 => sample,
+            _ => return Err(AVIF_RESULT_NOT_IMPLEMENTED),
+        };
+        // SAFETY: `DecoderData` has the tiles and their items.
+        unsafe { sample.read(meta, &mut input, 0, &mut diag)? };
+        let Some(sequence) = parse_sequence_header(sample.data.as_slice(), tile.codec_type) else {
             return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
         };
         parsed_tiles.push(AvifTileHeader {
-            item_category,
-            tile_width: unsafe { (*tile).width },
-            tile_height: unsafe { (*tile).height },
-            sequence: header,
+            item_category: tile.category,
+            tile_width: tile.width,
+            tile_height: tile.height,
+            sequence,
         });
     }
     if !has_color {
@@ -565,26 +542,14 @@ pub unsafe fn avif_decoder_classify_decode_failure(
         return AvifDecodeFailureKind::Allocation;
     }
     // SAFETY: `decoder.data` is owned by the live decoder.
-    let data = unsafe { (*decoder).data };
-    if data.is_null() {
-        return AvifDecodeFailureKind::Decode;
-    }
-    // SAFETY: `tileInfos` is an inline array indexed by `avifItemCategory`.
-    let info = unsafe { &(*data).tileInfos[category as usize] };
-    let Some(tile_idx) = info.firstTileIndex.checked_add(info.decodedTileCount) else {
+    let Some(data) = (unsafe { (*decoder).data.as_ref() }) else {
         return AvifDecodeFailureKind::Decode;
     };
-    // SAFETY: `data.tiles` owns `count` initialized tiles.
-    let tile_count = unsafe { (*data).tiles.count };
-    let tiles = unsafe { (*data).tiles.tile };
-    if tile_idx >= tile_count || tiles.is_null() {
+    let info = &data.tiles.infos[category as usize];
+    let failed_tile = info.first_tile + info.decoded_tile_count;
+    let Some(codec) = data.tiles.codec(failed_tile).map(Codec::as_ptr) else {
         return AvifDecodeFailureKind::Decode;
-    }
-    // SAFETY: `tile_idx < tile_count` stays within `data.tiles`.
-    let codec = unsafe { (*tiles.add(tile_idx as usize)).codec };
-    if codec.is_null() {
-        return AvifDecodeFailureKind::Decode;
-    }
+    };
     // SAFETY: Non-null `codec` belongs to the live tile.
     let internal = unsafe { (*codec).internal };
     if internal.is_null() {

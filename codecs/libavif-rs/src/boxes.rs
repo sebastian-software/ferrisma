@@ -15,9 +15,9 @@ use core::fmt;
 
 use crate::avif::dimensions_too_large;
 use crate::diag::Diagnostics;
-use crate::read::{avifBrand, avifImageGrid};
 use crate::sampletransform;
 use crate::stream::{ReadError, Reader};
+use crate::tiles::Grid;
 use crate::types::*;
 use crate::utils::{push, vec_with_capacity};
 
@@ -614,7 +614,7 @@ pub(crate) fn image_grid(
     size_limit: u32,
     dimension_limit: u32,
     diag: &mut Diagnostics,
-) -> Result<avifImageGrid, avifResult> {
+) -> Result<Grid, avifResult> {
     parse_box("grid", content, diag, |s, diag| {
         let [version] = s.read_array()?;
         if version != 0 {
@@ -646,11 +646,11 @@ pub(crate) fn image_grid(
         if !s.remaining().is_empty() {
             return Err(AVIF_RESULT_BMFF_PARSE_FAILED.into());
         }
-        Ok(avifImageGrid {
+        Ok(Grid {
             rows: u32::from(rows_minus_one) + 1,
             columns: u32::from(columns_minus_one) + 1,
-            outputWidth: width,
-            outputHeight: height,
+            width,
+            height,
         })
     })
 }
@@ -922,14 +922,16 @@ fn edit_list(content: &[u8], diag: &mut Diagnostics) -> Result<Option<u64>, avif
     })
 }
 
+pub(crate) type Brand = [u8; 4];
+
 /// The content of a `ftyp` box.
 pub(crate) struct FileType<'a> {
-    pub major_brand: avifBrand,
-    pub compatible_brands: &'a [avifBrand],
+    pub major_brand: Brand,
+    pub compatible_brands: &'a [Brand],
 }
 
 impl FileType<'_> {
-    pub fn has_brand(&self, brand: &avifBrand) -> bool {
+    pub fn has_brand(&self, brand: &Brand) -> bool {
         self.major_brand == *brand || self.compatible_brands.contains(brand)
     }
 
@@ -1182,7 +1184,7 @@ pub(crate) mod tests {
     fn a_grid_has_nonzero_dimensions_within_the_limits() {
         let grid = |content: &[u8]| {
             image_grid(content, 6, 0, &mut Diagnostics::ignored())
-                .map(|grid| (grid.rows, grid.columns, grid.outputWidth, grid.outputHeight))
+                .map(|grid| (grid.rows, grid.columns, grid.width, grid.height))
         };
         assert_eq!(grid(&[0, 0, 0, 255, 0, 2, 0, 3]), Ok((1, 256, 2, 3)));
         let large = [0, 1, 1, 0, 0, 0, 0, 3, 0, 0, 0, 2];
