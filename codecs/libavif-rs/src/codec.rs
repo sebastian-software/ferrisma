@@ -40,8 +40,14 @@ pub(crate) struct Codec<'io> {
     samples: Vec<Bytes<'io>>,
 }
 
-/// The codec could not decode a sample.
-pub(crate) struct DecodeError;
+/// Why there is no image for a sample
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DecodeError {
+    /// The codec could not decode it.
+    Failed,
+    /// There was no memory before the codec got it.
+    OutOfMemory,
+}
 
 /// How a codec encodes an image. The other settings are in the [`avifEncoder`].
 pub(crate) struct ImageSettings {
@@ -188,7 +194,11 @@ impl<'io> Codec<'io> {
         diag: &mut Diagnostics,
         image: &mut Image,
     ) -> Result<bool, DecodeError> {
-        push(&mut self.samples, sample.data.clone()).map_err(|_| DecodeError)?;
+        // The next call after an error can have the same sample again.
+        let is_new = |last: &Bytes| !last.shares_memory_with(&sample.data);
+        if self.samples.last().is_none_or(is_new) {
+            push(&mut self.samples, sample.data.clone()).map_err(|_| DecodeError::OutOfMemory)?;
+        }
         let bytes = sample.data.as_slice();
         let sample = avifDecodeSample {
             data: avifROData {
@@ -214,7 +224,7 @@ impl<'io> Codec<'io> {
             (*codec).maxThreads = limits.max_threads;
             (*codec).imageSizeLimit = limits.size_limit;
             (*codec).imageDimensionLimit = limits.dimension_limit;
-            let decode = (*codec).getNextImage.ok_or(DecodeError)?;
+            let decode = (*codec).getNextImage.ok_or(DecodeError::Failed)?;
             Ok(decode(
                 codec,
                 &sample,
@@ -224,7 +234,7 @@ impl<'io> Codec<'io> {
             ))
         })?;
         match is_decoded {
-            AVIF_FALSE => Err(DecodeError),
+            AVIF_FALSE => Err(DecodeError::Failed),
             _ => {
                 // SAFETY: a codec only returns planes that match the other fields. The caller
                 // guarantees that nobody uses them for too long.

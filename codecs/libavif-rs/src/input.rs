@@ -286,6 +286,15 @@ impl Bytes<'_> {
         }
     }
 
+    /// Whether both are parts of the same copy, or of the file.
+    pub fn shares_memory_with(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Borrowed(_), Self::Borrowed(_)) => true,
+            (Self::Shared(a, _), Self::Shared(b, _)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
     /// `None` if the range is not in the bytes.
     pub fn part(&self, offset: usize, size: usize) -> Option<Self> {
         let range = offset..offset.checked_add(size)?;
@@ -449,13 +458,9 @@ impl<'io> Meta<'io> {
         let end = offset + size;
 
         // Other parts of the item can still be in use, so new data never replaces them.
-        let is_in_memory = item.is_in_item_data || matches!(input, Input::Memory(_));
         let mut data = Bytes::default();
         let mut copy = Vec::new();
-        let is_copied = item.extents.len() != 1 || !is_in_memory;
-        if is_copied {
-            copy = vec_with_capacity(item.size)?;
-        }
+        let is_copied = item.extents.len() != 1;
         let mut remaining = end;
         for extent in &item.extents {
             let size = extent.size.min(remaining);
@@ -499,6 +504,9 @@ impl<'io> Meta<'io> {
                 bytes
             };
             if is_copied {
+                // Only the data shows whether the size of the item is true.
+                copy.try_reserve(size)
+                    .map_err(|_| AVIF_RESULT_OUT_OF_MEMORY)?;
                 copy.extend_from_slice(bytes.as_slice());
             } else {
                 data = bytes;
@@ -575,6 +583,37 @@ pub(crate) mod tests {
         Sample {
             item_id: 1,
             ..Sample::in_file(offset, size)
+        }
+    }
+
+    /// A file can say that its items are huge, and a source does not have to know its size.
+    #[test]
+    fn memory_is_only_for_data_that_the_source_has() {
+        const HUGE: usize = usize::MAX / 4;
+        let end = Cell::new(u64::MAX);
+        for extents in [
+            &[Extent {
+                offset: 1,
+                size: HUGE,
+            }][..],
+            &[
+                Extent { offset: 1, size: 3 },
+                Extent {
+                    offset: 2,
+                    size: HUGE,
+                },
+            ],
+        ] {
+            let mut meta = meta_with_item(extents);
+            let mut input = Input::from_source(GrowingFile {
+                file: &FILE,
+                end: &end,
+            });
+            let mut sample = sample_of_item(0, meta.items[0].size);
+            assert_eq!(read(&mut sample, &mut meta, &mut input, 4), Ok(()));
+            assert_eq!(sample.data.as_slice().len(), 4);
+            let result = read(&mut sample, &mut meta, &mut input, 0);
+            assert_eq!(result, Err(AVIF_RESULT_TRUNCATED_DATA));
         }
     }
 

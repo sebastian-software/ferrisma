@@ -420,8 +420,8 @@ impl Session<'_, '_> {
     pub fn reset(&mut self) -> Result<(), avifResult> {
         self.diag.clear();
         let data = &mut *self.data;
-        data.tiles.clear();
         data.image = Image::default();
+        data.tiles.clear();
         self.info.progressive_state = ProgressiveState::Unavailable;
         self.info.io_stats = IoStats::default();
         data.has_color = false;

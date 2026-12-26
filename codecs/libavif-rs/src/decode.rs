@@ -8,7 +8,7 @@
 #![warn(nonstandard_style, unused, unsafe_op_in_unsafe_fn, clippy::all)]
 
 use crate::boxes::Nclx;
-use crate::codec::Codec;
+use crate::codec::{Codec, DecodeError};
 use crate::decoder::{Decoder, DecoderData, DecoderSource, ImageTiming, Session};
 use crate::diag::Diagnostics;
 use crate::image::Image;
@@ -154,9 +154,12 @@ impl Session<'_, '_> {
             // the codecs are destroyed, `nth_image` frees the planes of the image, and `reset`
             // replaces it afterwards.
             let is_limited_range = unsafe { codec.decode(sample, category, limits, diag, image) }
-                .map_err(|_| {
-                diag.report("tile->codec->getNextImage() failed");
-                decode_error(category)
+                .map_err(|error| match error {
+                DecodeError::OutOfMemory => AVIF_RESULT_OUT_OF_MEMORY,
+                DecodeError::Failed => {
+                    diag.report("tile->codec->getNextImage() failed");
+                    decode_error(category)
+                }
             })?;
             if is_limited_range && is_alpha(category) {
                 image

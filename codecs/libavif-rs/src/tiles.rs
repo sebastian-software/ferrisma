@@ -105,9 +105,10 @@ const CATEGORY_COUNT: usize = AVIF_ITEM_CATEGORY_COUNT as usize;
 /// All tiles of a decoder.
 #[derive(Default)]
 pub(crate) struct Tiles<'io> {
-    codecs: Vec<Codec<'io>>,
-    /// The tiles, ordered by category
+    /// The tiles, ordered by category. Their images can have planes of the codecs, so they are
+    /// dropped first.
     pub list: Vec<Tile<'io>>,
+    codecs: Vec<Codec<'io>>,
     pub infos: [TileInfo; CATEGORY_COUNT],
 }
 
@@ -122,8 +123,8 @@ impl<'io> Tiles<'io> {
 
     /// Destroys the tiles. This keeps the positions that they had.
     pub fn clear(&mut self) {
-        self.codecs.clear();
         self.list.clear();
+        self.codecs.clear();
         for info in &mut self.infos {
             *info = TileInfo {
                 first_tile: info.first_tile,
@@ -238,10 +239,12 @@ impl<'io> Tiles<'io> {
 
     /// The last frame up to `frame` with which the decoder can start.
     pub fn nearest_keyframe(&self, frame: u32) -> u32 {
-        (1..=frame)
+        let frame_counts = self.list.iter().map(|tile| tile.samples.len());
+        let last = frame_counts.min().unwrap_or(0).saturating_sub(1);
+        (1..=last.min(frame as usize))
             .rev()
-            .find(|&frame| self.is_keyframe(frame as usize))
-            .unwrap_or(0)
+            .find(|&frame| self.is_keyframe(frame))
+            .unwrap_or(0) as u32
     }
 }
 

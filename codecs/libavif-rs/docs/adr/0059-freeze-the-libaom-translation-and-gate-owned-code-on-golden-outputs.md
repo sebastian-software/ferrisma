@@ -1135,6 +1135,8 @@ Resolved:
   these stay valid. Now a file in memory is borrowed for the lifetime `'io`, and data from an
   `IoSource` is copied once into memory that items, samples and codecs share. A codec keeps
   its share of all data that it has decoded, because dav1d and libaom can still point to it.
+  C allocates the whole size of an item before it reads the first byte. The port only
+  allocates what the source has returned, because a file can claim any size.
   A panic in an `IoSource` unwinds through the decoder. Before, the C functions made it
   necessary to catch it and to raise it again.
   `unsafe` remains where a codec decodes a sample (`Codec::decode`): the planes that it
