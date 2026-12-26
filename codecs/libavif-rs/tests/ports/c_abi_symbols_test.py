@@ -121,7 +121,8 @@ def unlinked_declarations(source):
 class CAbiSymbolsTest(unittest.TestCase):
     def test_owned_sources_name_every_symbol_after_its_item(self):
         paths = [path for path in sorted(ROOT.rglob('*.rs'))
-                 if path.relative_to(ROOT).parts[0] not in ('build', 'target', 'tools', 'upstream')
+                 # `oracle` declares the functions of the original C library on purpose.
+                 if path.relative_to(ROOT).parts[0] not in ('build', 'oracle', 'target', 'tools', 'upstream')
                  # It defines and links the unprefixed names on purpose.
                  and path != ROOT / 'tests/symbol_isolation.rs']
         exports, linked = set(), 0

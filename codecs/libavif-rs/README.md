@@ -71,6 +71,14 @@ independent reference in the commands below. The toolchain baseline of the
 recorded runs (compilers, CMake, GoogleTest, libargparse) is in the docstring of
 `tools/check_abi.py`.
 
+The package `oracle` compares `avif::safe` with the original libavif, which it
+builds with a C compiler. It needs nothing else:
+
+```sh
+cargo test -p ferrisma-libavif-oracle --release
+ORACLE_SCALE=20 cargo test -p ferrisma-libavif-oracle --release  # more cases
+```
+
 ```sh
 cargo build -p ferrisma-libavif --release --locked
 python3 tools/build_aom.py --jobs 1 --library-only

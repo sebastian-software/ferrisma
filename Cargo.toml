@@ -29,6 +29,9 @@ members = [
     "codecs/libavif-rs/crates/dav1d",
     "codecs/libavif-rs/crates/dav1d-kernels",
     "codecs/libavif-rs/crates/sharpyuv",
+    # Compares the AVIF port with the original C library, which it builds for that: never a
+    # dependency of the engine or of a published package.
+    "codecs/libavif-rs/oracle",
 ]
 default-members = [".", "crates/ferrisma-kernels"]
 resolver = "3"

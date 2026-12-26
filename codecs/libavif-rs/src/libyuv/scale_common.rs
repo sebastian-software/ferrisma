@@ -259,6 +259,17 @@ pub unsafe extern "C" fn ScaleColsUp2_16_C(
         *dst_ptr = *src_ptr;
     }
 }
+/// The value between two samples. As in libyuv, each architecture rounds like its assembly.
+fn blend(a: i32, b: i32, fraction: i32) -> u8 {
+    let difference = b - a;
+    let change = if cfg!(target_arch = "aarch64") {
+        (fraction * difference + 0x8000) >> 16
+    } else {
+        ((fraction >> 9) * difference + 0x40) >> 7
+    };
+    (a + change) as u8
+}
+
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScaleFilterCols_C")]
 pub unsafe extern "C" fn ScaleFilterCols_C(
@@ -274,12 +285,12 @@ pub unsafe extern "C" fn ScaleFilterCols_C(
         let mut xi: i32 = x >> 16;
         let mut a: i32 = *src_ptr.offset(xi as isize) as i32;
         let mut b: i32 = *src_ptr.offset((xi + 1) as isize) as i32;
-        *dst_ptr = (a + ((x & 0xffff) * (b - a) + 0x8000 >> 16)) as u8;
+        *dst_ptr = blend(a, b, x & 0xffff);
         x += dx;
         xi = x >> 16;
         a = *src_ptr.offset(xi as isize) as i32;
         b = *src_ptr.offset((xi + 1) as isize) as i32;
-        *dst_ptr.add(1) = (a + ((x & 0xffff) * (b - a) + 0x8000 >> 16)) as u8;
+        *dst_ptr.add(1) = blend(a, b, x & 0xffff);
         x += dx;
         dst_ptr = dst_ptr.add(2);
         j += 2;
@@ -288,7 +299,7 @@ pub unsafe extern "C" fn ScaleFilterCols_C(
         let xi_0: i32 = x >> 16;
         let a_0: i32 = *src_ptr.offset(xi_0 as isize) as i32;
         let b_0: i32 = *src_ptr.offset((xi_0 + 1) as isize) as i32;
-        *dst_ptr = (a_0 + ((x & 0xffff) * (b_0 - a_0) + 0x8000 >> 16)) as u8;
+        *dst_ptr = blend(a_0, b_0, x & 0xffff);
     }
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -307,12 +318,12 @@ pub unsafe extern "C" fn ScaleFilterCols64_C(
         let mut xi: i64 = x >> 16;
         let mut a: i32 = *src_ptr.offset(xi as isize) as i32;
         let mut b: i32 = *src_ptr.offset((xi + 1) as isize) as i32;
-        *dst_ptr = (a + ((x & 0xffff) as i32 * (b - a) + 0x8000 >> 16)) as u8;
+        *dst_ptr = blend(a, b, (x & 0xffff) as i32);
         x += dx as i64;
         xi = x >> 16;
         a = *src_ptr.offset(xi as isize) as i32;
         b = *src_ptr.offset((xi + 1) as isize) as i32;
-        *dst_ptr.add(1) = (a + ((x & 0xffff) as i32 * (b - a) + 0x8000 >> 16)) as u8;
+        *dst_ptr.add(1) = blend(a, b, (x & 0xffff) as i32);
         x += dx as i64;
         dst_ptr = dst_ptr.add(2);
         j += 2;
@@ -321,7 +332,7 @@ pub unsafe extern "C" fn ScaleFilterCols64_C(
         let xi_0: i64 = x >> 16;
         let a_0: i32 = *src_ptr.offset(xi_0 as isize) as i32;
         let b_0: i32 = *src_ptr.offset((xi_0 + 1) as isize) as i32;
-        *dst_ptr = (a_0 + ((x & 0xffff) as i32 * (b_0 - a_0) + 0x8000 >> 16)) as u8;
+        *dst_ptr = blend(a_0, b_0, (x & 0xffff) as i32);
     }
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]

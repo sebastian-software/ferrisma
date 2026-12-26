@@ -1126,6 +1126,21 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-26 — Owner decision: the AVIF packages are libraries for Rust only, so their C
+  interface and everything that exists only for it will go, first in libavif. Until now, the
+  test suite of the original and its other C programs were the proof that libavif gives the
+  same results, and they need that interface. The new package `oracle` takes over: its tests
+  give the same random input to `avif::safe` and to the original, which `oracle/build.rs`
+  builds from the pinned sources. The original calls the codecs of this repository, so a
+  difference can only come from libavif. The tests compare files, messages, statistics and
+  samples: for still images, sequences and layers, for the test files of libavif, for files
+  with errors and missing parts, and for conversions to and from RGB, alpha and scaling.
+  They take a few seconds and are a part of `cargo xtask codecs --codec avif --stage test`,
+  so each pull request runs them on Linux x86-64 and ARM64. Their first run on x86-64 found
+  an error: since the platform copies became one (#638), bilinear scaling of 8-bit samples
+  rounded as on ARM, but libyuv rounds differently on the two architectures. `avif::safe` has no gain maps,
+  sample transforms, custom properties or encoding of grids, so these still depend on the
+  test suite of the original.
 - 2026-12-26 — `write.rs` is rewritten, so the encoder of libavif has no translated code
   any more either. `write.rs` only has the C entry points. `encoder.rs` goes from an image
   to the items, `cells.rs` checks the cells of a grid and makes the images for the codec

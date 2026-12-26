@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (the principle and decisions D1–D4). Its open question on the inline assembly that remained in libjxl-rs is closed (owner decisions of 2026-11-16): no assembly site is left.
 - **Date:** 2026-11-15
-- **Last reviewed:** 2026-12-11
+- **Last reviewed:** 2026-12-26
 - **Source:** owner decision of 2026-11-15 on open question O4 of [ADR-0041](0041-v1-quality-gate-equivalence-with-the-ported-original.md) (#250)
 - **Supersedes:** In part: the O4 working rules of 2026-11-13 in [ADR-0041](0041-v1-quality-gate-equivalence-with-the-ported-original.md) (assembly-only kernels stay on the C path; `rcpps` translated as the same instruction), which this record turns into decisions.
 - **Related:** [0020](0020-kernel-crate-and-isa-dispatch.md), [0041](0041-v1-quality-gate-equivalence-with-the-ported-original.md), [supported matrix](../supported-matrix.md#simd-instruction-set-levels-v10), [unsafe review](../unsafe-review.md), libjpeg-turbo-rs [ADR 0008](../../codecs/libjpeg-turbo-rs/docs/adr/0008-x86-64-kernels-from-nasm.md), libavif-rs [ADR 0058](../../codecs/libavif-rs/docs/adr/0058-dispatch-hand-translated-x86-simd-on-gnu-linux.md), libjxl-rs [ADR 0004](../../codecs/libjxl-rs/docs/adr/0004-simd-paths.md), #242, #124
@@ -132,7 +132,10 @@ even as an optional feature.
   listed, on a count that differs and on a stale entry; it also fails if
   `git ls-files '*.S' '*.s' '*.asm' '*.nasm'` lists anything outside
   `codecs/*/upstream/`, or if a tracked `build.rs` outside the snapshots
-  mentions `cc::`, NASM or an `.S` source. Its tests include positive
+  mentions `cc::`, NASM or an assembly source. One script may use `cc::`
+  (`C_REFERENCES` in the guard): the unpublished
+  `codecs/libavif-rs/oracle`, which compiles the original's C files for the
+  comparison with the port. Assembly stays forbidden there too. Its tests include positive
   controls: in-memory samples of every form must be found, and a Git
   fixture with an unlisted site, a changed count, a stale entry, an
   assembly source and a `cc::` build script must fail. The allowlist is empty
@@ -241,6 +244,10 @@ replaced first, the six Brotli sites last (state paragraphs above).
 
 ## Amendment log
 
+- 2026-12-26 — The guard accepts the build script of the unpublished
+  `codecs/libavif-rs/oracle`. It compiles only C files of the libavif
+  snapshot, as the reference build of the comparison tests. D1–D4 are
+  unchanged.
 - 2026-12-11 — Corrected the stale Validation sentence that still referred to
   allowlist entries for the closed open question
   (`tools/xtask/assembly-allowlist.txt` has been empty since 2026-11-16) and

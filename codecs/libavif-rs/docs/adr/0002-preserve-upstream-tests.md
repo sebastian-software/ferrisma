@@ -7,3 +7,8 @@ SHA-256 manifest, and keep its tests, fixtures, headers, and CMake files unchang
 Build the C implementation as the reference and link the same C/C++ tests and
 applications against the Rust implementation through the original C ABI; this
 keeps the equivalence oracle independent of the translation.
+
+2026-12-26: The C interface will be removed, first from libavif, and with it the
+linked C/C++ tests. The package `oracle` compares the Rust interface with the
+original library instead ([ADR 0059](0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md)).
+The unchanged snapshot stays.
