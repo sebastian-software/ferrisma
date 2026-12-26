@@ -118,47 +118,117 @@ mod tests {
     use super::super::{Image, PixelFormat};
     use super::*;
 
+    fn value(channel: Channel, x: usize, y: usize) -> u8 {
+        (100 * channel as usize + 20 * y + x) as u8
+    }
+
+    /// A plane whose padding is not initialized, like in a decoded image.
+    fn padded_plane<T: Copy + From<u8>>(
+        channel: Channel,
+        width: usize,
+        height: usize,
+        stride: usize,
+    ) -> Vec<MaybeUninit<T>> {
+        let mut samples = vec![MaybeUninit::uninit(); (height - 1) * stride + width];
+        for (y, row) in samples.chunks_mut(stride).enumerate() {
+            for (x, sample) in row[..width].iter_mut().enumerate() {
+                sample.write(value(channel, x, y).into());
+            }
+        }
+        samples
+    }
+
+    fn check(plane: Plane, channel: Channel) {
+        let (width, size) = (plane.width(), plane.sample_bytes());
+        for y in 0..plane.height() {
+            let expected: Vec<u8> = (0..width as usize)
+                .map(|x| value(channel, x, y as usize))
+                .collect();
+            let bytes = plane.row(y).unwrap();
+            assert_eq!(bytes.len(), width as usize * size);
+            if size == 1 {
+                assert_eq!(plane.row_u8(y), Some(&expected[..]));
+                assert_eq!(plane.row_u16(y), None);
+            } else {
+                let expected: Vec<u16> = expected.into_iter().map(u16::from).collect();
+                assert_eq!(plane.row_u16(y), Some(&expected[..]));
+                assert_eq!(plane.row_u8(y), None);
+            }
+            assert_eq!(plane.row_slice(y, 1, width - 1), Some(&bytes[size..]));
+            assert_eq!(plane.row_slice(y, width, 0), Some(&[][..]));
+            for (x, width) in [(width - 1, 2), (width, 1), (width + 1, 0), (u32::MAX, 2)] {
+                assert_eq!(plane.row_slice(y, x, width), None);
+            }
+        }
+        assert_eq!(plane.row(plane.height()), None);
+    }
+
     /// The padding of a decoded image is not initialized. Miri finds a reference to it
     /// (docs/fuzzing.md).
     #[test]
     fn the_padding_is_never_read() {
-        const WIDTH: usize = 5;
-        const STRIDE: usize = 8;
-        let mut image = Image::new(WIDTH as u32, 3, 10, PixelFormat::Yuv400).unwrap();
-        let mut samples = [MaybeUninit::<u16>::uninit(); 2 * STRIDE + WIDTH];
-        for (y, row) in samples.chunks_mut(STRIDE).enumerate() {
-            for (x, sample) in row[..WIDTH].iter_mut().enumerate() {
-                sample.write((100 * y + x) as u16);
+        const CHANNELS: [Channel; 4] = [Channel::Y, Channel::U, Channel::V, Channel::A];
+        for (depth, format, chroma) in [
+            (8, PixelFormat::Yuv444, (5, 3)),
+            (8, PixelFormat::Yuv420, (3, 2)),
+            (10, PixelFormat::Yuv422, (3, 3)),
+            (12, PixelFormat::Yuv400, (0, 0)),
+        ] {
+            let mut image = Image::new(5, 3, depth, format).unwrap();
+            let (mut bytes, mut words) = (Vec::new(), Vec::new());
+            for (index, channel) in CHANNELS.into_iter().enumerate() {
+                let (width, height) = match channel {
+                    Channel::Y | Channel::A => (5, 3),
+                    _ => chroma,
+                };
+                if width == 0 {
+                    continue;
+                }
+                let stride = width + 3 + index;
+                let (data, row_bytes) = if depth == 8 {
+                    bytes.push(padded_plane::<u8>(channel, width, height, stride));
+                    (bytes.last_mut().unwrap().as_mut_ptr().cast(), stride)
+                } else {
+                    words.push(padded_plane::<u16>(channel, width, height, stride));
+                    let plane = words.last_mut().unwrap();
+                    (plane.as_mut_ptr().cast(), 2 * stride)
+                };
+                // SAFETY: the image does not own this plane, and nothing changes its samples.
+                let raw = unsafe { image.raw.as_mut() };
+                match channel {
+                    Channel::A => (raw.alphaPlane, raw.alphaRowBytes) = (data, row_bytes as u32),
+                    _ => {
+                        raw.yuvPlanes[index] = data;
+                        raw.yuvRowBytes[index] = row_bytes as u32;
+                    }
+                }
+            }
+            for channel in CHANNELS {
+                let plane = image.as_ref().plane(channel);
+                let is_missing =
+                    format == PixelFormat::Yuv400 && matches!(channel, Channel::U | Channel::V);
+                assert_eq!(plane.is_none(), is_missing);
+                if let Some(plane) = plane {
+                    check(plane, channel);
+                }
             }
         }
-        // SAFETY: the image does not own this plane, and nothing changes its samples.
+    }
+
+    #[test]
+    fn a_plane_with_odd_addresses_has_no_samples_of_16_bits() {
+        let mut image = Image::new(2, 2, 10, PixelFormat::Yuv400).unwrap();
+        let mut words = [0x0101_u16; 6];
+        // SAFETY: the plane has 11 bytes, and needs 8. The image does not own it.
         unsafe {
             let raw = image.raw.as_mut();
-            raw.yuvPlanes[0] = samples.as_mut_ptr().cast();
-            raw.yuvRowBytes[0] = 2 * STRIDE as u32;
+            raw.yuvPlanes[0] = words.as_mut_ptr().cast::<u8>().add(1);
+            raw.yuvRowBytes[0] = 4;
         }
         let plane = image.as_ref().plane(Channel::Y).unwrap();
-        assert_eq!(
-            (plane.width(), plane.height(), plane.sample_bytes()),
-            (5, 3, 2)
-        );
-        for y in 0..3 {
-            let expected: Vec<u16> = (0..5).map(|x| 100 * y as u16 + x).collect();
-            assert_eq!(plane.row_u16(y), Some(&expected[..]));
-            assert_eq!(plane.row_u8(y), None);
-            let bytes = plane.row(y).unwrap();
-            assert_eq!(bytes.len(), 10);
-            assert_eq!(plane.row_slice(y, 3, 2), Some(&bytes[6..]));
-            assert_eq!(plane.row_slice(y, 5, 0), Some(&[][..]));
-            for (x, width) in [(4, 2), (5, 1), (6, 0), (u32::MAX, 2)] {
-                assert_eq!(plane.row_slice(y, x, width), None);
-            }
+        for y in 0..2 {
+            assert_eq!(plane.row_u16(y), None);
+            assert_eq!(plane.row(y), Some(&[1; 4][..]));
         }
-        assert_eq!(plane.row(3), None);
-        for channel in [Channel::U, Channel::V, Channel::A] {
-            assert!(image.as_ref().plane(channel).is_none());
-        }
-        // SAFETY: the image is valid.
-        unsafe { image.raw.as_mut() }.yuvPlanes[0] = std::ptr::null_mut();
     }
 }

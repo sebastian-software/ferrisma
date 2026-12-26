@@ -29,9 +29,9 @@ pub(super) fn missing_for_decoding(decoder: &avifDecoder, result: avifResult) ->
     let tiles = &unsafe { decoder.data.as_ref() }?.tiles;
     let info = &tiles.infos[category as usize];
     let codec = tiles.codec(info.first_tile + info.decoded_tile_count)?;
-    match decoder.codecChoice {
+    match codec.kind() {
         AVIF_CODEC_CHOICE_DAV1D => {
-            // SAFETY: this decoder only has codecs of the choice above.
+            // SAFETY: it is a codec of dav1d.
             let (is_open, max_threads) = unsafe { dav1d_state(codec) }?;
             // `dav1d_open` failed before it read anything. With the settings of libavif, only
             // memory or the threads can be the reason.
@@ -45,7 +45,7 @@ pub(super) fn missing_for_decoding(decoder: &avifDecoder, result: avifResult) ->
         }
         #[cfg(feature = "codec-aom-decode")]
         AVIF_CODEC_CHOICE_AOM => {
-            // SAFETY: as above.
+            // SAFETY: it is a codec of libaom.
             unsafe { aom_is_out_of_memory(codec) }.then_some(Resource::Memory)
         }
         _ => None,
@@ -125,13 +125,19 @@ mod tests {
     }
 
     /// Gives the first tile of a category a new codec that has not decoded anything.
-    fn attach(decoder: &mut Decoder, category: avifItemCategory, codec: *mut avifCodec) {
+    fn attach(
+        decoder: &mut Decoder,
+        category: avifItemCategory,
+        codec: *mut avifCodec,
+        kind: avifCodecChoice,
+    ) {
         // SAFETY: nothing else has the decoder or the codec.
         unsafe {
             let tiles = &mut (*decoder.raw.as_mut().data).tiles;
             let position = tiles.info(category).first_tile;
             assert!(tiles.codec(position).is_none());
-            tiles.attach_codec(position, Codec::from_raw(NonNull::new(codec).unwrap()));
+            let codec = Codec::from_raw(NonNull::new(codec).unwrap(), kind);
+            tiles.attach_codec(position, codec);
         }
     }
 
@@ -147,14 +153,31 @@ mod tests {
 
     #[test]
     fn dav1d_that_does_not_open_lacks_memory_or_threads() {
-        for (file, category, result) in [
-            (COLOR, AVIF_ITEM_COLOR, AVIF_RESULT_DECODE_COLOR_FAILED),
-            (ALPHA, AVIF_ITEM_ALPHA, AVIF_RESULT_DECODE_ALPHA_FAILED),
+        // The setting can change after the decoder has its codecs, so it does not matter.
+        for (file, choice, category, result) in [
+            (
+                COLOR,
+                CodecChoice::Dav1d,
+                AVIF_ITEM_COLOR,
+                AVIF_RESULT_DECODE_COLOR_FAILED,
+            ),
+            (
+                ALPHA,
+                CodecChoice::Auto,
+                AVIF_ITEM_ALPHA,
+                AVIF_RESULT_DECODE_ALPHA_FAILED,
+            ),
+            (
+                COLOR,
+                CodecChoice::Aom,
+                AVIF_ITEM_COLOR,
+                AVIF_RESULT_DECODE_COLOR_FAILED,
+            ),
         ] {
-            let mut decoder = parsed(file, CodecChoice::Dav1d);
+            let mut decoder = parsed(file, choice);
             // SAFETY: the function only makes a codec.
             let codec = unsafe { crate::codec_dav1d::avifCodecCreateDav1d() };
-            attach(&mut decoder, category, codec);
+            attach(&mut decoder, category, codec, AVIF_CODEC_CHOICE_DAV1D);
             let failed = "tile->codec->getNextImage() failed";
             for (threads, resource) in [(1, Resource::Memory), (4, Resource::Threads)] {
                 // SAFETY: the decoder owns the codec, which is valid.
@@ -175,7 +198,7 @@ mod tests {
         let mut decoder = parsed(COLOR, CodecChoice::Aom);
         // SAFETY: the function only makes a codec.
         let codec = unsafe { crate::codec_aom::avifCodecCreateAOM() };
-        attach(&mut decoder, AVIF_ITEM_COLOR, codec);
+        attach(&mut decoder, AVIF_ITEM_COLOR, codec, AVIF_CODEC_CHOICE_AOM);
         for message in [
             "aom_codec_dec_init() failed: Memory allocation error: no error detail",
             "Allocation of YUV planes failed: Out of memory",

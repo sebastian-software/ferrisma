@@ -1226,3 +1226,62 @@ fn fresh_rebound_and_failed_set_source_decoder_guards() {
         decoder.image().unwrap().height()
     );
 }
+
+/// The planes of an image can belong to the codec. An image that did not get decoded must not
+/// leave the caller with those of the image before it.
+#[test]
+fn a_failed_image_leaves_no_planes() {
+    let mut bytes = upstream_test_data("colors-animated-8bpc.avif");
+    let mut choices = vec![CodecChoice::Dav1d];
+    if cfg!(feature = "codec-aom-decode") {
+        choices.push(CodecChoice::Aom);
+    }
+    let has_planes = |decoder: &Decoder| {
+        let image = decoder.image().unwrap();
+        image.plane(avif::safe::Channel::Y).is_some()
+    };
+
+    for &choice in &choices {
+        // Going back needs a new codec, which the limit keeps from decoding.
+        let mut decoder = Decoder::new().unwrap();
+        decoder.set_codec_choice(choice);
+        let limit = decoder.image_size_limit();
+        decoder.set_io_memory(&bytes).unwrap().parse().unwrap();
+        decoder.next_image().unwrap();
+        decoder.next_image().unwrap();
+        assert!(has_planes(&decoder));
+        decoder.set_image_size_limit(1);
+        decoder.nth_image(0).unwrap_err();
+        assert!(!has_planes(&decoder));
+        decoder.set_image_size_limit(limit).reset().unwrap();
+        decoder.next_image().unwrap();
+        assert!(has_planes(&decoder));
+    }
+
+    // The codec stays the same, but the data of the next image is broken.
+    let mut decoder = Decoder::new().unwrap();
+    decoder.set_io_memory(&bytes).unwrap().parse().unwrap();
+    // The extent of an image starts with its keyframe.
+    let [first, second] = [0, 1].map(|index| {
+        let extent = decoder.nth_image_max_extent(index).unwrap();
+        extent.offset as usize + extent.size
+    });
+    drop(decoder);
+    bytes[first..second].fill(0xff);
+    for &choice in &choices {
+        let mut decoder = Decoder::new().unwrap();
+        decoder.set_codec_choice(choice);
+        decoder.set_io_memory(&bytes).unwrap().parse().unwrap();
+        decoder.next_image().unwrap();
+        assert!(has_planes(&decoder));
+        // The codec that is there stays, whatever the setting is. The error must not take it
+        // for another one.
+        for choice in [choice, CodecChoice::Aom, CodecChoice::Dav1d] {
+            decoder.set_codec_choice(choice);
+            let error = decoder.next_image().unwrap_err();
+            assert_eq!(error.code(), ErrorCode::DecodeColorFailed);
+            assert_eq!(error.missing_resource(), None);
+            assert!(!has_planes(&decoder));
+        }
+    }
+}

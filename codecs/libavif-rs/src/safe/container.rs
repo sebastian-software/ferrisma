@@ -1,6 +1,6 @@
 //! What the file of a [`Decoder`] says besides its image.
 //!
-//! None of this reads the file again or decodes a sample.
+//! None of this decodes a sample.
 
 use super::{
     ChromaSamplePosition, Cicp, ColorPrimaries, Decoder, Error, MatrixCoefficients, PixelFormat,
@@ -108,7 +108,7 @@ pub struct TileHeader {
     pub sequence: SequenceHeader,
 }
 
-/// All coded images that the next image needs.
+/// All coded images that the first image needs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TileHeaders {
     /// The tiles for color and alpha

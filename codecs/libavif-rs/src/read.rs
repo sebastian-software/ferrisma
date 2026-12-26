@@ -284,7 +284,8 @@ mod tests {
                     destroyInternal: Some(Self::destroy),
                     ..mem::zeroed()
                 });
-                Codec::from_raw(NonNull::new(codec).unwrap())
+                // It is none of the real codecs.
+                Codec::from_raw(NonNull::new(codec).unwrap(), AVIF_CODEC_CHOICE_AUTO)
             }
         }
 

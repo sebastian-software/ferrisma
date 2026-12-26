@@ -474,7 +474,14 @@ impl<'a> Both<'a> {
         };
         assert_eq!(self.original.rows(), self.port.0.decoded_row_count());
         let look = port::look(self.port.0.image().unwrap(), rows);
-        let expected = self.original.look(rows);
+        let mut expected = self.original.look(rows);
+        if decodes && rows == 0 {
+            // Without a new image, the original can keep pointers to planes that its codec has
+            // already freed. The port has no planes then.
+            for (expected, actual) in expected.planes.iter_mut().zip(&look.planes) {
+                expected.take_if(|_| actual.is_none());
+            }
+        }
         assert!(
             expected.planes == look.planes,
             "different samples in {rows} rows after {action:?}"

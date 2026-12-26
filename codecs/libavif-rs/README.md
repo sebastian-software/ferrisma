@@ -133,9 +133,9 @@ At least one of `codec-aom-encode` or `codec-aom-decode` must be enabled (disabl
 Validate all three AOM configurations with `tests/aom_feature_configs.rs`:
 
 ```sh
-cargo test -p ferrisma-libavif --no-default-features --features codec-aom-encode --test aom_feature_configs
-cargo test -p ferrisma-libavif --no-default-features --features codec-aom-decode --test aom_feature_configs
-cargo test -p ferrisma-libavif --test aom_feature_configs
+cargo test -p ferrisma-libavif --no-default-features --features codec-aom-encode --lib --test aom_feature_configs
+cargo test -p ferrisma-libavif --no-default-features --features codec-aom-decode --lib --test aom_feature_configs
+cargo test -p ferrisma-libavif --lib --test aom_feature_configs
 ```
 
 For sanitizer commands and the full test procedure, see

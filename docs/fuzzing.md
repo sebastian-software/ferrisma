@@ -863,7 +863,8 @@ Since 2026-12-26 the plane view is `avif::safe::Plane` in libavif, and
 the rows of `Plane`; the conversion to RGB only sees slices of these rows:
 
 ```sh
-cargo miri test -p ferrisma-libavif --lib safe::planes
+MIRIFLAGS=-Zmiri-recursive-validation \
+  cargo miri test -p ferrisma-libavif --lib safe::planes
 ```
 
 ### Sanitizers and what has not run
