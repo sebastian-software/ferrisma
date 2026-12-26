@@ -2,141 +2,98 @@
 //! sample: synthetic images over every layout the kernels accept, the
 //! committed AVIF corpus, and the images they must leave to the port.
 
-use super::{ColorPlanes, MIN_PIXELS_PER_BAND, Sample, band_rows};
+use super::{ColorPlanes, MIN_PIXELS_PER_BAND, Sample, band_rows, convert_with_port};
 use crate::codec_identity_tests::corpus;
-use crate::{Decoder, ReadError, Samples, build_yuv_plane, raw};
-use std::fmt::Debug;
-use std::mem::MaybeUninit;
+use crate::{Decoder, ReadError, Samples};
+use avif::safe::{
+    Channel, Cicp, Image, ImageRef, MatrixCoefficients, PixelFormat, Planes, YuvRange,
+};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// BT.709, FCC, BT.470BG, BT.601, SMPTE 240M, BT.2020 NCL, unspecified, and
 /// chromaticity-derived NCL.
 const MATRICES: [u16; 8] = [1, 4, 5, 6, 7, 9, 2, 12];
-const FORMATS: [raw::avifPixelFormat; 3] = [
-    raw::AVIF_PIXEL_FORMAT_YUV444,
-    raw::AVIF_PIXEL_FORMAT_YUV422,
-    raw::AVIF_PIXEL_FORMAT_YUV420,
+const FORMATS: [PixelFormat; 3] = [
+    PixelFormat::Yuv444,
+    PixelFormat::Yuv422,
+    PixelFormat::Yuv420,
 ];
-
-/// Owned planes and an `avifImage` header that points into them. As in dav1d's
-/// pictures, the stride padding is never initialized.
-struct Image<T> {
-    header: raw::avifImage,
-    planes: [Vec<MaybeUninit<T>>; 4],
-}
 
 #[derive(Clone, Copy, Debug)]
 struct Shape {
     width: u32,
     height: u32,
     depth: u32,
-    format: raw::avifPixelFormat,
+    format: PixelFormat,
     matrix: u16,
     full_range: bool,
     alpha: bool,
 }
 
-fn synthesize<T: Sample + TryFrom<u64, Error: Debug>>(shape: Shape, seed: u64) -> Image<T> {
+/// An image with random samples.
+fn synthesize(shape: Shape, seed: u64) -> Image {
     let mut state = seed | 1;
     let codes = 1_u64 << shape.depth;
-    let mut plane = |stride: u32, width: u32, rows: u32| -> Vec<MaybeUninit<T>> {
-        (0..stride * rows)
-            .map(|at| {
-                if at % stride >= width {
-                    return MaybeUninit::uninit();
-                }
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
-                MaybeUninit::new(T::try_from((state >> 9) % codes).unwrap())
-            })
-            .collect()
+    let mut sample = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 9) % codes
     };
-    let chroma_width = if shape.format == raw::AVIF_PIXEL_FORMAT_YUV444 {
-        shape.width
+    let mut image = Image::new(shape.width, shape.height, shape.depth, shape.format).unwrap();
+    let planes = if shape.alpha {
+        Planes::ALL
     } else {
-        shape.width.div_ceil(2)
+        Planes::YUV
     };
-    let chroma_height = if shape.format == raw::AVIF_PIXEL_FORMAT_YUV420 {
-        shape.height.div_ceil(2)
+    image.allocate_planes(planes).unwrap();
+    image.set_yuv_range(if shape.full_range {
+        YuvRange::Full
     } else {
-        shape.height
-    };
-    let strides = [shape.width + 3, chroma_width + 1, chroma_width + 2];
-    let alpha_stride = shape.width + 5;
-    let mut planes = [
-        plane(strides[0], shape.width, shape.height),
-        plane(strides[1], chroma_width, chroma_height),
-        plane(strides[2], chroma_width, chroma_height),
-        plane(alpha_stride, shape.width, shape.height),
-    ];
-    let bytes = u32::try_from(size_of::<T>()).unwrap();
-    // SAFETY: an all-zero `avifImage` is a valid value of the C struct:
-    // numbers, C enums with a zero variant, and null pointers.
-    let mut header: raw::avifImage = unsafe { std::mem::zeroed() };
-    header.width = shape.width;
-    header.height = shape.height;
-    header.depth = shape.depth;
-    header.yuvFormat = shape.format;
-    header.yuvRange = u32::from(shape.full_range);
-    header.matrixCoefficients = shape.matrix;
-    header.colorPrimaries = 1;
-    for channel in 0..3 {
-        header.yuvPlanes[channel] = planes[channel].as_mut_ptr().cast();
-        header.yuvRowBytes[channel] = strides[channel] * bytes;
+        YuvRange::Limited
+    });
+    set_matrix(&mut image, shape.matrix);
+    for channel in [Channel::Y, Channel::U, Channel::V, Channel::A] {
+        for y in 0..image.plane_height(channel) {
+            if let Some(row) = image.plane_row_u8_mut(channel, y) {
+                row.fill_with(|| sample().try_into().unwrap());
+            } else if let Some(row) = image.plane_row_u16_mut(channel, y) {
+                row.fill_with(|| sample().try_into().unwrap());
+            }
+        }
     }
-    if shape.alpha {
-        header.alphaPlane = planes[3].as_mut_ptr().cast();
-        header.alphaRowBytes = alpha_stride * bytes;
-    }
-    Image { header, planes }
+    image
 }
 
-/// `avifImageYUVToRGB` with the reader's settings, on one thread.
-///
-/// # Safety
-/// `image` must be a valid image whose planes cover their rows.
-unsafe fn port<T: Sample + Default>(image: &raw::avifImage, samples: Samples) -> Vec<T> {
-    let row = image.width as usize * samples.channels();
-    let len = row * image.height as usize;
+fn set_matrix(image: &mut Image, matrix: u16) {
+    image.set_cicp(Cicp {
+        matrix_coefficients: MatrixCoefficients(matrix),
+        ..Cicp::SRGB
+    });
+}
+
+/// libavif's converter with the reader's settings, on one thread.
+fn port<T: Sample + Default>(image: ImageRef<'_>, samples: Samples) -> Vec<T> {
+    let row = image.width() as usize * samples.channels();
+    let len = row * image.height() as usize;
     // Allocate one extra pixel of slack so libavif's RGB/alpha loops (which
     // advance channel pointers by `pixelBytes` after writing the final pixel)
     // stay within the allocation instead of stepping past one-past-end.
     let mut pixels = vec![T::default(); len + samples.channels()];
-    // SAFETY: `rgb` is a writable plain C struct, `pixels` covers
-    // `rowBytes * height` bytes (plus one pixel of slack), and the caller
-    // guarantees `image`.
-    unsafe {
-        let mut rgb: raw::avifRGBImage = std::mem::zeroed();
-        raw::avifRGBImageSetDefaults(&raw mut rgb, std::ptr::from_ref(image));
-        rgb.depth = T::RGB_DEPTH;
-        rgb.format = samples.format();
-        rgb.alphaPremultiplied = 0;
-        rgb.chromaUpsampling = raw::AVIF_CHROMA_UPSAMPLING_NEAREST;
-        rgb.maxThreads = 1;
-        rgb.pixels = pixels.as_mut_ptr().cast();
-        rgb.rowBytes = u32::try_from(row * size_of::<T>()).unwrap();
-        assert_eq!(
-            raw::avifImageYUVToRGB(image, &raw mut rgb),
-            raw::AVIF_RESULT_OK
-        );
-    }
+    let row_bytes = u32::try_from(row * size_of::<T>()).unwrap();
+    convert_with_port(image, &mut pixels, row_bytes, samples, 1).unwrap();
     pixels.truncate(len);
     pixels
 }
 
 /// The kernels' output, or `None` if they leave the image to the port.
-///
-/// # Safety
-/// As for [`port`].
-unsafe fn simd<T: Sample + Default>(
-    image: &raw::avifImage,
+fn simd<T: Sample + Default>(
+    image: ImageRef<'_>,
     samples: Samples,
     threads: u32,
 ) -> Option<Vec<T>> {
-    // SAFETY: guaranteed by the caller.
-    let planes = unsafe { ColorPlanes::<T>::new(image, samples) }?;
-    let len = image.width as usize * image.height as usize * samples.channels();
+    let planes = ColorPlanes::<T>::new(image, samples)?;
+    let len = image.width() as usize * image.height() as usize * samples.channels();
     let mut pixels = vec![T::default(); len];
     planes
         .convert(&mut pixels, threads)
@@ -146,22 +103,19 @@ unsafe fn simd<T: Sample + Default>(
 
 fn check<T>(shape: Shape, threads: &[u32])
 where
-    T: Sample + Default + PartialEq + TryFrom<u64, Error: Debug>,
+    T: Sample + Default + PartialEq,
 {
     let seed = u64::from(shape.width) << 32 | u64::from(shape.height) << 8;
-    let image = synthesize::<T>(shape, seed | u64::from(shape.matrix));
+    let image = synthesize(shape, seed | u64::from(shape.matrix));
     let samples: &[Samples] = if shape.alpha {
         &[Samples::Rgba]
     } else {
         &[Samples::Rgb, Samples::Rgba]
     };
     for &samples in samples {
-        // SAFETY: `synthesize` points the header at planes it owns, sized for
-        // their strides and rows.
-        let expected = unsafe { port::<T>(&image.header, samples) };
+        let expected = port::<T>(image.as_ref(), samples);
         for &threads in threads {
-            // SAFETY: as above.
-            let actual = unsafe { simd::<T>(&image.header, samples, threads) };
+            let actual = simd::<T>(image.as_ref(), samples, threads);
             assert!(
                 actual.expect("the kernels convert this image") == expected,
                 "{shape:?} {samples:?} {threads} threads"
@@ -201,72 +155,6 @@ fn simd_conversion_matches_the_port_on_every_layout() {
                 }
             }
         }
-    }
-}
-
-/// The stride padding of a decoded picture is uninitialized memory. Neither the
-/// conversion nor a borrowed plane may cover it with a slice of samples. Miri
-/// reports a violation (docs/fuzzing.md); natively this checks the values.
-#[test]
-fn uninitialized_stride_padding_is_never_read() {
-    fn planes_and_pixels<T>(depth: u32, format: raw::avifPixelFormat)
-    where
-        T: Sample + Default + PartialEq + Debug + TryFrom<u64, Error: Debug>,
-    {
-        let (width, height) = (37, 3);
-        let shape = Shape {
-            width,
-            height,
-            depth,
-            format,
-            matrix: 6,
-            full_range: false,
-            alpha: true,
-        };
-        let image = synthesize::<T>(shape, 0x5EED);
-        let header = &image.header;
-        // SAFETY: `synthesize` points the header at planes it owns and
-        // initializes their active samples.
-        let actual = unsafe { simd::<T>(header, Samples::Rgba, 1) }.unwrap();
-        // Miri rejects the port's pointer steps past the end of a buffer.
-        if !cfg!(miri) {
-            // SAFETY: as above.
-            assert_eq!(actual, unsafe { port::<T>(header, Samples::Rgba) });
-        }
-
-        let row_bytes = header.yuvRowBytes[0];
-        // SAFETY: as above; the luma plane outlives `plane`.
-        let plane = unsafe {
-            build_yuv_plane(
-                header.yuvPlanes[0],
-                row_bytes,
-                width,
-                height,
-                size_of::<T>(),
-            )
-        }
-        .unwrap();
-        assert!(row_bytes as usize > width as usize * size_of::<T>());
-        for y in 0..height {
-            let row = plane.row(y).unwrap();
-            assert_eq!(row.len(), width as usize * size_of::<T>());
-            let start = (y * (width + 3)) as usize;
-            for (x, bytes) in row.chunks_exact(size_of::<T>()).enumerate() {
-                // SAFETY: `x < width`, so the sample is initialized.
-                let sample = unsafe { image.planes[0][start + x].assume_init() };
-                assert_eq!(T::samples(bytes), Some([sample].as_slice()));
-            }
-            let tail = plane.row_slice(y, width - 2, 2).unwrap();
-            assert_eq!(tail, &row[row.len() - 2 * size_of::<T>()..]);
-            // Nothing past the last active column can be borrowed.
-            assert_eq!(plane.row_slice(y, width - 1, 2), None);
-            assert_eq!(plane.row_slice(y, width, 1), None);
-        }
-        assert_eq!(plane.row(height), None);
-    }
-    for format in FORMATS {
-        planes_and_pixels::<u8>(8, format);
-        planes_and_pixels::<u16>(10, format);
     }
 }
 
@@ -314,48 +202,45 @@ fn other_images_are_left_to_the_port() {
         width: 40,
         height: 4,
         depth: 8,
-        format: raw::AVIF_PIXEL_FORMAT_YUV444,
+        format: PixelFormat::Yuv444,
         matrix: 6,
         full_range: true,
         alpha: true,
     };
-    let accepts = |image: &Image<u8>, samples| {
-        // SAFETY: `synthesize` points the header at planes it owns.
-        unsafe { ColorPlanes::<u8>::new(&image.header, samples) }.is_some()
-    };
-    let mut image = synthesize::<u8>(base, 1);
+    let accepts =
+        |image: &Image, samples| ColorPlanes::<u8>::new(image.as_ref(), samples).is_some();
+    let mut image = synthesize(base, 1);
     assert!(accepts(&image, Samples::Rgba));
     for samples in [Samples::Rgb, Samples::Gray, Samples::GrayAlpha] {
         assert!(!accepts(&image, samples), "{samples:?}");
     }
-    image.header.alphaPremultiplied = 1;
+    image.set_alpha_premultiplied(true);
     assert!(!accepts(&image, Samples::Rgba));
-    image.header.alphaPremultiplied = 0;
+    image.set_alpha_premultiplied(false);
     // Identity, YCgCo, YCgCo-Re, YCgCo-Ro, and matrices libavif refuses.
     for matrix in [0, 8, 16, 17, 3, 10, 11, 13, 14] {
-        image.header.matrixCoefficients = matrix;
+        set_matrix(&mut image, matrix);
         assert!(!accepts(&image, Samples::Rgba), "matrix {matrix}");
     }
-    image.header.matrixCoefficients = 6;
-    image.header.yuvFormat = raw::AVIF_PIXEL_FORMAT_YUV400;
-    assert!(!accepts(&image, Samples::Rgba));
-    image.header.yuvFormat = base.format;
-    // A 10-bit header needs the 16-bit output, and the reverse.
-    image.header.depth = 10;
-    assert!(!accepts(&image, Samples::Rgba));
-    image.header.depth = 8;
-    // SAFETY: refused by depth before any plane is read.
-    assert!(unsafe { ColorPlanes::<u16>::new(&image.header, Samples::Rgba) }.is_none());
-    image.header.yuvPlanes[1] = std::ptr::null_mut();
+    set_matrix(&mut image, base.matrix);
+    // 10-bit samples need the 16-bit output, and the reverse.
+    assert!(ColorPlanes::<u16>::new(image.as_ref(), Samples::Rgba).is_none());
+    let deep = synthesize(Shape { depth: 10, ..base }, 1);
+    assert!(!accepts(&deep, Samples::Rgba));
+    assert!(ColorPlanes::<u16>::new(deep.as_ref(), Samples::Rgba).is_some());
+    let gray = Shape {
+        format: PixelFormat::Yuv400,
+        ..base
+    };
+    assert!(!accepts(&synthesize(gray, 1), Samples::Rgba));
+    image.free_planes(Planes::YUV);
     assert!(!accepts(&image, Samples::Rgba));
 }
 
 /// Decode `bytes` like the public calls do, but always convert with the port.
 fn reference_decode<T: Sample + Default>(bytes: &[u8]) -> Result<Vec<T>, ReadError> {
     let (mut decoder, info) = Decoder::parse(bytes, 100_000_000)?;
-    let image = decoder.next_image()?.cast_const();
-    // SAFETY: the decoder owns the decoded image and outlives the call.
-    Ok(unsafe { port::<T>(&*image, Samples::rgb(info.alpha)) })
+    Ok(port::<T>(decoder.next_image()?, Samples::rgb(info.alpha)))
 }
 
 /// The public decode path, and whether the kernels take the image.
@@ -366,9 +251,7 @@ fn candidate_decode<T: Sample + Default>(bytes: &[u8]) -> Result<(Vec<T>, bool),
     let mut pixels = vec![T::default(); len];
     decoder.set_threads(4);
     decoder.rgb(&mut pixels, info.width, info.height, samples)?;
-    let image = decoder.next_image()?.cast_const();
-    // SAFETY: the decoder owns the decoded image and outlives the call.
-    let planes = unsafe { ColorPlanes::<T>::new(&*image, samples) };
+    let planes = ColorPlanes::<T>::new(decoder.next_image()?, samples);
     Ok((pixels, planes.is_some()))
 }
 

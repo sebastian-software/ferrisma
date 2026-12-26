@@ -85,6 +85,9 @@ impl Decoder<'_> {
         if keyframe > next_index || index <= *info.index {
             // Start again, with the image before the keyframe as the current one.
             *info.index = keyframe - 1;
+            // Its planes can belong to the codecs. If the next image cannot be decoded, the
+            // decoder has none.
+            self.shared.image()?.free_planes(AVIF_PLANES_ALL);
             tiles.reset_codecs();
         }
         loop {
@@ -140,11 +143,16 @@ impl Decoder<'_> {
                     false => Err(FAILED),
                 };
             }
+            if grid.is_none() {
+                // These planes can belong to the codec, which replaces them.
+                self.shared.image()?.free_planes(planes_of(category));
+            }
             let image = &mut *tile.image;
             // SAFETY: `Tiles` destroys its codecs before the samples, and a sample with all of
             // its data does not change. Tiles only share a codec if each image is copied before
-            // the codec has the next sample. If the image of the decoder takes the planes,
-            // nothing here reads them, and the C API says how long the caller can.
+            // the codec has the next sample. The image of the decoder does not have planes of
+            // the codec any more, and the borrow checker stops the caller of `avif::safe` from
+            // keeping them.
             let is_limited_range = unsafe { codec.decode(sample, category, limits, diag, image) }
                 .map_err(|_| {
                 diag.report("tile->codec->getNextImage() failed");

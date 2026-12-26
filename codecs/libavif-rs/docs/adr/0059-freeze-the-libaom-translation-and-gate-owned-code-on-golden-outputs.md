@@ -1126,6 +1126,21 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-26 — The engine's AVIF read package (`ferrisma-avif-read`) uses `avif::safe` as
+  well and forbids `unsafe`. The hidden module `avif::raw` and `read_sample_access.rs` are
+  gone, so nothing outside libavif names its translated structures any more, and they can
+  become Rust types.
+  `safe` got what the reader needs besides decoding: `Plane`, a view of a plane that only
+  gives its samples and never the uninitialized padding between the rows; what the items
+  of a file say (`Decoder::container_metadata`, also after a failed parse); the sequence
+  headers of the tiles (`Decoder::tile_headers`); and `Error::missing_resource`, which
+  tells a thread that did not start from memory that ran out.
+  The old and the new reader gave the same results for 107 files of the corpus and for
+  damaged copies of them, 21,400 comparisons with both decoders.
+  One thing differs from the original on purpose. If the next image of a sequence cannot be
+  decoded, the image of the C decoder can still point to planes that the codec has freed.
+  Safe code could read them through `Decoder::image`. Now the image has no planes after
+  such an error, and the comparison with the original allows that.
 - 2026-12-26 — The engine's AVIF write package (`ferrisma-avif-write`) uses `avif::safe`
   instead of `avif::raw` and forbids `unsafe`. For that, `safe` has `Image::rows_mut`:
   a mutable range of rows that several threads can fill, because it splits into parts

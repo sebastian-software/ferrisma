@@ -30,6 +30,3 @@ pub unsafe fn avifRGBImageUnpremultiplyAlphaLibYUV(rgb: *mut avifRGBImage) -> av
 pub unsafe fn avifRGBImageToF16LibYUV(rgb: *mut avifRGBImage) -> avifResult {
     AVIF_RESULT_NOT_IMPLEMENTED
 }
-pub unsafe fn avifLibYUVVersion() -> u32 {
-    0
-}

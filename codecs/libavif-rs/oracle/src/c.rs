@@ -37,6 +37,7 @@ pub type avifAddImageFlags = u32;
 pub const AVIF_PLANES_YUV: avifPlanesFlags = 1;
 pub const AVIF_PLANES_A: avifPlanesFlags = 2;
 pub const AVIF_RESULT_OK: avifResult = 0;
+pub const AVIF_RESULT_DECODE_COLOR_FAILED: avifResult = 11;
 pub const AVIF_RESULT_DECODE_ALPHA_FAILED: avifResult = 12;
 pub const AVIF_RESULT_INVALID_IMAGE_GRID: avifResult = 18;
 pub const AVIF_RESULT_IO_ERROR: avifResult = 22;

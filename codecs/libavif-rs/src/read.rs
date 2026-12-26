@@ -238,22 +238,6 @@ pub unsafe fn avifDecoderRead(decoder: *mut avifDecoder, image: *mut avifImage) 
     }
 }
 
-pub unsafe fn avifDecoderReadMemory(
-    decoder: *mut avifDecoder,
-    image: *mut avifImage,
-    data: *const u8,
-    size: usize,
-) -> avifResult {
-    // SAFETY: the caller guarantees it.
-    unsafe {
-        avifDiagnosticsClearError(&raw mut (*decoder).diag);
-        match avifDecoderSetIOMemory(decoder, data, size) {
-            AVIF_RESULT_OK => avifDecoderRead(decoder, image),
-            result => result,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use core::ptr::NonNull;
@@ -300,7 +284,8 @@ mod tests {
                     destroyInternal: Some(Self::destroy),
                     ..mem::zeroed()
                 });
-                Codec::from_raw(NonNull::new(codec).unwrap())
+                // It is none of the real codecs.
+                Codec::from_raw(NonNull::new(codec).unwrap(), AVIF_CODEC_CHOICE_AUTO)
             }
         }
 

@@ -1078,6 +1078,10 @@ fn findAvailableCodec(
             && codec.flags & requiredFlags == requiredFlags
     })
 }
+/// The codec that is used for `choice`, which can be the automatic one.
+pub fn resolve_codec(choice: avifCodecChoice, flags: avifCodecFlags) -> Option<avifCodecChoice> {
+    findAvailableCodec(choice, flags).map(|codec| codec.choice)
+}
 pub unsafe fn avifCodecName(
     choice: avifCodecChoice,
     requiredFlags: avifCodecFlags,

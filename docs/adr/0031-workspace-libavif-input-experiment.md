@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-11
-- **Last reviewed:** 2026-12-23
+- **Last reviewed:** 2026-12-26
 - **Partially supersedes:** [0018](0018-optional-codec-and-cms-dependencies.md), the interim AVIF reader and its toolchain contract; [0024](0024-pluggable-encoders-and-libavif-rs-backend.md) and [0026](0026-codecs-in-one-repository-and-workspace.md), the AVIF reader/encoder link exclusion. [0025](0025-codec-selection-reference-conformance-and-image-scope.md)'s final selection gates remain in force.
 - **Related:** [0015](0015-typed-output-color-signals.md), [0018](0018-optional-codec-and-cms-dependencies.md), [0019](0019-source-side-orientation.md), [0025](0025-codec-selection-reference-conformance-and-image-scope.md), [0026](0026-codecs-in-one-repository-and-workspace.md), [issue 54](https://github.com/sebastian-software/ferrisma/issues/54)
 
@@ -352,3 +352,9 @@ an AVIF feature needs another platform.
   worker thread that cannot be started is still `ReadError::ThreadSpawn`. The
   conversion borrows the active samples row by row, because the stride padding of
   decoded planes is uninitialized. See the [record](../benchmarks/libavif-yuv-rgb-2026-12-23.md).
+
+- 2026-12-26 — **The reader uses the safe interface of libavif.** `ferrisma-avif-read`
+  no longer calls the raw C-style API of the port, which does not exist any more, and
+  forbids `unsafe`. The seam in `read_sample_access.rs` became
+  `avif::safe::Decoder::container_metadata`. Results, errors, and reports are unchanged
+  (libavif-rs ADR 0059).

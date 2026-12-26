@@ -5,8 +5,11 @@
 //! [`ColorPlanes::new`] accepts exactly those; for every other image the caller
 //! runs the port's own converter.
 
-use crate::{ReadError, Samples, YuvPlane, build_yuv_plane};
-use avif::raw;
+use crate::{ReadError, Samples, YuvPlane};
+use avif::safe::{
+    self, Channel, ChromaUpsampling, ImageRef, MatrixCoefficients, PixelFormat, Resource,
+    RgbFormat, RgbImage,
+};
 use ferrisma_kernels::{KernelError, Kernels, YuvChroma, YuvRow, YuvToRgbParams};
 use std::marker::PhantomData;
 
@@ -20,9 +23,15 @@ const MIN_PIXELS_PER_BAND: usize = 524_288;
 pub(crate) trait Sample: Copy + Send + Sync {
     /// Depth of the RGB output.
     const RGB_DEPTH: u32;
-    /// The samples of one row, or `None` if the bytes are not a whole number of
-    /// aligned samples.
-    fn samples(bytes: &[u8]) -> Option<&[Self]>;
+    /// The samples of row `y`, or `None` if the plane has another sample type.
+    fn row<'a>(plane: &YuvPlane<'a>, y: u32) -> Option<&'a [Self]>;
+    /// The output buffer as an image of libavif.
+    fn image(
+        size: (u32, u32),
+        format: RgbFormat,
+        pixels: &mut [Self],
+        row_bytes: u32,
+    ) -> safe::Result<RgbImage<'_>>;
     fn convert_row(
         params: &YuvToRgbParams,
         src: YuvRow<'_, Self>,
@@ -32,8 +41,16 @@ pub(crate) trait Sample: Copy + Send + Sync {
 
 impl Sample for u8 {
     const RGB_DEPTH: u32 = 8;
-    fn samples(bytes: &[u8]) -> Option<&[u8]> {
-        Some(bytes)
+    fn row<'a>(plane: &YuvPlane<'a>, y: u32) -> Option<&'a [u8]> {
+        plane.row_u8(y)
+    }
+    fn image(
+        size: (u32, u32),
+        format: RgbFormat,
+        pixels: &mut [u8],
+        row_bytes: u32,
+    ) -> safe::Result<RgbImage<'_>> {
+        RgbImage::from_borrowed_u8_mut(size.0, size.1, format, pixels, row_bytes)
     }
     fn convert_row(
         params: &YuvToRgbParams,
@@ -46,11 +63,17 @@ impl Sample for u8 {
 
 impl Sample for u16 {
     const RGB_DEPTH: u32 = 16;
-    fn samples(bytes: &[u8]) -> Option<&[u16]> {
-        // SAFETY: every bit pattern is a valid `u16`, and `align_to` returns
-        // only the correctly aligned middle part as `u16`s.
-        let (head, samples, tail) = unsafe { bytes.align_to::<u16>() };
-        (head.is_empty() && tail.is_empty()).then_some(samples)
+    fn row<'a>(plane: &YuvPlane<'a>, y: u32) -> Option<&'a [u16]> {
+        plane.row_u16(y)
+    }
+    fn image(
+        size: (u32, u32),
+        format: RgbFormat,
+        pixels: &mut [u16],
+        row_bytes: u32,
+    ) -> safe::Result<RgbImage<'_>> {
+        let depth = Self::RGB_DEPTH;
+        RgbImage::from_borrowed_u16_mut(size.0, size.1, depth, format, pixels, row_bytes)
     }
     fn convert_row(
         params: &YuvToRgbParams,
@@ -59,6 +82,29 @@ impl Sample for u16 {
     ) -> Result<(), KernelError> {
         Kernels::best().yuv_u16_to_rgb_u16_row(params, src, out)
     }
+}
+
+/// Convert `image` with libavif's own converter into straight alpha, with
+/// nearest-neighbor chroma upsampling.
+pub(crate) fn convert_with_port<T: Sample>(
+    image: ImageRef<'_>,
+    pixels: &mut [T],
+    row_bytes: u32,
+    samples: Samples,
+    threads: u32,
+) -> Result<(), ReadError> {
+    let size = (image.width(), image.height());
+    let mut rgb =
+        T::image(size, samples.format(), pixels, row_bytes).map_err(|_| ReadError::OutputSize)?;
+    rgb.set_chroma_upsampling(ChromaUpsampling::Nearest)
+        .set_max_threads(threads);
+    image
+        .to_rgb(&mut rgb)
+        .map_err(|error| match error.missing_resource() {
+            Some(Resource::Memory) => ReadError::Allocation,
+            Some(Resource::Threads) => ReadError::ThreadSpawn,
+            None => ReadError::Unsupported,
+        })
 }
 
 /// Decoded planes the kernels convert exactly as libavif does.
@@ -74,113 +120,64 @@ pub(crate) struct ColorPlanes<'a, T> {
 impl<'a, T: Sample> ColorPlanes<'a, T> {
     /// The planes and conversion parameters of `image`, or `None` if the
     /// port's converter must handle it: monochrome, gray output, identity and
-    /// `YCgCo` matrices, matrices libavif refuses, alpha that has to be
-    /// multiplied or unmultiplied, and builds that link libyuv, which rounds
-    /// differently.
-    ///
-    /// # Safety
-    /// `image` must be a decoded image whose non-null plane pointers cover
-    /// their rows of initialized samples and stay valid and unmodified for
-    /// `'a`.
-    pub(crate) unsafe fn new(image: &'a raw::avifImage, samples: Samples) -> Option<Self> {
+    /// `YCgCo` matrices, matrices libavif refuses, and alpha that has to be
+    /// multiplied or unmultiplied.
+    pub(crate) fn new(image: ImageRef<'a>, samples: Samples) -> Option<Self> {
         let channels = match samples {
             Samples::Rgb => 3,
             Samples::Rgba => 4,
             Samples::Gray | Samples::GrayAlpha => return None,
         };
-        let (depth_ok, sample_bytes) = match image.depth {
-            8 => (T::RGB_DEPTH == 8, 1),
-            10 | 12 => (T::RGB_DEPTH == 16, 2),
-            _ => return None,
+        let depth_ok = match image.depth() {
+            8 => T::RGB_DEPTH == 8,
+            10 | 12 => T::RGB_DEPTH == 16,
+            _ => false,
         };
-        let has_alpha = !image.alphaPlane.is_null();
+        let has_alpha = image.has_alpha_plane();
         // libavif composes alpha into three-channel output, and unmultiplies
         // premultiplied alpha.
-        if !depth_ok || (has_alpha && (channels == 3 || image.alphaPremultiplied != 0)) {
+        if !depth_ok || (has_alpha && (channels == 3 || image.alpha_premultiplied())) {
             return None;
         }
-        let chroma = match image.yuvFormat {
-            raw::AVIF_PIXEL_FORMAT_YUV444 => YuvChroma::Yuv444,
-            raw::AVIF_PIXEL_FORMAT_YUV422 => YuvChroma::Yuv422,
-            raw::AVIF_PIXEL_FORMAT_YUV420 => YuvChroma::Yuv420,
-            _ => return None,
+        let chroma = match image.yuv_format() {
+            PixelFormat::Yuv444 => YuvChroma::Yuv444,
+            PixelFormat::Yuv422 => YuvChroma::Yuv422,
+            PixelFormat::Yuv420 => YuvChroma::Yuv420,
+            PixelFormat::Yuv400 | PixelFormat::None => return None,
         };
         if matches!(
-            image.matrixCoefficients,
-            raw::AVIF_MATRIX_COEFFICIENTS_IDENTITY
-                | raw::AVIF_MATRIX_COEFFICIENTS_YCGCO
-                | raw::AVIF_MATRIX_COEFFICIENTS_YCGCO_RE
-                | raw::AVIF_MATRIX_COEFFICIENTS_YCGCO_RO
+            image.cicp().matrix_coefficients,
+            MatrixCoefficients::IDENTITY
+                | MatrixCoefficients::YCGCO
+                | MatrixCoefficients::YCGCO_RE
+                | MatrixCoefficients::YCGCO_RO
         ) {
             return None;
         }
-        // SAFETY: the function reads no memory.
-        if unsafe { raw::avifLibYUVVersion() } != 0 {
-            return None;
-        }
-        // SAFETY: an all-zero `avifYUVColorSpaceInfo` is a valid value of the C
-        // struct (numbers and C enums with a zero variant).
-        let mut info: raw::avifYUVColorSpaceInfo = unsafe { std::mem::zeroed() };
-        // SAFETY: `image` is a live image and `info` a writable struct.
-        if unsafe { raw::avifGetYUVColorSpaceInfo(image, &raw mut info) } == 0 {
-            return None;
-        }
+        let space = image.yuv_color_space()?;
         let params = YuvToRgbParams {
-            kr: info.kr,
-            kg: info.kg,
-            kb: info.kb,
-            range_y: info.rangeY,
-            bias_y: info.biasY,
-            range_uv: info.rangeUV,
-            bias_uv: info.biasUV,
-            yuv_max: u16::try_from(info.maxChannel).ok()?,
+            kr: space.kr,
+            kg: space.kg,
+            kb: space.kb,
+            range_y: space.range_y,
+            bias_y: space.bias_y,
+            range_uv: space.range_uv,
+            bias_uv: space.bias_uv,
+            yuv_max: space.max_sample,
             rgb_max: if T::RGB_DEPTH == 8 { 255 } else { u16::MAX },
             chroma,
             channels,
         };
 
-        let (width, height) = (image.width, image.height);
-        let chroma_width = if chroma == YuvChroma::Yuv444 {
-            width
-        } else {
-            width.div_ceil(2)
-        };
-        let chroma_height = if chroma == YuvChroma::Yuv420 {
-            height.div_ceil(2)
-        } else {
-            height
-        };
-        let plane = |pointer, row_bytes, width, height| {
-            // SAFETY: the caller guarantees that non-null planes cover their
-            // rows for `'a`; `build_yuv_plane` refuses null pointers.
-            let plane = unsafe { build_yuv_plane(pointer, row_bytes, width, height, sample_bytes) };
-            // Every row starts on a whole sample if the first one and the stride do.
-            plane.ok().filter(|plane| {
-                plane.row_bytes.is_multiple_of(sample_bytes) && row::<T>(plane, 0).is_some()
-            })
-        };
-        let y = plane(image.yuvPlanes[0], image.yuvRowBytes[0], width, height)?;
-        let u = plane(
-            image.yuvPlanes[1],
-            image.yuvRowBytes[1],
-            chroma_width,
-            chroma_height,
-        )?;
-        let v = plane(
-            image.yuvPlanes[2],
-            image.yuvRowBytes[2],
-            chroma_width,
-            chroma_height,
-        )?;
         let alpha = if has_alpha {
-            Some(plane(image.alphaPlane, image.alphaRowBytes, width, height)?)
+            Some(image.plane(Channel::A)?)
         } else {
             None
         };
         Some(Self {
-            y,
-            u,
-            v,
+            y: image.plane(Channel::Y)?,
+            u: image.plane(Channel::U)?,
+            v: image.plane(Channel::V)?,
             alpha,
             params,
             sample: PhantomData,
@@ -191,8 +188,8 @@ impl<'a, T: Sample> ColorPlanes<'a, T> {
     /// Returns `false` if the kernels refuse the parameters; the caller then
     /// converts with the port, which overwrites every sample.
     pub(crate) fn convert(&self, pixels: &mut [T], threads: u32) -> Result<bool, ReadError> {
-        let width = usize::try_from(self.y.width).map_err(|_| ReadError::OutputSize)?;
-        let height = usize::try_from(self.y.height).map_err(|_| ReadError::OutputSize)?;
+        let width = usize::try_from(self.y.width()).map_err(|_| ReadError::OutputSize)?;
+        let height = usize::try_from(self.y.height()).map_err(|_| ReadError::OutputSize)?;
         let stride = width * usize::from(self.params.channels);
         let rows = band_rows(width, height, threads);
         std::thread::scope(|scope| {
@@ -223,11 +220,11 @@ impl<'a, T: Sample> ColorPlanes<'a, T> {
         let shift_y = u32::from(self.params.chroma == YuvChroma::Yuv420);
         for (y, out) in (u32::try_from(first).ok()?..).zip(band.chunks_exact_mut(stride)) {
             let src = YuvRow {
-                y: row(&self.y, y)?,
-                u: row(&self.u, y >> shift_y)?,
-                v: row(&self.v, y >> shift_y)?,
+                y: T::row(&self.y, y)?,
+                u: T::row(&self.u, y >> shift_y)?,
+                v: T::row(&self.v, y >> shift_y)?,
                 alpha: match &self.alpha {
-                    Some(alpha) => Some(row(alpha, y)?),
+                    Some(alpha) => Some(T::row(alpha, y)?),
                     None => None,
                 },
             };
@@ -235,12 +232,6 @@ impl<'a, T: Sample> ColorPlanes<'a, T> {
         }
         Some(())
     }
-}
-
-/// The active samples of row `y`, without the stride padding, which may be
-/// uninitialized. `None` if the row does not start on a whole sample.
-fn row<'a, T: Sample>(plane: &YuvPlane<'a>, y: u32) -> Option<&'a [T]> {
-    T::samples(plane.row(y)?)
 }
 
 /// Rows per band: an even number, so that no two 4:2:0 bands share a chroma row,

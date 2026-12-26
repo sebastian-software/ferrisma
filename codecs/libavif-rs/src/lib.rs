@@ -93,7 +93,6 @@ mod plane;
 mod raw_diag;
 mod rawdata;
 mod read;
-mod read_sample_access;
 mod reformat;
 mod reformat_libsharpyuv;
 mod reformat_libyuv;
@@ -105,56 +104,6 @@ mod tracks;
 mod types;
 mod utils;
 mod write;
-
-/// What the crates of this repository use besides [`safe`]. It is not a stable interface, and
-/// it goes as soon as they do not need it.
-#[doc(hidden)]
-pub mod raw {
-    pub use crate::avif::{
-        avifCodecCreate, avifCodecDestroy, avifCodecName, avifCodecVersions,
-        avifGetPixelFormatInfo, avifImageCreate, avifImageCreateEmpty, avifImageDestroy,
-        avifRGBImageAllocatePixels, avifRGBImageFreePixels, avifRGBImageSetDefaults,
-    };
-    pub use crate::codec_aom::{avifCodecCreateAOM, avifCodecInternal, AOM_CODEC_MEM_ERROR};
-    pub use crate::codec_dav1d::avifCodecCreateDav1d;
-    pub use crate::rawdata::avifRWDataFree;
-    pub use crate::read::{
-        avifDecoderCreate, avifDecoderDestroy, avifDecoderNthImage, avifDecoderParse,
-        avifDecoderReadMemory, avifDecoderSetIOMemory,
-    };
-    pub use crate::read_sample_access::{
-        avif_decoder_attach_codec, avif_decoder_classify_decode_failure,
-        avif_decoder_container_metadata, avif_decoder_has_mismatched_alpha_orientation,
-        avif_decoder_has_tracks, avif_decoder_tile_headers, AvifContainerMetadata,
-        AvifDecodeFailureKind,
-    };
-    pub use crate::reformat::{
-        avifGetRGBColorSpaceInfo, avifGetYUVColorSpaceInfo, avifImageRGBToYUV, avifImageYUVToRGB,
-    };
-    pub use crate::reformat_libyuv::avifLibYUVVersion;
-    pub use crate::types::{
-        avifChromaSamplePosition, avifCodec, avifCodecChoice, avifDecoder, avifEncoder, avifImage,
-        avifPixelFormat, avifPixelFormatInfo, avifRGBColorSpaceInfo, avifRGBFormat, avifRGBImage,
-        avifRWData, avifRange, avifResult, avifYUVColorSpaceInfo,
-        AVIF_CHROMA_SAMPLE_POSITION_COLOCATED, AVIF_CHROMA_SAMPLE_POSITION_RESERVED,
-        AVIF_CHROMA_SAMPLE_POSITION_VERTICAL, AVIF_CHROMA_UPSAMPLING_NEAREST,
-        AVIF_CODEC_CHOICE_AOM, AVIF_CODEC_CHOICE_DAV1D, AVIF_CODEC_FLAG_CAN_DECODE,
-        AVIF_CODEC_FLAG_CAN_ENCODE, AVIF_DECODER_SOURCE_PRIMARY_ITEM, AVIF_ITEM_ALPHA,
-        AVIF_ITEM_COLOR, AVIF_MATRIX_COEFFICIENTS_BT2020_CL, AVIF_MATRIX_COEFFICIENTS_IDENTITY,
-        AVIF_MATRIX_COEFFICIENTS_YCGCO, AVIF_MATRIX_COEFFICIENTS_YCGCO_RE,
-        AVIF_MATRIX_COEFFICIENTS_YCGCO_RO, AVIF_PIXEL_FORMAT_NONE, AVIF_PIXEL_FORMAT_YUV400,
-        AVIF_PIXEL_FORMAT_YUV420, AVIF_PIXEL_FORMAT_YUV422, AVIF_PIXEL_FORMAT_YUV444,
-        AVIF_RANGE_FULL, AVIF_RESULT_BMFF_PARSE_FAILED, AVIF_RESULT_DECODE_ALPHA_FAILED,
-        AVIF_RESULT_DECODE_COLOR_FAILED, AVIF_RESULT_MISSING_IMAGE_ITEM,
-        AVIF_RESULT_NOT_IMPLEMENTED, AVIF_RESULT_NO_CODEC_AVAILABLE, AVIF_RESULT_OK,
-        AVIF_RESULT_OUT_OF_MEMORY, AVIF_RESULT_REFORMAT_FAILED, AVIF_RGB_FORMAT_GRAY,
-        AVIF_RGB_FORMAT_GRAYA, AVIF_RGB_FORMAT_RGB, AVIF_RGB_FORMAT_RGBA,
-    };
-    pub use crate::write::{
-        avifEncoderCreate, avifEncoderDestroy, avifEncoderSetCodecSpecificOption, avifEncoderWrite,
-        avifSetTileConfiguration,
-    };
-}
 
 #[warn(
     unreachable_code,

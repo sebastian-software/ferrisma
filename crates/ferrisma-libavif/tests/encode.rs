@@ -5,6 +5,7 @@
 
 use std::sync::Mutex;
 
+use avif::safe::{PixelFormat, RgbFormat, RgbImage, YuvRange};
 use ferrisma::pipeline::Threads;
 use ferrisma::pipeline::{
     AvifOptions, BatchItem, ChromaSubsampling, EncodeError, EncodeErrorKind, EncodeRequest,
@@ -69,52 +70,32 @@ struct Decoded {
     depth: u32,
     /// Color primaries, transfer, matrix and full range.
     cicp: (u16, u16, u16, bool),
-    chroma: u32,
+    chroma: PixelFormat,
 }
 
 /// Decode with libavif-rs's own decoder (its dav1d port, validated byte for
 /// byte against upstream libavif). `avif-decode` cannot be linked here: its
 /// rav1d exports the same `dav1d_*` C symbols as libavif-rs's dav1d port.
 fn decode(file: &[u8]) -> Decoded {
-    use avif::raw;
-    // SAFETY (whole block): every object comes from its libavif constructor,
-    // is checked for null, and is freed exactly once at the end. `file` outlives the decode.
-    unsafe {
-        let decoder = raw::avifDecoderCreate();
-        let image = raw::avifImageCreateEmpty();
-        assert!(!decoder.is_null() && !image.is_null());
-        let result = raw::avifDecoderReadMemory(decoder, image, file.as_ptr(), file.len());
-        assert_eq!(result, 0, "libavif-rs could not decode the output");
-        let mut rgb: raw::avifRGBImage = std::mem::zeroed();
-        raw::avifRGBImageSetDefaults(&raw mut rgb, image);
-        rgb.format = 1; // RGBA
-        rgb.depth = 8;
-        assert_eq!(raw::avifRGBImageAllocatePixels(&raw mut rgb), 0);
-        assert_eq!(raw::avifImageYUVToRGB(image, &raw mut rgb), 0);
-        let (width, height) = ((*image).width as usize, (*image).height as usize);
-        let rgba = std::slice::from_raw_parts(rgb.pixels, rgb.rowBytes as usize * height)
-            .chunks(rgb.rowBytes as usize)
-            .flat_map(|row| row[..width * 4].to_vec())
-            .collect();
-        let out = Decoded {
-            width,
-            height,
-            rgba,
-            alpha: !(*image).alphaPlane.is_null(),
-            alpha_premultiplied: (*image).alphaPremultiplied != 0,
-            depth: (*image).depth,
-            chroma: (*image).yuvFormat,
-            cicp: (
-                (*image).colorPrimaries,
-                (*image).transferCharacteristics,
-                (*image).matrixCoefficients,
-                (*image).yuvRange == 1,
-            ),
-        };
-        raw::avifRGBImageFreePixels(&raw mut rgb);
-        raw::avifImageDestroy(image);
-        raw::avifDecoderDestroy(decoder);
-        out
+    let image = avif::safe::Decoder::decode_memory(file).expect("libavif-rs decodes the output");
+    let mut rgb = RgbImage::new(image.width(), image.height(), 8, RgbFormat::Rgba).unwrap();
+    image.to_rgb(&mut rgb).unwrap();
+    let cicp = image.cicp();
+    Decoded {
+        width: image.width() as usize,
+        height: image.height() as usize,
+        // Owned images have no padding between their rows.
+        rgba: rgb.pixels_u8().unwrap().to_vec(),
+        alpha: image.has_alpha_plane(),
+        alpha_premultiplied: image.alpha_premultiplied(),
+        depth: image.depth(),
+        chroma: image.yuv_format(),
+        cicp: (
+            cicp.color_primaries.0,
+            cicp.transfer_characteristics.0,
+            cicp.matrix_coefficients.0,
+            image.yuv_range() == YuvRange::Full,
+        ),
     }
 }
 
@@ -206,9 +187,9 @@ fn encodes_what_ferrisma_produced_with_the_same_color_signals() {
         assert_eq!(
             decoded.chroma,
             if chroma == ChromaSubsampling::Yuv444 {
-                1
+                PixelFormat::Yuv444
             } else {
-                3
+                PixelFormat::Yuv420
             }
         );
         // BT.709 primaries, sRGB transfer, BT.601 matrix, full range (the

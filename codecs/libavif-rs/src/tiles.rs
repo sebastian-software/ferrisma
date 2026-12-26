@@ -189,6 +189,7 @@ impl Tiles {
     }
 
     /// Gives a tile that has no codec its own.
+    #[cfg(test)]
     pub fn attach_codec(&mut self, tile: usize, codec: Codec) {
         self.codecs.push(codec);
         self.list[tile].codec = Some(self.codecs.len() - 1);

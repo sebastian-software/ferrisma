@@ -482,7 +482,7 @@ python3 tools/check_aom_simd_identity.py
   `read` module includes; `root_production.OWNED` now declares it, with no
   unit or selector hash changed (`63d77626`, port ADR 0054 amendment,
   working decision 2026-11-13, delegated, revisable by the owner). #204 is
-  closed.
+  closed. The file itself is gone since 2026-12-26.
 - **Decided by the owner on 2026-11-15 (ADR-0041):** O2 keeps libaom's
   video code and limits SIMD work to kernels on the still-image path; the
   NASM-only kernels stay on `_c` until they are measured and rebuilt with

@@ -95,8 +95,7 @@ candidate remains.
 
 ## Safe Rust API (`avif::safe`)
 
-`avif::safe` (`src/safe.rs`) is the interface of the package. The hidden module
-`avif::raw` has what other packages of this repository still need besides it:
+`avif::safe` (`src/safe.rs`) is the interface of the package:
 
 - **RAII ownership**: `Image` (`avifImage`), `ImageRef<'_>`, `RgbImage<'_>`
   (owned libavif pixel buffer or validated borrowed `&[u8]` / `&mut [u8]` /
@@ -134,9 +133,9 @@ At least one of `codec-aom-encode` or `codec-aom-decode` must be enabled (disabl
 Validate all three AOM configurations with `tests/aom_feature_configs.rs`:
 
 ```sh
-cargo test -p ferrisma-libavif --no-default-features --features codec-aom-encode --test aom_feature_configs
-cargo test -p ferrisma-libavif --no-default-features --features codec-aom-decode --test aom_feature_configs
-cargo test -p ferrisma-libavif --test aom_feature_configs
+cargo test -p ferrisma-libavif --no-default-features --features codec-aom-encode --lib --test aom_feature_configs
+cargo test -p ferrisma-libavif --no-default-features --features codec-aom-decode --lib --test aom_feature_configs
+cargo test -p ferrisma-libavif --lib --test aom_feature_configs
 ```
 
 For sanitizer commands and the full test procedure, see

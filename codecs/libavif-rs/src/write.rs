@@ -18,7 +18,7 @@ use core::{mem, ptr};
 use crate::avif::{
     avifCodecSpecificOptionsCreate, avifCodecSpecificOptionsDestroy, avifCodecSpecificOptionsSet,
 };
-use crate::encoder::{tile_configuration, Encoder, EncoderData};
+use crate::encoder::{Encoder, EncoderData};
 use crate::finish::{finish, FileSettings};
 use crate::input::SharedDiagnostics;
 use crate::mem::{avifAlloc, avifFree, try_box};
@@ -29,21 +29,6 @@ use crate::stream::Writer;
 use crate::types::*;
 use crate::utils::status;
 use crate::utils::{avifArrayCreate, avifArrayDestroy, avifArrayPop, avifArrayPush};
-
-pub unsafe fn avifSetTileConfiguration(
-    threads: i32,
-    width: u32,
-    height: u32,
-    tileRowsLog2: *mut i32,
-    tileColsLog2: *mut i32,
-) {
-    let (rows_log2, columns_log2) = tile_configuration(threads, width, height);
-    // SAFETY: the caller guarantees it.
-    unsafe {
-        *tileRowsLog2 = rows_log2;
-        *tileColsLog2 = columns_log2;
-    }
-}
 
 /// Returns null if there is no memory.
 pub unsafe fn avifCodecEncodeOutputCreate() -> *mut avifCodecEncodeOutput {
