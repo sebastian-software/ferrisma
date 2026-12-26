@@ -8,8 +8,9 @@ its own.
 
 - It uses only the safe interface of the port (`avif::safe`) and has no
   `unsafe` code of its own.
-- Input rows are straight-alpha sRGB8 RGBA; the output uses CICP 1/13/6 and
-  full range. Codec-owned memory is not bounded by Ferrisma's memory budget.
+- Input is RGB or RGBA rows with straight alpha and 8, 10 or 12 bits, or
+  native YUV planes. The caller chooses the CICP values.
+  Codec-owned memory is not bounded by Ferrisma's memory budget.
 - It builds on stable Rust 1.99 or later (see `rust-version`; the pinned
   nightly was required until 2026-11-15, libavif-rs ADR 0060), and for
   macOS ARM64, GNU Linux x86-64/ARM64, Linux musl x86-64/ARM64, and Windows

@@ -223,8 +223,8 @@ closure (ADR-0032).
    internal unsafe modules (`encode`, `encode_internal`, `enc_*`, and
    Brotli encoder `Zeroable` arenas) remains open.
 5. **Every project-owned boundary block is documented and drift-checked.**
-   All four engine bridge crates (`ferrisma-avif-read`,
-   `ferrisma-avif-write`, `ferrisma-jxl-decoder`, `ferrisma-jxl-encoder`),
+   `ferrisma-avif-write` forbids `unsafe`. The other engine bridge crates
+   (`ferrisma-avif-read`, `ferrisma-jxl-decoder`, `ferrisma-jxl-encoder`),
    `ferrisma-kernels`, `ferrisma-libavif::safe`, `ferrisma-libjxl-abi`, and
    `ferrisma-libwebp-abi` deny `clippy::undocumented_unsafe_blocks`.
    `cargo xtask unsafe-kernels` enforces in CI that `ferrisma-kernels`

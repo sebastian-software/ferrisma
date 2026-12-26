@@ -37,7 +37,7 @@ pub struct PlaneMut<'a, T> {
 impl Image {
     /// The selected rows of all planes that are allocated.
     ///
-    /// With 4:2:0, the first row must have an even number.
+    /// With 4:2:0, the first row must have an even number, unless there are no rows.
     pub fn rows_mut(&mut self, rows: Range<u32>) -> Result<ImageRowsMut<'_>> {
         Ok(ImageRowsMut {
             // SAFETY: the image is valid, and it is borrowed as long as the rows are.
@@ -80,7 +80,7 @@ impl<'a> ImageRowsMut<'a> {
 
     /// The first `rows` rows and the others.
     ///
-    /// With 4:2:0, `rows` must be even.
+    /// With 4:2:0, `rows` must be even or [`height`](Self::height).
     pub fn split_at(self, rows: u32) -> Result<(Self, Self)> {
         let part = |rows| {
             Ok(Self {
@@ -145,10 +145,15 @@ impl<'a> ImageRowsMut<'a> {
             )
         };
         let stride = row_bytes / mem::size_of::<T>();
-        if data.is_null() || !data.is_aligned() || width == 0 || stride < width {
+        let is_valid = data.is_aligned() && row_bytes.is_multiple_of(mem::size_of::<T>());
+        if data.is_null() || !is_valid || width == 0 || stride < width {
             return None;
         }
-        let len = height.checked_sub(1)?.checked_mul(stride)? + width;
+        let len = height
+            .checked_sub(1)?
+            .checked_mul(stride)?
+            .checked_add(width)?;
+        isize::try_from(len.checked_mul(mem::size_of::<T>())?).ok()?;
         Some(PlaneMut {
             // SAFETY: the plane has these samples. All of them have values, because planes
             // are allocated with zeros. The caller guarantees the rest.
