@@ -62,7 +62,9 @@ pub struct avifImage {
 }
 
 pub const AVIF_CHAN_Y: avifChannelIndex = 0;
+#[cfg(feature = "codec-aom-encode")]
 pub const AVIF_CHAN_U: avifChannelIndex = 1;
+#[cfg(feature = "codec-aom-encode")]
 pub const AVIF_CHAN_V: avifChannelIndex = 2;
 #[cfg(feature = "codec-aom-encode")]
 pub const AVIF_CHAN_A: avifChannelIndex = 3;
@@ -168,7 +170,6 @@ pub const AVIF_PIXEL_FORMAT_YUV444: avifPixelFormat = 1;
 pub const AVIF_PIXEL_FORMAT_YUV422: avifPixelFormat = 2;
 pub const AVIF_PIXEL_FORMAT_YUV420: avifPixelFormat = 3;
 pub const AVIF_PIXEL_FORMAT_YUV400: avifPixelFormat = 4;
-pub const AVIF_PIXEL_FORMAT_COUNT: avifPixelFormat = 5;
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -225,7 +226,6 @@ pub const AVIF_MATRIX_COEFFICIENTS_CHROMA_DERIVED_CL: avifMatrixCoefficients = 1
 pub const AVIF_MATRIX_COEFFICIENTS_ICTCP: avifMatrixCoefficients = 14;
 pub const AVIF_MATRIX_COEFFICIENTS_YCGCO_RE: avifMatrixCoefficients = 16;
 pub const AVIF_MATRIX_COEFFICIENTS_YCGCO_RO: avifMatrixCoefficients = 17;
-pub const AVIF_MATRIX_COEFFICIENTS_LAST: avifMatrixCoefficients = 18;
 
 pub type avifMatrixCoefficients = u16;
 
@@ -325,59 +325,10 @@ pub struct avifCropRect {
 
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub struct avifRGBImage {
-    pub width: u32,
-    pub height: u32,
-    pub depth: u32,
-    pub format: avifRGBFormat,
-    pub chromaUpsampling: avifChromaUpsampling,
-    pub chromaDownsampling: avifChromaDownsampling,
-    pub avoidLibYUV: avifBool,
-    pub ignoreAlpha: avifBool,
-    pub alphaPremultiplied: avifBool,
-    pub isFloat: avifBool,
-    pub maxThreads: i32,
-    pub pixels: *mut u8,
-    pub rowBytes: u32,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
 pub struct avifContentLightLevelInformationBox {
     pub maxCLL: u16,
     pub maxPALL: u16,
 }
-
-pub const AVIF_CHROMA_UPSAMPLING_BEST_QUALITY: avifChromaUpsampling = 2;
-pub const AVIF_CHROMA_DOWNSAMPLING_BEST_QUALITY: avifChromaDownsampling = 2;
-
-pub type avifRGBFormat = u32;
-
-pub const AVIF_RGB_FORMAT_RGB: avifRGBFormat = 0;
-pub const AVIF_RGB_FORMAT_RGBA: avifRGBFormat = 1;
-pub const AVIF_RGB_FORMAT_ARGB: avifRGBFormat = 2;
-pub const AVIF_RGB_FORMAT_BGR: avifRGBFormat = 3;
-pub const AVIF_RGB_FORMAT_BGRA: avifRGBFormat = 4;
-pub const AVIF_RGB_FORMAT_ABGR: avifRGBFormat = 5;
-pub const AVIF_RGB_FORMAT_RGB_565: avifRGBFormat = 6;
-pub const AVIF_RGB_FORMAT_GRAY: avifRGBFormat = 7;
-pub const AVIF_RGB_FORMAT_GRAYA: avifRGBFormat = 8;
-pub const AVIF_RGB_FORMAT_AGRAY: avifRGBFormat = 9;
-pub const AVIF_RGB_FORMAT_COUNT: avifRGBFormat = 10;
-
-pub type avifChromaUpsampling = u32;
-
-pub const AVIF_CHROMA_UPSAMPLING_AUTOMATIC: avifChromaUpsampling = 0;
-pub const AVIF_CHROMA_UPSAMPLING_FASTEST: avifChromaUpsampling = 1;
-pub const AVIF_CHROMA_UPSAMPLING_NEAREST: avifChromaUpsampling = 3;
-pub const AVIF_CHROMA_UPSAMPLING_BILINEAR: avifChromaUpsampling = 4;
-
-pub type avifChromaDownsampling = u32;
-
-pub const AVIF_CHROMA_DOWNSAMPLING_AUTOMATIC: avifChromaDownsampling = 0;
-pub const AVIF_CHROMA_DOWNSAMPLING_FASTEST: avifChromaDownsampling = 1;
-pub const AVIF_CHROMA_DOWNSAMPLING_AVERAGE: avifChromaDownsampling = 3;
-pub const AVIF_CHROMA_DOWNSAMPLING_SHARP_YUV: avifChromaDownsampling = 4;
 
 pub type avifCodecChoice = u32;
 
@@ -478,76 +429,6 @@ pub type avifAddImageFlags = u32;
 pub const AVIF_URN_ALPHA0: &core::ffi::CStr = c"urn:mpeg:mpegB:cicp:systems:auxiliary:alpha";
 pub const AVIF_URN_ALPHA1: &core::ffi::CStr = c"urn:mpeg:hevc:2015:auxid:1";
 pub const AVIF_CONTENT_TYPE_XMP: &core::ffi::CStr = c"application/rdf+xml";
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifAlphaParams {
-    pub width: u32,
-    pub height: u32,
-    pub srcDepth: u32,
-    pub srcPlane: *const u8,
-    pub srcRowBytes: u32,
-    pub srcOffsetBytes: u32,
-    pub srcPixelBytes: u32,
-    pub dstDepth: u32,
-    pub dstPlane: *mut u8,
-    pub dstRowBytes: u32,
-    pub dstOffsetBytes: u32,
-    pub dstPixelBytes: u32,
-}
-
-pub type avifReformatMode = u32;
-
-pub const AVIF_REFORMAT_MODE_YUV_COEFFICIENTS: avifReformatMode = 0;
-pub const AVIF_REFORMAT_MODE_IDENTITY: avifReformatMode = 1;
-pub const AVIF_REFORMAT_MODE_YCGCO: avifReformatMode = 2;
-pub const AVIF_REFORMAT_MODE_YCGCO_RE: avifReformatMode = 3;
-pub const AVIF_REFORMAT_MODE_YCGCO_RO: avifReformatMode = 4;
-
-pub type avifAlphaMultiplyMode = u32;
-
-pub const AVIF_ALPHA_MULTIPLY_MODE_NO_OP: avifAlphaMultiplyMode = 0;
-pub const AVIF_ALPHA_MULTIPLY_MODE_MULTIPLY: avifAlphaMultiplyMode = 1;
-pub const AVIF_ALPHA_MULTIPLY_MODE_UNMULTIPLY: avifAlphaMultiplyMode = 2;
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifRGBColorSpaceInfo {
-    pub channelBytes: u32,
-    pub pixelBytes: u32,
-    pub offsetBytesR: u32,
-    pub offsetBytesG: u32,
-    pub offsetBytesB: u32,
-    pub offsetBytesA: u32,
-    pub offsetBytesGray: u32,
-    pub maxChannel: i32,
-    pub maxChannelF: f32,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifYUVColorSpaceInfo {
-    pub kr: f32,
-    pub kg: f32,
-    pub kb: f32,
-    pub channelBytes: u32,
-    pub depth: u32,
-    pub range: avifRange,
-    pub maxChannel: i32,
-    pub biasY: f32,
-    pub biasUV: f32,
-    pub rangeY: f32,
-    pub rangeUV: f32,
-    pub formatInfo: avifPixelFormatInfo,
-    pub mode: avifReformatMode,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifReformatState {
-    pub rgb: avifRGBColorSpaceInfo,
-    pub yuv: avifYUVColorSpaceInfo,
-}
 
 pub type avifItemCategory = u32;
 

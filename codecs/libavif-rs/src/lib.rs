@@ -95,7 +95,8 @@ mod rawdata;
 mod read;
 mod reformat;
 mod reformat_libsharpyuv;
-mod reformat_libyuv;
+mod rgb;
+mod rgb_to_yuv;
 mod scale;
 mod stream;
 mod tiles;
@@ -103,6 +104,7 @@ mod tracks;
 mod types;
 mod utils;
 mod write;
+mod yuv_to_rgb;
 
 #[warn(
     unreachable_code,

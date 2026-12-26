@@ -1215,15 +1215,6 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-/// Keep opaque 8-bit 4:4:4 RGB conversion on libavif's built-in converter even
-/// when `libyuv` is linked: previously `AVIF_RGB_FORMAT_RGBA` fell back to the
-/// built-in converter because `libyuv` has no full-range RGBA 4:4:4 path,
-/// whereas `AVIF_RGB_FORMAT_RGB` would pick `RAWToJ444` with different
-/// rounding.
-fn should_avoid_libyuv(request: &Config) -> bool {
-    request.sample_depth == 8 && request.chroma == Chroma::Yuv444 && !request.has_alpha
-}
-
 /// The RGB (opaque) or RGBA (alpha) rows of one band.
 fn rgb_band<'a>(
     request: &Config,
@@ -1256,8 +1247,7 @@ fn rgb_band<'a>(
         }
     }
     .map_err(|error| failure(&error, "RGB to YUV conversion"))?;
-    rgb.set_ignore_alpha(!request.has_alpha)
-        .set_avoid_libyuv(should_avoid_libyuv(request));
+    rgb.set_ignore_alpha(!request.has_alpha);
     Ok(rgb)
 }
 
@@ -2322,13 +2312,13 @@ mod tests {
     }
 
     #[test]
-    fn opaque_8bit_444_rgb_avoids_libyuv_for_conversion_parity() {
-        for (depth, chroma, has_alpha, expect_avoid) in [
-            (8_u8, Chroma::Yuv444, false, true),
-            (8_u8, Chroma::Yuv444, true, false),
-            (10_u8, Chroma::Yuv444, false, false),
-            (8_u8, Chroma::Yuv420, false, false),
-            (8_u8, Chroma::Yuv420, true, false),
+    fn bands_have_alpha_only_if_the_image_has_alpha() {
+        for (depth, chroma, has_alpha) in [
+            (8_u8, Chroma::Yuv444, false),
+            (8_u8, Chroma::Yuv444, true),
+            (10_u8, Chroma::Yuv444, false),
+            (8_u8, Chroma::Yuv420, false),
+            (8_u8, Chroma::Yuv420, true),
         ] {
             let request = Config {
                 width: 8,
@@ -2352,17 +2342,13 @@ mod tests {
             };
             let rgb = rgb_band(&request, &band, 8, row_bytes).unwrap();
             assert_eq!(
-                rgb.avoid_libyuv(),
-                expect_avoid,
-                "depth={depth} chroma={chroma:?} has_alpha={has_alpha}"
-            );
-            assert_eq!(
                 rgb.format(),
                 if has_alpha {
                     RgbFormat::Rgba
                 } else {
                     RgbFormat::Rgb
-                }
+                },
+                "depth={depth} chroma={chroma:?} has_alpha={has_alpha}"
             );
         }
     }

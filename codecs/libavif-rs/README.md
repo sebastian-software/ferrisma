@@ -98,8 +98,7 @@ candidate remains.
 `avif::safe` (`src/safe.rs`) is the interface of the package:
 
 - **RAII ownership**: `Image` (owns its planes and metadata), `ImageRef<'_>`, `RgbImage<'_>`
-  (owned libavif pixel buffer or validated borrowed `&[u8]` / `&mut [u8]` /
-  `&[u16]` / `&mut [u16]` view), `RwData` (`avifRWData`), `Decoder<'io>`
+  (owns its pixels, or borrows a checked `&[u8]`, `&mut [u8]`, `&[u16]` or `&mut [u16]`), `RwData` (`avifRWData`), `Decoder<'io>`
   (`avifDecoder`), and single-use `Encoder` (`avifEncoder`).
 - **Typed errors with diagnostics**: `Error` (`#[non_exhaustive]`) carries a
   typed `ErrorCode`, raw `avifResult`, and any diagnostic string recorded in

@@ -12,18 +12,19 @@ use crate::mem::{avifAlloc, avifFree};
 use crate::raw_diag::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
 use crate::types::*;
 use crate::utils::{avifArrayCreate, avifArrayDestroy, avifArrayPush};
-use libc::{memcpy, memmove, memset, strcmp, strlen};
+use libc::{memcpy, memmove, strcmp, strlen};
 
 pub const AVIF_VERSION_STRING: &core::ffi::CStr = c"1.4.2";
 pub unsafe fn avifVersion() -> *const core::ffi::c_char {
     AVIF_VERSION_STRING.as_ptr()
 }
+#[cfg(feature = "codec-aom-encode")]
 pub unsafe fn avifGetPixelFormatInfo(format: avifPixelFormat, info: *mut avifPixelFormatInfo) {
-    memset(
-        info as *mut core::ffi::c_void,
-        0,
-        size_of::<avifPixelFormatInfo>(),
-    );
+    *info = avifPixelFormatInfo {
+        monochrome: AVIF_FALSE,
+        chromaShiftX: 0,
+        chromaShiftY: 0,
+    };
     match format {
         1 => {
             (*info).chromaShiftX = 0;
@@ -143,79 +144,6 @@ pub unsafe fn avifCodecDestroy(codec: *mut avifCodec) {
         (*codec).destroyInternal.expect("non-null function pointer")(codec as *mut avifCodec);
     }
     avifFree(codec as *mut core::ffi::c_void);
-}
-pub unsafe fn avifRGBFormatIsGray(format: avifRGBFormat) -> avifBool {
-    (format == AVIF_RGB_FORMAT_GRAY
-        || format == AVIF_RGB_FORMAT_GRAYA
-        || format == AVIF_RGB_FORMAT_AGRAY) as i32
-}
-pub unsafe fn avifRGBFormatHasAlpha(format: avifRGBFormat) -> avifBool {
-    (format != AVIF_RGB_FORMAT_RGB
-        && format != AVIF_RGB_FORMAT_BGR
-        && format != AVIF_RGB_FORMAT_RGB_565
-        && format != AVIF_RGB_FORMAT_GRAY) as i32
-}
-pub unsafe fn avifRGBFormatChannelCount(format: avifRGBFormat) -> u32 {
-    if format == AVIF_RGB_FORMAT_GRAY {
-        return 1;
-    }
-    if format == AVIF_RGB_FORMAT_GRAYA || format == AVIF_RGB_FORMAT_AGRAY {
-        return 2;
-    }
-    (if avifRGBFormatHasAlpha(format) != 0 {
-        4
-    } else {
-        3
-    }) as u32
-}
-pub unsafe fn avifRGBImagePixelSize(rgb: *const avifRGBImage) -> u32 {
-    if (*rgb).format == AVIF_RGB_FORMAT_RGB_565 {
-        return 2;
-    }
-    avifRGBFormatChannelCount((*rgb).format)
-        .wrapping_mul((if (*rgb).depth > 8 { 2 } else { 1 }) as u32)
-}
-pub unsafe fn avifRGBImageSetDefaults(rgb: *mut avifRGBImage, image: *const avifImage) {
-    (*rgb).width = (*image).width;
-    (*rgb).height = (*image).height;
-    (*rgb).depth = (*image).depth;
-    (*rgb).format = AVIF_RGB_FORMAT_RGBA;
-    (*rgb).chromaUpsampling = AVIF_CHROMA_UPSAMPLING_AUTOMATIC;
-    (*rgb).chromaDownsampling = AVIF_CHROMA_DOWNSAMPLING_AUTOMATIC;
-    (*rgb).avoidLibYUV = AVIF_FALSE;
-    (*rgb).ignoreAlpha = AVIF_FALSE;
-    (*rgb).pixels = core::ptr::null_mut();
-    (*rgb).rowBytes = 0;
-    (*rgb).alphaPremultiplied = AVIF_FALSE;
-    (*rgb).isFloat = AVIF_FALSE;
-    (*rgb).maxThreads = 1;
-}
-pub unsafe fn avifRGBImageAllocatePixels(rgb: *mut avifRGBImage) -> avifResult {
-    avifRGBImageFreePixels(rgb);
-    if (*rgb).width == 0 || (*rgb).height == 0 {
-        return AVIF_RESULT_INVALID_ARGUMENT;
-    }
-    let pixelSize: u32 = avifRGBImagePixelSize(rgb);
-    if (*rgb).width > u32::MAX.wrapping_div(pixelSize) {
-        return AVIF_RESULT_INVALID_ARGUMENT;
-    }
-    let rowBytes: u32 = (*rgb).width.wrapping_mul(pixelSize);
-    if (*rgb).height as isize > isize::MAX / rowBytes as isize {
-        return AVIF_RESULT_INVALID_ARGUMENT;
-    }
-    (*rgb).pixels = avifAlloc((rowBytes as usize).wrapping_mul((*rgb).height as usize)) as *mut u8;
-    if (*rgb).pixels.is_null() {
-        return AVIF_RESULT_OUT_OF_MEMORY;
-    }
-    (*rgb).rowBytes = rowBytes;
-    AVIF_RESULT_OK
-}
-pub unsafe fn avifRGBImageFreePixels(rgb: *mut avifRGBImage) {
-    if !(*rgb).pixels.is_null() {
-        avifFree((*rgb).pixels as *mut core::ffi::c_void);
-    }
-    (*rgb).pixels = core::ptr::null_mut();
-    (*rgb).rowBytes = 0;
 }
 unsafe fn calcCenter(dim: i32) -> avifFraction {
     let mut f: avifFraction = avifFraction { n: 0, d: 0 };

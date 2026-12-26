@@ -119,7 +119,6 @@ impl Rgb {
         image
             .set_chroma_upsampling(UPSAMPLING[self.upsampling])
             .set_chroma_downsampling(DOWNSAMPLING[self.downsampling])
-            .set_avoid_libyuv(self.avoid_libyuv)
             .set_ignore_alpha(self.ignore_alpha)
             .set_alpha_premultiplied(self.premultiplied)
             .set_max_threads(self.threads)

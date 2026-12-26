@@ -1126,6 +1126,22 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-26 — The conversion between RGB and YUV is safe Rust. `reformat.c` and `alpha.c`
+  are now `src/reformat.rs` (the matrices and scales that both directions share),
+  `src/yuv_to_rgb.rs`, `src/rgb_to_yuv.rs`, `src/alpha.rs`, and `src/rgb.rs` with the
+  layouts of pixels. They work on rows as slices instead of on addresses, are generic over
+  8 and 16 bits, and forbid `unsafe`; only the call of SharpYUV still needs it.
+  `avifRGBImage` is gone: `safe::RgbImage` owns its pixels as a vector or borrows a slice.
+  Several threads now use `std::thread::scope`, so the POSIX functions in `platform.rs` are
+  gone too.
+  `reformat_libyuv.rs` is removed. Without the external libyuv, which the port never had,
+  its functions only said that they do not support a conversion. For the same reason
+  `RgbImage::set_avoid_libyuv` and `avoid_libyuv` are removed; they had no effect.
+  Pixels and errors are the same as in C for the random images of
+  `oracle/tests/samples.rs`: all RGB formats, depths, matrices and filters. For 1600x1200
+  pixels on an Apple M1 Ultra, the conversion to YUV takes 7 to 83 % less time than the
+  translated code, and with SharpYUV the same. The conversion to RGB takes the same time or
+  up to 48 % less, except for full-range YCgCo (matrix 8), which takes 5 to 16 % more.
 - 2026-12-26 — The image is the first C structure of libavif that became a Rust type
   (`src/image.rs`). `Image` owns its planes as vectors of `u8` or `u16`, and its metadata
   as vectors of bytes. Only this module can change the size, the depth and the format, so

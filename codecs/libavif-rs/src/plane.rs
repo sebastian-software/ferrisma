@@ -157,6 +157,46 @@ impl<'a> Plane<'a> {
     }
 }
 
+/// The type of a sample.
+pub(crate) trait SampleType: Copy + Into<u32> + Send + Sync {
+    /// The samples of row `y`. `None` if the plane does not have it, or has another type.
+    fn row<'a>(plane: &Plane<'a>, y: u32) -> Option<&'a [Self]>;
+
+    /// Drops the bits that do not fit.
+    fn from_level(level: u32) -> Self;
+
+    /// Rounds down. Values that do not fit become the nearest one that does.
+    fn from_float(value: f32) -> Self;
+}
+
+impl SampleType for u8 {
+    fn row<'a>(plane: &Plane<'a>, y: u32) -> Option<&'a [Self]> {
+        plane.row_u8(y)
+    }
+
+    fn from_level(level: u32) -> Self {
+        level as Self
+    }
+
+    fn from_float(value: f32) -> Self {
+        value as Self
+    }
+}
+
+impl SampleType for u16 {
+    fn row<'a>(plane: &Plane<'a>, y: u32) -> Option<&'a [Self]> {
+        plane.row_u16(y)
+    }
+
+    fn from_level(level: u32) -> Self {
+        level as Self
+    }
+
+    fn from_float(value: f32) -> Self {
+        value as Self
+    }
+}
+
 /// Some rows of a plane that belongs to its image, to write them. There is no padding.
 pub(crate) enum SamplesMut<'a> {
     U8(&'a mut [u8]),
@@ -164,11 +204,15 @@ pub(crate) enum SamplesMut<'a> {
 }
 
 impl SamplesMut<'_> {
-    pub fn is_empty(&self) -> bool {
+    pub fn len(&self) -> usize {
         match self {
-            Self::U8(samples) => samples.is_empty(),
-            Self::U16(samples) => samples.is_empty(),
+            Self::U8(samples) => samples.len(),
+            Self::U16(samples) => samples.len(),
         }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     /// The first `count` samples and the others.
