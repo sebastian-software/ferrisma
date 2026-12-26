@@ -848,7 +848,6 @@ test("deep tier wires the weekly codec sanitizer workflows through nightly-famil
     "codecs/libavif-rs/crates/aom/**",
     "codecs/libavif-rs/crates/dav1d/**",
     "codecs/libavif-rs/crates/dav1d-kernels/**",
-    "codecs/libavif-rs/crates/sharpyuv/**",
     "crates/libsharpyuv-core/**",
   ];
   const sanitizers = readRoot(".github/workflows/avif-sanitizers.yml");

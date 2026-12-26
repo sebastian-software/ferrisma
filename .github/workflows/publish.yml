@@ -217,7 +217,7 @@ jobs:
         with:
           toolchain: stable
 
-      # Catch packaging or lockfile errors across all 18 crates before
+      # Catch packaging or lockfile errors across all 17 crates before
       # uploading the first crate to crates.io.
       - name: Package the whole chain before uploading
         run: |
@@ -225,7 +225,7 @@ jobs:
             -p ferrisma-simd -p ferrisma-sharpyuv -p ferrisma-kernels -p ferrisma-png -p ferrisma-libjpeg-turbo -p ferrisma-jpeg-enc \
             -p ferrisma-libjxl -p ferrisma-libaom -p ferrisma-dav1d-kernels -p ferrisma-dav1d \
             -p ferrisma-libwebp \
-            -p ferrisma-libavif-sharpyuv -p ferrisma-libavif -p ferrisma-avif-read \
+            -p ferrisma-libavif -p ferrisma-avif-read \
             -p ferrisma-avif-write -p ferrisma-jxl-decoder \
             -p ferrisma-jxl-encoder -p ferrisma
 
@@ -246,7 +246,6 @@ jobs:
             ferrisma-dav1d-kernels
             ferrisma-dav1d
             ferrisma-libwebp
-            ferrisma-libavif-sharpyuv
             ferrisma-libavif
             ferrisma-avif-read
             ferrisma-avif-write

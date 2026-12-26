@@ -295,7 +295,7 @@ Workspace packages in the `cli` graph and their declared terms:
 | `libavif-aom` | BSD-2-Clause AND BSD-3-Clause AND MIT | 11 | `LICENSES/` (libaom `LICENSE`, `PATENTS`, `AUTHORS`, fastfeat, vector) |
 | `libavif-dav1d` | BSD-2-Clause | 5 | `LICENSES/` (`COPYING`, `doc/PATENTS`) |
 | `ferrisma-dav1d-kernels` (since 2026-11-20; CDEF and inverse transforms of dav1d on `fearless_simd`, Apache-2.0 OR MIT) | BSD-2-Clause | 5 (in both `cli` bundles since 2026-11-24) | `LICENSES/` (`COPYING`, `doc/PATENTS`, as `ferrisma-dav1d`) |
-| `libavif-sharpyuv` | BSD-3-Clause | 7 | `LICENSES/` (libwebp `COPYING`, `PATENTS`, `AUTHORS`) |
+| `libavif-sharpyuv` (until 2026-12-27; the port uses `libsharpyuv-core` directly) | BSD-3-Clause | 7 | `LICENSES/` (libwebp `COPYING`, `PATENTS`, `AUTHORS`) |
 | `ferrisma-jxl-decoder` (`jpeg-xl-own-read`, in `cli` since 2026-11-12) | MIT OR Apache-2.0 | 2 | Project-owned |
 | `ferrisma-jxl-encoder` (`jpeg-xl-write`, in `cli` since 2026-11-12) | MIT OR Apache-2.0 | 2 | Project-owned |
 | `libjxl-rs` (`jpeg-xl-own-read` and `jpeg-xl-write`, both in `cli`) | BSD-3-Clause AND MIT AND (Apache-2.0 WITH LLVM-exception) | 7 | `LICENSE`, `PATENTS`, `licenses/` (Brotli MIT, Highway BSD, skcms BSD, libc++ Apache-2.0 with LLVM exception) |

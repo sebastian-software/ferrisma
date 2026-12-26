@@ -33,7 +33,7 @@ x86-64 MSVC**. All four AVIF
 crates compile one portable owned Rust tree per crate across these targets, and
 unsupported targets fail at compile time (see
 [ADR 0059](docs/adr/0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md)).
-The AOM, dav1d, and SharpYUV implementations are workspace Rust crates; the
+The AOM and dav1d ports and the shared SharpYUV core are workspace Rust crates; the
 package links no native codec. libaom is translated without VMAF tuning, so libvmaf is not a dependency ([ADR 0057](docs/adr/0057-translate-libaom-without-vmaf-tuning.md)).
 
 ## Status

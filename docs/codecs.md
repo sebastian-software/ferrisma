@@ -22,7 +22,7 @@ and the M1 acceptance gates still apply. For the current pipeline, see [status](
 | JPEG XL C ABI for the port's upstream test harnesses (never published, never an engine dependency) | `ferrisma-libjxl-abi` | `codecs/libjxl-rs/abi` |
 | Tooling | `ferrisma-xtask` (invoked as `cargo xtask`) | `tools/xtask` |
 | Tooling | `ferrisma-unsafe-ratchet` (invoked as `cargo xtask aom-unsafe`) | `tools/unsafe-ratchet` |
-| AVIF, AOM, dav1d, SharpYUV | `ferrisma-libavif`, `ferrisma-libaom`, `ferrisma-dav1d`, `ferrisma-libavif-sharpyuv` | `codecs/libavif-rs` |
+| AVIF, AOM, dav1d | `ferrisma-libavif`, `ferrisma-libaom`, `ferrisma-dav1d` | `codecs/libavif-rs` |
 
 ## Setup
 
@@ -90,8 +90,8 @@ The `pr` stage is the contributor fast loop for one codec. On JPEG, WebP,
 and JXL it initializes no references itself: the setup above supplies pinned
 upstream sources for the existing static provenance and MSRV checks, then Rust
 runs checked tests against retained fixtures. These checks do not build a live
-C/C++ oracle. AVIF also checks its tracked provenance, retained AOM goldens,
-and SharpYUV cross-port cases. The shared runner preserves component oracle
+C/C++ oracle. AVIF also checks its tracked provenance and retained AOM goldens,
+and compares libavif with the original. The shared runner preserves component oracle
 protocols and working directories.
 [ADR-0027](adr/0027-tiered-validation-and-rust-test-orchestration.md) defines
 scoped PR checks, retained reference fixtures, and nightly or manual deep runs.
@@ -113,12 +113,11 @@ the libavif encoder adapter can link together. Engine all-feature checks select
 `avif-read` and `avif-write`. No codec has a Cargo configuration of its own: its
 gate builds with the code generation the engine ships. Run JXL's
 reference-sensitive checks through its script or from its directory. Rust artifacts live in the root `target/`; C/C++ reference outputs
-stay local to each codec. The SharpYUV crate of the AVIF port, the SIMD kernels of libaom and dav1d, and
+stay local to each codec. The SIMD kernels of libaom and dav1d and
 libaom's integration tests are excluded from rustfmt. The shared SharpYUV core supplies
-one safe production conversion loop to WebP and AVIF through their distinct
-adapters ([ADR-0033](adr/0033-shared-sharpyuv-conversion-core.md)). The
-generated AVIF unit remains a byte-verified mechanical reference, and the
-pinned C oracle remains independent of both Rust paths.
+one safe conversion loop to WebP and AVIF
+([ADR-0033](adr/0033-shared-sharpyuv-conversion-core.md)). The pinned C oracle
+remains independent of it.
 
 ## Ownership, provenance, and releases
 
@@ -145,12 +144,12 @@ The WebP and JPEG XL ports' C ABI crates (`ferrisma-libwebp-abi` and
 `ferrisma-libjxl-abi`) are test tooling: they are `publish = false` for good,
 no package depends on them, and they are in no release configuration (WebP
 [ADR 0004](../codecs/libwebp-rs/docs/adr/0004-c-abi-boundary.md), issue #496).
-The four published AVIF crates (`ferrisma-libavif`, `ferrisma-libaom`,
-`ferrisma-dav1d`, `ferrisma-libavif-sharpyuv`) build as `rlib` only by default.
-`ferrisma-libavif` has only a Rust interface since 2026-12-26. The other three
+The three published AVIF crates (`ferrisma-libavif`, `ferrisma-libaom`,
+`ferrisma-dav1d`) build as `rlib` only by default.
+`ferrisma-libavif` has only a Rust interface since 2026-12-26. The other two
 export internal C symbols with a `ferrisma_` prefix (`export_name` /
-`link_name`), so downstream binaries linking system C `libaom`, `libdav1d`, or
-`libsharpyuv` do not collide; their unprefixed C ABI exports and
+`link_name`), so downstream binaries linking system C `libaom` or `libdav1d`
+do not collide; their unprefixed C ABI exports and
 `staticlib`/`cdylib` artifacts are opt-in via `--features c-abi` and
 `cargo rustc --crate-type ...` for C harnesses, oracles, and fuzzers (issue
 #497, libavif-rs ADR 0059).

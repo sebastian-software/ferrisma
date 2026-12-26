@@ -2,9 +2,11 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-11
-- **Last reviewed:** 2026-11-26
+- **Last reviewed:** 2026-12-27
 - **Amends:** [0026](0026-codecs-in-one-repository-and-workspace.md), SharpYUV consolidation review
 - **Related:** [0027](0027-tiered-validation-and-rust-test-orchestration.md), [extraction evidence](../research/2026-11-10-sharpyuv-extraction-evidence.md), issue [#75](https://github.com/sebastian-software/ferrisma/issues/75)
+
+> **2026-12-27: AVIF calls the core directly.** The AVIF packages are libraries for Rust only, so the package with the C interface of SharpYUV (`ferrisma-libavif-sharpyuv`) is removed, and with it the CPU callback, the seven `malloc` calls and the translated reference that this record describes. `src/sharp_yuv.rs` of the AVIF port gives the core typed slices and allocates in Rust. The decision itself stays: one safe core for WebP and AVIF ([libavif-rs ADR 0059](../../codecs/libavif-rs/docs/adr/0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md)).
 
 ## Context
 
@@ -37,9 +39,10 @@ Review after native Linux and full original consumer gates, if either codec chan
 
 ## Open questions
 
-- The record does not state whether the native GNU Linux and complete original WebP consumer verification (the adoption gates) have passed; the workflows `avif-sharpyuv.yml` and `nightly-avif.yml` exist, but no issue tracks the gate.
+- None. The question about the adoption gates (native GNU Linux and the original WebP programs) ended on 2026-12-27 with the C interface they were about. The random comparison of libavif with the original C code, SharpYUV included, runs for every pull request and every night.
 
 ## Amendment log
 
 - 2026-11-11 — Extracted the single safe production conversion core and kept format-specific adapters and the generated mechanical reference. Adoption remains conditional on the stated gates.
+- 2026-12-27 — AVIF calls the core directly; the package with the C interface is removed (note at the top). Closed the open question about its gates.
 - 2026-11-26 — Finalized as a living record, owner decision: status Accepted; stale passages corrected in place, dropped decisions marked, open questions limited to open issues.

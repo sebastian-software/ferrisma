@@ -14,10 +14,11 @@ scaling the conversion.
 Preserve AVIF bytes, error results and messages, metadata, image planes,
 encoder/decoder behavior, I/O callbacks, cleanup, and threading behavior.
 libavif has no C interface since 2026-12-26 (ADR 0059): `avif::safe` is what
-must behave like the original. libaom, dav1d, and SharpYUV keep the C ABI for
+must behave like the original. libaom and dav1d keep the C ABI for
 their tests until they get the same treatment. Keep the upstream tree unchanged.
-SharpYUV, the portable dav1d decoder, and portable libaom are delivered by the
-Rust workspace crates `crates/sharpyuv`, `crates/dav1d`, and `crates/aom`; the
+The portable dav1d decoder and portable libaom are delivered by the Rust
+workspace crates `crates/dav1d` and `crates/aom`, and SharpYUV by the core that
+WebP and AVIF share (`crates/libsharpyuv-core` at the repository root); the
 original C builds remain their independent references (ADRs 0010 to 0019). The
 optional engines (libgav1, rav1e, SVT-AV1, full external libyuv, and AVM), their
 adapters, and the experimental Mini, Extended PIXI, and AV2 container branches
@@ -29,7 +30,7 @@ transforms, the encoding of grids, and custom item properties since 2026-12-26
 
 | Concern | Rule |
 | --- | --- |
-| Layout and ABI | Where C code calls the port (libaom, dav1d, SharpYUV): C representation, C-width types, and original calling conventions. |
+| Layout and ABI | Where C code calls the port (libaom, dav1d): C representation, C-width types, and original calling conventions. |
 | Ownership | Keep original allocation/free pairs and callback ownership. |
 | Numbers | Preserve casts, unsigned wrapping, shifts, and floating-point evaluation order. |
 | Text | Keep byte strings, NUL termination, and original diagnostics. |
@@ -44,8 +45,8 @@ transforms, the encoding of grids, and custom item properties since 2026-12-26
 2. Build and execute the original configured C baseline, recording test counts.
 3. Translate all library code for the selected configuration with no C fallback.
 4. Compare the port with the original: libavif with the random comparisons in
-   `oracle`, libaom, dav1d, and SharpYUV with C programs linked through the
-   original headers.
+   `oracle`, which also builds the original SharpYUV, libaom and dav1d with C
+   programs linked through the original headers.
 5. Run these comparisons at the same SIMD level on both sides, on each target.
 6. Cover remaining upstream feature configurations and supported platforms.
 7. Record sanitizer, fuzzing, and release verification gaps explicitly, as

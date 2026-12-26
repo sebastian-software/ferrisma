@@ -700,7 +700,6 @@ static mut av1_intra_prediction_edges: [C2RustUnnamed; 2] = [C2RustUnnamed {
             root / "src",
             root / "crates/dav1d/src",
             root / "crates/aom/src",
-            root / "crates/sharpyuv/src",
         ]
         forbidden_prefixes = (
             "__darwin_",

@@ -209,15 +209,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferrisma-libavif-sharpyuv"
-version = "0.4.0"
-dependencies = [
- "ferrisma-libwebp",
- "ferrisma-sharpyuv",
- "libc",
-]
-
-[[package]]
 name = "ferrisma-libjpeg-turbo"
 version = "0.4.0"
 dependencies = [

@@ -105,11 +105,6 @@
         },
         {
           "type": "toml",
-          "path": "fuzz/Cargo.lock",
-          "jsonpath": "$.package[?(@.name.value=='ferrisma-libavif-sharpyuv' && !@.source)].version"
-        },
-        {
-          "type": "toml",
           "path": "codecs/libjpeg-turbo-rs/fuzz/Cargo.lock",
           "jsonpath": "$.package[?(@.name.value=='ferrisma-libjpeg-turbo' && !@.source)].version"
         },
@@ -292,11 +287,6 @@
           "type": "toml",
           "path": "bindings/node/Cargo.lock",
           "jsonpath": "$.package[?(@.name.value=='ferrisma-dav1d' && !@.source)].version"
-        },
-        {
-          "type": "toml",
-          "path": "bindings/node/Cargo.lock",
-          "jsonpath": "$.package[?(@.name.value=='ferrisma-libavif-sharpyuv' && !@.source)].version"
         }
       ]
     }

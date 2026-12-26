@@ -7,7 +7,6 @@ Behavior checks (`undefined`: Rust `-Zub-checks=yes` + Clang `-fsanitize=undefin
 for:
 - `aom` (`ferrisma-libaom` + `tests/ports/aom_roundtrip.c`)
 - `dav1d` (`ferrisma-dav1d` + `tests/ports/dav1d_api.c` + `ferrisma-libavif` `safe_api`)
-- `sharpyuv` (`ferrisma-libavif-sharpyuv` + `tests/sharpyuv/extraction_boundaries.c`)
 
 Also provides native `libvmaf` Meson sanitizer instrumentation planning (and
 optional Linux execution when `--vmaf-source` is supplied), while recording that
@@ -52,7 +51,7 @@ _SUPPORTED_HOSTS = {
 }
 
 ALL_SANITIZERS = ("thread", "leak", "memory", "undefined")
-ALL_CRATES = ("aom", "dav1d", "sharpyuv")
+ALL_CRATES = ("aom", "dav1d")
 
 # Tracked upstream AVIF fixtures whose `mdat` carries a single AV1 OBU frame
 # suitable for offline multi-frame IVF wrapping for `dav1d_api.c`.
@@ -135,19 +134,6 @@ CRATE_SPECS: dict[str, dict[str, object]] = {
         ),
         "full_rust_tests": (
             {"package": "ferrisma-libavif", "args": ("--test", "safe_api", "--test", "aom_feature_configs")},
-        ),
-    },
-    "sharpyuv": {
-        "package": "ferrisma-libavif-sharpyuv",
-        "archive_name": "libsharpyuv.a",
-        "c_source": "tests/sharpyuv/extraction_boundaries.c",
-        "c_std": "c11",
-        "include_dir": "upstream/libwebp",
-        "smoke_rust_tests": (
-            {"package": "ferrisma-libavif-sharpyuv", "args": ("--lib", "--tests")},
-        ),
-        "full_rust_tests": (
-            {"package": "ferrisma-libavif-sharpyuv", "args": ("--lib", "--tests")},
         ),
     },
 }
@@ -538,8 +524,6 @@ def build_c_harness_plan(
                         ],
                     }
                 )
-    elif crate == "sharpyuv":
-        cases.append({"label": "extraction-boundaries-16-cases", "args": []})
     else:
         raise ValueError(f"Unsupported crate: {crate}")
 
@@ -951,7 +935,7 @@ def parse_args(
     parser.add_argument(
         "--crate",
         action="append",
-        help="Crate(s) to test: aom, dav1d, sharpyuv, or all (repeatable or comma-separated; default: all)",
+        help="Crate(s) to test: aom, dav1d, or all (repeatable or comma-separated; default: all)",
     )
     parser.add_argument(
         "--vmaf",

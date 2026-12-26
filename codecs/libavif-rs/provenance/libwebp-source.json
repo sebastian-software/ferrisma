@@ -10,7 +10,7 @@
     "PATENTS",
     "AUTHORS"
   ],
-  "crate": "crates/sharpyuv",
+  "crate": "../../crates/libsharpyuv-core",
   "files": {
     ".cmake-format.py": "c66488427e8837e858f0aa448e3c7af9c32c5e2d127dc30922d14daddcb911cd",
     ".gitattributes": "b337e9fab9dcb0885c426441d5f6f8a63fdff8c04f4ee1044e3361991bfef39a",

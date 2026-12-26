@@ -25,8 +25,6 @@ OTHER_ATTRIBUTES = re.compile(r'(?:\s*#\[(?:[^\[\]]|\[[^\]]*\])*\])*\s*')
 ITEM = re.compile(r'(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:unsafe\s+)?(?:extern\s+"[^"]+"\s+)?'
                   r'(?:fn|static(?:\s+mut)?)\s+(\$?\w+)')
 EXTERN_BLOCK = re.compile(r'\bextern(?:\s+"[^"]+")?\s*\{')
-# The allocation tests of the SharpYUV adapter replace these two libc functions.
-SUBSTITUTED = {'sharp_test_malloc': 'malloc', 'sharp_test_free': 'free'}
 # Functions that exist only in builds with debug assertions.
 DEBUG_ONLY = {'aom_is_pyramid_valid', 'aom_is_corner_list_valid'}
 # Names that the C library or the operating system defines.
@@ -55,8 +53,7 @@ def symbol_items(source):
         item = ITEM.match(source, position)
         name, kinds, problems = items.setdefault(position, (item and item[1], {}, []))
         prefixed = PREFIXED.fullmatch(attribute)
-        substituted = re.search(r'link_name = "(\w+)"', attribute)
-        symbol = (prefixed[1] or prefixed[2]) if prefixed else SUBSTITUTED.get(substituted and substituted[1])
+        symbol = (prefixed[1] or prefixed[2]) if prefixed else None
         if UNPREFIXED.fullmatch(attribute):
             kinds['no_mangle'] = attribute
         elif symbol is None or symbol != name:

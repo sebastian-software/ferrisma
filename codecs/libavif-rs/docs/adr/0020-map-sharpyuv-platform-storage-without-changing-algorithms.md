@@ -2,6 +2,8 @@
 
 Status: Accepted (finalized 2026-11-26 as a living record, owner decision)
 
+> **2026-12-27: historical.** The package with the C interface of SharpYUV is removed; the AVIF port calls the safe core that it shares with WebP ([ADR 0059](0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md)).
+
 > **2026-12-24: historical.** The corrections are part of the owned source; `tools/transpile_sharpyuv.py`, which applied them, is removed, see [ADR 0059](0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md).
 
 Generate the portable configuration from the original Debug preprocessing and

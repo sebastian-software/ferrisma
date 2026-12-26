@@ -2,6 +2,8 @@
 
 Status: Accepted (finalized 2026-11-26 as a living record, owner decision)
 
+> **2026-12-27: SharpYUV has no crate of its own any more.** The AVIF port calls the safe core that it shares with WebP ([ADR 0059](0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md)).
+
 > **2026-12-24: superseded in part.** libyuv, libgav1, and SVT-AV1 are no longer planned as later milestones. Their adapters are removed, see [ADR 0007](0007-optional-codec-boundaries.md), and [`docs/codec-architecture.md`](../../../../docs/codec-architecture.md) records why they are not ported.
 
 Start with the standalone portable SharpYUV library from libwebp 1.6.0, at
