@@ -1,8 +1,12 @@
 //! The files that both encoders write are the same, and so are their errors.
 
+use std::cell::Cell;
+
 use avif::safe::{self, AddImageFlags};
 use oracle::original::{self, Output};
-use oracle::{for_each_case, outcome, port, random_image, Look, Outcome, Random};
+use oracle::{
+    assert_often, for_each_case, outcome, port, random_image, random_planes, Look, Outcome, Random,
+};
 
 const CODECS: [safe::CodecChoice; 3] = [
     safe::CodecChoice::Auto,
@@ -223,45 +227,58 @@ fn random_size(random: &mut Random) -> (u32, u32) {
 
 #[test]
 fn still_images() {
+    let files = Cell::new(0);
     for_each_case(1000, |random| {
         let size = random_size(random);
-        assert_same(&[Frame {
+        let encoded = assert_same(&[Frame {
             image: random_image(random, size),
             settings: Settings::random(random),
             option: random_option(random),
             duration: random.pick(&[0, 1, 7]),
             flags: random.pick(&[AddImageFlags::SINGLE, AddImageFlags::NONE]),
         }]);
+        files.set(files.get() + u32::from(!encoded.file.is_empty()));
     });
+    assert_often("files", &files, 500);
 }
 
 /// Images that follow each other, with changes that are sometimes not possible
 fn random_frames(random: &mut Random, settings: Settings, count: u32) -> Vec<Frame> {
     let size = random_size(random);
-    let mut first = random_image(random, size);
-    if settings.extra_layers == 0 {
-        // The original writes their boxes to a null pointer.
-        first.light = (0, 0);
-        first.exif = None;
-    }
+    let sequence = settings.extra_layers == 0;
+    let new_image = |random: &mut Random| {
+        let mut image = random_image(random, size);
+        if sequence {
+            // The original writes their boxes to a null pointer.
+            image.light = (0, 0);
+            image.exif = None;
+        }
+        image
+    };
+    let first = new_image(random);
+    let mut planes = first.planes.clone();
     let mut settings = settings;
     (0..count)
         .map(|index| {
-            let mut image = random_image(random, size);
-            if settings.extra_layers == 0 || !random.once_in(25) {
-                // The images of a file have the same properties.
-                let planes = std::mem::take(&mut image.planes);
-                let same = image.depth == first.depth && image.format == first.format;
-                let alpha = planes[3].is_some() == first.planes[3].is_some();
-                image = Look {
-                    planes: if same && alpha {
-                        planes
-                    } else {
-                        first.planes.clone()
-                    },
-                    ..first.clone()
-                };
+            if index != 0 && random.once_in(3) {
+                let alpha = first.planes[3].is_some();
+                planes = random_planes(random, size, first.depth, first.format, alpha);
+            } else if index != 0 {
+                // The samples of the last image move, or stay where they are.
+                let distance = random.below(4) as usize;
+                for plane in planes.iter_mut().flatten() {
+                    let distance = distance.min(plane.len());
+                    plane.rotate_right(distance);
+                }
             }
+            let image = if index != 0 && random.once_in(40) {
+                new_image(random)
+            } else {
+                Look {
+                    planes: planes.clone(),
+                    ..first.clone()
+                }
+            };
             if index != 0 && random.once_in(4) {
                 settings.quality = random.below(101) as i32;
             }
@@ -292,23 +309,29 @@ fn random_frames(random: &mut Random, settings: Settings, count: u32) -> Vec<Fra
 
 #[test]
 fn sequences() {
+    let files = Cell::new(0);
     for_each_case(300, |random| {
         let settings = Settings::random(random);
         let count = 2 + random.below(4);
-        assert_same(&random_frames(random, settings, count));
+        let encoded = assert_same(&random_frames(random, settings, count));
+        files.set(files.get() + u32::from(!encoded.file.is_empty()));
     });
+    assert_often("files", &files, 100);
 }
 
 #[test]
 fn layers() {
+    let files = Cell::new(0);
     for_each_case(300, |random| {
         let mut settings = Settings::random(random);
         settings.extra_layers = 1 + random.below(3);
         // The number of images is sometimes wrong.
         let count = settings.extra_layers + 1 + u32::from(random.once_in(9));
         let count = count - u32::from(random.once_in(9));
-        assert_same(&random_frames(random, settings, count));
+        let encoded = assert_same(&random_frames(random, settings, count));
+        files.set(files.get() + u32::from(!encoded.file.is_empty()));
     });
+    assert_often("files", &files, 100);
 }
 
 #[test]

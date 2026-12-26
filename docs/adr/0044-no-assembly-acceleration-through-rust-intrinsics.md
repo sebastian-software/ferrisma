@@ -132,7 +132,7 @@ even as an optional feature.
   listed, on a count that differs and on a stale entry; it also fails if
   `git ls-files '*.S' '*.s' '*.asm' '*.nasm'` lists anything outside
   `codecs/*/upstream/`, or if a tracked `build.rs` outside the snapshots
-  mentions `cc::`, NASM or an `.S` source. One script may use `cc::`
+  mentions `cc::`, NASM or an assembly source. One script may use `cc::`
   (`C_REFERENCES` in the guard): the unpublished
   `codecs/libavif-rs/oracle`, which compiles the original's C files for the
   comparison with the port. Assembly stays forbidden there too. Its tests include positive

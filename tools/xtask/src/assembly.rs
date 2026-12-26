@@ -11,7 +11,7 @@
 //! - Git tracks an assembly source (`*.S`, `*.s`, `*.asm`, `*.nasm`) outside
 //!   `codecs/*/upstream/`;
 //! - a tracked `build.rs` outside `codecs/*/upstream/` mentions `cc::`,
-//!   NASM or an `.S` source. The build scripts in `C_REFERENCES` may use
+//!   NASM or an assembly source. The build scripts in `C_REFERENCES` may use
 //!   `cc::`, if their package is never published.
 //!
 //! The upstream snapshots keep their assembly: they build only the reference
@@ -78,17 +78,18 @@ pub fn build_script_assembles(text: &str) -> bool {
     text.contains("cc::") || build_script_names_assembly(text)
 }
 
-/// Whether a build script mentions NASM or an `.S` file name (the extension as
-/// a whole word).
+/// Whether a build script mentions NASM or the file name of an assembly source
+/// (the extension as a whole word, in any case).
 fn build_script_names_assembly(text: &str) -> bool {
-    if text.to_ascii_lowercase().contains("nasm") {
-        return true;
-    }
-    text.match_indices(".S").any(|(at, _)| {
-        text.as_bytes()
-            .get(at + 2)
-            .is_none_or(|&next| !is_ident(next))
-    })
+    let text = text.to_ascii_lowercase();
+    text.contains("nasm")
+        || [".s", ".asm"].iter().any(|extension| {
+            text.match_indices(extension).any(|(at, _)| {
+                text.as_bytes()
+                    .get(at + extension.len())
+                    .is_none_or(|&next| !is_ident(next))
+            })
+        })
 }
 
 /// `path count description` per line; `#` starts a comment line.
@@ -198,7 +199,7 @@ pub fn problems(root: &Path, allowlist: &str) -> Result<Vec<String>> {
         let c_reference = C_REFERENCES.contains(&path.as_str()) && is_unpublished(root, &path);
         if build_script_names_assembly(&text) || build_script_assembles(&text) && !c_reference {
             problems.push(format!(
-                "{path}: build script mentions cc::, NASM or an .S source (ADR-0044)"
+                "{path}: build script mentions cc::, NASM or an assembly source (ADR-0044)"
             ));
         }
     }
@@ -273,6 +274,8 @@ mod tests {
         assert!(build_script_assembles("cc::Build::new().file(\"x.c\");"));
         assert!(build_script_assembles("Command::new(\"NASM\")"));
         assert!(build_script_assembles("let source = \"kernel.S\";"));
+        assert!(build_script_assembles("let source = \"kernel.s\";"));
+        assert!(build_script_assembles("let source = \"kernel.asm\";"));
         assert!(!build_script_assembles(
             "println!(\"cargo:rustc-cfg=x\"); let s = x.Status;"
         ));
@@ -368,6 +371,8 @@ mod tests {
             ("publish = false\n", "cc::Build::new();", 2),
             ("", "cc::Build::new();", 3),
             ("publish = false\n", "cc::Build::new().file(\"x.S\");", 3),
+            ("publish = false\n", "cc::Build::new().file(\"x.s\");", 3),
+            ("publish = false\n", "cc::Build::new().file(\"x.asm\");", 3),
         ];
         for (package, script, expected) in cases {
             write(manifest, package);

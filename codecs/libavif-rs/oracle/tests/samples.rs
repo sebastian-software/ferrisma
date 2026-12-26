@@ -3,7 +3,7 @@
 use avif::safe::*;
 use avif::types::{avifRGBImage, AVIF_RESULT_OK};
 use oracle::original::{self, NO_DIAGNOSTICS};
-use oracle::{for_each_case, outcome, port, random_image, Look, Outcome, Random};
+use oracle::{assert_often, for_each_case, outcome, port, random_image, Look, Outcome, Random};
 
 const FORMATS: [RgbFormat; 10] = [
     RgbFormat::Rgb,
@@ -139,10 +139,6 @@ fn random_size(random: &mut Random) -> (u32, u32) {
     (1 + random.below(40), 1 + random.below(40))
 }
 
-fn assert_success_happens(successes: &std::cell::Cell<u32>) {
-    assert!(successes.get() > 0, "every conversion was an error");
-}
-
 #[test]
 fn yuv_to_rgb() {
     let successes = std::cell::Cell::new(0);
@@ -168,7 +164,7 @@ fn yuv_to_rgb() {
         assert!(rgb == other, "different pixels");
         successes.set(successes.get() + u32::from(result.is_ok()));
     });
-    assert_success_happens(&successes);
+    assert_often("successes", &successes, 1000);
 }
 
 #[test]
@@ -185,8 +181,12 @@ fn rgb_to_yuv() {
         let mut rgb = Rgb::random(random, size);
         if random.once_in(3) {
             // SharpYUV has special cases for gray.
-            rgb.pixels
-                .fill(random.bits() as u16 & ((1_u32 << rgb.depth) - 1) as u16);
+            let gray = random.below(1 << rgb.depth) as u16;
+            rgb.pixels.fill(if rgb.depth == 8 {
+                gray << 8 | gray
+            } else {
+                gray
+            });
         }
         let mut other = rgb.clone();
         let image = original::Image::new(&look);
@@ -207,7 +207,7 @@ fn rgb_to_yuv() {
             successes.set(successes.get() + 1);
         }
     });
-    assert_success_happens(&successes);
+    assert_often("successes", &successes, 1000);
 }
 
 #[test]
@@ -240,7 +240,7 @@ fn premultiplied_alpha() {
         assert!(rgb == other, "different pixels");
         successes.set(successes.get() + u32::from(result.is_ok()));
     });
-    assert_success_happens(&successes);
+    assert_often("successes", &successes, 1000);
 }
 
 #[test]
@@ -263,5 +263,5 @@ fn scaling() {
         assert_eq!(image.look(), port::look(scaled.as_ref(), u32::MAX));
         successes.set(successes.get() + u32::from(expected == AVIF_RESULT_OK));
     });
-    assert_success_happens(&successes);
+    assert_often("successes", &successes, 1000);
 }

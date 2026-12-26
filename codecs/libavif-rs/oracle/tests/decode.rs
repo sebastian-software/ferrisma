@@ -11,7 +11,7 @@ use std::{fs, io};
 use avif::safe::{self, AddImageFlags, IoReadStatus, IoSource, PixelFormat};
 use avif::types::*;
 use oracle::original::{self, message};
-use oracle::{for_each_case, outcome, port, Look, Outcome, Random};
+use oracle::{assert_often, for_each_case, outcome, port, Look, Outcome, Random};
 
 const CODECS: [safe::CodecChoice; 4] = [
     safe::CodecChoice::Auto,
@@ -42,6 +42,8 @@ struct Settings {
     dimension_limit: u32,
     count_limit: u32,
     strict: u32,
+    /// Both sides get the bytes and not a reader. This needs a complete file.
+    memory: bool,
 }
 
 impl Settings {
@@ -55,6 +57,7 @@ impl Settings {
         dimension_limit: 32768,
         count_limit: 12 * 3600 * 60,
         strict: 7,
+        memory: false,
     };
 
     fn random(random: &mut Random) -> Self {
@@ -84,6 +87,7 @@ impl Settings {
                 1000
             },
             strict: random.pick(&[7, 7, 0, 0, 1, 2, 4, 6]),
+            memory: false,
         }
     }
 }
@@ -147,9 +151,10 @@ type Timing = (u64, u64, u64, u64, u64);
 
 struct Original {
     decoder: NonNull<avifDecoder>,
-    /// The reader belongs to the decoder only while it reads.
-    reader: Box<avifIO>,
-    _file: Box<File>,
+    /// The decoder uses the reader but does not free it. Both are raw pointers, because
+    /// the decoder has copies of them.
+    reader: NonNull<avifIO>,
+    file: NonNull<File>,
 }
 
 unsafe extern "C" fn read(
@@ -175,18 +180,20 @@ unsafe extern "C" fn read(
 // SAFETY: all functions get the valid decoder that only `self` owns.
 impl Original {
     fn new(file: &File, settings: &Settings) -> Self {
-        let mut file = Box::new(file.clone());
+        let size_hint = file.size_hint;
+        let memory = settings.memory.then(|| Rc::clone(&file.bytes));
+        let file = NonNull::from(Box::leak(Box::new(file.clone())));
         let mut this = Self {
             decoder: NonNull::new(unsafe { original::avifDecoderCreate() }).unwrap(),
-            reader: Box::new(avifIO {
+            reader: NonNull::from(Box::leak(Box::new(avifIO {
                 destroy: None,
                 read: Some(read),
                 write: None,
-                sizeHint: file.size_hint,
-                persistent: 1,
-                data: (&raw mut *file).cast::<c_void>(),
-            }),
-            _file: file,
+                sizeHint: size_hint,
+                persistent: 0,
+                data: file.as_ptr().cast::<c_void>(),
+            }))),
+            file,
         };
         let decoder = unsafe { this.decoder.as_mut() };
         decoder.codecChoice = [0, 1, 2, 4][settings.codec];
@@ -199,7 +206,14 @@ impl Original {
         decoder.imageDimensionLimit = settings.dimension_limit;
         decoder.imageCountLimit = settings.count_limit;
         decoder.strictFlags = settings.strict;
-        unsafe { original::avifDecoderSetIO(decoder, &raw mut *this.reader) };
+        if let Some(bytes) = memory {
+            // `file` keeps the bytes alive.
+            let result =
+                unsafe { original::avifDecoderSetIOMemory(decoder, bytes.as_ptr(), bytes.len()) };
+            assert_eq!(result, AVIF_RESULT_OK);
+        } else {
+            unsafe { original::avifDecoderSetIO(decoder, this.reader.as_ptr()) };
+        }
         this
     }
 
@@ -284,7 +298,11 @@ impl Original {
 
 impl Drop for Original {
     fn drop(&mut self) {
-        unsafe { original::avifDecoderDestroy(self.decoder.as_ptr()) };
+        unsafe {
+            original::avifDecoderDestroy(self.decoder.as_ptr());
+            drop(Box::from_raw(self.reader.as_ptr()));
+            drop(Box::from_raw(self.file.as_ptr()));
+        }
     }
 }
 
@@ -297,10 +315,10 @@ struct Frame {
     extent: Result<(u64, usize), avifResult>,
 }
 
-struct Port(safe::Decoder<'static>);
+struct Port<'a>(safe::Decoder<'a>);
 
-impl Port {
-    fn new(file: &File, settings: &Settings) -> Self {
+impl<'a> Port<'a> {
+    fn new(file: &'a File, settings: &Settings) -> Self {
         let mut decoder = safe::Decoder::new().unwrap();
         decoder
             .set_codec_choice(CODECS[settings.codec])
@@ -315,8 +333,12 @@ impl Port {
             .set_image_count_limit(settings.count_limit)
             .set_strict_flags(safe::StrictFlags::from_bits(settings.strict))
             .set_source(SOURCES[settings.source])
-            .unwrap()
-            .set_io(file.clone());
+            .unwrap();
+        if settings.memory {
+            decoder.set_io_memory(&file.bytes).unwrap();
+        } else {
+            decoder.set_io(file.clone());
+        }
         Self(decoder)
     }
 
@@ -388,14 +410,14 @@ enum Action {
     SetSource(usize),
 }
 
-struct Both {
+struct Both<'a> {
     original: Original,
-    port: Port,
+    port: Port<'a>,
     incremental: bool,
 }
 
-impl Both {
-    fn new(file: &File, settings: &Settings) -> Self {
+impl<'a> Both<'a> {
+    fn new(file: &'a File, settings: &Settings) -> Self {
         Self {
             original: Original::new(file, settings),
             port: Port::new(file, settings),
@@ -413,14 +435,15 @@ impl Both {
             .err()
             .map_or(AVIF_RESULT_OK, |error| error.0);
         if result == AVIF_RESULT_IO_ERROR {
-            // The port adds the message of the reader.
-            if let (Err(expected), Err(actual)) = (&expected, &mut actual) {
-                actual.1.clone_from(&expected.1);
+            // Without a message of libavif, the port has the one of the reader.
+            if let (Err((_, None)), Err((_, message))) = (&expected, &mut actual) {
+                *message = None;
             }
         }
         assert_eq!(expected, actual, "{action:?}");
         assert_eq!(self.original.state(), self.port.state(), "{action:?}");
         if self.original.get().image.is_null() || self.port.0.image().is_none() {
+            assert_ne!(result, AVIF_RESULT_OK, "no image after {action:?}");
             return None;
         }
         let decodes = matches!(action, Action::Next | Action::Nth(_));
@@ -495,11 +518,12 @@ fn test_files_of_libavif() {
     for (name, bytes) in test_files() {
         println!("{name}");
         let file = complete_file(bytes);
-        for (codec, progressive, strict) in [(2, false, 7), (1, true, 0)] {
+        for (codec, progressive, strict, memory) in [(2, false, 7, true), (1, true, 0, false)] {
             let settings = Settings {
                 codec,
                 progressive,
                 strict,
+                memory,
                 ..Settings::DEFAULT
             };
             let mut both = Both::new(&file, &settings);
@@ -693,6 +717,7 @@ fn files_with_errors_and_missing_parts() {
     let own = encoded_files().into_iter().cycle().take(30);
     let templates: Vec<_> = small.chain(own).map(Template::new).collect();
     let (parsed, decoded, waited) = (Cell::new(0), Cell::new(0), Cell::new(0));
+    let parsed_later = Cell::new(0);
     for_each_case(6000, |random| {
         let template = &templates[random.below(templates.len() as u32) as usize];
         let bytes = if random.once_in(4) {
@@ -715,15 +740,38 @@ fn files_with_errors_and_missing_parts() {
         let peek = unsafe { original::avifPeekCompatibleFileType(&input) } != 0;
         assert_eq!(peek, safe::peek_compatible_file_type(&file.bytes));
 
-        let mut both = Both::new(&file, &Settings::random(random));
-        if both.run(Action::Parse) != Some(AVIF_RESULT_OK) {
+        let mut settings = Settings::random(random);
+        settings.memory = random.once_in(6);
+        if settings.memory {
+            file.size_hint = size as u64;
+        } else if random.once_in(3) {
+            file.available.set(random_part(random));
+        }
+        let more = |random: &mut Random| {
+            let count = random.below(size as u32 / 3 + 2) as usize;
+            file.available.set(file.available.get() + count);
+        };
+        let mut both = Both::new(&file, &settings);
+        // There is no image to compare, so `run` returns `None` when the parser waits.
+        let mut result = both.run(Action::Parse);
+        if file.available.get() < size {
+            for _ in 0..20 {
+                if result == Some(AVIF_RESULT_OK) {
+                    break;
+                }
+                more(random);
+                result = both.run(Action::Parse);
+            }
+            parsed_later.set(parsed_later.get() + u32::from(result == Some(AVIF_RESULT_OK)));
+        }
+        if result != Some(AVIF_RESULT_OK) {
             return;
         }
         parsed.set(parsed.get() + 1);
         for index in 0..5 {
             both.compare_frame(index);
         }
-        if random.once_in(2) {
+        if !settings.memory && random.once_in(2) {
             file.available.set(random_part(random));
         }
         for _ in 0..2 + random.below(10) {
@@ -743,9 +791,7 @@ fn files_with_errors_and_missing_parts() {
                 Some(AVIF_RESULT_OK) => decoded.set(decoded.get() + 1),
                 Some(AVIF_RESULT_WAITING_ON_IO) => {
                     waited.set(waited.get() + 1);
-                    let available =
-                        file.available.get() + random.below(size as u32 / 3 + 2) as usize;
-                    file.available.set(available);
+                    more(random);
                 }
                 Some(_) if matches!(action, Action::Reset | Action::SetSource(_)) => return,
                 Some(_) => {}
@@ -753,8 +799,8 @@ fn files_with_errors_and_missing_parts() {
             }
         }
     });
-    if std::env::var_os("ORACLE_CASE").is_none() {
-        let counts = [parsed.get(), decoded.get(), waited.get()];
-        assert!(counts.iter().all(|&count| count > 400), "{counts:?}");
-    }
+    assert_often("parsed files", &parsed, 400);
+    assert_often("files that were not complete", &parsed_later, 100);
+    assert_often("decoded images", &decoded, 400);
+    assert_often("images that were not complete", &waited, 400);
 }

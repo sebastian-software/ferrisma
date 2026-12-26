@@ -64,7 +64,6 @@ fn main() {
 
     let mut build = cc::Build::new();
     build
-        .std("gnu11")
         .warnings(false)
         .define("AVIF_CODEC_AOM", "1")
         .define("AVIF_CODEC_AOM_ENCODE", "1")
@@ -81,10 +80,11 @@ fn main() {
         .include(upstream.join("dav1d/include"))
         .include(upstream.join("libwebp"));
     if build.get_compiler().is_like_msvc() {
-        build.flag(format!("/FI{}", header.display()));
+        build.std("c11").flag(format!("/FI{}", header.display()));
     } else {
         // For `strdup` and the functions with a locale or a time.
         build
+            .std("gnu11")
             .define("_GNU_SOURCE", None)
             .flag("-include")
             .flag(&header);
@@ -94,8 +94,10 @@ fn main() {
         .file("src/layout.c")
         .compile("avif_original");
     println!("cargo:rerun-if-changed=src/layout.c");
-    println!(
-        "cargo:rerun-if-changed={}",
-        upstream.join("libavif").display()
-    );
+    for directory in ["libavif", "aom/aom", "dav1d/include", "libwebp/sharpyuv"] {
+        println!(
+            "cargo:rerun-if-changed={}",
+            upstream.join(directory).display()
+        );
+    }
 }

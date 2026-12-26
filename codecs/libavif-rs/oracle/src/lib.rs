@@ -17,6 +17,7 @@ extern crate sharpyuv as _;
 pub mod original;
 pub mod port;
 
+use std::cell::Cell;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 
 use avif::types::avifResult;
@@ -61,7 +62,7 @@ pub fn plane_rows(plane_height: u32, height: u32, rows: u32) -> u32 {
     if rows >= height {
         plane_height
     } else if plane_height < height {
-        rows / 2
+        rows.div_ceil(2)
     } else {
         rows
     }
@@ -120,10 +121,24 @@ pub fn for_each_case(count: u64, test: impl Fn(&mut Random)) {
     }
 }
 
-/// A random image that can be encoded.
-pub fn random_image(random: &mut Random, size: (u32, u32)) -> Look {
-    let depth = random.pick(&[8, 8, 8, 10, 12]);
-    let format = 1 + random.below(4);
+/// The random cases must reach what a test is about, and not end with the same error.
+pub fn assert_often(what: &str, count: &Cell<u32>, minimum: u32) {
+    let single = std::env::var_os("ORACLE_CASE").is_some();
+    assert!(
+        single || count.get() >= minimum,
+        "only {} {what}",
+        count.get()
+    );
+}
+
+/// Random samples for an image, with alpha or without.
+pub fn random_planes(
+    random: &mut Random,
+    size: (u32, u32),
+    depth: u32,
+    format: u32,
+    alpha: bool,
+) -> [Option<Plane>; 4] {
     let plane_size = |channel| {
         let (width, height) = size;
         match (channel, format) {
@@ -133,11 +148,18 @@ pub fn random_image(random: &mut Random, size: (u32, u32)) -> Look {
             _ => Some((width, height)),
         }
     };
+    [0, 1, 2, 3].map(|channel| {
+        let size = plane_size(channel).filter(|_| channel != 3 || alpha)?;
+        Some(random_plane(random, size, depth, channel == 3))
+    })
+}
+
+/// A random image that can be encoded.
+pub fn random_image(random: &mut Random, size: (u32, u32)) -> Look {
+    let depth = random.pick(&[8, 8, 8, 10, 12]);
+    let format = 1 + random.below(4);
     let alpha = random.once_in(3);
-    let planes = [0, 1, 2, 3].map(|channel| {
-        let (width, height) = plane_size(channel).filter(|_| channel != 3 || alpha)?;
-        Some(random_plane(random, (width, height), depth, channel == 3))
-    });
+    let planes = random_planes(random, size, depth, format, alpha);
     // An identity matrix needs 4:4:4, which is only sometimes the case.
     let matrix = random.pick(&[0, 1, 1, 2, 5, 6, 6, 9]);
     let some_bytes = |random: &mut Random, start: &[u8]| {
@@ -206,7 +228,7 @@ fn random_plane(random: &mut Random, size: (u32, u32), depth: u32, alpha: bool) 
 mod tests {
     #[test]
     fn the_declarations_describe_the_original() {
-        super::original::check_layout();
+        super::original::check_declarations();
     }
 
     #[test]
@@ -216,7 +238,9 @@ mod tests {
             let look = super::random_image(random, size);
             let image = super::port::image(&look);
             let port = super::port::look(image.as_ref(), u32::MAX);
-            assert_eq!(super::original::Image::new(&look).look(), port);
+            let original = super::original::Image::new(&look);
+            assert_eq!(original.look(), port);
+            assert_eq!(original.is_opaque(), image.is_opaque());
             assert_eq!(port.planes, look.planes);
         });
     }
