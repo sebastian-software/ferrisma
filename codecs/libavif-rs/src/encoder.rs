@@ -1652,6 +1652,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "the message comes from `vsnprintf`")]
     fn an_encoder_with_a_wrong_gain_map_has_no_item_for_it() {
         let mut source = image_with_gain_map();
         // SAFETY: the gain map is valid.

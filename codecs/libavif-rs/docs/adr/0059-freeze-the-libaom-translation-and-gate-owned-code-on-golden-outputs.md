@@ -1126,6 +1126,38 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-26 — `write.rs` is rewritten, so the encoder of libavif has no translated code
+  any more either. `write.rs` only has the C entry points. `encoder.rs` goes from an image
+  to the items, `cells.rs` checks the cells of a grid and makes the images for the codec
+  from them, `payloads.rs` has the items without a codec, `item_properties.rs` the
+  properties, `finish.rs` the file, and `source.rs` the images that the encoder only reads.
+  An item is either an image with its codec and samples or a payload. The writer in
+  `stream.rs` takes the content of a box as a closure, so no box stays open.
+  `payloads.rs`, `item_properties.rs` and `finish.rs` forbid `unsafe`. As for the decoder,
+  there is no reference to the whole `avifEncoder` while a codec runs.
+  A new program gives random images to both encoders: still images, grids, sequences,
+  layers, gain maps and sample transforms, with changing settings, metadata and errors. It
+  compares the files, results, messages, statistics and settings. Behind both is the
+  libaom of this repository, so only the code of libavif is different. More than 110,000
+  files were the same as with the C build on macOS ARM64, apart from the differences
+  below. New unit tests encode with a small codec of
+  their own, so Miri can check this part too, and the decoder reads their files.
+  Six things differ on purpose. For a sequence with `clli`, `clap`, `irot` or `imir`, C
+  writes these boxes of the track to a null pointer. The port writes them to the sample
+  entry, where the decoder expects them. For a grid whose cells at the edges are smaller,
+  together with a sample transform, C reads the enlarged cell after it was freed. If a
+  later layer of a grid has fewer cells than the first one, C reads after the end of the
+  array, and the port returns `AVIF_RESULT_INVALID_IMAGE_GRID`. Where C pads an image
+  without samples, or divides by zero for the tiles of an image without a size, the port
+  returns an error or one tile. After an error in the metadata of a gain map, C keeps an
+  item with 1 MiB of memory that was never written, and the port has no such item. After an
+  error in a sample transform, C leaves the quantizers of the caller at zero, and the port
+  restores them. Besides, `avifEncoderFinish` also works a second time for layers, where C
+  returns `AVIF_RESULT_INTERNAL_ERROR`.
+  The program also found two older problems in libaom, which are still open. Lossless
+  images with 10 or 12 bits can differ from the original at high speeds. And the pinned
+  libaom corrupts the heap for some layered images whose layers have different sizes: the
+  original C build crashes too. Only the C API can set such sizes, the safe one cannot.
 - 2026-12-26 — The rest of `read.rs` is rewritten, so the decoder of libavif has no
   translated code any more. `read.rs` only has the C entry points. `decoder.rs` goes from
   a file to the tiles, `decode.rs` from the tiles to the image, `tiles.rs` has the tiles

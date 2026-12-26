@@ -379,8 +379,8 @@ impl Image {
         if self.imageOwnsAlphaPlane == 0 {
             planes &= !AVIF_PLANES_A;
         }
-        // SAFETY: the planes have the layout of the image, and they stay while it is borrowed. It can write to its own planes, and it is not
-        // shared with other threads.
+        // SAFETY: the planes have the layout of the image, and they stay while it is borrowed.
+        // The image can write to its own planes, and it is not shared with other threads.
         unsafe { self.0.output_planes(planes) }
     }
 }
