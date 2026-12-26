@@ -58,7 +58,7 @@ checksum = "6a7107516a8be9a4ffe92495f3dbfe04348be0ad18f17c67a1d846511f99e599"
 
 [[package]]
 name = "ferrisma"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "ferrisma-avif-read",
  "ferrisma-avif-write",
@@ -75,7 +75,7 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-avif-read"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "ferrisma-kernels",
  "ferrisma-libavif",
@@ -83,7 +83,7 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-avif-write"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "ferrisma-kernels",
  "ferrisma-libavif",
@@ -91,7 +91,7 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-dav1d"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "ferrisma-dav1d-kernels",
  "libc",
@@ -99,7 +99,7 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-dav1d-kernels"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "fearless_simd",
 ]
@@ -116,42 +116,42 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-jpeg-enc"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "ferrisma-simd",
 ]
 
 [[package]]
 name = "ferrisma-jxl-decoder"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "ferrisma-libjxl",
 ]
 
 [[package]]
 name = "ferrisma-jxl-encoder"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "ferrisma-libjxl",
 ]
 
 [[package]]
 name = "ferrisma-kernels"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "ferrisma-simd",
 ]
 
 [[package]]
 name = "ferrisma-libaom"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "ferrisma-libavif"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "ferrisma-dav1d",
  "ferrisma-libaom",
@@ -161,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-libavif-sharpyuv"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "ferrisma-sharpyuv",
  "libc",
@@ -169,21 +169,21 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-libjpeg-turbo"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "ferrisma-simd",
 ]
 
 [[package]]
 name = "ferrisma-libjxl"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "ferrisma-simd",
 ]
 
 [[package]]
 name = "ferrisma-libwebp"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "ferrisma-sharpyuv",
  "ferrisma-simd",
@@ -191,7 +191,7 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-png"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "crc32fast",
  "fdeflate",
@@ -201,11 +201,11 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-sharpyuv"
-version = "0.4.0"
+version = "0.5.0"
 
 [[package]]
 name = "ferrisma-simd"
-version = "0.4.0"
+version = "0.5.0"
 
 [[package]]
 name = "find-msvc-tools"
