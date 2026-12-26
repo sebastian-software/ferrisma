@@ -1,6 +1,7 @@
 //! Rust-side access to parsed containers and coded samples, without a C original.
 
 use crate::boxes::{ColourInformation, Properties, Property};
+use crate::items::Meta;
 use crate::obu::parse_sequence_header;
 use crate::read::*;
 use crate::types::*;
@@ -63,21 +64,6 @@ pub struct AvifContainerMetadata {
     pub findings: AvifContainerFindings,
 }
 
-unsafe fn item_dimg_inputs(item: &avifDecoderItem) -> &[u32] {
-    if item.dimgInputs.count == 0 || item.dimgInputs.id.is_null() {
-        &[]
-    } else {
-        // SAFETY: The parser owns the initialized dimg input ID array while
-        // the decoder is live and immutably borrowed.
-        unsafe { std::slice::from_raw_parts(item.dimgInputs.id, item.dimgInputs.count as usize) }
-    }
-}
-
-fn c_str_eq(buf: &[core::ffi::c_char], expected: &[u8]) -> bool {
-    let mut iter = buf.iter().take_while(|&&ch| ch != 0).map(|&ch| ch as u8);
-    expected.iter().all(|&b| iter.next() == Some(b)) && iter.next().is_none()
-}
-
 fn non_essential_clap_item_id(diag: &avifDiagnostics) -> Option<u32> {
     let mut bytes = [0_u8; 256];
     let mut len = 0;
@@ -121,33 +107,15 @@ pub unsafe fn avif_decoder_container_metadata(
         return None;
     }
     // SAFETY: Non-null `data` is owned by the live decoder.
-    let meta = unsafe { (*data).meta };
-    if meta.is_null() {
-        return None;
-    }
-    // SAFETY: Non-null `meta` is owned by `data` until cleanup/destroy.
-    let meta = unsafe { &*meta };
-    let items: &[*mut avifDecoderItem] = if meta.items.count == 0 || meta.items.item.is_null() {
-        &[]
-    } else {
-        // SAFETY: `meta.items` owns `count` initialized item pointers.
-        unsafe { std::slice::from_raw_parts(meta.items.item, meta.items.count as usize) }
-    };
-
-    let find_item = |id: u32| -> Option<&avifDecoderItem> {
-        items.iter().find_map(|&ptr| {
-            if ptr.is_null() {
-                None
-            } else {
-                // SAFETY: Non-null entries in `meta.items` point to live items.
-                let item = unsafe { &*ptr };
-                (item.id == id).then_some(item)
-            }
-        })
-    };
+    let Meta {
+        items,
+        primary_item_id,
+        ..
+    } = unsafe { &(*data).meta };
+    let find_item = |id: u32| items.iter().find(|item| item.id == id);
 
     let mut result = AvifContainerMetadata::default();
-    let primary_id = meta.primaryItemID;
+    let primary_id = *primary_item_id;
 
     // libavif's `ipma` parser rejects a non-essential `clap` before associating
     // it with the item; preserve the engine's geometric-transform refusal.
@@ -213,8 +181,7 @@ pub unsafe fn avif_decoder_container_metadata(
             while at < consumed.len() {
                 let id = consumed[at];
                 if let Some(item) = find_item(id) {
-                    // SAFETY: `item` is a live parser-owned item.
-                    for &target in unsafe { item_dimg_inputs(item) } {
+                    for &target in &item.inputs {
                         if !consumed.contains(&target) {
                             consumed.push(target);
                         }
@@ -225,12 +192,7 @@ pub unsafe fn avif_decoder_container_metadata(
         };
         expand_dimg(&mut consumed, 0);
         let color_count = consumed.len();
-        for &ptr in items {
-            if ptr.is_null() {
-                continue;
-            }
-            // SAFETY: Non-null entry points to a live parser-owned item.
-            let item = unsafe { &*ptr };
+        for item in items {
             let references_color = item
                 .references
                 .to(b"auxl")
@@ -252,18 +214,16 @@ pub unsafe fn avif_decoder_container_metadata(
             let Some(item) = find_item(id) else {
                 continue;
             };
-            if item.hasUnsupportedEssentialProperty != 0
+            if item.has_unsupported_essential_property
                 && result.unsupported_essential_property.is_none()
             {
                 let mut opaque = item.properties.opaque();
                 let kind = opaque.next().map_or(*b"????", |prop| prop.box_type);
                 result.unsupported_essential_property = Some(kind);
             }
-            // SAFETY: `item` is a live parser-owned item.
-            let item_active = unsafe { avifDecoderItemShouldBeSkipped(item) == 0 };
             for prop in &item.properties.0 {
                 match prop {
-                    Property::SpatialExtents(ispe) if item_active => {
+                    Property::SpatialExtents(ispe) if item.is_usable_image() => {
                         let pixels = u64::from(ispe.width) * u64::from(ispe.height);
                         result.max_consumed_extent_pixels = Some(
                             result
@@ -299,13 +259,8 @@ pub unsafe fn avif_decoder_container_metadata(
         }
     }
 
-    for &ptr in items {
-        if ptr.is_null() {
-            continue;
-        }
-        // SAFETY: Non-null entry points to a live parser-owned item.
-        let item = unsafe { &*ptr };
-        match &item.type_0 {
+    for item in items {
+        match &item.item_type {
             b"tmap" => result.findings.gain_map = true,
             b"Exif" => {
                 if result.findings.exif {
@@ -314,7 +269,7 @@ pub unsafe fn avif_decoder_container_metadata(
                 result.findings.exif = true;
             }
             b"mime" => {
-                if c_str_eq(&item.contentType.contentType, b"application/rdf+xml") {
+                if item.is_xmp {
                     if result.findings.xmp {
                         result.findings.extra_xmp = true;
                     }
@@ -380,38 +335,24 @@ pub unsafe fn avif_decoder_attach_codec(
 /// item properties for the duration of this call.
 pub unsafe fn avif_decoder_has_mismatched_alpha_orientation(decoder: *mut avifDecoder) -> bool {
     // SAFETY: The caller owns the live decoder. Parse can return before
-    // allocating data or metadata, so check both before following pointers.
-    let Some(meta) =
-        (unsafe { (*decoder).data.as_ref().map(|data| data.meta) }).filter(|meta| !meta.is_null())
-    else {
+    // allocating data.
+    let Some(data) = (unsafe { (*decoder).data.as_ref() }) else {
         return false;
     };
-    // SAFETY: The parsed metadata owns the initialized item array. The
-    // generated selector borrows it for the duration of this call.
-    let color = unsafe { avifMetaFindColorItem(meta) };
-    if color.is_null() {
+    let items = &data.meta.items;
+    let Some(color) = data.meta.color_item().map(|index| &items[index]) else {
         return false;
-    }
+    };
 
-    // Follow the same order and selection as avifMetaFindAlphaItem for alpha
+    // Follow the same order and selection as `Meta::alpha_item` for alpha
     // associated with the primary item. Synthetic grid alpha has no separate
     // item orientation to compare.
-    // SAFETY: The nonnull color item implies a populated parser-owned array
-    // of live items. The decoder is exclusively held and no call mutates
-    // or reallocates that array.
-    unsafe {
-        let items = &(*meta).items;
-        let items = std::slice::from_raw_parts(items.item, items.count as usize);
-        for &item in items {
-            if avifDecoderItemShouldBeSkipped(item) == 0
-                && avifDecoderItemIsAlphaAux(item, (*color).id) != 0
-            {
-                return !item_orientation(&(*color).properties)
-                    .eq(item_orientation(&(*item).properties));
-            }
-        }
-    }
-    false
+    items
+        .iter()
+        .find(|item| item.is_usable_image() && item.is_alpha_of(color.id))
+        .is_some_and(|alpha| {
+            !item_orientation(&color.properties).eq(item_orientation(&alpha.properties))
+        })
 }
 
 #[derive(PartialEq, Eq)]

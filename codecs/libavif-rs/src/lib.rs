@@ -78,6 +78,7 @@ mod exif;
 mod fraction;
 pub mod gainmap;
 pub mod io;
+mod items;
 pub mod mem;
 mod obu;
 mod plane;

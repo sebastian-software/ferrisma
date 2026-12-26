@@ -11,6 +11,8 @@
 #![forbid(unsafe_code)]
 #![warn(nonstandard_style, unused, clippy::all)]
 
+use core::fmt;
+
 use crate::avif::dimensions_too_large;
 use crate::diag::Diagnostics;
 use crate::read::{avifBrand, avifImageGrid};
@@ -47,14 +49,14 @@ pub(crate) fn parse_box<'a, T>(
     diag: &mut Diagnostics,
     parse: impl FnOnce(&mut Reader<'a>, &mut Diagnostics) -> Result<T, Failure>,
 ) -> Result<T, avifResult> {
-    let result = AVIF_RESULT_BMFF_PARSE_FAILED;
-    parse_box_or(result, name, content, diag, parse)
+    let context = format_args!("Box[{name}]");
+    parse_in(context, AVIF_RESULT_BMFF_PARSE_FAILED, content, diag, parse)
 }
 
-/// Like [`parse_box`], but with the result for a failed read.
-fn parse_box_or<'a, T>(
+/// Like [`parse_box`], but with the start of the message and the result for a failed read.
+pub(crate) fn parse_in<'a, T>(
+    context: impl fmt::Display,
     read_failed: avifResult,
-    name: &str,
     content: &'a [u8],
     diag: &mut Diagnostics,
     parse: impl FnOnce(&mut Reader<'a>, &mut Diagnostics) -> Result<T, Failure>,
@@ -66,7 +68,7 @@ fn parse_box_or<'a, T>(
     };
     parse(&mut reader, diag).map_err(|failure| match failure {
         Failure::Read(error) => {
-            diag.report(format_args!("Box[{name}]: {error}"));
+            diag.report(format_args!("{context}: {error}"));
             read_failed
         }
         Failure::Result(result) => result,
@@ -223,7 +225,7 @@ impl Property {
     }
 }
 
-fn copy_bytes(bytes: &[u8]) -> Result<Vec<u8>, avifResult> {
+pub(crate) fn copy_bytes(bytes: &[u8]) -> Result<Vec<u8>, avifResult> {
     let mut copy = vec_with_capacity(bytes.len())?;
     copy.extend_from_slice(bytes);
     Ok(copy)
@@ -679,7 +681,7 @@ pub(crate) fn tone_mapped_image(
     const INVALID: avifResult = AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE;
     const SUPPORTED_VERSION: u16 = 0;
 
-    parse_box_or(INVALID, "tmap", content, diag, |s, diag| {
+    parse_in("Box[tmap]", INVALID, content, diag, |s, diag| {
         let [version] = s.read_array()?;
         if version != 0 {
             diag.report(format_args!(
@@ -990,6 +992,20 @@ pub(crate) mod tests {
         bytes.extend((content.len() as u32 + 8).to_be_bytes());
         bytes.extend(box_type);
         bytes.extend(content);
+    }
+
+    /// The content of a full box of version 0.
+    pub(crate) fn words(values: &[u32]) -> Vec<u8> {
+        let words = [0].iter().chain(values);
+        words.flat_map(|value| value.to_be_bytes()).collect()
+    }
+
+    pub(crate) fn boxes(list: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for (box_type, content) in list {
+            push_box(&mut bytes, box_type, content);
+        }
+        bytes
     }
 
     fn parse_property(

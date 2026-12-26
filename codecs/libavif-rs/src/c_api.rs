@@ -15,7 +15,6 @@
 #![allow(clippy::missing_safety_doc)] // See the module documentation.
 
 use core::ffi::{c_char, c_void, CStr, VaList};
-use core::ptr::{self, null_mut};
 
 use crate::colr::{self, Primaries};
 use crate::colrconvert::{self, Mat3};
@@ -538,22 +537,6 @@ pub(crate) unsafe fn diagnostics<'a>(diag: *mut avifDiagnostics) -> Diagnostics<
     Diagnostics::new(unsafe { error_buffer(diag) })
 }
 
-/// Lends the diagnostics to a function that still has the interface of the C code. The
-/// pointer is null if messages have no effect.
-pub(crate) fn lend_diagnostics<T>(
-    diag: &mut Diagnostics,
-    call: impl FnOnce(*mut avifDiagnostics) -> T,
-) -> T {
-    let Some(buffer) = diag.take_buffer() else {
-        return call(null_mut());
-    };
-    let raw = ptr::from_mut(buffer).cast();
-    let result = call(raw);
-    // SAFETY: the pointer comes from the buffer, and the first element has a value.
-    *diag = unsafe { diagnostics(raw) };
-    result
-}
-
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDiagnosticsPrintf")]
 pub unsafe extern "C" fn avifDiagnosticsPrintf(
@@ -628,6 +611,14 @@ unsafe fn with_writer<T>(stream: *mut avifRWStream, write: impl FnOnce(&mut Writ
     stream.offset = writer.offset;
     stream.numUsedBitsInPartialByte = writer.used_bits;
     result
+}
+
+/// The opposite of [`status`].
+pub(crate) fn check(result: avifResult) -> Result<(), avifResult> {
+    match result {
+        AVIF_RESULT_OK => Ok(()),
+        error => Err(error),
+    }
 }
 
 pub(crate) fn status(result: Result<(), avifResult>) -> avifResult {
@@ -1424,25 +1415,6 @@ mod tests {
         }
         // SAFETY: null is valid.
         unsafe { diagnostics(null_mut()) }.report("ignored");
-    }
-
-    #[test]
-    fn lent_diagnostics_keep_the_first_message() {
-        for text in ["", "first"] {
-            let mut diag = new_diagnostics();
-            // SAFETY: the pointer is valid.
-            let mut lent = unsafe { diagnostics(diag.as_mut_ptr()) };
-            lend_diagnostics(&mut lent, |diag| {
-                if !text.is_empty() {
-                    // SAFETY: the pointer is valid.
-                    unsafe { diagnostics(diag) }.report(text);
-                }
-            });
-            lent.report("second");
-            lend_diagnostics(&mut lent, |diag| assert!(diag.is_null()));
-            let expected = if text.is_empty() { "second" } else { text };
-            assert_eq!(message(&diag), expected.as_bytes());
-        }
     }
 
     #[test]

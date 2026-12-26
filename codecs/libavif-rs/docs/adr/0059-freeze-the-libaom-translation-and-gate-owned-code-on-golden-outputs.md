@@ -1126,6 +1126,26 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-25 — The items of `read.rs` are safe Rust, in the new `items.rs`: the
+  `meta` box with everything below it, the questions that the decoder has about the
+  items, and the layers of a progressive image. An item owns its extents, properties
+  and references. The decoder keeps an index and not a pointer, and the references to
+  the inputs of an image are a list of IDs in their order. Bytes of an item are either
+  borrowed from the `idat` box or the reader, or owned. `read.rs` still has the part
+  that calls the reader and builds the tiles, and now uses `Result` there. A new
+  program makes files with random items: grids, layers, alpha images, gain maps and
+  sample transforms, with valid and invalid boxes. The mutation program from the
+  entries below also got a reader without persistent memory, which destroys its last
+  buffer and fails at times, compares the extents of the samples and decodes a part of
+  the files. 121 million files gave the same results as with the C build on macOS ARM64.
+  Miri parses six of the test files and prepares their samples in two steps, with both
+  kinds of readers, without an error.
+  Two things differ on purpose, because C has undefined behavior there. If a caller
+  changes `imageContentToDecode` after the parser and resets the decoder, there can be
+  no tile, and C reads the first one through a null pointer. The port leaves the
+  progressive state as unavailable. If a caller changes to a reader with persistent memory after
+  bytes were read, C frees a pointer that it does not own. The port keeps its own buffer
+  for the item, because the AV1 decoder may still use it.
 - 2026-12-25 — The tracks of `read.rs` are safe Rust, in the new `tracks.rs`: the
   `moov` box with everything below it, the sample tables and the queries on them. The
   arrays of the C code are vectors, and the union for the item properties is the enum
