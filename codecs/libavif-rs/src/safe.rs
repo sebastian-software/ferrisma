@@ -36,10 +36,17 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::ptr::{self, NonNull};
 use std::slice;
 
-use crate::{alpha, avif, rawdata, read, reformat, scale, types, write};
+use crate::{alpha, avif, encoder, rawdata, read, reformat, scale, types, write};
 
+mod container;
+mod planes;
+mod resource;
 mod rows;
 
+pub use container::{
+    ContainerFindings, ContainerMetadata, Nclx, SequenceHeader, TileHeader, TileHeaders,
+};
+pub use planes::Plane;
 pub use rows::{ImageRowsMut, PlaneMut};
 
 /// Result alias returned by safe libavif operations.
@@ -184,6 +191,15 @@ impl ErrorCode {
     }
 }
 
+/// What the machine did not have enough of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Resource {
+    /// Memory
+    Memory,
+    /// Threads: one could not start.
+    Threads,
+}
+
 /// Error returned by safe libavif operations.
 ///
 /// Carries both the typed [`ErrorCode`] (and raw `avifResult`) and any
@@ -195,6 +211,7 @@ pub struct Error {
     code: ErrorCode,
     raw_result: types::avifResult,
     diagnostics: Option<String>,
+    missing_resource: Option<Resource>,
 }
 
 impl Error {
@@ -226,6 +243,13 @@ impl Error {
             .unwrap_or("Unknown Error")
     }
 
+    /// The resource that the operation lacked. `None` if the data is the reason, or if the
+    /// reason is not known.
+    #[must_use]
+    pub fn missing_resource(&self) -> Option<Resource> {
+        self.missing_resource
+    }
+
     /// Detailed diagnostic string from `avifDecoder.diag` or
     /// `avifEncoder.diag`, or validation context from this wrapper, if present.
     #[must_use]
@@ -234,11 +258,7 @@ impl Error {
     }
 
     fn from_result(result: types::avifResult) -> Self {
-        Self {
-            code: ErrorCode::from_raw(result),
-            raw_result: result,
-            diagnostics: None,
-        }
+        Self::from_result_with_diag(result, None)
     }
 
     fn from_result_with_diag(result: types::avifResult, diagnostics: Option<String>) -> Self {
@@ -246,6 +266,8 @@ impl Error {
             code: ErrorCode::from_raw(result),
             raw_result: result,
             diagnostics: diagnostics.filter(|s| !s.is_empty()),
+            missing_resource: (result == types::AVIF_RESULT_OUT_OF_MEMORY)
+                .then_some(Resource::Memory),
         }
     }
 
@@ -1429,24 +1451,7 @@ impl<'a> ImageRef<'a> {
     /// Returns `None` if `depth > 8`, the plane is absent, or `y` is out of range.
     #[must_use]
     pub fn plane_row_u8(&self, channel: Channel, y: u32) -> Option<&'a [u8]> {
-        if self.uses_u16() {
-            return None;
-        }
-        let width = self.plane_width(channel) as usize;
-        let height = self.plane_height(channel);
-        let row_bytes = self.plane_row_bytes(channel) as usize;
-        if width == 0 || y >= height || row_bytes < width {
-            return None;
-        }
-        // SAFETY: `self.raw` is a valid `avifImage`; `channel.to_raw()` is in `0..=3`.
-        let base = unsafe { avif::avifImagePlane(self.raw.as_ptr(), channel.to_raw()) };
-        if base.is_null() {
-            return None;
-        }
-        let offset = (y as usize).checked_mul(row_bytes)?;
-        // SAFETY: `y < height`, `row_bytes >= width`, and `base` points to a
-        // valid plane of `height` rows with stride `row_bytes` owned for `'a`.
-        Some(unsafe { slice::from_raw_parts(base.add(offset), width) })
+        self.plane(channel)?.row_u8(y)
     }
 
     /// Borrow one active row of a high-bit-depth plane (`depth > 8`).
@@ -1455,30 +1460,7 @@ impl<'a> ImageRef<'a> {
     /// range, or the row pointer is not 2-byte aligned.
     #[must_use]
     pub fn plane_row_u16(&self, channel: Channel, y: u32) -> Option<&'a [u16]> {
-        if !self.uses_u16() {
-            return None;
-        }
-        let width = self.plane_width(channel) as usize;
-        let height = self.plane_height(channel);
-        let row_bytes = self.plane_row_bytes(channel) as usize;
-        let active_bytes = width.checked_mul(2)?;
-        if width == 0 || y >= height || row_bytes < active_bytes {
-            return None;
-        }
-        // SAFETY: `self.raw` is a valid `avifImage`; `channel.to_raw()` is in `0..=3`.
-        let base = unsafe { avif::avifImagePlane(self.raw.as_ptr(), channel.to_raw()) };
-        if base.is_null() {
-            return None;
-        }
-        let offset = (y as usize).checked_mul(row_bytes)?;
-        // SAFETY: `offset` lies within the plane allocation (`y < height`).
-        let row_ptr = unsafe { base.add(offset) };
-        if !(row_ptr as usize).is_multiple_of(align_of::<u16>()) {
-            return None;
-        }
-        // SAFETY: `row_ptr` is 2-byte aligned and points to `width` valid
-        // `u16` samples for lifetime `'a`.
-        Some(unsafe { slice::from_raw_parts(row_ptr.cast::<u16>(), width) })
+        self.plane(channel)?.row_u16(y)
     }
 
     /// Perform a deep copy into a newly owned [`Image`] (including metadata
@@ -1512,7 +1494,15 @@ impl<'a> ImageRef<'a> {
             // to a valid `avifRGBImage` with a writable, appropriately aligned
             // and sized pixel buffer of `rowBytes * height` bytes.
             let result = unsafe { reformat::avifImageYUVToRGB(self.raw.as_ptr(), raw_rgb) };
-            check_result(result)
+            check_result(result).map_err(|error| Error {
+                // SAFETY: as above.
+                missing_resource: resource::missing_for_conversion(
+                    self.as_raw(),
+                    unsafe { &*raw_rgb },
+                    result,
+                ),
+                ..error
+            })
         })
     }
 
@@ -3386,7 +3376,14 @@ impl<'io> Decoder<'io> {
         if result == types::AVIF_RESULT_OK {
             Ok(dst)
         } else {
-            Err(self.error_from_result(result))
+            Err(Error {
+                // SAFETY: `temp.raw` is live.
+                missing_resource: resource::missing_for_decoding(
+                    unsafe { temp.raw.as_ref() },
+                    result,
+                ),
+                ..self.error_from_result(result)
+            })
         }
     }
 
@@ -3661,7 +3658,11 @@ impl<'io> Decoder<'io> {
             .as_mut()
             .and_then(CustomIo::take_last_io_error);
         let diag = self.diagnostics().or(io_err);
-        Error::from_result_with_diag(result, diag)
+        Error {
+            // SAFETY: `self.raw` is live and owned by `self`.
+            missing_resource: resource::missing_for_decoding(unsafe { self.raw.as_ref() }, result),
+            ..Error::from_result_with_diag(result, diag)
+        }
     }
 
     fn check_decoder_result(&mut self, result: types::avifResult) -> Result<()> {
@@ -4132,6 +4133,13 @@ impl Drop for Encoder {
 
 // ---------------------------------------------------------------------------
 // Free helper functions
+
+/// How [`Encoder::set_auto_tiling`] divides an image: the base 2 logarithms of the number of
+/// rows and columns of tiles.
+#[must_use]
+pub fn auto_tiling_log2(width: u32, height: u32) -> (i32, i32) {
+    encoder::tile_configuration(encoder::AUTO_TILING_THREADS, width, height)
+}
 
 /// Check whether `input` starts with a compatible AVIF/AVIS `ftyp` box without
 /// allocating.

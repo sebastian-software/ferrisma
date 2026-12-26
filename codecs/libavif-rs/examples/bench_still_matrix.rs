@@ -16,7 +16,6 @@
 //!   cargo run --release --locked -p ferrisma-libavif --example bench_still_matrix -- \
 //!       /tmp/dog12.bmp --mode=all --reps=3
 
-use std::ffi::CStr;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -26,13 +25,10 @@ use aom::raw::{
     aom_codec_set_option, aom_img_alloc, aom_img_free, AOM_CODEC_USE_HIGHBITDEPTH,
     AOM_ENCODER_ABI_VERSION, AOM_IMG_FMT_I420, AOM_USAGE_ALL_INTRA,
 };
-use avif::raw;
-
-const AVIF_RESULT_OK: u32 = 0;
-const AVIF_PIXEL_FORMAT_YUV444: u32 = 1;
-const AVIF_PIXEL_FORMAT_YUV420: u32 = 3;
-const AVIF_RGB_FORMAT_RGB: u32 = 0;
-const AVIF_RANGE_FULL: u32 = 1;
+use avif::safe::{
+    auto_tiling_log2, Channel, Cicp, CodecChoice, Encoder, Image, PixelFormat, RgbFormat, RgbImage,
+    YuvRange,
+};
 
 struct Args {
     input: PathBuf,
@@ -208,39 +204,17 @@ fn peak_rss_mib() -> f64 {
     0.0
 }
 
-struct OwnedImage(*mut raw::avifImage);
-impl Drop for OwnedImage {
-    fn drop(&mut self) {
-        // SAFETY: uniquely owned image created by `avifImageCreate`.
-        unsafe { raw::avifImageDestroy(self.0) };
-    }
-}
-
-fn make_yuv_image(w: u32, h: u32, rgb: &[u8], depth: u32, yuv444: bool) -> OwnedImage {
-    let fmt = if yuv444 {
-        AVIF_PIXEL_FORMAT_YUV444
+fn make_yuv_image(w: u32, h: u32, rgb: &[u8], depth: u32, yuv444: bool) -> Image {
+    let format = if yuv444 {
+        PixelFormat::Yuv444
     } else {
-        AVIF_PIXEL_FORMAT_YUV420
+        PixelFormat::Yuv420
     };
-    // SAFETY: valid libavif C ABI sequence; `rgb` lives through `avifImageRGBToYUV`.
-    unsafe {
-        let img = raw::avifImageCreate(w, h, depth, fmt);
-        assert!(!img.is_null());
-        (*img).colorPrimaries = 1;
-        (*img).transferCharacteristics = 13;
-        (*img).matrixCoefficients = 6;
-        (*img).yuvRange = AVIF_RANGE_FULL;
-        let mut rgb_img: raw::avifRGBImage = std::mem::zeroed();
-        raw::avifRGBImageSetDefaults(&raw mut rgb_img, img);
-        rgb_img.format = AVIF_RGB_FORMAT_RGB;
-        rgb_img.depth = 8;
-        rgb_img.alphaPremultiplied = 0;
-        rgb_img.pixels = rgb.as_ptr().cast_mut();
-        rgb_img.rowBytes = w * 3;
-        let res = raw::avifImageRGBToYUV(img, &raw const rgb_img);
-        assert_eq!(res, AVIF_RESULT_OK, "avifImageRGBToYUV failed");
-        OwnedImage(img)
-    }
+    let mut image = Image::new(w, h, depth, format).expect("image");
+    image.set_cicp(Cicp::SRGB).set_yuv_range(YuvRange::Full);
+    let rgb = RgbImage::from_borrowed_u8(w, h, RgbFormat::Rgb, rgb, w * 3).expect("RGB image");
+    image.from_rgb(&rgb).expect("RGB to YUV");
+    image
 }
 
 #[derive(Clone, Copy)]
@@ -258,7 +232,7 @@ struct EncodeResult {
 }
 
 fn bench_encode(
-    img: &OwnedImage,
+    img: &Image,
     quality: i32,
     speed: i32,
     threads: i32,
@@ -273,65 +247,50 @@ fn bench_encode(
     let mut last_bytes = Vec::new();
 
     for r in 0..reps {
-        // SAFETY: valid `avifEncoder` and `OwnedImage` lifecycle.
-        unsafe {
-            let enc = raw::avifEncoderCreate();
-            assert!(!enc.is_null());
-            (*enc).codecChoice = raw::AVIF_CODEC_CHOICE_AOM;
-            (*enc).quality = quality;
-            (*enc).qualityAlpha = quality;
-            (*enc).speed = speed;
-            (*enc).maxThreads = threads;
-            match tile_mode {
-                TileMode::Auto => {
-                    (*enc).autoTiling = i32::from(threads != 1);
-                }
-                TileMode::Explicit {
-                    cols_log2,
-                    rows_log2,
-                } => {
-                    (*enc).autoTiling = 0;
-                    (*enc).tileColsLog2 = cols_log2;
-                    (*enc).tileRowsLog2 = rows_log2;
-                }
-            }
-            if let Some(enabled) = row_mt {
-                let key = CStr::from_bytes_with_nul(b"row-mt\0").unwrap();
-                let val = if enabled {
-                    CStr::from_bytes_with_nul(b"1\0").unwrap()
-                } else {
-                    CStr::from_bytes_with_nul(b"0\0").unwrap()
-                };
-                let res = raw::avifEncoderSetCodecSpecificOption(enc, key.as_ptr(), val.as_ptr());
-                assert_eq!(res, AVIF_RESULT_OK, "set row-mt failed");
-            }
-            let mut output: raw::avifRWData = std::mem::zeroed();
-            let t0 = Instant::now();
-            let res = raw::avifEncoderWrite(enc, img.0, &raw mut output);
-            let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-            assert_eq!(res, AVIF_RESULT_OK, "avifEncoderWrite failed: {res}");
-            let slice = std::slice::from_raw_parts(output.data, output.size);
-            let rep_bytes = slice.len();
-            let rep_hash = fnv1a64(slice);
-            if r == 0 {
-                out_bytes = rep_bytes;
-                out_hash = rep_hash;
-            } else {
-                assert_eq!(
-                    rep_bytes, out_bytes,
-                    "nondeterministic byte length on rep {r} (speed={speed}, threads={threads})"
-                );
-                assert_eq!(
-                    rep_hash, out_hash,
-                    "nondeterministic output hash on rep {r} (speed={speed}, threads={threads})"
-                );
-            }
-            if keep_bytes && r + 1 == reps {
-                last_bytes = slice.to_vec();
-            }
-            raw::avifRWDataFree(&raw mut output);
-            raw::avifEncoderDestroy(enc);
-            times_ms.push(elapsed_ms);
+        let mut encoder = Encoder::new().expect("encoder");
+        let (rows_log2, cols_log2) = match tile_mode {
+            TileMode::Auto => (0, 0),
+            TileMode::Explicit {
+                cols_log2,
+                rows_log2,
+            } => (rows_log2, cols_log2),
+        };
+        encoder
+            .set_codec_choice(CodecChoice::Aom)
+            .set_max_threads(threads as u32)
+            .set_auto_tiling(matches!(tile_mode, TileMode::Auto) && threads != 1)
+            .set_quality(quality)
+            .and_then(|encoder| encoder.set_quality_alpha(quality))
+            .and_then(|encoder| encoder.set_speed(speed))
+            .and_then(|encoder| encoder.set_tile_rows_log2(rows_log2))
+            .and_then(|encoder| encoder.set_tile_cols_log2(cols_log2))
+            .expect("settings");
+        if let Some(enabled) = row_mt {
+            let value = if enabled { "1" } else { "0" };
+            encoder
+                .set_codec_specific_option("row-mt", Some(value))
+                .expect("set row-mt");
+        }
+        let t0 = Instant::now();
+        let output = encoder.write(img).expect("encode");
+        times_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        let rep_bytes = output.len();
+        let rep_hash = fnv1a64(&output);
+        if r == 0 {
+            out_bytes = rep_bytes;
+            out_hash = rep_hash;
+        } else {
+            assert_eq!(
+                rep_bytes, out_bytes,
+                "nondeterministic byte length on rep {r} (speed={speed}, threads={threads})"
+            );
+            assert_eq!(
+                rep_hash, out_hash,
+                "nondeterministic output hash on rep {r} (speed={speed}, threads={threads})"
+            );
+        }
+        if keep_bytes && r + 1 == reps {
+            last_bytes = output.to_vec();
         }
     }
     times_ms.sort_by(|a, b| a.total_cmp(b));
@@ -472,13 +431,8 @@ fn run_tiling(
             peak_rss_mib()
         );
 
-        // Query libavif's actual auto-tiling grid (write.rs passes threads=8 when autoTiling=1).
-        let (auto_cols, auto_rows) = unsafe {
-            let mut rows_log2 = 0;
-            let mut cols_log2 = 0;
-            raw::avifSetTileConfiguration(8, w, h, &raw mut rows_log2, &raw mut cols_log2);
-            (1 << cols_log2, 1 << rows_log2)
-        };
+        let (rows_log2, cols_log2) = auto_tiling_log2(w, h);
+        let (auto_cols, auto_rows) = (1 << cols_log2, 1 << rows_log2);
         let auto_grid = format!("{auto_cols}x{auto_rows}");
         let auto_rowmt1_name = format!("auto-{auto_grid}-rowmt1");
         let auto_rowmt0_name = format!("auto-{auto_grid}-rowmt0");
@@ -568,7 +522,7 @@ fn run_tiling(
 }
 
 fn bench_reuse_two_frames_ms(
-    img: &OwnedImage,
+    img: &Image,
     speed: i32,
     threads: i32,
     reps: usize,
@@ -578,29 +532,18 @@ fn bench_reuse_two_frames_ms(
     let mut destroy_times = Vec::with_capacity(reps);
     // SAFETY: valid libaom all-intra two-frame encode reusing one `aom_codec_ctx_t`.
     unsafe {
-        let w = (*img.0).width;
-        let h = (*img.0).height;
+        let (w, h) = (img.width(), img.height());
         let mut raw = std::mem::zeroed();
         let p = aom_img_alloc(&raw mut raw, AOM_IMG_FMT_I420, w, h, 16);
         assert!(!p.is_null(), "aom_img_alloc failed");
-        for plane in 0..3usize {
-            let ph = if plane == 0 {
-                h as usize
-            } else {
-                (h as usize + 1) / 2
-            };
-            let pw = if plane == 0 {
-                w as usize
-            } else {
-                (w as usize + 1) / 2
-            };
-            let src_stride = (*img.0).yuvRowBytes[plane] as usize;
-            let dst_stride = raw.stride[plane] as usize;
-            for r in 0..ph {
+        for (plane, channel) in [Channel::Y, Channel::U, Channel::V].into_iter().enumerate() {
+            let samples = img.as_ref().plane(channel).expect("a color image");
+            for y in 0..samples.height() {
+                let row = samples.row(y).expect("a row of the plane");
                 std::ptr::copy_nonoverlapping(
-                    (*img.0).yuvPlanes[plane].add(r * src_stride),
-                    raw.planes[plane].add(r * dst_stride),
-                    pw,
+                    row.as_ptr(),
+                    raw.planes[plane].add(y as usize * raw.stride[plane] as usize),
+                    row.len(),
                 );
             }
         }

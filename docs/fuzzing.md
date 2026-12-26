@@ -858,6 +858,14 @@ with the port under Miri: `avifReformatAlpha` advances its row pointers past the
 end of the buffers after the last pixel, as the C original does, and Miri rejects
 that. This run is local and not part of CI.
 
+Since 2026-12-26 the plane view is `avif::safe::Plane` in libavif, and
+`ferrisma-avif-read` forbids `unsafe`, so the test moved with the view. It covers
+the rows of `Plane`; the conversion to RGB only sees slices of these rows:
+
+```sh
+cargo miri test -p ferrisma-libavif --lib safe::planes
+```
+
 ### Sanitizers and what has not run
 
 The port's tests run under ThreadSanitizer in the nightly tier (`tsan` in

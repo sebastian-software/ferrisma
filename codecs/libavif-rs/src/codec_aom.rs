@@ -16,8 +16,6 @@ use crate::types::*;
 #[cfg(feature = "codec-aom-encode")]
 use crate::write::avifCodecEncodeOutputAddSample;
 use aom::raw::*;
-// `avifCodecInternal` exposes the decoder context and with it this error code.
-pub use aom::raw::AOM_CODEC_MEM_ERROR;
 #[cfg(feature = "codec-aom-encode")]
 use libc::memcpy;
 use libc::{memset, strcmp, strncmp, strtol};
@@ -1503,4 +1501,39 @@ pub unsafe fn avifCodecCreateAOM() -> *mut avifCodec {
         return core::ptr::null_mut();
     }
     codec
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::avif::{avifCodecCreate, avifCodecDestroy};
+
+    #[test]
+    fn codecs_have_the_functions_of_the_selected_features() {
+        let encodes = cfg!(feature = "codec-aom-encode");
+        let decodes = cfg!(feature = "codec-aom-decode");
+        // SAFETY: the functions make valid codecs. Each one is destroyed once.
+        unsafe {
+            let codec = avifCodecCreateAOM();
+            assert_eq!((*codec).getNextImage.is_some(), decodes);
+            assert_eq!((*codec).encodeImage.is_some(), encodes);
+            assert_eq!((*codec).encodeFinish.is_some(), encodes);
+            assert!((*codec).destroyInternal.is_some());
+            avifCodecDestroy(codec);
+            for (flag, is_available) in [
+                (AVIF_CODEC_FLAG_CAN_ENCODE, encodes),
+                (AVIF_CODEC_FLAG_CAN_DECODE, decodes),
+            ] {
+                let mut codec = core::ptr::null_mut();
+                let result = avifCodecCreate(AVIF_CODEC_CHOICE_AOM, flag, &mut codec);
+                assert_eq!(!codec.is_null(), is_available);
+                if is_available {
+                    assert_eq!(result, AVIF_RESULT_OK);
+                    avifCodecDestroy(codec);
+                } else {
+                    assert_eq!(result, AVIF_RESULT_NO_CODEC_AVAILABLE);
+                }
+            }
+        }
+    }
 }

@@ -11,37 +11,10 @@
 //! without padding (two bytes per sample, native order, above 8 bits);
 //! `rgb.raw` holds `avifImageYUVToRGB` with nearest chroma upsampling, RGB or
 //! RGBA, 8-bit for 8-bit images and 16-bit otherwise.
-use std::io::Write;
-
-use avif::raw;
-
-const AVIF_RESULT_OK: u32 = 0;
-const AVIF_CODEC_CHOICE_AOM: u32 = 1;
-const AVIF_DECODER_SOURCE_PRIMARY_ITEM: u32 = 1;
-const AVIF_RGB_FORMAT_RGB: u32 = 0;
-const AVIF_RGB_FORMAT_RGBA: u32 = 1;
-const AVIF_CHROMA_UPSAMPLING_NEAREST: u32 = 3;
-
-/// Writes `height` rows of `width * bytes` bytes from a plane with `row_bytes`.
-///
-/// # Safety
-/// `plane` must point to `height` rows of `row_bytes` readable bytes.
-unsafe fn write_plane(
-    out: &mut Vec<u8>,
-    plane: *const u8,
-    row_bytes: u32,
-    width: u32,
-    height: u32,
-    bytes: u32,
-) {
-    for y in 0..height as usize {
-        // SAFETY: the caller guarantees `height` readable rows of `row_bytes`.
-        let row = unsafe {
-            std::slice::from_raw_parts(plane.add(y * row_bytes as usize), (width * bytes) as usize)
-        };
-        out.extend_from_slice(row);
-    }
-}
+use avif::safe::{
+    Channel, ChromaUpsampling, CodecChoice, Decoder, DecoderSource, PixelFormat, RgbFormat,
+    RgbImage,
+};
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -49,107 +22,59 @@ fn main() {
         panic!("usage: decode_planes input.avif planes.raw rgb.raw");
     };
     let bytes = std::fs::read(input).expect("read input");
-    // SAFETY: the libavif C ABI is used as documented in `avif.h`; the decoder
-    // is created, used and destroyed once, and `bytes` outlives it.
-    unsafe {
-        let decoder = raw::avifDecoderCreate();
-        assert!(!decoder.is_null());
-        (*decoder).codecChoice = AVIF_CODEC_CHOICE_AOM;
-        (*decoder).maxThreads = 1;
-        (*decoder).requestedSource = AVIF_DECODER_SOURCE_PRIMARY_ITEM;
-        (*decoder).imageSizeLimit = u32::MAX;
-        (*decoder).imageCountLimit = 1;
-        assert_eq!(
-            raw::avifDecoderSetIOMemory(decoder, bytes.as_ptr(), bytes.len()),
-            AVIF_RESULT_OK
-        );
-        assert_eq!(raw::avifDecoderParse(decoder), AVIF_RESULT_OK, "parse");
-        assert_eq!(
-            raw::avifDecoderNthImage(decoder, 0),
-            AVIF_RESULT_OK,
-            "decode"
-        );
-        let image = &*(*decoder).image;
-        let sample = if image.depth > 8 { 2 } else { 1 };
-        let mut info: raw::avifPixelFormatInfo = std::mem::zeroed();
-        raw::avifGetPixelFormatInfo(image.yuvFormat, &raw mut info);
-        let mut planes = Vec::new();
-        write_plane(
-            &mut planes,
-            image.yuvPlanes[0],
-            image.yuvRowBytes[0],
-            image.width,
-            image.height,
-            sample,
-        );
-        if info.monochrome == 0 {
-            let width = (image.width + info.chromaShiftX as u32) >> info.chromaShiftX;
-            let height = (image.height + info.chromaShiftY as u32) >> info.chromaShiftY;
-            for channel in 1..3 {
-                write_plane(
-                    &mut planes,
-                    image.yuvPlanes[channel],
-                    image.yuvRowBytes[channel],
-                    width,
-                    height,
-                    sample,
-                );
+    let mut decoder = Decoder::new().expect("decoder");
+    decoder
+        .set_codec_choice(CodecChoice::Aom)
+        .set_max_threads(1)
+        .set_image_size_limit(u32::MAX)
+        .set_image_count_limit(1)
+        .set_source(DecoderSource::PrimaryItem)
+        .and_then(|decoder| decoder.set_io_memory(&bytes))
+        .expect("settings");
+    decoder.parse().expect("parse");
+    decoder.nth_image(0).expect("decode");
+    let image = decoder.image().expect("a decoded image");
+
+    let mut planes = Vec::new();
+    for channel in [Channel::Y, Channel::U, Channel::V, Channel::A] {
+        if let Some(plane) = image.plane(channel) {
+            for y in 0..plane.height() {
+                planes.extend_from_slice(plane.row(y).expect("a row of the plane"));
             }
         }
-        let alpha = !image.alphaPlane.is_null();
-        if alpha {
-            write_plane(
-                &mut planes,
-                image.alphaPlane,
-                image.alphaRowBytes,
-                image.width,
-                image.height,
-                sample,
-            );
-        }
-        std::fs::write(planes_path, planes).expect("write planes");
-
-        let mut rgb: raw::avifRGBImage = std::mem::zeroed();
-        raw::avifRGBImageSetDefaults(&raw mut rgb, (*decoder).image);
-        rgb.depth = if image.depth > 8 { 16 } else { 8 };
-        rgb.format = if alpha {
-            AVIF_RGB_FORMAT_RGBA
-        } else {
-            AVIF_RGB_FORMAT_RGB
-        };
-        rgb.alphaPremultiplied = 0;
-        rgb.chromaUpsampling = AVIF_CHROMA_UPSAMPLING_NEAREST;
-        rgb.maxThreads = 1;
-        assert_eq!(
-            raw::avifRGBImageAllocatePixels(&raw mut rgb),
-            AVIF_RESULT_OK
-        );
-        assert_eq!(
-            raw::avifImageYUVToRGB((*decoder).image, &raw mut rgb),
-            AVIF_RESULT_OK,
-            "YUV to RGB"
-        );
-        let mut out = Vec::new();
-        let channels = if alpha { 4 } else { 3 };
-        write_plane(
-            &mut out,
-            rgb.pixels,
-            rgb.rowBytes,
-            rgb.width,
-            rgb.height,
-            channels * (rgb.depth / 8),
-        );
-        std::fs::write(rgb_path, out).expect("write rgb");
-        println!(
-            "width={} height={} depth={} format={} alpha={}",
-            image.width,
-            image.height,
-            image.depth,
-            image.yuvFormat,
-            i32::from(alpha)
-        );
-        std::io::stdout().flush().expect("flush");
-        raw::avifRGBImageFreePixels(&raw mut rgb);
-        raw::avifDecoderDestroy(decoder);
     }
+    std::fs::write(planes_path, planes).expect("write planes");
+
+    let alpha = image.has_alpha_plane();
+    let format = if alpha {
+        RgbFormat::Rgba
+    } else {
+        RgbFormat::Rgb
+    };
+    let depth = if image.depth() > 8 { 16 } else { 8 };
+    let mut rgb = RgbImage::new(image.width(), image.height(), depth, format).expect("RGB image");
+    rgb.set_chroma_upsampling(ChromaUpsampling::Nearest);
+    image.to_rgb(&mut rgb).expect("YUV to RGB");
+    // Owned images have no padding between their rows.
+    let out = match (rgb.pixels_u8(), rgb.pixels_u16()) {
+        (Some(samples), _) => samples.to_vec(),
+        (_, Some(samples)) => samples.iter().flat_map(|v| v.to_ne_bytes()).collect(),
+        _ => unreachable!("RGB images have 8 or 16 bits"),
+    };
+    std::fs::write(rgb_path, out).expect("write rgb");
+    println!(
+        "width={} height={} depth={} format={} alpha={}",
+        image.width(),
+        image.height(),
+        image.depth(),
+        // The numbers of libavif, as `tools/decode_still.c` writes them.
+        match image.yuv_format() {
+            PixelFormat::None => 0,
+            PixelFormat::Yuv444 => 1,
+            PixelFormat::Yuv422 => 2,
+            PixelFormat::Yuv420 => 3,
+            PixelFormat::Yuv400 => 4,
+        },
+        i32::from(alpha)
+    );
 }

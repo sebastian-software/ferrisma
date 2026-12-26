@@ -137,6 +137,7 @@ impl Codec {
     /// # Safety
     ///
     /// `codec` must be a valid codec that belongs to nobody else.
+    #[cfg(test)]
     pub unsafe fn from_raw(codec: NonNull<avifCodec>) -> Self {
         Self(codec)
     }

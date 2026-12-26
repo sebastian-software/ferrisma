@@ -9,7 +9,8 @@
 //! skipped, and the test asserts how many files decoded so a shrinking
 //! corpus cannot pass silently.
 
-use super::{Codec, Decoder, ImageInfo, ReadError, Samples, raw};
+use super::{Codec, Decoder, ImageInfo, ReadError, Samples};
+use avif::safe::{Channel, PixelFormat};
 use std::path::{Path, PathBuf};
 
 const MAX_PIXELS: u64 = 100_000_000;
@@ -41,7 +42,7 @@ pub(crate) fn corpus() -> Vec<PathBuf> {
     files
 }
 
-type DecodedPlanes = (u32, u32, u32, u32, Vec<Vec<u8>>);
+type DecodedPlanes = (u32, u32, u32, PixelFormat, Vec<Vec<u8>>);
 
 /// Every plane of the decoded image as bytes, in Y, U, V, alpha order, with
 /// the image's format and depth.
@@ -54,66 +55,27 @@ fn try_planes_with(bytes: &[u8], codec: Codec, threads: u32) -> Result<DecodedPl
     let (mut decoder, _) = Decoder::parse_with(bytes, MAX_PIXELS, codec)?;
     decoder.set_threads(threads);
     let image = decoder.next_image()?;
-    // SAFETY: `next_image` returned the decoder's non-null decoded image,
-    // which stays valid until the decoder is dropped at the end of this
-    // function; every plane pointer libavif sets covers `row_bytes` times
-    // the plane's rows.
-    unsafe {
-        let image = &*image;
-        let sample_bytes = if image.depth > 8 { 2 } else { 1 };
-        let (shift_x, shift_y, chroma) = match image.yuvFormat {
-            raw::AVIF_PIXEL_FORMAT_YUV444 => (0, 0, true),
-            raw::AVIF_PIXEL_FORMAT_YUV422 => (1, 0, true),
-            raw::AVIF_PIXEL_FORMAT_YUV420 => (1, 1, true),
-            raw::AVIF_PIXEL_FORMAT_YUV400 => (0, 0, false),
-            other => panic!("unexpected YUV format {other}"),
-        };
-        let plane = |data: *mut u8, row_bytes: u32, width: u32, height: u32| -> Vec<u8> {
-            assert!(!data.is_null());
-            let row = width as usize * sample_bytes;
-            let mut out = Vec::with_capacity(row * height as usize);
-            for y in 0..height as usize {
-                out.extend_from_slice(std::slice::from_raw_parts(
-                    data.add(y * row_bytes as usize),
-                    row,
-                ));
-            }
-            out
-        };
-        let mut planes = vec![plane(
-            image.yuvPlanes[0],
-            image.yuvRowBytes[0],
-            image.width,
-            image.height,
-        )];
-        if chroma {
-            let width = (image.width + shift_x) >> shift_x;
-            let height = (image.height + shift_y) >> shift_y;
-            for index in 1..3 {
-                planes.push(plane(
-                    image.yuvPlanes[index],
-                    image.yuvRowBytes[index],
-                    width,
-                    height,
-                ));
-            }
-        }
-        if !image.alphaPlane.is_null() {
-            planes.push(plane(
-                image.alphaPlane,
-                image.alphaRowBytes,
-                image.width,
-                image.height,
-            ));
-        }
-        Ok((
-            image.width,
-            image.height,
-            image.depth,
-            image.yuvFormat,
-            planes,
-        ))
+    let color: &[_] = match image.yuv_format() {
+        PixelFormat::None => panic!("the image has no format"),
+        PixelFormat::Yuv400 => &[Channel::Y],
+        _ => &[Channel::Y, Channel::U, Channel::V],
+    };
+    let mut channels = color.to_vec();
+    if image.has_alpha_plane() {
+        channels.push(Channel::A);
     }
+    let planes = channels.into_iter().map(|channel| {
+        let plane = image.plane(channel).unwrap();
+        let rows = (0..plane.height()).flat_map(|y| plane.row(y).unwrap());
+        rows.copied().collect()
+    });
+    Ok((
+        image.width(),
+        image.height(),
+        image.depth(),
+        image.yuv_format(),
+        planes.collect(),
+    ))
 }
 
 /// The reader's interleaved output at the source depth: 8-bit samples, or

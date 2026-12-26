@@ -6,8 +6,8 @@ It is the backend of the `avif-read` feature of
 [`ferrisma`](https://crates.io/crates/ferrisma) and is not meant to be used on
 its own.
 
-- The port's raw C-shaped API stays behind this crate; callers see safe
-  functions only.
+- It has no `unsafe` code. It calls the safe Rust interface of the port
+  (`avif::safe`).
 - The AV1 decoder is chosen explicitly, never by libavif's `AUTO`: the dav1d
   port by default since 2026-11-22 (owner decision), the libaom port, the
   AV1 reference decoder, on request (`Codec::Libaom`). A test decodes every

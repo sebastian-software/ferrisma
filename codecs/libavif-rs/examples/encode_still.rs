@@ -1,6 +1,5 @@
 //! Encode one still image through libavif and the Rust AOM encoder, the way
-//! an all-intra caller drives it: `avifImageRGBToYUV`, then
-//! `avifEncoderWrite`. Used to profile and time the encoder.
+//! an all-intra caller drives it: `Image::from_rgb`, then `Encoder::write`. Used to profile and time the encoder.
 //!
 //! ```sh
 //! cargo run --release --example encode_still -- input.bmp output.avif \
@@ -12,20 +11,13 @@
 //! ignored unless `--alpha` is given, which requires a 32-bit BMP with an
 //! alpha mask (BITMAPV4HEADER) and encodes RGBA with an alpha plane, as
 //! Ferrisma does for images with alpha. Each repetition prints
-//! `encode_us=<microseconds>` for `avifEncoderWrite` alone and the output
+//! `encode_us=<microseconds>` for `Encoder::write` alone and the output
 //! size. `--threads=0` uses all available cores and enables automatic tiling.
 //! `--report-rtcd` prints whether libaom's RTCD tables selected the SIMD
 //! kernels (ADR 0056).
 use std::time::Instant;
 
-use avif::raw;
-
-const AVIF_RESULT_OK: u32 = 0;
-const AVIF_PIXEL_FORMAT_YUV444: u32 = 1;
-const AVIF_PIXEL_FORMAT_YUV420: u32 = 3;
-const AVIF_RGB_FORMAT_RGB: u32 = 0;
-const AVIF_RGB_FORMAT_RGBA: u32 = 1;
-const AVIF_RANGE_FULL: u32 = 1;
+use avif::safe::{Cicp, Encoder, Image, PixelFormat, RgbFormat, RgbImage, YuvRange};
 
 struct Options {
     input: String,
@@ -33,7 +25,7 @@ struct Options {
     quality: i32,
     alpha_quality: Option<i32>,
     speed: i32,
-    threads: i32,
+    threads: u32,
     depth: u32,
     yuv444: bool,
     repeat: usize,
@@ -82,7 +74,7 @@ fn parse() -> Options {
     options.output = positional.pop().unwrap();
     options.input = positional.pop().unwrap();
     if options.threads == 0 {
-        options.threads = std::thread::available_parallelism().map_or(1, |n| n.get() as i32);
+        options.threads = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
     }
     options
 }
@@ -139,57 +131,43 @@ fn read_bmp(path: &str, alpha: bool) -> (u32, u32, Vec<u8>) {
 
 fn main() {
     let options = parse();
-    let (width, height, mut rgb) = read_bmp(&options.input, options.alpha);
+    let (width, height, rgb) = read_bmp(&options.input, options.alpha);
     let format = if options.yuv444 {
-        AVIF_PIXEL_FORMAT_YUV444
+        PixelFormat::Yuv444
     } else {
-        AVIF_PIXEL_FORMAT_YUV420
+        PixelFormat::Yuv420
     };
-    let mut last = Vec::new();
+    let (rgb_format, row_bytes) = if options.alpha {
+        (RgbFormat::Rgba, width * 4)
+    } else {
+        (RgbFormat::Rgb, width * 3)
+    };
+    let mut last = None;
     for _ in 0..options.repeat {
-        // SAFETY: the libavif C ABI is used as documented in `avif.h`; every
-        // object is created, used, and destroyed exactly once in this block,
-        // and `rgb` outlives the conversion that reads it.
-        unsafe {
-            let image = raw::avifImageCreate(width, height, options.depth, format);
-            assert!(!image.is_null());
-            (*image).colorPrimaries = 1;
-            (*image).transferCharacteristics = 13;
-            (*image).matrixCoefficients = 6;
-            (*image).yuvRange = AVIF_RANGE_FULL;
-            let mut rgb_image: raw::avifRGBImage = std::mem::zeroed();
-            raw::avifRGBImageSetDefaults(&raw mut rgb_image, image);
-            rgb_image.format = if options.alpha {
-                AVIF_RGB_FORMAT_RGBA
-            } else {
-                AVIF_RGB_FORMAT_RGB
-            };
-            rgb_image.depth = 8;
-            rgb_image.alphaPremultiplied = 0;
-            rgb_image.pixels = rgb.as_mut_ptr();
-            rgb_image.rowBytes = width * if options.alpha { 4 } else { 3 };
-            let result = raw::avifImageRGBToYUV(image, &raw const rgb_image);
-            assert_eq!(result, AVIF_RESULT_OK, "avifImageRGBToYUV");
+        let mut image = Image::new(width, height, options.depth, format).expect("image");
+        image.set_cicp(Cicp::SRGB).set_yuv_range(YuvRange::Full);
+        let rgb = RgbImage::from_borrowed_u8(width, height, rgb_format, &rgb, row_bytes);
+        image
+            .from_rgb(&rgb.expect("RGB image"))
+            .expect("RGB to YUV");
 
-            let encoder = raw::avifEncoderCreate();
-            assert!(!encoder.is_null());
-            (*encoder).quality = options.quality;
-            (*encoder).qualityAlpha = options.alpha_quality.unwrap_or(options.quality);
-            (*encoder).speed = options.speed;
-            (*encoder).maxThreads = options.threads;
-            (*encoder).autoTiling = i32::from(options.threads != 1);
-            let mut output: raw::avifRWData = std::mem::zeroed();
-            let start = Instant::now();
-            let result = raw::avifEncoderWrite(encoder, image, &raw mut output);
-            let elapsed = start.elapsed();
-            assert_eq!(result, AVIF_RESULT_OK, "avifEncoderWrite");
-            println!("encode_us={} bytes={}", elapsed.as_micros(), output.size);
-            last = std::slice::from_raw_parts(output.data, output.size).to_vec();
-            raw::avifRWDataFree(&raw mut output);
-            raw::avifEncoderDestroy(encoder);
-            raw::avifImageDestroy(image);
-        }
+        let mut encoder = Encoder::new().expect("encoder");
+        encoder
+            .set_max_threads(options.threads)
+            .set_auto_tiling(options.threads != 1)
+            .set_speed(options.speed)
+            .and_then(|encoder| encoder.set_quality(options.quality))
+            .and_then(|encoder| {
+                encoder.set_quality_alpha(options.alpha_quality.unwrap_or(options.quality))
+            })
+            .expect("settings");
+        let start = Instant::now();
+        let output = encoder.write(&image).expect("encode");
+        let elapsed = start.elapsed();
+        println!("encode_us={} bytes={}", elapsed.as_micros(), output.len());
+        last = Some(output);
     }
+    let last = last.expect("--repeat is at least 1");
     std::fs::write(&options.output, last).expect("write output");
     if options.report_rtcd {
         println!("rtcd={}", rtcd_selection());

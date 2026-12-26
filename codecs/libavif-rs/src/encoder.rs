@@ -232,7 +232,7 @@ impl Settings {
             quality_alpha => resolve_quality(quality_alpha, quantizers_alpha),
         };
         let (tile_rows_log2, tile_columns_log2) = if encoder.autoTiling != 0 {
-            tile_configuration(8, width, height)
+            tile_configuration(AUTO_TILING_THREADS, width, height)
         } else {
             (
                 encoder.tileRowsLog2.clamp(0, 6),
@@ -315,6 +315,9 @@ fn resolve_quality(quality: i32, quantizers: Quantizers) -> i32 {
         quality => quality.clamp(0, 100),
     }
 }
+
+/// The number of tiles does not depend on the threads, so the file does not either.
+pub(crate) const AUTO_TILING_THREADS: i32 = 8;
 
 /// The base 2 logarithms of the number of rows and columns of AV1 tiles, with at most one
 /// tile per thread.

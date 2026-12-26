@@ -250,6 +250,19 @@ unsafe fn avifPrepareReformatState(
     }
     AVIF_TRUE
 }
+/// Whether [`avifImageYUVToRGB`] supports these images.
+///
+/// # Safety
+///
+/// Both images must be valid.
+pub unsafe fn can_convert_to_rgb(image: *const avifImage, rgb: *const avifRGBImage) -> bool {
+    // SAFETY: the structure has only numbers, so it can be all zeros. The caller guarantees the
+    // rest.
+    unsafe {
+        let mut state = core::mem::zeroed();
+        !(*image).yuvPlanes[0].is_null() && avifPrepareReformatState(image, rgb, &mut state) != 0
+    }
+}
 unsafe fn avifYUVColorSpaceInfoYToUNorm(info: *mut avifYUVColorSpaceInfo, v: f32) -> i32 {
     let unorm: i32 = round_half_up(v * (*info).rangeY + (*info).biasY) as i32;
     if unorm < 0 {

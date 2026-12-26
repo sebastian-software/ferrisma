@@ -95,8 +95,7 @@ candidate remains.
 
 ## Safe Rust API (`avif::safe`)
 
-`avif::safe` (`src/safe.rs`) is the interface of the package. The hidden module
-`avif::raw` has what other packages of this repository still need besides it:
+`avif::safe` (`src/safe.rs`) is the interface of the package:
 
 - **RAII ownership**: `Image` (`avifImage`), `ImageRef<'_>`, `RgbImage<'_>`
   (owned libavif pixel buffer or validated borrowed `&[u8]` / `&mut [u8]` /

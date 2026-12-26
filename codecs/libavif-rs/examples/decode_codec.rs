@@ -13,14 +13,9 @@
 //! decode and YUV to RGB; reading the input and writing the PPM are outside.
 use std::time::Instant;
 
-use avif::raw;
-
-const AVIF_RESULT_OK: u32 = 0;
-const AVIF_CODEC_CHOICE_AOM: u32 = 1;
-const AVIF_CODEC_CHOICE_DAV1D: u32 = 2;
-const AVIF_DECODER_SOURCE_PRIMARY_ITEM: u32 = 1;
-const AVIF_RGB_FORMAT_RGB: u32 = 0;
-const AVIF_CHROMA_UPSAMPLING_NEAREST: u32 = 3;
+use avif::safe::{
+    ChromaUpsampling, CodecChoice, Decoder, DecoderSource, Result, RgbFormat, RgbImage,
+};
 
 fn fail(message: &str) -> ! {
     eprintln!("decode_codec: {message}");
@@ -33,64 +28,44 @@ fn main() {
         fail("usage: decode_codec aom|dav1d THREADS input.avif output.ppm");
     };
     let choice = match codec.as_str() {
-        "aom" => AVIF_CODEC_CHOICE_AOM,
-        "dav1d" => AVIF_CODEC_CHOICE_DAV1D,
+        "aom" => CodecChoice::Aom,
+        "dav1d" => CodecChoice::Dav1d,
         _ => fail("codec must be aom or dav1d"),
     };
-    let threads: i32 = threads.parse().unwrap_or_else(|_| fail("threads"));
+    let threads: u32 = threads.parse().unwrap_or_else(|_| fail("threads"));
     let data = std::fs::read(input).unwrap_or_else(|_| fail("read input"));
 
-    // SAFETY: the libavif C ABI is used as documented in `avif.h`; the
-    // decoder and the RGB image are created, used and destroyed once, and
-    // `data` outlives the decoder.
-    unsafe {
-        let start = Instant::now();
-        let decoder = raw::avifDecoderCreate();
-        if decoder.is_null() {
-            fail("avifDecoderCreate");
-        }
-        (*decoder).codecChoice = choice;
-        (*decoder).maxThreads = threads;
-        (*decoder).requestedSource = AVIF_DECODER_SOURCE_PRIMARY_ITEM;
-        (*decoder).imageSizeLimit = u32::MAX;
-        (*decoder).imageCountLimit = 1;
-        if raw::avifDecoderSetIOMemory(decoder, data.as_ptr(), data.len()) != AVIF_RESULT_OK
-            || raw::avifDecoderParse(decoder) != AVIF_RESULT_OK
-        {
-            fail("parse");
-        }
-        if raw::avifDecoderNthImage(decoder, 0) != AVIF_RESULT_OK {
-            fail("decode");
-        }
-        let mut rgb: raw::avifRGBImage = std::mem::zeroed();
-        raw::avifRGBImageSetDefaults(&raw mut rgb, (*decoder).image);
-        rgb.depth = 8;
-        rgb.format = AVIF_RGB_FORMAT_RGB;
-        rgb.alphaPremultiplied = 0;
-        rgb.chromaUpsampling = AVIF_CHROMA_UPSAMPLING_NEAREST;
-        if raw::avifRGBImageAllocatePixels(&raw mut rgb) != AVIF_RESULT_OK
-            || raw::avifImageYUVToRGB((*decoder).image, &raw mut rgb) != AVIF_RESULT_OK
-        {
-            fail("YUV to RGB");
-        }
-        let elapsed = start.elapsed();
+    let start = Instant::now();
+    let rgb = decode(&data, choice, threads).unwrap_or_else(|error| fail(&error.to_string()));
+    let elapsed = start.elapsed();
 
-        let mut ppm = format!("P6\n{} {}\n255\n", rgb.width, rgb.height).into_bytes();
-        for y in 0..rgb.height as usize {
-            let row = std::slice::from_raw_parts(
-                rgb.pixels.add(y * rgb.rowBytes as usize),
-                rgb.width as usize * 3,
-            );
-            ppm.extend_from_slice(row);
-        }
-        std::fs::write(output, ppm).unwrap_or_else(|_| fail("write output"));
-        println!(
-            "elapsed_ms={:.3} width={} height={} codec={codec} threads={threads}",
-            elapsed.as_secs_f64() * 1000.0,
-            rgb.width,
-            rgb.height
-        );
-        raw::avifRGBImageFreePixels(&raw mut rgb);
-        raw::avifDecoderDestroy(decoder);
+    let (width, height) = (rgb.width(), rgb.height());
+    let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
+    let rows = rgb.pixels_u8().expect("8 bits");
+    for row in rows.chunks(rgb.row_bytes() as usize) {
+        ppm.extend_from_slice(&row[..width as usize * 3]);
     }
+    std::fs::write(output, ppm).unwrap_or_else(|_| fail("write output"));
+    println!(
+        "elapsed_ms={:.3} width={width} height={height} codec={codec} threads={threads}",
+        elapsed.as_secs_f64() * 1000.0,
+    );
+}
+
+fn decode(data: &[u8], choice: CodecChoice, threads: u32) -> Result<RgbImage<'static>> {
+    let mut decoder = Decoder::new()?;
+    decoder
+        .set_codec_choice(choice)
+        .set_max_threads(threads)
+        .set_image_size_limit(u32::MAX)
+        .set_image_count_limit(1)
+        .set_source(DecoderSource::PrimaryItem)?
+        .set_io_memory(data)?;
+    decoder.parse()?;
+    decoder.nth_image(0)?;
+    let image = decoder.image().expect("a decoded image");
+    let mut rgb = RgbImage::new(image.width(), image.height(), 8, RgbFormat::Rgb)?;
+    rgb.set_chroma_upsampling(ChromaUpsampling::Nearest);
+    image.to_rgb(&mut rgb)?;
+    Ok(rgb)
 }
