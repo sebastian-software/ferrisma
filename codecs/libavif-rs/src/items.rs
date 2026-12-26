@@ -805,7 +805,7 @@ impl Item {
             ));
             return Err(PARSE_FAILED);
         }
-        self.properties.push(property.try_clone()?)
+        self.properties.push(*property)
     }
 }
 
@@ -953,17 +953,6 @@ impl Meta {
         Ok(None)
     }
 
-    /// The first `sato` item that a decoder should prefer to the primary item.
-    pub fn sample_transform_item(&self) -> Option<usize> {
-        let primary_id = self.primary_item_id;
-        self.items.iter().position(|item| {
-            &item.item_type == b"sato"
-                && item.id != primary_id
-                && !item.is_unusable()
-                && self.is_preferred_alternative(item.id, primary_id)
-        })
-    }
-
     /// Whether an item comes before another one in a group of alternatives.
     pub fn is_preferred_alternative(&self, id: u32, other_id: u32) -> bool {
         self.entity_groups
@@ -1101,110 +1090,6 @@ impl Meta {
             None => {}
         }
         Ok(())
-    }
-
-    /// The codec configuration of an image, or of the first cell of a grid.
-    fn codec_configuration<'a>(&'a self, item: &'a Item) -> Option<&'a avifCodecConfigurationBox> {
-        let first_cell = self.inputs(item).next().filter(|_| item.is_grid());
-        match first_cell {
-            Some(cell) if cell.codec_type() == AVIF_CODEC_TYPE_UNKNOWN => None,
-            Some(cell) => cell.properties.codec_configuration(),
-            None => item.properties.codec_configuration(),
-        }
-    }
-
-    /// Checks the properties of a `sato` item and of its inputs, and returns its depth.
-    // https://aomediacodec.github.io/av1-avif/#sample-transform-derived-image-item
-    pub fn check_sample_transform(
-        &self,
-        item: usize,
-        diag: &mut Diagnostics,
-    ) -> Result<u8, avifResult> {
-        let item = &self.items[item];
-        let id = item.id;
-        let Some(pixi) = item.properties.pixel_information() else {
-            diag.report(format_args!(
-                "Item ID {id} of type 'sato' is missing mandatory pixi property"
-            ));
-            return Err(PARSE_FAILED);
-        };
-        if !matches!(pixi.depth, 8 | 10 | 12 | 16) {
-            diag.report(format_args!(
-                "Item ID {id} of type 'sato' with depth {} (specified by pixi property) is not \
-                 supported",
-                pixi.depth
-            ));
-            return Err(AVIF_RESULT_NOT_IMPLEMENTED);
-        }
-        if item.properties.spatial_extents().is_none() {
-            diag.report(format_args!(
-                "Item ID {id} of type 'sato' is missing mandatory ispe property"
-            ));
-            return Err(PARSE_FAILED);
-        }
-        let mut inputs = self.inputs(item);
-        if let Some(first) = inputs.next() {
-            let (id, item_type) = (first.id, FourCc(first.item_type));
-            let Some(extents) = first.properties.spatial_extents() else {
-                diag.report(format_args!(
-                    "Item ID {id} is missing mandatory ispe property"
-                ));
-                return Err(PARSE_FAILED);
-            };
-            let configuration = self.required_configuration(first, diag)?;
-            for other in inputs {
-                let other_id = other.id;
-                let Some(other_extents) = other.properties.spatial_extents() else {
-                    diag.report(format_args!(
-                        "Item ID {other_id} of type '{}' is missing mandatory ispe property",
-                        FourCc(other.item_type)
-                    ));
-                    return Err(PARSE_FAILED);
-                };
-                if extents != other_extents {
-                    diag.report(format_args!(
-                        "The fields of the ispe property of item ID {id} of type '{item_type}' \
-                         differs from item ID {other_id}"
-                    ));
-                    return Err(PARSE_FAILED);
-                }
-                let other_configuration = self.required_configuration(other, diag)?;
-                let format = |configuration: &avifCodecConfigurationBox| {
-                    (
-                        configuration.monochrome,
-                        configuration.chromaSubsamplingX,
-                        configuration.chromaSubsamplingY,
-                        configuration.chromaSamplePosition,
-                    )
-                };
-                if format(configuration) != format(other_configuration) {
-                    diag.report(format_args!(
-                        "The plane count or subsampling in the codec configuration property of \
-                         item ID {id} of type '{item_type}' differs from item ID {other_id}"
-                    ));
-                    return Err(PARSE_FAILED);
-                }
-            }
-        }
-        if item.properties.clean_aperture().is_some() {
-            return Err(AVIF_RESULT_NOT_IMPLEMENTED);
-        }
-        Ok(pixi.depth)
-    }
-
-    fn required_configuration<'a>(
-        &'a self,
-        item: &'a Item,
-        diag: &mut Diagnostics,
-    ) -> Result<&'a avifCodecConfigurationBox, avifResult> {
-        self.codec_configuration(item).ok_or_else(|| {
-            diag.report(format_args!(
-                "Item ID {} of type '{}' is missing mandatory codec configuration property",
-                item.id,
-                FourCc(item.item_type)
-            ));
-            PARSE_FAILED
-        })
     }
 }
 
@@ -1526,19 +1411,12 @@ mod tests {
             (b"altr", &words(&[9, 3, 2, 1, 3])),
             (b"altr", &words(&[9, 2, 3, 1])),
         ]);
-        let mut meta = parsed(&[(b"grpl", &groups)]);
+        let meta = parsed(&[(b"grpl", &groups)]);
         assert!(meta.is_preferred_alternative(2, 1));
         assert!(!meta.is_preferred_alternative(1, 2));
         assert!(!meta.is_preferred_alternative(3, 1));
         assert!(!meta.is_preferred_alternative(1, 4));
 
-        meta.primary_item_id = 1;
-        for id in [3, 2] {
-            meta.items.push(item(id, b"sato", Vec::new()));
-        }
-        assert_eq!(meta.sample_transform_item(), Some(1));
-        meta.items[1].size = 0;
-        assert_eq!(meta.sample_transform_item(), None);
         let truncated = boxes(&[(b"altr", &words(&[9, 2, 1]))]);
         assert_eq!(parse(&[(b"grpl", &truncated)]).0, Err(PARSE_FAILED));
     }
@@ -1772,44 +1650,5 @@ mod tests {
         for inputs in [&[][..], &[8], &[8, 7, 6]] {
             assert_eq!(find(&[inputs]), Err(AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE));
         }
-    }
-
-    #[test]
-    fn the_inputs_of_a_sample_transform_have_the_same_format() {
-        let check = |properties, inputs: Vec<Item>| {
-            let mut transform = item(1, b"sato", properties);
-            transform.inputs = inputs.iter().map(|input| input.id).collect();
-            let mut items = vec![transform];
-            items.extend(inputs);
-            with_items(items).check_sample_transform(0, &mut Diagnostics::ignored())
-        };
-        let valid = || vec![pixi(16), extents(4, 4)];
-        let input = |id, size, is_monochrome| {
-            let properties = vec![extents(size, size), configuration(is_monochrome)];
-            item(id, b"av01", properties)
-        };
-        let two = |other| vec![input(2, 4, false), other];
-        assert_eq!(check(valid(), two(input(3, 4, false))), Ok(16));
-        for (properties, expected) in [
-            (vec![extents(4, 4)], PARSE_FAILED),
-            (vec![pixi(9), extents(4, 4)], AVIF_RESULT_NOT_IMPLEMENTED),
-            (vec![pixi(8)], PARSE_FAILED),
-        ] {
-            assert_eq!(check(properties, Vec::new()), Err(expected));
-        }
-        for other in [
-            input(3, 5, false),
-            input(3, 4, true),
-            item(3, b"av01", vec![extents(4, 4)]),
-            item(3, b"av01", vec![configuration(false)]),
-        ] {
-            assert_eq!(check(valid(), two(other)), Err(PARSE_FAILED));
-        }
-        // A grid has the format of its first cell.
-        let mut grid = item(3, b"grid", vec![extents(4, 4)]);
-        assert_eq!(check(valid(), two(grid)), Err(PARSE_FAILED));
-        grid = item(3, b"grid", vec![extents(4, 4)]);
-        grid.inputs = vec![2];
-        assert_eq!(check(valid(), two(grid)), Ok(16));
     }
 }

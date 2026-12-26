@@ -117,14 +117,6 @@ impl Tiles {
         &mut self.infos[category as usize]
     }
 
-    /// The tiles of a category. If there are none, this is an error.
-    pub fn of(&self, category: avifItemCategory) -> Result<&[Tile], avifResult> {
-        self.list
-            .get(self.infos[category as usize].range())
-            .filter(|tiles| !tiles.is_empty())
-            .ok_or(AVIF_RESULT_INTERNAL_ERROR)
-    }
-
     pub fn push(&mut self, tile: Tile) -> Result<&mut Tile, avifResult> {
         push(&mut self.list, tile)
     }
@@ -221,9 +213,7 @@ impl Tiles {
     pub fn can_share_codec(&self) -> bool {
         // The image takes the planes of a category with only one tile from the codec. The
         // next category would destroy them.
-        let has_borrowed_planes = (0..)
-            .zip(&self.infos)
-            .any(|(category, info)| info.tile_count == 1 && !is_transform_input(category));
+        let has_borrowed_planes = self.infos.iter().any(|info| info.tile_count == 1);
         let image_count = self.infos.iter().filter(|info| info.tile_count > 0).count();
         if has_borrowed_planes && image_count > 1 {
             return false;
@@ -253,18 +243,7 @@ impl Tiles {
 }
 
 pub(crate) fn is_alpha(category: avifItemCategory) -> bool {
-    matches!(
-        category,
-        AVIF_ITEM_ALPHA
-            | AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA
-            | AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_1_ALPHA
-    )
-}
-
-/// Whether a sample transform uses the image, and the caller does not get it.
-pub(crate) fn is_transform_input(category: avifItemCategory) -> bool {
-    (AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR..=AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_1_ALPHA)
-        .contains(&category)
+    category == AVIF_ITEM_ALPHA
 }
 
 /// The smallest extent with two others. An extent without bytes has no position.
@@ -326,15 +305,14 @@ mod tests {
         let mut tiles = tiles(&[
             (AVIF_ITEM_COLOR, &[]),
             (AVIF_ITEM_COLOR, &[]),
-            (AVIF_ITEM_GAIN_MAP, &[]),
+            (AVIF_ITEM_ALPHA, &[]),
         ]);
         assert!(tiles.has_valid_positions());
-        assert_eq!(tiles.of(AVIF_ITEM_COLOR).map(<[_]>::len), Ok(2));
-        assert_eq!(tiles.of(AVIF_ITEM_GAIN_MAP).map(<[_]>::len), Ok(1));
-        assert!(tiles.of(AVIF_ITEM_ALPHA).is_err());
+        assert_eq!(tiles.info(AVIF_ITEM_COLOR).range(), 0..2);
+        assert_eq!(tiles.info(AVIF_ITEM_ALPHA).range(), 2..3);
         assert!(!tiles.is_frame_decoded());
         tiles.info(AVIF_ITEM_COLOR).decoded_tile_count = 2;
-        tiles.info(AVIF_ITEM_GAIN_MAP).decoded_tile_count = 1;
+        tiles.info(AVIF_ITEM_ALPHA).decoded_tile_count = 1;
         assert!(tiles.is_frame_decoded());
         // As in C, the old positions stay until there are new ones.
         tiles.clear();
@@ -351,14 +329,12 @@ mod tests {
         };
         const COLOR: avifItemCategory = AVIF_ITEM_COLOR;
         const ALPHA: avifItemCategory = AVIF_ITEM_ALPHA;
-        const INPUT: avifItemCategory = AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR;
         assert!(can_share(&[COLOR]));
         assert!(can_share(&[COLOR, COLOR]));
         assert!(can_share(&[COLOR, COLOR, ALPHA, ALPHA]));
-        assert!(can_share(&[COLOR, COLOR, INPUT]));
         assert!(!can_share(&[COLOR, ALPHA]));
         assert!(!can_share(&[COLOR, COLOR, ALPHA]));
-        assert!(!can_share(&[COLOR, INPUT, INPUT]));
+        assert!(!can_share(&[COLOR, ALPHA, ALPHA]));
 
         let mut tiles = tiles(&[(COLOR, NONE), (COLOR, NONE)]);
         tiles.list[1].operating_point = 1;
@@ -380,14 +356,5 @@ mod tests {
         assert_eq!(merge((30, 2), (7, 0)), Ok((30, 2)));
         let invalid = Err(AVIF_RESULT_BMFF_PARSE_FAILED);
         assert_eq!(merge((1, 1), (u64::MAX, 1)), invalid);
-    }
-
-    #[test]
-    fn categories_with_alpha_and_inputs() {
-        let select = |is: fn(avifItemCategory) -> bool| -> Vec<_> {
-            (0..AVIF_ITEM_CATEGORY_COUNT).filter(|c| is(*c)).collect()
-        };
-        assert_eq!(select(is_alpha), [1, 6, 7]);
-        assert_eq!(select(is_transform_input), [4, 5, 6, 7]);
     }
 }

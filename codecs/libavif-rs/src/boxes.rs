@@ -15,7 +15,6 @@ use core::fmt;
 
 use crate::avif::dimensions_too_large;
 use crate::diag::Diagnostics;
-use crate::sampletransform;
 use crate::stream::{ReadError, Reader};
 use crate::tiles::Grid;
 use crate::types::*;
@@ -124,6 +123,7 @@ fn check_time_version(version: u8, name: &str, diag: &mut Diagnostics) -> Result
 // Item properties
 
 /// A property of an item or of a track.
+#[derive(Clone, Copy)]
 pub(crate) enum Property {
     SpatialExtents(SpatialExtents),
     AuxiliaryType(AuxiliaryType),
@@ -138,8 +138,8 @@ pub(crate) enum Property {
     LayerSelector(LayerSelector),
     LayerSizes(LayerSizes),
     ContentLightLevel(avifContentLightLevelInformationBox),
-    /// A property that libavif does not know.
-    Opaque(OpaqueProperty),
+    /// A property that libavif does not know, with the type of its box
+    Opaque([u8; 4]),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,38 +193,6 @@ pub(crate) struct LayerSelector(pub Option<u8>);
 #[derive(Clone, Copy)]
 pub(crate) struct LayerSizes(pub [u32; 3]);
 
-pub(crate) struct OpaqueProperty {
-    pub box_type: [u8; 4],
-    /// Zero, unless the type is `uuid`
-    pub user_type: [u8; 16],
-    pub content: Vec<u8>,
-}
-
-impl Property {
-    /// A copy. The content of an opaque property may be too large for one.
-    pub fn try_clone(&self) -> Result<Self, avifResult> {
-        Ok(match self {
-            Self::SpatialExtents(value) => Self::SpatialExtents(*value),
-            Self::AuxiliaryType(value) => Self::AuxiliaryType(*value),
-            Self::ColourInformation(value) => Self::ColourInformation(*value),
-            Self::CodecConfiguration(value) => Self::CodecConfiguration(*value),
-            Self::PixelAspectRatio(value) => Self::PixelAspectRatio(*value),
-            Self::CleanAperture(value) => Self::CleanAperture(*value),
-            Self::Rotation(value) => Self::Rotation(*value),
-            Self::Mirror(value) => Self::Mirror(*value),
-            Self::PixelInformation(value) => Self::PixelInformation(*value),
-            Self::OperatingPoint(value) => Self::OperatingPoint(*value),
-            Self::LayerSelector(value) => Self::LayerSelector(*value),
-            Self::LayerSizes(value) => Self::LayerSizes(*value),
-            Self::ContentLightLevel(value) => Self::ContentLightLevel(*value),
-            Self::Opaque(property) => Self::Opaque(OpaqueProperty {
-                content: copy_bytes(&property.content)?,
-                ..*property
-            }),
-        })
-    }
-}
-
 pub(crate) fn copy_bytes(bytes: &[u8]) -> Result<Vec<u8>, avifResult> {
     let mut copy = vec_with_capacity(bytes.len())?;
     copy.extend_from_slice(bytes);
@@ -274,9 +242,10 @@ impl Properties {
         })
     }
 
-    pub fn opaque(&self) -> impl Iterator<Item = &OpaqueProperty> + '_ {
+    /// The types of the properties that libavif does not know.
+    pub fn opaque(&self) -> impl Iterator<Item = [u8; 4]> + '_ {
         self.0.iter().filter_map(|property| match property {
-            Property::Opaque(property) => Some(property),
+            Property::Opaque(box_type) => Some(*box_type),
             _ => None,
         })
     }
@@ -344,11 +313,7 @@ pub(crate) fn property(
         b"clli" => {
             Property::ContentLightLevel(parse_box("clli", content, diag, content_light_level)?)
         }
-        box_type => Property::Opaque(OpaqueProperty {
-            box_type: *box_type,
-            user_type: header.usertype,
-            content: copy_bytes(content)?,
-        }),
+        box_type => Property::Opaque(*box_type),
     })
 }
 
@@ -655,29 +620,21 @@ pub(crate) fn image_grid(
     })
 }
 
-/// The metadata of a gain map in a `tmap` item. The fields are those of
-/// [`avifGainMap`].
-pub(crate) struct GainMapMetadata {
-    pub use_base_color_space: bool,
-    pub base_hdr_headroom: avifUnsignedFraction,
-    pub alternate_hdr_headroom: avifUnsignedFraction,
-    pub channels: [GainMapChannel; 3],
-}
-
+/// The fractions of a channel in the metadata of a gain map.
 #[derive(Clone, Copy)]
-pub(crate) struct GainMapChannel {
-    pub min: avifSignedFraction,
-    pub max: avifSignedFraction,
-    pub gamma: avifUnsignedFraction,
-    pub base_offset: avifSignedFraction,
-    pub alternate_offset: avifSignedFraction,
+struct GainMapChannel {
+    min: (i32, u32),
+    max: (i32, u32),
+    gamma: (u32, u32),
+    base_offset: (i32, u32),
+    alternate_offset: (i32, u32),
 }
 
-/// Parses the content of a `tmap` item. The values are not checked.
-pub(crate) fn tone_mapped_image(
+/// Checks the content of a `tmap` item, which is the metadata of a gain map.
+pub(crate) fn check_tone_mapped_image(
     content: &[u8],
     diag: &mut Diagnostics,
-) -> Result<GainMapMetadata, avifResult> {
+) -> Result<(), avifResult> {
     const INVALID: avifResult = AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE;
     const SUPPORTED_VERSION: u16 = 0;
 
@@ -700,22 +657,26 @@ pub(crate) fn tone_mapped_image(
         if writer_version < minimum_version {
             return Err(INVALID.into());
         }
-        let metadata = gain_map_metadata(s)?;
+        let error = gain_map_error(s)?;
         let may_have_new_fields = writer_version > SUPPORTED_VERSION;
         if !may_have_new_fields && !s.remaining().is_empty() {
             return Err(INVALID.into());
         }
-        Ok(metadata)
+        if let Some(message) = error {
+            diag.report(message);
+            return Err(INVALID.into());
+        }
+        Ok(())
     })
 }
 
-fn gain_map_metadata(s: &mut Reader) -> Result<GainMapMetadata, ReadError> {
+/// Reads the metadata of a gain map, and says what is wrong with it.
+fn gain_map_error(s: &mut Reader) -> Result<Option<&'static str>, ReadError> {
     let is_multichannel = s.read_bits(1)? != 0;
-    let use_base_color_space = s.read_bits(1)? != 0;
-    // Reserved
-    s.read_bits(6)?;
-    let base_hdr_headroom = read_unsigned_fraction(s)?;
-    let alternate_hdr_headroom = read_unsigned_fraction(s)?;
+    // Whether the gain map uses the color space of the base image, and reserved bits
+    s.read_bits(7)?;
+    // For the base image and the alternate image
+    let headrooms = [read_fraction(s)?, read_fraction(s)?];
     let first = gain_map_channel(s)?;
     let mut channels = [first; 3];
     if is_multichannel {
@@ -723,76 +684,51 @@ fn gain_map_metadata(s: &mut Reader) -> Result<GainMapMetadata, ReadError> {
             *channel = gain_map_channel(s)?;
         }
     }
-    Ok(GainMapMetadata {
-        use_base_color_space,
-        base_hdr_headroom,
-        alternate_hdr_headroom,
-        channels,
-    })
+    let has_no_denominator = headrooms.iter().any(|(_, denominator)| *denominator == 0);
+    Ok(channels
+        .iter()
+        .find_map(gain_map_channel_error)
+        .or(has_no_denominator.then_some("Headroom denominator is 0 in gain map metadata")))
+}
+
+fn gain_map_channel_error(channel: &GainMapChannel) -> Option<&'static str> {
+    let (min, max, gamma) = (channel.min, channel.max, channel.gamma);
+    let denominators = [
+        min.1,
+        max.1,
+        gamma.1,
+        channel.base_offset.1,
+        channel.alternate_offset.1,
+    ];
+    if denominators.contains(&0) {
+        Some("Per-channel denominator is 0 in gain map metadata")
+    } else if i64::from(max.0) * i64::from(min.1) < i64::from(min.0) * i64::from(max.1) {
+        Some("Per-channel max is less than per-channel min in gain map metadata")
+    } else if gamma.0 == 0 {
+        Some("Per-channel gamma is 0 in gain map metadata")
+    } else {
+        None
+    }
 }
 
 fn gain_map_channel(s: &mut Reader) -> Result<GainMapChannel, ReadError> {
     Ok(GainMapChannel {
         min: read_signed_fraction(s)?,
         max: read_signed_fraction(s)?,
-        gamma: read_unsigned_fraction(s)?,
+        gamma: read_fraction(s)?,
         base_offset: read_signed_fraction(s)?,
         alternate_offset: read_signed_fraction(s)?,
     })
 }
 
-fn read_signed_fraction(s: &mut Reader) -> Result<avifSignedFraction, ReadError> {
-    Ok(avifSignedFraction {
-        n: s.read_u32()? as i32,
-        d: s.read_u32()?,
-    })
+/// Reads a numerator and a denominator.
+fn read_fraction(s: &mut Reader) -> Result<(u32, u32), ReadError> {
+    Ok((s.read_u32()?, s.read_u32()?))
 }
 
-fn read_unsigned_fraction(s: &mut Reader) -> Result<avifUnsignedFraction, ReadError> {
-    Ok(avifUnsignedFraction {
-        n: s.read_u32()?,
-        d: s.read_u32()?,
-    })
-}
-
-/// Parses the content of a `sato` item: a valid expression for `input_count` images.
-pub(crate) fn sample_transform(
-    content: &[u8],
-    input_count: usize,
-    diag: &mut Diagnostics,
-) -> Result<Vec<avifSampleTransformToken>, avifResult> {
-    parse_box("sato", content, diag, |s, _| {
-        let version = s.read_bits(2)?;
-        // Reserved
-        s.read_bits(4)?;
-        let bit_depth = s.read_bits(2)?;
-        if version != 0 || bit_depth != AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_32 {
-            return Err(AVIF_RESULT_NOT_IMPLEMENTED.into());
-        }
-        let [token_count] = s.read_array()?;
-        let mut tokens = vec_with_capacity(token_count.into())?;
-        for _ in 0..token_count {
-            tokens.push(sample_transform_token(s)?);
-        }
-        if !s.remaining().is_empty() || !sampletransform::is_valid(&tokens, input_count) {
-            return Err(AVIF_RESULT_BMFF_PARSE_FAILED.into());
-        }
-        Ok(tokens)
-    })
-}
-
-fn sample_transform_token(s: &mut Reader) -> Result<avifSampleTransformToken, ReadError> {
-    let [value] = s.read_array()?;
-    let token_type = avifSampleTransformTokenType::from(value);
-    Ok(match token_type {
-        AVIF_SAMPLE_TRANSFORM_CONSTANT => sampletransform::constant(s.read_u32()? as i32),
-        AVIF_SAMPLE_TRANSFORM_FIRST_INPUT_IMAGE_ITEM_INDEX
-            ..=AVIF_SAMPLE_TRANSFORM_LAST_INPUT_IMAGE_ITEM_INDEX => sampletransform::input(value),
-        AVIF_SAMPLE_TRANSFORM_FIRST_UNARY_OPERATOR..=AVIF_SAMPLE_TRANSFORM_LAST_UNARY_OPERATOR
-        | AVIF_SAMPLE_TRANSFORM_FIRST_BINARY_OPERATOR
-            ..=AVIF_SAMPLE_TRANSFORM_LAST_BINARY_OPERATOR => sampletransform::operator(token_type),
-        _ => sampletransform::operator(AVIF_SAMPLE_TRANSFORM_RESERVED),
-    })
+fn read_signed_fraction(s: &mut Reader) -> Result<(i32, u32), ReadError> {
+    let (numerator, denominator) = read_fraction(s)?;
+    Ok((numerator as i32, denominator))
 }
 
 // Headers
@@ -1019,7 +955,6 @@ pub(crate) mod tests {
             isSizeZeroBox: AVIF_FALSE,
             size: content.len(),
             type_0: *box_type,
-            usertype: [0; 16],
         };
         property(
             &header,
@@ -1151,13 +1086,7 @@ pub(crate) mod tests {
         assert_eq!(properties.0.len(), 8);
         assert_eq!(properties.rotation().map(|value| value.angle), Some(1));
         assert!(properties.mirror().is_none());
-        let copy = properties.0[1].try_clone();
-        let Ok(Property::Opaque(copy)) = copy else {
-            panic!("the property is opaque");
-        };
-        assert_eq!(copy.user_type, user_type);
-        assert_eq!(copy.content, b"abc");
-        let opaque: Vec<_> = properties.opaque().map(|value| value.box_type).collect();
+        let opaque: Vec<_> = properties.opaque().collect();
         assert_eq!(opaque, [*b"uuid", *b"free", *b"uuid", *b"free"]);
 
         content.pop();
@@ -1199,63 +1128,63 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn one_gain_map_channel_stands_for_all() {
-        const CHANNEL: usize = 40;
-        let parse = |content: &[u8]| tone_mapped_image(content, &mut Diagnostics::ignored());
-        let mut content = vec![0; 6 + 16 + CHANNEL];
-        content[5] = 0x40;
-        content[22..26].fill(0xff);
-        let metadata = parse(&content).ok().unwrap();
-        assert!(metadata.use_base_color_space);
-        assert!(metadata.channels.iter().all(|channel| channel.min.n == -1));
+    fn the_metadata_of_a_gain_map_has_one_or_three_channels() {
+        const INVALID: Result<(), avifResult> = Err(AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE);
 
-        // Only a newer writer adds data.
+        let check = |content: &[u8]| check_tone_mapped_image(content, &mut Diagnostics::ignored());
+        // Two headrooms, and the minimum, the maximum, the gamma and two offsets of a channel
+        let bytes = |values: &[u32]| values.iter().flat_map(|v| v.to_be_bytes()).collect();
+        let headrooms: Vec<u8> = bytes(&[0, 1, 1, 1]);
+        let channel: Vec<u8> = bytes(&[0, 1, 0, 1, 1, 1, 0, 1, 0, 1]);
+        let header = |writer_version, flags| vec![0, 0, 0, 0, writer_version, flags];
+        let one = |header: Vec<u8>| [&header[..], &headrooms, &channel].concat();
+        let mut content = one(header(0, 0x40));
+        assert_eq!(check(&content), Ok(()));
         content.push(0);
-        assert_eq!(
-            parse(&content).err(),
-            Some(AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE)
-        );
+        assert_eq!(check(&content), INVALID);
+        // Only a newer writer adds data.
         content[4] = 1;
-        assert!(parse(&content).is_ok());
+        assert_eq!(check(&content), Ok(()));
         // Three channels need more data.
-        content[5] = 0x80;
-        assert_eq!(
-            parse(&content).err(),
-            Some(AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE)
-        );
-        content.resize(6 + 16 + 3 * CHANNEL, 0);
-        let metadata = parse(&content).ok().unwrap();
-        assert_eq!(metadata.channels.map(|channel| channel.min.n), [-1, 0, 0]);
+        content = one(header(0, 0x80));
+        assert_eq!(check(&content), INVALID);
+        content.extend([&channel[..], &channel].concat());
+        assert_eq!(check(&content), Ok(()));
         content[2] = 1;
-        assert_eq!(parse(&content).err(), Some(NOT_IMPLEMENTED));
+        assert_eq!(check(&content), Err(NOT_IMPLEMENTED));
     }
 
     #[test]
-    fn a_sample_transform_is_a_valid_expression() {
-        let parse = |content: &[u8]| {
-            sample_transform(content, 2, &mut Diagnostics::ignored())
-                .map(|tokens| tokens.iter().map(|token| token.type_0).collect())
+    fn the_metadata_of_a_gain_map_must_have_valid_values() {
+        const VALID: GainMapChannel = GainMapChannel {
+            min: (-1, 2),
+            max: (-2, 4),
+            gamma: (1, 1),
+            base_offset: (0, 1),
+            alternate_offset: (0, 1),
         };
-        // Input 2 minus 5
-        assert_eq!(
-            parse(&[2, 3, 2, 0, 0, 0, 0, 5, 129]),
-            Ok(vec![
-                AVIF_SAMPLE_TRANSFORM_INPUT_IMAGE_ITEM_INDEX,
-                AVIF_SAMPLE_TRANSFORM_CONSTANT,
-                AVIF_SAMPLE_TRANSFORM_DIFFERENCE
-            ])
-        );
-        for (content, error) in [
-            (&[0x42, 1, 1][..], NOT_IMPLEMENTED),
-            (&[1, 1, 1], NOT_IMPLEMENTED),
-            (&[2, 0], PARSE_FAILED),
-            (&[2, 1, 3], PARSE_FAILED),
-            (&[2, 1, 1, 0], PARSE_FAILED),
-            (&[2, 2, 1, 63], PARSE_FAILED),
-            (&[2, 2, 1, 138], PARSE_FAILED),
-        ] {
-            assert_eq!(parse(content), Err(error), "{content:?}");
+        let invalid = |change: fn(&mut GainMapChannel)| {
+            let mut channel = VALID;
+            change(&mut channel);
+            gain_map_channel_error(&channel)
+                .unwrap()
+                .strip_prefix("Per-channel ")
+                .and_then(|message| message.strip_suffix(" in gain map metadata"))
+        };
+        assert_eq!(gain_map_channel_error(&VALID), None);
+        let without_denominator: [fn(&mut GainMapChannel); 5] = [
+            |channel| channel.min.1 = 0,
+            |channel| channel.max.1 = 0,
+            |channel| channel.gamma.1 = 0,
+            |channel| channel.base_offset.1 = 0,
+            |channel| channel.alternate_offset.1 = 0,
+        ];
+        for change in without_denominator {
+            assert_eq!(invalid(change), Some("denominator is 0"));
         }
+        let smaller = invalid(|channel| channel.max.0 = -3);
+        assert_eq!(smaller, Some("max is less than per-channel min"));
+        assert_eq!(invalid(|channel| channel.gamma.0 = 0), Some("gamma is 0"));
     }
 
     #[test]

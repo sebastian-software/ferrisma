@@ -73,10 +73,6 @@ impl<'a> OutputPlane<'a> {
         }
     }
 
-    pub fn layout(&self) -> PlaneLayout {
-        self.layout
-    }
-
     /// The row `y`, or `None` if the plane has no buffer.
     pub fn row(&self, y: usize) -> Option<OutputRow<'_>> {
         (!self.data.is_null()).then(|| OutputRow {
@@ -171,37 +167,6 @@ impl InputRow<'_> {
                 self.data.add(x).read().into()
             }
         }
-    }
-}
-
-/// Planes of one row for the tests of safe modules.
-#[cfg(test)]
-pub(crate) mod test {
-    use super::*;
-    use core::cell::Cell;
-
-    fn layout(width: usize) -> PlaneLayout {
-        PlaneLayout {
-            width,
-            height: 1,
-            row_bytes: width,
-            depth: 8,
-        }
-    }
-
-    pub fn output(bytes: &[Cell<u8>]) -> OutputPlane<'_> {
-        // SAFETY: the plane has the bytes as samples, and cells can be written.
-        unsafe { OutputPlane::new(layout(bytes.len()), bytes.as_ptr().cast_mut().cast()) }
-    }
-
-    pub fn input(bytes: &[Cell<u8>]) -> InputPlane<'_> {
-        // SAFETY: the plane has the bytes as samples.
-        unsafe { InputPlane::new(layout(bytes.len()), bytes.as_ptr().cast()) }
-    }
-
-    pub fn input_without_buffer(width: usize) -> InputPlane<'static> {
-        // SAFETY: null is allowed.
-        unsafe { InputPlane::new(layout(width), core::ptr::null()) }
     }
 }
 
