@@ -235,7 +235,7 @@ mod tests {
         let missing = |image: &Image, rgb: &mut RgbImage, result| {
             rgb.with_raw_mut(|rgb| {
                 // SAFETY: both images are valid.
-                Ok(unsafe { missing_for_conversion(image.raw.as_ref(), &*rgb, result) })
+                Ok(unsafe { missing_for_conversion(&image.0.as_c(), &*rgb, result) })
             })
             .unwrap()
         };

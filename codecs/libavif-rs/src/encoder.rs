@@ -15,11 +15,11 @@ use core::ffi::CStr;
 
 use crate::avif::{avifCodecSpecificOptionsClear, avifCropRectFromCleanApertureBox};
 use crate::codec::{can_encode, Codec, EncodeOutput, EncodedSamples, ImageSettings};
-use crate::image::ImageBox;
+use crate::image::Image;
 use crate::input::SharedDiagnostics;
 use crate::obu::parse_sequence_header;
 use crate::payloads;
-use crate::source::ImageView;
+use crate::plane::Channel;
 use crate::tiles::is_alpha;
 use crate::types::*;
 use crate::utils::push;
@@ -34,7 +34,7 @@ pub(crate) struct EncoderData {
     /// The durations of the images in timescales
     pub durations: Vec<u64>,
     /// The metadata of the first image
-    pub metadata: ImageBox,
+    pub metadata: Image,
     has_alpha: bool,
     /// Whether the caller has promised that there is only one image
     is_single_image: bool,
@@ -107,7 +107,7 @@ impl EncoderData {
             primary_item: None,
             last_id: 0,
             durations: Vec::new(),
-            metadata: ImageBox::empty()?,
+            metadata: Image::default(),
             has_alpha: false,
             is_single_image: false,
             last_settings: None,
@@ -413,7 +413,7 @@ impl<'a> Encoder<'a> {
     /// Encodes an image. It is the first one, the next one of a sequence, or the next layer.
     pub fn add_image(
         &mut self,
-        image: ImageView,
+        image: &Image,
         duration: u64,
         flags: avifAddImageFlags,
     ) -> Result<(), avifResult> {
@@ -428,7 +428,7 @@ impl<'a> Encoder<'a> {
     /// the settings of the last image.
     fn prepare(
         &mut self,
-        image: ImageView,
+        image: &Image,
         flags: avifAddImageFlags,
     ) -> Result<avifEncoderChanges, avifResult> {
         let fixed = self.settings.fixed;
@@ -470,7 +470,7 @@ impl<'a> Encoder<'a> {
         if self.data.durations.len() == 1 {
             // It becomes a sequence, whose size has 16 bits in the file. An AV1 image can have
             // the size 65536.
-            let (width, height) = self.data.metadata.view().size();
+            let (width, height) = self.data.metadata.size();
             if width > 65535 || height > 65535 {
                 return Err(AVIF_RESULT_INVALID_ARGUMENT);
             }
@@ -482,7 +482,7 @@ impl<'a> Encoder<'a> {
     /// Encodes the parts of an image for all items.
     fn encode(
         &mut self,
-        image: ImageView,
+        image: &Image,
         mut flags: avifAddImageFlags,
         changes: avifEncoderChanges,
     ) -> Result<(), avifResult> {
@@ -497,11 +497,11 @@ impl<'a> Encoder<'a> {
         Ok(())
     }
 
-    fn check_image(&mut self, image: ImageView) -> Result<(), avifResult> {
+    fn check_image(&mut self, image: &Image) -> Result<(), avifResult> {
         if !matches!(image.depth, 8 | 10 | 12) {
             return Err(AVIF_RESULT_UNSUPPORTED_DEPTH);
         }
-        if image.yuvFormat == AVIF_PIXEL_FORMAT_NONE {
+        if image.format == AVIF_PIXEL_FORMAT_NONE {
             return Err(AVIF_RESULT_NO_YUV_FORMAT_SELECTED);
         }
         let (width, height) = image.size();
@@ -518,14 +518,14 @@ impl<'a> Encoder<'a> {
         }
         // AV1 (Version 1.0.0 with Errata 1), Section 6.4.2. The matrix is in the `colr` box and
         // not in the sequence header, but the rule applies anyway.
-        if image.matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_IDENTITY
-            && image.yuvFormat != AVIF_PIXEL_FORMAT_YUV444
+        if image.color.matrix == AVIF_MATRIX_COEFFICIENTS_IDENTITY
+            && image.format != AVIF_PIXEL_FORMAT_YUV444
         {
             self.diag
                 .report("subsampling must be 0 (4:4:4) with identity matrix coefficients");
             return Err(AVIF_RESULT_INVALID_ARGUMENT);
         }
-        if !image.has_luma() {
+        if !image.has_plane(Channel::Y) {
             return Err(AVIF_RESULT_NO_CONTENT);
         }
         Ok(())
@@ -536,7 +536,7 @@ impl<'a> Encoder<'a> {
     /// Only the layers of an image can have different sizes, and there are two ways to make
     /// them: either the codec scales large images, or the caller sets the size of the last
     /// layer and gives smaller images before it. An encoder can use only one of them.
-    fn check_size(&mut self, image: ImageView) -> Result<(), avifResult> {
+    fn check_size(&mut self, image: &Image) -> Result<(), avifResult> {
         const INVALID: avifResult = AVIF_RESULT_INVALID_ARGUMENT;
         const INCOMPATIBLE: avifResult = AVIF_RESULT_INCOMPATIBLE_IMAGE;
 
@@ -566,7 +566,7 @@ impl<'a> Encoder<'a> {
             if is_first {
                 return Ok(());
             }
-            if image.size() != data.metadata.view().size() {
+            if image.size() != data.metadata.size() {
                 diag.report(
                     "All images must have the same width/height unless avifEncoder.width/height \
                      is set",
@@ -619,7 +619,7 @@ impl<'a> Encoder<'a> {
             ));
             return Err(INCOMPATIBLE);
         }
-        if let Some(clean_aperture) = image.transforms().clean_aperture {
+        if let Some(clean_aperture) = image.transforms.clean_aperture {
             let mut rect = avifCropRect {
                 x: 0,
                 y: 0,
@@ -640,7 +640,7 @@ impl<'a> Encoder<'a> {
                 return Err(INVALID);
             }
         }
-        if !is_first && image.transforms() != data.metadata.view().transforms() {
+        if !is_first && image.transforms != data.metadata.transforms {
             diag.report(
                 "When avifEncoder.width/height is set, 'pasp', 'clap', 'irot' and 'imir' must \
                  match across layers",
@@ -651,16 +651,16 @@ impl<'a> Encoder<'a> {
     }
 
     /// Checks an image after the first one.
-    fn check_next_image(&mut self, image: ImageView) -> Result<(), avifResult> {
+    fn check_next_image(&mut self, image: &Image) -> Result<(), avifResult> {
         // The file has only one place for these properties. If the first image had alpha, even
         // without transparent samples, all others must have it too.
-        let first = self.data.metadata.view();
+        let first = &self.data.metadata;
         if image.depth != first.depth
-            || image.yuvFormat != first.yuvFormat
-            || image.yuvChromaSamplePosition != first.yuvChromaSamplePosition
-            || image.color() != first.color()
-            || image.alphaPremultiplied != first.alphaPremultiplied
-            || self.data.has_alpha && !image.has_alpha()
+            || image.format != first.format
+            || image.chroma_sample_position != first.chroma_sample_position
+            || image.color != first.color
+            || image.is_premultiplied != first.is_premultiplied
+            || self.data.has_alpha && !image.has_plane(Channel::A)
         {
             return Err(AVIF_RESULT_INCOMPATIBLE_IMAGE);
         }
@@ -668,13 +668,9 @@ impl<'a> Encoder<'a> {
     }
 
     /// Creates all items for the first image.
-    fn create_items(
-        &mut self,
-        image: ImageView,
-        flags: avifAddImageFlags,
-    ) -> Result<(), avifResult> {
+    fn create_items(&mut self, image: &Image, flags: avifAddImageFlags) -> Result<(), avifResult> {
         let fixed = self.settings.fixed;
-        self.data.metadata.copy_metadata(image)?;
+        self.data.metadata = image.copy_metadata()?;
         if fixed.has_size() {
             let metadata = &mut self.data.metadata;
             metadata.set_layout(fixed.width, fixed.height, image.depth);
@@ -682,7 +678,7 @@ impl<'a> Encoder<'a> {
 
         let color = self.add_image_item(AVIF_ITEM_COLOR)?;
         self.data.primary_item = Some(color);
-        self.data.has_alpha = image.has_alpha();
+        self.data.has_alpha = image.has_plane(Channel::A);
         if self.data.has_alpha && flags & AVIF_ADD_IMAGE_FLAG_SINGLE != 0 {
             // Without an alpha plane in the file, the image is opaque too. In a sequence, a
             // later image could have transparent samples.
@@ -741,7 +737,7 @@ impl<'a> Encoder<'a> {
             kind: *b"auxl",
             to_id: color,
         });
-        if self.data.metadata.alphaPremultiplied != 0 {
+        if self.data.metadata.is_premultiplied {
             self.data.item(color).reference = Some(Reference {
                 kind: *b"prem",
                 to_id: alpha,
@@ -754,7 +750,7 @@ impl<'a> Encoder<'a> {
     fn encode_item(
         &mut self,
         index: usize,
-        image: ImageView,
+        image: &Image,
         flags: avifAddImageFlags,
         changes: avifEncoderChanges,
     ) -> Result<(), avifResult> {
@@ -795,8 +791,9 @@ mod tests {
     use core::mem;
 
     use super::*;
-    use crate::avif::avifImagePlane;
     use crate::boxes::Nclx;
+    use crate::image::Transforms;
+    use crate::plane::SamplesMut;
     use crate::rawdata::avifRWDataFree;
     use crate::read::{
         avifDecoderCreate, avifDecoderDestroy, avifDecoderNthImageMaxExtent,
@@ -863,14 +860,13 @@ mod tests {
         // SAFETY: `Codec::encode` passes valid pointers.
         unsafe {
             let (width, height) = ((*image).width as usize, (*image).height as usize);
-            let (channel, row_bytes, quantizer) = if is_alpha != AVIF_FALSE {
-                let row_bytes = (*image).alphaRowBytes;
-                (AVIF_CHAN_A, row_bytes, (*encoder).maxQuantizerAlpha)
+            let (plane, row_bytes, quantizer) = if is_alpha != AVIF_FALSE {
+                let quantizer = (*encoder).maxQuantizerAlpha;
+                ((*image).alphaPlane, (*image).alphaRowBytes, quantizer)
             } else {
-                let row_bytes = (*image).yuvRowBytes[0];
-                (AVIF_CHAN_Y, row_bytes, (*encoder).maxQuantizer)
+                let quantizer = (*encoder).maxQuantizer;
+                ((*image).yuvPlanes[0], (*image).yuvRowBytes[0], quantizer)
             };
-            let plane = avifImagePlane(image, channel as i32);
             let last = plane.add((height - 1) * row_bytes as usize + width - 1);
             if *plane == 13 {
                 (*(*codec).diag).error[0] = b'!' as _;
@@ -912,11 +908,10 @@ mod tests {
 
         fn add_with(
             &self,
-            image: &ImageBox,
+            image: &Image,
             duration: u64,
             flags: avifAddImageFlags,
         ) -> Result<(), avifResult> {
-            let image = image.view();
             // SAFETY: there is no other pointer to the encoder in use.
             let mut encoder = unsafe { Encoder::from_raw(self.0, image.size()) };
             // These are the steps of `add_image`, but with another codec.
@@ -931,7 +926,7 @@ mod tests {
             Ok(())
         }
 
-        fn add(&self, image: &ImageBox) -> Result<(), avifResult> {
+        fn add(&self, image: &Image) -> Result<(), avifResult> {
             self.add_with(image, 1, AVIF_ADD_IMAGE_FLAG_NONE)
         }
 
@@ -988,9 +983,8 @@ mod tests {
             unsafe { &*self.decoder }
         }
 
-        fn image(&self) -> ImageView<'_> {
-            // SAFETY: the image is valid after the file was read.
-            unsafe { ImageView::new(&*(*self.decoder).image) }
+        fn image(&self) -> &Image {
+            self.decoder().image.as_deref().unwrap()
         }
 
         /// The data for an image, which can also contain what is between its items.
@@ -1031,67 +1025,49 @@ mod tests {
     }
 
     /// An image whose samples all have the value.
-    fn image_with_size((width, height): (u32, u32), value: u8, alpha: Option<u8>) -> ImageBox {
-        let mut image = ImageBox::new(width, height, 8, AVIF_PIXEL_FORMAT_YUV420).unwrap();
+    fn image_with_size((width, height): (u32, u32), value: u8, alpha: Option<u8>) -> Image {
+        let mut image = Image::new(width, height, 8, AVIF_PIXEL_FORMAT_YUV420);
         let planes = match alpha {
             Some(_) => AVIF_PLANES_ALL,
             None => AVIF_PLANES_YUV,
         };
         image.allocate_planes(planes).unwrap();
-        // SAFETY: the planes have these sizes.
-        unsafe {
-            for (plane, row_bytes, height, value) in [
-                (image.yuvPlanes[0], image.yuvRowBytes[0], height, value),
-                (
-                    image.yuvPlanes[1],
-                    image.yuvRowBytes[1],
-                    height.div_ceil(2),
-                    128,
-                ),
-                (
-                    image.yuvPlanes[2],
-                    image.yuvRowBytes[2],
-                    height.div_ceil(2),
-                    128,
-                ),
-                (
-                    image.alphaPlane,
-                    image.alphaRowBytes,
-                    height,
-                    alpha.unwrap_or(0),
-                ),
-            ] {
-                if !plane.is_null() {
-                    plane.write_bytes(value, row_bytes as usize * height as usize);
-                }
+        let values = [value, 128, 128, alpha.unwrap_or(0)];
+        for (samples, value) in image.samples_mut().into_iter().zip(values) {
+            if let Some(SamplesMut::U8(samples)) = samples {
+                samples.fill(value);
             }
         }
         image
     }
 
-    fn image(value: u8, alpha: Option<u8>) -> ImageBox {
+    fn image(value: u8, alpha: Option<u8>) -> Image {
         image_with_size((SIZE, SIZE), value, alpha)
     }
 
-    fn set_transforms(image: &mut ImageBox) {
-        // SAFETY: the image is valid, and there is no other reference.
-        let image = unsafe { &mut *image.as_ptr() };
-        image.transformFlags =
-            AVIF_TRANSFORM_PASP | AVIF_TRANSFORM_CLAP | AVIF_TRANSFORM_IROT | AVIF_TRANSFORM_IMIR;
-        (image.pasp.hSpacing, image.pasp.vSpacing) = (1, 2);
-        image.clap = avifCleanApertureBox {
-            widthN: 32,
-            widthD: 1,
-            heightN: 32,
-            heightD: 1,
-            horizOffN: 0,
-            horizOffD: 1,
-            vertOffN: 0,
-            vertOffD: 1,
+    fn set_transforms(image: &mut Image) {
+        image.transforms = Transforms {
+            pixel_aspect_ratio: Some(avifPixelAspectRatioBox {
+                hSpacing: 1,
+                vSpacing: 2,
+            }),
+            clean_aperture: Some(avifCleanApertureBox {
+                widthN: 32,
+                widthD: 1,
+                heightN: 32,
+                heightD: 1,
+                horizOffN: 0,
+                horizOffD: 1,
+                vertOffN: 0,
+                vertOffD: 1,
+            }),
+            rotation: Some(avifImageRotation { angle: 3 }),
+            mirror: Some(avifImageMirror { axis: 1 }),
         };
-        image.irot.angle = 3;
-        image.imir.axis = 1;
-        (image.clli.maxCLL, image.clli.maxPALL) = (1000, 400);
+        image.content_light_level = avifContentLightLevelInformationBox {
+            maxCLL: 1000,
+            maxPALL: 400,
+        };
     }
 
     #[test]
@@ -1110,7 +1086,7 @@ mod tests {
             matrix: 9,
             range: AVIF_RANGE_LIMITED,
         };
-        source.set_color(&color);
+        source.set_color(color);
         let encoder = TestEncoder::new();
         encoder.settings().qualityAlpha = 30;
         encoder.settings().maxQuantizerAlpha = 40;
@@ -1122,10 +1098,16 @@ mod tests {
         assert_eq!(decoded.icc(), b"profile");
         assert_eq!(decoded.exif(), EXIF);
         assert_eq!(decoded.xmp(), b"<x/>");
-        assert!(decoded.color() == color);
-        assert!(decoded.transforms() == source.view().transforms());
-        assert_eq!((decoded.clli.maxCLL, decoded.clli.maxPALL), (1000, 400));
-        assert_eq!(decoded.alphaPremultiplied, AVIF_TRUE);
+        assert!(decoded.color == color);
+        assert!(decoded.transforms == source.transforms);
+        assert_eq!(
+            (
+                decoded.content_light_level.maxCLL,
+                decoded.content_light_level.maxPALL
+            ),
+            (1000, 400)
+        );
+        assert!(decoded.is_premultiplied);
         assert_eq!(file.decoder().alphaPresent, AVIF_TRUE);
         // Alpha is before color.
         let samples = file.samples(0);
@@ -1200,8 +1182,8 @@ mod tests {
         assert_eq!(decoder.alphaPresent, AVIF_TRUE);
         let mut expected = image(0, None);
         set_transforms(&mut expected);
-        assert!(file.image().transforms() == expected.view().transforms());
-        assert_eq!(file.image().clli.maxCLL, 1000);
+        assert!(file.image().transforms == expected.transforms);
+        assert_eq!(file.image().content_light_level.maxCLL, 1000);
         assert_eq!(file.image().xmp(), b"<x/>");
         for (index, duration) in (0..).zip(durations) {
             // SAFETY: zeros are valid for all fields.
@@ -1292,10 +1274,10 @@ mod tests {
     fn an_encoder_without_images_makes_no_file() {
         let encoder = TestEncoder::new();
         assert_eq!(encoder.finish().err(), Some(AVIF_RESULT_NO_CONTENT));
-        let empty = ImageBox::new(0, 0, 8, AVIF_PIXEL_FORMAT_YUV420).unwrap();
+        let empty = Image::new(0, 0, 8, AVIF_PIXEL_FORMAT_YUV420);
         assert_eq!(encoder.add(&empty), Err(AVIF_RESULT_NO_CONTENT));
         assert_eq!(
-            encoder.add(&ImageBox::empty().unwrap()),
+            encoder.add(&Image::default()),
             Err(AVIF_RESULT_UNSUPPORTED_DEPTH)
         );
     }

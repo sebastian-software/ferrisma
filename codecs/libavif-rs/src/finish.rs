@@ -13,12 +13,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::codec::{can_encode, EncodedSample};
 use crate::encoder::{encode_error, Content, EncoderData, Item};
+use crate::image::Image;
 use crate::input::SharedDiagnostics;
 use crate::item_properties::{
     auxiliary_type, codec_configuration, write_track_properties, ItemProperties,
 };
 use crate::rawdata::GrowableBuffer;
-use crate::source::ImageView;
 use crate::stream::Writer;
 use crate::tiles::is_alpha;
 use crate::types::*;
@@ -210,7 +210,7 @@ fn write_file_type(
     data: &EncoderData,
     is_sequence: bool,
 ) -> Result<(), avifResult> {
-    let image = data.metadata.view();
+    let image = &data.metadata;
     // The brand for files with a sequence that has only sync samples. Images without layers
     // could have it too, but it is optional.
     let has_intra_sequence = is_sequence
@@ -218,7 +218,7 @@ fn write_file_type(
             let mut samples = item.samples();
             samples.len() != 0 && samples.all(|sample| sample.is_sync)
         });
-    let profile = match (image.depth, image.yuvFormat) {
+    let profile = match (image.depth, image.format) {
         (8 | 10, AVIF_PIXEL_FORMAT_YUV420) => Some(b"MA1B"),
         (8 | 10, AVIF_PIXEL_FORMAT_YUV444) => Some(b"MA1A"),
         _ => None,
@@ -460,8 +460,8 @@ struct Track<'a> {
 }
 
 impl Track<'_> {
-    fn image(&self) -> ImageView<'_> {
-        self.data.metadata.view()
+    fn image(&self) -> &Image {
+        &self.data.metadata
     }
 
     fn write(&self, w: &mut FileWriter, places: &mut OffsetPlaces) -> Result<(), avifResult> {

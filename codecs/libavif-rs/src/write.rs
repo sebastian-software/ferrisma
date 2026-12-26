@@ -20,11 +20,11 @@ use crate::avif::{
 };
 use crate::encoder::{Encoder, EncoderData};
 use crate::finish::{finish, FileSettings};
+use crate::image::Image;
 use crate::input::SharedDiagnostics;
 use crate::mem::{avifAlloc, avifFree, try_box};
 use crate::raw_diag::avifDiagnosticsClearError;
 use crate::rawdata::{avifRWDataFree, avifRWDataSet, GrowableBuffer};
-use crate::source::ImageView;
 use crate::stream::Writer;
 use crate::types::*;
 use crate::utils::status;
@@ -148,23 +148,20 @@ pub unsafe fn avifEncoderSetCodecSpecificOption(
 
 /// # Safety
 ///
-/// `image` must point to an image. See [`ImageView::new`] for it.
+/// `encoder` must be valid.
 unsafe fn add_image(
     encoder: *mut avifEncoder,
-    image: *const avifImage,
+    image: &Image,
     duration: u64,
     flags: avifAddImageFlags,
 ) -> Result<(), avifResult> {
     // SAFETY: the caller guarantees it.
-    unsafe {
-        let image = ImageView::new(&*image);
-        Encoder::from_raw(encoder, image.size()).add_image(image, duration, flags)
-    }
+    unsafe { Encoder::from_raw(encoder, image.size()).add_image(image, duration, flags) }
 }
 
 pub unsafe fn avifEncoderAddImage(
     encoder: *mut avifEncoder,
-    image: *const avifImage,
+    image: &Image,
     durationInTimescales: u64,
     addImageFlags: avifAddImageFlags,
 ) -> avifResult {
@@ -200,7 +197,7 @@ pub unsafe fn avifEncoderFinish(encoder: *mut avifEncoder, output: *mut avifRWDa
 /// Makes a file with only one image.
 pub unsafe fn avifEncoderWrite(
     encoder: *mut avifEncoder,
-    image: *const avifImage,
+    image: &Image,
     output: *mut avifRWData,
 ) -> avifResult {
     // SAFETY: the caller guarantees it.

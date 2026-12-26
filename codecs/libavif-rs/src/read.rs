@@ -14,10 +14,10 @@
 
 use core::{mem, ptr};
 
-use crate::avif::avifImageCopy;
 use crate::boxes;
 use crate::decode::image_index;
-use crate::decoder::{destroy_image, Decoder, DecoderData};
+use crate::decoder::{Decoder, DecoderData};
+use crate::image::Image;
 use crate::input::{Input, SharedDiagnostics};
 use crate::io::{avifIOCreateMemoryReader, avifIODestroy};
 use crate::mem::{avifAlloc, avifFree, try_box};
@@ -52,14 +52,13 @@ pub unsafe fn avifDecoderCreate() -> *mut avifDecoder {
 
 /// Destroys what came from the last file.
 unsafe fn clean_up(decoder: *mut avifDecoder) {
-    // SAFETY: the data and the image belong to the decoder. `avifDecoderParse` makes the
-    // data with a box.
+    // SAFETY: the data belongs to the decoder. `avifDecoderParse` makes it with a box.
     unsafe {
         let data = mem::replace(&mut (*decoder).data, ptr::null_mut());
         if !data.is_null() {
             drop(Box::from_raw(data));
         }
-        destroy_image(mem::replace(&mut (*decoder).image, ptr::null_mut()));
+        drop((*decoder).image.take());
         avifDiagnosticsClearError(&raw mut (*decoder).diag);
     }
 }
@@ -216,25 +215,29 @@ pub unsafe fn avifDecoderNearestKeyframe(decoder: *const avifDecoder, frameIndex
 pub unsafe fn avifDecoderDecodedRowCount(decoder: *const avifDecoder) -> u32 {
     // SAFETY: the caller guarantees it.
     unsafe {
-        let (Some(data), Some(image)) = ((*decoder).data.as_ref(), (*decoder).image.as_ref())
-        else {
+        let image = (*decoder).image.as_deref();
+        let (Some(data), Some(image)) = ((*decoder).data.as_ref(), image) else {
             return 0;
         };
         data.decoded_row_count(image)
     }
 }
 
-pub unsafe fn avifDecoderRead(decoder: *mut avifDecoder, image: *mut avifImage) -> avifResult {
+/// Replaces `image` with a copy of the first image of the file.
+pub unsafe fn avifDecoderRead(decoder: *mut avifDecoder, image: &mut Image) -> avifResult {
     // SAFETY: the caller guarantees it.
     unsafe {
         let mut result = avifDecoderParse(decoder);
         if result == AVIF_RESULT_OK {
             result = avifDecoderNextImage(decoder);
         }
-        if result == AVIF_RESULT_OK {
-            result = avifImageCopy(image, (*decoder).image, AVIF_PLANES_ALL);
+        if result != AVIF_RESULT_OK {
+            return result;
         }
-        result
+        let Some(decoded) = (*decoder).image.as_deref() else {
+            return AVIF_RESULT_INTERNAL_ERROR;
+        };
+        status(decoded.copy(AVIF_PLANES_ALL).map(|copy| *image = copy))
     }
 }
 
@@ -243,10 +246,9 @@ mod tests {
     use core::ptr::NonNull;
 
     use super::*;
-    use crate::avif::{avifImageFreePlanes, avifImagePlane, avifImagePlaneRowBytes};
     use crate::codec::Codec;
-    use crate::image::ImageBox;
     use crate::input::Sample;
+    use crate::plane::Channel;
     use crate::tiles::{Grid, Tile};
 
     const SIZE: u32 = 64;
@@ -302,7 +304,6 @@ mod tests {
                 let samples = (*frame).samples.as_mut_ptr().cast::<u8>();
                 let depth = (*frame).codec.depth;
                 let row_bytes = if depth == 8 { SIZE } else { 2 * SIZE };
-                avifImageFreePlanes(image, AVIF_PLANES_ALL);
                 let image = &mut *image;
                 (image.width, image.height, image.depth) = (SIZE, SIZE, depth);
                 image.yuvRange = (*frame).codec.range;
@@ -310,11 +311,9 @@ mod tests {
                     image.yuvFormat = AVIF_PIXEL_FORMAT_YUV400;
                     image.yuvPlanes[0] = samples;
                     image.yuvRowBytes[0] = row_bytes;
-                    image.imageOwnsYUVPlanes = AVIF_FALSE;
                 } else {
                     image.alphaPlane = samples;
                     image.alphaRowBytes = row_bytes;
-                    image.imageOwnsAlphaPlane = AVIF_FALSE;
                     *is_limited_range_alpha = (image.yuvRange == AVIF_RANGE_LIMITED).into();
                 }
             }
@@ -381,8 +380,8 @@ mod tests {
             (*decoder).imageIndex = -1;
             (*decoder).imageCount = 1;
             let size = grid.map_or((SIZE, SIZE), |grid| (grid.width, grid.height));
-            let image = ImageBox::new(size.0, size.1, 8, AVIF_PIXEL_FORMAT_YUV400);
-            (*decoder).image = image.unwrap().into_raw();
+            let image = Image::new(size.0, size.1, 8, AVIF_PIXEL_FORMAT_YUV400);
+            (*decoder).image = Some(Box::new(image));
             test(decoder, &|new_end| *end = new_end);
             avifDecoderDestroy(decoder);
             drop(Box::from_raw(end));
@@ -395,17 +394,13 @@ mod tests {
         range: AVIF_RANGE_FULL,
     };
 
-    unsafe fn sample(decoder: *mut avifDecoder, channel: avifChannelIndex, x: u32, y: u32) -> u16 {
-        let channel = channel as i32;
-        // SAFETY: the caller guarantees that the plane is there.
-        unsafe {
-            let image = (*decoder).image;
-            let row_bytes = avifImagePlaneRowBytes(image, channel);
-            let row = avifImagePlane(image, channel).add((y * row_bytes) as usize);
-            match (*image).depth {
-                8 => (*row.add(x as usize)).into(),
-                _ => *row.cast::<u16>().add(x as usize),
-            }
+    unsafe fn sample(decoder: *mut avifDecoder, channel: Channel, x: u32, y: u32) -> u16 {
+        // SAFETY: the caller guarantees that there is no other reference to the image.
+        let image = unsafe { &(*decoder).image }.as_deref().unwrap();
+        let plane = image.plane(channel).unwrap();
+        match plane.row_u8(y) {
+            Some(row) => row[x as usize].into(),
+            None => plane.row_u16(y).unwrap()[x as usize],
         }
     }
 
@@ -432,8 +427,8 @@ mod tests {
             assert_eq!(avifDecoderNextImage(decoder), AVIF_RESULT_OK);
             assert_eq!((*decoder).imageIndex, 0);
             for (x, color, alpha) in [(0, 1, 0), (63, 1, 0), (64, 2, 255), (99, 2, 255)] {
-                assert_eq!(sample(decoder, AVIF_CHAN_Y, x, 59), color);
-                assert_eq!(sample(decoder, AVIF_CHAN_A, x, 59), alpha);
+                assert_eq!(sample(decoder, Channel::Y, x, 59), color);
+                assert_eq!(sample(decoder, Channel::A, x, 59), alpha);
             }
         });
     }
@@ -443,9 +438,10 @@ mod tests {
         let tiles = [(AVIF_ITEM_COLOR, FULL), (AVIF_ITEM_ALPHA, FULL)];
         with_tiles(&tiles, None, |decoder, _| unsafe {
             assert_eq!(avifDecoderNextImage(decoder), AVIF_RESULT_OK);
-            assert_eq!((*(*decoder).image).imageOwnsYUVPlanes, AVIF_FALSE);
-            assert_eq!(sample(decoder, AVIF_CHAN_Y, 63, 63), 200);
-            assert_eq!(sample(decoder, AVIF_CHAN_A, 63, 63), 200);
+            let image = (*decoder).image.as_deref_mut().unwrap();
+            assert!(image.samples_mut().iter().all(Option::is_none));
+            assert_eq!(sample(decoder, Channel::Y, 63, 63), 200);
+            assert_eq!(sample(decoder, Channel::A, 63, 63), 200);
         });
     }
 
@@ -506,13 +502,13 @@ mod tests {
             assert_eq!(result, AVIF_RESULT_WAITING_ON_IO);
             assert_eq!((*decoder).imageIndex, -1);
             assert_eq!(avifDecoderDecodedRowCount(decoder), 64);
-            assert_eq!(sample(decoder, AVIF_CHAN_Y, 0, 63), 200);
+            assert_eq!(sample(decoder, Channel::Y, 0, 63), 200);
 
             set_end(2);
             assert_eq!(avifDecoderNthImage(decoder, 0), AVIF_RESULT_OK);
             assert_eq!(avifDecoderDecodedRowCount(decoder), 100);
-            assert_eq!(sample(decoder, AVIF_CHAN_Y, 0, 63), 200);
-            assert_eq!(sample(decoder, AVIF_CHAN_Y, 0, 64), 7);
+            assert_eq!(sample(decoder, Channel::Y, 0, 63), 200);
+            assert_eq!(sample(decoder, Channel::Y, 0, 64), 7);
         });
     }
 
@@ -530,8 +526,8 @@ mod tests {
             ];
             with_tiles(&tiles, None, |decoder, _| unsafe {
                 assert_eq!(avifDecoderNextImage(decoder), AVIF_RESULT_OK);
-                assert_eq!(sample(decoder, AVIF_CHAN_Y, 63, 63), 700);
-                assert_eq!(sample(decoder, AVIF_CHAN_A, 63, 63), expected);
+                assert_eq!(sample(decoder, Channel::Y, 63, 63), 700);
+                assert_eq!(sample(decoder, Channel::A, 63, 63), expected);
             });
         }
     }
@@ -560,7 +556,7 @@ mod tests {
                 (*tiles).attach_codec(0, codec);
                 assert_eq!(avifDecoderNthImage(decoder, frame), AVIF_RESULT_OK);
                 assert_eq!((*decoder).imageIndex, frame as i32);
-                assert_eq!(sample(decoder, AVIF_CHAN_Y, 63, 63), value);
+                assert_eq!(sample(decoder, Channel::Y, 63, 63), value);
             }
             let result = avifDecoderNthImage(decoder, 3);
             assert_eq!(result, AVIF_RESULT_NO_IMAGES_REMAINING);
@@ -631,7 +627,7 @@ mod tests {
             assert_eq!(result, AVIF_RESULT_OK);
             assert_eq!(avifDecoderParse(decoder), AVIF_RESULT_OK);
             assert_eq!((*decoder).imageCount, 5);
-            assert_eq!((*(*decoder).image).width, 150);
+            assert_eq!((*decoder).image.as_ref().unwrap().width, 150);
             let mut timing = (*decoder).imageTiming;
             let result = avifDecoderNthImageTiming(decoder, 4, &mut timing);
             assert_eq!(result, AVIF_RESULT_OK);

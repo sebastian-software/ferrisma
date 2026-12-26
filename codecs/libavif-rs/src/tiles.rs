@@ -13,7 +13,7 @@
 use core::ops::Range;
 
 use crate::codec::Codec;
-use crate::image::ImageBox;
+use crate::image::Image;
 use crate::input::Sample;
 use crate::types::*;
 use crate::utils::push;
@@ -73,7 +73,7 @@ pub(crate) struct Tile {
     /// Whether the codec has to return all layers
     pub all_layers: bool,
     pub samples: Vec<Sample>,
-    pub image: ImageBox,
+    pub image: Image,
     /// The position in the list of all codecs, because tiles can share one
     codec: Option<usize>,
 }
@@ -94,7 +94,7 @@ impl Tile {
             operating_point,
             all_layers: false,
             samples: Vec::new(),
-            image: ImageBox::empty()?,
+            image: Image::default(),
             codec: None,
         })
     }

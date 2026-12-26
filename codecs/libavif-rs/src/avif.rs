@@ -4,13 +4,12 @@
 // Ported from upstream/libavif/src/avif.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use core::ffi::CStr;
+
 use crate::codec_aom::{avifCodecCreateAOM, avifCodecVersionAOM};
 use crate::codec_dav1d::{avifCodecCreateDav1d, avifCodecVersionDav1d};
-use crate::exif::{self, InvalidExif};
-use crate::mem::{avifAlloc, avifCalloc, avifFree};
-use crate::plane::{InputPlane, OutputPlane, PlaneLayout, Planes};
+use crate::mem::{avifAlloc, avifFree};
 use crate::raw_diag::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
-use crate::rawdata::{avifRWDataFree, avifRWDataSet, slice_from_raw};
 use crate::types::*;
 use crate::utils::{avifArrayCreate, avifArrayDestroy, avifArrayPush};
 use libc::{memcpy, memmove, memset, strcmp, strlen};
@@ -46,510 +45,43 @@ pub unsafe fn avifGetPixelFormatInfo(format: avifPixelFormat, info: *mut avifPix
         0 | 5 | _ => {}
     };
 }
-pub unsafe fn avifResultToString(result: avifResult) -> *const core::ffi::c_char {
+/// The description of a result.
+pub(crate) fn result_text(result: avifResult) -> &'static CStr {
     match result {
-        0 => return c"OK".as_ptr(),
-        2 => return c"Invalid ftyp".as_ptr(),
-        3 => return c"No content".as_ptr(),
-        4 => return c"No YUV format selected".as_ptr(),
-        5 => return c"Reformat failed".as_ptr(),
-        6 => return c"Unsupported depth".as_ptr(),
-        7 => {
-            return c"Encoding of color planes failed".as_ptr();
-        }
-        8 => {
-            return c"Encoding of alpha plane failed".as_ptr();
-        }
-        9 => return c"BMFF parsing failed".as_ptr(),
-        10 => {
-            return c"Missing or empty image item".as_ptr();
-        }
-        11 => {
-            return c"Decoding of color planes failed".as_ptr();
-        }
-        12 => {
-            return c"Decoding of alpha plane failed".as_ptr();
-        }
-        13 => {
-            return c"Color and alpha planes size mismatch".as_ptr();
-        }
-        14 => {
-            return c"Plane sizes don't match ispe values".as_ptr();
-        }
-        15 => return c"No codec available".as_ptr(),
-        16 => return c"No images remaining".as_ptr(),
-        17 => return c"Invalid Exif payload".as_ptr(),
-        18 => return c"Invalid image grid".as_ptr(),
-        19 => {
-            return c"Invalid codec-specific option".as_ptr();
-        }
-        20 => return c"Truncated data".as_ptr(),
-        21 => return c"IO not set".as_ptr(),
-        22 => return c"IO Error".as_ptr(),
-        23 => return c"Waiting on IO".as_ptr(),
-        24 => return c"Invalid argument".as_ptr(),
-        25 => return c"Not implemented".as_ptr(),
-        26 => return c"Out of memory".as_ptr(),
-        27 => {
-            return c"Cannot change some setting during encoding".as_ptr();
-        }
-        28 => {
-            return c"The image is incompatible with already encoded images".as_ptr();
-        }
-        29 => return c"Internal error".as_ptr(),
-        32 => {
-            return c"Invalid tone mapped image item".as_ptr();
-        }
-        1 | _ => {}
-    }
-    c"Unknown Error".as_ptr()
-}
-pub unsafe fn avifImageSetDefaults(image: *mut avifImage) {
-    memset(image as *mut core::ffi::c_void, 0, size_of::<avifImage>());
-    (*image).yuvRange = AVIF_RANGE_FULL;
-    (*image).colorPrimaries = AVIF_COLOR_PRIMARIES_UNSPECIFIED;
-    (*image).transferCharacteristics = AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED;
-    (*image).matrixCoefficients = AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED;
-}
-pub unsafe fn avifImageCreate(
-    width: u32,
-    height: u32,
-    depth: u32,
-    yuvFormat: avifPixelFormat,
-) -> *mut avifImage {
-    if depth > 16 {
-        return core::ptr::null_mut();
-    }
-    if !(yuvFormat >= AVIF_PIXEL_FORMAT_NONE && yuvFormat < AVIF_PIXEL_FORMAT_COUNT) {
-        return core::ptr::null_mut();
-    }
-    let image: *mut avifImage = avifAlloc(size_of::<avifImage>()) as *mut avifImage;
-    if image.is_null() {
-        return core::ptr::null_mut();
-    }
-    avifImageSetDefaults(image);
-    (*image).width = width;
-    (*image).height = height;
-    (*image).depth = depth;
-    (*image).yuvFormat = yuvFormat;
-    image
-}
-pub unsafe fn avifImageCreateEmpty() -> *mut avifImage {
-    avifImageCreate(0, 0, 0, AVIF_PIXEL_FORMAT_NONE)
-}
-pub unsafe fn avifImageCopyNoAlloc(dstImage: *mut avifImage, srcImage: *const avifImage) {
-    (*dstImage).width = (*srcImage).width;
-    (*dstImage).height = (*srcImage).height;
-    (*dstImage).depth = (*srcImage).depth;
-    (*dstImage).yuvFormat = (*srcImage).yuvFormat;
-    (*dstImage).yuvRange = (*srcImage).yuvRange;
-    (*dstImage).yuvChromaSamplePosition = (*srcImage).yuvChromaSamplePosition;
-    (*dstImage).alphaPremultiplied = (*srcImage).alphaPremultiplied;
-    (*dstImage).colorPrimaries = (*srcImage).colorPrimaries;
-    (*dstImage).transferCharacteristics = (*srcImage).transferCharacteristics;
-    (*dstImage).matrixCoefficients = (*srcImage).matrixCoefficients;
-    (*dstImage).clli = (*srcImage).clli;
-    (*dstImage).transformFlags = (*srcImage).transformFlags;
-    (*dstImage).pasp = (*srcImage).pasp;
-    (*dstImage).clap = (*srcImage).clap;
-    (*dstImage).irot = (*srcImage).irot;
-    (*dstImage).imir = (*srcImage).imir;
-}
-pub unsafe fn avifImageCopySamples(
-    dstImage: *mut avifImage,
-    srcImage: *const avifImage,
-    planes: avifPlanesFlags,
-) {
-    let bytesPerPixel: usize = (if avifImageUsesU16(srcImage) != 0 {
-        2
-    } else {
-        1
-    }) as usize;
-    let skipColor: avifBool = (planes & AVIF_PLANES_YUV == 0) as i32;
-    let skipAlpha: avifBool = (planes & AVIF_PLANES_A == 0) as i32;
-    let mut c: i32 = AVIF_CHAN_Y as i32;
-    while c <= AVIF_CHAN_A as i32 {
-        let alpha: avifBool = (c == AVIF_CHAN_A as i32) as i32;
-        if !(skipColor != 0 && alpha == 0 || skipAlpha != 0 && alpha != 0) {
-            let planeWidth: u32 = avifImagePlaneWidth(srcImage, c);
-            let planeHeight: u32 = avifImagePlaneHeight(srcImage, c);
-            let mut srcRow: *const u8 = avifImagePlane(srcImage, c);
-            let mut dstRow: *mut u8 = avifImagePlane(dstImage, c);
-            let srcRowBytes: u32 = avifImagePlaneRowBytes(srcImage, c);
-            let dstRowBytes: u32 = avifImagePlaneRowBytes(dstImage, c);
-            if !srcRow.is_null() {
-                let planeWidthBytes: usize = (planeWidth as usize).wrapping_mul(bytesPerPixel);
-                let mut y: u32 = 0;
-                while y < planeHeight {
-                    memcpy(
-                        dstRow as *mut core::ffi::c_void,
-                        srcRow as *const core::ffi::c_void,
-                        planeWidthBytes,
-                    );
-                    // In a view, the row after the last one can be out of bounds.
-                    srcRow = srcRow.wrapping_add(srcRowBytes as usize);
-                    dstRow = dstRow.wrapping_add(dstRowBytes as usize);
-                    y = y.wrapping_add(1);
-                }
-            }
-        }
-        c += 1;
+        0 => c"OK",
+        2 => c"Invalid ftyp",
+        3 => c"No content",
+        4 => c"No YUV format selected",
+        5 => c"Reformat failed",
+        6 => c"Unsupported depth",
+        7 => c"Encoding of color planes failed",
+        8 => c"Encoding of alpha plane failed",
+        9 => c"BMFF parsing failed",
+        10 => c"Missing or empty image item",
+        11 => c"Decoding of color planes failed",
+        12 => c"Decoding of alpha plane failed",
+        13 => c"Color and alpha planes size mismatch",
+        14 => c"Plane sizes don't match ispe values",
+        15 => c"No codec available",
+        16 => c"No images remaining",
+        17 => c"Invalid Exif payload",
+        18 => c"Invalid image grid",
+        19 => c"Invalid codec-specific option",
+        20 => c"Truncated data",
+        21 => c"IO not set",
+        22 => c"IO Error",
+        23 => c"Waiting on IO",
+        24 => c"Invalid argument",
+        25 => c"Not implemented",
+        26 => c"Out of memory",
+        27 => c"Cannot change some setting during encoding",
+        28 => c"The image is incompatible with already encoded images",
+        29 => c"Internal error",
+        32 => c"Invalid tone mapped image item",
+        _ => c"Unknown Error",
     }
 }
-pub unsafe fn avifImageCopy(
-    dstImage: *mut avifImage,
-    srcImage: *const avifImage,
-    planes: avifPlanesFlags,
-) -> avifResult {
-    if core::ptr::eq(dstImage, srcImage) {
-        return AVIF_RESULT_INVALID_ARGUMENT;
-    }
-    avifImageFreePlanes(dstImage, AVIF_PLANES_ALL);
-    avifImageCopyNoAlloc(dstImage, srcImage);
-    let result__: avifResult =
-        avifImageSetProfileICC(dstImage, (*srcImage).icc.data, (*srcImage).icc.size);
-    if result__ != AVIF_RESULT_OK {
-        return result__;
-    }
-    let result___0: avifResult = avifRWDataSet(
-        &mut (*dstImage).exif,
-        (*srcImage).exif.data,
-        (*srcImage).exif.size,
-    );
-    if result___0 != AVIF_RESULT_OK {
-        return result___0;
-    }
-    let result___1: avifResult =
-        avifImageSetMetadataXMP(dstImage, (*srcImage).xmp.data, (*srcImage).xmp.size);
-    if result___1 != AVIF_RESULT_OK {
-        return result___1;
-    }
-    if planes & AVIF_PLANES_YUV != 0
-        && !((*srcImage).yuvPlanes[AVIF_CHAN_Y as i32 as usize]).is_null()
-    {
-        if (*srcImage).yuvFormat != AVIF_PIXEL_FORMAT_YUV400
-            && ((*srcImage).yuvPlanes[AVIF_CHAN_U as i32 as usize].is_null()
-                || (*srcImage).yuvPlanes[AVIF_CHAN_V as i32 as usize].is_null())
-        {
-            return AVIF_RESULT_INVALID_ARGUMENT;
-        }
-        let allocationResult: avifResult = avifImageAllocatePlanes(dstImage, AVIF_PLANES_YUV);
-        if allocationResult != AVIF_RESULT_OK {
-            return allocationResult;
-        }
-    }
-    if planes & AVIF_PLANES_A != 0 && !(*srcImage).alphaPlane.is_null() {
-        let allocationResult_0: avifResult = avifImageAllocatePlanes(dstImage, AVIF_PLANES_A);
-        if allocationResult_0 != AVIF_RESULT_OK {
-            return allocationResult_0;
-        }
-    }
-    avifImageCopySamples(dstImage, srcImage, planes);
-    AVIF_RESULT_OK
-}
-pub unsafe fn avifImageSetViewRect(
-    dstImage: *mut avifImage,
-    srcImage: *const avifImage,
-    rect: *const avifCropRect,
-) -> avifResult {
-    if core::ptr::eq(dstImage, srcImage) {
-        return AVIF_RESULT_INVALID_ARGUMENT;
-    }
-    let mut formatInfo: avifPixelFormatInfo = avifPixelFormatInfo {
-        monochrome: 0,
-        chromaShiftX: 0,
-        chromaShiftY: 0,
-    };
-    avifGetPixelFormatInfo((*srcImage).yuvFormat, &mut formatInfo);
-    if (*rect).width > (*srcImage).width
-        || (*rect).height > (*srcImage).height
-        || (*rect).x > (*srcImage).width.wrapping_sub((*rect).width)
-        || (*rect).y > (*srcImage).height.wrapping_sub((*rect).height)
-    {
-        return AVIF_RESULT_INVALID_ARGUMENT;
-    }
-    if formatInfo.monochrome == 0
-        && ((*rect).x & formatInfo.chromaShiftX as u32 != 0
-            || (*rect).y & formatInfo.chromaShiftY as u32 != 0)
-    {
-        return AVIF_RESULT_INVALID_ARGUMENT;
-    }
-    avifImageFreePlanes(dstImage, AVIF_PLANES_ALL);
-    avifImageCopyNoAlloc(dstImage, srcImage);
-    (*dstImage).width = (*rect).width;
-    (*dstImage).height = (*rect).height;
-    let pixelBytes: u32 = (if (*srcImage).depth > 8 { 2 } else { 1 }) as u32;
-    if !((*srcImage).yuvPlanes[AVIF_CHAN_Y as i32 as usize]).is_null() {
-        let mut yuvPlane: i32 = AVIF_CHAN_Y as i32;
-        while yuvPlane <= AVIF_CHAN_V as i32 {
-            if (*srcImage).yuvRowBytes[yuvPlane as usize] != 0 {
-                let planeX: usize = (if yuvPlane == AVIF_CHAN_Y as i32 {
-                    (*rect).x
-                } else {
-                    (*rect).x >> formatInfo.chromaShiftX
-                }) as usize;
-                let planeY: usize = (if yuvPlane == AVIF_CHAN_Y as i32 {
-                    (*rect).y
-                } else {
-                    (*rect).y >> formatInfo.chromaShiftY
-                }) as usize;
-                (*dstImage).yuvPlanes[yuvPlane as usize] = ((*srcImage).yuvPlanes
-                    [yuvPlane as usize])
-                    .add(planeY.wrapping_mul((*srcImage).yuvRowBytes[yuvPlane as usize] as usize))
-                    .add(planeX.wrapping_mul(pixelBytes as usize));
-                (*dstImage).yuvRowBytes[yuvPlane as usize] =
-                    (*srcImage).yuvRowBytes[yuvPlane as usize];
-            }
-            yuvPlane += 1;
-        }
-    }
-    if !(*srcImage).alphaPlane.is_null() {
-        (*dstImage).alphaPlane = (*srcImage)
-            .alphaPlane
-            .add(((*rect).y as usize).wrapping_mul((*srcImage).alphaRowBytes as usize))
-            .add(((*rect).x as usize).wrapping_mul(pixelBytes as usize));
-        (*dstImage).alphaRowBytes = (*srcImage).alphaRowBytes;
-    }
-    AVIF_RESULT_OK
-}
-pub unsafe fn avifImageDestroy(image: *mut avifImage) {
-    avifImageFreePlanes(image, AVIF_PLANES_ALL);
-    avifRWDataFree(&mut (*image).icc);
-    avifRWDataFree(&mut (*image).exif);
-    avifRWDataFree(&mut (*image).xmp);
-    avifFree(image as *mut core::ffi::c_void);
-}
-pub unsafe fn avifImageSetProfileICC(
-    image: *mut avifImage,
-    icc: *const u8,
-    iccSize: usize,
-) -> avifResult {
-    avifRWDataSet(&mut (*image).icc, icc, iccSize)
-}
-pub unsafe fn avifImageExtractExifOrientationToIrotImir(image: *mut avifImage) -> avifResult {
-    // SAFETY: the pointer is valid. The payload is not part of the image
-    // structure, and nothing writes to it.
-    let (exif, image) = unsafe {
-        (
-            slice_from_raw((*image).exif.data, (*image).exif.size),
-            &mut *image,
-        )
-    };
-    match exif::orientation_offset(exif) {
-        Ok(offset) => {
-            exif::set_orientation(image, offset.map(|offset| exif[offset]));
-            AVIF_RESULT_OK
-        }
-        Err(InvalidExif) => AVIF_RESULT_INVALID_EXIF_PAYLOAD,
-    }
-}
-
-pub unsafe fn avifImageSetMetadataExif(
-    image: *mut avifImage,
-    exif: *const u8,
-    exifSize: usize,
-) -> avifResult {
-    // SAFETY: the pointers are valid.
-    unsafe {
-        let result = avifRWDataSet(&mut (*image).exif, exif, exifSize);
-        if result == AVIF_RESULT_OK {
-            // Exif without a valid orientation is no error.
-            avifImageExtractExifOrientationToIrotImir(image);
-        }
-        result
-    }
-}
-pub unsafe fn avifImageSetMetadataXMP(
-    image: *mut avifImage,
-    xmp: *const u8,
-    xmpSize: usize,
-) -> avifResult {
-    avifRWDataSet(&mut (*image).xmp, xmp, xmpSize)
-}
-/// Allocates the planes that are not there yet. Unlike in C, their samples are zero.
-pub unsafe fn avifImageAllocatePlanes(
-    image: *mut avifImage,
-    planes: avifPlanesFlags,
-) -> avifResult {
-    if (*image).width == 0 || (*image).height == 0 || (*image).depth == 0 || (*image).depth > 16 {
-        return AVIF_RESULT_INVALID_ARGUMENT;
-    }
-    let channelSize: u32 = (if avifImageUsesU16(image) != 0 { 2 } else { 1 }) as u32;
-    if (*image).width > u32::MAX.wrapping_div(channelSize) {
-        return AVIF_RESULT_INVALID_ARGUMENT;
-    }
-    let fullRowBytes: u32 = channelSize.wrapping_mul((*image).width);
-    if (*image).height as isize > isize::MAX / fullRowBytes as isize {
-        return AVIF_RESULT_INVALID_ARGUMENT;
-    }
-    let fullSize: usize = (fullRowBytes as usize).wrapping_mul((*image).height as usize);
-    if planes & AVIF_PLANES_YUV != 0 && (*image).yuvFormat != AVIF_PIXEL_FORMAT_NONE {
-        let mut info: avifPixelFormatInfo = avifPixelFormatInfo {
-            monochrome: 0,
-            chromaShiftX: 0,
-            chromaShiftY: 0,
-        };
-        avifGetPixelFormatInfo((*image).yuvFormat, &mut info);
-        (*image).imageOwnsYUVPlanes = AVIF_TRUE;
-        if (*image).yuvPlanes[AVIF_CHAN_Y as i32 as usize].is_null() {
-            (*image).yuvPlanes[AVIF_CHAN_Y as i32 as usize] = avifCalloc(1, fullSize) as *mut u8;
-            if (*image).yuvPlanes[AVIF_CHAN_Y as i32 as usize].is_null() {
-                return AVIF_RESULT_OUT_OF_MEMORY;
-            }
-            (*image).yuvRowBytes[AVIF_CHAN_Y as i32 as usize] = fullRowBytes;
-        }
-        if info.monochrome == 0 {
-            let shiftedW: u32 = (((*image).width as u64).wrapping_add(info.chromaShiftX as u64)
-                >> info.chromaShiftX) as u32;
-            let shiftedH: u32 = (((*image).height as u64).wrapping_add(info.chromaShiftY as u64)
-                >> info.chromaShiftY) as u32;
-            let uvRowBytes: u32 = channelSize.wrapping_mul(shiftedW);
-            let uvSize: usize = (uvRowBytes as usize).wrapping_mul(shiftedH as usize);
-            let mut uvPlane: i32 = AVIF_CHAN_U as i32;
-            while uvPlane <= AVIF_CHAN_V as i32 {
-                if (*image).yuvPlanes[uvPlane as usize].is_null() {
-                    (*image).yuvPlanes[uvPlane as usize] = avifCalloc(1, uvSize) as *mut u8;
-                    if (*image).yuvPlanes[uvPlane as usize].is_null() {
-                        return AVIF_RESULT_OUT_OF_MEMORY;
-                    }
-                    (*image).yuvRowBytes[uvPlane as usize] = uvRowBytes;
-                }
-                uvPlane += 1;
-            }
-        }
-    }
-    if planes & AVIF_PLANES_A != 0 {
-        (*image).imageOwnsAlphaPlane = AVIF_TRUE;
-        if (*image).alphaPlane.is_null() {
-            (*image).alphaPlane = avifCalloc(1, fullSize) as *mut u8;
-            if (*image).alphaPlane.is_null() {
-                return AVIF_RESULT_OUT_OF_MEMORY;
-            }
-            (*image).alphaRowBytes = fullRowBytes;
-        }
-    }
-    AVIF_RESULT_OK
-}
-pub unsafe fn avifImageFreePlanes(image: *mut avifImage, planes: avifPlanesFlags) {
-    if planes & AVIF_PLANES_YUV != 0 && (*image).yuvFormat != AVIF_PIXEL_FORMAT_NONE {
-        if (*image).imageOwnsYUVPlanes != 0 {
-            avifFree((*image).yuvPlanes[AVIF_CHAN_Y as i32 as usize] as *mut core::ffi::c_void);
-            avifFree((*image).yuvPlanes[AVIF_CHAN_U as i32 as usize] as *mut core::ffi::c_void);
-            avifFree((*image).yuvPlanes[AVIF_CHAN_V as i32 as usize] as *mut core::ffi::c_void);
-        }
-        (*image).yuvPlanes[AVIF_CHAN_Y as i32 as usize] = core::ptr::null_mut();
-        (*image).yuvRowBytes[AVIF_CHAN_Y as i32 as usize] = 0;
-        (*image).yuvPlanes[AVIF_CHAN_U as i32 as usize] = core::ptr::null_mut();
-        (*image).yuvRowBytes[AVIF_CHAN_U as i32 as usize] = 0;
-        (*image).yuvPlanes[AVIF_CHAN_V as i32 as usize] = core::ptr::null_mut();
-        (*image).yuvRowBytes[AVIF_CHAN_V as i32 as usize] = 0;
-        (*image).imageOwnsYUVPlanes = AVIF_FALSE;
-    }
-    if planes & AVIF_PLANES_A != 0 {
-        if (*image).imageOwnsAlphaPlane != 0 {
-            avifFree((*image).alphaPlane as *mut core::ffi::c_void);
-        }
-        (*image).alphaPlane = core::ptr::null_mut();
-        (*image).alphaRowBytes = 0;
-        (*image).imageOwnsAlphaPlane = AVIF_FALSE;
-    }
-}
-pub unsafe fn avifImageStealPlanes(
-    dstImage: *mut avifImage,
-    srcImage: *mut avifImage,
-    planes: avifPlanesFlags,
-) {
-    avifImageFreePlanes(dstImage, planes);
-    if planes & AVIF_PLANES_YUV != 0 {
-        (*dstImage).yuvPlanes[AVIF_CHAN_Y as i32 as usize] =
-            (*srcImage).yuvPlanes[AVIF_CHAN_Y as i32 as usize];
-        (*dstImage).yuvRowBytes[AVIF_CHAN_Y as i32 as usize] =
-            (*srcImage).yuvRowBytes[AVIF_CHAN_Y as i32 as usize];
-        (*dstImage).yuvPlanes[AVIF_CHAN_U as i32 as usize] =
-            (*srcImage).yuvPlanes[AVIF_CHAN_U as i32 as usize];
-        (*dstImage).yuvRowBytes[AVIF_CHAN_U as i32 as usize] =
-            (*srcImage).yuvRowBytes[AVIF_CHAN_U as i32 as usize];
-        (*dstImage).yuvPlanes[AVIF_CHAN_V as i32 as usize] =
-            (*srcImage).yuvPlanes[AVIF_CHAN_V as i32 as usize];
-        (*dstImage).yuvRowBytes[AVIF_CHAN_V as i32 as usize] =
-            (*srcImage).yuvRowBytes[AVIF_CHAN_V as i32 as usize];
-        (*srcImage).yuvPlanes[AVIF_CHAN_Y as i32 as usize] = core::ptr::null_mut();
-        (*srcImage).yuvRowBytes[AVIF_CHAN_Y as i32 as usize] = 0;
-        (*srcImage).yuvPlanes[AVIF_CHAN_U as i32 as usize] = core::ptr::null_mut();
-        (*srcImage).yuvRowBytes[AVIF_CHAN_U as i32 as usize] = 0;
-        (*srcImage).yuvPlanes[AVIF_CHAN_V as i32 as usize] = core::ptr::null_mut();
-        (*srcImage).yuvRowBytes[AVIF_CHAN_V as i32 as usize] = 0;
-        (*dstImage).yuvFormat = (*srcImage).yuvFormat;
-        (*dstImage).imageOwnsYUVPlanes = (*srcImage).imageOwnsYUVPlanes;
-        (*srcImage).imageOwnsYUVPlanes = AVIF_FALSE;
-    }
-    if planes & AVIF_PLANES_A != 0 {
-        (*dstImage).alphaPlane = (*srcImage).alphaPlane;
-        (*dstImage).alphaRowBytes = (*srcImage).alphaRowBytes;
-        (*srcImage).alphaPlane = core::ptr::null_mut();
-        (*srcImage).alphaRowBytes = 0;
-        (*dstImage).imageOwnsAlphaPlane = (*srcImage).imageOwnsAlphaPlane;
-        (*srcImage).imageOwnsAlphaPlane = AVIF_FALSE;
-    }
-}
-pub unsafe fn avifImageUsesU16(image: *const avifImage) -> avifBool {
-    ((*image).depth > 8) as i32
-}
-pub unsafe fn avifImageIsOpaque(image: *const avifImage) -> avifBool {
-    if (*image).alphaPlane.is_null() {
-        return AVIF_TRUE;
-    }
-    let opaqueValue: u32 = ((1_u32) << (*image).depth).wrapping_sub(1_u32);
-    let mut row: *const u8 = (*image).alphaPlane;
-    let mut y: u32 = 0;
-    while y < (*image).height {
-        if avifImageUsesU16(image) != 0 {
-            let row16: *const u16 = row as *const u16;
-            let mut x: u32 = 0;
-            while x < (*image).width {
-                if *row16.offset(x as isize) as u32 != opaqueValue {
-                    return AVIF_FALSE;
-                }
-                x = x.wrapping_add(1);
-            }
-        } else {
-            let mut x_0: u32 = 0;
-            while x_0 < (*image).width {
-                if *row.offset(x_0 as isize) as u32 != opaqueValue {
-                    return AVIF_FALSE;
-                }
-                x_0 = x_0.wrapping_add(1);
-            }
-        }
-        row = row.offset((*image).alphaRowBytes as isize);
-        y = y.wrapping_add(1);
-    }
-    AVIF_TRUE
-}
-pub unsafe fn avifImagePlane(image: *const avifImage, channel: i32) -> *mut u8 {
-    if channel == AVIF_CHAN_Y as i32
-        || channel == AVIF_CHAN_U as i32
-        || channel == AVIF_CHAN_V as i32
-    {
-        return (*image).yuvPlanes[channel as usize];
-    }
-    if channel == AVIF_CHAN_A as i32 {
-        return (*image).alphaPlane;
-    }
-    core::ptr::null_mut()
-}
-pub unsafe fn avifImagePlaneRowBytes(image: *const avifImage, channel: i32) -> u32 {
-    if channel == AVIF_CHAN_Y as i32
-        || channel == AVIF_CHAN_U as i32
-        || channel == AVIF_CHAN_V as i32
-    {
-        return (*image).yuvRowBytes[channel as usize];
-    }
-    if channel == AVIF_CHAN_A as i32 {
-        return (*image).alphaRowBytes;
-    }
-    0
-}
+#[cfg(feature = "codec-aom-encode")]
 pub unsafe fn avifImagePlaneWidth(image: *const avifImage, channel: i32) -> u32 {
     if channel == AVIF_CHAN_Y as i32 {
         return (*image).width;
@@ -572,6 +104,7 @@ pub unsafe fn avifImagePlaneWidth(image: *const avifImage, channel: i32) -> u32 
     }
     0
 }
+#[cfg(feature = "codec-aom-encode")]
 pub unsafe fn avifImagePlaneHeight(image: *const avifImage, channel: i32) -> u32 {
     if channel == AVIF_CHAN_Y as i32 {
         return (*image).height;
@@ -593,70 +126,6 @@ pub unsafe fn avifImagePlaneHeight(image: *const avifImage, channel: i32) -> u32
         return (*image).height;
     }
     0
-}
-impl avifImage {
-    /// The layout and the address of each plane that `selection` names.
-    fn plane_addresses(&self, selection: avifPlanesFlags) -> Planes<(PlaneLayout, *mut u8)> {
-        [AVIF_CHAN_Y, AVIF_CHAN_U, AVIF_CHAN_V, AVIF_CHAN_A].map(|channel| {
-            let flag = if channel == AVIF_CHAN_A {
-                AVIF_PLANES_A
-            } else {
-                AVIF_PLANES_YUV
-            };
-            if selection & flag == 0 {
-                return None;
-            }
-            let channel = channel as i32;
-            // SAFETY: the functions only read the fields of `self`.
-            unsafe {
-                let layout = PlaneLayout {
-                    width: avifImagePlaneWidth(self, channel) as usize,
-                    height: avifImagePlaneHeight(self, channel) as usize,
-                    row_bytes: avifImagePlaneRowBytes(self, channel) as usize,
-                    depth: self.depth,
-                };
-                Some((layout, avifImagePlane(self, channel)))
-            }
-        })
-    }
-
-    /// The planes that `selection` names, for a safe module that writes them.
-    ///
-    /// # Safety
-    ///
-    /// As for [`OutputPlane::new`], for each selected plane.
-    pub(crate) unsafe fn output_planes<'a>(
-        &self,
-        selection: avifPlanesFlags,
-    ) -> Planes<OutputPlane<'a>> {
-        self.plane_addresses(selection).map(|plane| {
-            // SAFETY: the caller guarantees it.
-            plane.map(|(layout, data)| unsafe { OutputPlane::new(layout, data) })
-        })
-    }
-
-    /// The planes that `selection` names, for a safe module that reads them.
-    ///
-    /// # Safety
-    ///
-    /// As for [`InputPlane::new`], for each selected plane.
-    pub(crate) unsafe fn input_planes<'a>(
-        &self,
-        selection: avifPlanesFlags,
-    ) -> Planes<InputPlane<'a>> {
-        self.plane_addresses(selection).map(|plane| {
-            // SAFETY: the caller guarantees it.
-            plane.map(|(layout, data)| unsafe { InputPlane::new(layout, data) })
-        })
-    }
-}
-pub unsafe fn avifDimensionsTooLarge(
-    width: u32,
-    height: u32,
-    imageSizeLimit: u32,
-    imageDimensionLimit: u32,
-) -> avifBool {
-    dimensions_too_large(width, height, imageSizeLimit, imageDimensionLimit).into()
 }
 /// Whether an image exceeds one of the limits. A limit of zero is no limit. The height
 /// must not be zero.
@@ -898,40 +367,6 @@ pub unsafe fn avifCropRectFromCleanApertureBox(
     (*cropRect).width = clapW as u32;
     (*cropRect).height = clapH as u32;
     avifCropRectIsValid(cropRect, imageW, imageH, diag)
-}
-pub unsafe fn avifAreGridDimensionsValid(
-    yuvFormat: avifPixelFormat,
-    imageW: u32,
-    imageH: u32,
-    tileW: u32,
-    tileH: u32,
-    diag: *mut avifDiagnostics,
-) -> avifBool {
-    if tileW < 64 || tileH < 64 {
-        avifDiagnosticsPrintf(
-            diag,
-            c"Grid image tile width (%u) or height (%u) cannot be smaller than 64. See MIAF (ISO/IEC 23000-22:2019), Section 7.3.11.4.2".as_ptr(),
-            tileW,
-            tileH,
-        );
-        return AVIF_FALSE;
-    }
-    if (yuvFormat == AVIF_PIXEL_FORMAT_YUV420 || yuvFormat == AVIF_PIXEL_FORMAT_YUV422)
-        && (imageW.wrapping_rem(2) != 0 || tileW.wrapping_rem(2) != 0)
-        || yuvFormat == AVIF_PIXEL_FORMAT_YUV420
-            && (imageH.wrapping_rem(2) != 0 || tileH.wrapping_rem(2) != 0)
-    {
-        avifDiagnosticsPrintf(
-            diag,
-            c"Grid image width (%u) or height (%u) or tile width (%u) or height (%u) shall be even if chroma is subsampled in that dimension. See MIAF (ISO/IEC 23000-22:2019), Section 7.3.11.4.2".as_ptr(),
-            imageW,
-            imageH,
-            tileW,
-            tileH,
-        );
-        return AVIF_FALSE;
-    }
-    AVIF_TRUE
 }
 unsafe fn avifStrdup(str: *const core::ffi::c_char) -> *mut core::ffi::c_char {
     let len: usize = strlen(str);

@@ -97,7 +97,6 @@ mod reformat;
 mod reformat_libsharpyuv;
 mod reformat_libyuv;
 mod scale;
-mod source;
 mod stream;
 mod tiles;
 mod tracks;

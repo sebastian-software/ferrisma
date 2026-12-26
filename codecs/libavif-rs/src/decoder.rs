@@ -11,15 +11,14 @@
 
 #![warn(nonstandard_style, unused, unsafe_op_in_unsafe_fn, clippy::all)]
 
-use core::mem;
-
 use crate::avif::avifCropRectFromCleanApertureBox;
 use crate::boxes::{self, Brand, ColourInformation, Nclx, Properties};
 use crate::codec::Limits;
 use crate::exif::tiff_header_offset;
-use crate::image::{Image, ImageBox, Transforms};
+use crate::image::{Image, Transforms};
 use crate::input::{Input, Sample, SharedDiagnostics};
 use crate::items::{self, AlphaItem, Item, ItemSamples, Meta};
+use crate::mem::try_box;
 use crate::obu::parse_sequence_header;
 use crate::tiles::{is_alpha, Grid, Tile, Tiles};
 use crate::tracks::{self, SampleTable, Track};
@@ -131,33 +130,17 @@ impl Shared {
     }
 
     pub fn image(&mut self) -> Result<&mut Image, avifResult> {
-        // SAFETY: `Decoder::from_raw` guarantees it.
-        let image = unsafe { (*self.0).image };
-        if image.is_null() {
-            return Err(AVIF_RESULT_INTERNAL_ERROR);
-        }
-        // SAFETY: the image belongs to the decoder. A caller must not change it.
-        Ok(unsafe { Image::from_raw(image) })
+        // SAFETY: `Decoder::from_raw` guarantees it. Nothing else in `Decoder` points to it.
+        let image = unsafe { &mut (*self.0).image };
+        image.as_deref_mut().ok_or(AVIF_RESULT_INTERNAL_ERROR)
     }
 
     /// Replaces the image with an empty one.
-    fn reset_image(&mut self) -> Result<&mut Image, avifResult> {
-        // SAFETY: the image belongs to the decoder.
-        unsafe {
-            destroy_image(mem::replace(&mut (*self.0).image, core::ptr::null_mut()));
-            (*self.0).image = ImageBox::empty()?.into_raw();
-        }
-        self.image()
-    }
-}
-
-/// # Safety
-///
-/// Unless `image` is null, it must belong to the caller.
-pub(crate) unsafe fn destroy_image(image: *mut avifImage) {
-    if !image.is_null() {
-        // SAFETY: the caller guarantees it.
-        unsafe { crate::avif::avifImageDestroy(image) };
+    fn reset_image(&mut self) -> Result<(), avifResult> {
+        // SAFETY: as for `image`.
+        let image = unsafe { &mut (*self.0).image };
+        *image = Some(try_box(Image::default()).ok_or(AVIF_RESULT_OUT_OF_MEMORY)?);
+        Ok(())
     }
 }
 
@@ -411,15 +394,15 @@ impl<'a> Decoder<'a> {
         let image = self.shared.image()?;
         let (signaling, result) = color_signaling(color);
         if let Some(signaling) = signaling {
-            image.set_color(signaling);
+            image.set_color(*signaling);
         }
         let has_color = signaling.is_some();
         let transforms = Transforms::new(color);
         if result.is_ok() {
             if let Some(level) = color.content_light_level() {
-                image.set_content_light_level(*level);
+                image.content_light_level = *level;
             }
-            image.set_transforms(&transforms);
+            image.add_transforms(&transforms);
         }
         let alpha = match places.alpha {
             Some(alpha) => Some(Transforms::new(alpha.properties(self.data)?)),
@@ -460,7 +443,7 @@ impl<'a> Decoder<'a> {
             unsafe { sample.read(meta, &mut self.input, size, &mut self.diag)? };
             if let Some(header) = parse_sequence_header(sample.data.as_slice(), tile.codec_type) {
                 *has_color = true;
-                self.shared.image()?.set_color(&Nclx {
+                self.shared.image()?.set_color(Nclx {
                     primaries: header.colorPrimaries,
                     transfer: header.transferCharacteristics,
                     matrix: header.matrixCoefficients,

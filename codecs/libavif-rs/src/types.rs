@@ -8,6 +8,7 @@
 
 use crate::decoder::DecoderData;
 use crate::encoder::EncoderData;
+use crate::image::Image;
 
 // ---- avif.h ----
 
@@ -24,7 +25,6 @@ pub const AVIF_QUALITY_LOSSLESS: i32 = 100;
 pub const AVIF_QUANTIZER_LOSSLESS: i32 = 0;
 pub const AVIF_QUANTIZER_BEST_QUALITY: i32 = 0;
 pub const AVIF_QUANTIZER_WORST_QUALITY: i32 = 63;
-pub const AVIF_PLANE_COUNT_YUV: i32 = 3;
 pub const AVIF_SPEED_DEFAULT: i32 = -1;
 pub const AVIF_REPETITION_COUNT_INFINITE: i32 = -1;
 pub const AVIF_REPETITION_COUNT_UNKNOWN: i32 = -2;
@@ -40,6 +40,8 @@ pub type avifPlanesFlags = u32;
 
 pub type avifChannelIndex = u32;
 
+/// The planes of an [`Image`], for the code that still has its form from C. They belong to
+/// the image or to a codec.
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifImage {
@@ -51,28 +53,18 @@ pub struct avifImage {
     pub yuvChromaSamplePosition: avifChromaSamplePosition,
     pub yuvPlanes: [*mut u8; 3],
     pub yuvRowBytes: [u32; 3],
-    pub imageOwnsYUVPlanes: avifBool,
     pub alphaPlane: *mut u8,
     pub alphaRowBytes: u32,
-    pub imageOwnsAlphaPlane: avifBool,
     pub alphaPremultiplied: avifBool,
-    pub icc: avifRWData,
     pub colorPrimaries: avifColorPrimaries,
     pub transferCharacteristics: avifTransferCharacteristics,
     pub matrixCoefficients: avifMatrixCoefficients,
-    pub clli: avifContentLightLevelInformationBox,
-    pub transformFlags: avifTransformFlags,
-    pub pasp: avifPixelAspectRatioBox,
-    pub clap: avifCleanApertureBox,
-    pub irot: avifImageRotation,
-    pub imir: avifImageMirror,
-    pub exif: avifRWData,
-    pub xmp: avifRWData,
 }
 
 pub const AVIF_CHAN_Y: avifChannelIndex = 0;
 pub const AVIF_CHAN_U: avifChannelIndex = 1;
 pub const AVIF_CHAN_V: avifChannelIndex = 2;
+#[cfg(feature = "codec-aom-encode")]
 pub const AVIF_CHAN_A: avifChannelIndex = 3;
 
 pub type avifResult = u32;
@@ -111,8 +103,6 @@ pub struct avifIO {
     pub data: *mut core::ffi::c_void,
 }
 
-#[derive(Copy, Clone)]
-#[repr(C)]
 pub struct avifDecoder {
     pub codecChoice: avifCodecChoice,
     pub maxThreads: i32,
@@ -125,7 +115,8 @@ pub struct avifDecoder {
     pub imageDimensionLimit: u32,
     pub imageCountLimit: u32,
     pub strictFlags: avifStrictFlags,
-    pub image: *mut avifImage,
+    #[allow(private_interfaces)] // As for `data`.
+    pub image: Option<Box<Image>>,
     pub imageIndex: i32,
     pub imageCount: i32,
     pub progressiveState: avifProgressiveState,
@@ -290,8 +281,6 @@ pub const AVIF_TRANSFORM_PASP: avifTransformFlag = 1;
 pub const AVIF_TRANSFORM_CLAP: avifTransformFlag = 2;
 pub const AVIF_TRANSFORM_IROT: avifTransformFlag = 4;
 pub const AVIF_TRANSFORM_IMIR: avifTransformFlag = 8;
-
-pub type avifTransformFlags = u32;
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 #[repr(C)]
