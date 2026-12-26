@@ -22,7 +22,7 @@ use crate::reformat::YuvModel;
 use crate::rgb::{RgbRef, Samples};
 use crate::types::*;
 
-/// Writes the planes Y, U and V of an image with this header. They have no padding.
+/// Writes the planes Y, U and V of a 4:2:0 image with this header. They have no padding.
 pub(crate) fn convert(
     rgb: &RgbRef,
     header: &Header,
@@ -40,17 +40,28 @@ pub(crate) fn convert(
     let (width, height) = header.size();
     let [y, u, v] = planes;
     let sizes = [Channel::Y, Channel::U, Channel::V].map(|channel| header.plane_size(channel));
-    let has_all_samples = [&*y, &*u, &*v]
-        .into_iter()
-        .zip(sizes)
-        .all(|(plane, (width, height))| plane.len() >= width as usize * height as usize)
-        && len >= rgb.stride * height as usize
-        && rgb.stride >= rgb.header.row_samples();
-    if rgb.header.size() != header.size() || !has_all_samples {
+    let has_len = |len: usize, stride: usize, height: u32| {
+        let needed = stride.checked_mul(height as usize);
+        needed.is_some_and(|needed| len >= needed)
+    };
+    let is_plane = |(plane, (width, height)): (&SamplesMut, (u32, u32))| {
+        matches!(plane, SamplesMut::U16(_)) == (header.depth > 8)
+            && has_len(plane.len(), width as usize, height)
+    };
+    let is_valid = header.format == AVIF_PIXEL_FORMAT_YUV420
+        && matches!(header.depth, 8 | 10 | 12)
+        && [&*y, &*u, &*v].into_iter().zip(sizes).all(is_plane)
+        && rgb.header.size() == header.size()
+        && width != 0
+        && height != 0
+        && (sample_bytes == 2) == (rgb.header.depth > 8)
+        && rgb.stride >= rgb.header.row_samples()
+        && has_len(len, rgb.stride, height);
+    if !is_valid {
         return Err(INTERNAL_ERROR);
     }
     let to_int = |value: usize| c_int::try_from(value).map_err(|_| AVIF_RESULT_NOT_IMPLEMENTED);
-    let rgb_stride = to_int(rgb.stride * sample_bytes)?;
+    let rgb_stride = to_int(rgb.stride.saturating_mul(sample_bytes))?;
     let y_stride = to_int(width as usize * header.sample_bytes())?;
     let uv_stride = to_int(sizes[1].0 as usize * header.sample_bytes())?;
     let (width, height) = (to_int(width as usize)?, to_int(height as usize)?);
@@ -83,8 +94,8 @@ pub(crate) fn convert(
     if header.color.transfer != AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED {
         options.transfer_type = SharpYuvTransferFunctionType::from(header.color.transfer);
     }
-    // SAFETY: the pointers and strides are those of the samples, and the checks above make sure
-    // that all rows are there. Samples of more than 8 bits are aligned.
+    // SAFETY: the pointers and strides are those of the samples. The checks above make sure that
+    // no size is zero, that all rows are there, and that the type of the samples has the depth.
     let is_converted = unsafe {
         let color = |position: usize| samples.add(position * sample_bytes).cast::<c_void>();
         SharpYuvConvertWithOptions(
@@ -109,5 +120,62 @@ pub(crate) fn convert(
     match is_converted {
         0 => Err(AVIF_RESULT_REFORMAT_FAILED),
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::image::Image;
+    use crate::rgb::{ChromaDownsampling, ChromaUpsampling, RgbFormat, RgbHeader};
+
+    #[test]
+    fn samples_have_to_match_the_header() {
+        const REFUSED: Result<(), avifResult> = Err(AVIF_RESULT_INTERNAL_ERROR);
+
+        // Converts gray pixels with 8 bits. All planes have the space for a 4:2:0 image.
+        let convert = |size: (u32, u32), depth, format, rgb_depth, stride| {
+            let image = Image::new(size.0, size.1, depth, format);
+            let gray = Image::new(1, 1, 8, AVIF_PIXEL_FORMAT_YUV400);
+            let rgb = RgbRef {
+                header: RgbHeader {
+                    width: size.0,
+                    height: size.1,
+                    depth: rgb_depth,
+                    format: RgbFormat::Rgb,
+                    upsampling: ChromaUpsampling::Automatic,
+                    downsampling: ChromaDownsampling::SharpYuv,
+                    ignore_alpha: false,
+                    is_premultiplied: false,
+                    is_float: false,
+                    max_threads: 1,
+                },
+                samples: Samples::U8(&[100; 12]),
+                stride,
+            };
+            let (y, u, v) = (&mut [0; 4], &mut [0; 1], &mut [0; 1]);
+            convert(
+                &rgb,
+                &image,
+                &YuvModel::of_image(&gray).unwrap(),
+                [
+                    &mut SamplesMut::U8(y),
+                    &mut SamplesMut::U8(u),
+                    &mut SamplesMut::U8(v),
+                ],
+            )
+        };
+        const YUV420: avifPixelFormat = AVIF_PIXEL_FORMAT_YUV420;
+        assert_eq!(convert((2, 2), 8, YUV420, 8, 6), Ok(()));
+        assert_eq!(convert((2, 2), 10, YUV420, 8, 6), REFUSED);
+        assert_eq!(convert((2, 2), 8, YUV420, 10, 6), REFUSED);
+        assert_eq!(convert((0, 2), 8, YUV420, 8, 6), REFUSED);
+        assert_eq!(convert((2, 0), 8, YUV420, 8, 6), REFUSED);
+        assert_eq!(convert((2, 2), 8, YUV420, 8, 5), REFUSED);
+        assert_eq!(convert((2, 2), 8, YUV420, 8, 1 << 63), REFUSED);
+        assert_eq!(convert((4, 2), 8, YUV420, 8, 12), REFUSED);
+        for format in [AVIF_PIXEL_FORMAT_YUV400, AVIF_PIXEL_FORMAT_YUV444] {
+            assert_eq!(convert((2, 2), 8, format, 8, 6), REFUSED);
+        }
     }
 }

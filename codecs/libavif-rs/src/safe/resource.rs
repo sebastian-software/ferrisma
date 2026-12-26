@@ -88,10 +88,7 @@ mod tests {
     use std::ffi::c_char;
     use std::ptr::NonNull;
 
-    use super::super::{Channel, RgbFormat, RgbImage};
-    use super::super::{
-        Cicp, CodecChoice, Decoder, Image, MatrixCoefficients, PixelFormat, Planes,
-    };
+    use super::super::{CodecChoice, Decoder};
     use super::*;
 
     const COLOR: &[u8] =

@@ -177,7 +177,7 @@ impl<'a> RgbImage<'a> {
     }
 
     /// Wrap an immutably borrowed `u16` pixel slice for high-bit-depth
-    /// (`10`, `12`, or `16`) RGB-to-YUV input (or `Rgb565` at depth 8).
+    /// (`10`, `12`, or `16`) RGB-to-YUV input.
     pub fn from_borrowed_u16(
         width: u32,
         height: u32,
@@ -191,8 +191,8 @@ impl<'a> RgbImage<'a> {
     }
 
     /// Wrap a mutably borrowed `u16` pixel slice for high-bit-depth (`10`,
-    /// `12`, or `16`) YUV-to-RGB output or RGB-to-YUV input (or `Rgb565` at
-    /// depth 8).
+    /// `12`, or `16`) YUV-to-RGB output or RGB-to-YUV input, or for output as
+    /// `Rgb565` at depth 8.
     pub fn from_borrowed_u16_mut(
         width: u32,
         height: u32,
