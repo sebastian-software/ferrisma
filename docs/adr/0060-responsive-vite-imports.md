@@ -1,10 +1,10 @@
-# ADR-0059: Responsive Vite imports through the build worker
+# ADR-0060: Responsive Vite imports through the build worker
 
 - **Status:** Accepted
 - **Date:** 2026-12-27
 - **Last reviewed:** 2026-12-27
 - **Supersedes:** None
-- **Related:** ADR-0042, ADR-0058, #744, #746
+- **Related:** ADR-0042, ADR-0058, ADR-0059, #744, #746
 
 ## Context
 
