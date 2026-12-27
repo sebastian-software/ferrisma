@@ -138,3 +138,32 @@ fn refuses_a_relative_cache_or_invalid_request_without_writing() {
     assert!(!invoke(Some(temp.path()), &bad).status.success());
     assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
 }
+
+#[test]
+#[cfg(unix)]
+fn refuses_linked_cache_directories_and_entries() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let dir = Some(temp.path());
+    let entries = temp.path().join("responsive-v1");
+    symlink(outside.path(), &entries).unwrap();
+    let denied = invoke(dir, &request());
+    assert!(!denied.status.success() && denied.stdout.is_empty());
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+
+    std::fs::remove_file(&entries).unwrap();
+    run(dir, &request());
+    let path = std::fs::read_dir(&entries)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let original = outside.path().join("record");
+    std::fs::rename(&path, &original).unwrap();
+    symlink(&original, &path).unwrap();
+    let denied = invoke(dir, &request());
+    assert!(!denied.status.success() && denied.stdout.is_empty());
+    assert!(path.is_symlink());
+}
