@@ -1,62 +1,37 @@
 // Copyright © 2018, VideoLAN and dav1d authors
 // Copyright © 2026, Sebastian Software GmbH
 // SPDX-License-Identifier: BSD-2-Clause
-//! Driver for the `dav1d` and `dav1d-mt` fuzz targets: upstream's
-//! `tests/libfuzzer/dav1d_fuzzer.c` at the pinned revision, over the
-//! `ferrisma-dav1d` C API.
-//!
-//! Both targets consume plain IVF bytes (a 32-byte IVF header followed by
-//! 12-byte little-endian frame headers and raw AV1 OBU payloads), matching
-//! upstream `dav1d_fuzzer` and `dav1d_fuzzer_mt` so upstream's
-//! `dav1d-test-data` streams, archived OSS-Fuzz regressions, and any crash
-//! artifact transfer directly between the port and the C original.
-//!
-//! Limits and lifecycle match upstream: `frame_size_limit` is capped at
-//! `4096 * 4096` pixels (`DAV1D_FUZZ_MAX_SIZE`), frames before the first valid
-//! sequence header are skipped via `dav1d_parse_sequence_header`, each frame is
-//! copied into a fresh `dav1d_data_create` buffer so ASan detects reads past
-//! the end of a packet, and when a picture is ready during final drain it is
-//! released with `dav1d_picture_unref` *after* `dav1d_close`.
-//!
-//! Deviation from default `dav1d_fuzzer.c` settings: `settings.logger.callback`
-//! is set to `None` to suppress per-input stderr logging during mutation runs
-//! (upstream fuzz builds disable logging at compile time with
-//! `-Denable_logging=false`, while this port is translated with logging
-//! enabled).
 
-use core::ffi::c_int;
-use core::mem::MaybeUninit;
-use core::ptr;
-use dav1d::{
-    Dav1dContext, Dav1dData, Dav1dPicture, Dav1dSequenceHeader, Dav1dSettings, dav1d_close,
-    dav1d_data_create, dav1d_data_unref, dav1d_default_settings, dav1d_get_picture, dav1d_open,
-    dav1d_parse_sequence_header, dav1d_picture_unref, dav1d_send_data, dav1d_version,
-};
+//! Driver for the `dav1d` and `dav1d-mt` fuzz targets. It does the same as
+//! `tests/libfuzzer/dav1d_fuzzer.c` of the original at the pinned revision.
+//!
+//! Both targets read plain IVF bytes: a header of 32 bytes, and then frames
+//! with little-endian headers of 12 bytes. So the original's streams, the
+//! archived inputs of OSS-Fuzz, and the input of a crash work with the port and
+//! with the original.
+//!
+//! As in the original, a frame has at most `4096 * 4096` pixels, the frames
+//! before the first sequence header are skipped, and the last picture is
+//! dropped after the decoder. The decoder copies each frame into its own
+//! memory, so AddressSanitizer finds reads past its end. There is no logger,
+//! because the original's fuzzer has none either.
 
-/// Upstream `DAV1D_FUZZ_MAX_SIZE`: `4096 * 4096` pixels per frame.
+use dav1d::{Decoder, Settings, parse_sequence_header};
+
+/// `DAV1D_FUZZ_MAX_SIZE` of the original: the most pixels of a frame
 pub const DAV1D_FUZZ_MAX_SIZE: u32 = 4096 * 4096;
 
-/// `DAV1D_ERR(EAGAIN)` for the current platform (`-35` on macOS, `-11` on Linux).
-const DAV1D_EAGAIN: c_int = -libc::EAGAIN;
-
-/// Threading configuration matching upstream's two libFuzzer executables.
+/// The two fuzzers of the original
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
-    /// Upstream `dav1d_fuzzer`: `n_threads = 1`, `max_frame_delay = 1`.
+    /// `dav1d_fuzzer`, with one thread and one frame at a time
     SingleThread,
-    /// Upstream `dav1d_fuzzer_mt`: `n_threads = 4`, `max_frame_delay = 4`.
+    /// `dav1d_fuzzer_mt`, with four threads and four frames at a time
     MultiThread,
 }
 
 impl Mode {
-    fn threads(self) -> c_int {
-        match self {
-            Self::SingleThread => 1,
-            Self::MultiThread => 4,
-        }
-    }
-
-    fn max_frame_delay(self) -> c_int {
+    fn threads(self) -> u32 {
         match self {
             Self::SingleThread => 1,
             Self::MultiThread => 4,
@@ -64,7 +39,7 @@ impl Mode {
     }
 }
 
-/// Summary returned by [`run_case`] for deterministic seed verification.
+/// What [`run_case`] has seen, for the tests
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RunStats {
     pub saw_sequence_header: bool,
@@ -72,175 +47,78 @@ pub struct RunStats {
     pub pictures_decoded: usize,
 }
 
-struct ContextGuard {
-    ctx: *mut Dav1dContext,
-}
-
-impl ContextGuard {
-    fn close_now(&mut self) {
-        if !self.ctx.is_null() {
-            // SAFETY: `self.ctx` was initialized by `dav1d_open` and has not
-            // been closed yet. `dav1d_close` sets `*c_out = NULL`.
-            unsafe {
-                dav1d_close(&mut self.ctx);
-            }
-        }
-    }
-}
-
-impl Drop for ContextGuard {
-    fn drop(&mut self) {
-        self.close_now();
-    }
-}
-
 /// Fuzz entry point for one IVF input under the selected threading mode.
 pub fn fuzz(data: &[u8], mode: Mode) {
     let _ = run_case(data, mode);
 }
 
-/// Runs one IVF input through the upstream `dav1d_fuzzer.c` loop and reports
-/// basic progress counts for tests.
+/// Decodes one IVF input in the same steps as the original's fuzzer.
 pub fn run_case(data: &[u8], mode: Mode) -> RunStats {
     let mut stats = RunStats::default();
-
-    // SAFETY: `dav1d_version` takes no arguments and returns a static string.
-    let _ = unsafe { dav1d_version() };
-
-    if data.len() < 32 {
+    let Some((_, mut rest)) = data.split_at_checked(32) else {
         return stats;
-    }
-    let mut rest = &data[32..];
-
-    // SAFETY: `Dav1dSettings` is a plain C struct; zero-initialization followed
-    // by `dav1d_default_settings` matches upstream `dav1d_fuzzer.c`.
-    let mut settings: Dav1dSettings = unsafe { core::mem::zeroed() };
-    unsafe {
-        dav1d_default_settings(&mut settings);
-    }
-    settings.n_threads = mode.threads();
-    settings.max_frame_delay = mode.max_frame_delay();
-    settings.frame_size_limit = DAV1D_FUZZ_MAX_SIZE;
-    settings.logger.callback = None;
-
-    let mut ctx: *mut Dav1dContext = ptr::null_mut();
-    // SAFETY: `ctx` and `settings` are valid aligned pointers.
-    let err = unsafe { dav1d_open(&mut ctx, &settings) };
-    if err < 0 || ctx.is_null() {
+    };
+    let settings = Settings {
+        threads: mode.threads(),
+        max_frame_delay: mode.threads(),
+        frame_size_limit: DAV1D_FUZZ_MAX_SIZE,
+        ..Settings::default()
+    };
+    let Ok(mut decoder) = Decoder::open(settings) else {
         return stats;
-    }
-    let mut guard = ContextGuard { ctx };
+    };
 
-    while rest.len() >= 12 {
-        let frame_size = u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
-        rest = &rest[12..];
-
-        if frame_size > rest.len() {
+    while let Some((header, data)) = rest.split_at_checked(12) {
+        let size = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+        let Some((frame, data)) = data.split_at_checked(size as usize) else {
             break;
-        }
-        let frame = &rest[..frame_size];
-        rest = &rest[frame_size..];
-
+        };
+        rest = data;
         if frame.is_empty() {
             continue;
         }
-
         if !stats.saw_sequence_header {
-            let mut seq = MaybeUninit::<Dav1dSequenceHeader>::zeroed();
-            // SAFETY: `seq` is writable aligned storage and `frame` has
-            // `frame.len()` readable bytes.
-            let seq_err =
-                unsafe { dav1d_parse_sequence_header(seq.as_mut_ptr(), frame.as_ptr(), frame.len()) };
-            if seq_err != 0 {
+            if parse_sequence_header(frame).is_err() {
                 continue;
             }
             stats.saw_sequence_header = true;
         }
-
-        // Copy frame data into a fresh dav1d buffer so ASan catches reads past
-        // the end of the packet, matching upstream `dav1d_fuzzer.c`.
-        // SAFETY: `Dav1dData` is a plain C struct initialized by `dav1d_data_create`.
-        let mut buf: Dav1dData = unsafe { core::mem::zeroed() };
-        let dst = unsafe { dav1d_data_create(&mut buf, frame.len()) };
-        if dst.is_null() {
-            return stats;
-        }
-        // SAFETY: `dav1d_data_create` returned a non-null writable buffer of
-        // at least `frame.len()` bytes disjoint from `frame`.
-        unsafe {
-            ptr::copy_nonoverlapping(frame.as_ptr(), dst, frame.len());
-        }
         stats.frames_fed += 1;
-
-        loop {
-            // SAFETY: `guard.ctx` is live and `buf` was initialized above.
-            let send_err = unsafe { dav1d_send_data(guard.ctx, &mut buf) };
-            if send_err < 0 && send_err != DAV1D_EAGAIN {
-                break;
+        while let Ok(is_sent) = decoder.send(frame, 0) {
+            match decoder.picture() {
+                Ok(picture) => stats.pictures_decoded += usize::from(picture.is_some()),
+                Err(_) => break,
             }
-            // SAFETY: `Dav1dPicture` must be zero-initialized before `dav1d_get_picture`.
-            let mut pic: Dav1dPicture = unsafe { core::mem::zeroed() };
-            let get_err = unsafe { dav1d_get_picture(guard.ctx, &mut pic) };
-            if get_err == 0 {
-                stats.pictures_decoded += 1;
-                unsafe {
-                    dav1d_picture_unref(&mut pic);
-                }
-            } else if get_err != DAV1D_EAGAIN {
+            if is_sent {
                 break;
-            }
-            if buf.sz == 0 {
-                break;
-            }
-        }
-
-        if buf.sz > 0 {
-            // SAFETY: `buf` still owns its remaining packet reference.
-            unsafe {
-                dav1d_data_unref(&mut buf);
             }
         }
     }
 
-    // Drain queued frames; when a picture is returned, release it after
-    // `dav1d_close` to exercise post-close picture lifetime, as upstream does.
-    // SAFETY: `guard.ctx` is live and `pic` is zero-initialized.
-    let mut pic: Dav1dPicture = unsafe { core::mem::zeroed() };
-    let drain_err = unsafe { dav1d_get_picture(guard.ctx, &mut pic) };
-    if drain_err == 0 {
+    // The first of the pictures that are left stays alive longer than the decoder.
+    if let Ok(Some(picture)) = decoder.picture() {
         stats.pictures_decoded += 1;
         loop {
-            let mut pic2: Dav1dPicture = unsafe { core::mem::zeroed() };
-            let err = unsafe { dav1d_get_picture(guard.ctx, &mut pic2) };
-            if err == 0 {
-                stats.pictures_decoded += 1;
-                unsafe {
-                    dav1d_picture_unref(&mut pic2);
-                }
-            }
-            if err == DAV1D_EAGAIN {
-                break;
+            match decoder.picture() {
+                Ok(Some(_)) => stats.pictures_decoded += 1,
+                Ok(None) => break,
+                Err(_) => {}
             }
         }
-        guard.close_now();
-        // SAFETY: `pic` was populated by a successful `dav1d_get_picture` call
-        // and may be unreferenced after `dav1d_close`.
-        unsafe {
-            dav1d_picture_unref(&mut pic);
-        }
+        drop(decoder);
+        drop(picture);
     }
-
     stats
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dav1d::dav1d_set_cpu_flags_mask;
+    use dav1d::set_cpu_flags_mask;
     use std::path::Path;
     use std::sync::Mutex;
 
-    /// Serializes tests that touch the process-global `dav1d_cpu_flags_mask`.
+    /// Serializes tests that touch the process-global `set_cpu_flags_mask`.
     static CPU_MASK_LOCK: Mutex<()> = Mutex::new(());
 
     /// Primary AV1 OBU payload from `upstream/libavif/tests/data/white_1x1.avif`
@@ -273,12 +151,7 @@ mod tests {
     #[test]
     fn short_and_malformed_inputs_return_cleanly() {
         let _guard = CPU_MASK_LOCK.lock().unwrap();
-        for input in [
-            &[][..],
-            &[0u8; 31][..],
-            &[0u8; 32][..],
-            &[0xffu8; 64][..],
-        ] {
+        for input in [&[][..], &[0u8; 31][..], &[0u8; 32][..], &[0xffu8; 64][..]] {
             for mode in [Mode::SingleThread, Mode::MultiThread] {
                 let stats = run_case(input, mode);
                 assert_eq!(stats.pictures_decoded, 0);
@@ -298,7 +171,7 @@ mod tests {
         }
 
         // Repeat the keyframe across 6 frames to exercise multi-frame queuing
-        // and draining in both modes, including post-close `dav1d_picture_unref`.
+        // and draining in both modes, including a picture that is dropped after the decoder.
         let multi = wrap_ivf(&[WHITE_1X1_OBU; 6], 1, 1);
         for mode in [Mode::SingleThread, Mode::MultiThread] {
             let stats = run_case(&multi, mode);
@@ -312,14 +185,9 @@ mod tests {
     fn scalar_cpu_mask_decodes_cleanly() {
         let _guard = CPU_MASK_LOCK.lock().unwrap();
         let ivf = wrap_ivf(&[WHITE_1X1_OBU; 2], 1, 1);
-        // SAFETY: serialized by `CPU_MASK_LOCK`; restored before releasing the lock.
-        unsafe {
-            dav1d_set_cpu_flags_mask(0);
-        }
+        set_cpu_flags_mask(0);
         let stats = run_case(&ivf, Mode::SingleThread);
-        unsafe {
-            dav1d_set_cpu_flags_mask(!0);
-        }
+        set_cpu_flags_mask(!0);
         assert_eq!(stats.pictures_decoded, 2);
     }
 

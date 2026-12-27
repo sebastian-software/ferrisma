@@ -7,9 +7,7 @@ use std::ptr::NonNull;
 use std::slice;
 use std::sync::{Mutex, PoisonError};
 
-use ::dav1d::types::{
-    Dav1dContentLightLevel, Dav1dFrameHeader, Dav1dMasteringDisplay, Dav1dSequenceHeader,
-};
+use ::dav1d::{ContentLightLevel, FrameHeader, MasteringDisplay, SequenceHeader};
 
 use crate::Random;
 
@@ -93,13 +91,10 @@ pub struct Picture {
     pub layout: u32,
     pub depth: c_int,
     pub timestamp: i64,
-    pub duration: i64,
-    pub offset: i64,
-    pub packet_size: usize,
-    pub sequence: Dav1dSequenceHeader,
-    pub frame: Dav1dFrameHeader,
-    pub light: Option<Dav1dContentLightLevel>,
-    pub mastering: Option<Dav1dMasteringDisplay>,
+    pub sequence: SequenceHeader,
+    pub frame: FrameHeader,
+    pub light: Option<ContentLightLevel>,
+    pub mastering: Option<MasteringDisplay>,
     /// Country codes and payloads
     pub t35: Vec<([u8; 2], Vec<u8>)>,
     /// The rows without padding
@@ -126,8 +121,7 @@ pub trait Decoder: Sized {
 struct Log(Mutex<Vec<String>>);
 
 impl Log {
-    fn write(&self, message: &CStr) {
-        let message = message.to_string_lossy().into_owned();
+    fn write(&self, message: String) {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -225,16 +219,13 @@ mod original {
         layout: c_int,
         depth: c_int,
         timestamp: i64,
-        duration: i64,
-        offset: i64,
-        size: usize,
         planes: [*const c_void; 3],
         strides: [isize; 2],
         // The port has the same structures. `sizes` is a check for that.
-        sequence: *const Dav1dSequenceHeader,
-        frame: *const Dav1dFrameHeader,
-        light: *const Dav1dContentLightLevel,
-        mastering: *const Dav1dMasteringDisplay,
+        sequence: *const SequenceHeader,
+        frame: *const FrameHeader,
+        light: *const ContentLightLevel,
+        mastering: *const MasteringDisplay,
         t35_count: usize,
     }
 
@@ -264,7 +255,7 @@ mod original {
         fn oracle_dav1d_events(decoder: *mut c_void) -> u32;
         fn oracle_dav1d_error_timestamp(decoder: *mut c_void) -> i64;
         fn oracle_dav1d_parse_sequence(
-            out: *mut Dav1dSequenceHeader,
+            out: *mut SequenceHeader,
             bytes: *const u8,
             size: usize,
         ) -> c_int;
@@ -284,7 +275,7 @@ mod original {
         unsafe { dav1d_set_cpu_flags_mask(mask) };
     }
 
-    pub fn parse_sequence(data: &[u8]) -> Result<Dav1dSequenceHeader, c_int> {
+    pub fn parse_sequence(data: &[u8]) -> Result<SequenceHeader, c_int> {
         assert_eq!(sizes(), port::sizes());
         let mut header = MaybeUninit::zeroed();
         // SAFETY: the header has enough space, and the data is valid.
@@ -306,7 +297,7 @@ mod original {
     unsafe extern "C" fn write_log(cookie: *mut c_void, message: *const c_char) {
         // SAFETY: the cookie is the log of an open decoder, and the message ends with a zero.
         let (log, message) = unsafe { (&*cookie.cast::<Log>(), CStr::from_ptr(message)) };
-        log.write(message);
+        log.write(message.to_string_lossy().into_owned());
     }
 
     impl super::Decoder for Decoder {
@@ -374,9 +365,6 @@ mod original {
                     layout,
                     depth: view.depth,
                     timestamp: view.timestamp,
-                    duration: view.duration,
-                    offset: view.offset,
-                    packet_size: view.size,
                     sequence: *view.sequence,
                     frame: *view.frame,
                     light: view.light.as_ref().copied(),
@@ -422,199 +410,121 @@ mod original {
 }
 
 mod port {
-    use std::ffi::VaList;
-    use std::mem;
+    use std::sync::Arc;
 
-    use ::dav1d::types::*;
-    use ::dav1d::*;
+    use ::dav1d::{parse_sequence_header, Error, FrameTypes, InloopFilters};
 
     use super::*;
 
-    extern "C" {
-        fn vsnprintf(
-            buffer: *mut c_char,
-            size: usize,
-            format: *const c_char,
-            args: VaList,
-        ) -> c_int;
-    }
-
     pub fn sizes() -> [usize; 4] {
         [
-            size_of::<Dav1dSequenceHeader>(),
-            size_of::<Dav1dFrameHeader>(),
-            size_of::<Dav1dContentLightLevel>(),
-            size_of::<Dav1dMasteringDisplay>(),
+            size_of::<SequenceHeader>(),
+            size_of::<FrameHeader>(),
+            size_of::<ContentLightLevel>(),
+            size_of::<MasteringDisplay>(),
         ]
     }
 
     pub fn set_cpu_mask(mask: u32) {
-        // SAFETY: the function only stores the number.
-        unsafe { dav1d_set_cpu_flags_mask(mask) };
+        ::dav1d::set_cpu_flags_mask(mask);
     }
 
-    pub fn parse_sequence(data: &[u8]) -> Result<Dav1dSequenceHeader, c_int> {
-        // SAFETY: the header and the data are valid, and zeros are valid for the header.
-        unsafe {
-            let mut header = mem::zeroed();
-            match dav1d_parse_sequence_header(&mut header, data.as_ptr(), data.len()) {
-                0 => Ok(header),
-                error => Err(error),
-            }
+    fn code(error: Error) -> c_int {
+        -match error {
+            Error::Invalid => libc::EINVAL,
+            Error::NotFound => libc::ENOENT,
+            Error::OutOfMemory => libc::ENOMEM,
+            Error::TooLarge => libc::ERANGE,
+            error => panic!("{error}"),
         }
     }
 
-    pub struct Decoder {
-        context: *mut Dav1dContext,
-        /// From a box, because the context also has a pointer to it
-        log: NonNull<Log>,
+    pub fn parse_sequence(data: &[u8]) -> Result<SequenceHeader, c_int> {
+        parse_sequence_header(data).map_err(code)
     }
 
-    unsafe extern "C" fn write_log(cookie: *mut c_void, format: *const c_char, args: VaList) {
-        let mut text = [0_u8; 256];
-        // SAFETY: the cookie is the log of an open decoder, and the arguments are those of the
-        // format.
-        let log = unsafe {
-            vsnprintf(text.as_mut_ptr().cast(), text.len(), format, args);
-            &*cookie.cast::<Log>()
-        };
-        log.write(CStr::from_bytes_until_nul(&text).unwrap());
+    pub struct Decoder {
+        decoder: ::dav1d::Decoder,
+        log: Arc<Log>,
     }
 
     impl super::Decoder for Decoder {
         fn open(from: &Settings) -> Result<Self, c_int> {
-            let log = NonNull::from(Box::leak(Box::<Log>::default()));
-            let mut decoder = Self {
-                context: std::ptr::null_mut(),
-                log,
+            let log = Arc::<Log>::default();
+            let logger = Arc::clone(&log);
+            let settings = ::dav1d::Settings {
+                threads: from.threads as u32,
+                max_frame_delay: from.frame_delay as u32,
+                apply_grain: from.apply_grain,
+                operating_point: from.operating_point as u8,
+                all_layers: from.all_layers,
+                frame_size_limit: from.frame_size_limit,
+                strict: from.strict,
+                output_invisible_frames: from.invisible_frames,
+                inloop_filters: InloopFilters {
+                    deblock: from.inloop_filters & 1 != 0,
+                    cdef: from.inloop_filters & 2 != 0,
+                    restoration: from.inloop_filters & 4 != 0,
+                },
+                frame_types: match from.frame_type {
+                    0 => FrameTypes::All,
+                    1 => FrameTypes::Reference,
+                    2 => FrameTypes::Intra,
+                    _ => FrameTypes::Key,
+                },
+                logger: Some(Box::new(move |message| logger.write(message.into()))),
             };
-            // SAFETY: zeros are valid for all settings, and the log is as long as the context.
-            let result = unsafe {
-                let mut settings: Dav1dSettings = mem::zeroed();
-                dav1d_default_settings(&mut settings);
-                settings.n_threads = from.threads;
-                settings.max_frame_delay = from.frame_delay;
-                settings.apply_grain = from.apply_grain.into();
-                settings.operating_point = from.operating_point;
-                settings.all_layers = from.all_layers.into();
-                settings.frame_size_limit = from.frame_size_limit;
-                settings.strict_std_compliance = from.strict.into();
-                settings.output_invisible_frames = from.invisible_frames.into();
-                settings.inloop_filters = from.inloop_filters;
-                settings.decode_frame_type = from.frame_type;
-                settings.logger.callback = Some(write_log);
-                settings.logger.cookie = log.as_ptr().cast();
-                dav1d_open(&mut decoder.context, &settings)
-            };
-            match result {
-                0 => Ok(decoder),
-                error => Err(error),
-            }
+            let decoder = ::dav1d::Decoder::open(settings).map_err(code)?;
+            Ok(Self { decoder, log })
         }
 
-        fn send(&mut self, bytes: &[u8], timestamp: i64) -> Result<(), c_int> {
-            // SAFETY: the context is open, and the data has its own memory.
-            let result = unsafe {
-                let mut data: Dav1dData = mem::zeroed();
-                let copy = dav1d_data_create(&mut data, bytes.len());
-                assert!(!copy.is_null());
-                copy.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
-                data.m.timestamp = timestamp;
-                let result = dav1d_send_data(self.context, &mut data);
-                dav1d_data_unref(&mut data);
-                result
-            };
-            match result {
-                0 => Ok(()),
-                error => Err(error),
+        fn send(&mut self, data: &[u8], timestamp: i64) -> Result<(), c_int> {
+            match self.decoder.send(data, timestamp) {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(AGAIN),
+                Err(error) => Err(code(error)),
             }
         }
 
         fn picture(&mut self) -> Result<Picture, c_int> {
-            // SAFETY: the context is open, and the pointers belong to the picture, which is
-            // released at the end.
-            unsafe {
-                let mut picture: Dav1dPicture = mem::zeroed();
-                let result = dav1d_get_picture(self.context, &mut picture);
-                if result != 0 {
-                    return Err(result);
-                }
-                let size = (picture.p.w, picture.p.h);
-                let t35 = (0..picture.n_itut_t35).map(|index| {
-                    let t35 = &*picture.itut_t35.add(index);
-                    let payload = bytes(t35.payload.cast_const().cast(), t35.payload_size);
-                    (
-                        [t35.country_code, t35.country_code_extension_byte],
-                        payload.unwrap_or_default(),
-                    )
-                });
-                let look = Picture {
-                    size,
-                    layout: picture.p.layout,
-                    depth: picture.p.bpc,
-                    timestamp: picture.m.timestamp,
-                    duration: picture.m.duration,
-                    offset: picture.m.offset,
-                    packet_size: picture.m.size,
-                    sequence: *picture.seq_hdr,
-                    frame: *picture.frame_hdr,
-                    light: picture.content_light.as_ref().copied(),
-                    mastering: picture.mastering_display.as_ref().copied(),
-                    t35: t35.collect(),
-                    planes: planes(
-                        picture.data.map(<*mut c_void>::cast_const),
-                        picture.stride,
-                        size,
-                        picture.p.layout,
-                        picture.p.bpc,
-                    ),
-                };
-                dav1d_picture_unref(&mut picture);
-                Ok(look)
-            }
+            let picture = self.decoder.picture().map_err(code)?.ok_or(AGAIN)?;
+            let t35 = picture.itut_t35().map(|t35| {
+                let country = [t35.country_code, t35.country_code_extension];
+                (country, t35.payload.to_vec())
+            });
+            Ok(Picture {
+                size: (picture.width() as c_int, picture.height() as c_int),
+                layout: picture.layout() as u32,
+                depth: picture.bit_depth().into(),
+                timestamp: picture.timestamp(),
+                sequence: *picture.sequence_header(),
+                frame: *picture.frame_header(),
+                light: picture.content_light().copied(),
+                mastering: picture.mastering_display().copied(),
+                t35: t35.collect(),
+                planes: [0, 1, 2].map(|plane| {
+                    let rows = picture.plane(plane).map_or(0, |plane| plane.height);
+                    let rows = (0..rows).map(|row| picture.row(plane, row).unwrap());
+                    rows.collect::<Vec<_>>().concat()
+                }),
+            })
         }
 
         fn flush(&mut self) {
-            // SAFETY: the context is open.
-            unsafe { dav1d_flush(self.context) };
+            self.decoder.flush();
         }
 
         fn events(&mut self) -> u32 {
-            let mut flags = 0;
-            // SAFETY: the context is open.
-            assert_eq!(0, unsafe {
-                dav1d_get_event_flags(self.context, &mut flags)
-            });
-            flags
+            let events = self.decoder.take_events();
+            u32::from(events.new_sequence) | u32::from(events.new_operating_parameters) << 1
         }
 
         fn error_timestamp(&mut self) -> i64 {
-            // SAFETY: the context is open, and zeros are properties without data.
-            unsafe {
-                let mut properties: Dav1dDataProps = mem::zeroed();
-                let result = dav1d_get_decode_error_data_props(self.context, &mut properties);
-                assert_eq!(result, 0);
-                let timestamp = properties.timestamp;
-                dav1d_data_props_unref(&mut properties);
-                timestamp
-            }
+            self.decoder.take_error_timestamp().unwrap_or(i64::MIN)
         }
 
         fn messages(&mut self) -> Vec<String> {
-            // SAFETY: the log belongs to `self`.
-            unsafe { self.log.as_ref() }.take()
-        }
-    }
-
-    impl Drop for Decoder {
-        fn drop(&mut self) {
-            // SAFETY: both belong to `self`, and the context uses the log until it is closed.
-            unsafe {
-                if !self.context.is_null() {
-                    dav1d_close(&mut self.context);
-                }
-                drop(Box::from_raw(self.log.as_ptr()));
-            }
+            self.log.take()
         }
     }
 }

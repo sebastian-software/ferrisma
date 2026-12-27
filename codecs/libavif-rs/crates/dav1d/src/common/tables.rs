@@ -30,8 +30,6 @@
 
 use crate::types::*;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_al_part_ctx")]
 pub static dav1d_al_part_ctx: [[[u8; 10]; 5]; 2] = [
     [
         [0, 0, 0x10, u8::MAX, 0, 0x10, 0x10, 0x10, u8::MAX, u8::MAX],
@@ -136,8 +134,6 @@ pub static dav1d_al_part_ctx: [[[u8; 10]; 5]; 2] = [
         ],
     ],
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_block_sizes")]
 pub static dav1d_block_sizes: [[[u8; 2]; 10]; 5] = [
     [
         [BS_128x128 as i32 as u8, 0],
@@ -200,11 +196,7 @@ pub static dav1d_block_sizes: [[[u8; 2]; 10]; 5] = [
         [0; 2],
     ],
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_block_dimensions"
-)]
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
 pub static dav1d_block_dimensions: [[u8; 4]; 22] = [
     [32, 32, 5, 5],
     [32, 16, 5, 4],
@@ -229,8 +221,7 @@ pub static dav1d_block_dimensions: [[u8; 4]; 22] = [
     [1, 2, 0, 1],
     [1, 1, 0, 0],
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_txfm_dimensions")]
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
 pub static dav1d_txfm_dimensions: [TxfmInfo; 19] = [
     {
         let init = TxfmInfo {
@@ -480,11 +471,6 @@ pub static dav1d_txfm_dimensions: [TxfmInfo; 19] = [
         init
     },
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_max_txfm_size_for_bs"
-)]
 pub static dav1d_max_txfm_size_for_bs: [[u8; 4]; 22] = [
     [
         TX_64X64 as i32 as u8,
@@ -619,11 +605,6 @@ pub static dav1d_max_txfm_size_for_bs: [[u8; 4]; 22] = [
         TX_4X4 as i32 as u8,
     ],
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_txtp_from_uvmode"
-)]
 pub static dav1d_txtp_from_uvmode: [u8; 14] = [
     DCT_DCT as i32 as u8,
     ADST_DCT as i32 as u8,
@@ -640,11 +621,6 @@ pub static dav1d_txtp_from_uvmode: [u8; 14] = [
     ADST_ADST as i32 as u8,
     0,
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_comp_inter_pred_modes"
-)]
 pub static dav1d_comp_inter_pred_modes: [[u8; 2]; 8] = [
     [NEARESTMV as i32 as u8, NEARESTMV as i32 as u8],
     [NEARMV as i32 as u8, NEARMV as i32 as u8],
@@ -655,11 +631,6 @@ pub static dav1d_comp_inter_pred_modes: [[u8; 2]; 8] = [
     [GLOBALMV as i32 as u8, GLOBALMV as i32 as u8],
     [NEWMV as i32 as u8, NEWMV as i32 as u8],
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_partition_type_count"
-)]
 pub static dav1d_partition_type_count: [u8; 5] = [
     (N_PARTITIONS as i32 - 3) as u8,
     (N_PARTITIONS as i32 - 1) as u8,
@@ -667,11 +638,6 @@ pub static dav1d_partition_type_count: [u8; 5] = [
     (N_PARTITIONS as i32 - 1) as u8,
     (N_SUB8X8_PARTITIONS as i32 - 1) as u8,
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_tx_types_per_set"
-)]
 pub static dav1d_tx_types_per_set: [u8; 40] = [
     IDTX as i32 as u8,
     DCT_DCT as i32 as u8,
@@ -714,16 +680,9 @@ pub static dav1d_tx_types_per_set: [u8; 40] = [
     ADST_FLIPADST as i32 as u8,
     FLIPADST_ADST as i32 as u8,
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_ymode_size_context"
-)]
 pub static dav1d_ymode_size_context: [u8; 22] = [
     3, 3, 3, 3, 3, 2, 3, 3, 2, 1, 2, 2, 2, 1, 0, 1, 1, 1, 0, 0, 0, 0,
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_lo_ctx_offsets")]
 pub static dav1d_lo_ctx_offsets: [[[u8; 5]; 5]; 3] = [
     [
         [0, 1, 6, 6, 21],
@@ -747,8 +706,6 @@ pub static dav1d_lo_ctx_offsets: [[[u8; 5]; 5]; 3] = [
         [21, 21, 21, 21, 21],
     ],
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_skip_ctx")]
 pub static dav1d_skip_ctx: [[u8; 5]; 5] = [
     [1, 2, 2, 2, 3],
     [2, 4, 4, 4, 5],
@@ -756,8 +713,7 @@ pub static dav1d_skip_ctx: [[u8; 5]; 5] = [
     [2, 4, 4, 4, 5],
     [3, 5, 5, 5, 6],
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_tx_type_class")]
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
 pub static dav1d_tx_type_class: [u8; 17] = [
     TX_CLASS_2D as i32 as u8,
     TX_CLASS_2D as i32 as u8,
@@ -777,8 +733,6 @@ pub static dav1d_tx_type_class: [u8; 17] = [
     TX_CLASS_H as i32 as u8,
     TX_CLASS_2D as i32 as u8,
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_filter_2d")]
 pub static dav1d_filter_2d: [[u8; 4]; 4] = [
     [
         FILTER_2D_8TAP_REGULAR as i32 as u8,
@@ -800,8 +754,6 @@ pub static dav1d_filter_2d: [[u8; 4]; 4] = [
     ],
     [0, 0, 0, FILTER_2D_BILINEAR as i32 as u8],
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_filter_dir")]
 pub static dav1d_filter_dir: [[u8; 2]; 10] = [
     [
         DAV1D_FILTER_8TAP_REGULAR as i32 as u8,
@@ -844,11 +796,6 @@ pub static dav1d_filter_dir: [[u8; 2]; 10] = [
         DAV1D_FILTER_BILINEAR as i32 as u8,
     ],
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_filter_mode_to_y_mode"
-)]
 pub static dav1d_filter_mode_to_y_mode: [u8; 5] = [
     DC_PRED as i32 as u8,
     VERT_PRED as i32 as u8,
@@ -856,22 +803,10 @@ pub static dav1d_filter_mode_to_y_mode: [u8; 5] = [
     HOR_DOWN_PRED as i32 as u8,
     DC_PRED as i32 as u8,
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_intra_mode_context"
-)]
 pub static dav1d_intra_mode_context: [u8; 13] = [0, 1, 2, 3, 4, 4, 4, 4, 3, 0, 1, 2, 0];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_wedge_ctx_lut")]
 pub static dav1d_wedge_ctx_lut: [u8; 22] = [
     0, 0, 0, 0, 0, 0, 0, 6, 5, 8, 0, 4, 3, 2, 0, 7, 1, 0, 0, 0, 0, 0,
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_default_wm_params"
-)]
 pub static dav1d_default_wm_params: Dav1dWarpedMotionParams = {
     let init = Dav1dWarpedMotionParams {
         type_0: DAV1D_WM_TYPE_IDENTITY,
@@ -890,8 +825,6 @@ pub static dav1d_default_wm_params: Dav1dWarpedMotionParams = {
     };
     init
 };
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_cdef_directions")]
 pub static dav1d_cdef_directions: [[i8; 2]; 12] = [
     [(1 * 12 + 0) as i8, (2 * 12 + 0) as i8],
     [(1 * 12 + 0) as i8, (2 * 12 - 1) as i8],
@@ -906,8 +839,7 @@ pub static dav1d_cdef_directions: [[i8; 2]; 12] = [
     [(-1 * 12 + 1) as i8, (-2 * 12 + 2) as i8],
     [(0 * 12 + 1) as i8, (-1 * 12 + 2) as i8],
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_sgr_params")]
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
 pub static dav1d_sgr_params: crate::platform::Aligned4<[[u16; 2]; 16]> =
     crate::platform::Aligned4([
         [140, 3236],
@@ -927,8 +859,6 @@ pub static dav1d_sgr_params: crate::platform::Aligned4<[[u16; 2]; 16]> =
         [56, 0],
         [22, 0],
     ]);
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_sgr_x_by_x")]
 pub static dav1d_sgr_x_by_x: crate::platform::Aligned64<[u8; 256]> = crate::platform::Aligned64([
     255, 128, 85, 64, 51, 43, 37, 32, 28, 26, 23, 21, 20, 18, 17, 16, 15, 14, 13, 13, 12, 12, 11,
     11, 10, 10, 9, 9, 9, 9, 8, 8, 8, 8, 7, 7, 7, 7, 7, 6, 6, 6, 6, 6, 6, 6, 5, 5, 5, 5, 5, 5, 5, 5,
@@ -940,11 +870,6 @@ pub static dav1d_sgr_x_by_x: crate::platform::Aligned64<[u8; 256]> = crate::plat
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     1, 1, 1, 1, 1, 1, 1, 1, 1, 0,
 ]);
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_mc_subpel_filters"
-)]
 pub static dav1d_mc_subpel_filters: crate::platform::Aligned8<[[[i8; 8]; 15]; 6]> =
     crate::platform::Aligned8([
         [
@@ -1050,8 +975,6 @@ pub static dav1d_mc_subpel_filters: crate::platform::Aligned8<[[[i8; 8]; 15]; 6]
             [0, 0, 0, 4, 60, 0, 0, 0],
         ],
     ]);
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_mc_warp_filter")]
 pub static dav1d_mc_warp_filter: crate::platform::Aligned8<[[i8; 8]; 193]> =
     crate::platform::Aligned8([
         [0, 0, 127, 1, 0, 0, 0, 0],
@@ -1248,8 +1171,6 @@ pub static dav1d_mc_warp_filter: crate::platform::Aligned8<[[i8; 8]; 193]> =
         [0, 0, 0, 0, 2, 127, -1, 0],
         [0, 0, 0, 0, 2, 127, -1, 0],
     ]);
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_resize_filter")]
 pub static dav1d_resize_filter: crate::platform::Aligned8<[[i8; 8]; 64]> =
     crate::platform::Aligned8([
         [0, 0, 0, -128, 0, 0, 0, 0],
@@ -1317,8 +1238,6 @@ pub static dav1d_resize_filter: crate::platform::Aligned8<[[i8; 8]; 64]> =
         [0, -1, 2, -4, -127, 3, -1, 0],
         [0, 0, 1, -2, -128, 1, 0, 0],
     ]);
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_sm_weights")]
 pub static dav1d_sm_weights: crate::platform::Aligned16<[u8; 128]> = crate::platform::Aligned16([
     0, 0, 255, 128, 255, 149, 85, 64, 255, 197, 146, 105, 73, 50, 37, 32, 255, 225, 196, 170, 145,
     123, 102, 84, 68, 54, 43, 33, 26, 20, 17, 16, 255, 240, 225, 210, 196, 182, 169, 157, 145, 133,
@@ -1327,21 +1246,11 @@ pub static dav1d_sm_weights: crate::platform::Aligned16<[u8; 128]> = crate::plat
     121, 116, 111, 106, 101, 96, 91, 86, 82, 77, 73, 69, 65, 61, 57, 54, 50, 47, 44, 41, 38, 35,
     32, 29, 27, 25, 22, 20, 18, 16, 15, 13, 12, 10, 9, 8, 7, 6, 6, 5, 5, 4, 4, 4,
 ]);
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_dr_intra_derivative"
-)]
 pub static dav1d_dr_intra_derivative: [u16; 44] = [
     0, 1023, 0, 547, 372, 0, 0, 273, 215, 0, 178, 151, 0, 132, 116, 0, 102, 0, 90, 80, 0, 71, 64,
     0, 57, 51, 0, 45, 0, 40, 35, 0, 31, 27, 0, 23, 19, 0, 15, 0, 11, 0, 7, 3,
 ];
 #[cfg(not(target_arch = "x86_64"))]
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_filter_intra_taps"
-)]
 pub static dav1d_filter_intra_taps: crate::platform::Aligned64<[[i8; 64]; 5]> =
     crate::platform::Aligned64([
         [
@@ -1371,11 +1280,6 @@ pub static dav1d_filter_intra_taps: crate::platform::Aligned64<[[i8; 64]; 5]> =
         ],
     ]);
 #[cfg(target_arch = "x86_64")]
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_filter_intra_taps"
-)]
 pub static dav1d_filter_intra_taps: crate::platform::Aligned64<[[i8; 64]; 5]> =
     crate::platform::Aligned64([
         [
@@ -1404,18 +1308,11 @@ pub static dav1d_filter_intra_taps: crate::platform::Aligned64<[[i8; 64]; 5]> =
             0, 0, 0, 0, 0, 0, 14, 0, 12, 0, 11, 0, 9, 0,
         ],
     ]);
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_obmc_masks")]
 pub static dav1d_obmc_masks: crate::platform::Aligned16<[u8; 64]> = crate::platform::Aligned16([
     0, 0, 19, 0, 25, 14, 5, 0, 28, 22, 16, 11, 7, 3, 0, 0, 30, 27, 24, 21, 18, 15, 12, 10, 8, 6, 4,
     3, 0, 0, 0, 0, 31, 29, 28, 26, 24, 23, 21, 20, 19, 17, 16, 14, 13, 12, 11, 9, 8, 7, 6, 5, 4, 4,
     3, 2, 0, 0, 0, 0, 0, 0, 0, 0,
 ]);
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_gaussian_sequence"
-)]
 pub static dav1d_gaussian_sequence: [i16; 2048] = [
     56, 568, -180, 172, 124, -84, 172, -64, -900, 24, 820, 224, 1248, 996, 272, -8, -916, -388,
     -732, -104, -188, 800, 112, -652, -320, -376, 140, -252, 492, -168, 44, -788, 588, -584, 500,

@@ -447,8 +447,6 @@ static wedge_codebook_16_heqw: [wedge_code_type; 16] = [
         init
     },
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_masks")]
 pub static mut dav1d_masks: Dav1dMasks = Dav1dMasks {
     __dav1d_align_wedge_444_32x32: [],
     __dav1d_align_wedge_444_32x16: [],
@@ -741,11 +739,6 @@ unsafe extern "C" fn build_nondc_ii_masks(mask_v: *mut u8, w: i32, h: i32, step:
         off += w;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_init_ii_wedge_masks"
-)]
 #[cold]
 pub unsafe extern "C" fn dav1d_init_ii_wedge_masks() {
     static wedge_master_border: [[u8; 8]; 3] = [

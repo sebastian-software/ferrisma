@@ -20,3 +20,6 @@ libc = "0.2.191"
 
 [build-dependencies]
 cc = "1"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(libavif_rs_asan)"] }

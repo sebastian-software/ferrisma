@@ -28,7 +28,7 @@
 // Ported from upstream/dav1d/src/cdf.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::common::r#ref::{dav1d_ref_create_using_pool, dav1d_ref_dec};
+use crate::common::r#ref::{dav1d_ref_create_using_pool, dav1d_ref_dec, dav1d_ref_inc};
 use crate::types::*;
 use libc::{memcpy, memset};
 
@@ -46,10 +46,6 @@ pub struct CdfDefaultContextMv {
     pub comp: CdfMvComponent,
     pub __dav1d_align_joint: [crate::platform::Align8; 0],
     pub joint: [u16; 4],
-}
-#[inline]
-unsafe extern "C" fn dav1d_ref_inc(ref_0: *mut Dav1dRef) {
-    crate::platform::atomic_xadd_relaxed(&raw mut (*ref_0).ref_cnt, 1);
 }
 #[inline]
 unsafe extern "C" fn imin(a: i32, b: i32) -> i32 {
@@ -20685,11 +20681,6 @@ static default_coef_cdf: [CdfCoefContext; 4] = [
         init
     },
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_cdf_thread_update"
-)]
 pub unsafe extern "C" fn dav1d_cdf_thread_update(
     hdr: *const Dav1dFrameHeader,
     dst: *mut CdfContext,
@@ -21154,18 +21145,11 @@ pub unsafe extern "C" fn dav1d_cdf_thread_update(
     }
     (*dst).mv.joint[(N_MV_JOINTS as i32 - 1) as usize] = 0 as u16;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_cdf_thread_init_static"
-)]
 pub unsafe extern "C" fn dav1d_cdf_thread_init_static(cdf: *mut CdfThreadContext, qidx: u32) {
     (*cdf).ref_0 = 0 as *mut Dav1dRef;
     (*cdf).data.qcat =
         ((qidx > 20 as u32) as i32 + (qidx > 60 as u32) as i32 + (qidx > 120 as u32) as i32) as u32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_cdf_thread_copy")]
 pub unsafe extern "C" fn dav1d_cdf_thread_copy(dst: *mut CdfContext, src: *const CdfThreadContext) {
     if !((*src).ref_0).is_null() {
         memcpy(
@@ -21188,11 +21172,6 @@ pub unsafe extern "C" fn dav1d_cdf_thread_copy(dst: *mut CdfContext, src: *const
         );
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_cdf_thread_alloc"
-)]
 pub unsafe extern "C" fn dav1d_cdf_thread_alloc(
     c: *mut Dav1dContext,
     cdf: *mut CdfThreadContext,
@@ -21214,8 +21193,6 @@ pub unsafe extern "C" fn dav1d_cdf_thread_alloc(
     }
     return 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_cdf_thread_ref")]
 pub unsafe extern "C" fn dav1d_cdf_thread_ref(
     dst: *mut CdfThreadContext,
     src: *mut CdfThreadContext,
@@ -21225,11 +21202,6 @@ pub unsafe extern "C" fn dav1d_cdf_thread_ref(
         dav1d_ref_inc((*src).ref_0);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_cdf_thread_unref"
-)]
 pub unsafe extern "C" fn dav1d_cdf_thread_unref(cdf: *mut CdfThreadContext) {
     memset(
         &raw mut (*cdf).data as *mut CdfThreadContextData as *mut core::ffi::c_void,

@@ -93,33 +93,37 @@ python3 tools/generate_licenses.py --check
 
 Install Meson 1.7.2 in an isolated environment if Meson is unavailable. The
 original checkasm framework also needs NASM on GNU Linux x86-64; that assembler
-builds test infrastructure only, and codec assembly stays disabled. The static
-fault-fuzzer bridge needs GNU objcopy on Linux or LLVM objcopy under
-`LIBAVIF_RS_LLVM_PREFIX` on macOS (the task-local LLVM 16 prefix by default).
-AddressSanitizer mode uses Clang 16 and the selected Rust nightly's runtime on
-macOS ARM64 and GNU Linux x86-64. The `AVIF: Portable dav1d` workflow offers a
-`linux-fault-asan` tier for running the Linux check on its own.
+builds test infrastructure only, and codec assembly stays disabled.
 
 ```sh
 python3 -m venv build/dav1d-tools
 build/dav1d-tools/bin/python -m pip install meson==1.7.2
 python3 tools/build_dav1d.py --debug
 python3 tools/build_dav1d.py
-python3 tools/check_dav1d_abi.py
-python3 tools/build_dav1d_consumers.py
-python3 tools/run_dav1d_tests.py build/dav1d-rust-release --jobs 2
-python3 tools/build_dav1d_consumers.py --debug
-python3 tools/run_dav1d_tests.py build/dav1d-rust-debug --jobs 2 --timeout-multiplier 4
 python3 tools/check_dav1d_dsp.py
 python3 tools/check_dav1d_dsp.py --debug
-python3 tools/check_dav1d_linkage.py
-python3 tools/check_dav1d_linkage.py --debug
-python3 tools/check_dav1d_api.py
-python3 tools/check_dav1d_api.py --debug
-python3 tools/check_dav1d_api.py --asan
-python3 tools/check_dav1d_faults.py
-python3 tools/check_dav1d_faults.py --debug
-python3 tools/check_dav1d_faults.py --asan
+cargo test -p ferrisma-dav1d
+```
+
+The package `oracle` compares whole streams with the original, which it builds
+itself. `--include-ignored` adds the streams of the original's tests. The last
+two commands use the original's assembly and the port without SIMD:
+
+```sh
+cargo test --release -p ferrisma-libavif-oracle --test dav1d -- --include-ignored
+python3 tools/build_dav1d.py --asm
+ORACLE_DAV1D="$PWD/build/dav1d-asm-release/src/libdav1d.a" \
+  cargo test --release -p ferrisma-libavif-oracle --test dav1d -- --include-ignored
+RUSTFLAGS='--cfg dav1d_portable' ORACLE_CPU_MASK=0 \
+  cargo test --release -p ferrisma-libavif-oracle --test dav1d -- --include-ignored
+```
+
+Failing allocations and threads need AddressSanitizer:
+
+```sh
+RUSTFLAGS='-Zsanitizer=address --cfg libavif_rs_asan' ASAN_OPTIONS=allocator_may_return_null=1 \
+  cargo test --release -p ferrisma-libavif-oracle --test dav1d_faults \
+  --target aarch64-apple-darwin --target-dir build/oracle-asan-target
 ```
 
 Run the original C suites separately:
@@ -131,9 +135,7 @@ build/dav1d-tools/bin/meson test -C build/dav1d-reference-release --no-rebuild -
 
 The owned dav1d units live in one portable Rust tree (`crates/dav1d/src/`)
 shared across Debug and Release profiles (ADR 0059, issue #627). They take
-their C-ABI types from `types.rs`, `b8/types.rs`, and `b16/types.rs`. The candidate
-consumers keep the exact original Meson test definitions with only the
-executable location replaced.
+their types from `types.rs`, `b8/types.rs`, and `b16/types.rs`.
 
 ## Standalone AOM crate
 

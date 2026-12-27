@@ -17,7 +17,6 @@
 //! AVX2 (its AVX2 block assigns every slot they assign), and its AVX-512
 //! assignments have no counterpart (ADR 0062, "Levels"; engine ADR-0041
 //! section 4): below AVX2 the C kernels stay.
-use core::ffi::c_int;
 
 use super::super::cpu::{dav1d_get_cpu_flags, DAV1D_X86_CPU_FLAG_AVX2, DAV1D_X86_CPU_FLAG_SSSE3};
 use super::super::x86_64::ipred16_avx2::*;
@@ -226,7 +225,7 @@ mod tests {
                         } else {
                             c.intra_pred[mode]
                         };
-                        f.unwrap()(dst, stride, topleft, w, h, angle, w, h, bitdepth_max as c_int)
+                        f.unwrap()(dst, stride, topleft, w, h, angle, w, h, bitdepth_max as core::ffi::c_int)
                     },
                 );
             }

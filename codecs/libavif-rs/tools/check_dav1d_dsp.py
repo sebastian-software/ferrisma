@@ -9,15 +9,17 @@ with `dav1d_set_cpu_flags_mask`; every DSP pointer either side selects is
 compared, kernels the port has not rebuilt yet through its C. The test bodies
 are compiled with the portable configuration in both modes.
 
+The port has no C interface. Its `port-test-bridges` feature exports what the
+test bodies need, with the names of the original, from a shared library in
+`build/dav1d-bridges-target`.
+
 msac has no DSP table: the original selects its assembly at compile time
 (`src/arm/msac.h`, `src/x86/msac.h`) and its checkasm test takes the assembly
 functions by name under `HAVE_ASM`. With `--simd` that branch of the
 unchanged test body is enabled (the textual edits are in `MSAC_SIMD_EDITS`),
 and the seven `_neon` names, or the six `_sse2` names and the `_avx2`
 16-symbol function, resolve to the original's hidden assembly functions and
-to the port's rebuilt kernels through test-only accessors; the port is then
-built with its `port-test-bridges` feature (accessors only) into
-`build/dav1d-bridges-target`. At the AVX2 level the test selects the AVX2
+to the port's rebuilt kernels through test-only accessors. At the AVX2 level the test selects the AVX2
 16-symbol function, as the original does on such a CPU. The SSE2 16-symbol
 function, which the original selects only on a CPU without AVX2, is outside
 the scope (engine ADR-0041 section 4; ADR 0062, "Levels") and not rebuilt:
@@ -151,18 +153,16 @@ def main():
     work.mkdir(exist_ok=True)
     darwin = sys.platform == 'darwin'
     library = reference / ('src/libdav1d.7.dylib' if darwin else 'src/libdav1d.so.7.0.0')
-    candidate = ROOT.parents[1] / 'target' / ('debug' if args.debug else 'release') / ('libdav1d.dylib' if darwin else 'libdav1d.so')
     msac_simd = args.simd is not None
     msac_kernels = MSAC_KERNELS.get(args.simd, {})
-    if msac_simd:
-        bridges = ROOT / 'build/dav1d-bridges-target'
-        cmd = ['cargo', 'rustc', '-p', 'ferrisma-dav1d', '--locked', '--lib',
-               '--features', 'c-abi,port-test-bridges', '--crate-type', 'cdylib',
-               '--target-dir', bridges, *([] if args.debug else ['--release'])]
-        if not darwin:
-            cmd += ['--', '-C', 'link-arg=-Wl,-Bsymbolic']
-        subprocess.run(cmd, check=True, cwd=ROOT)
-        candidate = bridges / ('debug' if args.debug else 'release') / ('libdav1d.dylib' if darwin else 'libdav1d.so')
+    bridges = ROOT / 'build/dav1d-bridges-target'
+    cmd = ['cargo', 'rustc', '-p', 'ferrisma-dav1d', '--locked', '--lib',
+           '--features', 'port-test-bridges', '--crate-type', 'cdylib',
+           '--target-dir', bridges, *([] if args.debug else ['--release'])]
+    if not darwin:
+        cmd += ['--', '-C', 'link-arg=-Wl,-Bsymbolic']
+    subprocess.run(cmd, check=True, cwd=ROOT)
+    candidate = bridges / ('debug' if args.debug else 'release') / ('libdav1d.dylib' if darwin else 'libdav1d.so')
     symbol_command = ['nm', '-gU', library] if darwin else ['nm', '-D', '--defined-only', library]
     symbols = {line.split()[-1].removeprefix('_') for line in subprocess.check_output(symbol_command, text=True).splitlines() if line.strip()}
     if oracle:

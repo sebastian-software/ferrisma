@@ -157,7 +157,7 @@ jobs:
 
   dav1d-port:
     # The dav1d port's own targets: upstream's dav1d_fuzzer and dav1d_fuzzer_mt
-    # over the port's C API (issue #150, docs/fuzzing.md "dav1d port target").
+    # over the port's Rust API (issue #150, docs/fuzzing.md "dav1d port target").
     # Run each target in its own matrix job with an explicit libFuzzer time cap
     # alongside -runs=3000 so seed replay + mutations finish reliably with ample
     # headroom instead of exceeding a single job timeout (issue #407).

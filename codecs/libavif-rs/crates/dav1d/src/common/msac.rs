@@ -88,11 +88,6 @@ pub(crate) unsafe extern "C" fn ctx_refill(s: *mut MsacContext) {
         .wrapping_sub(24 as usize) as i32;
     (*s).buf_pos = buf_pos;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_msac_decode_subexp"
-)]
 pub unsafe extern "C" fn dav1d_msac_decode_subexp(
     s: *mut MsacContext,
     ref_0: i32,
@@ -147,11 +142,7 @@ unsafe extern "C" fn ctx_norm(s: *mut MsacContext, dif: ec_win, rng: u32) {
         ctx_refill(s);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_msac_decode_bool_equi_c"
-)]
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
 pub unsafe extern "C" fn dav1d_msac_decode_bool_equi_c(s: *mut MsacContext) -> u32 {
     let r: u32 = (*s).rng;
     let mut dif: ec_win = (*s).dif;
@@ -178,11 +169,7 @@ pub unsafe extern "C" fn dav1d_msac_decode_bool_equi_c(s: *mut MsacContext) -> u
     ctx_norm(s, dif, v);
     return (ret == 0) as i32 as u32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_msac_decode_bool_c"
-)]
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
 pub unsafe extern "C" fn dav1d_msac_decode_bool_c(s: *mut MsacContext, f: u32) -> u32 {
     let r: u32 = (*s).rng;
     let mut dif: ec_win = (*s).dif;
@@ -210,11 +197,7 @@ pub unsafe extern "C" fn dav1d_msac_decode_bool_c(s: *mut MsacContext, f: u32) -
     ctx_norm(s, dif, v);
     return (ret == 0) as i32 as u32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_msac_decode_symbol_adapt_c"
-)]
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
 pub unsafe extern "C" fn dav1d_msac_decode_symbol_adapt_c(
     s: *mut MsacContext,
     cdf: *mut u16,
@@ -298,11 +281,7 @@ pub unsafe extern "C" fn dav1d_msac_decode_symbol_adapt_c(
     }
     return val;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_msac_decode_bool_adapt_c"
-)]
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
 pub unsafe extern "C" fn dav1d_msac_decode_bool_adapt_c(s: *mut MsacContext, cdf: *mut u16) -> u32 {
     let bit: u32 = crate::simd::msac::dav1d_msac_decode_bool(s, *cdf as u32) as u32;
     if (*s).allow_update_cdf != 0 {
@@ -319,11 +298,7 @@ pub unsafe extern "C" fn dav1d_msac_decode_bool_adapt_c(s: *mut MsacContext, cdf
     }
     return bit;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_msac_decode_hi_tok_c"
-)]
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
 pub unsafe extern "C" fn dav1d_msac_decode_hi_tok_c(s: *mut MsacContext, cdf: *mut u16) -> u32 {
     let mut tok_br: u32 = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(s, cdf, 3 as usize);
     let mut tok: u32 = (3 as u32).wrapping_add(tok_br);
@@ -342,8 +317,7 @@ pub unsafe extern "C" fn dav1d_msac_decode_hi_tok_c(s: *mut MsacContext, cdf: *m
     }
     return tok;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_msac_init")]
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
 pub unsafe extern "C" fn dav1d_msac_init(
     s: *mut MsacContext,
     data: *const u8,

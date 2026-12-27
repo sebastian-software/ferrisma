@@ -2,6 +2,14 @@
 
 - **Status:** Accepted (finalized 2026-11-26 as a living record, owner decision; the dav1d assembly rebuild is partial: infrastructure and the first itx slice on AArch64 NEON are done, kernels not yet rebuilt are compared through the port's C; amended 2026-11-20: CDEF and the inverse transforms are written from the
   algorithm on `fearless_simd`, see "Kernels written from the algorithm")
+- **Amended 2026-12-27:** `ferrisma-dav1d` has no C interface any more
+  ([ADR 0059](0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md)). The tools that linked C programs with it are removed:
+  `build_dav1d_consumers.py`, `check_dav1d_simd_original.py`, `run_dav1d_tests.py`,
+  `check_dav1d_abi.py`, `check_dav1d_api.py`, `check_dav1d_linkage.py`. The gate for
+  whole images is now `oracle/tests/dav1d.rs` with `ORACLE_DAV1D` (original with
+  assembly) and with `--cfg dav1d_portable` and `ORACLE_CPU_MASK=0` (no SIMD on
+  either side). `tests/symbol_isolation.rs` checks that the crate exports no
+  symbols. The text and the results below name the tools of their day.
 - **Date:** 2026-11-16
 - **Source:** owner decision of 2026-11-16 (engine
   [ADR-0031](../../../../docs/adr/0031-workspace-libavif-input-experiment.md),

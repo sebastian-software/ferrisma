@@ -29,21 +29,24 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::common::cdf::{dav1d_cdf_thread_ref, dav1d_cdf_thread_unref};
-use crate::common::data::{dav1d_data_props_copy, dav1d_data_ref, dav1d_data_unref_internal};
+use crate::common::data::{dav1d_data_ref, dav1d_data_unref};
 use crate::common::decode::dav1d_submit_frame;
 use crate::common::getbits::{
     dav1d_get_bit, dav1d_get_bits, dav1d_get_bits_subexp, dav1d_get_sbits, dav1d_get_uleb128,
     dav1d_get_uniform, dav1d_get_vlc, dav1d_init_get_bits,
 };
-use crate::common::log::dav1d_log;
+use crate::common::log::log;
 use crate::common::picture::{
     dav1d_picture_copy_props, dav1d_picture_free_itut_t35, dav1d_picture_get_event_flags,
-    dav1d_thread_picture_ref, dav1d_thread_picture_unref,
+    dav1d_thread_picture_ref, dav1d_thread_picture_unref, Metadata,
 };
-use crate::common::r#ref::{dav1d_ref_create, dav1d_ref_create_using_pool, dav1d_ref_dec};
+use crate::common::r#ref::{
+    dav1d_ref_create, dav1d_ref_create_using_pool, dav1d_ref_dec, dav1d_ref_inc, dav1d_ref_init,
+};
 use crate::common::tables::dav1d_default_wm_params;
+use crate::platform::{malloc, realloc};
 use crate::types::*;
-use libc::{malloc, memcmp, memcpy, memset, realloc};
+use libc::{memcmp, memcpy, memset};
 
 use crate::platform::{pthread_cond_wait, pthread_mutex_lock, pthread_mutex_unlock};
 #[inline]
@@ -75,31 +78,6 @@ unsafe extern "C" fn iclip_u8(v: i32) -> i32 {
 #[inline]
 unsafe extern "C" fn ulog2(v: u32) -> i32 {
     return 31 ^ clz(v);
-}
-#[inline]
-unsafe extern "C" fn dav1d_ref_init(
-    ref_0: *mut Dav1dRef,
-    ptr: *const core::ffi::c_void,
-    free_callback: Option<unsafe extern "C" fn(*const u8, *mut core::ffi::c_void) -> ()>,
-    user_data: *mut core::ffi::c_void,
-    free_ref: i32,
-) -> *mut Dav1dRef {
-    (*ref_0).data = core::ptr::null_mut::<core::ffi::c_void>();
-    (*ref_0).const_data = ptr;
-    *&raw mut (*ref_0).ref_cnt = 1;
-    (*ref_0).free_ref = free_ref;
-    (*ref_0).free_callback = free_callback;
-    (*ref_0).user_data = user_data;
-    return ref_0;
-}
-#[inline]
-unsafe extern "C" fn dav1d_ref_inc(ref_0: *mut Dav1dRef) {
-    crate::platform::atomic_xadd_relaxed(&raw mut (*ref_0).ref_cnt, 1);
-}
-#[inline]
-unsafe extern "C" fn dav1d_ref_is_writable(ref_0: *mut Dav1dRef) -> i32 {
-    return (crate::platform::atomic_load_seqcst(&raw mut (*ref_0).ref_cnt as *mut atomic_int) == 1
-        && !((*ref_0).data).is_null()) as i32;
 }
 #[inline]
 unsafe extern "C" fn get_poc_diff(order_hint_n_bits: i32, poc0: i32, poc1: i32) -> i32 {
@@ -451,43 +429,12 @@ unsafe extern "C" fn parse_seq_hdr(
 /// # Safety
 /// `out` must be live aligned writable storage. `ptr` must point to `sz`
 /// readable bytes.
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_parse_sequence_header"
-)]
-pub unsafe extern "C" fn dav1d_parse_sequence_header(
+/// The pointers must be valid, and the size must not be 0.
+pub(crate) unsafe fn dav1d_parse_sequence_header(
     out: *mut Dav1dSequenceHeader,
     ptr: *const u8,
     sz: usize,
 ) -> i32 {
-    if out.is_null() {
-        #[cfg(debug_assertions)]
-        crate::platform::validation_fail(
-            b"out != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"dav1d_parse_sequence_header\0" as *const u8 as *const core::ffi::c_char,
-        );
-        #[cfg(not(debug_assertions))]
-        return -libc::EINVAL;
-    }
-    if ptr.is_null() {
-        #[cfg(debug_assertions)]
-        crate::platform::validation_fail(
-            b"ptr != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"dav1d_parse_sequence_header\0" as *const u8 as *const core::ffi::c_char,
-        );
-        #[cfg(not(debug_assertions))]
-        return -libc::EINVAL;
-    }
-    if !(sz > 0 as usize && sz <= (18446744073709551615 as usize).wrapping_div(2 as usize)) {
-        #[cfg(debug_assertions)]
-        crate::platform::validation_fail(
-            b"sz > 0 && sz <= SIZE_MAX / 2\0" as *const u8 as *const core::ffi::c_char,
-            b"dav1d_parse_sequence_header\0" as *const u8 as *const core::ffi::c_char,
-        );
-        #[cfg(not(debug_assertions))]
-        return -libc::EINVAL;
-    }
     let mut gb: GetBits = GetBits {
         state: 0,
         bits_left: 0,
@@ -2036,10 +1983,7 @@ unsafe extern "C" fn parse_frame_hdr(c: *mut Dav1dContext, gb: *mut GetBits) -> 
             }
         }
     }
-    dav1d_log(
-        c,
-        b"Error parsing frame header\n\0" as *const u8 as *const core::ffi::c_char,
-    );
+    log(c, format_args!("Error parsing frame header\n"));
     return -22;
 }
 unsafe extern "C" fn parse_tile_hdr(c: *mut Dav1dContext, gb: *mut GetBits) {
@@ -2059,8 +2003,6 @@ unsafe extern "C" fn parse_tile_hdr(c: *mut Dav1dContext, gb: *mut GetBits) {
         (*((*c).tile).offset((*c).n_tile_data as isize)).end = n_tiles - 1;
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_parse_obus")]
 pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1dData) -> isize {
     let mut type_0: Dav1dObuType = 0 as Dav1dObuType;
     let mut has_extension: i32 = 0;
@@ -2144,11 +2086,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                 (*ref_0).data as *mut Dav1dSequenceHeader;
                             res = parse_seq_hdr(seq_hdr, &raw mut gb, (*c).strict_std_compliance);
                             if res < 0 {
-                                dav1d_log(
-                                    c,
-                                    b"Error parsing sequence header\n\0" as *const u8
-                                        as *const core::ffi::c_char,
-                                );
+                                log(c, format_args!("Error parsing sequence header\n"));
                                 dav1d_ref_dec(&raw mut ref_0);
                                 current_block = 22;
                             } else {
@@ -2348,12 +2286,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                             || *(gb.ptr).offset(payload_size as isize) as i32
                                                 != 0x80
                                         {
-                                            dav1d_log(
-                                                c,
-                                                b"Malformed ITU-T T.35 metadata message format\n\0"
-                                                    as *const u8
-                                                    as *const core::ffi::c_char,
-                                            );
+                                            log(c, format_args!("Malformed ITU-T T.35 metadata message format\n"));
                                             current_block = 24;
                                         } else if (*c).n_itut_t35 + 1
                                             > i32::MAX
@@ -2414,9 +2347,8 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                                             &raw mut (*itut_t35_ctx).ref_0,
                                                             (*c).itut_t35
                                                                 as *const core::ffi::c_void,
-                                                            Some(dav1d_picture_free_itut_t35),
+                                                            dav1d_picture_free_itut_t35,
                                                             itut_t35_ctx as *mut core::ffi::c_void,
-                                                            0,
                                                         );
                                                         current_block = 27;
                                                     }
@@ -2514,11 +2446,12 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                     }
                                     _ => {
                                         if meta_type as u32 > 31 as u32 {
-                                            dav1d_log(
+                                            log(
                                                 c,
-                                                b"Unknown Metadata OBU type %d\n\0" as *const u8
-                                                    as *const core::ffi::c_char,
-                                                meta_type as u32,
+                                                format_args!(
+                                                    "Unknown Metadata OBU type {}\n",
+                                                    meta_type as i32
+                                                ),
                                             );
                                         }
                                         current_block = 24;
@@ -2537,12 +2470,13 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                             current_block = 24;
                         }
                         _ => {
-                            dav1d_log(
+                            log(
                                 c,
-                                b"Unknown OBU type %d of size %td\n\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                type_0 as u32,
-                                (gb.ptr_end).offset_from(gb.ptr) as isize,
+                                format_args!(
+                                    "Unknown OBU type {} of size {}\n",
+                                    type_0 as u32,
+                                    (gb.ptr_end).offset_from(gb.ptr) as isize,
+                                ),
                             );
                             current_block = 24;
                         }
@@ -2564,27 +2498,11 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                                 return -12 as isize;
                                             }
                                         }
-                                        #[cfg(debug_assertions)]
-                                        if (dav1d_ref_is_writable((*c).frame_hdr_ref) == 0) as i32
-                                            as core::ffi::c_long
-                                            != 0
-                                        {
-                                            crate::platform::assertion(
-                                                (::core::mem::transmute::<
-                                                    [u8; 17],
-                                                    [core::ffi::c_char; 17],
-                                                >(
-                                                    *b"dav1d_parse_obus\0"
-                                                ))
-                                                .as_ptr(),
-                                                b"obu.c\0" as *const u8 as *const core::ffi::c_char,
-                                                1277,
-                                                b"dav1d_ref_is_writable(c->frame_hdr_ref)\0"
-                                                    as *const u8
-                                                    as *const core::ffi::c_char,
-                                            );
-                                        } else {
-                                        };
+                                        debug_assert!(
+                                            crate::platform::atomic_load_seqcst(
+                                                &raw mut (*(*c).frame_hdr_ref).ref_cnt
+                                            ) == 1
+                                        );
                                         (*c).frame_hdr =
                                             (*(*c).frame_hdr_ref).data as *mut Dav1dFrameHeader;
                                         memset(
@@ -2601,7 +2519,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                         } else {
                                             let mut n: i32 = 0;
                                             while n < (*c).n_tile_data {
-                                                dav1d_data_unref_internal(
+                                                dav1d_data_unref(
                                                     &raw mut (*((*c).tile).offset(n as isize)).data,
                                                 );
                                                 n += 1;
@@ -2630,15 +2548,9 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                                             * (*(*c).frame_hdr).height as i64
                                                             > (*c).frame_size_limit as i64
                                                     {
-                                                        dav1d_log(
-                                                            c,
-                                                            b"Frame size %dx%d exceeds limit %u\n\0"
-                                                                as *const u8
-                                                                as *const core::ffi::c_char,
-                                                            (*(*c).frame_hdr).width[1],
+                                                        log(c, format_args!("Frame size {}x{} exceeds limit {}\n", (*(*c).frame_hdr).width[1],
                                                             (*(*c).frame_hdr).height,
-                                                            (*c).frame_size_limit,
-                                                        );
+                                                            (*c).frame_size_limit,));
                                                         (*c).frame_hdr = 0 as *mut Dav1dFrameHeader;
                                                         return -34 as isize;
                                                     }
@@ -2755,7 +2667,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                                             {
                                                                 let mut i_0: i32 = 0;
                                                                 while i_0 <= (*c).n_tile_data {
-                                                                    dav1d_data_unref_internal(
+                                                                    dav1d_data_unref(
                                                                         &raw mut (*((*c).tile)
                                                                             .offset(i_0 as isize))
                                                                         .data,
@@ -2868,14 +2780,8 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                                                         );
                                                                         dav1d_picture_copy_props(
                                                                             &raw mut (*c).out.p,
-                                                                            (*c).content_light,
-                                                                            (*c).content_light_ref,
-                                                                            (*c).mastering_display,
-                                                                            (*c).mastering_display_ref,
-                                                                            (*c).itut_t35,
-                                                                            (*c).itut_t35_ref,
-                                                                            (*c).n_itut_t35 as usize,
-                                                                            &raw mut (*in_0).m,
+                                                                            Metadata::of_stream(c),
+                                                                            (*in_0).timestamp,
                                                                         );
                                                                         dav1d_ref_dec(
                                                                             &raw mut (*c)
@@ -2976,10 +2882,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                                                                 error;
                                                                             (*f).task_thread
                                                                                 .retval = 0;
-                                                                            dav1d_data_props_copy(
-                                                                                &raw mut (*c).cached_error_props,
-                                                                                &raw mut (*out_delayed).p.m,
-                                                                            );
+                                                                            (*c).cached_error_timestamp = (*out_delayed).p.timestamp;
                                                                             dav1d_thread_picture_unref(out_delayed);
                                                                         } else if !((*out_delayed)
                                                                             .p
@@ -3015,15 +2918,10 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                                                         );
                                                                         (*out_delayed).visible = 1;
                                                                         dav1d_picture_copy_props(
-                                                                            &raw mut (*out_delayed).p,
-                                                                            (*c).content_light,
-                                                                            (*c).content_light_ref,
-                                                                            (*c).mastering_display,
-                                                                            (*c).mastering_display_ref,
-                                                                            (*c).itut_t35,
-                                                                            (*c).itut_t35_ref,
-                                                                            (*c).n_itut_t35 as usize,
-                                                                            &raw mut (*in_0).m,
+                                                                            &raw mut (*out_delayed)
+                                                                                .p,
+                                                                            Metadata::of_stream(c),
+                                                                            (*in_0).timestamp,
                                                                         );
                                                                         dav1d_ref_dec(
                                                                             &raw mut (*c)
@@ -3235,13 +3133,12 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
             }
         }
     }
-    dav1d_data_props_copy(&raw mut (*c).cached_error_props, &raw mut (*in_0).m);
-    dav1d_log(
+    (*c).cached_error_timestamp = (*in_0).timestamp;
+    log(
         c,
-        if gb.error != 0 {
-            b"Overrun in OBU bit buffer\n\0" as *const u8 as *const core::ffi::c_char
-        } else {
-            b"Error parsing OBU data\n\0" as *const u8 as *const core::ffi::c_char
+        match gb.error {
+            0 => format_args!("Error parsing OBU data\n"),
+            _ => format_args!("Overrun in OBU bit buffer\n"),
         },
     );
     return -22 as isize;

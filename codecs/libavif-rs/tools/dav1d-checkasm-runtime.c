@@ -60,7 +60,7 @@ void port_set_phase(CheckasmCpu value) {
             exit(1);
         }
         Dl_info info;
-        if (!dladdr(dlsym(handles[phase], "dav1d_version"), &info)) abort();
+        if (!dladdr(dlsym(handles[phase], "dav1d_init_cpu"), &info)) abort();
         bases[phase] = info.dli_fbase;
         fprintf(stderr, "[port] phase=%u library=%s\n", phase, info.dli_fname);
         select_cpu_level(handles[phase]);

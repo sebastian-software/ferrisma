@@ -4,9 +4,9 @@ This is the dav1d 1.5.4 port in the Ferrisma monorepo. See the
 [project overview](../../../../../README.md) and the
 [fuzzing policy](../../../../../docs/fuzzing.md) ("dav1d port target").
 
-Two cargo-fuzz targets over the port's C API, set up like the JPEG and JPEG XL
+Two cargo-fuzz targets over the port, set up like the JPEG and JPEG XL
 ports' fuzz crates: a separate crate with its own workspace and lockfile, never
-a dependency of the library, and using only `libfuzzer-sys` and `libc` besides
+a dependency of the library, and using only `libfuzzer-sys` besides
 `ferrisma-dav1d`.
 
 | Target | What it calls |
@@ -15,12 +15,10 @@ a dependency of the library, and using only `libfuzzer-sys` and `libc` besides
 | `dav1d-mt` | Upstream's `dav1d_fuzzer_mt` (`n_threads = 4`, `max_frame_delay = 4`, `frame_size_limit = 4096 * 4096`) over `ferrisma-dav1d` (`src/lib.rs`) |
 
 Both targets accept plain IVF bytes (32-byte header, then 12-byte little-endian
-frame headers and AV1 OBU payloads), skip frames until
-`dav1d_parse_sequence_header` succeeds, copy each frame into a fresh
-`dav1d_data_create` buffer so AddressSanitizer catches over-reads, and release a
-drained picture with `dav1d_picture_unref` after `dav1d_close`. Logging is
-silenced (`settings.logger.callback = None`) to avoid flooding stderr during
-mutation runs.
+frame headers and AV1 OBU payloads), skip frames until there is a sequence
+header, and drop one of the last pictures after the decoder. The decoder copies
+each frame into its own memory, so AddressSanitizer catches over-reads. There is
+no logger, so mutation runs do not flood stderr.
 
 Run from `codecs/libavif-rs/crates/dav1d` with the workspace's pinned nightly
 and cargo-fuzz 0.13.2. `RUSTFLAGS=--cfg\ libavif_rs_asan` is required for ASan

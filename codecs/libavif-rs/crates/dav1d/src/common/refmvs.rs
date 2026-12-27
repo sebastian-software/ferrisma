@@ -630,8 +630,6 @@ unsafe extern "C" fn add_single_extended_candidate(
         n += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_refmvs_find")]
 pub unsafe extern "C" fn dav1d_refmvs_find(
     rt: *const refmvs_tile,
     mvstack: *mut refmvs_candidate,
@@ -1194,11 +1192,6 @@ pub unsafe extern "C" fn dav1d_refmvs_find(
     }
     *ctx = refmv_ctx << 4 | globalmv_ctx << 3 | newmv_ctx;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_refmvs_tile_sbrow_init"
-)]
 pub unsafe extern "C" fn dav1d_refmvs_tile_sbrow_init(
     rt: *mut refmvs_tile,
     rf: *const refmvs_frame,
@@ -1467,11 +1460,6 @@ unsafe extern "C" fn save_tmvs_c(
         y += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_refmvs_init_frame"
-)]
 pub unsafe extern "C" fn dav1d_refmvs_init_frame(
     rf: *mut refmvs_frame,
     seq_hdr: *const Dav1dSequenceHeader,
@@ -1647,8 +1635,7 @@ unsafe extern "C" fn splat_mv_c(
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_refmvs_dsp_init")]
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
 #[cold]
 pub unsafe extern "C" fn dav1d_refmvs_dsp_init(c: *mut Dav1dRefmvsDSPContext) {
     (*c).load_tmvs = Some(load_tmvs_c);

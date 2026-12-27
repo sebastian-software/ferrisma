@@ -1,7 +1,7 @@
 //! Linker-level symbol-isolation and collision-resistance tests (issue #497).
 //!
-//! `ferrisma-libavif` exports no C symbols. `ferrisma-libaom` and `ferrisma-dav1d` export
-//! their internal C symbols with a `ferrisma_` prefix rather than the names of the originals.
+//! `ferrisma-libavif` and `ferrisma-dav1d` export no C symbols. `ferrisma-libaom` exports its
+//! internal C symbols with a `ferrisma_` prefix rather than the names of the original.
 //!
 //! This test binary defines its own C symbols with the names of the originals and links them
 //! alongside `ferrisma-libavif`. Any symbol without the prefix from any of the crates
@@ -64,7 +64,7 @@ fn default_build_coexists_with_unprefixed_c_codec_symbols_without_collision_or_i
     );
     assert!(colliding_aom_codec_av1_cx().is_null());
 
-    // 2. Confirm the real Rust port APIs bind to their `ferrisma_*` symbols
+    // 2. Confirm that the ports use their own functions, in libaom `ferrisma_*` symbols,
     //    and are NOT interposed by the colliding unprefixed C definitions.
     let real_avif_version = avif::safe::version();
     assert_ne!(real_avif_version, "DUMMY-COLLISION-AVIF");
@@ -80,14 +80,8 @@ fn default_build_coexists_with_unprefixed_c_codec_symbols_without_collision_or_i
         "unexpected aom version: {real_aom_version}"
     );
 
-    let real_dav1d_version = unsafe { CStr::from_ptr(dav1d::dav1d_version()) }
-        .to_str()
-        .unwrap();
-    assert_ne!(real_dav1d_version, "DUMMY-COLLISION-DAV1D");
-    assert!(
-        real_dav1d_version.starts_with("1."),
-        "unexpected real dav1d version: {real_dav1d_version}"
-    );
+    let real_dav1d_decoder = dav1d::Decoder::open(dav1d::Settings::default());
+    assert!(real_dav1d_decoder.is_ok());
 
     // 3. Exercise full encode + decode (touching libavif, libaom, and dav1d)
     //    to verify zero internal symbol interposition across crate boundaries.
@@ -97,7 +91,7 @@ fn default_build_coexists_with_unprefixed_c_codec_symbols_without_collision_or_i
             .expect("allocate 8x8 YUV420 image");
         let mut rgb = avif::safe::RgbImage::new(8, 8, 8, avif::safe::RgbFormat::Rgba)
             .expect("allocate RGBA view");
-        for chunk in rgb.pixels_u8_mut().unwrap().chunks_exact_mut(4) {
+        for chunk in rgb.pixels_u8_mut().unwrap().as_chunks_mut::<4>().0 {
             chunk.copy_from_slice(&[64, 128, 192, 255]);
         }
         image.from_rgb(&rgb).expect("RGB to YUV conversion");

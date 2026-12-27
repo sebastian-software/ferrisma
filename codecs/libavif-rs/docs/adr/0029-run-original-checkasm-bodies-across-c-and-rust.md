@@ -2,6 +2,10 @@
 
 Status: Accepted (finalized 2026-11-26 as a living record, owner decision)
 
+> **2026-12-27:** `ferrisma-dav1d` exports C symbols only with the feature
+> `port-test-bridges` now ([ADR 0059](0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md)), so `tools/check_dav1d_dsp.py`
+> always builds it with this feature. The comparison itself is the same.
+
 Keep all seventeen original checkasm test instantiations and their assertions,
 parameters, and random generation unchanged. Prime their original headers, then
 use test-only symbol-selection macros to obtain C pointers on checkasm's first

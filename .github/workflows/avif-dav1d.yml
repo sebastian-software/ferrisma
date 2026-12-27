@@ -12,12 +12,11 @@ name: 'AVIF: Portable dav1d'
         - macos-26
         default: all
       tier:
-        description: Bounded API checks, the complete original corpus, or Linux ASan fault parity
+        description: The kernels alone, or also the complete original corpus
         type: choice
         options:
         - full
         - smoke
-        - linux-fault-asan
         default: full
   workflow_call:
     inputs:
@@ -26,7 +25,7 @@ name: 'AVIF: Portable dav1d'
         type: string
         default: all
       tier:
-        description: Bounded API checks, the complete original corpus, or Linux ASan fault parity
+        description: The kernels alone, or also the complete original corpus
         type: string
         default: full
 permissions:
@@ -36,7 +35,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   parity:
-    if: inputs.tier != 'linux-fault-asan'
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -73,29 +71,19 @@ jobs:
         build/dav1d-tools/bin/python -m pip install meson==1.7.2
         python3 tools/import_dav1d.py --fetch
         python3 tools/generate_licenses.py --check
-    - name: Build both original portable references and Rust profiles
+    - name: Build both original portable references
       run: |
         python3 tools/build_dav1d.py --debug
         python3 tools/build_dav1d.py
-        python3 tools/build_dav1d_consumers.py
-        python3 tools/build_dav1d_consumers.py --debug
     - name: Original reference corpus inventories
       if: env.CI_TIER == 'full'
       run: |
         build/dav1d-tools/bin/meson test -C build/dav1d-reference-release --no-rebuild --num-processes 2 --print-errorlogs
         build/dav1d-tools/bin/meson test -C build/dav1d-reference-debug --no-rebuild --num-processes 2 --print-errorlogs
-    - name: Native layouts and isolated public API comparisons
+    - name: Rust decoder, release and debug
       run: |
-        python3 tools/check_dav1d_abi.py
-        python3 tools/check_dav1d_api.py
-        python3 tools/check_dav1d_api.py --debug
-        python3 tools/check_dav1d_linkage.py
-        python3 tools/check_dav1d_linkage.py --debug
-    - name: All original test bodies with Rust decoder
-      if: env.CI_TIER == 'full'
-      run: |
-        python3 tools/run_dav1d_tests.py build/dav1d-rust-release --jobs 2
-        python3 tools/run_dav1d_tests.py build/dav1d-rust-debug --jobs 2 --timeout-multiplier 4
+        cargo test --locked --release -p ferrisma-dav1d
+        cargo test --locked -p ferrisma-dav1d
     - name: Original DSP test bodies with verified C and Rust pointers
       if: env.CI_TIER == 'full'
       run: |
@@ -108,23 +96,17 @@ jobs:
     # 2026-11-17). The oracle is the original built with its assembly; both
     # sides are restricted to the level (x86-64: SSE2 through AVX2; ARM64:
     # NEON alone, without DotProd, I8MM or SVE). A runner whose CPU lacks the
-    # level fails both steps (engine ADR-0027: a missing capability never
-    # passes as success): check_dav1d_dsp.py requires the original's and the
-    # port's own CPU detection to report the level,
-    # check_dav1d_simd_original.py the port's. The smoke tier runs the
-    # per-kernel gate alone.
+    # level fails (engine ADR-0027: a missing capability never passes as
+    # success): check_dav1d_dsp.py requires the original's and the port's own
+    # CPU detection to report the level.
     - name: Original assembly against the rebuilt ${{ matrix.simd }} kernels, per kernel
       run: |
         python3 tools/build_dav1d.py --asm
         python3 tools/check_dav1d_dsp.py --simd "$SIMD_LEVEL"
-    - name: Original assembly against the rebuilt ${{ matrix.simd }} kernels, whole images
-      if: env.CI_TIER == 'full'
-      run: |
-        python3 tools/build_dav1d_consumers.py --portable
-        python3 tools/check_dav1d_simd_original.py --level "$SIMD_LEVEL" --jobs 2
-        python3 tools/check_dav1d_simd_original.py --level scalar --jobs 2
-    # The same decoders in one process, picture by picture, with random settings
-    # too. The second run is the port without any SIMD.
+    # Whole streams: the streams of the original's own tests, with their settings
+    # and with random ones. The second run is the port without any SIMD, and the
+    # third one has the assertions of the original. They are only for dav1d, because
+    # the encoder of the random streams gets settings that its own do not allow.
     - name: Original assembly and original C against the port, picture by picture
       if: env.CI_TIER == 'full'
       run: |
@@ -134,11 +116,9 @@ jobs:
         RUSTFLAGS='--cfg dav1d_portable' ORACLE_CPU_MASK=0 \
           cargo test --locked --release -p ferrisma-libavif-oracle --test dav1d \
           --target-dir build/oracle-portable-target -- --include-ignored
-    - name: Original static allocation and thread-failure fuzzer
-      if: runner.os == 'Linux' && env.CI_TIER == 'full'
-      run: |
-        python3 tools/check_dav1d_faults.py
-        python3 tools/check_dav1d_faults.py --debug
+        cargo test --locked --release -p ferrisma-libavif-oracle --test dav1d \
+          --config profile.release.package.ferrisma-dav1d.debug-assertions=true \
+          --target-dir build/oracle-assertions-target -- --include-ignored
     - name: Record executed CI scope
       run: |
         python3 - <<'PY'
@@ -146,10 +126,10 @@ jobs:
         from pathlib import Path
         tier = os.environ['CI_TIER']
         Path('build/dav1d-ci-scope.json').write_text(json.dumps(dict(
-            tier=tier, native_runner=os.environ['RUNNER_OS'], api_and_abi_profiles=['release', 'debug'],
-            public_api_abi_and_ownership=True, complete_original_corpus_profiles=['release', 'debug'] if tier == 'full' else [],
+            tier=tier, native_runner=os.environ['RUNNER_OS'], rust_test_profiles=['release', 'debug'],
+            original_reference_corpus_profiles=['release', 'debug'] if tier == 'full' else [],
             simd_per_kernel_levels=[os.environ['SIMD_LEVEL']],
-            simd_whole_image_levels=[os.environ['SIMD_LEVEL'], 'scalar'] if tier == 'full' else []), indent=2) + '\n')
+            whole_stream_builds=['simd', 'portable', 'assertions'] if tier == 'full' else []), indent=2) + '\n')
         PY
     - name: Preserve native comparison evidence
       if: always()
@@ -160,53 +140,10 @@ jobs:
           codecs/libavif-rs/build/dav1d-ci-scope.json
           codecs/libavif-rs/build/dav1d-reference-*/reference-profile.json
           codecs/libavif-rs/build/dav1d-reference-*/meson-logs/testlog*
-          codecs/libavif-rs/build/dav1d-rust-*/original-*.json
-          codecs/libavif-rs/build/dav1d-rust-*/original-test-logs/
-          codecs/libavif-rs/build/dav1d-rust-*/linkage*.json
-          codecs/libavif-rs/build/dav1d-abi/summary.json
-          codecs/libavif-rs/build/dav1d-api-*/summary.json
-          codecs/libavif-rs/build/dav1d-api-*/*.log
           codecs/libavif-rs/build/dav1d-dsp-*/results.log
           codecs/libavif-rs/build/dav1d-dsp-*/inventory.json
-          codecs/libavif-rs/build/dav1d-faults-*/summary.json
           codecs/libavif-rs/build/dav1d-asm-*/reference-profile.json
-          codecs/libavif-rs/build/dav1d-simd-original-*.json
     name: 'AVIF dav1d: parity'
-    defaults:
-      run:
-        working-directory: codecs/libavif-rs
-  linux-fault-asan:
-    if: inputs.tier == 'linux-fault-asan' || (inputs.tier == 'full' && inputs.runner != 'macos-26')
-    name: 'AVIF dav1d: Linux ASan fault parity'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      CC: clang-16
-      CARGO_BUILD_JOBS: '2'
-      DAV1D_NINJA_JOBS: '2'
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
-        persist-credentials: false
-    - name: Prepare the portable C Release reference
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y binutils clang-16 nasm ninja-build pkg-config python3-venv
-        python3 -m venv build/dav1d-tools
-        build/dav1d-tools/bin/python -m pip install meson==1.7.2
-        python3 tools/import_dav1d.py --fetch
-        python3 tools/build_dav1d.py
-    - name: Compare original allocation and thread failures with ASan
-      run: python3 tools/check_dav1d_faults.py --asan
-    - name: Preserve sanitizer evidence
-      if: always()
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: dav1d-linux-fault-asan
-        path: |
-          codecs/libavif-rs/build/dav1d-reference-release/reference-profile.json
-          codecs/libavif-rs/build/dav1d-faults-release-asan/summary.json
-          codecs/libavif-rs/build/dav1d-faults-release-asan/failure.log
     defaults:
       run:
         working-directory: codecs/libavif-rs

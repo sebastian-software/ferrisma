@@ -1,13 +1,9 @@
-//! Rust port of the portable dav1d 1.5.4 decoder.
+//! The dav1d 1.5.4 decoder of AV1 in Rust.
 //!
-//! The modules follow the C units. They share the C-ABI types in [`types`];
-//! the types that depend on the pixel size are in `b8::types` and `b16::types`.
+//! [`Decoder`] turns the data of a stream into [`Picture`]s. It has no interface for C.
 //!
-//! # Safety
-//! The original headers define pointer validity, alignment, allocation sizes,
-//! packet/frame ownership, callback lifetimes, and synchronization requirements.
-//! Exported entry points retain those unsafe caller contracts. This crate adds
-//! no safe wrapper.
+//! The modules follow the C units of the original and share the types in `types`. The types that
+//! depend on the pixel size are in `b8::types` and `b16::types`.
 
 #![cfg_attr(libavif_rs_asan, feature(sanitize))]
 // Names follow the C source.
@@ -71,76 +67,82 @@ mod platform;
 )]
 // The rebuilt kernels keep the constants and variables of the assembly.
 #[allow(dead_code, unused_mut)]
-pub mod simd;
+pub(crate) mod simd;
 // One portable owned Rust tree for both Debug and Release across targets
 // (issue #627). Debug-only assertions and input validation checks are gated
 // on `debug_assertions`; architecture-specific SIMD dispatch is gated on
 // `target_arch`.
-pub mod types;
-pub mod common {
-    pub mod cdf;
+mod decoder;
+pub(crate) mod types;
+pub(crate) mod common {
+    pub(crate) mod cdf;
     pub(crate) mod coefs;
-    pub mod cpu;
-    pub mod ctx;
-    pub mod data;
-    pub mod decode;
-    #[path = "lib.rs"]
-    pub mod decoder;
-    pub mod dequant_tables;
-    pub mod getbits;
-    pub mod intra_edge;
-    pub mod itx_1d;
-    pub mod lf_mask;
-    pub mod log;
-    pub mod mem;
-    pub mod msac;
-    pub mod obu;
-    pub mod pal;
-    pub mod picture;
-    pub mod qm;
-    pub mod r#ref;
-    pub mod refmvs;
-    pub mod scan;
+    pub(crate) mod context;
+    pub(crate) mod cpu;
+    pub(crate) mod ctx;
+    pub(crate) mod data;
+    pub(crate) mod decode;
+    pub(crate) mod dequant_tables;
+    pub(crate) mod getbits;
+    pub(crate) mod intra_edge;
+    pub(crate) mod itx_1d;
+    pub(crate) mod lf_mask;
+    pub(crate) mod log;
+    pub(crate) mod mem;
+    pub(crate) mod msac;
+    pub(crate) mod obu;
+    pub(crate) mod pal;
+    pub(crate) mod picture;
+    pub(crate) mod qm;
+    pub(crate) mod r#ref;
+    pub(crate) mod refmvs;
+    pub(crate) mod scan;
     pub(crate) mod symbol_reader;
-    pub mod tables;
-    pub mod thread_task;
-    pub mod warpmv;
-    pub mod wedge;
+    pub(crate) mod tables;
+    pub(crate) mod thread_task;
+    pub(crate) mod warpmv;
+    pub(crate) mod wedge;
 }
-pub mod b8 {
-    pub mod cdef_apply_tmpl;
-    pub mod cdef_tmpl;
-    pub mod fg_apply_tmpl;
-    pub mod filmgrain_tmpl;
-    pub mod ipred_prepare_tmpl;
-    pub mod ipred_tmpl;
-    pub mod itx_tmpl;
-    pub mod lf_apply_tmpl;
-    pub mod loopfilter_tmpl;
-    pub mod looprestoration_tmpl;
-    pub mod lr_apply_tmpl;
-    pub mod mc_tmpl;
-    pub mod recon_tmpl;
-    pub mod types;
+pub(crate) mod b8 {
+    pub(crate) mod cdef_apply_tmpl;
+    pub(crate) mod cdef_tmpl;
+    pub(crate) mod fg_apply_tmpl;
+    pub(crate) mod filmgrain_tmpl;
+    pub(crate) mod ipred_prepare_tmpl;
+    pub(crate) mod ipred_tmpl;
+    pub(crate) mod itx_tmpl;
+    pub(crate) mod lf_apply_tmpl;
+    pub(crate) mod loopfilter_tmpl;
+    pub(crate) mod looprestoration_tmpl;
+    pub(crate) mod lr_apply_tmpl;
+    pub(crate) mod mc_tmpl;
+    pub(crate) mod recon_tmpl;
+    pub(crate) mod types;
 }
-pub mod b16 {
-    pub mod cdef_apply_tmpl;
-    pub mod cdef_tmpl;
-    pub mod fg_apply_tmpl;
-    pub mod filmgrain_tmpl;
-    pub mod ipred_prepare_tmpl;
-    pub mod ipred_tmpl;
-    pub mod itx_tmpl;
-    pub mod lf_apply_tmpl;
-    pub mod loopfilter_tmpl;
-    pub mod looprestoration_tmpl;
-    pub mod lr_apply_tmpl;
-    pub mod mc_tmpl;
-    pub mod recon_tmpl;
-    pub mod types;
+pub(crate) mod b16 {
+    pub(crate) mod cdef_apply_tmpl;
+    pub(crate) mod cdef_tmpl;
+    pub(crate) mod fg_apply_tmpl;
+    pub(crate) mod filmgrain_tmpl;
+    pub(crate) mod ipred_prepare_tmpl;
+    pub(crate) mod ipred_tmpl;
+    pub(crate) mod itx_tmpl;
+    pub(crate) mod lf_apply_tmpl;
+    pub(crate) mod loopfilter_tmpl;
+    pub(crate) mod looprestoration_tmpl;
+    pub(crate) mod lr_apply_tmpl;
+    pub(crate) mod mc_tmpl;
+    pub(crate) mod recon_tmpl;
+    pub(crate) mod types;
 }
 
-pub use common::cpu::dav1d_set_cpu_flags_mask;
-pub use common::decoder::*;
-pub use common::obu::dav1d_parse_sequence_header;
-pub use types::*;
+pub use common::cpu::dav1d_set_cpu_flags_mask as set_cpu_flags_mask;
+pub use decoder::*;
+#[cfg(libavif_rs_asan)]
+pub use platform::faults;
+/// The headers and the metadata of a stream. Their fields have the names of the standard, and
+/// flags are numbers.
+pub use types::{
+    Dav1dContentLightLevel as ContentLightLevel, Dav1dFrameHeader as FrameHeader,
+    Dav1dMasteringDisplay as MasteringDisplay, Dav1dSequenceHeader as SequenceHeader,
+};

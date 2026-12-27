@@ -146,10 +146,11 @@ no package depends on them, and they are in no release configuration (WebP
 [ADR 0004](../codecs/libwebp-rs/docs/adr/0004-c-abi-boundary.md), issue #496).
 The three published AVIF crates (`ferrisma-libavif`, `ferrisma-libaom`,
 `ferrisma-dav1d`) build as `rlib` only by default.
-`ferrisma-libavif` has only a Rust interface since 2026-12-26. The other two
-export internal C symbols with a `ferrisma_` prefix (`export_name` /
-`link_name`), so downstream binaries linking system C `libaom` or `libdav1d`
-do not collide; their unprefixed C ABI exports and
+`ferrisma-libavif` has only a Rust interface since 2026-12-26, and
+`ferrisma-dav1d` since 2026-12-27. `ferrisma-libaom`
+exports internal C symbols with a `ferrisma_` prefix (`export_name` /
+`link_name`), so downstream binaries linking system C `libaom`
+do not collide; its unprefixed C ABI exports and
 `staticlib`/`cdylib` artifacts are opt-in via `--features c-abi` and
 `cargo rustc --crate-type ...` for C harnesses, oracles, and fuzzers (issue
 #497, libavif-rs ADR 0059).

@@ -18,7 +18,6 @@
 
 use super::super::cpu::{dav1d_get_cpu_flags, DAV1D_X86_CPU_FLAG_AVX2, DAV1D_X86_CPU_FLAG_SSSE3};
 use super::super::x86_64::loopfilter16_avx2::*;
-pub use super::super::x86_64::loopfilter_avx2::Av1FilterLUT;
 use super::super::x86_64::loopfilter_avx2::*;
 pub use crate::b16::types::Dav1dLoopFilterDSPContext as Dav1dLoopFilterDSPContext16;
 pub use crate::b8::types::Dav1dLoopFilterDSPContext;

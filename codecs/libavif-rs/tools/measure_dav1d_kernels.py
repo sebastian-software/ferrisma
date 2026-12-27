@@ -7,17 +7,16 @@ For each 8 bpc inverse-transform entry point rebuilt so far (ADR 0062), the
 driver `tools/dav1d-kernel-bench.c` calls the kernel N times on fixed inputs
 from the original with its assembly (`build/dav1d-dsp-release-neon/
 libdav1d-dsp-asm.dylib`, made by `tools/check_dav1d_dsp.py --simd neon`) and
-from the port's cdylib (`target/release/libdav1d.dylib`), both at the NEON
-level, and once without the call. `/usr/bin/time -l` reports the instructions
+from the port built with its test-only accessors (`build/dav1d-bridges-target`,
+made by the same tool), both at the NEON level, and once without the call. `/usr/bin/time -l` reports the instructions
 retired by each process; (call - baseline) / N is the instructions per call,
 which do not depend on the load of the machine. Both libraries must leave the
 same destination checksum. Results: `build/dav1d-kernel-instructions.json`.
 Instruction counts are not timings; the benchmark record keeps the timings.
 
 `--family msac`: the seven entry points of `msac.S` (several symbol counts
-for the three symbol sizes), from the same oracle and from the port built
-with its test-only accessors (`build/dav1d-bridges-target`, made by
-`check_dav1d_dsp.py --simd neon`); `--calls` / 8 calls each.
+for the three symbol sizes), from the same two libraries;
+`--calls` / 8 calls each.
 Results: `build/dav1d-kernel-instructions-msac.json`.
 
 `--family lpf`: the four loop filter entry points at 8 and 16 bpc (10-bit
@@ -231,7 +230,7 @@ def main():
     driver = work / 'dav1d-kernel-bench'
     subprocess.run(['cc', '-O2', '-o', driver, ROOT / 'tools/dav1d-kernel-bench.c'], check=True)
     original = ROOT / f'build/dav1d-dsp-release-{LEVEL}/libdav1d-dsp-asm.{DSO}'
-    port = ROOT.parents[1] / f'target/release/libdav1d.{DSO}'
+    port = ROOT / f'build/dav1d-bridges-target/release/libdav1d.{DSO}'
     rows = []
     if args.family == 'ipred':
         port = args.port or port
@@ -372,7 +371,6 @@ def main():
             raise SystemExit('outputs differ')
         return
     if args.family == 'msac':
-        port = ROOT / f'build/dav1d-bridges-target/release/libdav1d.{DSO}'
         calls = args.calls // 8
         for name, ns in MSAC:
             if args.only and args.only not in name:

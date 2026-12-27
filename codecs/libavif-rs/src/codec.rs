@@ -117,10 +117,7 @@ impl<'io> Codec<'io> {
             Some(AvailableCodec {
                 choice: AVIF_CODEC_CHOICE_DAV1D,
                 ..
-            }) => match Dav1dDecoder::new(layers) {
-                Some(decoder) => try_box(decoder).map(|decoder| decoder as _),
-                None => None,
-            },
+            }) => try_box(Dav1dDecoder::new(layers)).map(|decoder| decoder as _),
             #[cfg(feature = "codec-aom-decode")]
             Some(_) => try_box(AomDecoder::new(layers)).map(|decoder| decoder as _),
             _ => {

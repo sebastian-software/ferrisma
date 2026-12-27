@@ -28,7 +28,6 @@
 //! the original).
 use core::ffi::c_int;
 
-pub use super::super::itx::{ItxFn, ItxFn16};
 use super::super::cpu::{
     dav1d_get_cpu_flags, DAV1D_X86_CPU_FLAG_AVX2, DAV1D_X86_CPU_FLAG_SSE2, DAV1D_X86_CPU_FLAG_SSE41,
     DAV1D_X86_CPU_FLAG_SSSE3,

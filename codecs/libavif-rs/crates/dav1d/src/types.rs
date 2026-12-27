@@ -2,17 +2,14 @@
 // Copyright © 2018-2024, Two Orioles, LLC
 // All rights reserved. BSD-2-Clause; see LICENSES/ in this crate.
 
-//! The C-ABI types and constants that the dav1d modules share.
+//! The types and constants that the dav1d modules share.
 //!
 //! They follow the public and internal headers of the pinned original, in the
 //! order of those headers. What depends on the size of a pixel is in
 //! `b8/types.rs` and `b16/types.rs`; the original compiles the same headers
-//! once per bit depth. `tools/check_dav1d_abi.py` compares every record with
-//! the original C layout.
+//! once per bit depth.
 
-pub use crate::platform::{
-    pthread_attr_t, pthread_cond_t, pthread_mutex_t, pthread_once_t, pthread_t,
-};
+pub use crate::platform::{pthread_attr_t, pthread_cond_t, pthread_mutex_t, pthread_t};
 
 /// A pointer to pixels or coefficients whose size depends on the bit depth of
 /// the frame.
@@ -51,22 +48,8 @@ pub union Dav1dDSPTables {
 
 // ---- include/dav1d/common.h ----
 
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Dav1dUserData {
-    pub data: *const u8,
-    pub ref_0: *mut Dav1dRef,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Dav1dDataProps {
-    pub timestamp: i64,
-    pub duration: i64,
-    pub offset: i64,
-    pub size: usize,
-    pub user_data: Dav1dUserData,
-}
+/// The timestamp of data without one
+pub const NO_TIMESTAMP: i64 = i64::MIN;
 
 // ---- include/dav1d/picture.h ----
 
@@ -89,30 +72,17 @@ pub struct Dav1dPicture {
     pub data: [*mut core::ffi::c_void; 3],
     pub stride: [isize; 2],
     pub p: Dav1dPictureParameters,
-    pub m: Dav1dDataProps,
+    pub timestamp: i64,
     pub content_light: *mut Dav1dContentLightLevel,
     pub mastering_display: *mut Dav1dMasteringDisplay,
     pub itut_t35: *mut Dav1dITUTT35,
     pub n_itut_t35: usize,
-    pub reserved: [usize; 4],
     pub frame_hdr_ref: *mut Dav1dRef,
     pub seq_hdr_ref: *mut Dav1dRef,
     pub content_light_ref: *mut Dav1dRef,
     pub mastering_display_ref: *mut Dav1dRef,
     pub itut_t35_ref: *mut Dav1dRef,
-    pub reserved_ref: [usize; 4],
     pub ref_0: *mut Dav1dRef,
-    pub allocator_data: *mut core::ffi::c_void,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Dav1dPicAllocator {
-    pub cookie: *mut core::ffi::c_void,
-    pub alloc_picture_callback:
-        Option<unsafe extern "C" fn(*mut Dav1dPicture, *mut core::ffi::c_void) -> i32>,
-    pub release_picture_callback:
-        Option<unsafe extern "C" fn(*mut Dav1dPicture, *mut core::ffi::c_void) -> ()>,
 }
 
 // ---- include/dav1d/data.h ----
@@ -123,7 +93,7 @@ pub struct Dav1dData {
     pub data: *const u8,
     pub sz: usize,
     pub ref_0: *mut Dav1dRef,
-    pub m: Dav1dDataProps,
+    pub timestamp: i64,
 }
 
 // ---- include/dav1d/headers.h ----
@@ -137,19 +107,12 @@ pub type Dav1dObuType = u32;
 
 pub const DAV1D_OBU_SEQ_HDR: Dav1dObuType = 1;
 pub const DAV1D_OBU_TD: Dav1dObuType = 2;
-pub const DAV1D_OBU_FRAME_HDR: Dav1dObuType = 3;
-pub const DAV1D_OBU_TILE_GRP: Dav1dObuType = 4;
-pub const DAV1D_OBU_METADATA: Dav1dObuType = 5;
 pub const DAV1D_OBU_FRAME: Dav1dObuType = 6;
-pub const DAV1D_OBU_REDUNDANT_FRAME_HDR: Dav1dObuType = 7;
-pub const DAV1D_OBU_PADDING: Dav1dObuType = 15;
 
 pub type Dav1dTxfmMode = u32;
 
-pub const DAV1D_TX_4X4_ONLY: Dav1dTxfmMode = 0;
 pub const DAV1D_TX_LARGEST: Dav1dTxfmMode = 1;
 pub const DAV1D_TX_SWITCHABLE: Dav1dTxfmMode = 2;
-pub const DAV1D_N_TX_MODES: Dav1dTxfmMode = 3;
 
 pub type Dav1dFilterMode = u32;
 
@@ -158,13 +121,10 @@ pub const DAV1D_FILTER_8TAP_SMOOTH: Dav1dFilterMode = 1;
 pub const DAV1D_FILTER_8TAP_SHARP: Dav1dFilterMode = 2;
 pub const DAV1D_N_SWITCHABLE_FILTERS: Dav1dFilterMode = 3;
 pub const DAV1D_FILTER_BILINEAR: Dav1dFilterMode = 3;
-pub const DAV1D_N_FILTERS: Dav1dFilterMode = 4;
 pub const DAV1D_FILTER_SWITCHABLE: Dav1dFilterMode = 4;
 
 pub type Dav1dAdaptiveBoolean = u32;
 
-pub const DAV1D_OFF: Dav1dAdaptiveBoolean = 0;
-pub const DAV1D_ON: Dav1dAdaptiveBoolean = 1;
 pub const DAV1D_ADAPTIVE: Dav1dAdaptiveBoolean = 2;
 
 pub type Dav1dRestorationType = u32;
@@ -244,62 +204,20 @@ pub type Dav1dColorPrimaries = u32;
 
 pub const DAV1D_COLOR_PRI_BT709: Dav1dColorPrimaries = 1;
 pub const DAV1D_COLOR_PRI_UNKNOWN: Dav1dColorPrimaries = 2;
-pub const DAV1D_COLOR_PRI_BT470M: Dav1dColorPrimaries = 4;
-pub const DAV1D_COLOR_PRI_BT470BG: Dav1dColorPrimaries = 5;
-pub const DAV1D_COLOR_PRI_BT601: Dav1dColorPrimaries = 6;
-pub const DAV1D_COLOR_PRI_SMPTE240: Dav1dColorPrimaries = 7;
-pub const DAV1D_COLOR_PRI_FILM: Dav1dColorPrimaries = 8;
-pub const DAV1D_COLOR_PRI_BT2020: Dav1dColorPrimaries = 9;
-pub const DAV1D_COLOR_PRI_XYZ: Dav1dColorPrimaries = 10;
-pub const DAV1D_COLOR_PRI_SMPTE431: Dav1dColorPrimaries = 11;
-pub const DAV1D_COLOR_PRI_SMPTE432: Dav1dColorPrimaries = 12;
-pub const DAV1D_COLOR_PRI_EBU3213: Dav1dColorPrimaries = 22;
-pub const DAV1D_COLOR_PRI_RESERVED: Dav1dColorPrimaries = 255;
 
 pub type Dav1dTransferCharacteristics = u32;
 
-pub const DAV1D_TRC_BT709: Dav1dTransferCharacteristics = 1;
 pub const DAV1D_TRC_UNKNOWN: Dav1dTransferCharacteristics = 2;
-pub const DAV1D_TRC_BT470M: Dav1dTransferCharacteristics = 4;
-pub const DAV1D_TRC_BT470BG: Dav1dTransferCharacteristics = 5;
-pub const DAV1D_TRC_BT601: Dav1dTransferCharacteristics = 6;
-pub const DAV1D_TRC_SMPTE240: Dav1dTransferCharacteristics = 7;
-pub const DAV1D_TRC_LINEAR: Dav1dTransferCharacteristics = 8;
-pub const DAV1D_TRC_LOG100: Dav1dTransferCharacteristics = 9;
-pub const DAV1D_TRC_LOG100_SQRT10: Dav1dTransferCharacteristics = 10;
-pub const DAV1D_TRC_IEC61966: Dav1dTransferCharacteristics = 11;
-pub const DAV1D_TRC_BT1361: Dav1dTransferCharacteristics = 12;
 pub const DAV1D_TRC_SRGB: Dav1dTransferCharacteristics = 13;
-pub const DAV1D_TRC_BT2020_10BIT: Dav1dTransferCharacteristics = 14;
-pub const DAV1D_TRC_BT2020_12BIT: Dav1dTransferCharacteristics = 15;
-pub const DAV1D_TRC_SMPTE2084: Dav1dTransferCharacteristics = 16;
-pub const DAV1D_TRC_SMPTE428: Dav1dTransferCharacteristics = 17;
-pub const DAV1D_TRC_HLG: Dav1dTransferCharacteristics = 18;
-pub const DAV1D_TRC_RESERVED: Dav1dTransferCharacteristics = 255;
 
 pub type Dav1dMatrixCoefficients = u32;
 
 pub const DAV1D_MC_IDENTITY: Dav1dMatrixCoefficients = 0;
-pub const DAV1D_MC_BT709: Dav1dMatrixCoefficients = 1;
 pub const DAV1D_MC_UNKNOWN: Dav1dMatrixCoefficients = 2;
-pub const DAV1D_MC_FCC: Dav1dMatrixCoefficients = 4;
-pub const DAV1D_MC_BT470BG: Dav1dMatrixCoefficients = 5;
-pub const DAV1D_MC_BT601: Dav1dMatrixCoefficients = 6;
-pub const DAV1D_MC_SMPTE240: Dav1dMatrixCoefficients = 7;
-pub const DAV1D_MC_SMPTE_YCGCO: Dav1dMatrixCoefficients = 8;
-pub const DAV1D_MC_BT2020_NCL: Dav1dMatrixCoefficients = 9;
-pub const DAV1D_MC_BT2020_CL: Dav1dMatrixCoefficients = 10;
-pub const DAV1D_MC_SMPTE2085: Dav1dMatrixCoefficients = 11;
-pub const DAV1D_MC_CHROMAT_NCL: Dav1dMatrixCoefficients = 12;
-pub const DAV1D_MC_CHROMAT_CL: Dav1dMatrixCoefficients = 13;
-pub const DAV1D_MC_ICTCP: Dav1dMatrixCoefficients = 14;
-pub const DAV1D_MC_RESERVED: Dav1dMatrixCoefficients = 255;
 
 pub type Dav1dChromaSamplePosition = u32;
 
 pub const DAV1D_CHR_UNKNOWN: Dav1dChromaSamplePosition = 0;
-pub const DAV1D_CHR_VERTICAL: Dav1dChromaSamplePosition = 1;
-pub const DAV1D_CHR_COLOCATED: Dav1dChromaSamplePosition = 2;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(C)]
@@ -643,7 +561,6 @@ pub struct Dav1dContextFrameThread {
     pub next: u32,
 }
 
-#[derive(Copy, Clone)]
 #[repr(C)]
 pub struct Dav1dContext {
     pub fc: *mut Dav1dFrameContext,
@@ -682,7 +599,6 @@ pub struct Dav1dContext {
     pub dsp: [Dav1dDSPTables; 3],
     pub pal_dsp: Dav1dPalDSPContext,
     pub refmvs_dsp: Dav1dRefmvsDSPContext,
-    pub allocator: Dav1dPicAllocator,
     pub apply_grain: i32,
     pub operating_point: i32,
     pub operating_point_idc: u32,
@@ -696,9 +612,9 @@ pub struct Dav1dContext {
     pub drain: i32,
     pub frame_flags: PictureFlags,
     pub event_flags: Dav1dEventFlags,
-    pub cached_error_props: Dav1dDataProps,
+    pub cached_error_timestamp: i64,
     pub cached_error: i32,
-    pub logger: Dav1dLogger,
+    pub logger: Option<crate::decoder::Logger>,
     pub picture_pool: *mut Dav1dMemPool,
     pub pic_ctx_pool: *mut Dav1dMemPool,
 }
@@ -709,25 +625,11 @@ pub struct Dav1dRef {
     pub data: *mut core::ffi::c_void,
     pub const_data: *const core::ffi::c_void,
     pub ref_cnt: atomic_int,
-    pub free_ref: i32,
-    pub free_callback: Option<unsafe extern "C" fn(*const u8, *mut core::ffi::c_void) -> ()>,
+    pub free_callback: unsafe fn(*const u8, *mut core::ffi::c_void),
     pub user_data: *mut core::ffi::c_void,
 }
 
 pub const DAV1D_MAX_THREADS: i32 = 256;
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Dav1dLogger {
-    pub cookie: *mut core::ffi::c_void,
-    pub callback: Option<
-        unsafe extern "C" fn(
-            *mut core::ffi::c_void,
-            *const core::ffi::c_char,
-            core::ffi::VaList,
-        ) -> (),
-    >,
-}
 
 pub type Dav1dInloopFilterType = u32;
 
@@ -735,7 +637,6 @@ pub const DAV1D_INLOOPFILTER_NONE: Dav1dInloopFilterType = 0;
 pub const DAV1D_INLOOPFILTER_DEBLOCK: Dav1dInloopFilterType = 1;
 pub const DAV1D_INLOOPFILTER_CDEF: Dav1dInloopFilterType = 2;
 pub const DAV1D_INLOOPFILTER_RESTORATION: Dav1dInloopFilterType = 4;
-pub const DAV1D_INLOOPFILTER_ALL: Dav1dInloopFilterType = 7;
 
 pub type Dav1dDecodeFrameType = u32;
 
@@ -743,24 +644,6 @@ pub const DAV1D_DECODEFRAMETYPE_ALL: Dav1dDecodeFrameType = 0;
 pub const DAV1D_DECODEFRAMETYPE_REFERENCE: Dav1dDecodeFrameType = 1;
 pub const DAV1D_DECODEFRAMETYPE_INTRA: Dav1dDecodeFrameType = 2;
 pub const DAV1D_DECODEFRAMETYPE_KEY: Dav1dDecodeFrameType = 3;
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Dav1dSettings {
-    pub n_threads: i32,
-    pub max_frame_delay: i32,
-    pub apply_grain: i32,
-    pub operating_point: i32,
-    pub all_layers: i32,
-    pub frame_size_limit: u32,
-    pub allocator: Dav1dPicAllocator,
-    pub logger: Dav1dLogger,
-    pub strict_std_compliance: i32,
-    pub output_invisible_frames: i32,
-    pub inloop_filters: Dav1dInloopFilterType,
-    pub decode_frame_type: Dav1dDecodeFrameType,
-    pub reserved: [u8; 16],
-}
 
 pub type Dav1dEventFlags = u32;
 
@@ -783,10 +666,6 @@ pub type atomic_uint = u32;
 
 // ---- include/dav1d/version.h ----
 
-pub const DAV1D_API_VERSION_MAJOR: i32 = 7;
-pub const DAV1D_API_VERSION_MINOR: i32 = 0;
-pub const DAV1D_API_VERSION_PATCH: i32 = 0;
-
 // ---- src/cdef.h ----
 
 pub type CdefEdgeFlags = u32;
@@ -800,7 +679,6 @@ pub const CDEF_HAVE_BOTTOM: CdefEdgeFlags = 8;
 
 pub const N_INTRA_PRED_MODES: IntraPredMode = 13;
 pub const N_UV_INTRA_PRED_MODES: IntraPredMode = 14;
-pub const N_BL_LEVELS: BlockLevel = 5;
 pub const N_PARTITIONS: BlockPartition = 10;
 pub const N_TX_SIZES: TxfmSize = 5;
 pub const N_BS_SIZES: BlockSize = 22;
@@ -1503,7 +1381,6 @@ pub const DAV1D_TASK_TYPE_DEBLOCK_COLS: TaskType = 5;
 pub const DAV1D_TASK_TYPE_DEBLOCK_ROWS: TaskType = 6;
 pub const DAV1D_TASK_TYPE_CDEF: TaskType = 7;
 pub const DAV1D_TASK_TYPE_SUPER_RESOLUTION: TaskType = 8;
-pub const DAV1D_TASK_TYPE_LOOP_RESTORATION: TaskType = 9;
 pub const DAV1D_TASK_TYPE_RECONSTRUCTION_PROGRESS: TaskType = 10;
 pub const DAV1D_TASK_TYPE_FG_PREP: TaskType = 11;
 pub const DAV1D_TASK_TYPE_FG_APPLY: TaskType = 12;
@@ -1582,7 +1459,6 @@ pub struct FrameTileThreadData {
 pub type EdgeFlags = u32;
 
 pub const EDGE_I444_TOP_HAS_RIGHT: EdgeFlags = 1;
-pub const EDGE_I422_TOP_HAS_RIGHT: EdgeFlags = 2;
 pub const EDGE_I420_TOP_HAS_RIGHT: EdgeFlags = 4;
 pub const EDGE_I444_LEFT_HAS_BOTTOM: EdgeFlags = 8;
 pub const EDGE_I422_LEFT_HAS_BOTTOM: EdgeFlags = 16;
@@ -1617,7 +1493,6 @@ pub struct EdgeBranch {
 
 // ---- src/ipred.h ----
 
-pub const N_IMPL_INTRA_PRED_MODES: IntraPredMode = 14;
 pub const DC_128_PRED: IntraPredMode = 5;
 
 // ---- src/ipred_prepare.h ----
@@ -1629,7 +1504,6 @@ pub const SMOOTH_V_PRED: IntraPredMode = 10;
 
 // ---- src/itx.h ----
 
-pub const N_TX_TYPES_PLUS_LL: TxfmType = 17;
 pub const ADST_DCT: TxfmType = 1;
 pub const FLIPADST_DCT: TxfmType = 4;
 pub const H_DCT: TxfmType = 11;
@@ -1650,21 +1524,12 @@ pub const DCT: Tx1dType = 0;
 pub const ADST: Tx1dType = 1;
 pub const IDENTITY: Tx1dType = 2;
 pub const FLIPADST: Tx1dType = 3;
-pub const N_TX_1D_TYPES: Tx1dType = 4;
 
 pub type itx_1d_fn = Option<unsafe extern "C" fn(*mut i32, isize, i32, i32) -> ()>;
-
-pub const N_TX_TYPES: TxfmType = 16;
 
 // ---- src/levels.h ----
 
 pub type ObuMetaType = u32;
-
-pub const OBU_META_HDR_CLL: ObuMetaType = 1;
-pub const OBU_META_HDR_MDCV: ObuMetaType = 2;
-pub const OBU_META_SCALABILITY: ObuMetaType = 3;
-pub const OBU_META_ITUT_T35: ObuMetaType = 4;
-pub const OBU_META_TIMECODE: ObuMetaType = 5;
 
 pub type TxfmSize = u32;
 
@@ -1709,11 +1574,7 @@ pub type IntraPredMode = u32;
 pub const DC_PRED: IntraPredMode = 0;
 pub const VERT_PRED: IntraPredMode = 1;
 pub const HOR_PRED: IntraPredMode = 2;
-pub const DIAG_DOWN_LEFT_PRED: IntraPredMode = 3;
-pub const DIAG_DOWN_RIGHT_PRED: IntraPredMode = 4;
-pub const VERT_RIGHT_PRED: IntraPredMode = 5;
 pub const HOR_DOWN_PRED: IntraPredMode = 6;
-pub const HOR_UP_PRED: IntraPredMode = 7;
 pub const VERT_LEFT_PRED: IntraPredMode = 8;
 pub const PAETH_PRED: IntraPredMode = 12;
 pub const CFL_PRED: IntraPredMode = 13;
@@ -1727,8 +1588,6 @@ pub const FILTER_PRED: IntraPredMode = 13;
 pub type InterIntraPredMode = u32;
 
 pub const II_DC_PRED: InterIntraPredMode = 0;
-pub const II_VERT_PRED: InterIntraPredMode = 1;
-pub const II_HOR_PRED: InterIntraPredMode = 2;
 pub const II_SMOOTH_PRED: InterIntraPredMode = 3;
 pub const N_INTER_INTRA_PRED_MODES: InterIntraPredMode = 4;
 
@@ -1775,14 +1634,11 @@ pub const FILTER_2D_8TAP_SMOOTH_REGULAR: Filter2d = 6;
 pub const FILTER_2D_8TAP_SMOOTH: Filter2d = 7;
 pub const FILTER_2D_8TAP_SMOOTH_SHARP: Filter2d = 8;
 pub const FILTER_2D_BILINEAR: Filter2d = 9;
-pub const N_2D_FILTERS: Filter2d = 10;
 
 pub type MVJoint = u32;
 
-pub const MV_JOINT_ZERO: MVJoint = 0;
 pub const MV_JOINT_H: MVJoint = 1;
 pub const MV_JOINT_V: MVJoint = 2;
-pub const MV_JOINT_HV: MVJoint = 3;
 
 pub type InterPredMode = u32;
 
@@ -1790,7 +1646,6 @@ pub const NEARESTMV: InterPredMode = 0;
 pub const NEARMV: InterPredMode = 1;
 pub const GLOBALMV: InterPredMode = 2;
 pub const NEWMV: InterPredMode = 3;
-pub const N_INTER_PRED_MODES: InterPredMode = 4;
 
 pub type DRL_PROXIMITY = u32;
 
@@ -1802,11 +1657,6 @@ pub const NEARISH_DRL: DRL_PROXIMITY = 3;
 pub type CompInterPredMode = u32;
 
 pub const NEARESTMV_NEARESTMV: CompInterPredMode = 0;
-pub const NEARMV_NEARMV: CompInterPredMode = 1;
-pub const NEARESTMV_NEWMV: CompInterPredMode = 2;
-pub const NEWMV_NEARESTMV: CompInterPredMode = 3;
-pub const NEARMV_NEWMV: CompInterPredMode = 4;
-pub const NEWMV_NEARMV: CompInterPredMode = 5;
 pub const GLOBALMV_GLOBALMV: CompInterPredMode = 6;
 pub const NEWMV_NEWMV: CompInterPredMode = 7;
 
@@ -1993,6 +1843,8 @@ pub const LR_RESTORE_V: LrRestorePlanes = 4;
 pub struct Dav1dMemPoolBuffer {
     pub next: *mut Dav1dMemPoolBuffer,
     pub size: usize,
+    /// The start of the memory, for `free`
+    pub memory: *mut core::ffi::c_void,
 }
 
 #[derive(Copy, Clone)]

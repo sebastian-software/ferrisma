@@ -26,56 +26,40 @@
  */
 
 // Ported from upstream/dav1d/src/cpu.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::common::log::dav1d_log;
-use crate::types::*;
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-pub const ENOSYS: i32 = libc::ENOSYS;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_cpu_flags")]
-pub static mut dav1d_cpu_flags: u32 = 0 as u32;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_cpu_flags_mask")]
-pub static mut dav1d_cpu_flags_mask: u32 = !(0 as u32);
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_init_cpu")]
+use crate::common::log::log;
+use crate::types::Dav1dContext;
+
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
+pub(crate) static dav1d_cpu_flags: AtomicU32 = AtomicU32::new(0);
+
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
+pub(crate) static dav1d_cpu_flags_mask: AtomicU32 = AtomicU32::new(!0);
+
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
 #[cold]
-pub unsafe extern "C" fn dav1d_init_cpu() {
-    dav1d_cpu_flags = crate::simd::cpu::dav1d_get_cpu_flags_native(); // dav1d-dispatch
+pub(crate) extern "C" fn dav1d_init_cpu() {
+    dav1d_cpu_flags.store(crate::simd::cpu::dav1d_get_cpu_flags_native(), Relaxed);
+    // dav1d-dispatch
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_set_cpu_flags_mask"
-)]
+
+/// Restricts the SIMD instructions of all decoders that open afterwards to those of the original
+/// with the same mask. With 0, there are none.
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
 #[cold]
-pub unsafe extern "C" fn dav1d_set_cpu_flags_mask(mask: u32) {
-    dav1d_cpu_flags_mask = mask;
+pub extern "C" fn dav1d_set_cpu_flags_mask(mask: u32) {
+    dav1d_cpu_flags_mask.store(mask, Relaxed);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_num_logical_processors"
-)]
+
 #[cold]
-pub unsafe extern "C" fn dav1d_num_logical_processors(c: *mut Dav1dContext) -> i32 {
-    if let Some(num_processors) = crate::platform::logical_processors() {
-        return num_processors;
-    }
-    if !c.is_null() {
-        dav1d_log(
+pub(crate) unsafe fn dav1d_num_logical_processors(c: *mut Dav1dContext) -> i32 {
+    crate::platform::logical_processors().unwrap_or_else(|| {
+        log(
             c,
-            b"Unable to detect thread count, defaulting to single-threaded mode\n\0" as *const u8
-                as *const core::ffi::c_char,
+            format_args!("Unable to detect thread count, defaulting to single-threaded mode\n"),
         );
-    }
-    return 1;
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_getauxval")]
-#[cold]
-pub unsafe extern "C" fn dav1d_getauxval(type_0: core::ffi::c_ulong) -> core::ffi::c_ulong {
-    *crate::platform::errno_ptr() = ENOSYS;
-    return 0 as core::ffi::c_ulong;
+        1
+    })
 }

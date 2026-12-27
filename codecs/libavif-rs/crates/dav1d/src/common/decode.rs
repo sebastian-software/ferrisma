@@ -61,21 +61,21 @@ use crate::common::cdf::{
     dav1d_cdf_thread_ref, dav1d_cdf_thread_unref, dav1d_cdf_thread_update,
 };
 use crate::common::ctx::dav1d_memset_pow2;
-use crate::common::data::{dav1d_data_props_copy, dav1d_data_unref_internal};
+use crate::common::data::dav1d_data_unref;
 use crate::common::dequant_tables::dav1d_dq_tbl;
 use crate::common::intra_edge::dav1d_intra_edge_tree;
 use crate::common::lf_mask::{
     dav1d_calc_eih, dav1d_calc_lf_values, dav1d_create_lf_mask_inter, dav1d_create_lf_mask_intra,
 };
-use crate::common::log::dav1d_log;
+use crate::common::log::log;
 use crate::common::msac::{dav1d_msac_decode_subexp, dav1d_msac_init};
 use crate::common::picture::{
     dav1d_picture_alloc_copy, dav1d_picture_get_event_flags, dav1d_picture_ref,
-    dav1d_picture_unref_internal, dav1d_thread_picture_alloc, dav1d_thread_picture_ref,
+    dav1d_picture_unref, dav1d_thread_picture_alloc, dav1d_thread_picture_ref,
     dav1d_thread_picture_unref,
 };
 use crate::common::qm::dav1d_qm_tbl;
-use crate::common::r#ref::{dav1d_ref_create_using_pool, dav1d_ref_dec};
+use crate::common::r#ref::{dav1d_ref_create_using_pool, dav1d_ref_dec, dav1d_ref_inc};
 use crate::common::refmvs::{
     dav1d_refmvs_find, dav1d_refmvs_init_frame, dav1d_refmvs_tile_sbrow_init,
 };
@@ -87,8 +87,9 @@ use crate::common::tables::{
 };
 use crate::common::thread_task::{dav1d_task_create_tile_sbrow, dav1d_task_frame_init};
 use crate::common::warpmv::{dav1d_find_affine_int, dav1d_get_shear_params, dav1d_set_affine_mv2d};
+use crate::platform::malloc;
 use crate::types::*;
-use libc::{free, malloc, memcpy, memset, printf};
+use libc::{free, memcpy, memset, printf};
 
 use crate::platform::{
     pthread_cond_signal, pthread_cond_wait, pthread_mutex_lock, pthread_mutex_unlock,
@@ -169,10 +170,6 @@ unsafe extern "C" fn dav1d_freep_aligned(ptr: *mut core::ffi::c_void) {
         dav1d_free_aligned_internal(*mem);
         *mem = core::ptr::null_mut::<core::ffi::c_void>();
     }
-}
-#[inline]
-unsafe extern "C" fn dav1d_ref_inc(ref_0: *mut Dav1dRef) {
-    crate::platform::atomic_xadd_relaxed(&raw mut (*ref_0).ref_cnt, 1);
 }
 static cfl_allowed_mask: u32 = (1 << BS_32x32 as i32
     | 1 << BS_32x16 as i32
@@ -8645,11 +8642,6 @@ unsafe extern "C" fn check_trailing_bits_after_symbol_coder(msac: *const MsacCon
     }
     return 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_decode_tile_sbrow"
-)]
 pub unsafe extern "C" fn dav1d_decode_tile_sbrow(t: *mut Dav1dTaskContext) -> i32 {
     let f: *const Dav1dFrameContext = (*t).f;
     let root_bl: BlockLevel = (if (*(*f).seq_hdr).sb128 as i32 != 0 {
@@ -8889,11 +8881,6 @@ pub unsafe extern "C" fn dav1d_decode_tile_sbrow(t: *mut Dav1dTaskContext) -> i3
             >= (*(*f).frame_hdr).tiling.row_start_sb[(tile_row + 1) as usize] as i32
         && check_trailing_bits_after_symbol_coder(&raw mut (*ts).msac) != 0) as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_decode_frame_init"
-)]
 pub unsafe extern "C" fn dav1d_decode_frame_init(f: *mut Dav1dFrameContext) -> i32 {
     let mut sby: i32 = 0;
     let mut n_ts: i32 = 0;
@@ -9994,11 +9981,6 @@ pub unsafe extern "C" fn dav1d_decode_frame_init(f: *mut Dav1dFrameContext) -> i
     }
     return retval;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_decode_frame_init_cdf"
-)]
 pub unsafe extern "C" fn dav1d_decode_frame_init_cdf(f: *mut Dav1dFrameContext) -> i32 {
     let current_block: u64;
     let c: *const Dav1dContext = (*f).c;
@@ -10096,11 +10078,6 @@ pub unsafe extern "C" fn dav1d_decode_frame_init_cdf(f: *mut Dav1dFrameContext) 
     }
     return retval;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_decode_frame_main"
-)]
 pub unsafe extern "C" fn dav1d_decode_frame_main(f: *mut Dav1dFrameContext) -> i32 {
     let current_block: u64;
     let c: *const Dav1dContext = (*f).c;
@@ -10189,11 +10166,6 @@ pub unsafe extern "C" fn dav1d_decode_frame_main(f: *mut Dav1dFrameContext) -> i
     }
     return retval;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_decode_frame_exit"
-)]
 pub unsafe extern "C" fn dav1d_decode_frame_exit(f: *mut Dav1dFrameContext, mut retval: i32) {
     let c: *const Dav1dContext = (*f).c;
     if !((*f).sr_cur.p.data[0]).is_null() {
@@ -10235,7 +10207,7 @@ pub unsafe extern "C" fn dav1d_decode_frame_exit(f: *mut Dav1dFrameContext, mut 
         dav1d_ref_dec(&raw mut *((*f).ref_mvs_ref).as_mut_ptr().offset(i as isize));
         i += 1;
     }
-    dav1d_picture_unref_internal(&raw mut (*f).cur);
+    dav1d_picture_unref(&raw mut (*f).cur);
     dav1d_thread_picture_unref(&raw mut (*f).sr_cur);
     dav1d_cdf_thread_unref(&raw mut (*f).in_cdf);
     if !((*f).frame_hdr).is_null() && (*(*f).frame_hdr).refresh_context as i32 != 0 {
@@ -10254,13 +10226,11 @@ pub unsafe extern "C" fn dav1d_decode_frame_exit(f: *mut Dav1dFrameContext, mut 
     dav1d_ref_dec(&raw mut (*f).frame_hdr_ref);
     let mut i_0: i32 = 0;
     while i_0 < (*f).n_tile_data {
-        dav1d_data_unref_internal(&raw mut (*((*f).tile).offset(i_0 as isize)).data);
+        dav1d_data_unref(&raw mut (*((*f).tile).offset(i_0 as isize)).data);
         i_0 += 1;
     }
     (*f).task_thread.retval = retval;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_decode_frame")]
 pub unsafe extern "C" fn dav1d_decode_frame(f: *mut Dav1dFrameContext) -> i32 {
     if !((*(*f).c).n_fc == 1 as u32) as i32 as core::ffi::c_long != 0 {
         crate::platform::assertion(
@@ -10294,7 +10264,11 @@ pub unsafe extern "C" fn dav1d_decode_frame(f: *mut Dav1dFrameContext) -> i32 {
                 }
             }
             pthread_mutex_unlock(&raw mut (*(*f).task_thread.ttd).lock);
-            res = (*f).task_thread.retval;
+            // C forgets the error of the function above, and returns a picture that nobody has
+            // decoded.
+            if res == 0 {
+                res = (*f).task_thread.retval;
+            }
         } else {
             res = dav1d_decode_frame_main(f);
             if res == 0
@@ -10319,8 +10293,6 @@ unsafe extern "C" fn get_upscale_x0(in_w: i32, out_w: i32, step: i32) -> i32 {
     let x0: i32 = (-(out_w - in_w << 13) + (out_w >> 1)) / out_w + 128 - err / 2;
     return x0 & 0x3fff;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_submit_frame")]
 pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
     let mut ref_coded_width: [i32; 7] = [0; 7];
     let mut uses_2pass: i32 = 0;
@@ -10377,10 +10349,7 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
         if error != 0 {
             (*f).task_thread.retval = 0;
             (*c).cached_error = error;
-            dav1d_data_props_copy(
-                &raw mut (*c).cached_error_props,
-                &raw mut (*out_delayed).p.m,
-            );
+            (*c).cached_error_timestamp = (*out_delayed).p.timestamp;
             dav1d_thread_picture_unref(out_delayed);
         } else if !((*out_delayed).p.data[0]).is_null() {
             let progress: u32 = crate::platform::atomic_load_relaxed(
@@ -10432,11 +10401,12 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                 current_block = 24;
             }
             _ => {
-                dav1d_log(
+                log(
                     c,
-                    b"Compiled without support for %d-bit decoding\n\0" as *const u8
-                        as *const core::ffi::c_char,
-                    8 + 2 * (*(*f).seq_hdr).hbd as i32,
+                    format_args!(
+                        "Compiled without support for {}-bit decoding\n",
+                        8 + 2 * (*(*f).seq_hdr).hbd as i32,
+                    ),
                 );
                 res = -libc::ENOPROTOOPT;
                 current_block = 25;
@@ -11223,15 +11193,15 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
     } else {
         dav1d_thread_picture_unref(out_delayed);
     }
-    dav1d_picture_unref_internal(&raw mut (*f).cur);
+    dav1d_picture_unref(&raw mut (*f).cur);
     dav1d_thread_picture_unref(&raw mut (*f).sr_cur);
     dav1d_ref_dec(&raw mut (*f).mvs_ref);
     dav1d_ref_dec(&raw mut (*f).seq_hdr_ref);
     dav1d_ref_dec(&raw mut (*f).frame_hdr_ref);
-    dav1d_data_props_copy(&raw mut (*c).cached_error_props, &raw mut (*c).in_0.m);
+    (*c).cached_error_timestamp = (*c).in_0.timestamp;
     let mut i_5: i32 = 0;
     while i_5 < (*f).n_tile_data {
-        dav1d_data_unref_internal(&raw mut (*((*f).tile).offset(i_5 as isize)).data);
+        dav1d_data_unref(&raw mut (*((*f).tile).offset(i_5 as isize)).data);
         i_5 += 1;
     }
     (*f).n_tile_data = 0;

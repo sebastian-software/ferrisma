@@ -26,156 +26,150 @@
  */
 
 // Ported from upstream/dav1d/src/mem.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::platform::pthread_mutexattr_t;
-use crate::types::*;
-use libc::{free, malloc};
+use core::ffi::c_void;
+use core::ptr;
+
+use libc::free;
 
 use crate::platform::{
-    pthread_mutex_destroy, pthread_mutex_init, pthread_mutex_lock, pthread_mutex_unlock,
+    calloc, malloc, pthread_mutex_destroy, pthread_mutex_init, pthread_mutex_lock,
+    pthread_mutex_unlock,
 };
-#[inline]
-unsafe extern "C" fn dav1d_alloc_aligned_internal(
-    sz: usize,
-    align: usize,
-) -> *mut core::ffi::c_void {
-    if (align & align.wrapping_sub(1 as usize) != 0) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"dav1d_alloc_aligned_internal\0",
-            ))
-            .as_ptr(),
-            b"mem.h\0" as *const u8 as *const core::ffi::c_char,
-            90,
-            b"!(align & (align - 1))\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    return crate::platform::alloc_aligned(sz, align);
-}
-#[inline]
-unsafe extern "C" fn dav1d_free_aligned_internal(ptr: *mut core::ffi::c_void) {
-    crate::platform::free_aligned(ptr);
-}
+use crate::types::{Dav1dMemPool, Dav1dMemPoolBuffer};
+
+/// The space before the data of a buffer. A reference can be at its end.
+const HEADER: usize = 64;
+
+const ALIGN: usize = 64;
+
 #[cold]
-unsafe extern "C" fn mem_pool_destroy(pool: *mut Dav1dMemPool) {
+unsafe fn mem_pool_destroy(pool: *mut Dav1dMemPool) {
     pthread_mutex_destroy(&raw mut (*pool).lock);
-    free(pool as *mut core::ffi::c_void);
+    free(pool.cast());
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_mem_pool_push")]
-pub unsafe extern "C" fn dav1d_mem_pool_push(pool: *mut Dav1dMemPool, ptr: *mut core::ffi::c_void) {
+
+/// Returns a buffer from [`dav1d_mem_pool_pop`] to its pool.
+pub(crate) unsafe fn dav1d_mem_pool_push(pool: *mut Dav1dMemPool, data: *mut c_void) {
+    let buffer = data.byte_sub(HEADER).cast::<Dav1dMemPoolBuffer>();
     pthread_mutex_lock(&raw mut (*pool).lock);
-    let buf: *mut Dav1dMemPoolBuffer =
-        (ptr as usize).wrapping_sub(64 as usize) as *mut Dav1dMemPoolBuffer;
     (*pool).ref_cnt -= 1;
-    let ref_cnt: i32 = (*pool).ref_cnt;
+    let ref_cnt = (*pool).ref_cnt;
     if (*pool).end == 0 {
-        (*buf).next = (*pool).buf as *mut Dav1dMemPoolBuffer;
-        (*pool).buf = buf;
+        (*buffer).next = (*pool).buf;
+        (*pool).buf = buffer;
         pthread_mutex_unlock(&raw mut (*pool).lock);
-        if !(ref_cnt > 0) as i32 as core::ffi::c_long != 0 {
-            crate::platform::assertion(
-                (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                    *b"dav1d_mem_pool_push\0",
-                ))
-                .as_ptr(),
-                b"mem.c\0" as *const u8 as *const core::ffi::c_char,
-                232,
-                b"ref_cnt > 0\0" as *const u8 as *const core::ffi::c_char,
-            );
-        } else {
-        };
+        debug_assert!(ref_cnt > 0);
     } else {
         pthread_mutex_unlock(&raw mut (*pool).lock);
-        dav1d_free_aligned_internal(buf as *mut core::ffi::c_void);
+        free((*buffer).memory);
         if ref_cnt == 0 {
             mem_pool_destroy(pool);
         }
-    };
+    }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_mem_pool_pop")]
-pub unsafe extern "C" fn dav1d_mem_pool_pop(
-    pool: *mut Dav1dMemPool,
-    size: usize,
-) -> *mut core::ffi::c_void {
+
+/// Null without memory. The buffer has an alignment of 64 bytes.
+///
+/// It has zeros or what an earlier user wrote. In C, new memory has no value, but a frame can
+/// refer to a damaged one that was never written, and then callers would see this memory.
+pub(crate) unsafe fn dav1d_mem_pool_pop(pool: *mut Dav1dMemPool, size: usize) -> *mut c_void {
     pthread_mutex_lock(&raw mut (*pool).lock);
-    let mut buf: *mut Dav1dMemPoolBuffer = (*pool).buf;
+    let mut buffer = (*pool).buf;
     (*pool).ref_cnt += 1;
-    let current_block_14: u64;
-    if !buf.is_null() {
-        (*pool).buf = (*buf).next as *mut Dav1dMemPoolBuffer;
-        pthread_mutex_unlock(&raw mut (*pool).lock);
-        if (*buf).size != size {
-            dav1d_free_aligned_internal(buf as *mut core::ffi::c_void);
-            current_block_14 = 0;
-        } else {
-            current_block_14 = 1;
-        }
-    } else {
-        pthread_mutex_unlock(&raw mut (*pool).lock);
-        current_block_14 = 0;
+    if !buffer.is_null() {
+        (*pool).buf = (*buffer).next;
     }
-    match current_block_14 {
-        0 => {
-            buf = dav1d_alloc_aligned_internal(size.wrapping_add(64 as usize), 64 as usize)
-                as *mut Dav1dMemPoolBuffer;
-            if buf.is_null() {
-                pthread_mutex_lock(&raw mut (*pool).lock);
-                (*pool).ref_cnt -= 1;
-                let ref_cnt: i32 = (*pool).ref_cnt;
-                pthread_mutex_unlock(&raw mut (*pool).lock);
-                if ref_cnt == 0 {
-                    mem_pool_destroy(pool);
-                }
-                return core::ptr::null_mut::<core::ffi::c_void>();
+    pthread_mutex_unlock(&raw mut (*pool).lock);
+    if !buffer.is_null() && (*buffer).size != size {
+        free((*buffer).memory);
+        buffer = ptr::null_mut();
+    }
+    if buffer.is_null() {
+        // The system usually has zeros for large buffers already.
+        let memory = calloc(size + HEADER + ALIGN);
+        if memory.is_null() {
+            pthread_mutex_lock(&raw mut (*pool).lock);
+            (*pool).ref_cnt -= 1;
+            let ref_cnt = (*pool).ref_cnt;
+            pthread_mutex_unlock(&raw mut (*pool).lock);
+            if ref_cnt == 0 {
+                mem_pool_destroy(pool);
             }
-            (*buf).size = size;
+            return ptr::null_mut();
         }
-        _ => {}
+        buffer = memory.byte_add(memory.align_offset(ALIGN)).cast();
+        (*buffer).memory = memory;
+        (*buffer).size = size;
     }
-    return (buf as usize).wrapping_add(64 as usize) as *mut core::ffi::c_void;
+    buffer.byte_add(HEADER).cast()
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_mem_pool_init")]
+
+/// `None` without memory. [`dav1d_mem_pool_end`] is for the result.
 #[cold]
-pub unsafe extern "C" fn dav1d_mem_pool_init(ppool: *mut *mut Dav1dMemPool) -> i32 {
-    let pool: *mut Dav1dMemPool =
-        malloc(::core::mem::size_of::<Dav1dMemPool>() as usize) as *mut Dav1dMemPool;
-    if !pool.is_null() {
-        if pthread_mutex_init(&raw mut (*pool).lock, 0 as *const pthread_mutexattr_t) == 0 {
-            (*pool).buf = 0 as *mut Dav1dMemPoolBuffer;
-            (*pool).ref_cnt = 1;
-            (*pool).end = 0;
-            *ppool = pool;
-            return 0;
-        }
-        free(pool as *mut core::ffi::c_void);
+pub(crate) unsafe fn dav1d_mem_pool_new() -> Option<*mut Dav1dMemPool> {
+    let pool = malloc(size_of::<Dav1dMemPool>()).cast::<Dav1dMemPool>();
+    if pool.is_null() {
+        return None;
     }
-    *ppool = 0 as *mut Dav1dMemPool;
-    return -12;
+    if pthread_mutex_init(&raw mut (*pool).lock, ptr::null()) != 0 {
+        free(pool.cast());
+        return None;
+    }
+    (*pool).buf = ptr::null_mut();
+    (*pool).ref_cnt = 1;
+    (*pool).end = 0;
+    Some(pool)
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_mem_pool_end")]
+
+/// Frees the buffers in the pool. The pool itself stays until the last buffer is back. The
+/// pointer can be null.
 #[cold]
-pub unsafe extern "C" fn dav1d_mem_pool_end(pool: *mut Dav1dMemPool) {
-    if !pool.is_null() {
-        pthread_mutex_lock(&raw mut (*pool).lock);
-        let mut buf: *mut Dav1dMemPoolBuffer = (*pool).buf;
-        (*pool).ref_cnt -= 1;
-        let ref_cnt: i32 = (*pool).ref_cnt;
-        (*pool).buf = 0 as *mut Dav1dMemPoolBuffer;
-        (*pool).end = 1;
-        pthread_mutex_unlock(&raw mut (*pool).lock);
-        while !buf.is_null() {
-            let ptr: *mut core::ffi::c_void = buf as *mut core::ffi::c_void;
-            buf = (*buf).next as *mut Dav1dMemPoolBuffer;
-            dav1d_free_aligned_internal(ptr);
-        }
-        if ref_cnt == 0 {
-            mem_pool_destroy(pool);
+pub(crate) unsafe fn dav1d_mem_pool_end(pool: *mut Dav1dMemPool) {
+    if pool.is_null() {
+        return;
+    }
+    pthread_mutex_lock(&raw mut (*pool).lock);
+    let mut buffer = (*pool).buf;
+    (*pool).ref_cnt -= 1;
+    let ref_cnt = (*pool).ref_cnt;
+    (*pool).buf = ptr::null_mut();
+    (*pool).end = 1;
+    pthread_mutex_unlock(&raw mut (*pool).lock);
+    while !buffer.is_null() {
+        let next = (*buffer).next;
+        free((*buffer).memory);
+        buffer = next;
+    }
+    if ref_cnt == 0 {
+        mem_pool_destroy(pool);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::slice;
+
+    #[test]
+    fn buffers_always_have_a_value() {
+        const SIZE: usize = 1 << 16;
+        // SAFETY: each buffer has its size, and returns to its pool before the end of the pool.
+        unsafe {
+            // Memory that is not zero, which the next buffer probably gets
+            let used = malloc(SIZE + HEADER + ALIGN).cast::<u8>();
+            used.write_bytes(0xa5, SIZE + HEADER + ALIGN);
+            core::hint::black_box(used);
+            free(used.cast());
+
+            let pool = dav1d_mem_pool_new().unwrap();
+            let data = dav1d_mem_pool_pop(pool, SIZE).cast::<u8>();
+            assert!(data.addr().is_multiple_of(ALIGN));
+            assert!(slice::from_raw_parts(data, SIZE)
+                .iter()
+                .all(|&byte| byte == 0));
+            dav1d_mem_pool_push(pool, data.cast());
+            dav1d_mem_pool_end(pool);
         }
     }
 }

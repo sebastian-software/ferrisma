@@ -115,8 +115,7 @@ unsafe extern "C" fn pal_idx_finish_c(
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_pal_dsp_init")]
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
 #[cold]
 pub unsafe extern "C" fn dav1d_pal_dsp_init(c: *mut Dav1dPalDSPContext) {
     (*c).pal_idx_finish = Some(pal_idx_finish_c);
