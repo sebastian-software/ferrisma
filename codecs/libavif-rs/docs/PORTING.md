@@ -13,9 +13,9 @@ scaling the conversion.
 
 Preserve AVIF bytes, error results and messages, metadata, image planes,
 encoder/decoder behavior, I/O callbacks, cleanup, and threading behavior.
-libavif has no C interface since 2026-12-26 (ADR 0059): `avif::safe` is what
-must behave like the original. libaom and dav1d keep the C ABI for
-their tests until they get the same treatment. Keep the upstream tree unchanged.
+libavif has no C interface since 2026-12-26 and dav1d has none since 2026-12-27
+(ADR 0059): `avif::safe` and `dav1d::Decoder` are what must behave like the
+original. libaom keeps the C ABI for its tests until it gets the same treatment. Keep the upstream tree unchanged.
 The portable dav1d decoder and portable libaom are delivered by the Rust
 workspace crates `crates/dav1d` and `crates/aom`, and SharpYUV by the core that
 WebP and AVIF share (`crates/libsharpyuv-core` at the repository root); the
@@ -30,7 +30,7 @@ transforms, the encoding of grids, and custom item properties since 2026-12-26
 
 | Concern | Rule |
 | --- | --- |
-| Layout and ABI | Where C code calls the port (libaom, dav1d): C representation, C-width types, and original calling conventions. |
+| Layout and ABI | Where C code calls the port (libaom): C representation, C-width types, and original calling conventions. |
 | Ownership | Keep original allocation/free pairs and callback ownership. |
 | Numbers | Preserve casts, unsigned wrapping, shifts, and floating-point evaluation order. |
 | Text | Keep byte strings, NUL termination, and original diagnostics. |
@@ -46,8 +46,8 @@ transforms, the encoding of grids, and custom item properties since 2026-12-26
 3. Translate all library code for the selected configuration with no C fallback.
 4. Compare the port with the original: libavif with the random comparisons in
    `oracle`, which also builds the original SharpYUV; dav1d in the same way, and
-   until its C interface is removed also with C programs; libaom with C
-   programs linked through the original headers.
+   its kernels with the original checkasm; libaom with C programs linked
+   through the original headers.
 5. Run these comparisons at the same SIMD level on both sides, on each target.
 6. Cover remaining upstream feature configurations and supported platforms.
 7. Record sanitizer, fuzzing, and release verification gaps explicitly, as

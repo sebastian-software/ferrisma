@@ -8,7 +8,7 @@ All sanitizer runs use the pinned nightly toolchain in `rust-toolchain.toml` (`n
 
 | Sanitizer | CLI flag | macOS ARM64 (`aarch64-apple-darwin`) | Linux x86-64 (`x86_64-unknown-linux-gnu`) | Rust flags (`CARGO_ENCODED_RUSTFLAGS`) | Cargo `-Zbuild-std` | C/C++ Clang flags & runtime |
 | --- | --- | --- | --- | --- | --- | --- |
-| **ASan** (existing) | Covered by `tools/aom_sanitizer.py`, `tools/check_dav1d_api.py --asan`, and `tools/check_dav1d_faults.py --asan`. The nightly `oracle` job for libavif (`nightly-avif.yml`) uses only `-Zsanitizer=address` and does not instrument the original | Supported (`librustc-nightly_rt.asan.dylib`, ADR 0009 / ADR 0052) | Supported (`librustc-nightly_rt.asan.a`, ADR 0052) | `-Zsanitizer=address`, `-Zexternal-clangrt`, `-Cforce-frame-pointers=yes` | Not required for parity scripts | `-fsanitize=address -fno-omit-frame-pointer` linked against Rust nightly's ASan runtime |
+| **ASan** (existing) | Covered by `tools/aom_sanitizer.py` and, for libavif and dav1d, by the nightly `oracle` job (`nightly-avif.yml`), which also lets allocations and threads of dav1d fail. That job uses only `-Zsanitizer=address` and does not instrument the original | Supported (`librustc-nightly_rt.asan.dylib`, ADR 0009 / ADR 0052) | Supported (`librustc-nightly_rt.asan.a`, ADR 0052) | `-Zsanitizer=address`, `-Zexternal-clangrt`, `-Cforce-frame-pointers=yes` | Not required for parity scripts | `-fsanitize=address -fno-omit-frame-pointer` linked against Rust nightly's ASan runtime |
 | **TSan** | `--sanitizer thread` | **Supported** (native) | **Supported** (CI PR + weekly) | `-Zsanitizer=thread`, `-Cforce-frame-pointers=yes` | **Required** (`rust-src` component; enforces sanitizer ABI match and instruments `std` synchronization) | Compile: `-fsanitize=thread -fno-omit-frame-pointer`; Link: `-fno-sanitize=thread` + nightly `librustc-nightly_rt.tsan.{dylib,a}` |
 | **UBSan** | `--sanitizer undefined` | **Supported** (native) | **Supported** (CI PR + weekly) | `-Zub-checks=yes`, `-Cforce-frame-pointers=yes` (preserves workspace `Cargo.toml` C2Rust `overflow-checks = false` contract) | Not required | Compile & link: `-fsanitize=undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer` (Clang UBSan runtime) |
 | **LSan** | `--sanitizer leak` | **Unsupported** (`rustc -Zsanitizer=leak` rejects `aarch64-apple-darwin`); cleanly recorded `skipped-platform` with Linux command | **Supported** (CI PR + weekly) | `-Zsanitizer=leak`, `-Cforce-frame-pointers=yes` | **Required** (`rust-src` component; sanitizer ABI match on nightly) | Compile: `-fno-omit-frame-pointer`; Link: `-fno-sanitize=leak` + nightly `-Wl,--whole-archive librustc-nightly_rt.lsan.a -Wl,--no-whole-archive` |
@@ -38,7 +38,7 @@ Before executing any C-ABI harness binary, `tools/run_sanitizers.py` inspects th
 | Crate selector | Workspace crate(s) | Rust test suites | Clang C-ABI harness |
 | --- | --- | --- | --- |
 | `aom` | `ferrisma-libaom` | `--lib` (`jump` unit tests), `fault_sweeps` (multi-threaded worker creation/sync fault sweeps, allocation overflow checks, VMAF-disabled rejection, multi-threaded tiled tuning roundtrips), `feature_configs`, `dispatch_scope` (+ `dsp_golden` in `--mode full`) | `tests/ports/aom_roundtrip.c` linked against `libaom.a` (`g_threads = 2`; 8/10/12-bit 420/444/mono in `smoke`, all 12 depth/chroma/mono combinations in `full`) |
-| `dav1d` | `ferrisma-dav1d`, `ferrisma-dav1d-kernels`, `ferrisma-libavif` | `ferrisma-libavif --test safe_api` (+ `aom_feature_configs` in `--mode full`) exercising `CodecChoice::Dav1d` across 8/10/12-bit, alpha, multi-frame, custom IO, and panic boundaries | `tests/ports/dav1d_api.c` linked against `libdav1d.a` covering `invalid`, `logging`, and multi-threaded 3-frame IVF decodes (`n_threads=1,2,4`, `max_frame_delay=1,2`, `apply_grain=0,1`, custom allocator callbacks, and allocation-failure injection) extracted offline from tracked upstream 8-bit (`colors_sdr_srgb.avif`), 10-bit (`colors_hdr_p3.avif`), and 12-bit (`weld_sato_12B_8B_q0.avif`) AVIF fixtures, verifying identical pixel hashes across thread counts and zero leaked callbacks (`live == [0, 0, 0]`) |
+| `dav1d` | `ferrisma-dav1d`, `ferrisma-dav1d-kernels`, `ferrisma-libavif` | `ferrisma-dav1d --test decoder` (+ `--lib` in `--mode full`), and `ferrisma-libavif --test safe_api` (+ `aom_feature_configs` in `--mode full`) exercising `CodecChoice::Dav1d` across 8/10/12-bit, alpha, multi-frame, custom IO, and panic boundaries | None: dav1d has no C interface since 2026-12-27 |
 
 ## Native VMAF Status (ADR 0057)
 
@@ -80,6 +80,8 @@ python3 codecs/libavif-rs/tools/run_sanitizers.py \
 Results are written to `codecs/libavif-rs/build/sanitizers-<host>-<profile>/sanitizer-summary.json`, with per-crate logs under `<build-dir>/<sanitizer>/logs/` and linker maps under `<build-dir>/<sanitizer>/c-harness/*.map`.
 
 ## Verified Local Results (macOS ARM64)
+
+dav1d still had its C interface and the harness `dav1d_api.c` in these runs; both were removed on 2026-12-27.
 
 These runs still had the crate selector `sharpyuv`. Its package was removed on 2026-12-27 ([ADR 0059](adr/0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md)): the conversion is safe Rust without threads or shared state of its own.
 

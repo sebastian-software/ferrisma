@@ -1,4 +1,4 @@
-"""The C symbol attributes of the AVIF crates (issue #497).
+"""The C symbol attributes of the AVIF crates (issue #497). Only libaom still has any.
 
 By default every exported symbol is `ferrisma_<item name>`, and every
 declaration links the symbol of its own name, unless an external library
@@ -122,7 +122,8 @@ class CAbiSymbolsTest(unittest.TestCase):
                  # The package of `examples` has no `c-abi` feature, so they link one name.
                  if path.relative_to(ROOT).parts[0] not in ('build', 'examples', 'oracle', 'target', 'tools', 'upstream')
                  # It defines and links the unprefixed names on purpose.
-                 and path != ROOT / 'tests/symbol_isolation.rs']
+                 and path != ROOT / 'tests/symbol_isolation.rs'
+                 and not path.is_relative_to(ROOT / 'crates/dav1d/src')]
         exports, linked = set(), 0
         for path in paths:
             source, name = path.read_text(), path.relative_to(ROOT).as_posix()
@@ -131,10 +132,21 @@ class CAbiSymbolsTest(unittest.TestCase):
             for item, kinds, _ in symbol_items(source).values():
                 linked += 'link' in kinds
                 exports |= {item} if 'export' in kinds else set()
-        self.assertGreater(len(exports), 4300)
+        self.assertGreater(len(exports), 4100)
         # Not the count itself: it falls when modules call each other directly.
         self.assertGreater(linked, 700)
         self.assertEqual([name for name in exports if is_external(name)], [])
+
+    def test_dav1d_only_exports_functions_for_checkasm(self):
+        attributes = []
+        for path in sorted((ROOT / 'crates/dav1d/src').rglob('*.rs')):
+            source = blank(path.read_text())
+            # Its modules `bridges` only exist with the feature.
+            bridges = '#[cfg(feature = "port-test-bridges")]' in source and path.name == 'msac.rs'
+            attributes += [(path.relative_to(ROOT).as_posix(), attribute) for attribute in ATTRIBUTE.findall(source)
+                           if attribute != '#[cfg_attr(feature = "port-test-bridges", no_mangle)]'
+                           and not (bridges and attribute == '#[no_mangle]')]
+        self.assertEqual(attributes, [])
 
     def test_shared_items_and_dispatched_kernels_have_their_c_symbols(self):
         exported, public = set(), re.compile(r'(?m)^pub (?:(?:unsafe )?(?:extern "C-unwind" )?fn|static(?: mut)?) (\w+)')

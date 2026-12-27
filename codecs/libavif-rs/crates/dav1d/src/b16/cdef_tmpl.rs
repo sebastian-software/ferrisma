@@ -560,11 +560,7 @@ unsafe extern "C" fn cdef_find_dir_c(
     *var = best_cost.wrapping_sub(cost[(best_dir ^ 4) as usize]) >> 10;
     return best_dir;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_cdef_dsp_init_16bpc"
-)]
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
 #[cold]
 pub unsafe extern "C" fn dav1d_cdef_dsp_init_16bpc(c: *mut Dav1dCdefDSPContext) {
     (*c).dir = Some(cdef_find_dir_c);

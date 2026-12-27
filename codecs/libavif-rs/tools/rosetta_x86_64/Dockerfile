@@ -20,12 +20,11 @@
 #   tools/rosetta_x86_64/run.sh sh -c 'cp -R /hostdeps build/deps &&
 #     python3 tools/build_dav1d.py && python3 tools/build_dav1d.py --debug &&
 #     python3 tools/build_dav1d.py --asm'                       # once
-#   tools/rosetta_x86_64/run.sh python3 tools/build_dav1d_consumers.py
 #   tools/rosetta_x86_64/run.sh python3 tools/check_dav1d_dsp.py --simd avx2
-#   tools/rosetta_x86_64/run.sh python3 tools/check_dav1d_simd_original.py --level avx2
+#   tools/rosetta_x86_64/run.sh sh -c 'ORACLE_DAV1D=$PWD/build/dav1d-asm-release/src/libdav1d.a \
+#     cargo test --release -p ferrisma-libavif-oracle --test dav1d -- --include-ignored'
 #
-# `cc` is Clang, as on the hosted Linux runner (`CC=clang-16` there):
-# tools/check_dav1d_abi.py reads Clang's AST of the original.
+# `cc` is Clang, as on the hosted Linux runner (`CC=clang-16` there).
 #
 # Rosetta is an emulator: it does not fault on a misaligned aligned move, and
 # no timing taken under it is a measurement of x86-64 hardware (engine

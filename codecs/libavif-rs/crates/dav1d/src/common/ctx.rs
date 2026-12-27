@@ -60,8 +60,6 @@ unsafe extern "C" fn memset_w32(ptr: *mut core::ffi::c_void, value: i32) {
         32 as usize,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_memset_pow2")]
 pub static dav1d_memset_pow2: [dav1d_memset_pow2_fn; 6] = [
     Some(memset_w1),
     Some(memset_w2),

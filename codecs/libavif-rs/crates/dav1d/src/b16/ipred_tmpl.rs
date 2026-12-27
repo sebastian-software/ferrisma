@@ -1216,11 +1216,7 @@ unsafe extern "C" fn pal_pred_c(
         y += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_intra_pred_dsp_init_16bpc"
-)]
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
 #[cold]
 pub unsafe extern "C" fn dav1d_intra_pred_dsp_init_16bpc(c: *mut Dav1dIntraPredDSPContext) {
     (*c).intra_pred[DC_PRED as i32 as usize] = Some(ipred_dc_c);

@@ -181,8 +181,6 @@ unsafe extern "C" fn adjust_strength(strength: i32, var: u32) -> i32 {
     };
     return strength * (4 + i) + 8 >> 4;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_cdef_brow_16bpc")]
 pub unsafe extern "C" fn dav1d_cdef_brow_16bpc(
     tc: *mut Dav1dTaskContext,
     p: *const *mut pixel,

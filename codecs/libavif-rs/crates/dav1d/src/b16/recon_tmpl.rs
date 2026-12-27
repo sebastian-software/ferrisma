@@ -551,11 +551,6 @@ unsafe extern "C" fn read_coef_tree(
         }
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_read_coef_blocks_16bpc"
-)]
 pub unsafe extern "C" fn dav1d_read_coef_blocks_16bpc(
     t: *mut Dav1dTaskContext,
     bs: BlockSize,
@@ -1332,11 +1327,6 @@ unsafe extern "C" fn warp_affine(
     }
     return 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_recon_b_intra_16bpc"
-)]
 pub unsafe extern "C" fn dav1d_recon_b_intra_16bpc(
     t: *mut Dav1dTaskContext,
     bs: BlockSize,
@@ -2261,11 +2251,6 @@ pub unsafe extern "C" fn dav1d_recon_b_intra_16bpc(
         init_y += 16;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_recon_b_inter_16bpc"
-)]
 pub unsafe extern "C" fn dav1d_recon_b_inter_16bpc(
     t: *mut Dav1dTaskContext,
     bs: BlockSize,
@@ -3585,11 +3570,6 @@ pub unsafe extern "C" fn dav1d_recon_b_inter_16bpc(
     }
     return 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_filter_sbrow_deblock_cols_16bpc"
-)]
 pub unsafe extern "C" fn dav1d_filter_sbrow_deblock_cols_16bpc(
     f: *mut Dav1dFrameContext,
     sby: i32,
@@ -3619,11 +3599,6 @@ pub unsafe extern "C" fn dav1d_filter_sbrow_deblock_cols_16bpc(
         *((*f).lf.start_of_tile_row).offset(sby as isize) as i32,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_filter_sbrow_deblock_rows_16bpc"
-)]
 pub unsafe extern "C" fn dav1d_filter_sbrow_deblock_rows_16bpc(
     f: *mut Dav1dFrameContext,
     sby: i32,
@@ -3649,11 +3624,6 @@ pub unsafe extern "C" fn dav1d_filter_sbrow_deblock_rows_16bpc(
         dav1d_copy_lpf_16bpc(f, p.as_ptr(), sby);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_filter_sbrow_cdef_16bpc"
-)]
 pub unsafe extern "C" fn dav1d_filter_sbrow_cdef_16bpc(tc: *mut Dav1dTaskContext, sby: i32) {
     let f: *const Dav1dFrameContext = (*tc).f;
     if (*(*f).c).inloop_filters as u32 & DAV1D_INLOOPFILTER_CDEF as i32 as u32 == 0 {
@@ -3696,11 +3666,6 @@ pub unsafe extern "C" fn dav1d_filter_sbrow_cdef_16bpc(tc: *mut Dav1dTaskContext
     let end: i32 = imin(start + n_blks, (*f).bh) as i32;
     dav1d_cdef_brow_16bpc(tc, p.as_ptr(), mask, start, end, 0, sby);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_filter_sbrow_resize_16bpc"
-)]
 pub unsafe extern "C" fn dav1d_filter_sbrow_resize_16bpc(f: *mut Dav1dFrameContext, sby: i32) {
     let sbsz: i32 = (*f).sb_step;
     let y: i32 = sby * sbsz * 4;
@@ -3757,11 +3722,6 @@ pub unsafe extern "C" fn dav1d_filter_sbrow_resize_16bpc(f: *mut Dav1dFrameConte
         pl += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_filter_sbrow_lr_16bpc"
-)]
 pub unsafe extern "C" fn dav1d_filter_sbrow_lr_16bpc(f: *mut Dav1dFrameContext, sby: i32) {
     if (*(*f).c).inloop_filters as u32 & DAV1D_INLOOPFILTER_RESTORATION as i32 as u32 == 0 {
         return;
@@ -3778,11 +3738,6 @@ pub unsafe extern "C" fn dav1d_filter_sbrow_lr_16bpc(f: *mut Dav1dFrameContext, 
     ];
     dav1d_lr_sbrow_16bpc(f, sr_p.as_ptr(), sby);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_filter_sbrow_16bpc"
-)]
 pub unsafe extern "C" fn dav1d_filter_sbrow_16bpc(f: *mut Dav1dFrameContext, sby: i32) {
     dav1d_filter_sbrow_deblock_cols_16bpc(f, sby);
     dav1d_filter_sbrow_deblock_rows_16bpc(f, sby);
@@ -3796,11 +3751,6 @@ pub unsafe extern "C" fn dav1d_filter_sbrow_16bpc(f: *mut Dav1dFrameContext, sby
         dav1d_filter_sbrow_lr_16bpc(f, sby);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_backup_ipred_edge_16bpc"
-)]
 pub unsafe extern "C" fn dav1d_backup_ipred_edge_16bpc(t: *mut Dav1dTaskContext) {
     let f: *const Dav1dFrameContext = (*t).f;
     let ts: *mut Dav1dTileState = (*t).ts;
@@ -3844,11 +3794,6 @@ pub unsafe extern "C" fn dav1d_backup_ipred_edge_16bpc(t: *mut Dav1dTaskContext)
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_copy_pal_block_y_16bpc"
-)]
 pub unsafe extern "C" fn dav1d_copy_pal_block_y_16bpc(
     t: *mut Dav1dTaskContext,
     bx4: i32,
@@ -3893,11 +3838,6 @@ pub unsafe extern "C" fn dav1d_copy_pal_block_y_16bpc(
         y += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_copy_pal_block_uv_16bpc"
-)]
 pub unsafe extern "C" fn dav1d_copy_pal_block_uv_16bpc(
     t: *mut Dav1dTaskContext,
     bx4: i32,
@@ -3946,11 +3886,6 @@ pub unsafe extern "C" fn dav1d_copy_pal_block_uv_16bpc(
         pl += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_read_pal_plane_16bpc"
-)]
 pub unsafe extern "C" fn dav1d_read_pal_plane_16bpc(
     t: *mut Dav1dTaskContext,
     b: *mut Av1Block,
@@ -4181,11 +4116,6 @@ pub unsafe extern "C" fn dav1d_read_pal_plane_16bpc(
         printf(b"]\n\0" as *const u8 as *const core::ffi::c_char);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_read_pal_uv_16bpc"
-)]
 pub unsafe extern "C" fn dav1d_read_pal_uv_16bpc(
     t: *mut Dav1dTaskContext,
     b: *mut Av1Block,

@@ -145,8 +145,6 @@ unsafe extern "C" fn backup_lpf(
         }
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_copy_lpf_8bpc")]
 pub unsafe extern "C" fn dav1d_copy_lpf_8bpc(
     f: *mut Dav1dFrameContext,
     src: *const *mut pixel,
@@ -502,11 +500,6 @@ unsafe extern "C" fn filter_plane_rows_uv(
         lvl = lvl.offset(b4_stride as isize);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_loopfilter_sbrow_cols_8bpc"
-)]
 pub unsafe extern "C" fn dav1d_loopfilter_sbrow_cols_8bpc(
     f: *const Dav1dFrameContext,
     p: *const *mut pixel,
@@ -703,11 +696,6 @@ pub unsafe extern "C" fn dav1d_loopfilter_sbrow_cols_8bpc(
         level_ptr = level_ptr.offset((32 >> ss_hor) as isize);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_loopfilter_sbrow_rows_8bpc"
-)]
 pub unsafe extern "C" fn dav1d_loopfilter_sbrow_rows_8bpc(
     f: *const Dav1dFrameContext,
     p: *const *mut pixel,

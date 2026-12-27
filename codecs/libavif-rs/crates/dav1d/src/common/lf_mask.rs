@@ -566,11 +566,6 @@ unsafe extern "C" fn mask_edges_chroma(
     dav1d_memset_likely_pow2(a as *mut core::ffi::c_void, thl4c, cw4);
     dav1d_memset_likely_pow2(l as *mut core::ffi::c_void, twl4c, ch4);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_create_lf_mask_intra"
-)]
 pub unsafe extern "C" fn dav1d_create_lf_mask_intra(
     lflvl: *mut Av1Filter,
     level_cache: *mut [u8; 4],
@@ -690,11 +685,6 @@ pub unsafe extern "C" fn dav1d_create_lf_mask_intra(
         ss_ver,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_create_lf_mask_inter"
-)]
 pub unsafe extern "C" fn dav1d_create_lf_mask_inter(
     lflvl: *mut Av1Filter,
     level_cache: *mut [u8; 4],
@@ -818,8 +808,6 @@ pub unsafe extern "C" fn dav1d_create_lf_mask_inter(
         ss_ver,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_calc_eih")]
 pub unsafe extern "C" fn dav1d_calc_eih(lim_lut: *mut Av1FilterLUT, filter_sharpness: i32) {
     let sharp: i32 = filter_sharpness;
     let mut level: i32 = 0;
@@ -888,8 +876,6 @@ unsafe extern "C" fn calc_lf_value_chroma(
         calc_lf_value(lflvl_values, base_lvl, lf_delta, seg_delta, mr_delta);
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_calc_lf_values")]
 pub unsafe extern "C" fn dav1d_calc_lf_values(
     lflvl_values: *mut [[[u8; 2]; 8]; 4],
     hdr: *const Dav1dFrameHeader,

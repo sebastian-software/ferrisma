@@ -6,7 +6,7 @@ Extends AddressSanitizer coverage (ADR 0009, ADR 0052) with ThreadSanitizer
 Behavior checks (`undefined`: Rust `-Zub-checks=yes` + Clang `-fsanitize=undefined`)
 for:
 - `aom` (`ferrisma-libaom` + `tests/ports/aom_roundtrip.c`)
-- `dav1d` (`ferrisma-dav1d` + `tests/ports/dav1d_api.c` + `ferrisma-libavif` `safe_api`)
+- `dav1d` (`ferrisma-dav1d` + `ferrisma-libavif` `safe_api`), which has no C interface
 
 Also provides native `libvmaf` Meson sanitizer instrumentation planning (and
 optional Linux execution when `--vmaf-source` is supplied), while recording that
@@ -25,7 +25,6 @@ import platform
 import re
 import shlex
 import shutil
-import struct
 import subprocess
 import sys
 import time
@@ -52,14 +51,6 @@ _SUPPORTED_HOSTS = {
 
 ALL_SANITIZERS = ("thread", "leak", "memory", "undefined")
 ALL_CRATES = ("aom", "dav1d")
-
-# Tracked upstream AVIF fixtures whose `mdat` carries a single AV1 OBU frame
-# suitable for offline multi-frame IVF wrapping for `dav1d_api.c`.
-DAV1D_AVIF_FIXTURES = (
-    ("8bit-srgb", "upstream/libavif/tests/data/colors_sdr_srgb.avif"),
-    ("10bit-p3", "upstream/libavif/tests/data/colors_hdr_p3.avif"),
-    ("12bit-still", "upstream/libavif/tests/data/weld_sato_12B_8B_q0.avif"),
-)
 
 # Runtime metadata per sanitizer.
 SANITIZER_SPECS: dict[str, dict[str, object]] = {
@@ -125,14 +116,12 @@ CRATE_SPECS: dict[str, dict[str, object]] = {
     },
     "dav1d": {
         "package": "ferrisma-dav1d",
-        "archive_name": "libdav1d.a",
-        "c_source": "tests/ports/dav1d_api.c",
-        "c_std": "c99",
-        "include_dir": "upstream/dav1d/include",
         "smoke_rust_tests": (
+            {"package": "ferrisma-dav1d", "args": ("--test", "decoder")},
             {"package": "ferrisma-libavif", "args": ("--test", "safe_api")},
         ),
         "full_rust_tests": (
+            {"package": "ferrisma-dav1d", "args": ("--lib", "--test", "decoder")},
             {"package": "ferrisma-libavif", "args": ("--test", "safe_api", "--test", "aom_feature_configs")},
         ),
     },
@@ -486,44 +475,6 @@ def build_c_harness_plan(
                     "args": [str(depth), str(chroma), str(mono)],
                 }
             )
-    elif crate == "dav1d":
-        cases.append({"label": "invalid-inputs", "args": ["invalid"]})
-        cases.append({"label": "logging-and-error-props", "args": ["logging"]})
-        fixtures_dir = work_dir / "ivf-fixtures"
-        selected_fixtures = DAV1D_AVIF_FIXTURES if mode == "full" else DAV1D_AVIF_FIXTURES
-        for fixture_name, rel_avif in selected_fixtures:
-            ivf_path = fixtures_dir / f"{fixture_name}.ivf"
-            if mode == "smoke":
-                if fixture_name == "12bit-still":
-                    matrix_rows = [(4, 2, 1, 1, 0)]
-                else:
-                    matrix_rows = [(1, 1, 0, 0, 0), (2, 1, 1, 1, 0), (4, 2, 1, 1, 0), (2, 2, 1, 1, 1)]
-            else:
-                matrix_rows = [
-                    (threads, delay, grain, custom, 0)
-                    for threads, delay in ((1, 1), (2, 1), (2, 2), (4, 2))
-                    for grain in (0, 1)
-                    for custom in (0, 1)
-                ] + [
-                    (threads, delay, 1, 1, 1)
-                    for threads, delay in ((1, 1), (2, 2), (4, 2))
-                ]
-            for threads, delay, grain, custom, fail in matrix_rows:
-                cases.append(
-                    {
-                        "label": f"{fixture_name}-t{threads}-d{delay}-g{grain}-c{custom}-f{fail}",
-                        "avif_source": str(root / rel_avif),
-                        "ivf_path": str(ivf_path),
-                        "args": [
-                            str(ivf_path),
-                            str(threads),
-                            str(delay),
-                            str(grain),
-                            str(custom),
-                            str(fail),
-                        ],
-                    }
-                )
     else:
         raise ValueError(f"Unsupported crate: {crate}")
 
@@ -611,62 +562,6 @@ def build_vmaf_plan(
         "reason": reason,
         "source_dir": str(vmaf_source) if vmaf_source is not None else None,
         "plans": plans,
-    }
-
-
-def extract_avif_mdat_to_ivf(
-    avif_path: Path,
-    out_ivf_path: Path,
-    *,
-    repeat_frames: int = 3,
-) -> dict[str, object]:
-    """Extract the raw AV1 OBU payload from a single-item AVIF `mdat` box into an IVF stream."""
-    data = avif_path.read_bytes()
-    offset = 0
-    mdat: bytes | None = None
-    while offset + 8 <= len(data):
-        size, box_type = struct.unpack_from(">I4s", data, offset)
-        header_len = 8
-        if size == 1:
-            if offset + 16 > len(data):
-                break
-            size = struct.unpack_from(">Q", data, offset + 8)[0]
-            header_len = 16
-        elif size == 0:
-            size = len(data) - offset
-        if size < header_len or offset + size > len(data):
-            break
-        if box_type == b"mdat":
-            mdat = data[offset + header_len : offset + size]
-            break
-        offset += size
-    if not mdat:
-        raise ValueError(f"Could not extract non-empty mdat box from {avif_path}")
-
-    frames = b"".join(
-        struct.pack("<IQ", len(mdat), index) + mdat for index in range(repeat_frames)
-    )
-    ivf_header = struct.pack(
-        "<4sHH4sHHIIII",
-        b"DKIF",
-        0,
-        32,
-        b"AV01",
-        64,
-        64,
-        1,
-        1,
-        repeat_frames,
-        0,
-    )
-    out_ivf_path.parent.mkdir(parents=True, exist_ok=True)
-    out_ivf_path.write_bytes(ivf_header + frames)
-    return {
-        "source_avif": str(avif_path),
-        "ivf_path": str(out_ivf_path),
-        "obu_bytes": len(mdat),
-        "frames": repeat_frames,
-        "ivf_sha256": digest(out_ivf_path),
     }
 
 
@@ -1119,25 +1014,27 @@ def execute_sanitizer(
             target_dir=target_dir,
             jobs=args.jobs,
         )
-        staticlib_cmd = build_cargo_staticlib_command(
-            crate=crate,
-            sanitizer=sanitizer,
-            profile=args.profile,
-            target_triple=args.target_triple,
-            target_dir=target_dir,
-            jobs=args.jobs,
-        )
-        archive_path = target_dir / args.target_triple / args.profile / str(crate_spec["archive_name"])
-        harness_plan = build_c_harness_plan(
-            crate=crate,
-            sanitizer=sanitizer,
-            host_name=args.host_name,
-            compiler=args.resolved_c_compiler,
-            archive_path=archive_path,
-            work_dir=san_work_dir / "c-harness",
-            runtime_path=runtime_path,
-            mode=args.mode,
-        )
+        with_c_harness = "c_source" in crate_spec and not args.skip_c_harnesses
+        if with_c_harness:
+            staticlib_cmd = build_cargo_staticlib_command(
+                crate=crate,
+                sanitizer=sanitizer,
+                profile=args.profile,
+                target_triple=args.target_triple,
+                target_dir=target_dir,
+                jobs=args.jobs,
+            )
+            archive_path = target_dir / args.target_triple / args.profile / str(crate_spec["archive_name"])
+            harness_plan = build_c_harness_plan(
+                crate=crate,
+                sanitizer=sanitizer,
+                host_name=args.host_name,
+                compiler=args.resolved_c_compiler,
+                archive_path=archive_path,
+                work_dir=san_work_dir / "c-harness",
+                runtime_path=runtime_path,
+                mode=args.mode,
+            )
 
         if args.dry_run:
             crate_records.append(
@@ -1155,7 +1052,7 @@ def execute_sanitizer(
                         "ignored": 0,
                     },
                     "c_harness": None
-                    if args.skip_c_harnesses
+                    if not with_c_harness
                     else {
                         "status": "planned",
                         "staticlib_command": staticlib_cmd,
@@ -1215,7 +1112,7 @@ def execute_sanitizer(
 
         # 2. Clang C-ABI harness linked against sanitized Rust staticlib.
         c_harness_record: dict[str, object] | None = None
-        if not args.skip_c_harnesses:
+        if with_c_harness:
             ch_start = time.monotonic()
             harness_dir = san_work_dir / "c-harness"
             harness_dir.mkdir(parents=True, exist_ok=True)
@@ -1253,15 +1150,7 @@ def execute_sanitizer(
                             args.host_name,
                             runtime_path=runtime_path,
                         )
-                        prepared_ivfs: set[str] = set()
-                        dav1d_hashes_by_fixture: dict[str, list[object]] = {}
                         for case in harness_plan["cases"]:
-                            if "avif_source" in case and case["ivf_path"] not in prepared_ivfs:
-                                extract_avif_mdat_to_ivf(
-                                    Path(str(case["avif_source"])),
-                                    Path(str(case["ivf_path"])),
-                                )
-                                prepared_ivfs.add(str(case["ivf_path"]))
                             run_cmd = [str(bin_path), *[str(a) for a in case["args"]]]
                             proc = subprocess.run(
                                 run_cmd,
@@ -1273,25 +1162,6 @@ def execute_sanitizer(
                             )
                             stderr_text = proc.stderr.decode("utf-8", errors="replace")
                             case_ok = proc.returncode == 0
-                            case_note = None
-                            if case_ok and crate == "dav1d" and "ivf_path" in case:
-                                stdout_text = proc.stdout.decode("utf-8", errors="replace")
-                                parsed = json.loads(stdout_text)
-                                if parsed.get("live") != [0, 0, 0]:
-                                    case_ok = False
-                                    case_note = f"Non-zero live callbacks: {parsed.get('live')}"
-                                elif str(case["args"][-1]) == "0":
-                                    fixture_key = str(case["ivf_path"])
-                                    pics = parsed.get("pictures", [])
-                                    if not pics:
-                                        case_ok = False
-                                        case_note = "Decoded zero pictures"
-                                    elif fixture_key in dav1d_hashes_by_fixture:
-                                        if dav1d_hashes_by_fixture[fixture_key] != pics:
-                                            case_ok = False
-                                            case_note = "Cross-thread picture hash mismatch"
-                                    else:
-                                        dav1d_hashes_by_fixture[fixture_key] = pics
                             if case_ok:
                                 cases_passed += 1
                             else:
@@ -1308,7 +1178,6 @@ def execute_sanitizer(
                                     "label": case["label"],
                                     "status": "passed" if case_ok else "failed",
                                     "exit_code": proc.returncode,
-                                    "note": case_note,
                                 }
                             )
 

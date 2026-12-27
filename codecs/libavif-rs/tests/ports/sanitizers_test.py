@@ -6,7 +6,6 @@ import contextlib
 import io
 import json
 from pathlib import Path
-import struct
 import sys
 import tempfile
 import unittest
@@ -217,7 +216,7 @@ class CommandAndFlagPlanningTests(unittest.TestCase):
         self.assertIn("dsp_golden", full_cmd)
 
         staticlib_cmd = subject.build_cargo_staticlib_command(
-            crate="dav1d",
+            crate="aom",
             sanitizer="memory",
             profile="release",
             target_triple="x86_64-unknown-linux-gnu",
@@ -231,24 +230,38 @@ class CommandAndFlagPlanningTests(unittest.TestCase):
         self.assertIn("staticlib", staticlib_cmd)
         self.assertIn("-Zbuild-std", staticlib_cmd)
 
-    def test_c_harness_plans_cover_both_crates_and_link_maps(self):
-        rt = Path("/sysroot/lib/librustc-nightly_rt.tsan.a")
-        for crate, expected_min_cases in (("aom", 3), ("dav1d", 11)):
-            plan = subject.build_c_harness_plan(
-                crate=crate,
+    def test_dav1d_runs_its_own_tests_without_a_c_harness(self):
+        self.assertNotIn("c_source", subject.CRATE_SPECS["dav1d"])
+        for mode in ("smoke", "full"):
+            commands = subject.build_cargo_test_commands(
+                crate="dav1d",
                 sanitizer="thread",
-                host_name="linux",
-                compiler="clang",
-                archive_path=Path(f"/build/lib{crate}.a"),
-                work_dir=Path("/build/c-harness"),
-                runtime_path=rt,
-                mode="smoke",
+                profile="release",
+                mode=mode,
+                target_triple="aarch64-apple-darwin",
+                target_dir=Path("/target"),
+                jobs=2,
             )
-            self.assertGreaterEqual(len(plan["cases"]), expected_min_cases)
-            self.assertTrue(
-                any(arg.startswith("-Wl,-Map,") for arg in plan["link_command"]),
-                f"expected GNU -Wl,-Map flag for {crate}",
-            )
+            self.assertEqual([item["package"] for item in commands], ["ferrisma-dav1d", "ferrisma-libavif"])
+            self.assertIn("decoder", commands[0]["command"])
+
+    def test_c_harness_plans_have_cases_and_link_maps(self):
+        rt = Path("/sysroot/lib/librustc-nightly_rt.tsan.a")
+        plan = subject.build_c_harness_plan(
+            crate="aom",
+            sanitizer="thread",
+            host_name="linux",
+            compiler="clang",
+            archive_path=Path("/build/libaom.a"),
+            work_dir=Path("/build/c-harness"),
+            runtime_path=rt,
+            mode="smoke",
+        )
+        self.assertGreaterEqual(len(plan["cases"]), 3)
+        self.assertTrue(
+            any(arg.startswith("-Wl,-Map,") for arg in plan["link_command"]),
+            "expected GNU -Wl,-Map flag",
+        )
 
         macos_plan = subject.build_c_harness_plan(
             crate="aom",
@@ -315,22 +328,6 @@ class CommandAndFlagPlanningTests(unittest.TestCase):
 
 
 class FixtureAndVerificationTests(unittest.TestCase):
-    def test_extract_avif_mdat_to_ivf_for_tracked_fixtures(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            out_dir = Path(tmp)
-            for name, rel_path in subject.DAV1D_AVIF_FIXTURES:
-                avif_path = REPOSITORY / rel_path
-                self.assertTrue(avif_path.is_file(), f"missing tracked fixture: {avif_path}")
-                ivf_path = out_dir / f"{name}.ivf"
-                info = subject.extract_avif_mdat_to_ivf(avif_path, ivf_path, repeat_frames=3)
-                raw = ivf_path.read_bytes()
-                self.assertEqual(raw[:4], b"DKIF")
-                self.assertEqual(raw[8:12], b"AV01")
-                self.assertEqual(info["frames"], 3)
-                self.assertGreater(info["obu_bytes"], 16)
-                frame0_len = struct.unpack_from("<I", raw, 32)[0]
-                self.assertEqual(frame0_len, info["obu_bytes"])
-
     def test_parse_cargo_test_counts_sums_all_binaries(self):
         sample = (
             "test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"

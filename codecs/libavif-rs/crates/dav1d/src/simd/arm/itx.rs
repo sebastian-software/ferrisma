@@ -12,7 +12,6 @@
 //! `all_simd` stays 0.
 use core::ffi::c_int;
 
-pub use super::super::itx::{ItxFn, ItxFn16};
 use super::super::cpu::{dav1d_get_cpu_flags, DAV1D_ARM_CPU_FLAG_NEON};
 use super::super::itx::*;
 pub use crate::b16::types::Dav1dInvTxfmDSPContext as Dav1dInvTxfmDSPContext16;

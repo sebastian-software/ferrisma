@@ -24,8 +24,7 @@ typedef struct {
 
 typedef struct {
     int width, height, layout, depth;
-    int64_t timestamp, duration, offset;
-    size_t size;
+    int64_t timestamp;
     const void *planes[3];
     ptrdiff_t strides[2];
     const void *sequence, *frame, *light, *mastering;
@@ -95,9 +94,6 @@ int oracle_dav1d_picture(OracleDecoder *decoder, Dav1dPicture **out, OraclePictu
         .layout = picture->p.layout,
         .depth = picture->p.bpc,
         .timestamp = picture->m.timestamp,
-        .duration = picture->m.duration,
-        .offset = picture->m.offset,
-        .size = picture->m.size,
         .planes = { picture->data[0], picture->data[1], picture->data[2] },
         .strides = { picture->stride[0], picture->stride[1] },
         .sequence = picture->seq_hdr,

@@ -232,8 +232,7 @@ static scan_32x32: crate::platform::Aligned32<[u16; 1024]> = crate::platform::Al
     986, 1017, 1018, 987, 956, 925, 894, 863, 895, 926, 957, 988, 1019, 1020, 989, 958, 927, 959,
     990, 1021, 1022, 991, 1023,
 ]);
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_scans")]
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
 pub static mut dav1d_scans: [*const u16; 19] = [
     core::ptr::addr_of!(scan_4x4.0).cast::<u16>(),
     core::ptr::addr_of!(scan_8x8.0).cast::<u16>(),
@@ -379,21 +378,11 @@ unsafe extern "C" fn init_internal() {
         8,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_init_last_nonzero_col_from_eob_tables"
-)]
 #[cold]
 pub unsafe extern "C" fn dav1d_init_last_nonzero_col_from_eob_tables() {
     static INITTED: std::sync::Once = std::sync::Once::new();
-    crate::platform::run_once(&INITTED, init_internal);
+    INITTED.call_once(|| unsafe { init_internal() });
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_last_nonzero_col_from_eob"
-)]
 pub static mut dav1d_last_nonzero_col_from_eob: [*const u8; 19] = [
     core::ptr::addr_of!(last_nonzero_col_from_eob_4x4).cast::<u8>() as *const u8,
     core::ptr::addr_of!(last_nonzero_col_from_eob_8x8).cast::<u8>() as *const u8,

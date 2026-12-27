@@ -41,8 +41,8 @@
 //!
 //! The original's portable build (`-Denable_asm=false`) calls the C
 //! functions. The port's counterpart is the build configuration
-//! `--cfg dav1d_portable` (`tools/build_dav1d_consumers.py --portable`),
-//! which the whole-image scalar gate decodes with; there each function
+//! `--cfg dav1d_portable` (in `RUSTFLAGS`); the comparisons with the
+//! original's C functions (`oracle/tests/dav1d.rs`) use it. There each function
 //! calls the translated C function the call site called before.
 //! The functions take the shared `MsacContext` (`types.rs`), whose layout
 //! the test below checks, and hand it on as the kernel's context.
@@ -175,8 +175,7 @@ mod bridges {
 
     macro_rules! bridge {
         ($($accessor:ident => $kernel:ident),* $(,)?) => {$(
-            #[cfg_attr(feature = "c-abi", no_mangle)]
-            #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($accessor)))]
+            #[no_mangle]
             pub extern "C" fn $accessor() -> *const c_void {
                 $kernel as *const c_void
             }

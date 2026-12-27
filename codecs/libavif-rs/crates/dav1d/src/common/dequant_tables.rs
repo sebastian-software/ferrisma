@@ -28,8 +28,6 @@
 // Ported from upstream/dav1d/src/dequant_tables.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_dq_tbl")]
 pub static dav1d_dq_tbl: [[[u16; 2]; 256]; 3] = [
     [
         [4, 4],

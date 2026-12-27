@@ -901,23 +901,21 @@ The workspace dav1d 1.5.4 port has its own cargo-fuzz targets, `dav1d` and
 [codecs/libavif-rs/crates/dav1d/fuzz](../codecs/libavif-rs/crates/dav1d/fuzz/README.md)
 (issue #150), set up like the JPEG and JPEG XL ports' fuzz crates: a separate
 crate with its own workspace and lockfile, never a dependency of the library,
-using only `libfuzzer-sys` and `libc` besides `ferrisma-dav1d`. It translates
-upstream's `tests/libfuzzer/dav1d_fuzzer.c` over `ferrisma-dav1d`'s C API:
+using only `libfuzzer-sys` besides `ferrisma-dav1d`. It translates
+upstream's `tests/libfuzzer/dav1d_fuzzer.c` to `ferrisma-dav1d`'s Rust API:
 
 - `dav1d` mirrors `dav1d_fuzzer` (`n_threads = 1`, `max_frame_delay = 1`);
 - `dav1d-mt` mirrors `dav1d_fuzzer_mt` (`n_threads = 4`, `max_frame_delay = 4`).
 
 While the engine's `transcode` lanes reach dav1d only through single-still
 ISOBMFF/AVIF frames wrapped by `ferrisma-avif-read`, these targets feed raw IVF
-bitstreams directly into `dav1d_open`, `dav1d_parse_sequence_header`,
-`dav1d_data_create`, `dav1d_send_data`, `dav1d_get_picture`,
-`dav1d_picture_unref`, and `dav1d_close` — covering multi-frame sequences,
-frame and tile threading, film grain, 8/10/12-bit profiles, fresh per-frame
-heap buffers so AddressSanitizer catches over-reads, and releasing a drained
-picture after `dav1d_close`. Both targets keep upstream's
-`DAV1D_FUZZ_MAX_SIZE` (`4096 * 4096` pixels) and silence per-input stderr
-logging (`settings.logger.callback = None`), matching upstream's
-`-Denable_logging=false` fuzz builds.
+bitstreams directly into `parse_sequence_header` and `Decoder` — covering
+multi-frame sequences, frame and tile threading, film grain, 8/10/12-bit
+profiles, a copy of each frame in its own memory so AddressSanitizer catches
+over-reads, and dropping a picture after its decoder. Both targets keep
+upstream's `DAV1D_FUZZ_MAX_SIZE` (`4096 * 4096` pixels) and have no logger, like
+upstream's `-Denable_logging=false` fuzz builds. Until 2026-12-27 they called
+the C API of the port.
 
 `seed_corpus.py` builds 12 offline IVF seeds from checked-in BSD-2-Clause
 libavif and Ferrisma AVIF fixtures (8-, 10-, and 12-bit stills plus two

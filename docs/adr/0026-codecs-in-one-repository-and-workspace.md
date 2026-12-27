@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-10
-- **Last reviewed:** 2026-12-19
+- **Last reviewed:** 2026-12-27
 - **Supersedes:** The separate-workspace requirement of [0024](0024-pluggable-encoders-and-libavif-rs-backend.md), decision 2; codec-local development toolchain and profile placement where specified below
 - **Partially superseded by:** [0027](0027-tiered-validation-and-rust-test-orchestration.md) (decision 7 cadence)
 - **Related:** [0018](0018-optional-codec-and-cms-dependencies.md), [0020](0020-kernel-crate-and-isa-dispatch.md), [0025](0025-codec-selection-reference-conformance-and-image-scope.md), [0033](0033-shared-sharpyuv-conversion-core.md)
@@ -218,3 +218,4 @@ AVIF ABI contract.
 - 2026-12-11 — All four published AVIF crates (`ferrisma-libavif`, `ferrisma-libaom`, `ferrisma-dav1d`, `ferrisma-libavif-sharpyuv`) drop `staticlib` and `cdylib` (`crate-type = ["rlib"]` only) and isolate all 5,194 defined C symbols with a `ferrisma_` prefix behind a non-default `c-abi` feature via the committed, idempotent `codecs/libavif-rs/tools/prefix_c_abi_symbols.py` tool (issue #497, libavif-rs ADR 0059). The tool runs as step 6 of `tools/check_owned_sources_replay.py` and in `ci.yml` / `cargo xtask codecs --codec avif --stage static`/`pr`; C oracle, sanitizer, and fuzzer tooling explicitly requests `cargo rustc --features c-abi --crate-type ...`.
 - 2026-12-18 — Recorded the native target roadmap in decision 9 (`GNU Linux ARM64` and `Linux musl` prioritized via `#627`/`#158`, `Windows x86-64 MSVC` sequenced after `#627` in `#159`, `macOS x86-64` explicitly out of scope).
 - 2026-12-19 — Admitted **Windows x86-64 MSVC** (`x86_64-pc-windows-msvc`, `#159`) across the engine, kernels, JPEG/WebP/JXL ports, all four AVIF crates, and `cli`, verified natively in CI `windows-msvc` (`windows-2025`, including LLP64 fixes, Win32 threading/sync/guard-page shims, `.CRT$XCU` static initializers, `legacy_stdio_definitions` / portable `fabsf`, `symbol_isolation`, full `ferrisma --all-features`, and C-confirmed AV1 golden verification).
+- 2026-12-27 — `ferrisma-dav1d` has only a Rust interface and exports no C symbols; `ferrisma-libaom` is the last AVIF crate with a prefixed C interface and the feature `c-abi` ([libavif-rs ADR 0059](../../codecs/libavif-rs/docs/adr/0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md)).

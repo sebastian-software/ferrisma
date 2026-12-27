@@ -1,6 +1,6 @@
 # Freeze the libaom translation and gate owned code on golden outputs
 
-Status: Accepted (superseded in part by engine [ADR-0041](../../../../docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md), 2026-11-13; finalized 2026-11-26 as a living record, owner decision; last reviewed 2026-12-26)
+Status: Accepted (superseded in part by engine [ADR-0041](../../../../docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md), 2026-11-13; finalized 2026-11-26 as a living record, owner decision; last reviewed 2026-12-27)
 
 > **2026-12-24: identical copies may be merged, and new ones are refused.** By owner decision, the safety ratchet lets a function move to another module when identical copies of it disappear and the crate has fewer `unsafe` regions afterwards, even if the safe share falls with the safe copies. The tool finds the merged copies itself by comparing with the sources of the base revision. In return no change may add an identical copy of a function or table. See [Merging identical copies](#merging-identical-copies).
 
@@ -1126,6 +1126,28 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-27 — `ferrisma-dav1d` has no C interface any more, as decided on 2026-12-26. Its
+  interface is `src/decoder.rs`: `Decoder` takes the data of a stream and returns `Picture`s,
+  and a caller needs no `unsafe`. The adapter in libavif (`src/codec_dav1d.rs`) and the fuzz
+  targets use it. The crate exports no symbols; only the test feature `port-test-bridges`
+  exports the kernels for the original's checkasm. The feature `c-abi` stays in
+  `ferrisma-libaom` alone.
+  At the end of a stream, a caller asks for the last pictures with `Decoder::drain`. In C, the
+  second call without new data does this, which also happens in the middle of a stream.
+  What only C callers could use is gone: own memory allocators, user data, the separate
+  function for film grain, and the duration, offset and size of a packet.
+  Without the C interface, the tools that linked C programs with the port are gone too. What
+  they checked is checked like this now: the streams of the original's tests and random ones
+  by `oracle/tests/dav1d.rs`, also with the original's assembly and without SIMD; failing
+  memory and threads by `oracle/tests/dav1d_faults.rs`, under AddressSanitizer
+  ([ADR 0034](0034-exercise-the-original-static-fault-fuzzer.md)); the interface itself by
+  `crates/dav1d/tests/decoder.rs`; and the absence of symbols by `tests/symbol_isolation.rs`.
+  The layout of the structures is not compared with C any more, because no C code sees them.
+  The new test found an error of the original: if there is no memory for the tasks of the
+  threads, `dav1d_decode_frame` loses this error and returns a picture that it has not
+  decoded, and with film grain it reads outside of its memory. The port returns the error.
+  Another difference: new memory for pictures is zero. In a damaged stream with several frames at
+  a time, a picture can depend on one that was never written, and safe code would see that memory.
 - 2026-12-27 — The package `oracle` compares `ferrisma-dav1d` with the original dav1d, which it
   builds from `upstream/dav1d` without SIMD. This prepares the removal of dav1d's C interface:
   the programs of the original (`dav1d`, `seek_stress`, the fuzzer) and `tests/ports/dav1d_api.c`

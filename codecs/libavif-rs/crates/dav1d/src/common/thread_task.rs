@@ -35,8 +35,9 @@ use crate::common::decode::{
     dav1d_decode_frame_exit, dav1d_decode_frame_init, dav1d_decode_frame_init_cdf,
     dav1d_decode_tile_sbrow,
 };
+use crate::platform::realloc;
 use crate::types::*;
-use libc::{abort, memset, realloc};
+use libc::{abort, memset};
 
 use crate::platform::{
     pthread_cond_signal, pthread_cond_wait, pthread_mutex_lock, pthread_mutex_unlock,
@@ -465,11 +466,6 @@ unsafe extern "C" fn create_filter_sbrow(
     *res_t = t;
     return 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_task_create_tile_sbrow"
-)]
 pub unsafe extern "C" fn dav1d_task_create_tile_sbrow(
     f: *mut Dav1dFrameContext,
     pass: i32,
@@ -489,7 +485,7 @@ pub unsafe extern "C" fn dav1d_task_create_tile_sbrow(
                 size,
             ) as *mut Dav1dTask;
             if tasks.is_null() {
-                return -1;
+                return -libc::ENOMEM;
             }
             memset(tasks as *mut core::ffi::c_void, 0, size);
             (*f).task_thread.tile_tasks[0] = tasks as *mut Dav1dTask;
@@ -511,7 +507,7 @@ pub unsafe extern "C" fn dav1d_task_create_tile_sbrow(
     };
     let mut pf_t: *mut Dav1dTask = 0 as *mut Dav1dTask;
     if create_filter_sbrow(f, pass, &raw mut pf_t) != 0 {
-        return -1;
+        return -libc::ENOMEM;
     }
     let p1_tasks: *mut Dav1dTask = (*f).task_thread.tile_tasks[1];
     let mut prev_t: *mut Dav1dTask = 0 as *mut Dav1dTask;
@@ -583,8 +579,6 @@ pub unsafe extern "C" fn dav1d_task_create_tile_sbrow(
     }
     return 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_task_frame_init")]
 pub unsafe extern "C" fn dav1d_task_frame_init(f: *mut Dav1dFrameContext) {
     let c: *const Dav1dContext = (*f).c;
     crate::platform::atomic_store_seqcst(&raw mut (*f).task_thread.init_done, 0);
@@ -596,8 +590,6 @@ pub unsafe extern "C" fn dav1d_task_frame_init(f: *mut Dav1dFrameContext) {
     (*t).recon_progress = (*t).deblock_progress;
     insert_task(f, t, 1);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_task_delayed_fg")]
 pub unsafe extern "C" fn dav1d_task_delayed_fg(
     c: *mut Dav1dContext,
     out: *mut Dav1dPicture,
@@ -940,8 +932,6 @@ unsafe extern "C" fn delayed_fg_task(c: *const Dav1dContext, ttd: *mut TaskThrea
         pthread_cond_signal(&raw mut (*ttd).delayed_fg.cond);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_worker_task")]
 pub unsafe extern "C" fn dav1d_worker_task(data: *mut core::ffi::c_void) -> *mut core::ffi::c_void {
     let mut flush: i32 = 0;
     let mut error_0: i32 = 0;

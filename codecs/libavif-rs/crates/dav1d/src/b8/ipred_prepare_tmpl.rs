@@ -50,11 +50,6 @@ pub use crate::intra_neighbors::{EdgeFlags, IntraPredMode};
 ///   predictor extends. It may be uninitialized.
 /// - `angle` must be valid for reads and writes and must not overlap the plane
 ///   or the output.
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_prepare_intra_edges_8bpc"
-)]
 pub unsafe extern "C" fn dav1d_prepare_intra_edges_8bpc(
     x: i32,
     have_left: i32,

@@ -2512,11 +2512,7 @@ unsafe extern "C" fn resize_c(
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_mc_dsp_init_16bpc"
-)]
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
 #[cold]
 pub unsafe extern "C" fn dav1d_mc_dsp_init_16bpc(c: *mut Dav1dMCDSPContext) {
     (*c).mc[FILTER_2D_8TAP_REGULAR as i32 as usize] = Some(put_8tap_regular_c);

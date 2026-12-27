@@ -64,7 +64,6 @@ name: 'AVIF: Extended Sanitizers'
       - codecs/libavif-rs/tests/safe_api.rs
       - codecs/libavif-rs/tests/aom_feature_configs.rs
       - codecs/libavif-rs/tests/ports/aom_roundtrip.c
-      - codecs/libavif-rs/tests/ports/dav1d_api.c
       - codecs/libavif-rs/tests/ports/sanitizers_test.py
       - codecs/libavif-rs/tools/run_sanitizers.py
       - codecs/libavif-rs/docs/sanitizers.md

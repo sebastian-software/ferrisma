@@ -145,10 +145,10 @@ original 15 crates were recorded from the 0.1.0 crates.io release records.
 
 All published packages build with stable Rust. Their licenses and vendored
 notices are recorded in the [license audit](license-audit.md). All three
-published AVIF crates (`ferrisma-libavif`, `ferrisma-libaom`, `ferrisma-dav1d`) declare `crate-type = ["rlib"]` only. `ferrisma-libavif`
-exports no C symbols, and the other two prefix theirs with `ferrisma_` by default, avoiding duplicate-symbol
+published AVIF crates (`ferrisma-libavif`, `ferrisma-libaom`, `ferrisma-dav1d`) declare `crate-type = ["rlib"]` only. `ferrisma-libavif` and `ferrisma-dav1d`
+export no C symbols, and `ferrisma-libaom` prefixes its own with `ferrisma_` by default, avoiding duplicate-symbol
 collisions and extra `staticlib`/`cdylib` link artifacts in downstream consumer
-builds; unprefixed C ABI exports of libaom and dav1d remain available
+builds; unprefixed C ABI exports of libaom remain available
 behind the non-default `c-abi` feature for C oracle and fuzzer harnesses (#497). The compatibility
 adapter `ferrisma-avif-adapter`, the test helper `ferrisma-testkit`, the tooling `ferrisma-xtask` and
 `ferrisma-unsafe-ratchet`, and the WebP and JPEG XL upstream test harness

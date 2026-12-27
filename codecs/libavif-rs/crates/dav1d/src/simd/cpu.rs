@@ -12,6 +12,7 @@
 //! the v1.0 scope of the supported matrix and the port has no kernel for
 //! them, so they are not reported; nothing in the port would select on them.
 use core::ffi::c_uint;
+use core::sync::atomic::Ordering::Relaxed;
 
 // src/arm/cpu.h
 pub const DAV1D_ARM_CPU_FLAG_NEON: c_uint = 1 << 0;
@@ -29,11 +30,7 @@ pub const DAV1D_X86_CPU_FLAG_SLOW_GATHER: c_uint = 1 << 5;
 #[inline(always)]
 pub fn dav1d_get_cpu_flags() -> c_uint {
     use crate::common::cpu::{dav1d_cpu_flags, dav1d_cpu_flags_mask};
-    // SAFETY: plain reads of the translated C globals. They are written by
-    // dav1d_init_cpu (once, under the library's pthread_once) and by
-    // dav1d_set_cpu_flags_mask, which the original documents as to be called
-    // before any decoder is opened, as the C reads of the same globals are.
-    unsafe { core::ptr::read(&raw const dav1d_cpu_flags) & core::ptr::read(&raw const dav1d_cpu_flags_mask) }
+    dav1d_cpu_flags.load(Relaxed) & dav1d_cpu_flags_mask.load(Relaxed)
 }
 
 /// `dav1d_get_cpu_flags_arm()` for AArch64: the baseline NEON flag.

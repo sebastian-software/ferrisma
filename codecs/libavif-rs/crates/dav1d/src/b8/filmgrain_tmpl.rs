@@ -950,11 +950,7 @@ unsafe extern "C" fn fguv_32x32xn_444_c(
         0,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_film_grain_dsp_init_8bpc"
-)]
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
 #[cold]
 pub unsafe extern "C" fn dav1d_film_grain_dsp_init_8bpc(c: *mut Dav1dFilmGrainDSPContext) {
     (*c).generate_grain_y = Some(generate_grain_y_c);

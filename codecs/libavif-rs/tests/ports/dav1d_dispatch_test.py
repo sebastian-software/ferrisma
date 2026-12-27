@@ -96,7 +96,7 @@ class Dav1dDispatchTest(unittest.TestCase):
     def test_cpu_flags_come_from_the_native_probe(self):
         body = function_body(code((SRC / 'common/cpu.rs').read_text()), 'dav1d_init_cpu')
         self.assertEqual(body, 'fn dav1d_init_cpu() {\n'
-                               '    dav1d_cpu_flags = crate::simd::cpu::dav1d_get_cpu_flags_native();\n}\n')
+                               '    dav1d_cpu_flags.store(crate::simd::cpu::dav1d_get_cpu_flags_native(), Relaxed);\n}\n')
 
     def test_every_family_calls_its_kernel_init_per_target(self):
         for family, (unit, init, arguments) in FAMILIES.items():

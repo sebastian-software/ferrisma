@@ -116,11 +116,6 @@ unsafe extern "C" fn resolve_divisor_32(d: u32, shift: *mut i32) -> i32 {
     *shift += 14;
     return div_lut[f as usize] as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_get_shear_params"
-)]
 pub unsafe extern "C" fn dav1d_get_shear_params(wm: *mut Dav1dWarpedMotionParams) -> i32 {
     let mat: *const i32 = ((*wm).matrix).as_mut_ptr();
     if *mat.offset(2) <= 0 {
@@ -186,8 +181,6 @@ unsafe extern "C" fn get_mult_shift_diag(px: i64, idet: i32, shift: i32) -> i32 
     ) as i32;
     return iclip(v2, 0xe001, 0x11fff);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_set_affine_mv2d")]
 pub unsafe extern "C" fn dav1d_set_affine_mv2d(
     bw4: i32,
     bh4: i32,
@@ -214,8 +207,6 @@ pub unsafe extern "C" fn dav1d_set_affine_mv2d(
         0x7fffff,
     ) as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_find_affine_int")]
 pub unsafe extern "C" fn dav1d_find_affine_int(
     pts: *const [[i32; 2]; 2],
     np: i32,

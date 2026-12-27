@@ -1,6 +1,5 @@
 //! Portable platform runtime for the owned dav1d 1.5.4 port.
 use core::ffi::{c_char, c_int, c_void};
-use std::sync::Once;
 
 // MSVC UCRT defines printf/fprintf/vfprintf as inline header wrappers; link
 // legacy_stdio_definitions so translated C extern declarations resolve cleanly.
@@ -95,54 +94,6 @@ pub(crate) unsafe fn assertion(
     }
 }
 
-/// Debug-only `validate_input_or_ret` failure matching upstream dav1d's
-/// `#ifndef NDEBUG` diagnostic and abort.
-#[cfg(debug_assertions)]
-pub(crate) unsafe fn validation_fail(expr: *const c_char, func: *const c_char) -> ! {
-    extern "C" {
-        fn fprintf(stream: *mut libc::FILE, format: *const c_char, ...) -> c_int;
-    }
-    // SAFETY: `stderr()` returns the initialized C stderr stream and both
-    // arguments are static NUL-terminated strings.
-    fprintf(
-        stderr(),
-        b"Input validation check '%s' failed in %s!\n\0"
-            .as_ptr()
-            .cast::<c_char>(),
-        expr,
-        func,
-    );
-    std::process::abort();
-}
-
-/// The C library's `stderr` stream.
-pub(crate) unsafe fn stderr() -> *mut libc::FILE {
-    #[cfg(target_os = "macos")]
-    {
-        extern "C" {
-            static mut __stderrp: *mut libc::FILE;
-        }
-        // SAFETY: the C library initializes its standard streams before main.
-        __stderrp
-    }
-    #[cfg(target_os = "linux")]
-    {
-        extern "C" {
-            static mut stderr: *mut libc::FILE;
-        }
-        // SAFETY: the C library initializes its standard streams before main.
-        stderr
-    }
-    #[cfg(target_os = "windows")]
-    {
-        extern "C" {
-            fn __acrt_iob_func(ix: core::ffi::c_uint) -> *mut libc::FILE;
-        }
-        // SAFETY: MSVC UCRT initializes stdin (0), stdout (1), stderr (2) before main.
-        __acrt_iob_func(2)
-    }
-}
-
 /// The C library's `stdout` stream.
 pub(crate) unsafe fn stdout() -> *mut libc::FILE {
     #[cfg(target_os = "macos")]
@@ -168,28 +119,6 @@ pub(crate) unsafe fn stdout() -> *mut libc::FILE {
         }
         // SAFETY: MSVC UCRT initializes stdin (0), stdout (1), stderr (2) before main.
         __acrt_iob_func(1)
-    }
-}
-
-/// Pointer to the calling thread's `errno`.
-pub(crate) unsafe fn errno_ptr() -> *mut c_int {
-    #[cfg(target_os = "macos")]
-    {
-        // SAFETY: thread-local errno pointer provided by libSystem.
-        libc::__error()
-    }
-    #[cfg(target_os = "linux")]
-    {
-        // SAFETY: thread-local errno pointer provided by libc (glibc or musl).
-        libc::__errno_location()
-    }
-    #[cfg(target_os = "windows")]
-    {
-        extern "C" {
-            fn _errno() -> *mut c_int;
-        }
-        // SAFETY: thread-local errno pointer provided by MSVC UCRT.
-        _errno()
     }
 }
 
@@ -268,9 +197,72 @@ pub(crate) unsafe fn glibc_extra_stack_size(thread_attr: *const pthread_attr_t) 
     }
 }
 
+/// Lets the tests see what the decoder does without memory or threads. AddressSanitizer checks
+/// them, so it is only in its builds.
+#[cfg(libavif_rs_asan)]
+pub mod faults {
+    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    /// The calls until a failure, and the calls between two failures
+    static NEXT: AtomicU64 = AtomicU64::new(u64::MAX);
+    static PERIOD: AtomicU64 = AtomicU64::new(u64::MAX);
+
+    /// Lets the call with this index fail, and then every call after the same number again. The
+    /// calls are those of all decoders that get memory, start a thread or make a lock.
+    /// `u64::MAX` is for no failure.
+    pub fn fail_after(calls: u64, period: u64) {
+        PERIOD.store(period, Relaxed);
+        NEXT.store(calls, Relaxed);
+    }
+
+    pub(super) fn fails() -> bool {
+        let step = |next: u64| match next {
+            0 => Some(PERIOD.load(Relaxed)),
+            u64::MAX => None,
+            next => Some(next - 1),
+        };
+        NEXT.try_update(Relaxed, Relaxed, step) == Ok(0)
+    }
+}
+
+#[cfg(not(libavif_rs_asan))]
+mod faults {
+    #[inline(always)]
+    pub(super) fn fails() -> bool {
+        false
+    }
+}
+
+/// `malloc` of C. The memory is for `free`.
+pub(crate) unsafe fn malloc(size: usize) -> *mut c_void {
+    if faults::fails() {
+        return core::ptr::null_mut();
+    }
+    libc::malloc(size)
+}
+
+/// `calloc` of C. The memory is zero, and for `free`.
+pub(crate) unsafe fn calloc(size: usize) -> *mut c_void {
+    if faults::fails() {
+        return core::ptr::null_mut();
+    }
+    libc::calloc(1, size)
+}
+
+/// `realloc` of C. The memory is for `free`.
+pub(crate) unsafe fn realloc(memory: *mut c_void, size: usize) -> *mut c_void {
+    if faults::fails() {
+        return core::ptr::null_mut();
+    }
+    libc::realloc(memory, size)
+}
+
 /// Aligned heap allocation matching upstream dav1d's `dav1d_alloc_aligned_internal`.
 /// Must be freed with [`free_aligned`].
 pub(crate) unsafe fn alloc_aligned(sz: usize, align: usize) -> *mut c_void {
+    if faults::fails() {
+        return core::ptr::null_mut();
+    }
     #[cfg(unix)]
     {
         let mut ptr: *mut c_void = core::ptr::null_mut();
@@ -327,8 +319,6 @@ pub type pthread_mutexattr_t = libc::pthread_mutexattr_t;
 pub type pthread_cond_t = libc::pthread_cond_t;
 #[cfg(unix)]
 pub type pthread_condattr_t = libc::pthread_condattr_t;
-#[cfg(unix)]
-pub type pthread_once_t = libc::pthread_once_t;
 
 #[cfg(unix)]
 #[inline(always)]
@@ -336,6 +326,9 @@ pub(crate) unsafe fn pthread_mutex_init(
     mutex: *mut pthread_mutex_t,
     attr: *const pthread_mutexattr_t,
 ) -> c_int {
+    if faults::fails() {
+        return libc::ENOMEM;
+    }
     libc::pthread_mutex_init(mutex, attr)
 }
 
@@ -363,6 +356,9 @@ pub(crate) unsafe fn pthread_cond_init(
     cond: *mut pthread_cond_t,
     attr: *const pthread_condattr_t,
 ) -> c_int {
+    if faults::fails() {
+        return libc::ENOMEM;
+    }
     libc::pthread_cond_init(cond, attr)
 }
 
@@ -422,6 +418,9 @@ pub(crate) unsafe fn pthread_create(
     start: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
     arg: *mut c_void,
 ) -> c_int {
+    if faults::fails() {
+        return libc::ENOMEM;
+    }
     extern "C" {
         fn pthread_create(
             thread: *mut libc::pthread_t,
@@ -481,13 +480,6 @@ pub struct pthread_condattr_t {
 }
 
 #[cfg(target_os = "windows")]
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct pthread_once_t {
-    pub _unused: c_int,
-}
-
-#[cfg(target_os = "windows")]
 mod win32_sync {
     use super::{c_int, pthread_cond_t, pthread_mutex_t};
 
@@ -519,6 +511,9 @@ pub(crate) unsafe fn pthread_mutex_init(
     mutex: *mut pthread_mutex_t,
     _attr: *const pthread_mutexattr_t,
 ) -> c_int {
+    if faults::fails() {
+        return libc::ENOMEM;
+    }
     if mutex.is_null() {
         return libc::EINVAL;
     }
@@ -558,6 +553,9 @@ pub(crate) unsafe fn pthread_cond_init(
     cond: *mut pthread_cond_t,
     _attr: *const pthread_condattr_t,
 ) -> c_int {
+    if faults::fails() {
+        return libc::ENOMEM;
+    }
     if cond.is_null() {
         return libc::EINVAL;
     }
@@ -643,6 +641,9 @@ pub(crate) unsafe fn pthread_create(
     start: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
     arg: *mut c_void,
 ) -> c_int {
+    if faults::fails() {
+        return libc::ENOMEM;
+    }
     if thread.is_null() {
         return libc::EINVAL;
     }
@@ -682,14 +683,6 @@ pub(crate) unsafe fn pthread_join(thread: pthread_t, retval: *mut *mut c_void) -
         }
         Err(payload) => std::panic::resume_unwind(payload),
     }
-}
-
-/// Portable one-time initializer backed by `std::sync::Once`.
-pub(crate) unsafe fn run_once(once: &Once, init: unsafe extern "C" fn()) {
-    once.call_once(|| {
-        // SAFETY: caller guarantees `init` is safe to invoke once during process init.
-        unsafe { init() };
-    });
 }
 
 // C11 atomics of the translation on stable Rust (port ADR 0060). C2Rust
@@ -926,71 +919,32 @@ mod tests {
         }
     }
 
-    fn decode_fixture_planes(
-        n_threads: c_int,
-        max_frame_delay: c_int,
-    ) -> (c_int, c_int, c_int, Vec<u8>) {
-        // SAFETY: exercises the full dav1d C ABI lifecycle (settings, open,
-        // data_create, send_data, get_picture, picture_unref, close) on a pinned
-        // AV1 OBU fixture so worker dispatch, aligned allocation, intra prediction,
-        // and `.CRT$XCU` static initializers are all executed at runtime.
-        unsafe {
-            let mut settings: crate::Dav1dSettings = core::mem::zeroed();
-            crate::dav1d_default_settings(&raw mut settings);
-            settings.n_threads = n_threads;
-            settings.max_frame_delay = max_frame_delay;
-            let mut ctx: *mut crate::Dav1dContext = core::ptr::null_mut();
-            assert_eq!(crate::dav1d_open(&raw mut ctx, &raw const settings), 0);
-            assert!(!ctx.is_null());
-
-            let mut data: crate::Dav1dData = core::mem::zeroed();
-            let dst = crate::dav1d_data_create(&raw mut data, AV1_OBU_FIXTURE.len());
-            assert!(!dst.is_null());
-            core::ptr::copy_nonoverlapping(AV1_OBU_FIXTURE.as_ptr(), dst, AV1_OBU_FIXTURE.len());
-            assert_eq!(crate::dav1d_send_data(ctx, &raw mut data), 0);
-
-            let mut pic: crate::Dav1dPicture = core::mem::zeroed();
-            let mut res = crate::dav1d_get_picture(ctx, &raw mut pic);
-            if res == -libc::EAGAIN {
-                // Drain the single delayed frame when `max_frame_delay > 1`.
-                res = crate::dav1d_get_picture(ctx, &raw mut pic);
+    fn decode_fixture(threads: u32, max_frame_delay: u32) -> (u32, u32, u8, Vec<u8>) {
+        let mut decoder = crate::Decoder::open(crate::Settings {
+            threads,
+            max_frame_delay,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(decoder.send(AV1_OBU_FIXTURE, 0), Ok(true));
+        let picture = decoder.drain().unwrap().unwrap();
+        // The picture stays valid without the decoder.
+        drop(decoder);
+        let size = (picture.width(), picture.height(), picture.bit_depth());
+        assert_eq!(size, (24, 16, 8));
+        let mut samples = Vec::new();
+        for plane in 0..3 {
+            for row in 0..picture.plane(plane).unwrap().height {
+                samples.extend_from_slice(picture.row(plane, row).unwrap());
             }
-            assert_eq!(res, 0, "dav1d_get_picture failed with {res}");
-
-            let w = pic.p.w;
-            let h = pic.p.h;
-            let bpc = pic.p.bpc;
-            assert_eq!((w, h, bpc), (24, 16, 8));
-
-            let mut bytes = Vec::new();
-            let y_ptr = pic.data[0].cast::<u8>();
-            let y_stride = pic.stride[0];
-            for row in 0..h as isize {
-                let slice = core::slice::from_raw_parts(y_ptr.offset(row * y_stride), w as usize);
-                bytes.extend_from_slice(slice);
-            }
-            let uv_w = ((w + 1) / 2) as usize;
-            let uv_h = ((h + 1) / 2) as isize;
-            let uv_stride = pic.stride[1];
-            for plane in 1..=2 {
-                let p_ptr = pic.data[plane].cast::<u8>();
-                for row in 0..uv_h {
-                    let slice = core::slice::from_raw_parts(p_ptr.offset(row * uv_stride), uv_w);
-                    bytes.extend_from_slice(slice);
-                }
-            }
-
-            crate::dav1d_picture_unref(&raw mut pic);
-            crate::dav1d_close(&raw mut ctx);
-            assert!(ctx.is_null());
-            (w, h, bpc, bytes)
         }
+        (size.0, size.1, size.2, samples)
     }
 
     #[test]
     fn multithreaded_dav1d_decodes_av1_frame() {
-        let (w1, h1, bpc1, single) = decode_fixture_planes(1, 1);
-        let (w4, h4, bpc4, multi) = decode_fixture_planes(4, 2);
+        let (w1, h1, bpc1, single) = decode_fixture(1, 1);
+        let (w4, h4, bpc4, multi) = decode_fixture(4, 2);
         assert_eq!((w1, h1, bpc1), (w4, h4, bpc4));
         assert_eq!(single, multi);
         assert!(!single.is_empty());

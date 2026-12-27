@@ -79,7 +79,6 @@ name = "libavif-dav1d-fuzz"
 version = "0.0.0"
 dependencies = [
  "ferrisma-dav1d",
- "libc",
  "libfuzzer-sys",
 ]
 

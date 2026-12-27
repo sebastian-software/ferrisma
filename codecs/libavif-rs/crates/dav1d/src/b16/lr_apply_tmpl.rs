@@ -285,8 +285,6 @@ unsafe extern "C" fn lr_sbrow(
         );
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_lr_sbrow_16bpc")]
 pub unsafe extern "C" fn dav1d_lr_sbrow_16bpc(
     f: *mut Dav1dFrameContext,
     dst: *const *mut pixel,

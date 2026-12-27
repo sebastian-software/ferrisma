@@ -1166,8 +1166,6 @@ unsafe extern "C" fn inv_identity32_1d_c(c: *mut i32, stride: isize, min: i32, m
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_tx1d_fns")]
 pub static dav1d_tx1d_fns: [[itx_1d_fn; 4]; 5] = [
     [
         Some(inv_dct4_1d_c),
@@ -1190,8 +1188,6 @@ pub static dav1d_tx1d_fns: [[itx_1d_fn; 4]; 5] = [
     [Some(inv_dct32_1d_c), None, Some(inv_identity32_1d_c), None],
     [Some(inv_dct64_1d_c), None, None, None],
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_tx1d_types")]
 pub static dav1d_tx1d_types: [[u8; 2]; 16] = [
     [DCT as i32 as u8, DCT as i32 as u8],
     [ADST as i32 as u8, DCT as i32 as u8],
@@ -1210,8 +1206,6 @@ pub static dav1d_tx1d_types: [[u8; 2]; 16] = [
     [FLIPADST as i32 as u8, IDENTITY as i32 as u8],
     [IDENTITY as i32 as u8, FLIPADST as i32 as u8],
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_inv_wht4_1d_c")]
 pub unsafe extern "C" fn dav1d_inv_wht4_1d_c(c: *mut i32, stride: isize) {
     if !(stride > 0 as isize) as i32 as core::ffi::c_long != 0 {
         crate::platform::assertion(

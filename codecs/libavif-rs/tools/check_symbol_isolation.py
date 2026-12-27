@@ -10,7 +10,7 @@ Checks (issue #497):
    `.rlib` artifacts and NO `.a`, `.dylib`, or `.so` files.
 2. Every compiled codegen unit inside each default `.rlib` exports ZERO
    non-Rust-mangled global symbols outside `ferrisma_*` (and standard compiler
-   runtime symbols).
+   runtime symbols). Only `ferrisma-libaom` still has `ferrisma_*` symbols.
 3. A real C object compiled with `cc` defining `avifDecoderCreate`,
    `dav1d_open`, and `aom_codec_version` links cleanly into a
    C/Rust executable alongside default `ferrisma-libavif` with zero duplicate
@@ -118,7 +118,10 @@ def main(argv: list[str] | None = None) -> int:
             bad = sorted(s for s in syms if not is_isolated_symbol(s))
             if bad:
                 leaked[pkg] = bad
-            total_ferrisma += sum(1 for s in syms if s.startswith('ferrisma_'))
+            prefixed = sum(1 for s in syms if s.startswith('ferrisma_'))
+            if prefixed and pkg != 'ferrisma-libaom':
+                raise SystemExit(f'{pkg} exports {prefixed} C symbols')
+            total_ferrisma += prefixed
         if leaked:
             lines = ['Leaked unprefixed global symbols in default AVIF builds:']
             for pkg, names in leaked.items():
@@ -175,13 +178,11 @@ def main(argv: list[str] | None = None) -> int:
             '#include <string.h>\n'
             'extern int colliding_c_check(void);\n'
             'extern int ferrisma_aom_codec_version(void);\n'
-            'extern const char *ferrisma_dav1d_version(void);\n'
             'int main(void) {\n'
             '    if (colliding_c_check() != 42) return 10;\n'
-            '    const char *dv = ferrisma_dav1d_version();\n'
             '    int aomv = ferrisma_aom_codec_version();\n'
-            '    if (!dv || dv[0] != \'1\' || aomv <= 0) return 11;\n'
-            '    printf("C collision link OK: dav1d=%s aom=%d\\n", dv, aomv);\n'
+            '    if (aomv <= 0) return 11;\n'
+            '    printf("C collision link OK: aom=%d\\n", aomv);\n'
             '    return 0;\n'
             '}\n',
             encoding='utf-8',

@@ -3073,11 +3073,7 @@ unsafe extern "C" fn inv_txfm_add_wht_wht_4x4_c(
         dst = dst.offset(PXSTRIDE(stride) as isize);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_dav1d_itx_dsp_init_16bpc"
-)]
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
 #[cold]
 pub unsafe extern "C" fn dav1d_itx_dsp_init_16bpc(c: *mut Dav1dInvTxfmDSPContext, bpc: i32) {
     (*c).itxfm_add[TX_4X4 as i32 as usize][WHT_WHT as i32 as usize] =
