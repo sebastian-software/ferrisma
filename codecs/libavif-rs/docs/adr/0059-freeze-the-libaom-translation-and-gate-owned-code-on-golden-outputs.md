@@ -1132,6 +1132,8 @@ Resolved:
   targets use it. The crate exports no symbols; only the test feature `port-test-bridges`
   exports the kernels for the original's checkasm. The feature `c-abi` stays in
   `ferrisma-libaom` alone.
+  At the end of a stream, a caller asks for the last pictures with `Decoder::drain`. In C, the
+  second call without new data does this, which also happens in the middle of a stream.
   What only C callers could use is gone: own memory allocators, user data, the separate
   function for film grain, and the duration, offset and size of a packet.
   Without the C interface, the tools that linked C programs with the port are gone too. What

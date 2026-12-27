@@ -609,7 +609,6 @@ pub struct Dav1dContext {
     pub output_invisible_frames: i32,
     pub inloop_filters: Dav1dInloopFilterType,
     pub decode_frame_type: Dav1dDecodeFrameType,
-    pub drain: i32,
     pub frame_flags: PictureFlags,
     pub event_flags: Dav1dEventFlags,
     pub cached_error_timestamp: i64,

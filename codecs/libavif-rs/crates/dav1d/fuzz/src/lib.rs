@@ -96,18 +96,19 @@ pub fn run_case(data: &[u8], mode: Mode) -> RunStats {
     }
 
     // The first of the pictures that are left stays alive longer than the decoder.
-    if let Ok(Some(picture)) = decoder.picture() {
-        stats.pictures_decoded += 1;
-        loop {
-            match decoder.picture() {
-                Ok(Some(_)) => stats.pictures_decoded += 1,
-                Ok(None) => break,
-                Err(_) => {}
+    let mut first = None;
+    loop {
+        match decoder.drain() {
+            Ok(Some(picture)) => {
+                stats.pictures_decoded += 1;
+                first.get_or_insert(picture);
             }
+            Ok(None) => break,
+            Err(_) => {}
         }
-        drop(decoder);
-        drop(picture);
     }
+    drop(decoder);
+    drop(first);
     stats
 }
 

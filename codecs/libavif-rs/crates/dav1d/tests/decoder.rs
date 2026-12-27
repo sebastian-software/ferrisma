@@ -91,7 +91,7 @@ fn threads_do_not_change_the_pictures() {
 }
 
 #[test]
-fn drain_waits_for_the_threads() {
+fn drain_returns_all_pictures() {
     let packets = vec![image_data(IMAGES[0].0); 8];
     for max_frame_delay in [0, 1, 2, 4] {
         for count in 1..=packets.len() {
@@ -103,6 +103,22 @@ fn drain_waits_for_the_threads() {
             assert_eq!(decode(&packets[..count], settings).len(), count);
         }
     }
+}
+
+#[test]
+fn only_drain_waits_for_the_threads() {
+    let mut decoder = Decoder::open(Settings {
+        threads: 4,
+        max_frame_delay: 4,
+        ..Settings::default()
+    })
+    .unwrap();
+    assert_eq!(decoder.send(&image_data(IMAGES[0].0), 5), Ok(true));
+    for _ in 0..3 {
+        assert!(decoder.picture().unwrap().is_none());
+    }
+    assert_eq!(decoder.drain().unwrap().unwrap().timestamp(), 5);
+    assert!(decoder.drain().unwrap().is_none());
 }
 
 #[test]

@@ -230,17 +230,11 @@ impl Decoder {
         }
         // SAFETY: the context is open.
         if !unsafe { context::can_take_data(context) } {
-            // SAFETY: as above.
-            unsafe { context::set_drain(context, false) };
             return Ok(false);
         }
         let data = Dav1dData::copy(data, timestamp).ok_or(Error::OutOfMemory)?;
         // SAFETY: the context is open and can take data, and the data is valid.
-        let result = unsafe {
-            context::set_drain(context, false);
-            context::send(context, data)
-        };
-        match result {
+        match unsafe { context::send(context, data) } {
             0 => Ok(true),
             error => Err(Error::from_code(error)),
         }
@@ -251,10 +245,14 @@ impl Decoder {
     /// With more than one frame at a time, the decoder can still work on pictures then. Use
     /// [`drain`](Self::drain) at the end of the stream.
     pub fn picture(&mut self) -> Result<Option<Picture>, Error> {
+        self.next_picture(false)
+    }
+
+    fn next_picture(&mut self, drain: bool) -> Result<Option<Picture>, Error> {
         // SAFETY: zeros are a picture without data.
         let mut picture = unsafe { mem::zeroed() };
         // SAFETY: the context is open, and the picture is empty.
-        match unsafe { context::get_picture(self.0.as_ptr(), &mut picture) } {
+        match unsafe { context::get_picture(self.0.as_ptr(), &mut picture, drain) } {
             0 => Ok(Some(Picture(picture))),
             context::AGAIN => Ok(None),
             error => Err(Error::from_code(error)),
@@ -264,9 +262,7 @@ impl Decoder {
     /// The next picture after the end of the data, or `None` if there are no more. This waits for
     /// the frames that the decoder still works on.
     pub fn drain(&mut self) -> Result<Option<Picture>, Error> {
-        // SAFETY: the context is open.
-        unsafe { context::set_drain(self.0.as_ptr(), true) };
-        self.picture()
+        self.next_picture(true)
     }
 
     /// Forgets the stream, for example before a jump to another position. The next data must have

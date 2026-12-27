@@ -927,12 +927,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(decoder.send(AV1_OBU_FIXTURE, 0), Ok(true));
-        // The first call does not wait for a delayed frame.
-        let picture = match decoder.picture().unwrap() {
-            None => decoder.picture().unwrap(),
-            picture => picture,
-        }
-        .unwrap();
+        let picture = decoder.drain().unwrap().unwrap();
         // The picture stays valid without the decoder.
         drop(decoder);
         let size = (picture.width(), picture.height(), picture.bit_depth());

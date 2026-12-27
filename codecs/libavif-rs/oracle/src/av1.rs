@@ -410,6 +410,7 @@ mod original {
 }
 
 mod port {
+    use std::mem::replace;
     use std::sync::Arc;
 
     use ::dav1d::{parse_sequence_header, Error, FrameTypes, InloopFilters};
@@ -445,6 +446,9 @@ mod port {
 
     pub struct Decoder {
         decoder: ::dav1d::Decoder,
+        /// Whether the original waits for its threads next, as there was no data since the last
+        /// picture. The port only does that if the caller wants it.
+        drain: bool,
         log: Arc<Log>,
     }
 
@@ -475,10 +479,15 @@ mod port {
                 logger: Some(Box::new(move |message| logger.write(message.into()))),
             };
             let decoder = ::dav1d::Decoder::open(settings).map_err(code)?;
-            Ok(Self { decoder, log })
+            Ok(Self {
+                decoder,
+                drain: false,
+                log,
+            })
         }
 
         fn send(&mut self, data: &[u8], timestamp: i64) -> Result<(), c_int> {
+            self.drain &= data.is_empty();
             match self.decoder.send(data, timestamp) {
                 Ok(true) => Ok(()),
                 Ok(false) => Err(AGAIN),
@@ -487,7 +496,11 @@ mod port {
         }
 
         fn picture(&mut self) -> Result<Picture, c_int> {
-            let picture = self.decoder.picture().map_err(code)?.ok_or(AGAIN)?;
+            let picture = match replace(&mut self.drain, true) {
+                true => self.decoder.drain(),
+                false => self.decoder.picture(),
+            };
+            let picture = picture.map_err(code)?.ok_or(AGAIN)?;
             let t35 = picture.itut_t35().map(|t35| {
                 let country = [t35.country_code, t35.country_code_extension];
                 (country, t35.payload.to_vec())
@@ -511,6 +524,7 @@ mod port {
         }
 
         fn flush(&mut self) {
+            self.drain = false;
             self.decoder.flush();
         }
 

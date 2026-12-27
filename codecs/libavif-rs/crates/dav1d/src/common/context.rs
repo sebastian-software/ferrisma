@@ -412,12 +412,6 @@ pub(crate) unsafe fn can_take_data(c: *const Dav1dContext) -> bool {
     (*c).in_0.data.is_null()
 }
 
-/// Whether [`get_picture`] waits for the frames of the threads next. It does so if there was no
-/// data since the last time.
-pub(crate) unsafe fn set_drain(c: *mut Dav1dContext, drain: bool) {
-    (*c).drain = drain.into();
-}
-
 /// Decodes the data, and keeps what is left after the next picture. Only after
 /// [`can_take_data`].
 pub(crate) unsafe fn send(c: *mut Dav1dContext, mut data: Dav1dData) -> i32 {
@@ -428,9 +422,9 @@ pub(crate) unsafe fn send(c: *mut Dav1dContext, mut data: Dav1dData) -> i32 {
     result
 }
 
-/// [`AGAIN`] without a picture. `out` must be empty.
-pub(crate) unsafe fn get_picture(c: *mut Dav1dContext, out: *mut Dav1dPicture) -> i32 {
-    let drain = mem::replace(&mut (*c).drain, 1);
+/// [`AGAIN`] without a picture. `out` must be empty. `drain` waits for the frames that the
+/// threads still decode. C does that if there was no data since the last time.
+pub(crate) unsafe fn get_picture(c: *mut Dav1dContext, out: *mut Dav1dPicture, drain: bool) -> i32 {
     let result = gen_picture(c);
     if result < 0 {
         return result;
@@ -442,7 +436,7 @@ pub(crate) unsafe fn get_picture(c: *mut Dav1dContext, out: *mut Dav1dPicture) -
     if output_picture_ready(c, (*c).n_fc == 1) {
         return output_image(c, out);
     }
-    if (*c).n_fc > 1 && drain != 0 {
+    if (*c).n_fc > 1 && drain {
         return drain_picture(c, out);
     }
     AGAIN
@@ -482,7 +476,6 @@ pub(crate) unsafe fn flush(c: *mut Dav1dContext) {
             dav1d_thread_picture_unref(picture);
         }
     }
-    (*c).drain = 0;
     (*c).cached_error = 0;
     free_references(c);
     (*c).frame_hdr = ptr::null_mut();
