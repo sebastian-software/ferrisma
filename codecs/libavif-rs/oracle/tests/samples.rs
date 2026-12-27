@@ -242,14 +242,40 @@ fn premultiplied_alpha() {
     assert_often("successes", &successes, 1000);
 }
 
+/// The scaler has special cases for some factors.
+fn new_length(random: &mut Random, length: u32) -> u32 {
+    match random.below(16) {
+        0 if random.once_in(4) => 0,
+        0 | 1 => 1,
+        2..=4 => length,
+        5 | 6 => 2 * length,
+        7 | 8 => 2 * length - 1,
+        9 => 4 * length - 3,
+        10 | 11 => length / 3,
+        12 => length.div_ceil(2),
+        _ => random.below(90),
+    }
+}
+
 #[test]
 fn scaling() {
     let successes = std::cell::Cell::new(0);
-    for_each_case(5000, |random| {
-        let size = random_size(random);
+    let high_boxes = std::cell::Cell::new(0);
+    for_each_case(10000, |random| {
+        let mut size = random_size(random);
+        if random.once_in(3) {
+            size.0 = size.0.next_multiple_of(3);
+            size.1 = size.1.next_multiple_of(3);
+        }
+        let (mut width, mut height) = (new_length(random, size.0), new_length(random, size.1));
+        let is_high = random.once_in(100);
+        if is_high {
+            // This is one box or a row of them. The sum of 1000 samples does not fit in 16 bits.
+            size = (size.0.max(3), size.1 + 1000);
+            (width, height) = (size.0 / 3, 1);
+        }
         let look = random_image(random, size);
-        let end = if random.once_in(30) { 1 } else { 90 };
-        let (width, height) = (random.below(end), random.below(end));
+        high_boxes.set(high_boxes.get() + u32::from(is_high && look.depth == 8));
         let mut diag = NO_DIAGNOSTICS;
         let image = original::Image::new(&look);
         // SAFETY: the pointers are valid.
@@ -263,4 +289,5 @@ fn scaling() {
         successes.set(successes.get() + u32::from(expected == AVIF_RESULT_OK));
     });
     assert_often("successes", &successes, 1000);
+    assert_often("high boxes with 8 bits", &high_boxes, 20);
 }

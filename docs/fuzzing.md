@@ -869,7 +869,7 @@ converts RGB to YUV. The decoder is Rust code too: `decode::` and
 ```sh
 MIRIFLAGS=-Zmiri-recursive-validation \
   cargo miri test -p ferrisma-libavif --lib -- \
-  plane:: image:: safe::rows safe::resource decode:: input:: encoder::
+  plane:: image:: safe::rows safe::resource decode:: input:: encoder:: libyuv::
 ```
 
 ### Sanitizers and what has not run
