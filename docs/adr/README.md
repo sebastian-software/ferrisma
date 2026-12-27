@@ -74,6 +74,7 @@ Every ADR contains **Status**, **Date**, **Last reviewed**, **Context**, **Decis
 | [0056](0056-canvas-extend-padding.md) | Opt-in streaming canvas padding (`extend`): asymmetric/uniform `Solid` sRGB8 + straight alpha and `Edge` pixel replication after crop/resize/sharpen in `O(1 row)` budgeted memory, alpha promotion + JPEG `UnsupportedOutputAlpha` refusal, HDR `Preserve` safety, `Recipe`/per-variant overrides, and CLI | Accepted |
 | [0057](0057-image-compositing-overlays.md) | Opt-in linear-light image compositing (watermarks and overlays): Porter-Duff `source-over`, 9-point gravity + signed offsets + clipping, `MemoryBudget`-backed overlay decode, `pipeline`/`Recipe`/CLI exposure, fail-closed HDR `Preserve` and native YUV boundaries, and ADR-0042/0043 parity | Accepted |
 | [0058](0058-responsive-renditions.md) | Build-time responsive rendition planning for upright images with a protected subject | Accepted |
+| [0059](0059-responsive-cache.md) | Cache each encoded responsive variant separately | Accepted |
 
 *Numbering note:* numbers 0035 and 0036 belong to imported `libavif-rs` codec ADRs (commits `d9ef39e5` and `54f07bb1`, now [`codecs/libavif-rs/docs/adr/0035-retain-libaom-vmaf-modes-during-the-codec-port.md`](../../codecs/libavif-rs/docs/adr/0035-retain-libaom-vmaf-modes-during-the-codec-port.md) and [`0036-map-libaom-nonlocal-errors-to-rust-unwinding.md`](../../codecs/libavif-rs/docs/adr/0036-map-libaom-nonlocal-errors-to-rust-unwinding.md)) and were not reused in this directory.
 

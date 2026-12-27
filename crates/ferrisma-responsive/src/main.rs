@@ -27,7 +27,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let request = serde_json::from_slice(&json)?;
     drop(json);
-    let response = ferrisma_responsive::render(request)?;
+    let response = match std::env::var_os("FERRISMA_CACHE_DIR") {
+        Some(dir) => ferrisma_responsive::render_cached(request, std::path::Path::new(&dir))?,
+        None => ferrisma_responsive::render(request)?,
+    };
     serde_json::to_writer(io::stdout().lock(), &response)?;
     Ok(())
 }
