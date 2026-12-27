@@ -1126,6 +1126,21 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-27 — The package `oracle` compares `ferrisma-dav1d` with the original dav1d, which it
+  builds from `upstream/dav1d` without SIMD. This prepares the removal of dav1d's C interface:
+  the programs of the original (`dav1d`, `seek_stress`, the fuzzer) and `tests/ports/dav1d_api.c`
+  call the port through it.
+  Both decode the same packets step by step. After each step, the results, errors, messages,
+  headers, metadata, events and samples must be the same. The streams come from the encoder of
+  this repository with random settings, and are also damaged at random. The nightly run adds the
+  932 streams of dav1d's own tests, with their settings and with random ones.
+  `ORACLE_DAV1D` compares with a library that has the original's assembly, and
+  `ORACLE_CPU_MASK=0` with `--cfg dav1d_portable` turns the port's SIMD off.
+  Two differences come from the original itself. With several frames at once, the error of a
+  broken frame can be `EINVAL` or `ENOMEM`, depending on the thread that finds it. And in this
+  mode the original can wait forever after a damaged frame, and so can the port. So damaged
+  streams only have one frame at a time here, like in libavif.
+  libavif's own comparison now also uses the original dav1d instead of the port.
 - 2026-12-27 — The package `ferrisma-libavif-sharpyuv` is removed, with the C interface of
   SharpYUV, the translated reference in it, its C programs and tools, and the workflow
   `avif-sharpyuv.yml`. `src/sharp_yuv.rs` replaces `reformat_libsharpyuv.rs`: it calls the

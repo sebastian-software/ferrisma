@@ -206,6 +206,7 @@ dependencies = [
  "ferrisma-dav1d",
  "ferrisma-libaom",
  "ferrisma-libavif",
+ "libc",
 ]
 
 [[package]]

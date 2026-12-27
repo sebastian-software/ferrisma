@@ -123,6 +123,17 @@ jobs:
         python3 tools/build_dav1d_consumers.py --portable
         python3 tools/check_dav1d_simd_original.py --level "$SIMD_LEVEL" --jobs 2
         python3 tools/check_dav1d_simd_original.py --level scalar --jobs 2
+    # The same decoders in one process, picture by picture, with random settings
+    # too. The second run is the port without any SIMD.
+    - name: Original assembly and original C against the port, picture by picture
+      if: env.CI_TIER == 'full'
+      run: |
+        ORACLE_DAV1D="$PWD/build/dav1d-asm-release/src/libdav1d.a" \
+          cargo test --locked --release -p ferrisma-libavif-oracle --test dav1d \
+          --target-dir build/oracle-assembly-target -- --include-ignored
+        RUSTFLAGS='--cfg dav1d_portable' ORACLE_CPU_MASK=0 \
+          cargo test --locked --release -p ferrisma-libavif-oracle --test dav1d \
+          --target-dir build/oracle-portable-target -- --include-ignored
     - name: Original static allocation and thread-failure fuzzer
       if: runner.os == 'Linux' && env.CI_TIER == 'full'
       run: |

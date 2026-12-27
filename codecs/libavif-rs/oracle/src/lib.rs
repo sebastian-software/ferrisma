@@ -1,21 +1,23 @@
-//! Compares `ferrisma-libavif` with the original libavif.
+//! Compares `ferrisma-libavif` with the original libavif, and `ferrisma-dav1d` with the original
+//! dav1d.
 //!
-//! The port is a library for Rust and has no C interface for the tests of the original. So
+//! The ports are libraries for Rust, so the tests of the originals cannot call them. Instead,
 //! these tests give the same random input to both, and everything that comes out must be the
-//! same. The original is built from the pinned sources in `upstream/`, see `build.rs`.
+//! same. The originals are built from the pinned sources in `upstream/`, see `build.rs`.
 //!
 //! `ORACLE_SCALE=20` runs twenty times as many cases, and `ORACLE_SEED` chooses others. A
 //! failure names the case, and `ORACLE_CASE` runs only that one.
 
 #![allow(non_camel_case_types)]
 
-// They define the codecs for the original.
+// It defines the encoder and one of the decoders for the original.
 extern crate aom as _;
-extern crate dav1d as _;
 
+pub mod av1;
 pub mod c;
 pub mod original;
 pub mod port;
+pub mod streams;
 
 use std::cell::Cell;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
@@ -72,6 +74,10 @@ pub fn plane_rows(plane_height: u32, height: u32, rows: u32) -> u32 {
 pub struct Random(u64);
 
 impl Random {
+    pub fn new(case: u64) -> Self {
+        Self(case)
+    }
+
     pub fn bits(&mut self) -> u64 {
         // SplitMix64
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
