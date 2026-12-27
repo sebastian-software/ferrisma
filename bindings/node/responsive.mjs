@@ -1,0 +1,119 @@
+import { execFile } from "node:child_process";
+import { isAbsolute } from "node:path";
+
+const supported = new Set(["avif", "webp", "jpeg"]);
+const positive = (v) => Number.isSafeInteger(v) && v > 0;
+const fields = ["left", "top", "width", "height"];
+
+// Keep paths and pixel bytes out of argv and out of any shell command.
+function invoke(request, binary, cacheDir) {
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      binary,
+      [],
+      {
+        windowsHide: true,
+        timeout: 120_000,
+        maxBuffer: 96 * 1024 * 1024,
+        env: cacheDir ? { ...process.env, FERRISMA_CACHE_DIR: cacheDir } : process.env,
+      },
+      (error, stdout, stderr) => {
+        if (error) {
+          const detail = stderr.trim().slice(0, 1024) || error.code || error.signal;
+          reject(new Error(`ferrisma-responsive failed: ${detail}`, { cause: error }));
+          return;
+        }
+        try {
+          resolve(JSON.parse(stdout));
+        } catch {
+          reject(new Error("Invalid JSON from ferrisma-responsive"));
+        }
+      },
+    );
+    // A worker can exit before the request is written. Preserve its diagnostic.
+    child.stdin?.on("error", (error) => {
+      if (error.code !== "EPIPE") reject(error);
+    });
+    child.stdin?.end(JSON.stringify(request));
+  });
+}
+
+function hasSignature(bytes, format) {
+  if (format === "jpeg") return bytes[0] === 255 && bytes[1] === 216;
+  if (format === "webp")
+    return bytes.toString("latin1", 0, 4) === "RIFF" && bytes.toString("latin1", 8, 12) === "WEBP";
+  return bytes.toString("latin1", 4, 12) === "ftypavif";
+}
+
+function validated(response, request) {
+  const { crop, variants } = response ?? {};
+  if (
+    response?.version !== 1 ||
+    !Array.isArray(variants) ||
+    !positive(crop?.width) ||
+    !positive(crop.height) ||
+    ![crop.left, crop.top].every((v) => Number.isSafeInteger(v) && v >= 0) ||
+    (request.crop && fields.some((k) => crop[k] !== request.crop[k]))
+  )
+    throw new Error("Invalid Ferrisma response or unexpected crop");
+  const expected = new Set(
+    request.formats.flatMap((format) =>
+      request.widths.map((width) => format + "/" + Math.min(crop.width, width)),
+    ),
+  );
+  const decoded = variants.map((variant) => {
+    const { width, height, format, cached, data } = variant;
+    if (
+      !positive(width) ||
+      !positive(height) ||
+      !supported.has(format) ||
+      !expected.delete(format + "/" + width) ||
+      height !== Math.max(1, Math.round((width * crop.height) / crop.width)) ||
+      !Array.isArray(variant.discarded) ||
+      !variant.discarded.every((name) => typeof name === "string") ||
+      typeof cached !== "boolean" ||
+      typeof data !== "string" ||
+      !data
+    )
+      throw new Error("Invalid or unexpected Ferrisma rendition");
+    const bytes = Buffer.from(data, "base64");
+    if (bytes.toString("base64") !== data) throw new Error("Invalid Ferrisma base64");
+    if (!hasSignature(bytes, format)) throw new Error("Ferrisma output format mismatch");
+    return { ...variant, data: bytes };
+  });
+  if (expected.size) throw new Error("Missing Ferrisma rendition");
+  return { ...response, variants: decoded };
+}
+
+/** Run one bounded request. The worker plans the upright crop and owns the cache. */
+export async function renderResponsive(source, options = {}) {
+  const {
+    binary = process.env.FERRISMA_BIN,
+    cacheDir,
+    widths = [384, 640, 960, 1280, 1920],
+    formats = ["webp"],
+    crop,
+    ratio,
+    core,
+    frame,
+    margin,
+  } = options;
+  if (binary !== undefined && !isAbsolute(binary))
+    throw new Error("Expected an absolute Ferrisma binary path");
+  if (!(source instanceof Uint8Array) || !source.length || source.length > 32 * 1024 * 1024)
+    throw new Error("Expected a nonempty image up to 32 MiB");
+  if (
+    !Array.isArray(widths) ||
+    !widths.length ||
+    widths.length > 12 ||
+    !widths.every(positive) ||
+    !Array.isArray(formats) ||
+    !formats.length ||
+    !formats.every((f) => supported.has(f)) ||
+    new Set(formats).size !== formats.length
+  )
+    throw new Error("Expected positive image widths and distinct supported formats");
+  const image = Buffer.from(source.buffer, source.byteOffset, source.byteLength).toString("base64");
+  const request = { version: 1, image, widths, formats, crop, ratio, core, frame, margin };
+  return validated(await invoke(request, binary ?? "ferrisma-responsive", cacheDir), request);
+}

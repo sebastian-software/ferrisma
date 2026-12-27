@@ -9,6 +9,17 @@
       "types": "./index.d.ts",
       "import": "./index.mjs",
       "require": "./index.js"
+    },
+    "./responsive": {
+      "types": "./responsive.d.mts",
+      "import": "./responsive.mjs"
+    },
+    "./vite": {
+      "types": "./vite.d.mts",
+      "import": "./vite.mjs"
+    },
+    "./client": {
+      "types": "./client.d.ts"
     }
   },
   "license": "MIT OR Apache-2.0",
@@ -24,14 +35,21 @@
     "index.js",
     "index.mjs",
     "index.d.ts",
-    "README.md"
+    "README.md",
+    "responsive.mjs",
+    "responsive.d.mts",
+    "vite.mjs",
+    "vite.d.mts",
+    "client.d.ts"
   ],
   "scripts": {
     "build": "node scripts/build.cjs",
     "build:no-avif": "node scripts/build.cjs --features no-avif",
     "sync-packages": "node scripts/sync-npm-packages.cjs",
     "check-packages": "node scripts/sync-npm-packages.cjs --check",
-    "test": "node --test test/smoke.test.cjs"
+    "test": "node --test test/smoke.test.cjs",
+    "test:responsive": "node --test test/responsive.test.mjs",
+    "test:responsive-types": "tsc --strict --target es2022 --module nodenext --types node --skipLibCheck --noEmit test/responsive-types.mts"
   },
   "optionalDependencies": {
     "@ferrisma/darwin-arm64": "0.3.0-preview.0",
@@ -40,5 +58,10 @@
     "@ferrisma/linux-x64-gnu": "0.3.0-preview.0",
     "@ferrisma/linux-x64-musl": "0.3.0-preview.0",
     "@ferrisma/win32-x64-msvc": "0.3.0-preview.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^6.0.0",
+    "vite": "^8.3.8"
   }
 }

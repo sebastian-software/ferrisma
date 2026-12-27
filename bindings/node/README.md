@@ -37,3 +37,89 @@ python3 -I scripts/bench/bench-batch-vs-sharp.py run target/bench/batch-node-vs-
   --scenarios thumb-webp,thumb-avif,resize-webp \
   --interleaved --include-node --reps 3 --warmup 1
 ```
+
+## Experimental responsive imports from a checkout
+
+The ESM subpaths `ferrisma/responsive` and `ferrisma/vite` use the separate
+[responsive worker](../../crates/ferrisma-responsive/README.md). Build the
+worker from the matching checkout and make its absolute path available to the
+Vite process. These steps require no N-API addon and assume a Vite 8 project
+with a supported Node version. The worker is not bundled with npm.
+
+```sh
+# In the Ferrisma checkout
+cargo +stable build -p ferrisma-responsive
+export FERRISMA_BIN="$PWD/target/debug/ferrisma-responsive"
+export FERRISMA_CACHE_DIR="$HOME/.cache/ferrisma/responsive"
+# In the consuming Vite project, install the local package
+npm install /absolute/path/to/ferrisma/bindings/node
+```
+
+Use a private cache directory outside the site and build output. Leave
+`FERRISMA_CACHE_DIR` unset to disable reuse across processes. The adapter also
+accepts `binary` (absolute executable path) and `cacheDir` overrides. With no
+binary setting, it runs `ferrisma-responsive` from the process PATH.
+
+```js
+// vite.config.mjs
+import { defineConfig } from "vite";
+import { responsiveImages } from "ferrisma/vite";
+
+export default defineConfig({
+  plugins: [
+    responsiveImages({
+      widths: [384, 768, 1280, 1920],
+      formats: ["webp", "jpeg"],
+      sizes: "(min-width: 64rem) 60rem, 100vw",
+      forImage: (file) =>
+        file === "src/shop.jpg" ? { ratio: [3, 2], core: { x: 0.4, y: 0.5, size: 0.3 } } : {},
+    }),
+  ],
+});
+```
+
+```tsx
+// Add /// <reference types="ferrisma/client" /> to your env.d.ts.
+import shop from "./shop.jpg?responsive";
+
+export function Storefront() {
+  return (
+    <picture>
+      {shop.sources.slice(0, -1).map(({ type, srcset, sizes }) => (
+        <source key={type} type={type} srcSet={srcset} sizes={sizes} />
+      ))}
+      <img src={shop.src} srcSet={shop.srcset} sizes={shop.sizes}
+        width={shop.width} height={shop.height} alt="The bakery entrance on Market Street" />
+    </picture>
+  );
+}
+```
+
+The last format supplies the fallback. The default is WebP only. AVIF requires
+a worker built with `--features avif`. Set one to twelve positive widths. The
+worker caps and deduplicates them at the upright crop width. Use JPEG, PNG or
+still WebP masters under the project root, outside `public/` (32 MiB and 24
+megapixels maximum, further worker limits apply). The plugin watches the
+master, uses inline data URLs in development and emits transformed assets in
+production. The module's `discarded` array lists metadata removed during
+conversion. A failed conversion stops the build.
+
+Applications with their own image planner can call the same adapter directly.
+Use an exact upright crop in place of ratio, core, frame and margin.
+
+```js
+import { readFile } from "node:fs/promises";
+import { renderResponsive } from "ferrisma/responsive";
+
+const { variants } = await renderResponsive(await readFile("src/shop.jpg"), {
+  crop: { left: 0, top: 0, width: 960, height: 640 },
+  widths: [320, 640],
+  formats: ["webp"],
+});
+// Each variant contains width, height, format, data (Buffer), cached and discarded.
+```
+
+From `bindings/node`, run `npm install`, `npm run test:responsive-types` and
+`npm run test:responsive`. Export `FERRISMA_BIN` to include real orientation,
+encoding and cache tests. Without it, POSIX runs the protocol and Vite checks
+using a test executable.
