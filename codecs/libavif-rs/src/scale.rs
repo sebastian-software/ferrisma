@@ -8,8 +8,8 @@
 #![warn(nonstandard_style, unused, unsafe_op_in_unsafe_fn, clippy::all)]
 
 use crate::avif::{dimensions_too_large, result_text};
+use crate::diag::Diagnostics;
 use crate::image::{Header, Image};
-use crate::input::SharedDiagnostics;
 use crate::libyuv::scale::{ScalePlane, ScalePlane_12};
 use crate::libyuv::scale_common::kFilterBox;
 use crate::plane::{Channel, Plane, SamplesMut};
@@ -26,7 +26,7 @@ impl Image {
         height: u32,
         size_limit: u32,
         dimension_limit: u32,
-        diag: &mut SharedDiagnostics,
+        diag: &mut Diagnostics,
     ) -> Result<(), avifResult> {
         if self.size() == (width, height) {
             return Ok(());
@@ -95,7 +95,7 @@ fn scale_plane(
     source: &Plane,
     target: &mut SamplesMut,
     (width, height): (u32, u32),
-    diag: &mut SharedDiagnostics,
+    diag: &mut Diagnostics,
 ) -> Result<(), avifResult> {
     let (source_width, source_height) = (source.width() as i32, source.height() as i32);
     let source_stride = (source.row_bytes() / source.sample_bytes()) as i32;

@@ -1,12 +1,7 @@
-//! Safe, idiomatic Rust API over the workspace `ferrisma-libavif` port.
+//! The public API of the library.
 //!
-//! This module wraps libavif's C-style types and functions with explicit RAII
-//! allocation ownership, typed errors carrying libavif diagnostics, and
-//! lifetime-checked, panic-safe callback ownership for custom [`IoSource`]
-//! readers.
-//!
-//! Every `unsafe` block in this crate's safe wrapper is isolated inside this
-//! module and documented with its safety invariant.
+//! The decoder and the images are Rust types without `unsafe` here. The encoder still wraps C
+//! structures: each `unsafe` block says why it is valid.
 
 #![warn(
     clippy::all,
@@ -24,23 +19,19 @@
 )]
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
-use std::alloc::{handle_alloc_error, Layout};
-use std::any::Any;
-use std::ffi::{c_char, c_void, CStr, CString};
+use std::ffi::{c_char, CStr, CString};
 use std::fmt;
-use std::io::{self, Read, Seek, SeekFrom};
-use std::marker::PhantomData;
-use std::mem;
 use std::ops::{BitAnd, BitOr, Deref, Range};
-use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::ptr::{self, NonNull};
 use std::slice;
 
-use crate::input::SharedDiagnostics;
+use crate::decoder::{self, DecoderData};
+use crate::diag::Diagnostics;
+use crate::input::Input;
 use crate::plane::SamplesMut;
 use crate::reformat::YuvModel;
 use crate::yuv_to_rgb::Failure;
-use crate::{avif, boxes, encoder, image, rawdata, read, rgb_to_yuv, types, write, yuv_to_rgb};
+use crate::{avif, boxes, encoder, image, rawdata, rgb_to_yuv, types, write, yuv_to_rgb};
 
 mod container;
 mod resource;
@@ -53,6 +44,8 @@ pub use container::{
 pub use rgb::RgbImage;
 pub use rows::{ImageRowsMut, PlaneMut};
 
+pub use crate::decoder::{DecoderSource, ImageTiming, IoStats, ProgressiveState, StrictFlags};
+pub use crate::input::{Extent, IoReadStatus, IoSource, SeekReader};
 pub use crate::plane::{Channel, Plane};
 pub use crate::rgb::{ChromaDownsampling, ChromaUpsampling, RgbFormat};
 
@@ -82,10 +75,6 @@ pub const REPETITION_COUNT_UNKNOWN: i32 = -2;
 
 /// Maximum number of spatial layers supported in AV1 (`AVIF_MAX_AV1_LAYER_COUNT`).
 pub const MAX_AV1_LAYER_COUNT: u32 = 4;
-
-/// Maximum chunk size requested per [`IoSource::read_at`] call when libavif
-/// requests an unbounded range (such as `usize::MAX` for an EOF-sized box).
-const IO_CHUNK_BYTES: usize = 64 * 1024;
 
 // ---------------------------------------------------------------------------
 // Error & diagnostics
@@ -487,49 +476,6 @@ impl CodecChoice {
     }
 }
 
-/// Source selection for multi-item/track AVIF files (`avifDecoderSource`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum DecoderSource {
-    /// Automatic selection based on major brand (`AVIF_DECODER_SOURCE_AUTO`).
-    #[default]
-    Auto,
-    /// Primary item and auxiliary alpha item (`AVIF_DECODER_SOURCE_PRIMARY_ITEM`).
-    PrimaryItem,
-    /// Sequence tracks in `moov` (`AVIF_DECODER_SOURCE_TRACKS`).
-    Tracks,
-}
-
-impl DecoderSource {
-    fn to_raw(self) -> types::avifDecoderSource {
-        match self {
-            Self::Auto => types::AVIF_DECODER_SOURCE_AUTO,
-            Self::PrimaryItem => types::AVIF_DECODER_SOURCE_PRIMARY_ITEM,
-            Self::Tracks => types::AVIF_DECODER_SOURCE_TRACKS,
-        }
-    }
-}
-
-/// Progressive decoding availability state (`avifProgressiveState`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ProgressiveState {
-    /// Progressive decoding is not available (`AVIF_PROGRESSIVE_STATE_UNAVAILABLE`).
-    Unavailable,
-    /// Progressive layers exist but `allow_progressive` is false (`AVIF_PROGRESSIVE_STATE_AVAILABLE`).
-    Available,
-    /// Progressive decoding is active (`AVIF_PROGRESSIVE_STATE_ACTIVE`).
-    Active,
-}
-
-impl ProgressiveState {
-    fn from_raw(raw: types::avifProgressiveState) -> Self {
-        match raw {
-            types::AVIF_PROGRESSIVE_STATE_AVAILABLE => Self::Available,
-            types::AVIF_PROGRESSIVE_STATE_ACTIVE => Self::Active,
-            _ => Self::Unavailable,
-        }
-    }
-}
-
 /// Image plane selection mask (`avifPlanesFlags`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Planes(u32);
@@ -558,51 +504,6 @@ impl BitOr for Planes {
 }
 
 impl BitAnd for Planes {
-    type Output = Self;
-
-    fn bitand(self, rhs: Self) -> Self::Output {
-        Self(self.0 & rhs.0)
-    }
-}
-
-/// Strictness bitflags for decoding (`avifStrictFlags`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct StrictFlags(u32);
-
-impl StrictFlags {
-    /// Disable all strict checks (`AVIF_STRICT_DISABLED`).
-    pub const DISABLED: Self = Self(types::AVIF_STRICT_DISABLED);
-    /// Require `pixi` property (`AVIF_STRICT_PIXI_REQUIRED`).
-    pub const PIXI_REQUIRED: Self = Self(types::AVIF_STRICT_PIXI_REQUIRED);
-    /// Require valid `clap` box (`AVIF_STRICT_CLAP_VALID`).
-    pub const CLAP_VALID: Self = Self(types::AVIF_STRICT_CLAP_VALID);
-    /// Require `ispe` property on alpha auxiliary items (`AVIF_STRICT_ALPHA_ISPE_REQUIRED`).
-    pub const ALPHA_ISPE_REQUIRED: Self = Self(types::AVIF_STRICT_ALPHA_ISPE_REQUIRED);
-    /// All strict checks enabled (`AVIF_STRICT_ENABLED`, decoder default).
-    pub const ENABLED: Self = Self(types::AVIF_STRICT_ENABLED);
-
-    /// Construct from raw `avifStrictFlags` bits.
-    #[must_use]
-    pub const fn from_bits(bits: u32) -> Self {
-        Self(bits)
-    }
-
-    /// Raw `avifStrictFlags` bitmask.
-    #[must_use]
-    pub const fn bits(self) -> u32 {
-        self.0
-    }
-}
-
-impl BitOr for StrictFlags {
-    type Output = Self;
-
-    fn bitor(self, rhs: Self) -> Self::Output {
-        Self(self.0 | rhs.0)
-    }
-}
-
-impl BitAnd for StrictFlags {
     type Output = Self;
 
     fn bitand(self, rhs: Self) -> Self::Output {
@@ -853,39 +754,6 @@ pub struct ContentLightLevelInfo {
     pub max_cll: u16,
     /// Maximum frame-average light level in cd/m^2 (`maxPALL`).
     pub max_pall: u16,
-}
-
-/// Read/write OBU size statistics (`avifIOStats`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct IoStats {
-    /// Size in bytes of the color AV1 OBU data.
-    pub color_obu_size: usize,
-    /// Size in bytes of the alpha AV1 OBU data.
-    pub alpha_obu_size: usize,
-}
-
-/// Sequence frame timing information (`avifImageTiming`).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ImageTiming {
-    /// Media timescale in Hz.
-    pub timescale: u64,
-    /// Presentation timestamp in seconds.
-    pub pts: f64,
-    /// Presentation timestamp in timescale units.
-    pub pts_in_timescales: u64,
-    /// Frame duration in seconds.
-    pub duration: f64,
-    /// Frame duration in timescale units.
-    pub duration_in_timescales: u64,
-}
-
-/// Byte extent required to decode a frame (`avifExtent`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Extent {
-    /// Starting byte offset in the input stream.
-    pub offset: u64,
-    /// Length in bytes (`0` means no further I/O reads are expected).
-    pub size: usize,
 }
 
 // ---------------------------------------------------------------------------
@@ -1659,18 +1527,15 @@ impl Image {
 
     /// Scale this image's YUV/A planes in place.
     pub fn scale(&mut self, dst_width: u32, dst_height: u32) -> Result<()> {
-        let mut diag = types::avifDiagnostics { error: [0; 256] };
-        // SAFETY: nothing else uses the diagnostics.
-        let mut messages = unsafe { SharedDiagnostics::new(&raw mut diag) };
+        let mut diag = Diagnostics::default();
         let result = self.0.scale(
             dst_width,
             dst_height,
             types::AVIF_DEFAULT_IMAGE_SIZE_LIMIT as u32,
             types::AVIF_DEFAULT_IMAGE_DIMENSION_LIMIT as u32,
-            &mut messages,
+            &mut diag,
         );
-        result
-            .map_err(|error| Error::from_result_with_diag(error, read_diagnostics_buf(&diag.error)))
+        result.map_err(|error| Error::from_result_with_diag(error, diag.message()))
     }
 }
 
@@ -1688,330 +1553,9 @@ impl fmt::Debug for Image {
 }
 
 // ---------------------------------------------------------------------------
-// Custom IoSource callback bridge
-
-/// Outcome of a single [`IoSource::read_at`] call.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IoReadStatus {
-    /// `n` bytes (`0..=buf.len()`) were written into the destination buffer.
-    ///
-    /// Returning `Read(0)` signals EOF at the requested `offset`. Returning
-    /// fewer than `buf.len()` bytes signals a partial read; the decoder bridge
-    /// will keep calling `read_at` at advanced offsets until either libavif's
-    /// requested range is filled or `Read(0)` (EOF) is returned.
-    Read(usize),
-    /// The requested range is not available yet (`AVIF_RESULT_WAITING_ON_IO`).
-    WaitingOnIo,
-}
-
-/// Safe custom input source trait backing libavif's `avifIO` callback contract.
-///
-/// Ownership of the `IoSource` is transferred to [`Decoder`] via
-/// [`Decoder::set_io`], bound to the decoder's `'io` lifetime, and dropped
-/// cleanly in Rust when the IO source is replaced or the [`Decoder`] is
-/// dropped.
-pub trait IoSource {
-    /// Read up to `buf.len()` bytes starting at `offset` into `buf`.
-    ///
-    /// Contract:
-    /// - Return `Ok(IoReadStatus::Read(n))` with `n <= buf.len()`.
-    /// - Return `Ok(IoReadStatus::Read(0))` when `offset` is at EOF.
-    /// - Return `Ok(IoReadStatus::WaitingOnIo)` when bytes are not yet ready.
-    /// - Return `Err(err)` when `offset` is past EOF or an I/O error occurs.
-    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<IoReadStatus>;
-
-    /// Optional upper bound on total byte length (`avifIO::sizeHint`).
-    ///
-    /// Returning `0` means the size is unknown.
-    fn size_hint(&self) -> u64 {
-        0
-    }
-}
-
-impl IoSource for &[u8] {
-    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<IoReadStatus> {
-        let len = self.len() as u64;
-        if offset > len {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "read offset exceeds slice length",
-            ));
-        }
-        let start = offset as usize;
-        let available = &self[start..];
-        let n = available.len().min(buf.len());
-        buf[..n].copy_from_slice(&available[..n]);
-        Ok(IoReadStatus::Read(n))
-    }
-
-    fn size_hint(&self) -> u64 {
-        self.len() as u64
-    }
-}
-
-impl IoSource for Vec<u8> {
-    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<IoReadStatus> {
-        let mut slice: &[u8] = self.as_slice();
-        slice.read_at(offset, buf)
-    }
-
-    fn size_hint(&self) -> u64 {
-        self.len() as u64
-    }
-}
-
-/// Adapter exposing any `std::io::Read + std::io::Seek` stream as an [`IoSource`].
-pub struct SeekReader<R> {
-    inner: R,
-    size_hint: u64,
-}
-
-impl<R: Read + Seek> SeekReader<R> {
-    /// Wrap `inner`, querying its total length via `SeekFrom::End(0)` for
-    /// `size_hint` and past-EOF validation.
-    pub fn new(mut inner: R) -> io::Result<Self> {
-        let len = inner.seek(SeekFrom::End(0))?;
-        inner.seek(SeekFrom::Start(0))?;
-        Ok(Self {
-            inner,
-            size_hint: len,
-        })
-    }
-
-    /// Wrap `inner` with an explicit `size_hint` (`0` if unknown).
-    #[must_use]
-    pub fn with_size_hint(inner: R, size_hint: u64) -> Self {
-        Self { inner, size_hint }
-    }
-
-    /// Consume the adapter and return the inner reader.
-    #[must_use]
-    pub fn into_inner(self) -> R {
-        self.inner
-    }
-}
-
-impl<R: Read + Seek> IoSource for SeekReader<R> {
-    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<IoReadStatus> {
-        if self.size_hint > 0 && offset > self.size_hint {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "read offset exceeds stream size",
-            ));
-        }
-        self.inner.seek(SeekFrom::Start(offset))?;
-        if buf.is_empty() {
-            return Ok(IoReadStatus::Read(0));
-        }
-        let n = self.inner.read(buf)?;
-        Ok(IoReadStatus::Read(n))
-    }
-
-    fn size_hint(&self) -> u64 {
-        self.size_hint
-    }
-}
-
-/// Rust-owned state referenced by `avifIO::data`.
-///
-/// Kept as a separate heap allocation from `avifIO` so `io_read_trampoline`
-/// never aliases the `avifIO` struct accessed by libavif.
-struct IoState<'io> {
-    source: Box<dyn IoSource + 'io>,
-    buffer: Vec<u8>,
-    last_io_error: Option<String>,
-    panic: Option<Box<dyn Any + Send>>,
-}
-
-/// Explicitly owned custom `avifIO` pair stored on [`Decoder`].
-///
-/// `avifIO::destroy` is set to `None` so libavif never frees these allocations;
-/// [`Decoder`] destroys `avifDecoder` first and then drops `CustomIo` in normal
-/// Rust code (eliminating cross-FFI drop unwinding and dangling pointers).
-struct CustomIo<'io> {
-    io: NonNull<types::avifIO>,
-    state: NonNull<IoState<'io>>,
-    _marker: PhantomData<Box<dyn IoSource + 'io>>,
-}
-
-impl<'io> CustomIo<'io> {
-    fn new<S: IoSource + 'io>(source: S) -> Self {
-        let size_hint = source.size_hint();
-        let state_box = Box::new(IoState {
-            source: Box::new(source),
-            buffer: Vec::new(),
-            last_io_error: None,
-            panic: None,
-        });
-        let state = NonNull::from(Box::leak(state_box));
-        let io_box = Box::new(types::avifIO {
-            // Owned explicitly by `Decoder<'io>`, not by libavif.
-            destroy: None,
-            read: Some(io_read_trampoline),
-            write: None,
-            sizeHint: size_hint,
-            // Non-persistent: libavif copies data and only expects returned
-            // slices to remain valid until the next `read` call.
-            persistent: 0,
-            data: state.as_ptr().cast::<c_void>(),
-        });
-        let io = NonNull::from(Box::leak(io_box));
-        Self {
-            io,
-            state,
-            _marker: PhantomData,
-        }
-    }
-
-    fn io_ptr(&self) -> *mut types::avifIO {
-        self.io.as_ptr().cast()
-    }
-
-    fn take_panic(&mut self) -> Option<Box<dyn Any + Send>> {
-        // SAFETY: `Decoder` holds exclusive access to `self` and libavif is not
-        // currently executing inside `io_read_trampoline`.
-        unsafe { self.state.as_mut().panic.take() }
-    }
-
-    fn take_last_io_error(&mut self) -> Option<String> {
-        // SAFETY: `Decoder` holds exclusive access to `self` and libavif is not
-        // currently executing inside `io_read_trampoline`.
-        unsafe { self.state.as_mut().last_io_error.take() }
-    }
-}
-
-impl Drop for CustomIo<'_> {
-    fn drop(&mut self) {
-        // SAFETY: Both `self.io` and `self.state` were created with `Box::leak`
-        // in `CustomIo::new`, and `Decoder` guarantees `avifDecoder` no longer
-        // references `self.io` before `CustomIo` is dropped.
-        unsafe {
-            drop(Box::from_raw(self.io.as_ptr()));
-            drop(Box::from_raw(self.state.as_ptr()));
-        }
-    }
-}
-
-unsafe fn io_read_trampoline(
-    io: *mut types::avifIO,
-    read_flags: u32,
-    offset: u64,
-    size: usize,
-    out: *mut types::avifROData,
-) -> types::avifResult {
-    if out.is_null() {
-        return types::AVIF_RESULT_IO_ERROR;
-    }
-    // SAFETY: `out` was checked non-null and points to caller-owned output struct.
-    unsafe {
-        (*out).data = ptr::null();
-        (*out).size = 0;
-    }
-    if io.is_null() || read_flags != 0 {
-        return types::AVIF_RESULT_IO_ERROR;
-    }
-    // SAFETY: `io` was checked non-null and created by `CustomIo::new`.
-    let state_ptr = unsafe { (*io).data }.cast::<IoState<'_>>();
-    if state_ptr.is_null() {
-        return types::AVIF_RESULT_IO_ERROR;
-    }
-    // SAFETY: `state_ptr` came from `CustomIo::new`, is live for the entire
-    // duration of the `avifDecoder` call, and is only accessed sequentially by
-    // libavif's I/O calls on the current thread.
-    let state = unsafe { &mut *state_ptr };
-    state.last_io_error = None;
-
-    let outcome = catch_unwind(AssertUnwindSafe(|| io_read_inner(state, offset, size)));
-    match outcome {
-        Ok(Ok(bytes_read)) => {
-            // SAFETY: `out` is valid and `state.buffer` remains alive and
-            // unmutated until the next `io_read_trampoline` call or drop.
-            unsafe {
-                (*out).data = state.buffer.as_ptr();
-                (*out).size = bytes_read;
-            }
-            types::AVIF_RESULT_OK
-        }
-        Ok(Err(code)) => code,
-        Err(payload) => {
-            state.panic = Some(payload);
-            types::AVIF_RESULT_IO_ERROR
-        }
-    }
-}
-
-fn io_read_inner(
-    state: &mut IoState<'_>,
-    offset: u64,
-    size: usize,
-) -> std::result::Result<usize, types::avifResult> {
-    state.buffer.clear();
-
-    if size == 0 {
-        match state.source.read_at(offset, &mut []) {
-            Ok(IoReadStatus::Read(0)) => return Ok(0),
-            Ok(IoReadStatus::Read(_)) => {
-                state.last_io_error = Some("IoSource returned nonzero bytes for empty read".into());
-                return Err(types::AVIF_RESULT_IO_ERROR);
-            }
-            Ok(IoReadStatus::WaitingOnIo) => return Err(types::AVIF_RESULT_WAITING_ON_IO),
-            Err(err) => {
-                state.last_io_error = Some(err.to_string());
-                return Err(types::AVIF_RESULT_IO_ERROR);
-            }
-        }
-    }
-
-    let mut total_read: usize = 0;
-    while total_read < size {
-        let remaining = size - total_read;
-        let chunk_len = remaining.min(IO_CHUNK_BYTES);
-        let cur_offset = offset
-            .checked_add(total_read as u64)
-            .ok_or(types::AVIF_RESULT_IO_ERROR)?;
-
-        let target_len = total_read
-            .checked_add(chunk_len)
-            .ok_or(types::AVIF_RESULT_OUT_OF_MEMORY)?;
-        if state.buffer.len() < target_len {
-            state
-                .buffer
-                .try_reserve(target_len - state.buffer.len())
-                .map_err(|_| types::AVIF_RESULT_OUT_OF_MEMORY)?;
-            state.buffer.resize(target_len, 0);
-        }
-
-        let dst = &mut state.buffer[total_read..total_read + chunk_len];
-        match state.source.read_at(cur_offset, dst) {
-            Ok(IoReadStatus::Read(0)) => {
-                // Reached EOF; return whatever bytes were read so far.
-                break;
-            }
-            Ok(IoReadStatus::Read(n)) => {
-                if n > chunk_len {
-                    state.last_io_error = Some(format!(
-                        "IoSource reported {n} bytes read into a {chunk_len}-byte buffer"
-                    ));
-                    return Err(types::AVIF_RESULT_IO_ERROR);
-                }
-                total_read += n;
-            }
-            Ok(IoReadStatus::WaitingOnIo) => return Err(types::AVIF_RESULT_WAITING_ON_IO),
-            Err(err) => {
-                state.last_io_error = Some(err.to_string());
-                return Err(types::AVIF_RESULT_IO_ERROR);
-            }
-        }
-    }
-    state.buffer.truncate(total_read);
-    Ok(total_read)
-}
-
-// ---------------------------------------------------------------------------
 // Decoder
 
-/// Safe RAII wrapper around `avifDecoder` with explicit input lifetime and
-/// callback ownership.
+/// A decoder for AVIF files.
 ///
 /// The lifetime `'io` ties any borrowed memory slice ([`Decoder::set_io_memory`])
 /// or custom [`IoSource`] ([`Decoder::set_io`]) to the decoder, preventing
@@ -2027,24 +1571,17 @@ fn io_read_inner(
 /// drop(decoder);
 /// ```
 pub struct Decoder<'io> {
-    raw: NonNull<types::avifDecoder>,
-    custom_io: Option<CustomIo<'io>>,
+    inner: decoder::Decoder<'io>,
+    /// Whether the last attempt to parse or reset the file was successful
     parsed: bool,
-    _io_borrow: PhantomData<&'io [u8]>,
 }
 
 impl<'io> Decoder<'io> {
     /// Create a new `Decoder` initialized with libavif's default settings.
     pub fn new() -> Result<Self> {
-        // SAFETY: `avifDecoderCreate` takes no arguments; null is checked.
-        let ptr = unsafe { read::avifDecoderCreate() };
-        let raw = NonNull::new(ptr)
-            .ok_or_else(|| Error::out_of_memory("avifDecoderCreate returned null"))?;
         Ok(Self {
-            raw,
-            custom_io: None,
+            inner: decoder::Decoder::default(),
             parsed: false,
-            _io_borrow: PhantomData,
         })
     }
 
@@ -2058,207 +1595,145 @@ impl<'io> Decoder<'io> {
     /// Selected AV1/AV2 codec choice.
     #[must_use]
     pub fn codec_choice(&self) -> CodecChoice {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        CodecChoice::from_raw(unsafe { self.raw.as_ref().codecChoice })
+        CodecChoice::from_raw(self.inner.settings.codec_choice)
     }
 
     /// Select the underlying AV1/AV2 decoder codec.
     pub fn set_codec_choice(&mut self, choice: CodecChoice) -> &mut Self {
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe {
-            (*self.raw.as_ptr()).codecChoice = choice.to_raw();
-        }
+        self.inner.settings.codec_choice = choice.to_raw();
         self
     }
 
     /// Maximum decoder thread count.
     #[must_use]
     pub fn max_threads(&self) -> u32 {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        let threads = unsafe { self.raw.as_ref().maxThreads };
-        u32::try_from(threads.max(1)).unwrap_or(1)
+        u32::try_from(self.inner.settings.limits.max_threads).unwrap_or(1)
     }
 
     /// Set the maximum decoder thread count (clamped to `1..=i32::MAX`).
     pub fn set_max_threads(&mut self, max_threads: u32) -> &mut Self {
-        let clamped = max_threads.max(1).min(i32::MAX as u32) as i32;
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe {
-            (*self.raw.as_ptr()).maxThreads = clamped;
-        }
+        self.inner.settings.limits.max_threads = max_threads.clamp(1, i32::MAX as u32) as i32;
         self
     }
 
     /// Select whether to decode the primary item, tracks, or auto-detect.
     ///
-    /// When the decoder is already parsed with an attached IO source, this
-    /// calls `avifDecoderSetSource` to switch sources and reset the decoding
+    /// If the decoder has parsed a file, this also switches the source and resets the decoding
     /// position. Before [`Self::parse`] (or after [`Self::clear_io`] or
-    /// [`Self::read_memory`]), it only updates the requested source setting
-    /// without invoking `avifDecoderReset`.
+    /// [`Self::read_memory`]), it only updates the setting.
     pub fn set_source(&mut self, source: DecoderSource) -> Result<&mut Self> {
-        if !self.parsed {
-            // SAFETY: `self.raw` is uniquely owned by `self`.
-            unsafe {
-                (*self.raw.as_ptr()).requestedSource = source.to_raw();
-            }
-            return Ok(self);
+        self.inner.settings.source = source;
+        if self.parsed {
+            self.reset()?;
         }
-        // SAFETY: `self.raw` is live and owned by `self`.
-        if unsafe { self.raw.as_ref().io.is_null() } {
-            self.parsed = false;
-            return Err(Error::from_result(types::AVIF_RESULT_IO_NOT_SET));
-        }
-        // SAFETY: `self.raw` is uniquely owned, parsed, and has an attached IO.
-        let result = unsafe { read::avifDecoderSetSource(self.raw.as_ptr(), source.to_raw()) };
-        if result != types::AVIF_RESULT_OK {
-            self.parsed = false;
-        }
-        self.check_decoder_result(result)?;
         Ok(self)
     }
 
     /// Whether progressive layer decoding is enabled.
     #[must_use]
     pub fn allow_progressive(&self) -> bool {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        unsafe { self.raw.as_ref().allowProgressive != 0 }
+        self.inner.settings.allow_progressive
     }
 
     /// Enable or disable progressive layer decoding.
     pub fn set_allow_progressive(&mut self, allow: bool) -> &mut Self {
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe {
-            (*self.raw.as_ptr()).allowProgressive = i32::from(allow);
-        }
+        self.inner.settings.allow_progressive = allow;
         self
     }
 
     /// Whether incremental decoding is enabled.
     #[must_use]
     pub fn allow_incremental(&self) -> bool {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        unsafe { self.raw.as_ref().allowIncremental != 0 }
+        self.inner.settings.allow_incremental
     }
 
     /// Enable or disable incremental decoding.
     pub fn set_allow_incremental(&mut self, allow: bool) -> &mut Self {
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe {
-            (*self.raw.as_ptr()).allowIncremental = i32::from(allow);
-        }
+        self.inner.settings.allow_incremental = allow;
         self
     }
 
     /// Whether EXIF metadata parsing is skipped.
     #[must_use]
     pub fn ignore_exif(&self) -> bool {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        unsafe { self.raw.as_ref().ignoreExif != 0 }
+        self.inner.settings.ignore_exif
     }
 
     /// Skip or retain EXIF metadata during parse.
     pub fn set_ignore_exif(&mut self, ignore: bool) -> &mut Self {
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe {
-            (*self.raw.as_ptr()).ignoreExif = i32::from(ignore);
-        }
+        self.inner.settings.ignore_exif = ignore;
         self
     }
 
     /// Whether XMP metadata parsing is skipped.
     #[must_use]
     pub fn ignore_xmp(&self) -> bool {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        unsafe { self.raw.as_ref().ignoreXMP != 0 }
+        self.inner.settings.ignore_xmp
     }
 
     /// Skip or retain XMP metadata during parse.
     pub fn set_ignore_xmp(&mut self, ignore: bool) -> &mut Self {
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe {
-            (*self.raw.as_ptr()).ignoreXMP = i32::from(ignore);
-        }
+        self.inner.settings.ignore_xmp = ignore;
         self
     }
 
     /// Whether ICC profile parsing is skipped.
     #[must_use]
     pub fn ignore_icc(&self) -> bool {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        unsafe { self.raw.as_ref().ignoreICC != 0 }
+        self.inner.settings.ignore_icc
     }
 
     /// Skip or retain ICC profiles during parse.
     pub fn set_ignore_icc(&mut self, ignore: bool) -> &mut Self {
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe {
-            (*self.raw.as_ptr()).ignoreICC = i32::from(ignore);
-        }
+        self.inner.settings.ignore_icc = ignore;
         self
     }
 
     /// Maximum pixel count limit (`0` = unlimited).
     #[must_use]
     pub fn image_size_limit(&self) -> u32 {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        unsafe { self.raw.as_ref().imageSizeLimit }
+        self.inner.settings.limits.size_limit
     }
 
     /// Set the maximum pixel count limit (`0` = unlimited).
     pub fn set_image_size_limit(&mut self, limit: u32) -> &mut Self {
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe {
-            (*self.raw.as_ptr()).imageSizeLimit = limit;
-        }
+        self.inner.settings.limits.size_limit = limit;
         self
     }
 
     /// Maximum image dimension (width or height) limit (`0` = unlimited).
     #[must_use]
     pub fn image_dimension_limit(&self) -> u32 {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        unsafe { self.raw.as_ref().imageDimensionLimit }
+        self.inner.settings.limits.dimension_limit
     }
 
     /// Set the maximum image dimension limit (`0` = unlimited).
     pub fn set_image_dimension_limit(&mut self, limit: u32) -> &mut Self {
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe {
-            (*self.raw.as_ptr()).imageDimensionLimit = limit;
-        }
+        self.inner.settings.limits.dimension_limit = limit;
         self
     }
 
     /// Maximum frame count limit (`0` = unlimited).
     #[must_use]
     pub fn image_count_limit(&self) -> u32 {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        unsafe { self.raw.as_ref().imageCountLimit }
+        self.inner.settings.image_count_limit
     }
 
     /// Set the maximum frame count limit (`0` = unlimited).
     pub fn set_image_count_limit(&mut self, limit: u32) -> &mut Self {
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe {
-            (*self.raw.as_ptr()).imageCountLimit = limit;
-        }
+        self.inner.settings.image_count_limit = limit;
         self
     }
 
     /// Active strictness validation flags.
     #[must_use]
     pub fn strict_flags(&self) -> StrictFlags {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        StrictFlags::from_bits(unsafe { self.raw.as_ref().strictFlags })
+        self.inner.settings.strict_flags
     }
 
     /// Set strictness validation flags.
     pub fn set_strict_flags(&mut self, flags: StrictFlags) -> &mut Self {
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        unsafe {
-            (*self.raw.as_ptr()).strictFlags = flags.bits();
-        }
+        self.inner.settings.strict_flags = flags;
         self
     }
 
@@ -2268,15 +1743,7 @@ impl<'io> Decoder<'io> {
     /// IO source and parsed container state are discarded first while
     /// preserving all decoder settings.
     pub fn set_io_memory(&mut self, data: &'io [u8]) -> Result<&mut Self> {
-        self.try_clear_io()?;
-        // SAFETY: `self.raw` is uniquely owned by `self`; `data` is valid for
-        // `'io` (which outlives `self`), and `try_clear_io` already detached
-        // any prior IO and parsed state.
-        let result =
-            unsafe { read::avifDecoderSetIOMemory(self.raw.as_ptr(), data.as_ptr(), data.len()) };
-        if result != types::AVIF_RESULT_OK {
-            return Err(Error::from_result(result));
-        }
+        self.set_input(Some(Input::Memory(data)));
         Ok(self)
     }
 
@@ -2285,62 +1752,38 @@ impl<'io> Decoder<'io> {
     /// Any previously installed IO source and parsed container state are
     /// discarded first while preserving all decoder settings.
     pub fn set_io<S: IoSource + 'io>(&mut self, source: S) -> &mut Self {
-        let new_io = CustomIo::new(source);
-        let new_io_ptr = new_io.io_ptr();
-        self.clear_io();
-        // SAFETY: `self.raw` is uniquely owned by `self`; `new_io_ptr` points to
-        // a valid heap-allocated `avifIO` whose `destroy` pointer is `None`,
-        // and `clear_io` already detached any prior IO and parsed state.
-        unsafe { read::avifDecoderSetIO(self.raw.as_ptr(), new_io_ptr) };
-        self.custom_io = Some(new_io);
+        self.set_input(Some(Input::from_source(source)));
         self
     }
 
     /// Detach and drop any active IO source on this decoder, discarding any
     /// parsed container state while preserving decoder settings.
     pub fn clear_io(&mut self) {
-        self.try_clear_io().unwrap_or_else(|_| {
-            handle_alloc_error(Layout::new::<types::avifDecoder>());
-        });
+        self.set_input(None);
     }
 
     /// Parse the AVIF container headers from the configured IO source.
     pub fn parse(&mut self) -> Result<()> {
         self.parsed = false;
-        // SAFETY: `self.raw` is uniquely owned by `self`, and any active IO
-        // source is valid for the duration of this call.
-        let result = unsafe { read::avifDecoderParse(self.raw.as_ptr()) };
-        self.resume_if_io_panicked();
-        if result == types::AVIF_RESULT_OK {
-            self.parsed = true;
-            Ok(())
-        } else {
-            Err(self.error_from_result(result))
-        }
+        let result = self.inner.parse();
+        self.check(result)?;
+        self.parsed = true;
+        Ok(())
     }
 
     /// Decode the next image frame in the parsed AVIF stream.
     pub fn next_image(&mut self) -> Result<()> {
-        if !self.parsed {
-            return Err(Error::invalid_argument(
-                "Decoder::parse must succeed before calling next_image",
-            ));
-        }
-        // SAFETY: `self.raw` is uniquely owned and parsed.
-        let result = unsafe { read::avifDecoderNextImage(self.raw.as_ptr()) };
-        self.check_decoder_result(result)
+        self.check_parsed("next_image")?;
+        let result = self.inner.session().and_then(|mut file| file.next_image());
+        self.check(result)
     }
 
     /// Decode a specific 0-based frame index in the parsed AVIF stream.
     pub fn nth_image(&mut self, frame_index: u32) -> Result<()> {
-        if !self.parsed {
-            return Err(Error::invalid_argument(
-                "Decoder::parse must succeed before calling nth_image",
-            ));
-        }
-        // SAFETY: `self.raw` is uniquely owned and parsed.
-        let result = unsafe { read::avifDecoderNthImage(self.raw.as_ptr(), frame_index) };
-        self.check_decoder_result(result)
+        self.check_parsed("nth_image")?;
+        let session = self.inner.session();
+        let result = session.and_then(|mut file| file.nth_image(frame_index));
+        self.check(result)
     }
 
     /// Reset decoding position back to before the first frame while retaining
@@ -2349,99 +1792,40 @@ impl<'io> Decoder<'io> {
     /// Requires a preceding successful [`Self::parse`] (or [`Self::read`])
     /// with an active IO source still attached.
     pub fn reset(&mut self) -> Result<()> {
-        if !self.parsed {
-            return Err(Error::invalid_argument(
-                "Decoder::parse must succeed before calling reset",
-            ));
-        }
-        // SAFETY: `self.raw` is live and owned by `self`.
-        if unsafe { self.raw.as_ref().io.is_null() } {
-            self.parsed = false;
-            return Err(Error::from_result(types::AVIF_RESULT_IO_NOT_SET));
-        }
-        // SAFETY: `self.raw` is uniquely owned, parsed, and has an attached IO.
-        let result = unsafe { read::avifDecoderReset(self.raw.as_ptr()) };
-        if result != types::AVIF_RESULT_OK {
-            self.parsed = false;
-        }
-        self.check_decoder_result(result)
+        self.check_parsed("reset")?;
+        self.parsed = false;
+        let result = self.inner.session().and_then(|mut file| file.reset());
+        self.check(result)?;
+        self.parsed = true;
+        Ok(())
     }
 
     /// Parse and decode a single image from the currently configured IO source
     /// into a newly owned [`Image`].
     pub fn read(&mut self) -> Result<Image> {
-        let mut dst = Image::new_empty()?;
         self.parsed = false;
-        // SAFETY: `self.raw` is live and uniquely owned by `self`.
-        let result = unsafe { read::avifDecoderRead(self.raw.as_ptr(), &mut dst.0) };
-        self.check_decoder_result(result)?;
+        let result = self.inner.read();
+        let image = self.check(result)?;
         self.parsed = true;
-        Ok(dst)
+        Ok(Image(image))
     }
 
     /// Parse and decode a single image from a temporary memory slice into a
     /// newly owned [`Image`].
     ///
     /// Unlike [`Self::set_io_memory`], `data` does not need to outlive `self`:
-    /// decoding runs on a temporary `avifDecoder` carrying `self`'s settings
-    /// that is destroyed before this method returns, and any previous IO
-    /// source and parsed state on `self` are cleared so neither `decoder->io`
-    /// nor cached container items can retain pointers into `data`.
+    /// decoding runs on a temporary decoder with the settings of `self`. Any previous IO
+    /// source and parsed state on `self` are cleared.
     pub fn read_memory(&mut self, data: &[u8]) -> Result<Image> {
-        self.try_clear_io()?;
-        let mut dst = Image::new_empty()?;
-
-        struct TempDecoder {
-            raw: NonNull<types::avifDecoder>,
+        self.clear_io();
+        let mut decoder = Decoder::new()?;
+        decoder.inner.settings = self.inner.settings.clone();
+        let result = decoder.set_io_memory(data)?.read();
+        self.inner.diag = decoder.inner.diag.clone();
+        if result.is_ok() {
+            self.inner.info.io_stats = decoder.inner.info.io_stats;
         }
-        impl Drop for TempDecoder {
-            fn drop(&mut self) {
-                // SAFETY: `self.raw` came from `avifDecoderCreate` and is
-                // destroyed exactly once here, freeing parsed container items,
-                // decoded image state, and the memory reader before `data` can
-                // end its borrow.
-                unsafe { read::avifDecoderDestroy(self.raw.as_ptr()) };
-            }
-        }
-
-        let temp = TempDecoder {
-            raw: self.create_raw_with_settings()?,
-        };
-        // SAFETY: `temp.raw` is uniquely owned; `data` stays alive for the
-        // entirety of this function and `temp` is destroyed before returning.
-        let set_result =
-            unsafe { read::avifDecoderSetIOMemory(temp.raw.as_ptr(), data.as_ptr(), data.len()) };
-        if set_result != types::AVIF_RESULT_OK {
-            return Err(Error::from_result(set_result));
-        }
-
-        // SAFETY: `temp.raw` has a live memory reader for `data`.
-        let result = unsafe { read::avifDecoderRead(temp.raw.as_ptr(), &mut dst.0) };
-
-        // Propagate scalar stats and diagnostics (no pointers) back to `self`.
-        // SAFETY: `self.raw` and `temp.raw` are distinct live `avifDecoder`
-        // structs.
-        unsafe {
-            let self_raw = self.raw.as_mut();
-            let temp_raw = temp.raw.as_ref();
-            self_raw.diag = temp_raw.diag;
-            if result == types::AVIF_RESULT_OK {
-                self_raw.ioStats = temp_raw.ioStats;
-            }
-        }
-
-        if result == types::AVIF_RESULT_OK {
-            Ok(dst)
-        } else {
-            Err(Error {
-                // SAFETY: `temp.raw` is live.
-                missing_resource: resource::missing_for_decoding(
-                    unsafe { temp.raw.as_ref() },
-                    result,
-                ),
-                ..self.error_from_result(result)
-            })
-        }
+        result
     }
 
     /// Borrow the decoder's current image (populated with container
@@ -2449,102 +1833,75 @@ impl<'io> Decoder<'io> {
     /// [`Self::next_image`] / [`Self::nth_image`]).
     #[must_use]
     pub fn image(&self) -> Option<ImageRef<'_>> {
-        if !self.parsed {
-            return None;
-        }
-        // SAFETY: `self.raw` is live and owned by `self`. Its image stays unmodified for the
-        // duration of the `&self` borrow.
-        unsafe { self.raw.as_ref() }.image.as_deref().map(ImageRef)
+        let data = self.inner.data.as_ref().filter(|_| self.parsed);
+        data.map(|data| ImageRef(&data.image))
     }
 
     /// 0-based index of the most recently decoded frame (`-1` before the first frame).
     #[must_use]
     pub fn image_index(&self) -> i32 {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        unsafe { self.raw.as_ref().imageIndex }
+        self.inner.info.index
     }
 
     /// Total number of images/frames reported after [`Self::parse`].
     #[must_use]
     pub fn image_count(&self) -> u32 {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        let count = unsafe { self.raw.as_ref().imageCount };
-        u32::try_from(count.max(0)).unwrap_or(0)
+        u32::try_from(self.inner.info.count).unwrap_or(0)
     }
 
     /// Whether an alpha plane was detected during [`Self::parse`].
     #[must_use]
     pub fn alpha_present(&self) -> bool {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        unsafe { self.raw.as_ref().alphaPresent != 0 }
+        self.inner.info.has_alpha
     }
 
     /// Whether an image sequence track (`avis`) was detected during [`Self::parse`].
     #[must_use]
     pub fn image_sequence_track_present(&self) -> bool {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        unsafe { self.raw.as_ref().imageSequenceTrackPresent != 0 }
+        self.inner.info.has_sequence_track
     }
 
     /// Progressive state of the parsed source.
     #[must_use]
     pub fn progressive_state(&self) -> ProgressiveState {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        ProgressiveState::from_raw(unsafe { self.raw.as_ref().progressiveState })
+        self.inner.info.progressive_state
     }
 
     /// Media timescale in Hz for image sequences.
     #[must_use]
     pub fn timescale(&self) -> u64 {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        unsafe { self.raw.as_ref().timescale }
+        self.inner.info.timescale
     }
 
     /// Total sequence playback duration in seconds.
     #[must_use]
     pub fn duration(&self) -> f64 {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        unsafe { self.raw.as_ref().duration }
+        self.inner.info.duration
     }
 
     /// Total sequence playback duration in timescale units.
     #[must_use]
     pub fn duration_in_timescales(&self) -> u64 {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        unsafe { self.raw.as_ref().durationInTimescales }
+        self.inner.info.duration_in_timescales
     }
 
     /// Sequence repetition count (may be [`REPETITION_COUNT_INFINITE`] or
     /// [`REPETITION_COUNT_UNKNOWN`]).
     #[must_use]
     pub fn repetition_count(&self) -> i32 {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        unsafe { self.raw.as_ref().repetitionCount }
+        self.inner.info.repetition_count
     }
 
     /// Timing of the currently decoded frame.
     #[must_use]
     pub fn image_timing(&self) -> ImageTiming {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        let t = unsafe { self.raw.as_ref().imageTiming };
-        ImageTiming {
-            timescale: t.timescale,
-            pts: t.pts,
-            pts_in_timescales: t.ptsInTimescales,
-            duration: t.duration,
-            duration_in_timescales: t.durationInTimescales,
-        }
+        self.inner.info.timing
     }
 
     /// OBU byte-size statistics from the most recent read.
     #[must_use]
     pub fn io_stats(&self) -> IoStats {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        let stats = unsafe { self.raw.as_ref().ioStats };
-        IoStats {
-            color_obu_size: stats.colorOBUSize,
-            alpha_obu_size: stats.alphaOBUSize,
-        }
+        self.inner.info.io_stats
     }
 
     /// Number of decoded top rows available (for incremental decoding).
@@ -2552,179 +1909,71 @@ impl<'io> Decoder<'io> {
     /// Returns `0` when the decoder is not currently in a parsed state.
     #[must_use]
     pub fn decoded_row_count(&self) -> u32 {
-        if !self.parsed {
-            return 0;
-        }
-        // SAFETY: `self.raw` is live and owned by `self`.
-        let raw = unsafe { self.raw.as_ref() };
-        if raw.data.is_null() || raw.image.is_none() {
-            return 0;
-        }
-        // SAFETY: `self.raw` is live, and it has data and an image.
-        unsafe { read::avifDecoderDecodedRowCount(self.raw.as_ptr()) }
+        let data = self.inner.data.as_ref().filter(|_| self.parsed);
+        data.map_or(0, DecoderData::decoded_row_count)
     }
 
     /// Whether `frame_index` is a keyframe (requires a successful [`Self::parse`]).
     #[must_use]
     pub fn is_keyframe(&self, frame_index: u32) -> Option<bool> {
-        if !self.parsed {
-            return None;
-        }
-        // SAFETY: `self.raw` is live and parsed.
-        Some(unsafe { read::avifDecoderIsKeyframe(self.raw.as_ptr(), frame_index) != 0 })
+        let data = self.inner.data.as_ref().filter(|_| self.parsed);
+        data.map(|data| data.tiles.is_keyframe(frame_index as usize))
     }
 
     /// Nearest keyframe at or before `frame_index` (requires a successful [`Self::parse`]).
     #[must_use]
     pub fn nearest_keyframe(&self, frame_index: u32) -> Option<u32> {
-        if !self.parsed {
-            return None;
-        }
-        // SAFETY: `self.raw` is live and parsed.
-        Some(unsafe { read::avifDecoderNearestKeyframe(self.raw.as_ptr(), frame_index) })
+        let data = self.inner.data.as_ref().filter(|_| self.parsed);
+        data.map(|data| data.tiles.nearest_keyframe(frame_index))
     }
 
     /// Query timing for a specific frame index without decoding it.
     pub fn nth_image_timing(&self, frame_index: u32) -> Result<ImageTiming> {
-        if !self.parsed {
-            return Err(Error::invalid_argument(
-                "Decoder::parse must succeed before calling nth_image_timing",
-            ));
-        }
-        let mut timing = types::avifImageTiming {
-            timescale: 0,
-            pts: 0.0,
-            ptsInTimescales: 0,
-            duration: 0.0,
-            durationInTimescales: 0,
-        };
-        // SAFETY: `self.raw` is live and parsed; `timing` is a valid output struct.
-        let result = unsafe {
-            read::avifDecoderNthImageTiming(self.raw.as_ptr(), frame_index, &raw mut timing)
-        };
-        check_result(result)?;
-        Ok(ImageTiming {
-            timescale: timing.timescale,
-            pts: timing.pts,
-            pts_in_timescales: timing.ptsInTimescales,
-            duration: timing.duration,
-            duration_in_timescales: timing.durationInTimescales,
-        })
+        self.check_parsed("nth_image_timing")?;
+        let timing = self.inner.image_timing(frame_index);
+        timing.map_err(Error::from_result)
     }
 
     /// Query the maximal input byte extent needed to decode `frame_index`.
     pub fn nth_image_max_extent(&self, frame_index: u32) -> Result<Extent> {
-        if !self.parsed {
-            return Err(Error::invalid_argument(
-                "Decoder::parse must succeed before calling nth_image_max_extent",
-            ));
-        }
-        let mut extent = types::avifExtent { offset: 0, size: 0 };
-        // SAFETY: `self.raw` is live and parsed; `extent` is a valid output struct.
-        let result = unsafe {
-            read::avifDecoderNthImageMaxExtent(self.raw.as_ptr(), frame_index, &raw mut extent)
-        };
-        check_result(result)?;
-        Ok(Extent {
-            offset: extent.offset,
-            size: extent.size,
-        })
+        self.check_parsed("nth_image_max_extent")?;
+        let data = self.inner.data.as_ref();
+        let extent = data
+            .ok_or(types::AVIF_RESULT_NO_CONTENT)
+            .and_then(|data| data.image_extent(frame_index));
+        extent.map_err(Error::from_result)
     }
 
-    /// Return the current diagnostic string from `avifDecoder.diag`, if non-empty.
+    /// Return the current diagnostic string of the decoder, if non-empty.
     #[must_use]
     pub fn diagnostics(&self) -> Option<String> {
-        // SAFETY: `self.raw` is live and owned by `self`.
-        let error_buf = unsafe { &self.raw.as_ref().diag.error };
-        read_diagnostics_buf(error_buf)
+        self.inner.diag.message()
     }
 
-    fn copy_settings(src: &types::avifDecoder, dst: &mut types::avifDecoder) {
-        dst.codecChoice = src.codecChoice;
-        dst.maxThreads = src.maxThreads;
-        dst.requestedSource = src.requestedSource;
-        dst.allowProgressive = src.allowProgressive;
-        dst.allowIncremental = src.allowIncremental;
-        dst.ignoreExif = src.ignoreExif;
-        dst.ignoreXMP = src.ignoreXMP;
-        dst.imageSizeLimit = src.imageSizeLimit;
-        dst.imageDimensionLimit = src.imageDimensionLimit;
-        dst.imageCountLimit = src.imageCountLimit;
-        dst.strictFlags = src.strictFlags;
-        dst.ignoreICC = src.ignoreICC;
+    fn set_input(&mut self, input: Option<Input<'io>>) {
+        self.parsed = false;
+        self.inner.set_input(input);
     }
 
-    fn create_raw_with_settings(&self) -> Result<NonNull<types::avifDecoder>> {
-        // SAFETY: `avifDecoderCreate` takes no arguments; null is checked.
-        let ptr = unsafe { read::avifDecoderCreate() };
-        let mut raw = NonNull::new(ptr)
-            .ok_or_else(|| Error::out_of_memory("avifDecoderCreate returned null"))?;
-        // SAFETY: `self.raw` and `raw` are distinct live `avifDecoder` structs.
-        unsafe {
-            Self::copy_settings(self.raw.as_ref(), raw.as_mut());
+    fn check_parsed(&self, function: &str) -> Result<()> {
+        if self.parsed {
+            return Ok(());
         }
-        Ok(raw)
+        Err(Error::invalid_argument(format!(
+            "Decoder::parse must succeed before calling {function}"
+        )))
     }
 
-    fn try_clear_io(&mut self) -> Result<()> {
-        // SAFETY: `self.raw` is uniquely owned by `self`.
-        let has_parsed_state = unsafe {
-            let raw = self.raw.as_ref();
-            !raw.data.is_null() || raw.image.is_some()
-        };
-        if has_parsed_state {
-            // Allocate the replacement before mutating `self` so OOM leaves
-            // `self` unchanged. Recreating `avifDecoder` destroys `data`
-            // (including any cached pointers into persistent IO buffers) and
-            // `image` while preserving all caller-configured settings.
-            let fresh = self.create_raw_with_settings()?;
-            self.parsed = false;
-            let old = mem::replace(&mut self.raw, fresh);
-            // SAFETY: `old` came from `avifDecoderCreate` and is destroyed
-            // before dropping `self.custom_io` so `old->io` never dangles.
-            unsafe { read::avifDecoderDestroy(old.as_ptr()) };
-        } else {
-            self.parsed = false;
-            // SAFETY: `self.raw` is uniquely owned by `self`; setting `io` to
-            // null destroys any libavif-owned reader and clears `decoder->io`.
-            unsafe {
-                read::avifDecoderSetIO(self.raw.as_ptr(), ptr::null_mut());
-                let raw = self.raw.as_mut();
-                raw.diag.error.fill(0);
-                raw.ioStats.colorOBUSize = 0;
-                raw.ioStats.alphaOBUSize = 0;
+    /// Adds what the decoder and its source know about an error.
+    fn check<T>(&mut self, result: std::result::Result<T, types::avifResult>) -> Result<T> {
+        result.map_err(|result| {
+            let input = self.inner.input.as_mut();
+            let error = input.and_then(Input::take_error);
+            Error {
+                missing_resource: resource::missing_for_decoding(&self.inner, result),
+                ..Error::from_result_with_diag(result, self.inner.diag.message().or(error))
             }
-        }
-        self.custom_io = None;
-        Ok(())
-    }
-
-    fn resume_if_io_panicked(&mut self) {
-        if let Some(payload) = self.custom_io.as_mut().and_then(CustomIo::take_panic) {
-            resume_unwind(payload);
-        }
-    }
-
-    fn error_from_result(&mut self, result: types::avifResult) -> Error {
-        let io_err = self
-            .custom_io
-            .as_mut()
-            .and_then(CustomIo::take_last_io_error);
-        let diag = self.diagnostics().or(io_err);
-        Error {
-            // SAFETY: `self.raw` is live and owned by `self`.
-            missing_resource: resource::missing_for_decoding(unsafe { self.raw.as_ref() }, result),
-            ..Error::from_result_with_diag(result, diag)
-        }
-    }
-
-    fn check_decoder_result(&mut self, result: types::avifResult) -> Result<()> {
-        self.resume_if_io_panicked();
-        if result == types::AVIF_RESULT_OK {
-            Ok(())
-        } else {
-            Err(self.error_from_result(result))
-        }
+        })
     }
 }
 
@@ -2737,20 +1986,6 @@ impl fmt::Debug for Decoder<'_> {
             .field("image_count", &self.image_count())
             .field("alpha_present", &self.alpha_present())
             .finish()
-    }
-}
-
-impl Drop for Decoder<'_> {
-    fn drop(&mut self) {
-        // Destroy the C `avifDecoder` FIRST while any `CustomIo` allocation is
-        // still alive at its heap address. Because `CustomIo` leaves
-        // `avifIO::destroy` as `None`, `avifDecoderDestroy` does not touch
-        // `self.custom_io` (and properly frees any libavif memory reader).
-        // SAFETY: `self.raw` came from `avifDecoderCreate` and is destroyed
-        // exactly once here.
-        unsafe { read::avifDecoderDestroy(self.raw.as_ptr()) };
-        // Now drop `self.custom_io` in normal Rust code.
-        self.custom_io = None;
     }
 }
 
@@ -3142,19 +2377,14 @@ impl Encoder {
     #[must_use]
     pub fn io_stats(&self) -> IoStats {
         // SAFETY: `self.raw` is live and owned by `self`.
-        let stats = unsafe { self.raw.as_ref().ioStats };
-        IoStats {
-            color_obu_size: stats.colorOBUSize,
-            alpha_obu_size: stats.alphaOBUSize,
-        }
+        unsafe { self.raw.as_ref().ioStats }
     }
 
     /// Return the current diagnostic string from `avifEncoder.diag`, if non-empty.
     #[must_use]
     pub fn diagnostics(&self) -> Option<String> {
         // SAFETY: `self.raw` is live and owned by `self`.
-        let error_buf = unsafe { &self.raw.as_ref().diag.error };
-        read_diagnostics_buf(error_buf)
+        unsafe { self.raw.as_ref() }.diag.message()
     }
 
     fn error_from_result(&self, result: types::avifResult) -> Error {
@@ -3196,12 +2426,7 @@ pub fn auto_tiling_log2(width: u32, height: u32) -> (i32, i32) {
 /// allocating.
 #[must_use]
 pub fn peek_compatible_file_type(input: &[u8]) -> bool {
-    let ro = types::avifROData {
-        data: input.as_ptr(),
-        size: input.len(),
-    };
-    // SAFETY: `ro.data` is valid for `ro.size` readable bytes.
-    unsafe { read::avifPeekCompatibleFileType(&raw const ro) != 0 }
+    boxes::is_compatible_file(input)
 }
 
 /// Return libavif's version string (e.g. `"1.4.2"`).

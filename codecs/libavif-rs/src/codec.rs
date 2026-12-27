@@ -3,7 +3,7 @@
 
 // Ported from upstream/libavif/src/read.c and upstream/libavif/src/write.c.
 
-//! An AV1 codec behind the function table of the C API.
+//! An AV1 codec behind a function table.
 
 #![warn(nonstandard_style, unused, unsafe_op_in_unsafe_fn, clippy::all)]
 
@@ -14,15 +14,17 @@ use core::slice;
 use crate::avif::{
     avifCodecCreate, avifCodecDestroy, avifCodecName, avifCodecTypeFromChoice, resolve_codec,
 };
+use crate::diag::Diagnostics;
 use crate::image::Image;
-use crate::input::{Sample, SharedDiagnostics};
+use crate::input::{Bytes, Sample};
 use crate::rawdata::slice_from_raw;
 use crate::tiles::{is_alpha, Tile};
 use crate::types::*;
-use crate::utils::check;
+use crate::utils::{check, push};
 use crate::write::{avifCodecEncodeOutputCreate, avifCodecEncodeOutputDestroy};
 
 /// The settings that a codec gets before each image.
+#[derive(Clone)]
 pub(crate) struct Limits {
     pub max_threads: i32,
     pub size_limit: u32,
@@ -30,14 +32,22 @@ pub(crate) struct Limits {
 }
 
 /// A codec keeps the pointer to its table, so there is no reference to the table.
-pub(crate) struct Codec {
+pub(crate) struct Codec<'io> {
     raw: NonNull<avifCodec>,
     /// Which codec it is, never the automatic choice
     kind: avifCodecChoice,
+    /// The data that the codec has got. It can still have pointers to it.
+    samples: Vec<Bytes<'io>>,
 }
 
-/// The codec could not decode a sample.
-pub(crate) struct DecodeError;
+/// Why there is no image for a sample
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DecodeError {
+    /// The codec could not decode it.
+    Failed,
+    /// There was no memory before the codec got it.
+    OutOfMemory,
+}
 
 /// How a codec encodes an image. The other settings are in the [`avifEncoder`].
 pub(crate) struct ImageSettings {
@@ -72,12 +82,12 @@ pub(crate) fn can_encode(choice: avifCodecChoice) -> bool {
     unsafe { !avifCodecName(choice, AVIF_CODEC_FLAG_CAN_ENCODE).is_null() }
 }
 
-impl Codec {
-    /// A codec with the settings that a tile needs. It writes its messages to `diag`.
+impl<'io> Codec<'io> {
+    /// A codec with the settings that a tile needs.
     pub fn new(
         choice: avifCodecChoice,
         tile: &Tile,
-        diag: &mut SharedDiagnostics,
+        diag: &mut Diagnostics,
     ) -> Result<Self, avifResult> {
         const CAN_DECODE: avifCodecFlags = AVIF_CODEC_FLAG_CAN_DECODE;
 
@@ -99,7 +109,7 @@ impl Codec {
             ));
             return Err(AVIF_RESULT_DECODE_COLOR_FAILED);
         }
-        let codec = Self::create(choice, CAN_DECODE, diag)?;
+        let codec = Self::create(choice, CAN_DECODE)?;
         // SAFETY: the codec is valid and not in use.
         unsafe {
             let codec = codec.raw.as_ptr();
@@ -117,28 +127,24 @@ impl Codec {
     pub unsafe fn for_encoding(
         choice: avifCodecChoice,
         options: *const avifCodecSpecificOptions,
-        diag: &mut SharedDiagnostics,
     ) -> Result<Self, avifResult> {
-        let codec = Self::create(choice, AVIF_CODEC_FLAG_CAN_ENCODE, diag)?;
+        let codec = Self::create(choice, AVIF_CODEC_FLAG_CAN_ENCODE)?;
         // SAFETY: the codec is valid and not in use.
         unsafe { (*codec.raw.as_ptr()).csOptions = options };
         Ok(codec)
     }
 
-    fn create(
-        choice: avifCodecChoice,
-        flags: avifCodecFlags,
-        diag: &mut SharedDiagnostics,
-    ) -> Result<Self, avifResult> {
+    fn create(choice: avifCodecChoice, flags: avifCodecFlags) -> Result<Self, avifResult> {
         let kind = resolve_codec(choice, flags).ok_or(AVIF_RESULT_NO_CODEC_AVAILABLE)?;
         let mut codec = ptr::null_mut();
         // SAFETY: the function stores the address of a new codec or null.
         check(unsafe { avifCodecCreate(kind, flags, &mut codec) })?;
         let raw = NonNull::new(codec).ok_or(AVIF_RESULT_OUT_OF_MEMORY)?;
-        let codec = Self { raw, kind };
-        // SAFETY: the codec is valid and not in use.
-        unsafe { (*codec.raw.as_ptr()).diag = diag.as_ptr() };
-        Ok(codec)
+        Ok(Self {
+            raw,
+            kind,
+            samples: Vec::new(),
+        })
     }
 
     /// # Safety
@@ -146,7 +152,11 @@ impl Codec {
     /// `raw` must be a valid codec of this kind that belongs to nobody else.
     #[cfg(test)]
     pub unsafe fn from_raw(raw: NonNull<avifCodec>, kind: avifCodecChoice) -> Self {
-        Self { raw, kind }
+        Self {
+            raw,
+            kind,
+            samples: Vec::new(),
+        }
     }
 
     /// Which codec it is. This is never the automatic choice.
@@ -158,22 +168,37 @@ impl Codec {
         self.raw.as_ptr()
     }
 
+    /// Calls a function of the codec, which can write messages to `diag` meanwhile.
+    fn call<R>(&mut self, diag: &mut Diagnostics, function: impl FnOnce(*mut avifCodec) -> R) -> R {
+        let codec = self.raw.as_ptr();
+        // SAFETY: the codec is valid and not in use.
+        unsafe { (*codec).diag = diag };
+        let result = function(codec);
+        // SAFETY: as above.
+        unsafe { (*codec).diag = ptr::null_mut() };
+        result
+    }
+
     /// Decodes a sample. The planes of `image` stay memory of the codec. The result says
     /// whether an alpha plane has the limited range. After an error, the image has no planes.
     ///
     /// # Safety
     ///
-    /// The codec keeps pointers to the data of the sample, so this must stay valid until the
-    /// codec is destroyed. Afterwards, or after the codec has decoded another sample, nothing
-    /// may use samples that are still in `image` or that another image took from there.
+    /// After the codec is destroyed or has decoded another sample, nothing may use samples that
+    /// are still in `image` or that another image took from there.
     pub unsafe fn decode(
         &mut self,
-        sample: &Sample,
+        sample: &Sample<'io>,
         category: avifItemCategory,
         limits: &Limits,
-        diag: &mut SharedDiagnostics,
+        diag: &mut Diagnostics,
         image: &mut Image,
     ) -> Result<bool, DecodeError> {
+        // The next call after an error can have the same sample again.
+        let is_new = |last: &Bytes| !last.shares_memory_with(&sample.data);
+        if self.samples.last().is_none_or(is_new) {
+            push(&mut self.samples, sample.data.clone()).map_err(|_| DecodeError::OutOfMemory)?;
+        }
         let bytes = sample.data.as_slice();
         let sample = avifDecodeSample {
             data: avifROData {
@@ -193,24 +218,23 @@ impl Codec {
         let is_alpha = is_alpha(category);
         let mut is_limited_range = AVIF_FALSE;
         let mut decoded = avifImage::EMPTY;
-        // SAFETY: the codec, the sample, the diagnostics and the image are valid.
-        let is_decoded = unsafe {
-            let codec = self.raw.as_ptr();
-            (*codec).diag = diag.as_ptr();
+        // SAFETY: the codec, the sample and the image are valid. The codec can keep pointers to
+        // the data of the sample, because `samples` shares it.
+        let is_decoded = self.call(diag, |codec| unsafe {
             (*codec).maxThreads = limits.max_threads;
             (*codec).imageSizeLimit = limits.size_limit;
             (*codec).imageDimensionLimit = limits.dimension_limit;
-            let decode = (*codec).getNextImage.ok_or(DecodeError)?;
-            decode(
+            let decode = (*codec).getNextImage.ok_or(DecodeError::Failed)?;
+            Ok(decode(
                 codec,
                 &sample,
                 is_alpha.into(),
                 &mut is_limited_range,
                 &mut decoded,
-            )
-        };
+            ))
+        })?;
         match is_decoded {
-            AVIF_FALSE => Err(DecodeError),
+            AVIF_FALSE => Err(DecodeError::Failed),
             _ => {
                 // SAFETY: a codec only returns planes that match the other fields. The caller
                 // guarantees that nobody uses them for too long.
@@ -232,16 +256,14 @@ impl Codec {
         encoder: *mut avifEncoder,
         image: &Image,
         settings: &ImageSettings,
-        diag: &mut SharedDiagnostics,
+        diag: &mut Diagnostics,
         output: &mut EncodeOutput,
     ) -> Result<(), avifResult> {
         // SAFETY: the caller guarantees it for the encoder. The codec only reads the image,
         // and it adds samples to the output with `avifCodecEncodeOutputAddSample`.
-        check(unsafe {
-            let codec = self.raw.as_ptr();
-            (*codec).diag = diag.as_ptr();
+        self.call(diag, |codec| unsafe {
             let encode = (*codec).encodeImage.ok_or(AVIF_RESULT_INTERNAL_ERROR)?;
-            encode(
+            check(encode(
                 codec,
                 encoder,
                 &image.as_c(),
@@ -253,7 +275,7 @@ impl Codec {
                 settings.disable_lagged_output.into(),
                 settings.flags,
                 output.0.as_ptr(),
-            )
+            ))
         })
     }
 
@@ -272,19 +294,17 @@ impl Codec {
     }
 
     /// Adds the samples that the codec has not returned yet, and says whether that worked.
-    pub fn finish(&mut self, diag: &mut SharedDiagnostics, output: &mut EncodeOutput) -> bool {
-        // SAFETY: the codec and the diagnostics are valid. For the output, see `encode`.
-        unsafe {
-            let codec = self.raw.as_ptr();
-            (*codec).diag = diag.as_ptr();
+    pub fn finish(&mut self, diag: &mut Diagnostics, output: &mut EncodeOutput) -> bool {
+        // SAFETY: the codec is valid. For the output, see `encode`.
+        self.call(diag, |codec| unsafe {
             (*codec)
                 .encodeFinish
                 .is_some_and(|finish| finish(codec, output.0.as_ptr()) != AVIF_FALSE)
-        }
+        })
     }
 }
 
-impl Drop for Codec {
+impl Drop for Codec<'_> {
     fn drop(&mut self) {
         // SAFETY: the codec belongs to `self`.
         unsafe { avifCodecDestroy(self.raw.as_ptr()) };

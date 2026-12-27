@@ -21,9 +21,7 @@ use crate::avif::{
 use crate::encoder::{Encoder, EncoderData};
 use crate::finish::{finish, FileSettings};
 use crate::image::Image;
-use crate::input::SharedDiagnostics;
 use crate::mem::{avifAlloc, avifFree, try_box};
-use crate::raw_diag::avifDiagnosticsClearError;
 use crate::rawdata::{avifRWDataFree, avifRWDataSet, GrowableBuffer};
 use crate::stream::Writer;
 use crate::types::*;
@@ -167,7 +165,7 @@ pub unsafe fn avifEncoderAddImage(
 ) -> avifResult {
     // SAFETY: the caller guarantees it.
     unsafe {
-        avifDiagnosticsClearError(&raw mut (*encoder).diag);
+        (*encoder).diag.clear();
         status(add_image(
             encoder,
             image,
@@ -181,13 +179,12 @@ pub unsafe fn avifEncoderAddImage(
 pub unsafe fn avifEncoderFinish(encoder: *mut avifEncoder, output: *mut avifRWData) -> avifResult {
     // SAFETY: the caller guarantees it. The data belongs to the encoder.
     unsafe {
-        let mut diag = SharedDiagnostics::new(&raw mut (*encoder).diag);
-        avifDiagnosticsClearError(diag.as_ptr());
         let settings = FileSettings::new(&*encoder);
+        (*encoder).diag.clear();
         status(finish(
             &mut *(*encoder).data,
             &settings,
-            &mut diag,
+            &mut (*encoder).diag,
             &mut (*encoder).ioStats,
             &mut Writer::new(GrowableBuffer::new(&mut *output, 0)),
         ))

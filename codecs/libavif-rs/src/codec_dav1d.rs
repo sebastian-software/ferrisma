@@ -4,6 +4,8 @@
 // Ported from upstream/libavif/src/codec_dav1d.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use core::ffi::CStr;
+
 use crate::mem::{avifCalloc, avifFree};
 use crate::types::*;
 use dav1d::types::{Dav1dContext, Dav1dData, Dav1dPicture, Dav1dSettings};
@@ -39,12 +41,13 @@ unsafe extern "C" fn avifDav1dLogCallback(
     ap: core::ffi::VaList,
 ) {
     let codec: *mut avifCodec = cookie as *mut avifCodec;
-    vsnprintf(
-        (*(*codec).diag).error.as_mut_ptr(),
-        AVIF_DIAGNOSTICS_ERROR_BUFFER_SIZE as usize,
-        format,
-        ap,
-    );
+    let mut message = [0; 256];
+    vsnprintf(message.as_mut_ptr(), message.len(), format, ap);
+    if let Some(diag) = (*codec).diag.as_mut() {
+        // The last message stays, as in C.
+        diag.clear();
+        diag.report(CStr::from_ptr(message.as_ptr()).to_string_lossy());
+    }
 }
 unsafe fn dav1dCodecDestroyInternal(codec: *mut avifCodec) {
     if (*codecInternal(codec)).hasPicture != 0 {

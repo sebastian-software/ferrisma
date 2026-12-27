@@ -1126,6 +1126,23 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-26 — The decoder is a Rust type. `avifDecoder`, `avifIO`, `avifDiagnostics` and the
+  C functions around them (`read.rs`, `io.rs`, `raw_diag.rs`) are gone, and
+  `src/decoder.rs`, `src/input.rs`, `src/items.rs`, `src/tracks.rs`, `src/tiles.rs` and
+  `src/diag.rs` forbid `unsafe`. `safe::Decoder` has no `unsafe` either. Its functions, results
+  and messages are the same.
+  In C, samples point into buffers of the reader or of an item, and comments say how long
+  these stay valid. Now a file in memory is borrowed for the lifetime `'io`, and data from an
+  `IoSource` is copied once into memory that items, samples and codecs share. A codec keeps
+  its share of all data that it has decoded, because dav1d and libaom can still point to it.
+  C allocates the whole size of an item before it reads the first byte. The port only
+  allocates what the source has returned, because a file can claim any size.
+  A panic in an `IoSource` unwinds through the decoder. Before, the C functions made it
+  necessary to catch it and to raise it again.
+  `unsafe` remains where a codec decodes a sample (`Codec::decode`): the planes that it
+  returns are only valid until the next one.
+  The time to parse a file is the same or up to 12 % less for four files of libavif's tests
+  on an Apple M1 Ultra, and the time to decode them did not change beyond the noise.
 - 2026-12-26 — The conversion between RGB and YUV is safe Rust. `reformat.c` and `alpha.c`
   are now `src/reformat.rs` (the matrices and scales that both directions share),
   `src/yuv_to_rgb.rs`, `src/rgb_to_yuv.rs`, `src/alpha.rs`, and `src/rgb.rs` with the

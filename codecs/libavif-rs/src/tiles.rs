@@ -14,7 +14,7 @@ use core::ops::Range;
 
 use crate::codec::Codec;
 use crate::image::Image;
-use crate::input::Sample;
+use crate::input::{Extent, Sample};
 use crate::types::*;
 use crate::utils::push;
 
@@ -63,7 +63,7 @@ impl TileInfo {
     }
 }
 
-pub(crate) struct Tile {
+pub(crate) struct Tile<'io> {
     pub category: avifItemCategory,
     pub codec_type: avifCodecType,
     /// The size according to the container. The coded size can be another one.
@@ -72,13 +72,13 @@ pub(crate) struct Tile {
     pub operating_point: u8,
     /// Whether the codec has to return all layers
     pub all_layers: bool,
-    pub samples: Vec<Sample>,
+    pub samples: Vec<Sample<'io>>,
     pub image: Image,
     /// The position in the list of all codecs, because tiles can share one
     codec: Option<usize>,
 }
 
-impl Tile {
+impl Tile<'_> {
     pub fn new(
         category: avifItemCategory,
         codec_type: avifCodecType,
@@ -104,27 +104,27 @@ const CATEGORY_COUNT: usize = AVIF_ITEM_CATEGORY_COUNT as usize;
 
 /// All tiles of a decoder.
 #[derive(Default)]
-pub(crate) struct Tiles {
-    // The codecs have pointers to the data of the samples.
-    codecs: Vec<Codec>,
-    /// The tiles, ordered by category
-    pub list: Vec<Tile>,
+pub(crate) struct Tiles<'io> {
+    /// The tiles, ordered by category. Their images can have planes of the codecs, so they are
+    /// dropped first.
+    pub list: Vec<Tile<'io>>,
+    codecs: Vec<Codec<'io>>,
     pub infos: [TileInfo; CATEGORY_COUNT],
 }
 
-impl Tiles {
+impl<'io> Tiles<'io> {
     pub fn info(&mut self, category: avifItemCategory) -> &mut TileInfo {
         &mut self.infos[category as usize]
     }
 
-    pub fn push(&mut self, tile: Tile) -> Result<&mut Tile, avifResult> {
+    pub fn push(&mut self, tile: Tile<'io>) -> Result<&mut Tile<'io>, avifResult> {
         push(&mut self.list, tile)
     }
 
     /// Destroys the tiles. This keeps the positions that they had.
     pub fn clear(&mut self) {
-        self.codecs.clear();
         self.list.clear();
+        self.codecs.clear();
         for info in &mut self.infos {
             *info = TileInfo {
                 first_tile: info.first_tile,
@@ -176,7 +176,7 @@ impl Tiles {
     pub fn create_codecs(
         &mut self,
         is_shared: bool,
-        mut create: impl FnMut(&Tile) -> Result<Codec, avifResult>,
+        mut create: impl FnMut(&Tile) -> Result<Codec<'io>, avifResult>,
     ) -> Result<(), avifResult> {
         self.reset_codecs();
         for tile in &mut self.list {
@@ -190,18 +190,21 @@ impl Tiles {
 
     /// Gives a tile that has no codec its own.
     #[cfg(test)]
-    pub fn attach_codec(&mut self, tile: usize, codec: Codec) {
+    pub fn attach_codec(&mut self, tile: usize, codec: Codec<'io>) {
         self.codecs.push(codec);
         self.list[tile].codec = Some(self.codecs.len() - 1);
     }
 
     /// The codec of a tile, if there is this tile and it has one.
-    pub fn codec(&self, tile: usize) -> Option<&Codec> {
+    pub fn codec(&self, tile: usize) -> Option<&Codec<'io>> {
         self.codecs.get(self.list.get(tile)?.codec?)
     }
 
     /// A tile and its codec.
-    pub fn tile_with_codec(&mut self, tile: usize) -> Result<(&mut Tile, &mut Codec), avifResult> {
+    pub fn tile_with_codec(
+        &mut self,
+        tile: usize,
+    ) -> Result<(&mut Tile<'io>, &mut Codec<'io>), avifResult> {
         let tile = self.list.get_mut(tile);
         tile.and_then(|tile| {
             let codec = self.codecs.get_mut(tile.codec?)?;
@@ -236,10 +239,12 @@ impl Tiles {
 
     /// The last frame up to `frame` with which the decoder can start.
     pub fn nearest_keyframe(&self, frame: u32) -> u32 {
-        (1..=frame)
+        let frame_counts = self.list.iter().map(|tile| tile.samples.len());
+        let last = frame_counts.min().unwrap_or(0).saturating_sub(1);
+        (1..=last.min(frame as usize))
             .rev()
-            .find(|&frame| self.is_keyframe(frame as usize))
-            .unwrap_or(0)
+            .find(|&frame| self.is_keyframe(frame))
+            .unwrap_or(0) as u32
     }
 }
 
@@ -248,8 +253,8 @@ pub(crate) fn is_alpha(category: avifItemCategory) -> bool {
 }
 
 /// The smallest extent with two others. An extent without bytes has no position.
-pub(crate) fn merge_extents(a: avifExtent, b: avifExtent) -> Result<avifExtent, avifResult> {
-    let end = |extent: &avifExtent| {
+pub(crate) fn merge_extents(a: Extent, b: Extent) -> Result<Extent, avifResult> {
+    let end = |extent: &Extent| {
         extent
             .offset
             .checked_add(extent.size as u64)
@@ -264,7 +269,7 @@ pub(crate) fn merge_extents(a: avifExtent, b: avifExtent) -> Result<avifExtent, 
     }
     let offset = a.offset.min(b.offset);
     let size = usize::try_from(end - offset).map_err(|_| AVIF_RESULT_BMFF_PARSE_FAILED)?;
-    Ok(avifExtent { offset, size })
+    Ok(Extent { offset, size })
 }
 
 #[cfg(test)]
@@ -272,7 +277,7 @@ mod tests {
     use super::*;
 
     /// Tiles with one sample for each value, which says whether it is a sync sample.
-    fn tiles(list: &[(avifItemCategory, &[bool])]) -> Tiles {
+    fn tiles(list: &[(avifItemCategory, &[bool])]) -> Tiles<'static> {
         let mut tiles = Tiles::default();
         for &(category, samples) in list {
             let mut tile = Tile::new(category, AVIF_CODEC_TYPE_AV1, 64, 64, 0).unwrap();
@@ -348,7 +353,7 @@ mod tests {
     #[test]
     fn a_merged_extent_has_the_bytes_between_the_parts() {
         let merge = |a: (u64, usize), b: (u64, usize)| {
-            let [a, b] = [a, b].map(|(offset, size)| avifExtent { offset, size });
+            let [a, b] = [a, b].map(|(offset, size)| Extent { offset, size });
             merge_extents(a, b).map(|extent| (extent.offset, extent.size))
         };
         assert_eq!(merge((10, 5), (30, 2)), Ok((10, 22)));

@@ -862,11 +862,14 @@ Since 2026-12-26 the plane view is `avif::safe::Plane` in libavif, and
 `ferrisma-avif-read` forbids `unsafe`, so the test moved with the view. It covers
 the rows of `Plane`; the conversion to RGB only sees slices of these rows. The tests of
 the image check the planes of a codec, which have such padding too, and `safe::rows`
-converts RGB to YUV:
+converts RGB to YUV. The decoder is Rust code too: `decode::` and
+`encoder::` read files and join grids with a codec that returns fixed samples, and
+`input::` covers the data that samples and codecs share:
 
 ```sh
 MIRIFLAGS=-Zmiri-recursive-validation \
-  cargo miri test -p ferrisma-libavif --lib -- plane:: image:: safe::rows
+  cargo miri test -p ferrisma-libavif --lib -- \
+  plane:: image:: safe::rows safe::resource decode:: input:: encoder::
 ```
 
 ### Sanitizers and what has not run

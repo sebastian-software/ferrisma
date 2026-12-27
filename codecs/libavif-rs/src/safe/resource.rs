@@ -5,17 +5,18 @@
 
 use super::Resource;
 use crate::codec::Codec;
+use crate::decoder::Decoder;
 use crate::types::*;
 
 /// The resource that a decoder lacked, directly after it returned `result`.
-pub(super) fn missing_for_decoding(decoder: &avifDecoder, result: avifResult) -> Option<Resource> {
+pub(super) fn missing_for_decoding(decoder: &Decoder, result: avifResult) -> Option<Resource> {
     let category = match result {
         AVIF_RESULT_OUT_OF_MEMORY => return Some(Resource::Memory),
         AVIF_RESULT_DECODE_COLOR_FAILED => AVIF_ITEM_COLOR,
         AVIF_RESULT_DECODE_ALPHA_FAILED => AVIF_ITEM_ALPHA,
         _ => return None,
     };
-    let message = super::read_diagnostics_buf(&decoder.diag.error).unwrap_or_default();
+    let message = decoder.diag.message().unwrap_or_default();
     if message.starts_with("Allocation of YUV planes failed:")
         || message.starts_with("Allocation of alpha plane failed:")
         || message == "ScalePlane() failed (1)"
@@ -24,8 +25,7 @@ pub(super) fn missing_for_decoding(decoder: &avifDecoder, result: avifResult) ->
     {
         return Some(Resource::Memory);
     }
-    // SAFETY: the decoder owns its data, or has none.
-    let tiles = &unsafe { decoder.data.as_ref() }?.tiles;
+    let tiles = &decoder.data.as_ref()?.tiles;
     let info = &tiles.infos[category as usize];
     let codec = tiles.codec(info.first_tile + info.decoded_tile_count)?;
     match codec.kind() {
@@ -85,7 +85,6 @@ unsafe fn aom_is_out_of_memory(codec: &Codec) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::c_char;
     use std::ptr::NonNull;
 
     use super::super::{CodecChoice, Decoder};
@@ -110,24 +109,18 @@ mod tests {
         codec: *mut avifCodec,
         kind: avifCodecChoice,
     ) {
-        // SAFETY: nothing else has the decoder or the codec.
-        unsafe {
-            let tiles = &mut (*decoder.raw.as_mut().data).tiles;
-            let position = tiles.info(category).first_tile;
-            assert!(tiles.codec(position).is_none());
-            let codec = Codec::from_raw(NonNull::new(codec).unwrap(), kind);
-            tiles.attach_codec(position, codec);
-        }
+        let tiles = &mut decoder.inner.data.as_mut().unwrap().tiles;
+        let position = tiles.info(category).first_tile;
+        assert!(tiles.codec(position).is_none());
+        // SAFETY: nothing else has the codec.
+        let codec = unsafe { Codec::from_raw(NonNull::new(codec).unwrap(), kind) };
+        tiles.attach_codec(position, codec);
     }
 
     fn missing(decoder: &mut Decoder, message: &str, result: avifResult) -> Option<Resource> {
-        // SAFETY: the decoder is valid.
-        let raw = unsafe { decoder.raw.as_mut() };
-        raw.diag.error.fill(0);
-        for (to, from) in raw.diag.error.iter_mut().zip(message.bytes()) {
-            *to = from as c_char;
-        }
-        missing_for_decoding(raw, result)
+        decoder.inner.diag.clear();
+        decoder.inner.diag.report(message);
+        missing_for_decoding(&decoder.inner, result)
     }
 
     #[test]
