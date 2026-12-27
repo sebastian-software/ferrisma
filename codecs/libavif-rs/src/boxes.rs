@@ -911,7 +911,7 @@ pub(crate) fn is_compatible_file(data: &[u8]) -> bool {
     let content = s
         .read_box_header_partial(true)
         .ok()
-        .filter(|header| &header.type_0 == b"ftyp" && header.isSizeZeroBox == AVIF_FALSE)
+        .filter(|header| &header.type_0 == b"ftyp" && !header.isSizeZeroBox)
         .and_then(|header| s.read(header.size).ok());
     content
         .and_then(|content| file_type(content, &mut Diagnostics::default()).ok())
@@ -952,7 +952,7 @@ pub(crate) mod tests {
         is_track: bool,
     ) -> Result<Property, avifResult> {
         let header = avifBoxHeader {
-            isSizeZeroBox: AVIF_FALSE,
+            isSizeZeroBox: false,
             size: content.len(),
             type_0: *box_type,
         };

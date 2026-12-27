@@ -67,7 +67,7 @@ impl Write for Text<'_> {
 mod tests {
     use super::*;
     use crate::boxes;
-    use crate::types::{avifBoxHeader, AVIF_FALSE};
+    use crate::types::avifBoxHeader;
 
     #[test]
     fn diagnostics_keep_the_first_message() {
@@ -88,7 +88,7 @@ mod tests {
         let property = |box_type: &[u8; 4], content: &[u8]| {
             let mut diag = Diagnostics::default();
             let header = avifBoxHeader {
-                isSizeZeroBox: AVIF_FALSE,
+                isSizeZeroBox: false,
                 size: content.len(),
                 type_0: *box_type,
             };

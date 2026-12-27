@@ -413,6 +413,9 @@ enum Action {
     SetSource(usize),
 }
 
+/// The message about a codec that has no image and no message
+const NO_NEXT_IMAGE: &str = "tile->codec->getNextImage() failed";
+
 struct Both<'a> {
     original: Original,
     port: Port<'a>,
@@ -424,6 +427,10 @@ struct Both<'a> {
     /// none at all if it had to start with another image, and otherwise none of the color
     /// that its codec could not decode.
     freed: [bool; 4],
+    /// Whether the original can return the last alpha image again, because a sample has none.
+    /// libaom may already have reused or freed the memory of that image, so the port returns
+    /// an error. This needs libaom and a file with errors.
+    reuses_alpha: bool,
 }
 
 impl<'a> Both<'a> {
@@ -434,6 +441,7 @@ impl<'a> Both<'a> {
             incremental: settings.incremental,
             ended: false,
             freed: [false; 4],
+            reuses_alpha: false,
         }
     }
 
@@ -450,9 +458,14 @@ impl<'a> Both<'a> {
             let reader = io::Error::from(READ_ERROR).to_string();
             message.take_if(|message| *message == reader);
         }
+        let decodes = matches!(action, Action::Next | Action::Nth(_));
+        let no_alpha = (AVIF_RESULT_DECODE_ALPHA_FAILED, Some(NO_NEXT_IMAGE.into()));
+        if self.reuses_alpha && decodes && expected.is_ok() && actual == Err(no_alpha) {
+            self.ended = true;
+            return AVIF_RESULT_DECODE_ALPHA_FAILED;
+        }
         assert_eq!(expected, actual, "{action:?}");
         assert_eq!(self.original.state(), self.port.state(), "{action:?}");
-        let decodes = matches!(action, Action::Next | Action::Nth(_));
         let original_has_image = !self.original.get().image.is_null();
         let port_has_image = self.port.0.image().is_some();
         if decodes || result == AVIF_RESULT_OK {
@@ -754,6 +767,7 @@ fn files_with_errors_and_missing_parts() {
         } else {
             template.with_errors(random)
         };
+        let has_errors = bytes != template.bytes;
         let size = bytes.len();
         let mut file = complete_file(bytes);
         if random.once_in(3) {
@@ -781,6 +795,7 @@ fn files_with_errors_and_missing_parts() {
             file.available.set(file.available.get() + count);
         };
         let mut both = Both::new(&file, &settings);
+        both.reuses_alpha = has_errors && CODECS[settings.codec] == safe::CodecChoice::Aom;
         let mut result = both.run(Action::Parse);
         if result == AVIF_RESULT_WAITING_ON_IO {
             while result == AVIF_RESULT_WAITING_ON_IO {

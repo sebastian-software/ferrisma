@@ -11,9 +11,9 @@
 #![warn(nonstandard_style, unused, unsafe_op_in_unsafe_fn, clippy::all)]
 
 use core::ops::Deref;
-use core::ptr::{self, NonNull};
 
 use crate::boxes::{copy_bytes, Nclx, Properties};
+use crate::codec::{CodecImage, CodecPlane};
 use crate::exif;
 use crate::mem::zeroed_vec;
 use crate::plane::{Channel, Plane, SamplesMut};
@@ -52,7 +52,7 @@ enum PlaneBuffer {
     /// The samples of an image with more than 8 bits, without padding
     U16(Vec<u16>),
     /// Memory of a codec, see [`Image::set_codec_planes`]
-    Codec { data: NonNull<u8>, row_bytes: u32 },
+    Codec(CodecPlane),
 }
 
 pub(crate) struct Image {
@@ -103,62 +103,6 @@ impl Header {
             self.height.div_ceil(1 << shift_y),
         )
     }
-
-    /// The image for the functions that are still translated C, without planes.
-    pub fn as_c(&self) -> avifImage {
-        avifImage {
-            width: self.width,
-            height: self.height,
-            depth: self.depth,
-            yuvFormat: self.format,
-            yuvRange: self.color.range,
-            yuvChromaSamplePosition: self.chroma_sample_position,
-            alphaPremultiplied: self.is_premultiplied.into(),
-            colorPrimaries: self.color.primaries,
-            transferCharacteristics: self.color.transfer,
-            matrixCoefficients: self.color.matrix,
-            ..avifImage::EMPTY
-        }
-    }
-}
-
-impl avifImage {
-    pub const EMPTY: Self = Self {
-        width: 0,
-        height: 0,
-        depth: 0,
-        yuvFormat: AVIF_PIXEL_FORMAT_NONE,
-        yuvRange: AVIF_RANGE_FULL,
-        yuvChromaSamplePosition: AVIF_CHROMA_SAMPLE_POSITION_UNKNOWN,
-        yuvPlanes: [ptr::null_mut(); 3],
-        yuvRowBytes: [0; 3],
-        alphaPlane: ptr::null_mut(),
-        alphaRowBytes: 0,
-        alphaPremultiplied: AVIF_FALSE,
-        colorPrimaries: AVIF_COLOR_PRIMARIES_UNSPECIFIED,
-        transferCharacteristics: AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED,
-        matrixCoefficients: AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED,
-    };
-
-    fn set_plane(&mut self, channel: Channel, data: *mut u8, row_bytes: u32) {
-        match channel {
-            Channel::A => (self.alphaPlane, self.alphaRowBytes) = (data, row_bytes),
-            _ => {
-                self.yuvPlanes[channel as usize] = data;
-                self.yuvRowBytes[channel as usize] = row_bytes;
-            }
-        }
-    }
-
-    fn plane(&self, channel: Channel) -> (*mut u8, u32) {
-        match channel {
-            Channel::A => (self.alphaPlane, self.alphaRowBytes),
-            _ => (
-                self.yuvPlanes[channel as usize],
-                self.yuvRowBytes[channel as usize],
-            ),
-        }
-    }
 }
 
 impl Transforms {
@@ -171,6 +115,10 @@ impl Transforms {
         }
     }
 }
+
+// SAFETY: the owned samples can move to another thread. For planes of a codec, the caller of
+// `Image::set_codec_planes` guarantees that nothing writes to them while an image has them.
+unsafe impl Send for PlaneBuffer {}
 
 impl PlaneBuffer {
     /// Samples that are zero.
@@ -206,7 +154,7 @@ impl PlaneBuffer {
         match self {
             Self::U8(samples) => Some(SamplesMut::U8(samples)),
             Self::U16(samples) => Some(SamplesMut::U16(samples)),
-            Self::Codec { .. } => None,
+            Self::Codec(_) => None,
         }
     }
 }
@@ -374,7 +322,7 @@ impl Image {
     pub fn row_bytes(&self, channel: Channel) -> u32 {
         match &self.planes[channel as usize] {
             None => 0,
-            Some(PlaneBuffer::Codec { row_bytes, .. }) => *row_bytes,
+            Some(PlaneBuffer::Codec(plane)) => plane.row_bytes,
             Some(_) => self.plane_size(channel).0 * self.sample_bytes() as u32,
         }
     }
@@ -383,7 +331,7 @@ impl Image {
         let data = match self.planes[channel as usize].as_ref()? {
             PlaneBuffer::U8(samples) => samples.as_ptr(),
             PlaneBuffer::U16(samples) => samples.as_ptr().cast(),
-            PlaneBuffer::Codec { data, .. } => data.as_ptr().cast_const(),
+            PlaneBuffer::Codec(plane) => plane.data.as_ptr().cast_const(),
         };
         // SAFETY: a plane has the size and the depth that the header says. Its samples have
         // values, and only `&mut self` changes them. For planes of a codec,
@@ -507,29 +455,23 @@ impl Image {
     ///
     /// # Safety
     ///
-    /// The planes must have the size, the depth and the format of `decoded`, and their samples
-    /// must have values. They must be valid and nothing may write to them until the image that
-    /// has them is dropped or loses them. This can be another image, because of
-    /// [`steal_planes`](Self::steal_planes).
-    pub unsafe fn set_codec_planes(&mut self, decoded: &avifImage, is_alpha: bool) {
-        self.set_layout(decoded.width, decoded.height, decoded.depth);
+    /// The planes must have the size, the depth and the format in the header, and their samples
+    /// must have values. An image with alpha has it in the first plane. They must be valid and
+    /// nothing may write to them until the image that has them is dropped or loses them. This
+    /// can be another image, because of [`steal_planes`](Self::steal_planes).
+    pub unsafe fn set_codec_planes(&mut self, decoded: &CodecImage, is_alpha: bool) {
+        let CodecImage { header, planes } = decoded;
+        self.set_layout(header.width, header.height, header.depth);
         self.free_planes(AVIF_PLANES_ALL);
-        if !is_alpha {
-            self.header.format = decoded.yuvFormat;
-            self.header.chroma_sample_position = decoded.yuvChromaSamplePosition;
-            self.header.color = Nclx {
-                primaries: decoded.colorPrimaries,
-                transfer: decoded.transferCharacteristics,
-                matrix: decoded.matrixCoefficients,
-                range: decoded.yuvRange,
-            };
+        if is_alpha {
+            self.planes[Channel::A as usize] = planes[0].map(PlaneBuffer::Codec);
+            return;
         }
-        for channel in Channel::ALL {
-            if (channel == Channel::A) == is_alpha {
-                let (data, row_bytes) = decoded.plane(channel);
-                self.planes[channel as usize] =
-                    NonNull::new(data).map(|data| PlaneBuffer::Codec { data, row_bytes });
-            }
+        self.header.format = header.format;
+        self.header.chroma_sample_position = header.chroma_sample_position;
+        self.header.color = header.color;
+        for (target, plane) in self.planes.iter_mut().zip(planes) {
+            *target = plane.map(PlaneBuffer::Codec);
         }
     }
 
@@ -605,7 +547,7 @@ impl Image {
     /// Replaces an alpha plane of a codec that has the limited range.
     pub fn expand_alpha_range(&mut self) -> Result<(), avifResult> {
         match self.planes[Channel::A as usize] {
-            Some(PlaneBuffer::Codec { .. }) => {}
+            Some(PlaneBuffer::Codec(_)) => {}
             Some(_) => return Err(AVIF_RESULT_NOT_IMPLEMENTED),
             None => return Err(INTERNAL_ERROR),
         }
@@ -623,22 +565,10 @@ impl Image {
                     *sample = expand(*sample);
                 }
             }
-            PlaneBuffer::Codec { .. } => return Err(INTERNAL_ERROR),
+            PlaneBuffer::Codec(_) => return Err(INTERNAL_ERROR),
         }
         self.planes[Channel::A as usize] = Some(full);
         Ok(())
-    }
-
-    /// The image for the functions that are still translated C. They may only read it.
-    pub fn as_c(&self) -> avifImage {
-        let mut image = self.header.as_c();
-        for channel in Channel::ALL {
-            if let Some(plane) = self.plane(channel) {
-                let row_bytes = plane.row_bytes() as u32;
-                image.set_plane(channel, plane.as_ptr().cast_mut(), row_bytes);
-            }
-        }
-        image
     }
 }
 
@@ -814,18 +744,20 @@ mod tests {
     #[test]
     fn planes_of_a_codec_can_be_replaced_by_own_ones() {
         use core::mem::MaybeUninit;
+        use core::ptr::NonNull;
 
         let mut rows = [MaybeUninit::<u16>::uninit(); 8];
         for (index, value) in [(0, 0), (1, 64), (2, 502), (4, 940), (5, 1023), (6, 65)] {
             rows[index].write(value);
         }
-        let mut decoded = avifImage {
-            width: 3,
-            height: 2,
-            depth: 10,
-            ..avifImage::EMPTY
+        let plane = CodecPlane {
+            data: NonNull::from(&mut rows).cast(),
+            row_bytes: 8,
         };
-        decoded.set_plane(Channel::A, rows.as_mut_ptr().cast(), 8);
+        let decoded = CodecImage {
+            header: *Image::new(3, 2, 10, AVIF_PIXEL_FORMAT_YUV400),
+            planes: [Some(plane), None, None],
+        };
         let mut image = Image::default();
         // SAFETY: there are two rows, and they are valid until the end of the test.
         unsafe { image.set_codec_planes(&decoded, true) };

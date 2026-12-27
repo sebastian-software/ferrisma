@@ -11,31 +11,18 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::codec::{can_encode, EncodedSample};
+use crate::codec::encoder_name;
 use crate::decoder::IoStats;
 use crate::diag::Diagnostics;
-use crate::encoder::{encode_error, Content, EncoderData, Item};
+use crate::encoder::{codec_error, encode_error, Content, EncoderData, FixedSettings, Item};
 use crate::image::Image;
 use crate::item_properties::{
     auxiliary_type, codec_configuration, write_track_properties, ItemProperties,
 };
-use crate::rawdata::GrowableBuffer;
 use crate::stream::Writer;
 use crate::tiles::is_alpha;
 use crate::types::*;
 use crate::utils::{push, vec_with_capacity};
-
-type FileWriter<'a> = Writer<GrowableBuffer<'a>>;
-
-/// What the file needs of the settings in an [`avifEncoder`].
-pub(crate) struct FileSettings {
-    codec_choice: avifCodecChoice,
-    extra_layer_count: u32,
-    timescale: u64,
-    repetition_count: i32,
-    creation_time: u64,
-    modification_time: u64,
-}
 
 /// The seconds between the epoch of the files, 1904, and that of Unix.
 const SECONDS_TO_UNIX_EPOCH: u64 = 2_082_844_800;
@@ -48,42 +35,14 @@ const UNITY_MATRIX: [u32; 9] = [
     0, 0, 0x4000_0000,
 ];
 
-impl FileSettings {
-    pub fn new(encoder: &avifEncoder) -> Self {
-        Self {
-            codec_choice: encoder.codecChoice,
-            extra_layer_count: encoder.extraLayerCount,
-            timescale: encoder.timescale,
-            repetition_count: encoder.repetitionCount,
-            creation_time: encoder.creationTime,
-            modification_time: encoder.modificationTime,
-        }
+/// The time in a new file, in seconds.
+fn current_time() -> u64 {
+    // Miri does not give a program the real time.
+    if cfg!(miri) {
+        return SECONDS_TO_UNIX_EPOCH;
     }
-
-    fn times(&self) -> Times {
-        let modification = match self.modification_time {
-            0 => {
-                let now = SystemTime::now().duration_since(UNIX_EPOCH);
-                now.map_or(0, |now| now.as_secs())
-            }
-            time => time,
-        };
-        let creation = match self.creation_time {
-            0 => modification,
-            time => time,
-        };
-        Times {
-            creation: creation.wrapping_add(SECONDS_TO_UNIX_EPOCH),
-            modification: modification.wrapping_add(SECONDS_TO_UNIX_EPOCH),
-        }
-    }
-}
-
-/// The times of the last changes, in seconds.
-#[derive(Clone, Copy)]
-struct Times {
-    creation: u64,
-    modification: u64,
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |now| now.as_secs()) + SECONDS_TO_UNIX_EPOCH
 }
 
 /// How wide the IDs and the number of the items are in some boxes.
@@ -109,7 +68,7 @@ impl IdFormat {
     }
 
     /// Writes an ID or a number of items.
-    fn write(self, w: &mut FileWriter, value: u32) -> Result<(), avifResult> {
+    fn write(self, w: &mut Writer, value: u32) -> Result<(), avifResult> {
         if self.is_large {
             w.write_u32(value)
         } else {
@@ -134,7 +93,7 @@ impl OffsetPlaces {
     }
 
     /// Writes an offset that is not known yet.
-    fn write(&mut self, w: &mut FileWriter, item: &Item) -> Result<(), avifResult> {
+    fn write(&mut self, w: &mut Writer, item: &Item) -> Result<(), avifResult> {
         push(self.of(item), w.offset)?;
         w.write_u32(0)
     }
@@ -143,15 +102,14 @@ impl OffsetPlaces {
 /// Ends the encoding and writes the file.
 pub(crate) fn finish(
     data: &mut EncoderData,
-    settings: &FileSettings,
+    settings: &FixedSettings,
     diag: &mut Diagnostics,
     statistics: &mut IoStats,
-    w: &mut FileWriter,
-) -> Result<(), avifResult> {
+) -> Result<Vec<u8>, avifResult> {
     if data.items.is_empty() {
         return Err(AVIF_RESULT_NO_CONTENT);
     }
-    if !can_encode(settings.codec_choice) {
+    if encoder_name(settings.codec_choice).is_none() {
         return Err(AVIF_RESULT_NO_CODEC_AVAILABLE);
     }
     finish_codecs(data, diag)?;
@@ -159,14 +117,15 @@ pub(crate) fn finish(
         item.configuration()?;
     }
 
-    let times = settings.times();
     // Sequences of layered images are not supported.
     let is_sequence = settings.extra_layer_count == 0 && data.durations.len() > 1;
     let mut places = OffsetPlaces::new(data.items.len())?;
+    let mut writer = Writer::new(Vec::new());
+    let w = &mut writer;
     write_file_type(w, data, is_sequence)?;
     write_meta(w, data, &mut places)?;
     if is_sequence {
-        write_movie(w, data, settings, times, &mut places)?;
+        write_movie(w, data, settings, &mut places)?;
     }
     let mut media_data = MediaData::default();
     let is_layered = settings.extra_layer_count > 0;
@@ -177,8 +136,8 @@ pub(crate) fn finish(
     statistics.color_obu_size = media_data.color_size;
     statistics.alpha_obu_size = media_data.alpha_size;
     result?;
-    w.finish();
-    Ok(())
+    writer.finish();
+    Ok(writer.buffer)
 }
 
 /// Gets the last samples from the codecs. There must be one for each image or layer.
@@ -187,10 +146,9 @@ fn finish_codecs(data: &mut EncoderData, diag: &mut Diagnostics) -> Result<(), a
         let Content::Image(image) = &mut item.content else {
             continue;
         };
-        if !image.codec.finish(diag, &mut image.output) {
-            return Err(encode_error(item.category));
-        }
-        let sample_count = image.output.samples().len();
+        let result = image.codec.finish(diag, &mut image.samples);
+        result.map_err(|error| codec_error(error, item.category))?;
+        let sample_count = image.samples.len();
         if sample_count != data.durations.len() {
             return Err(encode_error(item.category));
         }
@@ -207,7 +165,7 @@ fn finish_codecs(data: &mut EncoderData, diag: &mut Diagnostics) -> Result<(), a
 }
 
 fn write_file_type(
-    w: &mut FileWriter,
+    w: &mut Writer,
     data: &EncoderData,
     is_sequence: bool,
 ) -> Result<(), avifResult> {
@@ -216,8 +174,8 @@ fn write_file_type(
     // could have it too, but it is optional.
     let has_intra_sequence = is_sequence
         && data.items.iter().any(|item| {
-            let mut samples = item.samples();
-            samples.len() != 0 && samples.all(|sample| sample.is_sync)
+            let samples = item.samples();
+            !samples.is_empty() && samples.iter().all(|sample| sample.is_sync)
         });
     let profile = match (image.depth, image.format) {
         (8 | 10, AVIF_PIXEL_FORMAT_YUV420) => Some(b"MA1B"),
@@ -243,7 +201,7 @@ fn write_file_type(
 }
 
 fn write_meta(
-    w: &mut FileWriter,
+    w: &mut Writer,
     data: &EncoderData,
     places: &mut OffsetPlaces,
 ) -> Result<(), avifResult> {
@@ -264,7 +222,7 @@ fn write_meta(
     })
 }
 
-fn write_handler(w: &mut FileWriter, handler_type: &[u8; 4]) -> Result<(), avifResult> {
+fn write_handler(w: &mut Writer, handler_type: &[u8; 4]) -> Result<(), avifResult> {
     w.write_full_box(b"hdlr", (0, 0), |w| {
         w.write_u32(0)?; // pre_defined
         w.write(handler_type)?;
@@ -274,7 +232,7 @@ fn write_handler(w: &mut FileWriter, handler_type: &[u8; 4]) -> Result<(), avifR
 }
 
 fn write_item_locations(
-    w: &mut FileWriter,
+    w: &mut Writer,
     items: &[&Item],
     ids: IdFormat,
     places: &mut OffsetPlaces,
@@ -293,8 +251,9 @@ fn write_item_locations(
                 .coded_image()
                 .map_or(1, |image| image.extra_layer_count + 1);
             w.write_u16(layer_count as u16)?; // extent_count
-                                              // In a sequence, the item is the first image.
-            let mut samples = item.samples();
+
+            // In a sequence, the item is the first image.
+            let mut samples = item.samples().iter();
             for _ in 0..layer_count {
                 let size = match &item.content {
                     Content::Image(_) => samples.next().map_or(0, |sample| sample.data.len()),
@@ -308,7 +267,7 @@ fn write_item_locations(
     })
 }
 
-fn write_item_infos(w: &mut FileWriter, items: &[&Item], ids: IdFormat) -> Result<(), avifResult> {
+fn write_item_infos(w: &mut Writer, items: &[&Item], ids: IdFormat) -> Result<(), avifResult> {
     w.write_full_box(b"iinf", (ids.version(0, 1), 0), |w| {
         ids.write(w, items.len() as u32)?;
         for item in items {
@@ -327,11 +286,7 @@ fn write_item_infos(w: &mut FileWriter, items: &[&Item], ids: IdFormat) -> Resul
     })
 }
 
-fn write_item_references(
-    w: &mut FileWriter,
-    items: &[&Item],
-    ids: IdFormat,
-) -> Result<(), avifResult> {
+fn write_item_references(w: &mut Writer, items: &[&Item], ids: IdFormat) -> Result<(), avifResult> {
     if items.iter().all(|item| item.reference.is_none()) {
         return Ok(());
     }
@@ -350,7 +305,7 @@ fn write_item_references(
 }
 
 fn write_item_properties(
-    w: &mut FileWriter,
+    w: &mut Writer,
     data: &EncoderData,
     ids: IdFormat,
 ) -> Result<(), avifResult> {
@@ -405,16 +360,16 @@ impl Durations {
 }
 
 fn write_movie(
-    w: &mut FileWriter,
+    w: &mut Writer,
     data: &EncoderData,
-    settings: &FileSettings,
-    times: Times,
+    settings: &FixedSettings,
     places: &mut OffsetPlaces,
 ) -> Result<(), avifResult> {
     let durations = Durations::new(&data.durations, settings.repetition_count)?;
+    let time = current_time();
     w.write_box(b"moov", |w| {
         w.write_full_box(b"mvhd", (1, 0), |w| {
-            write_times(w, times)?;
+            write_times(w, time)?;
             w.write_u32(settings.timescale as u32)?;
             w.write_u64(durations.with_repetitions)?;
             w.write_u32(0x0001_0000)?; // rate
@@ -425,12 +380,12 @@ fn write_movie(
             w.write_u32(data.items.len() as u32) // next_track_ID
         })?;
         for item in &data.items {
-            if item.samples().len() != 0 {
+            if !item.samples().is_empty() {
                 let track = Track {
                     item,
                     data,
                     settings,
-                    times,
+                    time,
                     durations,
                 };
                 w.write_box(b"trak", |w| track.write(w, places))?;
@@ -440,12 +395,12 @@ fn write_movie(
     })
 }
 
-fn write_times(w: &mut FileWriter, times: Times) -> Result<(), avifResult> {
-    w.write_u64(times.creation)?;
-    w.write_u64(times.modification)
+fn write_times(w: &mut Writer, time: u64) -> Result<(), avifResult> {
+    w.write_u64(time)?; // creation_time
+    w.write_u64(time) // modification_time
 }
 
-fn write_matrix(w: &mut FileWriter) -> Result<(), avifResult> {
+fn write_matrix(w: &mut Writer) -> Result<(), avifResult> {
     UNITY_MATRIX
         .iter()
         .try_for_each(|value| w.write_u32(*value))
@@ -455,8 +410,8 @@ fn write_matrix(w: &mut FileWriter) -> Result<(), avifResult> {
 struct Track<'a> {
     item: &'a Item,
     data: &'a EncoderData,
-    settings: &'a FileSettings,
-    times: Times,
+    settings: &'a FixedSettings,
+    time: u64,
     durations: Durations,
 }
 
@@ -465,7 +420,7 @@ impl Track<'_> {
         &self.data.metadata
     }
 
-    fn write(&self, w: &mut FileWriter, places: &mut OffsetPlaces) -> Result<(), avifResult> {
+    fn write(&self, w: &mut Writer, places: &mut OffsetPlaces) -> Result<(), avifResult> {
         let is_alpha = self.item.category == AVIF_ITEM_ALPHA;
         let is_repeated = self.settings.repetition_count != 0;
         w.write_full_box(b"tkhd", (1, 1), |w| self.write_header(w))?;
@@ -488,7 +443,7 @@ impl Track<'_> {
         }
         w.write_box(b"mdia", |w| {
             w.write_full_box(b"mdhd", (1, 0), |w| {
-                write_times(w, self.times)?;
+                write_times(w, self.time)?;
                 w.write_u32(self.settings.timescale as u32)?;
                 w.write_u64(self.durations.once)?;
                 w.write_u16(21956)?; // language: und
@@ -500,7 +455,8 @@ impl Track<'_> {
                 w.write_box(b"dinf", |w| {
                     w.write_full_box(b"dref", (0, 0), |w| {
                         w.write_u32(1)?; // entry_count
-                                         // The flag says that the samples are in the same file.
+
+                        // The flag says that the samples are in the same file.
                         w.write_full_box(b"url ", (0, 1), |_| Ok(()))
                     })
                 })?;
@@ -509,9 +465,9 @@ impl Track<'_> {
         })
     }
 
-    fn write_header(&self, w: &mut FileWriter) -> Result<(), avifResult> {
+    fn write_header(&self, w: &mut Writer) -> Result<(), avifResult> {
         let (width, height) = self.image().size();
-        write_times(w, self.times)?;
+        write_times(w, self.time)?;
         w.write_u32(self.item.id)?; // track_ID
         w.write_u32(0)?; // reserved
         w.write_u64(self.durations.with_repetitions)?;
@@ -523,7 +479,7 @@ impl Track<'_> {
     }
 
     /// The items without a reference here belong to the whole track.
-    fn write_meta(&self, w: &mut FileWriter, places: &mut OffsetPlaces) -> Result<(), avifResult> {
+    fn write_meta(&self, w: &mut Writer, places: &mut OffsetPlaces) -> Result<(), avifResult> {
         let mut items = vec_with_capacity(self.data.items.len())?;
         let all_items = self.data.items.iter();
         items.extend(all_items.filter(|item| item.coded_image().is_none()));
@@ -540,7 +496,7 @@ impl Track<'_> {
 
     fn write_sample_table(
         &self,
-        w: &mut FileWriter,
+        w: &mut Writer,
         places: &mut OffsetPlaces,
     ) -> Result<(), avifResult> {
         let samples = self.item.samples();
@@ -568,7 +524,7 @@ impl Track<'_> {
         w.write_full_box(b"stsz", (0, 0), |w| {
             w.write_u32(0)?; // sample_size
             w.write_u32(sample_count)?;
-            let mut sizes = samples.clone().map(|sample| sample.data.len() as u32);
+            let mut sizes = samples.iter().map(|sample| sample.data.len() as u32);
             sizes.try_for_each(|size| w.write_u32(size))
         })?;
         w.write_full_box(b"stco", (0, 0), |w| {
@@ -576,7 +532,7 @@ impl Track<'_> {
             places.write(w, self.item)
         })?;
         // Without this box, all samples are sync samples.
-        if samples.clone().any(|sample| !sample.is_sync) {
+        if samples.iter().any(|sample| !sample.is_sync) {
             let numbers = (1..)
                 .zip(samples)
                 .filter(|(_, sample)| sample.is_sync)
@@ -589,7 +545,7 @@ impl Track<'_> {
         Ok(())
     }
 
-    fn write_sample_entry(&self, w: &mut FileWriter) -> Result<(), avifResult> {
+    fn write_sample_entry(&self, w: &mut Writer) -> Result<(), avifResult> {
         const COMPRESSOR_NAME: &[u8] = b"\x0aAOM Coding";
 
         let (width, height) = self.image().size();
@@ -659,7 +615,7 @@ impl Pass {
 impl MediaData {
     fn write(
         &mut self,
-        w: &mut FileWriter,
+        w: &mut Writer,
         items: &[Item],
         is_layered: bool,
         places: &mut OffsetPlaces,
@@ -679,7 +635,7 @@ impl MediaData {
                             offset
                         }
                     },
-                    Content::Image(_) if samples.len() == 0 => continue,
+                    Content::Image(_) if samples.is_empty() => continue,
                     Content::Image(_) if is_layered => {
                         if samples.len() != places.of(item).len() {
                             return Err(AVIF_RESULT_INTERNAL_ERROR);
@@ -703,21 +659,17 @@ impl MediaData {
     }
 
     /// Writes all samples of an item one after the other, and returns the offset of the first.
-    fn write_samples(&mut self, w: &mut FileWriter, item: &Item) -> Result<usize, avifResult> {
+    fn write_samples(&mut self, w: &mut Writer, item: &Item) -> Result<usize, avifResult> {
         let samples = item.samples();
-        if samples.len() == 1 {
-            // More samples would not be next to each other.
-            let same = samples
-                .clone()
-                .next()
-                .map(|sample| self.find(w, sample.data));
-            if let Some(offset) = same.flatten() {
+        // More than one sample would not be next to each other.
+        if let [sample] = samples {
+            if let Some(offset) = self.find(w, &sample.data) {
                 return Ok(offset);
             }
         }
         let offset = w.offset;
         for sample in samples {
-            w.write(sample.data)?;
+            w.write(&sample.data)?;
             if is_alpha(item.category) {
                 self.alpha_size += sample.data.len();
             } else {
@@ -730,7 +682,7 @@ impl MediaData {
     /// Writes the first layers of alpha and color, then the second ones, and so on.
     fn write_layers(
         &mut self,
-        w: &mut FileWriter,
+        w: &mut Writer,
         alpha: &[&Item],
         color: &[&Item],
         places: &mut OffsetPlaces,
@@ -744,9 +696,10 @@ impl MediaData {
                     let Some(item) = items.get(index) else {
                         continue;
                     };
-                    let Some(EncodedSample { data, .. }) = item.samples().nth(layer) else {
+                    let Some(sample) = item.samples().get(layer) else {
                         continue;
                     };
+                    let data = &sample.data;
                     let offset = match find(w, self.start, data) {
                         Some(offset) => offset,
                         None => {
@@ -766,14 +719,14 @@ impl MediaData {
         Ok(())
     }
 
-    fn find(&self, w: &FileWriter, data: &[u8]) -> Option<usize> {
+    fn find(&self, w: &Writer, data: &[u8]) -> Option<usize> {
         find(w, self.start, data)
     }
 }
 
 /// The offset of the same data in the file, not before `start`. So equal images need the space
 /// only once.
-fn find(w: &FileWriter, start: usize, data: &[u8]) -> Option<usize> {
+fn find(w: &Writer, start: usize, data: &[u8]) -> Option<usize> {
     if data.is_empty() {
         return Some(start);
     }

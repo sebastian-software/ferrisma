@@ -98,8 +98,8 @@ candidate remains.
 `avif::safe` (`src/safe.rs`) is the interface of the package:
 
 - **RAII ownership**: `Image` (owns its planes and metadata), `ImageRef<'_>`, `RgbImage<'_>`
-  (owns its pixels, or borrows a checked `&[u8]`, `&mut [u8]`, `&[u16]` or `&mut [u16]`), `RwData` (`avifRWData`), `Decoder<'io>`,
-  and single-use `Encoder` (`avifEncoder`).
+  (owns its pixels, or borrows a checked `&[u8]`, `&mut [u8]`, `&[u16]` or `&mut [u16]`), `Decoder<'io>`,
+  and single-use `Encoder`, which returns the file as a `Vec<u8>`.
 - **Typed errors with diagnostics**: `Error` (`#[non_exhaustive]`) carries a
   typed `ErrorCode`, raw `avifResult`, and the message that the decoder or the
   encoder has for the error.
@@ -122,11 +122,11 @@ integration suite.
 
 At least one of `codec-aom-encode` or `codec-aom-decode` must be enabled (disabling both fails at compile time, matching upstream `avif.c`). `dav1d` and SharpYUV remain enabled in the base generated configuration.
 
-| AOM configuration | Cargo flags | `avifCodecName(AOM, CAN_ENCODE)` | `avifCodecName(AOM, CAN_DECODE)` | `avifCodecVersions` tag |
+| AOM configuration | Cargo flags | `CodecChoice::Aom.encode_name()` | `CodecChoice::Aom.decode_name()` | `codec_versions()` tag |
 | --- | --- | --- | --- | --- |
-| Combined (default) | *(default)* | `"aom"` | `"aom"` | `aom [enc/dec]:...` |
-| Encode-only | `--no-default-features --features codec-aom-encode` | `"aom"` | `NULL` (`NoCodecAvailable`) | `aom [enc]:...` |
-| Decode-only | `--no-default-features --features codec-aom-decode` | `NULL` (`NoCodecAvailable`) | `"aom"` | `aom [dec]:...` |
+| Combined (default) | *(default)* | `Some("aom")` | `Some("aom")` | `aom [enc/dec]:...` |
+| Encode-only | `--no-default-features --features codec-aom-encode` | `Some("aom")` | `None` (`NoCodecAvailable`) | `aom [enc]:...` |
+| Decode-only | `--no-default-features --features codec-aom-decode` | `None` (`NoCodecAvailable`) | `Some("aom")` | `aom [dec]:...` |
 
 Validate all three AOM configurations with `tests/aom_feature_configs.rs`:
 

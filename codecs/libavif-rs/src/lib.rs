@@ -1,7 +1,6 @@
 //! Rust port of libavif. The interface is [`safe`]: owned values, lifetime-checked
-//! I/O, and typed errors. The other modules are private. Some of them are still
-//! close to the C source: they share the C structs in `types`, and the caller
-//! keeps the obligations of the original for pointers and allocations.
+//! I/O, and typed errors. The other modules are private. `types` has
+//! the constants and small structs of the C headers.
 //!
 //! All supported targets compile the same owned Rust tree
 //! (issue #627). The translated libavif C units use Release (`-DNDEBUG`) C
@@ -90,7 +89,6 @@ mod mem;
 mod obu;
 mod payloads;
 mod plane;
-mod rawdata;
 mod reformat;
 mod reformat_libsharpyuv;
 mod rgb;
@@ -101,7 +99,6 @@ mod tiles;
 mod tracks;
 mod types;
 mod utils;
-mod write;
 mod yuv_to_rgb;
 
 #[warn(
