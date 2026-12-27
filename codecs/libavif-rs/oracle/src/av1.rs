@@ -2,9 +2,14 @@
 
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::fmt::Debug;
+use std::mem::MaybeUninit;
 use std::ptr::NonNull;
 use std::slice;
 use std::sync::{Mutex, PoisonError};
+
+use ::dav1d::types::{
+    Dav1dContentLightLevel, Dav1dFrameHeader, Dav1dMasteringDisplay, Dav1dSequenceHeader,
+};
 
 use crate::Random;
 
@@ -81,7 +86,7 @@ impl Settings {
     }
 }
 
-/// Everything that dav1d returns with a picture. Its headers are the bytes of the structures.
+/// Everything that dav1d returns with a picture
 #[derive(Clone, Debug, PartialEq)]
 pub struct Picture {
     pub size: (c_int, c_int),
@@ -91,10 +96,10 @@ pub struct Picture {
     pub duration: i64,
     pub offset: i64,
     pub packet_size: usize,
-    pub sequence: Vec<u8>,
-    pub frame: Vec<u8>,
-    pub light: Option<Vec<u8>>,
-    pub mastering: Option<Vec<u8>>,
+    pub sequence: Dav1dSequenceHeader,
+    pub frame: Dav1dFrameHeader,
+    pub light: Option<Dav1dContentLightLevel>,
+    pub mastering: Option<Dav1dMasteringDisplay>,
     /// Country codes and payloads
     pub t35: Vec<([u8; 2], Vec<u8>)>,
     /// The rows without padding
@@ -181,7 +186,7 @@ unsafe fn planes(
     })
 }
 
-/// The bytes of a structure of C, or `None` without one.
+/// The bytes of some metadata, or `None` without any.
 ///
 /// # Safety
 ///
@@ -225,10 +230,11 @@ mod original {
         size: usize,
         planes: [*const c_void; 3],
         strides: [isize; 2],
-        sequence: *const c_void,
-        frame: *const c_void,
-        light: *const c_void,
-        mastering: *const c_void,
+        // The port has the same structures. `sizes` is a check for that.
+        sequence: *const Dav1dSequenceHeader,
+        frame: *const Dav1dFrameHeader,
+        light: *const Dav1dContentLightLevel,
+        mastering: *const Dav1dMasteringDisplay,
         t35_count: usize,
     }
 
@@ -257,7 +263,11 @@ mod original {
         fn oracle_dav1d_flush(decoder: *mut c_void);
         fn oracle_dav1d_events(decoder: *mut c_void) -> u32;
         fn oracle_dav1d_error_timestamp(decoder: *mut c_void) -> i64;
-        fn oracle_dav1d_parse_sequence(out: *mut c_void, bytes: *const u8, size: usize) -> c_int;
+        fn oracle_dav1d_parse_sequence(
+            out: *mut Dav1dSequenceHeader,
+            bytes: *const u8,
+            size: usize,
+        ) -> c_int;
         fn oracle_dav1d_sizes(sizes: *mut usize);
     }
 
@@ -274,17 +284,15 @@ mod original {
         unsafe { dav1d_set_cpu_flags_mask(mask) };
     }
 
-    pub fn parse_sequence(data: &[u8]) -> Result<Vec<u8>, c_int> {
-        // More than enough, and aligned
-        let mut header = vec![0_u64; 1024];
-        let size = sizes()[0];
-        assert!(size <= size_of_val(&header[..]));
-        let out = header.as_mut_ptr().cast();
+    pub fn parse_sequence(data: &[u8]) -> Result<Dav1dSequenceHeader, c_int> {
+        assert_eq!(sizes(), port::sizes());
+        let mut header = MaybeUninit::zeroed();
         // SAFETY: the header has enough space, and the data is valid.
-        let result = unsafe { oracle_dav1d_parse_sequence(out, data.as_ptr(), data.len()) };
+        let result =
+            unsafe { oracle_dav1d_parse_sequence(header.as_mut_ptr(), data.as_ptr(), data.len()) };
         match result {
-            // SAFETY: as above.
-            0 => Ok(unsafe { bytes(out, size) }.unwrap()),
+            // SAFETY: the fields are numbers, and all numbers are valid for them.
+            0 => Ok(unsafe { header.assume_init() }),
             error => Err(error),
         }
     }
@@ -352,7 +360,6 @@ mod original {
             if result != 0 {
                 return Err(result);
             }
-            let [sequence, frame, light, mastering] = sizes();
             let size = (view.width, view.height);
             let layout = view.layout as u32;
             // SAFETY: the pointers belong to the picture, which is released at the end.
@@ -370,10 +377,10 @@ mod original {
                     duration: view.duration,
                     offset: view.offset,
                     packet_size: view.size,
-                    sequence: bytes(view.sequence, sequence).unwrap(),
-                    frame: bytes(view.frame, frame).unwrap(),
-                    light: bytes(view.light, light),
-                    mastering: bytes(view.mastering, mastering),
+                    sequence: *view.sequence,
+                    frame: *view.frame,
+                    light: view.light.as_ref().copied(),
+                    mastering: view.mastering.as_ref().copied(),
                     t35: t35.collect(),
                     planes: planes(view.planes, view.strides, size, layout, view.depth),
                 };
@@ -446,12 +453,12 @@ mod port {
         unsafe { dav1d_set_cpu_flags_mask(mask) };
     }
 
-    pub fn parse_sequence(data: &[u8]) -> Result<Vec<u8>, c_int> {
-        // SAFETY: the header and the data are valid.
+    pub fn parse_sequence(data: &[u8]) -> Result<Dav1dSequenceHeader, c_int> {
+        // SAFETY: the header and the data are valid, and zeros are valid for the header.
         unsafe {
-            let mut header: Dav1dSequenceHeader = mem::zeroed();
+            let mut header = mem::zeroed();
             match dav1d_parse_sequence_header(&mut header, data.as_ptr(), data.len()) {
-                0 => Ok(bytes((&raw const header).cast(), size_of_val(&header)).unwrap()),
+                0 => Ok(header),
                 error => Err(error),
             }
         }
@@ -514,9 +521,7 @@ mod port {
                 copy.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
                 data.m.timestamp = timestamp;
                 let result = dav1d_send_data(self.context, &mut data);
-                if data.sz != 0 {
-                    dav1d_data_unref(&mut data);
-                }
+                dav1d_data_unref(&mut data);
                 result
             };
             match result {
@@ -534,7 +539,6 @@ mod port {
                 if result != 0 {
                     return Err(result);
                 }
-                let [sequence, frame, light, mastering] = sizes();
                 let size = (picture.p.w, picture.p.h);
                 let t35 = (0..picture.n_itut_t35).map(|index| {
                     let t35 = &*picture.itut_t35.add(index);
@@ -552,10 +556,10 @@ mod port {
                     duration: picture.m.duration,
                     offset: picture.m.offset,
                     packet_size: picture.m.size,
-                    sequence: bytes(picture.seq_hdr.cast_const().cast(), sequence).unwrap(),
-                    frame: bytes(picture.frame_hdr.cast_const().cast(), frame).unwrap(),
-                    light: bytes(picture.content_light.cast_const().cast(), light),
-                    mastering: bytes(picture.mastering_display.cast_const().cast(), mastering),
+                    sequence: *picture.seq_hdr,
+                    frame: *picture.frame_hdr,
+                    light: picture.content_light.as_ref().copied(),
+                    mastering: picture.mastering_display.as_ref().copied(),
                     t35: t35.collect(),
                     planes: planes(
                         picture.data.map(<*mut c_void>::cast_const),
@@ -616,7 +620,7 @@ mod port {
 }
 
 /// Restricts both to the features of the processor in `mask`. 0 leaves only the code without
-/// SIMD.
+/// SIMD, but the symbol decoder of the port also needs a build with `--cfg dav1d_portable`.
 pub fn set_cpu_mask(mask: u32) {
     original::set_cpu_mask(mask);
     port::set_cpu_mask(mask);
@@ -819,6 +823,7 @@ pub mod files {
                 split(&mut rest, size)
             })
         }
-        units(file).flat_map(units).flat_map(units).collect()
+        let packets = units(file).flat_map(units).flat_map(units);
+        packets.filter(|packet| !packet.is_empty()).collect()
     }
 }

@@ -105,6 +105,10 @@ const DAV1D_CONFIG: &str = "
 #define HAVE_POSIX_MEMALIGN 1
 #define HAVE_UNISTD_H 1
 #define HAVE_C11_GENERIC 1
+#if defined(__linux__)
+#define HAVE_DLSYM 1
+#define HAVE_PTHREAD_GETAFFINITY_NP 1
+#endif
 #if defined(__aarch64__)
 #define ARCH_AARCH64 1
 #elif defined(__x86_64__)

@@ -34,9 +34,9 @@ the streams that `python3 tools/import_dav1d.py --fetch` downloads:
 cargo test -p ferrisma-libavif-oracle --release --test dav1d -- --include-ignored
 ```
 
-`ORACLE_CPU_MASK=0` turns the port's SIMD off. `ORACLE_DAV1D` is the path of the
-`libdav1d.a` that `python3 tools/build_dav1d.py --asm` builds, to compare with the
-original's assembly.
+`ORACLE_CPU_MASK=0` together with `RUSTFLAGS='--cfg dav1d_portable'` turns the port's
+SIMD off. `ORACLE_DAV1D` is the path of the `libdav1d.a` that
+`python3 tools/build_dav1d.py --asm` builds, to compare with the original's assembly.
 
 A failure names its case; `ORACLE_CASE` runs only that one. Add cases there when
 you change what the library can do. AddressSanitizer checks the same tests with

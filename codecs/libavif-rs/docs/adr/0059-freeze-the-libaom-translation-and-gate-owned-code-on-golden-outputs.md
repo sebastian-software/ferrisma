@@ -1135,7 +1135,7 @@ Resolved:
   this repository with random settings, and are also damaged at random. The nightly run adds the
   932 streams of dav1d's own tests, with their settings and with random ones.
   `ORACLE_DAV1D` compares with a library that has the original's assembly, and
-  `ORACLE_CPU_MASK=0` turns the port's SIMD off.
+  `ORACLE_CPU_MASK=0` with `--cfg dav1d_portable` turns the port's SIMD off.
   Two differences come from the original itself. With several frames at once, the error of a
   broken frame can be `EINVAL` or `ENOMEM`, depending on the thread that finds it. And in this
   mode the original can wait forever after a damaged frame, and so can the port. So damaged

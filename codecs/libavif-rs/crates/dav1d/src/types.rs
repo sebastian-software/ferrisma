@@ -197,7 +197,28 @@ pub union Dav1dWarpedMotionParamsUnion {
     pub abcd: [i16; 4],
 }
 
-#[derive(Copy, Clone)]
+impl Dav1dWarpedMotionParamsUnion {
+    fn numbers(&self) -> [i16; 4] {
+        // SAFETY: both fields are the same four numbers.
+        unsafe { self.abcd }
+    }
+}
+
+impl core::fmt::Debug for Dav1dWarpedMotionParamsUnion {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        self.numbers().fmt(f)
+    }
+}
+
+impl PartialEq for Dav1dWarpedMotionParamsUnion {
+    fn eq(&self, other: &Self) -> bool {
+        self.numbers() == other.numbers()
+    }
+}
+
+impl Eq for Dav1dWarpedMotionParamsUnion {}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dWarpedMotionParams {
     pub type_0: Dav1dWarpedMotionType,
@@ -280,14 +301,14 @@ pub const DAV1D_CHR_UNKNOWN: Dav1dChromaSamplePosition = 0;
 pub const DAV1D_CHR_VERTICAL: Dav1dChromaSamplePosition = 1;
 pub const DAV1D_CHR_COLOCATED: Dav1dChromaSamplePosition = 2;
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dContentLightLevel {
     pub max_content_light_level: u16,
     pub max_frame_average_light_level: u16,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dMasteringDisplay {
     pub primaries: [[u16; 2]; 3],
@@ -305,7 +326,7 @@ pub struct Dav1dITUTT35 {
     pub payload: *mut u8,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dSequenceHeaderOperatingPoint {
     pub major_level: u8,
@@ -317,7 +338,7 @@ pub struct Dav1dSequenceHeaderOperatingPoint {
     pub display_model_param_present: u8,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dSequenceHeaderOperatingParameterInfo {
     pub decoder_buffer_delay: u32,
@@ -325,7 +346,7 @@ pub struct Dav1dSequenceHeaderOperatingParameterInfo {
     pub low_delay_mode: u8,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dSequenceHeader {
     pub profile: u8,
@@ -383,7 +404,7 @@ pub struct Dav1dSequenceHeader {
     pub operating_parameter_info: [Dav1dSequenceHeaderOperatingParameterInfo; 32],
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dSegmentationData {
     pub delta_q: i16,
@@ -396,7 +417,7 @@ pub struct Dav1dSegmentationData {
     pub globalmv: u8,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dSegmentationDataSet {
     pub d: [Dav1dSegmentationData; 8],
@@ -404,14 +425,14 @@ pub struct Dav1dSegmentationDataSet {
     pub last_active_segid: i8,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dLoopfilterModeRefDeltas {
     pub mode_delta: [i8; 2],
     pub ref_delta: [i8; 8],
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dFilmGrainData {
     pub seed: u32,
@@ -433,13 +454,13 @@ pub struct Dav1dFilmGrainData {
     pub clip_to_restricted_range: i32,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dFrameHeaderOperatingPoint {
     pub buffer_removal_time: u32,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dFrameHeaderDeltaLf {
     pub present: u8,
@@ -447,21 +468,21 @@ pub struct Dav1dFrameHeaderDeltaLf {
     pub multi: u8,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dFrameHeaderDeltaQ {
     pub present: u8,
     pub res_log2: u8,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dFrameHeaderRestoration {
     pub type_0: [Dav1dRestorationType; 3],
     pub unit_size: [u8; 2],
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dFrameHeaderCdef {
     pub damping: u8,
@@ -470,7 +491,7 @@ pub struct Dav1dFrameHeaderCdef {
     pub uv_strength: [u8; 8],
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dFrameHeaderLoopfilter {
     pub level_y: [u8; 2],
@@ -482,14 +503,14 @@ pub struct Dav1dFrameHeaderLoopfilter {
     pub sharpness: u8,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dFrameHeaderDelta {
     pub q: Dav1dFrameHeaderDeltaQ,
     pub lf: Dav1dFrameHeaderDeltaLf,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dFrameHeaderSegmentation {
     pub enabled: u8,
@@ -501,7 +522,7 @@ pub struct Dav1dFrameHeaderSegmentation {
     pub qidx: [u8; 8],
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dFrameHeaderQuant {
     pub yac: u8,
@@ -516,7 +537,7 @@ pub struct Dav1dFrameHeaderQuant {
     pub qm_v: u8,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dFrameHeaderTiling {
     pub uniform: u8,
@@ -534,14 +555,14 @@ pub struct Dav1dFrameHeaderTiling {
     pub update: u16,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dFrameHeaderSuperRes {
     pub width_scale_denominator: u8,
     pub enabled: u8,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dFrameHeaderFilmGrain {
     pub data: Dav1dFilmGrainData,
@@ -549,7 +570,7 @@ pub struct Dav1dFrameHeaderFilmGrain {
     pub update: u8,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dFrameHeader {
     pub film_grain: Dav1dFrameHeaderFilmGrain,

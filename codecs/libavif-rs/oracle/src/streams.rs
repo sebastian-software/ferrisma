@@ -115,7 +115,7 @@ fn media_data(mut file: &[u8]) -> &[u8] {
     }
 }
 
-/// Changes some bytes, or removes the end.
+/// Changes some bytes, or removes the end. No packet can be empty.
 pub fn damage(random: &mut Random, packets: &mut [Vec<u8>]) {
     for _ in 0..1 + random.below(3) {
         let packet = random.below(packets.len() as u32) as usize;

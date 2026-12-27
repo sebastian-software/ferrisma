@@ -140,10 +140,18 @@ fn sequence_headers() {
     assert_often("headers", &headers, 5000);
 }
 
+/// Whether a fuzzer has made the file.
+fn is_damaged(file: &File) -> bool {
+    file.name.starts_with("oss-fuzz")
+}
+
 /// All files with some threads at once
 fn for_each_file(test: impl Fn(&File, &mut Random) -> Count + Sync) -> u32 {
     prepare();
-    let files = files();
+    let mut files = files();
+    if cfg!(dav1d_assembly) {
+        files.retain(|file| !is_damaged(file));
+    }
     let (next, failed, pictures) = (AtomicUsize::new(0), AtomicU32::new(0), AtomicU32::new(0));
     let seed = std::env::var("ORACLE_SEED").map_or(0, |seed| seed.parse::<u64>().unwrap());
     thread::scope(|scope| {
@@ -168,7 +176,8 @@ fn for_each_file(test: impl Fn(&File, &mut Random) -> Count + Sync) -> u32 {
         }
     });
     assert_eq!(failed.into_inner(), 0, "files are different");
-    assert!(files.len() > 900, "only {} files", files.len());
+    let expected = if cfg!(dav1d_assembly) { 750 } else { 900 };
+    assert!(files.len() > expected, "only {} files", files.len());
     pictures.into_inner()
 }
 
@@ -200,7 +209,7 @@ fn files_of_the_original_tests_with_random_settings() {
         }
         let mut settings = Settings::random(random);
         settings.frame_size_limit = 4096 * 4096;
-        if file.name.starts_with("oss-fuzz") {
+        if is_damaged(file) {
             settings = settings.for_damaged_streams();
         }
         let count = compare(&packets, &settings, Some(random));

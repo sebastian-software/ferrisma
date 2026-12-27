@@ -34,7 +34,7 @@ typedef struct {
 
 static void write_log(void *cookie, const char *format, va_list arguments) {
     const OracleDecoder *decoder = cookie;
-    char message[256];
+    char message[256] = "";
     vsnprintf(message, sizeof(message), format, arguments);
     decoder->log(decoder->cookie, message);
 }
@@ -75,7 +75,8 @@ int oracle_dav1d_send(OracleDecoder *decoder, const uint8_t *bytes, size_t size,
     memcpy(copy, bytes, size);
     data.m.timestamp = timestamp;
     const int result = dav1d_send_data(decoder->context, &data);
-    if (data.sz) dav1d_data_unref(&data);
+    // Without an effect if the decoder has taken the data.
+    dav1d_data_unref(&data);
     return result;
 }
 
@@ -144,7 +145,7 @@ int oracle_dav1d_parse_sequence(void *out, const uint8_t *bytes, size_t size) {
     return dav1d_parse_sequence_header(out, bytes, size);
 }
 
-// The sizes of the headers that Rust compares byte by byte.
+// The sizes of the headers that Rust reads with the structures of the port.
 void oracle_dav1d_sizes(size_t sizes[4]) {
     sizes[0] = sizeof(Dav1dSequenceHeader);
     sizes[1] = sizeof(Dav1dFrameHeader);
