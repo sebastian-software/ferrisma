@@ -4,9 +4,10 @@ on:
 permissions:
   contents: read
 jobs:
-  # Random comparisons with the original libavif (engine ADR-0027, amendment
-  # 2026-12-26). Each night takes other cases, and AddressSanitizer checks the
-  # same tests once more.
+  # Random comparisons with the original libavif and dav1d (engine ADR-0027,
+  # amendments 2026-12-26 and 2026-12-27), and all streams of dav1d's own tests.
+  # Each night takes other cases, and AddressSanitizer checks the same tests
+  # once more.
   oracle:
     strategy:
       fail-fast: false
@@ -29,12 +30,15 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup show active-toolchain
-      - name: Compare with the original libavif
-        run: cargo test --locked --release -p ferrisma-libavif-oracle
-      - name: Compare with the original libavif under AddressSanitizer
+      - name: Fetch the streams of dav1d's tests
+        run: python3 codecs/libavif-rs/tools/import_dav1d.py --fetch
+      - name: Compare with the originals
+        run: cargo test --locked --release -p ferrisma-libavif-oracle -- --include-ignored
+      - name: Compare with the originals under AddressSanitizer
         run: >-
           cargo test --locked --release -p ferrisma-libavif-oracle
           --target ${{ matrix.target }} --target-dir target/oracle-asan
+          -- --include-ignored
         env:
           RUSTFLAGS: -Zsanitizer=address --cfg libavif_rs_asan
           # Some broken files need more memory than there is. Both libraries

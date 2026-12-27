@@ -27,6 +27,17 @@ cargo test -p ferrisma-libavif-oracle --release
 ORACLE_SCALE=12 ORACLE_SEED=7 cargo test -p ferrisma-libavif-oracle --release
 ```
 
+It compares `ferrisma-dav1d` with the original dav1d as well. Two more tests need
+the streams that `python3 tools/import_dav1d.py --fetch` downloads:
+
+```sh
+cargo test -p ferrisma-libavif-oracle --release --test dav1d -- --include-ignored
+```
+
+`ORACLE_CPU_MASK=0` turns the port's SIMD off. `ORACLE_DAV1D` is the path of the
+`libdav1d.a` that `python3 tools/build_dav1d.py --asm` builds, to compare with the
+original's assembly.
+
 A failure names its case; `ORACLE_CASE` runs only that one. Add cases there when
 you change what the library can do. AddressSanitizer checks the same tests with
 `RUSTFLAGS="-Zsanitizer=address --cfg libavif_rs_asan"` and a `--target`.
