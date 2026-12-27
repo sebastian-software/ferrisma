@@ -1,0 +1,107 @@
+# Responsive renditions
+
+Use this unpublished adapter to prepare several widths of the same photograph
+at build time. It keeps a required subject in view, caps widths to the source
+crop and reports any metadata the engine drops. The embedding tool owns
+filenames, HTML, and publication. See [ADR-0058](../../docs/adr/0058-responsive-renditions.md).
+
+## Try it locally
+
+Run from the Ferrisma workspace root with stable Rust 1.99+ and Node.js.
+This example reads a JPEG stored as 24 × 16 with EXIF orientation 6. The
+result contains 8 × 12 and 16 × 24 WebP images. The 640 request collapses
+to the largest available width.
+
+```sh
+cargo +stable build -p ferrisma-responsive --locked
+node --input-type=module -e '
+  import { readFileSync } from "node:fs"
+  console.log(JSON.stringify({
+    version: 1,
+    image: readFileSync("tests/fixtures/orientation/jpeg-6.jpg").toString("base64"),
+    widths: [8, 16, 640],
+    formats: ["webp"]
+  }))
+' | target/debug/ferrisma-responsive
+```
+
+Add `--features avif` to the build on a [supported native target](../../README.md)
+with panic unwinding to enable AVIF output. Default builds support WebP and JPEG.
+
+## Protocol version 1
+
+Send one UTF-8 JSON object on stdin and close the stream. Read one JSON
+object on stdout on success. A rejected request exits unsuccessfully with
+a diagnostic on stderr and no variant data on stdout. Rust clients can call
+`ferrisma_responsive::render(request)` directly. Use
+`request.resolve_crop(width, height)` with upright dimensions to inspect
+the crop without decoding.
+
+```json
+{
+  "version": 1,
+  "image": "<standard base64 bytes>",
+  "widths": [320, 640, 1280],
+  "formats": ["webp", "jpeg"],
+  "ratio": [3, 2],
+  "core": { "x": 0.6, "y": 0.5, "size": 0.3 },
+  "frame": { "x": 0.1, "y": 0, "width": 0.9, "height": 1 },
+  "margin": 0.15
+}
+```
+
+- Supply a still JPEG, PNG or WebP as padded standard base64. The adapter
+  reads no source path or URL.
+- `widths` contains 1–12 positive integers. `formats` contains distinct
+  names from `webp`, `jpeg` and the optional `avif`.
+- All geometry is in the upright image. The optional `ratio` uses positive
+  integers reduced to lowest terms. Its default is the source aspect ratio.
+  Without further hints the adapter centers the largest fitting rectangle.
+- `core` specifies a required square with normalized center and a side length
+  relative to the shorter source dimension. Pixel boundaries round outward.
+  An out-of-bounds or impossible core fails the entire request.
+- `frame` is a preferred normalized rectangle with a top-left origin. Its
+  size and position yield to source bounds and the core. Without a frame,
+  `margin` reserves space around the core where possible. Its default is
+  0.15 on each side and the permitted range is `[0, 0.5)`.
+- For an existing art direction, replace **all** four framing options with
+  `"crop":{"left":0,"top":0,"width":800,"height":600}` in whole pixels.
+  Crops must lie entirely inside the upright source.
+- The response contains `version`, resolved pixel `crop` and `variants` in
+  requested format order, then ascending deduplicated width. Height rounds
+  to the nearest pixel with a minimum of one. Each variant contains
+  `width`, `height`, `format`, padded base64 `data`, `cached` (false for a
+  fresh encode), and the engine's `discarded` names. The `report` records
+  input and output depth, decoder and engine frame counts, orientation and
+  encoder buffer sizes, and peak managed bytes of the original transcode.
+
+## Processing and limits
+
+Ferrisma applies the upright crop and resizes with its default linear-light
+F32 Lanczos3 path and each format's default encoder settings. This adapter
+assumes untagged SDR images are sRGB, uses the CMS for a sole rendered ICC
+profile, and applies strict policy when CICP is present. Conflicting signals,
+HDR, animation and non-opaque alpha requested as JPEG are refused. Metadata
+is dropped and reported. Inspect `discarded` before publishing.
+
+| Budget | Limit |
+| --- | --- |
+| JSON request | 44 MiB |
+| Decoded base64 input | 32 MiB, 24 million source pixels |
+| Output pixels summed over all widths and formats | 64 million |
+| Encoded bytes before base64 | 16 MiB per variant, 32 MiB total |
+| Engine-managed allocations | 512 MiB per transform |
+
+The adapter stages the response and runs a separate transcode per variant.
+The managed budget excludes wire buffers and opaque codec allocations.
+Hosts must bound their own concurrency, process lifetime and memory use.
+Keep the local build executable separate from public request handling.
+
+## Verification
+
+```sh
+cargo +stable test --locked -p ferrisma-responsive
+cargo +stable clippy --locked -p ferrisma-responsive --all-targets --no-deps -- -D warnings
+# On a supported AVIF target
+cargo +stable test --locked -p ferrisma-responsive --features avif
+```
