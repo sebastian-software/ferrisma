@@ -16,7 +16,6 @@ fn request() -> Value {
 fn run(json: &Value) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_ferrisma-responsive"))
         .env_remove("FERRISMA_CACHE_DIR")
-        .env_remove("FERRISMA_CACHE_DIR")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
