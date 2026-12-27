@@ -2,7 +2,7 @@
 //! `sharpyuv/sharpyuv_csp.c` and `sharpyuv/sharpyuv.c`: `SharpYuvGetVersion`,
 //! `SharpYuvGetConversionMatrix`, `SharpYuvComputeConversionMatrix` and
 //! `SharpYuvOptionsInitInternal`. The C probe `tools/oracle/probes/wp5/csp.c` runs
-//! the inventory of libavif-rs `docs/SHARPYUV-VALIDATION.md` (version, predefined
+//! the inventory of the former SharpYUV package of libavif-rs (version, predefined
 //! and computed matrices, options version checks) and 256 seeded color spaces.
 //!
 //! The NULL arguments of `SharpYuvOptionsInitInternal` are not compared: the Rust

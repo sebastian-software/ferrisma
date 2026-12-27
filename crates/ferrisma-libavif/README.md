@@ -44,4 +44,4 @@ cargo run -p ferrisma-libavif --release --features cli -- input.jpg output.avif 
 
 ## Licenses
 
-libavif-rs is BSD-2-Clause; its AOM port is `BSD-2-Clause AND BSD-3-Clause AND MIT` and keeps libaom's patent grant (`crates/aom/LICENSES/PATENTS`); its dav1d port is BSD-2-Clause and its SharpYUV port BSD-3-Clause. This crate is not covered by Ferrisma's `scripts/audit-licenses.py`, which screens the engine's reachable dependency graph. Codec notice and provenance checks remain separate.
+libavif-rs is BSD-2-Clause; its AOM port is `BSD-2-Clause AND BSD-3-Clause AND MIT` and keeps libaom's patent grant (`crates/aom/LICENSES/PATENTS`); its dav1d port is BSD-2-Clause and the shared SharpYUV core BSD-3-Clause. This crate is not covered by Ferrisma's `scripts/audit-licenses.py`, which screens the engine's reachable dependency graph. Codec notice and provenance checks remain separate.

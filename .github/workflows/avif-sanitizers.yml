@@ -1,4 +1,4 @@
-# TSan, LSan, MSan, and UBSan coverage for aom, dav1d, and SharpYUV plus VMAF planning (issue #149).
+# TSan, LSan, MSan, and UBSan coverage for aom and dav1d plus VMAF planning (issue #149).
 # Scheduled weekly and before releases through deep.yml -> nightly.yml ->
 # nightly-family.yml (tier 3, ADR-0027 amendment 2026-12-11, issue #504) so
 # D5 failure reporting and the release validation gate cover every run.
@@ -23,7 +23,6 @@ name: 'AVIF: Extended Sanitizers'
           - all
           - aom
           - dav1d
-          - sharpyuv
         default: all
       mode:
         description: Test matrix breadth (smoke = bounded PR/quick, full = deep corpus)
@@ -43,7 +42,7 @@ name: 'AVIF: Extended Sanitizers'
         type: string
         default: all
       crate:
-        description: Target codec crate subset (all, aom, dav1d, or sharpyuv)
+        description: Target codec crate subset (all, aom, or dav1d)
         type: string
         default: all
       mode:
@@ -62,13 +61,11 @@ name: 'AVIF: Extended Sanitizers'
       - codecs/libavif-rs/crates/aom/**
       - codecs/libavif-rs/crates/dav1d/**
       - codecs/libavif-rs/crates/dav1d-kernels/**
-      - codecs/libavif-rs/crates/sharpyuv/**
       - codecs/libavif-rs/tests/safe_api.rs
       - codecs/libavif-rs/tests/aom_feature_configs.rs
       - codecs/libavif-rs/tests/ports/aom_roundtrip.c
       - codecs/libavif-rs/tests/ports/dav1d_api.c
       - codecs/libavif-rs/tests/ports/sanitizers_test.py
-      - codecs/libavif-rs/tests/sharpyuv/extraction_boundaries.c
       - codecs/libavif-rs/tools/run_sanitizers.py
       - codecs/libavif-rs/docs/sanitizers.md
       - crates/libsharpyuv-core/**

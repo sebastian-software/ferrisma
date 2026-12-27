@@ -5,14 +5,14 @@ Usage:
     python3 -I tools/check_symbol_isolation.py [--target-dir DIR]
 
 Checks (issue #497):
-1. Default `cargo build` of all four published AVIF crates (`ferrisma-libavif`,
-   `ferrisma-libaom`, `ferrisma-dav1d`, `ferrisma-libavif-sharpyuv`) emits ONLY
+1. Default `cargo build` of the three published AVIF crates (`ferrisma-libavif`,
+   `ferrisma-libaom`, `ferrisma-dav1d`) emits ONLY
    `.rlib` artifacts and NO `.a`, `.dylib`, or `.so` files.
 2. Every compiled codegen unit inside each default `.rlib` exports ZERO
    non-Rust-mangled global symbols outside `ferrisma_*` (and standard compiler
    runtime symbols).
 3. A real C object compiled with `cc` defining `avifDecoderCreate`,
-   `dav1d_open`, `aom_codec_version`, and `SharpYuvInit` links cleanly into a
+   `dav1d_open`, and `aom_codec_version` links cleanly into a
    C/Rust executable alongside default `ferrisma-libavif` with zero duplicate
    symbol errors and zero symbol interposition.
 """
@@ -31,7 +31,6 @@ PACKAGES = (
     ('ferrisma-libavif', 'libavif'),
     ('ferrisma-libaom', 'libaom'),
     ('ferrisma-dav1d', 'libdav1d'),
-    ('ferrisma-libavif-sharpyuv', 'libsharpyuv'),
 )
 # Rust-mangled symbols (v0 `_R...` and legacy `_ZN...`), compiler-internal helpers,
 # and DWARF/Mach-O/ELF metadata symbols are not C ABI exports.
@@ -86,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
         work = Path(tmp)
         target_dir = args.target_dir or (work / 'target')
 
-        # 1. Build all four AVIF crates with default features (no `c-abi`).
+        # 1. Build the three AVIF crates with default features (no `c-abi`).
         cmd = [
             'cargo',
             'build',
@@ -110,7 +109,7 @@ def main(argv: list[str] | None = None) -> int:
             if not rlib.is_file():
                 raise SystemExit(f'Expected default rlib missing: {rlib}')
 
-        # 2. Audit every defined global symbol across all four default `.rlib`s.
+        # 2. Audit every defined global symbol across the three default `.rlib`s.
         leaked: dict[str, list[str]] = {}
         total_ferrisma = 0
         for pkg, lib_stem in PACKAGES:
@@ -127,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit('\n'.join(lines))
         print(
             f'Default build OK: 0 .a/.dylib/.so artifacts, 0 leaked C symbols '
-            f'({total_ferrisma} ferrisma_* symbols across 4 rlibs)'
+            f'({total_ferrisma} ferrisma_* symbols across 3 rlibs)'
         )
 
         # 3. Real C object collision test using `cc` + default `ferrisma-libavif`.
@@ -139,9 +138,7 @@ def main(argv: list[str] | None = None) -> int:
             'void *avifDecoderCreate(void) { return NULL; }\n'
             'int dav1d_open(void **ctx, const void *settings) { (void)ctx; (void)settings; return -777; }\n'
             'int aom_codec_version(void) { return -999; }\n'
-            'void SharpYuvInit(void *cpu) { (void)cpu; }\n'
             'int colliding_c_check(void) {\n'
-            '    SharpYuvInit(NULL);\n'
             '    return (avifDecoderCreate() == NULL && dav1d_open(NULL, NULL) == -777 && aom_codec_version() == -999) ? 42 : 1;\n'
             '}\n',
             encoding='utf-8',
@@ -179,14 +176,12 @@ def main(argv: list[str] | None = None) -> int:
             'extern int colliding_c_check(void);\n'
             'extern int ferrisma_aom_codec_version(void);\n'
             'extern const char *ferrisma_dav1d_version(void);\n'
-            'extern int ferrisma_SharpYuvGetVersion(void);\n'
             'int main(void) {\n'
             '    if (colliding_c_check() != 42) return 10;\n'
             '    const char *dv = ferrisma_dav1d_version();\n'
             '    int aomv = ferrisma_aom_codec_version();\n'
-            '    int syv = ferrisma_SharpYuvGetVersion();\n'
-            '    if (!dv || dv[0] != \'1\' || aomv <= 0 || syv <= 0) return 11;\n'
-            '    printf("C collision link OK: dav1d=%s aom=%d sharpyuv=%d\\n", dv, aomv, syv);\n'
+            '    if (!dv || dv[0] != \'1\' || aomv <= 0) return 11;\n'
+            '    printf("C collision link OK: dav1d=%s aom=%d\\n", dv, aomv);\n'
             '    return 0;\n'
             '}\n',
             encoding='utf-8',

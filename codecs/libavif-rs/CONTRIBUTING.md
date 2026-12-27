@@ -51,7 +51,7 @@ a regular LLVM installation. Extracted Homebrew toolchains must have their nativ
 library paths relocated before use, as a normal Homebrew installation does.
 [`docs/sanitizers.md`](docs/sanitizers.md) describes the other sanitizers.
 
-## Standalone SharpYUV crate
+## References and license records
 
 The workspace uses the pinned toolchain in `rust-toolchain.toml`. Original C
 references explicitly use `-ffp-contract=off`; Rust uses normal arithmetic and
@@ -62,45 +62,11 @@ before building a reference.
 ```sh
 cargo xtask provenance --codec avif
 python3 tools/generate_licenses.py --check
-python3 tools/build_sharpyuv.py
-python3 tools/build_sharpyuv.py --debug
-cargo build -p ferrisma-libavif-sharpyuv --locked --release
-cargo build -p ferrisma-libavif-sharpyuv --locked
-python3 tools/check_sharpyuv.py
-python3 tools/check_sharpyuv.py --debug
-python3 tools/check_sharpyuv_abi.py
-python3 tools/check_sharpyuv_abi.py --debug
-python3 tools/check_sharpyuv_alloc.py
-python3 tools/check_sharpyuv_cpu.py
-python3 tools/check_sharpyuv_linkage.py
-python3 tools/diagnose_sharpyuv_numerics.py
 ```
 
-The macOS-only
-`python3 tools/check_sharpyuv_alloc.py --asan` instruments both implementations
-and the allocation-failure driver with the matching Rust ASan runtime.
-
-The original twelve WebP integration tests retain their assertions and fixtures:
-
-```sh
-export FUZZTEST_PRNG_SEED=OffQXb8u5_vZtH4-7wgVOLu_HNAhPIbLz7CFF13u3nk
-python3 tools/build_sharpyuv_consumers.py c --fetch-deps
-python3 tools/run_tests.py build/sharpyuv-webp-c
-python3 tools/build_sharpyuv_consumers.py rust
-python3 tools/run_tests.py build/sharpyuv-webp-rust
-python3 tools/compare_results.py \
-  --baseline build/sharpyuv-webp-c-results.xml \
-  --port build/sharpyuv-webp-rust-results.xml
-python3 tools/check_sharpyuv_linkage.py \
-  --consumer build/sharpyuv-webp-rust \
-  --executable build/sharpyuv-webp-rust/tests/fuzzer/enc_dec_fuzzer
-```
-
-Use `SHARPYUV_BUILD_ROOT` and `CARGO_TARGET_DIR` to keep another host's artifacts
-separate. Do not share CMake caches between macOS and Linux. See ADR 0022 for
-test-build compatibility overlays. The docstrings of `tools/check_sharpyuv.py` and
-`tools/check_sharpyuv_alloc.py` and `crates/sharpyuv/README.md` describe the
-executed scope and its exclusions.
+SharpYUV has no crate here since 2026-12-27. `src/sharp_yuv.rs` calls the core
+that WebP and AVIF share (`crates/libsharpyuv-core` at the repository root), and
+`oracle` compares it with the original C SharpYUV.
 
 ## Standalone dav1d crate
 
@@ -242,7 +208,7 @@ select them with the runner's `--fixtures` option.
 ## Continuous integration
 
 The shared [PR workflow](../../.github/workflows/ci.yml) selects affected
-components and runs the bounded Rust, provenance, license, SharpYUV cross-port,
+components and runs the bounded Rust, provenance, license,
 and C-confirmed AOM golden checks, and the oracle of libavif. The
 [nightly AVIF run](../../.github/workflows/nightly-avif.yml) runs the oracle with
 more and new cases on Linux and macOS, also under AddressSanitizer, and the codec

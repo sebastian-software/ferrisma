@@ -29,8 +29,6 @@ overflow-checks = false
 overflow-checks = false
 [profile.dev.package.ferrisma-dav1d]
 overflow-checks = false
-[profile.dev.package.ferrisma-libavif-sharpyuv]
-overflow-checks = false
 
 [features]
 default = ["full"]

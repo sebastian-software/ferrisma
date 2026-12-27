@@ -32,14 +32,14 @@ class CliAndPlatformMatrixTests(unittest.TestCase):
 
     def test_parse_defaults_linux_x86_64(self):
         args = subject.parse_args(
-            ["--sanitizer", "thread,leak", "--crate", "dav1d,sharpyuv", "--mode", "full"],
+            ["--sanitizer", "thread,leak", "--crate", "aom,dav1d", "--mode", "full"],
             system="Linux",
             machine="x86_64",
         )
         self.assertEqual(args.host_name, "linux")
         self.assertEqual(args.target_triple, "x86_64-unknown-linux-gnu")
         self.assertEqual(args.sanitizers, ["thread", "leak"])
-        self.assertEqual(args.crates, ["dav1d", "sharpyuv"])
+        self.assertEqual(args.crates, ["aom", "dav1d"])
         self.assertEqual(args.mode, "full")
 
     def test_llvm_prefix_sets_compiler_and_dyld_on_macos(self):
@@ -231,9 +231,9 @@ class CommandAndFlagPlanningTests(unittest.TestCase):
         self.assertIn("staticlib", staticlib_cmd)
         self.assertIn("-Zbuild-std", staticlib_cmd)
 
-    def test_c_harness_plans_cover_all_three_crates_and_link_maps(self):
+    def test_c_harness_plans_cover_both_crates_and_link_maps(self):
         rt = Path("/sysroot/lib/librustc-nightly_rt.tsan.a")
-        for crate, expected_min_cases in (("aom", 3), ("dav1d", 11), ("sharpyuv", 1)):
+        for crate, expected_min_cases in (("aom", 3), ("dav1d", 11)):
             plan = subject.build_c_harness_plan(
                 crate=crate,
                 sanitizer="thread",

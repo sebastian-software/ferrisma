@@ -165,8 +165,7 @@ jobs:
       - run: cargo test -p ferrisma -p ferrisma-kernels --no-default-features --all-targets
       - run: cargo test -p ferrisma -p ferrisma-kernels -p ferrisma-avif-read -p ferrisma-avif-write -p ferrisma-avif-adapter --all-targets --all-features --locked
       - run: cargo clippy -p ferrisma -p ferrisma-kernels -p ferrisma-avif-read -p ferrisma-avif-write -p ferrisma-avif-adapter --all-targets --all-features --no-deps --locked -- -D warnings
-      - name: Verify concurrent SharpYUV cold initialization on Linux ARM64
-        run: cargo test -p ferrisma-libavif-sharpyuv --test cross_port_cold_threads --release --locked
+      - run: cargo test -p ferrisma-sharpyuv --release --locked
   linux-musl:
     needs: affected
     if: needs.affected.outputs.engine == 'true' || needs.affected.outputs.workspace == 'true' || needs.affected.outputs.adapter == 'true'
@@ -226,8 +225,6 @@ jobs:
       - run: cargo test --locked --offline --profile checked -p ferrisma-libjpeg-turbo
       - run: cargo test --locked --offline --profile checked -p ferrisma-libwebp --lib
       - run: cargo test --locked --offline --profile checked -p ferrisma-libjxl --lib
-      - run: cargo test --locked --offline --profile checked -p ferrisma-libavif-sharpyuv --all-targets
-      - run: cargo test --locked --offline --release -p ferrisma-libavif-sharpyuv --test cross_port_cold_threads
       - run: cargo test --locked --offline --profile checked -p ferrisma-dav1d --lib
       - run: cargo test --locked --offline --release -p ferrisma-dav1d --lib
       - run: cargo test --locked --offline --profile checked -p ferrisma-libaom --lib
@@ -263,10 +260,7 @@ jobs:
       # libavif encoder link in the same binary without duplicate dav1d symbols.
       - run: cargo test -p ferrisma -p ferrisma-avif-read -p ferrisma-avif-write -p ferrisma-jxl-decoder -p ferrisma-jxl-encoder -p ferrisma-avif-adapter --all-targets --all-features --locked
       - run: cargo clippy -p ferrisma -p ferrisma-avif-read -p ferrisma-avif-write -p ferrisma-jxl-decoder -p ferrisma-jxl-encoder -p ferrisma-avif-adapter --all-targets --all-features --no-deps --locked -- -D warnings
-      - name: Verify concurrent SharpYUV cold initialization on ARM64
-        run: |
-          cargo test -p ferrisma-libavif-sharpyuv --test cross_port_cold_threads --profile checked --locked
-          cargo test -p ferrisma-libavif-sharpyuv --test cross_port_cold_threads --release --locked
+      - run: cargo test -p ferrisma-sharpyuv --release --locked
   workspace:
     needs: affected
     if: needs.affected.outputs.workspace == 'true' || needs.affected.outputs.adapter == 'true'
@@ -284,13 +278,13 @@ jobs:
       - run: sudo apt-get update -qq && sudo apt-get install -y ninja-build pkg-config nasm
       - run: cargo fetch --locked
       - run: cargo check --workspace --all-targets --locked
-      - run: cargo test -p ferrisma-libavif-sharpyuv --test cross_port --test cross_port_cold_threads --profile checked --locked
-      - run: cargo test -p ferrisma-libavif-sharpyuv --test cross_port --test cross_port_cold_threads --release --locked
       - name: Check shared SIMD helpers at their declared rust-version
         run: |
           rustup toolchain install 1.93 --profile minimal --component clippy
           cargo +1.93 test -p ferrisma-simd --all-targets --locked
           cargo +1.93 clippy -p ferrisma-simd --all-targets --no-deps --locked -- -D warnings
+      - run: cargo test -p ferrisma-sharpyuv --profile checked --locked
+      - run: cargo test -p ferrisma-sharpyuv --release --locked
       - name: Check shared SharpYUV core at its declared rust-version
         run: |
           msrv="$(cargo run --frozen -p ferrisma-xtask -- lint --codec sharpyuv --print-msrv)"

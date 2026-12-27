@@ -1,6 +1,6 @@
 # Extended Sanitizer Matrix (`TSan`, `LSan`, `UBSan`, `MSan`, and Native `VMAF`)
 
-This guide documents `codecs/libavif-rs/tools/run_sanitizers.py` and `.github/workflows/avif-sanitizers.yml`, which extend AddressSanitizer parity ([ADR 0009](adr/0009-address-sanitizer-parity.md), [ADR 0052](adr/0052-compare-separately-instrumented-native-root-consumers.md)) with ThreadSanitizer (`thread`), LeakSanitizer (`leak`), UndefinedBehaviorSanitizer (`undefined`), MemorySanitizer (`memory`), and native `libvmaf` instrumentation planning across `ferrisma-libaom`, `ferrisma-dav1d`, and `ferrisma-libavif-sharpyuv` ([issue #149](https://github.com/sebastian-software/ferrisma/issues/149)).
+This guide documents `codecs/libavif-rs/tools/run_sanitizers.py` and `.github/workflows/avif-sanitizers.yml`, which extend AddressSanitizer parity ([ADR 0009](adr/0009-address-sanitizer-parity.md), [ADR 0052](adr/0052-compare-separately-instrumented-native-root-consumers.md)) with ThreadSanitizer (`thread`), LeakSanitizer (`leak`), UndefinedBehaviorSanitizer (`undefined`), MemorySanitizer (`memory`), and native `libvmaf` instrumentation planning across `ferrisma-libaom` and `ferrisma-dav1d` ([issue #149](https://github.com/sebastian-software/ferrisma/issues/149)).
 
 ## Sanitizer and Platform Matrix
 
@@ -8,7 +8,7 @@ All sanitizer runs use the pinned nightly toolchain in `rust-toolchain.toml` (`n
 
 | Sanitizer | CLI flag | macOS ARM64 (`aarch64-apple-darwin`) | Linux x86-64 (`x86_64-unknown-linux-gnu`) | Rust flags (`CARGO_ENCODED_RUSTFLAGS`) | Cargo `-Zbuild-std` | C/C++ Clang flags & runtime |
 | --- | --- | --- | --- | --- | --- | --- |
-| **ASan** (existing) | Covered by `tools/aom_sanitizer.py`, `tools/check_dav1d_api.py --asan`, `tools/check_dav1d_faults.py --asan`, and `tools/check_sharpyuv_alloc.py --asan`. The nightly `oracle` job for libavif (`nightly-avif.yml`) uses only `-Zsanitizer=address` and does not instrument the original | Supported (`librustc-nightly_rt.asan.dylib`, ADR 0009 / ADR 0052) | Supported (`librustc-nightly_rt.asan.a`, ADR 0052) | `-Zsanitizer=address`, `-Zexternal-clangrt`, `-Cforce-frame-pointers=yes` | Not required for parity scripts | `-fsanitize=address -fno-omit-frame-pointer` linked against Rust nightly's ASan runtime |
+| **ASan** (existing) | Covered by `tools/aom_sanitizer.py`, `tools/check_dav1d_api.py --asan`, and `tools/check_dav1d_faults.py --asan`. The nightly `oracle` job for libavif (`nightly-avif.yml`) uses only `-Zsanitizer=address` and does not instrument the original | Supported (`librustc-nightly_rt.asan.dylib`, ADR 0009 / ADR 0052) | Supported (`librustc-nightly_rt.asan.a`, ADR 0052) | `-Zsanitizer=address`, `-Zexternal-clangrt`, `-Cforce-frame-pointers=yes` | Not required for parity scripts | `-fsanitize=address -fno-omit-frame-pointer` linked against Rust nightly's ASan runtime |
 | **TSan** | `--sanitizer thread` | **Supported** (native) | **Supported** (CI PR + weekly) | `-Zsanitizer=thread`, `-Cforce-frame-pointers=yes` | **Required** (`rust-src` component; enforces sanitizer ABI match and instruments `std` synchronization) | Compile: `-fsanitize=thread -fno-omit-frame-pointer`; Link: `-fno-sanitize=thread` + nightly `librustc-nightly_rt.tsan.{dylib,a}` |
 | **UBSan** | `--sanitizer undefined` | **Supported** (native) | **Supported** (CI PR + weekly) | `-Zub-checks=yes`, `-Cforce-frame-pointers=yes` (preserves workspace `Cargo.toml` C2Rust `overflow-checks = false` contract) | Not required | Compile & link: `-fsanitize=undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer` (Clang UBSan runtime) |
 | **LSan** | `--sanitizer leak` | **Unsupported** (`rustc -Zsanitizer=leak` rejects `aarch64-apple-darwin`); cleanly recorded `skipped-platform` with Linux command | **Supported** (CI PR + weekly) | `-Zsanitizer=leak`, `-Cforce-frame-pointers=yes` | **Required** (`rust-src` component; sanitizer ABI match on nightly) | Compile: `-fno-omit-frame-pointer`; Link: `-fno-sanitize=leak` + nightly `-Wl,--whole-archive librustc-nightly_rt.lsan.a -Wl,--no-whole-archive` |
@@ -39,7 +39,6 @@ Before executing any C-ABI harness binary, `tools/run_sanitizers.py` inspects th
 | --- | --- | --- | --- |
 | `aom` | `ferrisma-libaom` | `--lib` (`jump` unit tests), `fault_sweeps` (multi-threaded worker creation/sync fault sweeps, allocation overflow checks, VMAF-disabled rejection, multi-threaded tiled tuning roundtrips), `feature_configs`, `dispatch_scope` (+ `dsp_golden` in `--mode full`) | `tests/ports/aom_roundtrip.c` linked against `libaom.a` (`g_threads = 2`; 8/10/12-bit 420/444/mono in `smoke`, all 12 depth/chroma/mono combinations in `full`) |
 | `dav1d` | `ferrisma-dav1d`, `ferrisma-dav1d-kernels`, `ferrisma-libavif` | `ferrisma-libavif --test safe_api` (+ `aom_feature_configs` in `--mode full`) exercising `CodecChoice::Dav1d` across 8/10/12-bit, alpha, multi-frame, custom IO, and panic boundaries | `tests/ports/dav1d_api.c` linked against `libdav1d.a` covering `invalid`, `logging`, and multi-threaded 3-frame IVF decodes (`n_threads=1,2,4`, `max_frame_delay=1,2`, `apply_grain=0,1`, custom allocator callbacks, and allocation-failure injection) extracted offline from tracked upstream 8-bit (`colors_sdr_srgb.avif`), 10-bit (`colors_hdr_p3.avif`), and 12-bit (`weld_sato_12B_8B_q0.avif`) AVIF fixtures, verifying identical pixel hashes across thread counts and zero leaked callbacks (`live == [0, 0, 0]`) |
-| `sharpyuv` | `ferrisma-libavif-sharpyuv`, `ferrisma-sharpyuv` | `ferrisma-libavif-sharpyuv --lib --tests` (`cross_port` + `cross_port_cold_threads` 8-thread cold-start barrier) | `tests/sharpyuv/extraction_boundaries.c` linked against `libsharpyuv.a` (all 16 signed-layout / negative-stride / guard-byte hash checks) |
 
 ## Native VMAF Status (ADR 0057)
 
@@ -60,7 +59,7 @@ python3 codecs/libavif-rs/tools/run_sanitizers.py --sanitizer all --crate all --
 
 # Targeted single sanitizer / single crate
 python3 codecs/libavif-rs/tools/run_sanitizers.py --sanitizer thread --crate dav1d --mode full
-python3 codecs/libavif-rs/tools/run_sanitizers.py --sanitizer undefined --crate aom,sharpyuv
+python3 codecs/libavif-rs/tools/run_sanitizers.py --sanitizer undefined --crate aom,dav1d
 
 # Use Homebrew LLVM 16 on macOS ARM64
 python3 codecs/libavif-rs/tools/run_sanitizers.py \
@@ -81,6 +80,8 @@ python3 codecs/libavif-rs/tools/run_sanitizers.py \
 Results are written to `codecs/libavif-rs/build/sanitizers-<host>-<profile>/sanitizer-summary.json`, with per-crate logs under `<build-dir>/<sanitizer>/logs/` and linker maps under `<build-dir>/<sanitizer>/c-harness/*.map`.
 
 ## Verified Local Results (macOS ARM64)
+
+These runs still had the crate selector `sharpyuv`. Its package was removed on 2026-12-27 ([ADR 0059](adr/0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md)): the conversion is safe Rust without threads or shared state of its own.
 
 Verified on 2026-12-09 on macOS ARM64 (`aarch64-apple-darwin`, `rustc 1.100.0-nightly (5a2be9f5f 2026-09-06)`, `Apple clang version 21.0.0`, `rust-src` installed) via:
 
@@ -103,7 +104,7 @@ python3 codecs/libavif-rs/tools/run_sanitizers.py --sanitizer all --crate all --
 
 ## CI Workflow (`.github/workflows/avif-sanitizers.yml`)
 
-- **Pull requests (path-scoped)**: runs `unit-tests` (`sanitizers_test.py` + Linux dry-run plan) followed by parallel `ubuntu-24.04` jobs for `undefined`, `thread`, and `leak` in `smoke` mode across `aom`, `dav1d`, and `sharpyuv` (`--strict-platform --vmaf`) when AVIF port sources (`src/**`, `crates/{aom,dav1d,dav1d-kernels,sharpyuv}/**`, `crates/libsharpyuv-core/**`), sanitizer harnesses/tests, docs, or the workflow change. `linux-msan-deep` stays off PRs.
+- **Pull requests (path-scoped)**: runs `unit-tests` (`sanitizers_test.py` + Linux dry-run plan) followed by parallel `ubuntu-24.04` jobs for `undefined`, `thread`, and `leak` in `smoke` mode across `aom` and `dav1d` (`--strict-platform --vmaf`) when AVIF port sources (`src/**`, `crates/{aom,dav1d,dav1d-kernels}/**`, `crates/libsharpyuv-core/**`), sanitizer harnesses/tests, docs, or the workflow change. `linux-msan-deep` stays off PRs.
 - **Deep tier (`deep.yml` → `nightly.yml` → `nightly-family.yml`, weekly Sunday `17 7 * * 0` UTC and pre-release)**: runs `undefined`, `thread`, and `leak` in `full` mode plus `linux-msan-deep` (`--sanitizer memory --mode full --vmaf --strict-platform`), covered by D5 failure issue reporting and the release validation gate.
-- **Manual `workflow_dispatch`**: selectable `sanitizer` (`all`, `thread`, `leak`, `memory`, `undefined`), `crate` (`all`, `aom`, `dav1d`, `sharpyuv`), `mode` (`smoke`, `full`), and `include_vmaf`.
+- **Manual `workflow_dispatch`**: selectable `sanitizer` (`all`, `thread`, `leak`, `memory`, `undefined`), `crate` (`all`, `aom`, `dav1d`), `mode` (`smoke`, `full`), and `include_vmaf`.
 - **Artifacts**: uploads `sanitizer-summary.json`, per-crate logs, and linker `.map` files for 30 days.

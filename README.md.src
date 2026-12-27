@@ -35,8 +35,8 @@ The pinned nightly in `rust-toolchain.toml` is for development only
 | [JPEG port](codecs/libjpeg-turbo-rs) | In-scope 8-bit decoder with a safe row API, used by `jpeg-read` |
 | [WebP port](codecs/libwebp-rs) | Decoder, encoder, container, and SharpYUV APIs; still-image input and output are connected through `webp-read` and `webp-write` |
 | [JPEG XL port](codecs/libjxl-rs) | Translates the full public decoder and encoder (NEON on AArch64 and AVX2 on x86-64); the engine uses it as its sole JPEG XL input (`jpeg-xl-read`) and output (`jpeg-xl-write`, in `cli`), currently admitting the lossy (d1.0 default) and lossless profiles while broader engine encoder profiles remain open |
-| [AVIF ports](codecs/libavif-rs) | libavif and its AOM, dav1d, and SharpYUV ports; `avif-read` decodes with the dav1d port by default (since 2026-11-22; the AOM reference decoder stays selectable) through an [isolated safe adapter](crates/ferrisma-avif-read), with a separate [optional encoder adapter](crates/ferrisma-libavif) |
-| [Shared SharpYUV core](crates/libsharpyuv-core) | One safe numeric conversion used by WebP and AVIF through their separate API and allocation boundaries |
+| [AVIF ports](codecs/libavif-rs) | libavif and its AOM and dav1d ports; `avif-read` decodes with the dav1d port by default (since 2026-11-22; the AOM reference decoder stays selectable) through an [isolated safe adapter](crates/ferrisma-avif-read), with a separate [optional encoder adapter](crates/ferrisma-libavif) |
+| [Shared SharpYUV core](crates/libsharpyuv-core) | One safe numeric conversion used by WebP and AVIF |
 | [Validation tooling](docs/codecs.md) | One Rust runner, scoped PR checks, and deeper independent oracle suites |
 
 The four codec ports share the Cargo workspace, but importing them does not
@@ -116,8 +116,6 @@ overflow-checks = false
 [profile.dev.package.ferrisma-libaom]
 overflow-checks = false
 [profile.dev.package.ferrisma-dav1d]
-overflow-checks = false
-[profile.dev.package.ferrisma-libavif-sharpyuv]
 overflow-checks = false
 # Optional, compile time only: the fearless_simd kernels build faster
 # optimized; their stack and results do not depend on it.

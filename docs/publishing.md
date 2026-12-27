@@ -28,7 +28,7 @@ Release Please ([`release-please-config.json`](../release-please-config.json),
 [`.release-please-manifest.json`](../.release-please-manifest.json)) and
 [`.github/workflows/publish.yml`](../.github/workflows/publish.yml) have been
 active since December 8, 2026 under configuration A (one shared version across
-all published crates — currently 18 — published to crates.io via Trusted
+all published crates — 18 in `0.4.0`, 17 since `ferrisma-libavif-sharpyuv` was removed on 2026-12-27 — published to crates.io via Trusted
 Publishing). `ferrisma-v0.2.0` was tagged at
 [commit `743922a7`](https://github.com/sebastian-software/ferrisma/commit/743922a7c9bbbb38876cb689f2cabff3cb07b2ad)
 (December 8, 2026, 15 crates), `ferrisma-v0.3.0` at
@@ -111,14 +111,14 @@ committed); dev-dependencies are not resolved for consumers.
 
 ## Packages
 
-The table follows the 18-crate upload order in
+The table follows the 17-crate upload order in
 [`.github/workflows/publish.yml`](../.github/workflows/publish.yml),
 [`scripts/release/verify-release-source.mjs`](../scripts/release/verify-release-source.mjs),
 and [`scripts/publish-initial-crates.py`](../scripts/publish-initial-crates.py)
 (`ferrisma-simd` joined in `0.3.0`; `ferrisma-png` and `ferrisma-jpeg-enc`
 joined in `0.4.0`, with `ferrisma-libjpeg-turbo` published ahead of
 `ferrisma-jpeg-enc` because `ferrisma-jpeg-enc` declares a versioned
-dev-dependency on it). All 18 crates are configured for crates.io Trusted
+dev-dependency on it). All of them are configured for crates.io Trusted
 Publishing (`publish.yml`, environment `crates-release`; see
 [release automation](release-automation.md)). The archive sizes below for the
 original 15 crates were recorded from the 0.1.0 crates.io release records.
@@ -136,21 +136,19 @@ original 15 crates were recorded from the 0.1.0 crates.io release records.
 | 9 | `ferrisma-dav1d-kernels` | 1.99 | BSD-2-Clause | 37,916 | SIMD kernels for dav1d |
 | 10 | `ferrisma-dav1d` | 1.99 | BSD-2-Clause | 3,157,348 | Default AVIF decoder |
 | 11 | `ferrisma-libwebp` | 1.95 | BSD-3-Clause | 819,123 | WebP port |
-| 12 | `ferrisma-libavif-sharpyuv` | 1.95 | BSD-3-Clause | 22,828 | SharpYUV ABI for libavif |
-| 13 | `ferrisma-libavif` | 1.99 | BSD-2-Clause AND BSD-3-Clause | 4,852,257 | libavif port |
-| 14 | `ferrisma-avif-read` | 1.99 | MIT OR Apache-2.0 | 18,504 | `avif-read` bridge |
-| 15 | `ferrisma-avif-write` | 1.99 | MIT OR Apache-2.0 | 24,136 | `avif-write` bridge |
-| 16 | `ferrisma-jxl-decoder` | 1.99 | MIT OR Apache-2.0 | 24,272 | `jpeg-xl-read` bridge |
-| 17 | `ferrisma-jxl-encoder` | 1.99 | MIT OR Apache-2.0 | 23,023 | `jpeg-xl-write` bridge |
-| 18 | `ferrisma` | 1.99 | MIT OR Apache-2.0 | 372,947 | Engine, facade, and CLI |
+| 12 | `ferrisma-libavif` | 1.99 | BSD-2-Clause AND BSD-3-Clause | 4,852,257 | libavif port |
+| 13 | `ferrisma-avif-read` | 1.99 | MIT OR Apache-2.0 | 18,504 | `avif-read` bridge |
+| 14 | `ferrisma-avif-write` | 1.99 | MIT OR Apache-2.0 | 24,136 | `avif-write` bridge |
+| 15 | `ferrisma-jxl-decoder` | 1.99 | MIT OR Apache-2.0 | 24,272 | `jpeg-xl-read` bridge |
+| 16 | `ferrisma-jxl-encoder` | 1.99 | MIT OR Apache-2.0 | 23,023 | `jpeg-xl-write` bridge |
+| 17 | `ferrisma` | 1.99 | MIT OR Apache-2.0 | 372,947 | Engine, facade, and CLI |
 
 All published packages build with stable Rust. Their licenses and vendored
-notices are recorded in the [license audit](license-audit.md). All four
-published AVIF crates (`ferrisma-libavif`, `ferrisma-libaom`, `ferrisma-dav1d`,
-`ferrisma-libavif-sharpyuv`) declare `crate-type = ["rlib"]` only. `ferrisma-libavif`
-exports no C symbols, and the other three prefix theirs with `ferrisma_` by default, avoiding duplicate-symbol
+notices are recorded in the [license audit](license-audit.md). All three
+published AVIF crates (`ferrisma-libavif`, `ferrisma-libaom`, `ferrisma-dav1d`) declare `crate-type = ["rlib"]` only. `ferrisma-libavif`
+exports no C symbols, and the other two prefix theirs with `ferrisma_` by default, avoiding duplicate-symbol
 collisions and extra `staticlib`/`cdylib` link artifacts in downstream consumer
-builds; unprefixed C ABI exports of libaom, dav1d, and sharpyuv remain available
+builds; unprefixed C ABI exports of libaom and dav1d remain available
 behind the non-default `c-abi` feature for C oracle and fuzzer harnesses (#497). The compatibility
 adapter `ferrisma-avif-adapter`, the test helper `ferrisma-testkit`, the tooling `ferrisma-xtask` and
 `ferrisma-unsafe-ratchet`, and the WebP and JPEG XL upstream test harness
@@ -362,11 +360,12 @@ Options and their cost:
   nightly requirement back and is no longer open without that cost.
 
 **Decision (owner, 2026-11-15): option (a).** `panic = "unwind"` is
-required (it is enforced at compile time), and the four overflow overrides
+required (it is enforced at compile time), and the overflow overrides
 are recommended. Removing the unwind requirement is a candidate for after 1.0.
 Copy the current [`ferrisma` README profile block](../README.md#build-profile-for-the-avif-features)
 into the consuming workspace root. The package keys are `ferrisma-libavif`,
-`ferrisma-libaom`, `ferrisma-dav1d`, and `ferrisma-libavif-sharpyuv`. The optional
+`ferrisma-libaom`, and `ferrisma-dav1d` (until 2026-12-27 also
+`ferrisma-libavif-sharpyuv`). The optional
 optimization settings name `ferrisma-dav1d-kernels` and `fearless_simd`.
 
 **The kernels' optimization level (2026-11-20, resolved the same day).**

@@ -59,13 +59,13 @@ impl Rgb {
             random.pick(&[8, 8, 8, 10, 12, 16])
         };
         let packed = size.0 * FORMATS[format].pixel_size(depth);
-        let row_bytes = (packed + random.pick(&[0, 0, 2, 16])).next_multiple_of(2);
+        let row_bytes = packed + random.pick(&[0, 0, 2, 16]);
         let max = if depth == 8 {
             u16::MAX
         } else {
             ((1_u32 << depth) - 1) as u16
         };
-        let count = (row_bytes / 2 * size.1) as usize;
+        let count = (row_bytes * size.1).div_ceil(2) as usize;
         let pixels = (0..count).map(|_| random.bits() as u16 & max).collect();
         Self {
             size,
@@ -169,10 +169,13 @@ fn yuv_to_rgb() {
 #[test]
 fn rgb_to_yuv() {
     let successes = std::cell::Cell::new(0);
+    let sharp_conversions = std::cell::Cell::new(0);
     for_each_case(20000, |random| {
         let size = random_size(random);
         let mut look = random_image(random, size);
         random_matrix(random, &mut look);
+        // All functions that SharpYUV has, and "unspecified"
+        look.cicp.1 = random.pick(&[1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
         if random.once_in(2) {
             // The conversion makes the planes.
             look.planes = [const { None }; 4];
@@ -204,9 +207,14 @@ fn rgb_to_yuv() {
             let converted = port::look(converted.as_ref(), u32::MAX);
             assert_eq!(image.look(), converted);
             successes.set(successes.get() + 1);
+            let is_sharp = DOWNSAMPLING[rgb.downsampling] == ChromaDownsampling::SharpYuv
+                && look.format == 3
+                && rgb.format < 6;
+            sharp_conversions.set(sharp_conversions.get() + u32::from(is_sharp));
         }
     });
     assert_often("successes", &successes, 1000);
+    assert_often("conversions with SharpYUV", &sharp_conversions, 200);
 }
 
 #[test]

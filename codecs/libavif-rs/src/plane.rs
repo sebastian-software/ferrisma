@@ -230,13 +230,6 @@ impl SamplesMut<'_> {
             }
         }
     }
-
-    pub fn as_mut_ptr(&mut self) -> *mut u8 {
-        match self {
-            Self::U8(samples) => samples.as_mut_ptr(),
-            Self::U16(samples) => samples.as_mut_ptr().cast(),
-        }
-    }
 }
 
 #[cfg(test)]

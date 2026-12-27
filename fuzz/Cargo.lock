@@ -155,14 +155,6 @@ version = "0.4.0"
 dependencies = [
  "ferrisma-dav1d",
  "ferrisma-libaom",
- "ferrisma-libavif-sharpyuv",
- "libc",
-]
-
-[[package]]
-name = "ferrisma-libavif-sharpyuv"
-version = "0.4.0"
-dependencies = [
  "ferrisma-sharpyuv",
  "libc",
 ]

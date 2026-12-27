@@ -14,7 +14,6 @@ name = "oracle"
 [dependencies]
 ferrisma-libavif = { path = ".." }
 # The original calls these codecs instead of its own.
-ferrisma-libavif-sharpyuv = { path = "../crates/sharpyuv" }
 ferrisma-dav1d = { path = "../crates/dav1d" }
 ferrisma-libaom = { path = "../crates/aom" }
 

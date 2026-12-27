@@ -381,8 +381,6 @@ fn codecs(args: &[String]) -> Result<()> {
                     "ferrisma-dav1d",
                     "-p",
                     "ferrisma-dav1d-kernels",
-                    "-p",
-                    "ferrisma-libavif-sharpyuv",
                 ],
             )?;
             // Validate AOM encode-only and decode-only configurations (issue #152)
@@ -464,21 +462,6 @@ fn codecs(args: &[String]) -> Result<()> {
             run(
                 &dir,
                 &[
-                    "cargo",
-                    "test",
-                    "--locked",
-                    "--offline",
-                    "--profile",
-                    "checked",
-                    "-p",
-                    "ferrisma-libavif-sharpyuv",
-                    "--test",
-                    "cross_port",
-                ],
-            )?;
-            run(
-                &dir,
-                &[
                     "python3",
                     "tools/check_aom_golden.py",
                     "--implementation",
@@ -487,38 +470,7 @@ fn codecs(args: &[String]) -> Result<()> {
             )?;
         }
         if stage == "oracle" {
-            for cmd in [
-                &["python3", "tools/build_sharpyuv.py"][..],
-                &[
-                    "cargo",
-                    "rustc",
-                    "--release",
-                    "--locked",
-                    "--offline",
-                    "-p",
-                    "ferrisma-libavif-sharpyuv",
-                    "--lib",
-                    "--features",
-                    "c-abi",
-                    "--crate-type",
-                    "staticlib,cdylib",
-                ],
-                &["python3", "tools/check_sharpyuv.py"],
-                &[
-                    "cargo",
-                    "test",
-                    "--release",
-                    "--locked",
-                    "--offline",
-                    "-p",
-                    "ferrisma-libavif-sharpyuv",
-                    "--test",
-                    "cross_port",
-                ],
-                &["python3", "tools/check_aom_golden.py"],
-            ] {
-                run(&dir, cmd)?;
-            }
+            run(&dir, &["python3", "tools/check_aom_golden.py"])?;
         }
         return Ok(());
     }

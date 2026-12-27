@@ -6,8 +6,8 @@
 //! (issue #627). The translated libavif C units use Release (`-DNDEBUG`) C
 //! preprocessing across both Debug and Release builds (no C `assert()` calls
 //! inside the libavif container units); Rust `debug_assertions` remain active
-//! in [`safe`] and in the companion codec crates (`ferrisma-dav1d`,
-//! `ferrisma-libaom`, `ferrisma-libavif-sharpyuv`).
+//! in [`safe`] and in the companion codec crates (`ferrisma-dav1d` and
+//! `ferrisma-libaom`).
 
 #![cfg_attr(libavif_rs_asan, feature(sanitize))]
 // The names match the C source.
@@ -63,7 +63,6 @@ mod platform;
 // Retain source-corresponding workspace dependency symbols in all artifacts.
 extern crate aom as _;
 extern crate dav1d as _;
-extern crate sharpyuv as _;
 
 mod alpha;
 mod avif;
@@ -90,10 +89,10 @@ mod obu;
 mod payloads;
 mod plane;
 mod reformat;
-mod reformat_libsharpyuv;
 mod rgb;
 mod rgb_to_yuv;
 mod scale;
+mod sharp_yuv;
 mod stream;
 mod tiles;
 mod tracks;

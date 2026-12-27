@@ -132,7 +132,7 @@ upstream change.
 | Tier | Runs on | Content | Target |
 | --- | --- | --- | --- |
 | Pull request | pull requests touching AVIF (`ci.yml`, `avif-aom-bench-pr.yml`, `avif-aom-golden-c.yml`) | build, `cargo test`, static/provenance checks, safety ratchet, C-confirmed Rust golden outputs (`cargo xtask codecs --codec avif --stage pr`, no C build except the original libavif in the package `oracle` since 2026-12-26); informational paired benchmark (`avif-aom-bench-pr.yml`) on hot-path PRs; Linux C reference golden check (`avif-aom-golden-c.yml`) on PRs changing golden records, the divergence allowlist, C patches, or golden tooling | about 10 minutes |
-| Nightly | `main` (`nightly-avif.yml`) | C reference golden check on Linux and macOS plus macOS Rust golden and Release/`checked` Neon kernel tests (`avif-aom-golden-c.yml`); x86 SIMD kernel tests (Release, `checked`, and unoptimized Debug), SIMD/scalar identity corpus, SIMD-vs-original check, and Linux Rust golden (`avif-aom-simd-linux.yml`, moved from per-push to nightly in `8e253d58`, 2026-11-10); random comparisons with the original libavif, also under AddressSanitizer (job `oracle`, since 2026-12-26 instead of `avif-root.yml`); `avif-sharpyuv.yml`, `avif-dav1d.yml` | under 60 minutes per job |
+| Nightly | `main` (`nightly-avif.yml`) | C reference golden check on Linux and macOS plus macOS Rust golden and Release/`checked` Neon kernel tests (`avif-aom-golden-c.yml`); x86 SIMD kernel tests (Release, `checked`, and unoptimized Debug), SIMD/scalar identity corpus, SIMD-vs-original check, and Linux Rust golden (`avif-aom-simd-linux.yml`, moved from per-push to nightly in `8e253d58`, 2026-11-10); random comparisons with the original libavif, also under AddressSanitizer (job `oracle`, since 2026-12-26 instead of `avif-root.yml`, since 2026-12-27 also with the original SharpYUV instead of `avif-sharpyuv.yml`); `avif-dav1d.yml` | under 60 minutes per job |
 | Deep | weekly + pre-RC (`nightly-family.yml`) | live independent C oracles, allocation and worker-creation fault sweeps, and ABI layouts (`avif-aom-translate-linux.yml`, `mode: compile`; see 2026-12-03 amendment) | hours allowed |
 | Reference change | upstream feature port | rebuild the C reference, record golden outputs, review their diff | once per change |
 
@@ -1126,6 +1126,20 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-27 — The package `ferrisma-libavif-sharpyuv` is removed, with the C interface of
+  SharpYUV, the translated reference in it, its C programs and tools, and the workflow
+  `avif-sharpyuv.yml`. `src/sharp_yuv.rs` replaces `reformat_libsharpyuv.rs`: it calls the
+  safe core that WebP and AVIF share ([ADR-0033](../../../../docs/adr/0033-shared-sharpyuv-conversion-core.md))
+  directly with the samples of the image, and forbids `unsafe`.
+  The package `oracle` now builds the original C SharpYUV instead of using the Rust package,
+  so its random images compare the whole way from RGB to the planes with C. The tests of the
+  WebP port still compare matrices, gamma tables and conversions one by one. The core has
+  tests of its own now, with the results of C as hashes.
+  Two things differ from the original on purpose, where C reads behind its tables or makes a
+  black picture: samples of RGB that are too large for the depth count as the largest one,
+  and a transfer function that SharpYUV does not know is not supported.
+  If the memory for the conversion is missing, the error is now "out of memory", as elsewhere,
+  and not a failed conversion. The time is the same within about 1 % (Apple M1 Ultra).
 - 2026-12-27 — The scaler of libyuv is safe Rust. `src/libyuv.rs` replaces the five
   translated files in `src/libyuv/`. libavif only asks for the box filter, and libyuv then
   chooses a simpler filter for most sizes; the new code has just the filters that can come

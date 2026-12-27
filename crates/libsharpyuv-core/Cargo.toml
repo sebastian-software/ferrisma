@@ -7,7 +7,7 @@ license = "BSD-3-Clause"
 description = "Shared SharpYUV 0.4.2 RGB to YUV conversion core"
 homepage = "https://ferrisma.dev"
 repository = "https://github.com/sebastian-software/ferrisma"
-include = ["/Cargo.toml", "/README.md", "/LICENSES/**", "/src/**"]
+include = ["/Cargo.toml", "/README.md", "/NOTICE.md", "/LICENSES/**", "/src/**"]
 publish = ["crates-io"]
 
 [features]

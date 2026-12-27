@@ -2,6 +2,8 @@
 
 Status: Accepted (finalized 2026-11-26 as a living record, owner decision)
 
+> **2026-12-27: historical.** The package with the C interface of SharpYUV is removed; the AVIF port calls the safe core that it shares with WebP ([ADR 0059](0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md)).
+
 Preserve every imported WebP source, test, fixture, and CMake file. Build all
 twelve original FuzzTest consumers with the original optional mux and webpinfo
 targets enabled. Use the pinned FuzzTest revision selected by WebP and apply

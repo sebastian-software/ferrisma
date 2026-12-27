@@ -40,11 +40,6 @@ jobs:
           # Some broken files need more memory than there is. Both libraries
           # report that, but AddressSanitizer stops the program by default.
           ASAN_OPTIONS: allocator_may_return_null=1
-  sharpyuv:
-    uses: ./.github/workflows/avif-sharpyuv.yml
-    with:
-      runner: all
-      tier: full
   dav1d:
     uses: ./.github/workflows/avif-dav1d.yml
     with:
@@ -60,7 +55,7 @@ jobs:
       debug: true
   gate:
     if: always()
-    needs: [oracle, sharpyuv, dav1d, goldens, simd]
+    needs: [oracle, dav1d, goldens, simd]
     runs-on: ubuntu-24.04
     env:
       RESULTS: ${{ join(needs.*.result, ' ') }}

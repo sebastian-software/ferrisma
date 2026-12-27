@@ -30,7 +30,6 @@ CRATES = (
     "ferrisma-dav1d-kernels",
     "ferrisma-dav1d",
     "ferrisma-libwebp",
-    "ferrisma-libavif-sharpyuv",
     "ferrisma-libavif",
     "ferrisma-avif-read",
     "ferrisma-avif-write",

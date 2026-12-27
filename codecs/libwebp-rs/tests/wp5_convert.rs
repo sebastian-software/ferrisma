@@ -2,12 +2,12 @@
 //! (`sharpyuv/sharpyuv.c`), compared with the C probe
 //! `tools/oracle/probes/wp5/convert.c`.
 //!
-//! The probe runs the inventory of libavif-rs `docs/SHARPYUV-VALIDATION.md`, which
-//! `tools/check_sharpyuv.py` executes: every RGB depth, YUV depth, transfer function
+//! The probe runs the inventory of the SharpYUV package that libavif-rs had until
+//! 2026-12-27 (`tools/check_sharpyuv.py`): every RGB depth, YUV depth, transfer function
 //! and predefined matrix over nine shapes and three layouts (960 groups), 256
 //! seeded conversions, 15 rejected calls, and 24 cold conversions on eight threads.
 //! Its random inputs come from SplitMix64 (`tools/oracle/probes/wp5/support`), not
-//! from Python's generator, so the inputs differ from the libavif run while the
+//! from Python's generator, so the inputs differ from that run while the
 //! groups, shapes, layouts and parameters are the same. The six NULL-pointer
 //! rejections and the two NULL-argument checks of the options are not compared:
 //! the Rust API takes references, so NULL exists only at the C ABI.

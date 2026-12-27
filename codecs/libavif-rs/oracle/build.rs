@@ -1,7 +1,8 @@
 //! Builds the original libavif, which the tests compare with the port.
 //!
-//! The C code calls the codecs of this repository. So a difference can only come from
-//! libavif itself, and the codecs have their own comparisons with the originals.
+//! It has the original SharpYUV, without SIMD like the port. But the C code calls the codecs of
+//! this repository, which have their own comparisons with the originals. So a difference can
+//! only come from libavif itself or from SharpYUV.
 
 use std::fmt::Write;
 use std::path::PathBuf;
@@ -38,6 +39,16 @@ const UNITS: [&str; 28] = [
     "third_party/libyuv/source/scale_common.c",
 ];
 
+const SHARP_YUV_UNITS: [&str; 7] = [
+    "sharpyuv.c",
+    "sharpyuv_cpu.c",
+    "sharpyuv_csp.c",
+    "sharpyuv_dsp.c",
+    "sharpyuv_gamma.c",
+    "sharpyuv_neon.c",
+    "sharpyuv_sse2.c",
+];
+
 /// The functions of the codecs that libavif calls. The codecs of this repository export them
 /// with a prefix.
 const CODEC_FUNCTIONS: &str = "
@@ -49,8 +60,6 @@ const CODEC_FUNCTIONS: &str = "
     aom_codec_version aom_codec_version_str aom_img_alloc aom_img_free
     dav1d_close dav1d_data_unref dav1d_data_wrap dav1d_default_settings dav1d_get_picture
     dav1d_open dav1d_picture_unref dav1d_send_data dav1d_version
-    SharpYuvComputeConversionMatrix SharpYuvConvert SharpYuvConvertWithOptions
-    SharpYuvGetVersion SharpYuvOptionsInitInternal
 ";
 
 fn main() {
@@ -59,8 +68,12 @@ fn main() {
     for name in CODEC_FUNCTIONS.split_whitespace() {
         writeln!(names, "#define {name} ferrisma_{name}").unwrap();
     }
-    let header = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("codec_names.h");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let header = out.join("codec_names.h");
     fs::write(&header, names).unwrap();
+    // libwebp includes this file, and has no SIMD unless it says so.
+    fs::create_dir_all(out.join("src/webp")).unwrap();
+    fs::write(out.join("src/webp/config.h"), "#define WEBP_USE_THREAD 1\n").unwrap();
 
     let mut build = cc::Build::new();
     build
@@ -70,6 +83,7 @@ fn main() {
         .define("AVIF_CODEC_AOM_DECODE", "1")
         .define("AVIF_CODEC_DAV1D", "1")
         .define("AVIF_LIBSHARPYUV_ENABLED", "1")
+        .define("HAVE_CONFIG_H", None)
         .define("NDEBUG", None)
         // Rust does not fuse multiplications and additions either.
         .flag_if_supported("-ffp-contract=off")
@@ -78,7 +92,8 @@ fn main() {
         .include(upstream.join("libavif/third_party/libyuv/include"))
         .include(upstream.join("aom"))
         .include(upstream.join("dav1d/include"))
-        .include(upstream.join("libwebp"));
+        .include(upstream.join("libwebp"))
+        .include(&out);
     if build.get_compiler().is_like_msvc() {
         build.std("c11").flag(format!("/FI{}", header.display()));
     } else {
@@ -91,6 +106,7 @@ fn main() {
     }
     build
         .files(UNITS.map(|unit| upstream.join("libavif").join(unit)))
+        .files(SHARP_YUV_UNITS.map(|unit| upstream.join("libwebp/sharpyuv").join(unit)))
         .file("src/layout.c")
         .compile("avif_original");
     println!("cargo:rerun-if-changed=src/layout.c");
