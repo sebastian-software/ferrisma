@@ -45,6 +45,16 @@ function hasSignature(bytes, format) {
   return bytes.toString("latin1", 4, 12) === "ftypavif";
 }
 
+const reportFields = [
+  "decoder_full_frame_buffers",
+  "engine_full_frame_intermediates",
+  "orientation_buffer_bytes",
+  "encoder_output_frame_bytes",
+  "peak_managed_bytes",
+  "input_depth",
+  "output_depth",
+];
+
 function validated(response, request) {
   const { crop, variants } = response ?? {};
   if (
@@ -62,8 +72,10 @@ function validated(response, request) {
     ),
   );
   const decoded = variants.map((variant) => {
-    const { width, height, format, cached, data } = variant;
+    const { width, height, format, cached, data, report } = variant;
     if (
+      (report != null &&
+        !reportFields.every((key) => Number.isSafeInteger(report[key]) && report[key] >= 0)) ||
       !positive(width) ||
       !positive(height) ||
       !supported.has(format) ||
@@ -100,6 +112,11 @@ export async function renderResponsive(source, options = {}) {
   } = options;
   if (binary !== undefined && !isAbsolute(binary))
     throw new Error("Expected an absolute Ferrisma binary path");
+  if (cacheDir !== undefined && !isAbsolute(cacheDir))
+    throw new Error("Expected an absolute Ferrisma cache directory");
+  // Non-finite numbers become null in JSON, which the worker treats as an omitted margin.
+  if (margin !== undefined && (!Number.isFinite(margin) || margin < 0 || margin >= 0.5))
+    throw new Error("Expected a finite margin in [0, 0.5)");
   if (!(source instanceof Uint8Array) || !source.length || source.length > 32 * 1024 * 1024)
     throw new Error("Expected a nonempty image up to 32 MiB");
   if (

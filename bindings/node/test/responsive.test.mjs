@@ -38,6 +38,15 @@ async function worker(root, body) {
   return binary;
 }
 
+test("rejects ambiguous framing and cache options before invoking the worker", async () => {
+  for (const margin of [NaN, Infinity, -Infinity, -0.01, 0.5]) {
+    await assert.rejects(renderResponsive(jpeg, { margin }), /finite margin/);
+  }
+  for (const cacheDir of ["", "./relative"]) {
+    await assert.rejects(renderResponsive(jpeg, { cacheDir }), /absolute Ferrisma cache/);
+  }
+});
+
 test(
   "adapter validates sizes, crop, worker failures and incomplete responses",
   {
@@ -49,6 +58,10 @@ test(
     await assert.rejects(renderResponsive(jpeg, { binary: "./bad" }), /absolute/);
     await assert.rejects(renderResponsive(jpeg, { binary: join(root, "absent") }), /ENOENT/);
     for (const [body, message] of [
+      [
+        'console.log(JSON.stringify({version:1,crop:input.crop,variants:[{width:8,height:12,cached:false,format:"webp",data:"YQ==",discarded:[],report:{peak_managed_bytes:-1}}]}))',
+        /unexpected Ferrisma rendition/,
+      ],
       ['console.error("unsupported profile"); process.exit(1)', /unsupported profile/],
       ['console.log("broken")', /Invalid JSON/],
       [
@@ -201,9 +214,14 @@ test(
       cold.variants.map((v) => v.cached),
       [false, false],
     );
-    for (const { width, format, cached, data } of warm.variants) {
+    for (const { width, format, cached, data, report } of warm.variants) {
       assert.equal(cached, width === 8);
-      if (cached) assert.deepEqual(data, cold.variants.find((v) => v.format === format).data);
+      assert.ok(report.peak_managed_bytes > 0);
+      if (cached) {
+        const original = cold.variants.find((v) => v.format === format);
+        assert.deepEqual(data, original.data);
+        assert.deepEqual(report, original.report);
+      }
     }
   },
 );

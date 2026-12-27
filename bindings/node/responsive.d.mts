@@ -18,7 +18,18 @@ export interface ResponsiveOptions {
   frame?: { x: number; y: number; width: number; height: number };
   margin?: number;
 }
+export interface ProcessingReport {
+  decoder_full_frame_buffers: number;
+  engine_full_frame_intermediates: number;
+  orientation_buffer_bytes: number;
+  encoder_output_frame_bytes: number;
+  peak_managed_bytes: number;
+  input_depth: number;
+  output_depth: number;
+}
 export interface Rendition {
+  /** On a cache hit this describes the original transcode. */
+  report?: ProcessingReport | null;
   width: number;
   height: number;
   format: Format;

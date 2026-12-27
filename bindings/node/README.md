@@ -57,7 +57,7 @@ npm install /absolute/path/to/ferrisma/bindings/node
 
 Use a private cache directory outside the site and build output. Leave
 `FERRISMA_CACHE_DIR` unset to disable reuse across processes. The adapter also
-accepts `binary` (absolute executable path) and `cacheDir` overrides. With no
+accepts `binary` and `cacheDir` overrides, both absolute paths. With no
 binary setting, it runs `ferrisma-responsive` from the process PATH.
 
 ```js
@@ -103,6 +103,10 @@ megapixels maximum, further worker limits apply). The plugin watches the
 master, uses inline data URLs in development and emits transformed assets in
 production. The module's `discarded` array lists metadata removed during
 conversion. A failed conversion stops the build.
+
+Each rendition returned by `renderResponsive` can include a typed `report`
+with conversion depth and memory counters. On a hit, `report.peak_managed_bytes`
+describes the original transcode. Measure warm process memory separately.
 
 Applications with their own image planner can call the same adapter directly.
 Use an exact upright crop in place of ratio, core, frame and margin.

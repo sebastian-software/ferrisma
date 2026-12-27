@@ -11,5 +11,6 @@ responsiveImages({
 });
 async function checkResult(source: Uint8Array): Promise<string[]> {
   const rendered = await renderResponsive(source, { widths: [width] });
+  const peak: number | undefined = rendered.variants[0].report?.peak_managed_bytes;
   return rendered.variants[0].discarded;
 }
