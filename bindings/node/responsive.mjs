@@ -7,7 +7,10 @@ const fields = ["left", "top", "width", "height"];
 
 // Keep paths and pixel bytes out of argv and out of any shell command.
 function invoke(request, binary, cacheDir) {
+  // Serialize before spawning so a rejected request cannot leave a worker waiting for stdin.
+  const body = JSON.stringify(request);
   return new Promise((resolve, reject) => {
+    let writeError;
     const child = execFile(
       binary,
       [],
@@ -18,9 +21,17 @@ function invoke(request, binary, cacheDir) {
         env: cacheDir ? { ...process.env, FERRISMA_CACHE_DIR: cacheDir } : process.env,
       },
       (error, stdout, stderr) => {
+        if (writeError && writeError.code !== "EPIPE") {
+          reject(writeError);
+          return;
+        }
         if (error) {
           const detail = stderr.trim().slice(0, 1024) || error.code || error.signal;
           reject(new Error(`ferrisma-responsive failed: ${detail}`, { cause: error }));
+          return;
+        }
+        if (writeError) {
+          reject(writeError);
           return;
         }
         try {
@@ -30,11 +41,19 @@ function invoke(request, binary, cacheDir) {
         }
       },
     );
-    // A worker can exit before the request is written. Preserve its diagnostic.
-    child.stdin?.on("error", (error) => {
-      if (error.code !== "EPIPE") reject(error);
-    });
-    child.stdin?.end(JSON.stringify(request));
+    // Settle only in the execFile callback, after the child has exited.
+    // Preserve the worker's own diagnostic if it closed stdin early.
+    function failed(error) {
+      if (writeError) return;
+      writeError = error;
+      if (error.code !== "EPIPE") child.kill();
+    }
+    child.stdin?.on("error", failed);
+    try {
+      child.stdin?.end(body);
+    } catch (error) {
+      failed(error);
+    }
   });
 }
 
@@ -97,6 +116,23 @@ function validated(response, request) {
   return { ...response, variants: decoded };
 }
 
+// A non-finite value would turn into null on the wire and silently remove
+// a framing constraint. Copy only finite coordinates into plain records.
+function geometry(name, value, keys) {
+  if (value === undefined) return undefined;
+  if (
+    !value ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    Object.keys(value).some((key) => !keys.includes(key))
+  )
+    throw new Error("Expected a " + name + " object");
+  const record = Object.fromEntries(keys.map((key) => [key, value[key]]));
+  if (!Object.values(record).every(Number.isFinite))
+    throw new Error("Expected finite " + name + " coordinates");
+  return record;
+}
+
 /** Run one bounded request. The worker plans the upright crop and owns the cache. */
 export async function renderResponsive(source, options = {}) {
   const {
@@ -130,7 +166,22 @@ export async function renderResponsive(source, options = {}) {
     new Set(formats).size !== formats.length
   )
     throw new Error("Expected positive image widths and distinct supported formats");
+  if (
+    ratio !== undefined &&
+    (!Array.isArray(ratio) || ratio.length !== 2 || !positive(ratio[0]) || !positive(ratio[1]))
+  )
+    throw new Error("Expected a positive ratio pair");
   const image = Buffer.from(source.buffer, source.byteOffset, source.byteLength).toString("base64");
-  const request = { version: 1, image, widths, formats, crop, ratio, core, frame, margin };
+  const request = {
+    version: 1,
+    image,
+    widths: [...widths],
+    formats: [...formats],
+    crop: geometry("crop", crop, fields),
+    ratio: ratio === undefined ? undefined : [ratio[0], ratio[1]],
+    core: geometry("core", core, ["x", "y", "size"]),
+    frame: geometry("frame", frame, ["x", "y", "width", "height"]),
+    margin,
+  };
   return validated(await invoke(request, binary ?? "ferrisma-responsive", cacheDir), request);
 }
