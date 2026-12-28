@@ -138,3 +138,63 @@ fn explicit_rectangle_must_be_contained_and_unambiguous() {
         assert!(r.resolve_crop(400, 300).is_err());
     }
 }
+
+#[test]
+fn decimal_edges_snap_only_within_roundoff() {
+    let mut r = request();
+    r.ratio = Some([1, 1]);
+    r.margin = Some(0.0);
+    for (x, left) in [(0.21, 0), (0.50, 116), (0.79, 232)] {
+        r.core = Some(Core {
+            x,
+            y: 0.5,
+            size: 0.56,
+        });
+        assert_eq!(
+            r.resolve_crop(400, 300).unwrap(),
+            Crop {
+                left,
+                top: 66,
+                width: 168,
+                height: 168
+            }
+        );
+    }
+    for x in [0.21 - 1e-10, 0.79 + 1e-10] {
+        r.core = Some(Core {
+            x,
+            y: 0.5,
+            size: 0.56,
+        });
+        assert!(r.resolve_crop(400, 300).is_err());
+    }
+    r.core = Some(Core {
+        x: 0.5,
+        y: 0.5,
+        size: 0.560_001,
+    });
+    assert_eq!(r.resolve_crop(400, 300).unwrap().width, 170);
+}
+
+#[test]
+fn fractional_frame_covers_both_rounded_edges() {
+    let mut r = request();
+    r.core = None;
+    r.ratio = Some([1, 1]);
+    r.frame = Some(Frame {
+        x: 0.125,
+        y: 0.125,
+        width: 0.25,
+        height: 0.25,
+    });
+    // Both axes span 2.5..7.5. Rounding just the length would lose a pixel.
+    assert_eq!(
+        r.resolve_crop(20, 20).unwrap(),
+        Crop {
+            left: 2,
+            top: 2,
+            width: 6,
+            height: 6
+        }
+    );
+}

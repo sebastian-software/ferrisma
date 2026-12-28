@@ -1,6 +1,7 @@
 //! Build-time responsive image preparation. See the crate README for wire format and limits.
 
 mod framing;
+mod object;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ferrisma::pipeline::{
     self, ImageFormat, InputProfilePolicy, InspectionLimits, OutputFormat, OutputGeometry,
@@ -29,7 +30,7 @@ fn default_formats() -> Vec<Format> {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct Request {
     pub version: u8,
     /// Standard base64 for a local JPEG, still WebP or PNG.
@@ -44,6 +45,8 @@ pub struct Request {
     pub frame: Option<Frame>,
     pub margin: Option<f64>,
 }
+
+object::object!(Request);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Variant {

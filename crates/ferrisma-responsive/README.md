@@ -31,7 +31,8 @@ rejects an unavailable AVIF encoder instead of substituting another format.
 
 ## Protocol version 1
 
-Send one UTF-8 JSON object on stdin and close the stream. Read one JSON
+Send one UTF-8 JSON object on stdin and close the stream. Use named fields
+for the request, crop, core and frame. Positional arrays are rejected. Read one JSON
 object on stdout on success. A rejected request exits unsuccessfully with
 a diagnostic on stderr and no variant data on stdout. Rust clients can call
 `ferrisma_responsive::render(request)` directly. Use
@@ -60,7 +61,9 @@ the crop without decoding.
   Without further hints the adapter centers the largest fitting rectangle.
 - `core` specifies a required square with normalized center and a side length
   relative to the shorter source dimension. Pixel boundaries round outward.
-  An out-of-bounds or impossible core fails the entire request.
+  Coordinates within four machine epsilons of an integer pixel (scaled by
+  the axis length) snap to that pixel before rounding. An out-of-bounds
+  or impossible core fails the entire request.
 - `frame` is a preferred normalized rectangle with a top-left origin. Its
   size and position yield to source bounds and the core. Without a frame,
   `margin` reserves space around the core where possible. Its default is
