@@ -69,6 +69,10 @@
 //!    stall, and `TTransform_SSE2` sums its four 32-bit lanes in registers
 //!    instead of spilling to a stack array. The outputs are bit-identical.
 //!
+//! 7. **Single-block `IsFlat`** (issue #751). Upstream uses `IsFlat_C`
+//!    on x86. For one block, count the nonzero AC levels in two halves
+//!    and compare once. The portable loop remains the reference.
+//!
 //! # Excluded undefined behavior
 //!
 //! None beyond the C functions'.
@@ -2024,4 +2028,29 @@ pub(crate) fn disto16x16(a: &[u8], b: &[u8], w: &[u16; 16]) -> i32 {
 pub(crate) fn mean16x4(ref_: &[u8], dc: &mut [u32]) {
     // SAFETY: called only after `features().sse2` selected the SSE2 variant.
     unsafe { mean16x4_sse2(ref_, dc) }
+}
+
+// upstream: src/dsp/quant.h IsFlat
+#[inline]
+#[target_feature(enable = "sse2")]
+fn is_flat_one_sse2(levels: &[i16], thresh: i32) -> bool {
+    use arch::{_mm_andnot_si128, _mm_set_epi8};
+
+    let block = &levels[..16];
+    // Signed saturation preserves zero and maps every nonzero i16 to a
+    // nonzero byte, including i16::MIN. Omit DC by clearing byte zero.
+    let packed = _mm_packs_epi16(loadu_si128(block), loadu_si128(&block[8..]));
+    let zero = _mm_setzero_si128();
+    let ac = _mm_set_epi8(1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0);
+    let flags = _mm_andnot_si128(_mm_cmpeq_epi8(packed, zero), ac);
+    let sums = _mm_sad_epu8(flags, zero);
+    let count = _mm_add_epi32(sums, _mm_srli_si128::<8>(sums));
+    _mm_cvtsi128_si32(count) <= thresh
+}
+
+/// Count the nonzero AC coefficients of one block for `IsFlat`.
+#[inline]
+pub(crate) fn is_flat_one(levels: &[i16], thresh: i32) -> bool {
+    // SAFETY: `is_flat` calls this entry point only after `features().sse2`.
+    unsafe { is_flat_one_sse2(levels, thresh) }
 }

@@ -12,6 +12,13 @@
 //! Translation of `src/dsp/quant.h` from libwebp v1.6.0.
 //!
 //! Work package: WP10 (VP8 encoder core).
+//!
+//! # Deviations from upstream
+//!
+//! For a single 4x4 block, `is_flat` can select an SSE2 count instead of
+//! the portable loop on x86. As in the NEON specialization, the result
+//! depends only on the final AC count because the score never decreases.
+//! All other block counts retain upstream's selection (ADR 0008).
 
 use crate::dsp::dsp::BPS;
 
@@ -42,9 +49,15 @@ pub fn is_flat_c(levels: &[i16], num_blocks: i32, thresh: i32) -> bool {
 /// Whether the AC levels of `num_blocks` blocks of 16 have at most `thresh`
 /// non-zero entries. C selects `IsFlat_NEON` at compile time with
 /// `WEBP_USE_NEON` and `IsFlat_C` otherwise; the NEON form is in
-/// `src/dsp/enc_neon.rs` (its deviation 1).
+/// `src/dsp/enc_neon.rs` (its deviation 1). The Rust SSE2 specialization
+/// covers the single-block case of the intra4 mode search.
+#[inline]
 #[must_use]
 pub fn is_flat(levels: &[i16], num_blocks: i32, thresh: i32) -> bool {
+    #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+    if num_blocks == 1 && crate::dsp::cpu::features().sse2 {
+        return crate::dsp::enc_sse2::is_flat_one(levels, thresh);
+    }
     #[cfg(all(feature = "simd", target_arch = "aarch64"))]
     {
         return crate::dsp::enc_neon::is_flat(levels, num_blocks, thresh);
