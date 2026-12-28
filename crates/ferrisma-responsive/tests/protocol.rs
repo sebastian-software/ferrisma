@@ -205,3 +205,53 @@ fn omitted_formats_mean_avif_even_when_the_encoder_is_unavailable() {
         }
     }
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn buffered_output_errors_are_reported() {
+    let sink = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ferrisma-responsive"))
+        .env_remove("FERRISMA_CACHE_DIR")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::from(sink))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(request().to_string().as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    assert!(!output.stderr.is_empty());
+}
+
+#[test]
+fn rejects_positional_requests_and_geometry() {
+    let array = json!([
+        1,
+        STANDARD.encode(ROTATED),
+        [8],
+        ["webp"],
+        null,
+        null,
+        null,
+        null,
+        null
+    ]);
+    assert!(!run(&array).status.success());
+    for (field, array) in [
+        ("core", json!([0.5, 0.5, 0.5])),
+        ("frame", json!([0, 0, 1, 1])),
+        ("crop", json!([0, 0, 16, 24])),
+    ] {
+        let mut input = request();
+        input[field] = array;
+        assert!(!run(&input).status.success(), "{field}");
+    }
+}
