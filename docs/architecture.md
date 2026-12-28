@@ -290,4 +290,7 @@ ESM entry points in the [Node package](../bindings/node/README.md).
 `ferrisma/responsive` invokes the local worker independently of the native
 addon. `ferrisma/vite` turns explicit `?responsive` imports into source sets,
 using data URLs for development and emitted assets for production. The page
-owns alt text. Both modes can use the same private worker cache.
+owns alt text. Both modes can use the same private worker cache. Each plugin
+instance queues imports before opening their masters. The default is serial.
+Opt-in [parallel scheduling](../bindings/node/vite-scheduling.md) limits
+active imports by count and by fixed memory reservations per worker.
