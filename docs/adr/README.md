@@ -73,7 +73,7 @@ Every ADR contains **Status**, **Date**, **Last reviewed**, **Context**, **Decis
 | [0055](0055-explicit-flip-flop-and-orthogonal-rotation.md) | Explicit flip, flop, and 90°/180°/270° clockwise rotation fused algebraically with source EXIF/AVIF auto-orientation in `D4`, before crop and `Focus::Metadata`, across `TransformOptions`, `Recipe`, and CLI | Accepted |
 | [0056](0056-canvas-extend-padding.md) | Opt-in streaming canvas padding (`extend`): asymmetric/uniform `Solid` sRGB8 + straight alpha and `Edge` pixel replication after crop/resize/sharpen in `O(1 row)` budgeted memory, alpha promotion + JPEG `UnsupportedOutputAlpha` refusal, HDR `Preserve` safety, `Recipe`/per-variant overrides, and CLI | Accepted |
 | [0057](0057-image-compositing-overlays.md) | Opt-in linear-light image compositing (watermarks and overlays): Porter-Duff `source-over`, 9-point gravity + signed offsets + clipping, `MemoryBudget`-backed overlay decode, `pipeline`/`Recipe`/CLI exposure, fail-closed HDR `Preserve` and native YUV boundaries, and ADR-0042/0043 parity | Accepted |
-| [0058](0058-responsive-renditions.md) | Build-time responsive rendition planning for upright images with a protected subject | Accepted |
+| [0058](0058-responsive-renditions.md) | Responsive rendition planning with a protected subject and optional WebP controls | Accepted |
 | [0059](0059-responsive-cache.md) | Cache each encoded responsive variant separately | Accepted |
 | [0060](0060-responsive-vite-imports.md) | Responsive Vite imports with bounded scheduling through the build worker | Accepted |
 

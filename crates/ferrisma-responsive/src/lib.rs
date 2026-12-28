@@ -6,7 +6,7 @@ mod object;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ferrisma::pipeline::{
     self, ImageFormat, InputProfilePolicy, InspectionLimits, OutputFormat, OutputGeometry,
-    OutputSettings, TransformOptions,
+    OutputSettings, TransformOptions, WebpLossy, WebpOptions,
 };
 pub use framing::{Core, Crop, Frame};
 use serde::{Deserialize, Serialize};
@@ -30,6 +30,35 @@ fn default_formats() -> Vec<Format> {
     vec![Format::default()]
 }
 
+/// Lossy WebP controls on the encoder's own integer scales.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(remote = "Self", default, deny_unknown_fields)]
+pub struct WebpSettings {
+    /// 0 through 6, default 4.
+    pub method: u8,
+    /// 1 through 100, default 75.
+    pub quality: u8,
+}
+
+object::object!(WebpSettings);
+
+impl Default for WebpSettings {
+    fn default() -> Self {
+        Self {
+            method: WebpOptions::DEFAULT_METHOD,
+            quality: 75,
+        }
+    }
+}
+
+// A missing field uses the default. Reject explicit null and positional
+// arrays, which Option and derived struct deserializers otherwise accept.
+fn webp_object<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<WebpSettings>, D::Error> {
+    <WebpSettings as Deserialize>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Deserialize)]
 #[serde(remote = "Self", deny_unknown_fields)]
 pub struct Request {
@@ -40,6 +69,9 @@ pub struct Request {
     /// Omit this field on the wire for AVIF only. An explicit empty list is invalid.
     #[serde(default = "default_formats")]
     pub formats: Vec<Format>,
+    /// Optional lossy settings shared by all explicitly requested WebP widths.
+    #[serde(default, deserialize_with = "webp_object")]
+    pub webp: Option<WebpSettings>,
     pub crop: Option<Crop>,
     pub ratio: Option<[u32; 2]>,
     pub core: Option<Core>,
@@ -115,6 +147,14 @@ fn render_inner(mut request: Request, directory: Option<&std::path::Path>) -> Re
     {
         return Err("expected 1 to 3 distinct output formats".into());
     }
+    if let Some(webp) = request.webp {
+        if !request.formats.contains(&Format::Webp) {
+            return Err("webp settings require webp in formats".into());
+        }
+        if webp.method > WebpOptions::MAX_METHOD || !(1..=100).contains(&webp.quality) {
+            return Err("expected webp method 0..6 and quality 1..100".into());
+        }
+    }
     if !cfg!(feature = "avif") && request.formats.contains(&Format::Avif) {
         return Err("AVIF output requires the avif feature".into());
     }
@@ -164,11 +204,12 @@ fn render_inner(mut request: Request, directory: Option<&std::path::Path>) -> Re
         .map(|dir| cache::Cache::new(dir, &source, crop))
         .transpose()?;
     let mut total = 0;
+    let webp = request.webp.unwrap_or_default();
     for format in request.formats {
         for &(width, height) in &sizes {
-            let render_one = || encode(&source, input, crop, width, height, format);
+            let render_one = || encode(&source, input, crop, width, height, format, webp);
             let variant = match &cache {
-                Some(cache) => cache.variant(width, height, format, render_one)?,
+                Some(cache) => cache.variant(width, height, format, webp, render_one)?,
                 None => render_one()?,
             };
             // Each base64 string can include up to two padding characters.
@@ -215,11 +256,16 @@ fn encode(
     width: u32,
     height: u32,
     format: Format,
+    webp: WebpSettings,
 ) -> Result<Variant> {
     let output = match format {
-        Format::Webp => OutputFormat::WebP,
-        Format::Jpeg => OutputFormat::Jpeg,
-        Format::Avif => OutputFormat::Avif,
+        Format::Webp => OutputSettings::WebP(WebpOptions::Lossy(
+            WebpLossy::default()
+                .with_method(webp.method)
+                .with_quality(f32::from(webp.quality)),
+        )),
+        Format::Jpeg => OutputSettings::default_for(OutputFormat::Jpeg),
+        Format::Avif => OutputSettings::default_for(OutputFormat::Avif),
     };
     let options = TransformOptions::new(OutputGeometry::Exact { width, height })
         .with_crop(Some(pipeline::Crop::new(
@@ -229,7 +275,7 @@ fn encode(
             crop.height,
         )))
         .with_profile_policy(input.profile)
-        .with_output(OutputSettings::default_for(output))
+        .with_output(output)
         .with_max_input_bytes(MAX_INPUT)
         .with_max_input_pixels(MAX_INPUT_PIXELS)
         .with_max_managed_bytes(512 << 20)

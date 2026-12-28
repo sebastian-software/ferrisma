@@ -116,6 +116,24 @@ function validated(response, request) {
   return { ...response, variants: decoded };
 }
 
+function webpSettings(value, formats) {
+  if (value === undefined) return undefined;
+  if (!formats.includes("webp")) throw new Error("WebP settings require webp in formats");
+  if (
+    !value ||
+    typeof value !== "object" ||
+    ![Object.prototype, null].includes(Object.getPrototypeOf(value)) ||
+    Object.keys(value).some((key) => key !== "method" && key !== "quality")
+  )
+    throw new Error("Expected a WebP settings object with optional method and quality");
+  const { method, quality } = value;
+  if (method !== undefined && (!Number.isInteger(method) || method < 0 || method > 6))
+    throw new Error("Expected an integer WebP method from 0 to 6");
+  if (quality !== undefined && (!Number.isInteger(quality) || quality < 1 || quality > 100))
+    throw new Error("Expected an integer WebP quality from 1 to 100");
+  return { method, quality };
+}
+
 // A non-finite value would turn into null on the wire and silently remove
 // a framing constraint. Copy only finite coordinates into plain records.
 function geometry(name, value, keys) {
@@ -140,6 +158,7 @@ export async function renderResponsive(source, options = {}) {
     cacheDir,
     widths = [384, 640, 960, 1280, 1920],
     formats = ["avif"],
+    webp,
     crop,
     ratio,
     core,
@@ -171,12 +190,14 @@ export async function renderResponsive(source, options = {}) {
     (!Array.isArray(ratio) || ratio.length !== 2 || !positive(ratio[0]) || !positive(ratio[1]))
   )
     throw new Error("Expected a positive ratio pair");
+  const settings = webpSettings(webp, formats);
   const image = Buffer.from(source.buffer, source.byteOffset, source.byteLength).toString("base64");
   const request = {
     version: 1,
     image,
     widths: [...widths],
     formats: [...formats],
+    webp: settings,
     crop: geometry("crop", crop, fields),
     ratio: ratio === undefined ? undefined : [ratio[0], ratio[1]],
     core: geometry("core", core, ["x", "y", "size"]),

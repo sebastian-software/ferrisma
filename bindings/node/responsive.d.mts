@@ -12,6 +12,13 @@ export interface ResponsiveOptions {
   cacheDir?: string;
   widths?: readonly number[];
   formats?: readonly Format[];
+  /** Requires "webp" in formats. Applies to every WebP width only. */
+  webp?: {
+    /** Lossy method, default 4. */
+    method?: 0 | 1 | 2 | 3 | 4 | 5 | 6;
+    /** Integer from 1 through 100, default 75. */
+    quality?: number;
+  };
   crop?: Crop;
   ratio?: readonly [number, number];
   core?: { x: number; y: number; size: number };

@@ -1,6 +1,6 @@
 //! A private, disposable cache for encoded output only. Validation and crop planning
 //! still happen on each request. The caller owns the directory and its lifetime.
-use crate::{Crop, Format, MAX_VARIANT, Result, Variant};
+use crate::{Crop, Format, MAX_VARIANT, Result, Variant, WebpSettings};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -49,10 +49,17 @@ impl Cache {
         width: u32,
         height: u32,
         format: Format,
+        webp: WebpSettings,
         render: impl FnOnce() -> Result<Variant>,
     ) -> Result<Variant> {
         let mut hash = self.prefix.clone();
         hash.update(serde_json::to_vec(&(width, height, format))?);
+        // Preserve the v1 key for the original WebP defaults and for other
+        // formats. Only a WebP variant with different controls needs a suffix.
+        if format == Format::Webp && webp != WebpSettings::default() {
+            hash.update(b"/webp-lossy/");
+            hash.update([webp.method, webp.quality]);
+        }
         let key = hash.finalize();
         let file = self.directory.join(format!("{key:x}.bin"));
         if let Some(mut found) = read(&file, &key)?

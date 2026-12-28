@@ -28,12 +28,18 @@ captions, HTML, and asset publication belong to the host.
 Use the engine's existing SDR policies. For this adapter callers agree that
 untagged source material is sRGB. Honor a sole rendered ICC through the CMS.
 Do not resolve conflicting color signals by guessing. Preserve the engine's
-refusal and discard information. This adds no codec capability, encoder
-setting or published API.
+refusal and discard information. The worker uses existing codec capabilities
+and keeps its API unpublished.
 
 The worker builds the AVIF encoder by default. Omitted formats request a
 single AVIF. WebP and JPEG remain explicit choices. A reduced build refuses
 an implicit or explicit AVIF request, preserving the requested asset type.
+
+A caller preparing previews can set the WebP method and quality independently
+on the encoder's integer scales. Require `webp` in the requested formats,
+validate both controls before any cache access and preserve defaults for
+omitted values. Apply them to every WebP width and leave other encoders
+untouched. Hosts choose when to display a preview or publish a final asset.
 
 ## Consequences
 
@@ -43,9 +49,13 @@ engine's per-transform allocations and opaque codec memory. Each variant
 uses its own transcode. This keeps individual targets independent at the
 cost of repeating source work. The separate binary allows a client using
 another Rust version or panic profile to consume the same geometry.
+Old v1 requests retain their behavior. A worker predating the new field
+rejects it as unknown, so clients need the matching worker for overrides.
 
 ## Alternatives considered
 
+- Inferring settings from the build mode could change a published file when
+  a caller reuses the development server for a final build.
 - Center cover cannot express a hard subject constraint.
 - Implementing the policy separately in each build tool risks different
   crops for the same source.
@@ -57,14 +67,18 @@ another Rust version or panic profile to consume the same geometry.
 Compare hand-computed, edge-constrained and impossible frames. Verify EXIF
 orientation and resulting sizes by inspecting actual encoded output. Check
 that an unsupported output or failed transform leaves stdout empty. See
-the adapter tests and its README for reproduction.
+the adapter tests and its README for reproduction. Compare each WebP
+configuration with the engine and exercise preview and publication through
+the [Node adapter](../../bindings/node/test/webp-settings.mjs).
 
 ## Review when
 
 Review if clients require independent frames for one width family, the
-request size hinders adoption, or repeated decoding dominates real builds.
+request size hinders adoption, per-width encoder settings become necessary,
+or repeated decoding dominates real builds.
 
 ## Amendment log
 
 - 2026-12-27 — Added the opt-in adapter and the first version of its local protocol.
 - 2026-12-28 — Aligned the default output and worker features with the engine's AVIF preference. Verified explicit WebP/JPEG and the reduced build separately.
+- 2026-12-28 — Added explicit lossy WebP controls for preview and publication (#754).
