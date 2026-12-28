@@ -52,8 +52,13 @@ cargo +stable build --release --locked -p ferrisma-responsive
 export FERRISMA_BIN="$PWD/target/release/ferrisma-responsive"
 export FERRISMA_CACHE_DIR="$HOME/.cache/ferrisma/responsive"
 # In the consuming Vite project, install the local package
-npm install /absolute/path/to/ferrisma/bindings/node
+npm install --install-links /absolute/path/to/ferrisma/bindings/node
 ```
+
+Use `--install-links` to install a package copy. With a symlink, TypeScript
+can look for Vite next to the checkout instead of in the consuming project.
+Reinstall the copy after editing the checkout. For a strict type check,
+install Vite and `@types/node` in the consumer.
 
 Use a private cache directory outside the site and build output. Leave
 `FERRISMA_CACHE_DIR` unset to disable reuse across processes. The adapter also

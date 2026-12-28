@@ -2,6 +2,7 @@
 
 mod cache;
 mod framing;
+mod object;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ferrisma::pipeline::{
     self, ImageFormat, InputProfilePolicy, InspectionLimits, OutputFormat, OutputGeometry,
@@ -31,13 +32,15 @@ fn default_formats() -> Vec<Format> {
 
 /// Lossy WebP controls on the encoder's own integer scales.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
-#[serde(default, deny_unknown_fields)]
+#[serde(remote = "Self", default, deny_unknown_fields)]
 pub struct WebpSettings {
     /// 0 through 6, default 4.
     pub method: u8,
     /// 1 through 100, default 75.
     pub quality: u8,
 }
+
+object::object!(WebpSettings);
 
 impl Default for WebpSettings {
     fn default() -> Self {
@@ -53,26 +56,11 @@ impl Default for WebpSettings {
 fn webp_object<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<Option<WebpSettings>, D::Error> {
-    struct Object;
-    impl<'de> serde::de::Visitor<'de> for Object {
-        type Value = Option<WebpSettings>;
-
-        fn expecting(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            fmt.write_str("a webp settings object")
-        }
-
-        fn visit_map<M: serde::de::MapAccess<'de>>(
-            self,
-            map: M,
-        ) -> std::result::Result<Self::Value, M::Error> {
-            WebpSettings::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(Some)
-        }
-    }
-    deserializer.deserialize_map(Object)
+    <WebpSettings as Deserialize>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct Request {
     pub version: u8,
     /// Standard base64 for a local JPEG, still WebP or PNG.
@@ -90,6 +78,8 @@ pub struct Request {
     pub frame: Option<Frame>,
     pub margin: Option<f64>,
 }
+
+object::object!(Request);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Variant {

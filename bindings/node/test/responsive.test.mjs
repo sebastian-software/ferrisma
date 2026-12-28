@@ -233,3 +233,70 @@ test(
     }
   },
 );
+
+test("malformed framing is rejected before spawning a worker", async (t) => {
+  const childProcess = (await import("node:child_process")).default;
+  const { syncBuiltinESMExports } = await import("node:module");
+  const spawn = t.mock.method(childProcess, "execFile", () => {
+    throw new Error("worker unexpectedly started");
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    spawn.mock.restore();
+    syncBuiltinESMExports();
+  });
+  const circular = { x: 0.5, y: 0.5 };
+  circular.size = circular;
+  for (const bad of [
+    { core: { x: 1n, y: 0.5, size: 0.25 } },
+    { core: circular },
+    { core: Infinity },
+    { frame: NaN },
+    { frame: [0, 0, 1, 1] },
+    { crop: Infinity },
+    { ratio: NaN },
+    { ratio: [1, Infinity] },
+    { ratio: [1] },
+    { core: { x: 0.2, y: 0.3, size: NaN } },
+  ])
+    await assert.rejects(renderResponsive(jpeg, bad), /Expected/);
+  assert.equal(spawn.mock.callCount(), 0);
+});
+
+test("input failures terminate the worker and wait for exit", async (t) => {
+  const childProcess = (await import("node:child_process")).default;
+  const { syncBuiltinESMExports } = await import("node:module");
+  const { EventEmitter } = await import("node:events");
+  let exited = 0;
+  let killed = 0;
+  let synchronous = true;
+  const spawn = t.mock.method(childProcess, "execFile", (_bin, _argv, _options, done) => {
+    const stdin = new EventEmitter();
+    stdin.end = () => {
+      const error = new Error("input failed");
+      if (synchronous) throw error;
+      queueMicrotask(() => stdin.emit("error", error));
+    };
+    return {
+      stdin,
+      kill() {
+        killed++;
+        setImmediate(() => {
+          exited++;
+          done(new Error("worker terminated"), "", "");
+        });
+      },
+    };
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    spawn.mock.restore();
+    syncBuiltinESMExports();
+  });
+  for (const n of [1, 2]) {
+    synchronous = n === 1;
+    await assert.rejects(renderResponsive(jpeg), /input failed/);
+    assert.equal(killed, n);
+    assert.equal(exited, n);
+  }
+});
