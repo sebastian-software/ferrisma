@@ -48,8 +48,8 @@ with a supported Node version. The worker is not bundled with npm.
 
 ```sh
 # In the Ferrisma checkout
-cargo +stable build -p ferrisma-responsive
-export FERRISMA_BIN="$PWD/target/debug/ferrisma-responsive"
+cargo +stable build --release --locked -p ferrisma-responsive
+export FERRISMA_BIN="$PWD/target/release/ferrisma-responsive"
 export FERRISMA_CACHE_DIR="$HOME/.cache/ferrisma/responsive"
 # In the consuming Vite project, install the local package
 npm install /absolute/path/to/ferrisma/bindings/node
@@ -69,7 +69,7 @@ export default defineConfig({
   plugins: [
     responsiveImages({
       widths: [384, 768, 1280, 1920],
-      formats: ["webp", "jpeg"],
+      formats: ["avif", "webp"],
       sizes: "(min-width: 64rem) 60rem, 100vw",
       forImage: (file) =>
         file === "src/shop.jpg" ? { ratio: [3, 2], core: { x: 0.4, y: 0.5, size: 0.3 } } : {},
@@ -95,8 +95,10 @@ export function Storefront() {
 }
 ```
 
-The last format supplies the fallback. The default is WebP only. AVIF requires
-a worker built with `--features avif`. Set one to twelve positive widths. The
+Omit `formats` for AVIF only. The example requests WebP as a fallback too.
+The last format supplies the fallback. A worker built with `--no-default-features`
+requires an explicit WebP or JPEG list. It rejects AVIF requests. Set one to
+twelve positive widths. The
 worker caps and deduplicates them at the upright crop width. Use JPEG, PNG or
 still WebP masters under the project root, outside `public/` (32 MiB and 24
 megapixels maximum, further worker limits apply). The plugin watches the
@@ -118,7 +120,6 @@ import { renderResponsive } from "ferrisma/responsive";
 const { variants } = await renderResponsive(await readFile("src/shop.jpg"), {
   crop: { left: 0, top: 0, width: 960, height: 640 },
   widths: [320, 640],
-  formats: ["webp"],
 });
 // Each variant contains width, height, format, data (Buffer), cached and discarded.
 ```

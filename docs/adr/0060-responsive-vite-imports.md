@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-27
-- **Last reviewed:** 2026-12-27
+- **Last reviewed:** 2026-12-28
 - **Supersedes:** None
 - **Related:** ADR-0042, ADR-0058, ADR-0059, #744, #746
 
@@ -25,7 +25,7 @@ planning, orientation and cache identity.
 `ferrisma/vite` accepts explicit `?responsive` imports from local raster files
 outside the public directory. It serializes transformations per plugin instance,
 tracks each master, uses data URLs in development and emits original encoded
-rendition bytes through Vite's asset API in production. Consumers select formats
+rendition bytes through Vite's asset API in production. The default output is AVIF. Consumers select formats
 in preference order, with the last one as fallback. Each usage owns its alt text.
 The image module exposes discarded metadata names and omits machine-local
 paths and cache state.
@@ -63,3 +63,4 @@ when Vite changes asset URL or module hooks.
 ## Amendment log
 
 - 2026-12-27 — Initial decision for the experimental local adapter and plugin.
+- 2026-12-28 — Use AVIF by default in both ESM entry points and test real AVIF headers in a production build. WebP or JPEG fallbacks require explicit selection.

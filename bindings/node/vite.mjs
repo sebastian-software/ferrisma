@@ -42,13 +42,15 @@ export function responsiveImages(options = {}) {
         binary: options.binary,
         cacheDir: options.cacheDir,
       };
-      const { formats = ["webp"], sizes = "100vw" } = settings;
+      const { sizes = "100vw" } = settings;
       const result = pending.then(async () => renderResponsive(await readFile(file), settings));
       pending = result.then(
         () => undefined,
         () => undefined,
       );
       const { variants } = await result;
+      // The adapter owns the default. Preserve caller preference for multiple formats.
+      const formats = settings.formats ?? [variants[0].format];
       const discarded = [...new Set(variants.flatMap((variant) => variant.discarded))];
       const urls = variants.map(({ format, data }) => {
         if (config.command === "serve")

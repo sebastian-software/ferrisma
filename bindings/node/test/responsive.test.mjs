@@ -75,13 +75,16 @@ test(
       ["console.log(JSON.stringify({version:1,crop:input.crop,variants:[]}))", /Missing/],
     ]) {
       const binary = await worker(root, body);
-      await assert.rejects(renderResponsive(jpeg, { ...options, binary }), message);
+      await assert.rejects(
+        renderResponsive(jpeg, { ...options, formats: ["webp"], binary }),
+        message,
+      );
     }
   },
 );
 
 test(
-  "serve and build a responsive import with the project base and no original",
+  "serve and build AVIF by default with the project base and no original",
   {
     skip: process.platform === "win32" && !process.env.FERRISMA_BIN,
   },
@@ -92,10 +95,10 @@ test(
       (await worker(
         root,
         `
-    if (input.version !== 1 || input.image.length !== ${jpeg.toString("base64").length}) process.exit(1);
+    if (input.version !== 1 || input.formats.join() !== "avif" || input.image.length !== ${jpeg.toString("base64").length}) process.exit(1);
     const variants = [16,8].map(width => ({
-      width, height: width*1.5, cached:false, discarded:[], format:"webp",
-      data:Buffer.from("RIFF____WEBP" + width).toString("base64")
+      width, height: width*1.5, cached:false, discarded:[], format:"avif",
+      data:Buffer.from("____ftypavif" + width).toString("base64")
     }));
     console.log(JSON.stringify({version:1,crop:input.crop,variants}));`,
       ));
@@ -123,8 +126,8 @@ test(
     try {
       const { default: dev } = await server.ssrLoadModule("/entry.js");
       assert.equal(dev.sizes, "50vw");
-      assert.match(dev.src, /^data:image\/webp;base64,/);
-      assert.deepEqual(dev.sources, [{ type: "image/webp", sizes: "50vw", srcset: dev.srcset }]);
+      assert.match(dev.src, /^data:image\/avif;base64,/);
+      assert.deepEqual(dev.sources, [{ type: "image/avif", sizes: "50vw", srcset: dev.srcset }]);
       assert.match(dev.srcset, / 8w, .* 16w$/);
       assert.equal(dev.width, 16);
       assert.ok(Array.isArray(dev.discarded));
@@ -148,7 +151,7 @@ test(
     const { default: image, second } = await import(pathToFileURL(join(dir, "bundle.mjs")));
     assert.deepEqual(image, second);
     assert.equal(
-      (await readdir(dir, { recursive: true })).filter((p) => p.endsWith(".webp")).length,
+      (await readdir(dir, { recursive: true })).filter((p) => p.endsWith(".avif")).length,
       2,
     );
     assert.ok(!("cached" in image));
@@ -156,7 +159,7 @@ test(
     assert.match(image.srcset, / 8w, .* 16w$/);
     for (const entry of image.srcset.split(", ")) {
       const bytes = await readFile(join(dir, entry.split(" ")[0].slice("/site/".length)));
-      assert.equal(bytes.toString("ascii", 8, 12), "WEBP");
+      assert.equal(bytes.toString("ascii", 4, 12), "ftypavif");
     }
     assert.equal(
       (await readdir(dir, { recursive: true })).some((p) => p.endsWith(".jpg")),
@@ -190,6 +193,10 @@ test(
   async () => {
     const result = await renderResponsive(jpeg, { widths: options.widths });
     assert.deepEqual(result.crop, crop);
+    for (const variant of result.variants) {
+      assert.equal(variant.format, "avif");
+      assert.equal(variant.data.toString("ascii", 4, 12), "ftypavif");
+    }
     assert.deepEqual(
       result.variants.map(({ width, height }) => [width, height]),
       [

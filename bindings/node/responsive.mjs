@@ -103,7 +103,7 @@ export async function renderResponsive(source, options = {}) {
     binary = process.env.FERRISMA_BIN,
     cacheDir,
     widths = [384, 640, 960, 1280, 1920],
-    formats = ["webp"],
+    formats = ["avif"],
     crop,
     ratio,
     core,
