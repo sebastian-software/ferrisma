@@ -555,6 +555,40 @@ fn sequences_can_have_a_content_light_level() {
     assert_eq!(decoder.image().unwrap().clli(), clli);
 }
 
+#[cfg(feature = "codec-aom-encode")]
+#[test]
+fn sequence_timestamps_are_configurable_and_deterministic() {
+    let encode = |creation_time: u64, modification_time: u64| {
+        let mut encoder = Encoder::new().unwrap();
+        assert_eq!(encoder.creation_time(), 0);
+        assert_eq!(encoder.modification_time(), 0);
+        encoder
+            .set_speed(SPEED_FASTEST)
+            .unwrap()
+            .set_creation_time(creation_time)
+            .set_modification_time(modification_time);
+        assert_eq!(encoder.creation_time(), creation_time);
+        assert_eq!(encoder.modification_time(), modification_time);
+        for value in [20, 220] {
+            let mut frame = Image::new(8, 8, 8, PixelFormat::Yuv444).unwrap();
+            let pixels = [value; 8 * 8 * 3];
+            let rgb = RgbImage::from_borrowed_u8(8, 8, RgbFormat::Rgb, &pixels, 8 * 3).unwrap();
+            frame.from_rgb(&rgb).unwrap();
+            encoder.add_image(&frame, 1, AddImageFlags::NONE).unwrap();
+        }
+        encoder.finish().unwrap()
+    };
+
+    let first = encode(1_700_000_000, 1_700_000_100);
+    let second = encode(1_700_000_000, 1_700_000_100);
+    assert_eq!(first, second);
+
+    let inherited = encode(0, 1_700_000_100);
+    let explicit_same = encode(1_700_000_100, 1_700_000_100);
+    assert_eq!(inherited, explicit_same);
+    assert_ne!(first, explicit_same);
+}
+
 /// The chroma quantization matrix level used to run past libaom's tables here,
 /// and the panic ended the process (libavif-rs ADR 0059).
 #[cfg(feature = "codec-aom-encode")]

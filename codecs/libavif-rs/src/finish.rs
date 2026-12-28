@@ -14,7 +14,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::codec::encoder_name;
 use crate::decoder::IoStats;
 use crate::diag::Diagnostics;
-use crate::encoder::{codec_error, encode_error, Content, EncoderData, FixedSettings, Item};
+use crate::encoder::{
+    codec_error, encode_error, Content, EncoderData, FixedSettings, Item, Settings,
+};
 use crate::image::Image;
 use crate::item_properties::{
     auxiliary_type, codec_configuration, write_track_properties, ItemProperties,
@@ -35,14 +37,40 @@ const UNITY_MATRIX: [u32; 9] = [
     0, 0, 0x4000_0000,
 ];
 
-/// The time in a new file, in seconds.
-fn current_time() -> u64 {
+/// The creation and modification times of a sequence, in seconds since 1904.
+#[derive(Clone, Copy)]
+struct Times {
+    creation: u64,
+    modification: u64,
+}
+
+impl Times {
+    fn new(creation: u64, modification: u64) -> Self {
+        let modification = if modification != 0 {
+            modification
+        } else {
+            current_unix_time()
+        };
+        let creation = if creation != 0 {
+            creation
+        } else {
+            modification
+        };
+        Self {
+            creation: creation.wrapping_add(SECONDS_TO_UNIX_EPOCH),
+            modification: modification.wrapping_add(SECONDS_TO_UNIX_EPOCH),
+        }
+    }
+}
+
+/// The current time, in seconds since the Unix epoch.
+fn current_unix_time() -> u64 {
     // Miri does not give a program the real time.
     if cfg!(miri) {
-        return SECONDS_TO_UNIX_EPOCH;
+        return 0;
     }
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    now.map_or(0, |now| now.as_secs()) + SECONDS_TO_UNIX_EPOCH
+    now.map_or(0, |now| now.as_secs())
 }
 
 /// How wide the IDs and the number of the items are in some boxes.
@@ -102,14 +130,15 @@ impl OffsetPlaces {
 /// Ends the encoding and writes the file.
 pub(crate) fn finish(
     data: &mut EncoderData,
-    settings: &FixedSettings,
+    settings: &Settings,
     diag: &mut Diagnostics,
     statistics: &mut IoStats,
 ) -> Result<Vec<u8>, avifResult> {
+    let fixed = &settings.fixed;
     if data.items.is_empty() {
         return Err(AVIF_RESULT_NO_CONTENT);
     }
-    if encoder_name(settings.codec_choice).is_none() {
+    if encoder_name(fixed.codec_choice).is_none() {
         return Err(AVIF_RESULT_NO_CODEC_AVAILABLE);
     }
     finish_codecs(data, diag)?;
@@ -118,7 +147,7 @@ pub(crate) fn finish(
     }
 
     // Sequences of layered images are not supported.
-    let is_sequence = settings.extra_layer_count == 0 && data.durations.len() > 1;
+    let is_sequence = fixed.extra_layer_count == 0 && data.durations.len() > 1;
     let mut places = OffsetPlaces::new(data.items.len())?;
     let mut writer = Writer::new(Vec::new());
     let w = &mut writer;
@@ -128,7 +157,7 @@ pub(crate) fn finish(
         write_movie(w, data, settings, &mut places)?;
     }
     let mut media_data = MediaData::default();
-    let is_layered = settings.extra_layer_count > 0;
+    let is_layered = fixed.extra_layer_count > 0;
     let result = w.write_box(b"mdat", |w| {
         media_data.start = w.offset;
         media_data.write(w, &data.items, is_layered, &mut places)
@@ -362,15 +391,16 @@ impl Durations {
 fn write_movie(
     w: &mut Writer,
     data: &EncoderData,
-    settings: &FixedSettings,
+    settings: &Settings,
     places: &mut OffsetPlaces,
 ) -> Result<(), avifResult> {
-    let durations = Durations::new(&data.durations, settings.repetition_count)?;
-    let time = current_time();
+    let fixed = &settings.fixed;
+    let durations = Durations::new(&data.durations, fixed.repetition_count)?;
+    let times = Times::new(settings.creation_time, settings.modification_time);
     w.write_box(b"moov", |w| {
         w.write_full_box(b"mvhd", (1, 0), |w| {
-            write_times(w, time)?;
-            w.write_u32(settings.timescale as u32)?;
+            write_times(w, times)?;
+            w.write_u32(fixed.timescale as u32)?;
             w.write_u64(durations.with_repetitions)?;
             w.write_u32(0x0001_0000)?; // rate
             w.write_u16(0x0100)?; // volume
@@ -384,8 +414,8 @@ fn write_movie(
                 let track = Track {
                     item,
                     data,
-                    settings,
-                    time,
+                    settings: fixed,
+                    times,
                     durations,
                 };
                 w.write_box(b"trak", |w| track.write(w, places))?;
@@ -395,9 +425,9 @@ fn write_movie(
     })
 }
 
-fn write_times(w: &mut Writer, time: u64) -> Result<(), avifResult> {
-    w.write_u64(time)?; // creation_time
-    w.write_u64(time) // modification_time
+fn write_times(w: &mut Writer, times: Times) -> Result<(), avifResult> {
+    w.write_u64(times.creation)?; // creation_time
+    w.write_u64(times.modification) // modification_time
 }
 
 fn write_matrix(w: &mut Writer) -> Result<(), avifResult> {
@@ -411,7 +441,7 @@ struct Track<'a> {
     item: &'a Item,
     data: &'a EncoderData,
     settings: &'a FixedSettings,
-    time: u64,
+    times: Times,
     durations: Durations,
 }
 
@@ -443,7 +473,7 @@ impl Track<'_> {
         }
         w.write_box(b"mdia", |w| {
             w.write_full_box(b"mdhd", (1, 0), |w| {
-                write_times(w, self.time)?;
+                write_times(w, self.times)?;
                 w.write_u32(self.settings.timescale as u32)?;
                 w.write_u64(self.durations.once)?;
                 w.write_u16(21956)?; // language: und
@@ -467,7 +497,7 @@ impl Track<'_> {
 
     fn write_header(&self, w: &mut Writer) -> Result<(), avifResult> {
         let (width, height) = self.image().size();
-        write_times(w, self.time)?;
+        write_times(w, self.times)?;
         w.write_u32(self.item.id)?; // track_ID
         w.write_u32(0)?; // reserved
         w.write_u64(self.durations.with_repetitions)?;

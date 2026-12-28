@@ -1916,6 +1916,34 @@ impl Encoder {
         self
     }
 
+    /// Creation time for image sequences, in seconds since the Unix epoch (`0` = use modification time).
+    #[must_use]
+    pub fn creation_time(&self) -> u64 {
+        self.inner.settings.creation_time
+    }
+
+    /// Set creation time for image sequences, in seconds since the Unix epoch.
+    ///
+    /// If set to `0` (the default), the creation time matches the modification time.
+    pub fn set_creation_time(&mut self, creation_time: u64) -> &mut Self {
+        self.inner.settings.creation_time = creation_time;
+        self
+    }
+
+    /// Modification time for image sequences, in seconds since the Unix epoch (`0` = use current time).
+    #[must_use]
+    pub fn modification_time(&self) -> u64 {
+        self.inner.settings.modification_time
+    }
+
+    /// Set modification time for image sequences, in seconds since the Unix epoch.
+    ///
+    /// If set to `0` (the default), the current time is used when finishing.
+    pub fn set_modification_time(&mut self, modification_time: u64) -> &mut Self {
+        self.inner.settings.modification_time = modification_time;
+        self
+    }
+
     /// Log2 of horizontal tile rows (`0..=6`).
     #[must_use]
     pub fn tile_rows_log2(&self) -> i32 {
