@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-11
-- **Last reviewed:** 2026-12-03
+- **Last reviewed:** 2026-12-28
 - **Partially supersedes:** [0017](0017-minimal-public-facade-and-cli.md), AVIF-only result and feature gating; [0024](0024-pluggable-encoders-and-libavif-rs-backend.md), backend feature coupling and result naming
 - **Related:** [0015](0015-typed-output-color-signals.md), [0017](0017-minimal-public-facade-and-cli.md), [0018](0018-optional-codec-and-cms-dependencies.md), [0024](0024-pluggable-encoders-and-libavif-rs-backend.md), [0026](0026-codecs-in-one-repository-and-workspace.md), [0029](0029-webp-still-input.md), [M1](https://github.com/sebastian-software/ferrisma/blob/ca3c3b721b5889edfa06906e180bc39e853771ae/docs/milestones/M1-complete-image-pipeline.md), issues [#16](https://github.com/sebastian-software/ferrisma/issues/16) and [#60](https://github.com/sebastian-software/ferrisma/issues/60)
 
@@ -47,6 +47,7 @@ Review if WebP's API exposes bounded scratch, a lower-copy mux path, a real stre
 - 2026-11-26 — Finalized as a living record, owner decision: status Accepted; stale passages corrected in place, dropped decisions marked, open questions limited to open issues.
 - 2026-11-26 — Pre-reserve checked padded RIFF size on the first WebP output chunk (#282). `WebpSink::finish` previously called `bytes.try_reserve_exact(chunk.len())` on every `libwebp-rs` callback, reallocating and copying on each chunk (including a trailing 1-byte RIFF pad byte). It now parses the 12-byte `RIFF`/`WEBP` header on the first callback, checks the padded total against `max_output_bytes`, reserves that exact total once, and falls back to `try_reserve(chunk.len())` for any unexpected tail. Per-callback capacity/pointer stability is pinned by `webp_output_tests::webp_chunk_writer_reserves_padded_riff_size_without_pad_reallocation`; before/after writer and peak-RSS measurements are recorded in [2026-11-26: WebP chunk writer pre-reservation measurement (#282)](#2026-11-26-webp-chunk-writer-pre-reservation-measurement-282).
 - 2026-12-03 — `encoder_threads` above one turns on libwebp's thread level (#232): the facade no longer refuses it for WebP output, the report states at most two encoder threads, and the bytes are the same for every count. Decision, evidence and an indicative measurement are in [2026-12-03: Encoder threads turn on libwebp's thread level (#232)](#2026-12-03-encoder-threads-turn-on-libwebps-thread-level-232). JPEG XL output is unchanged (serial until #106).
+- 2026-12-28 — Retain the current sRGB2014 output after evaluating two compact profiles (#753). See the [color and size checks](../benchmarks/webp-icc-2026-12-28.md).
 
 ## 2026-11-26: WebP chunk writer pre-reservation measurement (#282)
 
@@ -234,3 +235,18 @@ What this supports, and what it does not:
 
 Review this section when the port gains another parallel path, or when the
 timings are repeated on a quiet host.
+
+## 2026-12-28: Keep the existing output profile (#753)
+
+Both tested compact profiles saved over 2.5 kB per file without changing
+compressed samples or alpha. The relative saving shrank to 0.31% for
+the three large outputs. The [comparison](../benchmarks/webp-icc-2026-12-28.md)
+found small differences after conversion to Display P3 in LittleCMS.
+Keep the embedded sRGB2014 profile for all WebP output. Removing the
+signal would violate the color contract. Changing it silently would
+change output bytes even for callers requesting existing defaults.
+
+Revisit this decision when a thumbnail consumer can specify a tolerance
+and the set of supported color management systems. Check compatibility,
+licensing, packaging, output size accounting and cache versioning together
+before enabling a different profile.
