@@ -1,6 +1,6 @@
 //! One local request per process. Never emit a partial variant set on a planning or codec error.
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -31,6 +31,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Some(dir) => ferrisma_responsive::render_cached(request, std::path::Path::new(&dir))?,
         None => ferrisma_responsive::render(request)?,
     };
-    serde_json::to_writer(io::stdout().lock(), &response)?;
+    let mut stdout = io::stdout().lock();
+    serde_json::to_writer(&mut stdout, &response)?;
+    stdout.flush()?;
     Ok(())
 }
