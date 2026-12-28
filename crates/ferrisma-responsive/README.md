@@ -101,6 +101,31 @@ The managed budget excludes wire buffers and opaque codec allocations.
 Hosts must bound their own concurrency, process lifetime and memory use.
 Keep the local build executable separate from public request handling.
 
+## Reuse variants across builds
+
+Set `FERRISMA_CACHE_DIR` to an absolute, private directory outside the site
+and build output. Leave it unset to disable caching. Rust callers select
+`ferrisma_responsive::render_cached(request, directory)` explicitly.
+Run the example twice with the same directory. The second response should
+show `cached: true` on both variants. A new width can reuse the others.
+The report on a hit describes the original encode.
+
+The key covers the source bytes, upright crop, actual dimensions, format,
+policy revision, worker version, AVIF feature, root manifest and lockfile.
+Page location, alt text and filenames stay outside this contract. For a public
+URL, hash the final encoded bytes independently. Keep the cache private even
+for unpublished drafts. Never serve or commit it. The checksum assumes trusted
+writers. The worker repairs damaged records and rejects inaccessible paths.
+
+The operator owns size limits and retention. Remove the `responsive-v1`
+subdirectory between jobs to reclaim space. See [ADR-0059](../../docs/adr/0059-responsive-cache.md)
+for trade-offs. To measure across fresh processes on Linux or macOS run
+
+```sh
+cargo +stable build --release --locked -p ferrisma-responsive
+python3 crates/ferrisma-responsive/measure_cache.py target/release/ferrisma-responsive
+```
+
 ## Verification
 
 ```sh

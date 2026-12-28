@@ -1,5 +1,6 @@
 //! Build-time responsive image preparation. See the crate README for wire format and limits.
 
+mod cache;
 mod framing;
 mod object;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -88,7 +89,17 @@ struct Input {
 /// Prepare every requested variant or fail the whole request. Inputs with no
 /// rendered color information are assumed to be SDR sRGB. Engine errors keep
 /// their original type and rejection reason for Rust callers.
-pub fn render(mut request: Request) -> Result<Response> {
+pub fn render(request: Request) -> Result<Response> {
+    render_inner(request, None)
+}
+
+/// Use a private, persistent output cache at an absolute path. Callers control
+/// retention. Fail a misconfigured directory before returning any variants.
+pub fn render_cached(request: Request, directory: &std::path::Path) -> Result<Response> {
+    render_inner(request, Some(directory))
+}
+
+fn render_inner(mut request: Request, directory: Option<&std::path::Path>) -> Result<Response> {
     if request.version != 1 {
         return Err("unsupported responsive protocol version".into());
     }
@@ -149,10 +160,17 @@ pub fn render(mut request: Request) -> Result<Response> {
     let crop = request.resolve_crop(meta.width, meta.height)?;
     let sizes = sizes(crop, request.widths, request.formats.len())?;
     let mut variants = Vec::new();
+    let cache = directory
+        .map(|dir| cache::Cache::new(dir, &source, crop))
+        .transpose()?;
     let mut total = 0;
     for format in request.formats {
         for &(width, height) in &sizes {
-            let variant = encode(&source, input, crop, width, height, format)?;
+            let render_one = || encode(&source, input, crop, width, height, format);
+            let variant = match &cache {
+                Some(cache) => cache.variant(width, height, format, render_one)?,
+                None => render_one()?,
+            };
             // Each base64 string can include up to two padding characters.
             total += variant.data.len() / 4 * 3
                 - variant.data.chars().rev().take_while(|c| *c == '=').count();

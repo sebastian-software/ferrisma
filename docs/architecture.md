@@ -283,3 +283,8 @@ CPU transcode path. Consumers choose which slots use the results and own
 the HTML and delivery policy. The adapter stages serialized results and
 does not alter the engine's default features. The adapter defaults to AVIF
 and accepts explicit WebP and JPEG requests.
+
+[ADR-0059](adr/0059-responsive-cache.md) adds an optional private disk
+cache to the adapter. Each resolved output has an independent key. The
+worker checks the original and the plan on every invocation, then reads
+verified entries or encodes missing variants. The host manages retention.
