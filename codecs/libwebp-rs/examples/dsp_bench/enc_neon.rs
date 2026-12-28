@@ -326,6 +326,21 @@ pub fn cases() -> Vec<Case> {
     both!(
         &mut cases,
         "quant",
+        "IsFlat_I4_x256",
+        quant::is_flat_c,
+        neon::is_flat,
+        |f: fn(&[i16], i32, i32) -> bool| -> Box<dyn FnMut()> {
+            let blocks = crate::intra4_blocks();
+            Box::new(move || {
+                for levels in &blocks {
+                    black_box(f(black_box(levels), 1, 3));
+                }
+            })
+        }
+    );
+    both!(
+        &mut cases,
+        "quant",
         "IsFlat",
         quant::is_flat_c,
         neon::is_flat,

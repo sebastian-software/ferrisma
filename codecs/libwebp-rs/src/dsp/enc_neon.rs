@@ -87,6 +87,10 @@
 //!    expands at its two call sites inside the NEON-enabled `ITransform_NEON`.
 //!    Both expansions use the original slice offsets and transform order.
 //!
+//! 8. **Single-block `IsFlat_NEON`** (issue #751). The sum of the signed
+//!    comparison masks fits in one i16 for one block. Larger counts keep
+//!    upstream's widening accumulator.
+//!
 //! # Excluded undefined behavior
 //!
 //! None. The C functions read and write only inside the blocks their callers
@@ -1351,7 +1355,19 @@ fn horizontal_add_uint32x4(a: uint32x4_t) -> u32 {
     clippy::cast_possible_wrap,
     reason = "C casts the uint32_t count to int"
 )]
+#[inline]
 fn is_flat_neon(levels: &[i16], num_blocks: i32, thresh: i32) -> bool {
+    if num_blocks == 1 {
+        use core::arch::aarch64::vaddvq_s16;
+
+        let block = &levels[..16];
+        let lo = vsetq_lane_s16::<0>(0, vld1q_s16(block));
+        let hi = vld1q_s16(&block[8..]);
+        // Testing a lane against itself yields -1 for each nonzero AC
+        // coefficient and 0 otherwise. The signed sum lies in -15..=0.
+        let masks = vaddq_u16(vtstq_s16(lo, lo), vtstq_s16(hi, hi));
+        return -i32::from(vaddvq_s16(vreinterpretq_s16_u16(masks))) <= thresh;
+    }
     let tst_ones = vdupq_n_s16(-1);
     let mut sum = vdupq_n_u32(0);
     let mut levels_pos = 0;
@@ -1373,6 +1389,7 @@ fn is_flat_neon(levels: &[i16], num_blocks: i32, thresh: i32) -> bool {
 }
 
 /// Entry point of `IsFlat_NEON` for `IsFlat`.
+#[inline]
 #[must_use]
 pub(crate) fn is_flat(levels: &[i16], num_blocks: i32, thresh: i32) -> bool {
     // SAFETY: NEON is in the AArch64 baseline that this module is compiled for,
