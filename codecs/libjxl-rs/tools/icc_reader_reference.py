@@ -40,6 +40,38 @@ def normalize(text, substitutions, message):
 def verify_existing_methods():
     source = (ROOT / 'src/jxl/dec_ans.rs').read_text()
     suffix = source[source.index('    pub fn create(\n'):]
+    # Plain-ANS run helpers (PR #708, 2026-12-25): three pub(super) helpers for
+    # dec_group's plain-ANS coefficient loop; unused by ICCReader. Undo them
+    # before checking the pre-existing cached-mode and inline counts.
+    suffix = normalize(suffix, [
+        ('\n    /// Whether every symbol is a plain ANS one: no prefix codes, no LZ77.\n'
+         '    pub(super) fn is_plain_ans(&self) -> bool {\n'
+         '        !self.use_prefix_code && self.lz77_window.is_none()\n'
+         '    }\n'
+         '\n'
+         '    /// Lends the ANS state and `br` to a loop of [`AnsRun::read_hybrid_uint`]\n'
+         '    /// calls; [`Self::end_run`] takes them back. Requires `is_plain_ans`.\n'
+         '    #[inline(always)]\n'
+         "    pub(super) fn begin_run<'i>(&self, br: &mut BitReader<'i>) -> AnsRun<'a, 'i> {\n"
+         '        debug_assert!(self.is_plain_ans());\n'
+         '        AnsRun {\n'
+         '            entries: self.code.alias_tables(),\n'
+         '            uint_config: &self.code.uint_config,\n'
+         '            log_alpha_size: self.log_alpha_size,\n'
+         '            log_entry_size: self.log_entry_size,\n'
+         '            entry_size_minus_1: self.entry_size_minus_1,\n'
+         '            state: self.state,\n'
+         '            br: std::mem::take(br),\n'
+         '        }\n'
+         '    }\n'
+         '\n'
+         '    #[inline(always)]\n'
+         "    pub(super) fn end_run<'i>(&mut self, run: AnsRun<'a, 'i>, br: &mut BitReader<'i>) {\n"
+         '        self.state = run.state;\n'
+         '        *br = run.br;\n'
+         '    }\n',
+         ''),
+    ], 'ANS plain-run helper substitution changed')
     # The pinned reader caches the mode scalar at construction. Only these
     # three pre-existing accesses and one constructor initializer may differ.
     initializer = '            use_prefix_code: code.use_prefix_code,\n'
@@ -81,6 +113,20 @@ def verify_existing_methods():
             'read_hybrid_uint_inlined<',
         )
     ], 'ANS inline attribute substitutions changed')
+    # Branchless ANS refill selection (PR #698, 2026-12-24): mirrors upstream's
+    # branchless selection in ReadSymbolANSWithoutRefill with identical values.
+    suffix = normalize(suffix, [
+        ('        // The source selects here, too: whether the state needs a refill can be\n'
+         '        // difficult to predict.\n'
+         '        let normalize = self.state < 1 << 16;\n'
+         '        self.state = select_unpredictable(normalize, new_state, self.state);\n'
+         '        br.consume(select_unpredictable(normalize, 16, 0));\n',
+         '        let normalize = self.state < 1 << 16;\n'
+         '        if normalize {\n'
+         '            self.state = new_state;\n'
+         '        }\n'
+         '        br.consume(if normalize { 16 } else { 0 });\n'),
+    ], 'ANS branchless refill substitution changed')
     # The Rust 1.95 lint expectation on read_hybrid_uint_clustered_inlined is the
     # only change since ac734e93...; without it the bodies hash as before.
     if text_sha(suffix) != '48b995a3edccb5d9669fb4028560c16853d1345fa08cf477b3452872313792a5':
