@@ -5,6 +5,8 @@
 //! errors and the weighted texture distortion, the means, the coefficient
 //! histograms, the three quantizers, the intra predictions with and without
 //! their left and top samples, the block copies and the flatness tests.
+//! The single-block flatness check also exercises every coefficient
+//! presence mask against the scalar translation without a C build.
 
 #[path = "support/oracle.rs"]
 mod oracle;
@@ -22,7 +24,7 @@ use webp::dsp::enc::{
     vp8f_transform, vp8f_transform_wht, vp8f_transform2, vp8i_transform, vp8sse4x4, vp8sse8x8,
     vp8sse16x8, vp8sse16x16, vp8t_disto4x4, vp8t_disto16x16,
 };
-use webp::dsp::quant::{is_flat, is_flat_source16};
+use webp::dsp::quant::{is_flat, is_flat_c, is_flat_source16};
 use webp::enc::vp8i_enc::{PRED_SIZE_ENC, VP8Matrix};
 use wp11_images::Rng;
 
@@ -308,6 +310,35 @@ fn record(rng: &mut Rng, op: i32) -> Record {
         input,
         w,
         mtx: matrix(rng),
+    }
+}
+
+/// Exhaust every AC mask with and without DC, including levels outside
+/// the encoder's normal range. Start one i16 into the array to exercise
+/// unaligned loads, and give the implementation exactly one block.
+#[test]
+fn single_block_flatness_matches_scalar() {
+    let mut storage = [0_i16; 17];
+    let levels = &mut storage[1..];
+    let values = [i16::MIN, i16::MAX, -1, 1, -256, 256, -128, 128];
+    for mask in 0..=u16::MAX {
+        for (index, level) in levels.iter_mut().enumerate() {
+            *level = if mask & (1 << index) == 0 {
+                0
+            } else {
+                values[index % values.len()]
+            };
+        }
+        let count = i32::try_from((mask >> 1).count_ones()).unwrap();
+        for threshold in [i32::MIN, count - 1, count, 3, i32::MAX] {
+            let expected = is_flat_c(levels, 1, threshold);
+            assert_eq!(expected, count <= threshold);
+            assert_eq!(
+                is_flat(levels, 1, threshold),
+                expected,
+                "mask {mask:#06x}, threshold {threshold}"
+            );
+        }
     }
 }
 

@@ -1,5 +1,5 @@
 //! Cases of the x86 encoder DSP (WP19, ADR 0008): every dispatch function of
-//! `src/dsp/enc.rs`, `src/dsp/cost.rs`, `src/dsp/lossless_enc.rs`,
+//! `src/dsp/enc.rs`, `src/dsp/quant.rs`, `src/dsp/cost.rs`, `src/dsp/lossless_enc.rs`,
 //! `src/dsp/ssim.rs` and `src/sharpyuv/sharpyuv_dsp.rs` that has an SSE2,
 //! SSE4.1 or AVX2 variant, at the C level and at each x86 level that selects
 //! another variant, over seeded inputs in the domain the encoder passes (the
@@ -312,6 +312,18 @@ pub fn enc() -> Vec<Case> {
             Some(black_box(&s.top)),
         );
     });
+    per_level(
+        &mut cases,
+        "quant",
+        "IsFlat_I4_x256",
+        L_SSE2,
+        crate::intra4_blocks,
+        |blocks| {
+            for levels in blocks {
+                black_box(webp::dsp::quant::is_flat(black_box(levels), 1, 3));
+            }
+        },
+    );
     cases
 }
 
