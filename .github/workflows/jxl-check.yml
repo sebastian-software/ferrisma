@@ -162,6 +162,10 @@ jobs:
       env:
         CARGO_TARGET_DIR: ${{ github.workspace }}/target/tsan
         RUSTFLAGS: -Z sanitizer=thread
+        # `ferrisma-jxl-decoder`'s `zeroed_samples` test intentionally requests
+        # an unallocatable size to verify non-aborting OOM handling; TSan's
+        # allocator aborts on oversized requests unless `allocator_may_return_null=1`.
+        TSAN_OPTIONS: allocator_may_return_null=1
         JXL_CPP_ORACLE: ${{ github.workspace }}/codecs/libjxl-rs/target/oracle/jxl_oracle
         JXL_CPP_ORACLE_SIMD: ${{ github.workspace }}/codecs/libjxl-rs/target/oracle-avx2/jxl_oracle
       run: |
