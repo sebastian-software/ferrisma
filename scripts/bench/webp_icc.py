@@ -53,7 +53,8 @@ def replace_profile(data, replacement):
     if (
         codes[:2] != [b"VP8X", b"ICCP"]
         or codes.count(b"ICCP") != 1
-        or len(parts[0]) != 18
+        or struct.unpack_from("<I", parts[0], 4)[0] != 10
+        or parts[0][8] & 0x02
         or not parts[0][8] & 0x20
         or b"ANIM" in codes
         or b"ANMF" in codes
@@ -146,12 +147,25 @@ def fixture():
     return output.getvalue()
 
 
+def control():
+    # A deliberately incorrect source tag must produce a visible difference
+    # on this grid. Otherwise an identity path could look like perfect parity.
+    image = samples()
+    p3 = (FIXTURES / "DisplayP3-v4.icc").read_bytes()
+    target = ImageCms.createProfile("sRGB")
+    delta = compare(render(image, profile(BASE), target), render(image, p3, target))
+    if not delta["over_one"]:
+        raise ValueError("Display P3 control was indistinguishable from sRGB")
+    return delta
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("webp", type=Path, nargs="*", help="Local Ferrisma still WebPs")
     args = parser.parse_args()
     print(json.dumps({"pillow": __version__, "lcms": ImageCms.core.littlecms_version,
                       "webp": features.version("webp")}))
+    print(json.dumps({"case": "control-display-p3", **control()}))
     print(json.dumps({"case": "grid-alpha", **evaluate(fixture())}))
     for path in args.webp:
         print(json.dumps({"case": path.name, **evaluate(path.read_bytes())}))

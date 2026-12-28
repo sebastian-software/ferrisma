@@ -7,7 +7,7 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-from webp_icc import BASE, PINS, fixture, profile, replace_profile
+from webp_icc import BASE, FIXTURES, PINS, fixture, profile, replace_profile
 
 
 CANVAS_CHECK = """
@@ -65,7 +65,17 @@ def main():
         browser = pw.chromium.launch(executable_path=args.chromium)
         page = browser.new_page(offline=True)
         print(json.dumps({"chromium": browser.version}))
-        print(json.dumps({"case": "grid-alpha", "results": compare(page, fixture())}))
+        grid = fixture()
+        p3 = (FIXTURES / "DisplayP3-v4.icc").read_bytes()
+        control = page.evaluate(CANVAS_CHECK, [
+            base64.b64encode(grid).decode("ascii"),
+            base64.b64encode(replace_profile(grid, p3)).decode("ascii"),
+            "srgb",
+        ])
+        if control["max_channel_delta"] <= 1:
+            raise ValueError("Canvas ignored the deliberately different Display P3 profile")
+        print(json.dumps({"case": "control-display-p3", **control}))
+        print(json.dumps({"case": "grid-alpha", "results": compare(page, grid)}))
         for path in args.webp:
             print(json.dumps({"case": path.name, "results": compare(page, path.read_bytes())}))
         browser.close()

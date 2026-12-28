@@ -4,6 +4,7 @@ import importlib.util
 from pathlib import Path
 import struct
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("webp_icc", Path(__file__).with_name("webp_icc.py"))
 bench = importlib.util.module_from_spec(spec)
@@ -37,6 +38,12 @@ class ProfileEvidence(unittest.TestCase):
             "pixels": 3, "changed": 2, "over_one": 1, "max_channel_delta": 3,
         })
 
+    def test_control_detects_bypassed_color_management(self):
+        self.assertGreater(bench.control()["over_one"], 0)
+        with patch.object(bench, "render", side_effect=lambda rgb, *_: rgb):
+            with self.assertRaisesRegex(ValueError, "control"):
+                bench.control()
+
     def test_both_destinations_and_candidates(self):
         report = bench.evaluate(self.data)
         self.assertEqual(set(report["candidates"]), set(bench.PINS) - {bench.BASE})
@@ -51,7 +58,12 @@ class ProfileEvidence(unittest.TestCase):
         duplicate = list(bench.chunks(self.data))[1]
         body = self.data[8:] + duplicate
         doubled = b"RIFF" + struct.pack("<I", len(body)) + body
-        for bad in [self.data[:-1], doubled, bench.replace_profile(self.data, icc)]:
+        animated = bytearray(self.data)
+        animated[20] |= 0x02
+        padded_short = bytearray(self.data)
+        struct.pack_into("<I", padded_short, 16, 9)
+        for bad in [self.data[:-1], doubled, bench.replace_profile(self.data, icc),
+                    bytes(animated), bytes(padded_short)]:
             with self.assertRaises(ValueError):
                 bench.replace_profile(bad, icc)
 
