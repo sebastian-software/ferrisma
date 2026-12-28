@@ -207,8 +207,12 @@ fn omitted_formats_mean_avif_even_when_the_encoder_is_unavailable() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "avif"))]
 fn buffered_output_errors_are_reported() {
+    // A small AVIF response stays in the stdout line buffer until flush.
+    // The larger ICC-bearing WebP would exercise a direct write instead.
+    let mut input = request();
+    input.as_object_mut().unwrap().remove("formats");
     let sink = std::fs::OpenOptions::new()
         .write(true)
         .open("/dev/full")
@@ -224,7 +228,7 @@ fn buffered_output_errors_are_reported() {
         .stdin
         .take()
         .unwrap()
-        .write_all(request().to_string().as_bytes())
+        .write_all(input.to_string().as_bytes())
         .unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(!output.status.success());
