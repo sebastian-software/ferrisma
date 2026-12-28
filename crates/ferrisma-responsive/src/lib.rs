@@ -15,12 +15,17 @@ const MAX_INPUT_PIXELS: u64 = 24_000_000;
 const MAX_VARIANT: usize = 16 << 20;
 const MAX_TOTAL: usize = 32 << 20;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Format {
     Webp,
     Jpeg,
+    #[default]
     Avif,
+}
+
+fn default_formats() -> Vec<Format> {
+    vec![Format::default()]
 }
 
 #[derive(Deserialize)]
@@ -30,6 +35,8 @@ pub struct Request {
     /// Standard base64 for a local JPEG, still WebP or PNG.
     pub image: String,
     pub widths: Vec<u32>,
+    /// Omit this field on the wire for AVIF only. An explicit empty list is invalid.
+    #[serde(default = "default_formats")]
     pub formats: Vec<Format>,
     pub crop: Option<Crop>,
     pub ratio: Option<[u32; 2]>,

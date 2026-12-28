@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-27
-- **Last reviewed:** 2026-12-27
+- **Last reviewed:** 2026-12-28
 - **Supersedes:** None
 - **Related:** [0034](0034-thumbnail-geometry.md), [0042](0042-no-silent-loss-refuse-or-report.md), [0045](0045-recipe-api.md)
 
@@ -30,6 +30,10 @@ untagged source material is sRGB. Honor a sole rendered ICC through the CMS.
 Do not resolve conflicting color signals by guessing. Preserve the engine's
 refusal and discard information. This adds no codec capability, encoder
 setting or published API.
+
+The worker builds the AVIF encoder by default. Omitted formats request a
+single AVIF. WebP and JPEG remain explicit choices. A reduced build refuses
+an implicit or explicit AVIF request, preserving the requested asset type.
 
 ## Consequences
 
@@ -63,3 +67,4 @@ request size hinders adoption, or repeated decoding dominates real builds.
 ## Amendment log
 
 - 2026-12-27 — Added the opt-in adapter and the first version of its local protocol.
+- 2026-12-28 — Aligned the default output and worker features with the engine's AVIF preference. Verified explicit WebP/JPEG and the reduced build separately.

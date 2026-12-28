@@ -277,4 +277,5 @@ selection in a separate [build-time adapter](../crates/ferrisma-responsive/READM
 It plans from upright dimensions and passes resolved crops to the existing
 CPU transcode path. Consumers choose which slots use the results and own
 the HTML and delivery policy. The adapter stages serialized results and
-does not alter the engine's default features.
+does not alter the engine's default features. The adapter defaults to AVIF
+and accepts explicit WebP and JPEG requests.

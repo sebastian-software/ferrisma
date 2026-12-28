@@ -182,17 +182,26 @@ fn validates_count_version_and_unknown_settings() {
 }
 
 #[test]
-fn avif_is_opt_in() {
-    let mut json = request();
-    json["formats"] = json!(["avif"]);
-    #[cfg(not(feature = "avif"))]
-    failure(&json, "requires the avif feature");
-    #[cfg(feature = "avif")]
-    {
-        let response = success(&json);
-        let variant = &response.variants[0];
-        let bytes = STANDARD.decode(&variant.data).unwrap();
-        assert_eq!(variant.format, Format::Avif);
-        assert_eq!(&bytes[4..12], b"ftypavif");
+fn omitted_formats_mean_avif_even_when_the_encoder_is_unavailable() {
+    let mut implicit = request();
+    implicit.as_object_mut().unwrap().remove("formats");
+    let mut explicit = request();
+    explicit["formats"] = json!(["avif"]);
+    assert_eq!(Format::default(), Format::Avif);
+    for input in [implicit, explicit] {
+        #[cfg(not(feature = "avif"))]
+        failure(&input, "requires the avif feature");
+        #[cfg(feature = "avif")]
+        {
+            let response = success(&input);
+            assert_eq!(response.variants.len(), 1);
+            let variant = &response.variants[0];
+            let bytes = STANDARD.decode(&variant.data).unwrap();
+            assert_eq!(
+                (variant.format, variant.width, variant.height),
+                (Format::Avif, 8, 12)
+            );
+            assert_eq!(bytes.get(4..12), Some(b"ftypavif".as_slice()));
+        }
     }
 }

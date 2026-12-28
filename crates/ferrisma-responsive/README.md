@@ -9,24 +9,25 @@ filenames, HTML, and publication. See [ADR-0058](../../docs/adr/0058-responsive-
 
 Run from the Ferrisma workspace root with stable Rust 1.99+ and Node.js.
 This example reads a JPEG stored as 24 × 16 with EXIF orientation 6. The
-result contains 8 × 12 and 16 × 24 WebP images. The 640 request collapses
+result contains 8 × 12 and 16 × 24 AVIF images. The 640 request collapses
 to the largest available width.
 
 ```sh
-cargo +stable build -p ferrisma-responsive --locked
+cargo +stable build --release -p ferrisma-responsive --locked
 node --input-type=module -e '
   import { readFileSync } from "node:fs"
   console.log(JSON.stringify({
     version: 1,
     image: readFileSync("tests/fixtures/orientation/jpeg-6.jpg").toString("base64"),
-    widths: [8, 16, 640],
-    formats: ["webp"]
+    widths: [8, 16, 640]
   }))
-' | target/debug/ferrisma-responsive
+' | target/release/ferrisma-responsive
 ```
 
-Add `--features avif` to the build on a [supported native target](../../README.md)
-with panic unwinding to enable AVIF output. Default builds support WebP and JPEG.
+AVIF is the default output and requires a [supported native target](../../README.md)
+with panic unwinding. For a smaller WebP/JPEG-only worker, build with
+`--no-default-features` and explicitly request those formats. The worker
+rejects an unavailable AVIF encoder instead of substituting another format.
 
 ## Protocol version 1
 
@@ -42,7 +43,7 @@ the crop without decoding.
   "version": 1,
   "image": "<standard base64 bytes>",
   "widths": [320, 640, 1280],
-  "formats": ["webp", "jpeg"],
+  "formats": ["avif", "webp"],
   "ratio": [3, 2],
   "core": { "x": 0.6, "y": 0.5, "size": 0.3 },
   "frame": { "x": 0.1, "y": 0, "width": 0.9, "height": 1 },
@@ -52,8 +53,8 @@ the crop without decoding.
 
 - Supply a still JPEG, PNG or WebP as padded standard base64. The adapter
   reads no source path or URL.
-- `widths` contains 1–12 positive integers. `formats` contains distinct
-  names from `webp`, `jpeg` and the optional `avif`.
+- `widths` contains 1–12 positive integers. Omit `formats` for `["avif"]`.
+  An explicit list must contain 1–3 distinct names from `avif`, `webp` and `jpeg`.
 - All geometry is in the upright image. The optional `ratio` uses positive
   integers reduced to lowest terms. Its default is the source aspect ratio.
   Without further hints the adapter centers the largest fitting rectangle.
@@ -102,6 +103,6 @@ Keep the local build executable separate from public request handling.
 ```sh
 cargo +stable test --locked -p ferrisma-responsive
 cargo +stable clippy --locked -p ferrisma-responsive --all-targets --no-deps -- -D warnings
-# On a supported AVIF target
-cargo +stable test --locked -p ferrisma-responsive --features avif
+# Verify the reduced build and explicit refusal of AVIF
+cargo +stable test --locked -p ferrisma-responsive --no-default-features
 ```
