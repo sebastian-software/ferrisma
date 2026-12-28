@@ -50,6 +50,8 @@ pub(crate) struct Settings {
     pub tile_rows_log2: i32,
     pub tile_columns_log2: i32,
     pub auto_tiling: bool,
+    pub creation_time: u64,
+    pub modification_time: u64,
 }
 
 impl Default for Settings {
@@ -69,6 +71,8 @@ impl Default for Settings {
             tile_rows_log2: 0,
             tile_columns_log2: 0,
             auto_tiling: false,
+            creation_time: 0,
+            modification_time: 0,
         }
     }
 }
@@ -349,7 +353,7 @@ impl Encoder {
         self.diag.clear();
         finish(
             &mut self.data,
-            &self.settings.fixed,
+            &self.settings,
             &mut self.diag,
             &mut self.io_stats,
         )
@@ -1122,5 +1126,50 @@ mod tests {
             assert_eq!(values, [2, 1]);
         }
         assert!(small.bytes.len() < large.bytes.len());
+    }
+
+    #[test]
+    fn a_sequence_writes_configured_timestamps() {
+        const SECONDS_TO_UNIX_EPOCH: u64 = 2_082_844_800;
+
+        let check_boxes = |file: &File, creation: u64, modification: u64| {
+            let expected = [
+                (creation + SECONDS_TO_UNIX_EPOCH).to_be_bytes(),
+                (modification + SECONDS_TO_UNIX_EPOCH).to_be_bytes(),
+            ]
+            .concat();
+            for header in [
+                b"mvhd\x01\0\0\0".as_slice(),
+                b"tkhd\x01\0\0\x01".as_slice(),
+                b"mdhd\x01\0\0\0".as_slice(),
+            ] {
+                let mut pattern = header.to_vec();
+                pattern.extend_from_slice(&expected);
+                assert!(
+                    file.contains(&pattern),
+                    "missing expected timestamps in {:?}",
+                    core::str::from_utf8(&header[..4])
+                );
+            }
+        };
+
+        // Explicit creation and modification times, changed between frames.
+        let mut encoder = TestEncoder::new();
+        encoder.settings().creation_time = 10;
+        encoder.settings().modification_time = 20;
+        encoder.add(&image(1, Some(100))).unwrap();
+        encoder.settings().creation_time = 1_700_000_000;
+        encoder.settings().modification_time = 1_700_000_123;
+        encoder.add(&image(2, Some(101))).unwrap();
+        let file = encoder.finish().unwrap();
+        check_boxes(&file, 1_700_000_000, 1_700_000_123);
+
+        // creation_time == 0 inherits a non-zero modification_time.
+        let mut encoder = TestEncoder::new();
+        encoder.settings().modification_time = 42;
+        encoder.add(&image(1, None)).unwrap();
+        encoder.add(&image(2, None)).unwrap();
+        let file = encoder.finish().unwrap();
+        check_boxes(&file, 42, 42);
     }
 }

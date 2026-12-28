@@ -25,6 +25,8 @@ struct Settings {
     keyframe_interval: i32,
     timescale: u64,
     repetition_count: i32,
+    creation_time: u64,
+    modification_time: u64,
     tiles: (i32, i32),
     auto_tiling: bool,
     extra_layers: u32,
@@ -52,6 +54,13 @@ impl Settings {
             keyframe_interval: random.pick(&[0, 0, 1, 2, 3]),
             timescale: random.pick(&[1, 30, 1000, 90000]),
             repetition_count: random.pick(&[-2, -1, 0, 1, 5]),
+            // Non-zero modification_time avoids wall-clock timestamps in sequences.
+            creation_time: if random.once_in(3) {
+                0
+            } else {
+                1 + u64::from(random.bits() as u32)
+            },
+            modification_time: 1 + u64::from(random.bits() as u32),
             tiles: (random.pick(&[0, 0, 0, 1, 6]), random.pick(&[0, 0, 0, 1, 6])),
             auto_tiling: random.once_in(4),
             extra_layers: 0,
@@ -68,6 +77,8 @@ impl Settings {
         encoder.keyframeInterval = self.keyframe_interval;
         encoder.timescale = self.timescale;
         encoder.repetitionCount = self.repetition_count;
+        encoder.creationTime = self.creation_time;
+        encoder.modificationTime = self.modification_time;
         (encoder.tileRowsLog2, encoder.tileColsLog2) = self.tiles;
         encoder.autoTiling = self.auto_tiling.into();
         encoder.extraLayerCount = self.extra_layers;
@@ -79,6 +90,8 @@ impl Settings {
             .set_max_threads(self.max_threads as u32)
             .set_timescale(self.timescale)
             .set_repetition_count(self.repetition_count)
+            .set_creation_time(self.creation_time)
+            .set_modification_time(self.modification_time)
             .set_auto_tiling(self.auto_tiling)
             .set_speed(self.speed)?
             .set_quality(self.quality)?
@@ -179,14 +192,7 @@ fn encode_with_port(frames: &[Frame]) -> Encoded {
     encoded
 }
 
-/// The files of sequences contain the current second.
 fn assert_same(frames: &[Frame]) -> Encoded {
-    for _ in 0..3 {
-        let port = encode_with_port(frames);
-        if encode_with_original(frames) == port {
-            return port;
-        }
-    }
     let (original, port) = (encode_with_original(frames), encode_with_port(frames));
     assert_eq!(original.outcomes, port.outcomes);
     assert_eq!(original.obu_sizes, port.obu_sizes);
@@ -281,6 +287,9 @@ fn random_frames(random: &mut Random, settings: Settings, count: u32) -> Vec<Fra
             };
             if index != 0 && random.once_in(4) {
                 settings.quality = random.below(101) as i32;
+            }
+            if index != 0 && random.once_in(10) {
+                settings.modification_time += 1;
             }
             if index != 0 && random.once_in(25) {
                 settings.speed = 9;
