@@ -4,7 +4,7 @@ use crate::{Request, Result};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct Crop {
     pub left: u32,
     pub top: u32,
@@ -14,7 +14,7 @@ pub struct Crop {
 
 /// Required square, expressed as a center and a fraction of the shorter edge.
 #[derive(Clone, Copy, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct Core {
     pub x: f64,
     pub y: f64,
@@ -23,7 +23,7 @@ pub struct Core {
 
 /// Preferred rectangle, expressed as a normalized origin and dimensions.
 #[derive(Clone, Copy, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct Frame {
     pub x: f64,
     pub y: f64,
@@ -31,15 +31,40 @@ pub struct Frame {
     pub height: f64,
 }
 
+crate::object::object!(Crop);
+crate::object::object!(Core);
+crate::object::object!(Frame);
+
+impl Serialize for Crop {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
+}
+
+// Decimal coordinates can land a few ulps either side of an exact pixel.
+// Use the axis scale even near zero, where subtracting the half-size can
+// cancel two much larger operands. Keep real subpixel edges outward-rounded.
+fn pixel_edge(value: f64, axis: u32) -> f64 {
+    let integer = value.round();
+    if (value - integer).abs() <= 4.0 * f64::EPSILON * f64::from(axis) {
+        integer
+    } else {
+        value
+    }
+}
+
 impl Core {
     fn pixels(self, width: u32, height: u32) -> Result<Crop> {
         let half = self.size * f64::from(width.min(height)) / 2.0;
         let x = self.x * f64::from(width);
         let y = self.y * f64::from(height);
-        let left = (x - half).floor();
-        let top = (y - half).floor();
-        let right = (x + half).ceil();
-        let bottom = (y + half).ceil();
+        let left = pixel_edge(x - half, width).floor();
+        let top = pixel_edge(y - half, height).floor();
+        let right = pixel_edge(x + half, width).ceil();
+        let bottom = pixel_edge(y + half, height).ceil();
         if !half.is_finite()
             || half <= 0.0
             || !x.is_finite()
@@ -73,11 +98,18 @@ impl Frame {
         {
             return Err("frame must lie inside the image".into());
         }
+        let left = pixel_edge(self.x * f64::from(width), width).floor() as u32;
+        let top = pixel_edge(self.y * f64::from(height), height).floor() as u32;
+        let right = pixel_edge((self.x + self.width) * f64::from(width), width).ceil() as u32;
+        let bottom = pixel_edge((self.y + self.height) * f64::from(height), height).ceil() as u32;
+        if right <= left || bottom <= top {
+            return Err("frame must cover at least one pixel".into());
+        }
         Ok(Crop {
-            left: (self.x * f64::from(width)).floor() as u32,
-            top: (self.y * f64::from(height)).floor() as u32,
-            width: (self.width * f64::from(width)).ceil() as u32,
-            height: (self.height * f64::from(height)).ceil() as u32,
+            left,
+            top,
+            width: right - left,
+            height: bottom - top,
         })
     }
 }
@@ -159,9 +191,9 @@ impl Request {
         } else {
             1.0
         };
-        let scale = (f64::from(desired.width) / fill / f64::from(rw))
-            .max(f64::from(desired.height) / fill / f64::from(rh))
-            .ceil() as u32;
+        let ideal = (f64::from(desired.width) / fill / f64::from(rw))
+            .max(f64::from(desired.height) / fill / f64::from(rh));
+        let scale = pixel_edge(ideal, max).ceil() as u32;
         let scale = scale.clamp(min, max);
         let (w, h) = (scale * rw, scale * rh);
         Ok(Crop {
