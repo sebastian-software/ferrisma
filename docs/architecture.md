@@ -278,12 +278,15 @@ It plans from upright dimensions and passes resolved crops to the existing
 CPU transcode path. Consumers choose which slots use the results and own
 the HTML and delivery policy. The adapter stages serialized results and
 does not alter the engine's default features. The adapter defaults to AVIF
-and accepts explicit WebP and JPEG requests.
+and accepts explicit WebP and JPEG requests. Optional WebP method and
+quality controls apply across the requested WebP widths. The host decides
+whether to use preview settings or publish the default WebP rendition.
 
 [ADR-0059](adr/0059-responsive-cache.md) adds an optional private disk
-cache to the adapter. Each resolved output has an independent key. The
-worker checks the original and the plan on every invocation, then reads
-verified entries or encodes missing variants. The host manages retention.
+cache to the adapter. Each resolved output has an independent key that
+accounts for its effective encoder settings. On each invocation the worker
+checks the original and the plan, then reads verified entries or encodes
+missing variants. The host manages retention.
 
 [ADR-0060](adr/0060-responsive-vite-imports.md) introduces experimental
 ESM entry points in the [Node package](../bindings/node/README.md).

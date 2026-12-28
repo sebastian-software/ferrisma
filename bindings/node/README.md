@@ -124,6 +124,40 @@ const { variants } = await renderResponsive(await readFile("src/shop.jpg"), {
 // Each variant contains width, height, format, data (Buffer), cached and discarded.
 ```
 
+### WebP previews and publication
+
+If your project already requests WebP, you can choose how much encoding
+work to do during development. For example, try method 2 and quality 76
+for previews, and use the worker defaults (method 4 and quality 75) in a
+production build. The host chooses the settings explicitly.
+
+```js
+// vite.config.mjs
+import { defineConfig } from "vite";
+import { responsiveImages } from "ferrisma/vite";
+
+export default defineConfig(({ command }) => ({
+  plugins: [
+    responsiveImages({
+      formats: ["webp"],
+      webp: command === "serve" ? { method: 2, quality: 76 } : undefined,
+    }),
+  ],
+}));
+```
+
+The same `webp` option works in `renderResponsive` and `forImage`. A per-image
+object replaces the entire plugin-level `webp` object. Method (0–6) and
+quality (1–100) are optional integers. Omitted values take their respective
+defaults. The option requires an explicit `webp` entry in `formats`. It
+affects only that format, even in a mixed request. Omitting `formats`
+still selects AVIF alone. Rebuild the worker before sending the new field.
+
+A preview may produce larger files and lose different details. Check the
+final output before publishing. Both builds can share the same private
+cache. Changes to the effective method or quality invalidate only WebP
+variants, and an explicit default reuses the ordinary WebP entry.
+
 From `bindings/node`, run `npm install`, `npm run test:responsive-types` and
 `npm run test:responsive`. Export `FERRISMA_BIN` to include real orientation,
 encoding and cache tests. Without it, POSIX runs the protocol and Vite checks

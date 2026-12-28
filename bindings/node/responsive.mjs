@@ -97,6 +97,24 @@ function validated(response, request) {
   return { ...response, variants: decoded };
 }
 
+function webpSettings(value, formats) {
+  if (value === undefined) return undefined;
+  if (!formats.includes("webp")) throw new Error("WebP settings require webp in formats");
+  if (
+    !value ||
+    typeof value !== "object" ||
+    ![Object.prototype, null].includes(Object.getPrototypeOf(value)) ||
+    Object.keys(value).some((key) => key !== "method" && key !== "quality")
+  )
+    throw new Error("Expected a WebP settings object with optional method and quality");
+  const { method, quality } = value;
+  if (method !== undefined && (!Number.isInteger(method) || method < 0 || method > 6))
+    throw new Error("Expected an integer WebP method from 0 to 6");
+  if (quality !== undefined && (!Number.isInteger(quality) || quality < 1 || quality > 100))
+    throw new Error("Expected an integer WebP quality from 1 to 100");
+  return { method, quality };
+}
+
 /** Run one bounded request. The worker plans the upright crop and owns the cache. */
 export async function renderResponsive(source, options = {}) {
   const {
@@ -104,6 +122,7 @@ export async function renderResponsive(source, options = {}) {
     cacheDir,
     widths = [384, 640, 960, 1280, 1920],
     formats = ["avif"],
+    webp,
     crop,
     ratio,
     core,
@@ -130,7 +149,19 @@ export async function renderResponsive(source, options = {}) {
     new Set(formats).size !== formats.length
   )
     throw new Error("Expected positive image widths and distinct supported formats");
+  const settings = webpSettings(webp, formats);
   const image = Buffer.from(source.buffer, source.byteOffset, source.byteLength).toString("base64");
-  const request = { version: 1, image, widths, formats, crop, ratio, core, frame, margin };
+  const request = {
+    version: 1,
+    image,
+    widths,
+    formats,
+    webp: settings,
+    crop,
+    ratio,
+    core,
+    frame,
+    margin,
+  };
   return validated(await invoke(request, binary ?? "ferrisma-responsive", cacheDir), request);
 }

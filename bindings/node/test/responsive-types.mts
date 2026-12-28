@@ -1,4 +1,5 @@
 /// <reference path="../client.d.ts" />
+import "./webp-settings-types.mjs";
 import image from "./photo.jpg?responsive";
 import { renderResponsive } from "ferrisma/responsive";
 import { responsiveImages } from "ferrisma/vite";

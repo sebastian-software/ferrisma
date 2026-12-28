@@ -55,6 +55,13 @@ the crop without decoding.
   reads no source path or URL.
 - `widths` contains 1–12 positive integers. Omit `formats` for `["avif"]`.
   An explicit list must contain 1–3 distinct names from `avif`, `webp` and `jpeg`.
+- With `webp` in that list, the optional `"webp":{"method":2,"quality":76}`
+  object selects lossy WebP settings for every WebP width. Method is an
+  integer from 0 to 6 and quality is an integer from 1 to 100. Omit either
+  member to use its default (4 and 75 respectively). Explicit nulls, unknown
+  members and WebP settings without a WebP output are errors. Rebuild an
+  older v1 worker before using this field. Rust struct literals should
+  supply `webp: None` to retain the defaults.
 - All geometry is in the upright image. The optional `ratio` uses positive
   integers reduced to lowest terms. Its default is the source aspect ratio.
   Without further hints the adapter centers the largest fitting rectangle.
@@ -79,9 +86,14 @@ the crop without decoding.
 ## Processing and limits
 
 Ferrisma applies the upright crop and resizes with its default linear-light
-F32 Lanczos3 path and each format's default encoder settings. This adapter
-assumes untagged SDR images are sRGB, uses the CMS for a sole rendered ICC
-profile, and applies strict policy when CICP is present. Conflicting signals,
+F32 Lanczos3 path. Encoder defaults apply unless WebP controls are supplied.
+For an interactive preview, try method 2 and quality 76. For publication,
+omit `webp` or specify method 4 and quality 75. The two settings can change
+both file size and image detail. The caller chooses when to use them.
+See the [Vite example](../../bindings/node/README.md#webp-previews-and-publication).
+
+The adapter assumes untagged SDR images are sRGB, uses the CMS for a sole
+rendered ICC profile, and applies strict policy when CICP is present. Conflicting signals,
 HDR, animation and non-opaque alpha requested as JPEG are refused. Metadata
 is dropped and reported. Inspect `discarded` before publishing.
 
@@ -109,6 +121,9 @@ The report on a hit describes the original encode.
 
 The key covers the source bytes, upright crop, actual dimensions, format,
 policy revision, worker version, AVIF feature, root manifest and lockfile.
+WebP entries also distinguish the effective method and quality. Repeating
+the defaults reuses existing files. Switching settings for a preview leaves
+JPEG, AVIF and previously published WebP entries available for reuse.
 Page location, alt text and filenames stay outside this contract. For a public
 URL, hash the final encoded bytes independently. Keep the cache private even
 for unpublished drafts. Never serve or commit it. The checksum assumes trusted
