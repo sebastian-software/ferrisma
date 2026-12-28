@@ -47,7 +47,7 @@ Every ADR contains **Status**, **Date**, **Last reviewed**, **Context**, **Decis
 | [0027](0027-tiered-validation-and-rust-test-orchestration.md) | Scoped PR checks, deep validation cadence and Rust orchestration | Accepted |
 | [0028](0028-ardo-documentation-site.md) | Ardo website with the shared Ferramenta theme and canonical repository Markdown | Accepted |
 | [0029](0029-webp-still-input.md) | Still WebP input through the workspace port with explicit crop cost, color, orientation and memory limits | Accepted |
-| [0030](0030-still-webp-output-and-format-neutral-encoder-result.md) | Still WebP output, format-tagged encoder results, and backend use without `avif-write` | Accepted |
+| [0030](0030-still-webp-output-and-format-neutral-encoder-result.md) | Still WebP output with sRGB2014, format-tagged encoder results, and backend use without `avif-write` | Accepted |
 | [0031](0031-workspace-libavif-input-experiment.md) | AVIF input through an isolated safe reader: the workspace dav1d port by default since 2026-11-22, the libaom reference decoder selectable | Accepted |
 | [0032](0032-jpeg-xl-workspace-decoder-input.md) | JPEG XL input through the workspace decoder, with full-frame reconstruction and region-sized crop buffers | Accepted |
 | [0033](0033-shared-sharpyuv-conversion-core.md) | One safe SharpYUV conversion core with WebP and AVIF boundary adapters | Accepted |

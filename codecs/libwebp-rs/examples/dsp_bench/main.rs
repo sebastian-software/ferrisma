@@ -139,6 +139,24 @@ impl Rng {
     }
 }
 
+/// A batch for the intra4 mode search. Vary sparsity across the threshold
+/// of three AC coefficients rather than timing one predictable branch.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+fn intra4_blocks() -> Vec<[i16; 16]> {
+    let mut rng = Rng::new(0x0751_0001);
+    (0..256_u64)
+        .map(|index| {
+            std::array::from_fn(|_| {
+                if rng.next_u64() % 16 < index % 8 {
+                    if rng.next_u64() & 1 == 0 { -1 } else { 1 }
+                } else {
+                    0
+                }
+            })
+        })
+        .collect()
+}
+
 /// Median nanoseconds per call of `run`.
 fn measure(run: &mut dyn FnMut()) -> f64 {
     let mut samples = Vec::with_capacity(MEASUREMENTS);
