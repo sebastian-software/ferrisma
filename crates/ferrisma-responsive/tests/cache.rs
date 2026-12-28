@@ -167,3 +167,23 @@ fn refuses_linked_cache_directories_and_entries() {
     assert!(!denied.status.success() && denied.stdout.is_empty());
     assert!(path.is_symlink());
 }
+
+#[cfg(feature = "avif")]
+#[test]
+fn implicit_avif_reuses_explicit_avif_but_not_webp() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = Some(temp.path());
+    let mut r = request();
+    let webp = run(dir, &r);
+    assert_eq!(webp[0]["format"], "webp");
+    r.as_object_mut().unwrap().remove("formats");
+    let cold = run(dir, &r);
+    assert_eq!(cold[0]["format"], "avif");
+    assert_eq!(cold[0]["cached"], false);
+    r["formats"] = json!(["avif", "webp"]);
+    let warm = run(dir, &r);
+    assert_eq!(warm[0]["cached"], true);
+    assert_eq!(warm[0]["data"], cold[0]["data"]);
+    assert_eq!(warm[1]["cached"], true);
+    assert_eq!(warm[1]["data"], webp[0]["data"]);
+}
