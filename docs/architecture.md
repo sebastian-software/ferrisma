@@ -273,3 +273,13 @@ planes, including rounded-up chroma dimensions. This is conservative reservation
 accounting; allocator overhead, conversion scratch, encoded output and AOM
 internals remain opaque. Backends that do not declare frames retain a zero
 requirement. See the amendment to [ADR-0024](adr/0024-pluggable-encoders-and-libavif-rs-backend.md).
+
+## Responsive renditions
+
+[ADR-0058](adr/0058-responsive-renditions.md) puts framing and target
+selection in a separate [build-time adapter](../crates/ferrisma-responsive/README.md).
+It plans from upright dimensions and passes resolved crops to the existing
+CPU transcode path. Consumers choose which slots use the results and own
+the HTML and delivery policy. The adapter stages serialized results and
+does not alter the engine's default features. The adapter defaults to AVIF
+and accepts explicit WebP and JPEG requests.

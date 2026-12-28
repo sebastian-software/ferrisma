@@ -2,6 +2,7 @@
 # One source and dependency graph; codec verification stays scoped (ADR-0026).
 members = [
     "crates/ferrisma-kernels",
+    "crates/ferrisma-responsive",
     "crates/ferrisma-libavif",
     "crates/ferrisma-avif-read",
     "crates/ferrisma-avif-write",
