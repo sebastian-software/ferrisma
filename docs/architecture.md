@@ -288,3 +288,10 @@ and accepts explicit WebP and JPEG requests.
 cache to the adapter. Each resolved output has an independent key. The
 worker checks the original and the plan on every invocation, then reads
 verified entries or encodes missing variants. The host manages retention.
+
+[ADR-0060](adr/0060-responsive-vite-imports.md) introduces experimental
+ESM entry points in the [Node package](../bindings/node/README.md).
+`ferrisma/responsive` invokes the local worker independently of the native
+addon. `ferrisma/vite` turns explicit `?responsive` imports into source sets,
+using data URLs for development and emitted assets for production. The page
+owns alt text. Both modes can use the same private worker cache.
