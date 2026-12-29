@@ -30,7 +30,7 @@
 //!   which a later candidate reads. The translation checks the rectangle where C
 //!   makes the view and makes the view where it is used: a shared one
 //!   (`webp_picture_view`) for reading, and one that borrows the canvas's ARGB
-//!   samples exclusively for an encoding ([`sub_frame_view`]), so that the
+//!   samples exclusively for an encoding (`sub_frame_view`), so that the
 //!   encoder writes where C writes (see "Views of the canvas" below).
 //! - C copies the frame's progress hook into the canvas copy and from there
 //!   into the views. The views here call the frame's hook through a borrow, so

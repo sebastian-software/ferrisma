@@ -217,6 +217,17 @@ fn rgba_view<'a>(buffer: &'a WebPDecBuffer<'_>) -> (&'a [u8], usize, usize, usiz
 /// `WebPWritePAM`: P7 `RGB_ALPHA` header + 4-byte RGBA rows.
 pub fn write_pam(buffer: &WebPDecBuffer<'_>) -> Vec<u8> {
     let (data, offset, stride, width, height) = rgba_view(buffer);
+    write_pam_rgba(width, height, data, offset, stride)
+}
+
+/// Serializes an RGBA pixel buffer as P7 PAM, matching `WebPWritePAM`.
+pub fn write_pam_rgba(
+    width: usize,
+    height: usize,
+    data: &[u8],
+    offset: usize,
+    stride: usize,
+) -> Vec<u8> {
     let mut out = format!(
         "P7\nWIDTH {width}\nHEIGHT {height}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n"
     )
@@ -226,6 +237,27 @@ pub fn write_pam(buffer: &WebPDecBuffer<'_>) -> Vec<u8> {
         out.extend_from_slice(&data[start..start + width * 4]);
     }
     out
+}
+
+/// Serializes an RGBA pixel buffer as uncompressed TIFF, matching `WebPWriteTIFF`.
+pub fn write_tiff_rgba(width: usize, height: usize, rgba: &[u8]) -> Vec<u8> {
+    let stride = width * 4;
+    let buf = WebPDecBuffer {
+        colorspace: WEBP_CSP_MODE::MODE_RGBA,
+        width: width as i32,
+        height: height as i32,
+        u: WebPDecBufferPlanes::RGBA(webp::webp::decode::WebPRGBABuffer {
+            rgba: webp::webp::types::PlaneOffset {
+                region: 0,
+                offset: 0,
+            },
+            stride: stride as i32,
+            size: rgba.len(),
+        }),
+        storage: webp::webp::types::PlaneStorage::Shared(vec![rgba]),
+        ..WebPDecBuffer::default()
+    };
+    write_tiff(&buf)
 }
 
 /// `WebPWritePPM`: P6 header + 3-byte RGB rows.

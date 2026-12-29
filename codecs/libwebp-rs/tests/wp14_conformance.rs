@@ -1,14 +1,20 @@
-//! WP14 pure-Rust end-to-end animation decoder and metadata conformance tests
-//! (replacing `abi/tests/wp14_tools.rs` and the large-vector still-image cases
-//! of `abi/tests/wp14_abi.rs`).
+//! WP14 pure-Rust end-to-end animation decoder, demuxer, and metadata
+//! conformance tests (replacing `abi/tests/wp14_tools.rs` and the still-vector
+//! and demuxer suites of `abi/tests/wp14_abi.rs`).
 //!
 //! Calls `ferrisma-libwebp` directly (no C ABI) and verifies:
-//! - `AnimationDecoder` (`webp::api::decode`) and `webp::demux::anim_decode`
-//!   against the C oracle's `probes/wp14/anim_dump` PAM outputs on every
-//!   synthetic animation, `img2webp` animation, and test vector;
-//! - every remaining large still-image vector (> 200,000 pixels, including
-//!   `bryce.webp` and `lossless_big_random_alpha.webp` in release builds)
-//!   through `WebPAnimDecoder` against `probes/wp14/anim`;
+//! - `AnimationDecoder` (`webp::api::decode`) against the C oracle's
+//!   `probes/wp14/anim_dump` in PAM, TIFF (every 5th input), and PNG (every
+//!   23rd input, decoded back to RGBA via the oracle when libpng is present),
+//!   plus the multi-input failure run (`random_00`, `frame_outside_canvas`,
+//!   `edges`);
+//! - all four `WebPAnimDecoder` color modes with `reset = 1` on every still
+//!   vector in `upstream/libwebp-test-data` (including `bryce.webp` and
+//!   `lossless_big_random_alpha.webp` in release builds) against
+//!   `probes/wp14/anim`;
+//! - full `WebPDemux` coverage on every test vector (`allow_partial` 0 and 1,
+//!   every truncation point, and offset-one slices) and every synthetic
+//!   animation (full and partial truncations) against `probes/wp8/demux`;
 //! - the end-to-end `cwebp -metadata` pipeline (`webp_demux` metadata
 //!   extraction + decode + `webp_encode` + `webp_mux` chunk attachment) for
 //!   `all`, `icc`, `exif,xmp`, and `none` against the C oracle's `cwebp`
@@ -26,14 +32,15 @@ mod wp8_support;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 
-use conformance::{WebpMetadata, parse_pam_rgba, read_webp};
+use conformance::{WebpMetadata, parse_pam_rgba, read_webp, write_pam_rgba, write_tiff_rgba};
 use oracle::Oracle;
 use webp::api::decode::{AnimationDecoder, AnimationMode, AnimationOptions};
-use webp::dec::webp_dec::webp_get_info;
+use webp::demux::demux::webp_get_demux_version;
 use webp::enc::webp_enc::webp_encode;
 use webp::mux::muxedit::{webp_mux_assemble, webp_mux_set_chunk};
 use webp::mux::muxread::webp_mux_create_internal;
@@ -56,29 +63,22 @@ fn anim_dump_tool(oracle: &Oracle) -> PathBuf {
     path
 }
 
-/// Runs the C oracle's `anim_dump -folder <cwd> -prefix frame_ -pam <file>` and
-/// returns `Some(sorted_pam_files)` on success, or `None` on failure.
+/// Runs the C oracle's `anim_dump` with `args` in an empty directory `cwd`,
+/// returning `(exit_code, stderr, written_files)`.
 fn run_oracle_anim_dump(
     tool: &Path,
     cwd: &Path,
-    input: &Path,
-) -> Option<BTreeMap<String, Vec<u8>>> {
+    args: &[&str],
+) -> (Option<i32>, String, BTreeMap<String, Vec<u8>>) {
     std::fs::create_dir_all(cwd).unwrap();
     for entry in std::fs::read_dir(cwd).unwrap() {
         let _ = std::fs::remove_file(entry.unwrap().path());
     }
     let output = Command::new(tool)
-        .args(["-folder", ".", "-prefix", "frame_", "-pam"])
-        .arg(input)
+        .args(args)
         .current_dir(cwd)
         .output()
         .expect("anim_dump runs");
-    if !output.status.success() {
-        for entry in std::fs::read_dir(cwd).unwrap() {
-            let _ = std::fs::remove_file(entry.unwrap().path());
-        }
-        return None;
-    }
     let mut files = BTreeMap::new();
     for entry in std::fs::read_dir(cwd).unwrap() {
         let path = entry.unwrap().path();
@@ -86,7 +86,85 @@ fn run_oracle_anim_dump(
         files.insert(name, std::fs::read(&path).unwrap());
         std::fs::remove_file(&path).unwrap();
     }
-    Some(files)
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+        files,
+    )
+}
+
+/// Decodes all frames of `bytes` with `AnimationDecoder` in RGBA mode and
+/// canonicalizes transparent pixels (`CleanupTransparentPixels` in `anim_util.c`).
+fn rust_decode_anim_rgba(bytes: &[u8]) -> Option<Vec<(usize, usize, Vec<u8>)>> {
+    let options = AnimationOptions {
+        mode: AnimationMode::Rgba,
+        multithreaded: false,
+    };
+    let mut dec = AnimationDecoder::new(bytes, options).ok()?;
+    let info = dec.info();
+    let w = info.canvas_width as usize;
+    let h = info.canvas_height as usize;
+    let mut frames = Vec::new();
+    while dec.has_more_frames() {
+        match dec.next_frame() {
+            Ok(Some(frame)) => {
+                let mut rgba = frame.canvas.to_vec();
+                for px in rgba.as_chunks_mut::<4>().0 {
+                    if px[3] == 0 {
+                        px[0] = 0;
+                        px[1] = 0;
+                        px[2] = 0;
+                    }
+                }
+                frames.push((w, h, rgba));
+            }
+            Ok(None) => break,
+            Err(_) => return None,
+        }
+    }
+    Some(frames)
+}
+
+/// Decodes a PNG file written by C `anim_dump` to `(w, h, rgba)` via the
+/// oracle's `cwebp -lossless -exact -z 0` + `dwebp -pam` so PNG frame content
+/// is verified pixel-for-pixel without a Rust PNG dependency.
+fn oracle_png_to_rgba(
+    oracle: &Oracle,
+    scratch: &Path,
+    png_bytes: &[u8],
+) -> (usize, usize, Vec<u8>) {
+    let png = scratch.join("frame.png");
+    let webp = scratch.join("frame.webp");
+    let pam = scratch.join("frame.pam");
+    std::fs::write(&png, png_bytes).unwrap();
+    let enc = Command::new(oracle.tool("cwebp"))
+        .args(["-quiet", "-lossless", "-exact", "-z", "0"])
+        .arg(&png)
+        .arg("-o")
+        .arg(&webp)
+        .output()
+        .expect("cwebp encodes dumped PNG");
+    assert!(
+        enc.status.success(),
+        "cwebp failed on dumped PNG: {}",
+        String::from_utf8_lossy(&enc.stderr)
+    );
+    let dec = Command::new(oracle.tool("dwebp"))
+        .arg(&webp)
+        .args(["-pam", "-o"])
+        .arg(&pam)
+        .output()
+        .expect("dwebp decodes dumped PNG");
+    assert!(
+        dec.status.success(),
+        "dwebp failed on dumped PNG: {}",
+        String::from_utf8_lossy(&dec.stderr)
+    );
+    let pam_bytes = std::fs::read(&pam).unwrap();
+    let _ = std::fs::remove_file(&png);
+    let _ = std::fs::remove_file(&webp);
+    let _ = std::fs::remove_file(&pam);
+    parse_pam_rgba(&pam_bytes)
 }
 
 #[test]
@@ -98,7 +176,9 @@ fn anim_dump_frames_match_the_oracle() {
     let c_tool = anim_dump_tool(&oracle);
     let directory = work_dir("wp14_conformance_anim_dump");
     let inputs_dir = directory.join("inputs");
+    let png_scratch = directory.join("png_check");
     std::fs::create_dir_all(&inputs_dir).unwrap();
+    std::fs::create_dir_all(&png_scratch).unwrap();
     let mut files = write_all(&inputs_dir, &synthetic_animations());
     files.extend(img2webp_animations(&oracle, &inputs_dir));
     for name in [
@@ -111,114 +191,161 @@ fn anim_dump_frames_match_the_oracle() {
     }
 
     let c_cwd = directory.join("c");
-    let mut decoded_files = 0usize;
-    let mut decoded_frames = 0usize;
-    let mut failed_files = 0usize;
-    for (name, path) in &files {
+    let (mut runs, mut written, mut failed) = (0usize, 0usize, 0usize);
+    for (index, (name, path)) in files.iter().enumerate() {
         let bytes = std::fs::read(path).unwrap();
-        let c_pams = run_oracle_anim_dump(&c_tool, &c_cwd, path);
-        let options = AnimationOptions {
-            mode: AnimationMode::Rgba,
-            multithreaded: false,
-        };
-        let rust_frames: Option<Vec<(usize, usize, Vec<u8>)>> =
-            AnimationDecoder::new(&bytes, options)
-                .ok()
-                .and_then(|mut dec| {
-                    let info = dec.info();
-                    let w = info.canvas_width as usize;
-                    let h = info.canvas_height as usize;
-                    let mut frames = Vec::new();
-                    while dec.has_more_frames() {
-                        match dec.next_frame() {
-                            Ok(Some(frame)) => {
-                                let mut rgba = frame.canvas.to_vec();
-                                // `anim_util.c` calls CleanupTransparentPixels before dumping.
-                                for px in rgba.as_chunks_mut::<4>().0 {
-                                    if px[3] == 0 {
-                                        px[0] = 0;
-                                        px[1] = 0;
-                                        px[2] = 0;
-                                    }
-                                }
-                                frames.push((w, h, rgba));
-                            }
-                            Ok(None) => break,
-                            Err(_) => return None,
-                        }
-                    }
-                    Some(frames)
-                });
+        let path_s = path.to_str().unwrap();
+        let rust_frames = rust_decode_anim_rgba(&bytes);
 
-        assert_eq!(
-            rust_frames.is_some(),
-            c_pams.is_some(),
-            "{test}: {name}: success/failure disagrees with anim_dump"
-        );
-        if let (Some(rust_frames), Some(c_pams)) = (rust_frames, c_pams) {
-            assert_eq!(
-                rust_frames.len(),
-                c_pams.len(),
-                "{test}: {name}: frame count differs"
-            );
-            for (idx, ((rw, rh, r_rgba), (fname, pam))) in
-                rust_frames.iter().zip(&c_pams).enumerate()
-            {
-                let (cw, ch, c_rgba) = parse_pam_rgba(pam);
-                assert_eq!(
-                    (*rw, *rh),
-                    (cw, ch),
-                    "{test}: {name} frame {idx} ({fname}): dimensions differ"
-                );
-                assert_eq!(
-                    *r_rgba, c_rgba,
-                    "{test}: {name} frame {idx} ({fname}): canvas pixels differ"
-                );
-                decoded_frames += 1;
+        let mut formats = vec![("pam", Some("-pam"))];
+        if index % 5 == 0 {
+            formats.push(("tiff", Some("-tiff")));
+        }
+        if index % 23 == 0 {
+            formats.push(("png", None));
+        }
+        for (ext, flag) in formats {
+            let mut args = vec!["-folder", ".", "-prefix", "frame_"];
+            if let Some(f) = flag {
+                args.push(f);
             }
-            decoded_files += 1;
-        } else {
-            failed_files += 1;
+            args.push(path_s);
+            let (c_code, c_stderr, c_files) = run_oracle_anim_dump(&c_tool, &c_cwd, &args);
+            let c_ok = c_code == Some(0);
+
+            if ext == "png" && !c_ok && rust_frames.is_some() {
+                // Host oracle built without libpng: anim_dump fails when saving PNG.
+                assert!(
+                    c_stderr.contains("PNG") || c_stderr.contains("saving image"),
+                    "{test}: unexpected anim_dump PNG failure on {name}: {c_stderr}"
+                );
+                failed += 1;
+                runs += 1;
+                continue;
+            }
+
+            assert_eq!(
+                rust_frames.is_some(),
+                c_ok,
+                "{test}: {name} ({ext}): success/failure disagrees with anim_dump (stderr: {c_stderr})"
+            );
+            if let Some(ref frames) = rust_frames {
+                assert_eq!(
+                    frames.len(),
+                    c_files.len(),
+                    "{test}: {name} ({ext}): frame count differs"
+                );
+                for (i, (w, h, rgba)) in frames.iter().enumerate() {
+                    let fname = format!("frame_{i:04}.{ext}");
+                    let c_bytes = c_files
+                        .get(&fname)
+                        .unwrap_or_else(|| panic!("{test}: missing C output {fname}"));
+                    match ext {
+                        "pam" => {
+                            let r_bytes = write_pam_rgba(*w, *h, rgba, 0, w * 4);
+                            assert_eq!(r_bytes, *c_bytes, "{test}: {name} {fname} PAM differs");
+                        }
+                        "tiff" => {
+                            let r_bytes = write_tiff_rgba(*w, *h, rgba);
+                            assert_eq!(r_bytes, *c_bytes, "{test}: {name} {fname} TIFF differs");
+                        }
+                        "png" => {
+                            let (cw, ch, c_rgba) =
+                                oracle_png_to_rgba(&oracle, &png_scratch, c_bytes);
+                            assert_eq!((*w, *h), (cw, ch), "{test}: {name} {fname} PNG dims");
+                            assert_eq!(*rgba, c_rgba, "{test}: {name} {fname} PNG pixels differ");
+                        }
+                        _ => unreachable!(),
+                    }
+                    written += 1;
+                }
+            } else {
+                assert!(
+                    c_files.is_empty(),
+                    "{test}: failed anim_dump should write no files for {name}"
+                );
+                failed += 1;
+            }
+            runs += 1;
         }
     }
-    assert!(decoded_files > 0 && decoded_frames > 0 && failed_files > 0);
-    eprintln!("{test}: {decoded_files} decoded ({decoded_frames} frames), {failed_files} failed");
+
+    // Multi-input run where the second file fails in the middle: matches
+    // `anim_dump -pam random_00 frame_outside_canvas edges`.
+    let several: Vec<&Path> = ["random_00", "frame_outside_canvas", "edges"]
+        .iter()
+        .map(|name| {
+            files
+                .iter()
+                .find(|(found, _)| found == name)
+                .unwrap()
+                .1
+                .as_path()
+        })
+        .collect();
+    let mut c_args = vec!["-pam"];
+    c_args.extend(several.iter().map(|p| p.to_str().unwrap()));
+    let (c_code, _, c_multi_files) = run_oracle_anim_dump(&c_tool, &c_cwd, &c_args);
+    let mut r_multi_files = BTreeMap::new();
+    let mut r_ok = true;
+    for path in &several {
+        let bytes = std::fs::read(path).unwrap();
+        let Some(frames) = rust_decode_anim_rgba(&bytes) else {
+            r_ok = false;
+            break;
+        };
+        for (i, (w, h, rgba)) in frames.iter().enumerate() {
+            r_multi_files.insert(
+                format!("dump_{i:04}.pam"),
+                write_pam_rgba(*w, *h, rgba, 0, w * 4),
+            );
+        }
+    }
+    assert!(!r_ok && c_code != Some(0), "{test}: multi-input must fail");
+    assert_eq!(
+        r_multi_files, c_multi_files,
+        "{test}: multi-input dumped files differ before abort"
+    );
+
+    assert!(runs > 200 && written > 900 && failed > 0);
+    eprintln!(
+        "{test}: compared {runs} anim_dump runs, {written} written frames, {failed} failed runs"
+    );
 }
 
 #[test]
-fn large_still_vectors_match_the_c_animation_decoder() {
-    let test = "large_still_vectors_match_the_c_animation_decoder";
+fn all_still_vectors_match_the_c_animation_decoder_in_all_modes() {
+    let test = "all_still_vectors_match_the_c_animation_decoder_in_all_modes";
     let Some(oracle) = Oracle::locate(test) else {
         return;
     };
-    // Covers the still vectors above `wp14_anim_decode`'s 200,000-pixel cap.
-    // The two multi-megapixel files run in release builds (as `wp14_abi` did
-    // through its release-compiled staticlib).
+    // Exercises all four `WebPAnimDecoder` color modes with `reset = 1` on
+    // every still vector in `upstream/libwebp-test-data` (matching
+    // `abi_animation_decoder_matches_the_c_library` in the former `wp14_abi.rs`).
+    // In unoptimized debug builds, skip the two multi-megapixel files; release
+    // oracle gates run every vector in full.
     let mut commands = Vec::new();
-    for (index, path) in oracle::test_vectors().into_iter().enumerate() {
+    for path in oracle::test_vectors() {
         let name = path.file_name().unwrap().to_str().unwrap();
         if cfg!(debug_assertions)
             && (name == "bryce.webp" || name == "lossless_big_random_alpha.webp")
         {
             continue;
         }
-        let bytes = std::fs::read(&path).unwrap();
-        let (mut width, mut height) = (0, 0);
-        if webp_get_info(&bytes, Some(&mut width), Some(&mut height))
-            && i64::from(width) * i64::from(height) > 200_000
-        {
+        for (mode_idx, mode) in MODES.into_iter().enumerate() {
             commands.push(AnimCommand {
-                mode: MODES[index % 4],
-                threads: (index % 2) as i32,
+                mode,
+                threads: (mode_idx % 2) as i32,
                 reset: 1,
                 dump: 0,
-                path,
+                path: path.clone(),
             });
         }
     }
     assert!(
-        !commands.is_empty(),
-        "{test}: expected > 200k-pixel vectors"
+        commands.len() >= 360,
+        "{test}: expected >= 360 still-vector commands (4 modes per vector), got {}",
+        commands.len()
     );
     let input: String = commands.iter().map(|c| c.line(false)).collect();
     let output = oracle
@@ -230,7 +357,74 @@ fn large_still_vectors_match_the_c_animation_decoder() {
     for (command, expected) in commands.iter().zip(&expected) {
         assert_eq!(anim_report(command), *expected, "{command:?}");
     }
-    eprintln!("{test}: compared {} large still vectors", commands.len());
+    eprintln!(
+        "{test}: compared {} still-vector commands across all 4 modes with reset",
+        commands.len()
+    );
+}
+
+#[test]
+fn demux_vectors_truncations_and_animations_match_the_oracle() {
+    let test = "demux_vectors_truncations_and_animations_match_the_oracle";
+    let Some(oracle) = Oracle::locate(test) else {
+        return;
+    };
+    // Exact pure-Rust replacement for `abi_demuxer_matches_the_c_library` in
+    // the former `wp14_abi.rs`: every test vector with allow_partial in [0, 1],
+    // every truncation point, offset-one slices, and every synthetic animation
+    // (full + partial truncations).
+    let directory = work_dir("wp14_conformance_demux");
+    let mut input = String::from("version\n");
+    let mut expected = format!("version={}\n", webp_get_demux_version());
+    let mut count = 1usize;
+
+    for path in oracle::test_vectors() {
+        let bytes = std::fs::read(&path).unwrap();
+        let size = bytes.len();
+        for allow in [false, true] {
+            writeln!(
+                input,
+                "file {} 0 {size} {}",
+                path.display(),
+                u8::from(allow)
+            )
+            .unwrap();
+            expected.push_str(&wp8_support::report(&bytes, allow));
+            count += 1;
+        }
+        for point in wp8_support::truncation_points(&bytes) {
+            writeln!(input, "file {} 0 {point} 1", path.display()).unwrap();
+            expected.push_str(&wp8_support::report(&bytes[..point], true));
+            count += 1;
+        }
+        writeln!(input, "file {} 1 {} 0", path.display(), size - 1).unwrap();
+        expected.push_str(&wp8_support::report(&bytes[1..], false));
+        count += 1;
+    }
+
+    for (_, path) in write_all(&directory, &synthetic_animations()) {
+        let bytes = std::fs::read(&path).unwrap();
+        let size = bytes.len();
+        writeln!(input, "file {} 0 {size} 0", path.display()).unwrap();
+        expected.push_str(&wp8_support::report(&bytes, false));
+        count += 1;
+        for point in wp8_support::truncation_points(&bytes)
+            .into_iter()
+            .step_by(3)
+        {
+            writeln!(input, "file {} 0 {point} 1", path.display()).unwrap();
+            expected.push_str(&wp8_support::report(&bytes[..point], true));
+            count += 1;
+        }
+    }
+
+    let output = oracle
+        .probe("wp8", "demux")
+        .run::<&str>(&[], input.as_bytes());
+    output.success();
+    let c_text = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(c_text, expected, "{test}: demux output differs");
+    eprintln!("{test}: compared {count} demux commands");
 }
 
 /// A still image in an extended container with ICC, EXIF and XMP chunks around

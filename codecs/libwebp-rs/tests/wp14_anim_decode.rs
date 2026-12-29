@@ -15,9 +15,10 @@
 //! These checks do not apply, or cannot be made, with the reason:
 //!
 //! 1. **The largest vectors in the debug matrix.** The translation's
-//!    still-image test decodes the vectors of at most 200,000 pixels; all of
-//!    them go through the Rust library's C ABI in
-//!    `abi_animation_decoder_matches_the_c_library` (`abi/tests/wp14_abi.rs`).
+//!    still-image test decodes the vectors of at most 200,000 pixels; every
+//!    still vector in all four modes with reset enabled is checked by
+//!    `all_still_vectors_match_the_c_animation_decoder_in_all_modes`
+//!    (`tests/wp14_conformance.rs`).
 
 #[path = "support/oracle.rs"]
 mod oracle;

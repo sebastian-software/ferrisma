@@ -6,9 +6,8 @@
 //! generator, which `fill` reproduces. Compared: the returned size, whether the
 //! output was written (C writes `NULL` on failure and leaves it untouched when
 //! the configuration fails), and the bytes. Negative strides and `NULL`
-//! arguments exist only at the C ABI (`abi/tests/wp13_abi.rs`). Excluded
-//! (undefined behavior in C, item 1 of `# Excluded undefined behavior` in
-//! `abi/tests/wp13_abi.rs`): `WebPEncodeLosslessRGBA` on rows whose starts are not
+//! arguments exist only at a C ABI (retired in WebP ADR 0004). Excluded
+//! (undefined behavior in C): `WebPEncodeLosslessRGBA` on rows whose starts are not
 //! aligned for `uint32_t`.
 
 #[path = "support/oracle.rs"]

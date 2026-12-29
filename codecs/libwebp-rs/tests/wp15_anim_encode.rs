@@ -158,9 +158,26 @@ fn single_frames_and_chunks_match_the_c_encoder() {
 }
 
 #[test]
+#[ignore = "child helper invoked by verbose_option_sanitization_matches_the_c_encoder"]
+fn verbose_stderr_child_runner() {
+    let path = std::env::var("WP15_VERBOSE_SCRIPT_PATH")
+        .expect("WP15_VERBOSE_SCRIPT_PATH must be set by parent test");
+    let report_path = std::env::var("WP15_VERBOSE_REPORT_PATH")
+        .expect("WP15_VERBOSE_REPORT_PATH must be set by parent test");
+    let script = std::fs::read_to_string(&path).unwrap();
+    let report = anim_report(&script);
+    std::fs::write(&report_path, report).unwrap();
+}
+
+#[test]
 fn verbose_option_sanitization_matches_the_c_encoder() {
-    let Some(oracle) = Oracle::locate("verbose_option_sanitization_matches_the_c_encoder") else {
+    let test = "verbose_option_sanitization_matches_the_c_encoder";
+    let Some(oracle) = Oracle::locate(test) else {
         return;
+    };
+    let directory = work_dir("wp15_anim_verbose");
+    let frames = Frames {
+        directory: directory.to_path_buf(),
     };
     let mut cases = Vec::new();
     for (kmin, kmax) in [(0, 5), (7, 5), (1, 40), (3, 3), (-2, -2), (0, 1), (20, 100)] {
@@ -177,5 +194,67 @@ fn verbose_option_sanitization_matches_the_c_encoder() {
             cases.push(case);
         }
     }
-    run_cases(&oracle, "wp15_anim_verbose", &cases);
+
+    let exe = std::env::current_exe().unwrap();
+    let mut outputs = Vec::new();
+    let mut commands = 0usize;
+    let mut deviations = 0usize;
+    let mut non_empty_stderr = 0usize;
+    for (number, case) in cases.iter().enumerate() {
+        let output_path = directory.join(format!("out{number}.webp"));
+        let script = case.script(&frames, &output_path);
+        commands += script.lines().count();
+
+        let c_res = oracle
+            .probe("wp15", "anim_enc")
+            .run::<&str>(&[], script.as_bytes());
+        c_res.success();
+        let c_stdout = String::from_utf8(c_res.stdout).unwrap();
+        let c_stderr = String::from_utf8_lossy(&c_res.stderr).into_owned();
+
+        let script_file = directory.join(format!("script{number}.txt"));
+        let report_file = directory.join(format!("report{number}.txt"));
+        std::fs::write(&script_file, &script).unwrap();
+        let child = std::process::Command::new(&exe)
+            .args([
+                "--exact",
+                "verbose_stderr_child_runner",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("WP15_VERBOSE_SCRIPT_PATH", &script_file)
+            .env("WP15_VERBOSE_REPORT_PATH", &report_file)
+            .output()
+            .expect("child test binary runs");
+        assert!(
+            child.status.success(),
+            "{test}: child failed on {}: {}",
+            case.name,
+            String::from_utf8_lossy(&child.stderr)
+        );
+        let r_stderr = String::from_utf8_lossy(&child.stderr).into_owned();
+        let r_stdout = std::fs::read_to_string(&report_file).unwrap();
+
+        assert_eq!(
+            r_stderr, c_stderr,
+            "{test}: stderr diagnostics differ on {}",
+            case.name
+        );
+        if !c_stderr.is_empty() {
+            non_empty_stderr += 1;
+        }
+        deviations += compare_anim(test, &case.name, &c_stdout, &r_stdout);
+        if output_path.exists() {
+            outputs.push(output_path);
+        }
+    }
+    decode_outputs(&oracle, test, &outputs);
+    assert!(
+        non_empty_stderr > 0,
+        "{test}: expected verbose warnings on stderr"
+    );
+    eprintln!(
+        "{test}: {} cases, {commands} commands, {non_empty_stderr} non-empty stderr reports matched, {deviations} assemble.hook deviations",
+        cases.len()
+    );
 }

@@ -112,5 +112,16 @@ int main(int argc, char* argv[]) {
   PRINT_OFFSET(WebPAnimInfo, bgcolor);
   PRINT_OFFSET(WebPAnimInfo, frame_count);
   PRINT_OFFSET(WebPAnimInfo, pad);
+
+  PRINT_LAYOUT(WEBP_CSP_MODE);
+  PRINT_LAYOUT(VP8StatusCode);
+  PRINT_LAYOUT(WebPEncCSP);
+  PRINT_LAYOUT(WebPEncodingError);
+  PRINT_LAYOUT(WebPPreset);
+  PRINT_LAYOUT(WebPImageHint);
+  PRINT_LAYOUT(WebPDemuxState);
+  PRINT_LAYOUT(WebPFormatFeature);
+  PRINT_LAYOUT(WebPMuxAnimDispose);
+  PRINT_LAYOUT(WebPMuxAnimBlend);
   return 0;
 }

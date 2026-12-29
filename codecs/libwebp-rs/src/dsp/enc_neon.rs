@@ -36,7 +36,7 @@
 //! guards leave exactly these pointers without a C assignment, so each of
 //! those dispatch functions returns the NEON entry point there. `IsFlat` is
 //! `IsFlat_NEON` at compile time on 64-bit ARM, so `is_flat` returns
-//! [`is_flat`] there. `VP8FTransform2`, `VP8EncPredChroma8`, `VP8Mean16x4`,
+//! `is_flat` there. `VP8FTransform2`, `VP8EncPredChroma8`, `VP8Mean16x4`,
 //! `VP8Copy4x4` and `VP8Copy16x8` have no NEON variant; `FTransform2_C`
 //! reaches `FTransform_NEON` through `VP8FTransform`, as in C.
 //!

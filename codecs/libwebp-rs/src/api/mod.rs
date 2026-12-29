@@ -1,4 +1,4 @@
-//! Safe Rust API over the translation, separate from the C ABI in [`crate::abi`].
+//! Safe Rust API over the translation.
 //!
 //! [`encode`] wraps the encoder (WP17, `docs/adr/0006-safe-encoder-api.md`) and
 //! [`decode`] the decoder (WP16). The API validates its input before it calls

@@ -470,7 +470,7 @@ static FEATURES_CACHE: AtomicU64 = AtomicU64::new(0);
 /// The test of the cached record is inlined into each dispatch function, so a
 /// call with an unchanged selection reads its token and the cache word and
 /// tests the one flag it selects by, where upstream reads its dispatch
-/// pointer; the computation runs out of line ([`refresh_features`]).
+/// pointer; the computation runs out of line (`refresh_features`).
 #[inline]
 #[must_use]
 pub fn features() -> Features {

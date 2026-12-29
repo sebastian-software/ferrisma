@@ -23,7 +23,7 @@
 //! - C keeps the iterator of the previous frame (`prev_iter`), whose `private_`
 //!   points at the decoder's own demuxer. A Rust iterator that borrows a field of
 //!   the struct holding it would be self-referential, so the decoder keeps the
-//!   plain fields of that iterator ([`IteratorFields`]) and builds the current
+//!   plain fields of that iterator (`IteratorFields`) and builds the current
 //!   frame's iterator in each `GetNext` call.
 //! - C keeps a `WebPDecoderConfig` whose output buffer points into the canvas.
 //!   The decoder keeps the options and the colorspace, and lends the canvas to a

@@ -418,23 +418,37 @@ fn dwebp_option_matrix_matches_the_oracle() {
     std::fs::create_dir_all(&dir).unwrap();
     let c_out = dir.join("c.out");
 
-    struct Case {
-        args: &'static [&'static str],
-        fmt: OutFmt,
-        nofancy: bool,
-        nofilter: bool,
-        mt: bool,
-        flip: bool,
-        crop: Option<(i32, i32, i32, i32)>,
-        resize: Option<(i32, i32)>,
-        dither: Option<i32>,
-        alpha_dither: bool,
-        incremental: bool,
-        external_memory: u8,
-        noasm: bool,
+    enum CaseKind {
+        DwebpFile {
+            args: &'static [&'static str],
+            fmt: OutFmt,
+            nofancy: bool,
+            nofilter: bool,
+            mt: bool,
+            flip: bool,
+            crop: Option<(i32, i32, i32, i32)>,
+            resize: Option<(i32, i32)>,
+            dither: Option<i32>,
+            alpha_dither: bool,
+            incremental: bool,
+            external_memory: u8,
+            noasm: bool,
+        },
+        /// 4-byte RGB pixel formats where `dwebp` defaults to PNG (optional
+        /// `libpng` dependency): compare decoded planes directly against the C
+        /// oracle's `probes/wp12/decode` with the exact same options and memory
+        /// mode, preserving all 22 original option sets and their rotation.
+        ProbePlane {
+            mode: u32,
+            nofancy: bool,
+            incremental: bool,
+            external_memory: u8,
+            noasm: bool,
+        },
     }
-    const CASES: &[Case] = &[
-        Case {
+    const CASES: &[CaseKind] = &[
+        // 0: -pam
+        CaseKind::DwebpFile {
             args: &["-pam"],
             fmt: OutFmt::Pam,
             nofancy: false,
@@ -449,7 +463,8 @@ fn dwebp_option_matrix_matches_the_oracle() {
             external_memory: 0,
             noasm: false,
         },
-        Case {
+        // 1: -ppm -nofancy
+        CaseKind::DwebpFile {
             args: &["-ppm", "-nofancy"],
             fmt: OutFmt::Ppm,
             nofancy: true,
@@ -464,7 +479,8 @@ fn dwebp_option_matrix_matches_the_oracle() {
             external_memory: 0,
             noasm: false,
         },
-        Case {
+        // 2: -bmp -nofilter
+        CaseKind::DwebpFile {
             args: &["-bmp", "-nofilter"],
             fmt: OutFmt::Bmp,
             nofancy: false,
@@ -479,7 +495,8 @@ fn dwebp_option_matrix_matches_the_oracle() {
             external_memory: 0,
             noasm: false,
         },
-        Case {
+        // 3: -tiff -mt
+        CaseKind::DwebpFile {
             args: &["-tiff", "-mt"],
             fmt: OutFmt::Tiff,
             nofancy: false,
@@ -494,7 +511,8 @@ fn dwebp_option_matrix_matches_the_oracle() {
             external_memory: 0,
             noasm: false,
         },
-        Case {
+        // 4: -pam -flip -mt
+        CaseKind::DwebpFile {
             args: &["-pam", "-flip", "-mt"],
             fmt: OutFmt::Pam,
             nofancy: false,
@@ -509,7 +527,8 @@ fn dwebp_option_matrix_matches_the_oracle() {
             external_memory: 0,
             noasm: false,
         },
-        Case {
+        // 5: -pam -crop 3 5 40 31
+        CaseKind::DwebpFile {
             args: &["-pam", "-crop", "3", "5", "40", "31"],
             fmt: OutFmt::Pam,
             nofancy: false,
@@ -524,7 +543,8 @@ fn dwebp_option_matrix_matches_the_oracle() {
             external_memory: 0,
             noasm: false,
         },
-        Case {
+        // 6: -yuv -crop 4 6 33 17 -flip
+        CaseKind::DwebpFile {
             args: &["-yuv", "-crop", "4", "6", "33", "17", "-flip"],
             fmt: OutFmt::RawYuv,
             nofancy: false,
@@ -539,7 +559,8 @@ fn dwebp_option_matrix_matches_the_oracle() {
             external_memory: 0,
             noasm: false,
         },
-        Case {
+        // 7: -pam -resize 37 0
+        CaseKind::DwebpFile {
             args: &["-pam", "-resize", "37", "0"],
             fmt: OutFmt::Pam,
             nofancy: false,
@@ -554,7 +575,8 @@ fn dwebp_option_matrix_matches_the_oracle() {
             external_memory: 0,
             noasm: false,
         },
-        Case {
+        // 8: -ppm -crop 1 1 60 60 -resize 20 23 -mt
+        CaseKind::DwebpFile {
             args: &[
                 "-ppm", "-crop", "1", "1", "60", "60", "-resize", "20", "23", "-mt",
             ],
@@ -571,7 +593,8 @@ fn dwebp_option_matrix_matches_the_oracle() {
             external_memory: 0,
             noasm: false,
         },
-        Case {
+        // 9: -pam -dither 50 -alpha_dither
+        CaseKind::DwebpFile {
             args: &["-pam", "-dither", "50", "-alpha_dither"],
             fmt: OutFmt::Pam,
             nofancy: false,
@@ -586,7 +609,8 @@ fn dwebp_option_matrix_matches_the_oracle() {
             external_memory: 0,
             noasm: false,
         },
-        Case {
+        // 10: -pam -incremental
+        CaseKind::DwebpFile {
             args: &["-pam", "-incremental"],
             fmt: OutFmt::Pam,
             nofancy: false,
@@ -601,7 +625,8 @@ fn dwebp_option_matrix_matches_the_oracle() {
             external_memory: 0,
             noasm: false,
         },
-        Case {
+        // 11: -yuv -incremental -mt -flip
+        CaseKind::DwebpFile {
             args: &["-yuv", "-incremental", "-mt", "-flip"],
             fmt: OutFmt::RawYuv,
             nofancy: false,
@@ -616,7 +641,8 @@ fn dwebp_option_matrix_matches_the_oracle() {
             external_memory: 0,
             noasm: false,
         },
-        Case {
+        // 12: -pgm -incremental -crop 8 8 48 48
+        CaseKind::DwebpFile {
             args: &["-pgm", "-incremental", "-crop", "8", "8", "48", "48"],
             fmt: OutFmt::Pgm,
             nofancy: false,
@@ -631,7 +657,8 @@ fn dwebp_option_matrix_matches_the_oracle() {
             external_memory: 0,
             noasm: false,
         },
-        Case {
+        // 13: -alpha
+        CaseKind::DwebpFile {
             args: &["-alpha"],
             fmt: OutFmt::Alpha,
             nofancy: false,
@@ -646,7 +673,24 @@ fn dwebp_option_matrix_matches_the_oracle() {
             external_memory: 0,
             noasm: false,
         },
-        Case {
+        // 14: -pixel_format rgbA -external_memory 1
+        CaseKind::ProbePlane {
+            mode: WEBP_CSP_MODE::MODE_rgbA.0,
+            nofancy: false,
+            incremental: false,
+            external_memory: 1,
+            noasm: false,
+        },
+        // 15: -pixel_format Argb -external_memory 2 -incremental
+        CaseKind::ProbePlane {
+            mode: WEBP_CSP_MODE::MODE_Argb.0,
+            nofancy: false,
+            incremental: true,
+            external_memory: 2,
+            noasm: false,
+        },
+        // 16: -pixel_format RGBA_4444 -external_memory 1 -flip
+        CaseKind::DwebpFile {
             args: &[
                 "-pixel_format",
                 "RGBA_4444",
@@ -667,7 +711,8 @@ fn dwebp_option_matrix_matches_the_oracle() {
             external_memory: 1,
             noasm: false,
         },
-        Case {
+        // 17: -pixel_format rgbA_4444 -mt
+        CaseKind::DwebpFile {
             args: &["-pixel_format", "rgbA_4444", "-mt"],
             fmt: OutFmt::RgbA4444,
             nofancy: false,
@@ -682,7 +727,8 @@ fn dwebp_option_matrix_matches_the_oracle() {
             external_memory: 0,
             noasm: false,
         },
-        Case {
+        // 18: -pixel_format RGB_565 -incremental -external_memory 1
+        CaseKind::DwebpFile {
             args: &[
                 "-pixel_format",
                 "RGB_565",
@@ -703,7 +749,8 @@ fn dwebp_option_matrix_matches_the_oracle() {
             external_memory: 1,
             noasm: false,
         },
-        Case {
+        // 19: -pixel_format YUVA -external_memory 1
+        CaseKind::DwebpFile {
             args: &["-pixel_format", "YUVA", "-external_memory", "1"],
             fmt: OutFmt::Yuva,
             nofancy: false,
@@ -718,7 +765,8 @@ fn dwebp_option_matrix_matches_the_oracle() {
             external_memory: 1,
             noasm: false,
         },
-        Case {
+        // 20: -pixel_format YUV -external_memory 2 -incremental
+        CaseKind::DwebpFile {
             args: &[
                 "-pixel_format",
                 "YUV",
@@ -739,72 +787,149 @@ fn dwebp_option_matrix_matches_the_oracle() {
             external_memory: 2,
             noasm: false,
         },
-        Case {
-            args: &["-pam", "-noasm", "-nofancy"],
-            fmt: OutFmt::Pam,
+        // 21: -pixel_format BGRA -noasm -nofancy
+        CaseKind::ProbePlane {
+            mode: WEBP_CSP_MODE::MODE_BGRA.0,
             nofancy: true,
-            nofilter: false,
-            mt: false,
-            flip: false,
-            crop: None,
-            resize: None,
-            dither: None,
-            alpha_dither: false,
             incremental: false,
             external_memory: 0,
             noasm: true,
         },
     ];
+    assert_eq!(CASES.len(), 22);
 
     let mut runs = 0usize;
+    let mut probe_cmds = Vec::new();
+    let mut probe_expected = String::new();
     for (index, path) in oracle::test_vectors().iter().enumerate() {
         let name = path.file_name().unwrap().to_str().unwrap();
         if name == "bryce.webp" || name == "lossless_big_random_alpha.webp" {
             continue;
         }
         for set in 0..3 {
-            let case = &CASES[(index * 3 + set) % CASES.len()];
-            let _ = std::fs::remove_file(&c_out);
-            let output = Command::new(&c_tool)
-                .arg(path)
-                .args(case.args)
-                .args(["-o", c_out.to_str().unwrap()])
-                .output()
-                .expect("dwebp runs");
-            let c_bytes = if output.status.success() {
-                Some(std::fs::read(&c_out).unwrap())
-            } else {
-                None
-            };
-            let rust_bytes = rust_dwebp(
-                path,
-                case.fmt,
-                case.nofancy,
-                case.nofilter,
-                case.mt,
-                case.flip,
-                case.crop,
-                case.resize,
-                case.dither,
-                case.alpha_dither,
-                case.incremental,
-                case.external_memory,
-                case.noasm,
-            );
-            assert_eq!(
-                rust_bytes.is_some(),
-                c_bytes.is_some(),
-                "{test}: {} {:?} status mismatch",
-                name,
-                case.args
-            );
-            assert_eq!(
-                rust_bytes, c_bytes,
-                "{test}: {} {:?} output differs",
-                name, case.args
-            );
+            match &CASES[(index * 3 + set) % CASES.len()] {
+                CaseKind::DwebpFile {
+                    args,
+                    fmt,
+                    nofancy,
+                    nofilter,
+                    mt,
+                    flip,
+                    crop,
+                    resize,
+                    dither,
+                    alpha_dither,
+                    incremental,
+                    external_memory,
+                    noasm,
+                } => {
+                    let _ = std::fs::remove_file(&c_out);
+                    let output = Command::new(&c_tool)
+                        .arg(path)
+                        .args(*args)
+                        .args(["-o", c_out.to_str().unwrap()])
+                        .output()
+                        .expect("dwebp runs");
+                    let c_bytes = if output.status.success() {
+                        Some(std::fs::read(&c_out).unwrap())
+                    } else {
+                        None
+                    };
+                    let rust_bytes = rust_dwebp(
+                        path,
+                        *fmt,
+                        *nofancy,
+                        *nofilter,
+                        *mt,
+                        *flip,
+                        *crop,
+                        *resize,
+                        *dither,
+                        *alpha_dither,
+                        *incremental,
+                        *external_memory,
+                        *noasm,
+                    );
+                    assert_eq!(
+                        rust_bytes.is_some(),
+                        c_bytes.is_some(),
+                        "{test}: {} {:?} status mismatch",
+                        name,
+                        args
+                    );
+                    assert_eq!(
+                        rust_bytes, c_bytes,
+                        "{test}: {} {:?} output differs",
+                        name, args
+                    );
+                }
+                CaseKind::ProbePlane {
+                    mode,
+                    nofancy,
+                    incremental,
+                    external_memory,
+                    noasm,
+                } => {
+                    let _guard = if *noasm {
+                        CpuQueryGuard::disabled()
+                    } else {
+                        CpuQueryGuard::builtin()
+                    };
+                    let data = std::fs::read(path).unwrap();
+                    let mut opts = Options::default();
+                    opts.0[Options::NOFANCY] = i32::from(*nofancy);
+                    let opts_token = opts.token();
+                    let geometry = if *external_memory > 0 {
+                        let mut f = webp::webp::decode::WebPBitstreamFeatures::default();
+                        let (w, h) = if webp_get_features(&data, &mut f).is_ok() {
+                            (f.width.max(1), f.height.max(1))
+                        } else {
+                            (1, 1)
+                        };
+                        let g = geometry_for(*mode, w, h, 0, false);
+                        if *external_memory >= 2 { g.slow() } else { g }
+                    } else {
+                        Geometry::default()
+                    };
+                    let g_token = geometry.token();
+                    if *incremental {
+                        let line = format!(
+                            "incr {} -1 4096 0 fconfig {mode} {opts_token} {g_token}\n",
+                            path.display()
+                        );
+                        write!(probe_expected, "> {line}").unwrap();
+                        wp12_support::incremental(
+                            &mut probe_expected,
+                            &data,
+                            4096,
+                            0,
+                            "fconfig",
+                            *mode,
+                            opts,
+                            &geometry,
+                        );
+                        probe_cmds.push(line);
+                    } else {
+                        let line = format!(
+                            "decode {} -1 {mode} {opts_token} {g_token}\n",
+                            path.display()
+                        );
+                        write!(probe_expected, "> {line}").unwrap();
+                        wp12_support::decode(&mut probe_expected, &data, *mode, opts, &geometry);
+                        probe_cmds.push(line);
+                    }
+                }
+            }
             runs += 1;
         }
+    }
+    if !probe_cmds.is_empty() {
+        let input: String = probe_cmds.concat();
+        let output = oracle
+            .probe("wp12", "decode")
+            .run::<&str>(&[], input.as_bytes());
+        output.success();
+        compare(test, &output.stdout, &probe_expected);
     }
     let _ = std::fs::remove_dir_all(&dir);
     assert!(runs > 300);

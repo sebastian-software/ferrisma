@@ -21,7 +21,7 @@
 //! `_neon` function is the body that upstream's `VP8FiltersInitNEON` stores in
 //! `WebPFilters` or `WebPUnfilters`; the safe entry point below it, named
 //! after the function without the suffix, has the type `WebPFilterFunc` or
-//! `WebPUnfilterFunc`, and [`filters`] and [`unfilters`] give the entry of a
+//! `WebPUnfilterFunc`, and `filters` and `unfilters` give the entry of a
 //! filter type, which `webp_filters` and `webp_unfilters` of
 //! `src/dsp/filters.rs` use on 64-bit ARM.
 //!
