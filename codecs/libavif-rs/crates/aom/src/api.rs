@@ -1,13 +1,37 @@
 // The functions of the original export lists and the types of its headers.
 // Public pointers, ownership, callbacks, and bounds follow the original headers.
-pub use crate::aom::aom_codec::{aom_codec_control, aom_codec_destroy, aom_codec_err_to_string, aom_codec_error, aom_codec_error_detail, aom_codec_get_caps, aom_codec_iface_name, aom_codec_set_option, aom_codec_version, aom_codec_version_extra_str, aom_codec_version_str, aom_obu_type_to_string};
+
+#![forbid(unsafe_code)]
+
+pub use crate::aom::aom_codec::{
+    aom_codec_control, aom_codec_destroy, aom_codec_err_to_string, aom_codec_error,
+    aom_codec_error_detail, aom_codec_get_caps, aom_codec_iface_name, aom_codec_set_option,
+    aom_codec_version, aom_codec_version_extra_str, aom_codec_version_str, aom_obu_type_to_string,
+};
 #[cfg(feature = "decode")]
-pub use crate::aom::aom_decoder::{aom_codec_dec_init_ver, aom_codec_decode, aom_codec_get_frame, aom_codec_get_stream_info, aom_codec_peek_stream_info, aom_codec_set_frame_buffer_functions};
+pub use crate::aom::aom_decoder::{
+    aom_codec_dec_init_ver, aom_codec_decode, aom_codec_get_frame, aom_codec_get_stream_info,
+    aom_codec_peek_stream_info, aom_codec_set_frame_buffer_functions,
+};
 #[cfg(feature = "encode")]
-pub use crate::aom::aom_encoder::{aom_codec_enc_config_default, aom_codec_enc_config_set, aom_codec_enc_init_ver, aom_codec_encode, aom_codec_get_cx_data, aom_codec_get_global_headers, aom_codec_get_preview_frame, aom_codec_set_cx_data_buf};
-pub use crate::aom::aom_image::{aom_img_add_metadata, aom_img_alloc, aom_img_alloc_with_border, aom_img_flip, aom_img_free, aom_img_get_metadata, aom_img_metadata_alloc, aom_img_metadata_free, aom_img_num_metadata, aom_img_plane_height, aom_img_plane_width, aom_img_remove_metadata, aom_img_set_rect, aom_img_wrap};
-pub use crate::aom::aom_integer::{aom_uleb_decode, aom_uleb_encode, aom_uleb_encode_fixed_size, aom_uleb_size_in_bytes};
-pub use crate::aom_dsp::bitreader_buffer::{aom_rb_bytes_read, aom_rb_read_bit, aom_rb_read_literal, aom_rb_read_unsigned_literal, aom_rb_read_uvlc};
+pub use crate::aom::aom_encoder::{
+    aom_codec_enc_config_default, aom_codec_enc_config_set, aom_codec_enc_init_ver,
+    aom_codec_encode, aom_codec_get_cx_data, aom_codec_get_global_headers,
+    aom_codec_get_preview_frame, aom_codec_set_cx_data_buf,
+};
+pub use crate::aom::aom_image::{
+    aom_img_add_metadata, aom_img_alloc, aom_img_alloc_with_border, aom_img_flip, aom_img_free,
+    aom_img_get_metadata, aom_img_metadata_alloc, aom_img_metadata_free, aom_img_num_metadata,
+    aom_img_plane_height, aom_img_plane_width, aom_img_remove_metadata, aom_img_set_rect,
+    aom_img_wrap,
+};
+pub use crate::aom::aom_integer::{
+    aom_uleb_decode, aom_uleb_encode, aom_uleb_encode_fixed_size, aom_uleb_size_in_bytes,
+};
+pub use crate::aom_dsp::bitreader_buffer::{
+    aom_rb_bytes_read, aom_rb_read_bit, aom_rb_read_literal, aom_rb_read_unsigned_literal,
+    aom_rb_read_uvlc,
+};
 #[cfg(feature = "encode")]
 pub use crate::av1::av1_cx_iface::{aom_codec_av1_cx, aom_codec_av1_cx_algo};
 #[cfg(feature = "decode")]

@@ -11,6 +11,8 @@
 
 // Ported from upstream/aom/aom_dsp/recenter.h: the functions and tables that more than one module uses.
 
+#![forbid(unsafe_code)]
+
 #[inline]
 pub(crate) extern "C-unwind" fn inv_recenter_finite_nonneg(n: u16, r: u16, v: u16) -> u16 {
     if (r as i32) << 1 <= n as i32 {

@@ -9,7 +9,7 @@
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
 lines 4940 341136
-module api.rs 0 0
+module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
 module lib.rs 0 0
@@ -19,7 +19,7 @@ module libaom/aom/src/aom_encoder.rs 10 10
 module libaom/aom/src/aom_image.rs 18 18
 module libaom/aom/src/aom_integer.rs 3 3
 module libaom/aom_dsp/aom_convolve.rs 16 16
-module libaom/aom_dsp/aom_dsp_common.rs 0 0
+module libaom/aom_dsp/aom_dsp_common.rs 0 0 forbid
 module libaom/aom_dsp/aom_dsp_rtcd.rs 4 4
 module libaom/aom_dsp/avg.rs 26 26
 module libaom/aom_dsp/binary_codes_reader.rs 3 3
@@ -53,7 +53,7 @@ module libaom/aom_dsp/prob.rs 1 1
 module libaom/aom_dsp/psnr.rs 27 27
 module libaom/aom_dsp/pyramid.rs 8 8
 module libaom/aom_dsp/quantize.rs 16 16
-module libaom/aom_dsp/recenter.rs 0 0
+module libaom/aom_dsp/recenter.rs 0 0 forbid
 module libaom/aom_dsp/sad.rs 229 229
 module libaom/aom_dsp/sad_av1.rs 92 92
 module libaom/aom_dsp/sse.rs 2 2
@@ -120,7 +120,7 @@ module libaom/av1/decoder/decodetxb.rs 7 7
 module libaom/av1/decoder/detokenize.rs 3 3
 module libaom/av1/decoder/grain_synthesis.rs 17 17
 module libaom/av1/decoder/obu.rs 25 25
-module libaom/av1/decoder/types.rs 0 0
+module libaom/av1/decoder/types.rs 0 0 forbid
 module libaom/av1/encoder/allintra_vis.rs 21 21
 module libaom/av1/encoder/aq_complexity.rs 5 5
 module libaom/av1/encoder/aq_cyclicrefresh.rs 18 18
@@ -192,7 +192,7 @@ module libaom/av1/encoder/tpl_model.rs 50 50
 module libaom/av1/encoder/tx_search.rs 58 57
 module libaom/av1/encoder/txb_rdopt.rs 23 23
 module libaom/av1/encoder/txb_rdopt_utils.rs 1 1
-module libaom/av1/encoder/types.rs 0 0
+module libaom/av1/encoder/types.rs 0 0 forbid
 module libaom/av1/encoder/var_based_part.rs 33 33
 module libaom/av1/encoder/wedge_utils.rs 3 3
 module libaom/common/args_helper.rs 7 7
@@ -203,7 +203,7 @@ module libaom/third_party/fastfeat/fast.rs 1 1
 module libaom/third_party/fastfeat/fast_9.rs 4 4
 module libaom/third_party/fastfeat/nonmax.rs 1 1
 module libaom/third_party/vector/vector.rs 14 14
-module libaom/types.rs 0 0
+module libaom/types.rs 0 0 forbid
 module platform.rs 6 0
 module simd/aom_dsp/arm/blk_sse_sum_neon.rs 4 4
 module simd/aom_dsp/arm/hadamard_neon.rs 9 9
