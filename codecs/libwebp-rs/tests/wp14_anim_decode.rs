@@ -306,22 +306,52 @@ fn nulls_probe_version_and_padding_checks_match_the_c_decoder() {
             i32::from(webp_demux_get_frame(&dmux, 99).is_some()).to_string(),
             c_map["frame.missing"]
         );
-        if let Some(mut it) = webp_demux_get_frame(&dmux, 1) {
-            it.frame_num = -1;
-            assert_eq!(
-                i32::from(webp_demux_next_frame(&mut it)).to_string(),
-                c_map["frame.minus_one.next"]
-            );
-            it.frame_num = 1000;
-            assert_eq!(
-                i32::from(webp_demux_next_frame(&mut it)).to_string(),
-                c_map["frame.beyond.next"]
-            );
-            assert_eq!(
-                i32::from(webp_demux_prev_frame(&mut it)).to_string(),
-                c_map["frame.beyond.prev"]
-            );
-        }
+        let mut it = webp_demux_get_frame(&dmux, 1)
+            .unwrap_or_else(|| panic!("{test}: {} frame 1 lookup failed", path.display()));
+        assert_eq!(
+            format_iterator(&it, &bytes),
+            c_map["frame.missing.next.iter"],
+            "{test}: {} frame.missing.next.iter",
+            path.display()
+        );
+        assert_eq!(
+            i32::from(webp_demux_prev_frame(&mut it)).to_string(),
+            c_map["frame.missing.prev"],
+            "{test}: {} frame.missing.prev",
+            path.display()
+        );
+        it.frame_num = -1;
+        assert_eq!(
+            i32::from(webp_demux_next_frame(&mut it)).to_string(),
+            c_map["frame.minus_one.next"],
+            "{test}: {} frame.minus_one.next",
+            path.display()
+        );
+        assert_eq!(
+            format_iterator(&it, &bytes),
+            c_map["frame.minus_one.next.iter"],
+            "{test}: {} frame.minus_one.next.iter",
+            path.display()
+        );
+        it.frame_num = 1000;
+        assert_eq!(
+            i32::from(webp_demux_next_frame(&mut it)).to_string(),
+            c_map["frame.beyond.next"],
+            "{test}: {} frame.beyond.next",
+            path.display()
+        );
+        assert_eq!(
+            i32::from(webp_demux_prev_frame(&mut it)).to_string(),
+            c_map["frame.beyond.prev"],
+            "{test}: {} frame.beyond.prev",
+            path.display()
+        );
+        assert_eq!(
+            format_iterator(&it, &bytes),
+            c_map["frame.beyond.iter"],
+            "{test}: {} frame.beyond.iter",
+            path.display()
+        );
 
         assert_eq!(
             i32::from(webp_demux_get_chunk(&dmux, *b"ICCP", -1).is_some()).to_string(),
@@ -331,21 +361,53 @@ fn nulls_probe_version_and_padding_checks_match_the_c_decoder() {
         assert_eq!(i32::from(exif.is_some()).to_string(), c_map["chunk.exif"]);
         if let Some(mut chunk) = exif {
             assert_eq!(
+                format_chunk(&chunk, &bytes),
+                c_map["chunk.exif.iter"],
+                "{test}: {} chunk.exif.iter",
+                path.display()
+            );
+            assert_eq!(
                 i32::from(webp_demux_prev_chunk(&mut chunk)).to_string(),
-                c_map["chunk.exif.prev"]
+                c_map["chunk.exif.prev"],
+                "{test}: {} chunk.exif.prev",
+                path.display()
+            );
+            assert_eq!(
+                format_chunk(&chunk, &bytes),
+                c_map["chunk.exif.prev.iter"],
+                "{test}: {} chunk.exif.prev.iter",
+                path.display()
             );
             assert_eq!(
                 i32::from(webp_demux_next_chunk(&mut chunk)).to_string(),
-                c_map["chunk.exif.next"]
+                c_map["chunk.exif.next"],
+                "{test}: {} chunk.exif.next",
+                path.display()
+            );
+            assert_eq!(
+                format_chunk(&chunk, &bytes),
+                c_map["chunk.exif.next.iter"],
+                "{test}: {} chunk.exif.next.iter",
+                path.display()
             );
             assert_eq!(
                 i32::from(webp_demux_next_chunk(&mut chunk)).to_string(),
-                c_map["chunk.exif.next2"]
+                c_map["chunk.exif.next2"],
+                "{test}: {} chunk.exif.next2",
+                path.display()
             );
             chunk.chunk_num = -1;
             assert_eq!(
                 i32::from(webp_demux_next_chunk(&mut chunk)).to_string(),
-                c_map["chunk.exif.minus_one.next"]
+                c_map["chunk.exif.minus_one.next"],
+                "{test}: {} chunk.exif.minus_one.next",
+                path.display()
+            );
+            assert_eq!(
+                format_chunk(&chunk, &bytes),
+                c_map["chunk.exif.minus_one.iter"],
+                "{test}: {} chunk.exif.minus_one.iter",
+                path.display()
             );
         }
     }
@@ -353,6 +415,68 @@ fn nulls_probe_version_and_padding_checks_match_the_c_decoder() {
         "{test}: compared all {} files against probes/wp14/anim nulls command",
         paths.len()
     );
+}
+
+/// Byte offset of `sub` inside `base`, or `None` if `sub` does not borrow from
+/// `base`.
+fn slice_offset(base: &[u8], sub: &[u8]) -> Option<usize> {
+    let base_start = base.as_ptr() as usize;
+    let base_end = base_start + base.len();
+    let sub_start = sub.as_ptr() as usize;
+    if sub_start >= base_start && sub_start + sub.len() <= base_end {
+        Some(sub_start - base_start)
+    } else {
+        None
+    }
+}
+
+/// Formats a Rust [`webp::webp::demux::WebPIterator`] identically to
+/// `PrintCIterator` in `tools/oracle/probes/wp14/anim.c`.
+fn format_iterator(it: &webp::webp::demux::WebPIterator<'_>, bytes: &[u8]) -> String {
+    let frag = it.fragment.bytes.as_ref();
+    let (is_null, offset) = match slice_offset(bytes, frag) {
+        Some(off) => (0usize, off as isize),
+        None => (1usize, -1isize),
+    };
+    format!(
+        "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},1",
+        it.frame_num,
+        it.num_frames,
+        it.x_offset,
+        it.y_offset,
+        it.width,
+        it.height,
+        it.duration,
+        it.dispose_method.0,
+        it.complete,
+        it.has_alpha,
+        it.blend_method.0,
+        it.pad[0],
+        it.pad[1],
+        is_null,
+        offset,
+        frag.len(),
+    )
+}
+
+/// Formats a Rust [`webp::webp::demux::WebPChunkIterator`] identically to
+/// `PrintCChunk` in `tools/oracle/probes/wp14/anim.c`.
+fn format_chunk(it: &webp::webp::demux::WebPChunkIterator<'_>, bytes: &[u8]) -> String {
+    let payload = it.chunk.bytes.as_ref();
+    let offset = slice_offset(bytes, payload).map_or(-1isize, |off| off as isize);
+    format!(
+        "{},{},{},{},1,{},{},{},{},{},{}",
+        it.chunk_num,
+        it.num_chunks,
+        offset,
+        payload.len(),
+        it.pad[0],
+        it.pad[1],
+        it.pad[2],
+        it.pad[3],
+        it.pad[4],
+        it.pad[5],
+    )
 }
 
 /// The still images of the test data with at most `limit` pixels.

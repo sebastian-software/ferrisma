@@ -5,9 +5,10 @@
 //! Calls `ferrisma-libwebp` directly (no C ABI) and verifies:
 //! - `AnimationDecoder` (`webp::api::decode`) against the C oracle's
 //!   `probes/wp14/anim_dump` in PAM, TIFF (every 5th input), and PNG (every
-//!   23rd input, decoded back to RGBA via the oracle when libpng is present),
-//!   plus the multi-input failure run (`random_00`, `frame_outside_canvas`,
-//!   `edges`);
+//!   23rd input — serialized via the oracle's PNG writer when `WEBP_HAVE_PNG`
+//!   or `HAVE_WINCODEC_H` is enabled, or matching upstream's PNG-disabled
+//!   empty-file and stderr failure path when disabled), plus the multi-input
+//!   failure run (`random_00`, `frame_outside_canvas`, `edges`);
 //! - all four `WebPAnimDecoder` color modes with `reset = 1` on every still
 //!   vector in `upstream/libwebp-test-data` (including `bryce.webp` and
 //!   `lossless_big_random_alpha.webp` in release builds) against
@@ -66,9 +67,9 @@ fn anim_dump_tool(oracle: &Oracle) -> PathBuf {
     path
 }
 
-/// Runs the C oracle's `anim_dump` with `args` in an empty directory `cwd`,
-/// returning `(exit_code, stdout, stderr, written_files)`.
-fn run_oracle_anim_dump(
+/// Clears `dir`, runs `command` with `current_dir(dir)`, and returns
+/// `(exit_code, stdout, stderr, written_files)`.
+fn run_oracle_in_dir(
     tool: &Path,
     cwd: &Path,
     args: &[&str],
@@ -81,7 +82,7 @@ fn run_oracle_anim_dump(
         .args(args)
         .current_dir(cwd)
         .output()
-        .expect("anim_dump runs");
+        .unwrap_or_else(|e| panic!("failed to run {}: {e}", tool.display()));
     let mut files = BTreeMap::new();
     for entry in std::fs::read_dir(cwd).unwrap() {
         let path = entry.unwrap().path();
@@ -95,6 +96,18 @@ fn run_oracle_anim_dump(
         String::from_utf8_lossy(&output.stderr).into_owned(),
         files,
     )
+}
+
+/// Returns whether the C oracle was compiled with PNG output support
+/// (`WEBP_HAVE_PNG` or `HAVE_WINCODEC_H` in `libwebp/src/webp/config.h`).
+fn oracle_has_png(oracle: &Oracle) -> bool {
+    let config_h = oracle.directory().join("libwebp/src/webp/config.h");
+    let text = std::fs::read_to_string(&config_h)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", config_h.display()));
+    text.lines().any(|line| {
+        let trimmed = line.trim();
+        trimmed == "#define WEBP_HAVE_PNG 1" || trimmed == "#define HAVE_WINCODEC_H 1"
+    })
 }
 
 /// Decodes all frames of `path` with `AnimationDecoder` in RGBA mode,
@@ -163,7 +176,7 @@ fn write_png_rgba_via_oracle_writer(
     w: usize,
     h: usize,
     rgba: &[u8],
-) -> Result<Vec<u8>, String> {
+) -> Vec<u8> {
     // Encode with `lossless = 1, exact = 1` so transparent pixels keep their
     // exact `(0, 0, 0, 0)` RGB values through the round-trip into `dwebp`.
     let mut cfg = WebPConfig::default();
@@ -199,21 +212,24 @@ fn write_png_rgba_via_oracle_writer(
         .output()
         .expect("dwebp writes PNG");
     let _ = std::fs::remove_file(&webp_path);
-    if !out.status.success() {
-        let _ = std::fs::remove_file(&png_path);
-        return Err(String::from_utf8_lossy(&out.stderr).into_owned());
-    }
+    assert!(
+        out.status.success(),
+        "dwebp PNG serialization failed despite WEBP_HAVE_PNG/HAVE_WINCODEC_H: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let png_bytes = std::fs::read(&png_path).unwrap();
     let _ = std::fs::remove_file(&png_path);
-    Ok(png_bytes)
+    png_bytes
 }
 
 /// Pure-Rust implementation of `examples/anim_dump.c` built on
 /// `ferrisma-libwebp`. Returns `(exit_code, stdout, stderr, written_files)`
-/// with exact PAM, TIFF, and PNG file bytes.
+/// with exact PAM, TIFF, and PNG file bytes (or upstream's empty-file and
+/// stderr failure path when the oracle was built without PNG support).
 fn rust_anim_dump(
     args: &[&str],
     oracle: &Oracle,
+    png_supported: bool,
     png_scratch: &Path,
 ) -> (i32, String, String, BTreeMap<String, Vec<u8>>) {
     const HELP: &str = concat!(
@@ -307,20 +323,31 @@ fn rust_anim_dump(
                             files.insert(fname, write_tiff_rgba(w, h, &rgba));
                         }
                         "png" => {
-                            match write_png_rgba_via_oracle_writer(oracle, png_scratch, w, h, &rgba)
-                            {
-                                Ok(png_bytes) => {
-                                    files.insert(fname, png_bytes);
-                                }
-                                Err(writer_err) => {
-                                    stderr.push_str(&writer_err);
-                                    writeln!(
-                                        stderr,
-                                        "Error while saving image '{dump_folder}/{fname}'"
-                                    )
-                                    .unwrap();
-                                    error = true;
-                                }
+                            if !png_supported {
+                                // `imageio/image_enc.c` `WebPSaveImage` opens `out_file_name`
+                                // with `"wb"` before `WebPWritePNG` prints the unsupported-PNG
+                                // diagnostic and returns 0, leaving an empty 0-byte file.
+                                files.insert(fname.clone(), Vec::new());
+                                stderr.push_str(
+                                    "PNG support not compiled. Please install the libpng \
+                                     development package before building.\n\
+                                     You can run with -ppm flag to decode in PPM format.\n",
+                                );
+                                writeln!(
+                                    stderr,
+                                    "Error while saving image '{dump_folder}/{fname}'"
+                                )
+                                .unwrap();
+                                error = true;
+                            } else {
+                                let png_bytes = write_png_rgba_via_oracle_writer(
+                                    oracle,
+                                    png_scratch,
+                                    w,
+                                    h,
+                                    &rgba,
+                                );
+                                files.insert(fname, png_bytes);
                             }
                         }
                         _ => unreachable!(),
@@ -341,6 +368,7 @@ fn anim_dump_frames_match_the_oracle() {
         return;
     };
     let c_tool = anim_dump_tool(&oracle);
+    let png_supported = oracle_has_png(&oracle);
     let directory = work_dir("wp14_conformance_anim_dump");
     let inputs_dir = directory.join("inputs");
     let png_scratch = directory.join("png_check");
@@ -375,10 +403,9 @@ fn anim_dump_frames_match_the_oracle() {
                 args.push(f);
             }
             args.push(path_s);
-            let (c_code, c_stdout, c_stderr, c_files) =
-                run_oracle_anim_dump(&c_tool, &c_cwd, &args);
+            let (c_code, c_stdout, c_stderr, c_files) = run_oracle_in_dir(&c_tool, &c_cwd, &args);
             let (r_code, r_stdout, r_stderr, r_files) =
-                rust_anim_dump(&args, &oracle, &png_scratch);
+                rust_anim_dump(&args, &oracle, png_supported, &png_scratch);
 
             assert_eq!(
                 Some(r_code),
@@ -420,10 +447,9 @@ fn anim_dump_frames_match_the_oracle() {
         .collect();
     let mut c_args = vec!["-pam"];
     c_args.extend(several.iter().map(|p| p.to_str().unwrap()));
-    let (c_code, c_stdout, c_stderr, c_multi_files) =
-        run_oracle_anim_dump(&c_tool, &c_cwd, &c_args);
+    let (c_code, c_stdout, c_stderr, c_multi_files) = run_oracle_in_dir(&c_tool, &c_cwd, &c_args);
     let (r_code, r_stdout, r_stderr, r_multi_files) =
-        rust_anim_dump(&c_args, &oracle, &png_scratch);
+        rust_anim_dump(&c_args, &oracle, png_supported, &png_scratch);
     assert_eq!(
         Some(r_code),
         c_code,
@@ -446,9 +472,9 @@ fn anim_dump_frames_match_the_oracle() {
         &["-prefix"][..],
     ] {
         let (c_code, c_stdout, c_stderr, c_cli_files) =
-            run_oracle_anim_dump(&c_tool, &c_cwd, cli_args);
+            run_oracle_in_dir(&c_tool, &c_cwd, cli_args);
         let (r_code, r_stdout, r_stderr, r_cli_files) =
-            rust_anim_dump(cli_args, &oracle, &png_scratch);
+            rust_anim_dump(cli_args, &oracle, png_supported, &png_scratch);
         assert_eq!(
             Some(r_code),
             c_code,
@@ -771,33 +797,30 @@ fn cwebp_metadata_pipeline_matches_the_oracle() {
         inputs.push((name.to_owned(), oracle::test_data().join(name)));
     }
 
-    let c_out = directory.join("c.webp");
+    let c_cwd = directory.join("c");
     let mut runs = 0usize;
     for (name, path) in &inputs {
         let bytes = std::fs::read(path).unwrap();
+        let path_s = path.to_str().unwrap();
         for metadata in ["all", "icc", "exif,xmp", "none"] {
             for (lossless, extra) in [
                 (false, &["-q", "60"][..]),
                 (true, &["-lossless", "-m", "1"]),
             ] {
-                let _ = std::fs::remove_file(&c_out);
-                let output = Command::new(&c_tool)
-                    .args(["-quiet", "-metadata", metadata])
-                    .args(extra)
-                    .arg(path)
-                    .arg("-o")
-                    .arg(&c_out)
-                    .output()
-                    .expect("cwebp runs");
-                let c_stdout = String::from_utf8_lossy(&output.stdout);
-                let c_stderr = String::from_utf8_lossy(&output.stderr);
-                // Always inspect output file regardless of exit status.
-                let c_bytes = std::fs::read(&c_out).ok();
+                let mut c_args = vec!["-quiet", "-metadata", metadata];
+                c_args.extend_from_slice(extra);
+                c_args.extend_from_slice(&[path_s, "-o", "c.webp"]);
+                let (c_code, c_stdout, c_stderr, c_files) =
+                    run_oracle_in_dir(&c_tool, &c_cwd, &c_args);
                 let (r_code, r_stdout, r_stderr, rust_bytes) =
                     rust_cwebp_with_metadata(path, &bytes, metadata, lossless);
+                let mut r_files = BTreeMap::new();
+                if let Some(out) = rust_bytes {
+                    r_files.insert("c.webp".to_owned(), out);
+                }
                 assert_eq!(
                     Some(r_code),
-                    output.status.code(),
+                    c_code,
                     "{test}: {name} -metadata {metadata} {extra:?} exit code mismatch"
                 );
                 assert_eq!(
@@ -809,11 +832,11 @@ fn cwebp_metadata_pipeline_matches_the_oracle() {
                     "{test}: {name} -metadata {metadata} {extra:?} stderr mismatch"
                 );
                 assert_eq!(
-                    rust_bytes, c_bytes,
-                    "{test}: {name} -metadata {metadata} {extra:?} written file differs"
+                    r_files, c_files,
+                    "{test}: {name} -metadata {metadata} {extra:?} written file map differs"
                 );
                 if name == "still_with_metadata" && metadata == "all" {
-                    let out = rust_bytes.as_ref().unwrap();
+                    let out = r_files.get("c.webp").expect("c.webp written");
                     for tag in [b"ICCP", b"EXIF", b"XMP "] {
                         assert!(out.windows(4).any(|w| w == tag), "missing {tag:?}");
                     }
