@@ -143,11 +143,6 @@ unsafe extern "C-unwind" fn output_stats(
         aom_codec_pkt_list_add(pktlist, &raw mut pkt);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_twopass_zero_stats"
-)]
 pub unsafe extern "C-unwind" fn av1_twopass_zero_stats(section: *mut FIRSTPASS_STATS) {
     (*section).frame = 0.0f64;
     (*section).weight = 0.0f64;
@@ -179,8 +174,6 @@ pub unsafe extern "C-unwind" fn av1_twopass_zero_stats(section: *mut FIRSTPASS_S
     (*section).noise_var = 0 as f64;
     (*section).cor_coeff = 1.0f64;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_accumulate_stats")]
 pub unsafe extern "C-unwind" fn av1_accumulate_stats(
     section: *mut FIRSTPASS_STATS,
     frame: *const FIRSTPASS_STATS,
@@ -247,8 +240,6 @@ extern "C-unwind" fn get_num_mbs(fp_block_size: BLOCK_SIZE, num_mbs_16X16: i32) 
     return num_mbs_16X16
         << mb_width_mi_log2 - width_mi_log2 + (mb_height_mi_log2 - height_mi_log2);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_end_first_pass")]
 pub unsafe extern "C-unwind" fn av1_end_first_pass(cpi: *mut AV1_COMP) {
     if !((*(*(*cpi).ppi).twopass.stats_buf_ctx).total_stats).is_null()
         && (*(*cpi).ppi).lap_enabled == 0
@@ -1518,22 +1509,12 @@ unsafe extern "C-unwind" fn setup_firstpass_data(
         j += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_free_firstpass_data"
-)]
 pub unsafe extern "C-unwind" fn av1_free_firstpass_data(firstpass_data: *mut FirstPassData) {
     aom_free((*firstpass_data).raw_motion_err_list as *mut core::ffi::c_void);
     (*firstpass_data).raw_motion_err_list = 0 as *mut i32;
     aom_free((*firstpass_data).mb_stats as *mut core::ffi::c_void);
     (*firstpass_data).mb_stats = 0 as *mut FRAME_STATS;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_unit_rows_in_tile"
-)]
 pub unsafe extern "C-unwind" fn av1_get_unit_rows_in_tile(
     tile: *const TileInfo,
     fp_block_size: BLOCK_SIZE,
@@ -1543,11 +1524,6 @@ pub unsafe extern "C-unwind" fn av1_get_unit_rows_in_tile(
     let unit_rows: i32 = mi_rows + (1 << unit_height_log2) - 1 >> unit_height_log2;
     return unit_rows;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_unit_cols_in_tile"
-)]
 pub unsafe extern "C-unwind" fn av1_get_unit_cols_in_tile(
     tile: *const TileInfo,
     fp_block_size: BLOCK_SIZE,
@@ -1596,8 +1572,6 @@ unsafe extern "C-unwind" fn first_pass_tiles(cpi: *mut AV1_COMP, fp_block_size: 
         tile_row += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_first_pass_row")]
 pub unsafe extern "C-unwind" fn av1_first_pass_row(
     cpi: *mut AV1_COMP,
     td: *mut ThreadData,
@@ -1778,11 +1752,6 @@ pub unsafe extern "C-unwind" fn av1_first_pass_row(
         unit_col_in_tile += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_noop_first_pass_frame"
-)]
 pub unsafe extern "C-unwind" fn av1_noop_first_pass_frame(cpi: *mut AV1_COMP, ts_duration: i64) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let current_frame: *mut CurrentFrame = &raw mut (*cm).current_frame;
@@ -1812,8 +1781,6 @@ pub unsafe extern "C-unwind" fn av1_noop_first_pass_frame(cpi: *mut AV1_COMP, ts
         BLOCK_16X16,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_first_pass")]
 pub unsafe extern "C-unwind" fn av1_first_pass(cpi: *mut AV1_COMP, ts_duration: i64) {
     let x: *mut MACROBLOCK = &raw mut (*cpi).td.mb;
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
@@ -2108,11 +2075,6 @@ pub unsafe extern "C-unwind" fn av1_first_pass(cpi: *mut AV1_COMP, ts_duration: 
         release_scaled_references(cpi);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_firstpass_info_init"
-)]
 pub unsafe extern "C-unwind" fn av1_firstpass_info_init(
     firstpass_info: *mut FIRSTPASS_INFO,
     ext_stats_buf: *mut FIRSTPASS_STATS,
@@ -2172,11 +2134,6 @@ pub unsafe extern "C-unwind" fn av1_firstpass_info_init(
     }
     return AOM_CODEC_OK;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_firstpass_info_move_cur_index"
-)]
 pub unsafe extern "C-unwind" fn av1_firstpass_info_move_cur_index(
     firstpass_info: *mut FIRSTPASS_INFO,
 ) -> aom_codec_err_t {
@@ -2192,11 +2149,6 @@ pub unsafe extern "C-unwind" fn av1_firstpass_info_move_cur_index(
         return AOM_CODEC_ERROR;
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_firstpass_info_pop"
-)]
 pub unsafe extern "C-unwind" fn av1_firstpass_info_pop(
     firstpass_info: *mut FIRSTPASS_INFO,
 ) -> aom_codec_err_t {
@@ -2211,11 +2163,6 @@ pub unsafe extern "C-unwind" fn av1_firstpass_info_pop(
         return AOM_CODEC_ERROR;
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_firstpass_info_move_cur_index_and_pop"
-)]
 pub unsafe extern "C-unwind" fn av1_firstpass_info_move_cur_index_and_pop(
     firstpass_info: *mut FIRSTPASS_INFO,
 ) -> aom_codec_err_t {
@@ -2226,11 +2173,6 @@ pub unsafe extern "C-unwind" fn av1_firstpass_info_move_cur_index_and_pop(
     ret = av1_firstpass_info_pop(firstpass_info);
     return ret;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_firstpass_info_push"
-)]
 pub unsafe extern "C-unwind" fn av1_firstpass_info_push(
     firstpass_info: *mut FIRSTPASS_INFO,
     input_stats: *const FIRSTPASS_STATS,
@@ -2247,11 +2189,6 @@ pub unsafe extern "C-unwind" fn av1_firstpass_info_push(
         return AOM_CODEC_ERROR;
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_firstpass_info_peek"
-)]
 pub unsafe extern "C-unwind" fn av1_firstpass_info_peek(
     firstpass_info: *const FIRSTPASS_INFO,
     offset_from_cur: i32,
@@ -2267,11 +2204,6 @@ pub unsafe extern "C-unwind" fn av1_firstpass_info_peek(
         return 0 as *const FIRSTPASS_STATS;
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_firstpass_info_future_count"
-)]
 pub unsafe extern "C-unwind" fn av1_firstpass_info_future_count(
     firstpass_info: *const FIRSTPASS_INFO,
     offset_from_cur: i32,

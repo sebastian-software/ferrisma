@@ -2932,11 +2932,6 @@ unsafe extern "C-unwind" fn set_subpel_search_method(
         (*mv_search_params).find_fractional_mv_step = Some(av1_return_min_sub_pixel_mv);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_set_speed_features_framesize_dependent"
-)]
 pub unsafe extern "C-unwind" fn av1_set_speed_features_framesize_dependent(
     cpi: *mut AV1_COMP,
     speed: i32,
@@ -2975,11 +2970,6 @@ pub unsafe extern "C-unwind" fn av1_set_speed_features_framesize_dependent(
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_set_speed_features_framesize_independent"
-)]
 pub unsafe extern "C-unwind" fn av1_set_speed_features_framesize_independent(
     cpi: *mut AV1_COMP,
     speed: i32,
@@ -3162,11 +3152,6 @@ unsafe extern "C-unwind" fn set_good_speed_features_lc_dec_qindex_dependent(
         (*sf).lpf_sf.max_lr_unit_size = RESTORATION_UNITSIZE_MAX >> 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_set_speed_features_qindex_dependent"
-)]
 pub unsafe extern "C-unwind" fn av1_set_speed_features_qindex_dependent(
     cpi: *mut AV1_COMP,
     speed: i32,

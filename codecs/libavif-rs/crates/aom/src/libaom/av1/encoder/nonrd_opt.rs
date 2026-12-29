@@ -394,8 +394,6 @@ unsafe extern "C-unwind" fn update_yrd_loop_vars_hbd(
         (*xd).bd,
     ) >> 2;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_block_yrd")]
 pub unsafe extern "C-unwind" fn av1_block_yrd(
     x: *mut MACROBLOCK,
     this_rdc: *mut RD_STATS,
@@ -745,8 +743,6 @@ unsafe extern "C-unwind" fn scale_square_buf_vals(
         );
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_block_yrd_idtx")]
 pub unsafe extern "C-unwind" fn av1_block_yrd_idtx(
     x: *mut MACROBLOCK,
     pred_buf: *const u8,
@@ -913,11 +909,6 @@ pub unsafe extern "C-unwind" fn av1_block_yrd_idtx(
     (*this_rdc).rate <<= 2 + AV1_PROB_COST_SHIFT;
     (*this_rdc).rate += eob_cost << AV1_PROB_COST_SHIFT;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_model_rd_for_sb_uv"
-)]
 pub unsafe extern "C-unwind" fn av1_model_rd_for_sb_uv(
     cpi: *mut AV1_COMP,
     plane_bsize: BLOCK_SIZE,
@@ -1091,11 +1082,6 @@ unsafe extern "C-unwind" fn is_prune_intra_mode(
     }
     return 0 != 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_estimate_block_intra"
-)]
 pub unsafe extern "C-unwind" fn av1_estimate_block_intra(
     plane: i32,
     block: i32,
@@ -1184,11 +1170,6 @@ pub unsafe extern "C-unwind" fn av1_estimate_block_intra(
     (*(*args).rdc).rate += this_rdc.rate;
     (*(*args).rdc).dist += this_rdc.dist;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_estimate_intra_mode"
-)]
 pub unsafe extern "C-unwind" fn av1_estimate_intra_mode(
     cpi: *mut AV1_COMP,
     x: *mut MACROBLOCK,

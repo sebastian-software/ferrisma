@@ -172,11 +172,6 @@ unsafe extern "C-unwind" fn extend_plane_high(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_extend_frame_borders_plane_row_c"
-)]
 pub unsafe extern "C-unwind" fn aom_extend_frame_borders_plane_row_c(
     ybf: *const YV12_BUFFER_CONFIG,
     plane: i32,
@@ -353,11 +348,6 @@ unsafe extern "C-unwind" fn extend_frame(
         plane_0 += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_extend_frame_borders_c"
-)]
 pub unsafe extern "C-unwind" fn aom_extend_frame_borders_c(
     ybf: *mut YV12_BUFFER_CONFIG,
     num_planes: i32,
@@ -373,8 +363,6 @@ unsafe extern "C-unwind" fn memcpy_short_addr(dst8: *mut u8, src8: *const u8, nu
         (num as usize).wrapping_mul(::core::mem::size_of::<u16>() as usize),
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_yv12_copy_frame_c")]
 pub unsafe extern "C-unwind" fn aom_yv12_copy_frame_c(
     src_bc: *const YV12_BUFFER_CONFIG,
     dst_bc: *mut YV12_BUFFER_CONFIG,
@@ -449,8 +437,6 @@ pub unsafe extern "C-unwind" fn aom_yv12_copy_frame_c(
     }
     aom_extend_frame_borders_c(dst_bc, num_planes);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_yv12_copy_y_c")]
 pub unsafe extern "C-unwind" fn aom_yv12_copy_y_c(
     src_ybc: *const YV12_BUFFER_CONFIG,
     dst_ybc: *mut YV12_BUFFER_CONFIG,
@@ -497,8 +483,6 @@ pub unsafe extern "C-unwind" fn aom_yv12_copy_y_c(
         row += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_yv12_copy_u_c")]
 pub unsafe extern "C-unwind" fn aom_yv12_copy_u_c(
     src_bc: *const YV12_BUFFER_CONFIG,
     dst_bc: *mut YV12_BUFFER_CONFIG,
@@ -545,8 +529,6 @@ pub unsafe extern "C-unwind" fn aom_yv12_copy_u_c(
         row += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_yv12_copy_v_c")]
 pub unsafe extern "C-unwind" fn aom_yv12_copy_v_c(
     src_bc: *const YV12_BUFFER_CONFIG,
     dst_bc: *mut YV12_BUFFER_CONFIG,
@@ -593,11 +575,6 @@ pub unsafe extern "C-unwind" fn aom_yv12_copy_v_c(
         row += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_yv12_partial_copy_y_c"
-)]
 pub unsafe extern "C-unwind" fn aom_yv12_partial_copy_y_c(
     src_ybc: *const YV12_BUFFER_CONFIG,
     hstart1: i32,
@@ -651,11 +628,6 @@ pub unsafe extern "C-unwind" fn aom_yv12_partial_copy_y_c(
         row += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_yv12_partial_coloc_copy_y_c"
-)]
 pub unsafe extern "C-unwind" fn aom_yv12_partial_coloc_copy_y_c(
     src_ybc: *const YV12_BUFFER_CONFIG,
     dst_ybc: *mut YV12_BUFFER_CONFIG,
@@ -666,11 +638,6 @@ pub unsafe extern "C-unwind" fn aom_yv12_partial_coloc_copy_y_c(
 ) {
     aom_yv12_partial_copy_y_c(src_ybc, hstart, hend, vstart, vend, dst_ybc, hstart, vstart);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_yv12_partial_copy_u_c"
-)]
 pub unsafe extern "C-unwind" fn aom_yv12_partial_copy_u_c(
     src_bc: *const YV12_BUFFER_CONFIG,
     hstart1: i32,
@@ -724,11 +691,6 @@ pub unsafe extern "C-unwind" fn aom_yv12_partial_copy_u_c(
         row += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_yv12_partial_coloc_copy_u_c"
-)]
 pub unsafe extern "C-unwind" fn aom_yv12_partial_coloc_copy_u_c(
     src_bc: *const YV12_BUFFER_CONFIG,
     dst_bc: *mut YV12_BUFFER_CONFIG,
@@ -739,11 +701,6 @@ pub unsafe extern "C-unwind" fn aom_yv12_partial_coloc_copy_u_c(
 ) {
     aom_yv12_partial_copy_u_c(src_bc, hstart, hend, vstart, vend, dst_bc, hstart, vstart);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_yv12_partial_copy_v_c"
-)]
 pub unsafe extern "C-unwind" fn aom_yv12_partial_copy_v_c(
     src_bc: *const YV12_BUFFER_CONFIG,
     hstart1: i32,
@@ -797,11 +754,6 @@ pub unsafe extern "C-unwind" fn aom_yv12_partial_copy_v_c(
         row += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_yv12_partial_coloc_copy_v_c"
-)]
 pub unsafe extern "C-unwind" fn aom_yv12_partial_coloc_copy_v_c(
     src_bc: *const YV12_BUFFER_CONFIG,
     dst_bc: *mut YV12_BUFFER_CONFIG,
@@ -812,11 +764,6 @@ pub unsafe extern "C-unwind" fn aom_yv12_partial_coloc_copy_v_c(
 ) {
     aom_yv12_partial_copy_v_c(src_bc, hstart, hend, vstart, vend, dst_bc, hstart, vstart);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_yv12_realloc_with_new_border_c"
-)]
 pub unsafe extern "C-unwind" fn aom_yv12_realloc_with_new_border_c(
     ybf: *mut YV12_BUFFER_CONFIG,
     new_border: i32,

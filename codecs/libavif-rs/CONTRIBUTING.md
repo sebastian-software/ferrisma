@@ -146,66 +146,24 @@ their types from `types.rs`, `b8/types.rs`, and `b16/types.rs`.
 ## Standalone AOM crate
 
 `crates/aom` contains the owned Rust port of portable libaom 3.15.2
-(166 C units, built without VMAF tuning, ADR 0057). [ADR 0063](docs/adr/0063-translate-libaom-once-into-one-owned-source.md)
+(166 C units, built without VMAF tuning, ADR 0057) behind a safe Rust API
+(`Encoder`, `Decoder`, `EncodeConfig`, `DecodeConfig`, `Frame`, `Picture`) with
+no C interface (ADR 0059, amendment 2026-12-30). [ADR 0063](docs/adr/0063-translate-libaom-once-into-one-owned-source.md)
 records how its one source tree was made.
-The docstrings of `tools/build_aom.py` and `tools/build_aom_consumers.py`
-describe the reference boundary, original test inventories, and consumer
-bridge. ADR 0048 sets the acceptance policy. Build and verify the reference
-with the following commands.
+The docstring of `tools/build_aom.py` describes the portable C reference build.
+Verify the crate, its feature configurations, its SIMD kernels, its C-confirmed
+goldens, and the direct C-vs-Rust `libaom` oracle with:
 
 ```sh
-python3 tools/import_aom.py --fetch
 cargo xtask provenance --codec avif
 python3 tools/generate_licenses.py --check
-python3 tools/build_aom.py --debug
-python3 tools/build_aom.py
-python3 tools/fetch_aom_test_data.py
 cargo xtask codecs --codec avif --stage static
-python3 tools/build_aom_consumers.py --debug
-python3 tools/build_aom_consumers.py
-python3 tools/check_aom_linkage.py --debug
-python3 tools/check_aom_linkage.py
-python3 tools/check_aom_inlines.py --debug
-python3 tools/check_aom_inlines.py
-python3 tools/check_aom_macros.py --debug
-python3 tools/check_aom_macros.py
-python3 tools/check_aom_oracles.py --debug
-python3 tools/check_aom_oracles.py
-python3 tools/check_aom_oracles.py --debug --suite softmax
-python3 tools/check_aom_oracles.py --suite softmax
-python3 tools/check_aom_oracles.py --debug --suite intrabc
-python3 tools/check_aom_oracles.py --suite intrabc
-python3 tools/check_aom_oracles.py --debug --suite kmeans
-python3 tools/check_aom_oracles.py --suite kmeans
-python3 tools/check_aom_oracles.py --debug --suite nn-predict
-python3 tools/check_aom_oracles.py --suite nn-predict
-python3 tools/check_aom_abi.py
-python3 tools/check_aom_abi.py --release
-python3 tools/check_aom_cli.py --debug
-python3 tools/check_aom_cli.py
-python3 tools/check_aom_roundtrip.py --debug
-python3 tools/check_aom_roundtrip.py
-python3 tools/check_aom_faults.py --debug
-python3 tools/check_aom_faults.py
-python3 tools/check_aom_faults.py --debug --thread-failures
-python3 tools/check_aom_faults.py --thread-failures
-python3 tools/check_aom_roundtrip.py --asan
-python3 tools/check_aom_faults.py --asan
-python3 tools/check_aom_faults.py --asan --thread-failures
-python3 tools/check_aom_focused_debug.py
-python3 tools/run_aom_tests.py
-python3 tools/run_aom_tests.py --rust
-```
-
-Native build evidence goes to `build/aom-native-{debug,release}`. Cache the test
-corpus in `build/deps/aom-test-data` and set `LIBAOM_TEST_DATA_PATH` to that
-absolute directory when running original tests. Downloaded fixtures and
-disposable builds are not source modifications. The SIMD layers (ADR 0056 on
-Arm, ADR 0058 on x86-64) and the golden outputs (ADR 0059) have their own
-checks; the last two run in the pull-request tier:
-
-```sh
-cargo test --release -p ferrisma-libaom --test simd
+cargo test -p ferrisma-libaom --release
+cargo test -p ferrisma-libaom --no-default-features --features encode --test feature_configs
+cargo test -p ferrisma-libaom --no-default-features --features decode --test feature_configs
+cargo test -p ferrisma-libavif-oracle --test aom
+cargo test -p ferrisma-libavif-oracle --release --test aom
+python3 tools/check_aom_dispatch.py
 python3 tools/check_aom_simd_identity.py
 python3 tools/check_aom_golden.py
 ```
@@ -213,27 +171,18 @@ python3 tools/check_aom_golden.py
 Work in a dedicated linked worktree and keep the primary checkout clean on the
 remote default branch; tracked changes and commits belong to the task worktree.
 Limit local execution to two CPU-intensive processes at a time across all
-commands. The shard runner defaults to one worker so a C and a Rust run can share
-that budget, and further verification or build work waits for a slot. Keep the
-original encoder and decoder thread parameters: one multithreaded codec test can
-use several cores inside a single process. The scheduling limit is separate from
-the test cases, assertions, numerical references, and preprocessing profiles.
-`tools/run_aom_paired_shard.py` runs one unchanged GoogleTest shard with the C
-binary and then with the Rust consumer; pass `--reference-build` to the consumer
-builder, the symbol audit, and the runner so that a task worktree reuses native
-reference sources, objects, and executables. Download the fixtures once and
-select them with the runner's `--fixtures` option.
+commands. Keep the original encoder and decoder thread parameters: one
+multithreaded codec test can use several cores inside a single process.
 
 ## Continuous integration
 
 The shared [PR workflow](../../.github/workflows/ci.yml) selects affected
 components and runs the bounded Rust, provenance, license,
-and C-confirmed AOM golden checks, and the oracle of libavif. The
+and C-confirmed AOM golden checks, and the oracle of libavif, dav1d, and libaom. The
 [nightly AVIF run](../../.github/workflows/nightly-avif.yml) runs the oracle with
 more and new cases on Linux and macOS, also under AddressSanitizer, and the codec
-crates against their originals. The central nightly and manual deep runs retain
-broader reference coverage; some exhaustive AOM original-consumer and recovery
-workflows remain manual. See
+crates against their originals. The central deep tier runs extended sanitizers
+(TSan, LSan, UBSan, MSan). See
 [Ferrisma ADR-0027](../../docs/adr/0027-tiered-validation-and-rust-test-orchestration.md).
 A workflow status alone does not establish complete target or release acceptance:
 review the reports for the exact revision and configuration.

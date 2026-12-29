@@ -42391,11 +42391,6 @@ unsafe extern "C-unwind" fn simple_motion_search_prune_rect(
         (*part_state).prune_rect_part[VERT as i32 as usize] = 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_simple_motion_search_early_term_none"
-)]
 pub unsafe extern "C-unwind" fn av1_simple_motion_search_early_term_none(
     cpi: *mut AV1_COMP,
     x: *mut MACROBLOCK,
@@ -42498,11 +42493,6 @@ pub unsafe extern "C-unwind" fn av1_simple_motion_search_early_term_none(
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_max_min_partition_features"
-)]
 pub unsafe extern "C-unwind" fn av1_get_max_min_partition_features(
     cpi: *mut AV1_COMP,
     x: *mut MACROBLOCK,
@@ -42660,11 +42650,6 @@ pub unsafe extern "C-unwind" fn av1_get_max_min_partition_features(
 extern "C-unwind" fn get_block_size(idx: i32) -> BLOCK_SIZE {
     return ((idx + 2) * 3) as BLOCK_SIZE;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_predict_max_partition"
-)]
 pub unsafe extern "C-unwind" fn av1_predict_max_partition(
     cpi: *const AV1_COMP,
     x: *const MACROBLOCK,
@@ -42811,11 +42796,6 @@ unsafe extern "C-unwind" fn add_rd_feature(
     *features.offset(fresh42 as isize) = rd_ratio;
 }
 pub const FEATURES_0: i32 = 31;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_ml_early_term_after_split"
-)]
 pub unsafe extern "C-unwind" fn av1_ml_early_term_after_split(
     cpi: *mut AV1_COMP,
     x: *mut MACROBLOCK,
@@ -43019,11 +42999,6 @@ pub unsafe extern "C-unwind" fn av1_ml_early_term_after_split(
         (*part_state).terminate_partition_search = 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_ml_prune_rect_partition"
-)]
 pub unsafe extern "C-unwind" fn av1_ml_prune_rect_partition(
     cpi: *mut AV1_COMP,
     x: *const MACROBLOCK,
@@ -43372,11 +43347,6 @@ unsafe extern "C-unwind" fn ml_prune_ab_partition(
 pub const FEATURES_1: i32 = 18;
 pub const LABELS: i32 = 4;
 pub const NEW_LABELS: i32 = 3;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_ml_prune_4_partition"
-)]
 pub unsafe extern "C-unwind" fn av1_ml_prune_4_partition(
     cpi: *mut AV1_COMP,
     x: *mut MACROBLOCK,
@@ -43724,11 +43694,6 @@ pub unsafe extern "C-unwind" fn av1_ml_prune_4_partition(
     };
 }
 pub const FEATURES_2: i32 = 4;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_ml_predict_breakout"
-)]
 pub unsafe extern "C-unwind" fn av1_ml_predict_breakout(
     cpi: *mut AV1_COMP,
     x: *const MACROBLOCK,
@@ -43896,11 +43861,6 @@ pub unsafe extern "C-unwind" fn av1_ml_predict_breakout(
         (*part_state).do_rectangular_split = 0;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_prune_partitions_before_search"
-)]
 pub unsafe extern "C-unwind" fn av1_prune_partitions_before_search(
     cpi: *mut AV1_COMP,
     x: *mut MACROBLOCK,
@@ -44015,11 +43975,6 @@ extern "C-unwind" fn is_bsize_square(bsize: BLOCK_SIZE) -> i32 {
     return (block_size_wide[bsize as usize] as i32 == block_size_high[bsize as usize] as i32)
         as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_prune_partitions_by_max_min_bsize"
-)]
 pub unsafe extern "C-unwind" fn av1_prune_partitions_by_max_min_bsize(
     sb_enc: *mut SuperBlockEnc,
     part_state: *mut PartitionSearchState,
@@ -44125,11 +44080,6 @@ unsafe extern "C-unwind" fn evaluate_ab_partition_based_on_split(
     }
     return 1;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_prune_ab_partitions"
-)]
 pub unsafe extern "C-unwind" fn av1_prune_ab_partitions(
     cpi: *mut AV1_COMP,
     x: *const MACROBLOCK,
@@ -45481,11 +45431,6 @@ unsafe extern "C-unwind" fn write_motion_feature_to_file(
     fprintf(pfile, b"\n\0" as *const u8 as *const core::ffi::c_char);
     fclose(pfile);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_collect_motion_search_features_sb"
-)]
 pub unsafe extern "C-unwind" fn av1_collect_motion_search_features_sb(
     cpi: *mut AV1_COMP,
     td: *mut ThreadData,
@@ -45684,11 +45629,6 @@ unsafe extern "C-unwind" fn init_simple_motion_search_mvs(
         init_simple_motion_search_mvs((*sms_tree).split[3], start_mvs);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_init_simple_motion_search_mvs_for_sb"
-)]
 pub unsafe extern "C-unwind" fn av1_init_simple_motion_search_mvs_for_sb(
     cpi: *const AV1_COMP,
     tile_info: *const TileInfo,

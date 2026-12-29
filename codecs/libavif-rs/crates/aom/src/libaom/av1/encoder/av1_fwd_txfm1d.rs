@@ -18,8 +18,6 @@ use crate::av1::common::av1_txfm::{
 use crate::platform::c_assert;
 use crate::types::*;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fdct4")]
 pub unsafe extern "C-unwind" fn av1_fdct4(
     input: *const i32,
     output: *mut i32,
@@ -88,8 +86,6 @@ pub unsafe extern "C-unwind" fn av1_fdct4(
     *bf1.offset(3) = *bf0.offset(3);
     av1_range_check_buf(stage, input, bf1, size, *stage_range.offset(stage as isize));
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fdct8")]
 pub unsafe extern "C-unwind" fn av1_fdct8(
     input: *const i32,
     output: *mut i32,
@@ -232,8 +228,6 @@ pub unsafe extern "C-unwind" fn av1_fdct8(
     *bf1.offset(7) = *bf0.offset(7);
     av1_range_check_buf(stage, input, bf1, size, *stage_range.offset(stage as isize));
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fdct16")]
 pub unsafe extern "C-unwind" fn av1_fdct16(
     input: *const i32,
     output: *mut i32,
@@ -554,8 +548,6 @@ pub unsafe extern "C-unwind" fn av1_fdct16(
     *bf1.offset(15) = *bf0.offset(15);
     av1_range_check_buf(stage, input, bf1, size, *stage_range.offset(stage as isize));
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fdct32")]
 pub unsafe extern "C-unwind" fn av1_fdct32(
     input: *const i32,
     output: *mut i32,
@@ -1302,8 +1294,6 @@ pub unsafe extern "C-unwind" fn av1_fdct32(
     *bf1.offset(31) = *bf0.offset(31);
     av1_range_check_buf(stage, input, bf1, size, *stage_range.offset(stage as isize));
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fadst4")]
 pub unsafe extern "C-unwind" fn av1_fadst4(
     input: *const i32,
     output: *mut i32,
@@ -1389,8 +1379,6 @@ pub unsafe extern "C-unwind" fn av1_fadst4(
     *output.offset(3) = round_shift(s3 as i64, bit);
     av1_range_check_buf(6, input, output, 4, *stage_range.offset(6));
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fadst8")]
 pub unsafe extern "C-unwind" fn av1_fadst8(
     input: *const i32,
     output: *mut i32,
@@ -1600,8 +1588,6 @@ pub unsafe extern "C-unwind" fn av1_fadst8(
     *bf1.offset(7) = *bf0.offset(0);
     av1_range_check_buf(stage, input, bf1, size, *stage_range.offset(stage as isize));
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fadst16")]
 pub unsafe extern "C-unwind" fn av1_fadst16(
     input: *const i32,
     output: *mut i32,
@@ -2052,8 +2038,6 @@ pub unsafe extern "C-unwind" fn av1_fadst16(
     *bf1.offset(15) = *bf0.offset(0);
     av1_range_check_buf(stage, input, bf1, size, *stage_range.offset(stage as isize));
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fidentity4_c")]
 pub unsafe extern "C-unwind" fn av1_fidentity4_c(
     input: *const i32,
     output: *mut i32,
@@ -2077,8 +2061,6 @@ pub unsafe extern "C-unwind" fn av1_fidentity4_c(
     );
     av1_range_check_buf(0, input, output, 4, *stage_range.offset(0));
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fidentity8_c")]
 pub unsafe extern "C-unwind" fn av1_fidentity8_c(
     input: *const i32,
     output: *mut i32,
@@ -2092,8 +2074,6 @@ pub unsafe extern "C-unwind" fn av1_fidentity8_c(
     }
     av1_range_check_buf(0, input, output, 8, *stage_range.offset(0));
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fidentity16_c")]
 pub unsafe extern "C-unwind" fn av1_fidentity16_c(
     input: *const i32,
     output: *mut i32,
@@ -2117,8 +2097,6 @@ pub unsafe extern "C-unwind" fn av1_fidentity16_c(
     );
     av1_range_check_buf(0, input, output, 16, *stage_range.offset(0));
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fidentity32_c")]
 pub unsafe extern "C-unwind" fn av1_fidentity32_c(
     input: *const i32,
     output: *mut i32,
@@ -2132,8 +2110,6 @@ pub unsafe extern "C-unwind" fn av1_fidentity32_c(
     }
     av1_range_check_buf(0, input, output, 32, *stage_range.offset(0));
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fdct64")]
 pub unsafe extern "C-unwind" fn av1_fdct64(
     input: *const i32,
     output: *mut i32,

@@ -15,11 +15,6 @@
 use crate::types::*;
 use libc::{fclose, fopen, fprintf, fseek, fwrite};
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_print_uncompressed_frame_header"
-)]
 pub unsafe extern "C-unwind" fn av1_print_uncompressed_frame_header(
     data: *const u8,
     size: i32,
@@ -46,11 +41,6 @@ pub unsafe extern "C-unwind" fn av1_print_uncompressed_frame_header(
     );
     fclose(hdrFile);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_print_frame_contexts"
-)]
 pub unsafe extern "C-unwind" fn av1_print_frame_contexts(
     fc: *const FRAME_CONTEXT,
     filename: *const core::ffi::c_char,

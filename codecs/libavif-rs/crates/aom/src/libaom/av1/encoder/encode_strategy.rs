@@ -106,11 +106,6 @@ unsafe extern "C-unwind" fn set_refresh_frame_flags(
     (*refresh_frame).bwd_ref_frame = refresh_bwdref;
     (*refresh_frame).alt_ref_frame = refresh_arf;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_configure_buffer_updates"
-)]
 pub unsafe extern "C-unwind" fn av1_configure_buffer_updates(
     cpi: *mut AV1_COMP,
     refresh_frame: *mut RefreshFrameInfo,
@@ -322,11 +317,6 @@ unsafe extern "C-unwind" fn adjust_frame_rate(cpi: *mut AV1_COMP, ts_start: i64,
     (*time_stamps).prev_ts_start = ts_start;
     (*time_stamps).prev_ts_end = ts_end;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_is_forced_keyframe_pending"
-)]
 pub unsafe extern "C-unwind" fn is_forced_keyframe_pending(
     lookahead: *mut lookahead_ctx,
     up_to_index: i32,
@@ -460,11 +450,6 @@ unsafe extern "C-unwind" fn update_frame_flags(
         *frame_flags &= !(FRAMEFLAGS_KEY as i32 as u32) as u32;
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_refresh_ref_frame_map"
-)]
 pub extern "C-unwind" fn av1_get_refresh_ref_frame_map(refresh_frame_flags: i32) -> i32 {
     let mut ref_map_index: i32 = 0;
     ref_map_index = 0;
@@ -581,11 +566,6 @@ unsafe extern "C-unwind" fn get_refresh_idx(
     );
     return -1;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_calc_refresh_idx_for_intnl_arf"
-)]
 pub unsafe extern "C-unwind" fn av1_calc_refresh_idx_for_intnl_arf(
     cpi: *mut AV1_COMP,
     ref_frame_map_pairs: *mut RefFrameMapPair,
@@ -614,11 +594,6 @@ extern "C-unwind" fn get_new_fb_map_idx_rc(new_fb_map_idx: i32) -> i32 {
     }
     return 1 << new_fb_map_idx;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_refresh_frame_flags"
-)]
 pub unsafe extern "C-unwind" fn av1_get_refresh_frame_flags(
     cpi: *const AV1_COMP,
     frame_params: *const EncodeFrameParams,
@@ -1019,8 +994,6 @@ unsafe extern "C-unwind" fn set_unmapped_ref(
     );
     (*buffer_map.offset(unmapped_idx as isize)).used = 1;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_ref_frames")]
 pub unsafe extern "C-unwind" fn av1_get_ref_frames(
     ref_frame_map_pairs: *mut RefFrameMapPair,
     cur_frame_disp: i32,
@@ -1349,8 +1322,6 @@ pub unsafe extern "C-unwind" fn av1_get_ref_frames(
         i_4 += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_encode_strategy")]
 pub unsafe extern "C-unwind" fn av1_encode_strategy(
     cpi: *mut AV1_COMP,
     size: *mut usize,

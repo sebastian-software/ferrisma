@@ -37,46 +37,24 @@ type InvTxfm2dFunc = unsafe extern "C-unwind" fn(*const i32, *mut u16, i32, u8, 
 type LbdInvTxfm2dFunc = unsafe extern "C-unwind" fn(*const i32, *mut u8, i32, u8, u8, i32);
 type InvTxfmAddFunc = unsafe extern "C-unwind" fn(*const i32, *mut u8, i32, *const TxfmParam);
 
-macro_rules! extern_txfm_pairs {
-    ($(($fwd:ident, $inv:ident)),* $(,)?) => {
-        extern "C-unwind" {
-            $(
-                #[cfg_attr(not(feature = "c-abi"), link_name = concat!("ferrisma_", stringify!($fwd)))]
-                fn $fwd(input: *const i16, output: *mut i32, stride: i32, tx_type: u8, bd: i32);
-                #[cfg_attr(not(feature = "c-abi"), link_name = concat!("ferrisma_", stringify!($inv)))]
-                fn $inv(input: *const i32, output: *mut u16, stride: i32, tx_type: u8, bd: i32);
-            )*
-            #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_inv_txfm_add_c")]
-            fn av1_highbd_inv_txfm_add_c(dqcoeff: *const i32, dst: *mut u8, stride: i32,
-                                         txfm_param: *const TxfmParam);
-            #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_inv_txfm_add_c")]
-            fn av1_inv_txfm_add_c(dqcoeff: *const i32, dst: *mut u8, stride: i32,
-                                  txfm_param: *const TxfmParam);
-        }
-    };
-}
-
-extern_txfm_pairs!(
-    (av1_fwd_txfm2d_4x4_c, av1_inv_txfm2d_add_4x4_c),
-    (av1_fwd_txfm2d_8x8_c, av1_inv_txfm2d_add_8x8_c),
-    (av1_fwd_txfm2d_16x16_c, av1_inv_txfm2d_add_16x16_c),
-    (av1_fwd_txfm2d_32x32_c, av1_inv_txfm2d_add_32x32_c),
-    (av1_fwd_txfm2d_64x64_c, av1_inv_txfm2d_add_64x64_c),
-    (av1_fwd_txfm2d_4x8_c, av1_inv_txfm2d_add_4x8_c),
-    (av1_fwd_txfm2d_8x4_c, av1_inv_txfm2d_add_8x4_c),
-    (av1_fwd_txfm2d_8x16_c, av1_inv_txfm2d_add_8x16_c),
-    (av1_fwd_txfm2d_16x8_c, av1_inv_txfm2d_add_16x8_c),
-    (av1_fwd_txfm2d_16x32_c, av1_inv_txfm2d_add_16x32_c),
-    (av1_fwd_txfm2d_32x16_c, av1_inv_txfm2d_add_32x16_c),
-    (av1_fwd_txfm2d_32x64_c, av1_inv_txfm2d_add_32x64_c),
-    (av1_fwd_txfm2d_64x32_c, av1_inv_txfm2d_add_64x32_c),
-    (av1_fwd_txfm2d_4x16_c, av1_inv_txfm2d_add_4x16_c),
-    (av1_fwd_txfm2d_16x4_c, av1_inv_txfm2d_add_16x4_c),
-    (av1_fwd_txfm2d_8x32_c, av1_inv_txfm2d_add_8x32_c),
-    (av1_fwd_txfm2d_32x8_c, av1_inv_txfm2d_add_32x8_c),
-    (av1_fwd_txfm2d_16x64_c, av1_inv_txfm2d_add_16x64_c),
-    (av1_fwd_txfm2d_64x16_c, av1_inv_txfm2d_add_64x16_c),
-);
+use aom::av1::common::av1_inv_txfm2d::{
+    av1_inv_txfm2d_add_16x16_c, av1_inv_txfm2d_add_16x32_c, av1_inv_txfm2d_add_16x4_c,
+    av1_inv_txfm2d_add_16x64_c, av1_inv_txfm2d_add_16x8_c, av1_inv_txfm2d_add_32x16_c,
+    av1_inv_txfm2d_add_32x32_c, av1_inv_txfm2d_add_32x64_c, av1_inv_txfm2d_add_32x8_c,
+    av1_inv_txfm2d_add_4x16_c, av1_inv_txfm2d_add_4x4_c, av1_inv_txfm2d_add_4x8_c,
+    av1_inv_txfm2d_add_64x16_c, av1_inv_txfm2d_add_64x32_c, av1_inv_txfm2d_add_64x64_c,
+    av1_inv_txfm2d_add_8x16_c, av1_inv_txfm2d_add_8x32_c, av1_inv_txfm2d_add_8x4_c,
+    av1_inv_txfm2d_add_8x8_c,
+};
+use aom::av1::common::idct::{av1_highbd_inv_txfm_add_c, av1_inv_txfm_add_c};
+use aom::av1::encoder::av1_fwd_txfm2d::{
+    av1_fwd_txfm2d_16x16_c, av1_fwd_txfm2d_16x32_c, av1_fwd_txfm2d_16x4_c,
+    av1_fwd_txfm2d_16x64_c, av1_fwd_txfm2d_16x8_c, av1_fwd_txfm2d_32x16_c,
+    av1_fwd_txfm2d_32x32_c, av1_fwd_txfm2d_32x64_c, av1_fwd_txfm2d_32x8_c,
+    av1_fwd_txfm2d_4x16_c, av1_fwd_txfm2d_4x4_c, av1_fwd_txfm2d_4x8_c,
+    av1_fwd_txfm2d_64x16_c, av1_fwd_txfm2d_64x32_c, av1_fwd_txfm2d_64x64_c,
+    av1_fwd_txfm2d_8x16_c, av1_fwd_txfm2d_8x32_c, av1_fwd_txfm2d_8x4_c, av1_fwd_txfm2d_8x8_c,
+};
 
 const TX_SIZES_ALL: usize = 19;
 const TX_TYPES: usize = 16;

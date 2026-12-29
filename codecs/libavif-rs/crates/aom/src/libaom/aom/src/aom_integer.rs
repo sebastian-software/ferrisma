@@ -17,11 +17,6 @@ use crate::platform::c_assert;
 static kMaximumLeb128Size: usize = 8 as usize;
 static kLeb128ByteMask: u8 = 0x7f as u8;
 static kMaximumLeb128Value: u64 = u32::MAX as u64;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_uleb_size_in_bytes"
-)]
 pub extern "C-unwind" fn aom_uleb_size_in_bytes(mut value: u64) -> usize {
     let mut size: usize = 0 as usize;
     loop {
@@ -33,8 +28,6 @@ pub extern "C-unwind" fn aom_uleb_size_in_bytes(mut value: u64) -> usize {
     }
     return size;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_uleb_decode")]
 pub unsafe extern "C-unwind" fn aom_uleb_decode(
     buffer: *const u8,
     available: usize,
@@ -62,8 +55,6 @@ pub unsafe extern "C-unwind" fn aom_uleb_decode(
     }
     return -1;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_uleb_encode")]
 pub unsafe extern "C-unwind" fn aom_uleb_encode(
     mut value: u64,
     available: usize,
@@ -92,11 +83,6 @@ pub unsafe extern "C-unwind" fn aom_uleb_encode(
     *coded_size = leb_size;
     return 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_uleb_encode_fixed_size"
-)]
 pub unsafe extern "C-unwind" fn aom_uleb_encode_fixed_size(
     mut value: u64,
     available: usize,

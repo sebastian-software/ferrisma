@@ -23,8 +23,6 @@ use crate::aom_dsp::prob::update_cdf;
 use crate::platform::c_assert;
 use crate::types::*;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_reader_init")]
 pub unsafe extern "C-unwind" fn aom_reader_init(
     r: *mut aom_reader,
     buffer: *const u8,
@@ -38,31 +36,18 @@ pub unsafe extern "C-unwind" fn aom_reader_init(
     od_ec_dec_init(&raw mut (*r).ec, buffer as *const u8, size as u32);
     return 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_reader_find_begin")]
 pub unsafe extern "C-unwind" fn aom_reader_find_begin(r: *mut aom_reader) -> *const u8 {
     return (*r).buffer;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_reader_find_end")]
 pub unsafe extern "C-unwind" fn aom_reader_find_end(r: *mut aom_reader) -> *const u8 {
     return (*r).buffer_end;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_reader_tell")]
 pub unsafe extern "C-unwind" fn aom_reader_tell(r: *const aom_reader) -> u32 {
     return od_ec_dec_tell(&(*r).ec) as u32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_reader_tell_frac")]
 pub unsafe extern "C-unwind" fn aom_reader_tell_frac(r: *const aom_reader) -> u32 {
     return od_ec_dec_tell_frac(&(*r).ec);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_reader_has_overflowed"
-)]
 pub unsafe extern "C-unwind" fn aom_reader_has_overflowed(r: *const aom_reader) -> i32 {
     let tell_bits: u32 = aom_reader_tell(r) as u32;
     let tell_bytes: u32 = tell_bits.wrapping_add(7 as u32) >> 3;

@@ -16,8 +16,6 @@ use crate::types::tran_low_t;
 use core::arch::x86_64::*;
 
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_highbd_block_error_avx2")]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_highbd_block_error_avx2(coeff: *const tran_low_t,
                                                              dqcoeff: *const tran_low_t,

@@ -35,8 +35,6 @@ unsafe extern "C-unwind" fn aom_once(func: Option<unsafe extern "C-unwind" fn() 
         }
     });
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_scale_rtcd")]
 pub unsafe extern "C-unwind" fn aom_scale_rtcd() {
     aom_once(Some(setup_rtcd_internal));
 }

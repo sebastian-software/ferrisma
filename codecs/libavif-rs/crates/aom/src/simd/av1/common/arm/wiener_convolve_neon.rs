@@ -422,8 +422,6 @@ struct Aligned16<T>(T);
 // Wiener filter 2D
 // Apply horizontal filter and store in a temporary buffer. When applying
 // vertical filter, overwrite the original pixel values.
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_wiener_convolve_add_src_neon")]
 pub unsafe extern "C-unwind" fn av1_wiener_convolve_add_src_neon(
     src: *const u8,
     src_stride: isize,

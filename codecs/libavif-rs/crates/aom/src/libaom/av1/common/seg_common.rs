@@ -27,11 +27,6 @@ static seg_feature_data_max: [i32; 8] = [
     0,
     0,
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_clearall_segfeatures"
-)]
 pub unsafe extern "C-unwind" fn av1_clearall_segfeatures(seg: *mut segmentation) {
     memset(
         &raw mut (*seg).feature_data as *mut [[i16; 8]; 8] as *mut core::ffi::c_void,
@@ -44,8 +39,6 @@ pub unsafe extern "C-unwind" fn av1_clearall_segfeatures(seg: *mut segmentation)
         ::core::mem::size_of::<[u32; 8]>() as usize,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_calculate_segdata")]
 pub unsafe extern "C-unwind" fn av1_calculate_segdata(seg: *mut segmentation) {
     (*seg).segid_preskip = 0 as u8;
     (*seg).last_active_segid = 0;
@@ -63,8 +56,6 @@ pub unsafe extern "C-unwind" fn av1_calculate_segdata(seg: *mut segmentation) {
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_enable_segfeature")]
 pub unsafe extern "C-unwind" fn av1_enable_segfeature(
     seg: *mut segmentation,
     segment_id: i32,
@@ -72,24 +63,12 @@ pub unsafe extern "C-unwind" fn av1_enable_segfeature(
 ) {
     (*seg).feature_mask[segment_id as usize] |= (1 << feature_id as i32) as u32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_seg_feature_data_max"
-)]
 pub extern "C-unwind" fn av1_seg_feature_data_max(feature_id: SEG_LVL_FEATURES) -> i32 {
     return seg_feature_data_max[feature_id as usize];
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_is_segfeature_signed"
-)]
 pub extern "C-unwind" fn av1_is_segfeature_signed(feature_id: SEG_LVL_FEATURES) -> i32 {
     return seg_feature_data_signed[feature_id as usize];
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_set_segdata")]
 pub unsafe extern "C-unwind" fn av1_set_segdata(
     seg: *mut segmentation,
     segment_id: i32,

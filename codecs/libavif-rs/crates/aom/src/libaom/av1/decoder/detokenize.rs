@@ -112,11 +112,6 @@ unsafe extern "C-unwind" fn decode_color_map_tokens(
         i_1 += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_decode_palette_tokens"
-)]
 pub unsafe extern "C-unwind" fn av1_decode_palette_tokens(
     xd: *mut MACROBLOCKD,
     plane: i32,

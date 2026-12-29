@@ -1259,11 +1259,6 @@ static pos_shift_16x16: [[i32; 4]; 4] = [
     [17, 18, 21, 22],
     [19, 20, 23, 24],
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_force_skip_low_temp_var_small_sb"
-)]
 pub unsafe extern "C-unwind" fn av1_get_force_skip_low_temp_var_small_sb(
     variance_low: *const u8,
     mi_row: i32,
@@ -1312,11 +1307,6 @@ pub unsafe extern "C-unwind" fn av1_get_force_skip_low_temp_var_small_sb(
     }
     return force_skip_low_temp_var;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_force_skip_low_temp_var"
-)]
 pub unsafe extern "C-unwind" fn av1_get_force_skip_low_temp_var(
     variance_low: *const u8,
     mi_row: i32,
@@ -1390,11 +1380,6 @@ pub unsafe extern "C-unwind" fn av1_get_force_skip_low_temp_var(
     }
     return force_skip_low_temp_var;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_set_variance_partition_thresholds"
-)]
 pub unsafe extern "C-unwind" fn av1_set_variance_partition_thresholds(
     cpi: *mut AV1_COMP,
     qindex: i32,
@@ -2368,11 +2353,6 @@ unsafe extern "C-unwind" fn set_force_zeromv_skip_for_sb(
     }
     return 0 != 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_choose_var_based_partitioning"
-)]
 pub unsafe extern "C-unwind" fn av1_choose_var_based_partitioning(
     cpi: *mut AV1_COMP,
     tile: *const TileInfo,

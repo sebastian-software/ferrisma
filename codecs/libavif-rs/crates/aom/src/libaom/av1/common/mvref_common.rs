@@ -253,8 +253,6 @@ static div_mult: [i32; 32] = [
     0, 16384, 8192, 5461, 4096, 3276, 2730, 2340, 2048, 1820, 1638, 1489, 1365, 1260, 1170, 1092,
     1024, 963, 910, 862, 819, 780, 744, 712, 682, 655, 630, 606, 585, 564, 546, 528,
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_mv_projection")]
 pub unsafe extern "C-unwind" fn av1_get_mv_projection(
     output: *mut MV,
     ref_0: MV,
@@ -292,8 +290,6 @@ pub unsafe extern "C-unwind" fn av1_get_mv_projection(
     (*output).row = clamp(mv_row, clamp_min, clamp_max) as i16;
     (*output).col = clamp(mv_col, clamp_min, clamp_max) as i16;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_copy_frame_mvs")]
 pub unsafe extern "C-unwind" fn av1_copy_frame_mvs(
     cm: *const AV1_COMMON,
     mi: *const MB_MODE_INFO,
@@ -1488,8 +1484,6 @@ unsafe extern "C-unwind" fn setup_ref_mv_list(
         }
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_find_mv_refs")]
 pub unsafe extern "C-unwind" fn av1_find_mv_refs(
     cm: *const AV1_COMMON,
     xd: *const MACROBLOCKD,
@@ -1571,8 +1565,6 @@ pub unsafe extern "C-unwind" fn av1_find_mv_refs(
         mode_context,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_find_best_ref_mvs")]
 pub unsafe extern "C-unwind" fn av1_find_best_ref_mvs(
     allow_hp: i32,
     mvlist: *mut int_mv,
@@ -1593,11 +1585,6 @@ pub unsafe extern "C-unwind" fn av1_find_best_ref_mvs(
     *nearest_mv = *mvlist.offset(0);
     *near_mv = *mvlist.offset(1);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_setup_frame_buf_refs"
-)]
 pub unsafe extern "C-unwind" fn av1_setup_frame_buf_refs(cm: *mut AV1_COMMON) {
     (*(*cm).cur_frame).order_hint = (*cm).current_frame.order_hint;
     (*(*cm).cur_frame).display_order_hint = (*cm).current_frame.display_order_hint;
@@ -1618,11 +1605,6 @@ pub unsafe extern "C-unwind" fn av1_setup_frame_buf_refs(cm: *mut AV1_COMMON) {
         ref_frame += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_setup_frame_sign_bias"
-)]
 pub unsafe extern "C-unwind" fn av1_setup_frame_sign_bias(cm: *mut AV1_COMMON) {
     let mut ref_frame: MV_REFERENCE_FRAME = 0;
     ref_frame = LAST_FRAME as i32 as MV_REFERENCE_FRAME;
@@ -1790,11 +1772,6 @@ unsafe extern "C-unwind" fn motion_field_projection(
     }
     return 1;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_calculate_ref_frame_side"
-)]
 pub unsafe extern "C-unwind" fn av1_calculate_ref_frame_side(cm: *mut AV1_COMMON) {
     let order_hint_info: *const OrderHintInfo = &raw mut (*(*cm).seq_params).order_hint_info;
     memset(
@@ -1821,11 +1798,6 @@ pub unsafe extern "C-unwind" fn av1_calculate_ref_frame_side(cm: *mut AV1_COMMON
         ref_frame += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_setup_motion_field"
-)]
 pub unsafe extern "C-unwind" fn av1_setup_motion_field(cm: *mut AV1_COMMON) {
     let order_hint_info: *const OrderHintInfo = &raw mut (*(*cm).seq_params).order_hint_info;
     if (*order_hint_info).enable_order_hint == 0 {
@@ -1922,8 +1894,6 @@ unsafe extern "C-unwind" fn record_samples(
     *pts_inref.offset(0) = *pts.offset(0) + (*mbmi).mv[0].as_mv.col as i32;
     *pts_inref.offset(1) = *pts.offset(1) + (*mbmi).mv[0].as_mv.row as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_selectSamples")]
 pub unsafe extern "C-unwind" fn av1_selectSamples(
     mv: *mut MV,
     pts: *mut i32,
@@ -1969,8 +1939,6 @@ pub unsafe extern "C-unwind" fn av1_selectSamples(
     }
     return (if ret as i32 > 1 { ret as i32 } else { 1 }) as u8;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_findSamples")]
 pub unsafe extern "C-unwind" fn av1_findSamples(
     cm: *const AV1_COMMON,
     xd: *mut MACROBLOCKD,
@@ -2167,11 +2135,6 @@ pub unsafe extern "C-unwind" fn av1_findSamples(
     );
     return np;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_setup_skip_mode_allowed"
-)]
 pub unsafe extern "C-unwind" fn av1_setup_skip_mode_allowed(cm: *mut AV1_COMMON) {
     let order_hint_info: *const OrderHintInfo = &raw mut (*(*cm).seq_params).order_hint_info;
     let skip_mode_info: *mut SkipModeInfo = &raw mut (*cm).current_frame.skip_mode_info;
@@ -2285,8 +2248,6 @@ unsafe extern "C-unwind" fn set_ref_frame_info(
     );
     *remapped_ref_idx.offset(frame_idx as isize) = (*ref_info).map_idx;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_set_frame_refs")]
 pub unsafe extern "C-unwind" fn av1_set_frame_refs(
     cm: *mut AV1_COMMON,
     remapped_ref_idx: *mut i32,

@@ -32,11 +32,6 @@ pub struct PointInfo {
     pub best_match_corr: f64,
 }
 pub const THRESHOLD_NCC: f64 = 0.75f64;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_compute_mean_stddev_c"
-)]
 pub unsafe extern "C-unwind" fn aom_compute_mean_stddev_c(
     frame: *const u8,
     stride: i32,
@@ -72,11 +67,6 @@ pub unsafe extern "C-unwind" fn aom_compute_mean_stddev_c(
     *one_over_stddev = 1.0f64 / sqrt(variance);
     return 1 != 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_compute_correlation_c"
-)]
 pub unsafe extern "C-unwind" fn aom_compute_correlation_c(
     frame1: *const u8,
     stride1: i32,
@@ -302,11 +292,6 @@ unsafe extern "C-unwind" fn determine_correspondence(
     aom_free(ref_point_info as *mut core::ffi::c_void);
     return num_correspondences;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_compute_global_motion_feature_match"
-)]
 pub unsafe extern "C-unwind" fn av1_compute_global_motion_feature_match(
     type_0: TransformationType,
     src: *mut YV12_BUFFER_CONFIG,

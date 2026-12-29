@@ -173,11 +173,6 @@ unsafe extern "C-unwind" fn exp_bounded(v: f64) -> f64 {
     }
     return exp(v);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_init_tpl_txfm_stats"
-)]
 pub unsafe extern "C-unwind" fn av1_init_tpl_txfm_stats(tpl_txfm_stats: *mut TplTxfmStats) {
     (*tpl_txfm_stats).ready = 0;
     (*tpl_txfm_stats).coeff_num = 256;
@@ -294,8 +289,6 @@ unsafe extern "C-unwind" fn set_tpl_stats_block_size(
         c"set_tpl_stats_block_size"
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_setup_tpl_buffers")]
 pub unsafe extern "C-unwind" fn av1_setup_tpl_buffers(
     ppi: *mut AV1_PRIMARY,
     mi_params: *mut CommonModeInfoParams,
@@ -2273,8 +2266,6 @@ extern "C-unwind" fn round_floor(ref_pos: i32, bsize_pix: i32) -> i32 {
     }
     return round;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_overlap_area")]
 pub extern "C-unwind" fn av1_get_overlap_area(
     row_a: i32,
     col_a: i32,
@@ -2300,8 +2291,6 @@ pub extern "C-unwind" fn av1_get_overlap_area(
     }
     return 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_tpl_ptr_pos")]
 pub extern "C-unwind" fn av1_tpl_ptr_pos(
     mi_row: i32,
     mi_col: i32,
@@ -2310,8 +2299,6 @@ pub extern "C-unwind" fn av1_tpl_ptr_pos(
 ) -> i32 {
     return (mi_row >> right_shift as i32) * stride + (mi_col >> right_shift as i32);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_delta_rate_cost")]
 pub unsafe extern "C-unwind" fn av1_delta_rate_cost(
     delta_rate: i64,
     recrf_dist: i64,
@@ -2831,11 +2818,6 @@ unsafe extern "C-unwind" fn tpl_store_before_propagation(
         ref_0 += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_mc_flow_dispenser_row"
-)]
 pub unsafe extern "C-unwind" fn av1_mc_flow_dispenser_row(
     cpi: *mut AV1_COMP,
     tpl_txfm_stats: *mut TplTxfmStats,
@@ -3320,8 +3302,6 @@ unsafe extern "C-unwind" fn init_gop_frames_for_tpl(
     }
     return extend_frame_count;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_init_tpl_stats")]
 pub unsafe extern "C-unwind" fn av1_init_tpl_stats(tpl_data: *mut TplParams) {
     (*tpl_data).ready = 0;
     set_tpl_stats_block_size(
@@ -3354,8 +3334,6 @@ pub unsafe extern "C-unwind" fn av1_init_tpl_stats(tpl_data: *mut TplParams) {
         frame_idx_0 += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_tpl_stats_ready")]
 pub unsafe extern "C-unwind" fn av1_tpl_stats_ready(
     tpl_data: *const TplParams,
     gf_frame_index: i32,
@@ -3390,11 +3368,6 @@ unsafe extern "C-unwind" fn eval_gop_length(beta: *mut f64, gop_eval: i32) -> i3
         _ => return 2,
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_tpl_preload_rc_estimate"
-)]
 pub unsafe extern "C-unwind" fn av1_tpl_preload_rc_estimate(
     cpi: *mut AV1_COMP,
     frame_params: *const EncodeFrameParams,
@@ -3495,11 +3468,6 @@ unsafe extern "C-unwind" fn get_frame_importance(
     }
     return exp((mc_dep_cost_base - intra_cost_base) / cbcmp_base);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_free_tpl_gop_stats"
-)]
 pub unsafe extern "C-unwind" fn av1_free_tpl_gop_stats(extrc_tpl_gop_stats: *mut AomTplGopStats) {
     if extrc_tpl_gop_stats.is_null() || ((*extrc_tpl_gop_stats).frame_stats_list).is_null() {
         return;
@@ -3702,8 +3670,6 @@ unsafe extern "C-unwind" fn trim_tpl_stats(
     (*extrc_tpl_gop_stats).size = new_size;
     (*extrc_tpl_gop_stats).frame_stats_list = new_frame_stats;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_tpl_setup_stats")]
 pub unsafe extern "C-unwind" fn av1_tpl_setup_stats(
     cpi: *mut AV1_COMP,
     gop_eval: i32,
@@ -3917,8 +3883,6 @@ pub unsafe extern "C-unwind" fn av1_tpl_setup_stats(
     beta[1] = get_frame_importance(tpl_data, frame_idx_1);
     return eval_gop_length(beta.as_mut_ptr(), gop_eval);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_tpl_rdmult_setup")]
 pub unsafe extern "C-unwind" fn av1_tpl_rdmult_setup(cpi: *mut AV1_COMP) {
     let cm: *const AV1_COMMON = &raw mut (*cpi).common;
     let tpl_idx: i32 = (*cpi).gf_frame_index as i32;
@@ -3985,11 +3949,6 @@ pub unsafe extern "C-unwind" fn av1_tpl_rdmult_setup(cpi: *mut AV1_COMP) {
         row += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_tpl_rdmult_setup_sb"
-)]
 pub unsafe extern "C-unwind" fn av1_tpl_rdmult_setup_sb(
     cpi: *mut AV1_COMP,
     x: *mut MACROBLOCK,
@@ -4105,18 +4064,11 @@ pub unsafe extern "C-unwind" fn av1_tpl_rdmult_setup_sb(
         row += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_exponential_entropy"
-)]
 pub unsafe extern "C-unwind" fn av1_exponential_entropy(q_step: f64, mut b: f64) -> f64 {
     b = if b > 0.0000001f64 { b } else { 0.0000001f64 };
     let z: f64 = fmax(exp_bounded(-q_step / b), TPL_EPSILON);
     return -log2(1 as f64 - z) - z * log2(z) / (1 as f64 - z);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_laplace_entropy")]
 pub unsafe extern "C-unwind" fn av1_laplace_entropy(
     q_step: f64,
     mut b: f64,
@@ -4131,11 +4083,6 @@ pub unsafe extern "C-unwind" fn av1_laplace_entropy(
     let r: f64 = -(1 as f64 - z) * log2(1 as f64 - z) - z * log2(z) + z * (h + 1 as f64);
     return r;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_estimate_coeff_entropy"
-)]
 pub unsafe extern "C-unwind" fn av1_estimate_coeff_entropy(
     q_step: f64,
     mut b: f64,
@@ -4157,11 +4104,6 @@ pub unsafe extern "C-unwind" fn av1_estimate_coeff_entropy(
         return r_0;
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_tpl_get_qstep_ratio"
-)]
 pub unsafe extern "C-unwind" fn av1_tpl_get_qstep_ratio(
     tpl_data: *const TplParams,
     gf_frame_index: i32,
@@ -4172,11 +4114,6 @@ pub unsafe extern "C-unwind" fn av1_tpl_get_qstep_ratio(
     let frame_importance: f64 = get_frame_importance(tpl_data, gf_frame_index) as f64;
     return sqrt(1 as f64 / frame_importance);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_q_index_from_qstep_ratio"
-)]
 pub unsafe extern "C-unwind" fn av1_get_q_index_from_qstep_ratio(
     leaf_qindex: i32,
     qstep_ratio: f64,
@@ -4206,8 +4143,6 @@ pub unsafe extern "C-unwind" fn av1_get_q_index_from_qstep_ratio(
     }
     return qindex;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_tpl_get_q_index")]
 pub unsafe extern "C-unwind" fn av1_tpl_get_q_index(
     tpl_data: *const TplParams,
     gf_frame_index: i32,
@@ -4217,11 +4152,6 @@ pub unsafe extern "C-unwind" fn av1_tpl_get_q_index(
     let qstep_ratio: f64 = av1_tpl_get_qstep_ratio(tpl_data, gf_frame_index) as f64;
     return av1_get_q_index_from_qstep_ratio(leaf_qindex, qstep_ratio, bit_depth);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_compute_mv_difference"
-)]
 pub unsafe extern "C-unwind" fn av1_compute_mv_difference(
     tpl_frame: *const TplDepFrame,
     row: i32,
@@ -4280,11 +4210,6 @@ pub unsafe extern "C-unwind" fn av1_compute_mv_difference(
     }
     return current_mv;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_tpl_compute_frame_mv_entropy"
-)]
 pub unsafe extern "C-unwind" fn av1_tpl_compute_frame_mv_entropy(
     tpl_frame: *const TplDepFrame,
     right_shift: u8,

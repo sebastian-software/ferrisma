@@ -3420,11 +3420,6 @@ unsafe extern "C-unwind" fn av1_search_intrabc_nonrd(
         i_1 += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_nonrd_pick_intra_mode"
-)]
 pub unsafe extern "C-unwind" fn av1_nonrd_pick_intra_mode(
     cpi: *mut AV1_COMP,
     x: *mut MACROBLOCK,
@@ -5708,11 +5703,6 @@ unsafe extern "C-unwind" fn enable_palette(
         return 0 != 0;
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_nonrd_pick_inter_mode_sb"
-)]
 pub unsafe extern "C-unwind" fn av1_nonrd_pick_inter_mode_sb(
     cpi: *mut AV1_COMP,
     tile_data: *mut TileDataEnc,

@@ -183,11 +183,6 @@ unsafe fn highbd_10_variance_avx2(
     *sse = ((sse_long + ((1 << 4) >> 1) as u64) >> 4) as u32;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_10_variance128x128_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance128x128_avx2(
     src8: *const u8,
@@ -216,11 +211,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance128x128_avx2(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_10_variance128x64_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance128x64_avx2(
     src8: *const u8,
@@ -249,11 +239,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance128x64_avx2(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_10_variance64x128_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance64x128_avx2(
     src8: *const u8,
@@ -282,11 +267,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance64x128_avx2(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_10_variance64x64_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance64x64_avx2(
     src8: *const u8,
@@ -315,11 +295,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance64x64_avx2(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_10_variance64x32_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance64x32_avx2(
     src8: *const u8,
@@ -348,11 +323,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance64x32_avx2(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_10_variance32x64_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance32x64_avx2(
     src8: *const u8,
@@ -381,11 +351,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance32x64_avx2(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_10_variance32x32_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance32x32_avx2(
     src8: *const u8,
@@ -414,11 +379,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance32x32_avx2(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_10_variance32x16_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance32x16_avx2(
     src8: *const u8,
@@ -447,11 +407,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance32x16_avx2(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_10_variance16x32_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x32_avx2(
     src8: *const u8,
@@ -480,11 +435,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x32_avx2(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_10_variance16x16_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x16_avx2(
     src8: *const u8,
@@ -513,11 +463,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x16_avx2(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_10_variance16x8_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x8_avx2(
     src8: *const u8,
@@ -546,11 +491,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x8_avx2(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_10_variance8x16_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance8x16_avx2(
     src8: *const u8,
@@ -579,11 +519,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance8x16_avx2(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_10_variance8x8_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance8x8_avx2(
     src8: *const u8,
@@ -612,11 +547,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance8x8_avx2(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_10_variance16x64_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x64_avx2(
     src8: *const u8,
@@ -645,11 +575,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance16x64_avx2(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_10_variance32x8_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance32x8_avx2(
     src8: *const u8,
@@ -678,11 +603,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance32x8_avx2(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_10_variance64x16_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance64x16_avx2(
     src8: *const u8,
@@ -711,11 +631,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance64x16_avx2(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_10_variance8x32_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_variance8x32_avx2(
     src8: *const u8,
@@ -744,11 +659,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_10_variance8x32_avx2(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_10_mse16x16_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_highbd_10_mse16x16_avx2(
     src8: *const u8,
@@ -909,11 +819,6 @@ unsafe fn mse_8xh_16bit_highbd_avx2(
     return sum;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_mse_wxh_16bit_highbd_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_mse_wxh_16bit_highbd_avx2(
     dst: *mut u16,

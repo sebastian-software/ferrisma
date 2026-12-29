@@ -888,11 +888,6 @@ unsafe extern "C-unwind" fn get_filt_error(
     }
     return curr_sse;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_cdef_mse_calc_block"
-)]
 pub unsafe extern "C-unwind" fn av1_cdef_mse_calc_block(
     cdef_search_ctx: *mut CdefSearchCtx,
     error_info: *mut aom_internal_error_info,
@@ -1190,8 +1185,6 @@ unsafe extern "C-unwind" fn cdef_alloc_data(
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cdef_dealloc_data")]
 pub unsafe extern "C-unwind" fn av1_cdef_dealloc_data(cdef_search_ctx: *mut CdefSearchCtx) {
     if !cdef_search_ctx.is_null() {
         aom_free((*cdef_search_ctx).mse[0] as *mut core::ffi::c_void);
@@ -1268,8 +1261,6 @@ unsafe extern "C-unwind" fn cdef_params_init(
         (*cdef_search_ctx).compute_cdef_dist_fn = Some(compute_cdef_dist);
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_pick_cdef_from_qp")]
 pub unsafe extern "C-unwind" fn av1_pick_cdef_from_qp(
     cm: *mut AV1_COMMON,
     skip_cdef: i32,
@@ -1394,8 +1385,6 @@ pub unsafe extern "C-unwind" fn av1_pick_cdef_from_qp(
         r += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cdef_search")]
 pub unsafe extern "C-unwind" fn av1_cdef_search(cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let cdef_control: CDEF_CONTROL = (*cpi).oxcf.tool_cfg.cdef_control;

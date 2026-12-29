@@ -18,8 +18,6 @@ use crate::platform::c_assert;
 use crate::types::*;
 use libc::memset;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_extrc_init")]
 pub unsafe extern "C-unwind" fn av1_extrc_init(
     ext_ratectrl: *mut AOM_EXT_RATECTRL,
 ) -> aom_codec_err_t {
@@ -33,8 +31,6 @@ pub unsafe extern "C-unwind" fn av1_extrc_init(
     );
     return AOM_CODEC_OK;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_extrc_create")]
 pub unsafe extern "C-unwind" fn av1_extrc_create(
     funcs: aom_rc_funcs_t,
     ratectrl_config: aom_rc_config_t,
@@ -102,11 +98,6 @@ unsafe extern "C-unwind" fn gen_rc_firstpass_stats(
     (*rc_frame_stats).log_intra_error = (*stats).log_intra_error;
     (*rc_frame_stats).log_coded_error = (*stats).log_coded_error;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_extrc_send_firstpass_stats"
-)]
 pub unsafe extern "C-unwind" fn av1_extrc_send_firstpass_stats(
     ext_ratectrl: *mut AOM_EXT_RATECTRL,
     first_pass_info: *const FIRSTPASS_INFO,
@@ -154,11 +145,6 @@ pub unsafe extern "C-unwind" fn av1_extrc_send_firstpass_stats(
     }
     return AOM_CODEC_OK;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_extrc_send_tpl_stats"
-)]
 pub unsafe extern "C-unwind" fn av1_extrc_send_tpl_stats(
     ext_ratectrl: *mut AOM_EXT_RATECTRL,
     extrc_tpl_gop_stats: *const AomTplGopStats,
@@ -188,11 +174,6 @@ pub unsafe extern "C-unwind" fn av1_extrc_send_tpl_stats(
     }
     return AOM_CODEC_OK;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_extrc_get_gop_decision"
-)]
 pub unsafe extern "C-unwind" fn av1_extrc_get_gop_decision(
     ext_ratectrl: *mut AOM_EXT_RATECTRL,
     gop_decision: *mut aom_rc_gop_decision_t,
@@ -224,11 +205,6 @@ pub unsafe extern "C-unwind" fn av1_extrc_get_gop_decision(
     }
     return AOM_CODEC_OK;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_extrc_get_encodeframe_decision"
-)]
 pub unsafe extern "C-unwind" fn av1_extrc_get_encodeframe_decision(
     ext_ratectrl: *mut AOM_EXT_RATECTRL,
     gop_index: i32,
@@ -267,11 +243,6 @@ pub unsafe extern "C-unwind" fn av1_extrc_get_encodeframe_decision(
     }
     return AOM_CODEC_OK;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_extrc_update_encodeframe_result"
-)]
 pub unsafe extern "C-unwind" fn av1_extrc_update_encodeframe_result(
     ext_ratectrl: *mut AOM_EXT_RATECTRL,
     bit_count: i64,
@@ -303,11 +274,6 @@ pub unsafe extern "C-unwind" fn av1_extrc_update_encodeframe_result(
     }
     return AOM_CODEC_OK;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_extrc_get_key_frame_decision"
-)]
 pub unsafe extern "C-unwind" fn av1_extrc_get_key_frame_decision(
     ext_ratectrl: *mut AOM_EXT_RATECTRL,
     key_frame_decision: *mut aom_rc_key_frame_decision_t,
@@ -334,8 +300,6 @@ pub unsafe extern "C-unwind" fn av1_extrc_get_key_frame_decision(
         AOM_CODEC_ERROR as i32
     }) as aom_codec_err_t;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_extrc_delete")]
 pub unsafe extern "C-unwind" fn av1_extrc_delete(
     ext_ratectrl: *mut AOM_EXT_RATECTRL,
 ) -> aom_codec_err_t {

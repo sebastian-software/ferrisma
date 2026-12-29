@@ -1939,8 +1939,6 @@ unsafe extern "C-unwind" fn add_film_grain_run(
     );
     return 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_add_film_grain")]
 pub unsafe extern "C-unwind" fn av1_add_film_grain(
     params: *const aom_film_grain_t,
     src: *const aom_image_t,

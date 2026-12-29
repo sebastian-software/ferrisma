@@ -1229,8 +1229,6 @@ static av1_default_iscan_32x32: crate::platform::Aligned16<[i16; 1024]> =
         1022, 496, 558, 559, 617, 618, 672, 673, 723, 724, 770, 771, 813, 814, 852, 853, 887, 888,
         918, 919, 945, 946, 968, 969, 987, 988, 1002, 1003, 1013, 1014, 1020, 1021, 1023,
     ]);
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_scan_orders")]
 pub static mut av1_scan_orders: [[SCAN_ORDER; 16]; 19] = [
     [
         {

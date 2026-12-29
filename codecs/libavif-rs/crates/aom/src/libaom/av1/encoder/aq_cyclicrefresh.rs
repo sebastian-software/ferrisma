@@ -51,11 +51,6 @@ extern "C-unwind" fn cyclic_refresh_segment_id(segment_id: i32) -> i32 {
         return CR_SEGMENT_ID_BASE;
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_cyclic_refresh_alloc"
-)]
 pub unsafe extern "C-unwind" fn av1_cyclic_refresh_alloc(
     mi_rows: i32,
     mi_cols: i32,
@@ -80,11 +75,6 @@ pub unsafe extern "C-unwind" fn av1_cyclic_refresh_alloc(
     }
     return cr;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_cyclic_refresh_free"
-)]
 pub unsafe extern "C-unwind" fn av1_cyclic_refresh_free(cr: *mut CYCLIC_REFRESH) {
     if !cr.is_null() {
         aom_free((*cr).map as *mut core::ffi::c_void);
@@ -135,11 +125,6 @@ unsafe extern "C-unwind" fn compute_deltaq(cpi: *const AV1_COMP, q: i32, rate_fa
     }
     return deltaq;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_cyclic_refresh_estimate_bits_at_q"
-)]
 pub unsafe extern "C-unwind" fn av1_cyclic_refresh_estimate_bits_at_q(
     cpi: *const AV1_COMP,
     correction_factor: f64,
@@ -176,11 +161,6 @@ pub unsafe extern "C-unwind" fn av1_cyclic_refresh_estimate_bits_at_q(
     ) as i32;
     return estimated_bits;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_cyclic_refresh_rc_bits_per_mb"
-)]
 pub unsafe extern "C-unwind" fn av1_cyclic_refresh_rc_bits_per_mb(
     cpi: *const AV1_COMP,
     i: i32,
@@ -222,11 +202,6 @@ pub unsafe extern "C-unwind" fn av1_cyclic_refresh_rc_bits_per_mb(
     ) as i32;
     return bits_per_mb;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_cyclic_reset_segment_skip"
-)]
 pub unsafe extern "C-unwind" fn av1_cyclic_reset_segment_skip(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
@@ -304,11 +279,6 @@ pub unsafe extern "C-unwind" fn av1_cyclic_reset_segment_skip(
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_cyclic_refresh_update_segment"
-)]
 pub unsafe extern "C-unwind" fn av1_cyclic_refresh_update_segment(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
@@ -396,20 +366,10 @@ pub unsafe extern "C-unwind" fn av1_cyclic_refresh_update_segment(
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_init_cyclic_refresh_counters"
-)]
 pub unsafe extern "C-unwind" fn av1_init_cyclic_refresh_counters(x: *mut MACROBLOCK) {
     (*x).actual_num_seg1_blocks = 0;
     (*x).actual_num_seg2_blocks = 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_accumulate_cyclic_refresh_counters"
-)]
 pub unsafe extern "C-unwind" fn av1_accumulate_cyclic_refresh_counters(
     cyclic_refresh: *mut CYCLIC_REFRESH,
     x: *const MACROBLOCK,
@@ -417,11 +377,6 @@ pub unsafe extern "C-unwind" fn av1_accumulate_cyclic_refresh_counters(
     (*cyclic_refresh).actual_num_seg1_blocks += (*x).actual_num_seg1_blocks;
     (*cyclic_refresh).actual_num_seg2_blocks += (*x).actual_num_seg2_blocks;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_cyclic_refresh_set_golden_update"
-)]
 pub unsafe extern "C-unwind" fn av1_cyclic_refresh_set_golden_update(cpi: *mut AV1_COMP) {
     let rc: *mut RATE_CONTROL = &raw mut (*cpi).rc;
     let p_rc: *mut PRIMARY_RATE_CONTROL = &raw mut (*(*cpi).ppi).p_rc;
@@ -589,11 +544,6 @@ unsafe extern "C-unwind" fn cyclic_refresh_update_map(cpi: *mut AV1_COMP) {
 unsafe extern "C-unwind" fn is_scene_change_detected(cpi: *mut AV1_COMP) -> i32 {
     return (*cpi).rc.high_source_sad;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_cyclic_refresh_update_parameters"
-)]
 pub unsafe extern "C-unwind" fn av1_cyclic_refresh_update_parameters(cpi: *mut AV1_COMP) {
     let rc: *const RATE_CONTROL = &raw mut (*cpi).rc;
     let p_rc: *const PRIMARY_RATE_CONTROL = &raw mut (*(*cpi).ppi).p_rc;
@@ -755,11 +705,6 @@ unsafe extern "C-unwind" fn cyclic_refresh_reset_resize(cpi: *mut AV1_COMP) {
     (*cr).percent_refresh_adjustment = 5;
     (*cr).rate_ratio_qdelta_adjustment = 0.25f64;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_cyclic_refresh_setup"
-)]
 pub unsafe extern "C-unwind" fn av1_cyclic_refresh_setup(cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let rc: *const RATE_CONTROL = &raw mut (*cpi).rc;
@@ -884,19 +829,9 @@ pub unsafe extern "C-unwind" fn av1_cyclic_refresh_setup(cpi: *mut AV1_COMP) {
         cyclic_refresh_update_map(cpi);
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_cyclic_refresh_get_rdmult"
-)]
 pub unsafe extern "C-unwind" fn av1_cyclic_refresh_get_rdmult(cr: *const CYCLIC_REFRESH) -> i32 {
     return (*cr).rdmult;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_cyclic_refresh_disable_lf_cdef"
-)]
 pub unsafe extern "C-unwind" fn av1_cyclic_refresh_disable_lf_cdef(cpi: *mut AV1_COMP) -> i32 {
     let cr: *mut CYCLIC_REFRESH = (*cpi).cyclic_refresh;
     let qindex: i32 = (*cpi).common.quant_params.base_qindex;

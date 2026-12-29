@@ -37,7 +37,7 @@ Before executing any C-ABI harness binary, `tools/run_sanitizers.py` inspects th
 
 | Crate selector | Workspace crate(s) | Rust test suites | Clang C-ABI harness |
 | --- | --- | --- | --- |
-| `aom` | `ferrisma-libaom` | `--lib` (`jump` unit tests), `fault_sweeps` (multi-threaded worker creation/sync fault sweeps, allocation overflow checks, VMAF-disabled rejection, multi-threaded tiled tuning roundtrips), `feature_configs`, `dispatch_scope` (+ `dsp_golden` in `--mode full`) | `tests/ports/aom_roundtrip.c` linked against `libaom.a` (`g_threads = 2`; 8/10/12-bit 420/444/mono in `smoke`, all 12 depth/chroma/mono combinations in `full`) |
+| `aom` | `ferrisma-libaom` | `--lib` (`jump` and `platform` unit tests), `fault_sweeps` (multi-threaded worker creation/sync fault sweeps, allocation overflow checks, VMAF-disabled rejection, multi-threaded tiled tuning roundtrips), `feature_configs`, `dispatch_scope` (+ `qmatrix_level` and `dsp_golden` in `--mode full`) | None: libaom has no C interface since 2026-12-30 |
 | `dav1d` | `ferrisma-dav1d`, `ferrisma-dav1d-kernels`, `ferrisma-libavif` | `ferrisma-dav1d --test decoder` (+ `--lib` in `--mode full`), and `ferrisma-libavif --test safe_api` (+ `aom_feature_configs` in `--mode full`) exercising `CodecChoice::Dav1d` across 8/10/12-bit, alpha, multi-frame, custom IO, and panic boundaries | None: dav1d has no C interface since 2026-12-27 |
 
 ## Native VMAF Status (ADR 0057)

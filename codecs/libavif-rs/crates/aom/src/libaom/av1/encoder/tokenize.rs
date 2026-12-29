@@ -355,8 +355,6 @@ unsafe extern "C-unwind" fn get_color_map_params(
         }
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cost_color_map")]
 pub unsafe extern "C-unwind" fn av1_cost_color_map(
     x: *const MACROBLOCK,
     plane: i32,
@@ -391,11 +389,6 @@ pub unsafe extern "C-unwind" fn av1_cost_color_map(
         0 as *mut FRAME_COUNTS,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_tokenize_color_map"
-)]
 pub unsafe extern "C-unwind" fn av1_tokenize_color_map(
     x: *const MACROBLOCK,
     plane: i32,
@@ -522,8 +515,6 @@ unsafe extern "C-unwind" fn tokenize_vartx(
         }
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_tokenize_sb_vartx")]
 pub unsafe extern "C-unwind" fn av1_tokenize_sb_vartx(
     cpi: *const AV1_COMP,
     td: *mut ThreadData,

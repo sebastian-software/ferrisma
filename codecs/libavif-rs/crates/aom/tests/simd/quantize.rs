@@ -225,12 +225,7 @@ impl FullPrecisionQuantizeTest {
 
 macro_rules! quantize_c {
     ($($name:ident),*) => {
-        extern "C-unwind" {
-            $(#[cfg_attr(not(feature = "c-abi"), link_name = concat!("ferrisma_", stringify!($name)))] fn $name(coeff_ptr: *const i32, n_coeffs: isize, zbin_ptr: *const i16,
-                       round_ptr: *const i16, quant_ptr: *const i16, quant_shift_ptr: *const i16,
-                       qcoeff_ptr: *mut i32, dqcoeff_ptr: *mut i32, dequant_ptr: *const i16,
-                       eob_ptr: *mut u16, scan: *const i16, iscan: *const i16);)*
-        }
+
     };
 }
 
@@ -244,13 +239,7 @@ pub type LPQuantizeFunc = unsafe extern "C-unwind" fn(
     *const i16, isize, *const i16, *const i16, *mut i16, *mut i16, *const i16, *mut u16,
     *const i16, *const i16);
 
-extern "C-unwind" {
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_quantize_lp_c")]
-    fn av1_quantize_lp_c(coeff_ptr: *const i16, n_coeffs: isize, round_ptr: *const i16,
-                         quant_ptr: *const i16, qcoeff_ptr: *mut i16, dqcoeff_ptr: *mut i16,
-                         dequant_ptr: *const i16, eob_ptr: *mut u16, scan: *const i16,
-                         iscan: *const i16);
-}
+use aom::av1::encoder::av1_quantize::av1_quantize_lp_c;
 
 /// LowPrecisionQuantizeTest: QuantizeTestBase<int16_t, LPQuantizeFunc> with
 /// the same fixture, cases and exact-match checks as the full-precision test.
@@ -363,14 +352,17 @@ impl LowPrecisionQuantizeTest {
     }
 }
 
-extern "C-unwind" {
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_quantize_fp_c")]
-    fn av1_highbd_quantize_fp_c(coeff_ptr: *const i32, n_coeffs: isize, zbin_ptr: *const i16,
-                                round_ptr: *const i16, quant_ptr: *const i16,
-                                quant_shift_ptr: *const i16, qcoeff_ptr: *mut i32,
-                                dqcoeff_ptr: *mut i32, dequant_ptr: *const i16, eob_ptr: *mut u16,
-                                scan: *const i16, iscan: *const i16, log_scale: i32);
-}
+#[allow(unused_imports)]
+use aom::aom_dsp::quantize::{
+    aom_highbd_quantize_b_32x32_adaptive_c, aom_highbd_quantize_b_32x32_c,
+    aom_highbd_quantize_b_64x64_adaptive_c, aom_highbd_quantize_b_64x64_c,
+    aom_highbd_quantize_b_adaptive_c, aom_highbd_quantize_b_c, aom_quantize_b_32x32_adaptive_c,
+    aom_quantize_b_32x32_c, aom_quantize_b_64x64_adaptive_c, aom_quantize_b_64x64_c,
+    aom_quantize_b_adaptive_c, aom_quantize_b_c,
+};
+use aom::av1::encoder::av1_quantize::{
+    av1_highbd_quantize_fp_c, av1_quantize_fp_32x32_c, av1_quantize_fp_64x64_c, av1_quantize_fp_c,
+};
 
 #[cfg(target_arch = "aarch64")]
 mod neon {

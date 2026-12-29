@@ -4189,8 +4189,6 @@ unsafe fn lowbd_inv_txfm2d_add_universe_neon(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_lowbd_inv_txfm2d_add_neon")]
 pub unsafe extern "C-unwind" fn av1_lowbd_inv_txfm2d_add_neon(
     mut input: *const i32,
     mut output: *mut u8,
@@ -4226,8 +4224,6 @@ pub unsafe extern "C-unwind" fn av1_lowbd_inv_txfm2d_add_neon(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_inv_txfm_add_neon")]
 pub unsafe extern "C-unwind" fn av1_inv_txfm_add_neon(
     mut dqcoeff: *const tran_low_t,
     mut dst: *mut u8,

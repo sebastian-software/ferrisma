@@ -1257,8 +1257,6 @@ unsafe extern "C-unwind" fn collect_mv_stats_tile(
         mi_row += sb_size_mi;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_collect_mv_stats")]
 pub unsafe extern "C-unwind" fn av1_collect_mv_stats(cpi: *mut AV1_COMP, current_q: i32) {
     let mv_stats: *mut MV_STATS = &raw mut (*cpi).mv_stats;
     let cm: *const AV1_COMMON = &raw mut (*cpi).common;
@@ -1337,11 +1335,6 @@ unsafe extern "C-unwind" fn get_smart_mv_prec(
     let use_high_hp: i32 = (score >= 0.0f32) as i32;
     return use_high_hp;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_pick_and_set_high_precision_mv"
-)]
 pub unsafe extern "C-unwind" fn av1_pick_and_set_high_precision_mv(
     cpi: *mut AV1_COMP,
     qindex: i32,

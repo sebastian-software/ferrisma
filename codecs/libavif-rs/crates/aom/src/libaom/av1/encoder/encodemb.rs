@@ -334,8 +334,6 @@ unsafe extern "C-unwind" fn fill_residue_outside_frame(
         }
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_subtract_block")]
 pub unsafe extern "C-unwind" fn av1_subtract_block(
     x: *const MACROBLOCK,
     rows: i32,
@@ -414,8 +412,6 @@ pub unsafe extern "C-unwind" fn av1_subtract_block(
         );
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_subtract_txb")]
 pub unsafe extern "C-unwind" fn av1_subtract_txb(
     x: *mut MACROBLOCK,
     plane: i32,
@@ -462,8 +458,6 @@ pub unsafe extern "C-unwind" fn av1_subtract_txb(
         do_border_pad,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_subtract_plane")]
 pub unsafe extern "C-unwind" fn av1_subtract_plane(
     x: *mut MACROBLOCK,
     plane_bsize: BLOCK_SIZE,
@@ -501,8 +495,6 @@ pub unsafe extern "C-unwind" fn av1_subtract_plane(
         do_border_pad,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_optimize_b")]
 pub unsafe extern "C-unwind" fn av1_optimize_b(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
@@ -536,8 +528,6 @@ static DROPOUT_AFTER_BASE_MIN: i32 = 16;
 static DROPOUT_MULTIPLIER_MAX: i32 = 8;
 static DROPOUT_MULTIPLIER_MIN: i32 = 2;
 static DROPOUT_MULTIPLIER_Q_BASE: i32 = 32;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_dropout_qcoeff")]
 pub unsafe extern "C-unwind" fn av1_dropout_qcoeff(
     mb: *mut MACROBLOCK,
     plane: i32,
@@ -593,11 +583,6 @@ pub unsafe extern "C-unwind" fn av1_dropout_qcoeff(
         dropout_num_after,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_dropout_qcoeff_num"
-)]
 pub unsafe extern "C-unwind" fn av1_dropout_qcoeff_num(
     mb: *mut MACROBLOCK,
     plane: i32,
@@ -692,8 +677,6 @@ static quant_func_list: [[AV1_QUANT_FACADE; 2]; 4] = [
     ],
     [None, None],
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_xform_dc_only")]
 pub unsafe extern "C-unwind" fn av1_xform_dc_only(
     x: *mut MACROBLOCK,
     plane: i32,
@@ -721,8 +704,6 @@ pub unsafe extern "C-unwind" fn av1_xform_dc_only(
     *coeff.offset(0) =
         (per_px_mean * dc_coeff_scale[(*txfm_param).tx_size as usize] as i64 >> 12) as tran_low_t;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_xform_quant")]
 pub unsafe extern "C-unwind" fn av1_xform_quant(
     x: *mut MACROBLOCK,
     plane: i32,
@@ -736,8 +717,6 @@ pub unsafe extern "C-unwind" fn av1_xform_quant(
     av1_xform(x, plane, block, blk_row, blk_col, plane_bsize, txfm_param);
     av1_quant(x, plane, block, txfm_param, qparam);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_xform")]
 pub unsafe extern "C-unwind" fn av1_xform(
     x: *mut MACROBLOCK,
     plane: i32,
@@ -757,8 +736,6 @@ pub unsafe extern "C-unwind" fn av1_xform(
         &raw mut *((*p).src_diff).offset((src_offset << MI_SIZE_LOG2) as isize) as *mut i16;
     av1_fwd_txfm(src_diff, coeff, diff_stride, txfm_param);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_quant")]
 pub unsafe extern "C-unwind" fn av1_quant(
     x: *mut MACROBLOCK,
     plane: i32,
@@ -800,8 +777,6 @@ pub unsafe extern "C-unwind" fn av1_quant(
             av1_get_txb_entropy_context(qcoeff, scan_order, *eob as i32);
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_setup_xform")]
 pub unsafe extern "C-unwind" fn av1_setup_xform(
     cm: *const AV1_COMMON,
     x: *mut MACROBLOCK,
@@ -822,8 +797,6 @@ pub unsafe extern "C-unwind" fn av1_setup_xform(
     (*txfm_param).bd = (*xd).bd;
     (*txfm_param).is_hbd = is_cur_buf_hbd(xd);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_setup_quant")]
 pub unsafe extern "C-unwind" fn av1_setup_quant(
     tx_size: TX_SIZE,
     use_optimize_b: i32,
@@ -839,8 +812,6 @@ pub unsafe extern "C-unwind" fn av1_setup_quant(
     (*qparam).qmatrix = 0 as *const qm_val_t;
     (*qparam).iqmatrix = 0 as *const qm_val_t;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_setup_qmatrix")]
 pub unsafe extern "C-unwind" fn av1_setup_qmatrix(
     quant_params: *const CommonQuantParams,
     xd: *const MACROBLOCKD,
@@ -1118,11 +1089,6 @@ unsafe extern "C-unwind" fn encode_block_inter(
         }
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_foreach_transformed_block_in_plane"
-)]
 pub unsafe extern "C-unwind" fn av1_foreach_transformed_block_in_plane(
     xd: *const MACROBLOCKD,
     plane_bsize: BLOCK_SIZE,
@@ -1292,8 +1258,6 @@ unsafe extern "C-unwind" fn encode_block_pass1(
         );
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_encode_sby_pass1")]
 pub unsafe extern "C-unwind" fn av1_encode_sby_pass1(
     cpi: *mut AV1_COMP,
     x: *mut MACROBLOCK,
@@ -1312,8 +1276,6 @@ pub unsafe extern "C-unwind" fn av1_encode_sby_pass1(
         &raw mut args as *mut encode_block_pass1_args as *mut core::ffi::c_void,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_encode_sb")]
 pub unsafe extern "C-unwind" fn av1_encode_sb(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
@@ -1612,11 +1574,6 @@ unsafe extern "C-unwind" fn encode_block_intra_and_set_context(
         &raw mut *((*args).tl).offset(blk_row as isize) as *mut ENTROPY_CONTEXT;
     av1_set_txb_context(x, plane, block, tx_size, a, l);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_encode_intra_block_plane"
-)]
 pub unsafe extern "C-unwind" fn av1_encode_intra_block_plane(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,

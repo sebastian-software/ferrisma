@@ -214,23 +214,10 @@ class CommandAndFlagPlanningTests(unittest.TestCase):
         self.assertNotIn("-Zbuild-std", full_cmd)
         self.assertNotIn("--release", full_cmd)
         self.assertIn("dsp_golden", full_cmd)
+        self.assertIn("qmatrix_level", full_cmd)
 
-        staticlib_cmd = subject.build_cargo_staticlib_command(
-            crate="aom",
-            sanitizer="memory",
-            profile="release",
-            target_triple="x86_64-unknown-linux-gnu",
-            target_dir=target_dir,
-            jobs=2,
-        )
-        self.assertEqual(staticlib_cmd[:2], ["cargo", "rustc"])
-        self.assertIn("--features", staticlib_cmd)
-        self.assertIn("c-abi", staticlib_cmd)
-        self.assertIn("--crate-type", staticlib_cmd)
-        self.assertIn("staticlib", staticlib_cmd)
-        self.assertIn("-Zbuild-std", staticlib_cmd)
-
-    def test_dav1d_runs_its_own_tests_without_a_c_harness(self):
+    def test_aom_and_dav1d_run_rust_tests_without_c_harnesses(self):
+        self.assertNotIn("c_source", subject.CRATE_SPECS["aom"])
         self.assertNotIn("c_source", subject.CRATE_SPECS["dav1d"])
         for mode in ("smoke", "full"):
             commands = subject.build_cargo_test_commands(
@@ -244,39 +231,6 @@ class CommandAndFlagPlanningTests(unittest.TestCase):
             )
             self.assertEqual([item["package"] for item in commands], ["ferrisma-dav1d", "ferrisma-libavif"])
             self.assertIn("decoder", commands[0]["command"])
-
-    def test_c_harness_plans_have_cases_and_link_maps(self):
-        rt = Path("/sysroot/lib/librustc-nightly_rt.tsan.a")
-        plan = subject.build_c_harness_plan(
-            crate="aom",
-            sanitizer="thread",
-            host_name="linux",
-            compiler="clang",
-            archive_path=Path("/build/libaom.a"),
-            work_dir=Path("/build/c-harness"),
-            runtime_path=rt,
-            mode="smoke",
-        )
-        self.assertGreaterEqual(len(plan["cases"]), 3)
-        self.assertTrue(
-            any(arg.startswith("-Wl,-Map,") for arg in plan["link_command"]),
-            "expected GNU -Wl,-Map flag",
-        )
-
-        macos_plan = subject.build_c_harness_plan(
-            crate="aom",
-            sanitizer="undefined",
-            host_name="macos",
-            compiler="clang",
-            archive_path=Path("/build/libaom.a"),
-            work_dir=Path("/build/c-harness"),
-            runtime_path=None,
-            mode="full",
-        )
-        self.assertEqual(len(macos_plan["cases"]), 12)
-        self.assertTrue(
-            any(arg.startswith("-Wl,-map,") for arg in macos_plan["link_command"])
-        )
 
     def test_vmaf_plan_reflects_adr_0057_and_meson_sanitizers(self):
         disabled = subject.build_vmaf_plan(

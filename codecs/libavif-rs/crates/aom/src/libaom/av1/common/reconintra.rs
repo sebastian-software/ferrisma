@@ -1994,11 +1994,6 @@ unsafe extern "C-unwind" fn init_intra_predictors_internal() {
     dc_pred_high[1][1][TX_16X64 as i32 as usize] = Some(aom_highbd_dc_predictor_16x64_c);
     dc_pred_high[1][1][TX_64X16 as i32 as usize] = Some(aom_highbd_dc_predictor_64x16_c);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_dr_prediction_z1_c"
-)]
 pub unsafe extern "C-unwind" fn av1_dr_prediction_z1_c(
     mut dst: *mut u8,
     stride: isize,
@@ -2068,11 +2063,6 @@ pub unsafe extern "C-unwind" fn av1_dr_prediction_z1_c(
         x += dx;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_dr_prediction_z2_c"
-)]
 pub unsafe extern "C-unwind" fn av1_dr_prediction_z2_c(
     mut dst: *mut u8,
     stride: isize,
@@ -2139,11 +2129,6 @@ pub unsafe extern "C-unwind" fn av1_dr_prediction_z2_c(
         r += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_dr_prediction_z3_c"
-)]
 pub unsafe extern "C-unwind" fn av1_dr_prediction_z3_c(
     dst: *mut u8,
     stride: isize,
@@ -2273,11 +2258,6 @@ unsafe extern "C-unwind" fn dr_predictor(
         );
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_dr_prediction_z1_c"
-)]
 pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z1_c(
     mut dst: *mut u16,
     stride: isize,
@@ -2348,11 +2328,6 @@ pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z1_c(
         x += dx;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_dr_prediction_z2_c"
-)]
 pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z2_c(
     mut dst: *mut u16,
     stride: isize,
@@ -2420,11 +2395,6 @@ pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z2_c(
         r += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_dr_prediction_z3_c"
-)]
 pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z3_c(
     dst: *mut u16,
     stride: isize,
@@ -2559,8 +2529,6 @@ unsafe extern "C-unwind" fn highbd_dr_predictor(
         );
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_filter_intra_taps")]
 pub static av1_filter_intra_taps: crate::platform::Aligned16<[[[i8; 8]; 8]; 5]> =
     crate::platform::Aligned16([
         [
@@ -2614,11 +2582,6 @@ pub static av1_filter_intra_taps: crate::platform::Aligned16<[[[i8; 8]; 8]; 5]> 
             [-7, 0, 0, 1, 12, 1, 9, 0],
         ],
     ]);
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_filter_intra_predictor_c"
-)]
 pub unsafe extern "C-unwind" fn av1_filter_intra_predictor_c(
     mut dst: *mut u8,
     stride: isize,
@@ -2865,11 +2828,6 @@ unsafe extern "C-unwind" fn intra_edge_filter_strength(
     }
     return strength;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_filter_intra_edge_c"
-)]
 pub unsafe extern "C-unwind" fn av1_filter_intra_edge_c(p: *mut u8, sz: i32, strength: i32) {
     if strength == 0 {
         return;
@@ -2907,11 +2865,6 @@ unsafe extern "C-unwind" fn filter_intra_edge_corner(p_above: *mut u8, p_left: *
     *p_above.offset(-1 as isize) = s as u8;
     *p_left.offset(-1 as isize) = s as u8;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_upsample_intra_edge_c"
-)]
 pub unsafe extern "C-unwind" fn av1_upsample_intra_edge_c(p: *mut u8, sz: i32) {
     c_assert!(
         sz <= 16,
@@ -3377,11 +3330,6 @@ unsafe extern "C-unwind" fn build_non_directional_intra_predictors(
         );
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_filter_intra_edge_c"
-)]
 pub unsafe extern "C-unwind" fn av1_highbd_filter_intra_edge_c(
     p: *mut u16,
     sz: i32,
@@ -3423,11 +3371,6 @@ unsafe extern "C-unwind" fn highbd_filter_intra_edge_corner(p_above: *mut u16, p
     *p_above.offset(-1 as isize) = s as u16;
     *p_left.offset(-1 as isize) = s as u16;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_upsample_intra_edge_c"
-)]
 pub unsafe extern "C-unwind" fn av1_highbd_upsample_intra_edge_c(p: *mut u16, sz: i32, bd: i32) {
     c_assert!(
         sz <= 16,
@@ -3986,11 +3929,6 @@ extern "C-unwind" fn scale_chroma_bsize(
     }
     return bs;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_predict_intra_block"
-)]
 pub unsafe extern "C-unwind" fn av1_predict_intra_block(
     xd: *const MACROBLOCKD,
     sb_size: BLOCK_SIZE,
@@ -4233,11 +4171,6 @@ pub unsafe extern "C-unwind" fn av1_predict_intra_block(
         intra_edge_filter_type,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_predict_intra_block_facade"
-)]
 pub unsafe extern "C-unwind" fn av1_predict_intra_block_facade(
     cm: *const AV1_COMMON,
     xd: *mut MACROBLOCKD,
@@ -4372,11 +4305,6 @@ pub unsafe extern "C-unwind" fn av1_predict_intra_block_facade(
         plane,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_init_intra_predictors"
-)]
 pub unsafe extern "C-unwind" fn av1_init_intra_predictors() {
     aom_once(Some(init_intra_predictors_internal));
 }

@@ -330,6 +330,7 @@ def txb():
 
 FWD_USES = ('use crate::types::TxfmParam;\n'
             'use crate::av1::encoder::av1_fwd_txfm2d::*;\n'
+            'use crate::av1::encoder::hybrid_fwd_txfm::av1_lowbd_fwd_txfm_c;\n'
             'use crate::simd::aom_dsp__x86__transpose_sse2::*;\n'
             'use crate::simd::aom_dsp__x86__txfm_common_sse2::*;\n'
             'use crate::aom_dsp::aom_dsp_common::AOMMIN;\n'
@@ -345,7 +346,7 @@ FWD_USES = ('use crate::types::TxfmParam;\n'
             '    V_ADST, V_DCT, V_FLIPADST,\n'
             '};\n'
             'use crate::simd::av1__common__x86__av1_txfm_sse2::*;\n')
-FWD_TYPES = ('\n// av1/common/enums.h\ntype TX_SIZE = u8;\ntype TX_TYPE = u8;\n\n' + 'extern "C-unwind" {\n    // av1/encoder/hybrid_fwd_txfm.c, declared with this crate\'s TxfmParam as the Neon\n    // translation does.\n    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_lowbd_fwd_txfm_c")]\n    fn av1_lowbd_fwd_txfm_c(src_diff: *const i16, coeff: *mut i32, diff_stride: i32,\n                            txfm_param: *mut TxfmParam);\n}\n')
+FWD_TYPES = '\n// av1/common/enums.h\ntype TX_SIZE = u8;\ntype TX_TYPE = u8;\n'
 
 
 def forward_transform():

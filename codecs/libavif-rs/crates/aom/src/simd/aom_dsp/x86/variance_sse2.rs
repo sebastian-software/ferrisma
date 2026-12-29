@@ -327,11 +327,6 @@ unsafe fn variance128_sse2(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_get_var_sse_sum_8x8_quad_sse2"
-)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_get_var_sse_sum_8x8_quad_sse2(
     src_ptr: *const u8,
@@ -375,11 +370,6 @@ pub unsafe extern "C-unwind" fn aom_get_var_sse_sum_8x8_quad_sse2(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_get_var_sse_sum_16x16_dual_sse2"
-)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_get_var_sse_sum_16x16_dual_sse2(
     src_ptr: *const u8,
@@ -427,8 +417,6 @@ pub unsafe extern "C-unwind" fn aom_get_var_sse_sum_16x16_dual_sse2(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance4x4_sse2")]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_variance4x4_sse2(
     src: *const u8,
@@ -455,8 +443,6 @@ pub unsafe extern "C-unwind" fn aom_variance4x4_sse2(
     return *sse - ((sum as i64 * sum as i64) >> 4) as u32;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance4x8_sse2")]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_variance4x8_sse2(
     src: *const u8,
@@ -483,8 +469,6 @@ pub unsafe extern "C-unwind" fn aom_variance4x8_sse2(
     return *sse - ((sum as i64 * sum as i64) >> 5) as u32;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance8x4_sse2")]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_variance8x4_sse2(
     src: *const u8,
@@ -511,8 +495,6 @@ pub unsafe extern "C-unwind" fn aom_variance8x4_sse2(
     return *sse - ((sum as i64 * sum as i64) >> 5) as u32;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance8x8_sse2")]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_variance8x8_sse2(
     src: *const u8,
@@ -539,8 +521,6 @@ pub unsafe extern "C-unwind" fn aom_variance8x8_sse2(
     return *sse - ((sum as i64 * sum as i64) >> 6) as u32;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance8x16_sse2")]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_variance8x16_sse2(
     src: *const u8,
@@ -567,8 +547,6 @@ pub unsafe extern "C-unwind" fn aom_variance8x16_sse2(
     return *sse - ((sum as i64 * sum as i64) >> 7) as u32;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance16x8_sse2")]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_variance16x8_sse2(
     src: *const u8,
@@ -595,11 +573,6 @@ pub unsafe extern "C-unwind" fn aom_variance16x8_sse2(
     return *sse - ((sum as i64 * sum as i64) >> 7) as u32;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_variance16x16_sse2"
-)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_variance16x16_sse2(
     src: *const u8,
@@ -626,11 +599,6 @@ pub unsafe extern "C-unwind" fn aom_variance16x16_sse2(
     return *sse - ((sum as i64 * sum as i64) >> 8) as u32;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_variance16x32_sse2"
-)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_variance16x32_sse2(
     src: *const u8,
@@ -657,11 +625,6 @@ pub unsafe extern "C-unwind" fn aom_variance16x32_sse2(
     return *sse - ((sum as i64 * sum as i64) >> 9) as u32;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_variance32x16_sse2"
-)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_variance32x16_sse2(
     src: *const u8,
@@ -688,11 +651,6 @@ pub unsafe extern "C-unwind" fn aom_variance32x16_sse2(
     return *sse - ((sum as i64 * sum as i64) >> 9) as u32;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_variance32x32_sse2"
-)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_variance32x32_sse2(
     src: *const u8,
@@ -719,8 +677,6 @@ pub unsafe extern "C-unwind" fn aom_variance32x32_sse2(
     return *sse - ((sum as i64 * sum as i64) >> 10) as u32;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance4x16_sse2")]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_variance4x16_sse2(
     src: *const u8,
@@ -747,8 +703,6 @@ pub unsafe extern "C-unwind" fn aom_variance4x16_sse2(
     return *sse - ((sum as i64 * sum as i64) >> 6) as u32;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance16x4_sse2")]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_variance16x4_sse2(
     src: *const u8,
@@ -775,8 +729,6 @@ pub unsafe extern "C-unwind" fn aom_variance16x4_sse2(
     return *sse - ((sum as i64 * sum as i64) >> 6) as u32;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance8x32_sse2")]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_variance8x32_sse2(
     src: *const u8,
@@ -803,8 +755,6 @@ pub unsafe extern "C-unwind" fn aom_variance8x32_sse2(
     return *sse - ((sum as i64 * sum as i64) >> 8) as u32;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_variance32x8_sse2")]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_variance32x8_sse2(
     src: *const u8,
@@ -831,11 +781,6 @@ pub unsafe extern "C-unwind" fn aom_variance32x8_sse2(
     return *sse - ((sum as i64 * sum as i64) >> 8) as u32;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_variance16x64_sse2"
-)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_variance16x64_sse2(
     src: *const u8,
@@ -862,11 +807,6 @@ pub unsafe extern "C-unwind" fn aom_variance16x64_sse2(
     return *sse - ((sum as i64 * sum as i64) >> 10) as u32;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_variance32x64_sse2"
-)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_variance32x64_sse2(
     mut src: *const u8,
@@ -900,11 +840,6 @@ pub unsafe extern "C-unwind" fn aom_variance32x64_sse2(
 }
 
 // 32x32 * ( 64/32 )
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_variance64x32_sse2"
-)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_variance64x32_sse2(
     mut src: *const u8,
@@ -938,11 +873,6 @@ pub unsafe extern "C-unwind" fn aom_variance64x32_sse2(
 }
 
 // 64x16 * ( 32/16 )
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_variance64x64_sse2"
-)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_variance64x64_sse2(
     mut src: *const u8,
@@ -976,11 +906,6 @@ pub unsafe extern "C-unwind" fn aom_variance64x64_sse2(
 }
 
 // 64x16 * ( 64/16 )
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_variance64x128_sse2"
-)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_variance64x128_sse2(
     mut src: *const u8,
@@ -1014,11 +939,6 @@ pub unsafe extern "C-unwind" fn aom_variance64x128_sse2(
 }
 
 // 64x16 * ( 128/16 )
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_variance128x64_sse2"
-)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_variance128x64_sse2(
     mut src: *const u8,
@@ -1052,11 +972,6 @@ pub unsafe extern "C-unwind" fn aom_variance128x64_sse2(
 }
 
 // 128x8 * ( 64/8 )
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_variance128x128_sse2"
-)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_variance128x128_sse2(
     mut src: *const u8,
@@ -1090,11 +1005,6 @@ pub unsafe extern "C-unwind" fn aom_variance128x128_sse2(
 }
 
 // 128x8 * ( 128/8 )
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_variance64x16_sse2"
-)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_variance64x16_sse2(
     src: *const u8,
@@ -1121,8 +1031,6 @@ pub unsafe extern "C-unwind" fn aom_variance64x16_sse2(
     return *sse - ((sum as i64 * sum as i64) >> 10) as u32;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_mse8x8_sse2")]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_mse8x8_sse2(
     src: *const u8,
@@ -1135,8 +1043,6 @@ pub unsafe extern "C-unwind" fn aom_mse8x8_sse2(
     return *sse;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_mse8x16_sse2")]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_mse8x16_sse2(
     src: *const u8,
@@ -1149,8 +1055,6 @@ pub unsafe extern "C-unwind" fn aom_mse8x16_sse2(
     return *sse;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_mse16x8_sse2")]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_mse16x8_sse2(
     src: *const u8,
@@ -1163,8 +1067,6 @@ pub unsafe extern "C-unwind" fn aom_mse16x8_sse2(
     return *sse;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_mse16x16_sse2")]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_mse16x16_sse2(
     src: *const u8,
@@ -1256,11 +1158,6 @@ unsafe fn mse_8xh_16bit_sse2(
     return sum;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_mse_wxh_16bit_sse2"
-)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_mse_wxh_16bit_sse2(
     dst: *mut u8,
@@ -1288,11 +1185,6 @@ pub unsafe extern "C-unwind" fn aom_mse_wxh_16bit_sse2(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_mse_16xh_16bit_sse2"
-)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_mse_16xh_16bit_sse2(
     mut dst: *mut u8,

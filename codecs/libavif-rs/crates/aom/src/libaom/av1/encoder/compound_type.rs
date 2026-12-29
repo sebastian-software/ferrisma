@@ -1296,11 +1296,6 @@ unsafe extern "C-unwind" fn prune_comp_eval_using_comp_avg_est_rd(
     }
     return 0 != 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_handle_inter_intra_mode"
-)]
 pub unsafe extern "C-unwind" fn av1_handle_inter_intra_mode(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
@@ -1975,8 +1970,6 @@ unsafe extern "C-unwind" fn masked_compound_type_rd(
 }
 static comp_type_rd_threshold_mul: [i32; 3] = [1, 11, 12];
 static comp_type_rd_threshold_div: [i32; 3] = [3, 16, 16];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_compound_type_rd")]
 pub unsafe extern "C-unwind" fn av1_compound_type_rd(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,

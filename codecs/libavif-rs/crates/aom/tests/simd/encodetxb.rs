@@ -20,13 +20,7 @@ use aom::simd::{
 
 use super::acm_random::ACMRandom;
 
-extern "C-unwind" {
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_nz_map_contexts_c")]
-    fn av1_get_nz_map_contexts_c(levels: *const u8, scan: *const i16, eob: i32, tx_size: u8,
-                                 tx_class: u8, coeff_contexts: *mut i8);
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_txb_init_levels_c")]
-    fn av1_txb_init_levels_c(coeff: *const i32, width: i32, height: i32, levels: *mut u8);
-}
+use aom::av1::encoder::encodetxb::{av1_get_nz_map_contexts_c, av1_txb_init_levels_c};
 
 type GetNzMapContextsFunc = unsafe extern "C-unwind" fn(*const u8, *const i16, i32, u8, u8, *mut i8);
 type TxbInitLevelsFunc = unsafe extern "C-unwind" fn(*const i32, i32, i32, *mut u8);

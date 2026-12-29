@@ -372,8 +372,6 @@ unsafe extern "C-unwind" fn read_inter_compound_mode(
     );
     return (NEAREST_NEARESTMV as i32 + mode) as PREDICTION_MODE;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_neg_deinterleave")]
 pub extern "C-unwind" fn av1_neg_deinterleave(diff: i32, ref_0: i32, max: i32) -> i32 {
     if ref_0 == 0 {
         return diff;
@@ -993,8 +991,6 @@ unsafe extern "C-unwind" fn read_filter_intra_mode_info(
         (*filter_intra_mode_info).use_filter_intra = 0 as u8;
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_read_tx_type")]
 pub unsafe extern "C-unwind" fn av1_read_tx_type(
     cm: *const AV1_COMMON,
     xd: *mut MACROBLOCKD,
@@ -2396,8 +2392,6 @@ unsafe extern "C-unwind" fn intra_copy_frame_mvs(
         h += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_read_mode_info")]
 pub unsafe extern "C-unwind" fn av1_read_mode_info(
     pbi: *mut AV1Decoder,
     dcb: *mut DecoderCodingBlock,
@@ -2420,32 +2414,4 @@ pub unsafe extern "C-unwind" fn av1_read_mode_info(
             av1_copy_frame_mvs(cm, mi, (*xd).mi_row, (*xd).mi_col, x_mis, y_mis);
         }
     };
-}
-
-#[cfg(feature = "port-test-bridges")]
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_port_aom_inline_aom_ceil_log2"
-)]
-pub unsafe extern "C-unwind" fn port_aom_inline_aom_ceil_log2(n: i32) -> i32 {
-    aom_ceil_log2(n)
-}
-
-#[cfg(feature = "port-test-bridges")]
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_port_aom_inline_av1_is_dv_valid"
-)]
-pub unsafe extern "C-unwind" fn port_aom_inline_av1_is_dv_valid(
-    dv: MV,
-    cm: *const AV1_COMMON,
-    xd: *const MACROBLOCKD,
-    mi_row: i32,
-    mi_col: i32,
-    bsize: BLOCK_SIZE,
-    mib_size_log2: i32,
-) -> i32 {
-    av1_is_dv_valid(dv, cm, xd, mi_row, mi_col, bsize, mib_size_log2)
 }

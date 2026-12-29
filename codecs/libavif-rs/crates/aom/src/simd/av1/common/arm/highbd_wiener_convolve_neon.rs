@@ -497,8 +497,6 @@ hbd_wiener_7tap_vert!(
 #[repr(C, align(16))]
 struct Aligned16<T>(T);
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_highbd_wiener_convolve_add_src_neon")]
 pub unsafe extern "C-unwind" fn av1_highbd_wiener_convolve_add_src_neon(
     src8: *const u8,
     src_stride: isize,

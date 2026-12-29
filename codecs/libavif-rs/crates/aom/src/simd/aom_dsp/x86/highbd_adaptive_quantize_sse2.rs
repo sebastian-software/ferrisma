@@ -131,8 +131,6 @@ fn highbd_calculate_dqcoeff<const LOG_SCALE: i32>(qcoeff: __m128i, dequant: __m1
     _mm_sub_epi32(_mm_xor_si128(abs_coeff, coeff_sign), coeff_sign)
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_64x64_adaptive_sse2")]
 #[target_feature(enable = "sse2")]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_64x64_adaptive_sse2(
@@ -374,8 +372,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_64x64_adaptive_sse2(
 // SAFETY: `input` points to 4 rows of 4 `i16` values separated by `stride`
 // elements and `output` points to 16 writable `tran_low_t` elements, matching
 // the C ABI of `aom_fdct4x4` in `aom_dsp_rtcd_defs.pl`.
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_fdct4x4_sse2")]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_fdct4x4_sse2(
     input: *const i16,

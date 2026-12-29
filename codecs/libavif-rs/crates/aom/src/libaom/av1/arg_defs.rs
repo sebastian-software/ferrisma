@@ -12,6 +12,8 @@
 // Ported from upstream/aom/av1/arg_defs.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+#![forbid(unsafe_code)]
+
 use crate::types::*;
 
 static mut test_decode_enum: [arg_enum_list; 4] = [
@@ -726,8 +728,6 @@ static mut color_primaries_enum: [arg_enum_list; 13] = [
         init
     },
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_g_av1_codec_arg_defs")]
 pub static mut g_av1_codec_arg_defs: av1_codec_arg_definitions_t = {
     let init = av1_codec_arg_definitions {
         help: {

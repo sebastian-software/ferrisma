@@ -3806,8 +3806,6 @@ pub unsafe extern "C-unwind" fn av1_lowbd_inv_txfm2d_add_avx2(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_inv_txfm_add_avx2")]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_inv_txfm_add_avx2(
     dqcoeff: *const i32,

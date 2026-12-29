@@ -360,8 +360,6 @@ unsafe fn highbd_fidentity4_x4_neon(in_: *const int32x4_t, out: *mut int32x4_t, 
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_4x4_neon")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_4x4_neon(mut input: *const i16, coeff: *mut i32,
                                                         mut input_stride: i32, tx_type: TX_TYPE,
                                                         bd: i32) {
@@ -723,8 +721,6 @@ unsafe fn highbd_fidentity8_xn_neon(in_: *const int32x4_t, out: *mut int32x4_t, 
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_8x8_neon")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x8_neon(mut input: *const i16, coeff: *mut i32,
                                                         mut stride: i32, tx_type: TX_TYPE,
                                                         bd: i32) {
@@ -1164,8 +1160,6 @@ unsafe fn highbd_fidentity16_xn_neon(in_: *const int32x4_t, out: *mut int32x4_t,
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_16x16_neon")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x16_neon(mut input: *const i16, coeff: *mut i32,
                                                           mut stride: i32, tx_type: TX_TYPE,
                                                           bd: i32) {
@@ -2335,8 +2329,6 @@ static row_rect_highbd_txfm32_x4_arr: [fwd_transform_1d_row_many_neon; TX_TYPES]
 // The C code calls the table entries unconditionally; a NULL entry (a
 // transform type the size does not support) would crash there and panics here.
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_16x8_neon")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x8_neon(mut input: *const i16, coeff: *mut i32,
                                                          mut stride: i32, tx_type: TX_TYPE,
                                                          bd: i32) {
@@ -2369,8 +2361,6 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x8_neon(mut input: *const i16, 
     row_txfm(buf1, coeff, bit, /*howmany=*/ 2, /*hm_stride=*/ 16, /*stride=*/ 8);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_8x16_neon")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x16_neon(mut input: *const i16, coeff: *mut i32,
                                                          mut stride: i32, tx_type: TX_TYPE,
                                                          bd: i32) {
@@ -2404,8 +2394,6 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x16_neon(mut input: *const i16, 
 }
 
 // !CONFIG_REALTIME_ONLY
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_4x16_neon")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_4x16_neon(mut input: *const i16, coeff: *mut i32,
                                                          mut stride: i32, tx_type: TX_TYPE,
                                                          bd: i32) {
@@ -2438,8 +2426,6 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_4x16_neon(mut input: *const i16, 
     row_txfm(buf1, coeff, bitrow, /*howmany=*/ 4, /*hm_stride=*/ 4, /*stride=*/ 16);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_16x4_neon")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x4_neon(mut input: *const i16, coeff: *mut i32,
                                                          mut stride: i32, tx_type: TX_TYPE,
                                                          bd: i32) {
@@ -2471,8 +2457,6 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x4_neon(mut input: *const i16, 
     row_txfm(buf0, coeff, bitrow, /*stride=*/ 4);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_16x32_neon")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x32_neon(input: *const i16, coeff: *mut i32,
                                                           stride: i32, tx_type: TX_TYPE,
                                                           bd: i32) {
@@ -2496,8 +2480,6 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x32_neon(input: *const i16, coe
     row_txfm(buf1, coeff, bitrow, /*howmany=*/ 8, /*hm_stride=*/ 16, /*stride=*/ 32);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_32x64_neon")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x64_neon(input: *const i16, coeff: *mut i32,
                                                           stride: i32, tx_type: TX_TYPE,
                                                           bd: i32) {
@@ -2527,8 +2509,6 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x64_neon(input: *const i16, coe
     store_buffer_32x32(buf1, coeff, /*stride=*/ 32);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_64x32_neon")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_64x32_neon(input: *const i16, coeff: *mut i32,
                                                           stride: i32, tx_type: TX_TYPE,
                                                           bd: i32) {
@@ -2558,8 +2538,6 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_64x32_neon(input: *const i16, coe
     store_buffer_64x32(buf1, coeff, /*stride=*/ 32);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_32x16_neon")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x16_neon(input: *const i16, coeff: *mut i32,
                                                           stride: i32, tx_type: TX_TYPE,
                                                           bd: i32) {
@@ -2584,8 +2562,6 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x16_neon(input: *const i16, coe
 }
 
 // !CONFIG_REALTIME_ONLY
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_8x32_neon")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x32_neon(input: *const i16, coeff: *mut i32,
                                                          stride: i32, tx_type: TX_TYPE,
                                                          bd: i32) {
@@ -2609,8 +2585,6 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x32_neon(input: *const i16, coef
     row_txfm(buf1, coeff, bitrow, /*howmany=*/ 8, /*hm_stride=*/ 8, /*stride=*/ 32);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_32x8_neon")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x8_neon(input: *const i16, coeff: *mut i32,
                                                          stride: i32, tx_type: TX_TYPE,
                                                          bd: i32) {
@@ -2634,8 +2608,6 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x8_neon(input: *const i16, coef
     row_txfm(buf1, coeff, bitrow, /*howmany=*/ 2, /*hm_stride=*/ 32, /*stride=*/ 8);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_4x8_neon")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_4x8_neon(mut input: *const i16, coeff: *mut i32,
                                                         mut stride: i32, tx_type: TX_TYPE,
                                                         bd: i32) {
@@ -2664,8 +2636,6 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_4x8_neon(mut input: *const i16, c
     row_txfm(buf1, coeff, bitrow, /*howmany=*/ 2, /*hm_stride=*/ 4, /*stride=*/ 8);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_8x4_neon")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x4_neon(mut input: *const i16, coeff: *mut i32,
                                                         mut stride: i32, tx_type: TX_TYPE,
                                                         bd: i32) {
@@ -2701,8 +2671,6 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x4_neon(mut input: *const i16, c
 }
 
 // !CONFIG_REALTIME_ONLY
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_16x64_neon")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x64_neon(mut input: *const i16, coeff: *mut i32,
                                                           mut stride: i32, tx_type: TX_TYPE,
                                                           bd: i32) {
@@ -2733,8 +2701,6 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x64_neon(mut input: *const i16,
     store_buffer_16x32(buf1, coeff, /*stride=*/ 32);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_64x16_neon")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_64x16_neon(mut input: *const i16, coeff: *mut i32,
                                                           mut stride: i32, tx_type: TX_TYPE,
                                                           bd: i32) {
@@ -2766,8 +2732,6 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_64x16_neon(mut input: *const i16,
     core::ptr::write_bytes(coeff.add(16 * 32), 0, 16 * 32);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_32x32_neon")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x32_neon(input: *const i16, output: *mut i32,
                                                           stride: i32, tx_type: TX_TYPE,
                                                           bd: i32) {
@@ -2791,8 +2755,6 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x32_neon(input: *const i16, out
              /*stride=*/ 32);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_64x64_neon")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_64x64_neon(input: *const i16, output: *mut i32,
                                                           stride: i32, tx_type: TX_TYPE,
                                                           bd: i32) {

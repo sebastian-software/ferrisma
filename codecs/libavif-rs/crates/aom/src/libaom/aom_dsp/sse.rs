@@ -19,8 +19,6 @@
 
 use libc::abs;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sse_c")]
 pub unsafe extern "C-unwind" fn aom_sse_c(
     mut a: *const u8,
     a_stride: i32,
@@ -46,8 +44,6 @@ pub unsafe extern "C-unwind" fn aom_sse_c(
     }
     return sse;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_sse_c")]
 pub unsafe extern "C-unwind" fn aom_highbd_sse_c(
     a8: *const u8,
     a_stride: i32,

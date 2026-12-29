@@ -77,8 +77,6 @@ unsafe extern "C-unwind" fn read_obu_header(
     }
     return AOM_CODEC_OK;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_read_obu_header")]
 pub unsafe extern "C-unwind" fn aom_read_obu_header(
     buffer: *mut u8,
     buffer_length: usize,
@@ -105,11 +103,6 @@ pub unsafe extern "C-unwind" fn aom_read_obu_header(
     }
     return parse_result;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_read_obu_header_and_size"
-)]
 pub unsafe extern "C-unwind" fn aom_read_obu_header_and_size(
     data: *const u8,
     bytes_available: usize,

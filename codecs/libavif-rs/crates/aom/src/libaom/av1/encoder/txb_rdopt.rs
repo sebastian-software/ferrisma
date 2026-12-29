@@ -1013,8 +1013,6 @@ unsafe extern "C-unwind" fn update_coeff_simple_facade(
         *si -= 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_optimize_txb")]
 pub unsafe extern "C-unwind" fn av1_optimize_txb(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
@@ -1680,8 +1678,6 @@ unsafe extern "C-unwind" fn warehouse_efficients_txb_laplacian(
     cost += av1_cost_coeffs_txb_estimate(x, plane, block, tx_size, tx_type);
     return cost;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cost_coeffs_txb")]
 pub unsafe extern "C-unwind" fn av1_cost_coeffs_txb(
     x: *const MACROBLOCK,
     plane: i32,
@@ -1771,11 +1767,6 @@ pub unsafe extern "C-unwind" fn av1_cost_coeffs_txb(
         }
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_cost_coeffs_txb_laplacian"
-)]
 pub unsafe extern "C-unwind" fn av1_cost_coeffs_txb_laplacian(
     x: *const MACROBLOCK,
     plane: i32,

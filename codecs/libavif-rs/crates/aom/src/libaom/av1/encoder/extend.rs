@@ -189,11 +189,6 @@ unsafe extern "C-unwind" fn highbd_copy_and_extend_plane(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_copy_and_extend_frame"
-)]
 pub unsafe extern "C-unwind" fn av1_copy_and_extend_frame(
     src: *const YV12_BUFFER_CONFIG,
     dst: *mut YV12_BUFFER_CONFIG,

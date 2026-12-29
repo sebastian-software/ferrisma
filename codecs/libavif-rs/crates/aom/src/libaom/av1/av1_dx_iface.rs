@@ -2596,8 +2596,6 @@ static decoder_ctrl_maps: [aom_codec_ctrl_fn_map_t; 46] = [
         init
     },
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_av1_dx_algo")]
 pub static mut aom_codec_av1_dx_algo: aom_codec_iface_t = {
     let init = aom_codec_iface {
         name: b"AOMedia Project AV1 Decoder v3.15.2\0" as *const u8 as *const core::ffi::c_char,
@@ -2632,11 +2630,6 @@ pub static mut aom_codec_av1_dx_algo: aom_codec_iface_t = {
     };
     init
 };
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_codec_av1_inspect_algo"
-)]
 pub static mut aom_codec_av1_inspect_algo: aom_codec_iface_t = {
     let init = aom_codec_iface {
         name: b"AOMedia Project AV1 Decoder Inspector v3.15.2\0" as *const u8
@@ -2672,8 +2665,6 @@ pub static mut aom_codec_av1_inspect_algo: aom_codec_iface_t = {
     };
     init
 };
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_av1_dx")]
 pub extern "C-unwind" fn aom_codec_av1_dx() -> *const aom_codec_iface_t {
     return &raw const aom_codec_av1_dx_algo;
 }

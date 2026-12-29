@@ -24,8 +24,6 @@ use crate::platform::{pthread_cond_t, pthread_condattr_t, pthread_mutex_t, pthre
 use crate::types::*;
 use libc::memcpy;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_MBs")]
 pub extern "C-unwind" fn av1_get_MBs(width: i32, height: i32) -> i32 {
     let aligned_width: i32 = width + ((1 << 3) - 1) & !((1 << 3) - 1);
     let aligned_height: i32 = height + ((1 << 3) - 1) & !((1 << 3) - 1);
@@ -35,11 +33,6 @@ pub extern "C-unwind" fn av1_get_MBs(width: i32, height: i32) -> i32 {
     let mb_rows: i32 = mi_rows + (1 << 2 >> 1) >> 2;
     return mb_rows * mb_cols;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_free_ref_frame_buffers"
-)]
 pub unsafe extern "C-unwind" fn av1_free_ref_frame_buffers(pool: *mut BufferPool) {
     let mut i: i32 = 0;
     i = 0;
@@ -165,8 +158,6 @@ unsafe extern "C-unwind" fn free_cdef_row_sync(
     aom_free(*cdef_row_mt as *mut core::ffi::c_void);
     *cdef_row_mt = 0 as *mut AV1CdefRowSync;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_free_cdef_buffers")]
 pub unsafe extern "C-unwind" fn av1_free_cdef_buffers(
     cm: *mut AV1_COMMON,
     cdef_worker: *mut *mut AV1CdefWorkerData,
@@ -428,11 +419,6 @@ unsafe extern "C-unwind" fn alloc_cdef_row_sync(
         row_idx += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_alloc_cdef_buffers"
-)]
 pub unsafe extern "C-unwind" fn av1_alloc_cdef_buffers(
     cm: *mut AV1_COMMON,
     cdef_worker: *mut *mut AV1CdefWorkerData,
@@ -595,11 +581,6 @@ pub unsafe extern "C-unwind" fn av1_alloc_cdef_buffers(
         (*cdef_info).allocated_mi_rows,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_alloc_restoration_buffers"
-)]
 pub unsafe extern "C-unwind" fn av1_alloc_restoration_buffers(
     cm: *mut AV1_COMMON,
     is_sgr_enabled: bool,
@@ -752,11 +733,6 @@ pub unsafe extern "C-unwind" fn av1_alloc_restoration_buffers(
         p += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_free_restoration_buffers"
-)]
 pub unsafe extern "C-unwind" fn av1_free_restoration_buffers(cm: *mut AV1_COMMON) {
     let mut p: i32 = 0;
     p = 0;
@@ -780,11 +756,6 @@ pub unsafe extern "C-unwind" fn av1_free_restoration_buffers(cm: *mut AV1_COMMON
     }
     aom_free_frame_buffer(&raw mut (*cm).rst_frame);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_free_above_context_buffers"
-)]
 pub unsafe extern "C-unwind" fn av1_free_above_context_buffers(
     above_contexts: *mut CommonContexts,
 ) {
@@ -834,22 +805,12 @@ pub unsafe extern "C-unwind" fn av1_free_above_context_buffers(
     (*above_contexts).num_mi_cols = 0;
     (*above_contexts).num_planes = 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_free_context_buffers"
-)]
 pub unsafe extern "C-unwind" fn av1_free_context_buffers(cm: *mut AV1_COMMON) {
     if ((*cm).mi_params.free_mi).is_some() {
         ((*cm).mi_params.free_mi).expect("non-null function pointer")(&raw mut (*cm).mi_params);
     }
     av1_free_above_context_buffers(&raw mut (*cm).above_contexts);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_alloc_above_context_buffers"
-)]
 pub unsafe extern "C-unwind" fn av1_alloc_above_context_buffers(
     above_contexts: *mut CommonContexts,
     num_tile_rows: i32,
@@ -957,11 +918,6 @@ unsafe extern "C-unwind" fn alloc_mi(mi_params: *mut CommonModeInfoParams) -> i3
     }
     return 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_alloc_context_buffers"
-)]
 pub unsafe extern "C-unwind" fn av1_alloc_context_buffers(
     cm: *mut AV1_COMMON,
     width: i32,
@@ -988,8 +944,6 @@ pub unsafe extern "C-unwind" fn av1_alloc_context_buffers(
         return 0;
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_remove_common")]
 pub unsafe extern "C-unwind" fn av1_remove_common(cm: *mut AV1_COMMON) {
     av1_free_context_buffers(cm);
     aom_free((*cm).fc as *mut core::ffi::c_void);
@@ -997,8 +951,6 @@ pub unsafe extern "C-unwind" fn av1_remove_common(cm: *mut AV1_COMMON) {
     aom_free((*cm).default_frame_context as *mut core::ffi::c_void);
     (*cm).default_frame_context = 0 as *mut FRAME_CONTEXT;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_init_mi_buffers")]
 pub unsafe extern "C-unwind" fn av1_init_mi_buffers(mi_params: *mut CommonModeInfoParams) {
     ((*mi_params).setup_mi).expect("non-null function pointer")(
         mi_params as *mut CommonModeInfoParams,

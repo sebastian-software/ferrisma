@@ -166,8 +166,6 @@ pub unsafe fn accumulate_eob256(eob256: __m256i) -> i16 {
     return _mm_extract_epi16::<1>(eob) as i16;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_quantize_b_avx2")]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_quantize_b_avx2(
     mut coeff_ptr: *const i32,
@@ -382,11 +380,6 @@ unsafe fn quantize_b_no_qmatrix_avx2(
     *eob_ptr = accumulate_eob256(v_eobmax) as u16;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_quantize_b_32x32_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_quantize_b_32x32_avx2(
     coeff_ptr: *const i32,
@@ -419,11 +412,6 @@ pub unsafe extern "C-unwind" fn aom_quantize_b_32x32_avx2(
     );
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_quantize_b_64x64_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_quantize_b_64x64_avx2(
     coeff_ptr: *const i32,

@@ -27,8 +27,6 @@ use crate::av1::common::blockd::av1_ext_tx_used;
 use crate::platform::c_assert;
 use crate::types::*;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwht4x4_c")]
 pub unsafe extern "C-unwind" fn av1_fwht4x4_c(
     input: *const i16,
     output: *mut tran_low_t,
@@ -436,8 +434,6 @@ unsafe extern "C-unwind" fn highbd_fwd_txfm_64x64(
         bd,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm(
     src_diff: *const i16,
     coeff: *mut tran_low_t,
@@ -455,8 +451,6 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm(
         av1_highbd_fwd_txfm(src_diff, coeff, diff_stride, txfm_param);
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_lowbd_fwd_txfm_c")]
 pub unsafe extern "C-unwind" fn av1_lowbd_fwd_txfm_c(
     src_diff: *const i16,
     coeff: *mut tran_low_t,
@@ -465,8 +459,6 @@ pub unsafe extern "C-unwind" fn av1_lowbd_fwd_txfm_c(
 ) {
     av1_highbd_fwd_txfm(src_diff, coeff, diff_stride, txfm_param);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_highbd_fwd_txfm")]
 pub unsafe extern "C-unwind" fn av1_highbd_fwd_txfm(
     src_diff: *const i16,
     coeff: *mut tran_low_t,
@@ -618,8 +610,6 @@ unsafe extern "C-unwind" fn wht_fwd_txfm(
         }
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_quick_txfm")]
 pub unsafe extern "C-unwind" fn av1_quick_txfm(
     use_hadamard: i32,
     tx_size: TX_SIZE,

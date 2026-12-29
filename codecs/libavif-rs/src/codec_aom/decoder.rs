@@ -5,17 +5,12 @@
 
 //! The decoder of libaom.
 
-use core::mem;
-use core::ptr::{self, NonNull};
-
-use aom::raw::{
-    aom_codec_av1_dx, aom_codec_dec_cfg_t, aom_codec_dec_init_ver, aom_codec_decode,
-    aom_codec_get_frame, aom_codec_iter_t, aom_image_t, AOM_CODEC_MEM_ERROR, AOM_CR_STUDIO_RANGE,
-    AOM_DECODER_ABI_VERSION, AOM_IMG_FMT_HIGHBITDEPTH, AOM_IMG_FMT_I420, AOM_IMG_FMT_I422,
-    AOM_IMG_FMT_I444,
+use aom::{
+    ColorRange, DecodeConfig, Decoder, DecoderControl, ErrorCode, Picture,
+    PixelFormat as AomPixelFormat,
 };
 
-use super::{controls, Context, Failure};
+use super::Failure;
 use crate::boxes::Nclx;
 use crate::codec::{CodecImage, CodecPlane, DecodeError, Layers, Limits, Resource, SampleDecoder};
 use crate::colr::{ColorPrimaries, MatrixCoefficients, TransferCharacteristics, YuvRange};
@@ -23,73 +18,54 @@ use crate::diag::Diagnostics;
 use crate::image::{ChromaSamplePosition, Header, PixelFormat};
 use crate::input::Sample;
 
-controls! {
-    AOMD_SET_FRAME_SIZE_LIMIT
-    AV1D_SET_OPERATING_POINT
-    AV1D_SET_OUTPUT_ALL_LAYERS
-}
-
 pub(crate) struct AomDecoder {
     layers: Layers,
-    session: Option<Session>,
+    decoder: Option<Decoder>,
     missing_resource: Option<Resource>,
-}
-
-struct Session {
-    context: Context,
-    /// The position in the images of the last sample
-    position: aom_codec_iter_t,
 }
 
 impl AomDecoder {
     pub fn new(layers: Layers) -> Self {
         Self {
             layers,
-            session: None,
+            decoder: None,
             missing_resource: None,
         }
     }
 
     /// Returns `Err(None)` if there is no other image, but also no error of libaom.
-    ///
-    /// # Safety
-    ///
-    /// The data of the sample must be valid as long as the decoder.
-    unsafe fn next_image(
+    fn next_image(
         &mut self,
         sample: &Sample,
         limits: &Limits,
-    ) -> Result<&aom_image_t, Option<Failure>> {
-        let session = match &mut self.session {
-            Some(session) => session,
-            None => self.session.insert(Session::open(self.layers, limits)?),
+    ) -> Result<CodecImage, Option<Failure>> {
+        let decoder = match &mut self.decoder {
+            Some(decoder) => decoder,
+            None => self.decoder.insert(open_decoder(self.layers, limits)?),
         };
         // The last sample can have more images than those that the caller got.
         let mut spatial_id = None;
         let mut is_decoded = false;
-        let image = loop {
-            match session.get_image() {
-                Some(image) => {
-                    // SAFETY: the image is valid until the context decodes another sample or
-                    // returns the next image.
-                    let image_id = unsafe { image.as_ref() }.spatial_id;
+        loop {
+            match decoder.next_picture() {
+                Some(picture) => {
+                    let image_id = picture.spatial_id();
                     if spatial_id.is_none_or(|id| i32::from(id) == image_id) {
-                        break image;
+                        return codec_image(&picture).ok_or(None);
                     }
                 }
                 // C returns the last image again if it is for alpha. But libaom may have used
                 // its memory for another image that is not shown, or may have freed it.
                 None if is_decoded => return Err(None),
                 None => {
-                    // SAFETY: the caller guarantees it.
-                    unsafe { session.decode(sample.data.as_slice())? };
+                    decoder
+                        .decode(sample.data.as_slice())
+                        .map_err(|err| Some(Failure::new("aom_codec_decode()", err)))?;
                     spatial_id = sample.spatial_id;
                     is_decoded = true;
                 }
             }
-        };
-        // SAFETY: as above. The result borrows the decoder.
-        Ok(unsafe { image.as_ref() })
+        }
     }
 }
 
@@ -101,10 +77,8 @@ impl SampleDecoder for AomDecoder {
         diag: &mut Diagnostics,
     ) -> Result<CodecImage, DecodeError> {
         self.missing_resource = None;
-        // SAFETY: the caller guarantees it.
-        let result = unsafe { self.next_image(sample, limits) };
-        let failure = match result {
-            Ok(image) => return codec_image(image).ok_or(DecodeError::Failed),
+        let failure = match self.next_image(sample, limits) {
+            Ok(image) => return Ok(image),
             Err(failure) => failure,
         };
         if let Some(failure) = failure {
@@ -120,7 +94,7 @@ impl SampleDecoder for AomDecoder {
 }
 
 fn missing(failure: &Failure) -> Option<Resource> {
-    if failure.code == AOM_CODEC_MEM_ERROR {
+    if failure.code == ErrorCode::OutOfMemory {
         Some(Resource::Memory)
     } else if failure.message.ends_with("thread creation failed") {
         // libaom has no code for this error.
@@ -130,86 +104,59 @@ fn missing(failure: &Failure) -> Option<Resource> {
     }
 }
 
-impl Session {
-    fn open(layers: Layers, limits: &Limits) -> Result<Self, Failure> {
-        let configuration = aom_codec_dec_cfg_t {
-            threads: limits.max_threads as u32,
-            w: 0,
-            h: 0,
-            allow_lowbitdepth: 1,
-        };
-        // SAFETY: zeros are valid for a context without a codec, and libaom initializes it. It
-        // copies the configuration.
-        let mut context = unsafe {
-            let mut context = mem::zeroed();
-            let interface = aom_codec_av1_dx();
-            let version = AOM_DECODER_ABI_VERSION;
-            match aom_codec_dec_init_ver(&mut context, interface, &configuration, 0, version) {
-                0 => Context(context),
-                _ => return Err(Failure::new("aom_codec_dec_init()", &context)),
-            }
-        };
-        if limits.size_limit != 0 {
-            context.set(AOMD_SET_FRAME_SIZE_LIMIT, limits.size_limit as i32)?;
-        }
-        context.set(AV1D_SET_OUTPUT_ALL_LAYERS, layers.all.into())?;
-        context.set(AV1D_SET_OPERATING_POINT, layers.operating_point.into())?;
-        Ok(Self {
-            context,
-            position: ptr::null(),
-        })
+fn open_decoder(layers: Layers, limits: &Limits) -> Result<Decoder, Failure> {
+    let mut decoder = Decoder::open(DecodeConfig {
+        threads: limits.max_threads as u32,
+        allow_lowbitdepth: true,
+    })
+    .map_err(|err| Failure::new("aom_codec_dec_init()", err))?;
+    if limits.size_limit != 0 {
+        decoder
+            .set_control(DecoderControl::FrameSizeLimit(limits.size_limit))
+            .map_err(|err| Failure::new("aom_codec_control(AOMD_SET_FRAME_SIZE_LIMIT)", err))?;
     }
-
-    /// # Safety
-    ///
-    /// The data must be valid as long as the context.
-    unsafe fn decode(&mut self, data: &[u8]) -> Result<(), Failure> {
-        self.position = ptr::null();
-        let context = &mut self.context.0;
-        // SAFETY: the context is valid. The caller guarantees the rest.
-        let result =
-            unsafe { aom_codec_decode(context, data.as_ptr(), data.len(), ptr::null_mut()) };
-        self.context.check("aom_codec_decode()", result)
-    }
-
-    /// The next image of the last sample. It is valid until the next call of a function, but
-    /// its planes are valid until the context decodes another sample or is dropped.
-    fn get_image(&mut self) -> Option<NonNull<aom_image_t>> {
-        // SAFETY: the context is valid, and the position belongs to its last sample.
-        NonNull::new(unsafe { aom_codec_get_frame(&mut self.context.0, &mut self.position) })
-    }
+    decoder
+        .set_control(DecoderControl::OutputAllLayers(layers.all))
+        .map_err(|err| Failure::new("aom_codec_control(AV1D_SET_OUTPUT_ALL_LAYERS)", err))?;
+    decoder
+        .set_control(DecoderControl::OperatingPoint(
+            layers.operating_point.into(),
+        ))
+        .map_err(|err| Failure::new("aom_codec_control(AV1D_SET_OPERATING_POINT)", err))?;
+    Ok(decoder)
 }
 
 /// `None` if AV1 does not have the format.
-fn codec_image(image: &aom_image_t) -> Option<CodecImage> {
-    let format = match image.fmt & !AOM_IMG_FMT_HIGHBITDEPTH {
-        AOM_IMG_FMT_I420 if image.monochrome != 0 => PixelFormat::Yuv400,
-        AOM_IMG_FMT_I420 => PixelFormat::Yuv420,
-        AOM_IMG_FMT_I422 => PixelFormat::Yuv422,
-        AOM_IMG_FMT_I444 => PixelFormat::Yuv444,
-        _ => return None,
+fn codec_image(picture: &Picture<'_>) -> Option<CodecImage> {
+    let format = match picture.format()? {
+        AomPixelFormat::I400 => PixelFormat::Yuv400,
+        AomPixelFormat::I420 => PixelFormat::Yuv420,
+        AomPixelFormat::I422 => PixelFormat::Yuv422,
+        AomPixelFormat::I444 => PixelFormat::Yuv444,
     };
+    let color = picture.color();
     let plane = |index: usize| {
+        let p = picture.plane(index)?;
         Some(CodecPlane {
-            data: NonNull::new(image.planes[index])?,
-            row_bytes: image.stride[index] as u32,
+            data: p.data,
+            row_bytes: p.stride as u32,
         })
     };
     Some(CodecImage {
         header: Header {
-            width: image.d_w,
-            height: image.d_h,
-            depth: image.bit_depth,
+            width: picture.width(),
+            height: picture.height(),
+            depth: picture.bit_depth(),
             format,
-            chroma_sample_position: ChromaSamplePosition::from_code(image.csp),
+            chroma_sample_position: ChromaSamplePosition::from_code(color.chroma_sample_position),
             is_premultiplied: false,
             color: Nclx {
-                primaries: ColorPrimaries(image.cp as u16),
-                transfer: TransferCharacteristics(image.tc as u16),
-                matrix: MatrixCoefficients(image.mc as u16),
-                range: match image.range {
-                    AOM_CR_STUDIO_RANGE => YuvRange::Limited,
-                    _ => YuvRange::Full,
+                primaries: ColorPrimaries(color.primaries),
+                transfer: TransferCharacteristics(color.transfer),
+                matrix: MatrixCoefficients(color.matrix),
+                range: match color.range {
+                    ColorRange::Studio => YuvRange::Limited,
+                    ColorRange::Full => YuvRange::Full,
                 },
             },
         },
@@ -229,13 +176,13 @@ mod tests {
     #[test]
     fn libaom_can_lack_memory_or_threads() {
         for (code, detail, resource) in [
-            (AOM_CODEC_MEM_ERROR, "Failed", Some(Resource::Memory)),
+            (ErrorCode::OutOfMemory, "Failed", Some(Resource::Memory)),
             (
-                1,
+                ErrorCode::Unspecified,
                 "Tile decoder thread creation failed",
                 Some(Resource::Threads),
             ),
-            (1, "Failed", None),
+            (ErrorCode::Unspecified, "Failed", None),
         ] {
             let message = format!("aom_codec_decode() failed: Unspecified: {detail}");
             assert_eq!(missing(&Failure { code, message }), resource);

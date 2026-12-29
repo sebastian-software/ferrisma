@@ -12,11 +12,6 @@
 // Ported from upstream/aom/aom_dsp/sum_squares.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_sum_squares_2d_i16_c"
-)]
 pub unsafe extern "C-unwind" fn aom_sum_squares_2d_i16_c(
     mut src: *const i16,
     src_stride: i32,
@@ -39,8 +34,6 @@ pub unsafe extern "C-unwind" fn aom_sum_squares_2d_i16_c(
     }
     return ss;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sum_squares_i16_c")]
 pub unsafe extern "C-unwind" fn aom_sum_squares_i16_c(mut src: *const i16, mut n: u32) -> u64 {
     let mut ss: u64 = 0 as u64;
     loop {
@@ -55,8 +48,6 @@ pub unsafe extern "C-unwind" fn aom_sum_squares_i16_c(mut src: *const i16, mut n
     }
     return ss;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_var_2d_u8_c")]
 pub unsafe extern "C-unwind" fn aom_var_2d_u8_c(
     mut src: *mut u8,
     src_stride: i32,
@@ -81,8 +72,6 @@ pub unsafe extern "C-unwind" fn aom_var_2d_u8_c(
     }
     return ss.wrapping_sub(s.wrapping_mul(s).wrapping_div((width * height) as u64));
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_var_2d_u16_c")]
 pub unsafe extern "C-unwind" fn aom_var_2d_u16_c(
     src: *mut u8,
     src_stride: i32,
@@ -108,8 +97,6 @@ pub unsafe extern "C-unwind" fn aom_var_2d_u16_c(
     }
     return ss.wrapping_sub(s.wrapping_mul(s).wrapping_div((width * height) as u64));
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_sum_sse_2d_i16_c")]
 pub unsafe extern "C-unwind" fn aom_sum_sse_2d_i16_c(
     src: *const i16,
     src_stride: i32,

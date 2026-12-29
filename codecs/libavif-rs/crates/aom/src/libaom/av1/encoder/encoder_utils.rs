@@ -1358,8 +1358,6 @@ unsafe extern "C-unwind" fn get_gfu_boost_from_r0_lap(
 }
 pub const MIN_BOOST_COMBINE_FACTOR: f64 = 4.0f64;
 pub const MAX_BOOST_COMBINE_FACTOR: f64 = 12.0f64;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_default_tx_type_probs")]
 pub static default_tx_type_probs: [[[i32; 16]; 19]; 7] = [
     [
         [221, 189, 214, 292, 0, 0, 0, 0, 0, 2, 38, 68, 0, 0, 0, 0],
@@ -1655,8 +1653,6 @@ pub static default_tx_type_probs: [[[i32; 16]; 19]; 7] = [
         [1024, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     ],
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_default_obmc_probs")]
 pub static default_obmc_probs: [[i32; 22]; 7] = [
     [
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -1680,14 +1676,7 @@ pub static default_obmc_probs: [[i32; 22]; 7] = [
         0, 0, 0, 103, 89, 89, 89, 62, 63, 76, 34, 35, 32, 19, 16, 16, 0, 0, 49, 55, 29, 19,
     ],
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_default_warped_probs")]
 pub static default_warped_probs: [i32; 7] = [64, 64, 64, 64, 64, 64, 64];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_default_switchable_interp_probs"
-)]
 pub static default_switchable_interp_probs: [[[i32; 3]; 16]; 7] = [
     [
         [512, 512, 512],
@@ -1904,8 +1893,6 @@ unsafe extern "C-unwind" fn configure_static_seg_features(cpi: *mut AV1_COMP) {
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_apply_roi_map")]
 pub unsafe extern "C-unwind" fn av1_apply_roi_map(cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let seg: *mut segmentation = &raw mut (*cm).seg;
@@ -2052,8 +2039,6 @@ pub unsafe extern "C-unwind" fn av1_apply_roi_map(cpi: *mut AV1_COMP) {
         (*roi).enabled = 0 as u8;
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_apply_active_map")]
 pub unsafe extern "C-unwind" fn av1_apply_active_map(cpi: *mut AV1_COMP) {
     let seg: *mut segmentation = &raw mut (*cpi).common.seg;
     let seg_map: *mut u8 = (*cpi).enc_seg.map as *mut u8;
@@ -2266,11 +2251,6 @@ unsafe extern "C-unwind" fn process_tpl_stats_frame(cpi: *mut AV1_COMP) {
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_set_size_dependent_vars"
-)]
 pub unsafe extern "C-unwind" fn av1_set_size_dependent_vars(
     cpi: *mut AV1_COMP,
     q: *mut i32,
@@ -2410,11 +2390,6 @@ unsafe extern "C-unwind" fn reset_film_grain_chroma_params(pars: *mut aom_film_g
         ::core::mem::size_of::<[i32; 25]>() as usize,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_update_film_grain_parameters_seq"
-)]
 pub unsafe extern "C-unwind" fn av1_update_film_grain_parameters_seq(
     ppi: *mut AV1_PRIMARY,
     oxcf: *const AV1EncoderConfig,
@@ -2430,11 +2405,6 @@ pub unsafe extern "C-unwind" fn av1_update_film_grain_parameters_seq(
         (*seq_params).film_grain_params_present = ((*oxcf).noise_level > 0 as f32) as i32 as u8;
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_update_film_grain_parameters"
-)]
 pub unsafe extern "C-unwind" fn av1_update_film_grain_parameters(
     cpi: *mut AV1_COMP,
     oxcf: *const AV1EncoderConfig,
@@ -2511,8 +2481,6 @@ pub unsafe extern "C-unwind" fn av1_update_film_grain_parameters(
         );
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_scale_references")]
 pub unsafe extern "C-unwind" fn av1_scale_references(
     cpi: *mut AV1_COMP,
     filter: InterpFilter,
@@ -2717,8 +2685,6 @@ pub unsafe extern "C-unwind" fn av1_scale_references(
         ref_frame += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_select_sb_size")]
 pub unsafe extern "C-unwind" fn av1_select_sb_size(
     oxcf: *const AV1EncoderConfig,
     width: i32,
@@ -2811,8 +2777,6 @@ pub unsafe extern "C-unwind" fn av1_select_sb_size(
     }
     return BLOCK_128X128;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_setup_frame")]
 pub unsafe extern "C-unwind" fn av1_setup_frame(cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     if frame_is_intra_only(cm) != 0
@@ -2865,11 +2829,6 @@ unsafe extern "C-unwind" fn get_interp_filter_selected(
     }
     return (*buf).interp_filter_selected[ifilter as usize];
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_setup_interp_filter_search_mask"
-)]
 pub unsafe extern "C-unwind" fn av1_setup_interp_filter_search_mask(cpi: *mut AV1_COMP) -> u16 {
     let cm: *const AV1_COMMON = &raw mut (*cpi).common;
     let mut ref_total: [i32; 8] = [0; 8];
@@ -3007,11 +2966,6 @@ unsafe extern "C-unwind" fn set_encoding_params_for_screen_content(cpi: *mut AV1
     (*cpi).sf.part_sf.partition_search_type = FIXED_PARTITION as i32 as PARTITION_SEARCH_TYPE;
     (*cpi).sf.part_sf.fixed_partition_size = BLOCK_32X32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_determine_sc_tools_with_encoding"
-)]
 pub unsafe extern "C-unwind" fn av1_determine_sc_tools_with_encoding(
     cpi: *mut AV1_COMP,
     q_orig: i32,
@@ -3163,11 +3117,6 @@ unsafe extern "C-unwind" fn fix_interp_filter(
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_finalize_encoded_frame"
-)]
 pub unsafe extern "C-unwind" fn av1_finalize_encoded_frame(cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let current_frame: *mut CurrentFrame = &raw mut (*cm).current_frame;
@@ -3227,8 +3176,6 @@ pub unsafe extern "C-unwind" fn av1_finalize_encoded_frame(cpi: *mut AV1_COMP) {
         fix_interp_filter(&raw mut (*cm).features.interp_filter, (*cpi).td.counts);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_is_integer_mv")]
 pub unsafe extern "C-unwind" fn av1_is_integer_mv(
     cur_picture: *const YV12_BUFFER_CONFIG,
     last_picture: *const YV12_BUFFER_CONFIG,
@@ -3344,11 +3291,6 @@ pub unsafe extern "C-unwind" fn av1_is_integer_mv(
     }
     return 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_set_mb_ssim_rdmult_scaling"
-)]
 pub unsafe extern "C-unwind" fn av1_set_mb_ssim_rdmult_scaling(cpi: *mut AV1_COMP) {
     let mi_params: *const CommonModeInfoParams = &raw mut (*cpi).common.mi_params;
     let xd: *const MACROBLOCKD = &raw mut (*cpi).td.mb.e_mbd;
@@ -3433,11 +3375,6 @@ unsafe extern "C-unwind" fn save_extra_coding_context(cpi: *mut AV1_COMP) {
     (*cc).frame_number = (*cpi).common.current_frame.frame_number;
     (*cc).frame_index_set = (*cpi).frame_index_set;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_save_all_coding_context"
-)]
 pub unsafe extern "C-unwind" fn av1_save_all_coding_context(cpi: *mut AV1_COMP) {
     save_extra_coding_context(cpi);
     if frame_is_intra_only(&raw mut (*cpi).common) == 0 {

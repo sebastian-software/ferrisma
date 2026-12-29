@@ -1943,11 +1943,6 @@ static av1_default_mode_order: [THR_MODES; 169] = [
     THR_D113_PRED as i32 as THR_MODES,
     THR_D45_PRED as i32 as THR_MODES,
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_inter_mode_data_init"
-)]
 pub unsafe extern "C-unwind" fn av1_inter_mode_data_init(tile_data: *mut TileDataEnc) {
     let mut i: i32 = 0;
     while i < BLOCK_SIZES_ALL as i32 {
@@ -2005,11 +2000,6 @@ unsafe extern "C-unwind" fn get_est_rate_dist(
     }
     return 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_inter_mode_data_fit"
-)]
 pub unsafe extern "C-unwind" fn av1_inter_mode_data_fit(tile_data: *mut TileDataEnc, rdmult: i32) {
     let mut bsize: i32 = 0;
     while bsize < BLOCK_SIZES_ALL as i32 {
@@ -2169,11 +2159,6 @@ unsafe extern "C-unwind" fn init_comp_avg_est_rd(
         j += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_horver_correlation_full_c"
-)]
 pub unsafe extern "C-unwind" fn av1_get_horver_correlation_full_c(
     diff: *const i16,
     stride: i32,
@@ -2454,8 +2439,6 @@ unsafe extern "C-unwind" fn get_sse(
     total_sse <<= 4;
     return total_sse;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_block_error_c")]
 pub unsafe extern "C-unwind" fn av1_block_error_c(
     coeff: *const tran_low_t,
     dqcoeff: *const tran_low_t,
@@ -2475,8 +2458,6 @@ pub unsafe extern "C-unwind" fn av1_block_error_c(
     *ssz = sqcoeff;
     return error;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_block_error_lp_c")]
 pub unsafe extern "C-unwind" fn av1_block_error_lp_c(
     coeff: *const i16,
     dqcoeff: *const i16,
@@ -2491,11 +2472,6 @@ pub unsafe extern "C-unwind" fn av1_block_error_lp_c(
     }
     return error;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_block_error_c"
-)]
 pub unsafe extern "C-unwind" fn av1_highbd_block_error_c(
     coeff: *const tran_low_t,
     dqcoeff: *const tran_low_t,
@@ -6416,11 +6392,6 @@ unsafe extern "C-unwind" fn rd_pick_intrabc_mode_sb(
     );
     return best_rd;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_rd_pick_intra_mode_sb"
-)]
 pub unsafe extern "C-unwind" fn av1_rd_pick_intra_mode_sb(
     cpi: *const AV1_COMP,
     x: *mut macroblock,
@@ -9995,11 +9966,6 @@ unsafe extern "C-unwind" fn get_block_temp_var(
     }
     return is_low_temp_var;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_rd_pick_inter_mode"
-)]
 pub unsafe extern "C-unwind" fn av1_rd_pick_inter_mode(
     cpi: *mut AV1_COMP,
     tile_data: *mut TileDataEnc,
@@ -12062,11 +12028,6 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_inter_mode(
         av1_restore_uv_color_map(cpi, x);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_rd_pick_inter_mode_sb_seg_skip"
-)]
 pub unsafe extern "C-unwind" fn av1_rd_pick_inter_mode_sb_seg_skip(
     cpi: *const AV1_COMP,
     tile_data: *mut TileDataEnc,

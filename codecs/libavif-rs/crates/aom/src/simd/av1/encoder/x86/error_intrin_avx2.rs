@@ -126,8 +126,6 @@ unsafe fn av1_block_error_block_size64_avx2(mut coeff: *const i16, mut dqcoeff: 
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_block_error_lp_avx2")]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_block_error_lp_avx2(coeff: *const i16, dqcoeff: *const i16,
                                                          block_size: isize) -> i64 {
@@ -156,8 +154,6 @@ pub unsafe extern "C-unwind" fn av1_block_error_lp_avx2(coeff: *const i16, dqcoe
     sse
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_block_error_avx2")]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_block_error_avx2(coeff: *const tran_low_t,
                                                       dqcoeff: *const tran_low_t,

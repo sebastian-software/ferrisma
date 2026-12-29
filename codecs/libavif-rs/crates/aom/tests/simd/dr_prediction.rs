@@ -10,18 +10,7 @@
 #![cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 use super::acm_random::ACMRandom;
 
-extern "C-unwind" {
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_dr_prediction_z1_c")]
-    fn av1_highbd_dr_prediction_z1_c(dst: *mut u16, stride: isize, bw: i32, bh: i32, above: *const u16,
-                                     left: *const u16, upsample_above: i32, dx: i32, dy: i32, bd: i32);
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_dr_prediction_z2_c")]
-    fn av1_highbd_dr_prediction_z2_c(dst: *mut u16, stride: isize, bw: i32, bh: i32, above: *const u16,
-                                     left: *const u16, upsample_above: i32, upsample_left: i32, dx: i32,
-                                     dy: i32, bd: i32);
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_highbd_dr_prediction_z3_c")]
-    fn av1_highbd_dr_prediction_z3_c(dst: *mut u16, stride: isize, bw: i32, bh: i32, above: *const u16,
-                                     left: *const u16, upsample_left: i32, dx: i32, dy: i32, bd: i32);
-}
+use aom::av1::common::reconintra::{av1_highbd_dr_prediction_z1_c, av1_highbd_dr_prediction_z2_c, av1_highbd_dr_prediction_z3_c};
 
 type Z1Hbd = unsafe extern "C-unwind" fn(*mut u16, isize, i32, i32, *const u16, *const u16, i32, i32, i32, i32);
 type Z2Hbd =
@@ -299,18 +288,7 @@ mod lowbd {
         av1_dr_prediction_z1_sse4_1, av1_dr_prediction_z2_sse4_1, av1_dr_prediction_z3_sse4_1,
     };
 
-    extern "C-unwind" {
-        #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_dr_prediction_z1_c")]
-        fn av1_dr_prediction_z1_c(dst: *mut u8, stride: isize, bw: i32, bh: i32, above: *const u8,
-                                  left: *const u8, upsample_above: i32, dx: i32, dy: i32);
-        #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_dr_prediction_z2_c")]
-        fn av1_dr_prediction_z2_c(dst: *mut u8, stride: isize, bw: i32, bh: i32, above: *const u8,
-                                  left: *const u8, upsample_above: i32, upsample_left: i32, dx: i32,
-                                  dy: i32);
-        #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_dr_prediction_z3_c")]
-        fn av1_dr_prediction_z3_c(dst: *mut u8, stride: isize, bw: i32, bh: i32, above: *const u8,
-                                  left: *const u8, upsample_left: i32, dx: i32, dy: i32);
-    }
+    use aom::av1::common::reconintra::{av1_dr_prediction_z1_c, av1_dr_prediction_z2_c, av1_dr_prediction_z3_c};
 
     type Z1Lbd = unsafe extern "C-unwind" fn(*mut u8, isize, i32, i32, *const u8, *const u8, i32, i32, i32);
     type Z2Lbd =

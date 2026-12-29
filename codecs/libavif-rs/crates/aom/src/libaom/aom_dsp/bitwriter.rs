@@ -20,16 +20,12 @@ use crate::aom_dsp::prob::update_cdf;
 use crate::types::*;
 use libc::memcpy;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_start_encode")]
 pub unsafe extern "C-unwind" fn aom_start_encode(w: *mut aom_writer, source: *mut u8, size: usize) {
     (*w).buffer = source;
     (*w).size = size;
     (*w).pos = 0 as u32;
     od_ec_enc_init(&raw mut (*w).ec, 62025 as u32);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_stop_encode")]
 pub unsafe extern "C-unwind" fn aom_stop_encode(w: *mut aom_writer) -> i32 {
     let mut nb_bits: i32 = 0;
     let mut bytes: u32 = 0;
@@ -49,8 +45,6 @@ pub unsafe extern "C-unwind" fn aom_stop_encode(w: *mut aom_writer) -> i32 {
     od_ec_enc_clear(&raw mut (*w).ec);
     return nb_bits;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_tell_size")]
 pub unsafe extern "C-unwind" fn aom_tell_size(w: *mut aom_writer) -> i32 {
     let nb_bits: i32 = od_ec_enc_tell(&raw mut (*w).ec) as i32;
     return nb_bits;

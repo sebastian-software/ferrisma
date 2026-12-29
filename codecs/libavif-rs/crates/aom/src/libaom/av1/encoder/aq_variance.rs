@@ -40,8 +40,6 @@ static deltaq_rate_ratio: [f64; 8] = [
 pub const ENERGY_MIN: i32 = -4;
 pub const ENERGY_MAX: i32 = 1;
 static segment_id: [i32; 6] = [0, 1, 1, 2, 3, 4];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_vaq_frame_setup")]
 pub unsafe extern "C-unwind" fn av1_vaq_frame_setup(cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let refresh_frame: *const RefreshFrameInfo = &raw mut (*cpi).refresh_frame;
@@ -100,8 +98,6 @@ pub unsafe extern "C-unwind" fn av1_vaq_frame_setup(cpi: *mut AV1_COMP) {
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_log_block_avg")]
 pub unsafe extern "C-unwind" fn av1_log_block_avg(
     cpi: *const AV1_COMP,
     x: *const MACROBLOCK,
@@ -158,11 +154,6 @@ unsafe extern "C-unwind" fn log_block_wavelet_energy(x: *const MACROBLOCK, bs: B
     let haar_sad: u32 = haar_ac_energy(x, bs);
     return log1p(haar_sad as f64);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_block_wavelet_energy_level"
-)]
 pub unsafe extern "C-unwind" fn av1_block_wavelet_energy_level(
     cpi: *const AV1_COMP,
     x: *const MACROBLOCK,
@@ -178,11 +169,6 @@ pub unsafe extern "C-unwind" fn av1_block_wavelet_energy_level(
     energy = log_block_wavelet_energy(x, bs) - energy_midpoint;
     return clamp(round(energy) as i32, ENERGY_MIN, ENERGY_MAX);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_compute_q_from_energy_level_deltaq_mode"
-)]
 pub unsafe extern "C-unwind" fn av1_compute_q_from_energy_level_deltaq_mode(
     cpi: *const AV1_COMP,
     block_var_level: i32,
@@ -221,11 +207,6 @@ unsafe extern "C-unwind" fn comp_unsigned_int(
     let arg2: u32 = *(b as *const u32);
     return (arg1 > arg2) as i32 - (arg1 < arg2) as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_variance_boost_block_variance"
-)]
 pub unsafe extern "C-unwind" fn av1_get_variance_boost_block_variance(
     cpi: *const AV1_COMP,
     x: *const MACROBLOCK,
@@ -302,8 +283,6 @@ pub const SUBBLOCK_SIZE: i32 = 8;
 pub const SUBBLOCKS_IN_SB_DIM: i32 = SUPERBLOCK_SIZE / SUBBLOCK_SIZE;
 pub const SUBBLOCKS_IN_SB: i32 = SUBBLOCKS_IN_SB_DIM * SUBBLOCKS_IN_SB_DIM;
 pub const SUBBLOCKS_IN_OCTILE: i32 = SUBBLOCKS_IN_SB / 8;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_log_block_var")]
 pub unsafe extern "C-unwind" fn av1_log_block_var(
     cpi: *const AV1_COMP,
     x: *const MACROBLOCK,

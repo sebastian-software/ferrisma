@@ -12,8 +12,6 @@
 // Ported from upstream/aom/aom_dsp/subtract.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_subtract_block_c")]
 pub unsafe extern "C-unwind" fn aom_subtract_block_c(
     rows: i32,
     cols: i32,
@@ -40,11 +38,6 @@ pub unsafe extern "C-unwind" fn aom_subtract_block_c(
         r += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_subtract_block_c"
-)]
 pub unsafe extern "C-unwind" fn aom_highbd_subtract_block_c(
     rows: i32,
     cols: i32,

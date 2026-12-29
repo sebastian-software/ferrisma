@@ -177,8 +177,6 @@ unsafe fn highbd_dc_load_partial_sum_64(left: *const u16) -> uint16x8_t {
 // #define HIGHBD_DC_PREDICTOR(w, h, shift)
 macro_rules! highbd_dc_predictor {
     ($name:ident, $load_w:ident, $load_h:ident, $store:ident, $h:literal, $shift:literal) => {
-        #[cfg_attr(feature = "c-abi", no_mangle)]
-        #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name)))]
         pub unsafe extern "C-unwind" fn $name(
             dst: *mut u16,
             stride: isize,
@@ -195,8 +193,6 @@ macro_rules! highbd_dc_predictor {
     };
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_predictor_4x4_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_4x4_neon(
     dst: *mut u16,
     stride: isize,
@@ -241,8 +237,6 @@ fn highbd_dc_predictor_rect(bw: i32, bh: i32, sum: i32, shift1: i32, multiplier:
 macro_rules! highbd_dc_predictor_rect {
     ($name:ident, $load_w:ident, $load_h:ident, $store:ident, $dup:ident, $w:literal, $h:literal,
      $shift:literal, $mult:ident) => {
-        #[cfg_attr(feature = "c-abi", no_mangle)]
-        #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name)))]
         pub unsafe extern "C-unwind" fn $name(
             dst: *mut u16,
             stride: isize,
@@ -281,8 +275,6 @@ highbd_dc_predictor_rect!(aom_highbd_dc_predictor_64x32_neon, highbd_dc_load_par
 // #define HIGHBD_DC_PREDICTOR_128(w, h, q)
 macro_rules! highbd_dc_predictor_128 {
     ($name:ident, $store:ident, $dup:ident, $h:literal) => {
-        #[cfg_attr(feature = "c-abi", no_mangle)]
-        #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name)))]
         pub unsafe extern "C-unwind" fn $name(
             dst: *mut u16,
             stride: isize,
@@ -348,8 +340,6 @@ unsafe fn highbd_dc_load_sum_64(left: *const u16) -> uint32x4_t {
 // #define DC_PREDICTOR_LEFT(w, h, shift, q)
 macro_rules! dc_predictor_left {
     ($name:ident, $load_h:ident, $store:ident, $dup_lane:ident, $h:literal, $shift:literal) => {
-        #[cfg_attr(feature = "c-abi", no_mangle)]
-        #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name)))]
         pub unsafe extern "C-unwind" fn $name(
             dst: *mut u16,
             stride: isize,
@@ -390,8 +380,6 @@ dc_predictor_left!(aom_highbd_dc_left_predictor_64x64_neon, highbd_dc_load_sum_6
 // #define DC_PREDICTOR_TOP(w, h, shift, q)
 macro_rules! dc_predictor_top {
     ($name:ident, $load_w:ident, $store:ident, $dup_lane:ident, $h:literal, $shift:literal) => {
-        #[cfg_attr(feature = "c-abi", no_mangle)]
-        #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name)))]
         pub unsafe extern "C-unwind" fn $name(
             dst: *mut u16,
             stride: isize,
@@ -432,8 +420,6 @@ dc_predictor_top!(aom_highbd_dc_top_predictor_64x64_neon, highbd_dc_load_sum_64,
 // #define HIGHBD_V_NXM(W, H)
 macro_rules! highbd_v_nxm {
     ($name:ident, $vertical:ident, $h:literal) => {
-        #[cfg_attr(feature = "c-abi", no_mangle)]
-        #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name)))]
         pub unsafe extern "C-unwind" fn $name(
             dst: *mut u16,
             stride: isize,
@@ -641,8 +627,6 @@ unsafe fn highbd_h_store_64x4(dst: *mut u16, stride: isize, left: uint16x4_t) {
     highbd_h_store_64x1(dst.offset(3 * stride), vdupq_lane_u16::<3>(left));
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_h_predictor_4x4_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_4x4_neon(
     dst: *mut u16,
     stride: isize,
@@ -653,8 +637,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_4x4_neon(
     highbd_h_store_4x4(dst, stride, vld1_u16(left));
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_h_predictor_4x8_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_4x8_neon(
     dst: *mut u16,
     stride: isize,
@@ -667,8 +649,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_4x8_neon(
     highbd_h_store_4x4(dst.offset(4 * stride), stride, vget_high_u16(l));
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_h_predictor_8x4_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_8x4_neon(
     dst: *mut u16,
     stride: isize,
@@ -679,8 +659,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_8x4_neon(
     highbd_h_store_8x4(dst, stride, vld1_u16(left));
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_h_predictor_8x8_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_8x8_neon(
     dst: *mut u16,
     stride: isize,
@@ -693,8 +671,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_8x8_neon(
     highbd_h_store_8x4(dst.offset(4 * stride), stride, vget_high_u16(l));
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_h_predictor_16x4_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_16x4_neon(
     dst: *mut u16,
     stride: isize,
@@ -705,8 +681,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_16x4_neon(
     highbd_h_store_16x4(dst, stride, vld1_u16(left));
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_h_predictor_16x8_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_16x8_neon(
     dst: *mut u16,
     stride: isize,
@@ -719,8 +693,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_16x8_neon(
     highbd_h_store_16x4(dst.offset(4 * stride), stride, vget_high_u16(l));
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_h_predictor_32x8_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_32x8_neon(
     dst: *mut u16,
     stride: isize,
@@ -737,8 +709,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_32x8_neon(
 // #define HIGHBD_H_WXH_LARGE(w, h)
 macro_rules! highbd_h_wxh_large {
     ($name:ident, $store:ident, $h:literal) => {
-        #[cfg_attr(feature = "c-abi", no_mangle)]
-        #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name)))]
         pub unsafe extern "C-unwind" fn $name(
             mut dst: *mut u16,
             stride: isize,
@@ -833,8 +803,6 @@ unsafe fn highbd_paeth_4or8_x_h_neon(
 // #define HIGHBD_PAETH_NXM(W, H) and HIGHBD_PAETH_NXM_WIDE(W, H)
 macro_rules! highbd_paeth_nxm {
     ($name:ident, $paeth:ident, $w:literal, $h:literal) => {
-        #[cfg_attr(feature = "c-abi", no_mangle)]
-        #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name)))]
         pub unsafe extern "C-unwind" fn $name(
             dst: *mut u16,
             stride: isize,
@@ -1065,8 +1033,6 @@ unsafe fn highbd_smooth_8xh_neon(
 // SMOOTH_V / SMOOTH_H counterparts: forward to the per-width helper.
 macro_rules! highbd_smooth_nxm {
     ($name:ident, $smooth:ident, $h:literal) => {
-        #[cfg_attr(feature = "c-abi", no_mangle)]
-        #[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name)))]
         pub unsafe extern "C-unwind" fn $name(
             dst: *mut u16,
             y_stride: isize,
@@ -1584,8 +1550,6 @@ unsafe fn highbd_dr_prediction_z1_upsample1_neon(
 }
 
 // Directional prediction, zone 1: 0 < angle < 90
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_highbd_dr_prediction_z1_neon")]
 pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z1_neon(
     dst: *mut u16,
     stride: isize,
@@ -2508,8 +2472,6 @@ static dr_predictor_z2_arr_neon: [[Option<highbd_dr_prediction_z2_ptr>; 7]; 7] =
 ];
 
 // Directional prediction, zone 2: 90 < angle < 180
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_highbd_dr_prediction_z2_neon")]
 pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z2_neon(
     dst: *mut u16,
     stride: isize,
@@ -2845,8 +2807,6 @@ unsafe fn highbd_dr_prediction_z3_upsample1_neon(
 }
 
 // Directional prediction, zone 3: 180 < angle < 270
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_highbd_dr_prediction_z3_neon")]
 pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z3_neon(
     dst: *mut u16,
     stride: isize,

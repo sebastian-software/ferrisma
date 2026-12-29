@@ -45,6 +45,7 @@ use crate::av1::common::av1_txfm::{
 };
 use crate::av1::common::common_data::{tx_size_high, tx_size_wide};
 use crate::av1::encoder::av1_fwd_txfm2d::*;
+use crate::av1::encoder::hybrid_fwd_txfm::av1_lowbd_fwd_txfm_c;
 use crate::simd::aom_dsp__x86__transpose_sse2::*;
 use crate::simd::aom_dsp__x86__txfm_common_sse2::*;
 use crate::simd::av1__common__x86__av1_inv_txfm_ssse3::{
@@ -61,18 +62,6 @@ use core::arch::x86_64::*;
 // av1/common/enums.h
 type TX_SIZE = u8;
 type TX_TYPE = u8;
-
-extern "C-unwind" {
-    // av1/encoder/hybrid_fwd_txfm.c, declared with this crate's TxfmParam as the Neon
-    // translation does.
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_lowbd_fwd_txfm_c")]
-    fn av1_lowbd_fwd_txfm_c(
-        src_diff: *const i16,
-        coeff: *mut i32,
-        diff_stride: i32,
-        txfm_param: *mut TxfmParam,
-    );
-}
 
 /// transform_1d_sse2 (av1/common/x86/av1_txfm_sse2.h).
 pub type transform_1d_sse2 = Option<unsafe fn(*const __m128i, *mut __m128i, i8)>;

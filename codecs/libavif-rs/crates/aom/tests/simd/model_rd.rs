@@ -12,10 +12,7 @@ use aom::simd::av1__encoder__x86__model_rd_sse2::av1_interp_cubic_rate_dist_sse2
 
 use super::acm_random::ACMRandom;
 
-extern "C-unwind" {
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_interp_cubic_rate_dist_c")]
-    fn av1_interp_cubic_rate_dist_c(p1: *const f64, p2: *const f64, x: f64, rate_dist_f: *mut f64);
-}
+use aom::av1::encoder::rd::av1_interp_cubic_rate_dist_c;
 
 fn generate_random_double(rnd: &mut ACMRandom, min: f64, max: f64) -> f64 {
     min + (rnd.rand31() as f64 / ((1u32 << 31) - 1) as f64) * (max - min)

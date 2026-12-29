@@ -16,11 +16,6 @@ use crate::aom_dsp::aom_dsp_common::{clip_pixel, negative_to_zero};
 use crate::platform::c_assert;
 use crate::types::*;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_lowbd_blend_a64_d16_mask_c"
-)]
 pub unsafe extern "C-unwind" fn aom_lowbd_blend_a64_d16_mask_c(
     dst: *mut u8,
     dst_stride: u32,
@@ -230,11 +225,6 @@ pub unsafe extern "C-unwind" fn aom_lowbd_blend_a64_d16_mask_c(
         }
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_blend_a64_d16_mask_c"
-)]
 pub unsafe extern "C-unwind" fn aom_highbd_blend_a64_d16_mask_c(
     dst_8: *mut u8,
     dst_stride: u32,
@@ -430,8 +420,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_blend_a64_d16_mask_c(
         }
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_blend_a64_mask_c")]
 pub unsafe extern "C-unwind" fn aom_blend_a64_mask_c(
     dst: *mut u8,
     dst_stride: u32,
@@ -621,11 +609,6 @@ pub unsafe extern "C-unwind" fn aom_blend_a64_mask_c(
         }
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_blend_a64_mask_c"
-)]
 pub unsafe extern "C-unwind" fn aom_highbd_blend_a64_mask_c(
     dst_8: *mut u8,
     dst_stride: u32,

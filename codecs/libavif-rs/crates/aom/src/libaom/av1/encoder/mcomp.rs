@@ -214,19 +214,12 @@ unsafe extern "C-unwind" fn init_ms_buffers(ms_buffers: *mut MSBuffers, x: *cons
     (*ms_buffers).wsrc = (*x).obmc_buffer.wsrc;
     (*ms_buffers).obmc_mask = (*x).obmc_buffer.mask;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_init_obmc_buffer")]
 pub unsafe extern "C-unwind" fn av1_init_obmc_buffer(obmc_buffer: *mut OBMCBuffer) {
     (*obmc_buffer).wsrc = 0 as *mut i32;
     (*obmc_buffer).mask = 0 as *mut i32;
     (*obmc_buffer).above_pred = 0 as *mut u8;
     (*obmc_buffer).left_pred = 0 as *mut u8;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_make_default_fullpel_ms_params"
-)]
 pub unsafe extern "C-unwind" fn av1_make_default_fullpel_ms_params(
     ms_params: *mut FULLPEL_MOTION_SEARCH_PARAMS,
     cpi: *const AV1_COMP,
@@ -381,11 +374,6 @@ pub unsafe extern "C-unwind" fn av1_make_default_fullpel_ms_params(
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_set_ms_to_intra_mode"
-)]
 pub unsafe extern "C-unwind" fn av1_set_ms_to_intra_mode(
     ms_params: *mut FULLPEL_MOTION_SEARCH_PARAMS,
     dv_costs: *const IntraBCMVCosts,
@@ -396,11 +384,6 @@ pub unsafe extern "C-unwind" fn av1_set_ms_to_intra_mode(
     (*mv_cost_params).mvcost[0] = (*dv_costs).dv_costs[0];
     (*mv_cost_params).mvcost[1] = (*dv_costs).dv_costs[1];
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_make_default_subpel_ms_params"
-)]
 pub unsafe extern "C-unwind" fn av1_make_default_subpel_ms_params(
     ms_params: *mut SUBPEL_MOTION_SEARCH_PARAMS,
     cpi: *const AV1_COMP,
@@ -476,11 +459,6 @@ pub unsafe extern "C-unwind" fn av1_make_default_subpel_ms_params(
     let ms_buffers: *mut MSBuffers = &raw mut (*ms_params).var_params.ms_buffers;
     init_ms_buffers(ms_buffers, x);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_set_mv_search_range"
-)]
 pub unsafe extern "C-unwind" fn av1_set_mv_search_range(
     mv_limits: *mut FullMvLimits,
     mv: *const MV,
@@ -540,8 +518,6 @@ pub unsafe extern "C-unwind" fn av1_set_mv_search_range(
         (*mv_limits).row_max
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_init_search_range")]
 pub extern "C-unwind" fn av1_init_search_range(mut size: i32) -> i32 {
     let mut sr: i32 = 0;
     size = if 16 > size { 16 } else { size };
@@ -567,8 +543,6 @@ unsafe extern "C-unwind" fn mv_cost(
         + *(*comp_cost.offset(0)).offset((*mv).row as isize)
         + *(*comp_cost.offset(1)).offset((*mv).col as isize);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_mv_bit_cost")]
 pub unsafe extern "C-unwind" fn av1_mv_bit_cost(
     mv: *const MV,
     ref_mv: *const MV,
@@ -827,8 +801,6 @@ unsafe extern "C-unwind" fn init_dsmotion_compensation(
     }
     (*cfg).num_search_steps = num_search_steps;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_init_motion_fpf")]
 pub unsafe extern "C-unwind" fn av1_init_motion_fpf(cfg: *mut search_site_config, stride: i32) {
     let mut num_search_steps: i32 = 0;
     let mut stage_index: i32 = MAX_MVSEARCH_STEPS - 1;
@@ -2310,11 +2282,6 @@ unsafe extern "C-unwind" fn init_motion_compensation_hex(
     }
     (*cfg).num_search_steps = MAX_PATTERN_SCALES;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_init_motion_compensation"
-)]
 pub static av1_init_motion_compensation: [av1_init_search_site_config; 6] = [
     Some(init_dsmotion_compensation),
     Some(init_motion_compensation_nstep),
@@ -4003,11 +3970,6 @@ unsafe extern "C-unwind" fn full_pixel_exhaustive(
     }
     return bestsme;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_refining_search_8p_c"
-)]
 pub unsafe extern "C-unwind" fn av1_refining_search_8p_c(
     ms_params: *const FULLPEL_MOTION_SEARCH_PARAMS,
     start_mv: FULLPEL_MV,
@@ -4189,8 +4151,6 @@ pub unsafe extern "C-unwind" fn av1_refining_search_8p_c(
     }
     return best_sad as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_full_pixel_search")]
 pub unsafe extern "C-unwind" fn av1_full_pixel_search(
     start_mv: FULLPEL_MV,
     ms_params: *const FULLPEL_MOTION_SEARCH_PARAMS,
@@ -4386,11 +4346,6 @@ pub unsafe extern "C-unwind" fn av1_full_pixel_search(
     }
     return var;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_intrabc_hash_search"
-)]
 pub unsafe extern "C-unwind" fn av1_intrabc_hash_search(
     cpi: *const AV1_COMP,
     xd: *const MACROBLOCKD,
@@ -4480,8 +4435,6 @@ pub unsafe extern "C-unwind" fn av1_intrabc_hash_search(
     }
     return best_hash_cost;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_vector_match")]
 pub unsafe extern "C-unwind" fn av1_vector_match(
     ref_0: *const i16,
     src: *const i16,
@@ -4575,11 +4528,6 @@ pub unsafe extern "C-unwind" fn av1_vector_match(
     *sad = best_sad;
     return center - search_size_top;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_int_pro_motion_estimation"
-)]
 pub unsafe extern "C-unwind" fn av1_int_pro_motion_estimation(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
@@ -5160,11 +5108,6 @@ unsafe extern "C-unwind" fn obmc_full_pixel_diamond(
     }
     return bestsme;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_obmc_full_pixel_search"
-)]
 pub unsafe extern "C-unwind" fn av1_obmc_full_pixel_search(
     start_mv: FULLPEL_MV,
     ms_params: *const FULLPEL_MOTION_SEARCH_PARAMS,
@@ -6321,11 +6264,6 @@ unsafe extern "C-unwind" fn setup_center_error_facade(
         return setup_center_error(xd, bestmv, var_params, mv_cost_params, sse1, distortion) as i32;
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_find_best_sub_pixel_tree_pruned_more"
-)]
 pub unsafe extern "C-unwind" fn av1_find_best_sub_pixel_tree_pruned_more(
     xd: *mut MACROBLOCKD,
     cm: *const AV1_COMMON,
@@ -6477,11 +6415,6 @@ pub unsafe extern "C-unwind" fn av1_find_best_sub_pixel_tree_pruned_more(
     }
     return besterr as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_find_best_sub_pixel_tree_pruned"
-)]
 pub unsafe extern "C-unwind" fn av1_find_best_sub_pixel_tree_pruned(
     xd: *mut MACROBLOCKD,
     cm: *const AV1_COMMON,
@@ -6850,11 +6783,6 @@ pub unsafe extern "C-unwind" fn av1_find_best_sub_pixel_tree_pruned(
     }
     return besterr as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_find_best_sub_pixel_tree"
-)]
 pub unsafe extern "C-unwind" fn av1_find_best_sub_pixel_tree(
     xd: *mut MACROBLOCKD,
     cm: *const AV1_COMMON,
@@ -6968,11 +6896,6 @@ pub unsafe extern "C-unwind" fn av1_find_best_sub_pixel_tree(
     }
     return besterr as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_return_max_sub_pixel_mv"
-)]
 pub unsafe extern "C-unwind" fn av1_return_max_sub_pixel_mv(
     xd: *mut MACROBLOCKD,
     cm: *const AV1_COMMON,
@@ -6994,11 +6917,6 @@ pub unsafe extern "C-unwind" fn av1_return_max_sub_pixel_mv(
     *sse1 = besterr;
     return besterr as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_return_min_sub_pixel_mv"
-)]
 pub unsafe extern "C-unwind" fn av1_return_min_sub_pixel_mv(
     xd: *mut MACROBLOCKD,
     cm: *const AV1_COMMON,
@@ -7149,8 +7067,6 @@ static warp_search_info: [warp_search_config; 2] = [
         init
     },
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_refine_warped_mv")]
 pub unsafe extern "C-unwind" fn av1_refine_warped_mv(
     xd: *mut MACROBLOCKD,
     cm: *const AV1_COMMON,
@@ -7794,11 +7710,6 @@ unsafe extern "C-unwind" fn obmc_second_level_check_v2(
         }
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_find_best_obmc_sub_pixel_tree_up"
-)]
 pub unsafe extern "C-unwind" fn av1_find_best_obmc_sub_pixel_tree_up(
     xd: *mut MACROBLOCKD,
     cm: *const AV1_COMMON,
@@ -7877,8 +7788,6 @@ pub unsafe extern "C-unwind" fn av1_find_best_obmc_sub_pixel_tree_up(
     }
     return besterr as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_mvpred_sse")]
 pub unsafe extern "C-unwind" fn av1_get_mvpred_sse(
     mv_cost_params: *const MV_COST_PARAMS,
     best_mv: FULLPEL_MV,

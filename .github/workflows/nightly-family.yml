@@ -5,9 +5,8 @@ name: Nightly codec family
 # runs only what the nightly tier does not; a release needs both green on its
 # commit. A family without deep checks is skipped at the deep tier: today JXL
 # (photograph-scale/runner gates, NEON deep gates, and full Rust sanitizers,
-# Miri, C ABI target matrix, and fuzz smoke) and AVIF (complete Linux libaom
-# compile run and extended sanitizers including MSan) have them. The other
-# exhaustive AOM workflows stay manual.
+# Miri, C ABI target matrix, and fuzz smoke) and AVIF (extended sanitizers
+# including MSan) have them.
 on:
   workflow_call:
     inputs:
@@ -58,17 +57,6 @@ jobs:
       contents: read
     if: inputs.component == 'avif' && inputs.tier == 'nightly'
     uses: ./.github/workflows/nightly-avif.yml
-  # Deep tier: the complete Linux libaom compile run (libavif-rs ADR 0059,
-  # amendment 2026-12-03): the independent C oracles in parallel jobs, the
-  # allocation and worker-creation fault sweeps and the named ABI layouts.
-  # Its translate and convolution oracle jobs take about 1.5 hours each.
-  avif-deep:
-    permissions:
-      contents: read
-    if: inputs.component == 'avif' && inputs.tier == 'deep'
-    uses: ./.github/workflows/avif-aom-translate-linux.yml
-    with:
-      mode: compile
   # Deep tier: AVIF extended sanitizers (TSan, LSan, UBSan, MSan + VMAF plan in
   # full mode; engine ADR-0027, amendment 2026-12-11, issue #504).
   avif-sanitizers:
@@ -89,7 +77,6 @@ jobs:
       - jxl
       - jxl-sanitizers
       - avif
-      - avif-deep
       - avif-sanitizers
     runs-on: ubuntu-24.04
     env:
@@ -100,7 +87,6 @@ jobs:
       JXL: ${{ needs.jxl.result }}
       JXL_SANITIZERS: ${{ needs.jxl-sanitizers.result }}
       AVIF: ${{ needs.avif.result }}
-      AVIF_DEEP: ${{ needs.avif-deep.result }}
       AVIF_SANITIZERS: ${{ needs.avif-sanitizers.result }}
     steps:
       - run: |
@@ -120,5 +106,4 @@ jobs:
             && check jxl 'nightly deep' "$JXL" \
             && check jxl deep "$JXL_SANITIZERS" \
             && check avif nightly "$AVIF" \
-            && check avif deep "$AVIF_DEEP" \
             && check avif deep "$AVIF_SANITIZERS"

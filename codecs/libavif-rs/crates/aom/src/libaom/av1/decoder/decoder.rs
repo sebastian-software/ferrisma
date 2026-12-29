@@ -117,8 +117,6 @@ unsafe extern "C-unwind" fn dec_free_mi(mi_params: *mut CommonModeInfoParams) {
     aom_free((*mi_params).tx_type_map as *mut core::ffi::c_void);
     (*mi_params).tx_type_map = 0 as *mut TX_TYPE;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_decoder_create")]
 pub unsafe extern "C-unwind" fn av1_decoder_create(pool: *mut BufferPool) -> *mut AV1Decoder {
     let pbi: *mut AV1Decoder =
         aom_memalign(32 as usize, ::core::mem::size_of::<AV1Decoder>() as usize) as *mut AV1Decoder;
@@ -241,8 +239,6 @@ pub unsafe extern "C-unwind" fn av1_decoder_create(pool: *mut BufferPool) -> *mu
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_dealloc_dec_jobs")]
 pub unsafe extern "C-unwind" fn av1_dealloc_dec_jobs(tile_mt_info: *mut AV1DecTileMTData) {
     if !tile_mt_info.is_null() {
         if !((*tile_mt_info).job_mutex).is_null() {
@@ -259,15 +255,11 @@ pub unsafe extern "C-unwind" fn av1_dealloc_dec_jobs(tile_mt_info: *mut AV1DecTi
         );
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_dec_free_cb_buf")]
 pub unsafe extern "C-unwind" fn av1_dec_free_cb_buf(pbi: *mut AV1Decoder) {
     aom_free((*pbi).cb_buffer_base as *mut core::ffi::c_void);
     (*pbi).cb_buffer_base = 0 as *mut CB_BUFFER;
     (*pbi).cb_buffer_alloc_size = 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_decoder_remove")]
 pub unsafe extern "C-unwind" fn av1_decoder_remove(pbi: *mut AV1Decoder) {
     let mut i: i32 = 0;
     if pbi.is_null() {
@@ -325,8 +317,6 @@ pub unsafe extern "C-unwind" fn av1_decoder_remove(pbi: *mut AV1Decoder) {
     av1_remove_common(&raw mut (*pbi).common);
     aom_free(pbi as *mut core::ffi::c_void);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_visit_palette")]
 pub unsafe extern "C-unwind" fn av1_visit_palette(
     pbi: *mut AV1Decoder,
     xd: *mut MACROBLOCKD,
@@ -372,11 +362,6 @@ unsafe extern "C-unwind" fn equal_dimensions(
         && (*a).c2rust_unnamed.c2rust_unnamed.uv_width
             == (*b).c2rust_unnamed.c2rust_unnamed.uv_width) as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_copy_reference_dec"
-)]
 pub unsafe extern "C-unwind" fn av1_copy_reference_dec(
     pbi: *mut AV1Decoder,
     idx: i32,
@@ -408,8 +393,6 @@ pub unsafe extern "C-unwind" fn av1_copy_reference_dec(
     );
     return AOM_CODEC_OK;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_set_reference_dec")]
 pub unsafe extern "C-unwind" fn av1_set_reference_dec(
     cm: *mut AV1_COMMON,
     idx: i32,
@@ -462,11 +445,6 @@ pub unsafe extern "C-unwind" fn av1_set_reference_dec(
     }
     return AOM_CODEC_OK;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_copy_new_frame_dec"
-)]
 pub unsafe extern "C-unwind" fn av1_copy_new_frame_dec(
     cm: *mut AV1_COMMON,
     new_frame: *mut YV12_BUFFER_CONFIG,
@@ -555,11 +533,6 @@ unsafe extern "C-unwind" fn update_frame_buffers(pbi: *mut AV1Decoder, frame_dec
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_receive_compressed_data"
-)]
 pub unsafe extern "C-unwind" fn av1_receive_compressed_data(
     pbi: *mut AV1Decoder,
     size: usize,
@@ -644,8 +617,6 @@ pub unsafe extern "C-unwind" fn av1_receive_compressed_data(
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_raw_frame")]
 pub unsafe extern "C-unwind" fn av1_get_raw_frame(
     pbi: *mut AV1Decoder,
     index: usize,
@@ -660,8 +631,6 @@ pub unsafe extern "C-unwind" fn av1_get_raw_frame(
         &raw mut (**((*pbi).output_frames).as_mut_ptr().offset(index as isize)).film_grain_params;
     return 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_frame_to_show")]
 pub unsafe extern "C-unwind" fn av1_get_frame_to_show(
     pbi: *mut AV1Decoder,
     frame: *mut YV12_BUFFER_CONFIG,

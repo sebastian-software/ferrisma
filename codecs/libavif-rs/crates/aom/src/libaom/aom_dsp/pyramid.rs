@@ -22,11 +22,6 @@ use crate::platform::pthread_mutexattr_t;
 use crate::types::*;
 use libc::{memcpy, memset};
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_get_pyramid_alloc_size"
-)]
 pub unsafe extern "C-unwind" fn aom_get_pyramid_alloc_size(
     width: i32,
     height: i32,
@@ -58,8 +53,6 @@ pub unsafe extern "C-unwind" fn aom_get_pyramid_alloc_size(
     alloc_size = alloc_size.wrapping_add(buffer_size);
     return alloc_size;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_alloc_pyramid")]
 pub unsafe extern "C-unwind" fn aom_alloc_pyramid(
     width: i32,
     height: i32,
@@ -315,8 +308,6 @@ unsafe extern "C-unwind" fn fill_pyramid(
     (*frame_pyr).filled_levels = n_levels;
     return n_levels;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_compute_pyramid")]
 pub unsafe extern "C-unwind" fn aom_compute_pyramid(
     frame: *const YV12_BUFFER_CONFIG,
     bit_depth: i32,
@@ -350,11 +341,6 @@ pub unsafe extern "C-unwind" fn aom_compute_pyramid(
     crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(&raw mut (*pyr).mutex));
     return result;
 }
-#[cfg_attr(all(debug_assertions, feature = "c-abi"), no_mangle)]
-#[cfg_attr(
-    all(debug_assertions, not(feature = "c-abi")),
-    export_name = "ferrisma_aom_is_pyramid_valid"
-)]
 pub unsafe extern "C-unwind" fn aom_is_pyramid_valid(
     pyr: *mut ImagePyramid,
     n_levels: i32,
@@ -371,11 +357,6 @@ pub unsafe extern "C-unwind" fn aom_is_pyramid_valid(
     crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(&raw mut (*pyr).mutex));
     return result;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_invalidate_pyramid"
-)]
 pub unsafe extern "C-unwind" fn aom_invalidate_pyramid(pyr: *mut ImagePyramid) {
     if !pyr.is_null() {
         crate::platform::sync_op(crate::platform::SyncOp::MutexLock(&raw mut (*pyr).mutex));
@@ -383,8 +364,6 @@ pub unsafe extern "C-unwind" fn aom_invalidate_pyramid(pyr: *mut ImagePyramid) {
         crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(&raw mut (*pyr).mutex));
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_free_pyramid")]
 pub unsafe extern "C-unwind" fn aom_free_pyramid(pyr: *mut ImagePyramid) {
     if !pyr.is_null() {
         crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy(&raw mut (*pyr).mutex));

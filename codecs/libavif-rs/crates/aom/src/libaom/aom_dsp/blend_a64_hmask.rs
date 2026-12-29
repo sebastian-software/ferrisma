@@ -14,8 +14,6 @@
 
 use crate::platform::c_assert;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_blend_a64_hmask_c")]
 pub unsafe extern "C-unwind" fn aom_blend_a64_hmask_c(
     dst: *mut u8,
     dst_stride: u32,
@@ -101,11 +99,6 @@ pub unsafe extern "C-unwind" fn aom_blend_a64_hmask_c(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_blend_a64_hmask_c"
-)]
 pub unsafe extern "C-unwind" fn aom_highbd_blend_a64_hmask_c(
     dst_8: *mut u8,
     dst_stride: u32,

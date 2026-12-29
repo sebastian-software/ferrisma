@@ -24,8 +24,6 @@ const MAX_UPSAMPLE_SZ: usize = 16;
 #[repr(C, align(16))]
 struct Aligned16<T>(T);
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_highbd_filter_intra_edge_neon")]
 pub unsafe extern "C-unwind" fn av1_highbd_filter_intra_edge_neon(p: *mut u16, mut sz: i32, strength: i32) {
     if strength == 0 {
         return;
@@ -184,8 +182,6 @@ pub unsafe extern "C-unwind" fn av1_highbd_filter_intra_edge_neon(p: *mut u16, m
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_highbd_upsample_intra_edge_neon")]
 pub unsafe extern "C-unwind" fn av1_highbd_upsample_intra_edge_neon(p: *mut u16, mut sz: i32, bd: i32) {
     if sz == 0 {
         return;

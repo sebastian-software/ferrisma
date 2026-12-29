@@ -159,6 +159,7 @@ pub(crate) unsafe fn ferrisma_errno() -> *mut c_int {
 /// build (`HAVE_FEXCEPT && CONFIG_DEBUG` in aom_encoder.c). Elsewhere (including
 /// musl, which omits `feenableexcept`) the original's macros are empty; -1 makes
 /// the translated restore a no-op.
+#[cfg(feature = "encode")]
 pub(crate) unsafe fn ferrisma_feenableexcept(excepts: c_int) -> c_int {
     #[cfg(all(target_os = "linux", target_env = "gnu", debug_assertions))]
     {
@@ -176,6 +177,7 @@ pub(crate) unsafe fn ferrisma_feenableexcept(excepts: c_int) -> c_int {
 }
 
 /// `fedisableexcept`, under the same condition as `ferrisma_feenableexcept`.
+#[cfg(feature = "encode")]
 pub(crate) unsafe fn ferrisma_fedisableexcept(excepts: c_int) -> c_int {
     #[cfg(all(target_os = "linux", target_env = "gnu", debug_assertions))]
     {
@@ -441,129 +443,83 @@ mod tests {
     #[cfg(all(feature = "encode", feature = "decode"))]
     #[test]
     fn multithreaded_aom_encode_decode_round_trip() {
-        use crate::raw::*;
+        use crate::{
+            DecodeConfig, Decoder, EncodeConfig, EncodeFlags, Encoder, EncoderControl, Frame,
+            Packet, PixelFormat, RateControlMode, Usage,
+        };
 
-        // SAFETY: allocates a small 64x64 YUV420 frame, encodes it with 4 encoder
-        // threads via `aom_codec_av1_cx()`, and decodes the resulting OBU packet
-        // via `aom_codec_av1_dx()`, exercising `.CRT$XCU`, `aom_once`, `SyncOp`,
-        // `AVxWorker`, `AOM_MAX_ALLOCABLE_MEMORY`, and native SIMD dispatch.
-        unsafe {
-            let mut cfg: aom_codec_enc_cfg_t = core::mem::zeroed();
-            assert_eq!(
-                aom_codec_enc_config_default(aom_codec_av1_cx(), &raw mut cfg, 0),
-                AOM_CODEC_OK
-            );
-            cfg.g_w = 64;
-            cfg.g_h = 64;
-            cfg.g_threads = 4;
-            cfg.g_lag_in_frames = 0;
-            cfg.rc_end_usage = AOM_Q;
+        let mut cfg = EncodeConfig::default_for(Usage::GoodQuality).unwrap();
+        cfg.set_size(64, 64)
+            .set_threads(4)
+            .set_lag_in_frames(0)
+            .set_end_usage(RateControlMode::Q);
 
-            let mut enc: aom_codec_ctx_t = core::mem::zeroed();
-            assert_eq!(
-                aom_codec_enc_init_ver(
-                    &raw mut enc,
-                    aom_codec_av1_cx(),
-                    &raw const cfg,
-                    0,
-                    AOM_ENCODER_ABI_VERSION
-                ),
-                AOM_CODEC_OK
-            );
-            assert_eq!(
-                aom_codec_control(&raw mut enc, AOME_SET_CPUUSED as c_int, 8 as c_int),
-                AOM_CODEC_OK
-            );
-            assert_eq!(
-                aom_codec_control(&raw mut enc, AOME_SET_CQ_LEVEL as c_int, 30 as c_int),
-                AOM_CODEC_OK
-            );
+        let mut enc = Encoder::open(&cfg).unwrap();
+        enc.set_control(EncoderControl::CpuUsed(8)).unwrap();
+        enc.set_control(EncoderControl::CqLevel(30)).unwrap();
 
-            let img = aom_img_alloc(core::ptr::null_mut(), AOM_IMG_FMT_I420, 64, 64, 16);
-            assert!(!img.is_null());
-            for row in 0..64isize {
-                let y = (*img).planes[0].offset(row * (*img).stride[0] as isize);
-                for col in 0..64isize {
-                    *y.offset(col) = (16 + row * 2 + col) as u8;
-                }
+        let mut y_plane = vec![0u8; 64 * 64];
+        for row in 0..64usize {
+            for col in 0..64usize {
+                y_plane[row * 64 + col] = (16 + row * 2 + col) as u8;
             }
-            for plane in 1..=2 {
-                for row in 0..32isize {
-                    let p = (*img).planes[plane].offset(row * (*img).stride[plane] as isize);
-                    core::ptr::write_bytes(p, 128, 32);
-                }
-            }
-
-            let mut packet_bytes = Vec::new();
-            for frame in [img as *const aom_image_t, core::ptr::null()] {
-                let dur = if frame.is_null() { 0 } else { 1 };
-                assert_eq!(
-                    aom_codec_encode(&raw mut enc, frame, 0, dur, 0),
-                    AOM_CODEC_OK
-                );
-                let mut iter: aom_codec_iter_t = core::ptr::null();
-                loop {
-                    let pkt = aom_codec_get_cx_data(&raw mut enc, &raw mut iter);
-                    if pkt.is_null() {
-                        break;
-                    }
-                    if (*pkt).kind == AOM_CODEC_CX_FRAME_PKT {
-                        let buf = (*pkt).data.frame.buf.cast::<u8>();
-                        let sz = (*pkt).data.frame.sz;
-                        packet_bytes.extend_from_slice(core::slice::from_raw_parts(buf, sz));
-                    }
-                }
-            }
-            assert!(!packet_bytes.is_empty());
-
-            aom_img_free(img);
-            assert_eq!(aom_codec_destroy(&raw mut enc), AOM_CODEC_OK);
-
-            let mut dec_cfg: aom_codec_dec_cfg_t = core::mem::zeroed();
-            dec_cfg.threads = 4;
-            dec_cfg.allow_lowbitdepth = 1;
-            let mut dec: aom_codec_ctx_t = core::mem::zeroed();
-            assert_eq!(
-                aom_codec_dec_init_ver(
-                    &raw mut dec,
-                    aom_codec_av1_dx(),
-                    &raw const dec_cfg,
-                    0,
-                    AOM_DECODER_ABI_VERSION
-                ),
-                AOM_CODEC_OK
-            );
-            assert_eq!(
-                aom_codec_decode(
-                    &raw mut dec,
-                    packet_bytes.as_ptr(),
-                    packet_bytes.len(),
-                    core::ptr::null_mut()
-                ),
-                AOM_CODEC_OK
-            );
-            let mut dec_iter: aom_codec_iter_t = core::ptr::null();
-            let decoded = aom_codec_get_frame(&raw mut dec, &raw mut dec_iter);
-            assert!(!decoded.is_null());
-            assert_eq!((*decoded).fmt, AOM_IMG_FMT_I420);
-            assert_eq!(((*decoded).d_w, (*decoded).d_h), (64, 64));
-            // Verify decoded luma pixels faithfully track the encoded gradient
-            // (a corrupted entropy stream fails immediately here).
-            let mut max_abs_diff = 0i32;
-            for row in 0..64isize {
-                let y = (*decoded).planes[0].offset(row * (*decoded).stride[0] as isize);
-                for col in 0..64isize {
-                    let expected = (16 + row * 2 + col) as i32;
-                    let actual = i32::from(*y.offset(col));
-                    max_abs_diff = max_abs_diff.max((actual - expected).abs());
-                }
-            }
-            assert!(
-                max_abs_diff <= 16,
-                "decoded luma diverged from input gradient (max_abs_diff={max_abs_diff})"
-            );
-            assert_eq!(aom_codec_destroy(&raw mut dec), AOM_CODEC_OK);
         }
+        let u_plane = vec![128u8; 32 * 32];
+        let v_plane = vec![128u8; 32 * 32];
+        let frame = Frame::from_u8(
+            64,
+            64,
+            PixelFormat::I420,
+            [&y_plane, &u_plane, &v_plane],
+            [64, 32, 32],
+        )
+        .unwrap();
+
+        let mut packet_bytes = Vec::new();
+        {
+            let mut packets = enc.encode(&frame, 0, 1, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = packets.next_packet() {
+                if let Packet::Frame(frame_pkt) = pkt {
+                    packet_bytes.extend_from_slice(frame_pkt.data);
+                }
+            }
+        }
+        {
+            let mut packets = enc.flush(0, 0, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = packets.next_packet() {
+                if let Packet::Frame(frame_pkt) = pkt {
+                    packet_bytes.extend_from_slice(frame_pkt.data);
+                }
+            }
+        }
+        assert!(!packet_bytes.is_empty());
+        drop(enc);
+
+        let mut dec = Decoder::open(DecodeConfig {
+            threads: 4,
+            allow_lowbitdepth: true,
+        })
+        .unwrap();
+        dec.decode(&packet_bytes).unwrap();
+        let decoded = dec.next_picture().expect("decoded picture");
+        assert_eq!(decoded.format(), Some(PixelFormat::I420));
+        assert_eq!((decoded.width(), decoded.height()), (64, 64));
+        // Verify decoded luma pixels faithfully track the encoded gradient
+        // (a corrupted entropy stream fails immediately here).
+        let y_out = decoded.plane(0).expect("luma plane");
+        let mut max_abs_diff = 0i32;
+        for row in 0..64usize {
+            let line = y_out.row(row);
+            for (col, &sample) in line.iter().enumerate() {
+                let expected = (16 + row * 2 + col) as i32;
+                let actual = i32::from(sample);
+                max_abs_diff = max_abs_diff.max((actual - expected).abs());
+            }
+        }
+        assert!(
+            max_abs_diff <= 16,
+            "decoded luma diverged from input gradient (max_abs_diff={max_abs_diff})"
+        );
     }
 
     #[cfg(all(feature = "encode", feature = "decode"))]

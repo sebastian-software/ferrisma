@@ -21,16 +21,9 @@ use crate::types::*;
 use libc::{free, memset};
 
 pub const FAST_BARRIER: i32 = 18;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_corner_list_size"
-)]
 pub extern "C-unwind" fn av1_get_corner_list_size() -> usize {
     return ::core::mem::size_of::<CornerList>() as usize;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_alloc_corner_list")]
 pub unsafe extern "C-unwind" fn av1_alloc_corner_list() -> *mut CornerList {
     let corners: *mut CornerList =
         aom_calloc(1 as usize, ::core::mem::size_of::<CornerList>() as usize) as *mut CornerList;
@@ -154,11 +147,6 @@ unsafe extern "C-unwind" fn compute_corner_list(
     free(frame_corners_xy as *mut core::ffi::c_void);
     return 1 != 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_compute_corner_list"
-)]
 pub unsafe extern "C-unwind" fn av1_compute_corner_list(
     frame: *const YV12_BUFFER_CONFIG,
     bit_depth: i32,
@@ -184,11 +172,6 @@ pub unsafe extern "C-unwind" fn av1_compute_corner_list(
     ));
     return valid;
 }
-#[cfg_attr(all(debug_assertions, feature = "c-abi"), no_mangle)]
-#[cfg_attr(
-    all(debug_assertions, not(feature = "c-abi")),
-    export_name = "ferrisma_aom_is_corner_list_valid"
-)]
 pub unsafe extern "C-unwind" fn aom_is_corner_list_valid(corners: *mut CornerList) -> bool {
     c_assert!(
         !corners.is_null(),
@@ -206,11 +189,6 @@ pub unsafe extern "C-unwind" fn aom_is_corner_list_valid(corners: *mut CornerLis
     ));
     return valid;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_invalidate_corner_list"
-)]
 pub unsafe extern "C-unwind" fn av1_invalidate_corner_list(corners: *mut CornerList) {
     if !corners.is_null() {
         crate::platform::sync_op(crate::platform::SyncOp::MutexLock(
@@ -222,8 +200,6 @@ pub unsafe extern "C-unwind" fn av1_invalidate_corner_list(corners: *mut CornerL
         ));
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_free_corner_list")]
 pub unsafe extern "C-unwind" fn av1_free_corner_list(corners: *mut CornerList) {
     if !corners.is_null() {
         crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy(

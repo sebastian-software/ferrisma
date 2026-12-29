@@ -43,11 +43,6 @@ unsafe extern "C-unwind" fn get_wmtype(gm: *const WarpedMotionParams) -> Transfo
 static erroradv_prod_tr: f64 = 20000 as f64;
 static erroradv_early_tr: f64 = 0.70f64;
 pub const ERRORADV_BORDER: i32 = 0;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_is_enough_erroradvantage"
-)]
 pub extern "C-unwind" fn av1_is_enough_erroradvantage(
     best_erroradvantage: f64,
     params_cost: i32,
@@ -83,11 +78,6 @@ unsafe extern "C-unwind" fn convert_to_params(params: *const f64, model: *mut i3
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_convert_model_to_params"
-)]
 pub unsafe extern "C-unwind" fn av1_convert_model_to_params(
     params: *const f64,
     model: *mut WarpedMotionParams,
@@ -503,11 +493,6 @@ unsafe extern "C-unwind" fn warp_error(
     }
     return gm_sumerr;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_segmented_frame_error"
-)]
 pub unsafe extern "C-unwind" fn av1_segmented_frame_error(
     use_hbd: i32,
     bd: i32,
@@ -607,11 +592,6 @@ unsafe extern "C-unwind" fn get_warp_error(
         segment_map_stride,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_refine_integerized_param"
-)]
 pub unsafe extern "C-unwind" fn av1_refine_integerized_param(
     wm: *mut WarpedMotionParams,
     wmtype: TransformationType,
@@ -811,11 +791,6 @@ pub unsafe extern "C-unwind" fn av1_refine_integerized_param(
 }
 pub const FEAT_COUNT_TR: i32 = 3;
 pub const SEG_COUNT_TR: i32 = 48;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_compute_feature_segmentation_map"
-)]
 pub unsafe extern "C-unwind" fn av1_compute_feature_segmentation_map(
     segment_map: *mut u8,
     width: i32,

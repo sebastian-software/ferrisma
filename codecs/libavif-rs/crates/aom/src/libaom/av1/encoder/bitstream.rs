@@ -927,8 +927,6 @@ unsafe extern "C-unwind" fn set_spatial_segment_id(
     let mi_stride: i32 = (*mi_params).mi_cols;
     set_segment_id(segment_ids, mi_offset, xmis, ymis, mi_stride, segment_id);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_neg_interleave")]
 pub unsafe extern "C-unwind" fn av1_neg_interleave(x: i32, ref_0: i32, max: i32) -> i32 {
     c_assert!(
         x < max,
@@ -1562,8 +1560,6 @@ unsafe extern "C-unwind" fn write_palette_mode_info(
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_write_tx_type")]
 pub unsafe extern "C-unwind" fn av1_write_tx_type(
     cm: *const AV1_COMMON,
     xd: *const MACROBLOCKD,
@@ -5179,8 +5175,6 @@ unsafe extern "C-unwind" fn remux_tiles(
     );
     return wpos as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_write_obu_header")]
 pub unsafe extern "C-unwind" fn av1_write_obu_header(
     level_params: *mut AV1LevelParams,
     frame_header_count: *mut i32,
@@ -5215,11 +5209,6 @@ pub unsafe extern "C-unwind" fn av1_write_obu_header(
     }
     return size;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_write_uleb_obu_size"
-)]
 pub unsafe extern "C-unwind" fn av1_write_uleb_obu_size(
     obu_payload_size: usize,
     dest: *mut u8,
@@ -5324,11 +5313,6 @@ unsafe extern "C-unwind" fn write_bitstream_level(
     );
     aom_wb_write_literal(wb, seq_level_idx as i32, LEVEL_BITS);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_write_sequence_header_obu"
-)]
 pub unsafe extern "C-unwind" fn av1_write_sequence_header_obu(
     seq_params: *const SequenceHeader,
     dst: *mut u8,
@@ -5846,11 +5830,6 @@ unsafe extern "C-unwind" fn pack_large_scale_tiles_in_tg_obus(
     );
     return total_size;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_write_obu_tg_tile_headers"
-)]
 pub unsafe extern "C-unwind" fn av1_write_obu_tg_tile_headers(
     cpi: *mut AV1_COMP,
     xd: *mut MACROBLOCKD,
@@ -5899,8 +5878,6 @@ pub unsafe extern "C-unwind" fn av1_write_obu_tg_tile_headers(
     *(*pack_bs_params).total_size =
         (*(*pack_bs_params).total_size).wrapping_add(*curr_tg_hdr_size as u32);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_pack_tile_info")]
 pub unsafe extern "C-unwind" fn av1_pack_tile_info(
     cpi: *mut AV1_COMP,
     td: *mut ThreadData,
@@ -5988,11 +5965,6 @@ pub unsafe extern "C-unwind" fn av1_pack_tile_info(
         );
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_write_last_tile_info"
-)]
 pub unsafe extern "C-unwind" fn av1_write_last_tile_info(
     cpi: *mut AV1_COMP,
     fh_info: *const FrameHeaderInfo,
@@ -6053,11 +6025,6 @@ pub unsafe extern "C-unwind" fn av1_write_last_tile_info(
     }
     *is_first_tg = 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_reset_pack_bs_thread_data"
-)]
 pub unsafe extern "C-unwind" fn av1_reset_pack_bs_thread_data(td: *mut ThreadData) {
     (*td).coefficient_size = 0;
     (*td).max_mv_magnitude = 0;
@@ -6067,11 +6034,6 @@ pub unsafe extern "C-unwind" fn av1_reset_pack_bs_thread_data(td: *mut ThreadDat
         ::core::mem::size_of::<[i32; 4]>() as usize,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_accumulate_pack_bs_thread_data"
-)]
 pub unsafe extern "C-unwind" fn av1_accumulate_pack_bs_thread_data(
     cpi: *mut AV1_COMP,
     td: *const ThreadData,
@@ -6578,8 +6540,6 @@ unsafe extern "C-unwind" fn av1_write_metadata_array(
     }
     return total_bytes_written;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_pack_bitstream")]
 pub unsafe extern "C-unwind" fn av1_pack_bitstream(
     cpi: *mut AV1_COMP,
     dst: *mut u8,

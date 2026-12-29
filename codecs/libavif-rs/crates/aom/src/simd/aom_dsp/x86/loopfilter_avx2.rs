@@ -51,11 +51,6 @@ static filt_loopfilter_avx2: Aligned32<[u8; 32]> = Aligned32([
     128, 12, 128, 13, 128, 14, 128, 15, 128,
 ]);
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_lpf_horizontal_6_quad_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_quad_avx2(
     s: *mut u8,
@@ -274,11 +269,6 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_quad_avx2(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_lpf_horizontal_8_quad_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_quad_avx2(
     s: *mut u8,
@@ -697,11 +687,6 @@ unsafe fn trans_store_16x16_lpf_vert14(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_lpf_horizontal_14_quad_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_quad_avx2(
     s: *mut u8,
@@ -1128,11 +1113,6 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_quad_avx2(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_lpf_vertical_14_quad_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_quad_avx2(
     s: *mut u8,

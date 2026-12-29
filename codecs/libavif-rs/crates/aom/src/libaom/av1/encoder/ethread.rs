@@ -182,22 +182,12 @@ unsafe extern "C-unwind" fn update_delta_lf_for_row_mt(cpi: *mut AV1_COMP) {
         row += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_row_mt_sync_read_dummy"
-)]
 pub extern "C-unwind" fn av1_row_mt_sync_read_dummy(
     row_mt_sync: *mut AV1EncRowMultiThreadSync,
     r: i32,
     c: i32,
 ) {
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_row_mt_sync_write_dummy"
-)]
 pub extern "C-unwind" fn av1_row_mt_sync_write_dummy(
     row_mt_sync: *mut AV1EncRowMultiThreadSync,
     r: i32,
@@ -205,8 +195,6 @@ pub extern "C-unwind" fn av1_row_mt_sync_write_dummy(
     cols: i32,
 ) {
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_row_mt_sync_read")]
 pub unsafe extern "C-unwind" fn av1_row_mt_sync_read(
     row_mt_sync: *mut AV1EncRowMultiThreadSync,
     r: i32,
@@ -229,8 +217,6 @@ pub unsafe extern "C-unwind" fn av1_row_mt_sync_read(
         crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(mutex));
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_row_mt_sync_write")]
 pub unsafe extern "C-unwind" fn av1_row_mt_sync_write(
     row_mt_sync: *mut AV1EncRowMultiThreadSync,
     r: i32,
@@ -381,11 +367,6 @@ unsafe extern "C-unwind" fn row_mt_sync_mem_alloc(
     (*row_mt_sync).rows = rows;
     (*row_mt_sync).sync_range = 1;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_row_mt_sync_mem_dealloc"
-)]
 pub unsafe extern "C-unwind" fn av1_row_mt_sync_mem_dealloc(
     row_mt_sync: *mut AV1EncRowMultiThreadSync,
 ) {
@@ -538,11 +519,6 @@ unsafe extern "C-unwind" fn row_mt_mem_alloc(
     (*enc_row_mt).allocated_cols = max_cols - 1;
     (*enc_row_mt).allocated_sb_rows = sb_rows;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_row_mt_mem_dealloc"
-)]
 pub unsafe extern "C-unwind" fn av1_row_mt_mem_dealloc(cpi: *mut AV1_COMP) {
     let enc_row_mt: *mut AV1EncRowMultiThreadInfo = &raw mut (*cpi).mt_info.enc_row_mt;
     let tile_cols: i32 = (*enc_row_mt).allocated_tile_cols;
@@ -1138,8 +1114,6 @@ unsafe extern "C-unwind" fn enc_worker_hook(
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_init_frame_mt")]
 pub unsafe extern "C-unwind" fn av1_init_frame_mt(ppi: *mut AV1_PRIMARY, cpi: *mut AV1_COMP) {
     (*cpi).mt_info.workers = (*ppi).p_mt_info.workers;
     (*cpi).mt_info.num_workers = (*ppi).p_mt_info.num_workers;
@@ -1156,8 +1130,6 @@ pub unsafe extern "C-unwind" fn av1_init_frame_mt(ppi: *mut AV1_PRIMARY, cpi: *m
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_init_cdef_worker")]
 pub unsafe extern "C-unwind" fn av1_init_cdef_worker(cpi: *mut AV1_COMP) {
     if (*(*cpi).ppi).gf_group.frame_parallel_level[(*cpi).gf_frame_index as usize] > 0 {
         return;
@@ -1173,11 +1145,6 @@ pub unsafe extern "C-unwind" fn av1_init_cdef_worker(cpi: *mut AV1_COMP) {
     );
     (*cpi).mt_info.cdef_worker = (*p_mt_info).cdef_worker;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_init_lr_mt_buffers"
-)]
 pub unsafe extern "C-unwind" fn av1_init_lr_mt_buffers(cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let lr_sync: *mut AV1LrSync = &raw mut (*cpi).mt_info.lr_row_sync;
@@ -1194,8 +1161,6 @@ pub unsafe extern "C-unwind" fn av1_init_lr_mt_buffers(cpi: *mut AV1_COMP) {
         *fresh6 = (*cm).rlbs as *mut core::ffi::c_void;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_init_mt_sync")]
 pub unsafe extern "C-unwind" fn av1_init_mt_sync(cpi: *mut AV1_COMP, is_first_pass: i32) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let mt_info: *mut MultiThreadInfo = &raw mut (*cpi).mt_info;
@@ -1521,11 +1486,6 @@ pub unsafe extern "C-unwind" fn av1_init_mt_sync(cpi: *mut AV1_COMP, is_first_pa
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_num_mod_workers_for_alloc"
-)]
 pub unsafe extern "C-unwind" fn av1_get_num_mod_workers_for_alloc(
     p_mt_info: *const PrimaryMultiThreadInfo,
     mod_name: MULTI_THREADED_MODULES,
@@ -1536,11 +1496,6 @@ pub unsafe extern "C-unwind" fn av1_get_num_mod_workers_for_alloc(
     }
     return num_mod_workers;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_init_tile_thread_data"
-)]
 pub unsafe extern "C-unwind" fn av1_init_tile_thread_data(
     ppi: *mut AV1_PRIMARY,
     is_first_pass: i32,
@@ -2033,8 +1988,6 @@ pub unsafe extern "C-unwind" fn av1_init_tile_thread_data(
     }
     (*p_mt_info).prev_num_enc_workers = num_enc_workers;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_create_workers")]
 pub unsafe extern "C-unwind" fn av1_create_workers(ppi: *mut AV1_PRIMARY, num_workers: i32) {
     let p_mt_info: *mut PrimaryMultiThreadInfo = &raw mut (*ppi).p_mt_info;
     let winterface: *const AVxWorkerInterface =
@@ -2129,8 +2082,6 @@ pub unsafe extern "C-unwind" fn av1_create_workers(ppi: *mut AV1_PRIMARY, num_wo
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_terminate_workers")]
 pub unsafe extern "C-unwind" fn av1_terminate_workers(ppi: *mut AV1_PRIMARY) {
     let p_mt_info: *mut PrimaryMultiThreadInfo = &raw mut (*ppi).p_mt_info;
     let mut t: i32 = 0;
@@ -2180,8 +2131,6 @@ unsafe extern "C-unwind" fn is_fpmt_config(
     }
     return 1;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_check_fpmt_config")]
 pub unsafe extern "C-unwind" fn av1_check_fpmt_config(
     ppi: *mut AV1_PRIMARY,
     oxcf: *const AV1EncoderConfig,
@@ -2260,11 +2209,6 @@ unsafe extern "C-unwind" fn compute_max_num_enc_workers(
         num_sb_rows
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_compute_num_fp_contexts"
-)]
 pub unsafe extern "C-unwind" fn av1_compute_num_fp_contexts(
     ppi: *mut AV1_PRIMARY,
     oxcf: *mut AV1EncoderConfig,
@@ -2547,11 +2491,6 @@ unsafe extern "C-unwind" fn get_compressed_data_hook(
     let status: i32 = av1_get_compressed_data(cpi, cpi_data);
     return (status == 0) as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_compress_parallel_frames"
-)]
 pub unsafe extern "C-unwind" fn av1_compress_parallel_frames(
     ppi: *mut AV1_PRIMARY,
     first_cpi_data: *mut AV1_COMP_DATA,
@@ -2913,11 +2852,6 @@ unsafe extern "C-unwind" fn compute_num_enc_tile_mt_workers(
         tile_cols * tile_rows
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_max_num_workers"
-)]
 pub unsafe extern "C-unwind" fn av1_get_max_num_workers(cpi: *const AV1_COMP) -> i32 {
     let mut max_num_workers: i32 = 0;
     let mut i: i32 = MOD_FP as i32;
@@ -2952,8 +2886,6 @@ unsafe extern "C-unwind" fn compute_num_enc_workers(cpi: *const AV1_COMP, max_wo
         return compute_num_enc_tile_mt_workers(&(*cpi).common, max_workers);
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_encode_tiles_mt")]
 pub unsafe extern "C-unwind" fn av1_encode_tiles_mt(cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let mt_info: *mut MultiThreadInfo = &raw mut (*cpi).mt_info;
@@ -2981,11 +2913,6 @@ pub unsafe extern "C-unwind" fn av1_encode_tiles_mt(cpi: *mut AV1_COMP) {
     sync_enc_workers(&raw mut (*cpi).mt_info, cm, num_workers);
     accumulate_counters_enc_workers(cpi, num_workers);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_accumulate_frame_counts"
-)]
 pub unsafe extern "C-unwind" fn av1_accumulate_frame_counts(
     acc_counts: *mut FRAME_COUNTS,
     counts: *const FRAME_COUNTS,
@@ -3051,11 +2978,6 @@ unsafe extern "C-unwind" fn compute_max_sb_rows_cols(
         col += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_fp_compute_num_enc_workers"
-)]
 pub unsafe extern "C-unwind" fn av1_fp_compute_num_enc_workers(cpi: *mut AV1_COMP) -> i32 {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let tile_cols: i32 = (*cm).tiles.cols;
@@ -3228,11 +3150,6 @@ unsafe extern "C-unwind" fn lpf_pipeline_mt_init(cpi: *mut AV1_COMP, num_workers
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_encode_tiles_row_mt"
-)]
 pub unsafe extern "C-unwind" fn av1_encode_tiles_row_mt(cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let mt_info: *mut MultiThreadInfo = &raw mut (*cpi).mt_info;
@@ -3357,11 +3274,6 @@ unsafe extern "C-unwind" fn dealloc_thread_data_src_diff_buf(cpi: *mut AV1_COMP,
         i -= 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_fp_encode_tiles_row_mt"
-)]
 pub unsafe extern "C-unwind" fn av1_fp_encode_tiles_row_mt(cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let mt_info: *mut MultiThreadInfo = &raw mut (*cpi).mt_info;
@@ -3446,22 +3358,12 @@ pub unsafe extern "C-unwind" fn av1_fp_encode_tiles_row_mt(cpi: *mut AV1_COMP) {
     sync_enc_workers(&raw mut (*cpi).mt_info, cm, num_workers);
     dealloc_thread_data_src_diff_buf(cpi, num_workers);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_tpl_row_mt_sync_read_dummy"
-)]
 pub extern "C-unwind" fn av1_tpl_row_mt_sync_read_dummy(
     tpl_mt_sync: *mut AV1TplRowMultiThreadSync,
     r: i32,
     c: i32,
 ) {
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_tpl_row_mt_sync_write_dummy"
-)]
 pub extern "C-unwind" fn av1_tpl_row_mt_sync_write_dummy(
     tpl_mt_sync: *mut AV1TplRowMultiThreadSync,
     r: i32,
@@ -3469,11 +3371,6 @@ pub extern "C-unwind" fn av1_tpl_row_mt_sync_write_dummy(
     cols: i32,
 ) {
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_tpl_row_mt_sync_read"
-)]
 pub unsafe extern "C-unwind" fn av1_tpl_row_mt_sync_read(
     tpl_row_mt_sync: *mut AV1TplRowMultiThreadSync,
     r: i32,
@@ -3493,11 +3390,6 @@ pub unsafe extern "C-unwind" fn av1_tpl_row_mt_sync_read(
         crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(mutex));
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_tpl_row_mt_sync_write"
-)]
 pub unsafe extern "C-unwind" fn av1_tpl_row_mt_sync_write(
     tpl_row_mt_sync: *mut AV1TplRowMultiThreadSync,
     r: i32,
@@ -3621,8 +3513,6 @@ unsafe extern "C-unwind" fn tpl_worker_hook(
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_tpl_dealloc")]
 pub unsafe extern "C-unwind" fn av1_tpl_dealloc(tpl_sync: *mut AV1TplRowMultiThreadSync) {
     c_assert!(
         !tpl_sync.is_null(),
@@ -3816,11 +3706,6 @@ unsafe extern "C-unwind" fn prepare_tpl_workers(
         i -= 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_mc_flow_dispenser_mt"
-)]
 pub unsafe extern "C-unwind" fn av1_mc_flow_dispenser_mt(cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let mi_params: *mut CommonModeInfoParams = &raw mut (*cm).mi_params;
@@ -3859,8 +3744,6 @@ pub unsafe extern "C-unwind" fn av1_mc_flow_dispenser_mt(cpi: *mut AV1_COMP) {
         i -= 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_tf_mt_dealloc")]
 pub unsafe extern "C-unwind" fn av1_tf_mt_dealloc(tf_sync: *mut AV1TemporalFilterSync) {
     c_assert!(
         !tf_sync.is_null(),
@@ -4035,11 +3918,6 @@ unsafe extern "C-unwind" fn tf_accumulate_frame_diff(cpi: *mut AV1_COMP, num_wor
         i -= 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_tf_do_filtering_mt"
-)]
 pub unsafe extern "C-unwind" fn av1_tf_do_filtering_mt(cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let mt_info: *mut MultiThreadInfo = &raw mut (*cpi).mt_info;
@@ -4229,11 +4107,6 @@ unsafe extern "C-unwind" fn gm_dealloc_thread_data(cpi: *mut AV1_COMP, num_worke
         j += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_global_motion_estimation_mt"
-)]
 pub unsafe extern "C-unwind" fn av1_global_motion_estimation_mt(cpi: *mut AV1_COMP) {
     let job_info: *mut GlobalMotionJobInfo = &raw mut (*cpi).mt_info.gm_sync.job_info;
     memset(
@@ -4416,11 +4289,6 @@ unsafe extern "C-unwind" fn dealloc_mb_wiener_var_mt_data(cpi: *mut AV1_COMP, nu
         j += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_calc_mb_wiener_var_mt"
-)]
 pub unsafe extern "C-unwind" fn av1_calc_mb_wiener_var_mt(
     cpi: *mut AV1_COMP,
     num_workers: i32,
@@ -4852,8 +4720,6 @@ unsafe extern "C-unwind" fn accumulate_pack_bs_data(
         idx -= 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_write_tile_obu_mt")]
 pub unsafe extern "C-unwind" fn av1_write_tile_obu_mt(
     cpi: *mut AV1_COMP,
     dst: *mut u8,
@@ -4943,8 +4809,6 @@ pub unsafe extern "C-unwind" fn av1_write_tile_obu_mt(
         num_workers,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cdef_mt_dealloc")]
 pub unsafe extern "C-unwind" fn av1_cdef_mt_dealloc(cdef_sync: *mut AV1CdefSync) {
     c_assert!(
         !cdef_sync.is_null(),
@@ -5085,11 +4949,6 @@ unsafe extern "C-unwind" fn prepare_cdef_workers(
         i -= 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_cdef_mse_calc_frame_mt"
-)]
 pub unsafe extern "C-unwind" fn av1_cdef_mse_calc_frame_mt(cpi: *mut AV1_COMP) {
     let mt_info: *mut MultiThreadInfo = &raw mut (*cpi).mt_info;
     let cdef_sync: *mut AV1CdefSync = &raw mut (*mt_info).cdef_sync;
@@ -5221,11 +5080,6 @@ unsafe extern "C-unwind" fn compute_num_mod_workers(
     }
     return num_mod_workers;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_compute_num_workers_for_mt"
-)]
 pub unsafe extern "C-unwind" fn av1_compute_num_workers_for_mt(cpi: *mut AV1_COMP) {
     let mut i: i32 = MOD_FP as i32;
     while i < NUM_MT_MODULES as i32 {

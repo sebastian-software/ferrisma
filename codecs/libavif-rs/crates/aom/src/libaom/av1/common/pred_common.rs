@@ -38,11 +38,6 @@ unsafe extern "C-unwind" fn get_ref_filter_type(
         SWITCHABLE_FILTERS as i32
     }) as InterpFilter;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_pred_context_switchable_interp"
-)]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_switchable_interp(
     xd: *const MACROBLOCKD,
     dir: i32,
@@ -105,8 +100,6 @@ unsafe extern "C-unwind" fn palette_add_to_cache(cache: *mut u16, n: *mut i32, v
     *n = *n + 1;
     *cache.offset(fresh4 as isize) = val;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_palette_cache")]
 pub unsafe extern "C-unwind" fn av1_get_palette_cache(
     xd: *const MACROBLOCKD,
     plane: i32,
@@ -191,11 +184,6 @@ pub unsafe extern "C-unwind" fn av1_get_palette_cache(
     );
     return n;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_intra_inter_context"
-)]
 pub unsafe extern "C-unwind" fn av1_get_intra_inter_context(xd: *const MACROBLOCKD) -> i32 {
     let above_mbmi: *const MB_MODE_INFO = (*xd).above_mbmi;
     let left_mbmi: *const MB_MODE_INFO = (*xd).left_mbmi;
@@ -220,11 +208,6 @@ pub unsafe extern "C-unwind" fn av1_get_intra_inter_context(xd: *const MACROBLOC
         return 0;
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_reference_mode_context"
-)]
 pub unsafe extern "C-unwind" fn av1_get_reference_mode_context(xd: *const MACROBLOCKD) -> i32 {
     let mut ctx: i32 = 0;
     let above_mbmi: *const MB_MODE_INFO = (*xd).above_mbmi;
@@ -277,11 +260,6 @@ pub unsafe extern "C-unwind" fn av1_get_reference_mode_context(xd: *const MACROB
     );
     return ctx;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_comp_reference_type_context"
-)]
 pub unsafe extern "C-unwind" fn av1_get_comp_reference_type_context(xd: *const MACROBLOCKD) -> i32 {
     let mut pred_context: i32 = 0;
     let above_mbmi: *const MB_MODE_INFO = (*xd).above_mbmi;
@@ -374,11 +352,6 @@ pub unsafe extern "C-unwind" fn av1_get_comp_reference_type_context(xd: *const M
     );
     return pred_context;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_pred_context_uni_comp_ref_p"
-)]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_uni_comp_ref_p(xd: *const MACROBLOCKD) -> i32 {
     let ref_counts: *const u8 = &*((*xd).neighbors_ref_counts).as_ptr().offset(0) as *const u8;
     let frf_count: i32 = *ref_counts.offset(LAST_FRAME as i32 as isize) as i32
@@ -404,11 +377,6 @@ pub unsafe extern "C-unwind" fn av1_get_pred_context_uni_comp_ref_p(xd: *const M
     );
     return pred_context;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_pred_context_uni_comp_ref_p1"
-)]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_uni_comp_ref_p1(
     xd: *const MACROBLOCKD,
 ) -> i32 {
@@ -432,11 +400,6 @@ pub unsafe extern "C-unwind" fn av1_get_pred_context_uni_comp_ref_p1(
     );
     return pred_context;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_pred_context_uni_comp_ref_p2"
-)]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_uni_comp_ref_p2(
     xd: *const MACROBLOCKD,
 ) -> i32 {
@@ -562,51 +525,21 @@ unsafe extern "C-unwind" fn get_pred_context_brf_or_arf2(xd: *const MACROBLOCKD)
     );
     return pred_context;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_pred_context_comp_ref_p"
-)]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_comp_ref_p(xd: *const MACROBLOCKD) -> i32 {
     return get_pred_context_ll2_or_l3gld(xd);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_pred_context_comp_ref_p1"
-)]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_comp_ref_p1(xd: *const MACROBLOCKD) -> i32 {
     return get_pred_context_last_or_last2(xd);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_pred_context_comp_ref_p2"
-)]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_comp_ref_p2(xd: *const MACROBLOCKD) -> i32 {
     return get_pred_context_last3_or_gld(xd);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_pred_context_comp_bwdref_p"
-)]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_comp_bwdref_p(xd: *const MACROBLOCKD) -> i32 {
     return get_pred_context_brfarf2_or_arf(xd);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_pred_context_comp_bwdref_p1"
-)]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_comp_bwdref_p1(xd: *const MACROBLOCKD) -> i32 {
     return get_pred_context_brf_or_arf2(xd);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_pred_context_single_ref_p1"
-)]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_single_ref_p1(xd: *const MACROBLOCKD) -> i32 {
     let ref_counts: *const u8 = &*((*xd).neighbors_ref_counts).as_ptr().offset(0) as *const u8;
     let fwd_count: i32 = *ref_counts.offset(LAST_FRAME as i32 as isize) as i32
@@ -632,43 +565,18 @@ pub unsafe extern "C-unwind" fn av1_get_pred_context_single_ref_p1(xd: *const MA
     );
     return pred_context;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_pred_context_single_ref_p2"
-)]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_single_ref_p2(xd: *const MACROBLOCKD) -> i32 {
     return get_pred_context_brfarf2_or_arf(xd);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_pred_context_single_ref_p3"
-)]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_single_ref_p3(xd: *const MACROBLOCKD) -> i32 {
     return get_pred_context_ll2_or_l3gld(xd);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_pred_context_single_ref_p4"
-)]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_single_ref_p4(xd: *const MACROBLOCKD) -> i32 {
     return get_pred_context_last_or_last2(xd);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_pred_context_single_ref_p5"
-)]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_single_ref_p5(xd: *const MACROBLOCKD) -> i32 {
     return get_pred_context_last3_or_gld(xd);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_pred_context_single_ref_p6"
-)]
 pub unsafe extern "C-unwind" fn av1_get_pred_context_single_ref_p6(xd: *const MACROBLOCKD) -> i32 {
     return get_pred_context_brf_or_arf2(xd);
 }

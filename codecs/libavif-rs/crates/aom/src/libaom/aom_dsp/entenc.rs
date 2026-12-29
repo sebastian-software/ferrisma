@@ -124,8 +124,6 @@ unsafe extern "C-unwind" fn od_ec_enc_normalize(
     (*enc).rng = (rng << d) as u16;
     (*enc).cnt = s as i16;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_enc_init")]
 pub unsafe extern "C-unwind" fn od_ec_enc_init(enc: *mut od_ec_enc, size: u32) {
     od_ec_enc_reset(enc);
     (*enc).buf =
@@ -136,8 +134,6 @@ pub unsafe extern "C-unwind" fn od_ec_enc_init(enc: *mut od_ec_enc, size: u32) {
         (*enc).error = -1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_enc_reset")]
 pub unsafe extern "C-unwind" fn od_ec_enc_reset(enc: *mut od_ec_enc) {
     (*enc).offs = 0 as u32;
     (*enc).low = 0 as od_ec_enc_window;
@@ -145,8 +141,6 @@ pub unsafe extern "C-unwind" fn od_ec_enc_reset(enc: *mut od_ec_enc) {
     (*enc).cnt = -9 as i16;
     (*enc).error = 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_enc_clear")]
 pub unsafe extern "C-unwind" fn od_ec_enc_clear(enc: *mut od_ec_enc) {
     free((*enc).buf as *mut core::ffi::c_void);
 }
@@ -207,8 +201,6 @@ unsafe extern "C-unwind" fn od_ec_encode_q15(
     }
     od_ec_enc_normalize(enc, l, r);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_encode_bool_q15")]
 pub unsafe extern "C-unwind" fn od_ec_encode_bool_q15(enc: *mut od_ec_enc, val: i32, f: u32) {
     let mut l: od_ec_enc_window = 0;
     let mut r: u32 = 0;
@@ -245,8 +237,6 @@ pub unsafe extern "C-unwind" fn od_ec_encode_bool_q15(enc: *mut od_ec_enc, val: 
     r = if val != 0 { v } else { r.wrapping_sub(v) };
     od_ec_enc_normalize(enc, l, r);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_encode_cdf_q15")]
 pub unsafe extern "C-unwind" fn od_ec_encode_cdf_q15(
     enc: *mut od_ec_enc,
     s: i32,
@@ -286,8 +276,6 @@ pub unsafe extern "C-unwind" fn od_ec_encode_cdf_q15(
         nsyms,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_enc_done")]
 pub unsafe extern "C-unwind" fn od_ec_enc_done(enc: *mut od_ec_enc, nbytes: *mut u32) -> *mut u8 {
     let mut out: *mut u8 = 0 as *mut u8;
     let mut storage: u32 = 0;
@@ -360,14 +348,10 @@ pub unsafe extern "C-unwind" fn od_ec_enc_done(enc: *mut od_ec_enc, nbytes: *mut
     *nbytes = offs;
     return out;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_enc_tell")]
 pub unsafe extern "C-unwind" fn od_ec_enc_tell(enc: *const od_ec_enc) -> i32 {
     return (((*enc).cnt as i32 + 10) as u32).wrapping_add(((*enc).offs).wrapping_mul(8 as u32))
         as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_enc_tell_frac")]
 pub unsafe extern "C-unwind" fn od_ec_enc_tell_frac(enc: *const od_ec_enc) -> u32 {
     return od_ec_tell_frac(od_ec_enc_tell(enc) as u32, (*enc).rng as u32);
 }

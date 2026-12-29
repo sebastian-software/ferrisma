@@ -179,8 +179,6 @@ unsafe fn quantize(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_quantize_fp_sse2")]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn av1_quantize_fp_sse2(
     mut coeff_ptr: *const i32,
@@ -323,8 +321,6 @@ unsafe fn quantize_lp(
     *eob = _mm_max_epi16(*eob, eob2);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_quantize_lp_sse2")]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn av1_quantize_lp_sse2(
     mut coeff_ptr: *const i16,

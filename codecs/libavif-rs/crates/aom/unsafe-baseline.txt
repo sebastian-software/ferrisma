@@ -8,15 +8,15 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 5227 341102
+lines 5678 340931
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
 module lib.rs 0 0
-module libaom/aom/src/aom_codec.rs 16 16
-module libaom/aom/src/aom_decoder.rs 6 6
-module libaom/aom/src/aom_encoder.rs 10 10
-module libaom/aom/src/aom_image.rs 18 18
+module libaom/aom/src/aom_codec.rs 15 8
+module libaom/aom/src/aom_decoder.rs 6 0
+module libaom/aom/src/aom_encoder.rs 9 2
+module libaom/aom/src/aom_image.rs 17 12
 module libaom/aom/src/aom_integer.rs 3 3
 module libaom/aom_dsp/aom_convolve.rs 16 16
 module libaom/aom_dsp/aom_dsp_common.rs 0 0 forbid
@@ -32,7 +32,7 @@ module libaom/aom_dsp/blend_a64_hmask.rs 2 2
 module libaom/aom_dsp/blend_a64_mask.rs 4 4
 module libaom/aom_dsp/blend_a64_vmask.rs 2 2
 module libaom/aom_dsp/blk_sse_sum.rs 1 1
-module libaom/aom_dsp/entcode.rs 0 0
+module libaom/aom_dsp/entcode.rs 0 0 forbid
 module libaom/aom_dsp/entdec.rs 7 7
 module libaom/aom_dsp/entenc.rs 12 12
 module libaom/aom_dsp/fft.rs 25 25
@@ -48,7 +48,7 @@ module libaom/aom_dsp/loopfilter.rs 64 64
 module libaom/aom_dsp/mathutils.rs 1 1
 module libaom/aom_dsp/noise_model.rs 54 54
 module libaom/aom_dsp/noise_util.rs 8 8
-module libaom/aom_dsp/odintrin.rs 0 0
+module libaom/aom_dsp/odintrin.rs 0 0 forbid
 module libaom/aom_dsp/prob.rs 1 1
 module libaom/aom_dsp/psnr.rs 27 27
 module libaom/aom_dsp/pyramid.rs 8 8
@@ -70,7 +70,7 @@ module libaom/aom_scale/aom_scale_rtcd.rs 4 4
 module libaom/aom_scale/generic/yv12config.rs 7 7
 module libaom/aom_scale/generic/yv12extend.rs 17 17
 module libaom/aom_util/aom_thread.rs 9 9
-module libaom/av1/arg_defs.rs 0 0
+module libaom/av1/arg_defs.rs 0 0 forbid
 module libaom/av1/av1_cx_iface.rs 200 200
 module libaom/av1/av1_dx_iface.rs 68 68
 module libaom/av1/av1_iface_common.rs 2 2
@@ -86,7 +86,7 @@ module libaom/av1/common/cdef.rs 15 15
 module libaom/av1/common/cdef_block.rs 17 17
 module libaom/av1/common/cfl.rs 156 156
 module libaom/av1/common/common.rs 0 0 forbid
-module libaom/av1/common/common_data.rs 0 0
+module libaom/av1/common/common_data.rs 0 0 forbid
 module libaom/av1/common/convolve.rs 37 37
 module libaom/av1/common/debugmodes.rs 2 2
 module libaom/av1/common/entropy.rs 5 5
@@ -196,9 +196,9 @@ module libaom/av1/encoder/types.rs 0 0 forbid
 module libaom/av1/encoder/var_based_part.rs 33 33
 module libaom/av1/encoder/wedge_utils.rs 3 3
 module libaom/common/args_helper.rs 7 7
-module libaom/generated/config/aom_config.rs 1 1
-module libaom/generated/gen_src/aom_av1_no_op.rs 0 0
-module libaom/generated/gen_src/aom_dsp_no_op.rs 0 0
+module libaom/generated/config/aom_config.rs 0 0 forbid
+module libaom/generated/gen_src/aom_av1_no_op.rs 0 0 forbid
+module libaom/generated/gen_src/aom_dsp_no_op.rs 0 0 forbid
 module libaom/third_party/fastfeat/fast.rs 1 1
 module libaom/third_party/fastfeat/fast_9.rs 4 4
 module libaom/third_party/fastfeat/nonmax.rs 1 1

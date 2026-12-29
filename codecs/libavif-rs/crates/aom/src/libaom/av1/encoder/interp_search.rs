@@ -990,11 +990,6 @@ unsafe extern "C-unwind" fn calc_interp_skip_pred_flag(
         *skip_ver |= INTERP_EVAL_LUMA_SKIP_CHROMA as i32;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_interpolation_filter_search"
-)]
 pub unsafe extern "C-unwind" fn av1_interpolation_filter_search(
     x: *mut MACROBLOCK,
     cpi: *const AV1_COMP,

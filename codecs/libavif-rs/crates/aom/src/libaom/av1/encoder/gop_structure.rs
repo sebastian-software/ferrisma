@@ -1221,11 +1221,6 @@ unsafe extern "C-unwind" fn construct_gop_structure_from_rc(
         frame_index += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_gop_setup_structure"
-)]
 pub unsafe extern "C-unwind" fn av1_gop_setup_structure(cpi: *mut AV1_COMP, is_final_pass: i32) {
     let rc: *mut RATE_CONTROL = &raw mut (*cpi).rc;
     let p_rc: *mut PRIMARY_RATE_CONTROL = &raw mut (*(*cpi).ppi).p_rc;
@@ -1297,11 +1292,6 @@ pub unsafe extern "C-unwind" fn av1_gop_setup_structure(cpi: *mut AV1_COMP, is_f
         }
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_gop_check_forward_keyframe"
-)]
 pub unsafe extern "C-unwind" fn av1_gop_check_forward_keyframe(
     gf_group: *const GF_GROUP,
     gf_frame_index: i32,
@@ -1310,8 +1300,6 @@ pub unsafe extern "C-unwind" fn av1_gop_check_forward_keyframe(
         && (*gf_group).refbuf_state[gf_frame_index as usize] as i32 == REFBUF_UPDATE as i32)
         as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_gop_is_second_arf")]
 pub unsafe extern "C-unwind" fn av1_gop_is_second_arf(
     gf_group: *const GF_GROUP,
     gf_frame_index: i32,

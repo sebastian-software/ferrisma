@@ -14,8 +14,6 @@ use core::arch::aarch64::*;
 
 use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_subtract_block_neon")]
 pub unsafe extern "C-unwind" fn aom_subtract_block_neon(
     rows: i32,
     cols: i32,
@@ -110,8 +108,6 @@ pub unsafe extern "C-unwind" fn aom_subtract_block_neon(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_subtract_block_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_subtract_block_neon(
     rows: i32,
     cols: i32,

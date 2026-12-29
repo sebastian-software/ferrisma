@@ -314,8 +314,6 @@ fn getSubtractFunc(rows: i32, cols: i32) -> Option<SubtractWxHFuncType> {
     None
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_subtract_block_sse2")]
 #[target_feature(enable = "sse2")]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C-unwind" fn aom_highbd_subtract_block_sse2(rows: i32, cols: i32,

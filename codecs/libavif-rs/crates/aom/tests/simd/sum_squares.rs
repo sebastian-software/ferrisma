@@ -43,22 +43,8 @@ use aom::simd::aom_dsp__x86__sum_squares_sse2::aom_var_2d_u16_sse2;
 #[cfg(target_arch = "x86_64")]
 use aom::simd::aom_dsp__x86__sum_squares_sse2::aom_var_2d_u8_sse2;
 
-extern "C-unwind" {
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sum_squares_2d_i16_c")]
-    fn aom_sum_squares_2d_i16_c(src: *const i16, stride: i32, width: i32, height: i32) -> u64;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sum_squares_i16_c")]
-    fn aom_sum_squares_i16_c(src: *const i16, n: u32) -> u64;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_sse_c")]
-    fn aom_sse_c(a: *const u8, a_stride: i32, b: *const u8, b_stride: i32, width: i32,
-                 height: i32) -> i64;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_highbd_sse_c")]
-    fn aom_highbd_sse_c(a: *const u8, a_stride: i32, b: *const u8, b_stride: i32, width: i32,
-                        height: i32) -> i64;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_var_2d_u8_c")]
-    fn aom_var_2d_u8_c(src: *mut u8, src_stride: i32, width: i32, height: i32) -> u64;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_var_2d_u16_c")]
-    fn aom_var_2d_u16_c(src: *mut u8, src_stride: i32, width: i32, height: i32) -> u64;
-}
+use aom::aom_dsp::sse::{aom_highbd_sse_c, aom_sse_c};
+use aom::aom_dsp::sum_squares::{aom_sum_squares_2d_i16_c, aom_sum_squares_i16_c, aom_var_2d_u16_c, aom_var_2d_u8_c};
 
 type SSI16Func = unsafe extern "C-unwind" fn(*const i16, i32, i32, i32) -> u64;
 type F1D = unsafe extern "C-unwind" fn(*const i16, u32) -> u64;

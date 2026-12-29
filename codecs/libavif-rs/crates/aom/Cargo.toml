@@ -16,7 +16,7 @@ name = "aom"
 crate-type = ["rlib"]
 
 [[example]]
-name = "raw_api"
+name = "encode_frame"
 required-features = ["encode"]
 
 [dependencies]
@@ -24,13 +24,8 @@ libc = "0.2.191"
 
 [features]
 default = ["encode", "decode"]
-# Export unprefixed C ABI symbols for C harnesses, oracles, and fuzzers.
-# Off by default so downstream Rust consumers do not collide with system C libraries.
-c-abi = []
 encode = []
 decode = []
-port-test-bridges = []
-port-macro-tests = []
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(libavif_rs_asan)"] }

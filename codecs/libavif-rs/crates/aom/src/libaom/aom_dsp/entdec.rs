@@ -73,8 +73,6 @@ unsafe extern "C-unwind" fn od_ec_dec_normalize(
     }
     return ret;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_dec_init")]
 pub unsafe extern "C-unwind" fn od_ec_dec_init(dec: *mut od_ec_dec, buf: *const u8, storage: u32) {
     (*dec).buf = buf;
     (*dec).tell_offs = (10 - (OD_EC_WINDOW_SIZE - 8)) as i32;
@@ -86,8 +84,6 @@ pub unsafe extern "C-unwind" fn od_ec_dec_init(dec: *mut od_ec_dec, buf: *const 
     (*dec).cnt = -15 as i16;
     od_ec_dec_refill(dec);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_decode_bool_q15")]
 pub unsafe extern "C-unwind" fn od_ec_decode_bool_q15(dec: *mut od_ec_dec, f: u32) -> i32 {
     let mut dif: od_ec_window = 0;
     let mut vw: od_ec_window = 0;
@@ -138,8 +134,6 @@ pub unsafe extern "C-unwind" fn od_ec_decode_bool_q15(dec: *mut od_ec_dec, f: u3
     }
     return od_ec_dec_normalize(dec, dif, r_new, ret);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_decode_cdf_q15")]
 pub unsafe extern "C-unwind" fn od_ec_decode_cdf_q15(
     dec: *mut od_ec_dec,
     icdf: *const u16,
@@ -214,14 +208,10 @@ pub unsafe extern "C-unwind" fn od_ec_decode_cdf_q15(
     dif = dif.wrapping_sub((v as od_ec_window) << OD_EC_WINDOW_SIZE - 16);
     return od_ec_dec_normalize(dec, dif, r, ret);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_dec_tell")]
 pub unsafe extern "C-unwind" fn od_ec_dec_tell(dec: *const od_ec_dec) -> i32 {
     return (((*dec).bptr).offset_from((*dec).buf) as isize * 8 as isize - (*dec).cnt as isize
         + (*dec).tell_offs as isize) as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_dec_tell_frac")]
 pub unsafe extern "C-unwind" fn od_ec_dec_tell_frac(dec: *const od_ec_dec) -> u32 {
     return od_ec_tell_frac(od_ec_dec_tell(dec) as u32, (*dec).rng as u32);
 }

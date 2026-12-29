@@ -168,11 +168,6 @@ unsafe extern "C-unwind" fn filter4(
     *oq1 = (signed_char_clamp(qs1 as i32 - filter as i32) as i32 ^ 0x80) as u8;
     *op1 = (signed_char_clamp(ps1 as i32 + filter as i32) as i32 ^ 0x80) as u8;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_lpf_horizontal_4_c"
-)]
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_4_c(
     mut s: *mut u8,
     p: i32,
@@ -201,11 +196,6 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_4_c(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_lpf_horizontal_4_dual_c"
-)]
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_4_dual_c(
     s: *mut u8,
     p: i32,
@@ -219,11 +209,6 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_4_dual_c(
     aom_lpf_horizontal_4_c(s, p, blimit0, limit0, thresh0);
     aom_lpf_horizontal_4_c(s.offset(4), p, blimit1, limit1, thresh1);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_lpf_horizontal_4_quad_c"
-)]
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_4_quad_c(
     s: *mut u8,
     p: i32,
@@ -236,8 +221,6 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_4_quad_c(
     aom_lpf_horizontal_4_c(s.offset(8), p, blimit0, limit0, thresh0);
     aom_lpf_horizontal_4_c(s.offset(12), p, blimit0, limit0, thresh0);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lpf_vertical_4_c")]
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_c(
     mut s: *mut u8,
     pitch: i32,
@@ -266,11 +249,6 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_c(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_lpf_vertical_4_dual_c"
-)]
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_dual_c(
     s: *mut u8,
     pitch: i32,
@@ -290,11 +268,6 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_dual_c(
         thresh1,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_lpf_vertical_4_quad_c"
-)]
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_quad_c(
     s: *mut u8,
     pitch: i32,
@@ -439,11 +412,6 @@ unsafe extern "C-unwind" fn filter8(
         filter4(mask, thresh, op1, op0, oq0, oq1);
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_lpf_horizontal_6_c"
-)]
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_c(
     mut s: *mut u8,
     p: i32,
@@ -478,11 +446,6 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_c(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_lpf_horizontal_6_dual_c"
-)]
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_dual_c(
     s: *mut u8,
     p: i32,
@@ -496,11 +459,6 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_dual_c(
     aom_lpf_horizontal_6_c(s, p, blimit0, limit0, thresh0);
     aom_lpf_horizontal_6_c(s.offset(4), p, blimit1, limit1, thresh1);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_lpf_horizontal_6_quad_c"
-)]
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_quad_c(
     s: *mut u8,
     p: i32,
@@ -513,11 +471,6 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_quad_c(
     aom_lpf_horizontal_6_c(s.offset(8), p, blimit0, limit0, thresh0);
     aom_lpf_horizontal_6_c(s.offset(12), p, blimit0, limit0, thresh0);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_lpf_horizontal_8_c"
-)]
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_c(
     mut s: *mut u8,
     p: i32,
@@ -556,11 +509,6 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_c(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_lpf_horizontal_8_dual_c"
-)]
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_dual_c(
     s: *mut u8,
     p: i32,
@@ -574,11 +522,6 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_dual_c(
     aom_lpf_horizontal_8_c(s, p, blimit0, limit0, thresh0);
     aom_lpf_horizontal_8_c(s.offset(4), p, blimit1, limit1, thresh1);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_lpf_horizontal_8_quad_c"
-)]
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_quad_c(
     s: *mut u8,
     p: i32,
@@ -591,8 +534,6 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_quad_c(
     aom_lpf_horizontal_8_c(s.offset(8), p, blimit0, limit0, thresh0);
     aom_lpf_horizontal_8_c(s.offset(12), p, blimit0, limit0, thresh0);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lpf_vertical_6_c")]
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_c(
     mut s: *mut u8,
     pitch: i32,
@@ -627,11 +568,6 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_c(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_lpf_vertical_6_dual_c"
-)]
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_dual_c(
     s: *mut u8,
     pitch: i32,
@@ -651,11 +587,6 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_dual_c(
         thresh1,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_lpf_vertical_6_quad_c"
-)]
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_quad_c(
     s: *mut u8,
     pitch: i32,
@@ -686,8 +617,6 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_quad_c(
         thresh0,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lpf_vertical_8_c")]
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_8_c(
     mut s: *mut u8,
     pitch: i32,
@@ -726,11 +655,6 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_8_c(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_lpf_vertical_8_dual_c"
-)]
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_8_dual_c(
     s: *mut u8,
     pitch: i32,
@@ -750,11 +674,6 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_8_dual_c(
         thresh1,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_lpf_vertical_8_quad_c"
-)]
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_8_quad_c(
     s: *mut u8,
     pitch: i32,
@@ -1028,11 +947,6 @@ unsafe extern "C-unwind" fn mb_lpf_horizontal_edge_w(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_lpf_horizontal_14_c"
-)]
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_c(
     s: *mut u8,
     p: i32,
@@ -1042,11 +956,6 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_c(
 ) {
     mb_lpf_horizontal_edge_w(s, p, blimit, limit, thresh, 1);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_lpf_horizontal_14_dual_c"
-)]
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_dual_c(
     s: *mut u8,
     p: i32,
@@ -1060,11 +969,6 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_dual_c(
     mb_lpf_horizontal_edge_w(s, p, blimit0, limit0, thresh0, 1);
     mb_lpf_horizontal_edge_w(s.offset(4), p, blimit1, limit1, thresh1, 1);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_lpf_horizontal_14_quad_c"
-)]
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_quad_c(
     s: *mut u8,
     p: i32,
@@ -1129,8 +1033,6 @@ unsafe extern "C-unwind" fn mb_lpf_vertical_edge_w(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lpf_vertical_14_c")]
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_c(
     s: *mut u8,
     p: i32,
@@ -1140,11 +1042,6 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_c(
 ) {
     mb_lpf_vertical_edge_w(s, p, blimit, limit, thresh, 4);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_lpf_vertical_14_dual_c"
-)]
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_dual_c(
     s: *mut u8,
     pitch: i32,
@@ -1165,11 +1062,6 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_dual_c(
         4,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_lpf_vertical_14_quad_c"
-)]
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_quad_c(
     s: *mut u8,
     pitch: i32,
@@ -1367,11 +1259,6 @@ unsafe extern "C-unwind" fn highbd_filter4(
     *oq1 = (signed_char_clamp_high(qs1 as i32 - filter as i32, bd) as i32 + (0x80 << shift)) as u16;
     *op1 = (signed_char_clamp_high(ps1 as i32 + filter as i32, bd) as i32 + (0x80 << shift)) as u16;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_lpf_horizontal_4_c"
-)]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_4_c(
     mut s: *mut u16,
     p: i32,
@@ -1402,11 +1289,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_4_c(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_lpf_horizontal_4_dual_c"
-)]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_4_dual_c(
     s: *mut u16,
     p: i32,
@@ -1421,11 +1303,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_4_dual_c(
     aom_highbd_lpf_horizontal_4_c(s, p, blimit0, limit0, thresh0, bd);
     aom_highbd_lpf_horizontal_4_c(s.offset(4), p, blimit1, limit1, thresh1, bd);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_lpf_vertical_4_c"
-)]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_4_c(
     mut s: *mut u16,
     pitch: i32,
@@ -1456,11 +1333,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_4_c(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_lpf_vertical_4_dual_c"
-)]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_4_dual_c(
     s: *mut u16,
     pitch: i32,
@@ -1598,11 +1470,6 @@ unsafe extern "C-unwind" fn highbd_filter8(
         highbd_filter4(mask, thresh, op1, op0, oq0, oq1, bd);
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_lpf_horizontal_8_c"
-)]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_8_c(
     mut s: *mut u16,
     p: i32,
@@ -1644,11 +1511,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_8_c(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_lpf_horizontal_6_c"
-)]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_6_c(
     mut s: *mut u16,
     p: i32,
@@ -1686,11 +1548,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_6_c(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_lpf_horizontal_6_dual_c"
-)]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_6_dual_c(
     s: *mut u16,
     p: i32,
@@ -1705,11 +1562,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_6_dual_c(
     aom_highbd_lpf_horizontal_6_c(s, p, blimit0, limit0, thresh0, bd);
     aom_highbd_lpf_horizontal_6_c(s.offset(4), p, blimit1, limit1, thresh1, bd);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_lpf_horizontal_8_dual_c"
-)]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_8_dual_c(
     s: *mut u16,
     p: i32,
@@ -1724,11 +1576,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_8_dual_c(
     aom_highbd_lpf_horizontal_8_c(s, p, blimit0, limit0, thresh0, bd);
     aom_highbd_lpf_horizontal_8_c(s.offset(4), p, blimit1, limit1, thresh1, bd);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_lpf_vertical_6_c"
-)]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_6_c(
     mut s: *mut u16,
     pitch: i32,
@@ -1766,11 +1613,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_6_c(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_lpf_vertical_6_dual_c"
-)]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_6_dual_c(
     s: *mut u16,
     pitch: i32,
@@ -1792,11 +1634,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_6_dual_c(
         bd,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_lpf_vertical_8_c"
-)]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_8_c(
     mut s: *mut u16,
     pitch: i32,
@@ -1838,11 +1675,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_8_c(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_lpf_vertical_8_dual_c"
-)]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_8_dual_c(
     s: *mut u16,
     pitch: i32,
@@ -2118,11 +1950,6 @@ unsafe extern "C-unwind" fn highbd_mb_lpf_horizontal_edge_w(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_lpf_horizontal_14_c"
-)]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_14_c(
     s: *mut u16,
     pitch: i32,
@@ -2133,11 +1960,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_14_c(
 ) {
     highbd_mb_lpf_horizontal_edge_w(s, pitch, blimit, limit, thresh, 1, bd);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_lpf_horizontal_14_dual_c"
-)]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_14_dual_c(
     s: *mut u16,
     p: i32,
@@ -2212,11 +2034,6 @@ unsafe extern "C-unwind" fn highbd_mb_lpf_vertical_edge_w(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_lpf_vertical_14_c"
-)]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_14_c(
     s: *mut u16,
     p: i32,
@@ -2227,11 +2044,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_14_c(
 ) {
     highbd_mb_lpf_vertical_edge_w(s, p, blimit, limit, thresh, 4, bd);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_lpf_vertical_14_dual_c"
-)]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_14_dual_c(
     s: *mut u16,
     pitch: i32,

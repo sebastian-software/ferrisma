@@ -229,7 +229,7 @@ jobs:
       - run: cargo test --locked --offline --release -p ferrisma-dav1d --lib
       - run: cargo test --locked --offline --profile checked -p ferrisma-libaom --lib
       - run: cargo test --locked --offline --release -p ferrisma-libaom --lib --test dispatch_scope --test feature_configs
-      - run: cargo run --locked --offline --release -p ferrisma-libaom --example raw_api
+      - run: cargo run --locked --offline --release -p ferrisma-libaom --example encode_frame
       - run: cargo test --locked --offline --release -p ferrisma-libavif --test symbol_isolation
       - run: cargo test --locked --offline --release -p ferrisma-avif-read -p ferrisma-avif-write -p ferrisma-avif-adapter --all-targets
       - run: cargo test --locked --offline --release -p ferrisma --all-targets --all-features

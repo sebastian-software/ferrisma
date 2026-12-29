@@ -1691,11 +1691,6 @@ unsafe fn highbd_dr_prediction_z1_64xN_avx2(
 }
 
 // Directional prediction, zone 1: 0 < angle < 90
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_dr_prediction_z1_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z1_avx2(
     dst: *mut u16,
@@ -3047,11 +3042,6 @@ unsafe fn highbd_dr_prediction_z2_HxW_avx2(
 }
 
 // Directional prediction, zone 2: 90 < angle < 180
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_dr_prediction_z2_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z2_avx2(
     dst: *mut u16,
@@ -3937,11 +3927,6 @@ unsafe fn highbd_dr_prediction_z3_64x16_avx2(
 }
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_dr_prediction_z3_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z3_avx2(
     dst: *mut u16,
@@ -4150,11 +4135,6 @@ unsafe fn row_store_64xh(r: *const __m256i, height: i32, mut dst: *mut u8, strid
 //
 //
 // CONFIG_AV1_HIGHBITDEPTH
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_dc_predictor_32x32_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_32x32_avx2(
     dst: *mut u8,
@@ -4173,11 +4153,6 @@ pub unsafe extern "C-unwind" fn aom_dc_predictor_32x32_avx2(
     row_store_32xh(&raw mut row as *const __m256i, 32, dst, stride);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_dc_top_predictor_32x32_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_32x32_avx2(
     dst: *mut u8,
@@ -4195,11 +4170,6 @@ pub unsafe extern "C-unwind" fn aom_dc_top_predictor_32x32_avx2(
     row_store_32xh(&raw mut row as *const __m256i, 32, dst, stride);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_dc_left_predictor_32x32_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_32x32_avx2(
     dst: *mut u8,
@@ -4217,11 +4187,6 @@ pub unsafe extern "C-unwind" fn aom_dc_left_predictor_32x32_avx2(
     row_store_32xh(&raw mut row as *const __m256i, 32, dst, stride);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_dc_128_predictor_32x32_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_32x32_avx2(
     dst: *mut u8,
@@ -4235,11 +4200,6 @@ pub unsafe extern "C-unwind" fn aom_dc_128_predictor_32x32_avx2(
     row_store_32xh(&raw const row, 32, dst, stride);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_v_predictor_32x32_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_v_predictor_32x32_avx2(
     dst: *mut u8,
@@ -4278,11 +4238,6 @@ unsafe fn h_predictor_32x8line(row: *const __m256i, mut dst: *mut u8, stride: is
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_h_predictor_32x32_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_h_predictor_32x32_avx2(
     mut dst: *mut u8,
@@ -4309,11 +4264,6 @@ pub unsafe extern "C-unwind" fn aom_h_predictor_32x32_avx2(
 
 // -----------------------------------------------------------------------------
 // Rectangle
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_dc_predictor_32x16_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_32x16_avx2(
     dst: *mut u8,
@@ -4331,11 +4281,6 @@ pub unsafe extern "C-unwind" fn aom_dc_predictor_32x16_avx2(
     row_store_32xh(&raw const row, 16, dst, stride);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_dc_predictor_32x64_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_32x64_avx2(
     dst: *mut u8,
@@ -4353,11 +4298,6 @@ pub unsafe extern "C-unwind" fn aom_dc_predictor_32x64_avx2(
     row_store_32xh(&raw const row, 64, dst, stride);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_dc_predictor_64x64_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_64x64_avx2(
     dst: *mut u8,
@@ -4375,11 +4315,6 @@ pub unsafe extern "C-unwind" fn aom_dc_predictor_64x64_avx2(
     row_store_64xh(&raw const row, 64, dst, stride);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_dc_predictor_64x32_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_64x32_avx2(
     dst: *mut u8,
@@ -4397,11 +4332,6 @@ pub unsafe extern "C-unwind" fn aom_dc_predictor_64x32_avx2(
     row_store_64xh(&raw const row, 32, dst, stride);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_dc_predictor_64x16_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_64x16_avx2(
     dst: *mut u8,
@@ -4420,11 +4350,6 @@ pub unsafe extern "C-unwind" fn aom_dc_predictor_64x16_avx2(
 }
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_dc_top_predictor_32x16_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_32x16_avx2(
     dst: *mut u8,
@@ -4442,11 +4367,6 @@ pub unsafe extern "C-unwind" fn aom_dc_top_predictor_32x16_avx2(
     row_store_32xh(&raw mut row as *const __m256i, 16, dst, stride);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_dc_top_predictor_32x64_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_32x64_avx2(
     dst: *mut u8,
@@ -4464,11 +4384,6 @@ pub unsafe extern "C-unwind" fn aom_dc_top_predictor_32x64_avx2(
     row_store_32xh(&raw mut row as *const __m256i, 64, dst, stride);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_dc_top_predictor_64x64_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_64x64_avx2(
     dst: *mut u8,
@@ -4486,11 +4401,6 @@ pub unsafe extern "C-unwind" fn aom_dc_top_predictor_64x64_avx2(
     row_store_64xh(&raw mut row as *const __m256i, 64, dst, stride);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_dc_top_predictor_64x32_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_64x32_avx2(
     dst: *mut u8,
@@ -4508,11 +4418,6 @@ pub unsafe extern "C-unwind" fn aom_dc_top_predictor_64x32_avx2(
     row_store_64xh(&raw mut row as *const __m256i, 32, dst, stride);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_dc_top_predictor_64x16_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_64x16_avx2(
     dst: *mut u8,
@@ -4531,11 +4436,6 @@ pub unsafe extern "C-unwind" fn aom_dc_top_predictor_64x16_avx2(
 }
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_dc_left_predictor_32x16_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_32x16_avx2(
     dst: *mut u8,
@@ -4554,11 +4454,6 @@ pub unsafe extern "C-unwind" fn aom_dc_left_predictor_32x16_avx2(
     row_store_32xh(&raw const row, 16, dst, stride);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_dc_left_predictor_32x64_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_32x64_avx2(
     dst: *mut u8,
@@ -4576,11 +4471,6 @@ pub unsafe extern "C-unwind" fn aom_dc_left_predictor_32x64_avx2(
     row_store_32xh(&raw mut row as *const __m256i, 64, dst, stride);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_dc_left_predictor_64x64_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_64x64_avx2(
     dst: *mut u8,
@@ -4598,11 +4488,6 @@ pub unsafe extern "C-unwind" fn aom_dc_left_predictor_64x64_avx2(
     row_store_64xh(&raw mut row as *const __m256i, 64, dst, stride);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_dc_left_predictor_64x32_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_64x32_avx2(
     dst: *mut u8,
@@ -4620,11 +4505,6 @@ pub unsafe extern "C-unwind" fn aom_dc_left_predictor_64x32_avx2(
     row_store_64xh(&raw mut row as *const __m256i, 32, dst, stride);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_dc_left_predictor_64x16_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_64x16_avx2(
     dst: *mut u8,
@@ -4644,11 +4524,6 @@ pub unsafe extern "C-unwind" fn aom_dc_left_predictor_64x16_avx2(
 }
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_dc_128_predictor_32x16_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_32x16_avx2(
     dst: *mut u8,
@@ -4662,11 +4537,6 @@ pub unsafe extern "C-unwind" fn aom_dc_128_predictor_32x16_avx2(
     row_store_32xh(&raw const row, 16, dst, stride);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_dc_128_predictor_32x64_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_32x64_avx2(
     dst: *mut u8,
@@ -4680,11 +4550,6 @@ pub unsafe extern "C-unwind" fn aom_dc_128_predictor_32x64_avx2(
     row_store_32xh(&raw const row, 64, dst, stride);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_dc_128_predictor_64x64_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_64x64_avx2(
     dst: *mut u8,
@@ -4698,11 +4563,6 @@ pub unsafe extern "C-unwind" fn aom_dc_128_predictor_64x64_avx2(
     row_store_64xh(&raw const row, 64, dst, stride);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_dc_128_predictor_64x32_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_64x32_avx2(
     dst: *mut u8,
@@ -4716,11 +4576,6 @@ pub unsafe extern "C-unwind" fn aom_dc_128_predictor_64x32_avx2(
     row_store_64xh(&raw const row, 32, dst, stride);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_dc_128_predictor_64x16_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_64x16_avx2(
     dst: *mut u8,
@@ -4735,11 +4590,6 @@ pub unsafe extern "C-unwind" fn aom_dc_128_predictor_64x16_avx2(
 }
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_v_predictor_32x16_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_v_predictor_32x16_avx2(
     dst: *mut u8,
@@ -4752,11 +4602,6 @@ pub unsafe extern "C-unwind" fn aom_v_predictor_32x16_avx2(
     row_store_32xh(&raw const row, 16, dst, stride);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_v_predictor_32x64_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_v_predictor_32x64_avx2(
     dst: *mut u8,
@@ -4769,11 +4614,6 @@ pub unsafe extern "C-unwind" fn aom_v_predictor_32x64_avx2(
     row_store_32xh(&raw const row, 64, dst, stride);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_v_predictor_64x64_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_v_predictor_64x64_avx2(
     dst: *mut u8,
@@ -4787,11 +4627,6 @@ pub unsafe extern "C-unwind" fn aom_v_predictor_64x64_avx2(
     row_store_32x2xh(&raw const row0, &raw const row1, 64, dst, stride);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_v_predictor_64x32_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_v_predictor_64x32_avx2(
     dst: *mut u8,
@@ -4805,11 +4640,6 @@ pub unsafe extern "C-unwind" fn aom_v_predictor_64x32_avx2(
     row_store_32x2xh(&raw const row0, &raw const row1, 32, dst, stride);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_v_predictor_64x16_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_v_predictor_64x16_avx2(
     dst: *mut u8,
@@ -4873,11 +4703,6 @@ unsafe fn get_top_vector(above: *const u8) -> __m256i {
     return _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(t0), t1);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_paeth_predictor_16x8_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_16x8_avx2(
     mut dst: *mut u8,
@@ -4912,11 +4737,6 @@ unsafe fn get_left_vector(left: *const u8) -> __m256i {
     return _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(x), x);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_paeth_predictor_16x16_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_16x16_avx2(
     mut dst: *mut u8,
@@ -4943,11 +4763,6 @@ pub unsafe extern "C-unwind" fn aom_paeth_predictor_16x16_avx2(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_paeth_predictor_16x32_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_16x32_avx2(
     mut dst: *mut u8,
@@ -4987,11 +4802,6 @@ pub unsafe extern "C-unwind" fn aom_paeth_predictor_16x32_avx2(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_paeth_predictor_16x64_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_16x64_avx2(
     mut dst: *mut u8,
@@ -5034,11 +4844,6 @@ unsafe fn paeth_32x1_pred(
     return _mm256_permute2x128_si256::<0x20>(x0, x1);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_paeth_predictor_32x16_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_32x16_avx2(
     mut dst: *mut u8,
@@ -5067,11 +4872,6 @@ pub unsafe extern "C-unwind" fn aom_paeth_predictor_32x16_avx2(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_paeth_predictor_32x32_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_32x32_avx2(
     mut dst: *mut u8,
@@ -5116,11 +4916,6 @@ pub unsafe extern "C-unwind" fn aom_paeth_predictor_32x32_avx2(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_paeth_predictor_32x64_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_32x64_avx2(
     mut dst: *mut u8,
@@ -5157,11 +4952,6 @@ pub unsafe extern "C-unwind" fn aom_paeth_predictor_32x64_avx2(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_paeth_predictor_64x32_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_64x32_avx2(
     mut dst: *mut u8,
@@ -5204,11 +4994,6 @@ pub unsafe extern "C-unwind" fn aom_paeth_predictor_64x32_avx2(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_paeth_predictor_64x64_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_64x64_avx2(
     mut dst: *mut u8,
@@ -5251,11 +5036,6 @@ pub unsafe extern "C-unwind" fn aom_paeth_predictor_64x64_avx2(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_paeth_predictor_64x16_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_64x16_avx2(
     mut dst: *mut u8,
@@ -5812,11 +5592,6 @@ unsafe fn dr_prediction_z1_64xN_avx2(
 }
 
 // Directional prediction, zone 1: 0 < angle < 90
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_dr_prediction_z1_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_dr_prediction_z1_avx2(
     dst: *mut u8,
@@ -6406,11 +6181,6 @@ unsafe fn dr_prediction_z2_HxW_avx2(
 }
 
 // Directional prediction, zone 2: 90 < angle < 180
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_dr_prediction_z2_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_dr_prediction_z2_avx2(
     dst: *mut u8,
@@ -7157,11 +6927,6 @@ unsafe fn dr_prediction_z3_64x16_avx2(
 }
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_dr_prediction_z3_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_dr_prediction_z3_avx2(
     dst: *mut u8,

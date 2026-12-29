@@ -143,8 +143,6 @@ unsafe fn highbd_store_coefficients_avx2(coeff0: __m256i, coeff1: __m256i,
     _mm256_store_si256(coeff_ptr.add(8) as *mut __m256i, coeff1);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_adaptive_avx2")]
 #[target_feature(enable = "avx2")]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_adaptive_avx2(
@@ -330,8 +328,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_adaptive_avx2(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_32x32_adaptive_avx2")]
 #[target_feature(enable = "avx2")]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_32x32_adaptive_avx2(

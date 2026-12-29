@@ -44,11 +44,6 @@ unsafe extern "C-unwind" fn is_8x8_block_skip(
     }
     return 1;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_cdef_compute_sb_list"
-)]
 pub unsafe extern "C-unwind" fn av1_cdef_compute_sb_list(
     mi_params: *const CommonModeInfoParams,
     mi_row: i32,
@@ -89,11 +84,6 @@ pub unsafe extern "C-unwind" fn av1_cdef_compute_sb_list(
     }
     return count;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_cdef_copy_rect8_8bit_to_16bit_c"
-)]
 pub unsafe extern "C-unwind" fn cdef_copy_rect8_8bit_to_16bit_c(
     dst: *mut u16,
     dstride: i32,
@@ -113,11 +103,6 @@ pub unsafe extern "C-unwind" fn cdef_copy_rect8_8bit_to_16bit_c(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_cdef_copy_rect8_16bit_to_16bit_c"
-)]
 pub unsafe extern "C-unwind" fn cdef_copy_rect8_16bit_to_16bit_c(
     dst: *mut u16,
     dstride: i32,
@@ -136,11 +121,6 @@ pub unsafe extern "C-unwind" fn cdef_copy_rect8_16bit_to_16bit_c(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_cdef_copy_sb8_16_lowbd"
-)]
 pub unsafe extern "C-unwind" fn av1_cdef_copy_sb8_16_lowbd(
     dst: *mut u16,
     dstride: i32,
@@ -158,11 +138,6 @@ pub unsafe extern "C-unwind" fn av1_cdef_copy_sb8_16_lowbd(
         dst, dstride, base, sstride, hsize, vsize,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_cdef_copy_sb8_16_highbd"
-)]
 pub unsafe extern "C-unwind" fn av1_cdef_copy_sb8_16_highbd(
     dst: *mut u16,
     dstride: i32,
@@ -180,8 +155,6 @@ pub unsafe extern "C-unwind" fn av1_cdef_copy_sb8_16_highbd(
         dst, dstride, base, sstride, hsize, vsize,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cdef_copy_sb8_16")]
 pub unsafe extern "C-unwind" fn av1_cdef_copy_sb8_16(
     cm: *const AV1_COMMON,
     dst: *mut u16,
@@ -619,8 +592,6 @@ unsafe extern "C-unwind" fn cdef_fb_col(
         plane += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cdef_init_fb_row")]
 pub unsafe extern "C-unwind" fn av1_cdef_init_fb_row(
     cm: *const AV1_COMMON,
     xd: *const MACROBLOCKD,
@@ -706,8 +677,6 @@ pub unsafe extern "C-unwind" fn av1_cdef_init_fb_row(
         plane += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cdef_fb_row")]
 pub unsafe extern "C-unwind" fn av1_cdef_fb_row(
     cm: *const AV1_COMMON,
     xd: *mut MACROBLOCKD,
@@ -785,8 +754,6 @@ pub unsafe extern "C-unwind" fn av1_cdef_fb_row(
         fbc += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cdef_frame")]
 pub unsafe extern "C-unwind" fn av1_cdef_frame(
     frame: *mut YV12_BUFFER_CONFIG,
     cm: *mut AV1_COMMON,

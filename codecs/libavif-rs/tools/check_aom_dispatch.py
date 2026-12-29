@@ -21,8 +21,6 @@ requires that
 
 `--write-headers` first regenerates the headers and the recorded digests, after a
 change of the lists in `crates/aom/rtcd/*.pl`.
-Run `tools/audit_aom_header_roles.py --write` afterwards; its record names the
-digest of TRANSLATION.json.
 """
 import argparse
 from bisect import bisect_right

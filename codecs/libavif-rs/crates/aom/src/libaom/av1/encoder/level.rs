@@ -635,11 +635,6 @@ unsafe extern "C-unwind" fn get_max_bitrate(
     };
     return bitrate_basis * bitrate_profile_factor;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_max_bitrate_for_level"
-)]
 pub unsafe extern "C-unwind" fn av1_get_max_bitrate_for_level(
     level_index: AV1_LEVEL,
     tier: i32,
@@ -660,11 +655,6 @@ pub unsafe extern "C-unwind" fn av1_get_max_bitrate_for_level(
         profile,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_max_tiles_for_level"
-)]
 pub unsafe extern "C-unwind" fn av1_get_max_tiles_for_level(
     level_index: AV1_LEVEL,
     max_tiles: *mut i32,
@@ -948,11 +938,6 @@ unsafe extern "C-unwind" fn decoder_model_init(
     (*decoder_model).initial_presentation_delay = INVALID_TIME;
     (*decoder_model).decode_rate = av1_level_defs[level as usize].max_decode_rate;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_decoder_model_try_smooth_buf"
-)]
 pub unsafe extern "C-unwind" fn av1_decoder_model_try_smooth_buf(
     cpi: *const AV1_COMP,
     coded_bits: usize,
@@ -1234,8 +1219,6 @@ unsafe extern "C-unwind" fn decoder_model_process_frame(
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_init_level_info")]
 pub unsafe extern "C-unwind" fn av1_init_level_info(cpi: *mut AV1_COMP) {
     let mut op_index: i32 = 0;
     while op_index < MAX_NUM_OPERATING_POINTS {
@@ -1312,11 +1295,6 @@ unsafe extern "C-unwind" fn get_min_cr(
         0.8f64
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_min_cr_for_level"
-)]
 pub unsafe extern "C-unwind" fn av1_get_min_cr_for_level(
     level_index: AV1_LEVEL,
     tier: i32,
@@ -1666,8 +1644,6 @@ unsafe extern "C-unwind" fn scan_past_frames(
         }) as i32
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_update_level_info")]
 pub unsafe extern "C-unwind" fn av1_update_level_info(
     cpi: *mut AV1_COMP,
     size: usize,
@@ -1866,8 +1842,6 @@ pub unsafe extern "C-unwind" fn av1_update_level_info(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_seq_level_idx")]
 pub unsafe extern "C-unwind" fn av1_get_seq_level_idx(
     seq_params: *const SequenceHeader,
     level_params: *const AV1LevelParams,
@@ -1912,11 +1886,6 @@ pub unsafe extern "C-unwind" fn av1_get_seq_level_idx(
     }
     return AOM_CODEC_OK;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_target_seq_level_idx"
-)]
 pub unsafe extern "C-unwind" fn av1_get_target_seq_level_idx(
     seq_params: *const SequenceHeader,
     level_params: *const AV1LevelParams,

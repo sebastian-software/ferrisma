@@ -17,14 +17,7 @@ use crate::aom_dsp::flow_estimation::disflow::av1_compute_global_motion_disflow;
 use crate::platform::c_assert;
 use crate::types::*;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_kIdentityParams")]
 pub static kIdentityParams: [f64; 6] = [0.0f64, 0.0f64, 1.0f64, 0.0f64, 0.0f64, 1.0f64];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_compute_global_motion"
-)]
 pub unsafe extern "C-unwind" fn aom_compute_global_motion(
     type_0: TransformationType,
     src: *mut YV12_BUFFER_CONFIG,

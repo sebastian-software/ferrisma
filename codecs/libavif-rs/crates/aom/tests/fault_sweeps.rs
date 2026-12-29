@@ -7,18 +7,23 @@
 //! tuning mode (`psnr`, `ssim`, `iq`, `ssimulacra2`) under multi-threaded tiled
 //! configurations.
 
-use std::ffi::CStr;
-#[cfg(feature = "encode")]
-use std::ffi::CString;
-#[cfg(feature = "encode")]
-use std::sync::Mutex;
 #[cfg(feature = "encode")]
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
+#[cfg(feature = "encode")]
+use std::sync::Mutex;
 
 #[cfg(feature = "encode")]
 use aom::aom_util::aom_thread::{aom_get_worker_interface, aom_set_worker_interface};
+#[cfg(feature = "encode")]
 use aom::types::{AVxWorker, AVxWorkerInterface};
-use aom::raw::*;
+#[cfg(all(feature = "encode", feature = "decode"))]
+use aom::{DecodeConfig, Decoder, DecoderControl};
+#[cfg(feature = "encode")]
+use aom::{
+    EncodeConfig, EncodeFlags, Encoder, EncoderControl, ErrorCode, Frame, Packet, PixelFormat,
+    RateControlMode, SuperblockSize, TuneMetric, Usage,
+};
+use aom::BUILD_CONFIG;
 
 /// Serializes tests that install a process-global `AVxWorkerInterface` hook.
 #[cfg(feature = "encode")]
@@ -173,231 +178,151 @@ mod worker_fault_hook {
 }
 
 #[cfg(feature = "encode")]
-fn fill_i420_pattern(width: usize, height: usize, frame_index: usize) -> Vec<u8> {
+fn fill_i420_pattern(width: usize, height: usize, frame_index: usize) -> [Vec<u8>; 3] {
     let y_size = width * height;
     let uv_size = (width / 2) * (height / 2);
-    let mut buf = vec![0u8; y_size + 2 * uv_size];
-    for (i, byte) in buf.iter_mut().enumerate() {
+    let mut y = vec![0u8; y_size];
+    let mut u = vec![0u8; uv_size];
+    let mut v = vec![0u8; uv_size];
+    for (i, byte) in y.iter_mut().chain(&mut u).chain(&mut v).enumerate() {
         *byte = (i.wrapping_mul(97) + i / 31 + frame_index.wrapping_mul(53)) as u8;
     }
-    buf
+    [y, u, v]
 }
 
 #[cfg(feature = "encode")]
 struct EncodeRunOutcome {
-    init: aom_codec_err_t,
-    control: aom_codec_err_t,
-    encode: aom_codec_err_t,
-    destroy: aom_codec_err_t,
+    init_ok: bool,
+    control_ok: bool,
+    encode_ok: bool,
     bitstream: Vec<u8>,
 }
 
 #[cfg(feature = "encode")]
 fn run_mt_tiled_encode(
-    usage: core::ffi::c_uint,
-    threads: core::ffi::c_uint,
+    usage: Usage,
+    threads: u32,
     frames: usize,
-    tuning: Option<aom_tune_metric>,
+    tuning: Option<TuneMetric>,
 ) -> EncodeRunOutcome {
-    // SAFETY: All libaom contexts and images follow the header contract and are
-    // destroyed before returning.
-    unsafe {
-        let iface = aom_codec_av1_cx();
-        let mut cfg: aom_codec_enc_cfg_t = core::mem::zeroed();
-        assert_eq!(
-            aom_codec_enc_config_default(iface, &raw mut cfg, usage),
-            AOM_CODEC_OK
-        );
-        cfg.g_w = 128;
-        cfg.g_h = 128;
-        cfg.g_threads = threads;
-        cfg.g_lag_in_frames = 0;
-        cfg.rc_end_usage = AOM_Q;
+    let mut cfg = EncodeConfig::default_for(usage).unwrap();
+    cfg.set_size(128, 128)
+        .set_threads(threads)
+        .set_lag_in_frames(0)
+        .set_end_usage(RateControlMode::Q);
 
-        let mut ctx: aom_codec_ctx_t = core::mem::zeroed();
-        let init =
-            aom_codec_enc_init_ver(&raw mut ctx, iface, &raw const cfg, 0, AOM_ENCODER_ABI_VERSION);
-        let mut control = AOM_CODEC_OK;
-        let mut encode = AOM_CODEC_OK;
-        let mut bitstream = Vec::new();
-
-        if init == AOM_CODEC_OK {
-            control = aom_codec_control(&raw mut ctx, AOME_SET_CPUUSED as core::ffi::c_int, 8i32);
-            if control == AOM_CODEC_OK {
-                control = aom_codec_control(
-                    &raw mut ctx,
-                    AV1E_SET_SUPERBLOCK_SIZE as core::ffi::c_int,
-                    AOM_SUPERBLOCK_SIZE_64X64,
-                );
-            }
-            if control == AOM_CODEC_OK {
-                control = aom_codec_control(
-                    &raw mut ctx,
-                    AV1E_SET_TILE_COLUMNS as core::ffi::c_int,
-                    1u32,
-                );
-            }
-            if control == AOM_CODEC_OK {
-                control = aom_codec_control(
-                    &raw mut ctx,
-                    AV1E_SET_TILE_ROWS as core::ffi::c_int,
-                    1u32,
-                );
-            }
-            if control == AOM_CODEC_OK {
-                control = aom_codec_control(
-                    &raw mut ctx,
-                    AV1E_SET_ROW_MT as core::ffi::c_int,
-                    1u32,
-                );
-            }
-            if control == AOM_CODEC_OK {
-                if let Some(metric) = tuning {
-                    control = aom_codec_control(
-                        &raw mut ctx,
-                        AOME_SET_TUNING as core::ffi::c_int,
-                        metric,
-                    );
-                }
-            }
-
-            if control == AOM_CODEC_OK {
-                for frame_idx in 0..frames {
-                    let mut samples = fill_i420_pattern(128, 128, frame_idx);
-                    let mut image: aom_image_t = core::mem::zeroed();
-                    let wrapped = aom_img_wrap(
-                        &raw mut image,
-                        AOM_IMG_FMT_I420,
-                        128,
-                        128,
-                        1,
-                        samples.as_mut_ptr(),
-                    );
-                    assert!(!wrapped.is_null());
-                    encode = aom_codec_encode(
-                        &raw mut ctx,
-                        &raw const image,
-                        frame_idx as aom_codec_pts_t,
-                        1,
-                        0,
-                    );
-                    aom_img_free(&raw mut image);
-                    if encode != AOM_CODEC_OK {
-                        break;
-                    }
-                    let mut iter: aom_codec_iter_t = core::ptr::null();
-                    loop {
-                        let pkt = aom_codec_get_cx_data(&raw mut ctx, &raw mut iter);
-                        if pkt.is_null() {
-                            break;
-                        }
-                        if (*pkt).kind == AOM_CODEC_CX_FRAME_PKT {
-                            let bytes = core::slice::from_raw_parts(
-                                (*pkt).data.frame.buf.cast::<u8>(),
-                                (*pkt).data.frame.sz,
-                            );
-                            bitstream.extend_from_slice(bytes);
-                        }
-                    }
-                }
-                if encode == AOM_CODEC_OK {
-                    encode = aom_codec_encode(&raw mut ctx, core::ptr::null(), -1, 0, 0);
-                    let mut iter: aom_codec_iter_t = core::ptr::null();
-                    loop {
-                        let pkt = aom_codec_get_cx_data(&raw mut ctx, &raw mut iter);
-                        if pkt.is_null() {
-                            break;
-                        }
-                        if (*pkt).kind == AOM_CODEC_CX_FRAME_PKT {
-                            let bytes = core::slice::from_raw_parts(
-                                (*pkt).data.frame.buf.cast::<u8>(),
-                                (*pkt).data.frame.sz,
-                            );
-                            bitstream.extend_from_slice(bytes);
-                        }
-                    }
-                }
-            }
-        }
-
-        let destroy = if init == AOM_CODEC_OK {
-            aom_codec_destroy(&raw mut ctx)
-        } else {
-            AOM_CODEC_OK
+    let Ok(mut encoder) = Encoder::open(&cfg) else {
+        return EncodeRunOutcome {
+            init_ok: false,
+            control_ok: true,
+            encode_ok: true,
+            bitstream: Vec::new(),
         };
+    };
 
-        EncodeRunOutcome {
-            init,
-            control,
-            encode,
-            destroy,
-            bitstream,
+    let controls = [
+        Some(EncoderControl::CpuUsed(8)),
+        Some(EncoderControl::SuperblockSize(SuperblockSize::Size64x64)),
+        Some(EncoderControl::TileColumns(1)),
+        Some(EncoderControl::TileRows(1)),
+        Some(EncoderControl::RowMt(true)),
+        tuning.map(EncoderControl::Tuning),
+    ];
+    for ctrl in controls.into_iter().flatten() {
+        if encoder.set_control(ctrl).is_err() {
+            return EncodeRunOutcome {
+                init_ok: true,
+                control_ok: false,
+                encode_ok: true,
+                bitstream: Vec::new(),
+            };
         }
+    }
+
+    let mut bitstream = Vec::new();
+    let mut encode_ok = true;
+    for frame_idx in 0..frames {
+        let [y, u, v] = fill_i420_pattern(128, 128, frame_idx);
+        let frame =
+            Frame::from_u8(128, 128, PixelFormat::I420, [&y, &u, &v], [128, 64, 64]).unwrap();
+        match encoder.encode(&frame, frame_idx as i64, 1, EncodeFlags::NONE) {
+            Ok(mut packets) => {
+                while let Some(pkt) = packets.next_packet() {
+                    if let Packet::Frame(frame_pkt) = pkt {
+                        bitstream.extend_from_slice(frame_pkt.data);
+                    }
+                }
+            }
+            Err(_) => {
+                encode_ok = false;
+                break;
+            }
+        }
+    }
+    if encode_ok {
+        match encoder.flush(-1, 0, EncodeFlags::NONE) {
+            Ok(mut packets) => {
+                while let Some(pkt) = packets.next_packet() {
+                    if let Packet::Frame(frame_pkt) = pkt {
+                        bitstream.extend_from_slice(frame_pkt.data);
+                    }
+                }
+            }
+            Err(_) => encode_ok = false,
+        }
+    }
+
+    EncodeRunOutcome {
+        init_ok: true,
+        control_ok: true,
+        encode_ok,
+        bitstream,
     }
 }
 
 #[cfg(all(feature = "encode", feature = "decode"))]
 struct DecodeRunOutcome {
-    init: aom_codec_err_t,
-    control: aom_codec_err_t,
-    decode: aom_codec_err_t,
-    destroy: aom_codec_err_t,
+    init_ok: bool,
+    control_ok: bool,
+    decode_ok: bool,
     decoded_dims: Option<(u32, u32)>,
 }
 
 #[cfg(all(feature = "encode", feature = "decode"))]
-fn run_mt_tiled_decode(bitstream: &[u8], threads: core::ffi::c_uint) -> DecodeRunOutcome {
-    // SAFETY: Decoder config and context follow the libaom header contract and
-    // are destroyed before return.
-    unsafe {
-        let iface = aom_codec_av1_dx();
-        let mut cfg: aom_codec_dec_cfg_t = core::mem::zeroed();
-        cfg.threads = threads;
-        cfg.allow_lowbitdepth = 1;
-
-        let mut ctx: aom_codec_ctx_t = core::mem::zeroed();
-        let init =
-            aom_codec_dec_init_ver(&raw mut ctx, iface, &raw const cfg, 0, AOM_DECODER_ABI_VERSION);
-        let mut control = AOM_CODEC_OK;
-        let mut decode = AOM_CODEC_OK;
-        let mut decoded_dims = None;
-
-        if init == AOM_CODEC_OK {
-            control = aom_codec_control(
-                &raw mut ctx,
-                aom::types::AV1D_SET_ROW_MT as core::ffi::c_int,
-                1u32,
-            );
-            if control == AOM_CODEC_OK {
-                decode = aom_codec_decode(
-                    &raw mut ctx,
-                    bitstream.as_ptr(),
-                    bitstream.len(),
-                    core::ptr::null_mut(),
-                );
-                if decode == AOM_CODEC_OK {
-                    let mut iter: aom_codec_iter_t = core::ptr::null();
-                    let frame = aom_codec_get_frame(&raw mut ctx, &raw mut iter);
-                    if !frame.is_null() {
-                        decoded_dims = Some(((*frame).d_w, (*frame).d_h));
-                    }
-                }
-            }
-        }
-
-        let destroy = if init == AOM_CODEC_OK {
-            aom_codec_destroy(&raw mut ctx)
-        } else {
-            AOM_CODEC_OK
+fn run_mt_tiled_decode(bitstream: &[u8], threads: u32) -> DecodeRunOutcome {
+    let Ok(mut decoder) = Decoder::open(DecodeConfig {
+        threads,
+        allow_lowbitdepth: true,
+    }) else {
+        return DecodeRunOutcome {
+            init_ok: false,
+            control_ok: true,
+            decode_ok: true,
+            decoded_dims: None,
         };
-
-        DecodeRunOutcome {
-            init,
-            control,
-            decode,
-            destroy,
-            decoded_dims,
-        }
+    };
+    if decoder.set_control(DecoderControl::RowMt(true)).is_err() {
+        return DecodeRunOutcome {
+            init_ok: true,
+            control_ok: false,
+            decode_ok: true,
+            decoded_dims: None,
+        };
+    }
+    if decoder.decode(bitstream).is_err() {
+        return DecodeRunOutcome {
+            init_ok: true,
+            control_ok: true,
+            decode_ok: false,
+            decoded_dims: None,
+        };
+    }
+    let decoded_dims = decoder.next_picture().map(|p| (p.width(), p.height()));
+    DecodeRunOutcome {
+        init_ok: true,
+        control_ok: true,
+        decode_ok: true,
+        decoded_dims,
     }
 }
 
@@ -408,11 +333,10 @@ fn mt_encoder_worker_creation_fault_sweep() {
 
     let baseline_calls = {
         let guard = WorkerFaultGuard::install(0, 0);
-        let outcome = run_mt_tiled_encode(AOM_USAGE_ALL_INTRA, 4, 1, None);
-        assert_eq!(outcome.init, AOM_CODEC_OK);
-        assert_eq!(outcome.control, AOM_CODEC_OK);
-        assert_eq!(outcome.encode, AOM_CODEC_OK);
-        assert_eq!(outcome.destroy, AOM_CODEC_OK);
+        let outcome = run_mt_tiled_encode(Usage::AllIntra, 4, 1, None);
+        assert!(outcome.init_ok);
+        assert!(outcome.control_ok);
+        assert!(outcome.encode_ok);
         assert!(!outcome.bitstream.is_empty());
         assert_eq!(guard.live_workers(), 0, "baseline leaked workers");
         assert!(
@@ -425,18 +349,16 @@ fn mt_encoder_worker_creation_fault_sweep() {
 
     for fail_index in 1..=baseline_calls {
         let guard = WorkerFaultGuard::install(fail_index, 0);
-        let outcome = run_mt_tiled_encode(AOM_USAGE_ALL_INTRA, 4, 1, None);
+        let outcome = run_mt_tiled_encode(Usage::AllIntra, 4, 1, None);
         assert_eq!(
             guard.reset_failures(),
             1,
             "expected exactly 1 worker creation failure at index {fail_index}"
         );
-        assert_ne!(
-            (outcome.init, outcome.encode),
-            (AOM_CODEC_OK, AOM_CODEC_OK),
+        assert!(
+            !outcome.init_ok || !outcome.encode_ok,
             "expected codec error when worker creation fails at index {fail_index}"
         );
-        assert_eq!(outcome.destroy, AOM_CODEC_OK);
         assert_eq!(
             guard.live_workers(),
             0,
@@ -452,11 +374,10 @@ fn mt_inter_encoder_worker_creation_fault_sweep() {
 
     let baseline_calls = {
         let guard = WorkerFaultGuard::install(0, 0);
-        let outcome = run_mt_tiled_encode(AOM_USAGE_REALTIME, 4, 2, None);
-        assert_eq!(outcome.init, AOM_CODEC_OK);
-        assert_eq!(outcome.control, AOM_CODEC_OK);
-        assert_eq!(outcome.encode, AOM_CODEC_OK);
-        assert_eq!(outcome.destroy, AOM_CODEC_OK);
+        let outcome = run_mt_tiled_encode(Usage::Realtime, 4, 2, None);
+        assert!(outcome.init_ok);
+        assert!(outcome.control_ok);
+        assert!(outcome.encode_ok);
         assert!(!outcome.bitstream.is_empty());
         assert_eq!(guard.live_workers(), 0);
         assert!(guard.reset_calls() >= 3);
@@ -465,10 +386,9 @@ fn mt_inter_encoder_worker_creation_fault_sweep() {
 
     for fail_index in 1..=baseline_calls {
         let guard = WorkerFaultGuard::install(fail_index, 0);
-        let outcome = run_mt_tiled_encode(AOM_USAGE_REALTIME, 4, 2, None);
+        let outcome = run_mt_tiled_encode(Usage::Realtime, 4, 2, None);
         assert_eq!(guard.reset_failures(), 1);
-        assert_ne!((outcome.init, outcome.encode), (AOM_CODEC_OK, AOM_CODEC_OK));
-        assert_eq!(outcome.destroy, AOM_CODEC_OK);
+        assert!(!outcome.init_ok || !outcome.encode_ok);
         assert_eq!(
             guard.live_workers(),
             0,
@@ -486,19 +406,18 @@ fn mt_decoder_worker_creation_fault_sweep() {
         let _lock = WORKER_HOOK_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        run_mt_tiled_encode(AOM_USAGE_ALL_INTRA, 1, 1, None)
+        run_mt_tiled_encode(Usage::AllIntra, 1, 1, None)
     };
-    assert_eq!(encoded.init, AOM_CODEC_OK);
-    assert_eq!(encoded.encode, AOM_CODEC_OK);
+    assert!(encoded.init_ok);
+    assert!(encoded.encode_ok);
     assert!(!encoded.bitstream.is_empty());
 
     let baseline_calls = {
         let guard = WorkerFaultGuard::install(0, 0);
         let outcome = run_mt_tiled_decode(&encoded.bitstream, 4);
-        assert_eq!(outcome.init, AOM_CODEC_OK);
-        assert_eq!(outcome.control, AOM_CODEC_OK);
-        assert_eq!(outcome.decode, AOM_CODEC_OK);
-        assert_eq!(outcome.destroy, AOM_CODEC_OK);
+        assert!(outcome.init_ok);
+        assert!(outcome.control_ok);
+        assert!(outcome.decode_ok);
         assert_eq!(outcome.decoded_dims, Some((128, 128)));
         assert_eq!(guard.live_workers(), 0);
         assert!(
@@ -513,8 +432,7 @@ fn mt_decoder_worker_creation_fault_sweep() {
         let guard = WorkerFaultGuard::install(fail_index, 0);
         let outcome = run_mt_tiled_decode(&encoded.bitstream, 4);
         assert_eq!(guard.reset_failures(), 1);
-        assert_ne!((outcome.init, outcome.decode), (AOM_CODEC_OK, AOM_CODEC_OK));
-        assert_eq!(outcome.destroy, AOM_CODEC_OK);
+        assert!(!outcome.init_ok || !outcome.decode_ok);
         assert_eq!(
             guard.live_workers(),
             0,
@@ -531,8 +449,8 @@ fn mt_encoder_and_decoder_worker_sync_fault_sweep() {
     // 1. Multi-threaded 2x2-tiled encoder sync fault sweep.
     let enc_sync_calls = {
         let guard = WorkerFaultGuard::install(0, 0);
-        let outcome = run_mt_tiled_encode(AOM_USAGE_ALL_INTRA, 4, 1, None);
-        assert_eq!(outcome.encode, AOM_CODEC_OK);
+        let outcome = run_mt_tiled_encode(Usage::AllIntra, 4, 1, None);
+        assert!(outcome.encode_ok);
         assert_eq!(guard.live_workers(), 0);
         assert!(guard.sync_calls() > 0, "expected encoder worker sync calls");
         guard.sync_calls()
@@ -540,13 +458,12 @@ fn mt_encoder_and_decoder_worker_sync_fault_sweep() {
 
     for fail_index in 1..=enc_sync_calls {
         let guard = WorkerFaultGuard::install(0, fail_index);
-        let outcome = run_mt_tiled_encode(AOM_USAGE_ALL_INTRA, 4, 1, None);
+        let _outcome = run_mt_tiled_encode(Usage::AllIntra, 4, 1, None);
         assert_eq!(
             guard.sync_failures(),
             1,
             "expected 1 encoder sync failure at index {fail_index}"
         );
-        assert_eq!(outcome.destroy, AOM_CODEC_OK);
         assert_eq!(
             guard.live_workers(),
             0,
@@ -559,14 +476,14 @@ fn mt_encoder_and_decoder_worker_sync_fault_sweep() {
         let _lock = WORKER_HOOK_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        run_mt_tiled_encode(AOM_USAGE_ALL_INTRA, 1, 1, None)
+        run_mt_tiled_encode(Usage::AllIntra, 1, 1, None)
     };
-    assert_eq!(encoded.encode, AOM_CODEC_OK);
+    assert!(encoded.encode_ok);
 
     let dec_sync_calls = {
         let guard = WorkerFaultGuard::install(0, 0);
         let outcome = run_mt_tiled_decode(&encoded.bitstream, 4);
-        assert_eq!(outcome.decode, AOM_CODEC_OK);
+        assert!(outcome.decode_ok);
         assert_eq!(guard.live_workers(), 0);
         assert!(guard.sync_calls() > 0, "expected decoder worker sync calls");
         guard.sync_calls()
@@ -574,13 +491,12 @@ fn mt_encoder_and_decoder_worker_sync_fault_sweep() {
 
     for fail_index in 1..=dec_sync_calls {
         let guard = WorkerFaultGuard::install(0, fail_index);
-        let outcome = run_mt_tiled_decode(&encoded.bitstream, 4);
+        let _outcome = run_mt_tiled_decode(&encoded.bitstream, 4);
         assert_eq!(
             guard.sync_failures(),
             1,
             "expected 1 decoder sync failure at index {fail_index}"
         );
-        assert_eq!(outcome.destroy, AOM_CODEC_OK);
         assert_eq!(
             guard.live_workers(),
             0,
@@ -594,14 +510,13 @@ fn mt_encoder_and_decoder_worker_sync_fault_sweep() {
 fn mt_perceptual_tuning_worker_creation_fault_sweep() {
     use worker_fault_hook::WorkerFaultGuard;
 
-    for tuning in [AOM_TUNE_IQ, AOM_TUNE_SSIMULACRA2] {
+    for tuning in [TuneMetric::Iq, TuneMetric::Ssimulacra2] {
         let baseline_calls = {
             let guard = WorkerFaultGuard::install(0, 0);
-            let outcome = run_mt_tiled_encode(AOM_USAGE_ALL_INTRA, 4, 1, Some(tuning));
-            assert_eq!(outcome.init, AOM_CODEC_OK);
-            assert_eq!(outcome.control, AOM_CODEC_OK);
-            assert_eq!(outcome.encode, AOM_CODEC_OK);
-            assert_eq!(outcome.destroy, AOM_CODEC_OK);
+            let outcome = run_mt_tiled_encode(Usage::AllIntra, 4, 1, Some(tuning));
+            assert!(outcome.init_ok);
+            assert!(outcome.control_ok);
+            assert!(outcome.encode_ok);
             assert_eq!(guard.live_workers(), 0);
             assert!(guard.reset_calls() >= 3);
             guard.reset_calls()
@@ -609,61 +524,39 @@ fn mt_perceptual_tuning_worker_creation_fault_sweep() {
 
         for fail_index in 1..=baseline_calls {
             let guard = WorkerFaultGuard::install(fail_index, 0);
-            let outcome = run_mt_tiled_encode(AOM_USAGE_ALL_INTRA, 4, 1, Some(tuning));
+            let outcome = run_mt_tiled_encode(Usage::AllIntra, 4, 1, Some(tuning));
             assert_eq!(guard.reset_failures(), 1);
-            assert_ne!((outcome.init, outcome.encode), (AOM_CODEC_OK, AOM_CODEC_OK));
-            assert_eq!(outcome.destroy, AOM_CODEC_OK);
+            assert!(!outcome.init_ok || !outcome.encode_ok);
             assert_eq!(guard.live_workers(), 0);
         }
     }
 }
 
+#[cfg(feature = "encode")]
 #[test]
-fn allocation_overflow_paths_fail_cleanly_without_panicking() {
-    // SAFETY: Passing oversized dimensions to `aom_img_alloc` and
-    // `aom_img_alloc_with_border` tests upstream's overflow guards; null return
-    // is expected and checked.
-    unsafe {
-        let huge = aom_img_alloc(
-            core::ptr::null_mut(),
-            AOM_IMG_FMT_I420,
-            u32::MAX,
-            u32::MAX,
-            16,
-        );
-        assert!(huge.is_null(), "expected overflow rejection in aom_img_alloc");
-
-        let huge_border = aom_img_alloc_with_border(
-            core::ptr::null_mut(),
-            AOM_IMG_FMT_I42016,
-            1 << 20,
-            1 << 20,
-            32,
-            32,
-            128,
-        );
-        assert!(
-            huge_border.is_null(),
-            "expected overflow rejection in aom_img_alloc_with_border"
-        );
-    }
+fn oversized_frame_dimensions_fail_cleanly_without_panicking() {
+    let empty = &[];
+    let err = Frame::from_u8(u32::MAX, u32::MAX, PixelFormat::I420, [empty; 3], [0; 3]);
+    assert!(err.is_err(), "expected overflow rejection in Frame::from_u8");
+    let err = Frame::from_u16(
+        1 << 20,
+        1 << 20,
+        PixelFormat::I420,
+        [&[], &[], &[]],
+        [1 << 20, 1 << 19, 1 << 19],
+    );
+    assert!(err.is_err(), "expected overflow rejection in Frame::from_u16");
 }
 
 #[test]
 fn build_config_reflects_multithread_enabled_and_vmaf_disabled() {
-    // SAFETY: `aom_codec_build_config` returns a static NUL-terminated string.
-    let build_config = unsafe {
-        CStr::from_ptr(aom_codec_build_config())
-            .to_str()
-            .expect("UTF-8 build config")
-    };
     assert!(
-        build_config.contains("CONFIG_TUNE_VMAF=0"),
-        "ADR 0057 requires CONFIG_TUNE_VMAF=0, got: {build_config}"
+        BUILD_CONFIG.contains("CONFIG_TUNE_VMAF=0"),
+        "ADR 0057 requires CONFIG_TUNE_VMAF=0, got: {BUILD_CONFIG}"
     );
     assert!(
-        !build_config.contains("CONFIG_MULTITHREAD=0"),
-        "expected multithreading enabled (not disabled), got: {build_config}"
+        !BUILD_CONFIG.contains("CONFIG_MULTITHREAD=0"),
+        "expected multithreading enabled (not disabled), got: {BUILD_CONFIG}"
     );
 }
 
@@ -673,129 +566,96 @@ fn vmaf_disabled_tuning_and_model_path_rejection_scenarios() {
     let _lock = WORKER_HOOK_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    // SAFETY: All encoder contexts are initialized, controlled, inspected, and
-    // destroyed strictly according to libaom's C API contract.
-    unsafe {
-        let iface = aom_codec_av1_cx();
-        let mut cfg: aom_codec_enc_cfg_t = core::mem::zeroed();
+    let mut cfg = EncodeConfig::default_for(Usage::AllIntra).unwrap();
+    cfg.set_size(64, 64).set_threads(2).set_lag_in_frames(0);
+
+    let mut encoder = Encoder::open(&cfg).unwrap();
+
+    // Every VMAF tuning enum value gated by CONFIG_TUNE_VMAF must fail with
+    // InvalidParam and upstream's exact CMake hint detail.
+    let vmaf_modes = [
+        (TuneMetric::VmafWithPreprocessing, "vmaf_with_preprocessing"),
+        (
+            TuneMetric::VmafWithoutPreprocessing,
+            "vmaf_without_preprocessing",
+        ),
+        (TuneMetric::VmafMaxGain, "vmaf"),
+        (TuneMetric::VmafNegMaxGain, "vmaf_neg"),
+    ];
+
+    for (metric, option_name) in vmaf_modes {
+        let ctrl_err = encoder
+            .set_control(EncoderControl::Tuning(metric))
+            .unwrap_err();
         assert_eq!(
-            aom_codec_enc_config_default(iface, &raw mut cfg, AOM_USAGE_ALL_INTRA),
-            AOM_CODEC_OK
+            ctrl_err.code(),
+            ErrorCode::InvalidParam,
+            "expected InvalidParam for control metric {metric:?}"
         );
-        cfg.g_w = 64;
-        cfg.g_h = 64;
-        cfg.g_threads = 2;
-        cfg.g_lag_in_frames = 0;
-
-        let mut ctx: aom_codec_ctx_t = core::mem::zeroed();
-        assert_eq!(
-            aom_codec_enc_init_ver(&raw mut ctx, iface, &raw const cfg, 0, AOM_ENCODER_ABI_VERSION),
-            AOM_CODEC_OK
-        );
-
-        // Every VMAF tuning enum value gated by CONFIG_TUNE_VMAF must fail with
-        // AOM_CODEC_INVALID_PARAM and upstream's exact CMake hint detail.
-        let vmaf_modes = [
-            (AOM_TUNE_VMAF_WITH_PREPROCESSING, "vmaf_with_preprocessing"),
-            (
-                AOM_TUNE_VMAF_WITHOUT_PREPROCESSING,
-                "vmaf_without_preprocessing",
-            ),
-            (AOM_TUNE_VMAF_MAX_GAIN, "vmaf"),
-            (AOM_TUNE_VMAF_NEG_MAX_GAIN, "vmaf_neg"),
-        ];
-
-        for (metric, option_name) in vmaf_modes {
-            let ctrl_err = aom_codec_control(
-                &raw mut ctx,
-                AOME_SET_TUNING as core::ffi::c_int,
-                metric,
-            );
-            assert_eq!(
-                ctrl_err, AOM_CODEC_INVALID_PARAM,
-                "expected AOM_CODEC_INVALID_PARAM for control metric {metric}"
-            );
-            let detail_ptr = aom_codec_error_detail(&raw const ctx);
-            assert!(!detail_ptr.is_null());
-            let detail = CStr::from_ptr(detail_ptr).to_str().unwrap();
-            assert!(
-                detail.contains("CONFIG_TUNE_VMAF=1"),
-                "expected CONFIG_TUNE_VMAF=1 guidance for {option_name}, got: {detail:?}"
-            );
-
-            let opt_key = CString::new("tune").unwrap();
-            let opt_val = CString::new(option_name).unwrap();
-            let opt_err = aom_codec_set_option(&raw mut ctx, opt_key.as_ptr(), opt_val.as_ptr());
-            assert_eq!(
-                opt_err, AOM_CODEC_INVALID_PARAM,
-                "expected AOM_CODEC_INVALID_PARAM for option tune={option_name}"
-            );
-            let opt_detail = CStr::from_ptr(aom_codec_error_detail(&raw const ctx))
-                .to_str()
-                .unwrap();
-            assert!(
-                opt_detail.contains("CONFIG_TUNE_VMAF=1"),
-                "expected CONFIG_TUNE_VMAF=1 guidance for option tune={option_name}, got: {opt_detail:?}"
-            );
-        }
-
-        // Butteraugli is similarly disabled (`CONFIG_TUNE_BUTTERAUGLI=0`).
-        assert_eq!(
-            aom_codec_control(
-                &raw mut ctx,
-                AOME_SET_TUNING as core::ffi::c_int,
-                AOM_TUNE_BUTTERAUGLI,
-            ),
-            AOM_CODEC_INVALID_PARAM
-        );
-        let butter_detail = CStr::from_ptr(aom_codec_error_detail(&raw const ctx))
-            .to_str()
-            .unwrap();
+        let detail = ctrl_err.detail().expect("expected error detail");
         assert!(
-            butter_detail.contains("CONFIG_TUNE_BUTTERAUGLI=1"),
-            "expected CONFIG_TUNE_BUTTERAUGLI=1 guidance, got: {butter_detail:?}"
+            detail.contains("CONFIG_TUNE_VMAF=1"),
+            "expected CONFIG_TUNE_VMAF=1 guidance for {option_name}, got: {detail:?}"
         );
 
-        // `vmaf-model-path` is an unknown option under `CONFIG_TUNE_VMAF=0`
-        // regardless of the supplied path or model variant.
-        let model_key = CString::new("vmaf-model-path").unwrap();
-        for model_path in [
-            "/usr/local/share/model/vmaf_v0.6.1.json",
-            "/usr/local/share/model/vmaf_float_v0.6.1.json",
-            "/nonexistent/vmaf_model.json",
-            "",
-        ] {
-            let val = CString::new(model_path).unwrap();
-            let err = aom_codec_set_option(&raw mut ctx, model_key.as_ptr(), val.as_ptr());
-            assert_eq!(
-                err, AOM_CODEC_INVALID_PARAM,
-                "expected AOM_CODEC_INVALID_PARAM for vmaf-model-path={model_path:?}"
-            );
-        }
-
-        // Unknown tune names and out-of-range numeric tuning IDs fail cleanly.
-        let tune_key = CString::new("tune").unwrap();
-        let bad_tune = CString::new("vmaf_nonexistent_model").unwrap();
+        let opt_err = encoder.set_option("tune", option_name).unwrap_err();
         assert_eq!(
-            aom_codec_set_option(&raw mut ctx, tune_key.as_ptr(), bad_tune.as_ptr()),
-            AOM_CODEC_INVALID_PARAM
+            opt_err.code(),
+            ErrorCode::InvalidParam,
+            "expected InvalidParam for option tune={option_name}"
         );
-        assert_eq!(
-            aom_codec_control(&raw mut ctx, AOME_SET_TUNING as core::ffi::c_int, 99u32),
-            AOM_CODEC_INVALID_PARAM
+        let opt_detail = opt_err.detail().expect("expected option error detail");
+        assert!(
+            opt_detail.contains("CONFIG_TUNE_VMAF=1"),
+            "expected CONFIG_TUNE_VMAF=1 guidance for option tune={option_name}, got: {opt_detail:?}"
         );
-
-        // `AOM_TUNE_VMAF_SALIENCY_MAP` passes upstream's `validate_config`
-        // range check even with `CONFIG_SALIENCY_MAP=0` and must not crash.
-        let saliency_val = CString::new("vmaf_saliency_map").unwrap();
-        assert_eq!(
-            aom_codec_set_option(&raw mut ctx, tune_key.as_ptr(), saliency_val.as_ptr()),
-            AOM_CODEC_OK
-        );
-
-        // Context remains healthy and destroys cleanly after all rejected calls.
-        assert_eq!(aom_codec_destroy(&raw mut ctx), AOM_CODEC_OK);
     }
+
+    // Butteraugli is similarly disabled (`CONFIG_TUNE_BUTTERAUGLI=0`).
+    let butter_err = encoder
+        .set_control(EncoderControl::Tuning(TuneMetric::Butteraugli))
+        .unwrap_err();
+    assert_eq!(butter_err.code(), ErrorCode::InvalidParam);
+    let butter_detail = butter_err.detail().expect("butteraugli detail");
+    assert!(
+        butter_detail.contains("CONFIG_TUNE_BUTTERAUGLI=1"),
+        "expected CONFIG_TUNE_BUTTERAUGLI=1 guidance, got: {butter_detail:?}"
+    );
+
+    // `vmaf-model-path` is an unknown option under `CONFIG_TUNE_VMAF=0`
+    // regardless of the supplied path or model variant.
+    for model_path in [
+        "/usr/local/share/model/vmaf_v0.6.1.json",
+        "/usr/local/share/model/vmaf_float_v0.6.1.json",
+        "/nonexistent/vmaf_model.json",
+        "",
+    ] {
+        let err = encoder
+            .set_option("vmaf-model-path", model_path)
+            .unwrap_err();
+        assert_eq!(
+            err.code(),
+            ErrorCode::InvalidParam,
+            "expected InvalidParam for vmaf-model-path={model_path:?}"
+        );
+    }
+
+    // Unknown tune names and out-of-range numeric tuning IDs fail cleanly.
+    assert_eq!(
+        encoder
+            .set_option("tune", "vmaf_nonexistent_model")
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidParam
+    );
+    assert_eq!(
+        encoder.set_raw_tuning(99).unwrap_err().code(),
+        ErrorCode::InvalidParam
+    );
+
+    // `AOM_TUNE_VMAF_SALIENCY_MAP` passes upstream's `validate_config`
+    // range check even with `CONFIG_SALIENCY_MAP=0` and must not crash.
+    encoder.set_option("tune", "vmaf_saliency_map").unwrap();
 }
 
 #[cfg(all(feature = "encode", feature = "decode"))]
@@ -805,77 +665,39 @@ fn supported_tuning_modes_multithreaded_roundtrip() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let modes = [
-        (AOM_TUNE_PSNR, "psnr"),
-        (AOM_TUNE_SSIM, "ssim"),
-        (AOM_TUNE_IQ, "iq"),
-        (AOM_TUNE_SSIMULACRA2, "ssimulacra2"),
+        (TuneMetric::Psnr, "psnr"),
+        (TuneMetric::Ssim, "ssim"),
+        (TuneMetric::Iq, "iq"),
+        (TuneMetric::Ssimulacra2, "ssimulacra2"),
     ];
 
     for (metric, option_name) in modes {
         // 1. Control-API path with multi-threaded 2x2 tiles + row-mt.
-        let encoded = run_mt_tiled_encode(AOM_USAGE_ALL_INTRA, 4, 1, Some(metric));
-        assert_eq!(encoded.init, AOM_CODEC_OK, "init failed for {option_name}");
-        assert_eq!(
-            encoded.control, AOM_CODEC_OK,
-            "control failed for {option_name}"
-        );
-        assert_eq!(
-            encoded.encode, AOM_CODEC_OK,
-            "encode failed for {option_name}"
-        );
-        assert_eq!(
-            encoded.destroy, AOM_CODEC_OK,
-            "destroy failed for {option_name}"
-        );
+        let encoded = run_mt_tiled_encode(Usage::AllIntra, 4, 1, Some(metric));
+        assert!(encoded.init_ok, "init failed for {option_name}");
+        assert!(encoded.control_ok, "control failed for {option_name}");
+        assert!(encoded.encode_ok, "encode failed for {option_name}");
         assert!(
             !encoded.bitstream.is_empty(),
             "empty bitstream for {option_name}"
         );
 
         let decoded = run_mt_tiled_decode(&encoded.bitstream, 4);
-        assert_eq!(decoded.init, AOM_CODEC_OK);
-        assert_eq!(decoded.control, AOM_CODEC_OK);
-        assert_eq!(decoded.decode, AOM_CODEC_OK);
-        assert_eq!(decoded.destroy, AOM_CODEC_OK);
+        assert!(decoded.init_ok);
+        assert!(decoded.control_ok);
+        assert!(decoded.decode_ok);
         assert_eq!(
             decoded.decoded_dims,
             Some((128, 128)),
             "decoded dimensions mismatch for {option_name}"
         );
 
-        // 2. String-option (`aom_codec_set_option("tune", ...)`) path.
-        // SAFETY: Valid encoder context initialized and destroyed per contract.
-        unsafe {
-            let iface = aom_codec_av1_cx();
-            let mut cfg: aom_codec_enc_cfg_t = core::mem::zeroed();
-            assert_eq!(
-                aom_codec_enc_config_default(iface, &raw mut cfg, AOM_USAGE_ALL_INTRA),
-                AOM_CODEC_OK
-            );
-            cfg.g_w = 64;
-            cfg.g_h = 64;
-            cfg.g_threads = 2;
-            cfg.g_lag_in_frames = 0;
-
-            let mut ctx: aom_codec_ctx_t = core::mem::zeroed();
-            assert_eq!(
-                aom_codec_enc_init_ver(
-                    &raw mut ctx,
-                    iface,
-                    &raw const cfg,
-                    0,
-                    AOM_ENCODER_ABI_VERSION,
-                ),
-                AOM_CODEC_OK
-            );
-            let key = CString::new("tune").unwrap();
-            let val = CString::new(option_name).unwrap();
-            assert_eq!(
-                aom_codec_set_option(&raw mut ctx, key.as_ptr(), val.as_ptr()),
-                AOM_CODEC_OK,
-                "aom_codec_set_option(tune={option_name}) failed"
-            );
-            assert_eq!(aom_codec_destroy(&raw mut ctx), AOM_CODEC_OK);
-        }
+        // 2. String-option (`Encoder::set_option("tune", ...)`) path.
+        let mut cfg = EncodeConfig::default_for(Usage::AllIntra).unwrap();
+        cfg.set_size(64, 64).set_threads(2).set_lag_in_frames(0);
+        let mut encoder = Encoder::open(&cfg).unwrap();
+        encoder
+            .set_option("tune", option_name)
+            .unwrap_or_else(|e| panic!("set_option(tune={option_name}) failed: {e}"));
     }
 }

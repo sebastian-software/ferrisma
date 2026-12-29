@@ -119,8 +119,6 @@ static av1_ext_tx_set_idx_to_type: [[i32; 4]; 2] = [
         EXT_TX_SET_DCT_IDTX as i32,
     ],
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fill_mode_rates")]
 pub unsafe extern "C-unwind" fn av1_fill_mode_rates(
     cm: *mut AV1_COMMON,
     mode_costs: *mut ModeCosts,
@@ -613,8 +611,6 @@ pub unsafe extern "C-unwind" fn av1_fill_mode_rates(
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fill_lr_rates")]
 pub unsafe extern "C-unwind" fn av1_fill_lr_rates(
     mode_costs: *mut ModeCosts,
     fc: *mut FRAME_CONTEXT,
@@ -668,8 +664,6 @@ unsafe extern "C-unwind" fn init_me_luts() {
         AOM_BITS_12,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_init_me_luts")]
 pub unsafe extern "C-unwind" fn av1_init_me_luts() {
     aom_once(Some(init_me_luts));
 }
@@ -684,11 +678,6 @@ extern "C-unwind" fn def_arf_rd_multiplier(qindex: i32) -> f64 {
 extern "C-unwind" fn def_kf_rd_multiplier(qindex: i32) -> f64 {
     return 3.3f64 + 0.0015f64 * qindex as f64;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_compute_rd_mult_based_on_qindex"
-)]
 pub unsafe extern "C-unwind" fn av1_compute_rd_mult_based_on_qindex(
     bit_depth: aom_bit_depth_t,
     update_type: FRAME_UPDATE_TYPE,
@@ -748,8 +737,6 @@ pub unsafe extern "C-unwind" fn av1_compute_rd_mult_based_on_qindex(
         1
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_compute_rd_mult")]
 pub unsafe extern "C-unwind" fn av1_compute_rd_mult(
     qindex: i32,
     bit_depth: aom_bit_depth_t,
@@ -781,8 +768,6 @@ pub unsafe extern "C-unwind" fn av1_compute_rd_mult(
         1
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_deltaq_offset")]
 pub unsafe extern "C-unwind" fn av1_get_deltaq_offset(
     bit_depth: aom_bit_depth_t,
     mut qindex: i32,
@@ -820,11 +805,6 @@ pub unsafe extern "C-unwind" fn av1_get_deltaq_offset(
     }
     return qindex - orig_qindex;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_adjust_q_from_delta_q_res"
-)]
 pub unsafe extern "C-unwind" fn av1_adjust_q_from_delta_q_res(
     delta_q_res: i32,
     prev_qindex: i32,
@@ -848,11 +828,6 @@ pub unsafe extern "C-unwind" fn av1_adjust_q_from_delta_q_res(
     };
     return adjust_qindex;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_adaptive_rdmult"
-)]
 pub unsafe extern "C-unwind" fn av1_get_adaptive_rdmult(cpi: *const AV1_COMP, beta: f64) -> i32 {
     c_assert!(
         beta > 0.0f64,
@@ -921,8 +896,6 @@ unsafe extern "C-unwind" fn compute_rd_thresh_factor(
         8
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_set_sad_per_bit")]
 pub unsafe extern "C-unwind" fn av1_set_sad_per_bit(
     cpi: *const AV1_COMP,
     sadperbit: *mut i32,
@@ -1023,8 +996,6 @@ unsafe extern "C-unwind" fn set_block_thresholds(
         segment_id += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fill_coeff_costs")]
 pub unsafe extern "C-unwind" fn av1_fill_coeff_costs(
     coeff_costs: *mut CoeffCosts,
     fc: *mut FRAME_CONTEXT,
@@ -1200,8 +1171,6 @@ pub unsafe extern "C-unwind" fn av1_fill_coeff_costs(
         tx_size += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fill_mv_costs")]
 pub unsafe extern "C-unwind" fn av1_fill_mv_costs(
     nmvc: *const nmv_context,
     integer_mv: i32,
@@ -1246,8 +1215,6 @@ pub unsafe extern "C-unwind" fn av1_fill_mv_costs(
         );
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fill_dv_costs")]
 pub unsafe extern "C-unwind" fn av1_fill_dv_costs(
     ndvc: *const nmv_context,
     dv_costs: *mut IntraBCMVCosts,
@@ -1349,11 +1316,6 @@ unsafe extern "C-unwind" fn should_force_mode_cost_update(cpi: *const AV1_COMP) 
     }
     return 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_initialize_rd_consts"
-)]
 pub unsafe extern "C-unwind" fn av1_initialize_rd_consts(cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let x: *mut MACROBLOCK = &raw mut (*cpi).td.mb;
@@ -1494,11 +1456,6 @@ unsafe extern "C-unwind" fn model_rd_norm(xsq_q10: i32, r_q10: *mut i32, d_q10: 
     *r_q10 = rate_tab_q10[xq as usize] * b_q10 + rate_tab_q10[(xq + 1) as usize] * a_q10 >> 10;
     *d_q10 = dist_tab_q10[xq as usize] * b_q10 + dist_tab_q10[(xq + 1) as usize] * a_q10 >> 10;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_model_rd_from_var_lapndz"
-)]
 pub unsafe extern "C-unwind" fn av1_model_rd_from_var_lapndz(
     var: i64,
     n_log2: u32,
@@ -1536,11 +1493,6 @@ unsafe extern "C-unwind" fn interp_cubic(p: *const f64, x: f64) -> f64 {
                     - *p.offset(3)
                     + x * (3.0f64 * (*p.offset(1) - *p.offset(2)) + *p.offset(3) - *p.offset(0))));
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_interp_cubic_rate_dist_c"
-)]
 pub unsafe extern "C-unwind" fn av1_interp_cubic_rate_dist_c(
     p1: *const f64,
     p2: *const f64,
@@ -1964,8 +1916,6 @@ static interp_dgrid_curv: [[f64; 65]; 3] = [
     [0.; 65],
 ];
 #[cfg(target_arch = "aarch64")]
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_model_rd_curvfit")]
 pub unsafe extern "C-unwind" fn av1_model_rd_curvfit(
     bsize: BLOCK_SIZE,
     sse_norm: f64,
@@ -2011,8 +1961,6 @@ pub unsafe extern "C-unwind" fn av1_model_rd_curvfit(
     av1_interp_cubic_rate_dist_c(prate, pdist, xo, rate_dist_f);
 }
 #[cfg(target_arch = "x86_64")]
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_model_rd_curvfit")]
 pub unsafe extern "C-unwind" fn av1_model_rd_curvfit(
     bsize: BLOCK_SIZE,
     sse_norm: f64,
@@ -2078,11 +2026,6 @@ unsafe extern "C-unwind" fn get_entropy_contexts_plane(
         (::core::mem::size_of::<ENTROPY_CONTEXT>() as usize).wrapping_mul(num_4x4_h as usize),
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_entropy_contexts"
-)]
 pub unsafe extern "C-unwind" fn av1_get_entropy_contexts(
     plane_bsize: BLOCK_SIZE,
     pd: *const macroblockd_plane,
@@ -2121,8 +2064,6 @@ unsafe extern "C-unwind" fn enc_clamp_mv(
     };
     clamp_mv(mv, &mv_limits);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_mv_pred")]
 pub unsafe extern "C-unwind" fn av1_mv_pred(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
@@ -2208,8 +2149,6 @@ pub unsafe extern "C-unwind" fn av1_mv_pred(
     (*x).max_mv_context[ref_frame as usize] = max_mv as u32;
     (*x).pred_mv_sad[ref_frame as usize] = best_sad;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_setup_pred_block")]
 pub unsafe extern "C-unwind" fn av1_setup_pred_block(
     xd: *const MACROBLOCKD,
     dst: *mut buf_2d,
@@ -2256,11 +2195,6 @@ pub unsafe extern "C-unwind" fn av1_setup_pred_block(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_scaled_ref_frame"
-)]
 pub unsafe extern "C-unwind" fn av1_get_scaled_ref_frame(
     cpi: *const AV1_COMP,
     ref_frame: i32,
@@ -2281,11 +2215,6 @@ pub unsafe extern "C-unwind" fn av1_get_scaled_ref_frame(
         0 as *mut YV12_BUFFER_CONFIG
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_switchable_rate"
-)]
 pub unsafe extern "C-unwind" fn av1_get_switchable_rate(
     x: *const MACROBLOCK,
     xd: *const MACROBLOCKD,
@@ -2312,11 +2241,6 @@ pub unsafe extern "C-unwind" fn av1_get_switchable_rate(
         return 0;
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_set_rd_speed_thresholds"
-)]
 pub unsafe extern "C-unwind" fn av1_set_rd_speed_thresholds(cpi: *mut AV1_COMP) {
     let rd: *mut RD_OPT = &raw mut (*cpi).rd;
     memset(
@@ -2525,11 +2449,6 @@ unsafe extern "C-unwind" fn update_thr_fact(
         mode = mode.wrapping_add(1);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_update_rd_thresh_fact"
-)]
 pub unsafe extern "C-unwind" fn av1_update_rd_thresh_fact(
     cm: *const AV1_COMMON,
     factor_buf: *mut [i32; 169],
@@ -2586,11 +2505,6 @@ pub unsafe extern "C-unwind" fn av1_update_rd_thresh_fact(
         max_rd_thresh_factor,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_intra_cost_penalty"
-)]
 pub unsafe extern "C-unwind" fn av1_get_intra_cost_penalty(
     qindex: i32,
     qdelta: i32,

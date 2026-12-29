@@ -16,10 +16,7 @@ use aom::simd::av1__common__x86__av1_txfm_sse4::av1_round_shift_array_sse4_1;
 
 use super::acm_random::ACMRandom;
 
-extern "C-unwind" {
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_round_shift_array_c")]
-    fn av1_round_shift_array_c(arr: *mut i32, size: i32, bit: i32);
-}
+use aom::av1::common::av1_txfm::av1_round_shift_array_c;
 
 #[repr(C, align(32))]
 struct Aligned<T>(T);

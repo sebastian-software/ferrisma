@@ -715,8 +715,6 @@ unsafe fn idtx8_avx2(in_: *mut __m256i, out: *mut __m256i, bit: i8, col_num: i32
         i += 8;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_8x8_avx2")]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x8_avx2(input: *const i16, coeff: *mut i32,
                                                         stride: i32, tx_type: TX_TYPE, bd: i32) {
@@ -1532,8 +1530,6 @@ static row_highbd_txfm8x8_arr: [transform_1d_avx2; TX_TYPES] = [
     Some(idtx8_avx2),  // V_FLIPADST
     Some(fadst8_avx2), // H_FLIPADST
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_8x16_avx2")]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x16_avx2(input: *const i16, coeff: *mut i32,
                                                          stride: i32, tx_type: TX_TYPE,
@@ -1599,8 +1595,6 @@ static row_highbd_txfm8x16_arr: [transform_1d_avx2; TX_TYPES] = [
     Some(idtx16_avx2),  // V_FLIPADST
     Some(fadst16_avx2), // H_FLIPADST
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_16x8_avx2")]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x8_avx2(input: *const i16, coeff: *mut i32,
                                                          stride: i32, tx_type: TX_TYPE,
@@ -1630,8 +1624,6 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x8_avx2(input: *const i16, coef
     store_buffer_avx2(out, coeff, 8, 16);
     let _ = bd;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_16x16_avx2")]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x16_avx2(input: *const i16, coeff: *mut i32,
                                                           stride: i32, tx_type: TX_TYPE,
@@ -2311,8 +2303,6 @@ static row_txfm8x32_arr: [transform_1d_avx2; TX_TYPES] = [
     None,                 // V_FLIPADST
     None,                 // H_FLIPADST
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_32x32_avx2")]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x32_avx2(input: *const i16, output: *mut i32,
                                                           stride: i32, tx_type: TX_TYPE,
@@ -3450,8 +3440,6 @@ unsafe fn fdct64_avx2(input: *mut __m256i, output: *mut __m256i, cos_bit: i8, in
     *output.offset(startidx as isize) = *x2.add(62);
     *output.offset(endidx as isize) = *x2.add(1);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_64x64_avx2")]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_64x64_avx2(input: *const i16, output: *mut i32,
                                                           stride: i32, tx_type: TX_TYPE,

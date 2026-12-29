@@ -392,11 +392,6 @@ unsafe extern "C-unwind" fn compute_global_motion_for_ref_frame(
         model = model.wrapping_add(1);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_compute_gm_for_valid_ref_frames"
-)]
 pub unsafe extern "C-unwind" fn av1_compute_gm_for_valid_ref_frames(
     cpi: *mut AV1_COMP,
     error_info: *mut aom_internal_error_info,
@@ -690,11 +685,6 @@ unsafe extern "C-unwind" fn global_motion_estimation(cpi: *mut AV1_COMP) {
         dir += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_compute_global_motion_facade"
-)]
 pub unsafe extern "C-unwind" fn av1_compute_global_motion_facade(cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let gm_info: *mut GlobalMotionInfo = &raw mut (*cpi).gm_info;

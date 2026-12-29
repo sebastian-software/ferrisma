@@ -20,8 +20,6 @@ use crate::platform::libm::llabs;
 use crate::types::*;
 use libc::abs;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_warped_filter")]
 pub static av1_warped_filter: [[WarpedFilterCoeff; 8]; 193] = [
     [
         0 as WarpedFilterCoeff,
@@ -2118,8 +2116,6 @@ unsafe extern "C-unwind" fn check_model_consistency(wm: *mut WarpedMotionParams)
         _ => {}
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_shear_params")]
 pub unsafe extern "C-unwind" fn av1_get_shear_params(wm: *mut WarpedMotionParams) -> i32 {
     #[cfg(debug_assertions)]
     {
@@ -2185,11 +2181,6 @@ pub unsafe extern "C-unwind" fn av1_get_shear_params(wm: *mut WarpedMotionParams
     }
     return 1;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_warp_affine_c"
-)]
 pub unsafe extern "C-unwind" fn av1_highbd_warp_affine_c(
     mat: *const i32,
     ref_0: *const u16,
@@ -2389,8 +2380,6 @@ pub unsafe extern "C-unwind" fn av1_highbd_warp_affine_c(
         i += 8;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_highbd_warp_plane")]
 pub unsafe extern "C-unwind" fn highbd_warp_plane(
     wm: *mut WarpedMotionParams,
     ref_0: *const u16,
@@ -2435,8 +2424,6 @@ pub unsafe extern "C-unwind" fn highbd_warp_plane(
         delta,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_warp_affine_c")]
 pub unsafe extern "C-unwind" fn av1_warp_affine_c(
     mat: *const i32,
     ref_0: *const u8,
@@ -2633,8 +2620,6 @@ pub unsafe extern "C-unwind" fn av1_warp_affine_c(
         i += 8;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_warp_plane")]
 pub unsafe extern "C-unwind" fn warp_plane(
     wm: *mut WarpedMotionParams,
     ref_0: *const u8,
@@ -2677,8 +2662,6 @@ pub unsafe extern "C-unwind" fn warp_plane(
         delta,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_warp_plane")]
 pub unsafe extern "C-unwind" fn av1_warp_plane(
     wm: *mut WarpedMotionParams,
     use_hbd: i32,
@@ -2905,8 +2888,6 @@ unsafe extern "C-unwind" fn find_affine_int(
     ) as i32;
     return 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_find_projection")]
 pub unsafe extern "C-unwind" fn av1_find_projection(
     np: i32,
     pts1: *const i32,

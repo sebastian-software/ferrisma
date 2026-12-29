@@ -12,10 +12,10 @@
 // Ported from upstream/aom/aom_dsp/entcode.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+#![forbid(unsafe_code)]
+
 use crate::types::*;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_tell_frac")]
 pub extern "C-unwind" fn od_ec_tell_frac(nbits_total: u32, mut rng: u32) -> u32 {
     let mut nbits: u32 = 0;
     let mut l: i32 = 0;

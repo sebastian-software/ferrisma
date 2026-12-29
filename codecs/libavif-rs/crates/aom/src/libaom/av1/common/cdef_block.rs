@@ -49,11 +49,7 @@ static cdef_directions_padded: crate::platform::Aligned16<[[i32; 2]; 12]> =
         [-1 * CDEF_BSTRIDE + 1, -2 * CDEF_BSTRIDE + 2],
         [0 * CDEF_BSTRIDE + 1, -1 * CDEF_BSTRIDE + 2],
     ]);
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_directions")]
 pub static mut cdef_directions: *const [i32; 2] = 0 as *const [i32; 2];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_find_dir_c")]
 pub unsafe extern "C-unwind" fn cdef_find_dir_c(
     img: *const u16,
     stride: i32,
@@ -143,8 +139,6 @@ pub unsafe extern "C-unwind" fn cdef_find_dir_c(
     *var >>= 10;
     return best_dir;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_find_dir_dual_c")]
 pub unsafe extern "C-unwind" fn cdef_find_dir_dual_c(
     img1: *const u16,
     img2: *const u16,
@@ -170,11 +164,7 @@ pub(crate) unsafe fn cdef_dir(i: i32, j: usize) -> i32 {
     (*cdef_directions.offset(i as isize))[j]
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_pri_taps")]
 pub static cdef_pri_taps: [[i32; 2]; 2] = [[4, 2], [3, 3]];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_sec_taps")]
 pub static cdef_sec_taps: [i32; 2] = [2, 1];
 unsafe extern "C-unwind" fn cdef_filter_block_internal(
     dst8: *mut u8,
@@ -304,8 +294,6 @@ unsafe extern "C-unwind" fn cdef_filter_block_internal(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_8_0_c")]
 pub unsafe extern "C-unwind" fn cdef_filter_8_0_c(
     dst8: *mut core::ffi::c_void,
     dstride: i32,
@@ -336,8 +324,6 @@ pub unsafe extern "C-unwind" fn cdef_filter_8_0_c(
         1,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_8_1_c")]
 pub unsafe extern "C-unwind" fn cdef_filter_8_1_c(
     dst8: *mut core::ffi::c_void,
     dstride: i32,
@@ -368,8 +354,6 @@ pub unsafe extern "C-unwind" fn cdef_filter_8_1_c(
         0,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_8_2_c")]
 pub unsafe extern "C-unwind" fn cdef_filter_8_2_c(
     dst8: *mut core::ffi::c_void,
     dstride: i32,
@@ -400,8 +384,6 @@ pub unsafe extern "C-unwind" fn cdef_filter_8_2_c(
         1,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_8_3_c")]
 pub unsafe extern "C-unwind" fn cdef_filter_8_3_c(
     dst8: *mut core::ffi::c_void,
     dstride: i32,
@@ -432,8 +414,6 @@ pub unsafe extern "C-unwind" fn cdef_filter_8_3_c(
         0,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_16_0_c")]
 pub unsafe extern "C-unwind" fn cdef_filter_16_0_c(
     dst16: *mut core::ffi::c_void,
     dstride: i32,
@@ -464,8 +444,6 @@ pub unsafe extern "C-unwind" fn cdef_filter_16_0_c(
         1,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_16_1_c")]
 pub unsafe extern "C-unwind" fn cdef_filter_16_1_c(
     dst16: *mut core::ffi::c_void,
     dstride: i32,
@@ -496,8 +474,6 @@ pub unsafe extern "C-unwind" fn cdef_filter_16_1_c(
         0,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_16_2_c")]
 pub unsafe extern "C-unwind" fn cdef_filter_16_2_c(
     dst16: *mut core::ffi::c_void,
     dstride: i32,
@@ -528,8 +504,6 @@ pub unsafe extern "C-unwind" fn cdef_filter_16_2_c(
         1,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_16_3_c")]
 pub unsafe extern "C-unwind" fn cdef_filter_16_3_c(
     dst16: *mut core::ffi::c_void,
     dstride: i32,
@@ -625,8 +599,6 @@ unsafe extern "C-unwind" fn aom_cdef_find_dir(
         );
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cdef_filter_fb")]
 pub unsafe extern "C-unwind" fn av1_cdef_filter_fb(
     dst8: *mut u8,
     dst16: *mut u16,

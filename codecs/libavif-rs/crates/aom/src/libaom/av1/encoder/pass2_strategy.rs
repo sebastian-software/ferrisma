@@ -778,8 +778,6 @@ unsafe extern "C-unwind" fn get_projected_gfu_boost(
 pub const GF_MAX_BOOST: f64 = 90.0f64;
 pub const GF_MIN_BOOST: i32 = 50;
 pub const MIN_DECAY_FACTOR: f64 = 0.01f64;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_calc_arf_boost")]
 pub unsafe extern "C-unwind" fn av1_calc_arf_boost(
     twopass: *const TWO_PASS,
     twopass_frame: *const TWO_PASS_FRAME,
@@ -2944,11 +2942,6 @@ unsafe extern "C-unwind" fn update_gop_length(
     set_baseline_gf_interval(p_rc, idx);
     (*rc).frames_till_gf_update_due = (*p_rc).baseline_gf_interval;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_gop_bit_allocation"
-)]
 pub unsafe extern "C-unwind" fn av1_gop_bit_allocation(
     cpi: *const AV1_COMP,
     rc: *mut RATE_CONTROL,
@@ -4272,8 +4265,6 @@ unsafe extern "C-unwind" fn process_first_pass_stats(
     }
     set_twopass_params_based_on_fp_stats(cpi, this_frame);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_setup_target_rate")]
 pub unsafe extern "C-unwind" fn av1_setup_target_rate(cpi: *mut AV1_COMP) {
     let rc: *mut RATE_CONTROL = &raw mut (*cpi).rc;
     let gf_group: *mut GF_GROUP = &raw mut (*(*cpi).ppi).gf_group;
@@ -4652,11 +4643,6 @@ unsafe extern "C-unwind" fn get_one_pass_rt_lag_params(
         (*rc).avg_source_sad = 0 as u64;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_second_pass_params"
-)]
 pub unsafe extern "C-unwind" fn av1_get_second_pass_params(
     cpi: *mut AV1_COMP,
     frame_params: *mut EncodeFrameParams,
@@ -5075,8 +5061,6 @@ pub unsafe extern "C-unwind" fn av1_get_second_pass_params(
     (*frame_params).frame_type = (*gf_group).frame_type[(*cpi).gf_frame_index as usize];
     av1_setup_target_rate(cpi);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_init_second_pass")]
 pub unsafe extern "C-unwind" fn av1_init_second_pass(cpi: *mut AV1_COMP) {
     let oxcf: *const AV1EncoderConfig = &raw mut (*cpi).oxcf;
     let twopass: *mut TWO_PASS = &raw mut (*(*cpi).ppi).twopass;
@@ -5131,11 +5115,6 @@ pub unsafe extern "C-unwind" fn av1_init_second_pass(cpi: *mut AV1_COMP) {
     (*twopass).rolling_arf_group_target_bits = 1;
     (*twopass).rolling_arf_group_actual_bits = 1;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_init_single_pass_lap"
-)]
 pub unsafe extern "C-unwind" fn av1_init_single_pass_lap(cpi: *mut AV1_COMP) {
     let twopass: *mut TWO_PASS = &raw mut (*(*cpi).ppi).twopass;
     if ((*(*twopass).stats_buf_ctx).stats_in_end).is_null() {
@@ -5158,11 +5137,6 @@ pub unsafe extern "C-unwind" fn av1_init_single_pass_lap(cpi: *mut AV1_COMP) {
 pub const MINQ_ADJ_LIMIT: i32 = 48;
 pub const MINQ_ADJ_LIMIT_CQ: i32 = 20;
 pub const HIGH_UNDERSHOOT_RATIO: i32 = 2;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_twopass_postencode_update"
-)]
 pub unsafe extern "C-unwind" fn av1_twopass_postencode_update(cpi: *mut AV1_COMP) {
     let twopass: *mut TWO_PASS = &raw mut (*(*cpi).ppi).twopass;
     let rc: *mut RATE_CONTROL = &raw mut (*cpi).rc;
