@@ -455,7 +455,7 @@ pub enum Control {
     EnablePalette(bool),
     EnableIntrabc(bool),
     FilmGrainTestVector(c_int),
-    NumberSpatialLayers(c_uint),
+    NumberSpatialLayers(c_int),
     SpatialLayerId(c_int),
     FrameSizeLimit(c_uint),
     OperatingPoint(c_int),
@@ -517,7 +517,7 @@ impl Control {
                 RawControl::Int(AV1E_SET_FILM_GRAIN_TEST_VECTOR as c_int, v)
             }
             Self::NumberSpatialLayers(v) => {
-                RawControl::Uint(AOME_SET_NUMBER_SPATIAL_LAYERS as c_int, v)
+                RawControl::Int(AOME_SET_NUMBER_SPATIAL_LAYERS as c_int, v)
             }
             Self::SpatialLayerId(v) => RawControl::Int(AOME_SET_SPATIAL_LAYER_ID as c_int, v),
             Self::FrameSizeLimit(v) => RawControl::Uint(AOMD_SET_FRAME_SIZE_LIMIT as c_int, v),
@@ -525,7 +525,7 @@ impl Control {
             Self::OutputAllLayers(v) => {
                 RawControl::Int(AV1D_SET_OUTPUT_ALL_LAYERS as c_int, c_int::from(v))
             }
-            Self::DecoderRowMt(v) => RawControl::Int(AV1D_SET_ROW_MT as c_int, c_int::from(v)),
+            Self::DecoderRowMt(v) => RawControl::Uint(AV1D_SET_ROW_MT as c_int, c_uint::from(v)),
             Self::SkipFilmGrain(v) => {
                 RawControl::Int(AV1D_SET_SKIP_FILM_GRAIN as c_int, c_int::from(v))
             }

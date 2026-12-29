@@ -264,6 +264,7 @@ fn random_frames(random: &mut Random, settings: Settings, count: u32) -> Vec<Fra
     let first = new_image(random);
     let mut planes = first.planes.clone();
     let mut settings = settings;
+    let mut has_cq_override = false;
     (0..count)
         .map(|index| {
             if index != 0 && random.once_in(3) {
@@ -286,7 +287,14 @@ fn random_frames(random: &mut Random, settings: Settings, count: u32) -> Vec<Fra
                 }
             };
             if index != 0 && random.once_in(4) {
-                settings.quality = random.below(101) as i32;
+                // Switching a lossy layered encoder (which enables `AOM_TUNE_IQ` / fixed QP
+                // offsets) or a stream with sticky `cq-level=20` to lossless (`quality == 100`)
+                // hits upstream `encoder.c:2902` (`is_lossless_requested => all_lossless`) in
+                // debug builds.
+                let disallow_lossless =
+                    has_cq_override || (settings.extra_layers > 0 && settings.quality != 100);
+                let limit = if disallow_lossless { 100 } else { 101 };
+                settings.quality = random.below(limit) as i32;
             }
             if index != 0 && random.once_in(10) {
                 settings.modification_time += 1;
@@ -301,14 +309,22 @@ fn random_frames(random: &mut Random, settings: Settings, count: u32) -> Vec<Fra
             if random.once_in(60) {
                 flags = flags | AddImageFlags::SINGLE;
             }
+            let mut option = if random.once_in(4) {
+                random_option(random)
+            } else {
+                None
+            };
+            if option == Some(("cq-level", Some("20"))) {
+                if settings.quality == 100 || settings.quality_alpha == 100 {
+                    option = None;
+                } else {
+                    has_cq_override = true;
+                }
+            }
             Frame {
                 image,
                 settings: settings.clone(),
-                option: if random.once_in(4) {
-                    random_option(random)
-                } else {
-                    None
-                },
+                option,
                 duration: random.pick(&[0, 1, 1, 1, 2, 500]),
                 flags,
             }

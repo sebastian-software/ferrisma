@@ -315,7 +315,7 @@ fn encode_sequences_and_layers() {
         };
         apply_random_controls(&mut encoder, random, usage, false, cq_level);
         if is_layered {
-            let _ = encoder.control(Control::NumberSpatialLayers(frame_count));
+            let _ = encoder.control(Control::NumberSpatialLayers(frame_count as c_int));
         }
         let mut frame = FrameInput::random(random, size, depth, format);
         let mut stream = Vec::new();
