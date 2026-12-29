@@ -1,6 +1,6 @@
 [package]
 name = "ferrisma-jpeg-enc"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.99"
 authors = ["Sebastian Software GmbH"]
@@ -21,10 +21,10 @@ include = [
 publish = ["crates-io"]
 
 [dependencies]
-ferrisma-simd = { path = "../ferrisma-simd", version = "0.4.0" }
+ferrisma-simd = { path = "../ferrisma-simd", version = "0.5.0" }
 
 [dev-dependencies]
-ferrisma-libjpeg-turbo = { path = "../../codecs/libjpeg-turbo-rs", version = "0.4.0" }
+ferrisma-libjpeg-turbo = { path = "../../codecs/libjpeg-turbo-rs", version = "0.5.0" }
 
 [lints.rust]
 unsafe_code = "deny"

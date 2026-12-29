@@ -1,6 +1,6 @@
 [package]
 name = "ferrisma-png"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.99"
 authors = ["Sebastian Software GmbH"]
@@ -23,7 +23,7 @@ publish = ["crates-io"]
 [dependencies]
 crc32fast = "1.5.6"
 fdeflate = "0.3.7"
-ferrisma-simd = { path = "../ferrisma-simd", version = "0.4.0" }
+ferrisma-simd = { path = "../ferrisma-simd", version = "0.5.0" }
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs", "runtime_detection"] }
 
 [dev-dependencies]
