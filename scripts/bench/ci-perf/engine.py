@@ -24,8 +24,9 @@ input needs (`--assume-srgb` if it is accepted, else `--use-rendered-icc`).
   all cores. Gives the encode stage per output format.
 
 `--avif` says the CLI was built with AVIF input and the AOM writer, which
-build only on macOS ARM64 and GNU Linux x86-64 (ADR-0026); without it there
-is no AVIF input and no AVIF output row.
+build on macOS ARM64, GNU/musl Linux x86-64 and ARM64, and Windows x86-64
+MSVC (including all five hosted CI runners); without it there is no AVIF
+input and no AVIF output row.
 
 The CLI report line provides open/decode/transform/encode/total and the
 engine's peak managed bytes; /usr/bin/time provides process wall and max RSS.

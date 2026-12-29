@@ -5,7 +5,7 @@
 This record updates the homepage `RACE` comparison (`homepage/app/ferrisma.ts`). The 4-tool default corpus, non-sRGB ICC check, preset sweep, and 100-image batch records remain in [quality-corpus-comparison-2026-12-09.md](quality-corpus-comparison-2026-12-09.md), and the cross-platform 5-engine batch suite remains in [batch-sharp-2026-12-23.md](batch-sharp-2026-12-23.md).
 
 > [!WARNING]
-> **Loaded-host caveat.** Every timing measurement below was recorded while this Apple M1 Ultra was shared with concurrent background workloads (1-minute load averages **6.31–15.40**, stated verbatim per row alongside raw wall-clock sample arrays). All quality, byte-size, and semantic results are deterministic and unaffected by host load; timing numbers are indicative for this loaded host and workload, not idle-host release claims.
+> **Loaded-host caveat.** Every timing measurement below was recorded while this Apple M1 Ultra was shared with concurrent background workloads (1-minute load averages **6.31–15.40**, stated verbatim per row alongside raw wall-clock sample arrays). All quality and byte-size results are deterministic and unaffected by host load; timing numbers are indicative for this loaded host and workload, not idle-host release claims.
 
 ## 1. Host, Toolchain, Binaries, and Method
 
@@ -15,9 +15,9 @@ This record updates the homepage `RACE` comparison (`homepage/app/ferrisma.ts`).
   - `rustc 1.100.0-nightly (5a2be9f5f 2026-09-06)`
   - `hyperfine 2.0.0`
   - `node v24.24.0`
-  - **`sharp 0.35.6`** (`BENCH_SHARP_NODE_MODULES=/Users/sebastian/.cache/ferrisma-bench-sharp/node_modules`): bundled `libvips 8.18.8`, `aom 3.15.3`, `heif 1.23.7`, `lcms 2.20`, `mozjpeg 0826579`, `highway 1.4.0`
+  - **`sharp 0.35.6`** (`BENCH_SHARP_NODE_MODULES=$HOME/.cache/ferrisma-bench-sharp/node_modules`): bundled `libvips 8.18.8`, `aom 3.15.3`, `heif 1.23.7`, `lcms 2.20`, `mozjpeg 0826579`, `highway 1.4.0`
   - **Standalone `vips`**: `vips-8.19.0` (`/opt/homebrew/bin/vips`)
-  - **`heif-info`** and **`ffprobe`**: independent AVIF geometry, bit depth, subsampling, alpha, metadata, and CICP/color-range verification
+  - **`heif-info`** and **`ffprobe`**: optional AVIF container/stream probe metadata recorded in `time-provenance.json` by `scripts/bench/compare-sharp.py` (`inspect_avif_semantics`)
 - **Measured binary & script SHA-256 digests:**
   - `target/release/ferrisma` (`ferrisma 0.5.0`, `--features cli`): `9985f62963adcc8c046a4bda87ab2b0407eb8c0355a37a92a81be6f9c7963f71`
   - `scripts/bench/quality-match/target/release/ferrisma-quality-match`: `98c992d64c97aea2c0faa1b825e30ff49fe749ae12514813886cac2a6bd4321b`
@@ -25,17 +25,17 @@ This record updates the homepage `RACE` comparison (`homepage/app/ferrisma.ts`).
   - `scripts/bench/sharp-avif.cjs`: `9986a69f86ed21b58f76e18d44190a128888ab979ccbc9de1696284d08cb9bf3`
   - `scripts/bench/vips-avif.sh`: `3058503035f3709b6b17fa1de8814f5ed039aaef724223f238bc0cf4758d1a7c`
 - **Reference decoder:** `sharp-mozjpeg` (`sharp 0.35.6` auto-oriented sRGB PNG -> `ferrisma-quality-match ref` unquantized linear-light Lanczos3 `f32`), identical to the 2026-12-09 protocol.
-- **Comparator semantics & material differences (verified before timing):**
+- **Comparator semantics & material differences:**
   - **Ferrisma (`0.5.0`)**: workspace pure-Rust `ferrisma-libjpeg-turbo` decode, exact sRGB linear-light `f32` Lanczos3, `moxcms` ICC transform (`--use-rendered-icc` on `beach`/`beach-48`; `--assume-srgb` on untagged/EXIF-sRGB `mountain`, `deer`, `elcito`), 10-bit AVIF (`yuv444p10le`) via workspace pure-Rust `ferrisma-libavif`/`ferrisma-libaom` at speed 6, explicit CICP `1/13/6` full range, all metadata stripped.
-  - **Sharp (`0.35.6`)**: `mozjpeg` decode, `.autoOrient()`, `.pipelineColourspace("scrgb")`, Lanczos3 resize (libvips default `gap=2.0`, inserting a 2× box pre-shrink at >=4× reduction on `elcito`, `beach`, `beach-48`), `.toColourspace("srgb")`, 8-bit AVIF (`yuv444p`) via `aom 3.15.3` at effort 4, metadata stripped.
-  - **Standalone `vips` (`vips-8.19.0`, `scripts/bench/vips-avif.sh`)**: multi-step `vips` CLI pipeline (`autorot` -> optional `extract_area` -> `icc_import --pcs xyz` -> `colourspace scrgb` -> `resize --kernel lanczos3 --gap 0.0` -> `colourspace srgb` -> `heifsave --compression av1 --bitdepth 8 --effort 4 --keep none`) writing intermediate `.v` files in a temp directory.
+  - **Sharp (`0.35.6`)**: `mozjpeg` decode, `.autoOrient()`, `.pipelineColourspace("scrgb")`, Lanczos3 resize (libvips default `gap=2.0`, inserting a 2× box pre-shrink at >=4× reduction on `elcito`, `beach`, `beach-48`), `.toColourspace("srgb")`, 8-bit AVIF (`yuv444p`) via `aom 3.15.3` at effort 4, metadata stripped. The three untagged inputs (`mountain`, `deer`, `elcito`) carry no embedded ICC profile, and both `beach` lanes (`srgb-icc`) explicitly pass `icc=ignore` to Sharp, so none of the five lanes runs an ICC import in libvips.
+  - **Standalone `vips` (`vips-8.19.0`, `scripts/bench/vips-avif.sh`)**: multi-step `vips` CLI pipeline (`autorot` -> optional `extract_area` -> `colourspace scrgb` -> `resize --kernel lanczos3 --gap 0.0` -> `colourspace srgb` -> `heifsave --compression av1 --bitdepth 8 --effort 4 --keep none`) writing intermediate `.v` files in a temp directory. As with Sharp, the three untagged inputs have no embedded ICC and both `beach` lanes pass `icc=ignore`, so none of the five lanes performs a libvips `icc_import`.
 - **Warmups, repetitions, and statistics:**
-  - `time`: 1 warmup + 5 `hyperfine --shell=none` runs per cell (`all-444`, Target A = `ferrisma-q80`), reporting `p50` (median), nearest-rank `p95`, CPU/wall, in-process median (`ferrisma` `report: total_us` / `sharp-avif.cjs repeat=10`), separate-process peak RSS (`/usr/bin/time -l`), and raw wall-clock samples.
+  - `time`: 1 warmup + 5 `hyperfine --shell=none` runs per cell (`all-444`, Target A = `ferrisma-q80`), reporting `p50` (median), nearest-rank `p95`, CPU/wall, in-process median (`ferrisma` `report: total_us` / `sharp-avif.cjs repeat=5`), separate-process peak RSS (`/usr/bin/time -l`), and raw wall-clock samples.
   - `stages`: 1 warmup + 5 runs per Ferrisma lane (`open`, `decode`, `transform`, `encode`, `total`).
   - Note on `mountain`: the initial `mountain` timing run coincided with a transient background load spike (`16.66–19.60`); `mountain` `time` and `stages` were re-timed together across all three tools once load settled (`6.31–7.75`), keeping the exact same `prepare` and `match` outputs.
 - **Exact commands executed:**
   ```sh
-  export BENCH_SHARP_NODE_MODULES=/Users/sebastian/.cache/ferrisma-bench-sharp/node_modules
+  export BENCH_SHARP_NODE_MODULES="$HOME/.cache/ferrisma-bench-sharp/node_modules"
   for lane in mountain deer elcito beach beach-48; do
     LOUT="/tmp/ferrisma-large-runs-2026-12-30/$lane"
     for phase in prepare match time stages; do
@@ -49,7 +49,7 @@ This record updates the homepage `RACE` comparison (`homepage/app/ferrisma.ts`).
 
 ## 2. High-MP Real-Photo Corpus (24.0 / 42.2 / 60.2 MP Originals & 48 MP Crop Lane)
 
-Quality-matched (`all-444`, Target A = `ferrisma-q80`, 1 warmup + 5 `hyperfine` runs) across the verified external Wikimedia originals (`mountain` 24.0 MP `e1c73ee8…a13b`, `deer` 24.0 MP `64b54177…5e43`, `elcito` 42.2 MP `1c40fab3…a49d`, `beach` 60.2 MP `f3194042…32fe`) plus the explicitly labeled `beach-48` derived crop lane (`independent_input_photo: false`, `proves_partial_decode: false`). All **15 / 15** cells passed quality matching and independent `heif-info`/`ffprobe` semantic checks (`rejected: []`).
+Quality-matched (`all-444`, Target A = `ferrisma-q80`, 1 warmup + 5 `hyperfine` runs) across the verified external Wikimedia originals (`mountain` 24.0 MP `e1c73ee8…a13b`, `deer` 24.0 MP `64b54177…5e43`, `elcito` 42.2 MP `1c40fab3…a49d`, `beach` 60.2 MP `f3194042…32fe`) plus the explicitly labeled `beach-48` derived crop lane (`independent_input_photo: false`, `proves_partial_decode: false`). All **15 / 15** cells passed SSIMULACRA2 quality-matching acceptance (`rejected: []`, repeatability within `±0.1`, target within `±0.5`, and exact output dimensions enforced by `ferrisma-quality-match`); `scripts/bench/compare-sharp.py` (`inspect_avif_semantics`) additionally records optional `heif-info`/`ffprobe` probe metadata without enforcing separate semantic assertions.
 
 | Lane (MP, Identity) | Config | `q` | SSIMULACRA2 (`Δ`) | BA max / 3-norm | Bytes (`at target`) | Output SHA-256 | Load before/after | Wall p50 / p95 (s) | CPU/wall | In-proc ms | Peak RSS MiB |
 | --- | --- | ---: | ---: | ---: | ---: | --- | --- | ---: | ---: | ---: | ---: |
