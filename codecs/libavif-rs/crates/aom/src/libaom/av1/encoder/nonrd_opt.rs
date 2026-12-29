@@ -14,11 +14,11 @@
 
 use crate::aom_dsp::aom_convolve::aom_convolve_copy_c;
 use crate::aom_dsp::aom_dsp_rtcd::{
-    aom_hadamard_16x16, aom_hadamard_8x8, aom_hadamard_lp_16x16, aom_hadamard_lp_8x8,
+    aom_fdct4x4, aom_hadamard_16x16, aom_hadamard_8x8, aom_hadamard_lp_16x16, aom_hadamard_lp_8x8,
     aom_hadamard_lp_8x8_dual, aom_highbd_subtract_block, aom_subtract_block,
 };
 use crate::aom_dsp::avg::{aom_satd_c, aom_satd_lp_c};
-use crate::aom_dsp::fwd_txfm::{aom_fdct4x4_c, aom_fdct4x4_lp_c};
+use crate::aom_dsp::fwd_txfm::aom_fdct4x4_lp_c;
 use crate::aom_ports::bitops::get_msb;
 use crate::av1::common::av1_common_int::{
     av1_num_planes, get_ref_scale_factors, max_block_high, max_block_wide,
@@ -606,7 +606,11 @@ pub unsafe extern "C-unwind" fn av1_block_yrd(
                         c"av1_block_yrd"
                     );
                     if use_hbd != 0 {
-                        aom_fdct4x4_c(src_diff, coeff, diff_stride);
+                        aom_fdct4x4.expect("non-null function pointer")(
+                            src_diff,
+                            coeff,
+                            diff_stride,
+                        );
                         av1_quantize_fp.expect("non-null function pointer")(
                             coeff,
                             (4 * 4) as isize,

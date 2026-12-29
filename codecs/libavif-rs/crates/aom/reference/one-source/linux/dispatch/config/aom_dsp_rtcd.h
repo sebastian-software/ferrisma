@@ -391,7 +391,8 @@ void aom_dc_top_predictor_8x8_c(uint8_t *dst, ptrdiff_t y_stride, const uint8_t 
 #define aom_dc_top_predictor_8x8 aom_dc_top_predictor_8x8_c
 
 void aom_fdct4x4_c(const int16_t *input, tran_low_t *output, int stride);
-#define aom_fdct4x4 aom_fdct4x4_c
+void aom_fdct4x4_sse2(const int16_t *input, tran_low_t *output, int stride);
+RTCD_EXTERN void (*aom_fdct4x4)(const int16_t *input, tran_low_t *output, int stride);
 
 void aom_fdct4x4_lp_c(const int16_t *input, int16_t *output, int stride);
 #define aom_fdct4x4_lp aom_fdct4x4_lp_c
@@ -4713,6 +4714,8 @@ static void setup_rtcd_internal(void)
     if (flags & HAS_SSE2) aom_dc_top_predictor_8x32 = aom_dc_top_predictor_8x32_sse2;
     aom_dc_top_predictor_8x4 = aom_dc_top_predictor_8x4_c;
     if (flags & HAS_SSE2) aom_dc_top_predictor_8x4 = aom_dc_top_predictor_8x4_sse2;
+    aom_fdct4x4 = aom_fdct4x4_c;
+    if (flags & HAS_SSE2) aom_fdct4x4 = aom_fdct4x4_sse2;
     aom_get_blk_sse_sum = aom_get_blk_sse_sum_c;
     if (flags & HAS_SSE2) aom_get_blk_sse_sum = aom_get_blk_sse_sum_sse2;
     if (flags & HAS_AVX2) aom_get_blk_sse_sum = aom_get_blk_sse_sum_avx2;

@@ -6,7 +6,7 @@
   "complete_included_template_and_indirect_role_review": true,
   "execution_coverage_claimed_by_this_review": false,
   "provenance_manifest_sha256": "85399208db4cee40ddb3b9564e2aa7e451813f17b663982958c5d4868ba4bf5f",
-  "translation_manifest_sha256": "b1f60f1419c4d0e2590416cf7266808782d932a55eaf1ae7ede775041bf651af",
+  "translation_manifest_sha256": "397827aa1667db84f01b8a12297e18e84b32cb8e1b721e6e04e91ed39f143532",
   "dsp_golden_sha256": "41665e4af6f34b9ea4587ad74e43b1454443ef3e50cd656a73d7aa04c83fcdc9",
   "inline_and_template_roles": {
     "original_test_cc_inputs": 149,
@@ -394,13 +394,13 @@
   },
   "indirect_helper_calls": {
     "translated_libaom_units_audited": 191,
-    "rtcd_function_pointers": 633,
+    "rtcd_function_pointers": 634,
     "rtcd_units": {
       "aom_dsp/aom_dsp_rtcd.rs": {
-        "rtcd_pointers_total": 558,
-        "rtcd_pointers_aarch64": 558,
-        "rtcd_pointers_x86_64": 345,
-        "scalar_defaults": 558
+        "rtcd_pointers_total": 559,
+        "rtcd_pointers_aarch64": 559,
+        "rtcd_pointers_x86_64": 346,
+        "scalar_defaults": 559
       },
       "aom_scale/aom_scale_rtcd.rs": {
         "rtcd_pointers_total": 0,
@@ -415,14 +415,14 @@
         "scalar_defaults": 75
       }
     },
-    "rtcd_scalar_default_targets_verified": 633,
-    "rtcd_aarch64_neon_targets_verified": 631,
-    "rtcd_x86_64_simd_targets_verified": 542,
+    "rtcd_scalar_default_targets_verified": 634,
+    "rtcd_aarch64_neon_targets_verified": 632,
+    "rtcd_x86_64_simd_targets_verified": 543,
     "non_rtcd_function_pointer_targets_verified": 1829,
     "unresolved_indirect_codec_targets": 0,
-    "rust_indirect_call_sites_total": 604,
+    "rust_indirect_call_sites_total": 605,
     "rust_indirect_call_units": 64,
-    "rust_indirect_calls_rtcd_dispatch": 292,
+    "rust_indirect_calls_rtcd_dispatch": 293,
     "rust_indirect_calls_table_or_callback": 312,
     "test_external_codec_global_bindings": 1110
   },

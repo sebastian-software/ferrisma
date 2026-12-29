@@ -24,12 +24,12 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 1.42 % |
-| Function-body lines | 346,076 |
-| Safe function-body lines | 4,940 |
-| `unsafe` function-body lines | 341,136 |
-| `unsafe` regions | 8,524 |
-| Regions without a `SAFETY:` comment | 8,516 |
+| Safe share of function-body lines | 1.50 % |
+| Function-body lines | 346,329 |
+| Safe function-body lines | 5,227 |
+| `unsafe` function-body lines | 341,102 |
+| `unsafe` regions | 8,521 |
+| Regions without a `SAFETY:` comment | 8,511 |
 | Modules | 329 |
 | Modules without an `unsafe` region | 24 |
 | Modules under `#![forbid(unsafe_code)]` | 16 |
@@ -46,7 +46,7 @@ No region is a measured exception so far.
 | --- | ---: | ---: | --- |
 | foreign call | 6 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 17 | 17 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
-| SIMD kernel | 2,799 | 2,799 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
+| SIMD kernel | 2,796 | 2,794 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
 | translated C | 5,702 | 5,700 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
@@ -65,6 +65,8 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `platform.rs` | `fn ferrisma_feenableexcept` | foreign call | changes only the calling thread's floating-point trap mask. |
 | `platform.rs` | `fn ferrisma_fedisableexcept` | foreign call | changes only the calling thread's floating-point trap mask. |
 | `platform.rs` | `fn sync_op` | foreign call | callers uphold POSIX mutex/condvar initialization, lock ownership, and lifetime contracts for the pointed-to synchronization objects. |
+| `simd/aom_dsp/arm/hadamard_neon.rs` | `fn aom_fdct4x4_neon` | SIMD kernel | `input` points to 4 rows of 4 `i16` values separated by `stride` elements and `final_output` points to 16 writable `tran_low_t` elements, matching the C ABI of `aom_fdct4x4` in `aom_dsp_rtcd_defs.pl`. |
+| `simd/aom_dsp/x86/highbd_adaptive_quantize_sse2.rs` | `fn aom_fdct4x4_sse2` | SIMD kernel | `input` points to 4 rows of 4 `i16` values separated by `stride` elements and `output` points to 16 writable `tran_low_t` elements, matching the C ABI of `aom_fdct4x4` in `aom_dsp_rtcd_defs.pl`. |
 
 ## Modules with `unsafe` regions
 
@@ -76,7 +78,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom/src/aom_image.rs` | 18 | 18 | 12 | 502 | translated C |
 | `libaom/aom/src/aom_integer.rs` | 3 | 3 | 9 | 72 | translated C |
 | `libaom/aom_dsp/aom_convolve.rs` | 16 | 16 | 1 | 201 | translated C |
-| `libaom/aom_dsp/aom_dsp_rtcd.rs` | 4 | 4 | 0 | 3,857 | CPU feature dispatch |
+| `libaom/aom_dsp/aom_dsp_rtcd.rs` | 4 | 4 | 0 | 3,865 | CPU feature dispatch |
 | `libaom/aom_dsp/avg.rs` | 26 | 26 | 0 | 551 | translated C |
 | `libaom/aom_dsp/binary_codes_reader.rs` | 3 | 3 | 0 | 26 | translated C |
 | `libaom/aom_dsp/binary_codes_writer.rs` | 5 | 5 | 28 | 37 | translated C |
@@ -213,7 +215,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/model_rd.rs` | 6 | 6 | 0 | 352 | translated C |
 | `libaom/av1/encoder/motion_search_facade.rs` | 15 | 15 | 21 | 1,977 | translated C |
 | `libaom/av1/encoder/mv_prec.rs` | 12 | 12 | 0 | 530 | translated C |
-| `libaom/av1/encoder/nonrd_opt.rs` | 16 | 16 | 0 | 1,201 | translated C |
+| `libaom/av1/encoder/nonrd_opt.rs` | 16 | 16 | 0 | 1,205 | translated C |
 | `libaom/av1/encoder/nonrd_pickmode.rs` | 53 | 53 | 61 | 5,130 | translated C |
 | `libaom/av1/encoder/palette.rs` | 29 | 29 | 12 | 1,905 | translated C |
 | `libaom/av1/encoder/partition_search.rs` | 61 | 61 | 24 | 6,105 | translated C |
@@ -249,7 +251,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/third_party/vector/vector.rs` | 14 | 14 | 0 | 150 | translated C |
 | `platform.rs` | 6 | 0 | 11 | 132 | foreign call |
 | `simd/aom_dsp/arm/blk_sse_sum_neon.rs` | 4 | 4 | 0 | 75 | SIMD kernel |
-| `simd/aom_dsp/arm/hadamard_neon.rs` | 9 | 9 | 0 | 209 | SIMD kernel |
+| `simd/aom_dsp/arm/hadamard_neon.rs` | 8 | 7 | 32 | 184 | SIMD kernel |
 | `simd/aom_dsp/arm/highbd_hadamard_neon.rs` | 5 | 5 | 0 | 141 | SIMD kernel |
 | `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | 93 | 93 | 3 | 1,338 | SIMD kernel |
 | `simd/aom_dsp/arm/highbd_loopfilter_neon.rs` | 34 | 34 | 0 | 729 | SIMD kernel |
@@ -275,7 +277,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/x86/blk_sse_sum_sse2.rs` | 3 | 3 | 0 | 104 | SIMD kernel |
 | `simd/aom_dsp/x86/convolve_avx2.rs` | 3 | 3 | 0 | 24 | SIMD kernel |
 | `simd/aom_dsp/x86/highbd_adaptive_quantize_avx2.rs` | 9 | 9 | 1 | 373 | SIMD kernel |
-| `simd/aom_dsp/x86/highbd_adaptive_quantize_sse2.rs` | 6 | 6 | 2 | 234 | SIMD kernel |
+| `simd/aom_dsp/x86/highbd_adaptive_quantize_sse2.rs` | 4 | 3 | 27 | 213 | SIMD kernel |
 | `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | 69 | 69 | 0 | 619 | SIMD kernel |
 | `simd/aom_dsp/x86/highbd_loopfilter_avx2.rs` | 6 | 6 | 0 | 18 | SIMD kernel |
 | `simd/aom_dsp/x86/highbd_loopfilter_sse2.rs` | 37 | 37 | 0 | 2,230 | SIMD kernel |
@@ -381,7 +383,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | Module | Safe lines | `#![forbid(unsafe_code)]` |
 | --- | ---: | --- |
 | `api.rs` | 0 | yes |
-| `fast_paths.rs` | 2,112 | yes |
+| `fast_paths.rs` | 2,342 | yes |
 | `jump.rs` | 14 | yes |
 | `lib.rs` | 0 | no |
 | `libaom/aom_dsp/aom_dsp_common.rs` | 58 | yes |

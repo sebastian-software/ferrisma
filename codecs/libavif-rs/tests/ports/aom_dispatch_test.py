@@ -78,7 +78,7 @@ class AomDispatchTest(unittest.TestCase):
         return str(failure.exception)
 
     def test_owned_tree_matches_the_generated_headers(self):
-        self.assertEqual(dispatch.check(), {'aarch64': (631, 1262), 'x86_64': (420, 962)})
+        self.assertEqual(dispatch.check(), {'aarch64': (632, 1264), 'x86_64': (421, 964)})
 
     def test_matching_setup_passes(self):
         self.assertEqual(self.problems(UNIT), [])

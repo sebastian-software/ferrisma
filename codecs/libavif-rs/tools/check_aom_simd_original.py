@@ -134,7 +134,8 @@ PHOTO = ISSUE_203 + [case(speed=6, quality=75, yuv444=True), case(speed=6, quali
                      case(speed=8, quality=60, depth=8), case(speed=5, quality=50, yuv444=True)]
 SMALL = {'paris-403x302': [case(speed=s, depth=d, quality=q) for s, d, q in
                            [(2, 10, 56), (3, 8, 40), (5, 8, 56), (7, 10, 56), (8, 8, 70)]]
-         + [case(speed=7, quality=55, yuv444=True), case(speed=6, quality=0)],
+         + [case(speed=7, quality=55, yuv444=True), case(speed=6, quality=0)]
+         + [case(speed=s, depth=d, quality=100, yuv444=True) for d in (10, 12) for s in (7, 8, 9, 10)],
          'abc-512x256': [case(speed=7, depth=8, alpha=True), case(speed=5, depth=10, quality=80, alpha=True),
                          case(speed=8, depth=8, yuv444=True, alpha=True)],
          'kodim03-768x512': [case(speed=7, depth=8, quality=30), case(speed=5, depth=10, yuv444=True)]}

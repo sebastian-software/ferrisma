@@ -255,6 +255,7 @@ dependencies = [
  "ferrisma-dav1d",
  "ferrisma-libaom",
  "ferrisma-sharpyuv",
+ "ferrisma-testkit",
  "libc",
 ]
 

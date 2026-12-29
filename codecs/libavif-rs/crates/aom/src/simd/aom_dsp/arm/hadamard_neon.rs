@@ -22,9 +22,10 @@ use crate::simd::aom_dsp__arm__transpose_neon::{
     transpose_elems_inplace_s16_4x4, transpose_elems_inplace_s16_8x8,
 };
 
-#[inline(always)]
-unsafe fn hadamard_4x4_one_pass(a0: *mut int16x4_t, a1: *mut int16x4_t, a2: *mut int16x4_t,
-                                a3: *mut int16x4_t) {
+#[inline]
+#[target_feature(enable = "neon")]
+fn hadamard_4x4_one_pass(a0: &mut int16x4_t, a1: &mut int16x4_t, a2: &mut int16x4_t,
+                         a3: &mut int16x4_t) {
     let b0: int16x4_t = vhadd_s16(*a0, *a1);
     let b1: int16x4_t = vhsub_s16(*a0, *a1);
     let b2: int16x4_t = vhadd_s16(*a2, *a3);
@@ -57,10 +58,11 @@ pub unsafe extern "C-unwind" fn aom_hadamard_4x4_neon(src_diff: *const i16, src_
     store_s16_to_tran_low(coeff.offset(12), a3);
 }
 
-#[inline(always)]
-unsafe fn hadamard8x8_one_pass(a0: *mut int16x8_t, a1: *mut int16x8_t, a2: *mut int16x8_t,
-                               a3: *mut int16x8_t, a4: *mut int16x8_t, a5: *mut int16x8_t,
-                               a6: *mut int16x8_t, a7: *mut int16x8_t) {
+#[inline]
+#[target_feature(enable = "neon")]
+fn hadamard8x8_one_pass(a0: &mut int16x8_t, a1: &mut int16x8_t, a2: &mut int16x8_t,
+                        a3: &mut int16x8_t, a4: &mut int16x8_t, a5: &mut int16x8_t,
+                        a6: &mut int16x8_t, a7: &mut int16x8_t) {
     let b0: int16x8_t = vaddq_s16(*a0, *a1);
     let b1: int16x8_t = vsubq_s16(*a0, *a1);
     let b2: int16x8_t = vaddq_s16(*a2, *a3);
@@ -347,4 +349,23 @@ pub unsafe extern "C-unwind" fn aom_hadamard_32x32_neon(src_diff: *const i16, sr
         coeff = coeff.offset(4);
         i += 4;
     }
+}
+
+// SAFETY: `input` points to 4 rows of 4 `i16` values separated by `stride`
+// elements and `final_output` points to 16 writable `tran_low_t` elements,
+// matching the C ABI of `aom_fdct4x4` in `aom_dsp_rtcd_defs.pl`.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_fdct4x4_neon")]
+pub unsafe extern "C-unwind" fn aom_fdct4x4_neon(
+    input: *const i16,
+    final_output: *mut tran_low_t,
+    stride: i32,
+) {
+    let s = stride as isize;
+    let rows = core::array::from_fn(|r| {
+        let row_ptr = input.offset((r as isize) * s);
+        core::array::from_fn(|c| *row_ptr.add(c))
+    });
+    let out = crate::fast_paths::fdct4x4_neon(rows);
+    core::ptr::copy_nonoverlapping(out.as_ptr(), final_output, 16);
 }

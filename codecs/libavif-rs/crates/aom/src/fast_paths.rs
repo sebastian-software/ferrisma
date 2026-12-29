@@ -3073,6 +3073,312 @@ fn block_error_qm_wide(coeff: &[i32], dqcoeff: &[i32], qmatrix: &[u8], scan: &[i
     (error, sqcoeff)
 }
 
+/// Safe NEON implementation of `aom_fdct4x4_neon` matching
+/// `upstream/aom/aom_dsp/arm/fwd_txfm_neon.c` bit-for-bit across all 16-bit
+/// inputs (including the 16-bit intermediate wrap on 10- and 12-bit residuals
+/// reached from `av1_block_yrd` at high speeds, ADR-0041).
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+pub(crate) fn fdct4x4_neon(rows: [[i16; 4]; 4]) -> [i32; 16] {
+    use core::arch::aarch64::*;
+
+    const COSPI_8_64: i16 = 15137;
+    const COSPI_16_64: i32 = 11585;
+    const COSPI_24_64: i16 = 6270;
+    const DCT_CONST_BITS: i32 = 14;
+
+    #[inline]
+    #[target_feature(enable = "neon")]
+    fn load_row(row: [i16; 4]) -> int16x4_t {
+        let b0 = row[0].to_ne_bytes();
+        let b1 = row[1].to_ne_bytes();
+        let b2 = row[2].to_ne_bytes();
+        let b3 = row[3].to_ne_bytes();
+        let bits = u64::from_ne_bytes([b0[0], b0[1], b1[0], b1[1], b2[0], b2[1], b3[0], b3[1]]);
+        vreinterpret_s16_u64(vdup_n_u64(bits))
+    }
+
+    #[inline]
+    #[target_feature(enable = "neon")]
+    fn store_s16q_as_i32(v: int16x8_t, out: &mut [i32]) {
+        let lo = vmovl_s16(vget_low_s16(v));
+        let hi = vmovl_s16(vget_high_s16(v));
+        out[0] = vgetq_lane_s32::<0>(lo);
+        out[1] = vgetq_lane_s32::<1>(lo);
+        out[2] = vgetq_lane_s32::<2>(lo);
+        out[3] = vgetq_lane_s32::<3>(lo);
+        out[4] = vgetq_lane_s32::<0>(hi);
+        out[5] = vgetq_lane_s32::<1>(hi);
+        out[6] = vgetq_lane_s32::<2>(hi);
+        out[7] = vgetq_lane_s32::<3>(hi);
+    }
+
+    let mut input_0 = vshl_n_s16::<4>(load_row(rows[0]));
+    let mut input_1 = vshl_n_s16::<4>(load_row(rows[1]));
+    let mut input_2 = vshl_n_s16::<4>(load_row(rows[2]));
+    let mut input_3 = vshl_n_s16::<4>(load_row(rows[3]));
+
+    // Match upstream `aom_fdct4x4_helper`: if `input[0] != 0`, add 1 to lane 0.
+    if rows[0][0] != 0 {
+        let one = vreinterpret_s16_s64(vdup_n_s64(1));
+        input_0 = vadd_s16(input_0, one);
+    }
+
+    for pass in 0..2 {
+        let input_01 = vcombine_s16(input_0, input_1);
+        let input_32 = vcombine_s16(input_3, input_2);
+
+        let s_01 = vaddq_s16(input_01, input_32);
+        let s_32 = vsubq_s16(input_01, input_32);
+
+        let s_0 = vget_low_s16(s_01);
+        let s_1 = vget_high_s16(s_01);
+        let s_2 = vget_high_s16(s_32);
+        let s_3 = vget_low_s16(s_32);
+
+        let s_0_p_s_1 = vaddl_s16(s_0, s_1);
+        let s_0_m_s_1 = vsubl_s16(s_0, s_1);
+        let temp1 = vmulq_n_s32(s_0_p_s_1, COSPI_16_64);
+        let temp2 = vmulq_n_s32(s_0_m_s_1, COSPI_16_64);
+
+        let mut out_0 = vrshrn_n_s32::<DCT_CONST_BITS>(temp1);
+        let mut out_2 = vrshrn_n_s32::<DCT_CONST_BITS>(temp2);
+
+        let s_3_cospi_8_64 = vmull_n_s16(s_3, COSPI_8_64);
+        let s_3_cospi_24_64 = vmull_n_s16(s_3, COSPI_24_64);
+
+        let temp3 = vmlal_n_s16(s_3_cospi_8_64, s_2, COSPI_24_64);
+        let temp4 = vmlsl_n_s16(s_3_cospi_24_64, s_2, COSPI_8_64);
+
+        let mut out_1 = vrshrn_n_s32::<DCT_CONST_BITS>(temp3);
+        let mut out_3 = vrshrn_n_s32::<DCT_CONST_BITS>(temp4);
+
+        if pass == 0 {
+            let t0 = vtrn1_s16(out_0, out_1);
+            let t1 = vtrn2_s16(out_0, out_1);
+            let t2 = vtrn1_s16(out_2, out_3);
+            let t3 = vtrn2_s16(out_2, out_3);
+
+            out_0 = vreinterpret_s16_s32(vtrn1_s32(
+                vreinterpret_s32_s16(t0),
+                vreinterpret_s32_s16(t2),
+            ));
+            out_1 = vreinterpret_s16_s32(vtrn1_s32(
+                vreinterpret_s32_s16(t1),
+                vreinterpret_s32_s16(t3),
+            ));
+            out_2 = vreinterpret_s16_s32(vtrn2_s32(
+                vreinterpret_s32_s16(t0),
+                vreinterpret_s32_s16(t2),
+            ));
+            out_3 = vreinterpret_s16_s32(vtrn2_s32(
+                vreinterpret_s32_s16(t1),
+                vreinterpret_s32_s16(t3),
+            ));
+        }
+
+        input_0 = out_0;
+        input_1 = out_1;
+        input_2 = out_2;
+        input_3 = out_3;
+    }
+
+    let one = vdupq_n_s16(1);
+    let out_01 = vshrq_n_s16::<2>(vaddq_s16(vcombine_s16(input_0, input_1), one));
+    let out_23 = vshrq_n_s16::<2>(vaddq_s16(vcombine_s16(input_2, input_3), one));
+    let mut out = [0i32; 16];
+    store_s16q_as_i32(out_01, &mut out[0..8]);
+    store_s16q_as_i32(out_23, &mut out[8..16]);
+    out
+}
+
+/// Safe SSE2 implementation of `aom_fdct4x4_sse2` matching
+/// `upstream/aom/aom_dsp/x86/fwd_txfm_impl_sse2.h` (`DCT_HIGH_BIT_DEPTH == 0`)
+/// bit-for-bit across all 16-bit inputs (including 16-bit wrap and `_mm_packs_epi32`
+/// saturation on 10- and 12-bit residuals reached from `av1_block_yrd` at high
+/// speeds, ADR-0041).
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+pub(crate) fn fdct4x4_sse2(rows: [[i16; 4]; 4]) -> [i32; 16] {
+    use core::arch::x86_64::*;
+
+    const COSPI_8_64: i16 = 15137;
+    const COSPI_16_64: i16 = 11585;
+    const COSPI_24_64: i16 = 6270;
+    const DCT_CONST_BITS: i32 = 14;
+    const DCT_CONST_ROUNDING: i32 = 1 << (DCT_CONST_BITS - 1);
+    const DCT_CONST_ROUNDING2: i32 = DCT_CONST_ROUNDING + (DCT_CONST_ROUNDING << 1);
+    const DCT_CONST_BITS2: i32 = DCT_CONST_BITS + 2;
+
+    let k_cospi_a = _mm_setr_epi16(
+        COSPI_16_64,
+        COSPI_16_64,
+        COSPI_16_64,
+        COSPI_16_64,
+        COSPI_16_64,
+        -COSPI_16_64,
+        COSPI_16_64,
+        -COSPI_16_64,
+    );
+    let k_cospi_b = _mm_setr_epi16(
+        COSPI_16_64,
+        -COSPI_16_64,
+        COSPI_16_64,
+        -COSPI_16_64,
+        COSPI_16_64,
+        COSPI_16_64,
+        COSPI_16_64,
+        COSPI_16_64,
+    );
+    let k_cospi_c = _mm_setr_epi16(
+        COSPI_8_64,
+        COSPI_24_64,
+        COSPI_8_64,
+        COSPI_24_64,
+        COSPI_24_64,
+        -COSPI_8_64,
+        COSPI_24_64,
+        -COSPI_8_64,
+    );
+    let k_cospi_d = _mm_setr_epi16(
+        COSPI_24_64,
+        -COSPI_8_64,
+        COSPI_24_64,
+        -COSPI_8_64,
+        COSPI_8_64,
+        COSPI_24_64,
+        COSPI_8_64,
+        COSPI_24_64,
+    );
+    let k_cospi_e = _mm_setr_epi16(
+        COSPI_16_64,
+        COSPI_16_64,
+        COSPI_16_64,
+        COSPI_16_64,
+        COSPI_16_64,
+        COSPI_16_64,
+        COSPI_16_64,
+        COSPI_16_64,
+    );
+    let k_cospi_f = _mm_setr_epi16(
+        COSPI_16_64,
+        -COSPI_16_64,
+        COSPI_16_64,
+        -COSPI_16_64,
+        COSPI_16_64,
+        -COSPI_16_64,
+        COSPI_16_64,
+        -COSPI_16_64,
+    );
+    let k_cospi_g = _mm_setr_epi16(
+        COSPI_8_64,
+        COSPI_24_64,
+        COSPI_8_64,
+        COSPI_24_64,
+        -COSPI_8_64,
+        -COSPI_24_64,
+        -COSPI_8_64,
+        -COSPI_24_64,
+    );
+    let k_cospi_h = _mm_setr_epi16(
+        COSPI_24_64,
+        -COSPI_8_64,
+        COSPI_24_64,
+        -COSPI_8_64,
+        -COSPI_24_64,
+        COSPI_8_64,
+        -COSPI_24_64,
+        COSPI_8_64,
+    );
+
+    let k_dct_const_rounding = _mm_set1_epi32(DCT_CONST_ROUNDING);
+    let k_dct_const_rounding2 = _mm_set1_epi32(DCT_CONST_ROUNDING2);
+    let k_nonzero_bias_a = _mm_setr_epi16(0, 1, 1, 1, 1, 1, 1, 1);
+    let k_nonzero_bias_b = _mm_setr_epi16(1, 0, 0, 0, 0, 0, 0, 0);
+
+    let mut in0 = _mm_setr_epi16(
+        rows[0][0], rows[0][1], rows[0][2], rows[0][3], rows[3][0], rows[3][1], rows[3][2],
+        rows[3][3],
+    );
+    let mut in1 = _mm_setr_epi16(
+        rows[1][0], rows[1][1], rows[1][2], rows[1][3], rows[2][0], rows[2][1], rows[2][2],
+        rows[2][3],
+    );
+
+    in0 = _mm_slli_epi16::<4>(in0);
+    in1 = _mm_slli_epi16::<4>(in1);
+    {
+        let mask = _mm_cmpeq_epi16(in0, k_nonzero_bias_a);
+        in0 = _mm_add_epi16(in0, mask);
+        in0 = _mm_add_epi16(in0, k_nonzero_bias_b);
+    }
+
+    // Stage 1 & 2: vertical DCTs.
+    {
+        let r0 = _mm_unpacklo_epi16(in0, in1);
+        let r1 = _mm_unpackhi_epi16(in0, in1);
+        let r2 = _mm_shuffle_epi32::<0xB4>(r0);
+        let r3 = _mm_shuffle_epi32::<0xB4>(r1);
+
+        let t0 = _mm_add_epi16(r2, r3);
+        let t1 = _mm_sub_epi16(r2, r3);
+
+        let u0 = _mm_madd_epi16(t0, k_cospi_a);
+        let u2 = _mm_madd_epi16(t0, k_cospi_b);
+        let u1 = _mm_madd_epi16(t1, k_cospi_c);
+        let u3 = _mm_madd_epi16(t1, k_cospi_d);
+
+        let w0 = _mm_srai_epi32::<DCT_CONST_BITS>(_mm_add_epi32(u0, k_dct_const_rounding));
+        let w1 = _mm_srai_epi32::<DCT_CONST_BITS>(_mm_add_epi32(u1, k_dct_const_rounding));
+        let w2 = _mm_srai_epi32::<DCT_CONST_BITS>(_mm_add_epi32(u2, k_dct_const_rounding));
+        let w3 = _mm_srai_epi32::<DCT_CONST_BITS>(_mm_add_epi32(u3, k_dct_const_rounding));
+
+        let x0 = _mm_packs_epi32(w0, w1);
+        let x1 = _mm_packs_epi32(w2, w3);
+
+        in0 = _mm_shuffle_epi32::<0xD8>(x0);
+        in1 = _mm_shuffle_epi32::<0x8D>(x1);
+    }
+
+    // Stage 3 & 4: horizontal DCTs.
+    {
+        let t0 = _mm_add_epi16(in0, in1);
+        let t1 = _mm_sub_epi16(in0, in1);
+
+        let u0 = _mm_madd_epi16(t0, k_cospi_e);
+        let u1 = _mm_madd_epi16(t0, k_cospi_f);
+        let u2 = _mm_madd_epi16(t1, k_cospi_g);
+        let u3 = _mm_madd_epi16(t1, k_cospi_h);
+
+        let w0 = _mm_srai_epi32::<DCT_CONST_BITS2>(_mm_add_epi32(u0, k_dct_const_rounding2));
+        let w1 = _mm_srai_epi32::<DCT_CONST_BITS2>(_mm_add_epi32(u1, k_dct_const_rounding2));
+        let w2 = _mm_srai_epi32::<DCT_CONST_BITS2>(_mm_add_epi32(u2, k_dct_const_rounding2));
+        let w3 = _mm_srai_epi32::<DCT_CONST_BITS2>(_mm_add_epi32(u3, k_dct_const_rounding2));
+
+        in0 = _mm_packs_epi32(w0, w2);
+        in1 = _mm_packs_epi32(w1, w3);
+    }
+
+    [
+        _mm_extract_epi16::<0>(in0) as i16 as i32,
+        _mm_extract_epi16::<1>(in0) as i16 as i32,
+        _mm_extract_epi16::<2>(in0) as i16 as i32,
+        _mm_extract_epi16::<3>(in0) as i16 as i32,
+        _mm_extract_epi16::<4>(in0) as i16 as i32,
+        _mm_extract_epi16::<5>(in0) as i16 as i32,
+        _mm_extract_epi16::<6>(in0) as i16 as i32,
+        _mm_extract_epi16::<7>(in0) as i16 as i32,
+        _mm_extract_epi16::<0>(in1) as i16 as i32,
+        _mm_extract_epi16::<1>(in1) as i16 as i32,
+        _mm_extract_epi16::<2>(in1) as i16 as i32,
+        _mm_extract_epi16::<3>(in1) as i16 as i32,
+        _mm_extract_epi16::<4>(in1) as i16 as i32,
+        _mm_extract_epi16::<5>(in1) as i16 as i32,
+        _mm_extract_epi16::<6>(in1) as i16 as i32,
+        _mm_extract_epi16::<7>(in1) as i16 as i32,
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
