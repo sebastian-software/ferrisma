@@ -10,13 +10,6 @@ tools/oracle/probes. Each variant lands in build/oracle/<variant>/:
   probes/<wp>/<name>       probe executables
   oracle.json              compiler, flags, configuration defines and paths
 
---rust-lib also builds the Rust static library of the C ABI crate in abi/
-(ferrisma-libwebp-abi, ADR 0004; cargo rustc --release) and
-passes it to the build, so that the consumer builds of the packages
-(tools/oracle/probes/<wp>/oracle.cmake) link the unmodified upstream tools
-against it; WP12 adds dwebp and webpinfo as probes/wp12/dwebp and
-probes/wp12/webpinfo. Without the option the build configures as before.
-
 Point LIBWEBP_ORACLE_DIR at a variant directory to run the differential tests
 against it. Variants: release (the scalar reference), asan-ubsan (the same build
 instrumented with AddressSanitizer and UndefinedBehaviorSanitizer), debug
@@ -24,8 +17,7 @@ instrumented with AddressSanitizer and UndefinedBehaviorSanitizer), debug
 reference of the port's SIMD build; ADR 0008).
 
 --arch x86_64 builds a variant for x86-64 on an ARM64 Mac, where Rosetta 2
-runs it, into build/oracle/<variant>-x86_64 (with --rust-lib, the Rust static
-library is built for x86_64-apple-darwin). Every executable of the oracle
+runs it, into build/oracle/<variant>-x86_64. Every executable of the oracle
 links tools/oracle/probe_support/simd_level.c, which caps the CPU query
 `VP8GetCPUInfo` at the level that LIBWEBP_SIMD_LEVEL names (sse2, sse41,
 avx2 or neon), the way the port caps its own query (ADR 0008).
@@ -44,10 +36,6 @@ import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "tools/oracle"
-# The crate in abi/ that exports the C ABI of the public headers (ADR 0004)
-# and the static library it builds; the library crate itself is Rust only.
-ABI_PACKAGE = "ferrisma-libwebp-abi"
-ABI_STATICLIB = "libwebp_abi.a"
 VARIANTS = {
     "release": {"build_type": "Release", "sanitizers": False},
     "asan-ubsan": {"build_type": "Release", "sanitizers": True},
@@ -129,45 +117,7 @@ def cache_value(build, name):
     return match[1] if match else None
 
 
-# ANSI escape sequences, which a colored terminal setting adds to cargo's notes.
-ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
-
-
-def rust_staticlib(arch=None, simd=True):
-    """Build the C ABI crate's static library; return its path and native libraries.
-
-    simd=False builds the scalar translation (--no-default-features) into the
-    separate target directory target/libwebp-scalar, so that the consumer
-    builds of the scalar variants link the scalar port and those of
-    release-simd the SIMD port, without the two builds replacing each other.
-    """
-    target = ROOT.parents[1] / "target"
-    features = []
-    if not simd:
-        target /= "libwebp-scalar"
-        features = ["--no-default-features", "--target-dir", str(target)]
-    command = ["cargo", "--color", "never", "rustc", "-p", ABI_PACKAGE, *cargo_target(arch),
-               *features, "--release", "--lib", "--", "--print", "native-static-libs"]
-    print("+ " + " ".join(command), flush=True)
-    # CI may set CARGO_TERM_COLOR=always, which colors rustc's note; the
-    # library list goes to the linker, so it must be plain text.
-    result = subprocess.run(command, cwd=ROOT, check=True,
-                            env=dict(os.environ, CARGO_TERM_COLOR="never"),
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    print(result.stdout, end="", flush=True)
-    plain = ANSI_ESCAPE.sub("", result.stdout)
-    native = re.findall(r"native-static-libs: (.*)$", plain, re.M)
-    if not native:
-        raise SystemExit("cargo did not report the native libraries of the static library")
-    if arch is not None:
-        target /= CROSS_ARCHES[arch]["rust_target"]
-    library = target / "release" / ABI_STATICLIB
-    if not library.exists():
-        raise SystemExit(f"{library} was not built")
-    return {"path": str(library), "native_libs": native[-1].strip()}
-
-
-def build(variant, jobs, fresh, rust_lib=None, arch=None):
+def build(variant, jobs, fresh, arch=None):
     settings = VARIANTS[variant]
     running = target_arch(arch)
     directory = variant_dir(variant, arch)
@@ -181,9 +131,6 @@ def build(variant, jobs, fresh, rust_lib=None, arch=None):
                  f"-DCMAKE_BUILD_TYPE={settings['build_type']}", *reference,
                  f"-DORACLE_SANITIZERS={'ON' if settings['sanitizers'] else 'OFF'}",
                  *(CROSS_ARCHES[arch]["cmake"] if arch is not None else [])]
-    if rust_lib:
-        configure += [f"-DLIBWEBP_RS_STATICLIB={rust_lib['path']}",
-                      f"-DLIBWEBP_RS_NATIVE_LIBS={rust_lib['native_libs']}"]
     run(*configure)
     run("cmake", "--build", directory, "--target", "oracle_tools", "oracle_probes",
         "--parallel", jobs)
@@ -222,7 +169,6 @@ def build(variant, jobs, fresh, rust_lib=None, arch=None):
         "config_h_defines": defines,
         "tools": {name: str(directory / "libwebp" / name)
                   for name in ("dwebp", "cwebp", "webpinfo", "img2webp")},
-        "rust_staticlib": cache_value(directory, "LIBWEBP_RS_STATICLIB") or None,
         "probes": probes,
     }
     (directory / "oracle.json").write_text(json.dumps(manifest, indent=2) + "\n")
@@ -238,8 +184,6 @@ def main():
                              "scalar variants; gate = release and release-simd)")
     parser.add_argument("--jobs", default=str(os.cpu_count() or 4), help="parallel build jobs")
     parser.add_argument("--fresh", action="store_true", help="delete the variant directory first")
-    parser.add_argument("--rust-lib", action="store_true",
-                        help="build the Rust static library and the consumer builds against it")
     parser.add_argument("--arch", choices=list(CROSS_ARCHES),
                         help="build for this architecture on an ARM64 Mac (Rosetta 2)")
     args = parser.parse_args()
@@ -253,10 +197,7 @@ def main():
             names = [variant]
         variants += [name for name in names if name not in variants]
     for variant in variants:
-        rust_lib = None
-        if args.rust_lib:
-            rust_lib = rust_staticlib(args.arch, simd=VARIANTS[variant].get("simd", False))
-        build(variant, args.jobs, args.fresh, rust_lib, args.arch)
+        build(variant, args.jobs, args.fresh, args.arch)
 
 
 if __name__ == "__main__":

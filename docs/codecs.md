@@ -17,7 +17,6 @@ and the M1 acceptance gates still apply. For the current pipeline, see [status](
 | JPEG XL input adapter (default reader) | `ferrisma-jxl-decoder` | `crates/ferrisma-jxl-decoder` |
 | JPEG | `ferrisma-libjpeg-turbo` | `codecs/libjpeg-turbo-rs` |
 | WebP | `ferrisma-libwebp` | `codecs/libwebp-rs` |
-| WebP C ABI for the port's upstream test harnesses (never published, never an engine dependency) | `ferrisma-libwebp-abi` | `codecs/libwebp-rs/abi` |
 | JPEG XL | `ferrisma-libjxl` | `codecs/libjxl-rs` |
 | Tooling | `ferrisma-xtask` (invoked as `cargo xtask`) | `tools/xtask` |
 | Tooling | `ferrisma-unsafe-ratchet` (invoked as `cargo xtask aom-unsafe`) | `tools/unsafe-ratchet` |
@@ -139,10 +138,11 @@ live under the root `.github/workflows/` with codec prefixes.
 Package versions, licenses, and publication gates remain independent. Internal
 production dependencies use `path` and a compatible `version` where needed for
 eventual crates.io publication. Every imported package remains `publish = false`.
-The WebP port's C ABI crate (`ferrisma-libwebp-abi`) is test tooling: it is
-`publish = false` for good, no package depends on it, and it is in no release
-configuration (WebP [ADR 0004](../codecs/libwebp-rs/docs/adr/0004-c-abi-boundary.md));
-JPEG XL's former `ferrisma-libjxl-abi` crate was retired in issue #743.
+The former C ABI test crates for JPEG XL (`ferrisma-libjxl-abi`) and WebP
+(`ferrisma-libwebp-abi`, WebP
+[ADR 0004](../codecs/libwebp-rs/docs/adr/0004-c-abi-boundary.md)) were both
+retired on 2026-12-29 in issue #743 in favor of pure-Rust conformance and
+oracle tests.
 The three published AVIF crates (`ferrisma-libavif`, `ferrisma-libaom`,
 `ferrisma-dav1d`) build as `rlib` only by default.
 `ferrisma-libavif` has only a Rust interface since 2026-12-26, and

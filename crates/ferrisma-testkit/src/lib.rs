@@ -5,7 +5,7 @@
 //! third-party dependencies or runtime coupling:
 //!
 //! - [`oracle`]: skip-unless-required oracle discovery and `key=value` probe
-//!   execution (`libjpeg-turbo-rs`, `libwebp-rs`, `libwebp-rs/abi`).
+//!   execution (`libjpeg-turbo-rs`, `libwebp-rs`).
 //! - [`line_oracle`]: line-oriented request/response oracle runner that checks
 //!   child exit status before reporting stdin pipe errors (`libjxl-rs`).
 //! - [`digest`]: deterministic, dependency-free FNV-1a 64, MD5, SHA-256, and

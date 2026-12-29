@@ -15,8 +15,7 @@
 //! with the Rust translation's results.
 //!
 //! Include this file from a test crate with
-//! `#[path = "support/oracle.rs"] mod oracle;` (from the C ABI crate's tests
-//! in `abi/tests`: `#[path = "../../tests/support/oracle.rs"]`).
+//! `#[path = "support/oracle.rs"] mod oracle;`.
 
 #![allow(
     dead_code,
@@ -43,15 +42,9 @@ const ORACLE_ENV: OracleEnv<'static> = OracleEnv {
     required: cfg!(feature = "oracle"),
 };
 
-/// The port's root directory: the library's package directory, which is also
-/// the parent of the C ABI crate's (`abi/`), whose tests include this file.
+/// The port's root directory.
 pub fn repository() -> PathBuf {
-    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let root = if package.join("upstream.json").is_file() {
-        package
-    } else {
-        package.parent().expect("the C ABI crate lies in the port")
-    };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     assert!(
         root.join("upstream.json").is_file(),
         "{} is not the port's root directory",

@@ -9,11 +9,7 @@ never edited. The safe API modules under src/api translate no upstream file;
 their header names the part of the translation they wrap and the work package
 that wrote them. A manifest entry
 with an `unsafe` field (the SIMD modules, ADR 0008) gets `#[allow(unsafe_code)]`
-with that reason and the ABI module's unsafe lints on its `pub mod` line.
-
-The manifest's `abi` entries are the modules of the C ABI crate in abi/ (ADR
-0004), one per exported public header; the library itself has no `abi` module
-and allows `unsafe` code only on the SIMD modules.
+with that reason and the strict unsafe lints on its `pub mod` line.
 
 --create-missing writes the header-only file for a manifest entry whose module
 file does not exist yet. It never overwrites an existing file.
@@ -29,8 +25,6 @@ UPSTREAM = ROOT / "upstream/libwebp"
 MANIFEST = ROOT / "tools/units.json"
 VERSION = "libwebp v1.6.0"
 TOP_LEVEL = ["webp", "utils", "dsp", "dec", "enc", "demux", "mux", "sharpyuv", "api"]
-# The C ABI crate (ADR 0004): its modules are the manifest's `abi` entries.
-ABI_SOURCE = ROOT / "abi/src"
 
 
 def load():
@@ -95,18 +89,6 @@ def module_header(manifest, entry):
     return "\n".join(lines) + "\n"
 
 
-def abi_header(manifest, entry):
-    lines = notices([entry["exports"]])
-    lines.append(f"//! C ABI export of `{entry['exports']}` from {VERSION}.")
-    lines.append("//!")
-    lines.append("//! Mirrors the header's structs with `repr(C)` and converts them to the")
-    lines.append("//! safe representations at the boundary; see")
-    lines.append("//! `docs/adr/0004-c-abi-boundary.md`.")
-    lines.append("//!")
-    lines.extend(owner(manifest, entry))
-    return "\n".join(lines) + "\n"
-
-
 def api_header(manifest, entry):
     lines = [f"//! Safe Rust API over the {entry['subject']} of the translation; no upstream unit.",
              "//!",
@@ -120,8 +102,6 @@ def api_header(manifest, entry):
 def entries(manifest):
     for entry in manifest["modules"]:
         yield entry, module_header(manifest, entry)
-    for entry in manifest["abi"]:
-        yield entry, abi_header(manifest, entry)
     for entry in manifest.get("api", []):
         yield entry, api_header(manifest, entry)
 
@@ -220,21 +200,6 @@ def verify(manifest):
         problems.append("src/lib.rs: #![deny(unsafe_code)] is missing")
     if "unsafe_code," in lib or "allow(unsafe_code" in lib:
         problems.append("src/lib.rs: allows unsafe code; only the SIMD modules may (ADR 0005)")
-    # The C ABI crate: one module per `abi` entry, declared in its lib.rs.
-    abi_lib = ABI_SOURCE / "lib.rs"
-    abi_modules = {ROOT / entry["module"] for entry in manifest["abi"]}
-    for module in sorted(abi_modules):
-        if module.parent != ABI_SOURCE:
-            problems.append(f"{module.relative_to(ROOT)}: an abi entry outside abi/src")
-    if not abi_lib.is_file():
-        problems.append("missing module file: abi/src/lib.rs")
-    else:
-        mods = re.findall(r"^pub mod (\w+);$", abi_lib.read_text(), re.M)
-        if mods != sorted(module.stem for module in abi_modules):
-            problems.append("abi/src/lib.rs: modules differ from the abi entries of tools/units.json")
-    for path in sorted(ABI_SOURCE.rglob("*.rs")):
-        if path != abi_lib and path not in abi_modules:
-            problems.append(f"module file outside tools/units.json: {path.relative_to(ROOT)}")
     return problems
 
 
@@ -266,7 +231,7 @@ def main():
         print(problem)
     if problems:
         raise SystemExit(f"{len(problems)} module skeleton problem(s)")
-    count = len(manifest["modules"]) + len(manifest["abi"]) + len(manifest.get("api", []))
+    count = len(manifest["modules"]) + len(manifest.get("api", []))
     print(f"Module skeleton verified: {count} module files, "
           f"{len(manifest['excluded'])} excluded upstream units", flush=True)
 

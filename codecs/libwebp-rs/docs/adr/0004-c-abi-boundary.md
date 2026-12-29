@@ -1,8 +1,8 @@
 # Export the C ABI from a separate crate that only the test harnesses link
 
-- Status: accepted
+- Status: deprecated (retired 2026-12-29, issue #743)
 - Created: 2026-11-05
-- Updated: 2026-12-03
+- Updated: 2026-12-29
 
 ## Context
 
@@ -159,6 +159,44 @@ comparison of the query pointer per exported function, which the safe API
 (WP16, WP17) avoids. Linking the platform `malloc` adds no dependency beyond
 the C library that Rust's standard library already links. The library is
 built twice by the checks, with and without `abi-internals`.
+
+## 2026-12-29 retirement amendment
+
+The C ABI crate `codecs/libwebp-rs/abi` (`ferrisma-libwebp-abi`, library
+`webp_abi`), the library's `abi-internals` feature and doc-hidden
+`webp::abi_internals` module, and the `--rust-lib` / `LIBWEBP_RS_STATICLIB`
+consumer builds in `tools/build_oracle.py` and `tools/oracle/probes/wp12..wp15`
+were retired (issue #743).
+
+End-to-end conformance and SIMD-gate evidence against upstream C `libwebp` now
+runs directly through `ferrisma-libwebp`'s Rust API without any C ABI layer:
+
+- `tests/wp12_conformance.rs` replaces `abi/tests/wp12_tools.rs`: verifies all
+  480 MD5 checksums of `libwebp_tests.md5` (with and without `-noasm`, 960
+  verifications), all 33 lossless vectors in all five formats (330 comparisons),
+  the `dwebp` option matrix, slow external memory (`is_external_memory = 2`),
+  and truncated-vector feature/demux inspection against the C oracle.
+- `tests/wp13_conformance.rs` replaces `abi/tests/wp13_tools.rs`: runs the three
+  `test_cwebp.sh` option sets (default, lossless, `-mt -noalpha -q 30 -m 6
+  -sharp_yuv -af`) with and without `-noasm`, the 38-entry `cwebp` option
+  matrix, and the SIMD-variant guard bit-identically against C `cwebp`.
+- `tests/wp14_conformance.rs` replaces `abi/tests/wp14_tools.rs` and the
+  large-vector still-image coverage of `abi/tests/wp14_abi.rs`: compares
+  `AnimationDecoder` against C `probes/wp14/anim_dump`, large still vectors
+  (> 200,000 pixels) against `probes/wp14/anim`, and the `cwebp -metadata`
+  pipeline (`webp_demux` + `webp_encode` + `webp_mux`) bit-identically against
+  C `cwebp`.
+- `tests/wp15_conformance.rs`, `tests/wp15_mux.rs`
+  (`mux_types_and_constants_match_c`), and `tests/wp15_anim_encode.rs`
+  (`verbose_option_sanitization_matches_the_c_encoder`) replace
+  `abi/tests/wp15_tools.rs`, `abi/tests/wp15_abi_layout.rs`, and
+  `abi/tests/wp15_abi.rs`: compare `webpmux`, `img2webp`, and `anim_diff`
+  workflows bit-identically against the C oracle tools.
+- `tests/dispatch_features.rs` and `tests/wp4_cpu.rs` already cover the
+  process-wide CPU-query selection without an exported `VP8GetCPUInfo` symbol.
+
+The port now builds as a single Rust-only crate (`ferrisma-libwebp`) with zero
+exported C symbols and zero boundary `unsafe` code.
 
 ## Review triggers
 

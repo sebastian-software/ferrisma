@@ -103,13 +103,14 @@ The [lossy encoder measurement of 2026-12-24](../../../docs/benchmarks/webp-loss
 compares the port with libwebp's SIMD build after the bit writer, the residual
 cost and the RGB import were rewritten; all outputs are identical.
 
-`abi/tests/wp13_tools.rs` runs in every gate mode, so in each `release-simd` mode
-it compares the Rust-linked `cwebp` (the port's SIMD build) with libwebp's
-SIMD `cwebp` at the same capped level: `test_cwebp.sh` in three option sets,
-by default and with `-noasm`, and an option matrix of files, reports and exit
-statuses. `the_cwebp_builds_follow_the_oracle_variant` fails if the
-Rust-linked `cwebp` was linked against the scalar build in a SIMD mode, or the
-reverse. Local run, `neon` mode (2026-11-13): 140 inputs,
+`tests/wp13_conformance.rs` (replacing the retired `abi/tests/wp13_tools.rs`,
+2026-12-29, issue #743) runs in every gate mode, so in each `release-simd` mode
+it compares the port's SIMD encoder directly against libwebp's SIMD `cwebp` at
+the same capped level: the three `test_cwebp.sh` option sets, by default and
+with `-noasm`, and the 38-entry option matrix.
+`build_features_follow_the_oracle_variant` fails if a SIMD gate mode runs
+without the `simd` feature or without a SIMD oracle. Earlier local run, `neon`
+mode (2026-11-13, via `wp13_tools`): 140 inputs,
 280 identical outputs in each of the three `test_cwebp.sh` sets and 405
 identical matrix runs; no difference from libwebp's SIMD build. The x86-64
 modes ran this test under Rosetta in the 4,488 above, and natively as part of

@@ -474,14 +474,11 @@ fn codecs(args: &[String]) -> Result<()> {
         }
         return Ok(());
     }
-    // The WebP port still has a second package: the C ABI crate for its
-    // upstream test harnesses (WebP ADR 0004). Each package is tested by
-    // itself, so the library is tested as it ships, without the `abi-internals`
-    // feature that the C ABI crate enables. JPEG XL retired its C ABI crate
-    // in issue #743 and has only `ferrisma-libjxl`.
+    // Both JPEG XL and WebP retired their C ABI test crates in issue #743
+    // (WebP ADR 0004), so each port is now tested as its single library crate.
     let packages: &[&str] = match codec.as_str() {
         "jpeg" => &["ferrisma-libjpeg-turbo"],
-        "webp" => &["ferrisma-libwebp", "ferrisma-libwebp-abi"],
+        "webp" => &["ferrisma-libwebp"],
         _ => &["ferrisma-libjxl"],
     };
     let package = packages[0];

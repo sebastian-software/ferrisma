@@ -12,9 +12,9 @@ for the SIMD modules. It is maintained alongside [libjpeg-turbo-rs](../libjpeg-t
 [libavif-rs](../libavif-rs), and [libjxl-rs](../libjxl-rs).
 
 **Port status:** the portable decoder, encoder, container, animation and
-SharpYUV translations have differential evidence against libwebp v1.6.0.
-A separate crate (`abi/`) exports the C ABI to run upstream tools; safe Rust APIs cover decoding and
-encoding. SIMD implementations and their exceptions are documented in
+SharpYUV translations have differential and conformance evidence against
+libwebp v1.6.0; safe Rust APIs cover decoding and encoding. SIMD implementations
+and their exceptions are documented in
 [ADR 0008](docs/adr/0008-simd-modules.md): the scalar build matches libwebp's
 scalar build and the SIMD build matches libwebp's SIMD build at the same
 instruction-set level ([SIMD status](docs/SIMD-STATUS.md)). Each module records its deviations
@@ -43,9 +43,8 @@ The safe API is `webp::api`:
 The differential suite compares results with libwebp v1.6.0 for its tested
 inputs and configurations; it is not proof for every possible input. The
 translated modules (`webp::dec`, `webp::enc`, `webp::dsp`, ...) are public but
-mirror the C library's shapes. The C API for the upstream tools is not part of
-the library: the crate in `abi/` (`ferrisma-libwebp-abi`, never published)
-exports it for the port's own test harnesses. What the library promises Ferrisma is
+mirror the C library's shapes. The port exports no C ABI (ADR 0004, retired
+2026-12-29). What the library promises Ferrisma is
 [ADR 0010](docs/adr/0010-ferrisma-adoption.md).
 
 ## How it works
@@ -60,10 +59,7 @@ exports it for the port's own test harnesses. What the library promises Ferrisma
 - `#![deny(unsafe_code)]` applies to the whole library except the SIMD
   modules, which may load and store vectors and call target-feature functions
   ([ADR 0005](docs/adr/0005-toolchain-and-unsafe-policy.md),
-  [ADR 0008](docs/adr/0008-simd-modules.md)). The C API, with the `unsafe`
-  code a C boundary needs, is the separate crate `abi/`, which builds the
-  static library that the upstream tools link and which no Rust program
-  depends on ([ADR 0004](docs/adr/0004-c-abi-boundary.md)).
+  [ADR 0008](docs/adr/0008-simd-modules.md)).
 - Ordinary builds compile and link no C. The only library dependency is the
   workspace's small, safe `ferrisma-sharpyuv` conversion crate, shared with
   AVIF through a separate adapter ([ADR-0033](../../docs/adr/0033-shared-sharpyuv-conversion-core.md)). The crate

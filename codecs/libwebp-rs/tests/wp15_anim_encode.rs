@@ -156,3 +156,26 @@ fn single_frames_and_chunks_match_the_c_encoder() {
     };
     run_cases(&oracle, "wp15_anim_single", &single_cases());
 }
+
+#[test]
+fn verbose_option_sanitization_matches_the_c_encoder() {
+    let Some(oracle) = Oracle::locate("verbose_option_sanitization_matches_the_c_encoder") else {
+        return;
+    };
+    let mut cases = Vec::new();
+    for (kmin, kmax) in [(0, 5), (7, 5), (1, 40), (3, 3), (-2, -2), (0, 1), (20, 100)] {
+        for minimize in [0, 1] {
+            let mut case = Case::new(
+                &format!("verbose kmin {kmin} kmax {kmax}"),
+                20,
+                16,
+                wp15_support::Background::Half,
+                6,
+            );
+            case.options = format!("options {minimize} {kmin} {kmax} 1 1 0 0");
+            case.argb = vec![1, 0];
+            cases.push(case);
+        }
+    }
+    run_cases(&oracle, "wp15_anim_verbose", &cases);
+}

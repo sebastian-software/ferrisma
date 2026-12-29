@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Created: 2026-11-05
-- Updated: 2026-12-17
+- Updated: 2026-12-29
 
 ## Context
 
@@ -83,16 +83,16 @@ remain; handwritten ports explicitly use stable Clippy and their MSRV jobs.
 Shared profiles retain the numeric and unwinding requirements of each port.
 Active workflows now live at the Ferrisma repository root.
 
-## C ABI crate amendment, 2026-12-03
+## C ABI crate amendment, 2026-12-03 (retired 2026-12-29)
 
 The C ABI moved out of the library into the workspace crate `abi/`
 (`ferrisma-libwebp-abi`, [ADR 0004](0004-c-abi-boundary.md), issue #85). The
 library's `crate-type` no longer names `staticlib` and `cdylib`, `src/lib.rs`
 has no `unsafe` allowance of its own, and the CPU-query selection that the
-dispatch reads is safe code in `src/dsp/cpu.rs`. The ABI crate shares this
-record's toolchain rules: `rust-version = "1.95"`, edition 2024, no
-dependencies besides the library, and `tools/check.py` formats, lints and
-tests it with the library, at `rust-version` too.
+dispatch reads is safe code in `src/dsp/cpu.rs`. On 2026-12-29 (issue #743),
+`abi/` (`ferrisma-libwebp-abi`) was retired completely once pure-Rust
+conformance tests (`tests/wp12_conformance.rs` to `tests/wp15_conformance.rs`)
+replaced the C-ABI tool harnesses; no C ABI `unsafe` code remains in this port.
 
 ## Fuzz smoke CI amendment, 2026-12-11
 
