@@ -219,7 +219,7 @@ jobs:
     # over the port's Rust API (issue #150, docs/fuzzing.md "dav1d port target").
     name: dav1d-port ${{ matrix.target }} (${{ matrix.runner }}, ASan)
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 210
+    timeout-minutes: 270
     defaults:
       run:
         shell: bash
@@ -278,7 +278,7 @@ jobs:
             -rss_limit_mb=2048 -print_final_stats=1 2>&1 | tee fuzz/campaign/fuzz.log
           shasum -a 256 -c fuzz/campaign/lockfiles.sha256
       - name: Replay retained corpus for source coverage
-        timeout-minutes: 120
+        timeout-minutes: 180
         env:
           CARGO_NET_OFFLINE: "true"
           RUSTFLAGS: --cfg libavif_rs_asan
