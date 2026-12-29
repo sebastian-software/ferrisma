@@ -32,7 +32,7 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 | Regions without a `SAFETY:` comment | 8,516 |
 | Modules | 329 |
 | Modules without an `unsafe` region | 24 |
-| Modules under `#![forbid(unsafe_code)]` | 10 |
+| Modules under `#![forbid(unsafe_code)]` | 16 |
 
 ## Categories
 
@@ -380,24 +380,24 @@ module below and have no reason listed: nobody has reviewed them yet.
 
 | Module | Safe lines | `#![forbid(unsafe_code)]` |
 | --- | ---: | --- |
-| `api.rs` | 0 | no |
+| `api.rs` | 0 | yes |
 | `fast_paths.rs` | 2,112 | yes |
 | `jump.rs` | 14 | yes |
 | `lib.rs` | 0 | no |
-| `libaom/aom_dsp/aom_dsp_common.rs` | 58 | no |
+| `libaom/aom_dsp/aom_dsp_common.rs` | 58 | yes |
 | `libaom/aom_dsp/entcode.rs` | 19 | no |
 | `libaom/aom_dsp/odintrin.rs` | 0 | no |
-| `libaom/aom_dsp/recenter.rs` | 28 | no |
+| `libaom/aom_dsp/recenter.rs` | 28 | yes |
 | `libaom/aom_ports/bitops.rs` | 12 | yes |
 | `libaom/aom_ports/mem.rs` | 1 | yes |
 | `libaom/av1/arg_defs.rs` | 0 | no |
 | `libaom/av1/common/common.rs` | 5 | yes |
 | `libaom/av1/common/common_data.rs` | 0 | no |
-| `libaom/av1/decoder/types.rs` | 0 | no |
-| `libaom/av1/encoder/types.rs` | 9 | no |
+| `libaom/av1/decoder/types.rs` | 0 | yes |
+| `libaom/av1/encoder/types.rs` | 9 | yes |
 | `libaom/generated/gen_src/aom_av1_no_op.rs` | 0 | no |
 | `libaom/generated/gen_src/aom_dsp_no_op.rs` | 0 | no |
-| `libaom/types.rs` | 18 | no |
+| `libaom/types.rs` | 18 | yes |
 | `simd/aom_dsp/simd/v256_intrinsics_v128.rs` | 22 | yes |
 | `simd/aom_dsp/simd/v256_intrinsics_x86.rs` | 21 | yes |
 | `simd/aom_dsp/x86/txfm_common_sse2.rs` | 6 | yes |

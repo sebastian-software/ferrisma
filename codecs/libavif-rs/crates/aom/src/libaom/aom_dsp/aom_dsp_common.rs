@@ -11,6 +11,8 @@
 
 // Ported from upstream/aom/aom_dsp/aom_dsp_common.h: the functions and tables that more than one module uses.
 
+#![forbid(unsafe_code)]
+
 #[inline(always)]
 pub(crate) fn AOMMIN(x: i32, y: i32) -> i32 {
     if x < y {

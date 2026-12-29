@@ -354,9 +354,8 @@ pub mod third_party {
 }
 
 /// Raw original API with one nominal Rust representation for public records.
-pub mod raw {
-    include!("api.rs");
-}
+#[path = "api.rs"]
+pub mod raw;
 
 #[cfg(test)]
 mod fast_paths_tests {

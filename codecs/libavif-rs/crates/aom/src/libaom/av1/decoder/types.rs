@@ -15,6 +15,8 @@
 //! headers. `tools/check_aom_abi.py` compares every record with the original C
 //! layout.
 
+#![forbid(unsafe_code)]
+
 use crate::platform::{pthread_cond_t, pthread_mutex_t};
 use crate::types::*;
 
