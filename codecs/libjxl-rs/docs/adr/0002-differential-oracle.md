@@ -209,6 +209,17 @@ whether it is current, so a restored oracle cache relinks against the current
 Rust sources. This is the only oracle program that links Rust code; the crate
 itself still has no C or C++ build or link dependency.
 
+> **Superseded on 2026-12-29 (issue #743):** The temporary `ferrisma-libjxl-abi`
+> crate and the `jxl_abi_original` / `jxl_abi_rust` C ABI oracle drivers were
+> retired as part of moving all codecs to Rust-only code. `jxl_oracle` now
+> compiles `tools/oracle/header_layout.c` directly (`header-layout` command) so
+> `tests/parity/header_layouts.rs` continues to verify every public `#[repr(C)]`
+> struct layout, enumerator, and version macro against the pinned headers
+> without building or linking any Rust static library. All public decoder and
+> encoder histories compare directly between in-process Rust and `jxl_oracle`
+> (including the 28-history all-features test in `tests/parity/encoder_public.rs`),
+> and the smoke roundtrip runs in `tests/public_api_smoke.rs`.
+
 The scalar Clang build retains upstream `lib/CMakeLists.txt`'s
 `-fno-slp-vectorize -fno-vectorize` settings. They affect floating-point
 reductions: allowing auto-vectorization changed LZ77 cost rounding, and ASan

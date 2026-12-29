@@ -1146,6 +1146,10 @@ tests), and 62 with `--all-features` outside `check.py` (26 of them through the
   reach. `program_observations` starts every child of that binary with
   `JXL_DECODER_TARGET=scalar` set explicitly on the child, so the child
   selects the scalar path whatever the caller's environment is.
+  *(Superseded 2026-12-29, issue #743: `ferrisma-libjxl-abi` and
+  `jxl_abi_original`/`jxl_abi_rust` were retired; `program_observations` and
+  `tools/decoder_public_reference.py`'s `decoder_public_probe` retain the
+  explicit `JXL_DECODER_TARGET=scalar` child-process guard.)*
 - *SIMD-oracle tests*: the `tests/simd_*.rs` binaries force the detected
   target with `set_decoder_simd_for_test(Some(true))`, as before.
 - *Default-selection tests*: `tests/dispatch_scope.rs` alone runs the

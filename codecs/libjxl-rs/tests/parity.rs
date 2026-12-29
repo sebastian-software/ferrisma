@@ -69,8 +69,6 @@ mod chroma_stages;
 mod color_output;
 #[path = "parity/decode_test_inventory.rs"]
 mod decode_test_inventory;
-#[path = "parity/decoder_abi.rs"]
-mod decoder_abi;
 #[path = "parity/decoder_api.rs"]
 mod decoder_api;
 #[path = "parity/decoder_geometry.rs"]
@@ -95,6 +93,8 @@ mod extra_channels;
 mod gain_map;
 #[path = "common/gain_map.rs"]
 mod gain_map_protocol;
+#[path = "parity/header_layouts.rs"]
+mod header_layouts;
 #[path = "parity/icc_codec.rs"]
 mod icc_codec;
 #[path = "parity/output_stage.rs"]
@@ -1303,8 +1303,8 @@ fn program_observations(program: &std::path::Path, requests: &[String]) -> Vec<S
         program.display()
     );
     // Scalar-reference child (port ADR 0004, "Which path a test runs"):
-    // `jxl_abi_rust` links the Rust port built with `cpp-oracle`, which
-    // reads this variable; the C++ programs ignore it.
+    // C++ oracle programs ignore these variables; any Rust child process
+    // built with `cpp-oracle` reads them to stay on the scalar path.
     ferrisma_testkit::line_oracle::run_lines(
         program,
         requests,

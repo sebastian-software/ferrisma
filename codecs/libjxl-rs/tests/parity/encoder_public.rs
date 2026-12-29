@@ -466,16 +466,6 @@ fn compare_counted_plain(
         "{family}: {} C++/Rust histories matched exactly",
         requests.len()
     );
-    // Replay eligible public histories through both C ABI executables
-    // (`jxl_abi_original` and `jxl_abi_rust`), skipping multi-megapixel deep
-    // scale gates so deep shards stay within CI budgets.
-    let is_deep_scale = family.contains("2048x1536")
-        || family.contains("4000x3000")
-        || family.contains("4097")
-        || family.contains("2049");
-    if !is_deep_scale {
-        super::decoder_abi::compare_encoder(family, &requests, &originals);
-    }
     requests.len()
 }
 
@@ -3170,3 +3160,228 @@ mod encoder_jpeg;
 #[path = "encoder_step13.rs"]
 mod encoder_step13;
 // end encoder steps 11 & 12 brob boxes and JPEG recompression
+
+/// Comprehensive end-to-end public encoder verification (issue #105, retained
+/// in pure Rust after retiring `ferrisma-libjxl-abi` in issue #743): runs 28
+/// public encoder histories covering every feature of `encode.h` and `stats.h`
+/// (lossy VarDCT, lossless Modular, progressive AC/QProgressive/DC, animation,
+/// cropping/blending/reference slots, streaming & output processor, chunked
+/// input, container & `brob` boxes, lossless JPEG recompression, custom
+/// `JxlMemoryManager` & OOM, `JxlEncoderStats*`, `JxlEncoderSetParallelRunner`,
+/// `JxlEncoderSetDebugImageCallback`, and all lifecycle/setter/init helpers)
+/// through the in-process Rust port against `jxl_oracle`, requiring 100%
+/// byte-exact equality.
+#[test]
+fn public_encoder_histories_match_original_across_all_features() {
+    jxl::jxl::hwy::select_scalar_decoder_for_test();
+    jxl::jxl::hwy::select_scalar_encoder_for_test();
+
+    let fixture = |rel: &str| {
+        let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(rel);
+        assert!(p.is_file(), "missing tracked fixture: {}", p.display());
+        format!("@{}", p.to_str().expect("UTF-8 fixture path"))
+    };
+    let jpg_prog = fixture("tests/data/jpeg-writer/progressive.jpg");
+    let icc_hex: String = std::fs::read(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/decode-test/scRGB-v2.icc"),
+    )
+    .expect("tracked scRGB-v2.icc fixture")
+    .iter()
+    .map(|b| format!("{b:02x}"))
+    .collect();
+
+    // 128x128 RGB patch sheet so FindTextLikePatches triggers Dump* debug images.
+    let mut patch_pixels = vec![0u8; 128 * 128 * 3];
+    for px in patch_pixels.as_chunks_mut::<3>().0 {
+        px[0] = 240;
+        px[1] = 242;
+        px[2] = 238;
+    }
+    let glyphs: [[u8; 6]; 4] = [
+        [0b111110, 0b100010, 0b100010, 0b111110, 0b100010, 0b100010],
+        [0b111100, 0b100010, 0b111100, 0b100010, 0b100010, 0b111100],
+        [0b011110, 0b100000, 0b100000, 0b100000, 0b100000, 0b011110],
+        [0b111110, 0b100000, 0b111100, 0b100000, 0b100000, 0b111110],
+    ];
+    for row in 0..8 {
+        for col in 0..8 {
+            let glyph = &glyphs[(row * 3 + col) % glyphs.len()];
+            let y0 = 18 + row * 12;
+            let x0 = 18 + col * 12;
+            for (dy, &bits_row) in glyph.iter().enumerate() {
+                for dx in 0..6 {
+                    if (bits_row >> (5 - dx)) & 1 != 0 {
+                        let off = ((y0 + dy) * 128 + (x0 + dx)) * 3;
+                        patch_pixels[off] = 20;
+                        patch_pixels[off + 1] = 28;
+                        patch_pixels[off + 2] = 44;
+                    }
+                }
+            }
+        }
+    }
+    let patch_hex: String = patch_pixels.iter().map(|b| format!("{b:02x}")).collect();
+
+    let mut requests = vec![
+        // 1. Version, init helpers, color-encoding helpers, quality->distance, reset, errors.
+        format!(
+            "epub-run 0 0 V I0 I1 I4 T0 T1 q{} q{} q{} e x e",
+            bits(100.0),
+            bits(90.0),
+            bits(50.0)
+        ),
+        // 2. Lossy VarDCT (default effort 7, effort 3, effort 8, resampling, dots, noise, EPF, Gaborish).
+        format!(
+            "epub-run 0 0 Bw:37,h:29 G0 s- d0,{} o0,0,7 a0,3,2,0,0,{},4,37,29 Z P64",
+            bits(1.0),
+            37 * 29 * 3
+        ),
+        format!(
+            "epub-run 0 0 Bw:33,h:31 G0 s- d0,{} o0,0,8 o0,7,1 o0,6,1 o0,9,2 o0,10,1 a0,3,2,0,0,{},4,33,31 Z P64",
+            bits(1.5),
+            33 * 31 * 3
+        ),
+        format!(
+            "epub-run 0 0 Bw:40,h:32 G0 u2,0 s- d0,{} o0,2,2 a0,3,2,0,0,{},4,40,32 Z P64",
+            bits(1.0),
+            40 * 32 * 3
+        ),
+        // 3. Lossy VarDCT with ICC profile, CMS, and alpha + extra channel (depth).
+        format!(
+            "epub-run 0 0 M Bw:24,h:20,ec:2,ab:8 Q{icc_hex} K1,1,8,0,0,0,0,0,0,0,0 n1,6465707468 \
+             s- d0,{} D0,0,{} D0,1,{} a0,4,2,0,0,{},20,24,20 E0,1,2,0,0,{},1,4,24,20 Z P64",
+            bits(1.0),
+            bits(0.5),
+            bits(1.5),
+            24 * 20 * 4,
+            24 * 20
+        ),
+        // 4. Lossless Modular (fast lossless effort 1, effort 2, effort 7, responsive, float16, custom bitdepth).
+        format!(
+            "epub-run 0 0 Bw:32,h:24,orig:1 G0 s- y0,1 o0,0,1 a0,3,2,0,0,{},4,32,24 Z P64",
+            32 * 24 * 3
+        ),
+        format!(
+            "epub-run 0 0 Bw:25,h:19,orig:1,bits:12 G0 s- y0,1 o0,0,7 o0,16,1 W0,1,0,0 \
+             a0,3,3,0,0,{},4,25,19 Z P64",
+            25 * 19 * 3 * 2
+        ),
+        format!(
+            "epub-run 0 0 Bw:16,h:16,orig:1,bits:16,exp:5 g0 s- y0,1 o0,0,2 a0,3,5,0,0,{},4,16,16 Z P64",
+            16 * 16 * 3 * 2
+        ),
+        // 5. Progressive AC, QProgressive AC, Progressive DC (levels 1 & 2), center-first group order.
+        format!(
+            "epub-run 0 0 Bw:64,h:64 G0 s- d0,{} o0,17,1 o0,19,1 o0,13,1 o0,14,20 o0,15,30 \
+             a0,3,2,0,0,{},4,64,64 Z P64",
+            bits(1.0),
+            64 * 64 * 3
+        ),
+        format!(
+            "epub-run 0 0 Bw:64,h:64 G0 s- d0,{} o0,18,1 o0,19,2 a0,3,2,0,0,{},4,64,64 Z P64",
+            bits(1.5),
+            64 * 64 * 3
+        ),
+        // 6. Animation / multi-frame layers, cropped frames, blending, extra-channel blend, frame name, jxli.
+        format!(
+            "epub-run 0 0 U1 Bw:32,h:32,anim:1,tn:10,td:1,ec:1,ab:8 G0 \
+             s- o0,31,1 h0,2,0,0,0,0,0,0,0,0,0,0,0,0,1 N0,6630 a0,4,2,0,0,{},4,32,32 \
+             s0 o0,31,0 h1,3,0,0,0,1,4,4,16,16,2,1,0,1,0 t1,0,2,1,0,1 N1,6631 a1,4,2,0,0,{},4,16,16 \
+             F Z P64",
+            32 * 32 * 4,
+            16 * 16 * 4
+        ),
+        // 7. Output processor + chunked frame input (output modes 0, 1, 2).
+        format!(
+            "epub-run 0 0 w15,0,0,0 Bw:48,h:40 G0 s- d0,{} o0,40,0 c0,1,3,2,0,0,4,48,40,4,0,2,0 i r",
+            bits(1.0)
+        ),
+        format!(
+            "epub-run 0 0 w15,2,0,0 Bw:48,h:40 G0 s- d0,{} o0,40,1 c0,1,3,2,0,0,4,48,40,0,0,2,0 i r",
+            bits(1.0)
+        ),
+        format!(
+            "epub-run 0 0 w15,0,0,0 U1 Bw:48,h:40 G0 s- d0,{} o0,40,2 c0,1,3,2,0,0,4,48,40,0,0,2,0 i r",
+            bits(1.0)
+        ),
+        // 8. Container + uncompressed & brob-compressed metadata boxes + CloseBoxes/CloseFrames.
+        format!(
+            "epub-run 0 0 U1 X Bw:16,h:16 G0 s- d0,{} o0,32,5 \
+             O45786966,12,0,0000000049492a0008000000 \
+             O786d6c20,48,1 a0,3,2,0,0,{},4,16,16 F Y P64",
+            bits(1.0),
+            16 * 16 * 3
+        ),
+        // 9. Lossless JPEG recompression with jbrd reconstruction metadata.
+        format!("epub-run 0 0 J1 s- j0,{jpg_prog} Z P64"),
+        // 10. Custom JxlMemoryManager (full VarDCT encode via mm=2 + exact alloc/free log & OOM via mm=1).
+        format!(
+            "epub-run 2 0 Bw:16,h:16 G0 s- d0,{} a0,3,2,0,0,{},4,16,16 Z P64",
+            bits(1.0),
+            16 * 16 * 3
+        ),
+        "epub-run 1 0 s- s- X O45786966,4,0 Bw:8,h:8 G0 a0,3,2,0,0,192 x s-".to_string(),
+        "epub-run 1 1 V".to_string(),
+        "epub-run 1 2 Bw:8,h:8 G0 s-".to_string(),
+        // 11. JxlEncoderStatsCreate / CollectStats / StatsGet / StatsMerge / StatsDestroy.
+        format!(
+            "epub-run 0 0 $c $c Bw:32,h:32 G0 s- d0,{} o0,0,7 $a0,0 a0,3,2,0,0,{},4,32,32 Z P64 \
+             $g0 $m1,0 $g1 $g- $d0 $d1 $d-",
+            bits(1.0),
+            32 * 32 * 3
+        ),
+        // 12. JxlEncoderSetParallelRunner: null, ThreadParallelRunner, ResizableParallelRunner, FakeRunner.
+        format!(
+            "epub-run 0 0 @0 Bw:32,h:32 G0 s- d0,{} a0,3,2,0,0,{},4,32,32 Z P64",
+            bits(1.0),
+            32 * 32 * 3
+        ),
+        format!(
+            "epub-run 0 0 @t2 Bw:64,h:64 G0 s- d0,{} a0,3,2,0,0,{},4,64,64 Z P64",
+            bits(1.0),
+            64 * 64 * 3
+        ),
+        format!(
+            "epub-run 0 0 @r4 Bw:64,h:64,orig:1 G0 s- y0,1 o0,0,2 a0,3,2,0,0,{},4,64,64 Z P64",
+            64 * 64 * 3
+        ),
+        format!(
+            "epub-run 0 0 @f42,4 Bw:64,h:64 G0 s- d0,{} a0,3,2,0,0,{},4,64,64 Z P64",
+            bits(1.0),
+            64 * 64 * 3
+        ),
+        // 13. JxlEncoderSetDebugImageCallback (triggers Dump* hooks on patch sheet).
+        format!(
+            "epub-run 0 0 Bw:128,h:128 G0 s- d0,{} o0,0,7 o0,8,1 !s0,1 \
+             a0,3,2,0,0,{},x{patch_hex} Z P64 !r",
+            bits(1.0),
+            128 * 128 * 3
+        ),
+        // 14. Codestream level & expert options (effort 11) + float option (photon noise).
+        format!(
+            "epub-run 0 0 A L10 Bw:16,h:16 G0 l s- d0,{} f0,5,{} o0,0,11 a0,3,2,0,0,{},4,16,16 Z P64",
+            bits(1.0),
+            bits(200.0),
+            16 * 16 * 3
+        ),
+    ];
+
+    // Also include a multi-group VarDCT streaming history (> 8 groups) via output processor.
+    requests.push(format!(
+        "epub-run 0 0 w15,0,0,0 Bw:768,h:768 G0 s- d0,{} o0,34,2 c0,1,3,2,0,0,4,768,768,0,0,2,0 i r",
+        bits(1.0)
+    ));
+
+    let originals = super::original_observations(&requests);
+    for (request, cpp) in requests.iter().zip(&originals) {
+        let mut args = request.split_whitespace();
+        assert_eq!(args.next(), Some("epub-run"));
+        let rust = driver::observe(&mut args);
+        assert_eq!(&rust.text, cpp, "in-process Rust mismatch: {request}");
+    }
+    println!(
+        "encoder-all-features: {} C++/Rust histories matched exactly",
+        requests.len()
+    );
+}

@@ -2121,7 +2121,19 @@ rejects a copy longer than its window before writing, where the source would
 overflow the window; no translated caller requests one. ProcessOutput keeps raw caller output pointers because the
 wrapper retains them across calls, as in the source.
 
-### Exported decoder C ABI
+### Exported decoder C ABI (retired 2026-12-29)
+
+> **Superseded on 2026-12-29 (issue #743):** The separate unpublished `abi/`
+> crate (`ferrisma-libjxl-abi`), the `abi-internals` feature, and the
+> `jxl_abi_original`/`jxl_abi_rust` C ABI drivers were removed as part of
+> moving all codecs to Rust-only code. `ferrisma-libjxl` remains `rlib`-only
+> with zero unmangled C exports (`tests/no_c_abi_exports.rs`). The compile-time
+> `#[repr(C)]` layout assertions live directly in `src/jxl/decode.rs` and
+> `src/jxl/encode.rs`, header layout/enumerator parity runs through
+> `jxl_oracle` (`tools/oracle/header_layout.c` +
+> `tests/parity/header_layouts.rs`), and the encoder/decoder/stats/runner smoke
+> roundtrip runs in `tests/public_api_smoke.rs`. The historical rationale for
+> the retired C ABI boundary follows below.
 
 Historically `src/jxl/decode_abi.rs`, `src/jxl/encode_abi.rs`, and
 `src/threads/abi.rs` exported the C ABI directly from `ferrisma-libjxl`. Since

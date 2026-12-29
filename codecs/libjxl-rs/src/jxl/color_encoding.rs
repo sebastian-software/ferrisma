@@ -4,7 +4,7 @@
 //! Raw color definitions from `lib/include/jxl/color_encoding.h` and the
 //! corresponding enum masks in `lib/jxl/color_encoding_internal.h`.
 //! Raw wrappers preserve invalid values without invalid Rust discriminants.
-//! `abi/src/decode.rs` (`ferrisma-libjxl-abi`) asserts the C layout of `JxlColorEncoding`.
+//! `src/jxl/decode.rs` asserts the C layout of `JxlColorEncoding`.
 
 use super::field_encodings::FieldEnum;
 

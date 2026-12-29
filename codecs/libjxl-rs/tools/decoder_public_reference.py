@@ -6,10 +6,8 @@ ordinary graph and again with `--sanitizers` first: the parity tests capture
 their exact request corpus, whose inputs come from the original encoder. This
 audit binds the original public decoder and encoder entry points to the
 complete archive, checks the reference compile configuration, replays every
-request on both original graphs, through the C ABI drivers of both graphs
-linked to the original and to the Rust library, and on the actual Rust library
-in debug, release and minimum-version builds, and requires identical
-observations.
+request on both original graphs and on the actual Rust library in debug,
+release and minimum-version builds, and requires identical observations.
 """
 import argparse
 import hashlib
@@ -88,8 +86,7 @@ def main():
              "tools/decoder_public_probe.rs", "tools/decoder_public_reference.py",
              "tools/decoder_public_captures.py", "tools/captures/decoder_public.tsv",
              "tests/decoder_public.rs", "tools/oracle/decoder_public.cc",
-             "tools/oracle/decoder_public_driver.h", "tools/oracle/decoder_abi.cc",
-             "abi/src/decode.rs", "abi/src/threads.rs"]
+             "tools/oracle/decoder_public_driver.h"]
     before = {str(ROOT / p): sha((ROOT / p).read_bytes()) for p in owned}
     sources = {}
     original = None
@@ -171,20 +168,6 @@ def main():
         original = result.stdout
         run(["python3", "tools/decoder_public_captures.py", "--check", "--oracle", str(binary)],
             directory, "standalone-captures")
-        # The same histories through the exported C ABI of either library,
-        # including JxlDecoderSetParallelRunner and the runners.
-        abi = {}
-        for variant in ["original", "rust"]:
-            driver = build / f"jxl_abi_{variant}"
-            # jxl_abi_rust links the port built with cpp-oracle: it selects the
-            # scalar path from its environment, as in program_observations
-            # (port ADR 0004, "Which path a test runs").
-            observed = run([str(driver)], directory, f"abi-{variant}-observations", data=requests,
-                           env=dict(os.environ, JXL_DECODER_TARGET="scalar"))
-            if observed.stdout != original or observed.stderr:
-                raise RuntimeError(f"The {variant} C ABI differs from the original public API")
-            abi[variant] = {"binary_sha256": sha(driver.read_bytes()),
-                            "observation_sha256": sha(observed.stdout)}
         detects = graph == "oracle-asan" and platform.system() == "Linux"
         diagnosed = 0
         for request in undefined_requests:
@@ -197,7 +180,6 @@ def main():
             elif probe.returncode or probe.stderr:
                 raise RuntimeError("Original null raw-box copy probe must complete on this graph")
         sources[graph] = {"bindings": bindings, "compile_commands": [adapter, *(m[0] for m in units.values())],
-                          "c_abi_drivers": abi,
                           "instrumented_original_units": len(original_units),
                           "binary_sha256": sha(binary.read_bytes()),
                           "observation_sha256": sha(original),
@@ -220,8 +202,8 @@ def main():
              "-L", f"dependency={lib.parent / 'deps'}", *rust_flags, "-o", str(binary)], directory, "probe-build")
         # The probe links the port (built with cpp-oracle) and replays the histories
         # through its public decoder in this child process, which the parity
-        # tests' override does not reach: it selects the scalar path as
-        # jxl_abi_rust does (port ADR 0004, "Which path a test runs").
+        # tests' override does not reach: it selects the scalar path explicitly
+        # (port ADR 0004, "Which path a test runs").
         observed = run([str(binary)], directory, "observations", data=requests,
                        env=dict(os.environ, JXL_DECODER_TARGET="scalar"))
         if observed.stdout != original or observed.stderr:
@@ -238,7 +220,7 @@ def main():
               "request_sha256": sha(requests), "source_graphs": sources, "rust_graphs": rust,
               "all_five_exact": True, "unchanged_artifacts": before}
     (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(f"Both original graphs, their four C ABI drivers and three Rust builds match "
+    print(f"Both original graphs and three Rust builds match "
           f"{count:,} public decoder histories")
 
 

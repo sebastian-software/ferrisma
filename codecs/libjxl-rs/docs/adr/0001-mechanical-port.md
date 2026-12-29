@@ -169,3 +169,12 @@ mandatory container; no codestream framing algorithm is supplied by the fixture.
   issue #496). `ferrisma-libjxl` now builds only as an `rlib` with zero
   unmangled C symbols, and `tools/oracle/CMakeLists.txt` links `jxl_abi_rust`
   against `libjxl_abi.a`.
+- 2026-12-29: Retired the unpublished `abi/` crate (`ferrisma-libjxl-abi`),
+  the `abi-internals` feature, and the `jxl_abi_original`/`jxl_abi_rust` C ABI
+  oracle drivers under issue #743 (finishing the move to Rust-only codecs).
+  Moved compile-time `#[repr(C)]` layout assertions into `src/jxl/decode.rs`
+  and `src/jxl/encode.rs`, kept C-header layout/enumerator parity in
+  `tools/oracle/header_layout.c` + `tests/parity/header_layouts.rs` through
+  `jxl_oracle`, preserved the 28-history all-features encoder parity test in
+  `tests/parity/encoder_public.rs`, and moved the smoke roundtrip (plus
+  parallel runner roundtrips) to `tests/public_api_smoke.rs`.

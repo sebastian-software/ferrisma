@@ -161,7 +161,7 @@ execute_process(COMMAND "${Python3_EXECUTABLE}"
 if(NOT extraction_status STREQUAL "0")
   message(FATAL_ERROR "Pinned source helper extraction failed")
 endif()
-add_executable(jxl_oracle color_output.cc decoder_api.cc decoder_public.cc encoder_public.cc encoder_transforms.cc encoder_transforms_unit.cc encoder_heuristics.cc encoder_coefficients.cc encoder_ar.cc decode_test_inputs.cc output_stage.cc decoder_geometry.cc extra_channels.cc spot_color.cc icc_codec.cc chroma_image.cc chroma_stages.cc chroma_ycbcr_stage.cc chroma_upsampling_stage.cc frame_sequence_writes.cc frame_sequences.cc blending_stage.cc main.cc retained_frame_owners.cc splines.cc alpha.cc patches.cc epf.cc noise_render.cc noise_stage.cc vardct_dc.cc group_schedule.cc dequant.cc group_render.cc block_context.cc dct.cc sample_conversion.cc noise.cc gaborish.cc xyb_stage.cc quant_ac.cc quantizer.cc ac_group_symbols.cc to_linear.cc from_linear.cc jpeg_writer.cc icc_reader.cc jpeg_metadata.cc decode_to_jpeg.cc skcms_parser.cc decoder_input.cc jpeg_reconstruction.cc skcms_transform.cc skcms_fitting.cc skcms_matrix.cc skcms_transfer.cc
+add_executable(jxl_oracle color_output.cc decoder_api.cc decoder_public.cc encoder_public.cc encoder_transforms.cc encoder_transforms_unit.cc encoder_heuristics.cc encoder_coefficients.cc encoder_ar.cc decode_test_inputs.cc output_stage.cc decoder_geometry.cc extra_channels.cc spot_color.cc icc_codec.cc chroma_image.cc chroma_stages.cc chroma_ycbcr_stage.cc chroma_upsampling_stage.cc frame_sequence_writes.cc frame_sequences.cc blending_stage.cc main.cc header_layout.c retained_frame_owners.cc splines.cc alpha.cc patches.cc epf.cc noise_render.cc noise_stage.cc vardct_dc.cc group_schedule.cc dequant.cc group_render.cc block_context.cc dct.cc sample_conversion.cc noise.cc gaborish.cc xyb_stage.cc quant_ac.cc quantizer.cc ac_group_symbols.cc to_linear.cc from_linear.cc jpeg_writer.cc icc_reader.cc jpeg_metadata.cc decode_to_jpeg.cc skcms_parser.cc decoder_input.cc jpeg_reconstruction.cc skcms_transform.cc skcms_fitting.cc skcms_matrix.cc skcms_transfer.cc
   "${UPSTREAM}/lib/jxl/test_memory_manager.cc"
   # Pristine ParseDescription for the decode_test.cc color-space inputs.
   "${UPSTREAM}/lib/extras/dec/color_description.cc")
@@ -267,8 +267,9 @@ if(NOT ORACLE_REFERENCE_PINS)
   set_property(SOURCE "${UPSTREAM}/lib/jxl/quantizer.cc"
     DIRECTORY "${UPSTREAM}/lib" PROPERTY COMPILE_OPTIONS "${options}")
 endif()
-target_compile_features(jxl_oracle PRIVATE cxx_std_17)
+target_compile_features(jxl_oracle PRIVATE cxx_std_17 c_std_11)
 target_include_directories(jxl_oracle PRIVATE "${UPSTREAM}" "${UPSTREAM}/lib/include"
+  "${CMAKE_CURRENT_BINARY_DIR}/upstream/lib/include"
   "${UPSTREAM}/third_party/brotli/c/include" "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(jxl_oracle PRIVATE ${ORACLE_HWY_DEFINITIONS} JXL_STATIC_DEFINE JXL_CMS_STATIC_DEFINE
   JXL_THREADS_STATIC_DEFINE)
@@ -306,72 +307,9 @@ add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/skcms_parser_private"
   VERBATIM)
 add_custom_target(skcms_parser_private_observer
   DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/skcms_parser_private")
-# The private skcms observer and the C ABI drivers serve scalar requests only.
+# The private skcms observer serves scalar requests only.
 if(ORACLE_HWY_TARGET STREQUAL "SCALAR")
   add_dependencies(jxl_oracle skcms_parser_private_observer)
-endif()
-
-# The decoder, encoder, stats and runner C ABI drivers. One driver, written
-# against the pinned public headers only, links either the original archive
-# (jxl_abi_original) or the Rust static library from `abi/`
-# (`ferrisma-libjxl-abi`, `libjxl_abi.a`), which exports `abi/src/decode.rs`,
-# `abi/src/encode.rs` and `abi/src/threads.rs` (jxl_abi_rust). Both link the
-# original default CMS for JxlGetDefaultCms. Cargo builds the Rust C ABI
-# library with the profile and features of the checked-profile tests, which
-# therefore reuse the underlying library build; Cargo decides whether it is
-# current. Ordinary Rust builds still compile and link no C or C++ code.
-set(ORACLE_RUST_PROFILE "checked" CACHE STRING
-  "Cargo profile of the Rust library that jxl_abi_rust links")
-find_program(CARGO_EXECUTABLE cargo REQUIRED)
-if(ORACLE_RUST_PROFILE STREQUAL "dev")
-  set(rust_profile_directory debug)
-else()
-  set(rust_profile_directory "${ORACLE_RUST_PROFILE}")
-endif()
-# Empty builds for the host; a triple (for example x86_64-apple-darwin, next
-# to -DCMAKE_OSX_ARCHITECTURES=x86_64) cross-builds the Rust library for it.
-set(ORACLE_RUST_TARGET "" CACHE STRING "Rust target triple of the library that jxl_abi_rust links")
-set(rust_target_arguments)
-set(rust_target_directory "")
-if(ORACLE_RUST_TARGET)
-  set(rust_target_arguments --target "${ORACLE_RUST_TARGET}")
-  set(rust_target_directory "${ORACLE_RUST_TARGET}/")
-endif()
-# tools/check.py --toolchain builds the library with another Rust toolchain in
-# its own Cargo target directory (port ADR 0002, 2026-11-15).
-set(ORACLE_RUST_TARGET_DIR "${PORT_ROOT}/target" CACHE PATH
-  "Cargo target directory of the Rust library that jxl_abi_rust links")
-set(RUST_DECODER_ABI_LIBRARY
-  "${ORACLE_RUST_TARGET_DIR}/${rust_target_directory}${rust_profile_directory}/${CMAKE_STATIC_LIBRARY_PREFIX}jxl_abi${CMAKE_STATIC_LIBRARY_SUFFIX}")
-add_custom_target(rust_decoder_abi
-  COMMAND "${CARGO_EXECUTABLE}" build --locked --offline -p ferrisma-libjxl-abi --lib
-          --profile "${ORACLE_RUST_PROFILE}" --features cpp-oracle,skcms-skx
-          ${rust_target_arguments}
-          --target-dir "${ORACLE_RUST_TARGET_DIR}"
-  WORKING_DIRECTORY "${PORT_ROOT}"
-  BYPRODUCTS "${RUST_DECODER_ABI_LIBRARY}"
-  COMMENT "Building the Rust C ABI library (ferrisma-libjxl-abi)"
-  VERBATIM)
-foreach(variant original rust)
-  add_executable(jxl_abi_${variant} decoder_abi.cc decoder_abi_layout.c)
-  target_compile_features(jxl_abi_${variant} PRIVATE cxx_std_17 c_std_11)
-  target_include_directories(jxl_abi_${variant} PRIVATE "${UPSTREAM}/lib/include"
-    "${CMAKE_CURRENT_BINARY_DIR}/upstream/lib/include")
-  target_compile_definitions(jxl_abi_${variant} PRIVATE JXL_STATIC_DEFINE JXL_CMS_STATIC_DEFINE
-    JXL_THREADS_STATIC_DEFINE)
-endforeach()
-# The original exports the runners from its separate jxl_threads library; the
-# Rust library exports them next to the decoder.
-target_link_libraries(jxl_abi_original PRIVATE jxl-internal jxl_threads jxl_cms)
-add_dependencies(jxl_abi_rust rust_decoder_abi)
-target_link_libraries(jxl_abi_rust PRIVATE "${RUST_DECODER_ABI_LIBRARY}" jxl_cms)
-if(NOT APPLE)
-  # The Rust standard library's system dependencies on Linux.
-  find_package(Threads REQUIRED)
-  target_link_libraries(jxl_abi_rust PRIVATE Threads::Threads ${CMAKE_DL_LIBS} m)
-endif()
-if(ORACLE_HWY_TARGET STREQUAL "SCALAR")
-  add_dependencies(jxl_oracle jxl_abi_original jxl_abi_rust)
 endif()
 
 # SIMD variants: build like upstream's release library. The per-TU pins above

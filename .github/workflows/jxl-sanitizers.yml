@@ -1,5 +1,5 @@
 # Rust sanitizers (ASan, LSan, TSan, UBSan), Miri, direct decoder fuzz smoke,
-# and cross-target Decoder C ABI verification for ferrisma-libjxl (issue #94).
+# and cross-target compilation & layout verification for ferrisma-libjxl (issue #94).
 # Scheduled weekly and before releases through deep.yml -> nightly.yml ->
 # nightly-family.yml (tier 3, ADR-0027 amendment 2026-12-11, issue #504) so
 # D5 failure reporting and the release validation gate cover every run.
@@ -26,7 +26,7 @@ name: 'JXL: Sanitizers, Miri, Fuzz Smoke & C ABI Targets'
           - full
         default: smoke
       run_c_abi_targets:
-        description: Run cross-target Decoder C ABI compilation matrix
+        description: Run cross-target ferrisma-libjxl compilation and layout matrix
         type: boolean
         default: true
       run_fuzz_smoke:
@@ -44,7 +44,7 @@ name: 'JXL: Sanitizers, Miri, Fuzz Smoke & C ABI Targets'
         type: string
         default: full
       run_c_abi_targets:
-        description: Run cross-target Decoder C ABI compilation matrix
+        description: Run cross-target ferrisma-libjxl compilation and layout matrix
         type: boolean
         default: true
       run_fuzz_smoke:
@@ -183,7 +183,7 @@ jobs:
           retention-days: 30
 
   c-abi-targets:
-    name: 'JXL C ABI: Cross-target compilation & layout matrix'
+    name: 'JXL Targets: Cross-target compilation & layout matrix'
     needs: unit-tests
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -192,7 +192,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install prebuilt Rust std targets for C ABI portability matrix
+      - name: Install prebuilt Rust std targets for cross-target layout matrix
         run: |
           rustup target add \
             x86_64-unknown-linux-gnu \
@@ -207,7 +207,7 @@ jobs:
             armv7-unknown-linux-gnueabihf \
             wasm32-unknown-unknown
           cargo fetch --locked
-      - name: Verify Decoder C ABI targets beyond 64-bit Linux and macOS
+      - name: Verify ferrisma-libjxl targets and #[repr(C)] layouts beyond 64-bit Linux and macOS
         run: |
           python3 codecs/libjxl-rs/tools/run_sanitizers.py \
             --skip-sanitizers \

@@ -87,14 +87,25 @@ Measured on `aarch64-apple-darwin` with `rustc 1.100.0-nightly (5a2be9f5f 2026-0
   - Multi-minute/multi-hour pure-compute interpreter suites (`gain_map`, `toc`, `bitstream::random_sequence_million_patches`), though `gain_map` and `toc` were separately verified clean locally as recorded above.
 - **No UB or soundness findings** were triggered in `ferrisma-libjxl` across ASan, TSan, UBSan, or Miri.
 
-## 3. Decoder and Encoder C ABI Portability Beyond 64-Bit Linux and macOS
+## 3. Cross-Target Compilation & `#[repr(C)]` Layout Portability Beyond 64-Bit Linux and macOS
 
-### C ABI Surface Audited
+> **Update (2026-12-29, issue #743):** The temporary unpublished C ABI test crate
+> `ferrisma-libjxl-abi` (`codecs/libjxl-rs/abi/`, which exported 114 C symbols
+> for the `jxl_abi_rust` C harness) has been retired. `ferrisma-libjxl` remains
+> a Rust-only `rlib` with zero unmangled C exports (enforced by
+> `tests/no_c_abi_exports.rs`). All 18 `#[repr(C)]` struct layout assertions
+> and 4 encoder/stats enum assertions moved into `src/jxl/decode.rs` and
+> `src/jxl/encode.rs` (alongside `src/jxl/gain_map.rs`), the smoke roundtrip
+> moved to `tests/public_api_smoke.rs` (covered by ASan/LSan/TSan/UBSan and
+> Miri), and `--check-c-abi-targets` now verifies `ferrisma-libjxl` directly
+> across all 11 targets below.
 
-- **Exported symbols (114 total, compiled in `ferrisma-libjxl-abi` `rlib`, `staticlib`, and `cdylib`; 0 in published `ferrisma-libjxl` since #496):**
-  - 52 `decode.h` functions in [`codecs/libjxl-rs/abi/src/decode.rs`](../abi/src/decode.rs) (`#[unsafe(no_mangle)] pub [unsafe] extern "C" fn Jxl...`)
-  - 49 `encode.h` + 4 `stats.h` functions in [`codecs/libjxl-rs/abi/src/encode.rs`](../abi/src/encode.rs) (`#[unsafe(no_mangle)] pub [unsafe] extern "C" fn JxlEncoder...`)
-  - 9 runner functions (`thread_parallel_runner.h` + `resizable_parallel_runner.h`) in [`codecs/libjxl-rs/abi/src/threads.rs`](../abi/src/threads.rs)
+### Historical C ABI Surface Audited (2026-12-10, retired 2026-12-29)
+
+- **Exported symbols (historical, 114 total in the retired `ferrisma-libjxl-abi` crate; 0 in `ferrisma-libjxl` since #496):**
+  - 52 `decode.h` functions (formerly `codecs/libjxl-rs/abi/src/decode.rs`)
+  - 49 `encode.h` + 4 `stats.h` functions (formerly `codecs/libjxl-rs/abi/src/encode.rs`)
+  - 9 runner functions (`thread_parallel_runner.h` + `resizable_parallel_runner.h`, formerly `codecs/libjxl-rs/abi/src/threads.rs`)
 - **Calling conventions & visibility:**
   - All 114 symbols use `extern "C"`, matching upstream `decode.h`, `encode.h`, `stats.h`, and runner headers (`JXL_EXPORT` uses the platform default C calling convention on x86 cdecl, Win64, SysV AMD64, and AAPCS64; no `__stdcall`).
   - On Windows (`x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`, `x86_64-pc-windows-gnu`), `cdylib` exports `#[unsafe(no_mangle)] pub extern "C" fn` symbols in the DLL export table + import library; C callers linking the Rust C ABI `staticlib` (`jxl_abi.lib` / `libjxl_abi.a`) against upstream headers must define `JXL_STATIC_DEFINE` so `JXL_EXPORT` does not expand to `__declspec(dllimport)`.

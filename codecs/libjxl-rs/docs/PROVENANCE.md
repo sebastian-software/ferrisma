@@ -932,3 +932,14 @@ in-process encoder histories byte for byte between both C ABI binaries, and
 upstream `encode_test.cc`, `roundtrip_test.cc`, `passes_test.cc`,
 `jxl_test.cc`, `speed_tier_test.cc`, `modular_test.cc`, and encoder unit tests
 to their Rust differential parity cases or documented non-applicable reasons.
+
+On 2026-12-29 (issue #743), the temporary `ferrisma-libjxl-abi` crate and
+`jxl_abi_original`/`jxl_abi_rust` drivers were retired. Compile-time
+`assert_c_layout!` checks now live directly in `src/jxl/decode.rs` and
+`src/jxl/encode.rs`, `tools/oracle/header_layout.c` and
+`tests/parity/header_layouts.rs` compare header struct layouts and enumerators
+directly through `jxl_oracle`, the 28-history all-features encoder parity test
+lives in `tests/parity/encoder_public.rs`
+(`public_encoder_histories_match_original_across_all_features`), and the
+encoder/decoder/stats/runner smoke roundtrip lives in
+`tests/public_api_smoke.rs`.
