@@ -6,9 +6,9 @@
 #   INPUTS=dir [SIZES="12 24"] [ENCODE_SIZES="12"] [WORK=dir] [OUT=dir] \
 #     [REPS=7] [WARMUPS=1] [JOBS=n] [AVIF_BUILD_ONLY=1] bash scripts/bench/ci-perf/codec_avif.sh
 #
-# Platforms: the port compiles only on macOS ARM64 and GNU Linux x86-64 with
-# the pinned nightly (rust-toolchain.toml). On any other platform (notably
-# Linux ARM64) the script writes $OUT/avif-skipped.json and exits 0.
+# Platforms: the port compiles on macOS ARM64, GNU/musl Linux x86-64 and
+# ARM64, and Windows x86-64 MSVC on stable Rust 1.99+. On any other platform
+# the script writes $OUT/avif-skipped.json and exits 0.
 #
 # Candidates follow decision D2 (three columns against the original):
 #   c-scalar:t1  (a) libavif + libaom built with AOM_TARGET_CPU=generic, one thread
@@ -100,11 +100,11 @@ INPUTS=$(cd "$INPUTS" && pwd)
 SYSTEM=$(uname -s)
 MACHINE=$(uname -m)
 case "$SYSTEM/$MACHINE" in
-  Darwin/arm64 | Linux/x86_64) ;;
+  Darwin/arm64 | Linux/x86_64 | Linux/aarch64) ;;
   *)
     printf '{"codec": "avif", "skipped": true, "platform": "%s/%s", "reason": "%s"}\n' \
       "$SYSTEM" "$MACHINE" \
-      "libavif-rs compiles only on macOS ARM64 and GNU Linux x86-64 (ADR-0026, codecs/libavif-rs README)" \
+      "libavif-rs compiles only on macOS ARM64, Linux x86-64/ARM64, and Windows x86-64 MSVC (codecs/libavif-rs README)" \
       >"$OUT/avif-skipped.json"
     echo "avif: skipped on $SYSTEM/$MACHINE" >&2
     exit 0
@@ -404,13 +404,14 @@ record = {
                     "decode": "decode_still.c written by codec_avif.sh", "cflags": "-O2"},
     },
     "port": {
-        "packages": ["libavif-rs (lib avif)", "ferrisma-libaom", "ferrisma-dav1d", "ferrisma-avif-read"],
+        "packages": ["ferrisma-libavif", "ferrisma-libaom", "ferrisma-dav1d", "ferrisma-avif-read"],
         "build": "cargo build --release --locked -p ferrisma-libavif --example encode_still; "
-                 "cargo build --release --locked -p ferrisma-avif-read --example decode_still",
+                 "cargo build --release --locked -p ferrisma-avif-read --example decode_still; "
+                 "cargo build --release --locked -p ferrisma-libavif --example decode_codec",
         "rustc": run("rustc", "-Vv"),
-        "simd": ("AOM encoder: hand-translated Neon (macOS ARM64) or SSE2/SSE4.1/AVX2 "
+        "simd": ("AOM encoder: hand-translated Neon (macOS/Linux ARM64) or SSE2/SSE4.1/AVX2 "
                  "(x86-64 Linux) kernels through translated RTCD (ADR 0056/0058); dav1d "
-                 "port and the AOM decoder paths without kernels are portable C translations "
+                 "port and the AOM decoder paths without kernels are portable Rust code "
                  "(no assembly)"),
         "rtcd_selection": rtcd_port,
         "decoder_backend": ("port:t1 runs ferrisma-avif-read with Codec::Libaom (the AOM decoder port, "

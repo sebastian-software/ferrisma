@@ -311,7 +311,7 @@ EOF
 # 4. Interleaved runs.
 # Runs djxl/cjxl and turns the "W x H, X MP/s" stderr line into elapsed_ms=;
 # all other stderr lines pass through.
-WRAP='exec "$0" "$@" 2> >(awk '"'"'/^[0-9]+ x [0-9]+, / { h = $3; sub(/,$/, "", h); for (i = 4; i < NF; i++) if ($(i + 1) ~ /^MP\/s/) { printf "elapsed_ms=%.3f\n", $1 * h / 1e6 / $i * 1000; break } } { print > "/dev/stderr" }'"'"')'
+WRAP='exec "$0" "$@" 2> >(LC_ALL=C awk '"'"'/^[0-9]+ x [0-9]+, / { h = $3; sub(/,$/, "", h); for (i = 4; i < NF; i++) if ($(i + 1) ~ /^MP\/s/) { printf "elapsed_ms=%.3f\n", $1 * h / 1e6 / $i * 1000; break } } { print > "/dev/stderr" }'"'"')'
 
 run_plan() { # op size reps warmups candidates-json
   local op=$1 size=$2 plan=$WORK/plan-$1-$2.json

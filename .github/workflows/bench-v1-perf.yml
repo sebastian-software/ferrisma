@@ -326,20 +326,11 @@ jobs:
         run: bash scripts/bench/ci-perf/host.sh before
       - name: Build the release CLI
         run: |
-          if [[ "$(uname -s)-$(uname -m)" == Linux-aarch64 ]]; then
-            # The generated libavif/AOM code does not build here (ADR-0026):
-            # no AVIF input and no AVIF output. Since rav1e left the engine
-            # (2026-11-15) `avif-write` is the AOM writer, so it is not
-            # enabled here either; the encode part has no AVIF row on ARM64 Linux.
-            cargo build --release --locked -p ferrisma --example cli_subset \
-              --no-default-features --features jpeg-read,webp-read,webp-write,jpeg-xl-read,jpeg-xl-write,icc
-            echo "CLI=$PWD/target/release/examples/cli_subset" >> "$GITHUB_ENV"
-            echo "AVIF_FLAG=" >> "$GITHUB_ENV"
-          else
-            cargo build --release --locked -p ferrisma --features cli,jpeg-xl-write --bin ferrisma
-            echo "CLI=$PWD/target/release/ferrisma" >> "$GITHUB_ENV"
-            echo "AVIF_FLAG=--avif" >> "$GITHUB_ENV"
-          fi
+          # The workspace libavif/libaom/dav1d ports now build on all five
+          # hosted runners (x86-64 and ARM64 GNU Linux, and macOS ARM64).
+          cargo build --release --locked -p ferrisma --features cli --bin ferrisma
+          echo "CLI=$PWD/target/release/ferrisma" >> "$GITHUB_ENV"
+          echo "AVIF_FLAG=--avif" >> "$GITHUB_ENV"
       - name: Make masters and inputs
         run: |
           CORPUS="$INPUTS/corpus" SIZES="${{ matrix.size }}" bash scripts/bench/ci-perf/make_masters.sh
@@ -368,13 +359,6 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, blacksmith-4vcpu-ubuntu-2404, blacksmith-4vcpu-ubuntu-2404-arm]
         codec: [jpeg, webp, jxl, avif]
-        exclude:
-          # The generated libavif/AOM/dav1d port builds only on macOS ARM64
-          # and GNU Linux x86-64.
-          - runner: ubuntu-24.04-arm
-            codec: avif
-          - runner: blacksmith-4vcpu-ubuntu-2404-arm
-            codec: avif
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 55
     defaults:

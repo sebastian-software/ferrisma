@@ -11,10 +11,13 @@ if [[ "$(uname -s)" == Linux ]]; then
   # engine's ports need no assembler since rav1e left (2026-11-15).
   case "$job" in
     engine) packages+=(webp libjxl-tools libavif-bin) ;;
-    jpeg) packages+=(nasm) ;;
+    jpeg) [[ "$(uname -m)" == x86_64 ]] && packages+=(nasm) ;;
     webp) ;;
     jxl) packages+=(ninja-build clang libc++-dev libc++abi-dev) ;;
-    avif) packages+=(ninja-build meson nasm) ;;
+    avif)
+      packages+=(ninja-build meson)
+      [[ "$(uname -m)" == x86_64 ]] && packages+=(nasm)
+      ;;
   esac
   sudo apt-get update -qq
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${packages[@]}"

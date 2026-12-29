@@ -162,7 +162,7 @@ RESULTS=$WORK/results
 mkdir -p "$RESULTS"
 # Runs a C tool with -v and prints its "Time to ... picture" as elapsed_ms=;
 # other stderr lines pass through to stderr.
-WRAP='exec "$0" "$@" -v 2> >(awk '"'"'/^Time to (de|en)code picture:/ { t = $5; sub(/s$/, "", t); printf "elapsed_ms=%.3f\n", t * 1000; next } { print > "/dev/stderr" }'"'"')'
+WRAP='exec "$0" "$@" -v 2> >(LC_ALL=C awk '"'"'/^Time to (de|en)code picture:/ { t = $5; sub(/s$/, "", t); printf "elapsed_ms=%.3f\n", t * 1000; next } { print > "/dev/stderr" }'"'"')'
 
 run_op() { # op size
   local op=$1 size=$2 input kind
