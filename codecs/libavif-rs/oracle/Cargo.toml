@@ -4,7 +4,7 @@ version = "0.5.0"
 edition = "2021"
 rust-version = "1.99"
 license = "BSD-2-Clause AND BSD-3-Clause"
-description = "Internal comparison of ferrisma-libavif and ferrisma-dav1d with the original C libraries; never published"
+description = "Internal comparison of ferrisma-libavif, ferrisma-dav1d, and ferrisma-libaom with the original C libraries; never published"
 repository = "https://github.com/sebastian-software/ferrisma"
 publish = false
 
@@ -14,7 +14,6 @@ name = "oracle"
 [dependencies]
 ferrisma-libavif = { path = ".." }
 ferrisma-dav1d = { path = "../crates/dav1d" }
-# The original libavif calls this one instead of its own.
 ferrisma-libaom = { path = "../crates/aom" }
 libc = "0.2.191"
 
