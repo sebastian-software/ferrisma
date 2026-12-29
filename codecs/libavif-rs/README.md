@@ -67,9 +67,10 @@ build on stable Rust 1.99 or later (the `rust-version` of the AVIF packages;
 [ADR 0060](docs/adr/0060-build-the-translations-on-stable-rust.md)); the
 workspace's pinned nightly remains the development default.
 
-The package `oracle` compares `avif::safe` with the original libavif, and
-`ferrisma-dav1d` with the original dav1d. It builds both with a C compiler and
-needs nothing else:
+The package `oracle` compares `avif::safe` with the original libavif,
+`ferrisma-dav1d` with the original dav1d, and `ferrisma-libaom` with the
+original libaom. It builds all three from `upstream/` with a C compiler (and
+Perl for libaom's RTCD headers) and needs nothing else:
 
 ```sh
 cargo test -p ferrisma-libavif-oracle --release

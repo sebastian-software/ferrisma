@@ -325,6 +325,7 @@ pub struct Encoder(NonNull<avifEncoder>);
 impl Encoder {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
+        crate::aom::link();
         // SAFETY: there are no requirements.
         Self(NonNull::new(unsafe { avifEncoderCreate() }).unwrap())
     }

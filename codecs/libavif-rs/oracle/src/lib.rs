@@ -1,5 +1,5 @@
-//! Compares `ferrisma-libavif` with the original libavif, and `ferrisma-dav1d` with the original
-//! dav1d.
+//! Compares `ferrisma-libavif` with the original libavif, `ferrisma-dav1d` with the original
+//! dav1d, and `ferrisma-libaom` with the original libaom.
 //!
 //! The ports are libraries for Rust, so the tests of the originals cannot call them. Instead,
 //! these tests give the same random input to both, and everything that comes out must be the
@@ -10,9 +10,7 @@
 
 #![allow(non_camel_case_types)]
 
-// It defines the encoder and one of the decoders for the original.
-extern crate aom as _;
-
+pub mod aom;
 pub mod av1;
 pub mod c;
 pub mod original;
@@ -108,6 +106,7 @@ impl Random {
 
 /// Calls `test` with the random numbers of each case.
 pub fn for_each_case(count: u64, test: impl Fn(&mut Random)) {
+    aom::link();
     let variable = |name| {
         std::env::var(name)
             .ok()

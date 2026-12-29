@@ -46,8 +46,8 @@ transforms, the encoding of grids, and custom item properties since 2026-12-26
 3. Translate all library code for the selected configuration with no C fallback.
 4. Compare the port with the original: libavif with the random comparisons in
    `oracle`, which also builds the original SharpYUV; dav1d in the same way, and
-   its kernels with the original checkasm; libaom with C programs linked
-   through the original headers.
+   its kernels with the original checkasm; libaom directly in `oracle` and with
+   C programs linked through the original headers.
 5. Run these comparisons at the same SIMD level on both sides, on each target.
 6. Cover remaining upstream feature configurations and supported platforms.
 7. Record sanitizer, fuzzing, and release verification gaps explicitly, as

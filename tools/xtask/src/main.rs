@@ -373,7 +373,7 @@ fn codecs(args: &[String]) -> Result<()> {
                     "-p",
                     "ferrisma-libavif",
                     "-p",
-                    // Compares libavif with the original C library.
+                    // Compares libavif, dav1d, and libaom with the original C libraries.
                     "ferrisma-libavif-oracle",
                     "-p",
                     "ferrisma-libaom",

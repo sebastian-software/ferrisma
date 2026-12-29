@@ -57,17 +57,26 @@ pub fn random_stream(random: &mut Random) -> Vec<Vec<u8>> {
     planes[3] = None;
 
     let mut encoder = safe::Encoder::new().unwrap();
+    let speed = random.pick(&[4, 6, 7, 8, 9, 10]);
+    let quality = random.pick(&[5, 30, 50, 60, 80, 95, 100]);
     encoder
-        .set_speed(random.pick(&[4, 6, 7, 8, 9, 10]))
+        .set_speed(speed)
         .and_then(|encoder| {
-            encoder.set_quality(random.pick(&[5, 30, 50, 60, 80, 95, 100]))?;
+            encoder.set_quality(quality)?;
             encoder.set_extra_layer_count(layers)?;
             encoder.set_tile_rows_log2(random.pick(&[0, 0, 0, 1, 2]))?;
             encoder.set_tile_cols_log2(random.pick(&[0, 0, 0, 1, 2]))
         })
         .unwrap();
+    // libavif defaults to `AOM_TUNE_IQ` for lossy single-image and layered streams with a
+    // non-identity matrix, which enables variance boost (`allintra_vis.c:1081` asserts 64x64 SBs
+    // in debug builds). Skip `sb-size=128` for those streams.
+    let uses_iq_default = quality != 100 && (count == 1 || layers > 0) && first.cicp.2 != 0;
     for _ in 0..random.below(4) {
         let (key, value) = random.pick(&OPTIONS);
+        if uses_iq_default && key == "sb-size" && value == "128" {
+            continue;
+        }
         encoder.set_codec_specific_option(key, Some(value)).unwrap();
     }
     for index in 0..count {
