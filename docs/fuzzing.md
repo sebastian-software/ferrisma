@@ -215,8 +215,8 @@ and 240 seconds during their ASan + source-coverage replay) and the libFuzzer RS
 limit is 4 GiB for the engine `transcode` / `transcode_jxl_out` lanes (whose
 per-run engine memory stays capped at 32 MiB while macOS ASan + 30-minute
 in-memory corpora exceed 2 GiB) and 2 GiB for the port lanes. A 150-minute job
-timeout (210 minutes for `dav1d-port`) and 40-minute coverage-replay timeout
-(120 minutes for `dav1d-port`) bound setup and replay separately. These limits
+timeout (270 minutes for `dav1d-port`) and 40-minute coverage-replay timeout
+(180 minutes for `dav1d-port`) bound setup and replay separately. These limits
 are not a bound on all operating-system resources.
 
 The checked-in seed generator frames the eight successful input/output pairs,
