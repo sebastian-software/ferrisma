@@ -1,6 +1,6 @@
 # Freeze the libaom translation and gate owned code on golden outputs
 
-Status: Accepted (superseded in part by engine [ADR-0041](../../../../docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md), 2026-11-13; finalized 2026-11-26 as a living record, owner decision; last reviewed 2026-12-27)
+Status: Accepted (superseded in part by engine [ADR-0041](../../../../docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md), 2026-11-13; finalized 2026-11-26 as a living record, owner decision; last reviewed 2026-12-29)
 
 > **2026-12-24: identical copies may be merged, and new ones are refused.** By owner decision, the safety ratchet lets a function move to another module when identical copies of it disappear and the crate has fewer `unsafe` regions afterwards, even if the safe share falls with the safe copies. The tool finds the merged copies itself by comparing with the sources of the base revision. In return no change may add an identical copy of a function or table. See [Merging identical copies](#merging-identical-copies).
 
@@ -1126,6 +1126,30 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-29 — The package `oracle` compares `ferrisma-libaom` directly with the original
+  libaom 3.15.2, which `oracle/build.rs` builds from the 163 portable upstream C units in
+  `upstream/aom` without SIMD (generating portable RTCD headers via `upstream/aom/cmake/rtcd.pl`
+  with `-ffp-contract=off` and no assembly). This prepares the removal of libaom's C interface
+  (#743) just as the 2026-12-27 dav1d comparison (#741) prepared dav1d's removal.
+  Original `libavif` in `oracle` now links against the original C `libaom` directly instead of
+  redirecting to `ferrisma-libaom`'s `ferrisma_*` symbols, and the declarations test verifies
+  distinct entry-point addresses on both sides to guard against accidental `c-abi` interposition.
+  Because upstream libaom's own SIMD differs from its generic C on some paths, the default
+  portable build sets `AOM_SIMD_CAPS_MASK=0` before `main()` when neither `AOM_SIMD_CAPS` nor
+  `AOM_SIMD_CAPS_MASK` is set to a non-empty value (scalar vs scalar, engine ADR-0041).
+  `ORACLE_AOM` links a prebuilt native SIMD archive from `tools/build_aom.py --library-only
+  --simd ...` to compare SIMD vs SIMD.
+  `oracle/tests/aom.rs` compares declarations, default configs field by field, still and
+  multi-frame/layered encoding (packets, metadata, and error strings), invalid configs and
+  options, random and damaged stream decoding, `aom_codec_peek_stream_info`, and the fetched
+  `dav1d-test-data` streams (`--include-ignored`). Four constraints come from upstream libaom
+  itself: `AOM_CONTENT_FILM` seeds grain from libc `rand()` (grain is tested deterministically
+  via `AV1E_SET_FILM_GRAIN_TEST_VECTOR`), multi-threaded decoding of damaged streams can race
+  across tile workers (`DecodeConfig::for_damaged_streams` keeps them single-threaded),
+  `qm-max` is capped at 14 for non-all-intra QM to avoid C's OOB table read (2026-12-25 entry),
+  and debug builds assert 64×64 superblocks for variance boost (`allintra_vis.c:1081`),
+  in-bounds quantizers after mid-stream VBR/CBR bound changes (`ratectrl.c:1769`), and
+  subpel MV range on tiny temporal-filtered frames (`temporal_filter.c:126`).
 - 2026-12-27 — `ferrisma-dav1d` has no C interface any more, as decided on 2026-12-26. Its
   interface is `src/decoder.rs`: `Decoder` takes the data of a stream and returns `Picture`s,
   and a caller needs no `unsafe`. The adapter in libavif (`src/codec_dav1d.rs`) and the fuzz

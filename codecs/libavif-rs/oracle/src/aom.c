@@ -14,12 +14,17 @@
 #if !defined(ORACLE_AOM_SIMD) && !defined(_WIN32)
 // The default oracle builds portable C libaom without SIMD. Upstream libaom's
 // own SIMD kernels differ from its scalar C on some paths, so keep the port on
-// scalar unless the caller passed ORACLE_AOM or set AOM_SIMD_CAPS* explicitly
-// (ADR-0041: scalar vs scalar, SIMD vs SIMD).
+// scalar unless the caller passed ORACLE_AOM or a non-empty AOM_SIMD_CAPS*
+// value (ADR-0041: scalar vs scalar, SIMD vs SIMD). libaom treats empty env
+// strings as unset, so overwrite an empty AOM_SIMD_CAPS_MASK with "0".
 __attribute__((constructor))
 static void oracle_aom_default_scalar(void) {
-    if (!getenv("AOM_SIMD_CAPS") && !getenv("AOM_SIMD_CAPS_MASK")) {
-        setenv("AOM_SIMD_CAPS_MASK", "0", 0);
+    const char *caps = getenv("AOM_SIMD_CAPS");
+    const char *mask = getenv("AOM_SIMD_CAPS_MASK");
+    if ((!caps || caps[0] == '\0') && (!mask || mask[0] == '\0')) {
+        if (setenv("AOM_SIMD_CAPS_MASK", "0", 1) != 0) {
+            abort();
+        }
     }
 }
 #endif
@@ -31,6 +36,8 @@ typedef struct {
     int64_t pts;
     uint64_t duration;
     uint32_t flags;
+    int partition_id;
+    size_t vis_frame_size;
     const uint8_t *buf;
     size_t sz;
 } OracleAomPacket;
@@ -66,6 +73,13 @@ const char *oracle_aom_version_str(void) {
 
 const char *oracle_aom_err_to_string(int err) {
     return aom_codec_err_to_string((aom_codec_err_t)err);
+}
+
+void oracle_aom_entry_points(uintptr_t out[4]) {
+    out[0] = (uintptr_t)&aom_codec_version;
+    out[1] = (uintptr_t)&aom_codec_av1_cx;
+    out[2] = (uintptr_t)&aom_codec_av1_dx;
+    out[3] = (uintptr_t)&aom_codec_encode;
 }
 
 void oracle_aom_sizes(size_t sizes[6]) {
@@ -132,6 +146,8 @@ int oracle_aom_get_cx_data(aom_codec_ctx_t *ctx, aom_codec_iter_t *iter, OracleA
         out->pts = (int64_t)pkt->data.frame.pts;
         out->duration = (uint64_t)pkt->data.frame.duration;
         out->flags = pkt->data.frame.flags;
+        out->partition_id = pkt->data.frame.partition_id;
+        out->vis_frame_size = pkt->data.frame.vis_frame_size;
         out->buf = (const uint8_t *)pkt->data.frame.buf;
         out->sz = pkt->data.frame.sz;
     }

@@ -1,8 +1,8 @@
 //! libaom returns the same packets, decoded frames, stream info, and errors as the original.
 //!
 //! By default, `build.rs` builds portable C libaom without SIMD and sets `AOM_SIMD_CAPS_MASK=0`
-//! unless the caller sets `AOM_SIMD_CAPS*` or links a native SIMD archive with `ORACLE_AOM`
-//! (ADR-0041: scalar vs scalar, SIMD vs SIMD).
+//! unless the caller sets a non-empty `AOM_SIMD_CAPS*` or links a native SIMD archive with
+//! `ORACLE_AOM` (ADR-0041: scalar vs scalar, SIMD vs SIMD).
 
 use std::cell::Cell;
 use std::ffi::{c_int, c_uint};
@@ -12,18 +12,11 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::thread;
 
 use ::aom::raw::{
-    AOME_SET_CPUUSED, AOME_SET_CQ_LEVEL, AOME_SET_NUMBER_SPATIAL_LAYERS, AOME_SET_SHARPNESS,
-    AOME_SET_SPATIAL_LAYER_ID, AOME_SET_TUNING, AOM_CBR, AOM_CQ, AOM_EFLAG_FORCE_KF,
-    AOM_EFLAG_NO_REF_ARF, AOM_EFLAG_NO_REF_ARF2, AOM_EFLAG_NO_REF_BWD, AOM_EFLAG_NO_REF_GF,
-    AOM_EFLAG_NO_UPD_ARF, AOM_EFLAG_NO_UPD_GF, AOM_Q, AOM_TUNE_IQ, AOM_TUNE_PSNR, AOM_TUNE_SSIM,
-    AOM_TUNE_SSIMULACRA2, AOM_USAGE_ALL_INTRA, AOM_USAGE_GOOD_QUALITY, AOM_USAGE_REALTIME, AOM_VBR,
-    AV1E_SET_AQ_MODE, AV1E_SET_CHROMA_SAMPLE_POSITION, AV1E_SET_COLOR_PRIMARIES,
-    AV1E_SET_COLOR_RANGE, AV1E_SET_DELTAQ_MODE, AV1E_SET_ENABLE_CDEF, AV1E_SET_ENABLE_INTRABC,
-    AV1E_SET_ENABLE_PALETTE, AV1E_SET_ENABLE_QM, AV1E_SET_ENABLE_RESTORATION,
-    AV1E_SET_FILM_GRAIN_TEST_VECTOR, AV1E_SET_LOSSLESS, AV1E_SET_MATRIX_COEFFICIENTS,
-    AV1E_SET_QM_MAX, AV1E_SET_ROW_MT, AV1E_SET_SKIP_POSTPROC_FILTERING, AV1E_SET_SUPERBLOCK_SIZE,
-    AV1E_SET_TILE_COLUMNS, AV1E_SET_TILE_ROWS, AV1E_SET_TRANSFER_CHARACTERISTICS,
-    AV1E_SET_TUNE_CONTENT,
+    AOM_CBR, AOM_CQ, AOM_EFLAG_FORCE_KF, AOM_EFLAG_NO_REF_ARF, AOM_EFLAG_NO_REF_ARF2,
+    AOM_EFLAG_NO_REF_BWD, AOM_EFLAG_NO_REF_GF, AOM_EFLAG_NO_UPD_ARF, AOM_EFLAG_NO_UPD_GF, AOM_Q,
+    AOM_SUPERBLOCK_SIZE_128X128, AOM_SUPERBLOCK_SIZE_64X64, AOM_SUPERBLOCK_SIZE_DYNAMIC,
+    AOM_TUNE_IQ, AOM_TUNE_PSNR, AOM_TUNE_SSIM, AOM_TUNE_SSIMULACRA2, AOM_USAGE_ALL_INTRA,
+    AOM_USAGE_GOOD_QUALITY, AOM_USAGE_REALTIME, AOM_VBR,
 };
 use oracle::aom::{
     check_declarations, compare_stream_info, default_enc_config, link, Control, DecodeConfig,
@@ -59,22 +52,23 @@ fn apply_random_controls(
     } else {
         random.pick(&[6, 7, 8, 9])
     };
-    let _ = pair.control(Control::Int(AOME_SET_CPUUSED as c_int, speed));
-    let _ = pair.control(Control::Uint(AOME_SET_CQ_LEVEL as c_int, cq_level));
+    let _ = pair.control(Control::CpuUsed(speed));
+    let _ = pair.control(Control::CqLevel(cq_level));
     if lossless {
-        let _ = pair.control(Control::Uint(AV1E_SET_LOSSLESS as c_int, 1));
+        let _ = pair.control(Control::Lossless(true));
     }
     let tile_rows = random.pick(&[0, 0, 0, 1, 2]);
     let tile_cols = random.pick(&[0, 0, 0, 1, 2]);
     if tile_rows != 0 {
-        let _ = pair.control(Control::Uint(AV1E_SET_TILE_ROWS as c_int, tile_rows));
+        let _ = pair.control(Control::TileRows(tile_rows));
     }
     if tile_cols != 0 {
-        let _ = pair.control(Control::Uint(AV1E_SET_TILE_COLUMNS as c_int, tile_cols));
+        let _ = pair.control(Control::TileColumns(tile_cols));
     }
     if random.once_in(3) {
-        let _ = pair.control(Control::Uint(AV1E_SET_ROW_MT as c_int, random.below(2)));
+        let _ = pair.control(Control::RowMt(random.below(2) != 0));
     }
+    let mut uses_variance_boost = false;
     if !lossless && random.once_in(2) {
         let tuning = if usage == AOM_USAGE_ALL_INTRA {
             random.pick(&[
@@ -86,98 +80,74 @@ fn apply_random_controls(
         } else {
             random.pick(&[AOM_TUNE_PSNR, AOM_TUNE_SSIM])
         };
-        let _ = pair.control(Control::Int(AOME_SET_TUNING as c_int, tuning as c_int));
+        uses_variance_boost = matches!(tuning, AOM_TUNE_IQ | AOM_TUNE_SSIMULACRA2);
+        let _ = pair.control(Control::Tuning(tuning as c_int));
     }
     if usage == AOM_USAGE_ALL_INTRA && random.once_in(2) {
-        let _ = pair.control(Control::Uint(AV1E_SET_SKIP_POSTPROC_FILTERING as c_int, 1));
+        let _ = pair.control(Control::SkipPostprocFiltering(true));
     }
     if random.once_in(3) {
-        let _ = pair.control(Control::Int(
-            AV1E_SET_COLOR_PRIMARIES as c_int,
-            random.pick(&[1, 2, 9, 12]),
-        ));
-        let _ = pair.control(Control::Int(
-            AV1E_SET_TRANSFER_CHARACTERISTICS as c_int,
+        let _ = pair.control(Control::ColorPrimaries(random.pick(&[1, 2, 9, 12])));
+        let _ = pair.control(Control::TransferCharacteristics(
             random.pick(&[1, 2, 13, 16]),
         ));
-        let _ = pair.control(Control::Int(
-            AV1E_SET_MATRIX_COEFFICIENTS as c_int,
-            random.pick(&[1, 2, 5, 6, 9]),
-        ));
-        let _ = pair.control(Control::Int(
-            AV1E_SET_CHROMA_SAMPLE_POSITION as c_int,
-            random.below(3) as c_int,
-        ));
-        let _ = pair.control(Control::Int(
-            AV1E_SET_COLOR_RANGE as c_int,
-            random.below(2) as c_int,
-        ));
+        let _ = pair.control(Control::MatrixCoefficients(random.pick(&[1, 2, 5, 6, 9])));
+        let _ = pair.control(Control::ChromaSamplePosition(random.below(3) as c_int));
+        let _ = pair.control(Control::ColorRange(random.below(2) as c_int));
     }
     if random.once_in(4) {
-        let _ = pair.control(Control::Uint(AV1E_SET_ENABLE_QM as c_int, 1));
+        let _ = pair.control(Control::EnableQm(true));
         // Avoid C's out-of-bounds qmatrix table read at qindex >= 254 with
         // enable-chroma-deltaq=1 and qm-max=15 in non-all-intra modes (ADR 0059,
         // 2026-12-25; tested explicitly in `crates/aom/tests/qmatrix_level.rs`).
         if usage != AOM_USAGE_ALL_INTRA {
-            let _ = pair.control(Control::Uint(AV1E_SET_QM_MAX as c_int, 14));
+            let _ = pair.control(Control::QmMax(14));
         }
     }
     if random.once_in(5) {
-        let _ = pair.control(Control::Uint(
-            AV1E_SET_ENABLE_CDEF as c_int,
-            random.below(2),
-        ));
+        let _ = pair.control(Control::EnableCdef(random.below(2) != 0));
     }
     if random.once_in(5) {
-        let _ = pair.control(Control::Uint(
-            AV1E_SET_ENABLE_RESTORATION as c_int,
-            random.below(2),
-        ));
+        let _ = pair.control(Control::EnableRestoration(random.below(2) != 0));
     }
     if random.once_in(5) {
-        let _ = pair.control(Control::Uint(AV1E_SET_AQ_MODE as c_int, random.below(4)));
+        let _ = pair.control(Control::AqMode(random.below(4)));
     }
     if random.once_in(5) {
-        let _ = pair.control(Control::Uint(
-            AV1E_SET_DELTAQ_MODE as c_int,
-            random.pick(&[0, 1, 3]),
-        ));
+        let _ = pair.control(Control::DeltaqMode(random.pick(&[0, 1, 3])));
     }
     if random.once_in(5) {
-        let _ = pair.control(Control::Uint(AOME_SET_SHARPNESS as c_int, random.below(8)));
+        let _ = pair.control(Control::Sharpness(random.below(8)));
     }
     if random.once_in(5) {
         // `AOM_CONTENT_FILM` (2) initializes its grain seed from libc's global `rand()`,
         // which advances between the two encoders in one process. Film grain is covered
-        // deterministically via `AV1E_SET_FILM_GRAIN_TEST_VECTOR` below.
-        let _ = pair.control(Control::Int(
-            AV1E_SET_TUNE_CONTENT as c_int,
-            random.below(2) as c_int,
-        ));
+        // deterministically via `Control::FilmGrainTestVector` below.
+        let _ = pair.control(Control::TuneContent(random.below(2) as c_int));
     }
     if random.once_in(5) {
-        let _ = pair.control(Control::Uint(
-            AV1E_SET_SUPERBLOCK_SIZE as c_int,
-            random.below(3),
-        ));
+        // Upstream variance boost (enabled by `AOM_TUNE_IQ` / `AOM_TUNE_SSIMULACRA2`) only
+        // supports 64x64 superblocks and asserts `sb_size == BLOCK_64X64` in debug builds
+        // (`upstream/aom/av1/encoder/allintra_vis.c:1081`).
+        let sb_size = if uses_variance_boost {
+            random.pick(&[AOM_SUPERBLOCK_SIZE_64X64, AOM_SUPERBLOCK_SIZE_DYNAMIC])
+        } else {
+            random.pick(&[
+                AOM_SUPERBLOCK_SIZE_64X64,
+                AOM_SUPERBLOCK_SIZE_128X128,
+                AOM_SUPERBLOCK_SIZE_DYNAMIC,
+            ])
+        };
+        let _ = pair.control(Control::SuperblockSize(sb_size));
     }
     if random.once_in(5) {
-        let _ = pair.control(Control::Int(
-            AV1E_SET_ENABLE_PALETTE as c_int,
-            random.below(2) as c_int,
-        ));
+        let _ = pair.control(Control::EnablePalette(random.below(2) != 0));
     }
     if random.once_in(5) {
-        let _ = pair.control(Control::Int(
-            AV1E_SET_ENABLE_INTRABC as c_int,
-            random.below(2) as c_int,
-        ));
+        let _ = pair.control(Control::EnableIntrabc(random.below(2) != 0));
     }
     if random.once_in(8) {
-        let _ = pair.control(Control::Int(
-            AV1E_SET_FILM_GRAIN_TEST_VECTOR as c_int,
-            random.pick(&[1, 4, 9, 14]),
-        ));
+        let _ = pair.control(Control::FilmGrainTestVector(random.pick(&[1, 4, 9, 14])));
     }
     if random.once_in(4) {
         let (key, value) = random.pick(&[
@@ -320,7 +290,14 @@ fn encode_sequences_and_layers() {
             target_bitrate: random.pick(&[80, 300, 1200]),
             min_quantizer: 0,
             max_quantizer: 62,
-            lag_in_frames: if is_layered || usage == AOM_USAGE_REALTIME {
+            // Upstream temporal filtering (`lag_in_frames > 1`) uses 32x32/16x16 subblock
+            // motion search and hits `temporal_filter.c:126` (`av1_is_subpelmv_in_range`) in
+            // debug builds on frames smaller than 32x32.
+            lag_in_frames: if is_layered
+                || usage == AOM_USAGE_REALTIME
+                || size.0 < 32
+                || size.1 < 32
+            {
                 0
             } else {
                 random.pick(&[0, 0, 2, 4])
@@ -338,10 +315,7 @@ fn encode_sequences_and_layers() {
         };
         apply_random_controls(&mut encoder, random, usage, false, cq_level);
         if is_layered {
-            let _ = encoder.control(Control::Uint(
-                AOME_SET_NUMBER_SPATIAL_LAYERS as c_int,
-                frame_count,
-            ));
+            let _ = encoder.control(Control::NumberSpatialLayers(frame_count));
         }
         let mut frame = FrameInput::random(random, size, depth, format);
         let mut stream = Vec::new();
@@ -355,11 +329,15 @@ fn encode_sequences_and_layers() {
                 if !is_layered && random.once_in(3) {
                     let new_cq = random.below(60);
                     if end_usage == AOM_Q || end_usage == AOM_CQ {
-                        let _ = encoder.control(Control::Uint(AOME_SET_CQ_LEVEL as c_int, new_cq));
+                        let _ = encoder.control(Control::CqLevel(new_cq));
                     } else if let Ok(mut updated) = default_enc_config(usage) {
+                        // Upstream `rc_pick_q_and_bounds_no_stats` (`ratectrl.c:1750-1769`)
+                        // asserts `q` stays inside `[best_quality, worst_quality]` in debug
+                        // builds, and narrowing `rc_min_quantizer`/`rc_max_quantizer` mid-stream
+                        // in VBR/CBR can leave `last_boosted_qindex` outside the new bounds.
+                        // Reconfigure `rc_target_bitrate` when exercising `aom_codec_enc_config_set`.
                         let mut next = config.clone();
-                        next.min_quantizer = new_cq.saturating_sub(4);
-                        next.max_quantizer = (new_cq + 4).min(62);
+                        next.target_bitrate = random.pick(&[80, 300, 1200]);
                         next.apply(&mut updated);
                         let _ = encoder.set_config(&updated);
                     }
@@ -367,10 +345,7 @@ fn encode_sequences_and_layers() {
             }
             let mut flags = 0;
             if is_layered {
-                let _ = encoder.control(Control::Int(
-                    AOME_SET_SPATIAL_LAYER_ID as c_int,
-                    index as c_int,
-                ));
+                let _ = encoder.control(Control::SpatialLayerId(index as c_int));
                 if index > 0 {
                     flags |= AOM_EFLAG_NO_REF_GF
                         | AOM_EFLAG_NO_REF_ARF
@@ -464,10 +439,10 @@ fn invalid_configs_and_options_match_original() {
         }
         for _ in 0..3 {
             let ctrl = match random.below(4) {
-                0 => Control::Int(AOME_SET_CPUUSED as c_int, random.pick(&[-1, 11, 99])),
-                1 => Control::Uint(AOME_SET_CQ_LEVEL as c_int, random.pick(&[64, 100, 999])),
-                2 => Control::Uint(AOME_SET_SHARPNESS as c_int, random.pick(&[8, 50])),
-                _ => Control::Int(999_999, 1),
+                0 => Control::CpuUsed(random.pick(&[-1, 11, 99])),
+                1 => Control::CqLevel(random.pick(&[64, 100, 999])),
+                2 => Control::Sharpness(random.pick(&[8, 50])),
+                _ => Control::UnknownControl(1),
             };
             if pair.control(ctrl).is_err() {
                 bad_controls.set(bad_controls.get() + 1);
@@ -503,10 +478,10 @@ fn invalid_configs_and_options_match_original() {
         bad_options.set(bad_options.get() + 1);
     }
     for ctrl in [
-        Control::Int(AOME_SET_CPUUSED as c_int, 99),
-        Control::Uint(AOME_SET_CQ_LEVEL as c_int, 99),
-        Control::Uint(AOME_SET_SHARPNESS as c_int, 99 as c_uint),
-        Control::Int(999_999, 0),
+        Control::CpuUsed(99),
+        Control::CqLevel(99),
+        Control::Sharpness(99 as c_uint),
+        Control::UnknownControl(0),
     ] {
         assert!(pair.control(ctrl).is_err());
         bad_controls.set(bad_controls.get() + 1);
