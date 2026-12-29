@@ -35,8 +35,9 @@ and the ARM64 profiling follow-up in issue #744.
   + out-of-line `add4x4_neon` (`231` vs. `136`), `vp8_set_residual_coeffs`
   (`50` vs. `6`), and `f_transform_neon` (`228` vs. `180`). Separately,
   `dsp_bench` shows Rust NEON `VP8CollectHistogram` is `1.20×` slower than
-  Rust's portable scalar (`_c`) implementation (`425.9 ns` vs. `353.9 ns`).
-  At `m=6`, `trellis_quantize_block` accounts for `53.8%` of Rust top-of-stack
+  the Rust `_c` entry-point baseline `collect_histogram_c` (`425.9 ns` vs.
+  `353.9 ns`; in the default NEON build both call `f_transform_neon`). At
+  `m=6`, `trellis_quantize_block` accounts for `53.8%` of Rust top-of-stack
   samples (`1,208` vs. `1,016` in C).
 - **Responsive pipeline & ICC overhead:** In end-to-end `ferrisma` CLI renders
   of `dog` (`q=75, m=4`, 1 thread), encode is `13.4%` of wall time at `320×427`
@@ -168,12 +169,18 @@ directly comparable to `cwebp -v`'s encode-only timer).
 
 ## Native ARM64 DSP microbenchmarks (`dsp_bench`)
 
-`dsp_bench` compares Rust's portable scalar (`_c`) translations against Rust
-NEON inside the same binary (not against the upstream C library). Values are
-the median of three runs of `target/release/examples/dsp_bench enc_neon cost_neon`
+`dsp_bench` compares Rust's `_c` entry-point translations against Rust NEON
+inside the same default-features (`simd`) binary, not against the upstream C
+library. Ten of the twelve `_c` baselines below are pure scalar Rust
+implementations (including `IsFlat_I4_x256` and `IsFlat`). Two `_c`
+entry-point baselines—marked with `*`—still dispatch to NEON helpers in a
+default `simd` build: `quantize2_blocks_c` calls `vp8_enc_quantize_block`
+(`quantize_block_neon`) twice, and `collect_histogram_c` calls
+`vp8f_transform` (`f_transform_neon`) before its scalar histogram loop. Values
+are the median of three runs of `target/release/examples/dsp_bench enc_neon cost_neon`
 (each run itself takes the median of 9 measurements of 2,000 calls):
 
-| Module | Kernel | Rust portable (`_c`) | Rust NEON | NEON vs. Rust portable |
+| Module | Kernel | Rust `_c` baseline | Rust NEON | NEON vs. Rust `_c` |
 | --- | --- | ---: | ---: | ---: |
 | `quant` | `IsFlat_I4_x256` (#758) | 1,446.6 ns | 356.1 ns | 4.06× faster |
 | `quant` | `IsFlat` (16 blocks) | 96.5 ns | 18.5 ns | 5.22× faster |
@@ -183,14 +190,19 @@ the median of three runs of `target/release/examples/dsp_bench enc_neon cost_neo
 | `enc` | `VP8FTransform` | 19.6 ns | 7.8 ns | 2.51× faster |
 | `enc` | `VP8FTransformWHT` | 11.9 ns | 7.3 ns | 1.63× faster |
 | `enc` | `VP8EncQuantizeBlock` | 21.1 ns | 5.3 ns | 3.98× faster |
-| `enc` | `VP8EncQuantize2Blocks` | 10.9 ns | 9.2 ns | 1.18× faster |
+| `enc` | `VP8EncQuantize2Blocks`\* | 10.9 ns | 9.2 ns | 1.18× faster |
 | `enc` | `VP8TDisto4x4` | 18.3 ns | 7.2 ns | 2.54× faster |
 | `enc` | `VP8TDisto16x16` | 277.1 ns | 95.2 ns | 2.91× faster |
-| `enc` | `VP8CollectHistogram` | 353.9 ns | 425.9 ns | **1.20× slower** |
+| `enc` | `VP8CollectHistogram`\* | 353.9 ns | 425.9 ns | **1.20× slower** |
 
-Every measured Rust NEON encoder kernel beats its Rust portable scalar
-counterpart except `VP8CollectHistogram`, where Rust NEON (`395.8–429.6 ns`)
-is `1.20×` slower than Rust's portable `collect_histogram_c` (`333.1–379.6 ns`).
+\* In a default `simd` build, `quantize2_blocks_c` dispatches to
+`quantize_block_neon` and `collect_histogram_c` dispatches to
+`f_transform_neon`, so those two `_c` rows are not pure scalar baselines.
+
+Every measured Rust NEON encoder kernel beats its Rust `_c` entry-point
+baseline except `VP8CollectHistogram`, where `collect_histogram_neon`
+(`395.8–429.6 ns`) is `1.20×` slower than `collect_histogram_c`
+(`333.1–379.6 ns`) even though both call `f_transform_neon`.
 
 ## Hot-spot profile (`sample` and AArch64 disassembly)
 
@@ -239,7 +251,7 @@ time while leaving `vp8_get_residual_cost` (`306`), `vp8_collect_histogram`
   and `1,208` samples (`53.8%`) in Rust (`+192` samples). Secondary gaps match
   method 4: `collect_histogram` (`99` vs. `35`), `i_transform` + `add4x4_neon`
   (`133` vs. `103`), `disto4x4` (`75` vs. `45`), and `vp8_set_residual_coeffs`
-  (`24` vs. `<5`).
+  (`24` vs. below the 5-sample reporting threshold in both runs).
 - **Method 0** (5 runs summed; `325` C samples vs. `445` Rust `rs_cwebp`
   samples): bit emission counts (`VP8PutBit` + `PutCoeffs` + `VP8PutBitUniform`
   = `304` in C vs. `put_coeffs` = `284` in Rust, which inlines `vp8_put_bit`)
@@ -291,9 +303,10 @@ identifies five concrete follow-up targets:
    index check), runs the inlined `f_transform_neon`, and executes 16
    sequential `umov.h` NEON→GP lane extractions interleaved with scalar
    `ldr / add #1 / str` histogram increments on the stack. In `dsp_bench`,
-   this NEON path is `1.20×` slower than Rust's portable `collect_histogram_c`
-   (`425.9 ns` vs. `353.9 ns`), and in `sample` it takes `53` vs. `41` samples
-   at `m=4` (`99` vs. `35` at `m=6`).
+   this NEON path is `1.20×` slower than the Rust `_c` entry-point baseline
+   `collect_histogram_c` (`425.9 ns` vs. `353.9 ns`, where both call
+   `f_transform_neon`), and in `sample` it takes `53` vs. `41` samples at
+   `m=4` (`99` vs. `35` at `m=6`).
 5. **`trellis_quantize_block` (`codecs/libwebp-rs/src/enc/quant_enc.rs`):**
    Accounts for over half of `m=6` top-of-stack samples (`1,208` vs. `1,016`
    in C); any `m=6`-specific tuning starts there.
@@ -524,8 +537,9 @@ settings (2-lane `c-neon:t1` + `rust-abi:t1` for `m=0`, `m=6`, and `q=80`;
 SHA-256 and byte length in the result JSON.
 
 5. Collect and aggregate macOS `sample` profiles (1 ms interval, `rustfilt`
-   demangling, summing `Sort by top of stack` lines across repeated runs: 3
-   runs for `m=4`, 2 runs for `m=6`, 5 runs for `m=0`):
+   demangling, summing `Sort by top of stack` lines and inclusive call-graph
+   `VP8Decimate`/`vp8_decimate` counts across repeated runs: 3 runs for `m=4`,
+   2 runs for `m=6`, 5 runs for `m=0`):
 
 ```sh
 profile_runs() { # name runs cmd...
@@ -537,6 +551,7 @@ profile_runs() { # name runs cmd...
     wait "$pid"
     rustfilt < "/tmp/webp-arm-bench/${name}-${i}-raw.txt" > "/tmp/webp-arm-bench/${name}-${i}.txt"
   done
+  echo "=== $name: top of stack ==="
   awk '
     /^Sort by top of stack/ { f = 1; next }
     /^Binary Images:/ || /^$/ { f = 0 }
@@ -546,6 +561,14 @@ profile_runs() { # name runs cmd...
     }
     END { for (k in cnt) printf "%5d  %s\n", cnt[k], k }
   ' /tmp/webp-arm-bench/${name}-[0-9].txt | sort -rn | head -n 25
+  echo "=== $name: inclusive VP8Decimate / vp8_decimate ==="
+  awk '
+    /^Total number in stack/ { nextfile }
+    /\(in / && (/(^|[^[:alnum:]_])VP8Decimate[[:space:]]+\(in / || /::vp8_decimate[[:space:]]+\(in /) {
+      for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+$/) { sum += $i; break }
+    }
+    END { print sum + 0 }
+  ' /tmp/webp-arm-bench/${name}-[0-9].txt
 }
 
 profile_runs c-neon-m4 3 codecs/libwebp-rs/build/oracle/release-simd/libwebp/cwebp \
@@ -558,18 +581,55 @@ profile_runs c-neon-m6 2 codecs/libwebp-rs/build/oracle/release-simd/libwebp/cwe
   -q 75 -m 6 target/bench-inputs/dog-4032x3024.ppm -o /tmp/webp-arm-bench/p.webp
 profile_runs rust-abi-m6 2 codecs/libwebp-rs/build/oracle/release-simd/probes/wp12/cwebp \
   -q 75 -m 6 target/bench-inputs/dog-4032x3024.ppm -o /tmp/webp-arm-bench/p.webp
+profile_runs c-neon-m0 5 codecs/libwebp-rs/build/oracle/release-simd/libwebp/cwebp \
+  -q 75 -m 0 target/bench-inputs/dog-4032x3024.ppm -o /tmp/webp-arm-bench/p.webp
+profile_runs rust-abi-m0 5 codecs/libwebp-rs/build/oracle/release-simd/probes/wp12/cwebp \
+  -q 75 -m 0 target/bench-inputs/dog-4032x3024.ppm -o /tmp/webp-arm-bench/p.webp
 ```
 
-6. Reproduce the `ferrisma` CLI responsive stage timings and RIFF/ICCP byte
-   breakdown (1 warm-up + 5 runs per `(width, method)`):
+6. Reproduce the `ferrisma` CLI responsive stage timings (1 warm-up + 5 timed
+   runs per `(width, method)`) and RIFF/VP8X/ICCP chunk byte breakdown:
 
 ```sh
-for pair in 320:427 480:640 800:1067 1200:1600 1920:2560 2880:3840; do
-  w=${pair%:*}; h=${pair#*:}
-  target/release/ferrisma \
-    codecs/libavif-rs/upstream/libavif/tests/data/dog_exif_extended_xmp_icc.jpg \
-    "/tmp/webp-arm-bench/dog-${w}x${h}-m4.webp" "$w" "$h" \
-    --use-rendered-icc --webp-quality=75 --webp-method=4 \
-    --transform-threads=1 --encoder-threads=1
-done
+python3 - <<'EOF'
+import statistics, struct, subprocess
+from pathlib import Path
+
+dog = "codecs/libavif-rs/upstream/libavif/tests/data/dog_exif_extended_xmp_icc.jpg"
+out_dir = Path("/tmp/webp-arm-bench/responsive")
+out_dir.mkdir(parents=True, exist_ok=True)
+sizes = [(320, 427), (480, 640), (800, 1067), (1200, 1600), (1920, 2560), (2880, 3840)]
+
+for method in (0, 4, 6):
+    for w, h in sizes:
+        if method != 4 and w not in (320, 480, 1200):
+            continue
+        out = out_dir / f"dog-{w}x{h}-m{method}.webp"
+        cmd = [
+            "target/release/ferrisma", dog, str(out), str(w), str(h),
+            "--use-rendered-icc", "--webp-quality=75", f"--webp-method={method}",
+            "--transform-threads=1", "--encoder-threads=1",
+        ]
+        reports = []
+        for rep in range(-1, 5):  # 1 warm-up + 5 timed runs
+            res = subprocess.run(cmd, stdout=subprocess.PIPE, text=True, check=True)
+            if rep >= 0:
+                line = next(l for l in res.stdout.splitlines() if l.startswith("report:"))
+                reports.append({k: int(v) for t in line.split()[1:] for k, _, v in [t.partition("=")] if v.isdigit()})
+        data = out.read_bytes()
+        pos, chunks = 12, {}
+        while pos < len(data):
+            cc = data[pos:pos + 4].decode("ascii")
+            sz = struct.unpack_from("<I", data, pos + 4)[0]
+            chunks[cc] = (sz, 8 + sz + (sz % 2))
+            pos += 8 + sz + (sz % 2)
+        med = lambda k: statistics.median(r[k] for r in reports) / 1000.0
+        overhead = chunks["VP8X"][1] + chunks["ICCP"][1]
+        print(
+            f"{w}x{h} m={method} decode={med('decode_us'):.1f}ms xform={med('transform_us'):.1f}ms "
+            f"encode={med('encode_us'):.1f}ms total={med('total_us'):.1f}ms "
+            f"bytes={len(data)} VP8={chunks['VP8 '][1]} ICCP={chunks['ICCP'][0]}B "
+            f"ICCP+VP8X={100 * overhead / len(data):.2f}%"
+        )
+EOF
 ```
