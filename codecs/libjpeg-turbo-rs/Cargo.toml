@@ -1,6 +1,6 @@
 [package]
 name = "ferrisma-libjpeg-turbo"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.93"
 # The translated libjpeg API library is under the IJG License; the SIMD
@@ -22,7 +22,7 @@ name = "jpeg"
 [dependencies]
 # First-party workspace SIMD load/store and CPU feature snapshot helpers
 # (ADR 0003 amendment, #552). Zero third-party dependencies.
-ferrisma-simd = { path = "../../crates/ferrisma-simd", version = "0.4.0" }
+ferrisma-simd = { path = "../../crates/ferrisma-simd", version = "0.5.0" }
 
 [features]
 default = ["simd"]
