@@ -265,8 +265,15 @@ pub(crate) unsafe fn alloc_aligned(sz: usize, align: usize) -> *mut c_void {
     }
     #[cfg(unix)]
     {
+        // POSIX `posix_memalign` requires `align` to be a power of two and a
+        // multiple of `sizeof(void *)`. Validate up front so sanitizer
+        // allocator interceptors (ASan/LSan/TSan/MSan) do not abort on invalid
+        // alignments before libc can return `EINVAL`.
+        if !align.is_power_of_two() || align < core::mem::size_of::<*mut c_void>() {
+            return core::ptr::null_mut();
+        }
         let mut ptr: *mut c_void = core::ptr::null_mut();
-        // SAFETY: caller ensures `align` is a power-of-two multiple of pointer size.
+        // SAFETY: `align` is a power-of-two multiple of `sizeof(void *)`.
         if libc::posix_memalign(&raw mut ptr, align, sz) != 0 {
             return core::ptr::null_mut();
         }
@@ -844,6 +851,13 @@ mod tests {
             assert!(alloc_aligned(64, 0).is_null());
             assert!(alloc_aligned(64, 3).is_null());
             assert!(alloc_aligned(64, 48).is_null());
+
+            // POSIX `posix_memalign` also requires alignment >= `sizeof(void *)`.
+            #[cfg(unix)]
+            {
+                assert!(alloc_aligned(64, 1).is_null());
+                assert!(alloc_aligned(64, core::mem::size_of::<*mut c_void>() / 2).is_null());
+            }
 
             free_aligned(core::ptr::null_mut());
         }
