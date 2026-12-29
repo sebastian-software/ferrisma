@@ -7,12 +7,14 @@ on an Apple M1 Ultra. This closes the native ARM64 measurement and oracle gap
 left open in [single-block-flatness.md](../../codecs/libwebp-rs/docs/single-block-flatness.md)
 and the ARM64 profiling follow-up in issue #744.
 
-- **Bit-exactness:** All 17 tested `(input, quality, method, build, thread)`
-  combinations across two committed photographs produced byte-identical WebP
-  files between C NEON, C scalar, Rust direct (`cli_bench`), Rust fat LTO, and
-  Rust via `ferrisma-libwebp-abi` (`rs_cwebp`). All 20 native AArch64 NEON
-  differential tests (`wp10_dsp`, `wp10_encode`, `wp20_enc`, `wp20_cost`)
-  passed against the `release-simd` C oracle.
+- **Bit-exactness:** Across 17 `(input, quality, method)` settings covering
+  49 `(setting, build, thread)` lane configurations on two committed
+  photographs (339 timed outputs, 388 including warm-ups), every tested build
+  and thread mode produced byte-identical WebP files within each setting. In
+  the release test pass on native AArch64 NEON, all 8 tests that invoke the
+  external `release-simd` C oracle (`wp10_dsp` and `wp10_encode`) and all 12
+  Rust NEON-versus-portable parity tests (`wp10_dsp`, `wp20_enc`, `wp20_cost`)
+  passed, along with the scalar `--no-default-features` single-block test.
 - **Throughput (`q=75, m=4`, 1 thread):** Direct `ferrisma-libwebp`
   (`cli_bench`) takes **1.09×–1.19×** the encode time of C `cwebp` NEON across
   `480×640` through `4032×3024` (**1.10×–1.17×** with fat LTO and
@@ -20,26 +22,30 @@ and the ARM64 profiling follow-up in issue #744.
   `102.8 MiB` at 12 MP). On the 12 MP `dog` photo, the single-threaded ratio
   improved from `1.23×` on [December 4](webp-aarch64-encoder-2026-12-04.md) to
   `1.19×` default (`1.17×` fat LTO).
-- **Single-block flatness (`#758`):** On native M1 Ultra, `IsFlat_I4_x256`
-  dropped from `1,446.6 ns` (C) to `356.1 ns` (NEON), a **4.06×** kernel
-  speedup, and disappeared from the encoder profile (`<5` samples per run).
-- **Remaining hot spots:** Rust is already faster than C NEON in
-  `GetResidualCost` (`251` vs. `302` samples) and `VP8EmitTokens` (`81` vs.
-  `135` samples). The remaining `+17%–19%` gap at `m=4` is concentrated in
-  `quantize_block_neon` / `quantize2_blocks` (`326` vs. `111` samples),
-  uninlined `add4x4_neon` inside `i_transform` (`231` vs. `136`), per-call
-  atomic feature dispatch in `vp8_set_residual_coeffs` (`50` vs. `6`),
-  `f_transform_neon` (`228` vs. `180`), and `collect_histogram` (whose NEON
-  path is `1.20×` slower than scalar C in `dsp_bench`). At `m=6`,
-  `trellis_quantize_block` dominates both encoders (`53.8%` of Rust samples,
-  `1,208` vs. `1,016`).
+- **Single-block flatness (`#758`):** In `dsp_bench` on native M1 Ultra,
+  Rust NEON `IsFlat_I4_x256` runs in `356.1 ns` vs. `1,446.6 ns` for Rust's
+  portable scalar (`_c`) implementation (**4.06×** faster). Because
+  `enc_neon::is_flat` is `#[inline]`, `cli_bench` has no standalone
+  single-block `is_flat` symbol; its time is folded into its callers.
+- **Profiled hot spots:** In `sample` runs on 12 MP `dog` (`m=4`), Rust
+  spends fewer samples than C NEON in `GetResidualCost` (`251` vs. `302`) and
+  in token/bit emission (`81` in `vp8_emit_tokens` vs. `135` in `VP8PutBit` +
+  `Flush`), while spending substantially more samples in
+  `quantize_block_neon` / `quantize2_blocks` (`326` vs. `111`), `i_transform`
+  + out-of-line `add4x4_neon` (`231` vs. `136`), `vp8_set_residual_coeffs`
+  (`50` vs. `6`), and `f_transform_neon` (`228` vs. `180`). Separately,
+  `dsp_bench` shows Rust NEON `VP8CollectHistogram` is `1.20×` slower than
+  Rust's portable scalar (`_c`) implementation (`425.9 ns` vs. `353.9 ns`).
+  At `m=6`, `trellis_quantize_block` accounts for `53.8%` of Rust top-of-stack
+  samples (`1,208` vs. `1,016` in C).
 - **Responsive pipeline & ICC overhead:** In end-to-end `ferrisma` CLI renders
   of `dog` (`q=75, m=4`, 1 thread), encode is `13.4%` of wall time at `320×427`
   (`11.8 / 88.0 ms`) and `61.0%` at `1200×1600` (`143.2 / 234.7 ms`). The
   pinned `3,024`-byte `sRGB2014` `ICCP` chunk plus `18`-byte `VP8X` header
-  (`3,050` bytes total container overhead) represents `10.64%` of a `320×427`
-  `m=4` file, `6.11%` at `480×640`, `1.63%` at `1200×1600`, and `0.45%` at
-  `2880×3840`, consistent with [webp-icc-2026-12-28.md](webp-icc-2026-12-28.md).
+  (`3,050` bytes total container overhead) represents `5.26%–11.30%` of
+  thumbnail (`<=480` px wide) file bytes across methods `0/4/6`
+  (`6.11%–10.64%` at method 4), dropping to `1.63%` at `1200×1600` and `0.45%`
+  at `2880×3840`.
 
 ## Environment and method
 
@@ -54,23 +60,24 @@ and the ARM64 profiling follow-up in issue #744.
 | Runner | [run_interleaved.py](../../scripts/bench/ci-perf/run_interleaved.py), fresh process per sample, alternating forward/reverse order, `LC_ALL=C` |
 | Host load | 1-minute load average `4.4–8.2` across the 20 cores during the benchmark runs |
 
-Two Rust encoder harnesses are reported separately because they measure
-different boundaries:
+Two Rust encoder harnesses are reported separately because they exercise
+different API boundaries:
 
 - **`cli_bench` (direct Rust):** `codecs/libwebp-rs/examples/cli_bench.rs`
-  calls `webp::api::encode::Encoder::encode_to` directly with zero picture copy
-  inside the timer, matching how `ferrisma` invokes `ferrisma-libwebp`. Built
-  in both Cargo's default release profile and with `CARGO_PROFILE_RELEASE_LTO=fat`
-  and `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1`. It encodes at quality 75,
-  method 4.
+  calls `webp::api::encode::Encoder::encode_to` directly, matching how
+  `ferrisma` invokes `ferrisma-libwebp`. Built in both Cargo's default release
+  profile and with `CARGO_PROFILE_RELEASE_LTO=fat` and
+  `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1`. It encodes at quality 75, method 4.
 - **`rs_cwebp` (C ABI consumer build):** Unmodified upstream `cwebp` linked
   against `ferrisma-libwebp-abi` (`build/oracle/release-simd/probes/wp12/cwebp`,
-  default release profile). It runs the exact same CLI flags (`-m 0/4/6`,
-  `-q 75/80`, `-mt`) and `-v` timer as C `cwebp`. Per `abi/src/encode.rs`
-  deviation 1, `WebPEncode` copies `WebPPicture`'s internal YUV block into Rust
-  storage and back on every call, adding `~3.1–3.8 ms/MP` and extra RSS inside
-  the `WebPEncode` timer. Both `cli_bench` and `rs_cwebp` are run side by side
-  at every width for `q=75, m=4` so the ABI copy cost is directly measured.
+  default release profile). It accepts the same CLI flags (`-m 0/4/6`,
+  `-q 75/80`, `-mt`) and uses the same `-v` timer as C `cwebp`. Comparing
+  `rs_cwebp` with `cli_bench` measures the total C-ABI-harness versus
+  direct-Rust difference—including `abi/src/encode.rs` deviation 1 (copying
+  `WebPPicture`'s internal YUV block into Rust storage and back per call), C
+  writer callbacks, and harness differences—rather than isolating picture-copy
+  cost alone. Both `cli_bench` and `rs_cwebp` are run side by side at every
+  width for `q=75, m=4` so the observed harness delta is explicit.
 
 All encoder timers exclude PPM disk read and RGB→YUV import (`cwebp -v`
 "Time to encode picture", 1 ms resolution; `cli_bench` `Instant` around
@@ -99,8 +106,9 @@ SHA-256 `ff5f2d22f158f5eab25c1dd5da475279bbea08677df467a9751eaf1877f02c11`.
 Relative to the December 4 run on the same M1 Ultra (`836.7 / 679 ms = 1.232×`),
 the interleaved Rust/C NEON ratio tightened from `1.232×` to `1.188×` default
 (`1.169×` fat LTO). Fat LTO saved `1.6%` here; `-mt` saved `5.5%` in C and
-`6.8%` in Rust `rs_cwebp`. The `ferrisma-libwebp-abi` picture copy added
-`37.4 ms` (`+4.4%`) and `+52.5 MiB` peak RSS compared with direct `cli_bench`.
+`6.8%` in Rust `rs_cwebp`. Relative to direct `cli_bench`, the `rs_cwebp`
+C-ABI harness was `37.4 ms` (`+4.4%`) slower and `+52.5 MiB` higher in peak
+RSS.
 
 ## Responsive widths, methods, and qualities
 
@@ -113,7 +121,7 @@ decoded with `djpeg -ppm`).
 
 ### Width sweep at default `q=75, m=4` (1 thread, 7 reps after 1 warm-up)
 
-| Input | MP | C NEON | Rust `cli_bench` (ratio) | Rust fat LTO (ratio) | Rust `rs_cwebp` (ABI Δ) | Output bytes | Byte-identical |
+| Input | MP | C NEON | Rust `cli_bench` (ratio) | Rust fat LTO (ratio) | Rust `rs_cwebp` (vs. `cli_bench`) | Output bytes | Byte-identical |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | `dog` 480×640 | 0.31 | 23.0 ms | 25.1 ms (1.092×) | 25.5 ms (1.108×) | 26.0 ms (+0.9 ms) | 46,860 | yes |
 | `dog` 800×1067 | 0.85 | 59.0 ms | 65.5 ms (1.111×) | 65.3 ms (1.106×) | 68.0 ms (+2.5 ms) | 102,822 | yes |
@@ -122,18 +130,21 @@ decoded with `djpeg -ppm`).
 | `flower` 2268×1512 | 3.43 | 201.0 ms | 239.8 ms (1.193×) | 235.6 ms (1.172×) | 253.0 ms (+13.2 ms) | 210,648 | yes |
 | `dog` 4032×3024 | 12.19 | 715.0 ms | 849.6 ms (1.188×) | 836.0 ms (1.169×) | 887.0 ms (+37.4 ms) | 762,896 | yes |
 
-Peak RSS stayed substantially lower for direct `cli_bench` across all larger
-widths (for example `14.4 MiB` vs. `19.2 MiB` at `1200×1600`, `30.6 MiB` vs.
-`43.6 MiB` at `1920×2560`, and `21.8 MiB` vs. `30.4 MiB` on `flower`).
+Peak RSS stayed lower for direct `cli_bench` across all larger widths (for
+example `14.4 MiB` vs. `19.2 MiB` at `1200×1600`, `30.6 MiB` vs. `43.6 MiB` at
+`1920×2560`, and `21.8 MiB` vs. `30.4 MiB` on `flower`). Across these six
+inputs at `q=75, m=4`, `rs_cwebp` ran `+0.9` to `+37.4 ms` (`+3.5%` to `+5.5%`)
+longer than direct `cli_bench`.
 
 ### Method (`m=0/4/6`) and quality (`q=75/80`) sweep (1 thread, `cwebp` vs. `rs_cwebp`)
 
 Seven repetitions after one warm-up (five repetitions for `dog 4032×3024` at
-`m=6`). Because `rs_cwebp` includes the `~3.1–3.8 ms/MP` ABI picture copy, the
-ABI ratio is an upper bound on direct `ferrisma-libwebp` latency—especially at
-`m=0`, where the copy is a larger share of a short encode.
+`m=6`). All rows below compare C `cwebp` against the `rs_cwebp` C-ABI consumer
+build; direct `cli_bench` only supports `q=75, m=4`, so non-default method and
+quality ratios are reported for the `rs_cwebp` harness only and are not
+extrapolated to direct `ferrisma-libwebp`.
 
-| Input | Quality / Method | C NEON (min–max) | Rust `rs_cwebp` (min–max) | ABI ratio | Output bytes | Byte-identical |
+| Input | Quality / Method | C NEON (min–max) | Rust `rs_cwebp` (min–max) | `rs_cwebp` / C | Output bytes | Byte-identical |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | `dog` 480×640 | `q=75, m=0` | 7.0 ms (7–7) | 8.0 ms (8–8) | 1.143× | 54,982 | yes |
 | `dog` 480×640 | `q=75, m=4` | 23.0 ms (23–24) | 26.0 ms (26–27) | 1.130× | 46,860 | yes |
@@ -150,59 +161,70 @@ ABI ratio is an upper bound on direct `ferrisma-libwebp` latency—especially at
 | `dog` 4032×3024 | `q=80, m=4` | 771.0 ms (758–780) | 932.0 ms (912–949) | 1.209× | 1,023,214 | yes |
 | `dog` 4032×3024 | `q=75, m=6` | 1,195.0 ms (1,187–1,200) | 1,436.0 ms (1,434–1,442) | 1.202× | 667,232 | yes |
 
-Quality 80 behaves closely to quality 75 (`1.17×–1.23×` ABI ratio). Notice that
-the direct `ferrisma` CLI `encode_us` at `dog 1200×1600` (which includes
-RGB→YUV import and `ICCP` muxing, with no C ABI copy) was `39.4 ms` at `m=0`,
-`143.2 ms` at `m=4`, and `285.2 ms` at `m=6`—confirming that direct Rust
-`m=6` tracks `~1.17×` C NEON and `m=0` tracks `~1.12×–1.16×` once the ABI copy
-is excluded.
+Quality 80 tracked quality 75 closely (`1.17×–1.23×` in `rs_cwebp`). For
+end-to-end Rust timings at `m=0/4/6`, see the `ferrisma` CLI table below (whose
+`encode_us` includes RGB→YUV import and `ICCP` muxing and therefore is not
+directly comparable to `cwebp -v`'s encode-only timer).
 
 ## Native ARM64 DSP microbenchmarks (`dsp_bench`)
 
-Median of three runs of `target/release/examples/dsp_bench enc_neon cost_neon`
+`dsp_bench` compares Rust's portable scalar (`_c`) translations against Rust
+NEON inside the same binary (not against the upstream C library). Values are
+the median of three runs of `target/release/examples/dsp_bench enc_neon cost_neon`
 (each run itself takes the median of 9 measurements of 2,000 calls):
 
-| Module | Kernel | Rust scalar (`_c`) | Rust NEON | Speedup |
+| Module | Kernel | Rust portable (`_c`) | Rust NEON | NEON vs. Rust portable |
 | --- | --- | ---: | ---: | ---: |
-| `quant` | `IsFlat_I4_x256` (#758) | 1,446.6 ns | 356.1 ns | 4.06× |
-| `quant` | `IsFlat` (16 blocks) | 96.5 ns | 18.5 ns | 5.22× |
-| `cost` | `VP8SetResidualCoeffs` | 4.0 ns | 3.6 ns | 1.11× |
-| `cost` | `VP8GetResidualCost` | 19.7 ns | 15.0 ns | 1.31× |
-| `enc` | `VP8ITransform` | 41.7 ns | 13.1 ns | 3.18× |
-| `enc` | `VP8FTransform` | 19.6 ns | 7.8 ns | 2.51× |
-| `enc` | `VP8FTransformWHT` | 11.9 ns | 7.3 ns | 1.63× |
-| `enc` | `VP8EncQuantizeBlock` | 21.1 ns | 5.3 ns | 3.98× |
-| `enc` | `VP8EncQuantize2Blocks` | 10.9 ns | 9.2 ns | 1.18× |
-| `enc` | `VP8TDisto4x4` | 18.3 ns | 7.2 ns | 2.54× |
-| `enc` | `VP8TDisto16x16` | 277.1 ns | 95.2 ns | 2.91× |
-| `enc` | `VP8CollectHistogram` | 353.9 ns | 425.9 ns | **0.83×** |
+| `quant` | `IsFlat_I4_x256` (#758) | 1,446.6 ns | 356.1 ns | 4.06× faster |
+| `quant` | `IsFlat` (16 blocks) | 96.5 ns | 18.5 ns | 5.22× faster |
+| `cost` | `VP8SetResidualCoeffs` | 4.0 ns | 3.6 ns | 1.11× faster |
+| `cost` | `VP8GetResidualCost` | 19.7 ns | 15.0 ns | 1.31× faster |
+| `enc` | `VP8ITransform` | 41.7 ns | 13.1 ns | 3.18× faster |
+| `enc` | `VP8FTransform` | 19.6 ns | 7.8 ns | 2.51× faster |
+| `enc` | `VP8FTransformWHT` | 11.9 ns | 7.3 ns | 1.63× faster |
+| `enc` | `VP8EncQuantizeBlock` | 21.1 ns | 5.3 ns | 3.98× faster |
+| `enc` | `VP8EncQuantize2Blocks` | 10.9 ns | 9.2 ns | 1.18× faster |
+| `enc` | `VP8TDisto4x4` | 18.3 ns | 7.2 ns | 2.54× faster |
+| `enc` | `VP8TDisto16x16` | 277.1 ns | 95.2 ns | 2.91× faster |
+| `enc` | `VP8CollectHistogram` | 353.9 ns | 425.9 ns | **1.20× slower** |
 
-Every NEON encoder kernel beats its scalar Rust counterpart except
-`VP8CollectHistogram`, where the NEON translation is `1.20×` slower than scalar
-C (`395.8–429.6 ns` vs. `333.1–379.6 ns`).
+Every measured Rust NEON encoder kernel beats its Rust portable scalar
+counterpart except `VP8CollectHistogram`, where Rust NEON (`395.8–429.6 ns`)
+is `1.20×` slower than Rust's portable `collect_histogram_c` (`333.1–379.6 ns`).
 
 ## Hot-spot profile (`sample` and AArch64 disassembly)
 
 Collected on `dog 4032×3024` (`q=75`) with macOS `/usr/bin/sample` at a 1 ms
-interval, summed across repeated runs so each column has 1,500–2,300
-top-of-stack samples (`>=5` samples/run threshold, demangled with `rustfilt`).
+interval, summed across repeated runs and demangled with `rustfilt`.
+
+Two caveats apply when reading top-of-stack counts across C and Rust binaries:
+
+1. `sample`'s `Sort by top of stack` section omits symbols with fewer than 5
+   samples in an individual run, so low-count functions drop out of the summed
+   totals.
+2. Inlining shifts self-time between callees and callers across compilers and
+   LTO settings. In particular, Clang inlines `Add4x4_NEON` into
+   `ITransform_NEON` and `ReconstructIntra4` into `VP8Decimate`, and in Rust's
+   `cli_bench`, `enc_neon::is_flat` is `#[inline]` so `nm` shows no standalone
+   single-block `is_flat` symbol (only `webp::dsp::quant::is_flat_source16`).
+   Sample counts below therefore show where CPU time concentrates rather than
+   isolated per-function speedups.
 
 ### Method 4 self-time comparison (3 runs summed per binary)
 
-| Functional area | C NEON (`cwebp`) | Rust NEON (`cli_bench`) | Rust vs. C |
+| Functional area | C NEON (`cwebp`) | Rust NEON (`cli_bench`) | Sample delta |
 | --- | ---: | ---: | --- |
-| `VP8Decimate` + `Reconstruct*` (self) | 301 (20.1%) | 449 (22.6%) | +148 samples |
-| `QuantizeBlock` + `Quantize2Blocks` | 111 (7.4%) | 326 (16.4%) | **+215 samples (2.94×)** |
-| `GetResidualCost` | 302 (20.2%) | 251 (12.6%) | **−51 samples (Rust faster)** |
-| `FTransform` | 180 (12.0%) | 228 (11.5%) | +48 samples |
-| `ITransform` (+ `add4x4_neon`) | 136 (9.1%) | 231 (11.6%) | **+95 samples (1.70×)** |
-| `Disto4x4` + `Disto16x16` | 126 (8.4%) | 164 (8.3%) | +38 samples |
-| `VP8EmitTokens` / `VP8PutBit` + `Flush` | 135 (9.0%) | 81 (4.1%) | **−54 samples (Rust faster)** |
-| `VP8RecordCoeffTokens` | 70 (4.7%) | 60 (3.0%) | −10 samples (Rust faster) |
-| `CollectHistogram` | 41 (2.7%) | 53 (2.7%) | +12 samples |
-| `SetResidualCoeffs` | 6 (0.4%) | 50 (2.5%) | **+44 samples (8.3×)** |
-| `IsFlat` (single-block intra4, #758) | <5 | <5 | off profile |
-| Total top-of-stack samples (`>=5`/run) | 1,495 | 1,987 | — |
+| `VP8Decimate` + `Reconstruct*` (self) | 301 (20.1%) | 449 (22.6%) | +148 |
+| `QuantizeBlock` + `Quantize2Blocks` | 111 (7.4%) | 326 (16.4%) | +215 |
+| `GetResidualCost` | 302 (20.2%) | 251 (12.6%) | −51 |
+| `FTransform` | 180 (12.0%) | 228 (11.5%) | +48 |
+| `ITransform` (+ `add4x4_neon`) | 136 (9.1%) | 231 (11.6%) | +95 |
+| `Disto4x4` + `Disto16x16` | 126 (8.4%) | 164 (8.3%) | +38 |
+| `VP8EmitTokens` / `VP8PutBit` + `Flush` | 135 (9.0%) | 81 (4.1%) | −54 |
+| `VP8RecordCoeffTokens` | 70 (4.7%) | 60 (3.0%) | −10 |
+| `CollectHistogram` | 41 (2.7%) | 53 (2.7%) | +12 |
+| `SetResidualCoeffs` | 6 (0.4%) | 50 (2.5%) | +44 |
+| Summed top-of-stack samples (`>=5`/run) | 1,495 | 1,987 | — |
 
 With fat LTO (`cli_bench`, 3 runs, `1,845` total samples), `quantize_block_neon`,
 `f_transform_neon`, `i_transform`, and `disto4x4` inline into `vp8_decimate`
@@ -214,55 +236,67 @@ time while leaving `vp8_get_residual_cost` (`306`), `vp8_collect_histogram`
 
 - **Method 6** (2 runs summed; `1,857` C samples vs. `2,247` Rust `rs_cwebp`
   samples): `TrellisQuantizeBlock` accounts for `1,016` samples (`54.7%`) in C
-  and `1,208` samples (`53.8%`) in Rust (`+192` samples, `1.19×`). Secondary
-  gaps match method 4: `collect_histogram` (`99` vs. `35`), `i_transform` +
-  `add4x4_neon` (`133` vs. `103`), `disto4x4` (`75` vs. `45`), and
-  `vp8_set_residual_coeffs` (`24` vs. `<5`).
+  and `1,208` samples (`53.8%`) in Rust (`+192` samples). Secondary gaps match
+  method 4: `collect_histogram` (`99` vs. `35`), `i_transform` + `add4x4_neon`
+  (`133` vs. `103`), `disto4x4` (`75` vs. `45`), and `vp8_set_residual_coeffs`
+  (`24` vs. `<5`).
 - **Method 0** (5 runs summed; `325` C samples vs. `445` Rust `rs_cwebp`
-  samples): bit emission (`VP8PutBit` + `PutCoeffs` + `VP8PutBitUniform` = `304`
-  in C vs. `put_coeffs` = `284` in Rust) is slightly faster in Rust, while
-  inclusive `vp8_decimate` is `196` vs. `83` samples (`f_transform_neon` 44,
-  `quantize2_blocks` 41, `i_transform` 18, `true_motion` 15, `collect_histogram`
-  15).
+  samples): bit emission counts (`VP8PutBit` + `PutCoeffs` + `VP8PutBitUniform`
+  = `304` in C vs. `put_coeffs` = `284` in Rust, which inlines `vp8_put_bit`)
+  are slightly lower in Rust, while inclusive `vp8_decimate` samples are `196`
+  vs. `83` (`f_transform_neon` 44, `quantize2_blocks` 41, `i_transform` 18,
+  `true_motion` 15, `collect_histogram` 15).
 
 ### Concrete code-level causes (follow-up targets; no codec changes in this PR)
 
-Inspecting the generated AArch64 assembly (`objdump -d`) and Rust sources
-explains the four largest ARM64 gaps:
+Inspecting the generated AArch64 disassembly (`objdump -d`) and Rust sources
+identifies five concrete follow-up targets:
 
-1. **`quantize_block_neon` (`codecs/libwebp-rs/src/dsp/enc_neon.rs:928`):**
-   Clang compiles C's `_QuantizeBlock_NEON` into a 45-instruction leaf function
-   with paired stores (`stp d0, d1`) and a 6-instruction register-only nonzero
-   check (`3 × orr.8b` + `fmov` + `cmp` + `cset`). Rust emits ~88 instructions
-   on the hot path, saves/restores `x29/x30`, checks slice lengths 6 separate
-   times (`input` at 7 and 15; `out` at 3, 7, 11, and 15), and compiles the
-   four `out[..].iter().any(|&v| v != 0)` loops into four `umov.h` NEON→GP
-   transfers, three `ext.8b`, three `fmov`, five `ccmp`, and a branch. Hoisting
-   `input[..16]` and `out[..16]` and computing nonzero in NEON registers
-   (`vorrq_u16` + `vmaxvq_u16`) is the highest-leverage bit-exact target for
-   method 4.
+1. **`quantize_block_neon` (`codecs/libwebp-rs/src/dsp/enc_neon.rs:955`):**
+   Clang compiles C's `_QuantizeBlock_NEON` into a 53-instruction leaf function
+   with paired `stp d0, d1` stores and a 6-instruction register-only nonzero
+   check (`3 × orr.8b` + `fmov` + `cmp` + `cset`). Rust emits 87–91
+   instructions on the non-panicking return paths (93 instructions before the
+   cold panic blocks), saves/restores `x29/x30`, checks slice lengths 6
+   separate times (`input` at 7 and 15; `out` at 3, 7, 11, and 15), and lowers
+   the four `out[..].iter().any(|&v| v != 0)` loops into four `umov.h`
+   NEON→GP transfers, three `ext.8b`, three `fmov`, five `ccmp`, and a branch.
+   Hoisting `input[..16]` and `out[..16]` and computing nonzero in NEON
+   registers (`vorrq_u16` + `vmaxvq_u16`) is the highest-leverage bit-exact
+   target for method 4.
 2. **`add4x4_neon` (`codecs/libwebp-rs/src/dsp/enc_neon.rs:242`):**
    C declares `Add4x4_NEON` `static WEBP_INLINE`. In Rust it is neither
    `#[inline]` nor length-hoisted, so it stays out of line even under fat LTO
-   (`78` samples) and performs 8 separate slice bounds checks (`4` on `ref_`,
-   `4` on `dst`) per 4×4 block.
-3. **`vp8_set_residual_coeffs` (`codecs/libwebp-rs/src/dsp/cost.rs:384`):**
-   Every call executes a 6-register callee-save prologue (`stp x22,x21; x20,x19;
-   x29,x30`) and an `ldapr` acquire load plus token check inside
-   `cpu::features().query_neon` before branching to a 7-instruction NEON body
-   (`3.6 ns`). Caching the dispatch flag per encoder or outlining the cold
-   `refresh_features` path removes this overhead from both `vp8_set_residual_coeffs`
-   and `vp8_get_residual_cost`.
+   (`78` samples) and performs 12 slice bounds checks per 4×4 block inside its
+   46-instruction hot body: 5 checks on `ref_` (`#3`, `#63`, `#67`, `#95`,
+   `#99`) and 7 checks on `dst` (`#3`, `#31`, `#35`, `#63`, `#67`, `#95`,
+   `#99`). Marking it `#[inline]` and hoisting a single slice check per buffer
+   removes both the call overhead and the redundant checks.
+3. **`vp8_set_residual_coeffs` (`codecs/libwebp-rs/src/dsp/cost.rs:380`, and
+   `vp8_get_residual_cost` at `cost.rs:359`):**
+   Although `cpu::refresh_features` (`codecs/libwebp-rs/src/dsp/cpu.rs:495–497`)
+   is already `#[cold]` and `#[inline(never)]`, every call to
+   `vp8_set_residual_coeffs` still executes a 6-register callee-save prologue
+   (`stp x22,x21; x20,x19; x29,x30`) and an `ldapr` acquire load plus token
+   check inside `cpu::features().query_neon` before branching to a
+   7-instruction NEON body (`3.6 ns` in `dsp_bench`). Caching the selected
+   dispatch choice per encoder (instead of re-querying atomics per 4×4 block)
+   removes this overhead from both `vp8_set_residual_coeffs` and
+   `vp8_get_residual_cost`.
 4. **`collect_histogram_neon` (`codecs/libwebp-rs/src/dsp/enc_neon.rs:757`):**
-   Stores the 16 clamped `u16` bins to the stack (`vst1q_s16`) and immediately
-   reloads them in a scalar loop (`for &bin in &out { distribution[bin as usize] += 1; }`),
-   causing store-to-load forwarding stalls and 16 bounds checks per 4×4 block
-   because LLVM does not prove `bin <= 31` across `vminq_u16`. Masking
-   `usize::from(bin as u16) & 31` (or avoiding the NEON round-trip) addresses
-   the `1.20×` regression vs. scalar C.
+   LLVM eliminates both the intermediate `[i16; 16]` stack array and any
+   per-bin bounds checks on `distribution`, so the disassembly contains no
+   intermediate stack round-trip or histogram bounds checks. Instead, each
+   4×4 block performs 4 slice length checks on `ref_` and `pred` (plus a scan
+   index check), runs the inlined `f_transform_neon`, and executes 16
+   sequential `umov.h` NEON→GP lane extractions interleaved with scalar
+   `ldr / add #1 / str` histogram increments on the stack. In `dsp_bench`,
+   this NEON path is `1.20×` slower than Rust's portable `collect_histogram_c`
+   (`425.9 ns` vs. `353.9 ns`), and in `sample` it takes `53` vs. `41` samples
+   at `m=4` (`99` vs. `35` at `m=6`).
 5. **`trellis_quantize_block` (`codecs/libwebp-rs/src/enc/quant_enc.rs`):**
-   Accounts for over half of `m=6` runtime (`1,208` vs. `1,016` samples); any
-   `m=6`-specific tuning starts there.
+   Accounts for over half of `m=6` top-of-stack samples (`1,208` vs. `1,016`
+   in C); any `m=6`-specific tuning starts there.
 
 ## End-to-end responsive pipeline and small-output ICC overhead
 
@@ -289,20 +323,25 @@ pinned `3,024`-byte `sRGB2014` `ICCP` chunk (`3,032` bytes framed) plus the
 
 Two practical takeaways for responsive delivery (#744):
 
-- For thumbnails (`<=480` px wide), single-threaded JPEG decode + resize (`~75 ms`)
-  outweighs WebP `m=4` encode (`11.8–24.7 ms`), whereas `ICCP+VP8X` accounts
-  for `6.1%–11.3%` of file bytes (matching the `7.11%` 3-photo compact-v4
-  savings recorded in [webp-icc-2026-12-28.md](webp-icc-2026-12-28.md), which
-  retained `sRGB2014` because compact profiles shifted 2.15% of Display P3
-  pixels by 1 code value in LittleCMS).
+- For thumbnails (`<=480` px wide), single-threaded JPEG decode + resize
+  (`~75 ms`) outweighs WebP `m=4` encode (`11.8–24.7 ms`), whereas total
+  `ICCP+VP8X` container overhead (`3,050` bytes) is `5.26%–11.30%` of file
+  bytes across methods `0/4/6` (`6.11%–10.64%` for method 4 alone). Replacing
+  the `3,024`-byte `sRGB2014` payload with the `480`-byte compact sRGB v4
+  fixture (`2,544` bytes saved) would trim `5.10%` on `dog 480×640` at `m=4`
+  (a separate metric from total `ICCP+VP8X` share; [webp-icc-2026-12-28.md](webp-icc-2026-12-28.md)
+  measured `7.11%` aggregate compact-v4 savings across three 480-px-wide
+  photos and retained `sRGB2014` because compact profiles shifted 2.15% of
+  Display P3 pixels by 1 code value in LittleCMS).
 - From `1200` px upward, WebP encode is `61%–85%` of total single-threaded
   pipeline time at `m=4`. Dropping from `m=4` to `m=0` at `1200×1600` cuts
   encode time by `3.6×` (`143.2 → 39.4 ms`) and total wall time by `44.6%`
-  (`234.7 → 130.1 ms`), at a `+24.3%` file-size cost (`187,300 → 232,754` bytes).
+  (`234.7 → 130.1 ms`), at a `+24.3%` file-size cost (`187,300 → 232,754`
+  bytes).
 
 ## Native ARM64 correctness checks
 
-All native AArch64 NEON tests passed against the pinned `release-simd` oracle:
+All native AArch64 tests passed:
 
 ```sh
 cargo test --locked -p ferrisma-libwebp --no-default-features --test wp10_dsp single_block
@@ -312,9 +351,16 @@ LIBWEBP_ORACLE_DIR="$PWD/codecs/libwebp-rs/build/oracle/release-simd" \
     --test wp10_dsp --test wp10_encode --test wp20_enc --test wp20_cost
 ```
 
-Results: `1/1` scalar single-block test passed; `2/2` `wp10_dsp`, `7/7`
-`wp10_encode`, `10/10` `wp20_enc`, and `1/1` `wp20_cost` release-simd NEON
-tests passed (`20/20`).
+Breakdown of the 20 release tests:
+
+- **8 external C oracle tests (`release-simd`, `LIBWEBP_SIMD_LEVEL=neon`):**
+  `1/1` `wp10_dsp::encoder_dsp_matches_the_c_functions` and `7/7`
+  `wp10_encode` tests passed.
+- **12 Rust NEON-versus-portable parity tests:** `1/1`
+  `wp10_dsp::single_block_flatness_matches_scalar`, `10/10` `wp20_enc`, and
+  `1/1` `wp20_cost` tests passed.
+- **1 scalar single-block test (`--no-default-features`):** `1/1`
+  `wp10_dsp::single_block_flatness_matches_scalar` passed.
 
 ## Reproduce
 
@@ -367,17 +413,163 @@ Input PPM SHA-256 digests:
 - `dog-4032x3024.ppm`: `35061de922fa21565b3f21d7d7ba413a2d9fb8e00b780fcc3da63e4b9a2b9aa7`
 - `flower.ppm`: `cda5c6be7c8ea0251c6ea2bcf540d663b71f60d2a49af9b6c53ca61c5d51c4cc`
 
-3. Run `dsp_bench`, interleaved encoder comparisons (via
-   `LC_ALL=C python3 -I scripts/bench/ci-perf/run_interleaved.py`), and `sample`
-   profiles:
+3. Run `dsp_bench` (three runs; take the per-row median):
 
 ```sh
-target/release/examples/dsp_bench enc_neon cost_neon
-LC_ALL=C codecs/libwebp-rs/build/oracle/release-simd/libwebp/cwebp -v -q 75 -m 4 \
-  target/bench-inputs/dog-4032x3024.ppm -o /tmp/c.webp
-LC_ALL=C codecs/libwebp-rs/build/oracle/release-simd/probes/wp12/cwebp -v -q 75 -m 4 \
-  target/bench-inputs/dog-4032x3024.ppm -o /tmp/rs-abi.webp
-target/release/examples/cli_bench encode \
-  target/bench-inputs/dog-4032x3024.ppm /tmp/rs-cli.webp lossy
-cmp /tmp/c.webp /tmp/rs-abi.webp && cmp /tmp/c.webp /tmp/rs-cli.webp
+for i in 1 2 3; do
+  target/release/examples/dsp_bench enc_neon cost_neon
+done
+```
+
+4. Run interleaved encoder comparisons with [run_interleaved.py](../../scripts/bench/ci-perf/run_interleaved.py).
+   Because `cwebp -v` writes `"Time to encode picture:"` to stderr while
+   `run_interleaved.py` parses `elapsed_ms=` from stdout, wrap `cwebp` and
+   `rs_cwebp` with the same `exec` + `awk` adapter used in
+   [codec_webp.sh](../../scripts/bench/ci-perf/codec_webp.sh#L165) (and set
+   `LC_ALL=C` so `awk` formats decimal points under non-English locales):
+
+```sh
+mkdir -p /tmp/webp-arm-bench
+cat >/tmp/webp-arm-bench/plan-dog-full.json <<'EOF'
+{
+  "reps": 7,
+  "warmups": 1,
+  "group": "dog-4032x3024-q75-m4",
+  "candidates": [
+    {
+      "id": "c-scalar:t1",
+      "cmd": [
+        "bash", "-c",
+        "exec \"$0\" \"$@\" -v 2> >(awk '/^Time to (de|en)code picture:/ { t = $5; sub(/s$/, \"\", t); printf \"elapsed_ms=%.3f\\n\", t * 1000; next } { print > \"/dev/stderr\" }')",
+        "target/bench-c-scalar/cwebp", "-q", "75", "-m", "4",
+        "target/bench-inputs/dog-4032x3024.ppm", "-o", "/tmp/webp-arm-bench/c-scalar.webp"
+      ],
+      "env": {"LC_ALL": "C"},
+      "output": "/tmp/webp-arm-bench/c-scalar.webp"
+    },
+    {
+      "id": "c-neon:t1",
+      "cmd": [
+        "bash", "-c",
+        "exec \"$0\" \"$@\" -v 2> >(awk '/^Time to (de|en)code picture:/ { t = $5; sub(/s$/, \"\", t); printf \"elapsed_ms=%.3f\\n\", t * 1000; next } { print > \"/dev/stderr\" }')",
+        "codecs/libwebp-rs/build/oracle/release-simd/libwebp/cwebp", "-q", "75", "-m", "4",
+        "target/bench-inputs/dog-4032x3024.ppm", "-o", "/tmp/webp-arm-bench/c-neon.webp"
+      ],
+      "env": {"LC_ALL": "C"},
+      "output": "/tmp/webp-arm-bench/c-neon.webp"
+    },
+    {
+      "id": "c-neon:t2",
+      "cmd": [
+        "bash", "-c",
+        "exec \"$0\" \"$@\" -v 2> >(awk '/^Time to (de|en)code picture:/ { t = $5; sub(/s$/, \"\", t); printf \"elapsed_ms=%.3f\\n\", t * 1000; next } { print > \"/dev/stderr\" }')",
+        "codecs/libwebp-rs/build/oracle/release-simd/libwebp/cwebp", "-q", "75", "-m", "4", "-mt",
+        "target/bench-inputs/dog-4032x3024.ppm", "-o", "/tmp/webp-arm-bench/c-neon-mt.webp"
+      ],
+      "env": {"LC_ALL": "C"},
+      "output": "/tmp/webp-arm-bench/c-neon-mt.webp"
+    },
+    {
+      "id": "rust-cli:t1",
+      "cmd": [
+        "target/release/examples/cli_bench", "encode",
+        "target/bench-inputs/dog-4032x3024.ppm", "/tmp/webp-arm-bench/rust-cli.webp", "lossy"
+      ],
+      "env": {"LC_ALL": "C"},
+      "output": "/tmp/webp-arm-bench/rust-cli.webp"
+    },
+    {
+      "id": "rust-cli-lto:t1",
+      "cmd": [
+        "target/bench-lto/release/examples/cli_bench", "encode",
+        "target/bench-inputs/dog-4032x3024.ppm", "/tmp/webp-arm-bench/rust-cli-lto.webp", "lossy"
+      ],
+      "env": {"LC_ALL": "C"},
+      "output": "/tmp/webp-arm-bench/rust-cli-lto.webp"
+    },
+    {
+      "id": "rust-abi:t1",
+      "cmd": [
+        "bash", "-c",
+        "exec \"$0\" \"$@\" -v 2> >(awk '/^Time to (de|en)code picture:/ { t = $5; sub(/s$/, \"\", t); printf \"elapsed_ms=%.3f\\n\", t * 1000; next } { print > \"/dev/stderr\" }')",
+        "codecs/libwebp-rs/build/oracle/release-simd/probes/wp12/cwebp", "-q", "75", "-m", "4",
+        "target/bench-inputs/dog-4032x3024.ppm", "-o", "/tmp/webp-arm-bench/rust-abi.webp"
+      ],
+      "env": {"LC_ALL": "C"},
+      "output": "/tmp/webp-arm-bench/rust-abi.webp"
+    },
+    {
+      "id": "rust-abi:t2",
+      "cmd": [
+        "bash", "-c",
+        "exec \"$0\" \"$@\" -v 2> >(awk '/^Time to (de|en)code picture:/ { t = $5; sub(/s$/, \"\", t); printf \"elapsed_ms=%.3f\\n\", t * 1000; next } { print > \"/dev/stderr\" }')",
+        "codecs/libwebp-rs/build/oracle/release-simd/probes/wp12/cwebp", "-q", "75", "-m", "4", "-mt",
+        "target/bench-inputs/dog-4032x3024.ppm", "-o", "/tmp/webp-arm-bench/rust-abi-mt.webp"
+      ],
+      "env": {"LC_ALL": "C"},
+      "output": "/tmp/webp-arm-bench/rust-abi-mt.webp"
+    }
+  ]
+}
+EOF
+LC_ALL=C python3 -I scripts/bench/ci-perf/run_interleaved.py \
+  /tmp/webp-arm-bench/plan-dog-full.json \
+  /tmp/webp-arm-bench/result-dog-full.json
+```
+
+Use the same plan structure for the other 16 `(input, quality, method)`
+settings (2-lane `c-neon:t1` + `rust-abi:t1` for `m=0`, `m=6`, and `q=80`;
+4-lane adding `rust-cli:t1` and `rust-cli-lto:t1` for `q=75, m=4`; `reps=5` for
+`dog-4032x3024` at `m=6`). `run_interleaved.py` records each lane's output
+SHA-256 and byte length in the result JSON.
+
+5. Collect and aggregate macOS `sample` profiles (1 ms interval, `rustfilt`
+   demangling, summing `Sort by top of stack` lines across repeated runs: 3
+   runs for `m=4`, 2 runs for `m=6`, 5 runs for `m=0`):
+
+```sh
+profile_runs() { # name runs cmd...
+  local name=$1 runs=$2; shift 2
+  for ((i = 0; i < runs; i++)); do
+    "$@" >/dev/null 2>&1 &
+    local pid=$!
+    sample "$pid" 15 1 -mayDie -file "/tmp/webp-arm-bench/${name}-${i}-raw.txt" >/dev/null 2>&1 || true
+    wait "$pid"
+    rustfilt < "/tmp/webp-arm-bench/${name}-${i}-raw.txt" > "/tmp/webp-arm-bench/${name}-${i}.txt"
+  done
+  awk '
+    /^Sort by top of stack/ { f = 1; next }
+    /^Binary Images:/ || /^$/ { f = 0 }
+    f && /\(in / {
+      n = $NF; sub(/[[:space:]]+\(in [^)]+\)[[:space:]]+[0-9]+[[:space:]]*$/, ""); sub(/^[[:space:]]+/, "");
+      cnt[$0] += n
+    }
+    END { for (k in cnt) printf "%5d  %s\n", cnt[k], k }
+  ' /tmp/webp-arm-bench/${name}-[0-9].txt | sort -rn | head -n 25
+}
+
+profile_runs c-neon-m4 3 codecs/libwebp-rs/build/oracle/release-simd/libwebp/cwebp \
+  -q 75 -m 4 target/bench-inputs/dog-4032x3024.ppm -o /tmp/webp-arm-bench/p.webp
+profile_runs rust-cli-m4 3 target/release/examples/cli_bench \
+  encode target/bench-inputs/dog-4032x3024.ppm /tmp/webp-arm-bench/p.webp lossy
+profile_runs rust-cli-lto-m4 3 target/bench-lto/release/examples/cli_bench \
+  encode target/bench-inputs/dog-4032x3024.ppm /tmp/webp-arm-bench/p.webp lossy
+profile_runs c-neon-m6 2 codecs/libwebp-rs/build/oracle/release-simd/libwebp/cwebp \
+  -q 75 -m 6 target/bench-inputs/dog-4032x3024.ppm -o /tmp/webp-arm-bench/p.webp
+profile_runs rust-abi-m6 2 codecs/libwebp-rs/build/oracle/release-simd/probes/wp12/cwebp \
+  -q 75 -m 6 target/bench-inputs/dog-4032x3024.ppm -o /tmp/webp-arm-bench/p.webp
+```
+
+6. Reproduce the `ferrisma` CLI responsive stage timings and RIFF/ICCP byte
+   breakdown (1 warm-up + 5 runs per `(width, method)`):
+
+```sh
+for pair in 320:427 480:640 800:1067 1200:1600 1920:2560 2880:3840; do
+  w=${pair%:*}; h=${pair#*:}
+  target/release/ferrisma \
+    codecs/libavif-rs/upstream/libavif/tests/data/dog_exif_extended_xmp_icc.jpg \
+    "/tmp/webp-arm-bench/dog-${w}x${h}-m4.webp" "$w" "$h" \
+    --use-rendered-icc --webp-quality=75 --webp-method=4 \
+    --transform-threads=1 --encoder-threads=1
+done
 ```
