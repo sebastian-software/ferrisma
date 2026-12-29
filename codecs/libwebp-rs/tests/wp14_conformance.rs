@@ -65,12 +65,12 @@ fn anim_dump_tool(oracle: &Oracle) -> PathBuf {
 }
 
 /// Runs the C oracle's `anim_dump` with `args` in an empty directory `cwd`,
-/// returning `(exit_code, stderr, written_files)`.
+/// returning `(exit_code, stdout, stderr, written_files)`.
 fn run_oracle_anim_dump(
     tool: &Path,
     cwd: &Path,
     args: &[&str],
-) -> (Option<i32>, String, BTreeMap<String, Vec<u8>>) {
+) -> (Option<i32>, String, String, BTreeMap<String, Vec<u8>>) {
     std::fs::create_dir_all(cwd).unwrap();
     for entry in std::fs::read_dir(cwd).unwrap() {
         let _ = std::fs::remove_file(entry.unwrap().path());
@@ -89,23 +89,44 @@ fn run_oracle_anim_dump(
     }
     (
         output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
         String::from_utf8_lossy(&output.stderr).into_owned(),
         files,
     )
 }
 
-/// Decodes all frames of `bytes` with `AnimationDecoder` in RGBA mode and
-/// canonicalizes transparent pixels (`CleanupTransparentPixels` in `anim_util.c`).
-fn rust_decode_anim_rgba(bytes: &[u8]) -> Option<Vec<(usize, usize, Vec<u8>)>> {
+/// Decodes all frames of `path` with `AnimationDecoder` in RGBA mode,
+/// canonicalizes transparent pixels (`CleanupTransparentPixels` in
+/// `anim_util.c`), and appends exact `anim_util.c` diagnostics to `stderr`.
+fn rust_read_animated_image(
+    path: &str,
+    stderr: &mut String,
+) -> Option<Vec<(usize, usize, Vec<u8>)>> {
+    let Ok(bytes) = std::fs::read(path) else {
+        writeln!(stderr, "Error reading file: {path}").unwrap();
+        return None;
+    };
+    if !webp::dec::webp_dec::webp_get_info(&bytes, None, None) {
+        writeln!(
+            stderr,
+            "Unknown file type: {path}. Supported file types are WebP and GIF"
+        )
+        .unwrap();
+        return None;
+    }
     let options = AnimationOptions {
         mode: AnimationMode::Rgba,
         multithreaded: false,
     };
-    let mut dec = AnimationDecoder::new(bytes, options).ok()?;
+    let Ok(mut dec) = AnimationDecoder::new(&bytes, options) else {
+        writeln!(stderr, "Error parsing image: {path}").unwrap();
+        return None;
+    };
     let info = dec.info();
     let w = info.canvas_width as usize;
     let h = info.canvas_height as usize;
     let mut frames = Vec::new();
+    let mut frame_index = 0u32;
     while dec.has_more_frames() {
         match dec.next_frame() {
             Ok(Some(frame)) => {
@@ -118,12 +139,125 @@ fn rust_decode_anim_rgba(bytes: &[u8]) -> Option<Vec<(usize, usize, Vec<u8>)>> {
                     }
                 }
                 frames.push((w, h, rgba));
+                frame_index += 1;
             }
             Ok(None) => break,
-            Err(_) => return None,
+            Err(_) => {
+                writeln!(stderr, "Error decoding frame #{frame_index}").unwrap();
+                return None;
+            }
         }
     }
     Some(frames)
+}
+
+type PngFrames = Vec<(String, usize, usize, Vec<u8>)>;
+
+/// Pure-Rust implementation of `examples/anim_dump.c` built on
+/// `ferrisma-libwebp`. Returns `(exit_code, stdout, stderr, written_files, png_frames)`
+/// where `written_files` holds exact PAM/TIFF bytes and `png_frames` holds
+/// `(filename, width, height, rgba)` when saving as PNG.
+fn rust_anim_dump(args: &[&str]) -> (i32, String, String, BTreeMap<String, Vec<u8>>, PngFrames) {
+    const HELP: &str = concat!(
+        "Usage: anim_dump [options] files...\n\n",
+        "Options:\n",
+        "  -folder <string> .... dump folder (default: '.')\n",
+        "  -prefix <string> .... prefix for dumped frames (default: 'dump_')\n",
+        "  -tiff ............... save frames as TIFF\n",
+        "  -pam ................ save frames as PAM\n",
+        "  -h .................. this help\n",
+        "  -version ............ print version number and exit\n",
+    );
+
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    let mut files = BTreeMap::new();
+    let mut png_frames = Vec::new();
+
+    if args.is_empty() {
+        stdout.push_str(HELP);
+        return (1, stdout, stderr, files, png_frames);
+    }
+
+    let mut dump_folder = ".";
+    let mut prefix = "dump_";
+    let mut suffix = "png";
+    let mut error = false;
+    let mut i = 0;
+    while !error && i < args.len() {
+        match args[i] {
+            "-folder" => {
+                if i + 1 == args.len() {
+                    writeln!(stderr, "missing argument after option '{}'", args[i]).unwrap();
+                    error = true;
+                    break;
+                }
+                i += 1;
+                dump_folder = args[i];
+            }
+            "-prefix" => {
+                if i + 1 == args.len() {
+                    writeln!(stderr, "missing argument after option '{}'", args[i]).unwrap();
+                    error = true;
+                    break;
+                }
+                i += 1;
+                prefix = args[i];
+            }
+            "-tiff" => suffix = "tiff",
+            "-pam" => suffix = "pam",
+            "-h" | "-help" => {
+                stdout.push_str(HELP);
+                return (0, stdout, stderr, files, png_frames);
+            }
+            "-version" => {
+                let dec_v = webp_get_decoder_version();
+                let dmux_v = webp_get_demux_version();
+                writeln!(
+                    stdout,
+                    "WebP Decoder version: {}.{}.{}\nWebP Demux version: {}.{}.{}",
+                    (dec_v >> 16) & 0xff,
+                    (dec_v >> 8) & 0xff,
+                    dec_v & 0xff,
+                    (dmux_v >> 16) & 0xff,
+                    (dmux_v >> 8) & 0xff,
+                    dmux_v & 0xff,
+                )
+                .unwrap();
+                return (0, stdout, stderr, files, png_frames);
+            }
+            file => {
+                writeln!(
+                    stdout,
+                    "Decoding file: {file} as {dump_folder}/{prefix}xxxx.{suffix}"
+                )
+                .unwrap();
+                let Some(frames) = rust_read_animated_image(file, &mut stderr) else {
+                    writeln!(stderr, "Error decoding file: {file}\n Aborting.").unwrap();
+                    error = true;
+                    break;
+                };
+                for (idx, (w, h, rgba)) in frames.into_iter().enumerate() {
+                    let fname = format!("{prefix}{idx:04}.{suffix}");
+                    match suffix {
+                        "pam" => {
+                            files.insert(fname, write_pam_rgba(w, h, &rgba, 0, w * 4));
+                        }
+                        "tiff" => {
+                            files.insert(fname, write_tiff_rgba(w, h, &rgba));
+                        }
+                        "png" => {
+                            png_frames.push((fname, w, h, rgba));
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+
+    (i32::from(error), stdout, stderr, files, png_frames)
 }
 
 /// Decodes a PNG file written by C `anim_dump` to `(w, h, rgba)` via the
@@ -194,9 +328,7 @@ fn anim_dump_frames_match_the_oracle() {
     let c_cwd = directory.join("c");
     let (mut runs, mut written, mut failed) = (0usize, 0usize, 0usize);
     for (index, (name, path)) in files.iter().enumerate() {
-        let bytes = std::fs::read(path).unwrap();
         let path_s = path.to_str().unwrap();
-        let rust_frames = rust_decode_anim_rgba(&bytes);
 
         let mut formats = vec![("pam", Some("-pam"))];
         if index % 5 == 0 {
@@ -211,11 +343,13 @@ fn anim_dump_frames_match_the_oracle() {
                 args.push(f);
             }
             args.push(path_s);
-            let (c_code, c_stderr, c_files) = run_oracle_anim_dump(&c_tool, &c_cwd, &args);
-            let c_ok = c_code == Some(0);
+            let (c_code, c_stdout, c_stderr, c_files) =
+                run_oracle_anim_dump(&c_tool, &c_cwd, &args);
+            let (r_code, r_stdout, r_stderr, r_files, r_png) = rust_anim_dump(&args);
 
-            if ext == "png" && !c_ok && rust_frames.is_some() {
+            if ext == "png" && c_code != Some(0) && r_code == 0 {
                 // Host oracle built without libpng: anim_dump fails when saving PNG.
+                assert_eq!(r_stdout, c_stdout, "{test}: {name} (png) stdout differs");
                 assert!(
                     c_stderr.contains("PNG") || c_stderr.contains("saving image"),
                     "{test}: unexpected anim_dump PNG failure on {name}: {c_stderr}"
@@ -230,45 +364,42 @@ fn anim_dump_frames_match_the_oracle() {
             }
 
             assert_eq!(
-                rust_frames.is_some(),
-                c_ok,
-                "{test}: {name} ({ext}): success/failure disagrees with anim_dump (stderr: {c_stderr})"
+                Some(r_code),
+                c_code,
+                "{test}: {name} ({ext}): exit code disagrees with anim_dump (c_stderr: {c_stderr})"
             );
-            if let Some(ref frames) = rust_frames {
+            assert_eq!(
+                r_stdout, c_stdout,
+                "{test}: {name} ({ext}): stdout disagrees with anim_dump"
+            );
+            assert_eq!(
+                r_stderr, c_stderr,
+                "{test}: {name} ({ext}): stderr disagrees with anim_dump"
+            );
+
+            if ext == "png" {
                 assert_eq!(
-                    frames.len(),
+                    r_png.len(),
                     c_files.len(),
-                    "{test}: {name} ({ext}): frame count differs"
+                    "{test}: {name} (png): frame count differs"
                 );
-                for (i, (w, h, rgba)) in frames.iter().enumerate() {
-                    let fname = format!("frame_{i:04}.{ext}");
+                for (fname, w, h, rgba) in &r_png {
                     let c_bytes = c_files
-                        .get(&fname)
+                        .get(fname)
                         .unwrap_or_else(|| panic!("{test}: missing C output {fname}"));
-                    match ext {
-                        "pam" => {
-                            let r_bytes = write_pam_rgba(*w, *h, rgba, 0, w * 4);
-                            assert_eq!(r_bytes, *c_bytes, "{test}: {name} {fname} PAM differs");
-                        }
-                        "tiff" => {
-                            let r_bytes = write_tiff_rgba(*w, *h, rgba);
-                            assert_eq!(r_bytes, *c_bytes, "{test}: {name} {fname} TIFF differs");
-                        }
-                        "png" => {
-                            let (cw, ch, c_rgba) =
-                                oracle_png_to_rgba(&oracle, &png_scratch, c_bytes);
-                            assert_eq!((*w, *h), (cw, ch), "{test}: {name} {fname} PNG dims");
-                            assert_eq!(*rgba, c_rgba, "{test}: {name} {fname} PNG pixels differ");
-                        }
-                        _ => unreachable!(),
-                    }
+                    let (cw, ch, c_rgba) = oracle_png_to_rgba(&oracle, &png_scratch, c_bytes);
+                    assert_eq!((*w, *h), (cw, ch), "{test}: {name} {fname} PNG dims");
+                    assert_eq!(*rgba, c_rgba, "{test}: {name} {fname} PNG pixels differ");
                     written += 1;
                 }
             } else {
-                assert!(
-                    c_files.is_empty(),
-                    "{test}: failed anim_dump should write no files for {name}"
+                assert_eq!(
+                    r_files, c_files,
+                    "{test}: {name} ({ext}): written files differ"
                 );
+                written += r_files.len();
+            }
+            if r_code != 0 {
                 failed += 1;
             }
             runs += 1;
@@ -290,69 +421,55 @@ fn anim_dump_frames_match_the_oracle() {
         .collect();
     let mut c_args = vec!["-pam"];
     c_args.extend(several.iter().map(|p| p.to_str().unwrap()));
-    let (c_code, _, c_multi_files) = run_oracle_anim_dump(&c_tool, &c_cwd, &c_args);
-    let mut r_multi_files = BTreeMap::new();
-    let mut r_ok = true;
-    for path in &several {
-        let bytes = std::fs::read(path).unwrap();
-        let Some(frames) = rust_decode_anim_rgba(&bytes) else {
-            r_ok = false;
-            break;
-        };
-        for (i, (w, h, rgba)) in frames.iter().enumerate() {
-            r_multi_files.insert(
-                format!("dump_{i:04}.pam"),
-                write_pam_rgba(*w, *h, rgba, 0, w * 4),
-            );
-        }
-    }
-    assert!(!r_ok && c_code != Some(0), "{test}: multi-input must fail");
+    let (c_code, c_stdout, c_stderr, c_multi_files) =
+        run_oracle_anim_dump(&c_tool, &c_cwd, &c_args);
+    let (r_code, r_stdout, r_stderr, r_multi_files, _) = rust_anim_dump(&c_args);
+    assert_eq!(
+        Some(r_code),
+        c_code,
+        "{test}: multi-input exit code differs"
+    );
+    assert_eq!(r_code, 1, "{test}: multi-input must fail");
+    assert_eq!(r_stdout, c_stdout, "{test}: multi-input stdout differs");
+    assert_eq!(r_stderr, c_stderr, "{test}: multi-input stderr differs");
     assert_eq!(
         r_multi_files, c_multi_files,
         "{test}: multi-input dumped files differ before abort"
     );
 
-    // Version and CLI option checks matching the former `wp14_tools.rs`.
-    let ver = Command::new(&c_tool)
-        .arg("-version")
-        .output()
-        .expect("anim_dump -version runs");
-    assert!(ver.status.success());
-    let dec_v = webp_get_decoder_version();
-    let dmux_v = webp_get_demux_version();
-    assert_eq!(
-        String::from_utf8_lossy(&ver.stdout),
-        format!(
-            "WebP Decoder version: {}.{}.{}\nWebP Demux version: {}.{}.{}\n",
-            (dec_v >> 16) & 0xff,
-            (dec_v >> 8) & 0xff,
-            dec_v & 0xff,
-            (dmux_v >> 16) & 0xff,
-            (dmux_v >> 8) & 0xff,
-            dmux_v & 0xff,
-        ),
-        "{test}: anim_dump -version mismatch"
-    );
-    for (cli_args, expect_ok) in [
-        (&["-h"][..], true),
-        (&[][..], false),
-        (&["-folder"][..], false),
+    // Version and CLI option checks compared directly between Rust and C.
+    for cli_args in [
+        &["-version"][..],
+        &["-h"][..],
+        &[][..],
+        &["-folder"][..],
+        &["-prefix"][..],
     ] {
-        let (code, _, cli_files) = run_oracle_anim_dump(&c_tool, &c_cwd, cli_args);
+        let (c_code, c_stdout, c_stderr, c_cli_files) =
+            run_oracle_anim_dump(&c_tool, &c_cwd, cli_args);
+        let (r_code, r_stdout, r_stderr, r_cli_files, _) = rust_anim_dump(cli_args);
         assert_eq!(
-            code == Some(0),
-            expect_ok,
-            "{test}: anim_dump {cli_args:?} exit status"
+            Some(r_code),
+            c_code,
+            "{test}: anim_dump {cli_args:?} exit code differs"
         );
-        assert!(
-            cli_files.is_empty(),
-            "{test}: anim_dump {cli_args:?} wrote unexpected files"
+        assert_eq!(
+            r_stdout, c_stdout,
+            "{test}: anim_dump {cli_args:?} stdout differs"
+        );
+        assert_eq!(
+            r_stderr, c_stderr,
+            "{test}: anim_dump {cli_args:?} stderr differs"
+        );
+        assert_eq!(
+            r_cli_files, c_cli_files,
+            "{test}: anim_dump {cli_args:?} files differ"
         );
     }
 
     assert!(runs > 200 && written > 900 && failed > 0);
     eprintln!(
-        "{test}: compared {runs} anim_dump runs, {written} written frames, {failed} failed runs"
+        "{test}: compared {runs} Rust-vs-C anim_dump runs (exit/stdout/stderr/files), {written} written frames, {failed} failed runs"
     );
 }
 

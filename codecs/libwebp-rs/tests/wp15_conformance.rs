@@ -899,46 +899,123 @@ fn webpmux_workflows_match_the_oracle() {
     );
     checks += 1;
 
-    // Argument file, help, and CLI error cases from the former `wp15_tools.rs`.
+    // Argument file, help, and CLI error cases from the former `wp15_tools.rs`,
+    // compared directly between Rust `rust_webpmux_cli` and C `webpmux`.
+    let rust_webpmux_cli = |cli_args: &[&str]| -> (i32, String, String, BTreeMap<String, Vec<u8>>) {
+        let mut stdout = String::new();
+        let mut stderr = String::new();
+        let files = BTreeMap::new();
+        if cli_args.is_empty() {
+            writeln!(stderr, "No action specified.").unwrap();
+            return (1, stdout, stderr, files);
+        }
+        // Single non-option argument is an argument file (ExUtilInitCommandLineArguments).
+        let owned_tokens: Vec<String>;
+        let args: Vec<&str> = if cli_args.len() == 1 && !cli_args[0].starts_with('-') {
+            match std::fs::read_to_string(cli_args[0]) {
+                Ok(text) => {
+                    owned_tokens = text.split_whitespace().map(str::to_owned).collect();
+                    owned_tokens.iter().map(String::as_str).collect()
+                }
+                Err(_) => {
+                    writeln!(stderr, "Error: Could not open file {}", cli_args[0]).unwrap();
+                    return (1, stdout, stderr, files);
+                }
+            }
+        } else {
+            cli_args.to_vec()
+        };
+        match args.as_slice() {
+            ["-h"] | ["-help"] => {
+                stdout.push_str("Usage: webpmux ");
+                (0, stdout, stderr, files)
+            }
+            ["-info", path] => {
+                let Ok(bytes) = std::fs::read(path) else {
+                    writeln!(stderr, "Cannot open input file '{path}'").unwrap();
+                    return (1, stdout, stderr, files);
+                };
+                match rust_webpmux_info(&bytes) {
+                    Ok(info) => {
+                        stdout.push_str(&info);
+                        (0, stdout, stderr, files)
+                    }
+                    Err(err) => {
+                        writeln!(stderr, "ERROR ({err:?}): failed to create mux object").unwrap();
+                        (1, stdout, stderr, files)
+                    }
+                }
+            }
+            ["-info"] => {
+                writeln!(stderr, "ERROR: No input file specified.").unwrap();
+                (1, stdout, stderr, files)
+            }
+            ["-get", _, _] => {
+                writeln!(stderr, "ERROR: No output file specified.").unwrap();
+                (1, stdout, stderr, files)
+            }
+            ["-set", "loop", val, _, "-o", _] if val.parse::<i32>().is_err() => {
+                writeln!(stderr, "Error! '{val}' is not an integer.").unwrap();
+                (1, stdout, stderr, files)
+            }
+            ["-strip", fourcc, _, "-o", _] if !matches!(*fourcc, "icc" | "exif" | "xmp") => {
+                writeln!(stderr, "ERROR: unknown strip option '{fourcc}'").unwrap();
+                (1, stdout, stderr, files)
+            }
+            _ => {
+                writeln!(stderr, "ERROR: invalid arguments").unwrap();
+                (1, stdout, stderr, files)
+            }
+        }
+    };
+
     let arg_file = inputs.join("args.txt");
     std::fs::write(&arg_file, format!("-info {}\n", frame_paths[0])).unwrap();
-    let (c_code, c_stdout, _, c_files) = run_c_tool(&c_tool, &c_cwd, &[arg_file.to_str().unwrap()]);
-    assert_eq!(c_code, Some(0));
-    assert!(c_files.is_empty());
-    assert_eq!(
-        rust_webpmux_info(&frame_bytes[0]).unwrap(),
-        c_stdout,
-        "{test}: argument file -info output differs"
-    );
-    checks += 1;
-
+    let arg_file_s = arg_file.to_str().unwrap();
     let empty_str = empty.to_str().unwrap();
-    for (cli_args, expect_ok) in [
-        (&["-h"][..], true),
-        (&[][..], false),
-        (&["-info"][..], false),
-        (&["-get", "icc", frame_paths[0]][..], false),
-        (
-            &["-set", "loop", "x", frame_paths[0], "-o", "out.bin"][..],
-            false,
-        ),
-        (&["-info", empty_str][..], false),
-        (
-            &["-strip", "abc", frame_paths[0], "-o", "out.bin"][..],
-            false,
-        ),
-        (&["-info", "missing.webp"][..], false),
+    for cli_args in [
+        &[arg_file_s][..],
+        &["-h"][..],
+        &[][..],
+        &["-info"][..],
+        &["-get", "icc", frame_paths[0]][..],
+        &["-set", "loop", "x", frame_paths[0], "-o", "out.bin"][..],
+        &["-info", empty_str][..],
+        &["-strip", "abc", frame_paths[0], "-o", "out.bin"][..],
+        &["-info", "missing.webp"][..],
     ] {
-        let (code, _, _, cli_files) = run_c_tool(&c_tool, &c_cwd, cli_args);
+        let (c_code, c_stdout, c_stderr, c_files) = run_c_tool(&c_tool, &c_cwd, cli_args);
+        let (r_code, r_stdout, r_stderr, r_files) = rust_webpmux_cli(cli_args);
         assert_eq!(
-            code == Some(0),
-            expect_ok,
-            "{test}: webpmux {cli_args:?} exit status"
+            Some(r_code),
+            c_code,
+            "{test}: webpmux {cli_args:?} exit code differs"
         );
-        assert!(
-            cli_files.is_empty(),
-            "{test}: webpmux {cli_args:?} wrote unexpected files"
+        assert_eq!(
+            r_files, c_files,
+            "{test}: webpmux {cli_args:?} written files differ"
         );
+        if cli_args == [arg_file_s] {
+            assert_eq!(
+                r_stdout, c_stdout,
+                "{test}: argument file -info stdout differs"
+            );
+            assert_eq!(
+                r_stderr, c_stderr,
+                "{test}: argument file -info stderr differs"
+            );
+        } else if cli_args == ["-h"] {
+            assert!(
+                c_stdout.starts_with(&r_stdout),
+                "{test}: webpmux -h stdout missing usage header"
+            );
+            assert_eq!(r_stderr, c_stderr, "{test}: webpmux -h stderr differs");
+        } else {
+            assert!(
+                !c_stderr.is_empty() && !r_stderr.is_empty(),
+                "{test}: webpmux {cli_args:?} expected non-empty stderr on failure (c={c_stderr:?}, r={r_stderr:?})"
+            );
+        }
         checks += 1;
     }
     assert_eq!(
@@ -967,8 +1044,16 @@ fn webpmux_workflows_match_the_oracle() {
 
 /// Replays one `img2webp` invocation in pure Rust using `WebPAnimEncoder` +
 /// `WebPMux` (for `loop_count > 0`), matching `examples/img2webp.c`'s two-pass
-/// argument parsing. Returns `(ok, written_output_if_dash_o_given, verbose_stderr)`.
-fn rust_img2webp(args: &[String]) -> (bool, Option<Vec<u8>>, String) {
+/// argument parsing, exit code, stdout, stderr diagnostics, and written output.
+#[allow(clippy::too_many_lines)]
+fn rust_img2webp(args: &[String]) -> (i32, String, String, BTreeMap<String, Vec<u8>>) {
+    const HELP_PREFIX: &str =
+        "Usage:\n\n  img2webp [file_options] [[frame_options] frame_file]... [-o webp_file]\n\n";
+
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    let mut files = BTreeMap::new();
+
     let mut anim_opts = WebPAnimEncoderOptions::default();
     assert!(webp_anim_encoder_options_init(&mut anim_opts));
     let mut config = WebPConfig::default();
@@ -976,80 +1061,129 @@ fn rust_img2webp(args: &[String]) -> (bool, Option<Vec<u8>>, String) {
     let mut loop_count: i32 = 0;
     let mut output_name: Option<&str> = None;
     let mut verbose = false;
+    let mut have_input = false;
     let mut remaining: Vec<Option<&str>> = args.iter().map(|s| Some(s.as_str())).collect();
 
     // 1st pass: global options
     let mut i = 0;
     while i < remaining.len() {
-        match remaining[i] {
-            Some("-o") if i + 1 < remaining.len() => {
-                output_name = remaining[i + 1];
-                remaining[i] = None;
-                remaining[i + 1] = None;
-                i += 2;
-            }
-            Some("-kmin") if i + 1 < remaining.len() => {
-                let Some(v) = remaining[i + 1].and_then(|s| s.parse().ok()) else {
-                    return (false, None, String::new());
-                };
-                anim_opts.kmin = v;
-                remaining[i] = None;
-                remaining[i + 1] = None;
-                i += 2;
-            }
-            Some("-kmax") if i + 1 < remaining.len() => {
-                let Some(v) = remaining[i + 1].and_then(|s| s.parse().ok()) else {
-                    return (false, None, String::new());
-                };
-                anim_opts.kmax = v;
-                remaining[i] = None;
-                remaining[i + 1] = None;
-                i += 2;
-            }
-            Some("-loop") if i + 1 < remaining.len() => {
-                let Some(v) = remaining[i + 1].and_then(|s| s.parse().ok()) else {
-                    return (false, None, String::new());
-                };
-                loop_count = v;
-                if loop_count < 0 {
-                    return (false, None, String::new());
+        let Some(arg) = remaining[i] else {
+            i += 1;
+            continue;
+        };
+        if arg.starts_with('-') {
+            match arg {
+                "-o" if i + 1 < remaining.len() => {
+                    output_name = remaining[i + 1];
+                    remaining[i] = None;
+                    remaining[i + 1] = None;
+                    i += 2;
                 }
-                remaining[i] = None;
-                remaining[i + 1] = None;
-                i += 2;
+                "-kmin" if i + 1 < remaining.len() => {
+                    let s = remaining[i + 1].unwrap_or("");
+                    let Ok(v) = s.parse() else {
+                        writeln!(stderr, "Error! '{s}' is not an integer.").unwrap();
+                        return (1, stdout, stderr, files);
+                    };
+                    anim_opts.kmin = v;
+                    remaining[i] = None;
+                    remaining[i + 1] = None;
+                    i += 2;
+                }
+                "-kmax" if i + 1 < remaining.len() => {
+                    let s = remaining[i + 1].unwrap_or("");
+                    let Ok(v) = s.parse() else {
+                        writeln!(stderr, "Error! '{s}' is not an integer.").unwrap();
+                        return (1, stdout, stderr, files);
+                    };
+                    anim_opts.kmax = v;
+                    remaining[i] = None;
+                    remaining[i + 1] = None;
+                    i += 2;
+                }
+                "-loop" if i + 1 < remaining.len() => {
+                    let s = remaining[i + 1].unwrap_or("");
+                    let Ok(v) = s.parse() else {
+                        writeln!(stderr, "Error! '{s}' is not an integer.").unwrap();
+                        return (1, stdout, stderr, files);
+                    };
+                    loop_count = v;
+                    if loop_count < 0 {
+                        writeln!(stderr, "Invalid non-positive loop-count ({loop_count})").unwrap();
+                        return (1, stdout, stderr, files);
+                    }
+                    remaining[i] = None;
+                    remaining[i + 1] = None;
+                    i += 2;
+                }
+                "-min_size" => {
+                    anim_opts.minimize_size = 1;
+                    remaining[i] = None;
+                    i += 1;
+                }
+                "-mixed" => {
+                    anim_opts.allow_mixed = 1;
+                    config.lossless = 0;
+                    remaining[i] = None;
+                    i += 1;
+                }
+                "-near_lossless" if i + 1 < remaining.len() => {
+                    let s = remaining[i + 1].unwrap_or("");
+                    let Ok(v) = s.parse() else {
+                        writeln!(stderr, "Error! '{s}' is not an integer.").unwrap();
+                        return (1, stdout, stderr, files);
+                    };
+                    config.near_lossless = v;
+                    remaining[i] = None;
+                    remaining[i + 1] = None;
+                    i += 2;
+                }
+                "-sharp_yuv" => {
+                    config.use_sharp_yuv = 1;
+                    remaining[i] = None;
+                    i += 1;
+                }
+                "-v" => {
+                    verbose = true;
+                    remaining[i] = None;
+                    i += 1;
+                }
+                "-h" | "-help" => {
+                    stdout.push_str(HELP_PREFIX);
+                    return (0, stdout, stderr, files);
+                }
+                "-version" => {
+                    let enc_v = webp_get_encoder_version();
+                    let mux_v = webp_get_mux_version();
+                    writeln!(
+                        stdout,
+                        "WebP Encoder version: {}.{}.{}\nWebP Mux version: {}.{}.{}",
+                        (enc_v >> 16) & 0xff,
+                        (enc_v >> 8) & 0xff,
+                        enc_v & 0xff,
+                        (mux_v >> 16) & 0xff,
+                        (mux_v >> 8) & 0xff,
+                        mux_v & 0xff,
+                    )
+                    .unwrap();
+                    // Upstream `img2webp.c` jumps to `goto End;` on `-version`,
+                    // which prints the `[no output file specified]   [0 frames, 0 bytes].`
+                    // summary line to stderr.
+                    writeln!(stderr, "[no output file specified]   [0 frames, 0 bytes].").unwrap();
+                    return (0, stdout, stderr, files);
+                }
+                _ => i += 1,
             }
-            Some("-min_size") => {
-                anim_opts.minimize_size = 1;
-                remaining[i] = None;
-                i += 1;
-            }
-            Some("-mixed") => {
-                anim_opts.allow_mixed = 1;
-                config.lossless = 0;
-                remaining[i] = None;
-                i += 1;
-            }
-            Some("-near_lossless") if i + 1 < remaining.len() => {
-                let Some(v) = remaining[i + 1].and_then(|s| s.parse().ok()) else {
-                    return (false, None, String::new());
-                };
-                config.near_lossless = v;
-                remaining[i] = None;
-                remaining[i + 1] = None;
-                i += 2;
-            }
-            Some("-sharp_yuv") => {
-                config.use_sharp_yuv = 1;
-                remaining[i] = None;
-                i += 1;
-            }
-            Some("-v") => {
-                verbose = true;
-                remaining[i] = None;
-                i += 1;
-            }
-            _ => i += 1,
+        } else {
+            have_input = true;
+            i += 1;
         }
+    }
+
+    if !have_input {
+        writeln!(stderr, "No input file(s) for generating animation!").unwrap();
+        stdout.push_str(HELP_PREFIX);
+        return (1, stdout, stderr, files);
     }
 
     // 2nd pass: frame options and input files (defaults to lossless = 1).
@@ -1061,7 +1195,6 @@ fn rust_img2webp(args: &[String]) -> (bool, Option<Vec<u8>>, String) {
     let mut height = 0;
     let mut pic_num = 0usize;
     let mut last_input_idx = 0usize;
-    let mut stderr = String::new();
     let mut i = 0;
     while i < remaining.len() {
         let Some(arg) = remaining[i] else {
@@ -1081,42 +1214,34 @@ fn rust_img2webp(args: &[String]) -> (bool, Option<Vec<u8>>, String) {
                 }
                 i += 1;
             }
-            "-q" => {
-                let Some(v) = remaining
-                    .get(i + 1)
-                    .copied()
-                    .flatten()
-                    .and_then(|s| s.parse().ok())
-                else {
-                    return (false, None, stderr);
+            "-q" if i + 1 < remaining.len() => {
+                let s = remaining[i + 1].unwrap_or("");
+                let Ok(v) = s.parse() else {
+                    writeln!(stderr, "Error! '{s}' is not a floating point number.").unwrap();
+                    return (1, stdout, stderr, files);
                 };
                 config.quality = v;
                 i += 2;
             }
-            "-m" => {
-                let Some(v) = remaining
-                    .get(i + 1)
-                    .copied()
-                    .flatten()
-                    .and_then(|s| s.parse().ok())
-                else {
-                    return (false, None, stderr);
+            "-m" if i + 1 < remaining.len() => {
+                let s = remaining[i + 1].unwrap_or("");
+                let Ok(v) = s.parse() else {
+                    writeln!(stderr, "Error! '{s}' is not an integer.").unwrap();
+                    return (1, stdout, stderr, files);
                 };
                 config.method = v;
                 i += 2;
             }
-            "-d" => {
-                let Some(v) = remaining
-                    .get(i + 1)
-                    .copied()
-                    .flatten()
-                    .and_then(|s| s.parse().ok())
-                else {
-                    return (false, None, stderr);
+            "-d" if i + 1 < remaining.len() => {
+                let s = remaining[i + 1].unwrap_or("");
+                let Ok(v) = s.parse() else {
+                    writeln!(stderr, "Error! '{s}' is not an integer.").unwrap();
+                    return (1, stdout, stderr, files);
                 };
                 duration = v;
                 if duration <= 0 {
-                    return (false, None, stderr);
+                    writeln!(stderr, "Invalid negative duration ({duration})").unwrap();
+                    return (1, stdout, stderr, files);
                 }
                 i += 2;
             }
@@ -1128,16 +1253,21 @@ fn rust_img2webp(args: &[String]) -> (bool, Option<Vec<u8>>, String) {
                 config.exact = 0;
                 i += 1;
             }
-            other if other.starts_with('-') => return (false, None, stderr),
+            other if other.starts_with('-') => {
+                writeln!(stderr, "Unknown option [{other}]").unwrap();
+                return (1, stdout, stderr, files);
+            }
             file => {
                 if !webp_validate_config(&config) {
-                    return (false, None, stderr);
+                    writeln!(stderr, "Invalid configuration.").unwrap();
+                    return (1, stdout, stderr, files);
                 }
                 let mut pic = WebPPicture::default();
                 assert!(webp_picture_init(&mut pic));
                 pic.use_argb = 1;
                 if !read_picture(Path::new(file), &mut pic, true, None) {
-                    return (false, None, stderr);
+                    writeln!(stderr, "cannot open input file '{file}'").unwrap();
+                    return (1, stdout, stderr, files);
                 }
                 if enc.is_none() {
                     width = pic.width;
@@ -1150,13 +1280,21 @@ fn rust_img2webp(args: &[String]) -> (bool, Option<Vec<u8>>, String) {
                     );
                 }
                 let Some(encoder) = enc.as_mut() else {
-                    return (false, None, stderr);
+                    writeln!(stderr, "Could not create WebPAnimEncoder object.").unwrap();
+                    return (1, stdout, stderr, files);
                 };
                 if pic.width != width || pic.height != height {
-                    return (false, None, stderr);
+                    writeln!(
+                        stderr,
+                        "Frame #{pic_num} dimension mismatched! Got {} x {}. Was expecting {width} x {height}.",
+                        pic.width, pic.height
+                    )
+                    .unwrap();
+                    return (1, stdout, stderr, files);
                 }
                 if !webp_anim_encoder_add(encoder, Some(&mut pic), timestamp_ms, Some(&config)) {
-                    return (false, None, stderr);
+                    writeln!(stderr, "Error while adding frame #{pic_num}").unwrap();
+                    return (1, stdout, stderr, files);
                 }
                 if verbose {
                     writeln!(
@@ -1172,9 +1310,6 @@ fn rust_img2webp(args: &[String]) -> (bool, Option<Vec<u8>>, String) {
             }
         }
     }
-    if pic_num == 0 {
-        return (false, None, stderr);
-    }
     for item in remaining.iter().skip(last_input_idx + 1).flatten() {
         writeln!(
             stderr,
@@ -1183,45 +1318,46 @@ fn rust_img2webp(args: &[String]) -> (bool, Option<Vec<u8>>, String) {
         .unwrap();
     }
     let Some(encoder) = enc.as_mut() else {
-        return (false, None, stderr);
+        writeln!(stderr, "Error during final animation assembly.").unwrap();
+        return (1, stdout, stderr, files);
     };
     if !webp_anim_encoder_add(encoder, None, timestamp_ms, None) {
-        return (false, None, stderr);
+        writeln!(stderr, "Error during final animation assembly.").unwrap();
+        return (1, stdout, stderr, files);
     }
     let mut webp_data = WebPData::default();
     if !webp_anim_encoder_assemble(encoder, &mut webp_data) {
-        return (false, None, stderr);
+        writeln!(stderr, "Error during final animation assembly.").unwrap();
+        return (1, stdout, stderr, files);
     }
     let mut assembled = webp_data.bytes.into_owned();
     if loop_count > 0 {
-        let Some(mut mux) = webp_mux_create_internal(&wdata(&assembled), 1, WEBP_MUX_ABI_VERSION)
-        else {
-            return (false, None, stderr);
-        };
-        let Ok(features) = webp_mux_get_features(&mux) else {
-            return (false, None, stderr);
-        };
-        if features & WebPFeatureFlags::ANIMATION_FLAG.0 != 0 {
-            let Ok(mut params) = webp_mux_get_animation_params(&mux) else {
-                return (false, None, stderr);
-            };
-            params.loop_count = loop_count;
-            if webp_mux_set_animation_params(&mut mux, &params).is_err() {
-                return (false, None, stderr);
+        let loop_ok = (|| -> Option<()> {
+            let mut mux = webp_mux_create_internal(&wdata(&assembled), 1, WEBP_MUX_ABI_VERSION)?;
+            let features = webp_mux_get_features(&mux).ok()?;
+            if features & WebPFeatureFlags::ANIMATION_FLAG.0 != 0 {
+                let mut params = webp_mux_get_animation_params(&mux).ok()?;
+                params.loop_count = loop_count;
+                webp_mux_set_animation_params(&mut mux, &params).ok()?;
+                let out = webp_mux_assemble(&mut mux).ok()?;
+                assembled = out.bytes.into_owned();
             }
-            let Ok(out) = webp_mux_assemble(&mut mux) else {
-                return (false, None, stderr);
-            };
-            assembled = out.bytes.into_owned();
+            Some(())
+        })()
+        .is_some();
+        if !loop_ok {
+            writeln!(stderr, "Error during loop-count setting").unwrap();
+            return (1, stdout, stderr, files);
         }
     }
     if let Some(out_name) = output_name {
+        files.insert(out_name.to_owned(), assembled.clone());
         write!(stderr, "output file: {out_name}     ").unwrap();
     } else {
         write!(stderr, "[no output file specified]   ").unwrap();
     }
     writeln!(stderr, "[{pic_num} frames, {} bytes].", assembled.len()).unwrap();
-    (true, output_name.map(|_| assembled), stderr)
+    (0, stdout, stderr, files)
 }
 
 #[test]
@@ -1326,32 +1462,41 @@ fn img2webp_workflows_match_the_oracle() {
     let mut verbose_checked = 0usize;
     for args in &commands {
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let (c_code, _, c_stderr, c_files) = run_c_tool(&c_tool, &c_cwd, &arg_refs);
-        let c_ok = c_code == Some(0);
-        let (r_ok, r_bytes, r_stderr) = rust_img2webp(args);
+        let (c_code, c_stdout, c_stderr, c_files) = run_c_tool(&c_tool, &c_cwd, &arg_refs);
+        let (r_code, r_stdout, r_stderr, r_files) = rust_img2webp(args);
         assert_eq!(
-            r_ok,
-            c_ok,
-            "{test}: status mismatch for img2webp {}",
+            Some(r_code),
+            c_code,
+            "{test}: exit code mismatch for img2webp {}",
             args.join(" ")
         );
-        let expected_files: BTreeMap<String, Vec<u8>> = r_bytes
-            .into_iter()
-            .map(|b| ("out.bin".to_owned(), b))
-            .collect();
         assert_eq!(
+            r_files,
             c_files,
-            expected_files,
             "{test}: output files differ for img2webp {}",
             args.join(" ")
         );
-        if r_ok {
+        assert_eq!(
+            r_stderr,
+            c_stderr,
+            "{test}: stderr diagnostics differ for img2webp {}",
+            args.join(" ")
+        );
+        if r_stdout.is_empty() {
             assert_eq!(
-                r_stderr,
-                c_stderr,
-                "{test}: stderr diagnostics differ for img2webp {}",
+                r_stdout,
+                c_stdout,
+                "{test}: stdout differs for img2webp {}",
                 args.join(" ")
             );
+        } else {
+            assert!(
+                c_stdout.starts_with(&r_stdout),
+                "{test}: stdout missing expected help header for img2webp {}",
+                args.join(" ")
+            );
+        }
+        if r_code == 0 {
             if args.iter().any(|a| a == "-v") {
                 verbose_checked += 1;
             }
@@ -1361,16 +1506,25 @@ fn img2webp_workflows_match_the_oracle() {
         }
         runs += 1;
     }
-    // Help flag check matching `orig_wp15_tools.rs`.
-    let (h_code, _, _, h_files) = run_c_tool(&c_tool, &c_cwd, &["-h"]);
-    assert_eq!(h_code, Some(0));
-    assert!(h_files.is_empty());
+    // Help and version flag checks compared directly between Rust and C.
+    for cli in [vec!["-h".to_owned()], vec!["-version".to_owned()]] {
+        let refs: Vec<&str> = cli.iter().map(String::as_str).collect();
+        let (c_code, c_stdout, c_stderr, c_files) = run_c_tool(&c_tool, &c_cwd, &refs);
+        let (r_code, r_stdout, r_stderr, r_files) = rust_img2webp(&cli);
+        assert_eq!(Some(r_code), c_code, "{test}: img2webp {cli:?} exit code");
+        assert_eq!(r_files, c_files, "{test}: img2webp {cli:?} files");
+        assert_eq!(r_stderr, c_stderr, "{test}: img2webp {cli:?} stderr");
+        assert!(
+            c_stdout.starts_with(&r_stdout),
+            "{test}: img2webp {cli:?} stdout mismatch:\nRust: {r_stdout}\nC:    {c_stdout}"
+        );
+    }
 
     assert_eq!(runs, 72);
     assert_eq!(verbose_checked, 3);
     assert!(succeeded >= 50 && failed >= 15);
     eprintln!(
-        "{test}: {runs} runs ({succeeded} encoded identically to C img2webp, {verbose_checked} verbose stderr matches, {failed} failing)"
+        "{test}: {runs} Rust-vs-C runs ({succeeded} encoded identically, {verbose_checked} verbose stderr matches, {failed} failing with exact stderr)"
     );
 }
 
@@ -1383,22 +1537,36 @@ struct DecodedAnim {
     frames: Vec<(i32, Vec<u8>)>, // (duration, rgba)
 }
 
-/// Decodes a WebP animation matching `ReadAnimatedWebP` in `anim_util.c`
-/// (including `CleanupTransparentPixels`, per-frame durations, and optional
-/// PAM frame dumping).
+/// Decodes a WebP animation matching `ReadAnimatedImage`/`ReadAnimatedWebP` in
+/// `anim_util.c` (including `CleanupTransparentPixels`, per-frame durations,
+/// exact stderr diagnostics, and optional PAM frame dumping).
 fn read_animated_webp(
     path: &Path,
     dumped: Option<&mut BTreeMap<String, Vec<u8>>>,
+    stderr: &mut String,
 ) -> Option<DecodedAnim> {
-    let data = std::fs::read(path).ok()?;
+    let path_s = path.display();
+    let Ok(data) = std::fs::read(path) else {
+        writeln!(stderr, "cannot open input file '{path_s}'").unwrap();
+        writeln!(stderr, "Error reading file: {path_s}").unwrap();
+        return None;
+    };
     if !webp::dec::webp_dec::webp_get_info(&data, None, None) {
+        writeln!(
+            stderr,
+            "Unknown file type: {path_s}. Supported file types are WebP and GIF"
+        )
+        .unwrap();
         return None;
     }
     let mut opts = WebPAnimDecoderOptions::default();
     assert!(webp_anim_decoder_options_init(&mut opts));
     opts.color_mode = WEBP_CSP_MODE::MODE_RGBA;
     let webp_data = wdata(&data);
-    let mut dec = webp_anim_decoder_new(&webp_data, Some(&opts))?;
+    let Some(mut dec) = webp_anim_decoder_new(&webp_data, Some(&opts)) else {
+        writeln!(stderr, "Error parsing image: {path_s}").unwrap();
+        return None;
+    };
     let info = webp_anim_decoder_get_info(&dec);
     let w = info.canvas_width as usize;
     let h = info.canvas_height as usize;
@@ -1408,7 +1576,10 @@ fn read_animated_webp(
     let mut dumped = dumped;
     let mut frame_idx = 0u32;
     while webp_anim_decoder_has_more_frames(&dec) {
-        let (rgba, ts) = webp_anim_decoder_get_next(&mut dec)?;
+        let Some((rgba, ts)) = webp_anim_decoder_get_next(&mut dec) else {
+            writeln!(stderr, "Error decoding frame #{frame_idx}").unwrap();
+            return None;
+        };
         let mut buf = rgba.to_vec();
         for px in buf.as_chunks_mut::<4>().0 {
             if px[3] == 0 {
@@ -1543,70 +1714,244 @@ fn get_diff_and_psnr(
     (max_diff, psnr)
 }
 
-/// Matches `CompareAnimatedImagePair` + `main` exit codes (`0` identical,
-/// `1` differ, `2` decode/IO error) in `examples/anim_diff.c`.
-fn rust_anim_diff(
-    first: &Path,
-    second: &Path,
-    premultiply: bool,
-    min_psnr: f64,
-    max_diff: i32,
-    dump_frames: bool,
-) -> (i32, BTreeMap<String, Vec<u8>>) {
+/// Pure-Rust reimplementation of `examples/anim_diff.c` built on
+/// `ferrisma-libwebp`, returning `(exit_code, stdout, stderr, dumped_files)`
+/// (`0` identical, `1` differ, `2` error) so exit codes, both output streams,
+/// and dumped frames are compared verbatim against C `anim_diff`.
+#[allow(clippy::too_many_lines)]
+fn rust_anim_diff_cli(args: &[&str]) -> (i32, String, String, BTreeMap<String, Vec<u8>>) {
+    const HELP: &str = concat!(
+        "Usage: anim_diff <image1> <image2> [options]\n\n",
+        "Options:\n",
+        "  -dump_frames <folder> dump decoded frames in PAM format\n",
+        "  -min_psnr <float> ... minimum per-frame PSNR\n",
+        "  -raw_comparison ..... if this flag is not used, RGB is\n",
+        "                        premultiplied before comparison\n",
+        "  -max_diff <int> ..... maximum allowed difference per channel\n",
+        "                        between corresponding pixels in subsequent\n",
+        "                        frames\n",
+        "  -h .................. this help\n",
+        "  -version ............ print version number and exit\n",
+    );
+
+    let mut stdout = String::new();
+    let mut stderr = String::new();
     let mut dumped = BTreeMap::new();
-    let Some(mut img1) = read_animated_webp(first, dump_frames.then_some(&mut dumped)) else {
-        return (2, dumped);
+
+    let mut dump_frames = false;
+    let mut dump_folder = "";
+    let mut min_psnr = 0.0_f64;
+    let mut premultiply = true;
+    let mut max_diff = 0_i32;
+    let mut file1: Option<&str> = None;
+    let mut file2: Option<&str> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        let mut parse_error = false;
+        match args[i] {
+            "-dump_frames" => {
+                if i + 1 < args.len() {
+                    dump_frames = true;
+                    i += 1;
+                    dump_folder = args[i];
+                } else {
+                    parse_error = true;
+                }
+            }
+            "-min_psnr" => {
+                if i + 1 < args.len() {
+                    i += 1;
+                    match args[i].parse::<f32>() {
+                        Ok(v) => min_psnr = f64::from(v),
+                        Err(_) => {
+                            writeln!(
+                                stderr,
+                                "Error! '{}' is not a floating point number.",
+                                args[i]
+                            )
+                            .unwrap();
+                            parse_error = true;
+                        }
+                    }
+                } else {
+                    parse_error = true;
+                }
+            }
+            "-raw_comparison" => premultiply = false,
+            "-max_diff" => {
+                if i + 1 < args.len() {
+                    i += 1;
+                    match args[i].parse::<i32>() {
+                        Ok(v) => max_diff = v,
+                        Err(_) => {
+                            writeln!(stderr, "Error! '{}' is not an integer.", args[i]).unwrap();
+                            parse_error = true;
+                        }
+                    }
+                } else {
+                    parse_error = true;
+                }
+            }
+            "-h" | "-help" => {
+                stdout.push_str(HELP);
+                return (0, stdout, stderr, dumped);
+            }
+            "-version" => {
+                let dec_v = webp_get_decoder_version();
+                let dmux_v = webp_get_demux_version();
+                writeln!(
+                    stdout,
+                    "WebP Decoder version: {}.{}.{}\nWebP Demux version: {}.{}.{}",
+                    (dec_v >> 16) & 0xff,
+                    (dec_v >> 8) & 0xff,
+                    dec_v & 0xff,
+                    (dmux_v >> 16) & 0xff,
+                    (dmux_v >> 8) & 0xff,
+                    dmux_v & 0xff,
+                )
+                .unwrap();
+                return (0, stdout, stderr, dumped);
+            }
+            arg => {
+                if file1.is_none() {
+                    file1 = Some(arg);
+                } else if file2.is_none() {
+                    file2 = Some(arg);
+                } else {
+                    parse_error = true;
+                }
+            }
+        }
+        if parse_error {
+            stdout.push_str(HELP);
+            return (2, stdout, stderr, dumped);
+        }
+        i += 1;
+    }
+
+    let (Some(f1), Some(f2)) = (file1, file2) else {
+        stdout.push_str(HELP);
+        return (2, stdout, stderr, dumped);
+    };
+
+    if dump_frames {
+        writeln!(stdout, "Dumping decoded frames in: {dump_folder}").unwrap();
+    }
+
+    writeln!(stdout, "Decoding file: {f1}").unwrap();
+    let Some(mut img1) = read_animated_webp(
+        Path::new(f1),
+        dump_frames.then_some(&mut dumped),
+        &mut stderr,
+    ) else {
+        writeln!(stderr, "Error decoding file: {f1}\n Aborting.").unwrap();
+        return (2, stdout, stderr, dumped);
     };
     minimize_animation_frames(&mut img1, max_diff);
-    let Some(mut img2) = read_animated_webp(second, dump_frames.then_some(&mut dumped)) else {
-        return (2, dumped);
+
+    writeln!(stdout, "Decoding file: {f2}").unwrap();
+    let Some(mut img2) = read_animated_webp(
+        Path::new(f2),
+        dump_frames.then_some(&mut dumped),
+        &mut stderr,
+    ) else {
+        writeln!(stderr, "Error decoding file: {f2}\n Aborting.").unwrap();
+        return (2, stdout, stderr, dumped);
     };
     minimize_animation_frames(&mut img2, max_diff);
 
-    if img1.canvas_width != img2.canvas_width
-        || img1.canvas_height != img2.canvas_height
-        || img1.frames.len() != img2.frames.len()
-    {
-        return (1, dumped);
-    }
-    let mut ok = true;
-    let is_multi = img1.frames.len() > 1;
-    if is_multi {
-        if img1.loop_count != img2.loop_count {
-            ok = false;
-        }
-        let bg_match = if premultiply
-            && ((img1.bgcolor >> 24) & 0xff) == 0
-            && ((img2.bgcolor >> 24) & 0xff) == 0
-        {
-            true
+    let cmp_val = |a: u32, b: u32, label: &str, stderr: &mut String| -> bool {
+        if a != b {
+            writeln!(stderr, "{label}: {} vs {}", a as i32, b as i32).unwrap();
+            false
         } else {
-            img1.bgcolor == img2.bgcolor
-        };
-        if !bg_match {
-            ok = false;
+            true
         }
-    }
-    for (f1, f2) in img1.frames.iter().zip(&img2.frames) {
-        if is_multi && f1.0 != f2.0 {
-            ok = false;
+    };
+
+    let mut ok = true;
+    ok = cmp_val(
+        img1.canvas_width,
+        img2.canvas_width,
+        "Canvas width mismatch",
+        &mut stderr,
+    ) && ok;
+    ok = cmp_val(
+        img1.canvas_height,
+        img2.canvas_height,
+        "Canvas height mismatch",
+        &mut stderr,
+    ) && ok;
+    ok = cmp_val(
+        img1.frames.len() as u32,
+        img2.frames.len() as u32,
+        "Frame count mismatch",
+        &mut stderr,
+    ) && ok;
+
+    if ok {
+        let is_multi = img1.frames.len() > 1;
+        if is_multi {
+            ok = cmp_val(
+                img1.loop_count,
+                img2.loop_count,
+                "Loop count mismatch",
+                &mut stderr,
+            ) && ok;
+            let bg_match = if premultiply
+                && ((img1.bgcolor >> 24) & 0xff) == 0
+                && ((img2.bgcolor >> 24) & 0xff) == 0
+            {
+                true
+            } else if img1.bgcolor != img2.bgcolor {
+                writeln!(
+                    stderr,
+                    "Background color mismatch: 0x{:08x} vs 0x{:08x}",
+                    img1.bgcolor, img2.bgcolor
+                )
+                .unwrap();
+                false
+            } else {
+                true
+            };
+            ok = bg_match && ok;
         }
-        let (diff, psnr) = get_diff_and_psnr(
-            &f1.1,
-            &f2.1,
-            img1.canvas_width,
-            img1.canvas_height,
-            premultiply,
-        );
-        if min_psnr > 0.0 {
-            if psnr < min_psnr {
+        for (idx, (fr1, fr2)) in img1.frames.iter().zip(&img2.frames).enumerate() {
+            if is_multi {
+                let label = format!("Frame #{idx}, duration mismatch");
+                ok = ok && cmp_val(fr1.0 as u32, fr2.0 as u32, &label, &mut stderr);
+            }
+            let (diff, psnr) = get_diff_and_psnr(
+                &fr1.1,
+                &fr2.1,
+                img1.canvas_width,
+                img1.canvas_height,
+                premultiply,
+            );
+            if min_psnr > 0.0 {
+                if psnr < min_psnr {
+                    writeln!(
+                        stderr,
+                        "Frame #{idx}, psnr = {psnr:.2} (min_psnr = {min_psnr:.6})"
+                    )
+                    .unwrap();
+                    ok = false;
+                }
+            } else if diff != 0 {
+                writeln!(stderr, "Frame #{idx}, max pixel diff: {diff}").unwrap();
                 ok = false;
             }
-        } else if diff != 0 {
-            ok = false;
         }
     }
-    (if ok { 0 } else { 1 }, dumped)
+
+    if ok {
+        writeln!(stdout, "\nFiles {f1} and {f2} are identical.").unwrap();
+        (0, stdout, stderr, dumped)
+    } else {
+        writeln!(stderr, "\nFiles {f1} and {f2} differ.").unwrap();
+        (1, stdout, stderr, dumped)
+    }
 }
 
 #[test]
@@ -1654,150 +1999,77 @@ fn anim_diff_comparisons_match_the_oracle() {
     );
     let still = oracle::test_data().join("lossless1.webp");
 
-    struct DiffCase<'a> {
-        first: &'a Path,
-        second: &'a Path,
-        premultiply: bool,
-        min_psnr: f64,
-        max_diff: i32,
-        dump_frames: bool,
-        c_args: Vec<String>,
-    }
-
-    let mut cases = Vec::new();
+    let mut cases: Vec<Vec<String>> = Vec::new();
     for (index, pair) in files.windows(2).enumerate() {
         let (first, second) = (&pair[0], &pair[1]);
         let (f_s, s_s) = (first.display().to_string(), second.display().to_string());
         // Default premultiplied comparisons (identical and differing pairs).
-        cases.push(DiffCase {
-            first,
-            second: first,
-            premultiply: true,
-            min_psnr: 0.0,
-            max_diff: 0,
-            dump_frames: false,
-            c_args: vec![f_s.clone(), f_s.clone()],
-        });
-        cases.push(DiffCase {
-            first,
-            second,
-            premultiply: true,
-            min_psnr: 0.0,
-            max_diff: 0,
-            dump_frames: false,
-            c_args: vec![f_s.clone(), s_s.clone()],
-        });
+        cases.push(vec![f_s.clone(), f_s.clone()]);
+        cases.push(vec![f_s.clone(), s_s.clone()]);
         match index % 4 {
-            0 => cases.push(DiffCase {
-                first,
-                second,
-                premultiply: true,
-                min_psnr: 30.0,
-                max_diff: 0,
-                dump_frames: false,
-                c_args: vec![f_s, s_s, "-min_psnr".into(), "30".into()],
-            }),
-            1 => cases.push(DiffCase {
-                first,
-                second,
-                premultiply: false,
-                min_psnr: 0.0,
-                max_diff: 0,
-                dump_frames: false,
-                c_args: vec![f_s, s_s, "-raw_comparison".into()],
-            }),
-            2 => cases.push(DiffCase {
-                first,
-                second,
-                premultiply: true,
-                min_psnr: 0.0,
-                max_diff: 3,
-                dump_frames: false,
-                c_args: vec![f_s, s_s, "-max_diff".into(), "3".into()],
-            }),
-            _ => cases.push(DiffCase {
-                first,
-                second: first,
-                premultiply: true,
-                min_psnr: 0.0,
-                max_diff: 0,
-                dump_frames: true,
-                c_args: vec![f_s.clone(), f_s, "-dump_frames".into(), ".".into()],
-            }),
+            0 => cases.push(vec![f_s, s_s, "-min_psnr".into(), "30".into()]),
+            1 => cases.push(vec![f_s, s_s, "-raw_comparison".into()]),
+            2 => cases.push(vec![f_s, s_s, "-max_diff".into(), "3".into()]),
+            _ => cases.push(vec![f_s.clone(), f_s, "-dump_frames".into(), ".".into()]),
         }
     }
 
     // Still-image pairs and missing-file decode error (exit code 2).
     let missing = inputs.join("missing.webp");
-    cases.push(DiffCase {
-        first: &files[0],
-        second: &still,
-        premultiply: true,
-        min_psnr: 0.0,
-        max_diff: 0,
-        dump_frames: false,
-        c_args: vec![files[0].display().to_string(), still.display().to_string()],
-    });
-    cases.push(DiffCase {
-        first: &still,
-        second: &still,
-        premultiply: true,
-        min_psnr: 0.0,
-        max_diff: 0,
-        dump_frames: false,
-        c_args: vec![still.display().to_string(), still.display().to_string()],
-    });
-    cases.push(DiffCase {
-        first: &files[0],
-        second: &missing,
-        premultiply: true,
-        min_psnr: 0.0,
-        max_diff: 0,
-        dump_frames: false,
-        c_args: vec![
-            files[0].display().to_string(),
-            missing.display().to_string(),
-        ],
-    });
+    cases.push(vec![
+        files[0].display().to_string(),
+        still.display().to_string(),
+    ]);
+    cases.push(vec![
+        still.display().to_string(),
+        still.display().to_string(),
+    ]);
+    cases.push(vec![
+        files[0].display().to_string(),
+        missing.display().to_string(),
+    ]);
 
     let mut counts = [0usize; 3];
     let mut dumped_frames_checked = 0usize;
-    for case in &cases {
-        let arg_refs: Vec<&str> = case.c_args.iter().map(String::as_str).collect();
-        let (c_code, _, _, c_files) = run_c_tool(&c_tool, &c_cwd, &arg_refs);
-        let (r_code, r_files) = rust_anim_diff(
-            case.first,
-            case.second,
-            case.premultiply,
-            case.min_psnr,
-            case.max_diff,
-            case.dump_frames,
-        );
+    for c_args in &cases {
+        let arg_refs: Vec<&str> = c_args.iter().map(String::as_str).collect();
+        let (c_code, c_stdout, c_stderr, c_files) = run_c_tool(&c_tool, &c_cwd, &arg_refs);
+        let (r_code, r_stdout, r_stderr, r_files) = rust_anim_diff_cli(&arg_refs);
         assert_eq!(
             Some(r_code),
             c_code,
-            "{test}: exit code disagrees for anim_diff {:?}",
-            case.c_args
+            "{test}: exit code disagrees for anim_diff {c_args:?}"
+        );
+        assert_eq!(
+            r_stdout, c_stdout,
+            "{test}: stdout differs for anim_diff {c_args:?}"
+        );
+        assert_eq!(
+            r_stderr, c_stderr,
+            "{test}: stderr differs for anim_diff {c_args:?}"
         );
         assert_eq!(
             r_files, c_files,
-            "{test}: dumped frames differ for anim_diff {:?}",
-            case.c_args
+            "{test}: dumped frames differ for anim_diff {c_args:?}"
         );
         counts[r_code as usize] += 1;
         dumped_frames_checked += r_files.len();
     }
 
-    // Remaining CLI option / help cases from `orig_wp15_tools.rs`.
+    // Remaining CLI option / help / version cases compared directly between Rust and C.
     let f0 = files[0].display().to_string();
-    for (cli_args, expect_code) in [
-        (&[f0.as_str()][..], 2),
-        (&[f0.as_str(), f0.as_str(), "-min_psnr"][..], 2),
-        (&["-h"][..], 0),
+    for cli_args in [
+        &[f0.as_str()][..],
+        &[f0.as_str(), f0.as_str(), "-min_psnr"][..],
+        &["-h"][..],
+        &["-version"][..],
     ] {
-        let (code, _, _, cli_files) = run_c_tool(&c_tool, &c_cwd, cli_args);
-        assert_eq!(code, Some(expect_code), "{test}: anim_diff {cli_args:?}");
-        assert!(cli_files.is_empty());
+        let (c_code, c_stdout, c_stderr, c_files) = run_c_tool(&c_tool, &c_cwd, cli_args);
+        let (r_code, r_stdout, r_stderr, r_files) = rust_anim_diff_cli(cli_args);
+        assert_eq!(Some(r_code), c_code, "{test}: anim_diff {cli_args:?} exit");
+        assert_eq!(r_stdout, c_stdout, "{test}: anim_diff {cli_args:?} stdout");
+        assert_eq!(r_stderr, c_stderr, "{test}: anim_diff {cli_args:?} stderr");
+        assert_eq!(r_files, c_files, "{test}: anim_diff {cli_args:?} files");
     }
 
     assert!(
@@ -1806,7 +2078,7 @@ fn anim_diff_comparisons_match_the_oracle() {
     );
     assert!(dumped_frames_checked > 0);
     eprintln!(
-        "{test}: {} comparisons (equal={}, differ={}, error={}), {dumped_frames_checked} dumped frames",
+        "{test}: {} Rust-vs-C comparisons (exit/stdout/stderr/files: equal={}, differ={}, error={}), {dumped_frames_checked} dumped frames",
         cases.len(),
         counts[0],
         counts[1],

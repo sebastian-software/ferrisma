@@ -32,9 +32,10 @@ use webp::enc::picture_rescale_enc::{
     webp_picture_view,
 };
 use webp::enc::picture_tools_enc::{webp_blend_alpha, webp_cleanup_transparent_area};
-use webp::enc::webp_enc::{webp_encoding_set_error, webp_report_progress};
+use webp::enc::webp_enc::{webp_encode, webp_encoding_set_error, webp_report_progress};
 use webp::webp::encode::{
-    WebPEncCSP, WebPEncodingError, WebPMemoryWriter, WebPPicture, webp_picture_init,
+    WebPConfig, WebPEncCSP, WebPEncodingError, WebPMemoryWriter, WebPPicture, webp_config_init,
+    webp_picture_init,
 };
 use webp::webp::types::{PlaneOffset, PlaneStorage};
 
@@ -191,6 +192,14 @@ impl Seq {
     }
 }
 
+/// Safe sentinel plane offset representing the unread `JUNK8`/`JUNK32`
+/// addresses of `tools/oracle/probes/wp13/api.c` (`junk` command): its region
+/// index is out of bounds so any accidental read panics immediately.
+const JUNK_PLANE: PlaneOffset = PlaneOffset {
+    region: usize::MAX,
+    offset: 0,
+};
+
 fn format_plane_u8(
     storage: &PlaneStorage<'_, u8>,
     plane: Option<PlaneOffset>,
@@ -202,6 +211,9 @@ fn format_plane_u8(
     let Some(plane) = plane else {
         return "-".to_owned();
     };
+    if plane == JUNK_PLANE {
+        return "j".to_owned();
+    }
     if !samples {
         return "+".to_owned();
     }
@@ -229,6 +241,9 @@ fn format_plane_argb(
     let Some(plane) = plane else {
         return "-".to_owned();
     };
+    if plane == JUNK_PLANE {
+        return "j".to_owned();
+    }
     if !samples {
         return "+".to_owned();
     }
@@ -1068,4 +1083,316 @@ fn wp13_picture_functions_match_c() {
         assert_eq!(c, r, "{test}: line {index} differs");
     }
     assert_eq!(c_output.0.len(), expected.0.len(), "{test}: length differs");
+}
+
+fn flip_offset(plane: &mut Option<PlaneOffset>, stride: &mut i32, rows: i32) {
+    if let Some(p) = plane.as_mut()
+        && rows > 0
+    {
+        p.offset = p
+            .offset
+            .checked_add_signed((i64::from(rows - 1) * i64::from(*stride)) as isize)
+            .unwrap();
+        *stride = -*stride;
+    }
+}
+
+/// Mirrors `Flip` in `tools/oracle/probes/wp13/api.c`.
+fn flip_planes(pic: &mut WebPPicture<'_>, mask: i32) {
+    let uv_h = (pic.height + 1) >> 1;
+    if (mask & 1) != 0 {
+        flip_offset(&mut pic.y, &mut pic.y_stride, pic.height);
+    }
+    if (mask & 2) != 0 {
+        let mut stride = pic.uv_stride;
+        flip_offset(&mut pic.u, &mut stride, uv_h);
+        let mut v_stride = pic.uv_stride;
+        flip_offset(&mut pic.v, &mut v_stride, uv_h);
+        pic.uv_stride = v_stride;
+    }
+    if (mask & 4) != 0 {
+        flip_offset(&mut pic.a, &mut pic.a_stride, pic.height);
+    }
+    if (mask & 8) != 0 && pic.argb.is_some() && pic.height > 0 {
+        flip_offset(&mut pic.argb, &mut pic.argb_stride, pic.height);
+    }
+}
+
+/// Migrates `abi_accepts_the_layouts_that_c_never_reads` (`Seq(0x13a3)`,
+/// 80 rounds) from the deleted `abi/tests/wp13_abi.rs`: verifies that
+/// operations ignoring unselected storage (with safe sentinel `JUNK_PLANE` and
+/// negative strides) and upside-down flipped planes (`flip` + `view` /
+/// `transparent`) match `probes/wp13/api` bit-identically.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn wp13_unselected_storage_and_flipped_views_match_c() {
+    let test = "wp13_unselected_storage_and_flipped_views_match_c";
+    let Some(oracle) = Oracle::locate(test) else {
+        return;
+    };
+    let mut stdin = String::new();
+    let mut expected = Fields::new();
+    let mut pics: [WebPPicture<'static>; 4] = std::array::from_fn(|_| {
+        let mut p = WebPPicture::default();
+        assert!(webp_picture_init(&mut p));
+        p
+    });
+    let mut seq = Seq(0x13a3);
+
+    for round in 0..80 {
+        let (w, h) = (1 + seq.below(40), 1 + seq.below(30));
+        let use_argb = seq.below(2) as i32;
+        let kind = seq.below(6) as i32;
+        let step = if kind == 0 || kind == 3 { 3 } else { 4 };
+        let mut stride = match seq.below(4) {
+            0 => step * w,
+            1 => step * w + 1 + seq.below(9),
+            2 => -(step * w + seq.below(5)),
+            _ => step * w + 4 * seq.below(3),
+        };
+        if kind == 1 && use_argb == 1 && h > 1 && stride % 4 != 0 {
+            stride = stride.signum() * ((stride.abs() + 3) / 4 * 4);
+        }
+
+        stdin.push_str("init 0\n");
+        expected.0.push(("cmd".into(), "init".into()));
+        let ok = webp_picture_init(&mut pics[0]);
+        expected.0.push(("ret".into(), i32::from(ok).to_string()));
+
+        stdin.push_str(&format!("set 0 {use_argb} 0 {w} {h}\n"));
+        expected.0.push(("cmd".into(), "set".into()));
+        pics[0].use_argb = use_argb;
+        pics[0].colorspace = WebPEncCSP(0);
+        pics[0].width = w as i32;
+        pics[0].height = h as i32;
+
+        let seed = seq.below(1 << 30) as u32;
+        let amode = seq.below(3) as i32;
+        stdin.push_str(&format!("import 0 {kind} {stride} {seed} {amode}\n"));
+        expected.0.push(("cmd".into(), "import".into()));
+        let ret = import_generated(&mut pics[0], kind, stride as i32, seed, amode);
+        push_result(&mut expected, ret, &pics[0], true);
+
+        if seq.below(3) == 0 {
+            let pad = seq.below(6) as usize;
+            stdin.push_str(&format!("caller 0 {pad}\n"));
+            expected.0.push(("cmd".into(), "caller".into()));
+            to_caller(&mut pics[0], pad);
+            expected
+                .0
+                .push(("pic".into(), format_picture(&pics[0], true)));
+        }
+
+        if round % 2 == 0 {
+            stdin.push_str("junk 0\n");
+            expected.0.push(("cmd".into(), "junk".into()));
+            if pics[0].use_argb != 0 {
+                pics[0].y = Some(JUNK_PLANE);
+                pics[0].u = Some(JUNK_PLANE);
+                pics[0].v = Some(JUNK_PLANE);
+                pics[0].a = Some(JUNK_PLANE);
+                pics[0].y_stride = -7;
+                pics[0].uv_stride = -3;
+                pics[0].a_stride = -5;
+            } else {
+                pics[0].argb = Some(JUNK_PLANE);
+                pics[0].argb_stride = -9;
+            }
+            expected
+                .0
+                .push(("pic".into(), format_picture(&pics[0], true)));
+
+            stdin.push_str("transparent 0\n");
+            expected.0.push(("cmd".into(), "transparent".into()));
+            expected.0.push((
+                "ret".into(),
+                i32::from(webp_picture_has_transparency(&pics[0])).to_string(),
+            ));
+
+            stdin.push_str("isview 0\n");
+            expected.0.push(("cmd".into(), "isview".into()));
+            expected.0.push((
+                "ret".into(),
+                i32::from(webp_picture_is_view(&pics[0])).to_string(),
+            ));
+
+            let (l, t) = (seq.below(w) as i32, seq.below(h) as i32);
+            let (vw, vh) = ((w as i32) - l, (h as i32) - t);
+            stdin.push_str("init 2\n");
+            expected.0.push(("cmd".into(), "init".into()));
+            let mut view_pic = WebPPicture::default();
+            let ok = webp_picture_init(&mut view_pic);
+            expected.0.push(("ret".into(), i32::from(ok).to_string()));
+
+            stdin.push_str(&format!("view 0 {l} {t} {vw} {vh} 2\n"));
+            expected.0.push(("cmd".into(), "view".into()));
+            let ret = match webp_picture_view(&pics[0], l, t, vw, vh) {
+                Some(v) => {
+                    view_pic = v;
+                    true
+                }
+                None => false,
+            };
+            push_result(&mut expected, ret, &view_pic, true);
+
+            stdin.push_str("free 2\n");
+            expected.0.push(("cmd".into(), "free".into()));
+            webp_picture_free(&mut view_pic);
+            expected
+                .0
+                .push(("pic".into(), format_picture(&view_pic, true)));
+            drop(view_pic);
+
+            stdin.push_str("copy 0 1\n");
+            expected.0.push(("cmd".into(), "copy".into()));
+            let [p0, p1, ..] = &mut pics;
+            let ret = webp_picture_copy(p0, p1).is_ok();
+            push_result(&mut expected, ret, p1, true);
+
+            stdin.push_str("free 1\n");
+            expected.0.push(("cmd".into(), "free".into()));
+            webp_picture_free(&mut pics[1]);
+            expected
+                .0
+                .push(("pic".into(), format_picture(&pics[1], true)));
+
+            let mut run_encode = |lossless: i32, method: i32| {
+                stdin.push_str(&format!("encode 0 {lossless} {method}\n"));
+                expected.0.push(("cmd".into(), "encode".into()));
+                let mut config = WebPConfig::default();
+                assert!(webp_config_init(&mut config));
+                config.lossless = lossless;
+                config.method = method;
+                let mut mem = WebPMemoryWriter::default();
+                webp_memory_writer_init(&mut mem);
+                let out_buf: Rc<std::cell::RefCell<Vec<u8>>> =
+                    Rc::new(std::cell::RefCell::new(Vec::new()));
+                let out_handle = Rc::clone(&out_buf);
+                pics[0].writer = Some(Box::new(move |data| {
+                    out_handle.borrow_mut().extend_from_slice(data);
+                    true
+                }));
+                let ret = webp_encode(&config, &mut pics[0]);
+                pics[0].writer = None;
+                let encoded = out_buf.borrow();
+                expected.0.push(("ret".into(), i32::from(ret).to_string()));
+                expected
+                    .0
+                    .push(("error".into(), pics[0].error_code.0.to_string()));
+                expected.0.push((
+                    "out".into(),
+                    format!("{},{:016x}", encoded.len(), fnv1a64(&encoded)),
+                ));
+                expected
+                    .0
+                    .push(("pic".into(), format_picture(&pics[0], true)));
+                webp_memory_writer_clear(&mut mem);
+            };
+            if use_argb == 1 {
+                let m = seq.below(7) as i32;
+                run_encode(1, m);
+            }
+            let m = seq.below(7) as i32;
+            run_encode(0, m);
+
+            if use_argb == 0 {
+                match seq.below(3) {
+                    0 => {
+                        stdin.push_str("cleanup 0\n");
+                        expected.0.push(("cmd".into(), "cleanup".into()));
+                        webp_cleanup_transparent_area(&mut pics[0]);
+                        expected
+                            .0
+                            .push(("pic".into(), format_picture(&pics[0], true)));
+                    }
+                    1 => {
+                        let rgb = seq.below(1 << 24) as u32;
+                        stdin.push_str(&format!("blend 0 {rgb}\n"));
+                        expected.0.push(("cmd".into(), "blend".into()));
+                        webp_blend_alpha(&mut pics[0], rgb);
+                        expected
+                            .0
+                            .push(("pic".into(), format_picture(&pics[0], true)));
+                    }
+                    _ => {
+                        let (cw, ch) = ((w.max(2) - 1) as i32, (h.max(2) - 1) as i32);
+                        stdin.push_str(&format!("crop 0 1 1 {cw} {ch}\n"));
+                        expected.0.push(("cmd".into(), "crop".into()));
+                        let ret = webp_picture_crop(&mut pics[0], 1, 1, cw, ch);
+                        push_result(&mut expected, ret, &pics[0], true);
+                    }
+                }
+            }
+        } else {
+            let mask = if use_argb == 1 { 8 } else { 3 };
+            stdin.push_str(&format!("flip 0 {mask}\n"));
+            expected.0.push(("cmd".into(), "flip".into()));
+            flip_planes(&mut pics[0], mask);
+            expected
+                .0
+                .push(("pic".into(), format_picture(&pics[0], true)));
+
+            if use_argb == 0 {
+                stdin.push_str("transparent 0\n");
+                expected.0.push(("cmd".into(), "transparent".into()));
+                expected.0.push((
+                    "ret".into(),
+                    i32::from(webp_picture_has_transparency(&pics[0])).to_string(),
+                ));
+            }
+
+            let (l, t) = (seq.below(w) as i32, seq.below(h) as i32);
+            let (vw, vh) = ((w as i32) - l, (h as i32) - t);
+            stdin.push_str("init 2\n");
+            expected.0.push(("cmd".into(), "init".into()));
+            let mut view_pic = WebPPicture::default();
+            let ok = webp_picture_init(&mut view_pic);
+            expected.0.push(("ret".into(), i32::from(ok).to_string()));
+
+            stdin.push_str(&format!("view 0 {l} {t} {vw} {vh} 2\n"));
+            expected.0.push(("cmd".into(), "view".into()));
+            let ret = match webp_picture_view(&pics[0], l, t, vw, vh) {
+                Some(v) => {
+                    view_pic = v;
+                    true
+                }
+                None => false,
+            };
+            push_result(&mut expected, ret, &view_pic, true);
+
+            stdin.push_str("print 2\n");
+            expected.0.push(("cmd".into(), "print".into()));
+            expected
+                .0
+                .push(("pic".into(), format_picture(&view_pic, true)));
+
+            stdin.push_str("free 2\n");
+            expected.0.push(("cmd".into(), "free".into()));
+            webp_picture_free(&mut view_pic);
+            expected
+                .0
+                .push(("pic".into(), format_picture(&view_pic, true)));
+        }
+
+        stdin.push_str("free 0\n");
+        expected.0.push(("cmd".into(), "free".into()));
+        webp_picture_free(&mut pics[0]);
+        expected
+            .0
+            .push(("pic".into(), format_picture(&pics[0], true)));
+    }
+
+    let c_output = oracle
+        .probe("wp13", "api")
+        .run::<&str>(&[], stdin.as_bytes())
+        .success()
+        .fields();
+    for (index, (c, r)) in c_output.0.iter().zip(&expected.0).enumerate() {
+        assert_eq!(c, r, "{test}: line {index} differs");
+    }
+    assert_eq!(c_output.0.len(), expected.0.len(), "{test}: length differs");
+    eprintln!(
+        "{test}: compared all 80 Seq(0x13a3) sequences ({} output fields)",
+        expected.0.len()
+    );
 }

@@ -112,7 +112,18 @@ fn config_init_presets_and_wrappers_match_the_c_config() {
     let probe = oracle.probe("wp9", "config");
 
     let presets: [u32; 8] = [0, 1, 2, 3, 4, 5, 6, 17];
-    let qualities: [f32; 8] = [0.0, 75.0, 100.0, 50.5, -0.5, 100.5, f32::NAN, f32::INFINITY];
+    let qualities: [f32; 10] = [
+        0.0,
+        75.0,
+        100.0,
+        50.5,
+        -0.5,
+        -1.0,
+        100.5,
+        101.0,
+        f32::NAN,
+        f32::INFINITY,
+    ];
     let versions: [i32; 7] = [
         WEBP_ENCODER_ABI_VERSION,
         0x0211,
@@ -195,6 +206,11 @@ fn config_validation_at_the_boundaries_matches_the_c_validator() {
             1 | 5 => float_candidates
                 .iter()
                 .map(|value| format!("{:08x}", value.to_bits()))
+                .chain(
+                    int_candidates
+                        .iter()
+                        .map(|&value| format!("{:08x}", (value as i32) as u32)),
+                )
                 .collect(),
             _ => int_candidates
                 .iter()
