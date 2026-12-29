@@ -459,8 +459,8 @@ pub struct VP8Decoder {
     /// The worker, and the home of the row job (C: `worker` and the parts of
     /// the decoder that `FinishRow` uses).
     pub worker: WebPWorker<VP8RowJob, ()>,
-    /// Multi-thread method: 0=off, 1=[parse+recon][filter]
-    /// 2=[parse][recon+filter]
+    /// Multi-thread method: 0=off, `1=[parse+recon][filter]`,
+    /// `2=[parse][recon+filter]`
     pub mt_method: i32,
     /// Current cache row.
     pub cache_id: i32,

@@ -1373,34 +1373,6 @@
       "reason": "uses only the prototypes of `WebPEncodingSetError` and `WebPReportProgress`, which WP9 translates"
     }
   ],
-  "abi": [
-    {
-      "module": "abi/src/types.rs",
-      "exports": "src/webp/types.h",
-      "package": "WP12",
-      "note": "exports `WebPMalloc` and `WebPFree`, which the decoder tools need first"
-    },
-    {
-      "module": "abi/src/decode.rs",
-      "exports": "src/webp/decode.h",
-      "package": "WP12"
-    },
-    {
-      "module": "abi/src/encode.rs",
-      "exports": "src/webp/encode.h",
-      "package": "WP13"
-    },
-    {
-      "module": "abi/src/demux.rs",
-      "exports": "src/webp/demux.h",
-      "package": "WP14"
-    },
-    {
-      "module": "abi/src/mux.rs",
-      "exports": "src/webp/mux.h",
-      "package": "WP15"
-    }
-  ],
   "api": [
     {
       "module": "src/api/decode.rs",

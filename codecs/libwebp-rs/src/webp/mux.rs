@@ -22,9 +22,8 @@
 //! `WebPMux` is [`crate::mux::muxi::WebPMux`] (C defines it in `muxi.h`) and
 //! `WebPAnimEncoder` is [`crate::mux::anim_encode::WebPAnimEncoder`] (C defines
 //! it in `anim_encode.c`). `WebPMuxAnimParams` and `WebPAnimEncoderOptions`
-//! hold no pointers, so they are `repr(C)` and shared with the C ABI;
-//! `WebPMuxFrameInfo` holds a [`WebPData`] and has a `repr(C)` mirror in
-//! `abi/src/mux.rs`.
+//! hold no pointers, so they are `repr(C)`; `WebPMuxFrameInfo` holds a
+//! [`WebPData`] directly in safe Rust.
 //!
 //! Functions that C writes through output pointers return `Result<T,
 //! WebPMuxError>`, whose `Err` never holds `WEBP_MUX_OK` (ADR 0003, "Errors").

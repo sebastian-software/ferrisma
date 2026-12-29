@@ -23,7 +23,7 @@
 //! - C keeps the iterator of the previous frame (`prev_iter`), whose `private_`
 //!   points at the decoder's own demuxer. A Rust iterator that borrows a field of
 //!   the struct holding it would be self-referential, so the decoder keeps the
-//!   plain fields of that iterator ([`IteratorFields`]) and builds the current
+//!   plain fields of that iterator (`IteratorFields`) and builds the current
 //!   frame's iterator in each `GetNext` call.
 //! - C keeps a `WebPDecoderConfig` whose output buffer points into the canvas.
 //!   The decoder keeps the options and the colorspace, and lends the canvas to a
@@ -64,10 +64,10 @@
 //!    touched earlier, which no result shows.
 //! 3. **Canvas after a failure.** C callers can read the canvas that a failed
 //!    `GetNext` leaves behind through the pointer of an earlier call (the
-//!    header promises it only until the next call). The Rust API ends the
-//!    borrow, so that canvas is compared only through the C ABI (`PARTIAL` in
-//!    `abi_animation_decoder_matches_the_c_library`), which hands out the same
-//!    memory.
+//!    header promises it only until the next call). The safe Rust API ends the
+//!    borrow on failure; an internal unit test in this module compares the
+//!    private `curr_frame` canvas digests after failed frames against C
+//!    `probes/wp14/anim` (`PARTIAL = 1`).
 //!
 //! # Excluded undefined behavior
 //!
@@ -812,11 +812,323 @@ pub fn webp_anim_decoder_delete(dec: WebPAnimDecoder<'_>) {
     drop(dec);
 }
 
-#[cfg(feature = "abi-internals")]
-impl WebPAnimDecoder<'_> {
-    /// The current canvas, mutably, for the C ABI, which hands C its pointer
-    /// after a successful `webp_anim_decoder_get_next` (C: `dec->curr_frame`).
-    pub(crate) fn canvas_mut(&mut self) -> &mut [u8] {
-        &mut self.curr_frame
+#[cfg(all(test, feature = "oracle"))]
+mod partial_canvas_tests {
+    use std::borrow::Cow;
+    use std::fmt::Write as _;
+    use std::path::{Path, PathBuf};
+
+    use ferrisma_testkit::oracle::{OracleEnv, Probe};
+
+    use super::{
+        WebPAnimDecoderOptions, webp_anim_decoder_get_demuxer, webp_anim_decoder_get_info,
+        webp_anim_decoder_get_next, webp_anim_decoder_has_more_frames, webp_anim_decoder_reset,
+    };
+    use crate::demux::demux::{webp_demux_get_chunk, webp_demux_get_i, webp_demux_next_chunk};
+    use crate::enc::picture_enc::{webp_encode_lossless_rgba, webp_encode_rgba};
+    use crate::webp::decode::WEBP_CSP_MODE;
+    use crate::webp::demux::{
+        WebPFormatFeature, webp_anim_decoder_new, webp_anim_decoder_options_init,
+    };
+    use crate::webp::mux_types::WebPData;
+
+    // Minimal RIFF/Rng helpers needed by the shared `wp14_support/fixtures.rs`.
+    struct Rng(u64);
+    impl Rng {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+        fn below(&mut self, bound: u64) -> u64 {
+            self.next_u64() % bound
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        fn byte(&mut self) -> u8 {
+            self.next_u64() as u8
+        }
+    }
+
+    fn digest(bytes: &[u8]) -> u64 {
+        ferrisma_testkit::digest::fnv1a64(bytes)
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        ferrisma_testkit::digest::hex_encode(bytes)
+    }
+
+    #[allow(clippy::cast_possible_truncation)]
+    fn le24(value: u32) -> [u8; 3] {
+        [value as u8, (value >> 8) as u8, (value >> 16) as u8]
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::trivially_copy_pass_by_ref)]
+    fn chunk(tag: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + payload.len() + 1);
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(payload);
+        if payload.len() % 2 == 1 {
+            out.push(0);
+        }
+        out
+    }
+
+    #[allow(clippy::cast_possible_truncation)]
+    fn riff(body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(12 + body.len());
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(4 + body.len() as u32).to_le_bytes());
+        out.extend_from_slice(b"WEBP");
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn vp8x_payload(flags: u8, canvas_width: u32, canvas_height: u32) -> Vec<u8> {
+        let mut out = vec![flags, 0, 0, 0];
+        out.extend_from_slice(&le24(canvas_width - 1));
+        out.extend_from_slice(&le24(canvas_height - 1));
+        out
+    }
+
+    fn anim_payload(background: u32, loops: u16) -> Vec<u8> {
+        let mut out = background.to_le_bytes().to_vec();
+        out.extend_from_slice(&loops.to_le_bytes());
+        out
+    }
+
+    fn anmf(
+        x_offset: u32,
+        y_offset: u32,
+        width: u32,
+        height: u32,
+        duration: u32,
+        flags: u8,
+        frame_chunks: &[u8],
+    ) -> Vec<u8> {
+        let mut payload = Vec::with_capacity(16 + frame_chunks.len());
+        payload.extend_from_slice(&le24(x_offset / 2));
+        payload.extend_from_slice(&le24(y_offset / 2));
+        payload.extend_from_slice(&le24(width - 1));
+        payload.extend_from_slice(&le24(height - 1));
+        payload.extend_from_slice(&le24(duration));
+        payload.push(flags);
+        payload.extend_from_slice(frame_chunks);
+        chunk(b"ANMF", &payload)
+    }
+
+    fn top_level_chunks(file: &[u8]) -> Vec<([u8; 4], Vec<u8>)> {
+        let mut out = Vec::new();
+        if file.len() < 12 || &file[..4] != b"RIFF" || &file[8..12] != b"WEBP" {
+            return out;
+        }
+        let mut pos = 12usize;
+        while pos + 8 <= file.len() {
+            let tag: [u8; 4] = file[pos..pos + 4].try_into().unwrap();
+            let size = u32::from_le_bytes(file[pos + 4..pos + 8].try_into().unwrap()) as usize;
+            let end = (pos + 8 + size).min(file.len());
+            out.push((tag, file[pos + 8..end].to_vec()));
+            pos += 8 + size + (size & 1);
+        }
+        out
+    }
+
+    #[allow(dead_code, clippy::all, clippy::pedantic)]
+    mod fixtures {
+        include!("../../tests/wp14_support/fixtures.rs");
+    }
+
+    use fixtures::{AnimCommand, anim_commands, split_commands, synthetic_animations, write_all};
+
+    /// Replays one `anim` command of `tools/oracle/probes/wp14/anim.c` with
+    /// `PARTIAL = 1`, inspecting private `dec.curr_frame` on decode failure
+    /// across both `pass.0` and `pass.1` (after `webp_anim_decoder_reset`).
+    #[allow(clippy::cast_sign_loss, clippy::too_many_lines)]
+    fn anim_report_with_partial(command: &AnimCommand) -> String {
+        const FEATURES: [u32; 8] = [0, 1, 2, 3, 4, 5, 6, 99];
+        let bytes = std::fs::read(&command.path).unwrap();
+        let mut out = String::new();
+        let data = WebPData {
+            bytes: Cow::Borrowed(&bytes),
+        };
+        let mut options = WebPAnimDecoderOptions::default();
+        if command.mode >= 0 {
+            assert!(webp_anim_decoder_options_init(&mut options));
+            options.color_mode = WEBP_CSP_MODE(command.mode as u32);
+            options.use_threads = command.threads;
+        }
+        let dec = webp_anim_decoder_new(&data, (command.mode >= 0).then_some(&options));
+        writeln!(out, "new={}", i32::from(dec.is_some())).unwrap();
+        let Some(mut dec) = dec else {
+            return out;
+        };
+        let info = webp_anim_decoder_get_info(&dec);
+        writeln!(
+            out,
+            "info={},{},{},{},{},{},{},{},{}",
+            info.canvas_width,
+            info.canvas_height,
+            info.loop_count,
+            info.bgcolor,
+            info.frame_count,
+            info.pad[0],
+            info.pad[1],
+            info.pad[2],
+            info.pad[3]
+        )
+        .unwrap();
+        let dmux = webp_anim_decoder_get_demuxer(&dec);
+        writeln!(out, "demux=1").unwrap();
+        for feature in FEATURES {
+            writeln!(
+                out,
+                "demux.feature{feature}={}",
+                webp_demux_get_i(dmux, WebPFormatFeature(feature))
+            )
+            .unwrap();
+        }
+        for (index, tag) in [b"ICCP", b"EXIF", b"XMP "].into_iter().enumerate() {
+            let mut count = 0;
+            if let Some(mut it) = webp_demux_get_chunk(dmux, *tag, 1) {
+                loop {
+                    writeln!(
+                        out,
+                        "demux.meta{index}.{count}={},{},{},{:016x}",
+                        it.chunk_num,
+                        it.num_chunks,
+                        it.chunk.bytes.len(),
+                        digest(&it.chunk.bytes)
+                    )
+                    .unwrap();
+                    count += 1;
+                    if !webp_demux_next_chunk(&mut it) {
+                        break;
+                    }
+                }
+            }
+            writeln!(out, "demux.meta{index}.count={count}").unwrap();
+        }
+
+        let canvas_size = info.canvas_width as usize * 4 * info.canvas_height as usize;
+        let (mut pass, mut frame, mut failed, mut had_last) = (0, 0, false, false);
+        loop {
+            let more = webp_anim_decoder_has_more_frames(&dec);
+            writeln!(out, "pass.{pass}.{}.more={}", frame + 1, i32::from(more)).unwrap();
+            if !more {
+                break;
+            }
+            frame += 1;
+            let Some((canvas, timestamp)) = webp_anim_decoder_get_next(&mut dec) else {
+                writeln!(out, "pass.{pass}.{frame}.ok=0").unwrap();
+                if had_last {
+                    writeln!(
+                        out,
+                        "pass.{pass}.{frame}.partial={:016x}",
+                        digest(&dec.curr_frame[..canvas_size])
+                    )
+                    .unwrap();
+                }
+                failed = true;
+                break;
+            };
+            assert_eq!(canvas.len(), canvas_size);
+            writeln!(out, "pass.{pass}.{frame}.ok=1").unwrap();
+            writeln!(out, "pass.{pass}.{frame}.timestamp={timestamp}").unwrap();
+            writeln!(out, "pass.{pass}.{frame}.digest={:016x}", digest(canvas)).unwrap();
+            if pass == 0 && frame == command.dump {
+                writeln!(out, "pass.{pass}.{frame}.canvas={}", hex(canvas)).unwrap();
+            }
+            had_last = true;
+            if pass == 0 && frame == command.reset {
+                webp_anim_decoder_reset(&mut dec);
+                writeln!(
+                    out,
+                    "reset={}",
+                    i32::from(webp_anim_decoder_has_more_frames(&dec))
+                )
+                .unwrap();
+                pass = 1;
+                frame = 0;
+            }
+        }
+        writeln!(out, "failed={}", i32::from(failed)).unwrap();
+        let more = webp_anim_decoder_has_more_frames(&dec);
+        let next = webp_anim_decoder_get_next(&mut dec);
+        writeln!(out, "end.more={}", i32::from(more)).unwrap();
+        writeln!(out, "end.next={}", i32::from(next.is_some())).unwrap();
+        if let Some((canvas, timestamp)) = next {
+            writeln!(out, "end.timestamp={timestamp}").unwrap();
+            writeln!(out, "end.digest={:016x}", digest(canvas)).unwrap();
+        }
+        out
+    }
+
+    #[test]
+    fn malformed_animations_partial_canvas_matches_the_c_decoder() {
+        const ORACLE_ENV: OracleEnv<'static> = OracleEnv {
+            env_var: "LIBWEBP_ORACLE_DIR",
+            build_hint: "python3 tools/build_oracle.py",
+            default_dir: "build/oracle/release",
+            required: cfg!(feature = "oracle"),
+        };
+        let test = "malformed_animations_partial_canvas_matches_the_c_decoder";
+        let Some(oracle_dir) = ORACLE_ENV.locate(test, Path::new(env!("CARGO_MANIFEST_DIR")))
+        else {
+            return;
+        };
+        let probe_path = oracle_dir.join("probes/wp14/anim");
+        assert!(probe_path.is_file(), "missing {}", probe_path.display());
+
+        let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!("wp14_partial_canvas-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+
+        let files = write_all(&directory, &synthetic_animations());
+        let commands = anim_commands(&files);
+        let input: String = commands.iter().map(|c| c.line(true)).collect();
+
+        // `Probe::run` feeds stdin on a scoped thread while draining stdout,
+        // avoiding the 64 KiB pipe deadlock on Linux for large command batches.
+        let output = Probe::new(probe_path).run::<&str>(&[], input.as_bytes());
+        output.success();
+        let c_text = String::from_utf8(output.stdout).unwrap();
+        let c_blocks = split_commands(&c_text);
+        assert_eq!(c_blocks.len(), commands.len());
+
+        let (mut partial_pass0, mut partial_pass1) = (0usize, 0usize);
+        for (index, (command, c_out)) in commands.iter().zip(&c_blocks).enumerate() {
+            let rust_out = anim_report_with_partial(command);
+            assert_eq!(
+                rust_out,
+                *c_out,
+                "{test}: command {index} differs: {}",
+                command.line(true).trim_end()
+            );
+            for line in rust_out.lines() {
+                if line.starts_with("pass.0.") && line.contains(".partial=") {
+                    partial_pass0 += 1;
+                } else if line.starts_with("pass.1.") && line.contains(".partial=") {
+                    partial_pass1 += 1;
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&directory);
+        assert!(
+            partial_pass0 > 0 && partial_pass1 > 0,
+            "{test}: expected partial-canvas digests in both pass.0 ({partial_pass0}) and pass.1 ({partial_pass1})"
+        );
+        assert_eq!(
+            partial_pass0 + partial_pass1,
+            16,
+            "{test}: expected 16 partial-canvas digests across synthetic animations"
+        );
+        eprintln!(
+            "{test}: verified {} commands ({partial_pass0} pass.0 + {partial_pass1} pass.1 partial-canvas digests) against probes/wp14/anim",
+            commands.len()
+        );
     }
 }

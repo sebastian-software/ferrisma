@@ -435,7 +435,7 @@ pub struct VP8SegmentInfo {
     /// Quant-susceptibility, range [-127,127]. Zero is neutral. Lower values
     /// indicate a lower risk of blurriness.
     pub alpha: i32,
-    /// Filter-susceptibility, range [0,255].
+    /// Filter-susceptibility, range `[0,255]`.
     pub beta: i32,
     /// Final segment quantizer.
     pub quant: i32,

@@ -159,7 +159,7 @@ pub struct VP8LMultipliers {
 pub struct VP8LStreaks {
     /// Index: 0=zero streak, 1=non-zero streak.
     pub counts: [i32; 2],
-    /// [zero/non-zero][streak<3 / streak>=3].
+    /// `[zero/non-zero][streak<3 / streak>=3]`.
     pub streaks: [[i32; 2]; 2],
 }
 

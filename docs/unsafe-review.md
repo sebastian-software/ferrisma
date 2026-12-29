@@ -72,7 +72,7 @@ a binary, and an `unsafe` count says nothing about soundness.
 | `ferrisma-sharpyuv` (`crates/libsharpyuv-core`) | `#![forbid(unsafe_code)]` | Nothing (0 blocks, 0 fns, 0 impls) | Safe conversion core shared by WebP and AVIF (ADR-0033) |
 | `ferrisma-simd` (`crates/ferrisma-simd`, added 2026-12-17, #552) | `unsafe_code = "deny"`, `unsafe_op_in_unsafe_fn = "deny"`, `clippy::undocumented_unsafe_blocks = "deny"`, `clippy::multiple_unsafe_ops_per_block = "deny"`; `src/pod.rs` and `src/cpu.rs` declare `#![forbid(unsafe_code)]`; only `src/x86.rs` and `src/neon.rs` allow `unsafe_code` | 45 lexical blocks (30 in `src/x86.rs` including 4 test blocks, 15 in `src/neon.rs` including 3 test blocks and 4 macro templates expanding per intrinsic), 0 `unsafe fn`s/impls/traits, 0 assembly: checked unaligned SSE/AVX/AVX-512 and NEON load/store wrappers behind compile-time array bounds or release `assert!` checks | Pure leaf crate (zero external deps, `rust-version = "1.93"`); no arithmetic, no shared dispatch predicates; ADR-0020 amendment (2026-12-17) |
 | `ferrisma-libjpeg-turbo` (`codecs/libjpeg-turbo-rs`) | `#![deny(unsafe_code)]`; allowed with stated reasons only in `jsimd.rs` (plus `unsafe fn` signatures in `jpegint.rs`); `neon.rs` and `x86.rs` inherit crate-level `deny(unsafe_code)` and translated IDCT/upsampling SIMD files forbid it (updated 2026-12-17, #552) | 13 blocks (all in `jsimd.rs`; down from 34 on 2026-12-11 after #552 moved load/store helpers to `ferrisma-simd`), 9 `unsafe fn`s, 0 impls/traits, 0 `extern "C"` / `no_mangle`, 0 assembly: SIMD kernel dispatch | Safe `decode` API used by the engine; codec ADRs 0003, 0007, and 0008 |
-| `ferrisma-libwebp` (`codecs/libwebp-rs`) | `#![deny(unsafe_code)]`; allowed only on SIMD items in `dsp/` and `sharpyuv/` | 258 blocks (down from 274 on 2026-12-11 after #552 moved `common_sse2`, `lossless_avx2`, and `neon` load/store helpers to `ferrisma-simd`), 0 `unsafe fn`, 0 `unsafe impl`, 0 `extern "C"`, 0 `no_mangle`/`export_name`, 0 assembly | Engine uses the safe `api::decode`/`api::encode` modules; the C ABI lives in separate unpublished `ferrisma-libwebp-abi` (#85); codec ADRs 0004, 0005, and 0008 |
+| `ferrisma-libwebp` (`codecs/libwebp-rs`) | `#![deny(unsafe_code)]`; allowed only on SIMD items in `dsp/` and `sharpyuv/` | 258 blocks (down from 274 on 2026-12-11 after #552 moved `common_sse2`, `lossless_avx2`, and `neon` load/store helpers to `ferrisma-simd`), 0 `unsafe fn`, 0 `unsafe impl`, 0 `extern "C"`, 0 `no_mangle`/`export_name`, 0 assembly | Engine uses the safe `api::decode`/`api::encode` modules; former C ABI crate `ferrisma-libwebp-abi` (#85) was retired on 2026-12-29 (#743); codec ADRs 0004, 0005, and 0008 |
 | `ferrisma-libjxl` (`codecs/libjxl-rs`) | No crate-level unsafe lint; builds as `rlib` only (#496, #743) | 1,463 blocks, 474 `unsafe fn`s, 37 `unsafe impl`s (18 `Zeroable` for Brotli encoder arenas + 19 `Send`/`Sync` across static descriptors, parallel runners, CMS, fast-lossless `SyncInputSource`, `MemoryManagerPtr`/`AlignedMemory`/`AlignedArray`, `WriteToOutputStage`, `ImmutableProfile`), 1 `unsafe trait` (`Zeroable`), 70 `extern "C"` items (0 `extern "C"` blocks), 0 `no_mangle`/`export_name` exports, 0 assembly, 47 `arch` uses | Reached through `ferrisma-jxl-decoder` (`jpeg-xl-read`) and through the safe lossless entry point and `ferrisma-jxl-encoder` (`jpeg-xl-write`); exports zero C ABI symbols (the temporary `ferrisma-libjxl-abi` test crate from #496 was retired in #743); #498 (PR #538) replaced `debug_assert!`-only guards with release-enforced bounds checks in `enc_fast_lossless_simd.rs` (NEON/AVX2), `InputSource` (`enc_fast_lossless.rs`), `set_from_buffer` (`encode_internal.rs`), and `enc_frame_vardct.rs` |
 | `ferrisma-libavif`, `ferrisma-libaom`, `ferrisma-dav1d` (`codecs/libavif-rs` + subcrates) | Mechanically translated C (c2rust) plus hand-rebuilt SIMD intrinsics (`aom`, `dav1d`); no crate-level unsafe lint, except `ferrisma-libavif::safe` (`src/safe.rs`) forbids `unsafe` | Lexical counts across `src/` + `build.rs`: `ferrisma-libavif` 138 `unsafe fn`s (with function pointer types), 54 blocks (none in `safe.rs` and `safe/`), 4 `unsafe impl`s (2 in `mem.rs`), 1 `unsafe trait` (`Sample`), 2 `extern "C"` blocks, no exported C symbol (recounted 2026-12-26 after the encoder became a Rust type); `ferrisma-libaom` 8,652 `unsafe fn` definitions, 40 blocks, 21 `extern "C"` blocks, 179 `arch` uses (recounted 2026-12-24 after the identical copies of the header functions were merged; AST ratchet via `cargo xtask aom-unsafe`: 8,743 non-test `unsafe` regions across 327 modules, 1.05% safe function-body lines); `ferrisma-dav1d` 2,089 `unsafe fn`s, 211 blocks, 4 `unsafe impl`s, 23 `extern "C"` blocks, 27 `arch` uses, no exported C symbol (recounted 2026-12-27, with the safe interface `src/decoder.rs`). `ferrisma-libavif-sharpyuv` (94 `unsafe fn`s) was removed on 2026-12-27. Zero assembly (ADR-0044), builds on stable Rust 1.99+ (port ADR 0060), builds as `rlib` only, and prefixes the C symbols of libaom (all 5,194 with libavif and dav1d before 2026-12-26) with `ferrisma_*` via `export_name`/`link_name` by default (0 unguarded `no_mangle` exports; unprefixed `no_mangle` is opt-in behind non-default `c-abi`, #497) | Reached only through `ferrisma-avif-read` and `ferrisma-avif-write`; `ferrisma-libavif::safe` needs no `unsafe` since 2026-12-26; hardened in #486 (PR #534) to guard `Decoder::reset` and clear stale parsed state on IO changes; `ferrisma-dav1d` hardened in #573 (PR #574) to read `lf.level` byte-by-byte at stride 4 in all four SIMD loopfilter modules, avoiding 4:2:0 multi-threaded TSan data races; byte-verified against pinned C references (codec ADRs 0012, 0024); AOM maps C `longjmp` to typed Rust unwinding through `extern "C-unwind"` (codec ADR 0036) |
 | `ferrisma-dav1d-kernels` (`codecs/libavif-rs/crates/dav1d-kernels`) | No crate-level unsafe lint; algorithm-level kernels on `fearless_simd` (libavif-rs ADR 0062) | 10 blocks, 24 `unsafe fn`s (14 `extern "C"` DSP table entry points), 0 `unsafe impl`s/traits, 0 `no_mangle`/`export_name`, 0 assembly | Reached only through `ferrisma-dav1d` (`avif-read`) for NEON/AVX2 CDEF and inverse transforms; tested against translated C reference kernels |
@@ -82,13 +82,13 @@ engine reaches sits in a separate package whose safe API the engine calls.
 
 ## Unpublished workspace packages outside the `cli` closure
 
-Two workspace packages are never published (`publish = false`) and never
-appear in the `ferrisma` engine's Cargo dependency graph (the former
-`ferrisma-libjxl-abi` test crate was retired on 2026-12-29 in issue #743):
+One workspace package is never published (`publish = false`) and never
+appears in the `ferrisma` engine's Cargo dependency graph (the former
+`ferrisma-libjxl-abi` and `ferrisma-libwebp-abi` test crates were retired on
+2026-12-29 in issue #743):
 
 | Package | Lint boundary | What is `unsafe` | Role and isolation |
 | --- | --- | --- | --- |
-| `ferrisma-libwebp-abi` (`codecs/libwebp-rs/abi`) | `#![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks, clippy::multiple_unsafe_ops_per_block)]` | 374 blocks, 156 `unsafe fn`s, 1 `extern "C"` block (`malloc`/`free`), 124 `export_name` C ABI symbols | Upstream WebP C ABI test harnesses only (#85, WebP ADR 0004); never linked by engine consumers |
 | `ferrisma-avif-adapter` (`crates/ferrisma-libavif`) | Inherits engine safe boundary | Nothing (0 blocks, 0 fns, 0 impls) | Compatibility CLI/adapter delegating to `ferrisma` with `avif-write` |
 
 ### Historical assessment of the retired `ferrisma-libjxl-abi` C ABI boundary (retired 2026-12-29, issue #743)
@@ -190,10 +190,10 @@ closure (ADR-0032).
    `SharpYuv*`), `ferrisma-libwebp` exported its C ABI, and
    `ferrisma-libjxl` exported 61 decoder symbols (later 114 with the
    encoder). All three are now isolated:
-   - `ferrisma-libwebp-abi` (#85) holds the WebP C ABI exports in an
-     unpublished crate outside the engine closure; `ferrisma-libwebp` and
-     `ferrisma-libjxl` emit `rlib` only with 0 C ABI exports (JPEG XL's
-     former `ferrisma-libjxl-abi` crate from #496 was retired in #743).
+   - Both former C ABI test crates (`ferrisma-libwebp-abi` from #85 and
+     `ferrisma-libjxl-abi` from #496) were retired on 2026-12-29 in #743;
+     `ferrisma-libwebp` and `ferrisma-libjxl` emit `rlib` only with 0 C ABI
+     exports.
    - All three published AVIF crates (`ferrisma-libavif`, `ferrisma-libaom`,
      `ferrisma-dav1d`) emit `rlib` only and
      prefix their C symbols with `ferrisma_*` by default (#497; libavif has
@@ -224,8 +224,8 @@ closure (ADR-0032).
    Brotli encoder `Zeroable` arenas) remains open.
 5. **Every project-owned boundary block is documented and drift-checked.**
    `ferrisma-avif-read` and `ferrisma-avif-write` forbid `unsafe`. The other
-   engine bridge crates (`ferrisma-jxl-decoder`, `ferrisma-jxl-encoder`),
-   `ferrisma-kernels`, and `ferrisma-libwebp-abi` deny
+   engine bridge crates (`ferrisma-jxl-decoder`, `ferrisma-jxl-encoder`) and
+   `ferrisma-kernels` deny
    `clippy::undocumented_unsafe_blocks`, and `ferrisma-libavif::safe` forbids `unsafe`.
    `cargo xtask unsafe-kernels` enforces in CI that `ferrisma-kernels`
    counts cannot drift from `crates/ferrisma-kernels/README.md` or this
@@ -265,7 +265,7 @@ python3 scripts/production-license-bundle.py --target x86_64-unknown-linux-gnu \
 
 Then repeat the lexical screen over the packages in
 `target/license-bundle-review-arm64/inventory.json` (plus the unpublished
-workspace crates `ferrisma-libwebp-abi` and `ferrisma-avif-adapter`). Re-run
-when a dependency, the lockfile, a codec
+workspace crate `ferrisma-avif-adapter`). Re-run when a dependency, the
+lockfile, a codec
 port's unsafe policy, or the published feature set changes, and before
 every release.

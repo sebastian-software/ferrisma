@@ -150,10 +150,11 @@ export no C symbols, and `ferrisma-libaom` prefixes its own with `ferrisma_` by 
 collisions and extra `staticlib`/`cdylib` link artifacts in downstream consumer
 builds; unprefixed C ABI exports of libaom remain available
 behind the non-default `c-abi` feature for C oracle and fuzzer harnesses (#497). The compatibility
-adapter `ferrisma-avif-adapter`, the test helper `ferrisma-testkit`, the tooling `ferrisma-xtask` and
-`ferrisma-unsafe-ratchet`, and the WebP upstream test harness crate
-`ferrisma-libwebp-abi` are internal workspace members with `publish = false`
-(JPEG XL's former `ferrisma-libjxl-abi` test crate was retired in issue #743).
+adapter `ferrisma-avif-adapter`, the test helper `ferrisma-testkit`, and the
+tooling `ferrisma-xtask` and `ferrisma-unsafe-ratchet` are internal workspace
+members with `publish = false`
+(the former C ABI test crates `ferrisma-libjxl-abi` and `ferrisma-libwebp-abi`
+were retired on 2026-12-29 in issue #743).
 The isolated fuzz and benchmark workspaces also stay internal.
 
 ## Blockers before the first functional publication

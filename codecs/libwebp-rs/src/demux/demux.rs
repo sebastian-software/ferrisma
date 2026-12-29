@@ -90,8 +90,9 @@
 //!    `WebPDemuxGetChunk` with `fourcc == NULL`, `WebPDemuxNextFrame(NULL)` and
 //!    the other iterator calls, `WebPDemuxDelete(NULL)`, and the state pointer.
 //!    References make these unrepresentable. The empty-data case of
-//!    `WebPDemuxInternal` (C's `data->size == 0`) is the empty slice. The C ABI
-//!    crate (`abi/src/demux.rs`) keeps the `NULL` results.
+//!    `WebPDemuxInternal` (C's `data->size == 0`) is the empty slice; `NULL`
+//!    pointer checks have no safe Rust counterpart (retired with the C ABI
+//!    crate in ADR 0004).
 //! 2. **`WebPSafeFree`.** Drops the frame and chunk values that C frees.
 //! 3. **`assert(IsValidSimpleFormat(dmux))`** in `CreateRawImageDemuxer` is a
 //!    `debug_assert!`, as ADR 0003 maps `assert`.
@@ -634,16 +635,6 @@ impl MasterChunk {
             Self::SingleImage => dmux.is_valid_simple_format(),
             Self::ExtendedFormat => dmux.is_valid_extended_format(),
         }
-    }
-}
-
-#[cfg(feature = "abi-internals")]
-impl<'a> WebPDemuxer<'a> {
-    /// The input that the demuxer parsed (C: `mem.buf`). The C ABI (WP14) needs it
-    /// to locate the tag four bytes before a chunk iterator's payload, which C
-    /// reads through `chunk.bytes - CHUNK_HEADER_SIZE`. No C counterpart.
-    pub(crate) fn input(&self) -> &'a [u8] {
-        self.buf
     }
 }
 

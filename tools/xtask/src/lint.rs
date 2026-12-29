@@ -44,7 +44,7 @@ impl Codec {
     fn packages(self) -> &'static [&'static str] {
         match self {
             Self::Jpeg => &["ferrisma-libjpeg-turbo"],
-            Self::Webp => &["ferrisma-libwebp", "ferrisma-libwebp-abi"],
+            Self::Webp => &["ferrisma-libwebp"],
             Self::Jxl => &["ferrisma-libjxl"],
             Self::Sharpyuv => &["ferrisma-sharpyuv"],
             Self::All => &[],
@@ -625,16 +625,7 @@ rust-version = "1.60"
         assert_eq!(
             webp,
             vec![
-                s(&[
-                    "cargo",
-                    "fmt",
-                    "-p",
-                    "ferrisma-libwebp",
-                    "-p",
-                    "ferrisma-libwebp-abi",
-                    "--",
-                    "--check",
-                ]),
+                s(&["cargo", "fmt", "-p", "ferrisma-libwebp", "--", "--check",]),
                 s(&[
                     "cargo",
                     &format!("+{tc}"),
@@ -643,8 +634,6 @@ rust-version = "1.60"
                     "--offline",
                     "-p",
                     "ferrisma-libwebp",
-                    "-p",
-                    "ferrisma-libwebp-abi",
                     "--all-targets",
                     "--all-features",
                     "--",
@@ -659,8 +648,6 @@ rust-version = "1.60"
                     "--offline",
                     "-p",
                     "ferrisma-libwebp",
-                    "-p",
-                    "ferrisma-libwebp-abi",
                     "--all-targets",
                     "--all-features",
                 ]),
@@ -674,7 +661,8 @@ rust-version = "1.60"
                 .iter()
                 .all(|cmd| cmd[1] == "+stable" && cmd[2] == "clippy")
         );
-        assert!(canary[2].contains(&"ferrisma-libwebp-abi".to_owned()));
+        assert!(canary[2].contains(&"ferrisma-libwebp".to_owned()));
+        assert!(!canary[2].contains(&"ferrisma-libwebp-abi".to_owned()));
         assert!(canary[3].contains(&"ferrisma-libjxl".to_owned()));
         assert!(!canary[3].contains(&"ferrisma-libjxl-abi".to_owned()));
 

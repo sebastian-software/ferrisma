@@ -18,8 +18,8 @@
 //! Work package: WP1 (types, memory, workers).
 
 // The header also declares `WebPMalloc` and `WebPFree`, which src/utils/utils.c
-// defines. They hand memory to C callers, so they belong to the C ABI crate
-// (ADR 0004, `abi/src/types.rs`, WP12) and have no safe counterpart here.
+// defines for raw C callers; they have no safe Rust counterpart (C ABI crate
+// retired in ADR 0004).
 
 // upstream: src/webp/types.h WEBP_ABI_IS_INCOMPATIBLE
 /// Reports whether two ABI version numbers differ in their major revision.

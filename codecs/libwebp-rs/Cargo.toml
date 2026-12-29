@@ -17,8 +17,7 @@ ferrisma-simd = { path = "../../crates/ferrisma-simd", version = "0.5.0" }
 
 [lib]
 name = "webp"
-# A Rust library only. The C ABI of the public headers, which the unmodified
-# upstream tools link, is the separate crate in abi/ (ADR 0004).
+# A Rust library only (ADR 0004).
 
 [features]
 # The SIMD variants of src/dsp and src/sharpyuv (SSE2, SSE4.1, AVX2 on x86 and
@@ -33,12 +32,6 @@ simd = []
 # the oracle skips with a message when LIBWEBP_ORACLE_DIR is unset; with it, the
 # test fails instead. tools/check.py --oracle builds the oracle and enables it.
 oracle = []
-
-# Not part of the API and without a compatibility promise: opens the
-# crate-private accessors that the C ABI crate in abi/ needs, as the
-# doc-hidden module `webp::abi_internals` (ADR 0004). Only that crate, which
-# is test tooling and never published, enables it.
-abi-internals = []
 
 [dev-dependencies]
 # Unpublished workspace-internal test helpers (ADR 0005 amendment, #551).

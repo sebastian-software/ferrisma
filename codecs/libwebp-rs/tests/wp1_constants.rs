@@ -10,15 +10,13 @@
 //!
 //! These checks do not apply, or cannot be made, with the reason:
 //!
-//! 1. Layout of the `repr(C)` mirrors of the structs with pointers or Rust-only
-//!    plane types: `WebPRGBABuffer`, `WebPYUVABuffer`, `WebPDecBuffer`,
-//!    `WebPDecoderConfig`, `WebPPicture`, `WebPMemoryWriter`, `WebPData`, and
-//!    the iterators `WebPIterator` and `WebPChunkIterator`. ADR 0004 gives the
-//!    mirrors to the C ABI crate (`abi/src`), whose layout tests
-//!    (`abi/tests/wp12_abi_layout.rs` to `abi/tests/wp15_abi_layout.rs`) compare them
-//!    with the C compiler. This test has no C-visible behavior of these types
-//!    to compare with, except through `WebPData` and `WebPCopyPixels`, which
-//!    `tests/wp1_webp_data.rs` and `tests/wp1_copy_pixels.rs` compare.
+//! 1. Layout of pointer-bearing structs (`WebPRGBABuffer`, `WebPYUVABuffer`,
+//!    `WebPDecBuffer`, `WebPDecoderConfig`, `WebPPicture`, `WebPMemoryWriter`,
+//!    `WebPData`, `WebPIterator`, and `WebPChunkIterator`): the translation
+//!    represents their buffers with safe Rust slices and storage enums rather
+//!    than raw pointers (ADR 0003). `WebPData` and `WebPCopyPixels` behavior is
+//!    checked by `tests/wp1_webp_data.rs` and `tests/wp1_copy_pixels.rs`; mux
+//!    struct and enum layouts are checked by `tests/wp15_mux.rs`.
 //! 2. Behavior of the buffers and the writer as a whole: `WebPInitDecBuffer`
 //!    and `WebPFreeDecBuffer`, `WebPPictureAlloc`, `WebPPictureImport*` and the
 //!    picture's conversions, and `WebPMemoryWrite` with its writer closure. No
@@ -312,6 +310,16 @@ fn expected_layout() -> Fields {
         "canvas_width" = canvas_width, "canvas_height" = canvas_height,
         "loop_count" = loop_count, "bgcolor" = bgcolor, "frame_count" = frame_count,
         "pad" = pad);
+    layout!("WEBP_CSP_MODE", WEBP_CSP_MODE;);
+    layout!("VP8StatusCode", VP8StatusCode;);
+    layout!("WebPEncCSP", WebPEncCSP;);
+    layout!("WebPEncodingError", WebPEncodingError;);
+    layout!("WebPPreset", WebPPreset;);
+    layout!("WebPImageHint", WebPImageHint;);
+    layout!("WebPDemuxState", WebPDemuxState;);
+    layout!("WebPFormatFeature", WebPFormatFeature;);
+    layout!("WebPMuxAnimDispose", WebPMuxAnimDispose;);
+    layout!("WebPMuxAnimBlend", WebPMuxAnimBlend;);
     f
 }
 

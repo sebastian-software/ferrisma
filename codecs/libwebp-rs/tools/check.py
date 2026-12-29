@@ -10,17 +10,11 @@ Stages:
 --oracle runs the quality gate of ADR 0008 (Ferrisma decision D4): the port's
 scalar build against the scalar original and the port's SIMD build against the
 original's SIMD build at the same instruction-set level. It builds the C
-oracle variants release and release-simd (tools/build_oracle.py, with the
-consumer builds against the Rust static library), checks that the allowed
-package references in tools/units.json cover the oracle's cross-unit references
-(tools/unit_dependencies.py --check), sets LIBWEBP_ORACLE_DIR and enables the
-`oracle` feature, so that differential tests fail instead of skipping when
-they cannot run. The checks cover both packages of the port: the library
-(ferrisma-libwebp) and the C ABI crate in abi/ (ferrisma-libwebp-abi, ADR
-0004), whose static library the consumer builds link and whose tests compare
-them with the oracle. Each `cargo test` run selects one package, so the
-library is tested as it ships, without the `abi-internals` feature that the
-C ABI crate enables. The features of both follow the variant:
+oracle variants release and release-simd (tools/build_oracle.py), checks that
+the allowed package references in tools/units.json cover the oracle's
+cross-unit references (tools/unit_dependencies.py --check), sets
+LIBWEBP_ORACLE_DIR and enables the `oracle` feature, so that differential tests
+fail instead of skipping when they cannot run. The features follow the variant:
 
   release, asan-ubsan, debug   --no-default-features: the scalar translation
   release-simd                 the default `simd` feature, once per SIMD mode
@@ -66,32 +60,29 @@ import build_oracle  # noqa: E402
 import units  # noqa: E402
 
 CARGO = ["--locked", "--offline"]
-# The library and the C ABI crate in abi/ (ADR 0004). Formatting, Clippy and
-# the rust-version check run via `cargo xtask lint`; the tests run per package.
-PACKAGES = ["ferrisma-libwebp", build_oracle.ABI_PACKAGE]
+# Formatting, Clippy and the rust-version check run via `cargo xtask lint`.
+PACKAGES = ["ferrisma-libwebp"]
 PROFILES = [[], ["--release"], ["--profile", "checked"]]
 # The SIMD modes of each architecture: the values of LIBWEBP_SIMD_LEVEL that
 # the release-simd variant is compared in (ADR 0008).
 SIMD_MODES = {"aarch64": ["neon"], "x86_64": ["avx2", "sse41", "sse2"]}
 SIMD_VARIABLES = ["LIBWEBP_SIMD_LEVEL"]
-# The slowest test targets of the hosted oracle jobs (nightly 44066960183,
-# 2026-11-17: macOS with the asan-ubsan oracle, then Linux), slowest first.
+# The slowest test targets of the hosted oracle jobs (slowest first).
 # --partition deals them out before the other targets, so that no partition
 # gets several of them; the list only orders the deal, and a target that no
 # longer exists fails the stage (`cargo xtask partition check-heavy`).
 HEAVY_TARGETS = [
-    "test:wp13_tools",
-    "test:wp12_tools",
+    "test:wp13_conformance",
+    "test:wp12_conformance",
     "test:wp16_animation",
-    "test:wp15_tools",
+    "test:wp15_conformance",
     "test:wp7_decode",
     "test:wp16_incremental",
-    "test:wp15_abi",
     "test:wp15_anim_encode",
     "test:wp12_decode",
     "test:wp12_incremental",
     "test:wp16_decode",
-    "test:wp14_tools",
+    "test:wp14_conformance",
 ]
 
 
@@ -158,9 +149,7 @@ def check_tests(oracle_variants, baseline, msrv, no_simd=False, arch=None, part=
         jobs = str(os.cpu_count() or 4)
         for variant in oracle_variants:
             simd = build_oracle.VARIANTS[variant].get("simd", False)
-            rust_lib = build_oracle.rust_staticlib(arch, simd=simd)
-            directory = build_oracle.build(variant, jobs, fresh=False, rust_lib=rust_lib,
-                                           arch=arch)
+            directory = build_oracle.build(variant, jobs, fresh=False, arch=arch)
             run(sys.executable, ROOT / "tools/unit_dependencies.py", "--check", "--variant",
                 directory.name)
             if baseline and not simd and (part is None or part[0] == part[1]):

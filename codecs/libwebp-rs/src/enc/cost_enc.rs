@@ -110,8 +110,8 @@ pub fn vp8_level_cost(table: &[u16; MAX_VARIABLE_LEVEL as usize + 1], level: i32
 
 // upstream: src/enc/cost_enc.c VP8LevelCodes
 /// For each given level, the following table gives the pattern of contexts to
-/// use for coding it (in [][0]) as well as the bit value to use for each
-/// context (in [][1]).
+/// use for coding it (in `[][0]`) as well as the bit value to use for each
+/// context (in `[][1]`).
 pub static VP8_LEVEL_CODES: [[u16; 2]; MAX_VARIABLE_LEVEL as usize] = [
     [0x001, 0x000],
     [0x007, 0x001],

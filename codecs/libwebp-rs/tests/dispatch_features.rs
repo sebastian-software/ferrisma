@@ -4,8 +4,8 @@
 //! no x86 feature), and recomputes its cache when the selection changes. With
 //! `simd` on 64-bit ARM the built-in query is the translation's `armCPUInfo`
 //! (WP20); in the scalar build there is none, as in the reference
-//! configuration, whose pointer is `NULL`. The pointer itself is tested with
-//! the C ABI crate (`abi/tests/cpu_query.rs`).
+//! configuration, whose pointer is `NULL`. The `-noasm` query toggling is
+//! exercised in `tests/wp12_conformance.rs` and `tests/wp13_conformance.rs`.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 

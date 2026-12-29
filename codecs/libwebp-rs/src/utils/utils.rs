@@ -36,8 +36,8 @@
 //! Exception: WP3 translates `WebPGetColorPalette` from `src/utils/utils.c`, because it calls `GetColorPalette` from `src/utils/palette.c`.
 //!
 //! Not translated here, with the reason:
-//! - `WebPMalloc` and `WebPFree` hand memory to C callers; they belong to the C
-//!   ABI crate (ADR 0004, `abi/src/types.rs`, WP12).
+//! - `WebPMalloc` and `WebPFree` hand raw allocations to C callers and have no
+//!   safe Rust counterpart (C ABI crate retired in ADR 0004).
 //! - `WebPSafeFree` only frees; the owner of a `Vec` drops it instead.
 //! - `WebPLog2FloorC` and `WebPLogTable8bit` are the fallback of `BitsLog2Floor`
 //!   and `BitsCtz`, which GCC and Clang never compile; they use the builtins.

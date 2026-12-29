@@ -24,9 +24,8 @@
 //!
 //! These checks do not apply, or cannot be made, with the reason:
 //!
-//! 1. **`NULL` pointers** exist only at the C ABI (PORTING rule 8); every
-//!    `NULL` case of `decode.h` is compared there
-//!    (`abi_answers_null_and_invalid_arguments_as_c` in `abi/tests/wp12_abi.rs`).
+//! 1. **`NULL` pointers** exist only at a C ABI (PORTING rule 8) and have no
+//!    counterpart in the safe Rust API (WebP ADR 0004).
 
 #[path = "support/oracle.rs"]
 mod oracle;

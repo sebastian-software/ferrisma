@@ -22,7 +22,7 @@
 //! `_neon` function is the body that upstream's `WebPInitUpsamplersNEON`
 //! stores in `WebPUpsamplers`; the safe entry point below it, named after the
 //! function without the suffix, has the type `WebPUpsampleLinePairFunc`, and
-//! [`upsamplers`] gives the entry of a mode, which `webp_upsamplers` and
+//! `upsamplers` gives the entry of a mode, which `webp_upsamplers` and
 //! `webp_get_line_pair_converter` of `src/dsp/upsampling.rs` use on 64-bit
 //! ARM.
 //!
@@ -40,7 +40,7 @@
 //!    `src/dsp/neon.rs`. `uv_buf`, which C aligns to 16 bytes by hand
 //!    (`r_uv`), is a plain `[u8; 64]`.
 //! 2. **`NEON_UPSAMPLE_FUNC`** generates one function per output format; the
-//!    body is the generic function [`neon_upsample_func`] over the format,
+//!    body is the generic function `neon_upsample_func` over the format,
 //!    which the seven `_neon` functions call. The `STORE_*` macros and the
 //!    `VP8YuvTo*` call of each format are selected by the const parameter.
 //! 3. **The bottom row** is `Option<(&[u8], &mut [u8])>`, as in

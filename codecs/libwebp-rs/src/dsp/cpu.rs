@@ -270,9 +270,8 @@ pub fn vp8_get_cpu_info(_feature: CPUFeature) -> bool {
 //------------------------------------------------------------------------------
 // The selected query. In C this is the writable pointer `VP8GetCPUInfo`: the
 // tools store `NULL` for `-noasm`, and a caller may store a query of its own.
-// The pointer itself exists only at the C ABI, in the separate crate `abi/`
-// (ADR 0004), which brings this selection in line with it on every call. No C
-// counterpart as functions.
+// The Rust port keeps this selection in safe atomic state (see WebP ADR 0004,
+// retired C ABI crate, and ADR 0008). No C counterpart as functions.
 
 /// What stands for the value of C's `VP8GetCPUInfo` pointer.
 #[derive(Clone, Copy)]
@@ -470,7 +469,7 @@ static FEATURES_CACHE: AtomicU64 = AtomicU64::new(0);
 /// The test of the cached record is inlined into each dispatch function, so a
 /// call with an unchanged selection reads its token and the cache word and
 /// tests the one flag it selects by, where upstream reads its dispatch
-/// pointer; the computation runs out of line ([`refresh_features`]).
+/// pointer; the computation runs out of line (`refresh_features`).
 #[inline]
 #[must_use]
 pub fn features() -> Features {

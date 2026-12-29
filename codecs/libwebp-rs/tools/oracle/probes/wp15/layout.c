@@ -1,10 +1,8 @@
-// WP15 probe: size, alignment and field offsets of the mux.h structs:
-// WebPMuxFrameInfo, which abi/src/mux.rs mirrors with repr(C), and
-// WebPMuxAnimParams and WebPAnimEncoderOptions, which the C ABI shares with
-// src/webp/mux.rs (ADR 0004); the sizes of the enums that the ABI passes
-// (WebPMuxError, WebPChunkId); and the values of WEBP_MUX_ABI_VERSION and the
-// enumerators. Prints one line per struct, member and value;
-// abi/tests/wp15_abi_layout.rs compares them with the Rust types.
+// WP15 probe: size, alignment and field offsets of the mux.h structs in
+// src/webp/mux.rs (`WebPMuxAnimParams`, `WebPAnimEncoderOptions`), the sizes
+// and signedness of `WebPMuxError` and `WebPChunkId`, and the values of
+// WEBP_MUX_ABI_VERSION and the enumerators. Prints one line per struct, member
+// and value; tests/wp15_mux.rs compares them with the Rust types.
 
 #include <stddef.h>
 #include <stdio.h>
@@ -19,15 +17,6 @@
 int main(int argc, char* argv[]) {
   (void)argv;
   ProbeCheckArgs(argc, 0, 0, "layout");
-  STRUCT(WebPMuxFrameInfo);
-  FIELD(WebPMuxFrameInfo, bitstream);
-  FIELD(WebPMuxFrameInfo, x_offset);
-  FIELD(WebPMuxFrameInfo, y_offset);
-  FIELD(WebPMuxFrameInfo, duration);
-  FIELD(WebPMuxFrameInfo, id);
-  FIELD(WebPMuxFrameInfo, dispose_method);
-  FIELD(WebPMuxFrameInfo, blend_method);
-  FIELD(WebPMuxFrameInfo, pad);
   STRUCT(WebPMuxAnimParams);
   FIELD(WebPMuxAnimParams, bgcolor);
   FIELD(WebPMuxAnimParams, loop_count);
