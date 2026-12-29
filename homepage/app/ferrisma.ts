@@ -173,8 +173,8 @@ export const OUTCOMES = ["carried", "named in the report", "refused"] as const;
  * Large photographs against Sharp and libvips: JPEG to a 1600-pixel AVIF 4:4:4
  * on all cores, matched by SSIMULACRA 2 score.
  *
- * Source: docs/benchmarks/quality-corpus-comparison-2026-12-09.md, section 8:
- * Ferrisma 0.2.0, Sharp 0.35.6 and the vips 8.19.0 command line on one Apple
+ * Source: docs/benchmarks/quality-corpus-comparison-2026-12-30.md, section 2:
+ * Ferrisma 0.5.0, Sharp 0.35.6 and the vips 8.19.0 command line on one Apple
  * M1 Ultra that was running other work. Medians of five runs after a warmup.
  * `inProcess` leaves out process start-up; the vips command line has no such
  * figure. The record's fifth lane, a 48 MP crop of the beach photo, is not an
@@ -196,9 +196,9 @@ export type RacePhoto = {
 };
 
 export const RACE_RECORD = {
-  title: "Quality-matched record of December 9, 2026",
-  href: blob("docs/benchmarks/quality-corpus-comparison-2026-12-09.md"),
-  versions: "Ferrisma 0.2.0, Sharp 0.35.6 and libvips 8.19.0",
+  title: "Quality-matched record of December 30, 2026",
+  href: blob("docs/benchmarks/quality-corpus-comparison-2026-12-30.md"),
+  versions: "Ferrisma 0.5.0, Sharp 0.35.6 and libvips 8.19.0",
   host: "one Apple M1 Ultra",
 };
 
@@ -217,9 +217,9 @@ export const RACE: RacePhoto[] = [
     label: "Mountain",
     megapixels: "24.0",
     entries: [
-      race("Ferrisma", 0.2345, 222.4, 130.9, 401_599, 85.728),
-      race("Sharp", 0.9767, 955.8, 427.7, 475_307, 85.622),
-      race("libvips", 1.7703, undefined, 471.6, 475_307, 85.622),
+      race("Ferrisma", 0.1999, 185.4, 134.0, 401_599, 85.728),
+      race("Sharp", 0.9625, 841.7, 444.0, 475_307, 85.622),
+      race("libvips", 1.762, undefined, 476.2, 475_307, 85.622),
     ],
   },
   {
@@ -227,9 +227,9 @@ export const RACE: RacePhoto[] = [
     label: "Deer",
     megapixels: "24.0",
     entries: [
-      race("Ferrisma", 0.2091, 193.3, 131.2, 334_245, 86.9),
-      race("Sharp", 0.9975, 1053.3, 432.5, 358_158, 86.928),
-      race("libvips", 1.7458, undefined, 472.0, 358_158, 86.928),
+      race("Ferrisma", 0.1676, 156.1, 134.0, 334_245, 86.9),
+      race("Sharp", 0.9099, 791.3, 442.2, 358_158, 86.928),
+      race("libvips", 1.7033, undefined, 420.0, 358_158, 86.928),
     ],
   },
   {
@@ -237,9 +237,9 @@ export const RACE: RacePhoto[] = [
     label: "Elcito",
     megapixels: "42.2",
     entries: [
-      race("Ferrisma", 0.5772, 566.7, 151.4, 233_706, 84.381),
-      race("Sharp", 1.5589, 1422.4, 633.6, 325_570, 84.578),
-      race("libvips", 2.5069, undefined, 676.3, 294_757, 83.999),
+      race("Ferrisma", 0.509, 504.8, 148.5, 233_706, 84.381),
+      race("Sharp", 1.5171, 1438.6, 635.8, 325_570, 84.578),
+      race("libvips", 2.7395, undefined, 764.7, 294_757, 83.999),
     ],
   },
   {
@@ -247,9 +247,9 @@ export const RACE: RacePhoto[] = [
     label: "Beach",
     megapixels: "60.2",
     entries: [
-      race("Ferrisma", 0.1845, 170.8, 146.7, 370_878, 86.514),
-      race("Sharp", 1.2599, 1118.8, 700.3, 401_479, 86.423),
-      race("libvips", 2.2475, undefined, 860.0, 405_052, 86.697),
+      race("Ferrisma", 0.1548, 140.2, 145.4, 370_837, 86.566),
+      race("Sharp", 1.2238, 1096.8, 754.0, 401_479, 86.423),
+      race("libvips", 2.1453, undefined, 1031.3, 405_052, 86.697),
     ],
   },
 ];

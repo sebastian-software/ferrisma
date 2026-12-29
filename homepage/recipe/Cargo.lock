@@ -3,29 +3,39 @@
 version = 4
 
 [[package]]
+name = "adler32furious"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a7de6b57eacbfc41e2b56113b8ddc1e884ec7f65c10f8613d90923444f195bc"
+
+[[package]]
 name = "autocfg"
 version = "1.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
-name = "c2rust-bitfields"
-version = "0.3.0"
+name = "cfg-if"
+version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eb34f0c0ace43530b2df7f18bc69ee0c4082158aa451ece29602f8c841e73764"
+checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+
+[[package]]
+name = "crc32fast"
+version = "1.5.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
 dependencies = [
- "c2rust-bitfields-derive",
+ "cfg-if",
 ]
 
 [[package]]
-name = "c2rust-bitfields-derive"
-version = "0.2.1"
+name = "fdeflate"
+version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3dd1601a7b828ab874d890e5a895563ca8ad485bdd3d2a359f148c8b72537241"
+checksum = "1e6853b52649d4ac5c0bd02320cddc5ba956bdb407c4b75a2c6b75bf51500f8c"
 dependencies = [
- "proc-macro2",
- "quote",
- "syn",
+ "simd-adler32",
 ]
 
 [[package]]
@@ -36,22 +46,38 @@ checksum = "6a7107516a8be9a4ffe92495f3dbfe04348be0ad18f17c67a1d846511f99e599"
 
 [[package]]
 name = "ferrisma"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a6e5e4593fad32842fac3e7bd5c00f972bc79db8a9cd76fefa5a19015d4e4fbe"
+checksum = "2367ade8586c50ab15f206c3859106e455715fe661828f47f98b56a158af615f"
 dependencies = [
+ "ferrisma-avif-read",
  "ferrisma-avif-write",
+ "ferrisma-jpeg-enc",
+ "ferrisma-jxl-decoder",
+ "ferrisma-jxl-encoder",
  "ferrisma-kernels",
  "ferrisma-libjpeg-turbo",
+ "ferrisma-libjxl",
  "ferrisma-libwebp",
+ "ferrisma-png",
  "moxcms",
 ]
 
 [[package]]
-name = "ferrisma-avif-write"
-version = "0.4.0"
+name = "ferrisma-avif-read"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "30ba69642e2f121f98562f97b47f3728c524bb47db2da358d42ec42cdb6519fc"
+checksum = "e7951dd3e56f40ad8ffb92cf4e53810c8c48250e2a398768e5fa8275e0ab80ff"
+dependencies = [
+ "ferrisma-kernels",
+ "ferrisma-libavif",
+]
+
+[[package]]
+name = "ferrisma-avif-write"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2500cd73ed67c75e76686facf79bbdd856808435e32d01b3dbf712075f188906"
 dependencies = [
  "ferrisma-kernels",
  "ferrisma-libavif",
@@ -59,95 +85,142 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-dav1d"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9db3d17a1d113b58d2f2b4b5c2b1468c3a14d048b137adcac833f6f0fee22d60"
+checksum = "f6570f9afd59685d6444df3124635489ade000eb6c2be2e36d66a93501915a00"
 dependencies = [
- "c2rust-bitfields",
  "ferrisma-dav1d-kernels",
  "libc",
 ]
 
 [[package]]
 name = "ferrisma-dav1d-kernels"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "db495ed7c0077a458f33cfe3ca2a4b297266ff185ae963d1fd566efdeabe44eb"
+checksum = "b2389054980c780a7ad96ae205c27cd14f66ecff9895d6a1e3ab82566baf184b"
 dependencies = [
  "fearless_simd",
 ]
 
 [[package]]
-name = "ferrisma-kernels"
-version = "0.4.0"
+name = "ferrisma-jpeg-enc"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b7c83293c6b6d5d50256068c3174099dc24d391d194e804363f99ef302065a1d"
+checksum = "319173b0cddd7d92f77b800bf559fa9921f3a4b35015c62f4929c396083c3037"
+dependencies = [
+ "ferrisma-simd",
+]
+
+[[package]]
+name = "ferrisma-jxl-decoder"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "db0631ee2fd10065a2b994221614a0ed8714267a151da9555938533f0ccc5fc5"
+dependencies = [
+ "ferrisma-libjxl",
+]
+
+[[package]]
+name = "ferrisma-jxl-encoder"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e81ecfe2ce3e6d7369a84df00cc8b74d89d839ff00e57c652cb460cca1e0a2aa"
+dependencies = [
+ "ferrisma-libjxl",
+]
+
+[[package]]
+name = "ferrisma-kernels"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac80a174be3136da80ce5483083e294a6d63e40b8adebe5e6909338b8f8bafc9"
 dependencies = [
  "ferrisma-simd",
 ]
 
 [[package]]
 name = "ferrisma-libaom"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b16409900534e528b0fb2c2e5e9178a4fa4ed1f0f47533a5f34efd73c3c312bd"
+checksum = "f9c5de71ce2665a7ebc9bce0729d67edb7af2139806e14bc822611b58d1d3614"
 dependencies = [
- "c2rust-bitfields",
  "libc",
 ]
 
 [[package]]
 name = "ferrisma-libavif"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "42b182412860f4838c86f4d15a888cb64a5fb91bfd7b01ac7682af0d1590fd84"
+checksum = "3d8f6e3af72df73a74a5f3d5941b5e166e59d9b65a3ad7960d3c0ca62706477f"
 dependencies = [
  "ferrisma-dav1d",
  "ferrisma-libaom",
- "ferrisma-libavif-sharpyuv",
- "libc",
-]
-
-[[package]]
-name = "ferrisma-libavif-sharpyuv"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93223a846171dd0e48be5dcec49e63445058433ea8b18773def38931ecf5a63c"
-dependencies = [
  "ferrisma-sharpyuv",
  "libc",
 ]
 
 [[package]]
 name = "ferrisma-libjpeg-turbo"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29aa4d29fed4ff4e4a4b748327e00746b389b0035e9867a03dced7745929ac80"
+checksum = "f01669de3d057c19c92644dd894db3c312be40dd668a72950ec3fd2cf7e2d7b3"
+dependencies = [
+ "ferrisma-simd",
+]
+
+[[package]]
+name = "ferrisma-libjxl"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "651748ac6a60ddca66fc0b7ff4ed1540c3be09fc7739a1e1a1e1fb6df9fdf7f8"
 dependencies = [
  "ferrisma-simd",
 ]
 
 [[package]]
 name = "ferrisma-libwebp"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dcc923cc5c2a4f7807d4293b3a4a40d8d48caac0e87e73088cbc3484659161b2"
+checksum = "44002a8c243aa2ddf6713599a74aae61fc4c0a6b3b7ea2854c2d8fb4dc311175"
 dependencies = [
  "ferrisma-sharpyuv",
  "ferrisma-simd",
 ]
 
 [[package]]
-name = "ferrisma-sharpyuv"
-version = "0.4.0"
+name = "ferrisma-png"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13d44d39a71b75552090d552a037830313aed27804505f4ab68896fa60b5383f"
+checksum = "033c8f984300ac80cd6a9830049417813084223712eef7f70afe07bb8d590e9f"
+dependencies = [
+ "crc32fast",
+ "fdeflate",
+ "ferrisma-simd",
+ "flate2",
+]
+
+[[package]]
+name = "ferrisma-sharpyuv"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4bd23814199c84c606fc5b5cc70c5e3cf2d26e1b03f981d645614a87be4b9505"
 
 [[package]]
 name = "ferrisma-simd"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bac472cd50c0c149cf9175c755654c4f8210530c43631bfaae2fd034c93f062c"
+checksum = "03ed92e9665cca12fbe16ceff19e3f4034e2934bcdf457ab4b9d3505d3c1ad73"
+
+[[package]]
+name = "flate2"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "975a0ab832310b6b56696e262b2e54af2f39ef6bdf51a5b82a2f559d5e3986c7"
+dependencies = [
+ "crc32fast",
+ "sirocco",
+ "zlib-rs",
+]
 
 [[package]]
 name = "libc"
@@ -175,28 +248,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "proc-macro2"
-version = "1.0.107"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
-dependencies = [
- "unicode-ident",
-]
-
-[[package]]
 name = "pxfm"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ea015e6c901a4b227b5ac92585b059d1720fe90df351638af4557da4823a5aca"
-
-[[package]]
-name = "quote"
-version = "1.0.47"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
-dependencies = [
- "proc-macro2",
-]
 
 [[package]]
 name = "responsive-photo"
@@ -206,18 +261,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "syn"
-version = "1.0.109"
+name = "simd-adler32"
+version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72b64191b275b66ffe2469e8af2c1cfe3bafa67b529ead792a6d0160888b4237"
+checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
+
+[[package]]
+name = "sirocco"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe0bb60b4d32f2b470fe03345e9595395ea33f6ae1e41d2b2d83a8d7efe03fab"
 dependencies = [
- "proc-macro2",
- "quote",
- "unicode-ident",
+ "adler32furious",
+ "crc32fast",
 ]
 
 [[package]]
-name = "unicode-ident"
-version = "1.0.27"
+name = "zlib-rs"
+version = "0.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+checksum = "7e4ed0bf7436019eef56a2c8f4a7a7b420b63852ef94040b93a82877682feb14"

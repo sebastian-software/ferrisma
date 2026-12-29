@@ -471,11 +471,11 @@ export default function Home() {
         lead={
           <>
             <p>
-              On four photos from 24 to 60 megapixels, Ferrisma finished 2.7 to 6.8 times sooner
+              On four photos from 24 to 60 megapixels, Ferrisma finished 3.0 to 7.9 times sooner
               than Sharp at the same measured quality, with less memory and smaller files.
             </p>
             <p>
-              The numbers are from Ferrisma 0.2.0 on one Mac that was also running other work, so
+              The numbers are from Ferrisma 0.5.0 on one Mac that was also running other work, so
               treat them as indicative. Every tool resized in linear light. For cross-platform
               5-engine batch benchmarks (Sharp, <code>@napi-rs/image</code>, a Rust DIY stack, and
               ImageMagick 7), see <a href={path("compare")}>Compare engines</a>.

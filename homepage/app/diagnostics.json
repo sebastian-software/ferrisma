@@ -1,5 +1,5 @@
 {
-  "release": "0.4.0",
+  "release": "0.5.0",
   "chart": {
     "command": "ferrisma stripes.png small.png 720 360 --assume-srgb",
     "fields": [
@@ -55,7 +55,7 @@
       "exit": 0,
       "report": {
         "output_bytes": "89364",
-        "peak_managed_bytes": "15724112",
+        "peak_managed_bytes": "15585872",
         "encoder_frame_bytes": "2332800",
         "orientation_buffer_bytes": "0",
         "decoder_requests": "1",
@@ -101,7 +101,7 @@
       "exit": 0,
       "report": {
         "output_bytes": "111510",
-        "peak_managed_bytes": "62060272",
+        "peak_managed_bytes": "61749232",
         "encoder_frame_bytes": "4147200",
         "orientation_buffer_bytes": "36578304",
         "decoder_requests": "1",

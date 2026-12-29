@@ -570,15 +570,15 @@ export default function Compare() {
       >
         <MonoPassage>
           <p>
-            Before building the cross-platform batch suite, we also timed Ferrisma 0.2.0, Sharp
-            0.35.6, and the standalone <code>vips</code> 8.19.0 command line on four 24–60 MP
-            camera originals resized to 1600 px AVIF 4:4:4 in linear light, with every encoder
-            bisected to within 0.5 SSIMULACRA 2 points of the same visual quality.
+            Alongside the cross-platform batch suite, we also time Ferrisma 0.5.0, Sharp 0.35.6,
+            and the standalone <code>vips</code> 8.19.0 command line on four 24–60 MP camera
+            originals resized to 1600 px AVIF 4:4:4 in linear light, with every encoder bisected to
+            within 0.5 SSIMULACRA 2 points of the same visual quality.
           </p>
           <p>
-            That earlier run took place on one Apple M1 Ultra that was also running other work, so
-            the homepage race explicitly marks its ratios as indicative and links the full record
-            with per-row load averages.
+            That run took place on one Apple M1 Ultra that was also running other work, so the
+            homepage race explicitly marks its ratios as indicative and links the full record with
+            per-row load averages.
           </p>
         </MonoPassage>
         <p className="fx-section-link">
