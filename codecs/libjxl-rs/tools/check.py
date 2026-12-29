@@ -101,9 +101,7 @@ def release_only_tests():
     return [line for line in out.splitlines() if line]
 
 
-# The library and the C ABI crate in abi/ (owner decision 2026-11-08, issue #496).
-# Formatting, Clippy, MSRV and release builds cover both packages together.
-PACKAGES = ["ferrisma-libjxl", "ferrisma-libjxl-abi"]
+PACKAGES = ["ferrisma-libjxl"]
 SELECT = [argument for package in PACKAGES for argument in ("-p", package)]
 
 
@@ -217,9 +215,9 @@ def require_processor(arch, build):
 # --toolchain: the Rust toolchain of the oracle and test stages (port ADR 0002,
 # "Results that depend on the Rust compiler", 2026-11-15). None keeps
 # rust-toolchain.toml's pinned nightly and Cargo's default target directory.
-# Another toolchain runs every Cargo command of those stages, including the
-# Rust library that the oracle's jxl_abi_rust links, with RUSTUP_TOOLCHAIN in
-# target/rust-<toolchain>, so its builds never replace the pinned nightly's.
+# Another toolchain runs every Cargo command of those stages with
+# RUSTUP_TOOLCHAIN in target/rust-<toolchain>, so its builds never replace
+# the pinned nightly's.
 RUST_TOOLCHAIN = None
 
 
@@ -253,7 +251,7 @@ def cross_arguments(target, build):
                            f'exec "{compiler}" -arch {arch} "$@"\n')
         wrapper.chmod(0o755)
         wrappers.append(wrapper)
-    return [f"-DCMAKE_OSX_ARCHITECTURES={arch}", *cross_processor(arch, build), f"-DORACLE_RUST_TARGET={target}",
+    return [f"-DCMAKE_OSX_ARCHITECTURES={arch}", *cross_processor(arch, build),
             f"-DCMAKE_C_COMPILER={wrappers[0]}", f"-DCMAKE_CXX_COMPILER={wrappers[1]}"]
 
 
@@ -262,8 +260,7 @@ def build_reference_variant(target):
     suffix = "" if target is None else "-" + target.split("-")[0]
     build = ROOT / "target" / f"oracle-o3{suffix}"
     run("cmake", "-S", "tools/oracle", "-B", build, "-DCMAKE_BUILD_TYPE=Release",
-        "-DORACLE_SANITIZERS=OFF", "-DORACLE_REFERENCE_PINS=OFF", *cross_arguments(target, build),
-        f"-DORACLE_RUST_TARGET_DIR={rust_target_dir()}")
+        "-DORACLE_SANITIZERS=OFF", "-DORACLE_REFERENCE_PINS=OFF", *cross_arguments(target, build))
     if target is not None:
         require_processor(target.split("-")[0], build)
     run("cmake", "--build", build, "--target", "jxl_oracle", "--parallel", "4")
@@ -275,7 +272,7 @@ def build_oracle(sanitizers, target=None):
     build = ROOT / "target" / (("oracle-asan" if sanitizers else "oracle") + suffix)
     run("cmake", "-S", "tools/oracle", "-B", build, "-DCMAKE_BUILD_TYPE=Release",
         f"-DORACLE_SANITIZERS={'ON' if sanitizers else 'OFF'}", "-DORACLE_REFERENCE_PINS=ON",
-        *cross_arguments(target, build), f"-DORACLE_RUST_TARGET_DIR={rust_target_dir()}")
+        *cross_arguments(target, build))
     if target is not None:
         require_processor(target.split("-")[0], build)
     run("cmake", "--build", build, "--target", "jxl_oracle", "--parallel", "4")

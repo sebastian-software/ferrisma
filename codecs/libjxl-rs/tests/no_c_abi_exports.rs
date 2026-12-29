@@ -1,11 +1,10 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
 
-//! Regression checks for the C ABI boundary (owner decision 2026-11-08,
-//! issue #496): the published `ferrisma-libjxl` library exports zero unmangled
-//! C symbols and emits neither `staticlib` nor `cdylib`. All 114 C ABI symbols
-//! live in the separate unpublished `codecs/libjxl-rs/abi` crate
-//! (`ferrisma-libjxl-abi`).
+//! Regression checks for the Rust-only crate boundary (owner decision
+//! 2026-11-08, issue #496; C ABI crate retired in issue #743): the
+//! `ferrisma-libjxl` library exports zero unmangled C symbols, declares no
+//! `abi-internals` feature, and emits neither `staticlib` nor `cdylib`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -64,6 +63,10 @@ fn published_library_manifest_emits_no_staticlib_or_cdylib() {
         assert!(
             !code.contains("staticlib") && !code.contains("cdylib"),
             "ferrisma-libjxl Cargo.toml must not declare staticlib or cdylib (issue #496): {line}"
+        );
+        assert!(
+            !code.contains("abi-internals"),
+            "ferrisma-libjxl Cargo.toml must not declare abi-internals (issue #743): {line}"
         );
     }
 }

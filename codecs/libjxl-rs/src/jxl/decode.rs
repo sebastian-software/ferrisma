@@ -33,8 +33,8 @@
 //! - Caller buffers and callback opaque values are raw pointers whose
 //!   lifetime contracts are stated on the unsafe entry points. Pointers that
 //!   the source dereferences without a check are options, unwrapped where the
-//!   source dereferences them. The C ABI exports live in the separate
-//!   unpublished `abi/` crate (`ferrisma-libjxl-abi`).
+//!   source dereferences them. The crate builds as a Rust `rlib` only and
+//!   exports no unmangled C symbols.
 //! - The frame decoder retains a pointer to the boxed thread pool, as the
 //!   source's `pool_`; the box is replaced only while no frame decoder
 //!   exists. RunOnPool tasks run concurrently on the caller's runner: the
@@ -4025,4 +4025,246 @@ pub fn jxl_decoder_set_image_out_bit_depth(
     ));
     dec.image_out_bit_depth = *bit_depth;
     JxlDecoderStatus::SUCCESS
+}
+
+// Compile-time layout assertions for the public `#[repr(C)]` decoder/common
+// structs and enums across 64-bit (LP64 / LLP64) and 32-bit (ILP32 / wasm32)
+// targets, matching the pinned libjxl headers.
+mod layouts {
+    use super::super::cms_interface::{JxlCmsInterface, JxlColorProfile};
+    use super::super::codestream_header::{
+        JxlAnimationHeader, JxlBasicInfo, JxlBlendInfo, JxlExtraChannelInfo, JxlFrameHeader,
+        JxlHeaderExtensions, JxlLayerInfo, JxlPreviewHeader,
+    };
+    use super::super::color_encoding::JxlColorEncoding;
+    use super::super::memory_manager::JxlMemoryManager;
+    use super::super::types::{JxlBitDepth, JxlPixelFormat};
+    use super::{
+        JxlBoxType, JxlColorProfileTarget, JxlDecoderStatus, JxlProgressiveDetail, JxlSignature,
+    };
+    use std::mem::{align_of, offset_of, size_of};
+
+    macro_rules! assert_c_layout {
+        ($ty:ty, $size:expr, $align:expr $(, $($field:ident).+ = $offset:expr)* $(,)?) => {
+            const _: () = {
+                assert!(size_of::<$ty>() == $size);
+                assert!(align_of::<$ty>() == $align);
+                $(assert!(offset_of!($ty, $($field).+) == $offset);)*
+            };
+        };
+    }
+
+    assert_c_layout!(JxlPreviewHeader, 8, 4, xsize = 0, ysize = 4);
+    assert_c_layout!(
+        JxlAnimationHeader,
+        16,
+        4,
+        tps_numerator = 0,
+        tps_denominator = 4,
+        num_loops = 8,
+        have_timecodes = 12,
+    );
+    assert_c_layout!(
+        JxlBasicInfo,
+        204,
+        4,
+        have_container = 0,
+        xsize = 4,
+        ysize = 8,
+        bits_per_sample = 12,
+        exponent_bits_per_sample = 16,
+        intensity_target = 20,
+        min_nits = 24,
+        relative_to_max_display = 28,
+        linear_below = 32,
+        uses_original_profile = 36,
+        have_preview = 40,
+        have_animation = 44,
+        orientation = 48,
+        num_color_channels = 52,
+        num_extra_channels = 56,
+        alpha_bits = 60,
+        alpha_exponent_bits = 64,
+        alpha_premultiplied = 68,
+        preview = 72,
+        animation = 80,
+        intrinsic_xsize = 96,
+        intrinsic_ysize = 100,
+        padding = 104,
+    );
+    assert_c_layout!(
+        JxlExtraChannelInfo,
+        44,
+        4,
+        channel_type = 0,
+        bits_per_sample = 4,
+        exponent_bits_per_sample = 8,
+        dim_shift = 12,
+        name_length = 16,
+        alpha_premultiplied = 20,
+        spot_color = 24,
+        cfa_channel = 40,
+    );
+    assert_c_layout!(
+        JxlBlendInfo,
+        16,
+        4,
+        blendmode = 0,
+        source = 4,
+        alpha = 8,
+        clamp = 12
+    );
+    assert_c_layout!(
+        JxlLayerInfo,
+        40,
+        4,
+        have_crop = 0,
+        crop_x0 = 4,
+        crop_y0 = 8,
+        xsize = 12,
+        ysize = 16,
+        blend_info = 20,
+        save_as_reference = 36,
+    );
+    assert_c_layout!(
+        JxlFrameHeader,
+        56,
+        4,
+        duration = 0,
+        timecode = 4,
+        name_length = 8,
+        is_last = 12,
+        layer_info = 16,
+    );
+    assert_c_layout!(
+        JxlBitDepth,
+        12,
+        4,
+        depth_type = 0,
+        bits_per_sample = 4,
+        exponent_bits_per_sample = 8,
+    );
+    assert_c_layout!(JxlBoxType, 4, 1);
+    assert_c_layout!(JxlDecoderStatus, 4, 4);
+    assert_c_layout!(JxlSignature, 4, 4);
+    assert_c_layout!(JxlColorProfileTarget, 4, 4);
+    assert_c_layout!(JxlProgressiveDetail, 4, 4);
+
+    #[cfg(target_pointer_width = "64")]
+    mod ptr64 {
+        use super::*;
+
+        assert_c_layout!(JxlHeaderExtensions, 8, 8, extensions = 0);
+        assert_c_layout!(
+            JxlColorEncoding,
+            104,
+            8,
+            color_space = 0,
+            white_point = 4,
+            white_point_xy = 8,
+            primaries = 24,
+            primaries_red_xy = 32,
+            primaries_green_xy = 48,
+            primaries_blue_xy = 64,
+            transfer_function = 80,
+            gamma = 88,
+            rendering_intent = 96,
+        );
+        assert_c_layout!(
+            JxlPixelFormat,
+            24,
+            8,
+            num_channels = 0,
+            data_type = 4,
+            endianness = 8,
+            align = 16,
+        );
+        assert_c_layout!(JxlMemoryManager, 24, 8, opaque = 0, alloc = 8, free = 16);
+        assert_c_layout!(
+            JxlColorProfile,
+            128,
+            8,
+            icc.data = 0,
+            icc.size = 8,
+            color_encoding = 16,
+            num_channels = 120,
+        );
+        assert_c_layout!(
+            JxlCmsInterface,
+            64,
+            8,
+            set_fields_data = 0,
+            set_fields_from_icc = 8,
+            init_data = 16,
+            init = 24,
+            get_src_buf = 32,
+            get_dst_buf = 40,
+            run = 48,
+            destroy = 56,
+        );
+    }
+
+    // 32-bit ILP32 / wasm32 targets. Structs containing `u64` or `f64` split
+    // between ABIs with 4-byte 64-bit field alignment (System V i386, e.g.
+    // `i686-unknown-linux-gnu`) and 8-byte 64-bit field alignment (ARM EABI
+    // `armv7-unknown-linux-gnueabihf`, `wasm32`, Windows 32-bit MSVC).
+    #[cfg(target_pointer_width = "32")]
+    mod ptr32 {
+        use super::*;
+
+        const ALIGN64: usize = align_of::<f64>();
+        const _: () = {
+            assert!(align_of::<u64>() == ALIGN64);
+            assert!(ALIGN64 == 4 || ALIGN64 == 8);
+        };
+
+        assert_c_layout!(
+            JxlPixelFormat,
+            16,
+            4,
+            num_channels = 0,
+            data_type = 4,
+            endianness = 8,
+            align = 12,
+        );
+        assert_c_layout!(JxlMemoryManager, 12, 4, opaque = 0, alloc = 4, free = 8);
+        assert_c_layout!(
+            JxlCmsInterface,
+            32,
+            4,
+            set_fields_data = 0,
+            set_fields_from_icc = 4,
+            init_data = 8,
+            init = 12,
+            get_src_buf = 16,
+            get_dst_buf = 20,
+            run = 24,
+            destroy = 28,
+        );
+        assert_c_layout!(JxlHeaderExtensions, 8, ALIGN64, extensions = 0);
+        assert_c_layout!(
+            JxlColorEncoding,
+            if ALIGN64 == 8 { 104 } else { 92 },
+            ALIGN64,
+            color_space = 0,
+            white_point = 4,
+            white_point_xy = 8,
+            primaries = 24,
+            primaries_red_xy = if ALIGN64 == 8 { 32 } else { 28 },
+            primaries_green_xy = if ALIGN64 == 8 { 48 } else { 44 },
+            primaries_blue_xy = if ALIGN64 == 8 { 64 } else { 60 },
+            transfer_function = if ALIGN64 == 8 { 80 } else { 76 },
+            gamma = if ALIGN64 == 8 { 88 } else { 80 },
+            rendering_intent = if ALIGN64 == 8 { 96 } else { 88 },
+        );
+        assert_c_layout!(
+            JxlColorProfile,
+            if ALIGN64 == 8 { 120 } else { 104 },
+            ALIGN64,
+            icc.data = 0,
+            icc.size = 4,
+            color_encoding = 8,
+            num_channels = if ALIGN64 == 8 { 112 } else { 100 },
+        );
+    }
 }

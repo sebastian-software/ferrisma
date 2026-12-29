@@ -38,21 +38,17 @@ loops and frames with a CMS, spot-color or tone-mapping stage stay serialized
 tasks"). The decoder selects NEON on AArch64 and AVX2 on x86-64 by default
 ([ADR 0004](docs/adr/0004-simd-paths.md)).
 
-**Decoder, encoder, stats and runner C ABI.** The separate unpublished `abi/`
-crate (`ferrisma-libjxl-abi`, library `jxl_abi`: `libjxl_abi.a`,
-`libjxl_abi.so` or `libjxl_abi.dylib`) exports the functions of the pinned
-`decode.h` (52), `encode.h` (49), `stats.h` (4), `thread_parallel_runner.h`
-(4) and `resizable_parallel_runner.h` (5) — 114 symbols in all — under their
-original names for the port's C ABI oracle harnesses, while `ferrisma-libjxl`
-itself builds only as an `rlib` with zero unmangled C exports (owner decision
-2026-11-08, issue #496). `JxlGetDefaultCms` comes from the separate original
-`jxl_cms` library. A C driver linked against either library compares public
-decoder and encoder histories byte for byte, with and without parallel runners
-([ADR 0002](docs/adr/0002-differential-oracle.md)).
+**Rust-only library boundary.** `ferrisma-libjxl` builds only as a Rust
+`rlib` with zero unmangled C exports and no `staticlib`/`cdylib` artifacts
+(owner decision 2026-11-08, issue #496; the temporary `abi/` C test crate was
+retired in issue #743). Compile-time layout assertions in `src/jxl/decode.rs`,
+`src/jxl/encode.rs`, and `src/jxl/gain_map.rs`, together with
+`tests/parity/header_layouts.rs`, verify the `#[repr(C)]` header types and
+enumerators against the pinned upstream headers.
 
-**Encoder.** `jxl::jxl::encode` and [`abi/src/encode.rs`](abi/src/encode.rs)
-translate the full public encoder and statistics API of `encode.cc` with no
-remaining runtime admissions ([ADR 0001](docs/adr/0001-mechanical-port.md)):
+**Encoder.** `jxl::jxl::encode` translates the full public encoder and
+statistics API of `encode.cc` with no remaining runtime admissions
+([ADR 0001](docs/adr/0001-mechanical-port.md)):
 lossy VarDCT and lossless/lossy Modular across efforts 1–11 (including fast
 lossless at effort 1), gray and RGB/XYB/ICC/HDR color profiles, alpha and extra
 channels, progressive AC/QProgressive/DC/center-first passes, animation and
@@ -107,17 +103,6 @@ CPUs by default, as an original built with `-DSKCMS_DISABLE_SKX` does
 The Cargo feature `skcms-skx` restores the original's default SKX selection.
 `tools/check.py` and the skcms reference tools build with `--all-features`, so
 on an AVX-512 host they compare SKX against the unchanged original's SKX.
-
-To link a C test harness against the decoder and encoder C ABI,
-`cargo build --release -p ferrisma-libjxl-abi --lib` writes
-`../../target/release/libjxl_abi.a` and the dynamic library in the workspace
-target directory. Compile against the pinned headers in
-`upstream/libjxl/lib/include` and the export and version headers that
-upstream's CMake configuration generates (the oracle build writes them to
-`target/oracle/upstream/lib/include`). With the static library, define
-`JXL_STATIC_DEFINE` and link the system libraries that
-`cargo rustc --release -p ferrisma-libjxl-abi --lib --crate-type staticlib -- --print native-static-libs`
-lists.
 
 The provisional Rust API follows upstream's low-level module structure under
 `jxl::jxl`. It is not a stable public API, and the crate is not publishable yet.

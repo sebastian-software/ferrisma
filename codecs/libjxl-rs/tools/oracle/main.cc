@@ -585,6 +585,7 @@ bool EncoderAqSimdCommand(const std::string&,std::istringstream&,JxlMemoryManage
 bool EncoderSelectionCommand(const std::string&,std::istringstream&,JxlMemoryManager*);
 // end encoder selection
 bool EncoderVarDctAllCommand(const std::string&,std::istringstream&,JxlMemoryManager*);
+extern "C" const char* HeaderLayout(void);
 
 int main() {
   try {
@@ -741,6 +742,7 @@ int main() {
       else if (EncoderSelectionCommand(command, in, &mm)) {}
       // end encoder selection
       else if (EncoderVarDctAllCommand(command, in, &mm)) {}
+      else if (command == "header-layout") std::cout << HeaderLayout();
       else if (command == "bits" || command == "u32" || command == "u64" || command == "f32")
         Primitive(command, in, &mm);
       else throw std::runtime_error("unknown command");

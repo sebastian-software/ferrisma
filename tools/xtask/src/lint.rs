@@ -45,7 +45,7 @@ impl Codec {
         match self {
             Self::Jpeg => &["ferrisma-libjpeg-turbo"],
             Self::Webp => &["ferrisma-libwebp", "ferrisma-libwebp-abi"],
-            Self::Jxl => &["ferrisma-libjxl", "ferrisma-libjxl-abi"],
+            Self::Jxl => &["ferrisma-libjxl"],
             Self::Sharpyuv => &["ferrisma-sharpyuv"],
             Self::All => &[],
         }
@@ -675,7 +675,8 @@ rust-version = "1.60"
                 .all(|cmd| cmd[1] == "+stable" && cmd[2] == "clippy")
         );
         assert!(canary[2].contains(&"ferrisma-libwebp-abi".to_owned()));
-        assert!(canary[3].contains(&"ferrisma-libjxl-abi".to_owned()));
+        assert!(canary[3].contains(&"ferrisma-libjxl".to_owned()));
+        assert!(!canary[3].contains(&"ferrisma-libjxl-abi".to_owned()));
 
         assert!(plan_commands(&root, Codec::Sharpyuv, Mode::Canary, None).is_err());
     }

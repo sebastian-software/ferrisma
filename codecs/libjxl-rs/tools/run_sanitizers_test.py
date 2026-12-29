@@ -127,16 +127,13 @@ class RunSanitizersTest(unittest.TestCase):
             target_dir=target_dir,
             jobs=2,
         )
-        self.assertEqual(len(smoke), 2)
+        self.assertEqual(len(smoke), 1)
         test_cmd = smoke[0]["command"]
         self.assertIn("--release", test_cmd)
         self.assertIn("-Zbuild-std", test_cmd)
         self.assertIn("decoder_public", test_cmd)
+        self.assertIn("public_api_smoke", test_cmd)
         self.assertNotIn("vardct_image", test_cmd)
-        staticlib_cmd = smoke[1]["command"]
-        self.assertIn("ferrisma-libjxl-abi", staticlib_cmd)
-        self.assertIn("staticlib", staticlib_cmd)
-        self.assertIn("-Zbuild-std", staticlib_cmd)
 
         ubsan_full = rs.build_native_test_commands(
             sanitizer="undefined",
@@ -169,7 +166,8 @@ class RunSanitizersTest(unittest.TestCase):
             jobs=2,
             use_build_std=False,
         )
-        self.assertIn("ferrisma-libjxl-abi", prebuilt)
+        self.assertIn("ferrisma-libjxl", prebuilt)
+        self.assertNotIn("ferrisma-libjxl-abi", prebuilt)
         self.assertNotIn("-Zbuild-std=std", prebuilt)
         self.assertIn("x86_64-pc-windows-msvc", prebuilt)
 

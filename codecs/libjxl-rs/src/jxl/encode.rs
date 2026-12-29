@@ -38,9 +38,9 @@
 //! and brob-compressed metadata boxes and the jxli frame index).
 //!
 //! All runtime admission gates are removed (encoder step 14, issue #105),
-//! and every `JXL_EXPORT` function of `lib/include/jxl/encode.h` (49 functions)
-//! and `lib/include/jxl/stats.h` (4 functions) is exported under its original
-//! C ABI name by the separate unpublished `abi/` crate (`ferrisma-libjxl-abi`).
+//! and every function of `lib/include/jxl/encode.h` (49 functions) and
+//! `lib/include/jxl/stats.h` (4 functions) is translated into this Rust API.
+//! The crate builds as a Rust `rlib` only and exports no unmangled C symbols.
 //! The fast-lossless branch of AddImageFrameInternal is translated in
 //! `enc_fast_lossless.rs` (encoder step 8, issue #111).
 //! JxlEncoderAddChunkedFrame is translated with them.
@@ -357,19 +357,6 @@ impl JxlEncoderFrameSettings {
     pub fn encoder(&self) -> *const JxlEncoder {
         self.enc
     }
-}
-
-/// Reads the owning encoder pointer from a raw `JxlEncoderFrameSettings`
-/// without creating an intermediate Rust reference.
-///
-/// # Safety
-/// `settings` must be non-null and point to a live `JxlEncoderFrameSettings`.
-#[cfg(feature = "abi-internals")]
-pub(crate) unsafe fn frame_settings_encoder(
-    settings: *const JxlEncoderFrameSettings,
-) -> *const JxlEncoder {
-    // SAFETY: Caller guarantees `settings` points to a live settings object.
-    unsafe { (*settings).enc }
 }
 
 /// Read-only copies of the encoder's scalar fields.
@@ -3579,5 +3566,85 @@ pub unsafe fn jxl_encoder_stats_merge(stats: *mut JxlEncoderStats, other: *const
     // SAFETY: Non-null, live, non-aliasing per caller contract.
     unsafe {
         (*stats).aux_out.assimilate(&(*other).aux_out);
+    }
+}
+
+// Compile-time layout assertions for the public `#[repr(C)]` encoder/stats
+// structs and enums across 64-bit (LP64 / LLP64) and 32-bit (ILP32 / wasm32)
+// targets, matching the pinned libjxl headers.
+mod layouts {
+    use super::{
+        JxlChunkedFrameInputSource, JxlEncoderError, JxlEncoderFrameSettingId,
+        JxlEncoderOutputProcessor, JxlEncoderStatsKey, JxlEncoderStatus,
+    };
+    use std::mem::{align_of, offset_of, size_of};
+
+    macro_rules! assert_c_layout {
+        ($ty:ty, $size:expr, $align:expr $(, $($field:ident).+ = $offset:expr)* $(,)?) => {
+            const _: () = {
+                assert!(size_of::<$ty>() == $size);
+                assert!(align_of::<$ty>() == $align);
+                $(assert!(offset_of!($ty, $($field).+) == $offset);)*
+            };
+        };
+    }
+
+    assert_c_layout!(JxlEncoderStatus, 4, 4);
+    assert_c_layout!(JxlEncoderError, 4, 4);
+    assert_c_layout!(JxlEncoderFrameSettingId, 4, 4);
+    assert_c_layout!(JxlEncoderStatsKey, 4, 4);
+
+    #[cfg(target_pointer_width = "64")]
+    mod ptr64 {
+        use super::*;
+
+        assert_c_layout!(
+            JxlEncoderOutputProcessor,
+            40,
+            8,
+            opaque = 0,
+            get_buffer = 8,
+            release_buffer = 16,
+            seek = 24,
+            set_finalized_position = 32,
+        );
+        assert_c_layout!(
+            JxlChunkedFrameInputSource,
+            48,
+            8,
+            opaque = 0,
+            get_color_channels_pixel_format = 8,
+            get_color_channel_data_at = 16,
+            get_extra_channel_pixel_format = 24,
+            get_extra_channel_data_at = 32,
+            release_buffer = 40,
+        );
+    }
+
+    #[cfg(target_pointer_width = "32")]
+    mod ptr32 {
+        use super::*;
+
+        assert_c_layout!(
+            JxlEncoderOutputProcessor,
+            20,
+            4,
+            opaque = 0,
+            get_buffer = 4,
+            release_buffer = 8,
+            seek = 12,
+            set_finalized_position = 16,
+        );
+        assert_c_layout!(
+            JxlChunkedFrameInputSource,
+            24,
+            4,
+            opaque = 0,
+            get_color_channels_pixel_format = 4,
+            get_color_channel_data_at = 8,
+            get_extra_channel_pixel_format = 12,
+            get_extra_channel_data_at = 16,
+            release_buffer = 20,
+        );
     }
 }

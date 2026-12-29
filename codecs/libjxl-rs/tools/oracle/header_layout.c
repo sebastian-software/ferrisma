@@ -1,17 +1,12 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
-// Measures the public decoder, encoder, stats and runner C ABI of the pinned
-// headers with a C compiler: the size, alignment and field offsets of every
-// public struct that decode.h, encode.h and stats.h use, every public
-// enumerator, the versions, and the address of every function that decode.h,
-// encode.h, stats.h, thread_parallel_runner.h and resizable_parallel_runner.h
-// declare. Linking this unit against a library therefore requires all 114 of
-// those functions.
+// Measures the public header struct layouts, enumerators, and version macros
+// of the pinned upstream libjxl C headers with a C11 compiler for `jxl_oracle`
+// (`header-layout` command). Replaces `decoder_abi_layout.c` after retiring
+// the `ferrisma-libjxl-abi` crate (issue #743).
 #include <jxl/decode.h>
 #include <jxl/encode.h>
-#include <jxl/resizable_parallel_runner.h>
 #include <jxl/stats.h>
-#include <jxl/thread_parallel_runner.h>
 #include <stdalign.h>
 #include <stdarg.h>
 #include <stddef.h>
@@ -36,167 +31,10 @@ static void Put(const char* format, ...) {
 #define FIELD_TAG(T, f) Put(" O:%s.%s:%zu", #T, #f, offsetof(struct T, f))
 #define ENUM(v) Put(" E:%s:%lld", #v, (long long)(v))
 
-typedef void (*Function)(void);
-#define EXPORT(f) (Function)(f)
-
-// Every JXL_EXPORT function of decode.h.
-static const Function kDecoderExports[] = {
-    EXPORT(JxlDecoderVersion),
-    EXPORT(JxlSignatureCheck),
-    EXPORT(JxlDecoderCreate),
-    EXPORT(JxlDecoderReset),
-    EXPORT(JxlDecoderDestroy),
-    EXPORT(JxlDecoderRewind),
-    EXPORT(JxlDecoderSkipFrames),
-    EXPORT(JxlDecoderSkipCurrentFrame),
-    EXPORT(JxlDecoderSetParallelRunner),
-    EXPORT(JxlDecoderSizeHintBasicInfo),
-    EXPORT(JxlDecoderSubscribeEvents),
-    EXPORT(JxlDecoderSetKeepOrientation),
-    EXPORT(JxlDecoderSetUnpremultiplyAlpha),
-    EXPORT(JxlDecoderSetRenderSpotcolors),
-    EXPORT(JxlDecoderSetCoalescing),
-    EXPORT(JxlDecoderProcessInput),
-    EXPORT(JxlDecoderSetInput),
-    EXPORT(JxlDecoderReleaseInput),
-    EXPORT(JxlDecoderCloseInput),
-    EXPORT(JxlDecoderGetBasicInfo),
-    EXPORT(JxlDecoderGetExtraChannelInfo),
-    EXPORT(JxlDecoderGetExtraChannelName),
-    EXPORT(JxlDecoderGetColorAsEncodedProfile),
-    EXPORT(JxlDecoderGetICCProfileSize),
-    EXPORT(JxlDecoderGetColorAsICCProfile),
-    EXPORT(JxlDecoderSetPreferredColorProfile),
-    EXPORT(JxlDecoderSetDesiredIntensityTarget),
-    EXPORT(JxlDecoderSetOutputColorProfile),
-    EXPORT(JxlDecoderSetCms),
-    EXPORT(JxlDecoderPreviewOutBufferSize),
-    EXPORT(JxlDecoderSetPreviewOutBuffer),
-    EXPORT(JxlDecoderGetFrameHeader),
-    EXPORT(JxlDecoderGetFrameName),
-    EXPORT(JxlDecoderGetExtraChannelBlendInfo),
-    EXPORT(JxlDecoderImageOutBufferSize),
-    EXPORT(JxlDecoderSetImageOutBuffer),
-    EXPORT(JxlDecoderSetImageOutCallback),
-    EXPORT(JxlDecoderSetMultithreadedImageOutCallback),
-    EXPORT(JxlDecoderExtraChannelBufferSize),
-    EXPORT(JxlDecoderSetExtraChannelBuffer),
-    EXPORT(JxlDecoderSetJPEGBuffer),
-    EXPORT(JxlDecoderReleaseJPEGBuffer),
-    EXPORT(JxlDecoderSetBoxBuffer),
-    EXPORT(JxlDecoderReleaseBoxBuffer),
-    EXPORT(JxlDecoderSetDecompressBoxes),
-    EXPORT(JxlDecoderGetBoxType),
-    EXPORT(JxlDecoderGetBoxSizeRaw),
-    EXPORT(JxlDecoderGetBoxSizeContents),
-    EXPORT(JxlDecoderSetProgressiveDetail),
-    EXPORT(JxlDecoderGetIntendedDownsamplingRatio),
-    EXPORT(JxlDecoderFlushImage),
-    EXPORT(JxlDecoderSetImageOutBitDepth),
-};
-
-// Every JXL_EXPORT function of encode.h (49 functions).
-static const Function kEncoderExports[] = {
-    EXPORT(JxlEncoderVersion),
-    EXPORT(JxlEncoderCreate),
-    EXPORT(JxlEncoderReset),
-    EXPORT(JxlEncoderDestroy),
-    EXPORT(JxlEncoderSetCms),
-    EXPORT(JxlEncoderSetParallelRunner),
-    EXPORT(JxlEncoderGetError),
-    EXPORT(JxlEncoderProcessOutput),
-    EXPORT(JxlEncoderSetFrameHeader),
-    EXPORT(JxlEncoderSetExtraChannelBlendInfo),
-    EXPORT(JxlEncoderSetFrameName),
-    EXPORT(JxlEncoderSetFrameBitDepth),
-    EXPORT(JxlEncoderAddJPEGFrame),
-    EXPORT(JxlEncoderAddImageFrame),
-    EXPORT(JxlEncoderSetOutputProcessor),
-    EXPORT(JxlEncoderFlushInput),
-    EXPORT(JxlEncoderAddChunkedFrame),
-    EXPORT(JxlEncoderSetExtraChannelBuffer),
-    EXPORT(JxlEncoderAddBox),
-    EXPORT(JxlEncoderUseBoxes),
-    EXPORT(JxlEncoderCloseBoxes),
-    EXPORT(JxlEncoderCloseFrames),
-    EXPORT(JxlEncoderCloseInput),
-    EXPORT(JxlEncoderSetColorEncoding),
-    EXPORT(JxlEncoderSetICCProfile),
-    EXPORT(JxlEncoderInitBasicInfo),
-    EXPORT(JxlEncoderInitFrameHeader),
-    EXPORT(JxlEncoderInitBlendInfo),
-    EXPORT(JxlEncoderSetBasicInfo),
-    EXPORT(JxlEncoderSetUpsamplingMode),
-    EXPORT(JxlEncoderInitExtraChannelInfo),
-    EXPORT(JxlEncoderSetExtraChannelInfo),
-    EXPORT(JxlEncoderSetExtraChannelName),
-    EXPORT(JxlEncoderFrameSettingsSetOption),
-    EXPORT(JxlEncoderFrameSettingsSetFloatOption),
-    EXPORT(JxlEncoderUseContainer),
-    EXPORT(JxlEncoderStoreJPEGMetadata),
-    EXPORT(JxlEncoderSetCodestreamLevel),
-    EXPORT(JxlEncoderGetRequiredCodestreamLevel),
-    EXPORT(JxlEncoderSetFrameLossless),
-    EXPORT(JxlEncoderSetFrameDistance),
-    EXPORT(JxlEncoderSetExtraChannelDistance),
-    EXPORT(JxlEncoderDistanceFromQuality),
-    EXPORT(JxlEncoderFrameSettingsCreate),
-    EXPORT(JxlColorEncodingSetToSRGB),
-    EXPORT(JxlColorEncodingSetToLinearSRGB),
-    EXPORT(JxlEncoderAllowExpertOptions),
-    EXPORT(JxlEncoderSetDebugImageCallback),
-    EXPORT(JxlEncoderCollectStats),
-};
-
-// Every JXL_EXPORT function of stats.h (4 functions).
-static const Function kStatsExports[] = {
-    EXPORT(JxlEncoderStatsCreate),
-    EXPORT(JxlEncoderStatsDestroy),
-    EXPORT(JxlEncoderStatsGet),
-    EXPORT(JxlEncoderStatsMerge),
-};
-
-// Every JXL_THREADS_EXPORT function of thread_parallel_runner.h and
-// resizable_parallel_runner.h.
-static const Function kRunnerExports[] = {
-    EXPORT(JxlThreadParallelRunner),
-    EXPORT(JxlThreadParallelRunnerCreate),
-    EXPORT(JxlThreadParallelRunnerDestroy),
-    EXPORT(JxlThreadParallelRunnerDefaultNumWorkerThreads),
-    EXPORT(JxlResizableParallelRunner),
-    EXPORT(JxlResizableParallelRunnerCreate),
-    EXPORT(JxlResizableParallelRunnerSetThreads),
-    EXPORT(JxlResizableParallelRunnerSuggestThreads),
-    EXPORT(JxlResizableParallelRunnerDestroy),
-};
-
-const char* DecoderAbiLayout(void) {
+const char* HeaderLayout(void) {
   used = 0;
   layout[0] = 0;
-  // Read each address through a volatile object so that every reference,
-  // and with it every symbol, survives optimization and section collection.
-  size_t exports = 0;
-  for (size_t i = 0; i < sizeof(kDecoderExports) / sizeof(kDecoderExports[0]); ++i) {
-    Function volatile f = kDecoderExports[i];
-    if (f) ++exports;
-  }
-  size_t encoder_exports = 0;
-  for (size_t i = 0; i < sizeof(kEncoderExports) / sizeof(kEncoderExports[0]); ++i) {
-    Function volatile f = kEncoderExports[i];
-    if (f) ++encoder_exports;
-  }
-  size_t stats_exports = 0;
-  for (size_t i = 0; i < sizeof(kStatsExports) / sizeof(kStatsExports[0]); ++i) {
-    Function volatile f = kStatsExports[i];
-    if (f) ++stats_exports;
-  }
-  size_t runner_exports = 0;
-  for (size_t i = 0; i < sizeof(kRunnerExports) / sizeof(kRunnerExports[0]); ++i) {
-    Function volatile f = kRunnerExports[i];
-    if (f) ++runner_exports;
-  }
-  Put("F:%zu E:%zu ST:%zu R:%zu V:%u EV:%u:%d.%d.%d", exports, encoder_exports, stats_exports,
-      runner_exports, JxlDecoderVersion(), JxlEncoderVersion(), JPEGXL_MAJOR_VERSION,
+  Put("V:%u EV:%u:%d.%d.%d", JxlDecoderVersion(), JxlEncoderVersion(), JPEGXL_MAJOR_VERSION,
       JPEGXL_MINOR_VERSION, JPEGXL_PATCH_VERSION);
 
   // types.h

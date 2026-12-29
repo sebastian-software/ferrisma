@@ -17,9 +17,9 @@ pub(super) fn observe(_kind: &str, args: &mut std::str::SplitWhitespace<'_>) -> 
 pub(super) const NULL_COPY_DIAGNOSTIC: &str = "box_content_decoder.cc:110:23: runtime error: \
      null pointer passed as argument 2, which is declared to never be null";
 
-/// Compares one family, also through the exported C ABI of both libraries,
-/// and retains its requests for the independent source audit when
-/// JXL_DECODER_PUBLIC_CAPTURE names a directory.
+/// Compares one family against the original oracle and retains its requests
+/// for the independent source audit when JXL_DECODER_PUBLIC_CAPTURE names a
+/// directory.
 ///
 /// A history whose ProcessInput reaches the original's raw-box memcpy with a
 /// null input (the caller released its input, so `next_in` is null and zero
@@ -38,7 +38,6 @@ pub(super) fn compare(family: &str, requests: Vec<String>) {
         assert_eq!(&super::observe(request), cpp, "request: {request}");
     }
     println!("{} C++/Rust differential cases matched", defined.len());
-    super::decoder_abi::compare(family, &defined, &originals);
     null_copy_probes(&undefined);
 }
 
@@ -765,7 +764,6 @@ fn compare_observed(family: &str, requests: Vec<String>) {
         super::assert_parity(request, rust, cpp);
     }
     println!("{} C++/Rust differential cases matched", defined.len());
-    super::decoder_abi::compare(family, &defined, &originals);
     null_copy_probes(&undefined);
     null_buffer_probes(&null_buffer);
 }

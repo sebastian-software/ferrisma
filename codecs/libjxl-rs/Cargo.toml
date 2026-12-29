@@ -13,10 +13,10 @@ publish = ["crates-io"]
 
 [lib]
 name = "jxl"
-# A Rust library only. The C ABI of the public headers, which the port's C ABI
-# test drivers link, is the separate unpublished crate in abi/ (issue #496).
-# Keep `rlib` explicit so standalone probe tooling (`tools/rust_probe_artifacts.py`)
-# sees `"rlib"` in Cargo's artifact metadata without emitting `staticlib` or `cdylib`.
+# A Rust-only library (issue #743): zero unmangled C ABI exports and no
+# `staticlib` or `cdylib` artifacts. Keep `rlib` explicit so standalone probe
+# tooling (`tools/rust_probe_artifacts.py`) sees `"rlib"` in Cargo's artifact
+# metadata.
 crate-type = ["rlib"]
 
 [features]
@@ -30,11 +30,6 @@ skcms-skx = []
 # The NEON/AVX2 variant of the oracle for the SIMD paths (ADR 0004); its
 # tests read JXL_CPP_ORACLE_SIMD. tools/check.py builds it for the host.
 cpp-oracle-simd = ["cpp-oracle"]
-# Not part of the API and without a compatibility promise: opens the
-# crate-private accessors that the C ABI crate in abi/ needs, as the
-# doc-hidden module `jxl::abi_internals` (issue #496). Only that crate, which
-# is test tooling and never published, enables it.
-abi-internals = []
 
 [dependencies]
 # First-party leaf crate providing checked unaligned SIMD load/store helpers

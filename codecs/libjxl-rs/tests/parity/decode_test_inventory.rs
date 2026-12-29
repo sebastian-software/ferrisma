@@ -305,7 +305,6 @@ fn compare_observed(family: &str, requests: &[String], originals: &[String]) {
         "{family}: {} C++/Rust differential cases matched",
         requests.len()
     );
-    super::decoder_abi::compare(family, requests, originals);
 }
 
 fn compare(family: &str, requests: Vec<String>) {

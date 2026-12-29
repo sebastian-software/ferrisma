@@ -1,12 +1,11 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
 // The public decoder history driver of the dpub-run protocol. It calls only the
-// public API declared by the pinned lib/include/jxl headers, so the same driver
-// replays histories on the original JxlDecoder (decoder_public.cc) and through
-// the exported C ABI of either the original or the Rust library
-// (decoder_abi.cc). It implements no decoder or container algorithm. The Rust
-// driver in tests/support/decoder_public.rs mirrors this protocol token for
-// token.
+// public API declared by the pinned lib/include/jxl headers, replaying
+// histories on the original JxlDecoder (`decoder_public.cc` and
+// `decoder_public_simd.cc`). It implements no decoder or container algorithm.
+// The Rust driver in tests/support/decoder_public.rs mirrors this protocol
+// token for token.
 //
 // The parallel runner operations '@' and '#' call the runner functions that
 // the pinned thread_parallel_runner.h and resizable_parallel_runner.h declare.

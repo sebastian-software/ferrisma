@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Run Rust sanitizers, Miri, C ABI target checks, and fuzz smoke for ferrisma-libjxl (issue #94).
+"""Run Rust sanitizers, Miri, cross-target layout checks, and fuzz smoke for ferrisma-libjxl (issue #94).
 
 Supports:
-- Rust nightly sanitizers against `ferrisma-libjxl` (unit tests and decoder
-  integration suites) and `ferrisma-libjxl-abi` (staticlib build of
-  `abi/src/decode.rs` + `abi/src/encode.rs` + `abi/src/threads.rs`):
+- Rust nightly sanitizers against `ferrisma-libjxl` (unit tests and decoder/
+  encoder/runner integration suites):
   - `address` (`-Zsanitizer=address`, macOS ARM64 & Linux x86-64)
   - `leak` (`-Zsanitizer=leak`, Linux x86-64 only)
   - `thread` (`-Zsanitizer=thread`, macOS ARM64 & Linux x86-64)
@@ -12,9 +11,10 @@ Supports:
 - `miri` (`cargo miri test` with `JXL_DECODER_TARGET=scalar` and
   `MIRIFLAGS=-Zmiri-disable-isolation` to verify pure-Rust pointer provenance,
   aliasing, custom allocators, and multithreaded runner synchronization)
-- `--check-c-abi-targets` cross-target compilation & compile-time layout verification
-  beyond 64-bit Linux and macOS (Windows MSVC/GNU x86-64/ARM64, Linux ARM64/RISC-V64,
-  and 32-bit ILP32/wasm32 targets)
+- `--check-c-abi-targets` cross-target compilation & compile-time `#[repr(C)]`
+  layout verification of `ferrisma-libjxl` beyond 64-bit Linux and macOS
+  (Windows MSVC/GNU x86-64/ARM64, Linux ARM64/RISC-V64, and 32-bit
+  ILP32/wasm32 targets)
 - `--fuzz-smoke` bounded local/CI smoke check for the root `jxl_decode` target and
   `codecs/libjxl-rs/fuzz` driver tests.
 """
@@ -134,6 +134,7 @@ NATIVE_SMOKE_TEST_ARGS: tuple[str, ...] = (
     "--test", "frame_owners",
     "--test", "retained_frame_owners",
     "--test", "headers",
+    "--test", "public_api_smoke",
     "--test", "thread_runners",
     "--test", "dispatch_scope",
 )
@@ -183,6 +184,7 @@ MIRI_SMOKE_INVOCATIONS: tuple[dict[str, object], ...] = (
             "--test", "brotli_memory",
             "--test", "decoder_api",
             "--test", "headers",
+            "--test", "public_api_smoke",
             "--test", "retained_frame_owners",
             "--test", "zeroing_allocator",
         ),
@@ -236,28 +238,29 @@ MIRI_FULL_EXTRA_INVOCATIONS: tuple[dict[str, object], ...] = (
     },
 )
 
-# C ABI cross-target audit matrix (`ferrisma-libjxl-abi`) beyond 64-bit Linux x86-64 and macOS.
+# Cross-target compilation & `#[repr(C)]` layout audit matrix (`ferrisma-libjxl`)
+# beyond 64-bit Linux x86-64 and macOS.
 C_ABI_TARGET_SPECS: tuple[dict[str, object], ...] = (
     {
         "target": "x86_64-unknown-linux-gnu",
         "tier": "64-bit LP64",
         "expected_status": "pass",
         "expected_error_marker": None,
-        "notes": "Baseline 64-bit Linux x86-64; all 114 C ABI exports and 18 struct layout assertions.",
+        "notes": "Baseline 64-bit Linux x86-64; all 18 #[repr(C)] struct layout assertions.",
     },
     {
         "target": "aarch64-apple-darwin",
         "tier": "64-bit LP64",
         "expected_status": "pass",
         "expected_error_marker": None,
-        "notes": "Baseline 64-bit macOS ARM64; all 114 C ABI exports and 18 struct layout assertions.",
+        "notes": "Baseline 64-bit macOS ARM64; all 18 #[repr(C)] struct layout assertions.",
     },
     {
         "target": "x86_64-apple-darwin",
         "tier": "64-bit LP64",
         "expected_status": "pass",
         "expected_error_marker": None,
-        "notes": "64-bit macOS x86-64; all 114 C ABI exports and 18 struct layout assertions.",
+        "notes": "64-bit macOS x86-64; all 18 #[repr(C)] struct layout assertions.",
     },
     {
         "target": "aarch64-unknown-linux-gnu",
@@ -479,40 +482,11 @@ def build_native_test_commands(
     if requires_build_std:
         cmd.append("-Zbuild-std")
 
-    staticlib_cmd = [
-        "cargo",
-        "rustc",
-        "--manifest-path",
-        str(workspace_root / "Cargo.toml"),
-        "-p",
-        "ferrisma-libjxl-abi",
-        "--lib",
-        "--crate-type",
-        "staticlib",
-        "--locked",
-        "--target",
-        target_triple,
-        "--target-dir",
-        str(target_dir),
-        "-j",
-        str(jobs),
-    ]
-    if profile == "release":
-        staticlib_cmd.append("--release")
-    if requires_build_std:
-        staticlib_cmd.append("-Zbuild-std")
-
     return [
         {
             "label": f"ferrisma-libjxl-{mode}-tests",
             "kind": "cargo-test",
             "command": cmd,
-            "requires_build_std": requires_build_std,
-        },
-        {
-            "label": "ferrisma-libjxl-abi-c-abi-staticlib",
-            "kind": "cargo-rustc",
-            "command": staticlib_cmd,
             "requires_build_std": requires_build_std,
         },
     ]
@@ -582,7 +556,7 @@ def build_c_abi_target_command(
         "--manifest-path",
         str(workspace_root / "Cargo.toml"),
         "-p",
-        "ferrisma-libjxl-abi",
+        "ferrisma-libjxl",
         "--lib",
         "--target",
         target_triple,
@@ -1150,7 +1124,7 @@ def parse_args(
     parser.add_argument(
         "--check-c-abi-targets",
         action="store_true",
-        help="Run cross-target `cargo check -p ferrisma-libjxl-abi --lib --target <triple>` C ABI matrix",
+        help="Run cross-target `cargo check -p ferrisma-libjxl --lib --target <triple>` layout matrix",
     )
     parser.add_argument(
         "--c-abi-targets",

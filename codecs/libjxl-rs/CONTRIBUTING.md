@@ -97,14 +97,12 @@ review and renew this evidence with a source migration. The original test memory
 manager and codec routines are compiled directly. No framing or ICC algorithm
 is reimplemented in the adapter.
 
-The decoder C ABI drivers `jxl_abi_original` and `jxl_abi_rust` link one
-driver, written against the pinned public headers only, to the original archive
-with its `jxl_threads` runner library and to the Rust C ABI static library
-(`ferrisma-libjxl-abi`, `libjxl_abi.a`), which exports the runners itself.
-Building the oracle therefore runs
-`cargo build -p ferrisma-libjxl-abi --lib --profile checked --features cpp-oracle`,
-whose underlying library build the checked-profile tests reuse; the
-`ORACLE_RUST_PROFILE` CMake cache variable selects another profile. See
+The oracle executable `jxl_oracle` also compiles `tools/oracle/header_layout.c`
+against the pinned public headers (`header-layout` command) so
+`tests/parity/header_layouts.rs` verifies the `#[repr(C)]` struct layouts,
+enumerators, and versions of `ferrisma-libjxl` without linking a Rust C ABI
+static library (the temporary `ferrisma-libjxl-abi` crate and `jxl_abi_*`
+drivers were retired in issue #743). See
 [ADR 0002](docs/adr/0002-differential-oracle.md).
 
 ## Delivering a ported boundary
@@ -204,8 +202,7 @@ python3 tools/check.py --stage test --toolchain 1.88
 python3 tools/check.py --stage test --toolchain stable --target x86_64-apple-darwin
 ```
 
-`--toolchain NAME` runs every Cargo command of those stages, including the
-Rust library that the oracle's `jxl_abi_rust` driver links, with
+`--toolchain NAME` runs every Cargo command of those stages with
 `RUSTUP_TOOLCHAIN=NAME` in `target/rust-NAME`, so it never replaces the pinned
 nightly's builds; the C++ references are the same. Run it with the
 `rust-version` toolchain and with current stable before calling a numeric
@@ -264,8 +261,9 @@ kind, never through features or the environment:
   entry point starts with `jxl::jxl::hwy::select_scalar_decoder_for_test();`.
   Add the call to every new test in those files, and to the first test of
   a new file that decodes; a missing call fails on AArch64. A child process
-  that links the port (the `jxl_abi_rust` C-ABI driver) gets
-  `JXL_DECODER_TARGET=scalar` set on its command by the test.
+  that links the port (such as `decoder_public_probe` in
+  `tools/decoder_public_reference.py`) gets `JXL_DECODER_TARGET=scalar` set on
+  its command by the test or audit tool.
 - **SIMD-oracle tests** (`tests/simd_*.rs`, feature `cpp-oracle-simd`)
   compare with the original built for one Highway target and force that
   target with `set_decoder_simd_for_test(Some(true))`.

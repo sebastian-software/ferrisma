@@ -7,11 +7,9 @@
 //! applicable with its reason (matching `tests/parity/decode_test_inventory.rs`).
 //!
 //! Every `epub-run` differential history below runs through the in-process
-//! Rust port AND through both exported C ABI executables (`jxl_abi_original`
-//! linked against upstream `libjxl.a` and `jxl_abi_rust` linked against Rust
-//! `libjxl_abi.a`), requiring 100% byte-exact equality. All image inputs come
-//! strictly from tracked fixtures under `tests/data/` or deterministic
-//! generators in code (never `upstream/libjxl/testdata/`).
+//! Rust port against `jxl_oracle`, requiring 100% byte-exact equality. All
+//! image inputs come strictly from tracked fixtures under `tests/data/` or
+//! deterministic generators in code (never `upstream/libjxl/testdata/`).
 //!
 //! Marks in the tables:
 //! - (a) Butteraugli/PSNR/RMS/size-threshold assertions in upstream measure
@@ -33,8 +31,8 @@
 //! | AddFrameAfterCloseInputTest | ported | `encoder_public::public_encoder_lossy_vardct_admissions_and_rejections_match_original`, `encoder_alpha_extra::upstream_encode_test_step4_cases_match_original` |
 //! | AddJPEGAfterCloseTest | ported | `encoder_jpeg::upstream_encode_and_roundtrip_jpeg_cases_match_original` |
 //! | AddFrameBeforeBasicInfoTest | ported | `encoder_public::public_encoder_lossy_vardct_admissions_and_rejections_match_original`, `encoder_alpha_extra::upstream_encode_test_step4_cases_match_original` |
-//! | DefaultAllocTest | ported | `encoder_public::public_encoder_lifecycle_and_allocation_failures_match_original`, `decoder_abi::encoder_c_abi_histories_match_original_across_all_features` |
-//! | CustomAllocTest | ported | `encoder_step13::public_encoder_step13_custom_alloc_sizes_and_order_match_original`, `decoder_abi::encoder_c_abi_histories_match_original_across_all_features` |
+//! | DefaultAllocTest | ported | `encoder_public::public_encoder_lifecycle_and_allocation_failures_match_original`, `encoder_public::public_encoder_histories_match_original_across_all_features` |
+//! | CustomAllocTest | ported | `encoder_step13::public_encoder_step13_custom_alloc_sizes_and_order_match_original`, `encoder_public::public_encoder_histories_match_original_across_all_features` |
 //! | DefaultParallelRunnerTest | ported | `encoder_public::public_encoder_parallel_runner_setter_matches_original`, `encoder_step13::public_encoder_step13_custom_alloc_sizes_and_order_match_original` |
 //! | FrameEncodingTest | ported | `encoder_alpha_extra::upstream_encode_test_step4_cases_match_original` |
 //! | EncoderResetTest | ported | `encoder_public::public_encoder_lifecycle_and_allocation_failures_match_original`, `encoder_alpha_extra::upstream_encode_test_step4_cases_match_original` |
