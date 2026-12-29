@@ -816,9 +816,9 @@ pub fn webp_anim_decoder_delete(dec: WebPAnimDecoder<'_>) {
 mod partial_canvas_tests {
     use std::borrow::Cow;
     use std::fmt::Write as _;
-    use std::io::Write as _;
-    use std::path::PathBuf;
-    use std::process::{Command, Stdio};
+    use std::path::{Path, PathBuf};
+
+    use ferrisma_testkit::oracle::{OracleEnv, Probe};
 
     use super::{
         WebPAnimDecoderOptions, webp_anim_decoder_get_demuxer, webp_anim_decoder_get_info,
@@ -1067,15 +1067,19 @@ mod partial_canvas_tests {
 
     #[test]
     fn malformed_animations_partial_canvas_matches_the_c_decoder() {
+        const ORACLE_ENV: OracleEnv<'static> = OracleEnv {
+            env_var: "LIBWEBP_ORACLE_DIR",
+            build_hint: "python3 tools/build_oracle.py",
+            default_dir: "build/oracle/release",
+            required: cfg!(feature = "oracle"),
+        };
         let test = "malformed_animations_partial_canvas_matches_the_c_decoder";
-        let Some(oracle_dir) = std::env::var_os("LIBWEBP_ORACLE_DIR")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
+        let Some(oracle_dir) = ORACLE_ENV.locate(test, Path::new(env!("CARGO_MANIFEST_DIR")))
         else {
             return;
         };
-        let probe = oracle_dir.join("probes/wp14/anim");
-        assert!(probe.is_file(), "missing {}", probe.display());
+        let probe_path = oracle_dir.join("probes/wp14/anim");
+        assert!(probe_path.is_file(), "missing {}", probe_path.display());
 
         let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/tmp")
@@ -1087,24 +1091,10 @@ mod partial_canvas_tests {
         let commands = anim_commands(&files);
         let input: String = commands.iter().map(|c| c.line(true)).collect();
 
-        let mut child = Command::new(&probe)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("probes/wp14/anim runs");
-        child
-            .stdin
-            .as_mut()
-            .unwrap()
-            .write_all(input.as_bytes())
-            .unwrap();
-        let output = child.wait_with_output().unwrap();
-        assert!(
-            output.status.success(),
-            "probes/wp14/anim failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        // `Probe::run` feeds stdin on a scoped thread while draining stdout,
+        // avoiding the 64 KiB pipe deadlock on Linux for large command batches.
+        let output = Probe::new(probe_path).run::<&str>(&[], input.as_bytes());
+        output.success();
         let c_text = String::from_utf8(output.stdout).unwrap();
         let c_blocks = split_commands(&c_text);
         assert_eq!(c_blocks.len(), commands.len());

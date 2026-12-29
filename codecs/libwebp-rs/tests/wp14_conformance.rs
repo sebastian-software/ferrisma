@@ -37,14 +37,16 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 
-use conformance::{WebpMetadata, parse_pam_rgba, read_webp, write_pam_rgba, write_tiff_rgba};
+use conformance::{WebpMetadata, read_webp, write_pam_rgba, write_tiff_rgba};
 use oracle::Oracle;
 use webp::api::decode::{AnimationDecoder, AnimationMode, AnimationOptions};
 use webp::dec::vp8_dec::webp_get_decoder_version;
 use webp::demux::demux::webp_get_demux_version;
+use webp::enc::picture_csp_enc::webp_picture_import_rgba;
 use webp::enc::webp_enc::webp_encode;
 use webp::mux::muxedit::{webp_mux_assemble, webp_mux_set_chunk};
 use webp::mux::muxread::webp_mux_create_internal;
+use webp::webp::decode::{WebPBitstreamFeatures, webp_get_features};
 use webp::webp::encode::{WebPConfig, WebPPicture, webp_config_init, webp_picture_init};
 use webp::webp::mux::WEBP_MUX_ABI_VERSION;
 use webp::webp::mux_types::WebPData;
@@ -151,13 +153,69 @@ fn rust_read_animated_image(
     Some(frames)
 }
 
-type PngFrames = Vec<(String, usize, usize, Vec<u8>)>;
+/// Serializes a Rust-decoded RGBA frame to PNG through the oracle's own
+/// `dwebp -pixel_format RGBA` (`imageio/image_enc.c` `WebPWritePNG` — the
+/// exact same PNG writer that `anim_dump` uses), so the written PNG file bytes
+/// can be compared byte-for-byte against C `anim_dump`.
+fn write_png_rgba_via_oracle_writer(
+    oracle: &Oracle,
+    scratch: &Path,
+    w: usize,
+    h: usize,
+    rgba: &[u8],
+) -> Result<Vec<u8>, String> {
+    // Encode with `lossless = 1, exact = 1` so transparent pixels keep their
+    // exact `(0, 0, 0, 0)` RGB values through the round-trip into `dwebp`.
+    let mut cfg = WebPConfig::default();
+    assert!(webp_config_init(&mut cfg));
+    cfg.lossless = 1;
+    cfg.exact = 1;
+    cfg.method = 0;
+    let mut pic = WebPPicture::default();
+    assert!(webp_picture_init(&mut pic));
+    pic.use_argb = 1;
+    pic.width = w as i32;
+    pic.height = h as i32;
+    assert!(webp_picture_import_rgba(&mut pic, rgba, (w * 4) as i32));
+    let buf = Rc::new(RefCell::new(Vec::new()));
+    let handle = Rc::clone(&buf);
+    pic.writer = Some(Box::new(move |chunk: &[u8]| {
+        handle.borrow_mut().extend_from_slice(chunk);
+        true
+    }));
+    assert!(webp_encode(&cfg, &mut pic));
+    pic.writer = None;
+    let lossless_webp = buf.borrow().clone();
+
+    let webp_path = scratch.join("rust_frame.webp");
+    let png_path = scratch.join("rust_frame.png");
+    let _ = std::fs::remove_file(&png_path);
+    std::fs::write(&webp_path, &lossless_webp).unwrap();
+    let out = Command::new(oracle.tool("dwebp"))
+        .args(["-quiet", "-pixel_format", "RGBA"])
+        .arg(&webp_path)
+        .arg("-o")
+        .arg(&png_path)
+        .output()
+        .expect("dwebp writes PNG");
+    let _ = std::fs::remove_file(&webp_path);
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&png_path);
+        return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+    }
+    let png_bytes = std::fs::read(&png_path).unwrap();
+    let _ = std::fs::remove_file(&png_path);
+    Ok(png_bytes)
+}
 
 /// Pure-Rust implementation of `examples/anim_dump.c` built on
-/// `ferrisma-libwebp`. Returns `(exit_code, stdout, stderr, written_files, png_frames)`
-/// where `written_files` holds exact PAM/TIFF bytes and `png_frames` holds
-/// `(filename, width, height, rgba)` when saving as PNG.
-fn rust_anim_dump(args: &[&str]) -> (i32, String, String, BTreeMap<String, Vec<u8>>, PngFrames) {
+/// `ferrisma-libwebp`. Returns `(exit_code, stdout, stderr, written_files)`
+/// with exact PAM, TIFF, and PNG file bytes.
+fn rust_anim_dump(
+    args: &[&str],
+    oracle: &Oracle,
+    png_scratch: &Path,
+) -> (i32, String, String, BTreeMap<String, Vec<u8>>) {
     const HELP: &str = concat!(
         "Usage: anim_dump [options] files...\n\n",
         "Options:\n",
@@ -172,11 +230,10 @@ fn rust_anim_dump(args: &[&str]) -> (i32, String, String, BTreeMap<String, Vec<u
     let mut stdout = String::new();
     let mut stderr = String::new();
     let mut files = BTreeMap::new();
-    let mut png_frames = Vec::new();
 
     if args.is_empty() {
         stdout.push_str(HELP);
-        return (1, stdout, stderr, files, png_frames);
+        return (1, stdout, stderr, files);
     }
 
     let mut dump_folder = ".";
@@ -208,7 +265,7 @@ fn rust_anim_dump(args: &[&str]) -> (i32, String, String, BTreeMap<String, Vec<u
             "-pam" => suffix = "pam",
             "-h" | "-help" => {
                 stdout.push_str(HELP);
-                return (0, stdout, stderr, files, png_frames);
+                return (0, stdout, stderr, files);
             }
             "-version" => {
                 let dec_v = webp_get_decoder_version();
@@ -224,7 +281,7 @@ fn rust_anim_dump(args: &[&str]) -> (i32, String, String, BTreeMap<String, Vec<u
                     dmux_v & 0xff,
                 )
                 .unwrap();
-                return (0, stdout, stderr, files, png_frames);
+                return (0, stdout, stderr, files);
             }
             file => {
                 writeln!(
@@ -238,6 +295,9 @@ fn rust_anim_dump(args: &[&str]) -> (i32, String, String, BTreeMap<String, Vec<u
                     break;
                 };
                 for (idx, (w, h, rgba)) in frames.into_iter().enumerate() {
+                    if error {
+                        break;
+                    }
                     let fname = format!("{prefix}{idx:04}.{suffix}");
                     match suffix {
                         "pam" => {
@@ -247,7 +307,21 @@ fn rust_anim_dump(args: &[&str]) -> (i32, String, String, BTreeMap<String, Vec<u
                             files.insert(fname, write_tiff_rgba(w, h, &rgba));
                         }
                         "png" => {
-                            png_frames.push((fname, w, h, rgba));
+                            match write_png_rgba_via_oracle_writer(oracle, png_scratch, w, h, &rgba)
+                            {
+                                Ok(png_bytes) => {
+                                    files.insert(fname, png_bytes);
+                                }
+                                Err(writer_err) => {
+                                    stderr.push_str(&writer_err);
+                                    writeln!(
+                                        stderr,
+                                        "Error while saving image '{dump_folder}/{fname}'"
+                                    )
+                                    .unwrap();
+                                    error = true;
+                                }
+                            }
                         }
                         _ => unreachable!(),
                     }
@@ -257,49 +331,7 @@ fn rust_anim_dump(args: &[&str]) -> (i32, String, String, BTreeMap<String, Vec<u
         i += 1;
     }
 
-    (i32::from(error), stdout, stderr, files, png_frames)
-}
-
-/// Decodes a PNG file written by C `anim_dump` to `(w, h, rgba)` via the
-/// oracle's `cwebp -lossless -exact -z 0` + `dwebp -pam` so PNG frame content
-/// is verified pixel-for-pixel without a Rust PNG dependency.
-fn oracle_png_to_rgba(
-    oracle: &Oracle,
-    scratch: &Path,
-    png_bytes: &[u8],
-) -> (usize, usize, Vec<u8>) {
-    let png = scratch.join("frame.png");
-    let webp = scratch.join("frame.webp");
-    let pam = scratch.join("frame.pam");
-    std::fs::write(&png, png_bytes).unwrap();
-    let enc = Command::new(oracle.tool("cwebp"))
-        .args(["-quiet", "-lossless", "-exact", "-z", "0"])
-        .arg(&png)
-        .arg("-o")
-        .arg(&webp)
-        .output()
-        .expect("cwebp encodes dumped PNG");
-    assert!(
-        enc.status.success(),
-        "cwebp failed on dumped PNG: {}",
-        String::from_utf8_lossy(&enc.stderr)
-    );
-    let dec = Command::new(oracle.tool("dwebp"))
-        .arg(&webp)
-        .args(["-pam", "-o"])
-        .arg(&pam)
-        .output()
-        .expect("dwebp decodes dumped PNG");
-    assert!(
-        dec.status.success(),
-        "dwebp failed on dumped PNG: {}",
-        String::from_utf8_lossy(&dec.stderr)
-    );
-    let pam_bytes = std::fs::read(&pam).unwrap();
-    let _ = std::fs::remove_file(&png);
-    let _ = std::fs::remove_file(&webp);
-    let _ = std::fs::remove_file(&pam);
-    parse_pam_rgba(&pam_bytes)
+    (i32::from(error), stdout, stderr, files)
 }
 
 #[test]
@@ -345,23 +377,8 @@ fn anim_dump_frames_match_the_oracle() {
             args.push(path_s);
             let (c_code, c_stdout, c_stderr, c_files) =
                 run_oracle_anim_dump(&c_tool, &c_cwd, &args);
-            let (r_code, r_stdout, r_stderr, r_files, r_png) = rust_anim_dump(&args);
-
-            if ext == "png" && c_code != Some(0) && r_code == 0 {
-                // Host oracle built without libpng: anim_dump fails when saving PNG.
-                assert_eq!(r_stdout, c_stdout, "{test}: {name} (png) stdout differs");
-                assert!(
-                    c_stderr.contains("PNG") || c_stderr.contains("saving image"),
-                    "{test}: unexpected anim_dump PNG failure on {name}: {c_stderr}"
-                );
-                assert!(
-                    c_files.is_empty(),
-                    "{test}: failed PNG anim_dump should write no files for {name}"
-                );
-                failed += 1;
-                runs += 1;
-                continue;
-            }
+            let (r_code, r_stdout, r_stderr, r_files) =
+                rust_anim_dump(&args, &oracle, &png_scratch);
 
             assert_eq!(
                 Some(r_code),
@@ -376,29 +393,11 @@ fn anim_dump_frames_match_the_oracle() {
                 r_stderr, c_stderr,
                 "{test}: {name} ({ext}): stderr disagrees with anim_dump"
             );
-
-            if ext == "png" {
-                assert_eq!(
-                    r_png.len(),
-                    c_files.len(),
-                    "{test}: {name} (png): frame count differs"
-                );
-                for (fname, w, h, rgba) in &r_png {
-                    let c_bytes = c_files
-                        .get(fname)
-                        .unwrap_or_else(|| panic!("{test}: missing C output {fname}"));
-                    let (cw, ch, c_rgba) = oracle_png_to_rgba(&oracle, &png_scratch, c_bytes);
-                    assert_eq!((*w, *h), (cw, ch), "{test}: {name} {fname} PNG dims");
-                    assert_eq!(*rgba, c_rgba, "{test}: {name} {fname} PNG pixels differ");
-                    written += 1;
-                }
-            } else {
-                assert_eq!(
-                    r_files, c_files,
-                    "{test}: {name} ({ext}): written files differ"
-                );
-                written += r_files.len();
-            }
+            assert_eq!(
+                r_files, c_files,
+                "{test}: {name} ({ext}): written files differ byte-for-byte"
+            );
+            written += r_files.len();
             if r_code != 0 {
                 failed += 1;
             }
@@ -423,7 +422,8 @@ fn anim_dump_frames_match_the_oracle() {
     c_args.extend(several.iter().map(|p| p.to_str().unwrap()));
     let (c_code, c_stdout, c_stderr, c_multi_files) =
         run_oracle_anim_dump(&c_tool, &c_cwd, &c_args);
-    let (r_code, r_stdout, r_stderr, r_multi_files, _) = rust_anim_dump(&c_args);
+    let (r_code, r_stdout, r_stderr, r_multi_files) =
+        rust_anim_dump(&c_args, &oracle, &png_scratch);
     assert_eq!(
         Some(r_code),
         c_code,
@@ -447,7 +447,8 @@ fn anim_dump_frames_match_the_oracle() {
     ] {
         let (c_code, c_stdout, c_stderr, c_cli_files) =
             run_oracle_anim_dump(&c_tool, &c_cwd, cli_args);
-        let (r_code, r_stdout, r_stderr, r_cli_files, _) = rust_anim_dump(cli_args);
+        let (r_code, r_stdout, r_stderr, r_cli_files) =
+            rust_anim_dump(cli_args, &oracle, &png_scratch);
         assert_eq!(
             Some(r_code),
             c_code,
@@ -603,9 +604,18 @@ fn still_with_metadata() -> Vec<u8> {
     riff(&body)
 }
 
-/// Runs the `cwebp -metadata` pipeline in pure Rust: demux metadata + decode +
-/// encode + attach selected metadata chunks through `WebPMux`.
-fn rust_cwebp_with_metadata(data: &[u8], metadata_opt: &str, lossless: bool) -> Option<Vec<u8>> {
+/// Runs the `cwebp -quiet -metadata` pipeline in pure Rust: demux metadata +
+/// decode + encode + attach selected metadata chunks through `WebPMux`,
+/// returning `(exit_code, stdout, stderr, written_file)`.
+fn rust_cwebp_with_metadata(
+    path: &Path,
+    data: &[u8],
+    metadata_opt: &str,
+    lossless: bool,
+) -> (i32, String, String, Option<Vec<u8>>) {
+    let stdout = String::new();
+    let mut stderr = String::new();
+    let path_s = path.display();
     let mut config = WebPConfig::default();
     assert!(webp_config_init(&mut config));
     if lossless {
@@ -619,6 +629,32 @@ fn rust_cwebp_with_metadata(data: &[u8], metadata_opt: &str, lossless: bool) -> 
     let keep_xmp = matches!(metadata_opt, "all" | "exif,xmp");
     let want_meta = keep_icc || keep_exif || keep_xmp;
 
+    let mut features = WebPBitstreamFeatures::default();
+    if let Err(status) = webp_get_features(data, &mut features) {
+        writeln!(
+            stderr,
+            "Decoding of input data failed.\nStatus: {}({status:?})\nError! Could not process file {path_s}\nError! Cannot read input picture file '{path_s}'",
+            status.0
+        )
+        .unwrap();
+        return (1, stdout, stderr, None);
+    }
+    if features.has_animation != 0 {
+        stderr.push_str(concat!(
+            "Error! Decoding of an animated WebP file is not supported.\n",
+            "       Use webpmux to extract the individual frames or\n",
+            "       vwebp to view this image.\n",
+            "Decoding of input data failed.\n",
+            "Status: 4(UNSUPPORTED_FEATURE)\n",
+        ));
+        writeln!(
+            stderr,
+            "Error! Could not process file {path_s}\nError! Cannot read input picture file '{path_s}'"
+        )
+        .unwrap();
+        return (1, stdout, stderr, None);
+    }
+
     let mut picture = WebPPicture::default();
     assert!(webp_picture_init(&mut picture));
     picture.use_argb = i32::from(config.lossless != 0);
@@ -629,7 +665,12 @@ fn rust_cwebp_with_metadata(data: &[u8], metadata_opt: &str, lossless: bool) -> 
         true,
         if want_meta { Some(&mut meta) } else { None },
     ) {
-        return None;
+        writeln!(
+            stderr,
+            "Error! Could not process file {path_s}\nError! Cannot read input picture file '{path_s}'"
+        )
+        .unwrap();
+        return (1, stdout, stderr, None);
     }
 
     let encoded = Rc::new(RefCell::new(Vec::new()));
@@ -640,7 +681,7 @@ fn rust_cwebp_with_metadata(data: &[u8], metadata_opt: &str, lossless: bool) -> 
             true
         }));
         if !webp_encode(&config, &mut picture) {
-            return None;
+            return (1, stdout, stderr, None);
         }
         picture.writer = None;
     }
@@ -650,15 +691,18 @@ fn rust_cwebp_with_metadata(data: &[u8], metadata_opt: &str, lossless: bool) -> 
         || (keep_exif && meta.exif.as_ref().is_some_and(|v| !v.is_empty()))
         || (keep_xmp && meta.xmp.as_ref().is_some_and(|v| !v.is_empty()));
     if !has_any {
-        return Some(encoded);
+        return (0, stdout, stderr, Some(encoded));
     }
 
     let src_data = WebPData {
         bytes: Cow::Borrowed(&encoded),
     };
-    let mut mux = webp_mux_create_internal(&src_data, 1, WEBP_MUX_ABI_VERSION)?;
-    if keep_icc && let Some(iccp) = meta.iccp.as_deref().filter(|v| !v.is_empty()) {
-        webp_mux_set_chunk(
+    let Some(mut mux) = webp_mux_create_internal(&src_data, 1, WEBP_MUX_ABI_VERSION) else {
+        return (1, stdout, stderr, None);
+    };
+    if keep_icc
+        && let Some(iccp) = meta.iccp.as_deref().filter(|v| !v.is_empty())
+        && webp_mux_set_chunk(
             &mut mux,
             b"ICCP",
             &WebPData {
@@ -666,10 +710,13 @@ fn rust_cwebp_with_metadata(data: &[u8], metadata_opt: &str, lossless: bool) -> 
             },
             1,
         )
-        .ok()?;
+        .is_err()
+    {
+        return (1, stdout, stderr, None);
     }
-    if keep_exif && let Some(exif) = meta.exif.as_deref().filter(|v| !v.is_empty()) {
-        webp_mux_set_chunk(
+    if keep_exif
+        && let Some(exif) = meta.exif.as_deref().filter(|v| !v.is_empty())
+        && webp_mux_set_chunk(
             &mut mux,
             b"EXIF",
             &WebPData {
@@ -677,10 +724,13 @@ fn rust_cwebp_with_metadata(data: &[u8], metadata_opt: &str, lossless: bool) -> 
             },
             1,
         )
-        .ok()?;
+        .is_err()
+    {
+        return (1, stdout, stderr, None);
     }
-    if keep_xmp && let Some(xmp) = meta.xmp.as_deref().filter(|v| !v.is_empty()) {
-        webp_mux_set_chunk(
+    if keep_xmp
+        && let Some(xmp) = meta.xmp.as_deref().filter(|v| !v.is_empty())
+        && webp_mux_set_chunk(
             &mut mux,
             b"XMP ",
             &WebPData {
@@ -688,10 +738,14 @@ fn rust_cwebp_with_metadata(data: &[u8], metadata_opt: &str, lossless: bool) -> 
             },
             1,
         )
-        .ok()?;
+        .is_err()
+    {
+        return (1, stdout, stderr, None);
     }
-    let assembled = webp_mux_assemble(&mut mux).ok()?;
-    Some(assembled.bytes.into_owned())
+    let Ok(assembled) = webp_mux_assemble(&mut mux) else {
+        return (1, stdout, stderr, None);
+    };
+    (0, stdout, stderr, Some(assembled.bytes.into_owned()))
 }
 
 #[test]
@@ -735,20 +789,28 @@ fn cwebp_metadata_pipeline_matches_the_oracle() {
                     .arg(&c_out)
                     .output()
                     .expect("cwebp runs");
-                let c_bytes = if output.status.success() {
-                    Some(std::fs::read(&c_out).unwrap())
-                } else {
-                    None
-                };
-                let rust_bytes = rust_cwebp_with_metadata(&bytes, metadata, lossless);
+                let c_stdout = String::from_utf8_lossy(&output.stdout);
+                let c_stderr = String::from_utf8_lossy(&output.stderr);
+                // Always inspect output file regardless of exit status.
+                let c_bytes = std::fs::read(&c_out).ok();
+                let (r_code, r_stdout, r_stderr, rust_bytes) =
+                    rust_cwebp_with_metadata(path, &bytes, metadata, lossless);
                 assert_eq!(
-                    rust_bytes.is_some(),
-                    c_bytes.is_some(),
-                    "{test}: {name} -metadata {metadata} {extra:?} status mismatch"
+                    Some(r_code),
+                    output.status.code(),
+                    "{test}: {name} -metadata {metadata} {extra:?} exit code mismatch"
+                );
+                assert_eq!(
+                    r_stdout, c_stdout,
+                    "{test}: {name} -metadata {metadata} {extra:?} stdout mismatch"
+                );
+                assert_eq!(
+                    r_stderr, c_stderr,
+                    "{test}: {name} -metadata {metadata} {extra:?} stderr mismatch"
                 );
                 assert_eq!(
                     rust_bytes, c_bytes,
-                    "{test}: {name} -metadata {metadata} {extra:?} bytes differ"
+                    "{test}: {name} -metadata {metadata} {extra:?} written file differs"
                 );
                 if name == "still_with_metadata" && metadata == "all" {
                     let out = rust_bytes.as_ref().unwrap();
@@ -761,5 +823,5 @@ fn cwebp_metadata_pipeline_matches_the_oracle() {
         }
     }
     assert_eq!(runs, 40);
-    eprintln!("{test}: compared {runs} metadata-preserving encode runs");
+    eprintln!("{test}: compared {runs} metadata-preserving encode runs (exit/stdout/stderr/files)");
 }

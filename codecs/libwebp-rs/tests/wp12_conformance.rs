@@ -42,7 +42,8 @@ use conformance::{
 use oracle::Oracle;
 use webp::dec::buffer_dec::webp_init_dec_buffer_internal;
 use webp::dec::idec_dec::{
-    webp_i_append, webp_i_decode, webp_i_new_decoder, webp_i_new_rgb, webp_i_update,
+    webp_i_append, webp_i_decode, webp_i_new_decoder, webp_i_new_rgb, webp_i_new_yuva,
+    webp_i_update,
 };
 use webp::dec::vp8_dec::webp_get_decoder_version;
 use webp::dec::webp_dec::{
@@ -2677,6 +2678,16 @@ fn invalid_args_and_incremental_edge_sequences_match_c() {
             c_map["inewrgb_nostride"],
             "{test}: {name} inewrgb_nostride"
         );
+        {
+            let (luma, rest) = small.split_at_mut(8);
+            let v = &mut rest[4..8];
+            assert_eq!(
+                i32::from(webp_i_new_yuva(Some(luma), 4, None, 2, Some(v), 2, None, 0).is_none())
+                    .to_string(),
+                c_map["inewyuva_nullu"],
+                "{test}: {name} inewyuva_nullu"
+            );
+        }
         assert_eq!(
             i32::from(webp_i_decode(&data[..7.min(size)], None).is_none()).to_string(),
             c_map["idecode_badfeatures"],
