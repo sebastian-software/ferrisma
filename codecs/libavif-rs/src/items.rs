@@ -14,19 +14,18 @@
 use core::fmt::{self, Write};
 use core::mem;
 
-use crate::avif::dimensions_too_large;
+use crate::avif::{dimensions_too_large, ErrorCode};
 use crate::boxes::{
-    self, codec_type, copy_bytes, parse_box, parse_in, LayerSizes, Properties, Property,
-    References, SpatialExtents,
+    self, codec_type, copy_bytes, parse_box, parse_in, CodecConfiguration, CodecType, LayerSizes,
+    Properties, Property, References, SpatialExtents, CONTENT_TYPE_XMP,
 };
 use crate::diag::Diagnostics;
 use crate::input::{Bytes, Extent};
 use crate::stream::{ReadError, Reader};
 use crate::tiles::Grid;
-use crate::types::*;
 use crate::utils::{push, vec_with_capacity};
 
-const PARSE_FAILED: avifResult = AVIF_RESULT_BMFF_PARSE_FAILED;
+const PARSE_FAILED: ErrorCode = ErrorCode::BmffParseFailed;
 
 /// The content of a `meta` box.
 #[derive(Default)]
@@ -80,8 +79,8 @@ struct EntityGroup {
 pub(crate) struct ItemSample {
     pub offset: usize,
     pub size: usize,
-    /// The layer to show, or [`AVIF_SPATIAL_ID_UNSET`]
-    pub spatial_id: u8,
+    /// The layer to show, or `None` for any layer
+    pub spatial_id: Option<u8>,
     pub is_sync: bool,
 }
 
@@ -134,7 +133,7 @@ impl Item<'_> {
         }
     }
 
-    pub fn codec_type(&self) -> avifCodecType {
+    pub fn codec_type(&self) -> CodecType {
         codec_type(&self.item_type)
     }
 
@@ -152,7 +151,7 @@ impl Item<'_> {
 
     /// Whether the item is an image that the decoder can show.
     pub fn is_usable_image(&self) -> bool {
-        !self.is_unusable() && (self.codec_type() != AVIF_CODEC_TYPE_UNKNOWN || self.is_grid())
+        !self.is_unusable() && (self.codec_type() != CodecType::Unknown || self.is_grid())
     }
 
     /// Whether the item has the alpha channel of a color image.
@@ -174,7 +173,7 @@ impl Item<'_> {
         count_limit: u32,
         size_hint: u64,
         diag: &mut Diagnostics,
-    ) -> Result<ItemSamples, avifResult> {
+    ) -> Result<ItemSamples, ErrorCode> {
         if size_hint != 0 && self.size as u64 > size_hint {
             diag.report("Exceeded avifIO's sizeHint, possibly truncated data");
             return Err(PARSE_FAILED);
@@ -190,11 +189,11 @@ impl Item<'_> {
         let mut sample = ItemSample {
             offset: 0,
             size: self.size,
-            spatial_id: AVIF_SPATIAL_ID_UNSET as u8,
+            spatial_id: None,
             is_sync: true,
         };
         let all_layers = if let Some(layer) = selected_layer {
-            sample.spatial_id = layer;
+            sample.spatial_id = Some(layer);
             if !layer_sizes.is_empty() {
                 let Some(sizes) = layer_sizes.get(..=usize::from(layer)) else {
                     diag.report(format_args!(
@@ -232,7 +231,7 @@ impl Item<'_> {
 
     /// The size of each layer, or nothing if the item does not say it. The sum of the sizes
     /// is the size of the item.
-    fn layer_sizes(&self, diag: &mut Diagnostics) -> Result<Vec<usize>, avifResult> {
+    fn layer_sizes(&self, diag: &mut Diagnostics) -> Result<Vec<usize>, ErrorCode> {
         let Some(LayerSizes(sizes)) = self.properties.layer_sizes() else {
             return Ok(Vec::new());
         };
@@ -263,18 +262,18 @@ impl Item<'_> {
         item_data: &[u8],
         offset: u64,
         size: usize,
-    ) -> Result<Extent, avifResult> {
+    ) -> Result<Extent, ErrorCode> {
         if self.extents.is_empty() {
-            return Err(AVIF_RESULT_TRUNCATED_DATA);
+            return Err(ErrorCode::TruncatedData);
         }
         if self.is_in_item_data {
             return match item_data {
-                [] => Err(AVIF_RESULT_NO_CONTENT),
+                [] => Err(ErrorCode::NoContent),
                 _ => Ok(Extent { offset: 0, size: 0 }),
             };
         }
         if size == 0 {
-            return Err(AVIF_RESULT_TRUNCATED_DATA);
+            return Err(ErrorCode::TruncatedData);
         }
         let mut skipped = offset;
         let mut remaining = size;
@@ -298,15 +297,15 @@ impl Item<'_> {
                 });
             }
         }
-        Err(AVIF_RESULT_TRUNCATED_DATA)
+        Err(ErrorCode::TruncatedData)
     }
 }
 
 /// The index of the item with an ID, which must not be zero. If there is none, it becomes
 /// the last item.
-fn find_or_create(items: &mut Vec<Item<'_>>, id: u32) -> Result<usize, avifResult> {
+fn find_or_create(items: &mut Vec<Item<'_>>, id: u32) -> Result<usize, ErrorCode> {
     if id == 0 {
-        return Err(AVIF_RESULT_INTERNAL_ERROR);
+        return Err(ErrorCode::InternalError);
     }
     if let Some(index) = items.iter().position(|item| item.id == id) {
         return Ok(index);
@@ -324,7 +323,7 @@ fn read_id(s: &mut Reader, is_large: bool) -> Result<u32, ReadError> {
     }
 }
 
-fn check_item_id(name: &str, id: u32, diag: &mut Diagnostics) -> Result<(), avifResult> {
+fn check_item_id(name: &str, id: u32, diag: &mut Diagnostics) -> Result<(), ErrorCode> {
     if id == 0 {
         diag.report(format_args!("Box[{name}] has an invalid item ID [{id}]"));
         return Err(PARSE_FAILED);
@@ -341,7 +340,7 @@ impl<'io> Meta<'io> {
         offset: u64,
         content: &[u8],
         diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         const UNIQUE_BOXES: [&[u8; 4]; 8] = [
             b"hdlr", b"iloc", b"pitm", b"idat", b"iprp", b"iinf", b"iref", b"grpl",
         ];
@@ -354,7 +353,7 @@ impl<'io> Meta<'io> {
                 let header = s.read_box_header()?;
                 let offset = offset.wrapping_add(s.offset as u64);
                 let content = s.read(header.size)?;
-                let box_type = &header.type_0;
+                let box_type = &header.box_type;
                 if mem::take(&mut is_first) && box_type != b"hdlr" {
                     diag.report("Box[meta] does not have a Box[hdlr] as its first child box");
                     return Err(PARSE_FAILED.into());
@@ -394,11 +393,7 @@ impl<'io> Meta<'io> {
     }
 
     // ISO/IEC 14496-12 Section 8.11.3
-    fn parse_locations(
-        &mut self,
-        content: &[u8],
-        diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    fn parse_locations(&mut self, content: &[u8], diag: &mut Diagnostics) -> Result<(), ErrorCode> {
         parse_box("iloc", content, diag, |s, diag| {
             let (version, _) = s.read_version_and_flags()?;
             if version > 2 {
@@ -492,7 +487,7 @@ impl<'io> Meta<'io> {
         &mut self,
         content: &[u8],
         diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         if self.primary_item_id != 0 {
             diag.report("Multiple boxes of unique Box[pitm] found");
             return Err(PARSE_FAILED);
@@ -504,11 +499,7 @@ impl<'io> Meta<'io> {
         })
     }
 
-    fn parse_item_data(
-        &mut self,
-        content: &[u8],
-        diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    fn parse_item_data(&mut self, content: &[u8], diag: &mut Diagnostics) -> Result<(), ErrorCode> {
         if !self.item_data.as_slice().is_empty() {
             diag.report("Meta box contains multiple idat boxes");
             return Err(PARSE_FAILED);
@@ -526,13 +517,13 @@ impl<'io> Meta<'io> {
         offset: u64,
         content: &[u8],
         diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         /// The number of pairs that ISO/IEC 14496-12 allows
         const MAX_VERSIONS_AND_FLAGS: usize = 4;
 
         parse_box("iprp", content, diag, |s, diag| {
             let header = s.read_box_header()?;
-            if &header.type_0 != b"ipco" {
+            if &header.box_type != b"ipco" {
                 diag.report("Failed to find Box[ipco] as the first box in Box[iprp]");
                 return Err(PARSE_FAILED.into());
             }
@@ -543,7 +534,7 @@ impl<'io> Meta<'io> {
             let mut seen = [None; MAX_VERSIONS_AND_FLAGS];
             while !s.remaining().is_empty() {
                 let header = s.read_box_header()?;
-                if &header.type_0 != b"ipma" {
+                if &header.box_type != b"ipma" {
                     diag.report("Box[iprp] contains a box that isn't type 'ipma'");
                     return Err(PARSE_FAILED.into());
                 }
@@ -571,7 +562,7 @@ impl<'io> Meta<'io> {
         &mut self,
         content: &[u8],
         diag: &mut Diagnostics,
-    ) -> Result<(u8, u32), avifResult> {
+    ) -> Result<(u8, u32), ErrorCode> {
         parse_box("ipma", content, diag, |s, diag| {
             let (version, flags) = s.read_version_and_flags()?;
             let index_bits = if flags & 1 != 0 { 15 } else { 7 };
@@ -606,7 +597,7 @@ impl<'io> Meta<'io> {
         &mut self,
         content: &[u8],
         diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         parse_box("iinf", content, diag, |s, diag| {
             let (version, _) = s.read_version_and_flags()?;
             if version > 1 {
@@ -617,7 +608,7 @@ impl<'io> Meta<'io> {
             }
             for _ in 0..read_id(s, version == 1)? {
                 let header = s.read_box_header()?;
-                if &header.type_0 != b"infe" {
+                if &header.box_type != b"infe" {
                     diag.report("Box[iinf] contains a box that isn't type 'infe'");
                     return Err(PARSE_FAILED.into());
                 }
@@ -627,11 +618,7 @@ impl<'io> Meta<'io> {
         })
     }
 
-    fn parse_item_info(
-        &mut self,
-        content: &[u8],
-        diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    fn parse_item_info(&mut self, content: &[u8], diag: &mut Diagnostics) -> Result<(), ErrorCode> {
         parse_box("infe", content, diag, |s, diag| {
             let (version, _) = s.read_version_and_flags()?;
             if !matches!(version, 2 | 3) {
@@ -647,8 +634,7 @@ impl<'io> Meta<'io> {
             let item_type = s.read_array()?;
             // The name
             s.read_string()?;
-            let is_xmp =
-                &item_type == b"mime" && s.read_string()? == AVIF_CONTENT_TYPE_XMP.to_bytes();
+            let is_xmp = &item_type == b"mime" && s.read_string()? == CONTENT_TYPE_XMP.to_bytes();
             let index = find_or_create(&mut self.items, id)?;
             let item = &mut self.items[index];
             item.item_type = item_type;
@@ -662,7 +648,7 @@ impl<'io> Meta<'io> {
         &mut self,
         content: &[u8],
         diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         parse_box("iref", content, diag, |s, diag| {
             let (version, _) = s.read_version_and_flags()?;
             if version > 1 {
@@ -672,7 +658,7 @@ impl<'io> Meta<'io> {
             while !s.remaining().is_empty() {
                 let header = s.read_box_header()?;
                 let content = s.read(header.size)?;
-                self.parse_references_of_kind(&header.type_0, version == 1, content, diag)?;
+                self.parse_references_of_kind(&header.box_type, version == 1, content, diag)?;
             }
             Ok(())
         })
@@ -684,7 +670,7 @@ impl<'io> Meta<'io> {
         has_large_ids: bool,
         content: &[u8],
         diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         let context = "Box[iref] SingleItemTypeReference";
         parse_in(context, PARSE_FAILED, content, diag, |s, diag| {
             let from_id = read_id(s, has_large_ids)?;
@@ -708,7 +694,7 @@ impl<'io> Meta<'io> {
                         find_or_create(&mut self.items, to_id)?;
                         let inputs = &mut self.items[index].inputs;
                         if inputs.contains(&to_id) {
-                            return Err(AVIF_RESULT_INVALID_IMAGE_GRID.into());
+                            return Err(ErrorCode::InvalidImageGrid.into());
                         }
                         push(inputs, to_id)?;
                     }
@@ -724,7 +710,7 @@ impl<'io> Meta<'io> {
         &mut self,
         content: &[u8],
         diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         parse_box("grpl", content, diag, |s, diag| {
             while !s.remaining().is_empty() {
                 let header = s.read_box_header()?;
@@ -733,7 +719,7 @@ impl<'io> Meta<'io> {
                 parse_in(context, PARSE_FAILED, content, diag, |s, _| {
                     s.read_version_and_flags()?;
                     let group = EntityGroup {
-                        kind: header.type_0,
+                        kind: header.box_type,
                         entity_ids: Vec::new(),
                     };
                     let group = push(&mut self.entity_groups, group)?;
@@ -758,7 +744,7 @@ impl Item<'_> {
         number: u32,
         is_essential: bool,
         diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         let id = self.id;
         let Some(index) = number.checked_sub(1) else {
             if is_essential {
@@ -812,7 +798,7 @@ impl Item<'_> {
 
 impl<'io> Meta<'io> {
     /// The index of the item with an ID. If there is none, it becomes the last item.
-    pub fn find_or_create(&mut self, id: u32) -> Result<usize, avifResult> {
+    pub fn find_or_create(&mut self, id: u32) -> Result<usize, ErrorCode> {
         find_or_create(&mut self.items, id)
     }
 
@@ -835,7 +821,7 @@ impl<'io> Meta<'io> {
         dimension_limit: u32,
         is_required_for_alpha: bool,
         diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         for item in self.items.iter_mut().filter(|item| item.is_usable_image()) {
             let id = item.id;
             if let Some(&SpatialExtents { width, height }) = item.properties.spatial_extents() {
@@ -882,7 +868,7 @@ impl<'io> Meta<'io> {
         &mut self,
         color: usize,
         color_grid: Option<Grid>,
-    ) -> Result<Option<AlphaItem>, avifResult> {
+    ) -> Result<Option<AlphaItem>, ErrorCode> {
         let color = &self.items[color];
         if let Some(index) = self
             .items
@@ -907,18 +893,18 @@ impl<'io> Meta<'io> {
             let slot = position.and_then(|position| alpha_ids.get_mut(position));
             match slot {
                 Some(slot) if items.next().is_none() => *slot = Some(alpha.id),
-                _ => return Err(AVIF_RESULT_INVALID_IMAGE_GRID),
+                _ => return Err(ErrorCode::InvalidImageGrid),
             }
         }
         let mut inputs = vec_with_capacity(cell_count)?;
         for id in alpha_ids {
-            inputs.push(id.ok_or(AVIF_RESULT_INVALID_IMAGE_GRID)?);
+            inputs.push(id.ok_or(ErrorCode::InvalidImageGrid)?);
         }
 
         let (width, height) = (color.width, color.height);
         let new_id = (1..=u32::MAX)
             .find(|id| self.items.iter().all(|item| item.id != *id))
-            .ok_or(AVIF_RESULT_DECODE_ALPHA_FAILED)?;
+            .ok_or(ErrorCode::DecodeAlphaFailed)?;
         let index = self.find_or_create(new_id)?;
         let alpha = &mut self.items[index];
         alpha.item_type = *b"grid";
@@ -933,7 +919,7 @@ impl<'io> Meta<'io> {
         &self,
         color_id: u32,
         diag: &mut Diagnostics,
-    ) -> Result<Option<(usize, u32)>, avifResult> {
+    ) -> Result<Option<(usize, u32)>, ErrorCode> {
         for (index, item) in self.items.iter().enumerate() {
             if item.is_unusable() || &item.item_type != b"tmap" {
                 continue;
@@ -943,7 +929,7 @@ impl<'io> Meta<'io> {
                     "box[dimg] for 'tmap' item {} must have exactly 2 entries with distinct ids",
                     item.id as i32
                 ));
-                return Err(AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE);
+                return Err(ErrorCode::InvalidToneMappedImage);
             };
             if base_id == color_id {
                 return Ok(Some((index, gain_map_id)));
@@ -966,23 +952,23 @@ impl<'io> Meta<'io> {
     }
 
     /// The codec of the cells of a grid.
-    pub fn grid_codec_type(&self, grid: usize) -> avifCodecType {
+    pub fn grid_codec_type(&self, grid: usize) -> CodecType {
         self.inputs(&self.items[grid])
             .map(Item::codec_type)
-            .find(|codec_type| *codec_type != AVIF_CODEC_TYPE_UNKNOWN)
-            .unwrap_or(AVIF_CODEC_TYPE_UNKNOWN)
+            .find(|codec_type| *codec_type != CodecType::Unknown)
+            .unwrap_or(CodecType::Unknown)
     }
 
     /// The index of the item for each cell of a grid.
-    pub fn grid_cells(&self, grid: usize, count: usize) -> Result<Vec<usize>, avifResult> {
+    pub fn grid_cells(&self, grid: usize, count: usize) -> Result<Vec<usize>, ErrorCode> {
         let ids = &self.items[grid].inputs;
         if ids.len() != count {
-            return Err(AVIF_RESULT_INVALID_IMAGE_GRID);
+            return Err(ErrorCode::InvalidImageGrid);
         }
         let mut cells = vec_with_capacity(ids.len())?;
         for id in ids {
             let index = self.items.iter().position(|item| item.id == *id);
-            cells.push(index.ok_or(AVIF_RESULT_INVALID_IMAGE_GRID)?);
+            cells.push(index.ok_or(ErrorCode::InvalidImageGrid)?);
         }
         Ok(cells)
     }
@@ -994,13 +980,13 @@ impl<'io> Meta<'io> {
         grid: usize,
         cells: &[usize],
         diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
-        const INVALID: avifResult = AVIF_RESULT_INVALID_IMAGE_GRID;
+    ) -> Result<(), ErrorCode> {
+        const INVALID: ErrorCode = ErrorCode::InvalidImageGrid;
 
         let mut configuration = None;
         for &cell in cells {
             let cell = &self.items[cell];
-            if cell.codec_type() == AVIF_CODEC_TYPE_UNKNOWN {
+            if cell.codec_type() == CodecType::Unknown {
                 let [a, b, c, d] = cell.item_type;
                 let printable = cell.item_type.map(|byte| match byte {
                     b' '..=b'~' => byte,
@@ -1041,7 +1027,7 @@ impl<'io> Meta<'io> {
         item: usize,
         is_pixi_required: bool,
         diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         let item = &self.items[item];
         let (id, item_type) = (item.id, FourCc(item.item_type));
         let Some(configuration) = item.properties.codec_configuration() else {
@@ -1093,11 +1079,13 @@ impl<'io> Meta<'io> {
 }
 
 /// The bit depth of a coded image.
-pub(crate) fn depth(configuration: &avifCodecConfigurationBox) -> u32 {
+pub(crate) fn depth(configuration: &CodecConfiguration) -> u32 {
     match configuration {
-        avifCodecConfigurationBox { twelveBit: 1.., .. } => 12,
-        avifCodecConfigurationBox {
-            highBitdepth: 1.., ..
+        CodecConfiguration {
+            twelve_bit: 1.., ..
+        } => 12,
+        CodecConfiguration {
+            high_bitdepth: 1.., ..
         } => 10,
         _ => 8,
     }
@@ -1108,12 +1096,12 @@ mod tests {
     use super::*;
     use crate::boxes::tests::{boxes, words};
 
-    const INVALID_GRID: avifResult = AVIF_RESULT_INVALID_IMAGE_GRID;
+    const INVALID_GRID: ErrorCode = ErrorCode::InvalidImageGrid;
 
     type Boxes<'a> = &'a [(&'a [u8; 4], &'a [u8])];
 
     /// Parses a `meta` box with these boxes after the handler.
-    fn parse(list: Boxes) -> (Result<(), avifResult>, Meta<'static>) {
+    fn parse(list: Boxes) -> (Result<(), ErrorCode>, Meta<'static>) {
         let handler = [&words(&[0])[..], b"pict", &[0; 13]].concat();
         let mut content = words(&[]);
         content.extend(boxes(&[(b"hdlr", &handler)]));
@@ -1155,16 +1143,16 @@ mod tests {
     }
 
     fn configuration(is_monochrome: bool) -> Property {
-        Property::CodecConfiguration(avifCodecConfigurationBox {
-            seqProfile: 0,
-            seqLevelIdx0: 0,
-            seqTier0: 0,
-            highBitdepth: 0,
-            twelveBit: 0,
+        Property::CodecConfiguration(CodecConfiguration {
+            seq_profile: 0,
+            seq_level_idx_0: 0,
+            seq_tier_0: 0,
+            high_bitdepth: 0,
+            twelve_bit: 0,
             monochrome: is_monochrome.into(),
-            chromaSubsamplingX: 1,
-            chromaSubsamplingY: 1,
-            chromaSamplePosition: 0,
+            chroma_subsampling_x: 1,
+            chroma_subsampling_y: 1,
+            chroma_sample_position: 0,
         })
     }
 
@@ -1448,8 +1436,7 @@ mod tests {
                     )
                 })
             };
-        const UNSET: u8 = AVIF_SPATIAL_ID_UNSET as u8;
-        let whole = vec![(0, 100, UNSET, true)];
+        let whole = vec![(0, 100, None, true)];
         assert_eq!(
             samples(None, None, true, 1),
             Ok((false, false, whole.clone()))
@@ -1457,25 +1444,25 @@ mod tests {
         let sizes = Some([10, 20, 0]);
         assert_eq!(samples(sizes, None, false, 1), Ok((true, false, whole)));
         let layers = vec![
-            (0, 10, UNSET, true),
-            (10, 20, UNSET, false),
-            (30, 70, UNSET, false),
+            (0, 10, None, true),
+            (10, 20, None, false),
+            (30, 70, None, false),
         ];
         assert_eq!(samples(sizes, None, true, 3), Ok((true, true, layers)));
         assert_eq!(samples(sizes, Some(None), true, 2), Err(PARSE_FAILED));
         assert_eq!(
             samples(sizes, Some(Some(1)), true, 1),
-            Ok((false, true, vec![(0, 30, 1, true)]))
+            Ok((false, true, vec![(0, 30, Some(1), true)]))
         );
         assert_eq!(samples(sizes, Some(Some(3)), true, 1), Err(PARSE_FAILED));
         assert_eq!(
             samples(None, Some(Some(3)), true, 1),
-            Ok((false, true, vec![(0, 100, 3, true)]))
+            Ok((false, true, vec![(0, 100, Some(3), true)]))
         );
         // The last layer needs a byte.
         assert_eq!(samples(Some([99, 1, 0]), None, true, 0), Err(PARSE_FAILED));
         let four = samples(Some([1, 2, 3]), None, true, 0).ok().unwrap();
-        assert_eq!(four.2.last(), Some(&(6, 94, UNSET, false)));
+        assert_eq!(four.2.last(), Some(&(6, 94, None, false)));
     }
 
     #[test]
@@ -1485,10 +1472,7 @@ mod tests {
             item.max_extent(item_data, offset, size)
                 .map(|extent| (extent.offset, extent.size))
         };
-        assert_eq!(
-            max_extent(&item, b"", 0, 1),
-            Err(AVIF_RESULT_TRUNCATED_DATA)
-        );
+        assert_eq!(max_extent(&item, b"", 0, 1), Err(ErrorCode::TruncatedData));
         for (offset, size) in [(100, 10), (50, 20), (u64::MAX - 5, 10)] {
             item.extents.push(Extent { offset, size });
         }
@@ -1500,11 +1484,11 @@ mod tests {
         for (offset, size) in [(0, 0), (40, 1)] {
             assert_eq!(
                 max_extent(&item, b"", offset, size),
-                Err(AVIF_RESULT_TRUNCATED_DATA)
+                Err(ErrorCode::TruncatedData)
             );
         }
         item.is_in_item_data = true;
-        assert_eq!(max_extent(&item, b"", 0, 1), Err(AVIF_RESULT_NO_CONTENT));
+        assert_eq!(max_extent(&item, b"", 0, 1), Err(ErrorCode::NoContent));
         assert_eq!(max_extent(&item, b"a", 0, 1), Ok((0, 0)));
     }
 
@@ -1647,7 +1631,7 @@ mod tests {
         assert_eq!(find(&[&[9, 8], &[8, 7], &[8, 6]]), Ok(Some((1, 7))));
         assert_eq!(find(&[&[9, 8]]), Ok(None));
         for inputs in [&[][..], &[8], &[8, 7, 6]] {
-            assert_eq!(find(&[inputs]), Err(AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE));
+            assert_eq!(find(&[inputs]), Err(ErrorCode::InvalidToneMappedImage));
         }
     }
 }

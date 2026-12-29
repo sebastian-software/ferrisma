@@ -22,8 +22,8 @@
 
 use core::mem::swap;
 
+use crate::avif::ErrorCode;
 use crate::plane::{Plane, SampleType};
-use crate::types::*;
 use crate::utils::zeros;
 
 const ONE: usize = 1 << 16;
@@ -161,14 +161,14 @@ pub(crate) fn scale<T: Sample>(
     source: &Plane,
     target: &mut [T],
     width: usize,
-) -> Result<(), avifResult> {
+) -> Result<(), ErrorCode> {
     let size @ (old_width, old_height) = (source.width() as usize, source.height() as usize);
     let new_size @ (_, height) = (width, target.len() / width);
     let filter = Filter::new(size, new_size);
     let is_double_width = width.div_ceil(2) == old_width;
     let is_double_height = height.div_ceil(2) == old_height;
 
-    let row = |y: usize| T::row(source, y as u32).ok_or(AVIF_RESULT_UNKNOWN_ERROR);
+    let row = |y: usize| T::row(source, y as u32).ok_or(ErrorCode::UnknownError);
     let columns = Positions::between(old_width, width);
     let rows = Positions::between(old_height, height);
     let nearest_rows = Positions::nearest(old_height, height);
@@ -254,11 +254,11 @@ pub(crate) fn scale<T: Sample>(
 
 /// `ScalePlaneBox`: each new sample is the average of a box of old ones.
 fn shrink<'a, T: Sample + 'a>(
-    row: impl Fn(usize) -> Result<&'a [T], avifResult>,
+    row: impl Fn(usize) -> Result<&'a [T], ErrorCode>,
     (old_width, old_height): (usize, usize),
     target: &mut [T],
     (width, height): (usize, usize),
-) -> Result<(), avifResult> {
+) -> Result<(), ErrorCode> {
     let column_step = old_width * ONE / width;
     let row_step = old_height * ONE / height;
     let min_width = column_step / ONE;
@@ -348,13 +348,13 @@ fn double<T: Sample>(
 mod tests {
     use super::*;
     use crate::diag::Diagnostics;
-    use crate::image::Image;
-    use crate::plane::{Channel, SamplesMut};
+    use crate::image::{Image, PixelFormat};
+    use crate::plane::{Channel, Planes, SamplesMut};
 
     /// Scales a gray image.
     fn scaled(samples: &[u16], depth: u32, size: (u32, u32), new_size: (u32, u32)) -> Vec<u16> {
-        let mut image = Image::new(size.0, size.1, depth, AVIF_PIXEL_FORMAT_YUV400);
-        image.allocate_planes(AVIF_PLANES_YUV).unwrap();
+        let mut image = Image::new(size.0, size.1, depth, PixelFormat::Yuv400);
+        image.allocate_planes(Planes::YUV).unwrap();
         match &mut image.samples_mut()[Channel::Y as usize] {
             Some(SamplesMut::U8(target)) => {
                 assert_eq!(target.len(), samples.len());
@@ -421,8 +421,8 @@ mod tests {
     /// A plane for color can keep its size if the image does not.
     #[test]
     fn a_plane_of_the_same_size_is_a_copy() {
-        let mut image = Image::new(4, 4, 8, AVIF_PIXEL_FORMAT_YUV420);
-        image.allocate_planes(AVIF_PLANES_YUV).unwrap();
+        let mut image = Image::new(4, 4, 8, PixelFormat::Yuv420);
+        image.allocate_planes(Planes::YUV).unwrap();
         for samples in image.samples_mut().into_iter().flatten() {
             let SamplesMut::U8(samples) = samples else {
                 unreachable!()

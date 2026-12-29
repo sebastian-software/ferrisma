@@ -4,11 +4,11 @@ use std::fmt;
 
 use super::{Error, ImageRef, Result};
 use crate::alpha::AlphaChange;
+use crate::avif::ErrorCode;
 use crate::mem::zeroed_vec;
 use crate::plane::SamplesMut;
 use crate::rgb::{ChromaDownsampling, ChromaUpsampling, RgbFormat, RgbHeader};
 use crate::rgb::{RgbMut, RgbRef, Samples};
-use crate::types;
 
 enum Pixels<'a> {
     OwnedU8(Vec<u8>),
@@ -54,8 +54,8 @@ fn check_header(header: &RgbHeader) -> Result<u32> {
         ));
     }
     if !matches!(depth, 8 | 10 | 12 | 16) {
-        return Err(Error::from_result_with_diag(
-            types::AVIF_RESULT_UNSUPPORTED_DEPTH,
+        return Err(Error::from_code_with_diag(
+            ErrorCode::UnsupportedDepth,
             Some(format!(
                 "unsupported RGB depth {depth}; expected 8, 10, 12, or 16"
             )),
@@ -97,7 +97,7 @@ impl RgbImage<'static> {
         Ok(Self {
             header,
             row_bytes,
-            pixels: pixels.map_err(Error::from_result)?,
+            pixels: pixels.map_err(Error::from_code)?,
         })
     }
 
@@ -367,7 +367,7 @@ impl<'a> RgbImage<'a> {
     /// Premultiply RGB channels by alpha in place.
     pub fn premultiply_alpha(&mut self) -> Result<()> {
         let result = AlphaChange::Multiply.apply_to_image(self.to_mut()?);
-        result.map_err(Error::from_result)?;
+        result.map_err(Error::from_code)?;
         self.header.is_premultiplied = true;
         Ok(())
     }
@@ -375,7 +375,7 @@ impl<'a> RgbImage<'a> {
     /// Unpremultiply RGB channels by alpha in place.
     pub fn unpremultiply_alpha(&mut self) -> Result<()> {
         let result = AlphaChange::Unmultiply.apply_to_image(self.to_mut()?);
-        result.map_err(Error::from_result)?;
+        result.map_err(Error::from_code)?;
         self.header.is_premultiplied = false;
         Ok(())
     }

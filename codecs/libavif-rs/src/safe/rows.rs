@@ -3,10 +3,9 @@
 use std::ops::Range;
 
 use super::{Error, Image, Result, RgbImage};
-use crate::image::Header;
+use crate::image::{Header, PixelFormat};
 use crate::plane::{Channel, SamplesMut};
 use crate::rgb_to_yuv;
-use crate::types::AVIF_PIXEL_FORMAT_YUV400;
 
 /// Some rows of the planes of an [`Image`].
 ///
@@ -68,7 +67,7 @@ impl<'a> ImageRowsMut<'a> {
             return Err(Error::invalid_argument("the range of rows is not valid"));
         };
         let has_shared_rows =
-            self.header.format != AVIF_PIXEL_FORMAT_YUV400 && self.header.chroma_shift().1 != 0;
+            self.header.format != PixelFormat::Yuv400 && self.header.chroma_shift().1 != 0;
         if has_shared_rows && !rows.is_multiple_of(2) && rest != 0 {
             return Err(Error::invalid_argument(
                 "both parts have pixels of the same chroma samples",
@@ -114,12 +113,12 @@ impl<'a> ImageRowsMut<'a> {
             )));
         }
         let [y, u, v, a] = self.planes.each_ref().map(Option::is_some);
-        let has_color = y && (u && v || self.header.format == AVIF_PIXEL_FORMAT_YUV400);
+        let has_color = y && (u && v || self.header.format == PixelFormat::Yuv400);
         if !has_color || rgb.format().has_alpha() && !rgb.ignore_alpha() && !a {
             return Err(Error::invalid_argument("the image has no planes"));
         }
         let result = rgb_to_yuv::convert(&rgb.to_ref(), &self.header, &mut self.planes);
-        result.map_err(Error::from_result)
+        result.map_err(Error::from_code)
     }
 
     /// The planes as 8-bit samples, by [`Channel`]. `None` if the image has a higher depth.

@@ -18,7 +18,7 @@
 
 use std::ffi::CString;
 use std::fmt;
-use std::ops::{BitAnd, BitOr, Range};
+use std::ops::Range;
 
 use crate::decoder::{self, DecoderData};
 use crate::diag::Diagnostics;
@@ -26,7 +26,7 @@ use crate::input::Input;
 use crate::plane::SamplesMut;
 use crate::reformat::YuvModel;
 use crate::yuv_to_rgb::Failure;
-use crate::{avif, boxes, codec, encoder, image, rgb_to_yuv, types, yuv_to_rgb};
+use crate::{avif, boxes, codec, encoder, image, rgb_to_yuv, yuv_to_rgb};
 
 mod container;
 mod resource;
@@ -39,149 +39,28 @@ pub use container::{
 pub use rgb::RgbImage;
 pub use rows::{ImageRowsMut, PlaneMut};
 
-pub use crate::codec::Resource;
+pub use crate::avif::{
+    ErrorCode, MAX_AV1_LAYER_COUNT, QUALITY_BEST, QUALITY_DEFAULT, QUALITY_LOSSLESS, QUALITY_WORST,
+    REPETITION_COUNT_INFINITE, REPETITION_COUNT_UNKNOWN, SPEED_DEFAULT, SPEED_FASTEST,
+    SPEED_SLOWEST,
+};
+pub use crate::boxes::ContentLightLevelInfo;
+pub use crate::codec::{CodecChoice, Resource};
+pub use crate::colr::{
+    Cicp, ColorPrimaries, MatrixCoefficients, TransferCharacteristics, YuvRange,
+};
 pub use crate::decoder::{DecoderSource, ImageTiming, IoStats, ProgressiveState, StrictFlags};
+pub use crate::encoder::AddImageFlags;
+pub use crate::image::{ChromaSamplePosition, PixelFormat};
 pub use crate::input::{Extent, IoReadStatus, IoSource, SeekReader};
-pub use crate::plane::{Channel, Plane};
+pub use crate::plane::{Channel, Plane, Planes};
 pub use crate::rgb::{ChromaDownsampling, ChromaUpsampling, RgbFormat};
 
 /// Result alias returned by safe libavif operations.
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Default quality sentinel (`AVIF_QUALITY_DEFAULT`, `-1`).
-pub const QUALITY_DEFAULT: i32 = -1;
-/// Lowest quality setting (`AVIF_QUALITY_WORST`, `0`).
-pub const QUALITY_WORST: i32 = 0;
-/// Highest / lossless quality setting (`AVIF_QUALITY_BEST`, `100`).
-pub const QUALITY_BEST: i32 = 100;
-/// Lossless quality setting (`AVIF_QUALITY_LOSSLESS`, `100`).
-pub const QUALITY_LOSSLESS: i32 = 100;
-
-/// Default encoder speed sentinel (`AVIF_SPEED_DEFAULT`, `-1`).
-pub const SPEED_DEFAULT: i32 = -1;
-/// Slowest encoder speed (`AVIF_SPEED_SLOWEST`, `0`).
-pub const SPEED_SLOWEST: i32 = 0;
-/// Fastest encoder speed (`AVIF_SPEED_FASTEST`, `10`).
-pub const SPEED_FASTEST: i32 = 10;
-
-/// Infinite repetition count for animated sequences (`AVIF_REPETITION_COUNT_INFINITE`).
-pub const REPETITION_COUNT_INFINITE: i32 = -1;
-/// Unknown repetition count for animated sequences (`AVIF_REPETITION_COUNT_UNKNOWN`).
-pub const REPETITION_COUNT_UNKNOWN: i32 = -2;
-
-/// Maximum number of spatial layers supported in AV1 (`AVIF_MAX_AV1_LAYER_COUNT`).
-pub const MAX_AV1_LAYER_COUNT: u32 = 4;
-
 // ---------------------------------------------------------------------------
 // Error & diagnostics
-
-/// Typed error code corresponding to a non-OK `avifResult`.
-#[non_exhaustive]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ErrorCode {
-    /// `AVIF_RESULT_UNKNOWN_ERROR`
-    UnknownError,
-    /// `AVIF_RESULT_INVALID_FTYP`
-    InvalidFtyp,
-    /// `AVIF_RESULT_NO_CONTENT`
-    NoContent,
-    /// `AVIF_RESULT_NO_YUV_FORMAT_SELECTED`
-    NoYuvFormatSelected,
-    /// `AVIF_RESULT_REFORMAT_FAILED`
-    ReformatFailed,
-    /// `AVIF_RESULT_UNSUPPORTED_DEPTH`
-    UnsupportedDepth,
-    /// `AVIF_RESULT_ENCODE_COLOR_FAILED`
-    EncodeColorFailed,
-    /// `AVIF_RESULT_ENCODE_ALPHA_FAILED`
-    EncodeAlphaFailed,
-    /// `AVIF_RESULT_BMFF_PARSE_FAILED`
-    BmffParseFailed,
-    /// `AVIF_RESULT_MISSING_IMAGE_ITEM` (also `AVIF_RESULT_NO_AV1_ITEMS_FOUND`)
-    MissingImageItem,
-    /// `AVIF_RESULT_DECODE_COLOR_FAILED`
-    DecodeColorFailed,
-    /// `AVIF_RESULT_DECODE_ALPHA_FAILED`
-    DecodeAlphaFailed,
-    /// `AVIF_RESULT_COLOR_ALPHA_SIZE_MISMATCH`
-    ColorAlphaSizeMismatch,
-    /// `AVIF_RESULT_ISPE_SIZE_MISMATCH`
-    IspeSizeMismatch,
-    /// `AVIF_RESULT_NO_CODEC_AVAILABLE`
-    NoCodecAvailable,
-    /// `AVIF_RESULT_NO_IMAGES_REMAINING`
-    NoImagesRemaining,
-    /// `AVIF_RESULT_INVALID_EXIF_PAYLOAD`
-    InvalidExifPayload,
-    /// `AVIF_RESULT_INVALID_IMAGE_GRID`
-    InvalidImageGrid,
-    /// `AVIF_RESULT_INVALID_CODEC_SPECIFIC_OPTION`
-    InvalidCodecSpecificOption,
-    /// `AVIF_RESULT_TRUNCATED_DATA`
-    TruncatedData,
-    /// `AVIF_RESULT_IO_NOT_SET`
-    IoNotSet,
-    /// `AVIF_RESULT_IO_ERROR`
-    IoError,
-    /// `AVIF_RESULT_WAITING_ON_IO`
-    WaitingOnIo,
-    /// `AVIF_RESULT_INVALID_ARGUMENT`
-    InvalidArgument,
-    /// `AVIF_RESULT_NOT_IMPLEMENTED`
-    NotImplemented,
-    /// `AVIF_RESULT_OUT_OF_MEMORY`
-    OutOfMemory,
-    /// `AVIF_RESULT_CANNOT_CHANGE_SETTING`
-    CannotChangeSetting,
-    /// `AVIF_RESULT_INCOMPATIBLE_IMAGE`
-    IncompatibleImage,
-    /// `AVIF_RESULT_INTERNAL_ERROR`
-    InternalError,
-    /// `AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE`
-    InvalidToneMappedImage,
-    /// An `avifResult` numeric value not mapped to a named variant.
-    Other(u32),
-}
-
-impl ErrorCode {
-    /// Convert a raw non-OK `avifResult` to [`ErrorCode`].
-    #[must_use]
-    pub fn from_raw(result: types::avifResult) -> Self {
-        match result {
-            types::AVIF_RESULT_UNKNOWN_ERROR => Self::UnknownError,
-            types::AVIF_RESULT_INVALID_FTYP => Self::InvalidFtyp,
-            types::AVIF_RESULT_NO_CONTENT => Self::NoContent,
-            types::AVIF_RESULT_NO_YUV_FORMAT_SELECTED => Self::NoYuvFormatSelected,
-            types::AVIF_RESULT_REFORMAT_FAILED => Self::ReformatFailed,
-            types::AVIF_RESULT_UNSUPPORTED_DEPTH => Self::UnsupportedDepth,
-            types::AVIF_RESULT_ENCODE_COLOR_FAILED => Self::EncodeColorFailed,
-            types::AVIF_RESULT_ENCODE_ALPHA_FAILED => Self::EncodeAlphaFailed,
-            types::AVIF_RESULT_BMFF_PARSE_FAILED => Self::BmffParseFailed,
-            types::AVIF_RESULT_MISSING_IMAGE_ITEM => Self::MissingImageItem,
-            types::AVIF_RESULT_DECODE_COLOR_FAILED => Self::DecodeColorFailed,
-            types::AVIF_RESULT_DECODE_ALPHA_FAILED => Self::DecodeAlphaFailed,
-            types::AVIF_RESULT_COLOR_ALPHA_SIZE_MISMATCH => Self::ColorAlphaSizeMismatch,
-            types::AVIF_RESULT_ISPE_SIZE_MISMATCH => Self::IspeSizeMismatch,
-            types::AVIF_RESULT_NO_CODEC_AVAILABLE => Self::NoCodecAvailable,
-            types::AVIF_RESULT_NO_IMAGES_REMAINING => Self::NoImagesRemaining,
-            types::AVIF_RESULT_INVALID_EXIF_PAYLOAD => Self::InvalidExifPayload,
-            types::AVIF_RESULT_INVALID_IMAGE_GRID => Self::InvalidImageGrid,
-            types::AVIF_RESULT_INVALID_CODEC_SPECIFIC_OPTION => Self::InvalidCodecSpecificOption,
-            types::AVIF_RESULT_TRUNCATED_DATA => Self::TruncatedData,
-            types::AVIF_RESULT_IO_NOT_SET => Self::IoNotSet,
-            types::AVIF_RESULT_IO_ERROR => Self::IoError,
-            types::AVIF_RESULT_WAITING_ON_IO => Self::WaitingOnIo,
-            types::AVIF_RESULT_INVALID_ARGUMENT => Self::InvalidArgument,
-            types::AVIF_RESULT_NOT_IMPLEMENTED => Self::NotImplemented,
-            types::AVIF_RESULT_OUT_OF_MEMORY => Self::OutOfMemory,
-            types::AVIF_RESULT_CANNOT_CHANGE_SETTING => Self::CannotChangeSetting,
-            types::AVIF_RESULT_INCOMPATIBLE_IMAGE => Self::IncompatibleImage,
-            types::AVIF_RESULT_INTERNAL_ERROR => Self::InternalError,
-            types::AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE => Self::InvalidToneMappedImage,
-            other => Self::Other(other),
-        }
-    }
-}
 
 /// Error returned by safe libavif operations.
 ///
@@ -191,7 +70,6 @@ impl ErrorCode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error {
     code: ErrorCode,
-    raw_result: types::avifResult,
     diagnostics: Option<String>,
     missing_resource: Option<Resource>,
 }
@@ -205,14 +83,14 @@ impl Error {
 
     /// Raw numeric `avifResult` value returned by libavif.
     #[must_use]
-    pub fn raw_result(&self) -> types::avifResult {
-        self.raw_result
+    pub fn raw_result(&self) -> u32 {
+        self.code.to_raw()
     }
 
     /// The description that libavif has for the result.
     #[must_use]
     pub fn result_message(&self) -> &'static str {
-        avif::result_text(self.raw_result)
+        self.code.text()
     }
 
     /// The resource that the operation lacked. `None` if the data is the reason, or if the
@@ -228,22 +106,20 @@ impl Error {
         self.diagnostics.as_deref()
     }
 
-    fn from_result(result: types::avifResult) -> Self {
-        Self::from_result_with_diag(result, None)
+    fn from_code(code: ErrorCode) -> Self {
+        Self::from_code_with_diag(code, None)
     }
 
-    fn from_result_with_diag(result: types::avifResult, diagnostics: Option<String>) -> Self {
+    fn from_code_with_diag(code: ErrorCode, diagnostics: Option<String>) -> Self {
         Self {
-            code: ErrorCode::from_raw(result),
-            raw_result: result,
+            code,
             diagnostics: diagnostics.filter(|s| !s.is_empty()),
-            missing_resource: (result == types::AVIF_RESULT_OUT_OF_MEMORY)
-                .then_some(Resource::Memory),
+            missing_resource: (code == ErrorCode::OutOfMemory).then_some(Resource::Memory),
         }
     }
 
     fn invalid_argument(message: impl Into<String>) -> Self {
-        Self::from_result_with_diag(types::AVIF_RESULT_INVALID_ARGUMENT, Some(message.into()))
+        Self::from_code_with_diag(ErrorCode::InvalidArgument, Some(message.into()))
     }
 }
 
@@ -262,239 +138,21 @@ impl std::error::Error for Error {}
 // ---------------------------------------------------------------------------
 // Value types & enums
 
-/// YUV chroma subsampling format (`avifPixelFormat`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum PixelFormat {
-    /// No YUV planes (`AVIF_PIXEL_FORMAT_NONE`).
-    None,
-    /// 4:4:4 full chroma resolution (`AVIF_PIXEL_FORMAT_YUV444`).
-    Yuv444,
-    /// 4:2:2 horizontal half chroma (`AVIF_PIXEL_FORMAT_YUV422`).
-    Yuv422,
-    /// 4:2:0 horizontal and vertical half chroma (`AVIF_PIXEL_FORMAT_YUV420`).
-    Yuv420,
-    /// 4:0:0 monochrome luma only (`AVIF_PIXEL_FORMAT_YUV400`).
-    Yuv400,
-}
-
-impl PixelFormat {
-    fn to_raw(self) -> types::avifPixelFormat {
-        match self {
-            Self::None => types::AVIF_PIXEL_FORMAT_NONE,
-            Self::Yuv444 => types::AVIF_PIXEL_FORMAT_YUV444,
-            Self::Yuv422 => types::AVIF_PIXEL_FORMAT_YUV422,
-            Self::Yuv420 => types::AVIF_PIXEL_FORMAT_YUV420,
-            Self::Yuv400 => types::AVIF_PIXEL_FORMAT_YUV400,
-        }
-    }
-
-    fn from_raw(raw: types::avifPixelFormat) -> Self {
-        match raw {
-            types::AVIF_PIXEL_FORMAT_YUV444 => Self::Yuv444,
-            types::AVIF_PIXEL_FORMAT_YUV422 => Self::Yuv422,
-            types::AVIF_PIXEL_FORMAT_YUV420 => Self::Yuv420,
-            types::AVIF_PIXEL_FORMAT_YUV400 => Self::Yuv400,
-            _ => Self::None,
-        }
-    }
-}
-
-/// YUV sample range (`avifRange`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum YuvRange {
-    /// Limited/studio range (`AVIF_RANGE_LIMITED`).
-    Limited,
-    /// Full range (`AVIF_RANGE_FULL`).
-    Full,
-}
-
-impl YuvRange {
-    fn to_raw(self) -> types::avifRange {
-        match self {
-            Self::Limited => types::AVIF_RANGE_LIMITED,
-            Self::Full => types::AVIF_RANGE_FULL,
-        }
-    }
-
-    fn from_raw(raw: types::avifRange) -> Self {
-        match raw {
-            types::AVIF_RANGE_LIMITED => Self::Limited,
-            _ => Self::Full,
-        }
-    }
-}
-
-/// Chroma sample siting (`avifChromaSamplePosition`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ChromaSamplePosition {
-    /// Unknown (`AVIF_CHROMA_SAMPLE_POSITION_UNKNOWN`).
-    Unknown,
-    /// Vertical / MPEG-2 (`AVIF_CHROMA_SAMPLE_POSITION_VERTICAL`).
-    Vertical,
-    /// Colocated (`AVIF_CHROMA_SAMPLE_POSITION_COLOCATED`).
-    Colocated,
-    /// Reserved (`AVIF_CHROMA_SAMPLE_POSITION_RESERVED`).
-    Reserved,
-}
-
-impl ChromaSamplePosition {
-    fn to_raw(self) -> types::avifChromaSamplePosition {
-        match self {
-            Self::Unknown => types::AVIF_CHROMA_SAMPLE_POSITION_UNKNOWN,
-            Self::Vertical => types::AVIF_CHROMA_SAMPLE_POSITION_VERTICAL,
-            Self::Colocated => types::AVIF_CHROMA_SAMPLE_POSITION_COLOCATED,
-            Self::Reserved => types::AVIF_CHROMA_SAMPLE_POSITION_RESERVED,
-        }
-    }
-
-    fn from_raw(raw: types::avifChromaSamplePosition) -> Self {
-        match raw {
-            types::AVIF_CHROMA_SAMPLE_POSITION_VERTICAL => Self::Vertical,
-            types::AVIF_CHROMA_SAMPLE_POSITION_COLOCATED => Self::Colocated,
-            types::AVIF_CHROMA_SAMPLE_POSITION_RESERVED => Self::Reserved,
-            _ => Self::Unknown,
-        }
-    }
-}
-
-/// Underlying AV1/AV2 codec selection (`avifCodecChoice`).
-///
-/// This crate contains libaom and dav1d. The other names exist because
-/// libavif defines them; selecting one reports [`ErrorCode::NoCodecAvailable`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum CodecChoice {
-    /// Automatic selection (`AVIF_CODEC_CHOICE_AUTO`).
-    #[default]
-    Auto,
-    /// libaom encoder and decoder (`AVIF_CODEC_CHOICE_AOM`).
-    Aom,
-    /// dav1d decoder (`AVIF_CODEC_CHOICE_DAV1D`).
-    Dav1d,
-    /// libgav1 decoder (`AVIF_CODEC_CHOICE_LIBGAV1`).
-    Libgav1,
-    /// rav1e encoder (`AVIF_CODEC_CHOICE_RAV1E`).
-    Rav1e,
-    /// SVT-AV1 encoder (`AVIF_CODEC_CHOICE_SVT`).
-    Svt,
-    /// Experimental AVM/AV2 codec (`AVIF_CODEC_CHOICE_AVM`).
-    Avm,
-}
-
-impl CodecChoice {
-    fn to_raw(self) -> types::avifCodecChoice {
-        match self {
-            Self::Auto => types::AVIF_CODEC_CHOICE_AUTO,
-            Self::Aom => types::AVIF_CODEC_CHOICE_AOM,
-            Self::Dav1d => types::AVIF_CODEC_CHOICE_DAV1D,
-            Self::Libgav1 => types::AVIF_CODEC_CHOICE_LIBGAV1,
-            Self::Rav1e => types::AVIF_CODEC_CHOICE_RAV1E,
-            Self::Svt => types::AVIF_CODEC_CHOICE_SVT,
-            Self::Avm => types::AVIF_CODEC_CHOICE_AVM,
-        }
-    }
-
-    fn from_raw(raw: types::avifCodecChoice) -> Self {
-        match raw {
-            types::AVIF_CODEC_CHOICE_AOM => Self::Aom,
-            types::AVIF_CODEC_CHOICE_DAV1D => Self::Dav1d,
-            types::AVIF_CODEC_CHOICE_LIBGAV1 => Self::Libgav1,
-            types::AVIF_CODEC_CHOICE_RAV1E => Self::Rav1e,
-            types::AVIF_CODEC_CHOICE_SVT => Self::Svt,
-            types::AVIF_CODEC_CHOICE_AVM => Self::Avm,
-            _ => Self::Auto,
-        }
-    }
-
-    /// Return the codec name if available for decoding.
-    #[must_use]
-    pub fn decode_name(self) -> Option<&'static str> {
-        codec::decoder_name(self.to_raw())
-    }
-
-    /// Return the codec name if available for encoding.
-    #[must_use]
-    pub fn encode_name(self) -> Option<&'static str> {
-        codec::encoder_name(self.to_raw())
-    }
-}
-
-/// Image plane selection mask (`avifPlanesFlags`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Planes(u32);
-
-impl Planes {
-    /// YUV color planes (`AVIF_PLANES_YUV`).
-    pub const YUV: Self = Self(types::AVIF_PLANES_YUV);
-    /// Alpha plane (`AVIF_PLANES_A`).
-    pub const ALPHA: Self = Self(types::AVIF_PLANES_A);
-    /// All planes (`AVIF_PLANES_ALL`).
-    pub const ALL: Self = Self(types::AVIF_PLANES_ALL);
-
-    /// Raw `avifPlanesFlags` bitmask.
-    #[must_use]
-    pub const fn bits(self) -> u32 {
-        self.0
-    }
-}
-
-impl BitOr for Planes {
-    type Output = Self;
-
-    fn bitor(self, rhs: Self) -> Self::Output {
-        Self(self.0 | rhs.0)
-    }
-}
-
-impl BitAnd for Planes {
-    type Output = Self;
-
-    fn bitand(self, rhs: Self) -> Self::Output {
-        Self(self.0 & rhs.0)
-    }
-}
-
-/// Flags passed to [`Encoder::add_image`] (`avifAddImageFlags`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct AddImageFlags(u32);
-
-impl AddImageFlags {
-    /// No special flags (`AVIF_ADD_IMAGE_FLAG_NONE`).
-    pub const NONE: Self = Self(types::AVIF_ADD_IMAGE_FLAG_NONE);
-    /// Force this frame to be a keyframe (`AVIF_ADD_IMAGE_FLAG_FORCE_KEYFRAME`).
-    pub const FORCE_KEYFRAME: Self = Self(types::AVIF_ADD_IMAGE_FLAG_FORCE_KEYFRAME);
-    /// Single still image (`AVIF_ADD_IMAGE_FLAG_SINGLE`).
-    pub const SINGLE: Self = Self(types::AVIF_ADD_IMAGE_FLAG_SINGLE);
-
-    /// Raw `avifAddImageFlags` bitmask.
-    #[must_use]
-    pub const fn bits(self) -> u32 {
-        self.0
-    }
-}
-
-impl BitOr for AddImageFlags {
-    type Output = Self;
-
-    fn bitor(self, rhs: Self) -> Self::Output {
-        Self(self.0 | rhs.0)
-    }
-}
-
 /// Transform presence bitflags on an [`Image`] (`avifTransformFlags`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TransformFlags(u32);
 
 impl TransformFlags {
     /// No transformations (`AVIF_TRANSFORM_NONE`).
-    pub const NONE: Self = Self(types::AVIF_TRANSFORM_NONE);
+    pub const NONE: Self = Self(0);
     /// Pixel aspect ratio (`AVIF_TRANSFORM_PASP`).
-    pub const PASP: Self = Self(types::AVIF_TRANSFORM_PASP);
+    pub const PASP: Self = Self(1);
     /// Clean aperture crop (`AVIF_TRANSFORM_CLAP`).
-    pub const CLAP: Self = Self(types::AVIF_TRANSFORM_CLAP);
+    pub const CLAP: Self = Self(2);
     /// Rotation (`AVIF_TRANSFORM_IROT`).
-    pub const IROT: Self = Self(types::AVIF_TRANSFORM_IROT);
+    pub const IROT: Self = Self(4);
     /// Mirroring (`AVIF_TRANSFORM_IMIR`).
-    pub const IMIR: Self = Self(types::AVIF_TRANSFORM_IMIR);
+    pub const IMIR: Self = Self(8);
 
     /// Raw `avifTransformFlags` bitmask.
     #[must_use]
@@ -507,165 +165,6 @@ impl TransformFlags {
     pub const fn contains(self, other: Self) -> bool {
         (self.0 & other.0) == other.0
     }
-}
-
-/// CICP color primaries code (`avifColorPrimaries`, ITU-T H.273).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ColorPrimaries(pub u16);
-
-impl ColorPrimaries {
-    /// Unknown / sentinel (`0`).
-    pub const UNKNOWN: Self = Self(0);
-    /// ITU-R BT.709 / sRGB (`1`).
-    pub const BT709: Self = Self(1);
-    /// sRGB alias for BT.709 (`1`).
-    pub const SRGB: Self = Self(1);
-    /// Unspecified (`2`).
-    pub const UNSPECIFIED: Self = Self(2);
-    /// ITU-R BT.470M (`4`).
-    pub const BT470M: Self = Self(4);
-    /// ITU-R BT.470BG (`5`).
-    pub const BT470BG: Self = Self(5);
-    /// ITU-R BT.601 (`6`).
-    pub const BT601: Self = Self(6);
-    /// SMPTE 240M (`7`).
-    pub const SMPTE240: Self = Self(7);
-    /// Generic film (`8`).
-    pub const GENERIC_FILM: Self = Self(8);
-    /// ITU-R BT.2020 / BT.2100 (`9`).
-    pub const BT2020: Self = Self(9);
-    /// CIE 1931 XYZ (`10`).
-    pub const XYZ: Self = Self(10);
-    /// SMPTE RP 431-2 (`11`).
-    pub const SMPTE431: Self = Self(11);
-    /// SMPTE EG 432-1 / Display P3 (`12`).
-    pub const DCI_P3: Self = Self(12);
-    /// EBU Tech. 3213-E (`22`).
-    pub const EBU3213: Self = Self(22);
-}
-
-/// CICP transfer characteristics code (`avifTransferCharacteristics`, ITU-T H.273).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct TransferCharacteristics(pub u16);
-
-impl TransferCharacteristics {
-    /// Unknown / sentinel (`0`).
-    pub const UNKNOWN: Self = Self(0);
-    /// ITU-R BT.709 (`1`).
-    pub const BT709: Self = Self(1);
-    /// Unspecified (`2`).
-    pub const UNSPECIFIED: Self = Self(2);
-    /// ITU-R BT.470M / gamma 2.2 (`4`).
-    pub const BT470M: Self = Self(4);
-    /// ITU-R BT.470BG / gamma 2.8 (`5`).
-    pub const BT470BG: Self = Self(5);
-    /// ITU-R BT.601 (`6`).
-    pub const BT601: Self = Self(6);
-    /// SMPTE 240M (`7`).
-    pub const SMPTE240: Self = Self(7);
-    /// Linear light (`8`).
-    pub const LINEAR: Self = Self(8);
-    /// Logarithmic 100:1 (`9`).
-    pub const LOG100: Self = Self(9);
-    /// Logarithmic 100*sqrt(10):1 (`10`).
-    pub const LOG100_SQRT10: Self = Self(10);
-    /// IEC 61966-2-4 (`11`).
-    pub const IEC61966: Self = Self(11);
-    /// ITU-R BT.1361 (`12`).
-    pub const BT1361: Self = Self(12);
-    /// sRGB / IEC 61966-2-1 (`13`).
-    pub const SRGB: Self = Self(13);
-    /// ITU-R BT.2020 10-bit (`14`).
-    pub const BT2020_10BIT: Self = Self(14);
-    /// ITU-R BT.2020 12-bit (`15`).
-    pub const BT2020_12BIT: Self = Self(15);
-    /// Perceptual Quantizer / SMPTE ST 2084 (`16`).
-    pub const PQ: Self = Self(16);
-    /// SMPTE ST 428 (`17`).
-    pub const SMPTE428: Self = Self(17);
-    /// Hybrid Log-Gamma / ARIB STD-B67 (`18`).
-    pub const HLG: Self = Self(18);
-}
-
-/// CICP matrix coefficients code (`avifMatrixCoefficients`, ITU-T H.273).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct MatrixCoefficients(pub u16);
-
-impl MatrixCoefficients {
-    /// Identity / RGB (`0`).
-    pub const IDENTITY: Self = Self(0);
-    /// ITU-R BT.709 (`1`).
-    pub const BT709: Self = Self(1);
-    /// Unspecified (`2`).
-    pub const UNSPECIFIED: Self = Self(2);
-    /// FCC (`4`).
-    pub const FCC: Self = Self(4);
-    /// ITU-R BT.470BG (`5`).
-    pub const BT470BG: Self = Self(5);
-    /// ITU-R BT.601 (`6`).
-    pub const BT601: Self = Self(6);
-    /// SMPTE 240M (`7`).
-    pub const SMPTE240: Self = Self(7);
-    /// YCgCo (`8`).
-    pub const YCGCO: Self = Self(8);
-    /// ITU-R BT.2020 non-constant luminance (`9`).
-    pub const BT2020_NCL: Self = Self(9);
-    /// ITU-R BT.2020 constant luminance (`10`).
-    pub const BT2020_CL: Self = Self(10);
-    /// SMPTE ST 2085 (`11`).
-    pub const SMPTE2085: Self = Self(11);
-    /// Chroma-derived non-constant luminance (`12`).
-    pub const CHROMA_DERIVED_NCL: Self = Self(12);
-    /// Chroma-derived constant luminance (`13`).
-    pub const CHROMA_DERIVED_CL: Self = Self(13);
-    /// ICtCp (`14`).
-    pub const ICTCP: Self = Self(14);
-    /// YCgCo-Re (`16`).
-    pub const YCGCO_RE: Self = Self(16);
-    /// YCgCo-Ro (`17`).
-    pub const YCGCO_RO: Self = Self(17);
-}
-
-/// Combined CICP color properties (`colorPrimaries`, `transferCharacteristics`,
-/// `matrixCoefficients`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Cicp {
-    /// Color primaries.
-    pub color_primaries: ColorPrimaries,
-    /// Transfer characteristics.
-    pub transfer_characteristics: TransferCharacteristics,
-    /// Matrix coefficients.
-    pub matrix_coefficients: MatrixCoefficients,
-}
-
-impl Cicp {
-    /// Unspecified CICP (`2 / 2 / 2`).
-    pub const UNSPECIFIED: Self = Self {
-        color_primaries: ColorPrimaries::UNSPECIFIED,
-        transfer_characteristics: TransferCharacteristics::UNSPECIFIED,
-        matrix_coefficients: MatrixCoefficients::UNSPECIFIED,
-    };
-
-    /// sRGB with BT.601 matrix (`1 / 13 / 6`), matching libavif and Ferrisma conventions.
-    pub const SRGB: Self = Self {
-        color_primaries: ColorPrimaries::BT709,
-        transfer_characteristics: TransferCharacteristics::SRGB,
-        matrix_coefficients: MatrixCoefficients::BT601,
-    };
-
-    /// Display P3 with sRGB transfer and BT.709 matrix (`12 / 13 / 1`).
-    pub const DISPLAY_P3: Self = Self {
-        color_primaries: ColorPrimaries::DCI_P3,
-        transfer_characteristics: TransferCharacteristics::SRGB,
-        matrix_coefficients: MatrixCoefficients::BT709,
-    };
-
-    /// BT.2020 PQ (`9 / 16 / 9`).
-    pub const BT2020_PQ: Self = Self {
-        color_primaries: ColorPrimaries::BT2020,
-        transfer_characteristics: TransferCharacteristics::PQ,
-        matrix_coefficients: MatrixCoefficients::BT2020_NCL,
-    };
 }
 
 /// How the YUV samples of an image relate to RGB (`avifYUVColorSpaceInfo`).
@@ -687,15 +186,6 @@ pub struct YuvColorSpace {
     pub range_uv: f32,
     /// The highest value that a sample can have.
     pub max_sample: u16,
-}
-
-/// Content Light Level Information (`avifContentLightLevelInformationBox`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct ContentLightLevelInfo {
-    /// Maximum content light level in cd/m^2 (`maxCLL`).
-    pub max_cll: u16,
-    /// Maximum frame-average light level in cd/m^2 (`maxPALL`).
-    pub max_pall: u16,
 }
 
 // ---------------------------------------------------------------------------
@@ -734,19 +224,19 @@ impl<'a> ImageRef<'a> {
     /// YUV pixel format.
     #[must_use]
     pub fn yuv_format(&self) -> PixelFormat {
-        PixelFormat::from_raw(self.0.format)
+        self.0.format
     }
 
     /// YUV sample range (limited or full).
     #[must_use]
     pub fn yuv_range(&self) -> YuvRange {
-        YuvRange::from_raw(self.0.color.range)
+        self.0.color.range
     }
 
     /// Chroma sample position.
     #[must_use]
     pub fn chroma_sample_position(&self) -> ChromaSamplePosition {
-        ChromaSamplePosition::from_raw(self.0.chroma_sample_position)
+        self.0.chroma_sample_position
     }
 
     /// Combined CICP color properties.
@@ -754,9 +244,9 @@ impl<'a> ImageRef<'a> {
     pub fn cicp(&self) -> Cicp {
         let color = self.0.color;
         Cicp {
-            color_primaries: ColorPrimaries(color.primaries),
-            transfer_characteristics: TransferCharacteristics(color.transfer),
-            matrix_coefficients: MatrixCoefficients(color.matrix),
+            color_primaries: color.primaries,
+            transfer_characteristics: color.transfer,
+            matrix_coefficients: color.matrix,
         }
     }
 
@@ -803,11 +293,7 @@ impl<'a> ImageRef<'a> {
     /// Content Light Level Information (`clli`).
     #[must_use]
     pub fn clli(&self) -> ContentLightLevelInfo {
-        let clli = self.0.content_light_level;
-        ContentLightLevelInfo {
-            max_cll: clli.maxCLL,
-            max_pall: clli.maxPALL,
-        }
+        self.0.content_light_level
     }
 
     /// Active transformation flags (`pasp`, `clap`, `irot`, `imir`).
@@ -909,8 +395,8 @@ impl<'a> ImageRef<'a> {
     /// Perform a deep copy into a newly owned [`Image`] (including metadata
     /// and selected planes).
     pub fn to_owned_image(&self, planes: Planes) -> Result<Image> {
-        let image = self.0.copy(planes.bits());
-        image.map(Image).map_err(Error::from_result)
+        let image = self.0.copy(planes);
+        image.map(Image).map_err(Error::from_code)
     }
 
     /// Convert this YUV(A) image into a mutable [`RgbImage`].
@@ -928,10 +414,10 @@ impl<'a> ImageRef<'a> {
             )));
         }
         yuv_to_rgb::convert(self.0, rgb.to_mut()?).map_err(|failure| match failure {
-            Failure::Result(result) => Error::from_result(result),
+            Failure::Result(code) => Error::from_code(code),
             Failure::NoThread => Error {
                 missing_resource: Some(Resource::Threads),
-                ..Error::from_result(types::AVIF_RESULT_REFORMAT_FAILED)
+                ..Error::from_code(ErrorCode::ReformatFailed)
             },
         })
     }
@@ -982,15 +468,14 @@ impl Image {
             ));
         }
         if !matches!(depth, 8 | 10 | 12) {
-            return Err(Error::from_result_with_diag(
-                types::AVIF_RESULT_UNSUPPORTED_DEPTH,
+            return Err(Error::from_code_with_diag(
+                ErrorCode::UnsupportedDepth,
                 Some(format!(
                     "unsupported AVIF image depth {depth}; expected 8, 10, or 12"
                 )),
             ));
         }
-        let format = yuv_format.to_raw();
-        Ok(Self(image::Image::new(width, height, depth, format)))
+        Ok(Self(image::Image::new(width, height, depth, yuv_format)))
     }
 
     /// An empty `Image` (`0x0`, depth `0`, [`PixelFormat::None`]).
@@ -1048,7 +533,7 @@ impl Image {
     /// Set YUV sample range (`Limited` or `Full`).
     pub fn set_yuv_range(&mut self, range: YuvRange) -> &mut Self {
         self.0.set_color(boxes::Nclx {
-            range: range.to_raw(),
+            range,
             ..self.0.color
         });
         self
@@ -1062,7 +547,7 @@ impl Image {
 
     /// Set chroma sample position.
     pub fn set_chroma_sample_position(&mut self, pos: ChromaSamplePosition) -> &mut Self {
-        self.0.set_chroma_sample_position(pos.to_raw());
+        self.0.set_chroma_sample_position(pos);
         self
     }
 
@@ -1075,9 +560,9 @@ impl Image {
     /// Set CICP color primaries, transfer characteristics, and matrix coefficients.
     pub fn set_cicp(&mut self, cicp: Cicp) -> &mut Self {
         self.0.set_color(boxes::Nclx {
-            primaries: cicp.color_primaries.0,
-            transfer: cicp.transfer_characteristics.0,
-            matrix: cicp.matrix_coefficients.0,
+            primaries: cicp.color_primaries,
+            transfer: cicp.transfer_characteristics,
+            matrix: cicp.matrix_coefficients,
             ..self.0.color
         });
         self
@@ -1121,10 +606,7 @@ impl Image {
 
     /// Set Content Light Level Information (`clli`).
     pub fn set_clli(&mut self, clli: ContentLightLevelInfo) -> &mut Self {
-        self.0.content_light_level = types::avifContentLightLevelInformationBox {
-            maxCLL: clli.max_cll,
-            maxPALL: clli.max_pall,
-        };
+        self.0.content_light_level = clli;
         self
     }
 
@@ -1154,7 +636,7 @@ impl Image {
 
     /// Set or clear the embedded ICC profile (an empty slice clears it).
     pub fn set_icc_profile(&mut self, icc: &[u8]) -> Result<&mut Self> {
-        self.0.set_icc(icc).map_err(Error::from_result)?;
+        self.0.set_icc(icc).map_err(Error::from_code)?;
         Ok(self)
     }
 
@@ -1174,7 +656,7 @@ impl Image {
     /// Note: a valid EXIF payload also sets the rotation and the mirroring to those of its
     /// orientation tag.
     pub fn set_exif(&mut self, exif_bytes: &[u8]) -> Result<&mut Self> {
-        self.0.set_exif(exif_bytes).map_err(Error::from_result)?;
+        self.0.set_exif(exif_bytes).map_err(Error::from_code)?;
         self.0.apply_exif_orientation();
         Ok(self)
     }
@@ -1192,7 +674,7 @@ impl Image {
 
     /// Set or clear XMP metadata (an empty slice clears it).
     pub fn set_xmp(&mut self, xmp_bytes: &[u8]) -> Result<&mut Self> {
-        self.0.set_xmp(xmp_bytes).map_err(Error::from_result)?;
+        self.0.set_xmp(xmp_bytes).map_err(Error::from_code)?;
         Ok(self)
     }
 
@@ -1205,13 +687,13 @@ impl Image {
     ///
     /// Already-allocated planes are left intact.
     pub fn allocate_planes(&mut self, planes: Planes) -> Result<()> {
-        let result = self.0.allocate_planes(planes.bits());
-        result.map_err(Error::from_result)
+        let result = self.0.allocate_planes(planes);
+        result.map_err(Error::from_code)
     }
 
     /// Free the requested planes. Already-freed planes are ignored.
     pub fn free_planes(&mut self, planes: Planes) {
-        self.0.free_planes(planes.bits());
+        self.0.free_planes(planes);
     }
 
     /// Width in samples of `channel`.
@@ -1293,7 +775,7 @@ impl Image {
                     rgb_to_yuv::convert(&rgb, header, planes)
                 })
             })
-            .map_err(Error::from_result)
+            .map_err(Error::from_code)
     }
 
     /// Convert this image's YUV(A) planes into a mutable [`RgbImage`].
@@ -1313,11 +795,11 @@ impl Image {
         let result = self.0.scale(
             dst_width,
             dst_height,
-            types::AVIF_DEFAULT_IMAGE_SIZE_LIMIT as u32,
-            types::AVIF_DEFAULT_IMAGE_DIMENSION_LIMIT as u32,
+            avif::DEFAULT_IMAGE_SIZE_LIMIT,
+            avif::DEFAULT_IMAGE_DIMENSION_LIMIT,
             &mut diag,
         );
-        result.map_err(|error| Error::from_result_with_diag(error, diag.message()))
+        result.map_err(|error| Error::from_code_with_diag(error, diag.message()))
     }
 }
 
@@ -1377,12 +859,12 @@ impl<'io> Decoder<'io> {
     /// Selected AV1/AV2 codec choice.
     #[must_use]
     pub fn codec_choice(&self) -> CodecChoice {
-        CodecChoice::from_raw(self.inner.settings.codec_choice)
+        self.inner.settings.codec_choice
     }
 
     /// Select the underlying AV1/AV2 decoder codec.
     pub fn set_codec_choice(&mut self, choice: CodecChoice) -> &mut Self {
-        self.inner.settings.codec_choice = choice.to_raw();
+        self.inner.settings.codec_choice = choice;
         self
     }
 
@@ -1713,7 +1195,7 @@ impl<'io> Decoder<'io> {
     pub fn nth_image_timing(&self, frame_index: u32) -> Result<ImageTiming> {
         self.check_parsed("nth_image_timing")?;
         let timing = self.inner.image_timing(frame_index);
-        timing.map_err(Error::from_result)
+        timing.map_err(Error::from_code)
     }
 
     /// Query the maximal input byte extent needed to decode `frame_index`.
@@ -1721,9 +1203,9 @@ impl<'io> Decoder<'io> {
         self.check_parsed("nth_image_max_extent")?;
         let data = self.inner.data.as_ref();
         let extent = data
-            .ok_or(types::AVIF_RESULT_NO_CONTENT)
+            .ok_or(ErrorCode::NoContent)
             .and_then(|data| data.image_extent(frame_index));
-        extent.map_err(Error::from_result)
+        extent.map_err(Error::from_code)
     }
 
     /// Return the current diagnostic string of the decoder, if non-empty.
@@ -1747,13 +1229,13 @@ impl<'io> Decoder<'io> {
     }
 
     /// Adds what the decoder and its source know about an error.
-    fn check<T>(&mut self, result: std::result::Result<T, types::avifResult>) -> Result<T> {
-        result.map_err(|result| {
+    fn check<T>(&mut self, result: std::result::Result<T, ErrorCode>) -> Result<T> {
+        result.map_err(|code| {
             let input = self.inner.input.as_mut();
             let error = input.and_then(Input::take_error);
             Error {
-                missing_resource: resource::missing_for_decoding(&self.inner, result),
-                ..Error::from_result_with_diag(result, self.inner.diag.message().or(error))
+                missing_resource: resource::missing_for_decoding(&self.inner, code),
+                ..Error::from_code_with_diag(code, self.inner.diag.message().or(error))
             }
         })
     }
@@ -1801,12 +1283,12 @@ impl Encoder {
     /// Selected encoder codec choice.
     #[must_use]
     pub fn codec_choice(&self) -> CodecChoice {
-        CodecChoice::from_raw(self.inner.settings.fixed.codec_choice)
+        self.inner.settings.fixed.codec_choice
     }
 
     /// Select the underlying AV1/AV2 encoder codec.
     pub fn set_codec_choice(&mut self, choice: CodecChoice) -> &mut Self {
-        self.inner.settings.fixed.codec_choice = choice.to_raw();
+        self.inner.settings.fixed.codec_choice = choice;
         self
     }
 
@@ -2041,9 +1523,7 @@ impl Encoder {
         duration_in_timescales: u64,
         flags: AddImageFlags,
     ) -> Result<()> {
-        let result = self
-            .inner
-            .add_image(image.0, duration_in_timescales, flags.bits());
+        let result = self.inner.add_image(image.0, duration_in_timescales, flags);
         result.map_err(|result| self.error_from_result(result))
     }
 
@@ -2104,8 +1584,8 @@ impl Encoder {
         self.inner.diag.message()
     }
 
-    fn error_from_result(&self, result: types::avifResult) -> Error {
-        Error::from_result_with_diag(result, self.diagnostics())
+    fn error_from_result(&self, code: ErrorCode) -> Error {
+        Error::from_code_with_diag(code, self.diagnostics())
     }
 }
 

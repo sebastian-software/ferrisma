@@ -9,12 +9,12 @@
 #![forbid(unsafe_code)]
 #![warn(nonstandard_style, unused, clippy::all)]
 
-use crate::boxes::Nclx;
+use crate::avif::{ErrorCode, MAX_AV1_LAYER_COUNT};
+use crate::boxes::{CodecConfiguration, Nclx, URN_ALPHA0};
+use crate::colr::YuvRange;
 use crate::encoder::{CodedImage, Content, EncoderData, Item};
-use crate::image::Image;
+use crate::image::{Image, PixelFormat};
 use crate::stream::write_part;
-use crate::tiles::is_alpha;
-use crate::types::*;
 use crate::utils::{push, vec_with_capacity};
 
 /// The highest index of a property in an association without the flag for large ones.
@@ -42,7 +42,7 @@ pub(crate) struct ItemProperties {
 }
 
 impl ItemProperties {
-    pub fn new(data: &EncoderData) -> Result<Self, avifResult> {
+    pub fn new(data: &EncoderData) -> Result<Self, ErrorCode> {
         let mut properties = Self {
             boxes: Vec::new(),
             associations: vec_with_capacity(data.items.len())?,
@@ -58,7 +58,7 @@ impl ItemProperties {
         Ok(properties)
     }
 
-    fn add(&mut self, property: PropertyBox) -> Result<Association, avifResult> {
+    fn add(&mut self, property: PropertyBox) -> Result<Association, ErrorCode> {
         let PropertyBox {
             bytes,
             is_essential,
@@ -68,7 +68,7 @@ impl ItemProperties {
         let index = u8::try_from(position + 1)
             .ok()
             .filter(|index| *index <= MAX_INDEX)
-            .ok_or(AVIF_RESULT_INVALID_ARGUMENT)?;
+            .ok_or(ErrorCode::InvalidArgument)?;
         if position == self.boxes.len() {
             push(&mut self.boxes, bytes)?;
         }
@@ -80,32 +80,32 @@ impl ItemProperties {
 }
 
 /// What gets the properties one after the other.
-type Sink<'a> = dyn FnMut(PropertyBox) -> Result<(), avifResult> + 'a;
+type Sink<'a> = dyn FnMut(PropertyBox) -> Result<(), ErrorCode> + 'a;
 
-fn descriptive(add: &mut Sink, bytes: Result<Vec<u8>, avifResult>) -> Result<(), avifResult> {
+fn descriptive(add: &mut Sink, bytes: Result<Vec<u8>, ErrorCode>) -> Result<(), ErrorCode> {
     add(PropertyBox {
         bytes: bytes?,
         is_essential: false,
     })
 }
 
-fn essential(add: &mut Sink, bytes: Result<Vec<u8>, avifResult>) -> Result<(), avifResult> {
+fn essential(add: &mut Sink, bytes: Result<Vec<u8>, ErrorCode>) -> Result<(), ErrorCode> {
     add(PropertyBox {
         bytes: bytes?,
         is_essential: true,
     })
 }
 
-fn write_item(data: &EncoderData, item: &Item, add: &mut Sink) -> Result<(), avifResult> {
+fn write_item(data: &EncoderData, item: &Item, add: &mut Sink) -> Result<(), ErrorCode> {
     let Content::Image(coded_image) = &item.content else {
         // Metadata
         return Ok(());
     };
     let image = &data.metadata;
-    let is_alpha = is_alpha(item.category);
+    let is_alpha = item.category.is_alpha();
     let (width, height) = image.size();
     descriptive(add, spatial_extents(width, height))?;
-    let is_monochrome = is_alpha || image.format == AVIF_PIXEL_FORMAT_YUV400;
+    let is_monochrome = is_alpha || image.format == PixelFormat::Yuv400;
     let channel_count = if is_monochrome { 1 } else { 3 };
     descriptive(add, pixel_information(channel_count, image.depth as u8))?;
     if let Some(configuration) = item.configuration()? {
@@ -124,7 +124,7 @@ fn write_item(data: &EncoderData, item: &Item, add: &mut Sink) -> Result<(), avi
 }
 
 /// The properties for the sample entry of a track with color.
-pub(crate) fn write_track_properties(image: &Image, add: &mut Sink) -> Result<(), avifResult> {
+pub(crate) fn write_track_properties(image: &Image, add: &mut Sink) -> Result<(), ErrorCode> {
     write_color(image, add)?;
     write_light_level(image, add)?;
     write_transforms(image, add)
@@ -132,7 +132,7 @@ pub(crate) fn write_track_properties(image: &Image, add: &mut Sink) -> Result<()
 
 /// HEIF Section 6.5.5.1 (Amendment 3) allows one `colr` box for each type of the content, so
 /// the code points are always there, also after an ICC profile.
-fn write_color(image: &Image, add: &mut Sink) -> Result<(), avifResult> {
+fn write_color(image: &Image, add: &mut Sink) -> Result<(), ErrorCode> {
     let icc = image.icc();
     if !icc.is_empty() {
         let bytes = write_part(|w| {
@@ -147,45 +147,45 @@ fn write_color(image: &Image, add: &mut Sink) -> Result<(), avifResult> {
     write_aspect_ratio(image, add)
 }
 
-fn write_aspect_ratio(image: &Image, add: &mut Sink) -> Result<(), avifResult> {
+fn write_aspect_ratio(image: &Image, add: &mut Sink) -> Result<(), ErrorCode> {
     let Some(pasp) = image.transforms.pixel_aspect_ratio else {
         return Ok(());
     };
     let bytes = write_part(|w| {
         w.write_box(b"pasp", |w| {
-            w.write_u32(pasp.hSpacing)?;
-            w.write_u32(pasp.vSpacing)
+            w.write_u32(pasp.h_spacing)?;
+            w.write_u32(pasp.v_spacing)
         })
     });
     descriptive(add, bytes)
 }
 
-fn write_light_level(image: &Image, add: &mut Sink) -> Result<(), avifResult> {
+fn write_light_level(image: &Image, add: &mut Sink) -> Result<(), ErrorCode> {
     let clli = image.content_light_level;
-    if clli.maxCLL == 0 && clli.maxPALL == 0 {
+    if clli.max_cll == 0 && clli.max_pall == 0 {
         return Ok(());
     }
     let bytes = write_part(|w| {
         w.write_box(b"clli", |w| {
-            w.write_u16(clli.maxCLL)?;
-            w.write_u16(clli.maxPALL)
+            w.write_u16(clli.max_cll)?;
+            w.write_u16(clli.max_pall)
         })
     });
     descriptive(add, bytes)
 }
 
-fn write_transforms(image: &Image, add: &mut Sink) -> Result<(), avifResult> {
+fn write_transforms(image: &Image, add: &mut Sink) -> Result<(), ErrorCode> {
     let transforms = image.transforms;
     if let Some(clap) = transforms.clean_aperture {
         let values = [
-            clap.widthN,
-            clap.widthD,
-            clap.heightN,
-            clap.heightD,
-            clap.horizOffN,
-            clap.horizOffD,
-            clap.vertOffN,
-            clap.vertOffD,
+            clap.width_n,
+            clap.width_d,
+            clap.height_n,
+            clap.height_d,
+            clap.horiz_off_n,
+            clap.horiz_off_d,
+            clap.vert_off_n,
+            clap.vert_off_d,
         ];
         let bytes = write_part(|w| {
             w.write_box(b"clap", |w| {
@@ -208,7 +208,7 @@ fn write_transforms(image: &Image, add: &mut Sink) -> Result<(), avifResult> {
     Ok(())
 }
 
-fn spatial_extents(width: u32, height: u32) -> Result<Vec<u8>, avifResult> {
+fn spatial_extents(width: u32, height: u32) -> Result<Vec<u8>, ErrorCode> {
     write_part(|w| {
         w.write_full_box(b"ispe", (0, 0), |w| {
             w.write_u32(width)?;
@@ -217,7 +217,7 @@ fn spatial_extents(width: u32, height: u32) -> Result<Vec<u8>, avifResult> {
     })
 }
 
-fn pixel_information(channel_count: u8, depth: u8) -> Result<Vec<u8>, avifResult> {
+fn pixel_information(channel_count: u8, depth: u8) -> Result<Vec<u8>, ErrorCode> {
     write_part(|w| {
         w.write_full_box(b"pixi", (0, 0), |w| {
             w.write_u8(channel_count)?;
@@ -226,31 +226,31 @@ fn pixel_information(channel_count: u8, depth: u8) -> Result<Vec<u8>, avifResult
     })
 }
 
-fn colour_code_points(color: &Nclx) -> Result<Vec<u8>, avifResult> {
+fn colour_code_points(color: &Nclx) -> Result<Vec<u8>, ErrorCode> {
     write_part(|w| {
         w.write_box(b"colr", |w| {
             w.write(b"nclx")?;
-            w.write_u16(color.primaries)?;
-            w.write_u16(color.transfer)?;
-            w.write_u16(color.matrix)?;
-            w.write_bits((color.range == AVIF_RANGE_FULL).into(), 1)?;
+            w.write_u16(color.primaries.0)?;
+            w.write_u16(color.transfer.0)?;
+            w.write_u16(color.matrix.0)?;
+            w.write_bits((color.range == YuvRange::Full).into(), 1)?;
             w.write_bits(0, 7)
         })
     })
 }
 
 /// The type of an image with alpha. In a track, the box has another type.
-pub(crate) fn auxiliary_type(box_type: &[u8; 4]) -> Result<Vec<u8>, avifResult> {
+pub(crate) fn auxiliary_type(box_type: &[u8; 4]) -> Result<Vec<u8>, ErrorCode> {
     write_part(|w| {
         w.write_full_box(box_type, (0, 0), |w| {
-            w.write(AVIF_URN_ALPHA0.to_bytes_with_nul())
+            w.write(URN_ALPHA0.to_bytes_with_nul())
         })
     })
 }
 
 /// The sizes of all layers but the last one.
-fn layer_sizes(image: &CodedImage) -> Result<Vec<u8>, avifResult> {
-    let mut sizes = [0; AVIF_MAX_AV1_LAYER_COUNT as usize - 1];
+fn layer_sizes(image: &CodedImage) -> Result<Vec<u8>, ErrorCode> {
+    let mut sizes = [0; MAX_AV1_LAYER_COUNT as usize - 1];
     let samples = image.samples.iter().take(image.extra_layer_count as usize);
     for (size, sample) in sizes.iter_mut().zip(samples) {
         *size = sample.data.len() as u32;
@@ -273,20 +273,20 @@ fn layer_sizes(image: &CodedImage) -> Result<Vec<u8>, avifResult> {
 // AV1 Codec ISO Media File Format Binding v1.2.0, Section 2.3.3. The AV1 Image File Format
 // says that there is no need for OBUs in the box.
 pub(crate) fn codec_configuration(
-    configuration: &avifCodecConfigurationBox,
-) -> Result<Vec<u8>, avifResult> {
+    configuration: &CodecConfiguration,
+) -> Result<Vec<u8>, ErrorCode> {
     let fields = [
         (1, 1), // marker
         (1, 7), // version
-        (configuration.seqProfile, 3),
-        (configuration.seqLevelIdx0, 5),
-        (configuration.seqTier0, 1),
-        (configuration.highBitdepth, 1),
-        (configuration.twelveBit, 1),
+        (configuration.seq_profile, 3),
+        (configuration.seq_level_idx_0, 5),
+        (configuration.seq_tier_0, 1),
+        (configuration.high_bitdepth, 1),
+        (configuration.twelve_bit, 1),
         (configuration.monochrome, 1),
-        (configuration.chromaSubsamplingX, 1),
-        (configuration.chromaSubsamplingY, 1),
-        (configuration.chromaSamplePosition, 2),
+        (configuration.chroma_subsampling_x, 1),
+        (configuration.chroma_subsampling_y, 1),
+        (configuration.chroma_sample_position, 2),
         (0, 3), // reserved
         (0, 1), // initial_presentation_delay_present
         (0, 4), // reserved

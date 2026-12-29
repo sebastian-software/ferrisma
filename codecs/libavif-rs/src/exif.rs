@@ -8,8 +8,8 @@
 #![forbid(unsafe_code)]
 #![warn(nonstandard_style, unused, clippy::all)]
 
+use crate::boxes::{Mirror, Rotation};
 use crate::image::Transforms;
-use crate::types::*;
 
 const TIFF_HEADER_BE: [u8; 4] = *b"MM\0\x2a";
 const TIFF_HEADER_LE: [u8; 4] = *b"II\x2a\0";
@@ -119,8 +119,8 @@ pub(crate) fn set_orientation(transforms: &mut Transforms, orientation: Option<u
         // section 4.6.8.A, and its default is 1.
         _ => (None, None),
     };
-    transforms.rotation = angle.map(|angle| avifImageRotation { angle });
-    transforms.mirror = axis.map(|axis| avifImageMirror { axis });
+    transforms.rotation = angle.map(|angle| Rotation { angle });
+    transforms.mirror = axis.map(|axis| Mirror { axis });
 }
 
 #[cfg(test)]

@@ -8,9 +8,9 @@
 #![forbid(unsafe_code)]
 #![warn(nonstandard_style, unused, clippy::all)]
 
+use crate::avif::ErrorCode;
 use crate::plane::{SampleType, SamplesMut};
 use crate::rgb::{RgbFormat, RgbMut};
-use crate::types::*;
 use crate::utils::round_half_up;
 
 /// What happens to colors that have an alpha value.
@@ -77,12 +77,12 @@ impl AlphaChange {
     }
 
     /// Changes all pixels. They must have alpha.
-    pub fn apply_to_image(self, rgb: RgbMut) -> Result<(), avifResult> {
+    pub fn apply_to_image(self, rgb: RgbMut) -> Result<(), ErrorCode> {
         let header = rgb.header;
         if !header.format.has_alpha() {
             return Err(match self {
-                Self::Multiply => AVIF_RESULT_INVALID_ARGUMENT,
-                Self::Unmultiply => AVIF_RESULT_REFORMAT_FAILED,
+                Self::Multiply => ErrorCode::InvalidArgument,
+                Self::Unmultiply => ErrorCode::ReformatFailed,
             });
         }
         let (format, max) = (header.format, header.max_value());

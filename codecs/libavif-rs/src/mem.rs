@@ -4,9 +4,11 @@
 // Ported from upstream/libavif/src/mem.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+#![warn(nonstandard_style, unused, unsafe_op_in_unsafe_fn, clippy::all)]
+
 use std::alloc::{alloc, alloc_zeroed, Layout};
 
-use crate::types::{avifResult, AVIF_RESULT_OUT_OF_MEMORY};
+use crate::avif::ErrorCode;
 
 /// A type of samples.
 ///
@@ -22,8 +24,8 @@ unsafe impl Sample for u16 {}
 
 /// A vector of zeros. For a large one, this is faster than to store them, because new pages of
 /// the system are already zero.
-pub(crate) fn zeroed_vec<T: Sample>(len: usize) -> Result<Vec<T>, avifResult> {
-    let layout = Layout::array::<T>(len).map_err(|_| AVIF_RESULT_OUT_OF_MEMORY)?;
+pub(crate) fn zeroed_vec<T: Sample>(len: usize) -> Result<Vec<T>, ErrorCode> {
+    let layout = Layout::array::<T>(len).map_err(|_| ErrorCode::OutOfMemory)?;
     if layout.size() == 0 {
         return Ok(Vec::new());
     }
@@ -32,7 +34,7 @@ pub(crate) fn zeroed_vec<T: Sample>(len: usize) -> Result<Vec<T>, avifResult> {
     unsafe {
         let memory = alloc_zeroed(layout).cast::<T>();
         if memory.is_null() {
-            return Err(AVIF_RESULT_OUT_OF_MEMORY);
+            return Err(ErrorCode::OutOfMemory);
         }
         Ok(Vec::from_raw_parts(memory, len, len))
     }

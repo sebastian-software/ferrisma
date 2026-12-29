@@ -8,20 +8,74 @@
 //! Only this module changes the size, the depth and the format of an [`Image`], so its planes
 //! always match them.
 
-#![warn(nonstandard_style, unused, unsafe_op_in_unsafe_fn, clippy::all)]
+#![warn(
+    nonstandard_style,
+    unused,
+    missing_docs,
+    unsafe_op_in_unsafe_fn,
+    clippy::all
+)]
 
 use core::ops::Deref;
 
-use crate::boxes::{copy_bytes, Nclx, Properties};
+use crate::avif::ErrorCode;
+use crate::boxes::{
+    copy_bytes, CleanAperture, ContentLightLevelInfo, Mirror, Nclx, PixelAspectRatio, Properties,
+    Rotation,
+};
 use crate::codec::{CodecImage, CodecPlane};
+use crate::colr::{ColorPrimaries, MatrixCoefficients, TransferCharacteristics, YuvRange};
 use crate::exif;
 use crate::mem::zeroed_vec;
-use crate::plane::{Channel, Plane, SamplesMut};
-use crate::types::*;
+use crate::plane::{Channel, Plane, Planes, SamplesMut};
 use crate::utils::vec_with_capacity;
 
-const INVALID: avifResult = AVIF_RESULT_INVALID_ARGUMENT;
-const INTERNAL_ERROR: avifResult = AVIF_RESULT_INTERNAL_ERROR;
+const INVALID: ErrorCode = ErrorCode::InvalidArgument;
+const INTERNAL_ERROR: ErrorCode = ErrorCode::InternalError;
+
+/// YUV chroma subsampling format (`avifPixelFormat`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PixelFormat {
+    /// No YUV planes (`AVIF_PIXEL_FORMAT_NONE`).
+    None,
+    /// 4:4:4 full chroma resolution (`AVIF_PIXEL_FORMAT_YUV444`).
+    Yuv444,
+    /// 4:2:2 horizontal half chroma (`AVIF_PIXEL_FORMAT_YUV422`).
+    Yuv422,
+    /// 4:2:0 horizontal and vertical half chroma (`AVIF_PIXEL_FORMAT_YUV420`).
+    Yuv420,
+    /// 4:0:0 monochrome luma only (`AVIF_PIXEL_FORMAT_YUV400`).
+    Yuv400,
+}
+
+/// Chroma sample siting (`avifChromaSamplePosition`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum ChromaSamplePosition {
+    /// Unknown (`AVIF_CHROMA_SAMPLE_POSITION_UNKNOWN`).
+    Unknown = 0,
+    /// Vertical / MPEG-2 (`AVIF_CHROMA_SAMPLE_POSITION_VERTICAL`).
+    Vertical = 1,
+    /// Colocated (`AVIF_CHROMA_SAMPLE_POSITION_COLOCATED`).
+    Colocated = 2,
+    /// Reserved (`AVIF_CHROMA_SAMPLE_POSITION_RESERVED`).
+    Reserved = 3,
+}
+
+impl ChromaSamplePosition {
+    pub(crate) fn from_code(code: u32) -> Self {
+        match code {
+            1 => Self::Vertical,
+            2 => Self::Colocated,
+            3 => Self::Reserved,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub(crate) const fn to_code(self) -> u8 {
+        self as u8
+    }
+}
 
 /// What is needed to interpret the samples of an image.
 #[derive(Clone, Copy)]
@@ -29,8 +83,8 @@ pub(crate) struct Header {
     pub width: u32,
     pub height: u32,
     pub depth: u32,
-    pub format: avifPixelFormat,
-    pub chroma_sample_position: avifChromaSamplePosition,
+    pub format: PixelFormat,
+    pub chroma_sample_position: ChromaSamplePosition,
     /// Whether the color values are already multiplied with alpha
     pub is_premultiplied: bool,
     pub color: Nclx,
@@ -39,10 +93,10 @@ pub(crate) struct Header {
 /// The properties that tell a reader how to show the samples.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Transforms {
-    pub pixel_aspect_ratio: Option<avifPixelAspectRatioBox>,
-    pub clean_aperture: Option<avifCleanApertureBox>,
-    pub rotation: Option<avifImageRotation>,
-    pub mirror: Option<avifImageMirror>,
+    pub pixel_aspect_ratio: Option<PixelAspectRatio>,
+    pub clean_aperture: Option<CleanAperture>,
+    pub rotation: Option<Rotation>,
+    pub mirror: Option<Mirror>,
 }
 
 /// All samples have values.
@@ -58,7 +112,7 @@ enum PlaneBuffer {
 pub(crate) struct Image {
     /// Private, because the planes must match it.
     header: Header,
-    pub content_light_level: avifContentLightLevelInformationBox,
+    pub content_light_level: ContentLightLevelInfo,
     pub transforms: Transforms,
     icc: Vec<u8>,
     exif: Vec<u8>,
@@ -83,8 +137,8 @@ impl Header {
     /// The binary logarithm of how many columns and rows share a chroma sample.
     pub fn chroma_shift(&self) -> (u32, u32) {
         match self.format {
-            AVIF_PIXEL_FORMAT_YUV422 => (1, 0),
-            AVIF_PIXEL_FORMAT_YUV420 | AVIF_PIXEL_FORMAT_YUV400 => (1, 1),
+            PixelFormat::Yuv422 => (1, 0),
+            PixelFormat::Yuv420 | PixelFormat::Yuv400 => (1, 1),
             _ => (0, 0),
         }
     }
@@ -94,7 +148,7 @@ impl Header {
         if !channel.is_chroma() {
             return self.size();
         }
-        if self.format == AVIF_PIXEL_FORMAT_YUV400 {
+        if self.format == PixelFormat::Yuv400 {
             return (0, 0);
         }
         let (shift_x, shift_y) = self.chroma_shift();
@@ -122,7 +176,7 @@ unsafe impl Send for PlaneBuffer {}
 
 impl PlaneBuffer {
     /// Samples that are zero.
-    fn zeroed((width, height): (u32, u32), sample_bytes: usize) -> Result<Self, avifResult> {
+    fn zeroed((width, height): (u32, u32), sample_bytes: usize) -> Result<Self, ErrorCode> {
         // `Image::allocate_planes` has checked the size.
         let len = width as usize * height as usize;
         Ok(match sample_bytes {
@@ -131,11 +185,11 @@ impl PlaneBuffer {
         })
     }
 
-    fn copy(plane: &Plane) -> Result<Self, avifResult> {
+    fn copy(plane: &Plane) -> Result<Self, ErrorCode> {
         fn copy<'a, T: Copy + 'a>(
             plane: &Plane,
             row: impl Fn(u32) -> Option<&'a [T]>,
-        ) -> Result<Vec<T>, avifResult> {
+        ) -> Result<Vec<T>, ErrorCode> {
             let mut samples = vec_with_capacity(plane.width() as usize * plane.height() as usize)?;
             for y in 0..plane.height() {
                 samples.extend_from_slice(row(y).ok_or(INTERNAL_ERROR)?);
@@ -169,7 +223,7 @@ impl Deref for Image {
 
 impl Default for Image {
     fn default() -> Self {
-        Self::new(0, 0, 0, AVIF_PIXEL_FORMAT_NONE)
+        Self::new(0, 0, 0, PixelFormat::None)
     }
 }
 
@@ -178,10 +232,7 @@ impl From<Header> for Image {
     fn from(header: Header) -> Self {
         Self {
             header,
-            content_light_level: avifContentLightLevelInformationBox {
-                maxCLL: 0,
-                maxPALL: 0,
-            },
+            content_light_level: ContentLightLevelInfo::default(),
             transforms: Transforms::default(),
             icc: Vec::new(),
             exif: Vec::new(),
@@ -193,25 +244,25 @@ impl From<Header> for Image {
 
 impl Image {
     /// An image without planes.
-    pub fn new(width: u32, height: u32, depth: u32, format: avifPixelFormat) -> Self {
+    pub fn new(width: u32, height: u32, depth: u32, format: PixelFormat) -> Self {
         Self::from(Header {
             width,
             height,
             depth,
             format,
-            chroma_sample_position: AVIF_CHROMA_SAMPLE_POSITION_UNKNOWN,
+            chroma_sample_position: ChromaSamplePosition::Unknown,
             is_premultiplied: false,
             color: Nclx {
-                primaries: AVIF_COLOR_PRIMARIES_UNSPECIFIED,
-                transfer: AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED,
-                matrix: AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED,
-                range: AVIF_RANGE_FULL,
+                primaries: ColorPrimaries::UNSPECIFIED,
+                transfer: TransferCharacteristics::UNSPECIFIED,
+                matrix: MatrixCoefficients::UNSPECIFIED,
+                range: YuvRange::Full,
             },
         })
     }
 
     /// A copy without planes.
-    pub fn copy_metadata(&self) -> Result<Self, avifResult> {
+    pub fn copy_metadata(&self) -> Result<Self, ErrorCode> {
         Ok(Self {
             content_light_level: self.content_light_level,
             transforms: self.transforms,
@@ -223,7 +274,7 @@ impl Image {
     }
 
     /// A copy with the selected planes, as far as this image has them. They belong to the copy.
-    pub fn copy(&self, planes: avifPlanesFlags) -> Result<Self, avifResult> {
+    pub fn copy(&self, planes: Planes) -> Result<Self, ErrorCode> {
         let mut copy = self.copy_metadata()?;
         for channel in Channel::ALL {
             if channel.is_in(planes) {
@@ -238,7 +289,7 @@ impl Image {
     /// Changes the size and the depth. This frees planes that have others.
     pub fn set_layout(&mut self, width: u32, height: u32, depth: u32) {
         if (self.width, self.height, self.depth) != (width, height, depth) {
-            self.free_planes(AVIF_PLANES_ALL);
+            self.free_planes(Planes::ALL);
             self.header.width = width;
             self.header.height = height;
             self.header.depth = depth;
@@ -246,9 +297,9 @@ impl Image {
     }
 
     /// Changes the format. This frees planes that have another one.
-    pub fn set_format(&mut self, format: avifPixelFormat) {
+    pub fn set_format(&mut self, format: PixelFormat) {
         if self.format != format {
-            self.free_planes(AVIF_PLANES_YUV);
+            self.free_planes(Planes::YUV);
             self.header.format = format;
         }
     }
@@ -257,7 +308,7 @@ impl Image {
         self.header.color = color;
     }
 
-    pub fn set_chroma_sample_position(&mut self, position: avifChromaSamplePosition) {
+    pub fn set_chroma_sample_position(&mut self, position: ChromaSamplePosition) {
         self.header.chroma_sample_position = position;
     }
 
@@ -291,12 +342,12 @@ impl Image {
         &self.xmp
     }
 
-    pub fn set_icc(&mut self, profile: &[u8]) -> Result<(), avifResult> {
+    pub fn set_icc(&mut self, profile: &[u8]) -> Result<(), ErrorCode> {
         self.icc = copy_bytes(profile)?;
         Ok(())
     }
 
-    pub fn set_exif(&mut self, payload: &[u8]) -> Result<(), avifResult> {
+    pub fn set_exif(&mut self, payload: &[u8]) -> Result<(), ErrorCode> {
         self.exif = copy_bytes(payload)?;
         Ok(())
     }
@@ -309,7 +360,7 @@ impl Image {
         }
     }
 
-    pub fn set_xmp(&mut self, payload: &[u8]) -> Result<(), avifResult> {
+    pub fn set_xmp(&mut self, payload: &[u8]) -> Result<(), ErrorCode> {
         self.xmp = copy_bytes(payload)?;
         Ok(())
     }
@@ -372,7 +423,7 @@ impl Image {
 
     /// Adds planes that are not there yet. Their samples are zero. After an error, the image
     /// is as before.
-    pub fn allocate_planes(&mut self, planes: avifPlanesFlags) -> Result<(), avifResult> {
+    pub fn allocate_planes(&mut self, planes: Planes) -> Result<(), ErrorCode> {
         let sample_bytes = self.sample_bytes();
         let row_bytes = self.width.checked_mul(sample_bytes as u32).ok_or(INVALID)?;
         if row_bytes == 0 || self.height == 0 || self.depth == 0 || self.depth > 16 {
@@ -383,11 +434,10 @@ impl Image {
         let mut new = [const { None }; 4];
         for channel in Channel::ALL {
             let is_in_format = match channel {
-                Channel::Y => self.format != AVIF_PIXEL_FORMAT_NONE,
-                Channel::U | Channel::V => !matches!(
-                    self.format,
-                    AVIF_PIXEL_FORMAT_NONE | AVIF_PIXEL_FORMAT_YUV400
-                ),
+                Channel::Y => self.format != PixelFormat::None,
+                Channel::U | Channel::V => {
+                    !matches!(self.format, PixelFormat::None | PixelFormat::Yuv400)
+                }
                 Channel::A => true,
             };
             if channel.is_in(planes) && is_in_format && !self.has_plane(channel) {
@@ -407,9 +457,9 @@ impl Image {
     /// an error, the new planes are gone.
     pub fn write_planes(
         &mut self,
-        planes: avifPlanesFlags,
-        write: impl FnOnce(&Header, &mut [Option<SamplesMut>; 4]) -> Result<(), avifResult>,
-    ) -> Result<(), avifResult> {
+        planes: Planes,
+        write: impl FnOnce(&Header, &mut [Option<SamplesMut>; 4]) -> Result<(), ErrorCode>,
+    ) -> Result<(), ErrorCode> {
         let was_there = Channel::ALL.map(|channel| self.has_plane(channel));
         self.allocate_planes(planes)?;
         let header = self.header;
@@ -422,7 +472,7 @@ impl Image {
         })
     }
 
-    pub fn free_planes(&mut self, planes: avifPlanesFlags) {
+    pub fn free_planes(&mut self, planes: Planes) {
         for channel in Channel::ALL {
             if channel.is_in(planes) {
                 self.planes[channel as usize] = None;
@@ -438,9 +488,9 @@ impl Image {
 
     /// Takes planes from another image, together with its layout. For planes with color,
     /// this includes the format.
-    pub fn steal_planes(&mut self, source: &mut Self, planes: avifPlanesFlags) {
+    pub fn steal_planes(&mut self, source: &mut Self, planes: Planes) {
         self.set_layout(source.width, source.height, source.depth);
-        if planes & AVIF_PLANES_YUV != 0 {
+        if planes.contains(Planes::YUV) {
             self.set_format(source.format);
         }
         for channel in Channel::ALL {
@@ -462,7 +512,7 @@ impl Image {
     pub unsafe fn set_codec_planes(&mut self, decoded: &CodecImage, is_alpha: bool) {
         let CodecImage { header, planes } = decoded;
         self.set_layout(header.width, header.height, header.depth);
-        self.free_planes(AVIF_PLANES_ALL);
+        self.free_planes(Planes::ALL);
         if is_alpha {
             self.planes[Channel::A as usize] = planes[0].map(PlaneBuffer::Codec);
             return;
@@ -483,14 +533,14 @@ impl Image {
         source: &Self,
         x: u32,
         y: u32,
-        planes: avifPlanesFlags,
-    ) -> Result<(), avifResult> {
-        let is_monochrome = self.format == AVIF_PIXEL_FORMAT_YUV400;
+        planes: Planes,
+    ) -> Result<(), ErrorCode> {
+        let is_monochrome = self.format == PixelFormat::Yuv400;
         let channels: &[Channel] = match planes {
-            AVIF_PLANES_A => &[Channel::A],
-            AVIF_PLANES_YUV if source.format != self.format => return Err(INTERNAL_ERROR),
-            AVIF_PLANES_YUV if is_monochrome => &[Channel::Y],
-            AVIF_PLANES_YUV => &[Channel::Y, Channel::U, Channel::V],
+            Planes::ALPHA => &[Channel::A],
+            Planes::YUV if source.format != self.format => return Err(INTERNAL_ERROR),
+            Planes::YUV if is_monochrome => &[Channel::Y],
+            Planes::YUV => &[Channel::Y, Channel::U, Channel::V],
             _ => return Err(INTERNAL_ERROR),
         };
         if source.depth != self.depth {
@@ -545,10 +595,10 @@ impl Image {
     }
 
     /// Replaces an alpha plane of a codec that has the limited range.
-    pub fn expand_alpha_range(&mut self) -> Result<(), avifResult> {
+    pub fn expand_alpha_range(&mut self) -> Result<(), ErrorCode> {
         match self.planes[Channel::A as usize] {
             Some(PlaneBuffer::Codec(_)) => {}
-            Some(_) => return Err(AVIF_RESULT_NOT_IMPLEMENTED),
+            Some(_) => return Err(ErrorCode::NotImplemented),
             None => return Err(INTERNAL_ERROR),
         }
         let limited = self.plane(Channel::A).ok_or(INTERNAL_ERROR)?;
@@ -589,12 +639,12 @@ fn limited_to_full(depth: u32, value: u16) -> u16 {
 mod tests {
     use super::*;
 
-    const YUV420: avifPixelFormat = AVIF_PIXEL_FORMAT_YUV420;
+    const YUV420: PixelFormat = PixelFormat::Yuv420;
 
     /// An image with different samples.
-    fn image(width: u32, height: u32, depth: u32, format: avifPixelFormat, first: u16) -> Image {
+    fn image(width: u32, height: u32, depth: u32, format: PixelFormat, first: u16) -> Image {
         let mut image = Image::new(width, height, depth, format);
-        image.allocate_planes(AVIF_PLANES_ALL).unwrap();
+        image.allocate_planes(Planes::ALL).unwrap();
         for (channel, plane) in (0..).zip(image.samples_mut()) {
             let value = |index: usize| first + 50 * channel + index as u16;
             match plane {
@@ -633,18 +683,18 @@ mod tests {
     #[test]
     fn planes_have_the_size_that_the_format_says() {
         for (format, chroma) in [
-            (AVIF_PIXEL_FORMAT_YUV444, (5, 3)),
-            (AVIF_PIXEL_FORMAT_YUV422, (3, 3)),
-            (AVIF_PIXEL_FORMAT_YUV420, (3, 2)),
-            (AVIF_PIXEL_FORMAT_YUV400, (0, 0)),
+            (PixelFormat::Yuv444, (5, 3)),
+            (PixelFormat::Yuv422, (3, 3)),
+            (PixelFormat::Yuv420, (3, 2)),
+            (PixelFormat::Yuv400, (0, 0)),
         ] {
             let mut image = Image::new(5, 3, 10, format);
             assert!(!Channel::ALL
                 .into_iter()
                 .any(|channel| image.has_plane(channel)));
-            image.allocate_planes(AVIF_PLANES_YUV).unwrap();
+            image.allocate_planes(Planes::YUV).unwrap();
             assert!(image.has_plane(Channel::Y) && !image.has_plane(Channel::A));
-            image.allocate_planes(AVIF_PLANES_A).unwrap();
+            image.allocate_planes(Planes::ALPHA).unwrap();
             for channel in Channel::ALL {
                 let expected = if channel.is_chroma() { chroma } else { (5, 3) };
                 assert_eq!(image.plane_size(channel), expected);
@@ -653,8 +703,8 @@ mod tests {
                 assert_eq!(image.row_bytes(channel), 2 * expected.0);
             }
         }
-        let mut image = Image::new(5, 3, 8, AVIF_PIXEL_FORMAT_NONE);
-        image.allocate_planes(AVIF_PLANES_ALL).unwrap();
+        let mut image = Image::new(5, 3, 8, PixelFormat::None);
+        image.allocate_planes(Planes::ALL).unwrap();
         assert!(!image.has_plane(Channel::Y) && image.has_plane(Channel::A));
     }
 
@@ -669,7 +719,7 @@ mod tests {
             (u32::MAX, u32::MAX, 8),
         ] {
             let mut image = Image::new(width, height, depth, YUV420);
-            assert_eq!(image.allocate_planes(AVIF_PLANES_ALL), Err(INVALID));
+            assert_eq!(image.allocate_planes(Planes::ALL), Err(INVALID));
             assert!(!image.has_plane(Channel::Y));
         }
     }
@@ -680,7 +730,7 @@ mod tests {
         image.set_layout(4, 4, 8);
         image.set_format(YUV420);
         assert!(image.has_plane(Channel::Y));
-        image.set_format(AVIF_PIXEL_FORMAT_YUV444);
+        image.set_format(PixelFormat::Yuv444);
         assert!(!image.has_plane(Channel::Y) && image.has_plane(Channel::A));
         image.set_layout(4, 4, 10);
         assert!(!image.has_plane(Channel::A));
@@ -690,9 +740,9 @@ mod tests {
     fn a_tile_is_cut_at_the_edges() {
         for depth in [8, 10] {
             let mut target = Image::new(5, 3, depth, YUV420);
-            target.allocate_planes(AVIF_PLANES_ALL).unwrap();
+            target.allocate_planes(Planes::ALL).unwrap();
             let tile = image(4, 2, depth, YUV420, 1);
-            for planes in [AVIF_PLANES_YUV, AVIF_PLANES_A] {
+            for planes in [Planes::YUV, Planes::ALPHA] {
                 target.copy_from(&tile, 4, 2, planes).unwrap();
             }
             let first = if depth == 8 { 0 } else { 0x100 };
@@ -703,7 +753,7 @@ mod tests {
             assert_eq!(samples(&target, Channel::A), expected);
             assert_eq!(samples(&target, Channel::V), [0, 0, 0, 0, 0, first + 101]);
 
-            target.copy_from(&tile, 0, 0, AVIF_PLANES_YUV).unwrap();
+            target.copy_from(&tile, 0, 0, Planes::YUV).unwrap();
             assert_eq!(
                 samples(&target, Channel::Y)[5..9],
                 [5, 6, 7, 8].map(|v| first + v)
@@ -714,7 +764,7 @@ mod tests {
     #[test]
     fn a_tile_must_match_the_image() {
         let mut target = image(4, 4, 8, YUV420, 0);
-        let mut copy = |tile: &Image, x, y| target.copy_from(tile, x, y, AVIF_PLANES_YUV);
+        let mut copy = |tile: &Image, x, y| target.copy_from(tile, x, y, Planes::YUV);
         let tile = image(2, 2, 8, YUV420, 1);
         assert_eq!(copy(&tile, 2, 2), Ok(()));
         // This is directly after the last column.
@@ -727,12 +777,12 @@ mod tests {
         }
         for tile in [
             image(2, 2, 10, YUV420, 1),
-            image(2, 2, 8, AVIF_PIXEL_FORMAT_YUV444, 1),
+            image(2, 2, 8, PixelFormat::Yuv444, 1),
             Image::new(2, 2, 8, YUV420),
         ] {
             assert_eq!(copy(&tile, 0, 0), Err(INTERNAL_ERROR));
         }
-        let all = target.copy_from(&tile, 0, 0, AVIF_PLANES_ALL);
+        let all = target.copy_from(&tile, 0, 0, Planes::ALL);
         assert_eq!(all, Err(INTERNAL_ERROR));
         // The errors did not change any samples.
         let luma = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 1, 2, 12, 13, 3, 4];
@@ -755,7 +805,7 @@ mod tests {
             row_bytes: 8,
         };
         let decoded = CodecImage {
-            header: *Image::new(3, 2, 10, AVIF_PIXEL_FORMAT_YUV400),
+            header: *Image::new(3, 2, 10, PixelFormat::Yuv400),
             planes: [Some(plane), None, None],
         };
         let mut image = Image::default();
@@ -767,18 +817,18 @@ mod tests {
         assert!(!image.is_opaque());
         let limited = [0, 64, 502, 940, 1023, 65];
         assert_eq!(samples(&image, Channel::A), limited);
-        let copy = image.copy(AVIF_PLANES_ALL).unwrap();
+        let copy = image.copy(Planes::ALL).unwrap();
         assert_eq!(copy.row_bytes(Channel::A), 6);
         assert_eq!(samples(&copy, Channel::A), limited);
 
         let mut other = Image::default();
-        other.steal_planes(&mut image, AVIF_PLANES_A);
+        other.steal_planes(&mut image, Planes::ALPHA);
         assert!(!image.has_plane(Channel::A));
         other.expand_alpha_range().unwrap();
         assert!(other.samples_mut()[3].is_some());
         assert_eq!(samples(&other, Channel::A), [0, 0, 512, 1023, 1023, 1]);
         let again = other.expand_alpha_range();
-        assert_eq!(again, Err(AVIF_RESULT_NOT_IMPLEMENTED));
+        assert_eq!(again, Err(ErrorCode::NotImplemented));
         assert_eq!(image.expand_alpha_range(), Err(INTERNAL_ERROR));
     }
 
@@ -787,7 +837,7 @@ mod tests {
         for depth in [8, 10, 12] {
             let mut image = Image::new(3, 2, depth, YUV420);
             assert!(image.is_opaque());
-            image.allocate_planes(AVIF_PLANES_A).unwrap();
+            image.allocate_planes(Planes::ALPHA).unwrap();
             assert!(!image.is_opaque());
             let mut fill = |last: u16| {
                 let max = (1 << depth) - 1;
@@ -812,9 +862,9 @@ mod tests {
     #[test]
     fn new_planes_are_gone_after_an_error() {
         let mut image = Image::new(2, 2, 8, YUV420);
-        image.allocate_planes(AVIF_PLANES_A).unwrap();
+        image.allocate_planes(Planes::ALPHA).unwrap();
         let mut write = |result| {
-            let result = image.write_planes(AVIF_PLANES_ALL, |header, planes| {
+            let result = image.write_planes(Planes::ALL, |header, planes| {
                 assert_eq!((header.size(), header.format), ((2, 2), YUV420));
                 let Some(SamplesMut::U8(luma)) = &mut planes[0] else {
                     unreachable!()

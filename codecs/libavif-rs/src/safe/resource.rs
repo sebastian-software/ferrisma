@@ -4,15 +4,16 @@
 //! does not refuse a file that is good.
 
 use super::Resource;
+use crate::avif::ErrorCode;
 use crate::decoder::Decoder;
-use crate::types::*;
+use crate::tiles::ItemCategory;
 
-/// The resource that a decoder lacked, directly after it returned `result`.
-pub(super) fn missing_for_decoding(decoder: &Decoder, result: avifResult) -> Option<Resource> {
-    let category = match result {
-        AVIF_RESULT_OUT_OF_MEMORY => return Some(Resource::Memory),
-        AVIF_RESULT_DECODE_COLOR_FAILED => AVIF_ITEM_COLOR,
-        AVIF_RESULT_DECODE_ALPHA_FAILED => AVIF_ITEM_ALPHA,
+/// The resource that a decoder lacked, directly after it returned `code`.
+pub(super) fn missing_for_decoding(decoder: &Decoder, code: ErrorCode) -> Option<Resource> {
+    let category = match code {
+        ErrorCode::OutOfMemory => return Some(Resource::Memory),
+        ErrorCode::DecodeColorFailed => ItemCategory::Color,
+        ErrorCode::DecodeAlphaFailed => ItemCategory::Alpha,
         _ => return None,
     };
     let message = decoder.diag.message().unwrap_or_default();
@@ -43,7 +44,7 @@ mod tests {
     /// A decoder that has a [`Failing`] codec for the first tile of a category.
     fn decoder(
         file: &'static [u8],
-        category: avifItemCategory,
+        category: ItemCategory,
         resource: Option<Resource>,
     ) -> Decoder<'static> {
         let mut decoder = Decoder::new().unwrap();
@@ -58,14 +59,14 @@ mod tests {
     #[test]
     fn a_codec_can_lack_memory_or_threads() {
         for resource in [Some(Resource::Memory), Some(Resource::Threads), None] {
-            for (file, category, result) in [
-                (COLOR, AVIF_ITEM_COLOR, AVIF_RESULT_DECODE_COLOR_FAILED),
-                (ALPHA, AVIF_ITEM_ALPHA, AVIF_RESULT_DECODE_ALPHA_FAILED),
+            for (file, category, code) in [
+                (COLOR, ItemCategory::Color, ErrorCode::DecodeColorFailed),
+                (ALPHA, ItemCategory::Alpha, ErrorCode::DecodeAlphaFailed),
             ] {
                 let decoder = decoder(file, category, resource);
-                assert_eq!(missing_for_decoding(&decoder.inner, result), resource);
-                for result in [AVIF_RESULT_BMFF_PARSE_FAILED, AVIF_RESULT_TRUNCATED_DATA] {
-                    assert_eq!(missing_for_decoding(&decoder.inner, result), None);
+                assert_eq!(missing_for_decoding(&decoder.inner, code), resource);
+                for code in [ErrorCode::BmffParseFailed, ErrorCode::TruncatedData] {
+                    assert_eq!(missing_for_decoding(&decoder.inner, code), None);
                 }
             }
         }
@@ -73,15 +74,15 @@ mod tests {
 
     #[test]
     fn the_error_of_a_decoder_has_the_missing_resource() {
-        let mut decoder = decoder(COLOR, AVIF_ITEM_COLOR, Some(Resource::Threads));
+        let mut decoder = decoder(COLOR, ItemCategory::Color, Some(Resource::Threads));
         let error = decoder.next_image().err().unwrap();
-        assert_eq!(error.raw_result(), AVIF_RESULT_DECODE_COLOR_FAILED);
+        assert_eq!(error.code(), ErrorCode::DecodeColorFailed);
         assert_eq!(error.missing_resource(), Some(Resource::Threads));
     }
 
     #[test]
     fn other_parts_of_the_decoder_can_lack_memory() {
-        let mut decoder = decoder(COLOR, AVIF_ITEM_COLOR, None);
+        let mut decoder = decoder(COLOR, ItemCategory::Color, None);
         for message in [
             "Allocation of YUV planes failed: Out of memory",
             "Allocation of alpha plane failed: Out of memory",
@@ -89,11 +90,11 @@ mod tests {
         ] {
             decoder.inner.diag.clear();
             decoder.inner.diag.report(message);
-            let resource = missing_for_decoding(&decoder.inner, AVIF_RESULT_DECODE_COLOR_FAILED);
+            let resource = missing_for_decoding(&decoder.inner, ErrorCode::DecodeColorFailed);
             assert_eq!(resource, Some(Resource::Memory), "{message}");
         }
         assert_eq!(
-            missing_for_decoding(&decoder.inner, AVIF_RESULT_OUT_OF_MEMORY),
+            missing_for_decoding(&decoder.inner, ErrorCode::OutOfMemory),
             Some(Resource::Memory)
         );
     }

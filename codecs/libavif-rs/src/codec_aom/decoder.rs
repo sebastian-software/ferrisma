@@ -18,10 +18,10 @@ use aom::raw::{
 use super::{controls, Context, Failure};
 use crate::boxes::Nclx;
 use crate::codec::{CodecImage, CodecPlane, DecodeError, Layers, Limits, Resource, SampleDecoder};
+use crate::colr::{ColorPrimaries, MatrixCoefficients, TransferCharacteristics, YuvRange};
 use crate::diag::Diagnostics;
-use crate::image::Header;
+use crate::image::{ChromaSamplePosition, Header, PixelFormat};
 use crate::input::Sample;
-use crate::types::*;
 
 controls! {
     AOMD_SET_FRAME_SIZE_LIMIT
@@ -65,7 +65,7 @@ impl AomDecoder {
             None => self.session.insert(Session::open(self.layers, limits)?),
         };
         // The last sample can have more images than those that the caller got.
-        let mut spatial_id = AVIF_SPATIAL_ID_UNSET;
+        let mut spatial_id = None;
         let mut is_decoded = false;
         let image = loop {
             match session.get_image() {
@@ -73,7 +73,7 @@ impl AomDecoder {
                     // SAFETY: the image is valid until the context decodes another sample or
                     // returns the next image.
                     let image_id = unsafe { image.as_ref() }.spatial_id;
-                    if spatial_id == AVIF_SPATIAL_ID_UNSET || spatial_id == image_id {
+                    if spatial_id.is_none_or(|id| i32::from(id) == image_id) {
                         break image;
                     }
                 }
@@ -83,7 +83,7 @@ impl AomDecoder {
                 None => {
                     // SAFETY: the caller guarantees it.
                     unsafe { session.decode(sample.data.as_slice())? };
-                    spatial_id = sample.spatial_id.into();
+                    spatial_id = sample.spatial_id;
                     is_decoded = true;
                 }
             }
@@ -183,10 +183,10 @@ impl Session {
 /// `None` if AV1 does not have the format.
 fn codec_image(image: &aom_image_t) -> Option<CodecImage> {
     let format = match image.fmt & !AOM_IMG_FMT_HIGHBITDEPTH {
-        AOM_IMG_FMT_I420 if image.monochrome != 0 => AVIF_PIXEL_FORMAT_YUV400,
-        AOM_IMG_FMT_I420 => AVIF_PIXEL_FORMAT_YUV420,
-        AOM_IMG_FMT_I422 => AVIF_PIXEL_FORMAT_YUV422,
-        AOM_IMG_FMT_I444 => AVIF_PIXEL_FORMAT_YUV444,
+        AOM_IMG_FMT_I420 if image.monochrome != 0 => PixelFormat::Yuv400,
+        AOM_IMG_FMT_I420 => PixelFormat::Yuv420,
+        AOM_IMG_FMT_I422 => PixelFormat::Yuv422,
+        AOM_IMG_FMT_I444 => PixelFormat::Yuv444,
         _ => return None,
     };
     let plane = |index: usize| {
@@ -201,20 +201,20 @@ fn codec_image(image: &aom_image_t) -> Option<CodecImage> {
             height: image.d_h,
             depth: image.bit_depth,
             format,
-            chroma_sample_position: image.csp,
+            chroma_sample_position: ChromaSamplePosition::from_code(image.csp),
             is_premultiplied: false,
             color: Nclx {
-                primaries: image.cp as avifColorPrimaries,
-                transfer: image.tc as avifTransferCharacteristics,
-                matrix: image.mc as avifMatrixCoefficients,
+                primaries: ColorPrimaries(image.cp as u16),
+                transfer: TransferCharacteristics(image.tc as u16),
+                matrix: MatrixCoefficients(image.mc as u16),
                 range: match image.range {
-                    AOM_CR_STUDIO_RANGE => AVIF_RANGE_LIMITED,
-                    _ => AVIF_RANGE_FULL,
+                    AOM_CR_STUDIO_RANGE => YuvRange::Limited,
+                    _ => YuvRange::Full,
                 },
             },
         },
         planes: match format {
-            AVIF_PIXEL_FORMAT_YUV400 => [plane(0), None, None],
+            PixelFormat::Yuv400 => [plane(0), None, None],
             _ => [plane(0), plane(1), plane(2)],
         },
     })

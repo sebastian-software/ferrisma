@@ -12,26 +12,27 @@ use std::panic::resume_unwind;
 use std::thread;
 
 use crate::alpha::{change_depth, AlphaChange};
-use crate::image::Image;
+use crate::avif::ErrorCode;
+use crate::colr::YuvRange;
+use crate::image::{Image, PixelFormat};
 use crate::plane::{Channel, Plane, SampleType, SamplesMut};
 use crate::reformat::{Matrix, Scale, YuvModel};
 use crate::rgb::{ChromaUpsampling, RgbHeader, RgbMut};
-use crate::types::*;
 use crate::utils::{round_half_up, vec_with_capacity};
 
 /// More threads do not make a conversion faster.
 const MAX_JOBS: u32 = 8;
-const FAILED: avifResult = AVIF_RESULT_REFORMAT_FAILED;
+const FAILED: ErrorCode = ErrorCode::ReformatFailed;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Failure {
-    Result(avifResult),
+    Result(ErrorCode),
     /// A thread did not start.
     NoThread,
 }
 
-impl From<avifResult> for Failure {
-    fn from(result: avifResult) -> Self {
+impl From<ErrorCode> for Failure {
+    fn from(result: ErrorCode) -> Self {
         Self::Result(result)
     }
 }
@@ -75,7 +76,7 @@ struct Converter<'a> {
 }
 
 impl<'a> Converter<'a> {
-    fn new(image: &'a Image, rgb: RgbHeader) -> Result<Self, avifResult> {
+    fn new(image: &'a Image, rgb: RgbHeader) -> Result<Self, ErrorCode> {
         let luma = image.plane(Channel::Y).ok_or(FAILED)?;
         let model = YuvModel::new(image, &rgb).ok_or(FAILED)?;
         let chroma = image.plane(Channel::U).zip(image.plane(Channel::V));
@@ -104,8 +105,8 @@ impl<'a> Converter<'a> {
             Matrix::Coefficients => Method::Simple,
             Matrix::Identity
                 if (image.depth, rgb.depth) == (8, 8)
-                    && image.format == AVIF_PIXEL_FORMAT_YUV444
-                    && image.color.range == AVIF_RANGE_FULL
+                    && image.format == PixelFormat::Yuv444
+                    && image.color.range == YuvRange::Full
                     && chroma.is_some() =>
             {
                 Method::Copy
@@ -116,7 +117,7 @@ impl<'a> Converter<'a> {
         let table = |scale: Scale| {
             let mut table = vec_with_capacity(model.max as usize + 1)?;
             table.extend((0..=model.max).map(|sample| scale.to_float(sample)));
-            Ok::<_, avifResult>(table)
+            Ok::<_, ErrorCode>(table)
         };
         Ok(Self {
             luma_table: table(model.luma)?,
@@ -189,7 +190,7 @@ impl<'a> Converter<'a> {
         rows: std::ops::Range<u32>,
         samples: &mut [D],
         stride: usize,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         let header = RgbHeader {
             height: rows.end - rows.start,
             ..self.rgb
@@ -216,7 +217,7 @@ impl<'a> Converter<'a> {
         y: u32,
         row: &mut [D],
         chroma: &mut [Vec<f32>; 2],
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         let format = self.rgb.format;
         if let Some(position) = format.gray_position() {
             return self.convert_to_gray::<S, D>(y, row, position);
@@ -245,7 +246,7 @@ impl<'a> Converter<'a> {
         row: &mut [D],
         chroma: &mut [Vec<f32>; 2],
         write: impl Fn(&mut [D; N], [D; 3]),
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         let max = self.rgb.max_value() as f32;
         let round = |color: f32| D::from_float(0.5 + color * max);
         let luma = S::row(&self.luma, y).ok_or(FAILED)?;
@@ -306,7 +307,7 @@ impl<'a> Converter<'a> {
         y: u32,
         row: &mut [D],
         position: usize,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         let max = self.rgb.max_value() as f32;
         let luma = S::row(&self.luma, y).ok_or(FAILED)?;
         let alpha = self.alpha_change_of_row::<S>(y)?;
@@ -359,7 +360,7 @@ impl<'a> Converter<'a> {
     fn chroma_rows<S: SampleType>(
         &self,
         y: u32,
-    ) -> Result<Option<[ChromaRows<'a, S>; 2]>, avifResult> {
+    ) -> Result<Option<[ChromaRows<'a, S>; 2]>, ErrorCode> {
         let Some([u, v]) = &self.chroma else {
             return Ok(None);
         };
@@ -423,7 +424,7 @@ impl<'a> Converter<'a> {
     fn alpha_change_of_row<S: SampleType>(
         &self,
         y: u32,
-    ) -> Result<Option<(AlphaChange, &'a [S])>, avifResult> {
+    ) -> Result<Option<(AlphaChange, &'a [S])>, ErrorCode> {
         let Some((change, plane)) = self.alpha_change.zip(self.alpha.as_ref()) else {
             return Ok(None);
         };
@@ -439,7 +440,7 @@ impl<'a> Converter<'a> {
         &self,
         y: u32,
         row: &mut [D],
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         let format = self.rgb.format;
         let Some(position) = format.alpha_position() else {
             return Ok(());

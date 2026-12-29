@@ -14,10 +14,10 @@ use dav1d::{Decoder, Error, Picture, PixelLayout, Settings, MAX_THREADS};
 
 use crate::boxes::Nclx;
 use crate::codec::{CodecImage, CodecPlane, DecodeError, Layers, Limits, Resource, SampleDecoder};
+use crate::colr::{ColorPrimaries, MatrixCoefficients, TransferCharacteristics, YuvRange};
 use crate::diag::Diagnostics;
-use crate::image::Header;
+use crate::image::{ChromaSamplePosition, Header, PixelFormat};
 use crate::input::Sample;
-use crate::types::*;
 
 pub(crate) struct Dav1dDecoder {
     layers: Layers,
@@ -132,9 +132,8 @@ impl Log {
 }
 
 /// Whether this is the layer that a sample asks for.
-fn is_layer(picture: &Picture, spatial_id: u8) -> bool {
-    i32::from(spatial_id) == AVIF_SPATIAL_ID_UNSET
-        || picture.frame_header().spatial_id == spatial_id
+fn is_layer(picture: &Picture, spatial_id: Option<u8>) -> bool {
+    spatial_id.is_none_or(|id| picture.frame_header().spatial_id == id)
 }
 
 /// The planes stay memory of the picture.
@@ -146,20 +145,20 @@ fn image(picture: &Picture) -> CodecImage {
             height: picture.height(),
             depth: picture.bit_depth().into(),
             format: match picture.layout() {
-                PixelLayout::I400 => AVIF_PIXEL_FORMAT_YUV400,
-                PixelLayout::I420 => AVIF_PIXEL_FORMAT_YUV420,
-                PixelLayout::I422 => AVIF_PIXEL_FORMAT_YUV422,
-                PixelLayout::I444 => AVIF_PIXEL_FORMAT_YUV444,
+                PixelLayout::I400 => PixelFormat::Yuv400,
+                PixelLayout::I420 => PixelFormat::Yuv420,
+                PixelLayout::I422 => PixelFormat::Yuv422,
+                PixelLayout::I444 => PixelFormat::Yuv444,
             },
-            chroma_sample_position: sequence.chr,
+            chroma_sample_position: ChromaSamplePosition::from_code(sequence.chr),
             is_premultiplied: false,
             color: Nclx {
-                primaries: sequence.pri as avifColorPrimaries,
-                transfer: sequence.trc as avifTransferCharacteristics,
-                matrix: sequence.mtrx as avifMatrixCoefficients,
+                primaries: ColorPrimaries(sequence.pri as u16),
+                transfer: TransferCharacteristics(sequence.trc as u16),
+                matrix: MatrixCoefficients(sequence.mtrx as u16),
                 range: match sequence.color_range {
-                    0 => AVIF_RANGE_LIMITED,
-                    _ => AVIF_RANGE_FULL,
+                    0 => YuvRange::Limited,
+                    _ => YuvRange::Full,
                 },
             },
         },

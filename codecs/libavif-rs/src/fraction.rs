@@ -6,7 +6,11 @@
 #![forbid(unsafe_code)]
 #![warn(nonstandard_style, unused, clippy::all)]
 
-use crate::types::avifFraction;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Fraction {
+    pub n: i32,
+    pub d: i32,
+}
 
 fn gcd(a: i64, b: i64) -> i64 {
     let (mut a, mut b) = (a.abs(), b.abs());
@@ -16,7 +20,7 @@ fn gcd(a: i64, b: i64) -> i64 {
     a
 }
 
-impl avifFraction {
+impl Fraction {
     pub(crate) fn simplified(self) -> Self {
         let (n, d) = (i64::from(self.n), i64::from(self.d));
         let gcd = gcd(n, d);
@@ -65,8 +69,8 @@ impl avifFraction {
 mod tests {
     use super::*;
 
-    fn fraction(n: i32, d: i32) -> avifFraction {
-        avifFraction { n, d }
+    fn fraction(n: i32, d: i32) -> Fraction {
+        Fraction { n, d }
     }
 
     #[test]

@@ -8,10 +8,9 @@
 #![forbid(unsafe_code)]
 #![warn(nonstandard_style, unused, clippy::all)]
 
-use crate::colr::yuv_coefficients;
-use crate::image::Header;
+use crate::colr::{yuv_coefficients, MatrixCoefficients, YuvRange};
+use crate::image::{Header, PixelFormat};
 use crate::rgb::RgbHeader;
-use crate::types::*;
 use crate::utils::round_half_up;
 
 /// How YUV and RGB depend on each other.
@@ -64,8 +63,8 @@ impl YuvModel {
     pub fn new(image: &Header, rgb: &RgbHeader) -> Option<Self> {
         // The integers of YCgCo-R need more bits than RGB.
         let has_enough_bits = match image.color.matrix {
-            AVIF_MATRIX_COEFFICIENTS_YCGCO_RE => image.depth == rgb.depth + 2,
-            AVIF_MATRIX_COEFFICIENTS_YCGCO_RO => image.depth == rgb.depth + 1,
+            MatrixCoefficients::YCGCO_RE => image.depth == rgb.depth + 2,
+            MatrixCoefficients::YCGCO_RO => image.depth == rgb.depth + 1,
             _ => true,
         };
         Self::of_image(image).filter(|_| has_enough_bits && image.size() == rgb.size())
@@ -73,31 +72,25 @@ impl YuvModel {
 
     /// `None` if there is no conversion for this image.
     pub fn of_image(image: &Header) -> Option<Self> {
-        let is_limited = image.color.range == AVIF_RANGE_LIMITED;
-        let has_all_chroma = matches!(
-            image.format,
-            AVIF_PIXEL_FORMAT_YUV444 | AVIF_PIXEL_FORMAT_YUV400
-        );
+        let is_limited = image.color.range == YuvRange::Limited;
+        let has_all_chroma = matches!(image.format, PixelFormat::Yuv444 | PixelFormat::Yuv400);
         let matrix = match image.color.matrix {
-            AVIF_MATRIX_COEFFICIENTS_IDENTITY if has_all_chroma => Matrix::Identity,
-            AVIF_MATRIX_COEFFICIENTS_YCGCO if !is_limited => Matrix::Ycgco,
-            AVIF_MATRIX_COEFFICIENTS_YCGCO_RE | AVIF_MATRIX_COEFFICIENTS_YCGCO_RO
-                if !is_limited =>
-            {
+            MatrixCoefficients::IDENTITY if has_all_chroma => Matrix::Identity,
+            MatrixCoefficients::YCGCO if !is_limited => Matrix::Ycgco,
+            MatrixCoefficients::YCGCO_RE | MatrixCoefficients::YCGCO_RO if !is_limited => {
                 Matrix::YcgcoInteger
             }
             // The matrix 3 is reserved.
-            3
-            | AVIF_MATRIX_COEFFICIENTS_IDENTITY
-            | AVIF_MATRIX_COEFFICIENTS_YCGCO
-            | AVIF_MATRIX_COEFFICIENTS_BT2020_CL
-            | AVIF_MATRIX_COEFFICIENTS_SMPTE2085
-            | AVIF_MATRIX_COEFFICIENTS_CHROMA_DERIVED_CL
-            | AVIF_MATRIX_COEFFICIENTS_ICTCP
-            | AVIF_MATRIX_COEFFICIENTS_YCGCO_RE.. => return None,
+            MatrixCoefficients(3 | 16..)
+            | MatrixCoefficients::IDENTITY
+            | MatrixCoefficients::YCGCO
+            | MatrixCoefficients::BT2020_CL
+            | MatrixCoefficients::SMPTE2085
+            | MatrixCoefficients::CHROMA_DERIVED_CL
+            | MatrixCoefficients::ICTCP => return None,
             _ => Matrix::Coefficients,
         };
-        if !matches!(image.depth, 8 | 10 | 12) || image.format == AVIF_PIXEL_FORMAT_NONE {
+        if !matches!(image.depth, 8 | 10 | 12) || image.format == PixelFormat::None {
             return None;
         }
 
