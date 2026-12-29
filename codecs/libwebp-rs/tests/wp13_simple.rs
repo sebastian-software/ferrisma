@@ -179,3 +179,110 @@ fn simple_api_matches_the_c_functions() {
         commands.lines().count()
     );
 }
+
+/// SplitMix64 generator matching `Seq(0x13a1)` from the former `abi/tests/wp13_abi.rs`.
+struct Seq(u64);
+
+impl Seq {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, bound: i64) -> i64 {
+        (self.next() % bound as u64) as i64
+    }
+}
+
+/// Replays one `simple` command with optional negative stride (reversing rows
+/// for Rust's positive-stride slice API while matching C's pixel order).
+fn rust_simple_signed(
+    f: usize,
+    w: i32,
+    h: i32,
+    stride: i32,
+    quality: f32,
+    seed: u32,
+    amode: i32,
+) -> Fields {
+    let rows = h.max(1) as usize;
+    let row = stride.unsigned_abs() as usize;
+    let raw = fill(rows * row + 64, seed, amode);
+    let (input, eff_stride) = if stride < 0 {
+        let mut reversed = vec![0u8; rows * row];
+        for y in 0..rows {
+            let src_start = (rows - 1 - y) * row;
+            reversed[y * row..(y + 1) * row].copy_from_slice(&raw[src_start..src_start + row]);
+        }
+        (reversed, row as i32)
+    } else {
+        (raw, stride)
+    };
+    let quality_used = if f < 4 { quality } else { 70.0 };
+    let mut config = WebPConfig::default();
+    let configured = webp_config_preset(&mut config, WebPPreset::WEBP_PRESET_DEFAULT, quality_used);
+    let result = if f < 4 {
+        LOSSY[f](&input, w, h, eff_stride, quality)
+    } else {
+        LOSSLESS[f - 4](&input, w, h, eff_stride)
+    };
+    let fields = Fields::new().with("cmd", "simple");
+    match result {
+        Some(bytes) => fields
+            .with("size", bytes.len())
+            .with("output", "set")
+            .hex("out", &bytes),
+        None => fields
+            .with("size", 0)
+            .with("output", if configured { "null" } else { "untouched" }),
+    }
+}
+
+#[test]
+fn simple_api_seeded_0x13a1_matches_c() {
+    let test = "simple_api_seeded_0x13a1_matches_c";
+    let Some(oracle) = Oracle::locate(test) else {
+        return;
+    };
+    let mut commands = String::new();
+    let mut expected = Fields::new();
+    let mut seq = Seq(0x13a1);
+    for f in 0..8_usize {
+        let step = if f % 4 < 2 { 3 } else { 4 };
+        for (w, h) in [(1, 1), (7, 5), (16, 16), (33, 17), (0, 4), (4, 0), (-3, 2)] {
+            let tight = step * w.max(1);
+            for stride in [tight, tight + 5, -tight, -(tight + 3), tight - 1, 0] {
+                for quality in [0.0_f32, 75.0, 100.0, -1.0] {
+                    if f >= 4 && quality != 75.0 {
+                        continue;
+                    }
+                    let seed = seq.below(1 << 30) as u32;
+                    let amode = seq.below(3) as i32;
+                    if f == 6 && h > 1 && stride % 4 != 0 {
+                        continue;
+                    }
+                    commands.push_str(&format!(
+                        "simple {f} {w} {h} {stride} {} {seed} {amode} 0\n",
+                        quality.to_bits() as i32
+                    ));
+                    expected
+                        .0
+                        .extend(rust_simple_signed(f, w, h, stride, quality, seed, amode).0);
+                }
+            }
+        }
+    }
+    let output = oracle
+        .probe("wp13", "api")
+        .run::<&str>(&[], commands.as_bytes());
+    output.success();
+    let c = output.fields();
+    for (index, (a, b)) in c.0.iter().zip(&expected.0).enumerate() {
+        assert_eq!(a, b, "{test}: line {index} differs");
+    }
+    assert_eq!(c.0.len(), expected.0.len(), "{test}: output lengths differ");
+    eprintln!("{test}: {} calls matched", commands.lines().count());
+}

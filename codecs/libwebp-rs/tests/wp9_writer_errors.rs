@@ -398,15 +398,112 @@ fn import_generated(
     let rows = pic.height.max(1) as usize;
     let row = stride.unsigned_abs() as usize;
     let buf = api_fill(rows * row + 64, seed, amode);
+    let (data, eff_stride) = if stride < 0 {
+        let mut reversed = vec![0u8; rows * row];
+        for y in 0..rows {
+            let src_start = (rows - 1 - y) * row;
+            reversed[y * row..(y + 1) * row].copy_from_slice(&buf[src_start..src_start + row]);
+        }
+        (reversed, row as i32)
+    } else {
+        (buf, stride)
+    };
     match kind {
-        0 => webp_picture_import_rgb(pic, &buf, stride),
-        1 => webp_picture_import_rgba(pic, &buf, stride),
-        2 => webp_picture_import_rgbx(pic, &buf, stride),
-        3 => webp_picture_import_bgr(pic, &buf, stride),
-        4 => webp_picture_import_bgra(pic, &buf, stride),
-        5 => webp_picture_import_bgrx(pic, &buf, stride),
+        0 => webp_picture_import_rgb(pic, &data, eff_stride),
+        1 => webp_picture_import_rgba(pic, &data, eff_stride),
+        2 => webp_picture_import_rgbx(pic, &data, eff_stride),
+        3 => webp_picture_import_bgr(pic, &data, eff_stride),
+        4 => webp_picture_import_bgra(pic, &data, eff_stride),
+        5 => webp_picture_import_bgrx(pic, &data, eff_stride),
         _ => unreachable!(),
     }
+}
+
+fn storage_slices_mut<'a, T>(storage: &'a mut PlaneStorage<'_, T>) -> Vec<&'a mut [T]> {
+    match storage {
+        PlaneStorage::Internal(v) => vec![v.as_mut_slice()],
+        PlaneStorage::External(regions) => regions.iter_mut().map(|r| &mut **r).collect(),
+        PlaneStorage::Shared(_) => panic!("expected mutable plane storage"),
+    }
+}
+
+/// Applies `cleanup` or `blend` to a sub-rectangle view of `src` through safe
+/// `PlaneStorage::External` borrowing `src`'s mutable planes in place (matching
+/// C's writable `WebPPictureView`), returning the formatted `pic` line of the
+/// view after the operation.
+fn mutate_view_in_place(
+    src: &mut WebPPicture<'_>,
+    meta: &WebPPicture<'_>,
+    blend_rgb: Option<u32>,
+) -> String {
+    let mut mut_view = WebPPicture::default();
+    assert!(webp_picture_init(&mut mut_view));
+    mut_view.use_argb = meta.use_argb;
+    mut_view.colorspace = meta.colorspace;
+    mut_view.width = meta.width;
+    mut_view.height = meta.height;
+    mut_view.y = meta.y;
+    mut_view.u = meta.u;
+    mut_view.v = meta.v;
+    mut_view.a = meta.a;
+    mut_view.argb = meta.argb;
+    mut_view.y_stride = meta.y_stride;
+    mut_view.uv_stride = meta.uv_stride;
+    mut_view.a_stride = meta.a_stride;
+    mut_view.argb_stride = meta.argb_stride;
+    mut_view.error_code = meta.error_code;
+    if meta.use_argb != 0 {
+        mut_view.argb_storage = PlaneStorage::External(storage_slices_mut(&mut src.argb_storage));
+    } else {
+        match &mut src.yuva {
+            PlaneStorage::Internal(v) => {
+                // Split the single internal YUVA allocation into one mutable
+                // region per plane so `PlaneStorage::External` has distinct
+                // regions for Y, U, V (and A).
+                let y0 = src.y.map_or(0, |p| p.offset);
+                let u0 = src.u.map_or(v.len(), |p| p.offset);
+                let v0 = src.v.map_or(v.len(), |p| p.offset);
+                let a0 = src.a.map_or(v.len(), |p| p.offset);
+                let (y_slice, rest) = v.split_at_mut(u0);
+                let (u_slice, rest) = rest.split_at_mut(v0 - u0);
+                let mut regions = vec![y_slice, u_slice];
+                if src.a.is_some() {
+                    let (v_slice, a_slice) = rest.split_at_mut(a0 - v0);
+                    regions.push(v_slice);
+                    regions.push(a_slice);
+                } else {
+                    regions.push(rest);
+                }
+                mut_view.y = meta.y.map(|p| PlaneOffset {
+                    region: 0,
+                    offset: p.offset - y0,
+                });
+                mut_view.u = meta.u.map(|p| PlaneOffset {
+                    region: 1,
+                    offset: p.offset - u0,
+                });
+                mut_view.v = meta.v.map(|p| PlaneOffset {
+                    region: 2,
+                    offset: p.offset - v0,
+                });
+                mut_view.a = meta.a.map(|p| PlaneOffset {
+                    region: 3,
+                    offset: p.offset - a0,
+                });
+                mut_view.yuva = PlaneStorage::External(regions);
+            }
+            PlaneStorage::External(regions) => {
+                mut_view.yuva =
+                    PlaneStorage::External(regions.iter_mut().map(|r| &mut **r).collect());
+            }
+            PlaneStorage::Shared(_) => panic!("expected mutable YUVA storage"),
+        }
+    }
+    match blend_rgb {
+        None => webp_cleanup_transparent_area(&mut mut_view),
+        Some(rgb) => webp_blend_alpha(&mut mut_view, rgb),
+    }
+    format_picture(&mut_view, true)
 }
 
 #[test]
@@ -563,12 +660,11 @@ fn wp13_picture_functions_match_c() {
         let mut stride = match seq.below(4) {
             0 => step * w,
             1 => step * w + 1 + seq.below(9),
-            // Positive stride equivalent (Rust import slices start at row 0).
-            2 => step * w + seq.below(5),
+            2 => -(step * w + seq.below(5)),
             _ => step * w + 4 * seq.below(3),
         };
         if kind == 1 && use_argb == 1 && h > 1 && stride % 4 != 0 {
-            stride = ((stride + 3) / 4) * 4;
+            stride = stride.signum() * ((stride.abs() + 3) / 4 * 4);
         }
 
         stdin.push_str("init 0\n");
@@ -670,24 +766,89 @@ fn wp13_picture_functions_match_c() {
                         i32::from(webp_picture_has_transparency(&view_pic)).to_string(),
                     ));
 
-                    // Shared views in Rust are immutable borrows of `pics[0]`,
-                    // so test converting out of the view (`yuva2argb` / `argb2yuva`),
-                    // which allocates new internal planes on `view_pic`.
-                    match seq.below(2) {
+                    // Exact 4-way draw matching `abi_picture_functions_match_c`:
+                    // `cleanup` and `blend` mutate `pics[0]` in place through a
+                    // safe `PlaneStorage::External` sub-rectangle view.
+                    let free_line = match seq.below(4) {
                         0 => {
+                            stdin.push_str("cleanup 2\n");
+                            expected.0.push(("cmd".into(), "cleanup".into()));
+                            let mut meta = WebPPicture::default();
+                            assert!(webp_picture_init(&mut meta));
+                            meta.use_argb = view_pic.use_argb;
+                            meta.colorspace = view_pic.colorspace;
+                            meta.width = view_pic.width;
+                            meta.height = view_pic.height;
+                            meta.y = view_pic.y;
+                            meta.u = view_pic.u;
+                            meta.v = view_pic.v;
+                            meta.a = view_pic.a;
+                            meta.argb = view_pic.argb;
+                            meta.y_stride = view_pic.y_stride;
+                            meta.uv_stride = view_pic.uv_stride;
+                            meta.a_stride = view_pic.a_stride;
+                            meta.argb_stride = view_pic.argb_stride;
+                            meta.error_code = view_pic.error_code;
+                            drop(view_pic);
+                            let line = if ret {
+                                mutate_view_in_place(&mut pics[0], &meta, None)
+                            } else {
+                                webp_cleanup_transparent_area(&mut meta);
+                                format_picture(&meta, true)
+                            };
+                            expected.0.push(("pic".into(), line));
+                            webp_picture_free(&mut meta);
+                            format_picture(&meta, true)
+                        }
+                        1 => {
+                            let rgb = seq.below(1 << 24) as u32;
+                            stdin.push_str(&format!("blend 2 {rgb}\n"));
+                            expected.0.push(("cmd".into(), "blend".into()));
+                            let mut meta = WebPPicture::default();
+                            assert!(webp_picture_init(&mut meta));
+                            meta.use_argb = view_pic.use_argb;
+                            meta.colorspace = view_pic.colorspace;
+                            meta.width = view_pic.width;
+                            meta.height = view_pic.height;
+                            meta.y = view_pic.y;
+                            meta.u = view_pic.u;
+                            meta.v = view_pic.v;
+                            meta.a = view_pic.a;
+                            meta.argb = view_pic.argb;
+                            meta.y_stride = view_pic.y_stride;
+                            meta.uv_stride = view_pic.uv_stride;
+                            meta.a_stride = view_pic.a_stride;
+                            meta.argb_stride = view_pic.argb_stride;
+                            meta.error_code = view_pic.error_code;
+                            drop(view_pic);
+                            let line = if ret {
+                                mutate_view_in_place(&mut pics[0], &meta, Some(rgb))
+                            } else {
+                                webp_blend_alpha(&mut meta, rgb);
+                                format_picture(&meta, true)
+                            };
+                            expected.0.push(("pic".into(), line));
+                            webp_picture_free(&mut meta);
+                            format_picture(&meta, true)
+                        }
+                        2 => {
                             stdin.push_str("yuva2argb 2\n");
                             expected.0.push(("cmd".into(), "yuva2argb".into()));
-                            let ret = webp_picture_yuva_to_argb(&mut view_pic).is_ok();
-                            push_result(&mut expected, ret, &view_pic, true);
+                            let ok = webp_picture_yuva_to_argb(&mut view_pic).is_ok();
+                            push_result(&mut expected, ok, &view_pic, true);
+                            webp_picture_free(&mut view_pic);
+                            format_picture(&view_pic, true)
                         }
                         _ => {
                             stdin.push_str("argb2yuva 2 0 -1\n");
                             expected.0.push(("cmd".into(), "argb2yuva".into()));
-                            let ret =
+                            let ok =
                                 webp_picture_argb_to_yuva(&mut view_pic, WebPEncCSP(0)).is_ok();
-                            push_result(&mut expected, ret, &view_pic, true);
+                            push_result(&mut expected, ok, &view_pic, true);
+                            webp_picture_free(&mut view_pic);
+                            format_picture(&view_pic, true)
                         }
-                    }
+                    };
 
                     stdin.push_str("print 0\n");
                     expected.0.push(("cmd".into(), "print".into()));
@@ -697,10 +858,7 @@ fn wp13_picture_functions_match_c() {
 
                     stdin.push_str("free 2\n");
                     expected.0.push(("cmd".into(), "free".into()));
-                    webp_picture_free(&mut view_pic);
-                    expected
-                        .0
-                        .push(("pic".into(), format_picture(&view_pic, true)));
+                    expected.0.push(("pic".into(), free_line));
                 }
                 2 => {
                     let (l, t) = (seq.below(w + 1) as i32, seq.below(h + 1) as i32);
@@ -855,7 +1013,9 @@ fn wp13_picture_functions_match_c() {
             .push(("pic".into(), format_picture(&pics[0], true)));
     }
 
-    // 60 `WebPPlaneDistortion` cases.
+    // 60 `WebPPlaneDistortion` draws (exact 54 non-excluded commands matching
+    // `abi_picture_functions_match_c`).
+    let mut planedist_count = 0usize;
     for _ in 0..60 {
         let (w, h) = (seq.below(20) as i32, seq.below(12) as i32);
         let x_step = [1usize, 1, 2, 4][seq.below(4) as usize];
@@ -863,6 +1023,7 @@ fn wp13_picture_functions_match_c() {
         if x_step != 1 && (w == 0 || h == 0) {
             continue;
         }
+        planedist_count += 1;
         let metric = seq.below(3) as i32;
         let seed1 = seq.below(1 << 30) as u32;
         let seed2 = seq.below(1 << 30) as u32;
@@ -894,6 +1055,10 @@ fn wp13_picture_functions_match_c() {
         ));
     }
 
+    assert_eq!(
+        planedist_count, 54,
+        "{test}: expected exact 54 planedist commands"
+    );
     let c_output = oracle
         .probe("wp13", "api")
         .run::<&str>(&[], stdin.as_bytes())

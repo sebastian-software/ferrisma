@@ -40,6 +40,7 @@ use std::rc::Rc;
 use conformance::{WebpMetadata, parse_pam_rgba, read_webp, write_pam_rgba, write_tiff_rgba};
 use oracle::Oracle;
 use webp::api::decode::{AnimationDecoder, AnimationMode, AnimationOptions};
+use webp::dec::vp8_dec::webp_get_decoder_version;
 use webp::demux::demux::webp_get_demux_version;
 use webp::enc::webp_enc::webp_encode;
 use webp::mux::muxedit::{webp_mux_assemble, webp_mux_set_chunk};
@@ -219,6 +220,10 @@ fn anim_dump_frames_match_the_oracle() {
                     c_stderr.contains("PNG") || c_stderr.contains("saving image"),
                     "{test}: unexpected anim_dump PNG failure on {name}: {c_stderr}"
                 );
+                assert!(
+                    c_files.is_empty(),
+                    "{test}: failed PNG anim_dump should write no files for {name}"
+                );
                 failed += 1;
                 runs += 1;
                 continue;
@@ -306,6 +311,44 @@ fn anim_dump_frames_match_the_oracle() {
         r_multi_files, c_multi_files,
         "{test}: multi-input dumped files differ before abort"
     );
+
+    // Version and CLI option checks matching the former `wp14_tools.rs`.
+    let ver = Command::new(&c_tool)
+        .arg("-version")
+        .output()
+        .expect("anim_dump -version runs");
+    assert!(ver.status.success());
+    let dec_v = webp_get_decoder_version();
+    let dmux_v = webp_get_demux_version();
+    assert_eq!(
+        String::from_utf8_lossy(&ver.stdout),
+        format!(
+            "WebP Decoder version: {}.{}.{}\nWebP Demux version: {}.{}.{}\n",
+            (dec_v >> 16) & 0xff,
+            (dec_v >> 8) & 0xff,
+            dec_v & 0xff,
+            (dmux_v >> 16) & 0xff,
+            (dmux_v >> 8) & 0xff,
+            dmux_v & 0xff,
+        ),
+        "{test}: anim_dump -version mismatch"
+    );
+    for (cli_args, expect_ok) in [
+        (&["-h"][..], true),
+        (&[][..], false),
+        (&["-folder"][..], false),
+    ] {
+        let (code, _, cli_files) = run_oracle_anim_dump(&c_tool, &c_cwd, cli_args);
+        assert_eq!(
+            code == Some(0),
+            expect_ok,
+            "{test}: anim_dump {cli_args:?} exit status"
+        );
+        assert!(
+            cli_files.is_empty(),
+            "{test}: anim_dump {cli_args:?} wrote unexpected files"
+        );
+    }
 
     assert!(runs > 200 && written > 900 && failed > 0);
     eprintln!(

@@ -97,8 +97,8 @@
 //!    (`src/enc/config_enc.rs`, `src/enc/picture_*.rs`): `picture`, `config`,
 //!    the source and destination pictures, the `bgr`, `rgba` and similar
 //!    buffers, and the planes of `WebPPlaneDistortion`. Rust takes references,
-//!    so the checks have no counterpart; the ABI mirror (`abi/src/encode.rs`,
-//!    ADR 0004) keeps them.
+//!    so `NULL` pointer checks have no safe counterpart (C ABI crate retired in
+//!    ADR 0004).
 //! 3. Zero dimensions and zero-sized allocations. `WebPValidatePicture` rejects
 //!    them before anything is allocated, which the allocation and validation
 //!    tests of `tests/wp9_picture.rs` compare.

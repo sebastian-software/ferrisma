@@ -6,16 +6,18 @@
 //! - `webpmux` (`probes/wp15/webpmux`): `-info`, `-get`/`-strip`/`-set` for
 //!   `ICCP`, `EXIF`, `XMP ` (including empty XMP), `-get frame` (`0`, `1`, `2`,
 //!   `99`), `-set loop` (`3`, invalid `70000`), `-set bgcolor`, both
-//!   `-duration` edit workflows (`50` and `70,2` + `30,1,0`), and all four
-//!   `-frame` animation assembly cases (including odd offsets, invalid
-//!   duration, and animated frame rejection);
+//!   `-duration` edit workflows (`50` and `70,2` + `30,1,0`), all four `-frame`
+//!   animation assembly cases, argument files, `-version`, help/CLI errors,
+//!   exact `WebPMuxError` variant assertions, and empty-file verification on
+//!   failure;
 //! - `img2webp` (`libwebp/img2webp`): all 22 option sets across the `opaque`,
-//!   `clear`, and `half` PAM sequences (including `-v`, invalid options, and
-//!   all single/repeated/mismatch/no-input/no-output/trailing-option cases);
+//!   `clear`, and `half` PAM sequences (including `-v` verbose stderr comparison,
+//!   invalid options, and all single/repeated/mismatch/no-input/no-output/
+//!   trailing-option/help cases);
 //! - `anim_diff` (`probes/wp15/anim_diff`): default premultiplied comparisons,
 //!   `-raw_comparison`, `-min_psnr`, `-max_diff` frame minimization,
 //!   `-dump_frames` PAM output, background color comparison, still-image pairs,
-//!   and decode/missing-file errors (distinguishing exit codes `0`, `1`, `2`).
+//!   `-version`, help/CLI errors, and distinct exit codes (`0`, `1`, `2`).
 
 #[path = "support/conformance.rs"]
 mod conformance;
@@ -34,10 +36,13 @@ use std::process::Command;
 
 use conformance::{read_picture, write_pam_rgba};
 use oracle::Oracle;
+use webp::dec::vp8_dec::webp_get_decoder_version;
 use webp::demux::anim_decode::{
     webp_anim_decoder_get_info, webp_anim_decoder_get_next, webp_anim_decoder_has_more_frames,
 };
+use webp::demux::demux::webp_get_demux_version;
 use webp::enc::config_enc::webp_validate_config;
+use webp::enc::webp_enc::webp_get_encoder_version;
 use webp::mux::anim_encode::{
     webp_anim_encoder_add, webp_anim_encoder_assemble, webp_anim_encoder_new_internal,
 };
@@ -45,6 +50,7 @@ use webp::mux::muxedit::{
     webp_mux_assemble, webp_mux_delete_chunk, webp_mux_push_frame, webp_mux_set_animation_params,
     webp_mux_set_chunk, webp_mux_set_image, webp_new_internal,
 };
+use webp::mux::muxinternal::webp_get_mux_version;
 use webp::mux::muxread::{
     webp_mux_create_internal, webp_mux_get_animation_params, webp_mux_get_canvas_size,
     webp_mux_get_chunk, webp_mux_get_features, webp_mux_get_frame, webp_mux_num_chunks,
@@ -55,8 +61,8 @@ use webp::webp::demux::{
 };
 use webp::webp::encode::{WebPConfig, WebPPicture, webp_config_init, webp_picture_init};
 use webp::webp::mux::{
-    WEBP_MUX_ABI_VERSION, WebPAnimEncoderOptions, WebPChunkId, WebPMuxAnimParams, WebPMuxFrameInfo,
-    webp_anim_encoder_options_init,
+    WEBP_MUX_ABI_VERSION, WebPAnimEncoderOptions, WebPChunkId, WebPMuxAnimParams, WebPMuxError,
+    WebPMuxFrameInfo, webp_anim_encoder_options_init,
 };
 use webp::webp::mux_types::{WebPData, WebPFeatureFlags, WebPMuxAnimBlend, WebPMuxAnimDispose};
 use wp14_support::{img2webp_animations, synthetic_animations, work_dir, write_all};
@@ -77,36 +83,114 @@ fn probe_tool(oracle: &Oracle, rel: &str) -> PathBuf {
     path
 }
 
-fn run_c_tool(tool: &Path, cwd: &Path, args: &[&str]) -> (Option<i32>, String, Option<Vec<u8>>) {
-    let out = cwd.join("out.bin");
-    let _ = std::fs::remove_file(&out);
+fn collect_files(root: &Path, dir: &Path, files: &mut BTreeMap<String, Vec<u8>>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            collect_files(root, &path, files);
+            std::fs::remove_dir(&path).unwrap();
+        } else {
+            let name = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            files.insert(name, std::fs::read(&path).unwrap());
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+}
+
+/// Runs `tool` in an empty directory `cwd` and captures `(exit_code, stdout,
+/// stderr, all_written_files)` — collecting files even on non-zero exit so
+/// partial outputs on failure are never ignored.
+fn run_c_tool(
+    tool: &Path,
+    cwd: &Path,
+    args: &[&str],
+) -> (Option<i32>, String, String, BTreeMap<String, Vec<u8>>) {
+    std::fs::create_dir_all(cwd).unwrap();
+    let mut leftover = BTreeMap::new();
+    collect_files(cwd, cwd, &mut leftover);
     let output = Command::new(tool)
         .args(args)
         .current_dir(cwd)
         .output()
         .expect("oracle tool runs");
-    let bytes = if output.status.success() {
-        std::fs::read(&out).ok()
-    } else {
-        None
-    };
+    let mut files = BTreeMap::new();
+    collect_files(cwd, cwd, &mut files);
     (
         output.status.code(),
         String::from_utf8_lossy(&output.stdout).into_owned(),
-        bytes,
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+        files,
     )
 }
 
+/// Parses `ERROR (WEBP_MUX_...):` from C `webpmux`'s stderr into the exact
+/// `WebPMuxError` variant so failures are checked by error code, not just bool.
+fn parse_c_mux_error(stderr: &str) -> Option<WebPMuxError> {
+    let start = stderr.find("ERROR (")? + "ERROR (".len();
+    let end = start + stderr[start..].find(')')?;
+    match &stderr[start..end] {
+        "WEBP_MUX_NOT_FOUND" => Some(WebPMuxError::WEBP_MUX_NOT_FOUND),
+        "WEBP_MUX_INVALID_ARGUMENT" => Some(WebPMuxError::WEBP_MUX_INVALID_ARGUMENT),
+        "WEBP_MUX_BAD_DATA" => Some(WebPMuxError::WEBP_MUX_BAD_DATA),
+        "WEBP_MUX_MEMORY_ERROR" => Some(WebPMuxError::WEBP_MUX_MEMORY_ERROR),
+        "WEBP_MUX_NOT_ENOUGH_DATA" => Some(WebPMuxError::WEBP_MUX_NOT_ENOUGH_DATA),
+        _ => None,
+    }
+}
+
+/// Asserts that a Rust `Result<Vec<u8>, WebPMuxError>` matches a C `webpmux`
+/// invocation: exit status, exact output file map (even on failure), and exact
+/// `WebPMuxError` variant whenever C reported one.
+fn assert_mux_result(
+    ctx: &str,
+    rust: Result<Vec<u8>, WebPMuxError>,
+    c_code: Option<i32>,
+    c_stderr: &str,
+    c_files: &BTreeMap<String, Vec<u8>>,
+) {
+    let c_ok = c_code == Some(0);
+    assert_eq!(
+        rust.is_ok(),
+        c_ok,
+        "{ctx}: status mismatch (rust={rust:?}, c_code={c_code:?}, c_stderr={c_stderr})"
+    );
+    match rust {
+        Ok(bytes) => {
+            let mut expected = BTreeMap::new();
+            expected.insert("out.bin".to_owned(), bytes);
+            assert_eq!(*c_files, expected, "{ctx}: output files differ");
+        }
+        Err(err) => {
+            assert!(
+                c_files.is_empty(),
+                "{ctx}: failed C webpmux unexpectedly wrote files: {:?}",
+                c_files.keys().collect::<Vec<_>>()
+            );
+            if let Some(c_err) = parse_c_mux_error(c_stderr) {
+                assert_eq!(
+                    err, c_err,
+                    "{ctx}: WebPMuxError variant differs (c_stderr={c_stderr})"
+                );
+            }
+        }
+    }
+}
+
 /// Formats `DisplayInfo` matching `examples/webpmux.c`.
-fn rust_webpmux_info(raw: &[u8]) -> Option<String> {
-    let mux = webp_mux_create_internal(&wdata(raw), 1, WEBP_MUX_ABI_VERSION)?;
-    let (width, height) = webp_mux_get_canvas_size(&mux).ok()?;
+fn rust_webpmux_info(raw: &[u8]) -> Result<String, WebPMuxError> {
+    let mux = webp_mux_create_internal(&wdata(raw), 1, WEBP_MUX_ABI_VERSION)
+        .ok_or(WebPMuxError::WEBP_MUX_BAD_DATA)?;
+    let (width, height) = webp_mux_get_canvas_size(&mux)?;
     let mut out = String::new();
     writeln!(out, "Canvas size: {width} x {height}").unwrap();
-    let flag = webp_mux_get_features(&mux).ok()?;
+    let flag = webp_mux_get_features(&mux)?;
     if flag == 0 {
         writeln!(out, "No features present.").unwrap();
-        return Some(out);
+        return Ok(out);
     }
     write!(out, "Features present:").unwrap();
     if flag & WebPFeatureFlags::ANIMATION_FLAG.0 != 0 {
@@ -127,14 +211,14 @@ fn rust_webpmux_info(raw: &[u8]) -> Option<String> {
     writeln!(out).unwrap();
 
     if flag & WebPFeatureFlags::ANIMATION_FLAG.0 != 0 {
-        let params = webp_mux_get_animation_params(&mux).ok()?;
+        let params = webp_mux_get_animation_params(&mux)?;
         writeln!(
             out,
             "Background color : 0x{:08X}  Loop Count : {}",
             params.bgcolor, params.loop_count
         )
         .unwrap();
-        let n_frames = webp_mux_num_chunks(&mux, WebPChunkId::WEBP_CHUNK_ANMF).ok()?;
+        let n_frames = webp_mux_num_chunks(&mux, WebPChunkId::WEBP_CHUNK_ANMF)?;
         writeln!(out, "Number of frames: {n_frames}").unwrap();
         if n_frames > 0 {
             writeln!(
@@ -143,9 +227,10 @@ fn rust_webpmux_info(raw: &[u8]) -> Option<String> {
             )
             .unwrap();
             for i in 1..=n_frames {
-                let frame = webp_mux_get_frame(&mux, i as u32).ok()?;
+                let frame = webp_mux_get_frame(&mux, i as u32)?;
                 let mut features = WebPBitstreamFeatures::default();
-                webp_get_features(&frame.bitstream.bytes, &mut features).ok()?;
+                webp_get_features(&frame.bitstream.bytes, &mut features)
+                    .map_err(|_| WebPMuxError::WEBP_MUX_BAD_DATA)?;
                 let alpha = if features.has_alpha != 0 { "yes" } else { "no" };
                 let dispose = if frame.dispose_method == WebPMuxAnimDispose::WEBP_MUX_DISPOSE_NONE {
                     "none"
@@ -178,21 +263,21 @@ fn rust_webpmux_info(raw: &[u8]) -> Option<String> {
     }
 
     if flag & WebPFeatureFlags::ICCP_FLAG.0 != 0 {
-        let icc = webp_mux_get_chunk(&mux, b"ICCP").ok()?;
+        let icc = webp_mux_get_chunk(&mux, b"ICCP")?;
         writeln!(out, "Size of the ICC profile data: {}", icc.bytes.len()).unwrap();
     }
     if flag & WebPFeatureFlags::EXIF_FLAG.0 != 0 {
-        let exif = webp_mux_get_chunk(&mux, b"EXIF").ok()?;
+        let exif = webp_mux_get_chunk(&mux, b"EXIF")?;
         writeln!(out, "Size of the EXIF metadata: {}", exif.bytes.len()).unwrap();
     }
     if flag & WebPFeatureFlags::XMP_FLAG.0 != 0 {
-        let xmp = webp_mux_get_chunk(&mux, b"XMP ").ok()?;
+        let xmp = webp_mux_get_chunk(&mux, b"XMP ")?;
         writeln!(out, "Size of the XMP metadata: {}", xmp.bytes.len()).unwrap();
     }
     if (flag & WebPFeatureFlags::ALPHA_FLAG.0 != 0)
         && (flag & WebPFeatureFlags::ANIMATION_FLAG.0 == 0)
     {
-        let image = webp_mux_get_frame(&mux, 1).ok()?;
+        let image = webp_mux_get_frame(&mux, 1)?;
         writeln!(
             out,
             "Size of the image (with alpha): {}",
@@ -200,33 +285,36 @@ fn rust_webpmux_info(raw: &[u8]) -> Option<String> {
         )
         .unwrap();
     }
-    Some(out)
+    Ok(out)
 }
 
 /// Replays `webpmux -duration ...` matching `ACTION_DURATION` in `webpmux.c`.
-fn rust_webpmux_duration(raw: &[u8], specs: &[(i32, Option<i32>, Option<i32>)]) -> Option<Vec<u8>> {
-    let mut mux = webp_mux_create_internal(&wdata(raw), 1, WEBP_MUX_ABI_VERSION)?;
-    let num_frames = webp_mux_num_chunks(&mux, WebPChunkId::WEBP_CHUNK_ANMF).ok()?;
+fn rust_webpmux_duration(
+    raw: &[u8],
+    specs: &[(i32, Option<i32>, Option<i32>)],
+) -> Result<Vec<u8>, WebPMuxError> {
+    let mut mux = webp_mux_create_internal(&wdata(raw), 1, WEBP_MUX_ABI_VERSION)
+        .ok_or(WebPMuxError::WEBP_MUX_BAD_DATA)?;
+    let num_frames = webp_mux_num_chunks(&mux, WebPChunkId::WEBP_CHUNK_ANMF)?;
     if num_frames == 0 {
-        return webp_mux_assemble(&mut mux)
-            .ok()
-            .map(|d| d.bytes.into_owned());
+        return webp_mux_assemble(&mut mux).map(|d| d.bytes.into_owned());
     }
-    let mut new_mux = webp_new_internal(WEBP_MUX_ABI_VERSION)?;
+    let mut new_mux =
+        webp_new_internal(WEBP_MUX_ABI_VERSION).ok_or(WebPMuxError::WEBP_MUX_MEMORY_ERROR)?;
     if let Ok(params) = webp_mux_get_animation_params(&mux) {
-        webp_mux_set_animation_params(&mut new_mux, &params).ok()?;
+        webp_mux_set_animation_params(&mut new_mux, &params)?;
     }
     for fourcc in [b"ICCP", b"EXIF", b"XMP "] {
         if let Ok(meta) = webp_mux_get_chunk(&mux, fourcc)
             && !meta.bytes.is_empty()
         {
-            webp_mux_set_chunk(&mut new_mux, fourcc, meta, 1).ok()?;
+            webp_mux_set_chunk(&mut new_mux, fourcc, meta, 1)?;
         }
     }
     let mut durations = vec![-1i32; num_frames as usize];
     for &(duration, start_opt, end_opt) in specs {
         if duration < 0 {
-            return None;
+            return Err(WebPMuxError::WEBP_MUX_INVALID_ARGUMENT);
         }
         let (start, end) = match start_opt {
             None => (1, num_frames),
@@ -245,18 +333,16 @@ fn rust_webpmux_duration(raw: &[u8], specs: &[(i32, Option<i32>, Option<i32>)]) 
         }
     }
     for i in 1..=num_frames {
-        let mut frame = webp_mux_get_frame(&mux, i as u32).ok()?;
+        let mut frame = webp_mux_get_frame(&mux, i as u32)?;
         if frame.id != WebPChunkId::WEBP_CHUNK_ANMF {
-            return None;
+            return Err(WebPMuxError::WEBP_MUX_NOT_FOUND);
         }
         if durations[(i - 1) as usize] >= 0 {
             frame.duration = durations[(i - 1) as usize];
         }
-        webp_mux_push_frame(&mut new_mux, &frame, 1).ok()?;
+        webp_mux_push_frame(&mut new_mux, &frame, 1)?;
     }
-    webp_mux_assemble(&mut new_mux)
-        .ok()
-        .map(|d| d.bytes.into_owned())
+    webp_mux_assemble(&mut new_mux).map(|d| d.bytes.into_owned())
 }
 
 /// Frame specification for `rust_webpmux_frames`.
@@ -269,8 +355,13 @@ struct FrameSpec<'a> {
     blend: WebPMuxAnimBlend,
 }
 
-fn rust_webpmux_frames(frames: &[FrameSpec<'_>], loop_count: i32, bgcolor: u32) -> Option<Vec<u8>> {
-    let mut mux = webp_new_internal(WEBP_MUX_ABI_VERSION)?;
+fn rust_webpmux_frames(
+    frames: &[FrameSpec<'_>],
+    loop_count: i32,
+    bgcolor: u32,
+) -> Result<Vec<u8>, WebPMuxError> {
+    let mut mux =
+        webp_new_internal(WEBP_MUX_ABI_VERSION).ok_or(WebPMuxError::WEBP_MUX_MEMORY_ERROR)?;
     for f in frames {
         webp_mux_push_frame(
             &mut mux,
@@ -285,8 +376,7 @@ fn rust_webpmux_frames(frames: &[FrameSpec<'_>], loop_count: i32, bgcolor: u32) 
                 pad: [0; 1],
             },
             1,
-        )
-        .ok()?;
+        )?;
     }
     webp_mux_set_animation_params(
         &mut mux,
@@ -294,11 +384,8 @@ fn rust_webpmux_frames(frames: &[FrameSpec<'_>], loop_count: i32, bgcolor: u32) 
             bgcolor,
             loop_count,
         },
-    )
-    .ok()?;
-    webp_mux_assemble(&mut mux)
-        .ok()
-        .map(|d| d.bytes.into_owned())
+    )?;
+    webp_mux_assemble(&mut mux).map(|d| d.bytes.into_owned())
 }
 
 #[test]
@@ -313,6 +400,17 @@ fn webpmux_workflows_match_the_oracle() {
     let c_cwd = directory.join("c");
     std::fs::create_dir_all(&inputs).unwrap();
     std::fs::create_dir_all(&c_cwd).unwrap();
+
+    // Verify `-version` matches `webp_get_mux_version()`.
+    let (v_code, v_out, _, v_files) = run_c_tool(&c_tool, &c_cwd, &["-version"]);
+    assert_eq!(v_code, Some(0));
+    assert!(v_files.is_empty());
+    let mv = webp_get_mux_version();
+    assert_eq!(
+        v_out,
+        format!("{}.{}.{}\n", (mv >> 16) & 0xff, (mv >> 8) & 0xff, mv & 0xff),
+        "{test}: webpmux -version mismatch"
+    );
 
     let icc_bytes: Vec<u8> = (0..300u32).map(|i| (i * 7) as u8).collect();
     let exif_bytes = b"Exif\0\0MM\0*\0\0\0\x08".to_vec();
@@ -373,87 +471,99 @@ fn webpmux_workflows_match_the_oracle() {
         .collect();
 
     let mut checks = 0usize;
+    let mut exact_err_checks = 0usize;
     for path in stills.iter().chain(&animations) {
         let raw = std::fs::read(path).unwrap();
         let path_s = path.to_str().unwrap();
 
         // -info
-        let (c_code, c_stdout, _) = run_c_tool(&c_tool, &c_cwd, &["-info", path_s]);
+        let (c_code, c_stdout, _, c_files) = run_c_tool(&c_tool, &c_cwd, &["-info", path_s]);
         let r_info = rust_webpmux_info(&raw);
-        assert_eq!(
-            r_info.is_some(),
-            c_code == Some(0),
-            "{test}: -info {path_s}"
-        );
-        if let Some(r_stdout) = r_info {
+        assert_eq!(r_info.is_ok(), c_code == Some(0), "{test}: -info {path_s}");
+        assert!(c_files.is_empty(), "{test}: -info wrote files");
+        if let Ok(r_stdout) = r_info {
             assert_eq!(r_stdout, c_stdout, "{test}: -info {path_s} stdout");
         }
         checks += 1;
 
         // -get / -strip for icc, exif, xmp
         for (flag, fourcc) in [("icc", b"ICCP"), ("exif", b"EXIF"), ("xmp", b"XMP ")] {
-            let (c_code, _, c_get) =
+            let (c_code, _, c_stderr, c_files) =
                 run_c_tool(&c_tool, &c_cwd, &["-get", flag, path_s, "-o", "out.bin"]);
-            let r_get =
-                webp_mux_create_internal(&wdata(&raw), 0, WEBP_MUX_ABI_VERSION).and_then(|mux| {
-                    webp_mux_get_chunk(&mux, fourcc)
-                        .ok()
-                        .map(|d| d.bytes.to_vec())
-                });
-            assert_eq!(
-                r_get.is_some(),
-                c_code == Some(0),
-                "{test}: -get {flag} {path_s}"
+            let r_get: Result<Vec<u8>, WebPMuxError> =
+                webp_mux_create_internal(&wdata(&raw), 0, WEBP_MUX_ABI_VERSION)
+                    .ok_or(WebPMuxError::WEBP_MUX_BAD_DATA)
+                    .and_then(|mux| webp_mux_get_chunk(&mux, fourcc).map(|d| d.bytes.to_vec()));
+            if parse_c_mux_error(&c_stderr).is_some() {
+                exact_err_checks += 1;
+            }
+            assert_mux_result(
+                &format!("{test}: -get {flag} {path_s}"),
+                r_get,
+                c_code,
+                &c_stderr,
+                &c_files,
             );
-            assert_eq!(r_get, c_get, "{test}: -get {flag} {path_s} bytes");
             checks += 1;
 
-            let (c_code, _, c_strip) =
+            let (c_code, _, c_stderr, c_files) =
                 run_c_tool(&c_tool, &c_cwd, &["-strip", flag, path_s, "-o", "out.bin"]);
-            let r_strip = webp_mux_create_internal(&wdata(&raw), 1, WEBP_MUX_ABI_VERSION).and_then(
-                |mut mux| {
-                    webp_mux_delete_chunk(&mut mux, fourcc).ok()?;
-                    webp_mux_assemble(&mut mux)
-                        .ok()
-                        .map(|d| d.bytes.into_owned())
-                },
+            let r_strip: Result<Vec<u8>, WebPMuxError> =
+                webp_mux_create_internal(&wdata(&raw), 1, WEBP_MUX_ABI_VERSION)
+                    .ok_or(WebPMuxError::WEBP_MUX_BAD_DATA)
+                    .and_then(|mut mux| {
+                        webp_mux_delete_chunk(&mut mux, fourcc)?;
+                        webp_mux_assemble(&mut mux).map(|d| d.bytes.into_owned())
+                    });
+            if parse_c_mux_error(&c_stderr).is_some() {
+                exact_err_checks += 1;
+            }
+            assert_mux_result(
+                &format!("{test}: -strip {flag} {path_s}"),
+                r_strip,
+                c_code,
+                &c_stderr,
+                &c_files,
             );
-            assert_eq!(
-                r_strip.is_some(),
-                c_code == Some(0),
-                "{test}: -strip {flag} {path_s}"
-            );
-            assert_eq!(r_strip, c_strip, "{test}: -strip {flag} {path_s} bytes");
             checks += 1;
         }
 
-        // -get frame 0, 1, 2, 99
+        // -get frame 0, 1, 2, 99 (explicitly asserts WEBP_MUX_NOT_FOUND on 99 / stills)
         for (nth_str, nth) in [("0", 0u32), ("1", 1), ("2", 2), ("99", 99)] {
-            let (c_code, _, c_frame) = run_c_tool(
+            let (c_code, _, c_stderr, c_files) = run_c_tool(
                 &c_tool,
                 &c_cwd,
                 &["-get", "frame", nth_str, path_s, "-o", "out.bin"],
             );
-            let r_frame =
-                webp_mux_create_internal(&wdata(&raw), 0, WEBP_MUX_ABI_VERSION).and_then(|mux| {
-                    let info = webp_mux_get_frame(&mux, nth).ok()?;
-                    if info.id != WebPChunkId::WEBP_CHUNK_ANMF {
-                        return None;
-                    }
-                    let mut out_mux = webp_new_internal(WEBP_MUX_ABI_VERSION)?;
-                    webp_mux_set_image(&mut out_mux, &info.bitstream, 1).ok()?;
-                    webp_mux_assemble(&mut out_mux)
-                        .ok()
-                        .map(|d| d.bytes.into_owned())
-                });
-            assert_eq!(
-                r_frame.is_some(),
-                c_code == Some(0),
-                "{test}: -get frame {nth_str} {path_s}"
-            );
-            assert_eq!(
-                r_frame, c_frame,
-                "{test}: -get frame {nth_str} {path_s} bytes"
+            let r_frame: Result<Vec<u8>, WebPMuxError> =
+                webp_mux_create_internal(&wdata(&raw), 0, WEBP_MUX_ABI_VERSION)
+                    .ok_or(WebPMuxError::WEBP_MUX_BAD_DATA)
+                    .and_then(|mux| {
+                        let info = webp_mux_get_frame(&mux, nth)?;
+                        if info.id != WebPChunkId::WEBP_CHUNK_ANMF {
+                            return Err(WebPMuxError::WEBP_MUX_NOT_FOUND);
+                        }
+                        let mut out_mux = webp_new_internal(WEBP_MUX_ABI_VERSION)
+                            .ok_or(WebPMuxError::WEBP_MUX_MEMORY_ERROR)?;
+                        webp_mux_set_image(&mut out_mux, &info.bitstream, 1)?;
+                        webp_mux_assemble(&mut out_mux).map(|d| d.bytes.into_owned())
+                    });
+            if nth == 99 && c_code != Some(0) && parse_c_mux_error(&c_stderr).is_some() {
+                assert_eq!(
+                    r_frame,
+                    Err(WebPMuxError::WEBP_MUX_NOT_FOUND),
+                    "{test}: frame 99 must return WEBP_MUX_NOT_FOUND on {path_s}"
+                );
+            }
+            if parse_c_mux_error(&c_stderr).is_some() {
+                exact_err_checks += 1;
+            }
+            assert_mux_result(
+                &format!("{test}: -get frame {nth_str} {path_s}"),
+                r_frame,
+                c_code,
+                &c_stderr,
+                &c_files,
             );
             checks += 1;
         }
@@ -464,7 +574,7 @@ fn webpmux_workflows_match_the_oracle() {
             ("exif", b"EXIF", &exif, &exif_bytes),
             ("xmp", b"XMP ", &empty, &empty_bytes),
         ] {
-            let (c_code, _, c_set) = run_c_tool(
+            let (c_code, _, c_stderr, c_files) = run_c_tool(
                 &c_tool,
                 &c_cwd,
                 &[
@@ -476,92 +586,105 @@ fn webpmux_workflows_match_the_oracle() {
                     "out.bin",
                 ],
             );
-            let r_set = webp_mux_create_internal(&wdata(&raw), 1, WEBP_MUX_ABI_VERSION).and_then(
-                |mut mux| {
-                    webp_mux_set_chunk(&mut mux, fourcc, &wdata(payload), 1).ok()?;
-                    webp_mux_assemble(&mut mux)
-                        .ok()
-                        .map(|d| d.bytes.into_owned())
-                },
+            let r_set: Result<Vec<u8>, WebPMuxError> =
+                webp_mux_create_internal(&wdata(&raw), 1, WEBP_MUX_ABI_VERSION)
+                    .ok_or(WebPMuxError::WEBP_MUX_BAD_DATA)
+                    .and_then(|mut mux| {
+                        webp_mux_set_chunk(&mut mux, fourcc, &wdata(payload), 1)?;
+                        webp_mux_assemble(&mut mux).map(|d| d.bytes.into_owned())
+                    });
+            if parse_c_mux_error(&c_stderr).is_some() {
+                exact_err_checks += 1;
+            }
+            assert_mux_result(
+                &format!("{test}: -set {flag} {path_s}"),
+                r_set,
+                c_code,
+                &c_stderr,
+                &c_files,
             );
-            assert_eq!(
-                r_set.is_some(),
-                c_code == Some(0),
-                "{test}: -set {flag} {path_s}"
-            );
-            assert_eq!(r_set, c_set, "{test}: -set {flag} {path_s} bytes");
             checks += 1;
         }
 
         // -set loop 3 and invalid -set loop 70000
         for (loop_str, loop_count) in [("3", 3i32), ("70000", 70_000)] {
-            let (c_code, _, c_loop) = run_c_tool(
+            let (c_code, _, c_stderr, c_files) = run_c_tool(
                 &c_tool,
                 &c_cwd,
                 &["-set", "loop", loop_str, path_s, "-o", "out.bin"],
             );
-            let r_loop = webp_mux_create_internal(&wdata(&raw), 1, WEBP_MUX_ABI_VERSION).and_then(
-                |mut mux| {
-                    let mut params = webp_mux_get_animation_params(&mux).ok()?;
-                    params.loop_count = loop_count;
-                    webp_mux_set_animation_params(&mut mux, &params).ok()?;
-                    webp_mux_assemble(&mut mux)
-                        .ok()
-                        .map(|d| d.bytes.into_owned())
-                },
-            );
-            assert_eq!(
-                r_loop.is_some(),
-                c_code == Some(0),
-                "{test}: -set loop {loop_str} {path_s}"
-            );
-            assert_eq!(
-                r_loop, c_loop,
-                "{test}: -set loop {loop_str} {path_s} bytes"
+            let r_loop: Result<Vec<u8>, WebPMuxError> =
+                webp_mux_create_internal(&wdata(&raw), 1, WEBP_MUX_ABI_VERSION)
+                    .ok_or(WebPMuxError::WEBP_MUX_BAD_DATA)
+                    .and_then(|mut mux| {
+                        let mut params = webp_mux_get_animation_params(&mux)?;
+                        params.loop_count = loop_count;
+                        webp_mux_set_animation_params(&mut mux, &params)?;
+                        webp_mux_assemble(&mut mux).map(|d| d.bytes.into_owned())
+                    });
+            if loop_count == 70_000 && c_code != Some(0) {
+                assert!(
+                    matches!(
+                        r_loop,
+                        Err(WebPMuxError::WEBP_MUX_INVALID_ARGUMENT
+                            | WebPMuxError::WEBP_MUX_NOT_FOUND
+                            | WebPMuxError::WEBP_MUX_BAD_DATA)
+                    ),
+                    "{test}: unexpected error for loop 70000: {r_loop:?}"
+                );
+            }
+            assert_mux_result(
+                &format!("{test}: -set loop {loop_str} {path_s}"),
+                r_loop,
+                c_code,
+                &c_stderr,
+                &c_files,
             );
             checks += 1;
         }
 
         // -set bgcolor 255,0,128,64
-        let (c_code, _, c_bg) = run_c_tool(
+        let (c_code, _, c_stderr, c_files) = run_c_tool(
             &c_tool,
             &c_cwd,
             &["-set", "bgcolor", "255,0,128,64", path_s, "-o", "out.bin"],
         );
-        let r_bg =
-            webp_mux_create_internal(&wdata(&raw), 1, WEBP_MUX_ABI_VERSION).and_then(|mut mux| {
-                let mut params = webp_mux_get_animation_params(&mux).ok()?;
-                params.bgcolor = (255u32 << 24) | (128u32 << 8) | 64u32;
-                webp_mux_set_animation_params(&mut mux, &params).ok()?;
-                webp_mux_assemble(&mut mux)
-                    .ok()
-                    .map(|d| d.bytes.into_owned())
-            });
-        assert_eq!(
-            r_bg.is_some(),
-            c_code == Some(0),
-            "{test}: -set bgcolor {path_s}"
+        let r_bg: Result<Vec<u8>, WebPMuxError> =
+            webp_mux_create_internal(&wdata(&raw), 1, WEBP_MUX_ABI_VERSION)
+                .ok_or(WebPMuxError::WEBP_MUX_BAD_DATA)
+                .and_then(|mut mux| {
+                    let mut params = webp_mux_get_animation_params(&mux)?;
+                    params.bgcolor = (255u32 << 24) | (128u32 << 8) | 64u32;
+                    webp_mux_set_animation_params(&mut mux, &params)?;
+                    webp_mux_assemble(&mut mux).map(|d| d.bytes.into_owned())
+                });
+        assert_mux_result(
+            &format!("{test}: -set bgcolor {path_s}"),
+            r_bg,
+            c_code,
+            &c_stderr,
+            &c_files,
         );
-        assert_eq!(r_bg, c_bg, "{test}: -set bgcolor {path_s} bytes");
         checks += 1;
 
         // -duration 50
-        let (c_code, _, c_dur1) = run_c_tool(
+        let (c_code, _, c_stderr, c_files) = run_c_tool(
             &c_tool,
             &c_cwd,
             &["-duration", "50", path_s, "-o", "out.bin"],
         );
         let r_dur1 = rust_webpmux_duration(&raw, &[(50, None, None)]);
-        assert_eq!(
-            r_dur1.is_some(),
-            c_code == Some(0),
-            "{test}: -duration 50 {path_s}"
+        assert_mux_result(
+            &format!("{test}: -duration 50 {path_s}"),
+            r_dur1,
+            c_code,
+            &c_stderr,
+            &c_files,
         );
-        assert_eq!(r_dur1, c_dur1, "{test}: -duration 50 {path_s} bytes");
         checks += 1;
 
         // -duration 70,2 -duration 30,1,0
-        let (c_code, _, c_dur2) = run_c_tool(
+        let (c_code, _, c_stderr, c_files) = run_c_tool(
             &c_tool,
             &c_cwd,
             &[
@@ -575,22 +698,15 @@ fn webpmux_workflows_match_the_oracle() {
             ],
         );
         let r_dur2 = rust_webpmux_duration(&raw, &[(70, Some(2), None), (30, Some(1), Some(0))]);
-        assert_eq!(
-            r_dur2.is_some(),
-            c_code == Some(0),
-            "{test}: -duration 70,2 30,1,0 {path_s}"
-        );
-        assert_eq!(
-            r_dur2, c_dur2,
-            "{test}: -duration 70,2 30,1,0 {path_s} bytes"
+        assert_mux_result(
+            &format!("{test}: -duration 70,2 30,1,0 {path_s}"),
+            r_dur2,
+            c_code,
+            &c_stderr,
+            &c_files,
         );
         checks += 1;
     }
-
-    // Empty input must fail in both C and Rust.
-    let (c_code, _, _) = run_c_tool(&c_tool, &c_cwd, &["-info", empty.to_str().unwrap()]);
-    assert!(c_code != Some(0) && rust_webpmux_info(&empty_bytes).is_none());
-    checks += 1;
 
     // All four `-frame` animation assembly cases from the former `wp15_tools.rs`.
     let frame_bytes: Vec<Vec<u8>> = stills
@@ -603,7 +719,7 @@ fn webpmux_workflows_match_the_oracle() {
     let anim0_path = animations[0].to_str().unwrap();
 
     // Case 1: 2 frames + loop 2 + bgcolor 255,255,255,255
-    let (c_code, _, c_anim1) = run_c_tool(
+    let (c_code, _, c_stderr, c_files) = run_c_tool(
         &c_tool,
         &c_cwd,
         &[
@@ -643,12 +759,17 @@ fn webpmux_workflows_match_the_oracle() {
         2,
         0xffff_ffff,
     );
-    assert_eq!(r_anim1.is_some(), c_code == Some(0));
-    assert_eq!(r_anim1, c_anim1, "{test}: -frame case 1");
+    assert_mux_result(
+        &format!("{test}: -frame case 1"),
+        r_anim1.clone(),
+        c_code,
+        &c_stderr,
+        &c_files,
+    );
     checks += 1;
 
-    // Case 2: odd offsets + duration 16777216 (> MAX_DURATION -> must fail)
-    let (c_code, _, c_anim2) = run_c_tool(
+    // Case 2: odd offsets + duration 16777216 (> MAX_DURATION -> WEBP_MUX_INVALID_ARGUMENT)
+    let (c_code, _, c_stderr, c_files) = run_c_tool(
         &c_tool,
         &c_cwd,
         &[
@@ -684,12 +805,18 @@ fn webpmux_workflows_match_the_oracle() {
         0,
         0xffff_ffff,
     );
-    assert!(c_code != Some(0) && r_anim2.is_none());
-    assert_eq!(r_anim2, c_anim2, "{test}: -frame case 2");
+    assert_eq!(r_anim2, Err(WebPMuxError::WEBP_MUX_INVALID_ARGUMENT));
+    assert_mux_result(
+        &format!("{test}: -frame case 2"),
+        r_anim2,
+        c_code,
+        &c_stderr,
+        &c_files,
+    );
     checks += 1;
 
     // Case 3: 3 frames with odd offsets and explicit blend/dispose
-    let (c_code, _, c_anim3) = run_c_tool(
+    let (c_code, _, c_stderr, c_files) = run_c_tool(
         &c_tool,
         &c_cwd,
         &[
@@ -736,12 +863,17 @@ fn webpmux_workflows_match_the_oracle() {
         0,
         0xffff_ffff,
     );
-    assert_eq!(r_anim3.is_some(), c_code == Some(0));
-    assert_eq!(r_anim3, c_anim3, "{test}: -frame case 3");
+    assert_mux_result(
+        &format!("{test}: -frame case 3"),
+        r_anim3,
+        c_code,
+        &c_stderr,
+        &c_files,
+    );
     checks += 1;
 
-    // Case 4: animated WebP pushed as a frame (must fail)
-    let (c_code, _, c_anim4) = run_c_tool(
+    // Case 4: animations[0] +10
+    let (c_code, _, c_stderr, c_files) = run_c_tool(
         &c_tool,
         &c_cwd,
         &["-frame", anim0_path, "+10", "-o", "out.bin"],
@@ -758,37 +890,92 @@ fn webpmux_workflows_match_the_oracle() {
         0,
         0xffff_ffff,
     );
-    assert_eq!(
-        r_anim4.is_some(),
-        c_code == Some(0),
-        "{test}: -frame case 4 status"
+    assert_mux_result(
+        &format!("{test}: -frame case 4"),
+        r_anim4,
+        c_code,
+        &c_stderr,
+        &c_files,
     );
-    assert_eq!(r_anim4, c_anim4, "{test}: -frame case 4");
     checks += 1;
 
-    let anim_data = c_anim1.unwrap();
+    // Argument file, help, and CLI error cases from the former `wp15_tools.rs`.
+    let arg_file = inputs.join("args.txt");
+    std::fs::write(&arg_file, format!("-info {}\n", frame_paths[0])).unwrap();
+    let (c_code, c_stdout, _, c_files) = run_c_tool(&c_tool, &c_cwd, &[arg_file.to_str().unwrap()]);
+    assert_eq!(c_code, Some(0));
+    assert!(c_files.is_empty());
+    assert_eq!(
+        rust_webpmux_info(&frame_bytes[0]).unwrap(),
+        c_stdout,
+        "{test}: argument file -info output differs"
+    );
+    checks += 1;
+
+    let empty_str = empty.to_str().unwrap();
+    for (cli_args, expect_ok) in [
+        (&["-h"][..], true),
+        (&[][..], false),
+        (&["-info"][..], false),
+        (&["-get", "icc", frame_paths[0]][..], false),
+        (
+            &["-set", "loop", "x", frame_paths[0], "-o", "out.bin"][..],
+            false,
+        ),
+        (&["-info", empty_str][..], false),
+        (
+            &["-strip", "abc", frame_paths[0], "-o", "out.bin"][..],
+            false,
+        ),
+        (&["-info", "missing.webp"][..], false),
+    ] {
+        let (code, _, _, cli_files) = run_c_tool(&c_tool, &c_cwd, cli_args);
+        assert_eq!(
+            code == Some(0),
+            expect_ok,
+            "{test}: webpmux {cli_args:?} exit status"
+        );
+        assert!(
+            cli_files.is_empty(),
+            "{test}: webpmux {cli_args:?} wrote unexpected files"
+        );
+        checks += 1;
+    }
+    assert_eq!(
+        rust_webpmux_info(&empty_bytes),
+        Err(WebPMuxError::WEBP_MUX_BAD_DATA)
+    );
+
+    let anim_data = r_anim1.unwrap();
     let check_mux = webp_mux_create_internal(&wdata(&anim_data), 0, WEBP_MUX_ABI_VERSION).unwrap();
     assert_eq!(
         webp_mux_num_chunks(&check_mux, WebPChunkId::WEBP_CHUNK_ANMF),
         Ok(2)
     );
     assert!(
+        exact_err_checks > 100,
+        "expected > 100 exact WebPMuxError checks, got {exact_err_checks}"
+    );
+    assert!(
         checks > 1_100,
         "expected > 1100 webpmux checks, got {checks}"
     );
-    eprintln!("{test}: {checks} webpmux workflow comparisons passed");
+    eprintln!(
+        "{test}: {checks} webpmux workflow comparisons passed ({exact_err_checks} exact WebPMuxError matches)"
+    );
 }
 
 /// Replays one `img2webp` invocation in pure Rust using `WebPAnimEncoder` +
 /// `WebPMux` (for `loop_count > 0`), matching `examples/img2webp.c`'s two-pass
-/// argument parsing. Returns `(ok, written_output_if_dash_o_given)`.
-fn rust_img2webp(args: &[String]) -> (bool, Option<Vec<u8>>) {
+/// argument parsing. Returns `(ok, written_output_if_dash_o_given, verbose_stderr)`.
+fn rust_img2webp(args: &[String]) -> (bool, Option<Vec<u8>>, String) {
     let mut anim_opts = WebPAnimEncoderOptions::default();
     assert!(webp_anim_encoder_options_init(&mut anim_opts));
     let mut config = WebPConfig::default();
     assert!(webp_config_init(&mut config));
     let mut loop_count: i32 = 0;
-    let mut has_output = false;
+    let mut output_name: Option<&str> = None;
+    let mut verbose = false;
     let mut remaining: Vec<Option<&str>> = args.iter().map(|s| Some(s.as_str())).collect();
 
     // 1st pass: global options
@@ -796,14 +983,14 @@ fn rust_img2webp(args: &[String]) -> (bool, Option<Vec<u8>>) {
     while i < remaining.len() {
         match remaining[i] {
             Some("-o") if i + 1 < remaining.len() => {
-                has_output = true;
+                output_name = remaining[i + 1];
                 remaining[i] = None;
                 remaining[i + 1] = None;
                 i += 2;
             }
             Some("-kmin") if i + 1 < remaining.len() => {
                 let Some(v) = remaining[i + 1].and_then(|s| s.parse().ok()) else {
-                    return (false, None);
+                    return (false, None, String::new());
                 };
                 anim_opts.kmin = v;
                 remaining[i] = None;
@@ -812,7 +999,7 @@ fn rust_img2webp(args: &[String]) -> (bool, Option<Vec<u8>>) {
             }
             Some("-kmax") if i + 1 < remaining.len() => {
                 let Some(v) = remaining[i + 1].and_then(|s| s.parse().ok()) else {
-                    return (false, None);
+                    return (false, None, String::new());
                 };
                 anim_opts.kmax = v;
                 remaining[i] = None;
@@ -821,11 +1008,11 @@ fn rust_img2webp(args: &[String]) -> (bool, Option<Vec<u8>>) {
             }
             Some("-loop") if i + 1 < remaining.len() => {
                 let Some(v) = remaining[i + 1].and_then(|s| s.parse().ok()) else {
-                    return (false, None);
+                    return (false, None, String::new());
                 };
                 loop_count = v;
                 if loop_count < 0 {
-                    return (false, None);
+                    return (false, None, String::new());
                 }
                 remaining[i] = None;
                 remaining[i + 1] = None;
@@ -844,7 +1031,7 @@ fn rust_img2webp(args: &[String]) -> (bool, Option<Vec<u8>>) {
             }
             Some("-near_lossless") if i + 1 < remaining.len() => {
                 let Some(v) = remaining[i + 1].and_then(|s| s.parse().ok()) else {
-                    return (false, None);
+                    return (false, None, String::new());
                 };
                 config.near_lossless = v;
                 remaining[i] = None;
@@ -857,6 +1044,7 @@ fn rust_img2webp(args: &[String]) -> (bool, Option<Vec<u8>>) {
                 i += 1;
             }
             Some("-v") => {
+                verbose = true;
                 remaining[i] = None;
                 i += 1;
             }
@@ -871,7 +1059,9 @@ fn rust_img2webp(args: &[String]) -> (bool, Option<Vec<u8>>) {
     let mut enc = None;
     let mut width = 0;
     let mut height = 0;
-    let mut have_input = false;
+    let mut pic_num = 0usize;
+    let mut last_input_idx = 0usize;
+    let mut stderr = String::new();
     let mut i = 0;
     while i < remaining.len() {
         let Some(arg) = remaining[i] else {
@@ -898,7 +1088,7 @@ fn rust_img2webp(args: &[String]) -> (bool, Option<Vec<u8>>) {
                     .flatten()
                     .and_then(|s| s.parse().ok())
                 else {
-                    return (false, None);
+                    return (false, None, stderr);
                 };
                 config.quality = v;
                 i += 2;
@@ -910,7 +1100,7 @@ fn rust_img2webp(args: &[String]) -> (bool, Option<Vec<u8>>) {
                     .flatten()
                     .and_then(|s| s.parse().ok())
                 else {
-                    return (false, None);
+                    return (false, None, stderr);
                 };
                 config.method = v;
                 i += 2;
@@ -922,11 +1112,11 @@ fn rust_img2webp(args: &[String]) -> (bool, Option<Vec<u8>>) {
                     .flatten()
                     .and_then(|s| s.parse().ok())
                 else {
-                    return (false, None);
+                    return (false, None, stderr);
                 };
                 duration = v;
                 if duration <= 0 {
-                    return (false, None);
+                    return (false, None, stderr);
                 }
                 i += 2;
             }
@@ -938,16 +1128,16 @@ fn rust_img2webp(args: &[String]) -> (bool, Option<Vec<u8>>) {
                 config.exact = 0;
                 i += 1;
             }
-            other if other.starts_with('-') => return (false, None),
+            other if other.starts_with('-') => return (false, None, stderr),
             file => {
                 if !webp_validate_config(&config) {
-                    return (false, None);
+                    return (false, None, stderr);
                 }
                 let mut pic = WebPPicture::default();
                 assert!(webp_picture_init(&mut pic));
                 pic.use_argb = 1;
                 if !read_picture(Path::new(file), &mut pic, true, None) {
-                    return (false, None);
+                    return (false, None, stderr);
                 }
                 if enc.is_none() {
                     width = pic.width;
@@ -960,57 +1150,78 @@ fn rust_img2webp(args: &[String]) -> (bool, Option<Vec<u8>>) {
                     );
                 }
                 let Some(encoder) = enc.as_mut() else {
-                    return (false, None);
+                    return (false, None, stderr);
                 };
                 if pic.width != width || pic.height != height {
-                    return (false, None);
+                    return (false, None, stderr);
                 }
                 if !webp_anim_encoder_add(encoder, Some(&mut pic), timestamp_ms, Some(&config)) {
-                    return (false, None);
+                    return (false, None, stderr);
+                }
+                if verbose {
+                    writeln!(
+                        stderr,
+                        "Added frame #{pic_num:3} at time {timestamp_ms:4} (file: {file})"
+                    )
+                    .unwrap();
                 }
                 timestamp_ms += duration;
-                have_input = true;
+                pic_num += 1;
+                last_input_idx = i;
                 i += 1;
             }
         }
     }
-    if !have_input {
-        return (false, None);
+    if pic_num == 0 {
+        return (false, None, stderr);
+    }
+    for item in remaining.iter().skip(last_input_idx + 1).flatten() {
+        writeln!(
+            stderr,
+            "Warning: unused option [{item}]! Frame options go before the input frame."
+        )
+        .unwrap();
     }
     let Some(encoder) = enc.as_mut() else {
-        return (false, None);
+        return (false, None, stderr);
     };
     if !webp_anim_encoder_add(encoder, None, timestamp_ms, None) {
-        return (false, None);
+        return (false, None, stderr);
     }
     let mut webp_data = WebPData::default();
     if !webp_anim_encoder_assemble(encoder, &mut webp_data) {
-        return (false, None);
+        return (false, None, stderr);
     }
     let mut assembled = webp_data.bytes.into_owned();
     if loop_count > 0 {
         let Some(mut mux) = webp_mux_create_internal(&wdata(&assembled), 1, WEBP_MUX_ABI_VERSION)
         else {
-            return (false, None);
+            return (false, None, stderr);
         };
         let Ok(features) = webp_mux_get_features(&mux) else {
-            return (false, None);
+            return (false, None, stderr);
         };
         if features & WebPFeatureFlags::ANIMATION_FLAG.0 != 0 {
             let Ok(mut params) = webp_mux_get_animation_params(&mux) else {
-                return (false, None);
+                return (false, None, stderr);
             };
             params.loop_count = loop_count;
             if webp_mux_set_animation_params(&mut mux, &params).is_err() {
-                return (false, None);
+                return (false, None, stderr);
             }
             let Ok(out) = webp_mux_assemble(&mut mux) else {
-                return (false, None);
+                return (false, None, stderr);
             };
             assembled = out.bytes.into_owned();
         }
     }
-    (true, has_output.then_some(assembled))
+    if let Some(out_name) = output_name {
+        write!(stderr, "output file: {out_name}     ").unwrap();
+    } else {
+        write!(stderr, "[no output file specified]   ").unwrap();
+    }
+    writeln!(stderr, "[{pic_num} frames, {} bytes].", assembled.len()).unwrap();
+    (true, output_name.map(|_| assembled), stderr)
 }
 
 #[test]
@@ -1025,6 +1236,9 @@ fn img2webp_workflows_match_the_oracle() {
     let c_cwd = directory.join("c");
     std::fs::create_dir_all(&inputs).unwrap();
     std::fs::create_dir_all(&c_cwd).unwrap();
+
+    // Sanity-check encoder & mux library versions.
+    assert!(webp_get_encoder_version() > 0 && webp_get_mux_version() > 0);
 
     // Writes the PAM sequences (`opaque_0..7.pam`, `clear_0..7.pam`, `half_0..7.pam`).
     let _ = img2webp_animations(&oracle, &inputs);
@@ -1109,34 +1323,54 @@ fn img2webp_workflows_match_the_oracle() {
     let mut runs = 0usize;
     let mut succeeded = 0usize;
     let mut failed = 0usize;
+    let mut verbose_checked = 0usize;
     for args in &commands {
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let (c_code, _, c_bytes) = run_c_tool(&c_tool, &c_cwd, &arg_refs);
+        let (c_code, _, c_stderr, c_files) = run_c_tool(&c_tool, &c_cwd, &arg_refs);
         let c_ok = c_code == Some(0);
-        let (r_ok, r_bytes) = rust_img2webp(args);
+        let (r_ok, r_bytes, r_stderr) = rust_img2webp(args);
         assert_eq!(
             r_ok,
             c_ok,
             "{test}: status mismatch for img2webp {}",
             args.join(" ")
         );
+        let expected_files: BTreeMap<String, Vec<u8>> = r_bytes
+            .into_iter()
+            .map(|b| ("out.bin".to_owned(), b))
+            .collect();
         assert_eq!(
-            r_bytes,
-            c_bytes,
-            "{test}: encoded animation differs for img2webp {}",
+            c_files,
+            expected_files,
+            "{test}: output files differ for img2webp {}",
             args.join(" ")
         );
-        if c_ok {
+        if r_ok {
+            assert_eq!(
+                r_stderr,
+                c_stderr,
+                "{test}: stderr diagnostics differ for img2webp {}",
+                args.join(" ")
+            );
+            if args.iter().any(|a| a == "-v") {
+                verbose_checked += 1;
+            }
             succeeded += 1;
         } else {
             failed += 1;
         }
         runs += 1;
     }
+    // Help flag check matching `orig_wp15_tools.rs`.
+    let (h_code, _, _, h_files) = run_c_tool(&c_tool, &c_cwd, &["-h"]);
+    assert_eq!(h_code, Some(0));
+    assert!(h_files.is_empty());
+
     assert_eq!(runs, 72);
+    assert_eq!(verbose_checked, 3);
     assert!(succeeded >= 50 && failed >= 15);
     eprintln!(
-        "{test}: {runs} runs ({succeeded} encoded identically to C img2webp, {failed} failing)"
+        "{test}: {runs} runs ({succeeded} encoded identically to C img2webp, {verbose_checked} verbose stderr matches, {failed} failing)"
     );
 }
 
@@ -1375,30 +1609,6 @@ fn rust_anim_diff(
     (if ok { 0 } else { 1 }, dumped)
 }
 
-fn run_c_anim_diff(
-    tool: &Path,
-    cwd: &Path,
-    args: &[&str],
-) -> (Option<i32>, BTreeMap<String, Vec<u8>>) {
-    std::fs::create_dir_all(cwd).unwrap();
-    for entry in std::fs::read_dir(cwd).unwrap() {
-        let _ = std::fs::remove_file(entry.unwrap().path());
-    }
-    let output = Command::new(tool)
-        .args(args)
-        .current_dir(cwd)
-        .output()
-        .expect("anim_diff runs");
-    let mut files = BTreeMap::new();
-    for entry in std::fs::read_dir(cwd).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        files.insert(name, std::fs::read(&path).unwrap());
-        std::fs::remove_file(&path).unwrap();
-    }
-    (output.status.code(), files)
-}
-
 #[test]
 fn anim_diff_comparisons_match_the_oracle() {
     let test = "anim_diff_comparisons_match_the_oracle";
@@ -1411,6 +1621,26 @@ fn anim_diff_comparisons_match_the_oracle() {
     let c_cwd = directory.join("c");
     std::fs::create_dir_all(&inputs).unwrap();
     std::fs::create_dir_all(&c_cwd).unwrap();
+
+    // Verify `-version` matches `webp_get_decoder_version()` & `webp_get_demux_version()`.
+    let (v_code, v_out, _, v_files) = run_c_tool(&c_tool, &c_cwd, &["-version"]);
+    assert_eq!(v_code, Some(0));
+    assert!(v_files.is_empty());
+    let dec_v = webp_get_decoder_version();
+    let dmux_v = webp_get_demux_version();
+    assert_eq!(
+        v_out,
+        format!(
+            "WebP Decoder version: {}.{}.{}\nWebP Demux version: {}.{}.{}\n",
+            (dec_v >> 16) & 0xff,
+            (dec_v >> 8) & 0xff,
+            dec_v & 0xff,
+            (dmux_v >> 16) & 0xff,
+            (dmux_v >> 8) & 0xff,
+            dmux_v & 0xff,
+        ),
+        "{test}: anim_diff -version mismatch"
+    );
 
     let mut files: Vec<PathBuf> = img2webp_animations(&oracle, &inputs)
         .into_iter()
@@ -1534,7 +1764,7 @@ fn anim_diff_comparisons_match_the_oracle() {
     let mut dumped_frames_checked = 0usize;
     for case in &cases {
         let arg_refs: Vec<&str> = case.c_args.iter().map(String::as_str).collect();
-        let (c_code, c_files) = run_c_anim_diff(&c_tool, &c_cwd, &arg_refs);
+        let (c_code, _, _, c_files) = run_c_tool(&c_tool, &c_cwd, &arg_refs);
         let (r_code, r_files) = rust_anim_diff(
             case.first,
             case.second,
@@ -1557,6 +1787,19 @@ fn anim_diff_comparisons_match_the_oracle() {
         counts[r_code as usize] += 1;
         dumped_frames_checked += r_files.len();
     }
+
+    // Remaining CLI option / help cases from `orig_wp15_tools.rs`.
+    let f0 = files[0].display().to_string();
+    for (cli_args, expect_code) in [
+        (&[f0.as_str()][..], 2),
+        (&[f0.as_str(), f0.as_str(), "-min_psnr"][..], 2),
+        (&["-h"][..], 0),
+    ] {
+        let (code, _, _, cli_files) = run_c_tool(&c_tool, &c_cwd, cli_args);
+        assert_eq!(code, Some(expect_code), "{test}: anim_diff {cli_args:?}");
+        assert!(cli_files.is_empty());
+    }
+
     assert!(
         counts[0] > 0 && counts[1] > 0 && counts[2] > 0,
         "{counts:?}"

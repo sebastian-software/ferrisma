@@ -63,6 +63,8 @@
 #include "src/webp/decode.h"
 #include "probe_support.h"
 
+extern void* VP8GetCPUInfo;  // opaque forward declaration (as in dwebp.c).
+
 #define GUARD 64
 
 static uint64_t Digest(const uint8_t* data, size_t size) {
@@ -659,6 +661,7 @@ static void Abi(const uint8_t* data, size_t size) {
 
 int main(int argc, char* argv[]) {
   static char line[1 << 17];
+  void* const saved_cpu_info = VP8GetCPUInfo;
   (void)argv;
   ProbeCheckArgs(argc, 0, 0, "decode < commands");
   while (fgets(line, sizeof(line), stdin) != NULL) {
@@ -671,7 +674,10 @@ int main(int argc, char* argv[]) {
     uint8_t* data;
     if (n < 1) continue;
     printf("> %s", line);
-    if (!strcmp(cmd, "features") && n == 3) {
+    if (!strcmp(cmd, "noasm") && n == 2) {
+      VP8GetCPUInfo = atoi(a) ? NULL : saved_cpu_info;
+      continue;
+    } else if (!strcmp(cmd, "features") && n == 3) {
       data = ReadPrefix(a, atol(b), &size);
       Features(data, size);
     } else if (!strcmp(cmd, "featureshex") && n == 2) {

@@ -113,7 +113,15 @@ fn config_init_presets_and_wrappers_match_the_c_config() {
 
     let presets: [u32; 8] = [0, 1, 2, 3, 4, 5, 6, 17];
     let qualities: [f32; 8] = [0.0, 75.0, 100.0, 50.5, -0.5, 100.5, f32::NAN, f32::INFINITY];
-    let versions: [i32; 5] = [WEBP_ENCODER_ABI_VERSION, 0x0211, 0x0200, 0x0100, 0x0310];
+    let versions: [i32; 7] = [
+        WEBP_ENCODER_ABI_VERSION,
+        0x0211,
+        0x0200,
+        0x02ff,
+        0x0100,
+        0x0110,
+        0x0310,
+    ];
 
     let mut stdin = String::new();
     let mut expected = Fields::new();
@@ -181,7 +189,7 @@ fn config_validation_at_the_boundaries_matches_the_c_validator() {
     };
     // The base values are hex for the two floats, so the candidates follow the same form.
     let float_candidates: [f32; 8] = [-1.0, -0.0, 0.0, 30.0, 100.0, 100.5, f32::NAN, f32::INFINITY];
-    let int_candidates: [i64; 10] = [-1, 0, 1, 2, 4, 6, 7, 10, 100, 101];
+    let int_candidates: [i64; 16] = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 63, 64, 100, 101];
     let candidates = |index: usize| -> Vec<String> {
         match index {
             1 | 5 => float_candidates

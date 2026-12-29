@@ -41,13 +41,16 @@ use conformance::{
 };
 use oracle::Oracle;
 use webp::dec::idec_dec::{webp_i_decode, webp_i_update};
+use webp::dec::vp8_dec::webp_get_decoder_version;
 use webp::dec::webp_dec::webp_decode;
 use webp::webp::decode::{
     WEBP_CSP_MODE, WebPDecBufferPlanes, WebPDecoderConfig, WebPRGBABuffer, WebPYUVABuffer,
     webp_get_features, webp_init_decoder_config,
 };
 use webp::webp::types::{PlaneOffset, PlaneStorage};
-use wp12_support::{Geometry, Options, compare, consistent_cut, geometry_for};
+use wp12_support::{
+    Geometry, Options, Rng, compare, consistent_cut, geometry_for, output_dimensions, vectors,
+};
 
 /// Decodes `data` into the colorspace that `dwebp -<fmt>` selects and returns
 /// the serialized output file bytes.
@@ -314,7 +317,8 @@ fn rust_dwebp(
         config.output.slow_memory = external_memory >= 2;
         match fmt {
             OutFmt::Rgba4444 | OutFmt::RgbA4444 | OutFmt::Rgb565 => {
-                let stride = w * 2;
+                // Match `examples/dwebp.c` AllocateExternalBuffer: 7-byte row pad.
+                let stride = w * 2 + 7;
                 let total = stride * h;
                 ext_buf.resize(total, 0);
                 config.output.u = WebPDecBufferPlanes::RGBA(WebPRGBABuffer {
@@ -328,10 +332,13 @@ fn rust_dwebp(
                 config.output.storage = PlaneStorage::External(vec![ext_buf.as_mut_slice()]);
             }
             OutFmt::Yuv | OutFmt::Yuva => {
-                let y_size = w * h;
+                // Match `examples/dwebp.c` AllocateExternalBuffer: +3 on Y/A, +13 on UV.
+                let y_stride = w + 3;
                 let uv_w = w.div_ceil(2);
                 let uv_h = h.div_ceil(2);
-                let uv_size = uv_w * uv_h;
+                let uv_stride = uv_w + 13;
+                let y_size = y_stride * h;
+                let uv_size = uv_stride * uv_h;
                 let with_a = matches!(fmt, OutFmt::Yuva);
                 let a_size = if with_a { y_size } else { 0 };
                 let total = y_size + a_size + 2 * uv_size;
@@ -359,10 +366,10 @@ fn rust_dwebp(
                     } else {
                         None
                     },
-                    y_stride: w as i32,
-                    u_stride: uv_w as i32,
-                    v_stride: uv_w as i32,
-                    a_stride: if with_a { w as i32 } else { 0 },
+                    y_stride: y_stride as i32,
+                    u_stride: uv_stride as i32,
+                    v_stride: uv_stride as i32,
+                    a_stride: if with_a { y_stride as i32 } else { 0 },
                     y_size,
                     u_size: uv_size,
                     v_size: uv_size,
@@ -801,6 +808,8 @@ fn dwebp_option_matrix_matches_the_oracle() {
     let mut runs = 0usize;
     let mut probe_cmds = Vec::new();
     let mut probe_expected = String::new();
+    let mut noasm_cmds = vec!["noasm 1\n".to_owned()];
+    let mut noasm_expected = String::from("> noasm 1\n");
     for (index, path) in oracle::test_vectors().iter().enumerate() {
         let name = path.file_name().unwrap().to_str().unwrap();
         if name == "bryce.webp" || name == "lossless_big_random_alpha.webp" {
@@ -886,37 +895,48 @@ fn dwebp_option_matrix_matches_the_oracle() {
                         } else {
                             (1, 1)
                         };
-                        let g = geometry_for(*mode, w, h, 0, false);
+                        // Match `examples/dwebp.c` AllocateExternalBuffer: bpp * w + 7.
+                        let bpp = wp12_support::MODE_BPP[*mode as usize] as i32;
+                        let stride = bpp * w + 7;
+                        let g = Geometry(vec![(stride, stride as usize * h as usize)], false);
                         if *external_memory >= 2 { g.slow() } else { g }
                     } else {
                         Geometry::default()
                     };
                     let g_token = geometry.token();
+                    let (target_cmds, target_expected) = if *noasm {
+                        (&mut noasm_cmds, &mut noasm_expected)
+                    } else {
+                        (&mut probe_cmds, &mut probe_expected)
+                    };
                     if *incremental {
+                        // Match `DecodeWebPIncremental`: WebPIDecode(data, size, &config)
+                        // followed by a single WebPIUpdate(idec, data, size).
+                        let chunk = data.len().max(1);
                         let line = format!(
-                            "incr {} -1 4096 0 fconfig {mode} {opts_token} {g_token}\n",
+                            "incr {} -1 {chunk} 0 fconfig {mode} {opts_token} {g_token}\n",
                             path.display()
                         );
-                        write!(probe_expected, "> {line}").unwrap();
+                        write!(target_expected, "> {line}").unwrap();
                         wp12_support::incremental(
-                            &mut probe_expected,
+                            target_expected,
                             &data,
-                            4096,
+                            chunk,
                             0,
                             "fconfig",
                             *mode,
                             opts,
                             &geometry,
                         );
-                        probe_cmds.push(line);
+                        target_cmds.push(line);
                     } else {
                         let line = format!(
                             "decode {} -1 {mode} {opts_token} {g_token}\n",
                             path.display()
                         );
-                        write!(probe_expected, "> {line}").unwrap();
-                        wp12_support::decode(&mut probe_expected, &data, *mode, opts, &geometry);
-                        probe_cmds.push(line);
+                        write!(target_expected, "> {line}").unwrap();
+                        wp12_support::decode(target_expected, &data, *mode, opts, &geometry);
+                        target_cmds.push(line);
                     }
                 }
             }
@@ -930,6 +950,16 @@ fn dwebp_option_matrix_matches_the_oracle() {
             .run::<&str>(&[], input.as_bytes());
         output.success();
         compare(test, &output.stdout, &probe_expected);
+    }
+    if noasm_cmds.len() > 1 {
+        // Run `-noasm` commands in a fresh C probe process whose first line
+        // sets `VP8GetCPUInfo = NULL` before any DSP init table is populated.
+        let input: String = noasm_cmds.concat();
+        let output = oracle
+            .probe("wp12", "decode")
+            .run::<&str>(&[], input.as_bytes());
+        output.success();
+        compare(test, &output.stdout, &noasm_expected);
     }
     let _ = std::fs::remove_dir_all(&dir);
     assert!(runs > 300);
@@ -959,9 +989,12 @@ fn dwebp_slow_memory_matches_the_oracle() {
         }
         let cut_path = consistent_cut(&path, 3, 4);
         let cut_bytes = std::fs::read(&cut_path).unwrap();
-        // rgbA (7), bgrA (8), Argb (9), rgbA_4444 (10), RGBA (1)
+        // rgbA (7), bgrA (8), Argb (9), rgbA_4444 (10), RGBA (1) with dwebp's
+        // 7-byte per-row padding and exact DecodeWebPIncremental update sequence.
         for mode in [7u32, 8, 9, 10, 1] {
-            let geometry: Geometry = geometry_for(mode, f.width, f.height, 0, false).slow();
+            let bpp = wp12_support::MODE_BPP[mode as usize] as i32;
+            let stride = bpp * f.width + 7;
+            let geometry = Geometry(vec![(stride, stride as usize * f.height as usize)], true);
             let g_token = geometry.token();
             for (input_path, input_bytes) in [
                 (path.as_path(), data.as_slice()),
@@ -976,15 +1009,16 @@ fn dwebp_slow_memory_matches_the_oracle() {
                 commands.push(dec_line);
                 runs += 1;
 
+                let chunk = input_bytes.len().max(1);
                 let inc_line = format!(
-                    "incr {} -1 4096 0 fconfig {mode} {none_token} {g_token}\n",
+                    "incr {} -1 {chunk} 0 fconfig {mode} {none_token} {g_token}\n",
                     input_path.display()
                 );
                 write!(expected, "> {inc_line}").unwrap();
                 wp12_support::incremental(
                     &mut expected,
                     input_bytes,
-                    4096,
+                    chunk,
                     0,
                     "fconfig",
                     mode,
@@ -1005,6 +1039,63 @@ fn dwebp_slow_memory_matches_the_oracle() {
     assert!(runs >= 200, "{runs} runs");
 }
 
+/// `(width, height, has_alpha, has_animation, format)` for one image chunk.
+type ChunkFeatures = (i32, i32, i32, i32, i32);
+
+/// Extracts `(offset, length, reported_features)` for every `Chunk VP8 ` or
+/// `Chunk VP8L` block printed by `webpinfo` so we can verify Rust's
+/// `webp_get_features` on each individual chunk slice.
+fn parse_webpinfo_image_chunks(stdout: &str) -> Vec<(usize, usize, Option<ChunkFeatures>)> {
+    let lines: Vec<&str> = stdout.lines().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim_start();
+        if (trimmed.starts_with("Chunk VP8  at offset")
+            || trimmed.starts_with("Chunk VP8L at offset"))
+            && let Some(rest) = trimmed.split("at offset").nth(1)
+            && let Some((off_s, len_s)) = rest.split_once(", length")
+            && let (Ok(off), Ok(len)) =
+                (off_s.trim().parse::<usize>(), len_s.trim().parse::<usize>())
+        {
+            let mut width = None;
+            let mut height = None;
+            let mut alpha = None;
+            let mut anim = None;
+            let mut format = None;
+            let mut j = i + 1;
+            while j < lines.len() && lines[j].starts_with("  ") {
+                let s = lines[j].trim();
+                if let Some(v) = s.strip_prefix("Width:") {
+                    width = v.trim().parse().ok();
+                } else if let Some(v) = s.strip_prefix("Height:") {
+                    height = v.trim().parse().ok();
+                } else if let Some(v) = s.strip_prefix("Alpha:") {
+                    alpha = v.trim().parse().ok();
+                } else if let Some(v) = s.strip_prefix("Animation:") {
+                    anim = v.trim().parse().ok();
+                } else if let Some(v) = s.strip_prefix("Format:")
+                    && let Some((_, num_part)) = v.rsplit_once('(')
+                    && let Some(num) = num_part.strip_suffix(')')
+                {
+                    format = num.trim().parse().ok();
+                }
+                j += 1;
+            }
+            let parsed = match (width, height, alpha, anim, format) {
+                (Some(w), Some(h), Some(a), Some(an), Some(fmt)) => Some((w, h, a, an, fmt)),
+                _ => None,
+            };
+            out.push((off, len, parsed));
+            i = j;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
 #[test]
 fn truncated_vectors_features_and_demux_match_the_oracle() {
     let test = "truncated_vectors_features_and_demux_match_the_oracle";
@@ -1012,11 +1103,36 @@ fn truncated_vectors_features_and_demux_match_the_oracle() {
         return;
     };
     let _guard = CpuQueryGuard::builtin();
+    let webpinfo = oracle.tool("webpinfo");
+    let scratch = oracle
+        .directory()
+        .join("wp12-conformance")
+        .join(format!("webpinfo-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch).unwrap();
+
+    // Verify `-version` matches `webp_get_decoder_version()`.
+    let ver_out = Command::new(&webpinfo)
+        .arg("-version")
+        .output()
+        .expect("webpinfo -version runs");
+    assert!(ver_out.status.success());
+    let v = webp_get_decoder_version();
+    assert_eq!(
+        String::from_utf8_lossy(&ver_out.stdout),
+        format!(
+            "WebP Decoder version: {}.{}.{}\n",
+            (v >> 16) & 0xff,
+            (v >> 8) & 0xff,
+            v & 0xff
+        ),
+        "{test}: webpinfo -version mismatch"
+    );
+
     let mut feat_cmds = Vec::new();
     let mut feat_expected = String::new();
     let mut demux_cmds = String::new();
     let mut demux_expected = String::new();
-    let mut files = 0usize;
+    let mut webpinfo_files = Vec::new();
 
     for (idx, path) in oracle::test_vectors().iter().enumerate() {
         let data = std::fs::read(path).unwrap();
@@ -1027,7 +1143,7 @@ fn truncated_vectors_features_and_demux_match_the_oracle() {
 
         writeln!(demux_cmds, "file {} 0 {} 0", path.display(), data.len()).unwrap();
         demux_expected.push_str(&wp8_support::report(&data, false));
-        files += 1;
+        webpinfo_files.push((path.clone(), data.clone()));
 
         if idx % 3 == 0 {
             for cut in [12, 21, 34, data.len() / 2] {
@@ -1039,7 +1155,13 @@ fn truncated_vectors_features_and_demux_match_the_oracle() {
 
                     writeln!(demux_cmds, "file {} 0 {cut} 0", path.display()).unwrap();
                     demux_expected.push_str(&wp8_support::report(&data[..cut], false));
-                    files += 1;
+
+                    let trunc_path = scratch.join(format!(
+                        "{}.{cut}",
+                        path.file_name().unwrap().to_str().unwrap()
+                    ));
+                    std::fs::write(&trunc_path, &data[..cut]).unwrap();
+                    webpinfo_files.push((trunc_path, data[..cut].to_vec()));
                 }
             }
         }
@@ -1061,5 +1183,445 @@ fn truncated_vectors_features_and_demux_match_the_oracle() {
         demux_expected,
         "{test}: demux output differs on truncated vectors"
     );
-    assert!(files > 250);
+
+    // Run `webpinfo` across all five modes (`[]`, `-diag`, `-summary`,
+    // `-bitstream_info`, `-quiet`) on every full and truncated file, verifying
+    // chunk-level `webp_get_features` on every individual VP8/VP8L chunk.
+    let mut mode_runs = 0usize;
+    let mut chunk_checks = 0usize;
+    let mut saw_lossy_alpha1_chunk_split = false;
+    for (file_path, data) in &webpinfo_files {
+        let file_str = file_path.to_str().unwrap();
+        let mut base_exit = None;
+        for options in [
+            &[][..],
+            &["-diag"],
+            &["-summary"],
+            &["-bitstream_info"],
+            &["-quiet"],
+        ] {
+            let output = Command::new(&webpinfo)
+                .args(options)
+                .arg(file_str)
+                .output()
+                .expect("webpinfo runs");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            if options.is_empty() {
+                base_exit = output.status.code();
+                for (off, len, reported) in parse_webpinfo_image_chunks(&stdout) {
+                    if off + len <= data.len() {
+                        let mut f = webp::webp::decode::WebPBitstreamFeatures::default();
+                        let rust_res = webp_get_features(&data[off..off + len], &mut f);
+                        match reported {
+                            Some(expected_tuple) => {
+                                assert!(
+                                    rust_res.is_ok(),
+                                    "{test}: chunk at {off}..{} in {file_str} failed in Rust",
+                                    off + len
+                                );
+                                assert_eq!(
+                                    (f.width, f.height, f.has_alpha, f.has_animation, f.format),
+                                    expected_tuple,
+                                    "{test}: chunk features mismatch at {off} in {file_str}"
+                                );
+                                if file_path
+                                    .file_name()
+                                    .is_some_and(|n| n == "lossy_alpha1.webp")
+                                {
+                                    let mut whole =
+                                        webp::webp::decode::WebPBitstreamFeatures::default();
+                                    webp_get_features(data, &mut whole).unwrap();
+                                    assert_eq!(whole.has_alpha, 1);
+                                    assert_eq!(f.has_alpha, 0);
+                                    saw_lossy_alpha1_chunk_split = true;
+                                }
+                            }
+                            None => {
+                                // Only assert Rust error if webpinfo itself reported a bitstream error.
+                                if stdout.contains("VP8/VP8L bitstream error") {
+                                    assert!(
+                                        rust_res.is_err(),
+                                        "{test}: chunk at {off} in {file_str} succeeded in Rust but failed in webpinfo"
+                                    );
+                                }
+                            }
+                        }
+                        chunk_checks += 1;
+                    }
+                }
+            } else {
+                // Exit status is consistent across reporting modes.
+                assert_eq!(
+                    output.status.code(),
+                    base_exit,
+                    "{test}: webpinfo {options:?} exit status disagrees with default on {file_str}"
+                );
+                if *options == ["-quiet"] && output.status.success() {
+                    assert!(
+                        stdout.is_empty(),
+                        "{test}: webpinfo -quiet produced stdout on valid {file_str}: {stdout}"
+                    );
+                }
+            }
+            mode_runs += 1;
+        }
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+    assert!(
+        saw_lossy_alpha1_chunk_split,
+        "{test}: expected lossy_alpha1 chunk check"
+    );
+    assert!(
+        mode_runs > 600,
+        "{test}: expected > 600 webpinfo mode runs, got {mode_runs}"
+    );
+    assert!(
+        chunk_checks >= 100,
+        "{test}: expected >= 100 chunk feature checks, got {chunk_checks}"
+    );
+    eprintln!(
+        "{test}: {} files, {mode_runs} webpinfo mode runs, {chunk_checks} chunk-level feature checks",
+        webpinfo_files.len()
+    );
+}
+
+fn vec_dimensions(path: &Path) -> (i32, i32, bool) {
+    let data = std::fs::read(path).unwrap();
+    let mut f = webp::webp::decode::WebPBitstreamFeatures::default();
+    let _ = webp_get_features(&data, &mut f);
+    (f.width, f.height, f.has_alpha != 0)
+}
+
+#[test]
+fn seeded_5150_advanced_and_simple_api_match_c() {
+    let test = "seeded_5150_advanced_and_simple_api_match_c";
+    let Some(oracle) = Oracle::locate(test) else {
+        return;
+    };
+    let _guard = CpuQueryGuard::builtin();
+    let mut commands = Vec::new();
+    let mut expected = String::new();
+    let mut rng = Rng(5150);
+    let vecs = vectors();
+    for path in oracle::test_vectors() {
+        let data = std::fs::read(&path).unwrap();
+        let p = path.display();
+        for len in [-1_i64, 25] {
+            let line = format!("features {p} {len}\n");
+            write!(expected, "> {line}").unwrap();
+            let slice = if len < 0 || (len as usize) >= data.len() {
+                data.as_slice()
+            } else {
+                &data[..len as usize]
+            };
+            wp12_support::features(&mut expected, slice);
+            commands.push(line);
+        }
+        if !vecs.contains(&path) {
+            let line = format!("simple {p} -1 RGBA\n");
+            write!(expected, "> {line}").unwrap();
+            wp12_support::simple(&mut expected, &data, "RGBA");
+            commands.push(line);
+            continue;
+        }
+        let (width, height, alpha) = vec_dimensions(&path);
+        for func in ["RGB", "RGBA", "ARGB", "BGR", "BGRA", "YUV"] {
+            let line = format!("simple {p} -1 {func}\n");
+            write!(expected, "> {line}").unwrap();
+            wp12_support::simple(&mut expected, &data, func);
+            commands.push(line);
+        }
+        let none = Options::default();
+        let none_tok = none.token();
+        let internal = Geometry::default();
+        for mode in 0..=13u32 {
+            let line = format!("decode {p} -1 {mode} {none_tok} -\n");
+            write!(expected, "> {line}").unwrap();
+            wp12_support::decode(&mut expected, &data, mode, none, &internal);
+            commands.push(line);
+        }
+        if width <= 0 {
+            continue;
+        }
+        for (func, mode) in [
+            ("RGB", 0u32),
+            ("RGBA", 1),
+            ("ARGB", 4),
+            ("BGR", 2),
+            ("BGRA", 3),
+            ("YUV", 11),
+        ] {
+            let geometry = geometry_for(mode, width, height, rng.range(0, 3) as i32, false);
+            let line = format!("into {p} -1 {func} {}\n", geometry.token());
+            write!(expected, "> {line}").unwrap();
+            wp12_support::into(&mut expected, &data, func, &geometry);
+            commands.push(line);
+        }
+        let mut options = Options::default();
+        options.0[Options::FLIP] = 1;
+        options.0[Options::THREADS] = 1;
+        options.0[Options::CROP] = 1;
+        options.0[Options::CROP_LEFT] = width / 5;
+        options.0[Options::CROP_TOP] = height / 7;
+        options.0[Options::CROP_WIDTH] = (width / 2).max(1);
+        options.0[Options::CROP_HEIGHT] = (height / 2).max(1);
+        for scale in [false, true] {
+            let mut options = options;
+            if scale {
+                options.0[Options::SCALE] = 1;
+                options.0[Options::SCALED_WIDTH] = (width / 3).max(1);
+                options.0[Options::SCALED_HEIGHT] = (height * 2 / 3).max(1);
+            }
+            let mode = rng.below(13) as u32;
+            let line = format!("decode {p} -1 {mode} {} -\n", options.token());
+            write!(expected, "> {line}").unwrap();
+            wp12_support::decode(&mut expected, &data, mode, options, &internal);
+            commands.push(line);
+            if let Some((w, h)) = output_dimensions(width, height, &options) {
+                let mode = rng.below(13) as u32;
+                let geometry = geometry_for(mode, w, h, 3, mode == 12 || (mode == 11 && alpha));
+                let line = format!(
+                    "decode {p} -1 {mode} {} {}\n",
+                    options.token(),
+                    geometry.token()
+                );
+                write!(expected, "> {line}").unwrap();
+                wp12_support::decode(&mut expected, &data, mode, options, &geometry);
+                commands.push(line);
+            }
+        }
+    }
+    let input: String = commands.concat();
+    let output = oracle
+        .probe("wp12", "decode")
+        .run::<&str>(&[], input.as_bytes());
+    output.success();
+    compare(test, &output.stdout, &expected);
+    eprintln!("{test}: compared {} commands", commands.len());
+}
+
+#[test]
+fn seeded_808_incremental_api_matches_c() {
+    let test = "seeded_808_incremental_api_matches_c";
+    let Some(oracle) = Oracle::locate(test) else {
+        return;
+    };
+    let _guard = CpuQueryGuard::builtin();
+    let mut commands = Vec::new();
+    let mut expected = String::new();
+    let mut rng = Rng(808);
+    let none = Options::default();
+    let none_tok = none.token();
+    let internal = Geometry::default();
+    for path in vectors() {
+        let data = std::fs::read(&path).unwrap();
+        let p = path.display();
+        let (width, height, alpha) = vec_dimensions(&path);
+        let size = data.len();
+        let chunk = if size <= 32768 { 64 } else { 4096 };
+        let mut options = Options::default();
+        options.0[Options::THREADS] = 1;
+        options.0[Options::FLIP] = rng.below(2) as i32;
+        for append in [0u32, 1] {
+            let mode = rng.below(13) as u32;
+            let line = format!(
+                "incr {p} -1 {chunk} {append} config {mode} {} -\n",
+                options.token()
+            );
+            write!(expected, "> {line}").unwrap();
+            wp12_support::incremental(
+                &mut expected,
+                &data,
+                chunk,
+                append,
+                "config",
+                mode,
+                options,
+                &internal,
+            );
+            commands.push(line);
+        }
+        let line = format!("incr {p} -1 {chunk} 1 new 0 {none_tok} -\n");
+        write!(expected, "> {line}").unwrap();
+        wp12_support::incremental(&mut expected, &data, chunk, 1, "new", 0, none, &internal);
+        commands.push(line);
+        if width <= 0 {
+            continue;
+        }
+        let mode = rng.below(13) as u32;
+        let geometry = geometry_for(mode, width, height, 2, mode == 12 || (mode == 11 && alpha));
+        let line = format!(
+            "incr {p} -1 {chunk} 0 config {mode} {none_tok} {}\n",
+            geometry.token()
+        );
+        write!(expected, "> {line}").unwrap();
+        wp12_support::incremental(
+            &mut expected,
+            &data,
+            chunk,
+            0,
+            "config",
+            mode,
+            none,
+            &geometry,
+        );
+        commands.push(line);
+
+        let rgb = rng.below(11) as u32;
+        let geometry = geometry_for(rgb, width, height, 1, false);
+        let line = format!(
+            "incr {p} -1 {chunk} 1 rgb {rgb} {none_tok} {}\n",
+            geometry.token()
+        );
+        write!(expected, "> {line}").unwrap();
+        wp12_support::incremental(&mut expected, &data, chunk, 1, "rgb", rgb, none, &geometry);
+        commands.push(line);
+
+        let line = format!("incr {p} -1 {chunk} 0 rgb {rgb} {none_tok} -\n");
+        write!(expected, "> {line}").unwrap();
+        wp12_support::incremental(&mut expected, &data, chunk, 0, "rgb", rgb, none, &internal);
+        commands.push(line);
+
+        let geometry = geometry_for(12, width, height, 0, true);
+        let line = format!(
+            "incr {p} -1 {chunk} 1 yuva 12 {none_tok} {}\n",
+            geometry.token()
+        );
+        write!(expected, "> {line}").unwrap();
+        wp12_support::incremental(&mut expected, &data, chunk, 1, "yuva", 12, none, &geometry);
+        commands.push(line);
+
+        let line = format!("incr {p} -1 {chunk} 0 yuva 12 {none_tok} -\n");
+        write!(expected, "> {line}").unwrap();
+        wp12_support::incremental(&mut expected, &data, chunk, 0, "yuva", 12, none, &internal);
+        commands.push(line);
+
+        let geometry = geometry_for(11, width, height, 4, false);
+        let line = format!(
+            "incr {p} -1 {chunk} 1 yuv 11 {none_tok} {}\n",
+            geometry.token()
+        );
+        write!(expected, "> {line}").unwrap();
+        wp12_support::incremental(&mut expected, &data, chunk, 1, "yuv", 11, none, &geometry);
+        commands.push(line);
+
+        let cut_len = size * 2 / 3;
+        let line = format!("incr {p} {cut_len} 64 1 config 1 {none_tok} -\n");
+        write!(expected, "> {line}").unwrap();
+        wp12_support::incremental(
+            &mut expected,
+            &data[..cut_len],
+            64,
+            1,
+            "config",
+            1,
+            none,
+            &internal,
+        );
+        commands.push(line);
+    }
+    let input: String = commands.concat();
+    let output = oracle
+        .probe("wp12", "decode")
+        .run::<&str>(&[], input.as_bytes());
+    output.success();
+    compare(test, &output.stdout, &expected);
+    eprintln!("{test}: compared {} commands", commands.len());
+}
+
+#[test]
+fn slow_memory_valid_small_and_truncated_match_c() {
+    let test = "slow_memory_valid_small_and_truncated_match_c";
+    let Some(oracle) = Oracle::locate(test) else {
+        return;
+    };
+    let _guard = CpuQueryGuard::builtin();
+    let mut commands = Vec::new();
+    let mut expected = String::new();
+    let none = Options::default();
+    let none_tok = none.token();
+    for path in vectors() {
+        let data = std::fs::read(&path).unwrap();
+        let p = path.display();
+        let (width, height, alpha) = vec_dimensions(&path);
+        if width <= 0 || !alpha {
+            continue;
+        }
+        let size = data.len();
+        let cut = consistent_cut(&path, 3, 4);
+        let cut_bytes = std::fs::read(&cut).unwrap();
+        for mode in [7u32, 9] {
+            let valid = geometry_for(mode, width, height, 1, false).slow();
+            let mut small = geometry_for(mode, width, height, 0, false).slow();
+            small.0[0].1 -= 1;
+            for geometry in [&valid, &small] {
+                let g = geometry.token();
+                let l1 = format!("decode {p} -1 {mode} {none_tok} {g}\n");
+                write!(expected, "> {l1}").unwrap();
+                wp12_support::decode(&mut expected, &data, mode, none, geometry);
+                commands.push(l1);
+
+                let cut34 = size * 3 / 4;
+                let l2 = format!("decode {p} {cut34} {mode} {none_tok} {g}\n");
+                write!(expected, "> {l2}").unwrap();
+                wp12_support::decode(&mut expected, &data[..cut34], mode, none, geometry);
+                commands.push(l2);
+
+                let l3 = format!("decode {} -1 {mode} {none_tok} {g}\n", cut.display());
+                write!(expected, "> {l3}").unwrap();
+                wp12_support::decode(&mut expected, &cut_bytes, mode, none, geometry);
+                commands.push(l3);
+
+                let l4 = format!("incr {p} -1 64 1 fconfig {mode} {none_tok} {g}\n");
+                write!(expected, "> {l4}").unwrap();
+                wp12_support::incremental(
+                    &mut expected,
+                    &data,
+                    64,
+                    1,
+                    "fconfig",
+                    mode,
+                    none,
+                    geometry,
+                );
+                commands.push(l4);
+
+                let l5 = format!("incr {p} -1 4096 0 fconfig {mode} {none_tok} {g}\n");
+                write!(expected, "> {l5}").unwrap();
+                wp12_support::incremental(
+                    &mut expected,
+                    &data,
+                    4096,
+                    0,
+                    "fconfig",
+                    mode,
+                    none,
+                    geometry,
+                );
+                commands.push(l5);
+
+                let cut23 = size * 2 / 3;
+                let l6 = format!("incr {p} {cut23} 64 1 fconfig {mode} {none_tok} {g}\n");
+                write!(expected, "> {l6}").unwrap();
+                wp12_support::incremental(
+                    &mut expected,
+                    &data[..cut23],
+                    64,
+                    1,
+                    "fconfig",
+                    mode,
+                    none,
+                    geometry,
+                );
+                commands.push(l6);
+            }
+        }
+    }
+    let input: String = commands.concat();
+    let output = oracle
+        .probe("wp12", "decode")
+        .run::<&str>(&[], input.as_bytes());
+    output.success();
+    compare(test, &output.stdout, &expected);
+    eprintln!("{test}: compared {} commands", commands.len());
 }

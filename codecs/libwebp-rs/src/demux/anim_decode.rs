@@ -64,10 +64,10 @@
 //!    touched earlier, which no result shows.
 //! 3. **Canvas after a failure.** C callers can read the canvas that a failed
 //!    `GetNext` leaves behind through the pointer of an earlier call (the
-//!    header promises it only until the next call). The Rust API ends the
-//!    borrow, so that canvas is compared only through the C ABI (`PARTIAL` in
-//!    `abi_animation_decoder_matches_the_c_library`), which hands out the same
-//!    memory.
+//!    header promises it only until the next call). The safe Rust API ends the
+//!    borrow on failure; an internal unit test in this module compares the
+//!    private `curr_frame` canvas digests after failed frames against C
+//!    `probes/wp14/anim` (`PARTIAL = 1`).
 //!
 //! # Excluded undefined behavior
 //!
@@ -810,4 +810,365 @@ pub fn webp_anim_decoder_get_demuxer<'d, 'a>(dec: &'d WebPAnimDecoder<'a>) -> &'
 /// `WebPDemuxReleaseIterator(&dec->prev_iter)`, which frees nothing.
 pub fn webp_anim_decoder_delete(dec: WebPAnimDecoder<'_>) {
     drop(dec);
+}
+
+#[cfg(all(test, feature = "oracle"))]
+mod partial_canvas_tests {
+    use std::borrow::Cow;
+    use std::fmt::Write as _;
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    use super::{
+        WebPAnimDecoderOptions, webp_anim_decoder_get_info, webp_anim_decoder_get_next,
+        webp_anim_decoder_has_more_frames,
+    };
+    use crate::enc::picture_enc::{webp_encode_lossless_rgba, webp_encode_rgba};
+    use crate::webp::decode::WEBP_CSP_MODE;
+    use crate::webp::demux::{webp_anim_decoder_new, webp_anim_decoder_options_init};
+    use crate::webp::mux_types::WebPData;
+
+    fn fnv1a64(bytes: &[u8]) -> u64 {
+        ferrisma_testkit::digest::fnv1a64(bytes)
+    }
+
+    fn chunk(tag: [u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + payload.len() + (payload.len() & 1));
+        out.extend_from_slice(&tag);
+        out.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
+        out.extend_from_slice(payload);
+        if payload.len() & 1 != 0 {
+            out.push(0);
+        }
+        out
+    }
+
+    fn riff(body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(12 + body.len());
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&u32::try_from(body.len() + 4).unwrap().to_le_bytes());
+        out.extend_from_slice(b"WEBP");
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn le24(value: u32) -> [u8; 3] {
+        let b = value.to_le_bytes();
+        [b[0], b[1], b[2]]
+    }
+
+    fn top_level_chunks(webp: &[u8]) -> Vec<([u8; 4], Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut pos = 12usize;
+        while pos + 8 <= webp.len() {
+            let tag: [u8; 4] = webp[pos..pos + 4].try_into().unwrap();
+            let size = u32::from_le_bytes(webp[pos + 4..pos + 8].try_into().unwrap()) as usize;
+            out.push((tag, webp[pos + 8..pos + 8 + size].to_vec()));
+            pos += 8 + size + (size & 1);
+        }
+        out
+    }
+
+    fn frame_chunks(width: u32, height: u32, seed: u8, lossy: Option<f32>) -> Vec<u8> {
+        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+        for row in 0..height {
+            for col in 0..width {
+                let red = ((col * 13 + row * 7 + u32::from(seed) * 29) & 0xff) as u8;
+                let green = ((col * 5 + row * 19 + u32::from(seed) * 17) & 0xff) as u8;
+                let blue = ((col * 11 + row * 3 + u32::from(seed) * 43) & 0xff) as u8;
+                let alpha = ((col * 9 + row * 15 + 32) & 0xff) as u8;
+                rgba.extend_from_slice(&[red, green, blue, alpha]);
+            }
+        }
+        let w_i32 = i32::try_from(width).unwrap();
+        let h_i32 = i32::try_from(height).unwrap();
+        let encoded = match lossy {
+            Some(q) => webp_encode_rgba(&rgba, w_i32, h_i32, w_i32 * 4, q).unwrap(),
+            None => webp_encode_lossless_rgba(&rgba, w_i32, h_i32, w_i32 * 4).unwrap(),
+        };
+        let mut out = Vec::new();
+        for (tag, payload) in top_level_chunks(&encoded) {
+            if matches!(&tag, b"ALPH" | b"VP8 " | b"VP8L") {
+                out.extend_from_slice(&chunk(tag, &payload));
+            }
+        }
+        out
+    }
+
+    fn truncate_image(chunks: &[u8], keep: fn(usize) -> usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut pos = 0usize;
+        while pos + 8 <= chunks.len() {
+            let tag: [u8; 4] = chunks[pos..pos + 4].try_into().unwrap();
+            let size = u32::from_le_bytes(chunks[pos + 4..pos + 8].try_into().unwrap()) as usize;
+            let payload = &chunks[pos + 8..pos + 8 + size];
+            if &tag == b"VP8 " || &tag == b"VP8L" {
+                out.extend_from_slice(&chunk(tag, &payload[..keep(payload.len())]));
+            } else {
+                out.extend_from_slice(&chunk(tag, payload));
+            }
+            pos += 8 + size + (size & 1);
+        }
+        out
+    }
+
+    fn corrupt_alpha(chunks: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut pos = 0usize;
+        while pos + 8 <= chunks.len() {
+            let tag: [u8; 4] = chunks[pos..pos + 4].try_into().unwrap();
+            let size = u32::from_le_bytes(chunks[pos + 4..pos + 8].try_into().unwrap()) as usize;
+            let mut payload = chunks[pos + 8..pos + 8 + size].to_vec();
+            if &tag == b"ALPH" && payload.len() > 1 {
+                for byte in &mut payload[1..] {
+                    *byte = 0xff;
+                }
+            }
+            out.extend_from_slice(&chunk(tag, &payload));
+            pos += 8 + size + (size & 1);
+        }
+        out
+    }
+
+    fn assemble_anim(
+        canvas_w: u32,
+        canvas_h: u32,
+        frames: &[(u32, u32, u32, u32, &[u8])],
+    ) -> Vec<u8> {
+        let mut vp8x = Vec::with_capacity(10);
+        vp8x.extend_from_slice(&(0x10u32 | 0x02).to_le_bytes()); // ALPHA | ANIMATION
+        vp8x.extend_from_slice(&le24(canvas_w - 1));
+        vp8x.extend_from_slice(&le24(canvas_h - 1));
+        let mut anim = Vec::with_capacity(6);
+        anim.extend_from_slice(&0x1122_3344u32.to_le_bytes());
+        anim.extend_from_slice(&1u16.to_le_bytes());
+
+        let mut body = chunk(*b"VP8X", &vp8x);
+        body.extend_from_slice(&chunk(*b"ANIM", &anim));
+        for &(x, y, w, h, data) in frames {
+            let mut anmf = Vec::with_capacity(16 + data.len());
+            anmf.extend_from_slice(&le24(x / 2));
+            anmf.extend_from_slice(&le24(y / 2));
+            anmf.extend_from_slice(&le24(w - 1));
+            anmf.extend_from_slice(&le24(h - 1));
+            anmf.extend_from_slice(&le24(40));
+            anmf.push(0); // blend + dispose none
+            anmf.extend_from_slice(data);
+            body.extend_from_slice(&chunk(*b"ANMF", &anmf));
+        }
+        riff(&body)
+    }
+
+    /// The five malformed animations that fail after at least one decoded frame
+    /// (matching `wp14_support::synthetic_animations()`):
+    /// `frame_outside_canvas`, `last_lossless_frame_cut`,
+    /// `middle_lossy_frame_cut`, `corrupt_alpha`, and `tall_lossy_frame_cut`.
+    fn malformed_animations() -> Vec<(&'static str, Vec<u8>)> {
+        let f0 = frame_chunks(20, 14, 1, None);
+        let f1_lossy = frame_chunks(14, 10, 2, Some(75.0));
+        let f2_lossless = frame_chunks(12, 10, 3, None);
+        let f2_lossy = frame_chunks(12, 10, 4, Some(75.0));
+
+        let f1_cut = truncate_image(&f1_lossy, |s| s * 2 / 3);
+        let f2_cut = truncate_image(&f2_lossless, |s| s / 2);
+        let f2_bad_alpha = corrupt_alpha(&f2_lossy);
+
+        let tall0 = frame_chunks(64, 64, 5, None);
+        let tall1 = truncate_image(&frame_chunks(60, 56, 6, Some(85.0)), |s| s * 3 / 5);
+
+        vec![
+            (
+                "frame_outside_canvas",
+                assemble_anim(
+                    20,
+                    14,
+                    &[
+                        (0, 0, 20, 14, &f0),
+                        (2, 2, 14, 10, &f1_lossy),
+                        (10, 2, 12, 10, &f2_lossless), // 10 + 12 > 20
+                    ],
+                ),
+            ),
+            (
+                "last_lossless_frame_cut",
+                assemble_anim(
+                    20,
+                    14,
+                    &[
+                        (0, 0, 20, 14, &f0),
+                        (2, 2, 14, 10, &f1_lossy),
+                        (6, 2, 12, 10, &f2_cut),
+                    ],
+                ),
+            ),
+            (
+                "middle_lossy_frame_cut",
+                assemble_anim(
+                    20,
+                    14,
+                    &[
+                        (0, 0, 20, 14, &f0),
+                        (2, 2, 14, 10, &f1_cut),
+                        (6, 2, 12, 10, &f2_lossless),
+                    ],
+                ),
+            ),
+            (
+                "corrupt_alpha",
+                assemble_anim(
+                    20,
+                    14,
+                    &[
+                        (0, 0, 20, 14, &f0),
+                        (2, 2, 14, 10, &f1_lossy),
+                        (6, 2, 12, 10, &f2_bad_alpha),
+                    ],
+                ),
+            ),
+            (
+                "tall_lossy_frame_cut",
+                assemble_anim(64, 64, &[(0, 0, 64, 64, &tall0), (2, 4, 60, 56, &tall1)]),
+            ),
+        ]
+    }
+
+    fn run_anim_probe(probe: &std::path::Path, stdin: &str) -> Vec<Vec<String>> {
+        use std::io::Write as _;
+        let mut child = Command::new(probe)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("probes/wp14/anim runs");
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "probes/wp14/anim failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let mut blocks: Vec<Vec<String>> = Vec::new();
+        for line in stdout.lines() {
+            if line.starts_with("command=") {
+                blocks.push(Vec::new());
+            } else if let Some(block) = blocks.last_mut() {
+                block.push(line.to_owned());
+            }
+        }
+        blocks
+    }
+
+    #[test]
+    fn malformed_animations_partial_canvas_matches_the_c_decoder() {
+        let test = "malformed_animations_partial_canvas_matches_the_c_decoder";
+        let Some(oracle_dir) = std::env::var_os("LIBWEBP_ORACLE_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+        else {
+            return;
+        };
+        let probe = oracle_dir.join("probes/wp14/anim");
+        assert!(probe.is_file(), "missing {}", probe.display());
+
+        let work = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!("wp14_partial_canvas-{}", std::process::id()));
+        std::fs::create_dir_all(&work).unwrap();
+
+        let modes: [u32; 4] = [
+            WEBP_CSP_MODE::MODE_RGBA.0,
+            WEBP_CSP_MODE::MODE_BGRA.0,
+            WEBP_CSP_MODE::MODE_rgbA.0,
+            WEBP_CSP_MODE::MODE_bgrA.0,
+        ];
+        let mut stdin = String::new();
+        let mut cases = Vec::new();
+        for (name, bytes) in malformed_animations() {
+            let path = work.join(format!("{name}.webp"));
+            std::fs::write(&path, &bytes).unwrap();
+            for (idx, &mode) in modes.iter().enumerate() {
+                let threads = i32::from(idx & 1 != 0);
+                writeln!(stdin, "anim {mode} {threads} 0 0 1 {}", path.display()).unwrap();
+                cases.push((name, mode, threads, bytes.clone()));
+            }
+        }
+
+        let c_blocks = run_anim_probe(&probe, &stdin);
+        assert_eq!(c_blocks.len(), cases.len());
+
+        let mut partial_digests = 0usize;
+        for ((name, mode, threads, bytes), c_lines) in cases.iter().zip(&c_blocks) {
+            let data = WebPData {
+                bytes: Cow::Borrowed(bytes),
+            };
+            let mut opts = WebPAnimDecoderOptions::default();
+            assert!(webp_anim_decoder_options_init(&mut opts));
+            opts.color_mode = WEBP_CSP_MODE(*mode);
+            opts.use_threads = *threads;
+            let Some(mut dec) = webp_anim_decoder_new(&data, Some(&opts)) else {
+                assert!(
+                    c_lines.iter().any(|l| l == "new=0"),
+                    "{test}: {name} mode {mode}: Rust returned new=0 but C succeeded"
+                );
+                continue;
+            };
+            assert!(
+                c_lines.iter().any(|l| l == "new=1"),
+                "{test}: {name} mode {mode}: Rust returned new=1 but C failed"
+            );
+            let _info = webp_anim_decoder_get_info(&dec);
+
+            let mut had_last = false;
+            let mut frame = 0usize;
+            let mut rust_partial = None;
+            let mut rust_digests = Vec::new();
+            while webp_anim_decoder_has_more_frames(&dec) {
+                frame += 1;
+                if let Some((canvas, _ts)) = webp_anim_decoder_get_next(&mut dec) {
+                    rust_digests.push((frame, fnv1a64(canvas)));
+                    had_last = true;
+                } else {
+                    if had_last {
+                        rust_partial = Some((frame, format!("{:016x}", fnv1a64(&dec.curr_frame))));
+                    }
+                    break;
+                }
+            }
+
+            let c_partial = c_lines.iter().find_map(|line| {
+                let (k, v) = line.split_once('=')?;
+                let rest = k.strip_prefix("pass.0.")?.strip_suffix(".partial")?;
+                Some((rest.parse::<usize>().ok()?, v.to_owned()))
+            });
+            assert_eq!(
+                rust_partial, c_partial,
+                "{test}: {name} mode {mode} partial canvas digest after failure differs"
+            );
+            for (f_idx, digest) in rust_digests {
+                let key = format!("pass.0.{f_idx}.digest={digest:016x}");
+                assert!(
+                    c_lines.iter().any(|l| l == &key),
+                    "{test}: {name} mode {mode} missing {key}"
+                );
+            }
+            if rust_partial.is_some() {
+                partial_digests += 1;
+            }
+        }
+        let _ = std::fs::remove_dir_all(&work);
+        assert!(
+            partial_digests >= 16,
+            "{test}: expected >= 16 partial canvas digests, got {partial_digests}"
+        );
+        eprintln!(
+            "{test}: verified {partial_digests} partial-canvas digests across {} malformed animations × 4 modes",
+            cases.len() / 4
+        );
+    }
 }

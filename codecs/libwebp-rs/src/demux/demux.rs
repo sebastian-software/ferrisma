@@ -90,8 +90,9 @@
 //!    `WebPDemuxGetChunk` with `fourcc == NULL`, `WebPDemuxNextFrame(NULL)` and
 //!    the other iterator calls, `WebPDemuxDelete(NULL)`, and the state pointer.
 //!    References make these unrepresentable. The empty-data case of
-//!    `WebPDemuxInternal` (C's `data->size == 0`) is the empty slice. The C ABI
-//!    crate (`abi/src/demux.rs`) keeps the `NULL` results.
+//!    `WebPDemuxInternal` (C's `data->size == 0`) is the empty slice; `NULL`
+//!    pointer checks have no safe Rust counterpart (retired with the C ABI
+//!    crate in ADR 0004).
 //! 2. **`WebPSafeFree`.** Drops the frame and chunk values that C frees.
 //! 3. **`assert(IsValidSimpleFormat(dmux))`** in `CreateRawImageDemuxer` is a
 //!    `debug_assert!`, as ADR 0003 maps `assert`.
