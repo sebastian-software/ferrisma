@@ -99,6 +99,7 @@ my %ported_x86 = map { $_ => 1 } qw/
   aom_dc_top_predictor_8x16_sse2
   aom_dc_top_predictor_8x32_sse2
   aom_dc_top_predictor_8x4_sse2
+  aom_fdct4x4_sse2
   aom_get_blk_sse_sum_avx2
   aom_get_blk_sse_sum_sse2
   aom_get_var_sse_sum_16x16_dual_avx2

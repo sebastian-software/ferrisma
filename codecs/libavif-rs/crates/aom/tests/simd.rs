@@ -26,6 +26,8 @@ mod highbd_fwd_txfm;
 mod lowbd_fwd_txfm;
 #[path = "simd/fwht4x4.rs"]
 mod fwht4x4;
+#[path = "simd/fdct4x4.rs"]
+mod fdct4x4;
 #[path = "simd/sum_squares.rs"]
 mod sum_squares;
 #[path = "simd/sse_sum.rs"]

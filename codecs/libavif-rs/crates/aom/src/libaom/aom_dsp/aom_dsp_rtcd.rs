@@ -18,6 +18,7 @@ use crate::aom_dsp::avg::{
     aom_highbd_hadamard_16x16_c, aom_highbd_hadamard_32x32_c, aom_highbd_hadamard_8x8_c,
 };
 use crate::aom_dsp::blk_sse_sum::aom_get_blk_sse_sum_c;
+use crate::aom_dsp::fwd_txfm::aom_fdct4x4_c;
 #[cfg(target_arch = "aarch64")]
 use crate::aom_dsp::intrapred::{
     aom_dc_128_predictor_16x16_c, aom_dc_128_predictor_4x4_c, aom_dc_128_predictor_8x8_c,
@@ -250,8 +251,9 @@ use crate::aom_ports::x86::x86_simd_caps;
 use crate::simd::aom_dsp__arm__blk_sse_sum_neon::aom_get_blk_sse_sum_neon;
 #[cfg(target_arch = "aarch64")]
 use crate::simd::aom_dsp__arm__hadamard_neon::{
-    aom_hadamard_16x16_neon, aom_hadamard_32x32_neon, aom_hadamard_4x4_neon, aom_hadamard_8x8_neon,
-    aom_hadamard_lp_16x16_neon, aom_hadamard_lp_8x8_dual_neon, aom_hadamard_lp_8x8_neon,
+    aom_fdct4x4_neon, aom_hadamard_16x16_neon, aom_hadamard_32x32_neon, aom_hadamard_4x4_neon,
+    aom_hadamard_8x8_neon, aom_hadamard_lp_16x16_neon, aom_hadamard_lp_8x8_dual_neon,
+    aom_hadamard_lp_8x8_neon,
 };
 #[cfg(target_arch = "aarch64")]
 use crate::simd::aom_dsp__arm__highbd_hadamard_neon::{
@@ -549,7 +551,9 @@ use crate::simd::aom_dsp__x86__highbd_adaptive_quantize_avx2::{
     aom_highbd_quantize_b_32x32_adaptive_avx2, aom_highbd_quantize_b_adaptive_avx2,
 };
 #[cfg(target_arch = "x86_64")]
-use crate::simd::aom_dsp__x86__highbd_adaptive_quantize_sse2::aom_highbd_quantize_b_64x64_adaptive_sse2;
+use crate::simd::aom_dsp__x86__highbd_adaptive_quantize_sse2::{
+    aom_fdct4x4_sse2, aom_highbd_quantize_b_64x64_adaptive_sse2,
+};
 #[cfg(target_arch = "x86_64")]
 use crate::simd::aom_dsp__x86__highbd_intrapred_sse2::{
     aom_highbd_dc_128_predictor_16x16_sse2, aom_highbd_dc_128_predictor_16x32_sse2,
@@ -1377,6 +1381,11 @@ pub static mut aom_dc_top_predictor_8x4: Option<
 )]
 pub static mut aom_dc_top_predictor_8x8: Option<
     unsafe extern "C-unwind" fn(*mut u8, isize, *const u8, *const u8) -> (),
+> = None;
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_fdct4x4")]
+pub static mut aom_fdct4x4: Option<
+    unsafe extern "C-unwind" fn(*const i16, *mut tran_low_t, i32) -> (),
 > = None;
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_get_blk_sse_sum")]
@@ -5739,6 +5748,10 @@ unsafe extern "C-unwind" fn setup_rtcd_internal() {
     if flags & HAS_NEON != 0 {
         aom_dc_top_predictor_8x8 = Some(aom_dc_top_predictor_8x8_neon);
     }
+    aom_fdct4x4 = Some(aom_fdct4x4_c);
+    if flags & HAS_NEON != 0 {
+        aom_fdct4x4 = Some(aom_fdct4x4_neon);
+    }
     aom_get_blk_sse_sum = Some(aom_get_blk_sse_sum_c);
     if flags & HAS_NEON != 0 {
         aom_get_blk_sse_sum = Some(aom_get_blk_sse_sum_neon);
@@ -7986,6 +7999,10 @@ unsafe extern "C-unwind" fn setup_rtcd_internal() {
     aom_dc_top_predictor_8x4 = Some(aom_dc_top_predictor_8x4_c);
     if flags & HAS_SSE2 != 0 {
         aom_dc_top_predictor_8x4 = Some(aom_dc_top_predictor_8x4_sse2);
+    }
+    aom_fdct4x4 = Some(aom_fdct4x4_c);
+    if flags & HAS_SSE2 != 0 {
+        aom_fdct4x4 = Some(aom_fdct4x4_sse2);
     }
     aom_get_blk_sse_sum = Some(aom_get_blk_sse_sum_c);
     if flags & HAS_SSE2 != 0 {

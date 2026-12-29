@@ -106,9 +106,9 @@
           "--disable-sve2"
         ],
         "overlay": "crates/aom/rtcd/arm64.pl",
-        "overlay_sha256": "2c750277293b79d4929e40c9e5854c3fa2caa2e661995fc24207f9e57fd0b57c",
+        "overlay_sha256": "c239563f89d2f6c40a45149937d7bc29a4248e149c2b9a1381b3909abe087558",
         "headers": {
-          "config/aom_dsp_rtcd.h": "88cd4e153cfd7e3d642980ad1c9ad9b85cc24ed40b72376264993766c5f40a00",
+          "config/aom_dsp_rtcd.h": "e887cfd5b7b3c961fb6150a6152f0eaf376cfdc8f1077710573d2c2b6a1b2f1a",
           "config/aom_scale_rtcd.h": "c570ff0504c001c33925ffb1897c9f45812db2d3dcb800c144d1fb5e8101d12c",
           "config/av1_rtcd.h": "d9c6e8fc962d5a7af926178a154278741e1e1085907a58c75eecf548c424e456"
         }
@@ -119,7 +119,7 @@
         "config/aom_scale_rtcd.h": "16c294bebc7c8e685323f7c8ad06ab20ad079e003cb0a6b18c34d1bd907e4f64",
         "config/aom_version.h": "7ef18decb2e308f27e9238882f817acc746225fd76a7691533795139a64febdb",
         "config/av1_rtcd.h": "936a894df365d1cc258271d051ebfe8e52c5d97e487f04b6114c1ffcb64d2cc9",
-        "dispatch/config/aom_dsp_rtcd.h": "88cd4e153cfd7e3d642980ad1c9ad9b85cc24ed40b72376264993766c5f40a00",
+        "dispatch/config/aom_dsp_rtcd.h": "e887cfd5b7b3c961fb6150a6152f0eaf376cfdc8f1077710573d2c2b6a1b2f1a",
         "dispatch/config/aom_scale_rtcd.h": "c570ff0504c001c33925ffb1897c9f45812db2d3dcb800c144d1fb5e8101d12c",
         "dispatch/config/av1_rtcd.h": "d9c6e8fc962d5a7af926178a154278741e1e1085907a58c75eecf548c424e456"
       },
@@ -154,9 +154,9 @@
           "--disable-avx512"
         ],
         "overlay": "crates/aom/rtcd/x86_64.pl",
-        "overlay_sha256": "b1435188ee356d8ae4b0288ba955ae835fa421eafd4527859277e8315998d827",
+        "overlay_sha256": "5ba77df640651c7e07554ce85be8cc4a871999ffcfd7ed2dbc00959261979b78",
         "headers": {
-          "config/aom_dsp_rtcd.h": "474817976f312d5adfd6d8adf0e33ac770a2345a8dd13e33a29f525f49c6460f",
+          "config/aom_dsp_rtcd.h": "93d75257ec2392779d58b170b1a53c8ec9a770276bfb321a570d4c408bb9ee6d",
           "config/aom_scale_rtcd.h": "691037710b3c581297ce3d121638764eea39f2f3745ac58f4797e4b1a935cc91",
           "config/av1_rtcd.h": "2c83b53fae17efed7e2dcb5e0dbeeeae71b84c0c6551e9f246ee6323dd57fbb7"
         }
@@ -167,7 +167,7 @@
         "config/aom_scale_rtcd.h": "16c294bebc7c8e685323f7c8ad06ab20ad079e003cb0a6b18c34d1bd907e4f64",
         "config/aom_version.h": "7ef18decb2e308f27e9238882f817acc746225fd76a7691533795139a64febdb",
         "config/av1_rtcd.h": "936a894df365d1cc258271d051ebfe8e52c5d97e487f04b6114c1ffcb64d2cc9",
-        "dispatch/config/aom_dsp_rtcd.h": "474817976f312d5adfd6d8adf0e33ac770a2345a8dd13e33a29f525f49c6460f",
+        "dispatch/config/aom_dsp_rtcd.h": "93d75257ec2392779d58b170b1a53c8ec9a770276bfb321a570d4c408bb9ee6d",
         "dispatch/config/aom_scale_rtcd.h": "691037710b3c581297ce3d121638764eea39f2f3745ac58f4797e4b1a935cc91",
         "dispatch/config/av1_rtcd.h": "2c83b53fae17efed7e2dcb5e0dbeeeae71b84c0c6551e9f246ee6323dd57fbb7"
       },

@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 4940 341136
+lines 5227 341102
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -206,7 +206,7 @@ module libaom/third_party/vector/vector.rs 14 14
 module libaom/types.rs 0 0 forbid
 module platform.rs 6 0
 module simd/aom_dsp/arm/blk_sse_sum_neon.rs 4 4
-module simd/aom_dsp/arm/hadamard_neon.rs 9 9
+module simd/aom_dsp/arm/hadamard_neon.rs 8 7
 module simd/aom_dsp/arm/highbd_hadamard_neon.rs 5 5
 module simd/aom_dsp/arm/highbd_intrapred_neon.rs 93 93
 module simd/aom_dsp/arm/highbd_loopfilter_neon.rs 34 34
@@ -234,7 +234,7 @@ module simd/aom_dsp/x86/blk_sse_sum_avx2.rs 5 5
 module simd/aom_dsp/x86/blk_sse_sum_sse2.rs 3 3
 module simd/aom_dsp/x86/convolve_avx2.rs 3 3
 module simd/aom_dsp/x86/highbd_adaptive_quantize_avx2.rs 9 9
-module simd/aom_dsp/x86/highbd_adaptive_quantize_sse2.rs 6 6
+module simd/aom_dsp/x86/highbd_adaptive_quantize_sse2.rs 4 3
 module simd/aom_dsp/x86/highbd_intrapred_sse2.rs 69 69
 module simd/aom_dsp/x86/highbd_loopfilter_avx2.rs 6 6
 module simd/aom_dsp/x86/highbd_loopfilter_sse2.rs 37 37

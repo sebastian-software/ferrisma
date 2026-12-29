@@ -56,14 +56,13 @@ fn highbd_invert_sign_64bit_sse2(mut a: __m128i, sign: __m128i) -> __m128i {
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn highbd_mul_shift_sse2<const SHIFT: i32>(x: *const __m128i, y: *const __m128i,
-                                                  p: *mut __m128i) {
-    let sign = _mm_srai_epi32::<31>(*y);
+fn highbd_mul_shift_sse2<const SHIFT: i32>(x: __m128i, y: __m128i) -> __m128i {
+    let sign = _mm_srai_epi32::<31>(y);
     let sign_lo = _mm_unpacklo_epi32(sign, sign);
     let sign_hi = _mm_unpackhi_epi32(sign, sign);
-    let abs_y = invert_sign_32_sse2(*y, sign);
-    let mut prod_lo = _mm_mul_epu32(*x, abs_y);
-    let mut prod_hi = _mm_srli_epi64::<32>(*x);
+    let abs_y = _mm_sub_epi32(_mm_xor_si128(y, sign), sign);
+    let mut prod_lo = _mm_mul_epu32(x, abs_y);
+    let mut prod_hi = _mm_srli_epi64::<32>(x);
     let mult_hi = _mm_srli_epi64::<32>(abs_y);
     prod_hi = _mm_mul_epu32(prod_hi, mult_hi);
     prod_lo = highbd_invert_sign_64bit_sse2(prod_lo, sign_lo);
@@ -75,21 +74,19 @@ unsafe fn highbd_mul_shift_sse2<const SHIFT: i32>(x: *const __m128i, y: *const _
     prod_hi = _mm_srli_epi64::<SHIFT>(prod_hi);
 
     prod_hi = _mm_slli_epi64::<32>(prod_hi);
-    *p = _mm_or_si128(prod_lo, prod_hi);
+    _mm_or_si128(prod_lo, prod_hi)
 }
 
 // QSHIFT is 16 - log_scale.
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn highbd_calculate_qcoeff<const LOG_SCALE: i32, const QSHIFT: i32>(
-    coeff: *mut __m128i, round: *const __m128i, quant: *const __m128i, shift: *const __m128i) {
+fn highbd_calculate_qcoeff<const LOG_SCALE: i32, const QSHIFT: i32>(
+    coeff: &mut __m128i, round: &__m128i, quant: &__m128i, shift: &__m128i) {
     const { assert!(QSHIFT == 16 - LOG_SCALE) };
-    let mut tmp = _mm_setzero_si128();
-    let mut qcoeff: __m128i;
-    qcoeff = _mm_add_epi32(*coeff, *round);
-    highbd_mul_shift_sse2::<16>(&qcoeff, quant, &mut tmp);
+    let mut qcoeff: __m128i = _mm_add_epi32(*coeff, *round);
+    let tmp = highbd_mul_shift_sse2::<16>(qcoeff, *quant);
     qcoeff = _mm_add_epi32(tmp, qcoeff);
-    highbd_mul_shift_sse2::<QSHIFT>(&qcoeff, shift, coeff);
+    *coeff = highbd_mul_shift_sse2::<QSHIFT>(qcoeff, *shift);
 }
 
 #[inline]
@@ -127,13 +124,11 @@ unsafe fn highbd_update_mask0(qcoeff0: *const __m128i, qcoeff1: *const __m128i,
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn highbd_calculate_dqcoeff<const LOG_SCALE: i32>(qcoeff: __m128i, dequant: __m128i)
-                                                         -> __m128i {
+fn highbd_calculate_dqcoeff<const LOG_SCALE: i32>(qcoeff: __m128i, dequant: __m128i) -> __m128i {
     let coeff_sign = _mm_srai_epi32::<31>(qcoeff);
-    let mut abs_coeff = invert_sign_32_sse2(qcoeff, coeff_sign);
-    let abs_coeff_ptr: *mut __m128i = &mut abs_coeff;
-    highbd_mul_shift_sse2::<LOG_SCALE>(abs_coeff_ptr, &dequant, abs_coeff_ptr);
-    invert_sign_32_sse2(abs_coeff, coeff_sign)
+    let abs_coeff = _mm_sub_epi32(_mm_xor_si128(qcoeff, coeff_sign), coeff_sign);
+    let abs_coeff = highbd_mul_shift_sse2::<LOG_SCALE>(abs_coeff, dequant);
+    _mm_sub_epi32(_mm_xor_si128(abs_coeff, coeff_sign), coeff_sign)
 }
 
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -374,4 +369,24 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_64x64_adaptive_sse2(
             }
         }
     }
+}
+
+// SAFETY: `input` points to 4 rows of 4 `i16` values separated by `stride`
+// elements and `output` points to 16 writable `tran_low_t` elements, matching
+// the C ABI of `aom_fdct4x4` in `aom_dsp_rtcd_defs.pl`.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_fdct4x4_sse2")]
+#[target_feature(enable = "sse2")]
+pub unsafe extern "C-unwind" fn aom_fdct4x4_sse2(
+    input: *const i16,
+    output: *mut tran_low_t,
+    stride: i32,
+) {
+    let s = stride as isize;
+    let rows = core::array::from_fn(|r| {
+        let row_ptr = input.offset((r as isize) * s);
+        core::array::from_fn(|c| *row_ptr.add(c))
+    });
+    let out = crate::fast_paths::fdct4x4_sse2(rows);
+    core::ptr::copy_nonoverlapping(out.as_ptr(), output, 16);
 }

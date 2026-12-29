@@ -28,3 +28,6 @@ ferrisma-libaom = { path = "crates/aom", version = "0.5.0", default-features = f
 default = ["codec-aom-encode", "codec-aom-decode"]
 codec-aom-encode = ["ferrisma-libaom/encode"]
 codec-aom-decode = ["ferrisma-libaom/decode"]
+
+[dev-dependencies]
+ferrisma-testkit = { path = "../../crates/ferrisma-testkit" }

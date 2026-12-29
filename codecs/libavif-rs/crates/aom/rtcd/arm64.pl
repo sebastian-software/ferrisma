@@ -86,6 +86,7 @@ my %ported_neon = map { $_ => 1 } qw/
   aom_dc_top_predictor_8x32
   aom_dc_top_predictor_8x4
   aom_dc_top_predictor_8x8
+  aom_fdct4x4
   aom_get_blk_sse_sum
   aom_get_var_sse_sum_16x16_dual
   aom_get_var_sse_sum_8x8_quad
