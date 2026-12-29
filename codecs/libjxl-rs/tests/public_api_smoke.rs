@@ -243,8 +243,14 @@ fn roundtrip_2x2_lossless(runner: SmokeRunner) {
 
 #[test]
 fn decoder_encoder_stats_and_runner_smoke_roundtrip() {
-    jxl::jxl::hwy::select_scalar_decoder_for_test();
-    jxl::jxl::hwy::select_scalar_encoder_for_test();
+    // Keep default SIMD dispatch on native builds (matching the retired
+    // `abi/src/lib.rs` smoke test); force scalar only under Miri so it checks
+    // pure-Rust pointer provenance and concurrency without platform intrinsics.
+    #[cfg(miri)]
+    {
+        jxl::jxl::hwy::select_scalar_decoder_for_test();
+        jxl::jxl::hwy::select_scalar_encoder_for_test();
+    }
 
     let expected_version =
         JPEGXL_MAJOR_VERSION * 1_000_000 + JPEGXL_MINOR_VERSION * 1_000 + JPEGXL_PATCH_VERSION;

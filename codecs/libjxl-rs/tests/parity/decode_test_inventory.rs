@@ -283,8 +283,8 @@ fn file_len(file: &str) -> usize {
     if file == "-" { 0 } else { file.len() / 2 }
 }
 
-/// Compares Rust, in-process and through the exported C ABI, with already
-/// observed original histories and retains them for the public decoder audit.
+/// Compares in-process Rust with already observed original histories and
+/// retains them for the public decoder audit.
 fn compare_observed(family: &str, requests: &[String], originals: &[String]) {
     if let Some(path) = std::env::var_os("JXL_DECODER_PUBLIC_CAPTURE") {
         use std::io::Write;

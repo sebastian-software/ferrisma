@@ -735,11 +735,10 @@ fn with_logged_manager(request: &str) -> String {
     format!("dpub-run 1 0 {}", fields.next().unwrap())
 }
 
-/// Like `compare`, but observes each Rust history once, in process and through
-/// both C ABI libraries. A Rust panic marks a history in which the original
-/// dereferences a null buffer (see `allocation_failures`); those and the
-/// undefined raw-box copies run original-only, and every other history
-/// compares exactly.
+/// Like `compare`, but observes each Rust history once in process. A Rust
+/// panic marks a history in which the original dereferences a null buffer
+/// (see `allocation_failures`); those and the undefined raw-box copies run
+/// original-only, and every other history compares exactly.
 fn compare_observed(family: &str, requests: Vec<String>) {
     let mut defined = Vec::new();
     let mut observed = Vec::new();
@@ -761,7 +760,7 @@ fn compare_observed(family: &str, requests: Vec<String>) {
     capture(family, &defined, &undefined);
     let originals = super::original_observations(&defined);
     for ((request, rust), cpp) in defined.iter().zip(&observed).zip(&originals) {
-        super::assert_parity(request, rust, cpp);
+        assert_eq!(rust, cpp, "request: {request}");
     }
     println!("{} C++/Rust differential cases matched", defined.len());
     null_copy_probes(&undefined);

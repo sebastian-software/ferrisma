@@ -13,9 +13,9 @@
 //! reads or writes a `jhgm` box through these functions.
 //!
 //! The entry points are Rust functions with the original names in snake case
-//! (ADR 0003, "Public decoder object"). They are not exported as C symbols:
-//! the crate's exported C ABI is `decode.h`, `encode.h`, `stats.h`, and the
-//! thread runners (`gain_map.cc` belongs to upstream `libjxl_extras`).
+//! (ADR 0003, "Public decoder object"). They are not exported as C symbols
+//! (`ferrisma-libjxl` is a Rust-only `rlib` with zero unmangled C exports;
+//! `gain_map.cc` belongs to upstream `libjxl_extras`).
 //!
 //! Language-required deviations, each local to its representation:
 //! - `JxlGainMapBundle` keeps the header's fields, widths and C layout, with
