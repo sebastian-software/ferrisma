@@ -67,7 +67,7 @@ impl Write for Text<'_> {
 mod tests {
     use super::*;
     use crate::boxes;
-    use crate::types::avifBoxHeader;
+    use crate::stream::BoxHeader;
 
     #[test]
     fn diagnostics_keep_the_first_message() {
@@ -87,10 +87,10 @@ mod tests {
     fn errors_of_boxes_have_the_message_of_the_c_code() {
         let property = |box_type: &[u8; 4], content: &[u8]| {
             let mut diag = Diagnostics::default();
-            let header = avifBoxHeader {
-                isSizeZeroBox: false,
+            let header = BoxHeader {
+                is_size_zero: false,
                 size: content.len(),
-                type_0: *box_type,
+                box_type: *box_type,
             };
             assert!(boxes::property(&header, 0, content, false, &mut diag).is_err());
             diag.message().unwrap()

@@ -49,10 +49,9 @@ the translator and its helper tools are gone. The one exception are the x86-64
 AOM kernels that `tools/x86_c2r` prints from the C intrinsics: change the
 printer, not its output, because CI compares the two (ADR 0058).
 Prefer ordinary, safe Rust when you touch a unit, and keep its results
-identical to the C original (ADR 0059). `src/types.rs` holds the libavif types
-and constants that modules share, and libaom and dav1d have `types.rs` files of
-their own; do not redeclare them in a module. Each file names the C source that
-it comes from.
+identical to the C original (ADR 0059). libaom and dav1d keep shared C types
+and constants in their own `types.rs` files; do not redeclare them in a module.
+Each file names the C source that it comes from.
 
 ## Sanitizers
 

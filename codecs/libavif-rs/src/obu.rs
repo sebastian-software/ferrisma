@@ -42,9 +42,27 @@
 #![forbid(unsafe_code)]
 #![warn(nonstandard_style, unused, clippy::all)]
 
-use crate::types::*;
+use crate::boxes::{CodecConfiguration, CodecType};
+use crate::colr::{ColorPrimaries, MatrixCoefficients, TransferCharacteristics, YuvRange};
+use crate::image::{ChromaSamplePosition, PixelFormat};
 
 const OBU_SEQUENCE_HEADER: u32 = 1;
+
+/// Parsed fields of an AV1 sequence header OBU.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SequenceHeader {
+    pub reduced_still_picture_header: bool,
+    pub max_width: u32,
+    pub max_height: u32,
+    pub bit_depth: u32,
+    pub yuv_format: PixelFormat,
+    pub chroma_sample_position: ChromaSamplePosition,
+    pub color_primaries: ColorPrimaries,
+    pub transfer_characteristics: TransferCharacteristics,
+    pub matrix_coefficients: MatrixCoefficients,
+    pub range: YuvRange,
+    pub av1_config: CodecConfiguration,
+}
 
 /// Reads bits from the most significant one down.
 ///
@@ -152,25 +170,25 @@ impl<'a> BitReader<'a> {
     }
 }
 
-fn parse_profile(bits: &mut BitReader, header: &mut avifSequenceHeader) -> Option<()> {
+fn parse_profile(bits: &mut BitReader, header: &mut SequenceHeader) -> Option<()> {
     let seq_profile = bits.read(3);
     if seq_profile > 2 {
         return None;
     }
-    header.av1C.seqProfile = seq_profile as u8;
+    header.av1_config.seq_profile = seq_profile as u8;
     bits.check()
 }
 
-fn parse_level_and_tier(bits: &mut BitReader, header: &mut avifSequenceHeader) -> Option<()> {
+fn parse_level_and_tier(bits: &mut BitReader, header: &mut SequenceHeader) -> Option<()> {
     let still_picture = bits.flag();
     let reduced_still_picture_header = bits.flag();
-    header.reduced_still_picture_header = reduced_still_picture_header.into();
+    header.reduced_still_picture_header = reduced_still_picture_header;
     if reduced_still_picture_header {
         if !still_picture {
             return None;
         }
-        header.av1C.seqLevelIdx0 = bits.read(5) as u8;
-        header.av1C.seqTier0 = 0;
+        header.av1_config.seq_level_idx_0 = bits.read(5) as u8;
+        header.av1_config.seq_tier_0 = 0;
         return bits.check();
     }
 
@@ -199,8 +217,8 @@ fn parse_level_and_tier(bits: &mut BitReader, header: &mut avifSequenceHeader) -
         let seq_level_idx = bits.read(5);
         let seq_tier = if seq_level_idx > 7 { bits.read(1) } else { 0 };
         if i == 0 {
-            header.av1C.seqLevelIdx0 = seq_level_idx as u8;
-            header.av1C.seqTier0 = seq_tier as u8;
+            header.av1_config.seq_level_idx_0 = seq_level_idx as u8;
+            header.av1_config.seq_tier_0 = seq_tier as u8;
         }
         if let Some(length) = buffer_delay_length {
             let decoder_model_present_for_this_op = bits.flag();
@@ -220,21 +238,21 @@ fn parse_level_and_tier(bits: &mut BitReader, header: &mut avifSequenceHeader) -
     bits.check()
 }
 
-fn parse_max_dimensions(bits: &mut BitReader, header: &mut avifSequenceHeader) -> Option<()> {
+fn parse_max_dimensions(bits: &mut BitReader, header: &mut SequenceHeader) -> Option<()> {
     let frame_width_bits = bits.read(4) + 1;
     let frame_height_bits = bits.read(4) + 1;
-    header.maxWidth = bits.read(frame_width_bits) + 1;
-    header.maxHeight = bits.read(frame_height_bits) + 1;
-    let frame_id_numbers_present = header.reduced_still_picture_header == 0 && bits.flag();
+    header.max_width = bits.read(frame_width_bits) + 1;
+    header.max_height = bits.read(frame_height_bits) + 1;
+    let frame_id_numbers_present = !header.reduced_still_picture_header && bits.flag();
     if frame_id_numbers_present {
         bits.read(7); // delta_frame_id_length_minus_2, additional_frame_id_length_minus_1
     }
     bits.check()
 }
 
-fn parse_enabled_features(bits: &mut BitReader, header: &avifSequenceHeader) -> Option<()> {
+fn parse_enabled_features(bits: &mut BitReader, header: &SequenceHeader) -> Option<()> {
     bits.read(2); // enable_filter_intra, enable_intra_edge_filter
-    if header.reduced_still_picture_header == 0 {
+    if !header.reduced_still_picture_header {
         // enable_interintra_compound, enable_masked_compound, enable_warped_motion, enable_dual_filter
         bits.read(4);
         let enable_order_hint = bits.flag();
@@ -256,53 +274,53 @@ fn parse_enabled_features(bits: &mut BitReader, header: &avifSequenceHeader) -> 
     bits.check()
 }
 
-fn color_range(bits: &mut BitReader) -> avifRange {
+fn color_range(bits: &mut BitReader) -> YuvRange {
     if bits.flag() {
-        AVIF_RANGE_FULL
+        YuvRange::Full
     } else {
-        AVIF_RANGE_LIMITED
+        YuvRange::Limited
     }
 }
 
 /// Reads `color_config()` up to but without `separate_uv_delta_q`.
-fn parse_color_config(bits: &mut BitReader, header: &mut avifSequenceHeader) -> Option<()> {
-    let seq_profile = header.av1C.seqProfile;
+fn parse_color_config(bits: &mut BitReader, header: &mut SequenceHeader) -> Option<()> {
+    let seq_profile = header.av1_config.seq_profile;
     let high_bitdepth = bits.flag();
     let twelve_bit = seq_profile == 2 && high_bitdepth && bits.flag();
-    header.av1C.highBitdepth = high_bitdepth.into();
-    header.av1C.twelveBit = twelve_bit.into();
-    header.bitDepth = match (high_bitdepth, twelve_bit) {
+    header.av1_config.high_bitdepth = high_bitdepth.into();
+    header.av1_config.twelve_bit = twelve_bit.into();
+    header.bit_depth = match (high_bitdepth, twelve_bit) {
         (_, true) => 12,
         (true, false) => 10,
         (false, false) => 8,
     };
     let mono_chrome = seq_profile != 1 && bits.flag();
-    header.av1C.monochrome = mono_chrome.into();
+    header.av1_config.monochrome = mono_chrome.into();
 
     let color_description_present = bits.flag();
     if color_description_present {
-        header.colorPrimaries = bits.read(8) as avifColorPrimaries;
-        header.transferCharacteristics = bits.read(8) as avifTransferCharacteristics;
-        header.matrixCoefficients = bits.read(8) as avifMatrixCoefficients;
+        header.color_primaries = ColorPrimaries(bits.read(8) as u16);
+        header.transfer_characteristics = TransferCharacteristics(bits.read(8) as u16);
+        header.matrix_coefficients = MatrixCoefficients(bits.read(8) as u16);
     } else {
-        header.colorPrimaries = AVIF_COLOR_PRIMARIES_UNSPECIFIED;
-        header.transferCharacteristics = AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED;
-        header.matrixCoefficients = AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED;
+        header.color_primaries = ColorPrimaries::UNSPECIFIED;
+        header.transfer_characteristics = TransferCharacteristics::UNSPECIFIED;
+        header.matrix_coefficients = MatrixCoefficients::UNSPECIFIED;
     }
 
-    let is_srgb = header.colorPrimaries == AVIF_COLOR_PRIMARIES_BT709
-        && header.transferCharacteristics == AVIF_TRANSFER_CHARACTERISTICS_SRGB
-        && header.matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_IDENTITY;
-    header.chromaSamplePosition = AVIF_CHROMA_SAMPLE_POSITION_UNKNOWN;
+    let is_srgb = header.color_primaries == ColorPrimaries::BT709
+        && header.transfer_characteristics == TransferCharacteristics::SRGB
+        && header.matrix_coefficients == MatrixCoefficients::IDENTITY;
+    header.chroma_sample_position = ChromaSamplePosition::Unknown;
     let (subsampling_x, subsampling_y);
     if mono_chrome {
         header.range = color_range(bits);
         (subsampling_x, subsampling_y) = (true, true);
-        header.yuvFormat = AVIF_PIXEL_FORMAT_YUV400;
+        header.yuv_format = PixelFormat::Yuv400;
     } else if is_srgb {
-        header.range = AVIF_RANGE_FULL;
+        header.range = YuvRange::Full;
         (subsampling_x, subsampling_y) = (false, false);
-        header.yuvFormat = AVIF_PIXEL_FORMAT_YUV444;
+        header.yuv_format = PixelFormat::Yuv444;
     } else {
         header.range = color_range(bits);
         (subsampling_x, subsampling_y) = match seq_profile {
@@ -314,46 +332,36 @@ fn parse_color_config(bits: &mut BitReader, header: &mut avifSequenceHeader) -> 
             }
             _ => (true, false),
         };
-        header.yuvFormat = match (subsampling_x, subsampling_y) {
-            (true, true) => AVIF_PIXEL_FORMAT_YUV420,
-            (true, false) => AVIF_PIXEL_FORMAT_YUV422,
-            (false, _) => AVIF_PIXEL_FORMAT_YUV444,
+        header.yuv_format = match (subsampling_x, subsampling_y) {
+            (true, true) => PixelFormat::Yuv420,
+            (true, false) => PixelFormat::Yuv422,
+            (false, _) => PixelFormat::Yuv444,
         };
         if subsampling_x && subsampling_y {
-            header.chromaSamplePosition = bits.read(2);
+            header.chroma_sample_position = ChromaSamplePosition::from_code(bits.read(2));
         }
     }
-    header.av1C.chromaSamplePosition = header.chromaSamplePosition as u8;
-    header.av1C.chromaSubsamplingX = subsampling_x.into();
-    header.av1C.chromaSubsamplingY = subsampling_y.into();
+    header.av1_config.chroma_sample_position = header.chroma_sample_position.to_code();
+    header.av1_config.chroma_subsampling_x = subsampling_x.into();
+    header.av1_config.chroma_subsampling_y = subsampling_y.into();
     bits.check()
 }
 
 /// Reads a `sequence_header_obu()`.
-fn parse_av1_sequence_header(data: &[u8]) -> Option<avifSequenceHeader> {
+fn parse_av1_sequence_header(data: &[u8]) -> Option<SequenceHeader> {
     // The parser sets every field.
-    let mut header = avifSequenceHeader {
-        reduced_still_picture_header: 0,
-        maxWidth: 0,
-        maxHeight: 0,
-        bitDepth: 0,
-        yuvFormat: AVIF_PIXEL_FORMAT_NONE,
-        chromaSamplePosition: AVIF_CHROMA_SAMPLE_POSITION_UNKNOWN,
-        colorPrimaries: AVIF_COLOR_PRIMARIES_UNKNOWN,
-        transferCharacteristics: AVIF_TRANSFER_CHARACTERISTICS_UNKNOWN,
-        matrixCoefficients: AVIF_MATRIX_COEFFICIENTS_IDENTITY,
-        range: AVIF_RANGE_LIMITED,
-        av1C: avifCodecConfigurationBox {
-            seqProfile: 0,
-            seqLevelIdx0: 0,
-            seqTier0: 0,
-            highBitdepth: 0,
-            twelveBit: 0,
-            monochrome: 0,
-            chromaSubsamplingX: 0,
-            chromaSubsamplingY: 0,
-            chromaSamplePosition: 0,
-        },
+    let mut header = SequenceHeader {
+        reduced_still_picture_header: false,
+        max_width: 0,
+        max_height: 0,
+        bit_depth: 0,
+        yuv_format: PixelFormat::None,
+        chroma_sample_position: ChromaSamplePosition::Unknown,
+        color_primaries: ColorPrimaries::UNKNOWN,
+        transfer_characteristics: TransferCharacteristics::UNKNOWN,
+        matrix_coefficients: MatrixCoefficients::IDENTITY,
+        range: YuvRange::Limited,
+        av1_config: CodecConfiguration::default(),
     };
     let bits = &mut BitReader::new(data);
     parse_profile(bits, &mut header)?;
@@ -363,7 +371,7 @@ fn parse_av1_sequence_header(data: &[u8]) -> Option<avifSequenceHeader> {
     parse_enabled_features(bits, &header)?;
     bits.read(3); // enable_superres, enable_cdef, enable_restoration
     parse_color_config(bits, &mut header)?;
-    if header.av1C.monochrome == 0 {
+    if header.av1_config.monochrome == 0 {
         bits.read(1); // separate_uv_delta_q
     }
     bits.read(1); // film_grain_params_present
@@ -372,7 +380,7 @@ fn parse_av1_sequence_header(data: &[u8]) -> Option<avifSequenceHeader> {
 }
 
 /// Returns the first sequence header among the OBUs of an AV1 sample.
-fn find_av1_sequence_header(mut obus: &[u8]) -> Option<avifSequenceHeader> {
+fn find_av1_sequence_header(mut obus: &[u8]) -> Option<SequenceHeader> {
     while !obus.is_empty() {
         let bits = &mut BitReader::new(obus);
         let obu_forbidden_bit = bits.flag();
@@ -407,11 +415,11 @@ fn find_av1_sequence_header(mut obus: &[u8]) -> Option<avifSequenceHeader> {
 /// Returns the first sequence header of a sample.
 pub(crate) fn parse_sequence_header(
     sample: &[u8],
-    codec_type: avifCodecType,
-) -> Option<avifSequenceHeader> {
+    codec_type: CodecType,
+) -> Option<SequenceHeader> {
     match codec_type {
-        AVIF_CODEC_TYPE_AV1 => find_av1_sequence_header(sample),
-        _ => None,
+        CodecType::Av1 => find_av1_sequence_header(sample),
+        CodecType::Unknown => None,
     }
 }
 
@@ -445,7 +453,7 @@ mod tests {
 
     #[test]
     fn a_sample_without_a_valid_sequence_header_has_none() {
-        let parse = |sample: &[u8]| parse_sequence_header(sample, AVIF_CODEC_TYPE_AV1).is_some();
+        let parse = |sample: &[u8]| parse_sequence_header(sample, CodecType::Av1).is_some();
         assert!(!parse(&[]));
         // A temporal delimiter alone.
         assert!(!parse(&[0x12, 0x00]));

@@ -15,11 +15,12 @@ use libsharpyuv_core::sharpyuv_csp::{
     sharp_yuv_compute_conversion_matrix, SharpYuvColorSpace, SharpYuvRange,
 };
 
-use crate::image::Header;
+use crate::avif::ErrorCode;
+use crate::colr::{TransferCharacteristics, YuvRange};
+use crate::image::{Header, PixelFormat};
 use crate::plane::{Channel, SampleType, SamplesMut};
 use crate::reformat::YuvModel;
 use crate::rgb::{RgbRef, Samples};
-use crate::types::*;
 use crate::utils::zeros;
 
 /// Writes the planes Y, U and V of a 4:2:0 image with this header. They have no padding.
@@ -28,7 +29,7 @@ pub(crate) fn convert(
     header: &Header,
     model: &YuvModel,
     planes: [&mut SamplesMut; 3],
-) -> Result<(), avifResult> {
+) -> Result<(), ErrorCode> {
     use SamplesMut::{U16, U8};
 
     let [y, u, v] = planes;
@@ -45,7 +46,7 @@ pub(crate) fn convert(
         (Samples::U16(rgb_samples), U16(y), U16(u), U16(v)) => {
             convert_samples(rgb, rgb_samples, header, model, [y, u, v])
         }
-        _ => Err(AVIF_RESULT_INTERNAL_ERROR),
+        _ => Err(ErrorCode::InternalError),
     }
 }
 
@@ -55,8 +56,8 @@ fn convert_samples<S: SampleType, D: SampleType>(
     header: &Header,
     model: &YuvModel,
     planes: [&mut [D]; 3],
-) -> Result<(), avifResult> {
-    const INTERNAL_ERROR: avifResult = AVIF_RESULT_INTERNAL_ERROR;
+) -> Result<(), ErrorCode> {
+    const INTERNAL_ERROR: ErrorCode = ErrorCode::InternalError;
 
     let format = rgb.header.format;
     let [red, green, blue] = format.color_positions().ok_or(INTERNAL_ERROR)?;
@@ -66,7 +67,7 @@ fn convert_samples<S: SampleType, D: SampleType>(
         plane.len() >= width as usize * height as usize
     };
     let rgb_len = rgb.stride.checked_mul(height as usize);
-    let is_valid = header.format == AVIF_PIXEL_FORMAT_YUV420
+    let is_valid = header.format == PixelFormat::Yuv420
         && matches!(header.depth, 8 | 10 | 12)
         && (size_of::<D>() == 2) == (header.depth > 8)
         && planes.iter().zip(sizes).all(is_plane)
@@ -82,7 +83,7 @@ fn convert_samples<S: SampleType, D: SampleType>(
     }
     // C also has a limit for the bytes of a row, because it is an `int` for SharpYUV.
     if width.max(height) >= i32::MAX as u32 {
-        return Err(AVIF_RESULT_NOT_IMPLEMENTED);
+        return Err(ErrorCode::NotImplemented);
     }
 
     let [kr, _, kb] = model.coefficients;
@@ -91,17 +92,17 @@ fn convert_samples<S: SampleType, D: SampleType>(
         kb,
         bit_depth: header.depth as i32,
         range: match header.color.range {
-            AVIF_RANGE_LIMITED => SharpYuvRange::kSharpYuvRangeLimited,
-            _ => SharpYuvRange::kSharpYuvRangeFull,
+            YuvRange::Limited => SharpYuvRange::kSharpYuvRangeLimited,
+            YuvRange::Full => SharpYuvRange::kSharpYuvRangeFull,
         },
     });
     let transfer = match header.color.transfer {
-        AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED => {
+        TransferCharacteristics::UNSPECIFIED => {
             SharpYuvTransferFunctionType::kSharpYuvTransferFunctionSrgb
         }
-        1 | 4..=18 => SharpYuvTransferFunctionType(header.color.transfer.into()),
+        TransferCharacteristics(code @ (1 | 4..=18)) => SharpYuvTransferFunctionType(code.into()),
         // C stops with its asserts, and makes a wrong picture without them.
-        _ => return Err(AVIF_RESULT_NOT_IMPLEMENTED),
+        _ => return Err(ErrorCode::NotImplemented),
     };
 
     let (width, height) = (width as usize, height as usize);
@@ -134,7 +135,7 @@ fn convert_samples<S: SampleType, D: SampleType>(
     );
     match is_converted {
         true => Ok(()),
-        false => Err(AVIF_RESULT_REFORMAT_FAILED),
+        false => Err(ErrorCode::ReformatFailed),
     }
 }
 
@@ -171,14 +172,14 @@ mod tests {
     use crate::rgb::{ChromaDownsampling, ChromaUpsampling, RgbFormat, RgbHeader};
 
     /// Converts one color with 10 bits.
-    fn convert_color(sample: u16, transfer: u16) -> Result<Vec<u16>, avifResult> {
-        let image = Image::new(2, 2, 10, AVIF_PIXEL_FORMAT_YUV420);
+    fn convert_color(sample: u16, transfer: u16) -> Result<Vec<u16>, ErrorCode> {
+        let image = Image::new(2, 2, 10, PixelFormat::Yuv420);
         let color = Nclx {
-            transfer,
+            transfer: TransferCharacteristics(transfer),
             ..image.color
         };
         let header = Header { color, ..*image };
-        let gray = Image::new(1, 1, 10, AVIF_PIXEL_FORMAT_YUV400);
+        let gray = Image::new(1, 1, 10, PixelFormat::Yuv400);
         let rgb = RgbRef {
             header: RgbHeader {
                 depth: 10,
@@ -213,7 +214,7 @@ mod tests {
             let is_known = matches!(transfer, 1 | 2 | 4..=18);
             let expected = match is_known {
                 true => None,
-                false => Some(AVIF_RESULT_NOT_IMPLEMENTED),
+                false => Some(ErrorCode::NotImplemented),
             };
             assert_eq!(convert_color(500, transfer).err(), expected, "{transfer}");
         }
@@ -234,12 +235,12 @@ mod tests {
 
     #[test]
     fn samples_have_to_match_the_header() {
-        const REFUSED: Result<(), avifResult> = Err(AVIF_RESULT_INTERNAL_ERROR);
+        const REFUSED: Result<(), ErrorCode> = Err(ErrorCode::InternalError);
 
         // Converts gray pixels with 8 bits. All planes have the space for a 4:2:0 image.
         let convert = |size: (u32, u32), depth, format, rgb_depth, stride| {
             let image = Image::new(size.0, size.1, depth, format);
-            let gray = Image::new(1, 1, 8, AVIF_PIXEL_FORMAT_YUV400);
+            let gray = Image::new(1, 1, 8, PixelFormat::Yuv400);
             let rgb = RgbRef {
                 header: RgbHeader {
                     width: size.0,
@@ -262,7 +263,7 @@ mod tests {
                 ],
             )
         };
-        const YUV420: avifPixelFormat = AVIF_PIXEL_FORMAT_YUV420;
+        const YUV420: PixelFormat = PixelFormat::Yuv420;
         assert_eq!(convert((2, 2), 8, YUV420, 8, 6), Ok(()));
         assert_eq!(convert((2, 2), 10, YUV420, 8, 6), REFUSED);
         assert_eq!(convert((2, 2), 8, YUV420, 10, 6), REFUSED);
@@ -271,7 +272,7 @@ mod tests {
         assert_eq!(convert((2, 2), 8, YUV420, 8, 5), REFUSED);
         assert_eq!(convert((2, 2), 8, YUV420, 8, 1 << 63), REFUSED);
         assert_eq!(convert((4, 2), 8, YUV420, 8, 12), REFUSED);
-        for format in [AVIF_PIXEL_FORMAT_YUV400, AVIF_PIXEL_FORMAT_YUV444] {
+        for format in [PixelFormat::Yuv400, PixelFormat::Yuv444] {
             assert_eq!(convert((2, 2), 8, format, 8, 6), REFUSED);
         }
     }

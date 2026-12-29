@@ -3,12 +3,56 @@
 
 //! The samples of one plane of an [`Image`](crate::image::Image).
 
-#![warn(nonstandard_style, unused, unsafe_op_in_unsafe_fn, clippy::all)]
+#![warn(
+    nonstandard_style,
+    unused,
+    missing_docs,
+    unsafe_op_in_unsafe_fn,
+    clippy::all
+)]
 
 use core::mem::MaybeUninit;
+use core::ops::{BitAnd, BitOr};
 use core::slice;
 
-use crate::types::{avifPlanesFlags, AVIF_PLANES_A, AVIF_PLANES_YUV};
+/// Image plane selection mask (`avifPlanesFlags`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Planes(u32);
+
+impl Planes {
+    /// YUV color planes (`AVIF_PLANES_YUV`).
+    pub const YUV: Self = Self(1);
+    /// Alpha plane (`AVIF_PLANES_A`).
+    pub const ALPHA: Self = Self(2);
+    /// All planes (`AVIF_PLANES_ALL`).
+    pub const ALL: Self = Self(255);
+
+    /// Raw `avifPlanesFlags` bitmask.
+    #[must_use]
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    pub(crate) const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+}
+
+impl BitOr for Planes {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self::Output {
+        Self(self.0 | rhs.0)
+    }
+}
+
+impl BitAnd for Planes {
+    type Output = Self;
+
+    fn bitand(self, rhs: Self) -> Self::Output {
+        Self(self.0 & rhs.0)
+    }
+}
 
 /// The name of a plane of an image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -31,12 +75,12 @@ impl Channel {
     }
 
     /// Whether `planes` selects the plane.
-    pub(crate) fn is_in(self, planes: avifPlanesFlags) -> bool {
+    pub(crate) fn is_in(self, planes: Planes) -> bool {
         let flag = match self {
-            Self::A => AVIF_PLANES_A,
-            _ => AVIF_PLANES_YUV,
+            Self::A => Planes::ALPHA,
+            _ => Planes::YUV,
         };
-        planes & flag != 0
+        planes.contains(flag)
     }
 }
 

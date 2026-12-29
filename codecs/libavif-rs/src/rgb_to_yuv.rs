@@ -9,31 +9,28 @@
 #![warn(nonstandard_style, unused, clippy::all)]
 
 use crate::alpha::{change_depth, AlphaChange};
-use crate::image::Header;
-use crate::plane::{SampleType, SamplesMut};
+use crate::avif::ErrorCode;
+use crate::image::{Header, PixelFormat};
+use crate::plane::{Planes, SampleType, SamplesMut};
 use crate::reformat::{Matrix, YuvModel};
 use crate::rgb::{ChromaDownsampling, RgbFormat, RgbHeader, RgbRef, Samples};
 use crate::sharp_yuv;
-use crate::types::*;
 use crate::utils::{round_half_up, vec_with_capacity};
 
 /// The planes that [`convert`] writes, if it supports the images.
-pub(crate) fn needed_planes(
-    image: &Header,
-    rgb: &RgbHeader,
-) -> Result<avifPlanesFlags, avifResult> {
+pub(crate) fn needed_planes(image: &Header, rgb: &RgbHeader) -> Result<Planes, ErrorCode> {
     model(image, rgb)?;
     Ok(match rgb.used_alpha_position() {
-        Some(_) => AVIF_PLANES_ALL,
-        None => AVIF_PLANES_YUV,
+        Some(_) => Planes::ALL,
+        None => Planes::YUV,
     })
 }
 
-fn model(image: &Header, rgb: &RgbHeader) -> Result<YuvModel, avifResult> {
+fn model(image: &Header, rgb: &RgbHeader) -> Result<YuvModel, ErrorCode> {
     let model = YuvModel::new(image, rgb).filter(|_| rgb.format != RgbFormat::Rgb565);
-    let model = model.ok_or(AVIF_RESULT_REFORMAT_FAILED)?;
+    let model = model.ok_or(ErrorCode::ReformatFailed)?;
     match rgb.is_float {
-        true => Err(AVIF_RESULT_NOT_IMPLEMENTED),
+        true => Err(ErrorCode::NotImplemented),
         false => Ok(model),
     }
 }
@@ -46,14 +43,14 @@ pub(crate) fn convert(
     rgb: &RgbRef,
     header: &Header,
     planes: &mut [Option<SamplesMut>; 4],
-) -> Result<(), avifResult> {
+) -> Result<(), ErrorCode> {
     let model = model(header, &rgb.header)?;
     let is_sharp = rgb.header.downsampling == ChromaDownsampling::SharpYuv
-        && header.format == AVIF_PIXEL_FORMAT_YUV420
+        && header.format == PixelFormat::Yuv420
         && !rgb.header.format.is_gray();
     if is_sharp {
         let [Some(y), Some(u), Some(v), _] = planes else {
-            return Err(AVIF_RESULT_INTERNAL_ERROR);
+            return Err(ErrorCode::InternalError);
         };
         sharp_yuv::convert(rgb, header, &model, [y, u, v])?;
     }
@@ -98,7 +95,7 @@ impl Converter<'_> {
         &self,
         samples: &[S],
         planes: &mut [Option<SamplesMut>; 4],
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         let is_wide = self.header.sample_bytes() == 2;
         if is_wide {
             let planes = planes.each_mut().map(|plane| match plane {
@@ -119,8 +116,8 @@ impl Converter<'_> {
         &self,
         samples: &[S],
         [y, u, v, alpha]: [Option<&mut [D]>; 4],
-    ) -> Result<(), avifResult> {
-        const NO_PLANE: avifResult = AVIF_RESULT_INTERNAL_ERROR;
+    ) -> Result<(), ErrorCode> {
+        const NO_PLANE: ErrorCode = ErrorCode::InternalError;
 
         if let Some(alpha) = alpha {
             self.convert_alpha(samples, alpha);
@@ -138,7 +135,7 @@ impl Converter<'_> {
         }
         let positions = self.rgb.format.color_positions().ok_or(NO_PLANE)?;
         let chroma = match self.header.format {
-            AVIF_PIXEL_FORMAT_YUV400 => None,
+            PixelFormat::Yuv400 => None,
             _ => Some(u.zip(v).ok_or(NO_PLANE)?),
         };
         match self.rgb.format.pixel_samples() {
@@ -191,7 +188,7 @@ impl Converter<'_> {
         luma: &mut [D],
         mut chroma: Option<(&mut [D], &mut [D])>,
         positions: [usize; 3],
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         let max = self.rgb.max_value() as f32;
         let alpha = self.change_with_position();
         let width = self.header.width as usize;

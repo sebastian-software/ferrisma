@@ -7,29 +7,30 @@
 
 #![warn(nonstandard_style, unused, unsafe_op_in_unsafe_fn, clippy::all)]
 
+use crate::avif::ErrorCode;
 use crate::boxes::Nclx;
 use crate::codec::{Codec, DecodeError};
 use crate::decoder::{Decoder, DecoderData, DecoderSource, ImageTiming, Session};
 use crate::diag::Diagnostics;
-use crate::image::Image;
+use crate::image::{Image, PixelFormat};
 use crate::input::Extent;
-use crate::tiles::{is_alpha, merge_extents, Grid, Tile, TileInfo};
-use crate::types::*;
+use crate::plane::Planes;
+use crate::tiles::{merge_extents, Grid, ItemCategory, Tile, TileInfo};
 
 impl Session<'_, '_> {
     /// Decodes the image after the current one. If not all of its data is there yet, another
     /// call continues with the same image.
-    pub fn next_image(&mut self) -> Result<(), avifResult> {
+    pub fn next_image(&mut self) -> Result<(), ErrorCode> {
         self.diag.clear();
         let tiles = &mut self.data.tiles;
         if tiles.list.is_empty() {
-            return Err(AVIF_RESULT_NO_CONTENT);
+            return Err(ErrorCode::NoContent);
         }
         if tiles.is_frame_decoded() {
             tiles.restart_frame();
         }
         if !tiles.has_valid_positions() {
-            return Err(AVIF_RESULT_INTERNAL_ERROR);
+            return Err(ErrorCode::InternalError);
         }
         let next_index = self.info.index.wrapping_add(1);
         let frame = next_index as u32 as usize;
@@ -38,21 +39,21 @@ impl Session<'_, '_> {
         }
 
         let mut is_waiting = false;
-        for category in 0..AVIF_ITEM_CATEGORY_COUNT {
+        for category in ItemCategory::ALL {
             match self.read_samples(category, frame) {
-                Err(AVIF_RESULT_WAITING_ON_IO) if self.settings.allow_incremental => {
+                Err(ErrorCode::WaitingOnIo) if self.settings.allow_incremental => {
                     is_waiting = true;
                 }
                 result => result?,
             }
         }
-        for category in 0..AVIF_ITEM_CATEGORY_COUNT {
+        for category in ItemCategory::ALL {
             self.decode_tiles(category, frame)?;
         }
         match (self.data.tiles.is_frame_decoded(), is_waiting) {
             (true, false) => {}
-            (false, true) => return Err(AVIF_RESULT_WAITING_ON_IO),
-            _ => return Err(AVIF_RESULT_INTERNAL_ERROR),
+            (false, true) => return Err(ErrorCode::WaitingOnIo),
+            _ => return Err(ErrorCode::InternalError),
         }
 
         let info = &mut *self.info;
@@ -67,7 +68,7 @@ impl Session<'_, '_> {
     }
 
     /// Decodes an image that does not have to be the next one.
-    pub fn nth_image(&mut self, frame: u32) -> Result<(), avifResult> {
+    pub fn nth_image(&mut self, frame: u32) -> Result<(), ErrorCode> {
         self.diag.clear();
         let info = &mut *self.info;
         let index = image_index(frame, info.count)?;
@@ -85,7 +86,7 @@ impl Session<'_, '_> {
             info.index = keyframe - 1;
             // Its planes can belong to the codecs. If the next image cannot be decoded, the
             // decoder has none.
-            self.data.image.free_planes(AVIF_PLANES_ALL);
+            self.data.image.free_planes(Planes::ALL);
             tiles.reset_codecs();
         }
         loop {
@@ -96,7 +97,7 @@ impl Session<'_, '_> {
         }
     }
 
-    fn create_codecs(&mut self) -> Result<(), avifResult> {
+    fn create_codecs(&mut self) -> Result<(), ErrorCode> {
         let image_count = self.info.count;
         let DecoderData { tiles, source, .. } = &mut *self.data;
         let is_shared = *source != DecoderSource::Tracks
@@ -107,23 +108,23 @@ impl Session<'_, '_> {
     }
 
     /// Reads the data for the tiles of a category that are not decoded yet.
-    fn read_samples(&mut self, category: avifItemCategory, frame: usize) -> Result<(), avifResult> {
+    fn read_samples(&mut self, category: ItemCategory, frame: usize) -> Result<(), ErrorCode> {
         let DecoderData { tiles, meta, .. } = &mut *self.data;
         let range = tiles.info(category).remaining_range();
         let tiles = tiles.list.get_mut(range);
-        for tile in tiles.ok_or(AVIF_RESULT_INTERNAL_ERROR)? {
+        for tile in tiles.ok_or(ErrorCode::InternalError)? {
             let sample = tile
                 .samples
                 .get_mut(frame)
-                .ok_or(AVIF_RESULT_NO_IMAGES_REMAINING)?;
+                .ok_or(ErrorCode::NoImagesRemaining)?;
             sample.read(meta, self.input, 0, self.diag)?;
         }
         Ok(())
     }
 
     /// Decodes the tiles of a category that have their data, and adds them to the image.
-    fn decode_tiles(&mut self, category: avifItemCategory, frame: usize) -> Result<(), avifResult> {
-        const FAILED: avifResult = AVIF_RESULT_INTERNAL_ERROR;
+    fn decode_tiles(&mut self, category: ItemCategory, frame: usize) -> Result<(), ErrorCode> {
+        const FAILED: ErrorCode = ErrorCode::InternalError;
 
         let DecoderData {
             image: target,
@@ -155,13 +156,13 @@ impl Session<'_, '_> {
             // replaces it afterwards.
             let is_limited_range = unsafe { codec.decode(sample, category, limits, diag, image) }
                 .map_err(|error| match error {
-                DecodeError::OutOfMemory => AVIF_RESULT_OUT_OF_MEMORY,
+                DecodeError::OutOfMemory => ErrorCode::OutOfMemory,
                 DecodeError::Failed => {
                     diag.report("tile->codec->getNextImage() failed");
                     decode_error(category)
                 }
             })?;
-            if is_limited_range && is_alpha(category) {
+            if is_limited_range && category.is_alpha() {
                 image
                     .expand_alpha_range()
                     .inspect_err(|_| diag.report("avifImageLimitedToFullAlpha failed"))?;
@@ -187,7 +188,7 @@ impl Session<'_, '_> {
                 }
                 .and_then(|()| copy_tile(target, tiles, index, grid, diag));
                 // The next tile can have the same codec, which then replaces these planes.
-                tiles[index].image.free_planes(AVIF_PLANES_ALL);
+                tiles[index].image.free_planes(Planes::ALL);
                 result?;
             } else {
                 move_planes(target, &mut tiles.list[position], diag)?;
@@ -201,18 +202,18 @@ impl Session<'_, '_> {
 }
 
 /// The result if the decoder cannot decode an image.
-fn decode_error(category: avifItemCategory) -> avifResult {
-    if is_alpha(category) {
-        AVIF_RESULT_DECODE_ALPHA_FAILED
+fn decode_error(category: ItemCategory) -> ErrorCode {
+    if category.is_alpha() {
+        ErrorCode::DecodeAlphaFailed
     } else {
-        AVIF_RESULT_DECODE_COLOR_FAILED
+        ErrorCode::DecodeColorFailed
     }
 }
 
-fn planes_of(category: avifItemCategory) -> avifPlanesFlags {
-    match is_alpha(category) {
-        true => AVIF_PLANES_A,
-        false => AVIF_PLANES_YUV,
+fn planes_of(category: ItemCategory) -> Planes {
+    match category.is_alpha() {
+        true => Planes::ALPHA,
+        false => Planes::YUV,
     }
 }
 
@@ -221,14 +222,14 @@ fn move_planes(
     target: &mut Image,
     tile: &mut Tile,
     diag: &mut Diagnostics,
-) -> Result<(), avifResult> {
+) -> Result<(), ErrorCode> {
     let layout = |image: &Image| (image.width, image.height, image.depth);
-    if is_alpha(tile.category) && layout(target) != layout(&tile.image) {
+    if tile.category.is_alpha() && layout(target) != layout(&tile.image) {
         diag.report(
             "The color image item does not match the alpha image item in width, height, or bit \
              depth",
         );
-        return Err(AVIF_RESULT_DECODE_ALPHA_FAILED);
+        return Err(ErrorCode::DecodeAlphaFailed);
     }
     target.steal_planes(&mut tile.image, planes_of(tile.category));
     Ok(())
@@ -242,8 +243,8 @@ fn allocate_target(
     grid: Grid,
     has_color: &mut bool,
     diag: &mut Diagnostics,
-) -> Result<(), avifResult> {
-    const INVALID: avifResult = AVIF_RESULT_INVALID_IMAGE_GRID;
+) -> Result<(), ErrorCode> {
+    const INVALID: ErrorCode = ErrorCode::InvalidImageGrid;
 
     let source = &first_tile.image;
     let covered = |size: u32, count: u32| u64::from(size) * u64::from(count);
@@ -270,9 +271,9 @@ fn allocate_target(
         return Err(INVALID);
     }
 
-    let is_alpha = is_alpha(first_tile.category);
-    if is_alpha && source.format != AVIF_PIXEL_FORMAT_NONE {
-        return Err(AVIF_RESULT_INTERNAL_ERROR);
+    let is_alpha = first_tile.category.is_alpha();
+    if is_alpha && source.format != PixelFormat::None {
+        return Err(ErrorCode::InternalError);
     }
     let (width, height) = (grid.width, grid.height);
     let is_other_layout =
@@ -295,7 +296,7 @@ fn allocate_target(
     let planes = planes_of(first_tile.category);
     target.allocate_planes(planes).map_err(|_| {
         diag.report("Image allocation failure");
-        AVIF_RESULT_OUT_OF_MEMORY
+        ErrorCode::OutOfMemory
     })
 }
 
@@ -310,8 +311,8 @@ fn can_be_cell(image: &Image, grid: Grid, diag: &mut Diagnostics) -> bool {
         return false;
     }
     let (is_width_even, is_height_even) = match image.format {
-        AVIF_PIXEL_FORMAT_YUV420 => (true, true),
-        AVIF_PIXEL_FORMAT_YUV422 => (true, false),
+        PixelFormat::Yuv420 => (true, true),
+        PixelFormat::Yuv422 => (true, false),
         _ => (false, false),
     };
     let is_odd = |a: u32, b: u32| !a.is_multiple_of(2) || !b.is_multiple_of(2);
@@ -334,7 +335,7 @@ fn copy_tile(
     index: usize,
     grid: Grid,
     diag: &mut Diagnostics,
-) -> Result<(), avifResult> {
+) -> Result<(), ErrorCode> {
     let layout = |tile: &Tile| {
         let image = &tile.image;
         (
@@ -345,7 +346,7 @@ fn copy_tile(
     let tile = &tiles[index];
     if layout(tile) != layout(&tiles[0]) {
         diag.report("Grid image contains mismatched tiles");
-        return Err(AVIF_RESULT_INVALID_IMAGE_GRID);
+        return Err(ErrorCode::InvalidImageGrid);
     }
     // The size of the image has 32 bits, and all tiles start in it.
     let x = tile.image.width * (index as u32 % grid.columns);
@@ -354,17 +355,17 @@ fn copy_tile(
 }
 
 /// The index of an image, if there is one with this number.
-pub(crate) fn image_index(frame: u32, image_count: i32) -> Result<i32, avifResult> {
+pub(crate) fn image_index(frame: u32, image_count: i32) -> Result<i32, ErrorCode> {
     i32::try_from(frame)
         .ok()
         .filter(|index| *index < image_count)
-        .ok_or(AVIF_RESULT_NO_IMAGES_REMAINING)
+        .ok_or(ErrorCode::NoImagesRemaining)
 }
 
 impl Decoder<'_> {
     /// When an image is shown, and how long.
-    pub fn image_timing(&self, frame: u32) -> Result<ImageTiming, avifResult> {
-        let data = self.data.as_ref().ok_or(AVIF_RESULT_NO_CONTENT)?;
+    pub fn image_timing(&self, frame: u32) -> Result<ImageTiming, ErrorCode> {
+        let data = self.data.as_ref().ok_or(ErrorCode::NoContent)?;
         image_index(frame, self.info.count)?;
         let timing = data.image_timing(frame, self.info.timescale);
         Ok(timing.unwrap_or(self.info.timing))
@@ -392,14 +393,14 @@ impl DecoderData<'_> {
     }
 
     /// The part of the file that the decoder needs for an image, from the last keyframe on.
-    pub fn image_extent(&self, frame: u32) -> Result<Extent, avifResult> {
+    pub fn image_extent(&self, frame: u32) -> Result<Extent, ErrorCode> {
         let mut extent = Extent::default();
         for frame in self.tiles.nearest_keyframe(frame)..=frame {
             for tile in &self.tiles.list {
                 let sample = tile
                     .samples
                     .get(frame as usize)
-                    .ok_or(AVIF_RESULT_NO_IMAGES_REMAINING)?;
+                    .ok_or(ErrorCode::NoImagesRemaining)?;
                 let sample_extent = if sample.item_id == 0 {
                     Extent {
                         offset: sample.offset,
@@ -408,7 +409,7 @@ impl DecoderData<'_> {
                 } else {
                     let items = &self.meta.items;
                     let item = items.iter().find(|item| item.id == sample.item_id);
-                    item.ok_or(AVIF_RESULT_INTERNAL_ERROR)?.max_extent(
+                    item.ok_or(ErrorCode::InternalError)?.max_extent(
                         self.meta.item_data.as_slice(),
                         sample.offset,
                         sample.size,
@@ -424,7 +425,7 @@ impl DecoderData<'_> {
     pub fn decoded_row_count(&self) -> u32 {
         let height = self.image.height;
         let infos = &self.tiles.infos;
-        if infos[AVIF_ITEM_COLOR as usize].tile_count == 0 {
+        if infos[ItemCategory::Color as usize].tile_count == 0 {
             return 0;
         }
         let row_counts = infos
@@ -455,8 +456,11 @@ mod tests {
     use core::ptr::NonNull;
 
     use super::*;
-    use crate::boxes::Nclx;
-    use crate::codec::{CodecImage, CodecPlane, DecodeError, Limits, Resource, SampleDecoder};
+    use crate::boxes::{CodecType, Nclx};
+    use crate::codec::{
+        CodecChoice, CodecImage, CodecPlane, DecodeError, Limits, Resource, SampleDecoder,
+    };
+    use crate::colr::YuvRange;
     use crate::input::tests::GrowingFile;
     use crate::input::{Input, Sample};
     use crate::plane::Channel;
@@ -469,7 +473,7 @@ mod tests {
     struct FixedCodec {
         value: u16,
         depth: u32,
-        range: avifRange,
+        range: YuvRange,
     }
 
     struct Frame {
@@ -503,7 +507,7 @@ mod tests {
                 data: NonNull::new(self.samples.as_mut_ptr()).unwrap().cast(),
                 row_bytes: if depth == 8 { SIZE } else { 2 * SIZE },
             };
-            let mut image = Image::new(SIZE, SIZE, depth, AVIF_PIXEL_FORMAT_YUV400);
+            let mut image = Image::new(SIZE, SIZE, depth, PixelFormat::Yuv400);
             image.set_color(Nclx {
                 range,
                 ..image.color
@@ -522,15 +526,15 @@ mod tests {
     /// Calls `test` with a decoder for tiles that have one byte of data each. The file has data
     /// up to the offset in the cell.
     fn with_tiles(
-        tiles: &[(avifItemCategory, FixedCodec)],
+        tiles: &[(ItemCategory, FixedCodec)],
         grid: Option<Grid>,
         test: impl Fn(&mut Decoder, &Cell<u64>),
     ) {
         let (width, height) = grid.map_or((SIZE, SIZE), |grid| (grid.width, grid.height));
         let mut data = DecoderData::default();
-        data.image = Image::new(width, height, 8, AVIF_PIXEL_FORMAT_YUV400);
+        data.image = Image::new(width, height, 8, PixelFormat::Yuv400);
         for &(category, _) in tiles {
-            let mut tile = Tile::new(category, AVIF_CODEC_TYPE_AV1, SIZE, SIZE, 0).unwrap();
+            let mut tile = Tile::new(category, CodecType::Av1, SIZE, SIZE, 0).unwrap();
             let offset = data.tiles.list.len() as u64;
             tile.samples.push(Sample::in_file(offset, 1));
             data.tiles.push(tile).unwrap();
@@ -555,11 +559,11 @@ mod tests {
         test(&mut decoder, &end);
     }
 
-    fn next_image(decoder: &mut Decoder) -> Result<(), avifResult> {
+    fn next_image(decoder: &mut Decoder) -> Result<(), ErrorCode> {
         decoder.session()?.next_image()
     }
 
-    fn nth_image(decoder: &mut Decoder, frame: u32) -> Result<(), avifResult> {
+    fn nth_image(decoder: &mut Decoder, frame: u32) -> Result<(), ErrorCode> {
         decoder.session()?.nth_image(frame)
     }
 
@@ -570,7 +574,7 @@ mod tests {
     const FULL: FixedCodec = FixedCodec {
         value: 200,
         depth: 8,
-        range: AVIF_RANGE_FULL,
+        range: YuvRange::Full,
     };
 
     fn sample(decoder: &mut Decoder, channel: Channel, x: u32, y: u32) -> u16 {
@@ -591,14 +595,14 @@ mod tests {
         };
         let limited = |value| FixedCodec {
             value,
-            range: AVIF_RANGE_LIMITED,
+            range: YuvRange::Limited,
             ..FULL
         };
         let tiles = [
-            (AVIF_ITEM_COLOR, FixedCodec { value: 1, ..FULL }),
-            (AVIF_ITEM_COLOR, FixedCodec { value: 2, ..FULL }),
-            (AVIF_ITEM_ALPHA, limited(16)),
-            (AVIF_ITEM_ALPHA, limited(235)),
+            (ItemCategory::Color, FixedCodec { value: 1, ..FULL }),
+            (ItemCategory::Color, FixedCodec { value: 2, ..FULL }),
+            (ItemCategory::Alpha, limited(16)),
+            (ItemCategory::Alpha, limited(235)),
         ];
         with_tiles(&tiles, Some(grid), |decoder, _| {
             assert_eq!(next_image(decoder), Ok(()));
@@ -619,7 +623,7 @@ mod tests {
 
     #[test]
     fn an_image_without_a_grid_has_the_planes_of_the_codec() {
-        let tiles = [(AVIF_ITEM_COLOR, FULL), (AVIF_ITEM_ALPHA, FULL)];
+        let tiles = [(ItemCategory::Color, FULL), (ItemCategory::Alpha, FULL)];
         with_tiles(&tiles, None, |decoder, _| {
             assert_eq!(next_image(decoder), Ok(()));
             let image = &mut data(decoder).image;
@@ -638,26 +642,26 @@ mod tests {
             height: 128,
         };
         let limited = FixedCodec {
-            range: AVIF_RANGE_LIMITED,
+            range: YuvRange::Limited,
             ..FULL
         };
-        let tiles = [(AVIF_ITEM_COLOR, FULL), (AVIF_ITEM_COLOR, limited)];
+        let tiles = [(ItemCategory::Color, FULL), (ItemCategory::Color, limited)];
         with_tiles(&tiles, Some(grid), |decoder, _| {
             for _ in 0..2 {
                 let result = next_image(decoder);
-                assert_eq!(result, Err(AVIF_RESULT_INVALID_IMAGE_GRID));
+                assert_eq!(result, Err(ErrorCode::InvalidImageGrid));
                 assert_eq!(decoder.info.index, -1);
                 assert_eq!(data(decoder).decoded_row_count(), 64);
             }
         });
 
         // The alpha image has another size.
-        let tiles = [(AVIF_ITEM_COLOR, FULL), (AVIF_ITEM_ALPHA, FULL)];
+        let tiles = [(ItemCategory::Color, FULL), (ItemCategory::Alpha, FULL)];
         with_tiles(&tiles, None, |decoder, _| {
             data(decoder).tiles.list[1].width = 32;
             for _ in 0..2 {
                 let result = next_image(decoder);
-                assert_eq!(result, Err(AVIF_RESULT_DECODE_ALPHA_FAILED));
+                assert_eq!(result, Err(ErrorCode::DecodeAlphaFailed));
             }
         });
     }
@@ -671,18 +675,18 @@ mod tests {
             height: 100,
         };
         let tiles = [
-            (AVIF_ITEM_COLOR, FULL),
-            (AVIF_ITEM_COLOR, FixedCodec { value: 7, ..FULL }),
+            (ItemCategory::Color, FULL),
+            (ItemCategory::Color, FixedCodec { value: 7, ..FULL }),
         ];
         with_tiles(&tiles, Some(grid), |decoder, end| {
             end.set(1);
             let result = next_image(decoder);
-            assert_eq!(result, Err(AVIF_RESULT_WAITING_ON_IO));
+            assert_eq!(result, Err(ErrorCode::WaitingOnIo));
             assert_eq!(data(decoder).decoded_row_count(), 0);
 
             decoder.settings.allow_incremental = true;
             let result = next_image(decoder);
-            assert_eq!(result, Err(AVIF_RESULT_WAITING_ON_IO));
+            assert_eq!(result, Err(ErrorCode::WaitingOnIo));
             assert_eq!(decoder.info.index, -1);
             assert_eq!(data(decoder).decoded_row_count(), 64);
             assert_eq!(sample(decoder, Channel::Y, 0, 63), 200);
@@ -704,8 +708,8 @@ mod tests {
         };
         for (value, expected) in [(64, 0), (940, 1023)] {
             let tiles = [
-                (AVIF_ITEM_COLOR, codec(700, AVIF_RANGE_FULL)),
-                (AVIF_ITEM_ALPHA, codec(value, AVIF_RANGE_LIMITED)),
+                (ItemCategory::Color, codec(700, YuvRange::Full)),
+                (ItemCategory::Alpha, codec(value, YuvRange::Limited)),
             ];
             with_tiles(&tiles, None, |decoder, _| {
                 assert_eq!(next_image(decoder), Ok(()));
@@ -717,7 +721,7 @@ mod tests {
 
     #[test]
     fn a_seek_needs_new_codecs() {
-        with_tiles(&[(AVIF_ITEM_COLOR, FULL)], None, |decoder, _| {
+        with_tiles(&[(ItemCategory::Color, FULL)], None, |decoder, _| {
             for is_sync in [false, true] {
                 let mut sample = Sample::in_file(1, 1);
                 sample.is_sync = is_sync;
@@ -725,14 +729,14 @@ mod tests {
             }
             decoder.info.count = 3;
             // There is no decoder for this choice, so the test has to add the codecs.
-            decoder.settings.codec_choice = AVIF_CODEC_CHOICE_RAV1E;
+            decoder.settings.codec_choice = CodecChoice::Rav1e;
             assert_eq!(nth_image(decoder, 1), Ok(()));
             assert_eq!(decoder.info.index, 1);
             assert_eq!(nth_image(decoder, 1), Ok(()));
 
             for (value, frame) in [(7, 0), (8, 2)] {
                 let result = nth_image(decoder, frame);
-                assert_eq!(result, Err(AVIF_RESULT_NO_CODEC_AVAILABLE));
+                assert_eq!(result, Err(ErrorCode::NoCodecAvailable));
                 assert_eq!(decoder.info.index, frame as i32 - 1);
                 let codec = FixedCodec { value, ..FULL }.create();
                 data(decoder).tiles.attach_codec(0, codec);
@@ -741,7 +745,7 @@ mod tests {
                 assert_eq!(sample(decoder, Channel::Y, 63, 63), value);
             }
             let result = nth_image(decoder, 3);
-            assert_eq!(result, Err(AVIF_RESULT_NO_IMAGES_REMAINING));
+            assert_eq!(result, Err(ErrorCode::NoImagesRemaining));
         });
     }
 
@@ -753,7 +757,7 @@ mod tests {
             width: 64,
             height: 128,
         };
-        let tiles = [(AVIF_ITEM_COLOR, FULL); 2];
+        let tiles = [(ItemCategory::Color, FULL); 2];
         // One of the codecs could not be created.
         with_tiles(&tiles, Some(grid), |decoder, _| {
             let tiles = &mut data(decoder).tiles;
@@ -761,29 +765,29 @@ mod tests {
             tiles.attach_codec(0, FULL.create());
             for _ in 0..2 {
                 let result = next_image(decoder);
-                assert_eq!(result, Err(AVIF_RESULT_INTERNAL_ERROR));
+                assert_eq!(result, Err(ErrorCode::InternalError));
             }
         });
         // A category has an old position, but the last one ends with the last tile.
         with_tiles(&tiles, Some(grid), |decoder, _| {
-            data(decoder).tiles.info(AVIF_ITEM_COLOR).first_tile = 5;
+            data(decoder).tiles.info(ItemCategory::Color).first_tile = 5;
             let result = next_image(decoder);
-            assert_eq!(result, Err(AVIF_RESULT_INTERNAL_ERROR));
+            assert_eq!(result, Err(ErrorCode::InternalError));
             assert_eq!(data(decoder).decoded_row_count(), 0);
         });
         with_tiles(&tiles, Some(grid), |decoder, _| {
             decoder.input = None;
-            assert_eq!(next_image(decoder), Err(AVIF_RESULT_IO_NOT_SET));
+            assert_eq!(next_image(decoder), Err(ErrorCode::IoNotSet));
         });
     }
 
     #[test]
     fn a_decoder_without_a_file_has_no_images() {
         let mut decoder = Decoder::default();
-        assert_eq!(decoder.parse(), Err(AVIF_RESULT_IO_NOT_SET));
-        assert_eq!(next_image(&mut decoder), Err(AVIF_RESULT_NO_CONTENT));
+        assert_eq!(decoder.parse(), Err(ErrorCode::IoNotSet));
+        assert_eq!(next_image(&mut decoder), Err(ErrorCode::NoContent));
         let timing = decoder.image_timing(0);
-        assert_eq!(timing, Err(AVIF_RESULT_NO_CONTENT));
+        assert_eq!(timing, Err(ErrorCode::NoContent));
     }
 
     #[test]
@@ -798,6 +802,6 @@ mod tests {
         assert_eq!(timing.timescale, decoder.info.timescale);
         assert_ne!(timing.pts_in_timescales, 0);
         let timing = decoder.image_timing(5);
-        assert_eq!(timing, Err(AVIF_RESULT_NO_IMAGES_REMAINING));
+        assert_eq!(timing, Err(ErrorCode::NoImagesRemaining));
     }
 }

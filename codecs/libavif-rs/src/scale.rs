@@ -8,12 +8,11 @@
 #![forbid(unsafe_code)]
 #![warn(nonstandard_style, unused, clippy::all)]
 
-use crate::avif::{dimensions_too_large, result_text};
+use crate::avif::{dimensions_too_large, ErrorCode};
 use crate::diag::Diagnostics;
 use crate::image::{Header, Image};
 use crate::libyuv;
-use crate::plane::{Channel, SamplesMut};
-use crate::types::*;
+use crate::plane::{Channel, Planes, SamplesMut};
 
 /// The largest size that the scaler can read.
 const MAX_SOURCE_SIZE: u32 = 16384;
@@ -27,7 +26,7 @@ impl Image {
         size_limit: u32,
         dimension_limit: u32,
         diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         if self.size() == (width, height) {
             return Ok(());
         }
@@ -35,14 +34,14 @@ impl Image {
             diag.report(format_args!(
                 "avifImageScaleWithLimit requested invalid dst dimensions [{width}x{height}]"
             ));
-            return Err(AVIF_RESULT_INVALID_ARGUMENT);
+            return Err(ErrorCode::InvalidArgument);
         }
         if dimensions_too_large(width, height, size_limit, dimension_limit) {
             diag.report(format_args!(
                 "avifImageScaleWithLimit requested dst dimensions that are too large \
                  [{width}x{height}]"
             ));
-            return Err(AVIF_RESULT_NOT_IMPLEMENTED);
+            return Err(ErrorCode::NotImplemented);
         }
         let mut scaled = Image::from(Header {
             width,
@@ -59,21 +58,21 @@ impl Image {
                         "avifImageScaleWithLimit requested invalid {name} scale for libyuv \
                          [{from} -> {to}]"
                     ));
-                    return Err(AVIF_RESULT_NOT_IMPLEMENTED);
+                    return Err(ErrorCode::NotImplemented);
                 }
             }
         }
         for (first, name, planes) in [
-            (Channel::Y, "YUV planes", AVIF_PLANES_YUV),
-            (Channel::A, "alpha plane", AVIF_PLANES_A),
+            (Channel::Y, "YUV planes", Planes::YUV),
+            (Channel::A, "alpha plane", Planes::ALPHA),
         ] {
             if !self.has_plane(first) {
                 continue;
             }
             scaled.allocate_planes(planes).map_err(|error| {
-                let error = result_text(error);
+                let error = error.text();
                 diag.report(format_args!("Allocation of {name} failed: {error}"));
-                AVIF_RESULT_OUT_OF_MEMORY
+                ErrorCode::OutOfMemory
             })?;
             for channel in Channel::ALL
                 .into_iter()
@@ -91,7 +90,7 @@ impl Image {
                     _ => continue,
                 };
                 result.inspect_err(|error| {
-                    let error = result_text(*error);
+                    let error = error.text();
                     diag.report(format_args!("Scaling a plane failed: {error}"));
                 })?;
             }

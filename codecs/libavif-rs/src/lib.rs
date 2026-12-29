@@ -1,20 +1,9 @@
 //! Rust port of libavif. The interface is [`safe`]: owned values, lifetime-checked
-//! I/O, and typed errors. The other modules are private. `types` has
-//! the constants and small structs of the C headers.
+//! I/O, and typed errors. The other modules are private.
 //!
-//! All supported targets compile the same owned Rust tree
-//! (issue #627). The translated libavif C units use Release (`-DNDEBUG`) C
-//! preprocessing across both Debug and Release builds (no C `assert()` calls
-//! inside the libavif container units); Rust `debug_assertions` remain active
-//! in [`safe`] and in the companion codec crates (`ferrisma-dav1d` and
-//! `ferrisma-libaom`).
+//! All supported targets compile the same owned Rust tree (issue #627).
 
 #![cfg_attr(libavif_rs_asan, feature(sanitize))]
-// The names match the C source.
-#![allow(non_camel_case_types, non_snake_case, non_upper_case_globals)]
-// These lints name what the translated code still does. The modules that are
-// rewritten in safe Rust turn them on again.
-#![allow(unused_assignments, unused_variables, clippy::all)]
 
 #[cfg(not(any(feature = "codec-aom-encode", feature = "codec-aom-decode")))]
 compile_error!("ferrisma-libavif requires at least one of the `codec-aom-encode` or `codec-aom-decode` features");
@@ -96,7 +85,6 @@ mod sharp_yuv;
 mod stream;
 mod tiles;
 mod tracks;
-mod types;
 mod utils;
 mod yuv_to_rgb;
 

@@ -10,13 +10,14 @@
 
 use core::fmt;
 
+use crate::boxes::CleanAperture;
 use crate::diag::Diagnostics;
-use crate::types::{avifCleanApertureBox, avifFraction};
+use crate::fraction::Fraction;
 
 /// Checks that a clean aperture selects whole pixels that are in an image of this size. If
 /// not, the diagnostics have the reason.
 pub(crate) fn is_valid_clean_aperture(
-    clean_aperture: &avifCleanApertureBox,
+    clean_aperture: &CleanAperture,
     image_size: (u32, u32),
     diag: &mut Diagnostics,
 ) -> bool {
@@ -42,7 +43,7 @@ pub(crate) fn is_valid_clean_aperture(
 
 /// The left and top edge, the width and the height, if they are whole numbers of pixels.
 fn crop_rect(
-    clap: &avifCleanApertureBox,
+    clap: &CleanAperture,
     image_size: (u32, u32),
     diag: &mut Diagnostics,
 ) -> Option<[u32; 4]> {
@@ -53,14 +54,14 @@ fn crop_rect(
     }
 
     // The numbers are signed, unlike in the file.
-    let fraction = |n: u32, d: u32| avifFraction {
+    let fraction = |n: u32, d: u32| Fraction {
         n: n as i32,
         d: d as i32,
     };
-    let width = fraction(clap.widthN, clap.widthD);
-    let height = fraction(clap.heightN, clap.heightD);
-    let offset_x = fraction(clap.horizOffN, clap.horizOffD);
-    let offset_y = fraction(clap.vertOffN, clap.vertOffD);
+    let width = fraction(clap.width_n, clap.width_d);
+    let height = fraction(clap.height_n, clap.height_d);
+    let offset_x = fraction(clap.horiz_off_n, clap.horiz_off_d);
+    let offset_y = fraction(clap.vert_off_n, clap.vert_off_d);
 
     if [width, height, offset_x, offset_y].iter().any(|f| f.d <= 0) {
         return fail(
@@ -74,7 +75,7 @@ fn crop_rect(
             format_args!("[Strict] clap width or height is negative"),
         );
     }
-    for (name, avifFraction { n, d }) in [("width", width), ("height", height)] {
+    for (name, Fraction { n, d }) in [("width", width), ("height", height)] {
         if n % d != 0 {
             return fail(
                 diag,
@@ -101,11 +102,11 @@ fn crop_rect(
     let Some(center_y) = center(image_height).checked_add(offset_y) else {
         return fail(diag, format_args!("[Strict] croppedCenterY overflowed"));
     };
-    let mut start = |name: &str, center: avifFraction, size: i32| {
-        let Some(start) = center.checked_sub(avifFraction { n: size, d: 2 }) else {
+    let mut start = |name: &str, center: Fraction, size: i32| {
+        let Some(start) = center.checked_sub(Fraction { n: size, d: 2 }) else {
             return fail(diag, format_args!("[Strict] crop{name} overflowed"));
         };
-        let avifFraction { n, d } = start;
+        let Fraction { n, d } = start;
         if n % d != 0 {
             return fail(
                 diag,
@@ -123,10 +124,10 @@ fn crop_rect(
     Some([x, y, width, height].map(|value| value as u32))
 }
 
-fn center(size: i32) -> avifFraction {
+fn center(size: i32) -> Fraction {
     if size % 2 == 0 {
-        avifFraction { n: size / 2, d: 1 }
+        Fraction { n: size / 2, d: 1 }
     } else {
-        avifFraction { n: size, d: 2 }
+        Fraction { n: size, d: 2 }
     }
 }

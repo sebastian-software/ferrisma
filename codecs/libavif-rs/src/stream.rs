@@ -10,7 +10,15 @@
 
 use core::fmt;
 
-use crate::types::*;
+use crate::avif::ErrorCode;
+
+/// The header of an ISO base media file box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BoxHeader {
+    pub is_size_zero: bool,
+    pub size: usize,
+    pub box_type: [u8; 4],
+}
 
 /// Reads bytes and bits from a slice.
 ///
@@ -138,7 +146,7 @@ impl<'a> Reader<'a> {
 
     /// Reads the header of a box that may have more content than the remaining bytes.
     /// Only a box at the top level can extend to the end of the file.
-    pub fn read_box_header_partial(&mut self, top_level: bool) -> Result<avifBoxHeader, ReadError> {
+    pub fn read_box_header_partial(&mut self, top_level: bool) -> Result<BoxHeader, ReadError> {
         let start = self.offset;
         let small_size = self.read_u32()?;
         let box_type = self.read_array()?;
@@ -159,15 +167,15 @@ impl<'a> Reader<'a> {
         } else {
             return Err(ReadError::EmptyChildBox);
         };
-        Ok(avifBoxHeader {
-            isSizeZeroBox: size == 0,
+        Ok(BoxHeader {
+            is_size_zero: size == 0,
             size: content_size,
-            type_0: box_type,
+            box_type,
         })
     }
 
     /// Reads the header of a box that is in another box.
-    pub fn read_box_header(&mut self) -> Result<avifBoxHeader, ReadError> {
+    pub fn read_box_header(&mut self) -> Result<BoxHeader, ReadError> {
         let header = self.read_box_header_partial(false)?;
         if header.size > self.remaining().len() {
             return Err(ReadError::ChildBoxTooLarge);
@@ -200,7 +208,7 @@ impl<'a> Reader<'a> {
 /// The version and the flags of a full box.
 pub(crate) type FullBox = (u8, u32);
 
-/// Writes bytes and bits to a buffer that grows. The errors are `avifResult` codes.
+/// Writes bytes and bits to a buffer that grows. The errors are [`ErrorCode`] values.
 ///
 /// The order of the bits is that of [`Reader`].
 pub(crate) struct Writer {
@@ -215,8 +223,8 @@ pub(crate) struct Writer {
 
 /// A part of a file that `write` makes.
 pub(crate) fn write_part(
-    write: impl FnOnce(&mut Writer) -> Result<(), avifResult>,
-) -> Result<Vec<u8>, avifResult> {
+    write: impl FnOnce(&mut Writer) -> Result<(), ErrorCode>,
+) -> Result<Vec<u8>, ErrorCode> {
     let mut writer = Writer::new(Vec::new());
     write(&mut writer)?;
     writer.finish();
@@ -243,36 +251,36 @@ impl Writer {
         self.buffer.truncate(self.offset);
     }
 
-    pub fn write(&mut self, bytes: &[u8]) -> Result<(), avifResult> {
+    pub fn write(&mut self, bytes: &[u8]) -> Result<(), ErrorCode> {
         self.advance(bytes.len())?.copy_from_slice(bytes);
         Ok(())
     }
 
-    pub fn write_zeros(&mut self, count: usize) -> Result<(), avifResult> {
+    pub fn write_zeros(&mut self, count: usize) -> Result<(), ErrorCode> {
         self.advance(count)?.fill(0);
         Ok(())
     }
 
-    pub fn write_u8(&mut self, value: u8) -> Result<(), avifResult> {
+    pub fn write_u8(&mut self, value: u8) -> Result<(), ErrorCode> {
         self.write(&[value])
     }
 
-    pub fn write_u16(&mut self, value: u16) -> Result<(), avifResult> {
+    pub fn write_u16(&mut self, value: u16) -> Result<(), ErrorCode> {
         self.write(&value.to_be_bytes())
     }
 
-    pub fn write_u32(&mut self, value: u32) -> Result<(), avifResult> {
+    pub fn write_u32(&mut self, value: u32) -> Result<(), ErrorCode> {
         self.write(&value.to_be_bytes())
     }
 
-    pub fn write_u64(&mut self, value: u64) -> Result<(), avifResult> {
+    pub fn write_u64(&mut self, value: u64) -> Result<(), ErrorCode> {
         self.write(&value.to_be_bytes())
     }
 
     /// Writes an integer of `count` bits.
-    pub fn write_bits(&mut self, value: u32, mut count: usize) -> Result<(), avifResult> {
+    pub fn write_bits(&mut self, value: u32, mut count: usize) -> Result<(), ErrorCode> {
         if count < 32 && value >> count != 0 {
-            return Err(AVIF_RESULT_INVALID_ARGUMENT);
+            return Err(ErrorCode::InvalidArgument);
         }
         while count != 0 {
             if self.used_bits == 0 {
@@ -293,8 +301,8 @@ impl Writer {
     pub fn write_box(
         &mut self,
         box_type: &[u8; 4],
-        write: impl FnOnce(&mut Self) -> Result<(), avifResult>,
-    ) -> Result<(), avifResult> {
+        write: impl FnOnce(&mut Self) -> Result<(), ErrorCode>,
+    ) -> Result<(), ErrorCode> {
         self.write_any_box(box_type, None, write)
     }
 
@@ -303,8 +311,8 @@ impl Writer {
         &mut self,
         box_type: &[u8; 4],
         version_and_flags: FullBox,
-        write: impl FnOnce(&mut Self) -> Result<(), avifResult>,
-    ) -> Result<(), avifResult> {
+        write: impl FnOnce(&mut Self) -> Result<(), ErrorCode>,
+    ) -> Result<(), ErrorCode> {
         self.write_any_box(box_type, Some(version_and_flags), write)
     }
 
@@ -312,8 +320,8 @@ impl Writer {
         &mut self,
         box_type: &[u8; 4],
         version_and_flags: Option<FullBox>,
-        write: impl FnOnce(&mut Self) -> Result<(), avifResult>,
-    ) -> Result<(), avifResult> {
+        write: impl FnOnce(&mut Self) -> Result<(), ErrorCode>,
+    ) -> Result<(), ErrorCode> {
         let marker = self.offset;
         self.start_box(*box_type, 0, version_and_flags)?;
         write(self)?;
@@ -327,7 +335,7 @@ impl Writer {
         box_type: [u8; 4],
         content_size: usize,
         version_and_flags: Option<FullBox>,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         let mut header = [0; 12];
         let mut header_size = 8_usize;
         if let Some((version, flags)) = version_and_flags {
@@ -342,12 +350,12 @@ impl Writer {
     }
 
     /// Stores the size of a box that ends at the offset.
-    pub fn finish_box(&mut self, marker: avifBoxMarker) -> Result<(), avifResult> {
+    pub fn finish_box(&mut self, marker: usize) -> Result<(), ErrorCode> {
         let size = self.offset.wrapping_sub(marker);
         if size < 8 {
-            return Err(AVIF_RESULT_INTERNAL_ERROR);
+            return Err(ErrorCode::InternalError);
         }
-        let size = u32::try_from(size).map_err(|_| AVIF_RESULT_INVALID_ARGUMENT)?;
+        let size = u32::try_from(size).map_err(|_| ErrorCode::InvalidArgument)?;
         self.overwrite_u32(marker, size);
         Ok(())
     }
@@ -358,22 +366,22 @@ impl Writer {
     }
 
     /// Makes the buffer large enough for `size` more bytes.
-    pub fn reserve(&mut self, size: usize) -> Result<(), avifResult> {
+    pub fn reserve(&mut self, size: usize) -> Result<(), ErrorCode> {
         let needed = self
             .offset
             .checked_add(size)
-            .ok_or(AVIF_RESULT_OUT_OF_MEMORY)?;
+            .ok_or(ErrorCode::OutOfMemory)?;
         let missing = needed.saturating_sub(self.buffer.len());
         if missing != 0 {
             let result = self.buffer.try_reserve(missing);
-            result.map_err(|_| AVIF_RESULT_OUT_OF_MEMORY)?;
+            result.map_err(|_| ErrorCode::OutOfMemory)?;
             self.buffer.resize(needed, 0);
         }
         Ok(())
     }
 
     /// The next `size` bytes, which count as written from now on.
-    fn advance(&mut self, size: usize) -> Result<&mut [u8], avifResult> {
+    fn advance(&mut self, size: usize) -> Result<&mut [u8], ErrorCode> {
         self.reserve(size)?;
         let start = self.offset;
         self.offset += size;
@@ -407,7 +415,7 @@ mod tests {
     fn box_headers_have_three_sizes() {
         let mut child = reader(b"\0\0\0\x09abcd!");
         let header = child.read_box_header().unwrap();
-        assert_eq!((header.size, header.type_0), (1, *b"abcd"));
+        assert_eq!((header.size, header.box_type), (1, *b"abcd"));
 
         let mut large = reader(b"\0\0\0\x01uuid\0\0\0\0\0\0\0\x210123456789abcdef!");
         let header = large.read_box_header().unwrap();
@@ -415,7 +423,7 @@ mod tests {
 
         let to_the_end = b"\0\0\0\0mdat";
         let header = reader(to_the_end).read_box_header_partial(true).unwrap();
-        assert_eq!((header.size, header.isSizeZeroBox), (0, true));
+        assert_eq!((header.size, header.is_size_zero), (0, true));
         assert_eq!(
             reader(to_the_end).read_box_header().err(),
             Some(ReadError::EmptyChildBox)

@@ -11,12 +11,15 @@
 #![forbid(unsafe_code)]
 #![warn(nonstandard_style, unused, clippy::all)]
 
-use crate::avif::dimensions_too_large;
-use crate::boxes::{self, codec_type, parse_box, Properties, References};
+use crate::avif::{
+    dimensions_too_large, ErrorCode, REPETITION_COUNT_INFINITE, REPETITION_COUNT_UNKNOWN,
+};
+use crate::boxes::{
+    self, codec_type, parse_box, CodecType, Properties, References, INDEFINITE_DURATION_64,
+};
 use crate::diag::Diagnostics;
 use crate::items::Meta;
 use crate::stream::{ReadError, Reader};
-use crate::types::*;
 use crate::utils::push;
 
 /// The bytes of a `VisualSampleEntry` before its boxes. See ISO/IEC 14496-12
@@ -75,11 +78,11 @@ impl SampleTable {
     }
 
     /// The first known codec of the sample descriptions, and its properties.
-    pub fn codec(&self) -> Option<(avifCodecType, &Properties)> {
+    pub fn codec(&self) -> Option<(CodecType, &Properties)> {
         self.descriptions
             .iter()
             .map(|description| (codec_type(&description.format), &description.properties))
-            .find(|(codec_type, _)| *codec_type != AVIF_CODEC_TYPE_UNKNOWN)
+            .find(|(codec_type, _)| *codec_type != CodecType::Unknown)
     }
 
     /// The duration of an image in units of the time scale.
@@ -113,15 +116,15 @@ impl SampleTable {
         count_limit: u32,
         size_hint: u64,
         diag: &mut Diagnostics,
-        mut push: impl FnMut(u64, u32) -> Result<(), avifResult>,
-    ) -> Result<(), avifResult> {
+        mut push: impl FnMut(u64, u32) -> Result<(), ErrorCode>,
+    ) -> Result<(), ErrorCode> {
         if count_limit != 0 {
             let mut count_left = count_limit;
             for (_, sample_count) in self.chunks() {
                 check_sample_count(sample_count, diag)?;
                 count_left = count_left.checked_sub(sample_count).ok_or_else(|| {
                     diag.report("Exceeded avifDecoder's imageCountLimit");
-                    AVIF_RESULT_BMFF_PARSE_FAILED
+                    ErrorCode::BmffParseFailed
                 })?;
             }
         }
@@ -132,7 +135,7 @@ impl SampleTable {
                 let size = match self.common_sample_size {
                     0 => *sample_sizes.next().ok_or_else(|| {
                         diag.report("Truncated sample table");
-                        AVIF_RESULT_BMFF_PARSE_FAILED
+                        ErrorCode::BmffParseFailed
                     })?,
                     size => size,
                 };
@@ -141,11 +144,11 @@ impl SampleTable {
                     diag.report(format_args!(
                         "Sample table contains an offset/size pair which overflows: [{offset} / {size}]"
                     ));
-                    AVIF_RESULT_BMFF_PARSE_FAILED
+                    ErrorCode::BmffParseFailed
                 })?;
                 if size_hint != 0 && end > size_hint {
                     diag.report("Exceeded avifIO's sizeHint, possibly truncated data");
-                    return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
+                    return Err(ErrorCode::BmffParseFailed);
                 }
                 offset = end;
             }
@@ -166,7 +169,7 @@ impl SampleTable {
         offset: u64,
         content: &[u8],
         diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         parse_children("stbl", offset, content, diag, |child, diag| {
             let content = child.content;
             match child.box_type {
@@ -190,7 +193,7 @@ impl SampleTable {
         content: &'a [u8],
         diag: &mut Diagnostics,
         read_offset: impl Fn(&mut Reader<'a>) -> Result<u64, ReadError>,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         parse_box(name, content, diag, |s, _| {
             s.read_flags_of_version(0)?;
             for _ in 0..s.read_u32()? {
@@ -204,7 +207,7 @@ impl SampleTable {
         &mut self,
         content: &[u8],
         diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         parse_box("stsc", content, diag, |s, diag| {
             s.read_flags_of_version(0)?;
             let mut previous = None;
@@ -221,11 +224,11 @@ impl SampleTable {
                         diag.report(format_args!(
                             "Box[stsc] does not begin with chunk 1 [{first_chunk}]"
                         ));
-                        return Err(AVIF_RESULT_BMFF_PARSE_FAILED.into());
+                        return Err(ErrorCode::BmffParseFailed.into());
                     }
                     Some(previous) if first_chunk <= previous => {
                         diag.report("Box[stsc] chunks are not strictly increasing");
-                        return Err(AVIF_RESULT_BMFF_PARSE_FAILED.into());
+                        return Err(ErrorCode::BmffParseFailed.into());
                     }
                     _ => previous = Some(first_chunk),
                 }
@@ -238,7 +241,7 @@ impl SampleTable {
         &mut self,
         content: &[u8],
         diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         parse_box("stsz", content, diag, |s, _| {
             s.read_flags_of_version(0)?;
             let common_size = s.read_u32()?;
@@ -259,7 +262,7 @@ impl SampleTable {
         &mut self,
         content: &[u8],
         diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         parse_box("stss", content, diag, |s, _| {
             s.read_flags_of_version(0)?;
             for _ in 0..s.read_u32()? {
@@ -273,7 +276,7 @@ impl SampleTable {
         &mut self,
         content: &[u8],
         diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         parse_box("stts", content, diag, |s, _| {
             s.read_flags_of_version(0)?;
             for _ in 0..s.read_u32()? {
@@ -290,30 +293,30 @@ impl SampleTable {
         offset: u64,
         content: &[u8],
         diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         parse_box("stsd", content, diag, |s, diag| {
             let (version, _) = s.read_version_and_flags()?;
             if version > 1 {
                 diag.report(format_args!(
                     "Box[stsd]: Expecting box version 0 or 1, got version {version}"
                 ));
-                return Err(AVIF_RESULT_BMFF_PARSE_FAILED.into());
+                return Err(ErrorCode::BmffParseFailed.into());
             }
             for _ in 0..s.read_u32()? {
                 let header = s.read_box_header()?;
                 let offset = offset.wrapping_add(s.offset as u64);
                 let entry = s.read(header.size)?;
                 let description = SampleDescription {
-                    format: header.type_0,
+                    format: header.box_type,
                     properties: Properties::default(),
                 };
                 let description = push(&mut self.descriptions, description)?;
-                if codec_type(&description.format) == AVIF_CODEC_TYPE_UNKNOWN {
+                if codec_type(&description.format) == CodecType::Unknown {
                     continue;
                 }
                 let Some(boxes) = entry.get(VISUAL_SAMPLE_ENTRY_SIZE..) else {
                     diag.report("Not enough bytes to parse VisualSampleEntry");
-                    return Err(AVIF_RESULT_BMFF_PARSE_FAILED.into());
+                    return Err(ErrorCode::BmffParseFailed.into());
                 };
                 let offset = offset.wrapping_add(VISUAL_SAMPLE_ENTRY_SIZE as u64);
                 description.properties.parse(offset, boxes, true, diag)?;
@@ -323,10 +326,10 @@ impl SampleTable {
     }
 }
 
-fn check_sample_count(sample_count: u32, diag: &mut Diagnostics) -> Result<(), avifResult> {
+fn check_sample_count(sample_count: u32, diag: &mut Diagnostics) -> Result<(), ErrorCode> {
     if sample_count == 0 {
         diag.report("Sample table contains a chunk with 0 samples");
-        return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
+        return Err(ErrorCode::BmffParseFailed);
     }
     Ok(())
 }
@@ -346,13 +349,13 @@ fn parse_children(
     offset: u64,
     content: &[u8],
     diag: &mut Diagnostics,
-    mut parse: impl FnMut(ChildBox, &mut Diagnostics) -> Result<(), avifResult>,
-) -> Result<(), avifResult> {
+    mut parse: impl FnMut(ChildBox, &mut Diagnostics) -> Result<(), ErrorCode>,
+) -> Result<(), ErrorCode> {
     parse_box(name, content, diag, |s, diag| {
         while !s.remaining().is_empty() {
             let header = s.read_box_header()?;
             let child = ChildBox {
-                box_type: &header.type_0,
+                box_type: &header.box_type,
                 offset: offset.wrapping_add(s.offset as u64),
                 content: s.read(header.size)?,
             };
@@ -390,7 +393,7 @@ impl Track<'_> {
         offset: u64,
         content: &[u8],
         diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         let mut duration = None;
         let mut edit = None;
         parse_children("trak", offset, content, diag, |child, diag| {
@@ -398,7 +401,7 @@ impl Track<'_> {
                 b"tkhd" => {
                     if duration.is_some() {
                         diag.report("Box[trak] contains a duplicate unique box of type 'tkhd'");
-                        return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
+                        return Err(ErrorCode::BmffParseFailed);
                     }
                     let header = boxes::track_header(child.content, diag)?;
                     self.id = header.id;
@@ -412,7 +415,7 @@ impl Track<'_> {
                 b"edts" => {
                     if edit.is_some() {
                         diag.report("Box[trak] contains a duplicate unique box of type 'edts'");
-                        return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
+                        return Err(ErrorCode::BmffParseFailed);
                     }
                     edit = Some(boxes::edit(child.content, diag)?);
                 }
@@ -422,10 +425,10 @@ impl Track<'_> {
         })?;
         let Some(duration) = duration else {
             diag.report("Box[trak] does not contain a mandatory [tkhd] box");
-            return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
+            return Err(ErrorCode::BmffParseFailed);
         };
         self.repetition_count = match edit {
-            None => AVIF_REPETITION_COUNT_UNKNOWN,
+            None => REPETITION_COUNT_UNKNOWN,
             Some(None) => 0,
             Some(Some(segment_duration)) => repetition_count(duration, segment_duration, diag)?,
         };
@@ -437,7 +440,7 @@ impl Track<'_> {
         offset: u64,
         content: &[u8],
         diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         parse_children("mdia", offset, content, diag, |child, diag| {
             match child.box_type {
                 b"mdhd" => {
@@ -458,14 +461,14 @@ impl Track<'_> {
         offset: u64,
         content: &[u8],
         diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         parse_children("minf", offset, content, diag, |child, diag| {
             if child.box_type != b"stbl" {
                 return Ok(());
             }
             if self.sample_table.is_some() {
                 diag.report("Duplicate Box[stbl] for a single track detected");
-                return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
+                return Err(ErrorCode::BmffParseFailed);
             }
             let table = self.sample_table.insert(SampleTable::default());
             table.parse(child.offset, child.content, diag)
@@ -476,14 +479,14 @@ impl Track<'_> {
         &mut self,
         content: &[u8],
         diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         parse_children("tref", 0, content, diag, |child, _| {
             if !matches!(child.box_type, b"auxl" | b"prem") {
                 return Ok(());
             }
             let (ids, _) = child.content.as_chunks();
             if ids.is_empty() {
-                return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
+                return Err(ErrorCode::BmffParseFailed);
             }
             for id in ids {
                 let to_id = u32::from_be_bytes(*id);
@@ -507,17 +510,17 @@ fn repetition_count(
     track_duration: u64,
     segment_duration: u64,
     diag: &mut Diagnostics,
-) -> Result<i32, avifResult> {
-    if track_duration == AVIF_INDEFINITE_DURATION64 {
-        return Ok(AVIF_REPETITION_COUNT_INFINITE);
+) -> Result<i32, ErrorCode> {
+    if track_duration == INDEFINITE_DURATION_64 {
+        return Ok(REPETITION_COUNT_INFINITE);
     }
     if track_duration == 0 {
         diag.report("Invalid track duration 0.");
-        return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
+        return Err(ErrorCode::BmffParseFailed);
     }
     // `edit` checked that the segment is not empty.
     let count = track_duration.div_ceil(segment_duration) - 1;
-    Ok(i32::try_from(count).unwrap_or(AVIF_REPETITION_COUNT_INFINITE))
+    Ok(i32::try_from(count).unwrap_or(REPETITION_COUNT_INFINITE))
 }
 
 /// Appends the tracks in a `moov` box. `offset` is the position of the content in the
@@ -529,7 +532,7 @@ pub(crate) fn parse_movie(
     size_limit: u32,
     dimension_limit: u32,
     diag: &mut Diagnostics,
-) -> Result<(), avifResult> {
+) -> Result<(), ErrorCode> {
     let mut has_track = false;
     parse_children("moov", offset, content, diag, |child, diag| {
         if child.box_type != b"trak" {
@@ -546,20 +549,20 @@ pub(crate) fn parse_movie(
                 diag.report(format_args!(
                     "Track ID [{id}] has an invalid size [{width}x{height}]"
                 ));
-                return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
+                return Err(ErrorCode::BmffParseFailed);
             }
             if dimensions_too_large(width, height, size_limit, dimension_limit) {
                 diag.report(format_args!(
                     "Track ID [{id}] dimensions are too large [{width}x{height}]"
                 ));
-                return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
+                return Err(ErrorCode::BmffParseFailed);
             }
         }
         Ok(())
     })?;
     if !has_track {
         diag.report("moov box does not contain any tracks");
-        return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
+        return Err(ErrorCode::BmffParseFailed);
     }
     Ok(())
 }
@@ -569,9 +572,9 @@ mod tests {
     use super::*;
     use crate::boxes::tests::{boxes, push_box, words};
 
-    const PARSE_FAILED: avifResult = AVIF_RESULT_BMFF_PARSE_FAILED;
+    const PARSE_FAILED: ErrorCode = ErrorCode::BmffParseFailed;
 
-    fn sample_table(list: &[(&[u8; 4], &[u8])]) -> Result<SampleTable, avifResult> {
+    fn sample_table(list: &[(&[u8; 4], &[u8])]) -> Result<SampleTable, ErrorCode> {
         let mut table = SampleTable::default();
         table.parse(0, &boxes(list), &mut Diagnostics::default())?;
         Ok(table)
@@ -582,7 +585,7 @@ mod tests {
         table: &SampleTable,
         count_limit: u32,
         size_hint: u64,
-    ) -> Result<Vec<(u64, u32)>, avifResult> {
+    ) -> Result<Vec<(u64, u32)>, ErrorCode> {
         let mut samples = Vec::new();
         let mut diag = Diagnostics::default();
         table.for_each_sample(count_limit, size_hint, &mut diag, |offset, size| {
@@ -716,7 +719,7 @@ mod tests {
         for version in [0, 1] {
             let table = description(version, 2, &entries).ok().unwrap();
             let (codec, properties) = table.codec().unwrap();
-            assert_eq!(codec, AVIF_CODEC_TYPE_AV1);
+            assert_eq!(codec, CodecType::Av1);
             assert!(properties.pixel_aspect_ratio().is_some());
         }
         assert!(description(0, 1, &entries).is_ok_and(|table| table.codec().is_none()));
@@ -736,7 +739,7 @@ mod tests {
         content
     }
 
-    fn movie(track: &[(&[u8; 4], &[u8])]) -> Result<Track<'static>, avifResult> {
+    fn movie(track: &[(&[u8; 4], &[u8])]) -> Result<Track<'static>, ErrorCode> {
         let content = boxes(&[(b"free", b""), (b"trak", &boxes(track))]);
         let mut tracks = Vec::new();
         parse_movie(
@@ -766,7 +769,7 @@ mod tests {
             }
             movie(&list).map(|track| track.repetition_count)
         };
-        assert_eq!(count(10, None), Ok(AVIF_REPETITION_COUNT_UNKNOWN));
+        assert_eq!(count(10, None), Ok(REPETITION_COUNT_UNKNOWN));
         assert_eq!(count(10, Some(edit(0, 5))), Ok(0));
         assert_eq!(count(10, Some(edit(1, 5))), Ok(1));
         assert_eq!(count(11, Some(edit(1, 5))), Ok(2));
@@ -775,7 +778,7 @@ mod tests {
         assert_eq!(count(0x8000_0000, Some(edit(1, 1))), Ok(i32::MAX));
         for duration in [0x8000_0001, u32::MAX] {
             let count = count(duration, Some(edit(1, 1)));
-            assert_eq!(count, Ok(AVIF_REPETITION_COUNT_INFINITE));
+            assert_eq!(count, Ok(REPETITION_COUNT_INFINITE));
         }
     }
 

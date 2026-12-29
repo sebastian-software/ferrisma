@@ -9,23 +9,93 @@
 //! The messages in the diagnostics are those of the C code.
 
 #![forbid(unsafe_code)]
-#![warn(nonstandard_style, unused, clippy::all)]
+#![warn(nonstandard_style, unused, missing_docs, clippy::all)]
 
+use core::ffi::CStr;
 use core::fmt;
 
-use crate::avif::dimensions_too_large;
+use crate::avif::{dimensions_too_large, ErrorCode, MAX_AV1_LAYER_COUNT};
+use crate::colr::{ColorPrimaries, MatrixCoefficients, TransferCharacteristics, YuvRange};
 use crate::diag::Diagnostics;
-use crate::stream::{ReadError, Reader};
+use crate::stream::{BoxHeader, ReadError, Reader};
 use crate::tiles::Grid;
-use crate::types::*;
 use crate::utils::{push, vec_with_capacity};
+
+pub(crate) const URN_ALPHA0: &CStr = c"urn:mpeg:mpegB:cicp:systems:auxiliary:alpha";
+const URN_ALPHA1: &CStr = c"urn:mpeg:hevc:2015:auxid:1";
+pub(crate) const CONTENT_TYPE_XMP: &CStr = c"application/rdf+xml";
+
+pub(crate) const INDEFINITE_DURATION_64: u64 = u64::MAX;
+const INDEFINITE_DURATION_32: u32 = u32::MAX;
+
+/// The coded bitstream format of an item or track sample entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CodecType {
+    Unknown,
+    Av1,
+}
+
+/// AV1 codec configuration (`av1C`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CodecConfiguration {
+    pub seq_profile: u8,
+    pub seq_level_idx_0: u8,
+    pub seq_tier_0: u8,
+    pub high_bitdepth: u8,
+    pub twelve_bit: u8,
+    pub monochrome: u8,
+    pub chroma_subsampling_x: u8,
+    pub chroma_subsampling_y: u8,
+    pub chroma_sample_position: u8,
+}
+
+/// Pixel aspect ratio (`pasp`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PixelAspectRatio {
+    pub h_spacing: u32,
+    pub v_spacing: u32,
+}
+
+/// Clean aperture crop (`clap`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CleanAperture {
+    pub width_n: u32,
+    pub width_d: u32,
+    pub height_n: u32,
+    pub height_d: u32,
+    pub horiz_off_n: u32,
+    pub horiz_off_d: u32,
+    pub vert_off_n: u32,
+    pub vert_off_d: u32,
+}
+
+/// Image rotation (`irot`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Rotation {
+    pub angle: u8,
+}
+
+/// Image mirror (`imir`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Mirror {
+    pub axis: u8,
+}
+
+/// Content Light Level Information (`avifContentLightLevelInformationBox`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ContentLightLevelInfo {
+    /// Maximum content light level in cd/m^2 (`maxCLL`).
+    pub max_cll: u16,
+    /// Maximum frame-average light level in cd/m^2 (`maxPALL`).
+    pub max_pall: u16,
+}
 
 /// Why the content of a box is not usable.
 pub(crate) enum Failure {
     /// The box ends too early or has another version. This has no message yet.
     Read(ReadError),
     /// The result of the parser. If there is a message, the diagnostics have it.
-    Result(avifResult),
+    Result(ErrorCode),
 }
 
 impl From<ReadError> for Failure {
@@ -34,8 +104,8 @@ impl From<ReadError> for Failure {
     }
 }
 
-impl From<avifResult> for Failure {
-    fn from(result: avifResult) -> Self {
+impl From<ErrorCode> for Failure {
+    fn from(result: ErrorCode) -> Self {
         Self::Result(result)
     }
 }
@@ -47,19 +117,19 @@ pub(crate) fn parse_box<'a, T>(
     content: &'a [u8],
     diag: &mut Diagnostics,
     parse: impl FnOnce(&mut Reader<'a>, &mut Diagnostics) -> Result<T, Failure>,
-) -> Result<T, avifResult> {
+) -> Result<T, ErrorCode> {
     let context = format_args!("Box[{name}]");
-    parse_in(context, AVIF_RESULT_BMFF_PARSE_FAILED, content, diag, parse)
+    parse_in(context, ErrorCode::BmffParseFailed, content, diag, parse)
 }
 
 /// Like [`parse_box`], but with the start of the message and the result for a failed read.
 pub(crate) fn parse_in<'a, T>(
     context: impl fmt::Display,
-    read_failed: avifResult,
+    read_failed: ErrorCode,
     content: &'a [u8],
     diag: &mut Diagnostics,
     parse: impl FnOnce(&mut Reader<'a>, &mut Diagnostics) -> Result<T, Failure>,
-) -> Result<T, avifResult> {
+) -> Result<T, ErrorCode> {
     let mut reader = Reader {
         data: content,
         offset: 0,
@@ -75,10 +145,10 @@ pub(crate) fn parse_in<'a, T>(
 }
 
 /// The codec of an item or of a sample description with this type.
-pub(crate) fn codec_type(four_cc: &[u8; 4]) -> avifCodecType {
+pub(crate) fn codec_type(four_cc: &[u8; 4]) -> CodecType {
     match four_cc {
-        b"av01" => AVIF_CODEC_TYPE_AV1,
-        _ => AVIF_CODEC_TYPE_UNKNOWN,
+        b"av01" => CodecType::Av1,
+        _ => CodecType::Unknown,
     }
 }
 
@@ -100,7 +170,7 @@ fn read_reserved(
         diag.report(format_args!(
             "Box[{name}] contains nonzero reserved bits [{reserved}]"
         ));
-        return Err(AVIF_RESULT_BMFF_PARSE_FAILED.into());
+        return Err(ErrorCode::BmffParseFailed.into());
     }
     Ok(())
 }
@@ -110,12 +180,12 @@ fn read_time(s: &mut Reader, version: u8) -> Result<u64, ReadError> {
     s.read_uint(if version == 1 { 8 } else { 4 })
 }
 
-fn check_time_version(version: u8, name: &str, diag: &mut Diagnostics) -> Result<(), avifResult> {
+fn check_time_version(version: u8, name: &str, diag: &mut Diagnostics) -> Result<(), ErrorCode> {
     if version > 1 {
         diag.report(format_args!(
             "Box[{name}] has an unsupported version [{version}]"
         ));
-        return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
+        return Err(ErrorCode::BmffParseFailed);
     }
     Ok(())
 }
@@ -128,16 +198,16 @@ pub(crate) enum Property {
     SpatialExtents(SpatialExtents),
     AuxiliaryType(AuxiliaryType),
     ColourInformation(ColourInformation),
-    CodecConfiguration(avifCodecConfigurationBox),
-    PixelAspectRatio(avifPixelAspectRatioBox),
-    CleanAperture(avifCleanApertureBox),
-    Rotation(avifImageRotation),
-    Mirror(avifImageMirror),
+    CodecConfiguration(CodecConfiguration),
+    PixelAspectRatio(PixelAspectRatio),
+    CleanAperture(CleanAperture),
+    Rotation(Rotation),
+    Mirror(Mirror),
     PixelInformation(PixelInformation),
     OperatingPoint(OperatingPoint),
     LayerSelector(LayerSelector),
     LayerSizes(LayerSizes),
-    ContentLightLevel(avifContentLightLevelInformationBox),
+    ContentLightLevel(ContentLightLevelInfo),
     /// A property that libavif does not know, with the type of its box
     Opaque([u8; 4]),
 }
@@ -167,10 +237,10 @@ pub(crate) enum ColourInformation {
 /// Color signaling with the code points of ITU-T H.273.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Nclx {
-    pub primaries: avifColorPrimaries,
-    pub transfer: avifTransferCharacteristics,
-    pub matrix: avifMatrixCoefficients,
-    pub range: avifRange,
+    pub primaries: ColorPrimaries,
+    pub transfer: TransferCharacteristics,
+    pub matrix: MatrixCoefficients,
+    pub range: YuvRange,
 }
 
 /// All planes have the same depth.
@@ -184,7 +254,7 @@ pub(crate) struct PixelInformation {
 #[derive(Clone, Copy)]
 pub(crate) struct OperatingPoint(pub u8);
 
-/// A layer below [`AVIF_MAX_AV1_LAYER_COUNT`], or `None` for all layers.
+/// A layer below [`MAX_AV1_LAYER_COUNT`], or `None` for all layers.
 #[derive(Clone, Copy)]
 pub(crate) struct LayerSelector(pub Option<u8>);
 
@@ -193,7 +263,7 @@ pub(crate) struct LayerSelector(pub Option<u8>);
 #[derive(Clone, Copy)]
 pub(crate) struct LayerSizes(pub [u32; 3]);
 
-pub(crate) fn copy_bytes(bytes: &[u8]) -> Result<Vec<u8>, avifResult> {
+pub(crate) fn copy_bytes(bytes: &[u8]) -> Result<Vec<u8>, ErrorCode> {
     let mut copy = vec_with_capacity(bytes.len())?;
     copy.extend_from_slice(bytes);
     Ok(copy)
@@ -219,16 +289,16 @@ impl Properties {
     first_property! {
         spatial_extents: SpatialExtents -> SpatialExtents,
         auxiliary_type: AuxiliaryType -> AuxiliaryType,
-        codec_configuration: CodecConfiguration -> avifCodecConfigurationBox,
-        pixel_aspect_ratio: PixelAspectRatio -> avifPixelAspectRatioBox,
-        clean_aperture: CleanAperture -> avifCleanApertureBox,
-        rotation: Rotation -> avifImageRotation,
-        mirror: Mirror -> avifImageMirror,
+        codec_configuration: CodecConfiguration -> CodecConfiguration,
+        pixel_aspect_ratio: PixelAspectRatio -> PixelAspectRatio,
+        clean_aperture: CleanAperture -> CleanAperture,
+        rotation: Rotation -> Rotation,
+        mirror: Mirror -> Mirror,
         pixel_information: PixelInformation -> PixelInformation,
         operating_point: OperatingPoint -> OperatingPoint,
         layer_selector: LayerSelector -> LayerSelector,
         layer_sizes: LayerSizes -> LayerSizes,
-        content_light_level: ContentLightLevel -> avifContentLightLevelInformationBox,
+        content_light_level: ContentLightLevel -> ContentLightLevelInfo,
     }
 
     pub fn is_alpha(&self) -> bool {
@@ -250,7 +320,7 @@ impl Properties {
         })
     }
 
-    pub fn push(&mut self, property: Property) -> Result<(), avifResult> {
+    pub fn push(&mut self, property: Property) -> Result<(), ErrorCode> {
         push(&mut self.0, property)?;
         Ok(())
     }
@@ -263,7 +333,7 @@ impl Properties {
         content: &[u8],
         is_track: bool,
         diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         parse_box("ipco", content, diag, |s, diag| {
             while !s.remaining().is_empty() {
                 let header = s.read_box_header()?;
@@ -279,13 +349,13 @@ impl Properties {
 /// Parses the content of an item property. `offset` is the position of the content in
 /// the file.
 pub(crate) fn property(
-    header: &avifBoxHeader,
+    header: &BoxHeader,
     offset: u64,
     content: &[u8],
     is_track: bool,
     diag: &mut Diagnostics,
-) -> Result<Property, avifResult> {
-    Ok(match &header.type_0 {
+) -> Result<Property, ErrorCode> {
+    Ok(match &header.box_type {
         b"ispe" => Property::SpatialExtents(parse_box("ispe", content, diag, spatial_extents)?),
         // A track has the same content in a box with another type.
         box_type @ (b"auxC" | b"auxi") if is_track == (box_type == b"auxi") => {
@@ -330,7 +400,7 @@ fn auxiliary_type(s: &mut Reader, _: &mut Diagnostics) -> Result<AuxiliaryType, 
     s.read_flags_of_version(0)?;
     let urn = s.read_string()?;
     Ok(AuxiliaryType {
-        is_alpha: [AVIF_URN_ALPHA0, AVIF_URN_ALPHA1]
+        is_alpha: [URN_ALPHA0, URN_ALPHA1]
             .iter()
             .any(|alpha| alpha.to_bytes() == urn),
     })
@@ -346,7 +416,7 @@ fn colour_information(
             let size = s.remaining().len();
             if size == 0 {
                 diag.report("Box[colr] contains empty ICC_profile");
-                return Err(AVIF_RESULT_BMFF_PARSE_FAILED.into());
+                return Err(ErrorCode::BmffParseFailed.into());
             }
             ColourInformation::Profile {
                 offset: offset.wrapping_add(s.offset as u64),
@@ -355,12 +425,12 @@ fn colour_information(
         }
         b"nclx" => {
             let nclx = Nclx {
-                primaries: s.read_u16()?,
-                transfer: s.read_u16()?,
-                matrix: s.read_u16()?,
+                primaries: ColorPrimaries(s.read_u16()?),
+                transfer: TransferCharacteristics(s.read_u16()?),
+                matrix: MatrixCoefficients(s.read_u16()?),
                 range: match s.read_bits(1)? {
-                    0 => AVIF_RANGE_LIMITED,
-                    _ => AVIF_RANGE_FULL,
+                    0 => YuvRange::Limited,
+                    _ => YuvRange::Full,
                 },
             };
             read_reserved(s, 7, "colr", diag)?;
@@ -374,66 +444,63 @@ fn colour_information(
 fn codec_configuration(
     s: &mut Reader,
     diag: &mut Diagnostics,
-) -> Result<avifCodecConfigurationBox, Failure> {
+) -> Result<CodecConfiguration, Failure> {
     let marker = s.read_bits(1)?;
     if marker == 0 {
         diag.report(format_args!("av1C contains illegal marker: [{marker}]"));
-        return Err(AVIF_RESULT_BMFF_PARSE_FAILED.into());
+        return Err(ErrorCode::BmffParseFailed.into());
     }
     let version = s.read_bits(7)?;
     if version != 1 {
         diag.report(format_args!("av1C contains illegal version: [{version}]"));
-        return Err(AVIF_RESULT_BMFF_PARSE_FAILED.into());
+        return Err(ErrorCode::BmffParseFailed.into());
     }
-    let config = avifCodecConfigurationBox {
-        seqProfile: read_bits_u8(s, 3)?,
-        seqLevelIdx0: read_bits_u8(s, 5)?,
-        seqTier0: read_bits_u8(s, 1)?,
-        highBitdepth: read_bits_u8(s, 1)?,
-        twelveBit: read_bits_u8(s, 1)?,
+    let config = CodecConfiguration {
+        seq_profile: read_bits_u8(s, 3)?,
+        seq_level_idx_0: read_bits_u8(s, 5)?,
+        seq_tier_0: read_bits_u8(s, 1)?,
+        high_bitdepth: read_bits_u8(s, 1)?,
+        twelve_bit: read_bits_u8(s, 1)?,
         monochrome: read_bits_u8(s, 1)?,
-        chromaSubsamplingX: read_bits_u8(s, 1)?,
-        chromaSubsamplingY: read_bits_u8(s, 1)?,
-        chromaSamplePosition: read_bits_u8(s, 2)?,
+        chroma_subsampling_x: read_bits_u8(s, 1)?,
+        chroma_subsampling_y: read_bits_u8(s, 1)?,
+        chroma_sample_position: read_bits_u8(s, 2)?,
     };
     // The presentation delay has no use here.
     s.skip(1)?;
     Ok(config)
 }
 
-fn pixel_aspect_ratio(
-    s: &mut Reader,
-    _: &mut Diagnostics,
-) -> Result<avifPixelAspectRatioBox, Failure> {
-    Ok(avifPixelAspectRatioBox {
-        hSpacing: s.read_u32()?,
-        vSpacing: s.read_u32()?,
+fn pixel_aspect_ratio(s: &mut Reader, _: &mut Diagnostics) -> Result<PixelAspectRatio, Failure> {
+    Ok(PixelAspectRatio {
+        h_spacing: s.read_u32()?,
+        v_spacing: s.read_u32()?,
     })
 }
 
-fn clean_aperture(s: &mut Reader, _: &mut Diagnostics) -> Result<avifCleanApertureBox, Failure> {
-    Ok(avifCleanApertureBox {
-        widthN: s.read_u32()?,
-        widthD: s.read_u32()?,
-        heightN: s.read_u32()?,
-        heightD: s.read_u32()?,
-        horizOffN: s.read_u32()?,
-        horizOffD: s.read_u32()?,
-        vertOffN: s.read_u32()?,
-        vertOffD: s.read_u32()?,
+fn clean_aperture(s: &mut Reader, _: &mut Diagnostics) -> Result<CleanAperture, Failure> {
+    Ok(CleanAperture {
+        width_n: s.read_u32()?,
+        width_d: s.read_u32()?,
+        height_n: s.read_u32()?,
+        height_d: s.read_u32()?,
+        horiz_off_n: s.read_u32()?,
+        horiz_off_d: s.read_u32()?,
+        vert_off_n: s.read_u32()?,
+        vert_off_d: s.read_u32()?,
     })
 }
 
-fn rotation(s: &mut Reader, diag: &mut Diagnostics) -> Result<avifImageRotation, Failure> {
+fn rotation(s: &mut Reader, diag: &mut Diagnostics) -> Result<Rotation, Failure> {
     read_reserved(s, 6, "irot", diag)?;
-    Ok(avifImageRotation {
+    Ok(Rotation {
         angle: read_bits_u8(s, 2)?,
     })
 }
 
-fn mirror(s: &mut Reader, diag: &mut Diagnostics) -> Result<avifImageMirror, Failure> {
+fn mirror(s: &mut Reader, diag: &mut Diagnostics) -> Result<Mirror, Failure> {
     read_reserved(s, 7, "imir", diag)?;
-    Ok(avifImageMirror {
+    Ok(Mirror {
         axis: read_bits_u8(s, 1)?,
     })
 }
@@ -448,7 +515,7 @@ fn pixel_information(s: &mut Reader, diag: &mut Diagnostics) -> Result<PixelInfo
         diag.report(format_args!(
             "Box[pixi] contains unsupported plane count [{plane_count}]"
         ));
-        return Err(AVIF_RESULT_NOT_IMPLEMENTED.into());
+        return Err(ErrorCode::NotImplemented.into());
     }
     let mut first = None;
     for channel in 0..plane_count {
@@ -457,20 +524,20 @@ fn pixel_information(s: &mut Reader, diag: &mut Diagnostics) -> Result<PixelInfo
             diag.report(format_args!(
                 "Box[pixi] plane depth shall not be 0 for channel {channel}"
             ));
-            return Err(AVIF_RESULT_BMFF_PARSE_FAILED.into());
+            return Err(ErrorCode::BmffParseFailed.into());
         }
         if depth > 16 {
             diag.report(format_args!(
                 "Box[pixi] plane depth {depth} is not supported"
             ));
-            return Err(AVIF_RESULT_NOT_IMPLEMENTED.into());
+            return Err(ErrorCode::NotImplemented.into());
         }
         let first = *first.get_or_insert(depth);
         if depth != first {
             diag.report(format_args!(
                 "Box[pixi] contains unsupported mismatched plane depths [{depth} != {first}]"
             ));
-            return Err(AVIF_RESULT_NOT_IMPLEMENTED.into());
+            return Err(ErrorCode::NotImplemented.into());
         }
     }
     Ok(PixelInformation {
@@ -486,7 +553,7 @@ fn operating_point(s: &mut Reader, diag: &mut Diagnostics) -> Result<OperatingPo
         diag.report(format_args!(
             "Box[a1op] contains an unsupported operating point [{index}]"
         ));
-        return Err(AVIF_RESULT_BMFF_PARSE_FAILED.into());
+        return Err(ErrorCode::BmffParseFailed.into());
     }
     Ok(OperatingPoint(index))
 }
@@ -498,12 +565,12 @@ fn layer_selector(s: &mut Reader, diag: &mut Diagnostics) -> Result<LayerSelecto
         return Ok(LayerSelector(None));
     }
     match u8::try_from(layer) {
-        Ok(layer) if i32::from(layer) < AVIF_MAX_AV1_LAYER_COUNT => Ok(LayerSelector(Some(layer))),
+        Ok(layer) if u32::from(layer) < MAX_AV1_LAYER_COUNT => Ok(LayerSelector(Some(layer))),
         _ => {
             diag.report(format_args!(
                 "Box[lsel] contains an unsupported layer [{layer}]"
             ));
-            Err(AVIF_RESULT_BMFF_PARSE_FAILED.into())
+            Err(ErrorCode::BmffParseFailed.into())
         }
     }
 }
@@ -515,7 +582,7 @@ fn layer_sizes(s: &mut Reader, diag: &mut Diagnostics) -> Result<LayerSizes, Fai
         diag.report(format_args!(
             "Box[a1lx] has bits set in the reserved section [{large_size}]"
         ));
-        return Err(AVIF_RESULT_BMFF_PARSE_FAILED.into());
+        return Err(ErrorCode::BmffParseFailed.into());
     }
     let mut sizes = [0; 3];
     for size in &mut sizes {
@@ -530,10 +597,10 @@ fn layer_sizes(s: &mut Reader, diag: &mut Diagnostics) -> Result<LayerSizes, Fai
 fn content_light_level(
     s: &mut Reader,
     _: &mut Diagnostics,
-) -> Result<avifContentLightLevelInformationBox, Failure> {
-    Ok(avifContentLightLevelInformationBox {
-        maxCLL: s.read_bits(16)? as u16,
-        maxPALL: s.read_bits(16)? as u16,
+) -> Result<ContentLightLevelInfo, Failure> {
+    Ok(ContentLightLevelInfo {
+        max_cll: s.read_bits(16)? as u16,
+        max_pall: s.read_bits(16)? as u16,
     })
 }
 
@@ -549,7 +616,7 @@ struct Reference {
 pub(crate) struct References(Vec<Reference>);
 
 impl References {
-    pub fn push(&mut self, kind: [u8; 4], to_id: u32) -> Result<(), avifResult> {
+    pub fn push(&mut self, kind: [u8; 4], to_id: u32) -> Result<(), ErrorCode> {
         push(&mut self.0, Reference { kind, to_id })?;
         Ok(())
     }
@@ -579,14 +646,14 @@ pub(crate) fn image_grid(
     size_limit: u32,
     dimension_limit: u32,
     diag: &mut Diagnostics,
-) -> Result<Grid, avifResult> {
+) -> Result<Grid, ErrorCode> {
     parse_box("grid", content, diag, |s, diag| {
         let [version] = s.read_array()?;
         if version != 0 {
             diag.report(format_args!(
                 "Box[grid] has unsupported version [{version}]"
             ));
-            return Err(AVIF_RESULT_NOT_IMPLEMENTED.into());
+            return Err(ErrorCode::NotImplemented.into());
         }
         let [flags] = s.read_array()?;
         let [rows_minus_one] = s.read_array()?;
@@ -600,16 +667,16 @@ pub(crate) fn image_grid(
             diag.report(format_args!(
                 "Grid box contains illegal dimensions: [{width} x {height}]"
             ));
-            return Err(AVIF_RESULT_INVALID_IMAGE_GRID.into());
+            return Err(ErrorCode::InvalidImageGrid.into());
         }
         if dimensions_too_large(width, height, size_limit, dimension_limit) {
             diag.report(format_args!(
                 "Grid box dimensions are too large: [{width} x {height}]"
             ));
-            return Err(AVIF_RESULT_NOT_IMPLEMENTED.into());
+            return Err(ErrorCode::NotImplemented.into());
         }
         if !s.remaining().is_empty() {
-            return Err(AVIF_RESULT_BMFF_PARSE_FAILED.into());
+            return Err(ErrorCode::BmffParseFailed.into());
         }
         Ok(Grid {
             rows: u32::from(rows_minus_one) + 1,
@@ -634,8 +701,8 @@ struct GainMapChannel {
 pub(crate) fn check_tone_mapped_image(
     content: &[u8],
     diag: &mut Diagnostics,
-) -> Result<(), avifResult> {
-    const INVALID: avifResult = AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE;
+) -> Result<(), ErrorCode> {
+    const INVALID: ErrorCode = ErrorCode::InvalidToneMappedImage;
     const SUPPORTED_VERSION: u16 = 0;
 
     parse_in("Box[tmap]", INVALID, content, diag, |s, diag| {
@@ -644,14 +711,14 @@ pub(crate) fn check_tone_mapped_image(
             diag.report(format_args!(
                 "Box[tmap] has unsupported version [{version}]"
             ));
-            return Err(AVIF_RESULT_NOT_IMPLEMENTED.into());
+            return Err(ErrorCode::NotImplemented.into());
         }
         let minimum_version = s.read_u16()?;
         if minimum_version > SUPPORTED_VERSION {
             diag.report(format_args!(
                 "Box[tmap] has unsupported minimum version [{minimum_version}]"
             ));
-            return Err(AVIF_RESULT_NOT_IMPLEMENTED.into());
+            return Err(ErrorCode::NotImplemented.into());
         }
         let writer_version = s.read_u16()?;
         if writer_version < minimum_version {
@@ -734,12 +801,12 @@ fn read_signed_fraction(s: &mut Reader) -> Result<(i32, u32), ReadError> {
 // Headers
 
 /// Parses a `hdlr` box and returns the type of the handler.
-pub(crate) fn handler(content: &[u8], diag: &mut Diagnostics) -> Result<[u8; 4], avifResult> {
+pub(crate) fn handler(content: &[u8], diag: &mut Diagnostics) -> Result<[u8; 4], ErrorCode> {
     parse_box("hdlr", content, diag, |s, diag| {
         s.read_flags_of_version(0)?;
         if s.read_u32()? != 0 {
             diag.report("Box[hdlr] contains a pre_defined value that is nonzero");
-            return Err(AVIF_RESULT_BMFF_PARSE_FAILED.into());
+            return Err(ErrorCode::BmffParseFailed.into());
         }
         let handler_type = s.read_array()?;
         for _ in 0..3 {
@@ -763,7 +830,7 @@ pub(crate) struct TrackHeader {
 pub(crate) fn track_header(
     content: &[u8],
     diag: &mut Diagnostics,
-) -> Result<TrackHeader, avifResult> {
+) -> Result<TrackHeader, ErrorCode> {
     parse_box("tkhd", content, diag, |s, diag| {
         let (version, _) = s.read_version_and_flags()?;
         check_time_version(version, "tkhd", diag)?;
@@ -774,8 +841,8 @@ pub(crate) fn track_header(
         // Reserved
         s.read_u32()?;
         let mut duration = read_time(s, version)?;
-        if version == 0 && duration == u64::from(AVIF_INDEFINITE_DURATION32) {
-            duration = AVIF_INDEFINITE_DURATION64;
+        if version == 0 && duration == u64::from(INDEFINITE_DURATION_32) {
+            duration = INDEFINITE_DURATION_64;
         }
         // Reserved fields, layer, alternate group, volume and matrix
         s.skip(52)?;
@@ -798,7 +865,7 @@ pub(crate) struct MediaHeader {
 pub(crate) fn media_header(
     content: &[u8],
     diag: &mut Diagnostics,
-) -> Result<MediaHeader, avifResult> {
+) -> Result<MediaHeader, ErrorCode> {
     parse_box("mdhd", content, diag, |s, diag| {
         let (version, _) = s.read_version_and_flags()?;
         check_time_version(version, "mdhd", diag)?;
@@ -814,28 +881,28 @@ pub(crate) fn media_header(
 
 /// Parses an `edts` box. Returns the duration of the segment that repeats, or `None` if
 /// the track does not repeat.
-pub(crate) fn edit(content: &[u8], diag: &mut Diagnostics) -> Result<Option<u64>, avifResult> {
+pub(crate) fn edit(content: &[u8], diag: &mut Diagnostics) -> Result<Option<u64>, ErrorCode> {
     parse_box("edts", content, diag, |s, diag| {
         let mut edit = None;
         while !s.remaining().is_empty() {
             let header = s.read_box_header()?;
             let content = s.read(header.size)?;
-            if &header.type_0 == b"elst" {
+            if &header.box_type == b"elst" {
                 if edit.is_some() {
                     diag.report("More than one [elst] Box was found.");
-                    return Err(AVIF_RESULT_BMFF_PARSE_FAILED.into());
+                    return Err(ErrorCode::BmffParseFailed.into());
                 }
                 edit = Some(edit_list(content, diag)?);
             }
         }
         edit.ok_or_else(|| {
             diag.report("Box[edts] contains no [elst] Box.");
-            AVIF_RESULT_BMFF_PARSE_FAILED.into()
+            ErrorCode::BmffParseFailed.into()
         })
     })
 }
 
-fn edit_list(content: &[u8], diag: &mut Diagnostics) -> Result<Option<u64>, avifResult> {
+fn edit_list(content: &[u8], diag: &mut Diagnostics) -> Result<Option<u64>, ErrorCode> {
     parse_box("elst", content, diag, |s, diag| {
         let (version, flags) = s.read_version_and_flags()?;
         if flags & 1 == 0 {
@@ -846,13 +913,13 @@ fn edit_list(content: &[u8], diag: &mut Diagnostics) -> Result<Option<u64>, avif
             diag.report(format_args!(
                 "Box[elst] contains an entry_count != 1 [{entry_count}]"
             ));
-            return Err(AVIF_RESULT_BMFF_PARSE_FAILED.into());
+            return Err(ErrorCode::BmffParseFailed.into());
         }
         check_time_version(version, "elst", diag)?;
         let segment_duration = read_time(s, version)?;
         if segment_duration == 0 {
             diag.report("Box[elst] Invalid value for segment_duration (0).");
-            return Err(AVIF_RESULT_BMFF_PARSE_FAILED.into());
+            return Err(ErrorCode::BmffParseFailed.into());
         }
         Ok(Some(segment_duration))
     })
@@ -880,7 +947,7 @@ impl FileType<'_> {
 pub(crate) fn file_type<'a>(
     content: &'a [u8],
     diag: &mut Diagnostics,
-) -> Result<FileType<'a>, avifResult> {
+) -> Result<FileType<'a>, ErrorCode> {
     parse_box("ftyp", content, diag, |s, diag| {
         let major_brand = s.read_array()?;
         // The minor version
@@ -892,7 +959,7 @@ pub(crate) fn file_type<'a>(
                 "Box[ftyp] contains a compatible brands section that isn't divisible by 4 [{}]",
                 brands.len()
             ));
-            return Err(AVIF_RESULT_BMFF_PARSE_FAILED.into());
+            return Err(ErrorCode::BmffParseFailed.into());
         }
         Ok(FileType {
             major_brand,
@@ -911,7 +978,7 @@ pub(crate) fn is_compatible_file(data: &[u8]) -> bool {
     let content = s
         .read_box_header_partial(true)
         .ok()
-        .filter(|header| &header.type_0 == b"ftyp" && !header.isSizeZeroBox)
+        .filter(|header| &header.box_type == b"ftyp" && !header.is_size_zero)
         .and_then(|header| s.read(header.size).ok());
     content
         .and_then(|content| file_type(content, &mut Diagnostics::default()).ok())
@@ -922,8 +989,8 @@ pub(crate) fn is_compatible_file(data: &[u8]) -> bool {
 pub(crate) mod tests {
     use super::*;
 
-    const PARSE_FAILED: avifResult = AVIF_RESULT_BMFF_PARSE_FAILED;
-    const NOT_IMPLEMENTED: avifResult = AVIF_RESULT_NOT_IMPLEMENTED;
+    const PARSE_FAILED: ErrorCode = ErrorCode::BmffParseFailed;
+    const NOT_IMPLEMENTED: ErrorCode = ErrorCode::NotImplemented;
 
     /// Appends a box to `bytes`.
     pub(crate) fn push_box(bytes: &mut Vec<u8>, box_type: &[u8; 4], content: &[u8]) {
@@ -950,11 +1017,11 @@ pub(crate) mod tests {
         box_type: &[u8; 4],
         content: &[u8],
         is_track: bool,
-    ) -> Result<Property, avifResult> {
-        let header = avifBoxHeader {
-            isSizeZeroBox: false,
+    ) -> Result<Property, ErrorCode> {
+        let header = BoxHeader {
+            is_size_zero: false,
             size: content.len(),
-            type_0: *box_type,
+            box_type: *box_type,
         };
         property(
             &header,
@@ -1121,7 +1188,7 @@ pub(crate) mod tests {
         assert_eq!(grid(&[1, 0, 0, 0, 0, 2, 0, 3]), Err(NOT_IMPLEMENTED));
         assert_eq!(
             grid(&[0, 0, 0, 0, 0, 2, 0, 0]),
-            Err(AVIF_RESULT_INVALID_IMAGE_GRID)
+            Err(ErrorCode::InvalidImageGrid)
         );
         assert_eq!(grid(&[0, 0, 0, 0, 0, 2, 0, 4]), Err(NOT_IMPLEMENTED));
         assert_eq!(grid(&[0, 0, 0, 0, 0, 2, 0, 3, 0]), Err(PARSE_FAILED));
@@ -1129,7 +1196,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_metadata_of_a_gain_map_has_one_or_three_channels() {
-        const INVALID: Result<(), avifResult> = Err(AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE);
+        const INVALID: Result<(), ErrorCode> = Err(ErrorCode::InvalidToneMappedImage);
 
         let check = |content: &[u8]| check_tone_mapped_image(content, &mut Diagnostics::default());
         // Two headrooms, and the minimum, the maximum, the gamma and two offsets of a channel

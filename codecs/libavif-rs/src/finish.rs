@@ -11,19 +11,20 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::avif::{ErrorCode, MAX_AV1_LAYER_COUNT, REPETITION_COUNT_INFINITE};
+use crate::boxes::{CONTENT_TYPE_XMP, INDEFINITE_DURATION_64};
 use crate::codec::encoder_name;
 use crate::decoder::IoStats;
 use crate::diag::Diagnostics;
 use crate::encoder::{
     codec_error, encode_error, Content, EncoderData, FixedSettings, Item, Settings,
 };
-use crate::image::Image;
+use crate::image::{Image, PixelFormat};
 use crate::item_properties::{
     auxiliary_type, codec_configuration, write_track_properties, ItemProperties,
 };
 use crate::stream::Writer;
-use crate::tiles::is_alpha;
-use crate::types::*;
+use crate::tiles::ItemCategory;
 use crate::utils::{push, vec_with_capacity};
 
 /// The seconds between the epoch of the files, 1904, and that of Unix.
@@ -96,7 +97,7 @@ impl IdFormat {
     }
 
     /// Writes an ID or a number of items.
-    fn write(self, w: &mut Writer, value: u32) -> Result<(), avifResult> {
+    fn write(self, w: &mut Writer, value: u32) -> Result<(), ErrorCode> {
         if self.is_large {
             w.write_u32(value)
         } else {
@@ -110,7 +111,7 @@ impl IdFormat {
 struct OffsetPlaces(Vec<Vec<usize>>);
 
 impl OffsetPlaces {
-    fn new(item_count: usize) -> Result<Self, avifResult> {
+    fn new(item_count: usize) -> Result<Self, ErrorCode> {
         let mut places = vec_with_capacity(item_count)?;
         places.resize_with(item_count, Vec::new);
         Ok(Self(places))
@@ -121,7 +122,7 @@ impl OffsetPlaces {
     }
 
     /// Writes an offset that is not known yet.
-    fn write(&mut self, w: &mut Writer, item: &Item) -> Result<(), avifResult> {
+    fn write(&mut self, w: &mut Writer, item: &Item) -> Result<(), ErrorCode> {
         push(self.of(item), w.offset)?;
         w.write_u32(0)
     }
@@ -133,13 +134,13 @@ pub(crate) fn finish(
     settings: &Settings,
     diag: &mut Diagnostics,
     statistics: &mut IoStats,
-) -> Result<Vec<u8>, avifResult> {
+) -> Result<Vec<u8>, ErrorCode> {
     let fixed = &settings.fixed;
     if data.items.is_empty() {
-        return Err(AVIF_RESULT_NO_CONTENT);
+        return Err(ErrorCode::NoContent);
     }
     if encoder_name(fixed.codec_choice).is_none() {
-        return Err(AVIF_RESULT_NO_CODEC_AVAILABLE);
+        return Err(ErrorCode::NoCodecAvailable);
     }
     finish_codecs(data, diag)?;
     for item in &data.items {
@@ -170,7 +171,7 @@ pub(crate) fn finish(
 }
 
 /// Gets the last samples from the codecs. There must be one for each image or layer.
-fn finish_codecs(data: &mut EncoderData, diag: &mut Diagnostics) -> Result<(), avifResult> {
+fn finish_codecs(data: &mut EncoderData, diag: &mut Diagnostics) -> Result<(), ErrorCode> {
     for item in &mut data.items {
         let Content::Image(image) = &mut item.content else {
             continue;
@@ -187,17 +188,13 @@ fn finish_codecs(data: &mut EncoderData, diag: &mut Diagnostics) -> Result<(), a
                 "Expected {layer_count} frames given to avifEncoderAddImage() to encode this \
                  layered image according to extraLayerCount, but got {sample_count} frames."
             ));
-            return Err(AVIF_RESULT_INVALID_ARGUMENT);
+            return Err(ErrorCode::InvalidArgument);
         }
     }
     Ok(())
 }
 
-fn write_file_type(
-    w: &mut Writer,
-    data: &EncoderData,
-    is_sequence: bool,
-) -> Result<(), avifResult> {
+fn write_file_type(w: &mut Writer, data: &EncoderData, is_sequence: bool) -> Result<(), ErrorCode> {
     let image = &data.metadata;
     // The brand for files with a sequence that has only sync samples. Images without layers
     // could have it too, but it is optional.
@@ -207,8 +204,8 @@ fn write_file_type(
             !samples.is_empty() && samples.iter().all(|sample| sample.is_sync)
         });
     let profile = match (image.depth, image.format) {
-        (8 | 10, AVIF_PIXEL_FORMAT_YUV420) => Some(b"MA1B"),
-        (8 | 10, AVIF_PIXEL_FORMAT_YUV444) => Some(b"MA1A"),
+        (8 | 10, PixelFormat::Yuv420) => Some(b"MA1B"),
+        (8 | 10, PixelFormat::Yuv444) => Some(b"MA1A"),
         _ => None,
     };
     w.write_box(b"ftyp", |w| {
@@ -233,7 +230,7 @@ fn write_meta(
     w: &mut Writer,
     data: &EncoderData,
     places: &mut OffsetPlaces,
-) -> Result<(), avifResult> {
+) -> Result<(), ErrorCode> {
     let ids = IdFormat::new(data.last_id, data.items.len());
     w.write_full_box(b"meta", (0, 0), |w| {
         let mut items = vec_with_capacity(data.items.len())?;
@@ -251,7 +248,7 @@ fn write_meta(
     })
 }
 
-fn write_handler(w: &mut Writer, handler_type: &[u8; 4]) -> Result<(), avifResult> {
+fn write_handler(w: &mut Writer, handler_type: &[u8; 4]) -> Result<(), ErrorCode> {
     w.write_full_box(b"hdlr", (0, 0), |w| {
         w.write_u32(0)?; // pre_defined
         w.write(handler_type)?;
@@ -265,7 +262,7 @@ fn write_item_locations(
     items: &[&Item],
     ids: IdFormat,
     places: &mut OffsetPlaces,
-) -> Result<(), avifResult> {
+) -> Result<(), ErrorCode> {
     w.write_full_box(b"iloc", (ids.version(0, 2), 0), |w| {
         // Offsets and lengths have four bytes. There are no base offsets and indices.
         w.write(&[0x44, 0])?;
@@ -296,7 +293,7 @@ fn write_item_locations(
     })
 }
 
-fn write_item_infos(w: &mut Writer, items: &[&Item], ids: IdFormat) -> Result<(), avifResult> {
+fn write_item_infos(w: &mut Writer, items: &[&Item], ids: IdFormat) -> Result<(), ErrorCode> {
     w.write_full_box(b"iinf", (ids.version(0, 1), 0), |w| {
         ids.write(w, items.len() as u32)?;
         for item in items {
@@ -306,7 +303,7 @@ fn write_item_infos(w: &mut Writer, items: &[&Item], ids: IdFormat) -> Result<()
                 w.write(&item.item_type)?;
                 w.write(item.name.to_bytes_with_nul())?;
                 if &item.item_type == b"mime" {
-                    w.write(AVIF_CONTENT_TYPE_XMP.to_bytes_with_nul())?;
+                    w.write(CONTENT_TYPE_XMP.to_bytes_with_nul())?;
                 }
                 Ok(())
             })?;
@@ -315,7 +312,7 @@ fn write_item_infos(w: &mut Writer, items: &[&Item], ids: IdFormat) -> Result<()
     })
 }
 
-fn write_item_references(w: &mut Writer, items: &[&Item], ids: IdFormat) -> Result<(), avifResult> {
+fn write_item_references(w: &mut Writer, items: &[&Item], ids: IdFormat) -> Result<(), ErrorCode> {
     if items.iter().all(|item| item.reference.is_none()) {
         return Ok(());
     }
@@ -337,7 +334,7 @@ fn write_item_properties(
     w: &mut Writer,
     data: &EncoderData,
     ids: IdFormat,
-) -> Result<(), avifResult> {
+) -> Result<(), ErrorCode> {
     let properties = ItemProperties::new(data)?;
     w.write_box(b"iprp", |w| {
         w.write_box(b"ipco", |w| {
@@ -350,7 +347,7 @@ fn write_item_properties(
             for (item, associations) in items {
                 ids.write(w, item.id)?;
                 let count = u8::try_from(associations.len());
-                w.write_u8(count.map_err(|_| AVIF_RESULT_INTERNAL_ERROR)?)?;
+                w.write_u8(count.map_err(|_| ErrorCode::InternalError)?)?;
                 for association in associations {
                     w.write_u8(u8::from(association.is_essential) << 7 | association.index)?;
                 }
@@ -368,17 +365,17 @@ struct Durations {
 }
 
 impl Durations {
-    fn new(durations: &[u64], repetition_count: i32) -> Result<Self, avifResult> {
+    fn new(durations: &[u64], repetition_count: i32) -> Result<Self, ErrorCode> {
         let once = durations.iter().copied().fold(0, u64::wrapping_add);
         let with_repetitions = match repetition_count {
-            AVIF_REPETITION_COUNT_INFINITE => AVIF_INDEFINITE_DURATION64,
+            REPETITION_COUNT_INFINITE => INDEFINITE_DURATION_64,
             count => {
-                let count = u64::try_from(count).map_err(|_| AVIF_RESULT_INVALID_ARGUMENT)?;
+                let count = u64::try_from(count).map_err(|_| ErrorCode::InvalidArgument)?;
                 if once == 0 {
-                    return Err(AVIF_RESULT_INTERNAL_ERROR);
+                    return Err(ErrorCode::InternalError);
                 }
                 once.checked_mul(count + 1)
-                    .ok_or(AVIF_RESULT_INVALID_ARGUMENT)?
+                    .ok_or(ErrorCode::InvalidArgument)?
             }
         };
         Ok(Self {
@@ -393,7 +390,7 @@ fn write_movie(
     data: &EncoderData,
     settings: &Settings,
     places: &mut OffsetPlaces,
-) -> Result<(), avifResult> {
+) -> Result<(), ErrorCode> {
     let fixed = &settings.fixed;
     let durations = Durations::new(&data.durations, fixed.repetition_count)?;
     let times = Times::new(settings.creation_time, settings.modification_time);
@@ -425,12 +422,12 @@ fn write_movie(
     })
 }
 
-fn write_times(w: &mut Writer, times: Times) -> Result<(), avifResult> {
+fn write_times(w: &mut Writer, times: Times) -> Result<(), ErrorCode> {
     w.write_u64(times.creation)?; // creation_time
     w.write_u64(times.modification) // modification_time
 }
 
-fn write_matrix(w: &mut Writer) -> Result<(), avifResult> {
+fn write_matrix(w: &mut Writer) -> Result<(), ErrorCode> {
     UNITY_MATRIX
         .iter()
         .try_for_each(|value| w.write_u32(*value))
@@ -450,8 +447,8 @@ impl Track<'_> {
         &self.data.metadata
     }
 
-    fn write(&self, w: &mut Writer, places: &mut OffsetPlaces) -> Result<(), avifResult> {
-        let is_alpha = self.item.category == AVIF_ITEM_ALPHA;
+    fn write(&self, w: &mut Writer, places: &mut OffsetPlaces) -> Result<(), ErrorCode> {
+        let is_alpha = self.item.category.is_alpha();
         let is_repeated = self.settings.repetition_count != 0;
         w.write_full_box(b"tkhd", (1, 1), |w| self.write_header(w))?;
         if let Some(reference) = self.item.reference {
@@ -495,7 +492,7 @@ impl Track<'_> {
         })
     }
 
-    fn write_header(&self, w: &mut Writer) -> Result<(), avifResult> {
+    fn write_header(&self, w: &mut Writer) -> Result<(), ErrorCode> {
         let (width, height) = self.image().size();
         write_times(w, self.times)?;
         w.write_u32(self.item.id)?; // track_ID
@@ -509,7 +506,7 @@ impl Track<'_> {
     }
 
     /// The items without a reference here belong to the whole track.
-    fn write_meta(&self, w: &mut Writer, places: &mut OffsetPlaces) -> Result<(), avifResult> {
+    fn write_meta(&self, w: &mut Writer, places: &mut OffsetPlaces) -> Result<(), ErrorCode> {
         let mut items = vec_with_capacity(self.data.items.len())?;
         let all_items = self.data.items.iter();
         items.extend(all_items.filter(|item| item.coded_image().is_none()));
@@ -528,7 +525,7 @@ impl Track<'_> {
         &self,
         w: &mut Writer,
         places: &mut OffsetPlaces,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         let samples = self.item.samples();
         let sample_count = samples.len() as u32;
         w.write_full_box(b"stsd", (0, 0), |w| {
@@ -575,7 +572,7 @@ impl Track<'_> {
         Ok(())
     }
 
-    fn write_sample_entry(&self, w: &mut Writer) -> Result<(), avifResult> {
+    fn write_sample_entry(&self, w: &mut Writer) -> Result<(), ErrorCode> {
         const COMPRESSOR_NAME: &[u8] = b"\x0aAOM Coding";
 
         let (width, height) = self.image().size();
@@ -595,7 +592,7 @@ impl Track<'_> {
         if let Some(configuration) = self.item.configuration()? {
             w.write(&codec_configuration(&configuration)?)?;
         }
-        if self.item.category == AVIF_ITEM_COLOR {
+        if self.item.category == ItemCategory::Color {
             // The C code passes null instead of the stream for some of the properties.
             write_track_properties(self.image(), &mut |property| w.write(&property.bytes))?;
         }
@@ -605,7 +602,7 @@ impl Track<'_> {
             w.write_bits(15, 4)?; // max_ref_per_pic
             w.write_bits(0, 26) // reserved
         })?;
-        if self.item.category == AVIF_ITEM_ALPHA {
+        if self.item.category == ItemCategory::Alpha {
             w.write(&auxiliary_type(b"auxi")?)?;
         }
         Ok(())
@@ -636,7 +633,7 @@ impl Pass {
     fn of(item: &Item) -> Self {
         match &item.item_type {
             b"mime" | b"Exif" => Self::Metadata,
-            _ if is_alpha(item.category) => Self::Alpha,
+            _ if item.category.is_alpha() => Self::Alpha,
             _ => Self::Other,
         }
     }
@@ -649,7 +646,7 @@ impl MediaData {
         items: &[Item],
         is_layered: bool,
         places: &mut OffsetPlaces,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         let mut layered_alpha = Vec::new();
         let mut layered_color = Vec::new();
         for pass in Pass::ALL {
@@ -668,9 +665,9 @@ impl MediaData {
                     Content::Image(_) if samples.is_empty() => continue,
                     Content::Image(_) if is_layered => {
                         if samples.len() != places.of(item).len() {
-                            return Err(AVIF_RESULT_INTERNAL_ERROR);
+                            return Err(ErrorCode::InternalError);
                         }
-                        let layered = if is_alpha(item.category) {
+                        let layered = if item.category.is_alpha() {
                             &mut layered_alpha
                         } else {
                             &mut layered_color
@@ -689,7 +686,7 @@ impl MediaData {
     }
 
     /// Writes all samples of an item one after the other, and returns the offset of the first.
-    fn write_samples(&mut self, w: &mut Writer, item: &Item) -> Result<usize, avifResult> {
+    fn write_samples(&mut self, w: &mut Writer, item: &Item) -> Result<usize, ErrorCode> {
         let samples = item.samples();
         // More than one sample would not be next to each other.
         if let [sample] = samples {
@@ -700,7 +697,7 @@ impl MediaData {
         let offset = w.offset;
         for sample in samples {
             w.write(&sample.data)?;
-            if is_alpha(item.category) {
+            if item.category.is_alpha() {
                 self.alpha_size += sample.data.len();
             } else {
                 self.color_size += sample.data.len();
@@ -716,7 +713,7 @@ impl MediaData {
         alpha: &[&Item],
         color: &[&Item],
         places: &mut OffsetPlaces,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         let items = alpha.iter().chain(color);
         let layer_count = items.map(|item| item.samples().len()).max().unwrap_or(0);
         for layer in 0..layer_count {
@@ -743,8 +740,8 @@ impl MediaData {
                 }
             }
         }
-        if layer_count > AVIF_MAX_AV1_LAYER_COUNT as usize {
-            return Err(AVIF_RESULT_INTERNAL_ERROR);
+        if layer_count > MAX_AV1_LAYER_COUNT as usize {
+            return Err(ErrorCode::InternalError);
         }
         Ok(())
     }

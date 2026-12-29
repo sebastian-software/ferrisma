@@ -16,9 +16,9 @@ use core::ops::Range;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::Arc;
 
+use crate::avif::ErrorCode;
 use crate::diag::Diagnostics;
 use crate::items::{ItemSample, Meta};
-use crate::types::*;
 use crate::utils::vec_with_capacity;
 
 /// The most that one call of [`IoSource::read_at`] has to read. The decoder can ask for more
@@ -177,7 +177,7 @@ impl<'io> Input<'io> {
     }
 
     /// Reads bytes from the file. At its end, the result has fewer than `size`.
-    pub fn read(&mut self, offset: u64, size: usize) -> Result<&[u8], avifResult> {
+    pub fn read(&mut self, offset: u64, size: usize) -> Result<&[u8], ErrorCode> {
         match self {
             Self::Memory(file) => part_of_file(file, offset, size),
             Self::Source(reader) => reader.read(offset, size),
@@ -185,7 +185,7 @@ impl<'io> Input<'io> {
     }
 
     /// Like [`read`](Self::read), for bytes that stay.
-    fn read_bytes(&mut self, offset: u64, size: usize) -> Result<Bytes<'io>, avifResult> {
+    fn read_bytes(&mut self, offset: u64, size: usize) -> Result<Bytes<'io>, ErrorCode> {
         match self {
             Self::Memory(file) => part_of_file(file, offset, size).map(Bytes::Borrowed),
             Self::Source(reader) => {
@@ -206,10 +206,10 @@ impl<'io> Input<'io> {
     }
 }
 
-fn part_of_file(file: &[u8], offset: u64, size: usize) -> Result<&[u8], avifResult> {
+fn part_of_file(file: &[u8], offset: u64, size: usize) -> Result<&[u8], ErrorCode> {
     let start = usize::try_from(offset).ok();
     let rest = start.and_then(|start| file.get(start..));
-    let rest = rest.ok_or(AVIF_RESULT_IO_ERROR)?;
+    let rest = rest.ok_or(ErrorCode::IoError)?;
     Ok(&rest[..size.min(rest.len())])
 }
 
@@ -222,18 +222,16 @@ pub(crate) struct SourceReader<'io> {
 }
 
 impl SourceReader<'_> {
-    fn read(&mut self, offset: u64, size: usize) -> Result<&[u8], avifResult> {
+    fn read(&mut self, offset: u64, size: usize) -> Result<&[u8], ErrorCode> {
         self.error = None;
         self.buffer.clear();
         loop {
             let start = self.buffer.len();
-            let offset = offset
-                .checked_add(start as u64)
-                .ok_or(AVIF_RESULT_IO_ERROR)?;
+            let offset = offset.checked_add(start as u64).ok_or(ErrorCode::IoError)?;
             let chunk_size = (size - start).min(MAX_READ_SIZE);
             self.buffer
                 .try_reserve(chunk_size)
-                .map_err(|_| AVIF_RESULT_OUT_OF_MEMORY)?;
+                .map_err(|_| ErrorCode::OutOfMemory)?;
             self.buffer.resize(start + chunk_size, 0);
             // This also checks the offset if there is nothing to read.
             let read_size = match self.source.read_at(offset, &mut self.buffer[start..]) {
@@ -242,12 +240,12 @@ impl SourceReader<'_> {
                     self.error = Some(format!(
                         "IoSource reported {read_size} bytes read into a {chunk_size}-byte buffer"
                     ));
-                    return Err(AVIF_RESULT_IO_ERROR);
+                    return Err(ErrorCode::IoError);
                 }
-                Ok(IoReadStatus::WaitingOnIo) => return Err(AVIF_RESULT_WAITING_ON_IO),
+                Ok(IoReadStatus::WaitingOnIo) => return Err(ErrorCode::WaitingOnIo),
                 Err(error) => {
                     self.error = Some(error.to_string());
-                    return Err(AVIF_RESULT_IO_ERROR);
+                    return Err(ErrorCode::IoError);
                 }
             };
             self.buffer.truncate(start + read_size);
@@ -318,8 +316,8 @@ pub(crate) struct Sample<'io> {
     /// The position in the item or in the file
     pub offset: u64,
     pub size: usize,
-    /// The layer to show, or [`AVIF_SPATIAL_ID_UNSET`]
-    pub spatial_id: u8,
+    /// The layer to show, or `None` for any layer
+    pub spatial_id: Option<u8>,
     /// Whether the decoder can start with this sample
     pub is_sync: bool,
     pub data: Bytes<'io>,
@@ -333,7 +331,7 @@ impl<'io> Sample<'io> {
             item_id: 0,
             offset,
             size,
-            spatial_id: AVIF_SPATIAL_ID_UNSET as u8,
+            spatial_id: None,
             is_sync: false,
             data: Bytes::default(),
             is_partial: false,
@@ -361,7 +359,7 @@ impl<'io> Sample<'io> {
         input: &mut Input<'io>,
         limit: usize,
         diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         if !self.data.as_slice().is_empty() && !self.is_partial {
             return Ok(());
         }
@@ -371,7 +369,7 @@ impl<'io> Sample<'io> {
         };
         if self.item_id != 0 {
             let item = meta.find_or_create(self.item_id)?;
-            let offset = usize::try_from(self.offset).map_err(|_| AVIF_RESULT_BMFF_PARSE_FAILED)?;
+            let offset = usize::try_from(self.offset).map_err(|_| ErrorCode::BmffParseFailed)?;
             self.data = meta.read_item(item, input, offset, size, diag)?;
             self.is_partial = meta.items[item].is_data_partial;
             return Ok(());
@@ -379,11 +377,11 @@ impl<'io> Sample<'io> {
 
         let size_hint = input.size_hint();
         if size_hint > 0 && self.offset > size_hint {
-            return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
+            return Err(ErrorCode::BmffParseFailed);
         }
         let bytes = input.read_bytes(self.offset, size)?;
         if bytes.as_slice().len() != size {
-            return Err(AVIF_RESULT_TRUNCATED_DATA);
+            return Err(ErrorCode::TruncatedData);
         }
         self.data = bytes;
         self.is_partial = size != self.size;
@@ -401,13 +399,13 @@ impl<'io> Meta<'io> {
         offset: usize,
         limit: usize,
         diag: &mut Diagnostics,
-    ) -> Result<Bytes<'io>, avifResult> {
+    ) -> Result<Bytes<'io>, ErrorCode> {
         let Self {
             items, item_data, ..
         } = self;
         let item = &mut items[item];
         let id = item.id;
-        let mut fail = |result: avifResult, message: fmt::Arguments| {
+        let mut fail = |result: ErrorCode, message: fmt::Arguments| {
             diag.report(message);
             Err(result)
         };
@@ -418,20 +416,20 @@ impl<'io> Meta<'io> {
             return match data.part(offset, size) {
                 Some(bytes) if size != 0 => Ok(bytes),
                 _ => fail(
-                    AVIF_RESULT_TRUNCATED_DATA,
+                    ErrorCode::TruncatedData,
                     format_args!("Item ID {id} read has overflowing offset"),
                 ),
             };
         }
         if item.extents.is_empty() {
             return fail(
-                AVIF_RESULT_TRUNCATED_DATA,
+                ErrorCode::TruncatedData,
                 format_args!("Item ID {id} has zero extents"),
             );
         }
         if item.is_in_item_data && item_data.as_slice().is_empty() {
             return fail(
-                AVIF_RESULT_NO_CONTENT,
+                ErrorCode::NoContent,
                 format_args!(
                     "Item ID {id} is stored in an idat, but no associated idat box was found"
                 ),
@@ -439,7 +437,7 @@ impl<'io> Meta<'io> {
         }
         if size_hint > 0 && item.size as u64 > size_hint {
             return fail(
-                AVIF_RESULT_TRUNCATED_DATA,
+                ErrorCode::TruncatedData,
                 format_args!(
                     "Item ID {id} reported size failed size hint sanity check. Truncated data?"
                 ),
@@ -447,7 +445,7 @@ impl<'io> Meta<'io> {
         }
         if offset >= item.size {
             return fail(
-                AVIF_RESULT_TRUNCATED_DATA,
+                ErrorCode::TruncatedData,
                 format_args!("Item ID {id} read has overflowing offset"),
             );
         }
@@ -469,14 +467,14 @@ impl<'io> Meta<'io> {
                 let start = usize::try_from(extent.offset).ok();
                 let Some(start) = start.filter(|start| *start <= all) else {
                     return fail(
-                        AVIF_RESULT_BMFF_PARSE_FAILED,
+                        ErrorCode::BmffParseFailed,
                         format_args!("Item ID {id} has impossible extent offset in idat buffer"),
                     );
                 };
                 let part = item_data.part(start, size);
                 let Some(bytes) = part.filter(|_| extent.size <= all - start) else {
                     return fail(
-                        AVIF_RESULT_BMFF_PARSE_FAILED,
+                        ErrorCode::BmffParseFailed,
                         format_args!("Item ID {id} has impossible extent size in idat buffer"),
                     );
                 };
@@ -484,7 +482,7 @@ impl<'io> Meta<'io> {
             } else {
                 if size_hint > 0 && extent.offset > size_hint {
                     return fail(
-                        AVIF_RESULT_BMFF_PARSE_FAILED,
+                        ErrorCode::BmffParseFailed,
                         format_args!(
                             "Item ID {id} extent offset failed size hint sanity check. Truncated \
                              data?"
@@ -495,7 +493,7 @@ impl<'io> Meta<'io> {
                 let len = bytes.as_slice().len();
                 if len != size {
                     return fail(
-                        AVIF_RESULT_TRUNCATED_DATA,
+                        ErrorCode::TruncatedData,
                         format_args!(
                             "Item ID {id} tried to read {size} bytes, but only received {len} bytes"
                         ),
@@ -505,8 +503,7 @@ impl<'io> Meta<'io> {
             };
             if is_copied {
                 // Only the data shows whether the size of the item is true.
-                copy.try_reserve(size)
-                    .map_err(|_| AVIF_RESULT_OUT_OF_MEMORY)?;
+                copy.try_reserve(size).map_err(|_| ErrorCode::OutOfMemory)?;
                 copy.extend_from_slice(bytes.as_slice());
             } else {
                 data = bytes;
@@ -518,7 +515,7 @@ impl<'io> Meta<'io> {
         }
         if remaining != 0 {
             return fail(
-                AVIF_RESULT_TRUNCATED_DATA,
+                ErrorCode::TruncatedData,
                 format_args!("Item ID {id} has {remaining} unexpected trailing bytes"),
             );
         }
@@ -528,7 +525,7 @@ impl<'io> Meta<'io> {
         item.is_data_partial = item.size != end;
         let part = data.part(offset, size);
         item.data = Some(data);
-        part.ok_or(AVIF_RESULT_INTERNAL_ERROR)
+        part.ok_or(ErrorCode::InternalError)
     }
 }
 
@@ -566,7 +563,7 @@ pub(crate) mod tests {
         meta: &mut Meta<'io>,
         input: &mut Input<'io>,
         limit: usize,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         sample.read(meta, input, limit, &mut Diagnostics::default())
     }
 
@@ -613,7 +610,7 @@ pub(crate) mod tests {
             assert_eq!(read(&mut sample, &mut meta, &mut input, 4), Ok(()));
             assert_eq!(sample.data.as_slice().len(), 4);
             let result = read(&mut sample, &mut meta, &mut input, 0);
-            assert_eq!(result, Err(AVIF_RESULT_TRUNCATED_DATA));
+            assert_eq!(result, Err(ErrorCode::TruncatedData));
         }
     }
 
@@ -649,7 +646,7 @@ pub(crate) mod tests {
             };
             assert_eq!(read(1, 2), Ok(b"50".to_vec()));
             assert_eq!(read(0, 0), Ok(b"4502".to_vec()));
-            assert_eq!(read(4, 0), Err(AVIF_RESULT_TRUNCATED_DATA));
+            assert_eq!(read(4, 0), Err(ErrorCode::TruncatedData));
             let message = "Item ID 1 read has overflowing offset";
             assert_eq!(diag.message().unwrap(), message);
         }
@@ -679,7 +676,7 @@ pub(crate) mod tests {
         for mut input in inputs() {
             let mut sample = Sample::in_file(4, 3);
             let result = read(&mut sample, &mut Meta::default(), &mut input, 0);
-            assert_eq!(result, Err(AVIF_RESULT_TRUNCATED_DATA));
+            assert_eq!(result, Err(ErrorCode::TruncatedData));
         }
     }
 
@@ -701,13 +698,13 @@ pub(crate) mod tests {
         assert_eq!(input.read(4, usize::MAX), Ok(&b"45"[..]));
         assert_eq!(input.read(6, 1), Ok(&b""[..]));
         assert_eq!(input.take_error(), None);
-        assert_eq!(input.read(7, 0), Err(AVIF_RESULT_IO_ERROR));
+        assert_eq!(input.read(7, 0), Err(ErrorCode::IoError));
         let error = Some("read offset exceeds slice length".into());
         assert_eq!(input.take_error(), error);
         assert_eq!(input.take_error(), None);
         // The end of the file, but not the position after it, is valid.
         assert_eq!(Input::Memory(&FILE).read(6, 1), Ok(&b""[..]));
-        assert_eq!(Input::Memory(&FILE).read(7, 0), Err(AVIF_RESULT_IO_ERROR));
+        assert_eq!(Input::Memory(&FILE).read(7, 0), Err(ErrorCode::IoError));
     }
 
     #[test]
@@ -724,7 +721,7 @@ pub(crate) mod tests {
         assert_eq!(read(&mut first, &mut meta, &mut input, 0), Ok(()));
         for _ in 0..2 {
             let result = read(&mut second, &mut meta, &mut input, 0);
-            assert_eq!(result, Err(AVIF_RESULT_WAITING_ON_IO));
+            assert_eq!(result, Err(ErrorCode::WaitingOnIo));
             assert_eq!(first.data.as_slice(), b"12");
         }
         end.set(5);

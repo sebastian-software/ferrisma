@@ -2,16 +2,13 @@
 //!
 //! None of this decodes a sample.
 
-use super::{
-    ChromaSamplePosition, Cicp, ColorPrimaries, Decoder, MatrixCoefficients, PixelFormat, Result,
-    TransferCharacteristics, YuvRange,
-};
-use crate::boxes::{self, ColourInformation, Properties, Property};
+use super::{ChromaSamplePosition, Cicp, Decoder, PixelFormat, Result, YuvRange};
+use crate::avif::ErrorCode;
+use crate::boxes::{self, CodecType, ColourInformation, Properties, Property};
 use crate::decoder::{DecoderData, Session};
 use crate::items::Meta;
-use crate::obu::parse_sequence_header;
-use crate::tiles::{is_alpha, Grid};
-use crate::types::*;
+use crate::obu::{self, parse_sequence_header};
+use crate::tiles::Grid;
 use crate::utils::vec_with_capacity;
 
 /// Color signaling with the code points of ITU-T H.273.
@@ -376,39 +373,35 @@ fn item_orientation(properties: &Properties) -> impl Iterator<Item = ItemOrienta
 impl From<&boxes::Nclx> for Nclx {
     fn from(nclx: &boxes::Nclx) -> Self {
         Self {
-            cicp: cicp(nclx.primaries, nclx.transfer, nclx.matrix),
-            range: YuvRange::from_raw(nclx.range),
+            cicp: Cicp {
+                color_primaries: nclx.primaries,
+                transfer_characteristics: nclx.transfer,
+                matrix_coefficients: nclx.matrix,
+            },
+            range: nclx.range,
         }
     }
 }
 
-impl From<avifSequenceHeader> for SequenceHeader {
-    fn from(header: avifSequenceHeader) -> Self {
+impl From<obu::SequenceHeader> for SequenceHeader {
+    fn from(header: obu::SequenceHeader) -> Self {
         Self {
-            max_width: header.maxWidth,
-            max_height: header.maxHeight,
-            depth: header.bitDepth,
-            yuv_format: PixelFormat::from_raw(header.yuvFormat),
-            chroma_sample_position: ChromaSamplePosition::from_raw(header.chromaSamplePosition),
-            cicp: cicp(
-                header.colorPrimaries,
-                header.transferCharacteristics,
-                header.matrixCoefficients,
-            ),
-            range: YuvRange::from_raw(header.range),
+            max_width: header.max_width,
+            max_height: header.max_height,
+            depth: header.bit_depth,
+            yuv_format: header.yuv_format,
+            chroma_sample_position: header.chroma_sample_position,
+            cicp: Cicp {
+                color_primaries: header.color_primaries,
+                transfer_characteristics: header.transfer_characteristics,
+                matrix_coefficients: header.matrix_coefficients,
+            },
+            range: header.range,
         }
     }
 }
 
-fn cicp(primaries: u16, transfer: u16, matrix: u16) -> Cicp {
-    Cicp {
-        color_primaries: ColorPrimaries(primaries),
-        transfer_characteristics: TransferCharacteristics(transfer),
-        matrix_coefficients: MatrixCoefficients(matrix),
-    }
-}
-
-fn tile_headers(session: Session) -> core::result::Result<TileHeaders, avifResult> {
+fn tile_headers(session: Session) -> core::result::Result<TileHeaders, ErrorCode> {
     let Session {
         data, input, diag, ..
     } = session;
@@ -422,20 +415,20 @@ fn tile_headers(session: Session) -> core::result::Result<TileHeaders, avifResul
     headers.grid_extents.extend(extents);
     for tile in &mut tiles.list {
         let sample = match tile.samples.first_mut() {
-            Some(sample) if tile.codec_type == AVIF_CODEC_TYPE_AV1 => sample,
-            _ => return Err(AVIF_RESULT_NOT_IMPLEMENTED),
+            Some(sample) if tile.codec_type == CodecType::Av1 => sample,
+            _ => return Err(ErrorCode::NotImplemented),
         };
         sample.read(meta, input, 0, diag)?;
         let header = parse_sequence_header(sample.data.as_slice(), tile.codec_type);
         headers.tiles.push(TileHeader {
-            is_alpha: is_alpha(tile.category),
+            is_alpha: tile.category.is_alpha(),
             width: tile.width,
             height: tile.height,
-            sequence: header.ok_or(AVIF_RESULT_BMFF_PARSE_FAILED)?.into(),
+            sequence: header.ok_or(ErrorCode::BmffParseFailed)?.into(),
         });
     }
     if headers.tiles.iter().all(|tile| tile.is_alpha) {
-        return Err(AVIF_RESULT_NO_CONTENT);
+        return Err(ErrorCode::NoContent);
     }
     Ok(headers)
 }

@@ -8,13 +8,13 @@
 #![forbid(unsafe_code)]
 #![warn(nonstandard_style, unused, clippy::all)]
 
+use crate::avif::ErrorCode;
 use crate::exif::tiff_header_offset;
 use crate::stream::write_part;
-use crate::types::*;
 
 /// ISO/IEC 23008-12 Section A.2.1: the position of the TIFF header, and the Exif data.
-pub(crate) fn exif(exif: &[u8]) -> Result<Vec<u8>, avifResult> {
-    let offset = tiff_header_offset(exif).map_err(|_| AVIF_RESULT_INVALID_EXIF_PAYLOAD)?;
+pub(crate) fn exif(exif: &[u8]) -> Result<Vec<u8>, ErrorCode> {
+    let offset = tiff_header_offset(exif).map_err(|_| ErrorCode::InvalidExifPayload)?;
     write_part(|w| {
         w.reserve(4 + exif.len())?;
         w.write_u32(offset as u32)?;

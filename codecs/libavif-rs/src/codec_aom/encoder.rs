@@ -14,12 +14,13 @@ use core::{mem, ptr, slice};
 use aom::raw::*;
 
 use super::{controls, Context, Failure};
+use crate::avif::{ErrorCode, QUALITY_LOSSLESS, SPEED_DEFAULT};
 use crate::boxes::copy_bytes;
 use crate::codec::{CodecOption, EncodedSample, ImageEncoder, ImageSettings};
+use crate::colr::{ColorPrimaries, MatrixCoefficients, TransferCharacteristics, YuvRange};
 use crate::diag::Diagnostics;
-use crate::image::Image;
+use crate::image::{ChromaSamplePosition, Image, PixelFormat};
 use crate::plane::Channel;
-use crate::types::*;
 use crate::utils::push;
 
 controls! {
@@ -39,8 +40,8 @@ controls! {
     AV1E_SET_TRANSFER_CHARACTERISTICS
 }
 
-const FAILED: avifResult = AVIF_RESULT_UNKNOWN_ERROR;
-const INVALID_OPTION: avifResult = AVIF_RESULT_INVALID_CODEC_SPECIFIC_OPTION;
+const FAILED: ErrorCode = ErrorCode::UnknownError;
+const INVALID_OPTION: ErrorCode = ErrorCode::InvalidCodecSpecificOption;
 
 /// The fastest setting that libavif uses
 const MAX_CPU_USED: i32 = 9;
@@ -83,7 +84,7 @@ impl ImageEncoder for AomEncoder {
         settings: &ImageSettings,
         diag: &mut Diagnostics,
         output: &mut Vec<EncodedSample>,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         let session = match &mut self.session {
             Some(session) => {
                 session.change(settings, diag)?;
@@ -98,7 +99,7 @@ impl ImageEncoder for AomEncoder {
                 extra_layer_count + 1,
                 self.layer + 1
             ));
-            return Err(AVIF_RESULT_INVALID_ARGUMENT);
+            return Err(ErrorCode::InvalidArgument);
         }
         session.encode(image, settings, self.layer, diag)?;
         session.take_samples(output)?;
@@ -116,7 +117,7 @@ impl ImageEncoder for AomEncoder {
         &mut self,
         diag: &mut Diagnostics,
         output: &mut Vec<EncodedSample>,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         let Some(session) = &mut self.session else {
             return Ok(());
         };
@@ -135,7 +136,7 @@ impl ImageEncoder for AomEncoder {
 }
 
 /// Makes the error of libavif for one of libaom.
-fn report_to(diag: &mut Diagnostics) -> impl FnMut(Failure) -> avifResult + '_ {
+fn report_to(diag: &mut Diagnostics) -> impl FnMut(Failure) -> ErrorCode + '_ {
     |failure| {
         diag.report(failure.message);
         FAILED
@@ -148,7 +149,7 @@ impl Session {
         image: &Image,
         settings: &ImageSettings,
         diag: &mut Diagnostics,
-    ) -> Result<Self, avifResult> {
+    ) -> Result<Self, ErrorCode> {
         let usage = usage(settings);
         let tuning = Tuning::for_first_image(image, settings, usage);
         let quantizer = quality_to_quantizer(settings.quality, tuning.is_for_iq);
@@ -201,32 +202,32 @@ impl Session {
             let _ = context.set(AV1E_SET_COLOR_RANGE, AOM_CR_FULL_RANGE as i32);
         } else {
             let color = &image.color;
+            let range = match color.range {
+                YuvRange::Limited => AOM_CR_STUDIO_RANGE as i32,
+                YuvRange::Full => AOM_CR_FULL_RANGE as i32,
+            };
             for (control, value, default) in [
                 (
                     AV1E_SET_COLOR_PRIMARIES,
-                    color.primaries.into(),
-                    AVIF_COLOR_PRIMARIES_UNSPECIFIED.into(),
+                    color.primaries.0.into(),
+                    ColorPrimaries::UNSPECIFIED.0.into(),
                 ),
                 (
                     AV1E_SET_TRANSFER_CHARACTERISTICS,
-                    color.transfer.into(),
-                    AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED.into(),
+                    color.transfer.0.into(),
+                    TransferCharacteristics::UNSPECIFIED.0.into(),
                 ),
                 (
                     AV1E_SET_MATRIX_COEFFICIENTS,
-                    color.matrix.into(),
-                    AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED.into(),
+                    color.matrix.0.into(),
+                    MatrixCoefficients::UNSPECIFIED.0.into(),
                 ),
                 (
                     AV1E_SET_CHROMA_SAMPLE_POSITION,
-                    image.chroma_sample_position as i32,
-                    AVIF_CHROMA_SAMPLE_POSITION_UNKNOWN as i32,
+                    image.chroma_sample_position.to_code().into(),
+                    ChromaSamplePosition::Unknown.to_code().into(),
                 ),
-                (
-                    AV1E_SET_COLOR_RANGE,
-                    color.range as i32,
-                    AVIF_RANGE_LIMITED as i32,
-                ),
+                (AV1E_SET_COLOR_RANGE, range, AOM_CR_STUDIO_RANGE as i32),
             ] {
                 if value != default {
                     let _ = context.set(control, value);
@@ -248,7 +249,7 @@ impl Session {
         &mut self,
         settings: &ImageSettings,
         diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         if let Some(is_for_iq) = explicit_tuning(settings) {
             self.is_tuned_for_iq = is_for_iq;
         }
@@ -287,7 +288,7 @@ impl Session {
         &mut self,
         settings: &ImageSettings,
         diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         for (name, value) in options(settings) {
             // `configuration` has this one.
             if name == c"end-usage" {
@@ -320,7 +321,7 @@ impl Session {
         settings: &ImageSettings,
         layer: u32,
         diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
+    ) -> Result<(), ErrorCode> {
         if settings.fixed.extra_layer_count > 0 {
             let _ = self.context.set(AOME_SET_SPATIAL_LAYER_ID, layer as i32);
         }
@@ -345,7 +346,7 @@ impl Session {
     }
 
     /// Copies the samples that are complete, and returns how many these are.
-    fn take_samples(&mut self, output: &mut Vec<EncodedSample>) -> Result<usize, avifResult> {
+    fn take_samples(&mut self, output: &mut Vec<EncodedSample>) -> Result<usize, ErrorCode> {
         let mut count = 0;
         let mut position = ptr::null();
         loop {
@@ -402,7 +403,7 @@ fn configuration(
     usage: u32,
     quantizer: i32,
     diag: &mut Diagnostics,
-) -> Result<aom_codec_enc_cfg_t, avifResult> {
+) -> Result<aom_codec_enc_cfg_t, ErrorCode> {
     let mut configuration = default_configuration(usage).map_err(|message| {
         diag.report(message);
         FAILED
@@ -415,8 +416,8 @@ fn configuration(
     configuration.g_profile = match (image.depth, image.format) {
         (12, _) => 2,
         _ if settings.is_alpha => 0,
-        (_, AVIF_PIXEL_FORMAT_YUV444) => 1,
-        (_, AVIF_PIXEL_FORMAT_YUV422) => 2,
+        (_, PixelFormat::Yuv444) => 1,
+        (_, PixelFormat::Yuv422) => 2,
         _ => 0,
     };
     configuration.g_bit_depth = image.depth;
@@ -444,7 +445,7 @@ fn configuration(
     if fixed.max_threads > 1 {
         configuration.g_threads = fixed.max_threads.min(MAX_THREADS) as u32;
     }
-    if settings.is_alpha || image.format == AVIF_PIXEL_FORMAT_YUV400 {
+    if settings.is_alpha || image.format == PixelFormat::Yuv400 {
         configuration.monochrome = 1;
     }
     for (_, value) in options(settings).filter(|(name, _)| *name == c"end-usage") {
@@ -496,7 +497,7 @@ fn set_quantizers(configuration: &mut aom_codec_enc_cfg_t, quantizer: i32) {
 
 fn cpu_used(settings: &ImageSettings) -> Option<i32> {
     match settings.fixed.speed {
-        AVIF_SPEED_DEFAULT => None,
+        SPEED_DEFAULT => None,
         speed => Some(speed.clamp(0, MAX_CPU_USED)),
     }
 }
@@ -519,7 +520,7 @@ impl Tuning {
                 is_for_iq,
             };
         }
-        if settings.quality == AVIF_QUALITY_LOSSLESS {
+        if settings.quality == QUALITY_LOSSLESS {
             return Self {
                 metric: None,
                 is_for_iq: false,
@@ -528,7 +529,7 @@ impl Tuning {
         let is_still = usage == AOM_USAGE_ALL_INTRA || settings.fixed.extra_layer_count > 0;
         let metric = if settings.is_alpha {
             AOM_TUNE_PSNR
-        } else if is_still && image.color.matrix != AVIF_MATRIX_COEFFICIENTS_IDENTITY {
+        } else if is_still && image.color.matrix != MatrixCoefficients::IDENTITY {
             AOM_TUNE_IQ
         } else {
             AOM_TUNE_SSIM
@@ -613,13 +614,13 @@ fn quality_to_quantizer(quality: i32, is_tuned_for_iq: bool) -> i32 {
 ///
 /// The C code copies images with only one row or column, because of an error that libaom had
 /// before version 3.1.3 (<https://crbug.com/aomedia/3113>).
-fn frame(image: &Image, is_alpha: bool) -> Result<aom_image_t, avifResult> {
+fn frame(image: &Image, is_alpha: bool) -> Result<aom_image_t, ErrorCode> {
     let (format, bits_per_pixel) = match image.format {
         _ if is_alpha => (AOM_IMG_FMT_I420, 12),
-        AVIF_PIXEL_FORMAT_YUV444 => (AOM_IMG_FMT_I444, 24),
-        AVIF_PIXEL_FORMAT_YUV422 => (AOM_IMG_FMT_I422, 16),
-        AVIF_PIXEL_FORMAT_YUV420 | AVIF_PIXEL_FORMAT_YUV400 => (AOM_IMG_FMT_I420, 12),
-        _ => return Err(FAILED),
+        PixelFormat::Yuv444 => (AOM_IMG_FMT_I444, 24),
+        PixelFormat::Yuv422 => (AOM_IMG_FMT_I422, 16),
+        PixelFormat::Yuv420 | PixelFormat::Yuv400 => (AOM_IMG_FMT_I420, 12),
+        PixelFormat::None => return Err(FAILED),
     };
     let sample_bytes = image.sample_bytes() as u32;
     let (shift_x, shift_y) = match is_alpha {
@@ -639,11 +640,11 @@ fn frame(image: &Image, is_alpha: bool) -> Result<aom_image_t, avifResult> {
     (frame.x_chroma_shift, frame.y_chroma_shift) = (shift_x, shift_y);
     let channels: &[Channel] = match image.format {
         _ if is_alpha => &[Channel::A],
-        AVIF_PIXEL_FORMAT_YUV400 => &[Channel::Y],
+        PixelFormat::Yuv400 => &[Channel::Y],
         _ => &[Channel::Y, Channel::U, Channel::V],
     };
     for (index, channel) in channels.iter().enumerate() {
-        let plane = image.plane(*channel).ok_or(AVIF_RESULT_NO_CONTENT)?;
+        let plane = image.plane(*channel).ok_or(ErrorCode::NoContent)?;
         // libaom only reads the planes.
         frame.planes[index] = plane.as_ptr().cast_mut();
         frame.stride[index] = plane.row_bytes() as i32;
