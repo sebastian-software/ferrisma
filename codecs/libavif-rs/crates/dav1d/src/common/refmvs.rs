@@ -228,6 +228,16 @@ impl RefMvsFrame {
             rp_proj: Vec::new(),
         }
     }
+
+    /// Loads a single 4x4 block entry from the tile row table using relaxed atomic loads.
+    ///
+    /// Safe for concurrent tile workers reading above/left neighbors inside their tile.
+    #[inline(always)]
+    pub(crate) fn load_block(&self, rt: &RefMvsTile, row_slot: usize, bx4: usize) -> refmvs_block {
+        let row_off = rt.r_row_offsets[row_slot];
+        debug_assert_ne!(row_off, INVALID_ROW);
+        self.r.load(row_off + bx4)
+    }
 }
 
 /// Per-tile/sbrow motion vector reference view (`refmvs_tile`).

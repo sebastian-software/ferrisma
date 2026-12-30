@@ -214,7 +214,7 @@ impl<'a> Msac<'a> {
             core::slice::from_raw_parts(self.ctx.buf_pos, len)
         };
         crate::common::msac::ctx_refill_slice(&mut self.ctx.dif, &mut self.ctx.cnt, &mut slice);
-        self.ctx.buf_pos = slice.as_ptr();
+        self.ctx.buf_pos = self.ctx.buf_end.wrapping_sub(slice.len());
     }
 
     #[inline(always)]
