@@ -26,42 +26,39 @@
  */
 
 // Ported from upstream/dav1d/src/scan.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-#[inline]
-unsafe extern "C" fn imax(a: i32, b: i32) -> i32 {
-    return if a > b { a } else { b };
-}
-pub const _PTHREAD_ONCE_SIG_init: i32 = 0x30b1bcba;
-static scan_4x4: crate::platform::Aligned32<[u16; 16]> =
-    crate::platform::Aligned32([0, 4, 1, 2, 5, 8, 12, 9, 6, 3, 7, 10, 13, 14, 11, 15]);
-static scan_4x8: crate::platform::Aligned32<[u16; 32]> = crate::platform::Aligned32([
+#![forbid(unsafe_code)]
+
+use crate::platform::Aligned32;
+
+const SCAN_4X4: [u16; 16] = [0, 4, 1, 2, 5, 8, 12, 9, 6, 3, 7, 10, 13, 14, 11, 15];
+const SCAN_4X8: [u16; 32] = [
     0, 8, 1, 16, 9, 2, 24, 17, 10, 3, 25, 18, 11, 4, 26, 19, 12, 5, 27, 20, 13, 6, 28, 21, 14, 7,
     29, 22, 15, 30, 23, 31,
-]);
-static scan_4x16: crate::platform::Aligned32<[u16; 64]> = crate::platform::Aligned32([
+];
+const SCAN_4X16: [u16; 64] = [
     0, 16, 1, 32, 17, 2, 48, 33, 18, 3, 49, 34, 19, 4, 50, 35, 20, 5, 51, 36, 21, 6, 52, 37, 22, 7,
     53, 38, 23, 8, 54, 39, 24, 9, 55, 40, 25, 10, 56, 41, 26, 11, 57, 42, 27, 12, 58, 43, 28, 13,
     59, 44, 29, 14, 60, 45, 30, 15, 61, 46, 31, 62, 47, 63,
-]);
-static scan_8x4: crate::platform::Aligned32<[u16; 32]> = crate::platform::Aligned32([
+];
+const SCAN_8X4: [u16; 32] = [
     0, 1, 4, 2, 5, 8, 3, 6, 9, 12, 7, 10, 13, 16, 11, 14, 17, 20, 15, 18, 21, 24, 19, 22, 25, 28,
     23, 26, 29, 27, 30, 31,
-]);
-static scan_8x8: crate::platform::Aligned32<[u16; 64]> = crate::platform::Aligned32([
+];
+const SCAN_8X8: [u16; 64] = [
     0, 8, 1, 2, 9, 16, 24, 17, 10, 3, 4, 11, 18, 25, 32, 40, 33, 26, 19, 12, 5, 6, 13, 20, 27, 34,
     41, 48, 56, 49, 42, 35, 28, 21, 14, 7, 15, 22, 29, 36, 43, 50, 57, 58, 51, 44, 37, 30, 23, 31,
     38, 45, 52, 59, 60, 53, 46, 39, 47, 54, 61, 62, 55, 63,
-]);
-static scan_8x16: crate::platform::Aligned32<[u16; 128]> = crate::platform::Aligned32([
+];
+const SCAN_8X16: [u16; 128] = [
     0, 16, 1, 32, 17, 2, 48, 33, 18, 3, 64, 49, 34, 19, 4, 80, 65, 50, 35, 20, 5, 96, 81, 66, 51,
     36, 21, 6, 112, 97, 82, 67, 52, 37, 22, 7, 113, 98, 83, 68, 53, 38, 23, 8, 114, 99, 84, 69, 54,
     39, 24, 9, 115, 100, 85, 70, 55, 40, 25, 10, 116, 101, 86, 71, 56, 41, 26, 11, 117, 102, 87,
     72, 57, 42, 27, 12, 118, 103, 88, 73, 58, 43, 28, 13, 119, 104, 89, 74, 59, 44, 29, 14, 120,
     105, 90, 75, 60, 45, 30, 15, 121, 106, 91, 76, 61, 46, 31, 122, 107, 92, 77, 62, 47, 123, 108,
     93, 78, 63, 124, 109, 94, 79, 125, 110, 95, 126, 111, 127,
-]);
-static scan_8x32: crate::platform::Aligned32<[u16; 256]> = crate::platform::Aligned32([
+];
+const SCAN_8X32: [u16; 256] = [
     0, 32, 1, 64, 33, 2, 96, 65, 34, 3, 128, 97, 66, 35, 4, 160, 129, 98, 67, 36, 5, 192, 161, 130,
     99, 68, 37, 6, 224, 193, 162, 131, 100, 69, 38, 7, 225, 194, 163, 132, 101, 70, 39, 8, 226,
     195, 164, 133, 102, 71, 40, 9, 227, 196, 165, 134, 103, 72, 41, 10, 228, 197, 166, 135, 104,
@@ -75,21 +72,21 @@ static scan_8x32: crate::platform::Aligned32<[u16; 256]> = crate::platform::Alig
     184, 153, 122, 91, 60, 29, 247, 216, 185, 154, 123, 92, 61, 30, 248, 217, 186, 155, 124, 93,
     62, 31, 249, 218, 187, 156, 125, 94, 63, 250, 219, 188, 157, 126, 95, 251, 220, 189, 158, 127,
     252, 221, 190, 159, 253, 222, 191, 254, 223, 255,
-]);
-static scan_16x4: crate::platform::Aligned32<[u16; 64]> = crate::platform::Aligned32([
+];
+const SCAN_16X4: [u16; 64] = [
     0, 1, 4, 2, 5, 8, 3, 6, 9, 12, 7, 10, 13, 16, 11, 14, 17, 20, 15, 18, 21, 24, 19, 22, 25, 28,
     23, 26, 29, 32, 27, 30, 33, 36, 31, 34, 37, 40, 35, 38, 41, 44, 39, 42, 45, 48, 43, 46, 49, 52,
     47, 50, 53, 56, 51, 54, 57, 60, 55, 58, 61, 59, 62, 63,
-]);
-static scan_16x8: crate::platform::Aligned32<[u16; 128]> = crate::platform::Aligned32([
+];
+const SCAN_16X8: [u16; 128] = [
     0, 1, 8, 2, 9, 16, 3, 10, 17, 24, 4, 11, 18, 25, 32, 5, 12, 19, 26, 33, 40, 6, 13, 20, 27, 34,
     41, 48, 7, 14, 21, 28, 35, 42, 49, 56, 15, 22, 29, 36, 43, 50, 57, 64, 23, 30, 37, 44, 51, 58,
     65, 72, 31, 38, 45, 52, 59, 66, 73, 80, 39, 46, 53, 60, 67, 74, 81, 88, 47, 54, 61, 68, 75, 82,
     89, 96, 55, 62, 69, 76, 83, 90, 97, 104, 63, 70, 77, 84, 91, 98, 105, 112, 71, 78, 85, 92, 99,
     106, 113, 120, 79, 86, 93, 100, 107, 114, 121, 87, 94, 101, 108, 115, 122, 95, 102, 109, 116,
     123, 103, 110, 117, 124, 111, 118, 125, 119, 126, 127,
-]);
-static scan_16x16: crate::platform::Aligned32<[u16; 256]> = crate::platform::Aligned32([
+];
+const SCAN_16X16: [u16; 256] = [
     0, 16, 1, 2, 17, 32, 48, 33, 18, 3, 4, 19, 34, 49, 64, 80, 65, 50, 35, 20, 5, 6, 21, 36, 51,
     66, 81, 96, 112, 97, 82, 67, 52, 37, 22, 7, 8, 23, 38, 53, 68, 83, 98, 113, 128, 144, 129, 114,
     99, 84, 69, 54, 39, 24, 9, 10, 25, 40, 55, 70, 85, 100, 115, 130, 145, 160, 176, 161, 146, 131,
@@ -103,8 +100,8 @@ static scan_16x16: crate::platform::Aligned32<[u16; 256]> = crate::platform::Ali
     111, 127, 142, 157, 172, 187, 202, 217, 232, 247, 248, 233, 218, 203, 188, 173, 158, 143, 159,
     174, 189, 204, 219, 234, 249, 250, 235, 220, 205, 190, 175, 191, 206, 221, 236, 251, 252, 237,
     222, 207, 223, 238, 253, 254, 239, 255,
-]);
-static scan_16x32: crate::platform::Aligned32<[u16; 512]> = crate::platform::Aligned32([
+];
+const SCAN_16X32: [u16; 512] = [
     0, 32, 1, 64, 33, 2, 96, 65, 34, 3, 128, 97, 66, 35, 4, 160, 129, 98, 67, 36, 5, 192, 161, 130,
     99, 68, 37, 6, 224, 193, 162, 131, 100, 69, 38, 7, 256, 225, 194, 163, 132, 101, 70, 39, 8,
     288, 257, 226, 195, 164, 133, 102, 71, 40, 9, 320, 289, 258, 227, 196, 165, 134, 103, 72, 41,
@@ -132,8 +129,8 @@ static scan_16x32: crate::platform::Aligned32<[u16; 512]> = crate::platform::Ali
     379, 348, 317, 286, 255, 504, 473, 442, 411, 380, 349, 318, 287, 505, 474, 443, 412, 381, 350,
     319, 506, 475, 444, 413, 382, 351, 507, 476, 445, 414, 383, 508, 477, 446, 415, 509, 478, 447,
     510, 479, 511,
-]);
-static scan_32x8: crate::platform::Aligned32<[u16; 256]> = crate::platform::Aligned32([
+];
+const SCAN_32X8: [u16; 256] = [
     0, 1, 8, 2, 9, 16, 3, 10, 17, 24, 4, 11, 18, 25, 32, 5, 12, 19, 26, 33, 40, 6, 13, 20, 27, 34,
     41, 48, 7, 14, 21, 28, 35, 42, 49, 56, 15, 22, 29, 36, 43, 50, 57, 64, 23, 30, 37, 44, 51, 58,
     65, 72, 31, 38, 45, 52, 59, 66, 73, 80, 39, 46, 53, 60, 67, 74, 81, 88, 47, 54, 61, 68, 75, 82,
@@ -147,8 +144,8 @@ static scan_32x8: crate::platform::Aligned32<[u16; 256]> = crate::platform::Alig
     191, 198, 205, 212, 219, 226, 233, 240, 199, 206, 213, 220, 227, 234, 241, 248, 207, 214, 221,
     228, 235, 242, 249, 215, 222, 229, 236, 243, 250, 223, 230, 237, 244, 251, 231, 238, 245, 252,
     239, 246, 253, 247, 254, 255,
-]);
-static scan_32x16: crate::platform::Aligned32<[u16; 512]> = crate::platform::Aligned32([
+];
+const SCAN_32X16: [u16; 512] = [
     0, 1, 16, 2, 17, 32, 3, 18, 33, 48, 4, 19, 34, 49, 64, 5, 20, 35, 50, 65, 80, 6, 21, 36, 51,
     66, 81, 96, 7, 22, 37, 52, 67, 82, 97, 112, 8, 23, 38, 53, 68, 83, 98, 113, 128, 9, 24, 39, 54,
     69, 84, 99, 114, 129, 144, 10, 25, 40, 55, 70, 85, 100, 115, 130, 145, 160, 11, 26, 41, 56, 71,
@@ -175,8 +172,8 @@ static scan_32x16: crate::platform::Aligned32<[u16; 512]> = crate::platform::Ali
     367, 382, 397, 412, 427, 442, 457, 472, 487, 502, 383, 398, 413, 428, 443, 458, 473, 488, 503,
     399, 414, 429, 444, 459, 474, 489, 504, 415, 430, 445, 460, 475, 490, 505, 431, 446, 461, 476,
     491, 506, 447, 462, 477, 492, 507, 463, 478, 493, 508, 479, 494, 509, 495, 510, 511,
-]);
-static scan_32x32: crate::platform::Aligned32<[u16; 1024]> = crate::platform::Aligned32([
+];
+const SCAN_32X32: [u16; 1024] = [
     0, 32, 1, 2, 33, 64, 96, 65, 34, 3, 4, 35, 66, 97, 128, 160, 129, 98, 67, 36, 5, 6, 37, 68, 99,
     130, 161, 192, 224, 193, 162, 131, 100, 69, 38, 7, 8, 39, 70, 101, 132, 163, 194, 225, 256,
     288, 257, 226, 195, 164, 133, 102, 71, 40, 9, 10, 41, 72, 103, 134, 165, 196, 227, 258, 289,
@@ -231,176 +228,124 @@ static scan_32x32: crate::platform::Aligned32<[u16; 1024]> = crate::platform::Al
     891, 922, 953, 984, 1015, 1016, 985, 954, 923, 892, 861, 830, 799, 831, 862, 893, 924, 955,
     986, 1017, 1018, 987, 956, 925, 894, 863, 895, 926, 957, 988, 1019, 1020, 989, 958, 927, 959,
     990, 1021, 1022, 991, 1023,
-]);
-#[cfg_attr(feature = "port-test-bridges", no_mangle)]
-pub static mut dav1d_scans: [*const u16; 19] = [
-    core::ptr::addr_of!(scan_4x4.0).cast::<u16>(),
-    core::ptr::addr_of!(scan_8x8.0).cast::<u16>(),
-    core::ptr::addr_of!(scan_16x16.0).cast::<u16>(),
-    core::ptr::addr_of!(scan_32x32.0).cast::<u16>(),
-    core::ptr::addr_of!(scan_32x32.0).cast::<u16>(),
-    core::ptr::addr_of!(scan_4x8.0).cast::<u16>(),
-    core::ptr::addr_of!(scan_8x4.0).cast::<u16>(),
-    core::ptr::addr_of!(scan_8x16.0).cast::<u16>(),
-    core::ptr::addr_of!(scan_16x8.0).cast::<u16>(),
-    core::ptr::addr_of!(scan_16x32.0).cast::<u16>(),
-    core::ptr::addr_of!(scan_32x16.0).cast::<u16>(),
-    core::ptr::addr_of!(scan_32x32.0).cast::<u16>(),
-    core::ptr::addr_of!(scan_32x32.0).cast::<u16>(),
-    core::ptr::addr_of!(scan_4x16.0).cast::<u16>(),
-    core::ptr::addr_of!(scan_16x4.0).cast::<u16>(),
-    core::ptr::addr_of!(scan_8x32.0).cast::<u16>(),
-    core::ptr::addr_of!(scan_32x8.0).cast::<u16>(),
-    core::ptr::addr_of!(scan_16x32.0).cast::<u16>(),
-    core::ptr::addr_of!(scan_32x16.0).cast::<u16>(),
 ];
-static mut last_nonzero_col_from_eob_4x4: [u8; 16] = [0; 16];
-static mut last_nonzero_col_from_eob_8x8: [u8; 64] = [0; 64];
-static mut last_nonzero_col_from_eob_16x16: [u8; 256] = [0; 256];
-static mut last_nonzero_col_from_eob_32x32: [u8; 1024] = [0; 1024];
-static mut last_nonzero_col_from_eob_4x8: [u8; 32] = [0; 32];
-static mut last_nonzero_col_from_eob_8x4: [u8; 32] = [0; 32];
-static mut last_nonzero_col_from_eob_8x16: [u8; 128] = [0; 128];
-static mut last_nonzero_col_from_eob_16x8: [u8; 128] = [0; 128];
-static mut last_nonzero_col_from_eob_16x32: [u8; 512] = [0; 512];
-static mut last_nonzero_col_from_eob_32x16: [u8; 512] = [0; 512];
-static mut last_nonzero_col_from_eob_4x16: [u8; 64] = [0; 64];
-static mut last_nonzero_col_from_eob_16x4: [u8; 64] = [0; 64];
-static mut last_nonzero_col_from_eob_8x32: [u8; 256] = [0; 256];
-static mut last_nonzero_col_from_eob_32x8: [u8; 256] = [0; 256];
-#[cold]
-unsafe extern "C" fn init_tbl(
-    last_nonzero_col_from_eob: *mut u8,
-    scan: *const u16,
-    w: i32,
-    h: i32,
-) {
-    let mut max_col: i32 = 0;
-    let mut y: i32 = 0;
-    let mut n: i32 = 0;
-    while y < h {
-        let mut x: i32 = 0;
-        while x < w {
-            let rc: i32 = *scan.offset(n as isize) as i32;
-            let rcx: i32 = rc & h - 1;
-            max_col = imax(max_col, rcx);
-            *last_nonzero_col_from_eob.offset(n as isize) = max_col as u8;
-            x += 1;
-            n += 1;
+
+static scan_4x4: Aligned32<[u16; 16]> = Aligned32(SCAN_4X4);
+static scan_4x8: Aligned32<[u16; 32]> = Aligned32(SCAN_4X8);
+static scan_4x16: Aligned32<[u16; 64]> = Aligned32(SCAN_4X16);
+static scan_8x4: Aligned32<[u16; 32]> = Aligned32(SCAN_8X4);
+static scan_8x8: Aligned32<[u16; 64]> = Aligned32(SCAN_8X8);
+static scan_8x16: Aligned32<[u16; 128]> = Aligned32(SCAN_8X16);
+static scan_8x32: Aligned32<[u16; 256]> = Aligned32(SCAN_8X32);
+static scan_16x4: Aligned32<[u16; 64]> = Aligned32(SCAN_16X4);
+static scan_16x8: Aligned32<[u16; 128]> = Aligned32(SCAN_16X8);
+static scan_16x16: Aligned32<[u16; 256]> = Aligned32(SCAN_16X16);
+static scan_16x32: Aligned32<[u16; 512]> = Aligned32(SCAN_16X32);
+static scan_32x8: Aligned32<[u16; 256]> = Aligned32(SCAN_32X8);
+static scan_32x16: Aligned32<[u16; 512]> = Aligned32(SCAN_32X16);
+static scan_32x32: Aligned32<[u16; 1024]> = Aligned32(SCAN_32X32);
+
+pub(crate) static dav1d_scans: [&[u16]; 19] = [
+    &scan_4x4.0,
+    &scan_8x8.0,
+    &scan_16x16.0,
+    &scan_32x32.0,
+    &scan_32x32.0,
+    &scan_4x8.0,
+    &scan_8x4.0,
+    &scan_8x16.0,
+    &scan_16x8.0,
+    &scan_16x32.0,
+    &scan_32x16.0,
+    &scan_32x32.0,
+    &scan_32x32.0,
+    &scan_4x16.0,
+    &scan_16x4.0,
+    &scan_8x32.0,
+    &scan_32x8.0,
+    &scan_16x32.0,
+    &scan_32x16.0,
+];
+
+const fn compute_last_nonzero_col<const N: usize>(scan: &[u16; N], h: u16) -> [u8; N] {
+    let mut out = [0u8; N];
+    let mask = h - 1;
+    let mut max_col = 0u8;
+    let mut n = 0;
+    while n < N {
+        let rcx = (scan[n] & mask) as u8;
+        if rcx > max_col {
+            max_col = rcx;
         }
-        y += 1;
+        out[n] = max_col;
+        n += 1;
+    }
+    out
+}
+
+static last_nonzero_col_from_eob_4x4: [u8; 16] = compute_last_nonzero_col(&SCAN_4X4, 4);
+static last_nonzero_col_from_eob_8x8: [u8; 64] = compute_last_nonzero_col(&SCAN_8X8, 8);
+static last_nonzero_col_from_eob_16x16: [u8; 256] = compute_last_nonzero_col(&SCAN_16X16, 16);
+static last_nonzero_col_from_eob_32x32: [u8; 1024] = compute_last_nonzero_col(&SCAN_32X32, 32);
+static last_nonzero_col_from_eob_4x8: [u8; 32] = compute_last_nonzero_col(&SCAN_4X8, 8);
+static last_nonzero_col_from_eob_8x4: [u8; 32] = compute_last_nonzero_col(&SCAN_8X4, 4);
+static last_nonzero_col_from_eob_8x16: [u8; 128] = compute_last_nonzero_col(&SCAN_8X16, 16);
+static last_nonzero_col_from_eob_16x8: [u8; 128] = compute_last_nonzero_col(&SCAN_16X8, 8);
+static last_nonzero_col_from_eob_16x32: [u8; 512] = compute_last_nonzero_col(&SCAN_16X32, 32);
+static last_nonzero_col_from_eob_32x16: [u8; 512] = compute_last_nonzero_col(&SCAN_32X16, 16);
+static last_nonzero_col_from_eob_4x16: [u8; 64] = compute_last_nonzero_col(&SCAN_4X16, 16);
+static last_nonzero_col_from_eob_16x4: [u8; 64] = compute_last_nonzero_col(&SCAN_16X4, 4);
+static last_nonzero_col_from_eob_8x32: [u8; 256] = compute_last_nonzero_col(&SCAN_8X32, 32);
+static last_nonzero_col_from_eob_32x8: [u8; 256] = compute_last_nonzero_col(&SCAN_32X8, 8);
+
+/// No-op: `dav1d_last_nonzero_col_from_eob` is precomputed at compile time.
+#[cold]
+pub(crate) fn dav1d_init_last_nonzero_col_from_eob_tables() {}
+
+pub(crate) static dav1d_last_nonzero_col_from_eob: [&[u8]; 19] = [
+    &last_nonzero_col_from_eob_4x4,
+    &last_nonzero_col_from_eob_8x8,
+    &last_nonzero_col_from_eob_16x16,
+    &last_nonzero_col_from_eob_32x32,
+    &last_nonzero_col_from_eob_32x32,
+    &last_nonzero_col_from_eob_4x8,
+    &last_nonzero_col_from_eob_8x4,
+    &last_nonzero_col_from_eob_8x16,
+    &last_nonzero_col_from_eob_16x8,
+    &last_nonzero_col_from_eob_16x32,
+    &last_nonzero_col_from_eob_32x16,
+    &last_nonzero_col_from_eob_32x32,
+    &last_nonzero_col_from_eob_32x32,
+    &last_nonzero_col_from_eob_4x16,
+    &last_nonzero_col_from_eob_16x4,
+    &last_nonzero_col_from_eob_8x32,
+    &last_nonzero_col_from_eob_32x8,
+    &last_nonzero_col_from_eob_16x32,
+    &last_nonzero_col_from_eob_32x16,
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scans_are_permutations_and_last_nonzero_col_is_monotonic() {
+        for tx in 0..19 {
+            let scan = dav1d_scans[tx];
+            let last_col = dav1d_last_nonzero_col_from_eob[tx];
+            assert_eq!(scan.len(), last_col.len());
+
+            let mut seen = vec![false; scan.len()];
+            for &pos in scan {
+                let idx = usize::from(pos);
+                assert!(!seen[idx]);
+                seen[idx] = true;
+            }
+            assert!(seen.into_iter().all(|v| v));
+
+            for w in last_col.windows(2) {
+                assert!(w[0] <= w[1]);
+            }
+        }
     }
 }
-#[cold]
-unsafe extern "C" fn init_internal() {
-    init_tbl(
-        core::ptr::addr_of_mut!(last_nonzero_col_from_eob_4x4).cast::<u8>(),
-        core::ptr::addr_of!(scan_4x4.0).cast::<u16>(),
-        4,
-        4,
-    );
-    init_tbl(
-        core::ptr::addr_of_mut!(last_nonzero_col_from_eob_8x8).cast::<u8>(),
-        core::ptr::addr_of!(scan_8x8.0).cast::<u16>(),
-        8,
-        8,
-    );
-    init_tbl(
-        core::ptr::addr_of_mut!(last_nonzero_col_from_eob_16x16).cast::<u8>(),
-        core::ptr::addr_of!(scan_16x16.0).cast::<u16>(),
-        16,
-        16,
-    );
-    init_tbl(
-        core::ptr::addr_of_mut!(last_nonzero_col_from_eob_32x32).cast::<u8>(),
-        core::ptr::addr_of!(scan_32x32.0).cast::<u16>(),
-        32,
-        32,
-    );
-    init_tbl(
-        core::ptr::addr_of_mut!(last_nonzero_col_from_eob_4x8).cast::<u8>(),
-        core::ptr::addr_of!(scan_4x8.0).cast::<u16>(),
-        4,
-        8,
-    );
-    init_tbl(
-        core::ptr::addr_of_mut!(last_nonzero_col_from_eob_8x4).cast::<u8>(),
-        core::ptr::addr_of!(scan_8x4.0).cast::<u16>(),
-        8,
-        4,
-    );
-    init_tbl(
-        core::ptr::addr_of_mut!(last_nonzero_col_from_eob_8x16).cast::<u8>(),
-        core::ptr::addr_of!(scan_8x16.0).cast::<u16>(),
-        8,
-        16,
-    );
-    init_tbl(
-        core::ptr::addr_of_mut!(last_nonzero_col_from_eob_16x8).cast::<u8>(),
-        core::ptr::addr_of!(scan_16x8.0).cast::<u16>(),
-        16,
-        8,
-    );
-    init_tbl(
-        core::ptr::addr_of_mut!(last_nonzero_col_from_eob_16x32).cast::<u8>(),
-        core::ptr::addr_of!(scan_16x32.0).cast::<u16>(),
-        16,
-        32,
-    );
-    init_tbl(
-        core::ptr::addr_of_mut!(last_nonzero_col_from_eob_32x16).cast::<u8>(),
-        core::ptr::addr_of!(scan_32x16.0).cast::<u16>(),
-        32,
-        16,
-    );
-    init_tbl(
-        core::ptr::addr_of_mut!(last_nonzero_col_from_eob_4x16).cast::<u8>(),
-        core::ptr::addr_of!(scan_4x16.0).cast::<u16>(),
-        4,
-        16,
-    );
-    init_tbl(
-        core::ptr::addr_of_mut!(last_nonzero_col_from_eob_16x4).cast::<u8>(),
-        core::ptr::addr_of!(scan_16x4.0).cast::<u16>(),
-        16,
-        4,
-    );
-    init_tbl(
-        core::ptr::addr_of_mut!(last_nonzero_col_from_eob_8x32).cast::<u8>(),
-        core::ptr::addr_of!(scan_8x32.0).cast::<u16>(),
-        8,
-        32,
-    );
-    init_tbl(
-        core::ptr::addr_of_mut!(last_nonzero_col_from_eob_32x8).cast::<u8>(),
-        core::ptr::addr_of!(scan_32x8.0).cast::<u16>(),
-        32,
-        8,
-    );
-}
-#[cold]
-pub unsafe extern "C" fn dav1d_init_last_nonzero_col_from_eob_tables() {
-    static INITTED: std::sync::Once = std::sync::Once::new();
-    INITTED.call_once(|| unsafe { init_internal() });
-}
-pub static mut dav1d_last_nonzero_col_from_eob: [*const u8; 19] = [
-    core::ptr::addr_of!(last_nonzero_col_from_eob_4x4).cast::<u8>() as *const u8,
-    core::ptr::addr_of!(last_nonzero_col_from_eob_8x8).cast::<u8>() as *const u8,
-    core::ptr::addr_of!(last_nonzero_col_from_eob_16x16).cast::<u8>() as *const u8,
-    core::ptr::addr_of!(last_nonzero_col_from_eob_32x32).cast::<u8>() as *const u8,
-    core::ptr::addr_of!(last_nonzero_col_from_eob_32x32).cast::<u8>() as *const u8,
-    core::ptr::addr_of!(last_nonzero_col_from_eob_4x8).cast::<u8>() as *const u8,
-    core::ptr::addr_of!(last_nonzero_col_from_eob_8x4).cast::<u8>() as *const u8,
-    core::ptr::addr_of!(last_nonzero_col_from_eob_8x16).cast::<u8>() as *const u8,
-    core::ptr::addr_of!(last_nonzero_col_from_eob_16x8).cast::<u8>() as *const u8,
-    core::ptr::addr_of!(last_nonzero_col_from_eob_16x32).cast::<u8>() as *const u8,
-    core::ptr::addr_of!(last_nonzero_col_from_eob_32x16).cast::<u8>() as *const u8,
-    core::ptr::addr_of!(last_nonzero_col_from_eob_32x32).cast::<u8>() as *const u8,
-    core::ptr::addr_of!(last_nonzero_col_from_eob_32x32).cast::<u8>() as *const u8,
-    core::ptr::addr_of!(last_nonzero_col_from_eob_4x16).cast::<u8>() as *const u8,
-    core::ptr::addr_of!(last_nonzero_col_from_eob_16x4).cast::<u8>() as *const u8,
-    core::ptr::addr_of!(last_nonzero_col_from_eob_8x32).cast::<u8>() as *const u8,
-    core::ptr::addr_of!(last_nonzero_col_from_eob_32x8).cast::<u8>() as *const u8,
-    core::ptr::addr_of!(last_nonzero_col_from_eob_16x32).cast::<u8>() as *const u8,
-    core::ptr::addr_of!(last_nonzero_col_from_eob_32x16).cast::<u8>() as *const u8,
-];

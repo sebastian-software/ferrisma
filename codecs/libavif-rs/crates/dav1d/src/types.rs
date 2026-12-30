@@ -868,8 +868,6 @@ pub union alias8 {
     pub u8_0: u8,
 }
 
-pub type dav1d_memset_pow2_fn = Option<unsafe extern "C" fn(*mut core::ffi::c_void, i32) -> ()>;
-
 // ---- src/env.h ----
 
 #[derive(Copy, Clone)]
@@ -1959,92 +1957,3 @@ pub struct thread_data {
 // ---- src/thread_task.h ----
 
 pub const TILE_ERROR: i32 = i32::MAX - 1;
-
-// ---- src/wedge.h ----
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Dav1dMasksOffsets {
-    pub wedge: [[u16; 16]; 2],
-    pub ii: [u16; 4],
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Dav1dMasks {
-    pub offsets: [[Dav1dMasksOffsets; 11]; 3],
-    pub __dav1d_align_wedge_444_32x32: [crate::platform::Align64; 0],
-    pub wedge_444_32x32: [u8; 16384],
-    pub __dav1d_align_wedge_444_32x16: [crate::platform::Align64; 0],
-    pub wedge_444_32x16: [u8; 8192],
-    pub __dav1d_align_wedge_444_32x8: [crate::platform::Align64; 0],
-    pub wedge_444_32x8: [u8; 4096],
-    pub __dav1d_align_wedge_444_16x32: [crate::platform::Align64; 0],
-    pub wedge_444_16x32: [u8; 8192],
-    pub __dav1d_align_wedge_444_16x16: [crate::platform::Align64; 0],
-    pub wedge_444_16x16: [u8; 4096],
-    pub __dav1d_align_wedge_444_16x8: [crate::platform::Align64; 0],
-    pub wedge_444_16x8: [u8; 2048],
-    pub __dav1d_align_wedge_444_8x32: [crate::platform::Align64; 0],
-    pub wedge_444_8x32: [u8; 4096],
-    pub __dav1d_align_wedge_444_8x16: [crate::platform::Align64; 0],
-    pub wedge_444_8x16: [u8; 2048],
-    pub __dav1d_align_wedge_444_8x8: [crate::platform::Align64; 0],
-    pub wedge_444_8x8: [u8; 1024],
-    pub __dav1d_align_wedge_422_16x32: [crate::platform::Align64; 0],
-    pub wedge_422_16x32: [u8; 16384],
-    pub __dav1d_align_wedge_422_16x16: [crate::platform::Align64; 0],
-    pub wedge_422_16x16: [u8; 8192],
-    pub __dav1d_align_wedge_422_16x8: [crate::platform::Align64; 0],
-    pub wedge_422_16x8: [u8; 4096],
-    pub __dav1d_align_wedge_422_8x32: [crate::platform::Align64; 0],
-    pub wedge_422_8x32: [u8; 8192],
-    pub __dav1d_align_wedge_422_8x16: [crate::platform::Align64; 0],
-    pub wedge_422_8x16: [u8; 4096],
-    pub __dav1d_align_wedge_422_8x8: [crate::platform::Align64; 0],
-    pub wedge_422_8x8: [u8; 2048],
-    pub __dav1d_align_wedge_422_4x32: [crate::platform::Align64; 0],
-    pub wedge_422_4x32: [u8; 4096],
-    pub __dav1d_align_wedge_422_4x16: [crate::platform::Align64; 0],
-    pub wedge_422_4x16: [u8; 2048],
-    pub __dav1d_align_wedge_422_4x8: [crate::platform::Align64; 0],
-    pub wedge_422_4x8: [u8; 1024],
-    pub __dav1d_align_wedge_420_16x16: [crate::platform::Align64; 0],
-    pub wedge_420_16x16: [u8; 8192],
-    pub __dav1d_align_wedge_420_16x8: [crate::platform::Align64; 0],
-    pub wedge_420_16x8: [u8; 4096],
-    pub __dav1d_align_wedge_420_16x4: [crate::platform::Align64; 0],
-    pub wedge_420_16x4: [u8; 2048],
-    pub __dav1d_align_wedge_420_8x16: [crate::platform::Align64; 0],
-    pub wedge_420_8x16: [u8; 4096],
-    pub __dav1d_align_wedge_420_8x8: [crate::platform::Align64; 0],
-    pub wedge_420_8x8: [u8; 2048],
-    pub __dav1d_align_wedge_420_8x4: [crate::platform::Align64; 0],
-    pub wedge_420_8x4: [u8; 1024],
-    pub __dav1d_align_wedge_420_4x16: [crate::platform::Align64; 0],
-    pub wedge_420_4x16: [u8; 2048],
-    pub __dav1d_align_wedge_420_4x8: [crate::platform::Align64; 0],
-    pub wedge_420_4x8: [u8; 1024],
-    pub __dav1d_align_wedge_420_4x4: [crate::platform::Align64; 0],
-    pub wedge_420_4x4: [u8; 512],
-    pub __dav1d_align_ii_dc: [crate::platform::Align64; 0],
-    pub ii_dc: [u8; 1024],
-    pub __dav1d_align_ii_nondc_32x32: [crate::platform::Align64; 0],
-    pub ii_nondc_32x32: [u8; 3072],
-    pub __dav1d_align_ii_nondc_16x32: [crate::platform::Align64; 0],
-    pub ii_nondc_16x32: [u8; 1536],
-    pub __dav1d_align_ii_nondc_16x16: [crate::platform::Align64; 0],
-    pub ii_nondc_16x16: [u8; 768],
-    pub __dav1d_align_ii_nondc_8x32: [crate::platform::Align64; 0],
-    pub ii_nondc_8x32: [u8; 768],
-    pub __dav1d_align_ii_nondc_8x16: [crate::platform::Align64; 0],
-    pub ii_nondc_8x16: [u8; 384],
-    pub __dav1d_align_ii_nondc_8x8: [crate::platform::Align64; 0],
-    pub ii_nondc_8x8: [u8; 192],
-    pub __dav1d_align_ii_nondc_4x16: [crate::platform::Align64; 0],
-    pub ii_nondc_4x16: [u8; 192],
-    pub __dav1d_align_ii_nondc_4x8: [crate::platform::Align32; 0],
-    pub ii_nondc_4x8: [u8; 96],
-    pub __dav1d_align_ii_nondc_4x4: [crate::platform::Align16; 0],
-    pub ii_nondc_4x4: [u8; 48],
-}

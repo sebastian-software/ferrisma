@@ -26,7 +26,8 @@
  */
 
 // Ported from upstream/dav1d/src/dequant_tables.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+
+#![forbid(unsafe_code)]
 
 pub static dav1d_dq_tbl: [[[u16; 2]; 256]; 3] = [
     [

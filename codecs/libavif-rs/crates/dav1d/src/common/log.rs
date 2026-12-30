@@ -26,19 +26,16 @@
 
 // Ported from upstream/dav1d/src/log.c.
 
+#![forbid(unsafe_code)]
+
 use core::fmt::Arguments;
 
-use crate::types::Dav1dContext;
+use crate::decoder::Logger;
 
 /// Gives a message to the logger of the settings.
-///
-/// # Safety
-///
-/// The context must be valid.
 #[cold]
-pub(crate) unsafe fn log(c: *const Dav1dContext, message: Arguments) {
-    // SAFETY: the caller guarantees it, and the logger never changes.
-    if let Some(logger) = unsafe { &(*c).logger } {
+pub(crate) fn log(logger: Option<&Logger>, message: Arguments) {
+    if let Some(logger) = logger {
         logger(&message.to_string());
     }
 }

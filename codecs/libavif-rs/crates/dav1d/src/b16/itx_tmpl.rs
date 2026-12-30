@@ -153,8 +153,7 @@ unsafe extern "C" fn inv_txfm_add_c(
     {
         last_nonzero_col = eob >> (*t_dim).lw as i32 + 2;
     } else {
-        last_nonzero_col =
-            *(dav1d_last_nonzero_col_from_eob[tx as usize]).offset(eob as isize) as i32;
+        last_nonzero_col = dav1d_last_nonzero_col_from_eob[tx as usize][eob as usize] as i32;
     }
     if !(last_nonzero_col < sh) as i32 as core::ffi::c_long != 0 {
         crate::platform::assertion(

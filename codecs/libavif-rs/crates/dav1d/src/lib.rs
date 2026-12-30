@@ -73,6 +73,8 @@ pub(crate) mod simd;
 // on `debug_assertions`; architecture-specific SIMD dispatch is gated on
 // `target_arch`.
 mod decoder;
+#[cfg(feature = "port-test-bridges")]
+mod port_test_bridges;
 pub(crate) mod types;
 pub(crate) mod common {
     pub(crate) mod cdf;
@@ -146,3 +148,40 @@ pub use types::{
     Dav1dContentLightLevel as ContentLightLevel, Dav1dFrameHeader as FrameHeader,
     Dav1dMasteringDisplay as MasteringDisplay, Dav1dSequenceHeader as SequenceHeader,
 };
+
+#[cfg(test)]
+mod pal_uninit_tests {
+    use core::mem::MaybeUninit;
+
+    #[test]
+    fn pal_idx_finish_writes_exact_bytes_to_uninit_dst_for_all_shapes() {
+        for bw in [4usize, 8, 16, 32, 64] {
+            for bh in [4usize, 8, 16, 32, 64] {
+                for w in (4..=bw).step_by(4) {
+                    for h in (4..=bh).step_by(4) {
+                        let dst_bw = bw / 2;
+                        let dst_len = dst_bw * bh;
+                        let buf_len = (bw * h).max(dst_len);
+                        let mut src = vec![0xAAu8; buf_len];
+                        for y in 0..h {
+                            for x in 0..w {
+                                src[y * bw + x] = ((y * 7 + x * 3 + 2) & 7) as u8;
+                            }
+                        }
+
+                        let mut dst = vec![MaybeUninit::uninit(); dst_len];
+                        crate::common::pal::pal_idx_finish(&mut dst, &src[..bw * h], bw, bh, w, h);
+
+                        let mut in_place = src.clone();
+                        crate::common::pal::pal_idx_finish_in_place(&mut in_place, bw, bh, w, h);
+
+                        // SAFETY: `pal_idx_finish` initializes every byte of `dst[..dst_len]`.
+                        let initialized: Vec<u8> =
+                            dst.iter().map(|b| unsafe { b.assume_init() }).collect();
+                        assert_eq!(initialized, in_place[..dst_len]);
+                    }
+                }
+            }
+        }
+    }
+}

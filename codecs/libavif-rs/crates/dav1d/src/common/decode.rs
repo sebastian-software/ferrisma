@@ -60,15 +60,16 @@ use crate::common::cdf::{
     dav1d_cdf_thread_alloc, dav1d_cdf_thread_copy, dav1d_cdf_thread_init_static,
     dav1d_cdf_thread_ref, dav1d_cdf_thread_unref, dav1d_cdf_thread_update,
 };
-use crate::common::ctx::dav1d_memset_pow2;
+use crate::common::ctx::memset_pow2;
 use crate::common::data::dav1d_data_unref;
 use crate::common::dequant_tables::dav1d_dq_tbl;
-use crate::common::intra_edge::dav1d_intra_edge_tree;
+use crate::common::intra_edge::{EdgeNodes, INTRA_EDGE_NODES};
 use crate::common::lf_mask::{
     dav1d_calc_eih, dav1d_calc_lf_values, dav1d_create_lf_mask_inter, dav1d_create_lf_mask_intra,
 };
 use crate::common::log::log;
 use crate::common::msac::{dav1d_msac_decode_subexp, dav1d_msac_init};
+use crate::common::pal::{pal_idx_finish, pal_idx_finish_in_place};
 use crate::common::picture::{
     dav1d_picture_alloc_copy, dav1d_picture_get_event_flags, dav1d_picture_ref,
     dav1d_picture_unref, dav1d_thread_picture_alloc, dav1d_thread_picture_ref,
@@ -1128,15 +1129,23 @@ unsafe extern "C" fn read_tx_tree(
         }
         (*t).by -= txsh;
     } else {
-        (dav1d_memset_pow2[(*t_dim).lw as usize]).expect("non-null function pointer")(
-            &raw mut *((*(*t).a).tx).as_mut_ptr().offset(bx4 as isize) as *mut i8
-                as *mut core::ffi::c_void,
-            if is_split != 0 { TX_4X4 as i32 } else { txw },
+        memset_pow2(
+            &mut (&mut (*(*t).a).tx)[bx4 as usize..],
+            (*t_dim).lw as usize,
+            if is_split != 0 {
+                TX_4X4 as i8
+            } else {
+                txw as i8
+            },
         );
-        (dav1d_memset_pow2[(*t_dim).lh as usize]).expect("non-null function pointer")(
-            &raw mut *((*t).l.tx).as_mut_ptr().offset(by4 as isize) as *mut i8
-                as *mut core::ffi::c_void,
-            if is_split != 0 { TX_4X4 as i32 } else { txh },
+        memset_pow2(
+            &mut (&mut (*t).l.tx)[by4 as usize..],
+            (*t_dim).lh as usize,
+            if is_split != 0 {
+                TX_4X4 as i8
+            } else {
+                txh as i8
+            },
         );
     };
 }
@@ -1567,16 +1576,15 @@ unsafe extern "C" fn derive_warpmv(
         }
     }
     if dav1d_find_affine_int(
-        pts.as_mut_ptr() as *const [[i32; 2]; 2],
-        ret,
+        &pts[..ret as usize],
         bw4,
         bh4,
-        mv as mv,
-        wmp,
+        mv.c2rust_unnamed,
+        &mut *wmp,
         (*t).bx,
         (*t).by,
     ) == 0
-        && dav1d_get_shear_params(wmp) == 0
+        && dav1d_get_shear_params(&mut *wmp) == 0
     {
         (*wmp).type_0 = DAV1D_WM_TYPE_AFFINE;
     } else {
@@ -1910,14 +1918,33 @@ unsafe extern "C" fn read_pal_indices(
         }
         i += 1;
     }
-    ((*(*t).c).pal_dsp.pal_idx_finish).expect("non-null function pointer")(
-        pal_idx,
-        pal_tmp,
-        bw4 * 4,
-        bh4 * 4,
-        w4 * 4,
-        h4 * 4,
-    );
+    let bw = (bw4 * 4) as usize;
+    let bh = (bh4 * 4) as usize;
+    let w = (w4 * 4) as usize;
+    let h = (h4 * 4) as usize;
+    if core::ptr::eq(pal_idx, pal_tmp) {
+        // Use `pal_tmp` (not the earlier caller-derived `pal_idx`) so the
+        // in-place borrow stays valid under Stacked and Tree Borrows.
+        pal_idx_finish_in_place(
+            core::slice::from_raw_parts_mut(pal_tmp, (bw * h).max((bw / 2) * bh)),
+            bw,
+            bh,
+            w,
+            h,
+        );
+    } else {
+        pal_idx_finish(
+            core::slice::from_raw_parts_mut(
+                pal_idx.cast::<core::mem::MaybeUninit<u8>>(),
+                (bw / 2) * bh,
+            ),
+            core::slice::from_raw_parts(pal_tmp, bw * h),
+            bw,
+            bh,
+            w,
+            h,
+        );
+    }
 }
 unsafe extern "C" fn read_vartx_tree(
     t: *mut Dav1dTaskContext,
@@ -1939,30 +1966,30 @@ unsafe extern "C" fn read_vartx_tree(
         (*b).uvtx = TX_4X4 as i32 as u8;
         (*b).c2rust_unnamed.c2rust_unnamed_0.max_ytx = (*b).uvtx;
         if (*(*f).frame_hdr).txfm_mode as u32 == DAV1D_TX_SWITCHABLE as i32 as u32 {
-            (dav1d_memset_pow2[*b_dim.offset(2) as usize]).expect("non-null function pointer")(
-                &raw mut *((*(*t).a).tx).as_mut_ptr().offset(bx4 as isize) as *mut i8
-                    as *mut core::ffi::c_void,
-                TX_4X4 as i32,
+            memset_pow2(
+                &mut (&mut (*(*t).a).tx)[bx4 as usize..],
+                *b_dim.offset(2) as usize,
+                TX_4X4 as i8,
             );
-            (dav1d_memset_pow2[*b_dim.offset(3) as usize]).expect("non-null function pointer")(
-                &raw mut *((*t).l.tx).as_mut_ptr().offset(by4 as isize) as *mut i8
-                    as *mut core::ffi::c_void,
-                TX_4X4 as i32,
+            memset_pow2(
+                &mut (&mut (*t).l.tx)[by4 as usize..],
+                *b_dim.offset(3) as usize,
+                TX_4X4 as i8,
             );
         }
     } else if (*(*f).frame_hdr).txfm_mode as u32 != DAV1D_TX_SWITCHABLE as i32 as u32
         || (*b).skip as i32 != 0
     {
         if (*(*f).frame_hdr).txfm_mode as u32 == DAV1D_TX_SWITCHABLE as i32 as u32 {
-            (dav1d_memset_pow2[*b_dim.offset(2) as usize]).expect("non-null function pointer")(
-                &raw mut *((*(*t).a).tx).as_mut_ptr().offset(bx4 as isize) as *mut i8
-                    as *mut core::ffi::c_void,
-                *b_dim.offset((2 + 0) as isize) as i32,
+            memset_pow2(
+                &mut (&mut (*(*t).a).tx)[bx4 as usize..],
+                *b_dim.offset(2) as usize,
+                *b_dim.offset((2 + 0) as isize) as i8,
             );
-            (dav1d_memset_pow2[*b_dim.offset(3) as usize]).expect("non-null function pointer")(
-                &raw mut *((*t).l.tx).as_mut_ptr().offset(by4 as isize) as *mut i8
-                    as *mut core::ffi::c_void,
-                *b_dim.offset((2 + 1) as isize) as i32,
+            memset_pow2(
+                &mut (&mut (*t).l.tx)[by4 as usize..],
+                *b_dim.offset(3) as usize,
+                *b_dim.offset((2 + 1) as isize) as i8,
             );
         }
         (*b).uvtx = dav1d_max_txfm_size_for_bs[bs as usize][(*f).cur.p.layout as usize];
@@ -3692,15 +3719,15 @@ unsafe extern "C" fn decode_b(
         }
         if has_chroma != 0 {
             let uv_mode_0: u8 = (*b).c2rust_unnamed.c2rust_unnamed.uv_mode;
-            (dav1d_memset_pow2[ulog2(cbw4 as u32) as usize]).expect("non-null function pointer")(
-                &raw mut *((*(*t).a).uvmode).as_mut_ptr().offset(cbx4 as isize) as *mut u8
-                    as *mut core::ffi::c_void,
-                uv_mode_0 as i32,
+            memset_pow2(
+                &mut (&mut (*(*t).a).uvmode)[cbx4 as usize..],
+                ulog2(cbw4 as u32) as usize,
+                uv_mode_0,
             );
-            (dav1d_memset_pow2[ulog2(cbh4 as u32) as usize]).expect("non-null function pointer")(
-                &raw mut *((*t).l.uvmode).as_mut_ptr().offset(cby4 as isize) as *mut u8
-                    as *mut core::ffi::c_void,
-                uv_mode_0 as i32,
+            memset_pow2(
+                &mut (&mut (*t).l.uvmode)[cby4 as usize..],
+                ulog2(cbh4 as u32) as usize,
+                uv_mode_0,
             );
             if (*b).c2rust_unnamed.c2rust_unnamed.pal_sz[1] != 0 {
                 ((*f).bd_fn.copy_pal_block_uv).expect("non-null function pointer")(
@@ -4170,15 +4197,15 @@ unsafe extern "C" fn decode_b(
             edge_2 = &raw mut (*t).l;
         }
         if has_chroma != 0 {
-            (dav1d_memset_pow2[ulog2(cbw4 as u32) as usize]).expect("non-null function pointer")(
-                &raw mut *((*(*t).a).uvmode).as_mut_ptr().offset(cbx4 as isize) as *mut u8
-                    as *mut core::ffi::c_void,
-                DC_PRED as i32,
+            memset_pow2(
+                &mut (&mut (*(*t).a).uvmode)[cbx4 as usize..],
+                ulog2(cbw4 as u32) as usize,
+                DC_PRED as u8,
             );
-            (dav1d_memset_pow2[ulog2(cbh4 as u32) as usize]).expect("non-null function pointer")(
-                &raw mut *((*t).l.uvmode).as_mut_ptr().offset(cby4 as isize) as *mut u8
-                    as *mut core::ffi::c_void,
-                DC_PRED as i32,
+            memset_pow2(
+                &mut (&mut (*t).l.uvmode)[cby4 as usize..],
+                ulog2(cbh4 as u32) as usize,
+                DC_PRED as u8,
             );
         }
     } else {
@@ -6169,15 +6196,15 @@ unsafe extern "C" fn decode_b(
             edge_3 = &raw mut (*t).l;
         }
         if has_chroma != 0 {
-            (dav1d_memset_pow2[ulog2(cbw4 as u32) as usize]).expect("non-null function pointer")(
-                &raw mut *((*(*t).a).uvmode).as_mut_ptr().offset(cbx4 as isize) as *mut u8
-                    as *mut core::ffi::c_void,
-                DC_PRED as i32,
+            memset_pow2(
+                &mut (&mut (*(*t).a).uvmode)[cbx4 as usize..],
+                ulog2(cbw4 as u32) as usize,
+                DC_PRED as u8,
             );
-            (dav1d_memset_pow2[ulog2(cbh4 as u32) as usize]).expect("non-null function pointer")(
-                &raw mut *((*t).l.uvmode).as_mut_ptr().offset(cby4 as isize) as *mut u8
-                    as *mut core::ffi::c_void,
-                DC_PRED as i32,
+            memset_pow2(
+                &mut (&mut (*t).l.uvmode)[cby4 as usize..],
+                ulog2(cbh4 as u32) as usize,
+                DC_PRED as u8,
             );
         }
     }
@@ -7512,7 +7539,15 @@ pub unsafe extern "C" fn dav1d_decode_tile_sbrow(t: *mut Dav1dTaskContext) -> i3
             }
             p += 1;
         }
-        if decode_sb(t, root_bl, dav1d_intra_edge_tree[root_bl as usize]) != 0 {
+        let root_node = core::ptr::addr_of!(INTRA_EDGE_NODES.0)
+            .cast::<u8>()
+            .add(if root_bl == BL_128X128 {
+                core::mem::offset_of!(EdgeNodes, branch_sb128)
+            } else {
+                core::mem::offset_of!(EdgeNodes, branch_sb64)
+            })
+            .cast::<EdgeNode>();
+        if decode_sb(t, root_bl, root_node) != 0 {
             return 1;
         }
         if (*t).bx & 16 != 0 || (*(*f).seq_hdr).sb128 as i32 != 0 {
@@ -8175,15 +8210,18 @@ pub unsafe extern "C" fn dav1d_decode_frame_init(f: *mut Dav1dFrameContext) -> i
                                                                                                     (*f).qm[i as usize][0] = dav1d_qm_tbl[(*(*f)
                                                                                                         .frame_hdr)
                                                                                                         .quant
-                                                                                                        .qm_y as usize][0][i as usize];
+                                                                                                        .qm_y as usize][0][i as usize]
+                                                                                                        .map_or(core::ptr::null(), <[u8]>::as_ptr);
                                                                                                     (*f).qm[i as usize][1] = dav1d_qm_tbl[(*(*f)
                                                                                                         .frame_hdr)
                                                                                                         .quant
-                                                                                                        .qm_u as usize][1][i as usize];
+                                                                                                        .qm_u as usize][1][i as usize]
+                                                                                                        .map_or(core::ptr::null(), <[u8]>::as_ptr);
                                                                                                     (*f).qm[i as usize][2] = dav1d_qm_tbl[(*(*f)
                                                                                                         .frame_hdr)
                                                                                                         .quant
-                                                                                                        .qm_v as usize][1][i as usize];
+                                                                                                        .qm_v as usize][1][i as usize]
+                                                                                                        .map_or(core::ptr::null(), <[u8]>::as_ptr);
                                                                                                     i += 1;
                                                                                                 }
                                                                                             } else {
@@ -8645,7 +8683,7 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
             }
             _ => {
                 log(
-                    c,
+                    (*c).logger.as_ref(),
                     format_args!(
                         "Compiled without support for {}-bit decoding\n",
                         8 + 2 * (*(*f).seq_hdr).hbd as i32,
@@ -8767,9 +8805,7 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                                         > DAV1D_WM_TYPE_TRANSLATION as i32 as u32
                                         && (*(*f).frame_hdr).force_integer_mv == 0
                                         && dav1d_get_shear_params(
-                                            &raw mut *((*(*f).frame_hdr).gmv)
-                                                .as_mut_ptr()
-                                                .offset(i as isize),
+                                            &mut (*(*f).frame_hdr).gmv[i as usize],
                                         ) == 0
                                         && (*f).svc[i as usize][0].scale == 0)
                                         as i32 as u8;

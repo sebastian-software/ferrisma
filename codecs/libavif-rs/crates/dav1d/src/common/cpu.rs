@@ -27,37 +27,35 @@
 
 // Ported from upstream/dav1d/src/cpu.c.
 
+#![forbid(unsafe_code)]
+
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use crate::common::log::log;
-use crate::types::Dav1dContext;
+use crate::decoder::Logger;
 
-#[cfg_attr(feature = "port-test-bridges", no_mangle)]
 pub(crate) static dav1d_cpu_flags: AtomicU32 = AtomicU32::new(0);
 
-#[cfg_attr(feature = "port-test-bridges", no_mangle)]
 pub(crate) static dav1d_cpu_flags_mask: AtomicU32 = AtomicU32::new(!0);
 
-#[cfg_attr(feature = "port-test-bridges", no_mangle)]
 #[cold]
-pub(crate) extern "C" fn dav1d_init_cpu() {
+pub(crate) fn dav1d_init_cpu() {
     dav1d_cpu_flags.store(crate::simd::cpu::dav1d_get_cpu_flags_native(), Relaxed);
     // dav1d-dispatch
 }
 
 /// Restricts the SIMD instructions of all decoders that open afterwards to those of the original
 /// with the same mask. With 0, there are none.
-#[cfg_attr(feature = "port-test-bridges", no_mangle)]
 #[cold]
 pub extern "C" fn dav1d_set_cpu_flags_mask(mask: u32) {
     dav1d_cpu_flags_mask.store(mask, Relaxed);
 }
 
 #[cold]
-pub(crate) unsafe fn dav1d_num_logical_processors(c: *mut Dav1dContext) -> i32 {
+pub(crate) fn dav1d_num_logical_processors(logger: Option<&Logger>) -> i32 {
     crate::platform::logical_processors().unwrap_or_else(|| {
         log(
-            c,
+            logger,
             format_args!("Unable to detect thread count, defaulting to single-threaded mode\n"),
         );
         1

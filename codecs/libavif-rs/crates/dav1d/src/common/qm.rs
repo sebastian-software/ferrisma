@@ -26,7 +26,8 @@
  */
 
 // Ported from upstream/dav1d/src/qm.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+
+#![forbid(unsafe_code)]
 
 use crate::types::*;
 
@@ -6126,53 +6127,54 @@ static qm_tbl_32x32: [[[u8; 1024]; 2]; 15] = [
         ],
     ],
 ];
-pub static mut dav1d_qm_tbl: [[[*const u8; 19]; 2]; 16] = [[[0 as *const u8; 19]; 2]; 16];
-#[cold]
-pub unsafe extern "C" fn dav1d_init_qm_tables() {
-    let mut i: i32 = 0;
+pub(crate) static dav1d_qm_tbl: [[[Option<&'static [u8]>; 19]; 2]; 16] = {
+    let mut tbl: [[[Option<&'static [u8]>; 19]; 2]; 16] = [[[None; 19]; 2]; 16];
+    let mut i = 0;
     while i < 15 {
-        let mut j: i32 = 0;
+        let mut j = 0;
         while j < 2 {
-            dav1d_qm_tbl[i as usize][j as usize][RTX_4X8 as i32 as usize] =
-                (qm_tbl_8x4[i as usize][j as usize]).as_ptr();
-            dav1d_qm_tbl[i as usize][j as usize][RTX_8X4 as i32 as usize] =
-                (qm_tbl_4x8[i as usize][j as usize]).as_ptr();
-            dav1d_qm_tbl[i as usize][j as usize][RTX_4X16 as i32 as usize] =
-                (qm_tbl_16x4[i as usize][j as usize]).as_ptr();
-            dav1d_qm_tbl[i as usize][j as usize][RTX_16X4 as i32 as usize] =
-                (qm_tbl_4x16[i as usize][j as usize]).as_ptr();
-            dav1d_qm_tbl[i as usize][j as usize][RTX_8X16 as i32 as usize] =
-                (qm_tbl_16x8[i as usize][j as usize]).as_ptr();
-            dav1d_qm_tbl[i as usize][j as usize][RTX_16X8 as i32 as usize] =
-                (qm_tbl_8x16[i as usize][j as usize]).as_ptr();
-            dav1d_qm_tbl[i as usize][j as usize][RTX_8X32 as i32 as usize] =
-                (qm_tbl_32x8[i as usize][j as usize]).as_ptr();
-            dav1d_qm_tbl[i as usize][j as usize][RTX_32X8 as i32 as usize] =
-                (qm_tbl_8x32[i as usize][j as usize]).as_ptr();
-            dav1d_qm_tbl[i as usize][j as usize][RTX_16X32 as i32 as usize] =
-                (qm_tbl_32x16[i as usize][j as usize]).as_ptr();
-            dav1d_qm_tbl[i as usize][j as usize][RTX_32X16 as i32 as usize] =
-                (qm_tbl_16x32[i as usize][j as usize]).as_ptr();
-            dav1d_qm_tbl[i as usize][j as usize][TX_4X4 as i32 as usize] =
-                (qm_tbl_4x4[i as usize][j as usize]).as_ptr();
-            dav1d_qm_tbl[i as usize][j as usize][TX_8X8 as i32 as usize] =
-                (qm_tbl_8x8[i as usize][j as usize]).as_ptr();
-            dav1d_qm_tbl[i as usize][j as usize][TX_16X16 as i32 as usize] =
-                (qm_tbl_16x16[i as usize][j as usize]).as_ptr();
-            dav1d_qm_tbl[i as usize][j as usize][TX_32X32 as i32 as usize] =
-                (qm_tbl_32x32[i as usize][j as usize]).as_ptr();
-            dav1d_qm_tbl[i as usize][j as usize][TX_64X64 as i32 as usize] =
-                dav1d_qm_tbl[i as usize][j as usize][TX_32X32 as i32 as usize];
-            dav1d_qm_tbl[i as usize][j as usize][RTX_64X32 as i32 as usize] =
-                dav1d_qm_tbl[i as usize][j as usize][TX_32X32 as i32 as usize];
-            dav1d_qm_tbl[i as usize][j as usize][RTX_64X16 as i32 as usize] =
-                dav1d_qm_tbl[i as usize][j as usize][RTX_32X16 as i32 as usize];
-            dav1d_qm_tbl[i as usize][j as usize][RTX_32X64 as i32 as usize] =
-                dav1d_qm_tbl[i as usize][j as usize][TX_32X32 as i32 as usize];
-            dav1d_qm_tbl[i as usize][j as usize][RTX_16X64 as i32 as usize] =
-                dav1d_qm_tbl[i as usize][j as usize][RTX_16X32 as i32 as usize];
+            tbl[i][j][RTX_4X8 as usize] = Some(&qm_tbl_8x4[i][j]);
+            tbl[i][j][RTX_8X4 as usize] = Some(&qm_tbl_4x8[i][j]);
+            tbl[i][j][RTX_4X16 as usize] = Some(&qm_tbl_16x4[i][j]);
+            tbl[i][j][RTX_16X4 as usize] = Some(&qm_tbl_4x16[i][j]);
+            tbl[i][j][RTX_8X16 as usize] = Some(&qm_tbl_16x8[i][j]);
+            tbl[i][j][RTX_16X8 as usize] = Some(&qm_tbl_8x16[i][j]);
+            tbl[i][j][RTX_8X32 as usize] = Some(&qm_tbl_32x8[i][j]);
+            tbl[i][j][RTX_32X8 as usize] = Some(&qm_tbl_8x32[i][j]);
+            tbl[i][j][RTX_16X32 as usize] = Some(&qm_tbl_32x16[i][j]);
+            tbl[i][j][RTX_32X16 as usize] = Some(&qm_tbl_16x32[i][j]);
+            tbl[i][j][TX_4X4 as usize] = Some(&qm_tbl_4x4[i][j]);
+            tbl[i][j][TX_8X8 as usize] = Some(&qm_tbl_8x8[i][j]);
+            tbl[i][j][TX_16X16 as usize] = Some(&qm_tbl_16x16[i][j]);
+            tbl[i][j][TX_32X32 as usize] = Some(&qm_tbl_32x32[i][j]);
+            tbl[i][j][TX_64X64 as usize] = tbl[i][j][TX_32X32 as usize];
+            tbl[i][j][RTX_64X32 as usize] = tbl[i][j][TX_32X32 as usize];
+            tbl[i][j][RTX_64X16 as usize] = tbl[i][j][RTX_32X16 as usize];
+            tbl[i][j][RTX_32X64 as usize] = tbl[i][j][TX_32X32 as usize];
+            tbl[i][j][RTX_16X64 as usize] = tbl[i][j][RTX_16X32 as usize];
             j += 1;
         }
         i += 1;
+    }
+    tbl
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qm_table_populates_levels_0_to_14_and_leaves_15_flat() {
+        for level in dav1d_qm_tbl.iter().take(15) {
+            for plane in level {
+                assert!(plane.iter().all(Option::is_some));
+                assert_eq!(plane[TX_64X64 as usize], plane[TX_32X32 as usize]);
+                assert_eq!(plane[RTX_64X16 as usize], plane[RTX_32X16 as usize]);
+                assert_eq!(plane[RTX_16X64 as usize], plane[RTX_16X32 as usize]);
+            }
+        }
+        for plane in &dav1d_qm_tbl[15] {
+            assert!(plane.iter().all(Option::is_none));
+        }
     }
 }

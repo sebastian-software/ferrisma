@@ -26,7 +26,8 @@
  */
 
 // Ported from upstream/dav1d/src/tables.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+
+#![forbid(unsafe_code)]
 
 use crate::types::*;
 
@@ -196,7 +197,6 @@ pub static dav1d_block_sizes: [[[u8; 2]; 10]; 5] = [
         [0; 2],
     ],
 ];
-#[cfg_attr(feature = "port-test-bridges", no_mangle)]
 pub static dav1d_block_dimensions: [[u8; 4]; 22] = [
     [32, 32, 5, 5],
     [32, 16, 5, 4],
@@ -221,7 +221,6 @@ pub static dav1d_block_dimensions: [[u8; 4]; 22] = [
     [1, 2, 0, 1],
     [1, 1, 0, 0],
 ];
-#[cfg_attr(feature = "port-test-bridges", no_mangle)]
 pub static dav1d_txfm_dimensions: [TxfmInfo; 19] = [
     {
         let init = TxfmInfo {
@@ -713,7 +712,6 @@ pub static dav1d_skip_ctx: [[u8; 5]; 5] = [
     [2, 4, 4, 4, 5],
     [3, 5, 5, 5, 6],
 ];
-#[cfg_attr(feature = "port-test-bridges", no_mangle)]
 pub static dav1d_tx_type_class: [u8; 17] = [
     TX_CLASS_2D as i32 as u8,
     TX_CLASS_2D as i32 as u8,
@@ -797,7 +795,6 @@ pub static dav1d_cdef_directions: [[i8; 2]; 12] = [
     [(-1 * 12 + 1) as i8, (-2 * 12 + 2) as i8],
     [(0 * 12 + 1) as i8, (-1 * 12 + 2) as i8],
 ];
-#[cfg_attr(feature = "port-test-bridges", no_mangle)]
 pub static dav1d_sgr_params: crate::platform::Aligned4<[[u16; 2]; 16]> =
     crate::platform::Aligned4([
         [140, 3236],

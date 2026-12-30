@@ -131,9 +131,9 @@ mod tests {
             dav1d_itx_dsp_init_8bpc(&mut c, 8);
             c.itxfm_add.map(|row| row.map(|f| f.map(|f| f as usize)))
         };
-        unsafe { dav1d_init_cpu() };
+        dav1d_init_cpu();
         let (simd, scalar) = (table(mask), table(0));
-        unsafe { dav1d_set_cpu_flags_mask(!0) };
+        dav1d_set_cpu_flags_mask(!0);
         (0..19)
             .flat_map(|tx| (0..17).map(move |ty| (tx, ty)))
             .filter(|&(tx, ty)| simd[tx][ty] != scalar[tx][ty])
@@ -194,9 +194,9 @@ mod tests {
             dav1d_itx_dsp_init_16bpc(&mut c, bpc);
             c.itxfm_add.map(|row| row.map(|f| f.map(|f| f as usize)))
         };
-        unsafe { dav1d_init_cpu() };
+        dav1d_init_cpu();
         let (simd, scalar) = (table(mask), table(0));
-        unsafe { dav1d_set_cpu_flags_mask(!0) };
+        dav1d_set_cpu_flags_mask(!0);
         (0..19)
             .flat_map(|tx| (0..17).map(move |ty| (tx, ty)))
             .filter(|&(tx, ty)| simd[tx][ty] != scalar[tx][ty])
