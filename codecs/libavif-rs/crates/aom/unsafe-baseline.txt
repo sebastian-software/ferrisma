@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 14805 304507
+lines 16625 301635
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -145,7 +145,7 @@ module libaom/av1/encoder/encoder_alloc.rs 9 9
 module libaom/av1/encoder/encoder_utils.rs 30 30
 module libaom/av1/encoder/encodetxb.rs 17 17
 module libaom/av1/encoder/ethread.rs 108 108
-module libaom/av1/encoder/extend.rs 3 3
+module libaom/av1/encoder/extend.rs 2 0
 module libaom/av1/encoder/firstpass.rs 45 45
 module libaom/av1/encoder/global_motion.rs 14 14
 module libaom/av1/encoder/global_motion_facade.rs 13 13
@@ -169,9 +169,9 @@ module libaom/av1/encoder/palette.rs 29 29
 module libaom/av1/encoder/partition_search.rs 61 61
 module libaom/av1/encoder/partition_strategy.rs 29 29
 module libaom/av1/encoder/pass2_strategy.rs 82 82
-module libaom/av1/encoder/pickcdef.rs 21 21
-module libaom/av1/encoder/picklpf.rs 5 5
-module libaom/av1/encoder/pickrst.rs 49 49
+module libaom/av1/encoder/pickcdef.rs 12 0
+module libaom/av1/encoder/picklpf.rs 4 0
+module libaom/av1/encoder/pickrst.rs 19 0
 module libaom/av1/encoder/random.rs 2 2
 module libaom/av1/encoder/ratectrl.rs 83 83
 module libaom/av1/encoder/rc_utils.rs 3 3
@@ -181,7 +181,7 @@ module libaom/av1/encoder/rdopt_utils.rs 17 17
 module libaom/av1/encoder/reconinter_enc.rs 28 28
 module libaom/av1/encoder/segmentation.rs 5 5
 module libaom/av1/encoder/speed_features.rs 30 30
-module libaom/av1/encoder/superres_scale.rs 13 13
+module libaom/av1/encoder/superres_scale.rs 7 0
 module libaom/av1/encoder/svc_layercontext.rs 20 20
 module libaom/av1/encoder/temporal_filter.rs 33 33
 module libaom/av1/encoder/tokenize.rs 11 11
