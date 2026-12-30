@@ -10,14 +10,16 @@
  */
 
 // Ported from upstream/aom/av1/encoder/tpl_model.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+
+use ::core::ffi::c_void;
+use ::core::mem::MaybeUninit;
+use ::core::ptr;
 
 use crate::aom::aom_codec::aom_internal_error;
-use crate::aom_dsp::aom_dsp_common::clamp;
 use crate::aom_dsp::aom_dsp_rtcd::{aom_highbd_subtract_block, aom_subtract_block};
 use crate::aom_dsp::avg::aom_satd_c;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_memalign};
-use crate::aom_ports::bitops::get_msb;
+use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 use crate::aom_scale::generic::yv12config::aom_alloc_frame_buffer;
 use crate::aom_scale::generic::yv12extend::aom_extend_frame_borders_c;
 use crate::av1::common::av1_common_int::{av1_num_planes, set_mi_row_col, set_plane_n4};
@@ -77,9 +79,7 @@ use crate::av1::encoder::reconinter_enc::av1_enc_build_one_inter_predictor;
 use crate::av1::encoder::temporal_filter::av1_tf_info_get_filtered_buf;
 use crate::av1::encoder::types::*;
 use crate::platform::c_assert;
-use crate::platform::libm::{exp, fmax, log, log2, pow, qsort, sqrt};
 use crate::types::*;
-use libc::{abs, memcpy, memset};
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -87,14 +87,621 @@ pub struct center_mv_t {
     pub mv: int_mv,
     pub sad: i32,
 }
+
+#[forbid(unsafe_code)]
+mod core {
+    use ::core::mem::MaybeUninit;
+
+    use crate::aom_dsp::aom_dsp_common::clamp;
+    use crate::aom_ports::bitops::get_msb;
+    use crate::av1::common::common_data::{
+        mi_size_high, mi_size_high_log2, mi_size_wide, mi_size_wide_log2,
+    };
+    use crate::av1::encoder::types::*;
+    use crate::types::*;
+
+    use super::center_mv_t;
+
+    pub(super) const COMP_REF_FRAMES: [[i32; 2]; 3] = [[0, 4], [0, 6], [3, 6]];
+
+    #[inline]
+    pub(super) fn convert_length_to_bsize(length: i32) -> BLOCK_SIZE {
+        match length {
+            64 => BLOCK_64X64,
+            32 => BLOCK_32X32,
+            16 => BLOCK_16X16,
+            8 => BLOCK_8X8,
+            4 => BLOCK_4X4,
+            _ => {
+                debug_assert!(false, "Invalid block size for tpl model");
+                BLOCK_16X16
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn exp_bounded(v: f64) -> f64 {
+        if v > 700.0 {
+            f64::MAX
+        } else if v < -700.0 {
+            0.0
+        } else {
+            v.exp()
+        }
+    }
+
+    #[inline]
+    pub(super) fn zero_tpl_txfm_stats() -> TplTxfmStats {
+        TplTxfmStats {
+            ready: 0,
+            coeff_num: 256,
+            txfm_block_count: 0,
+            abs_coeff_sum: [0.0; 256],
+            abs_coeff_mean: [0.0; 256],
+        }
+    }
+
+    #[inline]
+    pub(super) fn zero_tpl_dep_stats() -> TplDepStats {
+        TplDepStats {
+            srcrf_sse: 0,
+            srcrf_dist: 0,
+            recrf_sse: 0,
+            recrf_dist: 0,
+            intra_sse: 0,
+            intra_dist: 0,
+            cmp_recrf_dist: [0; 2],
+            mc_dep_rate: 0,
+            mc_dep_dist: 0,
+            pred_error: [0; 7],
+            intra_cost: 0,
+            inter_cost: 0,
+            srcrf_rate: 0,
+            recrf_rate: 0,
+            intra_rate: 0,
+            cmp_recrf_rate: [0; 2],
+            mv: [int_mv { as_int: 0 }; 7],
+            ref_frame_index: [-1; 2],
+        }
+    }
+
+    #[inline]
+    pub(super) fn compute_tpl_buffer_dims(
+        mi_rows: i32,
+        mi_cols: i32,
+        block_mis_log2: u8,
+        tpl_bsize_1d: u8,
+    ) -> (i32, i32, i32) {
+        let border_in_pixels = (i32::from(tpl_bsize_1d) + 2 * 4 + ((1 << 5) - 1)) & !((1 << 5) - 1);
+        let aligned_cols = (mi_cols + ((1 << (7 - 2)) - 1)) & !((1 << (7 - 2)) - 1);
+        let aligned_rows = (mi_rows + ((1 << (7 - 2)) - 1)) & !((1 << (7 - 2)) - 1);
+        let width = aligned_cols >> i32::from(block_mis_log2);
+        let height = aligned_rows >> i32::from(block_mis_log2);
+        (border_in_pixels, width, height)
+    }
+
+    #[inline]
+    pub(super) fn rate_estimator(qcoeff: &[tran_low_t], scan: &[i16], eob: usize) -> i32 {
+        let mut rate_cost = 1i32;
+        for &pos in &scan[..eob] {
+            let abs_level = qcoeff[pos as usize].unsigned_abs();
+            rate_cost += get_msb(abs_level.wrapping_add(1)) + 1 + i32::from(abs_level > 0);
+        }
+        rate_cost << AV1_PROB_COST_SHIFT
+    }
+
+    #[inline]
+    pub(super) fn is_alike_mv(
+        candidate: MV,
+        center_mvs: &[center_mv_t],
+        skip_alike_starting_mv: i32,
+    ) -> bool {
+        const MV_DIFF_THR: [i32; 3] = [1, 8 << 3, 16 << 3];
+        let thr = MV_DIFF_THR[skip_alike_starting_mv as usize];
+        for entry in center_mvs {
+            // SAFETY-free MV unpack: `int_mv` stores `as_mv` fields in low/high 16 bits,
+            // but `center_mvs` stores valid `as_mv` via `as_int`. We read `row`/`col` via helper.
+            let row = (entry.mv_row_col()).0;
+            let col = (entry.mv_row_col()).1;
+            if (i32::from(col) - i32::from(candidate.col)).abs() < thr
+                && (i32::from(row) - i32::from(candidate.row)).abs() < thr
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[inline]
+    pub(super) fn prune_starting_mvs(center_mvs: &mut [center_mv_t], prune_level: i32) -> usize {
+        center_mvs.sort_by_key(|entry| entry.sad);
+        let mut count = ((4 - prune_level) as usize).min(center_mvs.len());
+        if count > 1 {
+            let last_sad = center_mvs[count - 1].sad;
+            let second_to_last_sad = center_mvs[count - 2].sad;
+            if (last_sad - second_to_last_sad) * 5 > second_to_last_sad {
+                count -= 1;
+            }
+        }
+        count
+    }
+
+    #[inline]
+    pub(super) fn finalize_tpl_mode_stats(
+        tpl_stats: &mut TplDepStats,
+        best_mode: PREDICTION_MODE,
+        best_rf_idx: i32,
+        best_cmp_rf_idx: i32,
+        best_mv: [int_mv; 2],
+    ) {
+        tpl_stats.recrf_dist = tpl_stats.srcrf_dist.max(tpl_stats.recrf_dist);
+        tpl_stats.recrf_rate = tpl_stats.srcrf_rate.max(tpl_stats.recrf_rate);
+
+        if u32::from(best_mode) == NEWMV {
+            tpl_stats.mv[best_rf_idx as usize] = best_mv[0];
+            tpl_stats.ref_frame_index[0] = best_rf_idx as i8;
+            tpl_stats.ref_frame_index[1] = NONE_FRAME as i8;
+        } else if u32::from(best_mode) == NEW_NEWMV {
+            for k in 0..2 {
+                tpl_stats.cmp_recrf_dist[k] = tpl_stats
+                    .srcrf_dist
+                    .max(tpl_stats.cmp_recrf_dist[k])
+                    .min(tpl_stats.recrf_dist);
+                tpl_stats.cmp_recrf_rate[k] = tpl_stats
+                    .srcrf_rate
+                    .max(tpl_stats.cmp_recrf_rate[k])
+                    .min(tpl_stats.recrf_rate);
+            }
+            let r0 = COMP_REF_FRAMES[best_cmp_rf_idx as usize][0];
+            let r1 = COMP_REF_FRAMES[best_cmp_rf_idx as usize][1];
+            tpl_stats.ref_frame_index[0] = r0 as i8;
+            tpl_stats.ref_frame_index[1] = r1 as i8;
+            tpl_stats.mv[r0 as usize] = best_mv[0];
+            tpl_stats.mv[r1 as usize] = best_mv[1];
+        }
+    }
+
+    #[inline]
+    pub(super) fn clamp_tpl_dep_stats(mut stats: TplDepStats) -> TplDepStats {
+        stats.intra_cost = stats.intra_cost.max(1);
+        stats.inter_cost = stats.inter_cost.max(1);
+        stats.srcrf_dist = stats.srcrf_dist.max(1);
+        stats.srcrf_sse = stats.srcrf_sse.max(1);
+        stats.recrf_dist = stats.recrf_dist.max(1);
+        stats.srcrf_rate = stats.srcrf_rate.max(1);
+        stats.recrf_rate = stats.recrf_rate.max(1);
+        stats.cmp_recrf_dist[0] = stats.cmp_recrf_dist[0].max(1);
+        stats.cmp_recrf_dist[1] = stats.cmp_recrf_dist[1].max(1);
+        stats.cmp_recrf_rate[0] = stats.cmp_recrf_rate[0].max(1);
+        stats.cmp_recrf_rate[1] = stats.cmp_recrf_rate[1].max(1);
+        stats
+    }
+
+    #[inline]
+    pub(super) fn round_floor(ref_pos: i32, bsize_pix: i32) -> i32 {
+        if ref_pos < 0 {
+            -(1 + (-ref_pos - 1) / bsize_pix)
+        } else {
+            ref_pos / bsize_pix
+        }
+    }
+
+    #[inline]
+    pub(super) fn get_overlap_area(
+        row_a: i32,
+        col_a: i32,
+        row_b: i32,
+        col_b: i32,
+        width: i32,
+        height: i32,
+    ) -> i32 {
+        let min_row = row_a.max(row_b);
+        let max_row = (row_a + height).min(row_b + height);
+        let min_col = col_a.max(col_b);
+        let max_col = (col_a + width).min(col_b + width);
+        if min_row < max_row && min_col < max_col {
+            (max_row - min_row) * (max_col - min_col)
+        } else {
+            0
+        }
+    }
+
+    #[inline]
+    pub(super) fn tpl_ptr_pos(mi_row: i32, mi_col: i32, stride: i32, right_shift: u8) -> i32 {
+        (mi_row >> i32::from(right_shift)) * stride + (mi_col >> i32::from(right_shift))
+    }
+
+    #[inline]
+    pub(super) fn delta_rate_cost(
+        delta_rate: i64,
+        recrf_dist: i64,
+        srcrf_dist: i64,
+        pix_num: i32,
+    ) -> i64 {
+        let beta = (srcrf_dist as f64) / (recrf_dist as f64);
+        if srcrf_dist <= 128 {
+            return delta_rate;
+        }
+        let shift = TPL_DEP_COST_SCALE_LOG2 + AV1_PROB_COST_SHIFT;
+        let dr = ((delta_rate >> shift) as f64) / (pix_num as f64);
+        let ln2 = 2.0_f64.ln();
+        let log_den = beta.ln() / ln2 + 2.0 * dr;
+        if log_den > 10.0_f64.ln() / ln2 {
+            let mut rate_cost = ((1.0 / beta).ln() * (pix_num as f64) / ln2 / 2.0) as i64;
+            rate_cost <<= shift;
+            return rate_cost;
+        }
+        let num = 2.0_f64.powf(log_den);
+        let den = num * beta + (1.0 - beta) * beta;
+        let mut rate_cost = ((pix_num as f64) * (num / den).ln() / ln2 / 2.0) as i64;
+        rate_cost <<= shift;
+        rate_cost
+    }
+
+    pub(super) struct TplUpdatePlan {
+        pub(super) dist_total: i64,
+        pub(super) rate_total: i64,
+        pub(super) pix_num: i64,
+        pub(super) targets: [Option<(usize, i64)>; 4],
+    }
+
+    #[inline]
+    pub(super) fn plan_tpl_model_update_b(
+        src_stats: &TplDepStats,
+        full_mv: FULLPEL_MV,
+        mi_row: i32,
+        mi_col: i32,
+        bsize: BLOCK_SIZE,
+        ref_0: usize,
+        ref_mi_rows: i32,
+        ref_mi_cols: i32,
+        ref_stride: i32,
+        block_mis_log2: u8,
+    ) -> TplUpdatePlan {
+        let is_compound = src_stats.ref_frame_index[1] >= 0;
+        let ref_pos_row = mi_row * MI_SIZE + i32::from(full_mv.row);
+        let ref_pos_col = mi_col * MI_SIZE + i32::from(full_mv.col);
+        let bw = 4 << i32::from(mi_size_wide_log2[bsize as usize]);
+        let bh = 4 << i32::from(mi_size_high_log2[bsize as usize]);
+        let mi_height = i32::from(mi_size_high[bsize as usize]);
+        let mi_width = i32::from(mi_size_wide[bsize as usize]);
+        let pix_num = bw * bh;
+        let grid_pos_row_base = round_floor(ref_pos_row, bh) * bh;
+        let grid_pos_col_base = round_floor(ref_pos_col, bw) * bw;
+
+        let cmp_idx = usize::from(ref_0 == 0);
+        let srcrf_dist = if is_compound {
+            src_stats.cmp_recrf_dist[cmp_idx]
+        } else {
+            src_stats.srcrf_dist
+        };
+        let srcrf_rate = i64::from(if is_compound {
+            src_stats.cmp_recrf_rate[cmp_idx] << TPL_DEP_COST_SCALE_LOG2
+        } else {
+            src_stats.srcrf_rate << TPL_DEP_COST_SCALE_LOG2
+        });
+        let cur_dep_dist = src_stats.recrf_dist - srcrf_dist;
+        let mc_dep_dist = ((src_stats.mc_dep_dist as f64)
+            * (((src_stats.recrf_dist - srcrf_dist) as f64) / (src_stats.recrf_dist as f64)))
+            as i64;
+        let delta_rate = i64::from(src_stats.recrf_rate << TPL_DEP_COST_SCALE_LOG2) - srcrf_rate;
+        let mc_dep_rate = delta_rate_cost(
+            src_stats.mc_dep_rate,
+            src_stats.recrf_dist,
+            srcrf_dist,
+            pix_num,
+        );
+
+        let mut targets = [None; 4];
+        for block in 0..4i32 {
+            let grid_pos_row = grid_pos_row_base + bh * (block >> 1);
+            let grid_pos_col = grid_pos_col_base + bw * (block & 1);
+            if grid_pos_row >= 0
+                && grid_pos_row < ref_mi_rows * MI_SIZE
+                && grid_pos_col >= 0
+                && grid_pos_col < ref_mi_cols * MI_SIZE
+            {
+                let overlap_area =
+                    get_overlap_area(grid_pos_row, grid_pos_col, ref_pos_row, ref_pos_col, bw, bh);
+                let ref_mi_row = round_floor(grid_pos_row, bh) * mi_height;
+                let ref_mi_col = round_floor(grid_pos_col, bw) * mi_width;
+                let idx = tpl_ptr_pos(ref_mi_row, ref_mi_col, ref_stride, block_mis_log2) as usize;
+                targets[block as usize] = Some((idx, i64::from(overlap_area)));
+            }
+        }
+        TplUpdatePlan {
+            dist_total: cur_dep_dist + mc_dep_dist,
+            rate_total: delta_rate + mc_dep_rate,
+            pix_num: i64::from(pix_num),
+            targets,
+        }
+    }
+
+    #[inline]
+    pub(super) fn get_gop_length(gf_group_size: i32) -> i32 {
+        gf_group_size.min(2 * 48 - 1)
+    }
+
+    #[inline]
+    pub(super) fn eval_gop_length(beta: &[f64; 2], gop_eval: i32) -> i32 {
+        match gop_eval {
+            1 => i32::from(beta[0] >= beta[1] + 0.7 && beta[0] > 3.0),
+            2 => {
+                if beta[0] >= beta[1] + 0.4 && beta[0] > 1.6 {
+                    1
+                } else if beta[0] < beta[1] + 0.1 || beta[0] <= 1.4 {
+                    0
+                } else {
+                    2
+                }
+            }
+            3 => i32::from(beta[0] > 1.1),
+            _ => 2,
+        }
+    }
+
+    #[inline]
+    pub(super) fn skip_tpl_for_frame(
+        update_type: FRAME_UPDATE_TYPE,
+        layer_depth: i32,
+        frame_idx: i32,
+        gop_length: i32,
+        gop_eval: i32,
+        approx_gop_eval: bool,
+        reduce_num_frames: bool,
+    ) -> bool {
+        let num_arf_layers = if gop_eval == 2 { 3 } else { 2 };
+        let ut = u32::from(update_type);
+        if ut == INTNL_OVERLAY_UPDATE || ut == OVERLAY_UPDATE {
+            return true;
+        }
+        if approx_gop_eval && (layer_depth > num_arf_layers || frame_idx >= gop_length) {
+            return true;
+        }
+        reduce_num_frames && ut == LF_UPDATE && frame_idx < gop_length
+    }
+
+    pub(super) fn compute_frame_importance(
+        tpl_stats: &[TplDepStats],
+        mi_rows: i32,
+        mi_cols: i32,
+        tpl_stride: i32,
+        base_rdmult: i32,
+        block_mis_log2: u8,
+    ) -> f64 {
+        let mut intra_cost_base = 0.0f64;
+        let mut mc_dep_cost_base = 0.0f64;
+        let mut cbcmp_base = 1.0f64;
+        let step = 1i32 << i32::from(block_mis_log2);
+        let mut row = 0i32;
+        while row < mi_rows {
+            let mut col = 0i32;
+            while col < mi_cols {
+                let idx = tpl_ptr_pos(row, col, tpl_stride, block_mis_log2) as usize;
+                let s = &tpl_stats[idx];
+                let cbcmp = s.srcrf_dist as f64;
+                let mc_dep_delta = ((s.mc_dep_rate * i64::from(base_rdmult) + (1i64 << 9 >> 1))
+                    >> 9)
+                    + s.mc_dep_dist * (1i64 << RDDIV_BITS);
+                let dist_scaled = ((s.recrf_dist << RDDIV_BITS) as f64).max(1.0);
+                intra_cost_base += dist_scaled.ln() * cbcmp;
+                mc_dep_cost_base += (dist_scaled + (mc_dep_delta as f64)).ln() * cbcmp;
+                cbcmp_base += cbcmp;
+                col += step;
+            }
+            row += step;
+        }
+        ((mc_dep_cost_base - intra_cost_base) / cbcmp_base).exp()
+    }
+
+    pub(super) fn compute_tpl_rdmult_scaling_factors(
+        tpl_stats: &[TplDepStats],
+        mi_rows: i32,
+        mi_cols_sr: i32,
+        tpl_stride: i32,
+        base_rdmult: i32,
+        block_mis_log2: u8,
+        r0: f64,
+        out: &mut [MaybeUninit<f64>],
+    ) {
+        let num_mi_w = i32::from(mi_size_wide[BLOCK_16X16 as usize]);
+        let num_mi_h = i32::from(mi_size_high[BLOCK_16X16 as usize]);
+        let num_cols = (mi_cols_sr + num_mi_w - 1) / num_mi_w;
+        let num_rows = (mi_rows + num_mi_h - 1) / num_mi_h;
+        let c = 1.2f64;
+        let step = 1i32 << i32::from(block_mis_log2);
+
+        for row in 0..num_rows {
+            for col in 0..num_cols {
+                let mut intra_cost = 0.0f64;
+                let mut mc_dep_cost = 0.0f64;
+                let mut mi_row = row * num_mi_h;
+                while mi_row < (row + 1) * num_mi_h {
+                    let mut mi_col = col * num_mi_w;
+                    while mi_col < (col + 1) * num_mi_w {
+                        if mi_row < mi_rows && mi_col < mi_cols_sr {
+                            let idx =
+                                tpl_ptr_pos(mi_row, mi_col, tpl_stride, block_mis_log2) as usize;
+                            let s = &tpl_stats[idx];
+                            let mc_dep_delta =
+                                ((s.mc_dep_rate * i64::from(base_rdmult) + (1i64 << 9 >> 1)) >> 9)
+                                    + s.mc_dep_dist * (1i64 << RDDIV_BITS);
+                            let base_d = (s.recrf_dist << RDDIV_BITS) as f64;
+                            intra_cost += base_d;
+                            mc_dep_cost += base_d + (mc_dep_delta as f64);
+                        }
+                        mi_col += step;
+                    }
+                    mi_row += step;
+                }
+                let rk = intra_cost / mc_dep_cost;
+                out[(row * num_cols + col) as usize].write(rk / r0 + c);
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn compute_sb_scale_adj(
+        log_sum: f64,
+        base_block_count: f64,
+        orig_rdmult: i32,
+        new_rdmult: i32,
+    ) -> f64 {
+        let scaling_factor = (new_rdmult as f64) / (orig_rdmult as f64);
+        exp_bounded(scaling_factor.ln() - log_sum / base_block_count)
+    }
+
+    #[inline]
+    pub(super) fn scale_sb_rdmult_row(src: &[f64], dst: &mut [MaybeUninit<f64>], scale_adj: f64) {
+        for (&val, slot) in src.iter().zip(dst.iter_mut()) {
+            slot.write(scale_adj * val);
+        }
+    }
+
+    #[inline]
+    pub(super) fn exponential_entropy(q_step: f64, b: f64) -> f64 {
+        let b = b.max(0.0000001);
+        let z = exp_bounded(-q_step / b).max(TPL_EPSILON);
+        -(1.0 - z).log2() - z * z.log2() / (1.0 - z)
+    }
+
+    #[inline]
+    pub(super) fn laplace_entropy(q_step: f64, b: f64, zero_bin_ratio: f64) -> f64 {
+        let b = b.max(0.0000001);
+        let z = exp_bounded(-zero_bin_ratio / 2.0 * q_step / b).max(TPL_EPSILON);
+        let h = exponential_entropy(q_step, b);
+        -(1.0 - z) * (1.0 - z).log2() - z * z.log2() + z * (h + 1.0)
+    }
+
+    #[inline]
+    pub(super) fn estimate_coeff_entropy(
+        q_step: f64,
+        b: f64,
+        zero_bin_ratio: f64,
+        qcoeff: i32,
+    ) -> f64 {
+        let b = b.max(0.0000001);
+        let abs_qcoeff = qcoeff.abs();
+        let z0 = exp_bounded(-zero_bin_ratio / 2.0 * q_step / b).max(TPL_EPSILON);
+        if abs_qcoeff == 0 {
+            -(1.0 - z0).log2()
+        } else {
+            let z = exp_bounded(-q_step / b).max(TPL_EPSILON);
+            1.0 - z0.log2() - (1.0 - z).log2() - ((abs_qcoeff - 1) as f64) * z.log2()
+        }
+    }
+
+    #[inline]
+    pub(super) fn get_q_index_from_qstep_ratio<F>(
+        leaf_qindex: i32,
+        qstep_ratio: f64,
+        qstep_fn: F,
+    ) -> i32
+    where
+        F: Fn(i32) -> f64,
+    {
+        let leaf_qstep = qstep_fn(leaf_qindex);
+        let target_qstep = leaf_qstep * qstep_ratio;
+        let mut qindex = leaf_qindex;
+        if qstep_ratio < 1.0 {
+            while qindex > 0 {
+                if qstep_fn(qindex) <= target_qstep {
+                    break;
+                }
+                qindex -= 1;
+            }
+        } else {
+            while qindex < MAXQ {
+                if qstep_fn(qindex) >= target_qstep {
+                    break;
+                }
+                qindex += 1;
+            }
+        }
+        qindex
+    }
+
+    #[inline]
+    pub(super) fn compute_mv_diff_from_values(cur: MV, up: Option<MV>, left: Option<MV>) -> MV {
+        let cur_mag = i32::from(cur.row).abs() + i32::from(cur.col).abs();
+        let (up_err, up_diff) = match up {
+            Some(u) => {
+                let d = MV {
+                    row: (i32::from(cur.row) - i32::from(u.row)) as i16,
+                    col: (i32::from(cur.col) - i32::from(u.col)) as i16,
+                };
+                (i32::from(d.row).abs() + i32::from(d.col).abs(), d)
+            }
+            None => (i32::MAX, MV { row: 0, col: 0 }),
+        };
+        let (left_err, left_diff) = match left {
+            Some(l) => {
+                let d = MV {
+                    row: (i32::from(cur.row) - i32::from(l.row)) as i16,
+                    col: (i32::from(cur.col) - i32::from(l.col)) as i16,
+                };
+                (i32::from(d.row).abs() + i32::from(d.col).abs(), d)
+            }
+            None => (i32::MAX, MV { row: 0, col: 0 }),
+        };
+        if up_err < left_err && up_err < cur_mag {
+            up_diff
+        } else if left_err < up_err && left_err < cur_mag {
+            left_diff
+        } else {
+            cur
+        }
+    }
+
+    pub(super) fn compute_mv_entropy_from_counts(
+        count_row: &[i32; 500],
+        count_col: &[i32; 500],
+        n: i32,
+    ) -> f64 {
+        let mut rate_row = 0.0f64;
+        let mut rate_col = 0.0f64;
+        let n_f = n as f64;
+        for i in 0..500 {
+            if count_row[i] != 0 {
+                let p = (count_row[i] as f64) / n_f;
+                rate_row += (count_row[i] as f64) * -p.log2();
+            }
+            if count_col[i] != 0 {
+                let p = (count_col[i] as f64) / n_f;
+                rate_col += (count_col[i] as f64) * -p.log2();
+            }
+        }
+        rate_row + rate_col
+    }
+
+    #[inline]
+    pub(super) fn record_mv_entropy_sample(
+        count_row: &mut [i32; 500],
+        count_col: &mut [i32; 500],
+        mv: MV,
+    ) {
+        // Preserves upstream libaom behavior (uses `mv.row` for both histograms).
+        let idx = clamp(i32::from(mv.row), 0, 499) as usize;
+        count_row[idx] += 1;
+        count_col[idx] += 1;
+    }
+}
+
+impl center_mv_t {
+    // Helper used by `core::is_alike_mv` without touching union fields in `mod core`.
+    #[inline(always)]
+    fn mv_row_col(&self) -> (i16, i16) {
+        // SAFETY: `int_mv` is a `#[repr(C)]` union of `as_int: u32` and
+        // `as_mv: MV { row: i16, col: i16 }`; all bit patterns are valid.
+        let mv = unsafe { self.mv.as_mv };
+        (mv.row, mv.col)
+    }
+}
+
 #[inline]
 pub(crate) extern "C-unwind" fn convert_length_to_bsize(length: i32) -> BLOCK_SIZE {
     match length {
-        64 => return BLOCK_64X64,
-        32 => return BLOCK_32X32,
-        16 => return BLOCK_16X16,
-        8 => return BLOCK_8X8,
-        4 => return BLOCK_4X4,
+        64 | 32 | 16 | 8 | 4 => core::convert_length_to_bsize(length),
         _ => {
             c_assert!(
                 false,
@@ -103,86 +710,85 @@ pub(crate) extern "C-unwind" fn convert_length_to_bsize(length: i32) -> BLOCK_SI
                 51,
                 c"convert_length_to_bsize"
             );
-            return BLOCK_16X16;
+            BLOCK_16X16
         }
-    };
+    }
 }
+
+// SAFETY: caller guarantees `tpl_tmp_buffers` is valid and its pointers were
+// allocated by `tpl_alloc_temp_buffers` or are null.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn tpl_dealloc_temp_buffers(tpl_tmp_buffers: *mut TplBuffers) {
-    aom_free((*tpl_tmp_buffers).predictor8 as *mut core::ffi::c_void);
-    (*tpl_tmp_buffers).predictor8 = 0 as *mut u8;
-    aom_free((*tpl_tmp_buffers).src_diff as *mut core::ffi::c_void);
-    (*tpl_tmp_buffers).src_diff = 0 as *mut i16;
-    aom_free((*tpl_tmp_buffers).coeff as *mut core::ffi::c_void);
-    (*tpl_tmp_buffers).coeff = 0 as *mut tran_low_t;
-    aom_free((*tpl_tmp_buffers).qcoeff as *mut core::ffi::c_void);
-    (*tpl_tmp_buffers).qcoeff = 0 as *mut tran_low_t;
-    aom_free((*tpl_tmp_buffers).dqcoeff as *mut core::ffi::c_void);
-    (*tpl_tmp_buffers).dqcoeff = 0 as *mut tran_low_t;
+    aom_free((*tpl_tmp_buffers).predictor8.cast::<c_void>());
+    (*tpl_tmp_buffers).predictor8 = ptr::null_mut();
+    aom_free((*tpl_tmp_buffers).src_diff.cast::<c_void>());
+    (*tpl_tmp_buffers).src_diff = ptr::null_mut();
+    aom_free((*tpl_tmp_buffers).coeff.cast::<c_void>());
+    (*tpl_tmp_buffers).coeff = ptr::null_mut();
+    aom_free((*tpl_tmp_buffers).qcoeff.cast::<c_void>());
+    (*tpl_tmp_buffers).qcoeff = ptr::null_mut();
+    aom_free((*tpl_tmp_buffers).dqcoeff.cast::<c_void>());
+    (*tpl_tmp_buffers).dqcoeff = ptr::null_mut();
 }
+
+// SAFETY: caller guarantees `tpl_tmp_buffers` is writable. Clears pointers
+// before allocating so `tpl_dealloc_temp_buffers` on OOM never frees stale
+// handles.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn tpl_alloc_temp_buffers(
     tpl_tmp_buffers: *mut TplBuffers,
     tpl_bsize_1d: u8,
 ) -> bool {
-    let tpl_block_pels: i32 = tpl_bsize_1d as i32 * tpl_bsize_1d as i32;
+    (*tpl_tmp_buffers).predictor8 = ptr::null_mut();
+    (*tpl_tmp_buffers).src_diff = ptr::null_mut();
+    (*tpl_tmp_buffers).coeff = ptr::null_mut();
+    (*tpl_tmp_buffers).qcoeff = ptr::null_mut();
+    (*tpl_tmp_buffers).dqcoeff = ptr::null_mut();
+
+    let tpl_block_pels = (i32::from(tpl_bsize_1d) * i32::from(tpl_bsize_1d)) as usize;
     (*tpl_tmp_buffers).predictor8 = aom_memalign(
-        32 as usize,
-        ((tpl_block_pels * 2) as usize).wrapping_mul(::core::mem::size_of::<u8>() as usize),
+        32,
+        (tpl_block_pels * 2).wrapping_mul(::core::mem::size_of::<u8>()),
     ) as *mut u8;
     (*tpl_tmp_buffers).src_diff = aom_memalign(
-        32 as usize,
-        (tpl_block_pels as usize).wrapping_mul(::core::mem::size_of::<i16>() as usize),
+        32,
+        tpl_block_pels.wrapping_mul(::core::mem::size_of::<i16>()),
     ) as *mut i16;
     (*tpl_tmp_buffers).coeff = aom_memalign(
-        32 as usize,
-        (tpl_block_pels as usize).wrapping_mul(::core::mem::size_of::<tran_low_t>() as usize),
+        32,
+        tpl_block_pels.wrapping_mul(::core::mem::size_of::<tran_low_t>()),
     ) as *mut tran_low_t;
     (*tpl_tmp_buffers).qcoeff = aom_memalign(
-        32 as usize,
-        (tpl_block_pels as usize).wrapping_mul(::core::mem::size_of::<tran_low_t>() as usize),
+        32,
+        tpl_block_pels.wrapping_mul(::core::mem::size_of::<tran_low_t>()),
     ) as *mut tran_low_t;
     (*tpl_tmp_buffers).dqcoeff = aom_memalign(
-        32 as usize,
-        (tpl_block_pels as usize).wrapping_mul(::core::mem::size_of::<tran_low_t>() as usize),
+        32,
+        tpl_block_pels.wrapping_mul(::core::mem::size_of::<tran_low_t>()),
     ) as *mut tran_low_t;
-    if !(!((*tpl_tmp_buffers).predictor8).is_null()
-        && !((*tpl_tmp_buffers).src_diff).is_null()
-        && !((*tpl_tmp_buffers).coeff).is_null()
-        && !((*tpl_tmp_buffers).qcoeff).is_null()
-        && !((*tpl_tmp_buffers).dqcoeff).is_null())
+
+    if (*tpl_tmp_buffers).predictor8.is_null()
+        || (*tpl_tmp_buffers).src_diff.is_null()
+        || (*tpl_tmp_buffers).coeff.is_null()
+        || (*tpl_tmp_buffers).qcoeff.is_null()
+        || (*tpl_tmp_buffers).dqcoeff.is_null()
     {
         tpl_dealloc_temp_buffers(tpl_tmp_buffers);
-        return 0 != 0;
+        return false;
     }
-    return 1 != 0;
+    true
 }
-#[inline]
-unsafe extern "C-unwind" fn exp_bounded(v: f64) -> f64 {
-    if v > 700 as f64 {
-        return f64::MAX;
-    } else if v < -700 as f64 {
-        return 0 as f64;
-    }
-    return exp(v);
-}
+
+// SAFETY: caller guarantees `tpl_txfm_stats` is valid for writes (it may be
+// uninitialized).
 pub unsafe extern "C-unwind" fn av1_init_tpl_txfm_stats(tpl_txfm_stats: *mut TplTxfmStats) {
-    (*tpl_txfm_stats).ready = 0;
-    (*tpl_txfm_stats).coeff_num = 256;
-    (*tpl_txfm_stats).txfm_block_count = 0;
-    memset(
-        ((*tpl_txfm_stats).abs_coeff_sum).as_mut_ptr() as *mut core::ffi::c_void,
-        0,
-        (::core::mem::size_of::<f64>() as usize).wrapping_mul((*tpl_txfm_stats).coeff_num as usize),
-    );
-    memset(
-        ((*tpl_txfm_stats).abs_coeff_mean).as_mut_ptr() as *mut core::ffi::c_void,
-        0,
-        (::core::mem::size_of::<f64>() as usize).wrapping_mul((*tpl_txfm_stats).coeff_num as usize),
-    );
+    tpl_txfm_stats.write(core::zero_tpl_txfm_stats());
 }
+
+// SAFETY: caller guarantees `x`, `coeff`, `qcoeff`, `dqcoeff`, `eob`,
+// `recon_error`, and `sse` are valid for `tx_size`.
 #[inline]
-unsafe extern "C-unwind" fn get_quantize_error(
+unsafe fn get_quantize_error(
     x: *const MACROBLOCK,
     plane: i32,
     coeff: *const tran_low_t,
@@ -193,29 +799,19 @@ unsafe extern "C-unwind" fn get_quantize_error(
     recon_error: *mut i64,
     sse: *mut i64,
 ) {
-    let p: *const macroblock_plane =
-        &*((*x).plane).as_ptr().offset(plane as isize) as *const macroblock_plane;
-    let xd: *const MACROBLOCKD = &(*x).e_mbd;
-    let scan_order: *const SCAN_ORDER = &*(*(&raw const av1_scan_orders)
+    let p = (&raw const (*x).plane)
+        .cast::<MACROBLOCK_PLANE>()
+        .offset(plane as isize);
+    let xd = &raw const (*x).e_mbd;
+    let scan_order = (&raw const av1_scan_orders)
         .cast::<[SCAN_ORDER; 16]>()
-        .offset(tx_size as isize))
-    .as_ptr()
-    .offset(DCT_DCT as i32 as isize) as *const SCAN_ORDER;
-    let pix_num: i32 = 1 << num_pels_log2_lookup[txsize_to_bsize[tx_size as usize] as usize] as i32;
-    let shift: i32 = if tx_size as i32 == TX_32X32 as i32 {
-        0
-    } else {
-        2
-    };
-    let mut quant_param: QUANT_PARAM = QUANT_PARAM {
-        log_scale: 0,
-        tx_size: 0,
-        qmatrix: 0 as *const qm_val_t,
-        iqmatrix: 0 as *const qm_val_t,
-        use_quant_b_adapt: 0,
-        use_optimize_b: 0,
-        xform_quant_idx: 0,
-    };
+        .offset(tx_size as isize)
+        .cast::<SCAN_ORDER>()
+        .offset(DCT_DCT as isize);
+    let pix_num =
+        1i32 << i32::from(num_pels_log2_lookup[txsize_to_bsize[tx_size as usize] as usize]);
+    let shift = if u32::from(tx_size) == TX_32X32 { 0 } else { 2 };
+    let mut quant_param: QUANT_PARAM = ::core::mem::zeroed();
     av1_setup_quant(
         tx_size,
         0,
@@ -223,11 +819,12 @@ unsafe extern "C-unwind" fn get_quantize_error(
         0,
         &raw mut quant_param,
     );
+
     if is_cur_buf_hbd(xd) != 0 {
         av1_highbd_quantize_fp_facade(
             coeff,
             pix_num as isize,
-            p as *const MACROBLOCK_PLANE,
+            p,
             qcoeff,
             dqcoeff,
             eob,
@@ -245,7 +842,7 @@ unsafe extern "C-unwind" fn get_quantize_error(
         av1_quantize_fp_facade(
             coeff,
             pix_num as isize,
-            p as *const MACROBLOCK_PLANE,
+            p,
             qcoeff,
             dqcoeff,
             eob,
@@ -259,29 +856,14 @@ unsafe extern "C-unwind" fn get_quantize_error(
             sse,
         ) >> shift;
     }
-    *recon_error = if *recon_error > 1 as i64 {
-        *recon_error
-    } else {
-        1 as i64
-    };
-    *sse = *sse >> shift;
-    *sse = if *sse > 1 as i64 { *sse } else { 1 as i64 };
+    *recon_error = (*recon_error).max(1);
+    *sse = (*sse >> shift).max(1);
 }
-#[inline]
-unsafe extern "C-unwind" fn set_tpl_stats_block_size(
-    block_mis_log2: *mut u8,
-    tpl_bsize_1d: *mut u8,
-) {
-    *block_mis_log2 = 2 as u8;
-    *tpl_bsize_1d = 16 as u8;
-    c_assert!(
-        *tpl_bsize_1d as i32 >= 16,
-        c"*tpl_bsize_1d >= 16",
-        c"upstream/aom/av1/encoder/tpl_model.c",
-        149,
-        c"set_tpl_stats_block_size"
-    );
-}
+
+// SAFETY: caller guarantees `ppi` and `mi_params` are valid on the main thread
+// with an active `ppi->error.setjmp` handler. Uses raw field projections on
+// `tpl_data.tpl_stats_buffer` so the internal `tpl_frame` self-pointer retains
+// valid provenance.
 pub unsafe extern "C-unwind" fn av1_setup_tpl_buffers(
     ppi: *mut AV1_PRIMARY,
     mi_params: *mut CommonModeInfoParams,
@@ -290,41 +872,36 @@ pub unsafe extern "C-unwind" fn av1_setup_tpl_buffers(
     byte_alignment: i32,
     lag_in_frames: i32,
 ) {
-    let seq_params: *mut SequenceHeader = &raw mut (*ppi).seq_params;
-    let tpl_data: *mut TplParams = &raw mut (*ppi).tpl_data;
-    set_tpl_stats_block_size(
-        &raw mut (*tpl_data).tpl_stats_block_mis_log2,
-        &raw mut (*tpl_data).tpl_bsize_1d,
+    let seq_params = &raw const (*ppi).seq_params;
+    let tpl_data = &raw mut (*ppi).tpl_data;
+    (*tpl_data).tpl_stats_block_mis_log2 = 2;
+    (*tpl_data).tpl_bsize_1d = 16;
+    let block_mis_log2 = (*tpl_data).tpl_stats_block_mis_log2;
+    let (border_in_pixels, tpl_w, tpl_h) = core::compute_tpl_buffer_dims(
+        (*mi_params).mi_rows,
+        (*mi_params).mi_cols,
+        block_mis_log2,
+        (*tpl_data).tpl_bsize_1d,
     );
-    let block_mis_log2: u8 = (*tpl_data).tpl_stats_block_mis_log2;
-    (*tpl_data).border_in_pixels =
-        (*tpl_data).tpl_bsize_1d as i32 + 2 * 4 + ((1 << 5) - 1) & !((1 << 5) - 1);
-    let alloc_y_plane_only: i32 = if (*(*ppi).cpi).sf.tpl_sf.use_y_only_rate_distortion != 0 {
-        1
-    } else {
-        0
-    };
-    let mut frame: i32 = 0;
-    while frame < MAX_TPL_FRAME_IDX + REF_FRAMES as i32 + 1 {
-        let mi_cols: i32 = (*mi_params).mi_cols + ((1 << 7 - 2) - 1) & !((1 << 7 - 2) - 1);
-        let mi_rows: i32 = (*mi_params).mi_rows + ((1 << 7 - 2) - 1) & !((1 << 7 - 2) - 1);
-        let tpl_frame: *mut TplDepFrame = &raw mut *((*tpl_data).tpl_stats_buffer)
-            .as_mut_ptr()
-            .offset(frame as isize) as *mut TplDepFrame;
-        (*tpl_frame).is_valid = 0 as u8;
-        (*tpl_frame).width = mi_cols >> block_mis_log2 as i32;
-        (*tpl_frame).height = mi_rows >> block_mis_log2 as i32;
-        (*tpl_frame).stride = (*tpl_data).tpl_stats_buffer[frame as usize].width;
+    (*tpl_data).border_in_pixels = border_in_pixels;
+    let alloc_y_plane_only = i32::from((*(*ppi).cpi).sf.tpl_sf.use_y_only_rate_distortion != 0);
+
+    let stats_buf_base = (&raw mut (*tpl_data).tpl_stats_buffer).cast::<TplDepFrame>();
+    for frame in 0..(MAX_TPL_FRAME_IDX + REF_FRAMES + 1) as isize {
+        let tpl_frame = stats_buf_base.offset(frame);
+        (*tpl_frame).is_valid = 0;
+        (*tpl_frame).width = tpl_w;
+        (*tpl_frame).height = tpl_h;
+        (*tpl_frame).stride = tpl_w;
         (*tpl_frame).mi_rows = (*mi_params).mi_rows;
         (*tpl_frame).mi_cols = (*mi_params).mi_cols;
-        frame += 1;
     }
-    (*tpl_data).tpl_frame = &raw mut *((*tpl_data).tpl_stats_buffer)
-        .as_mut_ptr()
-        .offset((REF_FRAMES as i32 + 1) as isize) as *mut TplDepFrame;
+    (*tpl_data).tpl_frame = stats_buf_base.offset((REF_FRAMES + 1) as isize);
+
     if lag_in_frames <= 1 {
         return;
     }
+
     c_assert!(
         (*ppi).error.setjmp != 0,
         c"(&ppi->error)->setjmp",
@@ -332,31 +909,37 @@ pub unsafe extern "C-unwind" fn av1_setup_tpl_buffers(
         186,
         c"av1_setup_tpl_buffers"
     );
+    (*tpl_data).txfm_stats_list = ptr::null_mut();
     (*tpl_data).txfm_stats_list = aom_calloc(
-        (2 * 48 + REF_FRAMES as i32 + 1) as usize,
-        ::core::mem::size_of::<TplTxfmStats>() as usize,
+        (2 * 48 + REF_FRAMES + 1) as usize,
+        ::core::mem::size_of::<TplTxfmStats>(),
     ) as *mut TplTxfmStats;
-    if ((*tpl_data).txfm_stats_list).is_null() {
+    if (*tpl_data).txfm_stats_list.is_null() {
         if cfg!(debug_assertions) {
             aom_internal_error(
-                &raw mut (*ppi).error as *mut aom_internal_error_info,
+                &raw mut (*ppi).error,
                 AOM_CODEC_MEM_ERROR,
-                b"Failed to allocate tpl_data->txfm_stats_list at %s:%d\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8 as *const core::ffi::c_char,
+                b"Failed to allocate tpl_data->txfm_stats_list at %s:%d\0"
+                    .as_ptr()
+                    .cast::<::core::ffi::c_char>(),
+                b"upstream/aom/av1/encoder/tpl_model.c\0"
+                    .as_ptr()
+                    .cast::<::core::ffi::c_char>(),
                 186,
             );
         } else {
             aom_internal_error(
-                &raw mut (*ppi).error as *mut aom_internal_error_info,
+                &raw mut (*ppi).error,
                 AOM_CODEC_MEM_ERROR,
-                b"Failed to allocate tpl_data->txfm_stats_list\0" as *const u8
-                    as *const core::ffi::c_char,
+                b"Failed to allocate tpl_data->txfm_stats_list\0"
+                    .as_ptr()
+                    .cast::<::core::ffi::c_char>(),
             );
         }
     }
-    let mut frame_0: i32 = 0;
-    while frame_0 < lag_in_frames {
+
+    let rec_pool_base = (&raw mut (*tpl_data).tpl_rec_pool).cast::<YV12_BUFFER_CONFIG>();
+    for frame in 0..lag_in_frames as usize {
         c_assert!(
             (*ppi).error.setjmp != 0,
             c"(&ppi->error)->setjmp",
@@ -364,120 +947,85 @@ pub unsafe extern "C-unwind" fn av1_setup_tpl_buffers(
             193,
             c"av1_setup_tpl_buffers"
         );
-        (*tpl_data).tpl_stats_pool[frame_0 as usize] = aom_calloc(
-            ((*tpl_data).tpl_stats_buffer[frame_0 as usize].width
-                * (*tpl_data).tpl_stats_buffer[frame_0 as usize].height) as usize,
-            ::core::mem::size_of::<TplDepStats>() as usize,
-        ) as *mut TplDepStats;
-        if ((*tpl_data).tpl_stats_pool[frame_0 as usize]).is_null() {
+        let f_buf = stats_buf_base.add(frame);
+        let stats_count = ((*f_buf).width * (*f_buf).height) as usize;
+        (*tpl_data).tpl_stats_pool[frame] = ptr::null_mut();
+        (*tpl_data).tpl_stats_pool[frame] =
+            aom_calloc(stats_count, ::core::mem::size_of::<TplDepStats>()) as *mut TplDepStats;
+        if (*tpl_data).tpl_stats_pool[frame].is_null() {
             if cfg!(debug_assertions) {
                 aom_internal_error(
-                    &raw mut (*ppi).error as *mut aom_internal_error_info,
+                    &raw mut (*ppi).error,
                     AOM_CODEC_MEM_ERROR,
-                    b"Failed to allocate tpl_data->tpl_stats_pool[frame] at %s:%d\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8
-                        as *const core::ffi::c_char,
+                    b"Failed to allocate tpl_data->tpl_stats_pool[frame] at %s:%d\0"
+                        .as_ptr()
+                        .cast::<::core::ffi::c_char>(),
+                    b"upstream/aom/av1/encoder/tpl_model.c\0"
+                        .as_ptr()
+                        .cast::<::core::ffi::c_char>(),
                     193,
                 );
             } else {
                 aom_internal_error(
-                    &raw mut (*ppi).error as *mut aom_internal_error_info,
+                    &raw mut (*ppi).error,
                     AOM_CODEC_MEM_ERROR,
-                    b"Failed to allocate tpl_data->tpl_stats_pool[frame]\0" as *const u8
-                        as *const core::ffi::c_char,
+                    b"Failed to allocate tpl_data->tpl_stats_pool[frame]\0"
+                        .as_ptr()
+                        .cast::<::core::ffi::c_char>(),
                 );
             }
         }
         if aom_alloc_frame_buffer(
-            &raw mut *((*tpl_data).tpl_rec_pool)
-                .as_mut_ptr()
-                .offset(frame_0 as isize),
+            rec_pool_base.add(frame),
             width,
             height,
             (*seq_params).subsampling_x,
             (*seq_params).subsampling_y,
-            (*seq_params).use_highbitdepth as i32,
+            i32::from((*seq_params).use_highbitdepth),
             (*tpl_data).border_in_pixels,
             byte_alignment,
-            0 != 0,
+            false,
             alloc_y_plane_only,
         ) != 0
         {
             aom_internal_error(
-                &raw mut (*ppi).error as *mut aom_internal_error_info,
+                &raw mut (*ppi).error,
                 AOM_CODEC_MEM_ERROR,
-                b"Failed to allocate frame buffer\0" as *const u8 as *const core::ffi::c_char,
+                b"Failed to allocate frame buffer\0"
+                    .as_ptr()
+                    .cast::<::core::ffi::c_char>(),
             );
         }
-        frame_0 += 1;
     }
+
     if aom_alloc_frame_buffer(
         &raw mut (*tpl_data).prev_gop_arf_src,
         width,
         height,
         (*seq_params).subsampling_x,
         (*seq_params).subsampling_y,
-        (*seq_params).use_highbitdepth as i32,
+        i32::from((*seq_params).use_highbitdepth),
         (*tpl_data).border_in_pixels,
         byte_alignment,
-        0 != 0,
+        false,
         alloc_y_plane_only,
     ) != 0
     {
         aom_internal_error(
-            &raw mut (*ppi).error as *mut aom_internal_error_info,
+            &raw mut (*ppi).error,
             AOM_CODEC_MEM_ERROR,
-            b"Failed to allocate prev gop arf buffer\0" as *const u8 as *const core::ffi::c_char,
+            b"Failed to allocate prev gop arf buffer\0"
+                .as_ptr()
+                .cast::<::core::ffi::c_char>(),
         );
     }
-    (*tpl_data).prev_gop_arf_disp_order = -1 as i64;
+    (*tpl_data).prev_gop_arf_disp_order = -1;
 }
+
+// SAFETY: caller guarantees valid buffers for `bw x bh` block subtraction,
+// forward transform, and SATD.
 #[inline]
-unsafe extern "C-unwind" fn tpl_subtract_block(
-    bd_info: BitDepthInfo,
-    rows: i32,
-    cols: i32,
-    diff: *mut i16,
-    diff_stride: isize,
-    src8: *const u8,
-    src_stride: isize,
-    pred8: *const u8,
-    pred_stride: isize,
-) {
-    c_assert!(
-        rows >= 4 && cols >= 4,
-        c"rows >= 4 && cols >= 4",
-        c"upstream/aom/av1/encoder/tpl_model.c",
-        220,
-        c"tpl_subtract_block"
-    );
-    if bd_info.use_highbitdepth_buf != 0 {
-        aom_highbd_subtract_block.expect("non-null function pointer")(
-            rows,
-            cols,
-            diff,
-            diff_stride,
-            src8,
-            src_stride,
-            pred8,
-            pred_stride,
-        );
-        return;
-    }
-    aom_subtract_block.expect("non-null function pointer")(
-        rows,
-        cols,
-        diff,
-        diff_stride,
-        src8,
-        src_stride,
-        pred8,
-        pred_stride,
-    );
-}
-#[inline]
-unsafe extern "C-unwind" fn tpl_get_satd_cost(
+unsafe fn tpl_get_satd_cost(
     bd_info: BitDepthInfo,
     src_diff: *mut i16,
     diff_stride: i32,
@@ -490,50 +1038,44 @@ unsafe extern "C-unwind" fn tpl_get_satd_cost(
     bh: i32,
     tx_size: TX_SIZE,
 ) -> i32 {
-    let pix_num: i32 = bw * bh;
-    tpl_subtract_block(
-        bd_info,
-        bh,
-        bw,
-        src_diff,
-        diff_stride as isize,
-        src,
-        src_stride as isize,
-        dst,
-        dst_stride as isize,
-    );
-    av1_quick_txfm(0, tx_size, bd_info, src_diff, bw, coeff);
-    return aom_satd_c(coeff, pix_num) as i32;
-}
-unsafe extern "C-unwind" fn rate_estimator(
-    qcoeff: *const tran_low_t,
-    eob: i32,
-    tx_size: TX_SIZE,
-) -> i32 {
-    let scan_order: *const SCAN_ORDER = &*(*(&raw const av1_scan_orders)
-        .cast::<[SCAN_ORDER; 16]>()
-        .offset(tx_size as isize))
-    .as_ptr()
-    .offset(DCT_DCT as i32 as isize) as *const SCAN_ORDER;
     c_assert!(
-        1 << num_pels_log2_lookup[txsize_to_bsize[tx_size as usize] as usize] as i32 >= eob,
-        c"(1 << num_pels_log2_lookup[txsize_to_bsize[tx_size]]) >= eob",
+        bh >= 4 && bw >= 4,
+        c"rows >= 4 && cols >= 4",
         c"upstream/aom/av1/encoder/tpl_model.c",
-        249,
-        c"rate_estimator"
+        220,
+        c"tpl_subtract_block"
     );
-    let mut rate_cost: i32 = 1;
-    let mut idx: i32 = 0;
-    while idx < eob {
-        let abs_level: u32 =
-            abs(*qcoeff.offset(*((*scan_order).scan).offset(idx as isize) as isize)) as u32;
-        rate_cost += get_msb(abs_level.wrapping_add(1 as u32)) + 1 + (abs_level > 0 as u32) as i32;
-        idx += 1;
+    if bd_info.use_highbitdepth_buf != 0 {
+        aom_highbd_subtract_block.expect("non-null function pointer")(
+            bh,
+            bw,
+            src_diff,
+            diff_stride as isize,
+            src,
+            src_stride as isize,
+            dst,
+            dst_stride as isize,
+        );
+    } else {
+        aom_subtract_block.expect("non-null function pointer")(
+            bh,
+            bw,
+            src_diff,
+            diff_stride as isize,
+            src,
+            src_stride as isize,
+            dst,
+            dst_stride as isize,
+        );
     }
-    return rate_cost << AV1_PROB_COST_SHIFT;
+    av1_quick_txfm(0, tx_size, bd_info, src_diff, bw, coeff);
+    aom_satd_c(coeff, bw * bh)
 }
+
+// SAFETY: caller guarantees `x`, temporary transform buffers, and `src`/`dst`
+// are valid for `bw x bh` block processing.
 #[inline]
-unsafe extern "C-unwind" fn txfm_quant_rdcost(
+unsafe fn txfm_quant_rdcost(
     x: *const MACROBLOCK,
     src_diff: *mut i16,
     diff_stride: i32,
@@ -552,20 +1094,39 @@ unsafe extern "C-unwind" fn txfm_quant_rdcost(
     recon_error: *mut i64,
     sse: *mut i64,
 ) {
-    let xd: *const MACROBLOCKD = &(*x).e_mbd;
-    let bd_info: BitDepthInfo = get_bit_depth_info(xd) as BitDepthInfo;
-    let mut eob: u16 = 0;
-    tpl_subtract_block(
-        bd_info,
-        bh,
-        bw,
-        src_diff,
-        diff_stride as isize,
-        src,
-        src_stride as isize,
-        dst,
-        dst_stride as isize,
+    let xd = &raw const (*x).e_mbd;
+    let bd_info = get_bit_depth_info(xd);
+    let mut eob = 0u16;
+    c_assert!(
+        bh >= 4 && bw >= 4,
+        c"rows >= 4 && cols >= 4",
+        c"upstream/aom/av1/encoder/tpl_model.c",
+        220,
+        c"tpl_subtract_block"
     );
+    if bd_info.use_highbitdepth_buf != 0 {
+        aom_highbd_subtract_block.expect("non-null function pointer")(
+            bh,
+            bw,
+            src_diff,
+            diff_stride as isize,
+            src,
+            src_stride as isize,
+            dst,
+            dst_stride as isize,
+        );
+    } else {
+        aom_subtract_block.expect("non-null function pointer")(
+            bh,
+            bw,
+            src_diff,
+            diff_stride as isize,
+            src,
+            src_stride as isize,
+            dst,
+            dst_stride as isize,
+        );
+    }
     av1_quick_txfm(0, tx_size, bd_info, src_diff, bw, coeff);
     get_quantize_error(
         x,
@@ -578,22 +1139,42 @@ unsafe extern "C-unwind" fn txfm_quant_rdcost(
         recon_error,
         sse,
     );
-    *rate_cost = rate_estimator(qcoeff, eob as i32, tx_size);
+    let pix_num =
+        1usize << usize::from(num_pels_log2_lookup[txsize_to_bsize[tx_size as usize] as usize]);
+    c_assert!(
+        pix_num >= usize::from(eob),
+        c"(1 << num_pels_log2_lookup[txsize_to_bsize[tx_size]]) >= eob",
+        c"upstream/aom/av1/encoder/tpl_model.c",
+        249,
+        c"rate_estimator"
+    );
+    let scan_order = (&raw const av1_scan_orders)
+        .cast::<[SCAN_ORDER; 16]>()
+        .offset(tx_size as isize)
+        .cast::<SCAN_ORDER>()
+        .offset(DCT_DCT as isize);
+    let qcoeff_slice = ::core::slice::from_raw_parts(qcoeff, pix_num);
+    let scan_slice = ::core::slice::from_raw_parts((*scan_order).scan, pix_num);
+    *rate_cost = core::rate_estimator(qcoeff_slice, scan_slice, usize::from(eob));
     if do_recon != 0 {
         av1_inverse_transform_block(
             xd,
             dqcoeff,
             0,
-            DCT_DCT as i32 as TX_TYPE,
+            DCT_DCT as TX_TYPE,
             tx_size,
             dst,
             dst_stride,
-            eob as i32,
+            i32::from(eob),
             0,
         );
     }
 }
-unsafe extern "C-unwind" fn motion_estimation(
+
+// SAFETY: may run concurrently across TPL row-MT workers. Uses raw const
+// field projections on shared `(*cpi).mv_search_params.search_site_cfg` so
+// concurrent workers never form `&mut` over shared arrays.
+unsafe fn motion_estimation(
     cpi: *mut AV1_COMP,
     x: *mut MACROBLOCK,
     cur_frame_buf: *mut u8,
@@ -606,38 +1187,33 @@ unsafe extern "C-unwind" fn motion_estimation(
     mut center_mv: MV,
     best_mv: *mut int_mv,
 ) -> u32 {
-    let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
-    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let tpl_sf: *mut TPL_SPEED_FEATURES = &raw mut (*cpi).sf.tpl_sf;
-    let mut step_param: i32 = 0;
-    let mut bestsme: u32 = u32::MAX as u32;
-    let mut best_mv_stats: FULLPEL_MV_STATS = FULLPEL_MV_STATS {
+    let cm = &raw mut (*cpi).common;
+    let xd = &raw mut (*x).e_mbd;
+    let tpl_sf = &raw const (*cpi).sf.tpl_sf;
+    let mut best_mv_stats = FULLPEL_MV_STATS {
         err_cost: 0,
         distortion: 0,
         sse: 0,
     };
-    let mut distortion: i32 = 0;
-    let mut sse: u32 = 0;
-    let mut cost_list: [i32; 5] = [0; 5];
-    let start_mv: FULLPEL_MV = get_fullmv_from_mv(&raw mut center_mv);
+    let mut distortion = 0i32;
+    let mut sse = 0u32;
+    let mut cost_list = [0i32; 5];
+    let start_mv = get_fullmv_from_mv(&raw const center_mv);
     (*x).plane[0].src.buf = cur_frame_buf;
     (*x).plane[0].src.stride = stride;
     (*x).plane[0].src.width = width;
     (*xd).plane[0].pre[0].buf = ref_frame_buf;
     (*xd).plane[0].pre[0].stride = ref_stride;
     (*xd).plane[0].pre[0].width = ref_width;
-    step_param = (*tpl_sf).reduce_first_step_size;
-    step_param = if step_param < 11 - 2 {
-        step_param
-    } else {
-        11 - 2
-    };
-    let mut search_site_cfg: *const search_site_config =
-        ((*cpi).mv_search_params.search_site_cfg[SS_CFG_SRC as i32 as usize]).as_mut_ptr();
+
+    let step_param = (*tpl_sf).reduce_first_step_size.min(11 - 2);
+    let mut search_site_cfg = (&raw const (*cpi).mv_search_params.search_site_cfg
+        [SS_CFG_SRC as usize])
+        .cast::<search_site_config>();
     if (*search_site_cfg).stride != ref_stride {
-        search_site_cfg = ((*cpi).mv_search_params.search_site_cfg
-            [SS_CFG_LOOKAHEAD as i32 as usize])
-            .as_mut_ptr();
+        search_site_cfg = (&raw const (*cpi).mv_search_params.search_site_cfg
+            [SS_CFG_LOOKAHEAD as usize])
+            .cast::<search_site_config>();
     }
     c_assert!(
         (*search_site_cfg).stride == ref_stride,
@@ -646,48 +1222,8 @@ unsafe extern "C-unwind" fn motion_estimation(
         314,
         c"motion_estimation"
     );
-    let mut full_ms_params: FULLPEL_MOTION_SEARCH_PARAMS = FULLPEL_MOTION_SEARCH_PARAMS {
-        bsize: BLOCK_4X4,
-        vfp: 0 as *const aom_variance_fn_ptr_t,
-        ms_buffers: MSBuffers {
-            ref_0: 0 as *const buf_2d,
-            src: 0 as *const buf_2d,
-            second_pred: 0 as *const u8,
-            mask: 0 as *const u8,
-            mask_stride: 0,
-            inv_mask: 0,
-            wsrc: 0 as *const i32,
-            obmc_mask: 0 as *const i32,
-        },
-        search_method: 0,
-        search_sites: 0 as *const search_site_config,
-        mv_limits: FullMvLimits {
-            col_min: 0,
-            col_max: 0,
-            row_min: 0,
-            row_max: 0,
-        },
-        run_mesh_search: 0,
-        prune_mesh_search: 0,
-        mesh_search_mv_diff_threshold: 0,
-        force_mesh_thresh: 0,
-        mesh_patterns: [0 as *const MESH_PATTERN; 2],
-        fine_search_interval: 0,
-        is_intra_mode: 0,
-        fast_obmc_search: 0,
-        mv_cost_params: MV_COST_PARAMS {
-            ref_mv: 0 as *const MV,
-            full_ref_mv: fullpel_mv { row: 0, col: 0 },
-            mv_cost_type: 0,
-            mvjcost: 0 as *const i32,
-            mvcost: [0 as *const i32; 2],
-            error_per_bit: 0,
-            sad_per_bit: 0,
-        },
-        sdf: None,
-        sdx4df: None,
-        sdx3df: None,
-    };
+
+    let mut full_ms_params: FULLPEL_MOTION_SEARCH_PARAMS = ::core::mem::zeroed();
     av1_make_default_fullpel_ms_params(
         &raw mut full_ms_params,
         cpi,
@@ -695,60 +1231,25 @@ unsafe extern "C-unwind" fn motion_estimation(
         bsize,
         &raw mut center_mv,
         start_mv,
-        search_site_cfg as *const search_site_config,
+        search_site_cfg,
         (*tpl_sf).search_method,
         0,
     );
-    bestsme = av1_full_pixel_search(
+    let bestsme = av1_full_pixel_search(
         start_mv,
         &raw mut full_ms_params,
         step_param,
         cond_cost_list(cpi, cost_list.as_mut_ptr()),
         &raw mut (*best_mv).as_fullmv,
         &raw mut best_mv_stats,
-        0 as *mut FULLPEL_MV,
+        ptr::null_mut(),
     ) as u32;
-    if (*tpl_sf).subpel_force_stop as i32 == FULL_PEL as i32 {
+    if u32::from((*tpl_sf).subpel_force_stop) == FULL_PEL {
         (*best_mv).as_mv = get_mv_from_fullmv(&raw mut (*best_mv).as_fullmv);
         return bestsme;
     }
-    let mut ms_params: SUBPEL_MOTION_SEARCH_PARAMS = SUBPEL_MOTION_SEARCH_PARAMS {
-        allow_hp: 0,
-        cost_list: 0 as *const i32,
-        forced_stop: 0,
-        iters_per_step: 0,
-        mv_limits: SubpelMvLimits {
-            col_min: 0,
-            col_max: 0,
-            row_min: 0,
-            row_max: 0,
-        },
-        mv_cost_params: MV_COST_PARAMS {
-            ref_mv: 0 as *const MV,
-            full_ref_mv: fullpel_mv { row: 0, col: 0 },
-            mv_cost_type: 0,
-            mvjcost: 0 as *const i32,
-            mvcost: [0 as *const i32; 2],
-            error_per_bit: 0,
-            sad_per_bit: 0,
-        },
-        var_params: SUBPEL_SEARCH_VAR_PARAMS {
-            vfp: 0 as *const aom_variance_fn_ptr_t,
-            subpel_search_type: 0,
-            ms_buffers: MSBuffers {
-                ref_0: 0 as *const buf_2d,
-                src: 0 as *const buf_2d,
-                second_pred: 0 as *const u8,
-                mask: 0 as *const u8,
-                mask_stride: 0,
-                inv_mask: 0,
-                wsrc: 0 as *const i32,
-                obmc_mask: 0 as *const i32,
-            },
-            w: 0,
-            h: 0,
-        },
-    };
+
+    let mut ms_params: SUBPEL_MOTION_SEARCH_PARAMS = ::core::mem::zeroed();
     av1_make_default_subpel_ms_params(
         &raw mut ms_params,
         cpi,
@@ -758,10 +1259,10 @@ unsafe extern "C-unwind" fn motion_estimation(
         cost_list.as_mut_ptr(),
     );
     ms_params.forced_stop = (*tpl_sf).subpel_force_stop;
-    ms_params.var_params.subpel_search_type = USE_2_TAPS as i32 as SUBPEL_SEARCH_TYPE;
-    ms_params.mv_cost_params.mv_cost_type = MV_COST_NONE as i32 as MV_COST_TYPE;
+    ms_params.var_params.subpel_search_type = USE_2_TAPS as SUBPEL_SEARCH_TYPE;
+    ms_params.mv_cost_params.mv_cost_type = MV_COST_NONE as MV_COST_TYPE;
     best_mv_stats.err_cost = 0;
-    let subpel_start_mv: MV = get_mv_from_fullmv(&raw mut (*best_mv).as_fullmv);
+    let subpel_start_mv = get_mv_from_fullmv(&raw mut (*best_mv).as_fullmv);
     c_assert!(
         av1_is_subpelmv_in_range(&raw mut ms_params.mv_limits, subpel_start_mv) != 0,
         c"av1_is_subpelmv_in_range(&ms_params.mv_limits, subpel_start_mv)",
@@ -769,7 +1270,10 @@ unsafe extern "C-unwind" fn motion_estimation(
         341,
         c"motion_estimation"
     );
-    bestsme = ((*cpi).mv_search_params.find_fractional_mv_step).expect("non-null function pointer")(
+    (*cpi)
+        .mv_search_params
+        .find_fractional_mv_step
+        .expect("non-null function pointer")(
         xd,
         cm,
         &raw mut ms_params,
@@ -778,46 +1282,13 @@ unsafe extern "C-unwind" fn motion_estimation(
         &raw mut (*best_mv).as_mv,
         &raw mut distortion,
         &raw mut sse,
-        0 as *mut int_mv,
-    ) as u32;
-    return bestsme;
+        ptr::null_mut(),
+    ) as u32
 }
-unsafe extern "C-unwind" fn compare_sad(
-    a: *const core::ffi::c_void,
-    b: *const core::ffi::c_void,
-) -> i32 {
-    let diff: i32 = (*(a as *mut center_mv_t)).sad - (*(b as *mut center_mv_t)).sad;
-    if diff < 0 {
-        return -1;
-    } else if diff > 0 {
-        return 1;
-    }
-    return 0;
-}
-unsafe extern "C-unwind" fn is_alike_mv(
-    candidate_mv: int_mv,
-    center_mvs: *mut center_mv_t,
-    center_mvs_count: i32,
-    skip_alike_starting_mv: i32,
-) -> i32 {
-    let mv_diff_thr: [i32; 3] = [1, 8 << 3, 16 << 3];
-    let thr: i32 = mv_diff_thr[skip_alike_starting_mv as usize];
-    let mut i: i32 = 0;
-    i = 0;
-    while i < center_mvs_count {
-        if abs((*center_mvs.offset(i as isize)).mv.as_mv.col as i32 - candidate_mv.as_mv.col as i32)
-            < thr
-            && abs((*center_mvs.offset(i as isize)).mv.as_mv.row as i32
-                - candidate_mv.as_mv.row as i32)
-                < thr
-        {
-            return 1;
-        }
-        i += 1;
-    }
-    return 0;
-}
-unsafe extern "C-unwind" fn get_rate_distortion(
+
+// SAFETY: caller guarantees `cm`, `x`, temp buffers, `ref_frame_ptr` (when
+// inter), and `rec_buffer_pool`/`rec_stride_pool` are valid for the block.
+unsafe fn get_rate_distortion(
     rate_cost: *mut i32,
     recon_error: *mut i64,
     pred_error: *mut i64,
@@ -827,66 +1298,65 @@ unsafe extern "C-unwind" fn get_rate_distortion(
     dqcoeff: *mut tran_low_t,
     cm: *mut AV1_COMMON,
     x: *mut MACROBLOCK,
-    ref_frame_ptr: *mut *const YV12_BUFFER_CONFIG,
-    rec_buffer_pool: *mut *mut u8,
-    rec_stride_pool: *const i32,
+    ref_frame_ptr: *const *const YV12_BUFFER_CONFIG,
+    rec_buffer_pool: &[*mut u8; 3],
+    rec_stride_pool: &[i32; 3],
     tx_size: TX_SIZE,
     best_mode: PREDICTION_MODE,
     mi_row: i32,
     mi_col: i32,
     use_y_only_rate_distortion: i32,
     do_recon: i32,
-    tpl_txfm_stats: *mut TplTxfmStats,
 ) {
-    let seq_params: *const SequenceHeader = (*cm).seq_params;
+    let seq_params = (*cm).seq_params;
     *rate_cost = 0;
-    *recon_error = 1 as i64;
-    *pred_error = 1 as i64;
-    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let is_compound: i32 = (best_mode as i32 == NEW_NEWMV as i32) as i32;
-    let num_planes: i32 = if use_y_only_rate_distortion != 0 {
+    *recon_error = 1;
+    *pred_error = 1;
+    let xd = &raw mut (*x).e_mbd;
+    let is_compound = i32::from(u32::from(best_mode) == NEW_NEWMV);
+    let num_planes = if use_y_only_rate_distortion != 0 {
         1
     } else {
         MAX_MB_PLANE
     };
-    let src_buffer_pool: [*mut u8; 3] = [
-        (*(*xd).cur_buf).c2rust_unnamed_4.c2rust_unnamed.y_buffer,
-        (*(*xd).cur_buf).c2rust_unnamed_4.c2rust_unnamed.u_buffer,
-        (*(*xd).cur_buf).c2rust_unnamed_4.c2rust_unnamed.v_buffer,
+    let cur_buf = (*xd).cur_buf;
+    let src_buffer_pool = [
+        (*cur_buf).c2rust_unnamed_4.c2rust_unnamed.y_buffer,
+        (*cur_buf).c2rust_unnamed_4.c2rust_unnamed.u_buffer,
+        (*cur_buf).c2rust_unnamed_4.c2rust_unnamed.v_buffer,
     ];
-    let src_stride_pool: [i32; 3] = [
-        (*(*xd).cur_buf).c2rust_unnamed_3.c2rust_unnamed.y_stride,
-        (*(*xd).cur_buf).c2rust_unnamed_3.c2rust_unnamed.uv_stride,
-        (*(*xd).cur_buf).c2rust_unnamed_3.c2rust_unnamed.uv_stride,
+    let src_stride_pool = [
+        (*cur_buf).c2rust_unnamed_3.c2rust_unnamed.y_stride,
+        (*cur_buf).c2rust_unnamed_3.c2rust_unnamed.uv_stride,
+        (*cur_buf).c2rust_unnamed_3.c2rust_unnamed.uv_stride,
     ];
-    let kernel: int_interpfilters =
-        av1_broadcast_interp_filter(EIGHTTAP_REGULAR) as int_interpfilters;
-    let mut plane: i32 = 0;
-    while plane < num_planes {
-        let pd: *mut macroblockd_plane =
-            &raw mut *((*xd).plane).as_mut_ptr().offset(plane as isize) as *mut macroblockd_plane;
-        let bsize_plane: BLOCK_SIZE = av1_ss_size_lookup
-            [txsize_to_bsize[tx_size as usize] as usize][(*pd).subsampling_x as usize]
-            [(*pd).subsampling_y as usize];
-        let dst_buffer_stride: i32 = *rec_stride_pool.offset(plane as isize);
-        let dst_mb_offset: i32 = (mi_row * MI_SIZE * dst_buffer_stride >> (*pd).subsampling_y)
-            + (mi_col * MI_SIZE >> (*pd).subsampling_x);
-        let dst_buffer: *mut u8 =
-            (*rec_buffer_pool.offset(plane as isize)).offset(dst_mb_offset as isize);
-        let mut ref_0: i32 = 0;
-        while ref_0 < 1 + is_compound {
+    let kernel = av1_broadcast_interp_filter(EIGHTTAP_REGULAR);
+
+    for plane in 0..num_planes {
+        let p_idx = plane as usize;
+        let pd = &raw const (*xd).plane[p_idx];
+        let ss_x = (*pd).subsampling_x;
+        let ss_y = (*pd).subsampling_y;
+        let bsize_plane = av1_ss_size_lookup[txsize_to_bsize[tx_size as usize] as usize]
+            [ss_x as usize][ss_y as usize];
+        let dst_buffer_stride = rec_stride_pool[p_idx];
+        let dst_mb_offset =
+            ((mi_row * MI_SIZE * dst_buffer_stride) >> ss_y) + ((mi_col * MI_SIZE) >> ss_x);
+        let dst_buffer = rec_buffer_pool[p_idx].offset(dst_mb_offset as isize);
+
+        for ref_0 in 0..(1 + is_compound) {
             if is_inter_mode(best_mode) == 0 {
                 av1_predict_intra_block(
                     xd,
                     (*seq_params).sb_size,
-                    (*seq_params).enable_intra_edge_filter as i32,
-                    block_size_wide[bsize_plane as usize] as i32,
-                    block_size_high[bsize_plane as usize] as i32,
+                    i32::from((*seq_params).enable_intra_edge_filter),
+                    i32::from(block_size_wide[bsize_plane as usize]),
+                    i32::from(block_size_high[bsize_plane as usize]),
                     max_txsize_rect_lookup[bsize_plane as usize],
                     best_mode,
                     0,
                     0,
-                    FILTER_INTRA_MODES as i32 as FILTER_INTRA_MODE,
+                    FILTER_INTRA_MODES as FILTER_INTRA_MODE,
                     dst_buffer,
                     dst_buffer_stride,
                     dst_buffer,
@@ -896,127 +1366,29 @@ unsafe extern "C-unwind" fn get_rate_distortion(
                     plane,
                 );
             } else {
-                let mut best_mv: int_mv = (**((*xd).mi).offset(0)).mv[ref_0 as usize];
-                let ref_buffer_pool: [*mut u8; 3] = [
-                    (**ref_frame_ptr.offset(ref_0 as isize))
-                        .c2rust_unnamed_4
-                        .c2rust_unnamed
-                        .y_buffer,
-                    (**ref_frame_ptr.offset(ref_0 as isize))
-                        .c2rust_unnamed_4
-                        .c2rust_unnamed
-                        .u_buffer,
-                    (**ref_frame_ptr.offset(ref_0 as isize))
-                        .c2rust_unnamed_4
-                        .c2rust_unnamed
-                        .v_buffer,
-                ];
-                let mut inter_pred_params: InterPredParams = InterPredParams {
-                    mode: TRANSLATION_PRED,
-                    comp_mode: UNIFORM_SINGLE,
-                    warp_params: WarpedMotionParams {
-                        wmmat: [0; 6],
-                        alpha: 0,
-                        beta: 0,
-                        gamma: 0,
-                        delta: 0,
-                        wmtype: 0,
-                        invalid: 0,
-                    },
-                    conv_params: ConvolveParams {
-                        do_average: 0,
-                        dst: 0 as *mut CONV_BUF_TYPE,
-                        dst_stride: 0,
-                        round_0: 0,
-                        round_1: 0,
-                        plane: 0,
-                        is_compound: 0,
-                        use_dist_wtd_comp_avg: 0,
-                        fwd_offset: 0,
-                        bck_offset: 0,
-                    },
-                    interp_filter_params: [0 as *const InterpFilterParams; 2],
-                    block_width: 0,
-                    block_height: 0,
-                    pix_row: 0,
-                    pix_col: 0,
-                    ref_frame_buf: buf_2d {
-                        buf: 0 as *mut u8,
-                        buf0: 0 as *mut u8,
-                        width: 0,
-                        height: 0,
-                        stride: 0,
-                    },
-                    subsampling_x: 0,
-                    subsampling_y: 0,
-                    scale_factors: 0 as *const scale_factors,
-                    bit_depth: 0,
-                    use_hbd_buf: 0,
-                    mask_comp: INTERINTER_COMPOUND_DATA {
-                        seg_mask: 0 as *mut u8,
-                        wedge_index: 0,
-                        wedge_sign: 0,
-                        mask_type: 0,
-                        type_0: 0,
-                    },
-                    sb_type: BLOCK_4X4,
-                    is_intrabc: 0,
-                    top: 0,
-                    left: 0,
+                let mut best_mv = (**(*xd).mi).mv[ref_0 as usize];
+                let rf_ptr = *ref_frame_ptr.offset(ref_0 as isize);
+                let ref_buf = buf_2d {
+                    buf: ptr::null_mut(),
+                    buf0: (*rf_ptr).c2rust_unnamed_4.buffers[p_idx],
+                    width: (*rf_ptr).c2rust_unnamed.widths[usize::from(plane != 0)],
+                    height: (*rf_ptr).c2rust_unnamed_0.heights[usize::from(plane != 0)],
+                    stride: (*rf_ptr).c2rust_unnamed_3.strides[usize::from(plane != 0)],
                 };
-                let mut ref_buf: buf_2d = {
-                    let init = buf_2d {
-                        buf: 0 as *mut u8,
-                        buf0: ref_buffer_pool[plane as usize],
-                        width: if plane != 0 {
-                            (**ref_frame_ptr.offset(ref_0 as isize))
-                                .c2rust_unnamed
-                                .c2rust_unnamed
-                                .uv_width
-                        } else {
-                            (**ref_frame_ptr.offset(ref_0 as isize))
-                                .c2rust_unnamed
-                                .c2rust_unnamed
-                                .y_width
-                        },
-                        height: if plane != 0 {
-                            (**ref_frame_ptr.offset(ref_0 as isize))
-                                .c2rust_unnamed_0
-                                .c2rust_unnamed
-                                .uv_height
-                        } else {
-                            (**ref_frame_ptr.offset(ref_0 as isize))
-                                .c2rust_unnamed_0
-                                .c2rust_unnamed
-                                .y_height
-                        },
-                        stride: if plane != 0 {
-                            (**ref_frame_ptr.offset(ref_0 as isize))
-                                .c2rust_unnamed_3
-                                .c2rust_unnamed
-                                .uv_stride
-                        } else {
-                            (**ref_frame_ptr.offset(ref_0 as isize))
-                                .c2rust_unnamed_3
-                                .c2rust_unnamed
-                                .y_stride
-                        },
-                    };
-                    init
-                };
+                let mut inter_pred_params: InterPredParams = ::core::mem::zeroed();
                 av1_init_inter_params(
                     &raw mut inter_pred_params,
-                    block_size_wide[bsize_plane as usize] as i32,
-                    block_size_high[bsize_plane as usize] as i32,
-                    mi_row * MI_SIZE >> (*pd).subsampling_y,
-                    mi_col * MI_SIZE >> (*pd).subsampling_x,
-                    (*pd).subsampling_x,
-                    (*pd).subsampling_y,
+                    i32::from(block_size_wide[bsize_plane as usize]),
+                    i32::from(block_size_high[bsize_plane as usize]),
+                    (mi_row * MI_SIZE) >> ss_y,
+                    (mi_col * MI_SIZE) >> ss_x,
+                    ss_x,
+                    ss_y,
                     (*xd).bd,
                     is_cur_buf_hbd(xd),
                     0,
                     (*xd).block_ref_scale_factors[0],
-                    &raw mut ref_buf,
+                    &raw const ref_buf,
                     kernel,
                 );
                 if is_compound != 0 {
@@ -1037,27 +1409,27 @@ unsafe extern "C-unwind" fn get_rate_distortion(
                     &raw mut inter_pred_params,
                 );
             }
-            ref_0 += 1;
         }
-        let src_stride: i32 = src_stride_pool[plane as usize];
-        let src_mb_offset: i32 = (mi_row * MI_SIZE * src_stride >> (*pd).subsampling_y)
-            + (mi_col * MI_SIZE >> (*pd).subsampling_x);
-        let mut this_rate: i32 = 1;
-        let mut this_recon_error: i64 = 1 as i64;
-        let mut sse: i64 = 0;
+
+        let src_stride = src_stride_pool[p_idx];
+        let src_mb_offset =
+            ((mi_row * MI_SIZE * src_stride) >> ss_y) + ((mi_col * MI_SIZE) >> ss_x);
+        let mut this_rate = 1i32;
+        let mut this_recon_error = 1i64;
+        let mut sse = 0i64;
         txfm_quant_rdcost(
             x,
             src_diff,
-            block_size_wide[bsize_plane as usize] as i32,
-            (src_buffer_pool[plane as usize]).offset(src_mb_offset as isize),
+            i32::from(block_size_wide[bsize_plane as usize]),
+            src_buffer_pool[p_idx].offset(src_mb_offset as isize),
             src_stride,
             dst_buffer,
             dst_buffer_stride,
             coeff,
             qcoeff,
             dqcoeff,
-            block_size_wide[bsize_plane as usize] as i32,
-            block_size_high[bsize_plane as usize] as i32,
+            i32::from(block_size_wide[bsize_plane as usize]),
+            i32::from(block_size_high[bsize_plane as usize]),
             max_txsize_rect_lookup[bsize_plane as usize],
             do_recon,
             &raw mut this_rate,
@@ -1067,11 +1439,13 @@ unsafe extern "C-unwind" fn get_rate_distortion(
         *recon_error += this_recon_error;
         *pred_error += sse;
         *rate_cost += this_rate;
-        plane += 1;
     }
 }
+
+// SAFETY: may run concurrently across TPL row-MT workers. Reads shared `cpi` /
+// `tpl_data` through raw const pointers only.
 #[inline]
-unsafe extern "C-unwind" fn get_inter_cost(
+unsafe fn get_inter_cost(
     cpi: *const AV1_COMP,
     xd: *mut MACROBLOCKD,
     src_mb_buffer: *const u8,
@@ -1085,86 +1459,30 @@ unsafe extern "C-unwind" fn get_inter_cost(
     rfidx_mv: *mut MV,
     use_pred_sad: i32,
 ) -> i32 {
-    let bd_info: BitDepthInfo = get_bit_depth_info(xd) as BitDepthInfo;
-    let tpl_data: *mut TplParams = &raw mut (*(*cpi).ppi).tpl_data;
-    let ref_frame_ptr: *const YV12_BUFFER_CONFIG = (*tpl_data).src_ref_frame[rf_idx as usize];
-    let src_diff: *mut i16 = (*tpl_tmp_buffers).src_diff;
-    let coeff: *mut tran_low_t = (*tpl_tmp_buffers).coeff;
-    let bw: i32 = 4 << mi_size_wide_log2[bsize as usize] as i32;
-    let bh: i32 = 4 << mi_size_high_log2[bsize as usize] as i32;
-    let mut inter_cost: i32 = 0;
-    if (*cpi).sf.tpl_sf.subpel_force_stop as i32 != FULL_PEL as i32 {
-        let kernel: int_interpfilters =
-            av1_broadcast_interp_filter(EIGHTTAP_REGULAR) as int_interpfilters;
-        let predictor8: *mut u8 = (*tpl_tmp_buffers).predictor8;
-        let predictor: *mut u8 = if is_cur_buf_hbd(xd) != 0 {
-            (predictor8 as usize >> 1) as *mut u8
+    let bd_info = get_bit_depth_info(xd);
+    let tpl_data = &raw const (*(*cpi).ppi).tpl_data;
+    let ref_frame_ptr = (*tpl_data).src_ref_frame[rf_idx as usize];
+    let src_diff = (*tpl_tmp_buffers).src_diff;
+    let coeff = (*tpl_tmp_buffers).coeff;
+    let bw = 4 << i32::from(mi_size_wide_log2[bsize as usize]);
+    let bh = 4 << i32::from(mi_size_high_log2[bsize as usize]);
+
+    if u32::from((*cpi).sf.tpl_sf.subpel_force_stop) != FULL_PEL {
+        let kernel = av1_broadcast_interp_filter(EIGHTTAP_REGULAR);
+        let predictor8 = (*tpl_tmp_buffers).predictor8;
+        let predictor = if is_cur_buf_hbd(xd) != 0 {
+            ((predictor8 as usize) >> 1) as *mut u8
         } else {
             predictor8
         };
-        let mut ref_buf: buf_2d = {
-            let init = buf_2d {
-                buf: 0 as *mut u8,
-                buf0: (*ref_frame_ptr).c2rust_unnamed_4.c2rust_unnamed.y_buffer,
-                width: (*ref_frame_ptr).c2rust_unnamed.c2rust_unnamed.y_width,
-                height: (*ref_frame_ptr).c2rust_unnamed_0.c2rust_unnamed.y_height,
-                stride: (*ref_frame_ptr).c2rust_unnamed_3.c2rust_unnamed.y_stride,
-            };
-            init
+        let ref_buf = buf_2d {
+            buf: ptr::null_mut(),
+            buf0: (*ref_frame_ptr).c2rust_unnamed_4.c2rust_unnamed.y_buffer,
+            width: (*ref_frame_ptr).c2rust_unnamed.c2rust_unnamed.y_width,
+            height: (*ref_frame_ptr).c2rust_unnamed_0.c2rust_unnamed.y_height,
+            stride: (*ref_frame_ptr).c2rust_unnamed_3.c2rust_unnamed.y_stride,
         };
-        let mut inter_pred_params: InterPredParams = InterPredParams {
-            mode: TRANSLATION_PRED,
-            comp_mode: UNIFORM_SINGLE,
-            warp_params: WarpedMotionParams {
-                wmmat: [0; 6],
-                alpha: 0,
-                beta: 0,
-                gamma: 0,
-                delta: 0,
-                wmtype: 0,
-                invalid: 0,
-            },
-            conv_params: ConvolveParams {
-                do_average: 0,
-                dst: 0 as *mut CONV_BUF_TYPE,
-                dst_stride: 0,
-                round_0: 0,
-                round_1: 0,
-                plane: 0,
-                is_compound: 0,
-                use_dist_wtd_comp_avg: 0,
-                fwd_offset: 0,
-                bck_offset: 0,
-            },
-            interp_filter_params: [0 as *const InterpFilterParams; 2],
-            block_width: 0,
-            block_height: 0,
-            pix_row: 0,
-            pix_col: 0,
-            ref_frame_buf: buf_2d {
-                buf: 0 as *mut u8,
-                buf0: 0 as *mut u8,
-                width: 0,
-                height: 0,
-                stride: 0,
-            },
-            subsampling_x: 0,
-            subsampling_y: 0,
-            scale_factors: 0 as *const scale_factors,
-            bit_depth: 0,
-            use_hbd_buf: 0,
-            mask_comp: INTERINTER_COMPOUND_DATA {
-                seg_mask: 0 as *mut u8,
-                wedge_index: 0,
-                wedge_sign: 0,
-                mask_type: 0,
-                type_0: 0,
-            },
-            sb_type: BLOCK_4X4,
-            is_intrabc: 0,
-            top: 0,
-            left: 0,
-        };
+        let mut inter_pred_params: InterPredParams = ::core::mem::zeroed();
         av1_init_inter_params(
             &raw mut inter_pred_params,
             bw,
@@ -1176,19 +1494,20 @@ unsafe extern "C-unwind" fn get_inter_cost(
             (*xd).bd,
             is_cur_buf_hbd(xd),
             0,
-            &raw mut (*tpl_data).sf,
-            &raw mut ref_buf,
+            &raw const (*tpl_data).sf,
+            &raw const ref_buf,
             kernel,
         );
         inter_pred_params.conv_params = get_conv_params(0, 0, (*xd).bd);
         av1_enc_build_one_inter_predictor(predictor, bw, rfidx_mv, &raw mut inter_pred_params);
         if use_pred_sad != 0 {
-            inter_cost = ((*(*cpi).ppi).fn_ptr[bsize as usize].sdf)
+            (*(*cpi).ppi).fn_ptr[bsize as usize]
+                .sdf
                 .expect("non-null function pointer")(
                 src_mb_buffer, src_stride, predictor, bw
-            ) as i32 as i32;
+            ) as i32
         } else {
-            inter_cost = tpl_get_satd_cost(
+            tpl_get_satd_cost(
                 bd_info,
                 src_diff,
                 bw,
@@ -1200,152 +1519,118 @@ unsafe extern "C-unwind" fn get_inter_cost(
                 bw,
                 bh,
                 tx_size,
-            );
+            )
         }
     } else {
-        let ref_mb_offset: i32 =
-            mi_row * MI_SIZE * (*ref_frame_ptr).c2rust_unnamed_3.c2rust_unnamed.y_stride
-                + mi_col * MI_SIZE;
-        let ref_mb: *mut u8 = ((*ref_frame_ptr).c2rust_unnamed_4.c2rust_unnamed.y_buffer)
+        let ref_stride = (*ref_frame_ptr).c2rust_unnamed_3.c2rust_unnamed.y_stride;
+        let ref_mb_offset = mi_row * MI_SIZE * ref_stride + mi_col * MI_SIZE;
+        let ref_mb = (*ref_frame_ptr)
+            .c2rust_unnamed_4
+            .c2rust_unnamed
+            .y_buffer
             .offset(ref_mb_offset as isize);
-        let ref_stride: i32 = (*ref_frame_ptr).c2rust_unnamed_3.c2rust_unnamed.y_stride;
-        let fullmv: FULLPEL_MV = get_fullmv_from_mv(rfidx_mv) as FULLPEL_MV;
+        let fullmv = get_fullmv_from_mv(rfidx_mv);
+        let ref_pos =
+            ref_mb.offset((i32::from(fullmv.row) * ref_stride + i32::from(fullmv.col)) as isize);
         if use_pred_sad != 0 {
-            inter_cost = ((*(*cpi).ppi).fn_ptr[bsize as usize].sdf)
+            (*(*cpi).ppi).fn_ptr[bsize as usize]
+                .sdf
                 .expect("non-null function pointer")(
-                src_mb_buffer,
-                src_stride,
-                &raw mut *ref_mb
-                    .offset((fullmv.row as i32 * ref_stride + fullmv.col as i32) as isize),
-                ref_stride,
-            ) as i32 as i32;
+                src_mb_buffer, src_stride, ref_pos, ref_stride
+            ) as i32
         } else {
-            inter_cost = tpl_get_satd_cost(
+            tpl_get_satd_cost(
                 bd_info,
                 src_diff,
                 bw,
                 src_mb_buffer,
                 src_stride,
-                &raw mut *ref_mb
-                    .offset((fullmv.row as i32 * ref_stride + fullmv.col as i32) as isize),
+                ref_pos,
                 ref_stride,
                 coeff,
                 bw,
                 bh,
                 tx_size,
-            );
+            )
         }
     }
-    return inter_cost;
 }
+
+// SAFETY: may run concurrently across TPL row-MT workers. Uses raw pointers
+// into shared `cpi`, `cm`, `tpl_data`, `tpl_frame`, and `tpl_stats_ptr`; reads
+// neighboring `tpl_stats_ptr` cells only after row-MT synchronization.
 #[inline]
-unsafe extern "C-unwind" fn mode_estimation(
+unsafe fn mode_estimation(
     cpi: *mut AV1_COMP,
-    tpl_txfm_stats: *mut TplTxfmStats,
     tpl_tmp_buffers: *mut TplBuffers,
     x: *mut MACROBLOCK,
     mi_row: i32,
     mi_col: i32,
     bsize: BLOCK_SIZE,
     tx_size: TX_SIZE,
-    tpl_stats: *mut TplDepStats,
+    tpl_stats: &mut TplDepStats,
 ) {
-    let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
-    let gf_group: *const GF_GROUP = &raw mut (*(*cpi).ppi).gf_group;
-    let tpl_sf: *mut TPL_SPEED_FEATURES = &raw mut (*cpi).sf.tpl_sf;
-    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let bd_info: BitDepthInfo = get_bit_depth_info(xd) as BitDepthInfo;
-    let tpl_data: *mut TplParams = &raw mut (*(*cpi).ppi).tpl_data;
-    let tpl_frame: *mut TplDepFrame = &raw mut *((*tpl_data).tpl_frame)
-        .offset((*tpl_data).frame_idx as isize)
-        as *mut TplDepFrame;
-    let block_mis_log2: u8 = (*tpl_data).tpl_stats_block_mis_log2;
-    let bw: i32 = 4 << mi_size_wide_log2[bsize as usize] as i32;
-    let bh: i32 = 4 << mi_size_high_log2[bsize as usize] as i32;
-    let mut best_intra_cost: i32 = i32::MAX as i32;
-    let mut intra_cost: i32 = 0;
-    let mut best_mode: PREDICTION_MODE = DC_PRED as i32 as PREDICTION_MODE;
-    let mb_y_offset: i32 =
-        mi_row * MI_SIZE * (*(*xd).cur_buf).c2rust_unnamed_3.c2rust_unnamed.y_stride
-            + mi_col * MI_SIZE;
-    let src_mb_buffer: *mut u8 =
-        ((*(*xd).cur_buf).c2rust_unnamed_4.c2rust_unnamed.y_buffer).offset(mb_y_offset as isize);
-    let src_stride: i32 = (*(*xd).cur_buf).c2rust_unnamed_3.c2rust_unnamed.y_stride;
-    let src_width: i32 = (*(*xd).cur_buf).c2rust_unnamed.c2rust_unnamed.y_width;
-    let dst_mb_offset: i32 = mi_row
-        * MI_SIZE
-        * (*(*tpl_frame).rec_picture)
-            .c2rust_unnamed_3
-            .c2rust_unnamed
-            .y_stride
-        + mi_col * MI_SIZE;
-    let dst_buffer: *mut u8 = ((*(*tpl_frame).rec_picture)
+    let cm = &raw mut (*cpi).common;
+    let tpl_sf = &raw const (*cpi).sf.tpl_sf;
+    let xd = &raw mut (*x).e_mbd;
+    let bd_info = get_bit_depth_info(xd);
+    let tpl_data = &raw const (*(*cpi).ppi).tpl_data;
+    let tpl_frame = (*tpl_data).tpl_frame.offset((*tpl_data).frame_idx as isize);
+    let block_mis_log2 = (*tpl_data).tpl_stats_block_mis_log2;
+    let bw = 4 << i32::from(mi_size_wide_log2[bsize as usize]);
+    let bh = 4 << i32::from(mi_size_high_log2[bsize as usize]);
+    let mut best_intra_cost = i32::MAX;
+    let mut best_mode = DC_PRED as PREDICTION_MODE;
+
+    let cur_buf = (*xd).cur_buf;
+    let src_stride = (*cur_buf).c2rust_unnamed_3.c2rust_unnamed.y_stride;
+    let src_width = (*cur_buf).c2rust_unnamed.c2rust_unnamed.y_width;
+    let src_mb_buffer = (*cur_buf)
         .c2rust_unnamed_4
         .c2rust_unnamed
-        .y_buffer)
-        .offset(dst_mb_offset as isize);
-    let dst_buffer_stride: i32 = (*(*tpl_frame).rec_picture)
-        .c2rust_unnamed_3
+        .y_buffer
+        .offset((mi_row * MI_SIZE * src_stride + mi_col * MI_SIZE) as isize);
+
+    let rec_pic = (*tpl_frame).rec_picture;
+    let dst_buffer_stride = (*rec_pic).c2rust_unnamed_3.c2rust_unnamed.y_stride;
+    let dst_buffer = (*rec_pic)
+        .c2rust_unnamed_4
         .c2rust_unnamed
-        .y_stride;
-    let use_y_only_rate_distortion: i32 = (*tpl_sf).use_y_only_rate_distortion;
-    let mut rec_buffer_pool: [*mut u8; 3] = [
-        (*(*tpl_frame).rec_picture)
-            .c2rust_unnamed_4
-            .c2rust_unnamed
-            .y_buffer,
-        (*(*tpl_frame).rec_picture)
-            .c2rust_unnamed_4
-            .c2rust_unnamed
-            .u_buffer,
-        (*(*tpl_frame).rec_picture)
-            .c2rust_unnamed_4
-            .c2rust_unnamed
-            .v_buffer,
+        .y_buffer
+        .offset((mi_row * MI_SIZE * dst_buffer_stride + mi_col * MI_SIZE) as isize);
+    let use_y_only_rate_distortion = (*tpl_sf).use_y_only_rate_distortion;
+    let rec_buffer_pool = [
+        (*rec_pic).c2rust_unnamed_4.c2rust_unnamed.y_buffer,
+        (*rec_pic).c2rust_unnamed_4.c2rust_unnamed.u_buffer,
+        (*rec_pic).c2rust_unnamed_4.c2rust_unnamed.v_buffer,
     ];
-    let rec_stride_pool: [i32; 3] = [
-        (*(*tpl_frame).rec_picture)
-            .c2rust_unnamed_3
-            .c2rust_unnamed
-            .y_stride,
-        (*(*tpl_frame).rec_picture)
-            .c2rust_unnamed_3
-            .c2rust_unnamed
-            .uv_stride,
-        (*(*tpl_frame).rec_picture)
-            .c2rust_unnamed_3
-            .c2rust_unnamed
-            .uv_stride,
+    let rec_stride_pool = [
+        (*rec_pic).c2rust_unnamed_3.c2rust_unnamed.y_stride,
+        (*rec_pic).c2rust_unnamed_3.c2rust_unnamed.uv_stride,
+        (*rec_pic).c2rust_unnamed_3.c2rust_unnamed.uv_stride,
     ];
-    let mut plane: i32 = 1;
-    while plane < MAX_MB_PLANE {
-        let pd: *mut macroblockd_plane =
-            &raw mut *((*xd).plane).as_mut_ptr().offset(plane as isize) as *mut macroblockd_plane;
-        (*pd).subsampling_x = (*(*xd).cur_buf).subsampling_x;
-        (*pd).subsampling_y = (*(*xd).cur_buf).subsampling_y;
-        plane += 1;
+
+    for plane in 1..MAX_MB_PLANE as usize {
+        (*xd).plane[plane].subsampling_x = (*cur_buf).subsampling_x;
+        (*xd).plane[plane].subsampling_y = (*cur_buf).subsampling_y;
     }
-    let predictor8: *mut u8 = (*tpl_tmp_buffers).predictor8;
-    let src_diff: *mut i16 = (*tpl_tmp_buffers).src_diff;
-    let coeff: *mut tran_low_t = (*tpl_tmp_buffers).coeff;
-    let qcoeff: *mut tran_low_t = (*tpl_tmp_buffers).qcoeff;
-    let dqcoeff: *mut tran_low_t = (*tpl_tmp_buffers).dqcoeff;
-    let predictor: *mut u8 = if is_cur_buf_hbd(xd) != 0 {
-        (predictor8 as usize >> 1) as *mut u8
+
+    let predictor8 = (*tpl_tmp_buffers).predictor8;
+    let src_diff = (*tpl_tmp_buffers).src_diff;
+    let coeff = (*tpl_tmp_buffers).coeff;
+    let qcoeff = (*tpl_tmp_buffers).qcoeff;
+    let dqcoeff = (*tpl_tmp_buffers).dqcoeff;
+    let predictor = if is_cur_buf_hbd(xd) != 0 {
+        ((predictor8 as usize) >> 1) as *mut u8
     } else {
         predictor8
     };
-    let mut recon_error: i64 = 1 as i64;
-    let mut pred_error: i64 = 1 as i64;
-    memset(
-        tpl_stats as *mut core::ffi::c_void,
-        0,
-        ::core::mem::size_of::<TplDepStats>() as usize,
-    );
-    (*tpl_stats).ref_frame_index[0] = -1 as i8;
-    (*tpl_stats).ref_frame_index[1] = -1 as i8;
-    let mi_width: i32 = mi_size_wide[bsize as usize] as i32;
-    let mi_height: i32 = mi_size_high[bsize as usize] as i32;
+    let mut recon_error = 1i64;
+    let mut pred_error = 1i64;
+    *tpl_stats = core::zero_tpl_dep_stats();
+
+    let mi_width = i32::from(mi_size_wide[bsize as usize]);
+    let mi_height = i32::from(mi_size_high[bsize as usize]);
     set_mode_info_offsets(
         &raw mut (*cpi).common.mi_params,
         &raw mut (*cpi).mbmi_ext_info,
@@ -1356,7 +1641,7 @@ unsafe extern "C-unwind" fn mode_estimation(
     );
     set_mi_row_col(
         xd,
-        &raw mut (*xd).tile,
+        &raw const (*xd).tile,
         mi_row,
         mi_height,
         mi_col,
@@ -1364,54 +1649,48 @@ unsafe extern "C-unwind" fn mode_estimation(
         (*cm).mi_params.mi_rows,
         (*cm).mi_params.mi_cols,
     );
-    set_plane_n4(
-        xd,
-        mi_size_wide[bsize as usize] as i32,
-        mi_size_high[bsize as usize] as i32,
-        av1_num_planes(cm),
-    );
-    (**((*xd).mi).offset(0)).bsize = bsize;
-    (**((*xd).mi).offset(0)).motion_mode = SIMPLE_TRANSLATION as i32 as MOTION_MODE;
-    (**((*xd).mi).offset(0)).ref_frame[0] = INTRA_FRAME as i32 as MV_REFERENCE_FRAME;
-    if (*xd).left_available as i32 != 0
-        && mi_row + tx_size_high_unit[tx_size as usize] < (*xd).tile.mi_row_end
+    set_plane_n4(xd, mi_width, mi_height, av1_num_planes(cm));
+    let mbmi = *(*xd).mi;
+    (*mbmi).bsize = bsize;
+    (*mbmi).motion_mode = SIMPLE_TRANSLATION as MOTION_MODE;
+    (*mbmi).ref_frame[0] = INTRA_FRAME as MV_REFERENCE_FRAME;
+
+    if (*xd).left_available && mi_row + tx_size_high_unit[tx_size as usize] < (*xd).tile.mi_row_end
     {
         if is_cur_buf_hbd(xd) != 0 {
-            let dst: *mut u16 = ((dst_buffer as usize) << 1) as *mut u16;
-            let mut i: i32 = 0;
-            while i < bw {
-                *dst.offset(((bw + i) * dst_buffer_stride - 1) as isize) =
-                    *dst.offset(((bw - 1) * dst_buffer_stride - 1) as isize);
-                i += 1;
+            let dst = CONVERT_TO_SHORTPTR(dst_buffer);
+            let pad_val = *dst.offset(((bw - 1) * dst_buffer_stride - 1) as isize);
+            for i in 0..bw {
+                *dst.offset(((bw + i) * dst_buffer_stride - 1) as isize) = pad_val;
             }
         } else {
-            let mut i_0: i32 = 0;
-            while i_0 < bw {
-                *dst_buffer.offset(((bw + i_0) * dst_buffer_stride - 1) as isize) =
-                    *dst_buffer.offset(((bw - 1) * dst_buffer_stride - 1) as isize);
-                i_0 += 1;
+            let pad_val = *dst_buffer.offset(((bw - 1) * dst_buffer_stride - 1) as isize);
+            for i in 0..bw {
+                *dst_buffer.offset(((bw + i) * dst_buffer_stride - 1) as isize) = pad_val;
             }
         }
     }
-    let last_intra_mode: PREDICTION_MODE = (if (*tpl_sf).prune_intra_modes != 0 {
-        D45_PRED as i32
+
+    let last_intra_mode = if (*tpl_sf).prune_intra_modes != 0 {
+        D45_PRED as PREDICTION_MODE
     } else {
-        INTRA_MODE_END as i32
-    }) as PREDICTION_MODE;
-    let seq_params: *const SequenceHeader = (*cm).seq_params;
-    let mut mode: PREDICTION_MODE = INTRA_MODE_START as i32 as PREDICTION_MODE;
-    while (mode as i32) < last_intra_mode as i32 {
+        INTRA_MODE_END as PREDICTION_MODE
+    };
+    let seq_params = (*cm).seq_params;
+    let use_pred_sad = (*tpl_frame).use_pred_sad;
+    let mut mode = INTRA_MODE_START as PREDICTION_MODE;
+    while mode < last_intra_mode {
         av1_predict_intra_block(
             xd,
             (*seq_params).sb_size,
-            (*seq_params).enable_intra_edge_filter as i32,
-            block_size_wide[bsize as usize] as i32,
-            block_size_high[bsize as usize] as i32,
+            i32::from((*seq_params).enable_intra_edge_filter),
+            i32::from(block_size_wide[bsize as usize]),
+            i32::from(block_size_high[bsize as usize]),
             tx_size,
             mode,
             0,
             0,
-            FILTER_INTRA_MODES as i32 as FILTER_INTRA_MODE,
+            FILTER_INTRA_MODES as FILTER_INTRA_MODE,
             dst_buffer,
             dst_buffer_stride,
             predictor,
@@ -1420,13 +1699,14 @@ unsafe extern "C-unwind" fn mode_estimation(
             0,
             0,
         );
-        if (*tpl_frame).use_pred_sad != 0 {
-            intra_cost = ((*(*cpi).ppi).fn_ptr[bsize as usize].sdf)
+        let intra_cost = if use_pred_sad != 0 {
+            (*(*cpi).ppi).fn_ptr[bsize as usize]
+                .sdf
                 .expect("non-null function pointer")(
                 src_mb_buffer, src_stride, predictor, bw
-            ) as i32;
+            ) as i32
         } else {
-            intra_cost = tpl_get_satd_cost(
+            tpl_get_satd_cost(
                 bd_info,
                 src_diff,
                 bw,
@@ -1438,26 +1718,27 @@ unsafe extern "C-unwind" fn mode_estimation(
                 bw,
                 bh,
                 tx_size,
-            );
-        }
+            )
+        };
         if intra_cost < best_intra_cost {
             best_intra_cost = intra_cost;
             best_mode = mode;
         }
         mode = mode.wrapping_add(1);
     }
-    if (*tpl_frame).use_pred_sad != 0 {
+
+    if use_pred_sad != 0 {
         av1_predict_intra_block(
             xd,
             (*seq_params).sb_size,
-            (*seq_params).enable_intra_edge_filter as i32,
-            block_size_wide[bsize as usize] as i32,
-            block_size_high[bsize as usize] as i32,
+            i32::from((*seq_params).enable_intra_edge_filter),
+            i32::from(block_size_wide[bsize as usize]),
+            i32::from(block_size_high[bsize as usize]),
             tx_size,
             best_mode,
             0,
             0,
-            FILTER_INTRA_MODES as i32 as FILTER_INTRA_MODE,
+            FILTER_INTRA_MODES as FILTER_INTRA_MODE,
             dst_buffer,
             dst_buffer_stride,
             predictor,
@@ -1480,7 +1761,8 @@ unsafe extern "C-unwind" fn mode_estimation(
             tx_size,
         );
     }
-    let mut rate_cost: i32 = 1;
+
+    let mut rate_cost = 1i32;
     if (*cpi).use_ducky_encode != 0 {
         get_rate_distortion(
             &raw mut rate_cost,
@@ -1492,236 +1774,156 @@ unsafe extern "C-unwind" fn mode_estimation(
             dqcoeff,
             cm,
             x,
-            0 as *mut *const YV12_BUFFER_CONFIG,
-            rec_buffer_pool.as_mut_ptr(),
-            rec_stride_pool.as_ptr(),
+            ptr::null(),
+            &rec_buffer_pool,
+            &rec_stride_pool,
             tx_size,
             best_mode,
             mi_row,
             mi_col,
             use_y_only_rate_distortion,
             1,
-            0 as *mut TplTxfmStats,
         );
-        (*tpl_stats).intra_dist = recon_error << TPL_DEP_COST_SCALE_LOG2;
-        (*tpl_stats).intra_sse = pred_error << TPL_DEP_COST_SCALE_LOG2;
-        (*tpl_stats).intra_rate = rate_cost as i32;
+        tpl_stats.intra_dist = recon_error << TPL_DEP_COST_SCALE_LOG2;
+        tpl_stats.intra_sse = pred_error << TPL_DEP_COST_SCALE_LOG2;
+        tpl_stats.intra_rate = rate_cost;
     }
-    (**((*xd).mi).offset(0)).ref_frame[0] = INTRA_FRAME as i32 as MV_REFERENCE_FRAME;
-    (**((*xd).mi).offset(0)).ref_frame[1] = NONE_FRAME as i32 as MV_REFERENCE_FRAME;
-    let fresh8 = &raw mut **((*xd).mi).offset(0);
-    (*fresh8).set_compound_idx(1 as u8 as u8);
-    let mut best_rf_idx: i32 = -1;
-    let mut best_mv: [int_mv; 2] = [int_mv { as_int: 0 }; 2];
-    let mut inter_cost: i32 = 0;
-    let mut best_inter_cost: i32 = i32::MAX as i32;
-    let mut rf_idx: i32 = 0;
-    let mut single_mv: [int_mv; 7] = [int_mv { as_int: 0 }; 7];
-    best_mv[0].as_int = INVALID_MV as u32;
-    best_mv[1].as_int = INVALID_MV as u32;
-    rf_idx = 0;
-    while rf_idx < INTER_REFS_PER_FRAME as i32 {
-        single_mv[rf_idx as usize].as_int = INVALID_MV as u32;
-        if ((*tpl_data).ref_frame[rf_idx as usize]).is_null()
-            || ((*tpl_data).src_ref_frame[rf_idx as usize]).is_null()
-        {
-            (*tpl_stats).mv[rf_idx as usize].as_int = INVALID_MV as u32;
-        } else {
-            let ref_frame_ptr: *const YV12_BUFFER_CONFIG =
-                (*tpl_data).src_ref_frame[rf_idx as usize];
-            let ref_mb_offset: i32 =
-                mi_row * MI_SIZE * (*ref_frame_ptr).c2rust_unnamed_3.c2rust_unnamed.y_stride
-                    + mi_col * MI_SIZE;
-            let ref_mb: *mut u8 = ((*ref_frame_ptr).c2rust_unnamed_4.c2rust_unnamed.y_buffer)
-                .offset(ref_mb_offset as isize);
-            let ref_stride: i32 = (*ref_frame_ptr).c2rust_unnamed_3.c2rust_unnamed.y_stride;
-            let ref_width: i32 = (*ref_frame_ptr).c2rust_unnamed.c2rust_unnamed.y_width;
-            let mut best_rfidx_mv: int_mv = int_mv { as_int: 0 as u32 };
-            let mut bestsme: u32 = u32::MAX as u32;
-            let mut center_mvs: [center_mv_t; 4] = [
-                {
-                    let init = center_mv_t {
-                        mv: int_mv { as_int: 0 as u32 },
-                        sad: i32::MAX,
-                    };
-                    init
-                },
-                {
-                    let init = center_mv_t {
-                        mv: int_mv { as_int: 0 as u32 },
-                        sad: i32::MAX,
-                    };
-                    init
-                },
-                {
-                    let init = center_mv_t {
-                        mv: int_mv { as_int: 0 as u32 },
-                        sad: i32::MAX,
-                    };
-                    init
-                },
-                {
-                    let init = center_mv_t {
-                        mv: int_mv { as_int: 0 as u32 },
-                        sad: i32::MAX,
-                    };
-                    init
-                },
-            ];
-            let mut refmv_count: i32 = 1;
-            let mut idx: i32 = 0;
-            if (*xd).up_available {
-                let ref_tpl_stats: *mut TplDepStats =
-                    &raw mut *((*tpl_frame).tpl_stats_ptr).offset((av1_tpl_ptr_pos
-                        as unsafe extern "C-unwind" fn(i32, i32, i32, u8) -> i32)(
-                        mi_row - mi_height,
-                        mi_col,
-                        (*tpl_frame).stride,
-                        block_mis_log2,
-                    ) as isize) as *mut TplDepStats;
-                if is_alike_mv(
-                    (*ref_tpl_stats).mv[rf_idx as usize],
-                    center_mvs.as_mut_ptr(),
-                    refmv_count,
+
+    (*mbmi).ref_frame[0] = INTRA_FRAME as MV_REFERENCE_FRAME;
+    (*mbmi).ref_frame[1] = NONE_FRAME as MV_REFERENCE_FRAME;
+    (*mbmi).set_compound_idx(1);
+
+    let mut best_rf_idx = -1i32;
+    let mut best_mv = [int_mv { as_int: INVALID_MV }; 2];
+    let mut best_inter_cost = i32::MAX;
+    let mut single_mv = [int_mv { as_int: INVALID_MV }; 7];
+
+    for rf_idx in 0..INTER_REFS_PER_FRAME {
+        let rf_u = rf_idx as usize;
+        if (*tpl_data).ref_frame[rf_u].is_null() || (*tpl_data).src_ref_frame[rf_u].is_null() {
+            tpl_stats.mv[rf_u].as_int = INVALID_MV;
+            continue;
+        }
+        let ref_frame_ptr = (*tpl_data).src_ref_frame[rf_u];
+        let ref_stride = (*ref_frame_ptr).c2rust_unnamed_3.c2rust_unnamed.y_stride;
+        let ref_width = (*ref_frame_ptr).c2rust_unnamed.c2rust_unnamed.y_width;
+        let ref_mb = (*ref_frame_ptr)
+            .c2rust_unnamed_4
+            .c2rust_unnamed
+            .y_buffer
+            .offset((mi_row * MI_SIZE * ref_stride + mi_col * MI_SIZE) as isize);
+
+        let mut best_rfidx_mv = int_mv { as_int: 0 };
+        let mut bestsme = u32::MAX;
+        let mut center_mvs = [center_mv_t {
+            mv: int_mv { as_int: 0 },
+            sad: i32::MAX,
+        }; 4];
+        let mut refmv_count = 1usize;
+
+        let try_add_neighbor =
+            |n_row: i32, n_col: i32, center_mvs: &mut [center_mv_t; 4], refmv_count: &mut usize| {
+                let pos = core::tpl_ptr_pos(n_row, n_col, (*tpl_frame).stride, block_mis_log2);
+                let cand_mv = (*(*tpl_frame).tpl_stats_ptr.offset(pos as isize)).mv[rf_u];
+                if !core::is_alike_mv(
+                    cand_mv.as_mv,
+                    &center_mvs[..*refmv_count],
                     (*tpl_sf).skip_alike_starting_mv,
-                ) == 0
-                {
-                    center_mvs[refmv_count as usize].mv.as_int =
-                        (*ref_tpl_stats).mv[rf_idx as usize].as_int;
-                    refmv_count += 1;
+                ) {
+                    center_mvs[*refmv_count].mv.as_int = cand_mv.as_int;
+                    *refmv_count += 1;
                 }
-            }
-            if (*xd).left_available {
-                let ref_tpl_stats_0: *mut TplDepStats =
-                    &raw mut *((*tpl_frame).tpl_stats_ptr).offset((av1_tpl_ptr_pos
-                        as unsafe extern "C-unwind" fn(i32, i32, i32, u8) -> i32)(
-                        mi_row,
-                        mi_col - mi_width,
-                        (*tpl_frame).stride,
-                        block_mis_log2,
-                    ) as isize) as *mut TplDepStats;
-                if is_alike_mv(
-                    (*ref_tpl_stats_0).mv[rf_idx as usize],
-                    center_mvs.as_mut_ptr(),
-                    refmv_count,
-                    (*tpl_sf).skip_alike_starting_mv,
-                ) == 0
-                {
-                    center_mvs[refmv_count as usize].mv.as_int =
-                        (*ref_tpl_stats_0).mv[rf_idx as usize].as_int;
-                    refmv_count += 1;
-                }
-            }
-            if (*xd).up_available as i32 != 0 && mi_col + mi_width < (*xd).tile.mi_col_end {
-                let ref_tpl_stats_1: *mut TplDepStats =
-                    &raw mut *((*tpl_frame).tpl_stats_ptr).offset((av1_tpl_ptr_pos
-                        as unsafe extern "C-unwind" fn(i32, i32, i32, u8) -> i32)(
-                        mi_row - mi_height,
-                        mi_col + mi_width,
-                        (*tpl_frame).stride,
-                        block_mis_log2,
-                    ) as isize) as *mut TplDepStats;
-                if is_alike_mv(
-                    (*ref_tpl_stats_1).mv[rf_idx as usize],
-                    center_mvs.as_mut_ptr(),
-                    refmv_count,
-                    (*tpl_sf).skip_alike_starting_mv,
-                ) == 0
-                {
-                    center_mvs[refmv_count as usize].mv.as_int =
-                        (*ref_tpl_stats_1).mv[rf_idx as usize].as_int;
-                    refmv_count += 1;
-                }
-            }
-            if (*tpl_sf).prune_starting_mv != 0 && refmv_count > 1 {
-                idx = 0;
-                while idx < refmv_count {
-                    let mut mv: FULLPEL_MV = get_fullmv_from_mv(
-                        &raw mut (*center_mvs.as_mut_ptr().offset(idx as isize)).mv.as_mv,
-                    );
-                    clamp_fullmv(&raw mut mv, &raw mut (*x).mv_limits);
-                    center_mvs[idx as usize].sad = ((*(*cpi).ppi).fn_ptr[bsize as usize].sdf)
-                        .expect("non-null function pointer")(
-                        src_mb_buffer,
-                        src_stride,
-                        &raw mut *ref_mb
-                            .offset((mv.row as i32 * ref_stride + mv.col as i32) as isize),
-                        ref_stride,
-                    ) as i32;
-                    idx += 1;
-                }
-                qsort(
-                    center_mvs.as_mut_ptr() as *mut core::ffi::c_void,
-                    refmv_count as usize,
-                    ::core::mem::size_of::<center_mv_t>() as usize,
-                    Some(compare_sad),
-                );
-                refmv_count = if 4 - (*tpl_sf).prune_starting_mv < refmv_count {
-                    4 - (*tpl_sf).prune_starting_mv
-                } else {
-                    refmv_count
-                };
-                if refmv_count > 1 {
-                    let last_sad: i32 = center_mvs[(refmv_count - 1) as usize].sad;
-                    let second_to_last_sad: i32 = center_mvs[(refmv_count - 2) as usize].sad;
-                    if (last_sad - second_to_last_sad) * 5 > second_to_last_sad {
-                        refmv_count -= 1;
-                    }
-                }
-            }
-            idx = 0;
-            while idx < refmv_count {
-                let mut this_mv: int_mv = int_mv { as_int: 0 };
-                let thissme: u32 = motion_estimation(
-                    cpi,
-                    x,
-                    src_mb_buffer,
-                    ref_mb,
-                    src_stride,
-                    ref_stride,
-                    src_width,
-                    ref_width,
-                    bsize,
-                    center_mvs[idx as usize].mv.as_mv,
-                    &raw mut this_mv,
-                );
-                if thissme < bestsme {
-                    bestsme = thissme;
-                    best_rfidx_mv = this_mv;
-                }
-                idx += 1;
-            }
-            (*tpl_stats).mv[rf_idx as usize].as_int = best_rfidx_mv.as_int;
-            single_mv[rf_idx as usize] = best_rfidx_mv;
-            inter_cost = get_inter_cost(
-                cpi,
-                xd,
-                src_mb_buffer,
-                src_stride,
-                tpl_tmp_buffers,
-                bsize,
-                tx_size,
-                mi_row,
+            };
+
+        if (*xd).up_available {
+            try_add_neighbor(
+                mi_row - mi_height,
                 mi_col,
-                rf_idx,
-                &raw mut best_rfidx_mv.as_mv,
-                (*tpl_frame).use_pred_sad,
+                &mut center_mvs,
+                &mut refmv_count,
             );
-            (*tpl_stats).pred_error[rf_idx as usize] =
-                (if 1 > inter_cost { 1 } else { inter_cost }) as i64;
-            if inter_cost < best_inter_cost
-                && ((*tpl_data).prev_gop_arf_disp_order < 0 as i64
-                    || (*tpl_data).src_ref_frame[rf_idx as usize]
-                        != (*tpl_data).ref_frame[rf_idx as usize])
-            {
-                best_rf_idx = rf_idx;
-                best_inter_cost = inter_cost;
-                best_mv[0].as_int = best_rfidx_mv.as_int;
+        }
+        if (*xd).left_available {
+            try_add_neighbor(mi_row, mi_col - mi_width, &mut center_mvs, &mut refmv_count);
+        }
+        if (*xd).up_available && mi_col + mi_width < (*xd).tile.mi_col_end {
+            try_add_neighbor(
+                mi_row - mi_height,
+                mi_col + mi_width,
+                &mut center_mvs,
+                &mut refmv_count,
+            );
+        }
+
+        if (*tpl_sf).prune_starting_mv != 0 && refmv_count > 1 {
+            let sdf = (*(*cpi).ppi).fn_ptr[bsize as usize]
+                .sdf
+                .expect("non-null function pointer");
+            for entry in &mut center_mvs[..refmv_count] {
+                let mut mv = get_fullmv_from_mv(&raw const entry.mv.as_mv);
+                clamp_fullmv(&raw mut mv, &raw const (*x).mv_limits);
+                entry.sad = sdf(
+                    src_mb_buffer,
+                    src_stride,
+                    ref_mb.offset((i32::from(mv.row) * ref_stride + i32::from(mv.col)) as isize),
+                    ref_stride,
+                ) as i32;
+            }
+            refmv_count = core::prune_starting_mvs(
+                &mut center_mvs[..refmv_count],
+                (*tpl_sf).prune_starting_mv,
+            );
+        }
+
+        for entry in &center_mvs[..refmv_count] {
+            let mut this_mv = int_mv { as_int: 0 };
+            let thissme = motion_estimation(
+                cpi,
+                x,
+                src_mb_buffer,
+                ref_mb,
+                src_stride,
+                ref_stride,
+                src_width,
+                ref_width,
+                bsize,
+                entry.mv.as_mv,
+                &raw mut this_mv,
+            );
+            if thissme < bestsme {
+                bestsme = thissme;
+                best_rfidx_mv = this_mv;
             }
         }
-        rf_idx += 1;
+
+        tpl_stats.mv[rf_u].as_int = best_rfidx_mv.as_int;
+        single_mv[rf_u] = best_rfidx_mv;
+        let inter_cost = get_inter_cost(
+            cpi,
+            xd,
+            src_mb_buffer,
+            src_stride,
+            tpl_tmp_buffers,
+            bsize,
+            tx_size,
+            mi_row,
+            mi_col,
+            rf_idx,
+            &raw mut best_rfidx_mv.as_mv,
+            use_pred_sad,
+        );
+        tpl_stats.pred_error[rf_u] = i64::from(inter_cost.max(1));
+        if inter_cost < best_inter_cost
+            && ((*tpl_data).prev_gop_arf_disp_order < 0
+                || (*tpl_data).src_ref_frame[rf_u] != (*tpl_data).ref_frame[rf_u])
+        {
+            best_rf_idx = rf_idx;
+            best_inter_cost = inter_cost;
+            best_mv[0].as_int = best_rfidx_mv.as_int;
+        }
     }
-    if best_inter_cost < i32::MAX as i32 && (*tpl_frame).use_pred_sad != 0 {
+
+    if best_inter_cost < i32::MAX && use_pred_sad != 0 {
         c_assert!(
             best_rf_idx != -1,
             c"best_rf_idx != -1",
@@ -1740,252 +1942,168 @@ unsafe extern "C-unwind" fn mode_estimation(
             mi_row,
             mi_col,
             best_rf_idx,
-            &raw mut (*best_mv.as_mut_ptr().offset(0)).as_mv,
+            &raw mut best_mv[0].as_mv,
             0,
         );
     }
+
     if best_rf_idx != -1 && best_inter_cost < best_intra_cost {
-        best_mode = NEWMV as i32 as PREDICTION_MODE;
-        (**((*xd).mi).offset(0)).ref_frame[0] =
-            (best_rf_idx + LAST_FRAME as i32) as MV_REFERENCE_FRAME;
-        (**((*xd).mi).offset(0)).mv[0].as_int = best_mv[0].as_int;
+        best_mode = NEWMV as PREDICTION_MODE;
+        (*mbmi).ref_frame[0] = (best_rf_idx + LAST_FRAME) as MV_REFERENCE_FRAME;
+        (*mbmi).mv[0].as_int = best_mv[0].as_int;
     }
-    let comp_ref_frames: [[i32; 2]; 3] = [[0, 4], [0, 6], [3, 6]];
-    let start_rf: i32 = 0;
-    let mut end_rf: i32 = 3;
-    if (*tpl_sf).allow_compound_pred == 0 {
-        end_rf = 0;
-    }
+
+    let end_rf = if (*tpl_sf).allow_compound_pred == 0 {
+        0
+    } else {
+        3
+    };
     (*xd).mi_row = mi_row;
     (*xd).mi_col = mi_col;
-    let mut best_cmp_rf_idx: i32 = -1;
-    let kernel: int_interpfilters =
-        av1_broadcast_interp_filter(EIGHTTAP_REGULAR) as int_interpfilters;
-    let mut cmp_rf_idx: i32 = start_rf;
-    while cmp_rf_idx < end_rf {
-        let rf_idx0: i32 = comp_ref_frames[cmp_rf_idx as usize][0];
-        let rf_idx1: i32 = comp_ref_frames[cmp_rf_idx as usize][1];
-        if !(((*tpl_data).ref_frame[rf_idx0 as usize]).is_null()
-            || ((*tpl_data).src_ref_frame[rf_idx0 as usize]).is_null()
-            || ((*tpl_data).ref_frame[rf_idx1 as usize]).is_null()
-            || ((*tpl_data).src_ref_frame[rf_idx1 as usize]).is_null())
+    let mut best_cmp_rf_idx = -1i32;
+    let kernel = av1_broadcast_interp_filter(EIGHTTAP_REGULAR);
+
+    for cmp_rf_idx in 0..end_rf {
+        let rf_idx0 = core::COMP_REF_FRAMES[cmp_rf_idx][0] as usize;
+        let rf_idx1 = core::COMP_REF_FRAMES[cmp_rf_idx][1] as usize;
+        if (*tpl_data).ref_frame[rf_idx0].is_null()
+            || (*tpl_data).src_ref_frame[rf_idx0].is_null()
+            || (*tpl_data).ref_frame[rf_idx1].is_null()
+            || (*tpl_data).src_ref_frame[rf_idx1].is_null()
         {
-            let ref_frame_ptr_0: [*const YV12_BUFFER_CONFIG; 2] = [
-                (*tpl_data).src_ref_frame[rf_idx0 as usize],
-                (*tpl_data).src_ref_frame[rf_idx1 as usize],
-            ];
-            (**((*xd).mi).offset(0)).ref_frame[0] =
-                (rf_idx0 + LAST_FRAME as i32) as MV_REFERENCE_FRAME;
-            (**((*xd).mi).offset(0)).ref_frame[1] =
-                (rf_idx1 + LAST_FRAME as i32) as MV_REFERENCE_FRAME;
-            (**((*xd).mi).offset(0)).mode = NEW_NEWMV as i32 as PREDICTION_MODE;
-            let ref_frame_type: i8 =
-                av1_ref_frame_type(((**((*xd).mi).offset(0)).ref_frame).as_mut_ptr()) as i8;
-            let this_ref_mv_stack: *mut CANDIDATE_MV =
-                ((*x).mbmi_ext.ref_mv_stack[ref_frame_type as usize]).as_mut_ptr();
-            (*this_ref_mv_stack.offset((**((*xd).mi).offset(0)).ref_mv_idx() as isize)).this_mv =
-                single_mv[rf_idx0 as usize];
-            (*this_ref_mv_stack.offset((**((*xd).mi).offset(0)).ref_mv_idx() as isize)).comp_mv =
-                single_mv[rf_idx1 as usize];
-            let mut yv12_mb: [[buf_2d; 3]; 2] = [[buf_2d {
-                buf: 0 as *mut u8,
-                buf0: 0 as *mut u8,
-                width: 0,
-                height: 0,
-                stride: 0,
-            }; 3]; 2];
-            let mut i_1: i32 = 0;
-            while i_1 < 2 {
-                av1_setup_pred_block(
-                    xd,
-                    (yv12_mb[i_1 as usize]).as_mut_ptr(),
-                    ref_frame_ptr_0[i_1 as usize],
-                    (*xd).block_ref_scale_factors[i_1 as usize],
-                    (*xd).block_ref_scale_factors[i_1 as usize],
-                    MAX_MB_PLANE,
-                );
-                let mut plane_0: i32 = 0;
-                while plane_0 < MAX_MB_PLANE {
-                    (*xd).plane[plane_0 as usize].pre[i_1 as usize] =
-                        yv12_mb[i_1 as usize][plane_0 as usize];
-                    plane_0 += 1;
-                }
-                i_1 += 1;
-            }
-            let mut tmp_mv: [int_mv; 2] =
-                [single_mv[rf_idx0 as usize], single_mv[rf_idx1 as usize]];
-            let mut rate_mv: i32 = 0;
-            av1_joint_motion_search(
-                cpi,
-                x,
-                bsize,
-                tmp_mv.as_mut_ptr(),
-                0 as *const u8,
-                0,
-                &raw mut rate_mv,
-                ((*cpi).sf.mv_sf.disable_second_mv == 0) as i32,
-                NUM_JOINT_ME_REFINE_ITER,
-                1 != 0,
+            continue;
+        }
+        let ref_frame_ptr_0 = [
+            (*tpl_data).src_ref_frame[rf_idx0],
+            (*tpl_data).src_ref_frame[rf_idx1],
+        ];
+        (*mbmi).ref_frame[0] = (rf_idx0 as i32 + LAST_FRAME) as MV_REFERENCE_FRAME;
+        (*mbmi).ref_frame[1] = (rf_idx1 as i32 + LAST_FRAME) as MV_REFERENCE_FRAME;
+        (*mbmi).mode = NEW_NEWMV as PREDICTION_MODE;
+        let ref_frame_type = av1_ref_frame_type((&raw const (*mbmi).ref_frame).cast()) as usize;
+        let ref_mv_idx = usize::from((*mbmi).ref_mv_idx());
+        (*x).mbmi_ext.ref_mv_stack[ref_frame_type][ref_mv_idx].this_mv = single_mv[rf_idx0];
+        (*x).mbmi_ext.ref_mv_stack[ref_frame_type][ref_mv_idx].comp_mv = single_mv[rf_idx1];
+
+        let mut yv12_mb: [[buf_2d; 3]; 2] = ::core::mem::zeroed();
+        for i in 0..2 {
+            av1_setup_pred_block(
+                xd,
+                yv12_mb[i].as_mut_ptr(),
+                ref_frame_ptr_0[i],
+                (*xd).block_ref_scale_factors[i],
+                (*xd).block_ref_scale_factors[i],
+                MAX_MB_PLANE,
             );
-            let mut ref_0: i32 = 0;
-            while ref_0 < 2 {
-                let mut ref_buf: buf_2d = {
-                    let init = buf_2d {
-                        buf: 0 as *mut u8,
-                        buf0: (*ref_frame_ptr_0[ref_0 as usize])
-                            .c2rust_unnamed_4
-                            .c2rust_unnamed
-                            .y_buffer,
-                        width: (*ref_frame_ptr_0[ref_0 as usize])
-                            .c2rust_unnamed
-                            .c2rust_unnamed
-                            .y_width,
-                        height: (*ref_frame_ptr_0[ref_0 as usize])
-                            .c2rust_unnamed_0
-                            .c2rust_unnamed
-                            .y_height,
-                        stride: (*ref_frame_ptr_0[ref_0 as usize])
-                            .c2rust_unnamed_3
-                            .c2rust_unnamed
-                            .y_stride,
-                    };
-                    init
-                };
-                let mut inter_pred_params: InterPredParams = InterPredParams {
-                    mode: TRANSLATION_PRED,
-                    comp_mode: UNIFORM_SINGLE,
-                    warp_params: WarpedMotionParams {
-                        wmmat: [0; 6],
-                        alpha: 0,
-                        beta: 0,
-                        gamma: 0,
-                        delta: 0,
-                        wmtype: 0,
-                        invalid: 0,
-                    },
-                    conv_params: ConvolveParams {
-                        do_average: 0,
-                        dst: 0 as *mut CONV_BUF_TYPE,
-                        dst_stride: 0,
-                        round_0: 0,
-                        round_1: 0,
-                        plane: 0,
-                        is_compound: 0,
-                        use_dist_wtd_comp_avg: 0,
-                        fwd_offset: 0,
-                        bck_offset: 0,
-                    },
-                    interp_filter_params: [0 as *const InterpFilterParams; 2],
-                    block_width: 0,
-                    block_height: 0,
-                    pix_row: 0,
-                    pix_col: 0,
-                    ref_frame_buf: buf_2d {
-                        buf: 0 as *mut u8,
-                        buf0: 0 as *mut u8,
-                        width: 0,
-                        height: 0,
-                        stride: 0,
-                    },
-                    subsampling_x: 0,
-                    subsampling_y: 0,
-                    scale_factors: 0 as *const scale_factors,
-                    bit_depth: 0,
-                    use_hbd_buf: 0,
-                    mask_comp: INTERINTER_COMPOUND_DATA {
-                        seg_mask: 0 as *mut u8,
-                        wedge_index: 0,
-                        wedge_sign: 0,
-                        mask_type: 0,
-                        type_0: 0,
-                    },
-                    sb_type: BLOCK_4X4,
-                    is_intrabc: 0,
-                    top: 0,
-                    left: 0,
-                };
-                av1_init_inter_params(
-                    &raw mut inter_pred_params,
-                    bw,
-                    bh,
-                    mi_row * MI_SIZE,
-                    mi_col * MI_SIZE,
-                    0,
-                    0,
-                    (*xd).bd,
-                    is_cur_buf_hbd(xd),
-                    0,
-                    &raw mut (*tpl_data).sf,
-                    &raw mut ref_buf,
-                    kernel,
-                );
-                av1_init_comp_mode(&raw mut inter_pred_params);
-                inter_pred_params.conv_params = get_conv_params_no_round(
-                    ref_0,
-                    0,
-                    (*xd).tmp_conv_dst,
-                    MAX_SB_SIZE,
-                    1,
-                    (*xd).bd,
-                );
-                av1_enc_build_one_inter_predictor(
-                    predictor,
-                    bw,
-                    &raw mut (*tmp_mv.as_mut_ptr().offset(ref_0 as isize)).as_mv,
-                    &raw mut inter_pred_params,
-                );
-                ref_0 += 1;
-            }
-            inter_cost = tpl_get_satd_cost(
-                bd_info,
-                src_diff,
-                bw,
-                src_mb_buffer,
-                src_stride,
-                predictor,
-                bw,
-                coeff,
-                bw,
-                bh,
-                tx_size,
-            );
-            if inter_cost < best_inter_cost
-                && ((*tpl_data).prev_gop_arf_disp_order < 0 as i64
-                    || (*tpl_data).src_ref_frame[rf_idx0 as usize]
-                        != (*tpl_data).ref_frame[rf_idx0 as usize]
-                        && (*tpl_data).src_ref_frame[rf_idx1 as usize]
-                            != (*tpl_data).ref_frame[rf_idx1 as usize])
-            {
-                best_cmp_rf_idx = cmp_rf_idx;
-                best_inter_cost = inter_cost;
-                best_mv[0] = tmp_mv[0];
-                best_mv[1] = tmp_mv[1];
+            for plane in 0..MAX_MB_PLANE as usize {
+                (*xd).plane[plane].pre[i] = yv12_mb[i][plane];
             }
         }
-        cmp_rf_idx += 1;
+
+        let mut tmp_mv = [single_mv[rf_idx0], single_mv[rf_idx1]];
+        let mut rate_mv = 0i32;
+        av1_joint_motion_search(
+            cpi,
+            x,
+            bsize,
+            tmp_mv.as_mut_ptr(),
+            ptr::null(),
+            0,
+            &raw mut rate_mv,
+            i32::from((*cpi).sf.mv_sf.disable_second_mv == 0),
+            NUM_JOINT_ME_REFINE_ITER,
+            true,
+        );
+
+        for ref_0 in 0..2 {
+            let rf = ref_frame_ptr_0[ref_0];
+            let ref_buf = buf_2d {
+                buf: ptr::null_mut(),
+                buf0: (*rf).c2rust_unnamed_4.c2rust_unnamed.y_buffer,
+                width: (*rf).c2rust_unnamed.c2rust_unnamed.y_width,
+                height: (*rf).c2rust_unnamed_0.c2rust_unnamed.y_height,
+                stride: (*rf).c2rust_unnamed_3.c2rust_unnamed.y_stride,
+            };
+            let mut inter_pred_params: InterPredParams = ::core::mem::zeroed();
+            av1_init_inter_params(
+                &raw mut inter_pred_params,
+                bw,
+                bh,
+                mi_row * MI_SIZE,
+                mi_col * MI_SIZE,
+                0,
+                0,
+                (*xd).bd,
+                is_cur_buf_hbd(xd),
+                0,
+                &raw const (*tpl_data).sf,
+                &raw const ref_buf,
+                kernel,
+            );
+            av1_init_comp_mode(&raw mut inter_pred_params);
+            inter_pred_params.conv_params = get_conv_params_no_round(
+                ref_0 as i32,
+                0,
+                (*xd).tmp_conv_dst,
+                MAX_SB_SIZE,
+                1,
+                (*xd).bd,
+            );
+            av1_enc_build_one_inter_predictor(
+                predictor,
+                bw,
+                &raw mut tmp_mv[ref_0].as_mv,
+                &raw mut inter_pred_params,
+            );
+        }
+
+        let inter_cost = tpl_get_satd_cost(
+            bd_info,
+            src_diff,
+            bw,
+            src_mb_buffer,
+            src_stride,
+            predictor,
+            bw,
+            coeff,
+            bw,
+            bh,
+            tx_size,
+        );
+        if inter_cost < best_inter_cost
+            && ((*tpl_data).prev_gop_arf_disp_order < 0
+                || ((*tpl_data).src_ref_frame[rf_idx0] != (*tpl_data).ref_frame[rf_idx0]
+                    && (*tpl_data).src_ref_frame[rf_idx1] != (*tpl_data).ref_frame[rf_idx1]))
+        {
+            best_cmp_rf_idx = cmp_rf_idx as i32;
+            best_inter_cost = inter_cost;
+            best_mv = tmp_mv;
+        }
     }
+
     if best_cmp_rf_idx != -1 && best_inter_cost < best_intra_cost {
-        best_mode = NEW_NEWMV as i32 as PREDICTION_MODE;
-        let best_rf_idx0: i32 = comp_ref_frames[best_cmp_rf_idx as usize][0];
-        let best_rf_idx1: i32 = comp_ref_frames[best_cmp_rf_idx as usize][1];
-        (**((*xd).mi).offset(0)).ref_frame[0] =
-            (best_rf_idx0 + LAST_FRAME as i32) as MV_REFERENCE_FRAME;
-        (**((*xd).mi).offset(0)).ref_frame[1] =
-            (best_rf_idx1 + LAST_FRAME as i32) as MV_REFERENCE_FRAME;
+        best_mode = NEW_NEWMV as PREDICTION_MODE;
+        (*mbmi).ref_frame[0] =
+            (core::COMP_REF_FRAMES[best_cmp_rf_idx as usize][0] + LAST_FRAME) as MV_REFERENCE_FRAME;
+        (*mbmi).ref_frame[1] =
+            (core::COMP_REF_FRAMES[best_cmp_rf_idx as usize][1] + LAST_FRAME) as MV_REFERENCE_FRAME;
     }
-    if best_inter_cost < i32::MAX as i32 && is_inter_mode(best_mode) != 0 {
-        (**((*xd).mi).offset(0)).mv[0].as_int = best_mv[0].as_int;
-        (**((*xd).mi).offset(0)).mv[1].as_int = best_mv[1].as_int;
-        let mut ref_frame_ptr_1: [*const YV12_BUFFER_CONFIG; 2] = [
+
+    if best_inter_cost < i32::MAX && is_inter_mode(best_mode) != 0 {
+        (*mbmi).mv[0].as_int = best_mv[0].as_int;
+        (*mbmi).mv[1].as_int = best_mv[1].as_int;
+        let ref_frame_ptr_1 = [
             if best_cmp_rf_idx >= 0 {
-                (*tpl_data).src_ref_frame[comp_ref_frames[best_cmp_rf_idx as usize][0] as usize]
+                (*tpl_data).src_ref_frame
+                    [core::COMP_REF_FRAMES[best_cmp_rf_idx as usize][0] as usize]
             } else {
                 (*tpl_data).src_ref_frame[best_rf_idx as usize]
             },
             if best_cmp_rf_idx >= 0 {
-                (*tpl_data).src_ref_frame[comp_ref_frames[best_cmp_rf_idx as usize][1] as usize]
+                (*tpl_data).src_ref_frame
+                    [core::COMP_REF_FRAMES[best_cmp_rf_idx as usize][1] as usize]
             } else {
-                0 as *const YV12_BUFFER_CONFIG
+                ptr::null()
             },
         ];
         rate_cost = 1;
@@ -1999,39 +2117,30 @@ unsafe extern "C-unwind" fn mode_estimation(
             dqcoeff,
             cm,
             x,
-            ref_frame_ptr_1.as_mut_ptr(),
-            rec_buffer_pool.as_mut_ptr(),
-            rec_stride_pool.as_ptr(),
+            ref_frame_ptr_1.as_ptr(),
+            &rec_buffer_pool,
+            &rec_stride_pool,
             tx_size,
             best_mode,
             mi_row,
             mi_col,
             use_y_only_rate_distortion,
             0,
-            0 as *mut TplTxfmStats,
         );
-        (*tpl_stats).srcrf_rate = rate_cost as i32;
+        tpl_stats.srcrf_rate = rate_cost;
     }
-    best_intra_cost = if best_intra_cost > 1 {
-        best_intra_cost
-    } else {
-        1
-    };
-    best_inter_cost = if best_intra_cost < best_inter_cost {
-        best_intra_cost
-    } else {
-        best_inter_cost
-    };
-    (*tpl_stats).inter_cost = best_inter_cost;
-    (*tpl_stats).intra_cost = best_intra_cost;
-    (*tpl_stats).srcrf_dist = recon_error << TPL_DEP_COST_SCALE_LOG2;
-    (*tpl_stats).srcrf_sse = pred_error << TPL_DEP_COST_SCALE_LOG2;
-    let mut ref_frame_ptr_2: [*const YV12_BUFFER_CONFIG; 2] = [0 as *const YV12_BUFFER_CONFIG; 2];
-    if best_mode as i32 == NEW_NEWMV as i32 {
-        ref_frame_ptr_2[0] =
-            (*tpl_data).ref_frame[comp_ref_frames[best_cmp_rf_idx as usize][0] as usize];
-        ref_frame_ptr_2[1] =
-            (*tpl_data).src_ref_frame[comp_ref_frames[best_cmp_rf_idx as usize][1] as usize];
+
+    best_intra_cost = best_intra_cost.max(1);
+    best_inter_cost = best_intra_cost.min(best_inter_cost);
+    tpl_stats.inter_cost = best_inter_cost;
+    tpl_stats.intra_cost = best_intra_cost;
+    tpl_stats.srcrf_dist = recon_error << TPL_DEP_COST_SCALE_LOG2;
+    tpl_stats.srcrf_sse = pred_error << TPL_DEP_COST_SCALE_LOG2;
+
+    if u32::from(best_mode) == NEW_NEWMV {
+        let r0 = core::COMP_REF_FRAMES[best_cmp_rf_idx as usize][0] as usize;
+        let r1 = core::COMP_REF_FRAMES[best_cmp_rf_idx as usize][1] as usize;
+        let ref_pair_0 = [(*tpl_data).ref_frame[r0], (*tpl_data).src_ref_frame[r1]];
         get_rate_distortion(
             &raw mut rate_cost,
             &raw mut recon_error,
@@ -2042,24 +2151,21 @@ unsafe extern "C-unwind" fn mode_estimation(
             dqcoeff,
             cm,
             x,
-            ref_frame_ptr_2.as_mut_ptr(),
-            rec_buffer_pool.as_mut_ptr(),
-            rec_stride_pool.as_ptr(),
+            ref_pair_0.as_ptr(),
+            &rec_buffer_pool,
+            &rec_stride_pool,
             tx_size,
             best_mode,
             mi_row,
             mi_col,
             use_y_only_rate_distortion,
             0,
-            0 as *mut TplTxfmStats,
         );
-        (*tpl_stats).cmp_recrf_dist[0] = recon_error << TPL_DEP_COST_SCALE_LOG2;
-        (*tpl_stats).cmp_recrf_rate[0] = rate_cost as i32;
+        tpl_stats.cmp_recrf_dist[0] = recon_error << TPL_DEP_COST_SCALE_LOG2;
+        tpl_stats.cmp_recrf_rate[0] = rate_cost;
+
         rate_cost = 0;
-        ref_frame_ptr_2[0] =
-            (*tpl_data).src_ref_frame[comp_ref_frames[best_cmp_rf_idx as usize][0] as usize];
-        ref_frame_ptr_2[1] =
-            (*tpl_data).ref_frame[comp_ref_frames[best_cmp_rf_idx as usize][1] as usize];
+        let ref_pair_1 = [(*tpl_data).src_ref_frame[r0], (*tpl_data).ref_frame[r1]];
         get_rate_distortion(
             &raw mut rate_cost,
             &raw mut recon_error,
@@ -2070,72 +2176,62 @@ unsafe extern "C-unwind" fn mode_estimation(
             dqcoeff,
             cm,
             x,
-            ref_frame_ptr_2.as_mut_ptr(),
-            rec_buffer_pool.as_mut_ptr(),
-            rec_stride_pool.as_ptr(),
+            ref_pair_1.as_ptr(),
+            &rec_buffer_pool,
+            &rec_stride_pool,
             tx_size,
             best_mode,
             mi_row,
             mi_col,
             use_y_only_rate_distortion,
             0,
-            0 as *mut TplTxfmStats,
         );
-        (*tpl_stats).cmp_recrf_dist[1] = recon_error << TPL_DEP_COST_SCALE_LOG2;
-        (*tpl_stats).cmp_recrf_rate[1] = rate_cost as i32;
+        tpl_stats.cmp_recrf_dist[1] = recon_error << TPL_DEP_COST_SCALE_LOG2;
+        tpl_stats.cmp_recrf_rate[1] = rate_cost;
     }
+
     rate_cost = 0;
-    if best_mode as i32 == D203_PRED as i32
-        && (*xd).left_available as i32 != 0
+    if u32::from(best_mode) == D203_PRED
+        && (*xd).left_available
         && mi_row + tx_size_high_unit[tx_size as usize] < (*xd).tile.mi_row_end
     {
-        let num_planes: i32 = if use_y_only_rate_distortion != 0 {
+        let num_planes = if use_y_only_rate_distortion != 0 {
             1
         } else {
-            av1_num_planes(cm) as i32
+            av1_num_planes(cm)
         };
-        let mut plane_1: i32 = 1;
-        while plane_1 < num_planes {
-            let pd_0: *mut macroblockd_plane =
-                &raw mut *((*xd).plane).as_mut_ptr().offset(plane_1 as isize)
-                    as *mut macroblockd_plane;
-            let dst_mb_offset_uv: i32 = (mi_row * MI_SIZE >> (*pd_0).subsampling_y)
-                * rec_stride_pool[plane_1 as usize]
-                + (mi_col * MI_SIZE >> (*pd_0).subsampling_x);
-            let dst_uv_buffer: *mut u8 =
-                (rec_buffer_pool[plane_1 as usize]).offset(dst_mb_offset_uv as isize);
-            let dst_uv_buffer_stride: i32 = rec_stride_pool[plane_1 as usize];
-            let bh_uv: i32 = bh >> (*pd_0).subsampling_y;
+        for plane in 1..num_planes as usize {
+            let pd = &raw const (*xd).plane[plane];
+            let stride_uv = rec_stride_pool[plane];
+            let dst_uv_buffer = rec_buffer_pool[plane].offset(
+                (((mi_row * MI_SIZE) >> (*pd).subsampling_y) * stride_uv
+                    + ((mi_col * MI_SIZE) >> (*pd).subsampling_x)) as isize,
+            );
+            let bh_uv = bh >> (*pd).subsampling_y;
             if is_cur_buf_hbd(xd) != 0 {
-                let dst_uv: *mut u16 = ((dst_uv_buffer as usize) << 1) as *mut u16;
-                let mut i_2: i32 = 0;
-                while i_2 < bh_uv {
-                    *dst_uv.offset(((bh_uv + i_2) * dst_uv_buffer_stride - 1) as isize) =
-                        *dst_uv.offset(((bh_uv - 1) * dst_uv_buffer_stride - 1) as isize);
-                    i_2 += 1;
+                let dst_uv = CONVERT_TO_SHORTPTR(dst_uv_buffer);
+                let pad_val = *dst_uv.offset(((bh_uv - 1) * stride_uv - 1) as isize);
+                for i in 0..bh_uv {
+                    *dst_uv.offset(((bh_uv + i) * stride_uv - 1) as isize) = pad_val;
                 }
             } else {
-                let mut i_3: i32 = 0;
-                while i_3 < bh_uv {
-                    *dst_uv_buffer.offset(((bh_uv + i_3) * dst_uv_buffer_stride - 1) as isize) =
-                        *dst_uv_buffer.offset(((bh_uv - 1) * dst_uv_buffer_stride - 1) as isize);
-                    i_3 += 1;
+                let pad_val = *dst_uv_buffer.offset(((bh_uv - 1) * stride_uv - 1) as isize);
+                for i in 0..bh_uv {
+                    *dst_uv_buffer.offset(((bh_uv + i) * stride_uv - 1) as isize) = pad_val;
                 }
             }
-            plane_1 += 1;
         }
     }
-    ref_frame_ptr_2[0] = if best_mode as i32 == NEW_NEWMV as i32 {
-        (*tpl_data).ref_frame[comp_ref_frames[best_cmp_rf_idx as usize][0] as usize]
+
+    let ref_frame_ptr_2 = if u32::from(best_mode) == NEW_NEWMV {
+        [
+            (*tpl_data).ref_frame[core::COMP_REF_FRAMES[best_cmp_rf_idx as usize][0] as usize],
+            (*tpl_data).ref_frame[core::COMP_REF_FRAMES[best_cmp_rf_idx as usize][1] as usize],
+        ]
     } else if best_rf_idx >= 0 {
-        (*tpl_data).ref_frame[best_rf_idx as usize]
+        [(*tpl_data).ref_frame[best_rf_idx as usize], ptr::null()]
     } else {
-        0 as *const YV12_BUFFER_CONFIG
-    };
-    ref_frame_ptr_2[1] = if best_mode as i32 == NEW_NEWMV as i32 {
-        (*tpl_data).ref_frame[comp_ref_frames[best_cmp_rf_idx as usize][1] as usize]
-    } else {
-        0 as *const YV12_BUFFER_CONFIG
+        [ptr::null(), ptr::null()]
     };
     get_rate_distortion(
         &raw mut rate_cost,
@@ -2147,118 +2243,42 @@ unsafe extern "C-unwind" fn mode_estimation(
         dqcoeff,
         cm,
         x,
-        ref_frame_ptr_2.as_mut_ptr(),
-        rec_buffer_pool.as_mut_ptr(),
-        rec_stride_pool.as_ptr(),
+        ref_frame_ptr_2.as_ptr(),
+        &rec_buffer_pool,
+        &rec_stride_pool,
         tx_size,
         best_mode,
         mi_row,
         mi_col,
         use_y_only_rate_distortion,
         1,
-        tpl_txfm_stats,
     );
-    (*tpl_stats).recrf_dist = recon_error << TPL_DEP_COST_SCALE_LOG2;
-    (*tpl_stats).recrf_sse = pred_error << TPL_DEP_COST_SCALE_LOG2;
-    (*tpl_stats).recrf_rate = rate_cost as i32;
+    tpl_stats.recrf_dist = recon_error << TPL_DEP_COST_SCALE_LOG2;
+    tpl_stats.recrf_sse = pred_error << TPL_DEP_COST_SCALE_LOG2;
+    tpl_stats.recrf_rate = rate_cost;
     if is_inter_mode(best_mode) == 0 {
-        (*tpl_stats).srcrf_dist = recon_error << TPL_DEP_COST_SCALE_LOG2;
-        (*tpl_stats).srcrf_rate = rate_cost as i32;
-        (*tpl_stats).srcrf_sse = pred_error << TPL_DEP_COST_SCALE_LOG2;
+        tpl_stats.srcrf_dist = recon_error << TPL_DEP_COST_SCALE_LOG2;
+        tpl_stats.srcrf_rate = rate_cost;
+        tpl_stats.srcrf_sse = pred_error << TPL_DEP_COST_SCALE_LOG2;
     }
-    (*tpl_stats).recrf_dist = if (*tpl_stats).srcrf_dist > (*tpl_stats).recrf_dist {
-        (*tpl_stats).srcrf_dist
-    } else {
-        (*tpl_stats).recrf_dist
-    };
-    (*tpl_stats).recrf_rate = if (*tpl_stats).srcrf_rate > (*tpl_stats).recrf_rate {
-        (*tpl_stats).srcrf_rate
-    } else {
-        (*tpl_stats).recrf_rate
-    };
-    if best_mode as i32 == NEWMV as i32 {
-        (*tpl_stats).mv[best_rf_idx as usize] = best_mv[0];
-        (*tpl_stats).ref_frame_index[0] = best_rf_idx as i8;
-        (*tpl_stats).ref_frame_index[1] = NONE_FRAME as i32 as i8;
-    } else if best_mode as i32 == NEW_NEWMV as i32 {
-        (*tpl_stats).cmp_recrf_dist[0] = if (*tpl_stats).srcrf_dist > (*tpl_stats).cmp_recrf_dist[0]
-        {
-            (*tpl_stats).srcrf_dist
-        } else {
-            (*tpl_stats).cmp_recrf_dist[0]
-        };
-        (*tpl_stats).cmp_recrf_rate[0] = if (*tpl_stats).srcrf_rate > (*tpl_stats).cmp_recrf_rate[0]
-        {
-            (*tpl_stats).srcrf_rate
-        } else {
-            (*tpl_stats).cmp_recrf_rate[0]
-        };
-        (*tpl_stats).cmp_recrf_dist[0] = if (*tpl_stats).recrf_dist < (*tpl_stats).cmp_recrf_dist[0]
-        {
-            (*tpl_stats).recrf_dist
-        } else {
-            (*tpl_stats).cmp_recrf_dist[0]
-        };
-        (*tpl_stats).cmp_recrf_rate[0] = if (*tpl_stats).recrf_rate < (*tpl_stats).cmp_recrf_rate[0]
-        {
-            (*tpl_stats).recrf_rate
-        } else {
-            (*tpl_stats).cmp_recrf_rate[0]
-        };
-        (*tpl_stats).cmp_recrf_dist[1] = if (*tpl_stats).srcrf_dist > (*tpl_stats).cmp_recrf_dist[1]
-        {
-            (*tpl_stats).srcrf_dist
-        } else {
-            (*tpl_stats).cmp_recrf_dist[1]
-        };
-        (*tpl_stats).cmp_recrf_rate[1] = if (*tpl_stats).srcrf_rate > (*tpl_stats).cmp_recrf_rate[1]
-        {
-            (*tpl_stats).srcrf_rate
-        } else {
-            (*tpl_stats).cmp_recrf_rate[1]
-        };
-        (*tpl_stats).cmp_recrf_dist[1] = if (*tpl_stats).recrf_dist < (*tpl_stats).cmp_recrf_dist[1]
-        {
-            (*tpl_stats).recrf_dist
-        } else {
-            (*tpl_stats).cmp_recrf_dist[1]
-        };
-        (*tpl_stats).cmp_recrf_rate[1] = if (*tpl_stats).recrf_rate < (*tpl_stats).cmp_recrf_rate[1]
-        {
-            (*tpl_stats).recrf_rate
-        } else {
-            (*tpl_stats).cmp_recrf_rate[1]
-        };
-        (*tpl_stats).ref_frame_index[0] = comp_ref_frames[best_cmp_rf_idx as usize][0] as i8;
-        (*tpl_stats).ref_frame_index[1] = comp_ref_frames[best_cmp_rf_idx as usize][1] as i8;
-        (*tpl_stats).mv[(*tpl_stats).ref_frame_index[0] as usize] = best_mv[0];
-        (*tpl_stats).mv[(*tpl_stats).ref_frame_index[1] as usize] = best_mv[1];
-    }
-    let mut idy: i32 = 0;
-    while idy < mi_height {
-        let mut idx_0: i32 = 0;
-        while idx_0 < mi_width {
-            if ((*xd).mb_to_right_edge >> 3 + MI_SIZE_LOG2) + mi_width > idx_0
-                && ((*xd).mb_to_bottom_edge >> 3 + MI_SIZE_LOG2) + mi_height > idy
-            {
-                let fresh9 =
-                    &raw mut *((*xd).mi).offset((idx_0 + idy * (*cm).mi_params.mi_stride) as isize);
-                *fresh9 = *((*xd).mi).offset(0);
-            }
-            idx_0 += 1;
+    core::finalize_tpl_mode_stats(tpl_stats, best_mode, best_rf_idx, best_cmp_rf_idx, best_mv);
+
+    let mi_stride = (*cm).mi_params.mi_stride;
+    let max_idx = ((*xd).mb_to_right_edge >> (3 + MI_SIZE_LOG2)) + mi_width;
+    let max_idy = ((*xd).mb_to_bottom_edge >> (3 + MI_SIZE_LOG2)) + mi_height;
+    for idy in 0..mi_height {
+        if idy >= max_idy {
+            break;
         }
-        idy += 1;
+        for idx in 0..mi_width {
+            if idx >= max_idx {
+                break;
+            }
+            *(*xd).mi.offset((idx + idy * mi_stride) as isize) = mbmi;
+        }
     }
 }
-extern "C-unwind" fn round_floor(ref_pos: i32, bsize_pix: i32) -> i32 {
-    let mut round: i32 = 0;
-    if ref_pos < 0 {
-        round = -(1 + (-ref_pos - 1) / bsize_pix);
-    } else {
-        round = ref_pos / bsize_pix;
-    }
-    return round;
-}
+
 pub extern "C-unwind" fn av1_get_overlap_area(
     row_a: i32,
     col_a: i32,
@@ -2267,606 +2287,196 @@ pub extern "C-unwind" fn av1_get_overlap_area(
     width: i32,
     height: i32,
 ) -> i32 {
-    let min_row: i32 = if row_a > row_b { row_a } else { row_b };
-    let max_row: i32 = if row_a + height < row_b + height {
-        row_a + height
-    } else {
-        row_b + height
-    };
-    let min_col: i32 = if col_a > col_b { col_a } else { col_b };
-    let max_col: i32 = if col_a + width < col_b + width {
-        col_a + width
-    } else {
-        col_b + width
-    };
-    if min_row < max_row && min_col < max_col {
-        return (max_row - min_row) * (max_col - min_col);
-    }
-    return 0;
+    core::get_overlap_area(row_a, col_a, row_b, col_b, width, height)
 }
+
 pub extern "C-unwind" fn av1_tpl_ptr_pos(
     mi_row: i32,
     mi_col: i32,
     stride: i32,
     right_shift: u8,
 ) -> i32 {
-    return (mi_row >> right_shift as i32) * stride + (mi_col >> right_shift as i32);
+    core::tpl_ptr_pos(mi_row, mi_col, stride, right_shift)
 }
-pub unsafe extern "C-unwind" fn av1_delta_rate_cost(
+
+pub extern "C-unwind" fn av1_delta_rate_cost(
     delta_rate: i64,
     recrf_dist: i64,
     srcrf_dist: i64,
     pix_num: i32,
 ) -> i64 {
-    let beta: f64 = srcrf_dist as f64 / recrf_dist as f64;
-    let mut rate_cost: i64 = delta_rate;
-    if srcrf_dist <= 128 as i64 {
-        return rate_cost;
-    }
-    let dr: f64 =
-        (delta_rate >> TPL_DEP_COST_SCALE_LOG2 + AV1_PROB_COST_SHIFT) as f64 / pix_num as f64;
-    let log_den: f64 = log(beta) / log(2.0f64) + 2.0f64 * dr;
-    if log_den > log(10.0f64) / log(2.0f64) {
-        rate_cost = (log(1.0f64 / beta) * pix_num as f64 / log(2.0f64) / 2.0f64) as i64;
-        rate_cost <<= TPL_DEP_COST_SCALE_LOG2 + AV1_PROB_COST_SHIFT;
-        return rate_cost;
-    }
-    let num: f64 = pow(2.0f64, log_den);
-    let den: f64 = num * beta + (1 as f64 - beta) * beta;
-    rate_cost = (pix_num as f64 * log(num / den) / log(2.0f64) / 2.0f64) as i64;
-    rate_cost <<= TPL_DEP_COST_SCALE_LOG2 + AV1_PROB_COST_SHIFT;
-    return rate_cost;
+    core::delta_rate_cost(delta_rate, recrf_dist, srcrf_dist, pix_num)
 }
-#[inline]
-unsafe extern "C-unwind" fn tpl_model_update_b(
+
+// SAFETY: caller guarantees `tpl_data` is valid on the main thread with
+// initialized `tpl_frame` buffers for `frame_idx` and its referenced frames.
+unsafe fn mc_flow_synthesizer(
     tpl_data: *mut TplParams,
-    mi_row: i32,
-    mi_col: i32,
-    bsize: BLOCK_SIZE,
     frame_idx: i32,
-    ref_0: i32,
+    mi_rows: i32,
+    mi_cols: i32,
 ) {
-    let tpl_frame_ptr: *mut TplDepFrame =
-        &raw mut *((*tpl_data).tpl_frame).offset(frame_idx as isize) as *mut TplDepFrame;
-    let tpl_ptr: *mut TplDepStats = (*tpl_frame_ptr).tpl_stats_ptr;
-    let tpl_frame: *mut TplDepFrame = (*tpl_data).tpl_frame;
-    let block_mis_log2: u8 = (*tpl_data).tpl_stats_block_mis_log2;
-    let tpl_stats_ptr: *mut TplDepStats = &raw mut *tpl_ptr.offset((av1_tpl_ptr_pos
-        as unsafe extern "C-unwind" fn(i32, i32, i32, u8) -> i32)(
-        mi_row,
-        mi_col,
-        (*tpl_frame).stride,
-        block_mis_log2,
-    ) as isize) as *mut TplDepStats;
-    let is_compound: i32 = ((*tpl_stats_ptr).ref_frame_index[1] as i32 >= 0) as i32;
-    if ((*tpl_stats_ptr).ref_frame_index[ref_0 as usize] as i32) < 0 {
+    if frame_idx == 0 {
         return;
     }
-    let ref_frame_index: i32 = (*tpl_stats_ptr).ref_frame_index[ref_0 as usize] as i32;
-    let ref_tpl_frame: *mut TplDepFrame = &raw mut *tpl_frame.offset(
-        *((*tpl_frame.offset(frame_idx as isize)).ref_map_index)
-            .as_mut_ptr()
-            .offset(ref_frame_index as isize) as isize,
-    ) as *mut TplDepFrame;
-    let ref_stats_ptr: *mut TplDepStats = (*ref_tpl_frame).tpl_stats_ptr;
-    if (*tpl_frame.offset(frame_idx as isize)).ref_map_index[ref_frame_index as usize] < 0 {
-        return;
-    }
-    let full_mv: FULLPEL_MV = get_fullmv_from_mv(
-        &raw mut (*((*tpl_stats_ptr).mv)
-            .as_mut_ptr()
-            .offset(ref_frame_index as isize))
-        .as_mv,
-    ) as FULLPEL_MV;
-    let ref_pos_row: i32 = mi_row * MI_SIZE + full_mv.row as i32;
-    let ref_pos_col: i32 = mi_col * MI_SIZE + full_mv.col as i32;
-    let bw: i32 = 4 << mi_size_wide_log2[bsize as usize] as i32;
-    let bh: i32 = 4 << mi_size_high_log2[bsize as usize] as i32;
-    let mi_height: i32 = mi_size_high[bsize as usize] as i32;
-    let mi_width: i32 = mi_size_wide[bsize as usize] as i32;
-    let pix_num: i32 = bw * bh;
-    let grid_pos_row_base: i32 = round_floor(ref_pos_row, bh) * bh;
-    let grid_pos_col_base: i32 = round_floor(ref_pos_col, bw) * bw;
-    let mut block: i32 = 0;
-    let srcrf_dist: i64 = if is_compound != 0 {
-        (*tpl_stats_ptr).cmp_recrf_dist[(ref_0 == 0) as i32 as usize]
-    } else {
-        (*tpl_stats_ptr).srcrf_dist
-    };
-    let srcrf_rate: i64 = (if is_compound != 0 {
-        (*tpl_stats_ptr).cmp_recrf_rate[(ref_0 == 0) as i32 as usize] << TPL_DEP_COST_SCALE_LOG2
-    } else {
-        (*tpl_stats_ptr).srcrf_rate << TPL_DEP_COST_SCALE_LOG2
-    }) as i64;
-    let cur_dep_dist: i64 = (*tpl_stats_ptr).recrf_dist - srcrf_dist;
-    let mc_dep_dist: i64 = ((*tpl_stats_ptr).mc_dep_dist as f64
-        * (((*tpl_stats_ptr).recrf_dist - srcrf_dist) as f64 / (*tpl_stats_ptr).recrf_dist as f64))
-        as i64;
-    let delta_rate: i64 =
-        ((*tpl_stats_ptr).recrf_rate << TPL_DEP_COST_SCALE_LOG2) as i64 - srcrf_rate;
-    let mc_dep_rate: i64 = av1_delta_rate_cost(
-        (*tpl_stats_ptr).mc_dep_rate,
-        (*tpl_stats_ptr).recrf_dist,
-        srcrf_dist,
-        pix_num,
-    );
-    block = 0;
-    while block < 4 {
-        let grid_pos_row: i32 = grid_pos_row_base + bh * (block >> 1);
-        let grid_pos_col: i32 = grid_pos_col_base + bw * (block & 0x1);
-        if grid_pos_row >= 0
-            && grid_pos_row < (*ref_tpl_frame).mi_rows * MI_SIZE
-            && grid_pos_col >= 0
-            && grid_pos_col < (*ref_tpl_frame).mi_cols * MI_SIZE
-        {
-            let overlap_area: i32 =
-                av1_get_overlap_area(grid_pos_row, grid_pos_col, ref_pos_row, ref_pos_col, bw, bh);
-            let ref_mi_row: i32 = round_floor(grid_pos_row, bh) * mi_height;
-            let ref_mi_col: i32 = round_floor(grid_pos_col, bw) * mi_width;
-            c_assert!(
-                1 << block_mis_log2 as i32 == mi_height,
-                c"(1 << block_mis_log2) == mi_height",
-                c"upstream/aom/av1/encoder/tpl_model.c",
-                1297,
-                c"tpl_model_update_b"
-            );
-            c_assert!(
-                1 << block_mis_log2 as i32 == mi_width,
-                c"(1 << block_mis_log2) == mi_width",
-                c"upstream/aom/av1/encoder/tpl_model.c",
-                1298,
-                c"tpl_model_update_b"
-            );
-            let des_stats: *mut TplDepStats = &raw mut *ref_stats_ptr.offset((av1_tpl_ptr_pos
-                as unsafe extern "C-unwind" fn(i32, i32, i32, u8) -> i32)(
-                ref_mi_row,
-                ref_mi_col,
-                (*ref_tpl_frame).stride,
-                block_mis_log2,
-            ) as isize) as *mut TplDepStats;
-            (*des_stats).mc_dep_dist +=
-                (cur_dep_dist + mc_dep_dist) * overlap_area as i64 / pix_num as i64;
-            (*des_stats).mc_dep_rate +=
-                (delta_rate + mc_dep_rate) * overlap_area as i64 / pix_num as i64;
-        }
-        block += 1;
-    }
-}
-#[inline]
-unsafe extern "C-unwind" fn tpl_model_update(
-    tpl_data: *mut TplParams,
-    mi_row: i32,
-    mi_col: i32,
-    frame_idx: i32,
-) {
-    let tpl_stats_block_size: BLOCK_SIZE =
-        convert_length_to_bsize(MI_SIZE << (*tpl_data).tpl_stats_block_mis_log2 as i32)
-            as BLOCK_SIZE;
-    tpl_model_update_b(tpl_data, mi_row, mi_col, tpl_stats_block_size, frame_idx, 0);
-    tpl_model_update_b(tpl_data, mi_row, mi_col, tpl_stats_block_size, frame_idx, 1);
-}
-#[inline]
-unsafe extern "C-unwind" fn tpl_model_store(
-    tpl_stats_ptr: *mut TplDepStats,
-    mi_row: i32,
-    mi_col: i32,
-    stride: i32,
-    src_stats: *const TplDepStats,
-    block_mis_log2: u8,
-) {
-    let index: i32 = av1_tpl_ptr_pos(mi_row, mi_col, stride, block_mis_log2);
-    let tpl_ptr: *mut TplDepStats =
-        &raw mut *tpl_stats_ptr.offset(index as isize) as *mut TplDepStats;
-    *tpl_ptr = *src_stats;
-    (*tpl_ptr).intra_cost = if 1 > (*tpl_ptr).intra_cost {
-        1
-    } else {
-        (*tpl_ptr).intra_cost
-    };
-    (*tpl_ptr).inter_cost = if 1 > (*tpl_ptr).inter_cost {
-        1
-    } else {
-        (*tpl_ptr).inter_cost
-    };
-    (*tpl_ptr).srcrf_dist = if 1 as i64 > (*tpl_ptr).srcrf_dist {
-        1 as i64
-    } else {
-        (*tpl_ptr).srcrf_dist
-    };
-    (*tpl_ptr).srcrf_sse = if 1 as i64 > (*tpl_ptr).srcrf_sse {
-        1 as i64
-    } else {
-        (*tpl_ptr).srcrf_sse
-    };
-    (*tpl_ptr).recrf_dist = if 1 as i64 > (*tpl_ptr).recrf_dist {
-        1 as i64
-    } else {
-        (*tpl_ptr).recrf_dist
-    };
-    (*tpl_ptr).srcrf_rate = if 1 > (*tpl_ptr).srcrf_rate {
-        1
-    } else {
-        (*tpl_ptr).srcrf_rate
-    };
-    (*tpl_ptr).recrf_rate = if 1 > (*tpl_ptr).recrf_rate {
-        1
-    } else {
-        (*tpl_ptr).recrf_rate
-    };
-    (*tpl_ptr).cmp_recrf_dist[0] = if 1 as i64 > (*tpl_ptr).cmp_recrf_dist[0] {
-        1 as i64
-    } else {
-        (*tpl_ptr).cmp_recrf_dist[0]
-    };
-    (*tpl_ptr).cmp_recrf_dist[1] = if 1 as i64 > (*tpl_ptr).cmp_recrf_dist[1] {
-        1 as i64
-    } else {
-        (*tpl_ptr).cmp_recrf_dist[1]
-    };
-    (*tpl_ptr).cmp_recrf_rate[0] = if 1 > (*tpl_ptr).cmp_recrf_rate[0] {
-        1
-    } else {
-        (*tpl_ptr).cmp_recrf_rate[0]
-    };
-    (*tpl_ptr).cmp_recrf_rate[1] = if 1 > (*tpl_ptr).cmp_recrf_rate[1] {
-        1
-    } else {
-        (*tpl_ptr).cmp_recrf_rate[1]
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn tpl_reset_src_ref_frames(tpl_data: *mut TplParams) {
-    let mut i: i32 = 0;
-    while i < INTER_REFS_PER_FRAME as i32 {
-        (*tpl_data).ref_frame[i as usize] = 0 as *const YV12_BUFFER_CONFIG;
-        (*tpl_data).src_ref_frame[i as usize] = 0 as *const YV12_BUFFER_CONFIG;
-        i += 1;
-    }
-}
-#[inline]
-unsafe extern "C-unwind" fn get_gop_length(gf_group: *const GF_GROUP) -> i32 {
-    let gop_length: i32 = if (*gf_group).size < 2 * 48 - 1 {
-        (*gf_group).size
-    } else {
-        2 * 48 - 1
-    };
-    return gop_length;
-}
-#[inline]
-unsafe extern "C-unwind" fn init_mc_flow_dispenser(
-    cpi: *mut AV1_COMP,
-    frame_idx: i32,
-    pframe_qindex: i32,
-) {
-    let tpl_data: *mut TplParams = &raw mut (*(*cpi).ppi).tpl_data;
-    let tpl_frame: *mut TplDepFrame =
-        &raw mut *((*tpl_data).tpl_frame).offset(frame_idx as isize) as *mut TplDepFrame;
-    let this_frame: *const YV12_BUFFER_CONFIG = (*tpl_frame).gf_picture;
-    let mut ref_frames_ordered: [*const YV12_BUFFER_CONFIG; 7] =
-        [0 as *const YV12_BUFFER_CONFIG; 7];
-    let mut ref_frame_display_indices: [u32; 7] = [0; 7];
-    let gf_group: *const GF_GROUP = &raw mut (*(*cpi).ppi).gf_group;
-    let tpl_sf: *mut TPL_SPEED_FEATURES = &raw mut (*cpi).sf.tpl_sf;
-    let ref_pruning_enabled: i32 = is_frame_eligible_for_ref_pruning(
-        gf_group,
-        (*cpi).sf.inter_sf.selective_ref_frame,
-        (*tpl_sf).prune_ref_frames_in_tpl,
-        frame_idx,
-    );
-    let gop_length: i32 = get_gop_length(gf_group);
-    let mut ref_frame_flags: i32 = 0;
-    let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
-    let mut rdmult: i32 = 0;
-    let mut idx: i32 = 0;
-    let td: *mut ThreadData = &raw mut (*cpi).td;
-    let x: *mut MACROBLOCK = &raw mut (*td).mb;
-    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let tpl_txfm_stats: *mut TplTxfmStats = &raw mut (*td).tpl_txfm_stats;
-    (*tpl_data).frame_idx = frame_idx;
-    tpl_reset_src_ref_frames(tpl_data);
-    av1_tile_init(&raw mut (*xd).tile, cm, 0, 0);
-    let boost_index: i32 = if 15 < (*(*cpi).ppi).p_rc.gfu_boost / 100 {
-        15
-    } else {
-        (*(*cpi).ppi).p_rc.gfu_boost / 100
-    };
-    let layer_depth: i32 = if (*gf_group).layer_depth[(*cpi).gf_frame_index as usize] < 6 {
-        (*gf_group).layer_depth[(*cpi).gf_frame_index as usize]
-    } else {
-        6
-    };
-    let frame_type: FRAME_TYPE = (*cm).current_frame.frame_type;
-    av1_setup_scale_factors_for_frame(
-        &raw mut (*tpl_data).sf,
-        (*this_frame).c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
-        (*this_frame).c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
-        (*this_frame).c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
-        (*this_frame).c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
-    );
-    (*xd).cur_buf = this_frame;
-    idx = 0;
-    while idx < INTER_REFS_PER_FRAME as i32 {
-        let tpl_ref_frame: *mut TplDepFrame = &raw mut *((*tpl_data).tpl_frame).offset(
-            *((*tpl_frame).ref_map_index)
-                .as_mut_ptr()
-                .offset(idx as isize) as isize,
-        ) as *mut TplDepFrame;
-        (*tpl_data).ref_frame[idx as usize] = (*tpl_ref_frame).rec_picture;
-        (*tpl_data).src_ref_frame[idx as usize] = (*tpl_ref_frame).gf_picture;
-        ref_frame_display_indices[idx as usize] = (*tpl_ref_frame).frame_display_index;
-        idx += 1;
-    }
-    let mut i: i32 = 0;
-    while i < INTER_REFS_PER_FRAME as i32 {
-        ref_frames_ordered[i as usize] =
-            (*tpl_data).ref_frame[(ref_frame_priority_order[i as usize] as i32 - 1) as usize];
-        i += 1;
-    }
-    ref_frame_flags = get_ref_frame_flags(
-        &raw mut (*cpi).sf,
-        is_one_pass_rt_params(cpi),
-        ref_frames_ordered.as_mut_ptr(),
-        (*cpi).ext_flags.ref_frame_flags,
-    );
-    enforce_max_ref_frames(
-        cpi,
-        &raw mut ref_frame_flags,
-        ref_frame_display_indices.as_mut_ptr(),
-        (*tpl_frame).frame_display_index as u32,
-    );
-    idx = 0;
-    while idx < INTER_REFS_PER_FRAME as i32 {
-        if ref_frame_flags & 1 << idx == 0 {
-            (*tpl_data).ref_frame[idx as usize] = 0 as *const YV12_BUFFER_CONFIG;
-        }
-        idx += 1;
-    }
-    if ref_pruning_enabled != 0 && frame_idx < gop_length {
-        idx = 0;
-        while idx < INTER_REFS_PER_FRAME as i32 {
-            let refs: [MV_REFERENCE_FRAME; 2] = [
-                (idx + 1) as MV_REFERENCE_FRAME,
-                NONE_FRAME as i32 as MV_REFERENCE_FRAME,
-            ];
-            if prune_ref_by_selective_ref_frame(
-                cpi,
-                0 as *const MACROBLOCK,
-                refs.as_ptr(),
-                ref_frame_display_indices.as_mut_ptr(),
-            ) != 0
-            {
-                (*tpl_data).ref_frame[idx as usize] = 0 as *const YV12_BUFFER_CONFIG;
-            }
-            idx += 1;
-        }
-    }
-    let mut mbmi: MB_MODE_INFO = MB_MODE_INFO {
-        bsize: BLOCK_4X4,
-        partition: 0,
-        mode: 0,
-        uv_mode: 0,
-        current_qindex: 0,
-        mv: [int_mv { as_int: 0 }; 2],
-        ref_frame: [0; 2],
-        interp_filters: int_interpfilters { as_int: 0 },
-        motion_mode: 0,
-        num_proj_ref: 0,
-        overlappable_neighbors: 0,
-        wm_params: WarpedMotionParams {
-            wmmat: [0; 6],
-            alpha: 0,
-            beta: 0,
-            gamma: 0,
-            delta: 0,
-            wmtype: 0,
-            invalid: 0,
-        },
-        interintra_mode: 0,
-        interintra_wedge_index: 0,
-        interinter_comp: INTERINTER_COMPOUND_DATA {
-            seg_mask: 0 as *mut u8,
-            wedge_index: 0,
-            wedge_sign: 0,
-            mask_type: 0,
-            type_0: 0,
-        },
-        angle_delta: [0; 2],
-        filter_intra_mode_info: FILTER_INTRA_MODE_INFO {
-            filter_intra_mode: 0,
-            use_filter_intra: 0,
-        },
-        cfl_alpha_signs: 0,
-        cfl_alpha_idx: 0,
-        palette_mode_info: PALETTE_MODE_INFO {
-            palette_colors: [0; 24],
-            palette_size: [0; 2],
-        },
-        skip_txfm: 0,
-        tx_size: 0,
-        inter_tx_size: [0; 16],
-        delta_lf_from_base: 0,
-        delta_lf: [0; 4],
-        segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength: [0; 2],
-        c2rust_padding: [0; 7],
-    };
-    memset(
-        &raw mut mbmi as *mut MB_MODE_INFO as *mut core::ffi::c_void,
-        0,
-        ::core::mem::size_of::<MB_MODE_INFO>() as usize,
-    );
-    let mut mbmi_ptr: *mut MB_MODE_INFO = &raw mut mbmi;
-    (*xd).mi = &raw mut mbmi_ptr;
-    (*xd).block_ref_scale_factors[0] = &raw mut (*tpl_data).sf;
-    (*xd).block_ref_scale_factors[1] = &raw mut (*tpl_data).sf;
-    let base_qindex: i32 = if (*cpi).use_ducky_encode != 0 {
-        (*gf_group).q_val[frame_idx as usize]
-    } else {
-        pframe_qindex
-    };
-    rdmult = av1_compute_rd_mult(
-        base_qindex,
-        (*(*cm).seq_params).bit_depth,
-        (*(*cpi).ppi).gf_group.update_type[(*cpi).gf_frame_index as usize],
-        layer_depth,
-        boost_index,
-        frame_type,
-        (*cpi).oxcf.q_cfg.use_fixed_qp_offsets,
-        is_stat_consumption_stage(cpi),
-        (*cpi).oxcf.tune_cfg.tuning,
-        (*cpi).oxcf.mode,
-    );
-    if rdmult < 1 {
-        rdmult = 1;
-    }
-    av1_set_error_per_bit(&raw mut (*x).errorperbit, rdmult);
-    av1_set_sad_per_bit(cpi, &raw mut (*x).sadperbit, base_qindex);
-    (*tpl_frame).is_valid = 1 as u8;
-    (*cm).quant_params.base_qindex = base_qindex;
-    av1_frame_init_quantizer(cpi as *mut AV1_COMP);
-    let bd_info: BitDepthInfo = get_bit_depth_info(xd) as BitDepthInfo;
-    let update_type: FRAME_UPDATE_TYPE = (*gf_group).update_type[(*cpi).gf_frame_index as usize];
-    (*tpl_frame).base_rdmult = av1_compute_rd_mult_based_on_qindex(
-        bd_info.bit_depth as aom_bit_depth_t,
-        update_type,
-        base_qindex,
-        (*cpi).oxcf.tune_cfg.tuning,
-        (*cpi).oxcf.mode,
-    ) / 6;
-    if (*cpi).use_ducky_encode != 0 {
-        (*tpl_frame).base_rdmult = (*gf_group).rdmult_val[frame_idx as usize];
-    }
-    av1_init_tpl_txfm_stats(tpl_txfm_stats);
-    if (*tpl_sf).allow_compound_pred != 0 {
-        memset(
-            &raw mut (*x).mbmi_ext as *mut MB_MODE_INFO_EXT as *mut core::ffi::c_void,
-            0,
-            ::core::mem::size_of::<MB_MODE_INFO_EXT>() as usize,
-        );
-    }
+    let bsize = convert_length_to_bsize(i32::from((*tpl_data).tpl_bsize_1d));
+    let mi_height = i32::from(mi_size_high[bsize as usize]);
+    let mi_width = i32::from(mi_size_wide[bsize as usize]);
+    let block_mis_log2 = (*tpl_data).tpl_stats_block_mis_log2;
     c_assert!(
-        (*xd).mi == &raw mut mbmi_ptr as *mut *mut MB_MODE_INFO,
-        c"xd->mi == &mbmi_ptr",
+        mi_height == (1 << i32::from(block_mis_log2)),
+        c"mi_height == (1 << tpl_data->tpl_stats_block_mis_log2)",
         c"upstream/aom/av1/encoder/tpl_model.c",
-        1478,
-        c"init_mc_flow_dispenser"
+        1647,
+        c"mc_flow_synthesizer"
     );
-    (*xd).mi = 0 as *mut *mut MB_MODE_INFO;
-    let layer_depth_th: i32 = if (*tpl_sf).use_sad_for_mode_decision == 1 {
-        5
-    } else {
-        0
-    };
-    (*tpl_frame).use_pred_sad = ((*tpl_sf).use_sad_for_mode_decision != 0
-        && (*gf_group).update_type[(*cpi).gf_frame_index as usize] as i32 != KF_UPDATE as i32
-        && (*gf_group).layer_depth[frame_idx as usize] >= layer_depth_th)
-        as i32;
+    c_assert!(
+        mi_width == (1 << i32::from(block_mis_log2)),
+        c"mi_width == (1 << tpl_data->tpl_stats_block_mis_log2)",
+        c"upstream/aom/av1/encoder/tpl_model.c",
+        1648,
+        c"mc_flow_synthesizer"
+    );
+
+    let tpl_frame_base = (*tpl_data).tpl_frame;
+    let cur_frame = tpl_frame_base.offset(frame_idx as isize);
+    let cur_ptr = (*cur_frame).tpl_stats_ptr;
+    let base_stride = (*tpl_frame_base).stride;
+
+    let mut mi_row = 0i32;
+    while mi_row < mi_rows {
+        let mut mi_col = 0i32;
+        while mi_col < mi_cols {
+            let pos = core::tpl_ptr_pos(mi_row, mi_col, base_stride, block_mis_log2);
+            let src_stats = *cur_ptr.offset(pos as isize);
+            for ref_0 in 0..2usize {
+                let ref_frame_index = i32::from(src_stats.ref_frame_index[ref_0]);
+                if ref_frame_index < 0 {
+                    continue;
+                }
+                let ref_map_idx = (*cur_frame).ref_map_index[ref_frame_index as usize];
+                if ref_map_idx < 0 {
+                    continue;
+                }
+                let ref_tpl_frame = tpl_frame_base.offset(ref_map_idx as isize);
+                let ref_stats_ptr = (*ref_tpl_frame).tpl_stats_ptr;
+                let full_mv =
+                    get_fullmv_from_mv(&raw const src_stats.mv[ref_frame_index as usize].as_mv);
+                let plan = core::plan_tpl_model_update_b(
+                    &src_stats,
+                    full_mv,
+                    mi_row,
+                    mi_col,
+                    bsize,
+                    ref_0,
+                    (*ref_tpl_frame).mi_rows,
+                    (*ref_tpl_frame).mi_cols,
+                    (*ref_tpl_frame).stride,
+                    block_mis_log2,
+                );
+                for target in plan.targets.into_iter().flatten() {
+                    let (idx, overlap_area) = target;
+                    let des_stats = ref_stats_ptr.add(idx);
+                    (*des_stats).mc_dep_dist += plan.dist_total * overlap_area / plan.pix_num;
+                    (*des_stats).mc_dep_rate += plan.rate_total * overlap_area / plan.pix_num;
+                }
+            }
+            mi_col += mi_width;
+        }
+        mi_row += mi_height;
+    }
 }
+
+// SAFETY: may run concurrently across TPL row-MT workers for distinct `mi_row`
+// values. Uses raw pointers into shared `cpi`, `cm`, `tpl_data`, `tpl_frame`,
+// and `tpl_row_mt`; writes strictly the `(mi_row, mi_col)` cell in
+// `(*tpl_frame).tpl_stats_ptr`.
 pub unsafe extern "C-unwind" fn av1_mc_flow_dispenser_row(
     cpi: *mut AV1_COMP,
-    tpl_txfm_stats: *mut TplTxfmStats,
+    _tpl_txfm_stats: *mut TplTxfmStats,
     tpl_tmp_buffers: *mut TplBuffers,
     x: *mut MACROBLOCK,
     mi_row: i32,
     bsize: BLOCK_SIZE,
     tx_size: TX_SIZE,
 ) {
-    let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
-    let mt_info: *mut MultiThreadInfo = &raw mut (*cpi).mt_info;
-    let tpl_row_mt: *mut AV1TplRowMultiThreadInfo = &raw mut (*mt_info).tpl_row_mt;
-    let mi_params: *const CommonModeInfoParams = &raw mut (*cm).mi_params;
-    let mi_width: i32 = mi_size_wide[bsize as usize] as i32;
-    let tpl_data: *mut TplParams = &raw mut (*(*cpi).ppi).tpl_data;
-    let tpl_frame: *mut TplDepFrame = &raw mut *((*tpl_data).tpl_frame)
-        .offset((*tpl_data).frame_idx as isize)
-        as *mut TplDepFrame;
-    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let tplb_cols_in_tile: i32 = (*mi_params).mi_cols
-        + (1 << mi_size_wide_log2[bsize as usize] as i32 >> 1)
-        >> mi_size_wide_log2[bsize as usize] as i32;
-    let tplb_row: i32 = mi_row + (1 << mi_size_high_log2[bsize as usize] as i32 >> 1)
-        >> mi_size_high_log2[bsize as usize] as i32;
-    let block_mis_log2: i32 = (*tpl_data).tpl_stats_block_mis_log2 as i32;
+    let cm = &raw const (*cpi).common;
+    let mt_info = &raw const (*cpi).mt_info;
+    let tpl_row_mt = &raw const (*mt_info).tpl_row_mt;
+    let mi_params = &raw const (*cm).mi_params;
+    let mi_width = i32::from(mi_size_wide[bsize as usize]);
+    let tpl_data = &raw mut (*(*cpi).ppi).tpl_data;
+    let tpl_frame = (*tpl_data).tpl_frame.offset((*tpl_data).frame_idx as isize);
+    let xd = &raw mut (*x).e_mbd;
+    let w_log2 = i32::from(mi_size_wide_log2[bsize as usize]);
+    let h_log2 = i32::from(mi_size_high_log2[bsize as usize]);
+    let tplb_cols_in_tile = ((*mi_params).mi_cols + (1 << w_log2 >> 1)) >> w_log2;
+    let tplb_row = (mi_row + (1 << h_log2 >> 1)) >> h_log2;
+    let block_mis_log2 = (*tpl_data).tpl_stats_block_mis_log2;
     c_assert!(
-        mi_size_high[bsize as usize] as i32 == 1 << block_mis_log2,
+        i32::from(mi_size_high[bsize as usize]) == (1 << i32::from(block_mis_log2)),
         c"mi_size_high[bsize] == (1 << block_mis_log2)",
         c"upstream/aom/av1/encoder/tpl_model.c",
         1559,
         c"av1_mc_flow_dispenser_row"
     );
     c_assert!(
-        mi_size_wide[bsize as usize] as i32 == 1 << block_mis_log2,
+        i32::from(mi_size_wide[bsize as usize]) == (1 << i32::from(block_mis_log2)),
         c"mi_size_wide[bsize] == (1 << block_mis_log2)",
         c"upstream/aom/av1/encoder/tpl_model.c",
         1560,
         c"av1_mc_flow_dispenser_row"
     );
-    let mut mi_col: i32 = 0;
-    let mut tplb_col_in_tile: i32 = 0;
+
+    let sync_read = (*tpl_row_mt)
+        .sync_read_ptr
+        .expect("non-null function pointer");
+    let sync_write = (*tpl_row_mt)
+        .sync_write_ptr
+        .expect("non-null function pointer");
+    let has_workers = (*mt_info).num_workers > 1;
+    let border_in_pixels = (*tpl_data).border_in_pixels;
+    let tpl_stats_ptr = (*tpl_frame).tpl_stats_ptr;
+    let tpl_stride = (*tpl_frame).stride;
+
+    let mut mi_col = 0i32;
+    let mut tplb_col_in_tile = 0i32;
     while mi_col < (*mi_params).mi_cols {
-        (Some(((*tpl_row_mt).sync_read_ptr).expect("non-null function pointer")))
-            .expect("non-null function pointer")(
-            &raw mut (*tpl_data).tpl_mt_sync,
-            tplb_row,
-            tplb_col_in_tile,
-        );
-        if (*mt_info).num_workers > 1 {
+        sync_read(&raw mut (*tpl_data).tpl_mt_sync, tplb_row, tplb_col_in_tile);
+        if has_workers {
             crate::platform::sync_op(crate::platform::SyncOp::MutexLock((*tpl_row_mt).mutex_));
-            let tpl_mt_exit: bool = (*tpl_row_mt).tpl_mt_exit;
+            let tpl_mt_exit = (*tpl_row_mt).tpl_mt_exit;
             crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock((*tpl_row_mt).mutex_));
             if tpl_mt_exit {
                 return;
             }
         }
-        let mut tpl_stats: TplDepStats = TplDepStats {
-            srcrf_sse: 0,
-            srcrf_dist: 0,
-            recrf_sse: 0,
-            recrf_dist: 0,
-            intra_sse: 0,
-            intra_dist: 0,
-            cmp_recrf_dist: [0; 2],
-            mc_dep_rate: 0,
-            mc_dep_dist: 0,
-            pred_error: [0; 7],
-            intra_cost: 0,
-            inter_cost: 0,
-            srcrf_rate: 0,
-            recrf_rate: 0,
-            intra_rate: 0,
-            cmp_recrf_rate: [0; 2],
-            mv: [int_mv { as_int: 0 }; 7],
-            ref_frame_index: [0; 2],
-        };
+        let mut tpl_stats = core::zero_tpl_dep_stats();
         av1_set_mv_col_limits(
             mi_params,
             &raw mut (*x).mv_limits,
             mi_col,
             mi_width,
-            (*tpl_data).border_in_pixels,
+            border_in_pixels,
         );
         (*xd).mb_to_left_edge = -(mi_col * (1 << 2) * 8);
         (*xd).mb_to_right_edge = ((*mi_params).mi_cols - mi_width - mi_col) * 8;
         mode_estimation(
             cpi,
-            tpl_txfm_stats,
             tpl_tmp_buffers,
             x,
             mi_row,
             mi_col,
             bsize,
             tx_size,
-            &raw mut tpl_stats,
+            &mut tpl_stats,
         );
-        tpl_model_store(
-            (*tpl_frame).tpl_stats_ptr,
-            mi_row,
-            mi_col,
-            (*tpl_frame).stride,
-            &raw mut tpl_stats,
-            block_mis_log2 as u8,
-        );
-        (Some(((*tpl_row_mt).sync_write_ptr).expect("non-null function pointer")))
-            .expect("non-null function pointer")(
+        let store_idx = core::tpl_ptr_pos(mi_row, mi_col, tpl_stride, block_mis_log2);
+        tpl_stats_ptr
+            .offset(store_idx as isize)
+            .write(core::clamp_tpl_dep_stats(tpl_stats));
+
+        sync_write(
             &raw mut (*tpl_data).tpl_mt_sync,
             tplb_row,
             tplb_col_in_tile,
@@ -2876,538 +2486,113 @@ pub unsafe extern "C-unwind" fn av1_mc_flow_dispenser_row(
         tplb_col_in_tile += 1;
     }
 }
-#[inline]
-unsafe extern "C-unwind" fn mc_flow_dispenser(cpi: *mut AV1_COMP) {
-    let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
-    let mi_params: *const CommonModeInfoParams = &raw mut (*cm).mi_params;
-    let td: *mut ThreadData = &raw mut (*cpi).td;
-    let x: *mut MACROBLOCK = &raw mut (*td).mb;
-    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let bsize: BLOCK_SIZE =
-        convert_length_to_bsize((*(*cpi).ppi).tpl_data.tpl_bsize_1d as i32) as BLOCK_SIZE;
-    let tx_size: TX_SIZE = max_txsize_lookup[bsize as usize];
-    let mi_height: i32 = mi_size_high[bsize as usize] as i32;
-    let mut mi_row: i32 = 0;
-    while mi_row < (*mi_params).mi_rows {
-        av1_set_mv_row_limits(
-            mi_params,
-            &raw mut (*x).mv_limits,
-            mi_row,
-            mi_height,
-            (*(*cpi).ppi).tpl_data.border_in_pixels,
-        );
-        (*xd).mb_to_top_edge = -(mi_row * (1 << 2) * 8);
-        (*xd).mb_to_bottom_edge = ((*mi_params).mi_rows - mi_height - mi_row) * (1 << 2) * 8;
-        av1_mc_flow_dispenser_row(
-            cpi,
-            &raw mut (*td).tpl_txfm_stats,
-            &raw mut (*td).tpl_tmp_buffers,
-            x,
-            mi_row,
-            bsize,
-            tx_size,
-        );
-        mi_row += mi_height;
-    }
-}
-unsafe extern "C-unwind" fn mc_flow_synthesizer(
-    tpl_data: *mut TplParams,
-    frame_idx: i32,
-    mi_rows: i32,
-    mi_cols: i32,
-) {
-    if frame_idx == 0 {
-        return;
-    }
-    let bsize: BLOCK_SIZE = convert_length_to_bsize((*tpl_data).tpl_bsize_1d as i32) as BLOCK_SIZE;
-    let mi_height: i32 = mi_size_high[bsize as usize] as i32;
-    let mi_width: i32 = mi_size_wide[bsize as usize] as i32;
-    c_assert!(
-        mi_height == 1 << (*tpl_data).tpl_stats_block_mis_log2 as i32,
-        c"mi_height == (1 << tpl_data->tpl_stats_block_mis_log2)",
-        c"upstream/aom/av1/encoder/tpl_model.c",
-        1647,
-        c"mc_flow_synthesizer"
-    );
-    c_assert!(
-        mi_width == 1 << (*tpl_data).tpl_stats_block_mis_log2 as i32,
-        c"mi_width == (1 << tpl_data->tpl_stats_block_mis_log2)",
-        c"upstream/aom/av1/encoder/tpl_model.c",
-        1648,
-        c"mc_flow_synthesizer"
-    );
-    let mut mi_row: i32 = 0;
-    while mi_row < mi_rows {
-        let mut mi_col: i32 = 0;
-        while mi_col < mi_cols {
-            tpl_model_update(tpl_data, mi_row, mi_col, frame_idx);
-            mi_col += mi_width;
-        }
-        mi_row += mi_height;
-    }
-}
-#[inline]
-unsafe extern "C-unwind" fn init_gop_frames_for_tpl(
-    cpi: *mut AV1_COMP,
-    init_frame_params: *const EncodeFrameParams,
-    gf_group: *mut GF_GROUP,
-    tpl_group_frames: *mut i32,
-    pframe_qindex: *mut i32,
-) -> i32 {
-    let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
-    c_assert!(
-        (*cpi).gf_frame_index as i32 == 0,
-        c"cpi->gf_frame_index == 0",
-        c"upstream/aom/av1/encoder/tpl_model.c",
-        1664,
-        c"init_gop_frames_for_tpl"
-    );
-    *pframe_qindex = 0;
-    let mut leaf_frame_qindex: i32 = *pframe_qindex;
-    let mut ref_frame_map_pairs: [RefFrameMapPair; 8] = [RefFrameMapPair {
-        pyr_level: 0,
-        disp_order: 0,
-    }; 8];
-    init_ref_map_pair(cpi, ref_frame_map_pairs.as_mut_ptr());
-    let mut remapped_ref_idx: [i32; 8] = [0; 8];
-    let mut frame_params: EncodeFrameParams = *init_frame_params;
-    let tpl_data: *mut TplParams = &raw mut (*(*cpi).ppi).tpl_data;
-    let mut ref_picture_map: [i32; 8] = [0; 8];
-    let mut has_prev_arf: i32 = 0;
-    let mut i: i32 = 0;
-    while i < REF_FRAMES as i32 {
-        if frame_params.frame_type as i32 == KEY_FRAME as i32 {
-            let fresh1 = &raw mut (*((*tpl_data).tpl_frame).offset((-i - 1) as isize)).gf_picture;
-            *fresh1 = 0 as *const YV12_BUFFER_CONFIG;
-            let fresh2 = &raw mut (*((*tpl_data).tpl_frame).offset((-i - 1) as isize)).rec_picture;
-            *fresh2 = 0 as *mut YV12_BUFFER_CONFIG;
-            (*((*tpl_data).tpl_frame).offset((-i - 1) as isize)).frame_display_index = 0 as u32;
-        } else {
-            if (*(*cm).ref_frame_map[i as usize]).display_order_hint as i64
-                == (*tpl_data).prev_gop_arf_disp_order
-            {
-                let fresh3 =
-                    &raw mut (*((*tpl_data).tpl_frame).offset((-i - 1) as isize)).gf_picture;
-                *fresh3 = &raw mut (*tpl_data).prev_gop_arf_src;
-                let fresh4 =
-                    &raw mut (*((*tpl_data).tpl_frame).offset((-i - 1) as isize)).rec_picture;
-                *fresh4 = &raw mut (*tpl_data).prev_gop_arf_tpl_recon;
-                has_prev_arf = 1;
-            } else {
-                let fresh5 =
-                    &raw mut (*((*tpl_data).tpl_frame).offset((-i - 1) as isize)).gf_picture;
-                *fresh5 = &raw mut (**((*cm).ref_frame_map).as_mut_ptr().offset(i as isize)).buf;
-                let fresh6 =
-                    &raw mut (*((*tpl_data).tpl_frame).offset((-i - 1) as isize)).rec_picture;
-                *fresh6 = &raw mut (**((*cm).ref_frame_map).as_mut_ptr().offset(i as isize)).buf;
-            }
-            (*((*tpl_data).tpl_frame).offset((-i - 1) as isize)).frame_display_index =
-                (*(*cm).ref_frame_map[i as usize]).display_order_hint as u32;
-        }
-        ref_picture_map[i as usize] = -i - 1;
-        i += 1;
-    }
-    if frame_params.frame_type as i32 != KEY_FRAME as i32 && has_prev_arf == 0 {
-        (*tpl_data).prev_gop_arf_disp_order = -1 as i64;
-    }
-    *tpl_group_frames = 0;
-    let mut gf_index: i32 = 0;
-    let mut process_frame_count: i32 = 0;
-    let gop_length: i32 = get_gop_length(gf_group) as i32;
-    gf_index = 0;
-    while gf_index < gop_length {
-        let tpl_frame: *mut TplDepFrame =
-            &raw mut *((*tpl_data).tpl_frame).offset(gf_index as isize) as *mut TplDepFrame;
-        let frame_update_type: FRAME_UPDATE_TYPE = (*gf_group).update_type[gf_index as usize];
-        let lookahead_index: i32 = (*gf_group).cur_frame_idx[gf_index as usize] as i32
-            + (*gf_group).arf_src_offset[gf_index as usize] as i32;
-        frame_params.show_frame = (frame_update_type as i32 != ARF_UPDATE as i32
-            && frame_update_type as i32 != INTNL_ARF_UPDATE as i32)
-            as i32;
-        frame_params.show_existing_frame = (frame_update_type as i32 == INTNL_OVERLAY_UPDATE as i32
-            || frame_update_type as i32 == OVERLAY_UPDATE as i32)
-            as i32;
-        frame_params.frame_type = (*gf_group).frame_type[gf_index as usize];
-        if frame_update_type as i32 == LF_UPDATE as i32 {
-            *pframe_qindex = (*gf_group).q_val[gf_index as usize];
-            leaf_frame_qindex = *pframe_qindex;
-            if (*cpi).oxcf.rc_cfg.mode as u32 == AOM_VBR as i32 as u32 {
-                let bit_depth: i32 = (*(*cm).seq_params).bit_depth as i32;
-                let q_val: f64 =
-                    av1_convert_qindex_to_q(*pframe_qindex, bit_depth as aom_bit_depth_t) as f64;
-                let qindex_ratio: f64 = *pframe_qindex as f64 / MAXQ as f64;
-                let qstep_ratio: f64 = 1.0f64 - qindex_ratio * qindex_ratio * 0.5f64;
-                let delta_qindex: i32 = av1_compute_qdelta(
-                    &raw mut (*cpi).rc,
-                    q_val,
-                    q_val * qstep_ratio,
-                    bit_depth as aom_bit_depth_t,
-                ) as i32;
-                *pframe_qindex = if *pframe_qindex + delta_qindex < 120 {
-                    120
-                } else if *pframe_qindex + delta_qindex > 220 {
-                    220
-                } else {
-                    *pframe_qindex + delta_qindex
-                };
-            }
-        }
-        let buf: *const lookahead_entry = av1_lookahead_peek(
-            (*(*cpi).ppi).lookahead,
-            lookahead_index,
-            (*cpi).compressor_stage,
-        );
-        if buf.is_null() {
-            break;
-        }
-        (*tpl_frame).gf_picture = &(*buf).img;
-        let mut frame_diff: FRAME_DIFF = FRAME_DIFF { sum: 0, sse: 0 };
-        let tf_buf: *const YV12_BUFFER_CONFIG = av1_tf_info_get_filtered_buf(
-            &raw mut (*(*cpi).ppi).tf_info,
-            gf_index,
-            &raw mut frame_diff,
-        );
-        if !tf_buf.is_null() {
-            (*tpl_frame).gf_picture = tf_buf;
-        }
-        (*tpl_frame).frame_display_index =
-            (lookahead_index as u32).wrapping_add((*cm).current_frame.frame_number) as u32;
-        c_assert!(
-            (*buf).display_idx == (*cpi).frame_index_set.show_frame_count + lookahead_index,
-            c"buf->display_idx == cpi->frame_index_set.show_frame_count + lookahead_index",
-            c"upstream/aom/av1/encoder/tpl_model.c",
-            1761,
-            c"init_gop_frames_for_tpl"
-        );
-        if frame_update_type as i32 != OVERLAY_UPDATE as i32
-            && frame_update_type as i32 != INTNL_OVERLAY_UPDATE as i32
-        {
-            (*tpl_frame).rec_picture = &raw mut *((*tpl_data).tpl_rec_pool)
-                .as_mut_ptr()
-                .offset(process_frame_count as isize)
-                as *mut YV12_BUFFER_CONFIG;
-            (*tpl_frame).tpl_stats_ptr = (*tpl_data).tpl_stats_pool[process_frame_count as usize];
-            process_frame_count += 1;
-        }
-        let true_disp: i32 = (*tpl_frame).frame_display_index as i32;
-        av1_get_ref_frames(
-            ref_frame_map_pairs.as_mut_ptr(),
-            true_disp,
-            cpi,
-            gf_index,
-            0,
-            remapped_ref_idx.as_mut_ptr(),
-        );
-        let mut refresh_mask: i32 = av1_get_refresh_frame_flags(
-            cpi,
-            &raw mut frame_params,
-            frame_update_type,
-            gf_index,
-            true_disp,
-            ref_frame_map_pairs.as_mut_ptr(),
-        );
-        if (*(*cpi).ppi).gf_group.is_frame_non_ref[gf_index as usize] {
-            refresh_mask = 0;
-        }
-        let refresh_frame_map_index: i32 = av1_get_refresh_ref_frame_map(refresh_mask);
-        if refresh_frame_map_index < REF_FRAMES as i32 && refresh_frame_map_index != INVALID_IDX {
-            ref_frame_map_pairs[refresh_frame_map_index as usize].disp_order =
-                if 0 > true_disp { 0 } else { true_disp };
-            ref_frame_map_pairs[refresh_frame_map_index as usize].pyr_level = get_true_pyr_level(
-                (*gf_group).layer_depth[gf_index as usize],
-                true_disp,
-                (*(*cpi).ppi).gf_group.max_layer_depth,
-            );
-        }
-        let mut i_0: i32 = LAST_FRAME as i32;
-        while i_0 <= ALTREF_FRAME as i32 {
-            (*tpl_frame).ref_map_index[(i_0 - LAST_FRAME as i32) as usize] =
-                ref_picture_map[remapped_ref_idx[(i_0 - LAST_FRAME as i32) as usize] as usize];
-            i_0 += 1;
-        }
-        if refresh_mask != 0 {
-            ref_picture_map[refresh_frame_map_index as usize] = gf_index;
-        }
-        *tpl_group_frames += 1;
-        gf_index += 1;
-    }
-    let tpl_extend: i32 = (*cpi).oxcf.gf_cfg.lag_in_frames - MAX_GF_INTERVAL;
-    let mut extend_frame_count: i32 = 0;
-    let extend_frame_length: i32 =
-        if tpl_extend < (*cpi).rc.frames_to_key - (*(*cpi).ppi).p_rc.baseline_gf_interval {
-            tpl_extend
-        } else {
-            (*cpi).rc.frames_to_key - (*(*cpi).ppi).p_rc.baseline_gf_interval
-        };
-    let mut frame_display_index: i32 = (*gf_group).cur_frame_idx[(gop_length - 1) as usize] as i32
-        + (*gf_group).arf_src_offset[(gop_length - 1) as usize] as i32
-        + 1;
-    while gf_index < MAX_TPL_FRAME_IDX && extend_frame_count < extend_frame_length {
-        let tpl_frame_0: *mut TplDepFrame =
-            &raw mut *((*tpl_data).tpl_frame).offset(gf_index as isize) as *mut TplDepFrame;
-        let frame_update_type_0: FRAME_UPDATE_TYPE = LF_UPDATE as i32 as FRAME_UPDATE_TYPE;
-        frame_params.show_frame = (frame_update_type_0 as i32 != ARF_UPDATE as i32
-            && frame_update_type_0 as i32 != INTNL_ARF_UPDATE as i32)
-            as i32;
-        frame_params.show_existing_frame =
-            (frame_update_type_0 as i32 == INTNL_OVERLAY_UPDATE as i32) as i32;
-        frame_params.frame_type = INTER_FRAME as i32 as FRAME_TYPE;
-        let lookahead_index_0: i32 = frame_display_index;
-        let buf_0: *mut lookahead_entry = av1_lookahead_peek(
-            (*(*cpi).ppi).lookahead,
-            lookahead_index_0,
-            (*cpi).compressor_stage,
-        );
-        if buf_0.is_null() {
-            break;
-        }
-        (*tpl_frame_0).gf_picture = &raw mut (*buf_0).img;
-        (*tpl_frame_0).rec_picture = &raw mut *((*tpl_data).tpl_rec_pool)
-            .as_mut_ptr()
-            .offset(process_frame_count as isize)
-            as *mut YV12_BUFFER_CONFIG;
-        (*tpl_frame_0).tpl_stats_ptr = (*tpl_data).tpl_stats_pool[process_frame_count as usize];
-        (*tpl_frame_0).frame_display_index =
-            (frame_display_index as u32).wrapping_add((*cm).current_frame.frame_number) as u32;
-        process_frame_count += 1;
-        (*gf_group).update_type[gf_index as usize] = LF_UPDATE as i32 as FRAME_UPDATE_TYPE;
-        (*gf_group).q_val[gf_index as usize] = leaf_frame_qindex;
-        let true_disp_0: i32 = (*tpl_frame_0).frame_display_index as i32;
-        av1_get_ref_frames(
-            ref_frame_map_pairs.as_mut_ptr(),
-            true_disp_0,
-            cpi,
-            gf_index,
-            0,
-            remapped_ref_idx.as_mut_ptr(),
-        );
-        let refresh_mask_0: i32 = av1_get_refresh_frame_flags(
-            cpi,
-            &raw mut frame_params,
-            frame_update_type_0,
-            gf_index,
-            true_disp_0,
-            ref_frame_map_pairs.as_mut_ptr(),
-        );
-        let refresh_frame_map_index_0: i32 = av1_get_refresh_ref_frame_map(refresh_mask_0);
-        if refresh_frame_map_index_0 < REF_FRAMES as i32 && refresh_frame_map_index_0 != INVALID_IDX
-        {
-            ref_frame_map_pairs[refresh_frame_map_index_0 as usize].disp_order =
-                if 0 > true_disp_0 { 0 } else { true_disp_0 };
-            ref_frame_map_pairs[refresh_frame_map_index_0 as usize].pyr_level = get_true_pyr_level(
-                (*gf_group).layer_depth[gf_index as usize],
-                true_disp_0,
-                (*(*cpi).ppi).gf_group.max_layer_depth,
-            );
-        }
-        let mut i_1: i32 = LAST_FRAME as i32;
-        while i_1 <= ALTREF_FRAME as i32 {
-            (*tpl_frame_0).ref_map_index[(i_1 - LAST_FRAME as i32) as usize] =
-                ref_picture_map[remapped_ref_idx[(i_1 - LAST_FRAME as i32) as usize] as usize];
-            i_1 += 1;
-        }
-        (*tpl_frame_0).ref_map_index[(ALTREF_FRAME as i32 - LAST_FRAME as i32) as usize] = -1;
-        (*tpl_frame_0).ref_map_index[(LAST3_FRAME as i32 - LAST_FRAME as i32) as usize] = -1;
-        (*tpl_frame_0).ref_map_index[(BWDREF_FRAME as i32 - LAST_FRAME as i32) as usize] = -1;
-        (*tpl_frame_0).ref_map_index[(ALTREF2_FRAME as i32 - LAST_FRAME as i32) as usize] = -1;
-        if refresh_mask_0 != 0 {
-            ref_picture_map[refresh_frame_map_index_0 as usize] = gf_index;
-        }
-        *tpl_group_frames += 1;
-        extend_frame_count += 1;
-        frame_display_index += 1;
-        gf_index += 1;
-    }
-    return extend_frame_count;
-}
+
+// SAFETY: caller guarantees `tpl_data` is valid on the main thread. Uses raw
+// field projections on `tpl_stats_buffer` so `tpl_frame` self-pointer stays valid.
 pub unsafe extern "C-unwind" fn av1_init_tpl_stats(tpl_data: *mut TplParams) {
     (*tpl_data).ready = 0;
-    set_tpl_stats_block_size(
-        &raw mut (*tpl_data).tpl_stats_block_mis_log2,
-        &raw mut (*tpl_data).tpl_bsize_1d,
-    );
-    let mut frame_idx: i32 = 0;
-    while frame_idx < MAX_TPL_FRAME_IDX + REF_FRAMES as i32 + 1 {
-        let tpl_frame: *mut TplDepFrame = &raw mut *((*tpl_data).tpl_stats_buffer)
-            .as_mut_ptr()
-            .offset(frame_idx as isize)
-            as *mut TplDepFrame;
-        (*tpl_frame).is_valid = 0 as u8;
-        frame_idx += 1;
+    (*tpl_data).tpl_stats_block_mis_log2 = 2;
+    (*tpl_data).tpl_bsize_1d = 16;
+    let stats_buf_base = (&raw mut (*tpl_data).tpl_stats_buffer).cast::<TplDepFrame>();
+    for frame_idx in 0..(MAX_TPL_FRAME_IDX + REF_FRAMES + 1) as isize {
+        (*stats_buf_base.offset(frame_idx)).is_valid = 0;
     }
-    let mut frame_idx_0: i32 = 0;
-    while frame_idx_0 < MAX_LAG_BUFFERS {
-        let tpl_frame_0: *mut TplDepFrame = &raw mut *((*tpl_data).tpl_stats_buffer)
-            .as_mut_ptr()
-            .offset(frame_idx_0 as isize)
-            as *mut TplDepFrame;
-        if !((*tpl_data).tpl_stats_pool[frame_idx_0 as usize]).is_null() {
-            memset(
-                (*tpl_data).tpl_stats_pool[frame_idx_0 as usize] as *mut core::ffi::c_void,
-                0,
-                (((*tpl_frame_0).height * (*tpl_frame_0).width) as usize)
-                    .wrapping_mul(::core::mem::size_of::<TplDepStats>() as usize),
-            );
+    for frame_idx in 0..MAX_LAG_BUFFERS as usize {
+        let pool_ptr = (*tpl_data).tpl_stats_pool[frame_idx];
+        if !pool_ptr.is_null() {
+            let f_buf = stats_buf_base.add(frame_idx);
+            let count = ((*f_buf).height * (*f_buf).width) as usize;
+            pool_ptr.write_bytes(0, count);
         }
-        frame_idx_0 += 1;
     }
 }
+
+// SAFETY: caller guarantees `tpl_data` is initialized (if `ready != 0`,
+// `tpl_frame` covers `0..MAX_TPL_FRAME_IDX`).
 pub unsafe extern "C-unwind" fn av1_tpl_stats_ready(
     tpl_data: *const TplParams,
     gf_frame_index: i32,
 ) -> i32 {
-    if (*tpl_data).ready == 0 {
+    if (*tpl_data).ready == 0 || gf_frame_index >= MAX_TPL_FRAME_IDX {
         return 0;
     }
-    if gf_frame_index >= MAX_TPL_FRAME_IDX {
-        return 0;
-    }
-    return (*((*tpl_data).tpl_frame).offset(gf_frame_index as isize)).is_valid as i32;
+    i32::from((*(*tpl_data).tpl_frame.offset(gf_frame_index as isize)).is_valid)
 }
-#[inline]
-unsafe extern "C-unwind" fn eval_gop_length(beta: *mut f64, gop_eval: i32) -> i32 {
-    match gop_eval {
-        1 => {
-            return (*beta.offset(0) >= *beta.offset(1) + 0.7f64 && *beta.offset(0) > 3.0f64)
-                as i32;
-        }
-        2 => {
-            if *beta.offset(0) >= *beta.offset(1) + 0.4f64 && *beta.offset(0) > 1.6f64 {
-                return 1;
-            } else if *beta.offset(0) < *beta.offset(1) + 0.1f64 || *beta.offset(0) <= 1.4f64 {
-                return 0;
-            } else {
-                return 2;
-            }
-        }
-        3 => {
-            return (*beta.offset(0) > 1.1f64) as i32;
-        }
-        _ => return 2,
-    };
-}
+
+// SAFETY: caller guarantees `cpi` and `frame_params` are valid on the main thread.
 pub unsafe extern "C-unwind" fn av1_tpl_preload_rc_estimate(
     cpi: *mut AV1_COMP,
     frame_params: *const EncodeFrameParams,
 ) {
-    let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
-    let gf_group: *mut GF_GROUP = &raw mut (*(*cpi).ppi).gf_group;
-    let mut bottom_index: i32 = 0;
-    let mut top_index: i32 = 0;
+    let cm = &raw mut (*cpi).common;
+    let gf_group = &raw mut (*(*cpi).ppi).gf_group;
+    let mut bottom_index = 0i32;
+    let mut top_index = 0i32;
     if (*cpi).use_ducky_encode != 0 {
         return;
     }
     (*cm).current_frame.frame_type = (*frame_params).frame_type;
-    let mut gf_index: i32 = (*cpi).gf_frame_index as i32;
-    while gf_index < (*gf_group).size {
-        (*cm).current_frame.frame_type = (*gf_group).frame_type[gf_index as usize];
-        (*cm).show_frame = ((*gf_group).update_type[gf_index as usize] as i32 != ARF_UPDATE as i32
-            && (*gf_group).update_type[gf_index as usize] as i32 != INTNL_ARF_UPDATE as i32)
-            as i32;
-        (*gf_group).q_val[gf_index as usize] = av1_rc_pick_q_and_bounds(
-            cpi as *mut AV1_COMP,
+    for gf_index in i32::from((*cpi).gf_frame_index)..(*gf_group).size {
+        let gi = gf_index as usize;
+        (*cm).current_frame.frame_type = (*gf_group).frame_type[gi];
+        let ut = u32::from((*gf_group).update_type[gi]);
+        (*cm).show_frame = i32::from(ut != ARF_UPDATE && ut != INTNL_ARF_UPDATE);
+        (*gf_group).q_val[gi] = av1_rc_pick_q_and_bounds(
+            cpi,
             (*cm).width,
             (*cm).height,
             gf_index,
             &raw mut bottom_index,
             &raw mut top_index,
         );
-        gf_index += 1;
     }
 }
-#[inline]
-unsafe extern "C-unwind" fn skip_tpl_for_frame(
-    gf_group: *const GF_GROUP,
-    frame_idx: i32,
-    gop_eval: i32,
-    approx_gop_eval: i32,
-    reduce_num_frames: i32,
-) -> i32 {
-    let num_arf_layers: i32 = if gop_eval == 2 { 3 } else { 2 };
-    let gop_length: i32 = get_gop_length(gf_group) as i32;
-    if (*gf_group).update_type[frame_idx as usize] as i32 == INTNL_OVERLAY_UPDATE as i32
-        || (*gf_group).update_type[frame_idx as usize] as i32 == OVERLAY_UPDATE as i32
-    {
-        return 1;
-    }
-    if approx_gop_eval != 0
-        && ((*gf_group).layer_depth[frame_idx as usize] > num_arf_layers || frame_idx >= gop_length)
-    {
-        return 1;
-    }
-    if reduce_num_frames != 0
-        && (*gf_group).update_type[frame_idx as usize] as i32 == LF_UPDATE as i32
-        && frame_idx < gop_length
-    {
-        return 1;
-    }
-    return 0;
+
+// SAFETY: caller guarantees `tpl_data` is ready and `gf_frame_index` refers to
+// an initialized `TplDepFrame` with valid `tpl_stats_ptr`.
+unsafe fn get_frame_importance(tpl_data: *const TplParams, gf_frame_index: i32) -> f64 {
+    let tpl_frame = (*tpl_data).tpl_frame.offset(gf_frame_index as isize);
+    let len = ((*tpl_frame).height * (*tpl_frame).stride) as usize;
+    let stats_slice = if len > 0 {
+        ::core::slice::from_raw_parts((*tpl_frame).tpl_stats_ptr, len)
+    } else {
+        &[]
+    };
+    core::compute_frame_importance(
+        stats_slice,
+        (*tpl_frame).mi_rows,
+        (*tpl_frame).mi_cols,
+        (*tpl_frame).stride,
+        (*tpl_frame).base_rdmult,
+        (*tpl_data).tpl_stats_block_mis_log2,
+    )
 }
-unsafe extern "C-unwind" fn get_frame_importance(
-    tpl_data: *const TplParams,
-    gf_frame_index: i32,
-) -> f64 {
-    let tpl_frame: *const TplDepFrame =
-        &raw mut *((*tpl_data).tpl_frame).offset(gf_frame_index as isize) as *mut TplDepFrame;
-    let tpl_stats: *const TplDepStats = (*tpl_frame).tpl_stats_ptr;
-    let tpl_stride: i32 = (*tpl_frame).stride;
-    let mut intra_cost_base: f64 = 0 as f64;
-    let mut mc_dep_cost_base: f64 = 0 as f64;
-    let mut cbcmp_base: f64 = 1 as f64;
-    let step: i32 = 1 << (*tpl_data).tpl_stats_block_mis_log2 as i32;
-    let mut row: i32 = 0;
-    while row < (*tpl_frame).mi_rows {
-        let mut col: i32 = 0;
-        while col < (*tpl_frame).mi_cols {
-            let this_stats: *const TplDepStats = &*tpl_stats.offset((av1_tpl_ptr_pos
-                as unsafe extern "C-unwind" fn(i32, i32, i32, u8) -> i32)(
-                row,
-                col,
-                tpl_stride,
-                (*tpl_data).tpl_stats_block_mis_log2,
-            ) as isize) as *const TplDepStats;
-            let cbcmp: f64 = (*this_stats).srcrf_dist as f64;
-            let mc_dep_delta: i64 = ((*this_stats).mc_dep_rate * (*tpl_frame).base_rdmult as i64
-                + (1 << 9 >> 1) as i64
-                >> 9)
-                + (*this_stats).mc_dep_dist * (1 << RDDIV_BITS) as i64;
-            let mut dist_scaled: f64 = ((*this_stats).recrf_dist << RDDIV_BITS) as f64;
-            dist_scaled = if dist_scaled > 1 as f64 {
-                dist_scaled
-            } else {
-                1 as f64
-            };
-            intra_cost_base += log(dist_scaled) * cbcmp;
-            mc_dep_cost_base += log(dist_scaled + mc_dep_delta as f64) * cbcmp;
-            cbcmp_base += cbcmp;
-            col += step;
-        }
-        row += step;
-    }
-    return exp((mc_dep_cost_base - intra_cost_base) / cbcmp_base);
-}
+
+// SAFETY: caller guarantees `cpi` and `frame_params` are valid on the main
+// thread with `gf_frame_index == 0`.
 pub unsafe extern "C-unwind" fn av1_tpl_setup_stats(
     cpi: *mut AV1_COMP,
     gop_eval: i32,
     frame_params: *const EncodeFrameParams,
 ) -> i32 {
     c_assert!(
-        (*cpi).gf_frame_index as i32 == 0,
+        (*cpi).gf_frame_index == 0,
         c"cpi->gf_frame_index == 0",
         c"upstream/aom/av1/encoder/tpl_model.c",
         2107,
         c"av1_tpl_setup_stats"
     );
-    let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
-    let mt_info: *mut MultiThreadInfo = &raw mut (*cpi).mt_info;
-    let tpl_row_mt: *mut AV1TplRowMultiThreadInfo = &raw mut (*mt_info).tpl_row_mt;
-    let gf_group: *mut GF_GROUP = &raw mut (*(*cpi).ppi).gf_group;
-    let mut this_frame_params: EncodeFrameParams = *frame_params;
-    let tpl_data: *mut TplParams = &raw mut (*(*cpi).ppi).tpl_data;
-    let approx_gop_eval: i32 = (gop_eval > 1) as i32;
-    if (*cpi).superres_mode as u32 != AOM_SUPERRES_NONE as i32 as u32 {
+    let cm = &raw mut (*cpi).common;
+    let mt_info = &raw mut (*cpi).mt_info;
+    let tpl_row_mt = &raw mut (*mt_info).tpl_row_mt;
+    let gf_group = &raw mut (*(*cpi).ppi).gf_group;
+    let mut this_frame_params = *frame_params;
+    let tpl_data = &raw mut (*(*cpi).ppi).tpl_data;
+    let approx_gop_eval = gop_eval > 1;
+
+    if (*cpi).superres_mode != AOM_SUPERRES_NONE {
         c_assert!(
-            (*cpi).superres_mode as u32 != AOM_SUPERRES_AUTO as i32 as u32,
+            (*cpi).superres_mode != AOM_SUPERRES_AUTO,
             c"cpi->superres_mode != AOM_SUPERRES_AUTO",
             c"upstream/aom/av1/encoder/tpl_model.c",
             2117,
@@ -3416,44 +2601,251 @@ pub unsafe extern "C-unwind" fn av1_tpl_setup_stats(
         av1_init_tpl_stats(tpl_data);
         return 0;
     }
+
     (*cm).current_frame.frame_type = (*frame_params).frame_type;
-    let mut gf_index: i32 = (*cpi).gf_frame_index as i32;
-    while gf_index < (*gf_group).size {
-        (*cm).current_frame.frame_type = (*gf_group).frame_type[gf_index as usize];
+    for gf_index in i32::from((*cpi).gf_frame_index)..(*gf_group).size {
+        let gi = gf_index as usize;
+        (*cm).current_frame.frame_type = (*gf_group).frame_type[gi];
         av1_configure_buffer_updates(
             cpi,
             &raw mut this_frame_params.refresh_frame,
-            (*gf_group).update_type[gf_index as usize],
-            (*gf_group).refbuf_state[gf_index as usize],
+            (*gf_group).update_type[gi],
+            (*gf_group).refbuf_state[gi],
             0,
         );
-        memcpy(
-            &raw mut (*cpi).refresh_frame as *mut RefreshFrameInfo as *mut core::ffi::c_void,
-            &raw mut this_frame_params.refresh_frame as *mut RefreshFrameInfo
-                as *const core::ffi::c_void,
-            ::core::mem::size_of::<RefreshFrameInfo>() as usize,
+        (*cpi).refresh_frame = this_frame_params.refresh_frame;
+    }
+
+    // Initialize GOP frames for TPL.
+    let mut pframe_qindex = 0i32;
+    let mut leaf_frame_qindex = 0i32;
+    let mut ref_frame_map_pairs = [RefFrameMapPair {
+        pyr_level: 0,
+        disp_order: 0,
+    }; 8];
+    init_ref_map_pair(cpi, ref_frame_map_pairs.as_mut_ptr());
+    let mut remapped_ref_idx = [0i32; 8];
+    let mut fp_copy = *frame_params;
+    let mut ref_picture_map = [0i32; 8];
+    let mut has_prev_arf = false;
+    let tpl_frame_base = (*tpl_data).tpl_frame;
+
+    for i in 0..REF_FRAMES as usize {
+        let slot = tpl_frame_base.offset(-(i as isize) - 1);
+        if u32::from(fp_copy.frame_type) == KEY_FRAME {
+            (*slot).gf_picture = ptr::null();
+            (*slot).rec_picture = ptr::null_mut();
+            (*slot).frame_display_index = 0;
+        } else {
+            let ref_buf = (*cm).ref_frame_map[i];
+            if i64::from((*ref_buf).display_order_hint) == (*tpl_data).prev_gop_arf_disp_order {
+                (*slot).gf_picture = &raw const (*tpl_data).prev_gop_arf_src;
+                (*slot).rec_picture = &raw mut (*tpl_data).prev_gop_arf_tpl_recon;
+                has_prev_arf = true;
+            } else {
+                (*slot).gf_picture = &raw const (*ref_buf).buf;
+                (*slot).rec_picture = &raw mut (*ref_buf).buf;
+            }
+            (*slot).frame_display_index = (*ref_buf).display_order_hint;
+        }
+        ref_picture_map[i] = -(i as i32) - 1;
+    }
+    if u32::from(fp_copy.frame_type) != KEY_FRAME && !has_prev_arf {
+        (*tpl_data).prev_gop_arf_disp_order = -1;
+    }
+
+    let mut tpl_gf_group_frames = 0i32;
+    let mut gf_index = 0i32;
+    let mut process_frame_count = 0usize;
+    let gop_length = core::get_gop_length((*gf_group).size);
+    let rec_pool_base = (&raw mut (*tpl_data).tpl_rec_pool).cast::<YV12_BUFFER_CONFIG>();
+
+    while gf_index < gop_length {
+        let gi = gf_index as usize;
+        let tpl_frame = tpl_frame_base.offset(gf_index as isize);
+        let frame_update_type = (*gf_group).update_type[gi];
+        let ut = u32::from(frame_update_type);
+        let lookahead_index =
+            i32::from((*gf_group).cur_frame_idx[gi]) + i32::from((*gf_group).arf_src_offset[gi]);
+        fp_copy.show_frame = i32::from(ut != ARF_UPDATE && ut != INTNL_ARF_UPDATE);
+        fp_copy.show_existing_frame = i32::from(ut == INTNL_OVERLAY_UPDATE || ut == OVERLAY_UPDATE);
+        fp_copy.frame_type = (*gf_group).frame_type[gi];
+
+        if ut == LF_UPDATE {
+            pframe_qindex = (*gf_group).q_val[gi];
+            leaf_frame_qindex = pframe_qindex;
+            if (*cpi).oxcf.rc_cfg.mode == AOM_VBR {
+                let bit_depth = (*(*cm).seq_params).bit_depth;
+                let q_val = av1_convert_qindex_to_q(pframe_qindex, bit_depth);
+                let qindex_ratio = (pframe_qindex as f64) / (MAXQ as f64);
+                let qstep_ratio = 1.0 - qindex_ratio * qindex_ratio * 0.5;
+                let delta_qindex =
+                    av1_compute_qdelta(&raw mut (*cpi).rc, q_val, q_val * qstep_ratio, bit_depth);
+                pframe_qindex = (pframe_qindex + delta_qindex).clamp(120, 220);
+            }
+        }
+
+        let buf = av1_lookahead_peek(
+            (*(*cpi).ppi).lookahead,
+            lookahead_index,
+            (*cpi).compressor_stage,
         );
+        if buf.is_null() {
+            break;
+        }
+        (*tpl_frame).gf_picture = &raw const (*buf).img;
+        let mut frame_diff = FRAME_DIFF { sum: 0, sse: 0 };
+        let tf_buf = av1_tf_info_get_filtered_buf(
+            &raw mut (*(*cpi).ppi).tf_info,
+            gf_index,
+            &raw mut frame_diff,
+        );
+        if !tf_buf.is_null() {
+            (*tpl_frame).gf_picture = tf_buf;
+        }
+        (*tpl_frame).frame_display_index =
+            (lookahead_index as u32).wrapping_add((*cm).current_frame.frame_number);
+        c_assert!(
+            (*buf).display_idx == (*cpi).frame_index_set.show_frame_count + lookahead_index,
+            c"buf->display_idx == cpi->frame_index_set.show_frame_count + lookahead_index",
+            c"upstream/aom/av1/encoder/tpl_model.c",
+            1761,
+            c"init_gop_frames_for_tpl"
+        );
+        if ut != OVERLAY_UPDATE && ut != INTNL_OVERLAY_UPDATE {
+            (*tpl_frame).rec_picture = rec_pool_base.add(process_frame_count);
+            (*tpl_frame).tpl_stats_ptr = (*tpl_data).tpl_stats_pool[process_frame_count];
+            process_frame_count += 1;
+        }
+
+        let true_disp = (*tpl_frame).frame_display_index as i32;
+        av1_get_ref_frames(
+            ref_frame_map_pairs.as_mut_ptr(),
+            true_disp,
+            cpi,
+            gf_index,
+            0,
+            remapped_ref_idx.as_mut_ptr(),
+        );
+        let mut refresh_mask = av1_get_refresh_frame_flags(
+            cpi,
+            &raw mut fp_copy,
+            frame_update_type,
+            gf_index,
+            true_disp,
+            ref_frame_map_pairs.as_mut_ptr(),
+        );
+        if (*gf_group).is_frame_non_ref[gi] {
+            refresh_mask = 0;
+        }
+        let refresh_frame_map_index = av1_get_refresh_ref_frame_map(refresh_mask);
+        if refresh_frame_map_index < REF_FRAMES && refresh_frame_map_index != INVALID_IDX {
+            let ridx = refresh_frame_map_index as usize;
+            ref_frame_map_pairs[ridx].disp_order = true_disp.max(0);
+            ref_frame_map_pairs[ridx].pyr_level = get_true_pyr_level(
+                (*gf_group).layer_depth[gi],
+                true_disp,
+                (*gf_group).max_layer_depth,
+            );
+        }
+        for i in 0..INTER_REFS_PER_FRAME as usize {
+            (*tpl_frame).ref_map_index[i] = ref_picture_map[remapped_ref_idx[i] as usize];
+        }
+        if refresh_mask != 0 {
+            ref_picture_map[refresh_frame_map_index as usize] = gf_index;
+        }
+        tpl_gf_group_frames += 1;
         gf_index += 1;
     }
-    let mut pframe_qindex: i32 = 0;
-    let mut tpl_gf_group_frames: i32 = 0;
-    let extended_frame_count: i32 = init_gop_frames_for_tpl(
-        cpi,
-        frame_params,
-        gf_group,
-        &raw mut tpl_gf_group_frames,
-        &raw mut pframe_qindex,
-    );
+
+    let tpl_extend = (*cpi).oxcf.gf_cfg.lag_in_frames - MAX_GF_INTERVAL;
+    let extend_frame_length =
+        tpl_extend.min((*cpi).rc.frames_to_key - (*(*cpi).ppi).p_rc.baseline_gf_interval);
+    let mut extend_frame_count = 0i32;
+    let last_gi = (gop_length - 1) as usize;
+    let mut frame_display_index = i32::from((*gf_group).cur_frame_idx[last_gi])
+        + i32::from((*gf_group).arf_src_offset[last_gi])
+        + 1;
+    while gf_index < MAX_TPL_FRAME_IDX && extend_frame_count < extend_frame_length {
+        let gi = gf_index as usize;
+        let tpl_frame = tpl_frame_base.offset(gf_index as isize);
+        let frame_update_type = LF_UPDATE as FRAME_UPDATE_TYPE;
+        fp_copy.show_frame = 1;
+        fp_copy.show_existing_frame = 0;
+        fp_copy.frame_type = INTER_FRAME as FRAME_TYPE;
+        let buf = av1_lookahead_peek(
+            (*(*cpi).ppi).lookahead,
+            frame_display_index,
+            (*cpi).compressor_stage,
+        );
+        if buf.is_null() {
+            break;
+        }
+        (*tpl_frame).gf_picture = &raw const (*buf).img;
+        (*tpl_frame).rec_picture = rec_pool_base.add(process_frame_count);
+        (*tpl_frame).tpl_stats_ptr = (*tpl_data).tpl_stats_pool[process_frame_count];
+        (*tpl_frame).frame_display_index =
+            (frame_display_index as u32).wrapping_add((*cm).current_frame.frame_number);
+        process_frame_count += 1;
+        (*gf_group).update_type[gi] = frame_update_type;
+        (*gf_group).q_val[gi] = leaf_frame_qindex;
+
+        let true_disp = (*tpl_frame).frame_display_index as i32;
+        av1_get_ref_frames(
+            ref_frame_map_pairs.as_mut_ptr(),
+            true_disp,
+            cpi,
+            gf_index,
+            0,
+            remapped_ref_idx.as_mut_ptr(),
+        );
+        let refresh_mask = av1_get_refresh_frame_flags(
+            cpi,
+            &raw mut fp_copy,
+            frame_update_type,
+            gf_index,
+            true_disp,
+            ref_frame_map_pairs.as_mut_ptr(),
+        );
+        let refresh_frame_map_index = av1_get_refresh_ref_frame_map(refresh_mask);
+        if refresh_frame_map_index < REF_FRAMES && refresh_frame_map_index != INVALID_IDX {
+            let ridx = refresh_frame_map_index as usize;
+            ref_frame_map_pairs[ridx].disp_order = true_disp.max(0);
+            ref_frame_map_pairs[ridx].pyr_level = get_true_pyr_level(
+                (*gf_group).layer_depth[gi],
+                true_disp,
+                (*gf_group).max_layer_depth,
+            );
+        }
+        for i in 0..INTER_REFS_PER_FRAME as usize {
+            (*tpl_frame).ref_map_index[i] = ref_picture_map[remapped_ref_idx[i] as usize];
+        }
+        (*tpl_frame).ref_map_index[(ALTREF_FRAME - LAST_FRAME) as usize] = -1;
+        (*tpl_frame).ref_map_index[(LAST3_FRAME - LAST_FRAME) as usize] = -1;
+        (*tpl_frame).ref_map_index[(BWDREF_FRAME - LAST_FRAME) as usize] = -1;
+        (*tpl_frame).ref_map_index[(ALTREF2_FRAME - LAST_FRAME) as usize] = -1;
+        if refresh_mask != 0 {
+            ref_picture_map[refresh_frame_map_index as usize] = gf_index;
+        }
+        tpl_gf_group_frames += 1;
+        extend_frame_count += 1;
+        frame_display_index += 1;
+        gf_index += 1;
+    }
+
     (*(*cpi).ppi).p_rc.base_layer_qp = pframe_qindex;
     av1_init_tpl_stats(tpl_data);
-    let tpl_tmp_buffers: *mut TplBuffers = &raw mut (*cpi).td.tpl_tmp_buffers;
+    let tpl_tmp_buffers = &raw mut (*cpi).td.tpl_tmp_buffers;
     if !tpl_alloc_temp_buffers(tpl_tmp_buffers, (*tpl_data).tpl_bsize_1d) {
         aom_internal_error(
             (*cpi).common.error,
             AOM_CODEC_MEM_ERROR,
-            b"Error allocating tpl data\0" as *const u8 as *const core::ffi::c_char,
+            b"Error allocating tpl data\0"
+                .as_ptr()
+                .cast::<::core::ffi::c_char>(),
         );
     }
+
     (*tpl_row_mt).sync_read_ptr = Some(av1_tpl_row_mt_sync_read_dummy);
     (*tpl_row_mt).sync_write_ptr = Some(av1_tpl_row_mt_sync_write_dummy);
     av1_setup_scale_factors_for_frame(
@@ -3463,87 +2855,250 @@ pub unsafe extern "C-unwind" fn av1_tpl_setup_stats(
         (*cm).width,
         (*cm).height,
     );
-    if (*frame_params).frame_type as i32 == KEY_FRAME as i32 {
-        av1_init_mv_probs(cm as *mut AV1Common);
+    if u32::from((*frame_params).frame_type) == KEY_FRAME {
+        av1_init_mv_probs(cm);
     }
     av1_fill_mv_costs(
         &raw mut (*(*cm).fc).nmvc,
-        (*cm).features.cur_frame_force_integer_mv as i32,
-        (*cm).features.allow_high_precision_mv as i32,
+        i32::from((*cm).features.cur_frame_force_integer_mv),
+        i32::from((*cm).features.allow_high_precision_mv),
         (*cpi).td.mb.mv_costs,
     );
-    let num_planes: i32 = if (*cpi).sf.tpl_sf.use_y_only_rate_distortion != 0 {
+
+    let num_planes = if (*cpi).sf.tpl_sf.use_y_only_rate_distortion != 0 {
         1
     } else {
-        av1_num_planes(cm) as i32
+        av1_num_planes(cm)
     };
-    let reduce_num_frames: i32 = ((*cpi).sf.tpl_sf.reduce_num_frames != 0
-        && (*gf_group).update_type[(*cpi).gf_frame_index as usize] as i32 != KF_UPDATE as i32
-        && (*gf_group).max_layer_depth > 2) as i32;
-    (*tpl_data).r0_adjust_factor = if reduce_num_frames != 0 {
-        1.6f64
-    } else {
-        1.0f64
-    };
-    let mut frame_idx: i32 = (*cpi).gf_frame_index as i32;
-    while frame_idx < tpl_gf_group_frames {
-        if !(skip_tpl_for_frame(
-            gf_group,
+    let reduce_num_frames = (*cpi).sf.tpl_sf.reduce_num_frames != 0
+        && u32::from((*gf_group).update_type[usize::from((*cpi).gf_frame_index)]) != KF_UPDATE
+        && (*gf_group).max_layer_depth > 2;
+    (*tpl_data).r0_adjust_factor = if reduce_num_frames { 1.6 } else { 1.0 };
+
+    let start_frame_idx = i32::from((*cpi).gf_frame_index);
+    for frame_idx in start_frame_idx..tpl_gf_group_frames {
+        let fi = frame_idx as usize;
+        if core::skip_tpl_for_frame(
+            (*gf_group).update_type[fi],
+            (*gf_group).layer_depth[fi],
             frame_idx,
+            gop_length,
             gop_eval,
             approx_gop_eval,
             reduce_num_frames,
-        ) != 0)
-        {
-            init_mc_flow_dispenser(cpi, frame_idx, pframe_qindex);
-            if (*mt_info).num_workers > 1 {
-                (*tpl_row_mt).sync_read_ptr = Some(av1_tpl_row_mt_sync_read);
-                (*tpl_row_mt).sync_write_ptr = Some(av1_tpl_row_mt_sync_write);
-                av1_mc_flow_dispenser_mt(cpi);
-            } else {
-                mc_flow_dispenser(cpi);
-            }
-            aom_extend_frame_borders_c(
-                (*((*tpl_data).tpl_frame).offset(frame_idx as isize)).rec_picture
-                    as *mut yv12_buffer_config,
-                num_planes,
-            );
+        ) {
+            continue;
         }
-        frame_idx += 1;
-    }
-    let mut frame_idx_0: i32 = tpl_gf_group_frames - 1;
-    while frame_idx_0 >= (*cpi).gf_frame_index as i32 {
-        if !(skip_tpl_for_frame(
+
+        // Initialize MC flow dispenser for `frame_idx`.
+        let tpl_frame = tpl_frame_base.offset(frame_idx as isize);
+        let this_frame = (*tpl_frame).gf_picture;
+        let ref_pruning_enabled = is_frame_eligible_for_ref_pruning(
             gf_group,
-            frame_idx_0,
+            (*cpi).sf.inter_sf.selective_ref_frame,
+            (*cpi).sf.tpl_sf.prune_ref_frames_in_tpl,
+            frame_idx,
+        );
+        let td = &raw mut (*cpi).td;
+        let x = &raw mut (*td).mb;
+        let xd = &raw mut (*x).e_mbd;
+        (*tpl_data).frame_idx = frame_idx;
+        (*tpl_data).ref_frame = [ptr::null(); 7];
+        (*tpl_data).src_ref_frame = [ptr::null(); 7];
+        av1_tile_init(&raw mut (*xd).tile, cm, 0, 0);
+
+        let boost_index = ((*(*cpi).ppi).p_rc.gfu_boost / 100).min(15);
+        let cur_gf_idx = usize::from((*cpi).gf_frame_index);
+        let layer_depth = (*gf_group).layer_depth[cur_gf_idx].min(6);
+        let cur_frame_type = (*cm).current_frame.frame_type;
+        let this_w = (*this_frame).c2rust_unnamed_1.c2rust_unnamed.y_crop_width;
+        let this_h = (*this_frame).c2rust_unnamed_2.c2rust_unnamed.y_crop_height;
+        av1_setup_scale_factors_for_frame(&raw mut (*tpl_data).sf, this_w, this_h, this_w, this_h);
+        (*xd).cur_buf = this_frame;
+
+        let mut ref_frame_display_indices = [0u32; 7];
+        for idx in 0..INTER_REFS_PER_FRAME as usize {
+            let tpl_ref_frame = tpl_frame_base.offset((*tpl_frame).ref_map_index[idx] as isize);
+            (*tpl_data).ref_frame[idx] = (*tpl_ref_frame).rec_picture;
+            (*tpl_data).src_ref_frame[idx] = (*tpl_ref_frame).gf_picture;
+            ref_frame_display_indices[idx] = (*tpl_ref_frame).frame_display_index;
+        }
+        let mut ref_frames_ordered = [ptr::null::<YV12_BUFFER_CONFIG>(); 7];
+        for i in 0..INTER_REFS_PER_FRAME as usize {
+            ref_frames_ordered[i] =
+                (*tpl_data).ref_frame[(i32::from(ref_frame_priority_order[i]) - 1) as usize];
+        }
+        let mut ref_frame_flags = get_ref_frame_flags(
+            &raw mut (*cpi).sf,
+            is_one_pass_rt_params(cpi),
+            ref_frames_ordered.as_mut_ptr(),
+            (*cpi).ext_flags.ref_frame_flags,
+        );
+        enforce_max_ref_frames(
+            cpi,
+            &raw mut ref_frame_flags,
+            ref_frame_display_indices.as_mut_ptr(),
+            (*tpl_frame).frame_display_index,
+        );
+        for idx in 0..INTER_REFS_PER_FRAME as usize {
+            if (ref_frame_flags & (1 << idx)) == 0 {
+                (*tpl_data).ref_frame[idx] = ptr::null();
+            }
+        }
+        if ref_pruning_enabled != 0 && frame_idx < gop_length {
+            for idx in 0..INTER_REFS_PER_FRAME as usize {
+                let refs = [
+                    (idx as i32 + 1) as MV_REFERENCE_FRAME,
+                    NONE_FRAME as MV_REFERENCE_FRAME,
+                ];
+                if prune_ref_by_selective_ref_frame(
+                    cpi,
+                    ptr::null(),
+                    refs.as_ptr(),
+                    ref_frame_display_indices.as_mut_ptr(),
+                ) != 0
+                {
+                    (*tpl_data).ref_frame[idx] = ptr::null();
+                }
+            }
+        }
+
+        let mut mbmi: MB_MODE_INFO = ::core::mem::zeroed();
+        let mut mbmi_ptr: *mut MB_MODE_INFO = &raw mut mbmi;
+        (*xd).mi = &raw mut mbmi_ptr;
+        (*xd).block_ref_scale_factors[0] = &raw const (*tpl_data).sf;
+        (*xd).block_ref_scale_factors[1] = &raw const (*tpl_data).sf;
+
+        let base_qindex = if (*cpi).use_ducky_encode != 0 {
+            (*gf_group).q_val[fi]
+        } else {
+            pframe_qindex
+        };
+        let rdmult = av1_compute_rd_mult(
+            base_qindex,
+            (*(*cm).seq_params).bit_depth,
+            (*gf_group).update_type[cur_gf_idx],
+            layer_depth,
+            boost_index,
+            cur_frame_type,
+            (*cpi).oxcf.q_cfg.use_fixed_qp_offsets,
+            is_stat_consumption_stage(cpi),
+            (*cpi).oxcf.tune_cfg.tuning,
+            (*cpi).oxcf.mode,
+        )
+        .max(1);
+        av1_set_error_per_bit(&raw mut (*x).errorperbit, rdmult);
+        av1_set_sad_per_bit(cpi, &raw mut (*x).sadperbit, base_qindex);
+        (*tpl_frame).is_valid = 1;
+        (*cm).quant_params.base_qindex = base_qindex;
+        av1_frame_init_quantizer(cpi);
+        let bd_info = get_bit_depth_info(xd);
+        (*tpl_frame).base_rdmult = av1_compute_rd_mult_based_on_qindex(
+            bd_info.bit_depth as aom_bit_depth_t,
+            (*gf_group).update_type[cur_gf_idx],
+            base_qindex,
+            (*cpi).oxcf.tune_cfg.tuning,
+            (*cpi).oxcf.mode,
+        ) / 6;
+        if (*cpi).use_ducky_encode != 0 {
+            (*tpl_frame).base_rdmult = (*gf_group).rdmult_val[fi];
+        }
+        av1_init_tpl_txfm_stats(&raw mut (*td).tpl_txfm_stats);
+        if (*cpi).sf.tpl_sf.allow_compound_pred != 0 {
+            (&raw mut (*x).mbmi_ext).write_bytes(0, 1);
+        }
+        c_assert!(
+            (*xd).mi == &raw mut mbmi_ptr,
+            c"xd->mi == &mbmi_ptr",
+            c"upstream/aom/av1/encoder/tpl_model.c",
+            1478,
+            c"init_mc_flow_dispenser"
+        );
+        (*xd).mi = ptr::null_mut();
+
+        let layer_depth_th = if (*cpi).sf.tpl_sf.use_sad_for_mode_decision == 1 {
+            5
+        } else {
+            0
+        };
+        (*tpl_frame).use_pred_sad = i32::from(
+            (*cpi).sf.tpl_sf.use_sad_for_mode_decision != 0
+                && u32::from((*gf_group).update_type[cur_gf_idx]) != KF_UPDATE
+                && (*gf_group).layer_depth[fi] >= layer_depth_th,
+        );
+
+        if (*mt_info).num_workers > 1 {
+            (*tpl_row_mt).sync_read_ptr = Some(av1_tpl_row_mt_sync_read);
+            (*tpl_row_mt).sync_write_ptr = Some(av1_tpl_row_mt_sync_write);
+            av1_mc_flow_dispenser_mt(cpi);
+        } else {
+            let bsize = convert_length_to_bsize(i32::from((*tpl_data).tpl_bsize_1d));
+            let tx_size = max_txsize_lookup[bsize as usize];
+            let mi_height = i32::from(mi_size_high[bsize as usize]);
+            let mi_rows = (*cm).mi_params.mi_rows;
+            let mut mi_row = 0i32;
+            while mi_row < mi_rows {
+                av1_set_mv_row_limits(
+                    &raw const (*cm).mi_params,
+                    &raw mut (*x).mv_limits,
+                    mi_row,
+                    mi_height,
+                    (*tpl_data).border_in_pixels,
+                );
+                (*xd).mb_to_top_edge = -(mi_row * (1 << 2) * 8);
+                (*xd).mb_to_bottom_edge = (mi_rows - mi_height - mi_row) * (1 << 2) * 8;
+                av1_mc_flow_dispenser_row(
+                    cpi,
+                    &raw mut (*td).tpl_txfm_stats,
+                    &raw mut (*td).tpl_tmp_buffers,
+                    x,
+                    mi_row,
+                    bsize,
+                    tx_size,
+                );
+                mi_row += mi_height;
+            }
+        }
+        aom_extend_frame_borders_c((*tpl_frame).rec_picture, num_planes);
+    }
+
+    for frame_idx in (start_frame_idx..tpl_gf_group_frames).rev() {
+        let fi = frame_idx as usize;
+        if core::skip_tpl_for_frame(
+            (*gf_group).update_type[fi],
+            (*gf_group).layer_depth[fi],
+            frame_idx,
+            gop_length,
             gop_eval,
             approx_gop_eval,
             reduce_num_frames,
-        ) != 0)
-        {
-            mc_flow_synthesizer(
-                tpl_data,
-                frame_idx_0,
-                (*cm).mi_params.mi_rows,
-                (*cm).mi_params.mi_cols,
-            );
+        ) {
+            continue;
         }
-        frame_idx_0 -= 1;
+        mc_flow_synthesizer(
+            tpl_data,
+            frame_idx,
+            (*cm).mi_params.mi_rows,
+            (*cm).mi_params.mi_cols,
+        );
     }
+
+    let cur_ut = (*gf_group).update_type[usize::from((*cpi).gf_frame_index)];
     av1_configure_buffer_updates(
         cpi,
         &raw mut this_frame_params.refresh_frame,
-        (*gf_group).update_type[(*cpi).gf_frame_index as usize],
-        (*gf_group).update_type[(*cpi).gf_frame_index as usize],
+        cur_ut,
+        cur_ut,
         0,
     );
     (*cm).current_frame.frame_type = (*frame_params).frame_type;
     (*cm).show_frame = (*frame_params).show_frame;
     tpl_dealloc_temp_buffers(tpl_tmp_buffers);
-    if approx_gop_eval == 0 {
+
+    if !approx_gop_eval {
         (*tpl_data).ready = 1;
     }
-    if (*cpi).common.tiles.large_scale != 0 {
+    if (*cm).tiles.large_scale != 0 {
         return 0;
     }
     if (*gf_group).max_layer_depth_allowed == 0 {
@@ -3559,20 +3114,20 @@ pub unsafe extern "C-unwind" fn av1_tpl_setup_stats(
         2258,
         c"av1_tpl_setup_stats"
     );
-    let mut beta: [f64; 2] = [0.0f64, 0.];
-    let frame_idx_0_0: i32 = (*gf_group).arf_index;
-    let frame_idx_1: i32 = if (tpl_gf_group_frames - 1) < (*gf_group).arf_index + 1 {
-        tpl_gf_group_frames - 1
-    } else {
-        (*gf_group).arf_index + 1
-    };
-    beta[0] = get_frame_importance(tpl_data, frame_idx_0_0);
-    beta[1] = get_frame_importance(tpl_data, frame_idx_1);
-    return eval_gop_length(beta.as_mut_ptr(), gop_eval);
+    let idx0 = (*gf_group).arf_index;
+    let idx1 = (tpl_gf_group_frames - 1).min((*gf_group).arf_index + 1);
+    let beta = [
+        get_frame_importance(tpl_data, idx0),
+        get_frame_importance(tpl_data, idx1),
+    ];
+    core::eval_gop_length(&beta, gop_eval)
 }
+
+// SAFETY: caller guarantees `cpi` is valid on the main thread with allocated
+// `tpl_rdmult_scaling_factors` covering `num_rows * num_cols` entries.
 pub unsafe extern "C-unwind" fn av1_tpl_rdmult_setup(cpi: *mut AV1_COMP) {
-    let cm: *const AV1_COMMON = &raw mut (*cpi).common;
-    let tpl_idx: i32 = (*cpi).gf_frame_index as i32;
+    let cm = &raw const (*cpi).common;
+    let tpl_idx = i32::from((*cpi).gf_frame_index);
     c_assert!(
         !((*(*cpi).ppi).gf_group.size > 0) || tpl_idx < (*(*cpi).ppi).gf_group.size,
         c"IMPLIES(cpi->ppi->gf_group.size > 0, tpl_idx < cpi->ppi->gf_group.size)",
@@ -3580,62 +3135,44 @@ pub unsafe extern "C-unwind" fn av1_tpl_rdmult_setup(cpi: *mut AV1_COMP) {
         2277,
         c"av1_tpl_rdmult_setup"
     );
-    let tpl_data: *mut TplParams = &raw mut (*(*cpi).ppi).tpl_data;
-    let tpl_frame: *const TplDepFrame =
-        &raw mut *((*tpl_data).tpl_frame).offset(tpl_idx as isize) as *mut TplDepFrame;
+    let tpl_data = &raw const (*(*cpi).ppi).tpl_data;
+    let tpl_frame = (*tpl_data).tpl_frame.offset(tpl_idx as isize);
     if (*tpl_frame).is_valid == 0 {
         return;
     }
-    let tpl_stats: *const TplDepStats = (*tpl_frame).tpl_stats_ptr;
-    let tpl_stride: i32 = (*tpl_frame).stride;
-    let mi_cols_sr: i32 = av1_pixels_to_mi((*cm).superres_upscaled_width) as i32;
-    let block_size: i32 = BLOCK_16X16 as i32 as i32;
-    let num_mi_w: i32 = mi_size_wide[block_size as usize] as i32;
-    let num_mi_h: i32 = mi_size_high[block_size as usize] as i32;
-    let num_cols: i32 = (mi_cols_sr + num_mi_w - 1) / num_mi_w;
-    let num_rows: i32 = ((*cm).mi_params.mi_rows + num_mi_h - 1) / num_mi_h;
-    let c: f64 = 1.2f64;
-    let step: i32 = 1 << (*tpl_data).tpl_stats_block_mis_log2 as i32;
-    let mut row: i32 = 0;
-    while row < num_rows {
-        let mut col: i32 = 0;
-        while col < num_cols {
-            let mut intra_cost: f64 = 0.0f64;
-            let mut mc_dep_cost: f64 = 0.0f64;
-            let mut mi_row: i32 = row * num_mi_h;
-            while mi_row < (row + 1) * num_mi_h {
-                let mut mi_col: i32 = col * num_mi_w;
-                while mi_col < (col + 1) * num_mi_w {
-                    if !(mi_row >= (*cm).mi_params.mi_rows || mi_col >= mi_cols_sr) {
-                        let this_stats: *const TplDepStats =
-                            &*tpl_stats.offset((av1_tpl_ptr_pos
-                                as unsafe extern "C-unwind" fn(i32, i32, i32, u8) -> i32)(
-                                mi_row,
-                                mi_col,
-                                tpl_stride,
-                                (*tpl_data).tpl_stats_block_mis_log2,
-                            ) as isize) as *const TplDepStats;
-                        let mc_dep_delta: i64 = ((*this_stats).mc_dep_rate
-                            * (*tpl_frame).base_rdmult as i64
-                            + (1 << 9 >> 1) as i64
-                            >> 9)
-                            + (*this_stats).mc_dep_dist * (1 << RDDIV_BITS) as i64;
-                        intra_cost += ((*this_stats).recrf_dist << RDDIV_BITS) as f64;
-                        mc_dep_cost +=
-                            ((*this_stats).recrf_dist << RDDIV_BITS) as f64 + mc_dep_delta as f64;
-                    }
-                    mi_col += step;
-                }
-                mi_row += step;
-            }
-            let rk: f64 = intra_cost / mc_dep_cost;
-            let index: i32 = row * num_cols + col;
-            *((*cpi).tpl_rdmult_scaling_factors).offset(index as isize) = rk / (*cpi).rd.r0 + c;
-            col += 1;
-        }
-        row += 1;
+    let mi_cols_sr = av1_pixels_to_mi((*cm).superres_upscaled_width);
+    let mi_rows = (*cm).mi_params.mi_rows;
+    let num_mi_w = i32::from(mi_size_wide[BLOCK_16X16 as usize]);
+    let num_mi_h = i32::from(mi_size_high[BLOCK_16X16 as usize]);
+    let num_cols = (mi_cols_sr + num_mi_w - 1) / num_mi_w;
+    let num_rows = (mi_rows + num_mi_h - 1) / num_mi_h;
+    let out_len = (num_rows * num_cols) as usize;
+    let stats_len = ((*tpl_frame).height * (*tpl_frame).stride) as usize;
+    if out_len == 0 || stats_len == 0 {
+        return;
     }
+    let stats_slice = ::core::slice::from_raw_parts((*tpl_frame).tpl_stats_ptr, stats_len);
+    let out_slice = ::core::slice::from_raw_parts_mut(
+        (*cpi).tpl_rdmult_scaling_factors.cast::<MaybeUninit<f64>>(),
+        out_len,
+    );
+    core::compute_tpl_rdmult_scaling_factors(
+        stats_slice,
+        mi_rows,
+        mi_cols_sr,
+        (*tpl_frame).stride,
+        (*tpl_frame).base_rdmult,
+        (*tpl_data).tpl_stats_block_mis_log2,
+        (*cpi).rd.r0,
+        out_slice,
+    );
 }
+
+// SAFETY: may be called concurrently from parallel tile/row-MT superblock
+// workers. Slices ONLY the per-row segments `[row * num_cols + col_start ..
+// row * num_cols + col_end]` owned by `(mi_row, mi_col, sb_size)` so concurrent
+// superblock workers never create overlapping `&mut` slices over
+// `tpl_sb_rdmult_scaling_factors`.
 pub unsafe extern "C-unwind" fn av1_tpl_rdmult_setup_sb(
     cpi: *mut AV1_COMP,
     x: *mut MACROBLOCK,
@@ -3643,77 +3180,70 @@ pub unsafe extern "C-unwind" fn av1_tpl_rdmult_setup_sb(
     mi_row: i32,
     mi_col: i32,
 ) {
-    let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
-    let gf_group: *mut GF_GROUP = &raw mut (*(*cpi).ppi).gf_group;
+    let cm = &raw const (*cpi).common;
+    let gf_group = &raw const (*(*cpi).ppi).gf_group;
     c_assert!(
-        !((*(*cpi).ppi).gf_group.size > 0)
-            || ((*cpi).gf_frame_index as i32) < (*(*cpi).ppi).gf_group.size,
+        !((*gf_group).size > 0) || i32::from((*cpi).gf_frame_index) < (*gf_group).size,
         c"IMPLIES(cpi->ppi->gf_group.size > 0, cpi->gf_frame_index < cpi->ppi->gf_group.size)",
         c"upstream/aom/av1/encoder/tpl_model.c",
         2328,
         c"av1_tpl_rdmult_setup_sb"
     );
-    let tpl_idx: i32 = (*cpi).gf_frame_index as i32;
-    let boost_index: i32 = if 15 < (*(*cpi).ppi).p_rc.gfu_boost / 100 {
-        15
-    } else {
-        (*(*cpi).ppi).p_rc.gfu_boost / 100
-    };
-    let layer_depth: i32 = if (*gf_group).layer_depth[(*cpi).gf_frame_index as usize] < 6 {
-        (*gf_group).layer_depth[(*cpi).gf_frame_index as usize]
-    } else {
-        6
-    };
-    let frame_type: FRAME_TYPE = (*cm).current_frame.frame_type;
+    let tpl_idx = i32::from((*cpi).gf_frame_index);
     if tpl_idx >= MAX_TPL_FRAME_IDX {
         return;
     }
-    let tpl_frame: *mut TplDepFrame =
-        &raw mut *((*(*cpi).ppi).tpl_data.tpl_frame).offset(tpl_idx as isize) as *mut TplDepFrame;
-    if (*tpl_frame).is_valid == 0 {
+    let tpl_frame = (*(*cpi).ppi).tpl_data.tpl_frame.offset(tpl_idx as isize);
+    if (*tpl_frame).is_valid == 0
+        || is_frame_tpl_eligible(gf_group, (*cpi).gf_frame_index) == 0
+        || u32::from((*cpi).oxcf.q_cfg.aq_mode) != NO_AQ
+    {
         return;
     }
-    if is_frame_tpl_eligible(gf_group, (*cpi).gf_frame_index as u8) == 0 {
-        return;
-    }
-    if (*cpi).oxcf.q_cfg.aq_mode as i32 != NO_AQ as i32 {
-        return;
-    }
-    let mi_col_sr: i32 =
-        coded_to_superres_mi(mi_col, (*cm).superres_scale_denominator as i32) as i32;
-    let mi_cols_sr: i32 = av1_pixels_to_mi((*cm).superres_upscaled_width) as i32;
-    let sb_mi_width_sr: i32 = coded_to_superres_mi(
-        mi_size_wide[sb_size as usize] as i32,
-        (*cm).superres_scale_denominator as i32,
-    ) as i32;
-    let bsize_base: i32 = BLOCK_16X16 as i32 as i32;
-    let num_mi_w: i32 = mi_size_wide[bsize_base as usize] as i32;
-    let num_mi_h: i32 = mi_size_high[bsize_base as usize] as i32;
-    let num_cols: i32 = (mi_cols_sr + num_mi_w - 1) / num_mi_w;
-    let num_rows: i32 = ((*cm).mi_params.mi_rows + num_mi_h - 1) / num_mi_h;
-    let num_bcols: i32 = (sb_mi_width_sr + num_mi_w - 1) / num_mi_w;
-    let num_brows: i32 = (mi_size_high[sb_size as usize] as i32 + num_mi_h - 1) / num_mi_h;
-    let mut row: i32 = 0;
-    let mut col: i32 = 0;
-    let mut base_block_count: f64 = 0.0f64;
-    let mut log_sum: f64 = 0.0f64;
-    row = mi_row / num_mi_w;
-    while row < num_rows && row < mi_row / num_mi_w + num_brows {
-        col = mi_col_sr / num_mi_h;
-        while col < num_cols && col < mi_col_sr / num_mi_h + num_bcols {
-            let index: i32 = row * num_cols + col;
-            log_sum += log(*((*cpi).tpl_rdmult_scaling_factors).offset(index as isize));
-            base_block_count += 1.0f64;
-            col += 1;
+
+    let boost_index = ((*(*cpi).ppi).p_rc.gfu_boost / 100).min(15);
+    let cur_gf_idx = usize::from((*cpi).gf_frame_index);
+    let layer_depth = (*gf_group).layer_depth[cur_gf_idx].min(6);
+    let frame_type = (*cm).current_frame.frame_type;
+    let mi_col_sr = coded_to_superres_mi(mi_col, i32::from((*cm).superres_scale_denominator));
+    let mi_cols_sr = av1_pixels_to_mi((*cm).superres_upscaled_width);
+    let sb_mi_width_sr = coded_to_superres_mi(
+        i32::from(mi_size_wide[sb_size as usize]),
+        i32::from((*cm).superres_scale_denominator),
+    );
+    let num_mi_w = i32::from(mi_size_wide[BLOCK_16X16 as usize]);
+    let num_mi_h = i32::from(mi_size_high[BLOCK_16X16 as usize]);
+    let num_cols = (mi_cols_sr + num_mi_w - 1) / num_mi_w;
+    let num_rows = ((*cm).mi_params.mi_rows + num_mi_h - 1) / num_mi_h;
+    let num_bcols = (sb_mi_width_sr + num_mi_w - 1) / num_mi_w;
+    let num_brows = (i32::from(mi_size_high[sb_size as usize]) + num_mi_h - 1) / num_mi_h;
+
+    let row_start = mi_row / num_mi_w;
+    let row_end = num_rows.min(row_start + num_brows);
+    let col_start = mi_col_sr / num_mi_h;
+    let col_end = num_cols.min(col_start + num_bcols);
+    let row_span = (col_end - col_start).max(0) as usize;
+
+    let mut base_block_count = 0.0f64;
+    let mut log_sum = 0.0f64;
+    let src_base = (*cpi).tpl_rdmult_scaling_factors;
+    if row_span > 0 {
+        for row in row_start..row_end {
+            let offset = (row * num_cols + col_start) as usize;
+            let row_slice = ::core::slice::from_raw_parts(src_base.add(offset), row_span);
+            for &v in row_slice {
+                log_sum += v.ln();
+                base_block_count += 1.0;
+            }
         }
-        row += 1;
     }
-    let quant_params: *const CommonQuantParams = &raw mut (*cm).quant_params;
-    let orig_qindex_rdmult: i32 = (*quant_params).base_qindex + (*quant_params).y_dc_delta_q;
-    let orig_rdmult: i32 = av1_compute_rd_mult(
+
+    let quant_params = &raw const (*cm).quant_params;
+    let orig_qindex_rdmult = (*quant_params).base_qindex + (*quant_params).y_dc_delta_q;
+    let orig_rdmult = av1_compute_rd_mult(
         orig_qindex_rdmult,
         (*(*cm).seq_params).bit_depth,
-        (*(*cpi).ppi).gf_group.update_type[(*cpi).gf_frame_index as usize],
+        (*gf_group).update_type[cur_gf_idx],
         layer_depth,
         boost_index,
         frame_type,
@@ -3721,13 +3251,13 @@ pub unsafe extern "C-unwind" fn av1_tpl_rdmult_setup_sb(
         is_stat_consumption_stage(cpi),
         (*cpi).oxcf.tune_cfg.tuning,
         (*cpi).oxcf.mode,
-    ) as i32;
-    let new_qindex_rdmult: i32 =
+    );
+    let new_qindex_rdmult =
         (*quant_params).base_qindex + (*x).rdmult_delta_qindex + (*quant_params).y_dc_delta_q;
-    let new_rdmult: i32 = av1_compute_rd_mult(
+    let new_rdmult = av1_compute_rd_mult(
         new_qindex_rdmult,
         (*(*cm).seq_params).bit_depth,
-        (*(*cpi).ppi).gf_group.update_type[(*cpi).gf_frame_index as usize],
+        (*gf_group).update_type[cur_gf_idx],
         layer_depth,
         boost_index,
         frame_type,
@@ -3735,110 +3265,77 @@ pub unsafe extern "C-unwind" fn av1_tpl_rdmult_setup_sb(
         is_stat_consumption_stage(cpi),
         (*cpi).oxcf.tune_cfg.tuning,
         (*cpi).oxcf.mode,
-    ) as i32;
-    let scaling_factor: f64 = new_rdmult as f64 / orig_rdmult as f64;
-    let mut scale_adj: f64 = log(scaling_factor) - log_sum / base_block_count;
-    scale_adj = exp_bounded(scale_adj);
-    row = mi_row / num_mi_w;
-    while row < num_rows && row < mi_row / num_mi_w + num_brows {
-        col = mi_col_sr / num_mi_h;
-        while col < num_cols && col < mi_col_sr / num_mi_h + num_bcols {
-            let index_0: i32 = row * num_cols + col;
-            *((*(*cpi).ppi).tpl_sb_rdmult_scaling_factors).offset(index_0 as isize) =
-                scale_adj * *((*cpi).tpl_rdmult_scaling_factors).offset(index_0 as isize);
-            col += 1;
+    );
+
+    let scale_adj = core::compute_sb_scale_adj(log_sum, base_block_count, orig_rdmult, new_rdmult);
+    let dst_base = (*(*cpi).ppi).tpl_sb_rdmult_scaling_factors;
+    if row_span > 0 {
+        for row in row_start..row_end {
+            let offset = (row * num_cols + col_start) as usize;
+            let src_row = ::core::slice::from_raw_parts(src_base.add(offset), row_span);
+            let dst_row = ::core::slice::from_raw_parts_mut(
+                dst_base.add(offset).cast::<MaybeUninit<f64>>(),
+                row_span,
+            );
+            core::scale_sb_rdmult_row(src_row, dst_row, scale_adj);
         }
-        row += 1;
     }
 }
-pub unsafe extern "C-unwind" fn av1_exponential_entropy(q_step: f64, mut b: f64) -> f64 {
-    b = if b > 0.0000001f64 { b } else { 0.0000001f64 };
-    let z: f64 = fmax(exp_bounded(-q_step / b), TPL_EPSILON);
-    return -log2(1 as f64 - z) - z * log2(z) / (1 as f64 - z);
+
+pub extern "C-unwind" fn av1_exponential_entropy(q_step: f64, b: f64) -> f64 {
+    core::exponential_entropy(q_step, b)
 }
-pub unsafe extern "C-unwind" fn av1_laplace_entropy(
-    q_step: f64,
-    mut b: f64,
-    zero_bin_ratio: f64,
-) -> f64 {
-    b = if b > 0.0000001f64 { b } else { 0.0000001f64 };
-    let z: f64 = fmax(
-        exp_bounded(-zero_bin_ratio / 2 as f64 * q_step / b),
-        TPL_EPSILON,
-    );
-    let h: f64 = av1_exponential_entropy(q_step, b);
-    let r: f64 = -(1 as f64 - z) * log2(1 as f64 - z) - z * log2(z) + z * (h + 1 as f64);
-    return r;
+
+pub extern "C-unwind" fn av1_laplace_entropy(q_step: f64, b: f64, zero_bin_ratio: f64) -> f64 {
+    core::laplace_entropy(q_step, b, zero_bin_ratio)
 }
-pub unsafe extern "C-unwind" fn av1_estimate_coeff_entropy(
+
+pub extern "C-unwind" fn av1_estimate_coeff_entropy(
     q_step: f64,
-    mut b: f64,
+    b: f64,
     zero_bin_ratio: f64,
     qcoeff: i32,
 ) -> f64 {
-    b = if b > 0.0000001f64 { b } else { 0.0000001f64 };
-    let abs_qcoeff: i32 = abs(qcoeff);
-    let z0: f64 = fmax(
-        exp_bounded(-zero_bin_ratio / 2 as f64 * q_step / b),
-        TPL_EPSILON,
-    );
-    if abs_qcoeff == 0 {
-        let r: f64 = -log2(1 as f64 - z0);
-        return r;
-    } else {
-        let z: f64 = fmax(exp_bounded(-q_step / b), TPL_EPSILON);
-        let r_0: f64 = 1 as f64 - log2(z0) - log2(1 as f64 - z) - (abs_qcoeff - 1) as f64 * log2(z);
-        return r_0;
-    };
+    core::estimate_coeff_entropy(q_step, b, zero_bin_ratio, qcoeff)
 }
+
+// SAFETY: caller guarantees `tpl_data` is initialized.
 pub unsafe extern "C-unwind" fn av1_tpl_get_qstep_ratio(
     tpl_data: *const TplParams,
     gf_frame_index: i32,
 ) -> f64 {
     if av1_tpl_stats_ready(tpl_data, gf_frame_index) == 0 {
-        return 1 as f64;
+        return 1.0;
     }
-    let frame_importance: f64 = get_frame_importance(tpl_data, gf_frame_index) as f64;
-    return sqrt(1 as f64 / frame_importance);
+    let frame_importance = get_frame_importance(tpl_data, gf_frame_index);
+    (1.0 / frame_importance).sqrt()
 }
+
+// SAFETY: calls `av1_dc_quant_QTX` for valid quantizer indices `0..=MAXQ`.
 pub unsafe extern "C-unwind" fn av1_get_q_index_from_qstep_ratio(
     leaf_qindex: i32,
     qstep_ratio: f64,
     bit_depth: aom_bit_depth_t,
 ) -> i32 {
-    let leaf_qstep: f64 = av1_dc_quant_QTX(leaf_qindex, 0, bit_depth) as f64;
-    let target_qstep: f64 = leaf_qstep * qstep_ratio;
-    let mut qindex: i32 = leaf_qindex;
-    if qstep_ratio < 1.0f64 {
-        qindex = leaf_qindex;
-        while qindex > 0 {
-            let qstep: f64 = av1_dc_quant_QTX(qindex, 0, bit_depth) as f64;
-            if qstep <= target_qstep {
-                break;
-            }
-            qindex -= 1;
-        }
-    } else {
-        qindex = leaf_qindex;
-        while qindex < MAXQ {
-            let qstep_0: f64 = av1_dc_quant_QTX(qindex, 0, bit_depth) as f64;
-            if qstep_0 >= target_qstep {
-                break;
-            }
-            qindex += 1;
-        }
-    }
-    return qindex;
+    core::get_q_index_from_qstep_ratio(leaf_qindex, qstep_ratio, |qi| {
+        f64::from(av1_dc_quant_QTX(qi, 0, bit_depth))
+    })
 }
+
+// SAFETY: caller guarantees `tpl_data` is initialized.
 pub unsafe extern "C-unwind" fn av1_tpl_get_q_index(
     tpl_data: *const TplParams,
     gf_frame_index: i32,
     leaf_qindex: i32,
     bit_depth: aom_bit_depth_t,
 ) -> i32 {
-    let qstep_ratio: f64 = av1_tpl_get_qstep_ratio(tpl_data, gf_frame_index) as f64;
-    return av1_get_q_index_from_qstep_ratio(leaf_qindex, qstep_ratio, bit_depth);
+    let qstep_ratio = av1_tpl_get_qstep_ratio(tpl_data, gf_frame_index);
+    av1_get_q_index_from_qstep_ratio(leaf_qindex, qstep_ratio, bit_depth)
 }
+
+// SAFETY: caller guarantees `tpl_frame` has a valid `tpl_stats_ptr` covering
+// `(row, col)` and (when non-negative) `(row - step, col)` and `(row, col - step)`
+// with valid `ref_frame_index[0]` indices into `mv`.
 pub unsafe extern "C-unwind" fn av1_compute_mv_difference(
     tpl_frame: *const TplDepFrame,
     row: i32,
@@ -3847,100 +3344,154 @@ pub unsafe extern "C-unwind" fn av1_compute_mv_difference(
     tpl_stride: i32,
     right_shift: i32,
 ) -> int_mv {
-    let mut tpl_stats: *const TplDepStats =
-        &raw mut *((*tpl_frame).tpl_stats_ptr).offset((av1_tpl_ptr_pos
-            as unsafe extern "C-unwind" fn(i32, i32, i32, u8) -> i32)(
-            row,
-            col,
-            tpl_stride,
-            right_shift as u8,
-        ) as isize) as *mut TplDepStats;
-    let current_mv: int_mv = (*tpl_stats).mv[(*tpl_stats).ref_frame_index[0] as usize];
-    let current_mv_magnitude: i32 =
-        abs(current_mv.as_mv.row as i32) + abs(current_mv.as_mv.col as i32);
-    let mut up_error: i32 = i32::MAX;
-    let mut up_mv_diff: int_mv = int_mv { as_int: 0 };
-    if row - step >= 0 {
-        tpl_stats = &raw mut *((*tpl_frame).tpl_stats_ptr).offset((av1_tpl_ptr_pos
-            as unsafe extern "C-unwind" fn(i32, i32, i32, u8) -> i32)(
-            row - step,
-            col,
-            tpl_stride,
-            right_shift as u8,
-        ) as isize) as *mut TplDepStats;
-        up_mv_diff = (*tpl_stats).mv[(*tpl_stats).ref_frame_index[0] as usize];
-        up_mv_diff.as_mv.row = (current_mv.as_mv.row as i32 - up_mv_diff.as_mv.row as i32) as i16;
-        up_mv_diff.as_mv.col = (current_mv.as_mv.col as i32 - up_mv_diff.as_mv.col as i32) as i16;
-        up_error = abs(up_mv_diff.as_mv.row as i32) + abs(up_mv_diff.as_mv.col as i32);
+    let base = (*tpl_frame).tpl_stats_ptr;
+    let rs = right_shift as u8;
+    let cur_s = &*base.offset(core::tpl_ptr_pos(row, col, tpl_stride, rs) as isize);
+    let cur_mv = cur_s.mv[cur_s.ref_frame_index[0] as usize].as_mv;
+    let up_mv = if row - step >= 0 {
+        let s = &*base.offset(core::tpl_ptr_pos(row - step, col, tpl_stride, rs) as isize);
+        Some(s.mv[s.ref_frame_index[0] as usize].as_mv)
+    } else {
+        None
+    };
+    let left_mv = if col - step >= 0 {
+        let s = &*base.offset(core::tpl_ptr_pos(row, col - step, tpl_stride, rs) as isize);
+        Some(s.mv[s.ref_frame_index[0] as usize].as_mv)
+    } else {
+        None
+    };
+    int_mv {
+        as_mv: core::compute_mv_diff_from_values(cur_mv, up_mv, left_mv),
     }
-    let mut left_error: i32 = i32::MAX;
-    let mut left_mv_diff: int_mv = int_mv { as_int: 0 };
-    if col - step >= 0 {
-        tpl_stats = &raw mut *((*tpl_frame).tpl_stats_ptr).offset((av1_tpl_ptr_pos
-            as unsafe extern "C-unwind" fn(i32, i32, i32, u8) -> i32)(
-            row,
-            col - step,
-            tpl_stride,
-            right_shift as u8,
-        ) as isize) as *mut TplDepStats;
-        left_mv_diff = (*tpl_stats).mv[(*tpl_stats).ref_frame_index[0] as usize];
-        left_mv_diff.as_mv.row =
-            (current_mv.as_mv.row as i32 - left_mv_diff.as_mv.row as i32) as i16;
-        left_mv_diff.as_mv.col =
-            (current_mv.as_mv.col as i32 - left_mv_diff.as_mv.col as i32) as i16;
-        left_error = abs(left_mv_diff.as_mv.row as i32) + abs(left_mv_diff.as_mv.col as i32);
-    }
-    if up_error < left_error && up_error < current_mv_magnitude {
-        return up_mv_diff;
-    } else if left_error < up_error && left_error < current_mv_magnitude {
-        return left_mv_diff;
-    }
-    return current_mv;
 }
+
+// SAFETY: caller guarantees `tpl_frame` is initialized and, when `is_valid != 0`,
+// `tpl_stats_ptr` covers `(0..mi_rows, 0..mi_cols)` at `stride`.
 pub unsafe extern "C-unwind" fn av1_tpl_compute_frame_mv_entropy(
     tpl_frame: *const TplDepFrame,
     right_shift: u8,
 ) -> f64 {
     if (*tpl_frame).is_valid == 0 {
-        return 0 as f64;
+        return 0.0;
     }
-    let mut count_row: [i32; 500] = [0; 500];
-    let mut count_col: [i32; 500] = [0; 500];
-    let mut n: i32 = 0;
-    let tpl_stride: i32 = (*tpl_frame).stride;
-    let step: i32 = 1 << right_shift as i32;
-    let mut row: i32 = 0;
+    let mut count_row = [0i32; 500];
+    let mut count_col = [0i32; 500];
+    let mut n = 0i32;
+    let tpl_stride = (*tpl_frame).stride;
+    let step = 1i32 << i32::from(right_shift);
+    let mut row = 0i32;
     while row < (*tpl_frame).mi_rows {
-        let mut col: i32 = 0;
+        let mut col = 0i32;
         while col < (*tpl_frame).mi_cols {
-            let mv: int_mv = av1_compute_mv_difference(
+            let mv = av1_compute_mv_difference(
                 tpl_frame,
                 row,
                 col,
                 step,
                 tpl_stride,
-                right_shift as i32,
+                i32::from(right_shift),
             );
-            count_row[clamp(mv.as_mv.row as i32, 0, 499) as usize] += 1;
-            count_col[clamp(mv.as_mv.row as i32, 0, 499) as usize] += 1;
+            core::record_mv_entropy_sample(&mut count_row, &mut count_col, mv.as_mv);
             n += 1;
             col += step;
         }
         row += step;
     }
-    let mut rate_row: f64 = 0 as f64;
-    let mut rate_col: f64 = 0 as f64;
-    let mut i: i32 = 0;
-    while i < 500 {
-        if count_row[i as usize] != 0 {
-            let p: f64 = count_row[i as usize] as f64 / n as f64;
-            rate_row += count_row[i as usize] as f64 * -log2(p);
-        }
-        if count_col[i as usize] != 0 {
-            let p_0: f64 = count_col[i as usize] as f64 / n as f64;
-            rate_col += count_col[i as usize] as f64 * -log2(p_0);
-        }
-        i += 1;
+    core::compute_mv_entropy_from_counts(&count_row, &count_col, n)
+}
+
+#[cfg(test)]
+mod tests {
+    use ::core::mem::MaybeUninit;
+
+    use super::*;
+
+    #[test]
+    fn tpl_math_overlap_delta_rate_and_entropy() {
+        assert_eq!(av1_get_overlap_area(0, 0, 8, 8, 16, 16), 64);
+        assert_eq!(av1_get_overlap_area(0, 0, 16, 16, 16, 16), 0);
+        assert_eq!(av1_tpl_ptr_pos(12, 8, 16, 2), 3 * 16 + 2);
+        // srcrf_dist <= 128 passes delta_rate through unchanged.
+        assert_eq!(av1_delta_rate_cost(500, 200, 100, 256), 500);
+        assert!(av1_exponential_entropy(10.0, 5.0) > 0.0);
+        assert!(av1_laplace_entropy(10.0, 5.0, 1.5) > 0.0);
+        assert!(av1_estimate_coeff_entropy(10.0, 5.0, 1.5, 0) > 0.0);
+        assert!(av1_estimate_coeff_entropy(10.0, 5.0, 1.5, 3) > 0.0);
     }
-    return rate_row + rate_col;
+
+    #[test]
+    fn tpl_init_txfm_stats_writes_uninit() {
+        let mut slot = MaybeUninit::<TplTxfmStats>::uninit();
+        unsafe { av1_init_tpl_txfm_stats(slot.as_mut_ptr()) };
+        let stats = unsafe { slot.assume_init() };
+        assert_eq!(stats.ready, 0);
+        assert_eq!(stats.coeff_num, 256);
+        assert_eq!(stats.abs_coeff_sum[0], 0.0);
+        assert_eq!(stats.abs_coeff_mean[255], 0.0);
+    }
+
+    #[test]
+    fn tpl_self_pointer_init_and_ready_miri_safe() {
+        let mut params: Box<TplParams> =
+            unsafe { Box::from_raw(Box::into_raw(Box::new(::core::mem::zeroed()))) };
+        let ptr = &raw mut *params;
+        unsafe {
+            (*ptr).tpl_frame = (&raw mut (*ptr).tpl_stats_buffer)
+                .cast::<TplDepFrame>()
+                .offset((REF_FRAMES + 1) as isize);
+            av1_init_tpl_stats(ptr);
+            assert_eq!(av1_tpl_stats_ready(ptr, 0), 0);
+            (*ptr).ready = 1;
+            (*(*ptr).tpl_frame.offset(0)).is_valid = 1;
+            assert_eq!(av1_tpl_stats_ready(ptr, 0), 1);
+            assert_eq!(av1_tpl_stats_ready(ptr, MAX_TPL_FRAME_IDX), 0);
+        }
+    }
+
+    #[test]
+    fn concurrent_sb_rdmult_scaling_disjoint_superblocks_miri_safe() {
+        struct SyncPtr<T>(*mut T);
+        unsafe impl<T> Send for SyncPtr<T> {}
+        unsafe impl<T> Sync for SyncPtr<T> {}
+
+        let num_cols = 8usize;
+        let num_rows = 4usize;
+        let src = vec![1.5_f64; num_rows * num_cols];
+        let mut dst = vec![MaybeUninit::<f64>::uninit(); num_rows * num_cols];
+        let dst_ptr = SyncPtr(dst.as_mut_ptr());
+        let src_ptr = SyncPtr(src.as_ptr().cast_mut());
+
+        // Worker 0 owns columns 0..4, worker 1 owns columns 4..8 across all 4 rows.
+        std::thread::scope(|s| {
+            let s0 = &src_ptr;
+            let d0 = &dst_ptr;
+            let s1 = &src_ptr;
+            let d1 = &dst_ptr;
+            s.spawn(move || {
+                for row in 0..num_rows {
+                    let off = row * num_cols;
+                    let src_row = unsafe { ::core::slice::from_raw_parts(s0.0.add(off), 4) };
+                    let dst_row = unsafe { ::core::slice::from_raw_parts_mut(d0.0.add(off), 4) };
+                    core::scale_sb_rdmult_row(src_row, dst_row, 2.0);
+                }
+            });
+            s.spawn(move || {
+                for row in 0..num_rows {
+                    let off = row * num_cols + 4;
+                    let src_row = unsafe { ::core::slice::from_raw_parts(s1.0.add(off), 4) };
+                    let dst_row = unsafe { ::core::slice::from_raw_parts_mut(d1.0.add(off), 4) };
+                    core::scale_sb_rdmult_row(src_row, dst_row, 3.0);
+                }
+            });
+        });
+
+        for row in 0..num_rows {
+            for col in 0..4 {
+                assert_eq!(unsafe { dst[row * num_cols + col].assume_init() }, 3.0);
+            }
+            for col in 4..8 {
+                assert_eq!(unsafe { dst[row * num_cols + col].assume_init() }, 4.5);
+            }
+        }
+    }
 }

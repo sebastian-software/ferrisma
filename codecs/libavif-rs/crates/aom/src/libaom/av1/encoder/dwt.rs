@@ -10,245 +10,204 @@
  */
 
 // Ported from upstream/aom/av1/encoder/dwt.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 use crate::types::*;
-use libc::{abs, memcpy};
 
-unsafe extern "C-unwind" fn analysis_53_row(
-    length: i32,
-    mut x: *mut tran_low_t,
-    lowpass: *mut tran_low_t,
-    highpass: *mut tran_low_t,
-) {
-    let mut n: i32 = 0;
-    let mut r: tran_low_t = 0;
-    let mut a: *mut tran_low_t = 0 as *mut tran_low_t;
-    let mut b: *mut tran_low_t = 0 as *mut tran_low_t;
-    n = length >> 1;
-    b = highpass;
-    a = lowpass;
-    loop {
-        n -= 1;
-        if !(n != 0) {
-            break;
+#[forbid(unsafe_code)]
+mod core {
+    use crate::types::tran_low_t;
+
+    #[inline(always)]
+    fn analysis_53_row(
+        length: usize,
+        x: &[tran_low_t],
+        lowpass: &mut [tran_low_t],
+        highpass: &mut [tran_low_t],
+    ) {
+        let n = length >> 1;
+        for i in 0..n - 1 {
+            let r = x[2 * i];
+            lowpass[i] = r * 2;
+            highpass[i] = x[2 * i + 1] - ((r + x[2 * i + 2] + 1) >> 1);
         }
-        let fresh7 = x;
-        x = x.offset(1);
-        r = *fresh7;
-        let fresh8 = a;
-        a = a.offset(1);
-        *fresh8 = r * 2 as tran_low_t;
-        let fresh9 = b;
-        b = b.offset(1);
-        *fresh9 = *x - (r + *x.offset(1) + 1 as tran_low_t >> 1);
-        x = x.offset(1);
+        let last = n - 1;
+        let r_last = x[2 * last];
+        lowpass[last] = r_last * 2;
+        highpass[last] = x[2 * last + 1] - r_last;
+
+        let mut r = highpass[0];
+        for i in 0..n {
+            let b = highpass[i];
+            lowpass[i] += (r + b + 1) >> 1;
+            r = b;
+        }
     }
-    let fresh10 = x;
-    x = x.offset(1);
-    r = *fresh10;
-    *a = r * 2 as tran_low_t;
-    *b = *x - r;
-    n = length >> 1;
-    b = highpass;
-    a = lowpass;
-    r = *highpass;
-    loop {
-        let fresh11 = n;
-        n = n - 1;
-        if !(fresh11 != 0) {
-            break;
+
+    #[inline(always)]
+    fn analysis_53_col(
+        length: usize,
+        x: &[tran_low_t],
+        lowpass: &mut [tran_low_t],
+        highpass: &mut [tran_low_t],
+    ) {
+        let n = length >> 1;
+        for i in 0..n - 1 {
+            let r = x[2 * i];
+            lowpass[i] = r;
+            highpass[i] = (x[2 * i + 1] * 2 - (r + x[2 * i + 2]) + 2) >> 2;
         }
-        let fresh12 = a;
-        a = a.offset(1);
-        *fresh12 = (*fresh12 as i32 + (r + *b + 1 as tran_low_t >> 1) as i32) as tran_low_t;
-        let fresh13 = b;
-        b = b.offset(1);
-        r = *fresh13;
+        let last = n - 1;
+        let r_last = x[2 * last];
+        lowpass[last] = r_last;
+        highpass[last] = (x[2 * last + 1] - r_last + 1) >> 1;
+
+        let mut r = highpass[0];
+        for i in 0..n {
+            let b = highpass[i];
+            lowpass[i] += (r + b + 1) >> 1;
+            r = b;
+        }
+    }
+
+    #[inline]
+    fn dyadic_analyze_53_8x8_in_place(c: &mut [tran_low_t; 64]) {
+        let mut hh: usize = 8;
+        let mut hw: usize = 8;
+        let mut buffer = [0 as tran_low_t; 16];
+
+        for _lv in 0..4 {
+            let nh = hh;
+            hh = (hh + 1) >> 1;
+            let nw = hw;
+            hw = (hw + 1) >> 1;
+            if nh < 2 || nw < 2 {
+                return;
+            }
+            for i in 0..nh {
+                let row = &mut c[i * 8..i * 8 + nw];
+                buffer[..nw].copy_from_slice(row);
+                let (lowpass, highpass) = row.split_at_mut(hw);
+                analysis_53_row(nw, &buffer[..nw], lowpass, highpass);
+            }
+            for j in 0..nw {
+                for i in 0..nh {
+                    buffer[i + nh] = c[i * 8 + j];
+                }
+                let (out, col_in) = buffer.split_at_mut(nh);
+                let (lowpass, highpass) = out.split_at_mut(hh);
+                analysis_53_col(nh, &col_in[..nh], lowpass, highpass);
+                for i in 0..nh {
+                    c[i * 8 + j] = buffer[i];
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn fdwt8x8_u8(input: &[u8], stride: usize) -> [tran_low_t; 64] {
+        let mut c = [0 as tran_low_t; 64];
+        for i in 0..8 {
+            let src_row = &input[i * stride..i * stride + 8];
+            let dst_row = &mut c[i * 8..i * 8 + 8];
+            for j in 0..8 {
+                dst_row[j] = i32::from(src_row[j]) << 2;
+            }
+        }
+        dyadic_analyze_53_8x8_in_place(&mut c);
+        c
+    }
+
+    #[inline]
+    pub(super) fn fdwt8x8_u16(input: &[u16], stride: usize) -> [tran_low_t; 64] {
+        let mut c = [0 as tran_low_t; 64];
+        for i in 0..8 {
+            let src_row = &input[i * stride..i * stride + 8];
+            let dst_row = &mut c[i * 8..i * 8 + 8];
+            for j in 0..8 {
+                dst_row[j] = i32::from(src_row[j]) << 2;
+            }
+        }
+        dyadic_analyze_53_8x8_in_place(&mut c);
+        c
+    }
+
+    #[inline]
+    pub(super) fn haar_ac_sad_8x8(output: &[tran_low_t; 64]) -> i32 {
+        let mut acsad = 0i32;
+        for r in 0..8 {
+            for c in 0..8 {
+                if r >= 4 || c >= 4 {
+                    acsad += output[r * 8 + c].abs();
+                }
+            }
+        }
+        acsad
+    }
+
+    #[inline]
+    pub(super) fn haar_ac_sad_mxn_u8(
+        input: &[u8],
+        stride: usize,
+        num_8x8_rows: usize,
+        num_8x8_cols: usize,
+    ) -> i64 {
+        let mut wavelet_energy = 0i64;
+        for r8 in 0..num_8x8_rows {
+            let row_base = r8 * 8 * stride;
+            for c8 in 0..num_8x8_cols {
+                let block = fdwt8x8_u8(&input[row_base + c8 * 8..], stride);
+                wavelet_energy += i64::from(haar_ac_sad_8x8(&block));
+            }
+        }
+        wavelet_energy
+    }
+
+    #[inline]
+    pub(super) fn haar_ac_sad_mxn_u16(
+        input: &[u16],
+        stride: usize,
+        num_8x8_rows: usize,
+        num_8x8_cols: usize,
+    ) -> i64 {
+        let mut wavelet_energy = 0i64;
+        for r8 in 0..num_8x8_rows {
+            let row_base = r8 * 8 * stride;
+            for c8 in 0..num_8x8_cols {
+                let block = fdwt8x8_u16(&input[row_base + c8 * 8..], stride);
+                wavelet_energy += i64::from(haar_ac_sad_8x8(&block));
+            }
+        }
+        wavelet_energy
     }
 }
-unsafe extern "C-unwind" fn analysis_53_col(
-    length: i32,
-    mut x: *mut tran_low_t,
-    lowpass: *mut tran_low_t,
-    highpass: *mut tran_low_t,
-) {
-    let mut n: i32 = 0;
-    let mut r: tran_low_t = 0;
-    let mut a: *mut tran_low_t = 0 as *mut tran_low_t;
-    let mut b: *mut tran_low_t = 0 as *mut tran_low_t;
-    n = length >> 1;
-    b = highpass;
-    a = lowpass;
-    loop {
-        n -= 1;
-        if !(n != 0) {
-            break;
-        }
-        let fresh0 = x;
-        x = x.offset(1);
-        r = *fresh0;
-        let fresh1 = a;
-        a = a.offset(1);
-        *fresh1 = r;
-        let fresh2 = b;
-        b = b.offset(1);
-        *fresh2 = *x * 2 as tran_low_t - (r + *x.offset(1)) + 2 as tran_low_t >> 2;
-        x = x.offset(1);
-    }
-    let fresh3 = x;
-    x = x.offset(1);
-    r = *fresh3;
-    *a = r;
-    *b = *x - r + 1 as tran_low_t >> 1;
-    n = length >> 1;
-    b = highpass;
-    a = lowpass;
-    r = *highpass;
-    loop {
-        let fresh4 = n;
-        n = n - 1;
-        if !(fresh4 != 0) {
-            break;
-        }
-        let fresh5 = a;
-        a = a.offset(1);
-        *fresh5 = (*fresh5 as i32 + (r + *b + 1 as tran_low_t >> 1) as i32) as tran_low_t;
-        let fresh6 = b;
-        b = b.offset(1);
-        r = *fresh6;
-    }
-}
-unsafe extern "C-unwind" fn dyadic_analyze_53_uint8_input(
-    levels: i32,
-    width: i32,
-    height: i32,
-    x: *const u8,
-    pitch_x: i32,
-    c: *mut tran_low_t,
-    pitch_c: i32,
-    dwt_scale_bits: i32,
-    hbd: i32,
-) {
-    let mut lv: i32 = 0;
-    let mut i: i32 = 0;
-    let mut j: i32 = 0;
-    let mut nh: i32 = 0;
-    let mut nw: i32 = 0;
-    let mut hh: i32 = height;
-    let mut hw: i32 = width;
-    let mut buffer: [tran_low_t; 128] = [0; 128];
-    if hbd != 0 {
-        let x16: *const u16 = ((x as usize) << 1) as *mut u16;
-        i = 0;
-        while i < height {
-            j = 0;
-            while j < width {
-                *c.offset((i * pitch_c + j) as isize) =
-                    ((*x16.offset((i * pitch_x + j) as isize) as i32) << dwt_scale_bits)
-                        as tran_low_t;
-                j += 1;
-            }
-            i += 1;
-        }
-    } else {
-        i = 0;
-        while i < height {
-            j = 0;
-            while j < width {
-                *c.offset((i * pitch_c + j) as isize) =
-                    ((*x.offset((i * pitch_x + j) as isize) as i32) << dwt_scale_bits)
-                        as tran_low_t;
-                j += 1;
-            }
-            i += 1;
-        }
-    }
-    lv = 0;
-    while lv < levels {
-        nh = hh;
-        hh = hh + 1 >> 1;
-        nw = hw;
-        hw = hw + 1 >> 1;
-        if nh < 2 || nw < 2 {
-            return;
-        }
-        i = 0;
-        while i < nh {
-            memcpy(
-                buffer.as_mut_ptr() as *mut core::ffi::c_void,
-                &raw mut *c.offset((i * pitch_c) as isize) as *mut tran_low_t
-                    as *const core::ffi::c_void,
-                (nw as usize).wrapping_mul(::core::mem::size_of::<tran_low_t>() as usize),
-            );
-            analysis_53_row(
-                nw,
-                buffer.as_mut_ptr(),
-                &raw mut *c.offset((i * pitch_c) as isize),
-                (&raw mut *c.offset((i * pitch_c) as isize) as *mut tran_low_t).offset(hw as isize),
-            );
-            i += 1;
-        }
-        j = 0;
-        while j < nw {
-            i = 0;
-            while i < nh {
-                buffer[(i + nh) as usize] = *c.offset((i * pitch_c + j) as isize);
-                i += 1;
-            }
-            analysis_53_col(
-                nh,
-                buffer.as_mut_ptr().offset(nh as isize),
-                buffer.as_mut_ptr(),
-                buffer.as_mut_ptr().offset(hh as isize),
-            );
-            i = 0;
-            while i < nh {
-                *c.offset((i * pitch_c + j) as isize) = buffer[i as usize];
-                i += 1;
-            }
-            j += 1;
-        }
-        lv += 1;
-    }
-}
+
+// SAFETY: caller guarantees `stride >= 0`, `output` points to 64 writable
+// (possibly uninitialized) `tran_low_t` entries, and `input` points to 8
+// initialized readable rows of 8 samples at `stride` (`u8` when `hbd == 0`,
+// or a `CONVERT_TO_BYTEPTR`-encoded `u16` buffer when `hbd != 0`).
 pub unsafe extern "C-unwind" fn av1_fdwt8x8_uint8_input_c(
     input: *const u8,
     output: *mut tran_low_t,
     stride: i32,
     hbd: i32,
 ) {
-    dyadic_analyze_53_uint8_input(4, 8, 8, input, stride, output, 8, 2, hbd);
+    let stride_u = stride as usize;
+    let len = 7 * stride_u + 8;
+    let coeffs = if hbd != 0 {
+        let input16 = ::core::slice::from_raw_parts(CONVERT_TO_SHORTPTR(input) as *const u16, len);
+        core::fdwt8x8_u16(input16, stride_u)
+    } else {
+        let input8 = ::core::slice::from_raw_parts(input, len);
+        core::fdwt8x8_u8(input8, stride_u)
+    };
+    ::core::ptr::copy_nonoverlapping(coeffs.as_ptr(), output, 64);
 }
-unsafe extern "C-unwind" fn haar_ac_sad(
-    output: *const tran_low_t,
-    bw: i32,
-    bh: i32,
-    stride: i32,
-) -> i32 {
-    let mut acsad: i32 = 0;
-    let mut r: i32 = 0;
-    while r < bh {
-        let mut c: i32 = 0;
-        while c < bw {
-            if r >= bh / 2 || c >= bw / 2 {
-                acsad += abs(*output.offset((r * stride + c) as isize));
-            }
-            c += 1;
-        }
-        r += 1;
-    }
-    return acsad;
-}
-unsafe extern "C-unwind" fn haar_ac_sad_8x8_uint8_input(
-    input: *const u8,
-    stride: i32,
-    hbd: i32,
-) -> i32 {
-    let mut output: [tran_low_t; 64] = [0; 64];
-    av1_fdwt8x8_uint8_input_c(input, output.as_mut_ptr(), stride, hbd);
-    return haar_ac_sad(output.as_mut_ptr(), 8, 8, 8);
-}
+
+// SAFETY: caller guarantees `stride >= 0`, and when `num_8x8_rows > 0` and
+// `num_8x8_cols > 0`, `input` points to `8 * num_8x8_rows` initialized readable
+// rows of `8 * num_8x8_cols` samples at `stride` (`u8` when `hbd == 0`, or a
+// `CONVERT_TO_BYTEPTR`-encoded `u16` buffer when `hbd != 0`).
 pub unsafe extern "C-unwind" fn av1_haar_ac_sad_mxn_uint8_input(
     input: *const u8,
     stride: i32,
@@ -256,21 +215,63 @@ pub unsafe extern "C-unwind" fn av1_haar_ac_sad_mxn_uint8_input(
     num_8x8_rows: i32,
     num_8x8_cols: i32,
 ) -> i64 {
-    let mut wavelet_energy: i64 = 0 as i64;
-    let mut r8: i32 = 0;
-    while r8 < num_8x8_rows {
-        let mut c8: i32 = 0;
-        while c8 < num_8x8_cols {
-            wavelet_energy += haar_ac_sad_8x8_uint8_input(
-                input
-                    .offset((c8 * 8) as isize)
-                    .offset((r8 * 8 * stride) as isize),
-                stride,
-                hbd,
-            ) as i64;
-            c8 += 1;
-        }
-        r8 += 1;
+    if num_8x8_rows <= 0 || num_8x8_cols <= 0 {
+        return 0;
     }
-    return wavelet_energy;
+    let rows8 = num_8x8_rows as usize;
+    let cols8 = num_8x8_cols as usize;
+    let stride_u = stride as usize;
+    let len = (rows8 * 8 - 1) * stride_u + cols8 * 8;
+    if hbd != 0 {
+        let input16 = ::core::slice::from_raw_parts(CONVERT_TO_SHORTPTR(input) as *const u16, len);
+        core::haar_ac_sad_mxn_u16(input16, stride_u, rows8, cols8)
+    } else {
+        let input8 = ::core::slice::from_raw_parts(input, len);
+        core::haar_ac_sad_mxn_u8(input8, stride_u, rows8, cols8)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ::core::mem::MaybeUninit;
+
+    use super::*;
+
+    #[test]
+    fn fdwt8x8_constant_block_has_zero_ac_sad_and_initializes_uninit_output() {
+        let input = [42_u8; 8 * 16];
+        let mut out = [MaybeUninit::<tran_low_t>::uninit(); 64];
+        unsafe {
+            av1_fdwt8x8_uint8_input_c(input.as_ptr(), out.as_mut_ptr().cast(), 16, 0);
+        }
+        let mut init = [0 as tran_low_t; 64];
+        for (dst, src) in init.iter_mut().zip(out.iter()) {
+            *dst = unsafe { src.assume_init() };
+        }
+        assert_eq!(core::haar_ac_sad_8x8(&init), 0);
+        // Constant 42 << 2 = 168 scaled by 2 per row level (3 levels -> *8) = 1344 at DC.
+        assert_eq!(init[0], 42 * 4 * 8);
+    }
+
+    #[test]
+    fn haar_ac_sad_mxn_matches_8bit_and_hbd_gradient() {
+        let stride = 20usize;
+        let mut buf8 = vec![0_u8; 16 * stride];
+        let mut buf16 = vec![0_u16; 16 * stride];
+        for r in 0..16 {
+            for c in 0..16 {
+                let v = ((r * 13 + c * 7) & 0xff) as u8;
+                buf8[r * stride + c] = v;
+                buf16[r * stride + c] = u16::from(v);
+            }
+        }
+        let e8 = unsafe { av1_haar_ac_sad_mxn_uint8_input(buf8.as_ptr(), stride as i32, 0, 2, 2) };
+        let e16 = core::haar_ac_sad_mxn_u16(&buf16, stride, 2, 2);
+        assert!(e8 > 0);
+        assert_eq!(e8, e16);
+        assert_eq!(
+            unsafe { av1_haar_ac_sad_mxn_uint8_input(buf8.as_ptr(), stride as i32, 0, 0, 2) },
+            0
+        );
+    }
 }

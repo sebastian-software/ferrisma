@@ -10,13 +10,15 @@
  */
 
 // Ported from upstream/aom/av1/encoder/temporal_filter.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+
+use ::core::ffi::c_void;
+use ::core::mem::MaybeUninit;
+use ::core::ptr;
 
 use crate::aom::aom_codec::aom_internal_error;
-use crate::aom_dsp::mathutils::approx_exp;
 use crate::aom_dsp::odintrin::OD_DIVU_SMALL_CONSTS;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_memalign};
-use crate::aom_ports::bitops::get_msb;
+use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 use crate::aom_scale::generic::yv12config::{aom_free_frame_buffer, aom_realloc_frame_buffer};
 use crate::aom_scale::generic::yv12extend::aom_extend_frame_borders_c;
 use crate::av1::common::av1_common_int::av1_num_planes;
@@ -46,74 +48,570 @@ use crate::av1::encoder::pass2_strategy::av1_calc_arf_boost;
 use crate::av1::encoder::ratectrl::av1_convert_qindex_to_q;
 use crate::av1::encoder::reconinter_enc::av1_enc_build_one_inter_predictor;
 use crate::av1::encoder::types::*;
-use crate::platform::c_assert;
-use crate::platform::libm::{exp, log, log1p, pow, sqrt};
+use crate::platform::{c_assert, Aligned32};
 use crate::types::*;
-use libc::{abs, memset};
 
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub union PredictionBuffer {
     pub __aom_align_buf16: [crate::platform::Align16; 0],
-
     pub buf16: [u16; 16384],
     pub __aom_align_buf8: [crate::platform::Align16; 0],
     pub buf8: [u8; 16384],
 }
-#[inline(always)]
-extern "C-unwind" fn iroundpf(x: f32) -> i32 {
-    c_assert!(
-        x as f64 >= 0.0f64,
-        c"x >= 0.0",
-        c"upstream/aom/aom_dsp/mathutils.h",
-        91,
-        c"iroundpf"
-    );
-    return (x + 0.5f32) as i32;
+
+#[forbid(unsafe_code)]
+mod core {
+    use ::core::mem::MaybeUninit;
+
+    use crate::aom_dsp::mathutils::approx_exp;
+    use crate::aom_ports::bitops::get_msb;
+    use crate::av1::common::common_data::{block_size_high, block_size_wide};
+    use crate::av1::encoder::encoder::get_num_blocks;
+    use crate::av1::encoder::types::*;
+    use crate::types::*;
+
+    const SQRT_PI_BY_2: f64 = 1.25331413732;
+
+    #[inline(always)]
+    fn iroundpf(x: f32) -> i32 {
+        debug_assert!((x as f64) >= 0.0);
+        (x + 0.5_f32) as i32
+    }
+
+    #[inline]
+    pub(super) fn tf_determine_block_partition(
+        block_mv: MV,
+        block_mse: i32,
+        midblock_mvs: &[MV; 4],
+        midblock_mses: &[i32; 4],
+        subblock_mvs: &mut [MV; 16],
+        subblock_mses: &mut [i32; 16],
+    ) {
+        for idx in 0..4 {
+            let mut min_subblock_mse = i32::MAX;
+            let mut max_subblock_mse = i32::MIN;
+            let mut sum_subblock_mse = 0i64;
+            let sub_idx = idx * 4;
+            for &mse in &subblock_mses[sub_idx..sub_idx + 4] {
+                sum_subblock_mse += i64::from(mse);
+                min_subblock_mse = min_subblock_mse.min(mse);
+                max_subblock_mse = max_subblock_mse.max(mse);
+            }
+            let mid_mse = midblock_mses[idx];
+            if (i64::from(mid_mse * 15) <= sum_subblock_mse * 4
+                && max_subblock_mse - min_subblock_mse < 48)
+                || (i64::from(mid_mse * 14) <= sum_subblock_mse * 4
+                    && max_subblock_mse - min_subblock_mse < 24)
+            {
+                subblock_mvs[sub_idx..sub_idx + 4].fill(midblock_mvs[idx]);
+                subblock_mses[sub_idx..sub_idx + 4].fill(mid_mse);
+            }
+        }
+
+        let mut min_subblock_mse = i32::MAX;
+        let mut max_subblock_mse = i32::MIN;
+        let mut sum_subblock_mse = 0i64;
+        for &mse in subblock_mses.iter() {
+            sum_subblock_mse += i64::from(mse);
+            min_subblock_mse = min_subblock_mse.min(mse);
+            max_subblock_mse = max_subblock_mse.max(mse);
+        }
+        if (i64::from(block_mse * 15) <= sum_subblock_mse
+            && i64::from((max_subblock_mse - min_subblock_mse) * 16) < sum_subblock_mse * 3)
+            || (i64::from(block_mse * 14) <= sum_subblock_mse
+                && i64::from((max_subblock_mse - min_subblock_mse) * 8) < sum_subblock_mse)
+        {
+            subblock_mvs.fill(block_mv);
+            subblock_mses.fill(block_mse);
+        }
+    }
+
+    #[inline]
+    pub(super) fn apply_temporal_filter_self_plane_u8(
+        ref_buf: &[u8],
+        frame_stride: usize,
+        h: usize,
+        w: usize,
+        accum: &mut [u32],
+        count: &mut [u16],
+    ) {
+        for i in 0..h {
+            let src_row = &ref_buf[i * frame_stride..i * frame_stride + w];
+            let acc_row = &mut accum[i * w..i * w + w];
+            let cnt_row = &mut count[i * w..i * w + w];
+            for j in 0..w {
+                let pred_value = i32::from(src_row[j]);
+                acc_row[j] = acc_row[j].wrapping_add((TF_WEIGHT_SCALE * pred_value) as u32);
+                cnt_row[j] = (i32::from(cnt_row[j]) + TF_WEIGHT_SCALE) as u16;
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn apply_temporal_filter_self_plane_u16(
+        ref_buf: &[u16],
+        frame_stride: usize,
+        h: usize,
+        w: usize,
+        accum: &mut [u32],
+        count: &mut [u16],
+    ) {
+        for i in 0..h {
+            let src_row = &ref_buf[i * frame_stride..i * frame_stride + w];
+            let acc_row = &mut accum[i * w..i * w + w];
+            let cnt_row = &mut count[i * w..i * w + w];
+            for j in 0..w {
+                let pred_value = i32::from(src_row[j]);
+                acc_row[j] = acc_row[j].wrapping_add((TF_WEIGHT_SCALE * pred_value) as u32);
+                cnt_row[j] = (i32::from(cnt_row[j]) + TF_WEIGHT_SCALE) as u16;
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn compute_decay_factors(
+        num_planes: usize,
+        noise_levels: &[f64],
+        q_factor: i32,
+        filter_strength: i32,
+    ) -> [f64; 3] {
+        let mut q_decay = ((q_factor as f64) / (TF_Q_DECAY_THRESHOLD as f64)).powf(2.0);
+        q_decay = q_decay.clamp(1e-5, 1.0);
+        if q_factor >= TF_QINDEX_CUTOFF {
+            q_decay = 0.5 * ((q_factor as f64) / 64.0).powf(2.0);
+        }
+        let mut s_decay = ((filter_strength as f64) / (TF_STRENGTH_THRESHOLD as f64)).powf(2.0);
+        s_decay = s_decay.clamp(1e-5, 1.0);
+
+        let mut decay_factor = [0.0f64; 3];
+        for plane in 0..num_planes {
+            let n_decay = 0.5 + (2.0 * noise_levels[plane] + 5.0).ln();
+            decay_factor[plane] = 1.0 / (n_decay * q_decay * s_decay);
+        }
+        decay_factor
+    }
+
+    #[inline]
+    pub(super) fn compute_d_factors(subblock_mvs: &[MV; 16], min_frame_size: i32) -> [f64; 16] {
+        let mut d_factor = [0.0f64; 16];
+        let distance_threshold = ((min_frame_size as f64) * TF_SEARCH_DISTANCE_THRESHOLD).max(1.0);
+        for (slot, mv) in d_factor.iter_mut().zip(subblock_mvs.iter()) {
+            let distance = ((mv.row as f64).powf(2.0) + (mv.col as f64).powf(2.0)).sqrt();
+            *slot = (distance / distance_threshold).max(1.0);
+        }
+        d_factor
+    }
+
+    #[inline]
+    pub(super) fn compute_luma_sq_error_sum(
+        square_diff: &[u32],
+        luma_sse_sum: &mut [u32],
+        block_height: usize,
+        block_width: usize,
+        ss_x_shift: usize,
+        ss_y_shift: usize,
+    ) {
+        let ww = block_width << ss_x_shift;
+        let step_y = 1usize << ss_y_shift;
+        let step_x = 1usize << ss_x_shift;
+        for i in 0..block_height {
+            for j in 0..block_width {
+                let mut sum = luma_sse_sum[i * block_width + j];
+                for ii in 0..step_y {
+                    let yy = (i << ss_y_shift) + ii;
+                    for jj in 0..step_x {
+                        let xx = (j << ss_x_shift) + jj;
+                        sum = sum.wrapping_add(square_diff[yy * ww + xx]);
+                    }
+                }
+                luma_sse_sum[i * block_width + j] = sum;
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn compute_square_diff_u8(
+        ref_buf: &[u8],
+        ref_stride: usize,
+        tgt_buf: &[u8],
+        height: usize,
+        width: usize,
+        square_diff: &mut [u32],
+    ) {
+        for i in 0..height {
+            let r_row = &ref_buf[i * ref_stride..i * ref_stride + width];
+            let t_row = &tgt_buf[i * width..i * width + width];
+            let out_row = &mut square_diff[i * width..i * width + width];
+            for j in 0..width {
+                let diff = u32::from(r_row[j].abs_diff(t_row[j]));
+                out_row[j] = diff.wrapping_mul(diff);
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn compute_square_diff_u16(
+        ref_buf: &[u16],
+        ref_stride: usize,
+        tgt_buf: &[u16],
+        height: usize,
+        width: usize,
+        square_diff: &mut [u32],
+    ) {
+        for i in 0..height {
+            let r_row = &ref_buf[i * ref_stride..i * ref_stride + width];
+            let t_row = &tgt_buf[i * width..i * width + width];
+            let out_row = &mut square_diff[i * width..i * width + width];
+            for j in 0..width {
+                let diff = u32::from(r_row[j].abs_diff(t_row[j]));
+                out_row[j] = diff.wrapping_mul(diff);
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn accumulate_temporal_filter_plane<F>(
+        h: usize,
+        w: usize,
+        bd: i32,
+        inv_num_ref_pixels: f64,
+        decay_factor_plane: f64,
+        tf_wgt_calc_lvl: i32,
+        d_factor: &[f64; 16],
+        subblock_mses: &[i32; 16],
+        square_diff: &[u32],
+        luma_sse_sum: &[u32],
+        accum: &mut [u32],
+        count: &mut [u16],
+        mut get_pred: F,
+    ) where
+        F: FnMut(usize) -> i32,
+    {
+        const HALF_WINDOW: isize = (TF_WINDOW_LENGTH >> 1) as isize;
+        let inv_factor =
+            1.0 / (((TF_WINDOW_BLOCK_BALANCE_WEIGHT + 1) * TF_SEARCH_ERROR_NORM_WEIGHT) as f64);
+        let weight_factor = (TF_WINDOW_BLOCK_BALANCE_WEIGHT as f64) * inv_factor;
+        let h_isize = h as isize;
+        let w_isize = w as isize;
+        let half_h = h / 2;
+        let half_w = w / 2;
+        let quarter_h = h / 4;
+        let quarter_w = w / 4;
+
+        let mut pred_idx = 0usize;
+        for i in 0..h {
+            let y32 = i / half_h;
+            let y16 = (i % half_h) / quarter_h;
+            for j in 0..w {
+                let mut sum_square_diff = 0u64;
+                for wi in -HALF_WINDOW..HALF_WINDOW + 1 {
+                    let y = (i as isize + wi).clamp(0, h_isize - 1) as usize;
+                    let row_base = y * w;
+                    for wj in -HALF_WINDOW..HALF_WINDOW + 1 {
+                        let x = (j as isize + wj).clamp(0, w_isize - 1) as usize;
+                        sum_square_diff =
+                            sum_square_diff.wrapping_add(u64::from(square_diff[row_base + x]));
+                    }
+                }
+                sum_square_diff = sum_square_diff.wrapping_add(u64::from(luma_sse_sum[pred_idx]));
+                if bd > 8 {
+                    sum_square_diff >>= (bd - 8) * 2;
+                }
+                let window_error = (sum_square_diff as f64) * inv_num_ref_pixels;
+                let x32 = j / half_w;
+                let x16 = (j % half_w) / quarter_w;
+                let subblock_idx = (y32 * 2 + x32) * 4 + (y16 * 2 + x16);
+                let block_error = subblock_mses[subblock_idx] as f64;
+                let combined_error = weight_factor * window_error + block_error * inv_factor;
+                let scaled_error =
+                    (combined_error * d_factor[subblock_idx] * decay_factor_plane).min(7.0);
+                let weight = if tf_wgt_calc_lvl == 0 {
+                    ((-scaled_error).exp() * (TF_WEIGHT_SCALE as f64)) as i32
+                } else {
+                    let fweight = approx_exp(-(scaled_error as f32)) * (TF_WEIGHT_SCALE as f32);
+                    iroundpf(fweight)
+                };
+                let pred_value = get_pred(pred_idx);
+                accum[pred_idx] = accum[pred_idx].wrapping_add((weight * pred_value) as u32);
+                count[pred_idx] = (i32::from(count[pred_idx]) + weight) as u16;
+                pred_idx += 1;
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn od_divu_norm(acc: u32, cnt: u16, divu_consts: &[[u32; 2]]) -> u32 {
+        let rounding = u32::from(cnt >> 1);
+        let cnt_i = i32::from(cnt);
+        let num = acc.wrapping_add(rounding);
+        if cnt_i < OD_DIVU_DMAX {
+            let entry = divu_consts[(cnt_i - 1) as usize];
+            let hi = (u64::from(entry[0])
+                .wrapping_mul(u64::from(num))
+                .wrapping_add(u64::from(entry[1]))
+                >> 32) as u32;
+            hi >> (1 + get_msb(u32::from(cnt)) - 1)
+        } else {
+            num.wrapping_div(u32::from(cnt))
+        }
+    }
+
+    #[inline]
+    pub(super) fn normalize_filtered_row_u8(
+        accum_row: &[u32],
+        count_row: &[u16],
+        dst_row: &mut [MaybeUninit<u8>],
+        divu_consts: &[[u32; 2]],
+    ) {
+        for ((&acc, &cnt), dst) in accum_row.iter().zip(count_row).zip(dst_row.iter_mut()) {
+            dst.write(od_divu_norm(acc, cnt, divu_consts) as u8);
+        }
+    }
+
+    #[inline]
+    pub(super) fn normalize_filtered_row_u16(
+        accum_row: &[u32],
+        count_row: &[u16],
+        dst_row: &mut [MaybeUninit<u16>],
+        divu_consts: &[[u32; 2]],
+    ) {
+        for ((&acc, &cnt), dst) in accum_row.iter().zip(count_row).zip(dst_row.iter_mut()) {
+            dst.write(od_divu_norm(acc, cnt, divu_consts) as u16);
+        }
+    }
+
+    #[inline]
+    pub(super) fn estimate_noise_from_single_plane_u8(
+        src: &[u8],
+        height: usize,
+        width: usize,
+        stride: usize,
+        edge_thresh: i32,
+    ) -> f64 {
+        let mut accum = 0i64;
+        let mut count = 0i32;
+        for i in 1..height - 1 {
+            let r0 = &src[(i - 1) * stride..(i - 1) * stride + width];
+            let r1 = &src[i * stride..i * stride + width];
+            let r2 = &src[(i + 1) * stride..(i + 1) * stride + width];
+            for j in 1..width - 1 {
+                let m00 = i32::from(r0[j - 1]);
+                let m01 = i32::from(r0[j]);
+                let m02 = i32::from(r0[j + 1]);
+                let m10 = i32::from(r1[j - 1]);
+                let m11 = i32::from(r1[j]);
+                let m12 = i32::from(r1[j + 1]);
+                let m20 = i32::from(r2[j - 1]);
+                let m21 = i32::from(r2[j]);
+                let m22 = i32::from(r2[j + 1]);
+
+                let gx = (m00 - m02) + (m20 - m22) + 2 * (m10 - m12);
+                let gy = (m00 - m20) + (m02 - m22) + 2 * (m01 - m21);
+                let ga = gx.abs() + gy.abs();
+                if ga < edge_thresh {
+                    let v = 4 * m11 - 2 * (m01 + m21 + m10 + m12) + (m00 + m02 + m20 + m22);
+                    accum += i64::from(v.abs());
+                    count += 1;
+                }
+            }
+        }
+        if count < 16 {
+            -1.0
+        } else {
+            (accum as f64) / ((6 * count) as f64) * SQRT_PI_BY_2
+        }
+    }
+
+    #[inline]
+    pub(super) fn estimate_noise_from_single_plane_u16(
+        src: &[u16],
+        height: usize,
+        width: usize,
+        stride: usize,
+        bit_depth: i32,
+        edge_thresh: i32,
+    ) -> f64 {
+        let shift = bit_depth - 8;
+        let round = (1i32 << shift) >> 1;
+        let mut accum = 0i64;
+        let mut count = 0i32;
+        for i in 1..height - 1 {
+            let r0 = &src[(i - 1) * stride..(i - 1) * stride + width];
+            let r1 = &src[i * stride..i * stride + width];
+            let r2 = &src[(i + 1) * stride..(i + 1) * stride + width];
+            for j in 1..width - 1 {
+                let m00 = i32::from(r0[j - 1]);
+                let m01 = i32::from(r0[j]);
+                let m02 = i32::from(r0[j + 1]);
+                let m10 = i32::from(r1[j - 1]);
+                let m11 = i32::from(r1[j]);
+                let m12 = i32::from(r1[j + 1]);
+                let m20 = i32::from(r2[j - 1]);
+                let m21 = i32::from(r2[j]);
+                let m22 = i32::from(r2[j + 1]);
+
+                let gx = (m00 - m02) + (m20 - m22) + 2 * (m10 - m12);
+                let gy = (m00 - m20) + (m02 - m22) + 2 * (m01 - m21);
+                let ga = (gx.abs() + gy.abs() + round) >> shift;
+                if ga < edge_thresh {
+                    let v = 4 * m11 - 2 * (m01 + m21 + m10 + m12) + (m00 + m02 + m20 + m22);
+                    accum += i64::from((v.abs() + round) >> shift);
+                    count += 1;
+                }
+            }
+        }
+        if count < 16 {
+            -1.0
+        } else {
+            (accum as f64) / ((6 * count) as f64) * SQRT_PI_BY_2
+        }
+    }
+
+    #[inline]
+    pub(super) fn compute_adjust_num(
+        num_frames: i32,
+        update_type: FRAME_UPDATE_TYPE,
+        q: i32,
+        adjust_num_frames_for_arf_filtering: i32,
+        frames_since_key: i32,
+        y_noise_level: f64,
+    ) -> i32 {
+        if num_frames == 1 || (u32::from(update_type) == KF_UPDATE && q <= 10) {
+            return 0;
+        }
+        if adjust_num_frames_for_arf_filtering > 0
+            && u32::from(update_type) != KF_UPDATE
+            && frames_since_key > 0
+        {
+            const TABLE: [[u8; 3]; 2] = [[6, 4, 2], [4, 2, 0]];
+            let row = &TABLE[(adjust_num_frames_for_arf_filtering - 1) as usize];
+            if y_noise_level < 0.5 {
+                i32::from(row[0])
+            } else if y_noise_level < 1.0 {
+                i32::from(row[1])
+            } else {
+                i32::from(row[2])
+            }
+        } else {
+            6
+        }
+    }
+
+    #[inline]
+    pub(super) fn compute_filter_window_counts(
+        mut num_frames: i32,
+        frame_type: FRAME_TYPE,
+        update_type: FRAME_UPDATE_TYPE,
+        is_forward_keyframe: bool,
+        max_before: i32,
+        max_after: i32,
+        gfu_boost: i32,
+        accu_coeff0: f64,
+        accu_coeff1: f64,
+    ) -> (i32, i32) {
+        if u32::from(frame_type) == KEY_FRAME {
+            let want_before = if is_forward_keyframe {
+                num_frames / 2
+            } else {
+                0
+            };
+            let num_before = want_before.min(max_before);
+            let num_after = (num_frames - 1).min(max_after);
+            return (num_before, num_after);
+        }
+
+        num_frames = num_frames.min(gfu_boost / 150);
+        num_frames += i32::from((num_frames & 1) == 0);
+        if u32::from(update_type) == INTNL_ARF_UPDATE {
+            num_frames = num_frames.min(3);
+        }
+
+        if max_after.min(max_before) >= num_frames / 2 {
+            (num_frames / 2, num_frames / 2)
+        } else {
+            let (mut num_before, mut num_after) = if max_after < num_frames / 2 {
+                ((num_frames - 1 - max_after).min(max_before), max_after)
+            } else {
+                (max_before, (num_frames - 1 - max_before).min(max_after))
+            };
+            if max_after > 0 && max_before > 0 {
+                if num_after < num_before {
+                    let insym = (0.4 / (1.0 - accu_coeff1).max(0.01)) as i32;
+                    num_before = num_before.min(num_after + insym);
+                } else {
+                    let insym = (0.4 / (1.0 - accu_coeff0).max(0.01)) as i32;
+                    num_after = num_after.min(num_before + insym);
+                }
+            }
+            (num_before, num_after)
+        }
+    }
+
+    #[inline]
+    pub(super) fn check_show_filtered_frame(
+        frame_height: i32,
+        frame_width: i32,
+        frame_diff: FRAME_DIFF,
+        ac_q_step: i32,
+    ) -> i32 {
+        let block_height = i32::from(block_size_high[BLOCK_64X64 as usize]);
+        let block_width = i32::from(block_size_wide[BLOCK_64X64 as usize]);
+        let mb_rows = get_num_blocks(frame_height, block_height);
+        let mb_cols = get_num_blocks(frame_width, block_width);
+        let num_mbs = (mb_rows * mb_cols).max(1);
+        let mean = (frame_diff.sum as f32) / (num_mbs as f32);
+        let std = (((frame_diff.sse as f32) / (num_mbs as f32) - mean * mean) as f64).sqrt() as f32;
+        let threshold = 0.7_f32 * (ac_q_step as f32) * (ac_q_step as f32);
+        i32::from(mean < threshold && (std as f64) < (mean as f64) * 1.2)
+    }
+
+    #[inline]
+    pub(super) fn is_temporal_filter_on(arnr_max_frames: i32, lag_in_frames: i32) -> i32 {
+        i32::from(arnr_max_frames > 0 && lag_in_frames > 1)
+    }
 }
-static SQRT_PI_BY_2: f64 = 1.25331413732f64;
+
+// SAFETY: caller guarantees `tf_data` is writable and `num_pels >= 0`.
+// Clears pointers before allocating so `tf_dealloc_data` on failure never frees
+// stale handles.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn tf_alloc_and_reset_data(
     tf_data: *mut TemporalFilterData,
     num_pels: i32,
     is_high_bitdepth: i32,
 ) -> bool {
-    (*tf_data).tmp_mbmi = aom_calloc(1 as usize, ::core::mem::size_of::<MB_MODE_INFO>() as usize)
-        as *mut MB_MODE_INFO;
-    (*tf_data).accum = aom_memalign(
-        16 as usize,
-        (num_pels as usize).wrapping_mul(::core::mem::size_of::<u32>() as usize),
-    ) as *mut u32;
-    (*tf_data).count = aom_memalign(
-        16 as usize,
-        (num_pels as usize).wrapping_mul(::core::mem::size_of::<u16>() as usize),
-    ) as *mut u16;
+    (*tf_data).tmp_mbmi = ptr::null_mut();
+    (*tf_data).accum = ptr::null_mut();
+    (*tf_data).count = ptr::null_mut();
+    (*tf_data).pred = ptr::null_mut();
+
+    let n = num_pels as usize;
+    (*tf_data).tmp_mbmi =
+        aom_calloc(1, ::core::mem::size_of::<MB_MODE_INFO>()) as *mut MB_MODE_INFO;
+    (*tf_data).accum = aom_memalign(16, n.wrapping_mul(::core::mem::size_of::<u32>())) as *mut u32;
+    (*tf_data).count = aom_memalign(16, n.wrapping_mul(::core::mem::size_of::<u16>())) as *mut u16;
     if is_high_bitdepth != 0 {
-        (*tf_data).pred = (aom_memalign(
-            32 as usize,
-            ((num_pels * 2) as usize).wrapping_mul(::core::mem::size_of::<u8>() as usize),
-        ) as usize
+        (*tf_data).pred = (aom_memalign(32, (n * 2).wrapping_mul(::core::mem::size_of::<u8>()))
+            as usize
             >> 1) as *mut u8;
     } else {
-        (*tf_data).pred = aom_memalign(
-            32 as usize,
-            (num_pels as usize).wrapping_mul(::core::mem::size_of::<u8>() as usize),
-        ) as *mut u8;
+        (*tf_data).pred = aom_memalign(32, n.wrapping_mul(::core::mem::size_of::<u8>())) as *mut u8;
     }
-    if !(!((*tf_data).tmp_mbmi).is_null()
-        && !((*tf_data).accum).is_null()
-        && !((*tf_data).count).is_null()
-        && !((*tf_data).pred).is_null())
+
+    if (*tf_data).tmp_mbmi.is_null()
+        || (*tf_data).accum.is_null()
+        || (*tf_data).count.is_null()
+        || (*tf_data).pred.is_null()
     {
-        return 0 != 0;
+        return false;
     }
-    memset(
-        &raw mut (*tf_data).diff as *mut FRAME_DIFF as *mut core::ffi::c_void,
-        0,
-        ::core::mem::size_of::<FRAME_DIFF>() as usize,
-    );
-    return 1 != 0;
+    (*tf_data).diff = FRAME_DIFF { sum: 0, sse: 0 };
+    true
 }
+
+// SAFETY: caller guarantees `mbd`, `tf_data` (with non-null `tmp_mbmi`), and
+// `scale` are valid pointers owned by the current thread.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn tf_setup_macroblockd(
     mbd: *mut MACROBLOCKD,
@@ -123,25 +621,31 @@ pub(crate) unsafe extern "C-unwind" fn tf_setup_macroblockd(
     (*mbd).block_ref_scale_factors[0] = scale;
     (*mbd).block_ref_scale_factors[1] = scale;
     (*mbd).mi = &raw mut (*tf_data).tmp_mbmi;
-    (**((*mbd).mi).offset(0)).motion_mode = SIMPLE_TRANSLATION as i32 as MOTION_MODE;
+    (**(*mbd).mi).motion_mode = SIMPLE_TRANSLATION as MOTION_MODE;
 }
+
+// SAFETY: caller guarantees `tf_data` pointers were allocated by
+// `tf_alloc_and_reset_data` with matching `is_high_bitdepth`, or are null.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn tf_dealloc_data(
     tf_data: *mut TemporalFilterData,
     is_high_bitdepth: i32,
 ) {
     if is_high_bitdepth != 0 {
-        (*tf_data).pred = (((*tf_data).pred as usize) << 1) as *mut u16 as *mut u8;
+        (*tf_data).pred = CONVERT_TO_SHORTPTR((*tf_data).pred).cast::<u8>();
     }
-    aom_free((*tf_data).tmp_mbmi as *mut core::ffi::c_void);
-    (*tf_data).tmp_mbmi = 0 as *mut MB_MODE_INFO;
-    aom_free((*tf_data).accum as *mut core::ffi::c_void);
-    (*tf_data).accum = 0 as *mut u32;
-    aom_free((*tf_data).count as *mut core::ffi::c_void);
-    (*tf_data).count = 0 as *mut u16;
-    aom_free((*tf_data).pred as *mut core::ffi::c_void);
-    (*tf_data).pred = 0 as *mut u8;
+    aom_free((*tf_data).tmp_mbmi.cast::<c_void>());
+    (*tf_data).tmp_mbmi = ptr::null_mut();
+    aom_free((*tf_data).accum.cast::<c_void>());
+    (*tf_data).accum = ptr::null_mut();
+    aom_free((*tf_data).count.cast::<c_void>());
+    (*tf_data).count = ptr::null_mut();
+    aom_free((*tf_data).pred.cast::<c_void>());
+    (*tf_data).pred = ptr::null_mut();
 }
+
+// SAFETY: caller guarantees `mbd` is valid, `input_mbmi` is writable, and
+// `input_buffer` has room for `num_planes` pointers.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn tf_save_state(
     mbd: *mut MACROBLOCKD,
@@ -149,14 +653,14 @@ pub(crate) unsafe extern "C-unwind" fn tf_save_state(
     input_buffer: *mut *mut u8,
     num_planes: i32,
 ) {
-    let mut i: i32 = 0;
-    while i < num_planes {
-        let fresh10 = &raw mut *input_buffer.offset(i as isize);
-        *fresh10 = (*mbd).plane[i as usize].pre[0].buf;
-        i += 1;
+    for i in 0..num_planes as usize {
+        *input_buffer.add(i) = (*mbd).plane[i].pre[0].buf;
     }
     *input_mbmi = (*mbd).mi;
 }
+
+// SAFETY: caller guarantees `mbd` is valid and `input_buffer` holds
+// `num_planes` saved pointers from `tf_save_state`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn tf_restore_state(
     mbd: *mut MACROBLOCKD,
@@ -164,14 +668,15 @@ pub(crate) unsafe extern "C-unwind" fn tf_restore_state(
     input_buffer: *mut *mut u8,
     num_planes: i32,
 ) {
-    let mut i: i32 = 0;
-    while i < num_planes {
-        (*mbd).plane[i as usize].pre[0].buf = *input_buffer.offset(i as isize);
-        i += 1;
+    for i in 0..num_planes as usize {
+        (*mbd).plane[i].pre[0].buf = *input_buffer.add(i);
     }
     (*mbd).mi = input_mbmi;
 }
-unsafe extern "C-unwind" fn subblock_motion_search(
+
+// SAFETY: caller guarantees `cpi` is valid for shared reads, `mb` and output
+// arrays belong to the current worker thread, and frames have equal `y_stride`.
+unsafe fn subblock_motion_search(
     cpi: *mut AV1_COMP,
     mb: *mut MACROBLOCK,
     frame_to_filter: *const YV12_BUFFER_CONFIG,
@@ -180,7 +685,7 @@ unsafe extern "C-unwind" fn subblock_motion_search(
     mb_row: i32,
     mb_col: i32,
     subblock_size: BLOCK_SIZE,
-    idx: i32,
+    idx: usize,
     subblock_ofst_i: i32,
     subblock_ofst_j: i32,
     full_ms_params: *mut FULLPEL_MOTION_SEARCH_PARAMS,
@@ -192,17 +697,17 @@ unsafe extern "C-unwind" fn subblock_motion_search(
     mv_cost_type: MV_COST_TYPE,
     step_param: i32,
     subpel_ms_type: SUBPEL_SEARCH_TYPE,
-    subblock_mvs: *mut MV,
-    subblock_mses: *mut i32,
+    subblock_mvs: &mut [MV],
+    subblock_mses: &mut [i32],
     best_mv_stats: *mut FULLPEL_MV_STATS,
     q: i32,
 ) {
-    let mbd: *mut MACROBLOCKD = &raw mut (*mb).e_mbd;
-    let mb_height: i32 = block_size_high[tf_block_size as usize] as i32;
-    let mb_width: i32 = block_size_wide[tf_block_size as usize] as i32;
-    let mi_h: i32 = mi_size_high_log2[tf_block_size as usize] as i32;
-    let mi_w: i32 = mi_size_wide_log2[tf_block_size as usize] as i32;
-    let y_stride: i32 = (*frame_to_filter).c2rust_unnamed_3.c2rust_unnamed.y_stride;
+    let mbd = &raw mut (*mb).e_mbd;
+    let mb_height = i32::from(block_size_high[tf_block_size as usize]);
+    let mb_width = i32::from(block_size_wide[tf_block_size as usize]);
+    let mi_h = i32::from(mi_size_high_log2[tf_block_size as usize]);
+    let mi_w = i32::from(mi_size_wide_log2[tf_block_size as usize]);
+    let y_stride = (*frame_to_filter).c2rust_unnamed_3.c2rust_unnamed.y_stride;
     c_assert!(
         y_stride == (*ref_frame).c2rust_unnamed_3.c2rust_unnamed.y_stride,
         c"y_stride == ref_frame->y_stride",
@@ -210,36 +715,42 @@ unsafe extern "C-unwind" fn subblock_motion_search(
         74,
         c"subblock_motion_search"
     );
-    let y_offset: i32 = mb_row * mb_height * y_stride + mb_col * mb_width;
-    let subblock_height: i32 = block_size_high[subblock_size as usize] as i32;
-    let subblock_width: i32 = block_size_wide[subblock_size as usize] as i32;
-    let subblock_pels: i32 = subblock_height * subblock_width;
-    let mut best_mv: int_mv = int_mv { as_int: 0 };
-    let mut sse: u32 = 0;
-    let mut error: u32 = 0;
-    let mut distortion: i32 = 0;
-    let mut cost_list: [i32; 5] = [0; 5];
+    let y_offset = mb_row * mb_height * y_stride + mb_col * mb_width;
+    let subblock_height = i32::from(block_size_high[subblock_size as usize]);
+    let subblock_width = i32::from(block_size_wide[subblock_size as usize]);
+    let subblock_pels = subblock_height * subblock_width;
+    let mut best_mv = int_mv { as_int: 0 };
+    let mut sse = 0u32;
+    let mut distortion = 0i32;
+    let mut cost_list = [0i32; 5];
+
     av1_set_mv_row_limits(
-        &raw mut (*cpi).common.mi_params,
+        &raw const (*cpi).common.mi_params,
         &raw mut (*mb).mv_limits,
         (mb_row << mi_h) + (subblock_ofst_i >> MI_SIZE_LOG2),
         subblock_height >> MI_SIZE_LOG2,
         (*cpi).oxcf.border_in_pixels,
     );
     av1_set_mv_col_limits(
-        &raw mut (*cpi).common.mi_params,
+        &raw const (*cpi).common.mi_params,
         &raw mut (*mb).mv_limits,
         (mb_col << mi_w) + (subblock_ofst_j >> MI_SIZE_LOG2),
         subblock_width >> MI_SIZE_LOG2,
         (*cpi).oxcf.border_in_pixels,
     );
-    let boffset: i32 = subblock_ofst_i * y_stride + subblock_ofst_j;
-    (*mb).plane[0].src.buf = ((*frame_to_filter).c2rust_unnamed_4.c2rust_unnamed.y_buffer)
-        .offset(y_offset as isize)
-        .offset(boffset as isize);
-    (*mbd).plane[0].pre[0].buf = ((*ref_frame).c2rust_unnamed_4.c2rust_unnamed.y_buffer)
-        .offset(y_offset as isize)
-        .offset(boffset as isize);
+
+    let boffset = subblock_ofst_i * y_stride + subblock_ofst_j;
+    (*mb).plane[0].src.buf = (*frame_to_filter)
+        .c2rust_unnamed_4
+        .c2rust_unnamed
+        .y_buffer
+        .offset((y_offset + boffset) as isize);
+    (*mbd).plane[0].pre[0].buf = (*ref_frame)
+        .c2rust_unnamed_4
+        .c2rust_unnamed
+        .y_buffer
+        .offset((y_offset + boffset) as isize);
+
     av1_make_default_fullpel_ms_params(
         full_ms_params,
         cpi,
@@ -247,14 +758,14 @@ unsafe extern "C-unwind" fn subblock_motion_search(
         subblock_size,
         ref_mv,
         start_mv,
-        search_site_cfg as *const search_site_config,
+        search_site_cfg,
         search_method,
         0,
     );
     (*full_ms_params).run_mesh_search = 1;
     (*full_ms_params).mv_cost_params.mv_cost_type = mv_cost_type;
-    if (*cpi).sf.mv_sf.prune_mesh_search as u32 == PRUNE_MESH_SEARCH_LVL_1 as i32 as u32 {
-        (*full_ms_params).prune_mesh_search = if q <= 20 { 0 } else { 1 };
+    if u32::from((*cpi).sf.mv_sf.prune_mesh_search) == PRUNE_MESH_SEARCH_LVL_1 {
+        (*full_ms_params).prune_mesh_search = i32::from(q > 20);
         (*full_ms_params).mesh_search_mv_diff_threshold = 2;
     }
     av1_full_pixel_search(
@@ -264,8 +775,9 @@ unsafe extern "C-unwind" fn subblock_motion_search(
         cond_cost_list(cpi, cost_list.as_mut_ptr()),
         &raw mut best_mv.as_fullmv,
         best_mv_stats,
-        0 as *mut FULLPEL_MV,
+        ptr::null_mut(),
     );
+
     av1_make_default_subpel_ms_params(
         ms_params,
         cpi,
@@ -274,11 +786,11 @@ unsafe extern "C-unwind" fn subblock_motion_search(
         ref_mv,
         cost_list.as_mut_ptr(),
     );
-    (*ms_params).forced_stop = EIGHTH_PEL as i32 as SUBPEL_FORCE_STOP;
+    (*ms_params).forced_stop = EIGHTH_PEL as SUBPEL_FORCE_STOP;
     (*ms_params).var_params.subpel_search_type = subpel_ms_type;
-    (*ms_params).mv_cost_params.mv_cost_type = MV_COST_NONE as i32 as MV_COST_TYPE;
+    (*ms_params).mv_cost_params.mv_cost_type = MV_COST_NONE as MV_COST_TYPE;
     (*best_mv_stats).err_cost = 0;
-    let subpel_start_mv: MV = get_mv_from_fullmv(&raw mut best_mv.as_fullmv);
+    let subpel_start_mv = get_mv_from_fullmv(&raw mut best_mv.as_fullmv);
     c_assert!(
         av1_is_subpelmv_in_range(&raw mut (*ms_params).mv_limits, subpel_start_mv) != 0,
         c"av1_is_subpelmv_in_range(&ms_params->mv_limits, subpel_start_mv)",
@@ -286,7 +798,10 @@ unsafe extern "C-unwind" fn subblock_motion_search(
         126,
         c"subblock_motion_search"
     );
-    error = ((*cpi).mv_search_params.find_fractional_mv_step).expect("non-null function pointer")(
+    let error = (*cpi)
+        .mv_search_params
+        .find_fractional_mv_step
+        .expect("non-null function pointer")(
         &raw mut (*mb).e_mbd,
         &raw mut (*cpi).common,
         ms_params,
@@ -295,66 +810,32 @@ unsafe extern "C-unwind" fn subblock_motion_search(
         &raw mut best_mv.as_mv,
         &raw mut distortion,
         &raw mut sse,
-        0 as *mut int_mv,
+        ptr::null_mut(),
     ) as u32;
-    *subblock_mses.offset(idx as isize) = error
+    subblock_mses[idx] = error
         .wrapping_add((subblock_pels >> 1) as u32)
         .wrapping_div(subblock_pels as u32) as i32;
-    *subblock_mvs.offset(idx as isize) = best_mv.as_mv;
+    subblock_mvs[idx] = best_mv.as_mv;
 }
-#[inline]
-unsafe extern "C-unwind" fn get_log_var_4x4sub_blk(
-    cpi: *mut AV1_COMP,
-    frame_to_filter: *const YV12_BUFFER_CONFIG,
-    mb_row: i32,
-    mb_col: i32,
-    block_size: BLOCK_SIZE,
-    blk_4x4_var_min: *mut f64,
-    blk_4x4_var_max: *mut f64,
-    is_hbd: i32,
-) {
-    let mb_height: i32 = block_size_high[block_size as usize] as i32;
-    let mb_width: i32 = block_size_wide[block_size as usize] as i32;
-    let mut var_min: i32 = i32::MAX;
-    let mut var_max: i32 = 0;
-    let src_stride: i32 = (*frame_to_filter).c2rust_unnamed_3.c2rust_unnamed.y_stride;
-    let y_offset: i32 = mb_row * mb_height * src_stride + mb_col * mb_width;
-    let src_buf: *const u8 =
-        ((*frame_to_filter).c2rust_unnamed_4.c2rust_unnamed.y_buffer).offset(y_offset as isize);
-    let vf: aom_variance_fn_t = (*(*cpi).ppi).fn_ptr[BLOCK_4X4 as i32 as usize].vf;
-    let mut i: i32 = 0;
-    while i < mb_height {
-        let mut j: i32 = 0;
-        while j < mb_width {
-            let var: i32 = av1_calc_normalized_variance(
-                vf,
-                src_buf.offset((i * src_stride) as isize).offset(j as isize),
-                src_stride,
-                is_hbd,
-            ) as i32;
-            var_min = if var_min < var { var_min } else { var };
-            var_max = if var_max > var { var_max } else { var };
-            j += MI_SIZE;
-        }
-        i += MI_SIZE;
-    }
-    *blk_4x4_var_min = log1p(var_min as f64 / 16.0f64);
-    *blk_4x4_var_max = log1p(var_max as f64 / 16.0f64);
+
+// SAFETY: caller guarantees `cpi` is valid for shared reads with initialized
+// `ppi->gf_group` and `common.seq_params`.
+unsafe fn get_q(cpi: *const AV1_COMP) -> i32 {
+    let gf_group = &raw const (*(*cpi).ppi).gf_group;
+    let frame_type = (*gf_group).frame_type[usize::from((*cpi).gf_frame_index)];
+    let bit_depth = (*(*cpi).common.seq_params).bit_depth;
+    let qindex = if (*cpi).oxcf.rc_cfg.mode == AOM_Q {
+        (*cpi).oxcf.rc_cfg.cq_level
+    } else {
+        (*(*cpi).ppi).p_rc.avg_frame_qindex[usize::from(frame_type)]
+    };
+    av1_convert_qindex_to_q(qindex, bit_depth) as i32
 }
-unsafe extern "C-unwind" fn get_q(cpi: *const AV1_COMP) -> i32 {
-    let gf_group: *const GF_GROUP = &raw mut (*(*cpi).ppi).gf_group;
-    let frame_type: FRAME_TYPE = (*gf_group).frame_type[(*cpi).gf_frame_index as usize];
-    if (*cpi).oxcf.rc_cfg.mode as u32 == AOM_Q as i32 as u32 {
-        let cq_level: i32 = (*cpi).oxcf.rc_cfg.cq_level;
-        return av1_convert_qindex_to_q(cq_level, (*(*cpi).common.seq_params).bit_depth) as i32;
-    }
-    let q: i32 = av1_convert_qindex_to_q(
-        (*(*cpi).ppi).p_rc.avg_frame_qindex[frame_type as usize],
-        (*(*cpi).common.seq_params).bit_depth,
-    ) as i32;
-    return q;
-}
-unsafe extern "C-unwind" fn tf_motion_search(
+
+// SAFETY: caller guarantees `cpi` is valid for shared reads, `mb` is owned by
+// the current worker thread, and `frame_to_filter`/`ref_frame` share `y_stride`
+// and `y_width`.
+unsafe fn tf_motion_search(
     cpi: *mut AV1_COMP,
     mb: *mut MACROBLOCK,
     frame_to_filter: *const YV12_BUFFER_CONFIG,
@@ -362,24 +843,20 @@ unsafe extern "C-unwind" fn tf_motion_search(
     block_size: BLOCK_SIZE,
     mb_row: i32,
     mb_col: i32,
-    ref_mv: *mut MV,
+    ref_mv: &mut MV,
     allow_me_for_sub_blks: bool,
-    subblock_mvs: *mut MV,
-    subblock_mses: *mut i32,
-    is_dc_diff_large: *mut i32,
-    is_low_cntras: *mut i32,
+    subblock_mvs: &mut [MV; 16],
+    subblock_mses: &mut [i32; 16],
+    is_dc_diff_large: &mut i32,
+    is_low_cntras: &mut i32,
 ) {
-    let min_frame_size: i32 = if (*cpi).common.width < (*cpi).common.height {
-        (*cpi).common.width
-    } else {
-        (*cpi).common.height
-    };
-    let mb_height: i32 = block_size_high[block_size as usize] as i32;
-    let mb_width: i32 = block_size_wide[block_size as usize] as i32;
-    let mb_pels: i32 = mb_height * mb_width;
-    let y_stride: i32 = (*frame_to_filter).c2rust_unnamed_3.c2rust_unnamed.y_stride;
-    let src_width: i32 = (*frame_to_filter).c2rust_unnamed.c2rust_unnamed.y_width;
-    let ref_width: i32 = (*ref_frame).c2rust_unnamed.c2rust_unnamed.y_width;
+    let min_frame_size = (*cpi).common.width.min((*cpi).common.height);
+    let mb_height = i32::from(block_size_high[block_size as usize]);
+    let mb_width = i32::from(block_size_wide[block_size as usize]);
+    let mb_pels = mb_height * mb_width;
+    let y_stride = (*frame_to_filter).c2rust_unnamed_3.c2rust_unnamed.y_stride;
+    let src_width = (*frame_to_filter).c2rust_unnamed.c2rust_unnamed.y_width;
+    let ref_width = (*ref_frame).c2rust_unnamed.c2rust_unnamed.y_width;
     c_assert!(
         y_stride == (*ref_frame).c2rust_unnamed_3.c2rust_unnamed.y_stride,
         c"y_stride == ref_frame->y_stride",
@@ -394,214 +871,121 @@ unsafe extern "C-unwind" fn tf_motion_search(
         247,
         c"tf_motion_search"
     );
-    let y_offset: i32 = mb_row * mb_height * y_stride + mb_col * mb_width;
-    let mbd: *mut MACROBLOCKD = &raw mut (*mb).e_mbd;
-    let ori_src_buf: buf_2d = (*mb).plane[0].src;
-    let ori_pre_buf: buf_2d = (*mbd).plane[0].pre[0];
-    let mut full_ms_params: FULLPEL_MOTION_SEARCH_PARAMS = FULLPEL_MOTION_SEARCH_PARAMS {
-        bsize: BLOCK_4X4,
-        vfp: 0 as *const aom_variance_fn_ptr_t,
-        ms_buffers: MSBuffers {
-            ref_0: 0 as *const buf_2d,
-            src: 0 as *const buf_2d,
-            second_pred: 0 as *const u8,
-            mask: 0 as *const u8,
-            mask_stride: 0,
-            inv_mask: 0,
-            wsrc: 0 as *const i32,
-            obmc_mask: 0 as *const i32,
-        },
-        search_method: 0,
-        search_sites: 0 as *const search_site_config,
-        mv_limits: FullMvLimits {
-            col_min: 0,
-            col_max: 0,
-            row_min: 0,
-            row_max: 0,
-        },
-        run_mesh_search: 0,
-        prune_mesh_search: 0,
-        mesh_search_mv_diff_threshold: 0,
-        force_mesh_thresh: 0,
-        mesh_patterns: [0 as *const MESH_PATTERN; 2],
-        fine_search_interval: 0,
-        is_intra_mode: 0,
-        fast_obmc_search: 0,
-        mv_cost_params: MV_COST_PARAMS {
-            ref_mv: 0 as *const MV,
-            full_ref_mv: fullpel_mv { row: 0, col: 0 },
-            mv_cost_type: 0,
-            mvjcost: 0 as *const i32,
-            mvcost: [0 as *const i32; 2],
-            error_per_bit: 0,
-            sad_per_bit: 0,
-        },
-        sdf: None,
-        sdx4df: None,
-        sdx3df: None,
-    };
-    let mut ms_params: SUBPEL_MOTION_SEARCH_PARAMS = SUBPEL_MOTION_SEARCH_PARAMS {
-        allow_hp: 0,
-        cost_list: 0 as *const i32,
-        forced_stop: 0,
-        iters_per_step: 0,
-        mv_limits: SubpelMvLimits {
-            col_min: 0,
-            col_max: 0,
-            row_min: 0,
-            row_max: 0,
-        },
-        mv_cost_params: MV_COST_PARAMS {
-            ref_mv: 0 as *const MV,
-            full_ref_mv: fullpel_mv { row: 0, col: 0 },
-            mv_cost_type: 0,
-            mvjcost: 0 as *const i32,
-            mvcost: [0 as *const i32; 2],
-            error_per_bit: 0,
-            sad_per_bit: 0,
-        },
-        var_params: SUBPEL_SEARCH_VAR_PARAMS {
-            vfp: 0 as *const aom_variance_fn_ptr_t,
-            subpel_search_type: 0,
-            ms_buffers: MSBuffers {
-                ref_0: 0 as *const buf_2d,
-                src: 0 as *const buf_2d,
-                second_pred: 0 as *const u8,
-                mask: 0 as *const u8,
-                mask_stride: 0,
-                inv_mask: 0,
-                wsrc: 0 as *const i32,
-                obmc_mask: 0 as *const i32,
-            },
-            w: 0,
-            h: 0,
-        },
-    };
-    let step_param: i32 = av1_init_search_range(
-        if (*frame_to_filter)
+
+    let y_offset = mb_row * mb_height * y_stride + mb_col * mb_width;
+    let mbd = &raw mut (*mb).e_mbd;
+    let ori_src_buf = (*mb).plane[0].src;
+    let ori_pre_buf = (*mbd).plane[0].pre[0];
+
+    let mut full_ms_params: FULLPEL_MOTION_SEARCH_PARAMS = ::core::mem::zeroed();
+    let mut ms_params: SUBPEL_MOTION_SEARCH_PARAMS = ::core::mem::zeroed();
+    let step_param = av1_init_search_range(
+        (*frame_to_filter)
             .c2rust_unnamed_1
             .c2rust_unnamed
             .y_crop_width
-            > (*frame_to_filter)
-                .c2rust_unnamed_2
-                .c2rust_unnamed
-                .y_crop_height
-        {
-            (*frame_to_filter)
-                .c2rust_unnamed_1
-                .c2rust_unnamed
-                .y_crop_width
-        } else {
-            (*frame_to_filter)
-                .c2rust_unnamed_2
-                .c2rust_unnamed
-                .y_crop_height
-        },
-    ) as i32;
-    let subpel_search_type: SUBPEL_SEARCH_TYPE = USE_8_TAPS as i32 as SUBPEL_SEARCH_TYPE;
-    let force_integer_mv: i32 = (*cpi).common.features.cur_frame_force_integer_mv as i32;
-    let mv_cost_type: MV_COST_TYPE = (if min_frame_size >= 720 {
-        MV_COST_L1_HDRES as i32
+            .max(
+                (*frame_to_filter)
+                    .c2rust_unnamed_2
+                    .c2rust_unnamed
+                    .y_crop_height,
+            ),
+    );
+    let subpel_search_type = USE_8_TAPS as SUBPEL_SEARCH_TYPE;
+    let force_integer_mv = i32::from((*cpi).common.features.cur_frame_force_integer_mv);
+    let mv_cost_type = (if min_frame_size >= 720 {
+        MV_COST_L1_HDRES
     } else if min_frame_size >= 480 {
-        MV_COST_L1_MIDRES as i32
+        MV_COST_L1_MIDRES
     } else {
-        MV_COST_L1_LOWRES as i32
+        MV_COST_L1_LOWRES
     }) as MV_COST_TYPE;
-    let mut start_mv: FULLPEL_MV = get_fullmv_from_mv(ref_mv);
-    let baseline_mv: MV = kZeroMv;
-    (*mb).plane[0].src.buf =
-        ((*frame_to_filter).c2rust_unnamed_4.c2rust_unnamed.y_buffer).offset(y_offset as isize);
+    let mut start_mv = get_fullmv_from_mv(ref_mv);
+    let baseline_mv = kZeroMv;
+
+    (*mb).plane[0].src.buf = (*frame_to_filter)
+        .c2rust_unnamed_4
+        .c2rust_unnamed
+        .y_buffer
+        .offset(y_offset as isize);
     (*mb).plane[0].src.stride = y_stride;
     (*mb).plane[0].src.width = src_width;
-    (*mbd).plane[0].pre[0].buf =
-        ((*ref_frame).c2rust_unnamed_4.c2rust_unnamed.y_buffer).offset(y_offset as isize);
+    (*mbd).plane[0].pre[0].buf = (*ref_frame)
+        .c2rust_unnamed_4
+        .c2rust_unnamed
+        .y_buffer
+        .offset(y_offset as isize);
     (*mbd).plane[0].pre[0].stride = y_stride;
     (*mbd).plane[0].pre[0].width = ref_width;
-    (*mbd).mi_row = mb_row
-        * (block_size_high[block_size as usize] as i32
-            / block_size_high[BLOCK_4X4 as i32 as usize] as i32);
-    (*mbd).mi_col = mb_col
-        * (block_size_wide[block_size as usize] as i32
-            / block_size_wide[BLOCK_4X4 as i32 as usize] as i32);
+    (*mbd).mi_row = mb_row * (mb_height / i32::from(block_size_high[BLOCK_4X4 as usize]));
+    (*mbd).mi_col = mb_col * (mb_width / i32::from(block_size_wide[BLOCK_4X4 as usize]));
     *is_dc_diff_large = 0;
     *is_low_cntras = 0;
-    let search_method: SEARCH_METHODS = NSTEP as i32 as SEARCH_METHODS;
-    let search_site_cfg: *const search_site_config =
-        av1_get_search_site_config(cpi, mb, search_method);
-    let mut sse: u32 = 0;
-    let mut error: u32 = 0;
-    let mut distortion: i32 = 0;
-    let mut cost_list: [i32; 5] = [0; 5];
-    let is_high_bitdepth: i32 = is_cur_buf_hbd(mbd) as i32;
-    let mut dclevel: PredictionBuffer = PredictionBuffer { buf16: [0; 16384] };
-    if is_high_bitdepth != 0 {
-        memset(
-            (dclevel.buf16).as_mut_ptr() as *mut core::ffi::c_void,
-            0,
-            ::core::mem::size_of::<[u16; 16384]>() as usize,
-        );
-    } else {
-        memset(
-            (dclevel.buf8).as_mut_ptr() as *mut core::ffi::c_void,
-            0,
-            ::core::mem::size_of::<[u8; 16384]>() as usize,
-        );
-    }
-    let dclevel_stride: i32 = block_size_wide[block_size as usize] as i32;
-    let mut src_var: i64 = i32::MAX as i64;
+
+    let search_method = NSTEP as SEARCH_METHODS;
+    let search_site_cfg = av1_get_search_site_config(cpi, mb, search_method);
+    let mut sse = 0u32;
+    let mut distortion = 0i32;
+    let mut cost_list = [0i32; 5];
+    let is_high_bitdepth = is_cur_buf_hbd(mbd);
+    let mut src_var = i64::from(i32::MAX);
     if (*cpi).oxcf.algo_cfg.sharpness != 0 {
-        src_var = ((*(*cpi).ppi).fn_ptr[block_size as usize].vf).expect("non-null function pointer")(
+        let dclevel = Aligned32([0u16; 16384]);
+        let dclevel_ptr = if is_high_bitdepth != 0 {
+            ((dclevel.0.as_ptr() as usize) >> 1) as *const u8
+        } else {
+            dclevel.0.as_ptr().cast::<u8>()
+        };
+        src_var = i64::from((*(*cpi).ppi).fn_ptr[block_size as usize]
+            .vf
+            .expect("non-null function pointer")(
             (*mb).plane[0].src.buf,
             y_stride,
-            if is_high_bitdepth != 0 {
-                ((dclevel.buf16).as_mut_ptr() as usize >> 1) as *mut u8
-            } else {
-                (dclevel.buf8).as_mut_ptr()
-            },
-            dclevel_stride,
+            dclevel_ptr,
+            mb_width,
             &raw mut sse,
-        ) as i64;
+        ));
     }
-    let mut best_mv: int_mv = int_mv { as_int: 0 };
-    let mut best_mv_stats: FULLPEL_MV_STATS = FULLPEL_MV_STATS {
+
+    let mut best_mv = int_mv { as_int: 0 };
+    let mut best_mv_stats = FULLPEL_MV_STATS {
         err_cost: 0,
         distortion: 0,
         sse: 0,
     };
-    let mut block_mse: i32 = i32::MAX;
-    let mut block_mv: MV = kZeroMv;
-    let mut midblock_mses: [i32; 4] = [i32::MAX, i32::MAX, i32::MAX, i32::MAX];
-    let mut midblock_mvs: [MV; 4] = [kZeroMv, kZeroMv, kZeroMv, kZeroMv];
+    let mut midblock_mses = [i32::MAX; 4];
+    let mut midblock_mvs = [kZeroMv; 4];
+
     av1_set_mv_row_limits(
-        &raw mut (*cpi).common.mi_params,
+        &raw const (*cpi).common.mi_params,
         &raw mut (*mb).mv_limits,
-        mb_row << mi_size_high_log2[block_size as usize] as i32,
+        mb_row << i32::from(mi_size_high_log2[block_size as usize]),
         mb_height >> MI_SIZE_LOG2,
         (*cpi).oxcf.border_in_pixels,
     );
     av1_set_mv_col_limits(
-        &raw mut (*cpi).common.mi_params,
+        &raw const (*cpi).common.mi_params,
         &raw mut (*mb).mv_limits,
-        mb_col << mi_size_wide_log2[block_size as usize] as i32,
+        mb_col << i32::from(mi_size_wide_log2[block_size as usize]),
         mb_width >> MI_SIZE_LOG2,
         (*cpi).oxcf.border_in_pixels,
     );
-    let q: i32 = get_q(cpi) as i32;
+    let q = get_q(cpi);
     av1_make_default_fullpel_ms_params(
         &raw mut full_ms_params,
         cpi,
         mb,
         block_size,
-        &baseline_mv,
+        &raw const baseline_mv,
         start_mv,
-        search_site_cfg as *const search_site_config,
+        search_site_cfg,
         search_method,
         0,
     );
     full_ms_params.run_mesh_search = 1;
     full_ms_params.mv_cost_params.mv_cost_type = mv_cost_type;
-    if (*cpi).sf.mv_sf.prune_mesh_search as u32 == PRUNE_MESH_SEARCH_LVL_1 as i32 as u32 {
-        full_ms_params.prune_mesh_search = if q <= 20 { 0 } else { 1 };
+    if u32::from((*cpi).sf.mv_sf.prune_mesh_search) == PRUNE_MESH_SEARCH_LVL_1 {
+        full_ms_params.prune_mesh_search = i32::from(q > 20);
         full_ms_params.mesh_search_mv_diff_threshold = 2;
     }
     av1_full_pixel_search(
@@ -611,44 +995,55 @@ unsafe extern "C-unwind" fn tf_motion_search(
         cond_cost_list(cpi, cost_list.as_mut_ptr()),
         &raw mut best_mv.as_fullmv,
         &raw mut best_mv_stats,
-        0 as *mut FULLPEL_MV,
+        ptr::null_mut(),
     );
-    if force_integer_mv == 1 {
-        let mv_row: i32 = best_mv.as_mv.row as i32;
-        let mv_col: i32 = best_mv.as_mv.col as i32;
+
+    let (block_mse, block_mv) = if force_integer_mv == 1 {
+        let mv_row = i32::from(best_mv.as_mv.row);
+        let mv_col = i32::from(best_mv.as_mv.col);
         best_mv.as_mv.row = (mv_row * 8) as i16;
         best_mv.as_mv.col = (mv_col * 8) as i16;
-        let mv_offset: i32 = mv_row * y_stride + mv_col;
-        error = ((*(*cpi).ppi).fn_ptr[block_size as usize].vf).expect("non-null function pointer")(
-            ((*ref_frame).c2rust_unnamed_4.c2rust_unnamed.y_buffer)
-                .offset(y_offset as isize)
-                .offset(mv_offset as isize),
+        let mv_offset = mv_row * y_stride + mv_col;
+        let error = (*(*cpi).ppi).fn_ptr[block_size as usize]
+            .vf
+            .expect("non-null function pointer")(
+            (*ref_frame)
+                .c2rust_unnamed_4
+                .c2rust_unnamed
+                .y_buffer
+                .offset((y_offset + mv_offset) as isize),
             y_stride,
-            ((*frame_to_filter).c2rust_unnamed_4.c2rust_unnamed.y_buffer).offset(y_offset as isize),
+            (*frame_to_filter)
+                .c2rust_unnamed_4
+                .c2rust_unnamed
+                .y_buffer
+                .offset(y_offset as isize),
             y_stride,
             &raw mut sse,
         );
-        block_mse = error
-            .wrapping_add((mb_pels >> 1) as u32)
-            .wrapping_div(mb_pels as u32) as i32;
-        block_mv = best_mv.as_mv;
-        if src_var <= 2 as i64 * error as i64 {
+        if src_var <= 2 * i64::from(error) {
             *is_low_cntras = 1;
         }
+        (
+            error
+                .wrapping_add((mb_pels >> 1) as u32)
+                .wrapping_div(mb_pels as u32) as i32,
+            best_mv.as_mv,
+        )
     } else {
         av1_make_default_subpel_ms_params(
             &raw mut ms_params,
             cpi,
             mb,
             block_size,
-            &baseline_mv,
+            &raw const baseline_mv,
             cost_list.as_mut_ptr(),
         );
-        ms_params.forced_stop = EIGHTH_PEL as i32 as SUBPEL_FORCE_STOP;
+        ms_params.forced_stop = EIGHTH_PEL as SUBPEL_FORCE_STOP;
         ms_params.var_params.subpel_search_type = subpel_search_type;
-        ms_params.mv_cost_params.mv_cost_type = MV_COST_NONE as i32 as MV_COST_TYPE;
+        ms_params.mv_cost_params.mv_cost_type = MV_COST_NONE as MV_COST_TYPE;
         best_mv_stats.err_cost = 0;
-        let subpel_start_mv: MV = get_mv_from_fullmv(&raw mut best_mv.as_fullmv);
+        let subpel_start_mv = get_mv_from_fullmv(&raw mut best_mv.as_fullmv);
         c_assert!(
             av1_is_subpelmv_in_range(&raw mut ms_params.mv_limits, subpel_start_mv) != 0,
             c"av1_is_subpelmv_in_range(&ms_params.mv_limits, subpel_start_mv)",
@@ -656,7 +1051,9 @@ unsafe extern "C-unwind" fn tf_motion_search(
             375,
             c"tf_motion_search"
         );
-        error = ((*cpi).mv_search_params.find_fractional_mv_step)
+        let error = (*cpi)
+            .mv_search_params
+            .find_fractional_mv_step
             .expect("non-null function pointer")(
             &raw mut (*mb).e_mbd,
             &raw mut (*cpi).common,
@@ -666,25 +1063,25 @@ unsafe extern "C-unwind" fn tf_motion_search(
             &raw mut best_mv.as_mv,
             &raw mut distortion,
             &raw mut sse,
-            0 as *mut int_mv,
+            ptr::null_mut(),
         ) as u32;
-        block_mse = error
+        let b_mse = error
             .wrapping_add((mb_pels >> 1) as u32)
             .wrapping_div(mb_pels as u32) as i32;
-        block_mv = best_mv.as_mv;
-        *ref_mv = best_mv.as_mv;
-        *is_dc_diff_large = ((50 as u32).wrapping_mul(error) < sse) as i32;
-        if src_var <= 2 as i64 * distortion as i64 {
+        let b_mv = best_mv.as_mv;
+        *ref_mv = b_mv;
+        *is_dc_diff_large = i32::from(50u32.wrapping_mul(error) < sse);
+        if src_var <= 2 * i64::from(distortion) {
             *is_low_cntras = 1;
         }
         if allow_me_for_sub_blks {
-            let midblock_size: BLOCK_SIZE = av1_ss_size_lookup[block_size as usize][1][1];
-            let midblock_height: i32 = block_size_high[midblock_size as usize] as i32;
-            let midblock_width: i32 = block_size_wide[midblock_size as usize] as i32;
-            let mut midblock_idx: i32 = 0;
-            let mut i: i32 = 0;
+            let midblock_size = av1_ss_size_lookup[block_size as usize][1][1];
+            let midblock_height = i32::from(block_size_high[midblock_size as usize]);
+            let midblock_width = i32::from(block_size_wide[midblock_size as usize]);
+            let mut midblock_idx = 0usize;
+            let mut i = 0i32;
             while i < mb_height {
-                let mut j: i32 = 0;
+                let mut j = 0i32;
                 while j < mb_width {
                     start_mv = get_fullmv_from_mv(ref_mv);
                     subblock_motion_search(
@@ -701,29 +1098,26 @@ unsafe extern "C-unwind" fn tf_motion_search(
                         j,
                         &raw mut full_ms_params,
                         &raw mut ms_params,
-                        &baseline_mv,
+                        &raw const baseline_mv,
                         start_mv,
                         search_site_cfg,
                         search_method,
                         mv_cost_type,
                         step_param,
                         subpel_search_type,
-                        midblock_mvs.as_mut_ptr(),
-                        midblock_mses.as_mut_ptr(),
+                        &mut midblock_mvs,
+                        &mut midblock_mses,
                         &raw mut best_mv_stats,
                         q,
                     );
-                    let subblock_size: BLOCK_SIZE =
-                        av1_ss_size_lookup[midblock_size as usize][1][1];
-                    let subblock_height: i32 = block_size_high[subblock_size as usize] as i32;
-                    let subblock_width: i32 = block_size_wide[subblock_size as usize] as i32;
-                    start_mv = get_fullmv_from_mv(
-                        &raw mut *midblock_mvs.as_mut_ptr().offset(midblock_idx as isize),
-                    );
-                    let mut bidx: i32 = midblock_idx * 4;
-                    let mut bi: i32 = 0;
+                    let subblock_size = av1_ss_size_lookup[midblock_size as usize][1][1];
+                    let subblock_height = i32::from(block_size_high[subblock_size as usize]);
+                    let subblock_width = i32::from(block_size_wide[subblock_size as usize]);
+                    start_mv = get_fullmv_from_mv(&raw const midblock_mvs[midblock_idx]);
+                    let mut bidx = midblock_idx * 4;
+                    let mut bi = 0i32;
                     while bi < midblock_height {
-                        let mut bj: i32 = 0;
+                        let mut bj = 0i32;
                         while bj < midblock_width {
                             subblock_motion_search(
                                 cpi,
@@ -739,7 +1133,7 @@ unsafe extern "C-unwind" fn tf_motion_search(
                                 j + bj,
                                 &raw mut full_ms_params,
                                 &raw mut ms_params,
-                                &baseline_mv,
+                                &raw const baseline_mv,
                                 start_mv,
                                 search_site_cfg,
                                 search_method,
@@ -762,118 +1156,36 @@ unsafe extern "C-unwind" fn tf_motion_search(
                 i += midblock_height;
             }
         }
-    }
+        (b_mse, b_mv)
+    };
+
     (*mb).plane[0].src = ori_src_buf;
     (*mbd).plane[0].pre[0] = ori_pre_buf;
+
     if allow_me_for_sub_blks {
-        tf_determine_block_partition(
+        core::tf_determine_block_partition(
             block_mv,
             block_mse,
-            midblock_mvs.as_mut_ptr(),
-            midblock_mses.as_mut_ptr(),
+            &midblock_mvs,
+            &midblock_mses,
             subblock_mvs,
             subblock_mses,
         );
     } else {
-        let mut i_0: i32 = 0;
-        while i_0 < NUM_16X16 {
-            *subblock_mvs.offset(i_0 as isize) = block_mv;
-            *subblock_mses.offset(i_0 as isize) = block_mse;
-            i_0 += 1;
-        }
+        subblock_mvs.fill(block_mv);
+        subblock_mses.fill(block_mse);
     }
-    let thresh: i32 = if min_frame_size >= 720 { 12 } else { 3 };
-    if block_mse > thresh << (*mbd).bd - 8 {
+
+    let thresh = if min_frame_size >= 720 { 12 } else { 3 };
+    if block_mse > (thresh << ((*mbd).bd - 8)) {
         *ref_mv = kZeroMv;
     }
 }
-unsafe extern "C-unwind" fn tf_determine_block_partition(
-    block_mv: MV,
-    block_mse: i32,
-    midblock_mvs: *const MV,
-    midblock_mses: *const i32,
-    subblock_mvs: *mut MV,
-    subblock_mses: *mut i32,
-) {
-    let mut min_subblock_mse: i32 = i32::MAX;
-    let mut max_subblock_mse: i32 = i32::MIN;
-    let mut sum_subblock_mse: i64 = 0 as i64;
-    let mut i: i32 = 0;
-    let mut idx: i32 = 0;
-    while idx < 4 {
-        min_subblock_mse = i32::MAX;
-        max_subblock_mse = i32::MIN;
-        sum_subblock_mse = 0 as i64;
-        let sub_idx: i32 = idx * 4;
-        i = sub_idx;
-        while i < sub_idx + 4 {
-            sum_subblock_mse += *subblock_mses.offset(i as isize) as i64;
-            min_subblock_mse = if min_subblock_mse < *subblock_mses.offset(i as isize) {
-                min_subblock_mse
-            } else {
-                *subblock_mses.offset(i as isize)
-            };
-            max_subblock_mse = if max_subblock_mse > *subblock_mses.offset(i as isize) {
-                max_subblock_mse
-            } else {
-                *subblock_mses.offset(i as isize)
-            };
-            i += 1;
-        }
-        if (*midblock_mses.offset(idx as isize) * 15) as i64 <= sum_subblock_mse * 4 as i64
-            && max_subblock_mse - min_subblock_mse < 48
-            || (*midblock_mses.offset(idx as isize) * 14) as i64 <= sum_subblock_mse * 4 as i64
-                && max_subblock_mse - min_subblock_mse < 24
-        {
-            i = sub_idx;
-            while i < sub_idx + 4 {
-                *subblock_mvs.offset(i as isize) = *midblock_mvs.offset(idx as isize);
-                *subblock_mses.offset(i as isize) = *midblock_mses.offset(idx as isize);
-                i += 1;
-            }
-        }
-        idx += 1;
-    }
-    min_subblock_mse = i32::MAX;
-    max_subblock_mse = i32::MIN;
-    sum_subblock_mse = 0 as i64;
-    i = 0;
-    while i < NUM_16X16 {
-        sum_subblock_mse += *subblock_mses.offset(i as isize) as i64;
-        min_subblock_mse = if min_subblock_mse < *subblock_mses.offset(i as isize) {
-            min_subblock_mse
-        } else {
-            *subblock_mses.offset(i as isize)
-        };
-        max_subblock_mse = if max_subblock_mse > *subblock_mses.offset(i as isize) {
-            max_subblock_mse
-        } else {
-            *subblock_mses.offset(i as isize)
-        };
-        i += 1;
-    }
-    if (block_mse * 15) as i64 <= sum_subblock_mse
-        && (((max_subblock_mse - min_subblock_mse) * 16) as i64) < sum_subblock_mse * 3 as i64
-        || (block_mse * 14) as i64 <= sum_subblock_mse
-            && (((max_subblock_mse - min_subblock_mse) * 8) as i64) < sum_subblock_mse
-    {
-        i = 0;
-        while i < NUM_16X16 {
-            *subblock_mvs.offset(i as isize) = block_mv;
-            *subblock_mses.offset(i as isize) = block_mse;
-            i += 1;
-        }
-    }
-}
-#[inline]
-unsafe extern "C-unwind" fn is_frame_high_bitdepth(frame: *const YV12_BUFFER_CONFIG) -> i32 {
-    return if (*frame).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
-        1
-    } else {
-        0
-    };
-}
-unsafe extern "C-unwind" fn tf_build_predictor(
+
+// SAFETY: caller guarantees `ref_frame`, `mbd`, `scale`, `subblock_mvs` (16 entries),
+// and `pred` (sized for all planes of `block_size`, `CONVERT_TO_BYTEPTR`-encoded
+// for HBD) are valid for the worker thread.
+unsafe fn tf_build_predictor(
     ref_frame: *const YV12_BUFFER_CONFIG,
     mbd: *const MACROBLOCKD,
     block_size: BLOCK_SIZE,
@@ -881,116 +1193,51 @@ unsafe extern "C-unwind" fn tf_build_predictor(
     mb_col: i32,
     num_planes: i32,
     scale: *const scale_factors,
-    subblock_mvs: *const MV,
+    subblock_mvs: &[MV; 16],
     pred: *mut u8,
 ) {
-    let mb_height: i32 = block_size_high[block_size as usize] as i32;
-    let mb_width: i32 = block_size_wide[block_size as usize] as i32;
-    let mb_y: i32 = mb_height * mb_row;
-    let mb_x: i32 = mb_width * mb_col;
-    let bit_depth: i32 = (*mbd).bd;
-    let is_intrabc: i32 = 0;
-    let is_high_bitdepth: i32 = is_frame_high_bitdepth(ref_frame) as i32;
-    let interp_filters: int_interpfilters =
-        av1_broadcast_interp_filter(MULTITAP_SHARP2) as int_interpfilters;
-    let mut plane_offset: i32 = 0;
-    let mut plane: i32 = 0;
-    while plane < num_planes {
-        let subsampling_y: i32 = (*mbd).plane[plane as usize].subsampling_y;
-        let subsampling_x: i32 = (*mbd).plane[plane as usize].subsampling_x;
-        let plane_h: i32 = mb_height >> subsampling_y;
-        let plane_w: i32 = mb_width >> subsampling_x;
-        let plane_y: i32 = mb_y >> subsampling_y;
-        let plane_x: i32 = mb_x >> subsampling_x;
-        let h32: i32 = plane_h >> 1;
-        let w32: i32 = plane_w >> 1;
-        let h16: i32 = plane_h >> 2;
-        let w16: i32 = plane_w >> 2;
-        let is_y_plane: i32 = (plane == 0) as i32;
-        let ref_buf: buf_2d = {
-            let init = buf_2d {
-                buf: 0 as *mut u8,
-                buf0: (*ref_frame).c2rust_unnamed_4.buffers[plane as usize],
-                width: (*ref_frame).c2rust_unnamed.widths
-                    [(if is_y_plane != 0 { 0 } else { 1 }) as usize],
-                height: (*ref_frame).c2rust_unnamed_0.heights
-                    [(if is_y_plane != 0 { 0 } else { 1 }) as usize],
-                stride: (*ref_frame).c2rust_unnamed_3.strides
-                    [(if is_y_plane != 0 { 0 } else { 1 }) as usize],
-            };
-            init
+    let mb_height = i32::from(block_size_high[block_size as usize]);
+    let mb_width = i32::from(block_size_wide[block_size as usize]);
+    let mb_y = mb_height * mb_row;
+    let mb_x = mb_width * mb_col;
+    let bit_depth = (*mbd).bd;
+    let is_high_bitdepth = i32::from(((*ref_frame).flags & YV12_FLAG_HIGHBITDEPTH) != 0);
+    let interp_filters = av1_broadcast_interp_filter(MULTITAP_SHARP2);
+    let mut plane_offset = 0i32;
+
+    for plane in 0..num_planes {
+        let subsampling_y = (*mbd).plane[plane as usize].subsampling_y;
+        let subsampling_x = (*mbd).plane[plane as usize].subsampling_x;
+        let plane_h = mb_height >> subsampling_y;
+        let plane_w = mb_width >> subsampling_x;
+        let plane_y = mb_y >> subsampling_y;
+        let plane_x = mb_x >> subsampling_x;
+        let h32 = plane_h >> 1;
+        let w32 = plane_w >> 1;
+        let h16 = plane_h >> 2;
+        let w16 = plane_w >> 2;
+        let dim_idx = usize::from(plane != 0);
+        let ref_buf = buf_2d {
+            buf: ptr::null_mut(),
+            buf0: (*ref_frame).c2rust_unnamed_4.buffers[plane as usize],
+            width: (*ref_frame).c2rust_unnamed.widths[dim_idx],
+            height: (*ref_frame).c2rust_unnamed_0.heights[dim_idx],
+            stride: (*ref_frame).c2rust_unnamed_3.strides[dim_idx],
         };
-        let sub_y: [i32; 4] = [0, 0, h32, h32];
-        let sub_x: [i32; 4] = [0, w32, 0, w32];
-        let mut idx: i32 = 0;
-        while idx < 4 {
-            let mut subblock_idx: i32 = idx * 4;
-            let mut i: i32 = 0;
+        let sub_y = [0, 0, h32, h32];
+        let sub_x = [0, w32, 0, w32];
+
+        for idx in 0..4usize {
+            let mut subblock_idx = idx * 4;
+            let mut i = 0i32;
             while i < h32 {
-                let mut j: i32 = 0;
+                let mut j = 0i32;
                 while j < w32 {
-                    let fresh7 = subblock_idx;
-                    subblock_idx = subblock_idx + 1;
-                    let mv: MV = *subblock_mvs.offset(fresh7 as isize);
-                    c_assert!(mv.row as i32 >= -32768
-                            && mv.row as i32 <= 32767
-                            && mv.col as i32 >= -32768
-                            && mv.col as i32 <= 32767, c"mv.row >= INT16_MIN && mv.row <= INT16_MAX && mv.col >= INT16_MIN && mv.col <= INT16_MAX", c"upstream/aom/av1/encoder/temporal_filter.c", 612, c"tf_build_predictor");
-                    let y: i32 = plane_y + sub_y[idx as usize] + i;
-                    let x: i32 = plane_x + sub_x[idx as usize] + j;
-                    let mut inter_pred_params: InterPredParams = InterPredParams {
-                        mode: TRANSLATION_PRED,
-                        comp_mode: UNIFORM_SINGLE,
-                        warp_params: WarpedMotionParams {
-                            wmmat: [0; 6],
-                            alpha: 0,
-                            beta: 0,
-                            gamma: 0,
-                            delta: 0,
-                            wmtype: 0,
-                            invalid: 0,
-                        },
-                        conv_params: ConvolveParams {
-                            do_average: 0,
-                            dst: 0 as *mut CONV_BUF_TYPE,
-                            dst_stride: 0,
-                            round_0: 0,
-                            round_1: 0,
-                            plane: 0,
-                            is_compound: 0,
-                            use_dist_wtd_comp_avg: 0,
-                            fwd_offset: 0,
-                            bck_offset: 0,
-                        },
-                        interp_filter_params: [0 as *const InterpFilterParams; 2],
-                        block_width: 0,
-                        block_height: 0,
-                        pix_row: 0,
-                        pix_col: 0,
-                        ref_frame_buf: buf_2d {
-                            buf: 0 as *mut u8,
-                            buf0: 0 as *mut u8,
-                            width: 0,
-                            height: 0,
-                            stride: 0,
-                        },
-                        subsampling_x: 0,
-                        subsampling_y: 0,
-                        scale_factors: 0 as *const scale_factors,
-                        bit_depth: 0,
-                        use_hbd_buf: 0,
-                        mask_comp: INTERINTER_COMPOUND_DATA {
-                            seg_mask: 0 as *mut u8,
-                            wedge_index: 0,
-                            wedge_sign: 0,
-                            mask_type: 0,
-                            type_0: 0,
-                        },
-                        sb_type: BLOCK_4X4,
-                        is_intrabc: 0,
-                        top: 0,
-                        left: 0,
-                    };
+                    let mv = subblock_mvs[subblock_idx];
+                    subblock_idx += 1;
+                    let y = plane_y + sub_y[idx] + i;
+                    let x = plane_x + sub_x[idx] + j;
+                    let mut inter_pred_params: InterPredParams = ::core::mem::zeroed();
                     av1_init_inter_params(
                         &raw mut inter_pred_params,
                         w16,
@@ -1001,34 +1248,33 @@ unsafe extern "C-unwind" fn tf_build_predictor(
                         subsampling_y,
                         bit_depth,
                         is_high_bitdepth,
-                        is_intrabc,
+                        0,
                         scale,
-                        &ref_buf,
+                        &raw const ref_buf,
                         interp_filters,
                     );
                     inter_pred_params.conv_params = get_conv_params(0, plane, bit_depth);
                     av1_enc_build_one_inter_predictor(
-                        &raw mut *pred.offset(
-                            (plane_offset
-                                + (*sub_y.as_ptr().offset(idx as isize) + i) * plane_w
-                                + *sub_x.as_ptr().offset(idx as isize)
-                                + j) as isize,
+                        pred.offset(
+                            (plane_offset + (sub_y[idx] + i) * plane_w + sub_x[idx] + j) as isize,
                         ),
                         plane_w,
-                        &mv,
+                        &raw const mv,
                         &raw mut inter_pred_params,
                     );
                     j += w16;
                 }
                 i += h16;
             }
-            idx += 1;
         }
         plane_offset += plane_h * plane_w;
-        plane += 1;
     }
 }
-unsafe extern "C-unwind" fn tf_apply_temporal_filter_self(
+
+// SAFETY: caller guarantees `ref_frame`, `mbd`, `accum`, and `count` are valid
+// for the worker's block (`accum`/`count` initialized and sized for all planes
+// of `block_size`).
+unsafe fn tf_apply_temporal_filter_self(
     ref_frame: *const YV12_BUFFER_CONFIG,
     mbd: *const MACROBLOCKD,
     block_size: BLOCK_SIZE,
@@ -1038,126 +1284,57 @@ unsafe extern "C-unwind" fn tf_apply_temporal_filter_self(
     accum: *mut u32,
     count: *mut u16,
 ) {
-    let mb_height: i32 = block_size_high[block_size as usize] as i32;
-    let mb_width: i32 = block_size_wide[block_size as usize] as i32;
-    let is_high_bitdepth: i32 = is_cur_buf_hbd(mbd) as i32;
-    let mut plane_offset: i32 = 0;
-    let mut plane: i32 = 0;
-    while plane < num_planes {
-        let subsampling_y: i32 = (*mbd).plane[plane as usize].subsampling_y;
-        let subsampling_x: i32 = (*mbd).plane[plane as usize].subsampling_x;
-        let h: i32 = mb_height >> subsampling_y;
-        let w: i32 = mb_width >> subsampling_x;
-        let frame_stride: i32 = (*ref_frame).c2rust_unnamed_3.strides
-            [(if plane == AOM_PLANE_Y { 0 } else { 1 }) as usize];
-        let buf8: *const u8 = (*ref_frame).c2rust_unnamed_4.buffers[plane as usize];
-        let buf16: *const u16 = ((buf8 as usize) << 1) as *mut u16;
-        let frame_offset: i32 = mb_row * h * frame_stride + mb_col * w;
-        let mut pred_idx: i32 = 0;
-        let mut pixel_idx: i32 = 0;
-        let mut i: i32 = 0;
-        while i < h {
-            let mut j: i32 = 0;
-            while j < w {
-                let idx: i32 = plane_offset + pred_idx;
-                let pred_value: i32 = if is_high_bitdepth != 0 {
-                    *buf16.offset((frame_offset + pixel_idx) as isize) as i32
-                } else {
-                    *buf8.offset((frame_offset + pixel_idx) as isize) as i32
-                };
-                let fresh8 = &raw mut *accum.offset(idx as isize);
-                *fresh8 = (*fresh8).wrapping_add((TF_WEIGHT_SCALE * pred_value) as u32);
-                let fresh9 = &raw mut *count.offset(idx as isize);
-                *fresh9 = (*fresh9 as i32 + TF_WEIGHT_SCALE) as u16;
-                pred_idx += 1;
-                pixel_idx += 1;
-                j += 1;
-            }
-            pixel_idx += frame_stride - w;
-            i += 1;
+    let mb_height = i32::from(block_size_high[block_size as usize]);
+    let mb_width = i32::from(block_size_wide[block_size as usize]);
+    let is_high_bitdepth = is_cur_buf_hbd(mbd) != 0;
+    let mut plane_offset = 0usize;
+
+    for plane in 0..num_planes as usize {
+        let subsampling_y = (*mbd).plane[plane].subsampling_y;
+        let subsampling_x = (*mbd).plane[plane].subsampling_x;
+        let h = (mb_height >> subsampling_y) as usize;
+        let w = (mb_width >> subsampling_x) as usize;
+        let frame_stride = (*ref_frame).c2rust_unnamed_3.strides
+            [usize::from(plane != AOM_PLANE_Y as usize)] as usize;
+        let frame_offset = (mb_row as usize) * h * frame_stride + (mb_col as usize) * w;
+        let buf_len = (h - 1) * frame_stride + w;
+        let plane_pels = h * w;
+        let acc_slice = ::core::slice::from_raw_parts_mut(accum.add(plane_offset), plane_pels);
+        let cnt_slice = ::core::slice::from_raw_parts_mut(count.add(plane_offset), plane_pels);
+        let buf8 = (*ref_frame).c2rust_unnamed_4.buffers[plane];
+
+        if is_high_bitdepth {
+            let ref16 = ::core::slice::from_raw_parts(
+                (CONVERT_TO_SHORTPTR(buf8) as *const u16).add(frame_offset),
+                buf_len,
+            );
+            core::apply_temporal_filter_self_plane_u16(
+                ref16,
+                frame_stride,
+                h,
+                w,
+                acc_slice,
+                cnt_slice,
+            );
+        } else {
+            let ref8 = ::core::slice::from_raw_parts(buf8.add(frame_offset), buf_len);
+            core::apply_temporal_filter_self_plane_u8(
+                ref8,
+                frame_stride,
+                h,
+                w,
+                acc_slice,
+                cnt_slice,
+            );
         }
-        plane_offset += h * w;
-        plane += 1;
+        plane_offset += plane_pels;
     }
 }
-#[inline]
-unsafe extern "C-unwind" fn compute_square_diff(
-    ref_0: *const u8,
-    ref_offset: i32,
-    ref_stride: i32,
-    tgt: *const u8,
-    tgt_offset: i32,
-    tgt_stride: i32,
-    height: i32,
-    width: i32,
-    is_high_bitdepth: i32,
-    square_diff: *mut u32,
-) {
-    let ref16: *const u16 = ((ref_0 as usize) << 1) as *mut u16;
-    let tgt16: *const u16 = ((tgt as usize) << 1) as *mut u16;
-    let mut ref_idx: i32 = 0;
-    let mut tgt_idx: i32 = 0;
-    let mut idx: i32 = 0;
-    let mut i: i32 = 0;
-    while i < height {
-        let mut j: i32 = 0;
-        while j < width {
-            let ref_value: u16 = (if is_high_bitdepth != 0 {
-                *ref16.offset((ref_offset + ref_idx) as isize) as i32
-            } else {
-                *ref_0.offset((ref_offset + ref_idx) as isize) as i32
-            }) as u16;
-            let tgt_value: u16 = (if is_high_bitdepth != 0 {
-                *tgt16.offset((tgt_offset + tgt_idx) as isize) as i32
-            } else {
-                *tgt.offset((tgt_offset + tgt_idx) as isize) as i32
-            }) as u16;
-            let diff: u32 = (if ref_value as i32 > tgt_value as i32 {
-                ref_value as i32 - tgt_value as i32
-            } else {
-                tgt_value as i32 - ref_value as i32
-            }) as u32;
-            *square_diff.offset(idx as isize) = diff.wrapping_mul(diff);
-            ref_idx += 1;
-            tgt_idx += 1;
-            idx += 1;
-            j += 1;
-        }
-        ref_idx += ref_stride - width;
-        tgt_idx += tgt_stride - width;
-        i += 1;
-    }
-}
-unsafe extern "C-unwind" fn compute_luma_sq_error_sum(
-    square_diff: *mut u32,
-    luma_sse_sum: *mut u32,
-    block_height: i32,
-    block_width: i32,
-    ss_x_shift: i32,
-    ss_y_shift: i32,
-) {
-    let mut i: i32 = 0;
-    while i < block_height {
-        let mut j: i32 = 0;
-        while j < block_width {
-            let mut ii: i32 = 0;
-            while ii < 1 << ss_y_shift {
-                let mut jj: i32 = 0;
-                while jj < 1 << ss_x_shift {
-                    let yy: i32 = (i << ss_y_shift) + ii;
-                    let xx: i32 = (j << ss_x_shift) + jj;
-                    let ww: i32 = block_width << ss_x_shift;
-                    let fresh2 = &raw mut *luma_sse_sum.offset((i * block_width + j) as isize);
-                    *fresh2 = (*fresh2).wrapping_add(*square_diff.offset((yy * ww + xx) as isize));
-                    jj += 1;
-                }
-                ii += 1;
-            }
-            j += 1;
-        }
-        i += 1;
-    }
-}
+
+// SAFETY: caller guarantees `frame_to_filter`, `mbd`, `noise_levels` (`num_planes`
+// entries), `subblock_mvs` (16), `subblock_mses` (16), `pred` (initialized for
+// all planes, `CONVERT_TO_BYTEPTR`-encoded for HBD), `accum`, and `count` are
+// valid for the current block.
 pub unsafe extern "C-unwind" fn av1_apply_temporal_filter_c(
     frame_to_filter: *const YV12_BUFFER_CONFIG,
     mbd: *const MACROBLOCKD,
@@ -1175,235 +1352,158 @@ pub unsafe extern "C-unwind" fn av1_apply_temporal_filter_c(
     accum: *mut u32,
     count: *mut u16,
 ) {
-    let mb_height: i32 = block_size_high[block_size as usize] as i32;
-    let mb_width: i32 = block_size_wide[block_size as usize] as i32;
-    let mb_pels: i32 = mb_height * mb_width;
-    let is_high_bitdepth: i32 = is_frame_high_bitdepth(frame_to_filter) as i32;
-    let pred16: *const u16 = ((pred as usize) << 1) as *mut u16;
-    let frame_height: i32 = (*frame_to_filter)
+    let mb_height = i32::from(block_size_high[block_size as usize]);
+    let mb_width = i32::from(block_size_wide[block_size as usize]);
+    let mb_pels = (mb_height * mb_width) as usize;
+    let is_high_bitdepth = ((*frame_to_filter).flags & YV12_FLAG_HIGHBITDEPTH) != 0;
+    let pred16 = if is_high_bitdepth {
+        CONVERT_TO_SHORTPTR(pred) as *const u16
+    } else {
+        ptr::null()
+    };
+    let frame_height = (*frame_to_filter)
         .c2rust_unnamed_2
         .c2rust_unnamed
         .y_crop_height;
-    let frame_width: i32 = (*frame_to_filter)
+    let frame_width = (*frame_to_filter)
         .c2rust_unnamed_1
         .c2rust_unnamed
         .y_crop_width;
-    let min_frame_size: i32 = if frame_height < frame_width {
-        frame_height
-    } else {
-        frame_width
-    };
-    let inv_factor: f64 =
-        1.0f64 / ((TF_WINDOW_BLOCK_BALANCE_WEIGHT + 1) * TF_SEARCH_ERROR_NORM_WEIGHT) as f64;
-    let weight_factor: f64 = TF_WINDOW_BLOCK_BALANCE_WEIGHT as f64 * inv_factor;
-    let mut decay_factor: [f64; 3] = [0 as f64, 0., 0.];
-    let mut q_decay: f64 = pow(q_factor as f64 / TF_Q_DECAY_THRESHOLD as f64, 2 as f64);
-    q_decay = if q_decay < 1e-5f64 {
-        1e-5f64
-    } else if q_decay > 1 as f64 {
-        1 as f64
-    } else {
-        q_decay
-    };
-    if q_factor >= TF_QINDEX_CUTOFF {
-        q_decay = 0.5f64 * pow(q_factor as f64 / 64 as f64, 2 as f64);
-    }
-    let mut s_decay: f64 = pow(
-        filter_strength as f64 / TF_STRENGTH_THRESHOLD as f64,
-        2 as f64,
-    );
-    s_decay = if s_decay < 1e-5f64 {
-        1e-5f64
-    } else if s_decay > 1 as f64 {
-        1 as f64
-    } else {
-        s_decay
-    };
-    let mut plane: i32 = 0;
-    while plane < num_planes {
-        let n_decay: f64 =
-            0.5f64 + log(2 as f64 * *noise_levels.offset(plane as isize) + 5.0f64) as f64;
-        decay_factor[plane as usize] = 1 as f64 / (n_decay * q_decay * s_decay);
-        plane += 1;
-    }
-    let mut d_factor: [f64; 16] = [
-        0 as f64, 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
-    ];
-    let mut subblock_idx: i32 = 0;
-    while subblock_idx < NUM_16X16 {
-        let mv: MV = *subblock_mvs.offset(subblock_idx as isize);
-        let distance: f64 =
-            sqrt(pow(mv.row as f64, 2 as f64) + pow(mv.col as f64, 2 as f64)) as f64;
-        let mut distance_threshold: f64 = min_frame_size as f64 * TF_SEARCH_DISTANCE_THRESHOLD;
-        distance_threshold = if distance_threshold > 1 as f64 {
-            distance_threshold
-        } else {
-            1 as f64
-        };
-        d_factor[subblock_idx as usize] = distance / distance_threshold;
-        d_factor[subblock_idx as usize] = if d_factor[subblock_idx as usize] > 1 as f64 {
-            d_factor[subblock_idx as usize]
-        } else {
-            1 as f64
-        };
-        subblock_idx += 1;
-    }
-    let square_diff: *mut u32 = aom_memalign(
-        16 as usize,
-        (mb_pels as usize).wrapping_mul(::core::mem::size_of::<u32>() as usize),
-    ) as *mut u32;
-    if square_diff.is_null() {
+    let min_frame_size = frame_height.min(frame_width);
+    let num_planes_u = num_planes as usize;
+
+    let noise_slice = ::core::slice::from_raw_parts(noise_levels, num_planes_u);
+    let decay_factor =
+        core::compute_decay_factors(num_planes_u, noise_slice, q_factor, filter_strength);
+    let mvs_arr = &*subblock_mvs.cast::<[MV; 16]>();
+    let mses_arr = &*subblock_mses.cast::<[i32; 16]>();
+    let d_factor = core::compute_d_factors(mvs_arr, min_frame_size);
+
+    let square_diff_ptr =
+        aom_memalign(16, mb_pels.wrapping_mul(::core::mem::size_of::<u32>())) as *mut u32;
+    if square_diff_ptr.is_null() {
         aom_internal_error(
-            (*mbd).error_info as *mut aom_internal_error_info,
+            (*mbd).error_info,
             AOM_CODEC_MEM_ERROR,
-            b"Error allocating temporal filter data\0" as *const u8 as *const core::ffi::c_char,
+            b"Error allocating temporal filter data\0"
+                .as_ptr()
+                .cast::<::core::ffi::c_char>(),
         );
     }
-    memset(
-        square_diff as *mut core::ffi::c_void,
-        0,
-        (mb_pels as usize).wrapping_mul(::core::mem::size_of::<u32>() as usize),
-    );
-    let luma_sse_sum: *mut u32 = aom_memalign(
-        32 as usize,
-        (mb_pels as usize).wrapping_mul(::core::mem::size_of::<u32>() as usize),
-    ) as *mut u32;
-    if luma_sse_sum.is_null() {
-        aom_free(square_diff as *mut core::ffi::c_void);
+    square_diff_ptr.write_bytes(0, mb_pels);
+
+    let luma_sse_sum_ptr =
+        aom_memalign(32, mb_pels.wrapping_mul(::core::mem::size_of::<u32>())) as *mut u32;
+    if luma_sse_sum_ptr.is_null() {
+        aom_free(square_diff_ptr.cast::<c_void>());
         aom_internal_error(
-            (*mbd).error_info as *mut aom_internal_error_info,
+            (*mbd).error_info,
             AOM_CODEC_MEM_ERROR,
-            b"Error allocating temporal filter data\0" as *const u8 as *const core::ffi::c_char,
+            b"Error allocating temporal filter data\0"
+                .as_ptr()
+                .cast::<::core::ffi::c_char>(),
         );
     }
-    memset(
-        luma_sse_sum as *mut core::ffi::c_void,
-        0,
-        (mb_pels as usize).wrapping_mul(::core::mem::size_of::<u32>() as usize),
-    );
+    luma_sse_sum_ptr.write_bytes(0, mb_pels);
+
+    let square_diff = ::core::slice::from_raw_parts_mut(square_diff_ptr, mb_pels);
+    let luma_sse_sum = ::core::slice::from_raw_parts_mut(luma_sse_sum_ptr, mb_pels);
     c_assert!(
-        5 % 2 == 1,
+        TF_WINDOW_LENGTH % 2 == 1,
         c"TF_WINDOW_LENGTH % 2 == 1",
         c"upstream/aom/av1/encoder/temporal_filter.c",
         877,
         c"av1_apply_temporal_filter_c"
     );
-    let half_window: i32 = TF_WINDOW_LENGTH >> 1;
-    let mut plane_offset: i32 = 0;
-    let mut plane_0: i32 = 0;
-    while plane_0 < num_planes {
-        let subsampling_y: i32 = (*mbd).plane[plane_0 as usize].subsampling_y;
-        let subsampling_x: i32 = (*mbd).plane[plane_0 as usize].subsampling_x;
-        let h: i32 = mb_height >> subsampling_y;
-        let w: i32 = mb_width >> subsampling_x;
-        let frame_stride: i32 = (*frame_to_filter).c2rust_unnamed_3.strides
-            [(if plane_0 == AOM_PLANE_Y { 0 } else { 1 }) as usize];
-        let frame_offset: i32 = mb_row * h * frame_stride + mb_col * w;
-        let ref_0: *const u8 = (*frame_to_filter).c2rust_unnamed_4.buffers[plane_0 as usize];
-        let ss_y_shift: i32 = subsampling_y - (*mbd).plane[AOM_PLANE_Y as usize].subsampling_y;
-        let ss_x_shift: i32 = subsampling_x - (*mbd).plane[AOM_PLANE_Y as usize].subsampling_x;
-        let num_ref_pixels: i32 = TF_WINDOW_LENGTH * TF_WINDOW_LENGTH
-            + (if plane_0 != 0 {
-                1 << ss_x_shift + ss_y_shift
+
+    let mut plane_offset = 0usize;
+    for plane in 0..num_planes_u {
+        let subsampling_y = (*mbd).plane[plane].subsampling_y;
+        let subsampling_x = (*mbd).plane[plane].subsampling_x;
+        let h = (mb_height >> subsampling_y) as usize;
+        let w = (mb_width >> subsampling_x) as usize;
+        let frame_stride = (*frame_to_filter).c2rust_unnamed_3.strides
+            [usize::from(plane != AOM_PLANE_Y as usize)] as usize;
+        let frame_offset = (mb_row as usize) * h * frame_stride + (mb_col as usize) * w;
+        let ref_base = (*frame_to_filter).c2rust_unnamed_4.buffers[plane];
+        let ss_y_shift =
+            (subsampling_y - (*mbd).plane[AOM_PLANE_Y as usize].subsampling_y) as usize;
+        let ss_x_shift =
+            (subsampling_x - (*mbd).plane[AOM_PLANE_Y as usize].subsampling_x) as usize;
+        let num_ref_pixels = TF_WINDOW_LENGTH * TF_WINDOW_LENGTH
+            + if plane != 0 {
+                1i32 << (ss_x_shift + ss_y_shift)
             } else {
                 0
-            });
-        let inv_num_ref_pixels: f64 = 1.0f64 / num_ref_pixels as f64;
-        if plane_0 == AOM_PLANE_U {
-            compute_luma_sq_error_sum(square_diff, luma_sse_sum, h, w, ss_x_shift, ss_y_shift);
+            };
+        let inv_num_ref_pixels = 1.0 / (num_ref_pixels as f64);
+
+        if plane == AOM_PLANE_U as usize {
+            core::compute_luma_sq_error_sum(
+                square_diff,
+                luma_sse_sum,
+                h,
+                w,
+                ss_x_shift,
+                ss_y_shift,
+            );
         }
-        compute_square_diff(
-            ref_0,
-            frame_offset,
-            frame_stride,
-            pred,
-            plane_offset,
-            w,
-            h,
-            w,
-            is_high_bitdepth,
-            square_diff,
-        );
-        let mut pred_idx: i32 = 0;
-        let mut i: i32 = 0;
-        while i < h {
-            let mut j: i32 = 0;
-            while j < w {
-                let mut sum_square_diff: u64 = 0 as u64;
-                let mut wi: i32 = -half_window;
-                while wi <= half_window {
-                    let mut wj: i32 = -half_window;
-                    while wj <= half_window {
-                        let y: i32 = if i + wi < 0 {
-                            0
-                        } else if i + wi > h - 1 {
-                            h - 1
-                        } else {
-                            i + wi
-                        };
-                        let x: i32 = if j + wj < 0 {
-                            0
-                        } else if j + wj > w - 1 {
-                            w - 1
-                        } else {
-                            j + wj
-                        };
-                        sum_square_diff = sum_square_diff
-                            .wrapping_add(*square_diff.offset((y * w + x) as isize) as u64);
-                        wj += 1;
-                    }
-                    wi += 1;
-                }
-                sum_square_diff =
-                    sum_square_diff.wrapping_add(*luma_sse_sum.offset((i * w + j) as isize) as u64);
-                if (*mbd).bd > 8 {
-                    sum_square_diff >>= ((*mbd).bd - 8) * 2;
-                }
-                let window_error: f64 = sum_square_diff as f64 * inv_num_ref_pixels;
-                let y32: i32 = i / (h / 2);
-                let x32: i32 = j / (w / 2);
-                let y16: i32 = i % (h / 2) / (h / 4);
-                let x16: i32 = j % (w / 2) / (w / 4);
-                let subblock_idx_0: i32 = (y32 * 2 + x32) * 4 + (y16 * 2 + x16);
-                let block_error: f64 = *subblock_mses.offset(subblock_idx_0 as isize) as f64;
-                let combined_error: f64 = weight_factor * window_error + block_error * inv_factor;
-                let mut scaled_error: f64 = combined_error
-                    * d_factor[subblock_idx_0 as usize]
-                    * decay_factor[plane_0 as usize];
-                scaled_error = if scaled_error < 7 as f64 {
-                    scaled_error
-                } else {
-                    7 as f64
-                };
-                let mut weight: i32 = 0;
-                if tf_wgt_calc_lvl == 0 {
-                    weight = (exp(-scaled_error) * TF_WEIGHT_SCALE as f64) as i32;
-                } else {
-                    let fweight: f32 =
-                        approx_exp(-scaled_error as f32) as f32 * TF_WEIGHT_SCALE as f32;
-                    weight = iroundpf(fweight);
-                }
-                let idx: i32 = plane_offset + pred_idx;
-                let pred_value: i32 = if is_high_bitdepth != 0 {
-                    *pred16.offset(idx as isize) as i32
-                } else {
-                    *pred.offset(idx as isize) as i32
-                };
-                let fresh0 = &raw mut *accum.offset(idx as isize);
-                *fresh0 = (*fresh0).wrapping_add((weight * pred_value) as u32);
-                let fresh1 = &raw mut *count.offset(idx as isize);
-                *fresh1 = (*fresh1 as i32 + weight) as u16;
-                pred_idx += 1;
-                j += 1;
-            }
-            i += 1;
+
+        let plane_pels = h * w;
+        let ref_len = (h - 1) * frame_stride + w;
+        let acc_slice = ::core::slice::from_raw_parts_mut(accum.add(plane_offset), plane_pels);
+        let cnt_slice = ::core::slice::from_raw_parts_mut(count.add(plane_offset), plane_pels);
+
+        if is_high_bitdepth {
+            let ref16 = ::core::slice::from_raw_parts(
+                (CONVERT_TO_SHORTPTR(ref_base) as *const u16).add(frame_offset),
+                ref_len,
+            );
+            let pred_slice = ::core::slice::from_raw_parts(pred16.add(plane_offset), plane_pels);
+            core::compute_square_diff_u16(ref16, frame_stride, pred_slice, h, w, square_diff);
+            core::accumulate_temporal_filter_plane(
+                h,
+                w,
+                (*mbd).bd,
+                inv_num_ref_pixels,
+                decay_factor[plane],
+                tf_wgt_calc_lvl,
+                &d_factor,
+                mses_arr,
+                square_diff,
+                luma_sse_sum,
+                acc_slice,
+                cnt_slice,
+                |idx| i32::from(pred_slice[idx]),
+            );
+        } else {
+            let ref8 = ::core::slice::from_raw_parts(ref_base.add(frame_offset), ref_len);
+            let pred_slice = ::core::slice::from_raw_parts(pred.add(plane_offset), plane_pels);
+            core::compute_square_diff_u8(ref8, frame_stride, pred_slice, h, w, square_diff);
+            core::accumulate_temporal_filter_plane(
+                h,
+                w,
+                (*mbd).bd,
+                inv_num_ref_pixels,
+                decay_factor[plane],
+                tf_wgt_calc_lvl,
+                &d_factor,
+                mses_arr,
+                square_diff,
+                luma_sse_sum,
+                acc_slice,
+                cnt_slice,
+                |idx| i32::from(pred_slice[idx]),
+            );
         }
-        plane_offset += h * w;
-        plane_0 += 1;
+        plane_offset += plane_pels;
     }
-    aom_free(square_diff as *mut core::ffi::c_void);
-    aom_free(luma_sse_sum as *mut core::ffi::c_void);
+
+    aom_free(square_diff_ptr.cast::<c_void>());
+    aom_free(luma_sse_sum_ptr.cast::<c_void>());
 }
+
+// SAFETY: same preconditions as `av1_apply_temporal_filter_c`.
 pub unsafe extern "C-unwind" fn av1_highbd_apply_temporal_filter_c(
     frame_to_filter: *const YV12_BUFFER_CONFIG,
     mbd: *const MACROBLOCKD,
@@ -1439,7 +1539,12 @@ pub unsafe extern "C-unwind" fn av1_highbd_apply_temporal_filter_c(
         count,
     );
 }
-unsafe extern "C-unwind" fn tf_normalize_filtered_frame(
+
+// SAFETY: may run concurrently across disjoint `mb_row`s on shared
+// `result_buffer`. Slices strictly each row segment `(mb_row * plane_h + i,
+// mb_col * plane_w .. + plane_w)` as `&mut [MaybeUninit<_>]` so concurrent rows
+// never overlap and uninitialized output frame storage is sound under Miri.
+unsafe fn tf_normalize_filtered_frame(
     mbd: *const MACROBLOCKD,
     block_size: BLOCK_SIZE,
     mb_row: i32,
@@ -1449,321 +1554,228 @@ unsafe extern "C-unwind" fn tf_normalize_filtered_frame(
     count: *const u16,
     result_buffer: *mut YV12_BUFFER_CONFIG,
 ) {
-    let mb_height: i32 = block_size_high[block_size as usize] as i32;
-    let mb_width: i32 = block_size_wide[block_size as usize] as i32;
-    let is_high_bitdepth: i32 = is_frame_high_bitdepth(result_buffer) as i32;
-    let mut plane_offset: i32 = 0;
-    let mut plane: i32 = 0;
-    while plane < num_planes {
-        let plane_h: i32 = mb_height >> (*mbd).plane[plane as usize].subsampling_y;
-        let plane_w: i32 = mb_width >> (*mbd).plane[plane as usize].subsampling_x;
-        let frame_stride: i32 =
-            (*result_buffer).c2rust_unnamed_3.strides[(if plane == 0 { 0 } else { 1 }) as usize];
-        let frame_offset: i32 = mb_row * plane_h * frame_stride + mb_col * plane_w;
-        let buf: *mut u8 = (*result_buffer).c2rust_unnamed_4.buffers[plane as usize];
-        let buf16: *mut u16 = ((buf as usize) << 1) as *mut u16;
-        let mut plane_idx: i32 = 0;
-        let mut frame_idx: i32 = frame_offset;
-        let mut i: i32 = 0;
-        while i < plane_h {
-            let mut j: i32 = 0;
-            while j < plane_w {
-                let idx: i32 = plane_idx + plane_offset;
-                let rounding: u16 = (*count.offset(idx as isize) as i32 >> 1) as u16;
-                if is_high_bitdepth != 0 {
-                    *buf16.offset(frame_idx as isize) = (if (*count.offset(idx as isize) as i32)
-                        < OD_DIVU_DMAX
-                    {
-                        ((OD_DIVU_SMALL_CONSTS[(*count.offset(idx as isize) as i32 - 1) as usize][0]
-                            as u64)
-                            .wrapping_mul(
-                                (*accum.offset(idx as isize)).wrapping_add(rounding as u32) as u64,
-                            )
-                            .wrapping_add(
-                                OD_DIVU_SMALL_CONSTS
-                                    [(*count.offset(idx as isize) as i32 - 1) as usize][1]
-                                    as u64,
-                            ) >> 32) as u32
-                            >> 1 + get_msb(*count.offset(idx as isize) as u32) - 1
-                    } else {
-                        (*accum.offset(idx as isize))
-                            .wrapping_add(rounding as u32)
-                            .wrapping_div(*count.offset(idx as isize) as u32)
-                    }) as u16;
-                } else {
-                    *buf.offset(frame_idx as isize) = (if (*count.offset(idx as isize) as i32)
-                        < OD_DIVU_DMAX
-                    {
-                        ((OD_DIVU_SMALL_CONSTS[(*count.offset(idx as isize) as i32 - 1) as usize][0]
-                            as u64)
-                            .wrapping_mul(
-                                (*accum.offset(idx as isize)).wrapping_add(rounding as u32) as u64,
-                            )
-                            .wrapping_add(
-                                OD_DIVU_SMALL_CONSTS
-                                    [(*count.offset(idx as isize) as i32 - 1) as usize][1]
-                                    as u64,
-                            ) >> 32) as u32
-                            >> 1 + get_msb(*count.offset(idx as isize) as u32) - 1
-                    } else {
-                        (*accum.offset(idx as isize))
-                            .wrapping_add(rounding as u32)
-                            .wrapping_div(*count.offset(idx as isize) as u32)
-                    }) as u8;
-                }
-                plane_idx += 1;
-                frame_idx += 1;
-                j += 1;
+    let mb_height = i32::from(block_size_high[block_size as usize]);
+    let mb_width = i32::from(block_size_wide[block_size as usize]);
+    let is_high_bitdepth = ((*result_buffer).flags & YV12_FLAG_HIGHBITDEPTH) != 0;
+    let divu_consts = &*(&raw const OD_DIVU_SMALL_CONSTS);
+    let mut plane_offset = 0usize;
+
+    for plane in 0..num_planes as usize {
+        let plane_h = (mb_height >> (*mbd).plane[plane].subsampling_y) as usize;
+        let plane_w = (mb_width >> (*mbd).plane[plane].subsampling_x) as usize;
+        let frame_stride =
+            (*result_buffer).c2rust_unnamed_3.strides[usize::from(plane != 0)] as usize;
+        let buf8 = (*result_buffer).c2rust_unnamed_4.buffers[plane];
+        let base_row = (mb_row as usize) * plane_h;
+        let base_col = (mb_col as usize) * plane_w;
+
+        if is_high_bitdepth {
+            let buf16 = CONVERT_TO_SHORTPTR(buf8);
+            for i in 0..plane_h {
+                let row_off = plane_offset + i * plane_w;
+                let acc_row = ::core::slice::from_raw_parts(accum.add(row_off), plane_w);
+                let cnt_row = ::core::slice::from_raw_parts(count.add(row_off), plane_w);
+                let dst_ptr = buf16
+                    .add((base_row + i) * frame_stride + base_col)
+                    .cast::<MaybeUninit<u16>>();
+                let dst_row = ::core::slice::from_raw_parts_mut(dst_ptr, plane_w);
+                core::normalize_filtered_row_u16(acc_row, cnt_row, dst_row, divu_consts);
             }
-            frame_idx += frame_stride - plane_w;
-            i += 1;
+        } else {
+            for i in 0..plane_h {
+                let row_off = plane_offset + i * plane_w;
+                let acc_row = ::core::slice::from_raw_parts(accum.add(row_off), plane_w);
+                let cnt_row = ::core::slice::from_raw_parts(count.add(row_off), plane_w);
+                let dst_ptr = buf8
+                    .add((base_row + i) * frame_stride + base_col)
+                    .cast::<MaybeUninit<u8>>();
+                let dst_row = ::core::slice::from_raw_parts_mut(dst_ptr, plane_w);
+                core::normalize_filtered_row_u8(acc_row, cnt_row, dst_row, divu_consts);
+            }
         }
         plane_offset += plane_h * plane_w;
-        plane += 1;
     }
 }
+
+// SAFETY: may be invoked concurrently by multiple TF worker threads for
+// disjoint `mb_row` values. Uses raw const field projections on shared
+// `(*cpi).tf_ctx` arrays (`frames`, `noise_levels`, `sf`) and mutates only
+// thread-local `td` and the disjoint `mb_row` stripe of `output_frame`.
 pub unsafe extern "C-unwind" fn av1_tf_do_filtering_row(
     cpi: *mut AV1_COMP,
     td: *mut ThreadData,
     mb_row: i32,
 ) {
-    let tf_ctx: *mut TemporalFilterCtx = &raw mut (*cpi).tf_ctx;
-    let frames: *mut *mut YV12_BUFFER_CONFIG = ((*tf_ctx).frames).as_mut_ptr();
-    let num_frames: i32 = (*tf_ctx).num_frames;
-    let filter_frame_idx: i32 = (*tf_ctx).filter_frame_idx;
-    let compute_frame_diff: i32 = (*tf_ctx).compute_frame_diff;
-    let scale: *const scale_factors = &raw mut (*tf_ctx).sf;
-    let noise_levels: *const f64 = ((*tf_ctx).noise_levels).as_mut_ptr();
-    let num_pels: i32 = (*tf_ctx).num_pels;
-    let q_factor: i32 = (*tf_ctx).q_factor;
-    let block_size: BLOCK_SIZE = BLOCK_64X64;
-    let frame_to_filter: *const YV12_BUFFER_CONFIG = *frames.offset(filter_frame_idx as isize);
-    let mb: *mut MACROBLOCK = &raw mut (*td).mb;
-    let mbd: *mut MACROBLOCKD = &raw mut (*mb).e_mbd;
-    let tf_data: *mut TemporalFilterData = &raw mut (*td).tf_data;
-    let mb_height: i32 = block_size_high[block_size as usize] as i32;
-    let mb_width: i32 = block_size_wide[block_size as usize] as i32;
-    let num_planes: i32 = av1_num_planes(&raw mut (*cpi).common) as i32;
-    let weight_calc_level_in_tf: i32 = (*cpi).sf.hl_sf.weight_calc_level_in_tf;
-    let accum: *mut u32 = (*tf_data).accum;
-    let count: *mut u16 = (*tf_data).count;
-    let pred: *mut u8 = (*tf_data).pred;
-    let mut filter_strength: i32 = (*cpi).oxcf.algo_cfg.arnr_strength;
-    let gf_group: *const GF_GROUP = &raw mut (*(*cpi).ppi).gf_group;
-    let frame_type: FRAME_TYPE = (*gf_group).frame_type[(*cpi).gf_frame_index as usize];
-    let mut is_yuv422_format: i32 = 0;
-    let mut plane: i32 = 1;
-    while plane < num_planes {
-        if (*mbd).plane[plane as usize].subsampling_x != (*mbd).plane[plane as usize].subsampling_y
-        {
-            is_yuv422_format = 1;
+    let tf_ctx = &raw const (*cpi).tf_ctx;
+    let frames = (&raw const (*tf_ctx).frames).cast::<*mut YV12_BUFFER_CONFIG>();
+    let num_frames = (*tf_ctx).num_frames;
+    let filter_frame_idx = (*tf_ctx).filter_frame_idx;
+    let compute_frame_diff = (*tf_ctx).compute_frame_diff;
+    let scale = &raw const (*tf_ctx).sf;
+    let noise_levels = (&raw const (*tf_ctx).noise_levels).cast::<f64>();
+    let num_pels = (*tf_ctx).num_pels as usize;
+    let q_factor = (*tf_ctx).q_factor;
+    let block_size = BLOCK_64X64;
+    let frame_to_filter = *frames.offset(filter_frame_idx as isize) as *const YV12_BUFFER_CONFIG;
+    let mb = &raw mut (*td).mb;
+    let mbd = &raw mut (*mb).e_mbd;
+    let tf_data = &raw mut (*td).tf_data;
+    let mb_height = i32::from(block_size_high[block_size as usize]);
+    let mb_width = i32::from(block_size_wide[block_size as usize]);
+    let num_planes = av1_num_planes(&raw const (*cpi).common);
+    let weight_calc_level_in_tf = (*cpi).sf.hl_sf.weight_calc_level_in_tf;
+    let accum = (*tf_data).accum;
+    let count = (*tf_data).count;
+    let pred = (*tf_data).pred;
+    let mut filter_strength = (*cpi).oxcf.algo_cfg.arnr_strength;
+    let frame_type = (*(*cpi).ppi).gf_group.frame_type[usize::from((*cpi).gf_frame_index)];
+    let mut is_yuv422_format = false;
+    for plane in 1..num_planes as usize {
+        if (*mbd).plane[plane].subsampling_x != (*mbd).plane[plane].subsampling_y {
+            is_yuv422_format = true;
             break;
-        } else {
-            plane += 1;
         }
     }
-    let diff: *mut FRAME_DIFF = &raw mut (*td).tf_data.diff;
-    let mut mb_col: i32 = 0;
-    while mb_col < (*tf_ctx).mb_cols {
-        memset(
-            accum as *mut core::ffi::c_void,
-            0,
-            (num_pels as usize).wrapping_mul(::core::mem::size_of::<u32>() as usize),
-        );
-        memset(
-            count as *mut core::ffi::c_void,
-            0,
-            (num_pels as usize).wrapping_mul(::core::mem::size_of::<u16>() as usize),
-        );
-        let mut ref_mv: MV = kZeroMv;
-        let mut allow_me_for_sub_blks: bool = 1 != 0;
+    let diff = &raw mut (*tf_data).diff;
+    let is_hbd = i32::from(((*frame_to_filter).flags & YV12_FLAG_HIGHBITDEPTH) != 0);
+
+    for mb_col in 0..(*tf_ctx).mb_cols {
+        accum.write_bytes(0, num_pels);
+        count.write_bytes(0, num_pels);
+        let mut ref_mv = kZeroMv;
+        let mut allow_me_for_sub_blks = true;
+
         if (*cpi).sf.hl_sf.allow_sub_blk_me_in_tf != 0 {
-            let is_hbd: i32 = is_frame_high_bitdepth(frame_to_filter) as i32;
-            let mut blk_4x4_var_min: f64 = f64::MAX;
-            let mut blk_4x4_var_max: f64 = 0 as f64;
-            get_log_var_4x4sub_blk(
-                cpi,
-                frame_to_filter,
-                mb_row,
-                mb_col,
-                BLOCK_64X64,
-                &raw mut blk_4x4_var_min,
-                &raw mut blk_4x4_var_max,
-                is_hbd,
-            );
-            if blk_4x4_var_max - blk_4x4_var_min <= 4.0f64 {
-                allow_me_for_sub_blks = 0 != 0;
+            let src_stride = (*frame_to_filter).c2rust_unnamed_3.c2rust_unnamed.y_stride;
+            let y_offset = mb_row * mb_height * src_stride + mb_col * mb_width;
+            let src_buf = (*frame_to_filter)
+                .c2rust_unnamed_4
+                .c2rust_unnamed
+                .y_buffer
+                .offset(y_offset as isize);
+            let vf = (*(*cpi).ppi).fn_ptr[BLOCK_4X4 as usize].vf;
+            let mut var_min = i32::MAX;
+            let mut var_max = 0i32;
+            let mut i = 0i32;
+            while i < mb_height {
+                let mut j = 0i32;
+                while j < mb_width {
+                    let var = av1_calc_normalized_variance(
+                        vf,
+                        src_buf.offset((i * src_stride + j) as isize),
+                        src_stride,
+                        is_hbd,
+                    ) as i32;
+                    var_min = var_min.min(var);
+                    var_max = var_max.max(var);
+                    j += MI_SIZE;
+                }
+                i += MI_SIZE;
+            }
+            let blk_4x4_var_min = (var_min as f64 / 16.0).ln_1p();
+            let blk_4x4_var_max = (var_max as f64 / 16.0).ln_1p();
+            if blk_4x4_var_max - blk_4x4_var_min <= 4.0 {
+                allow_me_for_sub_blks = false;
             }
         }
-        let mut frame: i32 = 0;
-        while frame < num_frames {
-            if !(*frames.offset(frame as isize)).is_null() {
-                let mut subblock_mvs: [MV; 16] = [
-                    kZeroMv, kZeroMv, kZeroMv, kZeroMv, kZeroMv, kZeroMv, kZeroMv, kZeroMv,
-                    kZeroMv, kZeroMv, kZeroMv, kZeroMv, kZeroMv, kZeroMv, kZeroMv, kZeroMv,
-                ];
-                let mut subblock_mses: [i32; 16] = [
-                    i32::MAX,
-                    i32::MAX,
-                    i32::MAX,
-                    i32::MAX,
-                    i32::MAX,
-                    i32::MAX,
-                    i32::MAX,
-                    i32::MAX,
-                    i32::MAX,
-                    i32::MAX,
-                    i32::MAX,
-                    i32::MAX,
-                    i32::MAX,
-                    i32::MAX,
-                    i32::MAX,
-                    i32::MAX,
-                ];
-                let mut is_dc_diff_large: i32 = 0;
-                let mut is_low_cntras: i32 = 0;
-                if frame == filter_frame_idx {
-                    ref_mv.row = (ref_mv.row as i32 * -1) as i16;
-                    ref_mv.col = (ref_mv.col as i32 * -1) as i16;
-                } else {
-                    tf_motion_search(
-                        cpi,
-                        mb,
+
+        for frame in 0..num_frames {
+            let ref_frame = *frames.offset(frame as isize);
+            if ref_frame.is_null() {
+                continue;
+            }
+            let mut subblock_mvs = [kZeroMv; 16];
+            let mut subblock_mses = [i32::MAX; 16];
+            let mut is_dc_diff_large = 0i32;
+            let mut is_low_cntras = 0i32;
+
+            if frame == filter_frame_idx {
+                ref_mv.row = -ref_mv.row;
+                ref_mv.col = -ref_mv.col;
+            } else {
+                tf_motion_search(
+                    cpi,
+                    mb,
+                    frame_to_filter,
+                    ref_frame,
+                    block_size,
+                    mb_row,
+                    mb_col,
+                    &mut ref_mv,
+                    allow_me_for_sub_blks,
+                    &mut subblock_mvs,
+                    &mut subblock_mses,
+                    &mut is_dc_diff_large,
+                    &mut is_low_cntras,
+                );
+            }
+
+            if (*cpi).oxcf.kf_cfg.enable_keyframe_filtering == 1
+                && u32::from(frame_type) == KEY_FRAME
+                && is_dc_diff_large != 0
+            {
+                filter_strength = filter_strength.min(1);
+            }
+            if (*cpi).oxcf.algo_cfg.sharpness == 3 && is_low_cntras != 0 {
+                filter_strength = filter_strength.min(3);
+            }
+
+            if frame == filter_frame_idx {
+                tf_apply_temporal_filter_self(
+                    ref_frame, mbd, block_size, mb_row, mb_col, num_planes, accum, count,
+                );
+            } else {
+                tf_build_predictor(
+                    ref_frame,
+                    mbd,
+                    block_size,
+                    mb_row,
+                    mb_col,
+                    num_planes,
+                    scale,
+                    &subblock_mvs,
+                    pred,
+                );
+                if is_hbd != 0 && !is_yuv422_format && TF_WINDOW_LENGTH == 5 {
+                    av1_highbd_apply_temporal_filter_c(
                         frame_to_filter,
-                        *frames.offset(frame as isize),
-                        block_size,
-                        mb_row,
-                        mb_col,
-                        &raw mut ref_mv,
-                        allow_me_for_sub_blks,
-                        subblock_mvs.as_mut_ptr(),
-                        subblock_mses.as_mut_ptr(),
-                        &raw mut is_dc_diff_large,
-                        &raw mut is_low_cntras,
-                    );
-                }
-                if (*cpi).oxcf.kf_cfg.enable_keyframe_filtering == 1
-                    && frame_type as i32 == KEY_FRAME as i32
-                    && is_dc_diff_large != 0
-                {
-                    filter_strength = if filter_strength < 1 {
-                        filter_strength
-                    } else {
-                        1
-                    };
-                }
-                if (*cpi).oxcf.algo_cfg.sharpness == 3 && is_low_cntras != 0 {
-                    filter_strength = if filter_strength < 3 {
-                        filter_strength
-                    } else {
-                        3
-                    };
-                }
-                if frame == filter_frame_idx {
-                    tf_apply_temporal_filter_self(
-                        *frames.offset(frame as isize),
                         mbd,
                         block_size,
                         mb_row,
                         mb_col,
                         num_planes,
+                        noise_levels,
+                        subblock_mvs.as_ptr(),
+                        subblock_mses.as_ptr(),
+                        q_factor,
+                        filter_strength,
+                        weight_calc_level_in_tf,
+                        pred,
                         accum,
                         count,
                     );
                 } else {
-                    tf_build_predictor(
-                        *frames.offset(frame as isize),
+                    av1_apply_temporal_filter_c(
+                        frame_to_filter,
                         mbd,
                         block_size,
                         mb_row,
                         mb_col,
                         num_planes,
-                        scale,
-                        subblock_mvs.as_mut_ptr(),
+                        noise_levels,
+                        subblock_mvs.as_ptr(),
+                        subblock_mses.as_ptr(),
+                        q_factor,
+                        filter_strength,
+                        weight_calc_level_in_tf,
                         pred,
+                        accum,
+                        count,
                     );
-                    if is_frame_high_bitdepth(frame_to_filter) != 0 {
-                        if is_yuv422_format == 0
-                            && BLOCK_64X64 as i32 == BLOCK_64X64 as i32
-                            && TF_WINDOW_LENGTH == 5
-                        {
-                            av1_highbd_apply_temporal_filter_c(
-                                frame_to_filter,
-                                mbd,
-                                block_size,
-                                mb_row,
-                                mb_col,
-                                num_planes,
-                                noise_levels,
-                                subblock_mvs.as_mut_ptr(),
-                                subblock_mses.as_mut_ptr(),
-                                q_factor,
-                                filter_strength,
-                                weight_calc_level_in_tf,
-                                pred,
-                                accum,
-                                count,
-                            );
-                        } else {
-                            av1_apply_temporal_filter_c(
-                                frame_to_filter,
-                                mbd,
-                                block_size,
-                                mb_row,
-                                mb_col,
-                                num_planes,
-                                noise_levels,
-                                subblock_mvs.as_mut_ptr(),
-                                subblock_mses.as_mut_ptr(),
-                                q_factor,
-                                filter_strength,
-                                weight_calc_level_in_tf,
-                                pred,
-                                accum,
-                                count,
-                            );
-                        }
-                    } else if BLOCK_64X64 as i32 == BLOCK_64X64 as i32 && TF_WINDOW_LENGTH == 5 {
-                        av1_apply_temporal_filter_c(
-                            frame_to_filter,
-                            mbd,
-                            block_size,
-                            mb_row,
-                            mb_col,
-                            num_planes,
-                            noise_levels,
-                            subblock_mvs.as_mut_ptr(),
-                            subblock_mses.as_mut_ptr(),
-                            q_factor,
-                            filter_strength,
-                            weight_calc_level_in_tf,
-                            pred,
-                            accum,
-                            count,
-                        );
-                    } else {
-                        av1_apply_temporal_filter_c(
-                            frame_to_filter,
-                            mbd,
-                            block_size,
-                            mb_row,
-                            mb_col,
-                            num_planes,
-                            noise_levels,
-                            subblock_mvs.as_mut_ptr(),
-                            subblock_mses.as_mut_ptr(),
-                            q_factor,
-                            filter_strength,
-                            weight_calc_level_in_tf,
-                            pred,
-                            accum,
-                            count,
-                        );
-                    }
                 }
             }
-            frame += 1;
         }
+
         tf_normalize_filtered_frame(
             mbd,
             block_size,
@@ -1774,111 +1786,178 @@ pub unsafe extern "C-unwind" fn av1_tf_do_filtering_row(
             count,
             (*tf_ctx).output_frame,
         );
+
         if compute_frame_diff != 0 {
-            let y_height: i32 = mb_height >> (*mbd).plane[0].subsampling_y;
-            let y_width: i32 = mb_width >> (*mbd).plane[0].subsampling_x;
-            let source_y_stride: i32 = (*frame_to_filter).c2rust_unnamed_3.c2rust_unnamed.y_stride;
-            let filter_y_stride: i32 = (*(*tf_ctx).output_frame)
+            let y_height = mb_height >> (*mbd).plane[0].subsampling_y;
+            let y_width = mb_width >> (*mbd).plane[0].subsampling_x;
+            let source_y_stride = (*frame_to_filter).c2rust_unnamed_3.c2rust_unnamed.y_stride;
+            let filter_y_stride = (*(*tf_ctx).output_frame)
                 .c2rust_unnamed_3
                 .c2rust_unnamed
                 .y_stride;
-            let source_offset: i32 = mb_row * y_height * source_y_stride + mb_col * y_width;
-            let filter_offset: i32 = mb_row * y_height * filter_y_stride + mb_col * y_width;
-            let mut sse: u32 = 0 as u32;
-            ((*(*cpi).ppi).fn_ptr[block_size as usize].vf).expect("non-null function pointer")(
-                ((*frame_to_filter).c2rust_unnamed_4.c2rust_unnamed.y_buffer)
-                    .offset(source_offset as isize),
-                source_y_stride,
-                ((*(*tf_ctx).output_frame)
+            let source_offset = mb_row * y_height * source_y_stride + mb_col * y_width;
+            let filter_offset = mb_row * y_height * filter_y_stride + mb_col * y_width;
+            let mut sse = 0u32;
+            (*(*cpi).ppi).fn_ptr[block_size as usize]
+                .vf
+                .expect("non-null function pointer")(
+                (*frame_to_filter)
                     .c2rust_unnamed_4
                     .c2rust_unnamed
-                    .y_buffer)
+                    .y_buffer
+                    .offset(source_offset as isize),
+                source_y_stride,
+                (*(*tf_ctx).output_frame)
+                    .c2rust_unnamed_4
+                    .c2rust_unnamed
+                    .y_buffer
                     .offset(filter_offset as isize),
                 filter_y_stride,
                 &raw mut sse,
             );
-            (*diff).sum += sse as i64;
-            (*diff).sse += sse as i64 * sse as i64;
+            let sse_i64 = i64::from(sse);
+            (*diff).sum += sse_i64;
+            (*diff).sse += sse_i64 * sse_i64;
         }
-        mb_col += 1;
     }
 }
-unsafe extern "C-unwind" fn tf_do_filtering(cpi: *mut AV1_COMP) {
-    let td: *mut ThreadData = &raw mut (*cpi).td;
-    let tf_ctx: *mut TemporalFilterCtx = &raw mut (*cpi).tf_ctx;
-    let scale: *const scale_factors = &raw mut (*tf_ctx).sf;
-    let num_planes: i32 = av1_num_planes(&raw mut (*cpi).common) as i32;
-    c_assert!(
-        num_planes >= 1 && num_planes <= 3,
-        c"num_planes >= 1 && num_planes <= MAX_MB_PLANE",
-        c"upstream/aom/av1/encoder/temporal_filter.c",
-        1228,
-        c"tf_do_filtering"
-    );
-    let mbd: *mut MACROBLOCKD = &raw mut (*td).mb.e_mbd;
-    let mut input_buffer: [*mut u8; 3] = [0 as *mut u8; 3];
-    let mut input_mb_mode_info: *mut *mut MB_MODE_INFO = 0 as *mut *mut MB_MODE_INFO;
-    tf_save_state(
-        mbd,
-        &raw mut input_mb_mode_info,
-        input_buffer.as_mut_ptr(),
-        num_planes,
-    );
-    tf_setup_macroblockd(mbd, &raw mut (*td).tf_data, scale);
-    let mut mb_row: i32 = 0;
-    while mb_row < (*tf_ctx).mb_rows {
-        av1_tf_do_filtering_row(cpi, td, mb_row);
-        mb_row += 1;
+
+// SAFETY: caller guarantees `src` points to `height` readable rows of `width`
+// `u8` samples at `stride` whenever `height >= 3 && width >= 3`.
+pub unsafe extern "C-unwind" fn av1_estimate_noise_from_single_plane_c(
+    src: *const u8,
+    height: i32,
+    width: i32,
+    stride: i32,
+    edge_thresh: i32,
+) -> f64 {
+    if height < 3 || width < 3 {
+        return -1.0;
     }
-    tf_restore_state(
-        mbd,
-        input_mb_mode_info,
-        input_buffer.as_mut_ptr(),
-        num_planes,
-    );
+    let h = height as usize;
+    let w = width as usize;
+    let s = stride as usize;
+    let slice = ::core::slice::from_raw_parts(src, (h - 1) * s + w);
+    core::estimate_noise_from_single_plane_u8(slice, h, w, s, edge_thresh)
 }
-unsafe extern "C-unwind" fn tf_setup_filtering_buffer(
+
+// SAFETY: caller guarantees `src16` points to `height` readable rows of `width`
+// `u16` samples at `stride` whenever `height >= 3 && width >= 3`, and
+// `bit_depth >= 8`.
+pub unsafe extern "C-unwind" fn av1_highbd_estimate_noise_from_single_plane_c(
+    src16: *const u16,
+    height: i32,
+    width: i32,
+    stride: i32,
+    bit_depth: i32,
+    edge_thresh: i32,
+) -> f64 {
+    if height < 3 || width < 3 {
+        return -1.0;
+    }
+    let h = height as usize;
+    let w = width as usize;
+    let s = stride as usize;
+    let slice = ::core::slice::from_raw_parts(src16, (h - 1) * s + w);
+    core::estimate_noise_from_single_plane_u16(slice, h, w, s, bit_depth, edge_thresh)
+}
+
+// SAFETY: caller guarantees `frame` is valid and `noise_level` has writable
+// slots through index `plane_to` (`plane_from..=plane_to` within `0..3`).
+pub unsafe extern "C-unwind" fn av1_estimate_noise_level(
+    frame: *const YV12_BUFFER_CONFIG,
+    noise_level: *mut f64,
+    plane_from: i32,
+    plane_to: i32,
+    bit_depth: i32,
+    edge_thresh: i32,
+) {
+    let is_high_bitdepth = ((*frame).flags & YV12_FLAG_HIGHBITDEPTH) != 0;
+    let mut plane = plane_from;
+    while plane <= plane_to {
+        let is_uv = usize::from(plane != AOM_PLANE_Y);
+        let height = (*frame).c2rust_unnamed_2.crop_heights[is_uv];
+        let width = (*frame).c2rust_unnamed_1.crop_widths[is_uv];
+        let stride = (*frame).c2rust_unnamed_3.strides[is_uv];
+        let src = (*frame).c2rust_unnamed_4.buffers[plane as usize];
+        let val = if is_high_bitdepth {
+            let src16 = CONVERT_TO_SHORTPTR(src) as *const u16;
+            av1_highbd_estimate_noise_from_single_plane_c(
+                src16,
+                height,
+                width,
+                stride,
+                bit_depth,
+                edge_thresh,
+            )
+        } else {
+            av1_estimate_noise_from_single_plane_c(src, height, width, stride, edge_thresh)
+        };
+        *noise_level.offset(plane as isize) = val;
+        plane += 1;
+    }
+}
+
+// SAFETY: caller guarantees `frame` and `frame_diff` are valid initialized pointers.
+pub unsafe extern "C-unwind" fn av1_check_show_filtered_frame(
+    frame: *const YV12_BUFFER_CONFIG,
+    frame_diff: *const FRAME_DIFF,
+    q_index: i32,
+    bit_depth: aom_bit_depth_t,
+    enable_overlay: i32,
+    is_second_arf: i32,
+) -> i32 {
+    if enable_overlay == 0 || is_second_arf != 0 {
+        return 1;
+    }
+    let frame_height = (*frame).c2rust_unnamed_2.c2rust_unnamed.y_crop_height;
+    let frame_width = (*frame).c2rust_unnamed_1.c2rust_unnamed.y_crop_width;
+    let ac_q_step = i32::from(av1_ac_quant_QTX(q_index, 0, bit_depth));
+    core::check_show_filtered_frame(frame_height, frame_width, *frame_diff, ac_q_step)
+}
+
+// SAFETY: caller guarantees `cpi` is valid on the main thread with valid
+// lookahead buffer, `ppi->gf_group`, and `output_frame`, and `frame_diff` is
+// either null or writable.
+pub unsafe extern "C-unwind" fn av1_temporal_filter(
     cpi: *mut AV1_COMP,
     filter_frame_lookahead_idx: i32,
     gf_frame_index: i32,
+    frame_diff: *mut FRAME_DIFF,
+    output_frame: *mut YV12_BUFFER_CONFIG,
 ) {
-    let gf_group: *const GF_GROUP = &raw mut (*(*cpi).ppi).gf_group;
-    let update_type: FRAME_UPDATE_TYPE = (*gf_group).update_type[gf_frame_index as usize];
-    let frame_type: FRAME_TYPE = (*gf_group).frame_type[gf_frame_index as usize];
-    let is_forward_keyframe: i32 = av1_gop_check_forward_keyframe(gf_group, gf_frame_index) as i32;
-    let tf_ctx: *mut TemporalFilterCtx = &raw mut (*cpi).tf_ctx;
-    let frames: *mut *mut YV12_BUFFER_CONFIG = ((*tf_ctx).frames).as_mut_ptr();
-    let mut num_frames: i32 = if (*cpi).oxcf.algo_cfg.arnr_max_frames > 1 {
-        (*cpi).oxcf.algo_cfg.arnr_max_frames
-    } else {
-        1
-    };
-    let mut num_before: i32 = 0;
-    let mut num_after: i32 = 0;
-    let lookahead_depth: i32 =
+    let mt_info = &raw mut (*cpi).mt_info;
+    let tf_ctx = &raw mut (*cpi).tf_ctx;
+    let tf_data = &raw mut (*cpi).td.tf_data;
+    let compute_frame_diff = i32::from(!frame_diff.is_null());
+    c_assert!(
+        (*(*cpi).ppi).gf_group.frame_parallel_level[gf_frame_index as usize] == 0,
+        c"cpi->ppi->gf_group.frame_parallel_level[gf_frame_index] == 0",
+        c"upstream/aom/av1/encoder/temporal_filter.c",
+        1627,
+        c"av1_temporal_filter"
+    );
+
+    // Initialize tf_ctx and filtering buffer.
+    let frames = (&raw mut (*tf_ctx).frames).cast::<*mut YV12_BUFFER_CONFIG>();
+    (*tf_ctx).num_frames = 0;
+    (*tf_ctx).filter_frame_idx = -1;
+    (*tf_ctx).output_frame = output_frame;
+    (*tf_ctx).compute_frame_diff = compute_frame_diff;
+
+    let gf_group = &raw const (*(*cpi).ppi).gf_group;
+    let update_type = (*gf_group).update_type[gf_frame_index as usize];
+    let frame_type = (*gf_group).frame_type[gf_frame_index as usize];
+    let is_forward_keyframe = av1_gop_check_forward_keyframe(gf_group, gf_frame_index) != 0;
+    let mut num_frames = (*cpi).oxcf.algo_cfg.arnr_max_frames.max(1);
+    let lookahead_depth =
         av1_lookahead_depth((*(*cpi).ppi).lookahead, (*cpi).compressor_stage) as i32;
-    let key_to_curframe: i32 = if (*cpi).rc.frames_since_key + filter_frame_lookahead_idx > 0 {
-        (*cpi).rc.frames_since_key + filter_frame_lookahead_idx
-    } else {
-        0
-    };
-    let curframe_to_key: i32 = if (*cpi).rc.frames_to_key - filter_frame_lookahead_idx - 1 > 0 {
-        (*cpi).rc.frames_to_key - filter_frame_lookahead_idx - 1
-    } else {
-        0
-    };
-    let mut max_before: i32 = if filter_frame_lookahead_idx < key_to_curframe {
-        filter_frame_lookahead_idx
-    } else {
-        key_to_curframe
-    };
-    let mut max_after: i32 = if (lookahead_depth - filter_frame_lookahead_idx - 1) < curframe_to_key
-    {
-        lookahead_depth - filter_frame_lookahead_idx - 1
-    } else {
-        curframe_to_key
-    };
-    let to_filter_buf: *const lookahead_entry = av1_lookahead_peek(
+    let key_to_curframe = ((*cpi).rc.frames_since_key + filter_frame_lookahead_idx).max(0);
+    let curframe_to_key = ((*cpi).rc.frames_to_key - filter_frame_lookahead_idx - 1).max(0);
+    let mut max_before = filter_frame_lookahead_idx.min(key_to_curframe);
+    let mut max_after = (lookahead_depth - filter_frame_lookahead_idx - 1).min(curframe_to_key);
+
+    let to_filter_buf = av1_lookahead_peek(
         (*(*cpi).ppi).lookahead,
         filter_frame_lookahead_idx,
         (*cpi).compressor_stage,
@@ -1890,9 +1969,9 @@ unsafe extern "C-unwind" fn tf_setup_filtering_buffer(
         1292,
         c"tf_setup_filtering_buffer"
     );
-    let to_filter_frame: *const YV12_BUFFER_CONFIG = &(*to_filter_buf).img;
-    let num_planes: i32 = av1_num_planes(&raw mut (*cpi).common) as i32;
-    let noise_levels: *mut f64 = ((*tf_ctx).noise_levels).as_mut_ptr();
+    let to_filter_frame = &raw const (*to_filter_buf).img;
+    let num_planes = av1_num_planes(&raw const (*cpi).common);
+    let noise_levels = (&raw mut (*tf_ctx).noise_levels).cast::<f64>();
     av1_estimate_noise_level(
         to_filter_frame,
         noise_levels,
@@ -1901,110 +1980,59 @@ unsafe extern "C-unwind" fn tf_setup_filtering_buffer(
         (*(*cpi).common.seq_params).bit_depth as i32,
         NOISE_ESTIMATION_EDGE_THRESHOLD,
     );
-    let q: i32 = get_q(cpi) as i32;
-    let stats: *const FIRSTPASS_STATS = ((*cpi).twopass_frame.stats_in)
-        .offset(-(((*cpi).rc.frames_since_key == 0) as i32 as isize));
-    let mut accu_coeff0: f64 = 1.0f64;
-    let mut accu_coeff1: f64 = 1.0f64;
-    let mut i: i32 = 1;
+    let q = get_q(cpi);
+    let stats = (*cpi)
+        .twopass_frame
+        .stats_in
+        .offset(-isize::from((*cpi).rc.frames_since_key == 0));
+    let stats_end = (*(*(*cpi).ppi).twopass.stats_buf_ctx).stats_in_end as *const FIRSTPASS_STATS;
+    let stats_start =
+        (*(*(*cpi).ppi).twopass.stats_buf_ctx).stats_in_start as *const FIRSTPASS_STATS;
+
+    let mut accu_coeff1 = 1.0f64;
+    let mut i = 1i32;
     while i <= max_after {
-        if stats
-            .offset(filter_frame_lookahead_idx as isize)
-            .offset(i as isize)
-            >= (*(*(*cpi).ppi).twopass.stats_buf_ctx).stats_in_end as *const FIRSTPASS_STATS
-        {
+        let p = stats.offset((filter_frame_lookahead_idx + i) as isize);
+        if p >= stats_end {
             max_after = i - 1;
             break;
-        } else {
-            accu_coeff1 *= if (*stats.offset((filter_frame_lookahead_idx + i) as isize)).cor_coeff
-                > 0.001f64
-            {
-                (*stats.offset((filter_frame_lookahead_idx + i) as isize)).cor_coeff
-            } else {
-                0.001f64
-            };
-            i += 1;
         }
+        accu_coeff1 *= (*p).cor_coeff.max(0.001);
+        i += 1;
     }
     if max_after >= 1 {
-        accu_coeff1 = pow(accu_coeff1, 1.0f64 / max_after as f64);
+        accu_coeff1 = accu_coeff1.powf(1.0 / (max_after as f64));
     }
-    let mut i_0: i32 = 1;
-    while i_0 <= max_before {
-        if stats
-            .offset(filter_frame_lookahead_idx as isize)
-            .offset(-(i_0 as isize))
-            .offset(1)
-            <= (*(*(*cpi).ppi).twopass.stats_buf_ctx).stats_in_start as *const FIRSTPASS_STATS
-        {
-            max_before = i_0 - 1;
+
+    let mut accu_coeff0 = 1.0f64;
+    let mut i = 1i32;
+    while i <= max_before {
+        let p = stats.offset((filter_frame_lookahead_idx - i + 1) as isize);
+        if p <= stats_start {
+            max_before = i - 1;
             break;
-        } else {
-            accu_coeff0 *= if (*stats.offset((filter_frame_lookahead_idx - i_0 + 1) as isize))
-                .cor_coeff
-                > 0.001f64
-            {
-                (*stats.offset((filter_frame_lookahead_idx - i_0 + 1) as isize)).cor_coeff
-            } else {
-                0.001f64
-            };
-            i_0 += 1;
         }
+        accu_coeff0 *= (*p).cor_coeff.max(0.001);
+        i += 1;
     }
     if max_before >= 1 {
-        accu_coeff0 = pow(accu_coeff0, 1.0f64 / max_before as f64);
+        accu_coeff0 = accu_coeff0.powf(1.0 / (max_before as f64));
     }
-    let mut adjust_num: i32 = 6;
-    let adjust_num_frames_for_arf_filtering: i32 =
-        (*cpi).sf.hl_sf.adjust_num_frames_for_arf_filtering;
-    if num_frames == 1 {
-        adjust_num = 0;
-    } else if update_type as i32 == KF_UPDATE as i32 && q <= 10 {
-        adjust_num = 0;
-    } else if adjust_num_frames_for_arf_filtering > 0
-        && update_type as i32 != KF_UPDATE as i32
-        && (*cpi).rc.frames_since_key > 0
-    {
-        let av1_adjust_num_using_noise_lvl: [[u8; 3]; 2] =
-            [[6 as u8, 4 as u8, 2 as u8], [4 as u8, 2 as u8, 0 as u8]];
-        let adjust_num_frames: *const u8 = (av1_adjust_num_using_noise_lvl
-            [(adjust_num_frames_for_arf_filtering - 1) as usize])
-            .as_ptr();
-        if *noise_levels.offset(AOM_PLANE_Y as isize) < 0.5f64 {
-            adjust_num = *adjust_num_frames.offset(0) as i32;
-        } else if *noise_levels.offset(AOM_PLANE_Y as isize) < 1.0f64 {
-            adjust_num = *adjust_num_frames.offset(1) as i32;
-        } else {
-            adjust_num = *adjust_num_frames.offset(2) as i32;
-        }
-    }
-    num_frames = if num_frames + adjust_num < lookahead_depth {
-        num_frames + adjust_num
+
+    let adjust_num = core::compute_adjust_num(
+        num_frames,
+        update_type,
+        q,
+        (*cpi).sf.hl_sf.adjust_num_frames_for_arf_filtering,
+        (*cpi).rc.frames_since_key,
+        *noise_levels.offset(AOM_PLANE_Y as isize),
+    );
+    num_frames = (num_frames + adjust_num).min(lookahead_depth);
+
+    let gfu_boost = if u32::from(frame_type) == KEY_FRAME {
+        0
     } else {
-        lookahead_depth
-    };
-    if frame_type as i32 == KEY_FRAME as i32 {
-        num_before = if (if is_forward_keyframe != 0 {
-            num_frames / 2
-        } else {
-            0
-        }) < max_before
-        {
-            if is_forward_keyframe != 0 {
-                num_frames / 2
-            } else {
-                0
-            }
-        } else {
-            max_before
-        };
-        num_after = if (num_frames - 1) < max_after {
-            num_frames - 1
-        } else {
-            max_after
-        };
-    } else {
-        let gfu_boost: i32 = av1_calc_arf_boost(
+        av1_calc_arf_boost(
             &raw mut (*(*cpi).ppi).twopass,
             &raw mut (*cpi).twopass_frame,
             &raw mut (*(*cpi).ppi).p_rc,
@@ -2012,78 +2040,28 @@ unsafe extern "C-unwind" fn tf_setup_filtering_buffer(
             filter_frame_lookahead_idx,
             max_before,
             max_after,
-            0 as *mut i32,
-            0 as *mut i32,
+            ptr::null_mut(),
+            ptr::null_mut(),
             0,
-            (*cpi).oxcf.mode as i32 != REALTIME as i32,
-        );
-        num_frames = if num_frames < gfu_boost / 150 {
-            num_frames
-        } else {
-            gfu_boost / 150
-        };
-        num_frames += (num_frames & 1 == 0) as i32;
-        if update_type as i32 == INTNL_ARF_UPDATE as i32 {
-            num_frames = if num_frames < 3 { num_frames } else { 3 };
-        }
-        if (if max_after < max_before {
-            max_after
-        } else {
-            max_before
-        }) >= num_frames / 2
-        {
-            num_before = num_frames / 2;
-            num_after = num_frames / 2;
-        } else {
-            if max_after < num_frames / 2 {
-                num_after = max_after;
-                num_before = if num_frames - 1 - num_after < max_before {
-                    num_frames - 1 - num_after
-                } else {
-                    max_before
-                };
-            } else {
-                num_before = max_before;
-                num_after = if num_frames - 1 - num_before < max_after {
-                    num_frames - 1 - num_before
-                } else {
-                    max_after
-                };
-            }
-            if max_after > 0 && max_before > 0 {
-                if num_after < num_before {
-                    let insym: i32 = (0.4f64
-                        / (if 1 as f64 - accu_coeff1 > 0.01f64 {
-                            1 as f64 - accu_coeff1
-                        } else {
-                            0.01f64
-                        })) as i32;
-                    num_before = if num_before < num_after + insym {
-                        num_before
-                    } else {
-                        num_after + insym
-                    };
-                } else {
-                    let insym_0: i32 = (0.4f64
-                        / (if 1 as f64 - accu_coeff0 > 0.01f64 {
-                            1 as f64 - accu_coeff0
-                        } else {
-                            0.01f64
-                        })) as i32;
-                    num_after = if num_after < num_before + insym_0 {
-                        num_after
-                    } else {
-                        num_before + insym_0
-                    };
-                }
-            }
-        }
-    }
+            u32::from((*cpi).oxcf.mode) != REALTIME,
+        )
+    };
+    let (num_before, num_after) = core::compute_filter_window_counts(
+        num_frames,
+        frame_type,
+        update_type,
+        is_forward_keyframe,
+        max_before,
+        max_after,
+        gfu_boost,
+        accu_coeff0,
+        accu_coeff1,
+    );
     num_frames = num_before + 1 + num_after;
-    let mut frame: i32 = 0;
-    while frame < num_frames {
-        let lookahead_idx: i32 = frame - num_before + filter_frame_lookahead_idx;
-        let buf: *mut lookahead_entry = av1_lookahead_peek(
+
+    for frame in 0..num_frames {
+        let lookahead_idx = frame - num_before + filter_frame_lookahead_idx;
+        let buf = av1_lookahead_peek(
             (*(*cpi).ppi).lookahead,
             lookahead_idx,
             (*cpi).compressor_stage,
@@ -2095,15 +2073,12 @@ unsafe extern "C-unwind" fn tf_setup_filtering_buffer(
             1409,
             c"tf_setup_filtering_buffer"
         );
-        let fresh11 = &raw mut *frames.offset(frame as isize);
-        *fresh11 = &raw mut (*buf).img;
-        frame += 1;
+        *frames.offset(frame as isize) = &raw mut (*buf).img;
     }
     (*tf_ctx).num_frames = num_frames;
     (*tf_ctx).filter_frame_idx = num_before;
     c_assert!(
-        *frames.offset((*tf_ctx).filter_frame_idx as isize)
-            == to_filter_frame as *mut YV12_BUFFER_CONFIG,
+        *frames.offset(num_before as isize) == to_filter_frame.cast_mut(),
         c"frames[tf_ctx->filter_frame_idx] == to_filter_frame",
         c"upstream/aom/av1/encoder/temporal_filter.c",
         1414,
@@ -2111,7 +2086,7 @@ unsafe extern "C-unwind" fn tf_setup_filtering_buffer(
     );
     av1_setup_src_planes(
         &raw mut (*cpi).td.mb,
-        &(*to_filter_buf).img,
+        to_filter_frame,
         0,
         0,
         num_planes,
@@ -2123,148 +2098,6 @@ unsafe extern "C-unwind" fn tf_setup_filtering_buffer(
         (*(*cpi).common.seq_params).subsampling_y,
         num_planes,
     );
-}
-pub unsafe extern "C-unwind" fn av1_estimate_noise_from_single_plane_c(
-    src: *const u8,
-    height: i32,
-    width: i32,
-    stride: i32,
-    edge_thresh: i32,
-) -> f64 {
-    let mut accum: i64 = 0 as i64;
-    let mut count: i32 = 0;
-    let mut i: i32 = 1;
-    while i < height - 1 {
-        let mut j: i32 = 1;
-        while j < width - 1 {
-            let center_idx: i32 = i * stride + j;
-            let mut mat: [[i32; 3]; 3] = [[0; 3]; 3];
-            let mut ii: i32 = -1;
-            while ii <= 1 {
-                let mut jj: i32 = -1;
-                while jj <= 1 {
-                    let idx: i32 = center_idx + ii * stride + jj;
-                    mat[(ii + 1) as usize][(jj + 1) as usize] = *src.offset(idx as isize) as i32;
-                    jj += 1;
-                }
-                ii += 1;
-            }
-            let Gx: i32 =
-                mat[0][0] - mat[0][2] + (mat[2][0] - mat[2][2]) + 2 * (mat[1][0] - mat[1][2]);
-            let Gy: i32 =
-                mat[0][0] - mat[2][0] + (mat[0][2] - mat[2][2]) + 2 * (mat[0][1] - mat[2][1]);
-            let Ga: i32 = abs(Gx) as i32 + abs(Gy) as i32 + (1 << 0 >> 1) >> 0;
-            if Ga < edge_thresh {
-                let v: i32 = 4 * mat[1][1] - 2 * (mat[0][1] + mat[2][1] + mat[1][0] + mat[1][2])
-                    + (mat[0][0] + mat[0][2] + mat[2][0] + mat[2][2]);
-                accum += (abs(v) + (1 << 0 >> 1) >> 0) as i64;
-                count += 1;
-            }
-            j += 1;
-        }
-        i += 1;
-    }
-    return if count < 16 {
-        -1.0f64
-    } else {
-        accum as f64 / (6 * count) as f64 * SQRT_PI_BY_2
-    };
-}
-pub unsafe extern "C-unwind" fn av1_highbd_estimate_noise_from_single_plane_c(
-    src16: *const u16,
-    height: i32,
-    width: i32,
-    stride: i32,
-    bit_depth: i32,
-    edge_thresh: i32,
-) -> f64 {
-    let mut accum: i64 = 0 as i64;
-    let mut count: i32 = 0;
-    let mut i: i32 = 1;
-    while i < height - 1 {
-        let mut j: i32 = 1;
-        while j < width - 1 {
-            let center_idx: i32 = i * stride + j;
-            let mut mat: [[i32; 3]; 3] = [[0; 3]; 3];
-            let mut ii: i32 = -1;
-            while ii <= 1 {
-                let mut jj: i32 = -1;
-                while jj <= 1 {
-                    let idx: i32 = center_idx + ii * stride + jj;
-                    mat[(ii + 1) as usize][(jj + 1) as usize] = *src16.offset(idx as isize) as i32;
-                    jj += 1;
-                }
-                ii += 1;
-            }
-            let Gx: i32 =
-                mat[0][0] - mat[0][2] + (mat[2][0] - mat[2][2]) + 2 * (mat[1][0] - mat[1][2]);
-            let Gy: i32 =
-                mat[0][0] - mat[2][0] + (mat[0][2] - mat[2][2]) + 2 * (mat[0][1] - mat[2][1]);
-            let Ga: i32 =
-                abs(Gx) as i32 + abs(Gy) as i32 + (1 << bit_depth - 8 >> 1) >> bit_depth - 8;
-            if Ga < edge_thresh {
-                let v: i32 = 4 * mat[1][1] - 2 * (mat[0][1] + mat[2][1] + mat[1][0] + mat[1][2])
-                    + (mat[0][0] + mat[0][2] + mat[2][0] + mat[2][2]);
-                accum += (abs(v) + (1 << bit_depth - 8 >> 1) >> bit_depth - 8) as i64;
-                count += 1;
-            }
-            j += 1;
-        }
-        i += 1;
-    }
-    return if count < 16 {
-        -1.0f64
-    } else {
-        accum as f64 / (6 * count) as f64 * SQRT_PI_BY_2
-    };
-}
-pub unsafe extern "C-unwind" fn av1_estimate_noise_level(
-    frame: *const YV12_BUFFER_CONFIG,
-    noise_level: *mut f64,
-    plane_from: i32,
-    plane_to: i32,
-    bit_depth: i32,
-    edge_thresh: i32,
-) {
-    let mut plane: i32 = plane_from;
-    while plane <= plane_to {
-        let is_uv_plane: bool = plane != AOM_PLANE_Y;
-        let height: i32 = (*frame).c2rust_unnamed_2.crop_heights[is_uv_plane as usize];
-        let width: i32 = (*frame).c2rust_unnamed_1.crop_widths[is_uv_plane as usize];
-        let stride: i32 = (*frame).c2rust_unnamed_3.strides[is_uv_plane as usize];
-        let src: *const u8 = (*frame).c2rust_unnamed_4.buffers[plane as usize];
-        let src16: *const u16 = ((src as usize) << 1) as *mut u16;
-        let is_high_bitdepth: i32 = is_frame_high_bitdepth(frame) as i32;
-        if is_high_bitdepth != 0 {
-            *noise_level.offset(plane as isize) = av1_highbd_estimate_noise_from_single_plane_c(
-                src16,
-                height,
-                width,
-                stride,
-                bit_depth,
-                edge_thresh,
-            );
-        } else {
-            *noise_level.offset(plane as isize) =
-                av1_estimate_noise_from_single_plane_c(src, height, width, stride, edge_thresh);
-        }
-        plane += 1;
-    }
-}
-unsafe extern "C-unwind" fn init_tf_ctx(
-    cpi: *mut AV1_COMP,
-    filter_frame_lookahead_idx: i32,
-    gf_frame_index: i32,
-    compute_frame_diff: i32,
-    output_frame: *mut YV12_BUFFER_CONFIG,
-) {
-    let tf_ctx: *mut TemporalFilterCtx = &raw mut (*cpi).tf_ctx;
-    let frames: *mut *mut YV12_BUFFER_CONFIG = ((*tf_ctx).frames).as_mut_ptr();
-    (*tf_ctx).num_frames = 0;
-    (*tf_ctx).filter_frame_idx = -1;
-    (*tf_ctx).output_frame = output_frame;
-    (*tf_ctx).compute_frame_diff = compute_frame_diff;
-    tf_setup_filtering_buffer(cpi, filter_frame_lookahead_idx, gf_frame_index);
     c_assert!(
         (*tf_ctx).num_frames > 0,
         c"tf_ctx->num_frames > 0",
@@ -2279,199 +2112,150 @@ unsafe extern "C-unwind" fn init_tf_ctx(
         1553,
         c"init_tf_ctx"
     );
-    let sf: *mut scale_factors = &raw mut (*tf_ctx).sf;
-    av1_setup_scale_factors_for_frame(
-        sf,
-        (**frames.offset(0))
-            .c2rust_unnamed_1
-            .c2rust_unnamed
-            .y_crop_width,
-        (**frames.offset(0))
-            .c2rust_unnamed_2
-            .c2rust_unnamed
-            .y_crop_height,
-        (**frames.offset(0))
-            .c2rust_unnamed_1
-            .c2rust_unnamed
-            .y_crop_width,
-        (**frames.offset(0))
-            .c2rust_unnamed_2
-            .c2rust_unnamed
-            .y_crop_height,
-    );
-    let mbd: *mut MACROBLOCKD = &raw mut (*cpi).td.mb.e_mbd;
-    let filter_frame_idx: i32 = (*tf_ctx).filter_frame_idx;
-    let frame_to_filter: *const YV12_BUFFER_CONFIG = *frames.offset(filter_frame_idx as isize);
-    let block_size: BLOCK_SIZE = BLOCK_64X64;
-    let frame_height: i32 = (*frame_to_filter)
+
+    let first_frame = *frames;
+    let first_w = (*first_frame).c2rust_unnamed_1.c2rust_unnamed.y_crop_width;
+    let first_h = (*first_frame).c2rust_unnamed_2.c2rust_unnamed.y_crop_height;
+    av1_setup_scale_factors_for_frame(&raw mut (*tf_ctx).sf, first_w, first_h, first_w, first_h);
+
+    let mbd = &raw mut (*cpi).td.mb.e_mbd;
+    let frame_height = (*to_filter_frame)
         .c2rust_unnamed_2
         .c2rust_unnamed
         .y_crop_height;
-    let frame_width: i32 = (*frame_to_filter)
+    let frame_width = (*to_filter_frame)
         .c2rust_unnamed_1
         .c2rust_unnamed
         .y_crop_width;
-    let mb_width: i32 = block_size_wide[block_size as usize] as i32;
-    let mb_height: i32 = block_size_high[block_size as usize] as i32;
-    let mb_rows: i32 = get_num_blocks(frame_height, mb_height) as i32;
-    let mb_cols: i32 = get_num_blocks(frame_width, mb_width) as i32;
-    let mb_pels: i32 = mb_width * mb_height;
-    let is_highbitdepth: i32 = is_frame_high_bitdepth(frame_to_filter) as i32;
-    let num_planes: i32 = av1_num_planes(&raw mut (*cpi).common) as i32;
-    let mut num_pels: i32 = 0;
-    let mut i: i32 = 0;
-    while i < num_planes {
-        let subsampling_x: i32 = (*mbd).plane[i as usize].subsampling_x;
-        let subsampling_y: i32 = (*mbd).plane[i as usize].subsampling_y;
-        num_pels += mb_pels >> subsampling_x + subsampling_y;
-        i += 1;
+    let mb_width = i32::from(block_size_wide[BLOCK_64X64 as usize]);
+    let mb_height = i32::from(block_size_high[BLOCK_64X64 as usize]);
+    let mb_rows = get_num_blocks(frame_height, mb_height);
+    let mb_cols = get_num_blocks(frame_width, mb_width);
+    let mb_pels = mb_width * mb_height;
+    let is_highbitdepth = i32::from(((*to_filter_frame).flags & YV12_FLAG_HIGHBITDEPTH) != 0);
+    let mut num_pels = 0i32;
+    for p in 0..num_planes as usize {
+        num_pels += mb_pels >> ((*mbd).plane[p].subsampling_x + (*mbd).plane[p].subsampling_y);
     }
     (*tf_ctx).num_pels = num_pels;
     (*tf_ctx).mb_rows = mb_rows;
     (*tf_ctx).mb_cols = mb_cols;
     (*tf_ctx).is_highbitdepth = is_highbitdepth;
     (*tf_ctx).q_factor = get_q(cpi);
-}
-pub unsafe extern "C-unwind" fn av1_check_show_filtered_frame(
-    frame: *const YV12_BUFFER_CONFIG,
-    frame_diff: *const FRAME_DIFF,
-    q_index: i32,
-    bit_depth: aom_bit_depth_t,
-    enable_overlay: i32,
-    is_second_arf: i32,
-) -> i32 {
-    if enable_overlay == 0 || is_second_arf != 0 {
-        return 1;
-    }
-    let frame_height: i32 = (*frame).c2rust_unnamed_2.c2rust_unnamed.y_crop_height;
-    let frame_width: i32 = (*frame).c2rust_unnamed_1.c2rust_unnamed.y_crop_width;
-    let block_height: i32 = block_size_high[BLOCK_64X64 as i32 as usize] as i32;
-    let block_width: i32 = block_size_wide[BLOCK_64X64 as i32 as usize] as i32;
-    let mb_rows: i32 = get_num_blocks(frame_height, block_height) as i32;
-    let mb_cols: i32 = get_num_blocks(frame_width, block_width) as i32;
-    let num_mbs: i32 = if 1 > mb_rows * mb_cols {
-        1
-    } else {
-        mb_rows * mb_cols
-    };
-    let mean: f32 = (*frame_diff).sum as f32 / num_mbs as f32;
-    let std: f32 = sqrt(((*frame_diff).sse as f32 / num_mbs as f32 - mean * mean) as f64) as f32;
-    let ac_q_step: i32 = av1_ac_quant_QTX(q_index, 0, bit_depth) as i32;
-    let threshold: f32 = 0.7f32 * ac_q_step as f32 * ac_q_step as f32;
-    if mean < threshold && (std as f64) < mean as f64 * 1.2f64 {
-        return 1;
-    }
-    return 0;
-}
-pub unsafe extern "C-unwind" fn av1_temporal_filter(
-    cpi: *mut AV1_COMP,
-    filter_frame_lookahead_idx: i32,
-    gf_frame_index: i32,
-    frame_diff: *mut FRAME_DIFF,
-    output_frame: *mut YV12_BUFFER_CONFIG,
-) {
-    let mt_info: *mut MultiThreadInfo = &raw mut (*cpi).mt_info;
-    let tf_ctx: *mut TemporalFilterCtx = &raw mut (*cpi).tf_ctx;
-    let tf_data: *mut TemporalFilterData = &raw mut (*cpi).td.tf_data;
-    let compute_frame_diff: i32 = (frame_diff != core::ptr::null_mut::<FRAME_DIFF>()) as i32;
-    c_assert!(
-        (*(*cpi).ppi).gf_group.frame_parallel_level[gf_frame_index as usize] == 0,
-        c"cpi->ppi->gf_group.frame_parallel_level[gf_frame_index] == 0",
-        c"upstream/aom/av1/encoder/temporal_filter.c",
-        1627,
-        c"av1_temporal_filter"
-    );
-    init_tf_ctx(
-        cpi,
-        filter_frame_lookahead_idx,
-        gf_frame_index,
-        compute_frame_diff,
-        output_frame,
-    );
-    let is_highbitdepth: i32 = (*tf_ctx).is_highbitdepth;
-    if !tf_alloc_and_reset_data(tf_data, (*tf_ctx).num_pels, is_highbitdepth) {
+
+    if !tf_alloc_and_reset_data(tf_data, num_pels, is_highbitdepth) {
         aom_internal_error(
             (*cpi).common.error,
             AOM_CODEC_MEM_ERROR,
-            b"Error allocating temporal filter data\0" as *const u8 as *const core::ffi::c_char,
+            b"Error allocating temporal filter data\0"
+                .as_ptr()
+                .cast::<::core::ffi::c_char>(),
         );
     }
+
     if (*mt_info).num_workers > 1 {
         av1_tf_do_filtering_mt(cpi);
     } else {
-        tf_do_filtering(cpi);
+        c_assert!(
+            (1..=3).contains(&num_planes),
+            c"num_planes >= 1 && num_planes <= MAX_MB_PLANE",
+            c"upstream/aom/av1/encoder/temporal_filter.c",
+            1228,
+            c"tf_do_filtering"
+        );
+        let mut input_buffer = [ptr::null_mut::<u8>(); 3];
+        let mut input_mb_mode_info = ptr::null_mut::<*mut MB_MODE_INFO>();
+        tf_save_state(
+            mbd,
+            &raw mut input_mb_mode_info,
+            input_buffer.as_mut_ptr(),
+            num_planes,
+        );
+        tf_setup_macroblockd(mbd, tf_data, &raw const (*tf_ctx).sf);
+        for mb_row in 0..mb_rows {
+            av1_tf_do_filtering_row(cpi, &raw mut (*cpi).td, mb_row);
+        }
+        tf_restore_state(
+            mbd,
+            input_mb_mode_info,
+            input_buffer.as_mut_ptr(),
+            num_planes,
+        );
     }
+
     if compute_frame_diff != 0 {
         *frame_diff = (*tf_data).diff;
     }
     tf_dealloc_data(tf_data, is_highbitdepth);
 }
+
+// SAFETY: caller guarantees `oxcf` points to an initialized `AV1EncoderConfig`.
 pub unsafe extern "C-unwind" fn av1_is_temporal_filter_on(oxcf: *const AV1EncoderConfig) -> i32 {
-    return ((*oxcf).algo_cfg.arnr_max_frames > 0 && (*oxcf).gf_cfg.lag_in_frames > 1) as i32;
+    core::is_temporal_filter_on(
+        (*oxcf).algo_cfg.arnr_max_frames,
+        (*oxcf).gf_cfg.lag_in_frames,
+    )
 }
+
+// SAFETY: caller guarantees `tf_info` is valid and `cpi` has initialized
+// `oxcf` and `common.seq_params`.
 pub unsafe extern "C-unwind" fn av1_tf_info_alloc(
     tf_info: *mut TEMPORAL_FILTER_INFO,
     cpi: *const AV1_COMP,
 ) -> bool {
-    let oxcf: *const AV1EncoderConfig = &(*cpi).oxcf;
+    let oxcf = &raw const (*cpi).oxcf;
     (*tf_info).is_temporal_filter_on = av1_is_temporal_filter_on(oxcf);
     if (*tf_info).is_temporal_filter_on == 0 {
-        return 1 != 0;
+        return true;
     }
-    let cm: *const AV1_COMMON = &(*cpi).common;
-    let seq_params: *const SequenceHeader = (*cm).seq_params;
-    let mut i: i32 = 0;
-    while i < TF_INFO_BUF_COUNT {
+    let cm = &raw const (*cpi).common;
+    let seq_params = (*cm).seq_params;
+    let tf_bufs = (&raw mut (*tf_info).tf_buf).cast::<YV12_BUFFER_CONFIG>();
+    for i in 0..TF_INFO_BUF_COUNT as isize {
         if aom_realloc_frame_buffer(
-            &raw mut *((*tf_info).tf_buf).as_mut_ptr().offset(i as isize),
+            tf_bufs.offset(i),
             (*oxcf).frm_dim_cfg.width,
             (*oxcf).frm_dim_cfg.height,
             (*seq_params).subsampling_x,
             (*seq_params).subsampling_y,
-            (*seq_params).use_highbitdepth as i32,
-            (*cpi).oxcf.border_in_pixels,
+            i32::from((*seq_params).use_highbitdepth),
+            (*oxcf).border_in_pixels,
             (*cm).features.byte_alignment,
-            0 as *mut aom_codec_frame_buffer_t,
+            ptr::null_mut(),
             None,
-            core::ptr::null_mut::<core::ffi::c_void>(),
+            ptr::null_mut(),
             (*cpi).alloc_pyramid,
             0,
         ) != 0
         {
-            return 0 != 0;
+            return false;
         }
-        i += 1;
     }
-    return 1 != 0;
+    true
 }
+
+// SAFETY: caller guarantees `tf_info` points to an initialized
+// `TEMPORAL_FILTER_INFO`.
 pub unsafe extern "C-unwind" fn av1_tf_info_free(tf_info: *mut TEMPORAL_FILTER_INFO) {
     if (*tf_info).is_temporal_filter_on == 0 {
         return;
     }
-    let mut i: i32 = 0;
-    while i < TF_INFO_BUF_COUNT {
-        aom_free_frame_buffer(&raw mut *((*tf_info).tf_buf).as_mut_ptr().offset(i as isize));
-        i += 1;
+    let tf_bufs = (&raw mut (*tf_info).tf_buf).cast::<YV12_BUFFER_CONFIG>();
+    for i in 0..TF_INFO_BUF_COUNT as isize {
+        aom_free_frame_buffer(tf_bufs.offset(i));
     }
     aom_free_frame_buffer(&raw mut (*tf_info).tf_buf_second_arf);
 }
+
+// SAFETY: caller guarantees `tf_info` is writable.
 pub unsafe extern "C-unwind" fn av1_tf_info_reset(tf_info: *mut TEMPORAL_FILTER_INFO) {
-    memset(
-        &raw mut (*tf_info).tf_buf_valid as *mut [i32; 2] as *mut core::ffi::c_void,
-        0,
-        ::core::mem::size_of::<[i32; 2]>() as usize,
-    );
-    memset(
-        &raw mut (*tf_info).tf_buf_gf_index as *mut [i32; 2] as *mut core::ffi::c_void,
-        0,
-        ::core::mem::size_of::<[i32; 2]>() as usize,
-    );
-    memset(
-        &raw mut (*tf_info).tf_buf_display_index_offset as *mut [i32; 2] as *mut core::ffi::c_void,
-        0,
-        ::core::mem::size_of::<[i32; 2]>() as usize,
-    );
+    (*tf_info).tf_buf_valid = [0; 2];
+    (*tf_info).tf_buf_gf_index = [0; 2];
+    (*tf_info).tf_buf_display_index_offset = [0; 2];
 }
+
+// SAFETY: caller guarantees `tf_info`, `cpi`, and `gf_group` are valid on the
+// main thread.
 pub unsafe extern "C-unwind" fn av1_tf_info_filtering(
     tf_info: *mut TEMPORAL_FILTER_INFO,
     cpi: *mut AV1_COMP,
@@ -2480,58 +2264,188 @@ pub unsafe extern "C-unwind" fn av1_tf_info_filtering(
     if (*tf_info).is_temporal_filter_on == 0 {
         return;
     }
-    let cm: *const AV1_COMMON = &raw mut (*cpi).common;
-    let mut gf_index: i32 = 0;
-    while gf_index < (*gf_group).size {
-        let update_type: i32 = (*gf_group).update_type[gf_index as usize] as i32;
-        if update_type == KF_UPDATE as i32 || update_type == ARF_UPDATE as i32 {
-            let buf_idx: i32 =
-                ((*gf_group).frame_type[gf_index as usize] as i32 == INTER_FRAME as i32) as i32;
-            let lookahead_idx: i32 = (*gf_group).arf_src_offset[gf_index as usize] as i32
-                + (*gf_group).cur_frame_idx[gf_index as usize] as i32;
-            if (*tf_info).tf_buf_valid[buf_idx as usize] == 0
-                || (*tf_info).tf_buf_display_index_offset[buf_idx as usize] != lookahead_idx
+    let cm = &raw const (*cpi).common;
+    let tf_bufs = (&raw mut (*tf_info).tf_buf).cast::<YV12_BUFFER_CONFIG>();
+    let frame_diffs = (&raw mut (*tf_info).frame_diff).cast::<FRAME_DIFF>();
+    for gf_index in 0..(*gf_group).size {
+        let update_type = u32::from((*gf_group).update_type[gf_index as usize]);
+        if update_type == KF_UPDATE || update_type == ARF_UPDATE {
+            let buf_idx =
+                usize::from(u32::from((*gf_group).frame_type[gf_index as usize]) == INTER_FRAME);
+            let lookahead_idx = i32::from((*gf_group).arf_src_offset[gf_index as usize])
+                + i32::from((*gf_group).cur_frame_idx[gf_index as usize]);
+            if (*tf_info).tf_buf_valid[buf_idx] == 0
+                || (*tf_info).tf_buf_display_index_offset[buf_idx] != lookahead_idx
             {
-                let out_buf: *mut YV12_BUFFER_CONFIG =
-                    &raw mut *((*tf_info).tf_buf).as_mut_ptr().offset(buf_idx as isize)
-                        as *mut YV12_BUFFER_CONFIG;
+                let out_buf = tf_bufs.add(buf_idx);
                 av1_temporal_filter(
                     cpi,
                     lookahead_idx,
                     gf_index,
-                    &raw mut *((*tf_info).frame_diff)
-                        .as_mut_ptr()
-                        .offset(buf_idx as isize),
+                    frame_diffs.add(buf_idx),
                     out_buf,
                 );
-                aom_extend_frame_borders_c(out_buf as *mut yv12_buffer_config, av1_num_planes(cm));
-                (*tf_info).tf_buf_gf_index[buf_idx as usize] = gf_index;
-                (*tf_info).tf_buf_display_index_offset[buf_idx as usize] = lookahead_idx;
-                (*tf_info).tf_buf_valid[buf_idx as usize] = 1;
+                aom_extend_frame_borders_c(out_buf, av1_num_planes(cm));
+                (*tf_info).tf_buf_gf_index[buf_idx] = gf_index;
+                (*tf_info).tf_buf_display_index_offset[buf_idx] = lookahead_idx;
+                (*tf_info).tf_buf_valid[buf_idx] = 1;
             }
         }
-        gf_index += 1;
     }
 }
+
+// SAFETY: caller guarantees `tf_info` is initialized and `frame_diff` is
+// writable whenever a matching valid buffer exists.
 pub unsafe extern "C-unwind" fn av1_tf_info_get_filtered_buf(
     tf_info: *mut TEMPORAL_FILTER_INFO,
     gf_index: i32,
     frame_diff: *mut FRAME_DIFF,
 ) -> *mut YV12_BUFFER_CONFIG {
     if (*tf_info).is_temporal_filter_on == 0 {
-        return 0 as *mut YV12_BUFFER_CONFIG;
+        return ptr::null_mut();
     }
-    let mut out_buf: *mut YV12_BUFFER_CONFIG = 0 as *mut YV12_BUFFER_CONFIG;
-    let mut i: i32 = 0;
-    while i < TF_INFO_BUF_COUNT {
-        if (*tf_info).tf_buf_valid[i as usize] != 0
-            && (*tf_info).tf_buf_gf_index[i as usize] == gf_index
-        {
-            out_buf = &raw mut *((*tf_info).tf_buf).as_mut_ptr().offset(i as isize)
-                as *mut YV12_BUFFER_CONFIG;
-            *frame_diff = (*tf_info).frame_diff[i as usize];
+    let mut out_buf = ptr::null_mut::<YV12_BUFFER_CONFIG>();
+    let tf_bufs = (&raw mut (*tf_info).tf_buf).cast::<YV12_BUFFER_CONFIG>();
+    for i in 0..TF_INFO_BUF_COUNT as usize {
+        if (*tf_info).tf_buf_valid[i] != 0 && (*tf_info).tf_buf_gf_index[i] == gf_index {
+            out_buf = tf_bufs.add(i);
+            *frame_diff = (*tf_info).frame_diff[i];
         }
-        i += 1;
     }
-    return out_buf;
+    out_buf
+}
+
+#[cfg(test)]
+mod tests {
+    use ::core::mem::MaybeUninit;
+
+    use super::*;
+
+    #[test]
+    fn estimate_noise_constant_and_noisy_planes() {
+        let flat = vec![128_u8; 16 * 16];
+        let noise_flat =
+            unsafe { av1_estimate_noise_from_single_plane_c(flat.as_ptr(), 16, 16, 16, 50) };
+        assert_eq!(noise_flat, 0.0);
+
+        let mut noisy8 = vec![128_u8; 16 * 16];
+        let mut noisy16 = vec![512_u16; 16 * 16];
+        for i in 0..16 {
+            for j in 0..16 {
+                let d = if (i + j) % 2 == 0 { 1i32 } else { -1i32 };
+                noisy8[i * 16 + j] = (128 + d) as u8;
+                noisy16[i * 16 + j] = (512 + d * 4) as u16;
+            }
+        }
+        let n8 = unsafe { av1_estimate_noise_from_single_plane_c(noisy8.as_ptr(), 16, 16, 16, 50) };
+        let n10 = unsafe {
+            av1_highbd_estimate_noise_from_single_plane_c(noisy16.as_ptr(), 16, 16, 16, 10, 50)
+        };
+        assert!(n8 > 0.0);
+        assert!((n8 - n10).abs() < 1e-12);
+        // Tiny image (< 3x3) returns -1.0 without dereferencing.
+        assert_eq!(
+            unsafe { av1_estimate_noise_from_single_plane_c(ptr::null(), 2, 2, 2, 50) },
+            -1.0
+        );
+    }
+
+    #[test]
+    fn normalize_filtered_row_writes_uninit_dst_and_rounds_accurately() {
+        let acc = [100u32 * 256, 200u32 * 10 + 5, 50u32 * 1000];
+        let cnt = [256u16, 10u16, 1000u16];
+        let mut dst = [MaybeUninit::<u8>::uninit(); 3];
+        let divu_consts = unsafe { &*(&raw const OD_DIVU_SMALL_CONSTS) };
+        core::normalize_filtered_row_u8(&acc, &cnt, &mut dst, divu_consts);
+        let out = [
+            unsafe { dst[0].assume_init() },
+            unsafe { dst[1].assume_init() },
+            unsafe { dst[2].assume_init() },
+        ];
+        assert_eq!(out, [100, 201, 50]);
+    }
+
+    #[test]
+    fn block_partition_merges_uniform_subblocks() {
+        let block_mv = MV { row: 8, col: -8 };
+        let mid_mvs = [MV { row: 4, col: 4 }; 4];
+        let mid_mses = [10; 4];
+        let mut sub_mvs = [MV { row: 1, col: 1 }; 16];
+        let mut sub_mses = [10; 16];
+        core::tf_determine_block_partition(
+            block_mv,
+            10,
+            &mid_mvs,
+            &mid_mses,
+            &mut sub_mvs,
+            &mut sub_mses,
+        );
+        assert!(sub_mvs.iter().all(|mv| mv.row == 8 && mv.col == -8));
+        assert!(sub_mses.iter().all(|&m| m == 10));
+    }
+
+    #[test]
+    fn concurrent_tf_normalize_disjoint_rows_miri_safe() {
+        struct SyncPtr<T>(*mut T);
+        unsafe impl<T> Send for SyncPtr<T> {}
+        unsafe impl<T> Sync for SyncPtr<T> {}
+
+        let stride = 64usize;
+        let mut out_plane = vec![MaybeUninit::<u8>::uninit(); 128 * stride];
+        let mut yuv: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
+        unsafe {
+            yuv.c2rust_unnamed_4.buffers[0] = out_plane.as_mut_ptr().cast::<u8>();
+            yuv.c2rust_unnamed_3.strides[0] = stride as i32;
+        }
+
+        let mut mbd: MACROBLOCKD = unsafe { ::core::mem::zeroed() };
+        mbd.plane[0].subsampling_x = 0;
+        mbd.plane[0].subsampling_y = 0;
+
+        let yuv_ptr = SyncPtr(&raw mut yuv);
+        let mbd_ptr = SyncPtr(&raw mut mbd);
+
+        let acc0 = vec![42u32 * 256; 64 * 64];
+        let cnt0 = vec![256u16; 64 * 64];
+        let acc1 = vec![99u32 * 256; 64 * 64];
+        let cnt1 = vec![256u16; 64 * 64];
+
+        std::thread::scope(|s| {
+            let y0 = &yuv_ptr;
+            let m0 = &mbd_ptr;
+            let y1 = &yuv_ptr;
+            let m1 = &mbd_ptr;
+            s.spawn(move || unsafe {
+                tf_normalize_filtered_frame(
+                    m0.0,
+                    BLOCK_64X64,
+                    0,
+                    0,
+                    1,
+                    acc0.as_ptr(),
+                    cnt0.as_ptr(),
+                    y0.0,
+                );
+            });
+            s.spawn(move || unsafe {
+                tf_normalize_filtered_frame(
+                    m1.0,
+                    BLOCK_64X64,
+                    1,
+                    0,
+                    1,
+                    acc1.as_ptr(),
+                    cnt1.as_ptr(),
+                    y1.0,
+                );
+            });
+        });
+
+        for row in 0..64 {
+            assert_eq!(unsafe { out_plane[row * stride].assume_init() }, 42);
+        }
+        for row in 64..128 {
+            assert_eq!(unsafe { out_plane[row * stride].assume_init() }, 99);
+        }
+    }
 }
