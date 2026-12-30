@@ -39,15 +39,12 @@ use crate::b8::fg_apply_tmpl::dav1d_apply_grain_8bpc;
 use crate::common::cdf::dav1d_cdf_thread_unref;
 use crate::common::cpu::{dav1d_init_cpu, dav1d_num_logical_processors};
 use crate::common::data::{dav1d_data_ref, dav1d_data_unref};
-use crate::common::intra_edge::dav1d_init_intra_edge_tree;
 use crate::common::mem::MemPool;
 use crate::common::obu::dav1d_parse_obus;
-use crate::common::pal::dav1d_pal_dsp_init;
 use crate::common::picture::{
     dav1d_picture_alloc_copy, dav1d_picture_move_ref, dav1d_thread_picture_move_ref,
     dav1d_thread_picture_unref, PictureAllocator,
 };
-use crate::common::qm::dav1d_init_qm_tables;
 use crate::common::refmvs::dav1d_refmvs_dsp_init;
 use crate::common::thread_task::{dav1d_task_delayed_fg, dav1d_worker_task};
 use crate::common::wedge::dav1d_init_ii_wedge_masks;
@@ -66,17 +63,15 @@ const OUT_OF_MEMORY: i32 = -libc::ENOMEM;
 /// The context needs more data, or somebody has to get a picture first.
 pub(crate) const AGAIN: i32 = -libc::EAGAIN;
 
-unsafe fn init_tables() {
+fn init_tables() {
     dav1d_init_cpu();
     dav1d_init_ii_wedge_masks();
-    dav1d_init_intra_edge_tree();
-    dav1d_init_qm_tables();
 }
 
 /// The number of worker threads
 unsafe fn thread_count(c: *mut Dav1dContext, threads: u32) -> u32 {
     match threads {
-        0 => dav1d_num_logical_processors(c).clamp(1, DAV1D_MAX_THREADS) as u32,
+        0 => dav1d_num_logical_processors((*c).logger.as_ref()).clamp(1, DAV1D_MAX_THREADS) as u32,
         threads => threads,
     }
 }
@@ -110,7 +105,7 @@ unsafe fn init_condition(condition: *mut pthread_cond_t) -> Result<(), i32> {
 pub(crate) unsafe fn open(settings: Settings) -> Result<*mut Dav1dContext, i32> {
     static TABLES: Once = Once::new();
     // SAFETY: nobody else writes to the tables.
-    TABLES.call_once(|| unsafe { init_tables() });
+    TABLES.call_once(init_tables);
 
     let mut attributes: pthread_attr_t = mem::zeroed();
     if pthread_attr_init(&raw mut attributes) != 0 {
@@ -293,7 +288,6 @@ unsafe fn init(
             start_thread(t, attributes)?;
         }
     }
-    dav1d_pal_dsp_init(&raw mut (*c).pal_dsp);
     dav1d_refmvs_dsp_init(&raw mut (*c).refmvs_dsp);
     Ok(())
 }

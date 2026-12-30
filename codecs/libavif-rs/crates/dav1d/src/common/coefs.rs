@@ -688,7 +688,7 @@ unsafe fn read_tokens<C: Coef, const CLASS: TxClass>(
     let nonsquare_tx = (tx >= RTX_4X8) as u32;
     let lo_ctx_offsets =
         dav1d_lo_ctx_offsets[(nonsquare_tx + (tx & nonsquare_tx)) as usize].as_ptr();
-    let scan: *const u16 = dav1d_scans[tx as usize];
+    let scan: *const u16 = dav1d_scans[tx as usize].as_ptr();
     // The number of coefficients in the scan direction: the height, but the
     // width for TX_CLASS_V.
     let sl = if CLASS == TX_CLASS_V { slw } else { slh };

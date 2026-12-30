@@ -1979,7 +1979,10 @@ unsafe extern "C" fn parse_frame_hdr(c: *mut Dav1dContext, gb: *mut GetBits) -> 
             }
         }
     }
-    log(c, format_args!("Error parsing frame header\n"));
+    log(
+        (*c).logger.as_ref(),
+        format_args!("Error parsing frame header\n"),
+    );
     return -22;
 }
 unsafe extern "C" fn parse_tile_hdr(c: *mut Dav1dContext, gb: *mut GetBits) {
@@ -2083,7 +2086,10 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                 ref_0.as_mut_ptr().cast::<Dav1dSequenceHeader>();
                             res = parse_seq_hdr(seq_hdr, &raw mut gb, (*c).strict_std_compliance);
                             if res < 0 {
-                                log(c, format_args!("Error parsing sequence header\n"));
+                                log(
+                                    (*c).logger.as_ref(),
+                                    format_args!("Error parsing sequence header\n"),
+                                );
                                 drop(ref_0);
                                 current_block = 22;
                             } else {
@@ -2266,7 +2272,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                                 != 0x80
                                         {
                                             log(
-                                                c,
+                                                (*c).logger.as_ref(),
                                                 format_args!(
                                                     "Malformed ITU-T T.35 metadata message format\n"
                                                 ),
@@ -2312,7 +2318,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                     _ => {
                                         if meta_type as u32 > 31 as u32 {
                                             log(
-                                                c,
+                                                (*c).logger.as_ref(),
                                                 format_args!(
                                                     "Unknown Metadata OBU type {}\n",
                                                     meta_type as i32
@@ -2336,7 +2342,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                         }
                         _ => {
                             log(
-                                c,
+                                (*c).logger.as_ref(),
                                 format_args!(
                                     "Unknown OBU type {} of size {}\n",
                                     type_0 as u32,
@@ -2413,7 +2419,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                                             * (*(*c).frame_hdr).height as i64
                                                             > (*c).frame_size_limit as i64
                                                     {
-                                                        log(c, format_args!("Frame size {}x{} exceeds limit {}\n", (*(*c).frame_hdr).width[1],
+                                                        log((*c).logger.as_ref(), format_args!("Frame size {}x{} exceeds limit {}\n", (*(*c).frame_hdr).width[1],
                                                             (*(*c).frame_hdr).height,
                                                             (*c).frame_size_limit,));
                                                         (*c).frame_hdr = 0 as *mut Dav1dFrameHeader;
@@ -2863,7 +2869,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
     }
     (*c).cached_error_timestamp = (*in_0).timestamp;
     log(
-        c,
+        (*c).logger.as_ref(),
         match gb.error {
             0 => format_args!("Error parsing OBU data\n"),
             _ => format_args!("Overrun in OBU bit buffer\n"),

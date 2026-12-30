@@ -28,15 +28,11 @@
 // Ported from upstream/dav1d/src/lf_mask.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::common::ctx::dav1d_memset_pow2;
+use crate::common::ctx::{memset_likely_pow2, memset_pow2};
 use crate::common::tables::{dav1d_block_dimensions, dav1d_txfm_dimensions};
 use crate::types::*;
 use libc::{memcpy, memset};
 
-#[inline]
-unsafe extern "C" fn clz(mask: u32) -> i32 {
-    return mask.leading_zeros() as i32;
-}
 #[inline]
 unsafe extern "C" fn imax(a: i32, b: i32) -> i32 {
     return if a > b { a } else { b };
@@ -56,10 +52,6 @@ unsafe extern "C" fn iclip(v: i32, min: i32, max: i32) -> i32 {
     };
 }
 #[inline]
-unsafe extern "C" fn ulog2(v: u32) -> i32 {
-    return 31 ^ clz(v);
-}
-#[inline]
 unsafe extern "C" fn dav1d_memset_likely_pow2(ptr: *mut core::ffi::c_void, value: i32, n: i32) {
     if !(n >= 1 && n <= 32) as i32 as core::ffi::c_long != 0 {
         crate::platform::assertion(
@@ -73,13 +65,11 @@ unsafe extern "C" fn dav1d_memset_likely_pow2(ptr: *mut core::ffi::c_void, value
         );
     } else {
     };
-    if n & n - 1 == 0 {
-        (dav1d_memset_pow2[ulog2(n as u32) as usize]).expect("non-null function pointer")(
-            ptr, value,
-        );
-    } else {
-        memset(ptr, value, n as usize);
-    };
+    memset_likely_pow2(
+        core::slice::from_raw_parts_mut(ptr.cast::<u8>(), n as usize),
+        n as usize,
+        value as u8,
+    );
 }
 unsafe extern "C" fn decomp_tx(
     txa: *mut [[[u8; 32]; 32]; 2],
@@ -264,9 +254,10 @@ unsafe extern "C" fn decomp_tx(
                 };
             }
         }
-        (dav1d_memset_pow2[(*t_dim).lw as usize]).expect("non-null function pointer")(
-            ((*txa.offset(1 as isize))[1][0]).as_mut_ptr() as *mut core::ffi::c_void,
-            (*t_dim).h as i32,
+        memset_pow2(
+            &mut (*txa.offset(1 as isize))[1][0],
+            (*t_dim).lw as usize,
+            (*t_dim).h,
         );
     };
 }

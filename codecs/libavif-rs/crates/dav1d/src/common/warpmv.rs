@@ -26,49 +26,47 @@
  */
 
 // Ported from upstream/dav1d/src/warpmv.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::types::*;
+#![forbid(unsafe_code)]
 
-extern "C" {
-    fn abs(_: i32) -> i32;
-    fn llabs(_: i64) -> i64;
-}
+use crate::types::{
+    mv_yx, Dav1dWarpedMotionParams, Dav1dWarpedMotionParamsShear, Dav1dWarpedMotionParamsUnion,
+};
+
 #[inline]
-unsafe extern "C" fn clz(mask: u32) -> i32 {
-    return mask.leading_zeros() as i32;
+fn iclip(v: i32, min: i32, max: i32) -> i32 {
+    v.clamp(min, max)
 }
+
 #[inline]
-unsafe extern "C" fn clzll(mask: u64) -> i32 {
-    return mask.leading_zeros() as i32;
-}
-#[inline]
-unsafe extern "C" fn iclip(v: i32, min: i32, max: i32) -> i32 {
-    return if v < min {
-        min
-    } else if v > max {
-        max
+fn apply_sign(v: i32, s: i32) -> i32 {
+    if s < 0 {
+        -v
     } else {
         v
-    };
+    }
 }
+
 #[inline]
-unsafe extern "C" fn apply_sign(v: i32, s: i32) -> i32 {
-    return if s < 0 { -v } else { v };
+fn apply_sign64(v: i32, s: i64) -> i32 {
+    if s < 0 {
+        -v
+    } else {
+        v
+    }
 }
+
 #[inline]
-unsafe extern "C" fn apply_sign64(v: i32, s: i64) -> i32 {
-    return if s < 0 as i64 { -v } else { v };
+fn ulog2(v: u32) -> i32 {
+    31 ^ (v.leading_zeros() as i32)
 }
+
 #[inline]
-unsafe extern "C" fn ulog2(v: u32) -> i32 {
-    return 31 ^ clz(v);
+fn u64log2(v: u64) -> i32 {
+    63 ^ (v.leading_zeros() as i32)
 }
-#[inline]
-unsafe extern "C" fn u64log2(v: u64) -> i32 {
-    return 63 ^ clzll(v as u64);
-}
-static div_lut: [u16; 257] = [
+
+static DIV_LUT: [u16; 257] = [
     16384, 16320, 16257, 16194, 16132, 16070, 16009, 15948, 15888, 15828, 15768, 15709, 15650,
     15592, 15534, 15477, 15420, 15364, 15308, 15252, 15197, 15142, 15087, 15033, 14980, 14926,
     14873, 14821, 14769, 14717, 14665, 14614, 14564, 14513, 14463, 14413, 14364, 14315, 14266,
@@ -89,182 +87,213 @@ static div_lut: [u16; 257] = [
     8560, 8542, 8525, 8508, 8490, 8473, 8456, 8439, 8422, 8405, 8389, 8372, 8355, 8339, 8322, 8306,
     8289, 8273, 8257, 8240, 8224, 8208, 8192,
 ];
+
 #[inline]
-unsafe extern "C" fn iclip_wmp(v: i32) -> i32 {
-    let cv: i32 = iclip(v, i16::MIN as i32, i16::MAX as i32) as i32;
-    return apply_sign(abs(cv) + 32 >> 6, cv) * (1 << 6);
+fn iclip_wmp(v: i32) -> i32 {
+    let cv = iclip(v, i32::from(i16::MIN), i32::from(i16::MAX));
+    apply_sign((cv.abs() + 32) >> 6, cv) * (1 << 6)
 }
+
 #[inline]
-unsafe extern "C" fn resolve_divisor_32(d: u32, shift: *mut i32) -> i32 {
-    *shift = ulog2(d);
-    let e: i32 = d.wrapping_sub((1 << *shift) as u32) as i32;
-    let f: i32 = if *shift > 8 {
-        e + (1 << *shift - 9) >> *shift - 8
+fn resolve_divisor_32(d: u32) -> (i32, i32) {
+    let shift = ulog2(d);
+    let e = d.wrapping_sub(1u32 << shift) as i32;
+    let f = if shift > 8 {
+        (e + (1 << (shift - 9))) >> (shift - 8)
     } else {
-        e << 8 - *shift
+        e << (8 - shift)
     };
-    if !(f <= 256) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"resolve_divisor_32\0"))
-                .as_ptr(),
-            b"warpmv.c\0" as *const u8 as *const core::ffi::c_char,
-            74,
-            b"f <= 256\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    *shift += 14;
-    return div_lut[f as usize] as i32;
+    debug_assert!(f <= 256);
+    (i32::from(DIV_LUT[f as usize]), shift + 14)
 }
-pub unsafe extern "C" fn dav1d_get_shear_params(wm: *mut Dav1dWarpedMotionParams) -> i32 {
-    let mat: *const i32 = ((*wm).matrix).as_mut_ptr();
-    if *mat.offset(2) <= 0 {
+
+pub(crate) fn dav1d_get_shear_params(wm: &mut Dav1dWarpedMotionParams) -> i32 {
+    let mat = &wm.matrix;
+    if mat[2] <= 0 {
         return 1;
     }
-    (*wm).u.p.alpha = iclip_wmp(*mat.offset(2) - 0x10000) as i16;
-    (*wm).u.p.beta = iclip_wmp(*mat.offset(3)) as i16;
-    let mut shift: i32 = 0;
-    let y: i32 = apply_sign(
-        resolve_divisor_32(abs(*mat.offset(2)) as u32, &raw mut shift),
-        *mat.offset(2),
-    ) as i32;
-    let v1: i64 = *mat.offset(4) as i64 * 0x10000 as i64 * y as i64;
-    let rnd: i32 = 1 << shift >> 1;
-    (*wm).u.p.gamma = iclip_wmp(apply_sign64(
-        (llabs(v1 as i64) + rnd as i64 >> shift) as i32,
+
+    let alpha = iclip_wmp(mat[2] - 0x10000) as i16;
+    let beta = iclip_wmp(mat[3]) as i16;
+
+    let (div_y, shift) = resolve_divisor_32(mat[2].unsigned_abs());
+    let y = apply_sign(div_y, mat[2]);
+
+    let v1 = i64::from(mat[4]) * 0x10000 * i64::from(y);
+    let rnd = (1u64 << shift) >> 1;
+    let gamma = iclip_wmp(apply_sign64(
+        ((v1.unsigned_abs() + rnd) >> shift) as i32,
         v1,
     )) as i16;
-    let v2: i64 = *mat.offset(3) as i64 * *mat.offset(4) as i64 * y as i64;
-    (*wm).u.p.delta = iclip_wmp(
-        *mat.offset(5)
-            - apply_sign64((llabs(v2 as i64) + rnd as i64 >> shift) as i32, v2)
-            - 0x10000,
-    ) as i16;
-    return (4 * abs((*wm).u.p.alpha as i32) + 7 * abs((*wm).u.p.beta as i32) >= 0x10000
-        || 4 * abs((*wm).u.p.gamma as i32) + 4 * abs((*wm).u.p.delta as i32) >= 0x10000)
-        as i32;
-}
-unsafe extern "C" fn resolve_divisor_64(d: u64, shift: *mut i32) -> i32 {
-    *shift = u64log2(d);
-    let e: i64 = d.wrapping_sub(((1 as i64) << *shift) as u64) as i64;
-    let f: i64 = if *shift > 8 {
-        e + ((1 as i64) << *shift - 9) >> *shift - 8
-    } else {
-        e << 8 - *shift
+
+    let v2 = i64::from(mat[3]) * i64::from(mat[4]) * i64::from(y);
+    let delta =
+        iclip_wmp(mat[5] - apply_sign64(((v2.unsigned_abs() + rnd) >> shift) as i32, v2) - 0x10000)
+            as i16;
+
+    wm.u = Dav1dWarpedMotionParamsUnion {
+        p: Dav1dWarpedMotionParamsShear {
+            alpha,
+            beta,
+            gamma,
+            delta,
+        },
     };
-    if !(f <= 256 as i64) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"resolve_divisor_64\0"))
-                .as_ptr(),
-            b"warpmv.c\0" as *const u8 as *const core::ffi::c_char,
-            107,
-            b"f <= 256\0" as *const u8 as *const core::ffi::c_char,
-        );
+
+    i32::from(
+        4 * i32::from(alpha).abs() + 7 * i32::from(beta).abs() >= 0x10000
+            || 4 * i32::from(gamma).abs() + 4 * i32::from(delta).abs() >= 0x10000,
+    )
+}
+
+fn resolve_divisor_64(d: u64) -> (i32, i32) {
+    let shift = u64log2(d);
+    let e = d.wrapping_sub(1u64 << shift) as i64;
+    let f = if shift > 8 {
+        (e + (1i64 << (shift - 9))) >> (shift - 8)
     } else {
+        e << (8 - shift)
     };
-    *shift += 14;
-    return div_lut[f as usize] as i32;
+    debug_assert!(f <= 256);
+    (i32::from(DIV_LUT[f as usize]), shift + 14)
 }
-unsafe extern "C" fn get_mult_shift_ndiag(px: i64, idet: i32, shift: i32) -> i32 {
-    let v1: i64 = px * idet as i64;
-    let v2: i32 = apply_sign64(
-        (llabs(v1 as i64) + ((1 as i64) << shift >> 1) >> shift) as i32,
-        v1,
-    ) as i32;
-    return iclip(v2, -(0x1fff), 0x1fff);
+
+fn get_mult_shift_ndiag(px: i64, idet: i32, shift: i32) -> i32 {
+    let v1 = px * i64::from(idet);
+    let rnd = (1u64 << shift) >> 1;
+    let v2 = apply_sign64(((v1.unsigned_abs() + rnd) >> shift) as i32, v1);
+    iclip(v2, -0x1fff, 0x1fff)
 }
-unsafe extern "C" fn get_mult_shift_diag(px: i64, idet: i32, shift: i32) -> i32 {
-    let v1: i64 = px * idet as i64;
-    let v2: i32 = apply_sign64(
-        (llabs(v1 as i64) + ((1 as i64) << shift >> 1) >> shift) as i32,
-        v1,
-    ) as i32;
-    return iclip(v2, 0xe001, 0x11fff);
+
+fn get_mult_shift_diag(px: i64, idet: i32, shift: i32) -> i32 {
+    let v1 = px * i64::from(idet);
+    let rnd = (1u64 << shift) >> 1;
+    let v2 = apply_sign64(((v1.unsigned_abs() + rnd) >> shift) as i32, v1);
+    iclip(v2, 0xe001, 0x11fff)
 }
-pub unsafe extern "C" fn dav1d_find_affine_int(
-    pts: *const [[i32; 2]; 2],
-    np: i32,
+
+pub(crate) fn dav1d_find_affine_int(
+    pts: &[[[i32; 2]; 2]],
     bw4: i32,
     bh4: i32,
-    mv: mv,
-    wm: *mut Dav1dWarpedMotionParams,
+    mv: mv_yx,
+    wm: &mut Dav1dWarpedMotionParams,
     bx4: i32,
     by4: i32,
 ) -> i32 {
-    let mat: *mut i32 = ((*wm).matrix).as_mut_ptr();
-    let mut a: [[i32; 2]; 2] = [[0, 0], [0, 0]];
-    let mut bx: [i32; 2] = [0, 0];
-    let mut by: [i32; 2] = [0, 0];
-    let rsuy: i32 = 2 * bh4 - 1;
-    let rsux: i32 = 2 * bw4 - 1;
-    let suy: i32 = rsuy * 8;
-    let sux: i32 = rsux * 8;
-    let duy: i32 = suy + mv.c2rust_unnamed.y as i32;
-    let dux: i32 = sux + mv.c2rust_unnamed.x as i32;
-    let isuy: i32 = by4 * 4 + rsuy;
-    let isux: i32 = bx4 * 4 + rsux;
-    let mut i: i32 = 0;
-    while i < np {
-        let dx: i32 = (*pts.offset(i as isize))[1][0] - dux;
-        let dy: i32 = (*pts.offset(i as isize))[1][1] - duy;
-        let sx: i32 = (*pts.offset(i as isize))[0][0] - sux;
-        let sy: i32 = (*pts.offset(i as isize))[0][1] - suy;
-        if abs(sx - dx) < 256 && abs(sy - dy) < 256 {
-            a[0][0] += (sx * sx >> 2) + sx * 2 + 8;
-            a[0][1] += (sx * sy >> 2) + sx + sy + 4;
-            a[1][1] += (sy * sy >> 2) + sy * 2 + 8;
-            bx[0] += (sx * dx >> 2) + sx + dx + 8;
-            bx[1] += (sy * dx >> 2) + sy + dx + 4;
-            by[0] += (sx * dy >> 2) + sx + dy + 4;
-            by[1] += (sy * dy >> 2) + sy + dy + 8;
+    let mat = &mut wm.matrix;
+    let mut a = [[0i32; 2]; 2];
+    let mut bx = [0i32; 2];
+    let mut by = [0i32; 2];
+
+    let rsuy = 2 * bh4 - 1;
+    let rsux = 2 * bw4 - 1;
+    let suy = rsuy * 8;
+    let sux = rsux * 8;
+    let duy = suy + i32::from(mv.y);
+    let dux = sux + i32::from(mv.x);
+    let isuy = by4 * 4 + rsuy;
+    let isux = bx4 * 4 + rsux;
+
+    for pt in pts {
+        let dx = pt[1][0] - dux;
+        let dy = pt[1][1] - duy;
+        let sx = pt[0][0] - sux;
+        let sy = pt[0][1] - suy;
+        if (sx - dx).abs() < 256 && (sy - dy).abs() < 256 {
+            a[0][0] += ((sx * sx) >> 2) + sx * 2 + 8;
+            a[0][1] += ((sx * sy) >> 2) + sx + sy + 4;
+            a[1][1] += ((sy * sy) >> 2) + sy * 2 + 8;
+            bx[0] += ((sx * dx) >> 2) + sx + dx + 8;
+            bx[1] += ((sy * dx) >> 2) + sy + dx + 4;
+            by[0] += ((sx * dy) >> 2) + sx + dy + 4;
+            by[1] += ((sy * dy) >> 2) + sy + dy + 8;
         }
-        i += 1;
     }
-    let det: i64 = a[0][0] as i64 * a[1][1] as i64 - a[0][1] as i64 * a[0][1] as i64;
-    if det == 0 as i64 {
+
+    let det = i64::from(a[0][0]) * i64::from(a[1][1]) - i64::from(a[0][1]) * i64::from(a[0][1]);
+    if det == 0 {
         return 1;
     }
-    let mut shift: i32 = 0;
-    let mut idet: i32 = apply_sign64(
-        resolve_divisor_64(llabs(det as i64) as u64, &raw mut shift),
-        det,
-    );
+
+    let (div_det, mut shift) = resolve_divisor_64(det.unsigned_abs());
+    let mut idet = apply_sign64(div_det, det);
     shift -= 16;
     if shift < 0 {
         idet <<= -shift;
         shift = 0;
     }
-    *mat.offset(2) = get_mult_shift_diag(
-        a[1][1] as i64 * bx[0] as i64 - a[0][1] as i64 * bx[1] as i64,
+
+    mat[2] = get_mult_shift_diag(
+        i64::from(a[1][1]) * i64::from(bx[0]) - i64::from(a[0][1]) * i64::from(bx[1]),
         idet,
         shift,
-    ) as i32;
-    *mat.offset(3) = get_mult_shift_ndiag(
-        a[0][0] as i64 * bx[1] as i64 - a[0][1] as i64 * bx[0] as i64,
+    );
+    mat[3] = get_mult_shift_ndiag(
+        i64::from(a[0][0]) * i64::from(bx[1]) - i64::from(a[0][1]) * i64::from(bx[0]),
         idet,
         shift,
-    ) as i32;
-    *mat.offset(4) = get_mult_shift_ndiag(
-        a[1][1] as i64 * by[0] as i64 - a[0][1] as i64 * by[1] as i64,
+    );
+    mat[4] = get_mult_shift_ndiag(
+        i64::from(a[1][1]) * i64::from(by[0]) - i64::from(a[0][1]) * i64::from(by[1]),
         idet,
         shift,
-    ) as i32;
-    *mat.offset(5) = get_mult_shift_diag(
-        a[0][0] as i64 * by[1] as i64 - a[0][1] as i64 * by[0] as i64,
+    );
+    mat[5] = get_mult_shift_diag(
+        i64::from(a[0][0]) * i64::from(by[1]) - i64::from(a[0][1]) * i64::from(by[0]),
         idet,
         shift,
-    ) as i32;
-    *mat.offset(0) = iclip(
-        mv.c2rust_unnamed.x as i32 * 0x2000
-            - (isux * (*mat.offset(2) - 0x10000) + isuy * *mat.offset(3)),
-        -(0x800000),
+    );
+
+    mat[0] = iclip(
+        i32::from(mv.x) * 0x2000 - (isux * (mat[2] - 0x10000) + isuy * mat[3]),
+        -0x800000,
         0x7fffff,
-    ) as i32;
-    *mat.offset(1) = iclip(
-        mv.c2rust_unnamed.y as i32 * 0x2000
-            - (isux * *mat.offset(4) + isuy * (*mat.offset(5) - 0x10000)),
-        -(0x800000),
+    );
+    mat[1] = iclip(
+        i32::from(mv.y) * 0x2000 - (isux * mat[4] + isuy * (mat[5] - 0x10000)),
+        -0x800000,
         0x7fffff,
-    ) as i32;
-    return 0;
+    );
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::tables::dav1d_default_wm_params;
+
+    #[test]
+    fn shear_params_accept_identity_and_reject_nonpositive_diag() {
+        let mut wm = dav1d_default_wm_params;
+        assert_eq!(dav1d_get_shear_params(&mut wm), 0);
+
+        wm.matrix[2] = 0;
+        assert_eq!(dav1d_get_shear_params(&mut wm), 1);
+
+        wm.matrix[2] = -100;
+        assert_eq!(dav1d_get_shear_params(&mut wm), 1);
+    }
+
+    #[test]
+    fn find_affine_int_recovers_pure_translation_and_rejects_singular() {
+        let mut wm = dav1d_default_wm_params;
+        let mv = mv_yx { y: 16, x: -24 };
+        // Empty point set has zero determinant.
+        assert_eq!(dav1d_find_affine_int(&[], 2, 2, mv, &mut wm, 4, 8), 1);
+
+        // Non-collinear points shifted by pure translation `mv` (DIV_LUT reciprocal quantization).
+        let pts = [
+            [[0, 0], [-24, 16]],
+            [[64, 0], [40, 16]],
+            [[0, 64], [-24, 80]],
+            [[64, 64], [40, 80]],
+        ];
+        assert_eq!(dav1d_find_affine_int(&pts, 2, 2, mv, &mut wm, 4, 8), 0);
+        assert_eq!(wm.matrix[2], 65572);
+        assert_eq!(wm.matrix[3], 0);
+        assert_eq!(wm.matrix[4], 0);
+        assert_eq!(wm.matrix[5], 65572);
+        assert_eq!(dav1d_get_shear_params(&mut wm), 0);
+    }
 }

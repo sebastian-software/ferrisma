@@ -26,1097 +26,613 @@
  */
 
 // Ported from upstream/dav1d/src/wedge.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::types::*;
-use libc::{memcpy, memset};
+#![forbid(unsafe_code)]
+
+use std::sync::OnceLock;
+
+use crate::platform::{Aligned16, Aligned32, Aligned64};
+use crate::types::{
+    BS_16x16, BS_16x32, BS_16x8, BS_32x16, BS_32x32, BS_32x8, BS_8x16, BS_8x32, BS_8x8, BlockSize,
+    II_DC_PRED,
+};
 
 #[derive(Copy, Clone)]
-#[repr(C)]
-pub struct wedge_code_type {
-    pub direction: u8,
-    pub x_offset: u8,
-    pub y_offset: u8,
+struct WedgeCode {
+    direction: usize,
+    x_offset: usize,
+    y_offset: usize,
 }
-pub const WEDGE_OBLIQUE117: WedgeDirectionType = 4;
-pub const WEDGE_OBLIQUE63: WedgeDirectionType = 3;
-pub const WEDGE_OBLIQUE153: WedgeDirectionType = 5;
-pub const WEDGE_OBLIQUE27: WedgeDirectionType = 2;
-pub const WEDGE_VERTICAL: WedgeDirectionType = 1;
-pub const WEDGE_HORIZONTAL: WedgeDirectionType = 0;
-pub const WEDGE_MASTER_LINE_ODD: WedgeMasterLineType = 0;
-pub const WEDGE_MASTER_LINE_EVEN: WedgeMasterLineType = 1;
-pub const WEDGE_MASTER_LINE_VERT: WedgeMasterLineType = 2;
-pub type WedgeMasterLineType = u32;
-pub type WedgeDirectionType = u32;
-#[inline]
-unsafe extern "C" fn imax(a: i32, b: i32) -> i32 {
-    return if a > b { a } else { b };
+
+const WEDGE_HORIZONTAL: usize = 0;
+const WEDGE_VERTICAL: usize = 1;
+const WEDGE_OBLIQUE27: usize = 2;
+const WEDGE_OBLIQUE63: usize = 3;
+const WEDGE_OBLIQUE117: usize = 4;
+const WEDGE_OBLIQUE153: usize = 5;
+
+const WEDGE_MASTER_LINE_ODD: usize = 0;
+const WEDGE_MASTER_LINE_EVEN: usize = 1;
+const WEDGE_MASTER_LINE_VERT: usize = 2;
+
+const fn code(direction: usize, x_offset: usize, y_offset: usize) -> WedgeCode {
+    WedgeCode {
+        direction,
+        x_offset,
+        y_offset,
+    }
 }
-#[inline]
-unsafe extern "C" fn imin(a: i32, b: i32) -> i32 {
-    return if a < b { a } else { b };
+
+static WEDGE_CODEBOOK_16_HGTW: [WedgeCode; 16] = [
+    code(WEDGE_OBLIQUE27, 4, 4),
+    code(WEDGE_OBLIQUE63, 4, 4),
+    code(WEDGE_OBLIQUE117, 4, 4),
+    code(WEDGE_OBLIQUE153, 4, 4),
+    code(WEDGE_HORIZONTAL, 4, 2),
+    code(WEDGE_HORIZONTAL, 4, 4),
+    code(WEDGE_HORIZONTAL, 4, 6),
+    code(WEDGE_VERTICAL, 4, 4),
+    code(WEDGE_OBLIQUE27, 4, 2),
+    code(WEDGE_OBLIQUE27, 4, 6),
+    code(WEDGE_OBLIQUE153, 4, 2),
+    code(WEDGE_OBLIQUE153, 4, 6),
+    code(WEDGE_OBLIQUE63, 2, 4),
+    code(WEDGE_OBLIQUE63, 6, 4),
+    code(WEDGE_OBLIQUE117, 2, 4),
+    code(WEDGE_OBLIQUE117, 6, 4),
+];
+
+static WEDGE_CODEBOOK_16_HLTW: [WedgeCode; 16] = [
+    code(WEDGE_OBLIQUE27, 4, 4),
+    code(WEDGE_OBLIQUE63, 4, 4),
+    code(WEDGE_OBLIQUE117, 4, 4),
+    code(WEDGE_OBLIQUE153, 4, 4),
+    code(WEDGE_VERTICAL, 2, 4),
+    code(WEDGE_VERTICAL, 4, 4),
+    code(WEDGE_VERTICAL, 6, 4),
+    code(WEDGE_HORIZONTAL, 4, 4),
+    code(WEDGE_OBLIQUE27, 4, 2),
+    code(WEDGE_OBLIQUE27, 4, 6),
+    code(WEDGE_OBLIQUE153, 4, 2),
+    code(WEDGE_OBLIQUE153, 4, 6),
+    code(WEDGE_OBLIQUE63, 2, 4),
+    code(WEDGE_OBLIQUE63, 6, 4),
+    code(WEDGE_OBLIQUE117, 2, 4),
+    code(WEDGE_OBLIQUE117, 6, 4),
+];
+
+static WEDGE_CODEBOOK_16_HEQW: [WedgeCode; 16] = [
+    code(WEDGE_OBLIQUE27, 4, 4),
+    code(WEDGE_OBLIQUE63, 4, 4),
+    code(WEDGE_OBLIQUE117, 4, 4),
+    code(WEDGE_OBLIQUE153, 4, 4),
+    code(WEDGE_HORIZONTAL, 4, 2),
+    code(WEDGE_HORIZONTAL, 4, 6),
+    code(WEDGE_VERTICAL, 2, 4),
+    code(WEDGE_VERTICAL, 6, 4),
+    code(WEDGE_OBLIQUE27, 4, 2),
+    code(WEDGE_OBLIQUE27, 4, 6),
+    code(WEDGE_OBLIQUE153, 4, 2),
+    code(WEDGE_OBLIQUE153, 4, 6),
+    code(WEDGE_OBLIQUE63, 2, 4),
+    code(WEDGE_OBLIQUE63, 6, 4),
+    code(WEDGE_OBLIQUE117, 2, 4),
+    code(WEDGE_OBLIQUE117, 6, 4),
+];
+
+struct WedgeMasks {
+    wedge_444_32x32: Aligned64<[u8; 16384]>,
+    wedge_444_32x16: Aligned64<[u8; 8192]>,
+    wedge_444_32x8: Aligned64<[u8; 4096]>,
+    wedge_444_16x32: Aligned64<[u8; 8192]>,
+    wedge_444_16x16: Aligned64<[u8; 4096]>,
+    wedge_444_16x8: Aligned64<[u8; 2048]>,
+    wedge_444_8x32: Aligned64<[u8; 4096]>,
+    wedge_444_8x16: Aligned64<[u8; 2048]>,
+    wedge_444_8x8: Aligned64<[u8; 1024]>,
+    wedge_422_16x32: Aligned64<[u8; 16384]>,
+    wedge_422_16x16: Aligned64<[u8; 8192]>,
+    wedge_422_16x8: Aligned64<[u8; 4096]>,
+    wedge_422_8x32: Aligned64<[u8; 8192]>,
+    wedge_422_8x16: Aligned64<[u8; 4096]>,
+    wedge_422_8x8: Aligned64<[u8; 2048]>,
+    wedge_422_4x32: Aligned64<[u8; 4096]>,
+    wedge_422_4x16: Aligned64<[u8; 2048]>,
+    wedge_422_4x8: Aligned64<[u8; 1024]>,
+    wedge_420_16x16: Aligned64<[u8; 8192]>,
+    wedge_420_16x8: Aligned64<[u8; 4096]>,
+    wedge_420_16x4: Aligned64<[u8; 2048]>,
+    wedge_420_8x16: Aligned64<[u8; 4096]>,
+    wedge_420_8x8: Aligned64<[u8; 2048]>,
+    wedge_420_8x4: Aligned64<[u8; 1024]>,
+    wedge_420_4x16: Aligned64<[u8; 2048]>,
+    wedge_420_4x8: Aligned64<[u8; 1024]>,
+    wedge_420_4x4: Aligned64<[u8; 512]>,
+    ii_dc: Aligned64<[u8; 1024]>,
+    ii_nondc_32x32: Aligned64<[u8; 3072]>,
+    ii_nondc_16x32: Aligned64<[u8; 1536]>,
+    ii_nondc_16x16: Aligned64<[u8; 768]>,
+    ii_nondc_8x32: Aligned64<[u8; 768]>,
+    ii_nondc_8x16: Aligned64<[u8; 384]>,
+    ii_nondc_8x8: Aligned64<[u8; 192]>,
+    ii_nondc_4x16: Aligned64<[u8; 192]>,
+    ii_nondc_4x8: Aligned32<[u8; 96]>,
+    ii_nondc_4x4: Aligned16<[u8; 48]>,
 }
-static wedge_codebook_16_hgtw: [wedge_code_type; 16] = [
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE27 as i32 as u8,
-            x_offset: 4,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE63 as i32 as u8,
-            x_offset: 4,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE117 as i32 as u8,
-            x_offset: 4,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE153 as i32 as u8,
-            x_offset: 4,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_HORIZONTAL as i32 as u8,
-            x_offset: 4,
-            y_offset: 2,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_HORIZONTAL as i32 as u8,
-            x_offset: 4,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_HORIZONTAL as i32 as u8,
-            x_offset: 4,
-            y_offset: 6,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_VERTICAL as i32 as u8,
-            x_offset: 4,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE27 as i32 as u8,
-            x_offset: 4,
-            y_offset: 2,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE27 as i32 as u8,
-            x_offset: 4,
-            y_offset: 6,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE153 as i32 as u8,
-            x_offset: 4,
-            y_offset: 2,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE153 as i32 as u8,
-            x_offset: 4,
-            y_offset: 6,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE63 as i32 as u8,
-            x_offset: 2,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE63 as i32 as u8,
-            x_offset: 6,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE117 as i32 as u8,
-            x_offset: 2,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE117 as i32 as u8,
-            x_offset: 6,
-            y_offset: 4,
-        };
-        init
-    },
-];
-static wedge_codebook_16_hltw: [wedge_code_type; 16] = [
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE27 as i32 as u8,
-            x_offset: 4,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE63 as i32 as u8,
-            x_offset: 4,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE117 as i32 as u8,
-            x_offset: 4,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE153 as i32 as u8,
-            x_offset: 4,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_VERTICAL as i32 as u8,
-            x_offset: 2,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_VERTICAL as i32 as u8,
-            x_offset: 4,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_VERTICAL as i32 as u8,
-            x_offset: 6,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_HORIZONTAL as i32 as u8,
-            x_offset: 4,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE27 as i32 as u8,
-            x_offset: 4,
-            y_offset: 2,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE27 as i32 as u8,
-            x_offset: 4,
-            y_offset: 6,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE153 as i32 as u8,
-            x_offset: 4,
-            y_offset: 2,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE153 as i32 as u8,
-            x_offset: 4,
-            y_offset: 6,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE63 as i32 as u8,
-            x_offset: 2,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE63 as i32 as u8,
-            x_offset: 6,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE117 as i32 as u8,
-            x_offset: 2,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE117 as i32 as u8,
-            x_offset: 6,
-            y_offset: 4,
-        };
-        init
-    },
-];
-static wedge_codebook_16_heqw: [wedge_code_type; 16] = [
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE27 as i32 as u8,
-            x_offset: 4,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE63 as i32 as u8,
-            x_offset: 4,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE117 as i32 as u8,
-            x_offset: 4,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE153 as i32 as u8,
-            x_offset: 4,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_HORIZONTAL as i32 as u8,
-            x_offset: 4,
-            y_offset: 2,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_HORIZONTAL as i32 as u8,
-            x_offset: 4,
-            y_offset: 6,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_VERTICAL as i32 as u8,
-            x_offset: 2,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_VERTICAL as i32 as u8,
-            x_offset: 6,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE27 as i32 as u8,
-            x_offset: 4,
-            y_offset: 2,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE27 as i32 as u8,
-            x_offset: 4,
-            y_offset: 6,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE153 as i32 as u8,
-            x_offset: 4,
-            y_offset: 2,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE153 as i32 as u8,
-            x_offset: 4,
-            y_offset: 6,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE63 as i32 as u8,
-            x_offset: 2,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE63 as i32 as u8,
-            x_offset: 6,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE117 as i32 as u8,
-            x_offset: 2,
-            y_offset: 4,
-        };
-        init
-    },
-    {
-        let init = wedge_code_type {
-            direction: WEDGE_OBLIQUE117 as i32 as u8,
-            x_offset: 6,
-            y_offset: 4,
-        };
-        init
-    },
-];
-pub static mut dav1d_masks: Dav1dMasks = Dav1dMasks {
-    __dav1d_align_wedge_444_32x32: [],
-    __dav1d_align_wedge_444_32x16: [],
-    __dav1d_align_wedge_444_32x8: [],
-    __dav1d_align_wedge_444_16x32: [],
-    __dav1d_align_wedge_444_16x16: [],
-    __dav1d_align_wedge_444_16x8: [],
-    __dav1d_align_wedge_444_8x32: [],
-    __dav1d_align_wedge_444_8x16: [],
-    __dav1d_align_wedge_444_8x8: [],
-    __dav1d_align_wedge_422_16x32: [],
-    __dav1d_align_wedge_422_16x16: [],
-    __dav1d_align_wedge_422_16x8: [],
-    __dav1d_align_wedge_422_8x32: [],
-    __dav1d_align_wedge_422_8x16: [],
-    __dav1d_align_wedge_422_8x8: [],
-    __dav1d_align_wedge_422_4x32: [],
-    __dav1d_align_wedge_422_4x16: [],
-    __dav1d_align_wedge_422_4x8: [],
-    __dav1d_align_wedge_420_16x16: [],
-    __dav1d_align_wedge_420_16x8: [],
-    __dav1d_align_wedge_420_16x4: [],
-    __dav1d_align_wedge_420_8x16: [],
-    __dav1d_align_wedge_420_8x8: [],
-    __dav1d_align_wedge_420_8x4: [],
-    __dav1d_align_wedge_420_4x16: [],
-    __dav1d_align_wedge_420_4x8: [],
-    __dav1d_align_wedge_420_4x4: [],
-    __dav1d_align_ii_dc: [],
-    __dav1d_align_ii_nondc_32x32: [],
-    __dav1d_align_ii_nondc_16x32: [],
-    __dav1d_align_ii_nondc_16x16: [],
-    __dav1d_align_ii_nondc_8x32: [],
-    __dav1d_align_ii_nondc_8x16: [],
-    __dav1d_align_ii_nondc_8x8: [],
-    __dav1d_align_ii_nondc_4x16: [],
-    __dav1d_align_ii_nondc_4x8: [],
-    __dav1d_align_ii_nondc_4x4: [],
-    offsets: [[Dav1dMasksOffsets {
-        wedge: [[0; 16]; 2],
-        ii: [0; 4],
-    }; 11]; 3],
-    wedge_444_32x32: [0; 16384],
-    wedge_444_32x16: [0; 8192],
-    wedge_444_32x8: [0; 4096],
-    wedge_444_16x32: [0; 8192],
-    wedge_444_16x16: [0; 4096],
-    wedge_444_16x8: [0; 2048],
-    wedge_444_8x32: [0; 4096],
-    wedge_444_8x16: [0; 2048],
-    wedge_444_8x8: [0; 1024],
-    wedge_422_16x32: [0; 16384],
-    wedge_422_16x16: [0; 8192],
-    wedge_422_16x8: [0; 4096],
-    wedge_422_8x32: [0; 8192],
-    wedge_422_8x16: [0; 4096],
-    wedge_422_8x8: [0; 2048],
-    wedge_422_4x32: [0; 4096],
-    wedge_422_4x16: [0; 2048],
-    wedge_422_4x8: [0; 1024],
-    wedge_420_16x16: [0; 8192],
-    wedge_420_16x8: [0; 4096],
-    wedge_420_16x4: [0; 2048],
-    wedge_420_8x16: [0; 4096],
-    wedge_420_8x8: [0; 2048],
-    wedge_420_8x4: [0; 1024],
-    wedge_420_4x16: [0; 2048],
-    wedge_420_4x8: [0; 1024],
-    wedge_420_4x4: [0; 512],
-    ii_dc: [0; 1024],
-    ii_nondc_32x32: [0; 3072],
-    ii_nondc_16x32: [0; 1536],
-    ii_nondc_16x16: [0; 768],
-    ii_nondc_8x32: [0; 768],
-    ii_nondc_8x16: [0; 384],
-    ii_nondc_8x8: [0; 192],
-    ii_nondc_4x16: [0; 192],
-    ii_nondc_4x8: [0; 96],
-    ii_nondc_4x4: [0; 48],
-};
-unsafe extern "C" fn insert_border(dst: *mut u8, src: *const u8, ctr: i32) {
+
+static MASKS: OnceLock<WedgeMasks> = OnceLock::new();
+
+fn insert_border(dst: &mut [u8], src: &[u8; 8], ctr: usize) {
+    debug_assert!(dst.len() >= 64);
     if ctr > 4 {
-        memset(dst as *mut core::ffi::c_void, 0, (ctr - 4) as usize);
+        dst[..ctr - 4].fill(0);
     }
-    memcpy(
-        dst.offset(imax(ctr, 4) as isize).offset(-(4 as isize)) as *mut core::ffi::c_void,
-        src.offset(imax(4 - ctr, 0) as isize) as *const core::ffi::c_void,
-        imin(64 - ctr, 8) as usize,
-    );
-    if ctr < 64 - 4 {
-        memset(
-            dst.offset(ctr as isize).offset(4) as *mut core::ffi::c_void,
-            64,
-            (64 - 4 - ctr) as usize,
-        );
+    let dst_off = ctr.saturating_sub(4);
+    let src_off = 4usize.saturating_sub(ctr);
+    let len = (64 - ctr).min(8 - src_off);
+    dst[dst_off..dst_off + len].copy_from_slice(&src[src_off..src_off + len]);
+    if ctr < 60 {
+        dst[ctr + 4..64].fill(64);
     }
 }
-unsafe extern "C" fn transpose(dst: *mut u8, src: *const u8) {
-    let mut y: i32 = 0;
-    let mut y_off: i32 = 0;
-    while y < 64 {
-        let mut x: i32 = 0;
-        let mut x_off: i32 = 0;
-        while x < 64 {
-            *dst.offset((x_off + y) as isize) = *src.offset((y_off + x) as isize);
-            x += 1;
-            x_off += 64;
+
+fn transpose(dst: &mut [u8; 4096], src: &[u8; 4096]) {
+    for y in 0..64 {
+        let y_off = y * 64;
+        for x in 0..64 {
+            dst[x * 64 + y] = src[y_off + x];
         }
-        y += 1;
-        y_off += 64;
     }
 }
-unsafe extern "C" fn hflip(dst: *mut u8, src: *const u8) {
-    let mut y: i32 = 0;
-    let mut y_off: i32 = 0;
-    while y < 64 {
-        let mut x: i32 = 0;
-        while x < 64 {
-            *dst.offset((y_off + 64 - 1 - x) as isize) = *src.offset((y_off + x) as isize);
-            x += 1;
+
+fn hflip(dst: &mut [u8; 4096], src: &[u8; 4096]) {
+    for y in 0..64 {
+        let y_off = y * 64;
+        for x in 0..64 {
+            dst[y_off + 63 - x] = src[y_off + x];
         }
-        y += 1;
-        y_off += 64;
     }
 }
-unsafe extern "C" fn copy2d(
-    mut dst: *mut u8,
-    mut src: *const u8,
-    sign: i32,
-    w: i32,
-    h: i32,
-    x_off: i32,
-    y_off: i32,
+
+fn copy2d(
+    dst: &mut [u8],
+    src: &[u8; 4096],
+    sign: bool,
+    w: usize,
+    h: usize,
+    x_off: usize,
+    y_off: usize,
 ) {
-    src = src.offset((y_off * 64 + x_off) as isize);
-    if sign != 0 {
-        let mut y: i32 = 0;
-        while y < h {
-            let mut x: i32 = 0;
-            while x < w {
-                *dst.offset(x as isize) = (64 - *src.offset(x as isize) as i32) as u8;
-                x += 1;
+    let base = y_off * 64 + x_off;
+    if sign {
+        for y in 0..h {
+            let src_row = &src[base + y * 64..][..w];
+            let dst_row = &mut dst[y * w..][..w];
+            for x in 0..w {
+                dst_row[x] = 64 - src_row[x];
             }
-            src = src.offset(64);
-            dst = dst.offset(w as isize);
-            y += 1;
         }
     } else {
-        let mut y_0: i32 = 0;
-        while y_0 < h {
-            memcpy(
-                dst as *mut core::ffi::c_void,
-                src as *const core::ffi::c_void,
-                w as usize,
-            );
-            src = src.offset(64);
-            dst = dst.offset(w as isize);
-            y_0 += 1;
+        for y in 0..h {
+            let src_row = &src[base + y * 64..][..w];
+            dst[y * w..][..w].copy_from_slice(src_row);
         }
-    };
-}
-#[cold]
-unsafe extern "C" fn init_chroma(
-    mut chroma: *mut u8,
-    mut luma: *const u8,
-    sign: i32,
-    w: i32,
-    h: i32,
-    ss_ver: i32,
-) -> u16 {
-    let offset: u16 = ((chroma as usize)
-        .wrapping_sub(&raw mut dav1d_masks as *mut Dav1dMasks as usize)
-        >> 3) as u16;
-    let mut y: i32 = 0;
-    while y < h {
-        let mut x: i32 = 0;
-        while x < w {
-            let mut sum: i32 =
-                *luma.offset(x as isize) as i32 + *luma.offset((x + 1) as isize) as i32 + 1;
-            if ss_ver != 0 {
-                sum += *luma.offset((w + x) as isize) as i32
-                    + *luma.offset((w + x + 1) as isize) as i32
-                    + 1;
-            }
-            *chroma.offset((x >> 1) as isize) = (sum - sign >> 1 + ss_ver) as u8;
-            x += 2;
-        }
-        luma = luma.offset((w << ss_ver) as isize);
-        chroma = chroma.offset((w >> 1) as isize);
-        y += 1 + ss_ver;
     }
-    return offset;
 }
+
 #[cold]
-unsafe extern "C" fn fill2d_16x2(
-    w: i32,
-    h: i32,
-    bs: BlockSize,
-    master: *const [u8; 4096],
-    cb: *const wedge_code_type,
-    mut masks_444: *mut u8,
-    mut masks_422: *mut u8,
-    mut masks_420: *mut u8,
+fn init_chroma(chroma: &mut [u8], luma: &[u8], sign: u32, w: usize, h: usize, ss_ver: bool) {
+    let cw = w >> 1;
+    if ss_ver {
+        for (cy, y) in (0..h).step_by(2).enumerate() {
+            let luma_row0 = &luma[y * w..][..w];
+            let luma_row1 = &luma[(y + 1) * w..][..w];
+            let chroma_row = &mut chroma[cy * cw..][..cw];
+            for (cx, dst) in chroma_row.iter_mut().enumerate() {
+                let x = cx * 2;
+                let sum = u32::from(luma_row0[x])
+                    + u32::from(luma_row0[x + 1])
+                    + u32::from(luma_row1[x])
+                    + u32::from(luma_row1[x + 1])
+                    + 2;
+                *dst = ((sum - sign) >> 2) as u8;
+            }
+        }
+    } else {
+        for y in 0..h {
+            let luma_row = &luma[y * w..][..w];
+            let chroma_row = &mut chroma[y * cw..][..cw];
+            for (cx, dst) in chroma_row.iter_mut().enumerate() {
+                let x = cx * 2;
+                let sum = u32::from(luma_row[x]) + u32::from(luma_row[x + 1]) + 1;
+                *dst = ((sum - sign) >> 1) as u8;
+            }
+        }
+    }
+}
+
+#[cold]
+#[allow(clippy::too_many_arguments)]
+fn fill2d_16x2(
+    w: usize,
+    h: usize,
+    master: &[[u8; 4096]; 6],
+    cb: &[WedgeCode; 16],
+    masks_444: &mut [u8],
+    masks_422: &mut [u8],
+    masks_420: &mut [u8],
     mut signs: u32,
 ) {
-    let n_stride_444: i32 = w * h;
-    let n_stride_422: i32 = n_stride_444 >> 1;
-    let n_stride_420: i32 = n_stride_444 >> 2;
-    let sign_stride_422: i32 = 16 * n_stride_422;
-    let sign_stride_420: i32 = 16 * n_stride_420;
-    let mut n: i32 = 0;
-    while n < 16 {
-        let sign: i32 = (signs & 1 as u32) as i32;
+    let n_stride_444 = w * h;
+    let n_stride_422 = n_stride_444 >> 1;
+    let n_stride_420 = n_stride_444 >> 2;
+    let sign_stride_422 = 16 * n_stride_422;
+    let sign_stride_420 = 16 * n_stride_420;
+
+    for (n, code) in cb.iter().enumerate() {
+        let sign = (signs & 1) != 0;
+        let luma = &mut masks_444[n * n_stride_444..][..n_stride_444];
         copy2d(
-            masks_444,
-            (*master.offset((*cb.offset(n as isize)).direction as isize)).as_ptr(),
+            luma,
+            &master[code.direction],
             sign,
             w,
             h,
-            32 - (w * (*cb.offset(n as isize)).x_offset as i32 >> 3),
-            32 - (h * (*cb.offset(n as isize)).y_offset as i32 >> 3),
+            32 - ((w * code.x_offset) >> 3),
+            32 - ((h * code.y_offset) >> 3),
         );
-        dav1d_masks.offsets[0][bs as usize].wedge[1][n as usize] = ((masks_444 as usize)
-            .wrapping_sub(&raw mut dav1d_masks as *mut Dav1dMasks as usize)
-            >> 3) as u16;
-        dav1d_masks.offsets[0][bs as usize].wedge[0][n as usize] =
-            dav1d_masks.offsets[0][bs as usize].wedge[1][n as usize];
-        dav1d_masks.offsets[1][bs as usize].wedge[0][n as usize] = init_chroma(
-            &raw mut *masks_422.offset((sign * sign_stride_422) as isize),
-            masks_444,
+        init_chroma(
+            &mut masks_422[n * n_stride_422..][..n_stride_422],
+            luma,
             0,
             w,
             h,
-            0,
+            false,
         );
-        dav1d_masks.offsets[1][bs as usize].wedge[1][n as usize] = init_chroma(
-            &raw mut *masks_422.offset(((sign == 0) as i32 * sign_stride_422) as isize),
-            masks_444,
+        init_chroma(
+            &mut masks_422[sign_stride_422 + n * n_stride_422..][..n_stride_422],
+            luma,
             1,
             w,
             h,
-            0,
+            false,
         );
-        dav1d_masks.offsets[2][bs as usize].wedge[0][n as usize] = init_chroma(
-            &raw mut *masks_420.offset((sign * sign_stride_420) as isize),
-            masks_444,
+        init_chroma(
+            &mut masks_420[n * n_stride_420..][..n_stride_420],
+            luma,
             0,
             w,
             h,
-            1,
+            true,
         );
-        dav1d_masks.offsets[2][bs as usize].wedge[1][n as usize] = init_chroma(
-            &raw mut *masks_420.offset(((sign == 0) as i32 * sign_stride_420) as isize),
-            masks_444,
+        init_chroma(
+            &mut masks_420[sign_stride_420 + n * n_stride_420..][..n_stride_420],
+            luma,
             1,
             w,
             h,
-            1,
+            true,
         );
         signs >>= 1;
-        masks_444 = masks_444.offset(n_stride_444 as isize);
-        masks_422 = masks_422.offset(n_stride_422 as isize);
-        masks_420 = masks_420.offset(n_stride_420 as isize);
-        n += 1;
     }
 }
+
 #[cold]
-unsafe extern "C" fn build_nondc_ii_masks(mask_v: *mut u8, w: i32, h: i32, step: i32) {
-    static ii_weights_1d: [u8; 32] = [
+fn build_nondc_ii_masks(dst: &mut [u8], w: usize, h: usize, step: usize) {
+    const II_WEIGHTS_1D: [u8; 32] = [
         60, 52, 45, 39, 34, 30, 26, 22, 19, 17, 15, 13, 11, 10, 8, 7, 6, 6, 5, 4, 4, 3, 3, 2, 2, 2,
         2, 1, 1, 1, 1, 1,
     ];
-    let mask_h: *mut u8 = &raw mut *mask_v.offset((w * h) as isize) as *mut u8;
-    let mask_sm: *mut u8 = &raw mut *mask_h.offset((w * h) as isize) as *mut u8;
-    let mut y: i32 = 0;
-    let mut off: i32 = 0;
-    while y < h {
-        memset(
-            &raw mut *mask_v.offset(off as isize) as *mut u8 as *mut core::ffi::c_void,
-            ii_weights_1d[(y * step) as usize] as i32,
-            w as usize,
-        );
-        let mut x: i32 = 0;
-        while x < w {
-            *mask_sm.offset((off + x) as isize) = ii_weights_1d[(imin(x, y) * step) as usize];
-            *mask_h.offset((off + x) as isize) = ii_weights_1d[(x * step) as usize];
-            x += 1;
+    let size = w * h;
+    let (mask_v, rest) = dst.split_at_mut(size);
+    let (mask_h, mask_sm) = rest.split_at_mut(size);
+    for y in 0..h {
+        let off = y * w;
+        mask_v[off..off + w].fill(II_WEIGHTS_1D[y * step]);
+        for x in 0..w {
+            mask_sm[off + x] = II_WEIGHTS_1D[x.min(y) * step];
+            mask_h[off + x] = II_WEIGHTS_1D[x * step];
         }
-        y += 1;
-        off += w;
     }
 }
+
 #[cold]
-pub unsafe extern "C" fn dav1d_init_ii_wedge_masks() {
-    static wedge_master_border: [[u8; 8]; 3] = [
+fn build_masks() -> WedgeMasks {
+    const WEDGE_MASTER_BORDER: [[u8; 8]; 3] = [
         [1, 2, 6, 18, 37, 53, 60, 63],
         [1, 4, 11, 27, 46, 58, 62, 63],
         [0, 2, 7, 21, 43, 57, 62, 64],
     ];
-    let mut master: [[u8; 4096]; 6] = [[0; 4096]; 6];
-    let mut y: i32 = 0;
-    let mut off: i32 = 0;
-    while y < 64 {
+
+    let mut master = [[0u8; 4096]; 6];
+
+    for y in 0..64 {
         insert_border(
-            &raw mut *(*master.as_mut_ptr().offset(WEDGE_VERTICAL as i32 as isize))
-                .as_mut_ptr()
-                .offset(off as isize),
-            (wedge_master_border[WEDGE_MASTER_LINE_VERT as i32 as usize]).as_ptr(),
+            &mut master[WEDGE_VERTICAL][y * 64..][..64],
+            &WEDGE_MASTER_BORDER[WEDGE_MASTER_LINE_VERT],
             32,
         );
-        y += 1;
-        off += 64;
     }
-    let mut y_0: i32 = 0;
-    let mut off_0: i32 = 0;
-    let mut ctr: i32 = 48;
-    while y_0 < 64 {
+
+    let mut ctr = 48usize;
+    for y in (0..64).step_by(2) {
         insert_border(
-            &raw mut *(*master.as_mut_ptr().offset(WEDGE_OBLIQUE63 as i32 as isize))
-                .as_mut_ptr()
-                .offset(off_0 as isize),
-            (wedge_master_border[WEDGE_MASTER_LINE_EVEN as i32 as usize]).as_ptr(),
+            &mut master[WEDGE_OBLIQUE63][y * 64..][..64],
+            &WEDGE_MASTER_BORDER[WEDGE_MASTER_LINE_EVEN],
             ctr,
         );
         insert_border(
-            &raw mut *(*master.as_mut_ptr().offset(WEDGE_OBLIQUE63 as i32 as isize))
-                .as_mut_ptr()
-                .offset((off_0 + 64) as isize),
-            (wedge_master_border[WEDGE_MASTER_LINE_ODD as i32 as usize]).as_ptr(),
+            &mut master[WEDGE_OBLIQUE63][(y + 1) * 64..][..64],
+            &WEDGE_MASTER_BORDER[WEDGE_MASTER_LINE_ODD],
             ctr - 1,
         );
-        y_0 += 2;
-        off_0 += 128;
         ctr -= 1;
     }
-    transpose(
-        (master[WEDGE_OBLIQUE27 as i32 as usize]).as_mut_ptr(),
-        (master[WEDGE_OBLIQUE63 as i32 as usize]).as_mut_ptr(),
-    );
-    transpose(
-        (master[WEDGE_HORIZONTAL as i32 as usize]).as_mut_ptr(),
-        (master[WEDGE_VERTICAL as i32 as usize]).as_mut_ptr(),
-    );
-    hflip(
-        (master[WEDGE_OBLIQUE117 as i32 as usize]).as_mut_ptr(),
-        (master[WEDGE_OBLIQUE63 as i32 as usize]).as_mut_ptr(),
-    );
-    hflip(
-        (master[WEDGE_OBLIQUE153 as i32 as usize]).as_mut_ptr(),
-        (master[WEDGE_OBLIQUE27 as i32 as usize]).as_mut_ptr(),
-    );
+
+    let oblique63 = master[WEDGE_OBLIQUE63];
+    let vertical = master[WEDGE_VERTICAL];
+    transpose(&mut master[WEDGE_OBLIQUE27], &oblique63);
+    transpose(&mut master[WEDGE_HORIZONTAL], &vertical);
+    let oblique27 = master[WEDGE_OBLIQUE27];
+    hflip(&mut master[WEDGE_OBLIQUE117], &oblique63);
+    hflip(&mut master[WEDGE_OBLIQUE153], &oblique27);
+
+    let mut masks = WedgeMasks {
+        wedge_444_32x32: Aligned64([0; 16384]),
+        wedge_444_32x16: Aligned64([0; 8192]),
+        wedge_444_32x8: Aligned64([0; 4096]),
+        wedge_444_16x32: Aligned64([0; 8192]),
+        wedge_444_16x16: Aligned64([0; 4096]),
+        wedge_444_16x8: Aligned64([0; 2048]),
+        wedge_444_8x32: Aligned64([0; 4096]),
+        wedge_444_8x16: Aligned64([0; 2048]),
+        wedge_444_8x8: Aligned64([0; 1024]),
+        wedge_422_16x32: Aligned64([0; 16384]),
+        wedge_422_16x16: Aligned64([0; 8192]),
+        wedge_422_16x8: Aligned64([0; 4096]),
+        wedge_422_8x32: Aligned64([0; 8192]),
+        wedge_422_8x16: Aligned64([0; 4096]),
+        wedge_422_8x8: Aligned64([0; 2048]),
+        wedge_422_4x32: Aligned64([0; 4096]),
+        wedge_422_4x16: Aligned64([0; 2048]),
+        wedge_422_4x8: Aligned64([0; 1024]),
+        wedge_420_16x16: Aligned64([0; 8192]),
+        wedge_420_16x8: Aligned64([0; 4096]),
+        wedge_420_16x4: Aligned64([0; 2048]),
+        wedge_420_8x16: Aligned64([0; 4096]),
+        wedge_420_8x8: Aligned64([0; 2048]),
+        wedge_420_8x4: Aligned64([0; 1024]),
+        wedge_420_4x16: Aligned64([0; 2048]),
+        wedge_420_4x8: Aligned64([0; 1024]),
+        wedge_420_4x4: Aligned64([0; 512]),
+        ii_dc: Aligned64([32; 1024]),
+        ii_nondc_32x32: Aligned64([0; 3072]),
+        ii_nondc_16x32: Aligned64([0; 1536]),
+        ii_nondc_16x16: Aligned64([0; 768]),
+        ii_nondc_8x32: Aligned64([0; 768]),
+        ii_nondc_8x16: Aligned64([0; 384]),
+        ii_nondc_8x8: Aligned64([0; 192]),
+        ii_nondc_4x16: Aligned64([0; 192]),
+        ii_nondc_4x8: Aligned32([0; 96]),
+        ii_nondc_4x4: Aligned16([0; 48]),
+    };
+
     fill2d_16x2(
         32,
         32,
-        (BS_32x32 as i32 - BS_32x32 as i32) as BlockSize,
-        master.as_mut_ptr() as *const [u8; 4096],
-        core::ptr::addr_of!(wedge_codebook_16_heqw).cast::<wedge_code_type>(),
-        core::ptr::addr_of_mut!(dav1d_masks.wedge_444_32x32).cast::<u8>(),
-        core::ptr::addr_of_mut!(dav1d_masks.wedge_422_16x32).cast::<u8>(),
-        core::ptr::addr_of_mut!(dav1d_masks.wedge_420_16x16).cast::<u8>(),
-        0x7bfb as u32,
+        &master,
+        &WEDGE_CODEBOOK_16_HEQW,
+        &mut masks.wedge_444_32x32.0,
+        &mut masks.wedge_422_16x32.0,
+        &mut masks.wedge_420_16x16.0,
+        0x7bfb,
     );
     fill2d_16x2(
         32,
         16,
-        (BS_32x16 as i32 - BS_32x32 as i32) as BlockSize,
-        master.as_mut_ptr() as *const [u8; 4096],
-        core::ptr::addr_of!(wedge_codebook_16_hltw).cast::<wedge_code_type>(),
-        core::ptr::addr_of_mut!(dav1d_masks.wedge_444_32x16).cast::<u8>(),
-        core::ptr::addr_of_mut!(dav1d_masks.wedge_422_16x16).cast::<u8>(),
-        core::ptr::addr_of_mut!(dav1d_masks.wedge_420_16x8).cast::<u8>(),
-        0x7beb as u32,
+        &master,
+        &WEDGE_CODEBOOK_16_HLTW,
+        &mut masks.wedge_444_32x16.0,
+        &mut masks.wedge_422_16x16.0,
+        &mut masks.wedge_420_16x8.0,
+        0x7beb,
     );
     fill2d_16x2(
         32,
         8,
-        (BS_32x8 as i32 - BS_32x32 as i32) as BlockSize,
-        master.as_mut_ptr() as *const [u8; 4096],
-        core::ptr::addr_of!(wedge_codebook_16_hltw).cast::<wedge_code_type>(),
-        core::ptr::addr_of_mut!(dav1d_masks.wedge_444_32x8).cast::<u8>(),
-        core::ptr::addr_of_mut!(dav1d_masks.wedge_422_16x8).cast::<u8>(),
-        core::ptr::addr_of_mut!(dav1d_masks.wedge_420_16x4).cast::<u8>(),
-        0x6beb as u32,
+        &master,
+        &WEDGE_CODEBOOK_16_HLTW,
+        &mut masks.wedge_444_32x8.0,
+        &mut masks.wedge_422_16x8.0,
+        &mut masks.wedge_420_16x4.0,
+        0x6beb,
     );
     fill2d_16x2(
         16,
         32,
-        (BS_16x32 as i32 - BS_32x32 as i32) as BlockSize,
-        master.as_mut_ptr() as *const [u8; 4096],
-        core::ptr::addr_of!(wedge_codebook_16_hgtw).cast::<wedge_code_type>(),
-        core::ptr::addr_of_mut!(dav1d_masks.wedge_444_16x32).cast::<u8>(),
-        core::ptr::addr_of_mut!(dav1d_masks.wedge_422_8x32).cast::<u8>(),
-        core::ptr::addr_of_mut!(dav1d_masks.wedge_420_8x16).cast::<u8>(),
-        0x7beb as u32,
+        &master,
+        &WEDGE_CODEBOOK_16_HGTW,
+        &mut masks.wedge_444_16x32.0,
+        &mut masks.wedge_422_8x32.0,
+        &mut masks.wedge_420_8x16.0,
+        0x7beb,
     );
     fill2d_16x2(
         16,
         16,
-        (BS_16x16 as i32 - BS_32x32 as i32) as BlockSize,
-        master.as_mut_ptr() as *const [u8; 4096],
-        core::ptr::addr_of!(wedge_codebook_16_heqw).cast::<wedge_code_type>(),
-        core::ptr::addr_of_mut!(dav1d_masks.wedge_444_16x16).cast::<u8>(),
-        core::ptr::addr_of_mut!(dav1d_masks.wedge_422_8x16).cast::<u8>(),
-        core::ptr::addr_of_mut!(dav1d_masks.wedge_420_8x8).cast::<u8>(),
-        0x7bfb as u32,
+        &master,
+        &WEDGE_CODEBOOK_16_HEQW,
+        &mut masks.wedge_444_16x16.0,
+        &mut masks.wedge_422_8x16.0,
+        &mut masks.wedge_420_8x8.0,
+        0x7bfb,
     );
     fill2d_16x2(
         16,
         8,
-        (BS_16x8 as i32 - BS_32x32 as i32) as BlockSize,
-        master.as_mut_ptr() as *const [u8; 4096],
-        core::ptr::addr_of!(wedge_codebook_16_hltw).cast::<wedge_code_type>(),
-        core::ptr::addr_of_mut!(dav1d_masks.wedge_444_16x8).cast::<u8>(),
-        core::ptr::addr_of_mut!(dav1d_masks.wedge_422_8x8).cast::<u8>(),
-        core::ptr::addr_of_mut!(dav1d_masks.wedge_420_8x4).cast::<u8>(),
-        0x7beb as u32,
+        &master,
+        &WEDGE_CODEBOOK_16_HLTW,
+        &mut masks.wedge_444_16x8.0,
+        &mut masks.wedge_422_8x8.0,
+        &mut masks.wedge_420_8x4.0,
+        0x7beb,
     );
     fill2d_16x2(
         8,
         32,
-        (BS_8x32 as i32 - BS_32x32 as i32) as BlockSize,
-        master.as_mut_ptr() as *const [u8; 4096],
-        core::ptr::addr_of!(wedge_codebook_16_hgtw).cast::<wedge_code_type>(),
-        core::ptr::addr_of_mut!(dav1d_masks.wedge_444_8x32).cast::<u8>(),
-        core::ptr::addr_of_mut!(dav1d_masks.wedge_422_4x32).cast::<u8>(),
-        core::ptr::addr_of_mut!(dav1d_masks.wedge_420_4x16).cast::<u8>(),
-        0x7aeb as u32,
+        &master,
+        &WEDGE_CODEBOOK_16_HGTW,
+        &mut masks.wedge_444_8x32.0,
+        &mut masks.wedge_422_4x32.0,
+        &mut masks.wedge_420_4x16.0,
+        0x7aeb,
     );
     fill2d_16x2(
         8,
         16,
-        (BS_8x16 as i32 - BS_32x32 as i32) as BlockSize,
-        master.as_mut_ptr() as *const [u8; 4096],
-        core::ptr::addr_of!(wedge_codebook_16_hgtw).cast::<wedge_code_type>(),
-        core::ptr::addr_of_mut!(dav1d_masks.wedge_444_8x16).cast::<u8>(),
-        core::ptr::addr_of_mut!(dav1d_masks.wedge_422_4x16).cast::<u8>(),
-        core::ptr::addr_of_mut!(dav1d_masks.wedge_420_4x8).cast::<u8>(),
-        0x7beb as u32,
+        &master,
+        &WEDGE_CODEBOOK_16_HGTW,
+        &mut masks.wedge_444_8x16.0,
+        &mut masks.wedge_422_4x16.0,
+        &mut masks.wedge_420_4x8.0,
+        0x7beb,
     );
     fill2d_16x2(
         8,
         8,
-        (BS_8x8 as i32 - BS_32x32 as i32) as BlockSize,
-        master.as_mut_ptr() as *const [u8; 4096],
-        core::ptr::addr_of!(wedge_codebook_16_heqw).cast::<wedge_code_type>(),
-        core::ptr::addr_of_mut!(dav1d_masks.wedge_444_8x8).cast::<u8>(),
-        core::ptr::addr_of_mut!(dav1d_masks.wedge_422_4x8).cast::<u8>(),
-        core::ptr::addr_of_mut!(dav1d_masks.wedge_420_4x4).cast::<u8>(),
-        0x7bfb as u32,
+        &master,
+        &WEDGE_CODEBOOK_16_HEQW,
+        &mut masks.wedge_444_8x8.0,
+        &mut masks.wedge_422_4x8.0,
+        &mut masks.wedge_420_4x4.0,
+        0x7bfb,
     );
-    memset(
-        core::ptr::addr_of_mut!(dav1d_masks.ii_dc).cast::<u8>() as *mut core::ffi::c_void,
-        32,
-        (32 * 32) as usize,
-    );
-    let mut c: i32 = 0;
-    while c < 3 {
-        dav1d_masks.offsets[c as usize][(BS_8x8 as i32 - BS_32x32 as i32) as usize].ii
-            [II_DC_PRED as i32 as usize] = ((core::ptr::addr_of_mut!(dav1d_masks.ii_dc).cast::<u8>()
-            as usize)
-            .wrapping_sub(&raw mut dav1d_masks as *mut Dav1dMasks as usize)
-            >> 3) as u16;
-        dav1d_masks.offsets[c as usize][(BS_8x16 as i32 - BS_32x32 as i32) as usize].ii
-            [II_DC_PRED as i32 as usize] = dav1d_masks.offsets[c as usize]
-            [(BS_8x8 as i32 - BS_32x32 as i32) as usize]
-            .ii[II_DC_PRED as i32 as usize];
-        dav1d_masks.offsets[c as usize][(BS_16x8 as i32 - BS_32x32 as i32) as usize].ii
-            [II_DC_PRED as i32 as usize] = dav1d_masks.offsets[c as usize]
-            [(BS_8x16 as i32 - BS_32x32 as i32) as usize]
-            .ii[II_DC_PRED as i32 as usize];
-        dav1d_masks.offsets[c as usize][(BS_16x16 as i32 - BS_32x32 as i32) as usize].ii
-            [II_DC_PRED as i32 as usize] = dav1d_masks.offsets[c as usize]
-            [(BS_16x8 as i32 - BS_32x32 as i32) as usize]
-            .ii[II_DC_PRED as i32 as usize];
-        dav1d_masks.offsets[c as usize][(BS_16x32 as i32 - BS_32x32 as i32) as usize].ii
-            [II_DC_PRED as i32 as usize] = dav1d_masks.offsets[c as usize]
-            [(BS_16x16 as i32 - BS_32x32 as i32) as usize]
-            .ii[II_DC_PRED as i32 as usize];
-        dav1d_masks.offsets[c as usize][(BS_32x16 as i32 - BS_32x32 as i32) as usize].ii
-            [II_DC_PRED as i32 as usize] = dav1d_masks.offsets[c as usize]
-            [(BS_16x32 as i32 - BS_32x32 as i32) as usize]
-            .ii[II_DC_PRED as i32 as usize];
-        dav1d_masks.offsets[c as usize][(BS_32x32 as i32 - BS_32x32 as i32) as usize].ii
-            [II_DC_PRED as i32 as usize] = dav1d_masks.offsets[c as usize]
-            [(BS_32x16 as i32 - BS_32x32 as i32) as usize]
-            .ii[II_DC_PRED as i32 as usize];
-        c += 1;
+
+    build_nondc_ii_masks(&mut masks.ii_nondc_32x32.0, 32, 32, 1);
+    build_nondc_ii_masks(&mut masks.ii_nondc_16x32.0, 16, 32, 1);
+    build_nondc_ii_masks(&mut masks.ii_nondc_16x16.0, 16, 16, 2);
+    build_nondc_ii_masks(&mut masks.ii_nondc_8x32.0, 8, 32, 1);
+    build_nondc_ii_masks(&mut masks.ii_nondc_8x16.0, 8, 16, 2);
+    build_nondc_ii_masks(&mut masks.ii_nondc_8x8.0, 8, 8, 4);
+    build_nondc_ii_masks(&mut masks.ii_nondc_4x16.0, 4, 16, 2);
+    build_nondc_ii_masks(&mut masks.ii_nondc_4x8.0, 4, 8, 4);
+    build_nondc_ii_masks(&mut masks.ii_nondc_4x4.0, 4, 4, 8);
+
+    masks
+}
+
+impl WedgeMasks {
+    fn wedge(&self, layout: usize, bs: BlockSize, sign: usize, idx: usize) -> &[u8] {
+        debug_assert!(layout < 3 && sign < 2 && idx < 16);
+        let (table, stride): (&[u8], usize) = match (layout, bs) {
+            (0, BS_32x32) => (&self.wedge_444_32x32.0, 1024),
+            (0, BS_32x16) => (&self.wedge_444_32x16.0, 512),
+            (0, BS_32x8) => (&self.wedge_444_32x8.0, 256),
+            (0, BS_16x32) => (&self.wedge_444_16x32.0, 512),
+            (0, BS_16x16) => (&self.wedge_444_16x16.0, 256),
+            (0, BS_16x8) => (&self.wedge_444_16x8.0, 128),
+            (0, BS_8x32) => (&self.wedge_444_8x32.0, 256),
+            (0, BS_8x16) => (&self.wedge_444_8x16.0, 128),
+            (0, BS_8x8) => (&self.wedge_444_8x8.0, 64),
+            (1, BS_32x32) => (&self.wedge_422_16x32.0, 512),
+            (1, BS_32x16) => (&self.wedge_422_16x16.0, 256),
+            (1, BS_32x8) => (&self.wedge_422_16x8.0, 128),
+            (1, BS_16x32) => (&self.wedge_422_8x32.0, 256),
+            (1, BS_16x16) => (&self.wedge_422_8x16.0, 128),
+            (1, BS_16x8) => (&self.wedge_422_8x8.0, 64),
+            (1, BS_8x32) => (&self.wedge_422_4x32.0, 128),
+            (1, BS_8x16) => (&self.wedge_422_4x16.0, 64),
+            (1, BS_8x8) => (&self.wedge_422_4x8.0, 32),
+            (2, BS_32x32) => (&self.wedge_420_16x16.0, 256),
+            (2, BS_32x16) => (&self.wedge_420_16x8.0, 128),
+            (2, BS_32x8) => (&self.wedge_420_16x4.0, 64),
+            (2, BS_16x32) => (&self.wedge_420_8x16.0, 128),
+            (2, BS_16x16) => (&self.wedge_420_8x8.0, 64),
+            (2, BS_16x8) => (&self.wedge_420_8x4.0, 32),
+            (2, BS_8x32) => (&self.wedge_420_4x16.0, 64),
+            (2, BS_8x16) => (&self.wedge_420_4x8.0, 32),
+            (2, BS_8x8) => (&self.wedge_420_4x4.0, 16),
+            _ => unreachable!("invalid wedge mask lookup: layout={layout}, bs={bs}"),
+        };
+        let slot = if layout == 0 { idx } else { sign * 16 + idx };
+        &table[slot * stride..][..stride]
     }
-    build_nondc_ii_masks(
-        core::ptr::addr_of_mut!(dav1d_masks.ii_nondc_32x32).cast::<u8>(),
-        32,
-        32,
-        1,
-    );
-    build_nondc_ii_masks(
-        core::ptr::addr_of_mut!(dav1d_masks.ii_nondc_16x32).cast::<u8>(),
-        16,
-        32,
-        1,
-    );
-    build_nondc_ii_masks(
-        core::ptr::addr_of_mut!(dav1d_masks.ii_nondc_16x16).cast::<u8>(),
-        16,
-        16,
-        2,
-    );
-    build_nondc_ii_masks(
-        core::ptr::addr_of_mut!(dav1d_masks.ii_nondc_8x32).cast::<u8>(),
-        8,
-        32,
-        1,
-    );
-    build_nondc_ii_masks(
-        core::ptr::addr_of_mut!(dav1d_masks.ii_nondc_8x16).cast::<u8>(),
-        8,
-        16,
-        2,
-    );
-    build_nondc_ii_masks(
-        core::ptr::addr_of_mut!(dav1d_masks.ii_nondc_8x8).cast::<u8>(),
-        8,
-        8,
-        4,
-    );
-    build_nondc_ii_masks(
-        core::ptr::addr_of_mut!(dav1d_masks.ii_nondc_4x16).cast::<u8>(),
-        4,
-        16,
-        2,
-    );
-    build_nondc_ii_masks(
-        core::ptr::addr_of_mut!(dav1d_masks.ii_nondc_4x8).cast::<u8>(),
-        4,
-        8,
-        4,
-    );
-    build_nondc_ii_masks(
-        core::ptr::addr_of_mut!(dav1d_masks.ii_nondc_4x4).cast::<u8>(),
-        4,
-        4,
-        8,
-    );
-    let mut p: i32 = 0;
-    while p < 3 {
-        dav1d_masks.offsets[0][(BS_32x32 as i32 - BS_32x32 as i32) as usize].ii[(p + 1) as usize] =
-            ((&raw mut *(dav1d_masks.ii_nondc_32x32)
-                .as_mut_ptr()
-                .offset((p * 32 * 32) as isize) as *mut u8 as usize)
-                .wrapping_sub(&raw mut dav1d_masks as *mut Dav1dMasks as usize)
-                >> 3) as u16;
-        dav1d_masks.offsets[1][(BS_32x32 as i32 - BS_32x32 as i32) as usize].ii[(p + 1) as usize] =
-            ((&raw mut *(dav1d_masks.ii_nondc_16x32)
-                .as_mut_ptr()
-                .offset((p * 16 * 32) as isize) as *mut u8 as usize)
-                .wrapping_sub(&raw mut dav1d_masks as *mut Dav1dMasks as usize)
-                >> 3) as u16;
-        dav1d_masks.offsets[2][(BS_32x32 as i32 - BS_32x32 as i32) as usize].ii[(p + 1) as usize] =
-            ((&raw mut *(dav1d_masks.ii_nondc_16x16)
-                .as_mut_ptr()
-                .offset((p * 16 * 16) as isize) as *mut u8 as usize)
-                .wrapping_sub(&raw mut dav1d_masks as *mut Dav1dMasks as usize)
-                >> 3) as u16;
-        dav1d_masks.offsets[0][(BS_32x16 as i32 - BS_32x32 as i32) as usize].ii[(p + 1) as usize] =
-            ((&raw mut *(dav1d_masks.ii_nondc_32x32)
-                .as_mut_ptr()
-                .offset((p * 32 * 32) as isize) as *mut u8 as usize)
-                .wrapping_sub(&raw mut dav1d_masks as *mut Dav1dMasks as usize)
-                >> 3) as u16;
-        dav1d_masks.offsets[1][(BS_32x16 as i32 - BS_32x32 as i32) as usize].ii[(p + 1) as usize] =
-            ((&raw mut *(dav1d_masks.ii_nondc_16x16)
-                .as_mut_ptr()
-                .offset((p * 16 * 16) as isize) as *mut u8 as usize)
-                .wrapping_sub(&raw mut dav1d_masks as *mut Dav1dMasks as usize)
-                >> 3) as u16;
-        dav1d_masks.offsets[2][(BS_32x16 as i32 - BS_32x32 as i32) as usize].ii[(p + 1) as usize] =
-            ((&raw mut *(dav1d_masks.ii_nondc_16x16)
-                .as_mut_ptr()
-                .offset((p * 16 * 16) as isize) as *mut u8 as usize)
-                .wrapping_sub(&raw mut dav1d_masks as *mut Dav1dMasks as usize)
-                >> 3) as u16;
-        dav1d_masks.offsets[0][(BS_16x32 as i32 - BS_32x32 as i32) as usize].ii[(p + 1) as usize] =
-            ((&raw mut *(dav1d_masks.ii_nondc_16x32)
-                .as_mut_ptr()
-                .offset((p * 16 * 32) as isize) as *mut u8 as usize)
-                .wrapping_sub(&raw mut dav1d_masks as *mut Dav1dMasks as usize)
-                >> 3) as u16;
-        dav1d_masks.offsets[1][(BS_16x32 as i32 - BS_32x32 as i32) as usize].ii[(p + 1) as usize] =
-            ((&raw mut *(dav1d_masks.ii_nondc_8x32)
-                .as_mut_ptr()
-                .offset((p * 8 * 32) as isize) as *mut u8 as usize)
-                .wrapping_sub(&raw mut dav1d_masks as *mut Dav1dMasks as usize)
-                >> 3) as u16;
-        dav1d_masks.offsets[2][(BS_16x32 as i32 - BS_32x32 as i32) as usize].ii[(p + 1) as usize] =
-            ((&raw mut *(dav1d_masks.ii_nondc_8x16)
-                .as_mut_ptr()
-                .offset((p * 8 * 16) as isize) as *mut u8 as usize)
-                .wrapping_sub(&raw mut dav1d_masks as *mut Dav1dMasks as usize)
-                >> 3) as u16;
-        dav1d_masks.offsets[0][(BS_16x16 as i32 - BS_32x32 as i32) as usize].ii[(p + 1) as usize] =
-            ((&raw mut *(dav1d_masks.ii_nondc_16x16)
-                .as_mut_ptr()
-                .offset((p * 16 * 16) as isize) as *mut u8 as usize)
-                .wrapping_sub(&raw mut dav1d_masks as *mut Dav1dMasks as usize)
-                >> 3) as u16;
-        dav1d_masks.offsets[1][(BS_16x16 as i32 - BS_32x32 as i32) as usize].ii[(p + 1) as usize] =
-            ((&raw mut *(dav1d_masks.ii_nondc_8x16)
-                .as_mut_ptr()
-                .offset((p * 8 * 16) as isize) as *mut u8 as usize)
-                .wrapping_sub(&raw mut dav1d_masks as *mut Dav1dMasks as usize)
-                >> 3) as u16;
-        dav1d_masks.offsets[2][(BS_16x16 as i32 - BS_32x32 as i32) as usize].ii[(p + 1) as usize] =
-            ((&raw mut *(dav1d_masks.ii_nondc_8x8)
-                .as_mut_ptr()
-                .offset((p * 8 * 8) as isize) as *mut u8 as usize)
-                .wrapping_sub(&raw mut dav1d_masks as *mut Dav1dMasks as usize)
-                >> 3) as u16;
-        dav1d_masks.offsets[0][(BS_16x8 as i32 - BS_32x32 as i32) as usize].ii[(p + 1) as usize] =
-            ((&raw mut *(dav1d_masks.ii_nondc_16x16)
-                .as_mut_ptr()
-                .offset((p * 16 * 16) as isize) as *mut u8 as usize)
-                .wrapping_sub(&raw mut dav1d_masks as *mut Dav1dMasks as usize)
-                >> 3) as u16;
-        dav1d_masks.offsets[1][(BS_16x8 as i32 - BS_32x32 as i32) as usize].ii[(p + 1) as usize] =
-            ((&raw mut *(dav1d_masks.ii_nondc_8x8)
-                .as_mut_ptr()
-                .offset((p * 8 * 8) as isize) as *mut u8 as usize)
-                .wrapping_sub(&raw mut dav1d_masks as *mut Dav1dMasks as usize)
-                >> 3) as u16;
-        dav1d_masks.offsets[2][(BS_16x8 as i32 - BS_32x32 as i32) as usize].ii[(p + 1) as usize] =
-            ((&raw mut *(dav1d_masks.ii_nondc_8x8)
-                .as_mut_ptr()
-                .offset((p * 8 * 8) as isize) as *mut u8 as usize)
-                .wrapping_sub(&raw mut dav1d_masks as *mut Dav1dMasks as usize)
-                >> 3) as u16;
-        dav1d_masks.offsets[0][(BS_8x16 as i32 - BS_32x32 as i32) as usize].ii[(p + 1) as usize] =
-            ((&raw mut *(dav1d_masks.ii_nondc_8x16)
-                .as_mut_ptr()
-                .offset((p * 8 * 16) as isize) as *mut u8 as usize)
-                .wrapping_sub(&raw mut dav1d_masks as *mut Dav1dMasks as usize)
-                >> 3) as u16;
-        dav1d_masks.offsets[1][(BS_8x16 as i32 - BS_32x32 as i32) as usize].ii[(p + 1) as usize] =
-            ((&raw mut *(dav1d_masks.ii_nondc_4x16)
-                .as_mut_ptr()
-                .offset((p * 4 * 16) as isize) as *mut u8 as usize)
-                .wrapping_sub(&raw mut dav1d_masks as *mut Dav1dMasks as usize)
-                >> 3) as u16;
-        dav1d_masks.offsets[2][(BS_8x16 as i32 - BS_32x32 as i32) as usize].ii[(p + 1) as usize] =
-            ((&raw mut *(dav1d_masks.ii_nondc_4x8)
-                .as_mut_ptr()
-                .offset((p * 4 * 8) as isize) as *mut u8 as usize)
-                .wrapping_sub(&raw mut dav1d_masks as *mut Dav1dMasks as usize)
-                >> 3) as u16;
-        dav1d_masks.offsets[0][(BS_8x8 as i32 - BS_32x32 as i32) as usize].ii[(p + 1) as usize] =
-            ((&raw mut *(dav1d_masks.ii_nondc_8x8)
-                .as_mut_ptr()
-                .offset((p * 8 * 8) as isize) as *mut u8 as usize)
-                .wrapping_sub(&raw mut dav1d_masks as *mut Dav1dMasks as usize)
-                >> 3) as u16;
-        dav1d_masks.offsets[1][(BS_8x8 as i32 - BS_32x32 as i32) as usize].ii[(p + 1) as usize] =
-            ((&raw mut *(dav1d_masks.ii_nondc_4x8)
-                .as_mut_ptr()
-                .offset((p * 4 * 8) as isize) as *mut u8 as usize)
-                .wrapping_sub(&raw mut dav1d_masks as *mut Dav1dMasks as usize)
-                >> 3) as u16;
-        dav1d_masks.offsets[2][(BS_8x8 as i32 - BS_32x32 as i32) as usize].ii[(p + 1) as usize] =
-            ((&raw mut *(dav1d_masks.ii_nondc_4x4)
-                .as_mut_ptr()
-                .offset((p * 4 * 4) as isize) as *mut u8 as usize)
-                .wrapping_sub(&raw mut dav1d_masks as *mut Dav1dMasks as usize)
-                >> 3) as u16;
-        p += 1;
+
+    fn ii(&self, layout: usize, bs: BlockSize, mode: usize) -> &[u8] {
+        debug_assert!(layout < 3 && mode < 4);
+        if mode == II_DC_PRED as usize {
+            return &self.ii_dc.0;
+        }
+        let p = mode - 1;
+        let (table, stride): (&[u8], usize) = match (layout, bs) {
+            (0, BS_32x32 | BS_32x16) => (&self.ii_nondc_32x32.0, 1024),
+            (1, BS_32x32) | (0, BS_16x32) => (&self.ii_nondc_16x32.0, 512),
+            (2, BS_32x32 | BS_32x16) | (1, BS_32x16) | (0, BS_16x16 | BS_16x8) => {
+                (&self.ii_nondc_16x16.0, 256)
+            }
+            (1, BS_16x32) => (&self.ii_nondc_8x32.0, 256),
+            (2, BS_16x32) | (1, BS_16x16) | (0, BS_8x16) => (&self.ii_nondc_8x16.0, 128),
+            (2, BS_16x16 | BS_16x8) | (1, BS_16x8) | (0, BS_8x8) => (&self.ii_nondc_8x8.0, 64),
+            (1, BS_8x16) => (&self.ii_nondc_4x16.0, 64),
+            (2, BS_8x16) | (1, BS_8x8) => (&self.ii_nondc_4x8.0, 32),
+            (2, BS_8x8) => (&self.ii_nondc_4x4.0, 16),
+            _ => unreachable!("invalid interintra mask lookup: layout={layout}, bs={bs}"),
+        };
+        &table[p * stride..][..stride]
+    }
+}
+
+#[cold]
+pub(crate) fn dav1d_init_ii_wedge_masks() {
+    let _ = MASKS.get_or_init(build_masks);
+}
+
+#[inline]
+pub(crate) fn wedge_mask(layout: usize, bs: BlockSize, sign: usize, idx: usize) -> &'static [u8] {
+    MASKS.get_or_init(build_masks).wedge(layout, bs, sign, idx)
+}
+
+#[inline]
+pub(crate) fn ii_mask(layout: usize, bs: BlockSize, mode: usize) -> &'static [u8] {
+    MASKS.get_or_init(build_masks).ii(layout, bs, mode)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wedge_and_ii_masks_have_valid_weights_and_alignment() {
+        dav1d_init_ii_wedge_masks();
+        let all_bs = [
+            BS_32x32, BS_32x16, BS_32x8, BS_16x32, BS_16x16, BS_16x8, BS_8x32, BS_8x16, BS_8x8,
+        ];
+        for bs in all_bs {
+            for idx in 0..16 {
+                assert_eq!(wedge_mask(0, bs, 0, idx), wedge_mask(0, bs, 1, idx));
+                for layout in 0..3 {
+                    for sign in 0..2 {
+                        let mask = wedge_mask(layout, bs, sign, idx);
+                        assert!(!mask.is_empty());
+                        assert!(mask.iter().all(|&w| w <= 64));
+                    }
+                }
+            }
+        }
+
+        let ii_bs = [
+            BS_32x32, BS_32x16, BS_16x32, BS_16x16, BS_16x8, BS_8x16, BS_8x8,
+        ];
+        for bs in ii_bs {
+            for layout in 0..3 {
+                assert!(ii_mask(layout, bs, II_DC_PRED as usize)
+                    .iter()
+                    .all(|&w| w == 32));
+                for mode in 1..=3 {
+                    let mask = ii_mask(layout, bs, mode);
+                    assert!(mask.iter().all(|&w| (1..=60).contains(&w)));
+                }
+            }
+        }
     }
 }

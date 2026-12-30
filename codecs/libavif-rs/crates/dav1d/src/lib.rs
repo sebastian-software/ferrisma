@@ -73,6 +73,8 @@ pub(crate) mod simd;
 // on `debug_assertions`; architecture-specific SIMD dispatch is gated on
 // `target_arch`.
 mod decoder;
+#[cfg(feature = "port-test-bridges")]
+mod port_test_bridges;
 pub(crate) mod types;
 pub(crate) mod common {
     pub(crate) mod cdf;

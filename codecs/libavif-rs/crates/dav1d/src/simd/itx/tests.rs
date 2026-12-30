@@ -59,11 +59,7 @@ fn c_coded_rows(tx: usize, tx_type: usize, eob: usize) -> usize {
     } else if first == Identity && second != Identity {
         eob >> w.trailing_zeros()
     } else {
-        // SAFETY: built by the C init above (`all_simd` was 0).
-        unsafe {
-            let tables = *core::ptr::addr_of!(crate::common::scan::dav1d_last_nonzero_col_from_eob);
-            *tables[tx].add(eob) as usize
-        }
+        usize::from(crate::common::scan::dav1d_last_nonzero_col_from_eob[tx][eob])
     };
     last + 1
 }
@@ -92,11 +88,7 @@ fn draw(rng: &mut Rng, tx: usize, tx_type: usize, pixel_max: i32, cf_max: i32) -
     if eob == 0 {
         coeff[0] = value();
     } else if from_scan {
-        // SAFETY: the C's constant scan table of the size.
-        let scan = unsafe {
-            let scans = *core::ptr::addr_of!(crate::common::scan::dav1d_scans);
-            core::slice::from_raw_parts(scans[tx], sw * sh)
-        };
+        let scan = crate::common::scan::dav1d_scans[tx];
         for &rc in &scan[..=eob] {
             coeff[usize::from(rc)] = value();
         }

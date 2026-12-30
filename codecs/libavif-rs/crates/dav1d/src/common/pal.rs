@@ -26,97 +26,66 @@
  */
 
 // Ported from upstream/dav1d/src/pal.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::types::*;
-use libc::{memcpy, memset};
+#![forbid(unsafe_code)]
 
-unsafe extern "C" fn pal_idx_finish_c(
-    mut dst: *mut u8,
-    mut src: *const u8,
-    bw: i32,
-    bh: i32,
-    w: i32,
-    h: i32,
-) {
-    if !(bw >= 4 && bw <= 64 && bw & bw - 1 == 0) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"pal_idx_finish_c\0"))
-                .as_ptr(),
-            b"pal.c\0" as *const u8 as *const core::ffi::c_char,
-            41,
-            b"bw >= 4 && bw <= 64 && !(bw & (bw - 1))\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    if !(bh >= 4 && bh <= 64 && bh & bh - 1 == 0) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"pal_idx_finish_c\0"))
-                .as_ptr(),
-            b"pal.c\0" as *const u8 as *const core::ffi::c_char,
-            42,
-            b"bh >= 4 && bh <= 64 && !(bh & (bh - 1))\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    if !(w >= 4 && w <= bw && w & 3 == 0) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"pal_idx_finish_c\0"))
-                .as_ptr(),
-            b"pal.c\0" as *const u8 as *const core::ffi::c_char,
-            43,
-            b"w >= 4 && w <= bw && !(w & 3)\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    if !(h >= 4 && h <= bh && h & 3 == 0) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"pal_idx_finish_c\0"))
-                .as_ptr(),
-            b"pal.c\0" as *const u8 as *const core::ffi::c_char,
-            44,
-            b"h >= 4 && h <= bh && !(h & 3)\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    let dst_w: i32 = w / 2;
-    let dst_bw: i32 = bw / 2;
-    let mut y: i32 = 0;
-    while y < h {
-        let mut x: i32 = 0;
-        while x < dst_w {
-            *dst.offset(x as isize) = (*src.offset((x * 2 + 0) as isize) as i32
-                | (*src.offset((x * 2 + 1) as isize) as i32) << 4)
-                as u8;
-            x += 1;
+/// Packs two 4-bit palette indices per byte and pads the visible `w x h`
+/// region out to the full `bw x bh` block by edge replication.
+pub(crate) fn pal_idx_finish(dst: &mut [u8], src: &[u8], bw: usize, bh: usize, w: usize, h: usize) {
+    debug_assert!((4..=64).contains(&bw) && bw.is_power_of_two());
+    debug_assert!((4..=64).contains(&bh) && bh.is_power_of_two());
+    debug_assert!((4..=bw).contains(&w) && (w & 3) == 0);
+    debug_assert!((4..=bh).contains(&h) && (h & 3) == 0);
+
+    let dst_w = w / 2;
+    let dst_bw = bw / 2;
+
+    for y in 0..h {
+        let src_row = &src[y * bw..][..w];
+        let dst_row = &mut dst[y * dst_bw..][..dst_bw];
+        for x in 0..dst_w {
+            dst_row[x] = src_row[x * 2] | (src_row[x * 2 + 1] << 4);
         }
         if dst_w < dst_bw {
-            memset(
-                dst.offset(dst_w as isize) as *mut core::ffi::c_void,
-                *src.offset((w - 1) as isize) as i32 * 0x11,
-                (dst_bw - dst_w) as usize,
-            );
+            dst_row[dst_w..dst_bw].fill(src_row[w - 1].wrapping_mul(0x11));
         }
-        y += 1;
-        src = src.offset(bw as isize);
-        dst = dst.offset(dst_bw as isize);
     }
+
     if h < bh {
-        let last_row: *const u8 = &raw mut *dst.offset(-dst_bw as isize) as *mut u8;
-        let mut y_0: i32 = h;
-        while y_0 < bh {
-            memcpy(
-                dst as *mut core::ffi::c_void,
-                last_row as *const core::ffi::c_void,
-                dst_bw as usize,
-            );
-            y_0 += 1;
-            dst = dst.offset(dst_bw as isize);
+        let last_row_start = (h - 1) * dst_bw;
+        for y in h..bh {
+            dst.copy_within(last_row_start..last_row_start + dst_bw, y * dst_bw);
         }
     }
 }
-#[cfg_attr(feature = "port-test-bridges", no_mangle)]
-#[cold]
-pub unsafe extern "C" fn dav1d_pal_dsp_init(c: *mut Dav1dPalDSPContext) {
-    (*c).pal_idx_finish = Some(pal_idx_finish_c);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pal_idx_finish_packs_nibbles_and_pads_edges() {
+        let bw = 8;
+        let bh = 8;
+        let w = 4;
+        let h = 4;
+        let mut src = [0u8; 64];
+        for y in 0..h {
+            for x in 0..w {
+                src[y * bw + x] = ((y + x) & 7) as u8;
+            }
+        }
+        let mut dst = [0xCCu8; 32];
+        pal_idx_finish(&mut dst, &src[..bw * h], bw, bh, w, h);
+
+        for y in 0..bh {
+            let sy = y.min(h - 1);
+            let row = &dst[y * (bw / 2)..][..bw / 2];
+            assert_eq!(row[0], src[sy * bw] | (src[sy * bw + 1] << 4));
+            assert_eq!(row[1], src[sy * bw + 2] | (src[sy * bw + 3] << 4));
+            let edge = src[sy * bw + w - 1] * 0x11;
+            assert_eq!(row[2], edge);
+            assert_eq!(row[3], edge);
+        }
+    }
 }

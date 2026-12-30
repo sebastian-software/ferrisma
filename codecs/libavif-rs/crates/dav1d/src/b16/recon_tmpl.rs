@@ -36,9 +36,9 @@ use crate::b16::lf_apply_tmpl::{
 };
 use crate::b16::lr_apply_tmpl::dav1d_lr_sbrow_16bpc;
 use crate::common::coefs::decode_coefs;
-use crate::common::ctx::dav1d_memset_pow2;
+use crate::common::ctx::{memset_likely_pow2, memset_pow2};
 use crate::common::tables::{dav1d_block_dimensions, dav1d_filter_2d, dav1d_txfm_dimensions};
-use crate::common::wedge::dav1d_masks;
+use crate::common::wedge::{ii_mask, wedge_mask};
 use crate::types::*;
 use libc::{memcpy, memset, printf};
 
@@ -210,13 +210,11 @@ unsafe extern "C" fn dav1d_memset_likely_pow2(ptr: *mut core::ffi::c_void, value
         );
     } else {
     };
-    if n & n - 1 == 0 {
-        (dav1d_memset_pow2[ulog2(n as u32) as usize]).expect("non-null function pointer")(
-            ptr, value,
-        );
-    } else {
-        memset(ptr, value, n as usize);
-    };
+    memset_likely_pow2(
+        core::slice::from_raw_parts_mut(ptr.cast::<u8>(), n as usize),
+        n as usize,
+        value as u8,
+    );
 }
 #[inline]
 unsafe extern "C" fn sm_flag(b: *const BlockContext, idx: i32) -> i32 {
@@ -1293,16 +1291,14 @@ pub unsafe extern "C" fn dav1d_recon_b_intra_16bpc(
                             }
                         }
                     } else {
-                        (dav1d_memset_pow2[(*t_dim).lw as usize])
-                            .expect("non-null function pointer")(
-                            &raw mut *((*(*t).a).lcoef).as_mut_ptr().offset((bx4 + x) as isize)
-                                as *mut u8 as *mut core::ffi::c_void,
+                        memset_pow2(
+                            &mut (&mut (*(*t).a).lcoef)[(bx4 + x) as usize..],
+                            (*t_dim).lw as usize,
                             0x40,
                         );
-                        (dav1d_memset_pow2[(*t_dim).lh as usize])
-                            .expect("non-null function pointer")(
-                            &raw mut *((*t).l.lcoef).as_mut_ptr().offset((by4 + y) as isize)
-                                as *mut u8 as *mut core::ffi::c_void,
+                        memset_pow2(
+                            &mut (&mut (*t).l.lcoef)[(by4 + y) as usize..],
+                            (*t_dim).lh as usize,
                             0x40,
                         );
                     }
@@ -1769,24 +1765,15 @@ pub unsafe extern "C" fn dav1d_recon_b_intra_16bpc(
                                     }
                                 }
                             } else {
-                                (dav1d_memset_pow2[(*uv_t_dim).lw as usize])
-                                    .expect("non-null function pointer")(
-                                    &raw mut *(*((*(*t).a).ccoef)
-                                        .as_mut_ptr()
-                                        .offset(pl_0 as isize))
-                                    .as_mut_ptr()
-                                    .offset((cbx4 + x) as isize)
-                                        as *mut u8
-                                        as *mut core::ffi::c_void,
+                                memset_pow2(
+                                    &mut (&mut (*(*t).a).ccoef[pl_0 as usize])
+                                        [(cbx4 + x) as usize..],
+                                    (*uv_t_dim).lw as usize,
                                     0x40,
                                 );
-                                (dav1d_memset_pow2[(*uv_t_dim).lh as usize])
-                                    .expect("non-null function pointer")(
-                                    &raw mut *(*((*t).l.ccoef).as_mut_ptr().offset(pl_0 as isize))
-                                        .as_mut_ptr()
-                                        .offset((cby4 + y) as isize)
-                                        as *mut u8
-                                        as *mut core::ffi::c_void,
+                                memset_pow2(
+                                    &mut (&mut (*t).l.ccoef[pl_0 as usize])[(cby4 + y) as usize..],
+                                    (*uv_t_dim).lh as usize,
                                     0x40,
                                 );
                             }
@@ -2054,30 +2041,32 @@ pub unsafe extern "C" fn dav1d_recon_b_inter_16bpc(
                 tmp,
                 bw4 * 4,
                 bh4 * 4,
-                (&raw mut dav1d_masks as *mut Dav1dMasks as usize).wrapping_add(
-                    ((if (*b).c2rust_unnamed.c2rust_unnamed_0.interintra_type as i32
-                        == INTER_INTRA_BLEND as i32
-                    {
-                        dav1d_masks.offsets[0]
-                            [(bs as u32).wrapping_sub(BS_32x32 as i32 as u32) as usize]
-                            .ii[(*b)
-                            .c2rust_unnamed
+                if (*b).c2rust_unnamed.c2rust_unnamed_0.interintra_type as i32
+                    == INTER_INTRA_BLEND as i32
+                {
+                    ii_mask(
+                        0,
+                        bs,
+                        (*b).c2rust_unnamed
                             .c2rust_unnamed_0
                             .c2rust_unnamed
                             .c2rust_unnamed
-                            .interintra_mode as usize] as i32
-                    } else {
-                        dav1d_masks.offsets[0]
-                            [(bs as u32).wrapping_sub(BS_32x32 as i32 as u32) as usize]
-                            .wedge[0][(*b)
-                            .c2rust_unnamed
+                            .interintra_mode as usize,
+                    )
+                    .as_ptr()
+                } else {
+                    wedge_mask(
+                        0,
+                        bs,
+                        0,
+                        (*b).c2rust_unnamed
                             .c2rust_unnamed_0
                             .c2rust_unnamed
                             .c2rust_unnamed
-                            .wedge_idx as usize] as i32
-                    }) as usize)
-                        .wrapping_mul(8 as usize),
-                ) as *const u8,
+                            .wedge_idx as usize,
+                    )
+                    .as_ptr()
+                },
             );
         }
         if !(has_chroma == 0) {
@@ -2366,33 +2355,34 @@ pub unsafe extern "C" fn dav1d_recon_b_inter_16bpc(
                     }
                 }
                 if (*b).c2rust_unnamed.c2rust_unnamed_0.interintra_type != 0 {
-                    let ii_mask: *const u8 = (&raw mut dav1d_masks as *mut Dav1dMasks as usize)
-                        .wrapping_add(
-                            ((if (*b).c2rust_unnamed.c2rust_unnamed_0.interintra_type as i32
-                                == INTER_INTRA_BLEND as i32
-                            {
-                                dav1d_masks.offsets[chr_layout_idx as usize]
-                                    [(bs as u32).wrapping_sub(BS_32x32 as i32 as u32) as usize]
-                                    .ii[(*b)
-                                    .c2rust_unnamed
+                    let ii_mask_ptr: *const u8 =
+                        if (*b).c2rust_unnamed.c2rust_unnamed_0.interintra_type as i32
+                            == INTER_INTRA_BLEND as i32
+                        {
+                            ii_mask(
+                                chr_layout_idx as usize,
+                                bs,
+                                (*b).c2rust_unnamed
                                     .c2rust_unnamed_0
                                     .c2rust_unnamed
                                     .c2rust_unnamed
-                                    .interintra_mode
-                                    as usize] as i32
-                            } else {
-                                dav1d_masks.offsets[chr_layout_idx as usize]
-                                    [(bs as u32).wrapping_sub(BS_32x32 as i32 as u32) as usize]
-                                    .wedge[0][(*b)
-                                    .c2rust_unnamed
+                                    .interintra_mode as usize,
+                            )
+                            .as_ptr()
+                        } else {
+                            wedge_mask(
+                                chr_layout_idx as usize,
+                                bs,
+                                0,
+                                (*b).c2rust_unnamed
                                     .c2rust_unnamed_0
                                     .c2rust_unnamed
                                     .c2rust_unnamed
-                                    .wedge_idx
-                                    as usize] as i32
-                            }) as usize)
-                                .wrapping_mul(8 as usize),
-                        ) as *const u8;
+                                    .wedge_idx as usize,
+                            )
+                            .as_ptr()
+                        };
+                    let ii_mask = ii_mask_ptr;
                     let mut pl_6: i32 = 0;
                     while pl_6 < 2 {
                         let tmp_0: *mut pixel = ((*t)
@@ -2622,17 +2612,17 @@ pub unsafe extern "C" fn dav1d_recon_b_inter_16bpc(
                 mask = seg_mask;
             }
             4 => {
-                mask = (&raw mut dav1d_masks as *mut Dav1dMasks as usize).wrapping_add(
-                    (dav1d_masks.offsets[0]
-                        [(bs as u32).wrapping_sub(BS_32x32 as i32 as u32) as usize]
-                        .wedge[0][(*b)
-                        .c2rust_unnamed
+                mask = wedge_mask(
+                    0,
+                    bs,
+                    0,
+                    (*b).c2rust_unnamed
                         .c2rust_unnamed_0
                         .c2rust_unnamed
                         .c2rust_unnamed
-                        .wedge_idx as usize] as usize)
-                        .wrapping_mul(8 as usize),
-                ) as *const u8;
+                        .wedge_idx as usize,
+                )
+                .as_ptr();
                 ((*dsp).mc.mask).expect("non-null function pointer")(
                     dst,
                     (*f).cur.stride[0],
@@ -2660,22 +2650,21 @@ pub unsafe extern "C" fn dav1d_recon_b_inter_16bpc(
                     (*f).bitdepth_max,
                 );
                 if has_chroma != 0 {
-                    mask = (&raw mut dav1d_masks as *mut Dav1dMasks as usize).wrapping_add(
-                        (dav1d_masks.offsets[chr_layout_idx as usize]
-                            [(bs as u32).wrapping_sub(BS_32x32 as i32 as u32) as usize]
-                            .wedge[(*b)
-                            .c2rust_unnamed
+                    mask = wedge_mask(
+                        chr_layout_idx as usize,
+                        bs,
+                        (*b).c2rust_unnamed
                             .c2rust_unnamed_0
                             .c2rust_unnamed
                             .c2rust_unnamed
-                            .mask_sign as usize][(*b)
-                            .c2rust_unnamed
+                            .mask_sign as usize,
+                        (*b).c2rust_unnamed
                             .c2rust_unnamed_0
                             .c2rust_unnamed
                             .c2rust_unnamed
-                            .wedge_idx as usize] as usize)
-                            .wrapping_mul(8 as usize),
-                    ) as *const u8;
+                            .wedge_idx as usize,
+                    )
+                    .as_ptr();
                 }
             }
             _ => {}
@@ -2840,43 +2829,23 @@ pub unsafe extern "C" fn dav1d_recon_b_inter_16bpc(
     let ch4: i32 = h4 + ss_ver >> ss_ver;
     if (*b).skip != 0 {
         let a: *mut BlockContext = (*t).a;
-        (dav1d_memset_pow2[*b_dim.offset(2) as usize]).expect("non-null function pointer")(
-            &raw mut *((*a).lcoef).as_mut_ptr().offset(bx4 as isize) as *mut u8
-                as *mut core::ffi::c_void,
+        memset_pow2(
+            &mut (&mut (*a).lcoef)[bx4 as usize..],
+            *b_dim.offset(2) as usize,
             0x40,
         );
-        (dav1d_memset_pow2[*b_dim.offset(3) as usize]).expect("non-null function pointer")(
-            &raw mut *((*t).l.lcoef).as_mut_ptr().offset(by4 as isize) as *mut u8
-                as *mut core::ffi::c_void,
+        memset_pow2(
+            &mut (&mut (*t).l.lcoef)[by4 as usize..],
+            *b_dim.offset(3) as usize,
             0x40,
         );
         if has_chroma != 0 {
-            let memset_cw: dav1d_memset_pow2_fn = dav1d_memset_pow2[ulog2(cbw4 as u32) as usize];
-            let memset_ch: dav1d_memset_pow2_fn = dav1d_memset_pow2[ulog2(cbh4 as u32) as usize];
-            memset_cw.expect("non-null function pointer")(
-                &raw mut *(*((*a).ccoef).as_mut_ptr().offset(0))
-                    .as_mut_ptr()
-                    .offset(cbx4 as isize) as *mut u8 as *mut core::ffi::c_void,
-                0x40,
-            );
-            memset_cw.expect("non-null function pointer")(
-                &raw mut *(*((*a).ccoef).as_mut_ptr().offset(1))
-                    .as_mut_ptr()
-                    .offset(cbx4 as isize) as *mut u8 as *mut core::ffi::c_void,
-                0x40,
-            );
-            memset_ch.expect("non-null function pointer")(
-                &raw mut *(*((*t).l.ccoef).as_mut_ptr().offset(0))
-                    .as_mut_ptr()
-                    .offset(cby4 as isize) as *mut u8 as *mut core::ffi::c_void,
-                0x40,
-            );
-            memset_ch.expect("non-null function pointer")(
-                &raw mut *(*((*t).l.ccoef).as_mut_ptr().offset(1))
-                    .as_mut_ptr()
-                    .offset(cby4 as isize) as *mut u8 as *mut core::ffi::c_void,
-                0x40,
-            );
+            let cw_log2 = ulog2(cbw4 as u32) as usize;
+            let ch_log2 = ulog2(cbh4 as u32) as usize;
+            memset_pow2(&mut (&mut (*a).ccoef[0])[cbx4 as usize..], cw_log2, 0x40);
+            memset_pow2(&mut (&mut (*a).ccoef[1])[cbx4 as usize..], cw_log2, 0x40);
+            memset_pow2(&mut (&mut (*t).l.ccoef[0])[cby4 as usize..], ch_log2, 0x40);
+            memset_pow2(&mut (&mut (*t).l.ccoef[1])[cby4 as usize..], ch_log2, 0x40);
         }
         return 0;
     }
