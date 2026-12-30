@@ -27,286 +27,428 @@
 
 // Ported from upstream/dav1d/src/picture.c.
 
+#![forbid(unsafe_code)]
+
 use core::ffi::c_void;
 use core::{mem, ptr};
 
-use libc::free;
-
-use crate::common::log::log;
-use crate::common::mem::{dav1d_mem_pool_pop, dav1d_mem_pool_push};
-use crate::common::r#ref::{dav1d_ref_dec, dav1d_ref_inc, dav1d_ref_init};
+use crate::common::mem::MemPool;
+use crate::common::r#ref::Dav1dRef;
+use crate::decoder::Logger;
 use crate::types::*;
 
-/// What a picture needs until its last reference is gone
-#[repr(C)]
-struct PictureContext {
-    ref_0: Dav1dRef,
-    buffer_pool: *mut Dav1dMemPool,
-    buffer: *mut c_void,
-}
-
-/// Gets memory for the planes. The size and the format must be set.
-unsafe fn alloc_planes(p: *mut Dav1dPicture, pool: *mut Dav1dMemPool) -> *mut c_void {
-    let Dav1dPictureParameters { w, h, layout, bpc } = (*p).p;
-    let width = (w as usize).next_multiple_of(128);
-    let height = (h as usize).next_multiple_of(128);
-    let has_chroma = layout != DAV1D_PIXEL_LAYOUT_I400;
-    let ss_ver = u32::from(layout == DAV1D_PIXEL_LAYOUT_I420);
-    let ss_hor = u32::from(layout != DAV1D_PIXEL_LAYOUT_I444);
-    // Rows with a distance of a power of two would compete for the same lines of the cache.
-    let pad = |stride: usize| match stride % 1024 {
-        0 => stride + DAV1D_PICTURE_ALIGNMENT as usize,
-        _ => stride,
+impl Dav1dPicture {
+    pub(crate) const EMPTY: Self = Self {
+        seq_hdr: ptr::null_mut(),
+        frame_hdr: ptr::null_mut(),
+        data: [ptr::null_mut(); 3],
+        stride: [0; 2],
+        p: Dav1dPictureParameters {
+            w: 0,
+            h: 0,
+            layout: DAV1D_PIXEL_LAYOUT_I400,
+            bpc: 0,
+        },
+        timestamp: NO_TIMESTAMP,
+        content_light: ptr::null_mut(),
+        mastering_display: ptr::null_mut(),
+        frame_hdr_ref: None,
+        seq_hdr_ref: None,
+        content_light_ref: None,
+        mastering_display_ref: None,
+        itut_t35_ref: None,
+        ref_0: None,
     };
-    let bytes = width << u32::from(bpc > 8);
-    let luma_stride = pad(bytes);
-    let chroma_stride = if has_chroma { pad(bytes >> ss_hor) } else { 0 };
-    let luma_size = luma_stride * height;
-    let chroma_size = chroma_stride * (height >> ss_ver);
+}
+
+impl Dav1dThreadPicture {
+    pub(crate) const EMPTY: Self = Self {
+        p: Dav1dPicture::EMPTY,
+        visible: 0,
+        showable: 0,
+        flags: 0,
+    };
+}
+
+struct AllocatedPlanes {
+    ref_0: Dav1dRef,
+    data: [*mut c_void; 3],
+    stride: [isize; 2],
+}
+
+/// Computes aligned plane strides and total size matching upstream dav1d's
+/// `dav1d_default_picture_alloc`, returning `(luma_stride, chroma_stride, luma_size,
+/// chroma_size, total_size)`.
+fn plane_layout(params: Dav1dPictureParameters) -> Option<(usize, usize, usize, usize, usize)> {
+    let w = usize::try_from(params.w).ok()?;
+    let h = usize::try_from(params.h).ok()?;
+    let width = w.checked_next_multiple_of(128)?;
+    let height = h.checked_next_multiple_of(128)?;
+    let has_chroma = params.layout != DAV1D_PIXEL_LAYOUT_I400;
+    let ss_ver = u32::from(params.layout == DAV1D_PIXEL_LAYOUT_I420);
+    let ss_hor = u32::from(params.layout != DAV1D_PIXEL_LAYOUT_I444);
+    let align = DAV1D_PICTURE_ALIGNMENT as usize;
+    // Rows with a distance of a power of two would compete for the same lines of the cache.
+    let pad = |stride: usize| -> Option<usize> {
+        match stride % 1024 {
+            0 => stride.checked_add(align),
+            _ => Some(stride),
+        }
+    };
+    let bytes = width.checked_shl(u32::from(params.bpc > 8))?;
+    let luma_stride = pad(bytes)?;
+    let chroma_stride = if has_chroma { pad(bytes >> ss_hor)? } else { 0 };
+    let luma_size = luma_stride.checked_mul(height)?;
+    let chroma_size = chroma_stride.checked_mul(height >> ss_ver)?;
     // The SIMD code can read a bit more than the last row.
-    let size = luma_size + 2 * chroma_size + DAV1D_PICTURE_ALIGNMENT as usize;
-    let buffer = dav1d_mem_pool_pop(pool, size);
-    if !buffer.is_null() {
-        let chroma = |offset: usize| match has_chroma {
-            true => buffer.byte_add(offset),
-            false => ptr::null_mut(),
-        };
-        (*p).stride = [luma_stride as isize, chroma_stride as isize];
-        (*p).data = [buffer, chroma(luma_size), chroma(luma_size + chroma_size)];
+    let total_size = luma_size
+        .checked_add(chroma_size.checked_mul(2)?)?
+        .checked_add(align)?;
+    if isize::try_from(luma_stride).is_err() || isize::try_from(chroma_stride).is_err() {
+        return None;
     }
-    buffer
+    Some((
+        luma_stride,
+        chroma_stride,
+        luma_size,
+        chroma_size,
+        total_size,
+    ))
 }
 
-unsafe fn free_picture(context: *const u8, pool: *mut c_void) {
-    let context = context.cast::<PictureContext>().cast_mut();
-    dav1d_mem_pool_push((*context).buffer_pool, (*context).buffer);
-    dav1d_mem_pool_push(pool.cast(), context.cast());
+/// Narrowly borrowed picture allocator fields from `Dav1dContext`.
+///
+/// Passing only these fields avoids forming `&Dav1dContext` across scheduler fields
+/// (`task_thread`) that worker threads may mutate concurrently.
+pub(crate) struct PictureAllocator<'a> {
+    pub pool: &'a Option<MemPool>,
+    pub logger: &'a Option<Logger>,
 }
 
-pub(crate) unsafe fn dav1d_picture_free_itut_t35(_: *const u8, context: *mut c_void) {
-    let context = context.cast::<itut_t35_ctx_context>();
-    for index in 0..(*context).n_itut_t35 {
-        free((*(*context).itut_t35.add(index)).payload.cast());
-    }
-    free((*context).itut_t35.cast());
-    free(context.cast());
+/// Narrowly borrowed stream fields from `Dav1dContext` for [`dav1d_thread_picture_alloc`].
+pub(crate) struct ThreadPictureStream<'a> {
+    pub alloc: PictureAllocator<'a>,
+    pub output_invisible_frames: i32,
+    pub max_spatial_id: i32,
+    pub frame_flags: &'a mut PictureFlags,
+    pub content_light: *mut Dav1dContentLightLevel,
+    pub content_light_ref: &'a Option<Dav1dRef>,
+    pub mastering_display: *mut Dav1dMasteringDisplay,
+    pub mastering_display_ref: &'a Option<Dav1dRef>,
+    pub itut_t35_ref: &'a mut Option<Dav1dRef>,
 }
 
-unsafe fn inc(ref_0: *mut Dav1dRef) -> *mut Dav1dRef {
-    if !ref_0.is_null() {
-        dav1d_ref_inc(ref_0);
-    }
-    ref_0
+/// Narrowly borrowed frame fields from `Dav1dFrameContext` for [`dav1d_thread_picture_alloc`].
+pub(crate) struct ThreadPictureFrame<'a> {
+    pub sr_cur: &'a mut Dav1dThreadPicture,
+    pub seq_hdr: *mut Dav1dSequenceHeader,
+    pub seq_hdr_ref: &'a Option<Dav1dRef>,
+    pub frame_hdr: *mut Dav1dFrameHeader,
+    pub frame_hdr_ref: &'a Option<Dav1dRef>,
 }
 
-unsafe fn picture_alloc(
-    c: *mut Dav1dContext,
-    p: *mut Dav1dPicture,
-    (w, h, bpc): (i32, i32, i32),
-    (seq_hdr, seq_hdr_ref): (*mut Dav1dSequenceHeader, *mut Dav1dRef),
-    (frame_hdr, frame_hdr_ref): (*mut Dav1dFrameHeader, *mut Dav1dRef),
-) -> Result<*mut PictureContext, i32> {
-    if !(*p).data[0].is_null() {
-        log(c, format_args!("Picture already allocated!\n"));
+/// Allocates 64-byte-aligned plane memory from `pool` for `params`.
+fn alloc_planes(params: Dav1dPictureParameters, pool: &MemPool) -> Option<AllocatedPlanes> {
+    let (luma_stride, chroma_stride, luma_size, chroma_size, total_size) = plane_layout(params)?;
+    let ref_0 = Dav1dRef::create_using_pool(pool, total_size)?;
+    let base = ref_0.as_mut_ptr();
+    let has_chroma = params.layout != DAV1D_PIXEL_LAYOUT_I400;
+    let chroma = |offset: usize| match has_chroma {
+        true => base.wrapping_byte_add(offset),
+        false => ptr::null_mut(),
+    };
+    Some(AllocatedPlanes {
+        ref_0,
+        data: [base, chroma(luma_size), chroma(luma_size + chroma_size)],
+        stride: [luma_stride as isize, chroma_stride as isize],
+    })
+}
+
+fn picture_alloc(
+    alloc: PictureAllocator<'_>,
+    p: &mut Dav1dPicture,
+    params: Dav1dPictureParameters,
+    (seq_hdr, seq_hdr_ref): (*mut Dav1dSequenceHeader, &Option<Dav1dRef>),
+    (frame_hdr, frame_hdr_ref): (*mut Dav1dFrameHeader, &Option<Dav1dRef>),
+) -> Result<(), i32> {
+    if !p.data[0].is_null() {
+        if let Some(logger) = alloc.logger {
+            logger("Picture already allocated!\n");
+        }
         return Err(-1);
     }
-    debug_assert!(bpc > 0 && bpc <= 16);
-    let context =
-        dav1d_mem_pool_pop((*c).pic_ctx_pool, size_of::<PictureContext>()).cast::<PictureContext>();
-    if context.is_null() {
-        return Err(-libc::ENOMEM);
-    }
-    (*p).p = Dav1dPictureParameters {
-        w,
-        h,
-        layout: (*seq_hdr).layout,
-        bpc,
-    };
-    (*p).seq_hdr = seq_hdr;
-    (*p).frame_hdr = frame_hdr;
-    (*p).timestamp = NO_TIMESTAMP;
-    let buffer = alloc_planes(p, (*c).picture_pool);
-    if buffer.is_null() {
-        dav1d_mem_pool_push((*c).pic_ctx_pool, context.cast());
-        return Err(-libc::ENOMEM);
-    }
-    (*context).buffer_pool = (*c).picture_pool;
-    (*context).buffer = buffer;
-    let ref_0 = &raw mut (*context).ref_0;
-    (*p).ref_0 = dav1d_ref_init(
-        ref_0,
-        context.cast(),
-        free_picture,
-        (*c).pic_ctx_pool.cast(),
-    );
-    (*p).seq_hdr_ref = inc(seq_hdr_ref);
-    (*p).frame_hdr_ref = inc(frame_hdr_ref);
-    Ok(context)
+    debug_assert!(params.bpc > 0 && params.bpc <= 16);
+    let pool = alloc.pool.as_ref().ok_or(-libc::ENOMEM)?;
+    let planes = alloc_planes(params, pool).ok_or(-libc::ENOMEM)?;
+
+    p.p = params;
+    p.data = planes.data;
+    p.stride = planes.stride;
+    p.ref_0 = Some(planes.ref_0);
+    p.seq_hdr = seq_hdr;
+    p.seq_hdr_ref = seq_hdr_ref.clone();
+    p.frame_hdr = frame_hdr;
+    p.frame_hdr_ref = frame_hdr_ref.clone();
+    p.timestamp = NO_TIMESTAMP;
+    Ok(())
 }
 
-/// The metadata of the stream that is current for a picture
+/// The metadata of the stream that is current for a picture.
 pub(crate) struct Metadata {
-    pub light: (*mut Dav1dContentLightLevel, *mut Dav1dRef),
-    pub mastering: (*mut Dav1dMasteringDisplay, *mut Dav1dRef),
-    pub t35: (*mut Dav1dITUTT35, *mut Dav1dRef),
-    pub t35_count: usize,
+    pub light: (*mut Dav1dContentLightLevel, Option<Dav1dRef>),
+    pub mastering: (*mut Dav1dMasteringDisplay, Option<Dav1dRef>),
+    pub t35_ref: Option<Dav1dRef>,
 }
 
 impl Metadata {
-    pub unsafe fn of_stream(c: *const Dav1dContext) -> Self {
+    pub(crate) fn from_stream_fields(
+        content_light: *mut Dav1dContentLightLevel,
+        content_light_ref: &Option<Dav1dRef>,
+        mastering_display: *mut Dav1dMasteringDisplay,
+        mastering_display_ref: &Option<Dav1dRef>,
+        itut_t35_ref: &Option<Dav1dRef>,
+    ) -> Self {
         Self {
-            light: ((*c).content_light, (*c).content_light_ref),
-            mastering: ((*c).mastering_display, (*c).mastering_display_ref),
-            t35: ((*c).itut_t35, (*c).itut_t35_ref),
-            t35_count: (*c).n_itut_t35 as usize,
+            light: (content_light, content_light_ref.clone()),
+            mastering: (mastering_display, mastering_display_ref.clone()),
+            t35_ref: itut_t35_ref.clone(),
         }
     }
 
-    unsafe fn of_picture(p: *const Dav1dPicture) -> Self {
+    fn of_picture(p: &Dav1dPicture) -> Self {
         Self {
-            light: ((*p).content_light, (*p).content_light_ref),
-            mastering: ((*p).mastering_display, (*p).mastering_display_ref),
-            t35: ((*p).itut_t35, (*p).itut_t35_ref),
-            t35_count: (*p).n_itut_t35,
+            light: (p.content_light, p.content_light_ref.clone()),
+            mastering: (p.mastering_display, p.mastering_display_ref.clone()),
+            t35_ref: p.itut_t35_ref.clone(),
         }
     }
 }
 
-pub(crate) unsafe fn dav1d_picture_copy_props(
-    p: *mut Dav1dPicture,
-    metadata: Metadata,
+pub(crate) fn dav1d_picture_copy_props(p: &mut Dav1dPicture, metadata: Metadata, timestamp: i64) {
+    p.timestamp = timestamp;
+    p.content_light = metadata.light.0;
+    p.content_light_ref = metadata.light.1;
+    p.mastering_display = metadata.mastering.0;
+    p.mastering_display_ref = metadata.mastering.1;
+    p.itut_t35_ref = metadata.t35_ref;
+}
+
+pub(crate) fn dav1d_thread_picture_alloc(
+    stream: ThreadPictureStream<'_>,
+    frame: ThreadPictureFrame<'_>,
+    header: &Dav1dFrameHeader,
+    layout: Dav1dPixelLayout,
     timestamp: i64,
-) {
-    (*p).timestamp = timestamp;
-    dav1d_ref_dec(&raw mut (*p).content_light_ref);
-    (*p).content_light = metadata.light.0;
-    (*p).content_light_ref = inc(metadata.light.1);
-    dav1d_ref_dec(&raw mut (*p).mastering_display_ref);
-    (*p).mastering_display = metadata.mastering.0;
-    (*p).mastering_display_ref = inc(metadata.mastering.1);
-    dav1d_ref_dec(&raw mut (*p).itut_t35_ref);
-    (*p).itut_t35 = metadata.t35.0;
-    (*p).itut_t35_ref = inc(metadata.t35.1);
-    (*p).n_itut_t35 = metadata.t35_count;
-}
-
-pub(crate) unsafe fn dav1d_thread_picture_alloc(
-    c: *mut Dav1dContext,
-    f: *mut Dav1dFrameContext,
     bpc: i32,
 ) -> i32 {
-    let p = &raw mut (*f).sr_cur;
-    let header = (*f).frame_hdr;
-    let size = ((*header).width[1], (*header).height, bpc);
-    let sequence = ((*f).seq_hdr, (*f).seq_hdr_ref);
-    let frame = ((*f).frame_hdr, (*f).frame_hdr_ref);
-    if let Err(error) = picture_alloc(c, &raw mut (*p).p, size, sequence, frame) {
+    let params = Dav1dPictureParameters {
+        w: header.width[1],
+        h: header.height,
+        layout,
+        bpc,
+    };
+    let sequence = (frame.seq_hdr, frame.seq_hdr_ref);
+    let frame_hdr = (frame.frame_hdr, frame.frame_hdr_ref);
+    if let Err(error) = picture_alloc(
+        stream.alloc,
+        &mut frame.sr_cur.p,
+        params,
+        sequence,
+        frame_hdr,
+    ) {
         return error;
     }
-    let is_shown = (*header).show_frame != 0;
-    let is_output = (is_shown || (*c).output_invisible_frames != 0)
-        && (*c).max_spatial_id == i32::from((*header).spatial_id);
-    (*p).flags = (*c).frame_flags;
-    (*c).frame_flags &= match is_output {
+    let is_shown = header.show_frame != 0;
+    let is_output = (is_shown || stream.output_invisible_frames != 0)
+        && stream.max_spatial_id == i32::from(header.spatial_id);
+    frame.sr_cur.flags = *stream.frame_flags;
+    *stream.frame_flags &= match is_output {
         true => 0,
         false => PICTURE_FLAG_NEW_SEQUENCE | PICTURE_FLAG_NEW_OP_PARAMS_INFO,
     };
-    (*p).visible = is_shown.into();
-    (*p).showable = (*header).showable_frame.into();
-    let timestamp = (*(*f).tile).data.timestamp;
+    frame.sr_cur.visible = is_shown.into();
+    frame.sr_cur.showable = header.showable_frame.into();
     if is_shown {
-        dav1d_picture_copy_props(&raw mut (*p).p, Metadata::of_stream(c), timestamp);
-        dav1d_ref_dec(&raw mut (*c).itut_t35_ref);
-        (*c).itut_t35 = ptr::null_mut();
-        (*c).n_itut_t35 = 0;
+        let metadata = Metadata::from_stream_fields(
+            stream.content_light,
+            stream.content_light_ref,
+            stream.mastering_display,
+            stream.mastering_display_ref,
+            stream.itut_t35_ref,
+        );
+        dav1d_picture_copy_props(&mut frame.sr_cur.p, metadata, timestamp);
+        *stream.itut_t35_ref = None;
     } else {
-        (*p).p.timestamp = timestamp;
+        frame.sr_cur.p.timestamp = timestamp;
     }
     0
 }
 
 /// Gets memory for a picture with the size, the headers and the metadata of another one.
-pub(crate) unsafe fn dav1d_picture_alloc_copy(
-    c: *mut Dav1dContext,
-    dst: *mut Dav1dPicture,
+pub(crate) fn dav1d_picture_alloc_copy(
+    alloc: PictureAllocator<'_>,
+    dst: &mut Dav1dPicture,
     w: i32,
-    src: *const Dav1dPicture,
+    src: &Dav1dPicture,
 ) -> i32 {
-    let size = (w, (*src).p.h, (*src).p.bpc);
-    let sequence = ((*src).seq_hdr, (*src).seq_hdr_ref);
-    let frame = ((*src).frame_hdr, (*src).frame_hdr_ref);
-    if let Err(error) = picture_alloc(c, dst, size, sequence, frame) {
+    let params = Dav1dPictureParameters {
+        w,
+        h: src.p.h,
+        layout: src.p.layout,
+        bpc: src.p.bpc,
+    };
+    let sequence = (src.seq_hdr, &src.seq_hdr_ref);
+    let frame = (src.frame_hdr, &src.frame_hdr_ref);
+    if let Err(error) = picture_alloc(alloc, dst, params, sequence, frame) {
         return error;
     }
-    dav1d_picture_copy_props(dst, Metadata::of_picture(src), (*src).timestamp);
+    dav1d_picture_copy_props(dst, Metadata::of_picture(src), src.timestamp);
     0
 }
 
-/// `dst` must be empty, or it leaks.
-pub(crate) unsafe fn dav1d_picture_ref(dst: *mut Dav1dPicture, src: *const Dav1dPicture) {
-    debug_assert!((*dst).data[0].is_null());
-    debug_assert!((*src).ref_0.is_null() || !(*src).data[0].is_null());
-    for ref_0 in [
-        (*src).ref_0,
-        (*src).frame_hdr_ref,
-        (*src).seq_hdr_ref,
-        (*src).content_light_ref,
-        (*src).mastering_display_ref,
-        (*src).itut_t35_ref,
-    ] {
-        inc(ref_0);
-    }
-    *dst = *src;
+/// Shares `src`'s references into an empty `dst`.
+pub(crate) fn dav1d_picture_ref(dst: &mut Dav1dPicture, src: &Dav1dPicture) {
+    debug_assert!(dst.data[0].is_null());
+    debug_assert!(src.ref_0.is_none() || !src.data[0].is_null());
+    *dst = src.clone();
 }
 
-/// `dst` must be empty, or it leaks.
-pub(crate) unsafe fn dav1d_picture_move_ref(dst: *mut Dav1dPicture, src: *mut Dav1dPicture) {
-    debug_assert!((*dst).data[0].is_null());
-    debug_assert!((*src).ref_0.is_null() || !(*src).data[0].is_null());
-    *dst = src.replace(mem::zeroed());
+/// Moves `src` into an empty `dst`, resetting `src` to [`Dav1dPicture::EMPTY`].
+pub(crate) fn dav1d_picture_move_ref(dst: &mut Dav1dPicture, src: &mut Dav1dPicture) {
+    debug_assert!(dst.data[0].is_null());
+    debug_assert!(src.ref_0.is_none() || !src.data[0].is_null());
+    *dst = mem::replace(src, Dav1dPicture::EMPTY);
 }
 
-pub(crate) unsafe fn dav1d_thread_picture_ref(
-    dst: *mut Dav1dThreadPicture,
-    src: *const Dav1dThreadPicture,
+pub(crate) fn dav1d_thread_picture_ref(dst: &mut Dav1dThreadPicture, src: &Dav1dThreadPicture) {
+    debug_assert!(dst.p.data[0].is_null());
+    debug_assert!(src.p.ref_0.is_none() || !src.p.data[0].is_null());
+    *dst = src.clone();
+}
+
+pub(crate) fn dav1d_thread_picture_move_ref(
+    dst: &mut Dav1dThreadPicture,
+    src: &mut Dav1dThreadPicture,
 ) {
-    dav1d_picture_ref(&raw mut (*dst).p, &raw const (*src).p);
-    *dst = *src;
+    debug_assert!(dst.p.data[0].is_null());
+    *dst = mem::replace(src, Dav1dThreadPicture::EMPTY);
 }
 
-pub(crate) unsafe fn dav1d_thread_picture_move_ref(
-    dst: *mut Dav1dThreadPicture,
-    src: *mut Dav1dThreadPicture,
-) {
-    debug_assert!((*dst).p.data[0].is_null());
-    *dst = src.replace(mem::zeroed());
+pub(crate) fn dav1d_picture_unref(p: &mut Dav1dPicture) {
+    debug_assert!(p.ref_0.is_none() || !p.data[0].is_null());
+    *p = Dav1dPicture::EMPTY;
 }
 
-pub(crate) unsafe fn dav1d_picture_unref(p: *mut Dav1dPicture) {
-    debug_assert!((*p).ref_0.is_null() || !(*p).data[0].is_null());
-    dav1d_ref_dec(&raw mut (*p).ref_0);
-    dav1d_ref_dec(&raw mut (*p).seq_hdr_ref);
-    dav1d_ref_dec(&raw mut (*p).frame_hdr_ref);
-    dav1d_ref_dec(&raw mut (*p).content_light_ref);
-    dav1d_ref_dec(&raw mut (*p).mastering_display_ref);
-    dav1d_ref_dec(&raw mut (*p).itut_t35_ref);
-    *p = mem::zeroed();
-    (*p).timestamp = NO_TIMESTAMP;
+pub(crate) fn dav1d_thread_picture_unref(p: &mut Dav1dThreadPicture) {
+    debug_assert!(p.p.ref_0.is_none() || !p.p.data[0].is_null());
+    *p = Dav1dThreadPicture::EMPTY;
 }
 
-pub(crate) unsafe fn dav1d_thread_picture_unref(p: *mut Dav1dThreadPicture) {
-    dav1d_picture_unref(&raw mut (*p).p);
-}
-
-pub(crate) unsafe fn dav1d_picture_get_event_flags(
-    p: *const Dav1dThreadPicture,
-) -> Dav1dEventFlags {
+pub(crate) fn dav1d_picture_get_event_flags(p: &Dav1dThreadPicture) -> Dav1dEventFlags {
     let mut flags = 0;
-    if (*p).flags & PICTURE_FLAG_NEW_SEQUENCE != 0 {
+    if p.flags & PICTURE_FLAG_NEW_SEQUENCE != 0 {
         flags |= DAV1D_EVENT_FLAG_NEW_SEQUENCE;
     }
-    if (*p).flags & PICTURE_FLAG_NEW_OP_PARAMS_INFO != 0 {
+    if p.flags & PICTURE_FLAG_NEW_OP_PARAMS_INFO != 0 {
         flags |= DAV1D_EVENT_FLAG_NEW_OP_PARAMS_INFO;
     }
     flags
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plane_layout_preserves_64_byte_alignment_and_cache_padding() {
+        // 1024-byte row stride hits `% 1024 == 0`, so it must be padded by 64 bytes.
+        let params = Dav1dPictureParameters {
+            w: 1024,
+            h: 100,
+            layout: DAV1D_PIXEL_LAYOUT_I420,
+            bpc: 8,
+        };
+        let (luma_stride, chroma_stride, luma_size, chroma_size, total_size) =
+            plane_layout(params).unwrap();
+        assert_eq!(luma_stride, 1024 + 64);
+        assert_eq!(chroma_stride, 512);
+        assert_eq!(luma_size, (1024 + 64) * 128);
+        assert_eq!(chroma_size, 512 * 64);
+        assert_eq!(total_size, luma_size + 2 * chroma_size + 64);
+
+        let pool = MemPool::new().unwrap();
+        let planes = alloc_planes(params, &pool).unwrap();
+        for plane in planes.data {
+            assert!(!plane.is_null());
+            assert!(plane
+                .addr()
+                .is_multiple_of(DAV1D_PICTURE_ALIGNMENT as usize));
+        }
+        drop(planes);
+        pool.end();
+    }
+
+    #[test]
+    fn plane_layout_i400_has_null_chroma_planes() {
+        let params = Dav1dPictureParameters {
+            w: 64,
+            h: 64,
+            layout: DAV1D_PIXEL_LAYOUT_I400,
+            bpc: 10,
+        };
+        let pool = MemPool::new().unwrap();
+        let planes = alloc_planes(params, &pool).unwrap();
+        assert!(!planes.data[0].is_null());
+        assert!(planes.data[1].is_null());
+        assert!(planes.data[2].is_null());
+        assert_eq!(planes.stride, [256, 0]);
+        drop(planes);
+        pool.end();
+    }
+
+    #[test]
+    fn picture_ref_move_unref_and_event_flags() {
+        let pool = MemPool::new().unwrap();
+        let params = Dav1dPictureParameters {
+            w: 16,
+            h: 16,
+            layout: DAV1D_PIXEL_LAYOUT_I420,
+            bpc: 8,
+        };
+        let planes = alloc_planes(params, &pool).unwrap();
+        let mut src = Dav1dThreadPicture {
+            p: Dav1dPicture {
+                data: planes.data,
+                stride: planes.stride,
+                p: params,
+                ref_0: Some(planes.ref_0),
+                timestamp: 99,
+                ..Dav1dPicture::EMPTY
+            },
+            visible: 1,
+            showable: 1,
+            flags: PICTURE_FLAG_NEW_SEQUENCE | PICTURE_FLAG_NEW_OP_PARAMS_INFO,
+        };
+        assert_eq!(
+            dav1d_picture_get_event_flags(&src),
+            DAV1D_EVENT_FLAG_NEW_SEQUENCE | DAV1D_EVENT_FLAG_NEW_OP_PARAMS_INFO
+        );
+
+        let mut cloned = Dav1dThreadPicture::EMPTY;
+        dav1d_thread_picture_ref(&mut cloned, &src);
+        assert!(!src.p.ref_0.as_ref().unwrap().is_unique());
+        assert_eq!(cloned.p.timestamp, 99);
+
+        let mut moved = Dav1dThreadPicture::EMPTY;
+        dav1d_thread_picture_move_ref(&mut moved, &mut src);
+        assert!(src.p.data[0].is_null());
+        assert!(src.p.ref_0.is_none());
+        assert_eq!(moved.p.timestamp, 99);
+
+        dav1d_thread_picture_unref(&mut cloned);
+        assert!(moved.p.ref_0.as_ref().unwrap().is_unique());
+        dav1d_thread_picture_unref(&mut moved);
+        assert!(moved.p.ref_0.is_none());
+        pool.end();
+    }
 }

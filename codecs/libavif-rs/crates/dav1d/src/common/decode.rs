@@ -72,10 +72,10 @@ use crate::common::msac::{dav1d_msac_decode_subexp, dav1d_msac_init};
 use crate::common::picture::{
     dav1d_picture_alloc_copy, dav1d_picture_get_event_flags, dav1d_picture_ref,
     dav1d_picture_unref, dav1d_thread_picture_alloc, dav1d_thread_picture_ref,
-    dav1d_thread_picture_unref,
+    dav1d_thread_picture_unref, PictureAllocator, ThreadPictureFrame, ThreadPictureStream,
 };
 use crate::common::qm::dav1d_qm_tbl;
-use crate::common::r#ref::{dav1d_ref_create_using_pool, dav1d_ref_dec, dav1d_ref_inc};
+use crate::common::r#ref::Dav1dRef;
 use crate::common::refmvs::{
     dav1d_refmvs_find, dav1d_refmvs_init_frame, dav1d_refmvs_tile_sbrow_init,
 };
@@ -8530,25 +8530,25 @@ pub unsafe extern "C" fn dav1d_decode_frame_exit(f: *mut Dav1dFrameContext, retv
     let mut i: i32 = 0;
     while i < 7 {
         if !((*f).refp[i as usize].p.frame_hdr).is_null() {
-            dav1d_thread_picture_unref(&raw mut *((*f).refp).as_mut_ptr().offset(i as isize));
+            dav1d_thread_picture_unref(&mut (*f).refp[i as usize]);
         }
-        dav1d_ref_dec(&raw mut *((*f).ref_mvs_ref).as_mut_ptr().offset(i as isize));
+        (*f).ref_mvs_ref[i as usize] = None;
         i += 1;
     }
-    dav1d_picture_unref(&raw mut (*f).cur);
-    dav1d_thread_picture_unref(&raw mut (*f).sr_cur);
+    dav1d_picture_unref(&mut (*f).cur);
+    dav1d_thread_picture_unref(&mut (*f).sr_cur);
     dav1d_cdf_thread_unref(&raw mut (*f).in_cdf);
     if !((*f).frame_hdr).is_null() && (*(*f).frame_hdr).refresh_context as i32 != 0 {
         dav1d_cdf_thread_unref(&raw mut (*f).out_cdf);
     }
-    dav1d_ref_dec(&raw mut (*f).cur_segmap_ref);
-    dav1d_ref_dec(&raw mut (*f).prev_segmap_ref);
-    dav1d_ref_dec(&raw mut (*f).mvs_ref);
-    dav1d_ref_dec(&raw mut (*f).seq_hdr_ref);
-    dav1d_ref_dec(&raw mut (*f).frame_hdr_ref);
+    (*f).cur_segmap_ref = None;
+    (*f).prev_segmap_ref = None;
+    (*f).mvs_ref = None;
+    (*f).seq_hdr_ref = None;
+    (*f).frame_hdr_ref = None;
     let mut i_0: i32 = 0;
     while i_0 < (*f).n_tile_data {
-        dav1d_data_unref(&raw mut (*((*f).tile).offset(i_0 as isize)).data);
+        dav1d_data_unref(&mut (*((*f).tile).offset(i_0 as isize)).data);
         i_0 += 1;
     }
     (*f).task_thread.retval = retval;
@@ -8614,12 +8614,10 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
     let f: *mut Dav1dFrameContext = (*c).fc;
     let mut res: i32 = -1;
     (*f).seq_hdr = (*c).seq_hdr;
-    (*f).seq_hdr_ref = (*c).seq_hdr_ref;
-    dav1d_ref_inc((*f).seq_hdr_ref);
+    (*f).seq_hdr_ref = (*c).seq_hdr_ref.clone();
     (*f).frame_hdr = (*c).frame_hdr;
-    (*f).frame_hdr_ref = (*c).frame_hdr_ref;
+    (*f).frame_hdr_ref = (*c).frame_hdr_ref.take();
     (*c).frame_hdr = 0 as *mut Dav1dFrameHeader;
-    (*c).frame_hdr_ref = 0 as *mut Dav1dRef;
     (*f).dsp = (&raw mut (*c).dsp[(*(*f).seq_hdr).hbd as usize]).cast_const();
     let bpc: i32 = 8 + 2 * (*(*f).seq_hdr).hbd as i32;
     if (*(*f).dsp).b8.ipred.intra_pred[DC_PRED as usize].is_none() {
@@ -8731,9 +8729,7 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                             {
                                 let mut j: i32 = 0;
                                 while j < i {
-                                    dav1d_thread_picture_unref(
-                                        &raw mut *((*f).refp).as_mut_ptr().offset(j as isize),
-                                    );
+                                    dav1d_thread_picture_unref(&mut (*f).refp[j as usize]);
                                     j += 1;
                                 }
                                 res = -22;
@@ -8741,8 +8737,8 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                                 break;
                             } else {
                                 dav1d_thread_picture_ref(
-                                    &raw mut *((*f).refp).as_mut_ptr().offset(i as isize),
-                                    &raw mut (*((*c).refs).as_mut_ptr().offset(refidx as isize)).p,
+                                    &mut (*f).refp[i as usize],
+                                    &(*c).refs[refidx as usize].p,
                                 );
                                 ref_coded_width[i as usize] =
                                     (*(*c).refs[refidx as usize].p.p.frame_hdr).width[0];
@@ -8854,31 +8850,52 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                             match current_block {
                                 25 => {}
                                 _ => {
-                                    memcpy(
-                                        (*f).tile as *mut core::ffi::c_void,
-                                        (*c).tile as *const core::ffi::c_void,
-                                        ((*c).n_tile_data as usize).wrapping_mul(
-                                            ::core::mem::size_of::<Dav1dTileGroup>() as usize,
-                                        ),
-                                    );
-                                    memset(
-                                        (*c).tile as *mut core::ffi::c_void,
-                                        0,
-                                        ((*c).n_tile_data as usize).wrapping_mul(
-                                            ::core::mem::size_of::<Dav1dTileGroup>() as usize,
-                                        ),
-                                    );
+                                    for idx in 0..(*c).n_tile_data as usize {
+                                        (*f).tile.add(idx).write((*c).tile.add(idx).read());
+                                        (*c).tile.add(idx).write(Dav1dTileGroup::EMPTY);
+                                    }
                                     (*f).n_tile_data = (*c).n_tile_data;
                                     (*c).n_tile_data = 0;
-                                    res = dav1d_thread_picture_alloc(c, f, bpc);
+                                    res = dav1d_thread_picture_alloc(
+                                        ThreadPictureStream {
+                                            alloc: PictureAllocator {
+                                                pool: &*(&raw const (*c).picture_pool),
+                                                logger: &*(&raw const (*c).logger),
+                                            },
+                                            output_invisible_frames: (*c).output_invisible_frames,
+                                            max_spatial_id: (*c).max_spatial_id,
+                                            frame_flags: &mut *(&raw mut (*c).frame_flags),
+                                            content_light: (*c).content_light,
+                                            content_light_ref: &*(&raw const (*c)
+                                                .content_light_ref),
+                                            mastering_display: (*c).mastering_display,
+                                            mastering_display_ref: &*(&raw const (*c)
+                                                .mastering_display_ref),
+                                            itut_t35_ref: &mut *(&raw mut (*c).itut_t35_ref),
+                                        },
+                                        ThreadPictureFrame {
+                                            sr_cur: &mut *(&raw mut (*f).sr_cur),
+                                            seq_hdr: (*f).seq_hdr,
+                                            seq_hdr_ref: &*(&raw const (*f).seq_hdr_ref),
+                                            frame_hdr: (*f).frame_hdr,
+                                            frame_hdr_ref: &*(&raw const (*f).frame_hdr_ref),
+                                        },
+                                        &*(*f).frame_hdr,
+                                        (*(*f).seq_hdr).layout,
+                                        (*(*f).tile).data.timestamp,
+                                        bpc,
+                                    );
                                     if !(res < 0) {
                                         if (*(*f).frame_hdr).width[0] != (*(*f).frame_hdr).width[1]
                                         {
                                             res = dav1d_picture_alloc_copy(
-                                                c,
-                                                &raw mut (*f).cur,
+                                                PictureAllocator {
+                                                    pool: &*(&raw const (*c).picture_pool),
+                                                    logger: &*(&raw const (*c).logger),
+                                                },
+                                                &mut *(&raw mut (*f).cur),
                                                 (*(*f).frame_hdr).width[0],
-                                                &raw mut (*f).sr_cur.p,
+                                                &*(&raw const (*f).sr_cur.p),
                                             );
                                             if res < 0 {
                                                 current_block = 25;
@@ -8886,10 +8903,7 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                                                 current_block = 30;
                                             }
                                         } else {
-                                            dav1d_picture_ref(
-                                                &raw mut (*f).cur,
-                                                &raw mut (*f).sr_cur.p,
-                                            );
+                                            dav1d_picture_ref(&mut (*f).cur, &(*f).sr_cur.p);
                                             current_block = 30;
                                         }
                                         match current_block {
@@ -8925,8 +8939,8 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                                                     || (*c).output_invisible_frames != 0
                                                 {
                                                     dav1d_thread_picture_ref(
-                                                        &raw mut (*c).out,
-                                                        &raw mut (*f).sr_cur,
+                                                        &mut (*c).out,
+                                                        &(*f).sr_cur,
                                                     );
                                                     (*c).event_flags = ::core::mem::transmute::<
                                                         u32,
@@ -8934,7 +8948,7 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                                                     >(
                                                         (*c).event_flags as u32
                                                             | dav1d_picture_get_event_flags(
-                                                                &raw mut (*f).sr_cur,
+                                                                &(*f).sr_cur,
                                                             )
                                                                 as u32,
                                                     );
@@ -8963,26 +8977,37 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                                                     != 0
                                                     || (*(*f).frame_hdr).allow_intrabc as i32 != 0
                                                 {
-                                                    (*f).mvs_ref =
-                                                        dav1d_ref_create_using_pool(
-                                                            (*c).refmvs_pool,
-                                                            (::core::mem::size_of::<
-                                                                refmvs_temporal_block,
-                                                            >(
+                                                    (*f).mvs_ref = (*c)
+                                                        .refmvs_pool
+                                                        .as_ref()
+                                                        .and_then(|pool| {
+                                                            Dav1dRef::create_using_pool(
+                                                                pool,
+                                                                (::core::mem::size_of::<
+                                                                    refmvs_temporal_block,
+                                                                >(
+                                                                )
+                                                                    as usize)
+                                                                    .wrapping_mul(
+                                                                        (*f).sb128h as usize,
+                                                                    )
+                                                                    .wrapping_mul(16 as usize)
+                                                                    .wrapping_mul(
+                                                                        ((*f).b4_stride >> 1)
+                                                                            as usize,
+                                                                    ),
                                                             )
-                                                                as usize)
-                                                                .wrapping_mul((*f).sb128h as usize)
-                                                                .wrapping_mul(16 as usize)
-                                                                .wrapping_mul(
-                                                                    ((*f).b4_stride >> 1) as usize,
-                                                                ),
-                                                        );
-                                                    if ((*f).mvs_ref).is_null() {
+                                                        });
+                                                    if (*f).mvs_ref.is_none() {
                                                         res = -12;
                                                         current_block = 25;
                                                     } else {
-                                                        (*f).mvs = (*(*f).mvs_ref).data
-                                                            as *mut refmvs_temporal_block;
+                                                        (*f).mvs = (*f)
+                                                            .mvs_ref
+                                                            .as_ref()
+                                                            .unwrap()
+                                                            .as_mut_ptr()
+                                                            .cast::<refmvs_temporal_block>();
                                                         if (*(*f).frame_hdr).allow_intrabc == 0 {
                                                             let mut i_0: i32 = 0;
                                                             while i_0 < 7 {
@@ -9020,30 +9045,27 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                                                                         + 7
                                                                         >> 3)
                                                                         << 1;
-                                                                if !((*c).refs[refidx_0 as usize]
-                                                                    .refmvs)
-                                                                    .is_null()
-                                                                    && ref_w == (*f).bw
-                                                                    && ref_h == (*f).bh
+                                                                if let Some(refmvs) = (*c).refs
+                                                                    [refidx_0 as usize]
+                                                                    .refmvs
+                                                                    .as_ref()
+                                                                    .filter(|_| {
+                                                                        ref_w == (*f).bw
+                                                                            && ref_h == (*f).bh
+                                                                    })
                                                                 {
+                                                                    (*f).ref_mvs[i_1 as usize] =
+                                                                        refmvs
+                                                                            .as_mut_ptr()
+                                                                            .cast::<refmvs_temporal_block>();
                                                                     (*f).ref_mvs_ref
-                                                                        [i_1 as usize] = (*c).refs
-                                                                        [refidx_0 as usize]
-                                                                        .refmvs;
-                                                                    dav1d_ref_inc(
-                                                                        (*f).ref_mvs_ref
-                                                                            [i_1 as usize],
-                                                                    );
-                                                                    (*f).ref_mvs[i_1 as usize] = (*(*c)
-                                                                        .refs[refidx_0 as usize]
-                                                                        .refmvs)
-                                                                        .data as *mut refmvs_temporal_block;
+                                                                        [i_1 as usize] =
+                                                                        Some(refmvs.clone());
                                                                 } else {
                                                                     (*f).ref_mvs[i_1 as usize] = 0
                                                                         as *mut refmvs_temporal_block;
                                                                     (*f).ref_mvs_ref
-                                                                        [i_1 as usize] =
-                                                                        0 as *mut Dav1dRef;
+                                                                        [i_1 as usize] = None;
                                                                 }
                                                                 memcpy(
                                                                     ((*f).refrefpoc[i_1 as usize])
@@ -9060,28 +9082,13 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                                                                 i_1 += 1;
                                                             }
                                                         } else {
-                                                            memset(
-                                                                ((*f).ref_mvs_ref).as_mut_ptr()
-                                                                    as *mut core::ffi::c_void,
-                                                                0,
-                                                                ::core::mem::size_of::<
-                                                                    [*mut Dav1dRef; 7],
-                                                                >(
-                                                                )
-                                                                    as usize,
-                                                            );
+                                                            (*f).ref_mvs_ref = [const { None }; 7];
                                                         }
                                                         current_block = 31;
                                                     }
                                                 } else {
-                                                    (*f).mvs_ref = 0 as *mut Dav1dRef;
-                                                    memset(
-                                                        ((*f).ref_mvs_ref).as_mut_ptr()
-                                                            as *mut core::ffi::c_void,
-                                                        0,
-                                                        ::core::mem::size_of::<[*mut Dav1dRef; 7]>()
-                                                            as usize,
-                                                    );
+                                                    (*f).mvs_ref = None;
+                                                    (*f).ref_mvs_ref = [const { None }; 7];
                                                     current_block = 31;
                                                 }
                                                 match current_block {
@@ -9090,8 +9097,7 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                                                         if (*(*f).frame_hdr).segmentation.enabled
                                                             != 0
                                                         {
-                                                            (*f).prev_segmap_ref =
-                                                                0 as *mut Dav1dRef;
+                                                            (*f).prev_segmap_ref = None;
                                                             (*f).prev_segmap = 0 as *const u8;
                                                             if (*(*f).frame_hdr)
                                                                 .segmentation
@@ -9140,22 +9146,19 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                                                                 if ref_w_0 == (*f).bw
                                                                     && ref_h_0 == (*f).bh
                                                                 {
-                                                                    (*f).prev_segmap_ref = (*c)
-                                                                        .refs
+                                                                    if let Some(segmap) = (*c).refs
                                                                         [(*(*f).frame_hdr).refidx
                                                                             [pri_ref_1 as usize]
                                                                             as usize]
-                                                                        .segmap;
-                                                                    if !((*f).prev_segmap_ref)
-                                                                        .is_null()
+                                                                        .segmap
+                                                                        .as_ref()
                                                                     {
-                                                                        dav1d_ref_inc(
-                                                                            (*f).prev_segmap_ref,
-                                                                        );
-                                                                        (*f).prev_segmap = (*(*f)
-                                                                            .prev_segmap_ref)
-                                                                            .data
-                                                                            as *const u8;
+                                                                        (*f).prev_segmap = segmap
+                                                                            .as_mut_ptr()
+                                                                            .cast::<u8>()
+                                                                            .cast_const();
+                                                                        (*f).prev_segmap_ref =
+                                                                            Some(segmap.clone());
                                                                     }
                                                                 }
                                                             }
@@ -9164,35 +9167,50 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                                                                 .update_map
                                                                 != 0
                                                             {
-                                                                (*f).cur_segmap_ref = dav1d_ref_create_using_pool(
-                                                                    (*c).segmap_pool,
-                                                                    (::core::mem::size_of::<u8>() as usize)
-                                                                        .wrapping_mul((*f).b4_stride as usize)
-                                                                        .wrapping_mul(32 as usize)
-                                                                        .wrapping_mul((*f).sb128h as usize),
-                                                                );
-                                                                if ((*f).cur_segmap_ref).is_null() {
-                                                                    dav1d_ref_dec(
-                                                                        &raw mut (*f)
-                                                                            .prev_segmap_ref,
-                                                                    );
+                                                                (*f).cur_segmap_ref = (*c)
+                                                                    .segmap_pool
+                                                                    .as_ref()
+                                                                    .and_then(|pool| {
+                                                                        Dav1dRef::create_using_pool(
+                                                                            pool,
+                                                                            (::core::mem::size_of::<
+                                                                                u8,
+                                                                            >(
+                                                                            )
+                                                                                as usize)
+                                                                                .wrapping_mul(
+                                                                                    (*f).b4_stride
+                                                                                        as usize,
+                                                                                )
+                                                                                .wrapping_mul(
+                                                                                    32 as usize,
+                                                                                )
+                                                                                .wrapping_mul(
+                                                                                    (*f).sb128h
+                                                                                        as usize,
+                                                                                ),
+                                                                        )
+                                                                    });
+                                                                if (*f).cur_segmap_ref.is_none() {
+                                                                    (*f).prev_segmap_ref = None;
                                                                     res = -12;
                                                                     current_block = 25;
                                                                 } else {
-                                                                    (*f).cur_segmap =
-                                                                        (*(*f).cur_segmap_ref).data
-                                                                            as *mut u8;
+                                                                    (*f).cur_segmap = (*f)
+                                                                        .cur_segmap_ref
+                                                                        .as_ref()
+                                                                        .unwrap()
+                                                                        .as_mut_ptr()
+                                                                        .cast::<u8>();
                                                                     current_block = 32;
                                                                 }
-                                                            } else if !((*f).prev_segmap_ref)
-                                                                .is_null()
+                                                            } else if let Some(prev) =
+                                                                (*f).prev_segmap_ref.as_ref()
                                                             {
-                                                                (*f).cur_segmap_ref =
-                                                                    (*f).prev_segmap_ref;
-                                                                dav1d_ref_inc((*f).cur_segmap_ref);
                                                                 (*f).cur_segmap =
-                                                                    (*(*f).prev_segmap_ref).data
-                                                                        as *mut u8;
+                                                                    prev.as_mut_ptr().cast::<u8>();
+                                                                (*f).cur_segmap_ref =
+                                                                    Some(prev.clone());
                                                                 current_block = 32;
                                                             } else {
                                                                 let segmap_size: usize =
@@ -9205,18 +9223,25 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                                                                         .wrapping_mul(
                                                                             (*f).sb128h as usize,
                                                                         );
-                                                                (*f).cur_segmap_ref =
-                                                                    dav1d_ref_create_using_pool(
-                                                                        (*c).segmap_pool,
-                                                                        segmap_size,
-                                                                    );
-                                                                if ((*f).cur_segmap_ref).is_null() {
+                                                                (*f).cur_segmap_ref = (*c)
+                                                                    .segmap_pool
+                                                                    .as_ref()
+                                                                    .and_then(|pool| {
+                                                                        Dav1dRef::create_using_pool(
+                                                                            pool,
+                                                                            segmap_size,
+                                                                        )
+                                                                    });
+                                                                if (*f).cur_segmap_ref.is_none() {
                                                                     res = -12;
                                                                     current_block = 25;
                                                                 } else {
-                                                                    (*f).cur_segmap =
-                                                                        (*(*f).cur_segmap_ref).data
-                                                                            as *mut u8;
+                                                                    (*f).cur_segmap = (*f)
+                                                                        .cur_segmap_ref
+                                                                        .as_ref()
+                                                                        .unwrap()
+                                                                        .as_mut_ptr()
+                                                                        .cast::<u8>();
                                                                     memset(
                                                                         (*f).cur_segmap as *mut core::ffi::c_void,
                                                                         0,
@@ -9227,10 +9252,8 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                                                             }
                                                         } else {
                                                             (*f).cur_segmap = 0 as *mut u8;
-                                                            (*f).cur_segmap_ref =
-                                                                0 as *mut Dav1dRef;
-                                                            (*f).prev_segmap_ref =
-                                                                0 as *mut Dav1dRef;
+                                                            (*f).cur_segmap_ref = None;
+                                                            (*f).prev_segmap_ref = None;
                                                             current_block = 32;
                                                         }
                                                         match current_block {
@@ -9254,17 +9277,16 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                                                                             .is_null()
                                                                         {
                                                                             dav1d_thread_picture_unref(
-                                                                                &raw mut (*((*c).refs).as_mut_ptr().offset(i_2 as isize)).p,
+                                                                                &mut (*c).refs
+                                                                                    [i_2 as usize]
+                                                                                    .p,
                                                                             );
                                                                         }
                                                                         dav1d_thread_picture_ref(
-                                                                            &raw mut (*((*c).refs)
-                                                                                .as_mut_ptr()
-                                                                                .offset(
-                                                                                    i_2 as isize,
-                                                                                ))
-                                                                            .p,
-                                                                            &raw mut (*f).sr_cur,
+                                                                            &mut (*c).refs
+                                                                                [i_2 as usize]
+                                                                                .p,
+                                                                            &(*f).sr_cur,
                                                                         );
                                                                         dav1d_cdf_thread_unref(
                                                                             &raw mut *((*c).cdf)
@@ -9287,48 +9309,20 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                                                                                 &raw mut (*f).in_cdf,
                                                                             );
                                                                         }
-                                                                        dav1d_ref_dec(
-                                                                            &raw mut (*((*c).refs)
-                                                                                .as_mut_ptr()
-                                                                                .offset(
-                                                                                    i_2 as isize,
-                                                                                ))
-                                                                            .segmap,
-                                                                        );
                                                                         (*c).refs[i_2 as usize]
-                                                                            .segmap =
-                                                                            (*f).cur_segmap_ref;
-                                                                        if !((*f).cur_segmap_ref)
-                                                                            .is_null()
-                                                                        {
-                                                                            dav1d_ref_inc(
-                                                                                (*f).cur_segmap_ref,
-                                                                            );
-                                                                        }
-                                                                        dav1d_ref_dec(
-                                                                            &raw mut (*((*c).refs)
-                                                                                .as_mut_ptr()
-                                                                                .offset(
-                                                                                    i_2 as isize,
-                                                                                ))
-                                                                            .refmvs,
-                                                                        );
-                                                                        if (*(*f).frame_hdr)
+                                                                            .segmap = (*f)
+                                                                            .cur_segmap_ref
+                                                                            .clone();
+                                                                        (*c).refs[i_2 as usize]
+                                                                            .refmvs = if (*(*f)
+                                                                            .frame_hdr)
                                                                             .allow_intrabc
                                                                             == 0
                                                                         {
-                                                                            (*c).refs
-                                                                                [i_2 as usize]
-                                                                                .refmvs =
-                                                                                (*f).mvs_ref;
-                                                                            if !((*f).mvs_ref)
-                                                                                .is_null()
-                                                                            {
-                                                                                dav1d_ref_inc(
-                                                                                    (*f).mvs_ref,
-                                                                                );
-                                                                            }
-                                                                        }
+                                                                            (*f).mvs_ref.clone()
+                                                                        } else {
+                                                                            None
+                                                                        };
                                                                         memcpy(
                                                                             ((*c).refs[i_2 as usize].refpoc).as_mut_ptr()
                                                                                 as *mut core::ffi::c_void,
@@ -9341,7 +9335,7 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                                                                 res = dav1d_decode_frame(f);
                                                                 if res < 0 {
                                                                     dav1d_thread_picture_unref(
-                                                                        &raw mut (*c).out,
+                                                                        &mut (*c).out,
                                                                     );
                                                                     let mut i_3: i32 = 0;
                                                                     while i_3 < 8 {
@@ -9357,18 +9351,20 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                                                                                 .is_null()
                                                                             {
                                                                                 dav1d_thread_picture_unref(
-                                                                                    &raw mut (*((*c).refs).as_mut_ptr().offset(i_3 as isize)).p,
+                                                                                    &mut (*c).refs
+                                                                                        [i_3 as usize]
+                                                                                        .p,
                                                                                 );
                                                                             }
                                                                             dav1d_cdf_thread_unref(
                                                                                 &raw mut *((*c).cdf).as_mut_ptr().offset(i_3 as isize),
                                                                             );
-                                                                            dav1d_ref_dec(
-                                                                                &raw mut (*((*c).refs).as_mut_ptr().offset(i_3 as isize)).segmap,
-                                                                            );
-                                                                            dav1d_ref_dec(
-                                                                                &raw mut (*((*c).refs).as_mut_ptr().offset(i_3 as isize)).refmvs,
-                                                                            );
+                                                                            (*c).refs
+                                                                                [i_3 as usize]
+                                                                                .segmap = None;
+                                                                            (*c).refs
+                                                                                [i_3 as usize]
+                                                                                .refmvs = None;
                                                                         }
                                                                         i_3 += 1;
                                                                     }
@@ -9404,21 +9400,21 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
     let mut i_4: i32 = 0;
     while i_4 < 7 {
         if !((*f).refp[i_4 as usize].p.frame_hdr).is_null() {
-            dav1d_thread_picture_unref(&raw mut *((*f).refp).as_mut_ptr().offset(i_4 as isize));
+            dav1d_thread_picture_unref(&mut (*f).refp[i_4 as usize]);
         }
-        dav1d_ref_dec(&raw mut *((*f).ref_mvs_ref).as_mut_ptr().offset(i_4 as isize));
+        (*f).ref_mvs_ref[i_4 as usize] = None;
         i_4 += 1;
     }
-    dav1d_thread_picture_unref(&raw mut (*c).out);
-    dav1d_picture_unref(&raw mut (*f).cur);
-    dav1d_thread_picture_unref(&raw mut (*f).sr_cur);
-    dav1d_ref_dec(&raw mut (*f).mvs_ref);
-    dav1d_ref_dec(&raw mut (*f).seq_hdr_ref);
-    dav1d_ref_dec(&raw mut (*f).frame_hdr_ref);
+    dav1d_thread_picture_unref(&mut (*c).out);
+    dav1d_picture_unref(&mut (*f).cur);
+    dav1d_thread_picture_unref(&mut (*f).sr_cur);
+    (*f).mvs_ref = None;
+    (*f).seq_hdr_ref = None;
+    (*f).frame_hdr_ref = None;
     (*c).cached_error_timestamp = (*c).in_0.timestamp;
     let mut i_5: i32 = 0;
     while i_5 < (*f).n_tile_data {
-        dav1d_data_unref(&raw mut (*((*f).tile).offset(i_5 as isize)).data);
+        dav1d_data_unref(&mut (*((*f).tile).offset(i_5 as isize)).data);
         i_5 += 1;
     }
     (*f).n_tile_data = 0;

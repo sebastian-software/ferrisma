@@ -40,15 +40,14 @@ use crate::common::cdf::dav1d_cdf_thread_unref;
 use crate::common::cpu::{dav1d_init_cpu, dav1d_num_logical_processors};
 use crate::common::data::{dav1d_data_ref, dav1d_data_unref};
 use crate::common::intra_edge::dav1d_init_intra_edge_tree;
-use crate::common::mem::{dav1d_mem_pool_end, dav1d_mem_pool_new};
+use crate::common::mem::MemPool;
 use crate::common::obu::dav1d_parse_obus;
 use crate::common::pal::dav1d_pal_dsp_init;
 use crate::common::picture::{
     dav1d_picture_alloc_copy, dav1d_picture_move_ref, dav1d_thread_picture_move_ref,
-    dav1d_thread_picture_unref,
+    dav1d_thread_picture_unref, PictureAllocator,
 };
 use crate::common::qm::dav1d_init_qm_tables;
-use crate::common::r#ref::dav1d_ref_dec;
 use crate::common::refmvs::dav1d_refmvs_dsp_init;
 use crate::common::thread_task::{dav1d_task_delayed_fg, dav1d_worker_task};
 use crate::common::wedge::dav1d_init_ii_wedge_masks;
@@ -133,12 +132,98 @@ pub(crate) unsafe fn open(settings: Settings) -> Result<*mut Dav1dContext, i32> 
     context
 }
 
+/// Initializes all Rust-owned fields of a freshly zero-allocated [`Dav1dContext`]
+/// before any fallible step runs, so [`free_context`] can always drop them safely.
+unsafe fn init_context_owned_fields(c: *mut Dav1dContext, logger: Option<crate::decoder::Logger>) {
+    (&raw mut (*c).logger).write(logger);
+    (&raw mut (*c).seq_hdr_pool).write(None);
+    (&raw mut (*c).frame_hdr_pool).write(None);
+    (&raw mut (*c).segmap_pool).write(None);
+    (&raw mut (*c).refmvs_pool).write(None);
+    (&raw mut (*c).cdf_pool).write(None);
+    (&raw mut (*c).picture_pool).write(None);
+    (&raw mut (*c).seq_hdr_ref).write(None);
+    (&raw mut (*c).frame_hdr_ref).write(None);
+    (&raw mut (*c).content_light_ref).write(None);
+    (&raw mut (*c).mastering_display_ref).write(None);
+    (&raw mut (*c).itut_t35_ref).write(None);
+    (&raw mut (*c).in_0).write(Dav1dData::EMPTY);
+    (&raw mut (*c).out).write(Dav1dThreadPicture::EMPTY);
+    (&raw mut (*c).cache).write(Dav1dThreadPicture::EMPTY);
+    for i in 0..8 {
+        (&raw mut (*c).refs[i].p).write(Dav1dThreadPicture::EMPTY);
+        (&raw mut (*c).refs[i].segmap).write(None);
+        (&raw mut (*c).refs[i].refmvs).write(None);
+        (&raw mut (*c).cdf[i].ref_0).write(None);
+    }
+}
+
+/// Drops all Rust-owned fields of a [`Dav1dContext`] before its raw allocation is freed.
+unsafe fn drop_context_owned_fields(c: *mut Dav1dContext) {
+    (&raw mut (*c).in_0).drop_in_place();
+    (&raw mut (*c).out).drop_in_place();
+    (&raw mut (*c).cache).drop_in_place();
+    for i in 0..8 {
+        (&raw mut (*c).refs[i].p).drop_in_place();
+        (&raw mut (*c).refs[i].segmap).drop_in_place();
+        (&raw mut (*c).refs[i].refmvs).drop_in_place();
+        (&raw mut (*c).cdf[i].ref_0).drop_in_place();
+    }
+    (&raw mut (*c).seq_hdr_ref).drop_in_place();
+    (&raw mut (*c).frame_hdr_ref).drop_in_place();
+    (&raw mut (*c).content_light_ref).drop_in_place();
+    (&raw mut (*c).mastering_display_ref).drop_in_place();
+    (&raw mut (*c).itut_t35_ref).drop_in_place();
+    (&raw mut (*c).seq_hdr_pool).drop_in_place();
+    (&raw mut (*c).frame_hdr_pool).drop_in_place();
+    (&raw mut (*c).segmap_pool).drop_in_place();
+    (&raw mut (*c).refmvs_pool).drop_in_place();
+    (&raw mut (*c).cdf_pool).drop_in_place();
+    (&raw mut (*c).picture_pool).drop_in_place();
+    (&raw mut (*c).logger).drop_in_place();
+}
+
+/// Initializes all Rust-owned fields of a freshly zero-allocated [`Dav1dFrameContext`].
+unsafe fn init_frame_owned_fields(f: *mut Dav1dFrameContext) {
+    (&raw mut (*f).seq_hdr_ref).write(None);
+    (&raw mut (*f).frame_hdr_ref).write(None);
+    for i in 0..7 {
+        (&raw mut (*f).refp[i]).write(Dav1dThreadPicture::EMPTY);
+        (&raw mut (*f).ref_mvs_ref[i]).write(None);
+    }
+    (&raw mut (*f).cur).write(Dav1dPicture::EMPTY);
+    (&raw mut (*f).sr_cur).write(Dav1dThreadPicture::EMPTY);
+    (&raw mut (*f).mvs_ref).write(None);
+    (&raw mut (*f).cur_segmap_ref).write(None);
+    (&raw mut (*f).prev_segmap_ref).write(None);
+    (&raw mut (*f).in_cdf.ref_0).write(None);
+    (&raw mut (*f).out_cdf.ref_0).write(None);
+}
+
+/// Drops all Rust-owned fields of a [`Dav1dFrameContext`] before its raw allocation is freed.
+unsafe fn drop_frame_owned_fields(f: *mut Dav1dFrameContext) {
+    (&raw mut (*f).seq_hdr_ref).drop_in_place();
+    (&raw mut (*f).frame_hdr_ref).drop_in_place();
+    for i in 0..7 {
+        (&raw mut (*f).refp[i]).drop_in_place();
+        (&raw mut (*f).ref_mvs_ref[i]).drop_in_place();
+    }
+    (&raw mut (*f).cur).drop_in_place();
+    (&raw mut (*f).sr_cur).drop_in_place();
+    (&raw mut (*f).mvs_ref).drop_in_place();
+    (&raw mut (*f).cur_segmap_ref).drop_in_place();
+    (&raw mut (*f).prev_segmap_ref).drop_in_place();
+    (&raw mut (*f).in_cdf.ref_0).drop_in_place();
+    (&raw mut (*f).out_cdf.ref_0).drop_in_place();
+}
+
 /// Fills a context of zeros. After an error, [`free_context`] can free the first part of it.
 unsafe fn init(
     c: *mut Dav1dContext,
     settings: Settings,
     attributes: *const pthread_attr_t,
 ) -> Result<(), i32> {
+    init_context_owned_fields(c, settings.logger);
     (*c).apply_grain = settings.apply_grain.into();
     (*c).operating_point = settings.operating_point.into();
     (*c).all_layers = settings.all_layers.into();
@@ -149,23 +234,22 @@ unsafe fn init(
     (*c).decode_frame_type = settings.frame_types as Dav1dDecodeFrameType;
     (*c).cached_error_timestamp = NO_TIMESTAMP;
     (*c).flush = &raw mut (*c).flush_mem;
-    (&raw mut (*c).logger).write(settings.logger);
 
     for pool in [
-        &raw mut (*c).seq_hdr_pool,
-        &raw mut (*c).frame_hdr_pool,
-        &raw mut (*c).segmap_pool,
-        &raw mut (*c).refmvs_pool,
-        &raw mut (*c).pic_ctx_pool,
-        &raw mut (*c).cdf_pool,
-        &raw mut (*c).picture_pool,
+        &mut (*c).seq_hdr_pool,
+        &mut (*c).frame_hdr_pool,
+        &mut (*c).segmap_pool,
+        &mut (*c).refmvs_pool,
+        &mut (*c).cdf_pool,
+        &mut (*c).picture_pool,
     ] {
-        *pool = dav1d_mem_pool_new().ok_or(OUT_OF_MEMORY)?;
+        *pool = Some(MemPool::new().ok_or(OUT_OF_MEMORY)?);
     }
 
     let threads = thread_count(c, settings.threads);
     (*c).n_tc = threads;
     (*c).fc = alloc_zeroed(1, 32)?;
+    init_frame_owned_fields((*c).fc);
     (*c).tc = alloc_zeroed(threads as usize, 64)?;
     if threads > 1 {
         let shared = &raw mut (*c).task_thread;
@@ -256,11 +340,11 @@ unsafe fn output_image(c: *mut Dav1dContext, out: *mut Dav1dPicture) -> i32 {
     if (*c).apply_grain != 0 && has_grain(&raw const (*next).p) {
         result = apply_grain(c, out, &raw const (*next).p);
     } else {
-        dav1d_picture_move_ref(out, &raw mut (*next).p);
+        dav1d_picture_move_ref(&mut *out, &mut (*next).p);
     }
-    dav1d_thread_picture_unref(next);
+    dav1d_thread_picture_unref(&mut *next);
     if is_one_layer(c) && !(*c).out.p.data[0].is_null() {
-        dav1d_thread_picture_move_ref(next, &raw mut (*c).out);
+        dav1d_thread_picture_move_ref(&mut (*c).cache, &mut (*c).out);
     }
     result
 }
@@ -271,28 +355,26 @@ unsafe fn output_picture_ready(c: *mut Dav1dContext, drain: bool) -> bool {
     if (*c).cached_error != 0 {
         return true;
     }
-    let out = &raw mut (*c).out;
-    let has_out = !(*out).p.data[0].is_null();
+    let has_out = !(*c).out.p.data[0].is_null();
     if !is_one_layer(c) {
         return has_out;
     }
-    let cache = &raw mut (*c).cache;
-    if (*cache).p.data[0].is_null() {
+    if (*c).cache.p.data[0].is_null() {
         if has_out {
-            dav1d_thread_picture_move_ref(cache, out);
+            dav1d_thread_picture_move_ref(&mut (*c).cache, &mut (*c).out);
         }
         return false;
     }
     if !has_out {
         return drain;
     }
-    if (*c).max_spatial_id == i32::from((*(*cache).p.frame_hdr).spatial_id)
-        || (*out).flags & PICTURE_FLAG_NEW_TEMPORAL_UNIT != 0
+    if (*c).max_spatial_id == i32::from((*(*c).cache.p.frame_hdr).spatial_id)
+        || (*c).out.flags & PICTURE_FLAG_NEW_TEMPORAL_UNIT != 0
     {
         return true;
     }
-    dav1d_thread_picture_unref(cache);
-    dav1d_thread_picture_move_ref(cache, out);
+    dav1d_thread_picture_unref(&mut (*c).cache);
+    dav1d_thread_picture_move_ref(&mut (*c).cache, &mut (*c).out);
     false
 }
 
@@ -305,14 +387,14 @@ unsafe fn gen_picture(c: *mut Dav1dContext) -> i32 {
     while (*data).sz > 0 {
         let result = dav1d_parse_obus(c, data);
         if result < 0 {
-            dav1d_data_unref(data);
+            dav1d_data_unref(&mut *data);
         } else {
             let size = result as usize;
             debug_assert!(size <= (*data).sz);
             (*data).sz -= size;
             (*data).data = (*data).data.add(size);
             if (*data).sz == 0 {
-                dav1d_data_unref(data);
+                dav1d_data_unref(&mut *data);
             }
         }
         if output_picture_ready(c, false) {
@@ -334,9 +416,9 @@ pub(crate) unsafe fn can_take_data(c: *const Dav1dContext) -> bool {
 /// [`can_take_data`].
 pub(crate) unsafe fn send(c: *mut Dav1dContext, mut data: Dav1dData) -> i32 {
     debug_assert!((*c).in_0.data.is_null() && data.sz > 0);
-    dav1d_data_ref(&raw mut (*c).in_0, &raw const data);
+    dav1d_data_ref(&mut (*c).in_0, &data);
     let result = gen_picture(c);
-    dav1d_data_unref(&raw mut data);
+    dav1d_data_unref(&mut data);
     result
 }
 
@@ -362,7 +444,11 @@ unsafe fn apply_grain(
     out: *mut Dav1dPicture,
     picture: *const Dav1dPicture,
 ) -> i32 {
-    let result = dav1d_picture_alloc_copy(c, out, (*picture).p.w, picture);
+    let alloc = PictureAllocator {
+        pool: &*(&raw const (*c).picture_pool),
+        logger: &*(&raw const (*c).logger),
+    };
+    let result = dav1d_picture_alloc_copy(alloc, &mut *out, (*picture).p.w, &*picture);
     if result < 0 {
         return result;
     }
@@ -384,9 +470,9 @@ unsafe fn apply_grain(
 
 /// Forgets everything about the stream.
 pub(crate) unsafe fn flush(c: *mut Dav1dContext) {
-    dav1d_data_unref(&raw mut (*c).in_0);
-    for picture in [&raw mut (*c).out, &raw mut (*c).cache] {
-        if !(*picture).p.frame_hdr.is_null() {
+    dav1d_data_unref(&mut (*c).in_0);
+    for picture in [&mut (*c).out, &mut (*c).cache] {
+        if !picture.p.frame_hdr.is_null() {
             dav1d_thread_picture_unref(picture);
         }
     }
@@ -396,12 +482,10 @@ pub(crate) unsafe fn flush(c: *mut Dav1dContext) {
     (*c).seq_hdr = ptr::null_mut();
     (*c).mastering_display = ptr::null_mut();
     (*c).content_light = ptr::null_mut();
-    (*c).itut_t35 = ptr::null_mut();
-    (*c).n_itut_t35 = 0;
-    dav1d_ref_dec(&raw mut (*c).seq_hdr_ref);
-    dav1d_ref_dec(&raw mut (*c).mastering_display_ref);
-    dav1d_ref_dec(&raw mut (*c).content_light_ref);
-    dav1d_ref_dec(&raw mut (*c).itut_t35_ref);
+    (*c).seq_hdr_ref = None;
+    (*c).mastering_display_ref = None;
+    (*c).content_light_ref = None;
+    (*c).itut_t35_ref = None;
     (*c).cached_error_timestamp = NO_TIMESTAMP;
     if (*c).n_tc == 1 {
         return;
@@ -437,12 +521,12 @@ unsafe fn stop_tasks(c: *mut Dav1dContext) {
 /// Releases the reference frames.
 unsafe fn free_references(c: *mut Dav1dContext) {
     for index in 0..8 {
-        let reference = &raw mut (*c).refs[index];
-        if !(*reference).p.p.frame_hdr.is_null() {
-            dav1d_thread_picture_unref(&raw mut (*reference).p);
+        let reference = &mut (*c).refs[index];
+        if !reference.p.p.frame_hdr.is_null() {
+            dav1d_thread_picture_unref(&mut reference.p);
         }
-        dav1d_ref_dec(&raw mut (*reference).segmap);
-        dav1d_ref_dec(&raw mut (*reference).refmvs);
+        reference.segmap = None;
+        reference.refmvs = None;
         dav1d_cdf_thread_unref(&raw mut (*c).cdf[index]);
     }
 }
@@ -468,23 +552,28 @@ unsafe fn free_context(c: *mut Dav1dContext) {
         free_aligned((*c).fc.cast());
     }
     for index in 0..(*c).n_tile_data as usize {
-        dav1d_data_unref(&raw mut (*(*c).tile.add(index)).data);
+        dav1d_data_unref(&mut (*(*c).tile.add(index)).data);
     }
     free((*c).tile.cast());
     free_references(c);
-    dav1d_ref_dec(&raw mut (*c).seq_hdr_ref);
-    dav1d_ref_dec(&raw mut (*c).frame_hdr_ref);
-    dav1d_ref_dec(&raw mut (*c).mastering_display_ref);
-    dav1d_ref_dec(&raw mut (*c).content_light_ref);
-    dav1d_ref_dec(&raw mut (*c).itut_t35_ref);
-    dav1d_mem_pool_end((*c).seq_hdr_pool);
-    dav1d_mem_pool_end((*c).frame_hdr_pool);
-    dav1d_mem_pool_end((*c).segmap_pool);
-    dav1d_mem_pool_end((*c).refmvs_pool);
-    dav1d_mem_pool_end((*c).cdf_pool);
-    dav1d_mem_pool_end((*c).picture_pool);
-    dav1d_mem_pool_end((*c).pic_ctx_pool);
-    (&raw mut (*c).logger).drop_in_place();
+    (*c).seq_hdr_ref = None;
+    (*c).frame_hdr_ref = None;
+    (*c).mastering_display_ref = None;
+    (*c).content_light_ref = None;
+    (*c).itut_t35_ref = None;
+    for pool in [
+        &mut (*c).seq_hdr_pool,
+        &mut (*c).frame_hdr_pool,
+        &mut (*c).segmap_pool,
+        &mut (*c).refmvs_pool,
+        &mut (*c).cdf_pool,
+        &mut (*c).picture_pool,
+    ] {
+        if let Some(pool) = pool.take() {
+            pool.end();
+        }
+    }
+    drop_context_owned_fields(c);
     free_aligned(c.cast());
 }
 
@@ -526,6 +615,9 @@ unsafe fn free_frame(c: *const Dav1dContext, f: *mut Dav1dFrameContext) {
     free_aligned((*f).ts.cast());
     free_aligned((*f).ipred_edge[0].cast::<c_void>());
     free((*f).a.cast());
+    for index in 0..(*f).n_tile_data as usize {
+        dav1d_data_unref(&mut (*(*f).tile.add(index)).data);
+    }
     free((*f).tile.cast());
     free((*f).lf.mask.cast());
     free((*f).lf.level.cast());
@@ -535,4 +627,152 @@ unsafe fn free_frame(c: *const Dav1dContext, f: *mut Dav1dFrameContext) {
     free_aligned((*f).rf.r.cast());
     free_aligned((*f).lf.cdef_line_buf.cast());
     free_aligned((*f).lf.lr_line_buf.cast());
+    drop_frame_owned_fields(f);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::picture::{
+        dav1d_picture_alloc_copy, dav1d_picture_copy_props, dav1d_picture_unref,
+        dav1d_thread_picture_alloc, dav1d_thread_picture_unref, Metadata, PictureAllocator,
+        ThreadPictureFrame, ThreadPictureStream,
+    };
+    use crate::common::r#ref::Dav1dRef;
+
+    /// Regression test for Miri Stacked/Tree Borrows: picture allocation and metadata
+    /// helpers must never form `&Dav1dContext`/`&mut Dav1dContext` or `&mut Dav1dFrameContext`
+    /// while a worker thread concurrently mutates scheduler fields in `task_thread`.
+    #[test]
+    fn picture_alloc_does_not_alias_concurrent_scheduler_writes() {
+        // SAFETY: allocates and cleans up a minimal `Dav1dContext` + `Dav1dFrameContext`
+        // with initialized owned fields and a `task_thread.lock` shared with one worker.
+        unsafe {
+            let c = alloc_zeroed::<Dav1dContext>(1, 64).unwrap();
+            init_context_owned_fields(c, None);
+            (*c).picture_pool = Some(MemPool::new().unwrap());
+            (*c).seq_hdr_pool = Some(MemPool::new().unwrap());
+            (*c).frame_hdr_pool = Some(MemPool::new().unwrap());
+            assert_eq!(
+                pthread_mutex_init(&raw mut (*c).task_thread.lock, ptr::null()),
+                0
+            );
+
+            let f = alloc_zeroed::<Dav1dFrameContext>(1, 32).unwrap();
+            init_frame_owned_fields(f);
+            (*c).fc = f;
+
+            let seq_ref = Dav1dRef::create_using_pool(
+                (*c).seq_hdr_pool.as_ref().unwrap(),
+                size_of::<Dav1dSequenceHeader>(),
+            )
+            .unwrap();
+            let seq_hdr = seq_ref.as_mut_ptr().cast::<Dav1dSequenceHeader>();
+            (*seq_hdr).layout = DAV1D_PIXEL_LAYOUT_I420;
+            (*f).seq_hdr = seq_hdr;
+            (*f).seq_hdr_ref = Some(seq_ref);
+
+            let frame_ref = Dav1dRef::create_using_pool(
+                (*c).frame_hdr_pool.as_ref().unwrap(),
+                size_of::<Dav1dFrameHeader>(),
+            )
+            .unwrap();
+            let frame_hdr = frame_ref.as_mut_ptr().cast::<Dav1dFrameHeader>();
+            (*frame_hdr).width = [64, 64];
+            (*frame_hdr).height = 64;
+            (*frame_hdr).show_frame = 1;
+            (*f).frame_hdr = frame_hdr;
+            (*f).frame_hdr_ref = Some(frame_ref);
+
+            let stop = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
+            let worker_stop = std::sync::Arc::clone(&stop);
+            let c_addr = c as usize;
+            let f_addr = f as usize;
+
+            let worker = std::thread::spawn(move || {
+                let c_ptr = c_addr as *mut Dav1dContext;
+                let f_ptr = f_addr as *mut Dav1dFrameContext;
+                while !worker_stop.load(Ordering::Relaxed) {
+                    pthread_mutex_lock(&raw mut (*c_ptr).task_thread.lock);
+                    (*c_ptr).task_thread.scan_exhausted = !(*c_ptr).task_thread.scan_exhausted;
+                    (*f_ptr).task_thread.error = 0;
+                    pthread_mutex_unlock(&raw mut (*c_ptr).task_thread.lock);
+                    std::thread::yield_now();
+                }
+            });
+
+            for iter in 0..8 {
+                let res = dav1d_thread_picture_alloc(
+                    ThreadPictureStream {
+                        alloc: PictureAllocator {
+                            pool: &*(&raw const (*c).picture_pool),
+                            logger: &*(&raw const (*c).logger),
+                        },
+                        output_invisible_frames: 0,
+                        max_spatial_id: 0,
+                        frame_flags: &mut *(&raw mut (*c).frame_flags),
+                        content_light: (*c).content_light,
+                        content_light_ref: &*(&raw const (*c).content_light_ref),
+                        mastering_display: (*c).mastering_display,
+                        mastering_display_ref: &*(&raw const (*c).mastering_display_ref),
+                        itut_t35_ref: &mut *(&raw mut (*c).itut_t35_ref),
+                    },
+                    ThreadPictureFrame {
+                        sr_cur: &mut *(&raw mut (*f).sr_cur),
+                        seq_hdr: (*f).seq_hdr,
+                        seq_hdr_ref: &*(&raw const (*f).seq_hdr_ref),
+                        frame_hdr: (*f).frame_hdr,
+                        frame_hdr_ref: &*(&raw const (*f).frame_hdr_ref),
+                    },
+                    &*(*f).frame_hdr,
+                    (*(*f).seq_hdr).layout,
+                    iter,
+                    8,
+                );
+                assert_eq!(res, 0);
+
+                let mut copy = Dav1dPicture::EMPTY;
+                let res = dav1d_picture_alloc_copy(
+                    PictureAllocator {
+                        pool: &*(&raw const (*c).picture_pool),
+                        logger: &*(&raw const (*c).logger),
+                    },
+                    &mut copy,
+                    64,
+                    &*(&raw const (*f).sr_cur.p),
+                );
+                assert_eq!(res, 0);
+
+                let metadata = Metadata::from_stream_fields(
+                    (*c).content_light,
+                    &*(&raw const (*c).content_light_ref),
+                    (*c).mastering_display,
+                    &*(&raw const (*c).mastering_display_ref),
+                    &*(&raw const (*c).itut_t35_ref),
+                );
+                dav1d_picture_copy_props(&mut copy, metadata, iter);
+                dav1d_picture_unref(&mut copy);
+                dav1d_thread_picture_unref(&mut *(&raw mut (*f).sr_cur));
+            }
+
+            stop.store(true, Ordering::Relaxed);
+            worker.join().unwrap();
+
+            pthread_mutex_destroy(&raw mut (*c).task_thread.lock);
+            drop_frame_owned_fields(f);
+            free_aligned(f.cast());
+            (*c).fc = ptr::null_mut();
+            for pool in [
+                &mut (*c).seq_hdr_pool,
+                &mut (*c).frame_hdr_pool,
+                &mut (*c).picture_pool,
+            ] {
+                if let Some(pool) = pool.take() {
+                    pool.end();
+                }
+            }
+            drop_context_owned_fields(c);
+            free_aligned(c.cast());
+        }
+    }
 }

@@ -28,7 +28,7 @@
 // Ported from upstream/dav1d/src/cdf.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::common::r#ref::{dav1d_ref_create_using_pool, dav1d_ref_dec, dav1d_ref_inc};
+use crate::common::r#ref::Dav1dRef;
 use crate::types::*;
 use libc::memcpy;
 
@@ -21146,12 +21146,12 @@ pub unsafe extern "C" fn dav1d_cdf_thread_update(
     (*dst).mv.joint[(N_MV_JOINTS as i32 - 1) as usize] = 0 as u16;
 }
 pub unsafe extern "C" fn dav1d_cdf_thread_init_static(cdf: *mut CdfThreadContext, qidx: u32) {
-    (*cdf).ref_0 = 0 as *mut Dav1dRef;
+    (*cdf).ref_0 = None;
     (*cdf).data.qcat =
         ((qidx > 20 as u32) as i32 + (qidx > 60 as u32) as i32 + (qidx > 120 as u32) as i32) as u32;
 }
 pub unsafe extern "C" fn dav1d_cdf_thread_copy(dst: *mut CdfContext, src: *const CdfThreadContext) {
-    if !((*src).ref_0).is_null() {
+    if (*src).ref_0.is_some() {
         memcpy(
             dst as *mut core::ffi::c_void,
             (*src).data.cdf as *const core::ffi::c_void,
@@ -21176,23 +21176,26 @@ pub unsafe extern "C" fn dav1d_cdf_thread_alloc(
     c: *mut Dav1dContext,
     cdf: *mut CdfThreadContext,
 ) -> i32 {
-    (*cdf).ref_0 = dav1d_ref_create_using_pool((*c).cdf_pool, ::core::mem::size_of::<CdfContext>());
-    if ((*cdf).ref_0).is_null() {
+    let Some(pool) = (*c).cdf_pool.as_ref() else {
         return -12;
-    }
-    (*cdf).data.cdf = (*(*cdf).ref_0).data as *mut CdfContext;
+    };
+    let Some(ref_0) = Dav1dRef::create_using_pool(pool, ::core::mem::size_of::<CdfContext>())
+    else {
+        (*cdf).ref_0 = None;
+        return -12;
+    };
+    (*cdf).data.cdf = ref_0.as_mut_ptr().cast::<CdfContext>();
+    (*cdf).ref_0 = Some(ref_0);
     return 0;
 }
 pub unsafe extern "C" fn dav1d_cdf_thread_ref(
     dst: *mut CdfThreadContext,
     src: *mut CdfThreadContext,
 ) {
-    *dst = *src;
-    if !((*src).ref_0).is_null() {
-        dav1d_ref_inc((*src).ref_0);
-    }
+    (*dst).data = (*src).data;
+    (*dst).ref_0 = (*src).ref_0.clone();
 }
 pub unsafe extern "C" fn dav1d_cdf_thread_unref(cdf: *mut CdfThreadContext) {
     (*cdf).data = ::core::mem::zeroed();
-    dav1d_ref_dec(&raw mut (*cdf).ref_0);
+    (*cdf).ref_0 = None;
 }

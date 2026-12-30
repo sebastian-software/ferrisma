@@ -124,11 +124,11 @@ fn a_decoder_opens_completely_or_not_at_all() {
             }
             failures += 1;
         }
-        // The context, two arrays, and for each of the 7 pools its memory and lock
+        // The context, two arrays, and for each of the 6 pools its memory and lock
         let minimum = match threads {
-            1 => 17,
+            1 => 15,
             // Three locks for all, for the frame context, and for each thread with itself
-            _ => 17 + 3 * (2 + threads),
+            _ => 15 + 3 * (2 + threads),
         };
         assert!(failures >= minimum.into(), "{failures} of {minimum}");
     }
