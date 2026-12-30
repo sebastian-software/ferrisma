@@ -266,7 +266,7 @@ function Report() {
   );
 }
 
-const SIDE_CHECKS = "docs/benchmarks/v1.0-three-column-2026-12-09.md#correctness-side-checks";
+const SIDE_CHECKS = "docs/benchmarks/v1.0-three-column-2026-12-30.md#correctness-side-checks";
 const AOM_CHECKS =
   "codecs/libavif-rs/docs/adr/0058-dispatch-hand-translated-x86-simd-on-gnu-linux.md";
 
