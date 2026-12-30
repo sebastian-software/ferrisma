@@ -404,7 +404,7 @@ mod tests {
         }
 
         let run_case = |plane: &mut [u16], stride_bytes: isize, row0_off: usize| unsafe {
-            let mut c = MaybeUninit::<Dav1dContext>::zeroed().assume_init();
+            let mut c = crate::common::context::new_test_context();
             c.n_tc = 1;
             let mut seq_hdr = MaybeUninit::<Dav1dSequenceHeader>::zeroed().assume_init();
             seq_hdr.sb128 = 0;
@@ -428,8 +428,8 @@ mod tests {
                 )
             };
 
-            let mut f = MaybeUninit::<Dav1dFrameContext>::zeroed().assume_init();
-            f.c = &c;
+            let mut f = crate::common::context::new_test_frame_context();
+            f.c = &*c;
             f.seq_hdr = &raw mut seq_hdr;
             f.frame_hdr = &raw mut frame_hdr;
             f.dsp = &dsp;
@@ -447,7 +447,7 @@ mod tests {
             ];
 
             let mut tc = MaybeUninit::<Dav1dTaskContext>::zeroed().assume_init();
-            tc.f = &f;
+            tc.f = &*f;
             tc.top_pre_cdef_toggle = 0;
 
             let p = [

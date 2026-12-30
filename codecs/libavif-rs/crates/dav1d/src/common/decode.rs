@@ -43,6 +43,7 @@
 use core::ffi::c_void;
 use core::mem::{size_of, MaybeUninit};
 use core::ptr;
+use core::sync::atomic::Ordering;
 
 use libc::free;
 
@@ -79,7 +80,7 @@ use crate::common::refmvs::{
     dav1d_refmvs_tile_sbrow_init,
 };
 use crate::common::tables::dav1d_block_dimensions;
-use crate::common::thread_task::dav1d_task_create_tile_sbrow;
+use crate::common::thread_task::dav1d_task_run_frame;
 use crate::decode_block::{BlockCommon, DecodeBlockBackend, InterBlockInfo};
 use crate::decode_frame::{
     compute_cdef_line_layout, compute_frame_geometry, compute_gmv_warp_allowed_one,
@@ -93,10 +94,7 @@ use crate::decode_tile::{
 };
 use crate::ipred_dsp::{dav1d_intra_pred_dsp_init_16bpc, dav1d_intra_pred_dsp_init_8bpc};
 use crate::itx_dsp::{dav1d_itx_dsp_init_16bpc, dav1d_itx_dsp_init_8bpc};
-use crate::platform::{
-    alloc_aligned, atomic_load_acquire, atomic_load_seqcst, atomic_store_seqcst, free_aligned,
-    malloc, pthread_cond_signal, pthread_cond_wait, pthread_mutex_lock, pthread_mutex_unlock,
-};
+use crate::platform::{alloc_aligned, free_aligned, malloc};
 use crate::recon_dsp::{
     dav1d_backup_ipred_edge_16bpc, dav1d_backup_ipred_edge_8bpc, dav1d_copy_pal_block_uv_16bpc,
     dav1d_copy_pal_block_uv_8bpc, dav1d_copy_pal_block_y_16bpc, dav1d_copy_pal_block_y_8bpc,
@@ -1396,8 +1394,8 @@ impl DecodeTileBackend for RawTileDecodeBackend {
 
     #[inline(always)]
     fn is_flushed(&self) -> bool {
-        // SAFETY: `c.flush` points to `c.flush_mem` atomic flag.
-        unsafe { atomic_load_acquire(*(&raw const (*self.c).flush)) != 0 }
+        // SAFETY: `c.flush` is an `AtomicBool` live for the duration of tile decoding.
+        unsafe { (*(&raw const (*self.c).flush)).load(Ordering::Acquire) }
     }
 
     #[inline(always)]
@@ -1703,7 +1701,7 @@ unsafe fn setup_tile(
         }
 
         if *(&raw const (*(*(&raw const (*f).c))).n_tc) > 1 {
-            *(&raw mut (*ts).progress) = row_sb_start;
+            (*(&raw const (*ts).progress)).store(row_sb_start, Ordering::SeqCst);
         }
     }
 }
@@ -1973,7 +1971,7 @@ unsafe fn dav1d_decode_frame_init_cdf(f: *mut Dav1dFrameContext) -> i32 {
 
         let mut tile_row = 0i32;
         let mut tile_col = 0i32;
-        *(&raw mut (*f).task_thread.update_set) = 0;
+        (*(&raw const (*f).task_thread.update_set)).store(false, Ordering::Release);
 
         let n_tile_data = *(&raw const (*f).n_tile_data);
         let tile_ptr = *(&raw const (*f).tile);
@@ -2004,7 +2002,7 @@ unsafe fn dav1d_decode_frame_init_cdf(f: *mut Dav1dFrameContext) -> i32 {
                         tile_row += 1;
                     }
                     if tile_idx == tiling_update && refresh_context {
-                        *(&raw mut (*f).task_thread.update_set) = 1;
+                        (*(&raw const (*f).task_thread.update_set)).store(true, Ordering::Release);
                     }
                 },
             );
@@ -2110,7 +2108,7 @@ unsafe fn dav1d_decode_frame_main(f: *mut Dav1dFrameContext) -> i32 {
 /// # Safety
 /// `t` must point to a valid worker [`Dav1dTaskContext`] whose `f`, `ts`, and
 /// `by` fields have been initialized for the current superblock row.
-pub unsafe extern "C" fn dav1d_decode_tile_sbrow(t: *mut Dav1dTaskContext) -> i32 {
+pub(crate) unsafe fn dav1d_decode_tile_sbrow(t: *mut Dav1dTaskContext) -> i32 {
     // SAFETY: projects only pointers out of `t` without borrowing whole structs.
     let mut backend = unsafe {
         let f = *(&raw const (*t).f);
@@ -2127,12 +2125,12 @@ pub unsafe extern "C" fn dav1d_decode_tile_sbrow(t: *mut Dav1dTaskContext) -> i3
 /// # Safety
 /// `f` must point to a valid [`Dav1dFrameContext`] whose worker tasks have
 /// completed (or in single-threaded mode, after `dav1d_decode_frame_main`).
-pub unsafe extern "C" fn dav1d_decode_frame_exit(f: *mut Dav1dFrameContext, retval: i32) {
+pub(crate) unsafe fn dav1d_decode_frame_exit(f: *mut Dav1dFrameContext, retval: i32) {
     // SAFETY: projects individual fields via `&raw mut` so concurrent atomic
     // waiters on `f.task_thread.done` / `task_counter` / `cond` are never aliased.
     unsafe {
         if !(*(&raw const (*f).sr_cur.p.data[0])).is_null() {
-            *(&raw mut (*f).task_thread.error) = 0;
+            (*(&raw const (*f).task_thread.error)).store(0, Ordering::SeqCst);
         }
         for i in 0..7usize {
             if !(*(&raw const (*f).refp[i].p.frame_hdr)).is_null() {
@@ -2154,7 +2152,7 @@ pub unsafe extern "C" fn dav1d_decode_frame_exit(f: *mut Dav1dFrameContext, retv
         for i in 0..n_tile_data as usize {
             dav1d_data_unref(&mut *(&raw mut (*tile_ptr.add(i)).data));
         }
-        *(&raw mut (*f).task_thread.retval) = retval;
+        (*(&raw const (*f).task_thread.retval)).store(retval, Ordering::SeqCst);
     }
 }
 
@@ -2173,29 +2171,13 @@ unsafe fn dav1d_decode_frame(f: *mut Dav1dFrameContext) -> i32 {
         if res == 0 {
             let c = *(&raw const (*f).c);
             if *(&raw const (*c).n_tc) > 1 {
-                res = dav1d_task_create_tile_sbrow(f);
-                let ttd = *(&raw const (*f).task_thread.ttd);
-                pthread_mutex_lock(&raw mut (*ttd).lock);
-                pthread_cond_signal(&raw mut (*ttd).cond);
-                if res == 0 {
-                    while atomic_load_seqcst(&raw mut (*f).task_thread.done) == 0
-                        || atomic_load_seqcst(&raw mut (*f).task_thread.task_counter) > 0
-                    {
-                        pthread_cond_wait(&raw mut (*f).task_thread.cond, &raw mut (*ttd).lock);
-                    }
-                }
-                pthread_mutex_unlock(&raw mut (*ttd).lock);
-                // C forgets the error of `dav1d_task_create_tile_sbrow`, and returns a
-                // picture that nobody has decoded.
-                if res == 0 {
-                    res = *(&raw const (*f).task_thread.retval);
-                }
+                res = dav1d_task_run_frame(f);
             } else {
                 res = dav1d_decode_frame_main(f);
                 let fh = &*(*(&raw const (*f).frame_hdr));
                 if res == 0
                     && fh.refresh_context != 0
-                    && *(&raw const (*f).task_thread.update_set) != 0
+                    && (*(&raw const (*f).task_thread.update_set)).load(Ordering::Acquire)
                 {
                     let out_cdf = (*(&raw mut (*f).out_cdf))
                         .as_cdf_mut()
@@ -2206,7 +2188,7 @@ unsafe fn dav1d_decode_frame(f: *mut Dav1dFrameContext) -> i32 {
             }
         }
         dav1d_decode_frame_exit(f, res);
-        let final_res = *(&raw const (*f).task_thread.retval);
+        let final_res = (*(&raw const (*f).task_thread.retval)).load(Ordering::SeqCst);
         *(&raw mut (*f).n_tile_data) = 0;
         final_res
     }
@@ -2218,9 +2200,9 @@ unsafe fn dav1d_decode_frame(f: *mut Dav1dFrameContext) -> i32 {
 /// `c` and `f` must be valid, with no live worker tasks referencing `f`.
 unsafe fn cleanup_submit_frame_error(c: *mut Dav1dContext, f: *mut Dav1dFrameContext) {
     // SAFETY: projects individual non-scheduler fields via `&raw mut` so sleeping
-    // worker threads holding `c.task_thread.lock` are never aliased.
+    // worker threads synchronized on `c.task_thread.state` are never aliased.
     unsafe {
-        *(&raw mut (*f).task_thread.error) = 1;
+        (*(&raw const (*f).task_thread.error)).store(1, Ordering::SeqCst);
         dav1d_cdf_thread_unref(&mut *(&raw mut (*f).in_cdf));
         dav1d_cdf_thread_unref(&mut *(&raw mut (*f).out_cdf));
         for i in 0..7usize {
@@ -2237,6 +2219,11 @@ unsafe fn cleanup_submit_frame_error(c: *mut Dav1dContext, f: *mut Dav1dFrameCon
         *(&raw mut (*f).mvs_ref) = None;
         *(&raw mut (*f).seq_hdr_ref) = None;
         *(&raw mut (*f).frame_hdr_ref) = None;
+        *(&raw mut (*c).frame_hdr) = ptr::null_mut();
+        *(&raw mut (*c).n_tiles) = 0;
+        if let Some(tiles) = (&mut *(&raw mut (*c).tile)).as_mut() {
+            tiles.clear();
+        }
         *(&raw mut (*c).cached_error_timestamp) = *(&raw const (*c).in_0.timestamp);
 
         let n_tile_data = *(&raw const (*f).n_tile_data);
@@ -2245,6 +2232,42 @@ unsafe fn cleanup_submit_frame_error(c: *mut Dav1dContext, f: *mut Dav1dFrameCon
             dav1d_data_unref(&mut *(&raw mut (*tile_ptr.add(i)).data));
         }
         *(&raw mut (*f).n_tile_data) = 0;
+    }
+}
+
+/// RAII rollback guard for [`submit_frame_inner`] so partial frame state
+/// (`c.out`, refreshed `c.refs`/`c.cdf` slots, `f.sr_cur`, `f.cur`, `f.tile`)
+/// is always rolled back on BOTH error returns and worker-panic unwinds.
+struct SubmitFrameRollbackGuard {
+    c: *mut Dav1dContext,
+    f: *mut Dav1dFrameContext,
+    refresh_frame_flags: u32,
+    armed: bool,
+}
+
+impl Drop for SubmitFrameRollbackGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        // SAFETY: `c` and `f` are live and no worker tasks reference `f`
+        // (on error, frame decode finished; on worker panic, `dav1d_task_run_frame`
+        // waited until `live_workers == 0` before unwinding).
+        unsafe {
+            if self.refresh_frame_flags != 0 {
+                for i in 0..8usize {
+                    if (self.refresh_frame_flags & (1u32 << i)) != 0 {
+                        if !(*(&raw const (*self.c).refs[i].p.p.frame_hdr)).is_null() {
+                            dav1d_thread_picture_unref(&mut *(&raw mut (*self.c).refs[i].p));
+                        }
+                        dav1d_cdf_thread_unref(&mut *(&raw mut (*self.c).cdf[i]));
+                        *(&raw mut (*self.c).refs[i].segmap) = None;
+                        *(&raw mut (*self.c).refs[i].refmvs) = None;
+                    }
+                }
+            }
+            cleanup_submit_frame_error(self.c, self.f);
+        }
     }
 }
 
@@ -2330,25 +2353,29 @@ fn select_bd_fn(hbd: u8) -> Dav1dFrameContextBdFn {
 /// # Safety
 /// `c` must point to a valid [`Dav1dContext`] with parsed `seq_hdr`, `frame_hdr`,
 /// and `tile` groups ready for submission.
-pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
+pub(crate) unsafe fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
     // SAFETY: projects only non-scheduler fields of `c` and `f` via `&raw const` /
     // `&raw mut` so idle worker threads on `c.task_thread` are never aliased.
+    // `submit_frame_inner` arms `SubmitFrameRollbackGuard`, guaranteeing full
+    // rollback on both negative error returns and worker-panic unwinds.
     unsafe {
         let f = *(&raw const (*c).fc);
-        let res = submit_frame_inner(c, f);
-        if res < 0 {
-            cleanup_submit_frame_error(c, f);
-        }
-        res
+        submit_frame_inner(c, f)
     }
 }
 
-/// Inner implementation of [`dav1d_submit_frame`] using early returns on error
-/// so [`cleanup_submit_frame_error`] always performs complete rollback.
+/// Inner implementation of [`dav1d_submit_frame`] guarded by [`SubmitFrameRollbackGuard`]
+/// so both error returns and worker-panic unwinds always perform complete rollback.
 ///
 /// # Safety
 /// Same preconditions as [`dav1d_submit_frame`].
 unsafe fn submit_frame_inner(c: *mut Dav1dContext, f: *mut Dav1dFrameContext) -> i32 {
+    let mut rollback = SubmitFrameRollbackGuard {
+        c,
+        f,
+        refresh_frame_flags: 0,
+        armed: true,
+    };
     // SAFETY: runs on the caller thread before worker tasks are queued for `f`.
     unsafe {
         *(&raw mut (*f).seq_hdr) = *(&raw const (*c).seq_hdr);
@@ -2545,8 +2572,8 @@ unsafe fn submit_frame_inner(c: *mut Dav1dContext, f: *mut Dav1dFrameContext) ->
         *(&raw mut (*f).sbh) = geo.sbh;
         *(&raw mut (*f).b4_stride) = geo.b4_stride;
         *(&raw mut (*f).bitdepth_max) = geo.bitdepth_max;
-        *(&raw mut (*f).task_thread.error) = 0;
-        atomic_store_seqcst(&raw mut (*f).task_thread.task_counter, geo.task_counter);
+        (*(&raw const (*f).task_thread.error)).store(0, Ordering::SeqCst);
+        (*(&raw const (*f).task_thread.task_counter)).store(geo.task_counter, Ordering::SeqCst);
 
         if is_inter || fh.allow_intrabc != 0 {
             let mvs_sz = size_of::<refmvs_temporal_block>()
@@ -2640,6 +2667,7 @@ unsafe fn submit_frame_inner(c: *mut Dav1dContext, f: *mut Dav1dFrameContext) ->
         let refresh_frame_flags = u32::from(fh.refresh_frame_flags);
         let refresh_context = fh.refresh_context != 0;
         let allow_intrabc = fh.allow_intrabc != 0;
+        rollback.refresh_frame_flags = refresh_frame_flags;
         for i in 0..8usize {
             if (refresh_frame_flags & (1u32 << i)) != 0 {
                 if !(*(&raw const (*c).refs[i].p.p.frame_hdr)).is_null() {
@@ -2665,17 +2693,6 @@ unsafe fn submit_frame_inner(c: *mut Dav1dContext, f: *mut Dav1dFrameContext) ->
 
         let res = dav1d_decode_frame(f);
         if res < 0 {
-            dav1d_thread_picture_unref(&mut *(&raw mut (*c).out));
-            for i in 0..8usize {
-                if (refresh_frame_flags & (1u32 << i)) != 0 {
-                    if !(*(&raw const (*c).refs[i].p.p.frame_hdr)).is_null() {
-                        dav1d_thread_picture_unref(&mut *(&raw mut (*c).refs[i].p));
-                    }
-                    dav1d_cdf_thread_unref(&mut *(&raw mut (*c).cdf[i]));
-                    *(&raw mut (*c).refs[i].segmap) = None;
-                    *(&raw mut (*c).refs[i].refmvs) = None;
-                }
-            }
             return res;
         }
 
@@ -2687,6 +2704,7 @@ unsafe fn submit_frame_inner(c: *mut Dav1dContext, f: *mut Dav1dFrameContext) ->
             }
         }
         dav1d_cdf_thread_unref(&mut *(&raw mut (*f).out_cdf));
+        rollback.armed = false;
 
         0
     }

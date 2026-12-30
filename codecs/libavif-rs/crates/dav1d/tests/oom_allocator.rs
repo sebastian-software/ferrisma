@@ -87,11 +87,14 @@ unsafe impl GlobalAlloc for FailingAllocator {
 static ALLOC: FailingAllocator = FailingAllocator;
 
 fn check_open_oom() {
-    // On Windows, `threads > 1` spawns via `std::thread::Builder::spawn` + `Box::new` in
-    // `platform.rs`, which performs infallible allocations outside the pool/ref layer.
-    #[cfg(not(windows))]
-    const THREAD_COUNTS: &[u32] = &[1, 2, 4];
-    #[cfg(windows)]
+    // `threads > 1` spawns workers via `std::thread::Builder::spawn`, whose internal `libstd`
+    // allocations (`Arc`/`Box`/`CString`) abort on global-allocator OOM across all platforms —
+    // trading Unix `pthread_create` allocator-OOM error returns for process abort on OOM,
+    // matching Windows and `ferrisma-libaom` L2b (while OS thread-creation failures like
+    // `EAGAIN`/`ENOMEM` and all `dav1d` allocations still return `Error::OutOfMemory`).
+    // `threads = 1` exercises every fallible pool, context, frame, and task-context allocation
+    // in `Decoder::open`; multi-threaded OOM recovery is covered in `check_send_and_picture_oom`
+    // and `check_flush_and_drop_oom` below.
     const THREAD_COUNTS: &[u32] = &[1];
 
     for &threads in THREAD_COUNTS {
