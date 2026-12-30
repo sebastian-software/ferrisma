@@ -24,15 +24,15 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 20.78 % |
-| Function-body lines | 286,990 |
-| Safe function-body lines | 59,656 |
-| `unsafe` function-body lines | 227,334 |
-| `unsafe` regions | 5,967 |
-| Regions without a `SAFETY:` comment | 3,608 |
+| Safe share of function-body lines | 21.03 % |
+| Function-body lines | 285,791 |
+| Safe function-body lines | 60,127 |
+| `unsafe` function-body lines | 225,664 |
+| `unsafe` regions | 5,949 |
+| Regions without a `SAFETY:` comment | 3,583 |
 | Modules | 324 |
-| Modules without an `unsafe` region | 30 |
-| Modules under `#![forbid(unsafe_code)]` | 28 |
+| Modules without an `unsafe` region | 32 |
+| Modules under `#![forbid(unsafe_code)]` | 30 |
 
 ## Categories
 
@@ -47,7 +47,7 @@ No region is a measured exception so far.
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 17 | 17 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 2,796 | 2,794 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 3,149 | 797 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 3,131 | 772 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -1049,6 +1049,9 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/convolve.rs` | `fn wiener_convolve_add_src_raw` | translated C | caller guarantees `src` is aligned for `T` and covers the Wiener 8-tap padded input neighborhood around `w x h` at `src_stride`, `dst` is aligned for `T` and covers `h` writable (possibly uninitialized) rows of `w` `T` at `dst_stride` not aliasing `src`, `filter_x` and `filter_y` point to 8 readable `i16` taps (or into a 256-byte-aligned `[InterpKernel; 16]` table when `x_step_q4`/`y_step_q4` is not a multiple of 16), and `conv_params` is valid. |
 | `libaom/av1/common/convolve.rs` | `fn av1_wiener_convolve_add_src_c` | translated C | caller guarantees `src`, `dst`, `filter_x`, `filter_y`, and `conv_params` satisfy `wiener_convolve_add_src_raw::<u8>` preconditions. |
 | `libaom/av1/common/convolve.rs` | `fn av1_highbd_wiener_convolve_add_src_c` | translated C | caller guarantees `src` and `dst` are `CONVERT_TO_BYTEPTR`-encoded `u16` buffers and, with `filter_x`, `filter_y`, and `conv_params`, satisfy `wiener_convolve_add_src_raw::<u16>` preconditions for bit depth `bd`. |
+| `libaom/av1/common/entropymode.rs` | `fn av1_get_palette_color_index_context` | translated C | caller guarantees `palette_size <= PALETTE_MAX_SIZE`, `r > 0 \|\| c > 0`, `color_map` points to initialized causal neighbor entries at `(r, c - 1)` (when `c > 0`), `(r - 1, c - 1)` (when `r > 0 && c > 0`), `(r - 1, c)` (when `r > 0`), and `(r, c)` (when `color_idx` is non-null) with row stride `stride`, all neighbor indices are `< PALETTE_MAX_SIZE`, `color_order` points to `PALETTE_MAX_SIZE` writable `u8` entries, and `color_idx` is either null or valid for writing an `i32`. |
+| `libaom/av1/common/entropymode.rs` | `fn av1_setup_frame_contexts` | translated C | caller guarantees `cm` is non-null and valid with initialized `cm.fc` and `cm.default_frame_context`; when `cm.tiles.large_scale != 0`, any non-null reference buffer returned by `get_ref_frame_buf` and all `cm.buffer_pool.num_frame_bufs` entries in `cm.buffer_pool.frame_bufs` must be valid for writing `frame_context`. |
+| `libaom/av1/common/entropymode.rs` | `fn av1_setup_past_independence` | translated C | caller guarantees `cm` is non-null and valid with initialized `cm.cur_frame`, `cm.fc`, and `cm.default_frame_context`; when `cm.cur_frame.seg_map` is non-null, it points to at least `mi_rows * mi_cols` writable bytes; and when `cm.tiles.large_scale != 0`, `cm.buffer_pool` satisfies `av1_setup_frame_contexts`. |
 | `libaom/av1/common/frame_buffers.rs` | `fn av1_alloc_internal_frame_buffers` | translated C | caller guarantees `list` points to a valid `InternalFrameBufferList` (either zero-initialized or previously allocated by this module). |
 | `libaom/av1/common/frame_buffers.rs` | `fn av1_free_internal_frame_buffers` | translated C | caller guarantees `list` points to a valid `InternalFrameBufferList` whose `int_fb` pointer is either null or an `aom_calloc`-allocated array of at least `num_internal_frame_buffers` entries whose non-null `data` pointers were allocated by `aom_calloc`. |
 | `libaom/av1/common/frame_buffers.rs` | `fn av1_zero_unused_internal_frame_buffers` | translated C | caller guarantees `list` points to a valid `InternalFrameBufferList` whose `int_fb` array holds at least `num_internal_frame_buffers` entries and every unused entry's non-null `data` pointer covers `size` writable bytes. |
@@ -1287,6 +1290,11 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/thread_common.rs` | `fn av1_cdef_init_fb_row_mt` | translated C | callback passed as `cdef_init_fb_row_t` to `av1_cdef_fb_row`; caller guarantees `cm` and `xd` are valid for concurrent read-only metadata/plane descriptor access, `fb_info` is exclusively owned by this worker thread, `linebuf` has `num_planes` buffers sized for `2 * nvfb * CDEF_VBORDER * stride`, `src` is this worker's scratch buffer, and `cdef_sync` has `nvfb` initialized `AV1CdefRowSync` entries. Pointer offsets derive directly from each plane's `linebuf[plane]` base pointer, preserving full allocation provenance. |
 | `libaom/av1/common/thread_common.rs` | `fn av1_cdef_frame_mt` | translated C | caller guarantees `cm`, `xd`, and `cdef_sync` are valid and exclusively owned prior to worker launch; when `num_workers > 0`, `cdef_worker` and `workers` each point to `num_workers` initialized records and `cdef_sync` has its job mutex and row-sync array allocated. |
 | `libaom/av1/common/thread_common.rs` | `fn av1_get_intrabc_extra_top_right_sb_delay` | translated C | caller guarantees `cm` and `(*cm).seq_params` point to valid readable `AV1_COMMON` and `SequenceHeader` instances. |
+| `libaom/av1/common/txb_common.rs` | `fn get_br_ctx` | translated C | caller guarantees `c >= 0`, `bhl >= 2`, and `levels` points into an initialized padded levels buffer (`stride = (1 << bhl) + TX_PAD_HOR`) such that from `pos = (c >> bhl) * stride + (c - ((c >> bhl) << bhl))`, at least `stride + 2` (2D), `2 * stride + 1` (HORIZ), or `stride + 1` (VERT/other) bytes are readable. |
+| `libaom/av1/common/txb_common.rs` | `fn get_lower_levels_ctx` | translated C | caller guarantees `coeff_idx >= 0`, `bhl >= 2`, `tx_size < TX_SIZES_ALL`, and `levels` points into an initialized padded levels buffer with sufficient padding from `get_padded_idx(coeff_idx, bhl)` as required by `get_nz_mag`. |
+| `libaom/av1/common/txb_common.rs` | `fn get_nz_mag` | translated C | caller guarantees `bhl >= 2` and `levels` points into an initialized padded levels buffer (`stride = (1 << bhl) + TX_PAD_HOR`) with at least `2 * stride + 1` (2D), `stride + 1` (VERT), or `4 * stride + 1` (HORIZ) readable bytes starting at `levels`. |
+| `libaom/av1/common/txb_common.rs` | `fn get_txb_ctx` | translated C | caller guarantees `tx_size < TX_SIZES_ALL`, `a` points to at least `tx_size_wide_unit[tx_size]` initialized `ENTROPY_CONTEXT` entries, `l` points to at least `tx_size_high_unit[tx_size]` initialized `ENTROPY_CONTEXT` entries, and `txb_ctx` is valid for writing a `TXB_CTX` (it may be uninitialized). |
+| `libaom/av1/common/txb_common.rs` | `fn set_levels` | translated C | caller guarantees `levels_buf` points to an allocation large enough that offsetting by `TX_PAD_TOP * (height + TX_PAD_HOR)` stays within the same allocated object. |
 | `libaom/av1/common/warped_motion.rs` | `fn av1_get_shear_params` | translated C | caller guarantees `wm` points to an initialized, writable `WarpedMotionParams`. |
 | `libaom/av1/common/warped_motion.rs` | `fn warp_affine_raw` | translated C | caller guarantees `mat` points to 6 readable `i32` affine matrix entries, `ref_0` is aligned for `T` and points to `height` readable initialized rows of `width` `T` samples at `stride`, `conv_params` points to an initialized `ConvolveParams`, `pred` (when single-reference or `do_average != 0`) is aligned for `T` and covers `p_height` writable (possibly uninitialized) rows of `p_width` `T` samples at `p_stride`, and `conv_params.dst` (when `is_compound != 0`) covers `p_height` rows of `p_width` `CONV_BUF_TYPE` entries at `conv_params.dst_stride` (initialized when `do_average != 0`, writable when `do_average == 0`), none aliasing each other. |
 | `libaom/av1/common/warped_motion.rs` | `fn av1_highbd_warp_affine_c` | translated C | caller guarantees `mat`, `ref_0`, `pred`, and `conv_params` satisfy the `warp_affine_raw::<u16>` preconditions for the specified dimensions and bit depth `bd`. |
@@ -1652,7 +1660,6 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/encoder_alloc.rs` | `fn realloc_and_scale_source` | translated C | caller guarantees `cpi` points to a valid, exclusively accessible `AV1_COMP` with initialized `unscaled_source`, `common.seq_params`, and `(*(*cpi).common.error).setjmp != 0`. |
 | `libaom/av1/encoder/encoder_alloc.rs` | `fn release_compound_type_rd_buffers` | translated C | caller guarantees `bufs` points to a valid `CompoundTypeRdBuffers` whose non-null pointers were allocated via `aom_memalign`/`aom_malloc`. |
 | `libaom/av1/encoder/encoder_alloc.rs` | `fn release_obmc_buffers` | translated C | caller guarantees `obmc_buffer` points to a valid `OBMCBuffer` whose non-null pointers were allocated via `aom_memalign`. |
-| `libaom/av1/encoder/encodetxb.rs` | `fn nz_map_ctx_offset_slice` | translated C | `tx_size` is a valid `TX_SIZE` (`0..19`) and `av1_nz_map_ctx_offset[tx_size]` points to a static lookup table covering at least `get_txb_wide(tx_size) * get_txb_high(tx_size)` entries. |
 | `libaom/av1/encoder/encodetxb.rs` | `fn av1_alloc_txb_buf` | translated C | caller guarantees `cpi` points to a valid `AV1_COMP` with valid `common`, `common.seq_params`, and `common.error` (with active `setjmp` recovery). |
 | `libaom/av1/encoder/encodetxb.rs` | `fn av1_free_txb_buf` | translated C | caller guarantees `cpi` points to a valid `AV1_COMP` whose txb pool pointers are either null or exclusively owned `aom_malloc`/`aom_memalign` buffers. |
 | `libaom/av1/encoder/encodetxb.rs` | `fn av1_get_eob_pos_token` | translated C | caller guarantees `extra` points to a writable (possibly uninitialized) `i32`. |
@@ -2481,9 +2488,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/cdef_block.rs` | 13 | 0 | 192 | 321 | translated C |
 | `libaom/av1/common/cfl.rs` | 16 | 0 | 279 | 272 | translated C |
 | `libaom/av1/common/convolve.rs` | 35 | 0 | 396 | 1,490 | translated C |
-| `libaom/av1/common/entropy.rs` | 5 | 5 | 13 | 780 | translated C |
-| `libaom/av1/common/entropymode.rs` | 7 | 7 | 0 | 491 | translated C |
-| `libaom/av1/common/entropymv.rs` | 1 | 1 | 4 | 2 | translated C |
+| `libaom/av1/common/entropymode.rs` | 3 | 0 | 171 | 61 | translated C |
 | `libaom/av1/common/filter.rs` | 4 | 4 | 9 | 17 | translated C |
 | `libaom/av1/common/frame_buffers.rs` | 5 | 0 | 25 | 94 | translated C |
 | `libaom/av1/common/idct.rs` | 4 | 0 | 46 | 116 | translated C |
@@ -2503,7 +2508,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/thread_common.rs` | 37 | 0 | 443 | 1,051 | translated C |
 | `libaom/av1/common/tile_common.rs` | 10 | 10 | 6 | 216 | translated C |
 | `libaom/av1/common/timing.rs` | 3 | 3 | 9 | 15 | translated C |
-| `libaom/av1/common/txb_common.rs` | 12 | 12 | 29 | 496 | translated C |
+| `libaom/av1/common/txb_common.rs` | 5 | 0 | 175 | 39 | translated C |
 | `libaom/av1/common/warped_motion.rs` | 8 | 0 | 455 | 265 | translated C |
 | `libaom/av1/decoder/decodeframe.rs` | 135 | 135 | 12 | 7,379 | translated C |
 | `libaom/av1/decoder/decodemv.rs` | 45 | 45 | 25 | 2,006 | translated C |
@@ -2535,7 +2540,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/encoder.rs` | 142 | 0 | 2,819 | 4,816 | translated C |
 | `libaom/av1/encoder/encoder_alloc.rs` | 9 | 0 | 8 | 289 | translated C |
 | `libaom/av1/encoder/encoder_utils.rs` | 30 | 30 | 9 | 1,579 | translated C |
-| `libaom/av1/encoder/encodetxb.rs` | 13 | 0 | 564 | 695 | translated C |
+| `libaom/av1/encoder/encodetxb.rs` | 12 | 0 | 565 | 694 | translated C |
 | `libaom/av1/encoder/ethread.rs` | 69 | 0 | 686 | 2,489 | translated C |
 | `libaom/av1/encoder/extend.rs` | 2 | 0 | 30 | 193 | translated C |
 | `libaom/av1/encoder/firstpass.rs` | 27 | 0 | 430 | 1,213 | translated C |
@@ -2739,6 +2744,8 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/arg_defs.rs` | 0 | yes |
 | `libaom/av1/common/common.rs` | 5 | yes |
 | `libaom/av1/common/common_data.rs` | 0 | yes |
+| `libaom/av1/common/entropy.rs` | 166 | yes |
+| `libaom/av1/common/entropymv.rs` | 4 | yes |
 | `libaom/av1/decoder/types.rs` | 0 | yes |
 | `libaom/av1/encoder/types.rs` | 9 | yes |
 | `libaom/common/args_helper.rs` | 353 | yes |

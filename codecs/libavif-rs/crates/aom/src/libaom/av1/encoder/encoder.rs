@@ -9077,7 +9077,7 @@ unsafe fn encode_with_recode_loop(
         if loop_count == 0 {
             av1_setup_frame(cpi);
         } else if get_primary_ref_frame_buf(cm).is_null() {
-            av1_default_coef_probs(cm);
+            av1_default_coef_probs(&mut *(*cm).fc, (*cm).quant_params.base_qindex);
             av1_setup_frame_contexts(cm);
         }
         if (*q_cfg).aq_mode as i32 == VARIANCE_AQ as i32 {
@@ -9851,7 +9851,7 @@ unsafe fn encode_frame_to_data_rate(
     }
     if (*cm).features.refresh_frame_context as i32 == REFRESH_FRAME_CONTEXT_BACKWARD as i32 {
         *(*cm).fc = (*(*cpi).tile_data.offset(largest_tile_id as isize)).tctx;
-        av1_reset_cdf_symbol_counters((*cm).fc);
+        av1_reset_cdf_symbol_counters(&mut *(*cm).fc);
     }
     if (*cm).tiles.large_scale == 0 {
         (*(*cm).cur_frame).frame_context = *(*cm).fc;

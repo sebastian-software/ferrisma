@@ -886,12 +886,10 @@ pub(crate) fn eob_pos_token(eob: i32) -> (i32, i32) {
     core_impl::eob_pos_token(eob)
 }
 
-// SAFETY: `tx_size` is a valid `TX_SIZE` (`0..19`) and `av1_nz_map_ctx_offset[tx_size]`
-// points to a static lookup table covering at least `get_txb_wide(tx_size) * get_txb_high(tx_size)`
-// entries.
+/// Returns the first `len` entries of `av1_nz_map_ctx_offset[tx_size]`.
 #[inline]
-pub(crate) unsafe fn nz_map_ctx_offset_slice(tx_size: TX_SIZE, len: usize) -> &'static [i8] {
-    core::slice::from_raw_parts(av1_nz_map_ctx_offset[tx_size as usize], len)
+pub(crate) fn nz_map_ctx_offset_slice(tx_size: TX_SIZE, len: usize) -> &'static [i8] {
+    &av1_nz_map_ctx_offset[tx_size as usize][..len]
 }
 
 // SAFETY: caller guarantees `cpi` points to a valid `AV1_COMP` with valid `common`,
@@ -1796,9 +1794,7 @@ mod tests {
         };
 
         let scan: [i16; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15];
-        // SAFETY: `av1_nz_map_ctx_offset[TX_4X4]` points to a static 16-entry 4x4 table.
-        let nz_offset =
-            unsafe { core::slice::from_raw_parts(av1_nz_map_ctx_offset[TX_4X4 as usize], 16) };
+        let nz_offset = &av1_nz_map_ctx_offset[TX_4X4 as usize][..16];
 
         // Test eob == 1: single EOB coefficient at scan index 0 always gets context 0.
         let mut ctx_eob1 = [MaybeUninit::<i8>::uninit(); 16];
