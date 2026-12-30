@@ -105,7 +105,7 @@ fn damaged_streams() {
             let settings = Settings {
                 // A broken size can be 65536x65536.
                 frame_size_limit: 1 << 20,
-                ..Settings::random(random).for_damaged_streams()
+                ..Settings::random(random)
             };
             let count = compare(&packets, &settings, Some(random));
             pictures.set(pictures.get() + count.pictures);
@@ -189,7 +189,6 @@ fn files_of_the_original_tests() {
         let threads = if file.name.contains("_mt-") { 4 } else { 1 };
         let settings = Settings {
             threads,
-            frame_delay: threads,
             frame_size_limit: 4096 * 4096,
             ..Settings::default()
         };
@@ -209,9 +208,6 @@ fn files_of_the_original_tests_with_random_settings() {
         }
         let mut settings = Settings::random(random);
         settings.frame_size_limit = 4096 * 4096;
-        if is_damaged(file) {
-            settings = settings.for_damaged_streams();
-        }
         let count = compare(&packets, &settings, Some(random));
         if cfg!(dav1d_assembly) {
             return count;
@@ -219,7 +215,7 @@ fn files_of_the_original_tests_with_random_settings() {
         damage(random, &mut packets);
         packets.retain(|packet| !packet.is_empty());
         settings.frame_size_limit = 1 << 20;
-        compare(&packets, &settings.for_damaged_streams(), Some(random));
+        compare(&packets, &settings, Some(random));
         count
     });
     assert!(pictures > 3000, "only {pictures} pictures");

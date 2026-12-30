@@ -18,7 +18,7 @@ use crate::types::*;
 /// The version of the original
 pub const VERSION: &str = "1.5.4";
 
-/// The most threads and frames at once
+/// The most worker threads at once
 pub const MAX_THREADS: u32 = DAV1D_MAX_THREADS as u32;
 
 /// Gets each message of a decoder, from any of its threads. A message ends with a line feed.
@@ -117,12 +117,6 @@ pub enum FrameTypes {
 pub struct Settings {
     /// Up to [`MAX_THREADS`]. 0 is one for each processor.
     pub threads: u32,
-    /// The most frames that are decoded at the same time, up to [`MAX_THREADS`]. With 1, the
-    /// decoder returns each picture right after its data. 0 depends on the number of threads.
-    ///
-    /// With more than one, a damaged stream can block the decoder forever. The original has the
-    /// same problem.
-    pub max_frame_delay: u32,
     /// Whether the pictures get their film grain.
     pub apply_grain: bool,
     /// Up to 31. Others than 0 are for scalable streams.
@@ -147,7 +141,6 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             threads: 0,
-            max_frame_delay: 0,
             apply_grain: true,
             operating_point: 0,
             all_layers: true,
@@ -203,10 +196,7 @@ impl Decoder {
     /// Starts the threads.
     pub fn open(settings: Settings) -> Result<Self, Error> {
         let limit = MAX_THREADS;
-        if settings.threads > limit
-            || settings.max_frame_delay > limit
-            || settings.operating_point > 31
-        {
+        if settings.threads > limit || settings.operating_point > 31 {
             return Err(Error::Invalid);
         }
         // SAFETY: the settings are valid.
@@ -241,28 +231,21 @@ impl Decoder {
     }
 
     /// The next picture, or `None` if the decoder needs more data.
-    ///
-    /// With more than one frame at a time, the decoder can still work on pictures then. Use
-    /// [`drain`](Self::drain) at the end of the stream.
     pub fn picture(&mut self) -> Result<Option<Picture>, Error> {
-        self.next_picture(false)
-    }
-
-    fn next_picture(&mut self, drain: bool) -> Result<Option<Picture>, Error> {
         // SAFETY: zeros are a picture without data.
         let mut picture = unsafe { mem::zeroed() };
         // SAFETY: the context is open, and the picture is empty.
-        match unsafe { context::get_picture(self.0.as_ptr(), &mut picture, drain) } {
+        match unsafe { context::get_picture(self.0.as_ptr(), &mut picture) } {
             0 => Ok(Some(Picture(picture))),
             context::AGAIN => Ok(None),
             error => Err(Error::from_code(error)),
         }
     }
 
-    /// The next picture after the end of the data, or `None` if there are no more. This waits for
-    /// the frames that the decoder still works on.
+    /// Alias for [`picture`](Self::picture) to drain any remaining buffered pictures at the end of
+    /// a stream.
     pub fn drain(&mut self) -> Result<Option<Picture>, Error> {
-        self.next_picture(true)
+        self.picture()
     }
 
     /// Forgets the stream, for example before a jump to another position. The next data must have

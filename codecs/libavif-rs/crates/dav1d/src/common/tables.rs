@@ -754,48 +754,6 @@ pub static dav1d_filter_2d: [[u8; 4]; 4] = [
     ],
     [0, 0, 0, FILTER_2D_BILINEAR as i32 as u8],
 ];
-pub static dav1d_filter_dir: [[u8; 2]; 10] = [
-    [
-        DAV1D_FILTER_8TAP_REGULAR as i32 as u8,
-        DAV1D_FILTER_8TAP_REGULAR as i32 as u8,
-    ],
-    [
-        DAV1D_FILTER_8TAP_SMOOTH as i32 as u8,
-        DAV1D_FILTER_8TAP_REGULAR as i32 as u8,
-    ],
-    [
-        DAV1D_FILTER_8TAP_SHARP as i32 as u8,
-        DAV1D_FILTER_8TAP_REGULAR as i32 as u8,
-    ],
-    [
-        DAV1D_FILTER_8TAP_REGULAR as i32 as u8,
-        DAV1D_FILTER_8TAP_SHARP as i32 as u8,
-    ],
-    [
-        DAV1D_FILTER_8TAP_SMOOTH as i32 as u8,
-        DAV1D_FILTER_8TAP_SHARP as i32 as u8,
-    ],
-    [
-        DAV1D_FILTER_8TAP_SHARP as i32 as u8,
-        DAV1D_FILTER_8TAP_SHARP as i32 as u8,
-    ],
-    [
-        DAV1D_FILTER_8TAP_REGULAR as i32 as u8,
-        DAV1D_FILTER_8TAP_SMOOTH as i32 as u8,
-    ],
-    [
-        DAV1D_FILTER_8TAP_SMOOTH as i32 as u8,
-        DAV1D_FILTER_8TAP_SMOOTH as i32 as u8,
-    ],
-    [
-        DAV1D_FILTER_8TAP_SHARP as i32 as u8,
-        DAV1D_FILTER_8TAP_SMOOTH as i32 as u8,
-    ],
-    [
-        DAV1D_FILTER_BILINEAR as i32 as u8,
-        DAV1D_FILTER_BILINEAR as i32 as u8,
-    ],
-];
 pub static dav1d_filter_mode_to_y_mode: [u8; 5] = [
     DC_PRED as i32 as u8,
     VERT_PRED as i32 as u8,

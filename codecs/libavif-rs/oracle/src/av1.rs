@@ -18,7 +18,6 @@ pub const AGAIN: c_int = -libc::EAGAIN;
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
     pub threads: c_int,
-    pub frame_delay: c_int,
     pub apply_grain: bool,
     pub operating_point: c_int,
     pub all_layers: bool,
@@ -34,7 +33,6 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             threads: 1,
-            frame_delay: 0,
             apply_grain: true,
             operating_point: 0,
             all_layers: true,
@@ -54,7 +52,6 @@ impl Settings {
         let layers = random.once_in(4);
         Self {
             threads,
-            frame_delay: random.pick(&[0, 0, 1, 2, threads]),
             apply_grain: !random.once_in(6),
             operating_point: if layers { random.below(4) as c_int } else { 0 },
             all_layers: !layers || random.once_in(3),
@@ -71,15 +68,6 @@ impl Settings {
             } else {
                 0
             },
-        }
-    }
-
-    /// Several frames at once can wait for each other forever after an error, in the original
-    /// and in the port. libavif only has one frame at a time.
-    pub fn for_damaged_streams(self) -> Self {
-        Self {
-            frame_delay: 1,
-            ..self
         }
     }
 }
@@ -199,7 +187,6 @@ mod original {
     #[repr(C)]
     struct OracleSettings {
         threads: c_int,
-        frame_delay: c_int,
         apply_grain: c_int,
         operating_point: c_int,
         all_layers: c_int,
@@ -305,7 +292,6 @@ mod original {
             let log = NonNull::from(Box::leak(Box::<Log>::default()));
             let settings = OracleSettings {
                 threads: settings.threads,
-                frame_delay: settings.frame_delay,
                 apply_grain: settings.apply_grain.into(),
                 operating_point: settings.operating_point,
                 all_layers: settings.all_layers.into(),
@@ -410,7 +396,6 @@ mod original {
 }
 
 mod port {
-    use std::mem::replace;
     use std::sync::Arc;
 
     use ::dav1d::{parse_sequence_header, Error, FrameTypes, InloopFilters};
@@ -446,9 +431,6 @@ mod port {
 
     pub struct Decoder {
         decoder: ::dav1d::Decoder,
-        /// Whether the original waits for its threads next, as there was no data since the last
-        /// picture. The port only does that if the caller wants it.
-        drain: bool,
         log: Arc<Log>,
     }
 
@@ -458,7 +440,6 @@ mod port {
             let logger = Arc::clone(&log);
             let settings = ::dav1d::Settings {
                 threads: from.threads as u32,
-                max_frame_delay: from.frame_delay as u32,
                 apply_grain: from.apply_grain,
                 operating_point: from.operating_point as u8,
                 all_layers: from.all_layers,
@@ -479,15 +460,10 @@ mod port {
                 logger: Some(Box::new(move |message| logger.write(message.into()))),
             };
             let decoder = ::dav1d::Decoder::open(settings).map_err(code)?;
-            Ok(Self {
-                decoder,
-                drain: false,
-                log,
-            })
+            Ok(Self { decoder, log })
         }
 
         fn send(&mut self, data: &[u8], timestamp: i64) -> Result<(), c_int> {
-            self.drain &= data.is_empty();
             match self.decoder.send(data, timestamp) {
                 Ok(true) => Ok(()),
                 Ok(false) => Err(AGAIN),
@@ -496,11 +472,7 @@ mod port {
         }
 
         fn picture(&mut self) -> Result<Picture, c_int> {
-            let picture = match replace(&mut self.drain, true) {
-                true => self.decoder.drain(),
-                false => self.decoder.picture(),
-            };
-            let picture = picture.map_err(code)?.ok_or(AGAIN)?;
+            let picture = self.decoder.picture().map_err(code)?.ok_or(AGAIN)?;
             let t35 = picture.itut_t35().map(|t35| {
                 let country = [t35.country_code, t35.country_code_extension];
                 (country, t35.payload.to_vec())
@@ -524,7 +496,6 @@ mod port {
         }
 
         fn flush(&mut self) {
-            self.drain = false;
             self.decoder.flush();
         }
 
@@ -558,22 +529,10 @@ pub struct Count {
     pub messages: u32,
 }
 
-/// Makes all errors of broken frames the same, if `any_error` is set.
-fn simplify<T>(result: Result<T, c_int>, any_error: bool) -> Result<T, c_int> {
-    result.map_err(|error| match error {
-        AGAIN => AGAIN,
-        _ if any_error => -libc::EINVAL,
-        error => error,
-    })
-}
-
 /// Decodes a stream with both step by step. Everything must be the same.
 pub struct Pair {
     original: original::Decoder,
     port: port::Decoder,
-    /// With frame threads, the error of a broken frame depends on the thread that finds it, in
-    /// the original too.
-    any_error: bool,
     pub count: Count,
 }
 
@@ -587,7 +546,6 @@ impl Pair {
         Some(Self {
             original: original.ok()?,
             port: port.ok()?,
-            any_error: settings.threads > 1 && settings.frame_delay != 1,
             count: Count::default(),
         })
     }
@@ -619,18 +577,17 @@ impl Pair {
     }
 
     fn send(&mut self, data: &[u8], timestamp: i64) -> Result<(), c_int> {
-        let any_error = self.any_error;
         let result = self.both(
             "send",
-            |decoder| simplify(decoder.send(data, timestamp), any_error),
-            |decoder| simplify(decoder.send(data, timestamp), any_error),
+            |decoder| decoder.send(data, timestamp),
+            |decoder| decoder.send(data, timestamp),
         );
         self.check(result)
     }
 
     fn picture(&mut self) -> Result<(), c_int> {
-        let original = simplify(self.original.picture(), self.any_error);
-        let port = simplify(self.port.picture(), self.any_error);
+        let original = self.original.picture();
+        let port = self.port.picture();
         if let (Ok(original), Ok(port)) = (&original, &port) {
             // The samples would fill the terminal.
             let head = |picture: &Picture| Picture {

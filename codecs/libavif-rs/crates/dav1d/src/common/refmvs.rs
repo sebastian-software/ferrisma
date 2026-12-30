@@ -1201,7 +1201,6 @@ pub unsafe extern "C" fn dav1d_refmvs_tile_sbrow_init(
     tile_row_end4: i32,
     sby: i32,
     mut tile_row_idx: i32,
-    pass: i32,
 ) {
     if (*rf).n_tile_threads == 1 {
         tile_row_idx = 0;
@@ -1210,13 +1209,8 @@ pub unsafe extern "C" fn dav1d_refmvs_tile_sbrow_init(
         .offset((16 as isize * (*rf).rp_stride * tile_row_idx as isize) as isize)
         as *mut refmvs_temporal_block;
     let r_stride: isize = (*rf).rp_stride * 2 as isize;
-    let pass_off: isize = (if (*rf).n_frame_threads > 1 && pass == 2 {
-        35 * 2 * (*rf).n_blocks
-    } else {
-        0
-    }) as isize;
     let mut r: *mut refmvs_block = &raw mut *((*rf).r)
-        .offset((35 as isize * r_stride * tile_row_idx as isize + pass_off) as isize)
+        .offset((35 as isize * r_stride * tile_row_idx as isize) as isize)
         as *mut refmvs_block;
     let sbsz: i32 = (*rf).sbsz;
     let off: i32 = sbsz * sby & 16;
@@ -1469,7 +1463,6 @@ pub unsafe extern "C" fn dav1d_refmvs_init_frame(
     ref_ref_poc: *const [u8; 7],
     rp_ref: *const *mut refmvs_temporal_block,
     n_tile_threads: i32,
-    n_frame_threads: i32,
 ) -> i32 {
     let rp_stride: i32 = ((*frm_hdr).width[0] + 127 & !(127)) >> 3;
     let n_tile_rows: i32 = if n_tile_threads > 1 {
@@ -1487,13 +1480,11 @@ pub unsafe extern "C" fn dav1d_refmvs_init_frame(
     (*rf).rp = rp;
     (*rf).rp_stride = rp_stride as isize;
     (*rf).n_tile_threads = n_tile_threads;
-    (*rf).n_frame_threads = n_frame_threads;
     if n_blocks != (*rf).n_blocks {
         let r_sz: usize = (::core::mem::size_of::<refmvs_block>() as usize)
             .wrapping_mul(35 as usize)
             .wrapping_mul(2 as usize)
-            .wrapping_mul(n_blocks as usize)
-            .wrapping_mul((1 + (n_frame_threads > 1) as i32) as usize);
+            .wrapping_mul(n_blocks as usize);
         let rp_proj_sz: usize = (::core::mem::size_of::<refmvs_temporal_block>() as usize)
             .wrapping_mul(16 as usize)
             .wrapping_mul(n_blocks as usize);

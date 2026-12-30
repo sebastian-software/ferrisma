@@ -24,9 +24,9 @@ pub const DAV1D_FUZZ_MAX_SIZE: u32 = 4096 * 4096;
 /// The two fuzzers of the original
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
-    /// `dav1d_fuzzer`, with one thread and one frame at a time
+    /// `dav1d_fuzzer`, with one thread
     SingleThread,
-    /// `dav1d_fuzzer_mt`, with four threads and four frames at a time
+    /// `dav1d_fuzzer_mt`, with four intra-frame worker threads
     MultiThread,
 }
 
@@ -60,7 +60,6 @@ pub fn run_case(data: &[u8], mode: Mode) -> RunStats {
     };
     let settings = Settings {
         threads: mode.threads(),
-        max_frame_delay: mode.threads(),
         frame_size_limit: DAV1D_FUZZ_MAX_SIZE,
         ..Settings::default()
     };

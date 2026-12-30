@@ -24,8 +24,6 @@ fn decode(packets: &[Vec<u8>], threads: u32) -> (Vec<Vec<u8>>, Vec<Error>) {
     let mut errors = Vec::new();
     let settings = Settings {
         threads,
-        // With more frames, dav1d can wait forever after an error, as the original.
-        max_frame_delay: 1,
         ..Settings::default()
     };
     let mut decoder = match Decoder::open(settings) {
@@ -106,17 +104,16 @@ fn faults_are_errors() {
     assert_often("streams without an effect", &survived, 50);
 }
 
-/// Each call fails once. This has several frames, unlike the decoding above.
+/// Each call fails once.
 #[test]
 fn a_decoder_opens_completely_or_not_at_all() {
     let _faults = faults();
-    for (threads, max_frame_delay) in [(1, 1), (2, 1), (2, 2), (5, 3)] {
+    for threads in [1, 2, 4, 5] {
         let mut failures = 0;
         loop {
             fail_after(failures, u64::MAX);
             let settings = Settings {
                 threads,
-                max_frame_delay,
                 ..Settings::default()
             };
             let result = Decoder::open(settings);
@@ -130,8 +127,8 @@ fn a_decoder_opens_completely_or_not_at_all() {
         // The context, two arrays, and for each of the 7 pools its memory and lock
         let minimum = match threads {
             1 => 17,
-            // Three locks for all, for each frame, and for each thread with itself
-            _ => 17 + 3 * (1 + max_frame_delay + threads),
+            // Three locks for all, for the frame context, and for each thread with itself
+            _ => 17 + 3 * (2 + threads),
         };
         assert!(failures >= minimum.into(), "{failures} of {minimum}");
     }

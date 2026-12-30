@@ -47,8 +47,6 @@ use crate::common::tables::dav1d_default_wm_params;
 use crate::platform::{malloc, realloc};
 use crate::types::*;
 use libc::{memcmp, memcpy, memset};
-
-use crate::platform::{pthread_cond_wait, pthread_mutex_lock, pthread_mutex_unlock};
 #[inline]
 unsafe extern "C" fn clz(mask: u32) -> i32 {
     return mask.leading_zeros() as i32;
@@ -2770,172 +2768,36 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                                                 {
                                                                     current_block = 22;
                                                                 } else {
-                                                                    if (*c).n_fc == 1 as u32 {
-                                                                        dav1d_thread_picture_ref(
-                                                                            &raw mut (*c).out,
-                                                                            &raw mut (*((*c).refs)
-                                                                                .as_mut_ptr()
-                                                                                .offset((*(*c).frame_hdr).existing_frame_idx as isize))
-                                                                                .p,
-                                                                        );
-                                                                        dav1d_picture_copy_props(
-                                                                            &raw mut (*c).out.p,
-                                                                            Metadata::of_stream(c),
-                                                                            (*in_0).timestamp,
-                                                                        );
-                                                                        dav1d_ref_dec(
-                                                                            &raw mut (*c)
-                                                                                .itut_t35_ref,
-                                                                        );
-                                                                        (*c).itut_t35 =
-                                                                            0 as *mut Dav1dITUTT35;
-                                                                        (*c).n_itut_t35 = 0;
-                                                                        (*c).event_flags = ::core::mem::transmute::<
-                                                                            u32,
-                                                                            Dav1dEventFlags,
-                                                                        >(
-                                                                            (*c).event_flags as u32
-                                                                                | dav1d_picture_get_event_flags(
-                                                                                    &raw mut (*((*c).refs)
-                                                                                        .as_mut_ptr()
-                                                                                        .offset((*(*c).frame_hdr).existing_frame_idx as isize))
-                                                                                        .p,
-                                                                                ) as u32,
-                                                                        );
-                                                                    } else {
-                                                                        pthread_mutex_lock(
-                                                                            &raw mut (*c)
-                                                                                .task_thread
-                                                                                .lock,
-                                                                        );
-                                                                        let fresh1 =
-                                                                            (*c).frame_thread.next;
-                                                                        (*c).frame_thread.next =
-                                                                            ((*c)
-                                                                                .frame_thread
-                                                                                .next)
-                                                                                .wrapping_add(1);
-                                                                        let next: u32 = fresh1;
-                                                                        if (*c).frame_thread.next
-                                                                            == (*c).n_fc
-                                                                        {
-                                                                            (*c).frame_thread
-                                                                                .next = 0 as u32;
-                                                                        }
-                                                                        let f: *mut Dav1dFrameContext = &raw mut *((*c).fc)
-                                                                            .offset(next as isize) as *mut Dav1dFrameContext;
-                                                                        while (*f).n_tile_data > 0 {
-                                                                            pthread_cond_wait(
-                                                                                &raw mut (*f)
-                                                                                    .task_thread
-                                                                                    .cond,
-                                                                                &raw mut (*(*f)
-                                                                                    .task_thread
-                                                                                    .ttd)
-                                                                                    .lock,
-                                                                            );
-                                                                        }
-                                                                        let out_delayed: *mut Dav1dThreadPicture = &raw mut *((*c)
-                                                                            .frame_thread
-                                                                            .out_delayed)
-                                                                            .offset(next as isize) as *mut Dav1dThreadPicture;
-                                                                        if !((*out_delayed).p.data[0])
-                                                                            .is_null()
-                                                                            || crate::platform::atomic_load_seqcst(
-                                                                                &raw mut (*f).task_thread.error as *mut atomic_int,
-                                                                            ) != 0
-                                                                        {
-                                                                            let mut first: u32 = crate::platform::atomic_load_seqcst(
-                                                                                &raw mut (*c).task_thread.first,
-                                                                            );
-                                                                            if first.wrapping_add(1 as u32) < (*c).n_fc {
-                                                                                crate::platform::atomic_xadd_seqcst(
-                                                                                    &raw mut (*c).task_thread.first,
-                                                                                    1 as u32,
-                                                                                );
-                                                                            } else {
-                                                                                crate::platform::atomic_store_seqcst(
-                                                                                    &raw mut (*c).task_thread.first,
-                                                                                    0 as u32,
-                                                                                );
-                                                                            }
-                                                                            let fresh2 = crate::platform::atomic_cxchg_seqcst_seqcst(
-                                                                                &raw mut (*c).task_thread.reset_task_cur,
-                                                                                *&raw mut first,
-                                                                                (2147483647 as u32)
-                                                                                    .wrapping_mul(2 as u32)
-                                                                                    .wrapping_add(1 as u32),
-                                                                            );
-                                                                            *&raw mut first = fresh2.0;
-                                                                            fresh2.1;
-                                                                            if (*c).task_thread.cur != 0
-                                                                                && (*c).task_thread.cur < (*c).n_fc
-                                                                            {
-                                                                                (*c).task_thread.cur = ((*c).task_thread.cur)
-                                                                                    .wrapping_sub(1);
-                                                                            }
-                                                                        }
-                                                                        let error: i32 =
-                                                                            (*f).task_thread.retval;
-                                                                        if error != 0 {
-                                                                            (*c).cached_error =
-                                                                                error;
-                                                                            (*f).task_thread
-                                                                                .retval = 0;
-                                                                            (*c).cached_error_timestamp = (*out_delayed).p.timestamp;
-                                                                            dav1d_thread_picture_unref(out_delayed);
-                                                                        } else if !((*out_delayed)
-                                                                            .p
-                                                                            .data[0])
-                                                                            .is_null()
-                                                                        {
-                                                                            let progress: u32 = crate::platform::atomic_load_relaxed(
-                                                                                &raw mut *((*out_delayed).progress)
-                                                                                    .offset(1) as *mut atomic_uint,
-                                                                            );
-                                                                            if ((*out_delayed).visible != 0
-                                                                                || (*c).output_invisible_frames != 0)
-                                                                                && progress != FRAME_ERROR
-                                                                            {
-                                                                                dav1d_thread_picture_ref(&raw mut (*c).out, out_delayed);
-                                                                                (*c).event_flags = ::core::mem::transmute::<
-                                                                                    u32,
-                                                                                    Dav1dEventFlags,
-                                                                                >(
-                                                                                    (*c).event_flags as u32
-                                                                                        | dav1d_picture_get_event_flags(out_delayed)
-                                                                                            as u32,
-                                                                                );
-                                                                            }
-                                                                            dav1d_thread_picture_unref(out_delayed);
-                                                                        }
-                                                                        dav1d_thread_picture_ref(
-                                                                            out_delayed,
-                                                                            &raw mut (*((*c).refs)
-                                                                                .as_mut_ptr()
-                                                                                .offset((*(*c).frame_hdr).existing_frame_idx as isize))
-                                                                                .p,
-                                                                        );
-                                                                        (*out_delayed).visible = 1;
-                                                                        dav1d_picture_copy_props(
-                                                                            &raw mut (*out_delayed)
-                                                                                .p,
-                                                                            Metadata::of_stream(c),
-                                                                            (*in_0).timestamp,
-                                                                        );
-                                                                        dav1d_ref_dec(
-                                                                            &raw mut (*c)
-                                                                                .itut_t35_ref,
-                                                                        );
-                                                                        (*c).itut_t35 =
-                                                                            0 as *mut Dav1dITUTT35;
-                                                                        (*c).n_itut_t35 = 0;
-                                                                        pthread_mutex_unlock(
-                                                                            &raw mut (*c)
-                                                                                .task_thread
-                                                                                .lock,
-                                                                        );
-                                                                    }
+                                                                    dav1d_thread_picture_ref(
+                                                                        &raw mut (*c).out,
+                                                                        &raw mut (*((*c).refs)
+                                                                            .as_mut_ptr()
+                                                                            .offset((*(*c).frame_hdr).existing_frame_idx as isize))
+                                                                            .p,
+                                                                    );
+                                                                    dav1d_picture_copy_props(
+                                                                        &raw mut (*c).out.p,
+                                                                        Metadata::of_stream(c),
+                                                                        (*in_0).timestamp,
+                                                                    );
+                                                                    dav1d_ref_dec(
+                                                                        &raw mut (*c).itut_t35_ref,
+                                                                    );
+                                                                    (*c).itut_t35 =
+                                                                        0 as *mut Dav1dITUTT35;
+                                                                    (*c).n_itut_t35 = 0;
+                                                                    (*c).event_flags = ::core::mem::transmute::<
+                                                                        u32,
+                                                                        Dav1dEventFlags,
+                                                                    >(
+                                                                        (*c).event_flags as u32
+                                                                            | dav1d_picture_get_event_flags(
+                                                                                &raw mut (*((*c).refs)
+                                                                                    .as_mut_ptr()
+                                                                                    .offset((*(*c).frame_hdr).existing_frame_idx as isize))
+                                                                                    .p,
+                                                                            ) as u32,
+                                                                    );
                                                                     if (*(*c)
                                                                         .refs[(*(*c).frame_hdr).existing_frame_idx as usize]
                                                                         .p

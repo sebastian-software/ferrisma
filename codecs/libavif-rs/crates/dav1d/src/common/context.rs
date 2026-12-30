@@ -28,6 +28,7 @@
 // Ported from upstream/dav1d/src/lib.c.
 
 use core::ffi::c_void;
+use core::sync::atomic::Ordering;
 use core::{mem, ptr};
 use std::sync::Once;
 
@@ -38,14 +39,13 @@ use crate::b8::fg_apply_tmpl::dav1d_apply_grain_8bpc;
 use crate::common::cdf::dav1d_cdf_thread_unref;
 use crate::common::cpu::{dav1d_init_cpu, dav1d_num_logical_processors};
 use crate::common::data::{dav1d_data_ref, dav1d_data_unref};
-use crate::common::decode::dav1d_decode_frame_exit;
 use crate::common::intra_edge::dav1d_init_intra_edge_tree;
 use crate::common::mem::{dav1d_mem_pool_end, dav1d_mem_pool_new};
 use crate::common::obu::dav1d_parse_obus;
 use crate::common::pal::dav1d_pal_dsp_init;
 use crate::common::picture::{
-    dav1d_picture_alloc_copy, dav1d_picture_get_event_flags, dav1d_picture_move_ref,
-    dav1d_thread_picture_move_ref, dav1d_thread_picture_ref, dav1d_thread_picture_unref,
+    dav1d_picture_alloc_copy, dav1d_picture_move_ref, dav1d_thread_picture_move_ref,
+    dav1d_thread_picture_unref,
 };
 use crate::common::qm::dav1d_init_qm_tables;
 use crate::common::r#ref::dav1d_ref_dec;
@@ -54,11 +54,10 @@ use crate::common::thread_task::{dav1d_task_delayed_fg, dav1d_worker_task};
 use crate::common::wedge::dav1d_init_ii_wedge_masks;
 use crate::decoder::Settings;
 use crate::platform::{
-    alloc_aligned, atomic_cxchg_seqcst_seqcst, atomic_load_relaxed, atomic_load_seqcst,
-    atomic_store_seqcst, atomic_xadd_seqcst, free_aligned, glibc_extra_stack_size, malloc,
-    pthread_attr_destroy, pthread_attr_init, pthread_attr_setstacksize, pthread_cond_broadcast,
-    pthread_cond_destroy, pthread_cond_init, pthread_cond_wait, pthread_create, pthread_join,
-    pthread_mutex_destroy, pthread_mutex_init, pthread_mutex_lock, pthread_mutex_unlock,
+    alloc_aligned, atomic_store_seqcst, free_aligned, glibc_extra_stack_size, pthread_attr_destroy,
+    pthread_attr_init, pthread_attr_setstacksize, pthread_cond_broadcast, pthread_cond_destroy,
+    pthread_cond_init, pthread_cond_wait, pthread_create, pthread_join, pthread_mutex_destroy,
+    pthread_mutex_init, pthread_mutex_lock, pthread_mutex_unlock,
 };
 use crate::types::*;
 
@@ -75,20 +74,12 @@ unsafe fn init_tables() {
     dav1d_init_qm_tables();
 }
 
-/// The number of threads, and of frames at once
-unsafe fn thread_counts(c: *mut Dav1dContext, threads: u32, delay: u32) -> (u32, u32) {
-    let threads = match threads {
+/// The number of worker threads
+unsafe fn thread_count(c: *mut Dav1dContext, threads: u32) -> u32 {
+    match threads {
         0 => dav1d_num_logical_processors(c).clamp(1, DAV1D_MAX_THREADS) as u32,
         threads => threads,
-    };
-    let frames = match delay {
-        // The square root of the number of threads, rounded up
-        0 => (1..8)
-            .find(|frames| frames * frames >= threads)
-            .unwrap_or(8),
-        delay => delay.min(threads),
-    };
-    (threads, frames)
+    }
 }
 
 /// Memory with zeros for some values
@@ -172,10 +163,9 @@ unsafe fn init(
         *pool = dav1d_mem_pool_new().ok_or(OUT_OF_MEMORY)?;
     }
 
-    let (threads, frames) = thread_counts(c, settings.threads, settings.max_frame_delay);
+    let threads = thread_count(c, settings.threads);
     (*c).n_tc = threads;
-    (*c).n_fc = frames;
-    (*c).fc = alloc_zeroed(frames as usize, 32)?;
+    (*c).fc = alloc_zeroed(1, 32)?;
     (*c).tc = alloc_zeroed(threads as usize, 64)?;
     if threads > 1 {
         let shared = &raw mut (*c).task_thread;
@@ -189,38 +179,27 @@ unsafe fn init(
             pthread_mutex_destroy(&raw mut (*shared).lock);
             return Err(error);
         }
-        (*shared).cur = frames;
-        (*shared).reset_task_cur = u32::MAX;
+        (*shared).scan_exhausted = true;
+        (*shared).needs_rescan.store(false, Ordering::SeqCst);
         (*shared).inited = 1;
     }
-    if frames > 1 {
-        let size = frames as usize * size_of::<Dav1dThreadPicture>();
-        let delayed = malloc(size).cast::<Dav1dThreadPicture>();
-        if delayed.is_null() {
-            return Err(OUT_OF_MEMORY);
+    let f = (*c).fc;
+    if threads > 1 {
+        let sync = &raw mut (*f).task_thread;
+        init_lock(&raw mut (*sync).lock)?;
+        if let Err(error) = init_condition(&raw mut (*sync).cond) {
+            pthread_mutex_destroy(&raw mut (*sync).lock);
+            return Err(error);
         }
-        delayed.write_bytes(0, frames as usize);
-        (*c).frame_thread.out_delayed = delayed;
-    }
-    for index in 0..frames as usize {
-        let f = (*c).fc.add(index);
-        if threads > 1 {
-            let sync = &raw mut (*f).task_thread;
-            init_lock(&raw mut (*sync).lock)?;
-            if let Err(error) = init_condition(&raw mut (*sync).cond) {
-                pthread_mutex_destroy(&raw mut (*sync).lock);
-                return Err(error);
-            }
-            if let Err(error) = init_lock(&raw mut (*sync).pending_tasks.lock) {
-                pthread_cond_destroy(&raw mut (*sync).cond);
-                pthread_mutex_destroy(&raw mut (*sync).lock);
-                return Err(error);
-            }
+        if let Err(error) = init_lock(&raw mut (*sync).pending_tasks.lock) {
+            pthread_cond_destroy(&raw mut (*sync).cond);
+            pthread_mutex_destroy(&raw mut (*sync).lock);
+            return Err(error);
         }
-        (*f).c = c;
-        (*f).task_thread.ttd = &raw mut (*c).task_thread;
-        (*f).lf.last_sharpness = -1;
     }
+    (*f).c = c;
+    (*f).task_thread.ttd = &raw mut (*c).task_thread;
+    (*f).lf.last_sharpness = -1;
     for index in 0..threads as usize {
         let t = (*c).tc.add(index);
         (*t).f = (*c).fc;
@@ -317,67 +296,6 @@ unsafe fn output_picture_ready(c: *mut Dav1dContext, drain: bool) -> bool {
     false
 }
 
-/// Waits for the frames that the threads still decode, until one is a result.
-unsafe fn drain_picture(c: *mut Dav1dContext, out: *mut Dav1dPicture) -> i32 {
-    let shared = &raw mut (*c).task_thread;
-    let mut has_drained = false;
-    for _ in 0..(*c).n_fc {
-        let next = (*c).frame_thread.next;
-        let f = (*c).fc.add(next as usize);
-        pthread_mutex_lock(&raw mut (*shared).lock);
-        while (*f).n_tile_data > 0 {
-            pthread_cond_wait(
-                &raw mut (*f).task_thread.cond,
-                &raw mut (*(*f).task_thread.ttd).lock,
-            );
-        }
-        let delayed = (*c).frame_thread.out_delayed.add(next as usize);
-        if !(*delayed).p.data[0].is_null()
-            || atomic_load_seqcst(&raw mut (*f).task_thread.error) != 0
-        {
-            let first = atomic_load_seqcst(&raw mut (*shared).first);
-            if first + 1 < (*c).n_fc {
-                atomic_xadd_seqcst(&raw mut (*shared).first, 1);
-            } else {
-                atomic_store_seqcst(&raw mut (*shared).first, 0);
-            }
-            atomic_cxchg_seqcst_seqcst(&raw mut (*shared).reset_task_cur, first, u32::MAX);
-            if (*shared).cur != 0 && (*shared).cur < (*c).n_fc {
-                (*shared).cur -= 1;
-            }
-            has_drained = true;
-        } else if has_drained {
-            pthread_mutex_unlock(&raw mut (*shared).lock);
-            break;
-        }
-        (*c).frame_thread.next = (next + 1) % (*c).n_fc;
-        pthread_mutex_unlock(&raw mut (*shared).lock);
-        let error = mem::take(&mut (*f).task_thread.retval);
-        if error != 0 {
-            (*c).cached_error_timestamp = (*delayed).p.timestamp;
-            dav1d_thread_picture_unref(delayed);
-            return error;
-        }
-        if !(*delayed).p.data[0].is_null() {
-            let progress = atomic_load_relaxed((*delayed).progress.add(1));
-            if ((*delayed).visible != 0 || (*c).output_invisible_frames != 0)
-                && progress != FRAME_ERROR
-            {
-                dav1d_thread_picture_ref(&raw mut (*c).out, delayed);
-                (*c).event_flags |= dav1d_picture_get_event_flags(delayed);
-            }
-            dav1d_thread_picture_unref(delayed);
-            if output_picture_ready(c, false) {
-                return output_image(c, out);
-            }
-        }
-    }
-    if output_picture_ready(c, true) {
-        return output_image(c, out);
-    }
-    AGAIN
-}
-
 /// Decodes the data of the context until there is a picture.
 unsafe fn gen_picture(c: *mut Dav1dContext) -> i32 {
     let data = &raw mut (*c).in_0;
@@ -422,9 +340,8 @@ pub(crate) unsafe fn send(c: *mut Dav1dContext, mut data: Dav1dData) -> i32 {
     result
 }
 
-/// [`AGAIN`] without a picture. `out` must be empty. `drain` waits for the frames that the
-/// threads still decode. C does that if there was no data since the last time.
-pub(crate) unsafe fn get_picture(c: *mut Dav1dContext, out: *mut Dav1dPicture, drain: bool) -> i32 {
+/// [`AGAIN`] without a picture. `out` must be empty.
+pub(crate) unsafe fn get_picture(c: *mut Dav1dContext, out: *mut Dav1dPicture) -> i32 {
     let result = gen_picture(c);
     if result < 0 {
         return result;
@@ -433,11 +350,8 @@ pub(crate) unsafe fn get_picture(c: *mut Dav1dContext, out: *mut Dav1dPicture, d
     if error != 0 {
         return error;
     }
-    if output_picture_ready(c, (*c).n_fc == 1) {
+    if output_picture_ready(c, true) {
         return output_image(c, out);
-    }
-    if (*c).n_fc > 1 && drain {
-        return drain_picture(c, out);
     }
     AGAIN
 }
@@ -489,28 +403,11 @@ pub(crate) unsafe fn flush(c: *mut Dav1dContext) {
     dav1d_ref_dec(&raw mut (*c).content_light_ref);
     dav1d_ref_dec(&raw mut (*c).itut_t35_ref);
     (*c).cached_error_timestamp = NO_TIMESTAMP;
-    if (*c).n_fc == 1 && (*c).n_tc == 1 {
+    if (*c).n_tc == 1 {
         return;
     }
     atomic_store_seqcst((*c).flush, 1);
-    if (*c).n_tc > 1 {
-        stop_tasks(c);
-    }
-    if (*c).n_fc > 1 {
-        for offset in 0..(*c).n_fc {
-            let index = (((*c).frame_thread.next + offset) % (*c).n_fc) as usize;
-            let f = (*c).fc.add(index);
-            dav1d_decode_frame_exit(f, -1);
-            (*f).n_tile_data = 0;
-            (*f).task_thread.retval = 0;
-            (*f).task_thread.error = 0;
-            let delayed = (*c).frame_thread.out_delayed.add(index);
-            if !(*delayed).p.frame_hdr.is_null() {
-                dav1d_thread_picture_unref(delayed);
-            }
-        }
-        (*c).frame_thread.next = 0;
-    }
+    stop_tasks(c);
     atomic_store_seqcst((*c).flush, 0);
 }
 
@@ -524,18 +421,15 @@ unsafe fn stop_tasks(c: *mut Dav1dContext) {
             pthread_cond_wait(&raw mut (*t).task_thread.td.cond, &raw mut (*shared).lock);
         }
     }
-    for index in 0..(*c).n_fc as usize {
-        let tasks = &raw mut (*(*c).fc.add(index)).task_thread;
-        (*tasks).task_head = ptr::null_mut();
-        (*tasks).task_tail = ptr::null_mut();
-        (*tasks).task_cur_prev = ptr::null_mut();
-        (*tasks).pending_tasks.head = ptr::null_mut();
-        (*tasks).pending_tasks.tail = ptr::null_mut();
-        (*tasks).pending_tasks.merge = 0;
-    }
-    (*shared).first = 0;
-    (*shared).cur = (*c).n_fc;
-    atomic_store_seqcst(&raw mut (*shared).reset_task_cur, u32::MAX);
+    let tasks = &raw mut (*(*c).fc).task_thread;
+    (*tasks).task_head = ptr::null_mut();
+    (*tasks).task_tail = ptr::null_mut();
+    (*tasks).task_cur_prev = ptr::null_mut();
+    (*tasks).pending_tasks.head = ptr::null_mut();
+    (*tasks).pending_tasks.tail = ptr::null_mut();
+    (*tasks).pending_tasks.merge = 0;
+    (*shared).scan_exhausted = true;
+    (*shared).needs_rescan.store(false, Ordering::SeqCst);
     atomic_store_seqcst(&raw mut (*shared).cond_signaled, 0);
     pthread_mutex_unlock(&raw mut (*shared).lock);
 }
@@ -570,19 +464,8 @@ unsafe fn free_context(c: *mut Dav1dContext) {
         free_aligned((*c).tc.cast());
     }
     if !(*c).fc.is_null() {
-        for index in 0..(*c).n_fc as usize {
-            free_frame(c, (*c).fc.add(index));
-        }
+        free_frame(c, (*c).fc);
         free_aligned((*c).fc.cast());
-    }
-    let delayed = (*c).frame_thread.out_delayed;
-    if !delayed.is_null() {
-        for index in 0..(*c).n_fc as usize {
-            if !(*delayed.add(index)).p.frame_hdr.is_null() {
-                dav1d_thread_picture_unref(delayed.add(index));
-            }
-        }
-        free(delayed.cast());
     }
     for index in 0..(*c).n_tile_data as usize {
         dav1d_data_unref(&raw mut (*(*c).tile.add(index)).data);
@@ -630,15 +513,6 @@ unsafe fn join_threads(c: *mut Dav1dContext) {
 
 /// Frees the buffers of a frame.
 unsafe fn free_frame(c: *const Dav1dContext, f: *mut Dav1dFrameContext) {
-    if (*c).n_fc > 1 {
-        free((*f).tile_thread.lowest_pixel_mem.cast());
-        free((*f).frame_thread.b.cast());
-        free_aligned((*f).frame_thread.cbi.cast());
-        free_aligned((*f).frame_thread.pal_idx.cast());
-        free_aligned((*f).frame_thread.cf.cast::<c_void>());
-        free((*f).frame_thread.tile_start_off.cast());
-        free_aligned((*f).frame_thread.pal.cast::<c_void>());
-    }
     // `init` sets this after the locks.
     if (*c).n_tc > 1 && !(*f).task_thread.ttd.is_null() {
         let sync = &raw mut (*f).task_thread;
@@ -648,7 +522,7 @@ unsafe fn free_frame(c: *const Dav1dContext, f: *mut Dav1dFrameContext) {
     }
     free((*f).frame_thread.frame_progress.cast());
     free((*f).task_thread.tasks.cast());
-    free((*f).task_thread.tile_tasks[0].cast());
+    free((*f).task_thread.tile_tasks.cast());
     free_aligned((*f).ts.cast());
     free_aligned((*f).ipred_edge[0].cast::<c_void>());
     free((*f).a.cast());
