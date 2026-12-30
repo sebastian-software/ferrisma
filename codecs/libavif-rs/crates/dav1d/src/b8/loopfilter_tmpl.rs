@@ -29,12 +29,19 @@
 //!
 //! All filter math lives in safe generic Rust in [`crate::loopfilter`].
 
+#![warn(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
+
 use super::types::*;
 use crate::loopfilter::{
     filter_half_width, loop_filter_h_line, loop_filter_sb_plan, loop_filter_v_4,
 };
 use crate::types::Av1FilterLUT;
 
+/// Horizontal superblock loop-filter adapter bridging raw DSP pointers to `crate::loopfilter`.
+///
+/// # Safety
+/// `dst`, `vmask`, `l`, and `lut` must satisfy the loopfilter DSP contract for `is_uv`.
 #[inline(always)]
 unsafe fn run_h_sb128(
     dst: *mut u8,
@@ -45,36 +52,52 @@ unsafe fn run_h_sb128(
     lut: *const Av1FilterLUT,
     is_uv: bool,
 ) {
-    let vmask_slice = core::slice::from_raw_parts(vmask, if is_uv { 2 } else { 3 });
-    let lut_ref = &*lut;
+    // SAFETY: caller guarantees `vmask` holds 2 (chroma) or 3 (luma) words and `lut` is valid.
+    let (vmask_slice, lut_ref) = unsafe {
+        (
+            core::slice::from_raw_parts(vmask, if is_uv { 2 } else { 3 }),
+            &*lut,
+        )
+    };
     let l_u8 = l.cast::<u8>();
     loop_filter_sb_plan(
         vmask_slice,
         is_uv,
         |pos| {
+            let row_off = (pos as isize) * b4_stride * 4;
             // SAFETY: Read only byte `+0` of each `[u8; 4]` entry at stride 4 so
             // concurrent writes to neighbor channel bytes remain race-free (#573).
-            let row_off = (pos as isize) * b4_stride * 4;
-            let cur = *l_u8.offset(row_off);
-            if cur != 0 {
-                cur
-            } else {
-                *l_u8.offset(row_off - 4)
+            unsafe {
+                let cur = *l_u8.offset(row_off);
+                if cur != 0 {
+                    cur
+                } else {
+                    *l_u8.offset(row_off - 4)
+                }
             }
         },
         lut_ref,
         |pos, e, i, h, wd| {
             let half = filter_half_width(wd);
-            let base = dst.offset((pos as isize) * 4 * stride);
-            for r in 0..4isize {
-                let row_ptr = base.offset(r * stride - half as isize);
-                let line = core::slice::from_raw_parts_mut(row_ptr, 2 * half);
-                loop_filter_h_line(line, e, i, h, wd, 255);
+            // SAFETY: `pos` selects a valid 4-row band and each filtered row holds `2 * half`
+            // writable samples centered at the filter edge.
+            unsafe {
+                let base = dst.offset((pos as isize) * 4 * stride);
+                for r in 0..4isize {
+                    let row_ptr = base.offset(r * stride - half as isize);
+                    let line = core::slice::from_raw_parts_mut(row_ptr, 2 * half);
+                    loop_filter_h_line(line, e, i, h, wd, 255);
+                }
             }
         },
     );
 }
 
+/// Vertical superblock loop-filter adapter bridging raw DSP pointers to `crate::loopfilter`.
+///
+/// # Safety
+/// `dst`, `vmask`, `l`, and `lut` must satisfy the loopfilter DSP contract for `is_uv`,
+/// with `stride.unsigned_abs() >= 4`.
 #[inline(always)]
 unsafe fn run_v_sb128(
     dst: *mut u8,
@@ -86,58 +109,71 @@ unsafe fn run_v_sb128(
     is_uv: bool,
 ) {
     debug_assert!(stride.unsigned_abs() >= 4);
-    let vmask_slice = core::slice::from_raw_parts(vmask, if is_uv { 2 } else { 3 });
-    let lut_ref = &*lut;
+    // SAFETY: caller guarantees `vmask` holds 2 (chroma) or 3 (luma) words and `lut` is valid.
+    let (vmask_slice, lut_ref) = unsafe {
+        (
+            core::slice::from_raw_parts(vmask, if is_uv { 2 } else { 3 }),
+            &*lut,
+        )
+    };
     let l_u8 = l.cast::<u8>();
     loop_filter_sb_plan(
         vmask_slice,
         is_uv,
         |pos| {
             // SAFETY: Read only byte `+0` of each `[u8; 4]` entry at stride 4 (#573).
-            let cur = *l_u8.offset((pos as isize) * 4);
-            if cur != 0 {
-                cur
-            } else {
-                *l_u8.offset(((pos as isize) - b4_stride) * 4)
+            unsafe {
+                let cur = *l_u8.offset((pos as isize) * 4);
+                if cur != 0 {
+                    cur
+                } else {
+                    *l_u8.offset(((pos as isize) - b4_stride) * 4)
+                }
             }
         },
         lut_ref,
         |pos, e, i, h, wd| {
-            let base = dst.offset((pos as isize) * 4);
             let half = filter_half_width(wd) as isize;
-            // SAFETY: `|stride| >= 4` guarantees all `2 * half` 4-pixel rows are
-            // strictly disjoint regardless of the sign of `stride`.
-            match wd {
-                4 => {
-                    let mut rows: [&mut [u8; 4]; 4] = core::array::from_fn(|k| {
-                        &mut *base.offset((k as isize - half) * stride).cast::<[u8; 4]>()
-                    });
-                    loop_filter_v_4(&mut rows, e, i, h, wd, 255);
+            // SAFETY: `|stride| >= 4` guarantees all `2 * half` 4-pixel rows around
+            // `dst + pos * 4` are strictly disjoint regardless of the sign of `stride`.
+            unsafe {
+                let base = dst.offset((pos as isize) * 4);
+                match wd {
+                    4 => {
+                        let mut rows: [&mut [u8; 4]; 4] = core::array::from_fn(|k| {
+                            &mut *base.offset((k as isize - half) * stride).cast::<[u8; 4]>()
+                        });
+                        loop_filter_v_4(&mut rows, e, i, h, wd, 255);
+                    }
+                    6 => {
+                        let mut rows: [&mut [u8; 4]; 6] = core::array::from_fn(|k| {
+                            &mut *base.offset((k as isize - half) * stride).cast::<[u8; 4]>()
+                        });
+                        loop_filter_v_4(&mut rows, e, i, h, wd, 255);
+                    }
+                    8 => {
+                        let mut rows: [&mut [u8; 4]; 8] = core::array::from_fn(|k| {
+                            &mut *base.offset((k as isize - half) * stride).cast::<[u8; 4]>()
+                        });
+                        loop_filter_v_4(&mut rows, e, i, h, wd, 255);
+                    }
+                    16 => {
+                        let mut rows: [&mut [u8; 4]; 14] = core::array::from_fn(|k| {
+                            &mut *base.offset((k as isize - half) * stride).cast::<[u8; 4]>()
+                        });
+                        loop_filter_v_4(&mut rows, e, i, h, wd, 255);
+                    }
+                    _ => unreachable!("unsupported loopfilter width {wd}"),
                 }
-                6 => {
-                    let mut rows: [&mut [u8; 4]; 6] = core::array::from_fn(|k| {
-                        &mut *base.offset((k as isize - half) * stride).cast::<[u8; 4]>()
-                    });
-                    loop_filter_v_4(&mut rows, e, i, h, wd, 255);
-                }
-                8 => {
-                    let mut rows: [&mut [u8; 4]; 8] = core::array::from_fn(|k| {
-                        &mut *base.offset((k as isize - half) * stride).cast::<[u8; 4]>()
-                    });
-                    loop_filter_v_4(&mut rows, e, i, h, wd, 255);
-                }
-                16 => {
-                    let mut rows: [&mut [u8; 4]; 14] = core::array::from_fn(|k| {
-                        &mut *base.offset((k as isize - half) * stride).cast::<[u8; 4]>()
-                    });
-                    loop_filter_v_4(&mut rows, e, i, h, wd, 255);
-                }
-                _ => unreachable!("unsupported loopfilter width {wd}"),
             }
         },
     );
 }
 
+/// 8-bit horizontal luma loopfilter DSP entry point.
+///
+/// # Safety
+/// Upheld by the loopfilter DSP table contract.
 unsafe extern "C" fn loop_filter_h_sb128y_c(
     dst: *mut pixel,
     stride: isize,
@@ -147,9 +183,14 @@ unsafe extern "C" fn loop_filter_h_sb128y_c(
     lut: *const Av1FilterLUT,
     _h: i32,
 ) {
-    run_h_sb128(dst, stride, vmask, l, b4_stride, lut, false);
+    // SAFETY: forwarded from the loopfilter DSP table contract.
+    unsafe { run_h_sb128(dst, stride, vmask, l, b4_stride, lut, false) };
 }
 
+/// 8-bit vertical luma loopfilter DSP entry point.
+///
+/// # Safety
+/// Upheld by the loopfilter DSP table contract.
 unsafe extern "C" fn loop_filter_v_sb128y_c(
     dst: *mut pixel,
     stride: isize,
@@ -159,9 +200,14 @@ unsafe extern "C" fn loop_filter_v_sb128y_c(
     lut: *const Av1FilterLUT,
     _w: i32,
 ) {
-    run_v_sb128(dst, stride, vmask, l, b4_stride, lut, false);
+    // SAFETY: forwarded from the loopfilter DSP table contract.
+    unsafe { run_v_sb128(dst, stride, vmask, l, b4_stride, lut, false) };
 }
 
+/// 8-bit horizontal chroma loopfilter DSP entry point.
+///
+/// # Safety
+/// Upheld by the loopfilter DSP table contract.
 unsafe extern "C" fn loop_filter_h_sb128uv_c(
     dst: *mut pixel,
     stride: isize,
@@ -171,9 +217,14 @@ unsafe extern "C" fn loop_filter_h_sb128uv_c(
     lut: *const Av1FilterLUT,
     _h: i32,
 ) {
-    run_h_sb128(dst, stride, vmask, l, b4_stride, lut, true);
+    // SAFETY: forwarded from the loopfilter DSP table contract.
+    unsafe { run_h_sb128(dst, stride, vmask, l, b4_stride, lut, true) };
 }
 
+/// 8-bit vertical chroma loopfilter DSP entry point.
+///
+/// # Safety
+/// Upheld by the loopfilter DSP table contract.
 unsafe extern "C" fn loop_filter_v_sb128uv_c(
     dst: *mut pixel,
     stride: isize,
@@ -183,20 +234,33 @@ unsafe extern "C" fn loop_filter_v_sb128uv_c(
     lut: *const Av1FilterLUT,
     _w: i32,
 ) {
-    run_v_sb128(dst, stride, vmask, l, b4_stride, lut, true);
+    // SAFETY: forwarded from the loopfilter DSP table contract.
+    unsafe { run_v_sb128(dst, stride, vmask, l, b4_stride, lut, true) };
 }
 
+/// Initializes the 8-bit loopfilter DSP table (scalar defaults plus target SIMD overrides).
+///
+/// # Safety
+/// `c` must point to a valid, exclusively accessible `Dav1dLoopFilterDSPContext`.
 #[cfg_attr(feature = "port-test-bridges", no_mangle)]
 #[cold]
 pub unsafe extern "C" fn dav1d_loop_filter_dsp_init_8bpc(c: *mut Dav1dLoopFilterDSPContext) {
-    (*c).loop_filter_sb[0][0] = Some(loop_filter_h_sb128y_c);
-    (*c).loop_filter_sb[0][1] = Some(loop_filter_v_sb128y_c);
-    (*c).loop_filter_sb[1][0] = Some(loop_filter_h_sb128uv_c);
-    (*c).loop_filter_sb[1][1] = Some(loop_filter_v_sb128uv_c);
+    // SAFETY: caller provides a valid, exclusively accessible `Dav1dLoopFilterDSPContext`.
+    let dst = unsafe { &mut *c };
+    dst.loop_filter_sb[0][0] = Some(loop_filter_h_sb128y_c);
+    dst.loop_filter_sb[0][1] = Some(loop_filter_v_sb128y_c);
+    dst.loop_filter_sb[1][0] = Some(loop_filter_h_sb128uv_c);
+    dst.loop_filter_sb[1][1] = Some(loop_filter_v_sb128uv_c);
     #[cfg(target_arch = "aarch64")]
-    crate::simd::arm::loopfilter::loop_filter_dsp_init_arm_8bpc(c); // dav1d-dispatch
+    // SAFETY: `c` is valid and exclusively accessible for DSP table initialization.
+    unsafe {
+        crate::simd::arm::loopfilter::loop_filter_dsp_init_arm_8bpc(c); // dav1d-dispatch
+    }
     #[cfg(target_arch = "x86_64")]
-    crate::simd::x86::loopfilter::loop_filter_dsp_init_x86_8bpc(c); // dav1d-dispatch
+    // SAFETY: `c` is valid and exclusively accessible for DSP table initialization.
+    unsafe {
+        crate::simd::x86::loopfilter::loop_filter_dsp_init_x86_8bpc(c); // dav1d-dispatch
+    }
 }
 
 #[cfg(test)]

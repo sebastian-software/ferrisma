@@ -77,7 +77,7 @@ impl McPixel for u8 {
 
     #[inline(always)]
     fn clip(v: i32, _bitdepth_max: i32) -> Self {
-        v.max(0).min(255) as u8
+        v.clamp(0, 255) as u8
     }
 }
 

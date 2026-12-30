@@ -30,6 +30,7 @@
 //! delegating to the safe generic implementation in [`crate::filmgrain`].
 
 #![warn(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 use core::mem::MaybeUninit;
 
@@ -193,9 +194,10 @@ unsafe extern "C" fn fgy_32x32xn_c(
         // SAFETY: caller guarantees `grain_lut` has `GRAIN_HEIGHT x GRAIN_WIDTH` initialized entries.
         unsafe { core::slice::from_raw_parts(grain_lut.add(y).cast::<entry>(), GRAIN_WIDTH) }
     });
-    // SAFETY: caller guarantees `scaling` has `256` initialized bytes and `data` is valid.
+    // SAFETY: caller guarantees `scaling` has `256` initialized bytes.
     let scaling_slice =
         unsafe { core::slice::from_raw_parts(scaling, (BITDEPTH_MAX + 1) as usize) };
+    // SAFETY: caller guarantees `data` points to a valid `Dav1dFilmGrainData`.
     let data_ref = unsafe { &*data };
 
     filmgrain::fgy_32x32xn(
@@ -302,9 +304,10 @@ unsafe fn fguv_32x32xn_c<const SX: usize, const SY: usize>(
             &[]
         }
     });
-    // SAFETY: caller guarantees `scaling` has `256` initialized bytes and `data` is valid.
+    // SAFETY: caller guarantees `scaling` has `256` initialized bytes.
     let scaling_slice =
         unsafe { core::slice::from_raw_parts(scaling, (BITDEPTH_MAX + 1) as usize) };
+    // SAFETY: caller guarantees `data` points to a valid `Dav1dFilmGrainData`.
     let data_ref = unsafe { &*data };
 
     filmgrain::fguv_32x32xn::<pixel, MaybeUninit<pixel>, SX, SY>(

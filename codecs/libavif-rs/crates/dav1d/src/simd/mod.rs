@@ -24,6 +24,33 @@
 //! hold their installation and tests; the init mirrors `arm/<family>.rs`
 //! and `x86/<family>.rs` install them in the slots where the original
 //! assigns its assembly.
+//!
+//! # SIMD dispatch boundary contract
+//!
+//! Every crossing from the `#![forbid(unsafe_code)]` decoder core into
+//! architecture-specific intrinsics passes through one of four narrow,
+//! documented boundaries:
+//!
+//! 1. **CPU capability probing ([`cpu`]):** `dav1d_get_cpu_flags_native()`
+//!    reports only baseline NEON on AArch64 and CPUID+XCR0-confirmed
+//!    SSE2/SSSE3/SSE4.1/AVX2 on x86-64 (or `0` under `--cfg dav1d_portable`),
+//!    further masked by `dav1d_set_cpu_flags_mask`. AVX-512, SVE, DotProd,
+//!    and I8MM are never dispatched (ADR-0041).
+//! 2. **DSP table initialization (`arm/*` and `x86/*`):** Each
+//!    `dav1d_<family>_dsp_init_{8,16}bpc` populates scalar C-ABI shims first
+//!    and then calls `<family>_dsp_init_{arm,x86}_{8,16}bpc`, which only
+//!    installs SIMD function pointers whose required CPU feature flags are
+//!    confirmed by `dav1d_get_cpu_flags()` (and, for `fearless_simd` CDEF/ITX
+//!    kernels in `cdef/` and `itx/`, also confirmed by `ferrisma-dav1d-kernels`).
+//! 3. **Entropy decoding ([`Msac`] and `msac`):** Safe decoding modules hold
+//!    a lifetime-bound [`Msac<'a>`] guaranteeing live `buf_pos..buf_end` and
+//!    normalized `rng` (`0x8000..=0xffff`). Each `simd::msac::dav1d_msac_decode_*`
+//!    wrapper enforces `n_symbols` range, fixed-size `&mut [u16; N]` CDF width,
+//!    `f <= 32768` / `cdf[0] <= 32768` probability bounds, and `cnt` in `-15..0`
+//!    before crossing into the NEON/SSE2/AVX2 kernels.
+//! 4. **Intra-prediction edge padding ([`copy_edge`]):** Guards rebuilt vector
+//!    loads against reading past the caller's `edge[257]` array by copying the
+//!    C-readable range `[from..=to]` into a zeroed local buffer.
 #![allow(clippy::all)]
 
 pub mod cpu;
@@ -44,8 +71,10 @@ pub mod itx;
 /// is large enough for every load the kernel makes around `buf[at]`.
 ///
 /// # Safety
-/// `topleft[from..=to]` is readable. Panics if that range does not fit into `buf` around `at`.
+/// `topleft[from..=to]` must be readable and disjoint from `buf`. Panics if
+/// `[from..=to]` around `at` does not fit into `buf`.
 #[inline(always)]
+#[warn(unsafe_op_in_unsafe_fn)]
 pub(crate) unsafe fn copy_edge<P: Copy, const N: usize>(
     buf: &mut [P; N],
     at: usize,
@@ -53,10 +82,17 @@ pub(crate) unsafe fn copy_edge<P: Copy, const N: usize>(
     from: isize,
     to: isize,
 ) -> *const P {
-    let start = at.checked_add_signed(from).expect("edge copy starts before the buffer");
+    let start = at
+        .checked_add_signed(from)
+        .expect("edge copy starts before the buffer");
     let len = (to - from + 1) as usize;
-    buf[start..start + len].copy_from_slice(core::slice::from_raw_parts(topleft.offset(from), len));
-    buf.as_mut_ptr().add(at)
+    // SAFETY: caller guarantees `topleft[from..=to]` (`len` samples) is readable and
+    // disjoint from `buf`; `buf[start..start + len]` is bounds-checked by indexing,
+    // and `at <= N` keeps `buf.as_mut_ptr().add(at)` in bounds.
+    unsafe {
+        buf[start..start + len].copy_from_slice(core::slice::from_raw_parts(topleft.offset(from), len));
+        buf.as_mut_ptr().add(at)
+    }
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -322,6 +358,53 @@ mod msac_bounds_tests {
         let mut ctx = MsacContext::ZEROED;
         let mut m = Msac::init(&mut ctx, &buf, false);
         m.set_norm_state(0, 0x7fff, 0);
+    }
+
+    #[test]
+    #[should_panic]
+    fn bool_panics_on_probability_above_32768() {
+        let buf = [0u8; 16];
+        let mut ctx = MsacContext::ZEROED;
+        let mut m = Msac::init(&mut ctx, &buf, false);
+        let _ = msac::dav1d_msac_decode_bool(&mut m, 32769);
+    }
+
+    #[test]
+    #[should_panic]
+    fn bool_c_panics_on_probability_above_32768() {
+        let buf = [0u8; 16];
+        let mut ctx = MsacContext::ZEROED;
+        let mut m = Msac::init(&mut ctx, &buf, false);
+        let _ = crate::common::msac::dav1d_msac_decode_bool_c(&mut m, 0x10000);
+    }
+
+    #[test]
+    #[should_panic]
+    fn bool_adapt_panics_on_probability_above_32768() {
+        let buf = [0u8; 16];
+        let mut ctx = MsacContext::ZEROED;
+        let mut m = Msac::init(&mut ctx, &buf, false);
+        let mut cdf = [32769, 0];
+        let _ = msac::dav1d_msac_decode_bool_adapt(&mut m, &mut cdf);
+    }
+
+    #[test]
+    fn bool_accepts_boundary_probabilities_0_and_32768() {
+        let buf = [0x5au8; 32];
+        for f in [0u32, 32768u32] {
+            let mut ctx_simd = MsacContext::ZEROED;
+            let mut ctx_c = MsacContext::ZEROED;
+            let mut m_simd = Msac::init(&mut ctx_simd, &buf, false);
+            let mut m_c = Msac::init(&mut ctx_c, &buf, false);
+            for _ in 0..8 {
+                let b_simd = msac::dav1d_msac_decode_bool(&mut m_simd, f);
+                let b_c = crate::common::msac::dav1d_msac_decode_bool_c(&mut m_c, f);
+                assert_eq!(b_simd, b_c);
+                assert!((0x8000..=0xffff).contains(&m_simd.rng()));
+                assert_eq!(m_simd.rng(), m_c.rng());
+                assert_eq!(m_simd.cnt(), m_c.cnt());
+            }
+        }
     }
 }
 

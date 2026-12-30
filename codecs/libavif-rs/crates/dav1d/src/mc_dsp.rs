@@ -35,6 +35,9 @@
 //! reconstruction and uninitialized scratch padding), and write-only output
 //! buffers are exposed exclusively as `&mut [MaybeUninit<T>]`.
 
+#![warn(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
+
 use core::mem::MaybeUninit;
 
 use crate::mc::{self, McPixel};
@@ -1221,8 +1224,12 @@ mod tests {
         for y in 0..8 {
             for x in 0..8 {
                 // SAFETY: both `dst_pos` and `dst_neg` were fully initialized by `put_8tap`.
-                let p = unsafe { dst_pos[y * 8 + x].assume_init() };
-                let n = unsafe { dst_neg[(7 - y) * 8 + x].assume_init() };
+                let (p, n) = unsafe {
+                    (
+                        dst_pos[y * 8 + x].assume_init(),
+                        dst_neg[(7 - y) * 8 + x].assume_init(),
+                    )
+                };
                 assert_eq!(p, n, "mismatch at ({x}, {y})");
             }
         }
@@ -1283,10 +1290,8 @@ mod tests {
         for y in 0..5 {
             for x in 0..5 {
                 // SAFETY: `emu_edge_c` initializes all `bw * bh` output samples.
-                assert_eq!(
-                    unsafe { dst_neg[(4 - y) * 5 + x].assume_init() },
-                    expected[y][x]
-                );
+                let actual = unsafe { dst_neg[(4 - y) * 5 + x].assume_init() };
+                assert_eq!(actual, expected[y][x]);
             }
         }
     }
@@ -1361,16 +1366,9 @@ mod tests {
         }
         for i in 0..64 {
             // SAFETY: both outputs were completely written above.
-            assert_eq!(
-                unsafe { dst[i].assume_init() },
-                expected_dst[i],
-                "warp8x8 mismatch at {i}"
-            );
-            assert_eq!(
-                unsafe { tmp[i].assume_init() },
-                expected_tmp[i],
-                "warp8x8t mismatch at {i}"
-            );
+            let (dst_val, tmp_val) = unsafe { (dst[i].assume_init(), tmp[i].assume_init()) };
+            assert_eq!(dst_val, expected_dst[i], "warp8x8 mismatch at {i}");
+            assert_eq!(tmp_val, expected_tmp[i], "warp8x8t mismatch at {i}");
         }
     }
 
@@ -1550,8 +1548,12 @@ mod tests {
         for y in 0..8 {
             for x in 0..8 {
                 // SAFETY: fully initialized by `put_8tap_scaled`.
-                let p = unsafe { dst_pos[y * 8 + x].assume_init() };
-                let n = unsafe { dst_neg[(7 - y) * 8 + x].assume_init() };
+                let (p, n) = unsafe {
+                    (
+                        dst_pos[y * 8 + x].assume_init(),
+                        dst_neg[(7 - y) * 8 + x].assume_init(),
+                    )
+                };
                 assert_eq!(p, n, "scaled 8tap mismatch at ({x}, {y})");
             }
         }
@@ -1591,8 +1593,12 @@ mod tests {
         for y in 0..8 {
             for x in 0..8 {
                 // SAFETY: fully initialized by `put_bilin_scaled`.
-                let p = unsafe { bilin_pos[y * 8 + x].assume_init() };
-                let n = unsafe { bilin_neg[(7 - y) * 8 + x].assume_init() };
+                let (p, n) = unsafe {
+                    (
+                        bilin_pos[y * 8 + x].assume_init(),
+                        bilin_neg[(7 - y) * 8 + x].assume_init(),
+                    )
+                };
                 assert_eq!(p, n, "scaled bilin mismatch at ({x}, {y})");
             }
         }
@@ -1630,8 +1636,12 @@ mod tests {
         for y in 0..4 {
             for x in 0..12 {
                 // SAFETY: fully initialized by `resize`.
-                let p = unsafe { res_pos[y * 12 + x].assume_init() };
-                let n = unsafe { res_neg[(3 - y) * 12 + x].assume_init() };
+                let (p, n) = unsafe {
+                    (
+                        res_pos[y * 12 + x].assume_init(),
+                        res_neg[(3 - y) * 12 + x].assume_init(),
+                    )
+                };
                 assert_eq!(p, n, "resize mismatch at ({x}, {y})");
             }
         }

@@ -31,6 +31,7 @@
 //! [`crate::fg_apply`].
 
 #![warn(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 use core::ffi::c_void;
 use core::mem::MaybeUninit;
@@ -393,8 +394,8 @@ mod tests {
             let uv_bstride = (uv_pstride * 2) as isize;
 
             // SAFETY: zero-initialized plain C header structs.
-            let mut seq: Dav1dSequenceHeader = unsafe { core::mem::zeroed() };
-            let mut hdr: Dav1dFrameHeader = unsafe { core::mem::zeroed() };
+            let (mut seq, mut hdr): (Dav1dSequenceHeader, Dav1dFrameHeader) =
+                unsafe { (core::mem::zeroed(), core::mem::zeroed()) };
             seq.mtrx = DAV1D_MC_UNKNOWN;
             let fg = &mut hdr.film_grain.data;
             fg.seed = 0x9abc;
@@ -421,8 +422,9 @@ mod tests {
                 *c = ((i as i32 * 7 - 40) % 85) as i8;
             }
 
-            // SAFETY: initialized by `dav1d_film_grain_dsp_init_16bpc` immediately below.
+            // SAFETY: `Dav1dFilmGrainDSPContext` is a POD table initialized immediately below.
             let mut dsp: Dav1dFilmGrainDSPContext = unsafe { core::mem::zeroed() };
+            // SAFETY: `dsp` is exclusively owned during DSP table initialization.
             unsafe { dav1d_film_grain_dsp_init_16bpc(&raw mut dsp) };
 
             let mut in_y_pos = vec![0u16; h * y_pstride];
@@ -491,22 +493,28 @@ mod tests {
             in_pic_neg.seq_hdr = &raw mut seq;
             in_pic_neg.frame_hdr = &raw mut hdr;
             in_pic_neg.stride = [-y_bstride, -uv_bstride];
-            in_pic_neg.data = [
-                unsafe { in_y_neg.as_mut_ptr().add((h - 1) * y_pstride).cast() },
-                unsafe { in_u_neg.as_mut_ptr().add((ch - 1) * uv_pstride).cast() },
-                unsafe { in_v_neg.as_mut_ptr().add((ch - 1) * uv_pstride).cast() },
-            ];
+            // SAFETY: points to the last row of each valid test buffer for negative-stride iteration.
+            in_pic_neg.data = unsafe {
+                [
+                    in_y_neg.as_mut_ptr().add((h - 1) * y_pstride).cast(),
+                    in_u_neg.as_mut_ptr().add((ch - 1) * uv_pstride).cast(),
+                    in_v_neg.as_mut_ptr().add((ch - 1) * uv_pstride).cast(),
+                ]
+            };
 
             let mut out_pic_neg = Dav1dPicture::EMPTY;
             out_pic_neg.p = params;
             out_pic_neg.seq_hdr = &raw mut seq;
             out_pic_neg.frame_hdr = &raw mut hdr;
             out_pic_neg.stride = [-y_bstride, -uv_bstride];
-            out_pic_neg.data = [
-                unsafe { out_y_neg.as_mut_ptr().add((h - 1) * y_pstride).cast() },
-                unsafe { out_u_neg.as_mut_ptr().add((ch - 1) * uv_pstride).cast() },
-                unsafe { out_v_neg.as_mut_ptr().add((ch - 1) * uv_pstride).cast() },
-            ];
+            // SAFETY: points to the last row of each valid test buffer for negative-stride iteration.
+            out_pic_neg.data = unsafe {
+                [
+                    out_y_neg.as_mut_ptr().add((h - 1) * y_pstride).cast(),
+                    out_u_neg.as_mut_ptr().add((ch - 1) * uv_pstride).cast(),
+                    out_v_neg.as_mut_ptr().add((ch - 1) * uv_pstride).cast(),
+                ]
+            };
 
             // SAFETY: all planes are valid, disjoint, and sized for `h`/`ch` rows.
             unsafe {
@@ -525,8 +533,13 @@ mod tests {
             let mut y_changed = false;
             for y in 0..h {
                 for x in 0..w {
-                    let p = unsafe { out_y_pos[y * y_pstride + x].assume_init() };
-                    let n = unsafe { out_y_neg[(h - 1 - y) * y_pstride + x].assume_init() };
+                    // SAFETY: `dav1d_apply_grain_16bpc` initialized every `(x, y)` in `0..w x 0..h`.
+                    let (p, n) = unsafe {
+                        (
+                            out_y_pos[y * y_pstride + x].assume_init(),
+                            out_y_neg[(h - 1 - y) * y_pstride + x].assume_init(),
+                        )
+                    };
                     assert!(p <= bitdepth_max);
                     assert_eq!(p, n, "{bpc}-bit Y mismatch at ({x}, {y})");
                     if p != in_y_pos[y * y_pstride + x] {
@@ -538,13 +551,17 @@ mod tests {
 
             for y in 0..ch {
                 for x in 0..cw {
-                    let up = unsafe { out_u_pos[y * uv_pstride + x].assume_init() };
-                    let un = unsafe { out_u_neg[(ch - 1 - y) * uv_pstride + x].assume_init() };
+                    // SAFETY: `dav1d_apply_grain_16bpc` initialized every chroma `(x, y)` in `0..cw x 0..ch`.
+                    let (up, un, vp, vn) = unsafe {
+                        (
+                            out_u_pos[y * uv_pstride + x].assume_init(),
+                            out_u_neg[(ch - 1 - y) * uv_pstride + x].assume_init(),
+                            out_v_pos[y * uv_pstride + x].assume_init(),
+                            out_v_neg[(ch - 1 - y) * uv_pstride + x].assume_init(),
+                        )
+                    };
                     assert!(up <= bitdepth_max);
                     assert_eq!(up, un, "{bpc}-bit U mismatch at ({x}, {y})");
-
-                    let vp = unsafe { out_v_pos[y * uv_pstride + x].assume_init() };
-                    let vn = unsafe { out_v_neg[(ch - 1 - y) * uv_pstride + x].assume_init() };
                     assert_eq!(vp, in_v_pos[y * uv_pstride + x]);
                     assert_eq!(
                         vp, vn,

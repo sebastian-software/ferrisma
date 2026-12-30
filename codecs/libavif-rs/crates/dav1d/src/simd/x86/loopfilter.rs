@@ -15,6 +15,8 @@
 //! kernels, which are above the v1.0 scope (engine ADR-0041 section 4) and
 //! which the gate masks off in the original.
 
+#![warn(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 use super::super::cpu::{dav1d_get_cpu_flags, DAV1D_X86_CPU_FLAG_AVX2, DAV1D_X86_CPU_FLAG_SSSE3};
 use super::super::x86_64::loopfilter16_avx2::*;
@@ -22,14 +24,14 @@ use super::super::x86_64::loopfilter_avx2::*;
 pub use crate::b16::types::Dav1dLoopFilterDSPContext as Dav1dLoopFilterDSPContext16;
 pub use crate::b8::types::Dav1dLoopFilterDSPContext;
 
-/// Called at the end of the translated `dav1d_loop_filter_dsp_init_8bpc`,
-/// where the original calls `loop_filter_dsp_init_x86(c)`.
+/// Called at the end of `dav1d_loop_filter_dsp_init_8bpc`, where the original
+/// calls `loop_filter_dsp_init_x86(c)`.
 ///
 /// # Safety
-/// `c` points to the `Dav1dLoopFilterDSPContext` being initialized, not otherwise accessed
-/// during the call.
+/// `c` must point to a valid, exclusively accessible `Dav1dLoopFilterDSPContext`.
 pub unsafe fn loop_filter_dsp_init_x86_8bpc(c: *mut Dav1dLoopFilterDSPContext) {
-    let c = &mut *c;
+    // SAFETY: caller guarantees `c` is valid and exclusively accessible.
+    let c = unsafe { &mut *c };
     let flags = dav1d_get_cpu_flags();
 
     if flags & DAV1D_X86_CPU_FLAG_SSSE3 == 0 {
@@ -52,12 +54,13 @@ pub unsafe fn loop_filter_dsp_init_x86_8bpc(c: *mut Dav1dLoopFilterDSPContext) {
     // avx512icl assignments: above the scope (module documentation).
 }
 
-/// Called at the end of the translated `dav1d_loop_filter_dsp_init_16bpc`.
+/// Called at the end of `dav1d_loop_filter_dsp_init_16bpc`.
 ///
 /// # Safety
-/// As for `loop_filter_dsp_init_x86_8bpc`.
+/// `c` must point to a valid, exclusively accessible `Dav1dLoopFilterDSPContext16`.
 pub unsafe fn loop_filter_dsp_init_x86_16bpc(c: *mut Dav1dLoopFilterDSPContext16) {
-    let c = &mut *c;
+    // SAFETY: caller guarantees `c` is valid and exclusively accessible.
+    let c = unsafe { &mut *c };
     let flags = dav1d_get_cpu_flags();
 
     if flags & DAV1D_X86_CPU_FLAG_SSSE3 == 0 {
@@ -92,6 +95,7 @@ mod tests {
         use crate::b8::loopfilter_tmpl::dav1d_loop_filter_dsp_init_8bpc;
         use crate::b8::types::Dav1dLoopFilterDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
+        // SAFETY: `Dav1dLoopFilterDSPContext` is POD and exclusively owned during init.
         unsafe {
             dav1d_init_cpu();
             dav1d_set_cpu_flags_mask(mask);
@@ -106,6 +110,7 @@ mod tests {
         use crate::b16::loopfilter_tmpl::dav1d_loop_filter_dsp_init_16bpc;
         use crate::b16::types::Dav1dLoopFilterDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
+        // SAFETY: `Dav1dLoopFilterDSPContext16` is POD and exclusively owned during init.
         unsafe {
             dav1d_init_cpu();
             dav1d_set_cpu_flags_mask(mask);

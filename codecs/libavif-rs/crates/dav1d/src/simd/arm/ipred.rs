@@ -56,6 +56,9 @@
 //! filter reads instead (`crate::simd::copy_edge`), so every load stays
 //! inside memory the wrapper owns or the caller's array; test
 //! `the_kernels_read_only_the_edge_array`.
+
+#![deny(clippy::undocumented_unsafe_blocks)]
+
 use core::ffi::c_int;
 
 use super::super::cpu::{dav1d_get_cpu_flags, DAV1D_ARM_CPU_FLAG_NEON};
@@ -175,6 +178,11 @@ fn get_upsample(wh: c_int, angle: c_int, is_sm: c_int) -> c_int {
 macro_rules! z_wrappers {
     ($pixel:ty $(, $bd:ident)?) => {
         /// `ipred_z1_neon`
+        ///
+        /// # Safety
+        /// Caller upholds the `angular_ipred_fn` DSP contract for `Z1_PRED` (`dst` writable
+        /// for `height` rows of `width` samples at byte stride `stride`, `topleft_in` readable
+        /// for the Z1 top/top-right edge range, and NEON available on AArch64).
         pub(super) unsafe extern "C" fn ipred_z1_neon(
             dst: *mut $pixel,
             stride: isize,
@@ -231,6 +239,11 @@ macro_rules! z_wrappers {
         }
 
         /// `ipred_z2_neon`
+        ///
+        /// # Safety
+        /// Caller upholds the `angular_ipred_fn` DSP contract for `Z2_PRED` (`dst` writable
+        /// for `height` rows of `width` samples at byte stride `stride`, `topleft_in` readable
+        /// for `[-height..=width]`, and NEON available on AArch64).
         pub(super) unsafe extern "C" fn ipred_z2_neon(
             dst: *mut $pixel,
             stride: isize,
@@ -333,6 +346,11 @@ macro_rules! z_wrappers {
         }
 
         /// `ipred_z3_neon`
+        ///
+        /// # Safety
+        /// Caller upholds the `angular_ipred_fn` DSP contract for `Z3_PRED` (`dst` writable
+        /// for `height` rows of `width` samples at byte stride `stride`, `topleft_in` readable
+        /// for the Z3 left/bottom-left edge range, and NEON available on AArch64).
         pub(super) unsafe extern "C" fn ipred_z3_neon(
             dst: *mut $pixel,
             stride: isize,
@@ -417,7 +435,7 @@ mod bpc8 {
     z_wrappers!(u8);
 
     /// `intra_pred_dsp_init_arm` at 8 bpc.
-    pub(super) unsafe fn intra_pred_dsp_init_arm(c: &mut Dav1dIntraPredDSPContext) {
+    pub(super) fn intra_pred_dsp_init_arm(c: &mut Dav1dIntraPredDSPContext) {
         let flags = dav1d_get_cpu_flags();
 
         if flags & DAV1D_ARM_CPU_FLAG_NEON == 0 {
@@ -473,7 +491,7 @@ mod bpc16 {
     z_wrappers!(u16, bitdepth_max);
 
     /// `intra_pred_dsp_init_arm` at 16 bpc.
-    pub(super) unsafe fn intra_pred_dsp_init_arm(c: &mut Dav1dIntraPredDSPContext16) {
+    pub(super) fn intra_pred_dsp_init_arm(c: &mut Dav1dIntraPredDSPContext16) {
         let flags = dav1d_get_cpu_flags();
 
         if flags & DAV1D_ARM_CPU_FLAG_NEON == 0 {
@@ -508,22 +526,25 @@ mod bpc16 {
     }
 }
 
-/// Called at the end of the translated `dav1d_intra_pred_dsp_init_8bpc`,
-/// where the original calls `intra_pred_dsp_init_arm(c)`.
+/// Called at the end of `dav1d_intra_pred_dsp_init_8bpc`, where the original
+/// calls `intra_pred_dsp_init_arm(c)`.
 ///
 /// # Safety
-/// `c` points to the `Dav1dIntraPredDSPContext` being initialized, not otherwise accessed
-/// during the call.
+/// `c` must point to a valid, exclusively accessible `Dav1dIntraPredDSPContext`.
+#[warn(unsafe_op_in_unsafe_fn)]
 pub unsafe fn intra_pred_dsp_init_arm_8bpc(c: *mut Dav1dIntraPredDSPContext) {
-    bpc8::intra_pred_dsp_init_arm(&mut *c)
+    // SAFETY: caller guarantees `c` is valid and exclusively accessible.
+    bpc8::intra_pred_dsp_init_arm(unsafe { &mut *c })
 }
 
-/// Called at the end of the translated `dav1d_intra_pred_dsp_init_16bpc`.
+/// Called at the end of `dav1d_intra_pred_dsp_init_16bpc`.
 ///
 /// # Safety
-/// As for `intra_pred_dsp_init_arm_8bpc`.
+/// `c` must point to a valid, exclusively accessible `Dav1dIntraPredDSPContext16`.
+#[warn(unsafe_op_in_unsafe_fn)]
 pub unsafe fn intra_pred_dsp_init_arm_16bpc(c: *mut Dav1dIntraPredDSPContext16) {
-    bpc16::intra_pred_dsp_init_arm(&mut *c)
+    // SAFETY: caller guarantees `c` is valid and exclusively accessible.
+    bpc16::intra_pred_dsp_init_arm(unsafe { &mut *c })
 }
 
 #[cfg(test)]
@@ -563,13 +584,16 @@ mod tests {
         {
             use crate::ipred_dsp::dav1d_intra_pred_dsp_init_8bpc;
             use crate::b8::types::Dav1dIntraPredDSPContext as Translated;
-            let init = |mask: u32| unsafe {
-                dav1d_init_cpu();
-                dav1d_set_cpu_flags_mask(mask);
-                let mut c: Translated = core::mem::zeroed();
-                dav1d_intra_pred_dsp_init_8bpc(&mut c);
-                dav1d_set_cpu_flags_mask(!0);
-                c
+            let init = |mask: u32| {
+                // SAFETY: `Dav1dIntraPredDSPContext` is POD and exclusively owned during init.
+                unsafe {
+                    dav1d_init_cpu();
+                    dav1d_set_cpu_flags_mask(mask);
+                    let mut c: Translated = core::mem::zeroed();
+                    dav1d_intra_pred_dsp_init_8bpc(&mut c);
+                    dav1d_set_cpu_flags_mask(!0);
+                    c
+                }
             };
             let (port, c) = (init(!0), init(0));
             assert_ne!(
@@ -579,26 +603,32 @@ mod tests {
             crate::simd::edge_test::check(
                 |v| v as u8,
                 |_| true,
-                |is_port, mode, dst, stride, topleft, w, h, angle| unsafe {
-                    let f = if is_port {
-                        port.intra_pred[mode]
-                    } else {
-                        c.intra_pred[mode]
-                    };
-                    f.unwrap()(dst, stride, topleft, w, h, angle, w, h)
+                |is_port, mode, dst, stride, topleft, w, h, angle| {
+                    // SAFETY: `edge_test::check` provides valid `dst` and guarded 257-pixel `topleft`.
+                    unsafe {
+                        let f = if is_port {
+                            port.intra_pred[mode]
+                        } else {
+                            c.intra_pred[mode]
+                        };
+                        f.unwrap()(dst, stride, topleft, w, h, angle, w, h)
+                    }
                 },
             );
         }
         {
             use crate::ipred_dsp::dav1d_intra_pred_dsp_init_16bpc;
             use crate::b16::types::Dav1dIntraPredDSPContext as Translated;
-            let init = |mask: u32| unsafe {
-                dav1d_init_cpu();
-                dav1d_set_cpu_flags_mask(mask);
-                let mut c: Translated = core::mem::zeroed();
-                dav1d_intra_pred_dsp_init_16bpc(&mut c);
-                dav1d_set_cpu_flags_mask(!0);
-                c
+            let init = |mask: u32| {
+                // SAFETY: `Dav1dIntraPredDSPContext16` is POD and exclusively owned during init.
+                unsafe {
+                    dav1d_init_cpu();
+                    dav1d_set_cpu_flags_mask(mask);
+                    let mut c: Translated = core::mem::zeroed();
+                    dav1d_intra_pred_dsp_init_16bpc(&mut c);
+                    dav1d_set_cpu_flags_mask(!0);
+                    c
+                }
             };
             let (port, c) = (init(!0), init(0));
             assert_ne!(
@@ -609,13 +639,16 @@ mod tests {
                 crate::simd::edge_test::check(
                     |v| (v & bitdepth_max) as u16,
                     |_| true,
-                    |is_port, mode, dst, stride, topleft, w, h, angle| unsafe {
-                        let f = if is_port {
-                            port.intra_pred[mode]
-                        } else {
-                            c.intra_pred[mode]
-                        };
-                        f.unwrap()(dst, stride, topleft, w, h, angle, w, h, bitdepth_max as c_int)
+                    |is_port, mode, dst, stride, topleft, w, h, angle| {
+                        // SAFETY: `edge_test::check` provides valid `dst` and guarded 257-pixel `topleft`.
+                        unsafe {
+                            let f = if is_port {
+                                port.intra_pred[mode]
+                            } else {
+                                c.intra_pred[mode]
+                            };
+                            f.unwrap()(dst, stride, topleft, w, h, angle, w, h, bitdepth_max as c_int)
+                        }
                     },
                 );
             }
@@ -639,26 +672,29 @@ mod tests {
         let _guard = crate::simd::cpu::CPU_MASK_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let slots = |mask: u32| unsafe {
-            dav1d_init_cpu();
-            dav1d_set_cpu_flags_mask(mask);
-            let mut c: Translated = core::mem::zeroed();
-            let mut reference: Translated = core::mem::zeroed();
-            dav1d_intra_pred_dsp_init_8bpc(&mut c);
-            dav1d_set_cpu_flags_mask(0);
-            dav1d_intra_pred_dsp_init_8bpc(&mut reference);
-            dav1d_set_cpu_flags_mask(!0);
-            let all = |c: &Translated| {
-                let mut v: Vec<Option<usize>> = c.intra_pred.iter().map(|f| f.map(|f| f as usize)).collect();
-                v.extend(c.cfl_ac.iter().map(|f| f.map(|f| f as usize)));
-                v.extend(c.cfl_pred.iter().map(|f| f.map(|f| f as usize)));
-                v.push(c.pal_pred.map(|f| f as usize));
-                v
-            };
-            let (new, old) = (all(&c), all(&reference));
-            let changed = new.iter().zip(&old).filter(|(a, b)| a != b).count();
-            // DC_PRED, cfl_ac[4:2:0], cfl_pred[DC_PRED], pal_pred
-            (changed, [new[0], new[14], new[17], new[23]])
+        let slots = |mask: u32| {
+            // SAFETY: `Dav1dIntraPredDSPContext` is POD and exclusively owned during init.
+            unsafe {
+                dav1d_init_cpu();
+                dav1d_set_cpu_flags_mask(mask);
+                let mut c: Translated = core::mem::zeroed();
+                let mut reference: Translated = core::mem::zeroed();
+                dav1d_intra_pred_dsp_init_8bpc(&mut c);
+                dav1d_set_cpu_flags_mask(0);
+                dav1d_intra_pred_dsp_init_8bpc(&mut reference);
+                dav1d_set_cpu_flags_mask(!0);
+                let all = |c: &Translated| {
+                    let mut v: Vec<Option<usize>> = c.intra_pred.iter().map(|f| f.map(|f| f as usize)).collect();
+                    v.extend(c.cfl_ac.iter().map(|f| f.map(|f| f as usize)));
+                    v.extend(c.cfl_pred.iter().map(|f| f.map(|f| f as usize)));
+                    v.push(c.pal_pred.map(|f| f as usize));
+                    v
+                };
+                let (new, old) = (all(&c), all(&reference));
+                let changed = new.iter().zip(&old).filter(|(a, b)| a != b).count();
+                // DC_PRED, cfl_ac[4:2:0], cfl_pred[DC_PRED], pal_pred
+                (changed, [new[0], new[14], new[17], new[23]])
+            }
         };
         // 14 intra_pred, 3 cfl_ac, 4 cfl_pred (two of its six slots are unused), pal_pred.
         assert_eq!(slots(!0), (22, rebuilt.map(Some)));
@@ -683,26 +719,29 @@ mod tests {
         let _guard = crate::simd::cpu::CPU_MASK_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let slots = |mask: u32| unsafe {
-            dav1d_init_cpu();
-            dav1d_set_cpu_flags_mask(mask);
-            let mut c: Translated = core::mem::zeroed();
-            let mut reference: Translated = core::mem::zeroed();
-            dav1d_intra_pred_dsp_init_16bpc(&mut c);
-            dav1d_set_cpu_flags_mask(0);
-            dav1d_intra_pred_dsp_init_16bpc(&mut reference);
-            dav1d_set_cpu_flags_mask(!0);
-            let all = |c: &Translated| {
-                let mut v: Vec<Option<usize>> = c.intra_pred.iter().map(|f| f.map(|f| f as usize)).collect();
-                v.extend(c.cfl_ac.iter().map(|f| f.map(|f| f as usize)));
-                v.extend(c.cfl_pred.iter().map(|f| f.map(|f| f as usize)));
-                v.push(c.pal_pred.map(|f| f as usize));
-                v
-            };
-            let (new, old) = (all(&c), all(&reference));
-            let changed = new.iter().zip(&old).filter(|(a, b)| a != b).count();
-            // DC_PRED, cfl_ac[4:2:0], cfl_pred[DC_PRED], pal_pred
-            (changed, [new[0], new[14], new[17], new[23]])
+        let slots = |mask: u32| {
+            // SAFETY: `Dav1dIntraPredDSPContext16` is POD and exclusively owned during init.
+            unsafe {
+                dav1d_init_cpu();
+                dav1d_set_cpu_flags_mask(mask);
+                let mut c: Translated = core::mem::zeroed();
+                let mut reference: Translated = core::mem::zeroed();
+                dav1d_intra_pred_dsp_init_16bpc(&mut c);
+                dav1d_set_cpu_flags_mask(0);
+                dav1d_intra_pred_dsp_init_16bpc(&mut reference);
+                dav1d_set_cpu_flags_mask(!0);
+                let all = |c: &Translated| {
+                    let mut v: Vec<Option<usize>> = c.intra_pred.iter().map(|f| f.map(|f| f as usize)).collect();
+                    v.extend(c.cfl_ac.iter().map(|f| f.map(|f| f as usize)));
+                    v.extend(c.cfl_pred.iter().map(|f| f.map(|f| f as usize)));
+                    v.push(c.pal_pred.map(|f| f as usize));
+                    v
+                };
+                let (new, old) = (all(&c), all(&reference));
+                let changed = new.iter().zip(&old).filter(|(a, b)| a != b).count();
+                // DC_PRED, cfl_ac[4:2:0], cfl_pred[DC_PRED], pal_pred
+                (changed, [new[0], new[14], new[17], new[23]])
+            }
         };
         // 14 intra_pred, 3 cfl_ac, 4 cfl_pred (two of its six slots are unused), pal_pred.
         assert_eq!(slots(!0), (22, rebuilt.map(Some)));

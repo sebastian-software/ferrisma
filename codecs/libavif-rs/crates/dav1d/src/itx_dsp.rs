@@ -33,6 +33,7 @@
 //! `port-test-bridges` checkasm.
 
 #![warn(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 use crate::b16::types::Dav1dInvTxfmDSPContext as Dav1dInvTxfmDSPContext16;
 use crate::b8::types::Dav1dInvTxfmDSPContext as Dav1dInvTxfmDSPContext8;
@@ -297,13 +298,14 @@ pub unsafe extern "C" fn dav1d_itx_dsp_init_8bpc(c: *mut Dav1dInvTxfmDSPContext8
     );
 
     let mut all_simd: i32 = 0;
-    // SAFETY: `c` and `all_simd` are exclusively owned for the duration of init.
     #[cfg(target_arch = "aarch64")]
+    // SAFETY: `c` and `all_simd` are exclusively owned for the duration of init.
     unsafe {
         crate::simd::arm::itx::itx_dsp_init_arm_8bpc(c, bpc, &raw mut all_simd);
         // dav1d-dispatch
     }
     #[cfg(target_arch = "x86_64")]
+    // SAFETY: `c` and `all_simd` are exclusively owned for the duration of init.
     unsafe {
         crate::simd::x86::itx::itx_dsp_init_x86_8bpc(c, bpc, &raw mut all_simd);
         // dav1d-dispatch
@@ -330,13 +332,14 @@ pub unsafe extern "C" fn dav1d_itx_dsp_init_16bpc(c: *mut Dav1dInvTxfmDSPContext
     );
 
     let mut all_simd: i32 = 0;
-    // SAFETY: `c` and `all_simd` are exclusively owned for the duration of init.
     #[cfg(target_arch = "aarch64")]
+    // SAFETY: `c` and `all_simd` are exclusively owned for the duration of init.
     unsafe {
         crate::simd::arm::itx::itx_dsp_init_arm_16bpc(c, bpc, &raw mut all_simd);
         // dav1d-dispatch
     }
     #[cfg(target_arch = "x86_64")]
+    // SAFETY: `c` and `all_simd` are exclusively owned for the duration of init.
     unsafe {
         crate::simd::x86::itx::itx_dsp_init_x86_16bpc(c, bpc, &raw mut all_simd);
         // dav1d-dispatch
@@ -358,8 +361,11 @@ mod tests {
         crate::common::cpu::dav1d_init_cpu();
         crate::common::cpu::dav1d_set_cpu_flags_mask(0);
 
+        // SAFETY: DSP tables are POD arrays of `Option<fn>` slots.
         let mut c8: Dav1dInvTxfmDSPContext8 = unsafe { core::mem::zeroed() };
+        // SAFETY: DSP tables are POD arrays of `Option<fn>` slots.
         let mut c16: Dav1dInvTxfmDSPContext16 = unsafe { core::mem::zeroed() };
+        // SAFETY: `c8` and `c16` are exclusively owned for DSP table initialization.
         unsafe {
             dav1d_itx_dsp_init_8bpc(&mut c8, 8);
             dav1d_itx_dsp_init_16bpc(&mut c16, 10);
@@ -389,7 +395,9 @@ mod tests {
             .unwrap_or_else(|e| e.into_inner());
         crate::common::cpu::dav1d_init_cpu();
         crate::common::cpu::dav1d_set_cpu_flags_mask(0);
+        // SAFETY: `Dav1dInvTxfmDSPContext16` is a POD array of `Option<fn>` slots.
         let mut c16: Dav1dInvTxfmDSPContext16 = unsafe { core::mem::zeroed() };
+        // SAFETY: `c16` is exclusively owned for DSP table initialization.
         unsafe { dav1d_itx_dsp_init_16bpc(&mut c16, 12) };
         crate::common::cpu::dav1d_set_cpu_flags_mask(!0);
 
@@ -409,6 +417,7 @@ mod tests {
 
         let f = c16.itxfm_add[TX_8X8 as usize][ADST_DCT as usize].unwrap();
         let byte_stride = (16 * core::mem::size_of::<u16>()) as isize;
+        // SAFETY: `pos` and `neg` hold 8 rows of 16 samples, and `c_pos`/`c_neg` hold 64 coefficients.
         unsafe {
             f(pos.as_mut_ptr(), byte_stride, c_pos.as_mut_ptr(), 63, 4095);
             f(

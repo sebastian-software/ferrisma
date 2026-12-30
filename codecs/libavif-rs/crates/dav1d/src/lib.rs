@@ -101,9 +101,8 @@ mod fg_apply;
     unpredictable_function_pointer_comparisons
 )]
 mod filmgrain;
-/// Neighbor preparation of the intra predictors, shared by both pixel sizes.
+/// Neighbor preparation of the intra predictors, shared by both pixel sizes (`#![forbid(unsafe_code)]`).
 #[warn(
-    unsafe_op_in_unsafe_fn,
     unused_variables,
     static_mut_refs,
     unpredictable_function_pointer_comparisons
@@ -155,7 +154,6 @@ pub(crate) mod lr_apply;
 pub(crate) mod mc;
 /// Thin pointer-to-slice adapters for `Dav1dMCDSPContext`.
 #[warn(
-    unsafe_op_in_unsafe_fn,
     unused_variables,
     static_mut_refs,
     unpredictable_function_pointer_comparisons
@@ -177,7 +175,6 @@ mod platform;
 pub(crate) mod recon;
 /// Thin C-ABI DSP and context-projection adapters for [`recon`].
 #[warn(
-    unsafe_op_in_unsafe_fn,
     unused_variables,
     unused_assignments,
     static_mut_refs,

@@ -5,6 +5,8 @@
 //! The types of the original's headers that depend on the bit depth, for 8 bits
 //! per component.
 
+#![forbid(unsafe_code)]
+
 use crate::types::*;
 
 // ---- include/common/bitdepth.h ----

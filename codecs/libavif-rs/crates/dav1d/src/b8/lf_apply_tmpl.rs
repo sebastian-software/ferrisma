@@ -30,6 +30,9 @@
 //! All geometry, mask clamping, and backup logic lives in safe generic Rust in
 //! [`crate::lf_apply`].
 
+#![warn(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
+
 use super::types::*;
 use crate::lf_apply::{
     backup_lpf, copy_lpf, loopfilter_sbrow_cols, loopfilter_sbrow_rows, CopyLpfParams,
@@ -336,55 +339,71 @@ impl LoopFilterRowsDispatch for RawDispatch8 {
     }
 }
 
+/// Backs up post-deblock lines for CDEF / loop restoration at 8 bpc.
+///
+/// # Safety
+/// `f` must point to a valid `Dav1dFrameContext` for the active frame, and `src`
+/// must hold 3 plane pointers covering `sby` (only active planes are dereferenced).
 pub unsafe extern "C" fn dav1d_copy_lpf_8bpc(
     f: *mut Dav1dFrameContext,
     src: *const *mut pixel,
     sby: i32,
 ) {
     let f_const: *const Dav1dFrameContext = f;
-    let params = CopyLpfParams {
-        n_tc: (*(*f_const).c).n_tc,
-        super_res_enabled: (*(*f_const).frame_hdr).super_res.enabled != 0,
-        width0: (*(*f_const).frame_hdr).width[0],
-        width1: (*(*f_const).frame_hdr).width[1],
-        resize_step: (*f_const).resize_step,
-        resize_start: (*f_const).resize_start,
-        sb128: i32::from((*(*f_const).seq_hdr).sb128),
-        cdef: (*(*f_const).seq_hdr).cdef != 0,
-        restore_planes: (*f_const).lf.restore_planes,
-        cur_h: (*f_const).cur.p.h,
-        bw: (*f_const).bw,
-        cur_layout: (*f_const).cur.p.layout,
-        sr_layout: (*f_const).sr_cur.p.p.layout,
-        sby,
+    // SAFETY: `f_const` points to a live frame context with initialized headers, DSP table,
+    // and immutable frame geometry for this superblock row.
+    let (params, src_strides, lr_strides, resize_fn) = unsafe {
+        (
+            CopyLpfParams {
+                n_tc: (*(*f_const).c).n_tc,
+                super_res_enabled: (*(*f_const).frame_hdr).super_res.enabled != 0,
+                width0: (*(*f_const).frame_hdr).width[0],
+                width1: (*(*f_const).frame_hdr).width[1],
+                resize_step: (*f_const).resize_step,
+                resize_start: (*f_const).resize_start,
+                sb128: i32::from((*(*f_const).seq_hdr).sb128),
+                cdef: (*(*f_const).seq_hdr).cdef != 0,
+                restore_planes: (*f_const).lf.restore_planes,
+                cur_h: (*f_const).cur.p.h,
+                bw: (*f_const).bw,
+                cur_layout: (*f_const).cur.p.layout,
+                sr_layout: (*f_const).sr_cur.p.p.layout,
+                sby,
+            },
+            (*f_const).cur.stride,
+            (*f_const).sr_cur.p.stride,
+            (*(*f_const).dsp).b8.mc.resize,
+        )
     };
-    let src_strides = (*f_const).cur.stride;
-    let lr_strides = (*f_const).sr_cur.p.stride;
-    let resize_fn = (*(*f_const).dsp).b8.mc.resize;
 
     copy_lpf(params, |plane, lr_backup, dst_base_row, backup_params| {
         let stride_idx = usize::from(plane != 0);
         let src_stride = src_strides[stride_idx];
-        let (dst_ptr, dst_stride) = if lr_backup {
-            let s = lr_strides[stride_idx];
-            (
-                (*f_const).lf.lr_lpf_line[plane]
-                    .cast::<pixel>()
-                    .offset(dst_base_row * s),
-                s,
-            )
-        } else {
-            (
-                (*f_const).lf.cdef_lpf_line[plane]
-                    .cast::<pixel>()
-                    .offset(dst_base_row * src_stride),
-                src_stride,
-            )
+        // SAFETY: `plane < 3` is active for this frame's layout, and `dst_base_row` stays
+        // within the allocated `lr_lpf_line` / `cdef_lpf_line` backup buffer.
+        let (dst_ptr, dst_stride, src_ptr) = unsafe {
+            let (dst_ptr, dst_stride) = if lr_backup {
+                let s = lr_strides[stride_idx];
+                (
+                    (*f_const).lf.lr_lpf_line[plane]
+                        .cast::<pixel>()
+                        .offset(dst_base_row * s),
+                    s,
+                )
+            } else {
+                (
+                    (*f_const).lf.cdef_lpf_line[plane]
+                        .cast::<pixel>()
+                        .offset(dst_base_row * src_stride),
+                    src_stride,
+                )
+            };
+            (dst_ptr, dst_stride, *src.add(plane))
         };
         let mut target = RawBackupTarget8 {
             dst: dst_ptr,
             dst_stride,
-            src: *src.add(plane),
+            src: src_ptr,
             src_stride,
             resize_fn,
         };
@@ -392,6 +411,11 @@ pub unsafe extern "C" fn dav1d_copy_lpf_8bpc(
     });
 }
 
+/// Filters vertical (column) edges across superblock row `sby` at 8 bpc.
+///
+/// # Safety
+/// `f`, `p`, and `lflvl` must be valid for superblock row `sby` with exclusive
+/// access to the vertical filter masks and plane rows being filtered.
 pub unsafe extern "C" fn dav1d_loopfilter_sbrow_cols_8bpc(
     f: *const Dav1dFrameContext,
     p: *const *mut pixel,
@@ -399,100 +423,113 @@ pub unsafe extern "C" fn dav1d_loopfilter_sbrow_cols_8bpc(
     sby: i32,
     start_of_tile_row: i32,
 ) {
-    let params = SbrowParams {
-        sb128: (*(*f).seq_hdr).sb128 != 0,
-        bw: (*f).bw,
-        bh: (*f).bh,
-        w4: (*f).w4,
-        h4: (*f).h4,
-        sb128w: (*f).sb128w,
-        layout: (*f).cur.p.layout,
-        level_u: (*(*f).frame_hdr).loopfilter.level_u,
-        level_v: (*(*f).frame_hdr).loopfilter.level_v,
-        sby,
-    };
-    let is_sb64 = i32::from(!params.sb128);
-    let sbsz = 32 >> is_sb64;
-    let ss_ver = i32::from(params.layout == DAV1D_PIXEL_LAYOUT_I420);
-    let ss_hor = i32::from(params.layout != DAV1D_PIXEL_LAYOUT_I444);
+    // SAFETY: `f` and `p` point to a live frame context and 3 plane pointers for `sby`.
+    let (params, edges, mut dispatch) = unsafe {
+        let params = SbrowParams {
+            sb128: (*(*f).seq_hdr).sb128 != 0,
+            bw: (*f).bw,
+            bh: (*f).bh,
+            w4: (*f).w4,
+            h4: (*f).h4,
+            sb128w: (*f).sb128w,
+            layout: (*f).cur.p.layout,
+            level_u: (*(*f).frame_hdr).loopfilter.level_u,
+            level_v: (*(*f).frame_hdr).loopfilter.level_v,
+            sby,
+        };
+        let is_sb64 = i32::from(!params.sb128);
+        let sbsz = 32 >> is_sb64;
+        let ss_ver = i32::from(params.layout == DAV1D_PIXEL_LAYOUT_I420);
+        let ss_hor = i32::from(params.layout != DAV1D_PIXEL_LAYOUT_I444);
 
-    let prev_tile_row_a = if start_of_tile_row != 0 {
-        (*f).a
-            .offset((params.sb128w as isize) * ((start_of_tile_row - 1) as isize))
-    } else {
-        core::ptr::null()
-    };
-    let edges = RawTileEdges {
-        col_start_sb: (&raw const (*(*f).frame_hdr).tiling.col_start_sb).cast::<u16>(),
-        right_y: (*f).lf.tx_lpf_right_edge[0],
-        right_uv: (*f).lf.tx_lpf_right_edge[1],
-        prev_tile_row_a,
+        let prev_tile_row_a = if start_of_tile_row != 0 {
+            (*f).a
+                .offset((params.sb128w as isize) * ((start_of_tile_row - 1) as isize))
+        } else {
+            core::ptr::null()
+        };
+        let edges = RawTileEdges {
+            col_start_sb: (&raw const (*(*f).frame_hdr).tiling.col_start_sb).cast::<u16>(),
+            right_y: (*f).lf.tx_lpf_right_edge[0],
+            right_uv: (*f).lf.tx_lpf_right_edge[1],
+            prev_tile_row_a,
+        };
+        let b4_stride = (*f).b4_stride;
+        let dispatch = RawDispatch8 {
+            lpf_y: (*(*f).dsp).b8.lf.loop_filter_sb[0][0],
+            lpf_uv: (*(*f).dsp).b8.lf.loop_filter_sb[1][0],
+            p: [*p.add(0), *p.add(1), *p.add(2)],
+            stride_y: (*f).cur.stride[0],
+            stride_uv: (*f).cur.stride[1],
+            level_y: (*f)
+                .lf
+                .level
+                .offset(b4_stride * (sby as isize) * (sbsz as isize)),
+            level_uv: (*f)
+                .lf
+                .level
+                .offset(b4_stride * (((sby * sbsz) >> ss_ver) as isize)),
+            b4_stride,
+            lim_lut: &raw const (*f).lf.lim_lut,
+            ss_hor,
+        };
+        (params, edges, dispatch)
     };
     let mut masks = RawMaskAccess { lflvl };
-    let b4_stride = (*f).b4_stride;
-    let mut dispatch = RawDispatch8 {
-        lpf_y: (*(*f).dsp).b8.lf.loop_filter_sb[0][0],
-        lpf_uv: (*(*f).dsp).b8.lf.loop_filter_sb[1][0],
-        p: [*p.add(0), *p.add(1), *p.add(2)],
-        stride_y: (*f).cur.stride[0],
-        stride_uv: (*f).cur.stride[1],
-        level_y: (*f)
-            .lf
-            .level
-            .offset(b4_stride * (sby as isize) * (sbsz as isize)),
-        level_uv: (*f)
-            .lf
-            .level
-            .offset(b4_stride * (((sby * sbsz) >> ss_ver) as isize)),
-        b4_stride,
-        lim_lut: &raw const (*f).lf.lim_lut,
-        ss_hor,
-    };
     loopfilter_sbrow_cols(params, start_of_tile_row, &mut masks, &edges, &mut dispatch);
 }
 
+/// Filters horizontal (row) edges across superblock row `sby` at 8 bpc.
+///
+/// # Safety
+/// `f`, `p`, and `lflvl` must be valid for superblock row `sby` with exclusive
+/// access to the plane rows being filtered.
 pub unsafe extern "C" fn dav1d_loopfilter_sbrow_rows_8bpc(
     f: *const Dav1dFrameContext,
     p: *const *mut pixel,
     lflvl: *mut Av1Filter,
     sby: i32,
 ) {
-    let params = SbrowParams {
-        sb128: (*(*f).seq_hdr).sb128 != 0,
-        bw: (*f).bw,
-        bh: (*f).bh,
-        w4: (*f).w4,
-        h4: (*f).h4,
-        sb128w: (*f).sb128w,
-        layout: (*f).cur.p.layout,
-        level_u: (*(*f).frame_hdr).loopfilter.level_u,
-        level_v: (*(*f).frame_hdr).loopfilter.level_v,
-        sby,
-    };
-    let is_sb64 = i32::from(!params.sb128);
-    let sbsz = 32 >> is_sb64;
-    let ss_ver = i32::from(params.layout == DAV1D_PIXEL_LAYOUT_I420);
-    let ss_hor = i32::from(params.layout != DAV1D_PIXEL_LAYOUT_I444);
+    // SAFETY: `f` and `p` point to a live frame context and 3 plane pointers for `sby`.
+    let (params, mut dispatch) = unsafe {
+        let params = SbrowParams {
+            sb128: (*(*f).seq_hdr).sb128 != 0,
+            bw: (*f).bw,
+            bh: (*f).bh,
+            w4: (*f).w4,
+            h4: (*f).h4,
+            sb128w: (*f).sb128w,
+            layout: (*f).cur.p.layout,
+            level_u: (*(*f).frame_hdr).loopfilter.level_u,
+            level_v: (*(*f).frame_hdr).loopfilter.level_v,
+            sby,
+        };
+        let is_sb64 = i32::from(!params.sb128);
+        let sbsz = 32 >> is_sb64;
+        let ss_ver = i32::from(params.layout == DAV1D_PIXEL_LAYOUT_I420);
+        let ss_hor = i32::from(params.layout != DAV1D_PIXEL_LAYOUT_I444);
 
-    let masks = RawMaskAccess { lflvl };
-    let b4_stride = (*f).b4_stride;
-    let mut dispatch = RawDispatch8 {
-        lpf_y: (*(*f).dsp).b8.lf.loop_filter_sb[0][1],
-        lpf_uv: (*(*f).dsp).b8.lf.loop_filter_sb[1][1],
-        p: [*p.add(0), *p.add(1), *p.add(2)],
-        stride_y: (*f).cur.stride[0],
-        stride_uv: (*f).cur.stride[1],
-        level_y: (*f)
-            .lf
-            .level
-            .offset(b4_stride * (sby as isize) * (sbsz as isize)),
-        level_uv: (*f)
-            .lf
-            .level
-            .offset(b4_stride * (((sby * sbsz) >> ss_ver) as isize)),
-        b4_stride,
-        lim_lut: &raw const (*f).lf.lim_lut,
-        ss_hor,
+        let b4_stride = (*f).b4_stride;
+        let dispatch = RawDispatch8 {
+            lpf_y: (*(*f).dsp).b8.lf.loop_filter_sb[0][1],
+            lpf_uv: (*(*f).dsp).b8.lf.loop_filter_sb[1][1],
+            p: [*p.add(0), *p.add(1), *p.add(2)],
+            stride_y: (*f).cur.stride[0],
+            stride_uv: (*f).cur.stride[1],
+            level_y: (*f)
+                .lf
+                .level
+                .offset(b4_stride * (sby as isize) * (sbsz as isize)),
+            level_uv: (*f)
+                .lf
+                .level
+                .offset(b4_stride * (((sby * sbsz) >> ss_ver) as isize)),
+            b4_stride,
+            lim_lut: &raw const (*f).lf.lim_lut,
+            ss_hor,
+        };
+        (params, dispatch)
     };
+    let masks = RawMaskAccess { lflvl };
     loopfilter_sbrow_rows(params, &masks, &mut dispatch);
 }

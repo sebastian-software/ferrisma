@@ -120,6 +120,7 @@ pub(crate) fn dav1d_msac_decode_bool_equi_c(s: &mut Msac<'_>) -> u32 {
 }
 
 pub(crate) fn dav1d_msac_decode_bool_c(s: &mut Msac<'_>, f: u32) -> u32 {
+    assert!(f <= 32768, "MSAC bool probability {f} exceeds 32768");
     let r: u32 = s.rng();
     let mut dif: ec_win = s.dif();
     debug_assert!((dif >> (EC_WIN_SIZE - 16)) < (r as ec_win));
@@ -178,6 +179,11 @@ pub(crate) fn dav1d_msac_decode_symbol_adapt_c(
 }
 
 pub(crate) fn dav1d_msac_decode_bool_adapt_c(s: &mut Msac<'_>, cdf: &mut [u16; 2]) -> u32 {
+    assert!(
+        cdf[0] <= 32768,
+        "MSAC bool_adapt probability {} exceeds 32768",
+        cdf[0]
+    );
     let bit = crate::simd::msac::dav1d_msac_decode_bool(s, cdf[0] as u32);
     if s.allow_update_cdf() {
         let count: u32 = cdf[1] as u32;

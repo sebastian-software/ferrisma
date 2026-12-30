@@ -15,6 +15,8 @@
 //! counterpart (ADR 0062, "Levels"; engine ADR-0041 section 4): below AVX2
 //! the C kernels stay.
 
+#![warn(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 use super::super::cpu::{
     dav1d_get_cpu_flags, DAV1D_X86_CPU_FLAG_AVX2, DAV1D_X86_CPU_FLAG_SSE2, DAV1D_X86_CPU_FLAG_SSE41,
@@ -23,14 +25,14 @@ use super::super::cpu::{
 pub use crate::b16::types::Dav1dCdefDSPContext as Dav1dCdefDSPContext16;
 pub use crate::b8::types::Dav1dCdefDSPContext;
 
-/// Called at the end of the translated `dav1d_cdef_dsp_init_8bpc`, where
-/// the original calls `cdef_dsp_init_x86(c)`.
+/// Called at the end of `dav1d_cdef_dsp_init_8bpc`, where the original calls
+/// `cdef_dsp_init_x86(c)`.
 ///
 /// # Safety
-/// `c` points to the `Dav1dCdefDSPContext` being initialized
-///, not otherwise accessed during the call.
+/// `c` must point to a valid, exclusively accessible `Dav1dCdefDSPContext`.
 pub unsafe fn cdef_dsp_init_x86_8bpc(c: *mut Dav1dCdefDSPContext) {
-    let c = &mut *c;
+    // SAFETY: caller guarantees `c` is valid and exclusively accessible.
+    let c = unsafe { &mut *c };
     let flags = dav1d_get_cpu_flags();
 
     if flags & DAV1D_X86_CPU_FLAG_SSE2 == 0 {
@@ -64,12 +66,13 @@ pub unsafe fn cdef_dsp_init_x86_8bpc(c: *mut Dav1dCdefDSPContext) {
     // avx512icl assignments: above the scope (module documentation).
 }
 
-/// Called at the end of the translated `dav1d_cdef_dsp_init_16bpc`.
+/// Called at the end of `dav1d_cdef_dsp_init_16bpc`.
 ///
 /// # Safety
-/// As for `cdef_dsp_init_x86_8bpc`.
+/// `c` must point to a valid, exclusively accessible `Dav1dCdefDSPContext16`.
 pub unsafe fn cdef_dsp_init_x86_16bpc(c: *mut Dav1dCdefDSPContext16) {
-    let c = &mut *c;
+    // SAFETY: caller guarantees `c` is valid and exclusively accessible.
+    let c = unsafe { &mut *c };
     let flags = dav1d_get_cpu_flags();
 
     if flags & DAV1D_X86_CPU_FLAG_SSSE3 == 0 {
@@ -105,6 +108,7 @@ mod tests {
         use crate::b8::cdef_tmpl::dav1d_cdef_dsp_init_8bpc;
         use crate::b8::types::Dav1dCdefDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
+        // SAFETY: `Dav1dCdefDSPContext` is POD and exclusively owned during init.
         unsafe {
             dav1d_init_cpu();
             dav1d_set_cpu_flags_mask(mask);
@@ -124,6 +128,7 @@ mod tests {
         use crate::b16::cdef_tmpl::dav1d_cdef_dsp_init_16bpc;
         use crate::b16::types::Dav1dCdefDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
+        // SAFETY: `Dav1dCdefDSPContext16` is POD and exclusively owned during init.
         unsafe {
             dav1d_init_cpu();
             dav1d_set_cpu_flags_mask(mask);

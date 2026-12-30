@@ -30,6 +30,9 @@
 //! All scalar Wiener and SGR logic lives in `crate::looprestoration` under
 //! `#![forbid(unsafe_code)]`.
 
+#![warn(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
+
 use super::types::*;
 use crate::looprestoration::{self, LrPixel, LrSurface, RowInput, SrcRow};
 use crate::types::*;
@@ -77,6 +80,10 @@ impl RawLrSurface8 {
         }
     }
 
+    /// Reads the 2 or 3 samples immediately left of `row_ptr`.
+    ///
+    /// # Safety
+    /// Caller guarantees `left_margin` (2 or 3) readable samples precede `row_ptr`.
     #[inline]
     unsafe fn read_left3(row_ptr: *const pixel, left_margin: usize) -> [pixel; 3] {
         // SAFETY: caller guarantees `left_margin` (2 or 3) readable samples
@@ -245,19 +252,27 @@ unsafe extern "C" fn sgr_mix_c(
     );
 }
 
+/// Initializes the 8-bit loop-restoration DSP table (scalar defaults plus target SIMD overrides).
+///
+/// # Safety
+/// `c` must point to a valid, exclusively accessible `Dav1dLoopRestorationDSPContext`.
 #[cfg_attr(feature = "port-test-bridges", no_mangle)]
 #[cold]
 pub unsafe extern "C" fn dav1d_loop_restoration_dsp_init_8bpc(
     c: *mut Dav1dLoopRestorationDSPContext,
     bpc: i32,
 ) {
-    // SAFETY: caller provides a valid mutable `Dav1dLoopRestorationDSPContext`.
-    (*c).wiener[1] = Some(wiener_c);
-    (*c).wiener[0] = (*c).wiener[1];
-    (*c).sgr[0] = Some(sgr_5x5_c);
-    (*c).sgr[1] = Some(sgr_3x3_c);
-    (*c).sgr[2] = Some(sgr_mix_c);
+    // SAFETY: caller provides a valid, exclusively accessible `Dav1dLoopRestorationDSPContext`.
+    let dst = unsafe { &mut *c };
+    dst.wiener[1] = Some(wiener_c);
+    dst.wiener[0] = dst.wiener[1];
+    dst.sgr[0] = Some(sgr_5x5_c);
+    dst.sgr[1] = Some(sgr_3x3_c);
+    dst.sgr[2] = Some(sgr_mix_c);
     #[cfg(target_arch = "aarch64")]
-    crate::simd::arm::looprestoration::loop_restoration_dsp_init_arm_8bpc(c, bpc);
-    // dav1d-dispatch
+    // SAFETY: `c` is valid and exclusively accessible for DSP table initialization.
+    unsafe {
+        crate::simd::arm::looprestoration::loop_restoration_dsp_init_arm_8bpc(c, bpc);
+        // dav1d-dispatch
+    }
 }

@@ -10,6 +10,10 @@
 //! at 16 bpc WHT at every bit depth and every other slot (and `all_simd`)
 //! only at 10 bits. With the flag masked off the C kernels stay and
 //! `all_simd` stays 0.
+
+#![warn(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
+
 use core::ffi::c_int;
 
 use super::super::cpu::{dav1d_get_cpu_flags, DAV1D_ARM_CPU_FLAG_NEON};
@@ -17,15 +21,15 @@ use super::super::itx::*;
 pub use crate::b16::types::Dav1dInvTxfmDSPContext as Dav1dInvTxfmDSPContext16;
 pub use crate::b8::types::Dav1dInvTxfmDSPContext;
 
-/// Called by the translated `dav1d_itx_dsp_init_8bpc` where the original
-/// calls `itx_dsp_init_arm(c, bpc, &all_simd)`.
+/// Called by `dav1d_itx_dsp_init_8bpc` where the original calls
+/// `itx_dsp_init_arm(c, bpc, &all_simd)`.
 ///
 /// # Safety
-/// `c` points to the `Dav1dInvTxfmDSPContext` being initialized
-/// and `all_simd` to the init's local flag;
-/// neither is otherwise accessed during the call.
+/// `c` must point to a valid, exclusively accessible `Dav1dInvTxfmDSPContext`
+/// and `all_simd` must point to a valid, exclusively accessible `c_int`.
 pub unsafe fn itx_dsp_init_arm_8bpc(c: *mut Dav1dInvTxfmDSPContext, _bpc: c_int, all_simd: *mut c_int) {
-    let c = &mut *c;
+    // SAFETY: caller guarantees `c` and `all_simd` are valid and exclusively accessible.
+    let (c, all_simd) = unsafe { (&mut *c, &mut *all_simd) };
     let flags = dav1d_get_cpu_flags();
 
     if flags & DAV1D_ARM_CPU_FLAG_NEON == 0 {
@@ -63,17 +67,17 @@ pub unsafe fn itx_dsp_init_arm_8bpc(c: *mut Dav1dInvTxfmDSPContext, _bpc: c_int,
     *all_simd = 1;
 }
 
-/// Called by the translated `dav1d_itx_dsp_init_16bpc` where the original
-/// calls `itx_dsp_init_arm(c, bpc, &all_simd)` at `BITDEPTH == 16`: WHT at
+/// Called by `dav1d_itx_dsp_init_16bpc` where the original calls
+/// `itx_dsp_init_arm(c, bpc, &all_simd)` at `BITDEPTH == 16`: WHT at
 /// every bit depth, every other slot and `*all_simd = 1` only at 10 bits, as
 /// in the original.
 ///
 /// # Safety
-/// `c` points to the translated 16 bpc `Dav1dInvTxfmDSPContext` being
-/// initialized (same layout, checked by a test) and `all_simd` to the
-/// init's local flag; neither is otherwise accessed during the call.
+/// `c` must point to a valid, exclusively accessible `Dav1dInvTxfmDSPContext16`
+/// and `all_simd` must point to a valid, exclusively accessible `c_int`.
 pub unsafe fn itx_dsp_init_arm_16bpc(c: *mut Dav1dInvTxfmDSPContext16, bpc: c_int, all_simd: *mut c_int) {
-    let c = &mut *c;
+    // SAFETY: caller guarantees `c` and `all_simd` are valid and exclusively accessible.
+    let (c, all_simd) = unsafe { (&mut *c, &mut *all_simd) };
     let flags = dav1d_get_cpu_flags();
 
     if flags & DAV1D_ARM_CPU_FLAG_NEON == 0 {
@@ -125,11 +129,14 @@ mod tests {
         use crate::itx_dsp::dav1d_itx_dsp_init_8bpc;
         use crate::b8::types::Dav1dInvTxfmDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
-        let table = |mask: u32| unsafe {
-            dav1d_set_cpu_flags_mask(mask);
-            let mut c: Translated = core::mem::zeroed();
-            dav1d_itx_dsp_init_8bpc(&mut c, 8);
-            c.itxfm_add.map(|row| row.map(|f| f.map(|f| f as usize)))
+        let table = |mask: u32| {
+            // SAFETY: `Dav1dInvTxfmDSPContext` is POD and exclusively owned during init.
+            unsafe {
+                dav1d_set_cpu_flags_mask(mask);
+                let mut c: Translated = core::mem::zeroed();
+                dav1d_itx_dsp_init_8bpc(&mut c, 8);
+                c.itxfm_add.map(|row| row.map(|f| f.map(|f| f as usize)))
+            }
         };
         dav1d_init_cpu();
         let (simd, scalar) = (table(mask), table(0));
@@ -188,11 +195,14 @@ mod tests {
         use crate::itx_dsp::dav1d_itx_dsp_init_16bpc;
         use crate::b16::types::Dav1dInvTxfmDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
-        let table = |mask: u32| unsafe {
-            dav1d_set_cpu_flags_mask(mask);
-            let mut c: Translated = core::mem::zeroed();
-            dav1d_itx_dsp_init_16bpc(&mut c, bpc);
-            c.itxfm_add.map(|row| row.map(|f| f.map(|f| f as usize)))
+        let table = |mask: u32| {
+            // SAFETY: `Dav1dInvTxfmDSPContext16` is POD and exclusively owned during init.
+            unsafe {
+                dav1d_set_cpu_flags_mask(mask);
+                let mut c: Translated = core::mem::zeroed();
+                dav1d_itx_dsp_init_16bpc(&mut c, bpc);
+                c.itxfm_add.map(|row| row.map(|f| f.map(|f| f as usize)))
+            }
         };
         dav1d_init_cpu();
         let (simd, scalar) = (table(mask), table(0));

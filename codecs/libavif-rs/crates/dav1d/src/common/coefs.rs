@@ -209,19 +209,19 @@ fn get_lo_ctx<const CLASS: TxClass>(
 ) -> (u32, u32) {
     let level = |dx: usize, dy: usize| levels[at + dx * stride + dy] as u32;
     let mut mag = level(0, 1) + level(1, 0);
-    let hi_mag;
-    let offset;
-    if CLASS == TX_CLASS_2D {
+    let (hi_mag, offset) = if CLASS == TX_CLASS_2D {
         mag += level(1, 1);
-        hi_mag = mag;
+        let hi_mag = mag;
         mag += level(0, 2) + level(2, 0);
-        offset = ctx_offsets[umin(y, 4) as usize][umin(x, 4) as usize] as u32;
+        let offset = ctx_offsets[umin(y, 4) as usize][umin(x, 4) as usize] as u32;
+        (hi_mag, offset)
     } else {
         mag += level(0, 2);
-        hi_mag = mag;
+        let hi_mag = mag;
         mag += level(0, 3) + level(0, 4);
-        offset = 26 + if y > 1 { 10 } else { y * 5 };
-    }
+        let offset = 26 + if y > 1 { 10 } else { y * 5 };
+        (hi_mag, offset)
+    };
     (offset + umin((mag + 64) >> 7, 4), hi_mag)
 }
 

@@ -31,6 +31,9 @@
 //! `sgr_finish_mix_neon`, so that they are zeroed once per call instead of
 //! once per pair of rows. All buffers are reached through raw pointers
 //! only.
+
+#![deny(clippy::undocumented_unsafe_blocks)]
+
 use core::ffi::{c_int, c_uint};
 use core::ptr::{null, null_mut};
 
@@ -150,6 +153,10 @@ unsafe fn sgr_box5_vert_neon(
 macro_rules! sgr_wrappers {
     ($pixel:ty, $bitdepth_max:expr $(, $bd:ident)?) => {
         /// `sgr_box3_hv_neon`
+        ///
+        /// # Safety
+        /// Caller provides valid ring-buffer row pointers, `left`/`src` matching `edges`,
+        /// and writable `aa`/`bb` output rows for width `w`.
         #[inline(always)]
         unsafe fn sgr_box3_hv_neon(
             sumsq: &mut [*mut i32; 3],
@@ -168,6 +175,9 @@ macro_rules! sgr_wrappers {
         }
 
         /// `sgr_finish1_neon`
+        ///
+        /// # Safety
+        /// Caller provides writable `*dst` row of `w` pixels and valid 3-row `a_ptrs`/`b_ptrs` rings.
         #[inline(always)]
         unsafe fn sgr_finish1_neon(
             dst: &mut *mut $pixel,
@@ -184,6 +194,9 @@ macro_rules! sgr_wrappers {
         }
 
         /// `sgr_finish2_neon`
+        ///
+        /// # Safety
+        /// Caller provides writable `*dst` rows of `w x h` pixels spaced by `stride` and valid 2-row rings.
         #[inline(always)]
         unsafe fn sgr_finish2_neon(
             dst: &mut *mut $pixel,
@@ -201,6 +214,10 @@ macro_rules! sgr_wrappers {
         }
 
         /// `sgr_finish_mix_neon`
+        ///
+        /// # Safety
+        /// Caller provides writable `*dst` rows, valid `a5`/`b5`/`a3`/`b3` rings, and
+        /// writable scratch buffers `tmp5`/`tmp3` of at least `2 * ARM_FILTER_OUT_STRIDE` halfwords.
         #[inline(always)]
         unsafe fn sgr_finish_mix_neon(
             dst: &mut *mut $pixel,
@@ -227,6 +244,10 @@ macro_rules! sgr_wrappers {
         }
 
         /// `sgr_filter_3x3_neon`
+        ///
+        /// # Safety
+        /// Caller upholds the `looprestorationfilter_fn` DSP contract (`dst`, `left`, `lpf`,
+        /// `params` valid for `w x h` and `edges`, and NEON available on AArch64).
         #[allow(unused_assignments)]
         pub(super) unsafe extern "C" fn sgr_filter_3x3_neon(
             mut dst: *mut $pixel,
@@ -461,6 +482,10 @@ macro_rules! sgr_wrappers {
         }
 
         /// `sgr_filter_5x5_neon`
+        ///
+        /// # Safety
+        /// Caller upholds the `looprestorationfilter_fn` DSP contract (`dst`, `left`, `lpf`,
+        /// `params` valid for `w x h` and `edges`, and NEON available on AArch64).
         #[allow(unused_assignments)]
         pub(super) unsafe extern "C" fn sgr_filter_5x5_neon(
             mut dst: *mut $pixel,
@@ -698,6 +723,10 @@ macro_rules! sgr_wrappers {
         }
 
         /// `sgr_filter_mix_neon`
+        ///
+        /// # Safety
+        /// Caller upholds the `looprestorationfilter_fn` DSP contract (`dst`, `left`, `lpf`,
+        /// `params` valid for `w x h` and `edges`, and NEON available on AArch64).
         #[allow(unused_assignments)]
         pub(super) unsafe extern "C" fn sgr_filter_mix_neon(
             mut dst: *mut $pixel,
@@ -1132,7 +1161,7 @@ mod bpc8 {
     sgr_wrappers!(u8, 0xff);
 
     /// `loop_restoration_dsp_init_arm` at 8 bpc.
-    pub(super) unsafe fn loop_restoration_dsp_init_arm(c: &mut Dav1dLoopRestorationDSPContext, bpc: c_int) {
+    pub(super) fn loop_restoration_dsp_init_arm(c: &mut Dav1dLoopRestorationDSPContext, bpc: c_int) {
         let flags = dav1d_get_cpu_flags();
 
         if flags & DAV1D_ARM_CPU_FLAG_NEON == 0 {
@@ -1173,7 +1202,7 @@ mod bpc16 {
     sgr_wrappers!(u16, bitdepth_max, bitdepth_max);
 
     /// `loop_restoration_dsp_init_arm` at 16 bpc.
-    pub(super) unsafe fn loop_restoration_dsp_init_arm(c: &mut Dav1dLoopRestorationDSPContext16, bpc: c_int) {
+    pub(super) fn loop_restoration_dsp_init_arm(c: &mut Dav1dLoopRestorationDSPContext16, bpc: c_int) {
         let flags = dav1d_get_cpu_flags();
 
         if flags & DAV1D_ARM_CPU_FLAG_NEON == 0 {
@@ -1190,22 +1219,25 @@ mod bpc16 {
     }
 }
 
-/// Called at the end of the translated `dav1d_loop_restoration_dsp_init_8bpc`,
-/// where the original calls `loop_restoration_dsp_init_arm(c, bpc)`.
+/// Called at the end of `dav1d_loop_restoration_dsp_init_8bpc`, where the
+/// original calls `loop_restoration_dsp_init_arm(c, bpc)`.
 ///
 /// # Safety
-/// `c` points to the `Dav1dLoopRestorationDSPContext` being initialized, not otherwise accessed
-/// during the call.
+/// `c` must point to a valid, exclusively accessible `Dav1dLoopRestorationDSPContext`.
+#[warn(unsafe_op_in_unsafe_fn)]
 pub unsafe fn loop_restoration_dsp_init_arm_8bpc(c: *mut Dav1dLoopRestorationDSPContext, bpc: c_int) {
-    bpc8::loop_restoration_dsp_init_arm(&mut *c, bpc)
+    // SAFETY: caller guarantees `c` is valid and exclusively accessible.
+    bpc8::loop_restoration_dsp_init_arm(unsafe { &mut *c }, bpc)
 }
 
-/// Called at the end of the translated `dav1d_loop_restoration_dsp_init_16bpc`.
+/// Called at the end of `dav1d_loop_restoration_dsp_init_16bpc`.
 ///
 /// # Safety
-/// As for `loop_restoration_dsp_init_arm_8bpc`.
+/// `c` must point to a valid, exclusively accessible `Dav1dLoopRestorationDSPContext16`.
+#[warn(unsafe_op_in_unsafe_fn)]
 pub unsafe fn loop_restoration_dsp_init_arm_16bpc(c: *mut Dav1dLoopRestorationDSPContext16, bpc: c_int) {
-    bpc16::loop_restoration_dsp_init_arm(&mut *c, bpc)
+    // SAFETY: caller guarantees `c` is valid and exclusively accessible.
+    bpc16::loop_restoration_dsp_init_arm(unsafe { &mut *c }, bpc)
 }
 
 #[cfg(test)]
@@ -1231,22 +1263,25 @@ mod tests {
         let _guard = crate::simd::cpu::CPU_MASK_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let slots = |mask: u32| unsafe {
-            dav1d_init_cpu();
-            dav1d_set_cpu_flags_mask(mask);
-            let mut c: Translated = core::mem::zeroed();
-            let mut reference: Translated = core::mem::zeroed();
-            dav1d_loop_restoration_dsp_init_8bpc(&mut c, 8);
-            dav1d_set_cpu_flags_mask(0);
-            dav1d_loop_restoration_dsp_init_8bpc(&mut reference, 8);
-            dav1d_set_cpu_flags_mask(!0);
-            let all = |c: &Translated| {
-                let mut v: Vec<Option<usize>> = c.wiener.iter().map(|f| f.map(|f| f as usize)).collect();
-                v.extend(c.sgr.iter().map(|f| f.map(|f| f as usize)));
-                v
-            };
-            let (new, old) = (all(&c), all(&reference));
-            (new.iter().zip(&old).filter(|(a, b)| a != b).count(), new)
+        let slots = |mask: u32| {
+            // SAFETY: `Dav1dLoopRestorationDSPContext` is POD and exclusively owned during init.
+            unsafe {
+                dav1d_init_cpu();
+                dav1d_set_cpu_flags_mask(mask);
+                let mut c: Translated = core::mem::zeroed();
+                let mut reference: Translated = core::mem::zeroed();
+                dav1d_loop_restoration_dsp_init_8bpc(&mut c, 8);
+                dav1d_set_cpu_flags_mask(0);
+                dav1d_loop_restoration_dsp_init_8bpc(&mut reference, 8);
+                dav1d_set_cpu_flags_mask(!0);
+                let all = |c: &Translated| {
+                    let mut v: Vec<Option<usize>> = c.wiener.iter().map(|f| f.map(|f| f as usize)).collect();
+                    v.extend(c.sgr.iter().map(|f| f.map(|f| f as usize)));
+                    v
+                };
+                let (new, old) = (all(&c), all(&reference));
+                (new.iter().zip(&old).filter(|(a, b)| a != b).count(), new)
+            }
         };
         assert_eq!(slots(!0), (5, rebuilt.map(Some).to_vec()));
         let (changed, selected) = slots(0);
@@ -1272,23 +1307,26 @@ mod tests {
         let _guard = crate::simd::cpu::CPU_MASK_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let slots = |mask: u32, bpc: c_int| unsafe {
-            dav1d_init_cpu();
-            dav1d_set_cpu_flags_mask(mask);
-            let mut c: Translated = core::mem::zeroed();
-            let mut reference: Translated = core::mem::zeroed();
-            dav1d_loop_restoration_dsp_init_16bpc(&mut c, bpc);
-            dav1d_set_cpu_flags_mask(0);
-            dav1d_loop_restoration_dsp_init_16bpc(&mut reference, bpc);
-            dav1d_set_cpu_flags_mask(!0);
-            let all = |c: &Translated| {
-                let mut v: Vec<Option<usize>> = c.wiener.iter().map(|f| f.map(|f| f as usize)).collect();
-                v.extend(c.sgr.iter().map(|f| f.map(|f| f as usize)));
-                v
-            };
-            let (new, old) = (all(&c), all(&reference));
-            let changed: Vec<bool> = new.iter().zip(&old).map(|(a, b)| a != b).collect();
-            (changed, new)
+        let slots = |mask: u32, bpc: c_int| {
+            // SAFETY: `Dav1dLoopRestorationDSPContext16` is POD and exclusively owned during init.
+            unsafe {
+                dav1d_init_cpu();
+                dav1d_set_cpu_flags_mask(mask);
+                let mut c: Translated = core::mem::zeroed();
+                let mut reference: Translated = core::mem::zeroed();
+                dav1d_loop_restoration_dsp_init_16bpc(&mut c, bpc);
+                dav1d_set_cpu_flags_mask(0);
+                dav1d_loop_restoration_dsp_init_16bpc(&mut reference, bpc);
+                dav1d_set_cpu_flags_mask(!0);
+                let all = |c: &Translated| {
+                    let mut v: Vec<Option<usize>> = c.wiener.iter().map(|f| f.map(|f| f as usize)).collect();
+                    v.extend(c.sgr.iter().map(|f| f.map(|f| f as usize)));
+                    v
+                };
+                let (new, old) = (all(&c), all(&reference));
+                let changed: Vec<bool> = new.iter().zip(&old).map(|(a, b)| a != b).collect();
+                (changed, new)
+            }
         };
         assert_eq!(slots(!0, 10), (vec![true; 5], rebuilt.map(Some).to_vec()));
         // 12 bit: the two Wiener slots only; the self-guided slots keep the C kernels.

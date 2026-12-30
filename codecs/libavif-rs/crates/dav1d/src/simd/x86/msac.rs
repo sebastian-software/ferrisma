@@ -47,6 +47,8 @@
 //! The functions take the shared `MsacContext` (`types.rs`), whose layout
 //! the test below checks, and hand it on as the kernel's context.
 #![allow(clippy::all)]
+#![warn(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 use core::ffi::c_uint;
 
@@ -137,7 +139,8 @@ pub(crate) fn dav1d_msac_decode_symbol_adapt16(
 #[inline(always)]
 pub(crate) fn dav1d_msac_decode_hi_tok(s: &mut Msac<'_>, cdf: &mut [u16; 4]) -> c_uint {
     if asm() {
-        // SAFETY: `s` is live and `cdf` holds 4 writable halfwords.
+        // SAFETY: `Msac` guarantees `s` is live with normalized `rng` in `0x8000..=0xffff`
+        // and readable `buf_pos..buf_end`, and `cdf` holds 4 writable halfwords.
         unsafe { dav1d_msac_decode_hi_tok_sse2(s.as_mut_ptr(), cdf.as_mut_ptr()) }
     } else {
         c::dav1d_msac_decode_hi_tok_c(s, cdf)
@@ -147,8 +150,15 @@ pub(crate) fn dav1d_msac_decode_hi_tok(s: &mut Msac<'_>, cdf: &mut [u16; 4]) -> 
 /// `dav1d_msac_decode_bool_adapt`
 #[inline(always)]
 pub(crate) fn dav1d_msac_decode_bool_adapt(s: &mut Msac<'_>, cdf: &mut [u16; 2]) -> c_uint {
+    assert!(
+        cdf[0] <= 32768,
+        "MSAC bool_adapt probability {} exceeds 32768",
+        cdf[0]
+    );
     if asm() {
-        // SAFETY: `s` is live and `cdf` holds 2 writable halfwords.
+        // SAFETY: `Msac` guarantees `s` is live with normalized `rng` in `0x8000..=0xffff`
+        // and readable `buf_pos..buf_end`, `cdf` holds 2 writable halfwords, and `cdf[0] <= 32768`
+        // keeps `v <= 0xff04` so renormalization never shifts `cnt` below `-15`.
         unsafe { dav1d_msac_decode_bool_adapt_sse2(s.as_mut_ptr(), cdf.as_mut_ptr()) }
     } else {
         c::dav1d_msac_decode_bool_adapt_c(s, cdf)
@@ -159,7 +169,8 @@ pub(crate) fn dav1d_msac_decode_bool_adapt(s: &mut Msac<'_>, cdf: &mut [u16; 2])
 #[inline(always)]
 pub(crate) fn dav1d_msac_decode_bool_equi(s: &mut Msac<'_>) -> c_uint {
     if asm() {
-        // SAFETY: `s` is live.
+        // SAFETY: `Msac` guarantees `s` is live with normalized `rng` in `0x8000..=0xffff`
+        // and readable `buf_pos..buf_end`.
         unsafe { dav1d_msac_decode_bool_equi_sse2(s.as_mut_ptr()) }
     } else {
         c::dav1d_msac_decode_bool_equi_c(s)
@@ -169,8 +180,11 @@ pub(crate) fn dav1d_msac_decode_bool_equi(s: &mut Msac<'_>) -> c_uint {
 /// `dav1d_msac_decode_bool`
 #[inline(always)]
 pub(crate) fn dav1d_msac_decode_bool(s: &mut Msac<'_>, f: c_uint) -> c_uint {
+    assert!(f <= 32768, "MSAC bool probability {f} exceeds 32768");
     if asm() {
-        // SAFETY: `s` is live.
+        // SAFETY: `Msac` guarantees `s` is live with normalized `rng` in `0x8000..=0xffff`
+        // and readable `buf_pos..buf_end`, and `f <= 32768` keeps `v <= 0xff04` so
+        // renormalization never shifts `cnt` below `-15`.
         unsafe { dav1d_msac_decode_bool_sse2(s.as_mut_ptr(), f) }
     } else {
         c::dav1d_msac_decode_bool_c(s, f)
@@ -263,6 +277,8 @@ mod tests {
         struct Cdf([u16; 16]);
         for len in [128usize, 61, 9, 5] {
             let buf: Vec<u8> = (0..len).map(|_| rnd() as u8).collect();
+            // SAFETY: `a` and `b` are initialized `MsacContext`s over live `buf`, and
+            // `cdf`/`cdf_b` hold 16 writable halfwords for each valid `(kind, ns)`.
             unsafe {
                 for kind in 0..7 {
                     if kind == 2 && !avx2 {

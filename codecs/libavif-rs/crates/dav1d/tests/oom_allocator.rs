@@ -1,5 +1,6 @@
-//! Verifies that global-allocator OOM never aborts the process during `Decoder::open`,
-//! `Decoder::send`, `Decoder::picture`, `Decoder::flush`, `Picture::drop`, or `Decoder::drop`.
+//! Verifies that global-allocator OOM never aborts the process during single-threaded
+//! `Decoder::open` or during single- and multi-threaded `Decoder::send`, `Decoder::picture`,
+//! `Decoder::flush`, `Picture::drop`, and `Decoder::drop`.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -87,11 +88,15 @@ unsafe impl GlobalAlloc for FailingAllocator {
 static ALLOC: FailingAllocator = FailingAllocator;
 
 fn check_open_oom() {
-    // `threads > 1` spawns workers via `std::thread::Builder::spawn`, whose internal `libstd`
-    // allocations (`Arc`/`Box`/`CString`) abort on global-allocator OOM across all platforms —
-    // trading Unix `pthread_create` allocator-OOM error returns for process abort on OOM,
-    // matching Windows and `ferrisma-libaom` L2b (while OS thread-creation failures like
-    // `EAGAIN`/`ENOMEM` and all `dav1d` allocations still return `Error::OutOfMemory`).
+    // When `threads > 1`, `Decoder::open` spawns workers via `std::thread::Builder::spawn`
+    // (whose internal `libstd` allocations such as `Arc`/`Box`/`CString` abort on
+    // global-allocator OOM across all platforms) and `TaskThreadData` uses
+    // `std::sync::{Mutex, Condvar}` (which on macOS perform lazy `OnceBox` allocations on
+    // first use). That trades Unix `pthread_create` allocator-OOM error returns for process
+    // abort on `libstd` OOM — matching `dav1d`'s previous Windows behavior — while OS
+    // thread-creation failures (`EAGAIN`/`ENOMEM`) and all `dav1d` allocations still return
+    // `Error::OutOfMemory`. `SharedMutex` embeds an OS mutex directly to keep pool locking
+    // allocation-free everywhere.
     // `threads = 1` exercises every fallible pool, context, frame, and task-context allocation
     // in `Decoder::open`; multi-threaded OOM recovery is covered in `check_send_and_picture_oom`
     // and `check_flush_and_drop_oom` below.
@@ -208,7 +213,7 @@ fn check_flush_and_drop_oom() {
 /// Runs all global-allocator OOM scenarios sequentially in one test so the test harness
 /// never allocates on sibling threads while `FAIL_ALWAYS` / `FAIL_AFTER` is armed.
 #[test]
-fn global_allocator_oom_never_aborts_open_send_picture_flush_or_drop() {
+fn global_allocator_oom_never_aborts_single_thread_open_or_decode_paths() {
     check_open_oom();
     check_send_and_picture_oom();
     check_flush_and_drop_oom();
