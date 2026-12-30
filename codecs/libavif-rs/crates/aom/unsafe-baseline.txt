@@ -8,15 +8,15 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 27861 282009
+lines 30794 277728
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
 module lib.rs 0 0
-module libaom/aom/src/aom_codec.rs 15 8
+module libaom/aom/src/aom_codec.rs 15 0
 module libaom/aom/src/aom_decoder.rs 6 0
-module libaom/aom/src/aom_encoder.rs 9 2
-module libaom/aom/src/aom_image.rs 17 12
+module libaom/aom/src/aom_encoder.rs 9 0
+module libaom/aom/src/aom_image.rs 16 0
 module libaom/aom/src/aom_integer.rs 0 0 forbid
 module libaom/aom_dsp/aom_convolve.rs 16 16
 module libaom/aom_dsp/aom_dsp_common.rs 0 0 forbid
@@ -71,9 +71,9 @@ module libaom/aom_scale/generic/yv12config.rs 7 7
 module libaom/aom_scale/generic/yv12extend.rs 17 17
 module libaom/aom_util/aom_thread.rs 8 0
 module libaom/av1/arg_defs.rs 0 0 forbid
-module libaom/av1/av1_cx_iface.rs 197 197
+module libaom/av1/av1_cx_iface.rs 80 0
 module libaom/av1/av1_dx_iface.rs 68 68
-module libaom/av1/av1_iface_common.rs 2 2
+module libaom/av1/av1_iface_common.rs 2 0
 module libaom/av1/common/alloccommon.rs 19 19
 module libaom/av1/common/av1_common_int.rs 42 42
 module libaom/av1/common/av1_inv_txfm1d.rs 11 0
@@ -333,6 +333,5 @@ module simd/av1/encoder/x86/model_rd_sse2.rs 1 1
 module simd/av1/encoder/x86/rdopt_avx2.rs 2 2
 module simd/av1/encoder/x86/rdopt_sse4.rs 2 2
 module simd/mod.rs 0 0
-copies 4
+copies 3
 copy fn aom_once 3
-copy static INIT_ARRAY 1
