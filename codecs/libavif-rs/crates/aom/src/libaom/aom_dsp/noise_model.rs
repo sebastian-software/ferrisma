@@ -12,17 +12,14 @@
 // Ported from upstream/aom/aom_dsp/noise_model.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::aom_dsp::aom_dsp_common::{clamp, fclamp};
-use crate::aom_dsp::mathutils::linsolve;
+use ::core::mem::MaybeUninit;
+
 use crate::aom_dsp::noise_util::{
     aom_noise_psd_get_default_value, aom_noise_tx_filter, aom_noise_tx_forward, aom_noise_tx_free,
-    aom_noise_tx_inverse, aom_noise_tx_malloc, aom_normalized_cross_correlation,
+    aom_noise_tx_inverse, aom_noise_tx_malloc,
 };
 use crate::aom_mem::aom_mem::{aom_free, aom_malloc, aom_memalign};
-use crate::platform::c_assert;
-use crate::platform::libm::{ceil, cos, exp, fabs, floor, log2, pow, qsort, round, sqrt};
 use crate::types::*;
-use libc::{abs, fprintf, memcpy, memmove, memset};
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -30,606 +27,1518 @@ pub struct index_and_score_t {
     pub index: i32,
     pub score: f32,
 }
-#[inline]
-unsafe extern "C-unwind" fn multiply_mat(
-    m1: *const f64,
-    m2: *const f64,
-    mut res: *mut f64,
-    m1_rows: i32,
-    inner_dim: i32,
-    m2_cols: i32,
-) {
-    let mut sum: f64 = 0.;
-    let mut row: i32 = 0;
-    let mut col: i32 = 0;
-    let mut inner: i32 = 0;
-    row = 0;
-    while row < m1_rows {
-        col = 0;
-        while col < m2_cols {
-            sum = 0 as f64;
-            inner = 0;
-            while inner < inner_dim {
-                sum += *m1.offset((row * inner_dim + inner) as isize)
-                    * *m2.offset((inner * m2_cols + col) as isize);
-                inner += 1;
-            }
-            let fresh0 = res;
-            res = res.offset(1);
-            *fresh0 = sum;
-            col += 1;
-        }
-        row += 1;
-    }
-}
+
 pub const kLowPolyNumParams: i32 = 3;
-static kMaxLag: i32 = 4;
-unsafe extern "C-unwind" fn get_block_mean_lowbd(
-    data: *const u8,
-    w: i32,
-    h: i32,
-    stride: i32,
-    x_o: i32,
-    y_o: i32,
-    block_size: i32,
-) -> f64 {
-    let max_h: i32 = if h - y_o < block_size {
-        h - y_o
-    } else {
-        block_size
+
+#[forbid(unsafe_code)]
+mod core {
+    use ::core::cmp::Ordering;
+    use ::core::mem::MaybeUninit;
+
+    use crate::aom_dsp::aom_dsp_common::{clamp, fclamp};
+    use crate::aom_dsp::mathutils::linsolve;
+    use crate::platform::c_assert;
+    use crate::types::{
+        aom_film_grain_t, aom_noise_model_params_t, AOM_NOISE_SHAPE_DIAMOND,
+        AOM_NOISE_SHAPE_SQUARE, PI,
     };
-    let max_w: i32 = if w - x_o < block_size {
-        w - x_o
-    } else {
-        block_size
-    };
-    let mut block_mean: f64 = 0 as f64;
-    let mut y: i32 = 0;
-    while y < max_h {
-        let mut x: i32 = 0;
-        while x < max_w {
-            block_mean += *data.offset(((y_o + y) * stride + x_o + x) as isize) as i32 as f64;
-            x += 1;
+
+    use super::{index_and_score_t, kLowPolyNumParams};
+
+    pub(super) const K_MAX_LAG: i32 = 4;
+    pub(super) const K_LOW_POLY_PARAMS: usize = kLowPolyNumParams as usize;
+
+    #[derive(Clone, Copy)]
+    pub(super) enum PlaneSamples<'a> {
+        U8(&'a [u8]),
+        U16(&'a [u16]),
+    }
+
+    impl<'a> PlaneSamples<'a> {
+        #[inline]
+        fn get(self, idx: usize) -> f64 {
+            match self {
+                Self::U8(s) => s[idx] as f64,
+                Self::U16(s) => s[idx] as f64,
+            }
         }
-        y += 1;
     }
-    return block_mean / (max_w * max_h) as f64;
-}
-unsafe extern "C-unwind" fn get_block_mean_highbd(
-    data: *const u16,
-    w: i32,
-    h: i32,
-    stride: i32,
-    x_o: i32,
-    y_o: i32,
-    block_size: i32,
-) -> f64 {
-    let max_h: i32 = if h - y_o < block_size {
-        h - y_o
-    } else {
-        block_size
-    };
-    let max_w: i32 = if w - x_o < block_size {
-        w - x_o
-    } else {
-        block_size
-    };
-    let mut block_mean: f64 = 0 as f64;
-    let mut y: i32 = 0;
-    while y < max_h {
-        let mut x: i32 = 0;
-        while x < max_w {
-            block_mean += *data.offset(((y_o + y) * stride + x_o + x) as isize) as i32 as f64;
-            x += 1;
+
+    #[inline]
+    pub(super) fn multiply_mat(
+        m1: &[f64],
+        m2: &[f64],
+        res: &mut [f64],
+        m1_rows: usize,
+        inner_dim: usize,
+        m2_cols: usize,
+    ) {
+        let mut out_idx = 0usize;
+        for row in 0..m1_rows {
+            for col in 0..m2_cols {
+                let mut sum = 0.0f64;
+                for inner in 0..inner_dim {
+                    sum += m1[row * inner_dim + inner] * m2[inner * m2_cols + col];
+                }
+                res[out_idx] = sum;
+                out_idx += 1;
+            }
         }
-        y += 1;
     }
-    return block_mean / (max_w * max_h) as f64;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_block_mean(
-    data: *const u8,
-    w: i32,
-    h: i32,
-    stride: i32,
-    x_o: i32,
-    y_o: i32,
-    block_size: i32,
-    use_highbd: i32,
-) -> f64 {
-    if use_highbd != 0 {
-        return get_block_mean_highbd(data as *const u16, w, h, stride, x_o, y_o, block_size);
-    }
-    return get_block_mean_lowbd(data, w, h, stride, x_o, y_o, block_size);
-}
-unsafe extern "C-unwind" fn get_noise_var_lowbd(
-    data: *const u8,
-    denoised: *const u8,
-    stride: i32,
-    w: i32,
-    h: i32,
-    x_o: i32,
-    y_o: i32,
-    block_size_x: i32,
-    block_size_y: i32,
-) -> f64 {
-    let max_h: i32 = if h - y_o < block_size_y {
-        h - y_o
-    } else {
-        block_size_y
-    };
-    let max_w: i32 = if w - x_o < block_size_x {
-        w - x_o
-    } else {
-        block_size_x
-    };
-    let mut noise_var: f64 = 0 as f64;
-    let mut noise_mean: f64 = 0 as f64;
-    let mut y: i32 = 0;
-    while y < max_h {
-        let mut x: i32 = 0;
-        while x < max_w {
-            let noise: f64 = *data.offset(((y_o + y) * stride + x_o + x) as isize) as f64
-                - *denoised.offset(((y_o + y) * stride + x_o + x) as isize) as i32 as f64;
-            noise_mean += noise;
-            noise_var += noise * noise;
-            x += 1;
+
+    pub(super) fn get_block_mean(
+        data: PlaneSamples<'_>,
+        w: i32,
+        h: i32,
+        stride: usize,
+        x_o: i32,
+        y_o: i32,
+        block_size: i32,
+    ) -> f64 {
+        let max_h = (h - y_o).min(block_size) as usize;
+        let max_w = (w - x_o).min(block_size) as usize;
+        let xo = x_o as usize;
+        let yo = y_o as usize;
+        let mut block_mean = 0.0f64;
+        for y in 0..max_h {
+            let row = (yo + y) * stride + xo;
+            for x in 0..max_w {
+                block_mean += data.get(row + x);
+            }
         }
-        y += 1;
+        block_mean / (max_w * max_h) as f64
     }
-    noise_mean /= (max_w * max_h) as f64;
-    return noise_var / (max_w * max_h) as f64 - noise_mean * noise_mean;
-}
-unsafe extern "C-unwind" fn get_noise_var_highbd(
-    data: *const u16,
-    denoised: *const u16,
-    stride: i32,
-    w: i32,
-    h: i32,
-    x_o: i32,
-    y_o: i32,
-    block_size_x: i32,
-    block_size_y: i32,
-) -> f64 {
-    let max_h: i32 = if h - y_o < block_size_y {
-        h - y_o
-    } else {
-        block_size_y
-    };
-    let max_w: i32 = if w - x_o < block_size_x {
-        w - x_o
-    } else {
-        block_size_x
-    };
-    let mut noise_var: f64 = 0 as f64;
-    let mut noise_mean: f64 = 0 as f64;
-    let mut y: i32 = 0;
-    while y < max_h {
-        let mut x: i32 = 0;
-        while x < max_w {
-            let noise: f64 = *data.offset(((y_o + y) * stride + x_o + x) as isize) as f64
-                - *denoised.offset(((y_o + y) * stride + x_o + x) as isize) as i32 as f64;
-            noise_mean += noise;
-            noise_var += noise * noise;
-            x += 1;
+
+    pub(super) fn get_noise_var(
+        data: PlaneSamples<'_>,
+        denoised: PlaneSamples<'_>,
+        stride: usize,
+        w: i32,
+        h: i32,
+        x_o: i32,
+        y_o: i32,
+        block_size_x: i32,
+        block_size_y: i32,
+    ) -> f64 {
+        let max_h = (h - y_o).min(block_size_y) as usize;
+        let max_w = (w - x_o).min(block_size_x) as usize;
+        let xo = x_o as usize;
+        let yo = y_o as usize;
+        let mut noise_var = 0.0f64;
+        let mut noise_mean = 0.0f64;
+        for y in 0..max_h {
+            let row = (yo + y) * stride + xo;
+            for x in 0..max_w {
+                let noise = data.get(row + x) - denoised.get(row + x);
+                noise_mean += noise;
+                noise_var += noise * noise;
+            }
         }
-        y += 1;
+        let count = (max_w * max_h) as f64;
+        noise_mean /= count;
+        noise_var / count - noise_mean * noise_mean
     }
-    noise_mean /= (max_w * max_h) as f64;
-    return noise_var / (max_w * max_h) as f64 - noise_mean * noise_mean;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_noise_var(
-    data: *const u8,
-    denoised: *const u8,
-    w: i32,
-    h: i32,
-    stride: i32,
-    x_o: i32,
-    y_o: i32,
-    block_size_x: i32,
-    block_size_y: i32,
-    use_highbd: i32,
-) -> f64 {
-    if use_highbd != 0 {
-        return get_noise_var_highbd(
-            data as *const u16,
-            denoised as *const u16,
-            w,
-            h,
-            stride,
-            x_o,
-            y_o,
-            block_size_x,
-            block_size_y,
-        );
+
+    pub(super) fn equation_system_solve(
+        a_src: &[f64],
+        b_src: &[f64],
+        x_dst: &mut [f64],
+        n: usize,
+    ) -> i32 {
+        if crate::platform::faults::fails() {
+            eprintln!("Unable to allocate temp values of size {n}x{n}");
+            return 0;
+        }
+        let mut b = Vec::new();
+        let mut a = Vec::new();
+        if b.try_reserve_exact(n).is_err() || a.try_reserve_exact(n * n).is_err() {
+            eprintln!("Unable to allocate temp values of size {n}x{n}");
+            return 0;
+        }
+        b.extend_from_slice(&b_src[..n]);
+        a.extend_from_slice(&a_src[..n * n]);
+
+        let ret = if n == 0 {
+            1
+        } else {
+            linsolve(n, &mut a, n, &mut b, &mut x_dst[..n])
+        };
+        if ret == 0 {
+            return 0;
+        }
+        for &v in &x_dst[..n] {
+            if (v as f32).is_nan() {
+                return 0;
+            }
+        }
+        1
     }
-    return get_noise_var_lowbd(
-        data,
-        denoised,
-        w,
-        h,
-        stride,
-        x_o,
-        y_o,
-        block_size_x,
-        block_size_y,
-    );
-}
-unsafe extern "C-unwind" fn equation_system_clear(eqns: *mut aom_equation_system_t) {
-    let n: i32 = (*eqns).n;
-    memset(
-        (*eqns).A as *mut core::ffi::c_void,
-        0,
-        (::core::mem::size_of::<f64>() as usize)
-            .wrapping_mul(n as usize)
-            .wrapping_mul(n as usize),
-    );
-    memset(
-        (*eqns).x as *mut core::ffi::c_void,
-        0,
-        (::core::mem::size_of::<f64>() as usize).wrapping_mul(n as usize),
-    );
-    memset(
-        (*eqns).b as *mut core::ffi::c_void,
-        0,
-        (::core::mem::size_of::<f64>() as usize).wrapping_mul(n as usize),
-    );
-}
-unsafe extern "C-unwind" fn equation_system_copy(
-    dst: *mut aom_equation_system_t,
-    src: *const aom_equation_system_t,
-) {
-    let n: i32 = (*dst).n;
-    memcpy(
-        (*dst).A as *mut core::ffi::c_void,
-        (*src).A as *const core::ffi::c_void,
-        (::core::mem::size_of::<f64>() as usize)
-            .wrapping_mul(n as usize)
-            .wrapping_mul(n as usize),
-    );
-    memcpy(
-        (*dst).x as *mut core::ffi::c_void,
-        (*src).x as *const core::ffi::c_void,
-        (::core::mem::size_of::<f64>() as usize).wrapping_mul(n as usize),
-    );
-    memcpy(
-        (*dst).b as *mut core::ffi::c_void,
-        (*src).b as *const core::ffi::c_void,
-        (::core::mem::size_of::<f64>() as usize).wrapping_mul(n as usize),
-    );
-}
-unsafe extern "C-unwind" fn equation_system_init(eqns: *mut aom_equation_system_t, n: i32) -> i32 {
-    (*eqns).A = aom_malloc(
-        (::core::mem::size_of::<f64>() as usize)
-            .wrapping_mul(n as usize)
-            .wrapping_mul(n as usize),
-    ) as *mut f64;
-    (*eqns).b =
-        aom_malloc((::core::mem::size_of::<f64>() as usize).wrapping_mul(n as usize)) as *mut f64;
-    (*eqns).x =
-        aom_malloc((::core::mem::size_of::<f64>() as usize).wrapping_mul(n as usize)) as *mut f64;
-    (*eqns).n = n;
-    if ((*eqns).A).is_null() || ((*eqns).b).is_null() || ((*eqns).x).is_null() {
-        fprintf(
-            crate::platform::ferrisma_stderr(),
-            b"Failed to allocate system of equations of size %d\n\0" as *const u8
-                as *const core::ffi::c_char,
-            n,
-        );
-        aom_free((*eqns).A as *mut core::ffi::c_void);
-        aom_free((*eqns).b as *mut core::ffi::c_void);
-        aom_free((*eqns).x as *mut core::ffi::c_void);
-        memset(
-            eqns as *mut core::ffi::c_void,
+
+    pub(super) fn equation_system_add(
+        dst_a: &mut [f64],
+        dst_b: &mut [f64],
+        src_a: &[f64],
+        src_b: &[f64],
+        n: usize,
+    ) {
+        for i in 0..n {
+            for j in 0..n {
+                dst_a[i * n + j] += src_a[i * n + j];
+            }
+            dst_b[i] += src_b[i];
+        }
+    }
+
+    pub(super) fn num_coeffs(params: aom_noise_model_params_t) -> i32 {
+        let n = 2 * params.lag + 1;
+        match params.shape as u32 {
+            AOM_NOISE_SHAPE_DIAMOND => params.lag * (params.lag + 1),
+            AOM_NOISE_SHAPE_SQUARE => (n * n) / 2,
+            _ => 0,
+        }
+    }
+
+    pub(super) fn set_chroma_coefficient_fallback_soln(
+        a: &[f64],
+        b: &[f64],
+        x: &mut [f64],
+        n: usize,
+    ) {
+        const K_TOLERANCE: f64 = 1e-6f64;
+        let last = n - 1;
+        x[..n].fill(0.0f64);
+        if a[last * n + last].abs() > K_TOLERANCE {
+            x[last] = b[last] / a[last * n + last];
+        }
+    }
+
+    pub(super) fn noise_strength_lut_eval(points: &[[f64; 2]], x: f64) -> f64 {
+        if x < points[0][0] {
+            return points[0][1];
+        }
+        for i in 0..points.len() - 1 {
+            if x >= points[i][0] && x <= points[i + 1][0] {
+                let a = (x - points[i][0]) / (points[i + 1][0] - points[i][0]);
+                return points[i + 1][1] * a + points[i][1] * (1.0f64 - a);
+            }
+        }
+        points[points.len() - 1][1]
+    }
+
+    #[inline]
+    pub(super) fn noise_strength_solver_get_bin_index(
+        min_intensity: f64,
+        max_intensity: f64,
+        num_bins: i32,
+        value: f64,
+    ) -> f64 {
+        let val = fclamp(value, min_intensity, max_intensity);
+        let range = max_intensity - min_intensity;
+        (num_bins - 1) as f64 * (val - min_intensity) / range
+    }
+
+    #[inline]
+    pub(super) fn noise_strength_solver_get_value(
+        eqns_x: &[f64],
+        min_intensity: f64,
+        max_intensity: f64,
+        num_bins: i32,
+        x: f64,
+    ) -> f64 {
+        let bin = noise_strength_solver_get_bin_index(min_intensity, max_intensity, num_bins, x);
+        let bin_i0 = bin.floor() as i32;
+        let bin_i1 = (num_bins - 1).min(bin_i0 + 1);
+        let a = bin - bin_i0 as f64;
+        (1.0f64 - a) * eqns_x[bin_i0 as usize] + a * eqns_x[bin_i1 as usize]
+    }
+
+    #[inline]
+    pub(super) fn noise_strength_solver_get_center(
+        min_intensity: f64,
+        max_intensity: f64,
+        num_bins: i32,
+        i: i32,
+    ) -> f64 {
+        let range = max_intensity - min_intensity;
+        i as f64 / (num_bins - 1) as f64 * range + min_intensity
+    }
+
+    pub(super) fn noise_strength_solver_add_measurement(
+        a_mat: &mut [f64],
+        b_vec: &mut [f64],
+        min_intensity: f64,
+        max_intensity: f64,
+        num_bins: i32,
+        total: &mut f64,
+        num_equations: &mut i32,
+        block_mean: f64,
+        noise_std: f64,
+    ) {
+        let bin =
+            noise_strength_solver_get_bin_index(min_intensity, max_intensity, num_bins, block_mean);
+        let bin_i0 = bin.floor() as usize;
+        let bin_i1 = ((num_bins - 1) as usize).min(bin_i0 + 1);
+        let a = bin - bin_i0 as f64;
+        let n = num_bins as usize;
+        a_mat[bin_i0 * n + bin_i0] += (1.0f64 - a) * (1.0f64 - a);
+        a_mat[bin_i1 * n + bin_i0] += a * (1.0f64 - a);
+        a_mat[bin_i1 * n + bin_i1] += a * a;
+        a_mat[bin_i0 * n + bin_i1] += a * (1.0f64 - a);
+        b_vec[bin_i0] += (1.0f64 - a) * noise_std;
+        b_vec[bin_i1] += a * noise_std;
+        *total += noise_std;
+        *num_equations += 1;
+    }
+
+    pub(super) fn noise_strength_solver_solve(
+        orig_a: &[f64],
+        b_vec: &mut [f64],
+        x_vec: &mut [f64],
+        num_bins: usize,
+        num_equations: i32,
+        total: f64,
+    ) -> i32 {
+        let n = num_bins;
+        let k_alpha = 2.0f64 * num_equations as f64 / n as f64;
+        if crate::platform::faults::fails() {
+            eprintln!("Unable to allocate copy of A");
+            return 0;
+        }
+        let mut a = Vec::new();
+        if a.try_reserve_exact(n * n).is_err() {
+            eprintln!("Unable to allocate copy of A");
+            return 0;
+        }
+        a.extend_from_slice(&orig_a[..n * n]);
+
+        for i in 0..n {
+            let i_lo = i.saturating_sub(1);
+            let i_hi = (n - 1).min(i + 1);
+            a[i * n + i_lo] -= k_alpha;
+            a[i * n + i] += 2.0f64 * k_alpha;
+            a[i * n + i_hi] -= k_alpha;
+        }
+        let mean = total / num_equations as f64;
+        for i in 0..n {
+            a[i * n + i] += 1.0f64 / 8192.0f64;
+            b_vec[i] += mean / 8192.0f64;
+        }
+        equation_system_solve(&a, b_vec, x_vec, n)
+    }
+
+    fn update_piecewise_linear_residual(
+        eqns_x: &[f64],
+        min_intensity: f64,
+        max_intensity: f64,
+        num_bins: i32,
+        points: &[[f64; 2]],
+        residual: &mut [f64],
+        start: i32,
+        end: i32,
+    ) {
+        let dx = 255.0f64 / num_bins as f64;
+        let num_points = points.len() as i32;
+        let i_start = start.max(1);
+        let i_end = end.min(num_points - 1);
+        let mut i = i_start;
+        while i < i_end {
+            let iu = i as usize;
+            let lower = (noise_strength_solver_get_bin_index(
+                min_intensity,
+                max_intensity,
+                num_bins,
+                points[iu - 1][0],
+            )
+            .floor() as i32)
+                .max(0);
+            let upper = (noise_strength_solver_get_bin_index(
+                min_intensity,
+                max_intensity,
+                num_bins,
+                points[iu + 1][0],
+            )
+            .ceil() as i32)
+                .min(num_bins - 1);
+            let mut r = 0.0f64;
+            for j in lower..upper + 1 {
+                let x = noise_strength_solver_get_center(min_intensity, max_intensity, num_bins, j);
+                if x < points[iu - 1][0] || x >= points[iu + 1][0] {
+                    continue;
+                }
+                let y = eqns_x[j as usize];
+                let a = (x - points[iu - 1][0]) / (points[iu + 1][0] - points[iu - 1][0]);
+                let estimate_y = points[iu - 1][1] * (1.0f64 - a) + points[iu + 1][1] * a;
+                r += (y - estimate_y).abs();
+            }
+            residual[iu] = r * dx;
+            i += 1;
+        }
+    }
+
+    pub(super) fn fit_piecewise(
+        eqns_x: &[f64],
+        min_intensity: f64,
+        max_intensity: f64,
+        num_bins: i32,
+        mut max_output_points: i32,
+        points: &mut [[f64; 2]],
+    ) -> Option<usize> {
+        let nb = num_bins as usize;
+        let k_tolerance = max_intensity * 0.00625f64 / 255.0f64;
+        for i in 0..nb {
+            points[i][0] =
+                noise_strength_solver_get_center(min_intensity, max_intensity, num_bins, i as i32);
+            points[i][1] = eqns_x[i];
+        }
+        if max_output_points < 0 {
+            max_output_points = num_bins;
+        }
+        if crate::platform::faults::fails() {
+            return None;
+        }
+        let mut residual = Vec::new();
+        residual.try_reserve_exact(nb).ok()?;
+        residual.resize(nb, 0.0f64);
+
+        let mut num_points = nb;
+        update_piecewise_linear_residual(
+            eqns_x,
+            min_intensity,
+            max_intensity,
+            num_bins,
+            &points[..num_points],
+            &mut residual,
             0,
-            ::core::mem::size_of::<aom_equation_system_t>() as usize,
+            num_bins,
         );
+        while num_points > 2 {
+            let mut min_index = 1usize;
+            for j in 1..num_points - 1 {
+                if residual[j] < residual[min_index] {
+                    min_index = j;
+                }
+            }
+            let dx = points[min_index + 1][0] - points[min_index - 1][0];
+            let avg_residual = residual[min_index] / dx;
+            if num_points as i32 <= max_output_points && avg_residual > k_tolerance {
+                break;
+            }
+            points.copy_within(min_index + 1..num_points, min_index);
+            num_points -= 1;
+            update_piecewise_linear_residual(
+                eqns_x,
+                min_intensity,
+                max_intensity,
+                num_bins,
+                &points[..num_points],
+                &mut residual,
+                min_index as i32 - 1,
+                min_index as i32 + 1,
+            );
+        }
+        Some(num_points)
+    }
+
+    pub(super) fn flat_block_finder_init_matrices(
+        block_size: usize,
+        a_out: &mut [f64],
+        ata_inv_out: &mut [f64],
+    ) -> i32 {
+        let mut eqns_a = [0.0f64; K_LOW_POLY_PARAMS * K_LOW_POLY_PARAMS];
+        let mut eqns_b = [0.0f64; K_LOW_POLY_PARAMS];
+        let mut eqns_x = [0.0f64; K_LOW_POLY_PARAMS];
+        let half = block_size as f64 / 2.0f64;
+
+        for y in 0..block_size {
+            let yd = (y as f64 - half) / half;
+            for x in 0..block_size {
+                let xd = (x as f64 - half) / half;
+                let coords = [yd, xd, 1.0f64];
+                let row = y * block_size + x;
+                a_out[K_LOW_POLY_PARAMS * row] = yd;
+                a_out[K_LOW_POLY_PARAMS * row + 1] = xd;
+                a_out[K_LOW_POLY_PARAMS * row + 2] = 1.0f64;
+                for i in 0..K_LOW_POLY_PARAMS {
+                    for j in 0..K_LOW_POLY_PARAMS {
+                        eqns_a[K_LOW_POLY_PARAMS * i + j] += coords[i] * coords[j];
+                    }
+                }
+            }
+        }
+        for i in 0..K_LOW_POLY_PARAMS {
+            eqns_b.fill(0.0f64);
+            eqns_b[i] = 1.0f64;
+            let ret = equation_system_solve(&eqns_a, &eqns_b, &mut eqns_x, K_LOW_POLY_PARAMS);
+            if ret == 0 {
+                return 0;
+            }
+            for j in 0..K_LOW_POLY_PARAMS {
+                ata_inv_out[j * K_LOW_POLY_PARAMS + i] = eqns_x[j];
+            }
+        }
+        1
+    }
+
+    pub(super) fn flat_block_finder_extract_block(
+        a: &[f64],
+        ata_inv: &[f64],
+        block_size: i32,
+        normalization: f64,
+        data: PlaneSamples<'_>,
+        w: i32,
+        h: i32,
+        stride: usize,
+        offsx: i32,
+        offsy: i32,
+        plane: &mut [f64],
+        block: &mut [f64],
+    ) {
+        let bs = block_size as usize;
+        let n = bs * bs;
+        for yi in 0..block_size {
+            let y = clamp(offsy + yi, 0, h - 1) as usize;
+            let row_base = yi as usize * bs;
+            for xi in 0..block_size {
+                let x = clamp(offsx + xi, 0, w - 1) as usize;
+                block[row_base + xi as usize] = data.get(y * stride + x) / normalization;
+            }
+        }
+        let mut ata_inv_b = [0.0f64; K_LOW_POLY_PARAMS];
+        let mut plane_coords = [0.0f64; K_LOW_POLY_PARAMS];
+        multiply_mat(block, a, &mut ata_inv_b, 1, n, K_LOW_POLY_PARAMS);
+        multiply_mat(
+            ata_inv,
+            &ata_inv_b,
+            &mut plane_coords,
+            K_LOW_POLY_PARAMS,
+            K_LOW_POLY_PARAMS,
+            1,
+        );
+        multiply_mat(a, &plane_coords, plane, n, K_LOW_POLY_PARAMS, 1);
+        for i in 0..n {
+            block[i] -= plane[i];
+        }
+    }
+
+    pub(super) fn flat_block_finder_run(
+        a: &[f64],
+        ata_inv: &[f64],
+        block_size: i32,
+        normalization: f64,
+        data: PlaneSamples<'_>,
+        w: i32,
+        h: i32,
+        stride: usize,
+        flat_blocks: &mut [u8],
+    ) -> i32 {
+        let bs = block_size as usize;
+        let n = bs * bs;
+        const K_TRACE_THRESHOLD: f64 = 0.15f64 / (32 * 32) as f64;
+        const K_RATIO_THRESHOLD: f64 = 1.25f64;
+        const K_NORM_THRESHOLD: f64 = 0.08f64 / (32 * 32) as f64;
+        let k_var_threshold = 0.005f64 / n as f64;
+        let num_blocks_w = ((w + block_size - 1) / block_size) as usize;
+        let num_blocks_h = ((h + block_size - 1) / block_size) as usize;
+        let total_blocks = num_blocks_w * num_blocks_h;
+
+        if crate::platform::faults::fails() {
+            eprintln!("Failed to allocate memory for block of size {n}");
+            return -1;
+        }
+        let mut plane = Vec::new();
+        let mut block = Vec::new();
+        let mut scores = Vec::new();
+        if plane.try_reserve_exact(n).is_err()
+            || block.try_reserve_exact(n).is_err()
+            || scores.try_reserve_exact(total_blocks).is_err()
+        {
+            eprintln!("Failed to allocate memory for block of size {n}");
+            return -1;
+        }
+        plane.resize(n, 0.0f64);
+        block.resize(n, 0.0f64);
+
+        let mut num_flat = 0i32;
+        let inner_area = ((block_size - 2) * (block_size - 2)) as f64;
+        const WEIGHTS: [f64; 5] = [-6682.0f64, -0.2056f64, 13087.0f64, -12434.0f64, 2.5694f64];
+
+        for by in 0..num_blocks_h {
+            for bx in 0..num_blocks_w {
+                flat_block_finder_extract_block(
+                    a,
+                    ata_inv,
+                    block_size,
+                    normalization,
+                    data,
+                    w,
+                    h,
+                    stride,
+                    (bx as i32) * block_size,
+                    (by as i32) * block_size,
+                    &mut plane,
+                    &mut block,
+                );
+                let mut gxx = 0.0f64;
+                let mut gxy = 0.0f64;
+                let mut gyy = 0.0f64;
+                let mut mean = 0.0f64;
+                let mut var = 0.0f64;
+                for yi in 1..bs - 1 {
+                    for xi in 1..bs - 1 {
+                        let gx = (block[yi * bs + xi + 1] - block[yi * bs + xi - 1]) / 2.0f64;
+                        let gy = (block[(yi + 1) * bs + xi] - block[(yi - 1) * bs + xi]) / 2.0f64;
+                        gxx += gx * gx;
+                        gxy += gx * gy;
+                        gyy += gy * gy;
+                        let value = block[yi * bs + xi];
+                        mean += value;
+                        var += value * value;
+                    }
+                }
+                mean /= inner_area;
+                gxx /= inner_area;
+                gxy /= inner_area;
+                gyy /= inner_area;
+                var = var / inner_area - mean * mean;
+                let trace = gxx + gyy;
+                let det = gxx * gyy - gxy * gxy;
+                let disc = (trace * trace - 4.0f64 * det).sqrt();
+                let e1 = (trace + disc) / 2.0f64;
+                let e2 = (trace - disc) / 2.0f64;
+                let norm = e1;
+                let ratio = e1 / if e2 > 1e-6f64 { e2 } else { 1e-6f64 };
+                let is_flat = trace < K_TRACE_THRESHOLD
+                    && ratio < K_RATIO_THRESHOLD
+                    && norm < K_NORM_THRESHOLD
+                    && var > k_var_threshold;
+                let mut sum_weights = WEIGHTS[0] * var
+                    + WEIGHTS[1] * ratio
+                    + WEIGHTS[2] * trace
+                    + WEIGHTS[3] * norm
+                    + WEIGHTS[4];
+                sum_weights = fclamp(sum_weights, -25.0f64, 100.0f64);
+                let score = (1.0f64 / (1.0f64 + (-sum_weights).exp())) as f32;
+                let idx = by * num_blocks_w + bx;
+                flat_blocks[idx] = if is_flat { 255 } else { 0 };
+                scores.push(index_and_score_t {
+                    index: idx as i32,
+                    score: if var > k_var_threshold { score } else { 0.0f32 },
+                });
+                if is_flat {
+                    num_flat += 1;
+                }
+            }
+        }
+
+        scores.sort_by(|lhs, rhs| {
+            let diff = lhs.score - rhs.score;
+            if diff < 0.0f32 {
+                Ordering::Less
+            } else if diff > 0.0f32 {
+                Ordering::Greater
+            } else {
+                Ordering::Equal
+            }
+        });
+        let top_nth_percentile = (total_blocks as i32 * 90 / 100) as usize;
+        let score_threshold = scores[top_nth_percentile].score;
+        for entry in &scores {
+            if entry.score >= score_threshold {
+                let idx = entry.index as usize;
+                if flat_blocks[idx] == 0 {
+                    num_flat += 1;
+                }
+                flat_blocks[idx] |= 1;
+            }
+        }
+        num_flat
+    }
+
+    pub(super) fn init_model_coords(
+        params: aom_noise_model_params_t,
+        coords: &mut [[i32; 2]],
+    ) -> bool {
+        let lag = params.lag;
+        let mut i = 0usize;
+        let mut y = -lag;
+        while y <= 0 {
+            let max_x = if y == 0 { -1 } else { lag };
+            let mut x = -lag;
+            while x <= max_x {
+                match params.shape as u32 {
+                    AOM_NOISE_SHAPE_DIAMOND => {
+                        if x.abs() <= y + lag {
+                            coords[i] = [x, y];
+                            i += 1;
+                        }
+                    }
+                    AOM_NOISE_SHAPE_SQUARE => {
+                        coords[i] = [x, y];
+                        i += 1;
+                    }
+                    _ => {
+                        eprintln!("Invalid shape");
+                        return false;
+                    }
+                }
+                x += 1;
+            }
+            y += 1;
+        }
+        c_assert!(
+            i == coords.len(),
+            c"i == n",
+            c"upstream/aom/aom_dsp/noise_model.c",
+            756,
+            c"aom_noise_model_init"
+        );
+        true
+    }
+
+    fn extract_ar_row(
+        coords: &[[i32; 2]],
+        data: PlaneSamples<'_>,
+        denoised: PlaneSamples<'_>,
+        stride: usize,
+        sub_log2: [i32; 2],
+        alt: Option<(PlaneSamples<'_>, PlaneSamples<'_>, usize)>,
+        x: i32,
+        y: i32,
+        buffer: &mut [f64],
+    ) -> f64 {
+        for (i, &[cx, cy]) in coords.iter().enumerate() {
+            let x_i = (x + cx) as usize;
+            let y_i = (y + cy) as usize;
+            let idx = y_i * stride + x_i;
+            buffer[i] = data.get(idx) - denoised.get(idx);
+        }
+        let cur_idx = (y as usize) * stride + (x as usize);
+        let val = data.get(cur_idx) - denoised.get(cur_idx);
+        if let Some((alt_data, alt_denoised, alt_stride)) = alt {
+            let mut avg_data = 0.0f64;
+            let mut avg_denoised = 0.0f64;
+            let mut num_samples = 0i32;
+            let h_step = 1i32 << sub_log2[1];
+            let w_step = 1i32 << sub_log2[0];
+            for dy_i in 0..h_step {
+                let y_up = ((y << sub_log2[1]) + dy_i) as usize;
+                for dx_i in 0..w_step {
+                    let x_up = ((x << sub_log2[0]) + dx_i) as usize;
+                    let idx = y_up * alt_stride + x_up;
+                    avg_data += alt_data.get(idx);
+                    avg_denoised += alt_denoised.get(idx);
+                    num_samples += 1;
+                }
+            }
+            buffer[coords.len()] = (avg_data - avg_denoised) / num_samples as f64;
+        }
+        val
+    }
+
+    pub(super) fn add_block_observations(
+        lag: i32,
+        bit_depth: i32,
+        coords: &[[i32; 2]],
+        a_mat: &mut [f64],
+        b_vec: &mut [f64],
+        eqns_n: usize,
+        num_observations: &mut i32,
+        data: PlaneSamples<'_>,
+        denoised: PlaneSamples<'_>,
+        w: i32,
+        h: i32,
+        stride: usize,
+        sub_log2: [i32; 2],
+        alt: Option<(PlaneSamples<'_>, PlaneSamples<'_>, usize)>,
+        flat_blocks: &[u8],
+        block_size: i32,
+        num_blocks_w: i32,
+        num_blocks_h: i32,
+    ) -> i32 {
+        let num_coords = coords.len();
+        let normalization = ((1 << bit_depth) - 1) as f64;
+        let norm_sq = normalization * normalization;
+        if crate::platform::faults::fails() {
+            eprintln!("Unable to allocate buffer of size {}", num_coords + 1);
+            return 0;
+        }
+        let mut buffer = Vec::new();
+        if buffer.try_reserve_exact(num_coords + 1).is_err() {
+            eprintln!("Unable to allocate buffer of size {}", num_coords + 1);
+            return 0;
+        }
+        buffer.resize(num_coords + 1, 0.0f64);
+
+        let bs_x = block_size >> sub_log2[0];
+        let bs_y = block_size >> sub_log2[1];
+        let wc = w >> sub_log2[0];
+        let hc = h >> sub_log2[1];
+
+        for by in 0..num_blocks_h {
+            let y_o = by * bs_y;
+            for bx in 0..num_blocks_w {
+                let x_o = bx * bs_x;
+                let fb_idx = (by * num_blocks_w + bx) as usize;
+                if flat_blocks[fb_idx] == 0 {
+                    continue;
+                }
+                let y_start = if by > 0 && flat_blocks[((by - 1) * num_blocks_w + bx) as usize] != 0
+                {
+                    0
+                } else {
+                    lag
+                };
+                let x_start = if bx > 0 && flat_blocks[(by * num_blocks_w + bx - 1) as usize] != 0 {
+                    0
+                } else {
+                    lag
+                };
+                let y_end = (hc - by * bs_y).min(bs_y);
+                let right_limit = if bx + 1 < num_blocks_w
+                    && flat_blocks[(by * num_blocks_w + bx + 1) as usize] != 0
+                {
+                    bs_x
+                } else {
+                    bs_x - lag
+                };
+                let x_end = (wc - bx * bs_x - lag).min(right_limit);
+
+                let mut y = y_start;
+                while y < y_end {
+                    let mut x = x_start;
+                    while x < x_end {
+                        let val = extract_ar_row(
+                            coords,
+                            data,
+                            denoised,
+                            stride,
+                            sub_log2,
+                            alt,
+                            x + x_o,
+                            y + y_o,
+                            &mut buffer,
+                        );
+                        let buf = &buffer[..eqns_n];
+                        for i in 0..eqns_n {
+                            let bi = buf[i];
+                            let a_row = &mut a_mat[i * eqns_n..i * eqns_n + eqns_n];
+                            for (a_slot, &bj) in a_row.iter_mut().zip(buf) {
+                                *a_slot += bi * bj / norm_sq;
+                            }
+                            b_vec[i] += bi * val / norm_sq;
+                        }
+                        *num_observations += 1;
+                        x += 1;
+                    }
+                    y += 1;
+                }
+            }
+        }
+        1
+    }
+
+    pub(super) fn add_noise_std_observations(
+        c: usize,
+        num_coords: usize,
+        coeffs: &[f64],
+        luma_x: &[f64],
+        luma_min: f64,
+        luma_max: f64,
+        luma_num_bins: i32,
+        luma_gain: f64,
+        noise_gain: f64,
+        solver_a: &mut [f64],
+        solver_b: &mut [f64],
+        solver_min: f64,
+        solver_max: f64,
+        solver_num_bins: i32,
+        solver_total: &mut f64,
+        solver_num_equations: &mut i32,
+        data: PlaneSamples<'_>,
+        denoised: PlaneSamples<'_>,
+        w: i32,
+        h: i32,
+        stride: usize,
+        sub_log2: [i32; 2],
+        alt_data: Option<(PlaneSamples<'_>, usize)>,
+        flat_blocks: &[u8],
+        block_size: i32,
+        num_blocks_w: i32,
+        num_blocks_h: i32,
+    ) {
+        let bs_x = block_size >> sub_log2[0];
+        let bs_y = block_size >> sub_log2[1];
+        let wc = w >> sub_log2[0];
+        let hc = h >> sub_log2[1];
+
+        for by in 0..num_blocks_h {
+            let y_o = by * bs_y;
+            for bx in 0..num_blocks_w {
+                let x_o = bx * bs_x;
+                if flat_blocks[(by * num_blocks_w + bx) as usize] == 0 {
+                    continue;
+                }
+                let num_samples_h = (hc - by * bs_y).min(bs_y);
+                let num_samples_w = (wc - bx * bs_x).min(bs_x);
+                if num_samples_w * num_samples_h > block_size {
+                    let (mean_plane, mean_stride) = match alt_data {
+                        Some((p, s)) => (p, s),
+                        None => (data, stride),
+                    };
+                    let block_mean = get_block_mean(
+                        mean_plane,
+                        w,
+                        h,
+                        mean_stride,
+                        x_o << sub_log2[0],
+                        y_o << sub_log2[1],
+                        block_size,
+                    );
+                    let noise_var =
+                        get_noise_var(data, denoised, stride, wc, hc, x_o, y_o, bs_x, bs_y);
+                    let luma_strength = if c > 0 {
+                        luma_gain
+                            * noise_strength_solver_get_value(
+                                luma_x,
+                                luma_min,
+                                luma_max,
+                                luma_num_bins,
+                                block_mean,
+                            )
+                    } else {
+                        0.0f64
+                    };
+                    let corr = if c > 0 { coeffs[num_coords] } else { 0.0f64 };
+                    let diff_var = noise_var - (corr * luma_strength).powf(2.0f64);
+                    let floor_var = noise_var / 16.0f64;
+                    let uncorr_std = (if floor_var > diff_var {
+                        floor_var
+                    } else {
+                        diff_var
+                    })
+                    .sqrt();
+                    let adjusted_strength = uncorr_std / noise_gain;
+                    noise_strength_solver_add_measurement(
+                        solver_a,
+                        solver_b,
+                        solver_min,
+                        solver_max,
+                        solver_num_bins,
+                        solver_total,
+                        solver_num_equations,
+                        block_mean,
+                        adjusted_strength,
+                    );
+                }
+            }
+        }
+    }
+
+    pub(super) fn is_noise_model_different(
+        bit_depth: i32,
+        latest_x: &[f64],
+        combined_x: &[f64],
+        latest_s_a: &[f64],
+        latest_s_x: &[f64],
+        combined_s_x: &[f64],
+        num_bins: usize,
+    ) -> bool {
+        const K_COEFF_THRESHOLD: f64 = 0.9f64;
+        let k_strength_threshold = 0.005f64 * (1 << (bit_depth - 8)) as f64;
+
+        let mut c_sum = 0.0f64;
+        let mut a_len = 0.0f64;
+        let mut b_len = 0.0f64;
+        for (&av, &bv) in latest_x.iter().zip(combined_x.iter()) {
+            a_len += av * av;
+            b_len += bv * bv;
+            c_sum += av * bv;
+        }
+        let corr = c_sum / (a_len.sqrt() * b_len.sqrt());
+        if corr < K_COEFF_THRESHOLD {
+            return true;
+        }
+
+        let dx = 1.0f64 / num_bins as f64;
+        let mut diff = 0.0f64;
+        let mut total_weight = 0.0f64;
+        for j in 0..num_bins {
+            let mut weight = 0.0f64;
+            for i in 0..num_bins {
+                weight += latest_s_a[i * num_bins + j];
+            }
+            weight = weight.sqrt();
+            diff += weight * (latest_s_x[j] - combined_s_x[j]).abs();
+            total_weight += weight;
+        }
+        diff * dx / total_weight > k_strength_threshold
+    }
+
+    pub(super) fn ar_equation_system_solve(
+        a: &[f64],
+        b: &[f64],
+        x: &mut [f64],
+        n: usize,
+        num_observations: i32,
+        ar_gain: &mut f64,
+        is_chroma: usize,
+    ) -> i32 {
+        let ret = equation_system_solve(a, b, x, n);
+        *ar_gain = 1.0f64;
+        if ret == 0 {
+            return 0;
+        }
+        let mut var = 0.0f64;
+        let count = n - is_chroma;
+        for i in 0..count {
+            var += a[i * n + i] / num_observations as f64;
+        }
+        var /= count as f64;
+
+        let mut sum_covar = 0.0f64;
+        for i in 0..count {
+            let mut bi = b[i];
+            if is_chroma != 0 {
+                bi -= a[i * n + (n - 1)] * x[n - 1];
+            }
+            sum_covar += bi * x[i] / num_observations as f64;
+        }
+        let noise_var = if var - sum_covar > 1e-6f64 {
+            var - sum_covar
+        } else {
+            1e-6f64
+        };
+        let ratio = var / noise_var;
+        let gain = (if ratio > 1e-6f64 { ratio } else { 1e-6f64 }).sqrt();
+        *ar_gain = if 1.0f64 > gain { 1.0f64 } else { gain };
+        ret
+    }
+
+    pub(super) struct CombinedChannelRef<'a> {
+        pub eqns_x: &'a [f64],
+        pub solver_a: &'a [f64],
+        pub solver_x: &'a [f64],
+        pub min_intensity: f64,
+        pub max_intensity: f64,
+        pub num_bins: i32,
+    }
+
+    pub(super) fn compute_grain_parameters(
+        params: aom_noise_model_params_t,
+        channels: &[CombinedChannelRef<'_>; 3],
+        film_grain: &mut aom_film_grain_t,
+    ) -> i32 {
+        if params.lag > 3 {
+            eprintln!("params.lag = {} > 3", params.lag);
+            return 0;
+        }
+        let random_seed = film_grain.random_seed;
+        *film_grain = aom_film_grain_t {
+            apply_grain: 1,
+            update_parameters: 1,
+            scaling_points_y: [[0; 2]; 14],
+            num_y_points: 0,
+            scaling_points_cb: [[0; 2]; 10],
+            num_cb_points: 0,
+            scaling_points_cr: [[0; 2]; 10],
+            num_cr_points: 0,
+            scaling_shift: 0,
+            ar_coeff_lag: params.lag,
+            ar_coeffs_y: [0; 24],
+            ar_coeffs_cb: [0; 25],
+            ar_coeffs_cr: [0; 25],
+            ar_coeff_shift: 0,
+            cb_mult: 0,
+            cb_luma_mult: 0,
+            cb_offset: 0,
+            cr_mult: 0,
+            cr_luma_mult: 0,
+            cr_offset: 0,
+            overlap_flag: 0,
+            clip_to_restricted_range: 0,
+            bit_depth: 0,
+            chroma_scaling_from_luma: 0,
+            grain_scale_shift: 0,
+            random_seed,
+        };
+
+        const MAX_PTS: [i32; 3] = [14, 10, 10];
+        let mut luts: [Vec<[f64; 2]>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        for c in 0..3 {
+            let ch = &channels[c];
+            let nb = ch.num_bins as usize;
+            if crate::platform::faults::fails() {
+                eprintln!("Failed to init lut");
+                return 0;
+            }
+            if luts[c].try_reserve_exact(nb).is_err() {
+                eprintln!("Failed to init lut");
+                return 0;
+            }
+            luts[c].resize(nb, [0.0f64; 2]);
+            let Some(new_len) = fit_piecewise(
+                ch.solver_x,
+                ch.min_intensity,
+                ch.max_intensity,
+                ch.num_bins,
+                MAX_PTS[c],
+                &mut luts[c],
+            ) else {
+                return 0;
+            };
+            luts[c].truncate(new_len);
+        }
+
+        let strength_divisor = (1 << (params.bit_depth - 8)) as f64;
+        let mut max_scaling_value = 1e-4f64;
+        for lut in &mut luts {
+            for pt in lut.iter_mut() {
+                pt[0] = (pt[0] / strength_divisor).min(255.0f64);
+                pt[1] = (pt[1] / strength_divisor).min(255.0f64);
+                if pt[1] > max_scaling_value {
+                    max_scaling_value = pt[1];
+                }
+            }
+        }
+
+        let max_scaling_value_log2 =
+            clamp((max_scaling_value.log2() + 1.0f64).floor() as i32, 2, 5);
+        film_grain.scaling_shift = 5 + (8 - max_scaling_value_log2);
+        let scale_factor = (1 << (8 - max_scaling_value_log2)) as f64;
+        film_grain.num_y_points = luts[0].len() as i32;
+        film_grain.num_cb_points = luts[1].len() as i32;
+        film_grain.num_cr_points = luts[2].len() as i32;
+
+        for (i, pt) in luts[0].iter().enumerate() {
+            film_grain.scaling_points_y[i][0] = (pt[0] + 0.5f64) as i32;
+            film_grain.scaling_points_y[i][1] =
+                clamp((scale_factor * pt[1] + 0.5f64) as i32, 0, 255);
+        }
+        for (i, pt) in luts[1].iter().enumerate() {
+            film_grain.scaling_points_cb[i][0] = (pt[0] + 0.5f64) as i32;
+            film_grain.scaling_points_cb[i][1] =
+                clamp((scale_factor * pt[1] + 0.5f64) as i32, 0, 255);
+        }
+        for (i, pt) in luts[2].iter().enumerate() {
+            film_grain.scaling_points_cr[i][0] = (pt[0] + 0.5f64) as i32;
+            film_grain.scaling_points_cr[i][1] =
+                clamp((scale_factor * pt[1] + 0.5f64) as i32, 0, 255);
+        }
+
+        let n_coeff = channels[0].eqns_x.len();
+        let mut max_coeff = 1e-4f64;
+        let mut min_coeff = -1e-4f64;
+        let mut y_corr = [0.0f64; 2];
+        let mut avg_luma_strength = 0.0f64;
+
+        for (c, ch) in channels.iter().enumerate() {
+            for &val in &ch.eqns_x[..n_coeff] {
+                if val > max_coeff {
+                    max_coeff = val;
+                }
+                if val < min_coeff {
+                    min_coeff = val;
+                }
+            }
+            let nb = ch.num_bins as usize;
+            let mut average_strength = 0.0f64;
+            let mut total_weight = 0.0f64;
+            for i in 0..nb {
+                let mut w = 0.0f64;
+                for j in 0..nb {
+                    w += ch.solver_a[i * nb + j];
+                }
+                w = w.sqrt();
+                average_strength += ch.solver_x[i] * w;
+                total_weight += w;
+            }
+            if total_weight == 0.0f64 {
+                average_strength = 1.0f64;
+            } else {
+                average_strength /= total_weight;
+            }
+            if c == 0 {
+                avg_luma_strength = average_strength;
+            } else {
+                let yc = if average_strength > 1e-6f64 {
+                    avg_luma_strength * ch.eqns_x[n_coeff] / average_strength
+                } else {
+                    0.0f64
+                };
+                y_corr[c - 1] = yc;
+                if yc > max_coeff {
+                    max_coeff = yc;
+                }
+                if yc < min_coeff {
+                    min_coeff = yc;
+                }
+            }
+        }
+
+        let hi_log = 1.0f64 + max_coeff.log2().floor();
+        let lo_log = (-min_coeff).log2().ceil();
+        let shift_exp = if hi_log > lo_log { hi_log } else { lo_log } as i32;
+        film_grain.ar_coeff_shift = clamp(7 - shift_exp, 6, 9);
+        let scale_ar_coeff = (1 << film_grain.ar_coeff_shift) as f64;
+
+        for i in 0..n_coeff {
+            film_grain.ar_coeffs_y[i] = clamp(
+                (scale_ar_coeff * channels[0].eqns_x[i]).round() as i32,
+                -128,
+                127,
+            );
+            film_grain.ar_coeffs_cb[i] = clamp(
+                (scale_ar_coeff * channels[1].eqns_x[i]).round() as i32,
+                -128,
+                127,
+            );
+            film_grain.ar_coeffs_cr[i] = clamp(
+                (scale_ar_coeff * channels[2].eqns_x[i]).round() as i32,
+                -128,
+                127,
+            );
+        }
+        film_grain.ar_coeffs_cb[n_coeff] =
+            clamp((scale_ar_coeff * y_corr[0]).round() as i32, -128, 127);
+        film_grain.ar_coeffs_cr[n_coeff] =
+            clamp((scale_ar_coeff * y_corr[1]).round() as i32, -128, 127);
+
+        film_grain.cb_mult = 128;
+        film_grain.cb_luma_mult = 192;
+        film_grain.cb_offset = 256;
+        film_grain.cr_mult = 128;
+        film_grain.cr_luma_mult = 192;
+        film_grain.cr_offset = 256;
+        film_grain.chroma_scaling_from_luma = 0;
+        film_grain.grain_scale_shift = 0;
+        film_grain.overlap_flag = 1;
+        1
+    }
+
+    #[inline]
+    pub(super) fn pointwise_multiply(a: &[f32], b: &mut [f32]) {
+        for (&av, bv) in a.iter().zip(b.iter_mut()) {
+            *bv *= av;
+        }
+    }
+
+    pub(super) fn build_half_cos_window(block_size: usize) -> Option<Vec<f32>> {
+        if crate::platform::faults::fails() {
+            return None;
+        }
+        let mut window = Vec::new();
+        window.try_reserve_exact(block_size * block_size).ok()?;
+        let bs_f = block_size as f64;
+        for y in 0..block_size {
+            let cos_yd = ((0.5f64 + y as f64) * PI / bs_f - PI / 2.0f64).cos();
+            for x in 0..block_size {
+                let cos_xd = ((0.5f64 + x as f64) * PI / bs_f - PI / 2.0f64).cos();
+                window.push((cos_yd * cos_xd) as f32);
+            }
+        }
+        Some(window)
+    }
+
+    #[inline]
+    fn quantize_sample_f32(val: f32, block_normalization: f32) -> f32 {
+        let scaled = val * block_normalization + 0.5f32;
+        let lo = if scaled > 0.0f32 { scaled } else { 0.0f32 };
+        if lo < block_normalization {
+            lo
+        } else {
+            block_normalization
+        }
+    }
+
+    pub(super) fn dither_and_quantize_lowbd(
+        result: &mut [f32],
+        result_stride: usize,
+        denoised: &mut [MaybeUninit<u8>],
+        w: i32,
+        h: i32,
+        stride: usize,
+        chroma_sub_w: i32,
+        chroma_sub_h: i32,
+        block_size: i32,
+        block_normalization: f32,
+    ) {
+        let wc = (w >> chroma_sub_w) as usize;
+        let hc = (h >> chroma_sub_h) as usize;
+        let bs_w = (block_size >> chroma_sub_w) as usize;
+        let bs_h = (block_size >> chroma_sub_h) as usize;
+        for y in 0..hc {
+            for x in 0..wc {
+                let result_idx = (y + bs_h) * result_stride + x + bs_w;
+                let cur = result[result_idx];
+                let new_val = quantize_sample_f32(cur, block_normalization) as u8;
+                let mut err = -(new_val as f32 / block_normalization - cur);
+                if err.abs() < 1e-6f32 {
+                    err = 0.0f32;
+                }
+                denoised[y * stride + x].write(new_val);
+                if x + 1 < wc {
+                    result[result_idx + 1] += err * 7.0f32 / 16.0f32;
+                }
+                if y + 1 < hc {
+                    if x > 0 {
+                        result[result_idx + result_stride - 1] += err * 3.0f32 / 16.0f32;
+                    }
+                    result[result_idx + result_stride] += err * 5.0f32 / 16.0f32;
+                    if x + 1 < wc {
+                        result[result_idx + result_stride + 1] += err * 1.0f32 / 16.0f32;
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn dither_and_quantize_highbd(
+        result: &mut [f32],
+        result_stride: usize,
+        denoised: &mut [MaybeUninit<u16>],
+        w: i32,
+        h: i32,
+        stride: usize,
+        chroma_sub_w: i32,
+        chroma_sub_h: i32,
+        block_size: i32,
+        block_normalization: f32,
+    ) {
+        let wc = (w >> chroma_sub_w) as usize;
+        let hc = (h >> chroma_sub_h) as usize;
+        let bs_w = (block_size >> chroma_sub_w) as usize;
+        let bs_h = (block_size >> chroma_sub_h) as usize;
+        for y in 0..hc {
+            for x in 0..wc {
+                let result_idx = (y + bs_h) * result_stride + x + bs_w;
+                let cur = result[result_idx];
+                let new_val = quantize_sample_f32(cur, block_normalization) as u16;
+                let mut err = -(new_val as f32 / block_normalization - cur);
+                if err.abs() < 1e-6f32 {
+                    err = 0.0f32;
+                }
+                denoised[y * stride + x].write(new_val);
+                if x + 1 < wc {
+                    result[result_idx + 1] += err * 7.0f32 / 16.0f32;
+                }
+                if y + 1 < hc {
+                    if x > 0 {
+                        result[result_idx + result_stride - 1] += err * 3.0f32 / 16.0f32;
+                    }
+                    result[result_idx + result_stride] += err * 5.0f32 / 16.0f32;
+                    if x + 1 < wc {
+                        result[result_idx + result_stride + 1] += err * 1.0f32 / 16.0f32;
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn accumulate_wiener_block(
+        result: &mut [f32],
+        result_stride: usize,
+        block: &[f32],
+        plane: &[f32],
+        window_function: &[f32],
+        bs_w: usize,
+        bs_h: usize,
+        by: i32,
+        bx: i32,
+        offsy: i32,
+        offsx: i32,
+    ) {
+        let base_y = ((by + 1) * bs_h as i32 + offsy) as usize;
+        let base_x = ((bx + 1) * bs_w as i32 + offsx) as usize;
+        for y in 0..bs_h {
+            let y_result = base_y + y;
+            let row_off = y * bs_w;
+            for x in 0..bs_w {
+                let x_result = base_x + x;
+                let idx = row_off + x;
+                result[y_result * result_stride + x_result] +=
+                    (block[idx] + plane[idx]) * window_function[idx];
+            }
+        }
+    }
+}
+
+// SAFETY: caller guarantees `eqns` points to a valid initialized
+// `aom_equation_system_t`.
+unsafe fn equation_system_clear(eqns: *mut aom_equation_system_t) {
+    let n = (*eqns).n as usize;
+    ::core::ptr::write_bytes((*eqns).A, 0, n * n);
+    ::core::ptr::write_bytes((*eqns).x, 0, n);
+    ::core::ptr::write_bytes((*eqns).b, 0, n);
+}
+
+// SAFETY: caller guarantees `dst` and `src` point to valid initialized
+// `aom_equation_system_t` instances of matching dimension `(*dst).n`.
+unsafe fn equation_system_copy(dst: *mut aom_equation_system_t, src: *const aom_equation_system_t) {
+    let n = (*dst).n as usize;
+    ::core::ptr::copy_nonoverlapping((*src).A, (*dst).A, n * n);
+    ::core::ptr::copy_nonoverlapping((*src).x, (*dst).x, n);
+    ::core::ptr::copy_nonoverlapping((*src).b, (*dst).b, n);
+}
+
+// SAFETY: caller guarantees `eqns` is valid for writes (it may be uninitialized).
+unsafe fn equation_system_init(eqns: *mut aom_equation_system_t, n: i32) -> i32 {
+    let nu = n as usize;
+    let a = aom_malloc(
+        ::core::mem::size_of::<f64>()
+            .wrapping_mul(nu)
+            .wrapping_mul(nu),
+    ) as *mut f64;
+    let b = aom_malloc(::core::mem::size_of::<f64>().wrapping_mul(nu)) as *mut f64;
+    let x = aom_malloc(::core::mem::size_of::<f64>().wrapping_mul(nu)) as *mut f64;
+    (*eqns).A = a;
+    (*eqns).b = b;
+    (*eqns).x = x;
+    (*eqns).n = n;
+    if a.is_null() || b.is_null() || x.is_null() {
+        eprintln!("Failed to allocate system of equations of size {n}");
+        aom_free(a.cast());
+        aom_free(b.cast());
+        aom_free(x.cast());
+        ::core::ptr::write_bytes(eqns, 0, 1);
         return 0;
     }
     equation_system_clear(eqns);
-    return 1;
+    1
 }
-unsafe extern "C-unwind" fn equation_system_solve(eqns: *mut aom_equation_system_t) -> i32 {
-    let n: i32 = (*eqns).n;
-    let b: *mut f64 =
-        aom_malloc((::core::mem::size_of::<f64>() as usize).wrapping_mul(n as usize)) as *mut f64;
-    let A: *mut f64 = aom_malloc(
-        (::core::mem::size_of::<f64>() as usize)
-            .wrapping_mul(n as usize)
-            .wrapping_mul(n as usize),
-    ) as *mut f64;
-    let mut ret: i32 = 0;
-    if A.is_null() || b.is_null() {
-        fprintf(
-            crate::platform::ferrisma_stderr(),
-            b"Unable to allocate temp values of size %dx%d\n\0" as *const u8
-                as *const core::ffi::c_char,
-            n,
-            n,
-        );
-        aom_free(b as *mut core::ffi::c_void);
-        aom_free(A as *mut core::ffi::c_void);
-        return 0;
-    }
-    memcpy(
-        A as *mut core::ffi::c_void,
-        (*eqns).A as *const core::ffi::c_void,
-        (::core::mem::size_of::<f64>() as usize)
-            .wrapping_mul(n as usize)
-            .wrapping_mul(n as usize),
-    );
-    memcpy(
-        b as *mut core::ffi::c_void,
-        (*eqns).b as *const core::ffi::c_void,
-        (::core::mem::size_of::<f64>() as usize).wrapping_mul(n as usize),
-    );
-    ret = if n <= 0 {
-        1
-    } else {
-        let nu = n as usize;
-        let stride = (*eqns).n as usize;
-        linsolve(
-            nu,
-            core::slice::from_raw_parts_mut(A, nu * stride),
-            stride,
-            core::slice::from_raw_parts_mut(b, nu),
-            core::slice::from_raw_parts_mut((*eqns).x, nu),
-        )
-    };
-    aom_free(b as *mut core::ffi::c_void);
-    aom_free(A as *mut core::ffi::c_void);
-    if ret == 0 {
-        return 0;
-    }
-    let mut i: i32 = 0;
-    while i < n {
-        if (*((*eqns).x).offset(i as isize) as f32).is_nan() as i32 != 0 {
-            return 0;
-        }
-        i += 1;
-    }
-    return 1;
-}
-unsafe extern "C-unwind" fn equation_system_add(
-    dest: *mut aom_equation_system_t,
-    src: *mut aom_equation_system_t,
-) {
-    let n: i32 = (*dest).n;
-    let mut i: i32 = 0;
-    let mut j: i32 = 0;
-    i = 0;
-    while i < n {
-        j = 0;
-        while j < n {
-            *((*dest).A).offset((i * n + j) as isize) += *((*src).A).offset((i * n + j) as isize);
-            j += 1;
-        }
-        *((*dest).b).offset(i as isize) += *((*src).b).offset(i as isize);
-        i += 1;
-    }
-}
-unsafe extern "C-unwind" fn equation_system_free(eqns: *mut aom_equation_system_t) {
+
+// SAFETY: caller guarantees `eqns` is either null or points to a valid
+// `aom_equation_system_t` initialized by `equation_system_init`.
+unsafe fn equation_system_free(eqns: *mut aom_equation_system_t) {
     if eqns.is_null() {
         return;
     }
-    aom_free((*eqns).A as *mut core::ffi::c_void);
-    aom_free((*eqns).b as *mut core::ffi::c_void);
-    aom_free((*eqns).x as *mut core::ffi::c_void);
-    memset(
-        eqns as *mut core::ffi::c_void,
-        0,
-        ::core::mem::size_of::<aom_equation_system_t>() as usize,
-    );
+    aom_free((*eqns).A.cast());
+    aom_free((*eqns).b.cast());
+    aom_free((*eqns).x.cast());
+    ::core::ptr::write_bytes(eqns, 0, 1);
 }
-unsafe extern "C-unwind" fn noise_strength_solver_clear(solver: *mut aom_noise_strength_solver_t) {
-    equation_system_clear(&raw mut (*solver).eqns);
-    (*solver).num_equations = 0;
-    (*solver).total = 0 as f64;
-}
-unsafe extern "C-unwind" fn noise_strength_solver_add(
-    dest: *mut aom_noise_strength_solver_t,
-    src: *mut aom_noise_strength_solver_t,
-) {
-    equation_system_add(&raw mut (*dest).eqns, &raw mut (*src).eqns);
-    (*dest).num_equations += (*src).num_equations;
-    (*dest).total += (*src).total;
-}
-extern "C-unwind" fn num_coeffs(params: aom_noise_model_params_t) -> i32 {
-    let n: i32 = 2 * params.lag + 1;
-    match params.shape as i32 {
-        0 => return params.lag * (params.lag + 1),
-        1 => return n * n / 2,
-        _ => {}
-    }
-    return 0;
-}
-unsafe extern "C-unwind" fn noise_state_init(
-    state: *mut aom_noise_state_t,
-    n: i32,
-    bit_depth: i32,
-) -> i32 {
-    let kNumBins: i32 = 20;
+
+// SAFETY: caller guarantees `state` is valid for writes (may be uninitialized).
+unsafe fn noise_state_init(state: *mut aom_noise_state_t, n: i32, bit_depth: i32) -> i32 {
+    const K_NUM_BINS: i32 = 20;
     if equation_system_init(&raw mut (*state).eqns, n) == 0 {
-        fprintf(
-            crate::platform::ferrisma_stderr(),
-            b"Failed initialization noise state with size %d\n\0" as *const u8
-                as *const core::ffi::c_char,
-            n,
-        );
+        eprintln!("Failed initialization noise state with size {n}");
         return 0;
     }
     (*state).ar_gain = 1.0f64;
     (*state).num_observations = 0;
-    return aom_noise_strength_solver_init(&raw mut (*state).strength_solver, kNumBins, bit_depth);
+    aom_noise_strength_solver_init(&raw mut (*state).strength_solver, K_NUM_BINS, bit_depth)
 }
-unsafe extern "C-unwind" fn set_chroma_coefficient_fallback_soln(eqns: *mut aom_equation_system_t) {
-    let kTolerance: f64 = 1e-6f64;
-    let last: i32 = (*eqns).n - 1;
-    memset(
-        (*eqns).x as *mut core::ffi::c_void,
-        0,
-        (::core::mem::size_of::<f64>() as usize).wrapping_mul((*eqns).n as usize),
-    );
-    if fabs(*((*eqns).A).offset((last * (*eqns).n + last) as isize)) > kTolerance {
-        *((*eqns).x).offset(last as isize) = *((*eqns).b).offset(last as isize)
-            / *((*eqns).A).offset((last * (*eqns).n + last) as isize);
+
+// SAFETY: caller guarantees `data` points to `h` rows of `w` samples (`u16` if
+// `use_highbd != 0`, `u8` otherwise) at `stride`.
+unsafe fn plane_samples<'a>(
+    data: *const u8,
+    w: i32,
+    h: i32,
+    stride: i32,
+    use_highbd: i32,
+) -> core::PlaneSamples<'a> {
+    let wu = w.max(0) as usize;
+    let hu = h.max(0) as usize;
+    let su = stride.max(0) as usize;
+    let len = if hu > 0 && wu > 0 {
+        (hu - 1) * su + wu
+    } else {
+        0
+    };
+    if use_highbd != 0 {
+        core::PlaneSamples::U16(::core::slice::from_raw_parts(data.cast::<u16>(), len))
+    } else {
+        core::PlaneSamples::U8(::core::slice::from_raw_parts(data, len))
     }
 }
+
+// SAFETY: caller guarantees `lut` is either null or valid for writes (it may be
+// uninitialized).
 pub unsafe extern "C-unwind" fn aom_noise_strength_lut_init(
     lut: *mut aom_noise_strength_lut_t,
     num_points: i32,
 ) -> i32 {
-    if lut.is_null() {
-        return 0;
-    }
-    if num_points <= 0 {
+    if lut.is_null() || num_points <= 0 {
         return 0;
     }
     (*lut).num_points = 0;
-    (*lut).points =
-        aom_malloc((num_points as usize).wrapping_mul(::core::mem::size_of::<[f64; 2]>() as usize))
-            as *mut [f64; 2];
-    if ((*lut).points).is_null() {
+    let points = aom_malloc((num_points as usize).wrapping_mul(::core::mem::size_of::<[f64; 2]>()))
+        as *mut [f64; 2];
+    (*lut).points = points;
+    if points.is_null() {
         return 0;
     }
     (*lut).num_points = num_points;
-    memset(
-        (*lut).points as *mut core::ffi::c_void,
-        0,
-        (::core::mem::size_of::<[f64; 2]>() as usize).wrapping_mul(num_points as usize),
-    );
-    return 1;
+    ::core::ptr::write_bytes(points, 0, num_points as usize);
+    1
 }
+
+// SAFETY: caller guarantees `lut` is either null or points to a valid
+// `aom_noise_strength_lut_t` initialized by `aom_noise_strength_lut_init`.
 pub unsafe extern "C-unwind" fn aom_noise_strength_lut_free(lut: *mut aom_noise_strength_lut_t) {
     if lut.is_null() {
         return;
     }
-    aom_free((*lut).points as *mut core::ffi::c_void);
-    memset(
-        lut as *mut core::ffi::c_void,
-        0,
-        ::core::mem::size_of::<aom_noise_strength_lut_t>() as usize,
-    );
+    aom_free((*lut).points.cast());
+    ::core::ptr::write_bytes(lut, 0, 1);
 }
+
+// SAFETY: caller guarantees `lut` points to an initialized
+// `aom_noise_strength_lut_t` with `num_points >= 1`.
 pub unsafe extern "C-unwind" fn aom_noise_strength_lut_eval(
     lut: *const aom_noise_strength_lut_t,
     x: f64,
 ) -> f64 {
-    let mut i: i32 = 0;
-    if x < (*((*lut).points).offset(0))[0] {
-        return (*((*lut).points).offset(0))[1];
-    }
-    i = 0;
-    while i < (*lut).num_points - 1 {
-        if x >= (*((*lut).points).offset(i as isize))[0]
-            && x <= (*((*lut).points).offset((i + 1) as isize))[0]
-        {
-            let a: f64 = (x - (*((*lut).points).offset(i as isize))[0])
-                / ((*((*lut).points).offset((i + 1) as isize))[0]
-                    - (*((*lut).points).offset(i as isize))[0]);
-            return (*((*lut).points).offset((i + 1) as isize))[1] * a
-                + (*((*lut).points).offset(i as isize))[1] * (1.0f64 - a);
-        }
-        i += 1;
-    }
-    return (*((*lut).points).offset(((*lut).num_points - 1) as isize))[1];
+    let points = ::core::slice::from_raw_parts((*lut).points, (*lut).num_points as usize);
+    core::noise_strength_lut_eval(points, x)
 }
-unsafe extern "C-unwind" fn noise_strength_solver_get_bin_index(
-    solver: *const aom_noise_strength_solver_t,
-    value: f64,
-) -> f64 {
-    let val: f64 = fclamp(value, (*solver).min_intensity, (*solver).max_intensity) as f64;
-    let range: f64 = (*solver).max_intensity - (*solver).min_intensity;
-    return ((*solver).num_bins - 1) as f64 * (val - (*solver).min_intensity) / range;
-}
-unsafe extern "C-unwind" fn noise_strength_solver_get_value(
-    solver: *const aom_noise_strength_solver_t,
-    x: f64,
-) -> f64 {
-    let bin: f64 = noise_strength_solver_get_bin_index(solver, x) as f64;
-    let bin_i0: i32 = floor(bin) as i32;
-    let bin_i1: i32 = if ((*solver).num_bins - 1) < bin_i0 + 1 {
-        (*solver).num_bins - 1
-    } else {
-        bin_i0 + 1
-    };
-    let a: f64 = bin - bin_i0 as f64;
-    return (1.0f64 - a) * *((*solver).eqns.x).offset(bin_i0 as isize)
-        + a * *((*solver).eqns.x).offset(bin_i1 as isize);
-}
+
+// SAFETY: caller guarantees `solver` points to an initialized
+// `aom_noise_strength_solver_t`.
 pub unsafe extern "C-unwind" fn aom_noise_strength_solver_add_measurement(
     solver: *mut aom_noise_strength_solver_t,
     block_mean: f64,
     noise_std: f64,
 ) {
-    let bin: f64 = noise_strength_solver_get_bin_index(solver, block_mean) as f64;
-    let bin_i0: i32 = floor(bin) as i32;
-    let bin_i1: i32 = if ((*solver).num_bins - 1) < bin_i0 + 1 {
-        (*solver).num_bins - 1
-    } else {
-        bin_i0 + 1
-    };
-    let a: f64 = bin - bin_i0 as f64;
-    let n: i32 = (*solver).num_bins;
-    *((*solver).eqns.A).offset((bin_i0 * n + bin_i0) as isize) += (1.0f64 - a) * (1.0f64 - a);
-    *((*solver).eqns.A).offset((bin_i1 * n + bin_i0) as isize) += a * (1.0f64 - a);
-    *((*solver).eqns.A).offset((bin_i1 * n + bin_i1) as isize) += a * a;
-    *((*solver).eqns.A).offset((bin_i0 * n + bin_i1) as isize) += a * (1.0f64 - a);
-    *((*solver).eqns.b).offset(bin_i0 as isize) += (1.0f64 - a) * noise_std;
-    *((*solver).eqns.b).offset(bin_i1 as isize) += a * noise_std;
-    (*solver).total += noise_std;
-    (*solver).num_equations += 1;
+    let nb = (*solver).num_bins as usize;
+    let a_mat = ::core::slice::from_raw_parts_mut((*solver).eqns.A, nb * nb);
+    let b_vec = ::core::slice::from_raw_parts_mut((*solver).eqns.b, nb);
+    core::noise_strength_solver_add_measurement(
+        a_mat,
+        b_vec,
+        (*solver).min_intensity,
+        (*solver).max_intensity,
+        (*solver).num_bins,
+        &mut (*solver).total,
+        &mut (*solver).num_equations,
+        block_mean,
+        noise_std,
+    );
 }
+
+// SAFETY: caller guarantees `solver` points to an initialized
+// `aom_noise_strength_solver_t`.
 pub unsafe extern "C-unwind" fn aom_noise_strength_solver_solve(
     solver: *mut aom_noise_strength_solver_t,
 ) -> i32 {
-    let n: i32 = (*solver).num_bins;
-    let kAlpha: f64 = 2.0f64 * (*solver).num_equations as f64 / n as f64;
-    let mut result: i32 = 0;
-    let mut mean: f64 = 0 as f64;
-    let old_A: *mut f64 = (*solver).eqns.A;
-    let A: *mut f64 = aom_malloc(
-        (::core::mem::size_of::<f64>() as usize)
-            .wrapping_mul(n as usize)
-            .wrapping_mul(n as usize),
-    ) as *mut f64;
-    if A.is_null() {
-        fprintf(
-            crate::platform::ferrisma_stderr(),
-            b"Unable to allocate copy of A\n\0" as *const u8 as *const core::ffi::c_char,
-        );
-        return 0;
-    }
-    memcpy(
-        A as *mut core::ffi::c_void,
-        old_A as *const core::ffi::c_void,
-        (::core::mem::size_of::<f64>() as usize)
-            .wrapping_mul(n as usize)
-            .wrapping_mul(n as usize),
-    );
-    let mut i: i32 = 0;
-    while i < n {
-        let i_lo: i32 = if 0 > i - 1 { 0 } else { i - 1 };
-        let i_hi: i32 = if (n - 1) < i + 1 { n - 1 } else { i + 1 };
-        *A.offset((i * n + i_lo) as isize) -= kAlpha;
-        *A.offset((i * n + i) as isize) += 2 as f64 * kAlpha;
-        *A.offset((i * n + i_hi) as isize) -= kAlpha;
-        i += 1;
-    }
-    mean = (*solver).total / (*solver).num_equations as f64;
-    let mut i_0: i32 = 0;
-    while i_0 < n {
-        *A.offset((i_0 * n + i_0) as isize) += 1.0f64 / 8192.0f64;
-        *((*solver).eqns.b).offset(i_0 as isize) += mean / 8192.0f64;
-        i_0 += 1;
-    }
-    (*solver).eqns.A = A;
-    result = equation_system_solve(&raw mut (*solver).eqns);
-    (*solver).eqns.A = old_A;
-    aom_free(A as *mut core::ffi::c_void);
-    return result;
+    let nb = (*solver).num_bins as usize;
+    let orig_a = ::core::slice::from_raw_parts((*solver).eqns.A, nb * nb);
+    let b_vec = ::core::slice::from_raw_parts_mut((*solver).eqns.b, nb);
+    let x_vec = ::core::slice::from_raw_parts_mut((*solver).eqns.x, nb);
+    core::noise_strength_solver_solve(
+        orig_a,
+        b_vec,
+        x_vec,
+        nb,
+        (*solver).num_equations,
+        (*solver).total,
+    )
 }
+
+// SAFETY: caller guarantees `solver` is either null or valid for writes (it may
+// be uninitialized).
 pub unsafe extern "C-unwind" fn aom_noise_strength_solver_init(
     solver: *mut aom_noise_strength_solver_t,
     num_bins: i32,
@@ -638,18 +1547,17 @@ pub unsafe extern "C-unwind" fn aom_noise_strength_solver_init(
     if solver.is_null() {
         return 0;
     }
-    memset(
-        solver as *mut core::ffi::c_void,
-        0,
-        ::core::mem::size_of::<aom_noise_strength_solver_t>() as usize,
-    );
+    ::core::ptr::write_bytes(solver, 0, 1);
     (*solver).num_bins = num_bins;
-    (*solver).min_intensity = 0 as f64;
+    (*solver).min_intensity = 0.0f64;
     (*solver).max_intensity = ((1 << bit_depth) - 1) as f64;
-    (*solver).total = 0 as f64;
+    (*solver).total = 0.0f64;
     (*solver).num_equations = 0;
-    return equation_system_init(&raw mut (*solver).eqns, num_bins);
+    equation_system_init(&raw mut (*solver).eqns, num_bins)
 }
+
+// SAFETY: caller guarantees `solver` is either null or points to a valid
+// `aom_noise_strength_solver_t`.
 pub unsafe extern "C-unwind" fn aom_noise_strength_solver_free(
     solver: *mut aom_noise_strength_solver_t,
 ) {
@@ -658,254 +1566,107 @@ pub unsafe extern "C-unwind" fn aom_noise_strength_solver_free(
     }
     equation_system_free(&raw mut (*solver).eqns);
 }
+
+// SAFETY: caller guarantees `solver` points to an initialized
+// `aom_noise_strength_solver_t`.
 pub unsafe extern "C-unwind" fn aom_noise_strength_solver_get_center(
     solver: *const aom_noise_strength_solver_t,
     i: i32,
 ) -> f64 {
-    let range: f64 = (*solver).max_intensity - (*solver).min_intensity;
-    let n: i32 = (*solver).num_bins;
-    return i as f64 / (n - 1) as f64 * range + (*solver).min_intensity;
+    core::noise_strength_solver_get_center(
+        (*solver).min_intensity,
+        (*solver).max_intensity,
+        (*solver).num_bins,
+        i,
+    )
 }
-unsafe extern "C-unwind" fn update_piecewise_linear_residual(
-    solver: *const aom_noise_strength_solver_t,
-    lut: *const aom_noise_strength_lut_t,
-    residual: *mut f64,
-    start: i32,
-    end: i32,
-) {
-    let dx: f64 = 255.0f64 / (*solver).num_bins as f64;
-    let mut i: i32 = if start > 1 { start } else { 1 };
-    while i
-        < (if end < (*lut).num_points - 1 {
-            end
-        } else {
-            (*lut).num_points - 1
-        })
-    {
-        let lower: i32 = if 0 > floor(noise_strength_solver_get_bin_index(
-            solver,
-            (*((*lut).points).offset((i - 1) as isize))[0],
-        )) as i32
-        {
-            0
-        } else {
-            floor(noise_strength_solver_get_bin_index(
-                solver,
-                (*((*lut).points).offset((i - 1) as isize))[0],
-            )) as i32
-        };
-        let upper: i32 = if ((*solver).num_bins - 1)
-            < ceil(noise_strength_solver_get_bin_index(
-                solver,
-                (*((*lut).points).offset((i + 1) as isize))[0],
-            )) as i32
-        {
-            (*solver).num_bins - 1
-        } else {
-            ceil(noise_strength_solver_get_bin_index(
-                solver,
-                (*((*lut).points).offset((i + 1) as isize))[0],
-            )) as i32
-        };
-        let mut r: f64 = 0 as f64;
-        let mut j: i32 = lower;
-        while j <= upper {
-            let x: f64 = aom_noise_strength_solver_get_center(solver, j) as f64;
-            if !(x < (*((*lut).points).offset((i - 1) as isize))[0]) {
-                if !(x >= (*((*lut).points).offset((i + 1) as isize))[0]) {
-                    let y: f64 = *((*solver).eqns.x).offset(j as isize);
-                    let a: f64 = (x - (*((*lut).points).offset((i - 1) as isize))[0])
-                        / ((*((*lut).points).offset((i + 1) as isize))[0]
-                            - (*((*lut).points).offset((i - 1) as isize))[0]);
-                    let estimate_y: f64 = (*((*lut).points).offset((i - 1) as isize))[1]
-                        * (1.0f64 - a)
-                        + (*((*lut).points).offset((i + 1) as isize))[1] * a;
-                    r += fabs(y - estimate_y);
-                }
-            }
-            j += 1;
-        }
-        *residual.offset(i as isize) = r * dx;
-        i += 1;
-    }
-}
+
+// SAFETY: caller guarantees `solver` points to a solved
+// `aom_noise_strength_solver_t` and `lut` is valid for writes.
 pub unsafe extern "C-unwind" fn aom_noise_strength_solver_fit_piecewise(
     solver: *const aom_noise_strength_solver_t,
-    mut max_output_points: i32,
+    max_output_points: i32,
     lut: *mut aom_noise_strength_lut_t,
 ) -> i32 {
-    let kTolerance: f64 = (*solver).max_intensity * 0.00625f64 / 255.0f64;
-    if aom_noise_strength_lut_init(lut, (*solver).num_bins) == 0 {
-        fprintf(
-            crate::platform::ferrisma_stderr(),
-            b"Failed to init lut\n\0" as *const u8 as *const core::ffi::c_char,
-        );
+    let nb = (*solver).num_bins;
+    if aom_noise_strength_lut_init(lut, nb) == 0 {
+        eprintln!("Failed to init lut");
         return 0;
     }
-    let mut i: i32 = 0;
-    while i < (*solver).num_bins {
-        (*((*lut).points).offset(i as isize))[0] = aom_noise_strength_solver_get_center(solver, i);
-        (*((*lut).points).offset(i as isize))[1] = *((*solver).eqns.x).offset(i as isize);
-        i += 1;
-    }
-    if max_output_points < 0 {
-        max_output_points = (*solver).num_bins;
-    }
-    let residual: *mut f64 = aom_malloc(
-        ((*solver).num_bins as usize).wrapping_mul(::core::mem::size_of::<f64>() as usize),
-    ) as *mut f64;
-    if residual.is_null() {
-        aom_noise_strength_lut_free(lut);
-        return 0;
-    }
-    memset(
-        residual as *mut core::ffi::c_void,
-        0,
-        (::core::mem::size_of::<f64>() as usize).wrapping_mul((*solver).num_bins as usize),
-    );
-    update_piecewise_linear_residual(solver, lut, residual, 0, (*solver).num_bins);
-    while (*lut).num_points > 2 {
-        let mut min_index: i32 = 1;
-        let mut j: i32 = 1;
-        while j < (*lut).num_points - 1 {
-            if *residual.offset(j as isize) < *residual.offset(min_index as isize) {
-                min_index = j;
-            }
-            j += 1;
+    let eqns_x = ::core::slice::from_raw_parts((*solver).eqns.x, nb as usize);
+    let points = ::core::slice::from_raw_parts_mut((*lut).points, nb as usize);
+    match core::fit_piecewise(
+        eqns_x,
+        (*solver).min_intensity,
+        (*solver).max_intensity,
+        nb,
+        max_output_points,
+        points,
+    ) {
+        Some(new_len) => {
+            (*lut).num_points = new_len as i32;
+            1
         }
-        let dx: f64 = (*((*lut).points).offset((min_index + 1) as isize))[0]
-            - (*((*lut).points).offset((min_index - 1) as isize))[0];
-        let avg_residual: f64 = *residual.offset(min_index as isize) / dx;
-        if (*lut).num_points <= max_output_points && avg_residual > kTolerance {
-            break;
+        None => {
+            aom_noise_strength_lut_free(lut);
+            0
         }
-        let num_remaining: i32 = (*lut).num_points - min_index - 1;
-        memmove(
-            ((*lut).points).offset(min_index as isize) as *mut core::ffi::c_void,
-            ((*lut).points).offset(min_index as isize).offset(1) as *const core::ffi::c_void,
-            (::core::mem::size_of::<[f64; 2]>() as usize).wrapping_mul(num_remaining as usize),
-        );
-        (*lut).num_points -= 1;
-        update_piecewise_linear_residual(solver, lut, residual, min_index - 1, min_index + 1);
     }
-    aom_free(residual as *mut core::ffi::c_void);
-    return 1;
 }
+
+// SAFETY: caller guarantees `block_finder` is valid for writes (it may be
+// uninitialized) and `block_size > 0`.
 pub unsafe extern "C-unwind" fn aom_flat_block_finder_init(
     block_finder: *mut aom_flat_block_finder_t,
     block_size: i32,
     bit_depth: i32,
     use_highbd: i32,
 ) -> i32 {
-    let n: i32 = block_size * block_size;
-    let mut eqns: aom_equation_system_t = aom_equation_system_t {
-        A: 0 as *mut f64,
-        b: 0 as *mut f64,
-        x: 0 as *mut f64,
-        n: 0,
-    };
-    let mut AtA_inv: *mut f64 = 0 as *mut f64;
-    let mut A: *mut f64 = 0 as *mut f64;
-    let mut x: i32 = 0;
-    let mut y: i32 = 0;
-    let mut i: i32 = 0;
-    let mut j: i32 = 0;
-    (*block_finder).A = 0 as *mut f64;
-    (*block_finder).AtA_inv = 0 as *mut f64;
-    if equation_system_init(&raw mut eqns, kLowPolyNumParams) == 0 {
-        fprintf(
-            crate::platform::ferrisma_stderr(),
-            b"Failed to init equation system for block_size=%d\n\0" as *const u8
-                as *const core::ffi::c_char,
-            block_size,
-        );
+    let bs = block_size as usize;
+    let n = bs * bs;
+    (*block_finder).A = ::core::ptr::null_mut();
+    (*block_finder).AtA_inv = ::core::ptr::null_mut();
+    let ata_inv_len = core::K_LOW_POLY_PARAMS * core::K_LOW_POLY_PARAMS;
+    let a_len = core::K_LOW_POLY_PARAMS * n;
+
+    let ata_inv = aom_malloc(ata_inv_len.wrapping_mul(::core::mem::size_of::<f64>())) as *mut f64;
+    let a = aom_malloc(a_len.wrapping_mul(::core::mem::size_of::<f64>())) as *mut f64;
+    if ata_inv.is_null() || a.is_null() {
+        eprintln!("Failed to alloc A or AtA_inv for block_size={block_size}");
+        aom_free(ata_inv.cast());
+        aom_free(a.cast());
         return 0;
     }
-    AtA_inv = aom_malloc(
-        ((kLowPolyNumParams * kLowPolyNumParams) as usize)
-            .wrapping_mul(::core::mem::size_of::<f64>() as usize),
-    ) as *mut f64;
-    A = aom_malloc(
-        ((kLowPolyNumParams * n) as usize).wrapping_mul(::core::mem::size_of::<f64>() as usize),
-    ) as *mut f64;
-    if AtA_inv.is_null() || A.is_null() {
-        fprintf(
-            crate::platform::ferrisma_stderr(),
-            b"Failed to alloc A or AtA_inv for block_size=%d\n\0" as *const u8
-                as *const core::ffi::c_char,
-            block_size,
-        );
-        aom_free(AtA_inv as *mut core::ffi::c_void);
-        aom_free(A as *mut core::ffi::c_void);
-        equation_system_free(&raw mut eqns);
-        return 0;
-    }
-    (*block_finder).A = A;
-    (*block_finder).AtA_inv = AtA_inv;
+    ::core::ptr::write_bytes(ata_inv, 0, ata_inv_len);
+    ::core::ptr::write_bytes(a, 0, a_len);
+    (*block_finder).A = a;
+    (*block_finder).AtA_inv = ata_inv;
     (*block_finder).block_size = block_size;
     (*block_finder).normalization = ((1 << bit_depth) - 1) as f64;
     (*block_finder).use_highbd = use_highbd;
-    y = 0;
-    while y < block_size {
-        let yd: f64 = (y as f64 - block_size as f64 / 2.0f64) / (block_size as f64 / 2.0f64);
-        x = 0;
-        while x < block_size {
-            let xd: f64 = (x as f64 - block_size as f64 / 2.0f64) / (block_size as f64 / 2.0f64);
-            let coords: [f64; 3] = [yd, xd, 1 as f64];
-            let row: i32 = y * block_size + x;
-            *A.offset((kLowPolyNumParams * row + 0) as isize) = yd;
-            *A.offset((kLowPolyNumParams * row + 1) as isize) = xd;
-            *A.offset((kLowPolyNumParams * row + 2) as isize) = 1 as f64;
-            i = 0;
-            while i < kLowPolyNumParams {
-                j = 0;
-                while j < kLowPolyNumParams {
-                    *(eqns.A).offset((kLowPolyNumParams * i + j) as isize) +=
-                        coords[i as usize] * coords[j as usize];
-                    j += 1;
-                }
-                i += 1;
-            }
-            x += 1;
-        }
-        y += 1;
-    }
-    i = 0;
-    while i < kLowPolyNumParams {
-        memset(
-            eqns.b as *mut core::ffi::c_void,
-            0,
-            (::core::mem::size_of::<f64>() as usize).wrapping_mul(kLowPolyNumParams as usize),
-        );
-        *(eqns.b).offset(i as isize) = 1 as f64;
-        let ret: i32 = equation_system_solve(&raw mut eqns) as i32;
-        if ret == 0 {
-            return ret;
-        }
-        j = 0;
-        while j < kLowPolyNumParams {
-            *AtA_inv.offset((j * kLowPolyNumParams + i) as isize) = *(eqns.x).offset(j as isize);
-            j += 1;
-        }
-        i += 1;
-    }
-    equation_system_free(&raw mut eqns);
-    return 1;
+
+    let a_slice = ::core::slice::from_raw_parts_mut(a, a_len);
+    let ata_inv_slice = ::core::slice::from_raw_parts_mut(ata_inv, ata_inv_len);
+    core::flat_block_finder_init_matrices(bs, a_slice, ata_inv_slice)
 }
+
+// SAFETY: caller guarantees `block_finder` is either null or points to a valid
+// `aom_flat_block_finder_t`.
 pub unsafe extern "C-unwind" fn aom_flat_block_finder_free(
     block_finder: *mut aom_flat_block_finder_t,
 ) {
     if block_finder.is_null() {
         return;
     }
-    aom_free((*block_finder).A as *mut core::ffi::c_void);
-    aom_free((*block_finder).AtA_inv as *mut core::ffi::c_void);
-    memset(
-        block_finder as *mut core::ffi::c_void,
-        0,
-        ::core::mem::size_of::<aom_flat_block_finder_t>() as usize,
-    );
+    aom_free((*block_finder).A.cast());
+    aom_free((*block_finder).AtA_inv.cast());
+    ::core::ptr::write_bytes(block_finder, 0, 1);
 }
+
+// SAFETY: caller guarantees `block_finder` is initialized, `data` points to an
+// `h x w` plane (`u16` if `use_highbd != 0`, `u8` otherwise) at `stride`, and
+// `plane` and `block` each point to `block_size * block_size` writable `f64`
+// entries disjoint from each other.
 pub unsafe extern "C-unwind" fn aom_flat_block_finder_extract_block(
     block_finder: *const aom_flat_block_finder_t,
     data: *const u8,
@@ -917,73 +1678,39 @@ pub unsafe extern "C-unwind" fn aom_flat_block_finder_extract_block(
     plane: *mut f64,
     block: *mut f64,
 ) {
-    let block_size: i32 = (*block_finder).block_size;
-    let n: i32 = block_size * block_size;
-    let A: *const f64 = (*block_finder).A;
-    let AtA_inv: *const f64 = (*block_finder).AtA_inv;
-    let mut plane_coords: [f64; 3] = [0.; 3];
-    let mut AtA_inv_b: [f64; 3] = [0.; 3];
-    let mut xi: i32 = 0;
-    let mut yi: i32 = 0;
-    let mut i: i32 = 0;
-    if (*block_finder).use_highbd != 0 {
-        let data16: *const u16 = data as *const u16;
-        yi = 0;
-        while yi < block_size {
-            let y: i32 = clamp(offsy + yi, 0, h - 1) as i32;
-            xi = 0;
-            while xi < block_size {
-                let x: i32 = clamp(offsx + xi, 0, w - 1) as i32;
-                *block.offset((yi * block_size + xi) as isize) =
-                    *data16.offset((y * stride + x) as isize) as f64
-                        / (*block_finder).normalization;
-                xi += 1;
-            }
-            yi += 1;
-        }
-    } else {
-        yi = 0;
-        while yi < block_size {
-            let y_0: i32 = clamp(offsy + yi, 0, h - 1) as i32;
-            xi = 0;
-            while xi < block_size {
-                let x_0: i32 = clamp(offsx + xi, 0, w - 1) as i32;
-                *block.offset((yi * block_size + xi) as isize) =
-                    *data.offset((y_0 * stride + x_0) as isize) as f64
-                        / (*block_finder).normalization;
-                xi += 1;
-            }
-            yi += 1;
-        }
-    }
-    multiply_mat(block, A, AtA_inv_b.as_mut_ptr(), 1, n, kLowPolyNumParams);
-    multiply_mat(
-        AtA_inv,
-        AtA_inv_b.as_mut_ptr(),
-        plane_coords.as_mut_ptr(),
-        kLowPolyNumParams,
-        kLowPolyNumParams,
-        1,
+    let bs = (*block_finder).block_size as usize;
+    let n = bs * bs;
+    let a = ::core::slice::from_raw_parts((*block_finder).A, core::K_LOW_POLY_PARAMS * n);
+    let ata_inv = ::core::slice::from_raw_parts(
+        (*block_finder).AtA_inv,
+        core::K_LOW_POLY_PARAMS * core::K_LOW_POLY_PARAMS,
     );
-    multiply_mat(A, plane_coords.as_mut_ptr(), plane, n, kLowPolyNumParams, 1);
-    i = 0;
-    while i < n {
-        *block.offset(i as isize) -= *plane.offset(i as isize);
-        i += 1;
-    }
+    // Zero-init caller scratch buffers in case they came from uninitialized `aom_malloc`.
+    ::core::ptr::write_bytes(plane, 0, n);
+    ::core::ptr::write_bytes(block, 0, n);
+    let plane_slice = ::core::slice::from_raw_parts_mut(plane, n);
+    let block_slice = ::core::slice::from_raw_parts_mut(block, n);
+    let samples = plane_samples(data, w, h, stride, (*block_finder).use_highbd);
+    core::flat_block_finder_extract_block(
+        a,
+        ata_inv,
+        (*block_finder).block_size,
+        (*block_finder).normalization,
+        samples,
+        w,
+        h,
+        stride as usize,
+        offsx,
+        offsy,
+        plane_slice,
+        block_slice,
+    );
 }
-unsafe extern "C-unwind" fn compare_scores(
-    a: *const core::ffi::c_void,
-    b: *const core::ffi::c_void,
-) -> i32 {
-    let diff: f32 = (*(a as *mut index_and_score_t)).score - (*(b as *mut index_and_score_t)).score;
-    if diff < 0 as f32 {
-        return -1;
-    } else if diff > 0 as f32 {
-        return 1;
-    }
-    return 0;
-}
+
+// SAFETY: caller guarantees `block_finder` is initialized, `data` points to an
+// `h x w` plane at `stride`, and `flat_blocks` points to
+// `ceil(w / block_size) * ceil(h / block_size)` writable (possibly uninitialized)
+// bytes.
 pub unsafe extern "C-unwind" fn aom_flat_block_finder_run(
     block_finder: *const aom_flat_block_finder_t,
     data: *const u8,
@@ -992,737 +1719,123 @@ pub unsafe extern "C-unwind" fn aom_flat_block_finder_run(
     stride: i32,
     flat_blocks: *mut u8,
 ) -> i32 {
-    let block_size: i32 = (*block_finder).block_size;
-    let n: i32 = block_size * block_size;
-    let kTraceThreshold: f64 = 0.15f64 / (32 * 32) as f64;
-    let kRatioThreshold: f64 = 1.25f64;
-    let kNormThreshold: f64 = 0.08f64 / (32 * 32) as f64;
-    let kVarThreshold: f64 = 0.005f64 / n as f64;
-    let num_blocks_w: i32 = (w + block_size - 1) / block_size;
-    let num_blocks_h: i32 = (h + block_size - 1) / block_size;
-    let mut num_flat: i32 = 0;
-    let plane: *mut f64 =
-        aom_malloc((n as usize).wrapping_mul(::core::mem::size_of::<f64>() as usize)) as *mut f64;
-    let block: *mut f64 =
-        aom_malloc((n as usize).wrapping_mul(::core::mem::size_of::<f64>() as usize)) as *mut f64;
-    let scores: *mut index_and_score_t = aom_malloc(
-        ((num_blocks_w * num_blocks_h) as usize)
-            .wrapping_mul(::core::mem::size_of::<index_and_score_t>() as usize),
-    ) as *mut index_and_score_t;
-    if plane.is_null() || block.is_null() || scores.is_null() {
-        fprintf(
-            crate::platform::ferrisma_stderr(),
-            b"Failed to allocate memory for block of size %d\n\0" as *const u8
-                as *const core::ffi::c_char,
-            n,
-        );
-        aom_free(plane as *mut core::ffi::c_void);
-        aom_free(block as *mut core::ffi::c_void);
-        aom_free(scores as *mut core::ffi::c_void);
-        return -1;
-    }
-    let mut by: i32 = 0;
-    while by < num_blocks_h {
-        let mut bx: i32 = 0;
-        while bx < num_blocks_w {
-            aom_flat_block_finder_extract_block(
-                block_finder,
-                data,
-                w,
-                h,
-                stride,
-                bx * block_size,
-                by * block_size,
-                plane,
-                block,
-            );
-            let mut Gxx: f64 = 0 as f64;
-            let mut Gxy: f64 = 0 as f64;
-            let mut Gyy: f64 = 0 as f64;
-            let mut mean: f64 = 0 as f64;
-            let mut var: f64 = 0 as f64;
-            let mut yi: i32 = 1;
-            while yi < block_size - 1 {
-                let mut xi: i32 = 1;
-                while xi < block_size - 1 {
-                    let gx: f64 = (*block.offset((yi * block_size + xi + 1) as isize)
-                        - *block.offset((yi * block_size + xi - 1) as isize))
-                        / 2 as f64;
-                    let gy: f64 = (*block.offset((yi * block_size + xi + block_size) as isize)
-                        - *block.offset((yi * block_size + xi - block_size) as isize))
-                        / 2 as f64;
-                    Gxx += gx * gx;
-                    Gxy += gx * gy;
-                    Gyy += gy * gy;
-                    let value: f64 = *block.offset((yi * block_size + xi) as isize);
-                    mean += value;
-                    var += value * value;
-                    xi += 1;
-                }
-                yi += 1;
-            }
-            mean /= ((block_size - 2) * (block_size - 2)) as f64;
-            Gxx /= ((block_size - 2) * (block_size - 2)) as f64;
-            Gxy /= ((block_size - 2) * (block_size - 2)) as f64;
-            Gyy /= ((block_size - 2) * (block_size - 2)) as f64;
-            var = var / ((block_size - 2) * (block_size - 2)) as f64 - mean * mean;
-            let trace: f64 = Gxx + Gyy;
-            let det: f64 = Gxx * Gyy - Gxy * Gxy;
-            let e1: f64 = (trace + sqrt(trace * trace - 4 as f64 * det) as f64) / 2.0f64;
-            let e2: f64 = (trace - sqrt(trace * trace - 4 as f64 * det) as f64) / 2.0f64;
-            let norm: f64 = e1;
-            let ratio: f64 = e1 / (if e2 > 1e-6f64 { e2 } else { 1e-6f64 });
-            let is_flat: i32 = (trace < kTraceThreshold
-                && ratio < kRatioThreshold
-                && norm < kNormThreshold
-                && var > kVarThreshold) as i32;
-            let weights: [f64; 5] = [
-                -6682 as f64,
-                -0.2056f64,
-                13087 as f64,
-                -12434 as f64,
-                2.5694f64,
-            ];
-            let mut sum_weights: f64 = weights[0] * var
-                + weights[1] * ratio
-                + weights[2] * trace
-                + weights[3] * norm
-                + weights[4];
-            sum_weights = fclamp(sum_weights, -25.0f64, 100.0f64);
-            let score: f32 = (1.0f64 / (1 as f64 + exp(-sum_weights))) as f32;
-            *flat_blocks.offset((by * num_blocks_w + bx) as isize) =
-                (if is_flat != 0 { 255 } else { 0 }) as u8;
-            (*scores.offset((by * num_blocks_w + bx) as isize)).score =
-                if var > kVarThreshold { score } else { 0 as f32 };
-            (*scores.offset((by * num_blocks_w + bx) as isize)).index = by * num_blocks_w + bx;
-            num_flat += is_flat;
-            bx += 1;
-        }
-        by += 1;
-    }
-    qsort(
-        scores as *mut core::ffi::c_void,
-        (num_blocks_w * num_blocks_h) as usize,
-        ::core::mem::size_of::<index_and_score_t>() as usize,
-        Some(compare_scores),
+    let bs = (*block_finder).block_size;
+    let n = (bs as usize) * (bs as usize);
+    let num_blocks_w = ((w + bs - 1) / bs) as usize;
+    let num_blocks_h = ((h + bs - 1) / bs) as usize;
+    let total_blocks = num_blocks_w * num_blocks_h;
+    ::core::ptr::write_bytes(flat_blocks, 0, total_blocks);
+    let flat_slice = ::core::slice::from_raw_parts_mut(flat_blocks, total_blocks);
+    let a = ::core::slice::from_raw_parts((*block_finder).A, core::K_LOW_POLY_PARAMS * n);
+    let ata_inv = ::core::slice::from_raw_parts(
+        (*block_finder).AtA_inv,
+        core::K_LOW_POLY_PARAMS * core::K_LOW_POLY_PARAMS,
     );
-    let top_nth_percentile: i32 = num_blocks_w * num_blocks_h * 90 / 100;
-    let score_threshold: f32 = (*scores.offset(top_nth_percentile as isize)).score;
-    let mut i: i32 = 0;
-    while i < num_blocks_w * num_blocks_h {
-        if (*scores.offset(i as isize)).score >= score_threshold {
-            num_flat += (*flat_blocks.offset((*scores.offset(i as isize)).index as isize) as i32
-                == 0) as i32;
-            let fresh1 = &raw mut *flat_blocks.offset((*scores.offset(i as isize)).index as isize);
-            *fresh1 = (*fresh1 as i32 | 1) as u8;
-        }
-        i += 1;
-    }
-    aom_free(block as *mut core::ffi::c_void);
-    aom_free(plane as *mut core::ffi::c_void);
-    aom_free(scores as *mut core::ffi::c_void);
-    return num_flat;
+    let samples = plane_samples(data, w, h, stride, (*block_finder).use_highbd);
+    core::flat_block_finder_run(
+        a,
+        ata_inv,
+        bs,
+        (*block_finder).normalization,
+        samples,
+        w,
+        h,
+        stride as usize,
+        flat_slice,
+    )
 }
+
+// SAFETY: caller guarantees `model` is valid for writes (it may be
+// uninitialized).
 pub unsafe extern "C-unwind" fn aom_noise_model_init(
     model: *mut aom_noise_model_t,
     params: aom_noise_model_params_t,
 ) -> i32 {
-    let n: i32 = num_coeffs(params) as i32;
-    let lag: i32 = params.lag;
-    let bit_depth: i32 = params.bit_depth;
-    let mut x: i32 = 0;
-    let mut y: i32 = 0;
-    let mut i: i32 = 0;
-    let mut c: i32 = 0;
-    memset(
-        model as *mut core::ffi::c_void,
-        0,
-        ::core::mem::size_of::<aom_noise_model_t>() as usize,
-    );
+    let n = core::num_coeffs(params);
+    let bit_depth = params.bit_depth;
+    ::core::ptr::write_bytes(model, 0, 1);
     if params.lag < 1 {
-        fprintf(
-            crate::platform::ferrisma_stderr(),
-            b"Invalid noise param: lag = %d must be >= 1\n\0" as *const u8
-                as *const core::ffi::c_char,
+        eprintln!("Invalid noise param: lag = {} must be >= 1", params.lag);
+        return 0;
+    }
+    if params.lag > core::K_MAX_LAG {
+        eprintln!(
+            "Invalid noise param: lag = {} must be <= {}",
             params.lag,
+            core::K_MAX_LAG
         );
         return 0;
     }
-    if params.lag > kMaxLag {
-        fprintf(
-            crate::platform::ferrisma_stderr(),
-            b"Invalid noise param: lag = %d must be <= %d\n\0" as *const u8
-                as *const core::ffi::c_char,
-            params.lag,
-            kMaxLag,
-        );
-        return 0;
-    }
-    if !(params.bit_depth == 8 || params.bit_depth == 10 || params.bit_depth == 12) {
+    if !(bit_depth == 8 || bit_depth == 10 || bit_depth == 12) {
         return 0;
     }
     (*model).params = params;
-    c = 0;
-    while c < 3 {
+    for c in 0..3usize {
+        let eq_n = n + if c > 0 { 1 } else { 0 };
         if noise_state_init(
-            &raw mut *((*model).combined_state).as_mut_ptr().offset(c as isize),
-            n + (c > 0) as i32,
+            (&raw mut (*model).combined_state)
+                .cast::<aom_noise_state_t>()
+                .add(c),
+            eq_n,
             bit_depth,
         ) == 0
         {
-            fprintf(
-                crate::platform::ferrisma_stderr(),
-                b"Failed to allocate noise state for channel %d\n\0" as *const u8
-                    as *const core::ffi::c_char,
-                c,
-            );
+            eprintln!("Failed to allocate noise state for channel {c}");
             aom_noise_model_free(model);
             return 0;
         }
         if noise_state_init(
-            &raw mut *((*model).latest_state).as_mut_ptr().offset(c as isize),
-            n + (c > 0) as i32,
+            (&raw mut (*model).latest_state)
+                .cast::<aom_noise_state_t>()
+                .add(c),
+            eq_n,
             bit_depth,
         ) == 0
         {
-            fprintf(
-                crate::platform::ferrisma_stderr(),
-                b"Failed to allocate noise state for channel %d\n\0" as *const u8
-                    as *const core::ffi::c_char,
-                c,
-            );
+            eprintln!("Failed to allocate noise state for channel {c}");
             aom_noise_model_free(model);
             return 0;
         }
-        c += 1;
     }
     (*model).n = n;
-    (*model).coords =
-        aom_malloc((::core::mem::size_of::<[i32; 2]>() as usize).wrapping_mul(n as usize))
-            as *mut [i32; 2];
-    if ((*model).coords).is_null() {
+    let coords =
+        aom_malloc(::core::mem::size_of::<[i32; 2]>().wrapping_mul(n as usize)) as *mut [i32; 2];
+    (*model).coords = coords;
+    if coords.is_null() {
         aom_noise_model_free(model);
         return 0;
     }
-    y = -lag;
-    while y <= 0 {
-        let max_x: i32 = if y == 0 { -1 } else { lag };
-        x = -lag;
-        while x <= max_x {
-            match params.shape as i32 {
-                0 => {
-                    if abs(x) <= y + lag {
-                        (*((*model).coords).offset(i as isize))[0] = x;
-                        (*((*model).coords).offset(i as isize))[1] = y;
-                        i += 1;
-                    }
-                }
-                1 => {
-                    (*((*model).coords).offset(i as isize))[0] = x;
-                    (*((*model).coords).offset(i as isize))[1] = y;
-                    i += 1;
-                }
-                _ => {
-                    fprintf(
-                        crate::platform::ferrisma_stderr(),
-                        b"Invalid shape\n\0" as *const u8 as *const core::ffi::c_char,
-                    );
-                    aom_noise_model_free(model);
-                    return 0;
-                }
-            }
-            x += 1;
-        }
-        y += 1;
+    ::core::ptr::write_bytes(coords, 0, n as usize);
+    let coords_slice = ::core::slice::from_raw_parts_mut(coords, n as usize);
+    if !core::init_model_coords(params, coords_slice) {
+        aom_noise_model_free(model);
+        return 0;
     }
-    c_assert!(
-        i == n,
-        c"i == n",
-        c"upstream/aom/aom_dsp/noise_model.c",
-        756,
-        c"aom_noise_model_init"
-    );
-    return 1;
+    1
 }
+
+// SAFETY: caller guarantees `model` is either null or points to a valid
+// `aom_noise_model_t` initialized by `aom_noise_model_init`.
 pub unsafe extern "C-unwind" fn aom_noise_model_free(model: *mut aom_noise_model_t) {
-    let mut c: i32 = 0;
     if model.is_null() {
         return;
     }
-    aom_free((*model).coords as *mut core::ffi::c_void);
-    c = 0;
-    while c < 3 {
-        equation_system_free(
-            &raw mut (*((*model).latest_state).as_mut_ptr().offset(c as isize)).eqns,
-        );
-        equation_system_free(
-            &raw mut (*((*model).combined_state).as_mut_ptr().offset(c as isize)).eqns,
-        );
-        equation_system_free(
-            &raw mut (*((*model).latest_state).as_mut_ptr().offset(c as isize))
-                .strength_solver
-                .eqns,
-        );
-        equation_system_free(
-            &raw mut (*((*model).combined_state).as_mut_ptr().offset(c as isize))
-                .strength_solver
-                .eqns,
-        );
-        c += 1;
+    aom_free((*model).coords.cast());
+    let latest_ptr = (&raw mut (*model).latest_state).cast::<aom_noise_state_t>();
+    let combined_ptr = (&raw mut (*model).combined_state).cast::<aom_noise_state_t>();
+    for c in 0..3usize {
+        equation_system_free(&raw mut (*latest_ptr.add(c)).eqns);
+        equation_system_free(&raw mut (*combined_ptr.add(c)).eqns);
+        equation_system_free(&raw mut (*latest_ptr.add(c)).strength_solver.eqns);
+        equation_system_free(&raw mut (*combined_ptr.add(c)).strength_solver.eqns);
     }
-    memset(
-        model as *mut core::ffi::c_void,
-        0,
-        ::core::mem::size_of::<aom_noise_model_t>() as usize,
-    );
+    ::core::ptr::write_bytes(model, 0, 1);
 }
-unsafe extern "C-unwind" fn extract_ar_row_lowbd(
-    coords: *mut [i32; 2],
-    num_coords: i32,
-    data: *const u8,
-    denoised: *const u8,
-    stride: i32,
-    sub_log2: *mut i32,
-    alt_data: *const u8,
-    alt_denoised: *const u8,
-    alt_stride: i32,
-    x: i32,
-    y: i32,
-    buffer: *mut f64,
-) -> f64 {
-    let mut i: i32 = 0;
-    while i < num_coords {
-        let x_i: i32 = x + (*coords.offset(i as isize))[0];
-        let y_i: i32 = y + (*coords.offset(i as isize))[1];
-        *buffer.offset(i as isize) = *data.offset((y_i * stride + x_i) as isize) as f64
-            - *denoised.offset((y_i * stride + x_i) as isize) as i32 as f64;
-        i += 1;
-    }
-    let val: f64 = *data.offset((y * stride + x) as isize) as f64
-        - *denoised.offset((y * stride + x) as isize) as i32 as f64;
-    if !alt_data.is_null() && !alt_denoised.is_null() {
-        let mut avg_data: f64 = 0 as f64;
-        let mut avg_denoised: f64 = 0 as f64;
-        let mut num_samples: i32 = 0;
-        let mut dy_i: i32 = 0;
-        while dy_i < 1 << *sub_log2.offset(1) {
-            let y_up: i32 = (y << *sub_log2.offset(1)) + dy_i;
-            let mut dx_i: i32 = 0;
-            while dx_i < 1 << *sub_log2.offset(0) {
-                let x_up: i32 = (x << *sub_log2.offset(0)) + dx_i;
-                avg_data += *alt_data.offset((y_up * alt_stride + x_up) as isize) as i32 as f64;
-                avg_denoised +=
-                    *alt_denoised.offset((y_up * alt_stride + x_up) as isize) as i32 as f64;
-                num_samples += 1;
-                dx_i += 1;
-            }
-            dy_i += 1;
-        }
-        *buffer.offset(num_coords as isize) = (avg_data - avg_denoised) / num_samples as f64;
-    }
-    return val;
-}
-unsafe extern "C-unwind" fn extract_ar_row_highbd(
-    coords: *mut [i32; 2],
-    num_coords: i32,
-    data: *const u16,
-    denoised: *const u16,
-    stride: i32,
-    sub_log2: *mut i32,
-    alt_data: *const u16,
-    alt_denoised: *const u16,
-    alt_stride: i32,
-    x: i32,
-    y: i32,
-    buffer: *mut f64,
-) -> f64 {
-    let mut i: i32 = 0;
-    while i < num_coords {
-        let x_i: i32 = x + (*coords.offset(i as isize))[0];
-        let y_i: i32 = y + (*coords.offset(i as isize))[1];
-        *buffer.offset(i as isize) = *data.offset((y_i * stride + x_i) as isize) as f64
-            - *denoised.offset((y_i * stride + x_i) as isize) as i32 as f64;
-        i += 1;
-    }
-    let val: f64 = *data.offset((y * stride + x) as isize) as f64
-        - *denoised.offset((y * stride + x) as isize) as i32 as f64;
-    if !alt_data.is_null() && !alt_denoised.is_null() {
-        let mut avg_data: f64 = 0 as f64;
-        let mut avg_denoised: f64 = 0 as f64;
-        let mut num_samples: i32 = 0;
-        let mut dy_i: i32 = 0;
-        while dy_i < 1 << *sub_log2.offset(1) {
-            let y_up: i32 = (y << *sub_log2.offset(1)) + dy_i;
-            let mut dx_i: i32 = 0;
-            while dx_i < 1 << *sub_log2.offset(0) {
-                let x_up: i32 = (x << *sub_log2.offset(0)) + dx_i;
-                avg_data += *alt_data.offset((y_up * alt_stride + x_up) as isize) as i32 as f64;
-                avg_denoised +=
-                    *alt_denoised.offset((y_up * alt_stride + x_up) as isize) as i32 as f64;
-                num_samples += 1;
-                dx_i += 1;
-            }
-            dy_i += 1;
-        }
-        *buffer.offset(num_coords as isize) = (avg_data - avg_denoised) / num_samples as f64;
-    }
-    return val;
-}
-unsafe extern "C-unwind" fn add_block_observations(
-    noise_model: *mut aom_noise_model_t,
-    c: i32,
-    data: *const u8,
-    denoised: *const u8,
-    w: i32,
-    h: i32,
-    stride: i32,
-    sub_log2: *mut i32,
-    alt_data: *const u8,
-    alt_denoised: *const u8,
-    alt_stride: i32,
-    flat_blocks: *const u8,
-    block_size: i32,
-    num_blocks_w: i32,
-    num_blocks_h: i32,
-) -> i32 {
-    let lag: i32 = (*noise_model).params.lag;
-    let num_coords: i32 = (*noise_model).n;
-    let normalization: f64 = ((1 << (*noise_model).params.bit_depth) - 1) as f64;
-    let A: *mut f64 = (*noise_model).latest_state[c as usize].eqns.A;
-    let b: *mut f64 = (*noise_model).latest_state[c as usize].eqns.b;
-    let buffer: *mut f64 = aom_malloc(
-        (::core::mem::size_of::<f64>() as usize).wrapping_mul((num_coords + 1) as usize),
-    ) as *mut f64;
-    let n: i32 = (*noise_model).latest_state[c as usize].eqns.n;
-    if buffer.is_null() {
-        fprintf(
-            crate::platform::ferrisma_stderr(),
-            b"Unable to allocate buffer of size %d\n\0" as *const u8 as *const core::ffi::c_char,
-            num_coords + 1,
-        );
-        return 0;
-    }
-    let mut by: i32 = 0;
-    while by < num_blocks_h {
-        let y_o: i32 = by * (block_size >> *sub_log2.offset(1));
-        let mut bx: i32 = 0;
-        while bx < num_blocks_w {
-            let x_o: i32 = bx * (block_size >> *sub_log2.offset(0));
-            if !(*flat_blocks.offset((by * num_blocks_w + bx) as isize) == 0) {
-                let y_start: i32 = if by > 0
-                    && *flat_blocks.offset(((by - 1) * num_blocks_w + bx) as isize) as i32 != 0
-                {
-                    0
-                } else {
-                    lag
-                };
-                let x_start: i32 = if bx > 0
-                    && *flat_blocks.offset((by * num_blocks_w + bx - 1) as isize) as i32 != 0
-                {
-                    0
-                } else {
-                    lag
-                };
-                let y_end: i32 = if (h >> *sub_log2.offset(1))
-                    - by * (block_size >> *sub_log2.offset(1))
-                    < block_size >> *sub_log2.offset(1)
-                {
-                    (h >> *sub_log2.offset(1)) - by * (block_size >> *sub_log2.offset(1))
-                } else {
-                    block_size >> *sub_log2.offset(1)
-                };
-                let x_end: i32 = if (w >> *sub_log2.offset(0))
-                    - bx * (block_size >> *sub_log2.offset(0))
-                    - lag
-                    < (if (bx + 1) < num_blocks_w
-                        && *flat_blocks.offset((by * num_blocks_w + bx + 1) as isize) as i32 != 0
-                    {
-                        block_size >> *sub_log2.offset(0)
-                    } else {
-                        (block_size >> *sub_log2.offset(0)) - lag
-                    }) {
-                    (w >> *sub_log2.offset(0)) - bx * (block_size >> *sub_log2.offset(0)) - lag
-                } else if (bx + 1) < num_blocks_w
-                    && *flat_blocks.offset((by * num_blocks_w + bx + 1) as isize) as i32 != 0
-                {
-                    block_size >> *sub_log2.offset(0)
-                } else {
-                    (block_size >> *sub_log2.offset(0)) - lag
-                };
-                let mut y: i32 = y_start;
-                while y < y_end {
-                    let mut x: i32 = x_start;
-                    while x < x_end {
-                        let val: f64 = if (*noise_model).params.use_highbd != 0 {
-                            extract_ar_row_highbd(
-                                (*noise_model).coords,
-                                num_coords,
-                                data as *const u16,
-                                denoised as *const u16,
-                                stride,
-                                sub_log2,
-                                alt_data as *const u16,
-                                alt_denoised as *const u16,
-                                alt_stride,
-                                x + x_o,
-                                y + y_o,
-                                buffer,
-                            ) as f64
-                        } else {
-                            extract_ar_row_lowbd(
-                                (*noise_model).coords,
-                                num_coords,
-                                data,
-                                denoised,
-                                stride,
-                                sub_log2,
-                                alt_data,
-                                alt_denoised,
-                                alt_stride,
-                                x + x_o,
-                                y + y_o,
-                                buffer,
-                            ) as f64
-                        };
-                        let mut i: i32 = 0;
-                        while i < n {
-                            let mut j: i32 = 0;
-                            while j < n {
-                                *A.offset((i * n + j) as isize) += *buffer.offset(i as isize)
-                                    * *buffer.offset(j as isize)
-                                    / (normalization * normalization);
-                                j += 1;
-                            }
-                            *b.offset(i as isize) +=
-                                *buffer.offset(i as isize) * val / (normalization * normalization);
-                            i += 1;
-                        }
-                        (*noise_model).latest_state[c as usize].num_observations += 1;
-                        x += 1;
-                    }
-                    y += 1;
-                }
-            }
-            bx += 1;
-        }
-        by += 1;
-    }
-    aom_free(buffer as *mut core::ffi::c_void);
-    return 1;
-}
-unsafe extern "C-unwind" fn add_noise_std_observations(
-    noise_model: *mut aom_noise_model_t,
-    c: i32,
-    coeffs: *const f64,
-    data: *const u8,
-    denoised: *const u8,
-    w: i32,
-    h: i32,
-    stride: i32,
-    sub_log2: *mut i32,
-    alt_data: *const u8,
-    alt_stride: i32,
-    flat_blocks: *const u8,
-    block_size: i32,
-    num_blocks_w: i32,
-    num_blocks_h: i32,
-) {
-    let num_coords: i32 = (*noise_model).n;
-    let noise_strength_solver: *mut aom_noise_strength_solver_t = &raw mut (*((*noise_model)
-        .latest_state)
-        .as_mut_ptr()
-        .offset(c as isize))
-    .strength_solver;
-    let noise_strength_luma: *const aom_noise_strength_solver_t =
-        &raw mut (*((*noise_model).latest_state).as_mut_ptr().offset(0)).strength_solver;
-    let luma_gain: f64 = (*noise_model).latest_state[0].ar_gain;
-    let noise_gain: f64 = (*noise_model).latest_state[c as usize].ar_gain;
-    let mut by: i32 = 0;
-    while by < num_blocks_h {
-        let y_o: i32 = by * (block_size >> *sub_log2.offset(1));
-        let mut bx: i32 = 0;
-        while bx < num_blocks_w {
-            let x_o: i32 = bx * (block_size >> *sub_log2.offset(0));
-            if !(*flat_blocks.offset((by * num_blocks_w + bx) as isize) == 0) {
-                let num_samples_h: i32 = if (h >> *sub_log2.offset(1))
-                    - by * (block_size >> *sub_log2.offset(1))
-                    < block_size >> *sub_log2.offset(1)
-                {
-                    (h >> *sub_log2.offset(1)) - by * (block_size >> *sub_log2.offset(1))
-                } else {
-                    block_size >> *sub_log2.offset(1)
-                };
-                let num_samples_w: i32 = if (w >> *sub_log2.offset(0))
-                    - bx * (block_size >> *sub_log2.offset(0))
-                    < block_size >> *sub_log2.offset(0)
-                {
-                    (w >> *sub_log2.offset(0)) - bx * (block_size >> *sub_log2.offset(0))
-                } else {
-                    block_size >> *sub_log2.offset(0)
-                };
-                if num_samples_w * num_samples_h > block_size {
-                    let block_mean: f64 = get_block_mean(
-                        if !alt_data.is_null() { alt_data } else { data },
-                        w,
-                        h,
-                        if !alt_data.is_null() {
-                            alt_stride
-                        } else {
-                            stride
-                        },
-                        x_o << *sub_log2.offset(0),
-                        y_o << *sub_log2.offset(1),
-                        block_size,
-                        (*noise_model).params.use_highbd,
-                    ) as f64;
-                    let noise_var: f64 = get_noise_var(
-                        data,
-                        denoised,
-                        stride,
-                        w >> *sub_log2.offset(0),
-                        h >> *sub_log2.offset(1),
-                        x_o,
-                        y_o,
-                        block_size >> *sub_log2.offset(0),
-                        block_size >> *sub_log2.offset(1),
-                        (*noise_model).params.use_highbd,
-                    ) as f64;
-                    let luma_strength: f64 = if c > 0 {
-                        luma_gain
-                            * noise_strength_solver_get_value(noise_strength_luma, block_mean)
-                                as f64
-                    } else {
-                        0 as f64
-                    };
-                    let corr: f64 = if c > 0 {
-                        *coeffs.offset(num_coords as isize)
-                    } else {
-                        0 as f64
-                    };
-                    let uncorr_std: f64 = sqrt(
-                        if noise_var / 16 as f64 > noise_var - pow(corr * luma_strength, 2 as f64) {
-                            noise_var / 16 as f64
-                        } else {
-                            noise_var - pow(corr * luma_strength, 2 as f64)
-                        },
-                    ) as f64;
-                    let adjusted_strength: f64 = uncorr_std / noise_gain;
-                    aom_noise_strength_solver_add_measurement(
-                        noise_strength_solver,
-                        block_mean,
-                        adjusted_strength,
-                    );
-                }
-            }
-            bx += 1;
-        }
-        by += 1;
-    }
-}
-unsafe extern "C-unwind" fn is_noise_model_different(noise_model: *mut aom_noise_model_t) -> i32 {
-    let kCoeffThreshold: f64 = 0.9f64;
-    let kStrengthThreshold: f64 = 0.005f64 * (1 << (*noise_model).params.bit_depth - 8) as f64;
-    let mut c: i32 = 0;
-    while c < 1 {
-        let corr: f64 = aom_normalized_cross_correlation(
-            (*noise_model).latest_state[c as usize].eqns.x,
-            (*noise_model).combined_state[c as usize].eqns.x,
-            (*noise_model).combined_state[c as usize].eqns.n,
-        ) as f64;
-        if corr < kCoeffThreshold {
-            return 1;
-        }
-        let dx: f64 = 1.0f64
-            / (*noise_model).latest_state[c as usize]
-                .strength_solver
-                .num_bins as f64;
-        let latest_eqns: *const aom_equation_system_t = &raw mut (*((*noise_model).latest_state)
-            .as_mut_ptr()
-            .offset(c as isize))
-        .strength_solver
-        .eqns;
-        let combined_eqns: *const aom_equation_system_t = &raw mut (*((*noise_model)
-            .combined_state)
-            .as_mut_ptr()
-            .offset(c as isize))
-        .strength_solver
-        .eqns;
-        let mut diff: f64 = 0 as f64;
-        let mut total_weight: f64 = 0 as f64;
-        let mut j: i32 = 0;
-        while j < (*latest_eqns).n {
-            let mut weight: f64 = 0 as f64;
-            let mut i: i32 = 0;
-            while i < (*latest_eqns).n {
-                weight += *((*latest_eqns).A).offset((i * (*latest_eqns).n + j) as isize);
-                i += 1;
-            }
-            weight = sqrt(weight);
-            diff += weight
-                * fabs(
-                    *((*latest_eqns).x).offset(j as isize)
-                        - *((*combined_eqns).x).offset(j as isize),
-                );
-            total_weight += weight;
-            j += 1;
-        }
-        if diff * dx / total_weight > kStrengthThreshold {
-            return 1;
-        }
-        c += 1;
-    }
-    return 0;
-}
-unsafe extern "C-unwind" fn ar_equation_system_solve(
-    state: *mut aom_noise_state_t,
-    is_chroma: i32,
-) -> i32 {
-    let ret: i32 = equation_system_solve(&raw mut (*state).eqns) as i32;
-    (*state).ar_gain = 1.0f64;
-    if ret == 0 {
-        return ret;
-    }
-    let mut var: f64 = 0 as f64;
-    let n: i32 = (*state).eqns.n;
-    let mut i: i32 = 0;
-    while i < (*state).eqns.n - is_chroma {
-        var += *((*state).eqns.A).offset((i * n + i) as isize) / (*state).num_observations as f64;
-        i += 1;
-    }
-    var /= (n - is_chroma) as f64;
-    let mut sum_covar: f64 = 0 as f64;
-    let mut i_0: i32 = 0;
-    while i_0 < (*state).eqns.n - is_chroma {
-        let mut bi: f64 = *((*state).eqns.b).offset(i_0 as isize);
-        if is_chroma != 0 {
-            bi -= *((*state).eqns.A).offset((i_0 * n + (n - 1)) as isize)
-                * *((*state).eqns.x).offset((n - 1) as isize);
-        }
-        sum_covar +=
-            bi * *((*state).eqns.x).offset(i_0 as isize) / (*state).num_observations as f64;
-        i_0 += 1;
-    }
-    let noise_var: f64 = if var - sum_covar > 1e-6f64 {
-        var - sum_covar
-    } else {
-        1e-6f64
-    };
-    (*state).ar_gain = if 1 as f64
-        > sqrt(if var / noise_var > 1e-6f64 {
-            var / noise_var
-        } else {
-            1e-6f64
-        }) {
-        1 as f64
-    } else {
-        sqrt(if var / noise_var > 1e-6f64 {
-            var / noise_var
-        } else {
-            1e-6f64
-        })
-    };
-    return ret;
-}
+
+// SAFETY: caller guarantees `noise_model` is initialized, `data` and `denoised`
+// each point to 3 plane pointers (stopping at the first null channel), `stride`
+// points to 3 plane strides, `chroma_sub_log2` points to 2 subsampling shifts,
+// and `flat_blocks` covers `ceil(w / block_size) * ceil(h / block_size)` bytes.
 pub unsafe extern "C-unwind" fn aom_noise_model_update(
     noise_model: *mut aom_noise_model_t,
     data: *const *const u8,
@@ -1734,665 +1847,320 @@ pub unsafe extern "C-unwind" fn aom_noise_model_update(
     flat_blocks: *const u8,
     block_size: i32,
 ) -> aom_noise_status_t {
-    let num_blocks_w: i32 = (w + block_size - 1) / block_size;
-    let num_blocks_h: i32 = (h + block_size - 1) / block_size;
-    let mut y_model_different: i32 = 0;
-    let mut num_blocks: i32 = 0;
-    let mut i: i32 = 0;
-    let mut channel: i32 = 0;
     if block_size <= 1 {
-        fprintf(
-            crate::platform::ferrisma_stderr(),
-            b"block_size = %d must be > 1\n\0" as *const u8 as *const core::ffi::c_char,
-            block_size,
-        );
-        return AOM_NOISE_STATUS_INVALID_ARGUMENT as i32 as aom_noise_status_t;
+        eprintln!("block_size = {block_size} must be > 1");
+        return AOM_NOISE_STATUS_INVALID_ARGUMENT as aom_noise_status_t;
     }
-    if block_size < (*noise_model).params.lag * 2 + 1 {
-        fprintf(
-            crate::platform::ferrisma_stderr(),
-            b"block_size = %d must be >= %d\n\0" as *const u8 as *const core::ffi::c_char,
-            block_size,
-            (*noise_model).params.lag * 2 + 1,
-        );
-        return AOM_NOISE_STATUS_INVALID_ARGUMENT as i32 as aom_noise_status_t;
+    let lag = (*noise_model).params.lag;
+    if block_size < lag * 2 + 1 {
+        eprintln!("block_size = {block_size} must be >= {}", lag * 2 + 1);
+        return AOM_NOISE_STATUS_INVALID_ARGUMENT as aom_noise_status_t;
     }
-    i = 0;
-    while i < 3 {
-        equation_system_clear(
-            &raw mut (*((*noise_model).latest_state)
-                .as_mut_ptr()
-                .offset(i as isize))
-            .eqns,
-        );
-        (*noise_model).latest_state[i as usize].num_observations = 0;
-        noise_strength_solver_clear(
-            &raw mut (*((*noise_model).latest_state)
-                .as_mut_ptr()
-                .offset(i as isize))
-            .strength_solver,
-        );
-        i += 1;
+
+    let latest_ptr = (&raw mut (*noise_model).latest_state).cast::<aom_noise_state_t>();
+    let combined_ptr = (&raw mut (*noise_model).combined_state).cast::<aom_noise_state_t>();
+    for i in 0..3usize {
+        let st = latest_ptr.add(i);
+        equation_system_clear(&raw mut (*st).eqns);
+        (*st).num_observations = 0;
+        equation_system_clear(&raw mut (*st).strength_solver.eqns);
+        (*st).strength_solver.num_equations = 0;
+        (*st).strength_solver.total = 0.0f64;
     }
-    i = 0;
-    while i < num_blocks_h * num_blocks_w {
-        if *flat_blocks.offset(i as isize) != 0 {
-            num_blocks += 1;
-        }
-        i += 1;
-    }
+
+    let num_blocks_w = (w + block_size - 1) / block_size;
+    let num_blocks_h = (h + block_size - 1) / block_size;
+    let flat_slice =
+        ::core::slice::from_raw_parts(flat_blocks, (num_blocks_w * num_blocks_h) as usize);
+    let num_blocks = flat_slice.iter().filter(|&&v| v != 0).count();
     if num_blocks <= 1 {
-        fprintf(
-            crate::platform::ferrisma_stderr(),
-            b"Not enough flat blocks to update noise estimate\n\0" as *const u8
-                as *const core::ffi::c_char,
-        );
-        return AOM_NOISE_STATUS_INSUFFICIENT_FLAT_BLOCKS as i32 as aom_noise_status_t;
+        eprintln!("Not enough flat blocks to update noise estimate");
+        return AOM_NOISE_STATUS_INSUFFICIENT_FLAT_BLOCKS as aom_noise_status_t;
     }
-    channel = 0;
-    while channel < 3 {
-        let mut no_subsampling: [i32; 2] = [0, 0];
-        let alt_data: *const u8 = if channel > 0 {
-            *data.offset(0)
-        } else {
-            0 as *const u8
-        };
-        let alt_denoised: *const u8 = if channel > 0 {
-            *denoised.offset(0)
-        } else {
-            0 as *const u8
-        };
-        let sub: *mut i32 = if channel > 0 {
-            chroma_sub_log2 as *mut i32
-        } else {
-            no_subsampling.as_mut_ptr()
-        };
-        let is_chroma: i32 = (channel != 0) as i32;
-        if (*data.offset(channel as isize)).is_null()
-            || (*denoised.offset(channel as isize)).is_null()
-        {
+
+    let use_highbd = (*noise_model).params.use_highbd;
+    let bit_depth = (*noise_model).params.bit_depth;
+    let coords = ::core::slice::from_raw_parts((*noise_model).coords, (*noise_model).n as usize);
+    let strides = ::core::slice::from_raw_parts(stride, 3);
+    let sub_chroma = [*chroma_sub_log2.offset(0), *chroma_sub_log2.offset(1)];
+    let data_ptrs = ::core::slice::from_raw_parts(data, 3);
+    let denoised_ptrs = ::core::slice::from_raw_parts(denoised, 3);
+
+    let mut y_model_different = false;
+
+    for channel in 0..3usize {
+        if data_ptrs[channel].is_null() || denoised_ptrs[channel].is_null() {
             break;
         }
-        if add_block_observations(
-            noise_model,
-            channel,
-            *data.offset(channel as isize),
-            *denoised.offset(channel as isize),
-            w,
-            h,
-            *stride.offset(channel as isize),
-            sub as *mut i32,
-            alt_data,
-            alt_denoised,
-            *stride.offset(0),
-            flat_blocks,
-            block_size,
-            num_blocks_w,
-            num_blocks_h,
-        ) == 0
-        {
-            fprintf(
-                crate::platform::ferrisma_stderr(),
-                b"Adding block observation failed\n\0" as *const u8 as *const core::ffi::c_char,
-            );
-            return AOM_NOISE_STATUS_INTERNAL_ERROR as i32 as aom_noise_status_t;
+        let is_chroma = usize::from(channel != 0);
+        let sub = if channel > 0 { sub_chroma } else { [0, 0] };
+        let wc = w >> sub[0];
+        let hc = h >> sub[1];
+        let ch_data = plane_samples(data_ptrs[channel], wc, hc, strides[channel], use_highbd);
+        let ch_denoised =
+            plane_samples(denoised_ptrs[channel], wc, hc, strides[channel], use_highbd);
+        let alt = if channel > 0 {
+            Some((
+                plane_samples(data_ptrs[0], w, h, strides[0], use_highbd),
+                plane_samples(denoised_ptrs[0], w, h, strides[0], use_highbd),
+                strides[0] as usize,
+            ))
+        } else {
+            None
+        };
+
+        let latest_ch = latest_ptr.add(channel);
+        let eq_n = (*latest_ch).eqns.n as usize;
+        let ok_obs = {
+            let a_mat = ::core::slice::from_raw_parts_mut((*latest_ch).eqns.A, eq_n * eq_n);
+            let b_vec = ::core::slice::from_raw_parts_mut((*latest_ch).eqns.b, eq_n);
+            core::add_block_observations(
+                lag,
+                bit_depth,
+                coords,
+                a_mat,
+                b_vec,
+                eq_n,
+                &mut (*latest_ch).num_observations,
+                ch_data,
+                ch_denoised,
+                w,
+                h,
+                strides[channel] as usize,
+                sub,
+                alt,
+                flat_slice,
+                block_size,
+                num_blocks_w,
+                num_blocks_h,
+            )
+        };
+        if ok_obs == 0 {
+            eprintln!("Adding block observation failed");
+            return AOM_NOISE_STATUS_INTERNAL_ERROR as aom_noise_status_t;
         }
-        if ar_equation_system_solve(
-            &raw mut *((*noise_model).latest_state)
-                .as_mut_ptr()
-                .offset(channel as isize),
-            is_chroma,
-        ) == 0
-        {
+
+        let solved_latest = {
+            let a_mat = ::core::slice::from_raw_parts((*latest_ch).eqns.A, eq_n * eq_n);
+            let b_vec = ::core::slice::from_raw_parts((*latest_ch).eqns.b, eq_n);
+            let x_vec = ::core::slice::from_raw_parts_mut((*latest_ch).eqns.x, eq_n);
+            core::ar_equation_system_solve(
+                a_mat,
+                b_vec,
+                x_vec,
+                eq_n,
+                (*latest_ch).num_observations,
+                &mut (*latest_ch).ar_gain,
+                is_chroma,
+            )
+        };
+        if solved_latest == 0 {
             if is_chroma != 0 {
-                set_chroma_coefficient_fallback_soln(
-                    &raw mut (*((*noise_model).latest_state)
-                        .as_mut_ptr()
-                        .offset(channel as isize))
-                    .eqns,
-                );
+                let a_mat = ::core::slice::from_raw_parts((*latest_ch).eqns.A, eq_n * eq_n);
+                let b_vec = ::core::slice::from_raw_parts((*latest_ch).eqns.b, eq_n);
+                let x_vec = ::core::slice::from_raw_parts_mut((*latest_ch).eqns.x, eq_n);
+                core::set_chroma_coefficient_fallback_soln(a_mat, b_vec, x_vec, eq_n);
             } else {
-                fprintf(
-                    crate::platform::ferrisma_stderr(),
-                    b"Solving latest noise equation system failed %d!\n\0" as *const u8
-                        as *const core::ffi::c_char,
-                    channel,
-                );
-                return AOM_NOISE_STATUS_INTERNAL_ERROR as i32 as aom_noise_status_t;
+                eprintln!("Solving latest noise equation system failed {channel}!");
+                return AOM_NOISE_STATUS_INTERNAL_ERROR as aom_noise_status_t;
             }
         }
-        add_noise_std_observations(
-            noise_model,
-            channel,
-            (*noise_model).latest_state[channel as usize].eqns.x,
-            *data.offset(channel as isize),
-            *denoised.offset(channel as isize),
-            w,
-            h,
-            *stride.offset(channel as isize),
-            sub as *mut i32,
-            alt_data,
-            *stride.offset(0),
-            flat_blocks,
-            block_size,
-            num_blocks_w,
-            num_blocks_h,
-        );
-        if aom_noise_strength_solver_solve(
-            &raw mut (*((*noise_model).latest_state)
-                .as_mut_ptr()
-                .offset(channel as isize))
-            .strength_solver,
-        ) == 0
+
         {
-            fprintf(
-                crate::platform::ferrisma_stderr(),
-                b"Solving latest noise strength failed!\n\0" as *const u8
-                    as *const core::ffi::c_char,
+            let luma_ch = latest_ptr;
+            let luma_nb = (*luma_ch).strength_solver.num_bins;
+            let luma_x =
+                ::core::slice::from_raw_parts((*luma_ch).strength_solver.eqns.x, luma_nb as usize);
+            let luma_min = (*luma_ch).strength_solver.min_intensity;
+            let luma_max = (*luma_ch).strength_solver.max_intensity;
+            let luma_gain = (*luma_ch).ar_gain;
+
+            let nb = (*latest_ch).strength_solver.num_bins;
+            let solver_a = ::core::slice::from_raw_parts_mut(
+                (*latest_ch).strength_solver.eqns.A,
+                (nb as usize) * (nb as usize),
             );
-            return AOM_NOISE_STATUS_INTERNAL_ERROR as i32 as aom_noise_status_t;
-        }
-        if channel == 0
-            && (*noise_model).combined_state[channel as usize]
-                .strength_solver
-                .num_equations
-                > 0
-            && is_noise_model_different(noise_model) != 0
-        {
-            y_model_different = 1;
-        }
-        if !(y_model_different != 0) {
-            (*noise_model).combined_state[channel as usize].num_observations +=
-                (*noise_model).latest_state[channel as usize].num_observations;
-            equation_system_add(
-                &raw mut (*((*noise_model).combined_state)
-                    .as_mut_ptr()
-                    .offset(channel as isize))
-                .eqns,
-                &raw mut (*((*noise_model).latest_state)
-                    .as_mut_ptr()
-                    .offset(channel as isize))
-                .eqns,
+            let solver_b =
+                ::core::slice::from_raw_parts_mut((*latest_ch).strength_solver.eqns.b, nb as usize);
+            let coeffs = ::core::slice::from_raw_parts((*latest_ch).eqns.x, eq_n);
+            core::add_noise_std_observations(
+                channel,
+                (*noise_model).n as usize,
+                coeffs,
+                luma_x,
+                luma_min,
+                luma_max,
+                luma_nb,
+                luma_gain,
+                (*latest_ch).ar_gain,
+                solver_a,
+                solver_b,
+                (*latest_ch).strength_solver.min_intensity,
+                (*latest_ch).strength_solver.max_intensity,
+                nb,
+                &mut (*latest_ch).strength_solver.total,
+                &mut (*latest_ch).strength_solver.num_equations,
+                ch_data,
+                ch_denoised,
+                w,
+                h,
+                strides[channel] as usize,
+                sub,
+                alt.map(|(p, _, s)| (p, s)),
+                flat_slice,
+                block_size,
+                num_blocks_w,
+                num_blocks_h,
             );
-            if ar_equation_system_solve(
-                &raw mut *((*noise_model).combined_state)
-                    .as_mut_ptr()
-                    .offset(channel as isize),
-                is_chroma,
-            ) == 0
+        }
+
+        if aom_noise_strength_solver_solve(&raw mut (*latest_ch).strength_solver) == 0 {
+            eprintln!("Solving latest noise strength failed!");
+            return AOM_NOISE_STATUS_INTERNAL_ERROR as aom_noise_status_t;
+        }
+
+        let combined_ch = combined_ptr.add(channel);
+        if channel == 0 && (*combined_ch).strength_solver.num_equations > 0 {
+            let nb = (*latest_ch).strength_solver.num_bins as usize;
+            let latest_x = ::core::slice::from_raw_parts((*latest_ch).eqns.x, eq_n);
+            let combined_x = ::core::slice::from_raw_parts((*combined_ch).eqns.x, eq_n);
+            let latest_s_a =
+                ::core::slice::from_raw_parts((*latest_ch).strength_solver.eqns.A, nb * nb);
+            let latest_s_x = ::core::slice::from_raw_parts((*latest_ch).strength_solver.eqns.x, nb);
+            let combined_s_x =
+                ::core::slice::from_raw_parts((*combined_ch).strength_solver.eqns.x, nb);
+            if core::is_noise_model_different(
+                bit_depth,
+                latest_x,
+                combined_x,
+                latest_s_a,
+                latest_s_x,
+                combined_s_x,
+                nb,
+            ) {
+                y_model_different = true;
+            }
+        }
+
+        if !y_model_different {
+            (*combined_ch).num_observations += (*latest_ch).num_observations;
             {
+                let dst_a = ::core::slice::from_raw_parts_mut((*combined_ch).eqns.A, eq_n * eq_n);
+                let dst_b = ::core::slice::from_raw_parts_mut((*combined_ch).eqns.b, eq_n);
+                let src_a = ::core::slice::from_raw_parts((*latest_ch).eqns.A, eq_n * eq_n);
+                let src_b = ::core::slice::from_raw_parts((*latest_ch).eqns.b, eq_n);
+                core::equation_system_add(dst_a, dst_b, src_a, src_b, eq_n);
+            }
+            let solved_combined = {
+                let a_mat = ::core::slice::from_raw_parts((*combined_ch).eqns.A, eq_n * eq_n);
+                let b_vec = ::core::slice::from_raw_parts((*combined_ch).eqns.b, eq_n);
+                let x_vec = ::core::slice::from_raw_parts_mut((*combined_ch).eqns.x, eq_n);
+                core::ar_equation_system_solve(
+                    a_mat,
+                    b_vec,
+                    x_vec,
+                    eq_n,
+                    (*combined_ch).num_observations,
+                    &mut (*combined_ch).ar_gain,
+                    is_chroma,
+                )
+            };
+            if solved_combined == 0 {
                 if is_chroma != 0 {
-                    set_chroma_coefficient_fallback_soln(
-                        &raw mut (*((*noise_model).combined_state)
-                            .as_mut_ptr()
-                            .offset(channel as isize))
-                        .eqns,
-                    );
+                    let a_mat = ::core::slice::from_raw_parts((*combined_ch).eqns.A, eq_n * eq_n);
+                    let b_vec = ::core::slice::from_raw_parts((*combined_ch).eqns.b, eq_n);
+                    let x_vec = ::core::slice::from_raw_parts_mut((*combined_ch).eqns.x, eq_n);
+                    core::set_chroma_coefficient_fallback_soln(a_mat, b_vec, x_vec, eq_n);
                 } else {
-                    fprintf(
-                        crate::platform::ferrisma_stderr(),
-                        b"Solving combined noise equation system failed %d!\n\0" as *const u8
-                            as *const core::ffi::c_char,
-                        channel,
-                    );
-                    return AOM_NOISE_STATUS_INTERNAL_ERROR as i32 as aom_noise_status_t;
+                    eprintln!("Solving combined noise equation system failed {channel}!");
+                    return AOM_NOISE_STATUS_INTERNAL_ERROR as aom_noise_status_t;
                 }
             }
-            noise_strength_solver_add(
-                &raw mut (*((*noise_model).combined_state)
-                    .as_mut_ptr()
-                    .offset(channel as isize))
-                .strength_solver,
-                &raw mut (*((*noise_model).latest_state)
-                    .as_mut_ptr()
-                    .offset(channel as isize))
-                .strength_solver,
-            );
-            if aom_noise_strength_solver_solve(
-                &raw mut (*((*noise_model).combined_state)
-                    .as_mut_ptr()
-                    .offset(channel as isize))
-                .strength_solver,
-            ) == 0
             {
-                fprintf(
-                    crate::platform::ferrisma_stderr(),
-                    b"Solving combined noise strength failed!\n\0" as *const u8
-                        as *const core::ffi::c_char,
+                let nb = (*combined_ch).strength_solver.num_bins as usize;
+                let dst_a = ::core::slice::from_raw_parts_mut(
+                    (*combined_ch).strength_solver.eqns.A,
+                    nb * nb,
                 );
-                return AOM_NOISE_STATUS_INTERNAL_ERROR as i32 as aom_noise_status_t;
+                let dst_b =
+                    ::core::slice::from_raw_parts_mut((*combined_ch).strength_solver.eqns.b, nb);
+                let src_a =
+                    ::core::slice::from_raw_parts((*latest_ch).strength_solver.eqns.A, nb * nb);
+                let src_b = ::core::slice::from_raw_parts((*latest_ch).strength_solver.eqns.b, nb);
+                core::equation_system_add(dst_a, dst_b, src_a, src_b, nb);
+                (*combined_ch).strength_solver.num_equations +=
+                    (*latest_ch).strength_solver.num_equations;
+                (*combined_ch).strength_solver.total += (*latest_ch).strength_solver.total;
+            }
+            if aom_noise_strength_solver_solve(&raw mut (*combined_ch).strength_solver) == 0 {
+                eprintln!("Solving combined noise strength failed!");
+                return AOM_NOISE_STATUS_INTERNAL_ERROR as aom_noise_status_t;
             }
         }
-        channel += 1;
     }
-    return (if y_model_different != 0 {
-        AOM_NOISE_STATUS_DIFFERENT_NOISE_TYPE as i32
+
+    if y_model_different {
+        AOM_NOISE_STATUS_DIFFERENT_NOISE_TYPE as aom_noise_status_t
     } else {
-        AOM_NOISE_STATUS_OK as i32
-    }) as aom_noise_status_t;
-}
-pub unsafe extern "C-unwind" fn aom_noise_model_save_latest(noise_model: *mut aom_noise_model_t) {
-    let mut c: i32 = 0;
-    while c < 3 {
-        equation_system_copy(
-            &raw mut (*((*noise_model).combined_state)
-                .as_mut_ptr()
-                .offset(c as isize))
-            .eqns,
-            &raw mut (*((*noise_model).latest_state)
-                .as_mut_ptr()
-                .offset(c as isize))
-            .eqns,
-        );
-        equation_system_copy(
-            &raw mut (*((*noise_model).combined_state)
-                .as_mut_ptr()
-                .offset(c as isize))
-            .strength_solver
-            .eqns,
-            &raw mut (*((*noise_model).latest_state)
-                .as_mut_ptr()
-                .offset(c as isize))
-            .strength_solver
-            .eqns,
-        );
-        (*noise_model).combined_state[c as usize]
-            .strength_solver
-            .num_equations = (*noise_model).latest_state[c as usize]
-            .strength_solver
-            .num_equations;
-        (*noise_model).combined_state[c as usize].num_observations =
-            (*noise_model).latest_state[c as usize].num_observations;
-        (*noise_model).combined_state[c as usize].ar_gain =
-            (*noise_model).latest_state[c as usize].ar_gain;
-        c += 1;
+        AOM_NOISE_STATUS_OK as aom_noise_status_t
     }
 }
+
+// SAFETY: caller guarantees `noise_model` is an initialized `aom_noise_model_t`.
+pub unsafe extern "C-unwind" fn aom_noise_model_save_latest(noise_model: *mut aom_noise_model_t) {
+    let latest_ptr = (&raw mut (*noise_model).latest_state).cast::<aom_noise_state_t>();
+    let combined_ptr = (&raw mut (*noise_model).combined_state).cast::<aom_noise_state_t>();
+    for c in 0..3usize {
+        let src = latest_ptr.add(c);
+        let dst = combined_ptr.add(c);
+        equation_system_copy(&raw mut (*dst).eqns, &raw const (*src).eqns);
+        equation_system_copy(
+            &raw mut (*dst).strength_solver.eqns,
+            &raw const (*src).strength_solver.eqns,
+        );
+        (*dst).strength_solver.num_equations = (*src).strength_solver.num_equations;
+        (*dst).num_observations = (*src).num_observations;
+        (*dst).ar_gain = (*src).ar_gain;
+    }
+}
+
+// SAFETY: caller guarantees `noise_model` is an initialized `aom_noise_model_t`
+// and `film_grain` is valid for writes with an initialized `random_seed` field.
 pub unsafe extern "C-unwind" fn aom_noise_model_get_grain_parameters(
     noise_model: *mut aom_noise_model_t,
     film_grain: *mut aom_film_grain_t,
 ) -> i32 {
-    if (*noise_model).params.lag > 3 {
-        fprintf(
-            crate::platform::ferrisma_stderr(),
-            b"params.lag = %d > 3\n\0" as *const u8 as *const core::ffi::c_char,
-            (*noise_model).params.lag,
-        );
+    let params = (*noise_model).params;
+    if params.lag > 3 {
+        eprintln!("params.lag = {} > 3", params.lag);
         return 0;
     }
-    let random_seed: u16 = (*film_grain).random_seed;
-    memset(
-        film_grain as *mut core::ffi::c_void,
-        0,
-        ::core::mem::size_of::<aom_film_grain_t>() as usize,
-    );
+    let random_seed = (&raw const (*film_grain).random_seed).read();
+    ::core::ptr::write_bytes(film_grain, 0, 1);
     (*film_grain).random_seed = random_seed;
-    (*film_grain).apply_grain = 1;
-    (*film_grain).update_parameters = 1;
-    (*film_grain).ar_coeff_lag = (*noise_model).params.lag;
-    let mut scaling_points: [aom_noise_strength_lut_t; 3] = [aom_noise_strength_lut_t {
-        points: 0 as *mut [f64; 2],
-        num_points: 0,
-    }; 3];
-    if aom_noise_strength_solver_fit_piecewise(
-        &raw mut (*((*noise_model).combined_state).as_mut_ptr().offset(0)).strength_solver,
-        14,
-        scaling_points.as_mut_ptr().offset(0),
-    ) == 0
-    {
-        return 0;
-    }
-    if aom_noise_strength_solver_fit_piecewise(
-        &raw mut (*((*noise_model).combined_state).as_mut_ptr().offset(1)).strength_solver,
-        10,
-        scaling_points.as_mut_ptr().offset(1),
-    ) == 0
-    {
-        aom_noise_strength_lut_free(scaling_points.as_mut_ptr().offset(0));
-        return 0;
-    }
-    if aom_noise_strength_solver_fit_piecewise(
-        &raw mut (*((*noise_model).combined_state).as_mut_ptr().offset(2)).strength_solver,
-        10,
-        scaling_points.as_mut_ptr().offset(2),
-    ) == 0
-    {
-        aom_noise_strength_lut_free(scaling_points.as_mut_ptr().offset(0));
-        aom_noise_strength_lut_free(scaling_points.as_mut_ptr().offset(1));
-        return 0;
-    }
-    let strength_divisor: f64 = (1 << (*noise_model).params.bit_depth - 8) as f64;
-    let mut max_scaling_value: f64 = 1e-4f64;
-    let mut c: i32 = 0;
-    while c < 3 {
-        let mut i: i32 = 0;
-        while i < scaling_points[c as usize].num_points {
-            (*(scaling_points[c as usize].points).offset(i as isize))[0] = if (255 as f64)
-                < (*(scaling_points[c as usize].points).offset(i as isize))[0] / strength_divisor
-            {
-                255 as f64
-            } else {
-                (*(scaling_points[c as usize].points).offset(i as isize))[0] / strength_divisor
-            };
-            (*(scaling_points[c as usize].points).offset(i as isize))[1] = if (255 as f64)
-                < (*(scaling_points[c as usize].points).offset(i as isize))[1] / strength_divisor
-            {
-                255 as f64
-            } else {
-                (*(scaling_points[c as usize].points).offset(i as isize))[1] / strength_divisor
-            };
-            max_scaling_value = if (*(scaling_points[c as usize].points).offset(i as isize))[1]
-                > max_scaling_value
-            {
-                (*(scaling_points[c as usize].points).offset(i as isize))[1]
-            } else {
-                max_scaling_value
-            };
-            i += 1;
+
+    let combined = (&raw const (*noise_model).combined_state).cast::<aom_noise_state_t>();
+    let make_ref = |c: usize| -> core::CombinedChannelRef<'_> {
+        let st = &*combined.add(c);
+        let nb = st.strength_solver.num_bins as usize;
+        core::CombinedChannelRef {
+            eqns_x: ::core::slice::from_raw_parts(st.eqns.x, st.eqns.n as usize),
+            solver_a: ::core::slice::from_raw_parts(st.strength_solver.eqns.A, nb * nb),
+            solver_x: ::core::slice::from_raw_parts(st.strength_solver.eqns.x, nb),
+            min_intensity: st.strength_solver.min_intensity,
+            max_intensity: st.strength_solver.max_intensity,
+            num_bins: st.strength_solver.num_bins,
         }
-        c += 1;
-    }
-    let max_scaling_value_log2: i32 =
-        clamp(floor(log2(max_scaling_value) + 1 as f64) as i32, 2, 5) as i32;
-    (*film_grain).scaling_shift = 5 + (8 - max_scaling_value_log2);
-    let scale_factor: f64 = (1 << 8 - max_scaling_value_log2) as f64;
-    (*film_grain).num_y_points = scaling_points[0].num_points;
-    (*film_grain).num_cb_points = scaling_points[1].num_points;
-    (*film_grain).num_cr_points = scaling_points[2].num_points;
-    let film_grain_scaling: [*mut [i32; 2]; 3] = [
-        ((*film_grain).scaling_points_y).as_mut_ptr(),
-        ((*film_grain).scaling_points_cb).as_mut_ptr(),
-        ((*film_grain).scaling_points_cr).as_mut_ptr(),
-    ];
-    let mut c_0: i32 = 0;
-    while c_0 < 3 {
-        let mut i_0: i32 = 0;
-        while i_0 < scaling_points[c_0 as usize].num_points {
-            (*(film_grain_scaling[c_0 as usize]).offset(i_0 as isize))[0] =
-                ((*(scaling_points[c_0 as usize].points).offset(i_0 as isize))[0] + 0.5f64) as i32;
-            (*(film_grain_scaling[c_0 as usize]).offset(i_0 as isize))[1] = clamp(
-                (scale_factor * (*(scaling_points[c_0 as usize].points).offset(i_0 as isize))[1]
-                    + 0.5f64) as i32,
-                0,
-                255,
-            );
-            i_0 += 1;
-        }
-        c_0 += 1;
-    }
-    aom_noise_strength_lut_free(scaling_points.as_mut_ptr().offset(0));
-    aom_noise_strength_lut_free(scaling_points.as_mut_ptr().offset(1));
-    aom_noise_strength_lut_free(scaling_points.as_mut_ptr().offset(2));
-    let n_coeff: i32 = (*noise_model).combined_state[0].eqns.n;
-    let mut max_coeff: f64 = 1e-4f64;
-    let mut min_coeff: f64 = -1e-4f64;
-    let mut y_corr: [f64; 2] = [0 as f64, 0 as f64];
-    let mut avg_luma_strength: f64 = 0 as f64;
-    let mut c_1: i32 = 0;
-    while c_1 < 3 {
-        let eqns: *mut aom_equation_system_t = &raw mut (*((*noise_model).combined_state)
-            .as_mut_ptr()
-            .offset(c_1 as isize))
-        .eqns;
-        let mut i_1: i32 = 0;
-        while i_1 < n_coeff {
-            max_coeff = if max_coeff > *((*eqns).x).offset(i_1 as isize) {
-                max_coeff
-            } else {
-                *((*eqns).x).offset(i_1 as isize)
-            };
-            min_coeff = if min_coeff < *((*eqns).x).offset(i_1 as isize) {
-                min_coeff
-            } else {
-                *((*eqns).x).offset(i_1 as isize)
-            };
-            i_1 += 1;
-        }
-        let solver: *mut aom_noise_strength_solver_t = &raw mut (*((*noise_model).combined_state)
-            .as_mut_ptr()
-            .offset(c_1 as isize))
-        .strength_solver;
-        let mut average_strength: f64 = 0 as f64;
-        let mut total_weight: f64 = 0 as f64;
-        let mut i_2: i32 = 0;
-        while i_2 < (*solver).eqns.n {
-            let mut w: f64 = 0 as f64;
-            let mut j: i32 = 0;
-            while j < (*solver).eqns.n {
-                w += *((*solver).eqns.A).offset((i_2 * (*solver).eqns.n + j) as isize);
-                j += 1;
-            }
-            w = sqrt(w);
-            average_strength += *((*solver).eqns.x).offset(i_2 as isize) * w;
-            total_weight += w;
-            i_2 += 1;
-        }
-        if total_weight == 0 as f64 {
-            average_strength = 1 as f64;
-        } else {
-            average_strength /= total_weight;
-        }
-        if c_1 == 0 {
-            avg_luma_strength = average_strength;
-        } else {
-            y_corr[(c_1 - 1) as usize] = if average_strength > 1e-6f64 {
-                avg_luma_strength * *((*eqns).x).offset(n_coeff as isize) / average_strength
-            } else {
-                0 as f64
-            };
-            max_coeff = if max_coeff > y_corr[(c_1 - 1) as usize] {
-                max_coeff
-            } else {
-                y_corr[(c_1 - 1) as usize]
-            };
-            min_coeff = if min_coeff < y_corr[(c_1 - 1) as usize] {
-                min_coeff
-            } else {
-                y_corr[(c_1 - 1) as usize]
-            };
-        }
-        c_1 += 1;
-    }
-    (*film_grain).ar_coeff_shift = clamp(
-        7 - (if 1 as f64 + floor(log2(max_coeff)) > ceil(log2(-min_coeff)) {
-            1 as f64 + floor(log2(max_coeff))
-        } else {
-            ceil(log2(-min_coeff))
-        }) as i32,
-        6,
-        9,
-    );
-    let scale_ar_coeff: f64 = (1 << (*film_grain).ar_coeff_shift) as f64;
-    let ar_coeffs: [*mut i32; 3] = [
-        ((*film_grain).ar_coeffs_y).as_mut_ptr(),
-        ((*film_grain).ar_coeffs_cb).as_mut_ptr(),
-        ((*film_grain).ar_coeffs_cr).as_mut_ptr(),
-    ];
-    let mut c_2: i32 = 0;
-    while c_2 < 3 {
-        let eqns_0: *mut aom_equation_system_t = &raw mut (*((*noise_model).combined_state)
-            .as_mut_ptr()
-            .offset(c_2 as isize))
-        .eqns;
-        let mut i_3: i32 = 0;
-        while i_3 < n_coeff {
-            *(ar_coeffs[c_2 as usize]).offset(i_3 as isize) = clamp(
-                round(scale_ar_coeff * *((*eqns_0).x).offset(i_3 as isize)) as i32,
-                -128,
-                127,
-            );
-            i_3 += 1;
-        }
-        if c_2 > 0 {
-            *(ar_coeffs[c_2 as usize]).offset(n_coeff as isize) = clamp(
-                round(scale_ar_coeff * y_corr[(c_2 - 1) as usize]) as i32,
-                -128,
-                127,
-            );
-        }
-        c_2 += 1;
-    }
-    (*film_grain).cb_mult = 128;
-    (*film_grain).cb_luma_mult = 192;
-    (*film_grain).cb_offset = 256;
-    (*film_grain).cr_mult = 128;
-    (*film_grain).cr_luma_mult = 192;
-    (*film_grain).cr_offset = 256;
-    (*film_grain).chroma_scaling_from_luma = 0;
-    (*film_grain).grain_scale_shift = 0;
-    (*film_grain).overlap_flag = 1;
-    return 1;
+    };
+    let channels = [make_ref(0), make_ref(1), make_ref(2)];
+    core::compute_grain_parameters(params, &channels, &mut *film_grain)
 }
-unsafe extern "C-unwind" fn pointwise_multiply(a: *const f32, b: *mut f32, n: i32) {
-    let mut i: i32 = 0;
-    while i < n {
-        *b.offset(i as isize) *= *a.offset(i as isize);
-        i += 1;
-    }
-}
-unsafe extern "C-unwind" fn get_half_cos_window(block_size: i32) -> *mut f32 {
-    let window_function: *mut f32 = aom_malloc(
-        ((block_size * block_size) as usize).wrapping_mul(::core::mem::size_of::<f32>() as usize),
-    ) as *mut f32;
-    if window_function.is_null() {
-        return 0 as *mut f32;
-    }
-    let mut y: i32 = 0;
-    while y < block_size {
-        let cos_yd: f64 = cos((0.5f64 + y as f64) * PI / block_size as f64 - PI / 2 as f64) as f64;
-        let mut x: i32 = 0;
-        while x < block_size {
-            let cos_xd: f64 =
-                cos((0.5f64 + x as f64) * PI / block_size as f64 - PI / 2 as f64) as f64;
-            *window_function.offset((y * block_size + x) as isize) = (cos_yd * cos_xd) as f32;
-            x += 1;
-        }
-        y += 1;
-    }
-    return window_function;
-}
-unsafe extern "C-unwind" fn dither_and_quantize_lowbd(
-    result: *mut f32,
-    result_stride: i32,
-    denoised: *mut u8,
-    w: i32,
-    h: i32,
-    stride: i32,
-    chroma_sub_w: i32,
-    chroma_sub_h: i32,
-    block_size: i32,
-    block_normalization: f32,
-) {
-    let mut y: i32 = 0;
-    while y < h >> chroma_sub_h {
-        let mut x: i32 = 0;
-        while x < w >> chroma_sub_w {
-            let result_idx: i32 = (y + (block_size >> chroma_sub_h)) * result_stride
-                + x
-                + (block_size >> chroma_sub_w);
-            let new_val: u8 = (if (if *result.offset(result_idx as isize) * block_normalization
-                + 0.5f32
-                > 0 as f32
-            {
-                *result.offset(result_idx as isize) * block_normalization + 0.5f32
-            } else {
-                0 as f32
-            }) < block_normalization
-            {
-                if *result.offset(result_idx as isize) * block_normalization + 0.5f32 > 0 as f32 {
-                    *result.offset(result_idx as isize) * block_normalization + 0.5f32
-                } else {
-                    0 as f32
-                }
-            } else {
-                block_normalization
-            }) as u8;
-            let mut err: f32 =
-                -(new_val as f32 / block_normalization - *result.offset(result_idx as isize));
-            if fabsf(err) < 1e-6f32 {
-                err = 0.0f32;
-            }
-            *denoised.offset((y * stride + x) as isize) = new_val;
-            if (x + 1) < w >> chroma_sub_w {
-                *result.offset((result_idx + 1) as isize) += err * 7.0f32 / 16.0f32;
-            }
-            if (y + 1) < h >> chroma_sub_h {
-                if x > 0 {
-                    *result.offset((result_idx + result_stride - 1) as isize) +=
-                        err * 3.0f32 / 16.0f32;
-                }
-                *result.offset((result_idx + result_stride) as isize) += err * 5.0f32 / 16.0f32;
-                if (x + 1) < w >> chroma_sub_w {
-                    *result.offset((result_idx + result_stride + 1) as isize) +=
-                        err * 1.0f32 / 16.0f32;
-                }
-            }
-            x += 1;
-        }
-        y += 1;
-    }
-}
-unsafe extern "C-unwind" fn dither_and_quantize_highbd(
-    result: *mut f32,
-    result_stride: i32,
-    denoised: *mut u16,
-    w: i32,
-    h: i32,
-    stride: i32,
-    chroma_sub_w: i32,
-    chroma_sub_h: i32,
-    block_size: i32,
-    block_normalization: f32,
-) {
-    let mut y: i32 = 0;
-    while y < h >> chroma_sub_h {
-        let mut x: i32 = 0;
-        while x < w >> chroma_sub_w {
-            let result_idx: i32 = (y + (block_size >> chroma_sub_h)) * result_stride
-                + x
-                + (block_size >> chroma_sub_w);
-            let new_val: u16 = (if (if *result.offset(result_idx as isize) * block_normalization
-                + 0.5f32
-                > 0 as f32
-            {
-                *result.offset(result_idx as isize) * block_normalization + 0.5f32
-            } else {
-                0 as f32
-            }) < block_normalization
-            {
-                if *result.offset(result_idx as isize) * block_normalization + 0.5f32 > 0 as f32 {
-                    *result.offset(result_idx as isize) * block_normalization + 0.5f32
-                } else {
-                    0 as f32
-                }
-            } else {
-                block_normalization
-            }) as u16;
-            let mut err: f32 =
-                -(new_val as f32 / block_normalization - *result.offset(result_idx as isize));
-            if fabsf(err) < 1e-6f32 {
-                err = 0.0f32;
-            }
-            *denoised.offset((y * stride + x) as isize) = new_val;
-            if (x + 1) < w >> chroma_sub_w {
-                *result.offset((result_idx + 1) as isize) += err * 7.0f32 / 16.0f32;
-            }
-            if (y + 1) < h >> chroma_sub_h {
-                if x > 0 {
-                    *result.offset((result_idx + result_stride - 1) as isize) +=
-                        err * 3.0f32 / 16.0f32;
-                }
-                *result.offset((result_idx + result_stride) as isize) += err * 5.0f32 / 16.0f32;
-                if (x + 1) < w >> chroma_sub_w {
-                    *result.offset((result_idx + result_stride + 1) as isize) +=
-                        err * 1.0f32 / 16.0f32;
-                }
-            }
-            x += 1;
-        }
-        y += 1;
-    }
-}
+
+// SAFETY: caller guarantees `data`, `denoised`, `stride`, and `noise_psd` each
+// point to 3 entries, `chroma_sub` points to 2 entries, non-null planes in
+// `data` and `denoised` have dimensions `w >> sub_w` by `h >> sub_h` at their
+// respective strides (`u16` samples if `use_highbd != 0`, `u8` otherwise), and
+// `denoised` buffers do not alias `data`.
 pub unsafe extern "C-unwind" fn aom_wiener_denoise_2d(
     data: *const *const u8,
     denoised: *mut *mut u8,
@@ -2405,524 +2173,635 @@ pub unsafe extern "C-unwind" fn aom_wiener_denoise_2d(
     bit_depth: i32,
     use_highbd: i32,
 ) -> i32 {
-    let mut plane: *mut f32 = 0 as *mut f32;
-    let mut block: *mut f32 = 0 as *mut f32;
-    let mut window_full: *mut f32 = 0 as *mut f32;
-    let mut window_chroma: *mut f32 = 0 as *mut f32;
-    let mut block_d: *mut f64 = 0 as *mut f64;
-    let mut plane_d: *mut f64 = 0 as *mut f64;
-    let mut tx_full: *mut aom_noise_tx_t = 0 as *mut aom_noise_tx_t;
-    let mut tx_chroma: *mut aom_noise_tx_t = 0 as *mut aom_noise_tx_t;
-    let num_blocks_w: i32 = (w + block_size - 1) / block_size;
-    let num_blocks_h: i32 = (h + block_size - 1) / block_size;
-    let result_stride: i32 = (num_blocks_w + 2) * block_size;
-    let result_height: i32 = (num_blocks_h + 2) * block_size;
-    let mut result: *mut f32 = 0 as *mut f32;
-    let mut init_success: i32 = 1;
-    let mut block_finder_full: aom_flat_block_finder_t = aom_flat_block_finder_t {
-        AtA_inv: 0 as *mut f64,
-        A: 0 as *mut f64,
-        num_params: 0,
-        block_size: 0,
-        normalization: 0.,
-        use_highbd: 0,
-    };
-    let mut block_finder_chroma: aom_flat_block_finder_t = aom_flat_block_finder_t {
-        AtA_inv: 0 as *mut f64,
-        A: 0 as *mut f64,
-        num_params: 0,
-        block_size: 0,
-        normalization: 0.,
-        use_highbd: 0,
-    };
-    let kBlockNormalization: f32 = ((1 << bit_depth) - 1) as f32;
-    if *chroma_sub.offset(0) != *chroma_sub.offset(1) {
-        fprintf(
-            crate::platform::ferrisma_stderr(),
-            b"aom_wiener_denoise_2d doesn't handle different chroma subsampling\n\0" as *const u8
-                as *const core::ffi::c_char,
-        );
+    let sub_x = *chroma_sub.offset(0);
+    let sub_y = *chroma_sub.offset(1);
+    if sub_x != sub_y {
+        eprintln!("aom_wiener_denoise_2d doesn't handle different chroma subsampling");
         return 0;
     }
-    init_success &= aom_flat_block_finder_init(
+
+    let bs = block_size as usize;
+    let num_blocks_w = (w + block_size - 1) / block_size;
+    let num_blocks_h = (h + block_size - 1) / block_size;
+    let result_stride = ((num_blocks_w + 2) * block_size) as usize;
+    let result_height = ((num_blocks_h + 2) * block_size) as usize;
+    let k_block_normalization = ((1 << bit_depth) - 1) as f32;
+
+    let mut block_finder_full = ::core::mem::zeroed::<aom_flat_block_finder_t>();
+    let mut block_finder_chroma = ::core::mem::zeroed::<aom_flat_block_finder_t>();
+    let mut init_success = aom_flat_block_finder_init(
         &raw mut block_finder_full,
         block_size,
         bit_depth,
         use_highbd,
     );
-    result = aom_malloc(
-        (((num_blocks_h + 2) * block_size * result_stride) as usize)
-            .wrapping_mul(::core::mem::size_of::<f32>() as usize),
-    ) as *mut f32;
-    plane = aom_malloc(
-        ((block_size * block_size) as usize).wrapping_mul(::core::mem::size_of::<f32>() as usize),
-    ) as *mut f32;
-    block = aom_memalign(
-        32 as usize,
-        ((2 * block_size * block_size) as usize)
-            .wrapping_mul(::core::mem::size_of::<f32>() as usize),
-    ) as *mut f32;
-    block_d = aom_malloc(
-        ((block_size * block_size) as usize).wrapping_mul(::core::mem::size_of::<f64>() as usize),
-    ) as *mut f64;
-    plane_d = aom_malloc(
-        ((block_size * block_size) as usize).wrapping_mul(::core::mem::size_of::<f64>() as usize),
-    ) as *mut f64;
-    window_full = get_half_cos_window(block_size);
-    tx_full = aom_noise_tx_malloc(block_size);
-    if *chroma_sub.offset(0) != 0 {
+
+    let mut result = Vec::new();
+    let mut plane = Vec::new();
+    let mut block_d = Vec::new();
+    let mut plane_d = Vec::new();
+    let result_len = result_stride * result_height;
+    let bs_sq = bs * bs;
+    if crate::platform::faults::fails()
+        || result.try_reserve_exact(result_len).is_err()
+        || plane.try_reserve_exact(bs_sq).is_err()
+        || block_d.try_reserve_exact(bs_sq).is_err()
+        || plane_d.try_reserve_exact(bs_sq).is_err()
+    {
+        init_success = 0;
+    } else {
+        result.resize(result_len, 0.0f32);
+        plane.resize(bs_sq, 0.0f32);
+        block_d.resize(bs_sq, 0.0f64);
+        plane_d.resize(bs_sq, 0.0f64);
+    }
+
+    let block_ptr =
+        aom_memalign(32, (2 * bs_sq).wrapping_mul(::core::mem::size_of::<f32>())) as *mut f32;
+    let window_full = core::build_half_cos_window(bs);
+    let tx_full = aom_noise_tx_malloc(block_size);
+
+    let (window_chroma, tx_chroma) = if sub_x != 0 {
         init_success &= aom_flat_block_finder_init(
             &raw mut block_finder_chroma,
-            block_size >> *chroma_sub.offset(0),
+            block_size >> sub_x,
             bit_depth,
             use_highbd,
         );
-        window_chroma = get_half_cos_window(block_size >> *chroma_sub.offset(0));
-        tx_chroma = aom_noise_tx_malloc(block_size >> *chroma_sub.offset(0));
+        (
+            core::build_half_cos_window((block_size >> sub_x) as usize),
+            aom_noise_tx_malloc(block_size >> sub_x),
+        )
     } else {
-        window_chroma = window_full;
-        tx_chroma = tx_full;
+        (None, tx_full)
+    };
+
+    let have_windows = window_full.is_some() && (sub_x == 0 || window_chroma.is_some());
+    if block_ptr.is_null() || tx_full.is_null() || tx_chroma.is_null() || !have_windows {
+        init_success = 0;
     }
-    init_success &= (!tx_full.is_null()
-        && !tx_chroma.is_null()
-        && !plane.is_null()
-        && !plane_d.is_null()
-        && !block.is_null()
-        && !block_d.is_null()
-        && !window_full.is_null()
-        && !window_chroma.is_null()
-        && !result.is_null()) as i32;
-    let mut c: i32 = if init_success != 0 { 0 } else { 3 };
-    while c < 3 {
-        let window_function: *mut f32 = if c == 0 { window_full } else { window_chroma };
-        let mut block_finder: *mut aom_flat_block_finder_t = &raw mut block_finder_full;
-        let chroma_sub_h: i32 = if c > 0 { *chroma_sub.offset(1) } else { 0 };
-        let chroma_sub_w: i32 = if c > 0 { *chroma_sub.offset(0) } else { 0 };
-        let tx: *mut aom_noise_tx_t = if c > 0 && *chroma_sub.offset(0) > 0 {
-            tx_chroma
-        } else {
-            tx_full
-        };
-        if !((*data.offset(c as isize)).is_null() || (*denoised.offset(c as isize)).is_null()) {
-            if c > 0 && *chroma_sub.offset(0) != 0 {
-                block_finder = &raw mut block_finder_chroma;
+
+    if init_success != 0 {
+        ::core::ptr::write_bytes(block_ptr, 0, 2 * bs_sq);
+        let block_buf = ::core::slice::from_raw_parts_mut(block_ptr, 2 * bs_sq);
+        let win_full = window_full.as_deref().unwrap();
+        let win_chroma = window_chroma.as_deref().unwrap_or(win_full);
+
+        for c in 0..3usize {
+            let data_c = *data.add(c);
+            let denoised_c = *denoised.add(c);
+            if data_c.is_null() || denoised_c.is_null() {
+                continue;
             }
-            memset(
-                result as *mut core::ffi::c_void,
-                0,
-                (::core::mem::size_of::<f32>() as usize)
-                    .wrapping_mul(result_stride as usize)
-                    .wrapping_mul(result_height as usize),
+            let chroma_sub_w = if c > 0 { sub_x } else { 0 };
+            let chroma_sub_h = if c > 0 { sub_y } else { 0 };
+            let window_function = if c == 0 { win_full } else { win_chroma };
+            let tx = if c > 0 && sub_x > 0 {
+                tx_chroma
+            } else {
+                tx_full
+            };
+            let bf = if c > 0 && sub_x != 0 {
+                &block_finder_chroma
+            } else {
+                &block_finder_full
+            };
+            let bf_bs = bf.block_size as usize;
+            let bf_n = bf_bs * bf_bs;
+            let bf_a = ::core::slice::from_raw_parts(bf.A, core::K_LOW_POLY_PARAMS * bf_n);
+            let bf_ata_inv = ::core::slice::from_raw_parts(
+                bf.AtA_inv,
+                core::K_LOW_POLY_PARAMS * core::K_LOW_POLY_PARAMS,
             );
-            let mut offsy: i32 = 0;
-            while offsy < block_size >> chroma_sub_h {
-                let mut offsx: i32 = 0;
-                while offsx < block_size >> chroma_sub_w {
-                    let mut by: i32 = -1;
-                    while by < num_blocks_h {
-                        let mut bx: i32 = -1;
-                        while bx < num_blocks_w {
-                            let pixels_per_block: i32 =
-                                (block_size >> chroma_sub_w) * (block_size >> chroma_sub_h);
-                            aom_flat_block_finder_extract_block(
-                                block_finder,
-                                *data.offset(c as isize),
-                                w >> chroma_sub_w,
-                                h >> chroma_sub_h,
-                                *stride.offset(c as isize),
-                                bx * (block_size >> chroma_sub_w) + offsx,
-                                by * (block_size >> chroma_sub_h) + offsy,
-                                plane_d,
-                                block_d,
+
+            let stride_c = *stride.add(c);
+            let wc = w >> chroma_sub_w;
+            let hc = h >> chroma_sub_h;
+            let samples_c = plane_samples(data_c, wc, hc, stride_c, use_highbd);
+            let bs_w = block_size >> chroma_sub_w;
+            let bs_h = block_size >> chroma_sub_h;
+            let pixels_per_block = (bs_w * bs_h) as usize;
+
+            result.fill(0.0f32);
+            let mut offsy = 0i32;
+            while offsy < bs_h {
+                let mut offsx = 0i32;
+                while offsx < bs_w {
+                    for by in -1..num_blocks_h {
+                        for bx in -1..num_blocks_w {
+                            core::flat_block_finder_extract_block(
+                                bf_a,
+                                bf_ata_inv,
+                                bf.block_size,
+                                bf.normalization,
+                                samples_c,
+                                wc,
+                                hc,
+                                stride_c as usize,
+                                bx * bs_w + offsx,
+                                by * bs_h + offsy,
+                                &mut plane_d[..pixels_per_block],
+                                &mut block_d[..pixels_per_block],
                             );
-                            let mut j: i32 = 0;
-                            while j < pixels_per_block {
-                                *block.offset(j as isize) = *block_d.offset(j as isize) as f32;
-                                *plane.offset(j as isize) = *plane_d.offset(j as isize) as f32;
-                                j += 1;
+                            for j in 0..pixels_per_block {
+                                block_buf[j] = block_d[j] as f32;
+                                plane[j] = plane_d[j] as f32;
                             }
-                            pointwise_multiply(window_function, block, pixels_per_block);
-                            aom_noise_tx_forward(tx, block);
-                            aom_noise_tx_filter(tx, *noise_psd.offset(c as isize));
-                            aom_noise_tx_inverse(tx, block);
-                            pointwise_multiply(window_function, plane, pixels_per_block);
-                            let mut y: i32 = 0;
-                            while y < block_size >> chroma_sub_h {
-                                let y_result: i32 =
-                                    y + (by + 1) * (block_size >> chroma_sub_h) + offsy;
-                                let mut x: i32 = 0;
-                                while x < block_size >> chroma_sub_w {
-                                    let x_result: i32 =
-                                        x + (bx + 1) * (block_size >> chroma_sub_w) + offsx;
-                                    *result
-                                        .offset((y_result * result_stride + x_result) as isize) +=
-                                        (*block.offset(
-                                            (y * (block_size >> chroma_sub_w) + x) as isize,
-                                        ) + *plane.offset(
-                                            (y * (block_size >> chroma_sub_w) + x) as isize,
-                                        )) * *window_function.offset(
-                                            (y * (block_size >> chroma_sub_w) + x) as isize,
-                                        );
-                                    x += 1;
-                                }
-                                y += 1;
-                            }
-                            bx += 1;
+                            core::pointwise_multiply(
+                                &window_function[..pixels_per_block],
+                                &mut block_buf[..pixels_per_block],
+                            );
+                            aom_noise_tx_forward(tx, block_buf.as_ptr());
+                            aom_noise_tx_filter(tx, *noise_psd.add(c));
+                            aom_noise_tx_inverse(tx, block_buf.as_mut_ptr());
+                            core::pointwise_multiply(
+                                &window_function[..pixels_per_block],
+                                &mut plane[..pixels_per_block],
+                            );
+                            core::accumulate_wiener_block(
+                                &mut result,
+                                result_stride,
+                                &block_buf[..pixels_per_block],
+                                &plane[..pixels_per_block],
+                                &window_function[..pixels_per_block],
+                                bs_w as usize,
+                                bs_h as usize,
+                                by,
+                                bx,
+                                offsy,
+                                offsx,
+                            );
                         }
-                        by += 1;
                     }
-                    offsx += (block_size >> chroma_sub_w) / 2;
+                    offsx += bs_w / 2;
                 }
-                offsy += (block_size >> chroma_sub_h) / 2;
+                offsy += bs_h / 2;
             }
+
+            let out_len = if hc > 0 && wc > 0 {
+                (hc as usize - 1) * (stride_c as usize) + (wc as usize)
+            } else {
+                0
+            };
             if use_highbd != 0 {
-                dither_and_quantize_highbd(
-                    result,
+                let dst = ::core::slice::from_raw_parts_mut(
+                    denoised_c.cast::<MaybeUninit<u16>>(),
+                    out_len,
+                );
+                core::dither_and_quantize_highbd(
+                    &mut result,
                     result_stride,
-                    *denoised.offset(c as isize) as *mut u16,
+                    dst,
                     w,
                     h,
-                    *stride.offset(c as isize),
+                    stride_c as usize,
                     chroma_sub_w,
                     chroma_sub_h,
                     block_size,
-                    kBlockNormalization,
+                    k_block_normalization,
                 );
             } else {
-                dither_and_quantize_lowbd(
-                    result,
+                let dst = ::core::slice::from_raw_parts_mut(
+                    denoised_c.cast::<MaybeUninit<u8>>(),
+                    out_len,
+                );
+                core::dither_and_quantize_lowbd(
+                    &mut result,
                     result_stride,
-                    *denoised.offset(c as isize),
+                    dst,
                     w,
                     h,
-                    *stride.offset(c as isize),
+                    stride_c as usize,
                     chroma_sub_w,
                     chroma_sub_h,
                     block_size,
-                    kBlockNormalization,
+                    k_block_normalization,
                 );
             }
         }
-        c += 1;
     }
-    aom_free(result as *mut core::ffi::c_void);
-    aom_free(plane as *mut core::ffi::c_void);
-    aom_free(block as *mut core::ffi::c_void);
-    aom_free(plane_d as *mut core::ffi::c_void);
-    aom_free(block_d as *mut core::ffi::c_void);
-    aom_free(window_full as *mut core::ffi::c_void);
+
+    aom_free(block_ptr.cast());
     aom_noise_tx_free(tx_full);
     aom_flat_block_finder_free(&raw mut block_finder_full);
-    if *chroma_sub.offset(0) != 0 {
+    if sub_x != 0 {
         aom_flat_block_finder_free(&raw mut block_finder_chroma);
-        aom_free(window_chroma as *mut core::ffi::c_void);
         aom_noise_tx_free(tx_chroma);
     }
-    return init_success;
+    init_success
 }
+
+// SAFETY: returned `aom_denoise_and_model_t` (when non-null) owns its allocated
+// buffers and must be freed with `aom_denoise_and_model_free`.
 pub unsafe extern "C-unwind" fn aom_denoise_and_model_alloc(
     bit_depth: i32,
     block_size: i32,
     noise_level: f32,
 ) -> *mut aom_denoise_and_model_t {
-    let ctx: *mut aom_denoise_and_model_t =
-        aom_malloc(::core::mem::size_of::<aom_denoise_and_model_t>() as usize)
-            as *mut aom_denoise_and_model_t;
+    let ctx = aom_malloc(::core::mem::size_of::<aom_denoise_and_model_t>())
+        as *mut aom_denoise_and_model_t;
     if ctx.is_null() {
-        fprintf(
-            crate::platform::ferrisma_stderr(),
-            b"Unable to allocate denoise_and_model struct\n\0" as *const u8
-                as *const core::ffi::c_char,
-        );
-        return 0 as *mut aom_denoise_and_model_t;
+        eprintln!("Unable to allocate denoise_and_model struct");
+        return ::core::ptr::null_mut();
     }
-    memset(
-        ctx as *mut core::ffi::c_void,
-        0,
-        ::core::mem::size_of::<aom_denoise_and_model_t>() as usize,
-    );
+    ::core::ptr::write_bytes(ctx, 0, 1);
     (*ctx).block_size = block_size;
     (*ctx).noise_level = noise_level;
     (*ctx).bit_depth = bit_depth;
-    (*ctx).noise_psd[0] = aom_malloc(
-        (::core::mem::size_of::<f32>() as usize)
-            .wrapping_mul(block_size as usize)
-            .wrapping_mul(block_size as usize),
-    ) as *mut f32;
-    (*ctx).noise_psd[1] = aom_malloc(
-        (::core::mem::size_of::<f32>() as usize)
-            .wrapping_mul(block_size as usize)
-            .wrapping_mul(block_size as usize),
-    ) as *mut f32;
-    (*ctx).noise_psd[2] = aom_malloc(
-        (::core::mem::size_of::<f32>() as usize)
-            .wrapping_mul(block_size as usize)
-            .wrapping_mul(block_size as usize),
-    ) as *mut f32;
-    if ((*ctx).noise_psd[0]).is_null()
-        || ((*ctx).noise_psd[1]).is_null()
-        || ((*ctx).noise_psd[2]).is_null()
-    {
-        fprintf(
-            crate::platform::ferrisma_stderr(),
-            b"Unable to allocate noise PSD buffers\n\0" as *const u8 as *const core::ffi::c_char,
-        );
-        aom_denoise_and_model_free(ctx);
-        return 0 as *mut aom_denoise_and_model_t;
+    let psd_bytes = ::core::mem::size_of::<f32>()
+        .wrapping_mul(block_size as usize)
+        .wrapping_mul(block_size as usize);
+    for c in 0..3usize {
+        (*ctx).noise_psd[c] = aom_malloc(psd_bytes) as *mut f32;
     }
-    return ctx;
+    if (*ctx).noise_psd[0].is_null()
+        || (*ctx).noise_psd[1].is_null()
+        || (*ctx).noise_psd[2].is_null()
+    {
+        eprintln!("Unable to allocate noise PSD buffers");
+        aom_denoise_and_model_free(ctx);
+        return ::core::ptr::null_mut();
+    }
+    ctx
 }
+
+// SAFETY: caller guarantees `ctx` is either null or an exclusively owned
+// pointer returned by `aom_denoise_and_model_alloc`.
 pub unsafe extern "C-unwind" fn aom_denoise_and_model_free(ctx: *mut aom_denoise_and_model_t) {
-    aom_free((*ctx).flat_blocks as *mut core::ffi::c_void);
-    let mut i: i32 = 0;
-    while i < 3 {
-        aom_free((*ctx).denoised[i as usize] as *mut core::ffi::c_void);
-        aom_free((*ctx).noise_psd[i as usize] as *mut core::ffi::c_void);
-        i += 1;
+    if ctx.is_null() {
+        return;
+    }
+    aom_free((*ctx).flat_blocks.cast());
+    for i in 0..3usize {
+        aom_free((*ctx).denoised[i].cast());
+        aom_free((*ctx).noise_psd[i].cast());
     }
     aom_noise_model_free(&raw mut (*ctx).noise_model);
     aom_flat_block_finder_free(&raw mut (*ctx).flat_block_finder);
-    aom_free(ctx as *mut core::ffi::c_void);
+    aom_free(ctx.cast());
 }
-unsafe extern "C-unwind" fn denoise_and_model_realloc_if_necessary(
+
+// SAFETY: caller guarantees `ctx` was allocated by
+// `aom_denoise_and_model_alloc` and `sd` points to a valid `YV12_BUFFER_CONFIG`.
+unsafe fn denoise_and_model_realloc_if_necessary(
     ctx: *mut aom_denoise_and_model_t,
     sd: *const YV12_BUFFER_CONFIG,
 ) -> i32 {
-    if (*ctx).width == (*sd).c2rust_unnamed.c2rust_unnamed.y_width
-        && (*ctx).height == (*sd).c2rust_unnamed_0.c2rust_unnamed.y_height
-        && (*ctx).y_stride == (*sd).c2rust_unnamed_3.c2rust_unnamed.y_stride
-        && (*ctx).uv_stride == (*sd).c2rust_unnamed_3.c2rust_unnamed.uv_stride
+    let y_width = (*sd).c2rust_unnamed.c2rust_unnamed.y_width;
+    let y_height = (*sd).c2rust_unnamed_0.c2rust_unnamed.y_height;
+    let uv_height = (*sd).c2rust_unnamed_0.c2rust_unnamed.uv_height;
+    let y_stride = (*sd).c2rust_unnamed_3.c2rust_unnamed.y_stride;
+    let uv_stride = (*sd).c2rust_unnamed_3.c2rust_unnamed.uv_stride;
+    if (*ctx).width == y_width
+        && (*ctx).height == y_height
+        && (*ctx).y_stride == y_stride
+        && (*ctx).uv_stride == uv_stride
     {
         return 1;
     }
-    let use_highbd: i32 = ((*sd).flags & YV12_FLAG_HIGHBITDEPTH != 0) as i32;
-    let block_size: i32 = (*ctx).block_size;
-    (*ctx).width = (*sd).c2rust_unnamed.c2rust_unnamed.y_width;
-    (*ctx).height = (*sd).c2rust_unnamed_0.c2rust_unnamed.y_height;
-    (*ctx).y_stride = (*sd).c2rust_unnamed_3.c2rust_unnamed.y_stride;
-    (*ctx).uv_stride = (*sd).c2rust_unnamed_3.c2rust_unnamed.uv_stride;
-    let mut i: i32 = 0;
-    while i < 3 {
-        aom_free((*ctx).denoised[i as usize] as *mut core::ffi::c_void);
-        (*ctx).denoised[i as usize] = 0 as *mut u8;
-        i += 1;
+
+    let use_highbd = i32::from((*sd).flags & YV12_FLAG_HIGHBITDEPTH != 0);
+    let block_size = (*ctx).block_size;
+    (*ctx).width = y_width;
+    (*ctx).height = y_height;
+    (*ctx).y_stride = y_stride;
+    (*ctx).uv_stride = uv_stride;
+
+    for i in 0..3usize {
+        aom_free((*ctx).denoised[i].cast());
+        (*ctx).denoised[i] = ::core::ptr::null_mut();
     }
-    aom_free((*ctx).flat_blocks as *mut core::ffi::c_void);
-    (*ctx).flat_blocks = 0 as *mut u8;
-    (*ctx).denoised[0] = aom_malloc(
-        ((*sd).c2rust_unnamed_3.c2rust_unnamed.y_stride
-            * (*sd).c2rust_unnamed_0.c2rust_unnamed.y_height
-            << use_highbd) as usize,
-    ) as *mut u8;
-    (*ctx).denoised[1] = aom_malloc(
-        ((*sd).c2rust_unnamed_3.c2rust_unnamed.uv_stride
-            * (*sd).c2rust_unnamed_0.c2rust_unnamed.uv_height
-            << use_highbd) as usize,
-    ) as *mut u8;
-    (*ctx).denoised[2] = aom_malloc(
-        ((*sd).c2rust_unnamed_3.c2rust_unnamed.uv_stride
-            * (*sd).c2rust_unnamed_0.c2rust_unnamed.uv_height
-            << use_highbd) as usize,
-    ) as *mut u8;
-    if ((*ctx).denoised[0]).is_null()
-        || ((*ctx).denoised[1]).is_null()
-        || ((*ctx).denoised[2]).is_null()
+    aom_free((*ctx).flat_blocks.cast());
+    (*ctx).flat_blocks = ::core::ptr::null_mut();
+
+    (*ctx).denoised[0] = aom_malloc(((y_stride * y_height) << use_highbd) as usize) as *mut u8;
+    (*ctx).denoised[1] = aom_malloc(((uv_stride * uv_height) << use_highbd) as usize) as *mut u8;
+    (*ctx).denoised[2] = aom_malloc(((uv_stride * uv_height) << use_highbd) as usize) as *mut u8;
+    if (*ctx).denoised[0].is_null() || (*ctx).denoised[1].is_null() || (*ctx).denoised[2].is_null()
     {
-        fprintf(
-            crate::platform::ferrisma_stderr(),
-            b"Unable to allocate denoise buffers\n\0" as *const u8 as *const core::ffi::c_char,
-        );
+        eprintln!("Unable to allocate denoise buffers");
         return 0;
     }
-    (*ctx).num_blocks_w =
-        ((*sd).c2rust_unnamed.c2rust_unnamed.y_width + (*ctx).block_size - 1) / (*ctx).block_size;
-    (*ctx).num_blocks_h = ((*sd).c2rust_unnamed_0.c2rust_unnamed.y_height + (*ctx).block_size - 1)
-        / (*ctx).block_size;
+    (*ctx).num_blocks_w = (y_width + block_size - 1) / block_size;
+    (*ctx).num_blocks_h = (y_height + block_size - 1) / block_size;
     (*ctx).flat_blocks =
         aom_malloc(((*ctx).num_blocks_w * (*ctx).num_blocks_h) as usize) as *mut u8;
-    if ((*ctx).flat_blocks).is_null() {
-        fprintf(
-            crate::platform::ferrisma_stderr(),
-            b"Unable to allocate flat_blocks buffer\n\0" as *const u8 as *const core::ffi::c_char,
-        );
+    if (*ctx).flat_blocks.is_null() {
+        eprintln!("Unable to allocate flat_blocks buffer");
         return 0;
     }
+
     aom_flat_block_finder_free(&raw mut (*ctx).flat_block_finder);
     if aom_flat_block_finder_init(
         &raw mut (*ctx).flat_block_finder,
-        (*ctx).block_size,
+        block_size,
         (*ctx).bit_depth,
         use_highbd,
     ) == 0
     {
-        fprintf(
-            crate::platform::ferrisma_stderr(),
-            b"Unable to init flat block finder\n\0" as *const u8 as *const core::ffi::c_char,
-        );
+        eprintln!("Unable to init flat block finder");
         return 0;
     }
-    let params: aom_noise_model_params_t = {
-        let init = aom_noise_model_params_t {
-            shape: AOM_NOISE_SHAPE_SQUARE as i32 as aom_noise_shape,
-            lag: 3,
-            bit_depth: (*ctx).bit_depth,
-            use_highbd: use_highbd,
-        };
-        init
+
+    let params = aom_noise_model_params_t {
+        shape: AOM_NOISE_SHAPE_SQUARE as aom_noise_shape,
+        lag: 3,
+        bit_depth: (*ctx).bit_depth,
+        use_highbd,
     };
     aom_noise_model_free(&raw mut (*ctx).noise_model);
     if aom_noise_model_init(&raw mut (*ctx).noise_model, params) == 0 {
-        fprintf(
-            crate::platform::ferrisma_stderr(),
-            b"Unable to init noise model\n\0" as *const u8 as *const core::ffi::c_char,
-        );
+        eprintln!("Unable to init noise model");
         return 0;
     }
-    let y_noise_level: f32 =
-        aom_noise_psd_get_default_value((*ctx).block_size, (*ctx).noise_level) as f32;
-    let uv_noise_level: f32 = aom_noise_psd_get_default_value(
-        (*ctx).block_size >> (*sd).subsampling_x,
-        (*ctx).noise_level,
-    ) as f32;
-    let mut i_0: i32 = 0;
-    while i_0 < block_size * block_size {
-        *((*ctx).noise_psd[0]).offset(i_0 as isize) = y_noise_level;
-        let fresh2 = &raw mut *((*ctx).noise_psd[2]).offset(i_0 as isize);
-        *fresh2 = uv_noise_level;
-        *((*ctx).noise_psd[1]).offset(i_0 as isize) = *fresh2;
-        i_0 += 1;
-    }
-    return 1;
+
+    let y_noise_level = aom_noise_psd_get_default_value(block_size, (*ctx).noise_level);
+    let uv_noise_level =
+        aom_noise_psd_get_default_value(block_size >> (*sd).subsampling_x, (*ctx).noise_level);
+    let n = (block_size * block_size) as usize;
+    let psd0 = ::core::slice::from_raw_parts_mut((*ctx).noise_psd[0].cast::<MaybeUninit<f32>>(), n);
+    let psd1 = ::core::slice::from_raw_parts_mut((*ctx).noise_psd[1].cast::<MaybeUninit<f32>>(), n);
+    let psd2 = ::core::slice::from_raw_parts_mut((*ctx).noise_psd[2].cast::<MaybeUninit<f32>>(), n);
+    psd0.fill(MaybeUninit::new(y_noise_level));
+    psd1.fill(MaybeUninit::new(uv_noise_level));
+    psd2.fill(MaybeUninit::new(uv_noise_level));
+    1
 }
+
+// SAFETY: caller guarantees `ctx` was allocated by
+// `aom_denoise_and_model_alloc`, `sd` points to a valid `YV12_BUFFER_CONFIG`
+// (writable when `apply_denoise != 0`), and `film_grain` is valid for writes
+// with an initialized `random_seed` field.
 pub unsafe extern "C-unwind" fn aom_denoise_and_model_run(
     ctx: *mut aom_denoise_and_model_t,
     sd: *const YV12_BUFFER_CONFIG,
     film_grain: *mut aom_film_grain_t,
     apply_denoise: i32,
 ) -> i32 {
-    let block_size: i32 = (*ctx).block_size;
-    let use_highbd: i32 = ((*sd).flags & YV12_FLAG_HIGHBITDEPTH != 0) as i32;
+    let block_size = (*ctx).block_size;
+    let use_highbd = i32::from((*sd).flags & YV12_FLAG_HIGHBITDEPTH != 0);
+    let decode_plane = |ptr: *mut u8| -> *mut u8 {
+        if use_highbd != 0 {
+            ::core::ptr::with_exposed_provenance_mut::<u16>(ptr.addr() << 1).cast::<u8>()
+        } else {
+            ptr
+        }
+    };
     let raw_data: [*mut u8; 3] = [
-        if use_highbd != 0 {
-            (((*sd).c2rust_unnamed_4.c2rust_unnamed.y_buffer as usize) << 1) as *mut u16 as *mut u8
-        } else {
-            (*sd).c2rust_unnamed_4.c2rust_unnamed.y_buffer
-        },
-        if use_highbd != 0 {
-            (((*sd).c2rust_unnamed_4.c2rust_unnamed.u_buffer as usize) << 1) as *mut u16 as *mut u8
-        } else {
-            (*sd).c2rust_unnamed_4.c2rust_unnamed.u_buffer
-        },
-        if use_highbd != 0 {
-            (((*sd).c2rust_unnamed_4.c2rust_unnamed.v_buffer as usize) << 1) as *mut u16 as *mut u8
-        } else {
-            (*sd).c2rust_unnamed_4.c2rust_unnamed.v_buffer
-        },
+        decode_plane((*sd).c2rust_unnamed_4.c2rust_unnamed.y_buffer),
+        decode_plane((*sd).c2rust_unnamed_4.c2rust_unnamed.u_buffer),
+        decode_plane((*sd).c2rust_unnamed_4.c2rust_unnamed.v_buffer),
     ];
-    let data: [*const u8; 3] = [
-        raw_data[0] as *const u8,
-        raw_data[1] as *const u8,
-        raw_data[2] as *const u8,
-    ];
-    let mut strides: [i32; 3] = [
+    let data: [*const u8; 3] = [raw_data[0], raw_data[1], raw_data[2]];
+    let y_width = (*sd).c2rust_unnamed.c2rust_unnamed.y_width;
+    let y_height = (*sd).c2rust_unnamed_0.c2rust_unnamed.y_height;
+    let uv_height = (*sd).c2rust_unnamed_0.c2rust_unnamed.uv_height;
+    let mut strides = [
         (*sd).c2rust_unnamed_3.c2rust_unnamed.y_stride,
         (*sd).c2rust_unnamed_3.c2rust_unnamed.uv_stride,
         (*sd).c2rust_unnamed_3.c2rust_unnamed.uv_stride,
     ];
-    let mut chroma_sub_log2: [i32; 2] = [(*sd).subsampling_x, (*sd).subsampling_y];
+    let mut chroma_sub_log2 = [(*sd).subsampling_x, (*sd).subsampling_y];
+
     if denoise_and_model_realloc_if_necessary(ctx, sd) == 0 {
-        fprintf(
-            crate::platform::ferrisma_stderr(),
-            b"Unable to realloc buffers\n\0" as *const u8 as *const core::ffi::c_char,
-        );
+        eprintln!("Unable to realloc buffers");
         return 0;
     }
+
     aom_flat_block_finder_run(
-        &raw mut (*ctx).flat_block_finder,
+        &raw const (*ctx).flat_block_finder,
         data[0],
-        (*sd).c2rust_unnamed.c2rust_unnamed.y_width,
-        (*sd).c2rust_unnamed_0.c2rust_unnamed.y_height,
+        y_width,
+        y_height,
         strides[0],
         (*ctx).flat_blocks,
     );
+
     if aom_wiener_denoise_2d(
         data.as_ptr(),
-        ((*ctx).denoised).as_mut_ptr(),
-        (*sd).c2rust_unnamed.c2rust_unnamed.y_width,
-        (*sd).c2rust_unnamed_0.c2rust_unnamed.y_height,
+        (&raw mut (*ctx).denoised).cast::<*mut u8>(),
+        y_width,
+        y_height,
         strides.as_mut_ptr(),
         chroma_sub_log2.as_mut_ptr(),
-        ((*ctx).noise_psd).as_mut_ptr(),
+        (&raw mut (*ctx).noise_psd).cast::<*mut f32>(),
         block_size,
         (*ctx).bit_depth,
         use_highbd,
     ) == 0
     {
-        fprintf(
-            crate::platform::ferrisma_stderr(),
-            b"Unable to denoise image\n\0" as *const u8 as *const core::ffi::c_char,
-        );
+        eprintln!("Unable to denoise image");
         return 0;
     }
-    let status: aom_noise_status_t = aom_noise_model_update(
+
+    let status = aom_noise_model_update(
         &raw mut (*ctx).noise_model,
         data.as_ptr(),
-        ((*ctx).denoised).as_mut_ptr() as *const *const u8,
-        (*sd).c2rust_unnamed.c2rust_unnamed.y_width,
-        (*sd).c2rust_unnamed_0.c2rust_unnamed.y_height,
+        (&raw const (*ctx).denoised).cast::<*const u8>(),
+        y_width,
+        y_height,
         strides.as_mut_ptr(),
         chroma_sub_log2.as_mut_ptr(),
         (*ctx).flat_blocks,
         block_size,
-    ) as aom_noise_status_t;
-    let mut have_noise_estimate: i32 = 0;
-    if status as i32 == AOM_NOISE_STATUS_OK as i32 {
-        have_noise_estimate = 1;
-    } else if status as i32 == AOM_NOISE_STATUS_DIFFERENT_NOISE_TYPE as i32 {
+    );
+
+    let have_noise_estimate = if status as u32 == AOM_NOISE_STATUS_OK {
+        true
+    } else if status as u32 == AOM_NOISE_STATUS_DIFFERENT_NOISE_TYPE {
         aom_noise_model_save_latest(&raw mut (*ctx).noise_model);
-        have_noise_estimate = 1;
+        true
     } else {
-        have_noise_estimate = ((*ctx).noise_model.combined_state[0]
+        (*ctx).noise_model.combined_state[0]
             .strength_solver
             .num_equations
-            > 0) as i32;
-    }
+            > 0
+    };
+
     (*film_grain).apply_grain = 0;
-    if have_noise_estimate != 0 {
+    if have_noise_estimate {
         if aom_noise_model_get_grain_parameters(&raw mut (*ctx).noise_model, film_grain) == 0 {
-            fprintf(
-                crate::platform::ferrisma_stderr(),
-                b"Unable to get grain parameters.\n\0" as *const u8 as *const core::ffi::c_char,
-            );
+            eprintln!("Unable to get grain parameters.");
             return 0;
         }
         if (*film_grain).random_seed == 0 {
-            (*film_grain).random_seed = 7391 as u16;
+            (*film_grain).random_seed = 7391;
         }
         if apply_denoise != 0 {
-            memcpy(
-                raw_data[0] as *mut core::ffi::c_void,
-                (*ctx).denoised[0] as *const core::ffi::c_void,
-                (strides[0] * (*sd).c2rust_unnamed_0.c2rust_unnamed.y_height << use_highbd)
-                    as usize,
+            ::core::ptr::copy_nonoverlapping(
+                (*ctx).denoised[0],
+                raw_data[0],
+                ((strides[0] * y_height) << use_highbd) as usize,
             );
             if (*sd).monochrome == 0 {
-                memcpy(
-                    raw_data[1] as *mut core::ffi::c_void,
-                    (*ctx).denoised[1] as *const core::ffi::c_void,
-                    (strides[1] * (*sd).c2rust_unnamed_0.c2rust_unnamed.uv_height << use_highbd)
-                        as usize,
+                ::core::ptr::copy_nonoverlapping(
+                    (*ctx).denoised[1],
+                    raw_data[1],
+                    ((strides[1] * uv_height) << use_highbd) as usize,
                 );
-                memcpy(
-                    raw_data[2] as *mut core::ffi::c_void,
-                    (*ctx).denoised[2] as *const core::ffi::c_void,
-                    (strides[2] * (*sd).c2rust_unnamed_0.c2rust_unnamed.uv_height << use_highbd)
-                        as usize,
+                ::core::ptr::copy_nonoverlapping(
+                    (*ctx).denoised[2],
+                    raw_data[2],
+                    ((strides[2] * uv_height) << use_highbd) as usize,
                 );
             }
         }
     }
-    return 1;
+    1
 }
 
-use crate::platform::fabsf;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strength_solver_fit_and_lut_eval_miri_clean() {
+        let mut solver = MaybeUninit::<aom_noise_strength_solver_t>::uninit();
+        let mut lut = MaybeUninit::<aom_noise_strength_lut_t>::uninit();
+        // SAFETY: tests uninit-to-init lifecycle, solving, piecewise fit, eval, and free.
+        unsafe {
+            assert_eq!(
+                aom_noise_strength_solver_init(solver.as_mut_ptr(), 10, 8),
+                1
+            );
+            let s = solver.as_mut_ptr();
+            for i in 0..20 {
+                let mean = (i as f64) * 12.0 + 5.0;
+                let std = 1.5 + 0.01 * mean;
+                aom_noise_strength_solver_add_measurement(s, mean, std);
+            }
+            assert_eq!(aom_noise_strength_solver_solve(s), 1);
+            assert_eq!(
+                aom_noise_strength_solver_fit_piecewise(s, 6, lut.as_mut_ptr()),
+                1
+            );
+            let l = lut.as_mut_ptr();
+            assert!((*l).num_points >= 2 && (*l).num_points <= 6);
+            let v_mid = aom_noise_strength_lut_eval(l, 128.0);
+            assert!(v_mid > 1.0 && v_mid < 5.0, "unexpected lut eval {v_mid}");
+            aom_noise_strength_lut_free(l);
+            aom_noise_strength_solver_free(s);
+        }
+    }
+
+    #[test]
+    fn flat_block_finder_and_noise_model_update_miri_clean() {
+        const W: i32 = 32;
+        const H: i32 = 32;
+        const BS: i32 = 16;
+        let mut noisy_y = vec![0u8; (W * H) as usize];
+        let mut clean_y = vec![128u8; (W * H) as usize];
+        let mut noisy_u = vec![128u8; ((W / 2) * (H / 2)) as usize];
+        let clean_u = vec![128u8; ((W / 2) * (H / 2)) as usize];
+        let mut noisy_v = vec![128u8; ((W / 2) * (H / 2)) as usize];
+        let clean_v = vec![128u8; ((W / 2) * (H / 2)) as usize];
+        // Deterministic pseudo-random low-amplitude noise on flat background.
+        let mut state = 12345u32;
+        let mut next_noise = || -> i32 {
+            state = state.wrapping_mul(1103515245).wrapping_add(12345);
+            ((state >> 16) % 11) as i32 - 5
+        };
+        for i in 0..noisy_y.len() {
+            clean_y[i] = 128;
+            noisy_y[i] = (128 + next_noise()) as u8;
+        }
+        for i in 0..noisy_u.len() {
+            noisy_u[i] = (128 + next_noise() / 2) as u8;
+            noisy_v[i] = (128 + next_noise() / 2) as u8;
+        }
+
+        let mut finder = MaybeUninit::<aom_flat_block_finder_t>::uninit();
+        let mut model = MaybeUninit::<aom_noise_model_t>::uninit();
+        let mut flat_blocks = vec![MaybeUninit::<u8>::uninit(); 4];
+        // SAFETY: valid buffers; tests flat-block detection, model update, and grain parameter extraction.
+        unsafe {
+            assert_eq!(aom_flat_block_finder_init(finder.as_mut_ptr(), BS, 8, 0), 1);
+            let nflat = aom_flat_block_finder_run(
+                finder.as_ptr(),
+                noisy_y.as_ptr(),
+                W,
+                H,
+                W,
+                flat_blocks.as_mut_ptr().cast::<u8>(),
+            );
+            assert!(nflat >= 2, "expected at least 2 flat blocks, got {nflat}");
+
+            let params = aom_noise_model_params_t {
+                shape: AOM_NOISE_SHAPE_SQUARE as aom_noise_shape,
+                lag: 1,
+                bit_depth: 8,
+                use_highbd: 0,
+            };
+            assert_eq!(aom_noise_model_init(model.as_mut_ptr(), params), 1);
+            let data = [noisy_y.as_ptr(), noisy_u.as_ptr(), noisy_v.as_ptr()];
+            let denoised = [clean_y.as_ptr(), clean_u.as_ptr(), clean_v.as_ptr()];
+            let mut strides = [W, W / 2, W / 2];
+            let mut sub = [1, 1];
+            let status = aom_noise_model_update(
+                model.as_mut_ptr(),
+                data.as_ptr(),
+                denoised.as_ptr(),
+                W,
+                H,
+                strides.as_mut_ptr(),
+                sub.as_mut_ptr(),
+                flat_blocks.as_ptr().cast::<u8>(),
+                BS,
+            );
+            assert_eq!(status as u32, AOM_NOISE_STATUS_OK);
+
+            let mut grain = MaybeUninit::<aom_film_grain_t>::zeroed().assume_init();
+            grain.random_seed = 77;
+            assert_eq!(
+                aom_noise_model_get_grain_parameters(model.as_mut_ptr(), &raw mut grain),
+                1
+            );
+            assert_eq!(grain.apply_grain, 1);
+            assert_eq!(grain.random_seed, 77);
+            assert!(grain.num_y_points >= 2);
+
+            aom_noise_model_free(model.as_mut_ptr());
+            aom_flat_block_finder_free(finder.as_mut_ptr());
+        }
+    }
+
+    #[cfg(all(feature = "encode", not(miri)))]
+    #[test]
+    fn denoise_and_film_grain_encode_end_to_end() {
+        use crate::{EncodeConfig, EncodeFlags, Encoder, Frame, Packet, PixelFormat, Usage};
+
+        const W: usize = 64;
+        const H: usize = 64;
+        let mut cfg = EncodeConfig::default_for(Usage::AllIntra).unwrap();
+        cfg.set_size(W as u32, H as u32).set_threads(1).set_limit(1);
+        let mut enc = Encoder::open(&cfg).unwrap();
+        enc.set_option("cpu-used", "6").unwrap();
+        enc.set_option("denoise-noise-level", "8").unwrap();
+
+        let mut y_plane = vec![128u8; W * H];
+        let mut state = 98765u32;
+        for px in &mut y_plane {
+            state = state.wrapping_mul(1103515245).wrapping_add(12345);
+            let n = ((state >> 16) % 13) as i32 - 6;
+            *px = (128 + n) as u8;
+        }
+        let u_plane = vec![128u8; (W / 2) * (H / 2)];
+        let v_plane = vec![128u8; (W / 2) * (H / 2)];
+        let frame = Frame::from_u8(
+            W as u32,
+            H as u32,
+            PixelFormat::I420,
+            [&y_plane, &u_plane, &v_plane],
+            [W, W / 2, W / 2],
+        )
+        .unwrap();
+        let mut pkts = enc.encode(&frame, 0, 1, EncodeFlags::NONE).unwrap();
+        let mut got_frame = false;
+        while let Some(pkt) = pkts.next_packet() {
+            if matches!(pkt, Packet::Frame(_)) {
+                got_frame = true;
+            }
+        }
+        assert!(got_frame);
+    }
+}

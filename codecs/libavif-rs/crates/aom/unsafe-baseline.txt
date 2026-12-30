@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 60127 225664
+lines 63549 211835
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -35,29 +35,29 @@ module libaom/aom_dsp/blk_sse_sum.rs 1 0
 module libaom/aom_dsp/entcode.rs 0 0 forbid
 module libaom/aom_dsp/entdec.rs 0 0 forbid
 module libaom/aom_dsp/entenc.rs 0 0 forbid
-module libaom/aom_dsp/fft.rs 25 25
-module libaom/aom_dsp/flow_estimation/corner_detect.rs 6 6
-module libaom/aom_dsp/flow_estimation/corner_match.rs 4 4
-module libaom/aom_dsp/flow_estimation/disflow.rs 17 17
-module libaom/aom_dsp/flow_estimation/flow_estimation.rs 1 1
-module libaom/aom_dsp/flow_estimation/ransac.rs 12 12
+module libaom/aom_dsp/fft.rs 20 0
+module libaom/aom_dsp/flow_estimation/corner_detect.rs 5 0
+module libaom/aom_dsp/flow_estimation/corner_match.rs 3 0
+module libaom/aom_dsp/flow_estimation/disflow.rs 2 0
+module libaom/aom_dsp/flow_estimation/flow_estimation.rs 1 0
+module libaom/aom_dsp/flow_estimation/ransac.rs 1 0
 module libaom/aom_dsp/fwd_txfm.rs 2 0
-module libaom/aom_dsp/grain_table.rs 7 7
+module libaom/aom_dsp/grain_table.rs 5 0
 module libaom/aom_dsp/intrapred.rs 390 0
 module libaom/aom_dsp/loopfilter.rs 42 0
 module libaom/aom_dsp/mathutils.rs 0 0 forbid
-module libaom/aom_dsp/noise_model.rs 54 54
-module libaom/aom_dsp/noise_util.rs 8 8
+module libaom/aom_dsp/noise_model.rs 29 0
+module libaom/aom_dsp/noise_util.rs 8 0
 module libaom/aom_dsp/odintrin.rs 0 0 forbid
 module libaom/aom_dsp/prob.rs 1 0
 module libaom/aom_dsp/psnr.rs 26 0
-module libaom/aom_dsp/pyramid.rs 8 8
+module libaom/aom_dsp/pyramid.rs 6 0
 module libaom/aom_dsp/quantize.rs 16 0
 module libaom/aom_dsp/recenter.rs 0 0 forbid
 module libaom/aom_dsp/sad.rs 12 0
 module libaom/aom_dsp/sad_av1.rs 4 0
 module libaom/aom_dsp/sse.rs 2 0
-module libaom/aom_dsp/ssim.rs 6 6
+module libaom/aom_dsp/ssim.rs 4 0
 module libaom/aom_dsp/subtract.rs 2 0
 module libaom/aom_dsp/sum_squares.rs 5 0
 module libaom/aom_dsp/variance.rs 136 0
@@ -194,9 +194,9 @@ module libaom/av1/encoder/var_based_part.rs 4 0
 module libaom/av1/encoder/wedge_utils.rs 3 0
 module libaom/common/args_helper.rs 0 0 forbid
 module libaom/generated/config/aom_config.rs 0 0 forbid
-module libaom/third_party/fastfeat/fast.rs 1 1
-module libaom/third_party/fastfeat/fast_9.rs 4 4
-module libaom/third_party/fastfeat/nonmax.rs 1 1
+module libaom/third_party/fastfeat/fast.rs 0 0 forbid
+module libaom/third_party/fastfeat/fast_9.rs 0 0 forbid
+module libaom/third_party/fastfeat/nonmax.rs 0 0 forbid
 module libaom/third_party/vector/vector.rs 10 0
 module libaom/types.rs 0 0 forbid
 module platform.rs 5 0

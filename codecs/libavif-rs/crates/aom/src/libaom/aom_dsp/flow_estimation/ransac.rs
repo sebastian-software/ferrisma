@@ -12,520 +12,366 @@
 // Ported from upstream/aom/aom_dsp/flow_estimation/ransac.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::aom_dsp::flow_estimation::flow_estimation::kIdentityParams;
-use crate::aom_dsp::mathutils::linsolve;
-use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc};
-use crate::av1::encoder::random::lcg_next;
-use crate::platform::c_assert;
-use crate::platform::libm::{qsort, rint};
-use crate::types::*;
-use libc::{memcpy, memset};
+use ::core::mem::MaybeUninit;
 
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct RansacModelInfo {
-    pub find_transformation: FindTransformationFunc,
-    pub score_model: ScoreModelFunc,
-    pub minpts: i32,
-}
-pub type ScoreModelFunc = Option<
-    unsafe extern "C-unwind" fn(*const f64, *const Correspondence, i32, *mut RANSAC_MOTION) -> (),
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct RANSAC_MOTION {
-    pub num_inliers: i32,
-    pub sse: f64,
-    pub inlier_indices: *mut i32,
-}
-pub type FindTransformationFunc =
-    Option<unsafe extern "C-unwind" fn(*const Correspondence, *const i32, i32, *mut f64) -> bool>;
-#[inline]
-unsafe extern "C-unwind" fn least_squares_init(mat: *mut f64, y: *mut f64, n: i32) {
-    memset(
-        mat as *mut core::ffi::c_void,
-        0,
-        ((n * n) as usize).wrapping_mul(::core::mem::size_of::<f64>() as usize),
-    );
-    memset(
-        y as *mut core::ffi::c_void,
-        0,
-        (n as usize).wrapping_mul(::core::mem::size_of::<f64>() as usize),
-    );
-}
-#[inline]
-unsafe extern "C-unwind" fn least_squares_accumulate(
-    mat: *mut f64,
-    y: *mut f64,
-    a: *const f64,
-    b: f64,
-    n: i32,
-) {
-    let mut i: i32 = 0;
-    while i < n {
-        let mut j: i32 = 0;
-        while j < n {
-            *mat.offset((i * n + j) as isize) += *a.offset(i as isize) * *a.offset(j as isize);
-            j += 1;
-        }
-        i += 1;
-    }
-    let mut i_0: i32 = 0;
-    while i_0 < n {
-        *y.offset(i_0 as isize) += *a.offset(i_0 as isize) * b;
-        i_0 += 1;
-    }
-}
-#[inline]
-unsafe extern "C-unwind" fn least_squares_solve(
-    mat: *mut f64,
-    y: *mut f64,
-    x: *mut f64,
-    n: i32,
-) -> i32 {
-    if n <= 0 {
-        return 1;
-    }
-    let nu = n as usize;
-    return linsolve(
-        nu,
-        core::slice::from_raw_parts_mut(mat, nu * nu),
-        nu,
-        core::slice::from_raw_parts_mut(y, nu),
-        core::slice::from_raw_parts_mut(x, nu),
-    );
-}
-#[inline]
-unsafe extern "C-unwind" fn lcg_randint(state: *mut u32, n: u32) -> u32 {
-    let v: u64 = (lcg_next(state) as u64).wrapping_mul(n as u64) >> 32;
-    return v as u32;
-}
-#[inline]
-unsafe extern "C-unwind" fn lcg_pick(n: i32, k: i32, out: *mut i32, seed: *mut u32) {
-    c_assert!(
-        0 <= k && k <= n,
-        c"0 <= k && k <= n",
-        c"upstream/aom/av1/encoder/random.h",
-        60,
-        c"lcg_pick"
-    );
-    let mut i: i32 = 0;
-    while i < k {
-        let mut v: i32 = 0;
-        '_resample: loop {
-            v = lcg_randint(seed as *mut u32, n as u32) as i32;
-            let mut j: i32 = 0;
-            loop {
-                if !(j < i) {
-                    break '_resample;
-                }
-                if v == *out.offset(j as isize) {
-                    break;
-                }
-                j += 1;
-            }
-        }
-        *out.offset(i as isize) = v;
-        i += 1;
-    }
-}
+use crate::aom_dsp::flow_estimation::flow_estimation::kIdentityParams;
+use crate::platform::c_assert;
+use crate::types::*;
+
 pub const MINPTS_MULTIPLIER: i32 = 5;
 pub const INLIER_THRESHOLD: f64 = 1.25f64;
 pub const INLIER_THRESHOLD_SQUARED: f64 = INLIER_THRESHOLD * INLIER_THRESHOLD;
 pub const NUM_TRIALS: i32 = 20;
 pub const NUM_REFINES: i32 = 5;
-unsafe extern "C-unwind" fn score_affine(
-    mat: *const f64,
-    points: *const Correspondence,
-    num_points: i32,
-    model: *mut RANSAC_MOTION,
-) {
-    (*model).num_inliers = 0;
-    (*model).sse = 0.0f64;
-    let mut i: i32 = 0;
-    while i < num_points {
-        let x1: f64 = (*points.offset(i as isize)).x;
-        let y1: f64 = (*points.offset(i as isize)).y;
-        let x2: f64 = (*points.offset(i as isize)).rx;
-        let y2: f64 = (*points.offset(i as isize)).ry;
-        let proj_x: f64 = *mat.offset(2) * x1 + *mat.offset(3) * y1 + *mat.offset(0);
-        let proj_y: f64 = *mat.offset(4) * x1 + *mat.offset(5) * y1 + *mat.offset(1);
-        let dx: f64 = proj_x - x2;
-        let dy: f64 = proj_y - y2;
-        let sse: f64 = dx * dx + dy * dy;
-        if sse < INLIER_THRESHOLD_SQUARED {
-            let fresh0 = (*model).num_inliers;
-            (*model).num_inliers = (*model).num_inliers + 1;
-            *((*model).inlier_indices).offset(fresh0 as isize) = i;
-            (*model).sse += sse;
-        }
-        i += 1;
-    }
-}
-unsafe extern "C-unwind" fn find_rotzoom(
-    points: *const Correspondence,
-    indices: *const i32,
-    num_indices: i32,
-    params: *mut f64,
-) -> bool {
-    let n: i32 = 4;
-    let mut mat: [f64; 16] = [0.; 16];
-    let mut y: [f64; 4] = [0.; 4];
-    let mut a: [f64; 4] = [0.; 4];
-    let mut b: f64 = 0.;
-    least_squares_init(mat.as_mut_ptr(), y.as_mut_ptr(), n);
-    let mut i: i32 = 0;
-    while i < num_indices {
-        let index: i32 = *indices.offset(i as isize);
-        let sx: f64 = (*points.offset(index as isize)).x;
-        let sy: f64 = (*points.offset(index as isize)).y;
-        let dx: f64 = (*points.offset(index as isize)).rx;
-        let dy: f64 = (*points.offset(index as isize)).ry;
-        a[0] = 1 as f64;
-        a[1] = 0 as f64;
-        a[2] = sx;
-        a[3] = sy;
-        b = dx;
-        least_squares_accumulate(mat.as_mut_ptr(), y.as_mut_ptr(), a.as_mut_ptr(), b, n);
-        a[0] = 0 as f64;
-        a[1] = 1 as f64;
-        a[2] = sy;
-        a[3] = -sx;
-        b = dy;
-        least_squares_accumulate(mat.as_mut_ptr(), y.as_mut_ptr(), a.as_mut_ptr(), b, n);
-        i += 1;
-    }
-    if least_squares_solve(mat.as_mut_ptr(), y.as_mut_ptr(), params, n) == 0 {
-        return 0 != 0;
-    }
-    *params.offset(4) = -*params.offset(3);
-    *params.offset(5) = *params.offset(2);
-    return 1 != 0;
-}
-unsafe extern "C-unwind" fn find_affine(
-    points: *const Correspondence,
-    indices: *const i32,
-    num_indices: i32,
-    params: *mut f64,
-) -> bool {
-    let n: i32 = 3;
-    let mut mat: [[f64; 9]; 2] = [[0.; 9]; 2];
-    let mut y: [[f64; 3]; 2] = [[0.; 3]; 2];
-    let mut x: [[f64; 3]; 2] = [[0.; 3]; 2];
-    let mut a: [[f64; 3]; 2] = [[0.; 3]; 2];
-    let mut b: [f64; 2] = [0.; 2];
-    least_squares_init((mat[0]).as_mut_ptr(), (y[0]).as_mut_ptr(), n);
-    least_squares_init((mat[1]).as_mut_ptr(), (y[1]).as_mut_ptr(), n);
-    let mut i: i32 = 0;
-    while i < num_indices {
-        let index: i32 = *indices.offset(i as isize);
-        let sx: f64 = (*points.offset(index as isize)).x;
-        let sy: f64 = (*points.offset(index as isize)).y;
-        let dx: f64 = (*points.offset(index as isize)).rx;
-        let dy: f64 = (*points.offset(index as isize)).ry;
-        a[0][0] = 1 as f64;
-        a[0][1] = sx;
-        a[0][2] = sy;
-        b[0] = dx;
-        least_squares_accumulate(
-            (mat[0]).as_mut_ptr(),
-            (y[0]).as_mut_ptr(),
-            (a[0]).as_mut_ptr(),
-            b[0],
-            n,
-        );
-        a[1][0] = 1 as f64;
-        a[1][1] = sx;
-        a[1][2] = sy;
-        b[1] = dy;
-        least_squares_accumulate(
-            (mat[1]).as_mut_ptr(),
-            (y[1]).as_mut_ptr(),
-            (a[1]).as_mut_ptr(),
-            b[1],
-            n,
-        );
-        i += 1;
-    }
-    if least_squares_solve(
-        (mat[0]).as_mut_ptr(),
-        (y[0]).as_mut_ptr(),
-        (x[0]).as_mut_ptr(),
-        n,
-    ) == 0
-    {
-        return 0 != 0;
-    }
-    if least_squares_solve(
-        (mat[1]).as_mut_ptr(),
-        (y[1]).as_mut_ptr(),
-        (x[1]).as_mut_ptr(),
-        n,
-    ) == 0
-    {
-        return 0 != 0;
-    }
-    *params.offset(0) = x[0][0];
-    *params.offset(1) = x[1][0];
-    *params.offset(2) = x[0][1];
-    *params.offset(3) = x[0][2];
-    *params.offset(4) = x[1][1];
-    *params.offset(5) = x[1][2];
-    return 1 != 0;
-}
-unsafe extern "C-unwind" fn compare_motions(
-    arg_a: *const core::ffi::c_void,
-    arg_b: *const core::ffi::c_void,
-) -> i32 {
-    let motion_a: *const RANSAC_MOTION = arg_a as *mut RANSAC_MOTION;
-    let motion_b: *const RANSAC_MOTION = arg_b as *mut RANSAC_MOTION;
-    if (*motion_a).num_inliers > (*motion_b).num_inliers {
-        return -1;
-    }
-    if (*motion_a).num_inliers < (*motion_b).num_inliers {
-        return 1;
-    }
-    if (*motion_a).sse < (*motion_b).sse {
-        return -1;
-    }
-    if (*motion_a).sse > (*motion_b).sse {
-        return 1;
-    }
-    return 0;
-}
-unsafe extern "C-unwind" fn is_better_motion(
-    motion_a: *const RANSAC_MOTION,
-    motion_b: *const RANSAC_MOTION,
-) -> bool {
-    return compare_motions(
-        motion_a as *const core::ffi::c_void,
-        motion_b as *const core::ffi::c_void,
-    ) < 0;
-}
-unsafe extern "C-unwind" fn ransac_internal(
-    matched_points: *const Correspondence,
-    npoints: i32,
-    motion_models: *mut MotionModel,
-    num_desired_motions: i32,
-    model_info: *const RansacModelInfo,
-    mem_alloc_failed: *mut bool,
-) -> bool {
-    c_assert!(
-        npoints >= 0,
-        c"npoints >= 0",
-        c"upstream/aom/aom_dsp/flow_estimation/ransac.c",
-        290,
-        c"ransac_internal"
-    );
-    let mut i: i32 = 0;
-    let minpts: i32 = (*model_info).minpts;
-    let mut ret_val: bool = 1 != 0;
-    let mut seed: u32 = npoints as u32;
-    let mut indices: [i32; 4] = [0; 4];
-    let mut motions: *mut RANSAC_MOTION = 0 as *mut RANSAC_MOTION;
-    let mut worst_kept_motion: *mut RANSAC_MOTION = 0 as *mut RANSAC_MOTION;
-    let mut current_motion: RANSAC_MOTION = RANSAC_MOTION {
-        num_inliers: 0,
-        sse: 0.,
-        inlier_indices: 0 as *mut i32,
+
+#[forbid(unsafe_code)]
+pub(crate) mod core {
+    use ::core::cmp::Ordering;
+
+    use crate::aom_dsp::mathutils::linsolve;
+    use crate::av1::encoder::random::safe::lcg_next;
+    use crate::platform::c_assert;
+    use crate::types::{
+        Correspondence, TransformationType, AFFINE, ROTZOOM, TRANSLATION, TRANS_TYPES,
     };
-    let mut params_this_motion: [f64; 6] = [0.; 6];
-    i = 0;
-    while i < num_desired_motions {
-        memcpy(
-            ((*motion_models.offset(i as isize)).params).as_mut_ptr() as *mut core::ffi::c_void,
-            kIdentityParams.as_ptr() as *const core::ffi::c_void,
-            (MAX_PARAMDIM as usize).wrapping_mul(::core::mem::size_of::<f64>() as usize),
-        );
-        (*motion_models.offset(i as isize)).num_inliers = 0;
-        i += 1;
+
+    use super::{INLIER_THRESHOLD_SQUARED, MINPTS_MULTIPLIER, NUM_REFINES, NUM_TRIALS};
+
+    #[derive(Clone, Copy)]
+    enum RansacKind {
+        RotZoom,
+        Affine,
     }
-    if npoints < minpts * MINPTS_MULTIPLIER || npoints == 0 {
-        return 0 != 0;
-    }
-    let min_inliers: i32 = if (0.1f64 * npoints as f64) as i32 > minpts {
-        (0.1f64 * npoints as f64) as i32
-    } else {
-        minpts
-    };
-    motions = aom_calloc(
-        num_desired_motions as usize,
-        ::core::mem::size_of::<RANSAC_MOTION>() as usize,
-    ) as *mut RANSAC_MOTION;
-    let inlier_buffer: *mut i32 = aom_malloc(
-        (::core::mem::size_of::<i32>() as usize)
-            .wrapping_mul(npoints as usize)
-            .wrapping_mul((num_desired_motions + 1) as usize),
-    ) as *mut i32;
-    if !(!motions.is_null() && !inlier_buffer.is_null()) {
-        ret_val = 0 != 0;
-        *mem_alloc_failed = 1 != 0;
-    } else {
-        worst_kept_motion = motions;
-        i = 0;
-        while i < num_desired_motions {
-            let fresh1 = &raw mut (*motions.offset(i as isize)).inlier_indices;
-            *fresh1 = inlier_buffer.offset((i * npoints) as isize);
-            i += 1;
+
+    impl RansacKind {
+        #[inline]
+        fn minpts(self) -> usize {
+            match self {
+                Self::RotZoom => 2,
+                Self::Affine => 3,
+            }
         }
-        memset(
-            &raw mut current_motion as *mut RANSAC_MOTION as *mut core::ffi::c_void,
-            0,
-            ::core::mem::size_of::<RANSAC_MOTION>() as usize,
+
+        fn find_transformation(
+            self,
+            points: &[Correspondence],
+            indices: &[i32],
+            params: &mut [f64; 6],
+        ) -> bool {
+            match self {
+                Self::RotZoom => find_rotzoom(points, indices, params),
+                Self::Affine => find_affine(points, indices, params),
+            }
+        }
+    }
+
+    struct RansacMotion {
+        num_inliers: usize,
+        sse: f64,
+        inlier_indices: Vec<i32>,
+    }
+
+    pub(super) struct SolvedMotion {
+        pub params: [f64; 6],
+        pub inliers: Vec<(i32, i32)>,
+    }
+
+    #[inline]
+    fn least_squares_accumulate(mat: &mut [f64], y: &mut [f64], a: &[f64], b: f64) {
+        let n = a.len();
+        for i in 0..n {
+            for j in 0..n {
+                mat[i * n + j] += a[i] * a[j];
+            }
+        }
+        for i in 0..n {
+            y[i] += a[i] * b;
+        }
+    }
+
+    #[inline]
+    fn lcg_randint(state: &mut u32, n: u32) -> u32 {
+        (((lcg_next(state) as u64).wrapping_mul(n as u64)) >> 32) as u32
+    }
+
+    #[inline]
+    fn lcg_pick(n: usize, k: usize, out: &mut [i32], seed: &mut u32) {
+        c_assert!(
+            k <= n,
+            c"0 <= k && k <= n",
+            c"upstream/aom/av1/encoder/random.h",
+            60,
+            c"lcg_pick"
         );
-        current_motion.inlier_indices =
-            inlier_buffer.offset((num_desired_motions * npoints) as isize);
-        let mut trial_count: i32 = 0;
-        while trial_count < NUM_TRIALS {
-            lcg_pick(npoints, minpts, indices.as_mut_ptr(), &raw mut seed);
-            if ((*model_info).find_transformation).expect("non-null function pointer")(
-                matched_points,
-                indices.as_mut_ptr(),
-                minpts,
-                params_this_motion.as_mut_ptr(),
-            ) {
-                ((*model_info).score_model).expect("non-null function pointer")(
-                    params_this_motion.as_mut_ptr(),
-                    matched_points,
-                    npoints,
-                    &raw mut current_motion,
+        for i in 0..k {
+            let v = loop {
+                let candidate = lcg_randint(seed, n as u32) as i32;
+                if !out[..i].contains(&candidate) {
+                    break candidate;
+                }
+            };
+            out[i] = v;
+        }
+    }
+
+    fn score_affine(mat: &[f64; 6], points: &[Correspondence], model: &mut RansacMotion) {
+        model.num_inliers = 0;
+        model.sse = 0.0f64;
+        for (i, pt) in points.iter().enumerate() {
+            let x1 = pt.x;
+            let y1 = pt.y;
+            let x2 = pt.rx;
+            let y2 = pt.ry;
+            let proj_x = mat[2] * x1 + mat[3] * y1 + mat[0];
+            let proj_y = mat[4] * x1 + mat[5] * y1 + mat[1];
+            let dx = proj_x - x2;
+            let dy = proj_y - y2;
+            let sse = dx * dx + dy * dy;
+            if sse < INLIER_THRESHOLD_SQUARED {
+                model.inlier_indices[model.num_inliers] = i as i32;
+                model.num_inliers += 1;
+                model.sse += sse;
+            }
+        }
+    }
+
+    fn find_rotzoom(points: &[Correspondence], indices: &[i32], params: &mut [f64; 6]) -> bool {
+        let mut mat = [0.0f64; 16];
+        let mut y = [0.0f64; 4];
+        for &index in indices {
+            let pt = points[index as usize];
+            let a_x = [1.0f64, 0.0f64, pt.x, pt.y];
+            least_squares_accumulate(&mut mat, &mut y, &a_x, pt.rx);
+            let a_y = [0.0f64, 1.0f64, pt.y, -pt.x];
+            least_squares_accumulate(&mut mat, &mut y, &a_y, pt.ry);
+        }
+        if linsolve(4, &mut mat, 4, &mut y, &mut params[..4]) == 0 {
+            return false;
+        }
+        params[4] = -params[3];
+        params[5] = params[2];
+        true
+    }
+
+    fn find_affine(points: &[Correspondence], indices: &[i32], params: &mut [f64; 6]) -> bool {
+        let mut mat0 = [0.0f64; 9];
+        let mut mat1 = [0.0f64; 9];
+        let mut y0 = [0.0f64; 3];
+        let mut y1 = [0.0f64; 3];
+        let mut x0 = [0.0f64; 3];
+        let mut x1 = [0.0f64; 3];
+        for &index in indices {
+            let pt = points[index as usize];
+            let a = [1.0f64, pt.x, pt.y];
+            least_squares_accumulate(&mut mat0, &mut y0, &a, pt.rx);
+            least_squares_accumulate(&mut mat1, &mut y1, &a, pt.ry);
+        }
+        if linsolve(3, &mut mat0, 3, &mut y0, &mut x0) == 0 {
+            return false;
+        }
+        if linsolve(3, &mut mat1, 3, &mut y1, &mut x1) == 0 {
+            return false;
+        }
+        params[0] = x0[0];
+        params[1] = x1[0];
+        params[2] = x0[1];
+        params[3] = x0[2];
+        params[4] = x1[1];
+        params[5] = x1[2];
+        true
+    }
+
+    #[inline]
+    fn compare_motions(a: &RansacMotion, b: &RansacMotion) -> Ordering {
+        if a.num_inliers > b.num_inliers {
+            return Ordering::Less;
+        }
+        if a.num_inliers < b.num_inliers {
+            return Ordering::Greater;
+        }
+        if a.sse < b.sse {
+            return Ordering::Less;
+        }
+        if a.sse > b.sse {
+            return Ordering::Greater;
+        }
+        Ordering::Equal
+    }
+
+    #[inline]
+    fn is_better_motion(a: &RansacMotion, b: &RansacMotion) -> bool {
+        compare_motions(a, b) == Ordering::Less
+    }
+
+    fn alloc_vec_zeroed<T: Copy + Default>(len: usize) -> Option<Vec<T>> {
+        if crate::platform::faults::fails() {
+            return None;
+        }
+        let mut v = Vec::new();
+        v.try_reserve_exact(len).ok()?;
+        v.resize(len, T::default());
+        Some(v)
+    }
+
+    /// Runs RANSAC model estimation for `ROTZOOM` or `AFFINE`.
+    ///
+    /// Returns:
+    /// - `Err(())` if scratch allocation failed (`mem_alloc_failed = true`)
+    /// - `Ok(None)` if `matched_points` has too few points
+    /// - `Ok(Some(models))` with `num_desired_motions` optional solved models
+    ///   (matching upstream: `None` entries retain identity params and 0 inliers).
+    pub(super) fn ransac_core(
+        matched_points: &[Correspondence],
+        model_type: TransformationType,
+        num_desired_motions: usize,
+    ) -> Result<Option<Vec<Option<SolvedMotion>>>, ()> {
+        c_assert!(
+            model_type as u32 > TRANSLATION && (model_type as u32) < TRANS_TYPES,
+            c"type > TRANSLATION && type < TRANS_TYPES",
+            c"upstream/aom/aom_dsp/flow_estimation/ransac.c",
+            497,
+            c"ransac"
+        );
+        let kind = match model_type as u32 {
+            ROTZOOM => RansacKind::RotZoom,
+            AFFINE => RansacKind::Affine,
+            _ => return Ok(None),
+        };
+        let npoints = matched_points.len();
+        let minpts = kind.minpts();
+        if npoints < minpts * (MINPTS_MULTIPLIER as usize) || npoints == 0 {
+            return Ok(None);
+        }
+
+        let min_inliers = ((0.1f64 * npoints as f64) as usize).max(minpts);
+
+        // Preserve upstream's two fallible allocations for fault-injection parity.
+        if crate::platform::faults::fails() {
+            return Err(());
+        }
+        let mut motions = Vec::new();
+        motions
+            .try_reserve_exact(num_desired_motions)
+            .map_err(|_| ())?;
+        if crate::platform::faults::fails() {
+            return Err(());
+        }
+        for _ in 0..num_desired_motions {
+            let mut buf = Vec::new();
+            buf.try_reserve_exact(npoints).map_err(|_| ())?;
+            buf.resize(npoints, 0i32);
+            motions.push(RansacMotion {
+                num_inliers: 0,
+                sse: 0.0f64,
+                inlier_indices: buf,
+            });
+        }
+        let mut current_motion = RansacMotion {
+            num_inliers: 0,
+            sse: 0.0f64,
+            inlier_indices: alloc_vec_zeroed::<i32>(npoints).ok_or(())?,
+        };
+
+        let mut seed = npoints as u32;
+        let mut indices = [0i32; 4];
+        let mut params_this_motion = [0.0f64; 6];
+        let mut worst_idx = 0usize;
+
+        for _ in 0..NUM_TRIALS {
+            lcg_pick(npoints, minpts, &mut indices, &mut seed);
+            if kind.find_transformation(matched_points, &indices[..minpts], &mut params_this_motion)
+            {
+                score_affine(&params_this_motion, matched_points, &mut current_motion);
+                if current_motion.num_inliers >= min_inliers
+                    && num_desired_motions > 0
+                    && is_better_motion(&current_motion, &motions[worst_idx])
+                {
+                    motions[worst_idx].num_inliers = current_motion.num_inliers;
+                    motions[worst_idx].sse = current_motion.sse;
+                    ::core::mem::swap(
+                        &mut motions[worst_idx].inlier_indices,
+                        &mut current_motion.inlier_indices,
+                    );
+                    for i in 0..num_desired_motions {
+                        if is_better_motion(&motions[worst_idx], &motions[i]) {
+                            worst_idx = i;
+                        }
+                    }
+                }
+            }
+        }
+
+        motions.sort_by(compare_motions);
+
+        let mut results = Vec::new();
+        results
+            .try_reserve_exact(num_desired_motions)
+            .map_err(|_| ())?;
+
+        for motion in &mut motions {
+            if motion.num_inliers == 0 {
+                results.push(None);
+                continue;
+            }
+            let mut bad_model = false;
+            for _ in 0..NUM_REFINES {
+                let num_inliers = motion.num_inliers;
+                c_assert!(
+                    num_inliers >= min_inliers,
+                    c"num_inliers >= min_inliers",
+                    c"upstream/aom/aom_dsp/flow_estimation/ransac.c",
+                    416,
+                    c"ransac_internal"
                 );
-                if !(current_motion.num_inliers < min_inliers) {
-                    if is_better_motion(&raw mut current_motion, worst_kept_motion) {
-                        (*worst_kept_motion).num_inliers = current_motion.num_inliers;
-                        (*worst_kept_motion).sse = current_motion.sse;
-                        let tmp: *mut i32 = (*worst_kept_motion).inlier_indices;
-                        (*worst_kept_motion).inlier_indices = current_motion.inlier_indices;
-                        current_motion.inlier_indices = tmp;
-                        i = 0;
-                        while i < num_desired_motions {
-                            if is_better_motion(
-                                worst_kept_motion,
-                                &raw mut *motions.offset(i as isize),
-                            ) {
-                                worst_kept_motion =
-                                    &raw mut *motions.offset(i as isize) as *mut RANSAC_MOTION;
-                            }
-                            i += 1;
-                        }
-                    }
+                if !kind.find_transformation(
+                    matched_points,
+                    &motion.inlier_indices[..num_inliers],
+                    &mut params_this_motion,
+                ) {
+                    bad_model = true;
+                    break;
                 }
+                score_affine(&params_this_motion, matched_points, &mut current_motion);
+                if current_motion.num_inliers <= motion.num_inliers {
+                    break;
+                }
+                motion.num_inliers = current_motion.num_inliers;
+                motion.sse = current_motion.sse;
+                ::core::mem::swap(
+                    &mut motion.inlier_indices,
+                    &mut current_motion.inlier_indices,
+                );
             }
-            trial_count += 1;
-        }
-        qsort(
-            motions as *mut core::ffi::c_void,
-            num_desired_motions as usize,
-            ::core::mem::size_of::<RANSAC_MOTION>() as usize,
-            Some(compare_motions),
-        );
-        i = 0;
-        while i < num_desired_motions {
-            if !((*motions.offset(i as isize)).num_inliers <= 0) {
-                let mut bad_model: bool = 0 != 0;
-                let mut refine_count: i32 = 0;
-                while refine_count < NUM_REFINES {
-                    let num_inliers: i32 = (*motions.offset(i as isize)).num_inliers;
-                    c_assert!(
-                        num_inliers >= min_inliers,
-                        c"num_inliers >= min_inliers",
-                        c"upstream/aom/aom_dsp/flow_estimation/ransac.c",
-                        416,
-                        c"ransac_internal"
-                    );
-                    if !((*model_info).find_transformation).expect("non-null function pointer")(
-                        matched_points,
-                        (*motions.offset(i as isize)).inlier_indices,
-                        num_inliers,
-                        params_this_motion.as_mut_ptr(),
-                    ) {
-                        bad_model = 1 != 0;
-                        break;
-                    } else {
-                        ((*model_info).score_model).expect("non-null function pointer")(
-                            params_this_motion.as_mut_ptr(),
-                            matched_points,
-                            npoints,
-                            &raw mut current_motion,
-                        );
-                        if !(current_motion.num_inliers > (*motions.offset(i as isize)).num_inliers)
-                        {
-                            break;
-                        }
-                        (*motions.offset(i as isize)).num_inliers = current_motion.num_inliers;
-                        (*motions.offset(i as isize)).sse = current_motion.sse;
-                        let tmp_0: *mut i32 = (*motions.offset(i as isize)).inlier_indices;
-                        let fresh2 = &raw mut (*motions.offset(i as isize)).inlier_indices;
-                        *fresh2 = current_motion.inlier_indices;
-                        current_motion.inlier_indices = tmp_0;
-                        refine_count += 1;
-                    }
+            if !bad_model {
+                let mut inliers = Vec::new();
+                inliers
+                    .try_reserve_exact(motion.num_inliers)
+                    .map_err(|_| ())?;
+                for &idx in &motion.inlier_indices[..motion.num_inliers] {
+                    let corr = matched_points[idx as usize];
+                    inliers.push((
+                        corr.x.round_ties_even() as i32,
+                        corr.y.round_ties_even() as i32,
+                    ));
                 }
-                if !bad_model {
-                    memcpy(
-                        ((*motion_models.offset(i as isize)).params).as_mut_ptr()
-                            as *mut core::ffi::c_void,
-                        params_this_motion.as_mut_ptr() as *const core::ffi::c_void,
-                        (MAX_PARAMDIM as usize)
-                            .wrapping_mul(::core::mem::size_of::<f64>() as usize),
-                    );
-                    let mut j: i32 = 0;
-                    while j < (*motions.offset(i as isize)).num_inliers {
-                        let index: i32 =
-                            *((*motions.offset(i as isize)).inlier_indices).offset(j as isize);
-                        let corr: *const Correspondence =
-                            &*matched_points.offset(index as isize) as *const Correspondence;
-                        *((*motion_models.offset(i as isize)).inliers)
-                            .offset((2 * j + 0) as isize) = rint((*corr).x) as i32;
-                        *((*motion_models.offset(i as isize)).inliers)
-                            .offset((2 * j + 1) as isize) = rint((*corr).y) as i32;
-                        j += 1;
-                    }
-                    (*motion_models.offset(i as isize)).num_inliers =
-                        (*motions.offset(i as isize)).num_inliers;
-                }
+                results.push(Some(SolvedMotion {
+                    params: params_this_motion,
+                    inliers,
+                }));
+            } else {
+                results.push(None);
             }
-            i += 1;
         }
+
+        Ok(Some(results))
     }
-    aom_free(inlier_buffer as *mut core::ffi::c_void);
-    aom_free(motions as *mut core::ffi::c_void);
-    return ret_val;
 }
-static ransac_model_info: [RansacModelInfo; 4] = [
-    {
-        let init = RansacModelInfo {
-            find_transformation: None,
-            score_model: None,
-            minpts: 0,
-        };
-        init
-    },
-    {
-        let init = RansacModelInfo {
-            find_transformation: None,
-            score_model: None,
-            minpts: 0,
-        };
-        init
-    },
-    {
-        let init = RansacModelInfo {
-            find_transformation: Some(find_rotzoom),
-            score_model: Some(score_affine),
-            minpts: 2,
-        };
-        init
-    },
-    {
-        let init = RansacModelInfo {
-            find_transformation: Some(find_affine),
-            score_model: Some(score_affine),
-            minpts: 3,
-        };
-        init
-    },
-];
+
+// SAFETY: caller guarantees `npoints >= 0`, `num_desired_motions >= 0`,
+// `matched_points` points to `npoints` readable `Correspondence` entries (when
+// `npoints > 0`), `motion_models` points to `num_desired_motions` writable
+// `MotionModel` entries whose `inliers` pointers have space for at least
+// `2 * npoints` `i32`s, and `mem_alloc_failed` is valid for writes.
 pub unsafe extern "C-unwind" fn ransac(
     matched_points: *const Correspondence,
     npoints: i32,
@@ -535,20 +381,110 @@ pub unsafe extern "C-unwind" fn ransac(
     mem_alloc_failed: *mut bool,
 ) -> bool {
     c_assert!(
-        type_0 as i32 > TRANSLATION as i32 && (type_0 as i32) < TRANS_TYPES as i32,
-        c"type > TRANSLATION && type < TRANS_TYPES",
+        npoints >= 0,
+        c"npoints >= 0",
         c"upstream/aom/aom_dsp/flow_estimation/ransac.c",
-        497,
-        c"ransac"
+        290,
+        c"ransac_internal"
     );
-    return ransac_internal(
-        matched_points,
-        npoints,
-        motion_models,
-        num_desired_motions,
-        &*core::ptr::addr_of!(ransac_model_info)
-            .cast::<RansacModelInfo>()
-            .offset(type_0 as isize),
-        mem_alloc_failed,
-    );
+    let num_models = num_desired_motions.max(0) as usize;
+    let models_slice = if num_models > 0 {
+        ::core::slice::from_raw_parts_mut(motion_models, num_models)
+    } else {
+        &mut []
+    };
+    for m in models_slice.iter_mut() {
+        m.params = kIdentityParams;
+        m.num_inliers = 0;
+    }
+
+    let points = if npoints > 0 {
+        ::core::slice::from_raw_parts(matched_points, npoints as usize)
+    } else {
+        &[]
+    };
+
+    match core::ransac_core(points, type_0, num_models) {
+        Err(()) => {
+            *mem_alloc_failed = true;
+            false
+        }
+        Ok(None) => false,
+        Ok(Some(solved)) => {
+            for (dst, maybe_model) in models_slice.iter_mut().zip(solved.into_iter()) {
+                if let Some(model) = maybe_model {
+                    dst.params = model.params;
+                    let count = model.inliers.len();
+                    if count > 0 {
+                        let out_inliers = ::core::slice::from_raw_parts_mut(
+                            dst.inliers.cast::<MaybeUninit<i32>>(),
+                            2 * count,
+                        );
+                        for (j, (ix, iy)) in model.inliers.into_iter().enumerate() {
+                            out_inliers[2 * j].write(ix);
+                            out_inliers[2 * j + 1].write(iy);
+                        }
+                    }
+                    dst.num_inliers = count as i32;
+                }
+            }
+            true
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ransac_recovers_rotzoom_and_affine_transforms() {
+        let mut pts = Vec::new();
+        // True transform: rx = 1.02 * x - 0.03 * y + 4.5, ry = 0.03 * x + 1.02 * y - 2.25
+        for iy in 0..5 {
+            for ix in 0..5 {
+                let x = (ix * 20 + 10) as f64;
+                let y = (iy * 20 + 10) as f64;
+                pts.push(Correspondence {
+                    x,
+                    y,
+                    rx: 1.02 * x - 0.03 * y + 4.5,
+                    ry: 0.03 * x + 1.02 * y - 2.25,
+                });
+            }
+        }
+        // Add two outliers.
+        pts[3].rx += 50.0;
+        pts[17].ry -= 40.0;
+
+        for trans_type in [ROTZOOM as TransformationType, AFFINE as TransformationType] {
+            let mut inliers = vec![MaybeUninit::<i32>::uninit(); 2 * pts.len()];
+            let mut model = MotionModel {
+                params: [0.0; 6],
+                inliers: inliers.as_mut_ptr().cast::<i32>(),
+                num_inliers: 0,
+            };
+            let mut mem_failed = false;
+            // SAFETY: valid buffers with uninitialized `inliers` storage.
+            let ok = unsafe {
+                ransac(
+                    pts.as_ptr(),
+                    pts.len() as i32,
+                    trans_type,
+                    &raw mut model,
+                    1,
+                    &raw mut mem_failed,
+                )
+            };
+            assert!(ok);
+            assert!(!mem_failed);
+            assert_eq!(model.num_inliers, 23);
+            assert!((model.params[0] - 4.5).abs() < 1e-6);
+            assert!((model.params[1] - (-2.25)).abs() < 1e-6);
+            assert!((model.params[2] - 1.02).abs() < 1e-6);
+            assert!((model.params[3] - (-0.03)).abs() < 1e-6);
+            assert!((model.params[4] - 0.03).abs() < 1e-6);
+            assert!((model.params[5] - 1.02).abs() < 1e-6);
+        }
+    }
 }

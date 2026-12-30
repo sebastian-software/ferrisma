@@ -28,78 +28,47 @@
 // NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-// clang-format off
-
 // Ported from upstream/aom/third_party/fastfeat/nonmax.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+
+#![forbid(unsafe_code)]
 
 use crate::platform::c_assert;
-use crate::types::*;
-use libc::{free, malloc};
+use crate::types::xy;
 
-pub unsafe extern "C-unwind" fn aom_nonmax_suppression(
-    corners: *const xy,
-    scores: *const i32,
-    num_corners: i32,
-    ret_scores: *mut *mut i32,
-    ret_num_nonmax: *mut i32,
-) -> *mut xy {
-    let mut current_block: u64;
-    let mut num_nonmax: i32 = 0;
-    let mut last_row: i32 = 0;
-    let mut row_start: *mut i32 = 0 as *mut i32;
-    let mut i: i32 = 0;
-    let mut j: i32 = 0;
-    let mut ret_nonmax: *mut xy = 0 as *mut xy;
-    let mut nonmax_scores: *mut i32 = 0 as *mut i32;
-    let sz: i32 = num_corners;
-    let mut point_above: i32 = 0;
-    let mut point_below: i32 = 0;
-    *ret_scores = 0 as *mut i32;
-    *ret_num_nonmax = -1;
-    if !(!corners.is_null() && !scores.is_null()) || num_corners < 1 {
-        *ret_num_nonmax = 0;
-        return 0 as *mut xy;
+pub(crate) fn nonmax_suppression(corners: &[xy], scores: &[i32]) -> Option<(Vec<xy>, Vec<i32>)> {
+    let sz = corners.len();
+    if sz == 0 || scores.len() < sz {
+        return Some((Vec::new(), Vec::new()));
     }
-    ret_nonmax = malloc((num_corners as usize).wrapping_mul(::core::mem::size_of::<xy>() as usize))
-        as *mut xy;
-    if ret_nonmax.is_null() {
-        return 0 as *mut xy;
+
+    let last_row = corners[sz - 1].y;
+    if last_row < 0 {
+        return Some((Vec::new(), Vec::new()));
     }
-    nonmax_scores =
-        malloc((num_corners as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize))
-            as *mut i32;
-    if nonmax_scores.is_null() {
-        free(ret_nonmax as *mut core::ffi::c_void);
-        return 0 as *mut xy;
-    }
-    last_row = (*corners.offset((num_corners - 1) as isize)).y;
-    row_start =
-        malloc(((last_row + 1) as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize))
-            as *mut i32;
-    if row_start.is_null() {
-        free(ret_nonmax as *mut core::ffi::c_void);
-        free(nonmax_scores as *mut core::ffi::c_void);
-        return 0 as *mut xy;
-    }
-    i = 0;
-    while i < last_row + 1 {
-        *row_start.offset(i as isize) = -1;
-        i += 1;
-    }
-    let mut prev_row: i32 = -1;
-    i = 0;
-    while i < num_corners {
-        if (*corners.offset(i as isize)).y != prev_row {
-            *row_start.offset((*corners.offset(i as isize)).y as isize) = i;
-            prev_row = (*corners.offset(i as isize)).y;
+    let row_table_len = (last_row as usize).checked_add(1)?;
+
+    let mut ret_nonmax = Vec::new();
+    ret_nonmax.try_reserve_exact(sz).ok()?;
+    let mut nonmax_scores = Vec::new();
+    nonmax_scores.try_reserve_exact(sz).ok()?;
+    let mut row_start = Vec::new();
+    row_start.try_reserve_exact(row_table_len).ok()?;
+    row_start.resize(row_table_len, -1i32);
+
+    let mut prev_row = -1i32;
+    for (i, c) in corners.iter().enumerate() {
+        if c.y != prev_row {
+            row_start[c.y as usize] = i as i32;
+            prev_row = c.y;
         }
-        i += 1;
     }
-    i = 0;
-    while i < sz {
-        let score: i32 = *scores.offset(i as isize);
-        let pos: xy = *corners.offset(i as isize);
+
+    let mut point_above = 0usize;
+    let mut point_below = 0usize;
+
+    for i in 0..sz {
+        let score = scores[i];
+        let pos = corners[i];
         c_assert!(
             pos.y <= last_row,
             c"pos.y <= last_row",
@@ -107,122 +76,117 @@ pub unsafe extern "C-unwind" fn aom_nonmax_suppression(
             107,
             c"aom_nonmax_suppression"
         );
-        if i > 0 {
-            if (*corners.offset((i - 1) as isize)).x == pos.x - 1
-                && (*corners.offset((i - 1) as isize)).y == pos.y
-                && *scores.offset((i - 1) as isize) >= score
-            {
-                current_block = 0;
-            } else {
-                current_block = 1;
-            }
-        } else {
-            current_block = 1;
+
+        // Check left neighbor.
+        if i > 0
+            && corners[i - 1].x == pos.x - 1
+            && corners[i - 1].y == pos.y
+            && scores[i - 1] >= score
+        {
+            continue;
         }
-        match current_block {
-            1 => {
-                if i < sz - 1 {
-                    if (*corners.offset((i + 1) as isize)).x == pos.x + 1
-                        && (*corners.offset((i + 1) as isize)).y == pos.y
-                        && *scores.offset((i + 1) as isize) >= score
-                    {
-                        current_block = 0;
-                    } else {
-                        current_block = 2;
-                    }
-                } else {
-                    current_block = 2;
+
+        // Check right neighbor.
+        if i + 1 < sz
+            && corners[i + 1].x == pos.x + 1
+            && corners[i + 1].y == pos.y
+            && scores[i + 1] >= score
+        {
+            continue;
+        }
+
+        // Check above row (if present).
+        if pos.y > 0 {
+            let above_start = row_start[(pos.y - 1) as usize];
+            if above_start != -1 {
+                if corners[point_above].y < pos.y - 1 {
+                    point_above = above_start as usize;
                 }
-                match current_block {
-                    0 => {}
-                    _ => {
-                        if pos.y > 0 && *row_start.offset((pos.y - 1) as isize) != -1 {
-                            if (*corners.offset(point_above as isize)).y < pos.y - 1 {
-                                point_above = *row_start.offset((pos.y - 1) as isize);
-                            }
-                            while (*corners.offset(point_above as isize)).y < pos.y
-                                && (*corners.offset(point_above as isize)).x < pos.x - 1
-                            {
-                                point_above += 1;
-                            }
-                            j = point_above;
-                            loop {
-                                if !((*corners.offset(j as isize)).y < pos.y
-                                    && (*corners.offset(j as isize)).x <= pos.x + 1)
-                                {
-                                    current_block = 3;
-                                    break;
-                                }
-                                let x: i32 = (*corners.offset(j as isize)).x;
-                                if (x == pos.x - 1 || x == pos.x || x == pos.x + 1)
-                                    && *scores.offset(j as isize) >= score
-                                {
-                                    current_block = 0;
-                                    break;
-                                }
-                                j += 1;
-                            }
-                        } else {
-                            current_block = 3;
-                        }
-                        match current_block {
-                            0 => {}
-                            _ => {
-                                if (pos.y + 1) < last_row + 1
-                                    && *row_start.offset((pos.y + 1) as isize) != -1
-                                    && point_below < sz
-                                {
-                                    if (*corners.offset(point_below as isize)).y < pos.y + 1 {
-                                        point_below = *row_start.offset((pos.y + 1) as isize);
-                                    }
-                                    while point_below < sz
-                                        && (*corners.offset(point_below as isize)).y == pos.y + 1
-                                        && (*corners.offset(point_below as isize)).x < pos.x - 1
-                                    {
-                                        point_below += 1;
-                                    }
-                                    j = point_below;
-                                    loop {
-                                        if !(j < sz
-                                            && (*corners.offset(j as isize)).y == pos.y + 1
-                                            && (*corners.offset(j as isize)).x <= pos.x + 1)
-                                        {
-                                            current_block = 4;
-                                            break;
-                                        }
-                                        let x_0: i32 = (*corners.offset(j as isize)).x;
-                                        if (x_0 == pos.x - 1 || x_0 == pos.x || x_0 == pos.x + 1)
-                                            && *scores.offset(j as isize) >= score
-                                        {
-                                            current_block = 0;
-                                            break;
-                                        }
-                                        j += 1;
-                                    }
-                                } else {
-                                    current_block = 4;
-                                }
-                                match current_block {
-                                    0 => {}
-                                    _ => {
-                                        *ret_nonmax.offset(num_nonmax as isize) =
-                                            *corners.offset(i as isize);
-                                        *nonmax_scores.offset(num_nonmax as isize) =
-                                            *scores.offset(i as isize);
-                                        num_nonmax += 1;
-                                    }
-                                }
-                            }
-                        }
+                while point_above < sz
+                    && corners[point_above].y < pos.y
+                    && corners[point_above].x < pos.x - 1
+                {
+                    point_above += 1;
+                }
+                let mut suppressed = false;
+                let mut j = point_above;
+                while j < sz && corners[j].y < pos.y && corners[j].x <= pos.x + 1 {
+                    let x = corners[j].x;
+                    if (x == pos.x - 1 || x == pos.x || x == pos.x + 1) && scores[j] >= score {
+                        suppressed = true;
+                        break;
                     }
+                    j += 1;
+                }
+                if suppressed {
+                    continue;
                 }
             }
-            _ => {}
         }
-        i += 1;
+
+        // Check below row (if present).
+        if pos.y + 1 < last_row + 1 && point_below < sz {
+            let below_start = row_start[(pos.y + 1) as usize];
+            if below_start != -1 {
+                if corners[point_below].y < pos.y + 1 {
+                    point_below = below_start as usize;
+                }
+                while point_below < sz
+                    && corners[point_below].y == pos.y + 1
+                    && corners[point_below].x < pos.x - 1
+                {
+                    point_below += 1;
+                }
+                let mut suppressed = false;
+                let mut j = point_below;
+                while j < sz && corners[j].y == pos.y + 1 && corners[j].x <= pos.x + 1 {
+                    let x = corners[j].x;
+                    if (x == pos.x - 1 || x == pos.x || x == pos.x + 1) && scores[j] >= score {
+                        suppressed = true;
+                        break;
+                    }
+                    j += 1;
+                }
+                if suppressed {
+                    continue;
+                }
+            }
+        }
+
+        ret_nonmax.push(pos);
+        nonmax_scores.push(score);
     }
-    free(row_start as *mut core::ffi::c_void);
-    *ret_scores = nonmax_scores;
-    *ret_num_nonmax = num_nonmax;
-    return ret_nonmax;
+
+    Some((ret_nonmax, nonmax_scores))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nonmax_keeps_strict_local_maxima_in_8_neighborhood() {
+        let corners = [
+            xy { x: 4, y: 4 },
+            xy { x: 5, y: 4 },
+            xy { x: 4, y: 5 },
+            xy { x: 5, y: 5 },
+            xy { x: 10, y: 5 },
+            xy { x: 11, y: 5 },
+        ];
+        // At (4..=5, 4..=5) the strict max is (5, 5) with score 90.
+        // At (10, 5) and (11, 5) equal scores suppress both (upstream `>=`).
+        let scores = [30, 50, 40, 90, 60, 60];
+        let (kept, kept_scores) = nonmax_suppression(&corners, &scores).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!((kept[0].x, kept[0].y), (5, 5));
+        assert_eq!(kept_scores, vec![90]);
+    }
+
+    #[test]
+    fn nonmax_handles_empty_input() {
+        let (kept, scores) = nonmax_suppression(&[], &[]).unwrap();
+        assert!(kept.is_empty());
+        assert!(scores.is_empty());
+    }
 }
