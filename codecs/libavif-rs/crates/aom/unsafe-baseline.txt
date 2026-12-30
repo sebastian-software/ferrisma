@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 23257 287745
+lines 27861 282009
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -154,13 +154,13 @@ module libaom/av1/encoder/hash.rs 2 0
 module libaom/av1/encoder/hash_motion.rs 13 0
 module libaom/av1/encoder/hybrid_fwd_txfm.rs 6 0
 module libaom/av1/encoder/interp_search.rs 15 15
-module libaom/av1/encoder/intra_mode_search.rs 39 39
-module libaom/av1/encoder/intra_mode_search_utils.rs 4 4
+module libaom/av1/encoder/intra_mode_search.rs 15 0
+module libaom/av1/encoder/intra_mode_search_utils.rs 4 0
 module libaom/av1/encoder/level.rs 28 28
 module libaom/av1/encoder/lookahead.rs 9 9
 module libaom/av1/encoder/mcomp.rs 97 97
 module libaom/av1/encoder/ml.rs 4 0
-module libaom/av1/encoder/model_rd.rs 6 6
+module libaom/av1/encoder/model_rd.rs 6 0
 module libaom/av1/encoder/motion_search_facade.rs 15 15
 module libaom/av1/encoder/mv_prec.rs 12 12
 module libaom/av1/encoder/nonrd_opt.rs 16 16
@@ -175,12 +175,12 @@ module libaom/av1/encoder/pickrst.rs 19 0
 module libaom/av1/encoder/random.rs 2 0
 module libaom/av1/encoder/ratectrl.rs 83 83
 module libaom/av1/encoder/rc_utils.rs 3 3
-module libaom/av1/encoder/rd.rs 45 45
+module libaom/av1/encoder/rd.rs 31 0
 module libaom/av1/encoder/rdopt.rs 108 108
-module libaom/av1/encoder/rdopt_utils.rs 17 17
+module libaom/av1/encoder/rdopt_utils.rs 14 0
 module libaom/av1/encoder/reconinter_enc.rs 28 28
 module libaom/av1/encoder/segmentation.rs 5 0
-module libaom/av1/encoder/speed_features.rs 30 30
+module libaom/av1/encoder/speed_features.rs 3 0
 module libaom/av1/encoder/superres_scale.rs 7 0
 module libaom/av1/encoder/svc_layercontext.rs 20 20
 module libaom/av1/encoder/temporal_filter.rs 33 33
@@ -333,6 +333,6 @@ module simd/av1/encoder/x86/model_rd_sse2.rs 1 1
 module simd/av1/encoder/x86/rdopt_avx2.rs 2 2
 module simd/av1/encoder/x86/rdopt_sse4.rs 2 2
 module simd/mod.rs 0 0
-copies 6
-copy fn aom_once 4
-copy static INIT_ARRAY 2
+copies 4
+copy fn aom_once 3
+copy static INIT_ARRAY 1
