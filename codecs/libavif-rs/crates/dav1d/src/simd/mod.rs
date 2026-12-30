@@ -106,6 +106,112 @@ pub(crate) use arm::msac;
 #[cfg(target_arch = "x86_64")]
 pub(crate) use x86::msac;
 
+/// Borrowed, initialized [`crate::types::MsacContext`] whose backing buffer
+/// `buf_pos..buf_end` is guaranteed readable for `'a`.
+///
+/// Isolates the narrow `unsafe` boundary into `simd::{arm,x86}::msac` kernels
+/// and raw `buf_pos..buf_end` reads so `common/{msac,symbol_reader,coefs}.rs`
+/// stay `#![forbid(unsafe_code)]`.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+pub(crate) struct Msac<'a> {
+    ctx: &'a mut crate::types::MsacContext,
+}
+
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+impl<'a> Msac<'a> {
+    /// Wraps an already-initialized [`crate::types::MsacContext`].
+    ///
+    /// # Safety
+    /// `ctx` must have been initialized by `dav1d_msac_init`, and the slice
+    /// `ctx.buf_pos..ctx.buf_end` must remain readable for the entire lifetime `'a`.
+    #[inline(always)]
+    pub(crate) unsafe fn from_raw(ctx: &'a mut crate::types::MsacContext) -> Self {
+        Self { ctx }
+    }
+
+    /// Initializes `ctx` over `data` and returns a safe lifetime-bound reader.
+    #[inline(always)]
+    pub(crate) fn init(
+        ctx: &'a mut crate::types::MsacContext,
+        data: &'a [u8],
+        disable_cdf_update: bool,
+    ) -> Self {
+        crate::common::msac::dav1d_msac_init(ctx, data, disable_cdf_update);
+        Self { ctx }
+    }
+
+    #[inline(always)]
+    pub(crate) fn dif(&self) -> crate::types::ec_win {
+        self.ctx.dif
+    }
+
+    #[inline(always)]
+    pub(crate) fn rng(&self) -> u32 {
+        self.ctx.rng
+    }
+
+    #[inline(always)]
+    pub(crate) fn cnt(&self) -> i32 {
+        self.ctx.cnt
+    }
+
+    #[inline(always)]
+    pub(crate) fn allow_update_cdf(&self) -> bool {
+        self.ctx.allow_update_cdf != 0
+    }
+
+    #[inline(always)]
+    pub(crate) fn state(&self) -> (u64, u32, u32, bool) {
+        (
+            self.ctx.dif as u64,
+            self.ctx.rng,
+            self.ctx.cnt as u32,
+            self.ctx.allow_update_cdf != 0,
+        )
+    }
+
+    #[inline(always)]
+    pub(crate) fn store_state(&mut self, window: u64, range: u32, count: u32) {
+        self.ctx.dif = window as usize;
+        self.ctx.rng = range;
+        self.ctx.cnt = count as i32;
+    }
+
+    #[inline(always)]
+    pub(crate) fn set_norm_state(&mut self, dif: crate::types::ec_win, rng: u32, cnt: i32) {
+        self.ctx.dif = dif;
+        self.ctx.rng = rng;
+        self.ctx.cnt = cnt;
+    }
+
+    #[inline(always)]
+    pub(crate) fn ctx_refill(&mut self) {
+        // SAFETY: `Msac<'a>` guarantees `buf_pos <= buf_end` and `buf_pos..buf_end`
+        // is readable for `'a`.
+        let mut slice = unsafe {
+            let len = self.ctx.buf_end.offset_from(self.ctx.buf_pos) as usize;
+            core::slice::from_raw_parts(self.ctx.buf_pos, len)
+        };
+        crate::common::msac::ctx_refill_slice(&mut self.ctx.dif, &mut self.ctx.cnt, &mut slice);
+        self.ctx.buf_pos = slice.as_ptr();
+    }
+
+    #[inline(always)]
+    pub(crate) fn refill_state(&mut self, count: u32, window: u64) -> (u32, u64) {
+        msac::refill(self, count, window)
+    }
+
+    #[inline(always)]
+    pub(super) fn as_mut_ptr(&mut self) -> *mut crate::types::MsacContext {
+        self.ctx
+    }
+
+    #[cfg(test)]
+    pub(crate) fn debug_state(&self) -> (*const u8, crate::types::ec_win, u32, i32) {
+        (self.ctx.buf_pos, self.ctx.dif, self.ctx.rng, self.ctx.cnt)
+    }
+}
+
 #[cfg(all(test, any(target_arch = "aarch64", target_arch = "x86_64")))]
 mod loopfilter_tests;
 

@@ -46,8 +46,26 @@
 //! The values are those of the kernels in `simd/`, the bits below the valid
 //! part of the window included: the refill is the same function.
 
-use crate::simd::msac::refill;
-use crate::types::MsacContext;
+#![forbid(unsafe_code)]
+
+use crate::types::Msac;
+
+/// Packs four 16-bit CDF lanes into a 64-bit little-endian word.
+#[inline(always)]
+fn pack_cdf4(cdf: &[u16; 4]) -> u64 {
+    (cdf[0] as u64) | ((cdf[1] as u64) << 16) | ((cdf[2] as u64) << 32) | ((cdf[3] as u64) << 48)
+}
+
+/// Unpacks a 64-bit little-endian word back into four 16-bit CDF lanes.
+#[inline(always)]
+fn unpack_cdf4(word: u64) -> [u16; 4] {
+    [
+        word as u16,
+        (word >> 16) as u16,
+        (word >> 32) as u16,
+        (word >> 48) as u16,
+    ]
+}
 
 /// Adapts a CDF with `N` = 2 or 3 boundaries to `value`: the boundaries below
 /// `value` move toward 32768, the others toward 0. `word` is the CDF as four
@@ -58,13 +76,13 @@ fn adapt_word<const N: usize>(word: u64, value: u32) -> u64 {
     let ones: u64 = if N == 3 { 0x1_0001_0001 } else { 0x1_0001 };
     // The count is at most 32: its top bit decides whether it still grows.
     let count = word >> (16 * N);
-    let base = word + (!(word >> 5) & 1 << (16 * N));
+    let base = word + (!(word >> 5) & (1 << (16 * N)));
     let step = (count as usize >> 4) & 3;
-    let rate = 4 + (N > 2) as usize + step;
+    let rate = 4 + usize::from(N > 2) + step;
     // The bits a lane keeps after a shift of the word.
     let lanes = LANES[N - 2][step];
-    let up = base + ((ones * 32768).wrapping_sub(word) >> rate & lanes);
-    let down = base - (word >> rate & lanes);
+    let up = base + (((ones * 32768).wrapping_sub(word) >> rate) & lanes);
+    let down = base - ((word >> rate) & lanes);
     up ^ ((up ^ down) & (!0 << (16 * value)))
 }
 
@@ -75,8 +93,8 @@ static LANES: [[u64; 4]; 2] = [
     [0x07ff_07ff_07ff, 0x03ff_03ff_03ff, 0x01ff_01ff_01ff, 0],
 ];
 
-pub(crate) struct SymbolReader {
-    context: *mut MsacContext,
+pub(crate) struct SymbolReader<'a, 'b> {
+    context: &'b mut Msac<'a>,
     /// `dif`, `rng` and `cnt` of the context.
     window: u64,
     range: u32,
@@ -84,33 +102,25 @@ pub(crate) struct SymbolReader {
     adapt: bool,
 }
 
-impl SymbolReader {
+impl<'a, 'b> SymbolReader<'a, 'b> {
     /// Takes the state out of `context`, which is stale until `finish`.
-    ///
-    /// # Safety
-    /// `context` is initialized (`dav1d_msac_init`), its buffer is readable,
-    /// and both outlive the reader without another access through the context.
     #[inline(always)]
-    pub(crate) unsafe fn new(context: *mut MsacContext) -> Self {
-        // SAFETY: the context is live, as the caller guarantees.
-        let state = unsafe { &*context };
+    pub(crate) fn new(context: &'b mut Msac<'a>) -> Self {
+        let (window, range, count, adapt) = context.state();
         Self {
             context,
-            window: state.dif as u64,
-            range: state.rng,
-            count: state.cnt as u32,
-            adapt: state.allow_update_cdf != 0,
+            window,
+            range,
+            count,
+            adapt,
         }
     }
 
     /// Stores the state back.
     #[inline(always)]
     pub(crate) fn finish(self) {
-        // SAFETY: the context is live, as the caller of `new` guarantees.
-        let state = unsafe { &mut *self.context };
-        state.dif = self.window as usize;
-        state.rng = self.range;
-        state.cnt = self.count as i32;
+        self.context
+            .store_state(self.window, self.range, self.count);
     }
 
     /// `ctx_norm`: `range` (never 0) becomes the range, shifted up to 16 bits.
@@ -129,9 +139,7 @@ impl SymbolReader {
         let (count, below) = self.count.overflowing_sub(shift);
         self.count = count;
         if below {
-            // SAFETY: the context and its buffer are live, as the caller of
-            // `new` guarantees.
-            (self.count, self.window) = unsafe { refill(self.context, self.count, self.window) };
+            (self.count, self.window) = self.context.refill_state(self.count, self.window);
         }
     }
 
@@ -141,8 +149,9 @@ impl SymbolReader {
     fn symbol<const N: usize>(&mut self, word: &mut u64) -> u32 {
         let code = (self.window >> 48) as u32;
         let scale = self.range >> 8;
-        let bound =
-            |i: usize| (scale * ((*word >> (16 * i + 6)) as u32 & 0x3ff) + 8 * (N - i) as u32) >> 1;
+        let bound = |i: usize| {
+            (scale * (((*word >> (16 * i + 6)) as u32) & 0x3ff) + 8 * (N - i) as u32) >> 1
+        };
         let v0 = bound(0);
         let v1 = bound(1);
         let v2 = if N == 3 { bound(2) } else { 0 };
@@ -156,7 +165,7 @@ impl SymbolReader {
             (u_low, v_low)
         };
         self.renormalize(self.window - ((v as u64) << 48), u - v);
-        let value = below0 as u32 + below1 as u32 + below2 as u32;
+        let value = u32::from(below0) + u32::from(below1) + u32::from(below2);
         if self.adapt {
             *word = adapt_word::<N>(*word, value);
         }
@@ -164,48 +173,27 @@ impl SymbolReader {
     }
 
     /// `dav1d_msac_decode_symbol_adapt4(s, cdf, 2)`: one of three values.
-    ///
-    /// # Safety
-    /// `cdf` points to a CDF of the tile that this reader decodes, which no
-    /// other thread uses: decreasing boundaries, then the number of symbols it
-    /// has adapted to.
     #[inline(always)]
-    pub(crate) unsafe fn symbol3(&mut self, cdf: *mut [u16; 4]) -> u32 {
-        // SAFETY: the four halfwords of the caller's CDF, which belongs to
-        // this tile.
-        let mut word = unsafe { cdf.cast::<u64>().read_unaligned() };
+    pub(crate) fn symbol3(&mut self, cdf: &mut [u16; 4]) -> u32 {
+        let mut word = pack_cdf4(cdf);
         let value = self.symbol::<2>(&mut word);
-        // SAFETY: as above.
-        unsafe { cdf.cast::<u64>().write_unaligned(word) };
+        *cdf = unpack_cdf4(word);
         value
     }
 
     /// `dav1d_msac_decode_symbol_adapt4(s, cdf, 3)`: one of four values.
-    ///
-    /// # Safety
-    /// `cdf` points to a CDF of the tile that this reader decodes, which no
-    /// other thread uses: decreasing boundaries, then the number of symbols it
-    /// has adapted to.
     #[inline(always)]
-    pub(crate) unsafe fn symbol4(&mut self, cdf: *mut [u16; 4]) -> u32 {
-        // SAFETY: the four halfwords of the caller's CDF, which belongs to
-        // this tile.
-        let mut word = unsafe { cdf.cast::<u64>().read_unaligned() };
+    pub(crate) fn symbol4(&mut self, cdf: &mut [u16; 4]) -> u32 {
+        let mut word = pack_cdf4(cdf);
         let value = self.symbol::<3>(&mut word);
-        // SAFETY: as above.
-        unsafe { cdf.cast::<u64>().write_unaligned(word) };
+        *cdf = unpack_cdf4(word);
         value
     }
 
     /// `dav1d_msac_decode_hi_tok`: a token from 3 to 15.
-    ///
-    /// # Safety
-    /// As `symbol4`.
     #[inline(always)]
-    pub(crate) unsafe fn hi_tok(&mut self, cdf: *mut [u16; 4]) -> u32 {
-        // SAFETY: the four halfwords of the caller's CDF, which belongs to
-        // this tile.
-        let mut word = unsafe { cdf.cast::<u64>().read_unaligned() };
+    pub(crate) fn hi_tok(&mut self, cdf: &mut [u16; 4]) -> u32 {
+        let mut word = pack_cdf4(cdf);
         let mut token = 3;
         loop {
             let more = self.symbol::<3>(&mut word);
@@ -214,8 +202,7 @@ impl SymbolReader {
                 break;
             }
         }
-        // SAFETY: as above.
-        unsafe { cdf.cast::<u64>().write_unaligned(word) };
+        *cdf = unpack_cdf4(word);
         token
     }
 
@@ -230,7 +217,7 @@ impl SymbolReader {
             (self.window.wrapping_sub(bound), self.range.wrapping_sub(v))
         };
         self.renormalize(window, range);
-        below as u32
+        u32::from(below)
     }
 
     /// `dav1d_msac_decode_bool_equi`
@@ -244,21 +231,16 @@ impl SymbolReader {
     pub(crate) fn bools(&mut self, n: u32) -> u32 {
         let mut value = 0;
         for _ in 0..n {
-            value = value << 1 | self.bool_equi();
+            value = (value << 1) | self.bool_equi();
         }
         value
     }
 
     /// `dav1d_msac_decode_bool_adapt`
-    ///
-    /// # Safety
-    /// `cdf` points to a CDF of the tile that this reader decodes, which no
-    /// other thread uses, with one boundary.
     #[inline(always)]
-    pub(crate) unsafe fn bool_adapt(&mut self, cdf: *mut [u16; 2]) -> u32 {
-        // SAFETY: the contract of this function.
-        let [probability, adapted] = unsafe { &mut *cdf };
-        let value = self.bit((((self.range >> 8) * (*probability as u32 >> 6)) >> 1) + 4);
+    pub(crate) fn bool_adapt(&mut self, cdf: &mut [u16; 2]) -> u32 {
+        let [probability, adapted] = cdf;
+        let value = self.bit((((self.range >> 8) * ((*probability as u32) >> 6)) >> 1) + 4);
         if self.adapt {
             let rate = 4 + (*adapted >> 4);
             if value != 0 {
@@ -266,7 +248,7 @@ impl SymbolReader {
             } else {
                 *probability -= *probability >> rate;
             }
-            *adapted += (*adapted < 32) as u16;
+            *adapted += u16::from(*adapted < 32);
         }
         value
     }
@@ -275,21 +257,16 @@ impl SymbolReader {
     #[inline(always)]
     pub(crate) fn golomb(&mut self) -> u32 {
         let value;
-        // SAFETY: the context and its buffer are live, as the caller of `new`
-        // guarantees.
         (self.window, self.range, self.count, value) =
-            unsafe { read_golomb(self.context, self.window, self.range, self.count) };
+            read_golomb(self.context, self.window, self.range, self.count);
         value
     }
 }
 
 /// Out of line, because it is rare; the state goes in and out as values.
-///
-/// # Safety
-/// As `SymbolReader::new`; the other arguments are the state of that reader.
 #[inline(never)]
-unsafe fn read_golomb(
-    context: *mut MsacContext,
+fn read_golomb(
+    context: &mut Msac<'_>,
     window: u64,
     range: u32,
     count: u32,
@@ -321,7 +298,7 @@ unsafe fn read_golomb(
 mod tests {
     use super::*;
     use crate::common::msac as c;
-    use crate::simd::msac as kernels;
+    use crate::types::MsacContext;
 
     fn random(seed: &mut u32) -> u32 {
         *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -357,80 +334,87 @@ mod tests {
                 let count = (random(&mut seed) % 33) as u16;
                 *cdf = random_cdf([2, 3, 3, 1, 0, 0][kind], count, &mut seed);
             }
-            // SAFETY: a zeroed context is what `dav1d_msac_init` fills, and the
-            // buffer and the CDFs outlive the contexts.
-            unsafe {
-                let mut context: MsacContext = core::mem::zeroed();
-                c::dav1d_msac_init(
-                    &mut context,
-                    buffer.as_ptr(),
-                    buffer.len(),
-                    (round % 5 == 0) as i32,
-                );
-                let (mut by_c, mut by_kernel) = (context, context);
-                let (mut c_cdfs, mut kernel_cdfs) = (cdfs, cdfs);
-                for _ in 0..buffer.len() * 8 + 200 {
-                    let kind = only.unwrap_or(random(&mut seed) as usize % KINDS);
-                    let cdf = &raw mut cdfs[kind];
-                    let mut reader = SymbolReader::new(&mut context);
-                    let value = match kind {
-                        0 => reader.symbol3(cdf),
-                        1 => reader.symbol4(cdf),
-                        2 => reader.hi_tok(cdf),
-                        3 => reader.bool_adapt(cdf.cast()),
-                        4 => reader.bools(3),
-                        _ => reader.golomb(),
-                    };
-                    reader.finish();
+            let disable_update = round % 5 == 0;
+            let mut context = MsacContext::ZEROED;
+            let mut by_c = MsacContext::ZEROED;
+            let mut by_kernel = MsacContext::ZEROED;
+            let mut msac = Msac::init(&mut context, &buffer, disable_update);
+            let mut msac_c = Msac::init(&mut by_c, &buffer, disable_update);
+            let mut msac_kernel = Msac::init(&mut by_kernel, &buffer, disable_update);
+            let (mut c_cdfs, mut kernel_cdfs) = (cdfs, cdfs);
+            for _ in 0..buffer.len() * 8 + 200 {
+                let kind = only.unwrap_or(random(&mut seed) as usize % KINDS);
+                let mut reader = SymbolReader::new(&mut msac);
+                let value = match kind {
+                    0 => reader.symbol3(&mut cdfs[kind]),
+                    1 => reader.symbol4(&mut cdfs[kind]),
+                    2 => reader.hi_tok(&mut cdfs[kind]),
+                    3 => reader.bool_adapt((&mut cdfs[kind][..2]).try_into().unwrap()),
+                    4 => reader.bools(3),
+                    _ => reader.golomb(),
+                };
+                reader.finish();
 
-                    let s = &raw mut by_kernel;
-                    let cdf = kernel_cdfs[kind].as_mut_ptr();
-                    let bit = || kernels::dav1d_msac_decode_bool_equi(s);
-                    let expected = match kind {
-                        0 => kernels::dav1d_msac_decode_symbol_adapt4(s, cdf, 2),
-                        1 => kernels::dav1d_msac_decode_symbol_adapt4(s, cdf, 3),
-                        2 => kernels::dav1d_msac_decode_hi_tok(s, cdf),
-                        3 => kernels::dav1d_msac_decode_bool_adapt(s, cdf),
-                        4 => bit() << 2 | bit() << 1 | bit(),
-                        _ => golomb(bit),
-                    };
-                    assert_eq!(value, expected, "kind {kind}");
-                    assert_eq!(
-                        (context.buf_pos, context.dif, context.rng, context.cnt),
-                        (
-                            by_kernel.buf_pos,
-                            by_kernel.dif,
-                            by_kernel.rng,
-                            by_kernel.cnt
-                        ),
-                        "kind {kind}"
-                    );
-                    // The kernels scribble on the unused lane of three values.
-                    let used = [3, 4, 4, 2, 0, 0][kind];
-                    assert_eq!(cdfs[kind][..used], kernel_cdfs[kind][..used], "kind {kind}");
-
-                    if by_c.cnt < 0 {
-                        continue;
+                let expected = match kind {
+                    0 => crate::simd::msac::dav1d_msac_decode_symbol_adapt4(
+                        &mut msac_kernel,
+                        &mut kernel_cdfs[kind],
+                        2,
+                    ),
+                    1 => crate::simd::msac::dav1d_msac_decode_symbol_adapt4(
+                        &mut msac_kernel,
+                        &mut kernel_cdfs[kind],
+                        3,
+                    ),
+                    2 => crate::simd::msac::dav1d_msac_decode_hi_tok(
+                        &mut msac_kernel,
+                        &mut kernel_cdfs[kind],
+                    ),
+                    3 => crate::simd::msac::dav1d_msac_decode_bool_adapt(
+                        &mut msac_kernel,
+                        (&mut kernel_cdfs[kind][..2]).try_into().unwrap(),
+                    ),
+                    4 => {
+                        (crate::simd::msac::dav1d_msac_decode_bool_equi(&mut msac_kernel) << 2)
+                            | (crate::simd::msac::dav1d_msac_decode_bool_equi(&mut msac_kernel)
+                                << 1)
+                            | crate::simd::msac::dav1d_msac_decode_bool_equi(&mut msac_kernel)
                     }
-                    let s = &raw mut by_c;
-                    let cdf = c_cdfs[kind].as_mut_ptr();
-                    let bit = || c::dav1d_msac_decode_bool_equi_c(s);
-                    let expected = match kind {
-                        0 => c::dav1d_msac_decode_symbol_adapt_c(s, cdf, 2),
-                        1 => c::dav1d_msac_decode_symbol_adapt_c(s, cdf, 3),
-                        2 => c::dav1d_msac_decode_hi_tok_c(s, cdf),
-                        3 => c::dav1d_msac_decode_bool_adapt_c(s, cdf),
-                        4 => bit() << 2 | bit() << 1 | bit(),
-                        _ => golomb(bit),
-                    };
-                    assert_eq!((value, cdfs[kind]), (expected, c_cdfs[kind]), "kind {kind}");
+                    _ => {
+                        golomb(|| crate::simd::msac::dav1d_msac_decode_bool_equi(&mut msac_kernel))
+                    }
+                };
+                assert_eq!(value, expected, "kind {kind}");
+                assert_eq!(msac.debug_state(), msac_kernel.debug_state(), "kind {kind}");
+                // The kernels scribble on the unused lane of three values.
+                let used = [3, 4, 4, 2, 0, 0][kind];
+                assert_eq!(cdfs[kind][..used], kernel_cdfs[kind][..used], "kind {kind}");
+
+                if msac_c.cnt() < 0 {
+                    continue;
                 }
+                let expected = match kind {
+                    0 => c::dav1d_msac_decode_symbol_adapt_c(&mut msac_c, &mut c_cdfs[kind], 2),
+                    1 => c::dav1d_msac_decode_symbol_adapt_c(&mut msac_c, &mut c_cdfs[kind], 3),
+                    2 => c::dav1d_msac_decode_hi_tok_c(&mut msac_c, &mut c_cdfs[kind]),
+                    3 => c::dav1d_msac_decode_bool_adapt_c(
+                        &mut msac_c,
+                        (&mut c_cdfs[kind][..2]).try_into().unwrap(),
+                    ),
+                    4 => {
+                        (c::dav1d_msac_decode_bool_equi_c(&mut msac_c) << 2)
+                            | (c::dav1d_msac_decode_bool_equi_c(&mut msac_c) << 1)
+                            | c::dav1d_msac_decode_bool_equi_c(&mut msac_c)
+                    }
+                    _ => golomb(|| c::dav1d_msac_decode_bool_equi_c(&mut msac_c)),
+                };
+                assert_eq!((value, cdfs[kind]), (expected, c_cdfs[kind]), "kind {kind}");
             }
         }
     }
 
     /// `read_golomb` of the original.
-    fn golomb(bit: impl Fn() -> u32) -> u32 {
+    fn golomb(mut bit: impl FnMut() -> u32) -> u32 {
         let mut len = 0;
         while bit() == 0 && len < 32 {
             len += 1;

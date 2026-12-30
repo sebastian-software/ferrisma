@@ -26,11 +26,292 @@
  */
 
 // Ported from upstream/dav1d/src/cdf.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::common::r#ref::Dav1dRef;
+#![forbid(unsafe_code)]
+
+use core::mem;
+
+use crate::platform::{fault_fails, Shared, SharedMutex};
 use crate::types::*;
-use libc::memcpy;
+
+struct CdfPoolInner {
+    buffers: Vec<Vec<CdfContext>>,
+    ended: bool,
+}
+
+/// Thread-safe free-list pool of owned [`CdfContext`] buffers with fallible allocation.
+#[derive(Clone)]
+pub(crate) struct CdfPool {
+    inner: SharedMutex<CdfPoolInner>,
+}
+
+impl CdfPool {
+    /// Creates a new CDF buffer pool, or `None` on OOM or fault injection.
+    #[cold]
+    pub(crate) fn new() -> Option<Self> {
+        let inner = SharedMutex::try_new(CdfPoolInner {
+            buffers: Vec::new(),
+            ended: false,
+        })?;
+        Some(Self { inner })
+    }
+
+    /// Pops a cached [`CdfContext`] from the pool or allocates a fresh zeroed one.
+    /// Returns `None` on OOM or fault injection without aborting.
+    pub(crate) fn pop(&self) -> Option<CdfRef> {
+        let cached = {
+            let mut inner = self.inner.lock();
+            inner.buffers.pop()
+        };
+        let buf = match cached {
+            Some(buf) => buf,
+            None => {
+                if fault_fails() {
+                    return None;
+                }
+                let mut v = Vec::new();
+                v.try_reserve_exact(1).ok()?;
+                v.push(ZEROED_CDF);
+                v
+            }
+        };
+        let entry = Shared::try_new(PooledCdf {
+            buf: Some(buf),
+            pool: self.clone(),
+        })?;
+        Some(CdfRef(entry))
+    }
+
+    /// Marks the pool ended and immediately frees all cached buffers.
+    #[cold]
+    pub(crate) fn end(&self) {
+        let cached = {
+            let mut inner = self.inner.lock();
+            inner.ended = true;
+            mem::take(&mut inner.buffers)
+        };
+        drop(cached);
+    }
+}
+
+struct PooledCdf {
+    buf: Option<Vec<CdfContext>>,
+    pool: CdfPool,
+}
+
+impl Drop for PooledCdf {
+    fn drop(&mut self) {
+        let Some(buf) = self.buf.take() else {
+            return;
+        };
+        let to_drop = {
+            let mut inner = self.pool.inner.lock();
+            if !inner.ended && inner.buffers.try_reserve(1).is_ok() {
+                inner.buffers.push(buf);
+                None
+            } else {
+                Some(buf)
+            }
+        };
+        drop(to_drop);
+    }
+}
+
+/// Atomically reference-counted handle to a pooled [`CdfContext`].
+#[derive(Clone)]
+pub(crate) struct CdfRef(Shared<PooledCdf>);
+
+impl CdfRef {
+    #[inline]
+    pub(crate) fn as_cdf(&self) -> &CdfContext {
+        &self.0.buf.as_ref().expect("PooledCdf accessed after drop")[0]
+    }
+
+    #[inline]
+    pub(crate) fn as_cdf_mut(&mut self) -> Option<&mut CdfContext> {
+        let inner = Shared::get_mut(&mut self.0)?;
+        Some(&mut inner.buf.as_mut().expect("PooledCdf accessed after drop")[0])
+    }
+}
+
+/// Either a static default-CDF quantization category (`0..=3`) or a pooled
+/// reference-counted [`CdfContext`].
+#[derive(Clone)]
+pub(crate) enum CdfThreadContext {
+    Static(u32),
+    Owned(CdfRef),
+}
+
+impl CdfThreadContext {
+    pub(crate) const EMPTY: Self = Self::Static(0);
+
+    #[inline]
+    pub(crate) fn as_cdf_mut(&mut self) -> Option<&mut CdfContext> {
+        match self {
+            Self::Owned(r) => r.as_cdf_mut(),
+            Self::Static(_) => None,
+        }
+    }
+}
+
+static ZEROED_CDF: CdfContext = CdfContext {
+    coef: CdfCoefContext {
+        __dav1d_align_eob_bin_16: [],
+        eob_bin_16: [[[0; 8]; 2]; 2],
+        __dav1d_align_eob_bin_32: [],
+        eob_bin_32: [[[0; 8]; 2]; 2],
+        __dav1d_align_eob_bin_64: [],
+        eob_bin_64: [[[0; 8]; 2]; 2],
+        __dav1d_align_eob_bin_128: [],
+        eob_bin_128: [[[0; 8]; 2]; 2],
+        __dav1d_align_eob_bin_256: [],
+        eob_bin_256: [[[0; 16]; 2]; 2],
+        __dav1d_align_eob_bin_512: [],
+        eob_bin_512: [[0; 16]; 2],
+        __dav1d_align_eob_bin_1024: [],
+        eob_bin_1024: [[0; 16]; 2],
+        __dav1d_align_eob_base_tok: [],
+        eob_base_tok: [[[[0; 4]; 4]; 2]; 5],
+        __dav1d_align_base_tok: [],
+        base_tok: [[[[0; 4]; 41]; 2]; 5],
+        __dav1d_align_br_tok: [],
+        br_tok: [[[[0; 4]; 21]; 2]; 4],
+        __dav1d_align_eob_hi_bit: [],
+        eob_hi_bit: [[[[0; 2]; 9]; 2]; 5],
+        __dav1d_align_skip: [],
+        skip: [[[0; 2]; 13]; 5],
+        __dav1d_align_dc_sign: [],
+        dc_sign: [[[0; 2]; 3]; 2],
+    },
+    m: CdfModeContext {
+        __dav1d_align_uv_mode: [],
+        uv_mode: [[[0; 16]; 13]; 2],
+        __dav1d_align_partition: [],
+        partition: [[[0; 16]; 4]; 5],
+        __dav1d_align_cfl_alpha: [],
+        cfl_alpha: [[0; 16]; 6],
+        __dav1d_align_txtp_inter1: [],
+        txtp_inter1: [[0; 16]; 2],
+        __dav1d_align_txtp_inter2: [],
+        txtp_inter2: [0; 16],
+        __dav1d_align_txtp_intra1: [],
+        txtp_intra1: [[[0; 8]; 13]; 2],
+        __dav1d_align_txtp_intra2: [],
+        txtp_intra2: [[[0; 8]; 13]; 3],
+        __dav1d_align_cfl_sign: [],
+        cfl_sign: [0; 8],
+        __dav1d_align_angle_delta: [],
+        angle_delta: [[0; 8]; 8],
+        __dav1d_align_filter_intra: [],
+        filter_intra: [0; 8],
+        __dav1d_align_seg_id: [],
+        seg_id: [[0; 8]; 3],
+        __dav1d_align_pal_sz: [],
+        pal_sz: [[[0; 8]; 7]; 2],
+        __dav1d_align_color_map: [],
+        color_map: [[[[0; 8]; 5]; 7]; 2],
+        __dav1d_align_txsz: [],
+        txsz: [[[0; 4]; 3]; 4],
+        __dav1d_align_delta_q: [],
+        delta_q: [0; 4],
+        __dav1d_align_delta_lf: [],
+        delta_lf: [[0; 4]; 5],
+        __dav1d_align_restore_switchable: [],
+        restore_switchable: [0; 4],
+        __dav1d_align_restore_wiener: [],
+        restore_wiener: [0; 2],
+        __dav1d_align_restore_sgrproj: [],
+        restore_sgrproj: [0; 2],
+        __dav1d_align_txtp_inter3: [],
+        txtp_inter3: [[0; 2]; 4],
+        __dav1d_align_use_filter_intra: [],
+        use_filter_intra: [[0; 2]; 22],
+        __dav1d_align_txpart: [],
+        txpart: [[[0; 2]; 3]; 7],
+        __dav1d_align_skip: [],
+        skip: [[0; 2]; 3],
+        __dav1d_align_pal_y: [],
+        pal_y: [[[0; 2]; 3]; 7],
+        __dav1d_align_pal_uv: [],
+        pal_uv: [[0; 2]; 2],
+        __dav1d_align_intrabc: [],
+        intrabc: [0; 2],
+        __dav1d_align_y_mode: [],
+        y_mode: [[0; 16]; 4],
+        __dav1d_align_wedge_idx: [],
+        wedge_idx: [[0; 16]; 9],
+        __dav1d_align_comp_inter_mode: [],
+        comp_inter_mode: [[0; 8]; 8],
+        __dav1d_align_filter: [],
+        filter: [[[0; 4]; 8]; 2],
+        __dav1d_align_interintra_mode: [],
+        interintra_mode: [[0; 4]; 4],
+        __dav1d_align_motion_mode: [],
+        motion_mode: [[0; 4]; 22],
+        __dav1d_align_skip_mode: [],
+        skip_mode: [[0; 2]; 3],
+        __dav1d_align_newmv_mode: [],
+        newmv_mode: [[0; 2]; 6],
+        __dav1d_align_globalmv_mode: [],
+        globalmv_mode: [[0; 2]; 2],
+        __dav1d_align_refmv_mode: [],
+        refmv_mode: [[0; 2]; 6],
+        __dav1d_align_drl_bit: [],
+        drl_bit: [[0; 2]; 3],
+        __dav1d_align_intra: [],
+        intra: [[0; 2]; 4],
+        __dav1d_align_comp: [],
+        comp: [[0; 2]; 5],
+        __dav1d_align_comp_dir: [],
+        comp_dir: [[0; 2]; 5],
+        __dav1d_align_jnt_comp: [],
+        jnt_comp: [[0; 2]; 6],
+        __dav1d_align_mask_comp: [],
+        mask_comp: [[0; 2]; 6],
+        __dav1d_align_wedge_comp: [],
+        wedge_comp: [[0; 2]; 9],
+        __dav1d_align_ref_0: [],
+        ref_0: [[[0; 2]; 3]; 6],
+        __dav1d_align_comp_fwd_ref: [],
+        comp_fwd_ref: [[[0; 2]; 3]; 3],
+        __dav1d_align_comp_bwd_ref: [],
+        comp_bwd_ref: [[[0; 2]; 3]; 2],
+        __dav1d_align_comp_uni_ref: [],
+        comp_uni_ref: [[[0; 2]; 3]; 3],
+        __dav1d_align_seg_pred: [],
+        seg_pred: [[0; 2]; 3],
+        __dav1d_align_interintra: [],
+        interintra: [[0; 2]; 7],
+        __dav1d_align_interintra_wedge: [],
+        interintra_wedge: [[0; 2]; 7],
+        __dav1d_align_obmc: [],
+        obmc: [[0; 2]; 22],
+    },
+    mv: CdfMvContext {
+        comp: [CdfMvComponent {
+            __dav1d_align_classes: [],
+            classes: [0; 16],
+            __dav1d_align_sign: [],
+            sign: [0; 2],
+            __dav1d_align_class0: [],
+            class0: [0; 2],
+            __dav1d_align_class0_fp: [],
+            class0_fp: [[0; 4]; 2],
+            __dav1d_align_class0_hp: [],
+            class0_hp: [0; 2],
+            __dav1d_align_classN: [],
+            classN: [[0; 2]; 10],
+            __dav1d_align_classN_fp: [],
+            classN_fp: [0; 4],
+            __dav1d_align_classN_hp: [],
+            classN_hp: [0; 2],
+        }; 2],
+        __dav1d_align_joint: [],
+        joint: [0; 4],
+    },
+    __dav1d_align_kfym: [],
+    kfym: [[[0; 16]; 5]; 5],
+};
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -46,10 +327,6 @@ pub struct CdfDefaultContextMv {
     pub comp: CdfMvComponent,
     pub __dav1d_align_joint: [crate::platform::Align8; 0],
     pub joint: [u16; 4],
-}
-#[inline]
-unsafe extern "C" fn imin(a: i32, b: i32) -> i32 {
-    return if a < b { a } else { b };
 }
 static default_cdf: CdfDefaultContext = {
     let init = CdfDefaultContext {
@@ -20681,521 +20958,572 @@ static default_coef_cdf: [CdfCoefContext; 4] = [
         init
     },
 ];
-pub unsafe extern "C" fn dav1d_cdf_thread_update(
-    hdr: *const Dav1dFrameHeader,
-    dst: *mut CdfContext,
-    src: *const CdfContext,
+pub(crate) fn dav1d_cdf_thread_update(
+    hdr: &Dav1dFrameHeader,
+    dst: &mut CdfContext,
+    src: &CdfContext,
 ) {
-    memcpy(
-        dst as *mut core::ffi::c_void,
-        src as *const core::ffi::c_void,
-        10916 as usize,
-    );
-    let mut k: i32 = 0;
-    while k < 2 {
-        let mut j: i32 = 0;
-        while j < 2 {
-            (*dst).coef.eob_bin_16[k as usize][j as usize][4] = 0 as u16;
-            j += 1;
+    // Copy everything before `m.intrabc` (`coef` and shared mode CDFs).
+    dst.coef = src.coef;
+    dst.m.uv_mode = src.m.uv_mode;
+    dst.m.partition = src.m.partition;
+    dst.m.cfl_alpha = src.m.cfl_alpha;
+    dst.m.txtp_inter1 = src.m.txtp_inter1;
+    dst.m.txtp_inter2 = src.m.txtp_inter2;
+    dst.m.txtp_intra1 = src.m.txtp_intra1;
+    dst.m.txtp_intra2 = src.m.txtp_intra2;
+    dst.m.cfl_sign = src.m.cfl_sign;
+    dst.m.angle_delta = src.m.angle_delta;
+    dst.m.filter_intra = src.m.filter_intra;
+    dst.m.seg_id = src.m.seg_id;
+    dst.m.pal_sz = src.m.pal_sz;
+    dst.m.color_map = src.m.color_map;
+    dst.m.txsz = src.m.txsz;
+    dst.m.delta_q = src.m.delta_q;
+    dst.m.delta_lf = src.m.delta_lf;
+    dst.m.restore_switchable = src.m.restore_switchable;
+    dst.m.restore_wiener = src.m.restore_wiener;
+    dst.m.restore_sgrproj = src.m.restore_sgrproj;
+    dst.m.txtp_inter3 = src.m.txtp_inter3;
+    dst.m.use_filter_intra = src.m.use_filter_intra;
+    dst.m.txpart = src.m.txpart;
+    dst.m.skip = src.m.skip;
+    dst.m.pal_y = src.m.pal_y;
+    dst.m.pal_uv = src.m.pal_uv;
+
+    for k in 0..2 {
+        for j in 0..2 {
+            dst.coef.eob_bin_16[k][j][4] = 0;
+            dst.coef.eob_bin_32[k][j][5] = 0;
+            dst.coef.eob_bin_64[k][j][6] = 0;
+            dst.coef.eob_bin_128[k][j][7] = 0;
+            dst.coef.eob_bin_256[k][j][8] = 0;
         }
-        k += 1;
     }
-    let mut k_0: i32 = 0;
-    while k_0 < 2 {
-        let mut j_0: i32 = 0;
-        while j_0 < 2 {
-            (*dst).coef.eob_bin_32[k_0 as usize][j_0 as usize][5] = 0 as u16;
-            j_0 += 1;
-        }
-        k_0 += 1;
+    for j in 0..2 {
+        dst.coef.eob_bin_512[j][9] = 0;
+        dst.coef.eob_bin_1024[j][10] = 0;
     }
-    let mut k_1: i32 = 0;
-    while k_1 < 2 {
-        let mut j_1: i32 = 0;
-        while j_1 < 2 {
-            (*dst).coef.eob_bin_64[k_1 as usize][j_1 as usize][6] = 0 as u16;
-            j_1 += 1;
-        }
-        k_1 += 1;
-    }
-    let mut k_2: i32 = 0;
-    while k_2 < 2 {
-        let mut j_2: i32 = 0;
-        while j_2 < 2 {
-            (*dst).coef.eob_bin_128[k_2 as usize][j_2 as usize][7] = 0 as u16;
-            j_2 += 1;
-        }
-        k_2 += 1;
-    }
-    let mut k_3: i32 = 0;
-    while k_3 < 2 {
-        let mut j_3: i32 = 0;
-        while j_3 < 2 {
-            (*dst).coef.eob_bin_256[k_3 as usize][j_3 as usize][8] = 0 as u16;
-            j_3 += 1;
-        }
-        k_3 += 1;
-    }
-    let mut j_4: i32 = 0;
-    while j_4 < 2 {
-        (*dst).coef.eob_bin_512[j_4 as usize][9] = 0 as u16;
-        j_4 += 1;
-    }
-    let mut j_5: i32 = 0;
-    while j_5 < 2 {
-        (*dst).coef.eob_bin_1024[j_5 as usize][10] = 0 as u16;
-        j_5 += 1;
-    }
-    let mut l: i32 = 0;
-    while l < N_TX_SIZES as i32 {
-        let mut k_4: i32 = 0;
-        while k_4 < 2 {
-            let mut j_6: i32 = 0;
-            while j_6 < 4 {
-                (*dst).coef.eob_base_tok[l as usize][k_4 as usize][j_6 as usize][2] = 0 as u16;
-                j_6 += 1;
+    for l in 0..N_TX_SIZES as usize {
+        for k in 0..2 {
+            for j in 0..4 {
+                dst.coef.eob_base_tok[l][k][j][2] = 0;
             }
-            k_4 += 1;
-        }
-        l += 1;
-    }
-    let mut l_0: i32 = 0;
-    while l_0 < N_TX_SIZES as i32 {
-        let mut k_5: i32 = 0;
-        while k_5 < 2 {
-            let mut j_7: i32 = 0;
-            while j_7 < 41 {
-                (*dst).coef.base_tok[l_0 as usize][k_5 as usize][j_7 as usize][3] = 0 as u16;
-                j_7 += 1;
+            for j in 0..41 {
+                dst.coef.base_tok[l][k][j][3] = 0;
             }
-            k_5 += 1;
-        }
-        l_0 += 1;
-    }
-    let mut l_1: i32 = 0;
-    while l_1 < 4 {
-        let mut k_6: i32 = 0;
-        while k_6 < 2 {
-            let mut j_8: i32 = 0;
-            while j_8 < 21 {
-                (*dst).coef.br_tok[l_1 as usize][k_6 as usize][j_8 as usize][3] = 0 as u16;
-                j_8 += 1;
+            for j in 0..9 {
+                dst.coef.eob_hi_bit[l][k][j][1] = 0;
             }
-            k_6 += 1;
         }
-        l_1 += 1;
+        for j in 0..13 {
+            dst.coef.skip[l][j][1] = 0;
+        }
     }
-    let mut l_2: i32 = 0;
-    while l_2 < N_TX_SIZES as i32 {
-        let mut k_7: i32 = 0;
-        while k_7 < 2 {
-            let mut j_9: i32 = 0;
-            while j_9 < 9 {
-                (*dst).coef.eob_hi_bit[l_2 as usize][k_7 as usize][j_9 as usize][1] = 0 as u16;
-                j_9 += 1;
+    for l in 0..4 {
+        for k in 0..2 {
+            for j in 0..21 {
+                dst.coef.br_tok[l][k][j][3] = 0;
             }
-            k_7 += 1;
         }
-        l_2 += 1;
     }
-    let mut k_8: i32 = 0;
-    while k_8 < N_TX_SIZES as i32 {
-        let mut j_10: i32 = 0;
-        while j_10 < 13 {
-            (*dst).coef.skip[k_8 as usize][j_10 as usize][1] = 0 as u16;
-            j_10 += 1;
+    for k in 0..2 {
+        for j in 0..3 {
+            dst.coef.dc_sign[k][j][1] = 0;
         }
-        k_8 += 1;
     }
-    let mut k_9: i32 = 0;
-    while k_9 < 2 {
-        let mut j_11: i32 = 0;
-        while j_11 < 3 {
-            (*dst).coef.dc_sign[k_9 as usize][j_11 as usize][1] = 0 as u16;
-            j_11 += 1;
+
+    for k in 0..2 {
+        let count_idx = (N_UV_INTRA_PRED_MODES as usize) - 1 - usize::from(k == 0);
+        for j in 0..N_INTRA_PRED_MODES as usize {
+            dst.m.uv_mode[k][j][count_idx] = 0;
         }
-        k_9 += 1;
     }
-    let mut k_10: i32 = 0;
-    while k_10 < 2 {
-        let mut j_12: i32 = 0;
-        while j_12 < N_INTRA_PRED_MODES as i32 {
-            (*dst).m.uv_mode[k_10 as usize][j_12 as usize]
-                [(N_UV_INTRA_PRED_MODES as i32 - 1 - (k_10 == 0) as i32) as usize] = 0 as u16;
-            j_12 += 1;
+    for j in 0..4 {
+        dst.m.partition[BL_128X128 as usize][j][(N_PARTITIONS as usize) - 3] = 0;
+    }
+    for k in (BL_64X64 as usize)..(BL_8X8 as usize) {
+        for j in 0..4 {
+            dst.m.partition[k][j][(N_PARTITIONS as usize) - 1] = 0;
         }
-        k_10 += 1;
     }
-    let mut j_13: i32 = 0;
-    while j_13 < 4 {
-        (*dst).m.partition[BL_128X128 as i32 as usize][j_13 as usize]
-            [(N_PARTITIONS as i32 - 3) as usize] = 0 as u16;
-        j_13 += 1;
+    for j in 0..4 {
+        dst.m.partition[BL_8X8 as usize][j][(N_SUB8X8_PARTITIONS as usize) - 1] = 0;
     }
-    let mut k_11: i32 = BL_64X64 as i32;
-    while k_11 < BL_8X8 as i32 {
-        let mut j_14: i32 = 0;
-        while j_14 < 4 {
-            (*dst).m.partition[k_11 as usize][j_14 as usize][(N_PARTITIONS as i32 - 1) as usize] =
-                0 as u16;
-            j_14 += 1;
+    for j in 0..6 {
+        dst.m.cfl_alpha[j][15] = 0;
+    }
+    for j in 0..2 {
+        dst.m.txtp_inter1[j][15] = 0;
+    }
+    dst.m.txtp_inter2[11] = 0;
+    for k in 0..2 {
+        for j in 0..N_INTRA_PRED_MODES as usize {
+            dst.m.txtp_intra1[k][j][6] = 0;
         }
-        k_11 += 1;
     }
-    let mut j_15: i32 = 0;
-    while j_15 < 4 {
-        (*dst).m.partition[BL_8X8 as i32 as usize][j_15 as usize]
-            [(N_SUB8X8_PARTITIONS as i32 - 1) as usize] = 0 as u16;
-        j_15 += 1;
-    }
-    let mut j_16: i32 = 0;
-    while j_16 < 6 {
-        (*dst).m.cfl_alpha[j_16 as usize][15] = 0 as u16;
-        j_16 += 1;
-    }
-    let mut j_17: i32 = 0;
-    while j_17 < 2 {
-        (*dst).m.txtp_inter1[j_17 as usize][15] = 0 as u16;
-        j_17 += 1;
-    }
-    (*dst).m.txtp_inter2[11] = 0 as u16;
-    let mut k_12: i32 = 0;
-    while k_12 < 2 {
-        let mut j_18: i32 = 0;
-        while j_18 < N_INTRA_PRED_MODES as i32 {
-            (*dst).m.txtp_intra1[k_12 as usize][j_18 as usize][6] = 0 as u16;
-            j_18 += 1;
+    for k in 0..3 {
+        for j in 0..N_INTRA_PRED_MODES as usize {
+            dst.m.txtp_intra2[k][j][4] = 0;
         }
-        k_12 += 1;
     }
-    let mut k_13: i32 = 0;
-    while k_13 < 3 {
-        let mut j_19: i32 = 0;
-        while j_19 < N_INTRA_PRED_MODES as i32 {
-            (*dst).m.txtp_intra2[k_13 as usize][j_19 as usize][4] = 0 as u16;
-            j_19 += 1;
+    dst.m.cfl_sign[7] = 0;
+    for j in 0..8 {
+        dst.m.angle_delta[j][6] = 0;
+    }
+    dst.m.filter_intra[4] = 0;
+    for j in 0..3 {
+        dst.m.seg_id[j][7] = 0;
+    }
+    for k in 0..2 {
+        for j in 0..7 {
+            dst.m.pal_sz[k][j][6] = 0;
         }
-        k_13 += 1;
     }
-    (*dst).m.cfl_sign[7] = 0 as u16;
-    let mut j_20: i32 = 0;
-    while j_20 < 8 {
-        (*dst).m.angle_delta[j_20 as usize][6] = 0 as u16;
-        j_20 += 1;
-    }
-    (*dst).m.filter_intra[4] = 0 as u16;
-    let mut j_21: i32 = 0;
-    while j_21 < 3 {
-        (*dst).m.seg_id[j_21 as usize][(8 - 1) as usize] = 0 as u16;
-        j_21 += 1;
-    }
-    let mut k_14: i32 = 0;
-    while k_14 < 2 {
-        let mut j_22: i32 = 0;
-        while j_22 < 7 {
-            (*dst).m.pal_sz[k_14 as usize][j_22 as usize][6] = 0 as u16;
-            j_22 += 1;
-        }
-        k_14 += 1;
-    }
-    let mut l_3: i32 = 0;
-    while l_3 < 2 {
-        let mut k_15: i32 = 0;
-        while k_15 < 7 {
-            let mut j_23: i32 = 0;
-            while j_23 < 5 {
-                (*dst).m.color_map[l_3 as usize][k_15 as usize][j_23 as usize]
-                    [(k_15 + 1) as usize] = 0 as u16;
-                j_23 += 1;
+    for l in 0..2 {
+        for k in 0..7 {
+            for j in 0..5 {
+                dst.m.color_map[l][k][j][k + 1] = 0;
             }
-            k_15 += 1;
         }
-        l_3 += 1;
     }
-    let mut k_16: i32 = 0;
-    while k_16 < N_TX_SIZES as i32 - 1 {
-        let mut j_24: i32 = 0;
-        while j_24 < 3 {
-            (*dst).m.txsz[k_16 as usize][j_24 as usize][imin(k_16 + 1, 2) as usize] = 0 as u16;
-            j_24 += 1;
+    for k in 0..(N_TX_SIZES as usize - 1) {
+        for j in 0..3 {
+            dst.m.txsz[k][j][(k + 1).min(2)] = 0;
         }
-        k_16 += 1;
     }
-    (*dst).m.delta_q[3] = 0 as u16;
-    let mut j_25: i32 = 0;
-    while j_25 < 5 {
-        (*dst).m.delta_lf[j_25 as usize][3] = 0 as u16;
-        j_25 += 1;
+    dst.m.delta_q[3] = 0;
+    for j in 0..5 {
+        dst.m.delta_lf[j][3] = 0;
     }
-    (*dst).m.restore_switchable[2] = 0 as u16;
-    (*dst).m.restore_wiener[1] = 0 as u16;
-    (*dst).m.restore_sgrproj[1] = 0 as u16;
-    let mut j_26: i32 = 0;
-    while j_26 < 4 {
-        (*dst).m.txtp_inter3[j_26 as usize][1] = 0 as u16;
-        j_26 += 1;
+    dst.m.restore_switchable[2] = 0;
+    dst.m.restore_wiener[1] = 0;
+    dst.m.restore_sgrproj[1] = 0;
+    for j in 0..4 {
+        dst.m.txtp_inter3[j][1] = 0;
     }
-    let mut j_27: i32 = 0;
-    while j_27 < N_BS_SIZES as i32 {
-        (*dst).m.use_filter_intra[j_27 as usize][1] = 0 as u16;
-        j_27 += 1;
+    for j in 0..N_BS_SIZES as usize {
+        dst.m.use_filter_intra[j][1] = 0;
     }
-    let mut k_17: i32 = 0;
-    while k_17 < 7 {
-        let mut j_28: i32 = 0;
-        while j_28 < 3 {
-            (*dst).m.txpart[k_17 as usize][j_28 as usize][1] = 0 as u16;
-            j_28 += 1;
+    for k in 0..7 {
+        for j in 0..3 {
+            dst.m.txpart[k][j][1] = 0;
+            dst.m.pal_y[k][j][1] = 0;
         }
-        k_17 += 1;
     }
-    let mut j_29: i32 = 0;
-    while j_29 < 3 {
-        (*dst).m.skip[j_29 as usize][1] = 0 as u16;
-        j_29 += 1;
+    for j in 0..3 {
+        dst.m.skip[j][1] = 0;
     }
-    let mut k_18: i32 = 0;
-    while k_18 < 7 {
-        let mut j_30: i32 = 0;
-        while j_30 < 3 {
-            (*dst).m.pal_y[k_18 as usize][j_30 as usize][1] = 0 as u16;
-            j_30 += 1;
-        }
-        k_18 += 1;
+    for j in 0..2 {
+        dst.m.pal_uv[j][1] = 0;
     }
-    let mut j_31: i32 = 0;
-    while j_31 < 2 {
-        (*dst).m.pal_uv[j_31 as usize][1] = 0 as u16;
-        j_31 += 1;
-    }
-    if (*hdr).frame_type as u32 & 1 as u32 == 0 {
+
+    if hdr.frame_type & 1 == 0 {
         return;
     }
-    memcpy(
-        ((*dst).m.y_mode).as_mut_ptr() as *mut core::ffi::c_void,
-        ((*src).m.y_mode).as_ptr() as *const core::ffi::c_void,
-        (12672 as usize).wrapping_sub(10944 as usize),
-    );
-    let mut j_32: i32 = 0;
-    while j_32 < 4 {
-        (*dst).m.y_mode[j_32 as usize][(N_INTRA_PRED_MODES as i32 - 1) as usize] = 0 as u16;
-        j_32 += 1;
+
+    // Copy inter/switch mode CDFs (`m.y_mode..=m.obmc`) and `mv`, preserving `kfym`.
+    dst.m.y_mode = src.m.y_mode;
+    dst.m.wedge_idx = src.m.wedge_idx;
+    dst.m.comp_inter_mode = src.m.comp_inter_mode;
+    dst.m.filter = src.m.filter;
+    dst.m.interintra_mode = src.m.interintra_mode;
+    dst.m.motion_mode = src.m.motion_mode;
+    dst.m.skip_mode = src.m.skip_mode;
+    dst.m.newmv_mode = src.m.newmv_mode;
+    dst.m.globalmv_mode = src.m.globalmv_mode;
+    dst.m.refmv_mode = src.m.refmv_mode;
+    dst.m.drl_bit = src.m.drl_bit;
+    dst.m.intra = src.m.intra;
+    dst.m.comp = src.m.comp;
+    dst.m.comp_dir = src.m.comp_dir;
+    dst.m.jnt_comp = src.m.jnt_comp;
+    dst.m.mask_comp = src.m.mask_comp;
+    dst.m.wedge_comp = src.m.wedge_comp;
+    dst.m.ref_0 = src.m.ref_0;
+    dst.m.comp_fwd_ref = src.m.comp_fwd_ref;
+    dst.m.comp_bwd_ref = src.m.comp_bwd_ref;
+    dst.m.comp_uni_ref = src.m.comp_uni_ref;
+    dst.m.seg_pred = src.m.seg_pred;
+    dst.m.interintra = src.m.interintra;
+    dst.m.interintra_wedge = src.m.interintra_wedge;
+    dst.m.obmc = src.m.obmc;
+    dst.mv = src.mv;
+
+    for j in 0..4 {
+        dst.m.y_mode[j][(N_INTRA_PRED_MODES as usize) - 1] = 0;
     }
-    let mut j_33: i32 = 0;
-    while j_33 < 9 {
-        (*dst).m.wedge_idx[j_33 as usize][15] = 0 as u16;
-        j_33 += 1;
+    for j in 0..9 {
+        dst.m.wedge_idx[j][15] = 0;
     }
-    let mut j_34: i32 = 0;
-    while j_34 < 8 {
-        (*dst).m.comp_inter_mode[j_34 as usize][(N_COMP_INTER_PRED_MODES as i32 - 1) as usize] =
-            0 as u16;
-        j_34 += 1;
+    for j in 0..8 {
+        dst.m.comp_inter_mode[j][(N_COMP_INTER_PRED_MODES as usize) - 1] = 0;
     }
-    let mut k_19: i32 = 0;
-    while k_19 < 2 {
-        let mut j_35: i32 = 0;
-        while j_35 < 8 {
-            (*dst).m.filter[k_19 as usize][j_35 as usize]
-                [(DAV1D_N_SWITCHABLE_FILTERS as i32 - 1) as usize] = 0 as u16;
-            j_35 += 1;
+    for k in 0..2 {
+        for j in 0..8 {
+            dst.m.filter[k][j][(DAV1D_N_SWITCHABLE_FILTERS as usize) - 1] = 0;
         }
-        k_19 += 1;
     }
-    let mut j_36: i32 = 0;
-    while j_36 < 4 {
-        (*dst).m.interintra_mode[j_36 as usize][3] = 0 as u16;
-        j_36 += 1;
+    for j in 0..4 {
+        dst.m.interintra_mode[j][3] = 0;
     }
-    let mut j_37: i32 = 0;
-    while j_37 < N_BS_SIZES as i32 {
-        (*dst).m.motion_mode[j_37 as usize][2] = 0 as u16;
-        j_37 += 1;
+    for j in 0..N_BS_SIZES as usize {
+        dst.m.motion_mode[j][2] = 0;
     }
-    let mut j_38: i32 = 0;
-    while j_38 < 3 {
-        (*dst).m.skip_mode[j_38 as usize][1] = 0 as u16;
-        j_38 += 1;
+    for j in 0..3 {
+        dst.m.skip_mode[j][1] = 0;
     }
-    let mut j_39: i32 = 0;
-    while j_39 < 6 {
-        (*dst).m.newmv_mode[j_39 as usize][1] = 0 as u16;
-        j_39 += 1;
+    for j in 0..6 {
+        dst.m.newmv_mode[j][1] = 0;
     }
-    let mut j_40: i32 = 0;
-    while j_40 < 2 {
-        (*dst).m.globalmv_mode[j_40 as usize][1] = 0 as u16;
-        j_40 += 1;
+    for j in 0..2 {
+        dst.m.globalmv_mode[j][1] = 0;
     }
-    let mut j_41: i32 = 0;
-    while j_41 < 6 {
-        (*dst).m.refmv_mode[j_41 as usize][1] = 0 as u16;
-        j_41 += 1;
+    for j in 0..6 {
+        dst.m.refmv_mode[j][1] = 0;
     }
-    let mut j_42: i32 = 0;
-    while j_42 < 3 {
-        (*dst).m.drl_bit[j_42 as usize][1] = 0 as u16;
-        j_42 += 1;
+    for j in 0..3 {
+        dst.m.drl_bit[j][1] = 0;
     }
-    let mut j_43: i32 = 0;
-    while j_43 < 4 {
-        (*dst).m.intra[j_43 as usize][1] = 0 as u16;
-        j_43 += 1;
+    for j in 0..4 {
+        dst.m.intra[j][1] = 0;
     }
-    let mut j_44: i32 = 0;
-    while j_44 < 5 {
-        (*dst).m.comp[j_44 as usize][1] = 0 as u16;
-        j_44 += 1;
+    for j in 0..5 {
+        dst.m.comp[j][1] = 0;
+        dst.m.comp_dir[j][1] = 0;
     }
-    let mut j_45: i32 = 0;
-    while j_45 < 5 {
-        (*dst).m.comp_dir[j_45 as usize][1] = 0 as u16;
-        j_45 += 1;
+    for j in 0..6 {
+        dst.m.jnt_comp[j][1] = 0;
+        dst.m.mask_comp[j][1] = 0;
     }
-    let mut j_46: i32 = 0;
-    while j_46 < 6 {
-        (*dst).m.jnt_comp[j_46 as usize][1] = 0 as u16;
-        j_46 += 1;
+    for j in 0..9 {
+        dst.m.wedge_comp[j][1] = 0;
     }
-    let mut j_47: i32 = 0;
-    while j_47 < 6 {
-        (*dst).m.mask_comp[j_47 as usize][1] = 0 as u16;
-        j_47 += 1;
-    }
-    let mut j_48: i32 = 0;
-    while j_48 < 9 {
-        (*dst).m.wedge_comp[j_48 as usize][1] = 0 as u16;
-        j_48 += 1;
-    }
-    let mut k_20: i32 = 0;
-    while k_20 < 6 {
-        let mut j_49: i32 = 0;
-        while j_49 < 3 {
-            (*dst).m.ref_0[k_20 as usize][j_49 as usize][1] = 0 as u16;
-            j_49 += 1;
+    for k in 0..6 {
+        for j in 0..3 {
+            dst.m.ref_0[k][j][1] = 0;
         }
-        k_20 += 1;
     }
-    let mut k_21: i32 = 0;
-    while k_21 < 3 {
-        let mut j_50: i32 = 0;
-        while j_50 < 3 {
-            (*dst).m.comp_fwd_ref[k_21 as usize][j_50 as usize][1] = 0 as u16;
-            j_50 += 1;
+    for k in 0..3 {
+        for j in 0..3 {
+            dst.m.comp_fwd_ref[k][j][1] = 0;
+            dst.m.comp_uni_ref[k][j][1] = 0;
         }
-        k_21 += 1;
     }
-    let mut k_22: i32 = 0;
-    while k_22 < 2 {
-        let mut j_51: i32 = 0;
-        while j_51 < 3 {
-            (*dst).m.comp_bwd_ref[k_22 as usize][j_51 as usize][1] = 0 as u16;
-            j_51 += 1;
+    for k in 0..2 {
+        for j in 0..3 {
+            dst.m.comp_bwd_ref[k][j][1] = 0;
         }
-        k_22 += 1;
     }
-    let mut k_23: i32 = 0;
-    while k_23 < 3 {
-        let mut j_52: i32 = 0;
-        while j_52 < 3 {
-            (*dst).m.comp_uni_ref[k_23 as usize][j_52 as usize][1] = 0 as u16;
-            j_52 += 1;
+    for j in 0..3 {
+        dst.m.seg_pred[j][1] = 0;
+    }
+    for j in 0..4 {
+        dst.m.interintra[j][1] = 0;
+    }
+    for j in 0..7 {
+        dst.m.interintra_wedge[j][1] = 0;
+    }
+    for j in 0..N_BS_SIZES as usize {
+        dst.m.obmc[j][1] = 0;
+    }
+    for comp in &mut dst.mv.comp {
+        comp.classes[10] = 0;
+        comp.sign[1] = 0;
+        comp.class0[1] = 0;
+        for j in 0..2 {
+            comp.class0_fp[j][3] = 0;
         }
-        k_23 += 1;
-    }
-    let mut j_53: i32 = 0;
-    while j_53 < 3 {
-        (*dst).m.seg_pred[j_53 as usize][1] = 0 as u16;
-        j_53 += 1;
-    }
-    let mut j_54: i32 = 0;
-    while j_54 < 4 {
-        (*dst).m.interintra[j_54 as usize][1] = 0 as u16;
-        j_54 += 1;
-    }
-    let mut j_55: i32 = 0;
-    while j_55 < 7 {
-        (*dst).m.interintra_wedge[j_55 as usize][1] = 0 as u16;
-        j_55 += 1;
-    }
-    let mut j_56: i32 = 0;
-    while j_56 < N_BS_SIZES as i32 {
-        (*dst).m.obmc[j_56 as usize][1] = 0 as u16;
-        j_56 += 1;
-    }
-    let mut k_24: i32 = 0;
-    while k_24 < 2 {
-        (*dst).mv.comp[k_24 as usize].classes[10] = 0 as u16;
-        (*dst).mv.comp[k_24 as usize].sign[1] = 0 as u16;
-        (*dst).mv.comp[k_24 as usize].class0[1] = 0 as u16;
-        let mut j_57: i32 = 0;
-        while j_57 < 2 {
-            (*dst).mv.comp[k_24 as usize].class0_fp[j_57 as usize][3] = 0 as u16;
-            j_57 += 1;
+        comp.class0_hp[1] = 0;
+        for j in 0..10 {
+            comp.classN[j][1] = 0;
         }
-        (*dst).mv.comp[k_24 as usize].class0_hp[1] = 0 as u16;
-        let mut j_58: i32 = 0;
-        while j_58 < 10 {
-            (*dst).mv.comp[k_24 as usize].classN[j_58 as usize][1] = 0 as u16;
-            j_58 += 1;
-        }
-        (*dst).mv.comp[k_24 as usize].classN_fp[3] = 0 as u16;
-        (*dst).mv.comp[k_24 as usize].classN_hp[1] = 0 as u16;
-        k_24 += 1;
+        comp.classN_fp[3] = 0;
+        comp.classN_hp[1] = 0;
     }
-    (*dst).mv.joint[(N_MV_JOINTS as i32 - 1) as usize] = 0 as u16;
+    dst.mv.joint[(N_MV_JOINTS as usize) - 1] = 0;
 }
-pub unsafe extern "C" fn dav1d_cdf_thread_init_static(cdf: *mut CdfThreadContext, qidx: u32) {
-    (*cdf).ref_0 = None;
-    (*cdf).data.qcat =
-        ((qidx > 20 as u32) as i32 + (qidx > 60 as u32) as i32 + (qidx > 120 as u32) as i32) as u32;
+
+pub(crate) fn dav1d_cdf_thread_init_static(cdf: &mut CdfThreadContext, qidx: u32) {
+    let qcat = u32::from(qidx > 20) + u32::from(qidx > 60) + u32::from(qidx > 120);
+    *cdf = CdfThreadContext::Static(qcat);
 }
-pub unsafe extern "C" fn dav1d_cdf_thread_copy(dst: *mut CdfContext, src: *const CdfThreadContext) {
-    if (*src).ref_0.is_some() {
-        memcpy(
-            dst as *mut core::ffi::c_void,
-            (*src).data.cdf as *const core::ffi::c_void,
-            ::core::mem::size_of::<CdfContext>() as usize,
-        );
-    } else {
-        (*dst).coef = default_coef_cdf[(*src).data.qcat as usize];
-        memcpy(
-            &raw mut (*dst).m as *mut CdfModeContext as *mut core::ffi::c_void,
-            &raw const default_cdf.m as *const CdfModeContext as *const core::ffi::c_void,
-            6400 as usize,
-        );
-        memcpy(
-            &raw mut *((*dst).mv.comp).as_mut_ptr().offset(1) as *mut CdfMvComponent
-                as *mut core::ffi::c_void,
-            &raw const default_cdf.mv.comp as *const CdfMvComponent as *const core::ffi::c_void,
-            (::core::mem::size_of::<CdfDefaultContext>() as usize).wrapping_sub(6272 as usize),
-        );
-    };
+
+pub(crate) fn dav1d_cdf_thread_copy(dst: &mut CdfContext, src: &CdfThreadContext) {
+    match src {
+        CdfThreadContext::Owned(cdf_ref) => {
+            *dst = *cdf_ref.as_cdf();
+        }
+        CdfThreadContext::Static(qcat) => {
+            dst.coef = default_coef_cdf[*qcat as usize];
+            dst.m = default_cdf.m;
+            dst.mv.comp[0] = default_cdf.mv.comp;
+            dst.mv.comp[1] = default_cdf.mv.comp;
+            dst.mv.joint = default_cdf.mv.joint;
+            dst.kfym = default_cdf.kfym;
+        }
+    }
 }
-pub unsafe extern "C" fn dav1d_cdf_thread_alloc(
-    c: *mut Dav1dContext,
-    cdf: *mut CdfThreadContext,
-) -> i32 {
-    let Some(pool) = (*c).cdf_pool.as_ref() else {
+
+pub(crate) fn dav1d_cdf_thread_alloc(pool: Option<&CdfPool>, cdf: &mut CdfThreadContext) -> i32 {
+    let Some(pool) = pool else {
         return -12;
     };
-    let Some(ref_0) = Dav1dRef::create_using_pool(pool, ::core::mem::size_of::<CdfContext>())
-    else {
-        (*cdf).ref_0 = None;
+    let Some(cdf_ref) = pool.pop() else {
+        *cdf = CdfThreadContext::EMPTY;
         return -12;
     };
-    (*cdf).data.cdf = ref_0.as_mut_ptr().cast::<CdfContext>();
-    (*cdf).ref_0 = Some(ref_0);
-    return 0;
+    *cdf = CdfThreadContext::Owned(cdf_ref);
+    0
 }
-pub unsafe extern "C" fn dav1d_cdf_thread_ref(
-    dst: *mut CdfThreadContext,
-    src: *mut CdfThreadContext,
-) {
-    (*dst).data = (*src).data;
-    (*dst).ref_0 = (*src).ref_0.clone();
+
+pub(crate) fn dav1d_cdf_thread_ref(dst: &mut CdfThreadContext, src: &CdfThreadContext) {
+    *dst = src.clone();
 }
-pub unsafe extern "C" fn dav1d_cdf_thread_unref(cdf: *mut CdfThreadContext) {
-    (*cdf).data = ::core::mem::zeroed();
-    (*cdf).ref_0 = None;
+
+pub(crate) fn dav1d_cdf_thread_unref(cdf: &mut CdfThreadContext) {
+    *cdf = CdfThreadContext::EMPTY;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::mem::{offset_of, size_of};
+
+    #[test]
+    fn cdf_layout_offsets_match_upstream_boundaries() {
+        assert_eq!(offset_of!(CdfContext, m.intrabc), 10916);
+        assert_eq!(offset_of!(CdfContext, m.y_mode), 10944);
+        assert_eq!(offset_of!(CdfContext, kfym), 12672);
+        assert_eq!(size_of::<CdfModeContext>(), 6272);
+        assert_eq!(offset_of!(CdfDefaultContext, mv.joint), 6400);
+    }
+
+    #[test]
+    fn thread_copy_static_populates_all_fields_without_overread() {
+        for qidx in [0u32, 20, 21, 60, 61, 120, 121, 255] {
+            let mut thread_cdf = CdfThreadContext::EMPTY;
+            dav1d_cdf_thread_init_static(&mut thread_cdf, qidx);
+            let mut dst = ZEROED_CDF;
+            dav1d_cdf_thread_copy(&mut dst, &thread_cdf);
+
+            let qcat = usize::from(qidx > 20) + usize::from(qidx > 60) + usize::from(qidx > 120);
+            assert_eq!(dst.coef.dc_sign, default_coef_cdf[qcat].dc_sign);
+            assert_eq!(dst.m.uv_mode, default_cdf.m.uv_mode);
+            assert_eq!(dst.m.obmc, default_cdf.m.obmc);
+            assert_eq!(dst.mv.comp[0].classes, default_cdf.mv.comp.classes);
+            assert_eq!(dst.mv.comp[1].classes, default_cdf.mv.comp.classes);
+            assert_eq!(dst.mv.joint, default_cdf.mv.joint);
+            assert_eq!(dst.kfym, default_cdf.kfym);
+        }
+    }
+
+    #[test]
+    fn thread_update_preserves_intrabc_kfym_and_resets_counts() {
+        let pool = CdfPool::new().unwrap();
+        let mut out_cdf = CdfThreadContext::EMPTY;
+        assert_eq!(dav1d_cdf_thread_alloc(Some(&pool), &mut out_cdf), 0);
+
+        let mut static_cdf = CdfThreadContext::EMPTY;
+        dav1d_cdf_thread_init_static(&mut static_cdf, 100);
+
+        let dst = out_cdf.as_cdf_mut().unwrap();
+        dav1d_cdf_thread_copy(dst, &static_cdf);
+        dst.m.intrabc = [1111, 2222];
+        dst.kfym[0][0][0] = 3333;
+        dst.m.y_mode[0][0] = 4444;
+
+        let mut src = ZEROED_CDF;
+        dav1d_cdf_thread_copy(&mut src, &static_cdf);
+        src.coef.dc_sign[0][0][1] = 32;
+        src.m.intrabc = [9999, 9999];
+        src.kfym[0][0][0] = 8888;
+        src.m.y_mode[0][0] = 7777;
+        src.m.y_mode[0][12] = 32;
+        src.mv.joint[3] = 32;
+
+        // Key frame (frame_type = 0): updates coef + shared m, preserves intrabc, y_mode, kfym.
+        let mut hdr = Dav1dFrameHeader {
+            frame_type: DAV1D_FRAME_TYPE_KEY,
+            ..zeroed_frame_header()
+        };
+        dav1d_cdf_thread_update(&hdr, dst, &src);
+        assert_eq!(dst.coef.dc_sign[0][0][1], 0);
+        assert_eq!(dst.m.intrabc, [1111, 2222]);
+        assert_eq!(dst.m.y_mode[0][0], 4444);
+        assert_eq!(dst.kfym[0][0][0], 3333);
+
+        // Inter frame (frame_type = 1): also updates inter mode + mv, still preserves intrabc and kfym.
+        hdr.frame_type = DAV1D_FRAME_TYPE_INTER;
+        dav1d_cdf_thread_update(&hdr, dst, &src);
+        assert_eq!(dst.m.intrabc, [1111, 2222]);
+        assert_eq!(dst.m.y_mode[0][0], 7777);
+        assert_eq!(dst.m.y_mode[0][12], 0);
+        assert_eq!(dst.mv.joint[3], 0);
+        assert_eq!(dst.kfym[0][0][0], 3333);
+
+        dav1d_cdf_thread_unref(&mut out_cdf);
+        pool.end();
+    }
+
+    fn zeroed_frame_header() -> Dav1dFrameHeader {
+        Dav1dFrameHeader {
+            film_grain: Dav1dFrameHeaderFilmGrain {
+                data: Dav1dFilmGrainData {
+                    seed: 0,
+                    num_y_points: 0,
+                    y_points: [[0; 2]; 14],
+                    chroma_scaling_from_luma: 0,
+                    num_uv_points: [0; 2],
+                    uv_points: [[[0; 2]; 10]; 2],
+                    scaling_shift: 0,
+                    ar_coeff_lag: 0,
+                    ar_coeffs_y: [0; 24],
+                    ar_coeffs_uv: [[0; 28]; 2],
+                    ar_coeff_shift: 0,
+                    grain_scale_shift: 0,
+                    uv_mult: [0; 2],
+                    uv_luma_mult: [0; 2],
+                    uv_offset: [0; 2],
+                    overlap_flag: 0,
+                    clip_to_restricted_range: 0,
+                },
+                present: 0,
+                update: 0,
+            },
+            frame_type: DAV1D_FRAME_TYPE_KEY,
+            width: [0; 2],
+            height: 0,
+            frame_offset: 0,
+            temporal_id: 0,
+            spatial_id: 0,
+            show_existing_frame: 0,
+            existing_frame_idx: 0,
+            frame_id: 0,
+            frame_presentation_delay: 0,
+            show_frame: 0,
+            showable_frame: 0,
+            error_resilient_mode: 0,
+            disable_cdf_update: 0,
+            allow_screen_content_tools: 0,
+            force_integer_mv: 0,
+            frame_size_override: 0,
+            primary_ref_frame: 0,
+            buffer_removal_time_present: 0,
+            operating_points: [Dav1dFrameHeaderOperatingPoint {
+                buffer_removal_time: 0,
+            }; 32],
+            refresh_frame_flags: 0,
+            render_width: 0,
+            render_height: 0,
+            super_res: Dav1dFrameHeaderSuperRes {
+                width_scale_denominator: 0,
+                enabled: 0,
+            },
+            have_render_size: 0,
+            allow_intrabc: 0,
+            frame_ref_short_signaling: 0,
+            refidx: [0; 7],
+            hp: 0,
+            subpel_filter_mode: 0,
+            switchable_motion_mode: 0,
+            use_ref_frame_mvs: 0,
+            refresh_context: 0,
+            tiling: Dav1dFrameHeaderTiling {
+                uniform: 0,
+                n_bytes: 0,
+                min_log2_cols: 0,
+                max_log2_cols: 0,
+                log2_cols: 0,
+                cols: 0,
+                min_log2_rows: 0,
+                max_log2_rows: 0,
+                log2_rows: 0,
+                rows: 0,
+                col_start_sb: [0; 65],
+                row_start_sb: [0; 65],
+                update: 0,
+            },
+            quant: Dav1dFrameHeaderQuant {
+                yac: 0,
+                ydc_delta: 0,
+                udc_delta: 0,
+                uac_delta: 0,
+                vdc_delta: 0,
+                vac_delta: 0,
+                qm: 0,
+                qm_y: 0,
+                qm_u: 0,
+                qm_v: 0,
+            },
+            segmentation: Dav1dFrameHeaderSegmentation {
+                enabled: 0,
+                update_map: 0,
+                temporal: 0,
+                update_data: 0,
+                seg_data: Dav1dSegmentationDataSet {
+                    d: [Dav1dSegmentationData {
+                        delta_q: 0,
+                        delta_lf_y_v: 0,
+                        delta_lf_y_h: 0,
+                        delta_lf_u: 0,
+                        delta_lf_v: 0,
+                        ref_0: 0,
+                        skip: 0,
+                        globalmv: 0,
+                    }; 8],
+                    preskip: 0,
+                    last_active_segid: 0,
+                },
+                lossless: [0; 8],
+                qidx: [0; 8],
+            },
+            delta: Dav1dFrameHeaderDelta {
+                q: Dav1dFrameHeaderDeltaQ {
+                    present: 0,
+                    res_log2: 0,
+                },
+                lf: Dav1dFrameHeaderDeltaLf {
+                    present: 0,
+                    res_log2: 0,
+                    multi: 0,
+                },
+            },
+            all_lossless: 0,
+            loopfilter: Dav1dFrameHeaderLoopfilter {
+                level_y: [0; 2],
+                level_u: 0,
+                level_v: 0,
+                mode_ref_delta_enabled: 0,
+                mode_ref_delta_update: 0,
+                mode_ref_deltas: Dav1dLoopfilterModeRefDeltas {
+                    mode_delta: [0; 2],
+                    ref_delta: [0; 8],
+                },
+                sharpness: 0,
+            },
+            cdef: Dav1dFrameHeaderCdef {
+                damping: 0,
+                n_bits: 0,
+                y_strength: [0; 8],
+                uv_strength: [0; 8],
+            },
+            restoration: Dav1dFrameHeaderRestoration {
+                type_0: [0; 3],
+                unit_size: [0; 2],
+            },
+            txfm_mode: 0,
+            switchable_comp_refs: 0,
+            skip_mode_allowed: 0,
+            skip_mode_enabled: 0,
+            skip_mode_refs: [0; 2],
+            warp_motion: 0,
+            reduced_txtp_set: 0,
+            gmv: [Dav1dWarpedMotionParams {
+                type_0: 0,
+                matrix: [0; 6],
+                u: Dav1dWarpedMotionParamsUnion { abcd: [0; 4] },
+            }; 7],
+        }
+    }
 }

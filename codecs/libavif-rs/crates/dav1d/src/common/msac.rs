@@ -26,309 +26,196 @@
  */
 
 // Ported from upstream/dav1d/src/msac.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::types::*;
+#![forbid(unsafe_code)]
 
-#[inline]
-unsafe extern "C" fn clz(mask: u32) -> i32 {
-    return mask.leading_zeros() as i32;
-}
-#[inline]
-unsafe extern "C" fn inv_recenter(r: u32, v: u32) -> u32 {
-    if v > r << 1 {
-        return v;
-    } else if v & 1 as u32 == 0 as u32 {
-        return (v >> 1 as i32).wrapping_add(r);
-    } else {
-        return r.wrapping_sub(v.wrapping_add(1 as u32) >> 1);
-    };
-}
-#[inline]
-unsafe extern "C" fn dav1d_msac_decode_bools(s: *mut MsacContext, mut n: u32) -> u32 {
-    let mut v: u32 = 0 as u32;
-    loop {
-        let fresh5 = n;
-        n = n.wrapping_sub(1);
-        if !(fresh5 != 0) {
-            break;
-        }
-        v = v << 1 | crate::simd::msac::dav1d_msac_decode_bool_equi(s);
-    }
-    return v;
-}
+use crate::types::{ec_win, Msac, MsacContext};
+
 pub const EC_PROB_SHIFT: i32 = 6;
 pub const EC_MIN_PROB: i32 = 4;
-pub const EC_WIN_SIZE: usize = (::core::mem::size_of::<ec_win>() as usize) << 3;
+pub const EC_WIN_SIZE: usize = core::mem::size_of::<ec_win>() << 3;
+
 #[inline]
-pub(crate) unsafe extern "C" fn ctx_refill(s: *mut MsacContext) {
-    let mut buf_pos: *const u8 = (*s).buf_pos;
-    let buf_end: *const u8 = (*s).buf_end;
-    let mut c: i32 = EC_WIN_SIZE
-        .wrapping_sub((*s).cnt as usize)
-        .wrapping_sub(24 as usize) as i32;
-    let mut dif: ec_win = (*s).dif;
+fn inv_recenter(r: u32, v: u32) -> u32 {
+    if v > (r << 1) {
+        v
+    } else if v & 1 == 0 {
+        (v >> 1).wrapping_add(r)
+    } else {
+        r.wrapping_sub(v.wrapping_add(1) >> 1)
+    }
+}
+
+#[inline]
+fn dav1d_msac_decode_bools(s: &mut Msac<'_>, mut n: u32) -> u32 {
+    let mut v: u32 = 0;
+    while n != 0 {
+        n -= 1;
+        v = (v << 1) | crate::simd::msac::dav1d_msac_decode_bool_equi(s);
+    }
+    v
+}
+
+#[inline]
+pub(crate) fn ctx_refill_slice(dif: &mut ec_win, cnt: &mut i32, buf: &mut &[u8]) {
+    let mut c: i32 = (EC_WIN_SIZE as i32) - *cnt - 24;
+    let mut d: ec_win = *dif;
+    debug_assert!(c >= 0 && (c as usize) < EC_WIN_SIZE);
     loop {
-        if buf_pos >= buf_end {
-            dif |= !(!(0xff as ec_win) << c);
-            break;
-        } else {
-            let fresh0 = buf_pos;
-            buf_pos = buf_pos.offset(1);
-            dif |= ((*fresh0 as i32 ^ 0xff) as ec_win) << c;
+        if let Some((&byte, rest)) = buf.split_first() {
+            *buf = rest;
+            d |= ((byte ^ 0xff) as ec_win) << c;
             c -= 8;
-            if !(c >= 0) {
+            if c < 0 {
                 break;
             }
+        } else {
+            d |= !(!(0xff as ec_win) << c);
+            break;
         }
     }
-    (*s).dif = dif;
-    (*s).cnt = EC_WIN_SIZE
-        .wrapping_sub(c as usize)
-        .wrapping_sub(24 as usize) as i32;
-    (*s).buf_pos = buf_pos;
+    *dif = d;
+    *cnt = (EC_WIN_SIZE as i32) - c - 24;
 }
-pub unsafe extern "C" fn dav1d_msac_decode_subexp(
-    s: *mut MsacContext,
-    ref_0: i32,
-    n: i32,
-    mut k: u32,
-) -> i32 {
-    if !(n >> k == 8) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"dav1d_msac_decode_subexp\0",
-            ))
-            .as_ptr(),
-            b"msac.c\0" as *const u8 as *const core::ffi::c_char,
-            63,
-            b"n >> k == 8\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    let mut a: u32 = 0 as u32;
+
+pub(crate) fn dav1d_msac_decode_subexp(s: &mut Msac<'_>, ref_0: i32, n: i32, mut k: u32) -> i32 {
+    debug_assert!(n >> k == 8);
+    let mut a: u32 = 0;
     if crate::simd::msac::dav1d_msac_decode_bool_equi(s) != 0 {
         if crate::simd::msac::dav1d_msac_decode_bool_equi(s) != 0 {
-            k = k.wrapping_add(
-                (crate::simd::msac::dav1d_msac_decode_bool_equi(s)).wrapping_add(1 as u32),
-            );
+            k = k.wrapping_add(crate::simd::msac::dav1d_msac_decode_bool_equi(s).wrapping_add(1));
         }
-        a = (1 << k) as u32;
+        a = 1u32 << k;
     }
-    let v: u32 = (dav1d_msac_decode_bools(s, k) as u32).wrapping_add(a);
-    return (if ref_0 * 2 <= n {
+    let v = dav1d_msac_decode_bools(s, k).wrapping_add(a);
+    (if ref_0 * 2 <= n {
         inv_recenter(ref_0 as u32, v)
     } else {
         ((n - 1) as u32).wrapping_sub(inv_recenter((n - 1 - ref_0) as u32, v))
-    }) as i32;
+    }) as i32
 }
+
 #[inline]
-unsafe extern "C" fn ctx_norm(s: *mut MsacContext, dif: ec_win, rng: u32) {
-    let d: i32 = 15 ^ (31 ^ clz(rng) as i32);
-    let cnt: i32 = (*s).cnt;
-    if !(rng <= 65535 as u32) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 9], [core::ffi::c_char; 9]>(*b"ctx_norm\0")).as_ptr(),
-            b"msac.c\0" as *const u8 as *const core::ffi::c_char,
-            90,
-            b"rng <= 65535U\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    (*s).dif = dif << d;
-    (*s).rng = rng << d;
-    (*s).cnt = cnt - d;
-    if (cnt as u32) < d as u32 {
-        ctx_refill(s);
+fn ctx_norm(s: &mut Msac<'_>, dif: ec_win, rng: u32) {
+    debug_assert!(rng > 0 && rng <= 65535);
+    let d: i32 = 15 ^ (31 ^ (rng.leading_zeros() as i32));
+    let cnt: i32 = s.cnt();
+    s.set_norm_state(dif << d, rng << d, cnt.wrapping_sub(d));
+    if (cnt as u32) < (d as u32) {
+        s.ctx_refill();
     }
 }
-#[cfg_attr(feature = "port-test-bridges", no_mangle)]
-pub unsafe extern "C" fn dav1d_msac_decode_bool_equi_c(s: *mut MsacContext) -> u32 {
-    let r: u32 = (*s).rng;
-    let mut dif: ec_win = (*s).dif;
-    if !(dif >> ((::core::mem::size_of::<ec_win>() as usize) << 3 as i32).wrapping_sub(16 as usize)
-        < r as ec_win) as i32 as core::ffi::c_long
-        != 0
-    {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"dav1d_msac_decode_bool_equi_c\0",
-            ))
-            .as_ptr(),
-            b"msac.c\0" as *const u8 as *const core::ffi::c_char,
-            102,
-            b"(dif >> (EC_WIN_SIZE - 16)) < r\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    let mut v: u32 = ((r >> 8) << 7 as i32).wrapping_add(EC_MIN_PROB as u32);
-    let vw: ec_win = (v as ec_win) << EC_WIN_SIZE.wrapping_sub(16 as usize);
-    let ret: u32 = (dif >= vw) as i32 as u32;
+
+pub(crate) fn dav1d_msac_decode_bool_equi_c(s: &mut Msac<'_>) -> u32 {
+    let r: u32 = s.rng();
+    let mut dif: ec_win = s.dif();
+    debug_assert!((dif >> (EC_WIN_SIZE - 16)) < (r as ec_win));
+    let mut v: u32 = ((r >> 8) << 7).wrapping_add(EC_MIN_PROB as u32);
+    let vw: ec_win = (v as ec_win) << (EC_WIN_SIZE - 16);
+    let ret: u32 = u32::from(dif >= vw);
     dif = dif.wrapping_sub((ret as ec_win).wrapping_mul(vw));
-    v = v.wrapping_add(ret.wrapping_mul(r.wrapping_sub((2 as u32).wrapping_mul(v))));
+    v = v.wrapping_add(ret.wrapping_mul(r.wrapping_sub(2u32.wrapping_mul(v))));
     ctx_norm(s, dif, v);
-    return (ret == 0) as i32 as u32;
+    u32::from(ret == 0)
 }
-#[cfg_attr(feature = "port-test-bridges", no_mangle)]
-pub unsafe extern "C" fn dav1d_msac_decode_bool_c(s: *mut MsacContext, f: u32) -> u32 {
-    let r: u32 = (*s).rng;
-    let mut dif: ec_win = (*s).dif;
-    if !(dif >> ((::core::mem::size_of::<ec_win>() as usize) << 3 as i32).wrapping_sub(16 as usize)
-        < r as ec_win) as i32 as core::ffi::c_long
-        != 0
-    {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"dav1d_msac_decode_bool_c\0",
-            ))
-            .as_ptr(),
-            b"msac.c\0" as *const u8 as *const core::ffi::c_char,
-            120,
-            b"(dif >> (EC_WIN_SIZE - 16)) < r\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    let mut v: u32 = ((r >> 8 as i32).wrapping_mul(f >> EC_PROB_SHIFT) >> 7 - EC_PROB_SHIFT)
+
+pub(crate) fn dav1d_msac_decode_bool_c(s: &mut Msac<'_>, f: u32) -> u32 {
+    let r: u32 = s.rng();
+    let mut dif: ec_win = s.dif();
+    debug_assert!((dif >> (EC_WIN_SIZE - 16)) < (r as ec_win));
+    let mut v: u32 = ((r >> 8).wrapping_mul(f >> EC_PROB_SHIFT) >> (7 - EC_PROB_SHIFT))
         .wrapping_add(EC_MIN_PROB as u32);
-    let vw: ec_win = (v as ec_win) << EC_WIN_SIZE.wrapping_sub(16 as usize);
-    let ret: u32 = (dif >= vw) as i32 as u32;
+    let vw: ec_win = (v as ec_win) << (EC_WIN_SIZE - 16);
+    let ret: u32 = u32::from(dif >= vw);
     dif = dif.wrapping_sub((ret as ec_win).wrapping_mul(vw));
-    v = v.wrapping_add(ret.wrapping_mul(r.wrapping_sub((2 as u32).wrapping_mul(v))));
+    v = v.wrapping_add(ret.wrapping_mul(r.wrapping_sub(2u32.wrapping_mul(v))));
     ctx_norm(s, dif, v);
-    return (ret == 0) as i32 as u32;
+    u32::from(ret == 0)
 }
-#[cfg_attr(feature = "port-test-bridges", no_mangle)]
-pub unsafe extern "C" fn dav1d_msac_decode_symbol_adapt_c(
-    s: *mut MsacContext,
-    cdf: *mut u16,
+
+pub(crate) fn dav1d_msac_decode_symbol_adapt_c(
+    s: &mut Msac<'_>,
+    cdf: &mut [u16],
     n_symbols: usize,
 ) -> u32 {
-    let c: u32 = ((*s).dif >> EC_WIN_SIZE.wrapping_sub(16 as usize)) as u32;
-    let r: u32 = (*s).rng >> 8;
-    let mut u: u32 = 0;
-    let mut v: u32 = (*s).rng;
+    debug_assert!(n_symbols <= 15);
+    debug_assert!(cdf.len() > n_symbols);
+    debug_assert!(cdf[n_symbols] <= 32);
+    let c: u32 = (s.dif() >> (EC_WIN_SIZE - 16)) as u32;
+    let r: u32 = s.rng() >> 8;
+    let mut u: u32;
+    let mut v: u32 = s.rng();
     let mut val: u32 = u32::MAX;
-    if !(n_symbols <= 15 as usize) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 33], [core::ffi::c_char; 33]>(
-                *b"dav1d_msac_decode_symbol_adapt_c\0",
-            ))
-            .as_ptr(),
-            b"msac.c\0" as *const u8 as *const core::ffi::c_char,
-            139,
-            b"n_symbols <= 15\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    if !(*cdf.offset(n_symbols as isize) as i32 <= 32) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 33], [core::ffi::c_char; 33]>(
-                *b"dav1d_msac_decode_symbol_adapt_c\0",
-            ))
-            .as_ptr(),
-            b"msac.c\0" as *const u8 as *const core::ffi::c_char,
-            140,
-            b"cdf[n_symbols] <= 32\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
     loop {
         val = val.wrapping_add(1);
         u = v;
-        v = r.wrapping_mul((*cdf.offset(val as isize) as i32 >> EC_PROB_SHIFT) as u32);
+        v = r.wrapping_mul((cdf[val as usize] >> EC_PROB_SHIFT) as u32);
         v >>= 7 - EC_PROB_SHIFT;
         v = v.wrapping_add((EC_MIN_PROB as u32).wrapping_mul((n_symbols as u32).wrapping_sub(val)));
-        if !(c < v) {
+        if c >= v {
             break;
         }
     }
-    if !(u <= (*s).rng) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 33], [core::ffi::c_char; 33]>(
-                *b"dav1d_msac_decode_symbol_adapt_c\0",
-            ))
-            .as_ptr(),
-            b"msac.c\0" as *const u8 as *const core::ffi::c_char,
-            150,
-            b"u <= s->rng\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
+    debug_assert!(u <= s.rng());
     ctx_norm(
         s,
-        ((*s).dif).wrapping_sub((v as ec_win) << EC_WIN_SIZE.wrapping_sub(16 as usize)),
+        s.dif().wrapping_sub((v as ec_win) << (EC_WIN_SIZE - 16)),
         u.wrapping_sub(v),
     );
-    if (*s).allow_update_cdf != 0 {
-        let count: u32 = *cdf.offset(n_symbols as isize) as u32;
-        let rate: u32 = (4 as u32)
-            .wrapping_add(count >> 4 as i32)
-            .wrapping_add((n_symbols > 2 as usize) as i32 as u32);
-        let mut i: u32 = 0;
-        i = 0 as u32;
-        while i < val {
-            let fresh1 = &raw mut *cdf.offset(i as isize);
-            *fresh1 = (*fresh1 as i32 + (32768 - *cdf.offset(i as isize) as i32 >> rate)) as u16;
-            i = i.wrapping_add(1);
+    if s.allow_update_cdf() {
+        let count: u32 = cdf[n_symbols] as u32;
+        let rate: u32 = 4 + (count >> 4) + u32::from(n_symbols > 2);
+        let val_idx = val as usize;
+        for entry in &mut cdf[..val_idx] {
+            *entry = (*entry as i32 + ((32768 - *entry as i32) >> rate)) as u16;
         }
-        while (i as usize) < n_symbols {
-            let fresh2 = &raw mut *cdf.offset(i as isize);
-            *fresh2 = (*fresh2 as i32 - (*cdf.offset(i as isize) as i32 >> rate)) as u16;
-            i = i.wrapping_add(1);
+        for entry in &mut cdf[val_idx..n_symbols] {
+            *entry = (*entry as i32 - (*entry as i32 >> rate)) as u16;
         }
-        *cdf.offset(n_symbols as isize) =
-            count.wrapping_add((count < 32 as u32) as i32 as u32) as u16;
+        cdf[n_symbols] = (count + u32::from(count < 32)) as u16;
     }
-    return val;
+    val
 }
-#[cfg_attr(feature = "port-test-bridges", no_mangle)]
-pub unsafe extern "C" fn dav1d_msac_decode_bool_adapt_c(s: *mut MsacContext, cdf: *mut u16) -> u32 {
-    let bit: u32 = crate::simd::msac::dav1d_msac_decode_bool(s, *cdf as u32) as u32;
-    if (*s).allow_update_cdf != 0 {
-        let count: u32 = *cdf.offset(1) as u32;
-        let rate: i32 = (4 as u32).wrapping_add(count >> 4) as i32;
+
+pub(crate) fn dav1d_msac_decode_bool_adapt_c(s: &mut Msac<'_>, cdf: &mut [u16; 2]) -> u32 {
+    let bit = crate::simd::msac::dav1d_msac_decode_bool(s, cdf[0] as u32);
+    if s.allow_update_cdf() {
+        let count: u32 = cdf[1] as u32;
+        let rate: u32 = 4 + (count >> 4);
         if bit != 0 {
-            let fresh3 = &raw mut *cdf.offset(0);
-            *fresh3 = (*fresh3 as i32 + (32768 - *cdf.offset(0) as i32 >> rate)) as u16;
+            cdf[0] = (cdf[0] as i32 + ((32768 - cdf[0] as i32) >> rate)) as u16;
         } else {
-            let fresh4 = &raw mut *cdf.offset(0);
-            *fresh4 = (*fresh4 as i32 - (*cdf.offset(0) as i32 >> rate)) as u16;
+            cdf[0] = (cdf[0] as i32 - (cdf[0] as i32 >> rate)) as u16;
         }
-        *cdf.offset(1) = count.wrapping_add((count < 32 as u32) as i32 as u32) as u16;
+        cdf[1] = (count + u32::from(count < 32)) as u16;
     }
-    return bit;
+    bit
 }
-#[cfg_attr(feature = "port-test-bridges", no_mangle)]
-pub unsafe extern "C" fn dav1d_msac_decode_hi_tok_c(s: *mut MsacContext, cdf: *mut u16) -> u32 {
-    let mut tok_br: u32 = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(s, cdf, 3 as usize);
-    let mut tok: u32 = (3 as u32).wrapping_add(tok_br);
-    if tok_br == 3 as u32 {
-        tok_br = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(s, cdf, 3 as usize);
-        tok = (6 as u32).wrapping_add(tok_br);
-        if tok_br == 3 as u32 {
-            tok_br = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(s, cdf, 3 as usize);
-            tok = (9 as u32).wrapping_add(tok_br);
-            if tok_br == 3 as u32 {
-                tok = (12 as u32).wrapping_add(crate::simd::msac::dav1d_msac_decode_symbol_adapt4(
-                    s, cdf, 3 as usize,
-                ));
+
+pub(crate) fn dav1d_msac_decode_hi_tok_c(s: &mut Msac<'_>, cdf: &mut [u16; 4]) -> u32 {
+    let mut tok_br = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(s, cdf, 3);
+    let mut tok = 3 + tok_br;
+    if tok_br == 3 {
+        tok_br = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(s, cdf, 3);
+        tok = 6 + tok_br;
+        if tok_br == 3 {
+            tok_br = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(s, cdf, 3);
+            tok = 9 + tok_br;
+            if tok_br == 3 {
+                tok = 12 + crate::simd::msac::dav1d_msac_decode_symbol_adapt4(s, cdf, 3);
             }
         }
     }
-    return tok;
+    tok
 }
-#[cfg_attr(feature = "port-test-bridges", no_mangle)]
-pub unsafe extern "C" fn dav1d_msac_init(
-    s: *mut MsacContext,
-    data: *const u8,
-    sz: usize,
-    disable_cdf_update_flag: i32,
-) {
-    (*s).buf_pos = data;
-    (*s).buf_end = data.offset(sz as isize);
-    (*s).dif = 0 as ec_win;
-    (*s).rng = 0x8000 as u32;
-    (*s).cnt = -15;
-    (*s).allow_update_cdf = (disable_cdf_update_flag == 0) as i32;
-    ctx_refill(s);
+
+pub(crate) fn dav1d_msac_init(s: &mut MsacContext, mut data: &[u8], disable_cdf_update: bool) {
+    let end = data.as_ptr_range().end;
+    s.dif = 0;
+    s.rng = 0x8000;
+    s.cnt = -15;
+    s.allow_update_cdf = i32::from(!disable_cdf_update);
+    ctx_refill_slice(&mut s.dif, &mut s.cnt, &mut data);
+    s.buf_pos = data.as_ptr();
+    s.buf_end = end;
 }

@@ -32,8 +32,8 @@ use crate::common::cdf::{dav1d_cdf_thread_ref, dav1d_cdf_thread_unref};
 use crate::common::data::{dav1d_data_ref, dav1d_data_unref};
 use crate::common::decode::dav1d_submit_frame;
 use crate::common::getbits::{
-    dav1d_get_bit, dav1d_get_bits, dav1d_get_bits_subexp, dav1d_get_sbits, dav1d_get_uleb128,
-    dav1d_get_uniform, dav1d_get_vlc, dav1d_init_get_bits,
+    dav1d_bytealign_get_bits, dav1d_get_bit, dav1d_get_bits, dav1d_get_bits_subexp,
+    dav1d_get_sbits, dav1d_get_uleb128, dav1d_get_uniform, dav1d_get_vlc, GetBits,
 };
 use crate::common::log::log;
 use crate::common::picture::{
@@ -84,39 +84,18 @@ unsafe extern "C" fn get_poc_diff(order_hint_n_bits: i32, poc0: i32, poc1: i32) 
     let diff: i32 = poc0 - poc1;
     return (diff & mask - 1) - (diff & mask);
 }
-#[inline]
-unsafe extern "C" fn dav1d_bytealign_get_bits(c: *mut GetBits) {
-    if !((*c).bits_left <= 7) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"dav1d_bytealign_get_bits\0",
-            ))
-            .as_ptr(),
-            b"getbits.h\0" as *const u8 as *const core::ffi::c_char,
-            60,
-            b"c->bits_left <= 7\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    (*c).bits_left = 0;
-    (*c).state = 0 as u64;
-}
-unsafe extern "C" fn check_trailing_bits(gb: *mut GetBits, strict_std_compliance: i32) -> i32 {
+unsafe extern "C" fn check_trailing_bits(gb: &mut GetBits<'_>, strict_std_compliance: i32) -> i32 {
     let trailing_one_bit: i32 = dav1d_get_bit(gb) as i32;
-    if (*gb).error != 0 {
+    if gb.has_error() {
         return -22;
     }
     if strict_std_compliance == 0 {
         return 0;
     }
-    if trailing_one_bit == 0 || (*gb).state != 0 {
+    if trailing_one_bit == 0 || gb.state() != 0 {
         return -22;
     }
-    let mut size: isize = ((*gb).ptr_end).offset_from((*gb).ptr) as isize;
-    while size > 0 as isize && *((*gb).ptr).offset((size - 1 as isize) as isize) as i32 == 0 {
-        size -= 1;
-    }
-    if size != 0 {
+    if gb.remaining().iter().any(|&b| b != 0) {
         return -22;
     }
     return 0;
@@ -124,7 +103,7 @@ unsafe extern "C" fn check_trailing_bits(gb: *mut GetBits, strict_std_compliance
 #[inline(never)]
 unsafe extern "C" fn parse_seq_hdr(
     hdr: *mut Dav1dSequenceHeader,
-    gb: *mut GetBits,
+    gb: &mut GetBits<'_>,
     strict_std_compliance: i32,
 ) -> i32 {
     let mut current_block: u64;
@@ -431,63 +410,48 @@ pub(crate) unsafe fn dav1d_parse_sequence_header(
     ptr: *const u8,
     sz: usize,
 ) -> i32 {
-    let mut gb: GetBits = GetBits {
-        state: 0,
-        bits_left: 0,
-        error: 0,
-        ptr: 0 as *const u8,
-        ptr_start: 0 as *const u8,
-        ptr_end: 0 as *const u8,
-    };
-    dav1d_init_get_bits(&raw mut gb, ptr, sz);
+    let mut gb = GetBits::new(core::slice::from_raw_parts(ptr, sz));
     let mut res: i32 = -2;
     loop {
-        dav1d_get_bit(&raw mut gb);
-        let type_0: Dav1dObuType = dav1d_get_bits(&raw mut gb, 4) as Dav1dObuType;
-        let has_extension: i32 = dav1d_get_bit(&raw mut gb) as i32;
-        let has_length_field: i32 = dav1d_get_bit(&raw mut gb) as i32;
-        dav1d_get_bits(&raw mut gb, 1 + 8 * has_extension);
-        let mut obu_end: *const u8 = gb.ptr_end;
+        dav1d_get_bit(&mut gb);
+        let type_0: Dav1dObuType = dav1d_get_bits(&mut gb, 4) as Dav1dObuType;
+        let has_extension: i32 = dav1d_get_bit(&mut gb) as i32;
+        let has_length_field: i32 = dav1d_get_bit(&mut gb) as i32;
+        dav1d_get_bits(&mut gb, 1 + 8 * has_extension);
+        let mut obu_end: usize = gb.len();
         if has_length_field != 0 {
-            let len: usize = dav1d_get_uleb128(&raw mut gb) as usize;
-            if len > obu_end.offset_from(gb.ptr) as isize as usize {
+            let len: usize = dav1d_get_uleb128(&mut gb) as usize;
+            if len > gb.remaining().len() {
                 return -22;
             }
-            obu_end = (gb.ptr).offset(len as isize);
+            obu_end = gb.pos() + len;
         }
         if type_0 as u32 == DAV1D_OBU_SEQ_HDR as i32 as u32 {
-            res = parse_seq_hdr(out, &raw mut gb, 0);
+            res = parse_seq_hdr(out, &mut gb, 0);
             if res < 0 {
                 return res;
             }
-            if gb.ptr > obu_end {
+            if gb.pos() > obu_end {
                 return -22;
             }
-            dav1d_bytealign_get_bits(&raw mut gb);
+            dav1d_bytealign_get_bits(&mut gb);
         }
-        if gb.error != 0 {
+        if gb.has_error() {
             return -22;
         }
-        if !(gb.state == 0 as u64 && gb.bits_left == 0) as i32 as core::ffi::c_long != 0 {
-            crate::platform::assertion(
-                (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                    *b"dav1d_parse_sequence_header\0",
-                ))
-                .as_ptr(),
-                b"obu.c\0" as *const u8 as *const core::ffi::c_char,
-                334,
-                b"gb.state == 0 && gb.bits_left == 0\0" as *const u8 as *const core::ffi::c_char,
-            );
-        } else {
-        };
-        gb.ptr = obu_end;
-        if !(gb.ptr < gb.ptr_end) {
+        debug_assert!(gb.state() == 0 && gb.bits_left() == 0);
+        gb.seek(obu_end);
+        if !(gb.pos() < gb.len()) {
             break;
         }
     }
     return res;
 }
-unsafe extern "C" fn read_frame_size(c: *mut Dav1dContext, gb: *mut GetBits, use_ref: i32) -> i32 {
+unsafe extern "C" fn read_frame_size(
+    c: *mut Dav1dContext,
+    gb: &mut GetBits<'_>,
+    use_ref: i32,
+) -> i32 {
     let seqhdr: *const Dav1dSequenceHeader = (*c).seq_hdr;
     let hdr: *mut Dav1dFrameHeader = (*c).frame_hdr;
     if use_ref != 0 {
@@ -573,7 +537,7 @@ static default_mode_ref_deltas: Dav1dLoopfilterModeRefDeltas = {
     };
     init
 };
-unsafe extern "C" fn parse_frame_hdr(c: *mut Dav1dContext, gb: *mut GetBits) -> i32 {
+unsafe extern "C" fn parse_frame_hdr(c: *mut Dav1dContext, gb: &mut GetBits<'_>) -> i32 {
     let mut sbsz_min1: i32 = 0;
     let mut sbsz_log2: i32 = 0;
     let mut sbw: i32 = 0;
@@ -1985,7 +1949,7 @@ unsafe extern "C" fn parse_frame_hdr(c: *mut Dav1dContext, gb: *mut GetBits) -> 
     );
     return -22;
 }
-unsafe extern "C" fn parse_tile_hdr(c: *mut Dav1dContext, gb: *mut GetBits) {
+unsafe extern "C" fn parse_tile_hdr(c: *mut Dav1dContext, gb: &mut GetBits<'_>) {
     let n_tiles: i32 = (*(*c).frame_hdr).tiling.cols as i32 * (*(*c).frame_hdr).tiling.rows as i32;
     let have_tile_pos: i32 = (if n_tiles > 1 {
         dav1d_get_bit(gb)
@@ -2009,35 +1973,26 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
     let mut temporal_id: i32 = 0;
     let mut spatial_id: i32 = 0;
     let mut current_block: u64;
-    let mut gb: GetBits = GetBits {
-        state: 0,
-        bits_left: 0,
-        error: 0,
-        ptr: 0 as *const u8,
-        ptr_start: 0 as *const u8,
-        ptr_end: 0 as *const u8,
-    };
+    let mut gb = GetBits::new(core::slice::from_raw_parts((*in_0).data, (*in_0).sz));
     let mut res: i32 = 0;
-    dav1d_init_get_bits(&raw mut gb, (*in_0).data, (*in_0).sz);
-    let obu_forbidden_bit: i32 = dav1d_get_bit(&raw mut gb) as i32;
+    let obu_forbidden_bit: i32 = dav1d_get_bit(&mut gb) as i32;
     if !((*c).strict_std_compliance != 0 && obu_forbidden_bit != 0) {
-        type_0 = dav1d_get_bits(&raw mut gb, 4) as Dav1dObuType;
-        has_extension = dav1d_get_bit(&raw mut gb) as i32;
-        has_length_field = dav1d_get_bit(&raw mut gb) as i32;
-        dav1d_get_bit(&raw mut gb);
+        type_0 = dav1d_get_bits(&mut gb, 4) as Dav1dObuType;
+        has_extension = dav1d_get_bit(&mut gb) as i32;
+        has_length_field = dav1d_get_bit(&mut gb) as i32;
+        dav1d_get_bit(&mut gb);
         temporal_id = 0;
         spatial_id = 0;
         if has_extension != 0 {
-            temporal_id = dav1d_get_bits(&raw mut gb, 3) as i32;
-            spatial_id = dav1d_get_bits(&raw mut gb, 2) as i32;
-            dav1d_get_bits(&raw mut gb, 3);
+            temporal_id = dav1d_get_bits(&mut gb, 3) as i32;
+            spatial_id = dav1d_get_bits(&mut gb, 2) as i32;
+            dav1d_get_bits(&mut gb, 3);
         }
         if has_length_field != 0 {
-            let len: usize = dav1d_get_uleb128(&raw mut gb) as usize;
-            if len > (gb.ptr_end).offset_from(gb.ptr) as isize as usize {
+            let len: usize = dav1d_get_uleb128(&mut gb) as usize;
+            if !gb.truncate_remaining(len) {
                 current_block = 22;
             } else {
-                gb.ptr_end = (gb.ptr).offset(len as isize);
                 current_block = 23;
             }
         } else {
@@ -2046,19 +2001,8 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
         match current_block {
             22 => {}
             _ => {
-                if !(gb.error != 0) {
-                    if !(gb.bits_left == 0) as i32 as core::ffi::c_long != 0 {
-                        crate::platform::assertion(
-                            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                                *b"dav1d_parse_obus\0",
-                            ))
-                            .as_ptr(),
-                            b"obu.c\0" as *const u8 as *const core::ffi::c_char,
-                            1200,
-                            b"gb.bits_left == 0\0" as *const u8 as *const core::ffi::c_char,
-                        );
-                    } else {
-                    };
+                if !gb.has_error() {
+                    debug_assert!(gb.bits_left() == 0);
                     if type_0 as u32 != DAV1D_OBU_SEQ_HDR as i32 as u32
                         && type_0 as u32 != DAV1D_OBU_TD as i32 as u32
                         && has_extension != 0
@@ -2069,7 +2013,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                         let in_spatial_layer: i32 =
                             ((*c).operating_point_idc >> spatial_id + 8 & 1 as u32) as i32;
                         if in_temporal_layer == 0 || in_spatial_layer == 0 {
-                            return (gb.ptr_end).offset_from(gb.ptr_start) as isize;
+                            return gb.len() as isize;
                         }
                     }
                     match type_0 as u32 {
@@ -2084,7 +2028,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                             };
                             let seq_hdr: *mut Dav1dSequenceHeader =
                                 ref_0.as_mut_ptr().cast::<Dav1dSequenceHeader>();
-                            res = parse_seq_hdr(seq_hdr, &raw mut gb, (*c).strict_std_compliance);
+                            res = parse_seq_hdr(seq_hdr, &mut gb, (*c).strict_std_compliance);
                             if res < 0 {
                                 log(
                                     (*c).logger.as_ref(),
@@ -2134,9 +2078,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                         }
                                         (*c).refs[i as usize].segmap = None;
                                         (*c).refs[i as usize].refmvs = None;
-                                        dav1d_cdf_thread_unref(
-                                            &raw mut *((*c).cdf).as_mut_ptr().offset(i as isize),
-                                        );
+                                        dav1d_cdf_thread_unref(&mut (*c).cdf[i as usize]);
                                         i += 1;
                                     }
                                     (*c).frame_flags = ::core::mem::transmute::<u32, PictureFlags>(
@@ -2177,9 +2119,8 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                             current_block = 26;
                         }
                         5 => {
-                            let meta_type: ObuMetaType =
-                                dav1d_get_uleb128(&raw mut gb) as ObuMetaType;
-                            if gb.error != 0 {
+                            let meta_type: ObuMetaType = dav1d_get_uleb128(&mut gb) as ObuMetaType;
+                            if gb.has_error() {
                                 current_block = 22;
                             } else {
                                 match meta_type as u32 {
@@ -2193,13 +2134,11 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                         let content_light: *mut Dav1dContentLightLevel =
                                             ref_1.as_mut_ptr().cast::<Dav1dContentLightLevel>();
                                         (*content_light).max_content_light_level =
-                                            dav1d_get_bits(&raw mut gb, 16) as u16;
+                                            dav1d_get_bits(&mut gb, 16) as u16;
                                         (*content_light).max_frame_average_light_level =
-                                            dav1d_get_bits(&raw mut gb, 16) as u16;
-                                        if check_trailing_bits(
-                                            &raw mut gb,
-                                            (*c).strict_std_compliance,
-                                        ) < 0
+                                            dav1d_get_bits(&mut gb, 16) as u16;
+                                        if check_trailing_bits(&mut gb, (*c).strict_std_compliance)
+                                            < 0
                                         {
                                             drop(ref_1);
                                             current_block = 22;
@@ -2221,23 +2160,21 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                         let mut i_1: i32 = 0;
                                         while i_1 < 3 {
                                             (*mastering_display).primaries[i_1 as usize][0] =
-                                                dav1d_get_bits(&raw mut gb, 16) as u16;
+                                                dav1d_get_bits(&mut gb, 16) as u16;
                                             (*mastering_display).primaries[i_1 as usize][1] =
-                                                dav1d_get_bits(&raw mut gb, 16) as u16;
+                                                dav1d_get_bits(&mut gb, 16) as u16;
                                             i_1 += 1;
                                         }
                                         (*mastering_display).white_point[0] =
-                                            dav1d_get_bits(&raw mut gb, 16) as u16;
+                                            dav1d_get_bits(&mut gb, 16) as u16;
                                         (*mastering_display).white_point[1] =
-                                            dav1d_get_bits(&raw mut gb, 16) as u16;
+                                            dav1d_get_bits(&mut gb, 16) as u16;
                                         (*mastering_display).max_luminance =
-                                            dav1d_get_bits(&raw mut gb, 32) as u32;
+                                            dav1d_get_bits(&mut gb, 32) as u32;
                                         (*mastering_display).min_luminance =
-                                            dav1d_get_bits(&raw mut gb, 32) as u32;
-                                        if check_trailing_bits(
-                                            &raw mut gb,
-                                            (*c).strict_std_compliance,
-                                        ) < 0
+                                            dav1d_get_bits(&mut gb, 32) as u32;
+                                        if check_trailing_bits(&mut gb, (*c).strict_std_compliance)
+                                            < 0
                                         {
                                             drop(ref_2);
                                             current_block = 22;
@@ -2248,28 +2185,26 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                         }
                                     }
                                     4 => {
-                                        let mut payload_size: isize =
-                                            (gb.ptr_end).offset_from(gb.ptr) as isize;
-                                        while payload_size > 0 as isize
-                                            && *(gb.ptr)
-                                                .offset((payload_size - 1 as isize) as isize)
-                                                == 0
+                                        let rem = gb.remaining();
+                                        let mut payload_size: isize = rem.len() as isize;
+                                        while payload_size > 0
+                                            && rem[(payload_size - 1) as usize] == 0
                                         {
                                             payload_size -= 1;
                                         }
                                         payload_size -= 1;
                                         let mut country_code_extension_byte: i32 = 0;
-                                        let country_code: i32 =
-                                            dav1d_get_bits(&raw mut gb, 8) as i32;
+                                        let country_code: i32 = dav1d_get_bits(&mut gb, 8) as i32;
                                         payload_size -= 1;
                                         if country_code == 0xff {
                                             country_code_extension_byte =
-                                                dav1d_get_bits(&raw mut gb, 8) as i32;
+                                                dav1d_get_bits(&mut gb, 8) as i32;
                                             payload_size -= 1;
                                         }
-                                        if payload_size <= 0 as isize
-                                            || *(gb.ptr).offset(payload_size as isize) as i32
-                                                != 0x80
+                                        let rem_after = gb.remaining();
+                                        if payload_size <= 0
+                                            || (payload_size as usize) >= rem_after.len()
+                                            || rem_after[payload_size as usize] != 0x80
                                         {
                                             log(
                                                 (*c).logger.as_ref(),
@@ -2279,27 +2214,8 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                             );
                                             current_block = 24;
                                         } else {
-                                            if !(gb.bits_left == 0) as i32 as core::ffi::c_long != 0
-                                            {
-                                                crate::platform::assertion(
-                                                    (::core::mem::transmute::<
-                                                        [u8; 17],
-                                                        [core::ffi::c_char; 17],
-                                                    >(
-                                                        *b"dav1d_parse_obus\0"
-                                                    ))
-                                                    .as_ptr(),
-                                                    b"obu.c\0" as *const u8
-                                                        as *const core::ffi::c_char,
-                                                    1497,
-                                                    b"gb.bits_left == 0\0" as *const u8
-                                                        as *const core::ffi::c_char,
-                                                );
-                                            }
-                                            let payload = core::slice::from_raw_parts(
-                                                gb.ptr,
-                                                payload_size as usize,
-                                            );
+                                            debug_assert!(gb.bits_left() == 0);
+                                            let payload = &rem_after[..payload_size as usize];
                                             if Dav1dRef::push_itut_t35(
                                                 &mut (*c).itut_t35_ref,
                                                 country_code as u8,
@@ -2346,7 +2262,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                 format_args!(
                                     "Unknown OBU type {} of size {}\n",
                                     type_0 as u32,
-                                    (gb.ptr_end).offset_from(gb.ptr) as isize,
+                                    gb.remaining().len() as isize,
                                 ),
                             );
                             current_block = 24;
@@ -2383,7 +2299,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                         );
                                         (*(*c).frame_hdr).temporal_id = temporal_id as u8;
                                         (*(*c).frame_hdr).spatial_id = spatial_id as u8;
-                                        res = parse_frame_hdr(c, &raw mut gb);
+                                        res = parse_frame_hdr(c, &mut gb);
                                         if res < 0 {
                                             (*c).frame_hdr = 0 as *mut Dav1dFrameHeader;
                                             current_block = 22;
@@ -2399,7 +2315,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                             (*c).n_tiles = 0;
                                             if type_0 as u32 != DAV1D_OBU_FRAME as i32 as u32 {
                                                 if check_trailing_bits(
-                                                    &raw mut gb,
+                                                    &mut gb,
                                                     (*c).strict_std_compliance,
                                                 ) < 0
                                                 {
@@ -2435,7 +2351,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                                         (*c).frame_hdr = 0 as *mut Dav1dFrameHeader;
                                                         current_block = 22;
                                                     } else {
-                                                        dav1d_bytealign_get_bits(&raw mut gb);
+                                                        dav1d_bytealign_get_bits(&mut gb);
                                                         current_block = 26;
                                                     }
                                                 }
@@ -2492,9 +2408,9 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                                 match current_block {
                                                     22 => {}
                                                     _ => {
-                                                        parse_tile_hdr(c, &raw mut gb);
-                                                        dav1d_bytealign_get_bits(&raw mut gb);
-                                                        if gb.error != 0 {
+                                                        parse_tile_hdr(c, &mut gb);
+                                                        dav1d_bytealign_get_bits(&mut gb);
+                                                        if gb.has_error() {
                                                             current_block = 22;
                                                         } else {
                                                             dav1d_data_ref(
@@ -2504,18 +2420,17 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                                                 .data,
                                                                 &*in_0,
                                                             );
+                                                            let tile_rem = gb.remaining();
                                                             let fresh0 = &raw mut (*((*c).tile)
                                                                 .offset((*c).n_tile_data as isize))
                                                             .data
                                                             .data;
-                                                            *fresh0 = gb.ptr;
+                                                            *fresh0 = tile_rem.as_ptr();
                                                             (*((*c).tile).offset(
                                                                 (*c).n_tile_data as isize,
                                                             ))
                                                             .data
-                                                            .sz = (gb.ptr_end).offset_from(gb.ptr)
-                                                                as isize
-                                                                as usize;
+                                                            .sz = tile_rem.len();
                                                             if (*((*c).tile)
                                                                 .offset((*c).n_tile_data as isize))
                                                             .start
@@ -2702,12 +2617,16 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                                                                     &mut (*c).refs[i_2 as usize].p,
                                                                                     &src_p,
                                                                                 );
+                                                                                let src_cdf = (*c)
+                                                                                    .cdf
+                                                                                    [r as usize]
+                                                                                    .clone();
                                                                                 dav1d_cdf_thread_unref(
-                                                                                    &raw mut *((*c).cdf).as_mut_ptr().offset(i_2 as isize),
+                                                                                    &mut (*c).cdf[i_2 as usize],
                                                                                 );
                                                                                 dav1d_cdf_thread_ref(
-                                                                                    &raw mut *((*c).cdf).as_mut_ptr().offset(i_2 as isize),
-                                                                                    &raw mut *((*c).cdf).as_mut_ptr().offset(r as isize),
+                                                                                    &mut (*c).cdf[i_2 as usize],
+                                                                                    &src_cdf,
                                                                                 );
                                                                                 (*c).refs[i_2
                                                                                     as usize]
@@ -2842,9 +2761,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                                         (*c).frame_hdr_ref = None;
                                                         (*c).frame_hdr = 0 as *mut Dav1dFrameHeader;
                                                         (*c).n_tiles = 0;
-                                                        return (gb.ptr_end)
-                                                            .offset_from(gb.ptr_start)
-                                                            as isize;
+                                                        return gb.len() as isize;
                                                     }
                                                 }
                                             } else {
@@ -2853,8 +2770,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                             match current_block {
                                                 22 => {}
                                                 _ => {
-                                                    return (gb.ptr_end).offset_from(gb.ptr_start)
-                                                        as isize;
+                                                    return gb.len() as isize;
                                                 }
                                             }
                                         }
@@ -2870,9 +2786,9 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
     (*c).cached_error_timestamp = (*in_0).timestamp;
     log(
         (*c).logger.as_ref(),
-        match gb.error {
-            0 => format_args!("Error parsing OBU data\n"),
-            _ => format_args!("Overrun in OBU bit buffer\n"),
+        match gb.has_error() {
+            false => format_args!("Error parsing OBU data\n"),
+            true => format_args!("Overrun in OBU bit buffer\n"),
         },
     );
     return -22 as isize;

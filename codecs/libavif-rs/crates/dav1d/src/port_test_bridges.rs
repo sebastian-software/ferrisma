@@ -6,7 +6,9 @@ use core::ffi::c_void;
 use core::mem::MaybeUninit;
 
 use crate::common::refmvs::{load_tmvs_with, save_tmvs_with, splat_mv_row_uninit};
-use crate::types::{mv, refmvs_block, refmvs_temporal_block, Dav1dFrameHeader, Dav1dPalDSPContext};
+use crate::types::{
+    mv, refmvs_block, refmvs_temporal_block, Dav1dFrameHeader, Dav1dPalDSPContext, MsacContext,
+};
 
 #[repr(transparent)]
 pub struct SyncPtr<T>(*const T);
@@ -277,6 +279,63 @@ pub unsafe extern "C" fn dav1d_refmvs_dsp_init(c: *mut CDav1dRefmvsDSPContext) {
         (*c).save_tmvs = Some(save_tmvs_bridge);
         (*c).splat_mv = Some(splat_mv_bridge);
     }
+}
+
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
+pub unsafe extern "C" fn dav1d_msac_init(
+    s: *mut MsacContext,
+    data: *const u8,
+    sz: usize,
+    disable_cdf_update_flag: i32,
+) {
+    // SAFETY: checkasm/bench passes a live `MsacContext` and `sz` readable bytes at `data`.
+    let slice = if data.is_null() {
+        debug_assert_eq!(sz, 0);
+        &[]
+    } else {
+        core::slice::from_raw_parts(data, sz)
+    };
+    crate::common::msac::dav1d_msac_init(&mut *s, slice, disable_cdf_update_flag != 0);
+}
+
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
+pub unsafe extern "C" fn dav1d_msac_decode_bool_equi_c(s: *mut MsacContext) -> u32 {
+    // SAFETY: checkasm passes an initialized `MsacContext` whose buffer is live.
+    let mut msac = crate::simd::Msac::from_raw(&mut *s);
+    crate::common::msac::dav1d_msac_decode_bool_equi_c(&mut msac)
+}
+
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
+pub unsafe extern "C" fn dav1d_msac_decode_bool_c(s: *mut MsacContext, f: u32) -> u32 {
+    // SAFETY: checkasm passes an initialized `MsacContext` whose buffer is live.
+    let mut msac = crate::simd::Msac::from_raw(&mut *s);
+    crate::common::msac::dav1d_msac_decode_bool_c(&mut msac, f)
+}
+
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
+pub unsafe extern "C" fn dav1d_msac_decode_symbol_adapt_c(
+    s: *mut MsacContext,
+    cdf: *mut u16,
+    n_symbols: usize,
+) -> u32 {
+    // SAFETY: checkasm passes an initialized `MsacContext` and at least `n_symbols + 1` CDF entries.
+    let mut msac = crate::simd::Msac::from_raw(&mut *s);
+    let cdf = core::slice::from_raw_parts_mut(cdf, n_symbols + 1);
+    crate::common::msac::dav1d_msac_decode_symbol_adapt_c(&mut msac, cdf, n_symbols)
+}
+
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
+pub unsafe extern "C" fn dav1d_msac_decode_bool_adapt_c(s: *mut MsacContext, cdf: *mut u16) -> u32 {
+    // SAFETY: checkasm passes an initialized `MsacContext` and a 2-entry CDF.
+    let mut msac = crate::simd::Msac::from_raw(&mut *s);
+    crate::common::msac::dav1d_msac_decode_bool_adapt_c(&mut msac, &mut *cdf.cast::<[u16; 2]>())
+}
+
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
+pub unsafe extern "C" fn dav1d_msac_decode_hi_tok_c(s: *mut MsacContext, cdf: *mut u16) -> u32 {
+    // SAFETY: checkasm passes an initialized `MsacContext` and a 4-entry CDF.
+    let mut msac = crate::simd::Msac::from_raw(&mut *s);
+    crate::common::msac::dav1d_msac_decode_hi_tok_c(&mut msac, &mut *cdf.cast::<[u16; 4]>())
 }
 
 #[cfg(test)]
