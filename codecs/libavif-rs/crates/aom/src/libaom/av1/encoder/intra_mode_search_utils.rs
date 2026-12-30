@@ -26,10 +26,11 @@ use crate::av1::encoder::types::*;
 use crate::platform::c_assert;
 use crate::types::*;
 
-#[inline]
-pub(crate) extern "C-unwind" fn get_hist_bin_idx(dx: i32, dy: i32) -> i32 {
-    let ratio: i32 = dy as i32 * (1 << FIX_PREC_BITS) / dx as i32;
-    static thresholds: [i32; 32] = [
+#[forbid(unsafe_code)]
+pub(crate) mod core_impl {
+    use super::*;
+
+    const HIST_THRESHOLDS: [i32; 32] = [
         -1334015,
         -441798,
         -261605,
@@ -63,38 +64,217 @@ pub(crate) extern "C-unwind" fn get_hist_bin_idx(dx: i32, dy: i32) -> i32 {
         441831,
         i32::MAX,
     ];
-    let mut lo_idx: i32 = 0;
-    let mut hi_idx: i32 = BINS - 1;
-    if ratio <= thresholds[7] {
-        lo_idx = 0;
-        hi_idx = 7;
-    } else if ratio <= thresholds[15] {
-        lo_idx = 8;
-        hi_idx = 15;
-    } else if ratio <= thresholds[23] {
-        lo_idx = 16;
-        hi_idx = 23;
-    } else {
-        lo_idx = 24;
-        hi_idx = 31;
-    }
-    let mut idx: i32 = lo_idx;
-    while idx <= hi_idx {
-        if ratio <= thresholds[idx as usize] {
-            return idx;
+
+    #[inline]
+    pub(crate) fn get_hist_bin_idx(dx: i32, dy: i32) -> i32 {
+        let ratio = (dy * (1 << FIX_PREC_BITS)) / dx;
+        let (lo_idx, hi_idx) = if ratio <= HIST_THRESHOLDS[7] {
+            (0, 7)
+        } else if ratio <= HIST_THRESHOLDS[15] {
+            (8, 15)
+        } else if ratio <= HIST_THRESHOLDS[23] {
+            (16, 23)
+        } else {
+            (24, 31)
+        };
+        let mut idx = lo_idx;
+        while idx <= hi_idx {
+            if ratio <= HIST_THRESHOLDS[idx as usize] {
+                return idx;
+            }
+            idx += 1;
         }
-        idx += 1;
+        c_assert!(
+            false,
+            c"0 && \"No valid histogram bin found!\"",
+            c"upstream/aom/av1/encoder/intra_mode_search_utils.h",
+            139,
+            c"get_hist_bin_idx"
+        );
+        BINS - 1
     }
-    c_assert!(
-        false,
-        c"0 && \"No valid histogram bin found!\"",
-        c"upstream/aom/av1/encoder/intra_mode_search_utils.h",
-        139,
-        c"get_hist_bin_idx"
-    );
-    return BINS - 1;
+
+    #[inline]
+    pub(crate) fn write_uniform_cost(n: i32, v: i32) -> i32 {
+        let l = get_unsigned_bits(n as u32) as i32;
+        let m = (1 << l) - n;
+        if l == 0 {
+            return 0;
+        }
+        if v < m {
+            (l - 1) * (1 << AV1_PROB_COST_SHIFT)
+        } else {
+            l * (1 << AV1_PROB_COST_SHIFT)
+        }
+    }
+
+    #[inline]
+    pub(crate) fn is_gradient_caching_for_hog_enabled(
+        is_intra_only: bool,
+        use_nonrd_pick_mode: i32,
+        partition_search_type: PARTITION_SEARCH_TYPE,
+        intra_pruning_with_hog: i32,
+        chroma_intra_pruning_with_hog: i32,
+    ) -> bool {
+        is_intra_only
+            && use_nonrd_pick_mode == 0
+            && partition_search_type as i32 == SEARCH_PARTITION as i32
+            && (intra_pruning_with_hog != 0 || chroma_intra_pruning_with_hog != 0)
+    }
+
+    #[inline]
+    pub(crate) fn is_src_var_for_4x4_sub_blocks_caching_enabled(
+        mode: MODE,
+        speed: i32,
+        partition_search_type: PARTITION_SEARCH_TYPE,
+        use_nonrd_pick_mode: i32,
+        hybrid_intra_pickmode: i32,
+    ) -> bool {
+        if mode as i32 != ALLINTRA as i32 {
+            return false;
+        }
+        if partition_search_type as i32 == SEARCH_PARTITION as i32 {
+            return true;
+        }
+        if 1.0f64 - 0.25f64 * speed as f64 <= 0.0f64
+            || (use_nonrd_pick_mode != 0 && hybrid_intra_pickmode == 0)
+        {
+            return false;
+        }
+        true
+    }
+
+    pub(crate) struct IntraModeInfoCostUvInput {
+        pub allow_screen_content_tools: i32,
+        pub mbmi_bsize: BLOCK_SIZE,
+        pub bsize: BLOCK_SIZE,
+        pub uv_mode: UV_PREDICTION_MODE,
+        pub use_intrabc: i32,
+        pub palette_size_y: i32,
+        pub palette_size_uv: i32,
+        pub angle_delta_uv: i32,
+        pub mode_cost: i32,
+    }
+
+    #[inline]
+    pub(crate) fn intra_mode_info_cost_uv(
+        input: &IntraModeInfoCostUvInput,
+        palette_uv_mode_cost: &[[i32; 2]; 2],
+        palette_uv_size_cost: &[[i32; 7]; 7],
+        angle_delta_cost: &[[i32; 7]; 8],
+        mut palette_uv_extra_cost: impl FnMut(i32) -> i32,
+    ) -> i32 {
+        let mut total_rate = input.mode_cost;
+        let use_palette = i32::from(input.palette_size_uv > 0);
+        c_assert!(
+            i32::from(input.uv_mode as i32 != UV_DC_PRED as i32) + use_palette + input.use_intrabc
+                <= 1,
+            c"((uv_mode != UV_DC_PRED) + use_palette + mbmi->use_intrabc) <= 1",
+            c"upstream/aom/av1/encoder/intra_mode_search_utils.h",
+            581,
+            c"intra_mode_info_cost_uv"
+        );
+        let try_palette =
+            av1_allow_palette(input.allow_screen_content_tools, input.mbmi_bsize) as i32;
+        if try_palette != 0 && input.uv_mode as i32 == UV_DC_PRED as i32 {
+            total_rate +=
+                palette_uv_mode_cost[usize::from(input.palette_size_y > 0)][use_palette as usize];
+            if use_palette != 0 {
+                let bsize_ctx = av1_get_palette_bsize_ctx(input.bsize) as usize;
+                let plt_size = input.palette_size_uv;
+                let size_cost =
+                    palette_uv_size_cost[bsize_ctx][(plt_size - PALETTE_MIN_SIZE) as usize];
+                total_rate += size_cost + palette_uv_extra_cost(plt_size);
+            }
+        }
+        let intra_mode: PREDICTION_MODE = get_uv_mode(input.uv_mode);
+        if av1_is_directional_mode(intra_mode) != 0 && av1_use_angle_delta(input.bsize) != 0 {
+            total_rate += angle_delta_cost[(intra_mode as i32 - V_PRED as i32) as usize]
+                [(input.angle_delta_uv + MAX_ANGLE_DELTA) as usize];
+        }
+        total_rate
+    }
+
+    pub(crate) struct IntraModeInfoCostYInput {
+        pub allow_screen_content_tools: i32,
+        pub mbmi_bsize: BLOCK_SIZE,
+        pub bsize: BLOCK_SIZE,
+        pub mode: PREDICTION_MODE,
+        pub palette_size_y: i32,
+        pub use_filter_intra: i32,
+        pub filter_intra_mode: FILTER_INTRA_MODE,
+        pub use_intrabc: i32,
+        pub angle_delta_y: i32,
+        pub mode_cost: i32,
+        pub filter_intra_allowed: bool,
+        pub allow_intrabc: bool,
+    }
+
+    #[inline]
+    pub(crate) fn intra_mode_info_cost_y(
+        input: &IntraModeInfoCostYInput,
+        palette_y_mode_cost: &[[[i32; 2]; 3]; 7],
+        palette_y_size_cost: &[[i32; 7]; 7],
+        filter_intra_cost: &[[i32; 2]; 22],
+        filter_intra_mode_cost: &[i32; 5],
+        angle_delta_cost: &[[i32; 7]; 8],
+        intrabc_cost: &[i32; 2],
+        mut get_palette_mode_ctx: impl FnMut() -> usize,
+        mut palette_y_extra_cost: impl FnMut(i32) -> i32,
+    ) -> i32 {
+        let mut total_rate = input.mode_cost;
+        let use_palette = i32::from(input.palette_size_y > 0);
+        c_assert!(
+            i32::from(input.mode as i32 != DC_PRED as i32)
+                + use_palette
+                + input.use_intrabc
+                + input.use_filter_intra
+                <= 1,
+            c"((mbmi->mode != DC_PRED) + use_palette + use_intrabc + use_filter_intra) <= 1",
+            c"upstream/aom/av1/encoder/intra_mode_search_utils.h",
+            516,
+            c"intra_mode_info_cost_y"
+        );
+        let try_palette =
+            av1_allow_palette(input.allow_screen_content_tools, input.mbmi_bsize) as i32;
+        if try_palette != 0 && input.mode as i32 == DC_PRED as i32 {
+            let bsize_ctx = av1_get_palette_bsize_ctx(input.bsize) as usize;
+            let mode_ctx = get_palette_mode_ctx();
+            total_rate += palette_y_mode_cost[bsize_ctx][mode_ctx][use_palette as usize];
+            if use_palette != 0 {
+                let plt_size = input.palette_size_y;
+                let size_cost =
+                    palette_y_size_cost[bsize_ctx][(plt_size - PALETTE_MIN_SIZE) as usize];
+                total_rate += size_cost + palette_y_extra_cost(plt_size);
+            }
+        }
+        if input.filter_intra_allowed {
+            total_rate +=
+                filter_intra_cost[input.mbmi_bsize as usize][input.use_filter_intra as usize];
+            if input.use_filter_intra != 0 {
+                total_rate += filter_intra_mode_cost[input.filter_intra_mode as usize];
+            }
+        }
+        if av1_is_directional_mode(input.mode) != 0 && av1_use_angle_delta(input.bsize) != 0 {
+            total_rate += angle_delta_cost[(input.mode as i32 - V_PRED as i32) as usize]
+                [(MAX_ANGLE_DELTA + input.angle_delta_y) as usize];
+        }
+        if input.allow_intrabc {
+            total_rate += intrabc_cost[input.use_intrabc as usize];
+        }
+        total_rate
+    }
 }
 
+#[inline]
+pub(crate) extern "C-unwind" fn get_hist_bin_idx(dx: i32, dy: i32) -> i32 {
+    core_impl::get_hist_bin_idx(dx, dy)
+}
+
+// SAFETY: caller guarantees `cpi`, `x`, and `mbmi` point to initialized encoder,
+// macroblock, and mode-info structs, and that when UV palette mode is active,
+// `(*x).e_mbd.plane[1].color_index_map` and `(*cpi).common.seq_params` are valid
+// for reads.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn intra_mode_info_cost_uv(
     cpi: *const AV1_COMP,
@@ -103,64 +283,46 @@ pub(crate) unsafe extern "C-unwind" fn intra_mode_info_cost_uv(
     bsize: BLOCK_SIZE,
     mode_cost: i32,
 ) -> i32 {
-    let mut total_rate: i32 = mode_cost;
-    let mode_costs: *const ModeCosts = &(*x).mode_costs;
-    let use_palette: i32 = ((*mbmi).palette_mode_info.palette_size[1] as i32 > 0) as i32;
-    let uv_mode: UV_PREDICTION_MODE = (*mbmi).uv_mode;
-    c_assert!(
-        (uv_mode as i32 != UV_DC_PRED as i32) as i32 + use_palette + (*mbmi).use_intrabc() as i32
-            <= 1,
-        c"((uv_mode != UV_DC_PRED) + use_palette + mbmi->use_intrabc) <= 1",
-        c"upstream/aom/av1/encoder/intra_mode_search_utils.h",
-        581,
-        c"intra_mode_info_cost_uv"
-    );
-    let try_palette: i32 = av1_allow_palette(
-        (*cpi).common.features.allow_screen_content_tools as i32,
-        (*mbmi).bsize,
-    ) as i32;
-    if try_palette != 0 && uv_mode as i32 == UV_DC_PRED as i32 {
-        let pmi: *const PALETTE_MODE_INFO = &(*mbmi).palette_mode_info;
-        total_rate += (*mode_costs).palette_uv_mode_cost
-            [((*pmi).palette_size[0] as i32 > 0) as i32 as usize][use_palette as usize];
-        if use_palette != 0 {
-            let bsize_ctx: i32 = av1_get_palette_bsize_ctx(bsize) as i32;
-            let plt_size: i32 = (*pmi).palette_size[1] as i32;
-            let xd: *const MACROBLOCKD = &(*x).e_mbd;
-            let color_map: *const u8 = (*xd).plane[1].color_index_map;
-            let mut palette_mode_cost: i32 = (*mode_costs).palette_uv_size_cost[bsize_ctx as usize]
-                [(plt_size - PALETTE_MIN_SIZE) as usize]
-                + write_uniform_cost(plt_size, *color_map.offset(0) as i32);
-            let mut color_cache: [u16; 16] = [0; 16];
-            let n_cache: i32 = av1_get_palette_cache(xd, 1, color_cache.as_mut_ptr()) as i32;
-            palette_mode_cost += av1_palette_color_cost_uv(
+    let input = core_impl::IntraModeInfoCostUvInput {
+        allow_screen_content_tools: (*cpi).common.features.allow_screen_content_tools as i32,
+        mbmi_bsize: (*mbmi).bsize,
+        bsize,
+        uv_mode: (*mbmi).uv_mode,
+        use_intrabc: (*mbmi).use_intrabc() as i32,
+        palette_size_y: (*mbmi).palette_mode_info.palette_size[0] as i32,
+        palette_size_uv: (*mbmi).palette_mode_info.palette_size[1] as i32,
+        angle_delta_uv: (*mbmi).angle_delta[PLANE_TYPE_UV as usize] as i32,
+        mode_cost,
+    };
+    let mode_costs = &raw const (*x).mode_costs;
+    core_impl::intra_mode_info_cost_uv(
+        &input,
+        &(*mode_costs).palette_uv_mode_cost,
+        &(*mode_costs).palette_uv_size_cost,
+        &(*mode_costs).angle_delta_cost,
+        |plt_size| {
+            let pmi = &raw const (*mbmi).palette_mode_info;
+            let xd = &raw const (*x).e_mbd;
+            let color_map = (*xd).plane[1].color_index_map;
+            let mut cost = core_impl::write_uniform_cost(plt_size, *color_map as i32);
+            let mut color_cache = [0u16; 16];
+            let n_cache = av1_get_palette_cache(xd, 1, color_cache.as_mut_ptr()) as i32;
+            cost += av1_palette_color_cost_uv(
                 pmi,
                 color_cache.as_mut_ptr(),
                 n_cache,
                 (*(*cpi).common.seq_params).bit_depth as i32,
             );
-            palette_mode_cost += av1_cost_color_map(
-                x,
-                1,
-                bsize,
-                (*mbmi).tx_size,
-                PALETTE_MAP as i32 as COLOR_MAP_TYPE,
-            );
-            total_rate += palette_mode_cost;
-        }
-    }
-    let intra_mode: PREDICTION_MODE = get_uv_mode(uv_mode) as PREDICTION_MODE;
-    if av1_is_directional_mode(intra_mode) != 0 {
-        if av1_use_angle_delta(bsize) != 0 {
-            total_rate +=
-                (*mode_costs).angle_delta_cost[(intra_mode as i32 - V_PRED as i32) as usize]
-                    [((*mbmi).angle_delta[PLANE_TYPE_UV as i32 as usize] as i32 + MAX_ANGLE_DELTA)
-                        as usize];
-        }
-    }
-    return total_rate;
+            cost += av1_cost_color_map(x, 1, bsize, (*mbmi).tx_size, PALETTE_MAP as COLOR_MAP_TYPE);
+            cost
+        },
+    )
 }
 
+// SAFETY: caller guarantees `cpi`, `x`, and `mbmi` point to initialized encoder,
+// macroblock, and mode-info structs, and that when Y palette mode is active,
+// `(*x).e_mbd.plane[0].color_index_map` and `(*cpi).common.seq_params` are valid
+// for reads.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn intra_mode_info_cost_y(
     cpi: *const AV1_COMP,
@@ -170,38 +332,38 @@ pub(crate) unsafe extern "C-unwind" fn intra_mode_info_cost_y(
     mode_cost: i32,
     discount_color_cost: i32,
 ) -> i32 {
-    let mut total_rate: i32 = mode_cost;
-    let mode_costs: *const ModeCosts = &(*x).mode_costs;
-    let use_palette: i32 = ((*mbmi).palette_mode_info.palette_size[0] as i32 > 0) as i32;
-    let use_filter_intra: i32 = (*mbmi).filter_intra_mode_info.use_filter_intra as i32;
-    let use_intrabc: i32 = (*mbmi).use_intrabc() as i32;
-    c_assert!(
-        ((*mbmi).mode as i32 != DC_PRED as i32) as i32
-            + use_palette
-            + use_intrabc
-            + use_filter_intra
-            <= 1,
-        c"((mbmi->mode != DC_PRED) + use_palette + use_intrabc + use_filter_intra) <= 1",
-        c"upstream/aom/av1/encoder/intra_mode_search_utils.h",
-        516,
-        c"intra_mode_info_cost_y"
-    );
-    let try_palette: i32 = av1_allow_palette(
-        (*cpi).common.features.allow_screen_content_tools as i32,
-        (*mbmi).bsize,
-    ) as i32;
-    if try_palette != 0 && (*mbmi).mode as i32 == DC_PRED as i32 {
-        let xd: *const MACROBLOCKD = &(*x).e_mbd;
-        let bsize_ctx: i32 = av1_get_palette_bsize_ctx(bsize) as i32;
-        let mode_ctx: i32 = av1_get_palette_mode_ctx(xd) as i32;
-        total_rate += (*mode_costs).palette_y_mode_cost[bsize_ctx as usize][mode_ctx as usize]
-            [use_palette as usize];
-        if use_palette != 0 {
-            let color_map: *const u8 = (*xd).plane[0].color_index_map;
-            let mut block_width: i32 = 0;
-            let mut block_height: i32 = 0;
-            let mut rows: i32 = 0;
-            let mut cols: i32 = 0;
+    let cm = &raw const (*cpi).common;
+    let input = core_impl::IntraModeInfoCostYInput {
+        allow_screen_content_tools: (*cm).features.allow_screen_content_tools as i32,
+        mbmi_bsize: (*mbmi).bsize,
+        bsize,
+        mode: (*mbmi).mode,
+        palette_size_y: (*mbmi).palette_mode_info.palette_size[0] as i32,
+        use_filter_intra: (*mbmi).filter_intra_mode_info.use_filter_intra as i32,
+        filter_intra_mode: (*mbmi).filter_intra_mode_info.filter_intra_mode,
+        use_intrabc: (*mbmi).use_intrabc() as i32,
+        angle_delta_y: (*mbmi).angle_delta[PLANE_TYPE_Y as usize] as i32,
+        mode_cost,
+        filter_intra_allowed: av1_filter_intra_allowed(cm, mbmi) != 0,
+        allow_intrabc: av1_allow_intrabc(cm) != 0,
+    };
+    let mode_costs = &raw const (*x).mode_costs;
+    let xd = &raw const (*x).e_mbd;
+    core_impl::intra_mode_info_cost_y(
+        &input,
+        &(*mode_costs).palette_y_mode_cost,
+        &(*mode_costs).palette_y_size_cost,
+        &(*mode_costs).filter_intra_cost,
+        &(*mode_costs).filter_intra_mode_cost,
+        &(*mode_costs).angle_delta_cost,
+        &(*mode_costs).intrabc_cost,
+        || av1_get_palette_mode_ctx(xd) as usize,
+        |plt_size| {
+            let color_map = (*xd).plane[0].color_index_map;
+            let mut block_width = 0i32;
+            let mut block_height = 0i32;
+            let mut rows = 0i32;
+            let mut cols = 0i32;
             av1_get_block_dimensions(
                 bsize,
                 0,
@@ -211,93 +373,215 @@ pub(crate) unsafe extern "C-unwind" fn intra_mode_info_cost_y(
                 &raw mut rows,
                 &raw mut cols,
             );
-            let plt_size: i32 = (*mbmi).palette_mode_info.palette_size[0] as i32;
-            let mut palette_mode_cost: i32 = (*mode_costs).palette_y_size_cost[bsize_ctx as usize]
-                [(plt_size - PALETTE_MIN_SIZE) as usize]
-                + write_uniform_cost(plt_size, *color_map.offset(0) as i32);
-            let mut color_cache: [u16; 16] = [0; 16];
-            let n_cache: i32 = av1_get_palette_cache(xd, 0, color_cache.as_mut_ptr()) as i32;
-            palette_mode_cost += av1_palette_color_cost_y(
-                &(*mbmi).palette_mode_info,
+            let mut cost = core_impl::write_uniform_cost(plt_size, *color_map as i32);
+            let mut color_cache = [0u16; 16];
+            let n_cache = av1_get_palette_cache(xd, 0, color_cache.as_mut_ptr()) as i32;
+            cost += av1_palette_color_cost_y(
+                &raw const (*mbmi).palette_mode_info,
                 color_cache.as_mut_ptr(),
                 n_cache,
-                (*(*cpi).common.seq_params).bit_depth as i32,
+                (*(*cm).seq_params).bit_depth as i32,
             );
             if discount_color_cost == 0 {
-                palette_mode_cost += av1_cost_color_map(
-                    x,
-                    0,
-                    bsize,
-                    (*mbmi).tx_size,
-                    PALETTE_MAP as i32 as COLOR_MAP_TYPE,
-                );
+                cost +=
+                    av1_cost_color_map(x, 0, bsize, (*mbmi).tx_size, PALETTE_MAP as COLOR_MAP_TYPE);
             }
-            total_rate += palette_mode_cost;
-        }
-    }
-    if av1_filter_intra_allowed(&(*cpi).common, mbmi) != 0 {
-        total_rate +=
-            (*mode_costs).filter_intra_cost[(*mbmi).bsize as usize][use_filter_intra as usize];
-        if use_filter_intra != 0 {
-            total_rate += (*mode_costs).filter_intra_mode_cost
-                [(*mbmi).filter_intra_mode_info.filter_intra_mode as usize];
-        }
-    }
-    if av1_is_directional_mode((*mbmi).mode) != 0 {
-        if av1_use_angle_delta(bsize) != 0 {
-            total_rate += (*mode_costs).angle_delta_cost
-                [((*mbmi).mode as i32 - V_PRED as i32) as usize][(MAX_ANGLE_DELTA
-                + (*mbmi).angle_delta[PLANE_TYPE_Y as i32 as usize] as i32)
-                as usize];
-        }
-    }
-    if av1_allow_intrabc(&(*cpi).common) != 0 {
-        total_rate += (*mode_costs).intrabc_cost[use_intrabc as usize];
-    }
-    return total_rate;
+            cost
+        },
+    )
 }
 
+// SAFETY: caller guarantees `cpi` points to an initialized `AV1_COMP` whose
+// `common` frame type and `sf` speed features are valid for reads.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn is_gradient_caching_for_hog_enabled(
     cpi: *const AV1_COMP,
 ) -> bool {
-    let sf: *const SPEED_FEATURES = &(*cpi).sf;
-    return frame_is_intra_only(&(*cpi).common) != 0
-        && (*sf).rt_sf.use_nonrd_pick_mode == 0
-        && (*sf).part_sf.partition_search_type as i32 == SEARCH_PARTITION as i32
-        && ((*sf).intra_sf.intra_pruning_with_hog != 0
-            || (*sf).intra_sf.chroma_intra_pruning_with_hog != 0);
+    let sf = &raw const (*cpi).sf;
+    core_impl::is_gradient_caching_for_hog_enabled(
+        frame_is_intra_only(&raw const (*cpi).common) != 0,
+        (*sf).rt_sf.use_nonrd_pick_mode,
+        (*sf).part_sf.partition_search_type,
+        (*sf).intra_sf.intra_pruning_with_hog,
+        (*sf).intra_sf.chroma_intra_pruning_with_hog,
+    )
 }
 
+// SAFETY: caller guarantees `cpi` points to an initialized `AV1_COMP` whose
+// `oxcf` and `sf` fields are valid for reads.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn is_src_var_for_4x4_sub_blocks_caching_enabled(
     cpi: *const AV1_COMP,
 ) -> bool {
-    let sf: *const SPEED_FEATURES = &(*cpi).sf;
-    if (*cpi).oxcf.mode as i32 != ALLINTRA as i32 {
-        return 0 != 0;
-    }
-    if (*sf).part_sf.partition_search_type as i32 == SEARCH_PARTITION as i32 {
-        return 1 != 0;
-    }
-    if 1.0f64 - 0.25f64 * (*cpi).oxcf.speed as f64 <= 0 as f64
-        || (*sf).rt_sf.use_nonrd_pick_mode != 0 && (*sf).rt_sf.hybrid_intra_pickmode == 0
-    {
-        return 0 != 0;
-    }
-    return 1 != 0;
+    let sf = &raw const (*cpi).sf;
+    core_impl::is_src_var_for_4x4_sub_blocks_caching_enabled(
+        (*cpi).oxcf.mode,
+        (*cpi).oxcf.speed,
+        (*sf).part_sf.partition_search_type,
+        (*sf).rt_sf.use_nonrd_pick_mode,
+        (*sf).rt_sf.hybrid_intra_pickmode,
+    )
 }
 
-#[inline]
-pub(crate) extern "C-unwind" fn write_uniform_cost(n: i32, v: i32) -> i32 {
-    let l: i32 = get_unsigned_bits(n as u32) as i32;
-    let m: i32 = (1 << l) - n;
-    if l == 0 {
-        return 0;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hist_bin_idx_covers_axes_and_quadrants() {
+        assert_eq!(core_impl::get_hist_bin_idx(10, 0), 16);
+        assert_eq!(core_impl::get_hist_bin_idx(-10, 0), 16);
+
+        for dx in [-100, -17, -4, -1, 1, 4, 17, 100] {
+            for dy in [-100, -17, -4, -1, 0, 1, 4, 17, 100] {
+                let idx = core_impl::get_hist_bin_idx(dx, dy);
+                assert!((0..32).contains(&idx), "dx={dx} dy={dy} -> {idx}");
+            }
+        }
+        assert_eq!(
+            core_impl::get_hist_bin_idx(7, 3),
+            core_impl::get_hist_bin_idx(-7, -3)
+        );
+        assert_eq!(
+            core_impl::get_hist_bin_idx(3, -9),
+            core_impl::get_hist_bin_idx(-3, 9)
+        );
     }
-    if v < m {
-        return (l - 1) * (1 << AV1_PROB_COST_SHIFT);
-    } else {
-        return l * (1 << AV1_PROB_COST_SHIFT);
-    };
+
+    #[test]
+    fn uniform_cost_matches_bit_widths() {
+        assert_eq!(core_impl::write_uniform_cost(1, 0), 0);
+        for v in 0..4 {
+            assert_eq!(
+                core_impl::write_uniform_cost(4, v),
+                2 << AV1_PROB_COST_SHIFT
+            );
+        }
+        assert_eq!(
+            core_impl::write_uniform_cost(3, 0),
+            1 << AV1_PROB_COST_SHIFT
+        );
+        assert_eq!(
+            core_impl::write_uniform_cost(3, 1),
+            2 << AV1_PROB_COST_SHIFT
+        );
+        assert_eq!(
+            core_impl::write_uniform_cost(3, 2),
+            2 << AV1_PROB_COST_SHIFT
+        );
+    }
+
+    #[test]
+    fn caching_predicates_follow_speed_and_mode() {
+        assert!(!core_impl::is_gradient_caching_for_hog_enabled(
+            true,
+            0,
+            SEARCH_PARTITION as PARTITION_SEARCH_TYPE,
+            0,
+            0,
+        ));
+        assert!(core_impl::is_gradient_caching_for_hog_enabled(
+            true,
+            0,
+            SEARCH_PARTITION as PARTITION_SEARCH_TYPE,
+            1,
+            0,
+        ));
+        assert!(!core_impl::is_gradient_caching_for_hog_enabled(
+            false,
+            0,
+            SEARCH_PARTITION as PARTITION_SEARCH_TYPE,
+            0,
+            2,
+        ));
+
+        assert!(core_impl::is_src_var_for_4x4_sub_blocks_caching_enabled(
+            ALLINTRA as MODE,
+            6,
+            SEARCH_PARTITION as PARTITION_SEARCH_TYPE,
+            0,
+            0,
+        ));
+        assert!(!core_impl::is_src_var_for_4x4_sub_blocks_caching_enabled(
+            GOOD as MODE,
+            6,
+            SEARCH_PARTITION as PARTITION_SEARCH_TYPE,
+            0,
+            0,
+        ));
+        assert!(core_impl::is_src_var_for_4x4_sub_blocks_caching_enabled(
+            ALLINTRA as MODE,
+            2,
+            VAR_BASED_PARTITION as PARTITION_SEARCH_TYPE,
+            0,
+            0,
+        ));
+        assert!(!core_impl::is_src_var_for_4x4_sub_blocks_caching_enabled(
+            ALLINTRA as MODE,
+            6,
+            VAR_BASED_PARTITION as PARTITION_SEARCH_TYPE,
+            0,
+            0,
+        ));
+    }
+
+    #[test]
+    fn intra_mode_info_cost_y_and_uv_accumulate_flags() {
+        let mut angle_costs = [[0i32; 7]; 8];
+        angle_costs[0][(2 + MAX_ANGLE_DELTA) as usize] = 55;
+        let y_in = core_impl::IntraModeInfoCostYInput {
+            allow_screen_content_tools: 0,
+            mbmi_bsize: BLOCK_8X8 as BLOCK_SIZE,
+            bsize: BLOCK_8X8 as BLOCK_SIZE,
+            mode: V_PRED as PREDICTION_MODE,
+            palette_size_y: 0,
+            use_filter_intra: 0,
+            filter_intra_mode: 0,
+            use_intrabc: 0,
+            angle_delta_y: 2,
+            mode_cost: 100,
+            filter_intra_allowed: false,
+            allow_intrabc: false,
+        };
+        assert_eq!(
+            core_impl::intra_mode_info_cost_y(
+                &y_in,
+                &[[[0; 2]; 3]; 7],
+                &[[0; 7]; 7],
+                &[[0; 2]; 22],
+                &[0; 5],
+                &angle_costs,
+                &[0; 2],
+                || 0,
+                |_| 0,
+            ),
+            155
+        );
+
+        let uv_in = core_impl::IntraModeInfoCostUvInput {
+            allow_screen_content_tools: 1,
+            mbmi_bsize: BLOCK_8X8 as BLOCK_SIZE,
+            bsize: BLOCK_8X8 as BLOCK_SIZE,
+            uv_mode: UV_DC_PRED as UV_PREDICTION_MODE,
+            use_intrabc: 0,
+            palette_size_y: 0,
+            palette_size_uv: 3,
+            angle_delta_uv: 0,
+            mode_cost: 80,
+        };
+        let pal_mode_cost = [[10, 25], [12, 30]];
+        let mut pal_size_cost = [[0i32; 7]; 7];
+        let bsize_ctx = av1_get_palette_bsize_ctx(BLOCK_8X8 as BLOCK_SIZE) as usize;
+        pal_size_cost[bsize_ctx][(3 - PALETTE_MIN_SIZE) as usize] = 40;
+        assert_eq!(
+            core_impl::intra_mode_info_cost_uv(
+                &uv_in,
+                &pal_mode_cost,
+                &pal_size_cost,
+                &angle_costs,
+                |sz| sz * 10,
+            ),
+            80 + 25 + 40 + 30
+        );
+    }
 }
