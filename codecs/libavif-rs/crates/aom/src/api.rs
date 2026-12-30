@@ -1237,7 +1237,10 @@ impl Decoder {
 
     /// Returns the next decoded picture from the most recent [`decode`](Self::decode)
     /// or [`flush`](Self::flush) call.
-    pub fn next_picture(&mut self) -> Option<Picture<'_>> {
+    ///
+    /// Returns `Ok(None)` when no more pictures are ready, or `Err` if
+    /// retrieving the frame failed (for example, film-grain synthesis OOM).
+    pub fn next_picture(&mut self) -> Result<Option<Picture<'_>>, Error> {
         dec_next_picture(&mut self.ctx)
     }
 

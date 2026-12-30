@@ -47,7 +47,10 @@ impl AomDecoder {
         let mut spatial_id = None;
         let mut is_decoded = false;
         loop {
-            match decoder.next_picture() {
+            match decoder
+                .next_picture()
+                .map_err(|err| Some(Failure::new("aom_codec_get_frame()", err)))?
+            {
                 Some(picture) => {
                     let image_id = picture.spatial_id();
                     if spatial_id.is_none_or(|id| i32::from(id) == image_id) {

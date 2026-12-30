@@ -1658,7 +1658,16 @@ mod port {
             };
             self.record(res)?;
             let mut frames = Vec::new();
-            while let Some(pic) = self.inner.next_picture() {
+            loop {
+                let pic = match self.inner.next_picture() {
+                    Ok(Some(pic)) => pic,
+                    Ok(None) => break,
+                    Err(err) => {
+                        let code = err.code().raw() as c_int;
+                        self.last_error = Some(err);
+                        return Err(code);
+                    }
+                };
                 let size = (pic.width(), pic.height());
                 let monochrome = pic.monochrome();
                 let chroma_shift = pic.chroma_shift();

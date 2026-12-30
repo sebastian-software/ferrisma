@@ -108,35 +108,55 @@ fn decode_packets(packets: &[Vec<u8>], threads: u32) -> (Vec<Vec<u8>>, Vec<Error
     let mut pictures = Vec::new();
     for packet in packets {
         match decoder.decode(packet) {
-            Ok(()) => {
-                while let Some(picture) = decoder.next_picture() {
-                    if let Some(y) = picture.plane(0) {
-                        let mut bytes =
-                            Vec::with_capacity(y.height() * y.width() * y.sample_bytes());
-                        for row in 0..y.height() {
-                            bytes.extend_from_slice(y.row(row));
+            Ok(()) => loop {
+                match decoder.next_picture() {
+                    Ok(Some(picture)) => {
+                        if let Some(y) = picture.plane(0) {
+                            let mut bytes =
+                                Vec::with_capacity(y.height() * y.width() * y.sample_bytes());
+                            for row in 0..y.height() {
+                                bytes.extend_from_slice(y.row(row));
+                            }
+                            pictures.push(bytes);
                         }
-                        pictures.push(bytes);
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        errors.push(error);
+                        break;
                     }
                 }
-            }
+            },
             Err(error) => {
                 errors.push(error);
                 break;
             }
+        }
+        if !errors.is_empty() {
+            break;
         }
     }
     if errors.is_empty() {
         if let Err(error) = decoder.flush() {
             errors.push(error);
         } else {
-            while let Some(picture) = decoder.next_picture() {
-                if let Some(y) = picture.plane(0) {
-                    let mut bytes = Vec::with_capacity(y.height() * y.width() * y.sample_bytes());
-                    for row in 0..y.height() {
-                        bytes.extend_from_slice(y.row(row));
+            loop {
+                match decoder.next_picture() {
+                    Ok(Some(picture)) => {
+                        if let Some(y) = picture.plane(0) {
+                            let mut bytes =
+                                Vec::with_capacity(y.height() * y.width() * y.sample_bytes());
+                            for row in 0..y.height() {
+                                bytes.extend_from_slice(y.row(row));
+                            }
+                            pictures.push(bytes);
+                        }
                     }
-                    pictures.push(bytes);
+                    Ok(None) => break,
+                    Err(error) => {
+                        errors.push(error);
+                        break;
+                    }
                 }
             }
         }
@@ -316,27 +336,13 @@ fn decode_allocation_fault_sweep() {
             let (pictures, errors) = decode_packets(&packets, threads);
             guard.clear();
             let count = match (pictures.is_empty(), errors.is_empty()) {
-                (true, _) => &at_start,
+                (true, false) => &at_start,
                 (false, false) => {
                     assert!(pictures.len() <= expected.len());
                     assert_eq!(pictures.as_slice(), &expected[..pictures.len()]);
                     &later
                 }
-                (false, true) if pictures.len() < expected.len() => {
-                    // `next_picture()` returns `None` when film-grain synthesis
-                    // hits OOM inside `add_grain_if_needed`, skipping that frame
-                    // while subsequent frames may still decode.
-                    let mut cursor = 0usize;
-                    for pic in &pictures {
-                        let pos = expected[cursor..]
-                            .iter()
-                            .position(|exp| exp == pic)
-                            .expect("emitted picture must match an expected frame in order");
-                        cursor += pos + 1;
-                    }
-                    &later
-                }
-                (false, true) => {
+                (_, true) => {
                     assert_eq!(pictures, expected);
                     &survived
                 }

@@ -99,7 +99,7 @@ fn combined_encode_then_decode_roundtrip() {
     })
     .unwrap();
     decoder.decode(&bitstream).unwrap();
-    let decoded = decoder.next_picture().expect("decoded picture");
+    let decoded = decoder.next_picture().unwrap().expect("decoded picture");
     assert_eq!(decoded.width(), 16);
     assert_eq!(decoded.height(), 16);
     assert_eq!(decoded.format(), Some(PixelFormat::I420));
@@ -221,7 +221,10 @@ fn monochrome_i400_roundtrip_and_format_mismatch_rejection() {
 
         let mut dec = Decoder::open(DecodeConfig::default()).unwrap();
         dec.decode(&bitstream).unwrap();
-        let pic = dec.next_picture().expect("decoded monochrome picture");
+        let pic = dec
+            .next_picture()
+            .unwrap()
+            .expect("decoded monochrome picture");
         assert!(pic.monochrome());
         assert_eq!(pic.format(), Some(PixelFormat::I400));
         assert_eq!(pic.bit_depth(), bit_depth);
@@ -285,7 +288,10 @@ fn tightly_sized_padded_stride_frames_encode_and_decode_cleanly() {
     }
     let mut dec8 = Decoder::open(DecodeConfig::default()).unwrap();
     dec8.decode(&bs8).unwrap();
-    let pic8 = dec8.next_picture().expect("decoded 8-bit tight frame");
+    let pic8 = dec8
+        .next_picture()
+        .unwrap()
+        .expect("decoded 8-bit tight frame");
     assert_eq!((pic8.width(), pic8.height()), (w as u32, h as u32));
 
     // 10-bit 17x13 I420 with stride > width and exact minimal u16 slice lengths.
@@ -328,7 +334,10 @@ fn tightly_sized_padded_stride_frames_encode_and_decode_cleanly() {
     }
     let mut dec10 = Decoder::open(DecodeConfig::default()).unwrap();
     dec10.decode(&bs10).unwrap();
-    let pic10 = dec10.next_picture().expect("decoded 10-bit tight frame");
+    let pic10 = dec10
+        .next_picture()
+        .unwrap()
+        .expect("decoded 10-bit tight frame");
     assert_eq!((pic10.width(), pic10.height()), (w as u32, h as u32));
     assert!(pic10.plane(0).unwrap().is_high_bit_depth());
 }

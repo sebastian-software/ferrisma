@@ -501,7 +501,7 @@ mod tests {
         })
         .unwrap();
         dec.decode(&packet_bytes).unwrap();
-        let decoded = dec.next_picture().expect("decoded picture");
+        let decoded = dec.next_picture().unwrap().expect("decoded picture");
         assert_eq!(decoded.format(), Some(PixelFormat::I420));
         assert_eq!((decoded.width(), decoded.height()), (64, 64));
         // Verify decoded luma pixels faithfully track the encoded gradient

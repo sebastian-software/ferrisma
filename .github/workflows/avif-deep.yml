@@ -22,8 +22,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install toolchain info
-        run: rustup show active-toolchain
+      - name: Install toolchain info and fetch workspace dependencies
+        run: |
+          rustup show active-toolchain
+          cargo fetch --locked
       - name: Verify AVIF provenance, dispatch tables, and zero C symbol exports
         run: |
           cargo xtask provenance --codec avif --tracked
@@ -67,6 +69,7 @@ jobs:
           done
           sudo apt-get install -y --no-install-recommends nasm ninja-build libjpeg-turbo-progs
           rustup show active-toolchain
+          cargo fetch --locked
           command -v cmake nasm ninja djpeg
       - name: Deep C-vs-Rust libaom oracle comparison
         run: cargo test --locked --release -p ferrisma-libavif-oracle --test aom

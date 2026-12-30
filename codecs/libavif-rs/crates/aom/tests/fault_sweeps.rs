@@ -317,7 +317,17 @@ fn run_mt_tiled_decode(bitstream: &[u8], threads: u32) -> DecodeRunOutcome {
             decoded_dims: None,
         };
     }
-    let decoded_dims = decoder.next_picture().map(|p| (p.width(), p.height()));
+    let decoded_dims = match decoder.next_picture() {
+        Ok(pic) => pic.map(|p| (p.width(), p.height())),
+        Err(_) => {
+            return DecodeRunOutcome {
+                init_ok: true,
+                control_ok: true,
+                decode_ok: false,
+                decoded_dims: None,
+            };
+        }
+    };
     DecodeRunOutcome {
         init_ok: true,
         control_ok: true,

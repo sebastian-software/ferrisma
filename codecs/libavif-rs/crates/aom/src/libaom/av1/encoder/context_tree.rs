@@ -410,8 +410,12 @@ pub unsafe extern "C-unwind" fn av1_free_pmc(ctx: *mut PICK_MODE_CONTEXT, num_pl
         return;
     }
     aom_free((*ctx).tx_type_map as *mut core::ffi::c_void);
+    let _ = num_planes;
+    // Always free all `MAX_MB_PLANE` slots (`aom_free(null)` is a no-op) so a
+    // dynamic `set_config` transition from color (3 planes) to monochrome (1
+    // plane) does not leak chroma `eobs`/`txb_entropy_ctx` buffers.
     let mut i: i32 = 0;
-    while i < num_planes {
+    while i < MAX_MB_PLANE {
         (*ctx).coeff[i as usize] = 0 as *mut tran_low_t;
         (*ctx).qcoeff[i as usize] = 0 as *mut tran_low_t;
         (*ctx).dqcoeff[i as usize] = 0 as *mut tran_low_t;

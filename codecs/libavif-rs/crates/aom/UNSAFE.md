@@ -25,9 +25,9 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 | Measure | Value |
 | --- | ---: |
 | Safe share of function-body lines | 1.64 % |
-| Function-body lines | 346,650 |
-| Safe function-body lines | 5,692 |
-| `unsafe` function-body lines | 340,958 |
+| Function-body lines | 346,678 |
+| Safe function-body lines | 5,699 |
+| `unsafe` function-body lines | 340,979 |
 | `unsafe` regions | 8,517 |
 | Regions without a `SAFETY:` comment | 8,482 |
 | Modules | 329 |
@@ -68,7 +68,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom/src/aom_decoder.rs` | `unsafe` block in `dec_peek_stream_info` | translated C | `aom_codec_av1_dx()` is the static AV1 decoder interface, `data` is a non-empty valid byte slice, and `si` is valid for writes. |
 | `libaom/aom/src/aom_decoder.rs` | `unsafe` block in `dec_stream_info` | translated C | `ctx.ctx` is an initialized decoder context and `si` is valid for writes. |
 | `libaom/aom/src/aom_decoder.rs` | `unsafe` block in `dec_decode` | translated C | `ctx.ctx` is an initialized decoder context. `av1_dx_iface` decodes the input buffer synchronously before returning, so `data` does not need to outlive this call. |
-| `libaom/aom/src/aom_decoder.rs` | `unsafe` block in `dec_next_picture` | translated C | `ctx.ctx` is an initialized decoder context and `ctx.iter` is reset on every `dec_decode` call. The returned `Picture<'_>` borrows `&mut ctx`, preventing any decoding or teardown while the picture view is alive. |
+| `libaom/aom/src/aom_decoder.rs` | `unsafe` block in `dec_next_picture` | translated C | `ctx.ctx` is an initialized decoder context and `ctx.iter` is reset on every `dec_decode` call. The returned `Picture<'_>` borrows `&mut ctx`, preventing any decoding or teardown while the picture view is alive. When `get_frame` returns null, `pbi->error` (reset at the start of `decoder_get_frame`) distinguishes frame-retrieval errors (such as film-grain synthesis failure) from normal exhaustion. |
 | `libaom/aom/src/aom_decoder.rs` | `unsafe` block in `dec_qmatrix_levels` | translated C | `ctx` is an open AV1 decoder context and no worker threads run between decode calls, so reading `pbi->common.quant_params` is valid. |
 | `libaom/aom/src/aom_encoder.rs` | `unsafe impl Send for RawEncCfg` | translated C | `RawEncCfg` is only constructed by `enc_config_default`, which leaves all pointer fields null, and `EncodeConfig` never sets any pointer fields. |
 | `libaom/aom/src/aom_encoder.rs` | `unsafe impl Sync for RawEncCfg` | translated C | as above; `RawEncCfg` contains no interior mutability or live raw pointers. |
@@ -98,7 +98,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | Module | Regions | Without `SAFETY:` | Safe lines | `unsafe` lines | Category |
 | --- | ---: | ---: | ---: | ---: | --- |
 | `libaom/aom/src/aom_codec.rs` | 15 | 8 | 43 | 144 | translated C |
-| `libaom/aom/src/aom_decoder.rs` | 6 | 0 | 22 | 84 | translated C |
+| `libaom/aom/src/aom_decoder.rs` | 6 | 0 | 29 | 104 | translated C |
 | `libaom/aom/src/aom_encoder.rs` | 9 | 2 | 11 | 159 | translated C |
 | `libaom/aom/src/aom_image.rs` | 17 | 12 | 78 | 434 | translated C |
 | `libaom/aom/src/aom_integer.rs` | 3 | 3 | 9 | 72 | translated C |
@@ -208,7 +208,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/block.rs` | 2 | 2 | 15 | 48 | translated C |
 | `libaom/av1/encoder/cnn.rs` | 31 | 31 | 16 | 1,937 | translated C |
 | `libaom/av1/encoder/compound_type.rs` | 35 | 35 | 5 | 2,463 | translated C |
-| `libaom/av1/encoder/context_tree.rs` | 10 | 10 | 7 | 589 | translated C |
+| `libaom/av1/encoder/context_tree.rs` | 10 | 10 | 7 | 590 | translated C |
 | `libaom/av1/encoder/cost.rs` | 1 | 1 | 31 | 22 | translated C |
 | `libaom/av1/encoder/dwt.rs` | 7 | 7 | 0 | 205 | translated C |
 | `libaom/av1/encoder/encode_strategy.rs` | 23 | 23 | 16 | 1,611 | translated C |

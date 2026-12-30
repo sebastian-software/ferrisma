@@ -129,18 +129,47 @@ pub(crate) fn dec_decode(ctx: &mut CodecContext, data: Option<&[u8]>) -> Result<
     }
 }
 
-pub(crate) fn dec_next_picture(ctx: &mut CodecContext) -> Option<Picture<'_>> {
+pub(crate) fn dec_next_picture(ctx: &mut CodecContext) -> Result<Option<Picture<'_>>, Error> {
     // SAFETY: `ctx.ctx` is an initialized decoder context and `ctx.iter` is
     // reset on every `dec_decode` call. The returned `Picture<'_>` borrows
     // `&mut ctx`, preventing any decoding or teardown while the picture view
-    // is alive.
-    unsafe {
+    // is alive. When `get_frame` returns null, `pbi->error` (reset at the
+    // start of `decoder_get_frame`) distinguishes frame-retrieval errors (such
+    // as film-grain synthesis failure) from normal exhaustion.
+    let err = unsafe {
         let raw = &raw mut ctx.ctx;
         let img = ((*(*raw).iface).dec.get_frame).expect("non-null function pointer")(
             get_alg_priv(raw),
             &raw mut ctx.iter,
         );
-        img.as_ref().map(Picture::from_raw)
+        if let Some(img) = img.as_ref() {
+            return Ok(Some(Picture::from_raw(img)));
+        }
+        let priv_ptr = (*raw).priv_0.cast::<aom_codec_alg_priv>();
+        let mut failure = None;
+        if !priv_ptr.is_null() && !(*priv_ptr).frame_worker.is_null() {
+            let worker = (*(*priv_ptr).frame_worker).data1.cast::<FrameWorkerData>();
+            if !worker.is_null() && !(*worker).pbi.is_null() {
+                let err = &(*(*worker).pbi).error;
+                if err.error_code != AOM_CODEC_OK {
+                    (*raw).err = err.error_code;
+                    let detail = (err.has_detail != 0).then(|| {
+                        core::ffi::CStr::from_ptr(err.detail.as_ptr())
+                            .to_string_lossy()
+                            .into_owned()
+                    });
+                    failure = Some((err.error_code, detail));
+                }
+            }
+        }
+        failure
+    };
+    match err {
+        Some((code, detail)) => Err(Error::new(
+            ErrorCode::from_raw(code).unwrap_or(ErrorCode::Unspecified),
+            detail,
+        )),
+        None => Ok(None),
     }
 }
 
