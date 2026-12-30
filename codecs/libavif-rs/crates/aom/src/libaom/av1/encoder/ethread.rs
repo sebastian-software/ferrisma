@@ -258,7 +258,7 @@ unsafe extern "C-unwind" fn row_mt_sync_mem_alloc(
     rows: i32,
 ) {
     let mut i: i32 = 0;
-    (*row_mt_sync).rows = rows;
+    (*row_mt_sync).rows = 0;
     c_assert!(
         (*(*cm).error).setjmp != 0,
         c"((cm)->error)->setjmp",
@@ -291,10 +291,20 @@ unsafe extern "C-unwind" fn row_mt_sync_mem_alloc(
     if !((*row_mt_sync).mutex_).is_null() {
         i = 0;
         while i < rows {
-            crate::platform::sync_op(crate::platform::SyncOp::MutexInit(
+            if crate::platform::sync_op(crate::platform::SyncOp::MutexInit(
                 &raw mut *((*row_mt_sync).mutex_).offset(i as isize),
                 0 as *const pthread_mutexattr_t,
-            ));
+            )) != 0
+            {
+                (*row_mt_sync).rows = i;
+                av1_row_mt_sync_mem_dealloc(row_mt_sync);
+                aom_internal_error(
+                    (*cm).error,
+                    AOM_CODEC_MEM_ERROR,
+                    b"Failed to initialize row_mt_sync->mutex_\0" as *const u8
+                        as *const core::ffi::c_char,
+                );
+            }
             i += 1;
         }
     }
@@ -309,6 +319,8 @@ unsafe extern "C-unwind" fn row_mt_sync_mem_alloc(
         aom_malloc((::core::mem::size_of::<pthread_cond_t>() as usize).wrapping_mul(rows as usize))
             as *mut pthread_cond_t;
     if ((*row_mt_sync).cond_).is_null() {
+        (*row_mt_sync).rows = rows;
+        av1_row_mt_sync_mem_dealloc(row_mt_sync);
         if cfg!(debug_assertions) {
             aom_internal_error(
                 (*cm).error,
@@ -329,13 +341,33 @@ unsafe extern "C-unwind" fn row_mt_sync_mem_alloc(
     if !((*row_mt_sync).cond_).is_null() {
         i = 0;
         while i < rows {
-            crate::platform::sync_op(crate::platform::SyncOp::CondInit(
+            if crate::platform::sync_op(crate::platform::SyncOp::CondInit(
                 &raw mut *((*row_mt_sync).cond_).offset(i as isize),
                 0 as *const pthread_condattr_t,
-            ));
+            )) != 0
+            {
+                let mut j: i32 = 0;
+                while j < i {
+                    crate::platform::sync_op(crate::platform::SyncOp::CondDestroy(
+                        &raw mut *((*row_mt_sync).cond_).offset(j as isize),
+                    ));
+                    j += 1;
+                }
+                aom_free((*row_mt_sync).cond_ as *mut core::ffi::c_void);
+                (*row_mt_sync).cond_ = 0 as *mut pthread_cond_t;
+                (*row_mt_sync).rows = rows;
+                av1_row_mt_sync_mem_dealloc(row_mt_sync);
+                aom_internal_error(
+                    (*cm).error,
+                    AOM_CODEC_MEM_ERROR,
+                    b"Failed to initialize row_mt_sync->cond_\0" as *const u8
+                        as *const core::ffi::c_char,
+                );
+            }
             i += 1;
         }
     }
+    (*row_mt_sync).rows = rows;
     c_assert!(
         (*(*cm).error).setjmp != 0,
         c"((cm)->error)->setjmp",
