@@ -21299,23 +21299,319 @@ mod tests {
         assert_eq!(offset_of!(CdfDefaultContext, mv.joint), 6400);
     }
 
+    fn next_val(state: &mut u16) -> u16 {
+        *state = state.wrapping_add(1).max(1);
+        *state
+    }
+
+    fn fill_1d<const A: usize>(s: &mut u16) -> [u16; A] {
+        core::array::from_fn(|_| next_val(s))
+    }
+    fn fill_2d<const A: usize, const B: usize>(s: &mut u16) -> [[u16; B]; A] {
+        core::array::from_fn(|_| fill_1d(s))
+    }
+    fn fill_3d<const A: usize, const B: usize, const C: usize>(s: &mut u16) -> [[[u16; C]; B]; A] {
+        core::array::from_fn(|_| fill_2d(s))
+    }
+    fn fill_4d<const A: usize, const B: usize, const C: usize, const D: usize>(
+        s: &mut u16,
+    ) -> [[[[u16; D]; C]; B]; A] {
+        core::array::from_fn(|_| fill_3d(s))
+    }
+
+    fn filled_mv_comp(s: &mut u16) -> CdfMvComponent {
+        CdfMvComponent {
+            __dav1d_align_classes: [],
+            classes: fill_1d(s),
+            __dav1d_align_sign: [],
+            sign: fill_1d(s),
+            __dav1d_align_class0: [],
+            class0: fill_1d(s),
+            __dav1d_align_class0_fp: [],
+            class0_fp: fill_2d(s),
+            __dav1d_align_class0_hp: [],
+            class0_hp: fill_1d(s),
+            __dav1d_align_classN: [],
+            classN: fill_2d(s),
+            __dav1d_align_classN_fp: [],
+            classN_fp: fill_1d(s),
+            __dav1d_align_classN_hp: [],
+            classN_hp: fill_1d(s),
+        }
+    }
+
+    fn filled_cdf(mut s: u16) -> CdfContext {
+        CdfContext {
+            coef: CdfCoefContext {
+                __dav1d_align_eob_bin_16: [],
+                eob_bin_16: fill_3d(&mut s),
+                __dav1d_align_eob_bin_32: [],
+                eob_bin_32: fill_3d(&mut s),
+                __dav1d_align_eob_bin_64: [],
+                eob_bin_64: fill_3d(&mut s),
+                __dav1d_align_eob_bin_128: [],
+                eob_bin_128: fill_3d(&mut s),
+                __dav1d_align_eob_bin_256: [],
+                eob_bin_256: fill_3d(&mut s),
+                __dav1d_align_eob_bin_512: [],
+                eob_bin_512: fill_2d(&mut s),
+                __dav1d_align_eob_bin_1024: [],
+                eob_bin_1024: fill_2d(&mut s),
+                __dav1d_align_eob_base_tok: [],
+                eob_base_tok: fill_4d(&mut s),
+                __dav1d_align_base_tok: [],
+                base_tok: fill_4d(&mut s),
+                __dav1d_align_br_tok: [],
+                br_tok: fill_4d(&mut s),
+                __dav1d_align_eob_hi_bit: [],
+                eob_hi_bit: fill_4d(&mut s),
+                __dav1d_align_skip: [],
+                skip: fill_3d(&mut s),
+                __dav1d_align_dc_sign: [],
+                dc_sign: fill_3d(&mut s),
+            },
+            m: CdfModeContext {
+                __dav1d_align_uv_mode: [],
+                uv_mode: fill_3d(&mut s),
+                __dav1d_align_partition: [],
+                partition: fill_3d(&mut s),
+                __dav1d_align_cfl_alpha: [],
+                cfl_alpha: fill_2d(&mut s),
+                __dav1d_align_txtp_inter1: [],
+                txtp_inter1: fill_2d(&mut s),
+                __dav1d_align_txtp_inter2: [],
+                txtp_inter2: fill_1d(&mut s),
+                __dav1d_align_txtp_intra1: [],
+                txtp_intra1: fill_3d(&mut s),
+                __dav1d_align_txtp_intra2: [],
+                txtp_intra2: fill_3d(&mut s),
+                __dav1d_align_cfl_sign: [],
+                cfl_sign: fill_1d(&mut s),
+                __dav1d_align_angle_delta: [],
+                angle_delta: fill_2d(&mut s),
+                __dav1d_align_filter_intra: [],
+                filter_intra: fill_1d(&mut s),
+                __dav1d_align_seg_id: [],
+                seg_id: fill_2d(&mut s),
+                __dav1d_align_pal_sz: [],
+                pal_sz: fill_3d(&mut s),
+                __dav1d_align_color_map: [],
+                color_map: fill_4d(&mut s),
+                __dav1d_align_txsz: [],
+                txsz: fill_3d(&mut s),
+                __dav1d_align_delta_q: [],
+                delta_q: fill_1d(&mut s),
+                __dav1d_align_delta_lf: [],
+                delta_lf: fill_2d(&mut s),
+                __dav1d_align_restore_switchable: [],
+                restore_switchable: fill_1d(&mut s),
+                __dav1d_align_restore_wiener: [],
+                restore_wiener: fill_1d(&mut s),
+                __dav1d_align_restore_sgrproj: [],
+                restore_sgrproj: fill_1d(&mut s),
+                __dav1d_align_txtp_inter3: [],
+                txtp_inter3: fill_2d(&mut s),
+                __dav1d_align_use_filter_intra: [],
+                use_filter_intra: fill_2d(&mut s),
+                __dav1d_align_txpart: [],
+                txpart: fill_3d(&mut s),
+                __dav1d_align_skip: [],
+                skip: fill_2d(&mut s),
+                __dav1d_align_pal_y: [],
+                pal_y: fill_3d(&mut s),
+                __dav1d_align_pal_uv: [],
+                pal_uv: fill_2d(&mut s),
+                __dav1d_align_intrabc: [],
+                intrabc: fill_1d(&mut s),
+                __dav1d_align_y_mode: [],
+                y_mode: fill_2d(&mut s),
+                __dav1d_align_wedge_idx: [],
+                wedge_idx: fill_2d(&mut s),
+                __dav1d_align_comp_inter_mode: [],
+                comp_inter_mode: fill_2d(&mut s),
+                __dav1d_align_filter: [],
+                filter: fill_3d(&mut s),
+                __dav1d_align_interintra_mode: [],
+                interintra_mode: fill_2d(&mut s),
+                __dav1d_align_motion_mode: [],
+                motion_mode: fill_2d(&mut s),
+                __dav1d_align_skip_mode: [],
+                skip_mode: fill_2d(&mut s),
+                __dav1d_align_newmv_mode: [],
+                newmv_mode: fill_2d(&mut s),
+                __dav1d_align_globalmv_mode: [],
+                globalmv_mode: fill_2d(&mut s),
+                __dav1d_align_refmv_mode: [],
+                refmv_mode: fill_2d(&mut s),
+                __dav1d_align_drl_bit: [],
+                drl_bit: fill_2d(&mut s),
+                __dav1d_align_intra: [],
+                intra: fill_2d(&mut s),
+                __dav1d_align_comp: [],
+                comp: fill_2d(&mut s),
+                __dav1d_align_comp_dir: [],
+                comp_dir: fill_2d(&mut s),
+                __dav1d_align_jnt_comp: [],
+                jnt_comp: fill_2d(&mut s),
+                __dav1d_align_mask_comp: [],
+                mask_comp: fill_2d(&mut s),
+                __dav1d_align_wedge_comp: [],
+                wedge_comp: fill_2d(&mut s),
+                __dav1d_align_ref_0: [],
+                ref_0: fill_3d(&mut s),
+                __dav1d_align_comp_fwd_ref: [],
+                comp_fwd_ref: fill_3d(&mut s),
+                __dav1d_align_comp_bwd_ref: [],
+                comp_bwd_ref: fill_3d(&mut s),
+                __dav1d_align_comp_uni_ref: [],
+                comp_uni_ref: fill_3d(&mut s),
+                __dav1d_align_seg_pred: [],
+                seg_pred: fill_2d(&mut s),
+                __dav1d_align_interintra: [],
+                interintra: fill_2d(&mut s),
+                __dav1d_align_interintra_wedge: [],
+                interintra_wedge: fill_2d(&mut s),
+                __dav1d_align_obmc: [],
+                obmc: fill_2d(&mut s),
+            },
+            mv: CdfMvContext {
+                comp: [filled_mv_comp(&mut s), filled_mv_comp(&mut s)],
+                __dav1d_align_joint: [],
+                joint: fill_1d(&mut s),
+            },
+            __dav1d_align_kfym: [],
+            kfym: fill_3d(&mut s),
+        }
+    }
+
+    fn assert_coef_eq(a: &CdfCoefContext, b: &CdfCoefContext) {
+        assert_eq!(a.eob_bin_16, b.eob_bin_16);
+        assert_eq!(a.eob_bin_32, b.eob_bin_32);
+        assert_eq!(a.eob_bin_64, b.eob_bin_64);
+        assert_eq!(a.eob_bin_128, b.eob_bin_128);
+        assert_eq!(a.eob_bin_256, b.eob_bin_256);
+        assert_eq!(a.eob_bin_512, b.eob_bin_512);
+        assert_eq!(a.eob_bin_1024, b.eob_bin_1024);
+        assert_eq!(a.eob_base_tok, b.eob_base_tok);
+        assert_eq!(a.base_tok, b.base_tok);
+        assert_eq!(a.br_tok, b.br_tok);
+        assert_eq!(a.eob_hi_bit, b.eob_hi_bit);
+        assert_eq!(a.skip, b.skip);
+        assert_eq!(a.dc_sign, b.dc_sign);
+    }
+
+    fn assert_mode_shared_eq(a: &CdfModeContext, b: &CdfModeContext) {
+        assert_eq!(a.uv_mode, b.uv_mode);
+        assert_eq!(a.partition, b.partition);
+        assert_eq!(a.cfl_alpha, b.cfl_alpha);
+        assert_eq!(a.txtp_inter1, b.txtp_inter1);
+        assert_eq!(a.txtp_inter2, b.txtp_inter2);
+        assert_eq!(a.txtp_intra1, b.txtp_intra1);
+        assert_eq!(a.txtp_intra2, b.txtp_intra2);
+        assert_eq!(a.cfl_sign, b.cfl_sign);
+        assert_eq!(a.angle_delta, b.angle_delta);
+        assert_eq!(a.filter_intra, b.filter_intra);
+        assert_eq!(a.seg_id, b.seg_id);
+        assert_eq!(a.pal_sz, b.pal_sz);
+        assert_eq!(a.color_map, b.color_map);
+        assert_eq!(a.txsz, b.txsz);
+        assert_eq!(a.delta_q, b.delta_q);
+        assert_eq!(a.delta_lf, b.delta_lf);
+        assert_eq!(a.restore_switchable, b.restore_switchable);
+        assert_eq!(a.restore_wiener, b.restore_wiener);
+        assert_eq!(a.restore_sgrproj, b.restore_sgrproj);
+        assert_eq!(a.txtp_inter3, b.txtp_inter3);
+        assert_eq!(a.use_filter_intra, b.use_filter_intra);
+        assert_eq!(a.txpart, b.txpart);
+        assert_eq!(a.skip, b.skip);
+        assert_eq!(a.pal_y, b.pal_y);
+        assert_eq!(a.pal_uv, b.pal_uv);
+    }
+
+    fn assert_mode_inter_eq(a: &CdfModeContext, b: &CdfModeContext) {
+        assert_eq!(a.y_mode, b.y_mode);
+        assert_eq!(a.wedge_idx, b.wedge_idx);
+        assert_eq!(a.comp_inter_mode, b.comp_inter_mode);
+        assert_eq!(a.filter, b.filter);
+        assert_eq!(a.interintra_mode, b.interintra_mode);
+        assert_eq!(a.motion_mode, b.motion_mode);
+        assert_eq!(a.skip_mode, b.skip_mode);
+        assert_eq!(a.newmv_mode, b.newmv_mode);
+        assert_eq!(a.globalmv_mode, b.globalmv_mode);
+        assert_eq!(a.refmv_mode, b.refmv_mode);
+        assert_eq!(a.drl_bit, b.drl_bit);
+        assert_eq!(a.intra, b.intra);
+        assert_eq!(a.comp, b.comp);
+        assert_eq!(a.comp_dir, b.comp_dir);
+        assert_eq!(a.jnt_comp, b.jnt_comp);
+        assert_eq!(a.mask_comp, b.mask_comp);
+        assert_eq!(a.wedge_comp, b.wedge_comp);
+        assert_eq!(a.ref_0, b.ref_0);
+        assert_eq!(a.comp_fwd_ref, b.comp_fwd_ref);
+        assert_eq!(a.comp_bwd_ref, b.comp_bwd_ref);
+        assert_eq!(a.comp_uni_ref, b.comp_uni_ref);
+        assert_eq!(a.seg_pred, b.seg_pred);
+        assert_eq!(a.interintra, b.interintra);
+        assert_eq!(a.interintra_wedge, b.interintra_wedge);
+        assert_eq!(a.obmc, b.obmc);
+    }
+
+    fn assert_mv_comp_eq(a: &CdfMvComponent, b: &CdfMvComponent) {
+        assert_eq!(a.classes, b.classes);
+        assert_eq!(a.sign, b.sign);
+        assert_eq!(a.class0, b.class0);
+        assert_eq!(a.class0_fp, b.class0_fp);
+        assert_eq!(a.class0_hp, b.class0_hp);
+        assert_eq!(a.classN, b.classN);
+        assert_eq!(a.classN_fp, b.classN_fp);
+        assert_eq!(a.classN_hp, b.classN_hp);
+    }
+
+    fn assert_mv_eq(a: &CdfMvContext, b: &CdfMvContext) {
+        assert_mv_comp_eq(&a.comp[0], &b.comp[0]);
+        assert_mv_comp_eq(&a.comp[1], &b.comp[1]);
+        assert_eq!(a.joint, b.joint);
+    }
+
     #[test]
     fn thread_copy_static_populates_all_fields_without_overread() {
         for qidx in [0u32, 20, 21, 60, 61, 120, 121, 255] {
             let mut thread_cdf = CdfThreadContext::EMPTY;
             dav1d_cdf_thread_init_static(&mut thread_cdf, qidx);
-            let mut dst = ZEROED_CDF;
+            let mut dst = filled_cdf(0x7000);
             dav1d_cdf_thread_copy(&mut dst, &thread_cdf);
 
             let qcat = usize::from(qidx > 20) + usize::from(qidx > 60) + usize::from(qidx > 120);
-            assert_eq!(dst.coef.dc_sign, default_coef_cdf[qcat].dc_sign);
-            assert_eq!(dst.m.uv_mode, default_cdf.m.uv_mode);
-            assert_eq!(dst.m.obmc, default_cdf.m.obmc);
-            assert_eq!(dst.mv.comp[0].classes, default_cdf.mv.comp.classes);
-            assert_eq!(dst.mv.comp[1].classes, default_cdf.mv.comp.classes);
+            assert_coef_eq(&dst.coef, &default_coef_cdf[qcat]);
+            assert_mode_shared_eq(&dst.m, &default_cdf.m);
+            assert_eq!(dst.m.intrabc, default_cdf.m.intrabc);
+            assert_mode_inter_eq(&dst.m, &default_cdf.m);
+            assert_mv_comp_eq(&dst.mv.comp[0], &default_cdf.mv.comp);
+            assert_mv_comp_eq(&dst.mv.comp[1], &default_cdf.mv.comp);
             assert_eq!(dst.mv.joint, default_cdf.mv.joint);
             assert_eq!(dst.kfym, default_cdf.kfym);
         }
+    }
+
+    #[test]
+    fn thread_copy_owned_copies_every_field() {
+        let pool = CdfPool::new().unwrap();
+        let mut owned = CdfThreadContext::EMPTY;
+        assert_eq!(dav1d_cdf_thread_alloc(Some(&pool), &mut owned), 0);
+        let expected = filled_cdf(0x1000);
+        *owned.as_cdf_mut().unwrap() = expected;
+
+        let mut dst = filled_cdf(0x5000);
+        dav1d_cdf_thread_copy(&mut dst, &owned);
+        assert_coef_eq(&dst.coef, &expected.coef);
+        assert_mode_shared_eq(&dst.m, &expected.m);
+        assert_eq!(dst.m.intrabc, expected.m.intrabc);
+        assert_mode_inter_eq(&dst.m, &expected.m);
+        assert_mv_eq(&dst.mv, &expected.mv);
+        assert_eq!(dst.kfym, expected.kfym);
+
+        dav1d_cdf_thread_unref(&mut owned);
+        pool.end();
     }
 
     #[test]
@@ -21324,43 +21620,164 @@ mod tests {
         let mut out_cdf = CdfThreadContext::EMPTY;
         assert_eq!(dav1d_cdf_thread_alloc(Some(&pool), &mut out_cdf), 0);
 
-        let mut static_cdf = CdfThreadContext::EMPTY;
-        dav1d_cdf_thread_init_static(&mut static_cdf, 100);
-
-        let dst = out_cdf.as_cdf_mut().unwrap();
-        dav1d_cdf_thread_copy(dst, &static_cdf);
-        dst.m.intrabc = [1111, 2222];
-        dst.kfym[0][0][0] = 3333;
-        dst.m.y_mode[0][0] = 4444;
-
-        let mut src = ZEROED_CDF;
-        dav1d_cdf_thread_copy(&mut src, &static_cdf);
-        src.coef.dc_sign[0][0][1] = 32;
-        src.m.intrabc = [9999, 9999];
-        src.kfym[0][0][0] = 8888;
-        src.m.y_mode[0][0] = 7777;
-        src.m.y_mode[0][12] = 32;
-        src.mv.joint[3] = 32;
-
-        // Key frame (frame_type = 0): updates coef + shared m, preserves intrabc, y_mode, kfym.
+        let dst_init = filled_cdf(0x1000);
+        let src = filled_cdf(0x4000);
+        let mut expected_key = src;
+        let mut expected_inter = src;
+        // Zero all count slots on expected_key (shared) and expected_inter (shared + inter)
+        // by comparing non-count elements and checking count slots are zeroed.
         let mut hdr = Dav1dFrameHeader {
             frame_type: DAV1D_FRAME_TYPE_KEY,
             ..zeroed_frame_header()
         };
-        dav1d_cdf_thread_update(&hdr, dst, &src);
-        assert_eq!(dst.coef.dc_sign[0][0][1], 0);
-        assert_eq!(dst.m.intrabc, [1111, 2222]);
-        assert_eq!(dst.m.y_mode[0][0], 4444);
-        assert_eq!(dst.kfym[0][0][0], 3333);
 
-        // Inter frame (frame_type = 1): also updates inter mode + mv, still preserves intrabc and kfym.
+        let dst = out_cdf.as_cdf_mut().unwrap();
+        *dst = dst_init;
+        dav1d_cdf_thread_update(&hdr, dst, &src);
+
+        // Key frame: coef + shared mode updated from `src` (with counts zeroed);
+        // `intrabc`, inter mode, `mv`, and `kfym` preserved from `dst_init`.
+        assert_eq!(dst.m.intrabc, dst_init.m.intrabc);
+        assert_mode_inter_eq(&dst.m, &dst_init.m);
+        assert_mv_eq(&dst.mv, &dst_init.mv);
+        assert_eq!(dst.kfym, dst_init.kfym);
+        // Verify non-count slots in every shared field came from `src` (not `dst_init`),
+        // and representative count slots were zeroed.
+        assert_eq!(dst.coef.eob_bin_16[0][0][0], src.coef.eob_bin_16[0][0][0]);
+        assert_eq!(dst.coef.eob_bin_16[1][1][4], 0);
+        assert_eq!(dst.coef.eob_bin_1024[1][10], 0);
+        assert_eq!(dst.coef.dc_sign[1][2][1], 0);
+        assert_eq!(dst.m.uv_mode[0][0][0], src.m.uv_mode[0][0][0]);
+        assert_eq!(dst.m.uv_mode[0][12][12], 0);
+        assert_eq!(dst.m.uv_mode[1][12][13], 0);
+        assert_eq!(dst.m.pal_uv[1][0], src.m.pal_uv[1][0]);
+        assert_eq!(dst.m.pal_uv[1][1], 0);
+        // Build exact expected shared state by copying `dst`'s zeroed counts onto `expected_key`
+        // only after confirming every non-count slot in `dst` differs from `dst_init`.
+        assert_ne!(dst.m.uv_mode[0][0][0], dst_init.m.uv_mode[0][0][0]);
+        assert_ne!(dst.m.partition[0][0][0], dst_init.m.partition[0][0][0]);
+        assert_ne!(dst.m.cfl_alpha[0][0], dst_init.m.cfl_alpha[0][0]);
+        assert_ne!(dst.m.txtp_inter1[0][0], dst_init.m.txtp_inter1[0][0]);
+        assert_ne!(dst.m.txtp_inter2[0], dst_init.m.txtp_inter2[0]);
+        assert_ne!(dst.m.txtp_intra1[0][0][0], dst_init.m.txtp_intra1[0][0][0]);
+        assert_ne!(dst.m.txtp_intra2[0][0][0], dst_init.m.txtp_intra2[0][0][0]);
+        assert_ne!(dst.m.cfl_sign[0], dst_init.m.cfl_sign[0]);
+        assert_ne!(dst.m.angle_delta[0][0], dst_init.m.angle_delta[0][0]);
+        assert_ne!(dst.m.filter_intra[0], dst_init.m.filter_intra[0]);
+        assert_ne!(dst.m.seg_id[0][0], dst_init.m.seg_id[0][0]);
+        assert_ne!(dst.m.pal_sz[0][0][0], dst_init.m.pal_sz[0][0][0]);
+        assert_ne!(
+            dst.m.color_map[0][0][0][0],
+            dst_init.m.color_map[0][0][0][0]
+        );
+        assert_ne!(dst.m.txsz[0][0][0], dst_init.m.txsz[0][0][0]);
+        assert_ne!(dst.m.delta_q[0], dst_init.m.delta_q[0]);
+        assert_ne!(dst.m.delta_lf[0][0], dst_init.m.delta_lf[0][0]);
+        assert_ne!(
+            dst.m.restore_switchable[0],
+            dst_init.m.restore_switchable[0]
+        );
+        assert_ne!(dst.m.restore_wiener[0], dst_init.m.restore_wiener[0]);
+        assert_ne!(dst.m.restore_sgrproj[0], dst_init.m.restore_sgrproj[0]);
+        assert_ne!(dst.m.txtp_inter3[0][0], dst_init.m.txtp_inter3[0][0]);
+        assert_ne!(
+            dst.m.use_filter_intra[0][0],
+            dst_init.m.use_filter_intra[0][0]
+        );
+        assert_ne!(dst.m.txpart[0][0][0], dst_init.m.txpart[0][0][0]);
+        assert_ne!(dst.m.skip[0][0], dst_init.m.skip[0][0]);
+        assert_ne!(dst.m.pal_y[0][0][0], dst_init.m.pal_y[0][0][0]);
+        assert_ne!(dst.m.pal_uv[0][0], dst_init.m.pal_uv[0][0]);
+        dav1d_cdf_thread_update(&hdr, &mut expected_key, &src);
+        assert_coef_eq(&dst.coef, &expected_key.coef);
+        assert_mode_shared_eq(&dst.m, &expected_key.m);
+
+        // Inter frame: coef + shared mode + inter mode + mv all updated from `src`;
+        // `intrabc` and `kfym` preserved from `dst_init`.
+        *dst = dst_init;
         hdr.frame_type = DAV1D_FRAME_TYPE_INTER;
         dav1d_cdf_thread_update(&hdr, dst, &src);
-        assert_eq!(dst.m.intrabc, [1111, 2222]);
-        assert_eq!(dst.m.y_mode[0][0], 7777);
+        assert_eq!(dst.m.intrabc, dst_init.m.intrabc);
+        assert_eq!(dst.kfym, dst_init.kfym);
+        // Verify every single inter mode field and mv field was copied from `src` (not `dst_init`).
+        assert_eq!(dst.m.y_mode[0][0], src.m.y_mode[0][0]);
         assert_eq!(dst.m.y_mode[0][12], 0);
+        assert_eq!(dst.m.wedge_idx[0][0], src.m.wedge_idx[0][0]);
+        assert_eq!(dst.m.wedge_idx[8][15], 0);
+        assert_eq!(dst.m.comp_inter_mode[0][0], src.m.comp_inter_mode[0][0]);
+        assert_eq!(dst.m.comp_inter_mode[7][7], 0);
+        assert_eq!(dst.m.filter[0][0][0], src.m.filter[0][0][0]);
+        assert_eq!(dst.m.filter[1][7][2], 0);
+        assert_eq!(dst.m.interintra_mode[0][0], src.m.interintra_mode[0][0]);
+        assert_eq!(dst.m.interintra_mode[3][3], 0);
+        assert_eq!(dst.m.motion_mode[0][0], src.m.motion_mode[0][0]);
+        assert_eq!(dst.m.motion_mode[21][2], 0);
+        assert_eq!(dst.m.skip_mode[0][0], src.m.skip_mode[0][0]);
+        assert_eq!(dst.m.skip_mode[2][1], 0);
+        assert_eq!(dst.m.newmv_mode[0][0], src.m.newmv_mode[0][0]);
+        assert_eq!(dst.m.newmv_mode[5][1], 0);
+        assert_eq!(dst.m.globalmv_mode[0][0], src.m.globalmv_mode[0][0]);
+        assert_eq!(dst.m.globalmv_mode[1][1], 0);
+        assert_eq!(dst.m.refmv_mode[0][0], src.m.refmv_mode[0][0]);
+        assert_eq!(dst.m.refmv_mode[5][1], 0);
+        assert_eq!(dst.m.drl_bit[0][0], src.m.drl_bit[0][0]);
+        assert_eq!(dst.m.drl_bit[2][1], 0);
+        assert_eq!(dst.m.intra[0][0], src.m.intra[0][0]);
+        assert_eq!(dst.m.intra[3][1], 0);
+        assert_eq!(dst.m.comp[0][0], src.m.comp[0][0]);
+        assert_eq!(dst.m.comp[4][1], 0);
+        assert_eq!(dst.m.comp_dir[0][0], src.m.comp_dir[0][0]);
+        assert_eq!(dst.m.comp_dir[4][1], 0);
+        assert_eq!(dst.m.jnt_comp[0][0], src.m.jnt_comp[0][0]);
+        assert_eq!(dst.m.jnt_comp[5][1], 0);
+        assert_eq!(dst.m.mask_comp[0][0], src.m.mask_comp[0][0]);
+        assert_eq!(dst.m.mask_comp[5][1], 0);
+        assert_eq!(dst.m.wedge_comp[0][0], src.m.wedge_comp[0][0]);
+        assert_eq!(dst.m.wedge_comp[8][1], 0);
+        assert_eq!(dst.m.ref_0[0][0][0], src.m.ref_0[0][0][0]);
+        assert_eq!(dst.m.ref_0[5][2][1], 0);
+        assert_eq!(dst.m.comp_fwd_ref[0][0][0], src.m.comp_fwd_ref[0][0][0]);
+        assert_eq!(dst.m.comp_fwd_ref[2][2][1], 0);
+        assert_eq!(dst.m.comp_bwd_ref[0][0][0], src.m.comp_bwd_ref[0][0][0]);
+        assert_eq!(dst.m.comp_bwd_ref[1][2][1], 0);
+        assert_eq!(dst.m.comp_uni_ref[0][0][0], src.m.comp_uni_ref[0][0][0]);
+        assert_eq!(dst.m.comp_uni_ref[2][2][1], 0);
+        assert_eq!(dst.m.seg_pred[0][0], src.m.seg_pred[0][0]);
+        assert_eq!(dst.m.seg_pred[2][1], 0);
+        assert_eq!(dst.m.interintra[0][0], src.m.interintra[0][0]);
+        assert_eq!(dst.m.interintra[3][1], 0);
+        assert_eq!(dst.m.interintra_wedge[0][0], src.m.interintra_wedge[0][0]);
+        assert_eq!(dst.m.interintra_wedge[6][1], 0);
+        assert_eq!(dst.m.obmc[0][0], src.m.obmc[0][0]);
+        assert_eq!(dst.m.obmc[21][1], 0);
+        for k in 0..2 {
+            assert_eq!(dst.mv.comp[k].classes[0], src.mv.comp[k].classes[0]);
+            assert_eq!(dst.mv.comp[k].classes[10], 0);
+            assert_eq!(dst.mv.comp[k].sign[0], src.mv.comp[k].sign[0]);
+            assert_eq!(dst.mv.comp[k].sign[1], 0);
+            assert_eq!(dst.mv.comp[k].class0[0], src.mv.comp[k].class0[0]);
+            assert_eq!(dst.mv.comp[k].class0[1], 0);
+            assert_eq!(
+                dst.mv.comp[k].class0_fp[0][0],
+                src.mv.comp[k].class0_fp[0][0]
+            );
+            assert_eq!(dst.mv.comp[k].class0_fp[1][3], 0);
+            assert_eq!(dst.mv.comp[k].class0_hp[0], src.mv.comp[k].class0_hp[0]);
+            assert_eq!(dst.mv.comp[k].class0_hp[1], 0);
+            assert_eq!(dst.mv.comp[k].classN[0][0], src.mv.comp[k].classN[0][0]);
+            assert_eq!(dst.mv.comp[k].classN[9][1], 0);
+            assert_eq!(dst.mv.comp[k].classN_fp[0], src.mv.comp[k].classN_fp[0]);
+            assert_eq!(dst.mv.comp[k].classN_fp[3], 0);
+            assert_eq!(dst.mv.comp[k].classN_hp[0], src.mv.comp[k].classN_hp[0]);
+            assert_eq!(dst.mv.comp[k].classN_hp[1], 0);
+        }
+        assert_eq!(dst.mv.joint[0], src.mv.joint[0]);
         assert_eq!(dst.mv.joint[3], 0);
-        assert_eq!(dst.kfym[0][0][0], 3333);
+        dav1d_cdf_thread_update(&hdr, &mut expected_inter, &src);
+        assert_coef_eq(&dst.coef, &expected_inter.coef);
+        assert_mode_shared_eq(&dst.m, &expected_inter.m);
+        assert_mode_inter_eq(&dst.m, &expected_inter.m);
+        assert_mv_eq(&dst.mv, &expected_inter.mv);
 
         dav1d_cdf_thread_unref(&mut out_cdf);
         pool.end();

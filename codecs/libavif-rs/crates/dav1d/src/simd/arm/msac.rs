@@ -54,9 +54,11 @@ pub(crate) fn dav1d_msac_decode_symbol_adapt4(
     cdf: &mut [u16; 4],
     n_symbols: usize,
 ) -> c_uint {
-    debug_assert!((1..=3).contains(&n_symbols));
+    assert!((1..=3).contains(&n_symbols));
     if neon() {
-        // SAFETY: `s` is live and `cdf` holds 4 writable halfwords.
+        // SAFETY: `Msac` guarantees `s` is live with normalized `rng` in `0x8000..=0xffff`,
+        // `cdf` holds 4 writable halfwords, and `n_symbols` is checked in `1..=3` above
+        // (keeping `cdf[n_symbols]` and `COEFFS` indexing in bounds).
         unsafe { dav1d_msac_decode_symbol_adapt4_neon(s.as_mut_ptr(), cdf.as_mut_ptr(), n_symbols) }
     } else {
         c::dav1d_msac_decode_symbol_adapt_c(s, cdf, n_symbols)
@@ -70,9 +72,11 @@ pub(crate) fn dav1d_msac_decode_symbol_adapt8(
     cdf: &mut [u16; 8],
     n_symbols: usize,
 ) -> c_uint {
-    debug_assert!((1..=7).contains(&n_symbols));
+    assert!((1..=7).contains(&n_symbols));
     if neon() {
-        // SAFETY: `s` is live and `cdf` holds 8 writable halfwords.
+        // SAFETY: `Msac` guarantees `s` is live with normalized `rng` in `0x8000..=0xffff`,
+        // `cdf` holds 8 writable halfwords, and `n_symbols` is checked in `1..=7` above
+        // (keeping `cdf[n_symbols]` and `COEFFS` indexing in bounds).
         unsafe { dav1d_msac_decode_symbol_adapt8_neon(s.as_mut_ptr(), cdf.as_mut_ptr(), n_symbols) }
     } else {
         c::dav1d_msac_decode_symbol_adapt_c(s, cdf, n_symbols)
@@ -86,9 +90,11 @@ pub(crate) fn dav1d_msac_decode_symbol_adapt16(
     cdf: &mut [u16; 16],
     n_symbols: usize,
 ) -> c_uint {
-    debug_assert!((3..=15).contains(&n_symbols));
+    assert!((3..=15).contains(&n_symbols));
     if neon() {
-        // SAFETY: `s` is live and `cdf` holds 16 writable halfwords.
+        // SAFETY: `Msac` guarantees `s` is live with normalized `rng` in `0x8000..=0xffff`,
+        // `cdf` holds 16 writable halfwords, and `n_symbols` is checked in `3..=15` above
+        // (keeping `cdf[n_symbols]` and `COEFFS` indexing in bounds).
         unsafe { dav1d_msac_decode_symbol_adapt16_neon(s.as_mut_ptr(), cdf.as_mut_ptr(), n_symbols) }
     } else {
         c::dav1d_msac_decode_symbol_adapt_c(s, cdf, n_symbols)
@@ -143,8 +149,11 @@ pub(crate) fn dav1d_msac_decode_bool(s: &mut Msac<'_>, f: c_uint) -> c_uint {
 /// stand for the context's `cnt` and `dif`; returns their new values.
 #[inline(always)]
 pub(crate) fn refill(s: &mut Msac<'_>, count: u32, window: u64) -> (u32, u64) {
+    assert!((-15..0).contains(&(count as i32)));
     if neon() {
-        // SAFETY: `s` is live.
+        // SAFETY: `Msac` guarantees `s` and `buf_pos..buf_end` are live, and `count as i32`
+        // is checked in `-15..0` above so `(48 - count) / 8` is 6 or 7 (`<= 8` bytes when
+        // `buf_pos + 8 <= buf_end`) and `buf_pos` can never advance past `buf_end`.
         unsafe { super::super::arm64::msac::refill(s.as_mut_ptr(), count, window) }
     } else {
         let rng = s.rng();
