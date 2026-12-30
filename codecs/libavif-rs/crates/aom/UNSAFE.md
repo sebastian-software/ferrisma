@@ -24,12 +24,12 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 3.22 % |
-| Function-body lines | 323,549 |
-| Safe function-body lines | 10,449 |
-| `unsafe` function-body lines | 313,100 |
-| `unsafe` regions | 7,615 |
-| Regions without a `SAFETY:` comment | 6,848 |
+| Safe share of function-body lines | 3.95 % |
+| Function-body lines | 320,645 |
+| Safe function-body lines | 12,695 |
+| `unsafe` function-body lines | 307,950 |
+| `unsafe` regions | 7,590 |
+| Regions without a `SAFETY:` comment | 6,760 |
 | Modules | 324 |
 | Modules without an `unsafe` region | 30 |
 | Modules under `#![forbid(unsafe_code)]` | 28 |
@@ -47,7 +47,7 @@ No region is a measured exception so far.
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 17 | 17 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 2,796 | 2,794 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 4,797 | 4,037 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 4,772 | 3,949 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -816,6 +816,69 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/idct.rs` | `fn av1_highbd_inv_txfm_add_c` | translated C | caller guarantees `txfm_param` points to a valid `TxfmParam`, `input` points to enough readable `tran_low_t` coefficients for `txfm_param.tx_size` (or 1 for lossless `eob <= 1`), and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to `tx_size_high` readable and writable rows of `tx_size_wide` `u16` pixels at `stride`. |
 | `libaom/av1/common/idct.rs` | `fn av1_inv_txfm_add_c` | translated C | caller guarantees `txfm_param` points to a valid `TxfmParam` with `bd == 8`, `dqcoeff` points to enough readable `tran_low_t` coefficients for `txfm_param.tx_size`, `dst` points to `tx_size_high` readable and writable rows of `tx_size_wide` `u8` pixels at `stride`, and `av1_highbd_inv_txfm_add` has been initialized by RTCD setup. |
 | `libaom/av1/common/idct.rs` | `fn av1_inverse_transform_block` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD` whose `mi[0]` and `cur_buf` are valid, `dqcoeff` points to enough readable `tran_low_t` coefficients for `tx_size`, `dst` points to `tx_size_high` readable and writable rows of `tx_size_wide` pixels (`u8`, or `CONVERT_TO_BYTEPTR`-encoded `u16` when high-bitdepth) at `stride`, and RTCD pointers are initialized. |
+| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fdct4` | translated C | caller guarantees `input` points to 4 readable `i32` values and `output` points to 4 writable (possibly uninitialized) `i32` values; `stage_range` is unused. |
+| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fdct8` | translated C | caller guarantees `input` points to 8 readable `i32` values and `output` points to 8 writable (possibly uninitialized) `i32` values; `stage_range` is unused. |
+| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fdct16` | translated C | caller guarantees `input` points to 16 readable `i32` values and `output` points to 16 writable (possibly uninitialized) `i32` values; `stage_range` is unused. |
+| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fdct32` | translated C | caller guarantees `input` points to 32 readable `i32` values and `output` points to 32 writable (possibly uninitialized) `i32` values; `stage_range` is unused. |
+| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fdct64` | translated C | caller guarantees `input` points to 64 readable `i32` values and `output` points to 64 writable (possibly uninitialized) `i32` values; `stage_range` is unused. |
+| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fadst4` | translated C | caller guarantees `input` points to 4 readable `i32` values and `output` points to 4 writable (possibly uninitialized) `i32` values; `stage_range` is unused. |
+| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fadst8` | translated C | caller guarantees `input` points to 8 readable `i32` values and `output` points to 8 writable (possibly uninitialized) `i32` values distinct from `input`; `stage_range` is unused. |
+| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fadst16` | translated C | caller guarantees `input` points to 16 readable `i32` values and `output` points to 16 writable (possibly uninitialized) `i32` values distinct from `input`; `stage_range` is unused. |
+| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fidentity4_c` | translated C | caller guarantees `input` points to 4 readable `i32` values, `output` points to 4 writable (possibly uninitialized) `i32` values, and `stage_range` points to at least 1 readable `i8` value. |
+| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fidentity8_c` | translated C | caller guarantees `input` points to 8 readable `i32` values and `output` points to 8 writable (possibly uninitialized) `i32` values; `stage_range` is unused. |
+| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fidentity16_c` | translated C | caller guarantees `input` points to 16 readable `i32` values, `output` points to 16 writable (possibly uninitialized) `i32` values, and `stage_range` points to at least 1 readable `i8` value. |
+| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fidentity32_c` | translated C | caller guarantees `input` points to 32 readable `i32` values and `output` points to 32 writable (possibly uninitialized) `i32` values; `stage_range` is unused. |
+| `libaom/av1/encoder/av1_fwd_txfm2d.rs` | `fn av1_gen_fwd_stage_range` | translated C | caller guarantees `cfg` points to a readable `TXFM_2D_FLIP_CFG` whose `shift` points to at least 2 readable `i8` values, `stage_range_col` points to at least `cfg.stage_num_col.min(MAX_TXFM_STAGE_NUM)` writable (possibly uninitialized) `i8` values, and `stage_range_row` points to at least `cfg.stage_num_row.min(MAX_TXFM_STAGE_NUM)` writable `i8` values. |
+| `libaom/av1/encoder/av1_fwd_txfm2d.rs` | `fn av1_get_fwd_txfm_cfg` | translated C | caller guarantees `cfg` is a non-null, writable (possibly uninitialized) pointer to `TXFM_2D_FLIP_CFG`. |
+| `libaom/av1/encoder/av1_fwd_txfm2d.rs` | `fn fwd_txfm2d_raw` | translated C | caller guarantees `input` points to `H` readable rows of `W` `i16` residuals at `stride`, `output` points to `W.min(32) * H.min(32)` writable (possibly uninitialized) `i32` coefficients, and `tx_size` has dimensions `W x H`. |
+| `libaom/av1/encoder/av1_fwd_txfm2d.rs` | `fn av1_fwd_txfm2d_4x8_c` | translated C | caller guarantees `input` points to 8 readable rows of 4 `i16` residuals at `stride` and `output` points to 32 writable (possibly uninitialized) `i32` coefficients. |
+| `libaom/av1/encoder/av1_fwd_txfm2d.rs` | `fn av1_fwd_txfm2d_8x4_c` | translated C | caller guarantees `input` points to 4 readable rows of 8 `i16` residuals at `stride` and `output` points to 32 writable (possibly uninitialized) `i32` coefficients. |
+| `libaom/av1/encoder/av1_fwd_txfm2d.rs` | `fn av1_fwd_txfm2d_8x16_c` | translated C | caller guarantees `input` points to 16 readable rows of 8 `i16` residuals at `stride` and `output` points to 128 writable (possibly uninitialized) `i32` coefficients. |
+| `libaom/av1/encoder/av1_fwd_txfm2d.rs` | `fn av1_fwd_txfm2d_16x8_c` | translated C | caller guarantees `input` points to 8 readable rows of 16 `i16` residuals at `stride` and `output` points to 128 writable (possibly uninitialized) `i32` coefficients. |
+| `libaom/av1/encoder/av1_fwd_txfm2d.rs` | `fn av1_fwd_txfm2d_16x32_c` | translated C | caller guarantees `input` points to 32 readable rows of 16 `i16` residuals at `stride` and `output` points to 512 writable (possibly uninitialized) `i32` coefficients. |
+| `libaom/av1/encoder/av1_fwd_txfm2d.rs` | `fn av1_fwd_txfm2d_32x16_c` | translated C | caller guarantees `input` points to 16 readable rows of 32 `i16` residuals at `stride` and `output` points to 512 writable (possibly uninitialized) `i32` coefficients. |
+| `libaom/av1/encoder/av1_fwd_txfm2d.rs` | `fn av1_fwd_txfm2d_4x16_c` | translated C | caller guarantees `input` points to 16 readable rows of 4 `i16` residuals at `stride` and `output` points to 64 writable (possibly uninitialized) `i32` coefficients. |
+| `libaom/av1/encoder/av1_fwd_txfm2d.rs` | `fn av1_fwd_txfm2d_16x4_c` | translated C | caller guarantees `input` points to 4 readable rows of 16 `i16` residuals at `stride` and `output` points to 64 writable (possibly uninitialized) `i32` coefficients. |
+| `libaom/av1/encoder/av1_fwd_txfm2d.rs` | `fn av1_fwd_txfm2d_8x32_c` | translated C | caller guarantees `input` points to 32 readable rows of 8 `i16` residuals at `stride` and `output` points to 256 writable (possibly uninitialized) `i32` coefficients. |
+| `libaom/av1/encoder/av1_fwd_txfm2d.rs` | `fn av1_fwd_txfm2d_32x8_c` | translated C | caller guarantees `input` points to 8 readable rows of 32 `i16` residuals at `stride` and `output` points to 256 writable (possibly uninitialized) `i32` coefficients. |
+| `libaom/av1/encoder/av1_fwd_txfm2d.rs` | `fn av1_fwd_txfm2d_4x4_c` | translated C | caller guarantees `input` points to 4 readable rows of 4 `i16` residuals at `stride` and `output` points to 16 writable (possibly uninitialized) `i32` coefficients. |
+| `libaom/av1/encoder/av1_fwd_txfm2d.rs` | `fn av1_fwd_txfm2d_8x8_c` | translated C | caller guarantees `input` points to 8 readable rows of 8 `i16` residuals at `stride` and `output` points to 64 writable (possibly uninitialized) `i32` coefficients. |
+| `libaom/av1/encoder/av1_fwd_txfm2d.rs` | `fn av1_fwd_txfm2d_16x16_c` | translated C | caller guarantees `input` points to 16 readable rows of 16 `i16` residuals at `stride` and `output` points to 256 writable (possibly uninitialized) `i32` coefficients. |
+| `libaom/av1/encoder/av1_fwd_txfm2d.rs` | `fn av1_fwd_txfm2d_32x32_c` | translated C | caller guarantees `input` points to 32 readable rows of 32 `i16` residuals at `stride` and `output` points to 1024 writable (possibly uninitialized) `i32` coefficients. |
+| `libaom/av1/encoder/av1_fwd_txfm2d.rs` | `fn av1_fwd_txfm2d_64x64_c` | translated C | caller guarantees `input` points to 64 readable rows of 64 `i16` residuals at `stride` and `output` points to 1024 writable (possibly uninitialized) `i32` coefficients (upper-left 32x32 quadrant). |
+| `libaom/av1/encoder/av1_fwd_txfm2d.rs` | `fn av1_fwd_txfm2d_32x64_c` | translated C | caller guarantees `input` points to 64 readable rows of 32 `i16` residuals at `stride` and `output` points to 1024 writable (possibly uninitialized) `i32` coefficients (top 32x32 half). |
+| `libaom/av1/encoder/av1_fwd_txfm2d.rs` | `fn av1_fwd_txfm2d_64x32_c` | translated C | caller guarantees `input` points to 32 readable rows of 64 `i16` residuals at `stride` and `output` points to 1024 writable (possibly uninitialized) `i32` coefficients (left 32x32 half). |
+| `libaom/av1/encoder/av1_fwd_txfm2d.rs` | `fn av1_fwd_txfm2d_16x64_c` | translated C | caller guarantees `input` points to 64 readable rows of 16 `i16` residuals at `stride` and `output` points to 512 writable (possibly uninitialized) `i32` coefficients (top 16x32 half). |
+| `libaom/av1/encoder/av1_fwd_txfm2d.rs` | `fn av1_fwd_txfm2d_64x16_c` | translated C | caller guarantees `input` points to 16 readable rows of 64 `i16` residuals at `stride` and `output` points to 512 writable (possibly uninitialized) `i32` coefficients (left 32x16 half). |
+| `libaom/av1/encoder/av1_quantize.rs` | `unsafe` block in `dc_quant_qtx` | translated C | `av1_dc_quant_QTX` performs a bounds-clamped lookup in static tables and takes no pointers. |
+| `libaom/av1/encoder/av1_quantize.rs` | `unsafe` block in `ac_quant_qtx` | translated C | `av1_ac_quant_QTX` performs a bounds-clamped lookup in static tables and takes no pointers. |
+| `libaom/av1/encoder/av1_quantize.rs` | `unsafe` block in `call_quantize_fp_qmatrix` | translated C | `avx2_enabled()` verified AVX2 CPU support at runtime. |
+| `libaom/av1/encoder/av1_quantize.rs` | `unsafe` block in `call_quantize_fp_qmatrix` | translated C | NEON is mandatory on `aarch64` and permitted by `neon_enabled()`. |
+| `libaom/av1/encoder/av1_quantize.rs` | `fn av1_quantize_skip` | translated C | caller guarantees `eob_ptr` is valid for writes and, when `n_coeffs > 0`, `qcoeff_ptr` and `dqcoeff_ptr` point to `n_coeffs` non-aliasing writable (possibly uninitialized) `tran_low_t` entries. |
+| `libaom/av1/encoder/av1_quantize.rs` | `fn av1_quantize_fp_no_qmatrix` | translated C | caller guarantees `quant_ptr`, `dequant_ptr`, and `round_ptr` each point to at least 2 readable `i16` entries; when `coeff_count > 0`, `scan` and `coeff_ptr` point to `coeff_count` readable entries, `qcoeff_ptr` and `dqcoeff_ptr` point to `coeff_count` non-aliasing writable (possibly uninitialized) `tran_low_t` entries, and `scan` values are in `0..coeff_count`. |
+| `libaom/av1/encoder/av1_quantize.rs` | `fn quantize_fp_helper_raw` | translated C | caller guarantees `round_ptr`, `quant_ptr`, and `dequant_ptr` each point to at least 2 readable `i16` entries; `eob_ptr` is valid for writes; and when `n_coeffs > 0`, `coeff_ptr` and `scan` (and non-null `iscan`, `qm_ptr`, `iqm_ptr`) point to `n_coeffs` readable entries, `qcoeff_ptr` and `dqcoeff_ptr` point to `n_coeffs` non-aliasing writable (possibly uninitialized) `tran_low_t` entries, and `scan` values are in `0..n_coeffs`. |
+| `libaom/av1/encoder/av1_quantize.rs` | `fn av1_quantize_fp_c` | translated C | caller upholds `quantize_fp_helper_raw`'s buffer contract. |
+| `libaom/av1/encoder/av1_quantize.rs` | `fn av1_quantize_lp_c` | translated C | caller guarantees `round_ptr`, `quant_ptr`, and `dequant_ptr` each point to at least 2 readable `i16` entries; `eob_ptr` is valid for writes; and when `n_coeffs > 0`, `coeff_ptr` and `scan` point to `n_coeffs` readable `i16` entries, `qcoeff_ptr` and `dqcoeff_ptr` point to `n_coeffs` non-aliasing writable (possibly uninitialized) `i16` entries, and `scan` values are in `0..n_coeffs`. |
+| `libaom/av1/encoder/av1_quantize.rs` | `fn av1_quantize_fp_32x32_c` | translated C | caller upholds `quantize_fp_helper_raw`'s buffer contract. |
+| `libaom/av1/encoder/av1_quantize.rs` | `fn av1_quantize_fp_64x64_c` | translated C | caller upholds `quantize_fp_helper_raw`'s buffer contract. |
+| `libaom/av1/encoder/av1_quantize.rs` | `fn av1_quantize_fp_facade` | translated C | caller guarantees `p`, `sc`, and `qparam` point to valid structs whose embedded quant/scan/matrix pointers satisfy the active quantizer's buffer and alignment contracts (`coeff_ptr`/`qcoeff_ptr`/`dqcoeff_ptr` 32-byte aligned for AVX2 / 16-byte for SSE2, and `zbin_ptr`/`round_ptr`/ `quant_ptr`/`quant_shift_ptr`/`dequant_ptr`/`iscan` 16-byte aligned when dispatched through x86 SIMD kernels), `coeff_ptr`/`qcoeff_ptr`/`dqcoeff_ptr`/ `eob_ptr` are valid for `n_coeffs`, and RTCD quantizer pointers are initialized. |
+| `libaom/av1/encoder/av1_quantize.rs` | `fn av1_quantize_b_facade` | translated C | caller upholds `av1_quantize_fp_facade`'s struct, buffer, and RTCD contract. |
+| `libaom/av1/encoder/av1_quantize.rs` | `fn av1_quantize_dc_facade` | translated C | caller guarantees `p` and `qparam` point to valid structs whose DC quant/matrix pointers are valid, `eob_ptr` is valid for writes, and when `n_coeffs > 0`, `coeff_ptr` points to at least 1 readable `tran_low_t` and `qcoeff_ptr`/`dqcoeff_ptr` point to `n_coeffs` non-aliasing writable (possibly uninitialized) `tran_low_t` entries. |
+| `libaom/av1/encoder/av1_quantize.rs` | `fn av1_highbd_quantize_fp_facade` | translated C | caller upholds `av1_quantize_fp_facade`'s struct, buffer, and RTCD contract. |
+| `libaom/av1/encoder/av1_quantize.rs` | `fn av1_highbd_quantize_b_facade` | translated C | caller upholds `av1_quantize_fp_facade`'s struct, buffer, and RTCD contract. |
+| `libaom/av1/encoder/av1_quantize.rs` | `fn av1_highbd_quantize_dc_facade` | translated C | caller upholds `av1_quantize_dc_facade`'s buffer contract. |
+| `libaom/av1/encoder/av1_quantize.rs` | `fn av1_highbd_quantize_fp_c` | translated C | caller upholds `quantize_fp_helper_raw`'s buffer contract. |
+| `libaom/av1/encoder/av1_quantize.rs` | `fn av1_build_quantizer` | translated C | caller guarantees `quants` and `deq` are valid, exclusively accessible pointers to `QUANTS` and `Dequants`. |
+| `libaom/av1/encoder/av1_quantize.rs` | `fn av1_init_quantizer` | translated C | caller guarantees `enc_quant_dequant_params` and `quant_params` are valid, non-aliasing mutable pointers. |
+| `libaom/av1/encoder/av1_quantize.rs` | `fn av1_init_plane_quantizers` | translated C | caller guarantees `cpi` points to a valid `AV1_COMP` (with valid `ppi` and `common.seq_params`), `x` points to a valid mutable `MACROBLOCK` distinct from `cpi`'s read-only quantizer tables, and `segment_id` is in `0..MAX_SEGMENTS`. |
+| `libaom/av1/encoder/av1_quantize.rs` | `fn av1_frame_init_quantizer` | translated C | caller guarantees `cpi` points to a valid `AV1_COMP` whose `td.mb.e_mbd.mi[0]` is valid and satisfies `av1_init_plane_quantizers`. |
+| `libaom/av1/encoder/av1_quantize.rs` | `fn av1_set_quantizer` | translated C | caller guarantees `cm` points to a valid mutable `AV1_COMMON` whose `seq_params` points to a valid mutable `SequenceHeader`. |
+| `libaom/av1/encoder/hybrid_fwd_txfm.rs` | `fn fwht4x4_raw` | translated C | caller guarantees `input` points to 4 readable rows of 4 `i16` residuals at `stride` and `output` points to 16 writable (possibly uninitialized) `tran_low_t` values. |
+| `libaom/av1/encoder/hybrid_fwd_txfm.rs` | `fn av1_fwht4x4_c` | translated C | caller upholds `fwht4x4_raw`'s buffer contract. |
+| `libaom/av1/encoder/hybrid_fwd_txfm.rs` | `fn av1_fwd_txfm` | translated C | caller guarantees `txfm_param` points to a valid `TxfmParam`, `src_diff` points to `tx_size_high` readable rows of `tx_size_wide` `i16` residuals at `diff_stride`, `coeff` is 32-byte aligned (as required by dispatched x86 AVX2 / 16-byte SSE2/SSE4.1 SIMD kernels) and points to enough writable (possibly uninitialized) `tran_low_t` entries for `txfm_param.tx_size`, and RTCD function pointers are initialized. |
+| `libaom/av1/encoder/hybrid_fwd_txfm.rs` | `fn av1_lowbd_fwd_txfm_c` | translated C | caller upholds `av1_highbd_fwd_txfm`'s buffer and RTCD contract. |
+| `libaom/av1/encoder/hybrid_fwd_txfm.rs` | `fn av1_highbd_fwd_txfm` | translated C | caller guarantees `txfm_param` points to a valid `TxfmParam`, `src_diff` points to `tx_size_high` readable rows of `tx_size_wide` `i16` residuals at `diff_stride`, `coeff` is 32-byte aligned (as required by dispatched x86 AVX2 / 16-byte SSE2/SSE4.1 SIMD kernels) and points to enough writable (possibly uninitialized) `tran_low_t` entries for `txfm_param.tx_size`, and RTCD forward-transform pointers are initialized. |
+| `libaom/av1/encoder/hybrid_fwd_txfm.rs` | `fn av1_quick_txfm` | translated C | caller guarantees `src_diff` points to `tx_size_high` readable rows of `tx_size_wide` `i16` residuals at `src_stride`, `coeff` is 32-byte aligned (as required by dispatched x86 AVX2 / 16-byte SSE2/SSE4.1 Hadamard and forward-transform SIMD kernels) and points to enough writable (possibly uninitialized) `tran_low_t` entries for `tx_size`, and RTCD Hadamard and forward-transform function pointers are initialized. |
 | `libaom/av1/encoder/tx_search.rs` | `fn dist_block_tx_domain` | translated C | the transform and the quantizer have written the `n` coefficients of this block to the plane's buffers, `qmatrix` and `scan` are the static tables of a transform with `n` coefficients, and nothing writes to any of them before the call returns. |
 | `platform.rs` | `unsafe` block in `assert_failed` | foreign call | the C library only reads the strings, which end with a NUL. |
 | `platform.rs` | `fn ferrisma_stderr` | foreign call | the C library initializes its standard streams before main. |
@@ -924,10 +987,10 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/aq_complexity.rs` | 5 | 5 | 0 | 137 | translated C |
 | `libaom/av1/encoder/aq_cyclicrefresh.rs` | 18 | 18 | 8 | 732 | translated C |
 | `libaom/av1/encoder/aq_variance.rs` | 9 | 9 | 0 | 257 | translated C |
-| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | 12 | 12 | 0 | 3,756 | translated C |
-| `libaom/av1/encoder/av1_fwd_txfm2d.rs` | 23 | 23 | 48 | 720 | translated C |
+| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | 12 | 0 | 1,457 | 72 | translated C |
+| `libaom/av1/encoder/av1_fwd_txfm2d.rs` | 22 | 0 | 156 | 70 | translated C |
 | `libaom/av1/encoder/av1_noise_estimate.rs` | 4 | 4 | 0 | 254 | translated C |
-| `libaom/av1/encoder/av1_quantize.rs` | 27 | 27 | 97 | 1,400 | translated C |
+| `libaom/av1/encoder/av1_quantize.rs` | 23 | 0 | 668 | 745 | translated C |
 | `libaom/av1/encoder/bitstream.rs` | 117 | 117 | 13 | 5,678 | translated C |
 | `libaom/av1/encoder/block.rs` | 2 | 2 | 15 | 48 | translated C |
 | `libaom/av1/encoder/cnn.rs` | 31 | 31 | 16 | 1,937 | translated C |
@@ -952,7 +1015,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/gop_structure.rs` | 16 | 16 | 0 | 1,010 | translated C |
 | `libaom/av1/encoder/hash.rs` | 2 | 2 | 0 | 88 | translated C |
 | `libaom/av1/encoder/hash_motion.rs` | 15 | 15 | 23 | 444 | translated C |
-| `libaom/av1/encoder/hybrid_fwd_txfm.rs` | 26 | 26 | 0 | 431 | translated C |
+| `libaom/av1/encoder/hybrid_fwd_txfm.rs` | 6 | 0 | 110 | 270 | translated C |
 | `libaom/av1/encoder/interp_search.rs` | 15 | 15 | 1 | 992 | translated C |
 | `libaom/av1/encoder/intra_mode_search.rs` | 39 | 39 | 1 | 2,652 | translated C |
 | `libaom/av1/encoder/intra_mode_search_utils.rs` | 4 | 4 | 41 | 160 | translated C |

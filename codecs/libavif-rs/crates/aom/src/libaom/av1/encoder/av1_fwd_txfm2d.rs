@@ -10,61 +10,143 @@
  */
 
 // Ported from upstream/aom/av1/encoder/av1_fwd_txfm2d.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::av1::common::av1_rtcd::av1_round_shift_array;
+use core::mem::MaybeUninit;
+
 use crate::av1::common::av1_txfm::{
-    av1_txfm_stage_num_list, av1_txfm_type_ls, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx,
-    round_shift, set_flip_cfg, NewSqrt2,
+    av1_txfm_stage_num_list, av1_txfm_type_ls, flip_cfg, get_rect_tx_log_ratio, get_txh_idx,
+    get_txw_idx, round_shift, round_shift_array, set_flip_cfg, NewSqrt2,
 };
 use crate::av1::common::common_data::{htx_tab, tx_size_high, tx_size_wide, vtx_tab};
 use crate::av1::encoder::av1_fwd_txfm1d::{
-    av1_fadst16, av1_fadst4, av1_fadst8, av1_fdct16, av1_fdct32, av1_fdct4, av1_fdct64, av1_fdct8,
-    av1_fidentity16_c, av1_fidentity32_c, av1_fidentity4_c, av1_fidentity8_c,
+    fadst16, fadst4, fadst8, fdct16, fdct32, fdct4, fdct64, fdct8, fidentity16, fidentity32,
+    fidentity4, fidentity8,
 };
 use crate::platform::c_assert;
 use crate::types::*;
-use libc::{abs, memcpy, memset};
+
+type SafeTxfm1dFn = fn(&[i32], &mut [i32], i8, &[i8]);
+
+#[derive(Clone, Copy)]
+pub(crate) struct FwdTxfm2dCfg {
+    pub tx_size: TX_SIZE,
+    pub ud_flip: bool,
+    pub lr_flip: bool,
+    pub shift: [i8; 3],
+    pub cos_bit_col: i8,
+    pub cos_bit_row: i8,
+    pub stage_range_col: [i8; 12],
+    pub stage_range_row: [i8; 12],
+    pub txfm_type_col: TXFM_TYPE,
+    pub txfm_type_row: TXFM_TYPE,
+    pub stage_num_col: usize,
+    pub stage_num_row: usize,
+}
+
+static FWD_TXFM_SHIFT_LS: [[i8; 3]; 19] = [
+    [2, 0, 0],   // TX_4X4
+    [2, -1, 0],  // TX_8X8
+    [2, -2, 0],  // TX_16X16
+    [2, -4, 0],  // TX_32X32
+    [0, -2, -2], // TX_64X64
+    [2, -1, 0],  // TX_4X8
+    [2, -1, 0],  // TX_8X4
+    [2, -2, 0],  // TX_8X16
+    [2, -2, 0],  // TX_16X8
+    [2, -4, 0],  // TX_16X32
+    [2, -4, 0],  // TX_32X16
+    [0, -2, -2], // TX_32X64
+    [2, -4, -2], // TX_64X32
+    [2, -1, 0],  // TX_4X16
+    [2, -1, 0],  // TX_16X4
+    [2, -2, 0],  // TX_8X32
+    [2, -2, 0],  // TX_32X8
+    [0, -2, 0],  // TX_16X64
+    [2, -4, 0],  // TX_64X16
+];
+
+// Kept for SIMD forward-transform kernels that index `av1_fwd_txfm_shift_ls[tx_size]`.
+pub static mut av1_fwd_txfm_shift_ls: [*const i8; 19] = [
+    FWD_TXFM_SHIFT_LS[0].as_ptr(),
+    FWD_TXFM_SHIFT_LS[1].as_ptr(),
+    FWD_TXFM_SHIFT_LS[2].as_ptr(),
+    FWD_TXFM_SHIFT_LS[3].as_ptr(),
+    FWD_TXFM_SHIFT_LS[4].as_ptr(),
+    FWD_TXFM_SHIFT_LS[5].as_ptr(),
+    FWD_TXFM_SHIFT_LS[6].as_ptr(),
+    FWD_TXFM_SHIFT_LS[7].as_ptr(),
+    FWD_TXFM_SHIFT_LS[8].as_ptr(),
+    FWD_TXFM_SHIFT_LS[9].as_ptr(),
+    FWD_TXFM_SHIFT_LS[10].as_ptr(),
+    FWD_TXFM_SHIFT_LS[11].as_ptr(),
+    FWD_TXFM_SHIFT_LS[12].as_ptr(),
+    FWD_TXFM_SHIFT_LS[13].as_ptr(),
+    FWD_TXFM_SHIFT_LS[14].as_ptr(),
+    FWD_TXFM_SHIFT_LS[15].as_ptr(),
+    FWD_TXFM_SHIFT_LS[16].as_ptr(),
+    FWD_TXFM_SHIFT_LS[17].as_ptr(),
+    FWD_TXFM_SHIFT_LS[18].as_ptr(),
+];
+
+pub static av1_fwd_cos_bit_col: [[i8; 5]; 5] = [
+    [13, 13, 13, 0, 0],
+    [13, 13, 13, 12, 0],
+    [13, 13, 13, 12, 13],
+    [0, 13, 13, 12, 13],
+    [0, 0, 13, 12, 13],
+];
+
+pub static av1_fwd_cos_bit_row: [[i8; 5]; 5] = [
+    [13, 13, 12, 0, 0],
+    [13, 13, 13, 12, 0],
+    [13, 13, 12, 13, 12],
+    [0, 12, 13, 12, 11],
+    [0, 0, 12, 11, 10],
+];
+
+const FDCT4_RANGE_MULT2: [i8; 4] = [0, 2, 3, 3];
+const FDCT8_RANGE_MULT2: [i8; 6] = [0, 2, 4, 5, 5, 5];
+const FDCT16_RANGE_MULT2: [i8; 8] = [0, 2, 4, 6, 7, 7, 7, 7];
+const FDCT32_RANGE_MULT2: [i8; 10] = [0, 2, 4, 6, 8, 9, 9, 9, 9, 9];
+const FDCT64_RANGE_MULT2: [i8; 12] = [0, 2, 4, 6, 8, 10, 11, 11, 11, 11, 11, 11];
+const FADST4_RANGE_MULT2: [i8; 7] = [0, 2, 4, 3, 3, 3, 3];
+const FADST8_RANGE_MULT2: [i8; 8] = [0, 0, 1, 3, 3, 5, 5, 5];
+const FADST16_RANGE_MULT2: [i8; 10] = [0, 0, 1, 3, 3, 5, 5, 7, 7, 7];
+const FIDTX4_RANGE_MULT2: [i8; 1] = [1];
+const FIDTX8_RANGE_MULT2: [i8; 1] = [2];
+const FIDTX16_RANGE_MULT2: [i8; 1] = [3];
+const FIDTX32_RANGE_MULT2: [i8; 1] = [4];
+
+const FWD_TXFM_RANGE_MULT2_LIST: [&[i8]; 12] = [
+    &FDCT4_RANGE_MULT2,
+    &FDCT8_RANGE_MULT2,
+    &FDCT16_RANGE_MULT2,
+    &FDCT32_RANGE_MULT2,
+    &FDCT64_RANGE_MULT2,
+    &FADST4_RANGE_MULT2,
+    &FADST8_RANGE_MULT2,
+    &FADST16_RANGE_MULT2,
+    &FIDTX4_RANGE_MULT2,
+    &FIDTX8_RANGE_MULT2,
+    &FIDTX16_RANGE_MULT2,
+    &FIDTX32_RANGE_MULT2,
+];
 
 #[inline]
-extern "C-unwind" fn fwd_txfm_type_to_func(txfm_type: TXFM_TYPE) -> TxfmFunc {
-    match txfm_type as i32 {
-        0 => {
-            return Some(av1_fdct4);
-        }
-        1 => {
-            return Some(av1_fdct8);
-        }
-        2 => {
-            return Some(av1_fdct16);
-        }
-        3 => {
-            return Some(av1_fdct32);
-        }
-        4 => {
-            return Some(av1_fdct64);
-        }
-        5 => {
-            return Some(av1_fadst4);
-        }
-        6 => {
-            return Some(av1_fadst8);
-        }
-        7 => {
-            return Some(av1_fadst16);
-        }
-        8 => {
-            return Some(av1_fidentity4_c);
-        }
-        9 => {
-            return Some(av1_fidentity8_c);
-        }
-        10 => {
-            return Some(av1_fidentity16_c);
-        }
-        11 => {
-            return Some(av1_fidentity32_c);
-        }
+fn fwd_txfm_type_to_func(txfm_type: TXFM_TYPE) -> SafeTxfm1dFn {
+    match u32::from(txfm_type) {
+        TXFM_TYPE_DCT4 => fdct4,
+        TXFM_TYPE_DCT8 => fdct8,
+        TXFM_TYPE_DCT16 => fdct16,
+        TXFM_TYPE_DCT32 => fdct32,
+        TXFM_TYPE_DCT64 => fdct64,
+        TXFM_TYPE_ADST4 => fadst4,
+        TXFM_TYPE_ADST8 => fadst8,
+        TXFM_TYPE_ADST16 => fadst16,
+        TXFM_TYPE_IDENTITY4 => fidentity4,
+        TXFM_TYPE_IDENTITY8 => fidentity8,
+        TXFM_TYPE_IDENTITY16 => fidentity16,
+        TXFM_TYPE_IDENTITY32 => fidentity32,
         _ => {
             c_assert!(
                 false,
@@ -73,947 +155,232 @@ extern "C-unwind" fn fwd_txfm_type_to_func(txfm_type: TXFM_TYPE) -> TxfmFunc {
                 37,
                 c"fwd_txfm_type_to_func"
             );
-            return None;
+            fdct4
         }
-    };
-}
-pub unsafe extern "C-unwind" fn av1_gen_fwd_stage_range(
-    stage_range_col: *mut i8,
-    stage_range_row: *mut i8,
-    cfg: *const TXFM_2D_FLIP_CFG,
-    bd: i32,
-) {
-    let shift: *const i8 = (*cfg).shift;
-    let mut i: i32 = 0;
-    while i < (*cfg).stage_num_col && i < MAX_TXFM_STAGE_NUM {
-        *stage_range_col.offset(i as isize) =
-            ((*cfg).stage_range_col[i as usize] as i32 + *shift.offset(0) as i32 + bd + 1) as i8;
-        i += 1;
-    }
-    let mut i_0: i32 = 0;
-    while i_0 < (*cfg).stage_num_row && i_0 < MAX_TXFM_STAGE_NUM {
-        *stage_range_row.offset(i_0 as isize) = ((*cfg).stage_range_row[i_0 as usize] as i32
-            + *shift.offset(0) as i32
-            + *shift.offset(1) as i32
-            + bd
-            + 1) as i8;
-        i_0 += 1;
     }
 }
-#[inline]
-unsafe extern "C-unwind" fn fwd_txfm2d_c(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    cfg: *const TXFM_2D_FLIP_CFG,
-    buf: *mut i32,
-    bd: i32,
-) {
-    let mut c: i32 = 0;
-    let mut r: i32 = 0;
-    let txfm_size_col: i32 = tx_size_wide[(*cfg).tx_size as usize];
-    let txfm_size_row: i32 = tx_size_high[(*cfg).tx_size as usize];
-    let shift: *const i8 = (*cfg).shift;
-    let rect_type: i32 = get_rect_tx_log_ratio(txfm_size_col, txfm_size_row) as i32;
-    let mut stage_range_col: [i8; 12] = [0; 12];
-    let mut stage_range_row: [i8; 12] = [0; 12];
+
+pub(crate) fn get_fwd_txfm_cfg(tx_type: TX_TYPE, tx_size: TX_SIZE) -> FwdTxfm2dCfg {
+    let (ud_flip, lr_flip) = flip_cfg(tx_type);
+    let tx_type_1d_col = vtx_tab[tx_type as usize];
+    let tx_type_1d_row = htx_tab[tx_type as usize];
+    let txw_idx = get_txw_idx(tx_size) as usize;
+    let txh_idx = get_txh_idx(tx_size) as usize;
+    let txfm_type_col = av1_txfm_type_ls[txh_idx][tx_type_1d_col as usize];
     c_assert!(
-        (*cfg).stage_num_col <= 12,
+        u32::from(txfm_type_col) != TXFM_TYPE_INVALID,
+        c"cfg->txfm_type_col != TXFM_TYPE_INVALID",
+        c"upstream/aom/av1/encoder/av1_fwd_txfm2d.c",
+        423,
+        c"av1_get_fwd_txfm_cfg"
+    );
+    let txfm_type_row = av1_txfm_type_ls[txw_idx][tx_type_1d_row as usize];
+    c_assert!(
+        u32::from(txfm_type_row) != TXFM_TYPE_INVALID,
+        c"cfg->txfm_type_row != TXFM_TYPE_INVALID",
+        c"upstream/aom/av1/encoder/av1_fwd_txfm2d.c",
+        425,
+        c"av1_get_fwd_txfm_cfg"
+    );
+
+    let stage_num_col = av1_txfm_stage_num_list[txfm_type_col as usize] as usize;
+    let stage_num_row = av1_txfm_stage_num_list[txfm_type_row as usize] as usize;
+
+    let mut stage_range_col = [0i8; 12];
+    let mut stage_range_row = [0i8; 12];
+    let range_mult2_col = FWD_TXFM_RANGE_MULT2_LIST[txfm_type_col as usize];
+    let range_mult2_row = FWD_TXFM_RANGE_MULT2_LIST[txfm_type_row as usize];
+    let max_stages = MAX_TXFM_STAGE_NUM as usize;
+
+    for i in 0..stage_num_col.min(max_stages) {
+        stage_range_col[i] = ((i32::from(range_mult2_col[i]) + 1) >> 1) as i8;
+    }
+    let col_last = i32::from(range_mult2_col[stage_num_col - 1]);
+    for i in 0..stage_num_row.min(max_stages) {
+        stage_range_row[i] = ((col_last + i32::from(range_mult2_row[i]) + 1) >> 1) as i8;
+    }
+
+    FwdTxfm2dCfg {
+        tx_size,
+        ud_flip: ud_flip != 0,
+        lr_flip: lr_flip != 0,
+        shift: FWD_TXFM_SHIFT_LS[tx_size as usize],
+        cos_bit_col: av1_fwd_cos_bit_col[txw_idx][txh_idx],
+        cos_bit_row: av1_fwd_cos_bit_row[txw_idx][txh_idx],
+        stage_range_col,
+        stage_range_row,
+        txfm_type_col,
+        txfm_type_row,
+        stage_num_col,
+        stage_num_row,
+    }
+}
+
+pub(crate) fn gen_fwd_stage_range(cfg: &FwdTxfm2dCfg, bd: i32) -> ([i8; 12], [i8; 12]) {
+    let mut stage_range_col = [0i8; 12];
+    let mut stage_range_row = [0i8; 12];
+    let max_stages = MAX_TXFM_STAGE_NUM as usize;
+    let shift0 = i32::from(cfg.shift[0]);
+    let shift1 = i32::from(cfg.shift[1]);
+    for i in 0..cfg.stage_num_col.min(max_stages) {
+        stage_range_col[i] = (i32::from(cfg.stage_range_col[i]) + shift0 + bd + 1) as i8;
+    }
+    for i in 0..cfg.stage_num_row.min(max_stages) {
+        stage_range_row[i] = (i32::from(cfg.stage_range_row[i]) + shift0 + shift1 + bd + 1) as i8;
+    }
+    (stage_range_col, stage_range_row)
+}
+
+/// Safe 2D forward transform core: reads an `h x w` block of `i16` residuals
+/// from `input` at `stride` and writes `min(w, 32) * min(h, 32)` column-major
+/// coefficients into `output` (zeroing/truncating frequencies >= 32 per AV1).
+fn fwd_txfm2d_compute_with_buf(
+    input: &[i16],
+    stride: usize,
+    output: &mut [MaybeUninit<i32>],
+    buf: &mut [i32],
+    tx_type: TX_TYPE,
+    tx_size: TX_SIZE,
+    bd: i32,
+) {
+    let cfg = get_fwd_txfm_cfg(tx_type, tx_size);
+    let w = tx_size_wide[cfg.tx_size as usize] as usize;
+    let h = tx_size_high[cfg.tx_size as usize] as usize;
+    let out_w = w.min(32);
+    let out_h = h.min(32);
+    let rect_type = get_rect_tx_log_ratio(w as i32, h as i32);
+
+    c_assert!(
+        cfg.stage_num_col <= MAX_TXFM_STAGE_NUM as usize,
         c"cfg->stage_num_col <= MAX_TXFM_STAGE_NUM",
         c"upstream/aom/av1/encoder/av1_fwd_txfm2d.c",
         73,
         c"fwd_txfm2d_c"
     );
     c_assert!(
-        (*cfg).stage_num_row <= 12,
+        cfg.stage_num_row <= MAX_TXFM_STAGE_NUM as usize,
         c"cfg->stage_num_row <= MAX_TXFM_STAGE_NUM",
         c"upstream/aom/av1/encoder/av1_fwd_txfm2d.c",
         74,
         c"fwd_txfm2d_c"
     );
-    av1_gen_fwd_stage_range(
-        stage_range_col.as_mut_ptr(),
-        stage_range_row.as_mut_ptr(),
-        cfg,
-        bd,
-    );
-    let cos_bit_col: i8 = (*cfg).cos_bit_col;
-    let cos_bit_row: i8 = (*cfg).cos_bit_row;
-    let txfm_func_col: TxfmFunc = fwd_txfm_type_to_func((*cfg).txfm_type_col) as TxfmFunc;
-    let txfm_func_row: TxfmFunc = fwd_txfm_type_to_func((*cfg).txfm_type_row) as TxfmFunc;
-    let temp_in: *mut i32 = output;
-    let temp_out: *mut i32 = output.offset(txfm_size_row as isize);
-    c = 0;
-    while c < txfm_size_col {
-        if (*cfg).ud_flip == 0 {
-            r = 0;
-            while r < txfm_size_row {
-                *temp_in.offset(r as isize) = *input.offset((r * stride + c) as isize) as i32;
-                r += 1;
+
+    let (stage_range_col, stage_range_row) = gen_fwd_stage_range(&cfg, bd);
+    let txfm_func_col = fwd_txfm_type_to_func(cfg.txfm_type_col);
+    let txfm_func_row = fwd_txfm_type_to_func(cfg.txfm_type_row);
+
+    let shift0 = -i32::from(cfg.shift[0]);
+    let shift1 = -i32::from(cfg.shift[1]);
+    let shift2 = -i32::from(cfg.shift[2]);
+    let scale_rect = rect_type.abs() == 1;
+
+    let mut temp_in = [0i32; 64];
+    let mut temp_out = [0i32; 64];
+
+    // Column transforms: apply `ud_flip` on load and `lr_flip` on store into
+    // row-major intermediate `buf` (only rows `0..out_h` survive AV1 32x32 truncation).
+    for c in 0..w {
+        if !cfg.ud_flip {
+            for r in 0..h {
+                temp_in[r] = i32::from(input[r * stride + c]);
             }
         } else {
-            r = 0;
-            while r < txfm_size_row {
-                *temp_in.offset(r as isize) =
-                    *input.offset(((txfm_size_row - r - 1) * stride + c) as isize) as i32;
-                r += 1;
+            for r in 0..h {
+                temp_in[r] = i32::from(input[(h - 1 - r) * stride + c]);
             }
         }
-        av1_round_shift_array.expect("non-null function pointer")(
-            temp_in,
-            txfm_size_row,
-            -(*shift.offset(0) as i32),
+        round_shift_array(&mut temp_in[..h], shift0);
+        txfm_func_col(
+            &temp_in[..h],
+            &mut temp_out[..h],
+            cfg.cos_bit_col,
+            &stage_range_col,
         );
-        txfm_func_col.expect("non-null function pointer")(
-            temp_in,
-            temp_out,
-            cos_bit_col,
-            stage_range_col.as_mut_ptr(),
-        );
-        av1_round_shift_array.expect("non-null function pointer")(
-            temp_out,
-            txfm_size_row,
-            -(*shift.offset(1) as i32),
-        );
-        if (*cfg).lr_flip == 0 {
-            r = 0;
-            while r < txfm_size_row {
-                *buf.offset((r * txfm_size_col + c) as isize) = *temp_out.offset(r as isize);
-                r += 1;
-            }
-        } else {
-            r = 0;
-            while r < txfm_size_row {
-                *buf.offset((r * txfm_size_col + (txfm_size_col - c - 1)) as isize) =
-                    *temp_out.offset(r as isize);
-                r += 1;
-            }
+        round_shift_array(&mut temp_out[..h], shift1);
+        let dst_c = if cfg.lr_flip { w - 1 - c } else { c };
+        for r in 0..out_h {
+            buf[r * w + dst_c] = temp_out[r];
         }
-        c += 1;
     }
-    let mut row_buffer: crate::platform::Aligned16<[i32; 64]> = crate::platform::Aligned16([0; 64]);
-    r = 0;
-    while r < txfm_size_row {
-        txfm_func_row.expect("non-null function pointer")(
-            buf.offset((r * txfm_size_col) as isize),
-            row_buffer.0.as_mut_ptr(),
-            cos_bit_row,
-            stage_range_row.as_mut_ptr(),
+
+    // Row transforms: only the top `out_h` rows contribute to the compacted
+    // `out_w x out_h` column-major output.
+    let mut row_buffer = [0i32; 64];
+    for r in 0..out_h {
+        let row_in = &buf[r * w..(r + 1) * w];
+        txfm_func_row(
+            row_in,
+            &mut row_buffer[..w],
+            cfg.cos_bit_row,
+            &stage_range_row,
         );
-        av1_round_shift_array.expect("non-null function pointer")(
-            row_buffer.0.as_mut_ptr(),
-            txfm_size_col,
-            -(*shift.offset(2) as i32),
-        );
-        if abs(rect_type) == 1 {
-            c = 0;
-            while c < txfm_size_col {
-                row_buffer.0[c as usize] = round_shift(
-                    row_buffer.0[c as usize] as i64 * NewSqrt2 as i64,
-                    NewSqrt2Bits as i32,
-                );
-                c += 1;
+        round_shift_array(&mut row_buffer[..out_w], shift2);
+        if scale_rect {
+            for v in &mut row_buffer[..out_w] {
+                *v = round_shift(i64::from(*v) * i64::from(NewSqrt2), NewSqrt2Bits);
             }
         }
-        c = 0;
-        while c < txfm_size_col {
-            *output.offset((c * txfm_size_row + r) as isize) = row_buffer.0[c as usize];
-            c += 1;
+        for c in 0..out_w {
+            output[c * out_h + r].write(row_buffer[c]);
         }
-        r += 1;
     }
 }
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_4x8_c(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
+
+/// Safe slice-based 2D forward transform writing `min(w, 32) * min(h, 32)`
+/// column-major coefficients into `output`.
+#[cfg(test)]
+pub(crate) fn fwd_txfm2d_slice(
+    input: &[i16],
+    stride: usize,
+    output: &mut [MaybeUninit<i32>],
     tx_type: TX_TYPE,
+    tx_size: TX_SIZE,
     bd: i32,
 ) {
-    let mut txfm_buf: crate::platform::Aligned32<[i32; 32]> = crate::platform::Aligned32([0; 32]);
-    let mut cfg: TXFM_2D_FLIP_CFG = TXFM_2D_FLIP_CFG {
-        tx_size: 0,
-        ud_flip: 0,
-        lr_flip: 0,
-        shift: 0 as *const i8,
-        cos_bit_col: 0,
-        cos_bit_row: 0,
-        stage_range_col: [0; 12],
-        stage_range_row: [0; 12],
-        txfm_type_col: 0,
-        txfm_type_row: 0,
-        stage_num_col: 0,
-        stage_num_row: 0,
-    };
-    av1_get_fwd_txfm_cfg(tx_type, TX_4X8 as i32 as TX_SIZE, &raw mut cfg);
-    fwd_txfm2d_c(
+    let w = tx_size_wide[tx_size as usize] as usize;
+    let out_h = (tx_size_high[tx_size as usize] as usize).min(32);
+    let mut buf = [0i32; 2048];
+    fwd_txfm2d_compute_with_buf(
         input,
-        output,
         stride,
-        &raw mut cfg,
-        txfm_buf.0.as_mut_ptr(),
+        output,
+        &mut buf[..w * out_h],
+        tx_type,
+        tx_size,
         bd,
     );
 }
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x4_c(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
+
+// SAFETY: caller guarantees `cfg` points to a readable `TXFM_2D_FLIP_CFG`
+// whose `shift` points to at least 2 readable `i8` values, `stage_range_col`
+// points to at least `cfg.stage_num_col.min(MAX_TXFM_STAGE_NUM)` writable
+// (possibly uninitialized) `i8` values, and `stage_range_row` points to at
+// least `cfg.stage_num_row.min(MAX_TXFM_STAGE_NUM)` writable `i8` values.
+pub unsafe extern "C-unwind" fn av1_gen_fwd_stage_range(
+    stage_range_col: *mut i8,
+    stage_range_row: *mut i8,
+    cfg: *const TXFM_2D_FLIP_CFG,
     bd: i32,
 ) {
-    let mut txfm_buf: [i32; 32] = [0; 32];
-    let mut cfg: TXFM_2D_FLIP_CFG = TXFM_2D_FLIP_CFG {
-        tx_size: 0,
-        ud_flip: 0,
-        lr_flip: 0,
-        shift: 0 as *const i8,
-        cos_bit_col: 0,
-        cos_bit_row: 0,
-        stage_range_col: [0; 12],
-        stage_range_row: [0; 12],
-        txfm_type_col: 0,
-        txfm_type_row: 0,
-        stage_num_col: 0,
-        stage_num_row: 0,
-    };
-    av1_get_fwd_txfm_cfg(tx_type, TX_8X4 as i32 as TX_SIZE, &raw mut cfg);
-    fwd_txfm2d_c(
-        input,
-        output,
-        stride,
-        &raw mut cfg,
-        txfm_buf.as_mut_ptr(),
-        bd,
-    );
-}
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x16_c(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    let mut txfm_buf: crate::platform::Aligned32<[i32; 128]> = crate::platform::Aligned32([0; 128]);
-    let mut cfg: TXFM_2D_FLIP_CFG = TXFM_2D_FLIP_CFG {
-        tx_size: 0,
-        ud_flip: 0,
-        lr_flip: 0,
-        shift: 0 as *const i8,
-        cos_bit_col: 0,
-        cos_bit_row: 0,
-        stage_range_col: [0; 12],
-        stage_range_row: [0; 12],
-        txfm_type_col: 0,
-        txfm_type_row: 0,
-        stage_num_col: 0,
-        stage_num_row: 0,
-    };
-    av1_get_fwd_txfm_cfg(tx_type, TX_8X16 as i32 as TX_SIZE, &raw mut cfg);
-    fwd_txfm2d_c(
-        input,
-        output,
-        stride,
-        &raw mut cfg,
-        txfm_buf.0.as_mut_ptr(),
-        bd,
-    );
-}
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x8_c(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    let mut txfm_buf: [i32; 128] = [0; 128];
-    let mut cfg: TXFM_2D_FLIP_CFG = TXFM_2D_FLIP_CFG {
-        tx_size: 0,
-        ud_flip: 0,
-        lr_flip: 0,
-        shift: 0 as *const i8,
-        cos_bit_col: 0,
-        cos_bit_row: 0,
-        stage_range_col: [0; 12],
-        stage_range_row: [0; 12],
-        txfm_type_col: 0,
-        txfm_type_row: 0,
-        stage_num_col: 0,
-        stage_num_row: 0,
-    };
-    av1_get_fwd_txfm_cfg(tx_type, TX_16X8 as i32 as TX_SIZE, &raw mut cfg);
-    fwd_txfm2d_c(
-        input,
-        output,
-        stride,
-        &raw mut cfg,
-        txfm_buf.as_mut_ptr(),
-        bd,
-    );
-}
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x32_c(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    let mut txfm_buf: crate::platform::Aligned32<[i32; 512]> = crate::platform::Aligned32([0; 512]);
-    let mut cfg: TXFM_2D_FLIP_CFG = TXFM_2D_FLIP_CFG {
-        tx_size: 0,
-        ud_flip: 0,
-        lr_flip: 0,
-        shift: 0 as *const i8,
-        cos_bit_col: 0,
-        cos_bit_row: 0,
-        stage_range_col: [0; 12],
-        stage_range_row: [0; 12],
-        txfm_type_col: 0,
-        txfm_type_row: 0,
-        stage_num_col: 0,
-        stage_num_row: 0,
-    };
-    av1_get_fwd_txfm_cfg(tx_type, TX_16X32 as i32 as TX_SIZE, &raw mut cfg);
-    fwd_txfm2d_c(
-        input,
-        output,
-        stride,
-        &raw mut cfg,
-        txfm_buf.0.as_mut_ptr(),
-        bd,
-    );
-}
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x16_c(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    let mut txfm_buf: [i32; 512] = [0; 512];
-    let mut cfg: TXFM_2D_FLIP_CFG = TXFM_2D_FLIP_CFG {
-        tx_size: 0,
-        ud_flip: 0,
-        lr_flip: 0,
-        shift: 0 as *const i8,
-        cos_bit_col: 0,
-        cos_bit_row: 0,
-        stage_range_col: [0; 12],
-        stage_range_row: [0; 12],
-        txfm_type_col: 0,
-        txfm_type_row: 0,
-        stage_num_col: 0,
-        stage_num_row: 0,
-    };
-    av1_get_fwd_txfm_cfg(tx_type, TX_32X16 as i32 as TX_SIZE, &raw mut cfg);
-    fwd_txfm2d_c(
-        input,
-        output,
-        stride,
-        &raw mut cfg,
-        txfm_buf.as_mut_ptr(),
-        bd,
-    );
-}
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_4x16_c(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    let mut txfm_buf: crate::platform::Aligned32<[i32; 64]> = crate::platform::Aligned32([0; 64]);
-    let mut cfg: TXFM_2D_FLIP_CFG = TXFM_2D_FLIP_CFG {
-        tx_size: 0,
-        ud_flip: 0,
-        lr_flip: 0,
-        shift: 0 as *const i8,
-        cos_bit_col: 0,
-        cos_bit_row: 0,
-        stage_range_col: [0; 12],
-        stage_range_row: [0; 12],
-        txfm_type_col: 0,
-        txfm_type_row: 0,
-        stage_num_col: 0,
-        stage_num_row: 0,
-    };
-    av1_get_fwd_txfm_cfg(tx_type, TX_4X16 as i32 as TX_SIZE, &raw mut cfg);
-    fwd_txfm2d_c(
-        input,
-        output,
-        stride,
-        &raw mut cfg,
-        txfm_buf.0.as_mut_ptr(),
-        bd,
-    );
-}
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x4_c(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    let mut txfm_buf: [i32; 64] = [0; 64];
-    let mut cfg: TXFM_2D_FLIP_CFG = TXFM_2D_FLIP_CFG {
-        tx_size: 0,
-        ud_flip: 0,
-        lr_flip: 0,
-        shift: 0 as *const i8,
-        cos_bit_col: 0,
-        cos_bit_row: 0,
-        stage_range_col: [0; 12],
-        stage_range_row: [0; 12],
-        txfm_type_col: 0,
-        txfm_type_row: 0,
-        stage_num_col: 0,
-        stage_num_row: 0,
-    };
-    av1_get_fwd_txfm_cfg(tx_type, TX_16X4 as i32 as TX_SIZE, &raw mut cfg);
-    fwd_txfm2d_c(
-        input,
-        output,
-        stride,
-        &raw mut cfg,
-        txfm_buf.as_mut_ptr(),
-        bd,
-    );
-}
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x32_c(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    let mut txfm_buf: crate::platform::Aligned32<[i32; 256]> = crate::platform::Aligned32([0; 256]);
-    let mut cfg: TXFM_2D_FLIP_CFG = TXFM_2D_FLIP_CFG {
-        tx_size: 0,
-        ud_flip: 0,
-        lr_flip: 0,
-        shift: 0 as *const i8,
-        cos_bit_col: 0,
-        cos_bit_row: 0,
-        stage_range_col: [0; 12],
-        stage_range_row: [0; 12],
-        txfm_type_col: 0,
-        txfm_type_row: 0,
-        stage_num_col: 0,
-        stage_num_row: 0,
-    };
-    av1_get_fwd_txfm_cfg(tx_type, TX_8X32 as i32 as TX_SIZE, &raw mut cfg);
-    fwd_txfm2d_c(
-        input,
-        output,
-        stride,
-        &raw mut cfg,
-        txfm_buf.0.as_mut_ptr(),
-        bd,
-    );
-}
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x8_c(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    let mut txfm_buf: [i32; 256] = [0; 256];
-    let mut cfg: TXFM_2D_FLIP_CFG = TXFM_2D_FLIP_CFG {
-        tx_size: 0,
-        ud_flip: 0,
-        lr_flip: 0,
-        shift: 0 as *const i8,
-        cos_bit_col: 0,
-        cos_bit_row: 0,
-        stage_range_col: [0; 12],
-        stage_range_row: [0; 12],
-        txfm_type_col: 0,
-        txfm_type_row: 0,
-        stage_num_col: 0,
-        stage_num_row: 0,
-    };
-    av1_get_fwd_txfm_cfg(tx_type, TX_32X8 as i32 as TX_SIZE, &raw mut cfg);
-    fwd_txfm2d_c(
-        input,
-        output,
-        stride,
-        &raw mut cfg,
-        txfm_buf.as_mut_ptr(),
-        bd,
-    );
-}
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_4x4_c(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    let mut txfm_buf: [i32; 16] = [0; 16];
-    let mut cfg: TXFM_2D_FLIP_CFG = TXFM_2D_FLIP_CFG {
-        tx_size: 0,
-        ud_flip: 0,
-        lr_flip: 0,
-        shift: 0 as *const i8,
-        cos_bit_col: 0,
-        cos_bit_row: 0,
-        stage_range_col: [0; 12],
-        stage_range_row: [0; 12],
-        txfm_type_col: 0,
-        txfm_type_row: 0,
-        stage_num_col: 0,
-        stage_num_row: 0,
-    };
-    av1_get_fwd_txfm_cfg(tx_type, TX_4X4 as i32 as TX_SIZE, &raw mut cfg);
-    fwd_txfm2d_c(
-        input,
-        output,
-        stride,
-        &raw mut cfg,
-        txfm_buf.as_mut_ptr(),
-        bd,
-    );
-}
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x8_c(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    let mut txfm_buf: [i32; 64] = [0; 64];
-    let mut cfg: TXFM_2D_FLIP_CFG = TXFM_2D_FLIP_CFG {
-        tx_size: 0,
-        ud_flip: 0,
-        lr_flip: 0,
-        shift: 0 as *const i8,
-        cos_bit_col: 0,
-        cos_bit_row: 0,
-        stage_range_col: [0; 12],
-        stage_range_row: [0; 12],
-        txfm_type_col: 0,
-        txfm_type_row: 0,
-        stage_num_col: 0,
-        stage_num_row: 0,
-    };
-    av1_get_fwd_txfm_cfg(tx_type, TX_8X8 as i32 as TX_SIZE, &raw mut cfg);
-    fwd_txfm2d_c(
-        input,
-        output,
-        stride,
-        &raw mut cfg,
-        txfm_buf.as_mut_ptr(),
-        bd,
-    );
-}
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x16_c(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    let mut txfm_buf: [i32; 256] = [0; 256];
-    let mut cfg: TXFM_2D_FLIP_CFG = TXFM_2D_FLIP_CFG {
-        tx_size: 0,
-        ud_flip: 0,
-        lr_flip: 0,
-        shift: 0 as *const i8,
-        cos_bit_col: 0,
-        cos_bit_row: 0,
-        stage_range_col: [0; 12],
-        stage_range_row: [0; 12],
-        txfm_type_col: 0,
-        txfm_type_row: 0,
-        stage_num_col: 0,
-        stage_num_row: 0,
-    };
-    av1_get_fwd_txfm_cfg(tx_type, TX_16X16 as i32 as TX_SIZE, &raw mut cfg);
-    fwd_txfm2d_c(
-        input,
-        output,
-        stride,
-        &raw mut cfg,
-        txfm_buf.as_mut_ptr(),
-        bd,
-    );
-}
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x32_c(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    let mut txfm_buf: [i32; 1024] = [0; 1024];
-    let mut cfg: TXFM_2D_FLIP_CFG = TXFM_2D_FLIP_CFG {
-        tx_size: 0,
-        ud_flip: 0,
-        lr_flip: 0,
-        shift: 0 as *const i8,
-        cos_bit_col: 0,
-        cos_bit_row: 0,
-        stage_range_col: [0; 12],
-        stage_range_row: [0; 12],
-        txfm_type_col: 0,
-        txfm_type_row: 0,
-        stage_num_col: 0,
-        stage_num_row: 0,
-    };
-    av1_get_fwd_txfm_cfg(tx_type, TX_32X32 as i32 as TX_SIZE, &raw mut cfg);
-    fwd_txfm2d_c(
-        input,
-        output,
-        stride,
-        &raw mut cfg,
-        txfm_buf.as_mut_ptr(),
-        bd,
-    );
-}
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_64x64_c(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    let mut txfm_buf: [i32; 4096] = [0; 4096];
-    let mut cfg: TXFM_2D_FLIP_CFG = TXFM_2D_FLIP_CFG {
-        tx_size: 0,
-        ud_flip: 0,
-        lr_flip: 0,
-        shift: 0 as *const i8,
-        cos_bit_col: 0,
-        cos_bit_row: 0,
-        stage_range_col: [0; 12],
-        stage_range_row: [0; 12],
-        txfm_type_col: 0,
-        txfm_type_row: 0,
-        stage_num_col: 0,
-        stage_num_row: 0,
-    };
-    av1_get_fwd_txfm_cfg(tx_type, TX_64X64 as i32 as TX_SIZE, &raw mut cfg);
-    fwd_txfm2d_c(
-        input,
-        output,
-        stride,
-        &raw mut cfg,
-        txfm_buf.as_mut_ptr(),
-        bd,
-    );
-    let mut col: i32 = 0;
-    while col < 32 {
-        memset(
-            output.offset((col * 64) as isize).offset(32) as *mut core::ffi::c_void,
-            0,
-            (32 as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize),
-        );
-        col += 1;
+    let c = &*cfg;
+    let shift0 = i32::from(c.shift.read());
+    let shift1 = i32::from(c.shift.add(1).read());
+    let n_col = c.stage_num_col.clamp(0, MAX_TXFM_STAGE_NUM) as usize;
+    let n_row = c.stage_num_row.clamp(0, MAX_TXFM_STAGE_NUM) as usize;
+    for i in 0..n_col {
+        stage_range_col
+            .add(i)
+            .write((i32::from(c.stage_range_col[i]) + shift0 + bd + 1) as i8);
     }
-    memset(
-        output.offset((32 * 64) as isize) as *mut core::ffi::c_void,
-        0,
-        ((32 * 64) as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize),
-    );
-    let mut col_0: i32 = 1;
-    while col_0 < 32 {
-        memcpy(
-            output.offset((col_0 * 32) as isize) as *mut core::ffi::c_void,
-            output.offset((col_0 * 64) as isize) as *const core::ffi::c_void,
-            (32 as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize),
-        );
-        col_0 += 1;
+    for i in 0..n_row {
+        stage_range_row
+            .add(i)
+            .write((i32::from(c.stage_range_row[i]) + shift0 + shift1 + bd + 1) as i8);
     }
 }
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x64_c(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    let mut txfm_buf: crate::platform::Aligned32<[i32; 2048]> =
-        crate::platform::Aligned32([0; 2048]);
-    let mut cfg: TXFM_2D_FLIP_CFG = TXFM_2D_FLIP_CFG {
-        tx_size: 0,
-        ud_flip: 0,
-        lr_flip: 0,
-        shift: 0 as *const i8,
-        cos_bit_col: 0,
-        cos_bit_row: 0,
-        stage_range_col: [0; 12],
-        stage_range_row: [0; 12],
-        txfm_type_col: 0,
-        txfm_type_row: 0,
-        stage_num_col: 0,
-        stage_num_row: 0,
-    };
-    av1_get_fwd_txfm_cfg(tx_type, TX_32X64 as i32 as TX_SIZE, &raw mut cfg);
-    fwd_txfm2d_c(
-        input,
-        output,
-        stride,
-        &raw mut cfg,
-        txfm_buf.0.as_mut_ptr(),
-        bd,
-    );
-    let mut col: i32 = 0;
-    while col < 32 {
-        memset(
-            output.offset((col * 64) as isize).offset(32) as *mut core::ffi::c_void,
-            0,
-            (32 as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize),
-        );
-        col += 1;
-    }
-    let mut col_0: i32 = 1;
-    while col_0 < 32 {
-        memcpy(
-            output.offset((col_0 * 32) as isize) as *mut core::ffi::c_void,
-            output.offset((col_0 * 64) as isize) as *const core::ffi::c_void,
-            (32 as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize),
-        );
-        col_0 += 1;
-    }
-}
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_64x32_c(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    let mut txfm_buf: [i32; 2048] = [0; 2048];
-    let mut cfg: TXFM_2D_FLIP_CFG = TXFM_2D_FLIP_CFG {
-        tx_size: 0,
-        ud_flip: 0,
-        lr_flip: 0,
-        shift: 0 as *const i8,
-        cos_bit_col: 0,
-        cos_bit_row: 0,
-        stage_range_col: [0; 12],
-        stage_range_row: [0; 12],
-        txfm_type_col: 0,
-        txfm_type_row: 0,
-        stage_num_col: 0,
-        stage_num_row: 0,
-    };
-    av1_get_fwd_txfm_cfg(tx_type, TX_64X32 as i32 as TX_SIZE, &raw mut cfg);
-    fwd_txfm2d_c(
-        input,
-        output,
-        stride,
-        &raw mut cfg,
-        txfm_buf.as_mut_ptr(),
-        bd,
-    );
-    memset(
-        output.offset((32 * 32) as isize) as *mut core::ffi::c_void,
-        0,
-        ((32 * 32) as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize),
-    );
-}
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x64_c(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    let mut txfm_buf: crate::platform::Aligned32<[i32; 1024]> =
-        crate::platform::Aligned32([0; 1024]);
-    let mut cfg: TXFM_2D_FLIP_CFG = TXFM_2D_FLIP_CFG {
-        tx_size: 0,
-        ud_flip: 0,
-        lr_flip: 0,
-        shift: 0 as *const i8,
-        cos_bit_col: 0,
-        cos_bit_row: 0,
-        stage_range_col: [0; 12],
-        stage_range_row: [0; 12],
-        txfm_type_col: 0,
-        txfm_type_row: 0,
-        stage_num_col: 0,
-        stage_num_row: 0,
-    };
-    av1_get_fwd_txfm_cfg(tx_type, TX_16X64 as i32 as TX_SIZE, &raw mut cfg);
-    fwd_txfm2d_c(
-        input,
-        output,
-        stride,
-        &raw mut cfg,
-        txfm_buf.0.as_mut_ptr(),
-        bd,
-    );
-    let mut row: i32 = 0;
-    while row < 16 {
-        memset(
-            output.offset((row * 64) as isize).offset(32) as *mut core::ffi::c_void,
-            0,
-            (32 as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize),
-        );
-        row += 1;
-    }
-    let mut row_0: i32 = 1;
-    while row_0 < 16 {
-        memcpy(
-            output.offset((row_0 * 32) as isize) as *mut core::ffi::c_void,
-            output.offset((row_0 * 64) as isize) as *const core::ffi::c_void,
-            (32 as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize),
-        );
-        row_0 += 1;
-    }
-}
-pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_64x16_c(
-    input: *const i16,
-    output: *mut i32,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    let mut txfm_buf: [i32; 1024] = [0; 1024];
-    let mut cfg: TXFM_2D_FLIP_CFG = TXFM_2D_FLIP_CFG {
-        tx_size: 0,
-        ud_flip: 0,
-        lr_flip: 0,
-        shift: 0 as *const i8,
-        cos_bit_col: 0,
-        cos_bit_row: 0,
-        stage_range_col: [0; 12],
-        stage_range_row: [0; 12],
-        txfm_type_col: 0,
-        txfm_type_row: 0,
-        stage_num_col: 0,
-        stage_num_row: 0,
-    };
-    av1_get_fwd_txfm_cfg(tx_type, TX_64X16 as i32 as TX_SIZE, &raw mut cfg);
-    fwd_txfm2d_c(
-        input,
-        output,
-        stride,
-        &raw mut cfg,
-        txfm_buf.as_mut_ptr(),
-        bd,
-    );
-    memset(
-        output.offset((16 * 32) as isize) as *mut core::ffi::c_void,
-        0,
-        ((16 * 32) as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize),
-    );
-}
-static fwd_shift_4x4: [i8; 3] = [2, 0, 0];
-static fwd_shift_8x8: [i8; 3] = [2, -1, 0];
-static fwd_shift_16x16: [i8; 3] = [2, -2, 0];
-static fwd_shift_32x32: [i8; 3] = [2, -4, 0];
-static fwd_shift_64x64: [i8; 3] = [0, -2, -2];
-static fwd_shift_4x8: [i8; 3] = [2, -1, 0];
-static fwd_shift_8x4: [i8; 3] = [2, -1, 0];
-static fwd_shift_8x16: [i8; 3] = [2, -2, 0];
-static fwd_shift_16x8: [i8; 3] = [2, -2, 0];
-static fwd_shift_16x32: [i8; 3] = [2, -4, 0];
-static fwd_shift_32x16: [i8; 3] = [2, -4, 0];
-static fwd_shift_32x64: [i8; 3] = [0, -2, -2];
-static fwd_shift_64x32: [i8; 3] = [2, -4, -2];
-static fwd_shift_4x16: [i8; 3] = [2, -1, 0];
-static fwd_shift_16x4: [i8; 3] = [2, -1, 0];
-static fwd_shift_8x32: [i8; 3] = [2, -2, 0];
-static fwd_shift_32x8: [i8; 3] = [2, -2, 0];
-static fwd_shift_16x64: [i8; 3] = [0, -2, 0];
-static fwd_shift_64x16: [i8; 3] = [2, -4, 0];
-pub static mut av1_fwd_txfm_shift_ls: [*const i8; 19] = [
-    core::ptr::addr_of!(fwd_shift_4x4).cast::<i8>(),
-    core::ptr::addr_of!(fwd_shift_8x8).cast::<i8>(),
-    core::ptr::addr_of!(fwd_shift_16x16).cast::<i8>(),
-    core::ptr::addr_of!(fwd_shift_32x32).cast::<i8>(),
-    core::ptr::addr_of!(fwd_shift_64x64).cast::<i8>(),
-    core::ptr::addr_of!(fwd_shift_4x8).cast::<i8>(),
-    core::ptr::addr_of!(fwd_shift_8x4).cast::<i8>(),
-    core::ptr::addr_of!(fwd_shift_8x16).cast::<i8>(),
-    core::ptr::addr_of!(fwd_shift_16x8).cast::<i8>(),
-    core::ptr::addr_of!(fwd_shift_16x32).cast::<i8>(),
-    core::ptr::addr_of!(fwd_shift_32x16).cast::<i8>(),
-    core::ptr::addr_of!(fwd_shift_32x64).cast::<i8>(),
-    core::ptr::addr_of!(fwd_shift_64x32).cast::<i8>(),
-    core::ptr::addr_of!(fwd_shift_4x16).cast::<i8>(),
-    core::ptr::addr_of!(fwd_shift_16x4).cast::<i8>(),
-    core::ptr::addr_of!(fwd_shift_8x32).cast::<i8>(),
-    core::ptr::addr_of!(fwd_shift_32x8).cast::<i8>(),
-    core::ptr::addr_of!(fwd_shift_16x64).cast::<i8>(),
-    core::ptr::addr_of!(fwd_shift_64x16).cast::<i8>(),
-];
-pub static av1_fwd_cos_bit_col: [[i8; 5]; 5] = [
-    [13, 13, 13, 0, 0],
-    [13, 13, 13, 12, 0],
-    [13, 13, 13, 12, 13],
-    [0, 13, 13, 12, 13],
-    [0, 0, 13, 12, 13],
-];
-pub static av1_fwd_cos_bit_row: [[i8; 5]; 5] = [
-    [13, 13, 12, 0, 0],
-    [13, 13, 13, 12, 0],
-    [13, 13, 12, 13, 12],
-    [0, 12, 13, 12, 11],
-    [0, 0, 12, 11, 10],
-];
-static fdct4_range_mult2: [i8; 4] = [0, 2, 3, 3];
-static fdct8_range_mult2: [i8; 6] = [0, 2, 4, 5, 5, 5];
-static fdct16_range_mult2: [i8; 8] = [0, 2, 4, 6, 7, 7, 7, 7];
-static fdct32_range_mult2: [i8; 10] = [0, 2, 4, 6, 8, 9, 9, 9, 9, 9];
-static fdct64_range_mult2: [i8; 12] = [0, 2, 4, 6, 8, 10, 11, 11, 11, 11, 11, 11];
-static fadst4_range_mult2: [i8; 7] = [0, 2, 4, 3, 3, 3, 3];
-static fadst8_range_mult2: [i8; 8] = [0, 0, 1, 3, 3, 5, 5, 5];
-static fadst16_range_mult2: [i8; 10] = [0, 0, 1, 3, 3, 5, 5, 7, 7, 7];
-static fidtx4_range_mult2: [i8; 1] = [1];
-static fidtx8_range_mult2: [i8; 1] = [2];
-static fidtx16_range_mult2: [i8; 1] = [3];
-static fidtx32_range_mult2: [i8; 1] = [4];
-static mut fwd_txfm_range_mult2_list: [*const i8; 12] = [
-    core::ptr::addr_of!(fdct4_range_mult2).cast::<i8>(),
-    core::ptr::addr_of!(fdct8_range_mult2).cast::<i8>(),
-    core::ptr::addr_of!(fdct16_range_mult2).cast::<i8>(),
-    core::ptr::addr_of!(fdct32_range_mult2).cast::<i8>(),
-    core::ptr::addr_of!(fdct64_range_mult2).cast::<i8>(),
-    core::ptr::addr_of!(fadst4_range_mult2).cast::<i8>(),
-    core::ptr::addr_of!(fadst8_range_mult2).cast::<i8>(),
-    core::ptr::addr_of!(fadst16_range_mult2).cast::<i8>(),
-    core::ptr::addr_of!(fidtx4_range_mult2).cast::<i8>(),
-    core::ptr::addr_of!(fidtx8_range_mult2).cast::<i8>(),
-    core::ptr::addr_of!(fidtx16_range_mult2).cast::<i8>(),
-    core::ptr::addr_of!(fidtx32_range_mult2).cast::<i8>(),
-];
-#[inline]
-unsafe extern "C-unwind" fn set_fwd_txfm_non_scale_range(cfg: *mut TXFM_2D_FLIP_CFG) {
-    memset(
-        &raw mut (*cfg).stage_range_col as *mut [i8; 12] as *mut core::ffi::c_void,
-        0,
-        ::core::mem::size_of::<[i8; 12]>() as usize,
-    );
-    memset(
-        &raw mut (*cfg).stage_range_row as *mut [i8; 12] as *mut core::ffi::c_void,
-        0,
-        ::core::mem::size_of::<[i8; 12]>() as usize,
-    );
-    let range_mult2_col: *const i8 = fwd_txfm_range_mult2_list[(*cfg).txfm_type_col as usize];
-    let stage_num_col: i32 = (*cfg).stage_num_col;
-    let mut i: i32 = 0;
-    while i < stage_num_col && i < MAX_TXFM_STAGE_NUM {
-        (*cfg).stage_range_col[i as usize] =
-            (*range_mult2_col.offset(i as isize) as i32 + 1 >> 1) as i8;
-        i += 1;
-    }
-    let range_mult2_row: *const i8 = fwd_txfm_range_mult2_list[(*cfg).txfm_type_row as usize];
-    let stage_num_row: i32 = (*cfg).stage_num_row;
-    let mut i_0: i32 = 0;
-    while i_0 < stage_num_row && i_0 < MAX_TXFM_STAGE_NUM {
-        (*cfg).stage_range_row[i_0 as usize] =
-            (*range_mult2_col.offset((stage_num_col - 1) as isize) as i32
-                + *range_mult2_row.offset(i_0 as isize) as i32
-                + 1
-                >> 1) as i8;
-        i_0 += 1;
-    }
-}
+
+// SAFETY: caller guarantees `cfg` is a non-null, writable (possibly
+// uninitialized) pointer to `TXFM_2D_FLIP_CFG`.
 pub unsafe extern "C-unwind" fn av1_get_fwd_txfm_cfg(
     tx_type: TX_TYPE,
     tx_size: TX_SIZE,
@@ -1026,32 +393,480 @@ pub unsafe extern "C-unwind" fn av1_get_fwd_txfm_cfg(
         412,
         c"av1_get_fwd_txfm_cfg"
     );
-    (*cfg).tx_size = tx_size;
+    let safe_cfg = get_fwd_txfm_cfg(tx_type, tx_size);
+    cfg.write(TXFM_2D_FLIP_CFG {
+        tx_size: safe_cfg.tx_size,
+        ud_flip: i32::from(safe_cfg.ud_flip),
+        lr_flip: i32::from(safe_cfg.lr_flip),
+        shift: FWD_TXFM_SHIFT_LS[tx_size as usize].as_ptr(),
+        cos_bit_col: safe_cfg.cos_bit_col,
+        cos_bit_row: safe_cfg.cos_bit_row,
+        stage_range_col: safe_cfg.stage_range_col,
+        stage_range_row: safe_cfg.stage_range_row,
+        txfm_type_col: safe_cfg.txfm_type_col,
+        txfm_type_row: safe_cfg.txfm_type_row,
+        stage_num_col: safe_cfg.stage_num_col as i32,
+        stage_num_row: safe_cfg.stage_num_row as i32,
+    });
     set_flip_cfg(tx_type, cfg);
-    let tx_type_1d_col: TX_TYPE_1D = vtx_tab[tx_type as usize];
-    let tx_type_1d_row: TX_TYPE_1D = htx_tab[tx_type as usize];
-    let txw_idx: i32 = get_txw_idx(tx_size) as i32;
-    let txh_idx: i32 = get_txh_idx(tx_size) as i32;
-    (*cfg).shift = av1_fwd_txfm_shift_ls[tx_size as usize];
-    (*cfg).cos_bit_col = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize];
-    (*cfg).cos_bit_row = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize];
-    (*cfg).txfm_type_col = av1_txfm_type_ls[txh_idx as usize][tx_type_1d_col as usize];
-    c_assert!(
-        (*cfg).txfm_type_col as i32 != TXFM_TYPE_INVALID as i32,
-        c"cfg->txfm_type_col != TXFM_TYPE_INVALID",
-        c"upstream/aom/av1/encoder/av1_fwd_txfm2d.c",
-        423,
-        c"av1_get_fwd_txfm_cfg"
-    );
-    (*cfg).txfm_type_row = av1_txfm_type_ls[txw_idx as usize][tx_type_1d_row as usize];
-    c_assert!(
-        (*cfg).txfm_type_row as i32 != TXFM_TYPE_INVALID as i32,
-        c"cfg->txfm_type_row != TXFM_TYPE_INVALID",
-        c"upstream/aom/av1/encoder/av1_fwd_txfm2d.c",
-        425,
-        c"av1_get_fwd_txfm_cfg"
-    );
-    (*cfg).stage_num_col = av1_txfm_stage_num_list[(*cfg).txfm_type_col as usize] as i32;
-    (*cfg).stage_num_row = av1_txfm_stage_num_list[(*cfg).txfm_type_row as usize] as i32;
-    set_fwd_txfm_non_scale_range(cfg);
+}
+
+// SAFETY: caller guarantees `input` points to `H` readable rows of `W` `i16`
+// residuals at `stride`, `output` points to `W.min(32) * H.min(32)` writable
+// (possibly uninitialized) `i32` coefficients, and `tx_size` has dimensions
+// `W x H`.
+#[inline]
+unsafe fn fwd_txfm2d_raw<const W: usize, const H: usize, const N: usize, const BUF_N: usize>(
+    input: *const i16,
+    output: *mut i32,
+    stride: i32,
+    tx_type: TX_TYPE,
+    tx_size: TX_SIZE,
+    bd: i32,
+) {
+    debug_assert_eq!(W * H, N);
+    let out_w = W.min(32);
+    let out_h = H.min(32);
+    debug_assert_eq!(W * out_h, BUF_N);
+
+    let mut src = [0i16; N];
+    let stride = stride as isize;
+    for r in 0..H {
+        let row = core::slice::from_raw_parts(input.offset(r as isize * stride), W);
+        src[r * W..(r + 1) * W].copy_from_slice(row);
+    }
+
+    let mut buf = [0i32; BUF_N];
+    let out = core::slice::from_raw_parts_mut(output.cast::<MaybeUninit<i32>>(), out_w * out_h);
+    fwd_txfm2d_compute_with_buf(&src, W, out, &mut buf, tx_type, tx_size, bd);
+}
+
+// SAFETY: caller guarantees `input` points to 8 readable rows of 4 `i16`
+// residuals at `stride` and `output` points to 32 writable (possibly
+// uninitialized) `i32` coefficients.
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_4x8_c(
+    input: *const i16,
+    output: *mut i32,
+    stride: i32,
+    tx_type: TX_TYPE,
+    bd: i32,
+) {
+    fwd_txfm2d_raw::<4, 8, 32, 32>(input, output, stride, tx_type, TX_4X8 as TX_SIZE, bd);
+}
+
+// SAFETY: caller guarantees `input` points to 4 readable rows of 8 `i16`
+// residuals at `stride` and `output` points to 32 writable (possibly
+// uninitialized) `i32` coefficients.
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x4_c(
+    input: *const i16,
+    output: *mut i32,
+    stride: i32,
+    tx_type: TX_TYPE,
+    bd: i32,
+) {
+    fwd_txfm2d_raw::<8, 4, 32, 32>(input, output, stride, tx_type, TX_8X4 as TX_SIZE, bd);
+}
+
+// SAFETY: caller guarantees `input` points to 16 readable rows of 8 `i16`
+// residuals at `stride` and `output` points to 128 writable (possibly
+// uninitialized) `i32` coefficients.
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x16_c(
+    input: *const i16,
+    output: *mut i32,
+    stride: i32,
+    tx_type: TX_TYPE,
+    bd: i32,
+) {
+    fwd_txfm2d_raw::<8, 16, 128, 128>(input, output, stride, tx_type, TX_8X16 as TX_SIZE, bd);
+}
+
+// SAFETY: caller guarantees `input` points to 8 readable rows of 16 `i16`
+// residuals at `stride` and `output` points to 128 writable (possibly
+// uninitialized) `i32` coefficients.
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x8_c(
+    input: *const i16,
+    output: *mut i32,
+    stride: i32,
+    tx_type: TX_TYPE,
+    bd: i32,
+) {
+    fwd_txfm2d_raw::<16, 8, 128, 128>(input, output, stride, tx_type, TX_16X8 as TX_SIZE, bd);
+}
+
+// SAFETY: caller guarantees `input` points to 32 readable rows of 16 `i16`
+// residuals at `stride` and `output` points to 512 writable (possibly
+// uninitialized) `i32` coefficients.
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x32_c(
+    input: *const i16,
+    output: *mut i32,
+    stride: i32,
+    tx_type: TX_TYPE,
+    bd: i32,
+) {
+    fwd_txfm2d_raw::<16, 32, 512, 512>(input, output, stride, tx_type, TX_16X32 as TX_SIZE, bd);
+}
+
+// SAFETY: caller guarantees `input` points to 16 readable rows of 32 `i16`
+// residuals at `stride` and `output` points to 512 writable (possibly
+// uninitialized) `i32` coefficients.
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x16_c(
+    input: *const i16,
+    output: *mut i32,
+    stride: i32,
+    tx_type: TX_TYPE,
+    bd: i32,
+) {
+    fwd_txfm2d_raw::<32, 16, 512, 512>(input, output, stride, tx_type, TX_32X16 as TX_SIZE, bd);
+}
+
+// SAFETY: caller guarantees `input` points to 16 readable rows of 4 `i16`
+// residuals at `stride` and `output` points to 64 writable (possibly
+// uninitialized) `i32` coefficients.
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_4x16_c(
+    input: *const i16,
+    output: *mut i32,
+    stride: i32,
+    tx_type: TX_TYPE,
+    bd: i32,
+) {
+    fwd_txfm2d_raw::<4, 16, 64, 64>(input, output, stride, tx_type, TX_4X16 as TX_SIZE, bd);
+}
+
+// SAFETY: caller guarantees `input` points to 4 readable rows of 16 `i16`
+// residuals at `stride` and `output` points to 64 writable (possibly
+// uninitialized) `i32` coefficients.
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x4_c(
+    input: *const i16,
+    output: *mut i32,
+    stride: i32,
+    tx_type: TX_TYPE,
+    bd: i32,
+) {
+    fwd_txfm2d_raw::<16, 4, 64, 64>(input, output, stride, tx_type, TX_16X4 as TX_SIZE, bd);
+}
+
+// SAFETY: caller guarantees `input` points to 32 readable rows of 8 `i16`
+// residuals at `stride` and `output` points to 256 writable (possibly
+// uninitialized) `i32` coefficients.
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x32_c(
+    input: *const i16,
+    output: *mut i32,
+    stride: i32,
+    tx_type: TX_TYPE,
+    bd: i32,
+) {
+    fwd_txfm2d_raw::<8, 32, 256, 256>(input, output, stride, tx_type, TX_8X32 as TX_SIZE, bd);
+}
+
+// SAFETY: caller guarantees `input` points to 8 readable rows of 32 `i16`
+// residuals at `stride` and `output` points to 256 writable (possibly
+// uninitialized) `i32` coefficients.
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x8_c(
+    input: *const i16,
+    output: *mut i32,
+    stride: i32,
+    tx_type: TX_TYPE,
+    bd: i32,
+) {
+    fwd_txfm2d_raw::<32, 8, 256, 256>(input, output, stride, tx_type, TX_32X8 as TX_SIZE, bd);
+}
+
+// SAFETY: caller guarantees `input` points to 4 readable rows of 4 `i16`
+// residuals at `stride` and `output` points to 16 writable (possibly
+// uninitialized) `i32` coefficients.
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_4x4_c(
+    input: *const i16,
+    output: *mut i32,
+    stride: i32,
+    tx_type: TX_TYPE,
+    bd: i32,
+) {
+    fwd_txfm2d_raw::<4, 4, 16, 16>(input, output, stride, tx_type, TX_4X4 as TX_SIZE, bd);
+}
+
+// SAFETY: caller guarantees `input` points to 8 readable rows of 8 `i16`
+// residuals at `stride` and `output` points to 64 writable (possibly
+// uninitialized) `i32` coefficients.
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x8_c(
+    input: *const i16,
+    output: *mut i32,
+    stride: i32,
+    tx_type: TX_TYPE,
+    bd: i32,
+) {
+    fwd_txfm2d_raw::<8, 8, 64, 64>(input, output, stride, tx_type, TX_8X8 as TX_SIZE, bd);
+}
+
+// SAFETY: caller guarantees `input` points to 16 readable rows of 16 `i16`
+// residuals at `stride` and `output` points to 256 writable (possibly
+// uninitialized) `i32` coefficients.
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x16_c(
+    input: *const i16,
+    output: *mut i32,
+    stride: i32,
+    tx_type: TX_TYPE,
+    bd: i32,
+) {
+    fwd_txfm2d_raw::<16, 16, 256, 256>(input, output, stride, tx_type, TX_16X16 as TX_SIZE, bd);
+}
+
+// SAFETY: caller guarantees `input` points to 32 readable rows of 32 `i16`
+// residuals at `stride` and `output` points to 1024 writable (possibly
+// uninitialized) `i32` coefficients.
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x32_c(
+    input: *const i16,
+    output: *mut i32,
+    stride: i32,
+    tx_type: TX_TYPE,
+    bd: i32,
+) {
+    fwd_txfm2d_raw::<32, 32, 1024, 1024>(input, output, stride, tx_type, TX_32X32 as TX_SIZE, bd);
+}
+
+// The five 64-point sizes below apply AV1's 32x32 high-frequency zero-out by
+// writing only the compacted top-left `min(W, 32) * min(H, 32)` column-major
+// coefficients (matching the NEON 64-point kernels). Unlike upstream C's
+// redundant tail `memset` on 64x64/64x32/64x16, elements beyond the compacted
+// `av1_get_max_eob(tx_size)` count are left untouched because AV1 callers and
+// tests only read the compacted coefficient region.
+
+// SAFETY: caller guarantees `input` points to 64 readable rows of 64 `i16`
+// residuals at `stride` and `output` points to 1024 writable (possibly
+// uninitialized) `i32` coefficients (upper-left 32x32 quadrant).
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_64x64_c(
+    input: *const i16,
+    output: *mut i32,
+    stride: i32,
+    tx_type: TX_TYPE,
+    bd: i32,
+) {
+    fwd_txfm2d_raw::<64, 64, 4096, 2048>(input, output, stride, tx_type, TX_64X64 as TX_SIZE, bd);
+}
+
+// SAFETY: caller guarantees `input` points to 64 readable rows of 32 `i16`
+// residuals at `stride` and `output` points to 1024 writable (possibly
+// uninitialized) `i32` coefficients (top 32x32 half).
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x64_c(
+    input: *const i16,
+    output: *mut i32,
+    stride: i32,
+    tx_type: TX_TYPE,
+    bd: i32,
+) {
+    fwd_txfm2d_raw::<32, 64, 2048, 1024>(input, output, stride, tx_type, TX_32X64 as TX_SIZE, bd);
+}
+
+// SAFETY: caller guarantees `input` points to 32 readable rows of 64 `i16`
+// residuals at `stride` and `output` points to 1024 writable (possibly
+// uninitialized) `i32` coefficients (left 32x32 half).
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_64x32_c(
+    input: *const i16,
+    output: *mut i32,
+    stride: i32,
+    tx_type: TX_TYPE,
+    bd: i32,
+) {
+    fwd_txfm2d_raw::<64, 32, 2048, 2048>(input, output, stride, tx_type, TX_64X32 as TX_SIZE, bd);
+}
+
+// SAFETY: caller guarantees `input` points to 64 readable rows of 16 `i16`
+// residuals at `stride` and `output` points to 512 writable (possibly
+// uninitialized) `i32` coefficients (top 16x32 half).
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x64_c(
+    input: *const i16,
+    output: *mut i32,
+    stride: i32,
+    tx_type: TX_TYPE,
+    bd: i32,
+) {
+    fwd_txfm2d_raw::<16, 64, 1024, 512>(input, output, stride, tx_type, TX_16X64 as TX_SIZE, bd);
+}
+
+// SAFETY: caller guarantees `input` points to 16 readable rows of 64 `i16`
+// residuals at `stride` and `output` points to 512 writable (possibly
+// uninitialized) `i32` coefficients (left 32x16 half).
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_64x16_c(
+    input: *const i16,
+    output: *mut i32,
+    stride: i32,
+    tx_type: TX_TYPE,
+    bd: i32,
+) {
+    fwd_txfm2d_raw::<64, 16, 1024, 1024>(input, output, stride, tx_type, TX_64X16 as TX_SIZE, bd);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type RawFwd2dFn = unsafe fn(*const i16, *mut i32, i32, TX_TYPE, TX_SIZE, i32);
+
+    const ALL_RAW_FWD2D: [(TX_SIZE, RawFwd2dFn); 19] = [
+        (TX_4X4 as TX_SIZE, fwd_txfm2d_raw::<4, 4, 16, 16>),
+        (TX_8X8 as TX_SIZE, fwd_txfm2d_raw::<8, 8, 64, 64>),
+        (TX_16X16 as TX_SIZE, fwd_txfm2d_raw::<16, 16, 256, 256>),
+        (TX_32X32 as TX_SIZE, fwd_txfm2d_raw::<32, 32, 1024, 1024>),
+        (TX_64X64 as TX_SIZE, fwd_txfm2d_raw::<64, 64, 4096, 2048>),
+        (TX_4X8 as TX_SIZE, fwd_txfm2d_raw::<4, 8, 32, 32>),
+        (TX_8X4 as TX_SIZE, fwd_txfm2d_raw::<8, 4, 32, 32>),
+        (TX_8X16 as TX_SIZE, fwd_txfm2d_raw::<8, 16, 128, 128>),
+        (TX_16X8 as TX_SIZE, fwd_txfm2d_raw::<16, 8, 128, 128>),
+        (TX_16X32 as TX_SIZE, fwd_txfm2d_raw::<16, 32, 512, 512>),
+        (TX_32X16 as TX_SIZE, fwd_txfm2d_raw::<32, 16, 512, 512>),
+        (TX_32X64 as TX_SIZE, fwd_txfm2d_raw::<32, 64, 2048, 1024>),
+        (TX_64X32 as TX_SIZE, fwd_txfm2d_raw::<64, 32, 2048, 2048>),
+        (TX_4X16 as TX_SIZE, fwd_txfm2d_raw::<4, 16, 64, 64>),
+        (TX_16X4 as TX_SIZE, fwd_txfm2d_raw::<16, 4, 64, 64>),
+        (TX_8X32 as TX_SIZE, fwd_txfm2d_raw::<8, 32, 256, 256>),
+        (TX_32X8 as TX_SIZE, fwd_txfm2d_raw::<32, 8, 256, 256>),
+        (TX_16X64 as TX_SIZE, fwd_txfm2d_raw::<16, 64, 1024, 512>),
+        (TX_64X16 as TX_SIZE, fwd_txfm2d_raw::<64, 16, 1024, 1024>),
+    ];
+
+    #[test]
+    fn fwd_txfm2d_all_19_sizes_and_bitdepths_uninit_output_and_dc() {
+        let mut input = vec![0i16; 64 * 64];
+        for bd in [8, 10, 12] {
+            let val = ((1i32 << (bd - 1)) - 1) as i16;
+            for &(tx_size, raw_fn) in &ALL_RAW_FWD2D {
+                let w = tx_size_wide[tx_size as usize] as usize;
+                let h = tx_size_high[tx_size as usize] as usize;
+                let out_len = w.min(32) * h.min(32);
+
+                input.fill(val);
+                let mut raw_out = vec![MaybeUninit::<i32>::uninit(); out_len];
+                // SAFETY: `input` has 64x64 elements at stride 64, and `raw_out` has `out_len` elements.
+                unsafe {
+                    raw_fn(
+                        input.as_ptr(),
+                        raw_out.as_mut_ptr().cast::<i32>(),
+                        64,
+                        DCT_DCT as TX_TYPE,
+                        tx_size,
+                        bd,
+                    );
+                }
+                let mut slice_out = vec![MaybeUninit::<i32>::uninit(); out_len];
+                fwd_txfm2d_slice(&input, 64, &mut slice_out, DCT_DCT as TX_TYPE, tx_size, bd);
+
+                // SAFETY: both buffers are fully initialized over `0..out_len`.
+                let raw_init: Vec<i32> =
+                    raw_out.iter().map(|v| unsafe { v.assume_init() }).collect();
+                let slice_init: Vec<i32> = slice_out
+                    .iter()
+                    .map(|v| unsafe { v.assume_init() })
+                    .collect();
+                assert_eq!(raw_init, slice_init, "bd={bd} size={w}x{h}");
+                assert!(raw_init[0] > 0, "DC must be positive bd={bd} size={w}x{h}");
+                assert!(
+                    raw_init[1..].iter().all(|&c| c == 0),
+                    "constant input must produce zero AC bd={bd} size={w}x{h}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fwd_txfm2d_flip_symmetries_across_bitdepths() {
+        let mut src = [0i16; 16 * 16];
+        for (i, slot) in src.iter_mut().enumerate() {
+            *slot = ((i as i32 * 53 + 17) % 255 - 127) as i16;
+        }
+        for bd in [8, 10, 12] {
+            for (tx_size, w, h) in [
+                (TX_4X4 as TX_SIZE, 4usize, 4usize),
+                (TX_4X8 as TX_SIZE, 4, 8),
+                (TX_8X4 as TX_SIZE, 8, 4),
+            ] {
+                let mut ud_src = [0i16; 16 * 16];
+                let mut lr_src = [0i16; 16 * 16];
+                let mut both_src = [0i16; 16 * 16];
+                for r in 0..h {
+                    for c in 0..w {
+                        ud_src[r * w + c] = src[(h - 1 - r) * w + c];
+                        lr_src[r * w + c] = src[r * w + (w - 1 - c)];
+                        both_src[r * w + c] = src[(h - 1 - r) * w + (w - 1 - c)];
+                    }
+                }
+                let run = |buf: &[i16], tx_type: u32| -> Vec<i32> {
+                    let mut out = vec![MaybeUninit::<i32>::uninit(); w * h];
+                    fwd_txfm2d_slice(buf, w, &mut out, tx_type as TX_TYPE, tx_size, bd);
+                    // SAFETY: `fwd_txfm2d_slice` initializes all `w * h` elements.
+                    out.iter().map(|v| unsafe { v.assume_init() }).collect()
+                };
+                assert_eq!(run(&src, FLIPADST_DCT), run(&ud_src, ADST_DCT));
+                assert_eq!(run(&src, DCT_FLIPADST), run(&lr_src, DCT_ADST));
+                assert_eq!(run(&src, FLIPADST_FLIPADST), run(&both_src, ADST_ADST));
+            }
+        }
+    }
+
+    #[test]
+    fn fwd_txfm2d_raw_supports_negative_stride_and_uninit_cfg_stage_range() {
+        let mut buf = [0i16; 8 * 8];
+        for (i, slot) in buf.iter_mut().enumerate() {
+            *slot = ((i as i32 * 29) % 199 - 99) as i16;
+        }
+        let mut rev = [0i16; 8 * 8];
+        for r in 0..8 {
+            rev[r * 8..(r + 1) * 8].copy_from_slice(&buf[(7 - r) * 8..(8 - r) * 8]);
+        }
+
+        let mut pos_out = [MaybeUninit::<i32>::uninit(); 32];
+        let mut neg_out = [MaybeUninit::<i32>::uninit(); 32];
+        // SAFETY: `rev` and `buf` hold 8 rows of 8 `i16` values; starting at row 7
+        // with stride -8 reads rows 7..=0 in bounds.
+        unsafe {
+            fwd_txfm2d_raw::<4, 8, 32, 32>(
+                rev.as_ptr(),
+                pos_out.as_mut_ptr().cast::<i32>(),
+                8,
+                ADST_DCT as TX_TYPE,
+                TX_4X8 as TX_SIZE,
+                10,
+            );
+            fwd_txfm2d_raw::<4, 8, 32, 32>(
+                buf.as_ptr().add(7 * 8),
+                neg_out.as_mut_ptr().cast::<i32>(),
+                -8,
+                ADST_DCT as TX_TYPE,
+                TX_4X8 as TX_SIZE,
+                10,
+            );
+        }
+        for i in 0..32 {
+            // SAFETY: both outputs are initialized by `fwd_txfm2d_raw`.
+            unsafe {
+                assert_eq!(pos_out[i].assume_init(), neg_out[i].assume_init());
+            }
+        }
+
+        // Uninitialized `TXFM_2D_FLIP_CFG` and stage-range buffers.
+        let mut cfg = MaybeUninit::<TXFM_2D_FLIP_CFG>::uninit();
+        let mut sr_col = [MaybeUninit::<i8>::uninit(); 12];
+        let mut sr_row = [MaybeUninit::<i8>::uninit(); 12];
+        // SAFETY: `cfg` is valid for writes; `sr_col`/`sr_row` have 12 writable bytes.
+        unsafe {
+            av1_get_fwd_txfm_cfg(
+                FLIPADST_ADST as TX_TYPE,
+                TX_8X16 as TX_SIZE,
+                cfg.as_mut_ptr(),
+            );
+            let cfg_ref = cfg.assume_init_ref();
+            av1_gen_fwd_stage_range(
+                sr_col.as_mut_ptr().cast::<i8>(),
+                sr_row.as_mut_ptr().cast::<i8>(),
+                cfg_ref,
+                12,
+            );
+            let safe_cfg = get_fwd_txfm_cfg(FLIPADST_ADST as TX_TYPE, TX_8X16 as TX_SIZE);
+            let (exp_col, exp_row) = gen_fwd_stage_range(&safe_cfg, 12);
+            for i in 0..safe_cfg.stage_num_col {
+                assert_eq!(sr_col[i].assume_init(), exp_col[i]);
+            }
+            for i in 0..safe_cfg.stage_num_row {
+                assert_eq!(sr_row[i].assume_init(), exp_row[i]);
+            }
+        }
+    }
 }
