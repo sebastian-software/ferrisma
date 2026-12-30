@@ -26,381 +26,532 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Ported from upstream/dav1d/src/fg_apply_tmpl.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+//! Thin C-ABI shims for 10-bit and 12-bit film grain preparation and
+//! application, delegating to the safe generic orchestration in
+//! [`crate::fg_apply`].
+
+#![warn(unsafe_op_in_unsafe_fn)]
+
+use core::ffi::c_void;
+use core::mem::MaybeUninit;
 
 use super::types::*;
+use crate::fg_apply::{self, ApplyGrainRowBackend, FrameGeometry, PrepGrainBackend};
+use crate::filmgrain::{FG_BLOCK_SIZE, GRAIN_WIDTH};
 use crate::types::*;
-use libc::{memcpy, memset};
 
 #[inline]
-unsafe extern "C" fn imin(a: i32, b: i32) -> i32 {
-    return if a < b { a } else { b };
+fn px_stride(byte_stride: isize) -> isize {
+    assert!(byte_stride & 1 == 0, "!(stride & 1)");
+    byte_stride >> 1
 }
-#[inline]
-unsafe extern "C" fn PXSTRIDE(x: isize) -> isize {
-    if (x & 1 as isize != 0) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 9], [core::ffi::c_char; 9]>(*b"PXSTRIDE\0")).as_ptr(),
-            b"bitdepth.h\0" as *const u8 as *const core::ffi::c_char,
-            80,
-            b"!(x & 1)\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    return x >> 1;
+
+struct Prep16bpc<'a> {
+    dsp: &'a Dav1dFilmGrainDSPContext,
+    bitdepth_max: i32,
+    out_data: [*mut c_void; 3],
+    in_data: [*mut c_void; 3],
+    out_stride: [isize; 2],
+    in_stride: [isize; 2],
+    scaling: *mut [u8; 4096],
+    grain_lut: *mut [[entry; GRAIN_WIDTH]; 74],
 }
-unsafe extern "C" fn generate_scaling(
-    bitdepth: i32,
-    points: *const [u8; 2],
-    num: i32,
-    scaling: *mut u8,
-) {
-    if !(bitdepth > 8) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"generate_scaling\0"))
-                .as_ptr(),
-            b"fg_apply_tmpl.c\0" as *const u8 as *const core::ffi::c_char,
-            49,
-            b"bitdepth > 8\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    let shift_x: i32 = bitdepth - 8;
-    let scaling_size: i32 = 1 << bitdepth;
-    if num == 0 {
-        memset(scaling as *mut core::ffi::c_void, 0, scaling_size as usize);
-        return;
-    }
-    memset(
-        scaling as *mut core::ffi::c_void,
-        (*points.offset(0))[1] as i32,
-        (((*points.offset(0))[0] as i32) << shift_x) as usize,
-    );
-    let mut i: i32 = 0;
-    while i < num - 1 {
-        let bx: i32 = (*points.offset(i as isize))[0] as i32;
-        let by: i32 = (*points.offset(i as isize))[1] as i32;
-        let ex: i32 = (*points.offset((i + 1) as isize))[0] as i32;
-        let ey: i32 = (*points.offset((i + 1) as isize))[1] as i32;
-        let dx: i32 = ex - bx;
-        let dy: i32 = ey - by;
-        if !(dx > 0) as i32 as core::ffi::c_long != 0 {
-            crate::platform::assertion(
-                (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                    *b"generate_scaling\0",
-                ))
-                .as_ptr(),
-                b"fg_apply_tmpl.c\0" as *const u8 as *const core::ffi::c_char,
-                70,
-                b"dx > 0\0" as *const u8 as *const core::ffi::c_char,
-            );
-        } else {
+
+impl PrepGrainBackend for Prep16bpc<'_> {
+    fn generate_grain_y(&mut self, data: &Dav1dFilmGrainData) {
+        let f = self
+            .dsp
+            .generate_grain_y
+            .expect("non-null generate_grain_y function pointer");
+        // SAFETY: `self.grain_lut` points to 3 writable LUTs; `data` is valid.
+        unsafe {
+            f(
+                (*self.grain_lut.add(0)).as_mut_ptr(),
+                data,
+                self.bitdepth_max,
+            )
         };
-        let delta: i32 = dy * ((0x10000 + (dx >> 1)) / dx);
-        let mut x: i32 = 0;
-        let mut d: i32 = 0x8000;
-        while x < dx {
-            *scaling.offset((bx + x << shift_x) as isize) = (by + (d >> 16)) as u8;
-            d += delta;
-            x += 1;
-        }
-        i += 1;
     }
-    let n: i32 = ((*points.offset((num - 1) as isize))[0] as i32) << shift_x;
-    memset(
-        &raw mut *scaling.offset(n as isize) as *mut u8 as *mut core::ffi::c_void,
-        (*points.offset((num - 1) as isize))[1] as i32,
-        (scaling_size - n) as usize,
-    );
-    let pad: i32 = 1 << shift_x;
-    let rnd: i32 = pad >> 1;
-    let mut i_0: i32 = 0;
-    while i_0 < num - 1 {
-        let bx_0: i32 = ((*points.offset(i_0 as isize))[0] as i32) << shift_x;
-        let ex_0: i32 = ((*points.offset((i_0 + 1) as isize))[0] as i32) << shift_x;
-        let dx_0: i32 = ex_0 - bx_0;
-        let mut x_0: i32 = 0;
-        while x_0 < dx_0 {
-            let range: i32 = *scaling.offset((bx_0 + x_0 + pad) as isize) as i32
-                - *scaling.offset((bx_0 + x_0) as isize) as i32;
-            let mut n_0: i32 = 1;
-            let mut r: i32 = rnd;
-            while n_0 < pad {
-                r += range;
-                *scaling.offset((bx_0 + x_0 + n_0) as isize) =
-                    (*scaling.offset((bx_0 + x_0) as isize) as i32 + (r >> shift_x)) as u8;
-                n_0 += 1;
-            }
-            x_0 += pad;
+
+    fn generate_grain_uv(&mut self, layout_idx: usize, uv: usize, data: &Dav1dFilmGrainData) {
+        let f = self.dsp.generate_grain_uv[layout_idx]
+            .expect("non-null generate_grain_uv function pointer");
+        // SAFETY: `grain_lut[0]` was initialized by `generate_grain_y`, `grain_lut[1 + uv]`
+        // is writable and disjoint from `grain_lut[0]`, and `data` is valid.
+        unsafe {
+            f(
+                (*self.grain_lut.add(1 + uv)).as_mut_ptr(),
+                (*self.grain_lut.add(0)).as_ptr(),
+                data,
+                uv as isize,
+                self.bitdepth_max,
+            );
         }
-        i_0 += 1;
+    }
+
+    fn write_scaling(&mut self, plane: usize, values: &[u8]) {
+        assert!(
+            values.len() <= 4096,
+            "16-bit scaling table exceeds 4096 bytes"
+        );
+        // SAFETY: `self.scaling` points to 3 writable `[u8; 4096]` arrays (possibly
+        // uninitialized), and `values.len() <= 4096` was checked above.
+        let dst = unsafe {
+            core::slice::from_raw_parts_mut(
+                self.scaling.add(plane).cast::<MaybeUninit<u8>>(),
+                values.len(),
+            )
+        };
+        fg_apply::write_scaling_bytes(dst, values);
+    }
+
+    fn assert_luma_strides_equal(&self) {
+        assert_eq!(
+            self.out_stride[0], self.in_stride[0],
+            "out->stride[0] == in->stride[0]"
+        );
+    }
+
+    fn assert_chroma_strides_equal(&self) {
+        assert_eq!(
+            self.out_stride[1], self.in_stride[1],
+            "out->stride[1] == in->stride[1]"
+        );
+    }
+
+    fn copy_plane(&mut self, plane: usize, height: usize) {
+        let stride = self.out_stride[usize::from(plane != 0)];
+        if let Some((start_off, len)) = fg_apply::plane_byte_span(height, stride) {
+            // SAFETY: `out_data[plane]` and `in_data[plane]` are disjoint plane buffers
+            // covering `height` rows with equal `stride`; `start_off` points to the
+            // lowest-addressed row so it never steps before the allocation.
+            unsafe {
+                let dst = core::slice::from_raw_parts_mut(
+                    self.out_data[plane]
+                        .cast::<MaybeUninit<u8>>()
+                        .offset(start_off),
+                    len,
+                );
+                let src = core::slice::from_raw_parts(
+                    self.in_data[plane]
+                        .cast::<MaybeUninit<u8>>()
+                        .offset(start_off),
+                    len,
+                );
+                fg_apply::copy_plane_bytes(dst, src);
+            }
+        }
     }
 }
+
+struct ApplyRow16bpc<'a> {
+    dsp: &'a Dav1dFilmGrainDSPContext,
+    bitdepth_max: i32,
+    out_data: [*mut c_void; 3],
+    in_data: [*mut c_void; 3],
+    out_stride: [isize; 2],
+    in_stride: [isize; 2],
+    scaling: *const [u8; 4096],
+    grain_lut: *const [[entry; GRAIN_WIDTH]; 74],
+}
+
+impl ApplyGrainRowBackend for ApplyRow16bpc<'_> {
+    fn fgy_32x32xn(&mut self, row: usize, bh: usize, width: usize, data: &Dav1dFilmGrainData) {
+        let f = self
+            .dsp
+            .fgy_32x32xn
+            .expect("non-null fgy_32x32xn function pointer");
+        let out_off = fg_apply::row_pixel_offset(row, FG_BLOCK_SIZE, px_stride(self.out_stride[0]));
+        let in_off = fg_apply::row_pixel_offset(row, FG_BLOCK_SIZE, px_stride(self.in_stride[0]));
+        // SAFETY: `out_data[0]` and `in_data[0]` are disjoint and valid for this row strip;
+        // `scaling[0]` and `grain_lut[0]` were prepared by `dav1d_prep_grain_16bpc`.
+        unsafe {
+            f(
+                self.out_data[0].cast::<pixel>().offset(out_off),
+                self.in_data[0].cast::<pixel>().offset(in_off),
+                self.out_stride[0],
+                data,
+                width,
+                (*self.scaling.add(0)).as_ptr(),
+                (*self.grain_lut.add(0)).as_ptr(),
+                bh as i32,
+                row as i32,
+                self.bitdepth_max,
+            );
+        }
+    }
+
+    fn pad_odd_luma_row(&mut self, row: usize, bh_uv: usize, ss_y: usize, width: usize) {
+        debug_assert!(width >= 1);
+        let in_pstride = px_stride(self.in_stride[0]);
+        let in_off = fg_apply::row_pixel_offset(row, FG_BLOCK_SIZE, in_pstride);
+        // SAFETY: `width` is odd (>= 1) and picture luma planes are padded to at least a
+        // 128-sample multiple, so column `width` is in-bounds and exclusive to this
+        // grain row strip (disjoint across worker threads). Raw read/write touches only
+        // `width - 1` (read) and `width` (write) without claiming exclusive access to
+        // pixels `0..width`.
+        let luma_base = unsafe { self.in_data[0].cast::<MaybeUninit<pixel>>().offset(in_off) };
+        for y in 0..bh_uv {
+            let row_off = ((y << ss_y) as isize) * in_pstride;
+            // SAFETY: row `y << ss_y` lies inside this strip's `[0..bh_y)` luma rows.
+            unsafe {
+                let row_ptr = luma_base.offset(row_off);
+                let edge = row_ptr.add(width - 1).read();
+                row_ptr.add(width).write(edge);
+            }
+        }
+    }
+
+    fn fguv_32x32xn(
+        &mut self,
+        layout_idx: usize,
+        uv: usize,
+        scaling_plane: usize,
+        row: usize,
+        bh_uv: usize,
+        cpw: usize,
+        ss_y: usize,
+        is_identity: bool,
+        data: &Dav1dFilmGrainData,
+    ) {
+        debug_assert_eq!(self.out_stride[1], self.in_stride[1]);
+        let f = self.dsp.fguv_32x32xn[layout_idx].expect("non-null fguv_32x32xn function pointer");
+        let uv_off =
+            fg_apply::row_pixel_offset(row, FG_BLOCK_SIZE >> ss_y, px_stride(self.out_stride[1]));
+        let luma_off = fg_apply::row_pixel_offset(row, FG_BLOCK_SIZE, px_stride(self.in_stride[0]));
+        // SAFETY: `out_data[1 + uv]`, `in_data[1 + uv]`, and `in_data[0]` are valid for
+        // this strip and `out` is disjoint from `in`; tables were prepared by `prep_grain`.
+        unsafe {
+            f(
+                self.out_data[1 + uv].cast::<pixel>().offset(uv_off),
+                self.in_data[1 + uv].cast::<pixel>().offset(uv_off),
+                self.in_stride[1],
+                data,
+                cpw,
+                (*self.scaling.add(scaling_plane)).as_ptr(),
+                (*self.grain_lut.add(1 + uv)).as_ptr(),
+                bh_uv as i32,
+                row as i32,
+                self.in_data[0].cast::<pixel>().offset(luma_off),
+                self.in_stride[0],
+                uv as i32,
+                i32::from(is_identity),
+                self.bitdepth_max,
+            );
+        }
+    }
+}
+
+/// Prepares 10/12-bit film grain LUTs, scaling tables, and copies planes
+/// without grain from `in_0` to `out`.
+///
+/// # Safety
+/// - `dsp`, `out`, `in_0`, `scaling` (3 tables), and `grain_lut` (3 LUTs) must
+///   be valid non-null pointers, with `out` and `in_0` referencing disjoint
+///   backing plane allocations.
+/// - `(*out).frame_hdr` must point to a valid `Dav1dFrameHeader`.
 pub unsafe extern "C" fn dav1d_prep_grain_16bpc(
     dsp: *const Dav1dFilmGrainDSPContext,
     out: *mut Dav1dPicture,
     in_0: *const Dav1dPicture,
     scaling: *mut [u8; 4096],
-    grain_lut: *mut [[entry; 82]; 74],
+    grain_lut: *mut [[entry; GRAIN_WIDTH]; 74],
 ) {
-    let data: *const Dav1dFilmGrainData = &raw mut (*(*out).frame_hdr).film_grain.data;
-    let bitdepth_max: i32 = (1 << (*out).p.bpc) - 1;
-    ((*dsp).generate_grain_y).expect("non-null function pointer")(
-        (*grain_lut.offset(0)).as_mut_ptr(),
-        data,
-        bitdepth_max,
-    );
-    if (*data).num_uv_points[0] != 0 || (*data).chroma_scaling_from_luma != 0 {
-        ((*dsp).generate_grain_uv[((*in_0).p.layout as u32).wrapping_sub(1 as u32) as usize])
-            .expect("non-null function pointer")(
-            (*grain_lut.offset(1)).as_mut_ptr(),
-            (*grain_lut.offset(0)).as_mut_ptr() as *const [entry; 82],
-            data,
-            0 as isize,
-            bitdepth_max,
-        );
-    }
-    if (*data).num_uv_points[1] != 0 || (*data).chroma_scaling_from_luma != 0 {
-        ((*dsp).generate_grain_uv[((*in_0).p.layout as u32).wrapping_sub(1 as u32) as usize])
-            .expect("non-null function pointer")(
-            (*grain_lut.offset(2)).as_mut_ptr(),
-            (*grain_lut.offset(0)).as_mut_ptr() as *const [entry; 82],
-            data,
-            1 as isize,
-            bitdepth_max,
-        );
-    }
-    if (*data).num_y_points != 0 || (*data).chroma_scaling_from_luma != 0 {
-        generate_scaling(
-            (*in_0).p.bpc,
-            ((*data).y_points).as_ptr() as *const [u8; 2],
-            (*data).num_y_points,
-            (*scaling.offset(0)).as_mut_ptr(),
-        );
-    }
-    if (*data).num_uv_points[0] != 0 {
-        generate_scaling(
-            (*in_0).p.bpc,
-            ((*data).uv_points[0]).as_ptr() as *const [u8; 2],
-            (*data).num_uv_points[0],
-            (*scaling.offset(1)).as_mut_ptr(),
-        );
-    }
-    if (*data).num_uv_points[1] != 0 {
-        generate_scaling(
-            (*in_0).p.bpc,
-            ((*data).uv_points[1]).as_ptr() as *const [u8; 2],
-            (*data).num_uv_points[1],
-            (*scaling.offset(2)).as_mut_ptr(),
-        );
-    }
-    if !((*out).stride[0] == (*in_0).stride[0]) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"dav1d_prep_grain_16bpc\0",
-            ))
-            .as_ptr(),
-            b"fg_apply_tmpl.c\0" as *const u8 as *const core::ffi::c_char,
-            129,
-            b"out->stride[0] == in->stride[0]\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    if (*data).num_y_points == 0 {
-        let stride: isize = (*out).stride[0];
-        let sz: isize = (*out).p.h as isize * stride;
-        if sz < 0 as isize {
-            memcpy(
-                ((*out).data[0] as *mut u8)
-                    .offset(sz as isize)
-                    .offset(-(stride as isize)) as *mut core::ffi::c_void,
-                ((*in_0).data[0] as *mut u8)
-                    .offset(sz as isize)
-                    .offset(-(stride as isize)) as *const core::ffi::c_void,
-                -sz as usize,
-            );
-        } else {
-            memcpy((*out).data[0], (*in_0).data[0], sz as usize);
-        }
-    }
-    if (*in_0).p.layout as u32 != DAV1D_PIXEL_LAYOUT_I400 as i32 as u32
-        && (*data).chroma_scaling_from_luma == 0
-    {
-        if !((*out).stride[1] == (*in_0).stride[1]) as i32 as core::ffi::c_long != 0 {
-            crate::platform::assertion(
-                (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                    *b"dav1d_prep_grain_16bpc\0",
-                ))
-                .as_ptr(),
-                b"fg_apply_tmpl.c\0" as *const u8 as *const core::ffi::c_char,
-                141,
-                b"out->stride[1] == in->stride[1]\0" as *const u8 as *const core::ffi::c_char,
-            );
-        } else {
+    // SAFETY: project immutable header/pointer fields without forming `&mut Dav1dPicture`.
+    let (geom, data, mut backend) = unsafe {
+        let out_p = (*out).p;
+        let in_p = (*in_0).p;
+        assert!(in_p.bpc > 8, "bitdepth > 8");
+        let bitdepth_max = (1 << out_p.bpc) - 1;
+        let geom = FrameGeometry {
+            width: out_p.w as usize,
+            height: out_p.h as usize,
+            layout: in_p.layout,
+            bpc: in_p.bpc,
         };
-        let ss_ver: i32 = ((*in_0).p.layout as u32 == DAV1D_PIXEL_LAYOUT_I420 as i32 as u32) as i32;
-        let stride_0: isize = (*out).stride[1];
-        let sz_0: isize = ((*out).p.h + ss_ver >> ss_ver) as isize * stride_0;
-        if sz_0 < 0 as isize {
-            if (*data).num_uv_points[0] == 0 {
-                memcpy(
-                    ((*out).data[1] as *mut u8)
-                        .offset(sz_0 as isize)
-                        .offset(-(stride_0 as isize)) as *mut core::ffi::c_void,
-                    ((*in_0).data[1] as *mut u8)
-                        .offset(sz_0 as isize)
-                        .offset(-(stride_0 as isize))
-                        as *const core::ffi::c_void,
-                    -sz_0 as usize,
-                );
-            }
-            if (*data).num_uv_points[1] == 0 {
-                memcpy(
-                    ((*out).data[2] as *mut u8)
-                        .offset(sz_0 as isize)
-                        .offset(-(stride_0 as isize)) as *mut core::ffi::c_void,
-                    ((*in_0).data[2] as *mut u8)
-                        .offset(sz_0 as isize)
-                        .offset(-(stride_0 as isize))
-                        as *const core::ffi::c_void,
-                    -sz_0 as usize,
-                );
-            }
-        } else {
-            if (*data).num_uv_points[0] == 0 {
-                memcpy((*out).data[1], (*in_0).data[1], sz_0 as usize);
-            }
-            if (*data).num_uv_points[1] == 0 {
-                memcpy((*out).data[2], (*in_0).data[2], sz_0 as usize);
-            }
-        }
-    }
+        let data = &(*(*out).frame_hdr).film_grain.data;
+        let backend = Prep16bpc {
+            dsp: &*dsp,
+            bitdepth_max,
+            out_data: (*out).data,
+            in_data: (*in_0).data,
+            out_stride: (*out).stride,
+            in_stride: (*in_0).stride,
+            scaling,
+            grain_lut,
+        };
+        (geom, data, backend)
+    };
+    fg_apply::prep_grain(geom, data, &mut backend);
 }
+
+/// Applies prepared 10/12-bit film grain to one 32-pixel-tall row strip `row`.
+///
+/// Safe to invoke concurrently from multiple worker threads on distinct `row`
+/// indices for the same `out`/`in_0` pictures because only disjoint row strips
+/// are mutated and no `&mut Dav1dPicture` reference is formed.
+///
+/// # Safety
+/// - `dsp`, `out`, `in_0`, `scaling`, and `grain_lut` must be valid, with
+///   `scaling` and `grain_lut` prepared by [`dav1d_prep_grain_16bpc`].
+/// - `(*out).frame_hdr` and `(*out).seq_hdr` must be valid.
+/// - Distinct concurrent invocations must use distinct `row` values.
 pub unsafe extern "C" fn dav1d_apply_grain_row_16bpc(
     dsp: *const Dav1dFilmGrainDSPContext,
     out: *mut Dav1dPicture,
     in_0: *const Dav1dPicture,
     scaling: *const [u8; 4096],
-    grain_lut: *const [[entry; 82]; 74],
+    grain_lut: *const [[entry; GRAIN_WIDTH]; 74],
     row: i32,
 ) {
-    let data: *const Dav1dFilmGrainData = &raw mut (*(*out).frame_hdr).film_grain.data;
-    let ss_y: i32 = ((*in_0).p.layout as u32 == DAV1D_PIXEL_LAYOUT_I420 as i32 as u32) as i32;
-    let ss_x: i32 = ((*in_0).p.layout as u32 != DAV1D_PIXEL_LAYOUT_I444 as i32 as u32) as i32;
-    let cpw: i32 = (*out).p.w + ss_x >> ss_x;
-    let is_id: i32 = ((*(*out).seq_hdr).mtrx as u32 == DAV1D_MC_IDENTITY as i32 as u32) as i32;
-    let luma_src: *mut pixel = ((*in_0).data[0] as *mut pixel)
-        .offset(((row * FG_BLOCK_SIZE) as isize * PXSTRIDE((*in_0).stride[0])) as isize);
-    let bitdepth_max: i32 = (1 << (*out).p.bpc) - 1;
-    if (*data).num_y_points != 0 {
-        let bh: i32 = imin((*out).p.h - row * FG_BLOCK_SIZE, FG_BLOCK_SIZE) as i32;
-        ((*dsp).fgy_32x32xn).expect("non-null function pointer")(
-            ((*out).data[0] as *mut pixel)
-                .offset(((row * FG_BLOCK_SIZE) as isize * PXSTRIDE((*out).stride[0])) as isize),
-            luma_src,
-            (*out).stride[0],
-            data,
-            (*out).p.w as usize,
-            (*scaling.offset(0)).as_ptr(),
-            (*grain_lut.offset(0)).as_ptr(),
-            bh,
-            row,
+    // SAFETY: only read immutable picture metadata/pointers (no `&mut Dav1dPicture`).
+    let (geom, data, is_identity, mut backend) = unsafe {
+        let out_p = (*out).p;
+        let in_p = (*in_0).p;
+        let bitdepth_max = (1 << out_p.bpc) - 1;
+        let geom = FrameGeometry {
+            width: out_p.w as usize,
+            height: out_p.h as usize,
+            layout: in_p.layout,
+            bpc: in_p.bpc,
+        };
+        let data = &(*(*out).frame_hdr).film_grain.data;
+        let is_identity = (*(*out).seq_hdr).mtrx == DAV1D_MC_IDENTITY;
+        let backend = ApplyRow16bpc {
+            dsp: &*dsp,
             bitdepth_max,
-        );
-    }
-    if (*data).num_uv_points[0] == 0
-        && (*data).num_uv_points[1] == 0
-        && (*data).chroma_scaling_from_luma == 0
-    {
-        return;
-    }
-    let bh_0: i32 = imin((*out).p.h - row * FG_BLOCK_SIZE, FG_BLOCK_SIZE) as i32 + ss_y >> ss_y;
-    if (*out).p.w & ss_x != 0 {
-        let mut ptr: *mut pixel = luma_src;
-        let mut y: i32 = 0;
-        while y < bh_0 {
-            *ptr.offset((*out).p.w as isize) = *ptr.offset(((*out).p.w - 1) as isize);
-            ptr = ptr.offset((PXSTRIDE((*in_0).stride[0]) << ss_y) as isize);
-            y += 1;
-        }
-    }
-    let uv_off: isize =
-        (row * FG_BLOCK_SIZE) as isize * PXSTRIDE((*out).stride[1]) as isize >> ss_y;
-    if (*data).chroma_scaling_from_luma != 0 {
-        let mut pl: i32 = 0;
-        while pl < 2 {
-            ((*dsp).fguv_32x32xn[((*in_0).p.layout as u32).wrapping_sub(1 as u32) as usize])
-                .expect("non-null function pointer")(
-                ((*out).data[(1 + pl) as usize] as *mut pixel).offset(uv_off as isize),
-                ((*in_0).data[(1 + pl) as usize] as *const pixel).offset(uv_off as isize),
-                (*in_0).stride[1],
-                data,
-                cpw as usize,
-                (*scaling.offset(0)).as_ptr(),
-                (*grain_lut.offset((1 + pl) as isize)).as_ptr(),
-                bh_0,
-                row,
-                luma_src,
-                (*in_0).stride[0],
-                pl,
-                is_id,
-                bitdepth_max,
-            );
-            pl += 1;
-        }
-    } else {
-        let mut pl_0: i32 = 0;
-        while pl_0 < 2 {
-            if (*data).num_uv_points[pl_0 as usize] != 0 {
-                ((*dsp).fguv_32x32xn[((*in_0).p.layout as u32).wrapping_sub(1 as u32) as usize])
-                    .expect("non-null function pointer")(
-                    ((*out).data[(1 + pl_0) as usize] as *mut pixel).offset(uv_off as isize),
-                    ((*in_0).data[(1 + pl_0) as usize] as *const pixel).offset(uv_off as isize),
-                    (*in_0).stride[1],
-                    data,
-                    cpw as usize,
-                    (*scaling.offset((1 + pl_0) as isize)).as_ptr(),
-                    (*grain_lut.offset((1 + pl_0) as isize)).as_ptr(),
-                    bh_0,
-                    row,
-                    luma_src,
-                    (*in_0).stride[0],
-                    pl_0,
-                    is_id,
-                    bitdepth_max,
-                );
-            }
-            pl_0 += 1;
-        }
+            out_data: (*out).data,
+            in_data: (*in_0).data,
+            out_stride: (*out).stride,
+            in_stride: (*in_0).stride,
+            scaling,
+            grain_lut,
+        };
+        (geom, data, is_identity, backend)
     };
+    fg_apply::apply_grain_row(geom, data, is_identity, row as usize, &mut backend);
 }
+
+/// Applies 10/12-bit film grain to an entire picture on a single thread.
+///
+/// # Safety
+/// Caller must uphold the preconditions of [`dav1d_prep_grain_16bpc`] and
+/// [`dav1d_apply_grain_row_16bpc`] for all rows `0..ceil(h / 32)`.
 pub unsafe extern "C" fn dav1d_apply_grain_16bpc(
     dsp: *const Dav1dFilmGrainDSPContext,
     out: *mut Dav1dPicture,
     in_0: *const Dav1dPicture,
 ) {
-    let mut grain_lut: crate::platform::Aligned16<[[[entry; 82]; 74]; 3]> =
-        crate::platform::Aligned16([[[0; 82]; 74]; 3]);
-    let mut scaling: [[u8; 4096]; 3] = [[0; 4096]; 3];
-    let rows: i32 = ((*out).p.h + FG_BLOCK_SIZE - 1) / FG_BLOCK_SIZE;
-    dav1d_prep_grain_16bpc(
-        dsp,
-        out,
-        in_0,
-        scaling.as_mut_ptr(),
-        grain_lut.0.as_mut_ptr(),
-    );
-    let mut row: i32 = 0;
-    while row < rows {
-        dav1d_apply_grain_row_16bpc(
+    let mut grain_lut: crate::platform::Aligned16<[[[entry; GRAIN_WIDTH]; 74]; 3]> =
+        crate::platform::Aligned16([[[0; GRAIN_WIDTH]; 74]; 3]);
+    let mut scaling: crate::platform::Aligned64<[[u8; 4096]; 3]> =
+        crate::platform::Aligned64([[0; 4096]; 3]);
+    // SAFETY: `out` is a valid `Dav1dPicture` pointer.
+    let rows = fg_apply::grain_row_count(unsafe { (*out).p.h } as usize);
+    // SAFETY: `scaling` and `grain_lut` are valid aligned stack arrays; `dsp`/`out`/`in_0`
+    // uphold the contract of `dav1d_prep_grain_16bpc`.
+    unsafe {
+        dav1d_prep_grain_16bpc(
             dsp,
             out,
             in_0,
-            scaling.as_mut_ptr() as *const [u8; 4096],
-            grain_lut.0.as_mut_ptr() as *const [[entry; 82]; 74],
-            row,
+            scaling.0.as_mut_ptr(),
+            grain_lut.0.as_mut_ptr(),
         );
-        row += 1;
+    }
+    for row in 0..rows {
+        // SAFETY: `scaling` and `grain_lut` were prepared above; each `row` is unique.
+        unsafe {
+            dav1d_apply_grain_row_16bpc(
+                dsp,
+                out,
+                in_0,
+                scaling.0.as_ptr(),
+                grain_lut.0.as_ptr(),
+                row as i32,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::b16::filmgrain_tmpl::dav1d_film_grain_dsp_init_16bpc;
+
+    #[test]
+    fn apply_grain_16bpc_10bit_and_12bit_negative_stride_matches_positive() {
+        for bpc in [10, 12] {
+            let bitdepth_max = (1u16 << bpc) - 1;
+            let w = 67usize; // odd width
+            let h = 37usize; // 2 grain rows
+            let cw = (w + 1) / 2;
+            let ch = (h + 1) / 2;
+            let y_pstride = 128usize; // byte stride = 256 (multiple of 64)
+            let uv_pstride = 64usize; // byte stride = 128 (multiple of 64)
+            let y_bstride = (y_pstride * 2) as isize;
+            let uv_bstride = (uv_pstride * 2) as isize;
+
+            // SAFETY: zero-initialized plain C header structs.
+            let mut seq: Dav1dSequenceHeader = unsafe { core::mem::zeroed() };
+            let mut hdr: Dav1dFrameHeader = unsafe { core::mem::zeroed() };
+            seq.mtrx = DAV1D_MC_UNKNOWN;
+            let fg = &mut hdr.film_grain.data;
+            fg.seed = 0x9abc;
+            fg.num_y_points = 2;
+            fg.y_points[0] = [0, 50];
+            fg.y_points[1] = [255, 210];
+            fg.chroma_scaling_from_luma = 0;
+            fg.num_uv_points = [2, 0];
+            fg.uv_points[0][0] = [0, 70];
+            fg.uv_points[0][1] = [255, 200];
+            fg.scaling_shift = 8;
+            fg.ar_coeff_lag = 3;
+            fg.ar_coeff_shift = 7;
+            fg.grain_scale_shift = 0;
+            fg.uv_mult = [36, 0];
+            fg.uv_luma_mult = [28, 0];
+            fg.uv_offset = [8, 0];
+            fg.overlap_flag = 1;
+            fg.clip_to_restricted_range = 0;
+            for (i, c) in fg.ar_coeffs_y.iter_mut().enumerate() {
+                *c = ((i as i32 * 9 - 50) % 85) as i8;
+            }
+            for (i, c) in fg.ar_coeffs_uv[0].iter_mut().enumerate() {
+                *c = ((i as i32 * 7 - 40) % 85) as i8;
+            }
+
+            // SAFETY: initialized by `dav1d_film_grain_dsp_init_16bpc` immediately below.
+            let mut dsp: Dav1dFilmGrainDSPContext = unsafe { core::mem::zeroed() };
+            unsafe { dav1d_film_grain_dsp_init_16bpc(&raw mut dsp) };
+
+            let mut in_y_pos = vec![0u16; h * y_pstride];
+            let mut in_u_pos = vec![0u16; ch * uv_pstride];
+            let mut in_v_pos = vec![0u16; ch * uv_pstride];
+            let mut in_y_neg = vec![0u16; h * y_pstride];
+            let mut in_u_neg = vec![0u16; ch * uv_pstride];
+            let mut in_v_neg = vec![0u16; ch * uv_pstride];
+
+            for y in 0..h {
+                for x in 0..w {
+                    let v = ((y * 53 + x * 19 + 31) as u16) & bitdepth_max;
+                    in_y_pos[y * y_pstride + x] = v;
+                    in_y_neg[(h - 1 - y) * y_pstride + x] = v;
+                }
+            }
+            for y in 0..ch {
+                for x in 0..cw {
+                    let u = ((y * 37 + x * 29 + 11) as u16) & bitdepth_max;
+                    let v = ((y * 43 + x * 17 + 71) as u16) & bitdepth_max;
+                    in_u_pos[y * uv_pstride + x] = u;
+                    in_u_neg[(ch - 1 - y) * uv_pstride + x] = u;
+                    in_v_pos[y * uv_pstride + x] = v;
+                    in_v_neg[(ch - 1 - y) * uv_pstride + x] = v;
+                }
+            }
+
+            let mut out_y_pos = vec![MaybeUninit::<u16>::uninit(); h * y_pstride];
+            let mut out_u_pos = vec![MaybeUninit::<u16>::uninit(); ch * uv_pstride];
+            let mut out_v_pos = vec![MaybeUninit::<u16>::uninit(); ch * uv_pstride];
+            let mut out_y_neg = vec![MaybeUninit::<u16>::uninit(); h * y_pstride];
+            let mut out_u_neg = vec![MaybeUninit::<u16>::uninit(); ch * uv_pstride];
+            let mut out_v_neg = vec![MaybeUninit::<u16>::uninit(); ch * uv_pstride];
+
+            let params = Dav1dPictureParameters {
+                w: w as i32,
+                h: h as i32,
+                layout: DAV1D_PIXEL_LAYOUT_I420,
+                bpc,
+            };
+
+            let mut in_pic_pos = Dav1dPicture::EMPTY;
+            in_pic_pos.p = params;
+            in_pic_pos.seq_hdr = &raw mut seq;
+            in_pic_pos.frame_hdr = &raw mut hdr;
+            in_pic_pos.stride = [y_bstride, uv_bstride];
+            in_pic_pos.data = [
+                in_y_pos.as_mut_ptr().cast(),
+                in_u_pos.as_mut_ptr().cast(),
+                in_v_pos.as_mut_ptr().cast(),
+            ];
+
+            let mut out_pic_pos = Dav1dPicture::EMPTY;
+            out_pic_pos.p = params;
+            out_pic_pos.seq_hdr = &raw mut seq;
+            out_pic_pos.frame_hdr = &raw mut hdr;
+            out_pic_pos.stride = [y_bstride, uv_bstride];
+            out_pic_pos.data = [
+                out_y_pos.as_mut_ptr().cast(),
+                out_u_pos.as_mut_ptr().cast(),
+                out_v_pos.as_mut_ptr().cast(),
+            ];
+
+            let mut in_pic_neg = Dav1dPicture::EMPTY;
+            in_pic_neg.p = params;
+            in_pic_neg.seq_hdr = &raw mut seq;
+            in_pic_neg.frame_hdr = &raw mut hdr;
+            in_pic_neg.stride = [-y_bstride, -uv_bstride];
+            in_pic_neg.data = [
+                unsafe { in_y_neg.as_mut_ptr().add((h - 1) * y_pstride).cast() },
+                unsafe { in_u_neg.as_mut_ptr().add((ch - 1) * uv_pstride).cast() },
+                unsafe { in_v_neg.as_mut_ptr().add((ch - 1) * uv_pstride).cast() },
+            ];
+
+            let mut out_pic_neg = Dav1dPicture::EMPTY;
+            out_pic_neg.p = params;
+            out_pic_neg.seq_hdr = &raw mut seq;
+            out_pic_neg.frame_hdr = &raw mut hdr;
+            out_pic_neg.stride = [-y_bstride, -uv_bstride];
+            out_pic_neg.data = [
+                unsafe { out_y_neg.as_mut_ptr().add((h - 1) * y_pstride).cast() },
+                unsafe { out_u_neg.as_mut_ptr().add((ch - 1) * uv_pstride).cast() },
+                unsafe { out_v_neg.as_mut_ptr().add((ch - 1) * uv_pstride).cast() },
+            ];
+
+            // SAFETY: all planes are valid, disjoint, and sized for `h`/`ch` rows.
+            unsafe {
+                dav1d_apply_grain_16bpc(
+                    &raw const dsp,
+                    &raw mut out_pic_pos,
+                    &raw const in_pic_pos,
+                );
+                dav1d_apply_grain_16bpc(
+                    &raw const dsp,
+                    &raw mut out_pic_neg,
+                    &raw const in_pic_neg,
+                );
+            }
+
+            let mut y_changed = false;
+            for y in 0..h {
+                for x in 0..w {
+                    let p = unsafe { out_y_pos[y * y_pstride + x].assume_init() };
+                    let n = unsafe { out_y_neg[(h - 1 - y) * y_pstride + x].assume_init() };
+                    assert!(p <= bitdepth_max);
+                    assert_eq!(p, n, "{bpc}-bit Y mismatch at ({x}, {y})");
+                    if p != in_y_pos[y * y_pstride + x] {
+                        y_changed = true;
+                    }
+                }
+            }
+            assert!(y_changed, "expected {bpc}-bit grain to modify Y plane");
+
+            for y in 0..ch {
+                for x in 0..cw {
+                    let up = unsafe { out_u_pos[y * uv_pstride + x].assume_init() };
+                    let un = unsafe { out_u_neg[(ch - 1 - y) * uv_pstride + x].assume_init() };
+                    assert!(up <= bitdepth_max);
+                    assert_eq!(up, un, "{bpc}-bit U mismatch at ({x}, {y})");
+
+                    let vp = unsafe { out_v_pos[y * uv_pstride + x].assume_init() };
+                    let vn = unsafe { out_v_neg[(ch - 1 - y) * uv_pstride + x].assume_init() };
+                    assert_eq!(vp, in_v_pos[y * uv_pstride + x]);
+                    assert_eq!(
+                        vp, vn,
+                        "{bpc}-bit V negative-stride copy mismatch at ({x}, {y})"
+                    );
+                }
+            }
+        }
     }
 }
