@@ -360,6 +360,84 @@ impl<T> Drop for Shared<T> {
     }
 }
 
+/// Heap-allocated, pinned cell for a single decoder header or metadata struct with
+/// **fallible** allocation and interior-mutable raw-pointer provenance.
+///
+/// Storing `T` inside an `UnsafeCell<T>` at a fixed heap address ensures raw `*mut T`
+/// pointers handed to legacy `decode.rs` / `b8` / `b16` code (such as `dav1d_get_shear_params`
+/// mutating `frame_hdr.gmv` while uniquely owned) stay valid under Stacked Borrows and
+/// Tree Borrows even after safe `&T` borrows are created and ended.
+pub(crate) struct HeaderBuf<T> {
+    ptr: core::ptr::NonNull<core::cell::UnsafeCell<T>>,
+    _marker: core::marker::PhantomData<T>,
+}
+
+// SAFETY: `HeaderBuf<T>` owns a heap allocation of `T`; moving ownership across threads is
+// sound whenever `T: Send`.
+unsafe impl<T: Send> Send for HeaderBuf<T> {}
+// SAFETY: `&HeaderBuf<T>` only exposes shared `&T` access in safe code; raw-pointer mutation
+// via `as_mut_ptr` occurs exclusively while uniquely owned on the caller thread before
+// worker threads are dispatched.
+unsafe impl<T: Send + Sync> Sync for HeaderBuf<T> {}
+
+impl<T> HeaderBuf<T> {
+    /// Allocates `value` on the heap, returning `None` on OOM or fault injection without aborting.
+    pub(crate) fn try_new(value: T) -> Option<Self> {
+        const { assert!(core::mem::size_of::<T>() > 0) };
+        if fault_fails() {
+            return None;
+        }
+        let layout = std::alloc::Layout::new::<core::cell::UnsafeCell<T>>();
+        // SAFETY: `layout` has non-zero size (asserted above).
+        let raw = unsafe { std::alloc::alloc(layout) }.cast::<core::cell::UnsafeCell<T>>();
+        let ptr = core::ptr::NonNull::new(raw)?;
+        // SAFETY: `ptr` is non-null, properly aligned, and exclusively owned for `layout`.
+        unsafe {
+            ptr.as_ptr().write(core::cell::UnsafeCell::new(value));
+        }
+        Some(Self {
+            ptr,
+            _marker: core::marker::PhantomData,
+        })
+    }
+
+    /// Returns a shared reference to the contained value.
+    #[inline]
+    pub(crate) fn get(&self) -> &T {
+        // SAFETY: `self.ptr` points to a live, initialized `T`, and no concurrent writer
+        // exists while a shared reference is held.
+        unsafe { &*(*self.ptr.as_ptr()).get() }
+    }
+
+    /// Returns a unique mutable reference to the contained value.
+    #[inline]
+    pub(crate) fn get_mut(&mut self) -> &mut T {
+        // SAFETY: `self.ptr` points to a live, initialized `T`, and `&mut self` guarantees
+        // exclusive access.
+        unsafe { (*self.ptr.as_ptr()).get_mut() }
+    }
+
+    /// Returns a raw pointer with interior-mutable (`UnsafeCell`) provenance over `T`.
+    #[inline]
+    pub(crate) fn as_mut_ptr(&self) -> *mut T {
+        // SAFETY: `self.ptr` points to a live `UnsafeCell<T>`.
+        unsafe { (*self.ptr.as_ptr()).get() }
+    }
+}
+
+impl<T> Drop for HeaderBuf<T> {
+    fn drop(&mut self) {
+        let raw = self.ptr.as_ptr();
+        let layout = std::alloc::Layout::new::<core::cell::UnsafeCell<T>>();
+        // SAFETY: `raw` was allocated with `std::alloc::alloc(layout)` and initialized in
+        // `try_new`, and `self` owns it exclusively on drop.
+        unsafe {
+            core::ptr::drop_in_place(raw);
+            std::alloc::dealloc(raw.cast(), layout);
+        }
+    }
+}
+
 /// Inner storage for [`SharedMutex`], pinned at a fixed heap address so
 /// `pthread_mutex_t` is initialized once in place and never moved (avoiding macOS
 /// `std::sync::Mutex`'s lazy `OnceBox` allocation on first lock, which aborts on OOM).

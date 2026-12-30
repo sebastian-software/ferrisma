@@ -9,7 +9,7 @@
 //! `b8/types.rs` and `b16/types.rs`; the original compiles the same headers
 //! once per bit depth.
 
-pub(crate) use crate::common::mem::MemPool;
+pub(crate) use crate::common::mem::{HeaderPool, MemPool};
 pub(crate) use crate::common::r#ref::Dav1dRef;
 pub(crate) use crate::common::refmvs::{RefMvsFrame, RefMvsTile};
 pub use crate::platform::{pthread_attr_t, pthread_cond_t, pthread_mutex_t, pthread_t};
@@ -102,7 +102,12 @@ pub type Dav1dObuType = u32;
 
 pub const DAV1D_OBU_SEQ_HDR: Dav1dObuType = 1;
 pub const DAV1D_OBU_TD: Dav1dObuType = 2;
+pub const DAV1D_OBU_FRAME_HDR: Dav1dObuType = 3;
+pub const DAV1D_OBU_TILE_GRP: Dav1dObuType = 4;
+pub const DAV1D_OBU_METADATA: Dav1dObuType = 5;
 pub const DAV1D_OBU_FRAME: Dav1dObuType = 6;
+pub const DAV1D_OBU_REDUNDANT_FRAME_HDR: Dav1dObuType = 7;
+pub const DAV1D_OBU_PADDING: Dav1dObuType = 15;
 
 pub type Dav1dTxfmMode = u32;
 
@@ -135,7 +140,7 @@ pub const DAV1D_WM_TYPE_TRANSLATION: Dav1dWarpedMotionType = 1;
 pub const DAV1D_WM_TYPE_ROT_ZOOM: Dav1dWarpedMotionType = 2;
 pub const DAV1D_WM_TYPE_AFFINE: Dav1dWarpedMotionType = 3;
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Default)]
 #[repr(C)]
 pub struct Dav1dWarpedMotionParamsShear {
     pub alpha: i16,
@@ -149,6 +154,12 @@ pub struct Dav1dWarpedMotionParamsShear {
 pub union Dav1dWarpedMotionParamsUnion {
     pub p: Dav1dWarpedMotionParamsShear,
     pub abcd: [i16; 4],
+}
+
+impl Default for Dav1dWarpedMotionParamsUnion {
+    fn default() -> Self {
+        Self { abcd: [0; 4] }
+    }
 }
 
 impl Dav1dWarpedMotionParamsUnion {
@@ -172,7 +183,7 @@ impl PartialEq for Dav1dWarpedMotionParamsUnion {
 
 impl Eq for Dav1dWarpedMotionParamsUnion {}
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dWarpedMotionParams {
     pub type_0: Dav1dWarpedMotionType,
@@ -213,14 +224,14 @@ pub type Dav1dChromaSamplePosition = u32;
 
 pub const DAV1D_CHR_UNKNOWN: Dav1dChromaSamplePosition = 0;
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dContentLightLevel {
     pub max_content_light_level: u16,
     pub max_frame_average_light_level: u16,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dMasteringDisplay {
     pub primaries: [[u16; 2]; 3],
@@ -229,7 +240,7 @@ pub struct Dav1dMasteringDisplay {
     pub min_luminance: u32,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dSequenceHeaderOperatingPoint {
     pub major_level: u8,
@@ -241,7 +252,7 @@ pub struct Dav1dSequenceHeaderOperatingPoint {
     pub display_model_param_present: u8,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dSequenceHeaderOperatingParameterInfo {
     pub decoder_buffer_delay: u32,
@@ -249,7 +260,7 @@ pub struct Dav1dSequenceHeaderOperatingParameterInfo {
     pub low_delay_mode: u8,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dSequenceHeader {
     pub profile: u8,
@@ -307,7 +318,7 @@ pub struct Dav1dSequenceHeader {
     pub operating_parameter_info: [Dav1dSequenceHeaderOperatingParameterInfo; 32],
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dSegmentationData {
     pub delta_q: i16,
@@ -320,7 +331,7 @@ pub struct Dav1dSegmentationData {
     pub globalmv: u8,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dSegmentationDataSet {
     pub d: [Dav1dSegmentationData; 8],
@@ -328,14 +339,14 @@ pub struct Dav1dSegmentationDataSet {
     pub last_active_segid: i8,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dLoopfilterModeRefDeltas {
     pub mode_delta: [i8; 2],
     pub ref_delta: [i8; 8],
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dFilmGrainData {
     pub seed: u32,
@@ -357,13 +368,13 @@ pub struct Dav1dFilmGrainData {
     pub clip_to_restricted_range: i32,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dFrameHeaderOperatingPoint {
     pub buffer_removal_time: u32,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dFrameHeaderDeltaLf {
     pub present: u8,
@@ -371,21 +382,21 @@ pub struct Dav1dFrameHeaderDeltaLf {
     pub multi: u8,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dFrameHeaderDeltaQ {
     pub present: u8,
     pub res_log2: u8,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dFrameHeaderRestoration {
     pub type_0: [Dav1dRestorationType; 3],
     pub unit_size: [u8; 2],
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dFrameHeaderCdef {
     pub damping: u8,
@@ -394,7 +405,7 @@ pub struct Dav1dFrameHeaderCdef {
     pub uv_strength: [u8; 8],
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dFrameHeaderLoopfilter {
     pub level_y: [u8; 2],
@@ -406,14 +417,14 @@ pub struct Dav1dFrameHeaderLoopfilter {
     pub sharpness: u8,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dFrameHeaderDelta {
     pub q: Dav1dFrameHeaderDeltaQ,
     pub lf: Dav1dFrameHeaderDeltaLf,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dFrameHeaderSegmentation {
     pub enabled: u8,
@@ -425,7 +436,7 @@ pub struct Dav1dFrameHeaderSegmentation {
     pub qidx: [u8; 8],
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dFrameHeaderQuant {
     pub yac: u8,
@@ -458,14 +469,34 @@ pub struct Dav1dFrameHeaderTiling {
     pub update: u16,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+impl Default for Dav1dFrameHeaderTiling {
+    fn default() -> Self {
+        Self {
+            uniform: 0,
+            n_bytes: 0,
+            min_log2_cols: 0,
+            max_log2_cols: 0,
+            log2_cols: 0,
+            cols: 0,
+            min_log2_rows: 0,
+            max_log2_rows: 0,
+            log2_rows: 0,
+            rows: 0,
+            col_start_sb: [0; 65],
+            row_start_sb: [0; 65],
+            update: 0,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dFrameHeaderSuperRes {
     pub width_scale_denominator: u8,
     pub enabled: u8,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dFrameHeaderFilmGrain {
     pub data: Dav1dFilmGrainData,
@@ -473,7 +504,7 @@ pub struct Dav1dFrameHeaderFilmGrain {
     pub update: u8,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dav1dFrameHeader {
     pub film_grain: Dav1dFrameHeaderFilmGrain,
@@ -543,14 +574,12 @@ pub struct Dav1dContext {
     pub fc: *mut Dav1dFrameContext,
     pub tc: *mut Dav1dTaskContext,
     pub n_tc: u32,
-    pub tile: *mut Dav1dTileGroup,
-    pub n_tile_data_alloc: i32,
-    pub n_tile_data: i32,
+    pub tile: Option<Vec<Dav1dTileGroup>>,
     pub n_tiles: i32,
-    pub seq_hdr_pool: Option<MemPool>,
+    pub seq_hdr_pool: Option<HeaderPool<Dav1dSequenceHeader>>,
     pub seq_hdr_ref: Option<Dav1dRef>,
     pub seq_hdr: *mut Dav1dSequenceHeader,
-    pub frame_hdr_pool: Option<MemPool>,
+    pub frame_hdr_pool: Option<HeaderPool<Dav1dFrameHeader>>,
     pub frame_hdr_ref: Option<Dav1dRef>,
     pub frame_hdr: *mut Dav1dFrameHeader,
     pub content_light_ref: Option<Dav1dRef>,
@@ -1263,14 +1292,6 @@ pub struct Dav1dTileGroup {
     pub end: i32,
 }
 
-impl Dav1dTileGroup {
-    pub(crate) const EMPTY: Self = Self {
-        data: Dav1dData::EMPTY,
-        start: 0,
-        end: 0,
-    };
-}
-
 pub type TaskType = u32;
 
 pub const DAV1D_TASK_TYPE_TILE_RECONSTRUCTION: TaskType = 4;
@@ -1407,6 +1428,12 @@ pub const WHT_WHT: TxfmType = 16;
 // ---- src/levels.h ----
 
 pub type ObuMetaType = u32;
+
+pub const OBU_META_HDR_CLL: ObuMetaType = 1;
+pub const OBU_META_HDR_MDCV: ObuMetaType = 2;
+pub const OBU_META_SCALABILITY: ObuMetaType = 3;
+pub const OBU_META_ITUT_T35: ObuMetaType = 4;
+pub const OBU_META_TIMECODE: ObuMetaType = 5;
 
 pub type TxfmSize = u32;
 
