@@ -264,6 +264,7 @@ unsafe extern "C-unwind" fn init_arrays(
     if pred_pos_luma.is_null() {
         return 0 != 0;
     }
+    *pred_pos_luma_p = pred_pos_luma;
     let mut row: i32 = 0;
     while row < num_pos_luma {
         let fresh0 = &raw mut *pred_pos_luma.offset(row as isize);
@@ -309,6 +310,7 @@ unsafe extern "C-unwind" fn init_arrays(
         );
         return 0 != 0;
     }
+    *pred_pos_chroma_p = pred_pos_chroma;
     let mut row_0: i32 = 0;
     while row_0 < num_pos_chroma {
         let fresh1 = &raw mut *pred_pos_chroma.offset(row_0 as isize);
@@ -365,8 +367,6 @@ unsafe extern "C-unwind" fn init_arrays(
         *(*pred_pos_chroma.offset(pos_ar_index as isize)).offset(1) = 0;
         *(*pred_pos_chroma.offset(pos_ar_index as isize)).offset(2) = 1;
     }
-    *pred_pos_luma_p = pred_pos_luma;
-    *pred_pos_chroma_p = pred_pos_chroma;
     *y_line_buf = aom_malloc(
         (::core::mem::size_of::<i32>() as usize)
             .wrapping_mul(luma_stride as usize)

@@ -258,6 +258,7 @@ unsafe extern "C-unwind" fn row_mt_sync_mem_alloc(
     rows: i32,
 ) {
     let mut i: i32 = 0;
+    (*row_mt_sync).rows = rows;
     c_assert!(
         (*(*cm).error).setjmp != 0,
         c"((cm)->error)->setjmp",
@@ -364,7 +365,6 @@ unsafe extern "C-unwind" fn row_mt_sync_mem_alloc(
             );
         }
     }
-    (*row_mt_sync).rows = rows;
     (*row_mt_sync).sync_range = 1;
 }
 pub unsafe extern "C-unwind" fn av1_row_mt_sync_mem_dealloc(
@@ -425,6 +425,8 @@ unsafe extern "C-unwind" fn row_mt_mem_alloc(
         252,
         c"row_mt_mem_alloc"
     );
+    (*enc_row_mt).allocated_tile_cols = tile_cols;
+    (*enc_row_mt).allocated_tile_rows = tile_rows;
     tile_row = 0;
     while tile_row < tile_rows {
         tile_col = 0;
@@ -483,8 +485,6 @@ unsafe extern "C-unwind" fn row_mt_mem_alloc(
         }
         tile_row += 1;
     }
-    (*enc_row_mt).allocated_tile_cols = tile_cols;
-    (*enc_row_mt).allocated_tile_rows = tile_rows;
     let sb_rows: i32 = get_sb_rows_in_frame(cm as *mut AV1_COMMON) as i32;
     c_assert!(
         (*(*cm).error).setjmp != 0,
