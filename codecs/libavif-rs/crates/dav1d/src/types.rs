@@ -567,8 +567,8 @@ pub struct Dav1dContext {
     pub segmap_pool: Option<MemPool>,
     pub refmvs_pool: Option<MemPool>,
     pub refs: [Dav1dContextRef; 8],
-    pub cdf_pool: Option<MemPool>,
-    pub cdf: [CdfThreadContext; 8],
+    pub cdf_pool: Option<crate::common::cdf::CdfPool>,
+    pub cdf: [crate::common::cdf::CdfThreadContext; 8],
     pub dsp: [Dav1dDSPTables; 3],
     pub pal_dsp: Dav1dPalDSPContext,
     pub apply_grain: i32,
@@ -826,18 +826,7 @@ pub struct CdfContext {
     pub kfym: [[[u16; 16]; 5]; 5],
 }
 
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union CdfThreadContextData {
-    pub cdf: *mut CdfContext,
-    pub qcat: u32,
-}
-
-#[derive(Clone)]
-pub struct CdfThreadContext {
-    pub ref_0: Option<Dav1dRef>,
-    pub data: CdfThreadContextData,
-}
+pub(crate) use crate::common::cdf::CdfThreadContext;
 
 // ---- src/ctx.h ----
 
@@ -937,19 +926,6 @@ pub const GRAIN_WIDTH: i32 = 82;
 pub const GRAIN_HEIGHT: i32 = 73;
 pub const FG_BLOCK_SIZE: i32 = 32;
 pub const SCALING_SIZE: i32 = 256;
-
-// ---- src/getbits.h ----
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct GetBits {
-    pub state: u64,
-    pub bits_left: i32,
-    pub error: i32,
-    pub ptr: *const u8,
-    pub ptr_start: *const u8,
-    pub ptr_end: *const u8,
-}
 
 // ---- src/internal.h ----
 
@@ -1086,7 +1062,7 @@ pub struct Dav1dFrameContext {
     pub sb_step: i32,
     pub sr_sb128w: i32,
     pub dq: [[[u16; 2]; 3]; 8],
-    pub qm: [[*const u8; 3]; 19],
+    pub qm: [[Option<&'static [u8]>; 3]; 19],
     pub a: *mut BlockContext,
     pub a_sz: i32,
     pub rf: RefMvsFrame,
@@ -1811,6 +1787,20 @@ pub struct MsacContext {
     pub rng: u32,
     pub cnt: i32,
     pub allow_update_cdf: i32,
+}
+
+pub(crate) use crate::simd::Msac;
+
+#[cfg(test)]
+impl MsacContext {
+    pub(crate) const ZEROED: Self = Self {
+        buf_pos: core::ptr::null(),
+        buf_end: core::ptr::null(),
+        dif: 0,
+        rng: 0,
+        cnt: 0,
+        allow_update_cdf: 0,
+    };
 }
 
 // ---- src/pal.h ----

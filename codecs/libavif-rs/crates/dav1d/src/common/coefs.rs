@@ -26,7 +26,6 @@
  */
 
 // Ported from decode_coefs and its helpers in upstream/dav1d/src/recon_tmpl.c.
-// Pointer validity and bounds follow the original.
 
 //! The transform coefficients of one block, shared by both pixel sizes: the
 //! original instantiates `decode_coefs` per bit depth, but only the width of a
@@ -35,6 +34,8 @@
 //! The original calls an arithmetic decoder function per symbol. Here
 //! [`SymbolReader`] inlines them and keeps the state of the decoder in locals
 //! from the end-of-block position to the last sign.
+
+#![forbid(unsafe_code)]
 
 use crate::common::scan::dav1d_scans;
 use crate::common::symbol_reader::SymbolReader;
@@ -48,13 +49,13 @@ use crate::types::*;
 /// `i32` for 16-bit pixels.
 pub(crate) trait Coef: Copy {
     /// The bit depth of the pixels.
-    unsafe fn bit_depth(f: *const Dav1dFrameContext) -> i32;
+    fn bit_depth(bpc: i32) -> i32;
     fn new(value: i32) -> Self;
     fn get(self) -> i32;
 }
 impl Coef for i16 {
     #[inline(always)]
-    unsafe fn bit_depth(_: *const Dav1dFrameContext) -> i32 {
+    fn bit_depth(_: i32) -> i32 {
         8
     }
     #[inline(always)]
@@ -68,8 +69,8 @@ impl Coef for i16 {
 }
 impl Coef for i32 {
     #[inline(always)]
-    unsafe fn bit_depth(f: *const Dav1dFrameContext) -> i32 {
-        (*f).cur.p.bpc
+    fn bit_depth(bpc: i32) -> i32 {
+        bpc
     }
     #[inline(always)]
     fn new(value: i32) -> Self {
@@ -81,569 +82,132 @@ impl Coef for i32 {
     }
 }
 
+/// Prediction mode information needed to decode a transform block's transform type.
+#[derive(Copy, Clone)]
+pub(crate) enum CoefBlockPred {
+    Inter,
+    Intra {
+        y_mode: u8,
+        y_angle: i8,
+        uv_mode: u8,
+    },
+}
+
+/// Per-block metadata passed to [`decode_coefs`].
+#[derive(Copy, Clone)]
+pub(crate) struct CoefBlockCtx {
+    pub(crate) tx: RectTxfmSize,
+    pub(crate) bs: BlockSize,
+    pub(crate) pred: CoefBlockPred,
+    pub(crate) plane: usize,
+    pub(crate) lossless: bool,
+    pub(crate) qidx: u8,
+    pub(crate) reduced_txtp_set: bool,
+    pub(crate) layout: Dav1dPixelLayout,
+    pub(crate) bpc: i32,
+    pub(crate) dq: [u16; 2],
+    pub(crate) qm: Option<&'static [u8]>,
+}
+
 #[inline]
 fn umin(a: u32, b: u32) -> u32 {
     a.min(b)
 }
+
 #[inline]
-unsafe extern "C" fn get_uv_inter_txtp(uvt_dim: *const TxfmInfo, ytxtp: TxfmType) -> TxfmType {
-    if (*uvt_dim).max as i32 == TX_32X32 as i32 {
-        return (if ytxtp as u32 == IDTX as i32 as u32 {
-            IDTX as i32
-        } else {
-            DCT_DCT as i32
-        }) as TxfmType;
+fn get_uv_inter_txtp(uvt_dim: &TxfmInfo, ytxtp: TxfmType) -> TxfmType {
+    if uvt_dim.max == TX_32X32 as u8 {
+        return if ytxtp == IDTX { IDTX } else { DCT_DCT };
     }
-    if (*uvt_dim).min as i32 == TX_16X16 as i32
-        && 1 << ytxtp as u32
-            & (1 << H_FLIPADST as i32
-                | 1 << V_FLIPADST as i32
-                | 1 << H_ADST as i32
-                | 1 << V_ADST as i32)
+    if uvt_dim.min == TX_16X16 as u8
+        && ((1u32 << ytxtp)
+            & ((1u32 << H_FLIPADST) | (1u32 << V_FLIPADST) | (1u32 << H_ADST) | (1u32 << V_ADST)))
             != 0
     {
         return DCT_DCT;
     }
-    return ytxtp;
+    ytxtp
 }
+
 #[inline]
-unsafe extern "C" fn get_skip_ctx(
-    t_dim: *const TxfmInfo,
+fn any_not_0x40(slice: &[u8], log2_len: u8) -> u32 {
+    let any = match log2_len {
+        0 => slice[0] != 0x40,
+        1 => slice[..2].iter().any(|&v| v != 0x40),
+        2 => slice[..4].iter().any(|&v| v != 0x40),
+        3 => slice[..8].iter().any(|&v| v != 0x40),
+        _ => unreachable!("invalid chroma tx log2 size: {log2_len}"),
+    };
+    u32::from(any)
+}
+
+#[inline]
+fn or_bytes(slice: &[u8], log2_len: u8) -> u32 {
+    let bits = match log2_len {
+        0 => slice[0],
+        1 => slice[..2].iter().fold(0u8, |acc, &v| acc | v),
+        2 => slice[..4].iter().fold(0u8, |acc, &v| acc | v),
+        3 => slice[..8].iter().fold(0u8, |acc, &v| acc | v),
+        4 => slice[..16].iter().fold(0u8, |acc, &v| acc | v),
+        _ => unreachable!("invalid luma tx log2 size: {log2_len}"),
+    };
+    bits as u32
+}
+
+#[inline]
+fn get_skip_ctx(
+    t_dim: &TxfmInfo,
     bs: BlockSize,
-    a: *const u8,
-    l: *const u8,
-    chroma: i32,
+    a: &[u8],
+    l: &[u8],
+    chroma: bool,
     layout: Dav1dPixelLayout,
 ) -> u32 {
-    let b_dim: *const u8 = (dav1d_block_dimensions[bs as usize]).as_ptr();
-    if chroma != 0 {
-        let ss_ver: i32 = (layout as u32 == DAV1D_PIXEL_LAYOUT_I420 as i32 as u32) as i32;
-        let ss_hor: i32 = (layout as u32 != DAV1D_PIXEL_LAYOUT_I444 as i32 as u32) as i32;
-        let not_one_blk: i32 = (*b_dim.offset(2) as i32
-            - (*b_dim.offset(2) != 0 && ss_hor != 0) as i32
-            > (*t_dim).lw as i32
-            || *b_dim.offset(3) as i32 - (*b_dim.offset(3) != 0 && ss_ver != 0) as i32
-                > (*t_dim).lh as i32) as i32;
-        let mut ca: u32 = 0;
-        let mut cl: u32 = 0;
-        let current_block_4: u64;
-        match (*t_dim).lw as i32 {
-            0 => {
-                current_block_4 = 0;
-            }
-            1 => {
-                ca = (*(a as *const u16) as i32 != 0x4040) as i32 as u32;
-                current_block_4 = 1;
-            }
-            2 => {
-                ca = (*(a as *const u32) != 0x40404040 as u32) as i32 as u32;
-                current_block_4 = 1;
-            }
-            3 => {
-                ca = (*(a as *const u64) != 0x4040404040404040 as u64) as i32 as u32;
-                current_block_4 = 1;
-            }
-            _ => {
-                if (0 == 0) as i32 as core::ffi::c_long != 0 {
-                    crate::platform::assertion(
-                        (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(
-                            *b"get_skip_ctx\0",
-                        ))
-                        .as_ptr(),
-                        b"recon_tmpl.c\0" as *const u8 as *const core::ffi::c_char,
-                        85,
-                        b"0\0" as *const u8 as *const core::ffi::c_char,
-                    );
-                } else {
-                };
-                current_block_4 = 0;
-            }
-        }
-        match current_block_4 {
-            0 => {
-                ca = (*a as i32 != 0x40) as i32 as u32;
-            }
-            _ => {}
-        }
-        let current_block_10: u64;
-        match (*t_dim).lh as i32 {
-            0 => {
-                current_block_10 = 2;
-            }
-            1 => {
-                cl = (*(l as *const u16) as i32 != 0x4040) as i32 as u32;
-                current_block_10 = 3;
-            }
-            2 => {
-                cl = (*(l as *const u32) != 0x40404040 as u32) as i32 as u32;
-                current_block_10 = 3;
-            }
-            3 => {
-                cl = (*(l as *const u64) != 0x4040404040404040 as u64) as i32 as u32;
-                current_block_10 = 3;
-            }
-            _ => {
-                if (0 == 0) as i32 as core::ffi::c_long != 0 {
-                    crate::platform::assertion(
-                        (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(
-                            *b"get_skip_ctx\0",
-                        ))
-                        .as_ptr(),
-                        b"recon_tmpl.c\0" as *const u8 as *const core::ffi::c_char,
-                        92,
-                        b"0\0" as *const u8 as *const core::ffi::c_char,
-                    );
-                } else {
-                };
-                current_block_10 = 2;
-            }
-        }
-        match current_block_10 {
-            2 => {
-                cl = (*l as i32 != 0x40) as i32 as u32;
-            }
-            _ => {}
-        }
-        return ((7 + not_one_blk * 3) as u32)
-            .wrapping_add(ca)
-            .wrapping_add(cl);
-    } else if *b_dim.offset(2) as i32 == (*t_dim).lw as i32
-        && *b_dim.offset(3) as i32 == (*t_dim).lh as i32
-    {
-        return 0 as u32;
+    let b_dim = &dav1d_block_dimensions[bs as usize];
+    if chroma {
+        let ss_ver = i32::from(layout == DAV1D_PIXEL_LAYOUT_I420);
+        let ss_hor = i32::from(layout != DAV1D_PIXEL_LAYOUT_I444);
+        let not_one_blk = u32::from(
+            (b_dim[2] as i32 - i32::from(b_dim[2] != 0 && ss_hor != 0) > t_dim.lw as i32)
+                || (b_dim[3] as i32 - i32::from(b_dim[3] != 0 && ss_ver != 0) > t_dim.lh as i32),
+        );
+        let ca = any_not_0x40(a, t_dim.lw);
+        let cl = any_not_0x40(l, t_dim.lh);
+        7 + not_one_blk * 3 + ca + cl
+    } else if b_dim[2] == t_dim.lw && b_dim[3] == t_dim.lh {
+        0
     } else {
-        let mut la: u32 = 0;
-        let mut ll: u32 = 0;
-        let current_block_71: u64;
-        match (*t_dim).lw as i32 {
-            0 => {
-                current_block_71 = 4;
-            }
-            1 => {
-                if TX_8X8 as i32 == TX_64X64 as i32 {
-                    let mut tmp_0: u64 = *(a as *const u64);
-                    tmp_0 |= *(&*a.offset(8) as *const u8 as *const u64);
-                    la = (tmp_0 >> 32) as u32 | tmp_0 as u32;
-                } else {
-                    la = *(a as *const u16) as u32;
-                }
-                if TX_8X8 as i32 == TX_32X32 as i32 {
-                    la |= *(&*a.offset(::core::mem::size_of::<u16>() as isize) as *const u8
-                        as *const u16) as u32;
-                }
-                if TX_8X8 as i32 >= TX_16X16 as i32 {
-                    la |= la >> 16;
-                }
-                if TX_8X8 as i32 >= TX_8X8 as i32 {
-                    la |= la >> 8;
-                }
-                current_block_71 = 5;
-            }
-            2 => {
-                if TX_16X16 as i32 == TX_64X64 as i32 {
-                    let mut tmp_1: u64 = *(a as *const u64);
-                    tmp_1 |= *(&*a.offset(8) as *const u8 as *const u64);
-                    la = (tmp_1 >> 32) as u32 | tmp_1 as u32;
-                } else {
-                    la = *(a as *const u32) as u32;
-                }
-                if TX_16X16 as i32 == TX_32X32 as i32 {
-                    la |= *(&*a.offset(::core::mem::size_of::<u32>() as isize) as *const u8
-                        as *const u32) as u32;
-                }
-                if TX_16X16 as i32 >= TX_16X16 as i32 {
-                    la |= la >> 16;
-                }
-                if TX_16X16 as i32 >= TX_8X8 as i32 {
-                    la |= la >> 8;
-                }
-                current_block_71 = 5;
-            }
-            3 => {
-                if TX_32X32 as i32 == TX_64X64 as i32 {
-                    let mut tmp_2: u64 = *(a as *const u64);
-                    tmp_2 |= *(&*a.offset(8) as *const u8 as *const u64);
-                    la = (tmp_2 >> 32) as u32 | tmp_2 as u32;
-                } else {
-                    la = *(a as *const u32) as u32;
-                }
-                if TX_32X32 as i32 == TX_32X32 as i32 {
-                    la |= *(&*a.offset(::core::mem::size_of::<u32>() as isize) as *const u8
-                        as *const u32) as u32;
-                }
-                if TX_32X32 as i32 >= TX_16X16 as i32 {
-                    la |= la >> 16;
-                }
-                if TX_32X32 as i32 >= TX_8X8 as i32 {
-                    la |= la >> 8;
-                }
-                current_block_71 = 5;
-            }
-            4 => {
-                if TX_64X64 as i32 == TX_64X64 as i32 {
-                    let mut tmp_3: u64 = *(a as *const u64);
-                    tmp_3 |= *(&*a.offset(8) as *const u8 as *const u64);
-                    la = (tmp_3 >> 32) as u32 | tmp_3 as u32;
-                } else {
-                    la = *(a as *const u32) as u32;
-                }
-                if TX_64X64 as i32 == TX_32X32 as i32 {
-                    la |= *(&*a.offset(::core::mem::size_of::<u32>() as isize) as *const u8
-                        as *const u32) as u32;
-                }
-                if TX_64X64 as i32 >= TX_16X16 as i32 {
-                    la |= la >> 16;
-                }
-                if TX_64X64 as i32 >= TX_8X8 as i32 {
-                    la |= la >> 8;
-                }
-                current_block_71 = 5;
-            }
-            _ => {
-                if (0 == 0) as i32 as core::ffi::c_long != 0 {
-                    crate::platform::assertion(
-                        (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(
-                            *b"get_skip_ctx\0",
-                        ))
-                        .as_ptr(),
-                        b"recon_tmpl.c\0" as *const u8 as *const core::ffi::c_char,
-                        119,
-                        b"0\0" as *const u8 as *const core::ffi::c_char,
-                    );
-                } else {
-                };
-                current_block_71 = 4;
-            }
-        }
-        match current_block_71 {
-            4 => {
-                if TX_4X4 as i32 == TX_64X64 as i32 {
-                    let mut tmp: u64 = *(a as *const u64);
-                    tmp |= *(&*a.offset(8) as *const u8 as *const u64);
-                    la = (tmp >> 32) as u32 | tmp as u32;
-                } else {
-                    la = *a as u32;
-                }
-                if TX_4X4 as i32 == TX_32X32 as i32 {
-                    la |= *(&*a.offset(::core::mem::size_of::<u8>() as isize) as *const u8) as u32;
-                }
-                if TX_4X4 as i32 >= TX_16X16 as i32 {
-                    la |= la >> 16;
-                }
-                if TX_4X4 as i32 >= TX_8X8 as i32 {
-                    la |= la >> 8;
-                }
-            }
-            _ => {}
-        }
-        let current_block_128: u64;
-        match (*t_dim).lh as i32 {
-            0 => {
-                current_block_128 = 6;
-            }
-            1 => {
-                if TX_8X8 as i32 == TX_64X64 as i32 {
-                    let mut tmp_5: u64 = *(l as *const u64);
-                    tmp_5 |= *(&*l.offset(8) as *const u8 as *const u64);
-                    ll = (tmp_5 >> 32) as u32 | tmp_5 as u32;
-                } else {
-                    ll = *(l as *const u16) as u32;
-                }
-                if TX_8X8 as i32 == TX_32X32 as i32 {
-                    ll |= *(&*l.offset(::core::mem::size_of::<u16>() as isize) as *const u8
-                        as *const u16) as u32;
-                }
-                if TX_8X8 as i32 >= TX_16X16 as i32 {
-                    ll |= ll >> 16;
-                }
-                if TX_8X8 as i32 >= TX_8X8 as i32 {
-                    ll |= ll >> 8;
-                }
-                current_block_128 = 7;
-            }
-            2 => {
-                if TX_16X16 as i32 == TX_64X64 as i32 {
-                    let mut tmp_6: u64 = *(l as *const u64);
-                    tmp_6 |= *(&*l.offset(8) as *const u8 as *const u64);
-                    ll = (tmp_6 >> 32) as u32 | tmp_6 as u32;
-                } else {
-                    ll = *(l as *const u32) as u32;
-                }
-                if TX_16X16 as i32 == TX_32X32 as i32 {
-                    ll |= *(&*l.offset(::core::mem::size_of::<u32>() as isize) as *const u8
-                        as *const u32) as u32;
-                }
-                if TX_16X16 as i32 >= TX_16X16 as i32 {
-                    ll |= ll >> 16;
-                }
-                if TX_16X16 as i32 >= TX_8X8 as i32 {
-                    ll |= ll >> 8;
-                }
-                current_block_128 = 7;
-            }
-            3 => {
-                if TX_32X32 as i32 == TX_64X64 as i32 {
-                    let mut tmp_7: u64 = *(l as *const u64);
-                    tmp_7 |= *(&*l.offset(8) as *const u8 as *const u64);
-                    ll = (tmp_7 >> 32) as u32 | tmp_7 as u32;
-                } else {
-                    ll = *(l as *const u32) as u32;
-                }
-                if TX_32X32 as i32 == TX_32X32 as i32 {
-                    ll |= *(&*l.offset(::core::mem::size_of::<u32>() as isize) as *const u8
-                        as *const u32) as u32;
-                }
-                if TX_32X32 as i32 >= TX_16X16 as i32 {
-                    ll |= ll >> 16;
-                }
-                if TX_32X32 as i32 >= TX_8X8 as i32 {
-                    ll |= ll >> 8;
-                }
-                current_block_128 = 7;
-            }
-            4 => {
-                if TX_64X64 as i32 == TX_64X64 as i32 {
-                    let mut tmp_8: u64 = *(l as *const u64);
-                    tmp_8 |= *(&*l.offset(8) as *const u8 as *const u64);
-                    ll = (tmp_8 >> 32) as u32 | tmp_8 as u32;
-                } else {
-                    ll = *(l as *const u32) as u32;
-                }
-                if TX_64X64 as i32 == TX_32X32 as i32 {
-                    ll |= *(&*l.offset(::core::mem::size_of::<u32>() as isize) as *const u8
-                        as *const u32) as u32;
-                }
-                if TX_64X64 as i32 >= TX_16X16 as i32 {
-                    ll |= ll >> 16;
-                }
-                if TX_64X64 as i32 >= TX_8X8 as i32 {
-                    ll |= ll >> 8;
-                }
-                current_block_128 = 7;
-            }
-            _ => {
-                if (0 == 0) as i32 as core::ffi::c_long != 0 {
-                    crate::platform::assertion(
-                        (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(
-                            *b"get_skip_ctx\0",
-                        ))
-                        .as_ptr(),
-                        b"recon_tmpl.c\0" as *const u8 as *const core::ffi::c_char,
-                        127,
-                        b"0\0" as *const u8 as *const core::ffi::c_char,
-                    );
-                } else {
-                };
-                current_block_128 = 6;
-            }
-        }
-        match current_block_128 {
-            6 => {
-                if TX_4X4 as i32 == TX_64X64 as i32 {
-                    let mut tmp_4: u64 = *(l as *const u64);
-                    tmp_4 |= *(&*l.offset(8) as *const u8 as *const u64);
-                    ll = (tmp_4 >> 32) as u32 | tmp_4 as u32;
-                } else {
-                    ll = *l as u32;
-                }
-                if TX_4X4 as i32 == TX_32X32 as i32 {
-                    ll |= *(&*l.offset(::core::mem::size_of::<u8>() as isize) as *const u8) as u32;
-                }
-                if TX_4X4 as i32 >= TX_16X16 as i32 {
-                    ll |= ll >> 16;
-                }
-                if TX_4X4 as i32 >= TX_8X8 as i32 {
-                    ll |= ll >> 8;
-                }
-            }
-            _ => {}
-        }
-        return dav1d_skip_ctx[umin(la & 0x3f as u32, 4 as u32) as usize]
-            [umin(ll & 0x3f as u32, 4 as u32) as usize] as u32;
-    };
+        let la = or_bytes(a, t_dim.lw);
+        let ll = or_bytes(l, t_dim.lh);
+        dav1d_skip_ctx[umin(la & 0x3f, 4) as usize][umin(ll & 0x3f, 4) as usize] as u32
+    }
 }
+
 #[inline]
-unsafe extern "C" fn get_dc_sign_ctx(tx: i32, a: *const u8, l: *const u8) -> u32 {
-    let mask: u64 = 0xc0c0c0c0c0c0c0c0 as u64;
-    let mul: u64 = 0x101010101010101 as u64;
-    let mut s: i32 = 0;
-    let current_block_62: u64;
-    match tx {
-        0 => {
-            current_block_62 = 8;
-        }
-        1 => {
-            let mut t_0: u32 = *(a as *const u16) as u32 & mask as u32;
-            t_0 = t_0.wrapping_add(*(l as *const u16) as u32 & mask as u32);
-            t_0 = (t_0 as u32).wrapping_mul(0x4040404 as u32) as u32 as u32;
-            s = (t_0 >> 24) as i32 - 2 - 2;
-            current_block_62 = 9;
-        }
-        2 => {
-            let mut t_1: u32 = (*(a as *const u32) & mask as u32) >> 6;
-            t_1 = t_1.wrapping_add((*(l as *const u32) & mask as u32) >> 6);
-            t_1 = t_1.wrapping_mul(mul as u32);
-            s = (t_1 >> 24) as i32 - 4 - 4;
-            current_block_62 = 9;
-        }
-        3 => {
-            let mut t_2: u64 = (*(a as *const u64) & mask) >> 6;
-            t_2 = t_2.wrapping_add((*(l as *const u64) & mask) >> 6);
-            t_2 = t_2.wrapping_mul(mul);
-            s = (t_2 >> 56) as i32 - 8 - 8;
-            current_block_62 = 9;
-        }
-        4 => {
-            let mut t_3: u64 = (*(&*a.offset(0) as *const u8 as *const u64) & mask) >> 6;
-            t_3 = t_3.wrapping_add((*(&*a.offset(8) as *const u8 as *const u64) & mask) >> 6);
-            t_3 = t_3.wrapping_add((*(&*l.offset(0) as *const u8 as *const u64) & mask) >> 6);
-            t_3 = t_3.wrapping_add((*(&*l.offset(8) as *const u8 as *const u64) & mask) >> 6);
-            t_3 = t_3.wrapping_mul(mul);
-            s = (t_3 >> 56) as i32 - 16 - 16;
-            current_block_62 = 9;
-        }
-        5 => {
-            let mut t_4: u32 = *a as u32 & mask as u32;
-            t_4 = t_4.wrapping_add(*(l as *const u16) as u32 & mask as u32);
-            t_4 = (t_4 as u32).wrapping_mul(0x4040404 as u32) as u32 as u32;
-            s = (t_4 >> 24) as i32 - 1 - 2;
-            current_block_62 = 9;
-        }
-        6 => {
-            let mut t_5: u32 = *(a as *const u16) as u32 & mask as u32;
-            t_5 = t_5.wrapping_add(*l as u32 & mask as u32);
-            t_5 = (t_5 as u32).wrapping_mul(0x4040404 as u32) as u32 as u32;
-            s = (t_5 >> 24) as i32 - 2 - 1;
-            current_block_62 = 9;
-        }
-        7 => {
-            let mut t_6: u32 = *(a as *const u16) as u32 & mask as u32;
-            t_6 = t_6.wrapping_add(*(l as *const u32) & mask as u32);
-            t_6 = (t_6 >> 6 as i32).wrapping_mul(mul as u32);
-            s = (t_6 >> 24) as i32 - 2 - 4;
-            current_block_62 = 9;
-        }
-        8 => {
-            let mut t_7: u32 = *(a as *const u32) & mask as u32;
-            t_7 = t_7.wrapping_add(*(l as *const u16) as u32 & mask as u32);
-            t_7 = (t_7 >> 6 as i32).wrapping_mul(mul as u32);
-            s = (t_7 >> 24) as i32 - 4 - 2;
-            current_block_62 = 9;
-        }
-        9 => {
-            let mut t_8: u64 = (*(a as *const u32) & mask as u32) as u64;
-            t_8 = t_8.wrapping_add(*(l as *const u64) & mask);
-            t_8 = (t_8 >> 6 as i32).wrapping_mul(mul);
-            s = (t_8 >> 56) as i32 - 4 - 8;
-            current_block_62 = 9;
-        }
-        10 => {
-            let mut t_9: u64 = *(a as *const u64) & mask;
-            t_9 = t_9.wrapping_add((*(l as *const u32) & mask as u32) as u64);
-            t_9 = (t_9 >> 6 as i32).wrapping_mul(mul);
-            s = (t_9 >> 56) as i32 - 8 - 4;
-            current_block_62 = 9;
-        }
-        11 => {
-            let mut t_10: u64 = (*(&*a.offset(0) as *const u8 as *const u64) & mask) >> 6;
-            t_10 = t_10.wrapping_add((*(&*l.offset(0) as *const u8 as *const u64) & mask) >> 6);
-            t_10 = t_10.wrapping_add((*(&*l.offset(8) as *const u8 as *const u64) & mask) >> 6);
-            t_10 = t_10.wrapping_mul(mul);
-            s = (t_10 >> 56) as i32 - 8 - 16;
-            current_block_62 = 9;
-        }
-        12 => {
-            let mut t_11: u64 = (*(&*a.offset(0) as *const u8 as *const u64) & mask) >> 6;
-            t_11 = t_11.wrapping_add((*(&*a.offset(8) as *const u8 as *const u64) & mask) >> 6);
-            t_11 = t_11.wrapping_add((*(&*l.offset(0) as *const u8 as *const u64) & mask) >> 6);
-            t_11 = t_11.wrapping_mul(mul);
-            s = (t_11 >> 56) as i32 - 16 - 8;
-            current_block_62 = 9;
-        }
-        13 => {
-            let mut t_12: u32 = *a as u32 & mask as u32;
-            t_12 = t_12.wrapping_add(*(l as *const u32) & mask as u32);
-            t_12 = (t_12 >> 6 as i32).wrapping_mul(mul as u32);
-            s = (t_12 >> 24) as i32 - 1 - 4;
-            current_block_62 = 9;
-        }
-        14 => {
-            let mut t_13: u32 = *(a as *const u32) & mask as u32;
-            t_13 = t_13.wrapping_add(*l as u32 & mask as u32);
-            t_13 = (t_13 >> 6 as i32).wrapping_mul(mul as u32);
-            s = (t_13 >> 24) as i32 - 4 - 1;
-            current_block_62 = 9;
-        }
-        15 => {
-            let mut t_14: u64 = (*(a as *const u16) as u32 & mask as u32) as u64;
-            t_14 = t_14.wrapping_add(*(l as *const u64) & mask);
-            t_14 = (t_14 >> 6 as i32).wrapping_mul(mul);
-            s = (t_14 >> 56) as i32 - 2 - 8;
-            current_block_62 = 9;
-        }
-        16 => {
-            let mut t_15: u64 = *(a as *const u64) & mask;
-            t_15 = t_15.wrapping_add((*(l as *const u16) as u32 & mask as u32) as u64);
-            t_15 = (t_15 >> 6 as i32).wrapping_mul(mul);
-            s = (t_15 >> 56) as i32 - 8 - 2;
-            current_block_62 = 9;
-        }
-        17 => {
-            let mut t_16: u64 = (*(a as *const u32) & mask as u32) as u64;
-            t_16 = t_16.wrapping_add(*(&*l.offset(0) as *const u8 as *const u64) & mask);
-            t_16 = (t_16 >> 6 as i32)
-                .wrapping_add((*(&*l.offset(8) as *const u8 as *const u64) & mask) >> 6);
-            t_16 = t_16.wrapping_mul(mul);
-            s = (t_16 >> 56) as i32 - 4 - 16;
-            current_block_62 = 9;
-        }
-        18 => {
-            let mut t_17: u64 = *(&*a.offset(0) as *const u8 as *const u64) & mask;
-            t_17 = t_17.wrapping_add((*(l as *const u32) & mask as u32) as u64);
-            t_17 = (t_17 >> 6 as i32)
-                .wrapping_add((*(&*a.offset(8) as *const u8 as *const u64) & mask) >> 6);
-            t_17 = t_17.wrapping_mul(mul);
-            s = (t_17 >> 56) as i32 - 16 - 4;
-            current_block_62 = 9;
-        }
-        _ => {
-            if (0 == 0) as i32 as core::ffi::c_long != 0 {
-                crate::platform::assertion(
-                    (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(
-                        *b"get_dc_sign_ctx\0",
-                    ))
-                    .as_ptr(),
-                    b"recon_tmpl.c\0" as *const u8 as *const core::ffi::c_char,
-                    154,
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                );
-            } else {
-            };
-            current_block_62 = 8;
-        }
-    }
-    match current_block_62 {
-        8 => {
-            let mut t: i32 = *a as i32 >> 6;
-            t += *l as i32 >> 6;
-            s = t - 1 - 1;
-        }
-        _ => {}
-    }
-    return ((s != 0) as i32 + (s > 0) as i32) as u32;
+fn sum_dc_signs(slice: &[u8], len: usize) -> i32 {
+    slice[..len].iter().map(|&b| (b >> 6) as i32).sum()
+}
+
+#[inline]
+fn get_dc_sign_ctx(t_dim: &TxfmInfo, a: &[u8], l: &[u8]) -> u32 {
+    let w = t_dim.w as usize;
+    let h = t_dim.h as usize;
+    let s = sum_dc_signs(a, w) + sum_dc_signs(l, h) - (w as i32) - (h as i32);
+    u32::from(s != 0) + u32::from(s > 0)
 }
 
 /// The context of a base token from the already decoded `levels` to the right
 /// and below, and the sum that selects the context of the high token.
 #[inline(always)]
-unsafe fn get_lo_ctx<const CLASS: TxClass>(
-    levels: *const u8,
-    ctx_offsets: *const [u8; 5],
+fn get_lo_ctx<const CLASS: TxClass>(
+    levels: &[u8],
+    at: usize,
+    ctx_offsets: &[[u8; 5]; 5],
     x: u32,
     y: u32,
     stride: usize,
 ) -> (u32, u32) {
-    let level = |dx: usize, dy: usize| *levels.add(dx * stride + dy) as u32;
+    let level = |dx: usize, dy: usize| levels[at + dx * stride + dy] as u32;
     let mut mag = level(0, 1) + level(1, 0);
     let hi_mag;
     let offset;
@@ -651,7 +215,7 @@ unsafe fn get_lo_ctx<const CLASS: TxClass>(
         mag += level(1, 1);
         hi_mag = mag;
         mag += level(0, 2) + level(2, 0);
-        offset = (*ctx_offsets.add(umin(y, 4) as usize))[umin(x, 4) as usize] as u32;
+        offset = ctx_offsets[umin(y, 4) as usize][umin(x, 4) as usize] as u32;
     } else {
         mag += level(0, 2);
         hi_mag = mag;
@@ -674,21 +238,20 @@ fn hi_ctx(mag: u32) -> u32 {
 /// coefficient.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-unsafe fn read_tokens<C: Coef, const CLASS: TxClass>(
-    msac: &mut SymbolReader,
-    cf: *mut C,
-    levels: *mut u8,
+fn read_tokens<C: Coef, const CLASS: TxClass>(
+    msac: &mut SymbolReader<'_, '_>,
+    cf: &mut [C; 1024],
+    levels: &mut [u8; 1088],
     tx: RectTxfmSize,
     (slw, slh): (i32, i32),
     eob: i32,
-    eob_cdf: *mut [u16; 4],
-    lo_cdf: *mut [u16; 4],
-    hi_cdf: *mut [u16; 4],
+    eob_cdf: &mut [[u16; 4]; 4],
+    lo_cdf: &mut [[u16; 4]; 41],
+    hi_cdf: &mut [[u16; 4]; 21],
 ) -> (u32, u32) {
-    let nonsquare_tx = (tx >= RTX_4X8) as u32;
-    let lo_ctx_offsets =
-        dav1d_lo_ctx_offsets[(nonsquare_tx + (tx & nonsquare_tx)) as usize].as_ptr();
-    let scan: *const u16 = dav1d_scans[tx as usize].as_ptr();
+    let nonsquare_tx = u32::from(tx >= RTX_4X8);
+    let lo_ctx_offsets = &dav1d_lo_ctx_offsets[(nonsquare_tx + (tx & nonsquare_tx)) as usize];
+    let scan: &[u16] = dav1d_scans[tx as usize];
     // The number of coefficients in the scan direction: the height, but the
     // width for TX_CLASS_V.
     let sl = if CLASS == TX_CLASS_V { slw } else { slh };
@@ -700,19 +263,19 @@ unsafe fn read_tokens<C: Coef, const CLASS: TxClass>(
     };
     let shift = (sl + 2) as u32;
     let mask = ((4 << sl) - 1) as u32;
-    core::ptr::write_bytes(levels, 0, stride * (lines + 2));
+    levels[..stride * (lines + 2)].fill(0);
 
     // Position in `cf`, column and row, and index in `levels`.
     let position = |i: i32| {
         if CLASS == TX_CLASS_2D {
-            let rc = *scan.add(i as usize) as u32;
+            let rc = scan[i as usize] as u32;
             (rc, rc >> shift, rc & mask, rc as usize)
         } else {
             let (x, y) = (i as u32 & mask, i as u32 >> shift);
             let rc = if CLASS == TX_CLASS_H {
                 i as u32
             } else {
-                x << (slh + 2) | y
+                (x << (slh + 2)) | y
             };
             (rc, x, y, x as usize * stride + y as usize)
         }
@@ -731,50 +294,51 @@ unsafe fn read_tokens<C: Coef, const CLASS: TxClass>(
     };
 
     let tx2dszctx = slw + slh;
-    let ctx = 1 + (eob > 2 << tx2dszctx) as usize + (eob > 4 << tx2dszctx) as usize;
-    let mut tok = msac.symbol3(eob_cdf.add(ctx)) + 1;
+    let ctx = 1 + usize::from(eob > (2 << tx2dszctx)) + usize::from(eob > (4 << tx2dszctx));
+    let mut tok = msac.symbol3(&mut eob_cdf[ctx]) + 1;
     let mut level_tok = tok * 0x41;
     let (mut rc, x, y, at) = position(eob);
     if tok == 3 {
-        tok = msac.hi_tok(hi_cdf.add(hi_base(x, y)));
+        tok = msac.hi_tok(&mut hi_cdf[hi_base(x, y)]);
         level_tok = tok + (3 << 6);
     }
-    *cf.add(rc as usize) = C::new((tok << 11) as i32);
-    *levels.add(at) = level_tok as u8;
+    cf[rc as usize] = C::new((tok << 11) as i32);
+    levels[at] = level_tok as u8;
 
     for i in (1..eob).rev() {
         let (rc_i, x, y, at) = position(i);
         debug_assert!(x < 32 && y < 32);
-        let level = levels.add(at);
-        let (ctx, mag) = get_lo_ctx::<CLASS>(level, lo_ctx_offsets, x, y, stride);
-        let mut tok = msac.symbol4(lo_cdf.add(ctx as usize));
+        let (ctx, mag) = get_lo_ctx::<CLASS>(levels, at, lo_ctx_offsets, x, y, stride);
+        let mut tok = msac.symbol4(&mut lo_cdf[ctx as usize]);
         if tok == 3 {
-            tok = msac.hi_tok(hi_cdf.add(hi_base(x, y) + hi_ctx(mag) as usize));
-            *level = (tok + (3 << 6)) as u8;
-            *cf.add(rc_i as usize) = C::new((tok << 11 | rc) as i32);
+            tok = msac.hi_tok(&mut hi_cdf[hi_base(x, y) + hi_ctx(mag) as usize]);
+            levels[at] = (tok + (3 << 6)) as u8;
+            cf[rc_i as usize] = C::new((tok << 11 | rc) as i32);
             rc = rc_i;
         } else {
             // 0x17ff41: `level` in the low byte, and `tok << 11 | 0x3ff` for a
             // nonzero token after the shift by 9.
             let bits = tok * 0x17ff41;
-            *level = bits as u8;
+            levels[at] = bits as u8;
             let coef = (bits >> 9) & rc.wrapping_sub(0x800);
             if coef != 0 {
                 rc = rc_i;
             }
-            *cf.add(rc_i as usize) = C::new(coef as i32);
+            cf[rc_i as usize] = C::new(coef as i32);
         }
     }
 
     let (ctx, mag) = if CLASS == TX_CLASS_2D {
-        let level = |at: usize| *levels.add(at) as u32;
-        (0, level(1) + level(stride) + level(stride + 1))
+        (
+            0,
+            levels[1] as u32 + levels[stride] as u32 + levels[stride + 1] as u32,
+        )
     } else {
-        get_lo_ctx::<CLASS>(levels, lo_ctx_offsets, 0, 0, stride)
+        get_lo_ctx::<CLASS>(levels, 0, lo_ctx_offsets, 0, 0, stride)
     };
-    let mut dc_tok = msac.symbol4(lo_cdf.add(ctx as usize));
+    let mut dc_tok = msac.symbol4(&mut lo_cdf[ctx as usize]);
     if dc_tok == 3 {
-        dc_tok = msac.hi_tok(hi_cdf.add(hi_ctx(mag) as usize));
+        dc_tok = msac.hi_tok(&mut hi_cdf[hi_ctx(mag) as usize]);
     }
     (rc, dc_tok)
 }
@@ -783,22 +347,22 @@ unsafe fn read_tokens<C: Coef, const CLASS: TxClass>(
 /// from `rc` on, and replaces its elements by the dequantized coefficients.
 /// Returns the sum of the levels.
 #[inline(always)]
-unsafe fn read_signs<C: Coef, const QM: bool>(
-    msac: &mut SymbolReader,
-    cf: *mut C,
+fn read_signs<C: Coef, const QM: bool>(
+    msac: &mut SymbolReader<'_, '_>,
+    cf: &mut [C; 1024],
     mut rc: u32,
     dq: u32,
-    qm: *const u8,
+    qm: &[u8],
     dq_shift: u32,
     cf_max: u32,
 ) -> u32 {
     let mut cul_level = 0u32;
     while rc != 0 {
         let sign = msac.bool_equi();
-        let coef = cf.add(rc as usize);
-        let rc_tok = (*coef).get() as u32;
+        let rc_idx = rc as usize;
+        let rc_tok = cf[rc_idx].get() as u32;
         let dq = if QM {
-            (dq * *qm.add(rc as usize) as u32 + 16) >> 5
+            (dq * qm[rc_idx] as u32 + 16) >> 5
         } else {
             dq
         };
@@ -819,7 +383,7 @@ unsafe fn read_signs<C: Coef, const QM: bool>(
             debug_assert!(value <= cf_max + sign);
         }
         cul_level = cul_level.wrapping_add(tok);
-        *coef = C::new(if sign != 0 {
+        cf[rc_idx] = C::new(if sign != 0 {
             -(value as i32)
         } else {
             value as i32
@@ -832,120 +396,120 @@ unsafe fn read_signs<C: Coef, const QM: bool>(
 /// `decode_coefs`: reads the coefficients of one transform block of `plane`
 /// into `cf` and returns the position of the last one (-1: none).
 #[allow(clippy::too_many_arguments)]
-pub(crate) unsafe fn decode_coefs<C: Coef>(
-    t: *mut Dav1dTaskContext,
-    a: *mut u8,
-    l: *mut u8,
-    tx: RectTxfmSize,
-    bs: BlockSize,
-    b: *const Av1Block,
-    intra: i32,
-    plane: i32,
-    cf: *mut C,
-    txtp: *mut TxfmType,
-    res_ctx: *mut u8,
+pub(crate) fn decode_coefs<C: Coef>(
+    msac: &mut Msac<'_>,
+    cdf: &mut CdfContext,
+    a: &[u8],
+    l: &[u8],
+    levels: &mut [u8; 1088],
+    cf: &mut [C; 1024],
+    ctx: CoefBlockCtx,
+    txtp: &mut TxfmType,
+    res_ctx: &mut u8,
 ) -> i32 {
-    let ts: *mut Dav1dTileState = (*t).ts;
-    let msac: *mut MsacContext = &raw mut (*ts).msac;
-    let chroma = (plane != 0) as usize;
-    let f: *const Dav1dFrameContext = (*t).f;
-    let seg_id = (*b).seg_id as usize;
-    let lossless = (*(*f).frame_hdr).segmentation.lossless[seg_id] as i32;
-    let t_dim: *const TxfmInfo = &raw const dav1d_txfm_dimensions[tx as usize];
-    let tx_ctx = (*t_dim).ctx as usize;
+    let chroma = usize::from(ctx.plane != 0);
+    let t_dim = &dav1d_txfm_dimensions[ctx.tx as usize];
+    let tx_ctx = t_dim.ctx as usize;
 
-    let sctx = get_skip_ctx(t_dim, bs, a, l, chroma as i32, (*f).cur.p.layout) as usize;
-    let all_skip = crate::simd::msac::dav1d_msac_decode_bool_adapt(
-        msac,
-        (&raw mut (*ts).cdf.coef.skip[tx_ctx][sctx]).cast(),
-    );
+    let sctx = get_skip_ctx(t_dim, ctx.bs, a, l, chroma != 0, ctx.layout) as usize;
+    let all_skip =
+        crate::simd::msac::dav1d_msac_decode_bool_adapt(msac, &mut cdf.coef.skip[tx_ctx][sctx]);
     if all_skip != 0 {
         *res_ctx = 0x40;
-        *txtp = (lossless * WHT_WHT as i32) as TxfmType;
+        *txtp = if ctx.lossless { WHT_WHT } else { DCT_DCT };
         return -1;
     }
-    if lossless != 0 {
-        debug_assert!((*t_dim).max as i32 == TX_4X4 as i32);
+    let intra = matches!(ctx.pred, CoefBlockPred::Intra { .. });
+    if ctx.lossless {
+        debug_assert!(t_dim.max == TX_4X4 as u8);
         *txtp = WHT_WHT;
-    } else if (*t_dim).max as i32 + intra >= TX_64X64 as i32 {
+    } else if (t_dim.max as i32) + i32::from(intra) >= TX_64X64 as i32 {
         *txtp = DCT_DCT;
     } else if chroma != 0 {
-        *txtp = if intra != 0 {
-            dav1d_txtp_from_uvmode[(*b).c2rust_unnamed.c2rust_unnamed.uv_mode as usize] as TxfmType
-        } else {
-            get_uv_inter_txtp(t_dim, *txtp)
+        *txtp = match ctx.pred {
+            CoefBlockPred::Intra { uv_mode, .. } => {
+                dav1d_txtp_from_uvmode[uv_mode as usize] as TxfmType
+            }
+            CoefBlockPred::Inter => get_uv_inter_txtp(t_dim, *txtp),
         };
-    } else if (*(*f).frame_hdr).segmentation.qidx[seg_id] == 0 {
+    } else if ctx.qidx == 0 {
         *txtp = DCT_DCT;
     } else {
-        let min = (*t_dim).min as usize;
-        let reduced = (*(*f).frame_hdr).reduced_txtp_set != 0;
-        let cdf = &raw mut (*ts).cdf.m;
-        if intra != 0 {
-            let y_mode = (*b).c2rust_unnamed.c2rust_unnamed.y_mode;
-            let y_mode_nofilt = if y_mode as i32 == FILTER_PRED as i32 {
-                dav1d_filter_mode_to_y_mode[(*b).c2rust_unnamed.c2rust_unnamed.y_angle as usize]
-            } else {
-                y_mode
-            } as usize;
-            let idx = if reduced || min == TX_16X16 as usize {
-                crate::simd::msac::dav1d_msac_decode_symbol_adapt8(
-                    msac,
-                    (&raw mut (*cdf).txtp_intra2[min][y_mode_nofilt]).cast(),
-                    4,
-                )
-            } else {
-                5 + crate::simd::msac::dav1d_msac_decode_symbol_adapt8(
-                    msac,
-                    (&raw mut (*cdf).txtp_intra1[min][y_mode_nofilt]).cast(),
-                    6,
-                )
-            };
-            *txtp = dav1d_tx_types_per_set[idx as usize] as TxfmType;
-        } else if reduced || (*t_dim).max as i32 == TX_32X32 as i32 {
-            let idx = crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                msac,
-                (&raw mut (*cdf).txtp_inter3[min]).cast(),
-            );
-            *txtp = (idx.wrapping_sub(1) & IDTX as u32) as TxfmType;
-        } else {
-            let idx = if min == TX_16X16 as usize {
-                12 + crate::simd::msac::dav1d_msac_decode_symbol_adapt16(
-                    msac,
-                    (&raw mut (*cdf).txtp_inter2).cast(),
-                    11,
-                )
-            } else {
-                24 + crate::simd::msac::dav1d_msac_decode_symbol_adapt16(
-                    msac,
-                    (&raw mut (*cdf).txtp_inter1[min]).cast(),
-                    15,
-                )
-            };
-            *txtp = dav1d_tx_types_per_set[idx as usize] as TxfmType;
+        let min = t_dim.min as usize;
+        let m_cdf = &mut cdf.m;
+        match ctx.pred {
+            CoefBlockPred::Intra {
+                y_mode, y_angle, ..
+            } => {
+                let y_mode_nofilt = if y_mode == FILTER_PRED as u8 {
+                    dav1d_filter_mode_to_y_mode[y_angle as usize]
+                } else {
+                    y_mode
+                } as usize;
+                let idx = if ctx.reduced_txtp_set || min == TX_16X16 as usize {
+                    crate::simd::msac::dav1d_msac_decode_symbol_adapt8(
+                        msac,
+                        &mut m_cdf.txtp_intra2[min][y_mode_nofilt],
+                        4,
+                    )
+                } else {
+                    5 + crate::simd::msac::dav1d_msac_decode_symbol_adapt8(
+                        msac,
+                        &mut m_cdf.txtp_intra1[min][y_mode_nofilt],
+                        6,
+                    )
+                };
+                *txtp = dav1d_tx_types_per_set[idx as usize] as TxfmType;
+            }
+            CoefBlockPred::Inter => {
+                if ctx.reduced_txtp_set || t_dim.max == TX_32X32 as u8 {
+                    let idx = crate::simd::msac::dav1d_msac_decode_bool_adapt(
+                        msac,
+                        &mut m_cdf.txtp_inter3[min],
+                    );
+                    *txtp = idx.wrapping_sub(1) & IDTX;
+                } else {
+                    let idx = if min == TX_16X16 as usize {
+                        12 + crate::simd::msac::dav1d_msac_decode_symbol_adapt16(
+                            msac,
+                            &mut m_cdf.txtp_inter2,
+                            11,
+                        )
+                    } else {
+                        24 + crate::simd::msac::dav1d_msac_decode_symbol_adapt16(
+                            msac,
+                            &mut m_cdf.txtp_inter1[min],
+                            15,
+                        )
+                    };
+                    *txtp = dav1d_tx_types_per_set[idx as usize] as TxfmType;
+                }
+            }
         }
     }
 
     // The end-of-block position.
-    let slw = ((*t_dim).lw as i32).min(TX_32X32 as i32);
-    let slh = ((*t_dim).lh as i32).min(TX_32X32 as i32);
+    let slw = (t_dim.lw as i32).min(TX_32X32 as i32);
+    let slh = (t_dim.lh as i32).min(TX_32X32 as i32);
     let tx2dszctx = slw + slh;
     let tx_class = dav1d_tx_type_class[*txtp as usize] as TxClass;
-    let is_1d = (tx_class != TX_CLASS_2D) as usize;
-    let coef_cdf = &raw mut (*ts).cdf.coef;
+    let is_1d = usize::from(tx_class != TX_CLASS_2D);
+    let coef_cdf = &mut cdf.coef;
     let n_symbols = 4 + tx2dszctx as usize;
-    let eob_bin_cdf: *mut u16 = match tx2dszctx {
-        0 => (&raw mut (*coef_cdf).eob_bin_16[chroma][is_1d]).cast(),
-        1 => (&raw mut (*coef_cdf).eob_bin_32[chroma][is_1d]).cast(),
-        2 => (&raw mut (*coef_cdf).eob_bin_64[chroma][is_1d]).cast(),
-        3 => (&raw mut (*coef_cdf).eob_bin_128[chroma][is_1d]).cast(),
-        4 => (&raw mut (*coef_cdf).eob_bin_256[chroma][is_1d]).cast(),
-        5 => (&raw mut (*coef_cdf).eob_bin_512[chroma]).cast(),
-        _ => (&raw mut (*coef_cdf).eob_bin_1024[chroma]).cast(),
-    };
     let mut eob = if tx2dszctx < 4 {
+        let eob_bin_cdf = match tx2dszctx {
+            0 => &mut coef_cdf.eob_bin_16[chroma][is_1d],
+            1 => &mut coef_cdf.eob_bin_32[chroma][is_1d],
+            2 => &mut coef_cdf.eob_bin_64[chroma][is_1d],
+            _ => &mut coef_cdf.eob_bin_128[chroma][is_1d],
+        };
         crate::simd::msac::dav1d_msac_decode_symbol_adapt8(msac, eob_bin_cdf, n_symbols)
     } else {
+        let eob_bin_cdf = match tx2dszctx {
+            4 => &mut coef_cdf.eob_bin_256[chroma][is_1d],
+            5 => &mut coef_cdf.eob_bin_512[chroma],
+            _ => &mut coef_cdf.eob_bin_1024[chroma],
+        };
         crate::simd::msac::dav1d_msac_decode_symbol_adapt16(msac, eob_bin_cdf, n_symbols)
     } as i32;
 
@@ -954,55 +518,49 @@ pub(crate) unsafe fn decode_coefs<C: Coef>(
     let mut msac = SymbolReader::new(msac);
     if eob > 1 {
         let eob_bin = (eob - 2) as u32;
-        let eob_hi_bit = msac
-            .bool_adapt((&raw mut (*coef_cdf).eob_hi_bit[tx_ctx][chroma][eob_bin as usize]).cast());
+        let eob_hi_bit =
+            msac.bool_adapt(&mut coef_cdf.eob_hi_bit[tx_ctx][chroma][eob_bin as usize]);
         eob = (((eob_hi_bit | 2) << eob_bin) | msac.bools(eob_bin)) as i32;
     }
     debug_assert!(eob >= 0);
 
-    let eob_cdf: *mut [u16; 4] = (&raw mut (*coef_cdf).eob_base_tok[tx_ctx][chroma]).cast();
-    let hi_cdf: *mut [u16; 4] = (&raw mut (*coef_cdf).br_tok[tx_ctx.min(3)][chroma]).cast();
+    let eob_cdf = &mut coef_cdf.eob_base_tok[tx_ctx][chroma];
+    let hi_cdf = &mut coef_cdf.br_tok[tx_ctx.min(3)][chroma];
     let (rc, mut dc_tok);
     if eob != 0 {
-        let lo_cdf: *mut [u16; 4] = (&raw mut (*coef_cdf).base_tok[tx_ctx][chroma]).cast();
-        let levels: *mut u8 = (&raw mut (*t).scratch.c2rust_unnamed_0.c2rust_unnamed.levels).cast();
+        let lo_cdf = &mut coef_cdf.base_tok[tx_ctx][chroma];
         let sl = (slw, slh);
         (rc, dc_tok) = match tx_class {
             TX_CLASS_2D => read_tokens::<C, TX_CLASS_2D>(
-                &mut msac, cf, levels, tx, sl, eob, eob_cdf, lo_cdf, hi_cdf,
+                &mut msac, cf, levels, ctx.tx, sl, eob, eob_cdf, lo_cdf, hi_cdf,
             ),
             TX_CLASS_H => read_tokens::<C, TX_CLASS_H>(
-                &mut msac, cf, levels, tx, sl, eob, eob_cdf, lo_cdf, hi_cdf,
+                &mut msac, cf, levels, ctx.tx, sl, eob, eob_cdf, lo_cdf, hi_cdf,
             ),
             _ => read_tokens::<C, TX_CLASS_V>(
-                &mut msac, cf, levels, tx, sl, eob, eob_cdf, lo_cdf, hi_cdf,
+                &mut msac, cf, levels, ctx.tx, sl, eob, eob_cdf, lo_cdf, hi_cdf,
             ),
         };
     } else {
-        dc_tok = 1 + msac.symbol3(eob_cdf);
+        dc_tok = 1 + msac.symbol3(&mut eob_cdf[0]);
         if dc_tok == 3 {
-            dc_tok = msac.hi_tok(hi_cdf);
+            dc_tok = msac.hi_tok(&mut hi_cdf[0]);
         }
         rc = 0;
     }
 
-    let dq_tbl: *const u16 = (&raw const (*(*ts).dq.add(seg_id))[plane as usize]).cast();
-    let qm_tbl: *const u8 = if *txtp < IDTX {
-        (*f).qm[tx as usize][plane as usize]
-    } else {
-        core::ptr::null()
-    };
+    let qm_tbl = if *txtp < IDTX { ctx.qm } else { None };
     let dq_shift = (tx_ctx as u32).saturating_sub(2);
-    let cf_max = !(!127u32 << C::bit_depth(f));
+    let cf_max = !(!127u32 << C::bit_depth(ctx.bpc));
     let mut cul_level = 0u32;
     let mut dc_sign_level = 1u32 << 6;
     if dc_tok != 0 {
-        let dc_sign_ctx = get_dc_sign_ctx(tx as i32, a, l) as usize;
-        let dc_sign = msac.bool_adapt((&raw mut (*coef_cdf).dc_sign[chroma][dc_sign_ctx]).cast());
+        let dc_sign_ctx = get_dc_sign_ctx(t_dim, a, l) as usize;
+        let dc_sign = msac.bool_adapt(&mut coef_cdf.dc_sign[chroma][dc_sign_ctx]);
         dc_sign_level = dc_sign.wrapping_sub(1) & (2 << 6);
-        let mut dc_dq = *dq_tbl as u32;
-        if !qm_tbl.is_null() {
-            dc_dq = (dc_dq * *qm_tbl as u32 + 16) >> 5;
+        let mut dc_dq = ctx.dq[0] as u32;
+        if let Some(qm) = qm_tbl {
+            dc_dq = (dc_dq * qm[0] as u32 + 16) >> 5;
         }
         if dc_tok == 15 {
             dc_tok = msac.golomb().wrapping_add(15) & 0xfffff;
@@ -1013,17 +571,16 @@ pub(crate) unsafe fn decode_coefs<C: Coef>(
         }
         cul_level = dc_tok;
         dc_dq = umin(dc_dq >> dq_shift, cf_max + dc_sign);
-        *cf = C::new(if dc_sign != 0 {
+        cf[0] = C::new(if dc_sign != 0 {
             -(dc_dq as i32)
         } else {
             dc_dq as i32
         });
     }
-    let ac_dq = *dq_tbl.add(1) as u32;
-    cul_level = cul_level.wrapping_add(if qm_tbl.is_null() {
-        read_signs::<C, false>(&mut msac, cf, rc, ac_dq, qm_tbl, dq_shift, cf_max)
-    } else {
-        read_signs::<C, true>(&mut msac, cf, rc, ac_dq, qm_tbl, dq_shift, cf_max)
+    let ac_dq = ctx.dq[1] as u32;
+    cul_level = cul_level.wrapping_add(match qm_tbl {
+        None => read_signs::<C, false>(&mut msac, cf, rc, ac_dq, &[], dq_shift, cf_max),
+        Some(qm) => read_signs::<C, true>(&mut msac, cf, rc, ac_dq, qm, dq_shift, cf_max),
     });
     msac.finish();
     *res_ctx = (umin(cul_level, 63) | dc_sign_level) as u8;
@@ -1050,15 +607,43 @@ mod tests {
                 rest -= level;
             }
             for (x, y) in [(0, 0), (1, 0), (0, 3), (3, 5), (31, 31)] {
-                // SAFETY: the array covers all neighbors of its first entry.
-                let (ctx, mag) = unsafe {
-                    get_lo_ctx::<TX_CLASS_2D>(levels.as_ptr(), offsets.as_ptr(), x, y, 16)
-                };
+                let (ctx, mag) = get_lo_ctx::<TX_CLASS_2D>(&levels, 0, offsets, x, y, 16);
                 let offset = offsets[y.min(4) as usize][x.min(4) as usize] as u32;
                 assert_eq!(ctx, offset + if sum > 512 { 4 } else { (sum + 64) >> 7 });
                 assert_eq!(mag, sum.min(3 * MAX));
                 let low = mag & 63;
                 assert_eq!(hi_ctx(mag), if low > 12 { 6 } else { (low + 1) >> 1 });
+            }
+        }
+    }
+
+    #[test]
+    fn dc_sign_ctx_matches_direct_sum_for_all_tx_sizes() {
+        let mut seed = 0x55aa_1234u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((seed >> 24) % 3) << 6
+        };
+        for tx in 0..N_RECT_TX_SIZES as usize {
+            let t_dim = &dav1d_txfm_dimensions[tx];
+            for _ in 0..16 {
+                let a: [u8; 16] = core::array::from_fn(|_| next() as u8);
+                let l: [u8; 16] = core::array::from_fn(|_| next() as u8);
+                let mut expected_sum = 0i32;
+                for &v in &a[..t_dim.w as usize] {
+                    expected_sum += (v >> 6) as i32 - 1;
+                }
+                for &v in &l[..t_dim.h as usize] {
+                    expected_sum += (v >> 6) as i32 - 1;
+                }
+                let expected = if expected_sum == 0 {
+                    0
+                } else if expected_sum < 0 {
+                    1
+                } else {
+                    2
+                };
+                assert_eq!(get_dc_sign_ctx(t_dim, &a, &l), expected, "tx={tx}");
             }
         }
     }

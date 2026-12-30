@@ -25,230 +25,351 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Ported from upstream/dav1d/src/getbits.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+// Ported from upstream/dav1d/src/getbits.c and src/getbits.h.
 
-use crate::types::*;
+#![forbid(unsafe_code)]
+
+/// Slice-backed AV1 OBU bitstream reader.
+#[derive(Copy, Clone)]
+pub(crate) struct GetBits<'a> {
+    data: &'a [u8],
+    pos: usize,
+    state: u64,
+    bits_left: i32,
+    error: bool,
+}
 
 #[inline]
-unsafe extern "C" fn clz(mask: u32) -> i32 {
-    return mask.leading_zeros() as i32;
+fn ulog2(v: u32) -> i32 {
+    31 ^ (v.leading_zeros() as i32)
 }
+
 #[inline]
-unsafe extern "C" fn ulog2(v: u32) -> i32 {
-    return 31 ^ clz(v);
-}
-#[inline]
-unsafe extern "C" fn inv_recenter(r: u32, v: u32) -> u32 {
-    if v > r << 1 {
-        return v;
-    } else if v & 1 as u32 == 0 as u32 {
-        return (v >> 1 as i32).wrapping_add(r);
-    } else {
-        return r.wrapping_sub(v.wrapping_add(1 as u32) >> 1);
-    };
-}
-pub unsafe extern "C" fn dav1d_init_get_bits(c: *mut GetBits, data: *const u8, sz: usize) {
-    if (sz == 0) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"dav1d_init_get_bits\0",
-            ))
-            .as_ptr(),
-            b"getbits.c\0" as *const u8 as *const core::ffi::c_char,
-            39,
-            b"sz\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    (*c).ptr_start = data;
-    (*c).ptr = (*c).ptr_start;
-    (*c).ptr_end = &*((*c).ptr_start).offset(sz as isize) as *const u8;
-    (*c).state = 0 as u64;
-    (*c).bits_left = 0;
-    (*c).error = 0;
-}
-pub unsafe extern "C" fn dav1d_get_bit(c: *mut GetBits) -> u32 {
-    if (*c).bits_left == 0 {
-        if (*c).ptr >= (*c).ptr_end {
-            (*c).error = 1;
-        } else {
-            let fresh0 = (*c).ptr;
-            (*c).ptr = ((*c).ptr).offset(1);
-            let state: u32 = *fresh0 as u32;
-            (*c).bits_left = 7;
-            (*c).state = (state as u64) << 57;
-            return state >> 7;
-        }
-    }
-    let state_0: u64 = (*c).state;
-    (*c).bits_left -= 1;
-    (*c).state = state_0 << 1;
-    return (state_0 >> 63) as u32;
-}
-#[inline]
-unsafe extern "C" fn refill(c: *mut GetBits, n: i32) {
-    if !((*c).bits_left >= 0 && (*c).bits_left < 32) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 7], [core::ffi::c_char; 7]>(*b"refill\0")).as_ptr(),
-            b"getbits.c\0" as *const u8 as *const core::ffi::c_char,
-            66,
-            b"c->bits_left >= 0 && c->bits_left < 32\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    let mut state: u32 = 0 as u32;
-    loop {
-        if (*c).ptr >= (*c).ptr_end {
-            (*c).error = 1;
-            if state != 0 {
-                break;
-            }
-            return;
-        } else {
-            let fresh1 = (*c).ptr;
-            (*c).ptr = ((*c).ptr).offset(1);
-            state = state << 8 | *fresh1 as u32;
-            (*c).bits_left += 8;
-            if !(n > (*c).bits_left) {
-                break;
-            }
-        }
-    }
-    (*c).state |= (state as u64) << 64 - (*c).bits_left;
-}
-pub unsafe extern "C" fn dav1d_get_bits(c: *mut GetBits, n: i32) -> u32 {
-    if !(n > 0 && n <= 32) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"dav1d_get_bits\0"))
-                .as_ptr(),
-            b"getbits.c\0" as *const u8 as *const core::ffi::c_char,
-            92,
-            b"n > 0 && n <= 32\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    if n as u32 > (*c).bits_left as u32 {
-        refill(c, n);
-    }
-    let state: u64 = (*c).state;
-    (*c).bits_left -= n;
-    (*c).state = state << n;
-    return (state >> 64 - n) as u32;
-}
-pub unsafe extern "C" fn dav1d_get_sbits(c: *mut GetBits, n: i32) -> i32 {
-    if !(n > 0 && n <= 32) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"dav1d_get_sbits\0"))
-                .as_ptr(),
-            b"getbits.c\0" as *const u8 as *const core::ffi::c_char,
-            93,
-            b"n > 0 && n <= 32\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    if n as u32 > (*c).bits_left as u32 {
-        refill(c, n);
-    }
-    let state: u64 = (*c).state;
-    (*c).bits_left -= n;
-    (*c).state = state << n;
-    return (state as i64 >> 64 - n) as i32;
-}
-pub unsafe extern "C" fn dav1d_get_uleb128(c: *mut GetBits) -> u32 {
-    let mut val: u64 = 0 as u64;
-    let mut i: u32 = 0 as u32;
-    let mut more: u32 = 0;
-    loop {
-        let v: i32 = dav1d_get_bits(c, 8) as i32;
-        more = (v & 0x80) as u32;
-        val |= ((v & 0x7f) as u64) << i;
-        i = i.wrapping_add(7 as u32);
-        if !(more != 0 && i < 56 as u32) {
-            break;
-        }
-    }
-    if val > u32::MAX as u64 || more != 0 {
-        (*c).error = 1;
-        return 0 as u32;
-    }
-    return val as u32;
-}
-pub unsafe extern "C" fn dav1d_get_uniform(c: *mut GetBits, max: u32) -> u32 {
-    if !(max > 1 as u32) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"dav1d_get_uniform\0"))
-                .as_ptr(),
-            b"getbits.c\0" as *const u8 as *const core::ffi::c_char,
-            117,
-            b"max > 1\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    let l: i32 = ulog2(max) as i32 + 1;
-    if !(l > 1) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"dav1d_get_uniform\0"))
-                .as_ptr(),
-            b"getbits.c\0" as *const u8 as *const core::ffi::c_char,
-            119,
-            b"l > 1\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    let m: u32 = ((1 as u32) << l).wrapping_sub(max);
-    let v: u32 = dav1d_get_bits(c, l - 1) as u32;
-    return if v < m {
+fn inv_recenter(r: u32, v: u32) -> u32 {
+    if v > (r << 1) {
         v
+    } else if v & 1 == 0 {
+        (v >> 1).wrapping_add(r)
     } else {
-        (v << 1 as i32)
-            .wrapping_sub(m)
-            .wrapping_add(dav1d_get_bit(c))
-    };
-}
-pub unsafe extern "C" fn dav1d_get_vlc(c: *mut GetBits) -> u32 {
-    if dav1d_get_bit(c) != 0 {
-        return 0 as u32;
+        r.wrapping_sub(v.wrapping_add(1) >> 1)
     }
-    let mut n_bits: i32 = 0;
-    loop {
-        n_bits += 1;
-        if n_bits == 32 {
-            return u32::MAX;
-        }
-        if !(dav1d_get_bit(c) == 0) {
-            break;
+}
+
+impl<'a> GetBits<'a> {
+    /// Initializes a reader over `data`. Matches upstream's non-empty contract.
+    #[inline]
+    pub(crate) fn new(data: &'a [u8]) -> Self {
+        debug_assert!(!data.is_empty());
+        Self {
+            data,
+            pos: 0,
+            state: 0,
+            bits_left: 0,
+            error: false,
         }
     }
-    return ((1 as u32) << n_bits)
-        .wrapping_sub(1 as u32)
-        .wrapping_add(dav1d_get_bits(c, n_bits));
-}
-unsafe extern "C" fn get_bits_subexp_u(c: *mut GetBits, ref_0: u32, n: u32) -> u32 {
-    let mut v: u32 = 0 as u32;
-    let mut i: i32 = 0;
-    loop {
-        let b: i32 = if i != 0 { 3 + i - 1 } else { 3 };
-        if n < v.wrapping_add((3 * (1 << b)) as u32) {
-            v = v.wrapping_add(dav1d_get_uniform(
-                c,
-                n.wrapping_sub(v).wrapping_add(1 as u32),
-            ));
-            break;
-        } else if dav1d_get_bit(c) == 0 {
-            v = v.wrapping_add(dav1d_get_bits(c, b));
-            break;
+
+    #[inline]
+    pub(crate) fn has_error(&self) -> bool {
+        self.error
+    }
+
+    #[inline]
+    pub(crate) fn state(&self) -> u64 {
+        self.state
+    }
+
+    #[inline]
+    pub(crate) fn bits_left(&self) -> i32 {
+        self.bits_left
+    }
+
+    #[inline]
+    pub(crate) fn pos(&self) -> usize {
+        self.pos
+    }
+
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.data.len()
+    }
+
+    #[inline]
+    pub(crate) fn remaining(&self) -> &'a [u8] {
+        &self.data[self.pos..]
+    }
+
+    /// Limits the unread tail to `len` bytes if enough bytes remain.
+    #[inline]
+    pub(crate) fn truncate_remaining(&mut self, len: usize) -> bool {
+        let Some(end) = self.pos.checked_add(len) else {
+            return false;
+        };
+        if end > self.data.len() {
+            return false;
+        }
+        self.data = &self.data[..end];
+        true
+    }
+
+    /// Advances the byte cursor to `pos` (used between concatenated OBUs).
+    #[inline]
+    pub(crate) fn seek(&mut self, pos: usize) {
+        debug_assert!(pos <= self.data.len());
+        self.pos = pos;
+    }
+
+    #[inline]
+    pub(crate) fn bytealign(&mut self) {
+        debug_assert!(self.bits_left <= 7);
+        self.bits_left = 0;
+        self.state = 0;
+    }
+
+    #[inline]
+    fn refill(&mut self, n: i32) {
+        debug_assert!(self.bits_left >= 0 && self.bits_left < 32);
+        let mut state: u32 = 0;
+        loop {
+            if self.pos >= self.data.len() {
+                self.error = true;
+                if state != 0 {
+                    break;
+                }
+                return;
+            }
+            let byte = self.data[self.pos];
+            self.pos += 1;
+            state = (state << 8) | (byte as u32);
+            self.bits_left += 8;
+            if n <= self.bits_left {
+                break;
+            }
+        }
+        self.state |= (state as u64) << (64 - self.bits_left);
+    }
+
+    pub(crate) fn get_bit(&mut self) -> u32 {
+        if self.bits_left == 0 {
+            if self.pos >= self.data.len() {
+                self.error = true;
+            } else {
+                let state = self.data[self.pos] as u32;
+                self.pos += 1;
+                self.bits_left = 7;
+                self.state = (state as u64) << 57;
+                return state >> 7;
+            }
+        }
+        let state = self.state;
+        self.bits_left = self.bits_left.wrapping_sub(1);
+        self.state = state << 1;
+        (state >> 63) as u32
+    }
+
+    pub(crate) fn get_bits(&mut self, n: i32) -> u32 {
+        debug_assert!(n > 0 && n <= 32);
+        // Unsigned comparison intentionally skips `refill` once `bits_left` has
+        // gone negative after hitting EOF, matching upstream's `refill` contract.
+        if (n as u32) > (self.bits_left as u32) {
+            self.refill(n);
+        }
+        let state = self.state;
+        self.bits_left = self.bits_left.wrapping_sub(n);
+        self.state = state << n;
+        (state >> (64 - n)) as u32
+    }
+
+    pub(crate) fn get_sbits(&mut self, n: i32) -> i32 {
+        debug_assert!(n > 0 && n <= 32);
+        if (n as u32) > (self.bits_left as u32) {
+            self.refill(n);
+        }
+        let state = self.state;
+        self.bits_left = self.bits_left.wrapping_sub(n);
+        self.state = state << n;
+        ((state as i64) >> (64 - n)) as i32
+    }
+
+    pub(crate) fn get_uleb128(&mut self) -> u32 {
+        let mut val: u64 = 0;
+        let mut i: u32 = 0;
+        let mut more: u32;
+        loop {
+            let v = self.get_bits(8);
+            more = v & 0x80;
+            val |= ((v & 0x7f) as u64) << i;
+            i = i.wrapping_add(7);
+            if !(more != 0 && i < 56) {
+                break;
+            }
+        }
+        if val > u32::MAX as u64 || more != 0 {
+            self.error = true;
+            return 0;
+        }
+        val as u32
+    }
+
+    pub(crate) fn get_uniform(&mut self, max: u32) -> u32 {
+        debug_assert!(max > 1);
+        let l = ulog2(max) + 1;
+        debug_assert!(l > 1);
+        let m = ((1u64 << l) - (max as u64)) as u32;
+        let v = self.get_bits(l - 1);
+        if v < m {
+            v
         } else {
-            v = v.wrapping_add((1 << b) as u32);
-            i += 1;
+            (v << 1).wrapping_sub(m).wrapping_add(self.get_bit())
         }
     }
-    return if ref_0.wrapping_mul(2 as u32) <= n {
-        inv_recenter(ref_0, v)
-    } else {
-        n.wrapping_sub(inv_recenter(n.wrapping_sub(ref_0), v))
-    };
+
+    pub(crate) fn get_vlc(&mut self) -> u32 {
+        if self.get_bit() != 0 {
+            return 0;
+        }
+        let mut n_bits: i32 = 0;
+        loop {
+            n_bits += 1;
+            if n_bits == 32 {
+                return u32::MAX;
+            }
+            if self.get_bit() != 0 {
+                break;
+            }
+        }
+        ((1u32 << n_bits) - 1).wrapping_add(self.get_bits(n_bits))
+    }
+
+    fn get_bits_subexp_u(&mut self, ref_0: u32, n: u32) -> u32 {
+        let mut v: u32 = 0;
+        let mut i: i32 = 0;
+        loop {
+            let b = if i != 0 { 3 + i - 1 } else { 3 };
+            if n < v.wrapping_add(3u32.wrapping_mul(1u32 << b)) {
+                v = v.wrapping_add(self.get_uniform(n.wrapping_sub(v).wrapping_add(1)));
+                break;
+            } else if self.get_bit() == 0 {
+                v = v.wrapping_add(self.get_bits(b));
+                break;
+            } else {
+                v = v.wrapping_add(1u32 << b);
+                i += 1;
+            }
+        }
+        if ref_0.wrapping_mul(2) <= n {
+            inv_recenter(ref_0, v)
+        } else {
+            n.wrapping_sub(inv_recenter(n.wrapping_sub(ref_0), v))
+        }
+    }
+
+    pub(crate) fn get_bits_subexp(&mut self, ref_0: i32, n: u32) -> i32 {
+        let bias = 1i32 << n;
+        self.get_bits_subexp_u(ref_0.wrapping_add(bias) as u32, 2u32 << n)
+            .wrapping_sub(bias as u32) as i32
+    }
 }
-pub unsafe extern "C" fn dav1d_get_bits_subexp(c: *mut GetBits, ref_0: i32, n: u32) -> i32 {
-    return get_bits_subexp_u(c, (ref_0 + (1 << n)) as u32, (2 << n) as u32) as i32 - (1 << n);
+
+#[inline]
+pub(crate) fn dav1d_get_bit(c: &mut GetBits<'_>) -> u32 {
+    c.get_bit()
+}
+
+#[inline]
+pub(crate) fn dav1d_get_bits(c: &mut GetBits<'_>, n: i32) -> u32 {
+    c.get_bits(n)
+}
+
+#[inline]
+pub(crate) fn dav1d_get_sbits(c: &mut GetBits<'_>, n: i32) -> i32 {
+    c.get_sbits(n)
+}
+
+#[inline]
+pub(crate) fn dav1d_get_uleb128(c: &mut GetBits<'_>) -> u32 {
+    c.get_uleb128()
+}
+
+#[inline]
+pub(crate) fn dav1d_get_uniform(c: &mut GetBits<'_>, max: u32) -> u32 {
+    c.get_uniform(max)
+}
+
+#[inline]
+pub(crate) fn dav1d_get_vlc(c: &mut GetBits<'_>) -> u32 {
+    c.get_vlc()
+}
+
+#[inline]
+pub(crate) fn dav1d_get_bits_subexp(c: &mut GetBits<'_>, ref_0: i32, n: u32) -> i32 {
+    c.get_bits_subexp(ref_0, n)
+}
+
+#[inline]
+pub(crate) fn dav1d_bytealign_get_bits(c: &mut GetBits<'_>) {
+    c.bytealign();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_bits_sbits_and_tracks_eof_without_panicking() {
+        let data = [0b1011_0100, 0x80, 0x00, 0x00, 0x01];
+        let mut gb = GetBits::new(&data);
+        assert_eq!(gb.get_bit(), 1);
+        assert_eq!(gb.get_bits(3), 0b011);
+        assert_eq!(gb.get_sbits(4), 0b0100);
+        assert_eq!(gb.get_sbits(32), i32::MIN + 1);
+        assert!(!gb.has_error());
+
+        // Reading past EOF sets error and returns zeros without panicking.
+        assert_eq!(gb.get_bit(), 0);
+        assert!(gb.has_error());
+        assert_eq!(gb.get_bits(32), 0);
+        assert_eq!(gb.get_sbits(32), 0);
+    }
+
+    #[test]
+    fn decodes_uleb128_and_rejects_overflow() {
+        let mut gb = GetBits::new(&[0x80, 0x01]);
+        assert_eq!(gb.get_uleb128(), 128);
+        assert!(!gb.has_error());
+
+        // Value > u32::MAX (5 bytes with high bit set on top nibble).
+        let mut gb = GetBits::new(&[0xff, 0xff, 0xff, 0xff, 0x10]);
+        assert_eq!(gb.get_uleb128(), 0);
+        assert!(gb.has_error());
+
+        // Unterminated 8-byte ULEB128.
+        let mut gb = GetBits::new(&[0x80; 8]);
+        assert_eq!(gb.get_uleb128(), 0);
+        assert!(gb.has_error());
+    }
+
+    #[test]
+    fn decodes_uniform_vlc_and_subexp() {
+        // Uniform with max=5 (l=3, m=3): 00 -> 0, 01 -> 1, 10 -> 2, 110 -> 3, 111 -> 4.
+        let mut gb = GetBits::new(&[0b00_01_10_11, 0b0_111_0000]);
+        assert_eq!(gb.get_uniform(5), 0);
+        assert_eq!(gb.get_uniform(5), 1);
+        assert_eq!(gb.get_uniform(5), 2);
+        assert_eq!(gb.get_uniform(5), 3);
+        assert_eq!(gb.get_uniform(5), 4);
+        assert!(!gb.has_error());
+
+        // VLC: 1 -> 0; 01_0 -> 1; 01_1 -> 2; 32 zeros -> u32::MAX.
+        let mut gb = GetBits::new(&[0b1_010_011_0, 0, 0, 0, 0]);
+        assert_eq!(gb.get_vlc(), 0);
+        assert_eq!(gb.get_vlc(), 1);
+        assert_eq!(gb.get_vlc(), 2);
+        assert_eq!(gb.get_vlc(), u32::MAX);
+
+        // Subexp centered at ref=0 with n=6 (range -64..=64): bit 0 + 3 bits = 0 -> ref.
+        let mut gb = GetBits::new(&[0b0_000_0000]);
+        assert_eq!(gb.get_bits_subexp(0, 6), 0);
+        assert!(!gb.has_error());
+    }
 }

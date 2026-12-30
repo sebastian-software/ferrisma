@@ -106,6 +106,225 @@ pub(crate) use arm::msac;
 #[cfg(target_arch = "x86_64")]
 pub(crate) use x86::msac;
 
+/// Borrowed, initialized [`crate::types::MsacContext`] whose backing buffer
+/// `buf_pos..buf_end` is guaranteed readable for `'a`.
+///
+/// Isolates the narrow `unsafe` boundary into `simd::{arm,x86}::msac` kernels
+/// and raw `buf_pos..buf_end` reads so `common/{msac,symbol_reader,coefs}.rs`
+/// stay `#![forbid(unsafe_code)]`.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+pub(crate) struct Msac<'a> {
+    ctx: &'a mut crate::types::MsacContext,
+}
+
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+impl<'a> Msac<'a> {
+    /// Wraps an already-initialized [`crate::types::MsacContext`].
+    ///
+    /// # Safety
+    /// `ctx` must have been initialized by `dav1d_msac_init`, and the slice
+    /// `ctx.buf_pos..ctx.buf_end` must remain readable for the entire lifetime `'a`.
+    #[inline(always)]
+    pub(crate) unsafe fn from_raw(ctx: &'a mut crate::types::MsacContext) -> Self {
+        Self { ctx }
+    }
+
+    /// Initializes `ctx` over `data` and returns a safe lifetime-bound reader.
+    #[inline(always)]
+    pub(crate) fn init(
+        ctx: &'a mut crate::types::MsacContext,
+        data: &'a [u8],
+        disable_cdf_update: bool,
+    ) -> Self {
+        crate::common::msac::dav1d_msac_init(ctx, data, disable_cdf_update);
+        Self { ctx }
+    }
+
+    #[inline(always)]
+    pub(crate) fn dif(&self) -> crate::types::ec_win {
+        self.ctx.dif
+    }
+
+    #[inline(always)]
+    pub(crate) fn rng(&self) -> u32 {
+        self.ctx.rng
+    }
+
+    #[inline(always)]
+    pub(crate) fn cnt(&self) -> i32 {
+        self.ctx.cnt
+    }
+
+    #[inline(always)]
+    pub(crate) fn allow_update_cdf(&self) -> bool {
+        self.ctx.allow_update_cdf != 0
+    }
+
+    #[inline(always)]
+    pub(crate) fn state(&self) -> (u64, u32, u32, bool) {
+        (
+            self.ctx.dif as u64,
+            self.ctx.rng,
+            self.ctx.cnt as u32,
+            self.ctx.allow_update_cdf != 0,
+        )
+    }
+
+    /// Stores the entropy decoder state back into the underlying context.
+    ///
+    /// Asserts that `range` is normalized (`0x8000..=0xffff`) so subsequent
+    /// SIMD and scalar calls never observe `rng == 0` or an out-of-range shift.
+    #[inline(always)]
+    pub(crate) fn store_state(&mut self, window: u64, range: u32, count: u32) {
+        assert!(
+            (0x8000..=0xffff).contains(&range),
+            "MSAC range {range:#x} out of normalized 0x8000..=0xffff bounds"
+        );
+        self.ctx.dif = window as usize;
+        self.ctx.rng = range;
+        self.ctx.cnt = count as i32;
+    }
+
+    /// Stores the normalized entropy decoder state produced by `ctx_norm`.
+    ///
+    /// Asserts that `rng` is normalized (`0x8000..=0xffff`) so subsequent
+    /// SIMD and scalar calls never observe `rng == 0` or an out-of-range shift.
+    #[inline(always)]
+    pub(crate) fn set_norm_state(&mut self, dif: crate::types::ec_win, rng: u32, cnt: i32) {
+        assert!(
+            (0x8000..=0xffff).contains(&rng),
+            "MSAC range {rng:#x} out of normalized 0x8000..=0xffff bounds"
+        );
+        self.ctx.dif = dif;
+        self.ctx.rng = rng;
+        self.ctx.cnt = cnt;
+    }
+
+    #[inline(always)]
+    pub(crate) fn ctx_refill(&mut self) {
+        assert!(
+            (-15..0).contains(&self.ctx.cnt),
+            "MSAC ctx_refill count {} out of -15..0 bounds",
+            self.ctx.cnt
+        );
+        // SAFETY: `Msac<'a>` guarantees `buf_pos <= buf_end` and `buf_pos..buf_end`
+        // is readable for `'a`, and `cnt` in `-15..0` keeps the bit shift in `41..=55`.
+        let mut slice = unsafe {
+            let len = self.ctx.buf_end.offset_from(self.ctx.buf_pos) as usize;
+            core::slice::from_raw_parts(self.ctx.buf_pos, len)
+        };
+        crate::common::msac::ctx_refill_slice(&mut self.ctx.dif, &mut self.ctx.cnt, &mut slice);
+        self.ctx.buf_pos = slice.as_ptr();
+    }
+
+    #[inline(always)]
+    pub(crate) fn refill_state(&mut self, count: u32, window: u64) -> (u32, u64) {
+        msac::refill(self, count, window)
+    }
+
+    #[inline(always)]
+    pub(super) fn as_mut_ptr(&mut self) -> *mut crate::types::MsacContext {
+        self.ctx
+    }
+
+    #[cfg(test)]
+    pub(crate) fn debug_state(&self) -> (*const u8, crate::types::ec_win, u32, i32) {
+        (self.ctx.buf_pos, self.ctx.dif, self.ctx.rng, self.ctx.cnt)
+    }
+}
+
+#[cfg(all(test, any(target_arch = "aarch64", target_arch = "x86_64")))]
+mod msac_bounds_tests {
+    use super::{msac, Msac};
+    use crate::types::MsacContext;
+
+    #[test]
+    #[should_panic]
+    fn adapt4_panics_on_zero_n_symbols() {
+        let buf = [0u8; 16];
+        let mut ctx = MsacContext::ZEROED;
+        let mut m = Msac::init(&mut ctx, &buf, false);
+        let mut cdf = [16384, 8192, 4096, 0];
+        let _ = msac::dav1d_msac_decode_symbol_adapt4(&mut m, &mut cdf, 0);
+    }
+
+    #[test]
+    #[should_panic]
+    fn adapt4_panics_on_too_large_n_symbols() {
+        let buf = [0u8; 16];
+        let mut ctx = MsacContext::ZEROED;
+        let mut m = Msac::init(&mut ctx, &buf, false);
+        let mut cdf = [16384, 8192, 4096, 0];
+        let _ = msac::dav1d_msac_decode_symbol_adapt4(&mut m, &mut cdf, 4);
+    }
+
+    #[test]
+    #[should_panic]
+    fn adapt8_panics_on_too_large_n_symbols() {
+        let buf = [0u8; 16];
+        let mut ctx = MsacContext::ZEROED;
+        let mut m = Msac::init(&mut ctx, &buf, false);
+        let mut cdf = [0u16; 8];
+        let _ = msac::dav1d_msac_decode_symbol_adapt8(&mut m, &mut cdf, 8);
+    }
+
+    #[test]
+    #[should_panic]
+    fn adapt16_panics_on_too_small_n_symbols() {
+        let buf = [0u8; 16];
+        let mut ctx = MsacContext::ZEROED;
+        let mut m = Msac::init(&mut ctx, &buf, false);
+        let mut cdf = [0u16; 16];
+        let _ = msac::dav1d_msac_decode_symbol_adapt16(&mut m, &mut cdf, 2);
+    }
+
+    #[test]
+    #[should_panic]
+    fn adapt16_panics_on_too_large_n_symbols() {
+        let buf = [0u8; 16];
+        let mut ctx = MsacContext::ZEROED;
+        let mut m = Msac::init(&mut ctx, &buf, false);
+        let mut cdf = [0u16; 16];
+        let _ = msac::dav1d_msac_decode_symbol_adapt16(&mut m, &mut cdf, 16);
+    }
+
+    #[test]
+    #[should_panic]
+    fn refill_panics_on_non_negative_count() {
+        let buf = [0u8; 16];
+        let mut ctx = MsacContext::ZEROED;
+        let mut m = Msac::init(&mut ctx, &buf, false);
+        let _ = m.refill_state(0, 0);
+    }
+
+    #[test]
+    #[should_panic]
+    fn refill_panics_on_count_below_minus_15() {
+        let buf = [0u8; 16];
+        let mut ctx = MsacContext::ZEROED;
+        let mut m = Msac::init(&mut ctx, &buf, false);
+        let _ = m.refill_state((-16i32) as u32, 0);
+    }
+
+    #[test]
+    #[should_panic]
+    fn store_state_panics_on_zero_range() {
+        let buf = [0u8; 16];
+        let mut ctx = MsacContext::ZEROED;
+        let mut m = Msac::init(&mut ctx, &buf, false);
+        m.store_state(0, 0, 0);
+    }
+
+    #[test]
+    #[should_panic]
+    fn set_norm_state_panics_on_unnormalized_range() {
+        let buf = [0u8; 16];
+        let mut ctx = MsacContext::ZEROED;
+        let mut m = Msac::init(&mut ctx, &buf, false);
+        m.set_norm_state(0, 0x7fff, 0);
+    }
+}
+
 #[cfg(all(test, any(target_arch = "aarch64", target_arch = "x86_64")))]
 mod loopfilter_tests;
 

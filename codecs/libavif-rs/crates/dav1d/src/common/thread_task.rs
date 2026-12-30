@@ -708,10 +708,14 @@ pub unsafe extern "C" fn dav1d_worker_task(data: *mut core::ffi::c_void) -> *mut
                                     && (*(*f).frame_hdr).tiling.update as i32 == tile_idx
                                     && error_0 == 0
                                 {
+                                    let out_cdf = (*f)
+                                        .out_cdf
+                                        .as_cdf_mut()
+                                        .expect("out_cdf is uniquely owned during frame decode");
                                     dav1d_cdf_thread_update(
-                                        (*f).frame_hdr,
-                                        (*f).out_cdf.data.cdf,
-                                        &raw mut (*(*f)
+                                        &*(*f).frame_hdr,
+                                        out_cdf,
+                                        &(*(*f)
                                             .ts
                                             .offset((*(*f).frame_hdr).tiling.update as isize))
                                         .cdf,

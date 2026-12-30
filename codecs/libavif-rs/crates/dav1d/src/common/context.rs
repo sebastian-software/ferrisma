@@ -36,7 +36,7 @@ use libc::free;
 
 use crate::b16::fg_apply_tmpl::dav1d_apply_grain_16bpc;
 use crate::b8::fg_apply_tmpl::dav1d_apply_grain_8bpc;
-use crate::common::cdf::dav1d_cdf_thread_unref;
+use crate::common::cdf::{dav1d_cdf_thread_unref, CdfPool};
 use crate::common::cpu::{dav1d_init_cpu, dav1d_num_logical_processors};
 use crate::common::data::{dav1d_data_ref, dav1d_data_unref};
 use crate::common::mem::MemPool;
@@ -150,7 +150,7 @@ unsafe fn init_context_owned_fields(c: *mut Dav1dContext, logger: Option<crate::
         (&raw mut (*c).refs[i].p).write(Dav1dThreadPicture::EMPTY);
         (&raw mut (*c).refs[i].segmap).write(None);
         (&raw mut (*c).refs[i].refmvs).write(None);
-        (&raw mut (*c).cdf[i].ref_0).write(None);
+        (&raw mut (*c).cdf[i]).write(CdfThreadContext::EMPTY);
     }
 }
 
@@ -163,7 +163,7 @@ unsafe fn drop_context_owned_fields(c: *mut Dav1dContext) {
         (&raw mut (*c).refs[i].p).drop_in_place();
         (&raw mut (*c).refs[i].segmap).drop_in_place();
         (&raw mut (*c).refs[i].refmvs).drop_in_place();
-        (&raw mut (*c).cdf[i].ref_0).drop_in_place();
+        (&raw mut (*c).cdf[i]).drop_in_place();
     }
     (&raw mut (*c).seq_hdr_ref).drop_in_place();
     (&raw mut (*c).frame_hdr_ref).drop_in_place();
@@ -192,9 +192,10 @@ unsafe fn init_frame_owned_fields(f: *mut Dav1dFrameContext) {
     (&raw mut (*f).mvs_ref).write(None);
     (&raw mut (*f).cur_segmap_ref).write(None);
     (&raw mut (*f).prev_segmap_ref).write(None);
-    (&raw mut (*f).in_cdf.ref_0).write(None);
-    (&raw mut (*f).out_cdf.ref_0).write(None);
+    (&raw mut (*f).in_cdf).write(CdfThreadContext::EMPTY);
+    (&raw mut (*f).out_cdf).write(CdfThreadContext::EMPTY);
     (&raw mut (*f).rf).write(RefMvsFrame::new());
+    (&raw mut (*f).qm).write([[None; 3]; 19]);
 }
 
 /// Drops all Rust-owned fields of a [`Dav1dFrameContext`] before its raw allocation is freed.
@@ -210,8 +211,8 @@ unsafe fn drop_frame_owned_fields(f: *mut Dav1dFrameContext) {
     (&raw mut (*f).mvs_ref).drop_in_place();
     (&raw mut (*f).cur_segmap_ref).drop_in_place();
     (&raw mut (*f).prev_segmap_ref).drop_in_place();
-    (&raw mut (*f).in_cdf.ref_0).drop_in_place();
-    (&raw mut (*f).out_cdf.ref_0).drop_in_place();
+    (&raw mut (*f).in_cdf).drop_in_place();
+    (&raw mut (*f).out_cdf).drop_in_place();
     (&raw mut (*f).rf).drop_in_place();
 }
 
@@ -238,11 +239,11 @@ unsafe fn init(
         &mut (*c).frame_hdr_pool,
         &mut (*c).segmap_pool,
         &mut (*c).refmvs_pool,
-        &mut (*c).cdf_pool,
         &mut (*c).picture_pool,
     ] {
         *pool = Some(MemPool::new().ok_or(OUT_OF_MEMORY)?);
     }
+    (*c).cdf_pool = Some(CdfPool::new().ok_or(OUT_OF_MEMORY)?);
 
     let threads = thread_count(c, settings.threads);
     (*c).n_tc = threads;
@@ -524,7 +525,7 @@ unsafe fn free_references(c: *mut Dav1dContext) {
         }
         reference.segmap = None;
         reference.refmvs = None;
-        dav1d_cdf_thread_unref(&raw mut (*c).cdf[index]);
+        dav1d_cdf_thread_unref(&mut (*c).cdf[index]);
     }
 }
 
@@ -563,12 +564,14 @@ unsafe fn free_context(c: *mut Dav1dContext) {
         &mut (*c).frame_hdr_pool,
         &mut (*c).segmap_pool,
         &mut (*c).refmvs_pool,
-        &mut (*c).cdf_pool,
         &mut (*c).picture_pool,
     ] {
         if let Some(pool) = pool.take() {
             pool.end();
         }
+    }
+    if let Some(pool) = (*c).cdf_pool.take() {
+        pool.end();
     }
     drop_context_owned_fields(c);
     free_aligned(c.cast());

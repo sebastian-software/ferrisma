@@ -922,7 +922,7 @@ unsafe extern "C" fn dav1d_msac_decode_bools(s: *mut MsacContext, mut n: u32) ->
         if !(fresh0 != 0) {
             break;
         }
-        v = v << 1 | crate::simd::msac::dav1d_msac_decode_bool_equi(s);
+        v = v << 1 | crate::simd::msac::dav1d_msac_decode_bool_equi(&mut Msac::from_raw(&mut *s));
     }
     return v;
 }
@@ -958,9 +958,9 @@ unsafe extern "C" fn dav1d_msac_decode_uniform(s: *mut MsacContext, n: u32) -> i
     return (if v < m {
         v
     } else {
-        (v << 1 as i32)
-            .wrapping_sub(m)
-            .wrapping_add(crate::simd::msac::dav1d_msac_decode_bool_equi(s))
+        (v << 1 as i32).wrapping_sub(m).wrapping_add(
+            crate::simd::msac::dav1d_msac_decode_bool_equi(&mut Msac::from_raw(&mut *s)),
+        )
     }) as i32;
 }
 unsafe extern "C" fn init_quant_tables(
@@ -996,35 +996,33 @@ unsafe extern "C" fn init_quant_tables(
         i += 1;
     }
 }
-unsafe extern "C" fn read_mv_component_diff(
-    msac: *mut MsacContext,
+unsafe fn read_mv_component_diff(
+    msac: &mut Msac<'_>,
     mv_comp: *mut CdfMvComponent,
     mv_prec: i32,
 ) -> i32 {
     let sign: i32 =
-        crate::simd::msac::dav1d_msac_decode_bool_adapt(msac, ((*mv_comp).sign).as_mut_ptr())
-            as i32;
+        crate::simd::msac::dav1d_msac_decode_bool_adapt(msac, &mut (*mv_comp).sign) as i32;
     let cl: i32 = crate::simd::msac::dav1d_msac_decode_symbol_adapt16(
         msac,
-        ((*mv_comp).classes).as_mut_ptr(),
+        &mut (*mv_comp).classes,
         10 as usize,
     ) as i32;
     let mut up: i32 = 0;
     let mut fp: i32 = 3;
     let mut hp: i32 = 1;
     if cl == 0 {
-        up = crate::simd::msac::dav1d_msac_decode_bool_adapt(msac, ((*mv_comp).class0).as_mut_ptr())
-            as i32;
+        up = crate::simd::msac::dav1d_msac_decode_bool_adapt(msac, &mut (*mv_comp).class0) as i32;
         if mv_prec >= 0 {
             fp = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(
                 msac,
-                ((*mv_comp).class0_fp[up as usize]).as_mut_ptr(),
+                &mut (*mv_comp).class0_fp[up as usize],
                 3 as usize,
             ) as i32;
             if mv_prec > 0 {
                 hp = crate::simd::msac::dav1d_msac_decode_bool_adapt(
                     msac,
-                    ((*mv_comp).class0_hp).as_mut_ptr(),
+                    &mut (*mv_comp).class0_hp,
                 ) as i32;
             }
         }
@@ -1035,20 +1033,20 @@ unsafe extern "C" fn read_mv_component_diff(
             up = (up as u32
                 | crate::simd::msac::dav1d_msac_decode_bool_adapt(
                     msac,
-                    ((*mv_comp).classN[n as usize]).as_mut_ptr(),
+                    &mut (*mv_comp).classN[n as usize],
                 ) << n) as i32;
             n += 1;
         }
         if mv_prec >= 0 {
             fp = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(
                 msac,
-                ((*mv_comp).classN_fp).as_mut_ptr(),
+                &mut (*mv_comp).classN_fp,
                 3 as usize,
             ) as i32;
             if mv_prec > 0 {
                 hp = crate::simd::msac::dav1d_msac_decode_bool_adapt(
                     msac,
-                    ((*mv_comp).classN_hp).as_mut_ptr(),
+                    &mut (*mv_comp).classN_hp,
                 ) as i32;
             }
         }
@@ -1057,27 +1055,22 @@ unsafe extern "C" fn read_mv_component_diff(
     return if sign != 0 { -diff } else { diff };
 }
 unsafe extern "C" fn read_mv_residual(ts: *mut Dav1dTileState, ref_mv: *mut mv, mv_prec: i32) {
-    let msac: *mut MsacContext = &raw mut (*ts).msac;
+    let mut msac = Msac::from_raw(&mut (*ts).msac);
+    let msac = &mut msac;
     let mv_joint: MVJoint = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(
         msac,
-        ((*ts).cdf.mv.joint).as_mut_ptr(),
+        &mut (*ts).cdf.mv.joint,
         (N_MV_JOINTS as i32 - 1) as usize,
     ) as MVJoint;
     if mv_joint as u32 & MV_JOINT_V as i32 as u32 != 0 {
         (*ref_mv).c2rust_unnamed.y = ((*ref_mv).c2rust_unnamed.y as i32
-            + read_mv_component_diff(
-                msac,
-                &raw mut *((*ts).cdf.mv.comp).as_mut_ptr().offset(0),
-                mv_prec,
-            )) as i16;
+            + read_mv_component_diff(msac, &raw mut (*ts).cdf.mv.comp[0], mv_prec))
+            as i16;
     }
     if mv_joint as u32 & MV_JOINT_H as i32 as u32 != 0 {
         (*ref_mv).c2rust_unnamed.x = ((*ref_mv).c2rust_unnamed.x as i32
-            + read_mv_component_diff(
-                msac,
-                &raw mut *((*ts).cdf.mv.comp).as_mut_ptr().offset(1),
-                mv_prec,
-            )) as i16;
+            + read_mv_component_diff(msac, &raw mut (*ts).cdf.mv.comp[1], mv_prec))
+            as i16;
     }
 }
 unsafe extern "C" fn read_tx_tree(
@@ -1101,8 +1094,8 @@ unsafe extern "C" fn read_tx_tree(
         let a: i32 = (((*(*t).a).tx[bx4 as usize] as i32) < txw) as i32;
         let l: i32 = (((*t).l.tx[by4 as usize] as i32) < txh) as i32;
         is_split = crate::simd::msac::dav1d_msac_decode_bool_adapt(
-            &raw mut (*(*t).ts).msac,
-            ((*(*t).ts).cdf.m.txpart[cat as usize][(a + l) as usize]).as_mut_ptr(),
+            &mut Msac::from_raw(&mut (*(*t).ts).msac),
+            &mut (*(*t).ts).cdf.m.txpart[cat as usize][(a + l) as usize],
         ) as i32;
         if is_split != 0 {
             let fresh8 = &raw mut *masks.offset(depth as isize);
@@ -1888,7 +1881,7 @@ unsafe extern "C" fn read_pal_indices(
     let pal_tmp: *mut u8 = ((*t).scratch.c2rust_unnamed_0.pal_idx_uv).as_mut_ptr();
     *pal_tmp.offset(0) = dav1d_msac_decode_uniform(&raw mut (*ts).msac, pal_sz as u32) as u8;
     let color_map_cdf: *mut [u16; 8] =
-        ((*ts).cdf.m.color_map[pl as usize][(pal_sz - 2) as usize]).as_mut_ptr() as *mut [u16; 8];
+        &mut (*ts).cdf.m.color_map[pl as usize][(pal_sz - 2) as usize] as *mut [u16; 8];
     let order: *mut [u8; 8] = ((*t)
         .scratch
         .c2rust_unnamed_0
@@ -1912,8 +1905,8 @@ unsafe extern "C" fn read_pal_indices(
         let mut m: i32 = 0;
         while j >= last {
             let color_idx: i32 = crate::simd::msac::dav1d_msac_decode_symbol_adapt8(
-                &raw mut (*ts).msac,
-                (*color_map_cdf.offset(*ctx.offset(m as isize) as isize)).as_mut_ptr(),
+                &mut Msac::from_raw(&mut (*ts).msac),
+                &mut *color_map_cdf.offset(*ctx.offset(m as isize) as isize),
                 (pal_sz - 1) as usize,
             ) as i32;
             *pal_tmp.offset(((i - j) as isize * stride + j as isize) as isize) =
@@ -2396,11 +2389,10 @@ unsafe extern "C" fn decode_b(
         } else if (*(*f).frame_hdr).segmentation.seg_data.preskip != 0 {
             if (*(*f).frame_hdr).segmentation.temporal as i32 != 0 && {
                 seg_pred = crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                    &raw mut (*ts).msac,
-                    ((*ts).cdf.m.seg_pred[((*(*t).a).seg_pred[bx4 as usize] as i32
+                    &mut Msac::from_raw(&mut (*ts).msac),
+                    &mut (*ts).cdf.m.seg_pred[((*(*t).a).seg_pred[bx4 as usize] as i32
                         + (*t).l.seg_pred[by4 as usize] as i32)
-                        as usize])
-                        .as_mut_ptr(),
+                        as usize],
                 ) as i32;
                 seg_pred != 0
             } {
@@ -2433,8 +2425,8 @@ unsafe extern "C" fn decode_b(
                     (*f).b4_stride,
                 ) as u32;
                 let diff: u32 = crate::simd::msac::dav1d_msac_decode_symbol_adapt8(
-                    &raw mut (*ts).msac,
-                    ((*ts).cdf.m.seg_id[seg_ctx as usize]).as_mut_ptr(),
+                    &mut Msac::from_raw(&mut (*ts).msac),
+                    &mut (*ts).cdf.m.seg_id[seg_ctx as usize],
                     (DAV1D_MAX_SEGMENTS - 1) as usize,
                 ) as u32;
                 let last_active_seg_id: u32 =
@@ -2478,8 +2470,8 @@ unsafe extern "C" fn decode_b(
         let smctx: i32 =
             (*(*t).a).skip_mode[bx4 as usize] as i32 + (*t).l.skip_mode[by4 as usize] as i32;
         (*b).skip_mode = crate::simd::msac::dav1d_msac_decode_bool_adapt(
-            &raw mut (*ts).msac,
-            ((*ts).cdf.m.skip_mode[smctx as usize]).as_mut_ptr(),
+            &mut Msac::from_raw(&mut (*ts).msac),
+            &mut (*ts).cdf.m.skip_mode[smctx as usize],
         ) as u8;
         if 0 != 0
             && (*(*f).frame_hdr).frame_offset as i32 == 2
@@ -2502,8 +2494,8 @@ unsafe extern "C" fn decode_b(
     } else {
         let sctx: i32 = (*(*t).a).skip[bx4 as usize] as i32 + (*t).l.skip[by4 as usize] as i32;
         (*b).skip = crate::simd::msac::dav1d_msac_decode_bool_adapt(
-            &raw mut (*ts).msac,
-            ((*ts).cdf.m.skip[sctx as usize]).as_mut_ptr(),
+            &mut Msac::from_raw(&mut (*ts).msac),
+            &mut (*ts).cdf.m.skip[sctx as usize],
         ) as u8;
         if 0 != 0
             && (*(*f).frame_hdr).frame_offset as i32 == 2
@@ -2525,11 +2517,10 @@ unsafe extern "C" fn decode_b(
     {
         if (*b).skip == 0 && (*(*f).frame_hdr).segmentation.temporal as i32 != 0 && {
             seg_pred = crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                &raw mut (*ts).msac,
-                ((*ts).cdf.m.seg_pred[((*(*t).a).seg_pred[bx4 as usize] as i32
+                &mut Msac::from_raw(&mut (*ts).msac),
+                &mut (*ts).cdf.m.seg_pred[((*(*t).a).seg_pred[bx4 as usize] as i32
                     + (*t).l.seg_pred[by4 as usize] as i32)
-                    as usize])
-                    .as_mut_ptr(),
+                    as usize],
             ) as i32;
             seg_pred != 0
         } {
@@ -2565,8 +2556,8 @@ unsafe extern "C" fn decode_b(
                 (*b).seg_id = pred_seg_id_0 as u8;
             } else {
                 let diff_0: u32 = crate::simd::msac::dav1d_msac_decode_symbol_adapt8(
-                    &raw mut (*ts).msac,
-                    ((*ts).cdf.m.seg_id[seg_ctx_0 as usize]).as_mut_ptr(),
+                    &mut Msac::from_raw(&mut (*ts).msac),
+                    &mut (*ts).cdf.m.seg_id[seg_ctx_0 as usize],
                     (DAV1D_MAX_SEGMENTS - 1) as usize,
                 ) as u32;
                 let last_active_seg_id_0: u32 =
@@ -2649,8 +2640,8 @@ unsafe extern "C" fn decode_b(
         let prev_delta_lf: u32 = (*ts).last_delta_lf.u32_0;
         if have_delta_q != 0 {
             let mut delta_q: i32 = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(
-                &raw mut (*ts).msac,
-                ((*ts).cdf.m.delta_q).as_mut_ptr(),
+                &mut Msac::from_raw(&mut (*ts).msac),
+                &mut (*ts).cdf.m.delta_q,
                 3 as usize,
             ) as i32;
             if delta_q == 3 {
@@ -2662,7 +2653,10 @@ unsafe extern "C" fn decode_b(
                     .wrapping_add((1 << n_bits) as u32) as i32;
             }
             if delta_q != 0 {
-                if crate::simd::msac::dav1d_msac_decode_bool_equi(&raw mut (*ts).msac) != 0 {
+                if crate::simd::msac::dav1d_msac_decode_bool_equi(&mut Msac::from_raw(
+                    &mut (*ts).msac,
+                )) != 0
+                {
                     delta_q = -delta_q;
                 }
                 delta_q *= 1 << (*(*f).frame_hdr).delta.q.res_log2 as i32;
@@ -2696,10 +2690,9 @@ unsafe extern "C" fn decode_b(
                 let mut i_1: i32 = 0;
                 while i_1 < n_lfs {
                     let mut delta_lf: i32 = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(
-                        &raw mut (*ts).msac,
-                        ((*ts).cdf.m.delta_lf
-                            [(i_1 + (*(*f).frame_hdr).delta.lf.multi as i32) as usize])
-                            .as_mut_ptr(),
+                        &mut Msac::from_raw(&mut (*ts).msac),
+                        &mut (*ts).cdf.m.delta_lf
+                            [(i_1 + (*(*f).frame_hdr).delta.lf.multi as i32) as usize],
                         3 as usize,
                     ) as i32;
                     if delta_lf == 3 {
@@ -2712,7 +2705,9 @@ unsafe extern "C" fn decode_b(
                             as i32;
                     }
                     if delta_lf != 0 {
-                        if crate::simd::msac::dav1d_msac_decode_bool_equi(&raw mut (*ts).msac) != 0
+                        if crate::simd::msac::dav1d_msac_decode_bool_equi(&mut Msac::from_raw(
+                            &mut (*ts).msac,
+                        )) != 0
                         {
                             delta_lf = -delta_lf;
                         }
@@ -2771,8 +2766,8 @@ unsafe extern "C" fn decode_b(
             let ictx: i32 =
                 get_intra_ctx((*t).a, &raw mut (*t).l, by4, bx4, have_top, have_left) as i32;
             (*b).intra = (crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                &raw mut (*ts).msac,
-                ((*ts).cdf.m.intra[ictx as usize]).as_mut_ptr(),
+                &mut Msac::from_raw(&mut (*ts).msac),
+                &mut (*ts).cdf.m.intra[ictx as usize],
             ) == 0) as i32 as u8;
             if 0 != 0
                 && (*(*f).frame_hdr).frame_offset as i32 == 2
@@ -2790,8 +2785,8 @@ unsafe extern "C" fn decode_b(
         }
     } else if (*(*f).frame_hdr).allow_intrabc != 0 {
         (*b).intra = (crate::simd::msac::dav1d_msac_decode_bool_adapt(
-            &raw mut (*ts).msac,
-            ((*ts).cdf.m.intrabc).as_mut_ptr(),
+            &mut Msac::from_raw(&mut (*ts).msac),
+            &mut (*ts).cdf.m.intrabc,
         ) == 0) as i32 as u8;
         if 0 != 0
             && (*(*f).frame_hdr).frame_offset as i32 == 2
@@ -2810,17 +2805,16 @@ unsafe extern "C" fn decode_b(
         (*b).intra = 1 as u8;
     }
     if (*b).intra != 0 {
-        let ymode_cdf: *mut u16 = if (*(*f).frame_hdr).frame_type as u32 & 1 as u32 != 0 {
-            ((*ts).cdf.m.y_mode[dav1d_ymode_size_context[bs as usize] as usize]).as_mut_ptr()
+        let ymode_cdf: &mut [u16; 16] = if (*(*f).frame_hdr).frame_type as u32 & 1 as u32 != 0 {
+            &mut (*ts).cdf.m.y_mode[dav1d_ymode_size_context[bs as usize] as usize]
         } else {
-            ((*ts).cdf.kfym
+            &mut (*ts).cdf.kfym
                 [dav1d_intra_mode_context[(*(*t).a).mode[bx4 as usize] as usize] as usize]
-                [dav1d_intra_mode_context[(*t).l.mode[by4 as usize] as usize] as usize])
-                .as_mut_ptr()
+                [dav1d_intra_mode_context[(*t).l.mode[by4 as usize] as usize] as usize]
         };
         (*b).c2rust_unnamed.c2rust_unnamed.y_mode =
             crate::simd::msac::dav1d_msac_decode_symbol_adapt16(
-                &raw mut (*ts).msac,
+                &mut Msac::from_raw(&mut (*ts).msac),
                 ymode_cdf,
                 (N_INTRA_PRED_MODES as i32 - 1) as usize,
             ) as u8;
@@ -2841,11 +2835,10 @@ unsafe extern "C" fn decode_b(
             && (*b).c2rust_unnamed.c2rust_unnamed.y_mode as i32 >= VERT_PRED as i32
             && (*b).c2rust_unnamed.c2rust_unnamed.y_mode as i32 <= VERT_LEFT_PRED as i32
         {
-            let acdf: *mut u16 = ((*ts).cdf.m.angle_delta
-                [((*b).c2rust_unnamed.c2rust_unnamed.y_mode as i32 - VERT_PRED as i32) as usize])
-                .as_mut_ptr();
+            let acdf: &mut [u16; 8] = &mut (*ts).cdf.m.angle_delta
+                [((*b).c2rust_unnamed.c2rust_unnamed.y_mode as i32 - VERT_PRED as i32) as usize];
             let angle: i32 = crate::simd::msac::dav1d_msac_decode_symbol_adapt8(
-                &raw mut (*ts).msac,
+                &mut Msac::from_raw(&mut (*ts).msac),
                 acdf,
                 6 as usize,
             ) as i32;
@@ -2860,12 +2853,11 @@ unsafe extern "C" fn decode_b(
                 } else {
                     (cfl_allowed_mask & (1 << bs as u32) as u32 != 0) as i32
                 };
-            let uvmode_cdf: *mut u16 = ((*ts).cdf.m.uv_mode[cfl_allowed as usize]
-                [(*b).c2rust_unnamed.c2rust_unnamed.y_mode as usize])
-                .as_mut_ptr();
+            let uvmode_cdf: &mut [u16; 16] = &mut (*ts).cdf.m.uv_mode[cfl_allowed as usize]
+                [(*b).c2rust_unnamed.c2rust_unnamed.y_mode as usize];
             (*b).c2rust_unnamed.c2rust_unnamed.uv_mode =
                 crate::simd::msac::dav1d_msac_decode_symbol_adapt16(
-                    &raw mut (*ts).msac,
+                    &mut Msac::from_raw(&mut (*ts).msac),
                     uvmode_cdf,
                     (N_UV_INTRA_PRED_MODES as i32 - 1 - (cfl_allowed == 0) as i32) as usize,
                 ) as u8;
@@ -2885,8 +2877,8 @@ unsafe extern "C" fn decode_b(
             (*b).c2rust_unnamed.c2rust_unnamed.uv_angle = 0 as i8;
             if (*b).c2rust_unnamed.c2rust_unnamed.uv_mode as i32 == CFL_PRED as i32 {
                 let sign: i32 = (crate::simd::msac::dav1d_msac_decode_symbol_adapt8(
-                    &raw mut (*ts).msac,
-                    ((*ts).cdf.m.cfl_sign).as_mut_ptr(),
+                    &mut Msac::from_raw(&mut (*ts).msac),
+                    &mut (*ts).cdf.m.cfl_sign,
                     7 as usize,
                 ))
                 .wrapping_add(1 as u32) as i32;
@@ -2906,8 +2898,8 @@ unsafe extern "C" fn decode_b(
                     let ctx: i32 = (sign_u == 2) as i32 * 3 + sign_v;
                     (*b).c2rust_unnamed.c2rust_unnamed.cfl_alpha[0] =
                         (crate::simd::msac::dav1d_msac_decode_symbol_adapt16(
-                            &raw mut (*ts).msac,
-                            ((*ts).cdf.m.cfl_alpha[ctx as usize]).as_mut_ptr(),
+                            &mut Msac::from_raw(&mut (*ts).msac),
+                            &mut (*ts).cdf.m.cfl_alpha[ctx as usize],
                             15 as usize,
                         ))
                         .wrapping_add(1 as u32) as i8;
@@ -2922,8 +2914,8 @@ unsafe extern "C" fn decode_b(
                     let ctx_0: i32 = (sign_v == 2) as i32 * 3 + sign_u;
                     (*b).c2rust_unnamed.c2rust_unnamed.cfl_alpha[1] =
                         (crate::simd::msac::dav1d_msac_decode_symbol_adapt16(
-                            &raw mut (*ts).msac,
-                            ((*ts).cdf.m.cfl_alpha[ctx_0 as usize]).as_mut_ptr(),
+                            &mut Msac::from_raw(&mut (*ts).msac),
+                            &mut (*ts).cdf.m.cfl_alpha[ctx_0 as usize],
                             15 as usize,
                         ))
                         .wrapping_add(1 as u32) as i8;
@@ -2952,12 +2944,12 @@ unsafe extern "C" fn decode_b(
                 && (*b).c2rust_unnamed.c2rust_unnamed.uv_mode as i32 >= VERT_PRED as i32
                 && (*b).c2rust_unnamed.c2rust_unnamed.uv_mode as i32 <= VERT_LEFT_PRED as i32
             {
-                let acdf_0: *mut u16 =
-                    ((*ts).cdf.m.angle_delta[((*b).c2rust_unnamed.c2rust_unnamed.uv_mode as i32
-                        - VERT_PRED as i32) as usize])
-                        .as_mut_ptr();
+                let acdf_0: &mut [u16; 8] =
+                    &mut (*ts).cdf.m.angle_delta[((*b).c2rust_unnamed.c2rust_unnamed.uv_mode as i32
+                        - VERT_PRED as i32)
+                        as usize];
                 let angle_0: i32 = crate::simd::msac::dav1d_msac_decode_symbol_adapt8(
-                    &raw mut (*ts).msac,
+                    &mut Msac::from_raw(&mut (*ts).msac),
                     acdf_0,
                     6 as usize,
                 ) as i32;
@@ -2975,8 +2967,8 @@ unsafe extern "C" fn decode_b(
                 let pal_ctx: i32 = ((*(*t).a).pal_sz[bx4 as usize] as i32 > 0) as i32
                     + ((*t).l.pal_sz[by4 as usize] as i32 > 0) as i32;
                 let use_y_pal: i32 = crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                    &raw mut (*ts).msac,
-                    ((*ts).cdf.m.pal_y[sz_ctx as usize][pal_ctx as usize]).as_mut_ptr(),
+                    &mut Msac::from_raw(&mut (*ts).msac),
+                    &mut (*ts).cdf.m.pal_y[sz_ctx as usize][pal_ctx as usize],
                 ) as i32;
                 if 0 != 0
                     && (*(*f).frame_hdr).frame_offset as i32 == 2
@@ -3003,8 +2995,8 @@ unsafe extern "C" fn decode_b(
                 let pal_ctx_0: i32 =
                     ((*b).c2rust_unnamed.c2rust_unnamed.pal_sz[0] as i32 > 0) as i32;
                 let use_uv_pal: i32 = crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                    &raw mut (*ts).msac,
-                    ((*ts).cdf.m.pal_uv[pal_ctx_0 as usize]).as_mut_ptr(),
+                    &mut Msac::from_raw(&mut (*ts).msac),
+                    &mut (*ts).cdf.m.pal_uv[pal_ctx_0 as usize],
                 ) as i32;
                 if 0 != 0
                     && (*(*f).frame_hdr).frame_offset as i32 == 2
@@ -3032,15 +3024,15 @@ unsafe extern "C" fn decode_b(
             && (*(*f).seq_hdr).filter_intra as i32 != 0
         {
             let is_filter: i32 = crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                &raw mut (*ts).msac,
-                ((*ts).cdf.m.use_filter_intra[bs as usize]).as_mut_ptr(),
+                &mut Msac::from_raw(&mut (*ts).msac),
+                &mut (*ts).cdf.m.use_filter_intra[bs as usize],
             ) as i32;
             if is_filter != 0 {
                 (*b).c2rust_unnamed.c2rust_unnamed.y_mode = FILTER_PRED as i32 as u8;
                 (*b).c2rust_unnamed.c2rust_unnamed.y_angle =
                     crate::simd::msac::dav1d_msac_decode_symbol_adapt8(
-                        &raw mut (*ts).msac,
-                        ((*ts).cdf.m.filter_intra).as_mut_ptr(),
+                        &mut Msac::from_raw(&mut (*ts).msac),
+                        &mut (*ts).cdf.m.filter_intra,
                         4 as usize,
                     ) as i8;
             }
@@ -3128,11 +3120,10 @@ unsafe extern "C" fn decode_b(
                 && (*t_dim).max as i32 > TX_4X4 as i32
             {
                 let tctx: i32 = get_tx_ctx((*t).a, &raw mut (*t).l, t_dim, by4, bx4) as i32;
-                let tx_cdf: *mut u16 = ((*ts).cdf.m.txsz[((*t_dim).max as i32 - 1) as usize]
-                    [tctx as usize])
-                    .as_mut_ptr();
+                let tx_cdf: &mut [u16; 4] =
+                    &mut (*ts).cdf.m.txsz[((*t_dim).max as i32 - 1) as usize][tctx as usize];
                 let mut depth: i32 = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(
-                    &raw mut (*ts).msac,
+                    &mut Msac::from_raw(&mut (*ts).msac),
                     tx_cdf,
                     imin((*t_dim).max as i32, 2) as usize,
                 ) as i32;
@@ -4255,8 +4246,8 @@ unsafe extern "C" fn decode_b(
             let ctx_2: i32 =
                 get_comp_ctx((*t).a, &raw mut (*t).l, by4, bx4, have_top, have_left) as i32;
             is_comp = crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                &raw mut (*ts).msac,
-                ((*ts).cdf.m.comp[ctx_2 as usize]).as_mut_ptr(),
+                &mut Msac::from_raw(&mut (*ts).msac),
+                &mut (*ts).cdf.m.comp[ctx_2 as usize],
             ) as i32;
             if 0 != 0
                 && (*(*f).frame_hdr).frame_offset as i32 == 2
@@ -4387,16 +4378,16 @@ unsafe extern "C" fn decode_b(
             let dir_ctx: i32 =
                 get_comp_dir_ctx((*t).a, &raw mut (*t).l, by4, bx4, have_top, have_left) as i32;
             if crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                &raw mut (*ts).msac,
-                ((*ts).cdf.m.comp_dir[dir_ctx as usize]).as_mut_ptr(),
+                &mut Msac::from_raw(&mut (*ts).msac),
+                &mut (*ts).cdf.m.comp_dir[dir_ctx as usize],
             ) != 0
             {
                 let ctx1: i32 =
                     av1_get_fwd_ref_ctx((*t).a, &raw mut (*t).l, by4, bx4, have_top, have_left)
                         as i32;
                 if crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                    &raw mut (*ts).msac,
-                    ((*ts).cdf.m.comp_fwd_ref[0][ctx1 as usize]).as_mut_ptr(),
+                    &mut Msac::from_raw(&mut (*ts).msac),
+                    &mut (*ts).cdf.m.comp_fwd_ref[0][ctx1 as usize],
                 ) != 0
                 {
                     let ctx2: i32 = av1_get_fwd_ref_2_ctx(
@@ -4409,8 +4400,8 @@ unsafe extern "C" fn decode_b(
                     ) as i32;
                     (*b).c2rust_unnamed.c2rust_unnamed_0.ref_0[0] =
                         (2 as u32).wrapping_add(crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                            &raw mut (*ts).msac,
-                            ((*ts).cdf.m.comp_fwd_ref[2][ctx2 as usize]).as_mut_ptr(),
+                            &mut Msac::from_raw(&mut (*ts).msac),
+                            &mut (*ts).cdf.m.comp_fwd_ref[2][ctx2 as usize],
                         )) as i8;
                 } else {
                     let ctx2_0: i32 = av1_get_fwd_ref_1_ctx(
@@ -4423,16 +4414,16 @@ unsafe extern "C" fn decode_b(
                     ) as i32;
                     (*b).c2rust_unnamed.c2rust_unnamed_0.ref_0[0] =
                         crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                            &raw mut (*ts).msac,
-                            ((*ts).cdf.m.comp_fwd_ref[1][ctx2_0 as usize]).as_mut_ptr(),
+                            &mut Msac::from_raw(&mut (*ts).msac),
+                            &mut (*ts).cdf.m.comp_fwd_ref[1][ctx2_0 as usize],
                         ) as i8;
                 }
                 let ctx3: i32 =
                     av1_get_bwd_ref_ctx((*t).a, &raw mut (*t).l, by4, bx4, have_top, have_left)
                         as i32;
                 if crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                    &raw mut (*ts).msac,
-                    ((*ts).cdf.m.comp_bwd_ref[0][ctx3 as usize]).as_mut_ptr(),
+                    &mut Msac::from_raw(&mut (*ts).msac),
+                    &mut (*ts).cdf.m.comp_bwd_ref[0][ctx3 as usize],
                 ) != 0
                 {
                     (*b).c2rust_unnamed.c2rust_unnamed_0.ref_0[1] = 6 as i8;
@@ -4447,16 +4438,16 @@ unsafe extern "C" fn decode_b(
                     ) as i32;
                     (*b).c2rust_unnamed.c2rust_unnamed_0.ref_0[1] =
                         (4 as u32).wrapping_add(crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                            &raw mut (*ts).msac,
-                            ((*ts).cdf.m.comp_bwd_ref[1][ctx4 as usize]).as_mut_ptr(),
+                            &mut Msac::from_raw(&mut (*ts).msac),
+                            &mut (*ts).cdf.m.comp_bwd_ref[1][ctx4 as usize],
                         )) as i8;
                 }
             } else {
                 let uctx_p: i32 =
                     av1_get_ref_ctx((*t).a, &raw mut (*t).l, by4, bx4, have_top, have_left) as i32;
                 if crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                    &raw mut (*ts).msac,
-                    ((*ts).cdf.m.comp_uni_ref[0][uctx_p as usize]).as_mut_ptr(),
+                    &mut Msac::from_raw(&mut (*ts).msac),
+                    &mut (*ts).cdf.m.comp_uni_ref[0][uctx_p as usize],
                 ) != 0
                 {
                     (*b).c2rust_unnamed.c2rust_unnamed_0.ref_0[0] = 4 as i8;
@@ -4468,8 +4459,8 @@ unsafe extern "C" fn decode_b(
                     (*b).c2rust_unnamed.c2rust_unnamed_0.ref_0[0] = 0 as i8;
                     (*b).c2rust_unnamed.c2rust_unnamed_0.ref_0[1] =
                         (1 as u32).wrapping_add(crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                            &raw mut (*ts).msac,
-                            ((*ts).cdf.m.comp_uni_ref[1][uctx_p1 as usize]).as_mut_ptr(),
+                            &mut Msac::from_raw(&mut (*ts).msac),
+                            &mut (*ts).cdf.m.comp_uni_ref[1][uctx_p1 as usize],
                         )) as i8;
                     if (*b).c2rust_unnamed.c2rust_unnamed_0.ref_0[1] as i32 == 2 {
                         let uctx_p2: i32 = av1_get_fwd_ref_2_ctx(
@@ -4483,8 +4474,8 @@ unsafe extern "C" fn decode_b(
                         (*b).c2rust_unnamed.c2rust_unnamed_0.ref_0[1] =
                             ((*b).c2rust_unnamed.c2rust_unnamed_0.ref_0[1] as u32).wrapping_add(
                                 crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                                    &raw mut (*ts).msac,
-                                    ((*ts).cdf.m.comp_uni_ref[2][uctx_p2 as usize]).as_mut_ptr(),
+                                    &mut Msac::from_raw(&mut (*ts).msac),
+                                    &mut (*ts).cdf.m.comp_uni_ref[2][uctx_p2 as usize],
                                 ),
                             ) as i8 as i8;
                     }
@@ -4534,8 +4525,8 @@ unsafe extern "C" fn decode_b(
             );
             (*b).c2rust_unnamed.c2rust_unnamed_0.inter_mode =
                 crate::simd::msac::dav1d_msac_decode_symbol_adapt8(
-                    &raw mut (*ts).msac,
-                    ((*ts).cdf.m.comp_inter_mode[ctx_4 as usize]).as_mut_ptr(),
+                    &mut Msac::from_raw(&mut (*ts).msac),
+                    &mut (*ts).cdf.m.comp_inter_mode[ctx_4 as usize],
                     (N_COMP_INTER_PRED_MODES as i32 - 1) as usize,
                 ) as u8;
             if 0 != 0
@@ -4564,8 +4555,8 @@ unsafe extern "C" fn decode_b(
                     (*b).c2rust_unnamed.c2rust_unnamed_0.drl_idx =
                         ((*b).c2rust_unnamed.c2rust_unnamed_0.drl_idx as u32).wrapping_add(
                             crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                                &raw mut (*ts).msac,
-                                ((*ts).cdf.m.drl_bit[drl_ctx_v1 as usize]).as_mut_ptr(),
+                                &mut Msac::from_raw(&mut (*ts).msac),
+                                &mut (*ts).cdf.m.drl_bit[drl_ctx_v1 as usize],
                             ),
                         ) as u8 as u8;
                     if (*b).c2rust_unnamed.c2rust_unnamed_0.drl_idx as i32 == NEARER_DRL as i32
@@ -4575,8 +4566,8 @@ unsafe extern "C" fn decode_b(
                         (*b).c2rust_unnamed.c2rust_unnamed_0.drl_idx =
                             ((*b).c2rust_unnamed.c2rust_unnamed_0.drl_idx as u32).wrapping_add(
                                 crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                                    &raw mut (*ts).msac,
-                                    ((*ts).cdf.m.drl_bit[drl_ctx_v2 as usize]).as_mut_ptr(),
+                                    &mut Msac::from_raw(&mut (*ts).msac),
+                                    &mut (*ts).cdf.m.drl_bit[drl_ctx_v2 as usize],
                                 ),
                             ) as u8 as u8;
                     }
@@ -4604,8 +4595,8 @@ unsafe extern "C" fn decode_b(
                     (*b).c2rust_unnamed.c2rust_unnamed_0.drl_idx =
                         ((*b).c2rust_unnamed.c2rust_unnamed_0.drl_idx as u32).wrapping_add(
                             crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                                &raw mut (*ts).msac,
-                                ((*ts).cdf.m.drl_bit[drl_ctx_v2_0 as usize]).as_mut_ptr(),
+                                &mut Msac::from_raw(&mut (*ts).msac),
+                                &mut (*ts).cdf.m.drl_bit[drl_ctx_v2_0 as usize],
                             ),
                         ) as u8 as u8;
                     if (*b).c2rust_unnamed.c2rust_unnamed_0.drl_idx as i32 == NEAR_DRL as i32
@@ -4615,8 +4606,8 @@ unsafe extern "C" fn decode_b(
                         (*b).c2rust_unnamed.c2rust_unnamed_0.drl_idx =
                             ((*b).c2rust_unnamed.c2rust_unnamed_0.drl_idx as u32).wrapping_add(
                                 crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                                    &raw mut (*ts).msac,
-                                    ((*ts).cdf.m.drl_bit[drl_ctx_v3 as usize]).as_mut_ptr(),
+                                    &mut Msac::from_raw(&mut (*ts).msac),
+                                    &mut (*ts).cdf.m.drl_bit[drl_ctx_v3 as usize],
                                 ),
                             ) as u8 as u8;
                     }
@@ -4838,8 +4829,8 @@ unsafe extern "C" fn decode_b(
             if (*(*f).seq_hdr).masked_compound != 0 {
                 let mask_ctx: i32 = get_mask_comp_ctx((*t).a, &raw mut (*t).l, by4, bx4) as i32;
                 is_segwedge = crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                    &raw mut (*ts).msac,
-                    ((*ts).cdf.m.mask_comp[mask_ctx as usize]).as_mut_ptr(),
+                    &mut Msac::from_raw(&mut (*ts).msac),
+                    &mut (*ts).cdf.m.mask_comp[mask_ctx as usize],
                 ) as i32;
                 if 0 != 0
                     && (*(*f).frame_hdr).frame_offset as i32 == 2
@@ -4878,8 +4869,8 @@ unsafe extern "C" fn decode_b(
                     (*b).c2rust_unnamed.c2rust_unnamed_0.comp_type = (COMP_INTER_WEIGHTED_AVG as i32
                         as u32)
                         .wrapping_add(crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                            &raw mut (*ts).msac,
-                            ((*ts).cdf.m.jnt_comp[jnt_ctx as usize]).as_mut_ptr(),
+                            &mut Msac::from_raw(&mut (*ts).msac),
+                            &mut (*ts).cdf.m.jnt_comp[jnt_ctx as usize],
                         ))
                         as u8;
                     if 0 != 0
@@ -4912,8 +4903,8 @@ unsafe extern "C" fn decode_b(
                     (*b).c2rust_unnamed.c2rust_unnamed_0.comp_type = (COMP_INTER_WEDGE as i32
                         as u32)
                         .wrapping_sub(crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                            &raw mut (*ts).msac,
-                            ((*ts).cdf.m.wedge_comp[ctx_5 as usize]).as_mut_ptr(),
+                            &mut Msac::from_raw(&mut (*ts).msac),
+                            &mut (*ts).cdf.m.wedge_comp[ctx_5 as usize],
                         ))
                         as u8;
                     if (*b).c2rust_unnamed.c2rust_unnamed_0.comp_type as i32
@@ -4924,8 +4915,8 @@ unsafe extern "C" fn decode_b(
                             .c2rust_unnamed
                             .c2rust_unnamed
                             .wedge_idx = crate::simd::msac::dav1d_msac_decode_symbol_adapt16(
-                            &raw mut (*ts).msac,
-                            ((*ts).cdf.m.wedge_idx[ctx_5 as usize]).as_mut_ptr(),
+                            &mut Msac::from_raw(&mut (*ts).msac),
+                            &mut (*ts).cdf.m.wedge_idx[ctx_5 as usize],
                             15 as usize,
                         ) as u8;
                     }
@@ -4936,8 +4927,9 @@ unsafe extern "C" fn decode_b(
                     .c2rust_unnamed_0
                     .c2rust_unnamed
                     .c2rust_unnamed
-                    .mask_sign =
-                    crate::simd::msac::dav1d_msac_decode_bool_equi(&raw mut (*ts).msac) as u8;
+                    .mask_sign = crate::simd::msac::dav1d_msac_decode_bool_equi(
+                    &mut Msac::from_raw(&mut (*ts).msac),
+                ) as u8;
                 if 0 != 0
                     && (*(*f).frame_hdr).frame_offset as i32 == 2
                     && (*t).by >= 0
@@ -4974,16 +4966,16 @@ unsafe extern "C" fn decode_b(
                 let ctx1_0: i32 =
                     av1_get_ref_ctx((*t).a, &raw mut (*t).l, by4, bx4, have_top, have_left) as i32;
                 if crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                    &raw mut (*ts).msac,
-                    ((*ts).cdf.m.ref_0[0][ctx1_0 as usize]).as_mut_ptr(),
+                    &mut Msac::from_raw(&mut (*ts).msac),
+                    &mut (*ts).cdf.m.ref_0[0][ctx1_0 as usize],
                 ) != 0
                 {
                     let ctx2_1: i32 =
                         av1_get_bwd_ref_ctx((*t).a, &raw mut (*t).l, by4, bx4, have_top, have_left)
                             as i32;
                     if crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                        &raw mut (*ts).msac,
-                        ((*ts).cdf.m.ref_0[1][ctx2_1 as usize]).as_mut_ptr(),
+                        &mut Msac::from_raw(&mut (*ts).msac),
+                        &mut (*ts).cdf.m.ref_0[1][ctx2_1 as usize],
                     ) != 0
                     {
                         (*b).c2rust_unnamed.c2rust_unnamed_0.ref_0[0] = 6 as i8;
@@ -4998,8 +4990,8 @@ unsafe extern "C" fn decode_b(
                         ) as i32;
                         (*b).c2rust_unnamed.c2rust_unnamed_0.ref_0[0] = (4 as u32).wrapping_add(
                             crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                                &raw mut (*ts).msac,
-                                ((*ts).cdf.m.ref_0[5][ctx3_0 as usize]).as_mut_ptr(),
+                                &mut Msac::from_raw(&mut (*ts).msac),
+                                &mut (*ts).cdf.m.ref_0[5][ctx3_0 as usize],
                             ),
                         )
                             as i8;
@@ -5009,8 +5001,8 @@ unsafe extern "C" fn decode_b(
                         av1_get_fwd_ref_ctx((*t).a, &raw mut (*t).l, by4, bx4, have_top, have_left)
                             as i32;
                     if crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                        &raw mut (*ts).msac,
-                        ((*ts).cdf.m.ref_0[2][ctx2_2 as usize]).as_mut_ptr(),
+                        &mut Msac::from_raw(&mut (*ts).msac),
+                        &mut (*ts).cdf.m.ref_0[2][ctx2_2 as usize],
                     ) != 0
                     {
                         let ctx3_1: i32 = av1_get_fwd_ref_2_ctx(
@@ -5023,8 +5015,8 @@ unsafe extern "C" fn decode_b(
                         ) as i32;
                         (*b).c2rust_unnamed.c2rust_unnamed_0.ref_0[0] = (2 as u32).wrapping_add(
                             crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                                &raw mut (*ts).msac,
-                                ((*ts).cdf.m.ref_0[4][ctx3_1 as usize]).as_mut_ptr(),
+                                &mut Msac::from_raw(&mut (*ts).msac),
+                                &mut (*ts).cdf.m.ref_0[4][ctx3_1 as usize],
                             ),
                         )
                             as i8;
@@ -5039,8 +5031,8 @@ unsafe extern "C" fn decode_b(
                         ) as i32;
                         (*b).c2rust_unnamed.c2rust_unnamed_0.ref_0[0] =
                             crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                                &raw mut (*ts).msac,
-                                ((*ts).cdf.m.ref_0[3][ctx3_2 as usize]).as_mut_ptr(),
+                                &mut Msac::from_raw(&mut (*ts).msac),
+                                &mut (*ts).cdf.m.ref_0[3][ctx3_2 as usize],
                             ) as i8;
                     }
                 }
@@ -5089,14 +5081,14 @@ unsafe extern "C" fn decode_b(
             );
             if !seg.is_null() && ((*seg).skip as i32 != 0 || (*seg).globalmv as i32 != 0)
                 || crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                    &raw mut (*ts).msac,
-                    ((*ts).cdf.m.newmv_mode[(ctx_6 & 7) as usize]).as_mut_ptr(),
+                    &mut Msac::from_raw(&mut (*ts).msac),
+                    &mut (*ts).cdf.m.newmv_mode[(ctx_6 & 7) as usize],
                 ) != 0
             {
                 if !seg.is_null() && ((*seg).skip as i32 != 0 || (*seg).globalmv as i32 != 0)
                     || crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                        &raw mut (*ts).msac,
-                        ((*ts).cdf.m.globalmv_mode[(ctx_6 >> 3 & 1) as usize]).as_mut_ptr(),
+                        &mut Msac::from_raw(&mut (*ts).msac),
+                        &mut (*ts).cdf.m.globalmv_mode[(ctx_6 >> 3 & 1) as usize],
                     ) == 0
                 {
                     (*b).c2rust_unnamed.c2rust_unnamed_0.inter_mode = GLOBALMV as i32 as u8;
@@ -5125,8 +5117,8 @@ unsafe extern "C" fn decode_b(
                 } else {
                     has_subpel_filter = 1;
                     if crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                        &raw mut (*ts).msac,
-                        ((*ts).cdf.m.refmv_mode[(ctx_6 >> 4 & 15) as usize]).as_mut_ptr(),
+                        &mut Msac::from_raw(&mut (*ts).msac),
+                        &mut (*ts).cdf.m.refmv_mode[(ctx_6 >> 4 & 15) as usize],
                     ) != 0
                     {
                         (*b).c2rust_unnamed.c2rust_unnamed_0.inter_mode = NEARMV as i32 as u8;
@@ -5137,8 +5129,8 @@ unsafe extern "C" fn decode_b(
                             (*b).c2rust_unnamed.c2rust_unnamed_0.drl_idx =
                                 ((*b).c2rust_unnamed.c2rust_unnamed_0.drl_idx as u32).wrapping_add(
                                     crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                                        &raw mut (*ts).msac,
-                                        ((*ts).cdf.m.drl_bit[drl_ctx_v2_1 as usize]).as_mut_ptr(),
+                                        &mut Msac::from_raw(&mut (*ts).msac),
+                                        &mut (*ts).cdf.m.drl_bit[drl_ctx_v2_1 as usize],
                                     ),
                                 ) as u8 as u8;
                             if (*b).c2rust_unnamed.c2rust_unnamed_0.drl_idx as i32
@@ -5151,9 +5143,8 @@ unsafe extern "C" fn decode_b(
                                     ((*b).c2rust_unnamed.c2rust_unnamed_0.drl_idx as u32)
                                         .wrapping_add(
                                             crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                                                &raw mut (*ts).msac,
-                                                ((*ts).cdf.m.drl_bit[drl_ctx_v3_0 as usize])
-                                                    .as_mut_ptr(),
+                                                &mut Msac::from_raw(&mut (*ts).msac),
+                                                &mut (*ts).cdf.m.drl_bit[drl_ctx_v3_0 as usize],
                                             ),
                                         ) as u8 as u8;
                             }
@@ -5240,8 +5231,8 @@ unsafe extern "C" fn decode_b(
                     (*b).c2rust_unnamed.c2rust_unnamed_0.drl_idx =
                         ((*b).c2rust_unnamed.c2rust_unnamed_0.drl_idx as u32).wrapping_add(
                             crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                                &raw mut (*ts).msac,
-                                ((*ts).cdf.m.drl_bit[drl_ctx_v1_0 as usize]).as_mut_ptr(),
+                                &mut Msac::from_raw(&mut (*ts).msac),
+                                &mut (*ts).cdf.m.drl_bit[drl_ctx_v1_0 as usize],
                             ),
                         ) as u8 as u8;
                     if (*b).c2rust_unnamed.c2rust_unnamed_0.drl_idx as i32 == NEARER_DRL as i32
@@ -5251,8 +5242,8 @@ unsafe extern "C" fn decode_b(
                         (*b).c2rust_unnamed.c2rust_unnamed_0.drl_idx =
                             ((*b).c2rust_unnamed.c2rust_unnamed_0.drl_idx as u32).wrapping_add(
                                 crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                                    &raw mut (*ts).msac,
-                                    ((*ts).cdf.m.drl_bit[drl_ctx_v2_2 as usize]).as_mut_ptr(),
+                                    &mut Msac::from_raw(&mut (*ts).msac),
+                                    &mut (*ts).cdf.m.drl_bit[drl_ctx_v2_2 as usize],
                                 ),
                             ) as u8 as u8;
                     }
@@ -5374,8 +5365,8 @@ unsafe extern "C" fn decode_b(
             if (*(*f).seq_hdr).inter_intra as i32 != 0
                 && interintra_allowed_mask & (1 << bs as u32) as u32 != 0
                 && crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                    &raw mut (*ts).msac,
-                    ((*ts).cdf.m.interintra[ii_sz_grp as usize]).as_mut_ptr(),
+                    &mut Msac::from_raw(&mut (*ts).msac),
+                    &mut (*ts).cdf.m.interintra[ii_sz_grp as usize],
                 ) != 0
             {
                 (*b).c2rust_unnamed
@@ -5383,16 +5374,16 @@ unsafe extern "C" fn decode_b(
                     .c2rust_unnamed
                     .c2rust_unnamed
                     .interintra_mode = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(
-                    &raw mut (*ts).msac,
-                    ((*ts).cdf.m.interintra_mode[ii_sz_grp as usize]).as_mut_ptr(),
+                    &mut Msac::from_raw(&mut (*ts).msac),
+                    &mut (*ts).cdf.m.interintra_mode[ii_sz_grp as usize],
                     (N_INTER_INTRA_PRED_MODES as i32 - 1) as usize,
                 ) as u8;
                 let wedge_ctx: i32 = dav1d_wedge_ctx_lut[bs as usize] as i32;
                 (*b).c2rust_unnamed.c2rust_unnamed_0.interintra_type = (INTER_INTRA_BLEND as i32
                     as u32)
                     .wrapping_add(crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                        &raw mut (*ts).msac,
-                        ((*ts).cdf.m.interintra_wedge[wedge_ctx as usize]).as_mut_ptr(),
+                        &mut Msac::from_raw(&mut (*ts).msac),
+                        &mut (*ts).cdf.m.interintra_wedge[wedge_ctx as usize],
                     )) as u8;
                 if (*b).c2rust_unnamed.c2rust_unnamed_0.interintra_type as i32
                     == INTER_INTRA_WEDGE as i32
@@ -5402,8 +5393,8 @@ unsafe extern "C" fn decode_b(
                         .c2rust_unnamed
                         .c2rust_unnamed
                         .wedge_idx = crate::simd::msac::dav1d_msac_decode_symbol_adapt16(
-                        &raw mut (*ts).msac,
-                        ((*ts).cdf.m.wedge_idx[wedge_ctx as usize]).as_mut_ptr(),
+                        &mut Msac::from_raw(&mut (*ts).msac),
+                        &mut (*ts).cdf.m.wedge_idx[wedge_ctx as usize],
                         15 as usize,
                     ) as u8;
                 }
@@ -5477,14 +5468,14 @@ unsafe extern "C" fn decode_b(
                         && mask[0] | mask[1] != 0) as i32;
                 (*b).c2rust_unnamed.c2rust_unnamed_0.motion_mode = (if allow_warp != 0 {
                     crate::simd::msac::dav1d_msac_decode_symbol_adapt4(
-                        &raw mut (*ts).msac,
-                        ((*ts).cdf.m.motion_mode[bs as usize]).as_mut_ptr(),
+                        &mut Msac::from_raw(&mut (*ts).msac),
+                        &mut (*ts).cdf.m.motion_mode[bs as usize],
                         2 as usize,
                     )
                 } else {
                     crate::simd::msac::dav1d_msac_decode_bool_adapt(
-                        &raw mut (*ts).msac,
-                        ((*ts).cdf.m.obmc[bs as usize]).as_mut_ptr(),
+                        &mut Msac::from_raw(&mut (*ts).msac),
+                        &mut (*ts).cdf.m.obmc[bs as usize],
                     )
                 }) as u8;
                 if (*b).c2rust_unnamed.c2rust_unnamed_0.motion_mode as i32 == MM_WARP as i32 {
@@ -5645,8 +5636,8 @@ unsafe extern "C" fn decode_b(
                     bx4,
                 ) as i32;
                 filter_0[0] = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(
-                    &raw mut (*ts).msac,
-                    ((*ts).cdf.m.filter[0][ctx1_1 as usize]).as_mut_ptr(),
+                    &mut Msac::from_raw(&mut (*ts).msac),
+                    &mut (*ts).cdf.m.filter[0][ctx1_1 as usize],
                     (DAV1D_N_SWITCHABLE_FILTERS as i32 - 1) as usize,
                 ) as Dav1dFilterMode;
                 if (*(*f).seq_hdr).dual_filter != 0 {
@@ -5675,8 +5666,8 @@ unsafe extern "C" fn decode_b(
                         );
                     }
                     filter_0[1] = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(
-                        &raw mut (*ts).msac,
-                        ((*ts).cdf.m.filter[1][ctx2_3 as usize]).as_mut_ptr(),
+                        &mut Msac::from_raw(&mut (*ts).msac),
+                        &mut (*ts).cdf.m.filter[1][ctx2_3 as usize],
                         (DAV1D_N_SWITCHABLE_FILTERS as i32 - 1) as usize,
                     ) as Dav1dFilterMode;
                     if 0 != 0
@@ -6419,8 +6410,8 @@ unsafe extern "C" fn decode_sb(
     let pc: *mut u16 = ((*ts).cdf.m.partition[bl as usize][ctx as usize]).as_mut_ptr();
     if have_h_split != 0 && have_v_split != 0 {
         bp = crate::simd::msac::dav1d_msac_decode_symbol_adapt16(
-            &raw mut (*ts).msac,
-            pc,
+            &mut Msac::from_raw(&mut (*ts).msac),
+            &mut (*ts).cdf.m.partition[bl as usize][ctx as usize],
             dav1d_partition_type_count[bl as usize] as usize,
         ) as BlockPartition;
         if (*f).cur.p.layout as u32 == DAV1D_PIXEL_LAYOUT_I422 as i32 as u32
@@ -6855,7 +6846,7 @@ unsafe extern "C" fn decode_sb(
         }
     } else if have_h_split != 0 {
         let is_split: u32 = crate::simd::msac::dav1d_msac_decode_bool(
-            &raw mut (*ts).msac,
+            &mut Msac::from_raw(&mut (*ts).msac),
             gather_top_partition_prob(pc, bl),
         );
         if 0 != 0
@@ -6940,7 +6931,7 @@ unsafe extern "C" fn decode_sb(
         } else {
         };
         let is_split_0: u32 = crate::simd::msac::dav1d_msac_decode_bool(
-            &raw mut (*ts).msac,
+            &mut Msac::from_raw(&mut (*ts).msac),
             gather_left_partition_prob(pc, bl),
         );
         if (*f).cur.p.layout as u32 == DAV1D_PIXEL_LAYOUT_I422 as i32 as u32 && is_split_0 == 0 {
@@ -7197,14 +7188,19 @@ unsafe extern "C" fn setup_tile(
     let row_sb_start: i32 = (*(*f).frame_hdr).tiling.row_start_sb[tile_row as usize] as i32;
     let row_sb_end: i32 = (*(*f).frame_hdr).tiling.row_start_sb[(tile_row + 1) as usize] as i32;
     let sb_shift: i32 = (*f).sb_shift;
-    dav1d_cdf_thread_copy(&raw mut (*ts).cdf, &(*f).in_cdf);
+    dav1d_cdf_thread_copy(&mut (*ts).cdf, &(*f).in_cdf);
     (*ts).last_qidx = (*(*f).frame_hdr).quant.yac as i32;
     (*ts).last_delta_lf.u32_0 = 0 as u32;
+    let tile_slice = if data.is_null() {
+        debug_assert_eq!(sz, 0);
+        &[]
+    } else {
+        core::slice::from_raw_parts(data, sz)
+    };
     dav1d_msac_init(
-        &raw mut (*ts).msac,
-        data,
-        sz,
-        (*(*f).frame_hdr).disable_cdf_update as i32,
+        &mut (*ts).msac,
+        tile_slice,
+        (*(*f).frame_hdr).disable_cdf_update != 0,
     );
     (*ts).tiling.row = tile_row;
     (*ts).tiling.col = tile_col;
@@ -7289,18 +7285,18 @@ unsafe extern "C" fn read_restoration_info(
     let lr_ref: *const Av1RestorationUnit = (*ts).lr_ref[p as usize];
     if frame_type as u32 == DAV1D_RESTORATION_SWITCHABLE as i32 as u32 {
         let filter: i32 = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(
-            &raw mut (*ts).msac,
-            ((*ts).cdf.m.restore_switchable).as_mut_ptr(),
+            &mut Msac::from_raw(&mut (*ts).msac),
+            &mut (*ts).cdf.m.restore_switchable,
             2 as usize,
         ) as i32;
         (*lr).type_0 = (filter + (filter != 0) as i32) as u8;
     } else {
         let type_0: u32 = crate::simd::msac::dav1d_msac_decode_bool_adapt(
-            &raw mut (*ts).msac,
+            &mut Msac::from_raw(&mut (*ts).msac),
             if frame_type as u32 == DAV1D_RESTORATION_WIENER as i32 as u32 {
-                ((*ts).cdf.m.restore_wiener).as_mut_ptr()
+                &mut (*ts).cdf.m.restore_wiener
             } else {
-                ((*ts).cdf.m.restore_sgrproj).as_mut_ptr()
+                &mut (*ts).cdf.m.restore_sgrproj
             },
         ) as u32;
         (*lr).type_0 = (if type_0 != 0 {
@@ -7310,50 +7306,30 @@ unsafe extern "C" fn read_restoration_info(
         }) as u8;
     }
     if (*lr).type_0 as i32 == DAV1D_RESTORATION_WIENER as i32 {
+        let mut msac = Msac::from_raw(&mut (*ts).msac);
         (*lr).filter_v[0] = (if p != 0 {
             0
         } else {
-            dav1d_msac_decode_subexp(
-                &raw mut (*ts).msac,
-                (*lr_ref).filter_v[0] as i32 + 5,
-                16,
-                1 as u32,
-            ) - 5
+            dav1d_msac_decode_subexp(&mut msac, (*lr_ref).filter_v[0] as i32 + 5, 16, 1 as u32) - 5
         }) as i8;
-        (*lr).filter_v[1] = (dav1d_msac_decode_subexp(
-            &raw mut (*ts).msac,
-            (*lr_ref).filter_v[1] as i32 + 23,
-            32,
-            2 as u32,
-        ) - 23) as i8;
-        (*lr).filter_v[2] = (dav1d_msac_decode_subexp(
-            &raw mut (*ts).msac,
-            (*lr_ref).filter_v[2] as i32 + 17,
-            64,
-            3 as u32,
-        ) - 17) as i8;
+        (*lr).filter_v[1] =
+            (dav1d_msac_decode_subexp(&mut msac, (*lr_ref).filter_v[1] as i32 + 23, 32, 2 as u32)
+                - 23) as i8;
+        (*lr).filter_v[2] =
+            (dav1d_msac_decode_subexp(&mut msac, (*lr_ref).filter_v[2] as i32 + 17, 64, 3 as u32)
+                - 17) as i8;
         (*lr).filter_h[0] = (if p != 0 {
             0
         } else {
-            dav1d_msac_decode_subexp(
-                &raw mut (*ts).msac,
-                (*lr_ref).filter_h[0] as i32 + 5,
-                16,
-                1 as u32,
-            ) - 5
+            dav1d_msac_decode_subexp(&mut msac, (*lr_ref).filter_h[0] as i32 + 5, 16, 1 as u32) - 5
         }) as i8;
-        (*lr).filter_h[1] = (dav1d_msac_decode_subexp(
-            &raw mut (*ts).msac,
-            (*lr_ref).filter_h[1] as i32 + 23,
-            32,
-            2 as u32,
-        ) - 23) as i8;
-        (*lr).filter_h[2] = (dav1d_msac_decode_subexp(
-            &raw mut (*ts).msac,
-            (*lr_ref).filter_h[2] as i32 + 17,
-            64,
-            3 as u32,
-        ) - 17) as i8;
+        (*lr).filter_h[1] =
+            (dav1d_msac_decode_subexp(&mut msac, (*lr_ref).filter_h[1] as i32 + 23, 32, 2 as u32)
+                - 23) as i8;
+        (*lr).filter_h[2] =
+            (dav1d_msac_decode_subexp(&mut msac, (*lr_ref).filter_h[2] as i32 + 17, 64, 3 as u32)
+                - 17) as i8;
+        drop(msac);
         memcpy(
             ((*lr).sgr_weights).as_mut_ptr() as *mut core::ffi::c_void,
             ((*lr_ref).sgr_weights).as_ptr() as *const core::ffi::c_void,
@@ -7384,9 +7360,10 @@ unsafe extern "C" fn read_restoration_info(
         let idx: u32 = dav1d_msac_decode_bools(&raw mut (*ts).msac, 4 as u32) as u32;
         let sgr_params: *const u16 = (dav1d_sgr_params.0[idx as usize]).as_ptr();
         (*lr).type_0 = ((*lr).type_0 as u32).wrapping_add(idx) as u8 as u8;
+        let mut msac = Msac::from_raw(&mut (*ts).msac);
         (*lr).sgr_weights[0] = (if *sgr_params.offset(0) as i32 != 0 {
             dav1d_msac_decode_subexp(
-                &raw mut (*ts).msac,
+                &mut msac,
                 (*lr_ref).sgr_weights[0] as i32 + 96,
                 128,
                 4 as u32,
@@ -7396,7 +7373,7 @@ unsafe extern "C" fn read_restoration_info(
         }) as i8;
         (*lr).sgr_weights[1] = (if *sgr_params.offset(1) as i32 != 0 {
             dav1d_msac_decode_subexp(
-                &raw mut (*ts).msac,
+                &mut msac,
                 (*lr_ref).sgr_weights[1] as i32 + 32,
                 128,
                 4 as u32,
@@ -8263,32 +8240,22 @@ pub unsafe extern "C" fn dav1d_decode_frame_init(f: *mut Dav1dFrameContext) -> i
                                                                                                 ((*f).dq).as_mut_ptr() as *mut [[u16; 2]; 3],
                                                                                             );
                                                                                             if (*(*f).frame_hdr).quant.qm != 0 {
-                                                                                                let mut i: i32 = 0;
-                                                                                                while i < N_RECT_TX_SIZES as i32 {
-                                                                                                    (*f).qm[i as usize][0] = dav1d_qm_tbl[(*(*f)
+                                                                                                for i in 0..N_RECT_TX_SIZES as usize {
+                                                                                                    (*f).qm[i][0] = dav1d_qm_tbl[(*(*f)
                                                                                                         .frame_hdr)
                                                                                                         .quant
-                                                                                                        .qm_y as usize][0][i as usize]
-                                                                                                        .map_or(core::ptr::null(), <[u8]>::as_ptr);
-                                                                                                    (*f).qm[i as usize][1] = dav1d_qm_tbl[(*(*f)
+                                                                                                        .qm_y as usize][0][i];
+                                                                                                    (*f).qm[i][1] = dav1d_qm_tbl[(*(*f)
                                                                                                         .frame_hdr)
                                                                                                         .quant
-                                                                                                        .qm_u as usize][1][i as usize]
-                                                                                                        .map_or(core::ptr::null(), <[u8]>::as_ptr);
-                                                                                                    (*f).qm[i as usize][2] = dav1d_qm_tbl[(*(*f)
+                                                                                                        .qm_u as usize][1][i];
+                                                                                                    (*f).qm[i][2] = dav1d_qm_tbl[(*(*f)
                                                                                                         .frame_hdr)
                                                                                                         .quant
-                                                                                                        .qm_v as usize][1][i as usize]
-                                                                                                        .map_or(core::ptr::null(), <[u8]>::as_ptr);
-                                                                                                    i += 1;
+                                                                                                        .qm_v as usize][1][i];
                                                                                                 }
                                                                                             } else {
-                                                                                                memset(
-                                                                                                    ((*f).qm).as_mut_ptr() as *mut core::ffi::c_void,
-                                                                                                    0,
-                                                                                                    ::core::mem::size_of::<[[*const u8; 3]; 19]>()
-                                                                                                        as usize,
-                                                                                                );
+                                                                                                (*f).qm = [[None; 3]; 19];
                                                                                             }
                                                                                             if (*(*f).frame_hdr).switchable_comp_refs != 0 {
                                                                                                 let mut i_0: i32 = 0;
@@ -8454,7 +8421,11 @@ pub unsafe extern "C" fn dav1d_decode_frame_init_cdf(f: *mut Dav1dFrameContext) 
     let c: *const Dav1dContext = (*f).c;
     let mut retval: i32 = -22;
     if (*(*f).frame_hdr).refresh_context != 0 {
-        dav1d_cdf_thread_copy((*f).out_cdf.data.cdf, &raw mut (*f).in_cdf);
+        let out_cdf = (*f)
+            .out_cdf
+            .as_cdf_mut()
+            .expect("out_cdf is uniquely owned during frame decode");
+        dav1d_cdf_thread_copy(out_cdf, &(*f).in_cdf);
     }
     let mut tile_row: i32 = 0;
     let mut tile_col: i32 = 0;
@@ -8637,10 +8608,7 @@ pub unsafe extern "C" fn dav1d_decode_frame_exit(f: *mut Dav1dFrameContext, retv
     }
     dav1d_picture_unref(&mut (*f).cur);
     dav1d_thread_picture_unref(&mut (*f).sr_cur);
-    dav1d_cdf_thread_unref(&raw mut (*f).in_cdf);
-    if !((*f).frame_hdr).is_null() && (*(*f).frame_hdr).refresh_context as i32 != 0 {
-        dav1d_cdf_thread_unref(&raw mut (*f).out_cdf);
-    }
+    dav1d_cdf_thread_unref(&mut (*f).in_cdf);
     (*f).cur_segmap_ref = None;
     (*f).prev_segmap_ref = None;
     (*f).mvs_ref = None;
@@ -8687,10 +8655,14 @@ pub unsafe extern "C" fn dav1d_decode_frame(f: *mut Dav1dFrameContext) -> i32 {
                 && (*(*f).frame_hdr).refresh_context as i32 != 0
                 && (*f).task_thread.update_set != 0
             {
+                let out_cdf = (*f)
+                    .out_cdf
+                    .as_cdf_mut()
+                    .expect("out_cdf is uniquely owned during frame decode");
                 dav1d_cdf_thread_update(
-                    (*f).frame_hdr,
-                    (*f).out_cdf.data.cdf,
-                    &raw mut (*((*f).ts).offset((*(*f).frame_hdr).tiling.update as isize)).cdf,
+                    &*(*f).frame_hdr,
+                    out_cdf,
+                    &(*((*f).ts).offset((*(*f).frame_hdr).tiling.update as isize)).cdf,
                 );
             }
         }
@@ -8884,20 +8856,17 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                 _ => {
                     if (*(*f).frame_hdr).primary_ref_frame as i32 == DAV1D_PRIMARY_REF_NONE {
                         dav1d_cdf_thread_init_static(
-                            &raw mut (*f).in_cdf,
+                            &mut (*f).in_cdf,
                             (*(*f).frame_hdr).quant.yac as u32,
                         );
                     } else {
                         let pri_ref_0: i32 = (*(*f).frame_hdr).refidx
                             [(*(*f).frame_hdr).primary_ref_frame as usize]
                             as i32;
-                        dav1d_cdf_thread_ref(
-                            &raw mut (*f).in_cdf,
-                            &raw mut *((*c).cdf).as_mut_ptr().offset(pri_ref_0 as isize),
-                        );
+                        dav1d_cdf_thread_ref(&mut (*f).in_cdf, &(*c).cdf[pri_ref_0 as usize]);
                     }
                     if (*(*f).frame_hdr).refresh_context != 0 {
-                        res = dav1d_cdf_thread_alloc(c, &raw mut (*f).out_cdf);
+                        res = dav1d_cdf_thread_alloc((*c).cdf_pool.as_ref(), &mut (*f).out_cdf);
                         if res < 0 {
                             current_block = 25;
                         } else {
@@ -9349,6 +9318,10 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                                                                     .frame_hdr)
                                                                     .refresh_frame_flags
                                                                     as u32;
+                                                                let refresh_context = (*(*f)
+                                                                    .frame_hdr)
+                                                                    .refresh_context
+                                                                    != 0;
                                                                 let mut i_2: i32 = 0;
                                                                 while i_2 < 8 {
                                                                     if refresh_frame_flags
@@ -9375,24 +9348,14 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                                                                             &(*f).sr_cur,
                                                                         );
                                                                         dav1d_cdf_thread_unref(
-                                                                            &raw mut *((*c).cdf)
-                                                                                .as_mut_ptr()
-                                                                                .offset(
-                                                                                    i_2 as isize,
-                                                                                ),
+                                                                            &mut (*c).cdf
+                                                                                [i_2 as usize],
                                                                         );
-                                                                        if (*(*f).frame_hdr)
-                                                                            .refresh_context
-                                                                            != 0
-                                                                        {
+                                                                        if !refresh_context {
                                                                             dav1d_cdf_thread_ref(
-                                                                                &raw mut *((*c).cdf).as_mut_ptr().offset(i_2 as isize),
-                                                                                &raw mut (*f).out_cdf,
-                                                                            );
-                                                                        } else {
-                                                                            dav1d_cdf_thread_ref(
-                                                                                &raw mut *((*c).cdf).as_mut_ptr().offset(i_2 as isize),
-                                                                                &raw mut (*f).in_cdf,
+                                                                                &mut (*c).cdf
+                                                                                    [i_2 as usize],
+                                                                                &(*f).in_cdf,
                                                                             );
                                                                         }
                                                                         (*c).refs[i_2 as usize]
@@ -9443,7 +9406,8 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                                                                                 );
                                                                             }
                                                                             dav1d_cdf_thread_unref(
-                                                                                &raw mut *((*c).cdf).as_mut_ptr().offset(i_3 as isize),
+                                                                                &mut (*c).cdf
+                                                                                    [i_3 as usize],
                                                                             );
                                                                             (*c).refs
                                                                                 [i_3 as usize]
@@ -9456,6 +9420,23 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                                                                     }
                                                                     current_block = 25;
                                                                 } else {
+                                                                    if refresh_context {
+                                                                        for i_2 in 0..8usize {
+                                                                            if refresh_frame_flags
+                                                                                & (1u32 << i_2)
+                                                                                != 0
+                                                                            {
+                                                                                dav1d_cdf_thread_ref(
+                                                                                    &mut (*c).cdf
+                                                                                        [i_2],
+                                                                                    &(*f).out_cdf,
+                                                                                );
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                    dav1d_cdf_thread_unref(
+                                                                        &mut (*f).out_cdf,
+                                                                    );
                                                                     current_block = 33;
                                                                 }
                                                                 match current_block {
@@ -9479,10 +9460,8 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
         _ => {}
     }
     *&raw mut (*f).task_thread.error = 1;
-    dav1d_cdf_thread_unref(&raw mut (*f).in_cdf);
-    if (*(*f).frame_hdr).refresh_context != 0 {
-        dav1d_cdf_thread_unref(&raw mut (*f).out_cdf);
-    }
+    dav1d_cdf_thread_unref(&mut (*f).in_cdf);
+    dav1d_cdf_thread_unref(&mut (*f).out_cdf);
     let mut i_4: i32 = 0;
     while i_4 < 7 {
         if !((*f).refp[i_4 as usize].p.frame_hdr).is_null() {

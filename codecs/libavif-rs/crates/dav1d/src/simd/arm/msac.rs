@@ -32,6 +32,7 @@
 use core::ffi::c_uint;
 
 use super::super::arm64::msac::*;
+use super::super::Msac;
 use crate::common::msac as c;
 
 /// The original's `HAVE_ASM` for `src/arm/msac.h`: a constant, so that the
@@ -41,16 +42,24 @@ const fn neon() -> bool {
     !cfg!(dav1d_portable)
 }
 
-// Safety of the seven functions below: as for the C functions they replace
-// (src/msac.h): `s` points to the decoder's live, initialized MsacContext
-// and `cdf` to the CDF array the original passes at that call site (see
-// simd/arm64/msac.rs for what the kernels read and write).
+// Safety of the seven functions below: `Msac` guarantees the underlying
+// `MsacContext` and its `buf_pos..buf_end` slice are live, and fixed-size
+// `&mut [u16; N]` references guarantee the exact CDF width each NEON kernel
+// reads and writes (see `simd/arm64/msac.rs`).
 
 /// `dav1d_msac_decode_symbol_adapt4` (n_symbols 1–3)
 #[inline(always)]
-pub unsafe fn dav1d_msac_decode_symbol_adapt4(s: *mut MsacContext, cdf: *mut u16, n_symbols: usize) -> c_uint {
+pub(crate) fn dav1d_msac_decode_symbol_adapt4(
+    s: &mut Msac<'_>,
+    cdf: &mut [u16; 4],
+    n_symbols: usize,
+) -> c_uint {
+    assert!((1..=3).contains(&n_symbols));
     if neon() {
-        dav1d_msac_decode_symbol_adapt4_neon(s, cdf, n_symbols)
+        // SAFETY: `Msac` guarantees `s` is live with normalized `rng` in `0x8000..=0xffff`,
+        // `cdf` holds 4 writable halfwords, and `n_symbols` is checked in `1..=3` above
+        // (keeping `cdf[n_symbols]` and `COEFFS` indexing in bounds).
+        unsafe { dav1d_msac_decode_symbol_adapt4_neon(s.as_mut_ptr(), cdf.as_mut_ptr(), n_symbols) }
     } else {
         c::dav1d_msac_decode_symbol_adapt_c(s, cdf, n_symbols)
     }
@@ -58,9 +67,17 @@ pub unsafe fn dav1d_msac_decode_symbol_adapt4(s: *mut MsacContext, cdf: *mut u16
 
 /// `dav1d_msac_decode_symbol_adapt8` (n_symbols 1–7)
 #[inline(always)]
-pub unsafe fn dav1d_msac_decode_symbol_adapt8(s: *mut MsacContext, cdf: *mut u16, n_symbols: usize) -> c_uint {
+pub(crate) fn dav1d_msac_decode_symbol_adapt8(
+    s: &mut Msac<'_>,
+    cdf: &mut [u16; 8],
+    n_symbols: usize,
+) -> c_uint {
+    assert!((1..=7).contains(&n_symbols));
     if neon() {
-        dav1d_msac_decode_symbol_adapt8_neon(s, cdf, n_symbols)
+        // SAFETY: `Msac` guarantees `s` is live with normalized `rng` in `0x8000..=0xffff`,
+        // `cdf` holds 8 writable halfwords, and `n_symbols` is checked in `1..=7` above
+        // (keeping `cdf[n_symbols]` and `COEFFS` indexing in bounds).
+        unsafe { dav1d_msac_decode_symbol_adapt8_neon(s.as_mut_ptr(), cdf.as_mut_ptr(), n_symbols) }
     } else {
         c::dav1d_msac_decode_symbol_adapt_c(s, cdf, n_symbols)
     }
@@ -68,9 +85,17 @@ pub unsafe fn dav1d_msac_decode_symbol_adapt8(s: *mut MsacContext, cdf: *mut u16
 
 /// `dav1d_msac_decode_symbol_adapt16` (n_symbols 3–15)
 #[inline(always)]
-pub unsafe fn dav1d_msac_decode_symbol_adapt16(s: *mut MsacContext, cdf: *mut u16, n_symbols: usize) -> c_uint {
+pub(crate) fn dav1d_msac_decode_symbol_adapt16(
+    s: &mut Msac<'_>,
+    cdf: &mut [u16; 16],
+    n_symbols: usize,
+) -> c_uint {
+    assert!((3..=15).contains(&n_symbols));
     if neon() {
-        dav1d_msac_decode_symbol_adapt16_neon(s, cdf, n_symbols)
+        // SAFETY: `Msac` guarantees `s` is live with normalized `rng` in `0x8000..=0xffff`,
+        // `cdf` holds 16 writable halfwords, and `n_symbols` is checked in `3..=15` above
+        // (keeping `cdf[n_symbols]` and `COEFFS` indexing in bounds).
+        unsafe { dav1d_msac_decode_symbol_adapt16_neon(s.as_mut_ptr(), cdf.as_mut_ptr(), n_symbols) }
     } else {
         c::dav1d_msac_decode_symbol_adapt_c(s, cdf, n_symbols)
     }
@@ -78,9 +103,10 @@ pub unsafe fn dav1d_msac_decode_symbol_adapt16(s: *mut MsacContext, cdf: *mut u1
 
 /// `dav1d_msac_decode_hi_tok`
 #[inline(always)]
-pub unsafe fn dav1d_msac_decode_hi_tok(s: *mut MsacContext, cdf: *mut u16) -> c_uint {
+pub(crate) fn dav1d_msac_decode_hi_tok(s: &mut Msac<'_>, cdf: &mut [u16; 4]) -> c_uint {
     if neon() {
-        dav1d_msac_decode_hi_tok_neon(s, cdf)
+        // SAFETY: `s` is live and `cdf` holds 4 writable halfwords.
+        unsafe { dav1d_msac_decode_hi_tok_neon(s.as_mut_ptr(), cdf.as_mut_ptr()) }
     } else {
         c::dav1d_msac_decode_hi_tok_c(s, cdf)
     }
@@ -88,9 +114,10 @@ pub unsafe fn dav1d_msac_decode_hi_tok(s: *mut MsacContext, cdf: *mut u16) -> c_
 
 /// `dav1d_msac_decode_bool_adapt`
 #[inline(always)]
-pub unsafe fn dav1d_msac_decode_bool_adapt(s: *mut MsacContext, cdf: *mut u16) -> c_uint {
+pub(crate) fn dav1d_msac_decode_bool_adapt(s: &mut Msac<'_>, cdf: &mut [u16; 2]) -> c_uint {
     if neon() {
-        dav1d_msac_decode_bool_adapt_neon(s, cdf)
+        // SAFETY: `s` is live and `cdf` holds 2 writable halfwords.
+        unsafe { dav1d_msac_decode_bool_adapt_neon(s.as_mut_ptr(), cdf.as_mut_ptr()) }
     } else {
         c::dav1d_msac_decode_bool_adapt_c(s, cdf)
     }
@@ -98,9 +125,10 @@ pub unsafe fn dav1d_msac_decode_bool_adapt(s: *mut MsacContext, cdf: *mut u16) -
 
 /// `dav1d_msac_decode_bool_equi`
 #[inline(always)]
-pub unsafe fn dav1d_msac_decode_bool_equi(s: *mut MsacContext) -> c_uint {
+pub(crate) fn dav1d_msac_decode_bool_equi(s: &mut Msac<'_>) -> c_uint {
     if neon() {
-        dav1d_msac_decode_bool_equi_neon(s)
+        // SAFETY: `s` is live.
+        unsafe { dav1d_msac_decode_bool_equi_neon(s.as_mut_ptr()) }
     } else {
         c::dav1d_msac_decode_bool_equi_c(s)
     }
@@ -108,26 +136,30 @@ pub unsafe fn dav1d_msac_decode_bool_equi(s: *mut MsacContext) -> c_uint {
 
 /// `dav1d_msac_decode_bool`
 #[inline(always)]
-pub unsafe fn dav1d_msac_decode_bool(s: *mut MsacContext, f: c_uint) -> c_uint {
+pub(crate) fn dav1d_msac_decode_bool(s: &mut Msac<'_>, f: c_uint) -> c_uint {
     if neon() {
-        dav1d_msac_decode_bool_neon(s, f)
+        // SAFETY: `s` is live.
+        unsafe { dav1d_msac_decode_bool_neon(s.as_mut_ptr(), f) }
     } else {
         c::dav1d_msac_decode_bool_c(s, f)
     }
 }
 
 /// The refill of the kernels, for `common/symbol_reader.rs`: `count` and `window`
-/// stand for the context's `cnt` and `dif`; returns their new values. Safety as
-/// above.
+/// stand for the context's `cnt` and `dif`; returns their new values.
 #[inline(always)]
-pub(crate) unsafe fn refill(s: *mut MsacContext, count: u32, window: u64) -> (u32, u64) {
+pub(crate) fn refill(s: &mut Msac<'_>, count: u32, window: u64) -> (u32, u64) {
+    assert!((-15..0).contains(&(count as i32)));
     if neon() {
-        super::super::arm64::msac::refill(s, count, window)
+        // SAFETY: `Msac` guarantees `s` and `buf_pos..buf_end` are live, and `count as i32`
+        // is checked in `-15..0` above so `(48 - count) / 8` is 6 or 7 (`<= 8` bytes when
+        // `buf_pos + 8 <= buf_end`) and `buf_pos` can never advance past `buf_end`.
+        unsafe { super::super::arm64::msac::refill(s.as_mut_ptr(), count, window) }
     } else {
-        (*s).cnt = count as i32;
-        (*s).dif = window as usize;
-        c::ctx_refill(s);
-        ((*s).cnt as u32, (*s).dif as u64)
+        let rng = s.rng();
+        s.store_state(window, rng, count);
+        s.ctx_refill();
+        (s.cnt() as u32, s.dif() as u64)
     }
 }
 
@@ -206,8 +238,8 @@ mod tests {
                         if !ok {
                             continue;
                         }
-                        let mut a: C = core::mem::zeroed();
-                        dav1d_msac_init(&mut a, buf.as_ptr(), buf.len(), (update == 0) as i32);
+                        let mut a: C = C::ZEROED;
+                        dav1d_msac_init(&mut a, &buf, update == 0);
                         let mut b: C = core::ptr::read(&a);
                         // randomize_cdf of the original test: cdf[n] is the count (0).
                         let n = if kind >= 4 { 1 } else { ns };
@@ -220,33 +252,34 @@ mod tests {
                         let mut f = 16384u32;
                         while a.cnt >= 0 {
                             f = (f * 7 + 1) & 0x7fff;
+                            let mut ma = crate::simd::Msac::from_raw(&mut a);
                             let (ra, rb) = match kind {
                                 0 => (
-                                    c::dav1d_msac_decode_symbol_adapt_c(&mut a, cdf.as_mut_ptr(), ns),
+                                    c::dav1d_msac_decode_symbol_adapt_c(&mut ma, &mut cdf[..=ns], ns),
                                     dav1d_msac_decode_symbol_adapt4_neon((&mut b as *mut C).cast(), cdf_b.as_mut_ptr(), ns),
                                 ),
                                 1 => (
-                                    c::dav1d_msac_decode_symbol_adapt_c(&mut a, cdf.as_mut_ptr(), ns),
+                                    c::dav1d_msac_decode_symbol_adapt_c(&mut ma, &mut cdf[..=ns], ns),
                                     dav1d_msac_decode_symbol_adapt8_neon((&mut b as *mut C).cast(), cdf_b.as_mut_ptr(), ns),
                                 ),
                                 2 => (
-                                    c::dav1d_msac_decode_symbol_adapt_c(&mut a, cdf.as_mut_ptr(), ns),
+                                    c::dav1d_msac_decode_symbol_adapt_c(&mut ma, &mut cdf[..=ns], ns),
                                     dav1d_msac_decode_symbol_adapt16_neon((&mut b as *mut C).cast(), cdf_b.as_mut_ptr(), ns),
                                 ),
                                 3 => (
-                                    c::dav1d_msac_decode_hi_tok_c(&mut a, cdf.as_mut_ptr()),
+                                    c::dav1d_msac_decode_hi_tok_c(&mut ma, (&mut cdf[..4]).try_into().unwrap()),
                                     dav1d_msac_decode_hi_tok_neon((&mut b as *mut C).cast(), cdf_b.as_mut_ptr()),
                                 ),
                                 4 => (
-                                    c::dav1d_msac_decode_bool_adapt_c(&mut a, cdf.as_mut_ptr()),
+                                    c::dav1d_msac_decode_bool_adapt_c(&mut ma, (&mut cdf[..2]).try_into().unwrap()),
                                     dav1d_msac_decode_bool_adapt_neon((&mut b as *mut C).cast(), cdf_b.as_mut_ptr()),
                                 ),
                                 5 => (
-                                    c::dav1d_msac_decode_bool_equi_c(&mut a),
+                                    c::dav1d_msac_decode_bool_equi_c(&mut ma),
                                     dav1d_msac_decode_bool_equi_neon((&mut b as *mut C).cast()),
                                 ),
                                 _ => (
-                                    c::dav1d_msac_decode_bool_c(&mut a, f),
+                                    c::dav1d_msac_decode_bool_c(&mut ma, f),
                                     dav1d_msac_decode_bool_neon((&mut b as *mut C).cast(), f),
                                 ),
                             };

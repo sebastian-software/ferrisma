@@ -34,7 +34,7 @@ use crate::b8::lf_apply_tmpl::{
     dav1d_copy_lpf_8bpc, dav1d_loopfilter_sbrow_cols_8bpc, dav1d_loopfilter_sbrow_rows_8bpc,
 };
 use crate::b8::lr_apply_tmpl::dav1d_lr_sbrow_8bpc;
-use crate::common::coefs::decode_coefs;
+use crate::common::coefs::{decode_coefs, CoefBlockCtx, CoefBlockPred};
 use crate::common::ctx::{memset_likely_pow2, memset_pow2};
 use crate::common::tables::{dav1d_block_dimensions, dav1d_filter_2d, dav1d_txfm_dimensions};
 use crate::common::wedge::{ii_mask, wedge_mask};
@@ -178,7 +178,7 @@ unsafe extern "C" fn dav1d_msac_decode_bools(s: *mut MsacContext, mut n: u32) ->
         if !(fresh2 != 0) {
             break;
         }
-        v = v << 1 | crate::simd::msac::dav1d_msac_decode_bool_equi(s);
+        v = v << 1 | crate::simd::msac::dav1d_msac_decode_bool_equi(&mut Msac::from_raw(&mut *s));
     }
     return v;
 }
@@ -328,20 +328,31 @@ unsafe extern "C" fn read_coef_tree(
         let by4: i32 = (*t).by & 31;
         let mut txtp: TxfmType = DCT_DCT;
         let mut cf_ctx: u8 = 0;
-        let cf: *mut coef = ((*t).c2rust_unnamed.cf_8bpc).as_mut_ptr() as *mut coef;
+        let seg_id = (*b).seg_id as usize;
         let eob: i32 = decode_coefs(
-            t,
-            &raw mut *((*(*t).a).lcoef).as_mut_ptr().offset(bx4 as isize),
-            &raw mut *((*t).l.lcoef).as_mut_ptr().offset(by4 as isize),
-            ytx,
-            bs,
-            b,
-            0,
-            0,
-            cf,
-            &raw mut txtp,
-            &raw mut cf_ctx,
+            &mut Msac::from_raw(&mut (*ts).msac),
+            &mut (*ts).cdf,
+            &(&(*(*t).a).lcoef)[bx4 as usize..],
+            &(&(*t).l.lcoef)[by4 as usize..],
+            &mut (*t).scratch.c2rust_unnamed_0.c2rust_unnamed.levels,
+            &mut (*t).c2rust_unnamed.cf_8bpc,
+            CoefBlockCtx {
+                tx: ytx,
+                bs,
+                pred: CoefBlockPred::Inter,
+                plane: 0,
+                lossless: (*(*f).frame_hdr).segmentation.lossless[seg_id] != 0,
+                qidx: (*(*f).frame_hdr).segmentation.qidx[seg_id],
+                reduced_txtp_set: (*(*f).frame_hdr).reduced_txtp_set != 0,
+                layout: (*f).cur.p.layout,
+                bpc: (*f).cur.p.bpc,
+                dq: (*(*ts).dq.add(seg_id))[0],
+                qm: (*f).qm[ytx as usize][0],
+            },
+            &mut txtp,
+            &mut cf_ctx,
         );
+        let cf: *mut coef = ((*t).c2rust_unnamed.cf_8bpc).as_mut_ptr() as *mut coef;
         if 0 != 0
             && (*(*f).frame_hdr).frame_offset as i32 == 2
             && (*t).by >= 0
@@ -1181,20 +1192,36 @@ pub unsafe extern "C" fn dav1d_recon_b_intra_8bpc(
                     if (*b).skip == 0 {
                         let mut txtp: TxfmType = DCT_DCT;
                         let mut cf_ctx: u8 = 0;
-                        let cf: *mut coef = ((*t).c2rust_unnamed.cf_8bpc).as_mut_ptr() as *mut coef;
+                        let seg_id = (*b).seg_id as usize;
+                        let tx = (*b).c2rust_unnamed.c2rust_unnamed.tx as RectTxfmSize;
                         let eob: i32 = decode_coefs(
-                            t,
-                            &raw mut *((*(*t).a).lcoef).as_mut_ptr().offset((bx4 + x) as isize),
-                            &raw mut *((*t).l.lcoef).as_mut_ptr().offset((by4 + y) as isize),
-                            (*b).c2rust_unnamed.c2rust_unnamed.tx as RectTxfmSize,
-                            bs,
-                            b,
-                            1,
-                            0,
-                            cf,
-                            &raw mut txtp,
-                            &raw mut cf_ctx,
+                            &mut Msac::from_raw(&mut (*ts).msac),
+                            &mut (*ts).cdf,
+                            &(&(*(*t).a).lcoef)[(bx4 + x) as usize..],
+                            &(&(*t).l.lcoef)[(by4 + y) as usize..],
+                            &mut (*t).scratch.c2rust_unnamed_0.c2rust_unnamed.levels,
+                            &mut (*t).c2rust_unnamed.cf_8bpc,
+                            CoefBlockCtx {
+                                tx,
+                                bs,
+                                pred: CoefBlockPred::Intra {
+                                    y_mode: (*b).c2rust_unnamed.c2rust_unnamed.y_mode,
+                                    y_angle: (*b).c2rust_unnamed.c2rust_unnamed.y_angle,
+                                    uv_mode: (*b).c2rust_unnamed.c2rust_unnamed.uv_mode,
+                                },
+                                plane: 0,
+                                lossless: (*(*f).frame_hdr).segmentation.lossless[seg_id] != 0,
+                                qidx: (*(*f).frame_hdr).segmentation.qidx[seg_id],
+                                reduced_txtp_set: (*(*f).frame_hdr).reduced_txtp_set != 0,
+                                layout: (*f).cur.p.layout,
+                                bpc: (*f).cur.p.bpc,
+                                dq: (*(*ts).dq.add(seg_id))[0],
+                                qm: (*f).qm[tx as usize][0],
+                            },
+                            &mut txtp,
+                            &mut cf_ctx,
                         );
+                        let cf: *mut coef = ((*t).c2rust_unnamed.cf_8bpc).as_mut_ptr() as *mut coef;
                         if 0 != 0
                             && (*(*f).frame_hdr).frame_offset as i32 == 2
                             && (*t).by >= 0
@@ -1631,27 +1658,39 @@ pub unsafe extern "C" fn dav1d_recon_b_intra_8bpc(
                             if (*b).skip == 0 {
                                 let mut txtp_0: TxfmType = DCT_DCT;
                                 let mut cf_ctx_0: u8 = 0;
+                                let seg_id = (*b).seg_id as usize;
+                                let uv_tx = (*b).uvtx as RectTxfmSize;
+                                let plane = (1 + pl_0) as usize;
+                                let eob_0: i32 = decode_coefs(
+                                    &mut Msac::from_raw(&mut (*ts).msac),
+                                    &mut (*ts).cdf,
+                                    &(&(*(*t).a).ccoef[pl_0 as usize])[(cbx4 + x) as usize..],
+                                    &(&(*t).l.ccoef[pl_0 as usize])[(cby4 + y) as usize..],
+                                    &mut (*t).scratch.c2rust_unnamed_0.c2rust_unnamed.levels,
+                                    &mut (*t).c2rust_unnamed.cf_8bpc,
+                                    CoefBlockCtx {
+                                        tx: uv_tx,
+                                        bs,
+                                        pred: CoefBlockPred::Intra {
+                                            y_mode: (*b).c2rust_unnamed.c2rust_unnamed.y_mode,
+                                            y_angle: (*b).c2rust_unnamed.c2rust_unnamed.y_angle,
+                                            uv_mode: (*b).c2rust_unnamed.c2rust_unnamed.uv_mode,
+                                        },
+                                        plane,
+                                        lossless: (*(*f).frame_hdr).segmentation.lossless[seg_id]
+                                            != 0,
+                                        qidx: (*(*f).frame_hdr).segmentation.qidx[seg_id],
+                                        reduced_txtp_set: (*(*f).frame_hdr).reduced_txtp_set != 0,
+                                        layout: (*f).cur.p.layout,
+                                        bpc: (*f).cur.p.bpc,
+                                        dq: (*(*ts).dq.add(seg_id))[plane],
+                                        qm: (*f).qm[uv_tx as usize][plane],
+                                    },
+                                    &mut txtp_0,
+                                    &mut cf_ctx_0,
+                                );
                                 let cf_0: *mut coef =
                                     ((*t).c2rust_unnamed.cf_8bpc).as_mut_ptr() as *mut coef;
-                                let eob_0: i32 = decode_coefs(
-                                    t,
-                                    &raw mut *(*((*(*t).a).ccoef)
-                                        .as_mut_ptr()
-                                        .offset(pl_0 as isize))
-                                    .as_mut_ptr()
-                                    .offset((cbx4 + x) as isize),
-                                    &raw mut *(*((*t).l.ccoef).as_mut_ptr().offset(pl_0 as isize))
-                                        .as_mut_ptr()
-                                        .offset((cby4 + y) as isize),
-                                    (*b).uvtx as RectTxfmSize,
-                                    bs,
-                                    b,
-                                    1,
-                                    1 + pl_0,
-                                    cf_0,
-                                    &raw mut txtp_0,
-                                    &raw mut cf_ctx_0,
-                                );
                                 if 0 != 0
                                     && (*(*f).frame_hdr).frame_offset as i32 == 2
                                     && (*t).by >= 0
@@ -2883,29 +2922,38 @@ pub unsafe extern "C" fn dav1d_recon_b_inter_8bpc(
                         (*t).bx += init_x;
                         while x_0 < imin(cw4, init_x + 16 >> ss_hor) {
                             let mut cf_ctx: u8 = 0;
-                            let cf: *mut coef =
-                                ((*t).c2rust_unnamed.cf_8bpc).as_mut_ptr() as *mut coef;
                             let mut txtp: TxfmType =
                                 (*t).scratch.c2rust_unnamed_0.c2rust_unnamed_0.txtp_map
                                     [((by4 + (y << ss_ver)) * 32 + bx4 + (x_0 << ss_hor)) as usize]
                                     as TxfmType;
+                            let seg_id = (*b).seg_id as usize;
+                            let uv_tx = (*b).uvtx as RectTxfmSize;
+                            let plane = (1 + pl_8) as usize;
                             let eob: i32 = decode_coefs(
-                                t,
-                                &raw mut *(*((*(*t).a).ccoef).as_mut_ptr().offset(pl_8 as isize))
-                                    .as_mut_ptr()
-                                    .offset((cbx4 + x_0) as isize),
-                                &raw mut *(*((*t).l.ccoef).as_mut_ptr().offset(pl_8 as isize))
-                                    .as_mut_ptr()
-                                    .offset((cby4 + y) as isize),
-                                (*b).uvtx as RectTxfmSize,
-                                bs,
-                                b,
-                                0,
-                                1 + pl_8,
-                                cf,
-                                &raw mut txtp,
-                                &raw mut cf_ctx,
+                                &mut Msac::from_raw(&mut (*ts).msac),
+                                &mut (*ts).cdf,
+                                &(&(*(*t).a).ccoef[pl_8 as usize])[(cbx4 + x_0) as usize..],
+                                &(&(*t).l.ccoef[pl_8 as usize])[(cby4 + y) as usize..],
+                                &mut (*t).scratch.c2rust_unnamed_0.c2rust_unnamed.levels,
+                                &mut (*t).c2rust_unnamed.cf_8bpc,
+                                CoefBlockCtx {
+                                    tx: uv_tx,
+                                    bs,
+                                    pred: CoefBlockPred::Inter,
+                                    plane,
+                                    lossless: (*(*f).frame_hdr).segmentation.lossless[seg_id] != 0,
+                                    qidx: (*(*f).frame_hdr).segmentation.qidx[seg_id],
+                                    reduced_txtp_set: (*(*f).frame_hdr).reduced_txtp_set != 0,
+                                    layout: (*f).cur.p.layout,
+                                    bpc: (*f).cur.p.bpc,
+                                    dq: (*(*ts).dq.add(seg_id))[plane],
+                                    qm: (*f).qm[uv_tx as usize][plane],
+                                },
+                                &mut txtp,
+                                &mut cf_ctx,
                             );
+                            let cf: *mut coef =
+                                ((*t).c2rust_unnamed.cf_8bpc).as_mut_ptr() as *mut coef;
                             if 0 != 0
                                 && (*(*f).frame_hdr).frame_offset as i32 == 2
                                 && (*t).by >= 0
@@ -3297,8 +3345,8 @@ pub unsafe extern "C" fn dav1d_read_pal_plane_8bpc(
     let f: *const Dav1dFrameContext = (*t).f;
     (*b).c2rust_unnamed.c2rust_unnamed.pal_sz[pl as usize] =
         (crate::simd::msac::dav1d_msac_decode_symbol_adapt8(
-            &raw mut (*ts).msac,
-            ((*ts).cdf.m.pal_sz[pl as usize][sz_ctx as usize]).as_mut_ptr(),
+            &mut Msac::from_raw(&mut (*ts).msac),
+            &mut (*ts).cdf.m.pal_sz[pl as usize][sz_ctx as usize],
             6 as usize,
         ))
         .wrapping_add(2 as u32) as u8;
@@ -3377,7 +3425,8 @@ pub unsafe extern "C" fn dav1d_read_pal_plane_8bpc(
     let mut i: i32 = 0;
     let mut n: i32 = 0;
     while n < n_cache && i < pal_sz {
-        if crate::simd::msac::dav1d_msac_decode_bool_equi(&raw mut (*ts).msac) != 0 {
+        if crate::simd::msac::dav1d_msac_decode_bool_equi(&mut Msac::from_raw(&mut (*ts).msac)) != 0
+        {
             let fresh15 = i;
             i = i + 1;
             used_cache[fresh15 as usize] = cache[n as usize];
@@ -3525,7 +3574,7 @@ pub unsafe extern "C" fn dav1d_read_pal_uv_8bpc(
         .pal_8bpc[2])
         .as_mut_ptr() as *mut pixel;
     let bpc: i32 = if BITDEPTH == 8 { 8 } else { (*f).cur.p.bpc };
-    if crate::simd::msac::dav1d_msac_decode_bool_equi(&raw mut (*ts).msac) != 0 {
+    if crate::simd::msac::dav1d_msac_decode_bool_equi(&mut Msac::from_raw(&mut (*ts).msac)) != 0 {
         let bits: i32 = ((bpc - 4) as u32)
             .wrapping_add(dav1d_msac_decode_bools(&raw mut (*ts).msac, 2 as u32))
             as i32;
@@ -3537,7 +3586,9 @@ pub unsafe extern "C" fn dav1d_read_pal_uv_8bpc(
         while i < (*b).c2rust_unnamed.c2rust_unnamed.pal_sz[1] as i32 {
             let mut delta: i32 = dav1d_msac_decode_bools(&raw mut (*ts).msac, bits as u32) as i32;
             if delta != 0
-                && crate::simd::msac::dav1d_msac_decode_bool_equi(&raw mut (*ts).msac) != 0
+                && crate::simd::msac::dav1d_msac_decode_bool_equi(&mut Msac::from_raw(
+                    &mut (*ts).msac,
+                )) != 0
             {
                 delta = -delta;
             }
