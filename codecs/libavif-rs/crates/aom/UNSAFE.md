@@ -24,12 +24,12 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 6.88 % |
-| Function-body lines | 312,934 |
-| Safe function-body lines | 21,554 |
-| `unsafe` function-body lines | 291,380 |
-| `unsafe` regions | 7,262 |
-| Regions without a `SAFETY:` comment | 5,998 |
+| Safe share of function-body lines | 7.47 % |
+| Function-body lines | 311,002 |
+| Safe function-body lines | 23,257 |
+| `unsafe` function-body lines | 287,745 |
+| `unsafe` regions | 7,246 |
+| Regions without a `SAFETY:` comment | 5,908 |
 | Modules | 324 |
 | Modules without an `unsafe` region | 30 |
 | Modules under `#![forbid(unsafe_code)]` | 28 |
@@ -47,7 +47,7 @@ No region is a measured exception so far.
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 17 | 17 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 2,796 | 2,794 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 4,444 | 3,187 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 4,428 | 3,097 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -1264,6 +1264,80 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/palette.rs` | `fn av1_rd_pick_palette_intra_sby` | translated C | caller guarantees `cpi` is valid, `x` and all output pointers are exclusively accessible for this block, and `allow_palette` holds for `bsize`. |
 | `libaom/av1/encoder/palette.rs` | `fn av1_rd_pick_palette_intra_sbuv` | translated C | caller guarantees `cpi` is valid, `x` and all output pointers are exclusively accessible for this block, and `allow_palette` holds for `(*mbmi).bsize`. |
 | `libaom/av1/encoder/palette.rs` | `fn av1_restore_uv_color_map` | translated C | caller guarantees `cpi` is valid, `x` is exclusively accessible, and `(*mbmi).palette_mode_info.palette_size[1] >= 1`. |
+| `libaom/av1/encoder/partition_search.rs` | `fn set_txfm_context_ptrs` | translated C | caller guarantees `cm` and `xd` are valid and `(*cm).above_contexts.txfm[tile_row]` has room at offset `mi_col`. |
+| `libaom/av1/encoder/partition_search.rs` | `fn ensure_pmc` | translated C | caller guarantees `cpi`, `td`, and `xd` are valid, and `slot` points to a writable `*mut PICK_MODE_CONTEXT` field. |
+| `libaom/av1/encoder/partition_search.rs` | `fn ensure_pc_tree_splits` | translated C | caller guarantees `xd` and `pc_tree` are valid. |
+| `libaom/av1/encoder/partition_search.rs` | `fn attach_ctx_plane_buffers` | translated C | caller guarantees `x`, `xd`, and `ctx` are valid for `num_planes` planes and `bsize`. |
+| `libaom/av1/encoder/partition_search.rs` | `fn update_filter_type_cdf` | translated C | caller guarantees `xd` and `mbmi` are valid and `(*xd).tile_ctx` points to an exclusively owned `FRAME_CONTEXT` for the current tile thread. |
+| `libaom/av1/encoder/partition_search.rs` | `fn set_cb_offsets` | translated C | caller guarantees `cb_offset` points to at least 2 writable (possibly uninitialized) `u16` elements (`PLANE_TYPE_Y`, `PLANE_TYPE_UV`). |
+| `libaom/av1/encoder/partition_search.rs` | `fn update_cb_offsets` | translated C | caller guarantees `x` points to a valid `MACROBLOCK` with initialized `cb_offset` and `e_mbd.is_chroma_ref`. |
+| `libaom/av1/encoder/partition_search.rs` | `fn update_txfm_count` | translated C | caller guarantees `x`, `xd`, `(*xd).mi[0]`, `(*xd).tile_ctx`, and `(*xd).above_txfm_context`/`left_txfm_context` are valid for the block. |
+| `libaom/av1/encoder/partition_search.rs` | `fn tx_partition_count_update` | translated C | caller guarantees `cm` and `x` are valid, `(*cm).above_contexts.txfm` covers `(*xd).tile.tile_row` and `(*xd).mi_col..`, and `(*x).e_mbd` is valid. |
+| `libaom/av1/encoder/partition_search.rs` | `fn set_txfm_context` | translated C | caller guarantees `xd`, `(*xd).mi[0]`, and `(*xd).above_txfm_context` / `left_txfm_context` are valid for the current block. |
+| `libaom/av1/encoder/partition_search.rs` | `fn tx_partition_set_contexts` | translated C | caller guarantees `cm` and `xd` are valid and `(*cm).above_contexts.txfm` covers `(*xd).tile.tile_row` and `(*xd).mi_col..`. |
+| `libaom/av1/encoder/partition_search.rs` | `fn update_zeromv_cnt` | translated C | caller guarantees `cpi` and `mi` are valid, and `(*cpi).consec_zero_mv` has exclusively owned entries for the 8x8 blocks covered by `(mi_row, mi_col, bsize)` within this tile thread (accessed strictly as per-row slices of width `xmis`). |
+| `libaom/av1/encoder/partition_search.rs` | `fn encode_superblock` | translated C | caller guarantees `cpi`, `tile_data`, `td`, `t`, and (when `dry_run == DRY_RUN_COSTCOEFFS`) `rate` are valid for the current block, and `(*td).mb` has offsets configured via `av1_set_offsets*`. |
+| `libaom/av1/encoder/partition_search.rs` | `fn setup_block_rdmult` | translated C | caller guarantees `cpi` and `x` are valid, and `mbmi` is non-null whenever `aq_mode != NO_AQ`. |
+| `libaom/av1/encoder/partition_search.rs` | `fn av1_set_offsets_without_segment_id` | translated C | caller guarantees `cpi`, `tile`, and `x` are valid, and `(mi_row, mi_col, bsize)` lies within the frame's mode-info grid and plane buffer bounds. |
+| `libaom/av1/encoder/partition_search.rs` | `fn av1_set_offsets` | translated C | caller guarantees `cpi`, `tile`, and `x` are valid, and `(mi_row, mi_col, bsize)` lies within the frame's mode-info grid and plane buffer bounds. |
+| `libaom/av1/encoder/partition_search.rs` | `fn hybrid_intra_mode_search` | translated C | caller guarantees `cpi`, `x`, `rd_cost`, and `ctx` are valid for the current block. |
+| `libaom/av1/encoder/partition_search.rs` | `fn wait_for_top_right_sb` | translated C | caller guarantees `enc_row_mt`, `row_mt_sync`, and `tile_info` are valid, and `(*enc_row_mt).sync_read_ptr` is initialized when invoked. |
+| `libaom/av1/encoder/partition_search.rs` | `fn pick_sb_modes` | translated C | caller guarantees `cpi`, `tile_data`, `x`, `rd_cost`, and `ctx` are valid for the current block, and `(*ctx)` plane coefficient buffers cover `bsize`. |
+| `libaom/av1/encoder/partition_search.rs` | `fn update_stats` | translated C | caller guarantees `cm` and `td` are valid, `(*td).mb.e_mbd.mi[0]` points to the current block's `MB_MODE_INFO`, and `(*td).mb.e_mbd.tile_ctx` is exclusively owned by this tile thread. |
+| `libaom/av1/encoder/partition_search.rs` | `fn encode_b` | translated C | caller guarantees `cpi`, `tile_data`, `td`, `tp`, `ctx`, and (when `dry_run == DRY_RUN_COSTCOEFFS`) `rate` are valid for the current block. |
+| `libaom/av1/encoder/partition_search.rs` | `fn encode_sb` | translated C | caller guarantees `cpi`, `td`, `tile_data`, `tp`, and `pc_tree` (and all child contexts required by `(*pc_tree).partitioning`) are valid. |
+| `libaom/av1/encoder/partition_search.rs` | `fn av1_rd_use_partition` | translated C | all-zero bit pattern is valid for `RD_SEARCH_MACROBLOCK_CONTEXT` (integer entropy/partition/txfm contexts and null pointers), and required because `av1_save_context` takes array references via `.as_mut_ptr()` before overwriting. |
+| `libaom/av1/encoder/partition_search.rs` | `fn encode_b_nonrd` | translated C | caller guarantees `cpi`, `tile_data`, `td`, `tp`, `ctx`, and (when `dry_run == DRY_RUN_COSTCOEFFS`) `rate` are valid for the current block. |
+| `libaom/av1/encoder/partition_search.rs` | `fn get_force_zeromv_skip_flag_for_blk` | translated C | caller guarantees `cpi` and `x` are valid, `LAST_FRAME` is present when `(*x).force_zeromv_skip_for_sb >= 2`, and `fn_ptr[bs].sdf` is valid. |
+| `libaom/av1/encoder/partition_search.rs` | `fn pick_sb_modes_nonrd` | translated C | caller guarantees `cpi`, `tile_data`, `x`, `rd_cost`, and `ctx` are valid for the current block, and `(*ctx)` plane buffers cover `bsize`. |
+| `libaom/av1/encoder/partition_search.rs` | `fn try_split_partition` | translated C | all-zero bit pattern is valid for `RD_SEARCH_MACROBLOCK_CONTEXT` and required because `av1_save_context` takes array references via `.as_mut_ptr()` before overwriting. |
+| `libaom/av1/encoder/partition_search.rs` | `fn calc_do_split_flag` | translated C | caller guarantees `cpi`, `x`, `pc_tree`, `(*pc_tree).none`, `none_rdc`, and `mi_params` are valid for the block. |
+| `libaom/av1/encoder/partition_search.rs` | `fn try_merge` | translated C | all-zero bit pattern is valid for `RD_SEARCH_MACROBLOCK_CONTEXT` and required because `av1_save_context` takes array references via `.as_mut_ptr()` before overwriting. |
+| `libaom/av1/encoder/partition_search.rs` | `fn direct_partition_merging` | translated C | all-zero bit pattern is valid for `buf_2d` (raw pointers and integers) and required because `find_predictors` takes array references via `.as_mut_ptr()` before overwriting entries. |
+| `libaom/av1/encoder/partition_search.rs` | `fn av1_nonrd_use_partition` | translated C | caller guarantees `cpi`, `td`, `tile_data`, `mib`, `tp`, and `pc_tree` are valid for the square block `(mi_row, mi_col, bsize)`. |
+| `libaom/av1/encoder/partition_search.rs` | `fn rd_try_subblock` | translated C | caller guarantees `cpi`, `td`, `tile_data`, `tp`, and `this_ctx` are valid for the subblock `(mi_row, mi_col, subsize)`. |
+| `libaom/av1/encoder/partition_search.rs` | `fn rd_test_partition3` | translated C | caller guarantees `cpi`, `td`, `tile_data`, `tp`, `pc_tree`, and all 3 `ctxs` pointers are valid for the AB partition; `mode_cache` pointers are null or valid. |
+| `libaom/av1/encoder/partition_search.rs` | `fn init_partition_search_state_params` | translated C | caller guarantees `x` and `cpi` are valid, and `(*x).e_mbd` has initialized plane subsampling and partition contexts. |
+| `libaom/av1/encoder/partition_search.rs` | `fn set_partition_cost_for_edge_blk` | translated C | caller guarantees `cm` is valid and `(*cm).fc` has initialized `partition_cdf` at `state.pl_ctx_idx`. |
+| `libaom/av1/encoder/partition_search.rs` | `fn read_partition_cost` | translated C | caller guarantees that when `state.partition_cost` is non-null it points to a valid `PARTITION_TYPES` (10-element) array in `(*x).mode_costs.partition_cost`; when null, edge-block costs live in `state.tmp_partition_cost` (`[i32; 4]`) and `partition_type < 4`. |
+| `libaom/av1/encoder/partition_search.rs` | `fn rd_pick_rect_partition` | translated C | caller guarantees `cpi`, `tile_data`, `x`, and `cur_partition_ctx` are valid for the rectangular subblock `(mi_row, mi_col, bsize)`. |
+| `libaom/av1/encoder/partition_search.rs` | `fn rectangular_partition_search` | translated C | caller guarantees `cpi`, `td`, `tile_data`, `tp`, `x`, `pc_tree`, `x_ctx` (initialized by `av1_save_context`), and optional `rect_part_win_info` are valid for the current block. |
+| `libaom/av1/encoder/partition_search.rs` | `fn build_ab_mode_cache` | translated C | caller guarantees `pc_tree` and its child pointers (when non-null) are valid. |
+| `libaom/av1/encoder/partition_search.rs` | `fn ab_partitions_search` | translated C | caller guarantees `cpi`, `td`, `tile_data`, `tp`, `x`, `x_ctx`, `pc_tree`, and optional `rect_part_win_info` are valid for the block. |
+| `libaom/av1/encoder/partition_search.rs` | `fn rd_pick_4partition` | translated C | caller guarantees `cpi`, `td`, `tile_data`, `tp`, `x`, `x_ctx`, `pc_tree`, and `cur_part_ctx` (4 writable slots) are valid for the block. |
+| `libaom/av1/encoder/partition_search.rs` | `fn prune_part4_using_sms` | translated C | caller guarantees `cpi`, `x`, and `sms_tree` are valid for the block. |
+| `libaom/av1/encoder/partition_search.rs` | `fn prune_4_way_partition_search` | translated C | caller guarantees `cpi`, `x`, `pc_tree`, and `sms_tree` (when SMS pruning is enabled) are valid for the block. |
+| `libaom/av1/encoder/partition_search.rs` | `fn prune_partitions_after_none` | translated C | caller guarantees `cpi`, `x`, `sms_tree` (when SMS early-term is enabled), and `ctx_none` are valid for the block. |
+| `libaom/av1/encoder/partition_search.rs` | `fn prune_partitions_after_split` | translated C | caller guarantees `cpi`, `x`, and `sms_tree` (when ML early-term is enabled) are valid for the block. |
+| `libaom/av1/encoder/partition_search.rs` | `fn none_partition_search` | translated C | caller guarantees `cpi`, `td`, `tile_data`, `x`, `pc_tree`, `sms_tree` (when SMS pruning is enabled), `x_ctx`, and optional `none_rd` are valid for the block. |
+| `libaom/av1/encoder/partition_search.rs` | `fn split_partition_search` | translated C | caller guarantees `cpi`, `td`, `tile_data`, `tp`, `x`, `pc_tree`, `sms_tree` (null or valid), and `x_ctx` are valid for the block. |
+| `libaom/av1/encoder/partition_search.rs` | `fn log_sub_block_var` | translated C | caller guarantees `cpi` and `x` are valid, `(*x).plane[0].src` covers the clipped `bw x bh` region of block `bs` (in LBD or `CONVERT_TO_BYTEPTR` HBD representation), and `(*(*cpi).ppi).fn_ptr[BLOCK_4X4].vf` is valid. |
+| `libaom/av1/encoder/partition_search.rs` | `fn av1_rd_pick_partition` | translated C | all-zero bit pattern is valid for `RD_SEARCH_MACROBLOCK_CONTEXT` and required because `av1_save_context` takes array references via `.as_mut_ptr()` before overwriting. |
+| `libaom/av1/encoder/partition_strategy.rs` | `unsafe impl Sync for SyncNnConfig` | translated C | Every `SyncNnConfig` in this module wraps a read-only `NN_CONFIG` whose `weights` and `bias` pointers reference immutable `'static` `f32` arrays (or are null). |
+| `libaom/av1/encoder/partition_strategy.rs` | `unsafe impl Sync for SyncCnnConfig` | translated C | `SyncCnnConfig` wraps a read-only `CNN_CONFIG` whose layer `weights`, `bias`, and batch-norm pointers reference immutable `'static` `f32` arrays (or are null). |
+| `libaom/av1/encoder/partition_strategy.rs` | `fn read_partition_flags` | translated C | caller guarantees `part_state` points to an initialized `PartitionSearchState` for the duration of the call. |
+| `libaom/av1/encoder/partition_strategy.rs` | `fn write_partition_flags` | translated C | caller guarantees `part_state` points to a writable `PartitionSearchState` not aliased by any live reference. |
+| `libaom/av1/encoder/partition_strategy.rs` | `fn maybe_write_features` | translated C | caller guarantees that when `WRITE_FEATURE_TO_FILE != 0` or `is_test_mode` is true, `path` is a valid NUL-terminated C string. |
+| `libaom/av1/encoder/partition_strategy.rs` | `fn set_offsets_for_motion_search` | translated C | caller guarantees `cpi` points to a valid `AV1_COMP`, `x` points to an exclusively owned `MACROBLOCK`, and `(mi_row, mi_col, bsize)` lies within the frame's mode-info grid and buffer extents. |
+| `libaom/av1/encoder/partition_strategy.rs` | `fn intra_mode_cnn_partition` | translated C | caller guarantees `cm` is a valid `AV1_COMMON`, `x` is an exclusively owned `MACROBLOCK` whose plane 0 source buffer has a 1-pixel border above/left for the 65x65 CNN window (in LBD or `CONVERT_TO_BYTEPTR` HBD representation), `part_state` is valid, and `av1_nn_predict` is initialized. |
+| `libaom/av1/encoder/partition_strategy.rs` | `fn simple_motion_search_based_split` | translated C | caller guarantees `cpi`, `x`, `sms_tree`, and `part_state` are valid pointers for the current block, and `av1_nn_predict` is initialized. |
+| `libaom/av1/encoder/partition_strategy.rs` | `fn simple_motion_search_get_best_ref` | translated C | caller guarantees `cpi`, `x`, and `sms_tree` (including its 4 `split` children when `save_mv && bsize >= BLOCK_8X8`) are valid pointers. |
+| `libaom/av1/encoder/partition_strategy.rs` | `fn simple_motion_search_prune_part_features` | translated C | caller guarantees `cpi`, `x`, and `sms_tree` (including its 4 `split` children) are valid pointers for square `bsize >= BLOCK_8X8`, and `features`, when `Some`, has enough capacity for the requested flags. |
+| `libaom/av1/encoder/partition_strategy.rs` | `fn simple_motion_search_prune_rect` | translated C | caller guarantees `cpi`, `x`, `sms_tree`, and `part_state` are valid pointers for the current block, and `av1_nn_predict` is initialized. |
+| `libaom/av1/encoder/partition_strategy.rs` | `fn av1_simple_motion_search_early_term_none` | translated C | caller guarantees `cpi`, `x`, `sms_tree`, `none_rdc`, and `part_state` are valid pointers; `none_rdc` is copied before mutating `part_state` so aliasing inside `part_state` is sound. |
+| `libaom/av1/encoder/partition_strategy.rs` | `fn av1_get_max_min_partition_features` | translated C | caller guarantees `cpi` and `x` are valid, `sb_size == BLOCK_128X128`, and `features` points to at least 13 writable (possibly uninitialized) `f32` slots. |
+| `libaom/av1/encoder/partition_strategy.rs` | `fn av1_predict_max_partition` | translated C | caller guarantees `cpi` and `x` are valid, `features` points to at least `NUM_FEATURES` (13) readable `f32` values, and `av1_nn_predict` is initialized. |
+| `libaom/av1/encoder/partition_strategy.rs` | `fn get_min_bsize` | translated C | caller guarantees `sms_tree` is null or points to a valid `SIMPLE_MOTION_DATA_TREE` subtree whose `split` pointers are null or valid. |
+| `libaom/av1/encoder/partition_strategy.rs` | `fn av1_ml_early_term_after_split` | translated C | caller guarantees `cpi`, `x`, `sms_tree`, and `part_state` are valid, `split_block_rd` points to 4 readable `i64` values (which may alias `(*part_state).split_rd`, so they are copied before mutating `part_state`), and `av1_nn_predict` is initialized. |
+| `libaom/av1/encoder/partition_strategy.rs` | `fn av1_ml_prune_rect_partition` | translated C | caller guarantees `cpi`, `x`, and `part_state` are valid, `split_rd` points to 4 readable `i64` values (copied before mutating `part_state`), `(*x).plane[0].src` covers the `bsize` block (in LBD or `CONVERT_TO_BYTEPTR` HBD representation), and `av1_nn_predict` is initialized. |
+| `libaom/av1/encoder/partition_strategy.rs` | `fn ml_prune_ab_partition` | translated C | caller guarantees `cpi` and `part_state` are valid, and `av1_nn_predict` is initialized. |
+| `libaom/av1/encoder/partition_strategy.rs` | `fn av1_ml_prune_4_partition` | translated C | caller guarantees `cpi`, `x`, and `part_state` are valid, `part4_allowed` points to 2 initialized read/write `i32` entries, and `av1_nn_predict` is initialized. |
+| `libaom/av1/encoder/partition_strategy.rs` | `fn av1_ml_predict_breakout` | translated C | caller guarantees `cpi`, `x`, `rd_stats`, and `part_state` are valid (`rd_stats` is copied before mutating `part_state`), `(*x).plane[0].dequant_QTX` points to at least 1 readable `i16`, and `av1_nn_predict` is initialized. |
+| `libaom/av1/encoder/partition_strategy.rs` | `fn av1_prune_partitions_before_search` | translated C | caller guarantees `cpi`, `x`, `sms_tree` (when SMS pruning is enabled), and `part_state` are valid pointers for the current block. |
+| `libaom/av1/encoder/partition_strategy.rs` | `fn av1_prune_partitions_by_max_min_bsize` | translated C | caller guarantees `sb_enc` and `part_state` point to valid initialized structs. |
+| `libaom/av1/encoder/partition_strategy.rs` | `fn av1_prune_ab_partitions` | translated C | caller guarantees `cpi`, `x`, `pc_tree`, and `part_state` are valid, `rect_part_win_info` is null or valid, and `ab_partitions_allowed` points to 4 writable (possibly uninitialized) `i32` entries. |
+| `libaom/av1/encoder/partition_strategy.rs` | `fn init_simple_motion_search_mvs` | translated C | caller guarantees `sms_tree` points to a valid `SIMPLE_MOTION_DATA_TREE` whose 4 `split` children are valid whenever `block_size >= BLOCK_8X8`. |
+| `libaom/av1/encoder/partition_strategy.rs` | `fn av1_init_simple_motion_search_mvs_for_sb` | translated C | caller guarantees `cpi`, `x`, and `sms_root` are valid, `tile_info` is null or valid, and `(*x).e_mbd.mi[0]` is valid after setting offsets. |
 | `libaom/av1/encoder/pickcdef.rs` | `fn sb_all_skip` | translated C | `mi_params` must point to a valid `CommonModeInfoParams` whose `mi_grid_base` covers `[mi_row..mi_row + maxr) x [mi_col..mi_col + maxc)` with non-null `MB_MODE_INFO` pointers. |
 | `libaom/av1/encoder/pickcdef.rs` | `fn cdef_sb_skip` | translated C | `mi_params` must point to a valid `CommonModeInfoParams` whose `mi_grid_base` covers superblock `(fbr, fbc)` with valid `MB_MODE_INFO` pointers. |
 | `libaom/av1/encoder/pickcdef.rs` | `fn compute_cdef_dist_highbd` | translated C | `dst` must be a valid high-bitdepth (`CONVERT_TO_SHORTPTR`-encoded) plane pointer with stride `dstride` covering every block in `dlist[0..cdef_count]` relative to `(row, col)`; `src` must hold `cdef_count` contiguous blocks of size `1 << (width_log2 + height_log2)`. |
@@ -1463,8 +1537,8 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/nonrd_opt.rs` | 16 | 16 | 0 | 1,205 | translated C |
 | `libaom/av1/encoder/nonrd_pickmode.rs` | 53 | 53 | 61 | 5,130 | translated C |
 | `libaom/av1/encoder/palette.rs` | 16 | 0 | 622 | 941 | translated C |
-| `libaom/av1/encoder/partition_search.rs` | 61 | 61 | 24 | 6,105 | translated C |
-| `libaom/av1/encoder/partition_strategy.rs` | 29 | 29 | 45 | 3,016 | translated C |
+| `libaom/av1/encoder/partition_search.rs` | 49 | 0 | 852 | 4,210 | translated C |
+| `libaom/av1/encoder/partition_strategy.rs` | 25 | 0 | 920 | 1,276 | translated C |
 | `libaom/av1/encoder/pass2_strategy.rs` | 82 | 82 | 58 | 4,675 | translated C |
 | `libaom/av1/encoder/pickcdef.rs` | 12 | 0 | 509 | 803 | translated C |
 | `libaom/av1/encoder/picklpf.rs` | 4 | 0 | 206 | 282 | translated C |
