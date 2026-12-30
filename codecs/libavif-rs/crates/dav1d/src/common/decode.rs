@@ -72,7 +72,7 @@ use crate::common::msac::{dav1d_msac_decode_subexp, dav1d_msac_init};
 use crate::common::picture::{
     dav1d_picture_alloc_copy, dav1d_picture_get_event_flags, dav1d_picture_ref,
     dav1d_picture_unref, dav1d_thread_picture_alloc, dav1d_thread_picture_ref,
-    dav1d_thread_picture_unref,
+    dav1d_thread_picture_unref, PictureAllocator, ThreadPictureFrame, ThreadPictureStream,
 };
 use crate::common::qm::dav1d_qm_tbl;
 use crate::common::r#ref::Dav1dRef;
@@ -8857,8 +8857,29 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                                     (*f).n_tile_data = (*c).n_tile_data;
                                     (*c).n_tile_data = 0;
                                     res = dav1d_thread_picture_alloc(
-                                        &mut *c,
-                                        &mut *f,
+                                        ThreadPictureStream {
+                                            alloc: PictureAllocator {
+                                                pool: &*(&raw const (*c).picture_pool),
+                                                logger: &*(&raw const (*c).logger),
+                                            },
+                                            output_invisible_frames: (*c).output_invisible_frames,
+                                            max_spatial_id: (*c).max_spatial_id,
+                                            frame_flags: &mut *(&raw mut (*c).frame_flags),
+                                            content_light: (*c).content_light,
+                                            content_light_ref: &*(&raw const (*c)
+                                                .content_light_ref),
+                                            mastering_display: (*c).mastering_display,
+                                            mastering_display_ref: &*(&raw const (*c)
+                                                .mastering_display_ref),
+                                            itut_t35_ref: &mut *(&raw mut (*c).itut_t35_ref),
+                                        },
+                                        ThreadPictureFrame {
+                                            sr_cur: &mut *(&raw mut (*f).sr_cur),
+                                            seq_hdr: (*f).seq_hdr,
+                                            seq_hdr_ref: &*(&raw const (*f).seq_hdr_ref),
+                                            frame_hdr: (*f).frame_hdr,
+                                            frame_hdr_ref: &*(&raw const (*f).frame_hdr_ref),
+                                        },
                                         &*(*f).frame_hdr,
                                         (*(*f).seq_hdr).layout,
                                         (*(*f).tile).data.timestamp,
@@ -8868,10 +8889,13 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                                         if (*(*f).frame_hdr).width[0] != (*(*f).frame_hdr).width[1]
                                         {
                                             res = dav1d_picture_alloc_copy(
-                                                &*c,
-                                                &mut (*f).cur,
+                                                PictureAllocator {
+                                                    pool: &*(&raw const (*c).picture_pool),
+                                                    logger: &*(&raw const (*c).logger),
+                                                },
+                                                &mut *(&raw mut (*f).cur),
                                                 (*(*f).frame_hdr).width[0],
-                                                &(*f).sr_cur.p,
+                                                &*(&raw const (*f).sr_cur.p),
                                             );
                                             if res < 0 {
                                                 current_block = 25;

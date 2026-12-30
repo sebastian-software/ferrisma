@@ -31,10 +31,10 @@
 
 use core::ffi::c_void;
 use core::{mem, ptr};
-use std::sync::Arc;
 
 use crate::common::mem::MemPool;
 use crate::common::r#ref::Dav1dRef;
+use crate::decoder::Logger;
 use crate::types::*;
 
 impl Dav1dPicture {
@@ -116,8 +116,39 @@ fn plane_layout(params: Dav1dPictureParameters) -> Option<(usize, usize, usize, 
     ))
 }
 
+/// Narrowly borrowed picture allocator fields from `Dav1dContext`.
+///
+/// Passing only these fields avoids forming `&Dav1dContext` across scheduler fields
+/// (`task_thread`) that worker threads may mutate concurrently.
+pub(crate) struct PictureAllocator<'a> {
+    pub pool: &'a Option<MemPool>,
+    pub logger: &'a Option<Logger>,
+}
+
+/// Narrowly borrowed stream fields from `Dav1dContext` for [`dav1d_thread_picture_alloc`].
+pub(crate) struct ThreadPictureStream<'a> {
+    pub alloc: PictureAllocator<'a>,
+    pub output_invisible_frames: i32,
+    pub max_spatial_id: i32,
+    pub frame_flags: &'a mut PictureFlags,
+    pub content_light: *mut Dav1dContentLightLevel,
+    pub content_light_ref: &'a Option<Dav1dRef>,
+    pub mastering_display: *mut Dav1dMasteringDisplay,
+    pub mastering_display_ref: &'a Option<Dav1dRef>,
+    pub itut_t35_ref: &'a mut Option<Dav1dRef>,
+}
+
+/// Narrowly borrowed frame fields from `Dav1dFrameContext` for [`dav1d_thread_picture_alloc`].
+pub(crate) struct ThreadPictureFrame<'a> {
+    pub sr_cur: &'a mut Dav1dThreadPicture,
+    pub seq_hdr: *mut Dav1dSequenceHeader,
+    pub seq_hdr_ref: &'a Option<Dav1dRef>,
+    pub frame_hdr: *mut Dav1dFrameHeader,
+    pub frame_hdr_ref: &'a Option<Dav1dRef>,
+}
+
 /// Allocates 64-byte-aligned plane memory from `pool` for `params`.
-fn alloc_planes(params: Dav1dPictureParameters, pool: &Arc<MemPool>) -> Option<AllocatedPlanes> {
+fn alloc_planes(params: Dav1dPictureParameters, pool: &MemPool) -> Option<AllocatedPlanes> {
     let (luma_stride, chroma_stride, luma_size, chroma_size, total_size) = plane_layout(params)?;
     let ref_0 = Dav1dRef::create_using_pool(pool, total_size)?;
     let base = ref_0.as_mut_ptr();
@@ -134,20 +165,20 @@ fn alloc_planes(params: Dav1dPictureParameters, pool: &Arc<MemPool>) -> Option<A
 }
 
 fn picture_alloc(
-    c: &Dav1dContext,
+    alloc: PictureAllocator<'_>,
     p: &mut Dav1dPicture,
     params: Dav1dPictureParameters,
     (seq_hdr, seq_hdr_ref): (*mut Dav1dSequenceHeader, &Option<Dav1dRef>),
     (frame_hdr, frame_hdr_ref): (*mut Dav1dFrameHeader, &Option<Dav1dRef>),
 ) -> Result<(), i32> {
     if !p.data[0].is_null() {
-        if let Some(logger) = &c.logger {
+        if let Some(logger) = alloc.logger {
             logger("Picture already allocated!\n");
         }
         return Err(-1);
     }
     debug_assert!(params.bpc > 0 && params.bpc <= 16);
-    let pool = c.picture_pool.as_ref().ok_or(-libc::ENOMEM)?;
+    let pool = alloc.pool.as_ref().ok_or(-libc::ENOMEM)?;
     let planes = alloc_planes(params, pool).ok_or(-libc::ENOMEM)?;
 
     p.p = params;
@@ -170,11 +201,17 @@ pub(crate) struct Metadata {
 }
 
 impl Metadata {
-    pub(crate) fn of_stream(c: &Dav1dContext) -> Self {
+    pub(crate) fn from_stream_fields(
+        content_light: *mut Dav1dContentLightLevel,
+        content_light_ref: &Option<Dav1dRef>,
+        mastering_display: *mut Dav1dMasteringDisplay,
+        mastering_display_ref: &Option<Dav1dRef>,
+        itut_t35_ref: &Option<Dav1dRef>,
+    ) -> Self {
         Self {
-            light: (c.content_light, c.content_light_ref.clone()),
-            mastering: (c.mastering_display, c.mastering_display_ref.clone()),
-            t35_ref: c.itut_t35_ref.clone(),
+            light: (content_light, content_light_ref.clone()),
+            mastering: (mastering_display, mastering_display_ref.clone()),
+            t35_ref: itut_t35_ref.clone(),
         }
     }
 
@@ -197,8 +234,8 @@ pub(crate) fn dav1d_picture_copy_props(p: &mut Dav1dPicture, metadata: Metadata,
 }
 
 pub(crate) fn dav1d_thread_picture_alloc(
-    c: &mut Dav1dContext,
-    f: &mut Dav1dFrameContext,
+    stream: ThreadPictureStream<'_>,
+    frame: ThreadPictureFrame<'_>,
     header: &Dav1dFrameHeader,
     layout: Dav1dPixelLayout,
     timestamp: i64,
@@ -210,34 +247,46 @@ pub(crate) fn dav1d_thread_picture_alloc(
         layout,
         bpc,
     };
-    let sequence = (f.seq_hdr, &f.seq_hdr_ref);
-    let frame = (f.frame_hdr, &f.frame_hdr_ref);
-    if let Err(error) = picture_alloc(c, &mut f.sr_cur.p, params, sequence, frame) {
+    let sequence = (frame.seq_hdr, frame.seq_hdr_ref);
+    let frame_hdr = (frame.frame_hdr, frame.frame_hdr_ref);
+    if let Err(error) = picture_alloc(
+        stream.alloc,
+        &mut frame.sr_cur.p,
+        params,
+        sequence,
+        frame_hdr,
+    ) {
         return error;
     }
     let is_shown = header.show_frame != 0;
-    let is_output = (is_shown || c.output_invisible_frames != 0)
-        && c.max_spatial_id == i32::from(header.spatial_id);
-    f.sr_cur.flags = c.frame_flags;
-    c.frame_flags &= match is_output {
+    let is_output = (is_shown || stream.output_invisible_frames != 0)
+        && stream.max_spatial_id == i32::from(header.spatial_id);
+    frame.sr_cur.flags = *stream.frame_flags;
+    *stream.frame_flags &= match is_output {
         true => 0,
         false => PICTURE_FLAG_NEW_SEQUENCE | PICTURE_FLAG_NEW_OP_PARAMS_INFO,
     };
-    f.sr_cur.visible = is_shown.into();
-    f.sr_cur.showable = header.showable_frame.into();
+    frame.sr_cur.visible = is_shown.into();
+    frame.sr_cur.showable = header.showable_frame.into();
     if is_shown {
-        let metadata = Metadata::of_stream(c);
-        dav1d_picture_copy_props(&mut f.sr_cur.p, metadata, timestamp);
-        c.itut_t35_ref = None;
+        let metadata = Metadata::from_stream_fields(
+            stream.content_light,
+            stream.content_light_ref,
+            stream.mastering_display,
+            stream.mastering_display_ref,
+            stream.itut_t35_ref,
+        );
+        dav1d_picture_copy_props(&mut frame.sr_cur.p, metadata, timestamp);
+        *stream.itut_t35_ref = None;
     } else {
-        f.sr_cur.p.timestamp = timestamp;
+        frame.sr_cur.p.timestamp = timestamp;
     }
     0
 }
 
 /// Gets memory for a picture with the size, the headers and the metadata of another one.
 pub(crate) fn dav1d_picture_alloc_copy(
-    c: &Dav1dContext,
+    alloc: PictureAllocator<'_>,
     dst: &mut Dav1dPicture,
     w: i32,
     src: &Dav1dPicture,
@@ -250,7 +299,7 @@ pub(crate) fn dav1d_picture_alloc_copy(
     };
     let sequence = (src.seq_hdr, &src.seq_hdr_ref);
     let frame = (src.frame_hdr, &src.frame_hdr_ref);
-    if let Err(error) = picture_alloc(c, dst, params, sequence, frame) {
+    if let Err(error) = picture_alloc(alloc, dst, params, sequence, frame) {
         return error;
     }
     dav1d_picture_copy_props(dst, Metadata::of_picture(src), src.timestamp);

@@ -2632,13 +2632,20 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                                                         .existing_frame_idx
                                                                         as usize;
                                                                     dav1d_thread_picture_ref(
-                                                                        &mut (*c).out,
-                                                                        &(*c).refs[idx].p,
+                                                                        &mut *(&raw mut (*c).out),
+                                                                        &*(&raw const (*c).refs
+                                                                            [idx]
+                                                                            .p),
                                                                     );
-                                                                    let metadata =
-                                                                        Metadata::of_stream(&*c);
+                                                                    let metadata = Metadata::from_stream_fields(
+                                                                        (*c).content_light,
+                                                                        &*(&raw const (*c).content_light_ref),
+                                                                        (*c).mastering_display,
+                                                                        &*(&raw const (*c).mastering_display_ref),
+                                                                        &*(&raw const (*c).itut_t35_ref),
+                                                                    );
                                                                     dav1d_picture_copy_props(
-                                                                        &mut (*c).out.p,
+                                                                        &mut *(&raw mut (*c).out.p),
                                                                         metadata,
                                                                         (*in_0).timestamp,
                                                                     );

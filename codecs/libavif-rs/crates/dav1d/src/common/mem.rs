@@ -32,9 +32,8 @@
 use core::ffi::c_void;
 use core::mem;
 use core::sync::atomic::AtomicU8;
-use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::platform::fault_fails;
+use crate::platform::{fault_fails, SharedMutex};
 
 /// Guaranteed alignment in bytes for all pooled and standalone SIMD/picture buffers.
 pub(crate) const BUFFER_ALIGN: usize = 64;
@@ -130,23 +129,20 @@ struct PoolInner {
 ///
 /// The pool stays alive until the decoder ends it *and* every checked-out
 /// [`PooledBuf`] has been dropped.
+#[derive(Clone)]
 pub(crate) struct MemPool {
-    inner: Mutex<PoolInner>,
+    inner: SharedMutex<PoolInner>,
 }
 
 impl MemPool {
-    /// Creates a new memory pool, or `None` on fault injection.
+    /// Creates a new memory pool, or `None` on OOM or fault injection.
     #[cold]
-    pub(crate) fn new() -> Option<Arc<Self>> {
-        if fault_fails() {
-            return None;
-        }
-        Some(Arc::new(Self {
-            inner: Mutex::new(PoolInner {
-                buffers: Vec::new(),
-                ended: false,
-            }),
-        }))
+    pub(crate) fn new() -> Option<Self> {
+        let inner = SharedMutex::try_new(PoolInner {
+            buffers: Vec::new(),
+            ended: false,
+        })?;
+        Some(Self { inner })
     }
 
     /// Pops a 64-byte-aligned buffer of `size` bytes from the pool, or allocates a
@@ -155,9 +151,9 @@ impl MemPool {
     /// A newly allocated buffer is zero-initialized; a reused buffer retains whatever
     /// an earlier user wrote (never uninitialized memory, so a damaged frame referencing
     /// an unwritten buffer still sees valid bytes).
-    pub(crate) fn pop(self: &Arc<Self>, size: usize) -> Option<PooledBuf> {
+    pub(crate) fn pop(&self, size: usize) -> Option<PooledBuf> {
         let cached = {
-            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut inner = self.inner.lock();
             inner.buffers.pop()
         };
         let buf = match cached {
@@ -170,7 +166,7 @@ impl MemPool {
         };
         Some(PooledBuf {
             buf: Some(buf),
-            pool: Arc::clone(self),
+            pool: self.clone(),
         })
     }
 
@@ -179,7 +175,7 @@ impl MemPool {
     #[cold]
     pub(crate) fn end(&self) {
         let cached = {
-            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut inner = self.inner.lock();
             inner.ended = true;
             mem::take(&mut inner.buffers)
         };
@@ -190,10 +186,10 @@ impl MemPool {
 /// A 64-byte-aligned buffer checked out from a [`MemPool`].
 ///
 /// Automatically returns its buffer to the pool on drop (or frees it if the pool
-/// has already ended).
+/// has already ended or caching cannot reserve space).
 pub(crate) struct PooledBuf {
     buf: Option<AlignedBuf>,
-    pool: Arc<MemPool>,
+    pool: MemPool,
 }
 
 impl PooledBuf {
@@ -217,16 +213,12 @@ impl Drop for PooledBuf {
             return;
         };
         let to_drop = {
-            let mut inner = self
-                .pool
-                .inner
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if inner.ended {
-                Some(buf)
-            } else {
+            let mut inner = self.pool.inner.lock();
+            if !inner.ended && inner.buffers.try_reserve(1).is_ok() {
                 inner.buffers.push(buf);
                 None
+            } else {
+                Some(buf)
             }
         };
         drop(to_drop);
@@ -242,7 +234,7 @@ mod tests {
     fn buffers_always_have_a_value_and_64_byte_alignment() {
         const SIZE: usize = 1 << 16;
         let pool = MemPool::new().unwrap();
-        let buf = pool.pop(SIZE).unwrap();
+        let buf = MemPool::pop(&pool, SIZE).unwrap();
         assert!(buf.as_mut_ptr().addr().is_multiple_of(BUFFER_ALIGN));
         let inner = buf.buf.as_ref().unwrap();
         assert!(inner
@@ -257,12 +249,12 @@ mod tests {
     #[test]
     fn pool_reuses_same_size_and_replaces_different_size() {
         let pool = MemPool::new().unwrap();
-        let first = pool.pop(256).unwrap();
+        let first = MemPool::pop(&pool, 256).unwrap();
         let first_addr = first.as_mut_ptr().addr();
         first.buf.as_ref().unwrap().storage[0].0[0].store(0x5a, Ordering::Relaxed);
         drop(first);
 
-        let reused = pool.pop(256).unwrap();
+        let reused = MemPool::pop(&pool, 256).unwrap();
         assert_eq!(reused.as_mut_ptr().addr(), first_addr);
         assert_eq!(
             reused.buf.as_ref().unwrap().storage[0].0[0].load(Ordering::Relaxed),
@@ -270,7 +262,7 @@ mod tests {
         );
         drop(reused);
 
-        let resized = pool.pop(512).unwrap();
+        let resized = MemPool::pop(&pool, 512).unwrap();
         assert!(resized.as_mut_ptr().addr().is_multiple_of(BUFFER_ALIGN));
         assert_eq!(
             resized.buf.as_ref().unwrap().storage[0].0[0].load(Ordering::Relaxed),
@@ -283,8 +275,8 @@ mod tests {
     #[test]
     fn pool_outlives_decoder_until_last_buffer_drops() {
         let pool = MemPool::new().unwrap();
-        let checked_out = pool.pop(128).unwrap();
-        let cached = pool.pop(128).unwrap();
+        let checked_out = MemPool::pop(&pool, 128).unwrap();
+        let cached = MemPool::pop(&pool, 128).unwrap();
         drop(cached);
 
         pool.end();

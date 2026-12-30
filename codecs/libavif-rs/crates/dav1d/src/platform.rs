@@ -239,6 +239,262 @@ pub(crate) fn fault_fails() -> bool {
     faults::fails()
 }
 
+/// Inner storage for [`Shared`]. Kept `#[repr(C)]` so field projections to `count` and
+/// `value` are strictly disjoint under Stacked Borrows and Tree Borrows.
+#[repr(C)]
+struct SharedInner<T> {
+    count: core::sync::atomic::AtomicUsize,
+    value: T,
+}
+
+/// Atomically reference-counted heap pointer with **fallible** allocation.
+///
+/// Unlike `std::sync::Arc::new`, [`Shared::try_new`] returns `None` instead of aborting
+/// when the global allocator returns null or fault injection triggers.
+pub(crate) struct Shared<T> {
+    ptr: core::ptr::NonNull<SharedInner<T>>,
+    _marker: core::marker::PhantomData<SharedInner<T>>,
+}
+
+// SAFETY: `Shared<T>` provides shared immutable access across threads and synchronizes
+// the final drop with Release/Acquire ordering, matching `std::sync::Arc<T>`.
+unsafe impl<T: Send + Sync> Send for Shared<T> {}
+// SAFETY: as above.
+unsafe impl<T: Send + Sync> Sync for Shared<T> {}
+
+impl<T> Shared<T> {
+    /// Allocates `value` on the heap with reference count 1, returning `None` on OOM or
+    /// fault injection without aborting.
+    pub(crate) fn try_new(value: T) -> Option<Self> {
+        const { assert!(core::mem::size_of::<SharedInner<T>>() > 0) };
+        if fault_fails() {
+            return None;
+        }
+        let layout = std::alloc::Layout::new::<SharedInner<T>>();
+        // SAFETY: `layout` has non-zero size (guaranteed by `count: AtomicUsize` above).
+        let raw = unsafe { std::alloc::alloc(layout) }.cast::<SharedInner<T>>();
+        let ptr = core::ptr::NonNull::new(raw)?;
+        // SAFETY: `ptr` is non-null, properly aligned, and exclusively owned for `layout`.
+        unsafe {
+            ptr.as_ptr().write(SharedInner {
+                count: core::sync::atomic::AtomicUsize::new(1),
+                value,
+            });
+        }
+        Some(Self {
+            ptr,
+            _marker: core::marker::PhantomData,
+        })
+    }
+
+    /// Returns the current strong reference count.
+    #[inline]
+    pub(crate) fn strong_count(this: &Self) -> usize {
+        // SAFETY: `this.ptr` points to a live `SharedInner<T>`; projecting only `count`
+        // avoids aliasing `value`.
+        unsafe { (&(*this.ptr.as_ptr()).count).load(Ordering::Acquire) }
+    }
+
+    /// Returns a mutable reference to the inner value if this is the sole strong reference.
+    #[inline]
+    pub(crate) fn get_mut(this: &mut Self) -> Option<&mut T> {
+        // SAFETY: `this.ptr` points to a live `SharedInner<T>`.
+        let count = unsafe { (&(*this.ptr.as_ptr()).count).load(Ordering::Acquire) };
+        if count == 1 {
+            // SAFETY: `count == 1` with `Acquire` ordering synchronizes with every prior
+            // `Release` drop, and `&mut Self` prevents concurrent clones.
+            Some(unsafe { &mut (*this.ptr.as_ptr()).value })
+        } else {
+            None
+        }
+    }
+}
+
+impl<T> core::ops::Deref for Shared<T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        // SAFETY: `self.ptr` points to a live, initialized `SharedInner<T>`; projecting
+        // only `value` leaves `count` disjoint.
+        unsafe { &(*self.ptr.as_ptr()).value }
+    }
+}
+
+impl<T> Clone for Shared<T> {
+    #[inline]
+    fn clone(&self) -> Self {
+        // SAFETY: `self.ptr` points to a live `SharedInner<T>`.
+        let prev = unsafe {
+            (&(*self.ptr.as_ptr()).count).fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+        };
+        if prev > isize::MAX as usize {
+            std::process::abort();
+        }
+        Self {
+            ptr: self.ptr,
+            _marker: core::marker::PhantomData,
+        }
+    }
+}
+
+impl<T> Drop for Shared<T> {
+    #[inline]
+    fn drop(&mut self) {
+        // SAFETY: `self.ptr` points to a live `SharedInner<T>`.
+        if unsafe {
+            (&(*self.ptr.as_ptr()).count).fetch_sub(1, core::sync::atomic::Ordering::Release)
+        } != 1
+        {
+            return;
+        }
+        core::sync::atomic::fence(Ordering::Acquire);
+        let raw = self.ptr.as_ptr();
+        let layout = std::alloc::Layout::new::<SharedInner<T>>();
+        // SAFETY: `fetch_sub` returned 1 and the `Acquire` fence synchronizes with all
+        // prior decrements, so this is the sole remaining handle to `raw`.
+        unsafe {
+            core::ptr::drop_in_place(raw);
+            std::alloc::dealloc(raw.cast(), layout);
+        }
+    }
+}
+
+/// Inner storage for [`SharedMutex`], pinned at a fixed heap address so
+/// `pthread_mutex_t` is initialized once in place and never moved (avoiding macOS
+/// `std::sync::Mutex`'s lazy `OnceBox` allocation on first lock, which aborts on OOM).
+#[repr(C)]
+struct SharedMutexInner<T> {
+    count: core::sync::atomic::AtomicUsize,
+    lock: core::cell::UnsafeCell<pthread_mutex_t>,
+    value: core::cell::UnsafeCell<T>,
+}
+
+/// Atomically reference-counted mutex with fallible allocation and zero-allocation
+/// locking/unlocking.
+pub(crate) struct SharedMutex<T> {
+    ptr: core::ptr::NonNull<SharedMutexInner<T>>,
+    _marker: core::marker::PhantomData<SharedMutexInner<T>>,
+}
+
+// SAFETY: `SharedMutex<T>` serializes all access to `T` via `pthread_mutex_t` and
+// synchronizes final destruction via Release/Acquire reference counting.
+unsafe impl<T: Send> Send for SharedMutex<T> {}
+// SAFETY: as above.
+unsafe impl<T: Send> Sync for SharedMutex<T> {}
+
+pub(crate) struct SharedMutexGuard<'a, T> {
+    owner: &'a SharedMutex<T>,
+}
+
+impl<T> SharedMutex<T> {
+    /// Allocates and initializes a new [`SharedMutex`], returning `None` on OOM,
+    /// `pthread_mutex_init` failure, or fault injection without aborting.
+    pub(crate) fn try_new(value: T) -> Option<Self> {
+        const { assert!(core::mem::size_of::<SharedMutexInner<T>>() > 0) };
+        if fault_fails() {
+            return None;
+        }
+        let layout = std::alloc::Layout::new::<SharedMutexInner<T>>();
+        // SAFETY: `layout` has non-zero size.
+        let raw = unsafe { std::alloc::alloc(layout) }.cast::<SharedMutexInner<T>>();
+        let ptr = core::ptr::NonNull::new(raw)?;
+        // SAFETY: `ptr` is non-null, properly aligned, and exclusively owned; initializing
+        // `pthread_mutex_t` in place at its fixed heap address satisfies POSIX/macOS rules.
+        unsafe {
+            (&raw mut (*raw).count).write(core::sync::atomic::AtomicUsize::new(1));
+            (&raw mut (*raw).lock).write(core::cell::UnsafeCell::new(core::mem::zeroed()));
+            if pthread_mutex_init((*raw).lock.get(), core::ptr::null()) != 0 {
+                std::alloc::dealloc(raw.cast(), layout);
+                return None;
+            }
+            (&raw mut (*raw).value).write(core::cell::UnsafeCell::new(value));
+        }
+        Some(Self {
+            ptr,
+            _marker: core::marker::PhantomData,
+        })
+    }
+
+    /// Acquires the mutex without allocating memory.
+    #[inline]
+    pub(crate) fn lock(&self) -> SharedMutexGuard<'_, T> {
+        // SAFETY: `self.ptr` points to a live `SharedMutexInner` with an initialized mutex.
+        unsafe {
+            pthread_mutex_lock((*self.ptr.as_ptr()).lock.get());
+        }
+        SharedMutexGuard { owner: self }
+    }
+}
+
+impl<T> Clone for SharedMutex<T> {
+    #[inline]
+    fn clone(&self) -> Self {
+        // SAFETY: `self.ptr` points to a live `SharedMutexInner<T>`.
+        let prev = unsafe {
+            (&(*self.ptr.as_ptr()).count).fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+        };
+        if prev > isize::MAX as usize {
+            std::process::abort();
+        }
+        Self {
+            ptr: self.ptr,
+            _marker: core::marker::PhantomData,
+        }
+    }
+}
+
+impl<T> Drop for SharedMutex<T> {
+    #[inline]
+    fn drop(&mut self) {
+        // SAFETY: `self.ptr` points to a live `SharedMutexInner<T>`.
+        if unsafe {
+            (&(*self.ptr.as_ptr()).count).fetch_sub(1, core::sync::atomic::Ordering::Release)
+        } != 1
+        {
+            return;
+        }
+        core::sync::atomic::fence(Ordering::Acquire);
+        let raw = self.ptr.as_ptr();
+        let layout = std::alloc::Layout::new::<SharedMutexInner<T>>();
+        // SAFETY: `fetch_sub` returned 1 and the `Acquire` fence synchronizes with all
+        // prior decrements, so this is the sole remaining handle to `raw`.
+        unsafe {
+            core::ptr::drop_in_place((*raw).value.get());
+            pthread_mutex_destroy((*raw).lock.get());
+            std::alloc::dealloc(raw.cast(), layout);
+        }
+    }
+}
+
+impl<T> core::ops::Deref for SharedMutexGuard<'_, T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        // SAFETY: the mutex is held for the lifetime of `self`.
+        unsafe { &*(*self.owner.ptr.as_ptr()).value.get() }
+    }
+}
+
+impl<T> core::ops::DerefMut for SharedMutexGuard<'_, T> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: the mutex is exclusively held for the lifetime of `self`.
+        unsafe { &mut *(*self.owner.ptr.as_ptr()).value.get() }
+    }
+}
+
+impl<T> Drop for SharedMutexGuard<'_, T> {
+    #[inline]
+    fn drop(&mut self) {
+        // SAFETY: the mutex was locked by `SharedMutex::lock` and is held by `self`.
+        unsafe {
+            pthread_mutex_unlock((*self.owner.ptr.as_ptr()).lock.get());
+        }
+    }
+}
+
 /// `malloc` of C. The memory is for `free`.
 pub(crate) unsafe fn malloc(size: usize) -> *mut c_void {
     if faults::fails() {

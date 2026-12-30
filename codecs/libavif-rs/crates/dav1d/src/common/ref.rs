@@ -30,10 +30,9 @@
 #![forbid(unsafe_code)]
 
 use core::ffi::c_void;
-use std::sync::Arc;
 
 use crate::common::mem::{AlignedBuf, MemPool, PooledBuf};
-use crate::platform::fault_fails;
+use crate::platform::{fault_fails, Shared};
 
 /// Owned ITU-T T.35 metadata entry stored behind a shared [`Dav1dRef`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,27 +53,27 @@ enum RefPayload {
 /// Cloning increments the reference count; dropping decrements it and frees or
 /// returns the backing buffer to its [`MemPool`] once the last handle drops.
 #[derive(Clone)]
-pub(crate) struct Dav1dRef(Arc<RefPayload>);
+pub(crate) struct Dav1dRef(Shared<RefPayload>);
 
 impl Dav1dRef {
     /// Allocates a standalone 64-byte-aligned, zero-initialized buffer of `size` bytes,
     /// or `None` without memory.
     pub(crate) fn create(size: usize) -> Option<Self> {
         let buf = AlignedBuf::new_zeroed(size)?;
-        Some(Self(Arc::new(RefPayload::Aligned(buf))))
+        Some(Self(Shared::try_new(RefPayload::Aligned(buf))?))
     }
 
     /// Allocates a standalone 64-byte-aligned buffer initialized with a copy of `bytes`,
     /// or `None` without memory.
     pub(crate) fn from_slice(bytes: &[u8]) -> Option<Self> {
         let buf = AlignedBuf::from_slice(bytes)?;
-        Some(Self(Arc::new(RefPayload::Aligned(buf))))
+        Some(Self(Shared::try_new(RefPayload::Aligned(buf))?))
     }
 
     /// Pops a 64-byte-aligned buffer of `size` bytes from `pool`, or `None` without memory.
-    pub(crate) fn create_using_pool(pool: &Arc<MemPool>, size: usize) -> Option<Self> {
+    pub(crate) fn create_using_pool(pool: &MemPool, size: usize) -> Option<Self> {
         let buf = pool.pop(size)?;
-        Some(Self(Arc::new(RefPayload::Pooled(buf))))
+        Some(Self(Shared::try_new(RefPayload::Pooled(buf))?))
     }
 
     /// Returns a 64-byte-aligned pointer with interior-mutable provenance over the
@@ -91,7 +90,7 @@ impl Dav1dRef {
     /// Returns `true` if this is the sole strong reference to the underlying payload.
     #[inline]
     pub(crate) fn is_unique(&self) -> bool {
-        Arc::strong_count(&self.0) == 1
+        Shared::strong_count(&self.0) == 1
     }
 
     /// Appends an ITU-T T.35 metadata item to a uniquely owned stream metadata list,
@@ -133,12 +132,15 @@ impl Dav1dRef {
                     return false;
                 }
                 items.push(item);
-                *slot = Some(Self(Arc::new(RefPayload::ItutT35(items))));
+                let Some(shared) = Shared::try_new(RefPayload::ItutT35(items)) else {
+                    return false;
+                };
+                *slot = Some(Self(shared));
                 true
             }
             Some(existing) => {
                 debug_assert!(existing.is_unique());
-                let Some(RefPayload::ItutT35(items)) = Arc::get_mut(&mut existing.0) else {
+                let Some(RefPayload::ItutT35(items)) = Shared::get_mut(&mut existing.0) else {
                     return false;
                 };
                 if fault_fails() {
