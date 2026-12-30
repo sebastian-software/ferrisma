@@ -56,9 +56,9 @@ records with the published version and review the pictures:
   `app/diagnostics.json` from real CLI runs:
 
   ```sh
-  cargo install --locked --version '=0.4.0' --features cli --root /tmp/ferrisma ferrisma
+  cargo install --locked --version '=0.5.0' --features cli --root /tmp/ferrisma ferrisma
   python3 -I scripts/build-foundry-specimens.py /tmp/ferrisma/bin/ferrisma
   ```
 
-The install commands name Cargo features because release 0.4.0 has no default
-formats. Shorten them only when a published release changes that.
+Release 0.5.0 enables all built-in formats and ICC by default; `--features cli`
+still opts into the command-line binary.

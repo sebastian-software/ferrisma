@@ -87,7 +87,7 @@ print(json.dumps({"id": id_, "cmd": cmd, "env": {}, "output": None,
                            "column": column, "threads": int(threads)}}))
 EOF
 }
-WRAP='exec "$0" "$@" 2> >(awk '"'"'/^[0-9]+ x [0-9]+, / { h = $3; sub(/,$/, "", h); for (i = 4; i < NF; i++) if ($(i + 1) ~ /^MP\/s/) { printf "elapsed_ms=%.3f\n", $1 * h / 1e6 / $i * 1000; break } } { print > "/dev/stderr" }'"'"')'
+WRAP='exec "$0" "$@" 2> >(LC_ALL=C awk '"'"'/^[0-9]+ x [0-9]+, / { h = $3; sub(/,$/, "", h); for (i = 4; i < NF; i++) if ($(i + 1) ~ /^MP\/s/) { printf "elapsed_ms=%.3f\n", $1 * h / 1e6 / $i * 1000; break } } { print > "/dev/stderr" }'"'"')'
 
 # 3. Equivalence: one untimed decode per harness candidate, F32 output hashed.
 python3 -I - "$OUT/jxl-decode-equivalence.json" "$WORK" "$THREADS" "$C_SCALAR" "$C_SIMD" "$PORT" \
