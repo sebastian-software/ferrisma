@@ -11,8 +11,8 @@ a dependency of the library, and using only `libfuzzer-sys` besides
 
 | Target | What it calls |
 | --- | --- |
-| `dav1d` | Upstream's `tests/libfuzzer/dav1d_fuzzer.c` (`n_threads = 1`, `max_frame_delay = 1`, `frame_size_limit = 4096 * 4096`) over `ferrisma-dav1d` (`src/lib.rs`) |
-| `dav1d-mt` | Upstream's `dav1d_fuzzer_mt` (`n_threads = 4`, `max_frame_delay = 4`, `frame_size_limit = 4096 * 4096`) over `ferrisma-dav1d` (`src/lib.rs`) |
+| `dav1d` | Upstream's `tests/libfuzzer/dav1d_fuzzer.c` (`threads = 1`, `frame_size_limit = 4096 * 4096`) over `ferrisma-dav1d` (`src/lib.rs`) |
+| `dav1d-mt` | Intra-frame multi-threaded `dav1d_fuzzer_mt` (`threads = 4`, `frame_size_limit = 4096 * 4096`) over `ferrisma-dav1d` (`src/lib.rs`) |
 
 Both targets accept plain IVF bytes (32-byte header, then 12-byte little-endian
 frame headers and AV1 OBU payloads), skip frames until there is a sequence

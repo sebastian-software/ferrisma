@@ -43,8 +43,6 @@ struct PictureContext {
     ref_0: Dav1dRef,
     buffer_pool: *mut Dav1dMemPool,
     buffer: *mut c_void,
-    /// How far the threads of the frame are, for several frames at once
-    progress: [atomic_uint; 2],
 }
 
 /// Gets memory for the planes. The size and the format must be set.
@@ -202,10 +200,9 @@ pub(crate) unsafe fn dav1d_thread_picture_alloc(
     let size = ((*header).width[1], (*header).height, bpc);
     let sequence = ((*f).seq_hdr, (*f).seq_hdr_ref);
     let frame = ((*f).frame_hdr, (*f).frame_hdr_ref);
-    let context = match picture_alloc(c, &raw mut (*p).p, size, sequence, frame) {
-        Ok(context) => context,
-        Err(error) => return error,
-    };
+    if let Err(error) = picture_alloc(c, &raw mut (*p).p, size, sequence, frame) {
+        return error;
+    }
     let is_shown = (*header).show_frame != 0;
     let is_output = (is_shown || (*c).output_invisible_frames != 0)
         && (*c).max_spatial_id == i32::from((*header).spatial_id);
@@ -224,10 +221,6 @@ pub(crate) unsafe fn dav1d_thread_picture_alloc(
         (*c).n_itut_t35 = 0;
     } else {
         (*p).p.timestamp = timestamp;
-    }
-    if (*c).n_fc > 1 {
-        (*context).progress = [0; 2];
-        (*p).progress = (&raw mut (*context).progress).cast();
     }
     0
 }
@@ -303,7 +296,6 @@ pub(crate) unsafe fn dav1d_picture_unref(p: *mut Dav1dPicture) {
 
 pub(crate) unsafe fn dav1d_thread_picture_unref(p: *mut Dav1dThreadPicture) {
     dav1d_picture_unref(&raw mut (*p).p);
-    (*p).progress = ptr::null_mut();
 }
 
 pub(crate) unsafe fn dav1d_picture_get_event_flags(

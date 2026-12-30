@@ -658,10 +658,10 @@ impl<'a> Decoder<'a> {
     /// [`Codec`]s.
     ///
     /// With [`Codec::Dav1d`] the AV1 decode runs on `threads` threads too:
-    /// libavif's `maxThreads`, which its dav1d glue passes as `n_threads`
-    /// with `max_frame_delay` 1, so dav1d runs one frame context and spreads
-    /// its tile and superblock-row tasks (reconstruction, loop filter, CDEF,
-    /// loop restoration) over a pool of `threads` workers. dav1d's output
+    /// libavif's `maxThreads`, which its dav1d glue passes as `threads`,
+    /// so dav1d runs one frame context and spreads its tile and
+    /// superblock-row tasks (reconstruction, loop filter, CDEF, loop
+    /// restoration) over a pool of `threads` workers. dav1d's output
     /// does not depend on the thread count; the reader checks that on the
     /// committed corpus (`dav1d_threads_decode_the_avif_corpus_identically`)
     /// and the 2026-11-23 record measured it on 12 and 24 MP photographs

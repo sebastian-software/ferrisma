@@ -30,7 +30,7 @@
 
 use crate::common::r#ref::{dav1d_ref_create_using_pool, dav1d_ref_dec, dav1d_ref_inc};
 use crate::types::*;
-use libc::{memcpy, memset};
+use libc::memcpy;
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -21175,22 +21175,12 @@ pub unsafe extern "C" fn dav1d_cdf_thread_copy(dst: *mut CdfContext, src: *const
 pub unsafe extern "C" fn dav1d_cdf_thread_alloc(
     c: *mut Dav1dContext,
     cdf: *mut CdfThreadContext,
-    have_frame_mt: i32,
 ) -> i32 {
-    (*cdf).ref_0 = dav1d_ref_create_using_pool(
-        (*c).cdf_pool,
-        (::core::mem::size_of::<CdfContext>() as usize)
-            .wrapping_add(::core::mem::size_of::<atomic_uint>() as usize),
-    );
+    (*cdf).ref_0 = dav1d_ref_create_using_pool((*c).cdf_pool, ::core::mem::size_of::<CdfContext>());
     if ((*cdf).ref_0).is_null() {
         return -12;
     }
     (*cdf).data.cdf = (*(*cdf).ref_0).data as *mut CdfContext;
-    if have_frame_mt != 0 {
-        (*cdf).progress =
-            &raw mut *((*cdf).data.cdf).offset(1) as *mut CdfContext as *mut atomic_uint;
-        *(*cdf).progress = 0 as u32;
-    }
     return 0;
 }
 pub unsafe extern "C" fn dav1d_cdf_thread_ref(
@@ -21203,10 +21193,6 @@ pub unsafe extern "C" fn dav1d_cdf_thread_ref(
     }
 }
 pub unsafe extern "C" fn dav1d_cdf_thread_unref(cdf: *mut CdfThreadContext) {
-    memset(
-        &raw mut (*cdf).data as *mut CdfThreadContextData as *mut core::ffi::c_void,
-        0,
-        (::core::mem::size_of::<CdfThreadContext>() as usize).wrapping_sub(8 as usize),
-    );
+    (*cdf).data = ::core::mem::zeroed();
     dav1d_ref_dec(&raw mut (*cdf).ref_0);
 }

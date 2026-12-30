@@ -73,10 +73,9 @@ fn threads_do_not_change_the_pictures() {
         let expected = decode(&packets, one_thread());
         assert_eq!(expected.len(), packets.len());
         assert_eq!(expected[0].bit_depth(), depth);
-        for (threads, max_frame_delay) in [(2, 1), (2, 2), (4, 2), (4, 4)] {
+        for threads in [2, 4, 8] {
             let settings = Settings {
                 threads,
-                max_frame_delay,
                 ..Settings::default()
             };
             let pictures = decode(&packets, settings);
@@ -93,11 +92,10 @@ fn threads_do_not_change_the_pictures() {
 #[test]
 fn drain_returns_all_pictures() {
     let packets = vec![image_data(IMAGES[0].0); 8];
-    for max_frame_delay in [0, 1, 2, 4] {
+    for threads in [0, 1, 2, 4] {
         for count in 1..=packets.len() {
             let settings = Settings {
-                threads: 4,
-                max_frame_delay,
+                threads,
                 ..Settings::default()
             };
             assert_eq!(decode(&packets[..count], settings).len(), count);
@@ -106,18 +104,15 @@ fn drain_returns_all_pictures() {
 }
 
 #[test]
-fn only_drain_waits_for_the_threads() {
+fn picture_is_ready_immediately_with_multiple_threads() {
     let mut decoder = Decoder::open(Settings {
         threads: 4,
-        max_frame_delay: 4,
         ..Settings::default()
     })
     .unwrap();
     assert_eq!(decoder.send(&image_data(IMAGES[0].0), 5), Ok(true));
-    for _ in 0..3 {
-        assert!(decoder.picture().unwrap().is_none());
-    }
-    assert_eq!(decoder.drain().unwrap().unwrap().timestamp(), 5);
+    assert_eq!(decoder.picture().unwrap().unwrap().timestamp(), 5);
+    assert!(decoder.picture().unwrap().is_none());
     assert!(decoder.drain().unwrap().is_none());
 }
 
@@ -198,10 +193,6 @@ fn errors_say_what_is_wrong() {
     let is_invalid = |settings| Decoder::open(settings).err() == Some(Error::Invalid);
     assert!(is_invalid(Settings {
         threads: MAX_THREADS + 1,
-        ..Settings::default()
-    }));
-    assert!(is_invalid(Settings {
-        max_frame_delay: MAX_THREADS + 1,
         ..Settings::default()
     }));
     assert!(is_invalid(Settings {

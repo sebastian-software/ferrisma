@@ -29,10 +29,6 @@ impl BitDepthPtr {
     pub fn cast<T>(self) -> *mut T {
         self.0.cast()
     }
-    #[inline(always)]
-    pub fn is_null(self) -> bool {
-        self.0.is_null()
-    }
 }
 
 /// The DSP functions of one bit depth. The original has one `Dav1dDSPContext`,
@@ -120,7 +116,6 @@ pub const DAV1D_FILTER_8TAP_REGULAR: Dav1dFilterMode = 0;
 pub const DAV1D_FILTER_8TAP_SMOOTH: Dav1dFilterMode = 1;
 pub const DAV1D_FILTER_8TAP_SHARP: Dav1dFilterMode = 2;
 pub const DAV1D_N_SWITCHABLE_FILTERS: Dav1dFilterMode = 3;
-pub const DAV1D_FILTER_BILINEAR: Dav1dFilterMode = 3;
 pub const DAV1D_FILTER_SWITCHABLE: Dav1dFilterMode = 4;
 
 pub type Dav1dAdaptiveBoolean = u32;
@@ -554,17 +549,9 @@ pub struct Dav1dContextRef {
     pub refpoc: [u8; 7],
 }
 
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Dav1dContextFrameThread {
-    pub out_delayed: *mut Dav1dThreadPicture,
-    pub next: u32,
-}
-
 #[repr(C)]
 pub struct Dav1dContext {
     pub fc: *mut Dav1dFrameContext,
-    pub n_fc: u32,
     pub tc: *mut Dav1dTaskContext,
     pub n_tc: u32,
     pub tile: *mut Dav1dTileGroup,
@@ -589,7 +576,6 @@ pub struct Dav1dContext {
     pub cache: Dav1dThreadPicture,
     pub flush_mem: atomic_int,
     pub flush: *mut atomic_int,
-    pub frame_thread: Dav1dContextFrameThread,
     pub task_thread: TaskThreadData,
     pub segmap_pool: *mut Dav1dMemPool,
     pub refmvs_pool: *mut Dav1dMemPool,
@@ -877,7 +863,6 @@ pub union CdfThreadContextData {
 pub struct CdfThreadContext {
     pub ref_0: *mut Dav1dRef,
     pub data: CdfThreadContextData,
-    pub progress: *mut atomic_uint,
 }
 
 // ---- src/ctx.h ----
@@ -1012,12 +997,10 @@ pub struct Dav1dFrameContextTaskThread {
     pub cond: pthread_cond_t,
     pub ttd: *mut TaskThreadData,
     pub tasks: *mut Dav1dTask,
-    pub tile_tasks: [*mut Dav1dTask; 2],
-    pub init_task: Dav1dTask,
+    pub tile_tasks: *mut Dav1dTask,
     pub num_tasks: i32,
     pub num_tile_tasks: i32,
-    pub init_done: atomic_int,
-    pub done: [atomic_int; 2],
+    pub done: atomic_int,
     pub retval: i32,
     pub update_set: i32,
     pub error: atomic_int,
@@ -1061,22 +1044,11 @@ pub struct Dav1dFrameContextLf {
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct Dav1dFrameContextFrameThread {
-    pub next_tile_row: [i32; 2],
-    pub entropy_progress: atomic_int,
+    pub next_tile_row: i32,
     pub deblock_progress: atomic_int,
     pub frame_progress: *mut atomic_uint,
     pub copy_lpf_progress: *mut atomic_uint,
-    pub b: *mut Av1Block,
-    pub cbi: *mut i16,
-    pub pal: BitDepthPtr,
-    pub pal_idx: *mut u8,
-    pub cf: BitDepthPtr,
     pub prog_sz: i32,
-    pub cbi_sz: i32,
-    pub pal_sz: i32,
-    pub pal_idx_sz: i32,
-    pub cf_sz: i32,
-    pub tile_start_off: *mut u32,
 }
 
 #[derive(Copy, Clone)]
@@ -1091,7 +1063,6 @@ pub struct Dav1dFrameContextBdFn {
     pub filter_sbrow_resize: filter_sbrow_fn,
     pub filter_sbrow_lr: filter_sbrow_fn,
     pub backup_ipred_edge: backup_ipred_edge_fn,
-    pub read_coef_blocks: read_coef_blocks_fn,
     pub copy_pal_block_y: copy_pal_block_fn,
     pub copy_pal_block_uv: copy_pal_block_fn,
     pub read_pal_plane: read_pal_plane_fn,
@@ -1155,7 +1126,6 @@ pub struct Dav1dFrameContext {
     pub frame_thread: Dav1dFrameContextFrameThread,
     pub lf: Dav1dFrameContextLf,
     pub task_thread: Dav1dFrameContextTaskThread,
-    pub tile_thread: FrameTileThreadData,
 }
 
 #[derive(Copy, Clone)]
@@ -1163,14 +1133,6 @@ pub struct Dav1dFrameContext {
 pub union Dav1dTileStateLastDeltaLf {
     pub i8_0: [i8; 4],
     pub u32_0: u32,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Dav1dTileStateFrameThread {
-    pub pal_idx: *mut u8,
-    pub cbi: *mut i16,
-    pub cf: BitDepthPtr,
 }
 
 #[derive(Copy, Clone)]
@@ -1190,9 +1152,7 @@ pub struct Dav1dTileState {
     pub cdf: CdfContext,
     pub msac: MsacContext,
     pub tiling: Dav1dTileStateTiling,
-    pub progress: [atomic_int; 2],
-    pub frame_thread: [Dav1dTileStateFrameThread; 2],
-    pub lowest_pixel: *mut [[i32; 2]; 7],
+    pub progress: atomic_int,
     pub dqmem: [[[u16; 2]; 3]; 8],
     pub dq: *const [[u16; 2]; 3],
     pub last_qidx: i32,
@@ -1293,15 +1253,8 @@ pub struct Dav1dTaskContextScratchInter {
 pub struct Dav1dTaskContextTaskThread {
     pub td: thread_data,
     pub ttd: *mut TaskThreadData,
-    pub fttd: *mut FrameTileThreadData,
     pub flushed: i32,
     pub die: i32,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Dav1dTaskContextFrameThread {
-    pub pass: i32,
 }
 
 #[derive(Copy, Clone)]
@@ -1345,19 +1298,16 @@ pub struct Dav1dTaskContext {
     pub top_pre_cdef_toggle: i32,
     pub cur_sb_cdef_idx_ptr: *mut i8,
     pub tl_4x4_filter: Filter2d,
-    pub frame_thread: Dav1dTaskContextFrameThread,
     pub task_thread: Dav1dTaskContextTaskThread,
 }
 
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct Dav1dTask {
-    pub frame_idx: u32,
     pub type_0: TaskType,
     pub sby: i32,
     pub recon_progress: i32,
     pub deblock_progress: i32,
-    pub deps_skip: i32,
     pub next: *mut Dav1dTask,
 }
 
@@ -1371,10 +1321,6 @@ pub struct Dav1dTileGroup {
 
 pub type TaskType = u32;
 
-pub const DAV1D_TASK_TYPE_INIT: TaskType = 0;
-pub const DAV1D_TASK_TYPE_INIT_CDF: TaskType = 1;
-pub const DAV1D_TASK_TYPE_TILE_ENTROPY: TaskType = 2;
-pub const DAV1D_TASK_TYPE_ENTROPY_PROGRESS: TaskType = 3;
 pub const DAV1D_TASK_TYPE_TILE_RECONSTRUCTION: TaskType = 4;
 pub const DAV1D_TASK_TYPE_DEBLOCK_COLS: TaskType = 5;
 pub const DAV1D_TASK_TYPE_DEBLOCK_ROWS: TaskType = 6;
@@ -1424,14 +1370,12 @@ pub struct TaskThreadDataDelayedFg {
     pub c2rust_unnamed: TaskThreadDataDelayedFgTables,
 }
 
-#[derive(Copy, Clone)]
 #[repr(C)]
 pub struct TaskThreadData {
     pub lock: pthread_mutex_t,
     pub cond: pthread_cond_t,
-    pub first: atomic_uint,
-    pub cur: u32,
-    pub reset_task_cur: atomic_uint,
+    pub scan_exhausted: bool,
+    pub needs_rescan: core::sync::atomic::AtomicBool,
     pub cond_signaled: atomic_int,
     pub delayed_fg: TaskThreadDataDelayedFg,
     pub inited: i32,
@@ -1445,13 +1389,6 @@ pub struct ScalableMotionParams {
 }
 
 pub const N_RECT_TX_SIZES: RectTxfmSize = 19;
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct FrameTileThreadData {
-    pub lowest_pixel_mem: *mut [[i32; 2]; 7],
-    pub lowest_pixel_mem_sz: i32,
-}
 
 // ---- src/intra_edge.h ----
 
@@ -1896,7 +1833,6 @@ pub struct Dav1dThreadPicture {
     pub visible: i32,
     pub showable: i32,
     pub flags: PictureFlags,
-    pub progress: *mut atomic_uint,
 }
 
 #[derive(Copy, Clone)]
@@ -1921,9 +1857,6 @@ pub type recon_b_inter_fn =
 pub type filter_sbrow_fn = Option<unsafe extern "C" fn(*mut Dav1dFrameContext, i32) -> ()>;
 
 pub type backup_ipred_edge_fn = Option<unsafe extern "C" fn(*mut Dav1dTaskContext) -> ()>;
-
-pub type read_coef_blocks_fn =
-    Option<unsafe extern "C" fn(*mut Dav1dTaskContext, BlockSize, *const Av1Block) -> ()>;
 
 pub type copy_pal_block_fn =
     Option<unsafe extern "C" fn(*mut Dav1dTaskContext, i32, i32, i32, i32) -> ()>;
@@ -1993,7 +1926,6 @@ pub struct refmvs_frame {
     pub rp_stride: isize,
     pub r: *mut refmvs_block,
     pub n_tile_threads: i32,
-    pub n_frame_threads: i32,
 }
 
 #[derive(Copy, Clone)]
@@ -2062,12 +1994,6 @@ pub struct TxfmInfo {
     pub ctx: u8,
 }
 
-// ---- src/thread.h ----
-
-pub const UINT_MAX: u32 = (i32::MAX as u32)
-    .wrapping_mul(2 as u32)
-    .wrapping_add(1 as u32);
-
 // ---- src/thread_data.h ----
 
 #[derive(Copy, Clone)]
@@ -2081,7 +2007,6 @@ pub struct thread_data {
 
 // ---- src/thread_task.h ----
 
-pub const FRAME_ERROR: u32 = UINT_MAX.wrapping_sub(1 as u32);
 pub const TILE_ERROR: i32 = i32::MAX - 1;
 
 // ---- src/wedge.h ----

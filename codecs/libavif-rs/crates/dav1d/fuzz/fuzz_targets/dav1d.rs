@@ -1,7 +1,7 @@
 // Copyright © 2018, VideoLAN and dav1d authors
 // Copyright © 2026, Sebastian Software GmbH
 // SPDX-License-Identifier: BSD-2-Clause
-//! Single-threaded `dav1d_fuzzer` target (`n_threads = 1`, `max_frame_delay = 1`).
+//! Single-threaded `dav1d_fuzzer` target (`threads = 1`).
 
 #![no_main]
 

@@ -713,17 +713,9 @@ use core::sync::atomic::{AtomicI32, AtomicU32};
 pub(crate) trait AtomicWord: Copy {
     unsafe fn load(p: *mut Self, order: Ordering) -> Self;
     unsafe fn store(p: *mut Self, value: Self, order: Ordering);
-    unsafe fn swap(p: *mut Self, value: Self, order: Ordering) -> Self;
     unsafe fn fetch_add(p: *mut Self, value: Self, order: Ordering) -> Self;
     unsafe fn fetch_sub(p: *mut Self, value: Self, order: Ordering) -> Self;
     unsafe fn fetch_or(p: *mut Self, value: Self, order: Ordering) -> Self;
-    unsafe fn compare_exchange(
-        p: *mut Self,
-        current: Self,
-        new: Self,
-        success: Ordering,
-        failure: Ordering,
-    ) -> (Self, bool);
 }
 
 macro_rules! atomic_word {
@@ -738,10 +730,6 @@ macro_rules! atomic_word {
                 <$atomic>::from_ptr(p).store(value, order)
             }
             #[inline(always)]
-            unsafe fn swap(p: *mut Self, value: Self, order: Ordering) -> Self {
-                <$atomic>::from_ptr(p).swap(value, order)
-            }
-            #[inline(always)]
             unsafe fn fetch_add(p: *mut Self, value: Self, order: Ordering) -> Self {
                 <$atomic>::from_ptr(p).fetch_add(value, order)
             }
@@ -752,21 +740,6 @@ macro_rules! atomic_word {
             #[inline(always)]
             unsafe fn fetch_or(p: *mut Self, value: Self, order: Ordering) -> Self {
                 <$atomic>::from_ptr(p).fetch_or(value, order)
-            }
-            #[inline(always)]
-            unsafe fn compare_exchange(
-                p: *mut Self,
-                current: Self,
-                new: Self,
-                success: Ordering,
-                failure: Ordering,
-            ) -> (Self, bool) {
-                // The intrinsic is the strong exchange and returns the
-                // previous value with the success flag.
-                match <$atomic>::from_ptr(p).compare_exchange(current, new, success, failure) {
-                    Ok(previous) => (previous, true),
-                    Err(previous) => (previous, false),
-                }
             }
         }
     };
@@ -791,21 +764,10 @@ macro_rules! atomic_helpers {
         })*
     };
 }
-atomic_helpers!(atomic_load_seqcst SeqCst, atomic_load_relaxed Relaxed,
-                atomic_load_acquire Acquire;
+atomic_helpers!(atomic_load_seqcst SeqCst, atomic_load_acquire Acquire;
                 atomic_store_seqcst SeqCst;
-                atomic_xchg_seqcst swap SeqCst, atomic_xadd_seqcst fetch_add SeqCst,
-                atomic_xadd_relaxed fetch_add Relaxed, atomic_xsub_seqcst fetch_sub SeqCst,
-                atomic_or_seqcst fetch_or SeqCst);
-
-#[inline(always)]
-pub(crate) unsafe fn atomic_cxchg_seqcst_seqcst<T: AtomicWord>(
-    p: *mut T,
-    current: T,
-    new: T,
-) -> (T, bool) {
-    T::compare_exchange(p, current, new, SeqCst, SeqCst)
-}
+                atomic_xadd_seqcst fetch_add SeqCst, atomic_xadd_relaxed fetch_add Relaxed,
+                atomic_xsub_seqcst fetch_sub SeqCst, atomic_or_seqcst fetch_or SeqCst);
 
 #[cfg(test)]
 mod tests {
@@ -933,10 +895,9 @@ mod tests {
         }
     }
 
-    fn decode_fixture(threads: u32, max_frame_delay: u32) -> (u32, u32, u8, Vec<u8>) {
+    fn decode_fixture(threads: u32) -> (u32, u32, u8, Vec<u8>) {
         let mut decoder = crate::Decoder::open(crate::Settings {
             threads,
-            max_frame_delay,
             ..Default::default()
         })
         .unwrap();
@@ -957,8 +918,8 @@ mod tests {
 
     #[test]
     fn multithreaded_dav1d_decodes_av1_frame() {
-        let (w1, h1, bpc1, single) = decode_fixture(1, 1);
-        let (w4, h4, bpc4, multi) = decode_fixture(4, 2);
+        let (w1, h1, bpc1, single) = decode_fixture(1);
+        let (w4, h4, bpc4, multi) = decode_fixture(4);
         assert_eq!((w1, h1, bpc1), (w4, h4, bpc4));
         assert_eq!(single, multi);
         assert!(!single.is_empty());

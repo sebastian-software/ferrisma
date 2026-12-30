@@ -8,7 +8,7 @@
 void dav1d_set_cpu_flags_mask(unsigned mask);
 
 typedef struct {
-    int threads, frame_delay, apply_grain, operating_point, all_layers;
+    int threads, apply_grain, operating_point, all_layers;
     unsigned frame_size_limit;
     int strict, invisible_frames;
     unsigned inloop_filters, frame_type;
@@ -47,7 +47,7 @@ OracleDecoder *oracle_dav1d_open(const OracleSettings *from, int *result) {
     Dav1dSettings settings;
     dav1d_default_settings(&settings);
     settings.n_threads = from->threads;
-    settings.max_frame_delay = from->frame_delay;
+    settings.max_frame_delay = 1;
     settings.apply_grain = from->apply_grain;
     settings.operating_point = from->operating_point;
     settings.all_layers = from->all_layers;

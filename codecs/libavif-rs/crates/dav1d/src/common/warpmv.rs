@@ -181,32 +181,6 @@ unsafe extern "C" fn get_mult_shift_diag(px: i64, idet: i32, shift: i32) -> i32 
     ) as i32;
     return iclip(v2, 0xe001, 0x11fff);
 }
-pub unsafe extern "C" fn dav1d_set_affine_mv2d(
-    bw4: i32,
-    bh4: i32,
-    mv: mv,
-    wm: *mut Dav1dWarpedMotionParams,
-    bx4: i32,
-    by4: i32,
-) {
-    let mat: *mut i32 = ((*wm).matrix).as_mut_ptr();
-    let rsuy: i32 = 2 * bh4 - 1;
-    let rsux: i32 = 2 * bw4 - 1;
-    let isuy: i32 = by4 * 4 + rsuy;
-    let isux: i32 = bx4 * 4 + rsux;
-    *mat.offset(0) = iclip(
-        mv.c2rust_unnamed.x as i32 * 0x2000
-            - (isux * (*mat.offset(2) - 0x10000) + isuy * *mat.offset(3)),
-        -(0x800000),
-        0x7fffff,
-    ) as i32;
-    *mat.offset(1) = iclip(
-        mv.c2rust_unnamed.y as i32 * 0x2000
-            - (isux * *mat.offset(4) + isuy * (*mat.offset(5) - 0x10000)),
-        -(0x800000),
-        0x7fffff,
-    ) as i32;
-}
 pub unsafe extern "C" fn dav1d_find_affine_int(
     pts: *const [[i32; 2]; 2],
     np: i32,

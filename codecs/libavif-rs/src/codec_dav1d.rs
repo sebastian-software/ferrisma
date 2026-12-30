@@ -65,8 +65,6 @@ fn open(layers: Layers, limits: &Limits, log: &Arc<Log>) -> Result<Decoder, Erro
     let log = Arc::clone(log);
     Decoder::open(Settings {
         threads: limits.max_threads.clamp(1, MAX_THREADS as i32) as u32,
-        // The decoder returns each picture before it gets the next sample.
-        max_frame_delay: 1,
         frame_size_limit: limits.size_limit,
         operating_point: layers.operating_point,
         all_layers: layers.all,
