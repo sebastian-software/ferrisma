@@ -216,6 +216,6 @@ pub(crate) fn dav1d_msac_init(s: &mut MsacContext, mut data: &[u8], disable_cdf_
     s.cnt = -15;
     s.allow_update_cdf = i32::from(!disable_cdf_update);
     ctx_refill_slice(&mut s.dif, &mut s.cnt, &mut data);
-    s.buf_pos = data.as_ptr();
+    s.buf_pos = end.wrapping_sub(data.len());
     s.buf_end = end;
 }

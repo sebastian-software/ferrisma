@@ -1624,7 +1624,9 @@ impl DecodeTileBackend for RawTileDecodeBackend {
     fn check_trailing_bits(&self) -> bool {
         // SAFETY: caller only calls this when `msac.cnt > -15`, so `n_bits <= 0`,
         // `n_bytes <= 0`, `p <= buf_end`, and `p.offset(-1)` lies within the live
-        // tile buffer backing `ts.msac`.
+        // tile buffer backing `ts.msac`. Both `dav1d_msac_init` and `Msac::ctx_refill`
+        // derive `buf_pos` from `buf_end`, so `buf_pos` retains full-buffer provenance
+        // even after the remaining slice becomes empty (`buf_pos == buf_end`).
         unsafe {
             let cnt = *(&raw const (*self.ts).msac.cnt);
             let buf_pos = *(&raw const (*self.ts).msac.buf_pos);
@@ -2825,5 +2827,84 @@ mod tests {
         assert_eq!(final_lf.cdef_idx[1], 2);
         assert_eq!(final_lf.noskip_mask[0][0], 0xffff);
         assert_eq!(final_lf.noskip_mask[0][1], 0xffff);
+    }
+
+    /// Regression test verified under Miri (Stacked Borrows and Tree Borrows):
+    /// `RawTileDecodeBackend::check_trailing_bits` in `strict_std_compliance`
+    /// mode must read `*p.offset(-1)` without provenance UB after both
+    /// `dav1d_msac_init` and `Msac::ctx_refill` drain `buf_pos` to `buf_end`.
+    #[test]
+    fn check_trailing_bits_drained_buffer_full_provenance_miri() {
+        // Case 1: short tile buffer drained immediately inside `dav1d_msac_init`.
+        let short_valid: [u8; 4] = [0x00, 0x00, 0x00, 0x80];
+        let short_invalid: [u8; 4] = [0x00, 0x00, 0x00, 0x00];
+        for (buf, expected_invalid) in [(&short_valid, false), (&short_invalid, true)] {
+            // SAFETY: POD scratch tile state for test only.
+            let mut tile =
+                Box::new(unsafe { MaybeUninit::<Dav1dTileState>::zeroed().assume_init() });
+            dav1d_msac_init(&mut tile.msac, buf, true);
+            assert_eq!(tile.msac.buf_pos, tile.msac.buf_end);
+            assert!(tile.msac.cnt > -15);
+
+            // Check backwards offset immediately after init (`n_bytes < 0`).
+            {
+                let backend = RawTileDecodeBackend {
+                    t: ptr::null_mut(),
+                    f: ptr::null(),
+                    ts: &raw mut *tile,
+                    c: ptr::null(),
+                };
+                let _ = backend.check_trailing_bits();
+            }
+
+            // Consume bits until `cnt == -7` (`n_bytes == 0`, `p == buf_end`,
+            // `pattern == 0x80`) so `*p.offset(-1)` reads `buf[3]` directly.
+            while tile.msac.cnt > -7 {
+                // SAFETY: `tile.msac` was initialized from `buf`, which stays live.
+                let mut msac = unsafe { Msac::from_raw(&mut tile.msac) };
+                let _ = crate::decode_mode::decode_bools(&mut msac, 1);
+            }
+            assert_eq!(tile.msac.buf_pos, tile.msac.buf_end);
+            assert_eq!(tile.msac.cnt, -7);
+
+            let backend = RawTileDecodeBackend {
+                t: ptr::null_mut(),
+                f: ptr::null(),
+                ts: &raw mut *tile,
+                c: ptr::null(),
+            };
+            assert_eq!(backend.check_trailing_bits(), expected_invalid);
+        }
+
+        // Case 2: longer tile buffer drained during `Msac::ctx_refill`.
+        let long_valid: [u8; 10] = [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80];
+        let long_invalid: [u8; 10] = [0x00; 10];
+        for (buf, expected_invalid) in [(&long_valid, false), (&long_invalid, true)] {
+            // SAFETY: POD scratch tile state for test only.
+            let mut tile =
+                Box::new(unsafe { MaybeUninit::<Dav1dTileState>::zeroed().assume_init() });
+            dav1d_msac_init(&mut tile.msac, buf, true);
+            assert_ne!(
+                tile.msac.buf_pos, tile.msac.buf_end,
+                "initial refill should leave trailing bytes for ctx_refill"
+            );
+
+            // Decode until `ctx_refill` drains the buffer and `cnt == -7`.
+            while tile.msac.buf_pos != tile.msac.buf_end || tile.msac.cnt > -7 {
+                // SAFETY: `tile.msac` was initialized from `buf`, which stays live.
+                let mut msac = unsafe { Msac::from_raw(&mut tile.msac) };
+                let _ = crate::decode_mode::decode_bools(&mut msac, 1);
+            }
+            assert_eq!(tile.msac.buf_pos, tile.msac.buf_end);
+            assert_eq!(tile.msac.cnt, -7);
+
+            let backend = RawTileDecodeBackend {
+                t: ptr::null_mut(),
+                f: ptr::null(),
+                ts: &raw mut *tile,
+                c: ptr::null(),
+            };
+            assert_eq!(backend.check_trailing_bits(), expected_invalid);
+        }
     }
 }

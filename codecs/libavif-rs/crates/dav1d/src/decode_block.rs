@@ -896,7 +896,7 @@ pub(crate) fn decode_b<B: DecodeBlockBackend>(
         let prev_delta_lf = backend.last_delta_lf();
 
         if have_delta_q {
-            let mut delta_q = backend.with_msac_cdf(|msac, cdf| {
+            let delta_q = backend.with_msac_cdf(|msac, cdf| {
                 let mut dq =
                     crate::simd::msac::dav1d_msac_decode_symbol_adapt4(msac, &mut cdf.m.delta_q, 3)
                         as i32;
@@ -912,7 +912,6 @@ pub(crate) fn decode_b<B: DecodeBlockBackend>(
                 }
                 dq
             });
-            let _ = &mut delta_q;
             backend.set_last_qidx(iclip(prev_qidx + delta_q, 1, 255));
 
             if delta_lf_present {
@@ -1289,7 +1288,7 @@ fn decode_b_intra<B: DecodeBlockBackend>(
         );
     }
 
-    let mut t_dim = if lossless {
+    let t_dim = if lossless {
         common.uvtx = TX_4X4 as u8;
         intra.tx = TX_4X4 as u8;
         &dav1d_txfm_dimensions[TX_4X4 as usize]
@@ -1315,7 +1314,6 @@ fn decode_b_intra<B: DecodeBlockBackend>(
         }
         dim
     };
-    let _ = &mut t_dim;
 
     backend.recon_b_intra(bs, intra_edge_flags, common, &intra);
 
@@ -1777,9 +1775,7 @@ fn decode_b_inter<B: DecodeBlockBackend>(
                 }
             }
         }
-        debug_assert!(
-            u32::from(inter.drl_idx) >= NEAREST_DRL && u32::from(inter.drl_idx) <= NEARISH_DRL
-        );
+        debug_assert!(u32::from(inter.drl_idx) <= NEARISH_DRL);
 
         has_subpel_filter = imin(bw4, bh4) == 1 || u32::from(inter.inter_mode) != GLOBALMV_GLOBALMV;
 
@@ -1986,10 +1982,7 @@ fn decode_b_inter<B: DecodeBlockBackend>(
                     inter.inter_mode = NEARESTMV as u8;
                     inter.drl_idx = NEAREST_DRL as u8;
                 }
-                debug_assert!(
-                    u32::from(inter.drl_idx) >= NEAREST_DRL
-                        && u32::from(inter.drl_idx) <= NEARISH_DRL
-                );
+                debug_assert!(u32::from(inter.drl_idx) <= NEARISH_DRL);
                 inter.mv[0] = mvstack[inter.drl_idx as usize].mv.mv[0];
                 if u32::from(inter.drl_idx) < NEAR_DRL {
                     fix_mv_precision(backend.frame_hdr(), &mut inter.mv[0]);
@@ -2017,9 +2010,7 @@ fn decode_b_inter<B: DecodeBlockBackend>(
                     });
                 }
             }
-            debug_assert!(
-                u32::from(inter.drl_idx) >= NEAREST_DRL && u32::from(inter.drl_idx) <= NEARISH_DRL
-            );
+            debug_assert!(u32::from(inter.drl_idx) <= NEARISH_DRL);
             if n_mvs > 1 {
                 inter.mv[0] = mvstack[inter.drl_idx as usize].mv.mv[0];
             } else {
