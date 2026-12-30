@@ -37,16 +37,14 @@ use crate::common::getbits::{
 };
 use crate::common::log::log;
 use crate::common::picture::{
-    dav1d_picture_copy_props, dav1d_picture_free_itut_t35, dav1d_picture_get_event_flags,
-    dav1d_thread_picture_ref, dav1d_thread_picture_unref, Metadata,
+    dav1d_picture_copy_props, dav1d_picture_get_event_flags, dav1d_thread_picture_ref,
+    dav1d_thread_picture_unref, Metadata,
 };
-use crate::common::r#ref::{
-    dav1d_ref_create, dav1d_ref_create_using_pool, dav1d_ref_dec, dav1d_ref_inc, dav1d_ref_init,
-};
+use crate::common::r#ref::Dav1dRef;
 use crate::common::tables::dav1d_default_wm_params;
-use crate::platform::{malloc, realloc};
+use crate::platform::realloc;
 use crate::types::*;
-use libc::{memcmp, memcpy, memset};
+use libc::{memcmp, memset};
 #[inline]
 unsafe extern "C" fn clz(mask: u32) -> i32 {
     return mask.leading_zeros() as i32;
@@ -2073,19 +2071,20 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                     }
                     match type_0 as u32 {
                         1 => {
-                            let mut ref_0: *mut Dav1dRef = dav1d_ref_create_using_pool(
-                                (*c).seq_hdr_pool,
-                                ::core::mem::size_of::<Dav1dSequenceHeader>() as usize,
-                            );
-                            if ref_0.is_null() {
+                            let Some(ref_0) = (*c).seq_hdr_pool.as_ref().and_then(|pool| {
+                                Dav1dRef::create_using_pool(
+                                    pool,
+                                    ::core::mem::size_of::<Dav1dSequenceHeader>(),
+                                )
+                            }) else {
                                 return -12 as isize;
-                            }
+                            };
                             let seq_hdr: *mut Dav1dSequenceHeader =
-                                (*ref_0).data as *mut Dav1dSequenceHeader;
+                                ref_0.as_mut_ptr().cast::<Dav1dSequenceHeader>();
                             res = parse_seq_hdr(seq_hdr, &raw mut gb, (*c).strict_std_compliance);
                             if res < 0 {
                                 log(c, format_args!("Error parsing sequence header\n"));
-                                dav1d_ref_dec(&raw mut ref_0);
+                                drop(ref_0);
                                 current_block = 22;
                             } else {
                                 let op_idx: i32 = if (*c).operating_point
@@ -2118,26 +2117,17 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                     (*c).frame_hdr = 0 as *mut Dav1dFrameHeader;
                                     (*c).mastering_display = 0 as *mut Dav1dMasteringDisplay;
                                     (*c).content_light = 0 as *mut Dav1dContentLightLevel;
-                                    dav1d_ref_dec(&raw mut (*c).mastering_display_ref);
-                                    dav1d_ref_dec(&raw mut (*c).content_light_ref);
+                                    (*c).mastering_display_ref = None;
+                                    (*c).content_light_ref = None;
                                     let mut i: i32 = 0;
                                     while i < 8 {
                                         if !((*c).refs[i as usize].p.p.frame_hdr).is_null() {
                                             dav1d_thread_picture_unref(
-                                                &raw mut (*((*c).refs)
-                                                    .as_mut_ptr()
-                                                    .offset(i as isize))
-                                                .p,
+                                                &mut (*c).refs[i as usize].p,
                                             );
                                         }
-                                        dav1d_ref_dec(
-                                            &raw mut (*((*c).refs).as_mut_ptr().offset(i as isize))
-                                                .segmap,
-                                        );
-                                        dav1d_ref_dec(
-                                            &raw mut (*((*c).refs).as_mut_ptr().offset(i as isize))
-                                                .refmvs,
-                                        );
+                                        (*c).refs[i as usize].segmap = None;
+                                        (*c).refs[i as usize].refmvs = None;
                                         dav1d_cdf_thread_unref(
                                             &raw mut *((*c).cdf).as_mut_ptr().offset(i as isize),
                                         );
@@ -2162,8 +2152,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                             | PICTURE_FLAG_NEW_OP_PARAMS_INFO as i32 as u32,
                                     );
                                 }
-                                dav1d_ref_dec(&raw mut (*c).seq_hdr_ref);
-                                (*c).seq_hdr_ref = ref_0;
+                                (*c).seq_hdr_ref = Some(ref_0);
                                 (*c).seq_hdr = seq_hdr;
                                 current_block = 24;
                             }
@@ -2189,17 +2178,14 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                             } else {
                                 match meta_type as u32 {
                                     1 => {
-                                        let mut ref_1: *mut Dav1dRef =
-                                            dav1d_ref_create(::core::mem::size_of::<
-                                                Dav1dContentLightLevel,
-                                            >(
-                                            )
-                                                as usize);
-                                        if ref_1.is_null() {
+                                        let Some(ref_1) = Dav1dRef::create(::core::mem::size_of::<
+                                            Dav1dContentLightLevel,
+                                        >(
+                                        )) else {
                                             return -12 as isize;
-                                        }
+                                        };
                                         let content_light: *mut Dav1dContentLightLevel =
-                                            (*ref_1).data as *mut Dav1dContentLightLevel;
+                                            ref_1.as_mut_ptr().cast::<Dav1dContentLightLevel>();
                                         (*content_light).max_content_light_level =
                                             dav1d_get_bits(&raw mut gb, 16) as u16;
                                         (*content_light).max_frame_average_light_level =
@@ -2209,27 +2195,23 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                             (*c).strict_std_compliance,
                                         ) < 0
                                         {
-                                            dav1d_ref_dec(&raw mut ref_1);
+                                            drop(ref_1);
                                             current_block = 22;
                                         } else {
-                                            dav1d_ref_dec(&raw mut (*c).content_light_ref);
                                             (*c).content_light = content_light;
-                                            (*c).content_light_ref = ref_1;
+                                            (*c).content_light_ref = Some(ref_1);
                                             current_block = 24;
                                         }
                                     }
                                     2 => {
-                                        let mut ref_2: *mut Dav1dRef =
-                                            dav1d_ref_create(::core::mem::size_of::<
-                                                Dav1dMasteringDisplay,
-                                            >(
-                                            )
-                                                as usize);
-                                        if ref_2.is_null() {
+                                        let Some(ref_2) = Dav1dRef::create(::core::mem::size_of::<
+                                            Dav1dMasteringDisplay,
+                                        >(
+                                        )) else {
                                             return -12 as isize;
-                                        }
+                                        };
                                         let mastering_display: *mut Dav1dMasteringDisplay =
-                                            (*ref_2).data as *mut Dav1dMasteringDisplay;
+                                            ref_2.as_mut_ptr().cast::<Dav1dMasteringDisplay>();
                                         let mut i_1: i32 = 0;
                                         while i_1 < 3 {
                                             (*mastering_display).primaries[i_1 as usize][0] =
@@ -2251,12 +2233,11 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                             (*c).strict_std_compliance,
                                         ) < 0
                                         {
-                                            dav1d_ref_dec(&raw mut ref_2);
+                                            drop(ref_2);
                                             current_block = 22;
                                         } else {
-                                            dav1d_ref_dec(&raw mut (*c).mastering_display_ref);
                                             (*c).mastering_display = mastering_display;
-                                            (*c).mastering_display_ref = ref_2;
+                                            (*c).mastering_display_ref = Some(ref_2);
                                             current_block = 24;
                                         }
                                     }
@@ -2284,158 +2265,44 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                             || *(gb.ptr).offset(payload_size as isize) as i32
                                                 != 0x80
                                         {
-                                            log(c, format_args!("Malformed ITU-T T.35 metadata message format\n"));
-                                            current_block = 24;
-                                        } else if (*c).n_itut_t35 + 1
-                                            > i32::MAX
-                                                / ::core::mem::size_of::<Dav1dITUTT35>() as i32
-                                        {
-                                            current_block = 22;
-                                        } else {
-                                            let itut_t35: *mut Dav1dITUTT35 = realloc(
-                                                (*c).itut_t35 as *mut core::ffi::c_void,
-                                                (((*c).n_itut_t35 + 1) as usize).wrapping_mul(
-                                                    ::core::mem::size_of::<Dav1dITUTT35>() as usize,
+                                            log(
+                                                c,
+                                                format_args!(
+                                                    "Malformed ITU-T T.35 metadata message format\n"
                                                 ),
-                                            )
-                                                as *mut Dav1dITUTT35;
-                                            if itut_t35.is_null() {
-                                                current_block = 22;
-                                            } else {
-                                                (*c).itut_t35 = itut_t35 as *mut Dav1dITUTT35;
-                                                memset(
-                                                    ((*c).itut_t35).offset((*c).n_itut_t35 as isize)
-                                                        as *mut core::ffi::c_void,
-                                                    0,
-                                                    ::core::mem::size_of::<Dav1dITUTT35>() as usize,
-                                                );
-                                                let mut itut_t35_ctx: *mut itut_t35_ctx_context =
-                                                    0 as *mut itut_t35_ctx_context;
-                                                if (*c).n_itut_t35 == 0 {
-                                                    if !((*c).itut_t35_ref).is_null() as i32
-                                                        as core::ffi::c_long
-                                                        != 0
-                                                    {
-                                                        crate::platform::assertion(
-                                                            (::core::mem::transmute::<
-                                                                [u8; 17],
-                                                                [core::ffi::c_char; 17],
-                                                            >(
-                                                                *b"dav1d_parse_obus\0"
-                                                            ))
-                                                            .as_ptr(),
-                                                            b"obu.c\0" as *const u8
-                                                                as *const core::ffi::c_char,
-                                                            1474,
-                                                            b"!c->itut_t35_ref\0" as *const u8
-                                                                as *const core::ffi::c_char,
-                                                        );
-                                                    } else {
-                                                    };
-                                                    itut_t35_ctx = malloc(::core::mem::size_of::<
-                                                        itut_t35_ctx_context,
+                                            );
+                                            current_block = 24;
+                                        } else {
+                                            if !(gb.bits_left == 0) as i32 as core::ffi::c_long != 0
+                                            {
+                                                crate::platform::assertion(
+                                                    (::core::mem::transmute::<
+                                                        [u8; 17],
+                                                        [core::ffi::c_char; 17],
                                                     >(
-                                                    )
-                                                        as usize)
-                                                        as *mut itut_t35_ctx_context;
-                                                    if itut_t35_ctx.is_null() {
-                                                        current_block = 22;
-                                                    } else {
-                                                        (*c).itut_t35_ref = dav1d_ref_init(
-                                                            &raw mut (*itut_t35_ctx).ref_0,
-                                                            (*c).itut_t35
-                                                                as *const core::ffi::c_void,
-                                                            dav1d_picture_free_itut_t35,
-                                                            itut_t35_ctx as *mut core::ffi::c_void,
-                                                        );
-                                                        current_block = 27;
-                                                    }
-                                                } else {
-                                                    if !(!((*c).itut_t35_ref).is_null()
-                                                        && crate::platform::atomic_load_seqcst(
-                                                            &raw mut (*(*c).itut_t35_ref).ref_cnt
-                                                                as *mut atomic_int,
-                                                        ) == 1)
-                                                        as i32
-                                                        as core::ffi::c_long
-                                                        != 0
-                                                    {
-                                                        crate::platform::assertion(
-                                                            (::core::mem::transmute::<
-                                                                [u8; 17],
-                                                                [core::ffi::c_char; 17],
-                                                            >(*b"dav1d_parse_obus\0"))
-                                                                .as_ptr(),
-                                                            b"obu.c\0" as *const u8 as *const core::ffi::c_char,
-                                                            1480,
-                                                            b"c->itut_t35_ref && atomic_load(&c->itut_t35_ref->ref_cnt) == 1\0"
-                                                                as *const u8 as *const core::ffi::c_char,
-                                                        );
-                                                    } else {
-                                                    };
-                                                    itut_t35_ctx = (*(*c).itut_t35_ref).user_data
-                                                        as *mut itut_t35_ctx_context;
-                                                    (*(*c).itut_t35_ref).const_data = (*c).itut_t35
-                                                        as *mut u8
-                                                        as *const core::ffi::c_void;
-                                                    current_block = 27;
-                                                }
-                                                match current_block {
-                                                    22 => {}
-                                                    _ => {
-                                                        (*itut_t35_ctx).itut_t35 = (*c).itut_t35;
-                                                        (*itut_t35_ctx).n_itut_t35 =
-                                                            ((*c).n_itut_t35 + 1) as usize;
-                                                        let itut_t35_metadata: *mut Dav1dITUTT35 =
-                                                            &raw mut *((*c).itut_t35)
-                                                                .offset((*c).n_itut_t35 as isize)
-                                                                as *mut Dav1dITUTT35;
-                                                        (*itut_t35_metadata).payload =
-                                                            malloc(payload_size as usize)
-                                                                as *mut u8;
-                                                        if ((*itut_t35_metadata).payload).is_null()
-                                                        {
-                                                            current_block = 22;
-                                                        } else {
-                                                            (*itut_t35_metadata).country_code =
-                                                                country_code as u8;
-                                                            (*itut_t35_metadata)
-                                                                .country_code_extension_byte =
-                                                                country_code_extension_byte as u8;
-                                                            (*itut_t35_metadata).payload_size =
-                                                                payload_size as usize;
-                                                            if !(gb.bits_left == 0) as i32
-                                                                as core::ffi::c_long
-                                                                != 0
-                                                            {
-                                                                crate::platform::assertion(
-                                                                    (::core::mem::transmute::<
-                                                                        [u8; 17],
-                                                                        [core::ffi::c_char; 17],
-                                                                    >(
-                                                                        *b"dav1d_parse_obus\0"
-                                                                    ))
-                                                                    .as_ptr(),
-                                                                    b"obu.c\0" as *const u8
-                                                                        as *const core::ffi::c_char,
-                                                                    1497,
-                                                                    b"gb.bits_left == 0\0"
-                                                                        as *const u8
-                                                                        as *const core::ffi::c_char,
-                                                                );
-                                                            } else {
-                                                            };
-                                                            memcpy(
-                                                                (*itut_t35_metadata).payload
-                                                                    as *mut core::ffi::c_void,
-                                                                gb.ptr as *const core::ffi::c_void,
-                                                                payload_size as usize,
-                                                            );
-                                                            (*c).n_itut_t35 += 1;
-                                                            current_block = 24;
-                                                        }
-                                                    }
-                                                }
+                                                        *b"dav1d_parse_obus\0"
+                                                    ))
+                                                    .as_ptr(),
+                                                    b"obu.c\0" as *const u8
+                                                        as *const core::ffi::c_char,
+                                                    1497,
+                                                    b"gb.bits_left == 0\0" as *const u8
+                                                        as *const core::ffi::c_char,
+                                                );
+                                            }
+                                            let payload = core::slice::from_raw_parts(
+                                                gb.ptr,
+                                                payload_size as usize,
+                                            );
+                                            if Dav1dRef::push_itut_t35(
+                                                &mut (*c).itut_t35_ref,
+                                                country_code as u8,
+                                                country_code_extension_byte as u8,
+                                                payload,
+                                            ) {
+                                                current_block = 24;
+                                            } else {
+                                                current_block = 22;
                                             }
                                         }
                                     }
@@ -2487,22 +2354,22 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                     if ((*c).seq_hdr).is_null() {
                                         current_block = 22;
                                     } else {
-                                        if ((*c).frame_hdr_ref).is_null() {
-                                            (*c).frame_hdr_ref = dav1d_ref_create_using_pool(
-                                                (*c).frame_hdr_pool,
-                                                ::core::mem::size_of::<Dav1dFrameHeader>() as usize,
-                                            );
-                                            if ((*c).frame_hdr_ref).is_null() {
+                                        if (*c).frame_hdr_ref.is_none() {
+                                            (*c).frame_hdr_ref =
+                                                (*c).frame_hdr_pool.as_ref().and_then(|pool| {
+                                                    Dav1dRef::create_using_pool(
+                                                        pool,
+                                                        ::core::mem::size_of::<Dav1dFrameHeader>(),
+                                                    )
+                                                });
+                                            if (*c).frame_hdr_ref.is_none() {
                                                 return -12 as isize;
                                             }
                                         }
-                                        debug_assert!(
-                                            crate::platform::atomic_load_seqcst(
-                                                &raw mut (*(*c).frame_hdr_ref).ref_cnt
-                                            ) == 1
-                                        );
+                                        let frame_hdr_ref = (*c).frame_hdr_ref.as_ref().unwrap();
+                                        debug_assert!(frame_hdr_ref.is_unique());
                                         (*c).frame_hdr =
-                                            (*(*c).frame_hdr_ref).data as *mut Dav1dFrameHeader;
+                                            frame_hdr_ref.as_mut_ptr().cast::<Dav1dFrameHeader>();
                                         memset(
                                             (*c).frame_hdr as *mut core::ffi::c_void,
                                             0,
@@ -2518,7 +2385,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                             let mut n: i32 = 0;
                                             while n < (*c).n_tile_data {
                                                 dav1d_data_unref(
-                                                    &raw mut (*((*c).tile).offset(n as isize)).data,
+                                                    &mut (*((*c).tile).offset(n as isize)).data,
                                                 );
                                                 n += 1;
                                             }
@@ -2605,16 +2472,9 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                                             current_block = 22;
                                                         } else {
                                                             (*c).tile = tile;
-                                                            memset(
-                                                                ((*c).tile).offset(
-                                                                    (*c).n_tile_data as isize,
-                                                                )
-                                                                    as *mut core::ffi::c_void,
-                                                                0,
-                                                                ::core::mem::size_of::<Dav1dTileGroup>(
-                                                                )
-                                                                    as usize,
-                                                            );
+                                                            (*c).tile
+                                                                .offset((*c).n_tile_data as isize)
+                                                                .write(Dav1dTileGroup::EMPTY);
                                                             (*c).n_tile_data_alloc =
                                                                 (*c).n_tile_data + 1;
                                                             current_block = 29;
@@ -2632,11 +2492,11 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                                             current_block = 22;
                                                         } else {
                                                             dav1d_data_ref(
-                                                                &raw mut (*((*c).tile).offset(
+                                                                &mut (*((*c).tile).offset(
                                                                     (*c).n_tile_data as isize,
                                                                 ))
                                                                 .data,
-                                                                in_0,
+                                                                &*in_0,
                                                             );
                                                             let fresh0 = &raw mut (*((*c).tile)
                                                                 .offset((*c).n_tile_data as isize))
@@ -2666,7 +2526,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                                                 let mut i_0: i32 = 0;
                                                                 while i_0 <= (*c).n_tile_data {
                                                                     dav1d_data_unref(
-                                                                        &raw mut (*((*c).tile)
+                                                                        &mut (*((*c).tile)
                                                                             .offset(i_0 as isize))
                                                                         .data,
                                                                     );
@@ -2768,59 +2628,66 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                                                 {
                                                                     current_block = 22;
                                                                 } else {
+                                                                    let idx = (*(*c).frame_hdr)
+                                                                        .existing_frame_idx
+                                                                        as usize;
                                                                     dav1d_thread_picture_ref(
-                                                                        &raw mut (*c).out,
-                                                                        &raw mut (*((*c).refs)
-                                                                            .as_mut_ptr()
-                                                                            .offset((*(*c).frame_hdr).existing_frame_idx as isize))
-                                                                            .p,
+                                                                        &mut (*c).out,
+                                                                        &(*c).refs[idx].p,
                                                                     );
+                                                                    let metadata =
+                                                                        Metadata::of_stream(&*c);
                                                                     dav1d_picture_copy_props(
-                                                                        &raw mut (*c).out.p,
-                                                                        Metadata::of_stream(c),
+                                                                        &mut (*c).out.p,
+                                                                        metadata,
                                                                         (*in_0).timestamp,
                                                                     );
-                                                                    dav1d_ref_dec(
-                                                                        &raw mut (*c).itut_t35_ref,
-                                                                    );
-                                                                    (*c).itut_t35 =
-                                                                        0 as *mut Dav1dITUTT35;
-                                                                    (*c).n_itut_t35 = 0;
+                                                                    (*c).itut_t35_ref = None;
                                                                     (*c).event_flags = ::core::mem::transmute::<
                                                                         u32,
                                                                         Dav1dEventFlags,
                                                                     >(
                                                                         (*c).event_flags as u32
                                                                             | dav1d_picture_get_event_flags(
-                                                                                &raw mut (*((*c).refs)
-                                                                                    .as_mut_ptr()
-                                                                                    .offset((*(*c).frame_hdr).existing_frame_idx as isize))
-                                                                                    .p,
+                                                                                &(*c).refs[idx].p,
                                                                             ) as u32,
                                                                     );
-                                                                    if (*(*c)
-                                                                        .refs[(*(*c).frame_hdr).existing_frame_idx as usize]
+                                                                    if (*(*c).refs[idx]
                                                                         .p
                                                                         .p
                                                                         .frame_hdr)
-                                                                        .frame_type as u32
-                                                                        == DAV1D_FRAME_TYPE_KEY as i32
+                                                                        .frame_type
+                                                                        as u32
+                                                                        == DAV1D_FRAME_TYPE_KEY
+                                                                            as i32
                                                                             as u32
                                                                     {
-                                                                        let r: i32 = (*(*c).frame_hdr)
-                                                                            .existing_frame_idx as i32;
-                                                                        (*c).refs[r as usize].p.showable = 0;
+                                                                        let r: i32 = idx as i32;
+                                                                        (*c).refs[r as usize]
+                                                                            .p
+                                                                            .showable = 0;
                                                                         let mut i_2: i32 = 0;
                                                                         while i_2 < 8 {
                                                                             if !(i_2 == r) {
-                                                                                if !((*c).refs[i_2 as usize].p.p.frame_hdr).is_null() {
+                                                                                if !((*c).refs
+                                                                                    [i_2 as usize]
+                                                                                    .p
+                                                                                    .p
+                                                                                    .frame_hdr)
+                                                                                    .is_null()
+                                                                                {
                                                                                     dav1d_thread_picture_unref(
-                                                                                        &raw mut (*((*c).refs).as_mut_ptr().offset(i_2 as isize)).p,
+                                                                                        &mut (*c).refs[i_2 as usize].p,
                                                                                     );
                                                                                 }
+                                                                                let src_p = (*c)
+                                                                                    .refs
+                                                                                    [r as usize]
+                                                                                    .p
+                                                                                    .clone();
                                                                                 dav1d_thread_picture_ref(
-                                                                                    &raw mut (*((*c).refs).as_mut_ptr().offset(i_2 as isize)).p,
-                                                                                    &raw mut (*((*c).refs).as_mut_ptr().offset(r as isize)).p,
+                                                                                    &mut (*c).refs[i_2 as usize].p,
+                                                                                    &src_p,
                                                                                 );
                                                                                 dav1d_cdf_thread_unref(
                                                                                     &raw mut *((*c).cdf).as_mut_ptr().offset(i_2 as isize),
@@ -2829,18 +2696,16 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                                                                     &raw mut *((*c).cdf).as_mut_ptr().offset(i_2 as isize),
                                                                                     &raw mut *((*c).cdf).as_mut_ptr().offset(r as isize),
                                                                                 );
-                                                                                dav1d_ref_dec(
-                                                                                    &raw mut (*((*c).refs).as_mut_ptr().offset(i_2 as isize)).segmap,
-                                                                                );
-                                                                                (*c).refs[i_2 as usize].segmap = (*c)
-                                                                                    .refs[r as usize]
-                                                                                    .segmap;
-                                                                                if !((*c).refs[r as usize].segmap).is_null() {
-                                                                                    dav1d_ref_inc((*c).refs[r as usize].segmap);
-                                                                                }
-                                                                                dav1d_ref_dec(
-                                                                                    &raw mut (*((*c).refs).as_mut_ptr().offset(i_2 as isize)).refmvs,
-                                                                                );
+                                                                                (*c).refs[i_2
+                                                                                    as usize]
+                                                                                    .segmap = (*c)
+                                                                                    .refs
+                                                                                    [r as usize]
+                                                                                    .segmap
+                                                                                    .clone();
+                                                                                (*c).refs[i_2
+                                                                                    as usize]
+                                                                                    .refmvs = None;
                                                                             }
                                                                             i_2 += 1;
                                                                         }
@@ -2938,10 +2803,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                                                 != 0
                                                             {
                                                                 dav1d_thread_picture_unref(
-                                                                    &raw mut (*((*c).refs)
-                                                                        .as_mut_ptr()
-                                                                        .offset(i_3 as isize))
-                                                                    .p,
+                                                                    &mut (*c).refs[i_3 as usize].p,
                                                                 );
                                                                 (*c).refs[i_3 as usize]
                                                                     .p
@@ -2954,20 +2816,17 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                                                 (*c).refs[i_3 as usize]
                                                                     .p
                                                                     .p
-                                                                    .frame_hdr_ref = (*c)
-                                                                    .frame_hdr_ref
-                                                                    as *mut Dav1dRef;
+                                                                    .frame_hdr_ref =
+                                                                    (*c).frame_hdr_ref.clone();
                                                                 (*c).refs[i_3 as usize]
                                                                     .p
                                                                     .p
-                                                                    .seq_hdr_ref = (*c).seq_hdr_ref
-                                                                    as *mut Dav1dRef;
-                                                                dav1d_ref_inc((*c).frame_hdr_ref);
-                                                                dav1d_ref_inc((*c).seq_hdr_ref);
+                                                                    .seq_hdr_ref =
+                                                                    (*c).seq_hdr_ref.clone();
                                                             }
                                                             i_3 += 1;
                                                         }
-                                                        dav1d_ref_dec(&raw mut (*c).frame_hdr_ref);
+                                                        (*c).frame_hdr_ref = None;
                                                         (*c).frame_hdr = 0 as *mut Dav1dFrameHeader;
                                                         (*c).n_tiles = 0;
                                                         return (gb.ptr_end)

@@ -9,6 +9,8 @@
 //! `b8/types.rs` and `b16/types.rs`; the original compiles the same headers
 //! once per bit depth.
 
+pub(crate) use crate::common::mem::MemPool;
+pub(crate) use crate::common::r#ref::Dav1dRef;
 pub use crate::platform::{pthread_attr_t, pthread_cond_t, pthread_mutex_t, pthread_t};
 
 /// A pointer to pixels or coefficients whose size depends on the bit depth of
@@ -60,8 +62,7 @@ pub struct Dav1dPictureParameters {
     pub bpc: i32,
 }
 
-#[derive(Copy, Clone)]
-#[repr(C)]
+#[derive(Clone)]
 pub struct Dav1dPicture {
     pub seq_hdr: *mut Dav1dSequenceHeader,
     pub frame_hdr: *mut Dav1dFrameHeader,
@@ -71,24 +72,21 @@ pub struct Dav1dPicture {
     pub timestamp: i64,
     pub content_light: *mut Dav1dContentLightLevel,
     pub mastering_display: *mut Dav1dMasteringDisplay,
-    pub itut_t35: *mut Dav1dITUTT35,
-    pub n_itut_t35: usize,
-    pub frame_hdr_ref: *mut Dav1dRef,
-    pub seq_hdr_ref: *mut Dav1dRef,
-    pub content_light_ref: *mut Dav1dRef,
-    pub mastering_display_ref: *mut Dav1dRef,
-    pub itut_t35_ref: *mut Dav1dRef,
-    pub ref_0: *mut Dav1dRef,
+    pub frame_hdr_ref: Option<Dav1dRef>,
+    pub seq_hdr_ref: Option<Dav1dRef>,
+    pub content_light_ref: Option<Dav1dRef>,
+    pub mastering_display_ref: Option<Dav1dRef>,
+    pub itut_t35_ref: Option<Dav1dRef>,
+    pub ref_0: Option<Dav1dRef>,
 }
 
 // ---- include/dav1d/data.h ----
 
-#[derive(Copy, Clone)]
-#[repr(C)]
+#[derive(Clone)]
 pub struct Dav1dData {
     pub data: *const u8,
     pub sz: usize,
-    pub ref_0: *mut Dav1dRef,
+    pub ref_0: Option<Dav1dRef>,
     pub timestamp: i64,
 }
 
@@ -228,15 +226,6 @@ pub struct Dav1dMasteringDisplay {
     pub white_point: [u16; 2],
     pub max_luminance: u32,
     pub min_luminance: u32,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Dav1dITUTT35 {
-    pub country_code: u8,
-    pub country_code_extension_byte: u8,
-    pub payload_size: usize,
-    pub payload: *mut u8,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -540,12 +529,11 @@ pub struct Dav1dFrameHeader {
 
 // ---- include/dav1d/dav1d.h ----
 
-#[derive(Copy, Clone)]
-#[repr(C)]
+#[derive(Clone)]
 pub struct Dav1dContextRef {
     pub p: Dav1dThreadPicture,
-    pub segmap: *mut Dav1dRef,
-    pub refmvs: *mut Dav1dRef,
+    pub segmap: Option<Dav1dRef>,
+    pub refmvs: Option<Dav1dRef>,
     pub refpoc: [u8; 7],
 }
 
@@ -558,29 +546,27 @@ pub struct Dav1dContext {
     pub n_tile_data_alloc: i32,
     pub n_tile_data: i32,
     pub n_tiles: i32,
-    pub seq_hdr_pool: *mut Dav1dMemPool,
-    pub seq_hdr_ref: *mut Dav1dRef,
+    pub seq_hdr_pool: Option<std::sync::Arc<MemPool>>,
+    pub seq_hdr_ref: Option<Dav1dRef>,
     pub seq_hdr: *mut Dav1dSequenceHeader,
-    pub frame_hdr_pool: *mut Dav1dMemPool,
-    pub frame_hdr_ref: *mut Dav1dRef,
+    pub frame_hdr_pool: Option<std::sync::Arc<MemPool>>,
+    pub frame_hdr_ref: Option<Dav1dRef>,
     pub frame_hdr: *mut Dav1dFrameHeader,
-    pub content_light_ref: *mut Dav1dRef,
+    pub content_light_ref: Option<Dav1dRef>,
     pub content_light: *mut Dav1dContentLightLevel,
-    pub mastering_display_ref: *mut Dav1dRef,
+    pub mastering_display_ref: Option<Dav1dRef>,
     pub mastering_display: *mut Dav1dMasteringDisplay,
-    pub itut_t35_ref: *mut Dav1dRef,
-    pub itut_t35: *mut Dav1dITUTT35,
-    pub n_itut_t35: i32,
+    pub itut_t35_ref: Option<Dav1dRef>,
     pub in_0: Dav1dData,
     pub out: Dav1dThreadPicture,
     pub cache: Dav1dThreadPicture,
     pub flush_mem: atomic_int,
     pub flush: *mut atomic_int,
     pub task_thread: TaskThreadData,
-    pub segmap_pool: *mut Dav1dMemPool,
-    pub refmvs_pool: *mut Dav1dMemPool,
+    pub segmap_pool: Option<std::sync::Arc<MemPool>>,
+    pub refmvs_pool: Option<std::sync::Arc<MemPool>>,
     pub refs: [Dav1dContextRef; 8],
-    pub cdf_pool: *mut Dav1dMemPool,
+    pub cdf_pool: Option<std::sync::Arc<MemPool>>,
     pub cdf: [CdfThreadContext; 8],
     pub dsp: [Dav1dDSPTables; 3],
     pub pal_dsp: Dav1dPalDSPContext,
@@ -600,18 +586,7 @@ pub struct Dav1dContext {
     pub cached_error_timestamp: i64,
     pub cached_error: i32,
     pub logger: Option<crate::decoder::Logger>,
-    pub picture_pool: *mut Dav1dMemPool,
-    pub pic_ctx_pool: *mut Dav1dMemPool,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Dav1dRef {
-    pub data: *mut core::ffi::c_void,
-    pub const_data: *const core::ffi::c_void,
-    pub ref_cnt: atomic_int,
-    pub free_callback: unsafe fn(*const u8, *mut core::ffi::c_void),
-    pub user_data: *mut core::ffi::c_void,
+    pub picture_pool: Option<std::sync::Arc<MemPool>>,
 }
 
 pub const DAV1D_MAX_THREADS: i32 = 256;
@@ -858,10 +833,9 @@ pub union CdfThreadContextData {
     pub qcat: u32,
 }
 
-#[derive(Copy, Clone)]
-#[repr(C)]
+#[derive(Clone)]
 pub struct CdfThreadContext {
-    pub ref_0: *mut Dav1dRef,
+    pub ref_0: Option<Dav1dRef>,
     pub data: CdfThreadContextData,
 }
 
@@ -1069,22 +1043,21 @@ pub struct Dav1dFrameContextBdFn {
     pub read_pal_uv: read_pal_uv_fn,
 }
 
-#[derive(Copy, Clone)]
 #[repr(C)]
 pub struct Dav1dFrameContext {
-    pub seq_hdr_ref: *mut Dav1dRef,
+    pub seq_hdr_ref: Option<Dav1dRef>,
     pub seq_hdr: *mut Dav1dSequenceHeader,
-    pub frame_hdr_ref: *mut Dav1dRef,
+    pub frame_hdr_ref: Option<Dav1dRef>,
     pub frame_hdr: *mut Dav1dFrameHeader,
     pub refp: [Dav1dThreadPicture; 7],
     pub cur: Dav1dPicture,
     pub sr_cur: Dav1dThreadPicture,
-    pub mvs_ref: *mut Dav1dRef,
+    pub mvs_ref: Option<Dav1dRef>,
     pub mvs: *mut refmvs_temporal_block,
     pub ref_mvs: [*mut refmvs_temporal_block; 7],
-    pub ref_mvs_ref: [*mut Dav1dRef; 7],
-    pub cur_segmap_ref: *mut Dav1dRef,
-    pub prev_segmap_ref: *mut Dav1dRef,
+    pub ref_mvs_ref: [Option<Dav1dRef>; 7],
+    pub cur_segmap_ref: Option<Dav1dRef>,
+    pub prev_segmap_ref: Option<Dav1dRef>,
     pub cur_segmap: *mut u8,
     pub prev_segmap: *const u8,
     pub refpoc: [u8; 7],
@@ -1311,12 +1284,19 @@ pub struct Dav1dTask {
     pub next: *mut Dav1dTask,
 }
 
-#[derive(Copy, Clone)]
-#[repr(C)]
+#[derive(Clone)]
 pub struct Dav1dTileGroup {
     pub data: Dav1dData,
     pub start: i32,
     pub end: i32,
+}
+
+impl Dav1dTileGroup {
+    pub(crate) const EMPTY: Self = Self {
+        data: Dav1dData::EMPTY,
+        start: 0,
+        end: 0,
+    };
 }
 
 pub type TaskType = u32;
@@ -1772,26 +1752,6 @@ pub const LR_RESTORE_Y: LrRestorePlanes = 1;
 pub const LR_RESTORE_U: LrRestorePlanes = 2;
 pub const LR_RESTORE_V: LrRestorePlanes = 4;
 
-// ---- src/mem.h ----
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Dav1dMemPoolBuffer {
-    pub next: *mut Dav1dMemPoolBuffer,
-    pub size: usize,
-    /// The start of the memory, for `free`
-    pub memory: *mut core::ffi::c_void,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Dav1dMemPool {
-    pub lock: pthread_mutex_t,
-    pub buf: *mut Dav1dMemPoolBuffer,
-    pub ref_cnt: i32,
-    pub end: i32,
-}
-
 // ---- src/msac.h ----
 
 pub type ec_win = usize;
@@ -1826,21 +1786,12 @@ pub const PICTURE_FLAG_NEW_SEQUENCE: PictureFlags = 1;
 pub const PICTURE_FLAG_NEW_OP_PARAMS_INFO: PictureFlags = 2;
 pub const PICTURE_FLAG_NEW_TEMPORAL_UNIT: PictureFlags = 4;
 
-#[derive(Copy, Clone)]
-#[repr(C)]
+#[derive(Clone)]
 pub struct Dav1dThreadPicture {
     pub p: Dav1dPicture,
     pub visible: i32,
     pub showable: i32,
     pub flags: PictureFlags,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct itut_t35_ctx_context {
-    pub itut_t35: *mut Dav1dITUTT35,
-    pub n_itut_t35: usize,
-    pub ref_0: Dav1dRef,
 }
 
 // ---- src/recon.h ----

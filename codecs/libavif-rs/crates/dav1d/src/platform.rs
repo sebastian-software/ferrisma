@@ -233,20 +233,18 @@ mod faults {
     }
 }
 
+/// Returns `true` when fault injection triggers an allocation failure.
+#[inline(always)]
+pub(crate) fn fault_fails() -> bool {
+    faults::fails()
+}
+
 /// `malloc` of C. The memory is for `free`.
 pub(crate) unsafe fn malloc(size: usize) -> *mut c_void {
     if faults::fails() {
         return core::ptr::null_mut();
     }
     libc::malloc(size)
-}
-
-/// `calloc` of C. The memory is zero, and for `free`.
-pub(crate) unsafe fn calloc(size: usize) -> *mut c_void {
-    if faults::fails() {
-        return core::ptr::null_mut();
-    }
-    libc::calloc(1, size)
 }
 
 /// `realloc` of C. The memory is for `free`.
@@ -707,7 +705,7 @@ pub(crate) unsafe fn pthread_join(thread: pthread_t, retval: *mut *mut c_void) -
 // alignment of `int`/`unsigned`, which equals `align_of::<AtomicI32>()` on
 // both targets), and every concurrent access to it is atomic and of the same
 // size (C11 data-race rules, which the original keeps).
-use core::sync::atomic::Ordering::{self, Acquire, Relaxed, SeqCst};
+use core::sync::atomic::Ordering::{self, Acquire, SeqCst};
 use core::sync::atomic::{AtomicI32, AtomicU32};
 
 pub(crate) trait AtomicWord: Copy {
@@ -766,7 +764,7 @@ macro_rules! atomic_helpers {
 }
 atomic_helpers!(atomic_load_seqcst SeqCst, atomic_load_acquire Acquire;
                 atomic_store_seqcst SeqCst;
-                atomic_xadd_seqcst fetch_add SeqCst, atomic_xadd_relaxed fetch_add Relaxed,
+                atomic_xadd_seqcst fetch_add SeqCst,
                 atomic_xsub_seqcst fetch_sub SeqCst, atomic_or_seqcst fetch_or SeqCst);
 
 #[cfg(test)]

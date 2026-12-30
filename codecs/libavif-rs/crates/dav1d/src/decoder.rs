@@ -232,8 +232,7 @@ impl Decoder {
 
     /// The next picture, or `None` if the decoder needs more data.
     pub fn picture(&mut self) -> Result<Option<Picture>, Error> {
-        // SAFETY: zeros are a picture without data.
-        let mut picture = unsafe { mem::zeroed() };
+        let mut picture = Dav1dPicture::EMPTY;
         // SAFETY: the context is open, and the picture is empty.
         match unsafe { context::get_picture(self.0.as_ptr(), &mut picture) } {
             0 => Ok(Some(Picture(picture))),
@@ -425,24 +424,22 @@ impl Picture {
 
     /// All metadata after ITU-T T.35
     pub fn itut_t35(&self) -> impl ExactSizeIterator<Item = ItutT35<'_>> {
-        let items = match self.0.n_itut_t35 {
-            0 => &[],
-            // SAFETY: the picture has a reference to this number of items.
-            count => unsafe { slice::from_raw_parts(self.0.itut_t35, count) },
-        };
+        let items = self
+            .0
+            .itut_t35_ref
+            .as_ref()
+            .map_or(&[][..], Dav1dRef::itut_t35_items);
         items.iter().map(|item| ItutT35 {
             country_code: item.country_code,
-            country_code_extension: item.country_code_extension_byte,
-            // SAFETY: the item belongs to the picture, and it always has a payload.
-            payload: unsafe { slice::from_raw_parts(item.payload, item.payload_size) },
+            country_code_extension: item.country_code_extension,
+            payload: &item.payload,
         })
     }
 }
 
 impl Drop for Picture {
     fn drop(&mut self) {
-        // SAFETY: the references belong to `self`.
-        unsafe { dav1d_picture_unref(&mut self.0) };
+        dav1d_picture_unref(&mut self.0);
     }
 }
 

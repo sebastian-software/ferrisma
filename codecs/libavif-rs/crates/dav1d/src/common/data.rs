@@ -27,48 +27,72 @@
 
 // Ported from upstream/dav1d/src/data.c.
 
-use crate::common::r#ref::{dav1d_ref_create, dav1d_ref_dec, dav1d_ref_inc};
+#![forbid(unsafe_code)]
+
+use crate::common::r#ref::Dav1dRef;
 use crate::types::{Dav1dData, NO_TIMESTAMP};
 
 impl Dav1dData {
     pub(crate) const EMPTY: Self = Self {
         data: core::ptr::null(),
         sz: 0,
-        ref_0: core::ptr::null_mut(),
+        ref_0: None,
         timestamp: NO_TIMESTAMP,
     };
 
     /// A copy of the bytes, or `None` without memory.
     pub(crate) fn copy(bytes: &[u8], timestamp: i64) -> Option<Self> {
-        // SAFETY: the new buffer has the size of the bytes.
-        unsafe {
-            let ref_0 = dav1d_ref_create(bytes.len());
-            if ref_0.is_null() {
-                return None;
-            }
-            let data = (*ref_0).data.cast::<u8>();
-            data.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
-            Some(Self {
-                data,
-                sz: bytes.len(),
-                ref_0,
-                timestamp,
-            })
-        }
+        let ref_0 = Dav1dRef::from_slice(bytes)?;
+        let data = ref_0.as_mut_ptr().cast::<u8>().cast_const();
+        Some(Self {
+            data,
+            sz: bytes.len(),
+            ref_0: Some(ref_0),
+            timestamp,
+        })
     }
 }
 
-/// `dst` must be empty, or it leaks.
-pub(crate) unsafe fn dav1d_data_ref(dst: *mut Dav1dData, src: *const Dav1dData) {
-    debug_assert!((*dst).data.is_null());
-    if !(*src).ref_0.is_null() {
-        debug_assert!(!(*src).data.is_null());
-        dav1d_ref_inc((*src).ref_0);
+/// Shares `src`'s underlying data reference into an empty `dst`.
+pub(crate) fn dav1d_data_ref(dst: &mut Dav1dData, src: &Dav1dData) {
+    debug_assert!(dst.data.is_null());
+    if src.ref_0.is_some() {
+        debug_assert!(!src.data.is_null());
     }
-    *dst = *src;
+    *dst = src.clone();
 }
 
-pub(crate) unsafe fn dav1d_data_unref(data: *mut Dav1dData) {
-    dav1d_ref_dec(&raw mut (*data).ref_0);
+/// Releases any reference held by `data` and resets it to [`Dav1dData::EMPTY`].
+pub(crate) fn dav1d_data_unref(data: &mut Dav1dData) {
     *data = Dav1dData::EMPTY;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_copy_ref_and_unref() {
+        let mut src = Dav1dData::copy(b"av1-obu", 42).unwrap();
+        assert_eq!(src.sz, 7);
+        assert_eq!(src.timestamp, 42);
+        assert!(src.ref_0.as_ref().unwrap().is_unique());
+
+        let mut dst = Dav1dData::EMPTY;
+        dav1d_data_ref(&mut dst, &src);
+        assert_eq!(dst.data, src.data);
+        assert_eq!(dst.sz, 7);
+        assert_eq!(dst.timestamp, 42);
+        assert!(!src.ref_0.as_ref().unwrap().is_unique());
+
+        dav1d_data_unref(&mut src);
+        assert!(src.data.is_null());
+        assert_eq!(src.sz, 0);
+        assert!(src.ref_0.is_none());
+        assert_eq!(src.timestamp, NO_TIMESTAMP);
+        assert!(dst.ref_0.as_ref().unwrap().is_unique());
+
+        dav1d_data_unref(&mut dst);
+        assert!(dst.ref_0.is_none());
+    }
 }

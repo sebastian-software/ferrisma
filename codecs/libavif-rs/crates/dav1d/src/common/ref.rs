@@ -27,76 +27,191 @@
 
 // Ported from upstream/dav1d/src/ref.c.
 
+#![forbid(unsafe_code)]
+
 use core::ffi::c_void;
-use core::ptr;
+use std::sync::Arc;
 
-use crate::common::mem::{dav1d_mem_pool_pop, dav1d_mem_pool_push};
-use crate::platform::{alloc_aligned, atomic_xadd_relaxed, atomic_xsub_seqcst, free_aligned};
-use crate::types::{Dav1dMemPool, Dav1dMemPoolBuffer, Dav1dRef};
+use crate::common::mem::{AlignedBuf, MemPool, PooledBuf};
+use crate::platform::fault_fails;
 
-/// `free` gets `data` and `user_data` when the last reference is gone.
-pub(crate) unsafe fn dav1d_ref_init(
-    ref_0: *mut Dav1dRef,
-    data: *const c_void,
-    free: unsafe fn(*const u8, *mut c_void),
-    user_data: *mut c_void,
-) -> *mut Dav1dRef {
-    ref_0.write(Dav1dRef {
-        data: ptr::null_mut(),
-        const_data: data,
-        ref_cnt: 1,
-        free_callback: free,
-        user_data,
-    });
-    ref_0
+/// Owned ITU-T T.35 metadata entry stored behind a shared [`Dav1dRef`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OwnedItutT35 {
+    pub country_code: u8,
+    pub country_code_extension: u8,
+    pub payload: Vec<u8>,
 }
 
-pub(crate) unsafe fn dav1d_ref_inc(ref_0: *mut Dav1dRef) {
-    atomic_xadd_relaxed(&raw mut (*ref_0).ref_cnt, 1);
+enum RefPayload {
+    Aligned(AlignedBuf),
+    Pooled(PooledBuf),
+    ItutT35(Vec<OwnedItutT35>),
 }
 
-unsafe fn free_data(_: *const u8, data: *mut c_void) {
-    free_aligned(data);
-}
+/// Atomically reference-counted ownership handle for decoder buffers and metadata.
+///
+/// Cloning increments the reference count; dropping decrements it and frees or
+/// returns the backing buffer to its [`MemPool`] once the last handle drops.
+#[derive(Clone)]
+pub(crate) struct Dav1dRef(Arc<RefPayload>);
 
-unsafe fn return_to_pool(pool: *const u8, data: *mut c_void) {
-    dav1d_mem_pool_push(pool.cast::<Dav1dMemPool>().cast_mut(), data);
-}
-
-/// Null without memory.
-pub(crate) unsafe fn dav1d_ref_create(size: usize) -> *mut Dav1dRef {
-    let size = size.next_multiple_of(size_of::<*mut c_void>());
-    let data = alloc_aligned(size + size_of::<Dav1dRef>(), 64).cast::<u8>();
-    if data.is_null() {
-        return ptr::null_mut();
+impl Dav1dRef {
+    /// Allocates a standalone 64-byte-aligned, zero-initialized buffer of `size` bytes,
+    /// or `None` without memory.
+    pub(crate) fn create(size: usize) -> Option<Self> {
+        let buf = AlignedBuf::new_zeroed(size)?;
+        Some(Self(Arc::new(RefPayload::Aligned(buf))))
     }
-    let ref_0 = data.add(size).cast::<Dav1dRef>();
-    dav1d_ref_init(ref_0, data.cast(), free_data, data.cast());
-    (*ref_0).data = data.cast();
-    ref_0
-}
 
-/// Null without memory.
-pub(crate) unsafe fn dav1d_ref_create_using_pool(
-    pool: *mut Dav1dMemPool,
-    size: usize,
-) -> *mut Dav1dRef {
-    // The pool has 64 bytes before the data. Its own header is at the start.
-    const { assert!(size_of::<Dav1dMemPoolBuffer>() + size_of::<Dav1dRef>() <= 64) };
-    let data = dav1d_mem_pool_pop(pool, size);
-    if data.is_null() {
-        return ptr::null_mut();
+    /// Allocates a standalone 64-byte-aligned buffer initialized with a copy of `bytes`,
+    /// or `None` without memory.
+    pub(crate) fn from_slice(bytes: &[u8]) -> Option<Self> {
+        let buf = AlignedBuf::from_slice(bytes)?;
+        Some(Self(Arc::new(RefPayload::Aligned(buf))))
     }
-    let ref_0 = data.cast::<Dav1dRef>().sub(1);
-    dav1d_ref_init(ref_0, pool.cast(), return_to_pool, data);
-    (*ref_0).data = data;
-    ref_0
+
+    /// Pops a 64-byte-aligned buffer of `size` bytes from `pool`, or `None` without memory.
+    pub(crate) fn create_using_pool(pool: &Arc<MemPool>, size: usize) -> Option<Self> {
+        let buf = pool.pop(size)?;
+        Some(Self(Arc::new(RefPayload::Pooled(buf))))
+    }
+
+    /// Returns a 64-byte-aligned pointer with interior-mutable provenance over the
+    /// backing byte buffer.
+    #[inline]
+    pub(crate) fn as_mut_ptr(&self) -> *mut c_void {
+        match &*self.0 {
+            RefPayload::Aligned(buf) => buf.as_void_ptr(),
+            RefPayload::Pooled(buf) => buf.as_void_ptr(),
+            RefPayload::ItutT35(_) => panic!("as_mut_ptr called on ITU-T T.35 ref"),
+        }
+    }
+
+    /// Returns `true` if this is the sole strong reference to the underlying payload.
+    #[inline]
+    pub(crate) fn is_unique(&self) -> bool {
+        Arc::strong_count(&self.0) == 1
+    }
+
+    /// Appends an ITU-T T.35 metadata item to a uniquely owned stream metadata list,
+    /// creating the list on the first item. Returns `false` on limit overflow or OOM.
+    pub(crate) fn push_itut_t35(
+        slot: &mut Option<Self>,
+        country_code: u8,
+        country_code_extension: u8,
+        payload_bytes: &[u8],
+    ) -> bool {
+        // Match upstream dav1d's upper bound (`INT_MAX / sizeof(Dav1dITUTT35)`).
+        const MAX_ITEMS: usize = (i32::MAX as usize) / 24;
+
+        let current_len = slot.as_ref().map_or(0, |r| r.itut_t35_items().len());
+        if current_len >= MAX_ITEMS {
+            return false;
+        }
+        if fault_fails() {
+            return false;
+        }
+        let mut payload = Vec::new();
+        if payload.try_reserve_exact(payload_bytes.len()).is_err() {
+            return false;
+        }
+        payload.extend_from_slice(payload_bytes);
+        let item = OwnedItutT35 {
+            country_code,
+            country_code_extension,
+            payload,
+        };
+
+        match slot {
+            None => {
+                if fault_fails() {
+                    return false;
+                }
+                let mut items = Vec::new();
+                if items.try_reserve(1).is_err() {
+                    return false;
+                }
+                items.push(item);
+                *slot = Some(Self(Arc::new(RefPayload::ItutT35(items))));
+                true
+            }
+            Some(existing) => {
+                debug_assert!(existing.is_unique());
+                let Some(RefPayload::ItutT35(items)) = Arc::get_mut(&mut existing.0) else {
+                    return false;
+                };
+                if fault_fails() {
+                    return false;
+                }
+                if items.try_reserve(1).is_err() {
+                    return false;
+                }
+                items.push(item);
+                true
+            }
+        }
+    }
+
+    /// Borrows the ITU-T T.35 metadata entries owned by this reference.
+    #[inline]
+    pub(crate) fn itut_t35_items(&self) -> &[OwnedItutT35] {
+        match &*self.0 {
+            RefPayload::ItutT35(items) => items.as_slice(),
+            RefPayload::Aligned(_) | RefPayload::Pooled(_) => &[],
+        }
+    }
 }
 
-/// Sets the pointer to null. It may already be null.
-pub(crate) unsafe fn dav1d_ref_dec(pref: *mut *mut Dav1dRef) {
-    let ref_0 = pref.replace(ptr::null_mut());
-    if !ref_0.is_null() && atomic_xsub_seqcst(&raw mut (*ref_0).ref_cnt, 1) == 1 {
-        ((*ref_0).free_callback)((*ref_0).const_data.cast(), (*ref_0).user_data);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::mem::BUFFER_ALIGN;
+
+    #[test]
+    fn standalone_ref_tracks_uniqueness_and_alignment() {
+        let r1 = Dav1dRef::create(128).unwrap();
+        assert!(r1.is_unique());
+        assert!(r1.as_mut_ptr().addr().is_multiple_of(BUFFER_ALIGN));
+
+        let r2 = r1.clone();
+        assert!(!r1.is_unique());
+        assert!(!r2.is_unique());
+        assert_eq!(r1.as_mut_ptr(), r2.as_mut_ptr());
+
+        drop(r2);
+        assert!(r1.is_unique());
+    }
+
+    #[test]
+    fn pooled_ref_returns_buffer_on_last_drop() {
+        let pool = MemPool::new().unwrap();
+        let r1 = Dav1dRef::create_using_pool(&pool, 256).unwrap();
+        let addr = r1.as_mut_ptr().addr();
+        let r2 = r1.clone();
+        drop(r1);
+        assert!(r2.is_unique());
+        drop(r2);
+
+        let reused = Dav1dRef::create_using_pool(&pool, 256).unwrap();
+        assert_eq!(reused.as_mut_ptr().addr(), addr);
+        drop(reused);
+        pool.end();
+    }
+
+    #[test]
+    fn itut_t35_push_and_share() {
+        let mut slot = None;
+        assert!(Dav1dRef::push_itut_t35(&mut slot, 0xb5, 0, b"hello"));
+        assert!(Dav1dRef::push_itut_t35(&mut slot, 0xff, 0x12, b"world"));
+
+        let shared = slot.clone().unwrap();
+        let items = shared.itut_t35_items();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].country_code, 0xb5);
+        assert_eq!(items[0].payload, b"hello");
+        assert_eq!(items[1].country_code, 0xff);
+        assert_eq!(items[1].country_code_extension, 0x12);
+        assert_eq!(items[1].payload, b"world");
     }
 }
