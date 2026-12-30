@@ -66,6 +66,21 @@ pub(crate) mod lf_apply;
     unpredictable_function_pointer_comparisons
 )]
 pub(crate) mod loopfilter;
+/// Motion compensation scalar kernels, shared by both pixel sizes (`#![forbid(unsafe_code)]`).
+#[warn(
+    unused_variables,
+    static_mut_refs,
+    unpredictable_function_pointer_comparisons
+)]
+pub(crate) mod mc;
+/// Thin pointer-to-slice adapters for `Dav1dMCDSPContext`.
+#[warn(
+    unsafe_op_in_unsafe_fn,
+    unused_variables,
+    static_mut_refs,
+    unpredictable_function_pointer_comparisons
+)]
+pub(crate) mod mc_dsp;
 #[warn(
     unused_variables,
     static_mut_refs,
