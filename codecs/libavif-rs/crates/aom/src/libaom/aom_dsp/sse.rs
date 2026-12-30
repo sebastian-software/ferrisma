@@ -15,35 +15,48 @@
  */
 
 // Ported from upstream/aom/aom_dsp/sse.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use libc::abs;
+use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 
+#[inline]
+pub(crate) fn sse_row<T: Copy + Into<i32>>(a: &[T], b: &[T]) -> i64 {
+    let mut sse: i64 = 0;
+    for (&av, &bv) in a.iter().zip(b) {
+        let ai: i32 = av.into();
+        let bi: i32 = bv.into();
+        let diff = ai - bi;
+        sse = sse.wrapping_add(i64::from(diff.wrapping_mul(diff)));
+    }
+    sse
+}
+
+// SAFETY: caller guarantees that when `width > 0 && height > 0`, `a` and `b`
+// point to `height` readable rows of `width` `u8` samples at `a_stride` and
+// `b_stride`.
 pub unsafe extern "C-unwind" fn aom_sse_c(
-    mut a: *const u8,
+    a: *const u8,
     a_stride: i32,
-    mut b: *const u8,
+    b: *const u8,
     b_stride: i32,
     width: i32,
     height: i32,
 ) -> i64 {
-    let mut y: i32 = 0;
-    let mut x: i32 = 0;
-    let mut sse: i64 = 0 as i64;
-    y = 0;
-    while y < height {
-        x = 0;
-        while x < width {
-            let diff: i32 = abs(*a.offset(x as isize) as i32 - *b.offset(x as isize) as i32) as i32;
-            sse += (diff * diff) as i64;
-            x += 1;
-        }
-        a = a.offset(a_stride as isize);
-        b = b.offset(b_stride as isize);
-        y += 1;
+    if width <= 0 || height <= 0 {
+        return 0;
     }
-    return sse;
+    let width = width as usize;
+    let mut sse: i64 = 0;
+    for y in 0..height as isize {
+        let a_row = core::slice::from_raw_parts(a.offset(y * a_stride as isize), width);
+        let b_row = core::slice::from_raw_parts(b.offset(y * b_stride as isize), width);
+        sse = sse.wrapping_add(sse_row(a_row, b_row));
+    }
+    sse
 }
+
+// SAFETY: caller guarantees that when `width > 0 && height > 0`, `a8` and `b8`
+// are `CONVERT_TO_BYTEPTR`-encoded pointers to `height` readable rows of
+// `width` `u16` samples at `a_stride` and `b_stride`.
 pub unsafe extern "C-unwind" fn aom_highbd_sse_c(
     a8: *const u8,
     a_stride: i32,
@@ -52,22 +65,17 @@ pub unsafe extern "C-unwind" fn aom_highbd_sse_c(
     width: i32,
     height: i32,
 ) -> i64 {
-    let mut y: i32 = 0;
-    let mut x: i32 = 0;
-    let mut sse: i64 = 0 as i64;
-    let mut a: *mut u16 = ((a8 as usize) << 1) as *mut u16;
-    let mut b: *mut u16 = ((b8 as usize) << 1) as *mut u16;
-    y = 0;
-    while y < height {
-        x = 0;
-        while x < width {
-            let diff: i32 = *a.offset(x as isize) as i32 - *b.offset(x as isize) as i32;
-            sse += (diff * diff) as i64;
-            x += 1;
-        }
-        a = a.offset(a_stride as isize);
-        b = b.offset(b_stride as isize);
-        y += 1;
+    if width <= 0 || height <= 0 {
+        return 0;
     }
-    return sse;
+    let width = width as usize;
+    let a = CONVERT_TO_SHORTPTR(a8).cast_const();
+    let b = CONVERT_TO_SHORTPTR(b8).cast_const();
+    let mut sse: i64 = 0;
+    for y in 0..height as isize {
+        let a_row = core::slice::from_raw_parts(a.offset(y * a_stride as isize), width);
+        let b_row = core::slice::from_raw_parts(b.offset(y * b_stride as isize), width);
+        sse = sse.wrapping_add(sse_row(a_row, b_row));
+    }
+    sse
 }
