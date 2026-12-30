@@ -11,10 +11,12 @@ open decision **"Use profile-guided optimization (PGO)?"** in issue #743.
 - **Recommendation: Decline for `#743`, v1.0, and `crates.io` library builds;
   Defer for prebuilt release artifacts (`bindings/node` `.node` addons and any
   future prebuilt CLI binaries).**
-- **Bit-exactness (ADR-0041): 100% preserved.** Across all 25 benchmark cases
-  and 4 release builds (636 timed outputs, 736 including warm-ups), every
-  single output file was byte-identical across `default`, `lto` (fat LTO,
-  `codegen-units=1`), `pgo-default`, and `pgo-lto`.
+- **Cross-build byte equality (consistent with ADR-0041): 100% preserved.**
+  Across all 25 benchmark cases and 4 release builds (636 timed outputs, 736
+  including warm-ups), every single output file was byte-identical across
+  `default`, `lto` (fat LTO, `codegen-units=1`), `pgo-default`, and `pgo-lto`.
+  (This verifies output invariance across Ferrisma's build configurations;
+  ADR-0041's separate upstream-original oracle checks were not re-run here.)
 - **Headline runtime result:**
   - **`pgo-default` vs. `default`:** Geometric-mean speedup of **−5.47%**
     across all 20 out-of-distribution (OOD) workloads (**−6.81%** across the 16
@@ -30,11 +32,11 @@ open decision **"Use profile-guided optimization (PGO)?"** in issue #743.
     **regression of +0.75%** across all 20 OOD workloads (**+0.89%** excluding
     JXL; **−1.09%** on the 5 ID workloads). While `pgo-lto` still sped up AVIF
     `libaom` (**−5.3% to −7.7%**) and JPEG progressive encode (**−2.9%** vs.
-    `lto`), whole-program fat LTO combined with multi-codec profile skew caused
-    large regressions on lower-count paths: **+19.6%** on 24 MP `bryce.webp`
+    `lto`), whole-program fat LTO combined with a skewed multi-codec profile
+    regressed several lower-weight paths: **+19.6%** on 24 MP `bryce.webp`
     decode, **+12.4%** on 12 MP `dog-q75.webp` decode, **+7.8%** on JPEG
-    baseline encode, and **+1.5% to +2.0%** on WebP lossy/lossless encode vs.
-    plain `lto`.
+    baseline encode, and **+0.72% to +1.98%** on WebP lossy/lossless encode
+    vs. plain `lto`.
 - **Two blocking practical constraints discovered during the experiment:**
   1. **`ferrisma-libjxl` LLVM 23.1.5 compile-time blowup:** Unmodified
      workspace-wide `-Cprofile-generate` caused `ferrisma-libjxl` alone to
@@ -79,7 +81,7 @@ prebuilds or future GitHub Release CLI binaries) when all three conditions hold:
 | --- | --- | --- | --- |
 | `crates.io` library crates (17 crates: `ferrisma`, `ferrisma-libaom`, `ferrisma-dav1d`, `ferrisma-libwebp`, `ferrisma-libjxl`, `ferrisma-libjpeg-turbo`, `ferrisma-jpeg-enc`, `ferrisma-png`, `ferrisma-kernels`, etc.) | Source tarballs published by [publish.yml](../../.github/workflows/publish.yml) | **No** | Cargo ignores dependency `[profile.*]` settings and builds from source with the consumer's `RUSTFLAGS` and toolchain. `.profdata` files are coupled to LLVM major version (stable 1.100.1 uses LLVM 23.1.5; downstream Rust 1.99+ users span multiple LLVM releases), target ISA, and `codegen-units`. |
 | CLI via `cargo install --locked --features cli ferrisma` | Built from source on the user's machine ([getting-started.md](../getting-started.md)) | **No** | Same as `crates.io`. Users who want extra throughput can opt into `lto = "fat"` and `codegen-units = 1` (already documented in `README.md`) or run their own workload-specific PGO. |
-| Node.js N-API prebuilds (`bindings/node`, 6 targets: `darwin-arm64`, `linux-x64-gnu`, `linux-arm64-gnu`, `linux-x64-musl`, `linux-arm64-musl`, `win32-x64-msvc`) | Built natively in [node-prebuilds.yml](../../.github/workflows/node-prebuilds.yml) (`lto = "thin"`, `codegen-units = 1`, `strip = "symbols"` in [bindings/node/Cargo.toml](../../bindings/node/Cargo.toml)) | **Yes (in CI)** | All 6 current matrix legs run on native hosts (including Alpine Docker containers on native `x64`/`arm64` runners for musl), so native profile execution is possible today, but any future cross-compiled target (such as `win32-arm64` on x64) would break native profiling. Requires `llvm-tools-preview` on every leg (official `rust:alpine` images do not include `rustup`), a Node.js training harness per platform, CGU-matched two-pass builds (multiplying compile time by `2.4×–4.0×` inside a 45-minute job timeout), and introduces non-reproducible binary output across rebuilds. |
+| Node.js N-API prebuilds (`bindings/node`, 6 targets: `darwin-arm64`, `linux-x64-gnu`, `linux-arm64-gnu`, `linux-x64-musl`, `linux-arm64-musl`, `win32-x64-msvc`) | Built natively in [node-prebuilds.yml](../../.github/workflows/node-prebuilds.yml) (`lto = "thin"`, `codegen-units = 1`, `strip = "symbols"` in [bindings/node/Cargo.toml](../../bindings/node/Cargo.toml)) | **Yes (in CI)** | All 6 current matrix legs run on native hosts (including Alpine Docker containers on native `x64`/`arm64` runners for musl), so native profile execution is possible today, but any future cross-compiled target (such as `win32-arm64` on x64) would break native profiling. Requires installing `llvm-tools` (`llvm-profdata`) on every leg, maintaining a Node.js training harness per platform, and running CGU-matched two-pass builds inside the workflow's 45-minute job timeout (for reference, the CLI builds measured below took `2.36×` vs. `default` for `pgo-default` and `1.58×` vs. `lto` / `3.99×` vs. `default` for fat-LTO `pgo-lto`; `bindings/node`'s `lto = "thin"` profile was not timed directly), and introduces non-reproducible binary output across rebuilds. |
 | Prebuilt standalone CLI binaries | Not currently published | **Yes (if added later)** | Same native-runner, two-pass CI, and multi-codec profile-skew trade-offs as Node.js prebuilds. |
 
 ## Environment and method
@@ -140,7 +142,7 @@ etc.).
 | `pgo-gen` (`cgu=16`, `jxl` excluded) | 131.99 s | 579.55 s | — | 30.41 MiB | 27.53 MiB | +44.5% |
 | `pgo-default` (`cgu=16`, 0 warnings) | 117.95 s | 525.41 s | **255.59 s (2.36×)**\* | 20.37 MiB | 17.99 MiB | −5.6% |
 | `pgo-gen-cgu1` (`cgu=1`, `jxl` excluded) | 169.01 s | 382.05 s | — | 24.48 MiB | 22.79 MiB | +19.6% |
-| `pgo-lto` (`fat`, `cgu=1`, 0 warnings) | 259.99 s | 364.58 s | **433.31 s (3.99×)**\* | 16.37 MiB | 15.21 MiB | −20.1% (−4.3% vs. `lto`) |
+| `pgo-lto` (`fat`, `cgu=1`, 0 warnings) | 259.99 s | 364.58 s | **433.31 s (3.99× vs. `default`; 1.58× vs. `lto`)**\* | 16.37 MiB | 15.21 MiB | −20.1% (−4.3% vs. `lto`) |
 
 \* Total PGO pipeline wall time = instrumented build + 25-case training run
 (`5.48s` for `cgu=16`; `4.17s` for `cgu=1`) + `llvm-profdata merge` (`0.17s` /
@@ -194,12 +196,16 @@ etc.).
 
 ## Training corpus vs. evaluation corpus
 
-All source files are committed in the repository. Derived multi-format inputs
-were generated once deterministically with the `default` `ferrisma` binary.
+All source files come from the repository or its pinned Git submodules
+(`codecs/libwebp-rs/upstream/libwebp-test-data` and
+`codecs/libjxl-rs/upstream/libjxl` with its nested `testdata`,
+`third_party/sjpeg`, and `third_party/brotli` submodules). Derived multi-format
+inputs were generated once deterministically with the `default` `ferrisma`
+binary.
 
 ### Training corpus (25 invocations across all 4 codec families + PNG, alpha, ICC)
 
-Seven committed sources (distinct from the OOD evaluation images):
+Seven repository/submodule sources (distinct from the OOD evaluation images):
 
 - `codecs/libjxl-rs/tests/data/decode-test/flower.png.im_q85_420.jpg` (2268×1512, 3.43 MP photo; also evaluated in-distribution)
 - `codecs/libjxl-rs/upstream/libjxl/third_party/sjpeg/tests/testdata/source3.jpg` (1600×1200, 1.92 MP photo with ICC; also evaluated in-distribution)
@@ -216,17 +222,20 @@ default and `libaom` selectable) and encode (`s=6` 4:2:0 and `s=8` 4:4:4);
 PNG decode/encode; RGBA alpha; ICC conversion; and both single-threaded (`1T`)
 and multi-threaded (`4T`) runs.
 
-### Profile count skew in `merged-cgu1.profdata`
+### Profile count distribution in `merged-cgu1.profdata`
 
-Even with a balanced 25-run training suite covering every codec family, LLVM's
-merged profile counts were heavily dominated by encoders (which execute
-10×–30× more branches per megapixel than decoders):
+Grouping `llvm-profdata show --all-functions --counts` by symbol-name prefixes
+shows that profile block counts concentrated heavily in a few large codec
+buckets (note that `libaom` and `webp-lossless` buckets combine encode and
+decode symbols, `webp-lossy-enc` groups all non-`dec`, non-`vp8l`/`lossless`
+symbols in `ferrisma-libwebp`, and `ferrisma-libjxl` was excluded from
+instrumentation):
 
 | Component bucket | Functions | Executed | Share of total block counts | Max block count |
 | --- | ---: | ---: | ---: | ---: |
-| `libaom` (AVIF encode/decode) | 4,151 | 697 | **21.99%** | 34,768,816 |
-| `webp-lossless` (VP8L) | 207 | 142 | **21.11%** | 72,777,408 |
-| `webp-lossy-enc` (VP8 encode) | 600 | 297 | **20.59%** | 22,908,366 |
+| `libaom` (AVIF encode + `libaom` decode) | 4,151 | 697 | **21.99%** | 34,768,816 |
+| `webp-lossless` (VP8L encode + decode) | 207 | 142 | **21.11%** | 72,777,408 |
+| `webp-lossy-enc` (remaining `ferrisma-libwebp` symbols) | 600 | 297 | **20.59%** | 22,908,366 |
 | `ferrisma-kernels` | 83 | 21 | **10.57%** | 83,958,208 |
 | `ferrisma` engine | 1,566 | 420 | **10.35%** | 54,603,688 |
 | `jpeg-enc` (`ferrisma-jpeg-enc`) | 52 | 39 | 4.66% | 6,522,624 |
@@ -238,9 +247,13 @@ merged profile counts were heavily dominated by encoders (which execute
 | `moxcms` (ICC) | 614 | 68 | **0.05%** | 540,672 |
 
 In `merged-cgu1.profdata` (`175,631` total blocks), just `3,731` blocks
-(`2.12%`, count `>= 21,892`) accounted for **99%** of all counts. All three
-decoders (`jpeg-dec`, `webp-lossy-dec`, `dav1d`) together received only **4.26%**
-of total counts, versus **63.69%** for AVIF and WebP encoders.
+(`2.12%`, count `>= 21,892`) accounted for **99%** of all counts. The top three
+codec buckets (`libaom`, `webp-lossless`, and `webp-lossy-enc`) summed to
+**63.69%** of total recorded block counts, whereas the three decoder-specific
+buckets (`jpeg-dec`, `webp-lossy-dec`, and `dav1d`) summed to **4.26%**. Because
+`libaom` and `webp-lossless` mix encode and decode paths (and `ferrisma-libjxl`
+was uninstrumented), these totals measure bucket-level count concentration
+rather than a strict encoder-versus-decoder split.
 
 ### Evaluation corpus (20 OOD + 5 ID cases)
 
@@ -318,9 +331,11 @@ adapters only.
 
 ### End-to-end `total_us` (median, min–max) and peak RSS
 
-Peak RSS changed by at most ~1–2 MiB across all four builds (essentially
-unchanged, with `pgo-default` and `pgo-lto` tracking the smaller stripped binary
-footprint).
+Peak RSS stayed close across all four builds—within `<= 1.9 MiB` on 22 of 25
+workloads and up to `2.8–3.5 MiB` on the three largest-spread rows
+(`ood-jxl-lossy-enc` at `3.5 MiB`, `ood-mt-avif-s6` at `3.0 MiB`, and
+`ood-jxl-ll-enc` at `2.8 MiB`)—with no consistent RSS reduction or increase
+attributable to PGO.
 
 | Case | `default` ms (min–max) | `lto` ms (min–max) | `pgo-default` ms (min–max) | `pgo-lto` ms (min–max) | Peak RSS def/lto/pgo-def/pgo-lto (MiB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -368,32 +383,37 @@ footprint).
    queries in `vp8_set_residual_coeffs`—are already documented in
    [webp-arm-profiling-2026-12-29.md](webp-arm-profiling-2026-12-29.md). Fixing
    them in Rust improves every user's build permanently.
-2. **SIMD-bound decoders gain almost nothing from PGO and regress under
-   multi-codec count skew.**
+2. **SIMD-bound decoders gain little from PGO and sit in low-weight profile
+   buckets.**
    `ferrisma-dav1d` (`−2.2%` OOD, `−1.0%` ID) and `ferrisma-libjpeg-turbo`
    (`+2.9%` OOD) spend most of their time inside tight SIMD loops with
-   predictable branch structure. Because encoders inherently execute an order
-   of magnitude more instrumented blocks per megapixel than decoders (`63.7%`
-   vs. `4.3%` of total counts in `merged-cgu1.profdata`), LLVM's global
-   `ProfileSummaryInfo` places lower-count decoder and baseline-mode functions
-   below its hot threshold (`count >= 21,892` for the 99% cutoff).
-3. **Fat LTO + PGO amplifies Profile-Guided Size Optimization (PGSO)
-   regressions.**
-   When `pgo-lto` merged all 29 crates into one fat-LTO module under that skewed
-   whole-program profile, LLVM shrank the stripped binary by a further `4.3%`
-   (`15.89 → 15.21 MiB`), kept the gains on `libaom` (the single largest
-   profile bucket at `21.99%`), and regressed the lower-count codecs sharply:
-   `+19.58%` on 24 MP `bryce.webp`, `+12.38%` on 12 MP `dog-q75.webp`, and
-   `+7.80%` on JPEG baseline encode relative to plain `lto`. Even WebP encode
+   predictable branch structure. In `merged-cgu1.profdata`, the three
+   decoder-specific buckets (`jpeg-dec`, `webp-lossy-dec`, and `dav1d`)
+   received `4.26%` of total block counts combined, versus `63.69%` across the
+   top three buckets (`libaom`, `webp-lossless`, and `webp-lossy-enc`), and
+   `2.12%` of blocks (`count >= 21,892`) made up 99% of all recorded counts.
+3. **Fat LTO + PGO regressed several lower-weight paths (PGSO/inlining
+   hypothesis, not isolated).**
+   When `pgo-lto` merged all 29 crates into one fat-LTO module under that
+   skewed whole-program profile, the stripped binary shrank by a further `4.3%`
+   (`15.89 → 15.21 MiB`), `libaom` (the single largest bucket at `21.99%`) kept
+   its gains, and several lower-weight paths regressed sharply relative to
+   plain `lto`: `+19.58%` on 24 MP `bryce.webp`, `+12.38%` on 12 MP
+   `dog-q75.webp`, and `+7.80%` on JPEG baseline encode. Even WebP encode
    (`m=4`, `m=6`, lossless) lost its `pgo-default` advantage under `pgo-lto`,
-   finishing `+0.72%` to `+1.98%` slower than plain `lto`. In contrast, plain
-   `lto` (`fat`, `cgu=1`) delivered a modest, consistent **−1.78%** OOD
-   geomean speedup with **zero** large regressions (worst single OOD row was
-   `+0.81%`, within run-to-run noise).
+   finishing `+0.72%` to `+1.98%` slower than plain `lto`. **Hypothesis:**
+   whole-program fat LTO under a skewed global `ProfileSummaryInfo` likely
+   triggered Profile-Guided Size Optimization (PGSO) or different whole-program
+   inlining and code-layout choices on lower-weight functions; we did not run
+   an ablation with `-Cllvm-args=-pgso=false` to isolate PGSO from other
+   fat-LTO/PGO interactions. In contrast, plain `lto` (`fat`, `cgu=1`)
+   delivered a modest, consistent **−1.78%** OOD geomean speedup with **zero**
+   large regressions (worst single OOD row was `+0.81%`, within run-to-run
+   noise).
 
 ## Verified input and output digests
 
-### Committed source SHA-256 digests
+### Source input SHA-256 digests (repository and pinned submodules)
 
 - `dog_exif_extended_xmp_icc.jpg`: `fc67748b1f04aba4ae38476adae70bd9c6157ee0d86db1e93c05aca5815b42e4` (`3,296,423` B)
 - `bryce.webp`: `a0921902341af61a058297ce7851220c26b12eb0a2e8946ebefa6906ebb64e52` (`3,533,828` B)
@@ -442,10 +462,17 @@ bytes (`0fb9a7aa...`), and 1T `ood-webp-lossy-enc-m4` and 4T/2T
 
 ## Reproduce
 
-1. Ensure stable Rust (>= 1.99) with `llvm-tools` (`llvm-profdata`) is
-   installed:
+1. Initialize the required submodules (the corpus reads committed fixtures plus
+   `codecs/libwebp-rs/upstream/libwebp-test-data` and
+   `codecs/libjxl-rs/upstream/libjxl` with its nested `testdata`,
+   `third_party/sjpeg`, and `third_party/brotli` submodules) and verify stable
+   Rust (>= 1.99) with matching `llvm-profdata`:
 
 ```sh
+git submodule update --init --recursive \
+  codecs/libwebp-rs/upstream/libwebp-test-data \
+  codecs/libjxl-rs/upstream/libjxl
+
 SYSROOT="$(rustup run stable rustc --print sysroot)"
 HOST="$(rustup run stable rustc -vV | awk '/host:/{print $2}')"
 LLVM_PROFDATA="$SYSROOT/lib/rustlib/$HOST/bin/llvm-profdata"
@@ -493,13 +520,10 @@ DOG=codecs/libavif-rs/upstream/libavif/tests/data/dog_exif_extended_xmp_icc.jpg
 "$BIN" "$DOG" "$BASE/inputs/eval/dog-q60-1920.avif"      1920 2560 --use-rendered-icc --avif-quality=60 --avif-speed=6 --avif-chroma=420
 ```
 
-4. Create the `RUSTC_WRAPPER` that strips `-Cprofile-generate=*` and
-   `-Cprofile-use=*` only for `--crate-name jxl` (to bypass the `>15m`
-   `ferrisma-libjxl` LLVM instrumentation blowup), build `pgo-gen` (`cgu=16`)
-   and `pgo-gen-cgu1` (`cgu=1`), run the 25 training invocations with
-   `LLVM_PROFILE_FILE="$PROFRAW/run-%p-%m.profraw"`, merge with
-   `"$LLVM_PROFDATA" merge -o "$PROFDATA" "$PROFRAW"`, and build `pgo-default`
-   and `pgo-lto`:
+4. Create the `RUSTC_WRAPPER` (excluding `--crate-name jxl` from
+   `-Cprofile-generate=*` / `-Cprofile-use=*`), define the 25-invocation
+   training workload, and build both `pgo-default` (`cgu=16`) and CGU-matched
+   `pgo-lto` (`cgu=1`, `lto=fat`):
 
 ```sh
 cat > "$BASE/pgo-wrapper.sh" <<'EOF'
@@ -520,24 +544,161 @@ exec "$rustc" "${filtered[@]}"
 EOF
 chmod +x "$BASE/pgo-wrapper.sh"
 
-# Instrument (repeat with CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 for pgo-lto)
-RUSTUP_TOOLCHAIN=stable RUSTC_WRAPPER="$BASE/pgo-wrapper.sh" \
-  CARGO_TARGET_DIR="$BASE/target-pgo-gen" \
-  RUSTFLAGS="-Cprofile-generate=$BASE/profraw" \
-  cargo build --release --locked --features cli --bin ferrisma
-rm -f "$BASE/profraw"/*.profraw
+run_training() {
+  local gen_bin="$1" profraw_dir="$2" out_dir="$3"
+  local train="$BASE/inputs/train"
+  local flower=codecs/libjxl-rs/tests/data/decode-test/flower.png.im_q85_420.jpg
+  local source3=codecs/libjxl-rs/upstream/libjxl/third_party/sjpeg/tests/testdata/source3.jpg
+  local keong=codecs/libjxl-rs/upstream/libjxl/testdata/external/wesaturate/500px/cvo9xd_keong_macan_srgb8.png
+  local ria_alpha=codecs/libjxl-rs/upstream/libjxl/testdata/external/wesaturate/500px/tmshre_riaphotographs_alpha.png
+  local bliznaca=codecs/libjxl-rs/upstream/libjxl/testdata/external/wesaturate/500px/u76c0g_bliznaca_srgb8.png
+  local paris=codecs/libavif-rs/upstream/libavif/tests/data/paris_icc_exif_xmp.png
+  local splines=codecs/libjxl-rs/upstream/libjxl/testdata/jxl/splines.png
 
-# Run the 25 training cases with LLVM_PROFILE_FILE="$BASE/profraw/run-%p-%m.profraw"
-# Merge and build profile-guided binaries
-"$LLVM_PROFDATA" merge -o "$BASE/merged.profdata" "$BASE/profraw"
-RUSTUP_TOOLCHAIN=stable RUSTC_WRAPPER="$BASE/pgo-wrapper.sh" \
+  mkdir -p "$out_dir"
+  LLVM_PROFILE_FILE="$profraw_dir/run-%p-%m.profraw" bash -euo pipefail -c '
+    GEN_BIN="$1"; TRAIN="$2"; OUT="$3"
+    FLOWER="$4"; SOURCE3="$5"; KEONG="$6"; RIA_ALPHA="$7"; BLIZNACA="$8"; PARIS="$9"; SPLINES="${10}"
+    "$GEN_BIN" "$FLOWER" "$OUT/t1.webp" 1600 1067 --assume-srgb --webp-quality=75 --webp-method=4 --transform-threads=1 --encoder-threads=1 >/dev/null
+    "$GEN_BIN" "$FLOWER" "$OUT/t2.webp" 1200 800 --assume-srgb --webp-quality=75 --webp-method=6 --transform-threads=1 --encoder-threads=1 >/dev/null
+    "$GEN_BIN" "$SOURCE3" "$OUT/t3.webp" 1200 900 --use-rendered-icc --webp-quality=80 --webp-method=0 --transform-threads=1 --encoder-threads=1 >/dev/null
+    "$GEN_BIN" "$SOURCE3" "$OUT/t4.webp" 1200 900 --use-rendered-icc --webp-lossless --webp-level=4 --transform-threads=1 --encoder-threads=1 >/dev/null
+    "$GEN_BIN" "$FLOWER" "$OUT/t5.jpg" 1600 1067 --assume-srgb --jpeg-quality=85 --jpeg-baseline --transform-threads=1 --encoder-threads=1 >/dev/null
+    "$GEN_BIN" "$FLOWER" "$OUT/t6.jpg" 1600 1067 --assume-srgb --jpeg-quality=85 --jpeg-progressive --transform-threads=1 --encoder-threads=1 >/dev/null
+    "$GEN_BIN" "$FLOWER" "$OUT/t7.jxl" 1200 800 --assume-srgb --jxl-distance=1.0 --transform-threads=1 --encoder-threads=1 >/dev/null
+    "$GEN_BIN" "$SOURCE3" "$OUT/t8.jxl" 1000 750 --use-rendered-icc --jxl-lossless --transform-threads=1 --encoder-threads=1 >/dev/null
+    "$GEN_BIN" "$FLOWER" "$OUT/t9.avif" 1200 800 --assume-srgb --avif-quality=60 --avif-speed=6 --avif-chroma=420 --transform-threads=1 --encoder-threads=1 >/dev/null
+    "$GEN_BIN" "$SOURCE3" "$OUT/t10.avif" 1000 750 --use-rendered-icc --avif-quality=60 --avif-speed=8 --avif-chroma=444 --transform-threads=4 --encoder-threads=4 >/dev/null
+    "$GEN_BIN" "$TRAIN/flower-q75.webp" "$OUT/t11.webp" 1200 800 --use-rendered-icc --webp-quality=75 --webp-method=4 --transform-threads=1 --encoder-threads=1 >/dev/null
+    "$GEN_BIN" "$TRAIN/source3-lossless.webp" "$OUT/t12.jpg" 1000 750 --use-rendered-icc --jpeg-quality=85 --transform-threads=1 --encoder-threads=1 >/dev/null
+    "$GEN_BIN" "$TRAIN/flower-d1.jxl" "$OUT/t13.webp" 1200 800 --webp-quality=75 --webp-method=0 --transform-threads=1 --encoder-threads=1 >/dev/null
+    "$GEN_BIN" "$TRAIN/source3-lossless.jxl" "$OUT/t14.png" 1000 750 --transform-threads=1 --encoder-threads=1 >/dev/null
+    "$GEN_BIN" "$TRAIN/flower-q60.avif" "$OUT/t15.webp" 1200 800 --webp-quality=75 --webp-method=0 --transform-threads=1 --encoder-threads=1 >/dev/null
+    "$GEN_BIN" "$TRAIN/source3-q60.avif" "$OUT/t16.webp" 1000 750 --avif-decoder=libaom --webp-quality=75 --webp-method=0 --transform-threads=1 --encoder-threads=1 >/dev/null
+    "$GEN_BIN" "$TRAIN/flower-q60.avif" "$OUT/t17.webp" 1600 1067 --webp-quality=75 --webp-method=4 --transform-threads=4 --encoder-threads=2 >/dev/null
+    "$GEN_BIN" "$KEONG" "$OUT/t18.webp" 400 400 --use-rendered-icc --webp-quality=75 --webp-method=4 --transform-threads=1 --encoder-threads=1 >/dev/null
+    "$GEN_BIN" "$RIA_ALPHA" "$OUT/t19.webp" 400 400 --use-rendered-icc --webp-quality=75 --webp-method=4 --transform-threads=1 --encoder-threads=1 >/dev/null
+    "$GEN_BIN" "$RIA_ALPHA" "$OUT/t20.avif" 400 400 --use-rendered-icc --avif-quality=60 --avif-speed=6 --transform-threads=1 --encoder-threads=1 >/dev/null
+    "$GEN_BIN" "$RIA_ALPHA" "$OUT/t21.jxl" 400 400 --use-rendered-icc --jxl-distance=1.0 --transform-threads=1 --encoder-threads=1 >/dev/null
+    "$GEN_BIN" "$BLIZNACA" "$OUT/t22.jpg" 400 400 --use-rendered-icc --jpeg-quality=85 --jpeg-progressive --transform-threads=1 --encoder-threads=1 >/dev/null
+    "$GEN_BIN" "$PARIS" "$OUT/t23.webp" 320 240 --use-rendered-icc --webp-lossless --webp-level=4 --transform-threads=1 --encoder-threads=1 >/dev/null
+    "$GEN_BIN" "$SPLINES" "$OUT/t24.webp" 1024 1024 --assume-srgb --webp-lossless --webp-level=4 --transform-threads=1 --encoder-threads=1 >/dev/null
+    "$GEN_BIN" "$SPLINES" "$OUT/t25.jxl" 1024 1024 --assume-srgb --jxl-lossless --transform-threads=1 --encoder-threads=1 >/dev/null
+  ' _ "$gen_bin" "$train" "$out_dir" "$flower" "$source3" "$keong" "$ria_alpha" "$bliznaca" "$paris" "$splines"
+}
+
+# Pipeline A: cgu=16 (pgo-default)
+rm -rf "$BASE/target-pgo-gen" "$BASE/profraw-cgu16" "$BASE/merged-cgu16.profdata" "$BASE/train-out-cgu16"
+mkdir -p "$BASE/profraw-cgu16"
+LC_ALL=C /usr/bin/time -p env RUSTUP_TOOLCHAIN=stable RUSTC_WRAPPER="$BASE/pgo-wrapper.sh" \
+  CARGO_TARGET_DIR="$BASE/target-pgo-gen" \
+  RUSTFLAGS="-Cprofile-generate=$BASE/profraw-cgu16" \
+  cargo build --release --locked --features cli --bin ferrisma
+rm -f "$BASE/profraw-cgu16"/*.profraw  # drop build-script profiles
+LC_ALL=C /usr/bin/time -p run_training "$BASE/target-pgo-gen/release/ferrisma" "$BASE/profraw-cgu16" "$BASE/train-out-cgu16"
+LC_ALL=C /usr/bin/time -p "$LLVM_PROFDATA" merge -o "$BASE/merged-cgu16.profdata" "$BASE/profraw-cgu16"
+LC_ALL=C /usr/bin/time -p env RUSTUP_TOOLCHAIN=stable RUSTC_WRAPPER="$BASE/pgo-wrapper.sh" \
   CARGO_TARGET_DIR="$BASE/target-pgo-default" \
-  RUSTFLAGS="-Cprofile-use=$BASE/merged.profdata" \
+  RUSTFLAGS="-Cprofile-use=$BASE/merged-cgu16.profdata" \
+  cargo build --release --locked --features cli --bin ferrisma
+
+# Pipeline B: matched cgu=1 + fat LTO (pgo-lto)
+rm -rf "$BASE/target-pgo-gen-cgu1" "$BASE/profraw-cgu1" "$BASE/merged-cgu1.profdata" "$BASE/train-out-cgu1"
+mkdir -p "$BASE/profraw-cgu1"
+LC_ALL=C /usr/bin/time -p env RUSTUP_TOOLCHAIN=stable RUSTC_WRAPPER="$BASE/pgo-wrapper.sh" \
+  CARGO_TARGET_DIR="$BASE/target-pgo-gen-cgu1" \
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
+  RUSTFLAGS="-Cprofile-generate=$BASE/profraw-cgu1" \
+  cargo build --release --locked --features cli --bin ferrisma
+rm -f "$BASE/profraw-cgu1"/*.profraw  # drop build-script profiles
+LC_ALL=C /usr/bin/time -p run_training "$BASE/target-pgo-gen-cgu1/release/ferrisma" "$BASE/profraw-cgu1" "$BASE/train-out-cgu1"
+LC_ALL=C /usr/bin/time -p "$LLVM_PROFDATA" merge -o "$BASE/merged-cgu1.profdata" "$BASE/profraw-cgu1"
+LC_ALL=C /usr/bin/time -p env RUSTUP_TOOLCHAIN=stable RUSTC_WRAPPER="$BASE/pgo-wrapper.sh" \
+  CARGO_TARGET_DIR="$BASE/target-pgo-lto" \
+  CARGO_PROFILE_RELEASE_LTO=fat \
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
+  RUSTFLAGS="-Cprofile-use=$BASE/merged-cgu1.profdata" \
   cargo build --release --locked --features cli --bin ferrisma
 ```
 
-5. Run interleaved comparisons across `default`, `lto`, `pgo-default`, and
-   `pgo-lto` via `LC_ALL=C python3 -I scripts/bench/ci-perf/run_interleaved.py`,
-   passing the four binaries as candidates in each plan JSON (`reps=7` or `5`,
-   `warmups=1`) and verifying identical `output_sha256` and `output_bytes`
-   across all four lanes.
+5. Generate the 25 interleaved plans (`warmups=1`; 17 cases × `reps=7` and 8
+   cases × `reps=5` = 636 timed outputs, 736 including warm-ups), run
+   [run_interleaved.py](../../scripts/bench/ci-perf/run_interleaved.py), and
+   verify byte-identity across all samples. Because `run_interleaved.py`'s
+   `summary` block excludes warm-up samples, warm-up and timed hashes are both
+   verified by iterating over each result JSON's `samples` array:
+
+```sh
+LC_ALL=C python3 -I - <<'EOF'
+import json, os, subprocess
+from pathlib import Path
+
+BASE = Path("/tmp/ferrisma-pgo-eval")
+EVAL, TRAIN = BASE / "inputs/eval", BASE / "inputs/train"
+RES, OUT = BASE / "results", BASE / "bench-out"
+RES.mkdir(parents=True, exist_ok=True)
+OUT.mkdir(parents=True, exist_ok=True)
+
+BINS = [
+    ("default",     str(BASE / "target-default/release/ferrisma")),
+    ("lto",         str(BASE / "target-lto/release/ferrisma")),
+    ("pgo-default", str(BASE / "target-pgo-default/release/ferrisma")),
+    ("pgo-lto",     str(BASE / "target-pgo-lto/release/ferrisma")),
+]
+DOG = "codecs/libavif-rs/upstream/libavif/tests/data/dog_exif_extended_xmp_icc.jpg"
+BRYCE = "codecs/libwebp-rs/upstream/libwebp-test-data/bryce.webp"
+ENWIK = "codecs/libjxl-rs/upstream/libjxl/third_party/brotli/research/img/enwik9_diff.png"
+FLOWER = "codecs/libjxl-rs/tests/data/decode-test/flower.png.im_q85_420.jpg"
+SOURCE3 = "codecs/libjxl-rs/upstream/libjxl/third_party/sjpeg/tests/testdata/source3.jpg"
+
+# (case_id, split, focus_stage, reps, ext, pre_out_args, post_out_args)
+CASES = [
+    ("ood-jpeg-dec-dog",        "OOD", "decode_us", 7, "webp", [DOG], ["1200", "1600", "--use-rendered-icc", "--webp-method=0", "--transform-threads=1", "--encoder-threads=1"]),
+    ("ood-jpeg-enc-base",       "OOD", "encode_us", 7, "jpg",  [DOG], ["1920", "2560", "--use-rendered-icc", "--jpeg-quality=85", "--jpeg-baseline", "--transform-threads=1", "--encoder-threads=1"]),
+    ("ood-jpeg-enc-prog",       "OOD", "encode_us", 7, "jpg",  [DOG], ["1920", "2560", "--use-rendered-icc", "--jpeg-quality=85", "--jpeg-progressive", "--transform-threads=1", "--encoder-threads=1"]),
+    ("ood-webp-lossy-dec",      "OOD", "decode_us", 7, "webp", [str(EVAL / "dog-q75.webp")], ["1200", "1600", "--use-rendered-icc", "--webp-method=0", "--transform-threads=1", "--encoder-threads=1"]),
+    ("ood-webp-ll-dec",         "OOD", "decode_us", 7, "webp", [str(EVAL / "dog-lossless-1200.webp")], ["800", "1067", "--use-rendered-icc", "--webp-method=0", "--transform-threads=1", "--encoder-threads=1"]),
+    ("ood-webp-bryce-dec",      "OOD", "decode_us", 7, "webp", [BRYCE], ["1920", "371", "--assume-srgb", "--webp-method=0", "--transform-threads=1", "--encoder-threads=1"]),
+    ("ood-webp-lossy-enc-m4",   "OOD", "encode_us", 7, "webp", [DOG], ["1920", "2560", "--use-rendered-icc", "--webp-quality=75", "--webp-method=4", "--transform-threads=1", "--encoder-threads=1"]),
+    ("ood-webp-lossy-enc-m6",   "OOD", "encode_us", 7, "webp", [DOG], ["1200", "1600", "--use-rendered-icc", "--webp-quality=75", "--webp-method=6", "--transform-threads=1", "--encoder-threads=1"]),
+    ("ood-webp-ll-enc-dog",     "OOD", "encode_us", 5, "webp", [DOG], ["1200", "1600", "--use-rendered-icc", "--webp-lossless", "--webp-level=4", "--transform-threads=1", "--encoder-threads=1"]),
+    ("ood-webp-ll-enc-graphic", "OOD", "encode_us", 5, "webp", [ENWIK], ["1500", "600", "--assume-srgb", "--webp-lossless", "--webp-level=4", "--transform-threads=1", "--encoder-threads=1"]),
+    ("ood-jxl-lossy-dec",       "OOD", "decode_us", 7, "webp", [str(EVAL / "dog-d1-1920.jxl")], ["1200", "1600", "--webp-method=0", "--transform-threads=1", "--encoder-threads=1"]),
+    ("ood-jxl-ll-dec",          "OOD", "decode_us", 7, "webp", [str(EVAL / "dog-lossless-1200.jxl")], ["800", "1067", "--webp-method=0", "--transform-threads=1", "--encoder-threads=1"]),
+    ("ood-jxl-lossy-enc",       "OOD", "encode_us", 5, "jxl",  [DOG], ["1200", "1600", "--use-rendered-icc", "--jxl-distance=1.0", "--transform-threads=1", "--encoder-threads=1"]),
+    ("ood-jxl-ll-enc",          "OOD", "encode_us", 7, "jxl",  [DOG], ["1200", "1600", "--use-rendered-icc", "--jxl-lossless", "--transform-threads=1", "--encoder-threads=1"]),
+    ("ood-avif-dav1d-dec",      "OOD", "decode_us", 7, "webp", [str(EVAL / "dog-q60-1920.avif")], ["1200", "1600", "--webp-method=0", "--transform-threads=1", "--encoder-threads=1"]),
+    ("ood-avif-aom-dec",        "OOD", "decode_us", 7, "webp", [str(EVAL / "dog-q60-1920.avif")], ["1200", "1600", "--avif-decoder=libaom", "--webp-method=0", "--transform-threads=1", "--encoder-threads=1"]),
+    ("ood-avif-aom-enc-s6",     "OOD", "encode_us", 5, "avif", [DOG], ["1200", "1600", "--use-rendered-icc", "--avif-quality=60", "--avif-speed=6", "--avif-chroma=420", "--transform-threads=1", "--encoder-threads=1"]),
+    ("ood-avif-aom-enc-s8",     "OOD", "encode_us", 5, "avif", [DOG], ["1920", "2560", "--use-rendered-icc", "--avif-quality=60", "--avif-speed=8", "--avif-chroma=420", "--transform-threads=1", "--encoder-threads=1"]),
+    ("ood-mt-avif-s6",          "OOD", "total_us",  5, "avif", [DOG], ["1920", "2560", "--use-rendered-icc", "--avif-quality=60", "--avif-speed=6", "--avif-chroma=420", "--transform-threads=4", "--encoder-threads=4"]),
+    ("ood-mt-webp-m4",          "OOD", "total_us",  7, "webp", [DOG], ["1920", "2560", "--use-rendered-icc", "--webp-quality=75", "--webp-method=4", "--transform-threads=4", "--encoder-threads=2"]),
+    ("id-jpeg-to-webp-m4",      "ID",  "encode_us", 7, "webp", [FLOWER], ["1600", "1067", "--assume-srgb", "--webp-quality=75", "--webp-method=4", "--transform-threads=1", "--encoder-threads=1"]),
+    ("id-jpeg-to-jpeg-prog",    "ID",  "encode_us", 7, "jpg",  [FLOWER], ["1600", "1067", "--assume-srgb", "--jpeg-quality=85", "--jpeg-progressive", "--transform-threads=1", "--encoder-threads=1"]),
+    ("id-jpeg-to-avif-s6",      "ID",  "encode_us", 5, "avif", [FLOWER], ["1200", "800", "--assume-srgb", "--avif-quality=60", "--avif-speed=6", "--avif-chroma=420", "--transform-threads=1", "--encoder-threads=1"]),
+    ("id-avif-dav1d-dec",       "ID",  "decode_us", 7, "webp", [str(TRAIN / "flower-q60.avif")], ["1200", "800", "--webp-method=0", "--transform-threads=1", "--encoder-threads=1"]),
+    ("id-webp-ll-enc",          "ID",  "encode_us", 5, "webp", [SOURCE3], ["1200", "900", "--use-rendered-icc", "--webp-lossless", "--webp-level=4", "--transform-threads=1", "--encoder-threads=1"]),
+]
+
+for cid, split, focus, reps, ext, pre, post in CASES:
+    plan_path, res_path = RES / f"plan-{cid}.json", RES / f"result-{cid}.json"
+    plan = {
+        "reps": reps, "warmups": 1, "group": cid,
+        "candidates": [
+            {"id": lid, "cmd": [b, *pre, str(OUT / f"{cid}-{lid}.{ext}"), *post],
+             "env": {"LC_ALL": "C"}, "output": str(OUT / f"{cid}-{lid}.{ext}"),
+             "meta": {"split": split, "focus": focus}}
+            for lid, b in BINS
+        ],
+    }
+    plan_path.write_text(json.dumps(plan, indent=2) + "\n")
+    subprocess.run(["python3", "-I", "scripts/bench/ci-perf/run_interleaved.py",
+                    str(plan_path), str(res_path)],
+                   env=dict(os.environ, LC_ALL="C"), check=True)
+    rec = json.loads(res_path.read_text())
+    # Verify byte identity across every sample (warm-ups and timed runs).
+    hashes = {s["output_sha256"] for s in rec["samples"]}
+    sizes = {s["output_bytes"] for s in rec["samples"]}
+    assert len(hashes) == 1 and len(sizes) == 1, f"Mismatch in {cid}: {hashes} {sizes}"
+EOF
+```
