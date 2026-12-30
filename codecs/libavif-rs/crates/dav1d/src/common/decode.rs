@@ -66,6 +66,7 @@ use crate::common::dequant_tables::dav1d_dq_tbl;
 use crate::common::intra_edge::{EdgeNodes, INTRA_EDGE_NODES};
 use crate::common::lf_mask::{
     dav1d_calc_eih, dav1d_calc_lf_values, dav1d_create_lf_mask_inter, dav1d_create_lf_mask_intra,
+    LfMaskOutput,
 };
 use crate::common::log::log;
 use crate::common::msac::{dav1d_msac_decode_subexp, dav1d_msac_init};
@@ -95,6 +96,63 @@ use libc::{free, memcpy, memset, printf};
 use crate::platform::{
     pthread_cond_signal, pthread_cond_wait, pthread_mutex_lock, pthread_mutex_unlock,
 };
+
+/// Narrow raw-pointer sink for `dav1d_create_lf_mask_{intra,inter}` that
+/// projects individual `u16` mask words and individual channel bytes of
+/// `lf.level` without forming overlapping `&mut Av1Filter` or `&mut [u8; 4]`
+/// borrows while sibling threads run on other quadrants or channels (#573).
+struct RawLfMaskOutput {
+    mask: *mut Av1Filter,
+    level: *mut [u8; 4],
+    b4_stride: isize,
+}
+
+impl LfMaskOutput for RawLfMaskOutput {
+    #[inline(always)]
+    fn or_y(&mut self, dir: usize, pos: usize, lvl: usize, sidx: usize, mask: u16) {
+        // SAFETY: The caller holds exclusive access to this quadrant's `(dir, pos, sidx)`
+        // slot inside `self.mask`; raw projection avoids borrowing sibling quadrants.
+        unsafe {
+            *(&raw mut (*self.mask).filter_y[dir][pos][lvl][sidx]) |= mask;
+        }
+    }
+
+    #[inline(always)]
+    fn or_uv(&mut self, dir: usize, pos: usize, lvl: usize, sidx: usize, mask: u16) {
+        // SAFETY: Same quadrant exclusivity as `or_y`.
+        unsafe {
+            *(&raw mut (*self.mask).filter_uv[dir][pos][lvl][sidx]) |= mask;
+        }
+    }
+
+    #[inline(always)]
+    fn write_level_y(&mut self, x: usize, y: usize, v_lvl: u8, h_lvl: u8) {
+        // SAFETY: Writes only luma channel bytes `[0]` and `[1]` at `(x, y)` without
+        // forming `&mut [u8; 4]`, staying disjoint from concurrent chroma accesses.
+        unsafe {
+            let entry = self
+                .level
+                .offset((y as isize) * self.b4_stride + (x as isize))
+                .cast::<u8>();
+            *entry = v_lvl;
+            *entry.add(1) = h_lvl;
+        }
+    }
+
+    #[inline(always)]
+    fn write_level_uv(&mut self, x: usize, y: usize, u_lvl: u8, v_lvl: u8) {
+        // SAFETY: Writes only chroma channel bytes `[2]` and `[3]` at `(x, y)` without
+        // forming `&mut [u8; 4]`, staying disjoint from concurrent luma loopfilter reads.
+        unsafe {
+            let entry = self
+                .level
+                .offset((y as isize) * self.b4_stride + (x as isize))
+                .cast::<u8>();
+            *entry.add(2) = u_lvl;
+            *entry.add(3) = v_lvl;
+        }
+    }
+}
 extern "C" {
     fn abs(_: i32) -> i32;
     fn llabs(_: i64) -> i64;
@@ -2753,11 +2811,8 @@ unsafe extern "C" fn decode_b(
             (*ts).lflvl = ((*f).lf.lvl).as_ptr() as *const [[[u8; 2]; 8]; 4];
         } else if (*ts).last_delta_lf.u32_0 != prev_delta_lf {
             (*ts).lflvl = ((*ts).lflvlmem).as_mut_ptr() as *const [[[u8; 2]; 8]; 4];
-            dav1d_calc_lf_values(
-                ((*ts).lflvlmem).as_mut_ptr() as *mut [[[u8; 2]; 8]; 4],
-                (*f).frame_hdr,
-                ((*ts).last_delta_lf.i8_0).as_mut_ptr() as *const i8,
-            );
+            let delta_lf = (*ts).last_delta_lf.i8_0;
+            dav1d_calc_lf_values(&mut (*ts).lflvlmem, &*(*f).frame_hdr, &delta_lf);
         }
     }
     if (*b).skip_mode != 0 {
@@ -3165,17 +3220,56 @@ unsafe extern "C" fn decode_b(
         if (*(*f).frame_hdr).loopfilter.level_y[0] as i32 != 0
             || (*(*f).frame_hdr).loopfilter.level_y[1] as i32 != 0
         {
+            let seg_lvl = &*(*ts).lflvl.offset((*b).seg_id as isize);
+            let filter_level = [
+                seg_lvl[0][0][0],
+                seg_lvl[1][0][0],
+                seg_lvl[2][0][0],
+                seg_lvl[3][0][0],
+            ];
+            let b_dim = &dav1d_block_dimensions[bs as usize];
+            let ay_len = ((*f).w4 - (*t).bx).min(i32::from(b_dim[0])).max(0) as usize;
+            let ly_len = ((*f).h4 - (*t).by).min(i32::from(b_dim[1])).max(0) as usize;
+            let ay = core::slice::from_raw_parts_mut(
+                (&raw mut (*(*t).a).tx_lpf_y).cast::<u8>().add(bx4 as usize),
+                ay_len,
+            );
+            let ly = core::slice::from_raw_parts_mut(
+                (&raw mut (*t).l.tx_lpf_y).cast::<u8>().add(by4 as usize),
+                ly_len,
+            );
+            let chroma_edges = if has_chroma != 0 {
+                let ss_ver = i32::from((*f).cur.p.layout == DAV1D_PIXEL_LAYOUT_I420);
+                let ss_hor = i32::from((*f).cur.p.layout != DAV1D_PIXEL_LAYOUT_I444);
+                let auv_len = ((((*f).w4 + ss_hor) >> ss_hor) - ((*t).bx >> ss_hor))
+                    .min((i32::from(b_dim[0]) + ss_hor) >> ss_hor)
+                    .max(0) as usize;
+                let luv_len = ((((*f).h4 + ss_ver) >> ss_ver) - ((*t).by >> ss_ver))
+                    .min((i32::from(b_dim[1]) + ss_ver) >> ss_ver)
+                    .max(0) as usize;
+                Some((
+                    core::slice::from_raw_parts_mut(
+                        (&raw mut (*(*t).a).tx_lpf_uv)
+                            .cast::<u8>()
+                            .add(cbx4 as usize),
+                        auv_len,
+                    ),
+                    core::slice::from_raw_parts_mut(
+                        (&raw mut (*t).l.tx_lpf_uv).cast::<u8>().add(cby4 as usize),
+                        luv_len,
+                    ),
+                ))
+            } else {
+                None
+            };
+            let mut lf_out = RawLfMaskOutput {
+                mask: (*t).lf_mask,
+                level: (*f).lf.level,
+                b4_stride: (*f).b4_stride,
+            };
             dav1d_create_lf_mask_intra(
-                (*t).lf_mask,
-                (*f).lf.level,
-                (*f).b4_stride,
-                &*(*(*(*((*ts).lflvl).offset((*b).seg_id as isize))
-                    .as_ptr()
-                    .offset(0))
-                .as_ptr()
-                .offset(0))
-                .as_ptr()
-                .offset(0) as *const u8 as *const [[u8; 2]; 8],
+                &mut lf_out,
+                filter_level,
                 (*t).bx,
                 (*t).by,
                 (*f).w4,
@@ -3184,18 +3278,9 @@ unsafe extern "C" fn decode_b(
                 (*b).c2rust_unnamed.c2rust_unnamed.tx as RectTxfmSize,
                 (*b).uvtx as RectTxfmSize,
                 (*f).cur.p.layout,
-                &raw mut *((*(*t).a).tx_lpf_y).as_mut_ptr().offset(bx4 as isize),
-                &raw mut *((*t).l.tx_lpf_y).as_mut_ptr().offset(by4 as isize),
-                if has_chroma != 0 {
-                    &raw mut *((*(*t).a).tx_lpf_uv).as_mut_ptr().offset(cbx4 as isize)
-                } else {
-                    0 as *mut u8
-                },
-                if has_chroma != 0 {
-                    &raw mut *((*t).l.tx_lpf_uv).as_mut_ptr().offset(cby4 as isize)
-                } else {
-                    0 as *mut u8
-                },
+                ay,
+                ly,
+                chroma_edges,
             );
         }
         let y_mode_nofilt_0: IntraPredMode =
@@ -5695,19 +5780,15 @@ unsafe extern "C" fn decode_b(
                 } else {
                     GLOBALMV as i32
                 })) as i32;
-            let lf_lvls: *const [[u8; 2]; 8] = &*(*(*(*((*ts).lflvl).offset((*b).seg_id as isize))
-                .as_ptr()
-                .offset(0))
-            .as_ptr()
-            .offset(
-                (*((*b).c2rust_unnamed.c2rust_unnamed_0.ref_0)
-                    .as_mut_ptr()
-                    .offset(0) as i32
-                    + 1) as isize,
-            ))
-            .as_ptr()
-            .offset((is_globalmv == 0) as i32 as isize)
-                as *const u8 as *const [[u8; 2]; 8];
+            let seg_lvl = &*(*ts).lflvl.offset((*b).seg_id as isize);
+            let ref_idx = (i32::from((*b).c2rust_unnamed.c2rust_unnamed_0.ref_0[0]) + 1) as usize;
+            let mode_idx = usize::from(is_globalmv == 0);
+            let filter_level = [
+                seg_lvl[0][ref_idx][mode_idx],
+                seg_lvl[1][ref_idx][mode_idx],
+                seg_lvl[2][ref_idx][mode_idx],
+                seg_lvl[3][ref_idx][mode_idx],
+            ];
             let tx_split: [u16; 2] = [
                 (*b).c2rust_unnamed.c2rust_unnamed_0.tx_split0 as u16,
                 (*b).c2rust_unnamed.c2rust_unnamed_0.tx_split1,
@@ -5719,33 +5800,62 @@ unsafe extern "C" fn decode_b(
                 ytx = TX_4X4 as i32 as RectTxfmSize;
                 uvtx = TX_4X4 as i32 as RectTxfmSize;
             }
+            let b_dim = &dav1d_block_dimensions[bs as usize];
+            let ay_len = ((*f).w4 - (*t).bx).min(i32::from(b_dim[0])).max(0) as usize;
+            let ly_len = ((*f).h4 - (*t).by).min(i32::from(b_dim[1])).max(0) as usize;
+            let ay = core::slice::from_raw_parts_mut(
+                (&raw mut (*(*t).a).tx_lpf_y).cast::<u8>().add(bx4 as usize),
+                ay_len,
+            );
+            let ly = core::slice::from_raw_parts_mut(
+                (&raw mut (*t).l.tx_lpf_y).cast::<u8>().add(by4 as usize),
+                ly_len,
+            );
+            let chroma_edges = if has_chroma != 0 {
+                let ss_ver = i32::from((*f).cur.p.layout == DAV1D_PIXEL_LAYOUT_I420);
+                let ss_hor = i32::from((*f).cur.p.layout != DAV1D_PIXEL_LAYOUT_I444);
+                let auv_len = ((((*f).w4 + ss_hor) >> ss_hor) - ((*t).bx >> ss_hor))
+                    .min((i32::from(b_dim[0]) + ss_hor) >> ss_hor)
+                    .max(0) as usize;
+                let luv_len = ((((*f).h4 + ss_ver) >> ss_ver) - ((*t).by >> ss_ver))
+                    .min((i32::from(b_dim[1]) + ss_ver) >> ss_ver)
+                    .max(0) as usize;
+                Some((
+                    core::slice::from_raw_parts_mut(
+                        (&raw mut (*(*t).a).tx_lpf_uv)
+                            .cast::<u8>()
+                            .add(cbx4 as usize),
+                        auv_len,
+                    ),
+                    core::slice::from_raw_parts_mut(
+                        (&raw mut (*t).l.tx_lpf_uv).cast::<u8>().add(cby4 as usize),
+                        luv_len,
+                    ),
+                ))
+            } else {
+                None
+            };
+            let mut lf_out = RawLfMaskOutput {
+                mask: (*t).lf_mask,
+                level: (*f).lf.level,
+                b4_stride: (*f).b4_stride,
+            };
             dav1d_create_lf_mask_inter(
-                (*t).lf_mask,
-                (*f).lf.level,
-                (*f).b4_stride,
-                lf_lvls,
+                &mut lf_out,
+                filter_level,
                 (*t).bx,
                 (*t).by,
                 (*f).w4,
                 (*f).h4,
-                (*b).skip as i32,
+                (*b).skip != 0,
                 bs,
                 ytx,
-                tx_split.as_ptr(),
+                tx_split,
                 uvtx,
                 (*f).cur.p.layout,
-                &raw mut *((*(*t).a).tx_lpf_y).as_mut_ptr().offset(bx4 as isize),
-                &raw mut *((*t).l.tx_lpf_y).as_mut_ptr().offset(by4 as isize),
-                if has_chroma != 0 {
-                    &raw mut *((*(*t).a).tx_lpf_uv).as_mut_ptr().offset(cbx4 as isize)
-                } else {
-                    0 as *mut u8
-                },
-                if has_chroma != 0 {
-                    &raw mut *((*t).l.tx_lpf_uv).as_mut_ptr().offset(cby4 as isize)
-                } else {
-                    0 as *mut u8
-                },
+                ay,
+                ly,
+                chroma_edges,
             );
         }
         if is_comp != 0 {
@@ -8062,9 +8172,7 @@ pub unsafe extern "C" fn dav1d_decode_frame_init(f: *mut Dav1dFrameContext) -> i
                                                                         != (*f).lf.last_sharpness
                                                                     {
                                                                         dav1d_calc_eih(
-                                                                            &raw mut (*f)
-                                                                                .lf
-                                                                                .lim_lut,
+                                                                            &mut (*f).lf.lim_lut,
                                                                             (*(*f).frame_hdr)
                                                                                 .loopfilter
                                                                                 .sharpness
@@ -8077,16 +8185,9 @@ pub unsafe extern "C" fn dav1d_decode_frame_init(f: *mut Dav1dFrameContext) -> i
                                                                                 as i32;
                                                                     }
                                                                     dav1d_calc_lf_values(
-                                                                        ((*f).lf.lvl).as_mut_ptr()
-                                                                            as *mut [[[u8; 2]; 8];
-                                                                                4],
-                                                                        (*f).frame_hdr,
-                                                                        [
-                                                                            0 as i8, 0 as i8,
-                                                                            0 as i8, 0 as i8,
-                                                                        ]
-                                                                        .as_mut_ptr()
-                                                                            as *const i8,
+                                                                        &mut (*f).lf.lvl,
+                                                                        &*(*f).frame_hdr,
+                                                                        &[0; 4],
                                                                     );
                                                                     memset(
                                                                         (*f).lf.mask as *mut core::ffi::c_void,

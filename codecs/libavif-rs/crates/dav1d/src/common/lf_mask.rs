@@ -26,106 +26,80 @@
  */
 
 // Ported from upstream/dav1d/src/lf_mask.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+
+#![forbid(unsafe_code)]
 
 use crate::common::ctx::{memset_likely_pow2, memset_pow2};
 use crate::common::tables::{dav1d_block_dimensions, dav1d_txfm_dimensions};
-use crate::types::*;
-use libc::{memcpy, memset};
+use crate::types::{
+    Av1FilterLUT, BlockSize, Dav1dFrameHeader, Dav1dLoopfilterModeRefDeltas, Dav1dPixelLayout,
+    RectTxfmSize, DAV1D_PIXEL_LAYOUT_I420, DAV1D_PIXEL_LAYOUT_I444, TX_4X4,
+};
 
-#[inline]
-unsafe extern "C" fn imax(a: i32, b: i32) -> i32 {
-    return if a > b { a } else { b };
+/// Sink for loop-filter edge masks and per-4x4-block filter levels.
+///
+/// Using per-slot operations allows callers in multi-threaded decoding to write
+/// strictly disjoint `Av1Filter` quadrant slots and strictly disjoint channel
+/// bytes in `lf.level` (issue #573) without creating overlapping whole-struct
+/// or whole-array `&mut` borrows.
+pub(crate) trait LfMaskOutput {
+    fn or_y(&mut self, dir: usize, pos: usize, lvl: usize, sidx: usize, mask: u16);
+    fn or_uv(&mut self, dir: usize, pos: usize, lvl: usize, sidx: usize, mask: u16);
+    fn write_level_y(&mut self, x: usize, y: usize, v_lvl: u8, h_lvl: u8);
+    fn write_level_uv(&mut self, x: usize, y: usize, u_lvl: u8, v_lvl: u8);
 }
-#[inline]
-unsafe extern "C" fn imin(a: i32, b: i32) -> i32 {
-    return if a < b { a } else { b };
-}
-#[inline]
-unsafe extern "C" fn iclip(v: i32, min: i32, max: i32) -> i32 {
-    return if v < min {
-        min
-    } else if v > max {
-        max
-    } else {
-        v
-    };
-}
-#[inline]
-unsafe extern "C" fn dav1d_memset_likely_pow2(ptr: *mut core::ffi::c_void, value: i32, n: i32) {
-    if !(n >= 1 && n <= 32) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"dav1d_memset_likely_pow2\0",
-            ))
-            .as_ptr(),
-            b"ctx.h\0" as *const u8 as *const core::ffi::c_char,
-            45,
-            b"n >= 1 && n <= 32\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    memset_likely_pow2(
-        core::slice::from_raw_parts_mut(ptr.cast::<u8>(), n as usize),
-        n as usize,
-        value as u8,
-    );
-}
-unsafe extern "C" fn decomp_tx(
-    txa: *mut [[[u8; 32]; 32]; 2],
+
+fn decomp_tx(
+    txa: &mut [[[[u8; 32]; 32]; 2]; 2],
+    ty: usize,
+    tx: usize,
     from: RectTxfmSize,
-    depth: i32,
-    y_off: i32,
-    x_off: i32,
-    tx_masks: *const u16,
+    depth: usize,
+    y_off: usize,
+    x_off: usize,
+    tx_masks: [u16; 2],
 ) {
-    let t_dim: *const TxfmInfo =
-        &*dav1d_txfm_dimensions.as_ptr().offset(from as isize) as *const TxfmInfo;
-    let is_split: i32 = if from as u32 == TX_4X4 as i32 as u32 || depth > 1 {
-        0
+    let t_dim = &dav1d_txfm_dimensions[from as usize];
+    let is_split = if from == TX_4X4 || depth > 1 {
+        false
     } else {
-        *tx_masks.offset(depth as isize) as i32 >> y_off * 4 + x_off & 1
+        ((tx_masks[depth] as u32 >> (y_off * 4 + x_off)) & 1) != 0
     };
-    if is_split != 0 {
-        let sub: RectTxfmSize = (*t_dim).sub as RectTxfmSize;
-        let htw4: i32 = (*t_dim).w as i32 >> 1;
-        let hth4: i32 = (*t_dim).h as i32 >> 1;
-        decomp_tx(txa, sub, depth + 1, y_off * 2 + 0, x_off * 2 + 0, tx_masks);
-        if (*t_dim).w as i32 >= (*t_dim).h as i32 {
+
+    if is_split {
+        let sub = t_dim.sub as RectTxfmSize;
+        let htw4 = (t_dim.w >> 1) as usize;
+        let hth4 = (t_dim.h >> 1) as usize;
+
+        decomp_tx(txa, ty, tx, sub, depth + 1, y_off * 2, x_off * 2, tx_masks);
+        if t_dim.w >= t_dim.h {
             decomp_tx(
-                &raw mut *(*(*(*txa.offset(0)).as_mut_ptr().offset(0))
-                    .as_mut_ptr()
-                    .offset(0))
-                .as_mut_ptr()
-                .offset(htw4 as isize) as *mut u8 as *mut [[[u8; 32]; 32]; 2],
+                txa,
+                ty,
+                tx + htw4,
                 sub,
                 depth + 1,
-                y_off * 2 + 0,
+                y_off * 2,
                 x_off * 2 + 1,
                 tx_masks,
             );
         }
-        if (*t_dim).h as i32 >= (*t_dim).w as i32 {
+        if t_dim.h >= t_dim.w {
             decomp_tx(
-                &raw mut *(*(*(*txa.offset(0)).as_mut_ptr().offset(0))
-                    .as_mut_ptr()
-                    .offset(hth4 as isize))
-                .as_mut_ptr()
-                .offset(0) as *mut u8 as *mut [[[u8; 32]; 32]; 2],
+                txa,
+                ty + hth4,
+                tx,
                 sub,
                 depth + 1,
                 y_off * 2 + 1,
-                x_off * 2 + 0,
+                x_off * 2,
                 tx_masks,
             );
-            if (*t_dim).w as i32 >= (*t_dim).h as i32 {
+            if t_dim.w >= t_dim.h {
                 decomp_tx(
-                    &raw mut *(*(*(*txa.offset(0)).as_mut_ptr().offset(0))
-                        .as_mut_ptr()
-                        .offset(hth4 as isize))
-                    .as_mut_ptr()
-                    .offset(htw4 as isize) as *mut u8
-                        as *mut [[[u8; 32]; 32]; 2],
+                    txa,
+                    ty + hth4,
+                    tx + htw4,
                     sub,
                     depth + 1,
                     y_off * 2 + 1,
@@ -135,433 +109,271 @@ unsafe extern "C" fn decomp_tx(
             }
         }
     } else {
-        let lw: i32 = imin(2, (*t_dim).lw as i32) as i32;
-        let lh: i32 = imin(2, (*t_dim).lh as i32) as i32;
-        match (*t_dim).lw as i32 {
-            0 => {
-                let mut y: i32 = 0;
-                while y < (*t_dim).h as i32 {
-                    (*(&raw mut *(*(*(*txa.offset(0)).as_mut_ptr().offset(0))
-                        .as_mut_ptr()
-                        .offset(y as isize))
-                    .as_mut_ptr()
-                    .offset(0) as *mut u8 as *mut alias8))
-                        .u8_0 = (lw * 0x1) as u8;
-                    (*(&raw mut *(*(*(*txa.offset(1)).as_mut_ptr().offset(0))
-                        .as_mut_ptr()
-                        .offset(y as isize))
-                    .as_mut_ptr()
-                    .offset(0) as *mut u8 as *mut alias8))
-                        .u8_0 = (lh * 0x1) as u8;
-                    (*txa.offset(0 as isize))[1][y as usize][0] = (*t_dim).w;
-                    y += 1;
-                }
-            }
-            1 => {
-                let mut y_0: i32 = 0;
-                while y_0 < (*t_dim).h as i32 {
-                    (*(&raw mut *(*(*(*txa.offset(0)).as_mut_ptr().offset(0))
-                        .as_mut_ptr()
-                        .offset(y_0 as isize))
-                    .as_mut_ptr()
-                    .offset(0) as *mut u8 as *mut alias16))
-                        .u16_0 = (lw * 0x101) as u16;
-                    (*(&raw mut *(*(*(*txa.offset(1)).as_mut_ptr().offset(0))
-                        .as_mut_ptr()
-                        .offset(y_0 as isize))
-                    .as_mut_ptr()
-                    .offset(0) as *mut u8 as *mut alias16))
-                        .u16_0 = (lh * 0x101) as u16;
-                    (*txa.offset(0 as isize))[1][y_0 as usize][0] = (*t_dim).w;
-                    y_0 += 1;
-                }
-            }
-            2 => {
-                let mut y_1: i32 = 0;
-                while y_1 < (*t_dim).h as i32 {
-                    (*(&raw mut *(*(*(*txa.offset(0)).as_mut_ptr().offset(0))
-                        .as_mut_ptr()
-                        .offset(y_1 as isize))
-                    .as_mut_ptr()
-                    .offset(0) as *mut u8 as *mut alias32))
-                        .u32_0 = (lw as u32).wrapping_mul(0x1010101 as u32) as u32;
-                    (*(&raw mut *(*(*(*txa.offset(1)).as_mut_ptr().offset(0))
-                        .as_mut_ptr()
-                        .offset(y_1 as isize))
-                    .as_mut_ptr()
-                    .offset(0) as *mut u8 as *mut alias32))
-                        .u32_0 = (lh as u32).wrapping_mul(0x1010101 as u32) as u32;
-                    (*txa.offset(0 as isize))[1][y_1 as usize][0] = (*t_dim).w;
-                    y_1 += 1;
-                }
-            }
-            3 => {
-                let mut y_2: i32 = 0;
-                while y_2 < (*t_dim).h as i32 {
-                    (*(&raw mut *(*(*(*txa.offset(0)).as_mut_ptr().offset(0))
-                        .as_mut_ptr()
-                        .offset(y_2 as isize))
-                    .as_mut_ptr()
-                    .offset(0) as *mut u8 as *mut alias64))
-                        .u64_0 = (lw as u64).wrapping_mul(0x101010101010101 as u64) as u64;
-                    (*(&raw mut *(*(*(*txa.offset(1)).as_mut_ptr().offset(0))
-                        .as_mut_ptr()
-                        .offset(y_2 as isize))
-                    .as_mut_ptr()
-                    .offset(0) as *mut u8 as *mut alias64))
-                        .u64_0 = (lh as u64).wrapping_mul(0x101010101010101 as u64) as u64;
-                    (*txa.offset(0 as isize))[1][y_2 as usize][0] = (*t_dim).w;
-                    y_2 += 1;
-                }
-            }
-            4 => {
-                let mut y_3: i32 = 0;
-                while y_3 < (*t_dim).h as i32 {
-                    memset(
-                        &raw mut *(*(*(*txa.offset(0)).as_mut_ptr().offset(0))
-                            .as_mut_ptr()
-                            .offset(y_3 as isize))
-                        .as_mut_ptr()
-                        .offset(0) as *mut u8 as *mut core::ffi::c_void,
-                        lw,
-                        16 as usize,
-                    );
-                    memset(
-                        &raw mut *(*(*(*txa.offset(1)).as_mut_ptr().offset(0))
-                            .as_mut_ptr()
-                            .offset(y_3 as isize))
-                        .as_mut_ptr()
-                        .offset(0) as *mut u8 as *mut core::ffi::c_void,
-                        lh,
-                        16 as usize,
-                    );
-                    (*txa.offset(0 as isize))[1][y_3 as usize][0] = (*t_dim).w;
-                    y_3 += 1;
-                }
-            }
-            _ => {
-                if (0 == 0) as i32 as core::ffi::c_long != 0 {
-                    crate::platform::assertion(
-                        (::core::mem::transmute::<[u8; 10], [core::ffi::c_char; 10]>(
-                            *b"decomp_tx\0",
-                        ))
-                        .as_ptr(),
-                        b"lf_mask.c\0" as *const u8 as *const core::ffi::c_char,
-                        73,
-                        b"0\0" as *const u8 as *const core::ffi::c_char,
-                    );
-                } else {
-                };
-            }
+        let lw = t_dim.lw.min(2);
+        let lh = t_dim.lh.min(2);
+        let log2_w = t_dim.lw as usize;
+        assert!(log2_w <= 4, "unexpected transform log2 width {log2_w}");
+        let th = t_dim.h as usize;
+
+        for y in 0..th {
+            memset_pow2(&mut txa[0][0][ty + y][tx..], log2_w, lw);
+            memset_pow2(&mut txa[1][0][ty + y][tx..], log2_w, lh);
+            txa[0][1][ty + y][tx] = t_dim.w;
         }
-        memset_pow2(
-            &mut (*txa.offset(1 as isize))[1][0],
-            (*t_dim).lw as usize,
-            (*t_dim).h,
-        );
-    };
+        memset_pow2(&mut txa[1][1][ty][tx..], log2_w, t_dim.h);
+    }
 }
+
 #[inline]
-unsafe extern "C" fn mask_edges_inter(
-    masks: *mut [[[u16; 2]; 3]; 32],
-    by4: i32,
-    bx4: i32,
-    w4: i32,
-    h4: i32,
-    skip: i32,
+fn mask_edges_inter(
+    out: &mut impl LfMaskOutput,
+    by4: usize,
+    bx4: usize,
+    w4: usize,
+    h4: usize,
+    skip: bool,
     max_tx: RectTxfmSize,
-    tx_masks: *const u16,
-    a: *mut u8,
-    l: *mut u8,
+    tx_masks: [u16; 2],
+    a: &mut [u8],
+    l: &mut [u8],
 ) {
-    let t_dim: *const TxfmInfo =
-        &*dav1d_txfm_dimensions.as_ptr().offset(max_tx as isize) as *const TxfmInfo;
-    let mut y: i32 = 0;
-    let mut x: i32 = 0;
-    let mut txa: crate::platform::Aligned16<[[[[u8; 32]; 32]; 2]; 2]> =
-        crate::platform::Aligned16([[[[0; 32]; 32]; 2]; 2]);
-    let mut y_off: i32 = 0;
-    let mut y_0: i32 = 0;
-    while y_0 < h4 {
-        let mut x_off: i32 = 0;
-        let mut x_0: i32 = 0;
-        while x_0 < w4 {
-            decomp_tx(
-                &raw mut *(*(*(*txa.0.as_mut_ptr().offset(0)).as_mut_ptr().offset(0))
-                    .as_mut_ptr()
-                    .offset(y_0 as isize))
-                .as_mut_ptr()
-                .offset(x_0 as isize) as *mut u8 as *mut [[[u8; 32]; 32]; 2],
-                max_tx,
-                0,
-                y_off,
-                x_off,
-                tx_masks,
-            );
-            x_0 += (*t_dim).w as i32;
+    let t_dim = &dav1d_txfm_dimensions[max_tx as usize];
+    let mut txa = [[[[0u8; 32]; 32]; 2]; 2];
+
+    let mut y_off = 0usize;
+    let mut y0 = 0usize;
+    while y0 < h4 {
+        let mut x_off = 0usize;
+        let mut x0 = 0usize;
+        while x0 < w4 {
+            decomp_tx(&mut txa, y0, x0, max_tx, 0, y_off, x_off, tx_masks);
+            x0 += t_dim.w as usize;
             x_off += 1;
         }
-        y_0 += (*t_dim).h as i32;
+        y0 += t_dim.h as usize;
         y_off += 1;
     }
-    let mut mask: u32 = (1 as u32) << by4;
-    y = 0;
-    while y < h4 {
-        let sidx: i32 = (mask >= 0x10000 as u32) as i32;
-        let smask: u32 = mask >> (sidx << 4);
-        let fresh12 = &raw mut (*masks.offset(0 as isize))[bx4 as usize][imin(
-            txa.0[0][0][y as usize][0] as i32,
-            *l.offset(y as isize) as i32,
-        ) as usize][sidx as usize];
-        *fresh12 = (*fresh12 as u32 | smask) as u16;
-        y += 1;
+
+    // Left block edge
+    let mut mask = 1u32 << by4;
+    for y in 0..h4 {
+        let sidx = usize::from(mask >= 0x10000);
+        let smask = (mask >> (sidx << 4)) as u16;
+        let lvl = usize::from(txa[0][0][y][0].min(l[y]));
+        out.or_y(0, bx4, lvl, sidx, smask);
         mask <<= 1;
     }
-    x = 0;
-    mask = (1 as u32) << bx4;
-    while x < w4 {
-        let sidx_0: i32 = (mask >= 0x10000 as u32) as i32;
-        let smask_0: u32 = mask >> (sidx_0 << 4);
-        let fresh13 = &raw mut (*masks.offset(1 as isize))[by4 as usize][imin(
-            txa.0[1][0][0][x as usize] as i32,
-            *a.offset(x as isize) as i32,
-        ) as usize][sidx_0 as usize];
-        *fresh13 = (*fresh13 as u32 | smask_0) as u16;
-        x += 1;
+
+    // Top block edge
+    let mut mask = 1u32 << bx4;
+    for x in 0..w4 {
+        let sidx = usize::from(mask >= 0x10000);
+        let smask = (mask >> (sidx << 4)) as u16;
+        let lvl = usize::from(txa[1][0][0][x].min(a[x]));
+        out.or_y(1, by4, lvl, sidx, smask);
         mask <<= 1;
     }
-    if skip == 0 {
-        y = 0;
-        mask = (1 as u32) << by4;
-        while y < h4 {
-            let sidx_1: i32 = (mask >= 0x10000 as u32) as i32;
-            let smask_1: u32 = mask >> (sidx_1 << 4);
-            let mut ltx: i32 = txa.0[0][0][y as usize][0] as i32;
-            let mut step: i32 = txa.0[0][1][y as usize][0] as i32;
-            x = step;
+
+    if !skip {
+        // Inner vertical edges
+        let mut mask = 1u32 << by4;
+        for y in 0..h4 {
+            let sidx = usize::from(mask >= 0x10000);
+            let smask = (mask >> (sidx << 4)) as u16;
+            let mut ltx = txa[0][0][y][0];
+            let mut x = txa[0][1][y][0] as usize;
             while x < w4 {
-                let rtx: i32 = txa.0[0][0][y as usize][x as usize] as i32;
-                let fresh14 = &raw mut (*masks.offset(0 as isize))[(bx4 + x) as usize]
-                    [imin(rtx, ltx) as usize][sidx_1 as usize];
-                *fresh14 = (*fresh14 as u32 | smask_1) as u16;
+                let rtx = txa[0][0][y][x];
+                out.or_y(0, bx4 + x, usize::from(rtx.min(ltx)), sidx, smask);
                 ltx = rtx;
-                step = txa.0[0][1][y as usize][x as usize] as i32;
-                x += step;
+                x += txa[0][1][y][x] as usize;
             }
-            y += 1;
             mask <<= 1;
         }
-        x = 0;
-        mask = (1 as u32) << bx4;
-        while x < w4 {
-            let sidx_2: i32 = (mask >= 0x10000 as u32) as i32;
-            let smask_2: u32 = mask >> (sidx_2 << 4);
-            let mut ttx: i32 = txa.0[1][0][0][x as usize] as i32;
-            let mut step_0: i32 = txa.0[1][1][0][x as usize] as i32;
-            y = step_0;
+
+        // Inner horizontal edges
+        let mut mask = 1u32 << bx4;
+        for x in 0..w4 {
+            let sidx = usize::from(mask >= 0x10000);
+            let smask = (mask >> (sidx << 4)) as u16;
+            let mut ttx = txa[1][0][0][x];
+            let mut y = txa[1][1][0][x] as usize;
             while y < h4 {
-                let btx: i32 = txa.0[1][0][y as usize][x as usize] as i32;
-                let fresh15 = &raw mut (*masks.offset(1 as isize))[(by4 + y) as usize]
-                    [imin(ttx, btx) as usize][sidx_2 as usize];
-                *fresh15 = (*fresh15 as u32 | smask_2) as u16;
+                let btx = txa[1][0][y][x];
+                out.or_y(1, by4 + y, usize::from(ttx.min(btx)), sidx, smask);
                 ttx = btx;
-                step_0 = txa.0[1][1][y as usize][x as usize] as i32;
-                y += step_0;
+                y += txa[1][1][y][x] as usize;
             }
-            x += 1;
             mask <<= 1;
         }
     }
-    y = 0;
-    while y < h4 {
-        *l.offset(y as isize) = txa.0[0][0][y as usize][(w4 - 1) as usize];
-        y += 1;
+
+    for y in 0..h4 {
+        l[y] = txa[0][0][y][w4 - 1];
     }
-    memcpy(
-        a as *mut core::ffi::c_void,
-        (txa.0[1][0][(h4 - 1) as usize]).as_mut_ptr() as *const core::ffi::c_void,
-        w4 as usize,
-    );
+    a[..w4].copy_from_slice(&txa[1][0][h4 - 1][..w4]);
 }
+
 #[inline]
-unsafe extern "C" fn mask_edges_intra(
-    masks: *mut [[[u16; 2]; 3]; 32],
-    by4: i32,
-    bx4: i32,
-    w4: i32,
-    h4: i32,
+fn mask_edges_intra(
+    out: &mut impl LfMaskOutput,
+    by4: usize,
+    bx4: usize,
+    w4: usize,
+    h4: usize,
     tx: RectTxfmSize,
-    a: *mut u8,
-    l: *mut u8,
+    a: &mut [u8],
+    l: &mut [u8],
 ) {
-    let t_dim: *const TxfmInfo =
-        &*dav1d_txfm_dimensions.as_ptr().offset(tx as isize) as *const TxfmInfo;
-    let twl4: i32 = (*t_dim).lw as i32;
-    let thl4: i32 = (*t_dim).lh as i32;
-    let twl4c: i32 = imin(2, twl4) as i32;
-    let thl4c: i32 = imin(2, thl4) as i32;
-    let mut y: i32 = 0;
-    let mut x: i32 = 0;
-    let mut mask: u32 = (1 as u32) << by4;
-    y = 0;
-    while y < h4 {
-        let sidx: i32 = (mask >= 0x10000 as u32) as i32;
-        let smask: u32 = mask >> (sidx << 4);
-        let fresh6 = &raw mut (*masks.offset(0 as isize))[bx4 as usize]
-            [imin(twl4c, *l.offset(y as isize) as i32) as usize][sidx as usize];
-        *fresh6 = (*fresh6 as u32 | smask) as u16;
-        y += 1;
+    let t_dim = &dav1d_txfm_dimensions[tx as usize];
+    let twl4c = t_dim.lw.min(2);
+    let thl4c = t_dim.lh.min(2);
+
+    // Left block edge
+    let mut mask = 1u32 << by4;
+    for y in 0..h4 {
+        let sidx = usize::from(mask >= 0x10000);
+        let smask = (mask >> (sidx << 4)) as u16;
+        let lvl = usize::from(twl4c.min(l[y]));
+        out.or_y(0, bx4, lvl, sidx, smask);
         mask <<= 1;
     }
-    x = 0;
-    mask = (1 as u32) << bx4;
-    while x < w4 {
-        let sidx_0: i32 = (mask >= 0x10000 as u32) as i32;
-        let smask_0: u32 = mask >> (sidx_0 << 4);
-        let fresh7 = &raw mut (*masks.offset(1 as isize))[by4 as usize]
-            [imin(thl4c, *a.offset(x as isize) as i32) as usize][sidx_0 as usize];
-        *fresh7 = (*fresh7 as u32 | smask_0) as u16;
-        x += 1;
+
+    // Top block edge
+    let mut mask = 1u32 << bx4;
+    for x in 0..w4 {
+        let sidx = usize::from(mask >= 0x10000);
+        let smask = (mask >> (sidx << 4)) as u16;
+        let lvl = usize::from(thl4c.min(a[x]));
+        out.or_y(1, by4, lvl, sidx, smask);
         mask <<= 1;
     }
-    let hstep: i32 = (*t_dim).w as i32;
-    let mut t: u32 = (1 as u32) << by4;
-    let mut inner: u32 = ((t as u64) << h4).wrapping_sub(t as u64) as u32;
-    let mut inner1: u32 = inner & 0xffff as u32;
-    let mut inner2: u32 = inner >> 16;
-    x = hstep;
+
+    // Inner vertical edges
+    let hstep = t_dim.w as usize;
+    let t = 1u64 << by4;
+    let inner = ((t << h4) - t) as u32;
+    let inner1 = (inner & 0xffff) as u16;
+    let inner2 = (inner >> 16) as u16;
+    let mut x = hstep;
     while x < w4 {
         if inner1 != 0 {
-            let fresh8 =
-                &raw mut (*masks.offset(0 as isize))[(bx4 + x) as usize][twl4c as usize][0];
-            *fresh8 = (*fresh8 as u32 | inner1) as u16;
+            out.or_y(0, bx4 + x, usize::from(twl4c), 0, inner1);
         }
         if inner2 != 0 {
-            let fresh9 =
-                &raw mut (*masks.offset(0 as isize))[(bx4 + x) as usize][twl4c as usize][1];
-            *fresh9 = (*fresh9 as u32 | inner2) as u16;
+            out.or_y(0, bx4 + x, usize::from(twl4c), 1, inner2);
         }
         x += hstep;
     }
-    let vstep: i32 = (*t_dim).h as i32;
-    t = (1 as u32) << bx4;
-    inner = ((t as u64) << w4).wrapping_sub(t as u64) as u32;
-    inner1 = inner & 0xffff as u32;
-    inner2 = inner >> 16;
-    y = vstep;
+
+    // Inner horizontal edges
+    let vstep = t_dim.h as usize;
+    let t = 1u64 << bx4;
+    let inner = ((t << w4) - t) as u32;
+    let inner1 = (inner & 0xffff) as u16;
+    let inner2 = (inner >> 16) as u16;
+    let mut y = vstep;
     while y < h4 {
         if inner1 != 0 {
-            let fresh10 =
-                &raw mut (*masks.offset(1 as isize))[(by4 + y) as usize][thl4c as usize][0];
-            *fresh10 = (*fresh10 as u32 | inner1) as u16;
+            out.or_y(1, by4 + y, usize::from(thl4c), 0, inner1);
         }
         if inner2 != 0 {
-            let fresh11 =
-                &raw mut (*masks.offset(1 as isize))[(by4 + y) as usize][thl4c as usize][1];
-            *fresh11 = (*fresh11 as u32 | inner2) as u16;
+            out.or_y(1, by4 + y, usize::from(thl4c), 1, inner2);
         }
         y += vstep;
     }
-    dav1d_memset_likely_pow2(a as *mut core::ffi::c_void, thl4c, w4);
-    dav1d_memset_likely_pow2(l as *mut core::ffi::c_void, twl4c, h4);
+
+    memset_likely_pow2(a, w4, thl4c);
+    memset_likely_pow2(l, h4, twl4c);
 }
-unsafe extern "C" fn mask_edges_chroma(
-    masks: *mut [[[u16; 2]; 2]; 32],
-    cby4: i32,
-    cbx4: i32,
-    cw4: i32,
-    ch4: i32,
-    skip_inter: i32,
+
+fn mask_edges_chroma(
+    out: &mut impl LfMaskOutput,
+    cby4: usize,
+    cbx4: usize,
+    cw4: usize,
+    ch4: usize,
+    skip_inter: bool,
     tx: RectTxfmSize,
-    a: *mut u8,
-    l: *mut u8,
-    ss_hor: i32,
-    ss_ver: i32,
+    a: &mut [u8],
+    l: &mut [u8],
+    ss_hor: usize,
+    ss_ver: usize,
 ) {
-    let t_dim: *const TxfmInfo =
-        &*dav1d_txfm_dimensions.as_ptr().offset(tx as isize) as *const TxfmInfo;
-    let twl4: i32 = (*t_dim).lw as i32;
-    let thl4: i32 = (*t_dim).lh as i32;
-    let twl4c: i32 = (twl4 != 0) as i32;
-    let thl4c: i32 = (thl4 != 0) as i32;
-    let mut y: i32 = 0;
-    let mut x: i32 = 0;
-    let vbits: i32 = 4 - ss_ver;
-    let hbits: i32 = 4 - ss_hor;
-    let vmask: i32 = 16 >> ss_ver;
-    let hmask: i32 = 16 >> ss_hor;
-    let vmax: u32 = (1 << vmask) as u32;
-    let hmax: u32 = (1 << hmask) as u32;
-    let mut mask: u32 = (1 as u32) << cby4;
-    y = 0;
-    while y < ch4 {
-        let sidx: i32 = (mask >= vmax) as i32;
-        let smask: u32 = mask >> (sidx << vbits);
-        let fresh0 = &raw mut (*masks.offset(0 as isize))[cbx4 as usize]
-            [imin(twl4c, *l.offset(y as isize) as i32) as usize][sidx as usize];
-        *fresh0 = (*fresh0 as u32 | smask) as u16;
-        y += 1;
+    let t_dim = &dav1d_txfm_dimensions[tx as usize];
+    let twl4c = u8::from(t_dim.lw != 0);
+    let thl4c = u8::from(t_dim.lh != 0);
+
+    let vbits = 4 - ss_ver;
+    let hbits = 4 - ss_hor;
+    let vmask = 16usize >> ss_ver;
+    let hmask = 16usize >> ss_hor;
+    let vmax = 1u32 << vmask;
+    let hmax = 1u32 << hmask;
+
+    // Left block edge
+    let mut mask = 1u32 << cby4;
+    for y in 0..ch4 {
+        let sidx = usize::from(mask >= vmax);
+        let smask = (mask >> (sidx << vbits)) as u16;
+        let lvl = usize::from(twl4c.min(l[y]));
+        out.or_uv(0, cbx4, lvl, sidx, smask);
         mask <<= 1;
     }
-    x = 0;
-    mask = (1 as u32) << cbx4;
-    while x < cw4 {
-        let sidx_0: i32 = (mask >= hmax) as i32;
-        let smask_0: u32 = mask >> (sidx_0 << hbits);
-        let fresh1 = &raw mut (*masks.offset(1 as isize))[cby4 as usize]
-            [imin(thl4c, *a.offset(x as isize) as i32) as usize][sidx_0 as usize];
-        *fresh1 = (*fresh1 as u32 | smask_0) as u16;
-        x += 1;
+
+    // Top block edge
+    let mut mask = 1u32 << cbx4;
+    for x in 0..cw4 {
+        let sidx = usize::from(mask >= hmax);
+        let smask = (mask >> (sidx << hbits)) as u16;
+        let lvl = usize::from(thl4c.min(a[x]));
+        out.or_uv(1, cby4, lvl, sidx, smask);
         mask <<= 1;
     }
-    if skip_inter == 0 {
-        let hstep: i32 = (*t_dim).w as i32;
-        let mut t: u32 = (1 as u32) << cby4;
-        let mut inner: u32 = ((t as u64) << ch4).wrapping_sub(t as u64) as u32;
-        let mut inner1: u32 = inner & ((1 << vmask) - 1) as u32;
-        let mut inner2: u32 = inner >> vmask;
-        x = hstep;
+
+    if !skip_inter {
+        // Inner vertical edges
+        let hstep = t_dim.w as usize;
+        let t = 1u64 << cby4;
+        let inner = ((t << ch4) - t) as u32;
+        let inner1 = (inner & ((1u32 << vmask) - 1)) as u16;
+        let inner2 = (inner >> vmask) as u16;
+        let mut x = hstep;
         while x < cw4 {
             if inner1 != 0 {
-                let fresh2 =
-                    &raw mut (*masks.offset(0 as isize))[(cbx4 + x) as usize][twl4c as usize][0];
-                *fresh2 = (*fresh2 as u32 | inner1) as u16;
+                out.or_uv(0, cbx4 + x, usize::from(twl4c), 0, inner1);
             }
             if inner2 != 0 {
-                let fresh3 =
-                    &raw mut (*masks.offset(0 as isize))[(cbx4 + x) as usize][twl4c as usize][1];
-                *fresh3 = (*fresh3 as u32 | inner2) as u16;
+                out.or_uv(0, cbx4 + x, usize::from(twl4c), 1, inner2);
             }
             x += hstep;
         }
-        let vstep: i32 = (*t_dim).h as i32;
-        t = (1 as u32) << cbx4;
-        inner = ((t as u64) << cw4).wrapping_sub(t as u64) as u32;
-        inner1 = inner & ((1 << hmask) - 1) as u32;
-        inner2 = inner >> hmask;
-        y = vstep;
+
+        // Inner horizontal edges
+        let vstep = t_dim.h as usize;
+        let t = 1u64 << cbx4;
+        let inner = ((t << cw4) - t) as u32;
+        let inner1 = (inner & ((1u32 << hmask) - 1)) as u16;
+        let inner2 = (inner >> hmask) as u16;
+        let mut y = vstep;
         while y < ch4 {
             if inner1 != 0 {
-                let fresh4 =
-                    &raw mut (*masks.offset(1 as isize))[(cby4 + y) as usize][thl4c as usize][0];
-                *fresh4 = (*fresh4 as u32 | inner1) as u16;
+                out.or_uv(1, cby4 + y, usize::from(thl4c), 0, inner1);
             }
             if inner2 != 0 {
-                let fresh5 =
-                    &raw mut (*masks.offset(1 as isize))[(cby4 + y) as usize][thl4c as usize][1];
-                *fresh5 = (*fresh5 as u32 | inner2) as u16;
+                out.or_uv(1, cby4 + y, usize::from(thl4c), 1, inner2);
             }
             y += vstep;
         }
     }
-    dav1d_memset_likely_pow2(a as *mut core::ffi::c_void, thl4c, cw4);
-    dav1d_memset_likely_pow2(l as *mut core::ffi::c_void, twl4c, ch4);
+
+    memset_likely_pow2(a, cw4, thl4c);
+    memset_likely_pow2(l, ch4, twl4c);
 }
-pub unsafe extern "C" fn dav1d_create_lf_mask_intra(
-    lflvl: *mut Av1Filter,
-    level_cache: *mut [u8; 4],
-    b4_stride: isize,
-    filter_level: *const [[u8; 2]; 8],
+
+pub(crate) fn dav1d_create_lf_mask_intra(
+    out: &mut impl LfMaskOutput,
+    filter_level: [u8; 4],
     bx: i32,
     by: i32,
     iw: i32,
@@ -570,397 +382,690 @@ pub unsafe extern "C" fn dav1d_create_lf_mask_intra(
     ytx: RectTxfmSize,
     uvtx: RectTxfmSize,
     layout: Dav1dPixelLayout,
-    ay: *mut u8,
-    ly: *mut u8,
-    auv: *mut u8,
-    luv: *mut u8,
+    ay: &mut [u8],
+    ly: &mut [u8],
+    chroma_edges: Option<(&mut [u8], &mut [u8])>,
 ) {
-    let b_dim: *const u8 = (dav1d_block_dimensions[bs as usize]).as_ptr();
-    let bw4: i32 = imin(iw - bx, *b_dim.offset(0) as i32) as i32;
-    let bh4: i32 = imin(ih - by, *b_dim.offset(1) as i32) as i32;
-    let bx4: i32 = bx & 31;
-    let by4: i32 = by & 31;
-    if !(bw4 >= 0 && bh4 >= 0) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"dav1d_create_lf_mask_intra\0",
-            ))
-            .as_ptr(),
-            b"lf_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            277,
-            b"bw4 >= 0 && bh4 >= 0\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
+    let b_dim = &dav1d_block_dimensions[bs as usize];
+    let bw4 = (iw - bx).min(i32::from(b_dim[0]));
+    let bh4 = (ih - by).min(i32::from(b_dim[1]));
+    let bx4 = (bx & 31) as usize;
+    let by4 = (by & 31) as usize;
+
+    assert!(bw4 >= 0 && bh4 >= 0);
     if bw4 != 0 && bh4 != 0 {
-        let mut level_cache_ptr: *mut [u8; 4] = level_cache
-            .offset((by as isize * b4_stride) as isize)
-            .offset(bx as isize);
-        let mut y: i32 = 0;
-        while y < bh4 {
-            let mut x: i32 = 0;
-            while x < bw4 {
-                (*level_cache_ptr.offset(x as isize))[0] = (*filter_level.offset(0 as isize))[0][0];
-                (*level_cache_ptr.offset(x as isize))[1] = (*filter_level.offset(1 as isize))[0][0];
-                x += 1;
+        let bw4 = bw4 as usize;
+        let bh4 = bh4 as usize;
+        let bx_u = bx as usize;
+        let by_u = by as usize;
+        for y in 0..bh4 {
+            for x in 0..bw4 {
+                out.write_level_y(bx_u + x, by_u + y, filter_level[0], filter_level[1]);
             }
-            level_cache_ptr = level_cache_ptr.offset(b4_stride as isize);
-            y += 1;
         }
-        mask_edges_intra(
-            ((*lflvl).filter_y).as_mut_ptr() as *mut [[[u16; 2]; 3]; 32],
-            by4,
-            bx4,
-            bw4,
-            bh4,
-            ytx,
-            ay,
-            ly,
-        );
+        mask_edges_intra(out, by4, bx4, bw4, bh4, ytx, ay, ly);
     }
-    if auv.is_null() {
+
+    let Some((auv, luv)) = chroma_edges else {
         return;
-    }
-    let ss_ver: i32 = (layout as u32 == DAV1D_PIXEL_LAYOUT_I420 as i32 as u32) as i32;
-    let ss_hor: i32 = (layout as u32 != DAV1D_PIXEL_LAYOUT_I444 as i32 as u32) as i32;
-    let cbw4: i32 = imin(
-        (iw + ss_hor >> ss_hor) - (bx >> ss_hor),
-        *b_dim.offset(0) as i32 + ss_hor >> ss_hor,
-    ) as i32;
-    let cbh4: i32 = imin(
-        (ih + ss_ver >> ss_ver) - (by >> ss_ver),
-        *b_dim.offset(1) as i32 + ss_ver >> ss_ver,
-    ) as i32;
-    if !(cbw4 >= 0 && cbh4 >= 0) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"dav1d_create_lf_mask_intra\0",
-            ))
-            .as_ptr(),
-            b"lf_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            300,
-            b"cbw4 >= 0 && cbh4 >= 0\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
     };
+
+    let ss_ver = i32::from(layout == DAV1D_PIXEL_LAYOUT_I420);
+    let ss_hor = i32::from(layout != DAV1D_PIXEL_LAYOUT_I444);
+    let cbw4 =
+        (((iw + ss_hor) >> ss_hor) - (bx >> ss_hor)).min((i32::from(b_dim[0]) + ss_hor) >> ss_hor);
+    let cbh4 =
+        (((ih + ss_ver) >> ss_ver) - (by >> ss_ver)).min((i32::from(b_dim[1]) + ss_ver) >> ss_ver);
+
+    assert!(cbw4 >= 0 && cbh4 >= 0);
     if cbw4 == 0 || cbh4 == 0 {
         return;
     }
-    let cbx4: i32 = bx4 >> ss_hor;
-    let cby4: i32 = by4 >> ss_ver;
-    let mut level_cache_ptr_0: *mut [u8; 4] = level_cache
-        .offset(((by >> ss_ver) as isize * b4_stride) as isize)
-        .offset((bx >> ss_hor) as isize);
-    let mut y_0: i32 = 0;
-    while y_0 < cbh4 {
-        let mut x_0: i32 = 0;
-        while x_0 < cbw4 {
-            (*level_cache_ptr_0.offset(x_0 as isize))[2] = (*filter_level.offset(2 as isize))[0][0];
-            (*level_cache_ptr_0.offset(x_0 as isize))[3] = (*filter_level.offset(3 as isize))[0][0];
-            x_0 += 1;
+
+    let cbw4 = cbw4 as usize;
+    let cbh4 = cbh4 as usize;
+    let ss_hor_u = ss_hor as usize;
+    let ss_ver_u = ss_ver as usize;
+    let cbx4 = bx4 >> ss_hor_u;
+    let cby4 = by4 >> ss_ver_u;
+    let cbx_u = (bx >> ss_hor) as usize;
+    let cby_u = (by >> ss_ver) as usize;
+
+    for y in 0..cbh4 {
+        for x in 0..cbw4 {
+            out.write_level_uv(cbx_u + x, cby_u + y, filter_level[2], filter_level[3]);
         }
-        level_cache_ptr_0 = level_cache_ptr_0.offset(b4_stride as isize);
-        y_0 += 1;
     }
     mask_edges_chroma(
-        ((*lflvl).filter_uv).as_mut_ptr() as *mut [[[u16; 2]; 2]; 32],
-        cby4,
-        cbx4,
-        cbw4,
-        cbh4,
-        0,
-        uvtx,
-        auv,
-        luv,
-        ss_hor,
-        ss_ver,
+        out, cby4, cbx4, cbw4, cbh4, false, uvtx, auv, luv, ss_hor_u, ss_ver_u,
     );
 }
-pub unsafe extern "C" fn dav1d_create_lf_mask_inter(
-    lflvl: *mut Av1Filter,
-    level_cache: *mut [u8; 4],
-    b4_stride: isize,
-    filter_level: *const [[u8; 2]; 8],
+
+pub(crate) fn dav1d_create_lf_mask_inter(
+    out: &mut impl LfMaskOutput,
+    filter_level: [u8; 4],
     bx: i32,
     by: i32,
     iw: i32,
     ih: i32,
-    skip: i32,
+    skip: bool,
     bs: BlockSize,
     max_ytx: RectTxfmSize,
-    tx_masks: *const u16,
+    tx_masks: [u16; 2],
     uvtx: RectTxfmSize,
     layout: Dav1dPixelLayout,
-    ay: *mut u8,
-    ly: *mut u8,
-    auv: *mut u8,
-    luv: *mut u8,
+    ay: &mut [u8],
+    ly: &mut [u8],
+    chroma_edges: Option<(&mut [u8], &mut [u8])>,
 ) {
-    let b_dim: *const u8 = (dav1d_block_dimensions[bs as usize]).as_ptr();
-    let bw4: i32 = imin(iw - bx, *b_dim.offset(0) as i32) as i32;
-    let bh4: i32 = imin(ih - by, *b_dim.offset(1) as i32) as i32;
-    let bx4: i32 = bx & 31;
-    let by4: i32 = by & 31;
-    if !(bw4 >= 0 && bh4 >= 0) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"dav1d_create_lf_mask_inter\0",
-            ))
-            .as_ptr(),
-            b"lf_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            340,
-            b"bw4 >= 0 && bh4 >= 0\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
+    let b_dim = &dav1d_block_dimensions[bs as usize];
+    let bw4 = (iw - bx).min(i32::from(b_dim[0]));
+    let bh4 = (ih - by).min(i32::from(b_dim[1]));
+    let bx4 = (bx & 31) as usize;
+    let by4 = (by & 31) as usize;
+
+    assert!(bw4 >= 0 && bh4 >= 0);
     if bw4 != 0 && bh4 != 0 {
-        let mut level_cache_ptr: *mut [u8; 4] = level_cache
-            .offset((by as isize * b4_stride) as isize)
-            .offset(bx as isize);
-        let mut y: i32 = 0;
-        while y < bh4 {
-            let mut x: i32 = 0;
-            while x < bw4 {
-                (*level_cache_ptr.offset(x as isize))[0] = (*filter_level.offset(0 as isize))[0][0];
-                (*level_cache_ptr.offset(x as isize))[1] = (*filter_level.offset(1 as isize))[0][0];
-                x += 1;
+        let bw4 = bw4 as usize;
+        let bh4 = bh4 as usize;
+        let bx_u = bx as usize;
+        let by_u = by as usize;
+        for y in 0..bh4 {
+            for x in 0..bw4 {
+                out.write_level_y(bx_u + x, by_u + y, filter_level[0], filter_level[1]);
             }
-            level_cache_ptr = level_cache_ptr.offset(b4_stride as isize);
-            y += 1;
         }
-        mask_edges_inter(
-            ((*lflvl).filter_y).as_mut_ptr() as *mut [[[u16; 2]; 3]; 32],
-            by4,
-            bx4,
-            bw4,
-            bh4,
-            skip,
-            max_ytx,
-            tx_masks,
-            ay,
-            ly,
-        );
+        mask_edges_inter(out, by4, bx4, bw4, bh4, skip, max_ytx, tx_masks, ay, ly);
     }
-    if auv.is_null() {
+
+    let Some((auv, luv)) = chroma_edges else {
         return;
-    }
-    let ss_ver: i32 = (layout as u32 == DAV1D_PIXEL_LAYOUT_I420 as i32 as u32) as i32;
-    let ss_hor: i32 = (layout as u32 != DAV1D_PIXEL_LAYOUT_I444 as i32 as u32) as i32;
-    let cbw4: i32 = imin(
-        (iw + ss_hor >> ss_hor) - (bx >> ss_hor),
-        *b_dim.offset(0) as i32 + ss_hor >> ss_hor,
-    ) as i32;
-    let cbh4: i32 = imin(
-        (ih + ss_ver >> ss_ver) - (by >> ss_ver),
-        *b_dim.offset(1) as i32 + ss_ver >> ss_ver,
-    ) as i32;
-    if !(cbw4 >= 0 && cbh4 >= 0) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"dav1d_create_lf_mask_inter\0",
-            ))
-            .as_ptr(),
-            b"lf_mask.c\0" as *const u8 as *const core::ffi::c_char,
-            364,
-            b"cbw4 >= 0 && cbh4 >= 0\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
     };
+
+    let ss_ver = i32::from(layout == DAV1D_PIXEL_LAYOUT_I420);
+    let ss_hor = i32::from(layout != DAV1D_PIXEL_LAYOUT_I444);
+    let cbw4 =
+        (((iw + ss_hor) >> ss_hor) - (bx >> ss_hor)).min((i32::from(b_dim[0]) + ss_hor) >> ss_hor);
+    let cbh4 =
+        (((ih + ss_ver) >> ss_ver) - (by >> ss_ver)).min((i32::from(b_dim[1]) + ss_ver) >> ss_ver);
+
+    assert!(cbw4 >= 0 && cbh4 >= 0);
     if cbw4 == 0 || cbh4 == 0 {
         return;
     }
-    let cbx4: i32 = bx4 >> ss_hor;
-    let cby4: i32 = by4 >> ss_ver;
-    let mut level_cache_ptr_0: *mut [u8; 4] = level_cache
-        .offset(((by >> ss_ver) as isize * b4_stride) as isize)
-        .offset((bx >> ss_hor) as isize);
-    let mut y_0: i32 = 0;
-    while y_0 < cbh4 {
-        let mut x_0: i32 = 0;
-        while x_0 < cbw4 {
-            (*level_cache_ptr_0.offset(x_0 as isize))[2] = (*filter_level.offset(2 as isize))[0][0];
-            (*level_cache_ptr_0.offset(x_0 as isize))[3] = (*filter_level.offset(3 as isize))[0][0];
-            x_0 += 1;
+
+    let cbw4 = cbw4 as usize;
+    let cbh4 = cbh4 as usize;
+    let ss_hor_u = ss_hor as usize;
+    let ss_ver_u = ss_ver as usize;
+    let cbx4 = bx4 >> ss_hor_u;
+    let cby4 = by4 >> ss_ver_u;
+    let cbx_u = (bx >> ss_hor) as usize;
+    let cby_u = (by >> ss_ver) as usize;
+
+    for y in 0..cbh4 {
+        for x in 0..cbw4 {
+            out.write_level_uv(cbx_u + x, cby_u + y, filter_level[2], filter_level[3]);
         }
-        level_cache_ptr_0 = level_cache_ptr_0.offset(b4_stride as isize);
-        y_0 += 1;
     }
     mask_edges_chroma(
-        ((*lflvl).filter_uv).as_mut_ptr() as *mut [[[u16; 2]; 2]; 32],
-        cby4,
-        cbx4,
-        cbw4,
-        cbh4,
-        skip,
-        uvtx,
-        auv,
-        luv,
-        ss_hor,
-        ss_ver,
+        out, cby4, cbx4, cbw4, cbh4, skip, uvtx, auv, luv, ss_hor_u, ss_ver_u,
     );
 }
-pub unsafe extern "C" fn dav1d_calc_eih(lim_lut: *mut Av1FilterLUT, filter_sharpness: i32) {
-    let sharp: i32 = filter_sharpness;
-    let mut level: i32 = 0;
-    while level < 64 {
-        let mut limit: i32 = level;
+
+pub(crate) fn dav1d_calc_eih(lim_lut: &mut Av1FilterLUT, filter_sharpness: i32) {
+    let sharp = filter_sharpness;
+    for level in 0..64i32 {
+        let mut limit = level;
         if sharp > 0 {
-            limit >>= sharp + 3 >> 2;
-            limit = imin(limit, 9 - sharp);
+            limit >>= (sharp + 3) >> 2;
+            limit = limit.min(9 - sharp);
         }
-        limit = imax(limit, 1);
-        (*lim_lut).i[level as usize] = limit as u8;
-        (*lim_lut).e[level as usize] = (2 * (level + 2) + limit) as u8;
-        level += 1;
+        limit = limit.max(1);
+        lim_lut.i[level as usize] = limit as u8;
+        lim_lut.e[level as usize] = (2 * (level + 2) + limit) as u8;
     }
-    (*lim_lut).sharp[0] = (sharp + 3 >> 2) as u64;
-    (*lim_lut).sharp[1] = (if sharp != 0 { 9 - sharp } else { 0xff }) as u64;
+    lim_lut.sharp[0] = ((sharp + 3) >> 2) as u64;
+    lim_lut.sharp[1] = if sharp != 0 { (9 - sharp) as u64 } else { 0xff };
 }
-unsafe extern "C" fn calc_lf_value(
-    lflvl_values: *mut [u8; 2],
+
+fn calc_lf_value(
+    lflvl_values: &mut [[u8; 2]; 8],
     base_lvl: i32,
     lf_delta: i32,
     seg_delta: i32,
-    mr_delta: *const Dav1dLoopfilterModeRefDeltas,
+    mr_delta: Option<&Dav1dLoopfilterModeRefDeltas>,
 ) {
-    let base: i32 = iclip(iclip(base_lvl + lf_delta, 0, 63) + seg_delta, 0, 63) as i32;
-    if mr_delta.is_null() {
-        memset(
-            lflvl_values as *mut core::ffi::c_void,
-            base,
-            (::core::mem::size_of::<[u8; 2]>() as usize).wrapping_mul(8 as usize),
-        );
-    } else {
-        let sh: i32 = (base >= 32) as i32;
-        let fresh16 = &raw mut (*lflvl_values.offset(0))[1];
-        *fresh16 = iclip(base + (*mr_delta).ref_delta[0] as i32 * (1 << sh), 0, 63) as u8;
-        (*lflvl_values.offset(0))[0] = *fresh16;
-        let mut r: i32 = 1;
-        while r < 8 {
-            let mut m: i32 = 0;
-            while m < 2 {
-                let delta: i32 = (*mr_delta).mode_delta[m as usize] as i32
-                    + (*mr_delta).ref_delta[r as usize] as i32;
-                (*lflvl_values.offset(r as isize))[m as usize] =
-                    iclip(base + delta * (1 << sh), 0, 63) as u8;
-                m += 1;
-            }
-            r += 1;
-        }
+    let base = ((base_lvl + lf_delta).clamp(0, 63) + seg_delta).clamp(0, 63);
+    let Some(mr_delta) = mr_delta else {
+        lflvl_values.fill([base as u8; 2]);
+        return;
     };
+
+    let sh = i32::from(base >= 32);
+    let ref0 = (base + i32::from(mr_delta.ref_delta[0]) * (1 << sh)).clamp(0, 63) as u8;
+    lflvl_values[0] = [ref0, ref0];
+    for r in 1..8 {
+        for m in 0..2 {
+            let delta = i32::from(mr_delta.mode_delta[m]) + i32::from(mr_delta.ref_delta[r]);
+            lflvl_values[r][m] = (base + delta * (1 << sh)).clamp(0, 63) as u8;
+        }
+    }
 }
+
 #[inline]
-unsafe extern "C" fn calc_lf_value_chroma(
-    lflvl_values: *mut [u8; 2],
+fn calc_lf_value_chroma(
+    lflvl_values: &mut [[u8; 2]; 8],
     base_lvl: i32,
     lf_delta: i32,
     seg_delta: i32,
-    mr_delta: *const Dav1dLoopfilterModeRefDeltas,
+    mr_delta: Option<&Dav1dLoopfilterModeRefDeltas>,
 ) {
     if base_lvl == 0 {
-        memset(
-            lflvl_values as *mut core::ffi::c_void,
-            0,
-            (::core::mem::size_of::<[u8; 2]>() as usize).wrapping_mul(8 as usize),
-        );
+        lflvl_values.fill([0; 2]);
     } else {
         calc_lf_value(lflvl_values, base_lvl, lf_delta, seg_delta, mr_delta);
-    };
+    }
 }
-pub unsafe extern "C" fn dav1d_calc_lf_values(
-    lflvl_values: *mut [[[u8; 2]; 8]; 4],
-    hdr: *const Dav1dFrameHeader,
-    lf_delta: *const i8,
+
+pub(crate) fn dav1d_calc_lf_values(
+    lflvl_values: &mut [[[[u8; 2]; 8]; 4]],
+    hdr: &Dav1dFrameHeader,
+    lf_delta: &[i8; 4],
 ) {
-    let n_seg: i32 = if (*hdr).segmentation.enabled as i32 != 0 {
-        8
-    } else {
-        1
-    };
-    if (*hdr).loopfilter.level_y[0] == 0 && (*hdr).loopfilter.level_y[1] == 0 {
-        memset(
-            lflvl_values as *mut core::ffi::c_void,
-            0,
-            (::core::mem::size_of::<[[[u8; 2]; 8]; 4]>() as usize).wrapping_mul(n_seg as usize),
-        );
+    let n_seg = if hdr.segmentation.enabled != 0 { 8 } else { 1 };
+    if hdr.loopfilter.level_y[0] == 0 && hdr.loopfilter.level_y[1] == 0 {
+        lflvl_values[..n_seg].fill([[[0; 2]; 8]; 4]);
         return;
     }
-    let mr_deltas: *const Dav1dLoopfilterModeRefDeltas =
-        if (*hdr).loopfilter.mode_ref_delta_enabled as i32 != 0 {
-            &(*hdr).loopfilter.mode_ref_deltas
-        } else {
-            0 as *const Dav1dLoopfilterModeRefDeltas
-        };
-    let mut s: i32 = 0;
-    while s < n_seg {
-        let segd: *const Dav1dSegmentationData = if (*hdr).segmentation.enabled as i32 != 0 {
-            &*((*hdr).segmentation.seg_data.d).as_ptr().offset(s as isize)
-                as *const Dav1dSegmentationData
-        } else {
-            0 as *const Dav1dSegmentationData
-        };
+
+    let mr_deltas =
+        (hdr.loopfilter.mode_ref_delta_enabled != 0).then_some(&hdr.loopfilter.mode_ref_deltas);
+    let multi = hdr.delta.lf.multi != 0;
+
+    for (s, seg_values) in lflvl_values[..n_seg].iter_mut().enumerate() {
+        let segd = (hdr.segmentation.enabled != 0).then(|| &hdr.segmentation.seg_data.d[s]);
+
         calc_lf_value(
-            ((*lflvl_values.offset(s as isize))[0]).as_mut_ptr() as *mut [u8; 2],
-            (*hdr).loopfilter.level_y[0] as i32,
-            *lf_delta.offset(0) as i32,
-            if !segd.is_null() {
-                (*segd).delta_lf_y_v as i32
-            } else {
-                0
-            },
+            &mut seg_values[0],
+            i32::from(hdr.loopfilter.level_y[0]),
+            i32::from(lf_delta[0]),
+            segd.map_or(0, |d| i32::from(d.delta_lf_y_v)),
             mr_deltas,
         );
         calc_lf_value(
-            ((*lflvl_values.offset(s as isize))[1]).as_mut_ptr() as *mut [u8; 2],
-            (*hdr).loopfilter.level_y[1] as i32,
-            *lf_delta.offset(
-                (if (*hdr).delta.lf.multi as i32 != 0 {
-                    1
-                } else {
-                    0
-                }) as isize,
-            ) as i32,
-            if !segd.is_null() {
-                (*segd).delta_lf_y_h as i32
-            } else {
-                0
-            },
+            &mut seg_values[1],
+            i32::from(hdr.loopfilter.level_y[1]),
+            i32::from(lf_delta[usize::from(multi)]),
+            segd.map_or(0, |d| i32::from(d.delta_lf_y_h)),
             mr_deltas,
         );
         calc_lf_value_chroma(
-            ((*lflvl_values.offset(s as isize))[2]).as_mut_ptr() as *mut [u8; 2],
-            (*hdr).loopfilter.level_u as i32,
-            *lf_delta.offset(
-                (if (*hdr).delta.lf.multi as i32 != 0 {
-                    2
-                } else {
-                    0
-                }) as isize,
-            ) as i32,
-            if !segd.is_null() {
-                (*segd).delta_lf_u as i32
-            } else {
-                0
-            },
+            &mut seg_values[2],
+            i32::from(hdr.loopfilter.level_u),
+            i32::from(lf_delta[if multi { 2 } else { 0 }]),
+            segd.map_or(0, |d| i32::from(d.delta_lf_u)),
             mr_deltas,
         );
         calc_lf_value_chroma(
-            ((*lflvl_values.offset(s as isize))[3]).as_mut_ptr() as *mut [u8; 2],
-            (*hdr).loopfilter.level_v as i32,
-            *lf_delta.offset(
-                (if (*hdr).delta.lf.multi as i32 != 0 {
-                    3
-                } else {
-                    0
-                }) as isize,
-            ) as i32,
-            if !segd.is_null() {
-                (*segd).delta_lf_v as i32
-            } else {
-                0
-            },
+            &mut seg_values[3],
+            i32::from(hdr.loopfilter.level_v),
+            i32::from(lf_delta[if multi { 3 } else { 0 }]),
+            segd.map_or(0, |d| i32::from(d.delta_lf_v)),
             mr_deltas,
         );
-        s += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{
+        Av1Filter, BS_128x128, BS_16x16, BS_32x16, BS_64x64, BS_8x8, DAV1D_PIXEL_LAYOUT_I400,
+        DAV1D_PIXEL_LAYOUT_I422, RTX_32X16, TX_16X16, TX_32X32, TX_64X64, TX_8X8,
+    };
+
+    struct SafeMaskOutput {
+        filter: Av1Filter,
+        levels: Vec<[u8; 4]>,
+        b4_stride: usize,
+    }
+
+    impl SafeMaskOutput {
+        fn new(b4_stride: usize, rows: usize) -> Self {
+            Self {
+                filter: Av1Filter {
+                    filter_y: [[[[0; 2]; 3]; 32]; 2],
+                    filter_uv: [[[[0; 2]; 2]; 32]; 2],
+                    cdef_idx: [0; 4],
+                    noskip_mask: [[0; 2]; 16],
+                },
+                levels: vec![[0; 4]; b4_stride * rows],
+                b4_stride,
+            }
+        }
+    }
+
+    impl LfMaskOutput for SafeMaskOutput {
+        fn or_y(&mut self, dir: usize, pos: usize, lvl: usize, sidx: usize, mask: u16) {
+            self.filter.filter_y[dir][pos][lvl][sidx] |= mask;
+        }
+
+        fn or_uv(&mut self, dir: usize, pos: usize, lvl: usize, sidx: usize, mask: u16) {
+            self.filter.filter_uv[dir][pos][lvl][sidx] |= mask;
+        }
+
+        fn write_level_y(&mut self, x: usize, y: usize, v_lvl: u8, h_lvl: u8) {
+            let entry = &mut self.levels[y * self.b4_stride + x];
+            entry[0] = v_lvl;
+            entry[1] = h_lvl;
+        }
+
+        fn write_level_uv(&mut self, x: usize, y: usize, u_lvl: u8, v_lvl: u8) {
+            let entry = &mut self.levels[y * self.b4_stride + x];
+            entry[2] = u_lvl;
+            entry[3] = v_lvl;
+        }
+    }
+
+    #[test]
+    fn calc_eih_covers_all_sharpness_and_level_bounds() {
+        for sharp in 0..=7 {
+            let mut lut = Av1FilterLUT {
+                __dav1d_align_e: [],
+                e: [0; 64],
+                __dav1d_align_i: [],
+                i: [0; 64],
+                __dav1d_align_sharp: [],
+                sharp: [0; 2],
+            };
+            dav1d_calc_eih(&mut lut, sharp);
+            assert_eq!(lut.sharp[0], ((sharp + 3) >> 2) as u64);
+            assert_eq!(
+                lut.sharp[1],
+                if sharp != 0 { (9 - sharp) as u64 } else { 0xff }
+            );
+            assert_eq!(lut.i[0], 1);
+            assert_eq!(lut.e[0], 5);
+            for level in 0..64i32 {
+                let mut expected_i = level;
+                if sharp > 0 {
+                    expected_i >>= (sharp + 3) >> 2;
+                    expected_i = expected_i.min(9 - sharp);
+                }
+                expected_i = expected_i.max(1);
+                assert_eq!(lut.i[level as usize], expected_i as u8);
+                assert_eq!(lut.e[level as usize], (2 * (level + 2) + expected_i) as u8);
+            }
+        }
+    }
+
+    #[test]
+    fn calc_lf_values_handles_zero_multi_seg_and_mode_ref_deltas() {
+        let mut hdr = Dav1dFrameHeader {
+            film_grain: crate::types::Dav1dFrameHeaderFilmGrain {
+                data: crate::types::Dav1dFilmGrainData {
+                    seed: 0,
+                    num_y_points: 0,
+                    y_points: [[0; 2]; 14],
+                    chroma_scaling_from_luma: 0,
+                    num_uv_points: [0; 2],
+                    uv_points: [[[0; 2]; 10]; 2],
+                    scaling_shift: 0,
+                    ar_coeff_lag: 0,
+                    ar_coeffs_y: [0; 24],
+                    ar_coeffs_uv: [[0; 28]; 2],
+                    ar_coeff_shift: 0,
+                    grain_scale_shift: 0,
+                    uv_mult: [0; 2],
+                    uv_luma_mult: [0; 2],
+                    uv_offset: [0; 2],
+                    overlap_flag: 0,
+                    clip_to_restricted_range: 0,
+                },
+                present: 0,
+                update: 0,
+            },
+            frame_type: 0,
+            width: [0; 2],
+            height: 0,
+            frame_offset: 0,
+            temporal_id: 0,
+            spatial_id: 0,
+            show_existing_frame: 0,
+            existing_frame_idx: 0,
+            frame_id: 0,
+            frame_presentation_delay: 0,
+            show_frame: 0,
+            showable_frame: 0,
+            error_resilient_mode: 0,
+            disable_cdf_update: 0,
+            allow_screen_content_tools: 0,
+            force_integer_mv: 0,
+            frame_size_override: 0,
+            primary_ref_frame: 0,
+            buffer_removal_time_present: 0,
+            operating_points: [crate::types::Dav1dFrameHeaderOperatingPoint {
+                buffer_removal_time: 0,
+            }; 32],
+            refresh_frame_flags: 0,
+            render_width: 0,
+            render_height: 0,
+            super_res: crate::types::Dav1dFrameHeaderSuperRes {
+                width_scale_denominator: 8,
+                enabled: 0,
+            },
+            have_render_size: 0,
+            allow_intrabc: 0,
+            frame_ref_short_signaling: 0,
+            refidx: [0; 7],
+            hp: 0,
+            subpel_filter_mode: 0,
+            switchable_motion_mode: 0,
+            use_ref_frame_mvs: 0,
+            refresh_context: 0,
+            tiling: crate::types::Dav1dFrameHeaderTiling {
+                uniform: 0,
+                n_bytes: 0,
+                min_log2_cols: 0,
+                max_log2_cols: 0,
+                log2_cols: 0,
+                cols: 0,
+                min_log2_rows: 0,
+                max_log2_rows: 0,
+                log2_rows: 0,
+                rows: 0,
+                col_start_sb: [0; 65],
+                row_start_sb: [0; 65],
+                update: 0,
+            },
+            quant: crate::types::Dav1dFrameHeaderQuant {
+                yac: 0,
+                ydc_delta: 0,
+                udc_delta: 0,
+                uac_delta: 0,
+                vdc_delta: 0,
+                vac_delta: 0,
+                qm: 0,
+                qm_y: 0,
+                qm_u: 0,
+                qm_v: 0,
+            },
+            segmentation: crate::types::Dav1dFrameHeaderSegmentation {
+                enabled: 0,
+                update_map: 0,
+                temporal: 0,
+                update_data: 0,
+                seg_data: crate::types::Dav1dSegmentationDataSet {
+                    d: [crate::types::Dav1dSegmentationData {
+                        delta_q: 0,
+                        delta_lf_y_v: 0,
+                        delta_lf_y_h: 0,
+                        delta_lf_u: 0,
+                        delta_lf_v: 0,
+                        ref_0: 0,
+                        skip: 0,
+                        globalmv: 0,
+                    }; 8],
+                    preskip: 0,
+                    last_active_segid: 0,
+                },
+                lossless: [0; 8],
+                qidx: [0; 8],
+            },
+            delta: crate::types::Dav1dFrameHeaderDelta {
+                q: crate::types::Dav1dFrameHeaderDeltaQ {
+                    present: 0,
+                    res_log2: 0,
+                },
+                lf: crate::types::Dav1dFrameHeaderDeltaLf {
+                    present: 0,
+                    res_log2: 0,
+                    multi: 0,
+                },
+            },
+            all_lossless: 0,
+            loopfilter: crate::types::Dav1dFrameHeaderLoopfilter {
+                level_y: [0, 0],
+                level_u: 0,
+                level_v: 0,
+                mode_ref_delta_enabled: 0,
+                mode_ref_delta_update: 0,
+                mode_ref_deltas: Dav1dLoopfilterModeRefDeltas {
+                    mode_delta: [0; 2],
+                    ref_delta: [0; 8],
+                },
+                sharpness: 0,
+            },
+            cdef: crate::types::Dav1dFrameHeaderCdef {
+                damping: 0,
+                n_bits: 0,
+                y_strength: [0; 8],
+                uv_strength: [0; 8],
+            },
+            restoration: crate::types::Dav1dFrameHeaderRestoration {
+                type_0: [0; 3],
+                unit_size: [0; 2],
+            },
+            txfm_mode: 0,
+            switchable_comp_refs: 0,
+            skip_mode_allowed: 0,
+            skip_mode_enabled: 0,
+            skip_mode_refs: [0; 2],
+            warp_motion: 0,
+            reduced_txtp_set: 0,
+            gmv: [crate::types::Dav1dWarpedMotionParams {
+                type_0: 0,
+                matrix: [0; 6],
+                u: crate::types::Dav1dWarpedMotionParamsUnion { abcd: [0; 4] },
+            }; 7],
+        };
+
+        // Level Y == [0, 0] zeroes the active segment(s).
+        let mut vals = [[[[9u8; 2]; 8]; 4]; 8];
+        dav1d_calc_lf_values(&mut vals, &hdr, &[1, 2, 3, 4]);
+        assert_eq!(vals[0], [[[0; 2]; 8]; 4]);
+        assert_eq!(vals[1][0][0][0], 9);
+
+        // Enable segmentation + mode/ref deltas + multi delta_lf, exercising sh=0 and sh=1
+        // and chroma base_lvl==0 zeroing.
+        hdr.segmentation.enabled = 1;
+        hdr.loopfilter.level_y = [10, 40];
+        hdr.loopfilter.level_u = 0;
+        hdr.loopfilter.level_v = 60;
+        hdr.loopfilter.mode_ref_delta_enabled = 1;
+        hdr.loopfilter.mode_ref_deltas.ref_delta = [2, -3, 1, 0, 0, 0, 0, 4];
+        hdr.loopfilter.mode_ref_deltas.mode_delta = [-1, 3];
+        hdr.delta.lf.multi = 1;
+        hdr.segmentation.seg_data.d[1].delta_lf_y_v = 5;
+        hdr.segmentation.seg_data.d[1].delta_lf_y_h = -2;
+        hdr.segmentation.seg_data.d[1].delta_lf_v = 5;
+
+        dav1d_calc_lf_values(&mut vals, &hdr, &[1, -4, 7, 2]);
+        // Segment 0, Y_V: base = 10 + 1 = 11 (sh = 0).
+        assert_eq!(vals[0][0][0], [13, 13]);
+        assert_eq!(vals[0][0][1], [7, 11]); // 11 + (-3 + -1) = 7, 11 + (-3 + 3) = 11
+                                            // Segment 0, Y_H: base = 40 - 4 = 36 (sh = 1).
+        assert_eq!(vals[0][1][0], [40, 40]); // 36 + 2 * 2
+        assert_eq!(vals[0][1][7], [42, 50]); // 36 + (4 - 1) * 2 = 42, 36 + (4 + 3) * 2 = 50
+                                             // Chroma U base_lvl == 0 stays all zero.
+        assert_eq!(vals[0][2], [[0; 2]; 8]);
+        // Segment 1, V: base = clamp(clamp(60 + 2, 0, 63) + 5, 0, 63) = 63 (sh = 1).
+        assert_eq!(vals[1][3][0], [63, 63]);
+        assert_eq!(vals[1][3][1], [55, 63]); // 63 + (-3 + -1)*2 = 55, 63 + (-3 + 3)*2 = 63
+    }
+
+    #[test]
+    fn create_lf_mask_intra_full_sb128_and_clipped_edge_bounds() {
+        // Full 128x128 block (w4=32, h4=32, by4=0, bx4=0) tests the 1u64 << 32 inner-mask path.
+        let mut out = SafeMaskOutput::new(32, 32);
+        let mut ay = [2u8; 32];
+        let mut ly = [1u8; 32];
+        let mut auv = [1u8; 16];
+        let mut luv = [0u8; 16];
+
+        dav1d_create_lf_mask_intra(
+            &mut out,
+            [12, 14, 16, 18],
+            0,
+            0,
+            32,
+            32,
+            BS_128x128,
+            TX_64X64,
+            TX_32X32,
+            DAV1D_PIXEL_LAYOUT_I420,
+            &mut ay,
+            &mut ly,
+            Some((&mut auv, &mut luv)),
+        );
+
+        // Left edge of Y: min(twl4c=2, l=1) = 1 across all 32 rows -> both halves 0xffff.
+        assert_eq!(out.filter.filter_y[0][0][1], [0xffff, 0xffff]);
+        // Inner vertical edge at x = 16 (TX_64X64 w=16): lvl 2 across all 32 rows.
+        assert_eq!(out.filter.filter_y[0][16][2], [0xffff, 0xffff]);
+        // Top edge of Y: min(thl4c=2, a=2) = 2 across all 32 cols.
+        assert_eq!(out.filter.filter_y[1][0][2], [0xffff, 0xffff]);
+        // Inner horizontal edge at y = 16: lvl 2 across all 32 cols.
+        assert_eq!(out.filter.filter_y[1][16][2], [0xffff, 0xffff]);
+        // Chroma 4:2:0 left edge: min(1, 0) = 0 across 16 rows (8 in each half).
+        assert_eq!(out.filter.filter_uv[0][0][0], [0x00ff, 0x00ff]);
+        // Chroma 4:2:0 inner vertical edge at x = 8 (TX_32X32 w=8): lvl 1 across 16 rows.
+        assert_eq!(out.filter.filter_uv[0][8][1], [0x00ff, 0x00ff]);
+        // Context edge caches updated.
+        assert_eq!(ay, [2u8; 32]);
+        assert_eq!(ly, [2u8; 32]);
+        assert_eq!(auv, [1u8; 16]);
+        assert_eq!(luv, [1u8; 16]);
+        // Level grid populated for both Y and UV.
+        assert_eq!(out.levels[0], [12, 14, 16, 18]);
+        assert_eq!(out.levels[31 * 32 + 31], [12, 14, 0, 0]);
+        assert_eq!(out.levels[15 * 32 + 15], [12, 14, 16, 18]);
+
+        // Clipped 64x64 block at image edge (only 12x8 4x4 units inside frame) + monochrome I400.
+        let mut clipped = SafeMaskOutput::new(32, 32);
+        let mut ay_clip = [0u8; 12];
+        let mut ly_clip = [2u8; 8];
+        dav1d_create_lf_mask_intra(
+            &mut clipped,
+            [20, 22, 0, 0],
+            16,
+            16,
+            28,
+            24,
+            BS_64x64,
+            TX_16X16,
+            TX_16X16,
+            DAV1D_PIXEL_LAYOUT_I400,
+            &mut ay_clip,
+            &mut ly_clip,
+            None,
+        );
+        // bx4=16, by4=16, bw4=12, bh4=8 -> upper half (sidx=1) bits 0..8 for cols, 0..12 for rows.
+        assert_eq!(clipped.filter.filter_y[0][16][2], [0, 0x00ff]);
+        assert_eq!(clipped.filter.filter_y[0][20][2], [0, 0x00ff]);
+        assert_eq!(clipped.filter.filter_y[0][24][2], [0, 0x00ff]);
+        assert_eq!(clipped.filter.filter_y[1][16][0], [0, 0x0fff]);
+        assert_eq!(clipped.filter.filter_y[1][20][2], [0, 0x0fff]);
+        // Only the 12x8 clipped region received levels.
+        assert_eq!(clipped.levels[16 * 32 + 16], [20, 22, 0, 0]);
+        assert_eq!(clipped.levels[23 * 32 + 27], [20, 22, 0, 0]);
+        assert_eq!(clipped.levels[24 * 32 + 16], [0, 0, 0, 0]);
+        assert_eq!(clipped.levels[16 * 32 + 28], [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn create_lf_mask_inter_splits_and_skip_behave_accurately() {
+        // 32x16 block (8x4 in 4x4 units) with max_ytx = TX_32X16 (8x4) split at depth 0
+        // into two 16x16 sub-transforms, and left sub-transform split again at depth 1
+        // into four 8x8 transforms.
+        let mut out = SafeMaskOutput::new(16, 16);
+        let mut ay = [2u8; 8];
+        let mut ly = [2u8; 4];
+        let mut auv = [1u8; 4];
+        let mut luv = [1u8; 4];
+        // depth 0 bit 0 splits TX_32X16 -> two TX_16X16 (x_off=0 and x_off=1).
+        // depth 1 bit 0 (y_off=0, x_off=0) splits left TX_16X16 -> four TX_8X8.
+        let tx_masks = [0b1u16, 0b1u16];
+
+        dav1d_create_lf_mask_inter(
+            &mut out,
+            [30, 31, 32, 33],
+            4,
+            2,
+            16,
+            16,
+            false,
+            BS_32x16,
+            RTX_32X16,
+            tx_masks,
+            TX_8X8,
+            DAV1D_PIXEL_LAYOUT_I422,
+            &mut ay,
+            &mut ly,
+            Some((&mut auv, &mut luv)),
+        );
+
+        // Left half of block has 8x8 (lw=1, lh=1), right half has 16x16 (lw=2, lh=2).
+        // Inner vertical edge at bx4 + 2 = 6 (between 8x8 and 8x8) -> lvl 1 for rows 2..6.
+        let row_mask = 0b0011_1100u16;
+        assert_eq!(out.filter.filter_y[0][6][1][0], row_mask);
+        // Inner vertical edge at bx4 + 4 = 8 (between 8x8 and 16x16) -> min(1, 2) = 1.
+        assert_eq!(out.filter.filter_y[0][8][1][0], row_mask);
+        // Inner horizontal edge at by4 + 2 = 4 only exists for left half cols 4..8 (not 8..12!).
+        assert_eq!(out.filter.filter_y[1][4][1][0], 0b1111_0000u16);
+        assert_eq!(out.filter.filter_y[1][4][2][0], 0);
+        // Bottom edge cache `ay` reflects 8x8 (1) on left 4 units and 16x16 (2) on right 4.
+        assert_eq!(ay, [1, 1, 1, 1, 2, 2, 2, 2]);
+        // Right edge cache `ly` reflects right-side 16x16 (2).
+        assert_eq!(ly, [2, 2, 2, 2]);
+
+        // With `skip = true`, interior edges must NOT be added (only outer left/top edges).
+        let mut skipped = SafeMaskOutput::new(16, 16);
+        let mut ay_s = [2u8; 4];
+        let mut ly_s = [2u8; 4];
+        dav1d_create_lf_mask_inter(
+            &mut skipped,
+            [10, 10, 0, 0],
+            0,
+            0,
+            16,
+            16,
+            true,
+            BS_16x16,
+            TX_8X8,
+            [0, 0],
+            TX_8X8,
+            DAV1D_PIXEL_LAYOUT_I400,
+            &mut ay_s,
+            &mut ly_s,
+            None,
+        );
+        assert_eq!(skipped.filter.filter_y[0][0][1][0], 0x000f);
+        assert_eq!(skipped.filter.filter_y[0][2][1][0], 0);
+        assert_eq!(skipped.filter.filter_y[1][0][1][0], 0x000f);
+        assert_eq!(skipped.filter.filter_y[1][2][1][0], 0);
+
+        // Zero-area block outside frame boundary (bx == iw) is a no-op.
+        let mut empty = SafeMaskOutput::new(8, 8);
+        let mut empty_a = [];
+        let mut empty_l = [];
+        dav1d_create_lf_mask_intra(
+            &mut empty,
+            [5, 5, 5, 5],
+            8,
+            0,
+            8,
+            8,
+            BS_8x8,
+            TX_4X4,
+            TX_4X4,
+            DAV1D_PIXEL_LAYOUT_I420,
+            &mut empty_a,
+            &mut empty_l,
+            Some((&mut [], &mut [])),
+        );
+        assert_eq!(empty.filter.filter_y, [[[[0; 2]; 3]; 32]; 2]);
+        assert_eq!(empty.filter.filter_uv, [[[[0; 2]; 2]; 32]; 2]);
     }
 }
