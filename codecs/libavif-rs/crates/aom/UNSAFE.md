@@ -24,12 +24,12 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 15.30 % |
-| Function-body lines | 294,713 |
-| Safe function-body lines | 45,118 |
-| `unsafe` function-body lines | 249,595 |
-| `unsafe` regions | 6,303 |
-| Regions without a `SAFETY:` comment | 4,306 |
+| Safe share of function-body lines | 15.41 % |
+| Function-body lines | 294,462 |
+| Safe function-body lines | 45,392 |
+| `unsafe` function-body lines | 249,070 |
+| `unsafe` regions | 6,300 |
+| Regions without a `SAFETY:` comment | 4,277 |
 | Modules | 324 |
 | Modules without an `unsafe` region | 30 |
 | Modules under `#![forbid(unsafe_code)]` | 28 |
@@ -47,7 +47,7 @@ No region is a measured exception so far.
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 17 | 17 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 2,796 | 2,794 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 3,485 | 1,495 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 3,482 | 1,466 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -810,6 +810,27 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/variance.rs` | `fn $highbd_obmc_fn` | translated C | caller guarantees `pre` is a valid `CONVERT_TO_BYTEPTR` handle covering `$w x $h` `u16`s at `pre_stride`, `wsrc` and `mask` each point to `$w * $h` readable `i32`s, and `sse` is valid for a single `u32` write. |
 | `libaom/aom_dsp/variance.rs` | `fn $highbd_obmc_sub_fn` | translated C | caller guarantees `pre` is a valid `CONVERT_TO_BYTEPTR` handle covering `($w + 1) x ($h + 1)` `u16`s at `pre_stride`, `wsrc` and `mask` each point to `$w * $h` readable `i32`s, `xoffset`/`yoffset` are in `0..8`, and `sse` is writable. |
 | `libaom/aom_ports/x86.rs` | `fn xgetbv` | translated C | XGETBV needs CR4.OSXSAVE, which CPUID.1:ECX bit 27 (OSXSAVE) reports and the OS can set only on a CPU with XSAVE, the feature `read_xcr` enables. The original calls xgetbv() only inside its branch that requires CPUID.1:ECX bits 27 and 28; the callers keep that branch. |
+| `libaom/aom_scale/generic/yv12config.rs` | `fn aom_free_frame_buffer` | translated C | caller guarantees `ybf` is either null or points to a valid `YV12_BUFFER_CONFIG` whose owned `buffer_alloc` (when `buffer_alloc_sz > 0`), `y_pyramid`, `corners`, and `metadata` pointers were allocated by their corresponding libaom allocators. |
+| `libaom/aom_scale/generic/yv12config.rs` | `fn aom_realloc_frame_buffer` | translated C | caller guarantees `ybf` is either null or points to a valid `YV12_BUFFER_CONFIG`. When `cb` is `Some`, caller guarantees `fb` is a valid writable `aom_codec_frame_buffer_t` not aliasing `ybf`, and `cb` upholds the libaom external frame buffer callback contract for `cb_priv`. |
+| `libaom/aom_scale/generic/yv12config.rs` | `fn aom_alloc_frame_buffer` | translated C | caller guarantees `ybf` is either null or points to a valid `YV12_BUFFER_CONFIG` (zero-initialized or previously allocated). |
+| `libaom/aom_scale/generic/yv12config.rs` | `fn aom_remove_metadata_from_frame_buffer` | translated C | caller guarantees `ybf` is either null or points to a valid `YV12_BUFFER_CONFIG` whose non-null `metadata` pointer was allocated by `aom_img_metadata_array_alloc`. |
+| `libaom/aom_scale/generic/yv12config.rs` | `fn aom_copy_metadata_to_frame_buffer` | translated C | caller guarantees `ybf` and `arr` are either null or point to valid `YV12_BUFFER_CONFIG` and `aom_metadata_array_t` structs, and when `(*arr).metadata_array` is non-null it points to `(*arr).sz` readable non-null `aom_metadata_t` entries. |
+| `libaom/aom_scale/generic/yv12extend.rs` | `fn extend_plane_raw` | translated C | caller guarantees `src` is non-null and aligned for `T`, active rows `[v_start..v_end]` have `width` initialized readable samples, and the border regions `[-borders.left..width + borders.right]` over rows `[-borders.top..height + borders.bottom]` (for active/top/bottom bands) are writable and disjoint from any concurrent row-band extension. |
+| `libaom/aom_scale/generic/yv12extend.rs` | `fn copy_plane_raw` | translated C | caller guarantees when `width > 0 && height > 0` that `src` and `dst` are non-null, properly aligned for `T`, do not overlap, and cover `height` rows of `width` readable/writable elements at `src_stride`/`dst_stride` (which may be positive or negative). |
+| `libaom/aom_scale/generic/yv12extend.rs` | `fn copy_yv12_rect` | translated C | caller guarantees `src_bc` and `dst_bc` point to valid `YV12_BUFFER_CONFIG` buffers, `plane` is in `0..3`, and the source and destination rectangles `(hstart1..hend1, vstart1..vend1)` and `(hstart2..hstart2 + width, vstart2..vstart2 + height)` are in-bounds and non-overlapping. |
+| `libaom/aom_scale/generic/yv12extend.rs` | `fn aom_extend_frame_borders_plane_row_c` | translated C | caller guarantees `ybf` points to a valid `YV12_BUFFER_CONFIG`, `plane` is in `0..3`, and the selected plane buffer covers `[v_start..v_end]` active rows plus its configured borders without aliasing concurrent writers. |
+| `libaom/aom_scale/generic/yv12extend.rs` | `fn aom_extend_frame_borders_c` | translated C | caller guarantees `ybf` points to a valid `YV12_BUFFER_CONFIG` with `num_planes` active planes (in `0..=3`), each with initialized active samples and writable border storage of width/height `(*ybf).border`. |
+| `libaom/aom_scale/generic/yv12extend.rs` | `fn aom_yv12_copy_frame_c` | translated C | caller guarantees `src_bc` and `dst_bc` point to valid non-aliasing `YV12_BUFFER_CONFIG` buffers of matching dimensions and bit depth with `num_planes` planes (in `0..=3`), and `dst_bc` has writable border storage. |
+| `libaom/aom_scale/generic/yv12extend.rs` | `fn aom_yv12_copy_y_c` | translated C | caller guarantees `src_ybc` and `dst_ybc` point to valid `YV12_BUFFER_CONFIG` buffers whose luma planes do not overlap and cover the selected width and height at their respective `y_stride` values. |
+| `libaom/aom_scale/generic/yv12extend.rs` | `fn aom_yv12_copy_u_c` | translated C | caller guarantees `src_bc` and `dst_bc` point to valid `YV12_BUFFER_CONFIG` buffers whose U planes do not overlap and cover the selected width and height at their respective `uv_stride` values. |
+| `libaom/aom_scale/generic/yv12extend.rs` | `fn aom_yv12_copy_v_c` | translated C | caller guarantees `src_bc` and `dst_bc` point to valid `YV12_BUFFER_CONFIG` buffers whose V planes do not overlap and cover the selected width and height at their respective `uv_stride` values. |
+| `libaom/aom_scale/generic/yv12extend.rs` | `fn aom_yv12_partial_copy_y_c` | translated C | caller guarantees `src_ybc` and `dst_ybc` point to valid `YV12_BUFFER_CONFIG` buffers whose luma rectangles `(hstart1..hend1, vstart1..vend1)` and `(hstart2..hstart2 + width, vstart2..vstart2 + height)` are in-bounds and non-overlapping. |
+| `libaom/aom_scale/generic/yv12extend.rs` | `fn aom_yv12_partial_coloc_copy_y_c` | translated C | caller guarantees `src_ybc` and `dst_ybc` satisfy the bounds and non-overlap preconditions of `aom_yv12_partial_copy_y_c` for `(hstart..hend, vstart..vend)`. |
+| `libaom/aom_scale/generic/yv12extend.rs` | `fn aom_yv12_partial_copy_u_c` | translated C | caller guarantees `src_bc` and `dst_bc` point to valid `YV12_BUFFER_CONFIG` buffers whose U rectangles `(hstart1..hend1, vstart1..vend1)` and `(hstart2..hstart2 + width, vstart2..vstart2 + height)` are in-bounds and non-overlapping. |
+| `libaom/aom_scale/generic/yv12extend.rs` | `fn aom_yv12_partial_coloc_copy_u_c` | translated C | caller guarantees `src_bc` and `dst_bc` satisfy the bounds and non-overlap preconditions of `aom_yv12_partial_copy_u_c` for `(hstart..hend, vstart..vend)`. |
+| `libaom/aom_scale/generic/yv12extend.rs` | `fn aom_yv12_partial_copy_v_c` | translated C | caller guarantees `src_bc` and `dst_bc` point to valid `YV12_BUFFER_CONFIG` buffers whose V rectangles `(hstart1..hend1, vstart1..vend1)` and `(hstart2..hstart2 + width, vstart2..vstart2 + height)` are in-bounds and non-overlapping. |
+| `libaom/aom_scale/generic/yv12extend.rs` | `fn aom_yv12_partial_coloc_copy_v_c` | translated C | caller guarantees `src_bc` and `dst_bc` satisfy the bounds and non-overlap preconditions of `aom_yv12_partial_copy_v_c` for `(hstart..hend, vstart..vend)`. |
+| `libaom/aom_scale/generic/yv12extend.rs` | `fn aom_yv12_realloc_with_new_border_c` | translated C | caller guarantees `ybf` is either null or points to an initialized `YV12_BUFFER_CONFIG` owned by libaom with `num_planes` active planes. |
 | `libaom/aom_util/aom_thread.rs` | `fn thread_entry` | translated C | `arg` is a live `*mut AVxWorkerImpl` initialized by `reset` whose `mutex`, `cond`, `state`, and immutable `thread_name` stay valid until this entry returns and `end` joins the thread. Any `AVxWorkerHook` submitted via `launch` satisfies its caller-guaranteed data-pointer validity until `sync` or `end`. |
 | `libaom/aom_util/aom_thread.rs` | `fn init` | translated C | caller guarantees `worker` is a valid, exclusively owned pointer to writable (possibly uninitialized) `AVxWorker` storage. |
 | `libaom/aom_util/aom_thread.rs` | `fn sync` | translated C | caller guarantees `worker` points to a valid initialized `AVxWorker` whose `impl_` (if non-null) was created by `reset` and has not been passed to `end`. No `&mut AVxWorker` reference is held across the condvar wait, so nested worker hooks inspecting `worker` through raw pointers never alias an active unique reference. |
@@ -1023,6 +1044,11 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/convolve.rs` | `fn wiener_convolve_add_src_raw` | translated C | caller guarantees `src` is aligned for `T` and covers the Wiener 8-tap padded input neighborhood around `w x h` at `src_stride`, `dst` is aligned for `T` and covers `h` writable (possibly uninitialized) rows of `w` `T` at `dst_stride` not aliasing `src`, `filter_x` and `filter_y` point to 8 readable `i16` taps (or into a 256-byte-aligned `[InterpKernel; 16]` table when `x_step_q4`/`y_step_q4` is not a multiple of 16), and `conv_params` is valid. |
 | `libaom/av1/common/convolve.rs` | `fn av1_wiener_convolve_add_src_c` | translated C | caller guarantees `src`, `dst`, `filter_x`, `filter_y`, and `conv_params` satisfy `wiener_convolve_add_src_raw::<u8>` preconditions. |
 | `libaom/av1/common/convolve.rs` | `fn av1_highbd_wiener_convolve_add_src_c` | translated C | caller guarantees `src` and `dst` are `CONVERT_TO_BYTEPTR`-encoded `u16` buffers and, with `filter_x`, `filter_y`, and `conv_params`, satisfy `wiener_convolve_add_src_raw::<u16>` preconditions for bit depth `bd`. |
+| `libaom/av1/common/frame_buffers.rs` | `fn av1_alloc_internal_frame_buffers` | translated C | caller guarantees `list` points to a valid `InternalFrameBufferList` (either zero-initialized or previously allocated by this module). |
+| `libaom/av1/common/frame_buffers.rs` | `fn av1_free_internal_frame_buffers` | translated C | caller guarantees `list` points to a valid `InternalFrameBufferList` whose `int_fb` pointer is either null or an `aom_calloc`-allocated array of at least `num_internal_frame_buffers` entries whose non-null `data` pointers were allocated by `aom_calloc`. |
+| `libaom/av1/common/frame_buffers.rs` | `fn av1_zero_unused_internal_frame_buffers` | translated C | caller guarantees `list` points to a valid `InternalFrameBufferList` whose `int_fb` array holds at least `num_internal_frame_buffers` entries and every unused entry's non-null `data` pointer covers `size` writable bytes. |
+| `libaom/av1/common/frame_buffers.rs` | `fn av1_get_frame_buffer` | translated C | caller guarantees `cb_priv` is either null or points to a live `InternalFrameBufferList` whose `int_fb` array holds at least `num_internal_frame_buffers` entries, and `fb` is valid for writes when non-null and does not alias `cb_priv` or its `int_fb` array. |
+| `libaom/av1/common/frame_buffers.rs` | `fn av1_release_frame_buffer` | translated C | caller guarantees `fb` is null or points to a valid `aom_codec_frame_buffer_t` whose non-null `priv_0` was previously returned by `av1_get_frame_buffer` on a still-live `InternalFrameBufferList`. |
 | `libaom/av1/common/idct.rs` | `fn av1_highbd_iwht4x4_add` | translated C | caller guarantees `input` points to 16 readable `tran_low_t` coefficients when `eob > 1` (or 1 when `eob <= 1`), and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to 4 readable and writable rows of 4 `u16` pixels at `stride`. |
 | `libaom/av1/common/idct.rs` | `fn av1_highbd_inv_txfm_add_c` | translated C | caller guarantees `txfm_param` points to a valid `TxfmParam`, `input` points to enough readable `tran_low_t` coefficients for `txfm_param.tx_size` (or 1 for lossless `eob <= 1`), and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to `tx_size_high` readable and writable rows of `tx_size_wide` `u16` pixels at `stride`. |
 | `libaom/av1/common/idct.rs` | `fn av1_inv_txfm_add_c` | translated C | caller guarantees `txfm_param` points to a valid `TxfmParam` with `bd == 8`, `dqcoeff` points to enough readable `tran_low_t` coefficients for `txfm_param.tx_size`, `dst` points to `tx_size_high` readable and writable rows of `tx_size_wide` `u8` pixels at `stride`, and `av1_highbd_inv_txfm_add` has been initialized by RTCD setup. |
@@ -2101,8 +2127,8 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_ports/mem_ops.rs` | 1 | 1 | 0 | 7 | translated C |
 | `libaom/aom_ports/x86.rs` | 3 | 2 | 0 | 120 | translated C |
 | `libaom/aom_scale/aom_scale_rtcd.rs` | 4 | 4 | 0 | 8 | CPU feature dispatch |
-| `libaom/aom_scale/generic/yv12config.rs` | 7 | 7 | 1 | 279 | translated C |
-| `libaom/aom_scale/generic/yv12extend.rs` | 17 | 17 | 0 | 707 | translated C |
+| `libaom/aom_scale/generic/yv12config.rs` | 5 | 0 | 188 | 205 | translated C |
+| `libaom/aom_scale/generic/yv12extend.rs` | 16 | 0 | 61 | 255 | translated C |
 | `libaom/aom_util/aom_thread.rs` | 8 | 0 | 162 | 164 | translated C |
 | `libaom/av1/av1_cx_iface.rs` | 80 | 0 | 2,420 | 1,795 | translated C |
 | `libaom/av1/av1_dx_iface.rs` | 68 | 68 | 3 | 1,841 | translated C |
@@ -2123,7 +2149,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/entropymode.rs` | 7 | 7 | 0 | 491 | translated C |
 | `libaom/av1/common/entropymv.rs` | 1 | 1 | 4 | 2 | translated C |
 | `libaom/av1/common/filter.rs` | 4 | 4 | 9 | 17 | translated C |
-| `libaom/av1/common/frame_buffers.rs` | 5 | 5 | 0 | 93 | translated C |
+| `libaom/av1/common/frame_buffers.rs` | 5 | 0 | 25 | 94 | translated C |
 | `libaom/av1/common/idct.rs` | 4 | 0 | 46 | 116 | translated C |
 | `libaom/av1/common/mv.rs` | 7 | 0 | 104 | 8 | translated C |
 | `libaom/av1/common/mvref_common.rs` | 24 | 0 | 1,379 | 579 | translated C |
@@ -2360,7 +2386,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | --- | ---: | --- |
 | `api.rs` | 358 | yes |
 | `fast_paths.rs` | 2,342 | yes |
-| `jump.rs` | 14 | yes |
+| `jump.rs` | 15 | yes |
 | `lib.rs` | 0 | no |
 | `libaom/aom/src/aom_integer.rs` | 52 | yes |
 | `libaom/aom_dsp/aom_dsp_common.rs` | 58 | yes |

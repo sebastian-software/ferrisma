@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 45118 249595
+lines 45392 249070
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -67,8 +67,8 @@ module libaom/aom_ports/mem.rs 0 0 forbid
 module libaom/aom_ports/mem_ops.rs 1 1
 module libaom/aom_ports/x86.rs 3 2
 module libaom/aom_scale/aom_scale_rtcd.rs 4 4
-module libaom/aom_scale/generic/yv12config.rs 7 7
-module libaom/aom_scale/generic/yv12extend.rs 17 17
+module libaom/aom_scale/generic/yv12config.rs 5 0
+module libaom/aom_scale/generic/yv12extend.rs 16 0
 module libaom/aom_util/aom_thread.rs 8 0
 module libaom/av1/arg_defs.rs 0 0 forbid
 module libaom/av1/av1_cx_iface.rs 80 0
@@ -92,7 +92,7 @@ module libaom/av1/common/entropy.rs 5 5
 module libaom/av1/common/entropymode.rs 7 7
 module libaom/av1/common/entropymv.rs 1 1
 module libaom/av1/common/filter.rs 4 4
-module libaom/av1/common/frame_buffers.rs 5 5
+module libaom/av1/common/frame_buffers.rs 5 0
 module libaom/av1/common/idct.rs 4 0
 module libaom/av1/common/mv.rs 7 0
 module libaom/av1/common/mvref_common.rs 24 0

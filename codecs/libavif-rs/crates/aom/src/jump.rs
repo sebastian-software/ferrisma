@@ -1,6 +1,6 @@
 //! Typed mapping of the original setjmp targets; never call libc setjmp in Rust.
-// No `unsafe` region outside the tests (ADR 0059, `cargo xtask aom-unsafe`).
-#![cfg_attr(not(test), forbid(unsafe_code))]
+// No `unsafe` region anywhere in this module (ADR 0059, `cargo xtask aom-unsafe`).
+#![forbid(unsafe_code)]
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 
 #[derive(Debug)]
@@ -13,10 +13,11 @@ pub(crate) fn scope<R>(target: *mut core::ffi::c_void, body: impl FnOnce() -> R)
     // The generated closure captures only original C state. C's existing
     // recovery arm owns cleanup and synchronization after a nonlocal error.
     // Rust borrows end when catch_unwind returns, before that arm executes.
+    let target_addr = target.addr();
     match catch_unwind(AssertUnwindSafe(body)) {
         Ok(value) => Some(value),
         Err(payload) => match payload.downcast_ref::<Jump>() {
-            Some(jump) if jump.target == target as usize => {
+            Some(jump) if jump.target == target_addr => {
                 debug_assert_ne!(jump.code, 0);
                 None
             }
@@ -30,7 +31,7 @@ pub(crate) fn raise<T>(target: *mut T, code: i32) -> ! {
     // C longjmp, bypass the process panic hook. Only its matching live scope
     // consumes this payload; nested unrelated targets propagate it unchanged.
     resume_unwind(Box::new(Jump {
-        target: target as usize,
+        target: target.addr(),
         code: if code == 0 { 1 } else { code },
     }))
 }
@@ -38,9 +39,10 @@ pub(crate) fn raise<T>(target: *mut T, code: i32) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::cell::Cell;
 
     // These are mapping tests, not additional claimed upstream codec cases.
-    unsafe extern "C-unwind" fn transfer(target: *mut i32, code: i32) {
+    extern "C-unwind" fn transfer(target: *mut i32, code: i32) {
         raise(target, code);
     }
 
@@ -56,12 +58,17 @@ mod tests {
         let mut observed = 0;
         let result = scope((&raw mut target).cast(), || {
             observed = 42;
-            // SAFETY: Both target storage and its corresponding catch scope
-            // remain live; the frame explicitly permits Rust unwinding.
-            unsafe { transfer(&raw mut target, 9) };
+            transfer(&raw mut target, 9);
         });
         assert!(result.is_none());
         assert_eq!(observed, 42);
+    }
+
+    #[test]
+    fn zero_error_code_is_normalized_and_caught() {
+        let mut target = 0;
+        let result: Option<i32> = scope((&raw mut target).cast(), || raise(&raw mut target, 0));
+        assert!(result.is_none());
     }
 
     #[test]
@@ -88,6 +95,32 @@ mod tests {
         });
         assert!(result.is_none());
         assert!(inner_handled);
+    }
+
+    #[test]
+    fn unwind_runs_drop_guards_and_allows_target_reuse() {
+        struct RestoreFlag<'a>(&'a Cell<bool>);
+        impl Drop for RestoreFlag<'_> {
+            fn drop(&mut self) {
+                self.0.set(true);
+            }
+        }
+
+        let mut target = 0;
+        let restored = Cell::new(false);
+        let first = scope((&raw mut target).cast(), || {
+            let _guard = RestoreFlag(&restored);
+            raise(&raw mut target, 7);
+        });
+        assert!(first.is_none());
+        assert!(restored.get());
+
+        // The same target can be entered cleanly after a caught error jump.
+        let second = scope((&raw mut target).cast(), || 99);
+        assert_eq!(second, Some(99));
+
+        let third: Option<i32> = scope((&raw mut target).cast(), || raise(&raw mut target, -1));
+        assert!(third.is_none());
     }
 
     #[test]
