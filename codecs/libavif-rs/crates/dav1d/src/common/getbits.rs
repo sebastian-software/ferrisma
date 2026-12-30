@@ -271,46 +271,6 @@ impl<'a> GetBits<'a> {
     }
 }
 
-#[inline]
-pub(crate) fn dav1d_get_bit(c: &mut GetBits<'_>) -> u32 {
-    c.get_bit()
-}
-
-#[inline]
-pub(crate) fn dav1d_get_bits(c: &mut GetBits<'_>, n: i32) -> u32 {
-    c.get_bits(n)
-}
-
-#[inline]
-pub(crate) fn dav1d_get_sbits(c: &mut GetBits<'_>, n: i32) -> i32 {
-    c.get_sbits(n)
-}
-
-#[inline]
-pub(crate) fn dav1d_get_uleb128(c: &mut GetBits<'_>) -> u32 {
-    c.get_uleb128()
-}
-
-#[inline]
-pub(crate) fn dav1d_get_uniform(c: &mut GetBits<'_>, max: u32) -> u32 {
-    c.get_uniform(max)
-}
-
-#[inline]
-pub(crate) fn dav1d_get_vlc(c: &mut GetBits<'_>) -> u32 {
-    c.get_vlc()
-}
-
-#[inline]
-pub(crate) fn dav1d_get_bits_subexp(c: &mut GetBits<'_>, ref_0: i32, n: u32) -> i32 {
-    c.get_bits_subexp(ref_0, n)
-}
-
-#[inline]
-pub(crate) fn dav1d_bytealign_get_bits(c: &mut GetBits<'_>) {
-    c.bytealign();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

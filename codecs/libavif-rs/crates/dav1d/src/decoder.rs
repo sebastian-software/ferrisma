@@ -448,10 +448,8 @@ pub fn parse_sequence_header(data: &[u8]) -> Result<Dav1dSequenceHeader, Error> 
     if data.is_empty() {
         return Err(Error::Invalid);
     }
-    // SAFETY: zeros are valid for all fields.
-    let mut header = unsafe { mem::zeroed() };
-    // SAFETY: the pointers are valid, and there is data.
-    match unsafe { obu::dav1d_parse_sequence_header(&mut header, data.as_ptr(), data.len()) } {
+    let mut header = Dav1dSequenceHeader::default();
+    match obu::dav1d_parse_sequence_header(&mut header, data) {
         0 => Ok(header),
         error => Err(Error::from_code(error)),
     }

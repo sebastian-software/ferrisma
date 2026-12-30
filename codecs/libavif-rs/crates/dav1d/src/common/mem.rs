@@ -33,7 +33,7 @@ use core::ffi::c_void;
 use core::mem;
 use core::sync::atomic::{AtomicU8, Ordering};
 
-use crate::platform::{fault_fails, SharedMutex};
+use crate::platform::{fault_fails, HeaderBuf, SharedMutex};
 
 /// Guaranteed alignment in bytes for all pooled and standalone SIMD/picture buffers.
 pub(crate) const BUFFER_ALIGN: usize = 64;
@@ -284,6 +284,117 @@ impl PooledBuf {
 }
 
 impl Drop for PooledBuf {
+    fn drop(&mut self) {
+        let Some(buf) = self.buf.take() else {
+            return;
+        };
+        let to_drop = {
+            let mut inner = self.pool.inner.lock();
+            if !inner.ended && inner.buffers.try_reserve(1).is_ok() {
+                inner.buffers.push(buf);
+                None
+            } else {
+                Some(buf)
+            }
+        };
+        drop(to_drop);
+    }
+}
+
+struct HeaderPoolInner<T> {
+    buffers: Vec<HeaderBuf<T>>,
+    ended: bool,
+}
+
+/// Thread-safe free-list pool of typed, pinned header buffers with fallible allocation.
+pub(crate) struct HeaderPool<T> {
+    inner: SharedMutex<HeaderPoolInner<T>>,
+}
+
+impl<T> Clone for HeaderPool<T> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
+}
+
+impl<T: Default> HeaderPool<T> {
+    /// Creates a new header pool, or `None` on OOM or fault injection.
+    #[cold]
+    pub(crate) fn new() -> Option<Self> {
+        let inner = SharedMutex::try_new(HeaderPoolInner {
+            buffers: Vec::new(),
+            ended: false,
+        })?;
+        Some(Self { inner })
+    }
+
+    /// Pops a cached [`HeaderBuf<T>`] from the pool or allocates a fresh default-initialized
+    /// one. Returns `None` on OOM or fault injection.
+    pub(crate) fn pop(&self) -> Option<PooledHeader<T>> {
+        let cached = {
+            let mut inner = self.inner.lock();
+            inner.buffers.pop()
+        };
+        let buf = match cached {
+            Some(buf) => buf,
+            None => HeaderBuf::try_new(T::default())?,
+        };
+        Some(PooledHeader {
+            buf: Some(buf),
+            pool: self.clone(),
+        })
+    }
+
+    /// Marks the pool ended and immediately frees all currently cached buffers.
+    #[cold]
+    pub(crate) fn end(&self) {
+        let cached = {
+            let mut inner = self.inner.lock();
+            inner.ended = true;
+            mem::take(&mut inner.buffers)
+        };
+        drop(cached);
+    }
+}
+
+/// A typed header buffer checked out from a [`HeaderPool<T>`].
+///
+/// Automatically returns its buffer to the pool on drop (or frees it if the pool
+/// has already ended or caching cannot reserve space).
+pub(crate) struct PooledHeader<T> {
+    buf: Option<HeaderBuf<T>>,
+    pool: HeaderPool<T>,
+}
+
+impl<T> PooledHeader<T> {
+    #[inline]
+    pub(crate) fn get(&self) -> &T {
+        self.buf
+            .as_ref()
+            .expect("PooledHeader accessed after drop")
+            .get()
+    }
+
+    #[inline]
+    pub(crate) fn get_mut(&mut self) -> &mut T {
+        self.buf
+            .as_mut()
+            .expect("PooledHeader accessed after drop")
+            .get_mut()
+    }
+
+    #[inline]
+    pub(crate) fn as_mut_ptr(&self) -> *mut T {
+        self.buf
+            .as_ref()
+            .expect("PooledHeader accessed after drop")
+            .as_mut_ptr()
+    }
+}
+
+impl<T> Drop for PooledHeader<T> {
     fn drop(&mut self) {
         let Some(buf) = self.buf.take() else {
             return;

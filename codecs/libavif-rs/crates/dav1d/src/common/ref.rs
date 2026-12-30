@@ -31,8 +31,11 @@
 
 use core::ffi::c_void;
 
-use crate::common::mem::{AlignedBuf, MemPool, PooledBuf};
-use crate::platform::{fault_fails, Shared};
+use crate::common::mem::{AlignedBuf, HeaderPool, MemPool, PooledBuf, PooledHeader};
+use crate::platform::{fault_fails, HeaderBuf, Shared};
+use crate::types::{
+    Dav1dContentLightLevel, Dav1dFrameHeader, Dav1dMasteringDisplay, Dav1dSequenceHeader,
+};
 
 /// Owned ITU-T T.35 metadata entry stored behind a shared [`Dav1dRef`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +49,10 @@ enum RefPayload {
     Aligned(AlignedBuf),
     Pooled(PooledBuf),
     ItutT35(Vec<OwnedItutT35>),
+    SeqHdr(PooledHeader<Dav1dSequenceHeader>),
+    FrameHdr(PooledHeader<Dav1dFrameHeader>),
+    ContentLight(HeaderBuf<Dav1dContentLightLevel>),
+    MasteringDisplay(HeaderBuf<Dav1dMasteringDisplay>),
 }
 
 /// Atomically reference-counted ownership handle for decoder buffers and metadata.
@@ -58,6 +65,7 @@ pub(crate) struct Dav1dRef(Shared<RefPayload>);
 impl Dav1dRef {
     /// Allocates a standalone 64-byte-aligned, zero-initialized buffer of `size` bytes,
     /// or `None` without memory.
+    #[cfg(test)]
     pub(crate) fn create(size: usize) -> Option<Self> {
         let buf = AlignedBuf::new_zeroed(size)?;
         Some(Self(Shared::try_new(RefPayload::Aligned(buf))?))
@@ -76,6 +84,30 @@ impl Dav1dRef {
         Some(Self(Shared::try_new(RefPayload::Pooled(buf))?))
     }
 
+    /// Pops a typed sequence header buffer from `pool`, or `None` without memory.
+    pub(crate) fn create_seq_hdr(pool: &HeaderPool<Dav1dSequenceHeader>) -> Option<Self> {
+        let buf = pool.pop()?;
+        Some(Self(Shared::try_new(RefPayload::SeqHdr(buf))?))
+    }
+
+    /// Pops a typed frame header buffer from `pool`, or `None` without memory.
+    pub(crate) fn create_frame_hdr(pool: &HeaderPool<Dav1dFrameHeader>) -> Option<Self> {
+        let buf = pool.pop()?;
+        Some(Self(Shared::try_new(RefPayload::FrameHdr(buf))?))
+    }
+
+    /// Allocates a standalone content light level metadata buffer, or `None` without memory.
+    pub(crate) fn create_content_light(value: Dav1dContentLightLevel) -> Option<Self> {
+        let buf = HeaderBuf::try_new(value)?;
+        Some(Self(Shared::try_new(RefPayload::ContentLight(buf))?))
+    }
+
+    /// Allocates a standalone mastering display metadata buffer, or `None` without memory.
+    pub(crate) fn create_mastering_display(value: Dav1dMasteringDisplay) -> Option<Self> {
+        let buf = HeaderBuf::try_new(value)?;
+        Some(Self(Shared::try_new(RefPayload::MasteringDisplay(buf))?))
+    }
+
     /// Returns a 64-byte-aligned pointer with interior-mutable provenance over the
     /// backing byte buffer.
     #[inline]
@@ -83,7 +115,7 @@ impl Dav1dRef {
         match &*self.0 {
             RefPayload::Aligned(buf) => buf.as_void_ptr(),
             RefPayload::Pooled(buf) => buf.as_void_ptr(),
-            RefPayload::ItutT35(_) => panic!("as_mut_ptr called on ITU-T T.35 ref"),
+            _ => panic!("as_mut_ptr called on non-byte Dav1dRef"),
         }
     }
 
@@ -93,7 +125,7 @@ impl Dav1dRef {
         match &*self.0 {
             RefPayload::Aligned(buf) => buf.load_bytes(byte_offset),
             RefPayload::Pooled(buf) => buf.load_bytes(byte_offset),
-            RefPayload::ItutT35(_) => panic!("load_bytes called on ITU-T T.35 ref"),
+            _ => panic!("load_bytes called on non-byte Dav1dRef"),
         }
     }
 
@@ -103,7 +135,79 @@ impl Dav1dRef {
         match &*self.0 {
             RefPayload::Aligned(buf) => buf.store_bytes(byte_offset, bytes),
             RefPayload::Pooled(buf) => buf.store_bytes(byte_offset, bytes),
-            RefPayload::ItutT35(_) => panic!("store_bytes called on ITU-T T.35 ref"),
+            _ => panic!("store_bytes called on non-byte Dav1dRef"),
+        }
+    }
+
+    /// Borrows the sequence header owned by this reference.
+    #[inline]
+    pub(crate) fn as_seq_hdr(&self) -> &Dav1dSequenceHeader {
+        match &*self.0 {
+            RefPayload::SeqHdr(hdr) => hdr.get(),
+            _ => panic!("as_seq_hdr called on non-sequence-header Dav1dRef"),
+        }
+    }
+
+    /// Mutably borrows the sequence header when uniquely owned.
+    #[inline]
+    pub(crate) fn as_seq_hdr_mut(&mut self) -> Option<&mut Dav1dSequenceHeader> {
+        match Shared::get_mut(&mut self.0)? {
+            RefPayload::SeqHdr(hdr) => Some(hdr.get_mut()),
+            _ => panic!("as_seq_hdr_mut called on non-sequence-header Dav1dRef"),
+        }
+    }
+
+    /// Returns the stable raw pointer to the sequence header.
+    #[inline]
+    pub(crate) fn as_seq_hdr_ptr(&self) -> *mut Dav1dSequenceHeader {
+        match &*self.0 {
+            RefPayload::SeqHdr(hdr) => hdr.as_mut_ptr(),
+            _ => panic!("as_seq_hdr_ptr called on non-sequence-header Dav1dRef"),
+        }
+    }
+
+    /// Borrows the frame header owned by this reference.
+    #[inline]
+    pub(crate) fn as_frame_hdr(&self) -> &Dav1dFrameHeader {
+        match &*self.0 {
+            RefPayload::FrameHdr(hdr) => hdr.get(),
+            _ => panic!("as_frame_hdr called on non-frame-header Dav1dRef"),
+        }
+    }
+
+    /// Mutably borrows the frame header when uniquely owned.
+    #[inline]
+    pub(crate) fn as_frame_hdr_mut(&mut self) -> Option<&mut Dav1dFrameHeader> {
+        match Shared::get_mut(&mut self.0)? {
+            RefPayload::FrameHdr(hdr) => Some(hdr.get_mut()),
+            _ => panic!("as_frame_hdr_mut called on non-frame-header Dav1dRef"),
+        }
+    }
+
+    /// Returns the stable raw pointer with interior-mutable provenance to the frame header.
+    #[inline]
+    pub(crate) fn as_frame_hdr_ptr(&self) -> *mut Dav1dFrameHeader {
+        match &*self.0 {
+            RefPayload::FrameHdr(hdr) => hdr.as_mut_ptr(),
+            _ => panic!("as_frame_hdr_ptr called on non-frame-header Dav1dRef"),
+        }
+    }
+
+    /// Returns the stable raw pointer to the content light level metadata.
+    #[inline]
+    pub(crate) fn as_content_light_ptr(&self) -> *mut Dav1dContentLightLevel {
+        match &*self.0 {
+            RefPayload::ContentLight(cll) => cll.as_mut_ptr(),
+            _ => panic!("as_content_light_ptr called on non-content-light Dav1dRef"),
+        }
+    }
+
+    /// Returns the stable raw pointer to the mastering display metadata.
+    #[inline]
+    pub(crate) fn as_mastering_display_ptr(&self) -> *mut Dav1dMasteringDisplay {
+        match &*self.0 {
+            RefPayload::MasteringDisplay(mdcv) => mdcv.as_mut_ptr(),
+            _ => panic!("as_mastering_display_ptr called on non-mastering-display Dav1dRef"),
         }
     }
 
@@ -114,26 +218,27 @@ impl Dav1dRef {
     }
 
     /// Appends an ITU-T T.35 metadata item to a uniquely owned stream metadata list,
-    /// creating the list on the first item. Returns `false` on limit overflow or OOM.
+    /// creating the list on the first item. Returns `Err(-EINVAL)` on limit overflow or
+    /// `Err(-ENOMEM)` on OOM / fault injection.
     pub(crate) fn push_itut_t35(
         slot: &mut Option<Self>,
         country_code: u8,
         country_code_extension: u8,
         payload_bytes: &[u8],
-    ) -> bool {
+    ) -> Result<(), i32> {
         // Match upstream dav1d's upper bound (`INT_MAX / sizeof(Dav1dITUTT35)`).
         const MAX_ITEMS: usize = (i32::MAX as usize) / 24;
 
         let current_len = slot.as_ref().map_or(0, |r| r.itut_t35_items().len());
         if current_len >= MAX_ITEMS {
-            return false;
+            return Err(-libc::EINVAL);
         }
         if fault_fails() {
-            return false;
+            return Err(-libc::ENOMEM);
         }
         let mut payload = Vec::new();
         if payload.try_reserve_exact(payload_bytes.len()).is_err() {
-            return false;
+            return Err(-libc::ENOMEM);
         }
         payload.extend_from_slice(payload_bytes);
         let item = OwnedItutT35 {
@@ -145,32 +250,32 @@ impl Dav1dRef {
         match slot {
             None => {
                 if fault_fails() {
-                    return false;
+                    return Err(-libc::ENOMEM);
                 }
                 let mut items = Vec::new();
                 if items.try_reserve(1).is_err() {
-                    return false;
+                    return Err(-libc::ENOMEM);
                 }
                 items.push(item);
                 let Some(shared) = Shared::try_new(RefPayload::ItutT35(items)) else {
-                    return false;
+                    return Err(-libc::ENOMEM);
                 };
                 *slot = Some(Self(shared));
-                true
+                Ok(())
             }
             Some(existing) => {
                 debug_assert!(existing.is_unique());
                 let Some(RefPayload::ItutT35(items)) = Shared::get_mut(&mut existing.0) else {
-                    return false;
+                    return Err(-libc::EINVAL);
                 };
                 if fault_fails() {
-                    return false;
+                    return Err(-libc::ENOMEM);
                 }
                 if items.try_reserve(1).is_err() {
-                    return false;
+                    return Err(-libc::ENOMEM);
                 }
                 items.push(item);
-                true
+                Ok(())
             }
         }
     }
@@ -180,7 +285,7 @@ impl Dav1dRef {
     pub(crate) fn itut_t35_items(&self) -> &[OwnedItutT35] {
         match &*self.0 {
             RefPayload::ItutT35(items) => items.as_slice(),
-            RefPayload::Aligned(_) | RefPayload::Pooled(_) => &[],
+            _ => &[],
         }
     }
 }
@@ -224,8 +329,14 @@ mod tests {
     #[test]
     fn itut_t35_push_and_share() {
         let mut slot = None;
-        assert!(Dav1dRef::push_itut_t35(&mut slot, 0xb5, 0, b"hello"));
-        assert!(Dav1dRef::push_itut_t35(&mut slot, 0xff, 0x12, b"world"));
+        assert_eq!(
+            Dav1dRef::push_itut_t35(&mut slot, 0xb5, 0, b"hello"),
+            Ok(())
+        );
+        assert_eq!(
+            Dav1dRef::push_itut_t35(&mut slot, 0xff, 0x12, b"world"),
+            Ok(())
+        );
 
         let shared = slot.clone().unwrap();
         let items = shared.itut_t35_items();

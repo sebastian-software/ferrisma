@@ -8878,9 +8878,10 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                     match current_block {
                         25 => {}
                         _ => {
-                            if (*f).n_tile_data_alloc < (*c).n_tile_data {
+                            let n_tile_data = (*c).tile.as_ref().map_or(0, Vec::len) as i32;
+                            if (*f).n_tile_data_alloc < n_tile_data {
                                 free((*f).tile as *mut core::ffi::c_void);
-                                if !((*c).n_tile_data
+                                if !(n_tile_data
                                     < 2147483647 / ::core::mem::size_of::<Dav1dTileGroup>() as i32)
                                     as i32 as core::ffi::c_long
                                     != 0
@@ -8899,7 +8900,7 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                                 } else {
                                 };
                                 (*f).tile =
-                                    malloc(((*c).n_tile_data as usize).wrapping_mul(
+                                    malloc((n_tile_data as usize).wrapping_mul(
                                         ::core::mem::size_of::<Dav1dTileGroup>() as usize,
                                     )) as *mut Dav1dTileGroup;
                                 if ((*f).tile).is_null() {
@@ -8908,7 +8909,7 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                                     res = -12;
                                     current_block = 25;
                                 } else {
-                                    (*f).n_tile_data_alloc = (*c).n_tile_data;
+                                    (*f).n_tile_data_alloc = n_tile_data;
                                     current_block = 29;
                                 }
                             } else {
@@ -8917,12 +8918,12 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                             match current_block {
                                 25 => {}
                                 _ => {
-                                    for idx in 0..(*c).n_tile_data as usize {
-                                        (*f).tile.add(idx).write((*c).tile.add(idx).read());
-                                        (*c).tile.add(idx).write(Dav1dTileGroup::EMPTY);
+                                    if let Some(tiles) = (*c).tile.as_mut() {
+                                        for (idx, tg) in tiles.drain(..).enumerate() {
+                                            (*f).tile.add(idx).write(tg);
+                                        }
                                     }
-                                    (*f).n_tile_data = (*c).n_tile_data;
-                                    (*c).n_tile_data = 0;
+                                    (*f).n_tile_data = n_tile_data;
                                     res = dav1d_thread_picture_alloc(
                                         ThreadPictureStream {
                                             alloc: PictureAllocator {
