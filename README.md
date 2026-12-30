@@ -76,9 +76,10 @@ selectable `libaom` reference reader (73.44 MiB vs 213.19 MiB on a 4×
 downscale) with byte-identical output; see the
 [decoder-work measurement](docs/benchmarks/decoder-work-measurement-2026-12-09.md)
 and the hosted
-[three-column record](docs/benchmarks/v1.0-three-column-2026-12-09.md)
-(where `port-dav1d` is 1.57×–1.68× faster than `libaom` decode on 12–24 MP
-inputs; the earlier [AOM-only comparison](docs/benchmarks/M2-avif-input.md)
+[three-column record](docs/benchmarks/v1.0-three-column-2026-12-30.md)
+(where `port-dav1d` is 1.09×–1.55× faster than `libaom` decode on 12–24 MP
+inputs across all five hosted platforms; the earlier
+[AOM-only comparison](docs/benchmarks/M2-avif-input.md)
 predates the 2026-11-22 dav1d default).
 
 **[Current status and remaining gates](docs/status.md)** gives the component

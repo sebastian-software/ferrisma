@@ -214,7 +214,7 @@ function Speed() {
         <MonoCaption>
           12-megapixel inputs on GitHub-hosted ubuntu-24.04 (x86-64) and the macos-15 virtual
           machine (ARM64), one job per codec and machine, <code>main</code> at{" "}
-          <code>fbfa026e</code>: <a href={SPEED_RECORD.href}>{SPEED_RECORD.title}</a>, which
+          <code>887fa3f6</code>: <a href={SPEED_RECORD.href}>{SPEED_RECORD.title}</a>, which
           also has the 24-megapixel inputs, Blacksmith x86-64 and ARM64, and Linux ARM64.
           Evidence for these machines, not a universal claim.
         </MonoCaption>
@@ -223,12 +223,13 @@ function Speed() {
         Across all {SPEED_SUMMARY.cells} measurements on {SPEED_SUMMARY.machines} machines the
         ports take {SPEED_SUMMARY.min} to {SPEED_SUMMARY.max} times as long as the originals' SIMD
         builds on one thread; {SPEED_SUMMARY.countAtOrBelow} of them are at or below{" "}
-        {SPEED_SUMMARY.atOrBelow}, and 100 of 104 are at or below 1.30. Every cell across all four
-        Linux pools stays at or below 1.32; the single cell above 1.32 is JPEG XL VarDCT 12 MP
-        decode on the noisier 3-vCPU macOS VM (1.44). JPEG decoding is faster than C libjpeg-turbo
-        across all five platforms (0.80 to 0.95), AVIF 10-bit 4:4:4 encoding is at parity with C
-        libaom on x86-64 (0.99 to 1.01), and the default dav1d AVIF decoder runs 1.15 to 1.26 times
-        stock dav1d at the v1.0 SIMD scope on x86-64 (1.07 to 1.25 on macOS ARM64).
+        {SPEED_SUMMARY.atOrBelow}, 107 of 110 are at or below 1.30, and 60 of 110 are at or faster
+        than the original (1.00 or below). Every cell across all 44 Linux ARM64 measurements
+        (including AVIF) stays between 0.59 and 1.24. JPEG decoding (0.82 to 0.95), JPEG XL
+        lossless decoding (0.66 to 0.74), JPEG XL lossy encoding (0.59 to 0.81), and AVIF 10-bit
+        4:4:4 encoding (0.85 to 0.90) are faster than their C/C++ originals across all five
+        platforms, and the default dav1d AVIF decoder runs 1.05 to 1.19 times stock dav1d at the
+        v1.0 SIMD scope on x86-64 (1.16 to 1.28 on Linux ARM64, 0.97 to 1.11 on macOS ARM64).
       </p>
     </MonoSection>
   );
