@@ -341,16 +341,7 @@ impl Picture {
     ///
     /// For any other plane
     pub fn plane(&self, index: usize) -> Option<Plane> {
-        let pic = self.0.inner();
-        let data = NonNull::new(pic.data[index].cast())?;
-        let (width, height) = (self.width() as usize, self.height() as usize);
-        let (width, height) = match self.layout() {
-            _ if index == 0 => (width, height),
-            PixelLayout::I420 => (width.div_ceil(2), height.div_ceil(2)),
-            PixelLayout::I422 => (width.div_ceil(2), height),
-            _ => (width, height),
-        };
-        let stride = pic.stride[usize::from(index > 0)] as usize;
+        let (data, stride, width, height) = self.0.plane_geometry(index)?;
         Some(Plane {
             data,
             stride,
@@ -366,10 +357,7 @@ impl Picture {
     ///
     /// For any other plane or row
     pub fn row(&self, plane: usize, row: usize) -> Option<&[u8]> {
-        let plane = self.plane(plane)?;
-        assert!(row < plane.height);
-        let bytes = plane.width * if self.bit_depth() > 8 { 2 } else { 1 };
-        Some(self.0.row_bytes(plane.data, plane.stride, row, bytes))
+        self.0.row_bytes(plane, row)
     }
 
     /// The header of the sequence

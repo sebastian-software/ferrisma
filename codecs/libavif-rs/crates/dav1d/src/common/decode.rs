@@ -2200,7 +2200,7 @@ unsafe fn dav1d_decode_frame(f: *mut Dav1dFrameContext) -> i32 {
 /// `c` and `f` must be valid, with no live worker tasks referencing `f`.
 unsafe fn cleanup_submit_frame_error(c: *mut Dav1dContext, f: *mut Dav1dFrameContext) {
     // SAFETY: projects individual non-scheduler fields via `&raw mut` so sleeping
-    // worker threads holding `c.task_thread.lock` are never aliased.
+    // worker threads synchronized on `c.task_thread.state` are never aliased.
     unsafe {
         (*(&raw const (*f).task_thread.error)).store(1, Ordering::SeqCst);
         dav1d_cdf_thread_unref(&mut *(&raw mut (*f).in_cdf));
@@ -2219,6 +2219,11 @@ unsafe fn cleanup_submit_frame_error(c: *mut Dav1dContext, f: *mut Dav1dFrameCon
         *(&raw mut (*f).mvs_ref) = None;
         *(&raw mut (*f).seq_hdr_ref) = None;
         *(&raw mut (*f).frame_hdr_ref) = None;
+        *(&raw mut (*c).frame_hdr) = ptr::null_mut();
+        *(&raw mut (*c).n_tiles) = 0;
+        if let Some(tiles) = (&mut *(&raw mut (*c).tile)).as_mut() {
+            tiles.clear();
+        }
         *(&raw mut (*c).cached_error_timestamp) = *(&raw const (*c).in_0.timestamp);
 
         let n_tile_data = *(&raw const (*f).n_tile_data);
@@ -2227,6 +2232,42 @@ unsafe fn cleanup_submit_frame_error(c: *mut Dav1dContext, f: *mut Dav1dFrameCon
             dav1d_data_unref(&mut *(&raw mut (*tile_ptr.add(i)).data));
         }
         *(&raw mut (*f).n_tile_data) = 0;
+    }
+}
+
+/// RAII rollback guard for [`submit_frame_inner`] so partial frame state
+/// (`c.out`, refreshed `c.refs`/`c.cdf` slots, `f.sr_cur`, `f.cur`, `f.tile`)
+/// is always rolled back on BOTH error returns and worker-panic unwinds.
+struct SubmitFrameRollbackGuard {
+    c: *mut Dav1dContext,
+    f: *mut Dav1dFrameContext,
+    refresh_frame_flags: u32,
+    armed: bool,
+}
+
+impl Drop for SubmitFrameRollbackGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        // SAFETY: `c` and `f` are live and no worker tasks reference `f`
+        // (on error, frame decode finished; on worker panic, `dav1d_task_run_frame`
+        // waited until `live_workers == 0` before unwinding).
+        unsafe {
+            if self.refresh_frame_flags != 0 {
+                for i in 0..8usize {
+                    if (self.refresh_frame_flags & (1u32 << i)) != 0 {
+                        if !(*(&raw const (*self.c).refs[i].p.p.frame_hdr)).is_null() {
+                            dav1d_thread_picture_unref(&mut *(&raw mut (*self.c).refs[i].p));
+                        }
+                        dav1d_cdf_thread_unref(&mut *(&raw mut (*self.c).cdf[i]));
+                        *(&raw mut (*self.c).refs[i].segmap) = None;
+                        *(&raw mut (*self.c).refs[i].refmvs) = None;
+                    }
+                }
+            }
+            cleanup_submit_frame_error(self.c, self.f);
+        }
     }
 }
 
@@ -2315,22 +2356,26 @@ fn select_bd_fn(hbd: u8) -> Dav1dFrameContextBdFn {
 pub(crate) unsafe fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
     // SAFETY: projects only non-scheduler fields of `c` and `f` via `&raw const` /
     // `&raw mut` so idle worker threads on `c.task_thread` are never aliased.
+    // `submit_frame_inner` arms `SubmitFrameRollbackGuard`, guaranteeing full
+    // rollback on both negative error returns and worker-panic unwinds.
     unsafe {
         let f = *(&raw const (*c).fc);
-        let res = submit_frame_inner(c, f);
-        if res < 0 {
-            cleanup_submit_frame_error(c, f);
-        }
-        res
+        submit_frame_inner(c, f)
     }
 }
 
-/// Inner implementation of [`dav1d_submit_frame`] using early returns on error
-/// so [`cleanup_submit_frame_error`] always performs complete rollback.
+/// Inner implementation of [`dav1d_submit_frame`] guarded by [`SubmitFrameRollbackGuard`]
+/// so both error returns and worker-panic unwinds always perform complete rollback.
 ///
 /// # Safety
 /// Same preconditions as [`dav1d_submit_frame`].
 unsafe fn submit_frame_inner(c: *mut Dav1dContext, f: *mut Dav1dFrameContext) -> i32 {
+    let mut rollback = SubmitFrameRollbackGuard {
+        c,
+        f,
+        refresh_frame_flags: 0,
+        armed: true,
+    };
     // SAFETY: runs on the caller thread before worker tasks are queued for `f`.
     unsafe {
         *(&raw mut (*f).seq_hdr) = *(&raw const (*c).seq_hdr);
@@ -2622,6 +2667,7 @@ unsafe fn submit_frame_inner(c: *mut Dav1dContext, f: *mut Dav1dFrameContext) ->
         let refresh_frame_flags = u32::from(fh.refresh_frame_flags);
         let refresh_context = fh.refresh_context != 0;
         let allow_intrabc = fh.allow_intrabc != 0;
+        rollback.refresh_frame_flags = refresh_frame_flags;
         for i in 0..8usize {
             if (refresh_frame_flags & (1u32 << i)) != 0 {
                 if !(*(&raw const (*c).refs[i].p.p.frame_hdr)).is_null() {
@@ -2647,17 +2693,6 @@ unsafe fn submit_frame_inner(c: *mut Dav1dContext, f: *mut Dav1dFrameContext) ->
 
         let res = dav1d_decode_frame(f);
         if res < 0 {
-            dav1d_thread_picture_unref(&mut *(&raw mut (*c).out));
-            for i in 0..8usize {
-                if (refresh_frame_flags & (1u32 << i)) != 0 {
-                    if !(*(&raw const (*c).refs[i].p.p.frame_hdr)).is_null() {
-                        dav1d_thread_picture_unref(&mut *(&raw mut (*c).refs[i].p));
-                    }
-                    dav1d_cdf_thread_unref(&mut *(&raw mut (*c).cdf[i]));
-                    *(&raw mut (*c).refs[i].segmap) = None;
-                    *(&raw mut (*c).refs[i].refmvs) = None;
-                }
-            }
             return res;
         }
 
@@ -2669,6 +2704,7 @@ unsafe fn submit_frame_inner(c: *mut Dav1dContext, f: *mut Dav1dFrameContext) ->
             }
         }
         dav1d_cdf_thread_unref(&mut *(&raw mut (*f).out_cdf));
+        rollback.armed = false;
 
         0
     }

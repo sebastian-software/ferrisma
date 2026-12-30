@@ -1303,6 +1303,8 @@ pub struct SchedulerState {
     pub delayed_fg_stage: DelayedFgStage,
     pub delayed_fg_in: *const Dav1dPicture,
     pub delayed_fg_out: *mut Dav1dPicture,
+    #[cfg(test)]
+    pub(crate) test_panic_on_task: bool,
 }
 
 // SAFETY: `delayed_fg_in` and `delayed_fg_out` point to live `Dav1dPicture`s
@@ -1325,6 +1327,8 @@ impl SchedulerState {
             delayed_fg_stage: DelayedFgStage::Prep,
             delayed_fg_in: core::ptr::null(),
             delayed_fg_out: core::ptr::null_mut(),
+            #[cfg(test)]
+            test_panic_on_task: false,
         }
     }
 }

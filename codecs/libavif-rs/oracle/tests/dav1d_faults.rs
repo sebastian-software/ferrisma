@@ -124,11 +124,14 @@ fn a_decoder_opens_completely_or_not_at_all() {
             }
             failures += 1;
         }
-        // The context, two arrays, and for each of the 6 pools its memory and lock
+        // The context, frame context, task-context array, and for each of the 6 pools its
+        // `SharedMutex` allocation + mutex init (`1 + 1 + 1 + 6 * 2 = 15`).
+        // With `threads > 1`, D11 retired the per-context/per-frame/per-thread `pthread_*_init`
+        // shims in favor of `std::sync::{Mutex, Condvar}`, leaving the `workers` Vec reservation
+        // (+1) and one worker-spawn fault point per thread (+threads).
         let minimum = match threads {
             1 => 15,
-            // Three locks for all, for the frame context, and for each thread with itself
-            _ => 15 + 3 * (2 + threads),
+            _ => 16 + threads,
         };
         assert!(failures >= minimum.into(), "{failures} of {minimum}");
     }

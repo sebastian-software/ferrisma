@@ -796,9 +796,16 @@ pub(crate) unsafe fn dav1d_worker_task(tc: *mut Dav1dTaskContext) {
                 continue 'worker;
             };
 
+            #[cfg(test)]
+            let inject_panic = mem::replace(&mut state.test_panic_on_task, false);
             ttd.cond_signaled.store(true, Ordering::SeqCst);
             ttd.cond.notify_one();
             drop(state);
+
+            #[cfg(test)]
+            if inject_panic {
+                panic!("injected mid-frame worker panic");
+            }
 
             let mut sby;
             let stage: TaskType;

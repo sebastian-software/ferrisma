@@ -34,7 +34,6 @@ use core::ffi::c_void;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::{mem, ptr, slice};
-use std::any::Any;
 use std::sync::Once;
 use std::thread::JoinHandle;
 
@@ -294,6 +293,19 @@ unsafe fn project_obu_context<'a>(c: *mut Dav1dContext) -> ObuContext<'a> {
     }
 }
 
+/// Zero-allocation worker thread entry payload carrying a worker's exclusively
+/// owned [`Dav1dTaskContext`] pointer with strict provenance.
+struct WorkerEntry(SendPtr<Dav1dTaskContext>);
+
+impl WorkerEntry {
+    fn run(self) {
+        let tc_ptr = self.0;
+        // SAFETY: `tc_ptr.0` points to this worker's exclusively owned `Dav1dTaskContext`
+        // slot, and `join_threads` joins this handle before freeing `tc`/`fc`/`c`.
+        unsafe { dav1d_worker_task(tc_ptr.0) };
+    }
+}
+
 /// Spawns one worker thread for `tc` via the provided spawner closure, updating
 /// `live_workers` atomically under `ttd.state` so rollback and shutdown stay exact.
 ///
@@ -305,7 +317,7 @@ unsafe fn start_worker_with<F>(
     spawn: F,
 ) -> Result<JoinHandle<()>, i32>
 where
-    F: FnOnce(String, usize, Box<dyn FnOnce() + Send + 'static>) -> std::io::Result<JoinHandle<()>>,
+    F: FnOnce(String, usize, WorkerEntry) -> std::io::Result<JoinHandle<()>>,
 {
     if fault_fails() {
         return Err(OUT_OF_MEMORY);
@@ -322,16 +334,7 @@ where
         state.live_workers += 1;
     }
 
-    let tc_ptr = SendPtr(tc);
-    let entry: Box<dyn FnOnce() + Send + 'static> = Box::new(move || {
-        // Move the whole `SendPtr` wrapper into the closure so strict provenance
-        // is preserved across the thread boundary.
-        let tc_ptr = tc_ptr;
-        // SAFETY: `tc_ptr.0` points to this worker's exclusively owned `Dav1dTaskContext`
-        // slot, and `join_threads` joins this handle before freeing `tc`/`fc`/`c`.
-        unsafe { dav1d_worker_task(tc_ptr.0) };
-    });
-
+    let entry = WorkerEntry(SendPtr(tc));
     match spawn(name, WORKER_STACK_SIZE, entry) {
         Ok(handle) => Ok(handle),
         Err(_) => {
@@ -354,7 +357,7 @@ unsafe fn init_context_with<F>(
     mut spawn: F,
 ) -> Result<(), i32>
 where
-    F: FnMut(String, usize, Box<dyn FnOnce() + Send + 'static>) -> std::io::Result<JoinHandle<()>>,
+    F: FnMut(String, usize, WorkerEntry) -> std::io::Result<JoinHandle<()>>,
 {
     // SAFETY: `c` is uniquely owned during initialization; every step before worker
     // spawning has exclusive access, and any partial state is cleaned up by `free_context`.
@@ -470,18 +473,19 @@ unsafe fn free_references(c: *mut Dav1dContext) {
     }
 }
 
-/// Signals all spawned worker threads to exit and joins them, returning the
-/// first worker panic payload if any worker unwound unexpectedly.
+/// Signals all spawned worker threads to exit and joins them, dropping any
+/// worker panic payload without re-panicking (fail-stop panics are raised on
+/// decoding calls, never inside `Drop`).
 ///
 /// # Safety
 /// `c` must point to an initialized [`Dav1dContext`].
-unsafe fn join_threads(c: *mut Dav1dContext) -> Option<Box<dyn Any + Send>> {
+unsafe fn join_threads(c: *mut Dav1dContext) {
     // SAFETY: `c.workers` is owned exclusively by the main thread; `c.task_thread`
     // stays live until every `JoinHandle` has been joined.
     unsafe {
         let workers = mem::take(&mut *(&raw mut (*c).workers));
         if workers.is_empty() {
-            return None;
+            return;
         }
         {
             let ttd = &*(&raw const (*c).task_thread);
@@ -489,15 +493,9 @@ unsafe fn join_threads(c: *mut Dav1dContext) -> Option<Box<dyn Any + Send>> {
             state.die = true;
             ttd.cond.notify_all();
         }
-        let mut first_panic: Option<Box<dyn Any + Send>> = None;
         for handle in workers {
-            if let Err(payload) = handle.join() {
-                if first_panic.is_none() {
-                    first_panic = Some(payload);
-                }
-            }
+            let _ = handle.join();
         }
-        first_panic
     }
 }
 
@@ -530,16 +528,16 @@ unsafe fn free_frame(f: *mut Dav1dFrameContext) {
 }
 
 /// Tears down a partially or fully initialized [`Dav1dContext`] and frees its
-/// allocation. Returns the first worker panic payload if any worker panicked.
+/// allocation.
 ///
 /// # Safety
 /// `c` must have been allocated by [`alloc_zeroed`] and initialized by
 /// [`init_context_owned_fields`], and must not be used after this call.
 #[cold]
-unsafe fn free_context(c: *mut Dav1dContext) -> Option<Box<dyn Any + Send>> {
+unsafe fn free_context(c: *mut Dav1dContext) {
     // SAFETY: joins all workers before freeing `tc`, `fc`, pools, and `c`.
     unsafe {
-        let worker_panic = join_threads(c);
+        join_threads(c);
         let tc = *(&raw const (*c).tc);
         if !tc.is_null() {
             free_aligned(tc.cast());
@@ -576,7 +574,6 @@ unsafe fn free_context(c: *mut Dav1dContext) -> Option<Box<dyn Any + Send>> {
         }
         drop_context_owned_fields(c);
         free_aligned(c.cast());
-        worker_panic
     }
 }
 
@@ -595,22 +592,43 @@ impl OwnedPicture {
         &self.0
     }
 
-    /// Borrows `bytes` of row `row` starting from `plane_data` at `stride` bytes per row.
+    /// Returns `(data, stride, width, height)` for plane `index` (`0` = luma,
+    /// `1`/`2` = chroma), or `None` if the picture does not contain that plane.
     ///
-    /// Caller must ensure `plane_data` belongs to `self`, `row < plane_height`, and
-    /// `bytes` fits within the row's decoded sample span.
-    #[inline]
-    pub(crate) fn row_bytes(
+    /// # Panics
+    /// Panics if `index >= 3`.
+    pub(crate) fn plane_geometry(
         &self,
-        plane_data: NonNull<u8>,
-        stride: usize,
-        row: usize,
-        bytes: usize,
-    ) -> &[u8] {
-        // SAFETY: `plane_data` points into `self.0.ref_0`, all worker writes have
-        // synchronized before `OwnedPicture` was created, and `row * stride + bytes`
-        // lies within the allocated plane.
-        unsafe { slice::from_raw_parts(plane_data.as_ptr().add(row * stride), bytes) }
+        index: usize,
+    ) -> Option<(NonNull<u8>, usize, usize, usize)> {
+        let data = NonNull::new(self.0.data[index].cast())?;
+        let width = self.0.p.w as usize;
+        let height = self.0.p.h as usize;
+        let (width, height) = match self.0.p.layout {
+            _ if index == 0 => (width, height),
+            DAV1D_PIXEL_LAYOUT_I420 => (width.div_ceil(2), height.div_ceil(2)),
+            DAV1D_PIXEL_LAYOUT_I422 => (width.div_ceil(2), height),
+            _ => (width, height),
+        };
+        let stride = usize::try_from(self.0.stride[usize::from(index > 0)])
+            .expect("output picture stride is non-negative");
+        Some((data, stride, width, height))
+    }
+
+    /// Borrows the decoded sample bytes of `row` in `plane`, or `None` if the
+    /// picture has no such chroma plane.
+    ///
+    /// # Panics
+    /// Panics if `plane >= 3` or `row >= plane_height`.
+    pub(crate) fn row_bytes(&self, plane: usize, row: usize) -> Option<&[u8]> {
+        let (data, stride, width, height) = self.plane_geometry(plane)?;
+        assert!(row < height);
+        let bytes = width * if self.0.p.bpc > 8 { 2 } else { 1 };
+        debug_assert!(bytes <= stride);
+        // SAFETY: `data` came from `self.0.data[plane]` (backed by `self.0.ref_0`),
+        // all worker writes synchronized before `OwnedPicture` was created, `row < height`,
+        // and `row * stride + bytes` lies within the allocated plane.
+        Some(unsafe { slice::from_raw_parts(data.as_ptr().add(row * stride), bytes) })
     }
 }
 
@@ -642,18 +660,14 @@ impl OwnedContext {
             std::thread::Builder::new()
                 .name(name)
                 .stack_size(stack_size)
-                .spawn(entry)
+                .spawn(move || entry.run())
         })
     }
 
     #[cold]
     fn open_with_spawner<F>(settings: Settings, spawn: F) -> Result<Self, i32>
     where
-        F: FnMut(
-            String,
-            usize,
-            Box<dyn FnOnce() + Send + 'static>,
-        ) -> std::io::Result<JoinHandle<()>>,
+        F: FnMut(String, usize, WorkerEntry) -> std::io::Result<JoinHandle<()>>,
     {
         static CPU_INIT: Once = Once::new();
         CPU_INIT.call_once(init_cpu);
@@ -670,14 +684,39 @@ impl OwnedContext {
             Err(error) => {
                 // SAFETY: `init_context_with` initialized owned fields first, so
                 // `free_context` safely joins any spawned workers and frees everything.
-                let _ = unsafe { free_context(ptr.as_ptr()) };
+                unsafe { free_context(ptr.as_ptr()) };
                 Err(error)
+            }
+        }
+    }
+
+    /// Fails stop cleanly if a worker thread has panicked (ADR-0042), waiting for
+    /// all remaining workers to exit before panicking.
+    fn assert_workers_healthy(&self) {
+        let c = self.ptr.as_ptr();
+        // SAFETY: `c.n_tc` is immutable after `open`; `c.task_thread` is live.
+        unsafe {
+            if *(&raw const (*c).n_tc) <= 1 {
+                return;
+            }
+            let ttd = &*(&raw const (*c).task_thread);
+            let mut state = ttd.state.lock().unwrap_or_else(|err| err.into_inner());
+            if state.worker_panicked {
+                while state.live_workers > 0 {
+                    state = ttd
+                        .flushed_cond
+                        .wait(state)
+                        .unwrap_or_else(|err| err.into_inner());
+                }
+                drop(state);
+                panic!("dav1d worker thread panicked");
             }
         }
     }
 
     /// Whether [`Self::send`] can accept another input packet.
     pub(crate) fn can_take_data(&self) -> bool {
+        self.assert_workers_healthy();
         let c = self.ptr.as_ptr();
         // SAFETY: projects only `c.in_0.data` (main-thread-owned, disjoint from `task_thread`).
         unsafe { (*(&raw const (*c).in_0.data)).is_null() }
@@ -685,6 +724,7 @@ impl OwnedContext {
 
     /// Submits `data` to the decoder and advances decoding up to the next output picture.
     pub(crate) fn send(&mut self, mut data: Dav1dData) -> i32 {
+        self.assert_workers_healthy();
         let c = self.ptr.as_ptr();
         debug_assert!(self.can_take_data() && data.sz > 0);
         // SAFETY: `c.in_0` is exclusively owned by the main thread.
@@ -697,6 +737,7 @@ impl OwnedContext {
     /// Returns the next decoded picture, `Err(AGAIN)` if more input is needed, or
     /// a negative errno on error.
     pub(crate) fn get_picture(&mut self) -> Result<OwnedPicture, i32> {
+        self.assert_workers_healthy();
         let result = self.gen_picture();
         if result < 0 {
             return Err(result);
@@ -747,7 +788,13 @@ impl OwnedContext {
             }
             (*(&raw const (*c).flush)).store(true, Ordering::SeqCst);
             dav1d_task_stop(c);
-            (*(&raw const (*c).flush)).store(false, Ordering::SeqCst);
+            let panicked = (*(&raw const (*c).task_thread.state))
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .worker_panicked;
+            if !panicked {
+                (*(&raw const (*c).flush)).store(false, Ordering::SeqCst);
+            }
         }
     }
 
@@ -902,7 +949,20 @@ impl OwnedContext {
                 let result = match outcome {
                     Ok(ObuOutcome::Consumed(consumed)) => consumed as isize,
                     Ok(ObuOutcome::SubmitFrame(consumed)) => {
+                        // Drop `c.in_0` if `dav1d_submit_frame` unwinds (e.g. worker panic)
+                        // so a caller that catches the unwind does not leave a stale packet.
+                        struct UnwindDataGuard(*mut Dav1dData, bool);
+                        impl Drop for UnwindDataGuard {
+                            fn drop(&mut self) {
+                                if self.1 {
+                                    // SAFETY: `self.0` points to main-thread-owned `c.in_0`.
+                                    unsafe { dav1d_data_unref(&mut *self.0) };
+                                }
+                            }
+                        }
+                        let mut data_guard = UnwindDataGuard(data, true);
                         let res = dav1d_submit_frame(c);
+                        data_guard.1 = false;
                         if res < 0 {
                             res as isize
                         } else {
@@ -943,12 +1003,9 @@ impl Drop for OwnedContext {
     fn drop(&mut self) {
         self.flush();
         // SAFETY: `self.ptr` is live and uniquely owned in `Drop`, and never used again.
-        let worker_panic = unsafe { free_context(self.ptr.as_ptr()) };
-        if let Some(payload) = worker_panic {
-            if !std::thread::panicking() {
-                std::panic::resume_unwind(payload);
-            }
-        }
+        // Worker panic payloads are intentionally dropped rather than re-raised in `Drop`
+        // so callers catching an unwind from `send`/`picture` never hit a second panic.
+        unsafe { free_context(self.ptr.as_ptr()) };
     }
 }
 
@@ -1267,7 +1324,7 @@ mod tests {
                 std::thread::Builder::new()
                     .name(name)
                     .stack_size(stack_size)
-                    .spawn(entry)
+                    .spawn(move || entry.run())
             },
         );
         assert!(matches!(result, Err(OUT_OF_MEMORY)));
@@ -1276,8 +1333,8 @@ mod tests {
 
     /// Verifies ADR-0042 fail-stop on worker panics: if a worker unwinds through
     /// `WorkerExitGuard`, waiting main-thread operations wake immediately, subsequent
-    /// `send` calls fail stop instead of deadlocking or returning a corrupt picture,
-    /// and `Drop` cleans up without leaking or double-panicking.
+    /// `send`/`get_picture` calls fail stop instead of deadlocking or returning a
+    /// corrupt picture, and `Drop` cleans up without leaking or re-panicking.
     #[test]
     fn worker_unwind_during_frame_wakes_waiter_and_fails_stop() {
         let mut ctx = OwnedContext::open(Settings {
@@ -1323,7 +1380,7 @@ mod tests {
         }));
         assert!(wait_outcome.is_err());
 
-        // Subsequent `send` on the panicked worker pool must fail stop cleanly, not hang.
+        // Subsequent `send` and `get_picture` on the panicked worker pool must fail stop cleanly.
         let send_outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let data = Dav1dData::copy(AV1_OBU_FIXTURE, 1).unwrap();
             let _ = ctx.send(data);
@@ -1332,15 +1389,91 @@ mod tests {
             send_outcome.is_err(),
             "expected fail-stop panic on panicked pool"
         );
-
-        // Dropping `ctx` must clean up all allocations without hanging or leaking, and
-        // propagate the joined worker panic payload when not already unwinding.
-        let drop_outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            drop(ctx);
+        let pic_outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = ctx.get_picture();
         }));
         assert!(
-            drop_outcome.is_err(),
-            "expected Drop to propagate joined worker panic"
+            pic_outcome.is_err(),
+            "expected fail-stop panic from get_picture on panicked pool"
         );
+
+        // Dropping `ctx` must clean up all allocations without hanging, leaking, or re-panicking.
+        drop(ctx);
+    }
+
+    /// Regression test (ADR-0042 / B1): when a worker panics mid-frame inside a real
+    /// `send()` after `submit_frame_inner` has already published `c.out`, `c.refs`,
+    /// `f.sr_cur`, and `f.tile`:
+    /// 1. `SubmitFrameRollbackGuard` rolls back `c.out`, `c.refs`, `f.sr_cur`, `f.cur`,
+    ///    and `f.tile` on unwind.
+    /// 2. Catching the unwind and calling `get_picture()` fails stop cleanly and NEVER
+    ///    returns `Ok(Some(..))` with an uninitialized/corrupt picture.
+    /// 3. Calling `flush()` and then `send()` fails stop cleanly (NEVER misreports
+    ///    `Error::Invalid` / "Picture already allocated" and NEVER leaks packets under Miri).
+    /// 4. Dropping the context completes cleanly with zero leaks and no double-panic.
+    #[test]
+    fn mid_frame_worker_panic_rolls_back_and_blocks_picture_and_resend() {
+        for threads in [2, 4] {
+            let mut ctx = OwnedContext::open(Settings {
+                threads,
+                ..Settings::default()
+            })
+            .unwrap();
+
+            // Arm the worker-side mid-frame panic hook so the first worker to pop a
+            // real tile task panics inside `dav1d_worker_task`.
+            let c = ctx.ptr.as_ptr();
+            // SAFETY: `c.task_thread.state` is live while `ctx` is open.
+            unsafe {
+                (*(&raw const (*c).task_thread.state))
+                    .lock()
+                    .unwrap()
+                    .test_panic_on_task = true;
+            }
+
+            let send_unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let data = Dav1dData::copy(AV1_OBU_FIXTURE, 7).unwrap();
+                let _ = ctx.send(data);
+            }));
+            assert!(
+                send_unwind.is_err(),
+                "expected mid-frame worker panic to unwind send() (threads={threads})"
+            );
+
+            // Verify `SubmitFrameRollbackGuard` cleared `c.out`, `f.sr_cur`, `f.n_tile_data`,
+            // and `c.in_0` during the unwind.
+            // SAFETY: all workers have exited before `dav1d_task_run_frame` panicked.
+            unsafe {
+                let f = *(&raw const (*c).fc);
+                assert!((*(&raw const (*c).out.p.data[0])).is_null());
+                assert!((*(&raw const (*f).sr_cur.p.data[0])).is_null());
+                assert_eq!(*(&raw const (*f).n_tile_data), 0);
+                assert!((*(&raw const (*c).in_0.data)).is_null());
+            }
+
+            // 1) `get_picture()` after catching the unwind must fail stop, never return a corrupt picture.
+            let pic_outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = ctx.get_picture();
+            }));
+            assert!(
+                pic_outcome.is_err(),
+                "get_picture() must fail stop after mid-frame worker panic (threads={threads})"
+            );
+
+            // 2) `flush()` must succeed without hanging or panicking, and subsequent `send()`
+            // must fail stop (never return `Error::Invalid` or leak the input packet).
+            ctx.flush();
+            let resend_outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let data = Dav1dData::copy(AV1_OBU_FIXTURE, 8).unwrap();
+                let _ = ctx.send(data);
+            }));
+            assert!(
+                resend_outcome.is_err(),
+                "send() after flush on panicked pool must fail stop (threads={threads})"
+            );
+
+            // 3) `Drop` must free everything cleanly without re-panicking or leaking.
+            drop(ctx);
+        }
     }
 }
