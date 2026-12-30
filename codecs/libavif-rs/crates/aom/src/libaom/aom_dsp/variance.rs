@@ -32,20 +32,6 @@ pub(crate) struct Plane2D<'a, T> {
 }
 
 impl<'a, T> Plane2D<'a, T> {
-    /// Constructs a `Plane2D` from a contiguous slice of at least `width * height` elements.
-    #[inline(always)]
-    #[allow(dead_code)]
-    pub(crate) fn from_slice(slice: &'a [T], width: usize, height: usize) -> Self {
-        assert!(slice.len() >= width * height);
-        Self {
-            base: slice.as_ptr(),
-            stride: width as isize,
-            width,
-            height,
-            _marker: PhantomData,
-        }
-    }
-
     // SAFETY: caller guarantees that for every `y in 0..height`,
     // `base.offset((y as isize) * stride)` is properly aligned and points to
     // `width` initialized, readable `T` elements valid for `'a`, and that
@@ -84,9 +70,9 @@ impl<'a, T> Plane2D<'a, T> {
         if self.width == 0 {
             return &[];
         }
-        // SAFETY: `y < self.height` is checked above; `Plane2D::from_raw` (or
-        // `from_slice`) guarantees that `base.offset((y as isize) * stride)`
-        // points to `self.width` initialized, aligned, readable elements for `'a`.
+        // SAFETY: `y < self.height` is checked above; `Plane2D::from_raw`
+        // guarantees that `base.offset((y as isize) * stride)` points to
+        // `self.width` initialized, aligned, readable elements for `'a`.
         unsafe {
             let ptr = self.base.offset((y as isize) * self.stride);
             core::slice::from_raw_parts(ptr, self.width)
@@ -312,16 +298,16 @@ mod core_impl {
         let [yf0, yf1] = BILINEAR_FILTERS_2T[yoffset];
         let (xf0, xf1, yf0, yf1) = (xf0 as i32, xf1 as i32, yf0 as i32, yf1 as i32);
 
-        let mut prev = [0u16; W];
-        let mut curr = [0u16; W];
+        let (mut row0, mut row1) = ([0u16; W], [0u16; W]);
+        let (mut prev, mut curr) = (&mut row0, &mut row1);
         let mut filt = [0u8; W];
-        bil_horiz_row_u8::<W>(a.row(0), &mut prev, xf0, xf1);
+        bil_horiz_row_u8::<W>(a.row(0), prev, xf0, xf1);
 
         let mut tsum = 0i32;
         let mut tsse = 0u32;
         for y in 0..H {
-            bil_horiz_row_u8::<W>(a.row(y + 1), &mut curr, xf0, xf1);
-            bil_vert_row_u8::<W>(&prev, &curr, &mut filt, yf0, yf1);
+            bil_horiz_row_u8::<W>(a.row(y + 1), curr, xf0, xf1);
+            bil_vert_row_u8::<W>(prev, curr, &mut filt, yf0, yf1);
             let br = &b.row(y)[..W];
             for j in 0..W {
                 let diff = filt[j] as i32 - br[j] as i32;
@@ -346,16 +332,16 @@ mod core_impl {
         let [yf0, yf1] = BILINEAR_FILTERS_2T[yoffset];
         let (xf0, xf1, yf0, yf1) = (xf0 as i32, xf1 as i32, yf0 as i32, yf1 as i32);
 
-        let mut prev = [0u16; W];
-        let mut curr = [0u16; W];
+        let (mut row0, mut row1) = ([0u16; W], [0u16; W]);
+        let (mut prev, mut curr) = (&mut row0, &mut row1);
         let mut filt = [0u8; W];
-        bil_horiz_row_u8::<W>(a.row(0), &mut prev, xf0, xf1);
+        bil_horiz_row_u8::<W>(a.row(0), prev, xf0, xf1);
 
         let mut tsum = 0i32;
         let mut tsse = 0u32;
         for y in 0..H {
-            bil_horiz_row_u8::<W>(a.row(y + 1), &mut curr, xf0, xf1);
-            bil_vert_row_u8::<W>(&prev, &curr, &mut filt, yf0, yf1);
+            bil_horiz_row_u8::<W>(a.row(y + 1), curr, xf0, xf1);
+            bil_vert_row_u8::<W>(prev, curr, &mut filt, yf0, yf1);
             let sp = &second_pred[y * W..(y + 1) * W];
             let br = &b.row(y)[..W];
             for j in 0..W {
@@ -384,16 +370,16 @@ mod core_impl {
         let [yf0, yf1] = BILINEAR_FILTERS_2T[yoffset];
         let (xf0, xf1, yf0, yf1) = (xf0 as i32, xf1 as i32, yf0 as i32, yf1 as i32);
 
-        let mut prev = [0u16; W];
-        let mut curr = [0u16; W];
+        let (mut row0, mut row1) = ([0u16; W], [0u16; W]);
+        let (mut prev, mut curr) = (&mut row0, &mut row1);
         let mut filt = [0u8; W];
-        bil_horiz_row_u8::<W>(src.row(0), &mut prev, xf0, xf1);
+        bil_horiz_row_u8::<W>(src.row(0), prev, xf0, xf1);
 
         let mut tsum = 0i32;
         let mut tsse = 0u32;
         for y in 0..H {
-            bil_horiz_row_u8::<W>(src.row(y + 1), &mut curr, xf0, xf1);
-            bil_vert_row_u8::<W>(&prev, &curr, &mut filt, yf0, yf1);
+            bil_horiz_row_u8::<W>(src.row(y + 1), curr, xf0, xf1);
+            bil_vert_row_u8::<W>(prev, curr, &mut filt, yf0, yf1);
             let sp = &second_pred[y * W..(y + 1) * W];
             let mr = &msk.row(y)[..W];
             let rr = &ref_plane.row(y)[..W];
@@ -670,16 +656,16 @@ mod core_impl {
         let [yf0, yf1] = BILINEAR_FILTERS_2T[yoffset];
         let (xf0, xf1, yf0, yf1) = (xf0 as i32, xf1 as i32, yf0 as i32, yf1 as i32);
 
-        let mut prev = [0u16; W];
-        let mut curr = [0u16; W];
+        let (mut row0, mut row1) = ([0u16; W], [0u16; W]);
+        let (mut prev, mut curr) = (&mut row0, &mut row1);
         let mut filt = [0u16; W];
-        bil_horiz_row_u16::<W>(src.row(0), &mut prev, xf0, xf1);
+        bil_horiz_row_u16::<W>(src.row(0), prev, xf0, xf1);
 
         let mut tsum = 0i64;
         let mut tsse = 0u64;
         for y in 0..H {
-            bil_horiz_row_u16::<W>(src.row(y + 1), &mut curr, xf0, xf1);
-            bil_vert_row_u16::<W>(&prev, &curr, &mut filt, yf0, yf1);
+            bil_horiz_row_u16::<W>(src.row(y + 1), curr, xf0, xf1);
+            bil_vert_row_u16::<W>(prev, curr, &mut filt, yf0, yf1);
             let dr = &dst.row(y)[..W];
             let mut lsum = 0i32;
             for j in 0..W {
@@ -711,16 +697,16 @@ mod core_impl {
         let [yf0, yf1] = BILINEAR_FILTERS_2T[yoffset];
         let (xf0, xf1, yf0, yf1) = (xf0 as i32, xf1 as i32, yf0 as i32, yf1 as i32);
 
-        let mut prev = [0u16; W];
-        let mut curr = [0u16; W];
+        let (mut row0, mut row1) = ([0u16; W], [0u16; W]);
+        let (mut prev, mut curr) = (&mut row0, &mut row1);
         let mut filt = [0u16; W];
-        bil_horiz_row_u16::<W>(src.row(0), &mut prev, xf0, xf1);
+        bil_horiz_row_u16::<W>(src.row(0), prev, xf0, xf1);
 
         let mut tsum = 0i64;
         let mut tsse = 0u64;
         for y in 0..H {
-            bil_horiz_row_u16::<W>(src.row(y + 1), &mut curr, xf0, xf1);
-            bil_vert_row_u16::<W>(&prev, &curr, &mut filt, yf0, yf1);
+            bil_horiz_row_u16::<W>(src.row(y + 1), curr, xf0, xf1);
+            bil_vert_row_u16::<W>(prev, curr, &mut filt, yf0, yf1);
             let sp = &second_pred[y * W..(y + 1) * W];
             let dr = &dst.row(y)[..W];
             let mut lsum = 0i32;
@@ -756,16 +742,16 @@ mod core_impl {
         let [yf0, yf1] = BILINEAR_FILTERS_2T[yoffset];
         let (xf0, xf1, yf0, yf1) = (xf0 as i32, xf1 as i32, yf0 as i32, yf1 as i32);
 
-        let mut prev = [0u16; W];
-        let mut curr = [0u16; W];
+        let (mut row0, mut row1) = ([0u16; W], [0u16; W]);
+        let (mut prev, mut curr) = (&mut row0, &mut row1);
         let mut filt = [0u16; W];
-        bil_horiz_row_u16::<W>(src.row(0), &mut prev, xf0, xf1);
+        bil_horiz_row_u16::<W>(src.row(0), prev, xf0, xf1);
 
         let mut tsum = 0i64;
         let mut tsse = 0u64;
         for y in 0..H {
-            bil_horiz_row_u16::<W>(src.row(y + 1), &mut curr, xf0, xf1);
-            bil_vert_row_u16::<W>(&prev, &curr, &mut filt, yf0, yf1);
+            bil_horiz_row_u16::<W>(src.row(y + 1), curr, xf0, xf1);
+            bil_vert_row_u16::<W>(prev, curr, &mut filt, yf0, yf1);
             let sp = &second_pred[y * W..(y + 1) * W];
             let mr = &msk.row(y)[..W];
             let rr = &ref_plane.row(y)[..W];
@@ -834,16 +820,16 @@ mod core_impl {
         let [yf0, yf1] = BILINEAR_FILTERS_2T[yoffset];
         let (xf0, xf1, yf0, yf1) = (xf0 as i32, xf1 as i32, yf0 as i32, yf1 as i32);
 
-        let mut prev = [0u16; W];
-        let mut curr = [0u16; W];
+        let (mut row0, mut row1) = ([0u16; W], [0u16; W]);
+        let (mut prev, mut curr) = (&mut row0, &mut row1);
         let mut filt = [0u8; W];
-        bil_horiz_row_u8::<W>(pre.row(0), &mut prev, xf0, xf1);
+        bil_horiz_row_u8::<W>(pre.row(0), prev, xf0, xf1);
 
         let mut tsum = 0i32;
         let mut tsse = 0u32;
         for y in 0..H {
-            bil_horiz_row_u8::<W>(pre.row(y + 1), &mut curr, xf0, xf1);
-            bil_vert_row_u8::<W>(&prev, &curr, &mut filt, yf0, yf1);
+            bil_horiz_row_u8::<W>(pre.row(y + 1), curr, xf0, xf1);
+            bil_vert_row_u8::<W>(prev, curr, &mut filt, yf0, yf1);
             let wr = &wsrc[y * W..(y + 1) * W];
             let mr = &mask[y * W..(y + 1) * W];
             for j in 0..W {
@@ -898,16 +884,16 @@ mod core_impl {
         let [yf0, yf1] = BILINEAR_FILTERS_2T[yoffset];
         let (xf0, xf1, yf0, yf1) = (xf0 as i32, xf1 as i32, yf0 as i32, yf1 as i32);
 
-        let mut prev = [0u16; W];
-        let mut curr = [0u16; W];
+        let (mut row0, mut row1) = ([0u16; W], [0u16; W]);
+        let (mut prev, mut curr) = (&mut row0, &mut row1);
         let mut filt = [0u16; W];
-        bil_horiz_row_u16::<W>(pre.row(0), &mut prev, xf0, xf1);
+        bil_horiz_row_u16::<W>(pre.row(0), prev, xf0, xf1);
 
         let mut tsum = 0i64;
         let mut tsse = 0u64;
         for y in 0..H {
-            bil_horiz_row_u16::<W>(pre.row(y + 1), &mut curr, xf0, xf1);
-            bil_vert_row_u16::<W>(&prev, &curr, &mut filt, yf0, yf1);
+            bil_horiz_row_u16::<W>(pre.row(y + 1), curr, xf0, xf1);
+            bil_vert_row_u16::<W>(prev, curr, &mut filt, yf0, yf1);
             let wr = &wsrc[y * W..(y + 1) * W];
             let mr = &mask[y * W..(y + 1) * W];
             for j in 0..W {

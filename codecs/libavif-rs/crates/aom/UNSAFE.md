@@ -24,9 +24,9 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 2.61 % |
-| Function-body lines | 327,882 |
-| Safe function-body lines | 8,563 |
+| Safe share of function-body lines | 2.60 % |
+| Function-body lines | 327,874 |
+| Safe function-body lines | 8,555 |
 | `unsafe` function-body lines | 319,319 |
 | `unsafe` regions | 7,643 |
 | Regions without a `SAFETY:` comment | 6,922 |
@@ -610,13 +610,13 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/quantize.rs` | `fn aom_highbd_quantize_b_64x64_c` | translated C | caller upholds `aom_highbd_quantize_b_helper_c`'s buffer contract. |
 | `libaom/aom_dsp/sad.rs` | `fn $sad_fn` | translated C | caller guarantees `src` and `ref_0` point to valid `$w x $h` strided byte buffers. |
 | `libaom/aom_dsp/sad.rs` | `fn $sad_4d_fn` | translated C | caller guarantees `src` points to a `$w x $h` strided byte buffer, `ref_array` points to 4 pointers each covering a `$w x $h` strided byte buffer, and `sad_array` points to 4 writable `u32` elements. |
-| `libaom/aom_dsp/sad.rs` | `fn $sad_3d_fn` | translated C | upstream `aom_sadWxHx3d_c` delegates directly to `aom_sadWxHx4d_c`; caller guarantees the same 4-entry pointer and output-array preconditions. |
+| `libaom/aom_dsp/sad.rs` | `fn $sad_3d_fn` | translated C | delegates directly to `$sad_4d_fn` (matching the prior translated C implementation); caller guarantees the same 4-entry `ref_array` and `sad_array` preconditions. |
 | `libaom/aom_dsp/sad.rs` | `fn $sad_avg_fn` | translated C | caller guarantees `src` and `ref_0` point to valid `$w x $h` strided byte buffers and `second_pred` points to `$w * $h` readable bytes. |
 | `libaom/aom_dsp/sad.rs` | `fn $sad_skip_fn` | translated C | caller guarantees `src` and `ref_0` point to valid strided byte buffers covering `$half_h` even rows at double stride (`2 * stride`). |
 | `libaom/aom_dsp/sad.rs` | `fn $sad_skip_4d_fn` | translated C | caller guarantees `src` and the 4 entries of `ref_array` point to valid strided byte buffers covering `$half_h` even rows at double stride, and `sad_array` points to 4 writable `u32` elements. |
 | `libaom/aom_dsp/sad.rs` | `fn $highbd_sad_fn` | translated C | caller guarantees `src` and `ref_0` are valid `CONVERT_TO_BYTEPTR` high-bitdepth handles covering `$w x $h` `u16` samples at their strides. |
 | `libaom/aom_dsp/sad.rs` | `fn $highbd_sad_4d_fn` | translated C | caller guarantees `src` and the 4 entries of `ref_array` are valid `CONVERT_TO_BYTEPTR` handles covering `$w x $h` `u16`s, and `sad_array` points to 4 writable `u32` elements. |
-| `libaom/aom_dsp/sad.rs` | `fn $highbd_sad_3d_fn` | translated C | upstream `aom_highbd_sadWxHx3d_c` delegates directly to `aom_highbd_sadWxHx4d_c`; caller guarantees the same 4-entry preconditions. |
+| `libaom/aom_dsp/sad.rs` | `fn $highbd_sad_3d_fn` | translated C | delegates directly to `$highbd_sad_4d_fn` (matching the prior translated C implementation); caller guarantees the same 4-entry `ref_array` and `sad_array` preconditions. |
 | `libaom/aom_dsp/sad.rs` | `fn $highbd_sad_avg_fn` | translated C | caller guarantees `src`, `ref_0`, and `second_pred` are valid `CONVERT_TO_BYTEPTR` high-bitdepth handles covering `$w x $h` `u16` samples. |
 | `libaom/aom_dsp/sad.rs` | `fn $highbd_sad_skip_fn` | translated C | caller guarantees `src` and `ref_0` are valid `CONVERT_TO_BYTEPTR` handles covering `$half_h` even rows of `u16` samples at double stride. |
 | `libaom/aom_dsp/sad.rs` | `fn $highbd_sad_skip_4d_fn` | translated C | caller guarantees `src` and the 4 entries of `ref_array` are valid `CONVERT_TO_BYTEPTR` handles covering `$half_h` even rows at double stride, and `sad_array` points to 4 writable `u32` elements. |
@@ -634,7 +634,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/sum_squares.rs` | `fn aom_var_2d_u16_c` | translated C | caller guarantees `width > 0 && height > 0` and `src` is a `CONVERT_TO_BYTEPTR`-encoded pointer to `height` readable rows of `width` `u16` samples at `src_stride`. |
 | `libaom/aom_dsp/sum_squares.rs` | `fn aom_sum_sse_2d_i16_c` | translated C | caller guarantees `sum` points to an initialized writable `i32` accumulator (not aliasing `src`), and when `width > 0 && height > 0`, `src` points to `height` readable rows of `width` `i16` values at `src_stride`. |
 | `libaom/aom_dsp/variance.rs` | `fn from_raw` | translated C | caller guarantees that for every `y in 0..height`, `base.offset((y as isize) * stride)` is properly aligned and points to `width` initialized, readable `T` elements valid for `'a`, and that `(y as isize) * stride` does not overflow `isize`. |
-| `libaom/aom_dsp/variance.rs` | `unsafe` block in `row` | translated C | `y < self.height` is checked above; `Plane2D::from_raw` (or `from_slice`) guarantees that `base.offset((y as isize) * stride)` points to `self.width` initialized, aligned, readable elements for `'a`. |
+| `libaom/aom_dsp/variance.rs` | `unsafe` block in `row` | translated C | `y < self.height` is checked above; `Plane2D::from_raw` guarantees that `base.offset((y as isize) * stride)` points to `self.width` initialized, aligned, readable elements for `'a`. |
 | `libaom/aom_dsp/variance.rs` | `fn aom_get_mb_ss_c` | translated C | caller guarantees `a` points to 256 initialized, readable, aligned `i16` values. |
 | `libaom/aom_dsp/variance.rs` | `fn aom_sse_odd_size` | translated C | caller guarantees `a` and `b` point to valid strided 2D buffers of `w x h` bytes. |
 | `libaom/aom_dsp/variance.rs` | `fn aom_get_var_sse_sum_8x8_quad_c` | translated C | caller guarantees `a` and `b` point to valid 32x8 strided byte buffers, `sse8x8`, `sum8x8`, and `var8x8` each point to 4 writable elements, and `tot_sse` and `tot_sum` point to initialized, writable accumulators. |
@@ -820,7 +820,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/ssim.rs` | 6 | 6 | 32 | 132 | translated C |
 | `libaom/aom_dsp/subtract.rs` | 2 | 0 | 5 | 22 | translated C |
 | `libaom/aom_dsp/sum_squares.rs` | 5 | 0 | 27 | 53 | translated C |
-| `libaom/aom_dsp/variance.rs` | 136 | 0 | 615 | 411 | translated C |
+| `libaom/aom_dsp/variance.rs` | 136 | 0 | 607 | 411 | translated C |
 | `libaom/aom_mem/aom_mem.rs` | 8 | 8 | 45 | 45 | translated C |
 | `libaom/aom_ports/mem_ops.rs` | 1 | 1 | 0 | 7 | translated C |
 | `libaom/aom_ports/x86.rs` | 3 | 2 | 0 | 120 | translated C |

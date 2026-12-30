@@ -182,8 +182,9 @@ macro_rules! define_sad_lbd {
                 }
             }
 
-            // SAFETY: upstream `aom_sadWxHx3d_c` delegates directly to `aom_sadWxHx4d_c`;
-            // caller guarantees the same 4-entry pointer and output-array preconditions.
+            // SAFETY: delegates directly to `$sad_4d_fn` (matching the prior translated C
+            // implementation); caller guarantees the same 4-entry `ref_array` and `sad_array`
+            // preconditions.
             pub unsafe extern "C-unwind" fn $sad_3d_fn(
                 src: *const u8,
                 src_stride: i32,
@@ -301,8 +302,9 @@ macro_rules! define_sad_hbd {
                 }
             }
 
-            // SAFETY: upstream `aom_highbd_sadWxHx3d_c` delegates directly to
-            // `aom_highbd_sadWxHx4d_c`; caller guarantees the same 4-entry preconditions.
+            // SAFETY: delegates directly to `$highbd_sad_4d_fn` (matching the prior translated C
+            // implementation); caller guarantees the same 4-entry `ref_array` and `sad_array`
+            // preconditions.
             pub unsafe extern "C-unwind" fn $highbd_sad_3d_fn(
                 src: *const u8,
                 src_stride: i32,
@@ -797,5 +799,389 @@ mod tests {
         let sads2: [u32; 4] = out2.map(|v| unsafe { v.assume_init() });
         assert_eq!(sads2[0], (1..=16u32).sum::<u32>());
         assert_eq!(sads2[2], (1..=16u32).map(|v| 255 - v).sum::<u32>());
+    }
+
+    fn byte_ptr(p: *const u16) -> *const u8 {
+        ((p as usize) >> 1) as *const u8
+    }
+
+    fn ref_sad_u8(
+        src: &[u8],
+        sstride: usize,
+        r: &[u8],
+        rstride: usize,
+        w: usize,
+        h: usize,
+        step: usize,
+    ) -> u32 {
+        let mut sum = 0u32;
+        for y in (0..h).step_by(step) {
+            for x in 0..w {
+                sum += src[y * sstride + x].abs_diff(r[y * rstride + x]) as u32;
+            }
+        }
+        sum * step as u32
+    }
+
+    fn ref_sad_avg_u8(
+        src: &[u8],
+        sstride: usize,
+        r: &[u8],
+        rstride: usize,
+        sp: &[u8],
+        w: usize,
+        h: usize,
+    ) -> u32 {
+        let mut sum = 0u32;
+        for y in 0..h {
+            for x in 0..w {
+                let comp = ((sp[y * w + x] as u32 + r[y * rstride + x] as u32 + 1) >> 1) as u8;
+                sum += src[y * sstride + x].abs_diff(comp) as u32;
+            }
+        }
+        sum
+    }
+
+    fn ref_sad_u16(
+        src: &[u16],
+        sstride: usize,
+        r: &[u16],
+        rstride: usize,
+        w: usize,
+        h: usize,
+        step: usize,
+    ) -> u32 {
+        let mut sum = 0u32;
+        for y in (0..h).step_by(step) {
+            for x in 0..w {
+                sum += src[y * sstride + x].abs_diff(r[y * rstride + x]) as u32;
+            }
+        }
+        sum * step as u32
+    }
+
+    fn ref_sad_avg_u16(
+        src: &[u16],
+        sstride: usize,
+        r: &[u16],
+        rstride: usize,
+        sp: &[u16],
+        w: usize,
+        h: usize,
+    ) -> u32 {
+        let mut sum = 0u32;
+        for y in 0..h {
+            for x in 0..w {
+                let comp = ((sp[y * w + x] as u32 + r[y * rstride + x] as u32 + 1) >> 1) as u16;
+                sum += src[y * sstride + x].abs_diff(comp) as u32;
+            }
+        }
+        sum
+    }
+
+    #[test]
+    fn sad_families_match_reference_across_representative_sizes() {
+        type SadFn = unsafe extern "C-unwind" fn(*const u8, i32, *const u8, i32) -> u32;
+        type SadAvgFn =
+            unsafe extern "C-unwind" fn(*const u8, i32, *const u8, i32, *const u8) -> u32;
+        type SadXdFn = unsafe extern "C-unwind" fn(*const u8, i32, *const *const u8, i32, *mut u32);
+
+        struct Case {
+            w: usize,
+            h: usize,
+            sad: SadFn,
+            sad4d: SadXdFn,
+            sad3d: SadXdFn,
+            avg: Option<SadAvgFn>,
+            skip: Option<(SadFn, SadXdFn)>,
+            hsad: SadFn,
+            hsad4d: SadXdFn,
+            hsad3d: SadXdFn,
+            havg: Option<SadAvgFn>,
+            hskip: Option<(SadFn, SadXdFn)>,
+        }
+
+        let cases = [
+            Case {
+                w: 4,
+                h: 8,
+                sad: aom_sad4x8_c,
+                sad4d: aom_sad4x8x4d_c,
+                sad3d: aom_sad4x8x3d_c,
+                avg: None,
+                skip: None,
+                hsad: aom_highbd_sad4x8_c,
+                hsad4d: aom_highbd_sad4x8x4d_c,
+                hsad3d: aom_highbd_sad4x8x3d_c,
+                havg: None,
+                hskip: None,
+            },
+            Case {
+                w: 8,
+                h: 4,
+                sad: aom_sad8x4_c,
+                sad4d: aom_sad8x4x4d_c,
+                sad3d: aom_sad8x4x3d_c,
+                avg: None,
+                skip: None,
+                hsad: aom_highbd_sad8x4_c,
+                hsad4d: aom_highbd_sad8x4x4d_c,
+                hsad3d: aom_highbd_sad8x4x3d_c,
+                havg: None,
+                hskip: None,
+            },
+            Case {
+                w: 8,
+                h: 16,
+                sad: aom_sad8x16_c,
+                sad4d: aom_sad8x16x4d_c,
+                sad3d: aom_sad8x16x3d_c,
+                avg: Some(aom_sad8x16_avg_c),
+                skip: Some((aom_sad_skip_8x16_c, aom_sad_skip_8x16x4d_c)),
+                hsad: aom_highbd_sad8x16_c,
+                hsad4d: aom_highbd_sad8x16x4d_c,
+                hsad3d: aom_highbd_sad8x16x3d_c,
+                havg: Some(aom_highbd_sad8x16_avg_c),
+                hskip: Some((aom_highbd_sad_skip_8x16_c, aom_highbd_sad_skip_8x16x4d_c)),
+            },
+            Case {
+                w: 16,
+                h: 16,
+                sad: aom_sad16x16_c,
+                sad4d: aom_sad16x16x4d_c,
+                sad3d: aom_sad16x16x3d_c,
+                avg: Some(aom_sad16x16_avg_c),
+                skip: Some((aom_sad_skip_16x16_c, aom_sad_skip_16x16x4d_c)),
+                hsad: aom_highbd_sad16x16_c,
+                hsad4d: aom_highbd_sad16x16x4d_c,
+                hsad3d: aom_highbd_sad16x16x3d_c,
+                havg: Some(aom_highbd_sad16x16_avg_c),
+                hskip: Some((aom_highbd_sad_skip_16x16_c, aom_highbd_sad_skip_16x16x4d_c)),
+            },
+            Case {
+                w: 32,
+                h: 32,
+                sad: aom_sad32x32_c,
+                sad4d: aom_sad32x32x4d_c,
+                sad3d: aom_sad32x32x3d_c,
+                avg: Some(aom_sad32x32_avg_c),
+                skip: Some((aom_sad_skip_32x32_c, aom_sad_skip_32x32x4d_c)),
+                hsad: aom_highbd_sad32x32_c,
+                hsad4d: aom_highbd_sad32x32x4d_c,
+                hsad3d: aom_highbd_sad32x32x3d_c,
+                havg: Some(aom_highbd_sad32x32_avg_c),
+                hskip: Some((aom_highbd_sad_skip_32x32_c, aom_highbd_sad_skip_32x32x4d_c)),
+            },
+            Case {
+                w: 64,
+                h: 64,
+                sad: aom_sad64x64_c,
+                sad4d: aom_sad64x64x4d_c,
+                sad3d: aom_sad64x64x3d_c,
+                avg: Some(aom_sad64x64_avg_c),
+                skip: Some((aom_sad_skip_64x64_c, aom_sad_skip_64x64x4d_c)),
+                hsad: aom_highbd_sad64x64_c,
+                hsad4d: aom_highbd_sad64x64x4d_c,
+                hsad3d: aom_highbd_sad64x64x3d_c,
+                havg: Some(aom_highbd_sad64x64_avg_c),
+                hskip: Some((aom_highbd_sad_skip_64x64_c, aom_highbd_sad_skip_64x64x4d_c)),
+            },
+        ];
+
+        for c in cases {
+            let sstride = c.w + 7;
+            let rstride = c.w + 13;
+            let src8: Vec<u8> = (0..c.h * sstride)
+                .map(|i| ((i * 37 + 11) & 0xff) as u8)
+                .collect();
+            let refs8: Vec<Vec<u8>> = (0..4)
+                .map(|k| {
+                    (0..c.h * rstride)
+                        .map(|i| ((i * (19 + k * 6) + k * 53 + 3) & 0xff) as u8)
+                        .collect()
+                })
+                .collect();
+            let sp8: Vec<u8> = (0..c.w * c.h)
+                .map(|i| ((i * 29 + 7) & 0xff) as u8)
+                .collect();
+            let ref_ptrs8: [*const u8; 4] = [
+                refs8[0].as_ptr(),
+                refs8[1].as_ptr(),
+                refs8[2].as_ptr(),
+                refs8[3].as_ptr(),
+            ];
+
+            let exp4: [u32; 4] = core::array::from_fn(|k| {
+                ref_sad_u8(&src8, sstride, &refs8[k], rstride, c.w, c.h, 1)
+            });
+            assert_eq!(
+                unsafe {
+                    (c.sad)(
+                        src8.as_ptr(),
+                        sstride as i32,
+                        refs8[0].as_ptr(),
+                        rstride as i32,
+                    )
+                },
+                exp4[0]
+            );
+            let (mut out4, mut out3) = ([0u32; 4], [0u32; 4]);
+            unsafe {
+                (c.sad4d)(
+                    src8.as_ptr(),
+                    sstride as i32,
+                    ref_ptrs8.as_ptr(),
+                    rstride as i32,
+                    out4.as_mut_ptr(),
+                );
+                (c.sad3d)(
+                    src8.as_ptr(),
+                    sstride as i32,
+                    ref_ptrs8.as_ptr(),
+                    rstride as i32,
+                    out3.as_mut_ptr(),
+                );
+            }
+            assert_eq!(out4, exp4);
+            assert_eq!(out3, exp4);
+
+            if let Some(avg) = c.avg {
+                assert_eq!(
+                    unsafe {
+                        avg(
+                            src8.as_ptr(),
+                            sstride as i32,
+                            refs8[1].as_ptr(),
+                            rstride as i32,
+                            sp8.as_ptr(),
+                        )
+                    },
+                    ref_sad_avg_u8(&src8, sstride, &refs8[1], rstride, &sp8, c.w, c.h)
+                );
+            }
+            if let Some((skip, skip4d)) = c.skip {
+                let exp_skip: [u32; 4] = core::array::from_fn(|k| {
+                    ref_sad_u8(&src8, sstride, &refs8[k], rstride, c.w, c.h, 2)
+                });
+                assert_eq!(
+                    unsafe {
+                        skip(
+                            src8.as_ptr(),
+                            sstride as i32,
+                            refs8[0].as_ptr(),
+                            rstride as i32,
+                        )
+                    },
+                    exp_skip[0]
+                );
+                let mut out_skip = [0u32; 4];
+                unsafe {
+                    skip4d(
+                        src8.as_ptr(),
+                        sstride as i32,
+                        ref_ptrs8.as_ptr(),
+                        rstride as i32,
+                        out_skip.as_mut_ptr(),
+                    );
+                }
+                assert_eq!(out_skip, exp_skip);
+            }
+
+            let src16: Vec<u16> = (0..c.h * sstride)
+                .map(|i| ((i * 257 + 19) & 0x0fff) as u16)
+                .collect();
+            let refs16: Vec<Vec<u16>> = (0..4)
+                .map(|k| {
+                    (0..c.h * rstride)
+                        .map(|i| ((i * (131 + k * 29) + k * 401 + 5) & 0x0fff) as u16)
+                        .collect()
+                })
+                .collect();
+            let sp16: Vec<u16> = (0..c.w * c.h)
+                .map(|i| ((i * 193 + 17) & 0x0fff) as u16)
+                .collect();
+            let ref_ptrs16: [*const u8; 4] = [
+                byte_ptr(refs16[0].as_ptr()),
+                byte_ptr(refs16[1].as_ptr()),
+                byte_ptr(refs16[2].as_ptr()),
+                byte_ptr(refs16[3].as_ptr()),
+            ];
+
+            let hexp4: [u32; 4] = core::array::from_fn(|k| {
+                ref_sad_u16(&src16, sstride, &refs16[k], rstride, c.w, c.h, 1)
+            });
+            assert_eq!(
+                unsafe {
+                    (c.hsad)(
+                        byte_ptr(src16.as_ptr()),
+                        sstride as i32,
+                        ref_ptrs16[0],
+                        rstride as i32,
+                    )
+                },
+                hexp4[0]
+            );
+            let (mut hout4, mut hout3) = ([0u32; 4], [0u32; 4]);
+            unsafe {
+                (c.hsad4d)(
+                    byte_ptr(src16.as_ptr()),
+                    sstride as i32,
+                    ref_ptrs16.as_ptr(),
+                    rstride as i32,
+                    hout4.as_mut_ptr(),
+                );
+                (c.hsad3d)(
+                    byte_ptr(src16.as_ptr()),
+                    sstride as i32,
+                    ref_ptrs16.as_ptr(),
+                    rstride as i32,
+                    hout3.as_mut_ptr(),
+                );
+            }
+            assert_eq!(hout4, hexp4);
+            assert_eq!(hout3, hexp4);
+
+            if let Some(havg) = c.havg {
+                assert_eq!(
+                    unsafe {
+                        havg(
+                            byte_ptr(src16.as_ptr()),
+                            sstride as i32,
+                            ref_ptrs16[2],
+                            rstride as i32,
+                            byte_ptr(sp16.as_ptr()),
+                        )
+                    },
+                    ref_sad_avg_u16(&src16, sstride, &refs16[2], rstride, &sp16, c.w, c.h)
+                );
+            }
+            if let Some((hskip, hskip4d)) = c.hskip {
+                let hexp_skip: [u32; 4] = core::array::from_fn(|k| {
+                    ref_sad_u16(&src16, sstride, &refs16[k], rstride, c.w, c.h, 2)
+                });
+                assert_eq!(
+                    unsafe {
+                        hskip(
+                            byte_ptr(src16.as_ptr()),
+                            sstride as i32,
+                            ref_ptrs16[0],
+                            rstride as i32,
+                        )
+                    },
+                    hexp_skip[0]
+                );
+                let mut hout_skip = [0u32; 4];
+                unsafe {
+                    hskip4d(
+                        byte_ptr(src16.as_ptr()),
+                        sstride as i32,
+                        ref_ptrs16.as_ptr(),
+                        rstride as i32,
+                        hout_skip.as_mut_ptr(),
+                    );
+                }
+                assert_eq!(hout_skip, hexp_skip);
+            }
+        }
     }
 }

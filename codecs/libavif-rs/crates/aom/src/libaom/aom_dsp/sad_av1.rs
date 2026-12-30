@@ -404,4 +404,192 @@ mod tests {
             50 * 16
         );
     }
+
+    fn byte_ptr(p: *const u16) -> *const u8 {
+        ((p as usize) >> 1) as *const u8
+    }
+
+    #[test]
+    fn masked_and_obmc_sad_match_reference_across_representative_sizes() {
+        type MaskedFn = unsafe extern "C-unwind" fn(
+            *const u8,
+            i32,
+            *const u8,
+            i32,
+            *const u8,
+            *const u8,
+            i32,
+            i32,
+        ) -> u32;
+        type ObmcFn = unsafe extern "C-unwind" fn(*const u8, i32, *const i32, *const i32) -> u32;
+
+        let cases: [(usize, usize, MaskedFn, MaskedFn, ObmcFn, ObmcFn); 6] = [
+            (
+                4,
+                8,
+                aom_masked_sad4x8_c,
+                aom_highbd_masked_sad4x8_c,
+                aom_obmc_sad4x8_c,
+                aom_highbd_obmc_sad4x8_c,
+            ),
+            (
+                8,
+                4,
+                aom_masked_sad8x4_c,
+                aom_highbd_masked_sad8x4_c,
+                aom_obmc_sad8x4_c,
+                aom_highbd_obmc_sad8x4_c,
+            ),
+            (
+                8,
+                16,
+                aom_masked_sad8x16_c,
+                aom_highbd_masked_sad8x16_c,
+                aom_obmc_sad8x16_c,
+                aom_highbd_obmc_sad8x16_c,
+            ),
+            (
+                16,
+                16,
+                aom_masked_sad16x16_c,
+                aom_highbd_masked_sad16x16_c,
+                aom_obmc_sad16x16_c,
+                aom_highbd_obmc_sad16x16_c,
+            ),
+            (
+                32,
+                32,
+                aom_masked_sad32x32_c,
+                aom_highbd_masked_sad32x32_c,
+                aom_obmc_sad32x32_c,
+                aom_highbd_obmc_sad32x32_c,
+            ),
+            (
+                64,
+                64,
+                aom_masked_sad64x64_c,
+                aom_highbd_masked_sad64x64_c,
+                aom_obmc_sad64x64_c,
+                aom_highbd_obmc_sad64x64_c,
+            ),
+        ];
+
+        for (w, h, masked8, masked16, obmc8, obmc16) in cases {
+            let sstride = w + 5;
+            let rstride = w + 9;
+            let mstride = w + 3;
+            let src8: Vec<u8> = (0..h * sstride)
+                .map(|i| ((i * 41 + 13) & 0xff) as u8)
+                .collect();
+            let ref8: Vec<u8> = (0..h * rstride)
+                .map(|i| ((i * 23 + 7) & 0xff) as u8)
+                .collect();
+            let sp8: Vec<u8> = (0..w * h).map(|i| ((i * 17 + 31) & 0xff) as u8).collect();
+            let msk: Vec<u8> = (0..h * mstride).map(|i| ((i * 13) % 65) as u8).collect();
+            let wsrc: Vec<i32> = (0..w * h)
+                .map(|i| ((i as i32 * 97 - 500) % 4096) * 4096)
+                .collect();
+            let obmc_mask: Vec<i32> = (0..w * h).map(|i| ((i * 31) % 4097) as i32).collect();
+
+            let src16: Vec<u16> = (0..h * sstride)
+                .map(|i| ((i * 271 + 19) & 0x0fff) as u16)
+                .collect();
+            let ref16: Vec<u16> = (0..h * rstride)
+                .map(|i| ((i * 149 + 5) & 0x0fff) as u16)
+                .collect();
+            let sp16: Vec<u16> = (0..w * h)
+                .map(|i| ((i * 199 + 11) & 0x0fff) as u16)
+                .collect();
+
+            for inv in [0, 1] {
+                let mut exp8 = 0u32;
+                let mut exp16 = 0u32;
+                for y in 0..h {
+                    for x in 0..w {
+                        let m = msk[y * mstride + x] as i32;
+                        let (a8, b8) = if inv == 0 {
+                            (ref8[y * rstride + x] as i32, sp8[y * w + x] as i32)
+                        } else {
+                            (sp8[y * w + x] as i32, ref8[y * rstride + x] as i32)
+                        };
+                        let p8 = ((m * a8 + (64 - m) * b8 + 32) >> 6) as i16;
+                        exp8 += (p8 as i32 - src8[y * sstride + x] as i32).unsigned_abs();
+
+                        let (a16, b16) = if inv == 0 {
+                            (ref16[y * rstride + x] as i32, sp16[y * w + x] as i32)
+                        } else {
+                            (sp16[y * w + x] as i32, ref16[y * rstride + x] as i32)
+                        };
+                        let p16 = ((m * a16 + (64 - m) * b16 + 32) >> 6) as u16;
+                        exp16 += p16.abs_diff(src16[y * sstride + x]) as u32;
+                    }
+                }
+                assert_eq!(
+                    unsafe {
+                        masked8(
+                            src8.as_ptr(),
+                            sstride as i32,
+                            ref8.as_ptr(),
+                            rstride as i32,
+                            sp8.as_ptr(),
+                            msk.as_ptr(),
+                            mstride as i32,
+                            inv,
+                        )
+                    },
+                    exp8
+                );
+                assert_eq!(
+                    unsafe {
+                        masked16(
+                            byte_ptr(src16.as_ptr()),
+                            sstride as i32,
+                            byte_ptr(ref16.as_ptr()),
+                            rstride as i32,
+                            byte_ptr(sp16.as_ptr()),
+                            msk.as_ptr(),
+                            mstride as i32,
+                            inv,
+                        )
+                    },
+                    exp16
+                );
+            }
+
+            let mut exp_obmc8 = 0u32;
+            let mut exp_obmc16 = 0u32;
+            for y in 0..h {
+                for x in 0..w {
+                    let ws = wsrc[y * w + x];
+                    let mk = obmc_mask[y * w + x];
+                    let d8 = ws - ref8[y * rstride + x] as i32 * mk;
+                    exp_obmc8 += (d8.unsigned_abs() + 2048) >> 12;
+                    let d16 = ws - ref16[y * rstride + x] as i32 * mk;
+                    exp_obmc16 += (d16.unsigned_abs() + 2048) >> 12;
+                }
+            }
+            assert_eq!(
+                unsafe {
+                    obmc8(
+                        ref8.as_ptr(),
+                        rstride as i32,
+                        wsrc.as_ptr(),
+                        obmc_mask.as_ptr(),
+                    )
+                },
+                exp_obmc8
+            );
+            assert_eq!(
+                unsafe {
+                    obmc16(
+                        byte_ptr(ref16.as_ptr()),
+                        rstride as i32,
+                        wsrc.as_ptr(),
+                        obmc_mask.as_ptr(),
+                    )
+                },
+                exp_obmc16
+            );
+        }
+    }
 }
