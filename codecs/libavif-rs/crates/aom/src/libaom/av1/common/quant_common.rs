@@ -317,8 +317,10 @@ pub(crate) fn qm_init(quant_params: &mut CommonQuantParams, num_planes: i32) {
                         295,
                         c"av1_qm_init"
                     );
-                    quant_params.gqmatrix[q][c][t] = &wt_matrix_ref[q][is_chroma][current];
-                    quant_params.giqmatrix[q][c][t] = &iwt_matrix_ref[q][is_chroma][current];
+                    quant_params.gqmatrix[q][c][t] =
+                        wt_matrix_ref[q][is_chroma][current..].as_ptr();
+                    quant_params.giqmatrix[q][c][t] =
+                        iwt_matrix_ref[q][is_chroma][current..].as_ptr();
                     current += size;
                 }
             }

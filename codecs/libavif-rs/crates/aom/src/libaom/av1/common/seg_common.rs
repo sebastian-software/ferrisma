@@ -182,22 +182,15 @@ pub(crate) unsafe extern "C-unwind" fn segfeatures_copy(
 }
 
 #[inline]
-pub(crate) fn fill_segment_id(
-    segment_ids: &mut [MaybeUninit<u8>],
-    x_mis: usize,
-    y_mis: usize,
-    mi_stride: usize,
-    segment_id: u8,
-) {
-    for y in 0..y_mis {
-        let start = y * mi_stride;
-        segment_ids[start..start + x_mis].fill(MaybeUninit::new(segment_id));
-    }
+pub(crate) fn fill_segment_id_row(row: &mut [MaybeUninit<u8>], segment_id: u8) {
+    row.fill(MaybeUninit::new(segment_id));
 }
 
-// SAFETY: caller guarantees that when `x_mis > 0 && y_mis > 0`, `mi_stride >= 0`
-// and `segment_ids.offset(mi_offset as isize)` points to `y_mis` writable
+// SAFETY: caller guarantees that when `x_mis > 0 && y_mis > 0`,
+// `segment_ids.offset(mi_offset as isize)` points to `y_mis` writable
 // (possibly uninitialized) rows of `x_mis` bytes spaced by `mi_stride` bytes.
+// Only the `x_mis` bytes of each row are touched so concurrent workers may
+// safely write disjoint tile columns in the same buffer.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn set_segment_id(
     segment_ids: *mut u8,
@@ -212,13 +205,14 @@ pub(crate) unsafe extern "C-unwind" fn set_segment_id(
     }
     let x = x_mis as usize;
     let y = y_mis as usize;
-    let stride = mi_stride as usize;
-    let total = (y - 1) * stride + x;
+    let stride = mi_stride as isize;
     let base = segment_ids
         .offset(mi_offset as isize)
         .cast::<MaybeUninit<u8>>();
-    let slice = core::slice::from_raw_parts_mut(base, total);
-    fill_segment_id(slice, x, y, stride, segment_id);
+    for row in 0..y {
+        let row_slice = core::slice::from_raw_parts_mut(base.offset((row as isize) * stride), x);
+        fill_segment_id_row(row_slice, segment_id);
+    }
 }
 
 #[cfg(test)]
@@ -303,10 +297,41 @@ mod tests {
     }
 
     #[test]
-    fn fill_segment_id_strided() {
-        let mut buf = [MaybeUninit::new(0u8); 12];
-        fill_segment_id(&mut buf[1..], 2, 3, 4, 7);
-        let actual: [u8; 12] = buf.map(|v| unsafe { v.assume_init() });
-        assert_eq!(actual, [0, 7, 7, 0, 0, 7, 7, 0, 0, 7, 7, 0]);
+    fn fill_segment_id_strided_and_concurrent_tile_columns() {
+        let mut buf = [0u8; 12];
+        // SAFETY: `buf` covers 3 rows of 2 bytes starting at offset 1 with stride 4.
+        unsafe {
+            set_segment_id(buf.as_mut_ptr(), 1, 2, 3, 4, 7);
+        }
+        assert_eq!(buf, [0, 7, 7, 0, 0, 7, 7, 0, 0, 7, 7, 0]);
+
+        #[derive(Copy, Clone)]
+        struct SendPtr(*mut u8);
+        impl SendPtr {
+            fn as_ptr(self) -> *mut u8 {
+                self.0
+            }
+        }
+        // SAFETY: test threads write strictly disjoint column ranges.
+        unsafe impl Send for SendPtr {}
+
+        let mut frame = [0u8; 8 * 16];
+        let base = SendPtr(frame.as_mut_ptr());
+        std::thread::scope(|s| {
+            let t1 = s.spawn(move || {
+                // SAFETY: columns 0..8 are disjoint from columns 8..16.
+                unsafe { set_segment_id(base.as_ptr(), 0, 8, 8, 16, 3) };
+            });
+            let t2 = s.spawn(move || {
+                // SAFETY: columns 8..16 are disjoint from columns 0..8.
+                unsafe { set_segment_id(base.as_ptr(), 8, 8, 8, 16, 5) };
+            });
+            t1.join().unwrap();
+            t2.join().unwrap();
+        });
+        for row in 0..8 {
+            assert_eq!(&frame[row * 16..row * 16 + 8], &[3; 8]);
+            assert_eq!(&frame[row * 16 + 8..row * 16 + 16], &[5; 8]);
+        }
     }
 }

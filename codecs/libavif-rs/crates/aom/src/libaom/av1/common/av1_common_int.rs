@@ -38,17 +38,16 @@ use crate::types::*;
 pub(crate) unsafe extern "C-unwind" fn assign_cur_frame_new_fb(
     cm: *mut AV1_COMMON,
 ) -> *mut RefCntBuffer {
-    let cm_ref = &mut *cm;
-    if !cm_ref.cur_frame.is_null() {
-        (*cm_ref.cur_frame).ref_count -= 1;
-        cm_ref.cur_frame = ptr::null_mut();
+    if !(*cm).cur_frame.is_null() {
+        (*(*cm).cur_frame).ref_count -= 1;
+        (*cm).cur_frame = ptr::null_mut();
     }
     let new_fb_idx = get_free_fb(cm);
     if new_fb_idx == INVALID_IDX {
         return ptr::null_mut();
     }
-    let cur = (*cm_ref.buffer_pool).frame_bufs.offset(new_fb_idx as isize);
-    cm_ref.cur_frame = cur;
+    let cur = (*(*cm).buffer_pool).frame_bufs.offset(new_fb_idx as isize);
+    (*cm).cur_frame = cur;
     aom_invalidate_pyramid((*cur).buf.y_pyramid);
     av1_invalidate_corner_list((*cur).buf.corners);
     (*cur).interp_filter_selected = [0; 4];
@@ -170,7 +169,11 @@ pub(crate) unsafe extern "C-unwind" fn ensure_mv_buffer(
     let mi_stride = cm_ref.mi_params.mi_stride;
     let (mvs_count, seg_map_count, mem_size) = mv_buffer_counts(mi_rows, mi_cols, mi_stride);
 
-    if buf_ref.mvs.is_null() || buf_ref.mi_rows != mi_rows || buf_ref.mi_cols != mi_cols {
+    if buf_ref.mvs.is_null()
+        || buf_ref.seg_map.is_null()
+        || buf_ref.mi_rows != mi_rows
+        || buf_ref.mi_cols != mi_cols
+    {
         aom_free(buf_ref.mvs.cast::<c_void>());
         buf_ref.mvs = ptr::null_mut();
         buf_ref.mi_rows = mi_rows;
@@ -411,8 +414,8 @@ pub(crate) fn classify_partition(
     bsize: BLOCK_SIZE,
     subsize: BLOCK_SIZE,
     check_ext: bool,
-    right_bsize: Option<BLOCK_SIZE>,
-    below_bsize: Option<BLOCK_SIZE>,
+    mut right_bsize: impl FnMut() -> BLOCK_SIZE,
+    mut below_bsize: impl FnMut() -> BLOCK_SIZE,
 ) -> PARTITION_TYPE {
     c_assert!(
         (bsize as i32) < BLOCK_SIZES_ALL as i32,
@@ -441,7 +444,7 @@ pub(crate) fn classify_partition(
                 1807,
                 c"get_partition"
             );
-            return if below_bsize == Some(subsize) {
+            return if below_bsize() == subsize {
                 PARTITION_HORZ as PARTITION_TYPE
             } else {
                 PARTITION_HORZ_B as PARTITION_TYPE
@@ -457,7 +460,7 @@ pub(crate) fn classify_partition(
                 1818,
                 c"get_partition"
             );
-            return if right_bsize == Some(subsize) {
+            return if right_bsize() == subsize {
                 PARTITION_VERT as PARTITION_TYPE
             } else {
                 PARTITION_VERT_B as PARTITION_TYPE
@@ -466,15 +469,11 @@ pub(crate) fn classify_partition(
             if sswide * 2 != bwide || sshigh * 2 != bhigh {
                 return PARTITION_SPLIT as PARTITION_TYPE;
             }
-            if let Some(below) = below_bsize {
-                if i32::from(mi_size_wide[below as usize]) == bwide {
-                    return PARTITION_HORZ_A as PARTITION_TYPE;
-                }
+            if i32::from(mi_size_wide[below_bsize() as usize]) == bwide {
+                return PARTITION_HORZ_A as PARTITION_TYPE;
             }
-            if let Some(right) = right_bsize {
-                if i32::from(mi_size_high[right as usize]) == bhigh {
-                    return PARTITION_VERT_A as PARTITION_TYPE;
-                }
+            if i32::from(mi_size_high[right_bsize() as usize]) == bhigh {
+                return PARTITION_VERT_A as PARTITION_TYPE;
             }
             return PARTITION_SPLIT as PARTITION_TYPE;
         }
@@ -501,8 +500,9 @@ pub(crate) fn classify_partition(
 
 // SAFETY: caller guarantees `cm` points to an initialized `AV1_COMMON` and,
 // when `mi_row < mi_rows && mi_col < mi_cols`, `cm.mi_params.mi_grid_base`
-// contains a valid `MB_MODE_INFO` pointer at `(mi_row, mi_col)` and valid (or
-// null) pointers at the half-block right/below offsets when within frame bounds.
+// contains a valid `MB_MODE_INFO` pointer at `(mi_row, mi_col)` and valid
+// pointers at the half-block right/below offsets whenever required by the
+// block's partition shape.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn get_partition(
     cm: *const AV1_COMMON,
@@ -518,25 +518,18 @@ pub(crate) unsafe extern "C-unwind" fn get_partition(
     let offset = (mi_row as isize) * stride + (mi_col as isize);
     let mi = mi_params.mi_grid_base.offset(offset);
     let subsize = (**mi).bsize;
-    if subsize == bsize {
-        return classify_partition(bsize, subsize, false, None, None);
-    }
     let bhigh = i32::from(mi_size_high[bsize as usize]);
     let bwide = i32::from(mi_size_wide[bsize as usize]);
     let check_ext = (bsize as i32) > BLOCK_8X8 as i32
         && (mi_row + bwide / 2) < mi_params.mi_rows
         && (mi_col + bhigh / 2) < mi_params.mi_cols;
-    let (right_bsize, below_bsize) = if check_ext {
-        let mbmi_right = *mi.offset((bwide / 2) as isize);
-        let mbmi_below = *mi.offset(((bhigh / 2) as isize) * stride);
-        (
-            mbmi_right.as_ref().map(|m| m.bsize),
-            mbmi_below.as_ref().map(|m| m.bsize),
-        )
-    } else {
-        (None, None)
-    };
-    classify_partition(bsize, subsize, check_ext, right_bsize, below_bsize)
+    classify_partition(
+        bsize,
+        subsize,
+        check_ext,
+        || (**mi.offset((bwide / 2) as isize)).bsize,
+        || (**mi.offset(((bhigh / 2) as isize) * stride)).bsize,
+    )
 }
 
 #[inline]
@@ -930,13 +923,12 @@ pub(crate) unsafe extern "C-unwind" fn set_entropy_context(
     mi_col: i32,
     num_planes: i32,
 ) {
-    let xd_ref = &mut *xd;
-    let bsize = (**xd_ref.mi).bsize;
+    let bsize = (**(*xd).mi).bsize;
     let mut row_offset = mi_row;
     let mut col_offset = mi_col;
     for i in 0..(num_planes as usize) {
-        let ss_x = xd_ref.plane[i].subsampling_x;
-        let ss_y = xd_ref.plane[i].subsampling_y;
+        let ss_x = (*xd).plane[i].subsampling_x;
+        let ss_y = (*xd).plane[i].subsampling_y;
         if ss_y != 0 && (mi_row & 0x1) != 0 && mi_size_high[bsize as usize] == 1 {
             row_offset = mi_row - 1;
         }
@@ -945,8 +937,10 @@ pub(crate) unsafe extern "C-unwind" fn set_entropy_context(
         }
         let above_idx = (col_offset >> ss_x) as isize;
         let left_idx = ((row_offset & MAX_MIB_MASK) >> ss_y) as usize;
-        xd_ref.plane[i].above_entropy_context = xd_ref.above_entropy_context[i].offset(above_idx);
-        xd_ref.plane[i].left_entropy_context = &raw mut xd_ref.left_entropy_context[i][left_idx];
+        (*xd).plane[i].above_entropy_context = (*xd).above_entropy_context[i].offset(above_idx);
+        (*xd).plane[i].left_entropy_context = (&raw mut (*xd).left_entropy_context[i])
+            .cast::<ENTROPY_CONTEXT>()
+            .add(left_idx);
     }
 }
 
@@ -1330,6 +1324,8 @@ pub(crate) fn above_context_zero_layout(
 // initialized structs, and `cm.above_contexts` buffers for `tile_row` cover
 // the aligned tile column range `[mi_col_start, mi_col_start + aligned_width)`
 // (and subsampled range for chroma planes when `num_planes > 1` and non-null).
+// Only shared references to `seq_params` and `above_contexts` are formed so
+// concurrent tile workers may zero disjoint ranges in `cm.above_contexts`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn av1_zero_above_context(
     cm: *mut AV1_COMMON,
@@ -1338,8 +1334,7 @@ pub(crate) unsafe extern "C-unwind" fn av1_zero_above_context(
     mi_col_end: i32,
     tile_row: i32,
 ) {
-    let cm_ref = &mut *cm;
-    let seq_params = &*cm_ref.seq_params;
+    let seq_params = &*(*cm).seq_params;
     let num_planes = num_planes_from_seq(seq_params);
     let layout = above_context_zero_layout(
         mi_col_start,
@@ -1348,7 +1343,7 @@ pub(crate) unsafe extern "C-unwind" fn av1_zero_above_context(
         seq_params.subsampling_x,
     );
     let row = tile_row as isize;
-    let above_contexts = &cm_ref.above_contexts;
+    let above_contexts = &(*cm).above_contexts;
 
     if layout.width_y > 0 {
         let y_ent = core::slice::from_raw_parts_mut(
@@ -1440,7 +1435,13 @@ mod tests {
         assert_eq!(partition_cdf_length(BLOCK_128X128), 8);
 
         assert_eq!(
-            classify_partition(BLOCK_16X16, BLOCK_16X16, false, None, None),
+            classify_partition(
+                BLOCK_16X16,
+                BLOCK_16X16,
+                false,
+                || unreachable!(),
+                || unreachable!(),
+            ),
             PARTITION_NONE as PARTITION_TYPE
         );
         assert_eq!(
@@ -1448,8 +1449,8 @@ mod tests {
                 BLOCK_16X16,
                 BLOCK_16X8,
                 true,
-                Some(BLOCK_16X8),
-                Some(BLOCK_16X8)
+                || unreachable!(),
+                || BLOCK_16X8,
             ),
             PARTITION_HORZ as PARTITION_TYPE
         );
@@ -1458,8 +1459,8 @@ mod tests {
                 BLOCK_16X16,
                 BLOCK_16X8,
                 true,
-                Some(BLOCK_16X8),
-                Some(BLOCK_8X8)
+                || unreachable!(),
+                || BLOCK_8X8,
             ),
             PARTITION_HORZ_B as PARTITION_TYPE
         );
@@ -1468,19 +1469,13 @@ mod tests {
                 BLOCK_16X16,
                 BLOCK_8X8,
                 true,
-                Some(BLOCK_8X8),
-                Some(BLOCK_16X8)
+                || unreachable!(),
+                || BLOCK_16X8,
             ),
             PARTITION_HORZ_A as PARTITION_TYPE
         );
         assert_eq!(
-            classify_partition(
-                BLOCK_16X16,
-                BLOCK_8X8,
-                true,
-                Some(BLOCK_8X16),
-                Some(BLOCK_8X8)
-            ),
+            classify_partition(BLOCK_16X16, BLOCK_8X8, true, || BLOCK_8X16, || BLOCK_8X8,),
             PARTITION_VERT_A as PARTITION_TYPE
         );
         assert_eq!(
@@ -1488,8 +1483,8 @@ mod tests {
                 BLOCK_16X16,
                 BLOCK_8X16,
                 true,
-                Some(BLOCK_8X8),
-                Some(BLOCK_8X16)
+                || BLOCK_8X8,
+                || unreachable!(),
             ),
             PARTITION_VERT_B as PARTITION_TYPE
         );
@@ -1498,8 +1493,8 @@ mod tests {
                 BLOCK_16X16,
                 BLOCK_16X4,
                 true,
-                Some(BLOCK_16X4),
-                Some(BLOCK_16X4)
+                || unreachable!(),
+                || unreachable!(),
             ),
             PARTITION_HORZ_4 as PARTITION_TYPE
         );
@@ -1508,8 +1503,8 @@ mod tests {
                 BLOCK_16X16,
                 BLOCK_4X16,
                 true,
-                Some(BLOCK_4X16),
-                Some(BLOCK_4X16)
+                || unreachable!(),
+                || unreachable!(),
             ),
             PARTITION_VERT_4 as PARTITION_TYPE
         );
@@ -1549,5 +1544,210 @@ mod tests {
                 width_uv: 8,
             }
         );
+    }
+
+    #[test]
+    fn av1_zero_above_context_concurrent_tile_workers() {
+        #[derive(Copy, Clone)]
+        struct SendCm(*mut AV1_COMMON);
+        impl SendCm {
+            fn as_ptr(self) -> *mut AV1_COMMON {
+                self.0
+            }
+        }
+        // SAFETY: test threads zero strictly disjoint column slices inside `above_contexts`.
+        unsafe impl Send for SendCm {}
+
+        #[derive(Copy, Clone)]
+        struct SendXd(*const MACROBLOCKD);
+        impl SendXd {
+            fn as_ptr(self) -> *const MACROBLOCKD {
+                self.0
+            }
+        }
+        // SAFETY: `xd` is read-only and never mutated during the test.
+        unsafe impl Send for SendXd {}
+
+        // SAFETY: `SequenceHeader`, `AV1_COMMON`, and `MACROBLOCKD` are C-layout POD structs.
+        let mut seq: SequenceHeader = unsafe { core::mem::zeroed() };
+        seq.mib_size_log2 = 4; // 16 MIs per superblock
+        seq.subsampling_x = 1;
+        seq.monochrome = 0;
+
+        let mut y_ent = [9 as ENTROPY_CONTEXT; 32];
+        let mut u_ent = [9 as ENTROPY_CONTEXT; 16];
+        let mut v_ent = [9 as ENTROPY_CONTEXT; 16];
+        let mut part = [9 as PARTITION_CONTEXT; 32];
+        let mut txfm = [9 as TXFM_CONTEXT; 32];
+
+        let mut y_rows = [y_ent.as_mut_ptr()];
+        let mut u_rows = [u_ent.as_mut_ptr()];
+        let mut v_rows = [v_ent.as_mut_ptr()];
+        let mut part_rows = [part.as_mut_ptr()];
+        let mut txfm_rows = [txfm.as_mut_ptr()];
+
+        let mut cm: AV1_COMMON = unsafe { core::mem::zeroed() };
+        cm.seq_params = &raw mut seq;
+        cm.above_contexts.entropy[0] = y_rows.as_mut_ptr();
+        cm.above_contexts.entropy[1] = u_rows.as_mut_ptr();
+        cm.above_contexts.entropy[2] = v_rows.as_mut_ptr();
+        cm.above_contexts.partition = part_rows.as_mut_ptr();
+        cm.above_contexts.txfm = txfm_rows.as_mut_ptr();
+
+        let xd: MACROBLOCKD = unsafe { core::mem::zeroed() };
+        let cm_ptr = SendCm(&raw mut cm);
+        let xd_ptr = SendXd(&raw const xd);
+
+        std::thread::scope(|s| {
+            let t1 = s.spawn(move || {
+                // SAFETY: columns 0..16 are disjoint from columns 16..32.
+                unsafe { av1_zero_above_context(cm_ptr.as_ptr(), xd_ptr.as_ptr(), 0, 16, 0) };
+            });
+            let t2 = s.spawn(move || {
+                // SAFETY: columns 16..32 are disjoint from columns 0..16.
+                unsafe { av1_zero_above_context(cm_ptr.as_ptr(), xd_ptr.as_ptr(), 16, 32, 0) };
+            });
+            t1.join().unwrap();
+            t2.join().unwrap();
+        });
+
+        assert_eq!(y_ent, [0 as ENTROPY_CONTEXT; 32]);
+        assert_eq!(u_ent, [0 as ENTROPY_CONTEXT; 16]);
+        assert_eq!(v_ent, [0 as ENTROPY_CONTEXT; 16]);
+        assert_eq!(part, [0 as PARTITION_CONTEXT; 32]);
+        assert_eq!(
+            txfm,
+            [tx_size_wide[TX_SIZES_LARGEST as usize] as TXFM_CONTEXT; 32]
+        );
+    }
+
+    #[test]
+    fn set_entropy_context_preserves_multi_element_provenance() {
+        // SAFETY: `MACROBLOCKD` and `MB_MODE_INFO` are C-layout POD structs.
+        let mut xd: MACROBLOCKD = unsafe { core::mem::zeroed() };
+        let mut mbmi: MB_MODE_INFO = unsafe { core::mem::zeroed() };
+        mbmi.bsize = BLOCK_16X16;
+        let mut mi_ptr: *mut MB_MODE_INFO = &raw mut mbmi;
+        xd.mi = &raw mut mi_ptr;
+        xd.plane[1].subsampling_x = 1;
+        xd.plane[1].subsampling_y = 1;
+        xd.plane[2].subsampling_x = 1;
+        xd.plane[2].subsampling_y = 1;
+
+        let mut above_y = [0 as ENTROPY_CONTEXT; 32];
+        let mut above_u = [0 as ENTROPY_CONTEXT; 16];
+        let mut above_v = [0 as ENTROPY_CONTEXT; 16];
+        xd.above_entropy_context[0] = above_y.as_mut_ptr();
+        xd.above_entropy_context[1] = above_u.as_mut_ptr();
+        xd.above_entropy_context[2] = above_v.as_mut_ptr();
+
+        // SAFETY: `xd` has valid `mi` and above/left context buffers.
+        unsafe {
+            set_entropy_context(&raw mut xd, 4, 8, 3);
+            // Write 4 consecutive entries through the stored `left_entropy_context` pointer
+            // (which starts at index 4 in `xd.left_entropy_context[0]`).
+            for k in 0..4isize {
+                *xd.plane[0].left_entropy_context.offset(k) = (10 + k) as ENTROPY_CONTEXT;
+            }
+            // Write 2 consecutive chroma entries starting at index 2 in `xd.left_entropy_context[1]`.
+            for k in 0..2isize {
+                *xd.plane[1].left_entropy_context.offset(k) = (20 + k) as ENTROPY_CONTEXT;
+            }
+        }
+        assert_eq!(&xd.left_entropy_context[0][4..8], &[10, 11, 12, 13]);
+        assert_eq!(&xd.left_entropy_context[1][2..4], &[20, 21]);
+
+        // Also exercise `av1_set_entropy_contexts` and `av1_reset_entropy_context`
+        // writing through `xd.plane[i].left_entropy_context` back into `xd`.
+        xd.is_chroma_ref = true;
+        // SAFETY: `xd` has initialized plane pointers from `set_entropy_context`.
+        unsafe {
+            crate::av1::common::blockd::av1_set_entropy_contexts(
+                &raw const xd,
+                &raw mut xd.plane[0],
+                0,
+                BLOCK_16X16,
+                TX_8X8 as TX_SIZE,
+                1,
+                0,
+                0,
+            );
+            assert_eq!(&xd.left_entropy_context[0][4..6], &[1, 1]);
+            assert_eq!(&above_y[8..10], &[1, 1]);
+            crate::av1::common::blockd::av1_reset_entropy_context(&raw mut xd, BLOCK_16X16, 3);
+        }
+        assert_eq!(&xd.left_entropy_context[0][4..8], &[0, 0, 0, 0]);
+        assert_eq!(&xd.left_entropy_context[1][2..4], &[0, 0]);
+        assert_eq!(&above_y[8..12], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn get_partition_lazily_dereferences_neighbors() {
+        // SAFETY: `AV1_COMMON` and `MB_MODE_INFO` are C-layout POD structs.
+        let mut cm: AV1_COMMON = unsafe { core::mem::zeroed() };
+        let mut mbmi: MB_MODE_INFO = unsafe { core::mem::zeroed() };
+        // Leave every other grid slot null to verify unused neighbors are never read.
+        let mut grid = [ptr::null_mut::<MB_MODE_INFO>(); 64];
+        grid[0] = &raw mut mbmi;
+        cm.mi_params.mi_rows = 8;
+        cm.mi_params.mi_cols = 8;
+        cm.mi_params.mi_stride = 8;
+        cm.mi_params.mi_grid_base = grid.as_mut_ptr();
+
+        mbmi.bsize = BLOCK_16X16;
+        // SAFETY: slot (0, 0) is valid; right/below slots are null and must not be read.
+        assert_eq!(
+            unsafe { get_partition(&raw const cm, 0, 0, BLOCK_16X16) },
+            PARTITION_NONE as PARTITION_TYPE
+        );
+        mbmi.bsize = BLOCK_16X4;
+        assert_eq!(
+            unsafe { get_partition(&raw const cm, 0, 0, BLOCK_16X16) },
+            PARTITION_HORZ_4 as PARTITION_TYPE
+        );
+        mbmi.bsize = BLOCK_4X16;
+        assert_eq!(
+            unsafe { get_partition(&raw const cm, 0, 0, BLOCK_16X16) },
+            PARTITION_VERT_4 as PARTITION_TYPE
+        );
+    }
+
+    #[test]
+    fn assign_cur_frame_new_fb_updates_refcounts_without_aliasing() {
+        // SAFETY: `AV1_COMMON`, `BufferPool`, and `RefCntBuffer` are C-layout POD structs.
+        let mut pool: BufferPool = unsafe { core::mem::zeroed() };
+        let mut bufs: [RefCntBuffer; 2] = unsafe { core::mem::zeroed() };
+        bufs[0].ref_count = 1;
+        bufs[1].ref_count = 0;
+        bufs[1].interp_filter_selected = [1, 2, 3, 4];
+        pool.frame_bufs = bufs.as_mut_ptr();
+        pool.num_frame_bufs = 2;
+
+        let mut cm: AV1_COMMON = unsafe { core::mem::zeroed() };
+        cm.buffer_pool = &raw mut pool;
+        cm.cur_frame = &raw mut bufs[0];
+
+        // SAFETY: initialize `pool_mutex`, call `assign_cur_frame_new_fb`, and destroy the mutex.
+        unsafe {
+            crate::platform::sync_op(crate::platform::SyncOp::MutexInit(
+                &raw mut pool.pool_mutex,
+                ptr::null(),
+            ));
+            let new_fb = assign_cur_frame_new_fb(&raw mut cm);
+            assert_eq!(new_fb, &raw mut bufs[0]);
+            // Note: buffer 0 had its ref_count decremented to 0 first, so `get_free_fb`
+            // picks buffer 0 again with ref_count == 1. Now keep buffer 0 referenced twice
+            // so `assign_cur_frame_new_fb` moves `cur_frame` to buffer 1.
+            bufs[0].ref_count = 2;
+            let second_fb = assign_cur_frame_new_fb(&raw mut cm);
+            assert_eq!(second_fb, &raw mut bufs[1]);
+            assert_eq!(cm.cur_frame, &raw mut bufs[1]);
+            assert_eq!(bufs[0].ref_count, 1);
+            assert_eq!(bufs[1].ref_count, 1);
+            assert_eq!(bufs[1].interp_filter_selected, [0; 4]);
+            crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy(
+                &raw mut pool.pool_mutex,
+            ));
+        }
     }
 }

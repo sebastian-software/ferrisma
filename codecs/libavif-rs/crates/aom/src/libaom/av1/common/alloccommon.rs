@@ -655,22 +655,21 @@ pub unsafe extern "C-unwind" fn av1_alloc_restoration_buffers(
 // whose restoration buffers were allocated by `av1_alloc_restoration_buffers`
 // (or zero-initialized).
 pub unsafe extern "C-unwind" fn av1_free_restoration_buffers(cm: *mut AV1_COMMON) {
-    let cm_ref = &mut *cm;
     for p in 0..(MAX_MB_PLANE as usize) {
-        av1_free_restoration_struct(&raw mut cm_ref.rst_info[p]);
+        av1_free_restoration_struct(&raw mut (*cm).rst_info[p]);
     }
-    aom_free(cm_ref.rst_tmpbuf.cast::<c_void>());
-    cm_ref.rst_tmpbuf = ptr::null_mut();
-    aom_free(cm_ref.rlbs.cast::<c_void>());
-    cm_ref.rlbs = ptr::null_mut();
+    aom_free((*cm).rst_tmpbuf.cast::<c_void>());
+    (*cm).rst_tmpbuf = ptr::null_mut();
+    aom_free((*cm).rlbs.cast::<c_void>());
+    (*cm).rlbs = ptr::null_mut();
     for p in 0..(MAX_MB_PLANE as usize) {
-        let boundaries = &mut cm_ref.rst_info[p].boundaries;
-        aom_free(boundaries.stripe_boundary_above.cast::<c_void>());
-        aom_free(boundaries.stripe_boundary_below.cast::<c_void>());
-        boundaries.stripe_boundary_above = ptr::null_mut();
-        boundaries.stripe_boundary_below = ptr::null_mut();
+        let boundaries = &raw mut (*cm).rst_info[p].boundaries;
+        aom_free((*boundaries).stripe_boundary_above.cast::<c_void>());
+        aom_free((*boundaries).stripe_boundary_below.cast::<c_void>());
+        (*boundaries).stripe_boundary_above = ptr::null_mut();
+        (*boundaries).stripe_boundary_below = ptr::null_mut();
     }
-    aom_free_frame_buffer(&raw mut cm_ref.rst_frame);
+    aom_free_frame_buffer(&raw mut (*cm).rst_frame);
 }
 
 // SAFETY: caller guarantees `above_contexts` points to an initialized writable
@@ -719,13 +718,12 @@ pub unsafe extern "C-unwind" fn av1_free_above_context_buffers(
 }
 
 // SAFETY: caller guarantees `cm` points to an initialized writable `AV1_COMMON`
-// whose `mi_params.free_mi` callback (if `Some`) is valid for `&mut cm.mi_params`.
+// whose `mi_params.free_mi` callback (if `Some`) is valid for `&raw mut (*cm).mi_params`.
 pub unsafe extern "C-unwind" fn av1_free_context_buffers(cm: *mut AV1_COMMON) {
-    let cm_ref = &mut *cm;
-    if let Some(free_mi) = cm_ref.mi_params.free_mi {
-        free_mi(&raw mut cm_ref.mi_params);
+    if let Some(free_mi) = (*cm).mi_params.free_mi {
+        free_mi(&raw mut (*cm).mi_params);
     }
-    av1_free_above_context_buffers(&raw mut cm_ref.above_contexts);
+    av1_free_above_context_buffers(&raw mut (*cm).above_contexts);
 }
 
 #[inline]
@@ -807,28 +805,30 @@ pub(crate) fn mi_buffer_sizes(mi_params: &CommonModeInfoParams) -> (i32, i32) {
 // `CommonModeInfoParams` with a valid `free_mi` callback. On OOM, returns `1`
 // with any partial allocations stored on `mi_params` for `free_mi` cleanup.
 unsafe fn alloc_mi(mi_params: *mut CommonModeInfoParams) -> i32 {
-    let mp = &mut *mi_params;
-    let (mi_grid_size, alloc_mi_size) = mi_buffer_sizes(mp);
-    if mp.mi_alloc_size < alloc_mi_size || mp.mi_grid_size < mi_grid_size {
-        mp.free_mi.expect("non-null function pointer")(mi_params);
-        mp.mi_alloc =
+    let (mi_grid_size, alloc_mi_size) = mi_buffer_sizes(&*mi_params);
+    if (*mi_params).mi_alloc_size < alloc_mi_size || (*mi_params).mi_grid_size < mi_grid_size {
+        let free_mi = (*mi_params).free_mi.expect("non-null function pointer");
+        free_mi(mi_params);
+        (*mi_params).mi_alloc =
             aom_calloc(alloc_mi_size as usize, size_of::<MB_MODE_INFO>()).cast::<MB_MODE_INFO>();
-        if mp.mi_alloc.is_null() {
+        if (*mi_params).mi_alloc.is_null() {
             return 1;
         }
-        mp.mi_alloc_size = alloc_mi_size;
+        (*mi_params).mi_alloc_size = alloc_mi_size;
 
-        mp.mi_grid_base = aom_calloc(mi_grid_size as usize, size_of::<*mut MB_MODE_INFO>())
-            .cast::<*mut MB_MODE_INFO>();
-        if mp.mi_grid_base.is_null() {
+        (*mi_params).mi_grid_base =
+            aom_calloc(mi_grid_size as usize, size_of::<*mut MB_MODE_INFO>())
+                .cast::<*mut MB_MODE_INFO>();
+        if (*mi_params).mi_grid_base.is_null() {
             return 1;
         }
 
-        mp.tx_type_map = aom_calloc(mi_grid_size as usize, size_of::<TX_TYPE>()).cast::<TX_TYPE>();
-        if mp.tx_type_map.is_null() {
+        (*mi_params).tx_type_map =
+            aom_calloc(mi_grid_size as usize, size_of::<TX_TYPE>()).cast::<TX_TYPE>();
+        if (*mi_params).tx_type_map.is_null() {
             return 1;
         }
-        mp.mi_grid_size = mi_grid_size;
+        (*mi_params).mi_grid_size = mi_grid_size;
     }
     0
 }
@@ -908,5 +908,51 @@ mod tests {
         assert_eq!(stride_8, stride_10);
         assert_eq!(stride_8 % 32, 0);
         assert_eq!(size_10, size_8 * 2);
+    }
+
+    #[test]
+    fn alloc_mi_reallocation_with_real_free_mi() {
+        unsafe extern "C-unwind" fn test_free_mi(mi_params: *mut CommonModeInfoParams) {
+            aom_free((*mi_params).mi_alloc.cast::<c_void>());
+            (*mi_params).mi_alloc = ptr::null_mut();
+            (*mi_params).mi_alloc_size = 0;
+            aom_free((*mi_params).mi_grid_base.cast::<c_void>());
+            (*mi_params).mi_grid_base = ptr::null_mut();
+            aom_free((*mi_params).tx_type_map.cast::<c_void>());
+            (*mi_params).tx_type_map = ptr::null_mut();
+            (*mi_params).mi_grid_size = 0;
+        }
+
+        // SAFETY: `CommonModeInfoParams` is a C-layout POD struct; all-zero is valid.
+        let mut mp: CommonModeInfoParams = unsafe { core::mem::zeroed() };
+        mp.free_mi = Some(test_free_mi);
+        mp.mi_rows = 16;
+        mp.mi_cols = 16;
+        mp.mi_stride = 32;
+        mp.mi_alloc_bsize = BLOCK_4X4;
+        mp.mi_alloc_stride = 32;
+
+        // SAFETY: `mp` is valid and `test_free_mi` frees and nulls all buffers cleanly.
+        unsafe {
+            assert_eq!(alloc_mi(&raw mut mp), 0);
+            assert!(!mp.mi_alloc.is_null());
+            assert!(!mp.mi_grid_base.is_null());
+            assert!(!mp.tx_type_map.is_null());
+            assert_eq!(mp.mi_grid_size, 32 * 32);
+            assert_eq!(mp.mi_alloc_size, 32 * 32);
+
+            // Trigger a second allocation that invokes `free_mi` before allocating larger buffers.
+            mp.mi_rows = 40;
+            mp.mi_stride = 64;
+            mp.mi_alloc_stride = 64;
+            assert_eq!(alloc_mi(&raw mut mp), 0);
+            assert_eq!(mp.mi_grid_size, 64 * 64);
+            assert_eq!(mp.mi_alloc_size, 64 * 64);
+
+            test_free_mi(&raw mut mp);
+            assert!(mp.mi_alloc.is_null());
+            assert!(mp.mi_grid_base.is_null());
+            assert!(mp.tx_type_map.is_null());
+        }
     }
 }

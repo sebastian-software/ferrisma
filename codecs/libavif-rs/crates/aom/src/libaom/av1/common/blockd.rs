@@ -181,19 +181,21 @@ pub unsafe extern "C-unwind" fn av1_set_entropy_contexts(
     aoff: i32,
     loff: i32,
 ) {
-    let xd_ref = &*xd;
-    let pd_ref = &*pd;
+    let mb_to_right_edge = (*xd).mb_to_right_edge;
+    let mb_to_bottom_edge = (*xd).mb_to_bottom_edge;
+    let subsampling_x = (*xd).plane[plane as usize].subsampling_x;
+    let subsampling_y = (*xd).plane[plane as usize].subsampling_y;
     let txs_wide = tx_size_wide_unit[tx_size as usize] as usize;
     let txs_high = tx_size_high_unit[tx_size as usize] as usize;
     let above = core::slice::from_raw_parts_mut(
-        pd_ref
+        (*pd)
             .above_entropy_context
             .offset(aoff as isize)
             .cast::<MaybeUninit<ENTROPY_CONTEXT>>(),
         txs_wide,
     );
     let left = core::slice::from_raw_parts_mut(
-        pd_ref
+        (*pd)
             .left_entropy_context
             .offset(loff as isize)
             .cast::<MaybeUninit<ENTROPY_CONTEXT>>(),
@@ -202,10 +204,10 @@ pub unsafe extern "C-unwind" fn av1_set_entropy_contexts(
     set_entropy_contexts(
         above,
         left,
-        xd_ref.mb_to_right_edge,
-        xd_ref.mb_to_bottom_edge,
-        xd_ref.plane[plane as usize].subsampling_x,
-        xd_ref.plane[plane as usize].subsampling_y,
+        mb_to_right_edge,
+        mb_to_bottom_edge,
+        subsampling_x,
+        subsampling_y,
         plane_bsize,
         tx_size,
         has_eob,
@@ -230,20 +232,22 @@ pub unsafe extern "C-unwind" fn av1_reset_entropy_context(
         60,
         c"av1_reset_entropy_context"
     );
-    let xd_ref = &*xd;
-    let nplanes = (1 + (num_planes - 1) * i32::from(xd_ref.is_chroma_ref)) as usize;
+    let nplanes = (1 + (num_planes - 1) * i32::from((*xd).is_chroma_ref)) as usize;
     for i in 0..nplanes {
-        let pd = &xd_ref.plane[i];
-        let plane_bsize = get_plane_block_size(bsize, pd.subsampling_x, pd.subsampling_y);
+        let subsampling_x = (*xd).plane[i].subsampling_x;
+        let subsampling_y = (*xd).plane[i].subsampling_y;
+        let plane_bsize = get_plane_block_size(bsize, subsampling_x, subsampling_y);
         let txs_wide = usize::from(mi_size_wide[plane_bsize as usize]);
         let txs_high = usize::from(mi_size_high[plane_bsize as usize]);
         let above = core::slice::from_raw_parts_mut(
-            pd.above_entropy_context
+            (*xd).plane[i]
+                .above_entropy_context
                 .cast::<MaybeUninit<ENTROPY_CONTEXT>>(),
             txs_wide,
         );
         let left = core::slice::from_raw_parts_mut(
-            pd.left_entropy_context
+            (*xd).plane[i]
+                .left_entropy_context
                 .cast::<MaybeUninit<ENTROPY_CONTEXT>>(),
             txs_high,
         );
@@ -1359,37 +1363,13 @@ pub(crate) extern "C-unwind" fn tx_size_from_tx_mode(
 }
 
 #[inline]
-pub(crate) fn txk_map_write_span(
-    stride: usize,
+pub(crate) fn for_each_txk_cell(
     blk_row: usize,
     blk_col: usize,
     tx_size: TX_SIZE,
-) -> usize {
-    let txw = tx_size_wide_unit[tx_size as usize] as usize;
-    let txh = tx_size_high_unit[tx_size as usize] as usize;
-    if txw == tx_size_wide_unit[TX_64X64 as usize] as usize
-        || txh == tx_size_high_unit[TX_64X64 as usize] as usize
-    {
-        let tx_unit = tx_size_wide_unit[TX_16X16 as usize] as usize;
-        let max_idy = ((txh - 1) / tx_unit) * tx_unit;
-        let max_idx = ((txw - 1) / tx_unit) * tx_unit;
-        (blk_row + max_idy) * stride + (blk_col + max_idx) + 1
-    } else {
-        blk_row * stride + blk_col + 1
-    }
-}
-
-#[inline]
-pub(crate) fn update_txk_map_slice(
-    tx_type_map: &mut [MaybeUninit<u8>],
-    stride: usize,
-    blk_row: usize,
-    blk_col: usize,
-    tx_size: TX_SIZE,
-    tx_type: TX_TYPE,
+    mut f: impl FnMut(usize, usize),
 ) {
-    let val = MaybeUninit::new(tx_type as u8);
-    tx_type_map[blk_row * stride + blk_col] = val;
+    f(blk_row, blk_col);
     let txw = tx_size_wide_unit[tx_size as usize] as usize;
     let txh = tx_size_high_unit[tx_size as usize] as usize;
     if txw == tx_size_wide_unit[TX_64X64 as usize] as usize
@@ -1400,7 +1380,7 @@ pub(crate) fn update_txk_map_slice(
         while idy < txh {
             let mut idx = 0;
             while idx < txw {
-                tx_type_map[(blk_row + idy) * stride + (blk_col + idx)] = val;
+                f(blk_row + idy, blk_col + idx);
                 idx += tx_unit;
             }
             idy += tx_unit;
@@ -1412,7 +1392,9 @@ pub(crate) fn update_txk_map_slice(
 // non-negative `tx_type_map_stride`, `blk_row`, and `blk_col`, and
 // `xd.tx_type_map` covers `(blk_row, blk_col)` and, for 64-wide/high
 // transforms, all `(blk_row + idy, blk_col + idx)` cells written at stride
-// `xd.tx_type_map_stride`.
+// `xd.tx_type_map_stride`. Writes strictly the target block's cells via raw
+// pointers so concurrent workers may update disjoint blocks in the frame-wide
+// `tx_type_map`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn update_txk_array(
     xd: *mut MACROBLOCKD,
@@ -1421,13 +1403,12 @@ pub(crate) unsafe extern "C-unwind" fn update_txk_array(
     tx_size: TX_SIZE,
     tx_type: TX_TYPE,
 ) {
-    let xd_ref = &*xd;
-    let stride = xd_ref.tx_type_map_stride as usize;
-    let row = blk_row as usize;
-    let col = blk_col as usize;
-    let span = txk_map_write_span(stride, row, col, tx_size);
-    let map = core::slice::from_raw_parts_mut(xd_ref.tx_type_map.cast::<MaybeUninit<u8>>(), span);
-    update_txk_map_slice(map, stride, row, col, tx_size, tx_type);
+    let map = (*xd).tx_type_map;
+    let stride = (*xd).tx_type_map_stride as isize;
+    let val = tx_type as u8;
+    for_each_txk_cell(blk_row as usize, blk_col as usize, tx_size, |r, c| {
+        core::ptr::write(map.offset((r as isize) * stride + (c as isize)), val);
+    });
 }
 
 #[cfg(test)]
@@ -1505,15 +1486,54 @@ mod tests {
             BLOCK_INVALID
         );
 
-        let stride = 20;
-        let mut buf = vec![MaybeUninit::new(0u8); stride * 20];
-        update_txk_map_slice(&mut buf, stride, 2, 3, TX_64X16 as TX_SIZE, IDTX as TX_TYPE);
-        for dx in (0..16).step_by(4) {
-            assert_eq!(
-                unsafe { buf[2 * stride + 3 + dx].assume_init() },
-                IDTX as u8
-            );
+        #[derive(Copy, Clone)]
+        struct SendMap(*mut u8);
+        impl SendMap {
+            fn as_ptr(self) -> *mut u8 {
+                self.0
+            }
         }
-        assert_eq!(unsafe { buf[2 * stride + 4].assume_init() }, 0);
+        // SAFETY: test threads write strictly disjoint blocks inside `buf`.
+        unsafe impl Send for SendMap {}
+
+        let stride = 32usize;
+        let mut buf = vec![0u8; stride * 20];
+        let base = SendMap(buf.as_mut_ptr());
+
+        std::thread::scope(|s| {
+            let t1 = s.spawn(move || {
+                // SAFETY: `MACROBLOCKD` is a C-layout POD struct.
+                let mut xd: MACROBLOCKD = unsafe { core::mem::zeroed() };
+                xd.tx_type_map = base.as_ptr();
+                xd.tx_type_map_stride = stride as i32;
+                // SAFETY: writes block `(2, 0..16)` and `(1, 3)` (disjoint from column 16..32).
+                unsafe {
+                    update_txk_array(&raw mut xd, 2, 0, TX_64X16 as TX_SIZE, IDTX as TX_TYPE);
+                    update_txk_array(&raw mut xd, 1, 3, TX_8X8 as TX_SIZE, ADST_DCT as TX_TYPE);
+                }
+            });
+            let t2 = s.spawn(move || {
+                // SAFETY: `MACROBLOCKD` is a C-layout POD struct.
+                let mut xd: MACROBLOCKD = unsafe { core::mem::zeroed() };
+                xd.tx_type_map = base.as_ptr();
+                xd.tx_type_map_stride = stride as i32;
+                // SAFETY: writes block `(2, 16..32)` and `(1, 19)` (disjoint from column 0..16).
+                unsafe {
+                    update_txk_array(&raw mut xd, 2, 16, TX_64X16 as TX_SIZE, V_DCT as TX_TYPE);
+                    update_txk_array(&raw mut xd, 1, 19, TX_8X8 as TX_SIZE, H_DCT as TX_TYPE);
+                }
+            });
+            t1.join().unwrap();
+            t2.join().unwrap();
+        });
+
+        for dx in (0..16).step_by(4) {
+            assert_eq!(buf[2 * stride + dx], IDTX as u8);
+            assert_eq!(buf[2 * stride + 16 + dx], V_DCT as u8);
+        }
+        assert_eq!(buf[2 * stride + 1], 0);
+        assert_eq!(buf[2 * stride + 17], 0);
+        assert_eq!(buf[stride + 3], ADST_DCT as u8);
+        assert_eq!(buf[stride + 19], H_DCT as u8);
     }
 }
