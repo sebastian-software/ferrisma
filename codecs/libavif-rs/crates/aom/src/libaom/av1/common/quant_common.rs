@@ -380,12 +380,24 @@ mod tests {
         // Flat level (NUM_QM_LEVELS - 1 = 15) has null pointers.
         assert!(qp.gqmatrix[(NUM_QM_LEVELS - 1) as usize][0][TX_4X4 as usize].is_null());
         assert!(qp.giqmatrix[(NUM_QM_LEVELS - 1) as usize][0][TX_4X4 as usize].is_null());
-        // Level 0 luma 4x4 starts at wt_matrix_ref[0][0][0] and iwt_matrix_ref[0][0][0].
+        // Level 0 luma 4x4 starts at wt_matrix_ref[0][0][0] and iwt_matrix_ref[0][0][0]
+        // and preserves multi-element slice provenance for consumers reading the full matrix.
         assert_eq!(qp.gqmatrix[0][0][TX_4X4 as usize], &wt_matrix_ref[0][0][0]);
         assert_eq!(
             qp.giqmatrix[0][0][TX_4X4 as usize],
             &iwt_matrix_ref[0][0][0]
         );
+        // SAFETY: `qm_init` stores slice pointers covering at least 16 elements for TX_4X4.
+        unsafe {
+            assert_eq!(
+                core::slice::from_raw_parts(qp.gqmatrix[0][0][TX_4X4 as usize], 16),
+                &wt_matrix_ref[0][0][..16]
+            );
+            assert_eq!(
+                core::slice::from_raw_parts(qp.giqmatrix[0][0][TX_4X4 as usize], 16),
+                &iwt_matrix_ref[0][0][..16]
+            );
+        }
         // 64x64 / 64x32 / 32x64 alias 32x32; 64x16 aliases 32x16; 16x64 aliases 16x32.
         assert_eq!(
             qp.gqmatrix[0][0][TX_64X64 as usize],

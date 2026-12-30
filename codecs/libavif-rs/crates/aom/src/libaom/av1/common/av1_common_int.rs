@@ -1637,34 +1637,43 @@ mod tests {
         let mut above_y = [0 as ENTROPY_CONTEXT; 32];
         let mut above_u = [0 as ENTROPY_CONTEXT; 16];
         let mut above_v = [0 as ENTROPY_CONTEXT; 16];
-        xd.above_entropy_context[0] = above_y.as_mut_ptr();
-        xd.above_entropy_context[1] = above_u.as_mut_ptr();
-        xd.above_entropy_context[2] = above_v.as_mut_ptr();
+        let above_y_ptr = above_y.as_mut_ptr();
+        let above_u_ptr = above_u.as_mut_ptr();
+        let above_v_ptr = above_v.as_mut_ptr();
+        xd.above_entropy_context[0] = above_y_ptr;
+        xd.above_entropy_context[1] = above_u_ptr;
+        xd.above_entropy_context[2] = above_v_ptr;
+        xd.is_chroma_ref = true;
 
-        // SAFETY: `xd` has valid `mi` and above/left context buffers.
+        let xd_ptr = &raw mut xd;
+        // SAFETY: `xd_ptr` has valid `mi` and above/left context buffers; all
+        // accesses before `av1_reset_entropy_context` go through `xd_ptr` and
+        // `above_y_ptr` so raw-pointer provenance stays valid under Miri.
         unsafe {
-            set_entropy_context(&raw mut xd, 4, 8, 3);
+            set_entropy_context(xd_ptr, 4, 8, 3);
             // Write 4 consecutive entries through the stored `left_entropy_context` pointer
             // (which starts at index 4 in `xd.left_entropy_context[0]`).
             for k in 0..4isize {
-                *xd.plane[0].left_entropy_context.offset(k) = (10 + k) as ENTROPY_CONTEXT;
+                *(*xd_ptr).plane[0].left_entropy_context.offset(k) = (10 + k) as ENTROPY_CONTEXT;
             }
             // Write 2 consecutive chroma entries starting at index 2 in `xd.left_entropy_context[1]`.
             for k in 0..2isize {
-                *xd.plane[1].left_entropy_context.offset(k) = (20 + k) as ENTROPY_CONTEXT;
+                *(*xd_ptr).plane[1].left_entropy_context.offset(k) = (20 + k) as ENTROPY_CONTEXT;
             }
-        }
-        assert_eq!(&xd.left_entropy_context[0][4..8], &[10, 11, 12, 13]);
-        assert_eq!(&xd.left_entropy_context[1][2..4], &[20, 21]);
+            assert_eq!(
+                core::slice::from_raw_parts((*xd_ptr).plane[0].left_entropy_context, 4),
+                &[10, 11, 12, 13]
+            );
+            assert_eq!(
+                core::slice::from_raw_parts((*xd_ptr).plane[1].left_entropy_context, 2),
+                &[20, 21]
+            );
 
-        // Also exercise `av1_set_entropy_contexts` and `av1_reset_entropy_context`
-        // writing through `xd.plane[i].left_entropy_context` back into `xd`.
-        xd.is_chroma_ref = true;
-        // SAFETY: `xd` has initialized plane pointers from `set_entropy_context`.
-        unsafe {
+            // Also exercise `av1_set_entropy_contexts` and `av1_reset_entropy_context`
+            // writing through `xd.plane[i].left_entropy_context` back into `xd`.
             crate::av1::common::blockd::av1_set_entropy_contexts(
-                &raw const xd,
-                &raw mut xd.plane[0],
+                xd_ptr.cast_const(),
+                &raw mut (*xd_ptr).plane[0],
                 0,
                 BLOCK_16X16,
                 TX_8X8 as TX_SIZE,
@@ -1672,9 +1681,12 @@ mod tests {
                 0,
                 0,
             );
-            assert_eq!(&xd.left_entropy_context[0][4..6], &[1, 1]);
-            assert_eq!(&above_y[8..10], &[1, 1]);
-            crate::av1::common::blockd::av1_reset_entropy_context(&raw mut xd, BLOCK_16X16, 3);
+            assert_eq!(
+                core::slice::from_raw_parts((*xd_ptr).plane[0].left_entropy_context, 2),
+                &[1, 1]
+            );
+            assert_eq!(core::slice::from_raw_parts(above_y_ptr.add(8), 2), &[1, 1]);
+            crate::av1::common::blockd::av1_reset_entropy_context(xd_ptr, BLOCK_16X16, 3);
         }
         assert_eq!(&xd.left_entropy_context[0][4..8], &[0, 0, 0, 0]);
         assert_eq!(&xd.left_entropy_context[1][2..4], &[0, 0]);
@@ -1686,30 +1698,35 @@ mod tests {
         // SAFETY: `AV1_COMMON` and `MB_MODE_INFO` are C-layout POD structs.
         let mut cm: AV1_COMMON = unsafe { core::mem::zeroed() };
         let mut mbmi: MB_MODE_INFO = unsafe { core::mem::zeroed() };
-        // Leave every other grid slot null to verify unused neighbors are never read.
-        let mut grid = [ptr::null_mut::<MB_MODE_INFO>(); 64];
-        grid[0] = &raw mut mbmi;
+        let mbmi_ptr = &raw mut mbmi;
+        // Fill unused neighbor slots with a non-null dangling pointer to verify
+        // those slots are never dereferenced on branches that do not inspect them.
+        let mut grid = [core::ptr::without_provenance_mut::<MB_MODE_INFO>(0x10); 64];
+        grid[0] = mbmi_ptr;
         cm.mi_params.mi_rows = 8;
         cm.mi_params.mi_cols = 8;
         cm.mi_params.mi_stride = 8;
         cm.mi_params.mi_grid_base = grid.as_mut_ptr();
 
-        mbmi.bsize = BLOCK_16X16;
-        // SAFETY: slot (0, 0) is valid; right/below slots are null and must not be read.
-        assert_eq!(
-            unsafe { get_partition(&raw const cm, 0, 0, BLOCK_16X16) },
-            PARTITION_NONE as PARTITION_TYPE
-        );
-        mbmi.bsize = BLOCK_16X4;
-        assert_eq!(
-            unsafe { get_partition(&raw const cm, 0, 0, BLOCK_16X16) },
-            PARTITION_HORZ_4 as PARTITION_TYPE
-        );
-        mbmi.bsize = BLOCK_4X16;
-        assert_eq!(
-            unsafe { get_partition(&raw const cm, 0, 0, BLOCK_16X16) },
-            PARTITION_VERT_4 as PARTITION_TYPE
-        );
+        // SAFETY: slot (0, 0) points to `mbmi_ptr`; unused right/below slots are
+        // never read for `PARTITION_NONE`, `PARTITION_HORZ_4`, or `PARTITION_VERT_4`.
+        unsafe {
+            (*mbmi_ptr).bsize = BLOCK_16X16;
+            assert_eq!(
+                get_partition(&raw const cm, 0, 0, BLOCK_16X16),
+                PARTITION_NONE as PARTITION_TYPE
+            );
+            (*mbmi_ptr).bsize = BLOCK_16X4;
+            assert_eq!(
+                get_partition(&raw const cm, 0, 0, BLOCK_16X16),
+                PARTITION_HORZ_4 as PARTITION_TYPE
+            );
+            (*mbmi_ptr).bsize = BLOCK_4X16;
+            assert_eq!(
+                get_partition(&raw const cm, 0, 0, BLOCK_16X16),
+                PARTITION_VERT_4 as PARTITION_TYPE
+            );
+        }
     }
 
     #[test]
@@ -1720,33 +1737,37 @@ mod tests {
         bufs[0].ref_count = 1;
         bufs[1].ref_count = 0;
         bufs[1].interp_filter_selected = [1, 2, 3, 4];
-        pool.frame_bufs = bufs.as_mut_ptr();
+        let bufs_ptr = bufs.as_mut_ptr();
+        pool.frame_bufs = bufs_ptr;
         pool.num_frame_bufs = 2;
 
+        let pool_ptr = &raw mut pool;
         let mut cm: AV1_COMMON = unsafe { core::mem::zeroed() };
-        cm.buffer_pool = &raw mut pool;
-        cm.cur_frame = &raw mut bufs[0];
+        cm.buffer_pool = pool_ptr;
+        cm.cur_frame = bufs_ptr;
 
-        // SAFETY: initialize `pool_mutex`, call `assign_cur_frame_new_fb`, and destroy the mutex.
+        // SAFETY: initialize `pool_mutex`, call `assign_cur_frame_new_fb`, and destroy the mutex,
+        // accessing `bufs` and `pool` solely through `bufs_ptr` and `pool_ptr`.
         unsafe {
             crate::platform::sync_op(crate::platform::SyncOp::MutexInit(
-                &raw mut pool.pool_mutex,
+                &raw mut (*pool_ptr).pool_mutex,
                 ptr::null(),
             ));
             let new_fb = assign_cur_frame_new_fb(&raw mut cm);
-            assert_eq!(new_fb, &raw mut bufs[0]);
+            assert_eq!(new_fb, bufs_ptr);
             // Note: buffer 0 had its ref_count decremented to 0 first, so `get_free_fb`
             // picks buffer 0 again with ref_count == 1. Now keep buffer 0 referenced twice
             // so `assign_cur_frame_new_fb` moves `cur_frame` to buffer 1.
-            bufs[0].ref_count = 2;
+            (*bufs_ptr).ref_count = 2;
             let second_fb = assign_cur_frame_new_fb(&raw mut cm);
-            assert_eq!(second_fb, &raw mut bufs[1]);
-            assert_eq!(cm.cur_frame, &raw mut bufs[1]);
-            assert_eq!(bufs[0].ref_count, 1);
-            assert_eq!(bufs[1].ref_count, 1);
-            assert_eq!(bufs[1].interp_filter_selected, [0; 4]);
+            let buf1_ptr = bufs_ptr.add(1);
+            assert_eq!(second_fb, buf1_ptr);
+            assert_eq!(cm.cur_frame, buf1_ptr);
+            assert_eq!((*bufs_ptr).ref_count, 1);
+            assert_eq!((*buf1_ptr).ref_count, 1);
+            assert_eq!((*buf1_ptr).interp_filter_selected, [0; 4]);
             crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy(
-                &raw mut pool.pool_mutex,
+                &raw mut (*pool_ptr).pool_mutex,
             ));
         }
     }
