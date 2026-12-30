@@ -12,8 +12,6 @@
 // Ported from upstream/aom/av1/encoder/gop_structure.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::aom::aom_codec::aom_internal_error;
-use crate::av1::encoder::av1_ext_ratectrl::av1_extrc_get_gop_decision;
 use crate::av1::encoder::pass2_strategy::av1_calc_arf_boost;
 use crate::av1::encoder::types::*;
 use crate::platform::c_assert;
@@ -1165,62 +1163,6 @@ unsafe extern "C-unwind" fn set_ld_layer_depth(gf_group: *mut GF_GROUP, gop_leng
         6
     };
 }
-unsafe extern "C-unwind" fn construct_gop_structure_from_rc(
-    gf_group: *mut GF_GROUP,
-    rc_gop_decision: *mut aom_rc_gop_decision_t,
-) {
-    (*gf_group).size = (*rc_gop_decision).gop_frame_count;
-    let mut frame_index: i32 = 0;
-    while frame_index < (*gf_group).size {
-        let gop_frame_rc: *mut aom_rc_gop_frame_t = &raw mut *((*rc_gop_decision).gop_frame_list)
-            .offset(frame_index as isize)
-            as *mut aom_rc_gop_frame_t;
-        (*gf_group).update_type[frame_index as usize] =
-            (*gop_frame_rc).update_type as FRAME_UPDATE_TYPE;
-        (*gf_group).layer_depth[frame_index as usize] = (*gop_frame_rc).layer_depth;
-        (*gf_group).update_ref_idx[frame_index as usize] = (*gop_frame_rc).update_ref_idx;
-        (*gf_group).display_idx[frame_index as usize] = (*gop_frame_rc).order_idx;
-        (*gf_group).cur_frame_idx[frame_index as usize] = (*gop_frame_rc).display_idx as u8;
-        match (*gf_group).update_type[frame_index as usize] as i32 {
-            1 | 5 => {
-                (*gf_group).arf_src_offset[frame_index as usize] = 0 as u8;
-            }
-            3 | 6 => {
-                (*gf_group).arf_src_offset[frame_index as usize] =
-                    ((*gop_frame_rc).order_idx - (*gop_frame_rc).display_idx) as u8;
-            }
-            _ => {
-                (*gf_group).arf_src_offset[frame_index as usize] = 0 as u8;
-            }
-        }
-        (*gf_group).frame_type[frame_index as usize] = (if (*gop_frame_rc).is_key_frame != 0 {
-            KEY_FRAME as i32
-        } else {
-            INTER_FRAME as i32
-        }) as FRAME_TYPE;
-        (*gf_group).refbuf_state[frame_index as usize] = (if (*gop_frame_rc).is_key_frame != 0 {
-            REFBUF_RESET as i32
-        } else {
-            REFBUF_UPDATE as i32
-        }) as REFBUF_STATE;
-        (*gf_group).use_ext_ref_frame_map[frame_index as usize] = 1;
-        let mut i: i32 = 0;
-        while i < REF_FRAMES as i32 {
-            (*gf_group).ref_frame_list[frame_index as usize][i as usize] = INVALID_IDX as i8;
-            i += 1;
-        }
-        let mut i_0: i32 = 0;
-        while i_0 < AOM_RC_MAX_REF_FRAMES {
-            let ref_name: i32 = (*gop_frame_rc).ref_frame_list.name[i_0 as usize] as i32;
-            let buf_idx: i32 = (*gop_frame_rc).ref_frame_list.index[i_0 as usize];
-            if ref_name >= LAST_FRAME as i32 && ref_name <= ALTREF_FRAME as i32 {
-                (*gf_group).ref_frame_list[frame_index as usize][ref_name as usize] = buf_idx as i8;
-            }
-            i_0 += 1;
-        }
-        frame_index += 1;
-    }
-}
 pub unsafe extern "C-unwind" fn av1_gop_setup_structure(cpi: *mut AV1_COMP, is_final_pass: i32) {
     let rc: *mut RATE_CONTROL = &raw mut (*cpi).rc;
     let p_rc: *mut PRIMARY_RATE_CONTROL = &raw mut (*(*cpi).ppi).p_rc;
@@ -1229,35 +1171,7 @@ pub unsafe extern "C-unwind" fn av1_gop_setup_structure(cpi: *mut AV1_COMP, is_f
     let frame_info: *mut FRAME_INFO = &raw mut (*cpi).frame_info;
     let key_frame: i32 = ((*rc).frames_since_key == 0) as i32;
     let mut first_frame_update_type: FRAME_UPDATE_TYPE = ARF_UPDATE as i32 as FRAME_UPDATE_TYPE;
-    if (*cpi).ext_ratectrl.ready != 0
-        && (*cpi).ext_ratectrl.funcs.rc_type as u32 & AOM_RC_GOP as i32 as u32 != 0 as u32
-        && ((*cpi).ext_ratectrl.funcs.get_gop_decision).is_some()
-        && is_final_pass != 0
     {
-        let mut gop_decision: aom_rc_gop_decision_t = aom_rc_gop_decision {
-            show_frame_count: 0,
-            order_hint_offset: 0,
-            global_order_idx_offset: 0,
-            global_coding_idx_offset: 0,
-            is_scene_cut: 0,
-            base_q_ratio: 0.,
-            gop_frame_list: 0 as *mut aom_rc_gop_frame_t,
-            gop_frame_count: 0,
-        };
-        let codec_status: aom_codec_err_t =
-            av1_extrc_get_gop_decision(&raw mut (*cpi).ext_ratectrl, &raw mut gop_decision);
-        if codec_status as u32 != AOM_CODEC_OK as i32 as u32 {
-            aom_internal_error(
-                (*cpi).common.error,
-                codec_status,
-                b"av1_extrc_get_gop_decision() failed\0" as *const u8 as *const core::ffi::c_char,
-            );
-        }
-        construct_gop_structure_from_rc(gf_group, &raw mut gop_decision);
-        if (*(gop_decision.gop_frame_list).offset(0)).is_key_frame != 0 {
-            (*rc).frames_since_key = 0;
-        }
-    } else {
         if key_frame != 0 {
             first_frame_update_type = KF_UPDATE as i32 as FRAME_UPDATE_TYPE;
             if (*cpi).oxcf.kf_max_pyr_height != -1 {

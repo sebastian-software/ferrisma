@@ -26,7 +26,6 @@ use crate::av1::common::av1_common_int::{
 };
 use crate::av1::common::common_data::mi_size_wide_log2;
 use crate::av1::common::scale::valid_ref_frame_size;
-use crate::av1::encoder::av1_ext_ratectrl::{av1_extrc_create, av1_extrc_delete};
 use crate::av1::encoder::av1_quantize::{av1_qindex_to_quantizer, av1_quantizer_to_qindex};
 use crate::av1::encoder::bitstream::{av1_write_obu_header, av1_write_uleb_obu_size};
 use crate::av1::encoder::encoder::{
@@ -52,7 +51,6 @@ use crate::av1::encoder::ethread::{
     av1_get_max_num_workers, av1_get_num_mod_workers_for_alloc, av1_init_frame_mt,
     av1_init_mt_sync, av1_init_tile_thread_data, av1_terminate_workers,
 };
-use crate::av1::encoder::external_partition::av1_ext_part_create;
 use crate::av1::encoder::firstpass::av1_twopass_zero_stats;
 use crate::av1::encoder::level::{av1_get_seq_level_idx, av1_get_target_seq_level_idx};
 use crate::av1::encoder::lookahead::av1_lookahead_init;
@@ -63,14 +61,13 @@ use crate::av1::encoder::svc_layercontext::{
 };
 use crate::av1::encoder::types::*;
 use crate::common::args_helper::{
-    arg_match_helper, arg_parse_enum_helper, arg_parse_int_helper, arg_parse_list_helper,
-    arg_parse_uint_helper,
+    arg_match, arg_parse_enum, arg_parse_int, arg_parse_list, arg_parse_uint,
 };
 use crate::platform::c_assert;
 use crate::platform::libm::log2;
 use crate::platform::pthread_mutexattr_t;
 use crate::types::*;
-use libc::{free, malloc, memcpy, memmove, memset, snprintf, strcmp, strlen};
+use libc::{free, malloc, memcpy, memmove, snprintf, strcmp, strlen};
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -237,7 +234,6 @@ pub struct av1_extracfg {
     pub mode_cost_upd_freq: COST_UPDATE_TYPE,
     pub mv_cost_upd_freq: COST_UPDATE_TYPE,
     pub dv_cost_upd_freq: COST_UPDATE_TYPE,
-    pub ext_tile_debug: u32,
     pub sb_multipass_unit_test: u32,
     pub passes: i32,
     pub fwd_kf_dist: i32,
@@ -434,7 +430,6 @@ static mut default_extra_cfg: av1_extracfg = {
         mode_cost_upd_freq: COST_UPD_SB,
         mv_cost_upd_freq: COST_UPD_SB,
         dv_cost_upd_freq: COST_UPD_SB,
-        ext_tile_debug: 0,
         sb_multipass_unit_test: 0,
         passes: -1,
         fwd_kf_dist: -1,
@@ -810,11 +805,6 @@ unsafe extern "C-unwind" fn validate_config(
     if !((*extra_cfg).sb_multipass_unit_test <= 1 as u32) {
         (*ctx).base.err_detail =
             b"sb_multipass_unit_test out of range [..1]\0" as *const u8 as *const core::ffi::c_char;
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    if !((*extra_cfg).ext_tile_debug <= 1 as u32) {
-        (*ctx).base.err_detail =
-            b"ext_tile_debug out of range [..1]\0" as *const u8 as *const core::ffi::c_char;
         return AOM_CODEC_INVALID_PARAM;
     }
     if !((*extra_cfg).enable_auto_alt_ref <= 1 as u32) {
@@ -1799,7 +1789,6 @@ unsafe extern "C-unwind" fn set_encoder_config(
         (*tile_cfg).tile_heights[i_0 as usize] = (*cfg).tile_heights[i_0 as usize];
         i_0 += 1;
     }
-    (*tile_cfg).enable_ext_tile_debug = (*extra_cfg).ext_tile_debug != 0;
     if (*tile_cfg).enable_large_scale_tile {
         if (*extra_cfg).superblock_size as u32 != AOM_SUPERBLOCK_SIZE_64X64 as i32 as u32
             && (*extra_cfg).superblock_size as u32 != AOM_SUPERBLOCK_SIZE_128X128 as i32 as u32
@@ -2048,7 +2037,6 @@ pub unsafe extern "C-unwind" fn av1_get_encoder_config(
             tile_heights: [0; 64],
             enable_large_scale_tile: false,
             enable_single_tile_decoding: false,
-            enable_ext_tile_debug: false,
         },
         tune_cfg: TuneCfg {
             vmaf_model_path: 0 as *const core::ffi::c_char,
@@ -3515,15 +3503,6 @@ extern "C-unwind" fn ctrl_enable_fpmt_unit_test(
 ) -> aom_codec_err_t {
     return AOM_CODEC_INCAPABLE;
 }
-unsafe extern "C-unwind" fn ctrl_enable_ext_tile_debug(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let mut extra_cfg: av1_extracfg = (*ctx).extra_cfg;
-    extra_cfg.ext_tile_debug = args.next_arg::<u32>() as u32;
-    return update_extra_cfg(ctx, &raw mut extra_cfg);
-}
 unsafe extern "C-unwind" fn ctrl_set_target_seq_level_idx(
     ctx: *mut aom_codec_alg_priv_t,
     mut args: core::ffi::VaList<'_>,
@@ -3582,19 +3561,6 @@ unsafe extern "C-unwind" fn ctrl_enable_sb_qp_sweep(
     let mut extra_cfg: av1_extracfg = (*ctx).extra_cfg;
     extra_cfg.sb_qp_sweep = args.next_arg::<u32>() as i32;
     return update_extra_cfg(ctx, &raw mut extra_cfg);
-}
-unsafe extern "C-unwind" fn ctrl_set_external_partition(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let cpi: *mut AV1_COMP = (*(*ctx).ppi).cpi as *mut AV1_COMP;
-    let funcs: aom_ext_part_funcs_t = *args.next_arg::<*mut aom_ext_part_funcs_t>();
-    let mut config: aom_ext_part_config_t = aom_ext_part_config { superblock_size: 0 };
-    config.superblock_size = (*(*cpi).common.seq_params).sb_size as i32;
-    let status: aom_codec_err_t =
-        av1_ext_part_create(funcs, config, &raw mut (*cpi).ext_part_controller) as aom_codec_err_t;
-    return status;
 }
 unsafe extern "C-unwind" fn ctrl_set_loopfilter_control(
     ctx: *mut aom_codec_alg_priv_t,
@@ -4096,9 +4062,6 @@ unsafe extern "C-unwind" fn encoder_destroy(ctx: *mut aom_codec_alg_priv_t) -> a
     destroy_extra_config(&raw mut (*ctx).extra_cfg);
     if !((*ctx).ppi).is_null() {
         let ppi: *mut AV1_PRIMARY = (*ctx).ppi;
-        if !((*ppi).cpi).is_null() {
-            av1_extrc_delete(&raw mut (*(*ppi).cpi).ext_ratectrl);
-        }
         let mut i: i32 = 0;
         while i < MAX_PARALLEL_FRAMES - 1 {
             if !((*ppi).parallel_frames_data[i as usize].cx_data).is_null() {
@@ -6001,79 +5964,6 @@ unsafe extern "C-unwind" fn ctrl_set_chroma_subsampling_y(
     extra_cfg.chroma_subsampling_y = args.next_arg::<u32>() as u32;
     return update_extra_cfg(ctx, &raw mut extra_cfg);
 }
-unsafe extern "C-unwind" fn ctrl_set_external_rate_control(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let funcs: aom_rc_funcs_t = *args.next_arg::<*mut aom_rc_funcs_t>();
-    let cpi: *mut AV1_COMP = (*(*ctx).ppi).cpi as *mut AV1_COMP;
-    let ext_ratectrl: *mut AOM_EXT_RATECTRL = &raw mut (*cpi).ext_ratectrl;
-    let oxcf: *const AV1EncoderConfig = &raw mut (*cpi).oxcf;
-    if (*oxcf).pass as u32 == AOM_RC_SECOND_PASS as i32 as u32 {
-        let frame_info: *const FRAME_INFO = &raw mut (*cpi).frame_info;
-        let mut ratectrl_config: aom_rc_config_t = aom_rc_config {
-            frame_width: 0,
-            frame_height: 0,
-            show_frame_count: 0,
-            max_gf_interval: 0,
-            min_gf_interval: 0,
-            target_bitrate_kbps: 0,
-            frame_rate_num: 0,
-            frame_rate_den: 0,
-            rc_mode: AOM_RC_QMODE,
-            overshoot_percent: 0,
-            undershoot_percent: 0,
-            min_base_q_index: 0,
-            max_base_q_index: 0,
-            base_qp: 0,
-            superblock_size: 0,
-        };
-        let mut codec_status: aom_codec_err_t = AOM_CODEC_OK;
-        memset(
-            &raw mut ratectrl_config as *mut aom_rc_config_t as *mut core::ffi::c_void,
-            0,
-            ::core::mem::size_of::<aom_rc_config_t>() as usize,
-        );
-        ratectrl_config.frame_width = (*frame_info).frame_width;
-        ratectrl_config.frame_height = (*frame_info).frame_height;
-        ratectrl_config.show_frame_count = (*(*cpi).ppi).twopass.firstpass_info.stats_count;
-        ratectrl_config.max_gf_interval = (*ctx).extra_cfg.max_gf_interval as i32;
-        ratectrl_config.min_gf_interval = (*ctx).extra_cfg.min_gf_interval as i32;
-        ratectrl_config.target_bitrate_kbps =
-            ((*oxcf).rc_cfg.target_bandwidth / 1000 as i64) as i32;
-        ratectrl_config.frame_rate_num = (*ctx).cfg.g_timebase.den;
-        ratectrl_config.frame_rate_den = (*ctx).cfg.g_timebase.num;
-        ratectrl_config.overshoot_percent = (*oxcf).rc_cfg.over_shoot_pct;
-        ratectrl_config.undershoot_percent = (*oxcf).rc_cfg.under_shoot_pct;
-        ratectrl_config.min_base_q_index = (*oxcf).rc_cfg.best_allowed_q;
-        ratectrl_config.max_base_q_index = (*oxcf).rc_cfg.worst_allowed_q;
-        ratectrl_config.base_qp = (*ctx).extra_cfg.cq_level as i32;
-        let sb_size: BLOCK_SIZE = av1_select_sb_size(
-            oxcf,
-            (*frame_info).frame_width,
-            (*frame_info).frame_height,
-            (*(*cpi).ppi).number_spatial_layers as i32,
-        ) as BLOCK_SIZE;
-        ratectrl_config.superblock_size = if sb_size as i32 == BLOCK_128X128 as i32 {
-            128
-        } else {
-            64
-        };
-        if (*ctx).cfg.rc_end_usage as u32 == AOM_VBR as i32 as u32 {
-            ratectrl_config.rc_mode = AOM_RC_VBR;
-        } else if (*ctx).cfg.rc_end_usage as u32 == AOM_Q as i32 as u32 {
-            ratectrl_config.rc_mode = AOM_RC_QMODE;
-        } else if (*ctx).cfg.rc_end_usage as u32 == AOM_CQ as i32 as u32 {
-            ratectrl_config.rc_mode = AOM_RC_CQ;
-        }
-        codec_status = av1_extrc_create(funcs, ratectrl_config, ext_ratectrl);
-        if codec_status as u32 != AOM_CODEC_OK as i32 as u32 {
-            return codec_status;
-        }
-    }
-    return AOM_CODEC_OK;
-}
 unsafe extern "C-unwind" fn encoder_set_option(
     ctx: *mut aom_codec_alg_priv_t,
     name: *const core::ffi::c_char,
@@ -6084,147 +5974,116 @@ unsafe extern "C-unwind" fn encoder_set_option(
         return AOM_CODEC_INVALID_PARAM;
     }
     let mut extra_cfg: av1_extracfg = (*ctx).extra_cfg;
-    let mut argv: [*mut core::ffi::c_char; 2] = [
-        0 as *mut core::ffi::c_char,
-        b"\0" as *const u8 as *const core::ffi::c_char as *mut core::ffi::c_char,
-    ];
-    let len: usize = (strlen(name))
-        .wrapping_add(strlen(value))
-        .wrapping_add(4 as usize);
     let err_string: *mut core::ffi::c_char = ((*(*ctx).ppi).error.detail).as_mut_ptr();
-    argv[0] = aom_malloc(len.wrapping_mul(::core::mem::size_of::<core::ffi::c_char>() as usize))
-        as *mut core::ffi::c_char;
-    if (argv[0]).is_null() {
-        return AOM_CODEC_MEM_ERROR;
-    }
-    snprintf(
-        argv[0],
-        len,
-        b"--%s=%s\0" as *const u8 as *const core::ffi::c_char,
-        name,
-        value,
-    );
-    let mut arg: arg = arg {
-        argv: 0 as *mut *mut core::ffi::c_char,
-        name: 0 as *const core::ffi::c_char,
-        val: 0 as *const core::ffi::c_char,
-        argv_step: 0,
-        def: 0 as *const arg_def,
-    };
+    *err_string = 0;
+    let name_bytes = core::ffi::CStr::from_ptr(name).to_bytes();
+    let value_bytes = core::ffi::CStr::from_ptr(value).to_bytes();
+    let mut opt_buf = Vec::with_capacity(name_bytes.len() + value_bytes.len() + 3);
+    opt_buf.extend_from_slice(b"--");
+    opt_buf.extend_from_slice(name_bytes);
+    opt_buf.push(b'=');
+    opt_buf.extend_from_slice(value_bytes);
+    let mut err_buf = [0u8; ARG_ERR_MSG_MAX_LEN as usize];
     let mut err: aom_codec_err_t = AOM_CODEC_OK;
     let mut match_0: i32 = 1;
-    if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_keyframe_filtering,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_keyframe_filtering = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.min_gf_interval,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.min_gf_interval = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.max_gf_interval,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.max_gf_interval = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.gf_min_pyr_height,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.gf_min_pyr_height = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.gf_max_pyr_height,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.gf_max_pyr_height = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.cpu_used_av1,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.cpu_used = arg_parse_uint_helper(&raw mut arg, err_string) as i32;
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.auto_altref,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_auto_alt_ref = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.noise_sens,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.noise_sensitivity = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.sharpness,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.sharpness = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_adaptive_sharpness,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_adaptive_sharpness = arg_parse_int_helper(&raw mut arg, err_string) as u32;
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.static_thresh,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.static_thresh = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.rowmtarg,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.row_mt = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.fpmtarg,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.fp_mt = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.tile_cols,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.tile_columns = arg_parse_uint_helper(&raw mut arg, err_string);
+    if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_keyframe_filtering,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_keyframe_filtering = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.min_gf_interval,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.min_gf_interval = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.max_gf_interval,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.max_gf_interval = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.gf_min_pyr_height,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.gf_min_pyr_height = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.gf_max_pyr_height,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.gf_max_pyr_height = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.cpu_used_av1,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.cpu_used = arg_parse_uint(&arg, Some(&mut err_buf)) as i32;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.auto_altref,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_auto_alt_ref = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.noise_sens,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.noise_sensitivity = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.sharpness,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.sharpness = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_adaptive_sharpness,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_adaptive_sharpness = arg_parse_int(&arg, Some(&mut err_buf)) as u32;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.static_thresh,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.static_thresh = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.rowmtarg,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.row_mt = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.fpmtarg,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.fp_mt = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.tile_cols,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.tile_columns = arg_parse_uint(&arg, Some(&mut err_buf));
         if extra_cfg.auto_tiles != 0 {
             snprintf(
                 err_string,
@@ -6234,14 +6093,13 @@ unsafe extern "C-unwind" fn encoder_set_option(
             );
             err = AOM_CODEC_INVALID_PARAM;
         }
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.tile_rows,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.tile_rows = arg_parse_uint_helper(&raw mut arg, err_string);
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.tile_rows,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.tile_rows = arg_parse_uint(&arg, Some(&mut err_buf));
         if extra_cfg.auto_tiles != 0 {
             snprintf(
                 err_string,
@@ -6251,366 +6109,323 @@ unsafe extern "C-unwind" fn encoder_set_option(
             );
             err = AOM_CODEC_INVALID_PARAM;
         }
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.auto_tiles,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.auto_tiles = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_tpl_model,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_tpl_model = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.arnr_maxframes,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.arnr_max_frames = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.arnr_strength,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.arnr_strength = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.tune_metric,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.tuning = arg_parse_enum_helper(&raw mut arg, err_string) as aom_tune_metric;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.auto_tiles,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.auto_tiles = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_tpl_model,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_tpl_model = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.arnr_maxframes,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.arnr_max_frames = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.arnr_strength,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.arnr_strength = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.tune_metric,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.tuning = arg_parse_enum(&arg, Some(&mut err_buf)) as aom_tune_metric;
         err = handle_tuning(&raw mut extra_cfg);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.partition_info_path,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.partition_info_path,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
         err = allocate_and_set_string(
             value,
             default_extra_cfg.partition_info_path,
             &raw mut extra_cfg.partition_info_path,
             err_string,
         );
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_rate_guide_deltaq,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_rate_guide_deltaq = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.rate_distribution_info,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_rate_guide_deltaq,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_rate_guide_deltaq = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.rate_distribution_info,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
         err = allocate_and_set_string(
             value,
             default_extra_cfg.rate_distribution_info,
             &raw mut extra_cfg.rate_distribution_info,
             err_string,
         );
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.dist_metric,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.dist_metric = arg_parse_enum_helper(&raw mut arg, err_string) as aom_dist_metric;
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.cq_level,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.cq_level = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.max_intra_rate_pct,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.rc_max_intra_bitrate_pct = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.max_inter_rate_pct,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.rc_max_inter_bitrate_pct = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.gf_cbr_boost_pct,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.gf_cbr_boost_pct = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.lossless,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.lossless = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_cdef,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_cdef = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_restoration,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_restoration = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.force_video_mode,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.force_video_mode = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_obmc,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_obmc = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.disable_trellis_quant,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.disable_trellis_quant = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_qm,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_qm = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.qm_max,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.qm_max = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.qm_min,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.qm_min = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.num_tg,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.num_tg = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.mtu_size,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.mtu_size = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.timing_info,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.dist_metric,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.dist_metric = arg_parse_enum(&arg, Some(&mut err_buf)) as aom_dist_metric;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.cq_level,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.cq_level = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.max_intra_rate_pct,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.rc_max_intra_bitrate_pct = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.max_inter_rate_pct,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.rc_max_inter_bitrate_pct = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.gf_cbr_boost_pct,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.gf_cbr_boost_pct = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.lossless,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.lossless = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_cdef,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_cdef = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_restoration,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_restoration = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.force_video_mode,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.force_video_mode = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_obmc,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_obmc = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.disable_trellis_quant,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.disable_trellis_quant = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_qm,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_qm = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.qm_max,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.qm_max = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.qm_min,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.qm_min = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.num_tg,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.num_tg = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.mtu_size,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.mtu_size = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.timing_info,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
         extra_cfg.timing_info_type =
-            arg_parse_enum_helper(&raw mut arg, err_string) as aom_timing_info_type_t;
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.frame_parallel_decoding,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.frame_parallel_decoding_mode = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_dual_filter,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_dual_filter = arg_parse_uint_helper(&raw mut arg, err_string) as i32;
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_chroma_deltaq,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_chroma_deltaq = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.aq_mode,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.aq_mode = arg_parse_uint_helper(&raw mut arg, err_string) as AQ_MODE;
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.deltaq_mode,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.deltaq_mode = arg_parse_uint_helper(&raw mut arg, err_string) as DELTAQ_MODE;
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.deltaq_strength,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.deltaq_strength = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.deltalf_mode,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.deltalf_mode = arg_parse_uint_helper(&raw mut arg, err_string) as i32;
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.frame_periodic_boost,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.frame_periodic_boost = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.tune_content,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.content = arg_parse_enum_helper(&raw mut arg, err_string) as aom_tune_content;
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.input_color_primaries,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
+            arg_parse_enum(&arg, Some(&mut err_buf)) as aom_timing_info_type_t;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.frame_parallel_decoding,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.frame_parallel_decoding_mode = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_dual_filter,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_dual_filter = arg_parse_uint(&arg, Some(&mut err_buf)) as i32;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_chroma_deltaq,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_chroma_deltaq = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.aq_mode,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.aq_mode = arg_parse_uint(&arg, Some(&mut err_buf)) as AQ_MODE;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.deltaq_mode,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.deltaq_mode = arg_parse_uint(&arg, Some(&mut err_buf)) as DELTAQ_MODE;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.deltaq_strength,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.deltaq_strength = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.deltalf_mode,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.deltalf_mode = arg_parse_uint(&arg, Some(&mut err_buf)) as i32;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.frame_periodic_boost,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.frame_periodic_boost = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.tune_content,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.content = arg_parse_enum(&arg, Some(&mut err_buf)) as aom_tune_content;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.input_color_primaries,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
         extra_cfg.color_primaries =
-            arg_parse_enum_helper(&raw mut arg, err_string) as aom_color_primaries_t;
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.input_transfer_characteristics,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
+            arg_parse_enum(&arg, Some(&mut err_buf)) as aom_color_primaries_t;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.input_transfer_characteristics,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
         extra_cfg.transfer_characteristics =
-            arg_parse_enum_helper(&raw mut arg, err_string) as aom_transfer_characteristics_t;
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.input_matrix_coefficients,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
+            arg_parse_enum(&arg, Some(&mut err_buf)) as aom_transfer_characteristics_t;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.input_matrix_coefficients,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
         extra_cfg.matrix_coefficients =
-            arg_parse_enum_helper(&raw mut arg, err_string) as aom_matrix_coefficients_t;
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.input_chroma_sample_position,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
+            arg_parse_enum(&arg, Some(&mut err_buf)) as aom_matrix_coefficients_t;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.input_chroma_sample_position,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
         extra_cfg.chroma_sample_position =
-            arg_parse_enum_helper(&raw mut arg, err_string) as aom_chroma_sample_position_t;
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.superblock_size,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
+            arg_parse_enum(&arg, Some(&mut err_buf)) as aom_chroma_sample_position_t;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.superblock_size,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
         extra_cfg.superblock_size =
-            arg_parse_enum_helper(&raw mut arg, err_string) as aom_superblock_size_t;
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.error_resilient_mode,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.error_resilient_mode = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.sframe_mode,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.s_frame_mode = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.film_grain_test,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.film_grain_test_vector = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.film_grain_table,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
+            arg_parse_enum(&arg, Some(&mut err_buf)) as aom_superblock_size_t;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.error_resilient_mode,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.error_resilient_mode = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.sframe_mode,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.s_frame_mode = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.film_grain_test,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.film_grain_test_vector = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.film_grain_table,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
         if value.is_null() {
             extra_cfg.film_grain_table_filename = value;
         } else {
@@ -6621,419 +6436,364 @@ unsafe extern "C-unwind" fn encoder_set_option(
                 err_string,
             );
         }
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.cdf_update_mode,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.cdf_update_mode = arg_parse_int_helper(&raw mut arg, err_string) as u32;
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_rect_partitions,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_rect_partitions = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_ab_partitions,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_ab_partitions = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_1to4_partitions,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_1to4_partitions = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.min_partition_size,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.min_partition_size = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.max_partition_size,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.max_partition_size = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_intra_edge_filter,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_intra_edge_filter = arg_parse_uint_helper(&raw mut arg, err_string) as i32;
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_order_hint,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_order_hint = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_tx64,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_tx64 = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_flip_idtx,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_flip_idtx = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_rect_tx,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_rect_tx = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_dist_wtd_comp,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_dist_wtd_comp = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.max_reference_frames,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.max_reference_frames = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.reduced_reference_set,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_reduced_reference_set = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_ref_frame_mvs,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_ref_frame_mvs = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_masked_comp,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_masked_comp = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_onesided_comp,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_onesided_comp = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_interintra_comp,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_interintra_comp = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_smooth_interintra,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_smooth_interintra = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_diff_wtd_comp,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_diff_wtd_comp = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_interinter_wedge,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_interinter_wedge = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_interintra_wedge,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_interintra_wedge = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_global_motion,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_global_motion = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_warped_motion,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_warped_motion = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_filter_intra,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_filter_intra = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_smooth_intra,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_smooth_intra = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_paeth_intra,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_paeth_intra = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_cfl_intra,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_cfl_intra = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_directional_intra,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_directional_intra = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_diagonal_intra,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_diagonal_intra = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_overlay,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_overlay = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_palette,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_palette = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_intrabc,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_intrabc = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_angle_delta,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_angle_delta = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_low_complexity_decode,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_low_complexity_decode =
-            arg_parse_int_helper(&raw mut arg, err_string) as u32;
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.reduced_tx_type_set,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.reduced_tx_type_set = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.use_intra_dct_only,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.use_intra_dct_only = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.use_inter_dct_only,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.use_inter_dct_only = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.use_intra_default_tx_only,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.use_intra_default_tx_only = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.quant_b_adapt,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.quant_b_adapt = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.vbr_corpus_complexity_lap,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.vbr_corpus_complexity_lap = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.set_tier_mask,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.tier_mask = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.set_min_cr,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.min_cr = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.coeff_cost_upd_freq,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.cdf_update_mode,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.cdf_update_mode = arg_parse_int(&arg, Some(&mut err_buf)) as u32;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_rect_partitions,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_rect_partitions = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_ab_partitions,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_ab_partitions = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_1to4_partitions,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_1to4_partitions = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.min_partition_size,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.min_partition_size = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.max_partition_size,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.max_partition_size = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_intra_edge_filter,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_intra_edge_filter = arg_parse_uint(&arg, Some(&mut err_buf)) as i32;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_order_hint,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_order_hint = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_tx64,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_tx64 = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_flip_idtx,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_flip_idtx = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_rect_tx,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_rect_tx = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_dist_wtd_comp,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_dist_wtd_comp = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.max_reference_frames,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.max_reference_frames = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.reduced_reference_set,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_reduced_reference_set = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_ref_frame_mvs,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_ref_frame_mvs = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_masked_comp,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_masked_comp = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_onesided_comp,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_onesided_comp = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_interintra_comp,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_interintra_comp = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_smooth_interintra,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_smooth_interintra = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_diff_wtd_comp,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_diff_wtd_comp = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_interinter_wedge,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_interinter_wedge = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_interintra_wedge,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_interintra_wedge = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_global_motion,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_global_motion = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_warped_motion,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_warped_motion = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_filter_intra,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_filter_intra = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_smooth_intra,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_smooth_intra = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_paeth_intra,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_paeth_intra = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_cfl_intra,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_cfl_intra = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_directional_intra,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_directional_intra = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_diagonal_intra,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_diagonal_intra = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_overlay,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_overlay = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_palette,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_palette = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_intrabc,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_intrabc = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_angle_delta,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_angle_delta = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_low_complexity_decode,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_low_complexity_decode = arg_parse_int(&arg, Some(&mut err_buf)) as u32;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.reduced_tx_type_set,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.reduced_tx_type_set = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.use_intra_dct_only,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.use_intra_dct_only = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.use_inter_dct_only,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.use_inter_dct_only = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.use_intra_default_tx_only,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.use_intra_default_tx_only = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.quant_b_adapt,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.quant_b_adapt = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.vbr_corpus_complexity_lap,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.vbr_corpus_complexity_lap = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.set_tier_mask,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.tier_mask = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.set_min_cr,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.min_cr = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.coeff_cost_upd_freq,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
         extra_cfg.coeff_cost_upd_freq =
-            arg_parse_uint_helper(&raw mut arg, err_string) as COST_UPDATE_TYPE;
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.mode_cost_upd_freq,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.mode_cost_upd_freq =
-            arg_parse_uint_helper(&raw mut arg, err_string) as COST_UPDATE_TYPE;
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.mv_cost_upd_freq,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.mv_cost_upd_freq =
-            arg_parse_uint_helper(&raw mut arg, err_string) as COST_UPDATE_TYPE;
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.dv_cost_upd_freq,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.dv_cost_upd_freq =
-            arg_parse_uint_helper(&raw mut arg, err_string) as COST_UPDATE_TYPE;
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.denoise_noise_level,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.noise_level = arg_parse_int_helper(&raw mut arg, err_string) as f32 / 10.0f32;
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.denoise_block_size,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.noise_block_size = arg_parse_uint_helper(&raw mut arg, err_string) as i32;
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.enable_dnl_denoising,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.enable_dnl_denoising = arg_parse_uint_helper(&raw mut arg, err_string) as i32;
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.target_seq_level_idx,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        let val: i32 = arg_parse_int_helper(&raw mut arg, err_string) as i32;
+            arg_parse_uint(&arg, Some(&mut err_buf)) as COST_UPDATE_TYPE;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.mode_cost_upd_freq,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.mode_cost_upd_freq = arg_parse_uint(&arg, Some(&mut err_buf)) as COST_UPDATE_TYPE;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.mv_cost_upd_freq,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.mv_cost_upd_freq = arg_parse_uint(&arg, Some(&mut err_buf)) as COST_UPDATE_TYPE;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.dv_cost_upd_freq,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.dv_cost_upd_freq = arg_parse_uint(&arg, Some(&mut err_buf)) as COST_UPDATE_TYPE;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.denoise_noise_level,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.noise_level = arg_parse_int(&arg, Some(&mut err_buf)) as f32 / 10.0f32;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.denoise_block_size,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.noise_block_size = arg_parse_uint(&arg, Some(&mut err_buf)) as i32;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.enable_dnl_denoising,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.enable_dnl_denoising = arg_parse_uint(&arg, Some(&mut err_buf)) as i32;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.target_seq_level_idx,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        let val: i32 = arg_parse_int(&arg, Some(&mut err_buf)) as i32;
         let level: i32 = val % 100;
         let operating_point_idx: i32 = val / 100;
         if operating_point_idx < 0 || operating_point_idx >= MAX_NUM_OPERATING_POINTS {
@@ -7047,156 +6807,144 @@ unsafe extern "C-unwind" fn encoder_set_option(
         } else {
             extra_cfg.target_seq_level_idx[operating_point_idx as usize] = level as AV1_LEVEL;
         }
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.input_chroma_subsampling_x,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.chroma_subsampling_x = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.input_chroma_subsampling_y,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.chroma_subsampling_y = arg_parse_uint_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.passes,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.passes = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.fwd_kf_dist,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.fwd_kf_dist = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.two_pass_output,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.input_chroma_subsampling_x,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.chroma_subsampling_x = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.input_chroma_subsampling_y,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.chroma_subsampling_y = arg_parse_uint(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.passes,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.passes = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.fwd_kf_dist,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.fwd_kf_dist = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.two_pass_output,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
         err = allocate_and_set_string(
             value,
             default_extra_cfg.two_pass_output,
             &raw mut extra_cfg.two_pass_output,
             err_string,
         );
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.second_pass_log,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.second_pass_log,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
         err = allocate_and_set_string(
             value,
             default_extra_cfg.second_pass_log,
             &raw mut extra_cfg.second_pass_log,
             err_string,
         );
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.loopfilter_control,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.loopfilter_control,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
         extra_cfg.loopfilter_control =
-            arg_parse_int_helper(&raw mut arg, err_string) as LOOPFILTER_CONTROL;
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.auto_intra_tools_off,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.auto_intra_tools_off = arg_parse_uint_helper(&raw mut arg, err_string) as i32;
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.strict_level_conformance,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.strict_level_conformance = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.sb_qp_sweep,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.sb_qp_sweep = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.kf_max_pyr_height,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.kf_max_pyr_height = arg_parse_int_helper(&raw mut arg, err_string);
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.tile_width,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        (*ctx).cfg.tile_width_count = arg_parse_list_helper(
-            &raw mut arg,
-            ((*ctx).cfg.tile_widths).as_mut_ptr(),
-            MAX_TILE_WIDTHS,
-            err_string,
+            arg_parse_int(&arg, Some(&mut err_buf)) as LOOPFILTER_CONTROL;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.auto_intra_tools_off,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.auto_intra_tools_off = arg_parse_uint(&arg, Some(&mut err_buf)) as i32;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.strict_level_conformance,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.strict_level_conformance = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.sb_qp_sweep,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.sb_qp_sweep = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.kf_max_pyr_height,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.kf_max_pyr_height = arg_parse_int(&arg, Some(&mut err_buf));
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.tile_width,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        (*ctx).cfg.tile_width_count = arg_parse_list(
+            &arg,
+            core::slice::from_raw_parts_mut(
+                ((*ctx).cfg.tile_widths).as_mut_ptr(),
+                MAX_TILE_WIDTHS as usize,
+            ),
+            Some(&mut err_buf),
         );
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.tile_height,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        (*ctx).cfg.tile_height_count = arg_parse_list_helper(
-            &raw mut arg,
-            ((*ctx).cfg.tile_heights).as_mut_ptr(),
-            MAX_TILE_HEIGHTS,
-            err_string,
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.tile_height,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        (*ctx).cfg.tile_height_count = arg_parse_list(
+            &arg,
+            core::slice::from_raw_parts_mut(
+                ((*ctx).cfg.tile_heights).as_mut_ptr(),
+                MAX_TILE_HEIGHTS as usize,
+            ),
+            Some(&mut err_buf),
         );
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.screen_detection_mode,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.screen_detection_mode,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
         extra_cfg.screen_detection_mode =
-            arg_parse_int_helper(&raw mut arg, err_string) as aom_screen_detection_mode;
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.validate_hbd_input,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.validate_hbd_input = arg_parse_int_helper(&raw mut arg, err_string) as u32;
-    } else if arg_match_helper(
-        &raw mut arg,
-        &raw const g_av1_codec_arg_defs.force_max_q,
-        argv.as_mut_ptr(),
-        err_string,
-    ) != 0
-    {
-        extra_cfg.force_max_q = arg_parse_uint_helper(&raw mut arg, err_string);
+            arg_parse_int(&arg, Some(&mut err_buf)) as aom_screen_detection_mode;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.validate_hbd_input,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.validate_hbd_input = arg_parse_int(&arg, Some(&mut err_buf)) as u32;
+    } else if let Some(arg) = arg_match(
+        &g_av1_codec_arg_defs.force_max_q,
+        &opt_buf,
+        None,
+        Some(&mut err_buf),
+    ) {
+        extra_cfg.force_max_q = arg_parse_uint(&arg, Some(&mut err_buf));
     } else {
         match_0 = 0;
         snprintf(
@@ -7206,7 +6954,14 @@ unsafe extern "C-unwind" fn encoder_set_option(
             name,
         );
     }
-    aom_free(argv[0] as *mut core::ffi::c_void);
+    if err_buf[0] != 0 {
+        for (idx, &b) in err_buf.iter().enumerate() {
+            *err_string.add(idx) = b as core::ffi::c_char;
+            if b == 0 {
+                break;
+            }
+        }
+    }
     if err as u32 != AOM_CODEC_OK as i32 as u32 {
         (*ctx).base.err_detail = err_string;
         return err;
@@ -7293,7 +7048,7 @@ unsafe extern "C-unwind" fn ctrl_get_high_motion_content_screen_rtc(
     *arg = (*cpi).rc.high_motion_content_screen_rtc;
     return AOM_CODEC_OK;
 }
-static encoder_ctrl_maps: [aom_codec_ctrl_fn_map_t; 169] = [
+static encoder_ctrl_maps: [aom_codec_ctrl_fn_map_t; 166] = [
     {
         let init = aom_codec_ctrl_fn_map {
             ctrl_id: AV1_COPY_REFERENCE as i32,
@@ -8143,13 +7898,6 @@ static encoder_ctrl_maps: [aom_codec_ctrl_fn_map_t; 169] = [
     },
     {
         let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1E_ENABLE_EXT_TILE_DEBUG as i32,
-            fn_0: Some(ctrl_enable_ext_tile_debug),
-        };
-        init
-    },
-    {
-        let init = aom_codec_ctrl_fn_map {
             ctrl_id: AV1E_SET_TARGET_SEQ_LEVEL_IDX as i32,
             fn_0: Some(ctrl_set_target_seq_level_idx),
         };
@@ -8222,13 +7970,6 @@ static encoder_ctrl_maps: [aom_codec_ctrl_fn_map_t; 169] = [
         let init = aom_codec_ctrl_fn_map {
             ctrl_id: AV1E_SET_DV_COST_UPD_FREQ as i32,
             fn_0: Some(ctrl_set_dv_cost_upd_freq),
-        };
-        init
-    },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1E_SET_EXTERNAL_PARTITION as i32,
-            fn_0: Some(ctrl_set_external_partition),
         };
         init
     },
@@ -8341,13 +8082,6 @@ static encoder_ctrl_maps: [aom_codec_ctrl_fn_map_t; 169] = [
         let init = aom_codec_ctrl_fn_map {
             ctrl_id: AV1E_SET_ENABLE_ADAPTIVE_SHARPNESS as i32,
             fn_0: Some(ctrl_set_enable_adaptive_sharpness),
-        };
-        init
-    },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1E_SET_EXTERNAL_RATE_CONTROL as i32,
-            fn_0: Some(ctrl_set_external_rate_control),
         };
         init
     },

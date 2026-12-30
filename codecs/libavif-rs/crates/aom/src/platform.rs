@@ -139,22 +139,6 @@ pub(crate) unsafe fn ferrisma_stderr() -> *mut libc::FILE {
     return __acrt_iob_func(2);
 }
 
-/// The calling thread's `errno`.
-pub(crate) unsafe fn ferrisma_errno() -> *mut c_int {
-    // SAFETY: each C runtime returns a valid thread-local pointer to `errno`.
-    #[cfg(target_os = "macos")]
-    return libc::__error();
-    #[cfg(target_os = "linux")]
-    return libc::__errno_location();
-    #[cfg(target_os = "windows")]
-    {
-        extern "C" {
-            fn _errno() -> *mut c_int;
-        }
-        return _errno();
-    }
-}
-
 /// `feenableexcept` exactly where the original calls it: its GNU Linux Debug
 /// build (`HAVE_FEXCEPT && CONFIG_DEBUG` in aom_encoder.c). Elsewhere (including
 /// musl, which omits `feenableexcept`) the original's macros are empty; -1 makes
@@ -569,158 +553,133 @@ mod tests {
     #[test]
     fn arg_parse_helpers_detect_llp64_overflows() {
         use crate::common::args_helper::{
-            arg_parse_enum_helper, arg_parse_int_helper, arg_parse_list_helper,
-            arg_parse_rational_helper, arg_parse_uint_helper,
+            arg_parse_enum, arg_parse_int, arg_parse_list, arg_parse_rational, arg_parse_uint,
         };
         use crate::types::{arg, arg_def, arg_enum_list};
 
-        let make_arg = |val: &[u8]| arg {
-            argv: core::ptr::null_mut(),
-            name: b"opt\0".as_ptr().cast(),
-            val: val.as_ptr().cast(),
-            argv_step: 1,
-            def: core::ptr::null(),
+        const EMPTY_DEF: arg_def = arg_def {
+            short_name: None,
+            long_name: Some("opt"),
+            has_val: 1,
+            desc: "",
+            enums: &[],
+        };
+        let make_arg = |val: &'static [u8]| arg {
+            name: b"opt",
+            val: Some(val),
+            def: &EMPTY_DEF,
         };
 
-        // SAFETY: passes valid NUL-terminated C strings and stack error buffers.
-        unsafe {
-            let mut err = [0 as core::ffi::c_char; 256];
+        let mut err = [0u8; 256];
 
-            // Unsigned boundaries and overflows (LLP64 32-bit c_ulong hazard).
-            let a = make_arg(b"4294967295\0");
-            assert_eq!(
-                arg_parse_uint_helper(&raw const a, err.as_mut_ptr()),
-                u32::MAX
+        // Unsigned boundaries and overflows (LLP64 32-bit c_ulong hazard).
+        let a = make_arg(b"4294967295");
+        assert_eq!(arg_parse_uint(&a, Some(&mut err)), u32::MAX);
+        assert_eq!(err[0], 0);
+
+        for bad in [
+            b"4294967296".as_slice(),
+            b"-1".as_slice(),
+            b"18446744073709551616".as_slice(),
+        ] {
+            let a = make_arg(bad);
+            assert_eq!(arg_parse_uint(&a, Some(&mut err)), 0);
+            assert_ne!(
+                err[0],
+                0,
+                "expected error for {:?}",
+                core::str::from_utf8(bad)
             );
-            assert_eq!(err[0], 0);
+        }
 
-            for bad in [
-                b"4294967296\0".as_slice(),
-                b"-1\0".as_slice(),
-                b"18446744073709551616\0".as_slice(),
-            ] {
-                let a = make_arg(bad);
-                assert_eq!(arg_parse_uint_helper(&raw const a, err.as_mut_ptr()), 0);
-                assert_ne!(
-                    err[0],
-                    0,
-                    "expected error for {:?}",
-                    core::str::from_utf8(bad)
-                );
-            }
+        // Signed boundaries and overflows.
+        let a = make_arg(b"2147483647");
+        assert_eq!(arg_parse_int(&a, Some(&mut err)), i32::MAX);
+        assert_eq!(err[0], 0);
+        let a = make_arg(b"-2147483648");
+        assert_eq!(arg_parse_int(&a, Some(&mut err)), i32::MIN);
+        assert_eq!(err[0], 0);
 
-            // Signed boundaries and overflows.
-            let a = make_arg(b"2147483647\0");
-            assert_eq!(
-                arg_parse_int_helper(&raw const a, err.as_mut_ptr()),
-                i32::MAX
+        for bad in [
+            b"2147483648".as_slice(),
+            b"-2147483649".as_slice(),
+            b"9223372036854775808".as_slice(),
+        ] {
+            let a = make_arg(bad);
+            assert_eq!(arg_parse_int(&a, Some(&mut err)), 0);
+            assert_ne!(
+                err[0],
+                0,
+                "expected error for {:?}",
+                core::str::from_utf8(bad)
             );
-            assert_eq!(err[0], 0);
-            let a = make_arg(b"-2147483648\0");
-            assert_eq!(
-                arg_parse_int_helper(&raw const a, err.as_mut_ptr()),
-                i32::MIN
+        }
+
+        // Rational boundaries and overflows.
+        let a = make_arg(b"2147483647/2147483647");
+        let r = arg_parse_rational(&a, Some(&mut err));
+        assert_eq!((r.num, r.den), (i32::MAX, i32::MAX));
+        assert_eq!(err[0], 0);
+
+        for bad in [b"2147483648/1".as_slice(), b"1/2147483648".as_slice()] {
+            let a = make_arg(bad);
+            let _ = arg_parse_rational(&a, Some(&mut err));
+            assert_ne!(
+                err[0],
+                0,
+                "expected error for {:?}",
+                core::str::from_utf8(bad)
             );
-            assert_eq!(err[0], 0);
+        }
 
-            for bad in [
-                b"2147483648\0".as_slice(),
-                b"-2147483649\0".as_slice(),
-                b"9223372036854775808\0".as_slice(),
-            ] {
-                let a = make_arg(bad);
-                assert_eq!(arg_parse_int_helper(&raw const a, err.as_mut_ptr()), 0);
-                assert_ne!(
-                    err[0],
-                    0,
-                    "expected error for {:?}",
-                    core::str::from_utf8(bad)
-                );
-            }
+        // List boundaries and overflows.
+        let mut list = [0i32; 4];
+        let a = make_arg(b"-2147483648,2147483647");
+        assert_eq!(arg_parse_list(&a, &mut list, Some(&mut err)), 2);
+        assert_eq!((list[0], list[1]), (i32::MIN, i32::MAX));
+        assert_eq!(err[0], 0);
 
-            // Rational boundaries and overflows.
-            let a = make_arg(b"2147483647/2147483647\0");
-            let r = arg_parse_rational_helper(&raw const a, err.as_mut_ptr());
-            assert_eq!((r.num, r.den), (i32::MAX, i32::MAX));
-            assert_eq!(err[0], 0);
+        let a = make_arg(b"1,2147483648");
+        assert_eq!(arg_parse_list(&a, &mut list, Some(&mut err)), 0);
+        assert_ne!(err[0], 0);
 
-            for bad in [b"2147483648/1\0".as_slice(), b"1/2147483648\0".as_slice()] {
-                let a = make_arg(bad);
-                let _ = arg_parse_rational_helper(&raw const a, err.as_mut_ptr());
-                assert_ne!(
-                    err[0],
-                    0,
-                    "expected error for {:?}",
-                    core::str::from_utf8(bad)
-                );
-            }
+        // Enum boundaries and overflows (both LLP64 and 64-bit ERANGE clamping).
+        const ENUMS: &[arg_enum_list] = &[arg_enum_list {
+            name: "max",
+            val: i32::MAX,
+        }];
+        const ENUM_DEF: arg_def = arg_def {
+            short_name: None,
+            long_name: Some("opt"),
+            has_val: 1,
+            desc: "",
+            enums: ENUMS,
+        };
+        let make_enum_arg = |val: &'static [u8]| arg {
+            name: b"opt",
+            val: Some(val),
+            def: &ENUM_DEF,
+        };
+        let a = make_enum_arg(b"2147483647");
+        assert_eq!(arg_parse_enum(&a, Some(&mut err)), i32::MAX);
+        assert_eq!(err[0], 0);
+        let a = make_enum_arg(b"max");
+        assert_eq!(arg_parse_enum(&a, Some(&mut err)), i32::MAX);
+        assert_eq!(err[0], 0);
 
-            // List boundaries and overflows.
-            let mut list = [0 as c_int; 4];
-            let a = make_arg(b"-2147483648,2147483647\0");
-            assert_eq!(
-                arg_parse_list_helper(&raw const a, list.as_mut_ptr(), 4, err.as_mut_ptr()),
-                2
+        for bad in [
+            b"2147483648".as_slice(),
+            b"9223372036854775808".as_slice(),
+            b"-9223372036854775809".as_slice(),
+        ] {
+            let a = make_enum_arg(bad);
+            assert_eq!(arg_parse_enum(&a, Some(&mut err)), 0);
+            assert_ne!(
+                err[0],
+                0,
+                "expected error for {:?}",
+                core::str::from_utf8(bad)
             );
-            assert_eq!((list[0], list[1]), (i32::MIN, i32::MAX));
-            assert_eq!(err[0], 0);
-
-            let a = make_arg(b"1,2147483648\0");
-            assert_eq!(
-                arg_parse_list_helper(&raw const a, list.as_mut_ptr(), 4, err.as_mut_ptr()),
-                0
-            );
-            assert_ne!(err[0], 0);
-
-            // Enum boundaries and overflows (both LLP64 and 64-bit ERANGE clamping).
-            let enums = [
-                arg_enum_list {
-                    name: b"max\0".as_ptr().cast(),
-                    val: i32::MAX,
-                },
-                arg_enum_list {
-                    name: core::ptr::null(),
-                    val: 0,
-                },
-            ];
-            let def = arg_def {
-                short_name: core::ptr::null(),
-                long_name: b"opt\0".as_ptr().cast(),
-                has_val: 1,
-                desc: core::ptr::null(),
-                enums: enums.as_ptr(),
-            };
-            let make_enum_arg = |val: &[u8]| arg {
-                def: &raw const def,
-                ..make_arg(val)
-            };
-            let a = make_enum_arg(b"2147483647\0");
-            assert_eq!(
-                arg_parse_enum_helper(&raw const a, err.as_mut_ptr()),
-                i32::MAX
-            );
-            assert_eq!(err[0], 0);
-            let a = make_enum_arg(b"max\0");
-            assert_eq!(
-                arg_parse_enum_helper(&raw const a, err.as_mut_ptr()),
-                i32::MAX
-            );
-            assert_eq!(err[0], 0);
-
-            for bad in [
-                b"2147483648\0".as_slice(),
-                b"9223372036854775808\0".as_slice(),
-                b"-9223372036854775809\0".as_slice(),
-            ] {
-                let a = make_enum_arg(bad);
-                assert_eq!(arg_parse_enum_helper(&raw const a, err.as_mut_ptr()), 0);
-                assert_ne!(
-                    err[0],
-                    0,
-                    "expected error for {:?}",
-                    core::str::from_utf8(bad)
-                );
-            }
         }
     }
 

@@ -23,15 +23,14 @@ unsafe extern "C-unwind" fn read_obu_size(
     obu_size: *mut usize,
     length_field_size: *mut usize,
 ) -> aom_codec_err_t {
-    let mut u_obu_size: u64 = 0 as u64;
-    if aom_uleb_decode(
-        data,
-        bytes_available,
-        &raw mut u_obu_size,
-        length_field_size,
-    ) != 0
-    {
+    let Some((u_obu_size, len)) = (!data.is_null())
+        .then(|| aom_uleb_decode(core::slice::from_raw_parts(data, bytes_available)))
+        .flatten()
+    else {
         return AOM_CODEC_CORRUPT_FRAME;
+    };
+    if !length_field_size.is_null() {
+        *length_field_size = len;
     }
     if u_obu_size > u32::MAX as u64 {
         return AOM_CODEC_CORRUPT_FRAME;

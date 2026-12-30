@@ -291,8 +291,8 @@ class AomDispatchTest(unittest.TestCase):
             self.assertRegex(spelling, NONLOCAL_CALL)
         tree = ROOT / 'crates/aom/src/libaom'
         sources = sorted(tree.rglob('*.rs'))
-        # 166 C units and the three modules with their shared types.
-        self.assertEqual(len(sources), 191)
+        # Remaining C units (after Tier 1 dead-module removals) and the three shared type modules.
+        self.assertEqual(len(sources), 186)
         self.assertEqual([path.relative_to(tree).as_posix() for path in sources
                           if NONLOCAL_CALL.search(path.read_text())], [])
 

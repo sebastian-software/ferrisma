@@ -10,388 +10,519 @@
  */
 
 // Ported from upstream/aom/common/args_helper.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+// Safe Rust option matching and typed argument parsing for libaom codec options.
 
-use crate::platform::c_assert;
-use crate::types::*;
-use libc::{snprintf, strcmp, strlen, strncmp, strtoll, strtoull};
+#![forbid(unsafe_code)]
 
-extern "C-unwind" fn arg_init(argv: *mut *mut core::ffi::c_char) -> arg {
-    let mut a: arg = arg {
-        argv: 0 as *mut *mut core::ffi::c_char,
-        name: 0 as *const core::ffi::c_char,
-        val: 0 as *const core::ffi::c_char,
-        argv_step: 0,
-        def: 0 as *const arg_def,
-    };
-    a.argv = argv;
-    a.argv_step = 1 as u32;
-    a.name = 0 as *const core::ffi::c_char;
-    a.val = 0 as *const core::ffi::c_char;
-    a.def = 0 as *const arg_def;
-    return a;
+use crate::types::{aom_rational, arg, arg_def, ARG_ERR_MSG_MAX_LEN};
+
+fn clear_err_msg(err_msg: &mut Option<&mut [u8]>) {
+    if let Some(buf) = err_msg.as_deref_mut() {
+        if let Some(first) = buf.first_mut() {
+            *first = 0;
+        }
+    }
 }
-pub unsafe extern "C-unwind" fn arg_match_helper(
-    arg_: *mut arg,
-    def: *const arg_def,
-    argv: *mut *mut core::ffi::c_char,
-    err_msg: *mut core::ffi::c_char,
-) -> i32 {
-    let mut arg: arg = arg {
-        argv: 0 as *mut *mut core::ffi::c_char,
-        name: 0 as *const core::ffi::c_char,
-        val: 0 as *const core::ffi::c_char,
-        argv_step: 0,
-        def: 0 as *const arg_def,
+
+fn write_err_parts(err_msg: Option<&mut [u8]>, parts: &[&[u8]]) {
+    let Some(buf) = err_msg else {
+        return;
     };
-    if !err_msg.is_null() {
-        *err_msg.offset(0) = '\0' as i32 as core::ffi::c_char;
+    let cap = buf.len().min(ARG_ERR_MSG_MAX_LEN as usize);
+    if cap == 0 {
+        return;
     }
-    c_assert!(
-        (*def).has_val == 0 || (*def).has_val == 1 || (*def).has_val == -1,
-        c"def->has_val == 0 || def->has_val == 1 || def->has_val == -1",
-        c"upstream/aom/common/args_helper.c",
-        39,
-        c"arg_match_helper"
-    );
-    if (*argv.offset(0)).is_null() || *(*argv.offset(0)).offset(0) as i32 != '-' as i32 {
-        return 0;
+    let max_bytes = cap - 1;
+    let mut written = 0usize;
+    for part in parts {
+        if written >= max_bytes {
+            break;
+        }
+        let take = part.len().min(max_bytes - written);
+        buf[written..written + take].copy_from_slice(&part[..take]);
+        written += take;
     }
-    arg = arg_init(argv);
-    if !((*def).short_name).is_null()
-        && strcmp((*(arg.argv).offset(0)).offset(1), (*def).short_name) == 0
-    {
-        arg.name = (*(arg.argv).offset(0)).offset(1);
-        arg.val = if (*def).has_val != 0 {
-            *(arg.argv).offset(1)
+    buf[written] = 0;
+}
+
+fn is_c_space(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
+}
+
+/// Parses a base-10 unsigned 64-bit integer with C `strtoull(..., 10)` semantics.
+///
+/// Returns `(value, end_offset, range_err)`. If no digits are present, returns `(0, 0, false)`.
+fn parse_c_base10_u64(s: &[u8]) -> (u64, usize, bool) {
+    let mut pos = 0usize;
+    while pos < s.len() && is_c_space(s[pos]) {
+        pos += 1;
+    }
+    let mut negative = false;
+    if pos < s.len() {
+        match s[pos] {
+            b'+' => pos += 1,
+            b'-' => {
+                negative = true;
+                pos += 1;
+            }
+            _ => {}
+        }
+    }
+    if pos >= s.len() || !s[pos].is_ascii_digit() {
+        return (0, 0, false);
+    }
+    let mut acc: u64 = 0;
+    let mut overflow = false;
+    while pos < s.len() && s[pos].is_ascii_digit() {
+        let digit = (s[pos] - b'0') as u64;
+        if !overflow {
+            match acc.checked_mul(10).and_then(|v| v.checked_add(digit)) {
+                Some(next) => acc = next,
+                None => overflow = true,
+            }
+        }
+        pos += 1;
+    }
+    if overflow {
+        (u64::MAX, pos, true)
+    } else if negative {
+        (acc.wrapping_neg(), pos, false)
+    } else {
+        (acc, pos, false)
+    }
+}
+
+/// Parses a base-10 signed 64-bit integer with C `strtoll(..., 10)` semantics.
+///
+/// Returns `(value, end_offset, range_err)`. If no digits are present, returns `(0, 0, false)`.
+fn parse_c_base10_i64(s: &[u8]) -> (i64, usize, bool) {
+    let mut pos = 0usize;
+    while pos < s.len() && is_c_space(s[pos]) {
+        pos += 1;
+    }
+    let mut negative = false;
+    if pos < s.len() {
+        match s[pos] {
+            b'+' => pos += 1,
+            b'-' => {
+                negative = true;
+                pos += 1;
+            }
+            _ => {}
+        }
+    }
+    if pos >= s.len() || !s[pos].is_ascii_digit() {
+        return (0, 0, false);
+    }
+    let limit: u64 = if negative {
+        (i64::MAX as u64) + 1
+    } else {
+        i64::MAX as u64
+    };
+    let mut acc: u64 = 0;
+    let mut overflow = false;
+    while pos < s.len() && s[pos].is_ascii_digit() {
+        let digit = (s[pos] - b'0') as u64;
+        if !overflow {
+            match acc.checked_mul(10).and_then(|v| v.checked_add(digit)) {
+                Some(next) if next <= limit => acc = next,
+                _ => overflow = true,
+            }
+        }
+        pos += 1;
+    }
+    if overflow {
+        (if negative { i64::MIN } else { i64::MAX }, pos, true)
+    } else if negative {
+        if acc == (i64::MAX as u64) + 1 {
+            (i64::MIN, pos, false)
         } else {
-            0 as *mut core::ffi::c_char
-        };
-        arg.argv_step = (if (*def).has_val != 0 { 2 } else { 1 }) as u32;
-    } else if !((*def).long_name).is_null() {
-        let name_len: usize = strlen((*def).long_name) as usize;
-        if *(*(arg.argv).offset(0)).offset(1) as i32 == '-' as i32
-            && strncmp(
-                (*(arg.argv).offset(0)).offset(2),
-                (*def).long_name,
-                name_len,
-            ) == 0
-            && (*(*(arg.argv).offset(0)).offset(name_len.wrapping_add(2 as usize) as isize) as i32
-                == '=' as i32
-                || *(*(arg.argv).offset(0)).offset(name_len.wrapping_add(2 as usize) as isize)
-                    as i32
-                    == '\0' as i32)
-        {
-            arg.name = (*(arg.argv).offset(0)).offset(2);
-            arg.val = if *(arg.name).offset(name_len as isize) as i32 == '=' as i32 {
-                (arg.name).offset(name_len as isize).offset(1)
-            } else {
-                0 as *const core::ffi::c_char
-            };
-            arg.argv_step = 1 as u32;
+            (-(acc as i64), pos, false)
         }
+    } else {
+        (acc as i64, pos, false)
     }
-    if !(arg.name).is_null() {
-        if (*def).has_val == -1 {
-            arg.def = def as *const arg_def;
-            *arg_ = arg;
-            return 1;
-        }
-        if (arg.val).is_null() && (*def).has_val != 0 {
-            if !err_msg.is_null() {
-                snprintf(
-                    err_msg,
-                    ARG_ERR_MSG_MAX_LEN as usize,
-                    b"Error: option %s requires argument.\n\0" as *const u8
-                        as *const core::ffi::c_char,
-                    arg.name,
-                );
-            }
-            return 0;
-        }
-        if !(arg.val).is_null() && (*def).has_val == 0 {
-            if !err_msg.is_null() {
-                snprintf(
-                    err_msg,
-                    ARG_ERR_MSG_MAX_LEN as usize,
-                    b"Error: option %s requires no argument.\n\0" as *const u8
-                        as *const core::ffi::c_char,
-                    arg.name,
-                );
-            }
-            return 0;
-        }
-        arg.def = def as *const arg_def;
-        *arg_ = arg;
-        return 1;
-    }
-    return 0;
 }
-pub unsafe extern "C-unwind" fn arg_parse_uint_helper(
-    arg: *const arg,
-    err_msg: *mut core::ffi::c_char,
-) -> u32 {
-    let mut endptr: *mut core::ffi::c_char = 0 as *mut core::ffi::c_char;
-    *crate::platform::ferrisma_errno() = 0;
-    let rawval: u64 = strtoull((*arg).val, &raw mut endptr, 10);
-    let range_err = *crate::platform::ferrisma_errno() == libc::ERANGE;
-    if !err_msg.is_null() {
-        *err_msg.offset(0) = '\0' as i32 as core::ffi::c_char;
+
+pub fn arg_match<'a>(
+    def: &'a arg_def,
+    argv0: &'a [u8],
+    argv1: Option<&'a [u8]>,
+    mut err_msg: Option<&mut [u8]>,
+) -> Option<arg<'a>> {
+    clear_err_msg(&mut err_msg);
+    assert!(def.has_val == 0 || def.has_val == 1 || def.has_val == -1);
+    if argv0.first() != Some(&b'-') {
+        return None;
     }
-    if *((*arg).val).offset(0) as i32 != '\0' as i32 && *endptr.offset(0) as i32 == '\0' as i32 {
+
+    let mut matched_name: Option<&'a [u8]> = None;
+    let mut matched_val: Option<&'a [u8]> = None;
+
+    if def
+        .short_name
+        .is_some_and(|short_name| &argv0[1..] == short_name.as_bytes())
+    {
+        matched_name = Some(&argv0[1..]);
+        matched_val = if def.has_val != 0 { argv1 } else { None };
+    } else if let Some(long_name) = def.long_name {
+        let long_bytes = long_name.as_bytes();
+        if argv0.get(1) == Some(&b'-') {
+            let rest = &argv0[2..];
+            if rest.starts_with(long_bytes) {
+                match rest.get(long_bytes.len()) {
+                    Some(&b'=') => {
+                        matched_name = Some(rest);
+                        matched_val = Some(&rest[long_bytes.len() + 1..]);
+                    }
+                    None => {
+                        matched_name = Some(rest);
+                        matched_val = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let name = matched_name?;
+    if def.has_val == -1 {
+        return Some(arg {
+            name,
+            val: matched_val,
+            def,
+        });
+    }
+    if matched_val.is_none() && def.has_val != 0 {
+        write_err_parts(
+            err_msg,
+            &[b"Error: option ", name, b" requires argument.\n"],
+        );
+        return None;
+    }
+    if matched_val.is_some() && def.has_val == 0 {
+        write_err_parts(
+            err_msg,
+            &[b"Error: option ", name, b" requires no argument.\n"],
+        );
+        return None;
+    }
+    Some(arg {
+        name,
+        val: matched_val,
+        def,
+    })
+}
+
+pub fn arg_parse_uint(arg: &arg<'_>, mut err_msg: Option<&mut [u8]>) -> u32 {
+    clear_err_msg(&mut err_msg);
+    let val = arg.val.unwrap_or(b"");
+    let (rawval, end, range_err) = parse_c_base10_u64(val);
+    if !val.is_empty() && end == val.len() {
         if !range_err && rawval <= u32::MAX as u64 {
             return rawval as u32;
         }
-        if !err_msg.is_null() {
-            snprintf(
-                err_msg,
-                ARG_ERR_MSG_MAX_LEN as usize,
-                b"Option %s: Value %llu out of range for unsigned int\n\0" as *const u8
-                    as *const core::ffi::c_char,
-                (*arg).name,
-                rawval,
-            );
-        }
-        return 0 as u32;
-    }
-    if !err_msg.is_null() {
-        snprintf(
+        let num = rawval.to_string();
+        write_err_parts(
             err_msg,
-            ARG_ERR_MSG_MAX_LEN as usize,
-            b"Option %s: Invalid character '%c'\n\0" as *const u8 as *const core::ffi::c_char,
-            (*arg).name,
-            *endptr as i32,
+            &[
+                b"Option ",
+                arg.name,
+                b": Value ",
+                num.as_bytes(),
+                b" out of range for unsigned int\n",
+            ],
         );
-    }
-    return 0 as u32;
-}
-pub unsafe extern "C-unwind" fn arg_parse_int_helper(
-    arg: *const arg,
-    err_msg: *mut core::ffi::c_char,
-) -> i32 {
-    let mut endptr: *mut core::ffi::c_char = 0 as *mut core::ffi::c_char;
-    *crate::platform::ferrisma_errno() = 0;
-    let rawval: i64 = strtoll((*arg).val, &raw mut endptr, 10);
-    let range_err = *crate::platform::ferrisma_errno() == libc::ERANGE;
-    if !err_msg.is_null() {
-        *err_msg.offset(0) = '\0' as i32 as core::ffi::c_char;
-    }
-    if *((*arg).val).offset(0) as i32 != '\0' as i32 && *endptr.offset(0) as i32 == '\0' as i32 {
-        if !range_err && rawval >= i32::MIN as i64 && rawval <= i32::MAX as i64 {
-            return rawval as i32;
-        }
-        if !err_msg.is_null() {
-            snprintf(
-                err_msg,
-                ARG_ERR_MSG_MAX_LEN as usize,
-                b"Option %s: Value %lld out of range for signed int\n\0" as *const u8
-                    as *const core::ffi::c_char,
-                (*arg).name,
-                rawval,
-            );
-        }
         return 0;
     }
-    if !err_msg.is_null() {
-        snprintf(
-            err_msg,
-            ARG_ERR_MSG_MAX_LEN as usize,
-            b"Option %s: Invalid character '%c'\n\0" as *const u8 as *const core::ffi::c_char,
-            (*arg).name,
-            *endptr as i32,
-        );
-    }
-    return 0;
+    let bad = [val.get(end).copied().unwrap_or(0)];
+    write_err_parts(
+        err_msg,
+        &[b"Option ", arg.name, b": Invalid character '", &bad, b"'\n"],
+    );
+    0
 }
-pub unsafe extern "C-unwind" fn arg_parse_rational_helper(
-    arg: *const arg,
-    err_msg: *mut core::ffi::c_char,
-) -> aom_rational {
-    let mut rawval: i64 = 0;
-    let mut endptr: *mut core::ffi::c_char = 0 as *mut core::ffi::c_char;
-    let mut rat: aom_rational = {
-        let init = aom_rational { num: 0, den: 1 };
-        init
-    };
-    if !err_msg.is_null() {
-        *err_msg.offset(0) = '\0' as i32 as core::ffi::c_char;
+
+pub fn arg_parse_int(arg: &arg<'_>, mut err_msg: Option<&mut [u8]>) -> i32 {
+    clear_err_msg(&mut err_msg);
+    let val = arg.val.unwrap_or(b"");
+    let (rawval, end, range_err) = parse_c_base10_i64(val);
+    if !val.is_empty() && end == val.len() {
+        if !range_err && (i32::MIN as i64..=i32::MAX as i64).contains(&rawval) {
+            return rawval as i32;
+        }
+        let num = rawval.to_string();
+        write_err_parts(
+            err_msg,
+            &[
+                b"Option ",
+                arg.name,
+                b": Value ",
+                num.as_bytes(),
+                b" out of range for signed int\n",
+            ],
+        );
+        return 0;
     }
-    *crate::platform::ferrisma_errno() = 0;
-    rawval = strtoll((*arg).val, &raw mut endptr, 10);
-    let mut range_err = *crate::platform::ferrisma_errno() == libc::ERANGE;
-    if *((*arg).val).offset(0) as i32 != '\0' as i32 && *endptr.offset(0) as i32 == '/' as i32 {
-        if !range_err && rawval >= i32::MIN as i64 && rawval <= i32::MAX as i64 {
+    let bad = [val.get(end).copied().unwrap_or(0)];
+    write_err_parts(
+        err_msg,
+        &[b"Option ", arg.name, b": Invalid character '", &bad, b"'\n"],
+    );
+    0
+}
+
+pub fn arg_parse_rational(arg: &arg<'_>, mut err_msg: Option<&mut [u8]>) -> aom_rational {
+    let mut rat = aom_rational { num: 0, den: 1 };
+    clear_err_msg(&mut err_msg);
+    let val = arg.val.unwrap_or(b"");
+    let (rawval, end, range_err) = parse_c_base10_i64(val);
+    if !val.is_empty() && val.get(end) == Some(&b'/') {
+        if !range_err && (i32::MIN as i64..=i32::MAX as i64).contains(&rawval) {
             rat.num = rawval as i32;
         } else {
-            if !err_msg.is_null() {
-                snprintf(
-                    err_msg,
-                    ARG_ERR_MSG_MAX_LEN as usize,
-                    b"Option %s: Value %lld out of range for signed int\n\0" as *const u8
-                        as *const core::ffi::c_char,
-                    (*arg).name,
-                    rawval,
-                );
-            }
+            let num = rawval.to_string();
+            write_err_parts(
+                err_msg,
+                &[
+                    b"Option ",
+                    arg.name,
+                    b": Value ",
+                    num.as_bytes(),
+                    b" out of range for signed int\n",
+                ],
+            );
             return rat;
         }
     } else {
-        if !err_msg.is_null() {
-            snprintf(
-                err_msg,
-                ARG_ERR_MSG_MAX_LEN as usize,
-                b"Option %s: Expected / at '%c'\n\0" as *const u8 as *const core::ffi::c_char,
-                (*arg).name,
-                *endptr as i32,
-            );
-        }
+        let bad = [val.get(end).copied().unwrap_or(0)];
+        write_err_parts(
+            err_msg,
+            &[b"Option ", arg.name, b": Expected / at '", &bad, b"'\n"],
+        );
         return rat;
     }
-    *crate::platform::ferrisma_errno() = 0;
-    rawval = strtoll(endptr.offset(1), &raw mut endptr, 10);
-    range_err = *crate::platform::ferrisma_errno() == libc::ERANGE;
-    if *((*arg).val).offset(0) as i32 != '\0' as i32 && *endptr.offset(0) as i32 == '\0' as i32 {
-        if !range_err && rawval >= i32::MIN as i64 && rawval <= i32::MAX as i64 {
+
+    let den_slice = &val[end + 1..];
+    let (rawval, den_end, range_err) = parse_c_base10_i64(den_slice);
+    if !val.is_empty() && den_end == den_slice.len() {
+        if !range_err && (i32::MIN as i64..=i32::MAX as i64).contains(&rawval) {
             rat.den = rawval as i32;
         } else {
-            if !err_msg.is_null() {
-                snprintf(
-                    err_msg,
-                    ARG_ERR_MSG_MAX_LEN as usize,
-                    b"Option %s: Value %lld out of range for signed int\n\0" as *const u8
-                        as *const core::ffi::c_char,
-                    (*arg).name,
-                    rawval,
-                );
-            }
+            let num = rawval.to_string();
+            write_err_parts(
+                err_msg,
+                &[
+                    b"Option ",
+                    arg.name,
+                    b": Value ",
+                    num.as_bytes(),
+                    b" out of range for signed int\n",
+                ],
+            );
             return rat;
         }
     } else {
-        if !err_msg.is_null() {
-            snprintf(
-                err_msg,
-                ARG_ERR_MSG_MAX_LEN as usize,
-                b"Option %s: Invalid character '%c'\n\0" as *const u8 as *const core::ffi::c_char,
-                (*arg).name,
-                *endptr as i32,
-            );
-        }
+        let bad = [den_slice.get(den_end).copied().unwrap_or(0)];
+        write_err_parts(
+            err_msg,
+            &[b"Option ", arg.name, b": Invalid character '", &bad, b"'\n"],
+        );
         return rat;
     }
-    return rat;
+    rat
 }
-pub unsafe extern "C-unwind" fn arg_parse_enum_helper(
-    arg: *const arg,
-    err_msg: *mut core::ffi::c_char,
-) -> i32 {
-    let mut listptr: *const arg_enum_list = 0 as *const arg_enum_list;
-    let mut rawval: i64 = 0;
-    let mut endptr: *mut core::ffi::c_char = 0 as *mut core::ffi::c_char;
-    if !err_msg.is_null() {
-        *err_msg.offset(0) = '\0' as i32 as core::ffi::c_char;
-    }
-    *crate::platform::ferrisma_errno() = 0;
-    rawval = strtoll((*arg).val, &raw mut endptr, 10);
-    if *crate::platform::ferrisma_errno() != libc::ERANGE
-        && *((*arg).val).offset(0) as i32 != '\0' as i32
-        && *endptr.offset(0) as i32 == '\0' as i32
-    {
-        listptr = (*(*arg).def).enums;
-        while !((*listptr).name).is_null() {
-            if (*listptr).val as i64 == rawval {
+
+pub fn arg_parse_enum(arg: &arg<'_>, mut err_msg: Option<&mut [u8]>) -> i32 {
+    clear_err_msg(&mut err_msg);
+    let val = arg.val.unwrap_or(b"");
+    let (rawval, end, range_err) = parse_c_base10_i64(val);
+    if !range_err && !val.is_empty() && end == val.len() {
+        for entry in arg.def.enums {
+            if entry.val as i64 == rawval {
                 return rawval as i32;
             }
-            listptr = listptr.offset(1);
         }
     }
-    listptr = (*(*arg).def).enums;
-    while !((*listptr).name).is_null() {
-        if strcmp((*arg).val, (*listptr).name) == 0 {
-            return (*listptr).val;
+    for entry in arg.def.enums {
+        if entry.name.as_bytes() == val {
+            return entry.val;
         }
-        listptr = listptr.offset(1);
     }
-    if !err_msg.is_null() {
-        snprintf(
-            err_msg,
-            ARG_ERR_MSG_MAX_LEN as usize,
-            b"Option %s: Invalid value '%s'\n\0" as *const u8 as *const core::ffi::c_char,
-            (*arg).name,
-            (*arg).val,
-        );
-    }
-    return 0;
+    write_err_parts(
+        err_msg,
+        &[b"Option ", arg.name, b": Invalid value '", val, b"'\n"],
+    );
+    0
 }
-pub unsafe extern "C-unwind" fn arg_parse_enum_or_int_helper(
-    arg: *const arg,
-    err_msg: *mut core::ffi::c_char,
-) -> i32 {
-    if !((*(*arg).def).enums).is_null() {
-        return arg_parse_enum_helper(arg, err_msg);
+
+pub fn arg_parse_enum_or_int(arg: &arg<'_>, err_msg: Option<&mut [u8]>) -> i32 {
+    if !arg.def.enums.is_empty() {
+        arg_parse_enum(arg, err_msg)
+    } else {
+        arg_parse_int(arg, err_msg)
     }
-    return arg_parse_int_helper(arg, err_msg);
 }
-pub unsafe extern "C-unwind" fn arg_parse_list_helper(
-    arg: *const arg,
-    list: *mut i32,
-    n: i32,
-    err_msg: *mut core::ffi::c_char,
-) -> i32 {
-    let mut ptr: *const core::ffi::c_char = (*arg).val;
-    let mut endptr: *mut core::ffi::c_char = 0 as *mut core::ffi::c_char;
-    let mut i: i32 = 0;
-    if !err_msg.is_null() {
-        *err_msg.offset(0) = '\0' as i32 as core::ffi::c_char;
-    }
-    while *ptr.offset(0) as i32 != '\0' as i32 {
-        *crate::platform::ferrisma_errno() = 0;
-        let rawval: i64 = strtoll(ptr, &raw mut endptr, 10);
-        if *crate::platform::ferrisma_errno() == libc::ERANGE
-            || rawval < i32::MIN as i64
-            || rawval > i32::MAX as i64
-        {
-            if !err_msg.is_null() {
-                snprintf(
-                    err_msg,
-                    ARG_ERR_MSG_MAX_LEN as usize,
-                    b"Option %s: Value %lld out of range for signed int\n\0" as *const u8
-                        as *const core::ffi::c_char,
-                    (*arg).name,
-                    rawval,
-                );
-            }
+
+pub fn arg_parse_list(arg: &arg<'_>, list: &mut [i32], mut err_msg: Option<&mut [u8]>) -> i32 {
+    clear_err_msg(&mut err_msg);
+    let mut rest = arg.val.unwrap_or(b"");
+    let mut i = 0usize;
+    while !rest.is_empty() {
+        let (rawval, end, range_err) = parse_c_base10_i64(rest);
+        if range_err || rawval < i32::MIN as i64 || rawval > i32::MAX as i64 {
+            let num = rawval.to_string();
+            write_err_parts(
+                err_msg,
+                &[
+                    b"Option ",
+                    arg.name,
+                    b": Value ",
+                    num.as_bytes(),
+                    b" out of range for signed int\n",
+                ],
+            );
             return 0;
-        } else if i >= n {
-            if !err_msg.is_null() {
-                snprintf(
-                    err_msg,
-                    ARG_ERR_MSG_MAX_LEN as usize,
-                    b"Option %s: List has more than %d entries\n\0" as *const u8
-                        as *const core::ffi::c_char,
-                    (*arg).name,
-                    n,
-                );
-            }
+        } else if i >= list.len() {
+            let max_entries = list.len().to_string();
+            write_err_parts(
+                err_msg,
+                &[
+                    b"Option ",
+                    arg.name,
+                    b": List has more than ",
+                    max_entries.as_bytes(),
+                    b" entries\n",
+                ],
+            );
             return 0;
-        } else if *endptr as i32 == ',' as i32 {
-            endptr = endptr.offset(1);
-        } else if *endptr as i32 != '\0' as i32 {
-            if !err_msg.is_null() {
-                snprintf(
-                    err_msg,
-                    ARG_ERR_MSG_MAX_LEN as usize,
-                    b"Option %s: Bad list separator '%c'\n\0" as *const u8
-                        as *const core::ffi::c_char,
-                    (*arg).name,
-                    *endptr as i32,
-                );
-            }
+        } else if rest.get(end) == Some(&b',') {
+            rest = &rest[end + 1..];
+        } else if end < rest.len() {
+            let bad = [rest[end]];
+            write_err_parts(
+                err_msg,
+                &[
+                    b"Option ",
+                    arg.name,
+                    b": Bad list separator '",
+                    &bad,
+                    b"'\n",
+                ],
+            );
             return 0;
+        } else {
+            rest = b"";
         }
-        let fresh0 = i;
-        i = i + 1;
-        *list.offset(fresh0 as isize) = rawval as i32;
-        ptr = endptr;
+        list[i] = rawval as i32;
+        i += 1;
     }
-    return i;
+    i as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::arg_enum_list;
+
+    const EMPTY_DEF: arg_def = arg_def {
+        short_name: Some("x"),
+        long_name: Some("opt"),
+        has_val: 1,
+        desc: "",
+        enums: &[],
+    };
+
+    #[test]
+    fn arg_match_handles_long_short_and_val_requirements() {
+        let mut err = [0u8; 256];
+        let matched = arg_match(&EMPTY_DEF, b"--opt=42", None, Some(&mut err)).unwrap();
+        assert_eq!(matched.name, b"opt=42");
+        assert_eq!(matched.val, Some(b"42".as_slice()));
+        assert_eq!(err[0], 0);
+
+        // Missing value when has_val == 1 reports error.
+        assert!(arg_match(&EMPTY_DEF, b"--opt", None, Some(&mut err)).is_none());
+        assert_ne!(err[0], 0);
+
+        // Short name with separate argv1.
+        let matched = arg_match(&EMPTY_DEF, b"-x", Some(b"7"), Some(&mut err)).unwrap();
+        assert_eq!(matched.name, b"x");
+        assert_eq!(matched.val, Some(b"7".as_slice()));
+        assert_eq!(err[0], 0);
+
+        // Optional value (has_val == -1) allows both bare and =val.
+        let opt_def = arg_def {
+            has_val: -1,
+            ..EMPTY_DEF
+        };
+        let bare = arg_match(&opt_def, b"--opt", None, Some(&mut err)).unwrap();
+        assert_eq!(bare.val, None);
+        let with_val = arg_match(&opt_def, b"--opt=5", None, Some(&mut err)).unwrap();
+        assert_eq!(with_val.val, Some(b"5".as_slice()));
+
+        // No-value flag (has_val == 0) rejects =val.
+        let flag_def = arg_def {
+            has_val: 0,
+            ..EMPTY_DEF
+        };
+        assert!(arg_match(&flag_def, b"--opt=1", None, Some(&mut err)).is_none());
+        assert_ne!(err[0], 0);
+        assert!(arg_match(&flag_def, b"--opt", None, Some(&mut err)).is_some());
+        assert_eq!(err[0], 0);
+    }
+
+    #[test]
+    fn arg_parse_handles_whitespace_signs_and_errors() {
+        let mut err = [0u8; 256];
+        let mk = |val: &'static [u8]| arg {
+            name: b"opt",
+            val: Some(val),
+            def: &EMPTY_DEF,
+        };
+
+        assert_eq!(arg_parse_uint(&mk(b"  +123"), Some(&mut err)), 123);
+        assert_eq!(err[0], 0);
+        assert_eq!(arg_parse_uint(&mk(b"-0"), Some(&mut err)), 0);
+        assert_eq!(err[0], 0);
+        assert_eq!(arg_parse_uint(&mk(b""), Some(&mut err)), 0);
+        assert_ne!(err[0], 0);
+
+        assert_eq!(arg_parse_int(&mk(b" -42"), Some(&mut err)), -42);
+        assert_eq!(err[0], 0);
+        assert_eq!(arg_parse_int(&mk(b"12x"), Some(&mut err)), 0);
+        assert_ne!(err[0], 0);
+
+        let r = arg_parse_rational(&mk(b"30/1"), Some(&mut err));
+        assert_eq!((r.num, r.den), (30, 1));
+        assert_eq!(err[0], 0);
+
+        let mut list = [0i32; 2];
+        assert_eq!(arg_parse_list(&mk(b"1,2,3"), &mut list, Some(&mut err)), 0);
+        assert_ne!(err[0], 0);
+        assert_eq!(arg_parse_list(&mk(b"1;2"), &mut list, Some(&mut err)), 0);
+        assert_ne!(err[0], 0);
+
+        const ENUMS: &[arg_enum_list] = &[
+            arg_enum_list {
+                name: "psnr",
+                val: 0,
+            },
+            arg_enum_list {
+                name: "ssim",
+                val: 1,
+            },
+        ];
+        let enum_def = arg_def {
+            enums: ENUMS,
+            ..EMPTY_DEF
+        };
+        let ea = arg {
+            name: b"tune",
+            val: Some(b"ssim"),
+            def: &enum_def,
+        };
+        assert_eq!(arg_parse_enum_or_int(&ea, Some(&mut err)), 1);
+        assert_eq!(err[0], 0);
+    }
 }

@@ -419,7 +419,6 @@ use crate::av1::common::common_data::{
     block_size_high, block_size_wide, mi_size_high, mi_size_high_log2, mi_size_wide,
     mi_size_wide_log2,
 };
-use crate::av1::common::debugmodes::av1_print_frame_contexts;
 use crate::av1::common::entropy::{av1_default_coef_probs, av1_reset_cdf_symbol_counters};
 use crate::av1::common::entropymode::av1_setup_frame_contexts;
 use crate::av1::common::mv::default_warp_params;
@@ -455,9 +454,6 @@ use crate::av1::encoder::aq_cyclicrefresh::{
     av1_cyclic_refresh_alloc, av1_cyclic_refresh_free, av1_cyclic_refresh_setup,
 };
 use crate::av1::encoder::aq_variance::av1_vaq_frame_setup;
-use crate::av1::encoder::av1_ext_ratectrl::{
-    av1_extrc_get_encodeframe_decision, av1_extrc_update_encodeframe_result,
-};
 use crate::av1::encoder::av1_noise_estimate::{av1_noise_estimate_init, av1_update_noise_estimate};
 use crate::av1::encoder::av1_quantize::{av1_init_quantizer, av1_set_quantizer};
 use crate::av1::encoder::bitstream::{
@@ -494,7 +490,6 @@ use crate::av1::encoder::ethread::{
     av1_cdef_mt_dealloc, av1_init_cdef_worker, av1_init_lr_mt_buffers, av1_row_mt_mem_dealloc,
     av1_row_mt_sync_mem_dealloc, av1_terminate_workers, av1_tf_mt_dealloc, av1_tpl_dealloc,
 };
-use crate::av1::encoder::external_partition::av1_ext_part_delete;
 use crate::av1::encoder::firstpass::{
     av1_first_pass, av1_firstpass_info_init, av1_firstpass_info_move_cur_index,
     av1_firstpass_info_move_cur_index_and_pop, av1_free_firstpass_data, av1_noop_first_pass_frame,
@@ -557,9 +552,7 @@ use crate::av1::encoder::temporal_filter::{
     av1_estimate_noise_level, av1_tf_info_alloc, av1_tf_info_free, tf_dealloc_data,
 };
 use crate::av1::encoder::tokenize::free_token_info;
-use crate::av1::encoder::tpl_model::{
-    av1_free_tpl_gop_stats, av1_tpl_stats_ready, tpl_dealloc_temp_buffers,
-};
+use crate::av1::encoder::tpl_model::{av1_tpl_stats_ready, tpl_dealloc_temp_buffers};
 use crate::av1::encoder::types::*;
 use crate::av1::encoder::var_based_part::av1_set_variance_partition_thresholds;
 use crate::platform::c_assert;
@@ -808,14 +801,6 @@ pub(crate) unsafe extern "C-unwind" fn set_ref_ptrs(
             1
         }) as MV_REFERENCE_FRAME,
     );
-}
-#[inline]
-pub(crate) unsafe extern "C-unwind" fn av1_encode_for_extrc(
-    ext_rc: *const AOM_EXT_RATECTRL,
-) -> bool {
-    return (*ext_rc).ready != 0
-        && (*ext_rc).funcs.rc_type as u32 & AOM_RC_QP as i32 as u32 != 0 as u32
-        && ((*ext_rc).funcs.get_encodeframe_decision).is_some();
 }
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn encode_show_existing_frame(cm: *const AV1_COMMON) -> i32 {
@@ -11371,7 +11356,6 @@ unsafe extern "C-unwind" fn dealloc_compressor_data(cpi: *mut AV1_COMP) {
     }
     aom_free((*cpi).mb_delta_q as *mut core::ffi::c_void);
     (*cpi).mb_delta_q = 0 as *mut i32;
-    av1_free_tpl_gop_stats(&raw mut (*cpi).extrc_tpl_gop_stats);
 }
 #[inline]
 unsafe extern "C-unwind" fn allocate_gradient_info_for_hog(cpi: *mut AV1_COMP) {
@@ -14246,7 +14230,6 @@ pub unsafe extern "C-unwind" fn av1_remove_compressor(cpi: *mut AV1_COMP) {
         av1_tf_mt_dealloc(&raw mut (*mt_info).tf_sync);
     }
     dealloc_compressor_data(cpi);
-    av1_ext_part_delete(&raw mut (*cpi).ext_part_controller);
     av1_remove_common(cm as *mut AV1Common);
     aom_free(cpi as *mut core::ffi::c_void);
 }
@@ -15936,74 +15919,6 @@ unsafe extern "C-unwind" fn encode_with_recode_loop(
                 (*cm).delta_q_info.delta_q_present_flag = (*frame_info).delta_q_enabled;
             }
         }
-        if av1_encode_for_extrc(&raw mut (*cpi).ext_ratectrl) {
-            let mut codec_status: aom_codec_err_t = AOM_CODEC_OK;
-            let mut encode_frame_decision: aom_rc_encodeframe_decision_t =
-                aom_rc_encodeframe_decision {
-                    q_index: 0,
-                    rdmult: 0,
-                    use_delta_q: 0 as *mut i32,
-                    sb_params_list: 0 as *mut aom_sb_params,
-                };
-            let sb_rows: i32 = (*cm).mi_params.mi_rows + (1 << (*(*cm).seq_params).mib_size_log2)
-                - 1
-                >> (*(*cm).seq_params).mib_size_log2;
-            let sb_cols: i32 = (*cm).mi_params.mi_cols + (1 << (*(*cm).seq_params).mib_size_log2)
-                - 1
-                >> (*(*cm).seq_params).mib_size_log2;
-            if ((*cpi).ext_ratectrl.sb_params_list).is_null() {
-                c_assert!(
-                    (*(*cm).error).setjmp != 0,
-                    c"((cm)->error)->setjmp",
-                    c"upstream/aom/av1/encoder/encoder.c",
-                    3495,
-                    c"encode_with_recode_loop"
-                );
-                (*cpi).ext_ratectrl.sb_params_list = aom_calloc(
-                    (sb_rows * sb_cols) as usize,
-                    ::core::mem::size_of::<aom_sb_params>() as usize,
-                ) as *mut aom_sb_params;
-                if ((*cpi).ext_ratectrl.sb_params_list).is_null() {
-                    if cfg!(debug_assertions) {
-                        aom_internal_error(
-                            (*cm).error,
-                            AOM_CODEC_MEM_ERROR,
-                            b"Failed to allocate cpi->ext_ratectrl.sb_params_list at %s:%d\0"
-                                as *const u8
-                                as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/encoder.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            3495,
-                        );
-                    } else {
-                        aom_internal_error(
-                            (*cm).error,
-                            AOM_CODEC_MEM_ERROR,
-                            b"Failed to allocate cpi->ext_ratectrl.sb_params_list\0" as *const u8
-                                as *const core::ffi::c_char,
-                        );
-                    }
-                }
-            }
-            encode_frame_decision.sb_params_list = (*cpi).ext_ratectrl.sb_params_list;
-            encode_frame_decision.use_delta_q = &raw mut (*cpi).ext_ratectrl.use_delta_q;
-            codec_status = av1_extrc_get_encodeframe_decision(
-                &raw mut (*cpi).ext_ratectrl,
-                (*cpi).gf_frame_index as i32,
-                &raw mut encode_frame_decision,
-            );
-            if codec_status as u32 != AOM_CODEC_OK as i32 as u32 {
-                aom_internal_error(
-                    (*cm).error,
-                    codec_status,
-                    b"av1_extrc_get_encodeframe_decision() failed\0" as *const u8
-                        as *const core::ffi::c_char,
-                );
-            }
-            if encode_frame_decision.q_index != AOM_DEFAULT_Q {
-                q = encode_frame_decision.q_index;
-            }
-        }
         av1_set_quantizer(
             cm as *mut AV1Common,
             (*q_cfg).qm_minlevel,
@@ -16109,9 +16024,6 @@ unsafe extern "C-unwind" fn encode_with_recode_loop(
             );
         }
         if (*cpi).use_ducky_encode != 0 {
-            loop_0 = 0;
-        }
-        if av1_encode_for_extrc(&raw mut (*cpi).ext_ratectrl) {
             loop_0 = 0;
         }
         if loop_0 != 0 {
@@ -16958,26 +16870,6 @@ unsafe extern "C-unwind" fn encode_frame_to_data_rate(
     if (*cm).tiles.large_scale == 0 {
         (*(*cm).cur_frame).frame_context = *(*cm).fc;
     }
-    if (*tile_cfg).enable_ext_tile_debug {
-        if (*cm).tiles.large_scale != 0 && is_stat_consumption_stage(cpi) != 0 {
-            let mut fn_0: [core::ffi::c_char; 20] =
-                ::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                    *b"./fc\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-                );
-            fn_0[4] = ((*current_frame).frame_number)
-                .wrapping_div(100 as u32)
-                .wrapping_add('0' as i32 as u32) as core::ffi::c_char;
-            fn_0[5] = ((*current_frame).frame_number)
-                .wrapping_rem(100 as u32)
-                .wrapping_div(10 as u32)
-                .wrapping_add('0' as i32 as u32) as core::ffi::c_char;
-            fn_0[6] = ((*current_frame).frame_number)
-                .wrapping_rem(10 as u32)
-                .wrapping_add('0' as i32 as u32) as core::ffi::c_char;
-            fn_0[7] = '\0' as i32 as core::ffi::c_char;
-            av1_print_frame_contexts((*cm).fc, fn_0.as_mut_ptr());
-        }
-    }
     (*cpi).last_frame_type = (*current_frame).frame_type;
     if (*cm).features.disable_cdf_update {
         (*cpi).frames_since_last_update += 1;
@@ -17224,23 +17116,6 @@ pub unsafe extern "C-unwind" fn av1_encode(
         }
     } else {
         return AOM_CODEC_ERROR as i32;
-    }
-    if (*cpi).ext_ratectrl.ready != 0
-        && ((*cpi).ext_ratectrl.funcs.update_encodeframe_result).is_some()
-    {
-        let codec_status: aom_codec_err_t = av1_extrc_update_encodeframe_result(
-            &raw mut (*cpi).ext_ratectrl,
-            (*frame_size << 3) as i64,
-            (*cm).quant_params.base_qindex,
-        );
-        if codec_status as u32 != AOM_CODEC_OK as i32 as u32 {
-            aom_internal_error(
-                (*cm).error,
-                codec_status,
-                b"av1_extrc_update_encodeframe_result() failed\0" as *const u8
-                    as *const core::ffi::c_char,
-            );
-        }
     }
     return AOM_CODEC_OK as i32;
 }
@@ -18162,15 +18037,19 @@ pub unsafe extern "C-unwind" fn av1_convert_sect5obus_to_annexb(
             obu_header_size as usize,
         );
         saved_obu_header[0] = (saved_obu_header[0] as i32 & !(0x2)) as u8;
-        if aom_uleb_decode(
-            buff_ptr.offset(obu_header_size as isize),
-            remaining_size.wrapping_sub(obu_header_size as usize),
-            &raw mut obu_payload_size,
-            &raw mut length_of_payload_size,
-        ) != 0
-        {
+        let Some((decoded_payload_size, decoded_payload_len)) = (!buff_ptr.is_null())
+            .then(|| {
+                aom_uleb_decode(core::slice::from_raw_parts(
+                    buff_ptr.offset(obu_header_size as isize),
+                    remaining_size.wrapping_sub(obu_header_size as usize),
+                ))
+            })
+            .flatten()
+        else {
             return AOM_CODEC_ERROR as i32;
-        }
+        };
+        obu_payload_size = decoded_payload_size;
+        length_of_payload_size = decoded_payload_len;
         obu_bytes_read = obu_bytes_read.wrapping_add(length_of_payload_size);
         let obu_size: u64 = (obu_header_size as u64).wrapping_add(obu_payload_size);
         length_of_obu_size = aom_uleb_size_in_bytes(obu_size);
@@ -18189,14 +18068,11 @@ pub unsafe extern "C-unwind" fn av1_convert_sect5obus_to_annexb(
             remaining_size.wrapping_sub(obu_bytes_read),
         );
         obu_bytes_read = obu_bytes_read.wrapping_add(obu_payload_size as usize);
-        let mut coded_obu_size: usize = 0;
-        if aom_uleb_encode(
-            obu_size,
-            length_of_obu_size,
-            buff_ptr,
-            &raw mut coded_obu_size,
-        ) != 0
-            || coded_obu_size != length_of_obu_size
+        if buff_ptr.is_null()
+            || aom_uleb_encode(
+                obu_size,
+                core::slice::from_raw_parts_mut(buff_ptr, length_of_obu_size),
+            ) != Some(length_of_obu_size)
         {
             return AOM_CODEC_ERROR as i32;
         }
@@ -18417,16 +18293,12 @@ pub unsafe extern "C-unwind" fn av1_get_global_headers(
     {
         return 0 as *mut aom_fixed_buf_t;
     }
-    let mut coded_size_field_size: usize = 0 as usize;
-    if aom_uleb_encode(
+    let Some(coded_size_field_size) = aom_uleb_encode(
         sequence_header_size as u64,
-        size_field_size,
-        &raw mut *header_buf.as_mut_ptr().offset(obu_header_size as isize),
-        &raw mut coded_size_field_size,
-    ) != 0
-    {
+        &mut header_buf[obu_header_size..obu_header_size + size_field_size],
+    ) else {
         return 0 as *mut aom_fixed_buf_t;
-    }
+    };
     c_assert!(
         coded_size_field_size == size_field_size,
         c"coded_size_field_size == size_field_size",

@@ -396,7 +396,11 @@ def check():
     units = record['units']
     tree = 'crates/aom/src/libaom'
     problems, counts = [], {}
-    texts = {unit['rust']: (ROOT / unit['rust']).read_text() for unit in units}
+    texts = {
+        unit['rust']: (ROOT / unit['rust']).read_text()
+        for unit in units
+        if (ROOT / unit['rust']).exists()
+    }
     others = {path.relative_to(ROOT).as_posix(): path.read_text() for path in sorted((ROOT / 'crates/aom/src').rglob('*.rs'))
               if path.relative_to(ROOT).as_posix() not in texts}
     modules = {**texts, **others}
@@ -446,7 +450,7 @@ def check():
                      if module not in FLAG_MODULES and 'HAS_' in text and not flags_are_shared(project(text, arch))]
         for unit in units:
             rust = unit['rust']
-            if rust.removeprefix(tree + '/') in [unit for unit, _ in RTCD_UNITS.values()]:
+            if rust not in texts or rust.removeprefix(tree + '/') in [unit for unit, _ in RTCD_UNITS.values()]:
                 continue
             text = texts[rust]
             if not dispatched & scalar_uses(sources[rust]):

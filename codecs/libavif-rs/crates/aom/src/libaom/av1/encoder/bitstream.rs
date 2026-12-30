@@ -52,7 +52,6 @@ use crate::av1::common::common_data::{
     mi_size_high, mi_size_wide, size_group_lookup, sub_tx_size_map, tx_size_high_unit,
     tx_size_wide_unit, txsize_sqr_map,
 };
-use crate::av1::common::debugmodes::av1_print_uncompressed_frame_header;
 use crate::av1::common::entropymode::{
     av1_ext_tx_ind, av1_set_default_mode_deltas, av1_set_default_ref_deltas,
 };
@@ -5214,16 +5213,17 @@ pub unsafe extern "C-unwind" fn av1_write_uleb_obu_size(
     dest: *mut u8,
     dest_size: usize,
 ) -> i32 {
-    let mut coded_obu_size: usize = 0 as usize;
-    if aom_uleb_encode(
-        obu_payload_size as u64,
-        dest_size,
-        dest,
-        &raw mut coded_obu_size,
-    ) != 0
-    {
+    let Some(coded_obu_size) = (!dest.is_null())
+        .then(|| {
+            aom_uleb_encode(
+                obu_payload_size as u64,
+                core::slice::from_raw_parts_mut(dest, dest_size),
+            )
+        })
+        .flatten()
+    else {
         return AOM_CODEC_ERROR as i32;
-    }
+    };
     if coded_obu_size != dest_size {
         return AOM_CODEC_ERROR as i32;
     }
@@ -5233,13 +5233,12 @@ unsafe extern "C-unwind" fn av1_write_uleb_obu_size_unsafe(
     obu_payload_size: usize,
     dest: *mut u8,
 ) -> i32 {
-    let mut coded_obu_size: usize = 0 as usize;
-    if aom_uleb_encode(
-        obu_payload_size as u64,
-        ::core::mem::size_of::<u32>() as usize,
-        dest,
-        &raw mut coded_obu_size,
-    ) != 0
+    if dest.is_null()
+        || aom_uleb_encode(
+            obu_payload_size as u64,
+            core::slice::from_raw_parts_mut(dest, ::core::mem::size_of::<u32>()),
+        )
+        .is_none()
     {
         return AOM_CODEC_ERROR as i32;
     }
@@ -5514,28 +5513,6 @@ unsafe extern "C-unwind" fn init_large_scale_tile_obu_header(
         write_frame_header_obu(cpi, &raw mut (*cpi).td.mb.e_mbd, saved_wb, *data, 0) as u32;
     *data = (*data).offset(frame_header_size as isize);
     (*lst_obu).frame_header_size = frame_header_size;
-    if (*cpi).oxcf.tile_cfg.enable_ext_tile_debug {
-        let mut fn_0: [core::ffi::c_char; 20] = ::core::mem::transmute::<
-            [u8; 20],
-            [core::ffi::c_char; 20],
-        >(*b"./fh\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0");
-        fn_0[4] = ((*current_frame).frame_number)
-            .wrapping_div(100 as u32)
-            .wrapping_add('0' as i32 as u32) as core::ffi::c_char;
-        fn_0[5] = ((*current_frame).frame_number)
-            .wrapping_rem(100 as u32)
-            .wrapping_div(10 as u32)
-            .wrapping_add('0' as i32 as u32) as core::ffi::c_char;
-        fn_0[6] = ((*current_frame).frame_number)
-            .wrapping_rem(10 as u32)
-            .wrapping_add('0' as i32 as u32) as core::ffi::c_char;
-        fn_0[7] = '\0' as i32 as core::ffi::c_char;
-        av1_print_uncompressed_frame_header(
-            (*data).offset(-(frame_header_size as isize)),
-            frame_header_size as i32,
-            fn_0.as_mut_ptr(),
-        );
-    }
     return frame_header_size;
 }
 unsafe extern "C-unwind" fn write_large_scale_tile_obu_size(
@@ -6204,14 +6181,20 @@ unsafe extern "C-unwind" fn write_tile_obu_size(
     aom_wb_overwrite_literal(saved_wb, tile_size_bytes - 1, 2);
     let mut payload_size: u64 = 0;
     let mut length_field_size: usize = 0;
-    let mut res: i32 = aom_uleb_decode(
-        dst.offset(obu_header_size as isize),
-        (*total_size).wrapping_sub(obu_header_size) as usize,
-        &raw mut payload_size,
-        &raw mut length_field_size,
-    );
+    let decoded = (!dst.is_null())
+        .then(|| {
+            aom_uleb_decode(core::slice::from_raw_parts(
+                dst.offset(obu_header_size as isize),
+                (*total_size).wrapping_sub(obu_header_size) as usize,
+            ))
+        })
+        .flatten();
+    if let Some((val, len)) = decoded {
+        payload_size = val;
+        length_field_size = len;
+    }
     c_assert!(
-        res == 0,
+        decoded.is_some(),
         c"res == 0",
         c"upstream/aom/av1/encoder/bitstream.c",
         4108,
@@ -6220,15 +6203,20 @@ unsafe extern "C-unwind" fn write_tile_obu_size(
     let new_payload_size: u64 = ((*total_size).wrapping_sub(obu_header_size) as usize)
         .wrapping_sub(length_field_size) as u64;
     if new_payload_size != payload_size {
-        let mut new_length_field_size: usize = 0;
-        res = aom_uleb_encode(
-            new_payload_size,
-            length_field_size,
-            dst.offset(obu_header_size as isize),
-            &raw mut new_length_field_size,
-        );
+        let encoded = (!dst.is_null())
+            .then(|| {
+                aom_uleb_encode(
+                    new_payload_size,
+                    core::slice::from_raw_parts_mut(
+                        dst.offset(obu_header_size as isize),
+                        length_field_size,
+                    ),
+                )
+            })
+            .flatten();
+        let new_length_field_size: usize = encoded.unwrap_or(0);
         c_assert!(
-            res == 0,
+            encoded.is_some(),
             c"res == 0",
             c"upstream/aom/av1/encoder/bitstream.c",
             4117,
@@ -6397,11 +6385,18 @@ unsafe extern "C-unwind" fn av1_write_metadata_obu(
     dst: *mut u8,
     dst_size: usize,
 ) -> usize {
-    let mut coded_metadata_size: usize = 0 as usize;
     let metadata_type: u64 = (*metadata).type_0 as u64;
-    if aom_uleb_encode(metadata_type, dst_size, dst, &raw mut coded_metadata_size) != 0 {
+    let Some(coded_metadata_size) = (!dst.is_null())
+        .then(|| {
+            aom_uleb_encode(
+                metadata_type,
+                core::slice::from_raw_parts_mut(dst, dst_size),
+            )
+        })
+        .flatten()
+    else {
         return 0 as usize;
-    }
+    };
     if coded_metadata_size
         .wrapping_add((*metadata).sz)
         .wrapping_add(1 as usize)

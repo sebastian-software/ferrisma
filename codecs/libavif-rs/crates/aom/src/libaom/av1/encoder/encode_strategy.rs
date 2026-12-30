@@ -53,7 +53,6 @@ use crate::av1::encoder::temporal_filter::{
 };
 use crate::av1::encoder::tpl_model::{
     av1_init_tpl_stats, av1_setup_tpl_buffers, av1_tpl_preload_rc_estimate, av1_tpl_setup_stats,
-    av1_use_tpl_for_extrc,
 };
 use crate::av1::encoder::types::*;
 use crate::platform::c_assert;
@@ -623,12 +622,6 @@ pub unsafe extern "C-unwind" fn av1_get_refresh_frame_flags(
     {
         return get_new_fb_map_idx_rc((*gf_group).update_ref_idx[gf_index as usize]);
     }
-    if (*cpi).ext_ratectrl.ready != 0
-        && (*cpi).ext_ratectrl.funcs.rc_type as u32 & AOM_RC_GOP as i32 as u32 != 0 as u32
-        && ((*cpi).ext_ratectrl.funcs.get_gop_decision).is_some()
-    {
-        return get_new_fb_map_idx_rc((*gf_group).update_ref_idx[gf_index as usize]);
-    }
     let mut refresh_mask: i32 = 0;
     if (*ext_refresh_frame_flags).update_pending {
         if (*rtc_ref).set_ref_frame_config != 0 || use_rtc_reference_structure_one_layer(cpi) != 0 {
@@ -872,13 +865,8 @@ unsafe extern "C-unwind" fn denoise_and_encode(
             allow_tpl = 0;
         }
         if (*frame_params).frame_type as i32 != KEY_FRAME as i32 {
-            let mut frame_type_allow_tpl: bool =
+            let frame_type_allow_tpl: bool =
                 update_type as i32 == ARF_UPDATE as i32 || update_type as i32 == GF_UPDATE as i32;
-            if av1_use_tpl_for_extrc(&raw mut (*cpi).ext_ratectrl) {
-                frame_type_allow_tpl = (frame_type_allow_tpl as i32
-                    | (update_type as i32 == LF_UPDATE as i32) as i32)
-                    != 0;
-            }
             allow_tpl = (allow_tpl != 0
                 && (frame_type_allow_tpl as i32 != 0
                     || (*cpi).use_ducky_encode != 0
