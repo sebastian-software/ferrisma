@@ -43,6 +43,13 @@ fn sum_row<T: Copy + Into<i32>>(s: &[T]) -> i32 {
 }
 
 #[inline]
+fn quad_block_offset(x16_idx: i32, y16_idx: i32, p: i32, k: i32) -> isize {
+    let x8_idx = x16_idx as isize + ((k & 1) << 3) as isize;
+    let y8_idx = y16_idx as isize + ((k >> 1) << 3) as isize;
+    y8_idx * p as isize + x8_idx
+}
+
+#[inline]
 fn hadamard_col4(x0: i16, x1: i16, x2: i16, x3: i16) -> [i16; 4] {
     let b0 = ((i32::from(x0) + i32::from(x1)) >> 1) as i16;
     let b1 = ((i32::from(x0) - i32::from(x1)) >> 1) as i16;
@@ -385,9 +392,7 @@ pub unsafe extern "C-unwind" fn aom_avg_8x8_quad_c(
     avg: *mut i32,
 ) {
     for k in 0..4i32 {
-        let x8_idx = x16_idx + ((k & 1) << 3);
-        let y8_idx = y16_idx + ((k >> 1) << 3);
-        let s_tmp = s.offset((y8_idx * p + x8_idx) as isize);
+        let s_tmp = s.offset(quad_block_offset(x16_idx, y16_idx, p, k));
         avg.offset(k as isize).write(aom_avg_8x8_c(s_tmp, p) as i32);
     }
 }
@@ -712,4 +717,23 @@ pub unsafe extern "C-unwind" fn aom_vector_var_c(
     let r = core::slice::from_raw_parts(ref_0, width);
     let s = core::slice::from_raw_parts(src, width);
     vector_var(r, s, bwl)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quad_block_offset_widens_to_isize_without_i32_overflow() {
+        assert_eq!(quad_block_offset(4608, 22904, 93760, 0), 2_147_483_648isize);
+        assert_eq!(quad_block_offset(4608, 22904, 93760, 1), 2_147_483_656isize);
+        assert_eq!(
+            quad_block_offset(4608, 22904, 93760, 2),
+            2_147_483_648isize + 8 * 93760
+        );
+        assert_eq!(
+            quad_block_offset(4608, 22904, 93760, 3),
+            2_147_483_656isize + 8 * 93760
+        );
+    }
 }

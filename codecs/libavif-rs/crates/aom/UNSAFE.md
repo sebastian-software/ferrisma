@@ -25,9 +25,9 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 | Measure | Value |
 | --- | ---: |
 | Safe share of function-body lines | 2.18 % |
-| Function-body lines | 343,487 |
-| Safe function-body lines | 7,518 |
-| `unsafe` function-body lines | 335,969 |
+| Function-body lines | 343,489 |
+| Safe function-body lines | 7,522 |
+| `unsafe` function-body lines | 335,967 |
 | `unsafe` regions | 8,418 |
 | Regions without a `SAFETY:` comment | 8,281 |
 | Modules | 324 |
@@ -205,7 +205,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom/src/aom_image.rs` | 17 | 12 | 78 | 434 | translated C |
 | `libaom/aom_dsp/aom_convolve.rs` | 16 | 16 | 1 | 201 | translated C |
 | `libaom/aom_dsp/aom_dsp_rtcd.rs` | 4 | 4 | 0 | 3,865 | CPU feature dispatch |
-| `libaom/aom_dsp/avg.rs` | 22 | 0 | 243 | 183 | translated C |
+| `libaom/aom_dsp/avg.rs` | 22 | 0 | 246 | 181 | translated C |
 | `libaom/aom_dsp/bitreader.rs` | 6 | 0 | 18 | 51 | translated C |
 | `libaom/aom_dsp/bitreader_buffer.rs` | 7 | 0 | 85 | 24 | translated C |
 | `libaom/aom_dsp/bitwriter.rs` | 5 | 0 | 14 | 29 | translated C |
@@ -227,7 +227,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/noise_model.rs` | 54 | 54 | 7 | 2,510 | translated C |
 | `libaom/aom_dsp/noise_util.rs` | 8 | 8 | 1 | 253 | translated C |
 | `libaom/aom_dsp/prob.rs` | 1 | 0 | 20 | 3 | translated C |
-| `libaom/aom_dsp/psnr.rs` | 26 | 0 | 141 | 207 | translated C |
+| `libaom/aom_dsp/psnr.rs` | 26 | 0 | 142 | 207 | translated C |
 | `libaom/aom_dsp/pyramid.rs` | 8 | 8 | 0 | 311 | translated C |
 | `libaom/aom_dsp/quantize.rs` | 16 | 0 | 202 | 370 | translated C |
 | `libaom/aom_dsp/sad.rs` | 229 | 229 | 0 | 1,226 | translated C |

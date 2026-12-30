@@ -47,6 +47,11 @@ fn var_from_plane_sum(var_2d: u64, width: i32, height: i32) -> u64 {
 }
 
 #[inline]
+fn plane_offset(vstart: i32, stride: i32, hstart: i32) -> isize {
+    vstart as isize * stride as isize + hstart as isize
+}
+
+#[inline]
 fn validate_plane_sse(
     is_y: bool,
     highbd: bool,
@@ -309,7 +314,7 @@ unsafe fn plane_var(
 ) -> u64 {
     let stride = (*a).c2rust_unnamed_3.strides[usize::from(plane != 0)];
     let base = (*a).c2rust_unnamed_4.buffers[plane];
-    let ptr = base.wrapping_offset((vstart * stride + hstart) as isize);
+    let ptr = base.wrapping_offset(plane_offset(vstart, stride, hstart));
     let var_2d = if highbd {
         aom_var_2d_u16.expect("non-null function pointer")(ptr, stride, width, height)
     } else {
@@ -335,10 +340,10 @@ unsafe fn plane_sse_part(
     let s_idx = usize::from(plane != 0);
     let a_stride = (*a).c2rust_unnamed_3.strides[s_idx];
     let b_stride = (*b).c2rust_unnamed_3.strides[s_idx];
-    let pa =
-        (*a).c2rust_unnamed_4.buffers[plane].wrapping_offset((vstart * a_stride + hstart) as isize);
-    let pb =
-        (*b).c2rust_unnamed_4.buffers[plane].wrapping_offset((vstart * b_stride + hstart) as isize);
+    let pa = (*a).c2rust_unnamed_4.buffers[plane]
+        .wrapping_offset(plane_offset(vstart, a_stride, hstart));
+    let pb = (*b).c2rust_unnamed_4.buffers[plane]
+        .wrapping_offset(plane_offset(vstart, b_stride, hstart));
     if highbd {
         highbd_get_sse(pa, a_stride, pb, b_stride, width, height)
     } else {
@@ -782,5 +787,11 @@ mod tests {
                 (uw * uh) as u32
             ]
         );
+    }
+
+    #[test]
+    fn plane_offset_widens_to_isize_without_i32_overflow() {
+        assert_eq!(plane_offset(22904, 93760, 4608), 2_147_483_648isize);
+        assert_eq!(plane_offset(22904, -93760, 4608), -2_147_474_432isize);
     }
 }
