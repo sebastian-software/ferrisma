@@ -24,12 +24,12 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 6.64 % |
-| Function-body lines | 314,244 |
-| Safe function-body lines | 20,870 |
-| `unsafe` function-body lines | 293,374 |
-| `unsafe` regions | 7,301 |
-| Regions without a `SAFETY:` comment | 6,106 |
+| Safe share of function-body lines | 6.88 % |
+| Function-body lines | 312,934 |
+| Safe function-body lines | 21,554 |
+| `unsafe` function-body lines | 291,380 |
+| `unsafe` regions | 7,262 |
+| Regions without a `SAFETY:` comment | 5,998 |
 | Modules | 324 |
 | Modules without an `unsafe` region | 30 |
 | Modules under `#![forbid(unsafe_code)]` | 28 |
@@ -47,7 +47,7 @@ No region is a measured exception so far.
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 17 | 17 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 2,796 | 2,794 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 4,483 | 3,295 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 4,444 | 3,187 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -1152,6 +1152,75 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/encoder_alloc.rs` | `fn realloc_and_scale_source` | translated C | caller guarantees `cpi` points to a valid, exclusively accessible `AV1_COMP` with initialized `unscaled_source`, `common.seq_params`, and `(*(*cpi).common.error).setjmp != 0`. |
 | `libaom/av1/encoder/encoder_alloc.rs` | `fn release_compound_type_rd_buffers` | translated C | caller guarantees `bufs` points to a valid `CompoundTypeRdBuffers` whose non-null pointers were allocated via `aom_memalign`/`aom_malloc`. |
 | `libaom/av1/encoder/encoder_alloc.rs` | `fn release_obmc_buffers` | translated C | caller guarantees `obmc_buffer` points to a valid `OBMCBuffer` whose non-null pointers were allocated via `aom_memalign`. |
+| `libaom/av1/encoder/ethread.rs` | `fn report_alloc_error` | translated C | caller guarantees `error` points to a valid `aom_internal_error_info` with an active `jump::scope` (`setjmp != 0`). |
+| `libaom/av1/encoder/ethread.rs` | `fn alloc_array_or_err` | translated C | caller guarantees `error` points to a valid `aom_internal_error_info` with `setjmp != 0`. On non-null return, the returned pointer is valid for `count` uninitialized `T` elements (aligned to `align` when `align != 0`, or `DEFAULT_ALIGNMENT` otherwise) and owned by the caller until `aom_free`. |
+| `libaom/av1/encoder/ethread.rs` | `fn calloc_array_or_err` | translated C | caller guarantees `error` points to a valid `aom_internal_error_info` with `setjmp != 0`. On non-null return, the returned pointer is valid for `count` zero-initialized `T` elements and owned by the caller until `aom_free`. |
+| `libaom/av1/encoder/ethread.rs` | `fn ensure_mutex_initialized` | translated C | caller guarantees `slot` points to a valid writable `*mut pthread_mutex_t` field (null or already initialized) and `error` points to a valid `aom_internal_error_info` with `setjmp != 0`. |
+| `libaom/av1/encoder/ethread.rs` | `fn ensure_cond_initialized` | translated C | caller guarantees `slot` points to a valid writable `*mut pthread_cond_t` field (null or already initialized) and `error` points to a valid `aom_internal_error_info` with `setjmp != 0`. |
+| `libaom/av1/encoder/ethread.rs` | `fn fill_uninit_i32` | translated C | caller guarantees `ptr` points to `len` writable (possibly uninitialized) `i32` elements with exclusive access (no concurrent workers). |
+| `libaom/av1/encoder/ethread.rs` | `fn alloc_row_sync_arrays` | translated C | caller guarantees `error` points to a valid `aom_internal_error_info` with `setjmp != 0`, and `rows >= 0`. On success returns owned, initialized `(mutex_, cond_, num_finished_cols)` arrays of length `rows`. On failure, rolls back all partial allocations/initializations before unwinding via `aom_internal_error`. |
+| `libaom/av1/encoder/ethread.rs` | `fn destroy_row_sync_arrays` | translated C | caller guarantees `mutexes` and `conds` (when non-null) point to `rows` initialized OS primitives allocated via `aom_malloc`, and `num_finished_cols` (when non-null) was allocated via `aom_malloc`. No worker threads may hold or wait on these primitives. |
+| `libaom/av1/encoder/ethread.rs` | `fn update_delta_lf_for_row_mt` | translated C | caller guarantees `cpi` is a valid `AV1_COMP` after all encoding workers have completed (`sync_enc_workers` returned), so `tile_data`, `mi_grid_base`, and `cpi.td.mb.e_mbd` are exclusively accessible. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_row_mt_sync_read` | translated C | caller guarantees `row_mt_sync` points to an initialized `AV1EncRowMultiThreadSync` with `r < rows`. Only raw-pointer field projections are used across the mutex lock and condvar wait so sibling worker threads concurrently accessing other rows never alias an active reference. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_row_mt_sync_write` | translated C | caller guarantees `row_mt_sync` points to an initialized `AV1EncRowMultiThreadSync` with `0 <= r < rows`. Only raw-pointer field projections are used across the mutex lock and condvar signal. |
+| `libaom/av1/encoder/ethread.rs` | `fn row_mt_sync_mem_alloc` | translated C | caller guarantees `row_mt_sync` and `cm` are valid, `(*cm).error` has `setjmp != 0`, and no worker threads reference `row_mt_sync`. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_row_mt_sync_mem_dealloc` | translated C | caller guarantees `row_mt_sync` is either null or points to a valid `AV1EncRowMultiThreadSync` with no active worker threads referencing it. |
+| `libaom/av1/encoder/ethread.rs` | `fn row_mt_mem_alloc` | translated C | caller guarantees `cpi` is valid, `cpi.tile_data` has `tiles.cols * tiles.rows` allocated entries, and `(*cm).error` has `setjmp != 0`. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_row_mt_mem_dealloc` | translated C | caller guarantees `cpi` is valid and no row-MT workers are running. |
+| `libaom/av1/encoder/ethread.rs` | `fn get_next_row_job` | translated C | caller holds `enc_row_mt.mutex_` and guarantees `tile_data` is valid. |
+| `libaom/av1/encoder/ethread.rs` | `fn switch_tile_and_get_next_job` | translated C | caller holds `enc_row_mt.mutex_` and guarantees `cm` and `tile_data` (length `tiles.rows * tiles.cols`) are valid. Never forms a slice over `tile_data` so concurrent workers accessing disjoint tile fields cannot alias. |
+| `libaom/av1/encoder/ethread.rs` | `fn signal_all_tile_rows_done` | translated C | caller guarantees `cpi` is valid and `sync_write_ptr` is initialized. Signals completion for all rows in all tiles to unblock waiting workers on error exit. |
+| `libaom/av1/encoder/ethread.rs` | `fn fp_enc_row_mt_worker_hook` | translated C | invoked by `AVxWorker` with `arg1` pointing to an initialized `EncWorkerData` prepared by `fp_prepare_enc_workers`. Never holds `&mut` references to shared `cpi`/`enc_row_mt`/`tile_data` across locks or hooks. |
+| `libaom/av1/encoder/ethread.rs` | `fn launch_loop_filter_rows` | translated C | caller guarantees `cm`, `thread_data`, and `enc_row_mt` are valid and pipelined LPF MT was initialized by `lpf_pipeline_mt_init`. Uses only raw pointer field projections across mutex lock and condvar wait. |
+| `libaom/av1/encoder/ethread.rs` | `fn enc_row_mt_worker_hook` | translated C | invoked by `AVxWorker` with `arg1` pointing to an initialized `EncWorkerData` prepared by `prepare_enc_workers`. Uses only raw pointer field projections across mutex locks, broadcasts, and `av1_encode_sb_row`. |
+| `libaom/av1/encoder/ethread.rs` | `fn enc_worker_hook` | translated C | invoked by `AVxWorker` with `arg1` pointing to an initialized `EncWorkerData` prepared by `prepare_enc_workers`. Each worker processes disjoint strided tile indices `start + k * num_workers`. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_init_frame_mt` | translated C | caller guarantees `ppi` and `cpi` are valid and no workers are active. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_init_cdef_worker` | translated C | caller guarantees `cpi` and `(*cpi).ppi` are valid. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_init_lr_mt_buffers` | translated C | caller guarantees `cpi` and `(*cpi).ppi` are valid and `lr_row_sync` has at least `num_workers` entries when `sync_range != 0`. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_init_mt_sync` | translated C | caller guarantees `cpi`, `(*cpi).ppi`, and `(*cpi).common.error` are valid and no workers are running on `cpi.mt_info`. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_get_num_mod_workers_for_alloc` | translated C | caller guarantees `p_mt_info` points to a valid `PrimaryMultiThreadInfo` and `mod_name` is a valid `MULTI_THREADED_MODULES` discriminant (`< 12`). |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_init_tile_thread_data` | translated C | caller guarantees `ppi` is valid with `ppi.error.setjmp != 0` and `workers`/`tile_thr_data` allocated for `num_workers` entries; no workers are running. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_create_workers` | translated C | caller guarantees `ppi` is valid with `p_mt_info.num_workers == 0`, `ppi.error.setjmp != 0`, and `num_workers >= 0`. Uninitialized `workers` elements are written via `winterface.init` before any read. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_terminate_workers` | translated C | caller guarantees `ppi` is valid and `p_mt_info.workers` has `p_mt_info.num_workers` initialized `AVxWorker` entries. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_check_fpmt_config` | translated C | caller guarantees `ppi` and `oxcf` are valid and no FPMT workers are running. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_compute_num_fp_contexts` | translated C | caller guarantees `ppi`, `(*ppi).cpi`, and `oxcf` are valid. |
+| `libaom/av1/encoder/ethread.rs` | `fn prepare_fpmt_workers` | translated C | caller guarantees `ppi` and `first_cpi_data` are valid, `1 < parallel_frame_count <= ppi.num_fp_contexts`, and no FPMT workers are currently active. |
+| `libaom/av1/encoder/ethread.rs` | `fn launch_fpmt_workers` | translated C | caller guarantees `ppi` has `p_num_workers` prepared frame workers in `p_mt_info.p_workers`. No `&mut *ppi` reference is held across launches. |
+| `libaom/av1/encoder/ethread.rs` | `fn restore_workers_after_fpmt` | translated C | caller guarantees `ppi` is valid, all FPMT workers have finished (or were not launched on prepare rollback), and `num_fpmt_workers_prepared` equals the sum of `num_workers` across the prepared frames. |
+| `libaom/av1/encoder/ethread.rs` | `fn sync_fpmt_workers` | translated C | caller guarantees `ppi` has `p_num_workers` launched frame workers. No `&mut *ppi` reference is held across `winterface.sync`. |
+| `libaom/av1/encoder/ethread.rs` | `fn get_compressed_data_hook` | translated C | invoked by `AVxWorker` with `arg1` = `*mut AV1_COMP` and `arg2` = `*mut AV1_COMP_DATA` prepared by `prepare_fpmt_workers`. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_compress_parallel_frames` | translated C | caller guarantees `ppi` and `first_cpi_data` are valid. |
+| `libaom/av1/encoder/ethread.rs` | `fn bind_worker_slot` | translated C | caller guarantees `mt_info.workers` and `mt_info.tile_thr_data` are valid at index `i`, `cpi` is valid, and no workers are currently running. |
+| `libaom/av1/encoder/ethread.rs` | `fn launch_workers` | translated C | caller guarantees `mt_info.workers` has `num_workers` prepared `AVxWorker` entries. No `&mut` references to `mt_info` or `AVxWorker` are held across `launch`/`execute`. |
+| `libaom/av1/encoder/ethread.rs` | `fn sync_enc_workers` | translated C | caller guarantees `launch_workers(mt_info, num_workers)` has just returned and `cm` is valid. No `&mut` references are held across `sync`. |
+| `libaom/av1/encoder/ethread.rs` | `fn accumulate_counters_enc_workers` | translated C | caller guarantees `cpi` is valid and `sync_enc_workers` has joined all `num_workers` workers. |
+| `libaom/av1/encoder/ethread.rs` | `fn prepare_enc_workers` | translated C | caller guarantees `cpi` is valid, `mt_info` has `num_workers` workers/thread_data entries, and no workers are currently running. |
+| `libaom/av1/encoder/ethread.rs` | `fn fp_prepare_enc_workers` | translated C | caller guarantees `cpi` is valid, `mt_info` has `num_workers` entries, and no workers are currently running. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_get_max_num_workers` | translated C | caller guarantees `cpi` and `(*cpi).ppi` are valid. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_encode_tiles_mt` | translated C | caller guarantees `cpi` is valid and `mt_info` workers are idle. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_accumulate_frame_counts` | translated C | caller guarantees `acc_counts` and `counts` point to valid, non-overlapping `FRAME_COUNTS` values. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_fp_compute_num_enc_workers` | translated C | caller guarantees `cpi` and `(*cpi).common.seq_params` are valid. |
+| `libaom/av1/encoder/ethread.rs` | `fn lpf_pipeline_mt_init` | translated C | caller guarantees `cpi` is valid and no workers are active. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_encode_tiles_row_mt` | translated C | caller guarantees `cpi` is valid and `mt_info` workers are idle. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_fp_encode_tiles_row_mt` | translated C | caller guarantees `cpi` is valid and `mt_info` workers are idle. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_tpl_row_mt_sync_read` | translated C | caller guarantees `tpl_mt_sync` points to an initialized `AV1TplRowMultiThreadSync` with `r < rows`. Only raw-pointer field projections are used across the mutex lock and condvar wait. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_tpl_row_mt_sync_write` | translated C | caller guarantees `tpl_mt_sync` points to an initialized `AV1TplRowMultiThreadSync` with `0 <= r < rows`. Only raw-pointer field projections are used across the mutex lock and condvar signal. |
+| `libaom/av1/encoder/ethread.rs` | `fn tpl_worker_hook` | translated C | invoked by `AVxWorker` with `arg1` pointing to an initialized `EncWorkerData` prepared by `prepare_tpl_workers`. Uses only raw pointer projections across the error mutex lock and row unblock calls. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_tpl_dealloc` | translated C | caller guarantees `tpl_sync` is non-null and valid, with no active TPL workers referencing it. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_mc_flow_dispenser_mt` | translated C | caller guarantees `cpi` is valid and `mt_info` workers are idle. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_tf_mt_dealloc` | translated C | caller guarantees `tf_sync` is non-null and valid with no active TF workers referencing it. |
+| `libaom/av1/encoder/ethread.rs` | `fn tf_worker_hook` | translated C | invoked by `AVxWorker` with `arg1` pointing to an initialized `EncWorkerData` prepared by `av1_tf_do_filtering_mt`. Uses only raw pointer field projections across mutex locks. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_tf_do_filtering_mt` | translated C | caller guarantees `cpi` is valid and `mt_info` workers are idle. |
+| `libaom/av1/encoder/ethread.rs` | `fn gm_mt_worker_hook` | translated C | invoked by `AVxWorker` with `arg1` pointing to an initialized `EncWorkerData` prepared by `av1_global_motion_estimation_mt`. Uses only raw pointer field projections across mutex locks. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_global_motion_estimation_mt` | translated C | caller guarantees `cpi` is valid and `mt_info` workers are idle. |
+| `libaom/av1/encoder/ethread.rs` | `fn cal_mb_wiener_var_hook` | translated C | invoked by `AVxWorker` with `arg1` pointing to an initialized `EncWorkerData` prepared by `av1_calc_mb_wiener_var_mt`. Uses only raw pointer field projections across mutex locks. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_calc_mb_wiener_var_mt` | translated C | caller guarantees `cpi` is valid and `mt_info` workers are idle. |
+| `libaom/av1/encoder/ethread.rs` | `fn pack_bs_worker_hook` | translated C | invoked by `AVxWorker` with `arg1` = `*mut EncWorkerData` and `arg2` = `*mut PackBSParams` (array of length `num_tiles`) prepared by `av1_write_tile_obu_mt`. Uses only raw pointer projections across locks. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_write_tile_obu_mt` | translated C | caller guarantees `cpi`, `dst` (at least `dst_size > 0` writable bytes), `total_size`, `saved_wb`, `fh_info`, `largest_tile_id`, `max_tile_size`, `obu_header_size`, and `tile_data_start` are valid, and `mt_info` workers are idle. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_cdef_mt_dealloc` | translated C | caller guarantees `cdef_sync` is non-null and valid with no active CDEF workers referencing it. |
+| `libaom/av1/encoder/ethread.rs` | `fn cdef_filter_block_worker_hook` | translated C | invoked by `AVxWorker` with `arg1` = `*mut EncWorkerData` and `arg2` = `*mut AV1CdefSync` prepared by `av1_cdef_mse_calc_frame_mt`. Uses only raw pointer field projections across mutex locks. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_cdef_mse_calc_frame_mt` | translated C | caller guarantees `cpi` is valid, `cdef_sync.mutex_` was initialized by `av1_init_mt_sync`, and `mt_info` workers are idle. |
+| `libaom/av1/encoder/ethread.rs` | `fn av1_compute_num_workers_for_mt` | translated C | caller guarantees `cpi`, `(*cpi).ppi`, and `(*cpi).common.seq_params` are valid. |
 | `libaom/av1/encoder/extend.rs` | `fn copy_and_extend_plane_raw` | translated C | `src` must be valid for `h` rows separated by `src_pitch` elements with `(w - 1) * chroma_step + 1` initialized elements per row; `dst` must be valid for rows `-extend_top..h + extend_bottom` separated by `dst_pitch` elements with `[-extend_left..w + extend_right]` writable per row, non-aliasing with `src`, and `extend_left + w + extend_right <= dst_pitch`. |
 | `libaom/av1/encoder/extend.rs` | `fn av1_copy_and_extend_frame` | translated C | `src` and `dst` must point to valid, non-aliasing `YV12_BUFFER_CONFIG` frame descriptors whose plane buffers satisfy the dimensions, strides, border margins, and high-bitdepth encoding (`CONVERT_TO_SHORTPTR`) implied by their metadata fields. |
 | `libaom/av1/encoder/hash.rs` | `fn av1_crc32c_calculator_init` | translated C | caller guarantees `p_crc32c` points to valid, aligned writable storage (which may be uninitialized) for a `CRC32C` struct. |
@@ -1372,7 +1441,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/encoder_alloc.rs` | 9 | 0 | 8 | 289 | translated C |
 | `libaom/av1/encoder/encoder_utils.rs` | 30 | 30 | 9 | 1,579 | translated C |
 | `libaom/av1/encoder/encodetxb.rs` | 17 | 17 | 11 | 1,241 | translated C |
-| `libaom/av1/encoder/ethread.rs` | 108 | 108 | 2 | 4,483 | translated C |
+| `libaom/av1/encoder/ethread.rs` | 69 | 0 | 686 | 2,489 | translated C |
 | `libaom/av1/encoder/extend.rs` | 2 | 0 | 30 | 193 | translated C |
 | `libaom/av1/encoder/firstpass.rs` | 45 | 45 | 41 | 1,802 | translated C |
 | `libaom/av1/encoder/global_motion.rs` | 14 | 14 | 16 | 629 | translated C |
