@@ -6,9 +6,7 @@ use core::ffi::c_void;
 use core::mem::MaybeUninit;
 
 use crate::common::refmvs::{load_tmvs_with, save_tmvs_with, splat_mv_row_uninit};
-use crate::types::{
-    mv, refmvs_block, refmvs_temporal_block, Dav1dFrameHeader, Dav1dPalDSPContext,
-};
+use crate::types::{mv, refmvs_block, refmvs_temporal_block, Dav1dFrameHeader, Dav1dPalDSPContext};
 
 #[repr(transparent)]
 pub struct SyncPtr<T>(*const T);
