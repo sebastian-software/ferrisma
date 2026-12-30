@@ -10,163 +10,251 @@
  */
 
 // Ported from upstream/aom/av1/common/obu_util.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+
+#![forbid(unsafe_code)]
 
 use crate::aom::aom_integer::aom_uleb_decode;
-use crate::aom_dsp::bitreader_buffer::{aom_rb_read_bit, aom_rb_read_literal};
 use crate::platform::c_assert;
 use crate::types::*;
 
-unsafe extern "C-unwind" fn read_obu_size(
-    data: *const u8,
-    bytes_available: usize,
-    obu_size: *mut usize,
-    length_field_size: *mut usize,
-) -> aom_codec_err_t {
-    let Some((u_obu_size, len)) = (!data.is_null())
-        .then(|| aom_uleb_decode(core::slice::from_raw_parts(data, bytes_available)))
-        .flatten()
-    else {
-        return AOM_CODEC_CORRUPT_FRAME;
+fn read_obu_size(data: &[u8]) -> Result<(usize, usize), aom_codec_err_t> {
+    let Some((u_obu_size, len)) = aom_uleb_decode(data) else {
+        return Err(AOM_CODEC_CORRUPT_FRAME);
     };
-    if !length_field_size.is_null() {
-        *length_field_size = len;
-    }
     if u_obu_size > u32::MAX as u64 {
-        return AOM_CODEC_CORRUPT_FRAME;
+        return Err(AOM_CODEC_CORRUPT_FRAME);
     }
-    *obu_size = u_obu_size as usize;
-    return AOM_CODEC_OK;
+    Ok((u_obu_size as usize, len))
 }
-unsafe extern "C-unwind" fn read_obu_header(
-    rb: *mut aom_read_bit_buffer,
-    is_annexb: i32,
-    header: *mut ObuHeader,
-) -> aom_codec_err_t {
-    if rb.is_null() || header.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    let bit_buffer_byte_length: isize =
-        ((*rb).bit_buffer_end).offset_from((*rb).bit_buffer) as isize;
-    if bit_buffer_byte_length < 1 as isize {
+
+fn read_obu_header(data: &[u8], is_annexb: bool, header: &mut ObuHeader) -> aom_codec_err_t {
+    if data.is_empty() {
         return AOM_CODEC_CORRUPT_FRAME;
     }
-    (*header).size = 1 as usize;
-    if aom_rb_read_bit(rb) != 0 {
+
+    let first = data[0];
+    header.size = 1;
+
+    // obu_forbidden_bit must be 0.
+    if (first & 0x80) != 0 {
         return AOM_CODEC_CORRUPT_FRAME;
     }
-    (*header).type_0 = aom_rb_read_literal(rb, 4) as OBU_TYPE;
-    (*header).has_extension = aom_rb_read_bit(rb);
-    (*header).has_size_field = aom_rb_read_bit(rb);
-    if (*header).has_size_field == 0 && is_annexb == 0 {
+
+    header.type_0 = ((first >> 3) & 0x0f) as OBU_TYPE;
+    header.has_extension = i32::from((first >> 2) & 0x01);
+    header.has_size_field = i32::from((first >> 1) & 0x01);
+    if header.has_size_field == 0 && !is_annexb {
         return AOM_CODEC_UNSUP_BITSTREAM;
     }
-    aom_rb_read_bit(rb);
-    if (*header).has_extension != 0 {
-        if bit_buffer_byte_length == 1 as isize {
+    // Bit 0 is obu_reserved_1bit (ignored).
+
+    if header.has_extension != 0 {
+        if data.len() < 2 {
             return AOM_CODEC_CORRUPT_FRAME;
         }
-        (*header).size = ((*header).size).wrapping_add(1 as usize);
-        (*header).temporal_layer_id = aom_rb_read_literal(rb, 3);
-        (*header).spatial_layer_id = aom_rb_read_literal(rb, 2);
-        aom_rb_read_literal(rb, 3);
+        let ext = data[1];
+        header.size = header.size.wrapping_add(1);
+        header.temporal_layer_id = i32::from((ext >> 5) & 0x07);
+        header.spatial_layer_id = i32::from((ext >> 3) & 0x03);
+        // Bits 2..0 are extension_header_reserved_3bits (ignored).
     } else {
-        (*header).temporal_layer_id = 0;
-        (*header).spatial_layer_id = 0;
+        header.temporal_layer_id = 0;
+        header.spatial_layer_id = 0;
     }
-    return AOM_CODEC_OK;
+
+    AOM_CODEC_OK
 }
-pub unsafe extern "C-unwind" fn aom_read_obu_header(
-    buffer: *mut u8,
-    buffer_length: usize,
-    consumed: *mut usize,
-    header: *mut ObuHeader,
-    is_annexb: i32,
+
+pub fn aom_read_obu_header(
+    buffer: &[u8],
+    consumed: &mut usize,
+    header: &mut ObuHeader,
+    is_annexb: bool,
 ) -> aom_codec_err_t {
-    if buffer_length < 1 as usize || consumed.is_null() || header.is_null() {
+    if buffer.is_empty() {
         return AOM_CODEC_INVALID_PARAM;
     }
-    let mut rb: aom_read_bit_buffer = {
-        let init = aom_read_bit_buffer {
-            bit_buffer: buffer,
-            bit_buffer_end: buffer.offset(buffer_length as isize),
-            bit_offset: 0 as u32,
-            error_handler_data: core::ptr::null_mut::<core::ffi::c_void>(),
-            error_handler: None,
-        };
-        init
-    };
-    let parse_result: aom_codec_err_t = read_obu_header(&raw mut rb, is_annexb, header);
-    if parse_result as u32 == AOM_CODEC_OK as i32 as u32 {
-        *consumed = (*header).size;
+    let parse_result = read_obu_header(buffer, is_annexb, header);
+    if parse_result == AOM_CODEC_OK {
+        *consumed = header.size;
     }
-    return parse_result;
+    parse_result
 }
-pub unsafe extern "C-unwind" fn aom_read_obu_header_and_size(
-    data: *const u8,
-    bytes_available: usize,
-    is_annexb: i32,
-    obu_header: *mut ObuHeader,
-    payload_size: *mut usize,
-    bytes_read: *mut usize,
+
+pub fn aom_read_obu_header_and_size(
+    data: &[u8],
+    is_annexb: bool,
+    obu_header: &mut ObuHeader,
+    payload_size: &mut usize,
+    bytes_read: &mut usize,
 ) -> aom_codec_err_t {
-    let mut length_field_size_obu: usize = 0 as usize;
-    let mut length_field_size_payload: usize = 0 as usize;
-    let mut obu_size: usize = 0 as usize;
-    let mut status: aom_codec_err_t = AOM_CODEC_OK;
-    if is_annexb != 0 {
-        status = read_obu_size(
-            data,
-            bytes_available,
-            &raw mut obu_size,
-            &raw mut length_field_size_obu,
-        );
-        if status as u32 != AOM_CODEC_OK as i32 as u32 {
-            return status;
+    let mut length_field_size_obu: usize = 0;
+    let mut length_field_size_payload: usize = 0;
+    let mut obu_size: usize = 0;
+
+    if is_annexb {
+        match read_obu_size(data) {
+            Ok((size, len)) => {
+                obu_size = size;
+                length_field_size_obu = len;
+            }
+            Err(status) => return status,
         }
     }
-    let mut rb: aom_read_bit_buffer = {
-        let init = aom_read_bit_buffer {
-            bit_buffer: data.offset(length_field_size_obu as isize),
-            bit_buffer_end: data.offset(bytes_available as isize),
-            bit_offset: 0 as u32,
-            error_handler_data: core::ptr::null_mut::<core::ffi::c_void>(),
-            error_handler: None,
-        };
-        init
-    };
-    status = read_obu_header(&raw mut rb, is_annexb, obu_header);
-    if status as u32 != AOM_CODEC_OK as i32 as u32 {
+
+    let status = read_obu_header(&data[length_field_size_obu..], is_annexb, obu_header);
+    if status != AOM_CODEC_OK {
         return status;
     }
-    if (*obu_header).has_size_field == 0 {
+
+    if obu_header.has_size_field == 0 {
         c_assert!(
-            is_annexb != 0,
+            is_annexb,
             c"is_annexb",
             c"upstream/aom/av1/common/obu_util.c",
             116,
             c"aom_read_obu_header_and_size"
         );
-        if obu_size < (*obu_header).size {
+        if obu_size < obu_header.size {
             return AOM_CODEC_CORRUPT_FRAME;
         }
-        *payload_size = obu_size.wrapping_sub((*obu_header).size);
+        *payload_size = obu_size - obu_header.size;
     } else {
-        status = read_obu_size(
-            data.offset(length_field_size_obu as isize)
-                .offset((*obu_header).size as isize),
-            bytes_available
-                .wrapping_sub(length_field_size_obu)
-                .wrapping_sub((*obu_header).size),
-            payload_size,
-            &raw mut length_field_size_payload,
-        );
-        if status as u32 != AOM_CODEC_OK as i32 as u32 {
-            return status;
+        let size_offset = length_field_size_obu + obu_header.size;
+        match read_obu_size(&data[size_offset..]) {
+            Ok((size, len)) => {
+                *payload_size = size;
+                length_field_size_payload = len;
+            }
+            Err(status) => return status,
         }
     }
-    *bytes_read = length_field_size_obu
-        .wrapping_add((*obu_header).size)
-        .wrapping_add(length_field_size_payload);
-    return AOM_CODEC_OK;
+
+    *bytes_read = length_field_size_obu + obu_header.size + length_field_size_payload;
+    AOM_CODEC_OK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn zero_header() -> ObuHeader {
+        ObuHeader {
+            size: 0,
+            type_0: 0,
+            has_size_field: 0,
+            has_extension: 0,
+            temporal_layer_id: 0,
+            spatial_layer_id: 0,
+        }
+    }
+
+    #[test]
+    fn read_obu_header_valid_and_errors() {
+        let mut hdr = zero_header();
+        let mut consumed = 0;
+        assert_eq!(
+            aom_read_obu_header(&[], &mut consumed, &mut hdr, false),
+            AOM_CODEC_INVALID_PARAM
+        );
+
+        // Sequence header (type=1), no extension, has_size_field=1 -> 0b0_0001_0_1_0 = 0x0a
+        assert_eq!(
+            aom_read_obu_header(&[0x0a], &mut consumed, &mut hdr, false),
+            AOM_CODEC_OK
+        );
+        assert_eq!(consumed, 1);
+        assert_eq!(hdr.size, 1);
+        assert_eq!(hdr.type_0, OBU_SEQUENCE_HEADER);
+        assert_eq!(hdr.has_extension, 0);
+        assert_eq!(hdr.has_size_field, 1);
+        assert_eq!(hdr.temporal_layer_id, 0);
+        assert_eq!(hdr.spatial_layer_id, 0);
+
+        // Frame OBU (type=6) with extension: temporal=5 (101), spatial=2 (10)
+        // byte0 = 0b0_0110_1_1_0 = 0x36, byte1 = 0b101_10_000 = 0xb0
+        assert_eq!(
+            aom_read_obu_header(&[0x36, 0xb0], &mut consumed, &mut hdr, false),
+            AOM_CODEC_OK
+        );
+        assert_eq!(consumed, 2);
+        assert_eq!(hdr.type_0, OBU_FRAME);
+        assert_eq!(hdr.has_extension, 1);
+        assert_eq!(hdr.temporal_layer_id, 5);
+        assert_eq!(hdr.spatial_layer_id, 2);
+
+        // Truncated extension byte
+        assert_eq!(
+            aom_read_obu_header(&[0x36], &mut consumed, &mut hdr, false),
+            AOM_CODEC_CORRUPT_FRAME
+        );
+        // Forbidden bit set
+        assert_eq!(
+            aom_read_obu_header(&[0x8a], &mut consumed, &mut hdr, false),
+            AOM_CODEC_CORRUPT_FRAME
+        );
+        // Missing size field rejected in non-AnnexB, accepted in AnnexB
+        assert_eq!(
+            aom_read_obu_header(&[0x08], &mut consumed, &mut hdr, false),
+            AOM_CODEC_UNSUP_BITSTREAM
+        );
+        assert_eq!(
+            aom_read_obu_header(&[0x08], &mut consumed, &mut hdr, true),
+            AOM_CODEC_OK
+        );
+    }
+
+    #[test]
+    fn read_obu_header_and_size_variants() {
+        let mut hdr = zero_header();
+        let mut payload_size = 0;
+        let mut bytes_read = 0;
+
+        // Non-AnnexB: OBU_SEQUENCE_HEADER (0x0a), uleb128 payload size = 128 ([0x80, 0x01])
+        assert_eq!(
+            aom_read_obu_header_and_size(
+                &[0x0a, 0x80, 0x01],
+                false,
+                &mut hdr,
+                &mut payload_size,
+                &mut bytes_read,
+            ),
+            AOM_CODEC_OK
+        );
+        assert_eq!(hdr.type_0, OBU_SEQUENCE_HEADER);
+        assert_eq!(payload_size, 128);
+        assert_eq!(bytes_read, 3);
+
+        // AnnexB without size field: obu_size = 10 (1 byte), header = 0x08 (1 byte) -> payload = 9
+        assert_eq!(
+            aom_read_obu_header_and_size(
+                &[10, 0x08],
+                true,
+                &mut hdr,
+                &mut payload_size,
+                &mut bytes_read,
+            ),
+            AOM_CODEC_OK
+        );
+        assert_eq!(payload_size, 9);
+        assert_eq!(bytes_read, 2);
+
+        // AnnexB where obu_size < header.size (obu_size = 1, extended header = 2) -> CORRUPT_FRAME
+        assert_eq!(
+            aom_read_obu_header_and_size(
+                &[1, 0x34, 0x00],
+                true,
+                &mut hdr,
+                &mut payload_size,
+                &mut bytes_read,
+            ),
+            AOM_CODEC_CORRUPT_FRAME
+        );
+
+        // Empty input -> CORRUPT_FRAME
+        assert_eq!(
+            aom_read_obu_header_and_size(&[], false, &mut hdr, &mut payload_size, &mut bytes_read),
+            AOM_CODEC_CORRUPT_FRAME
+        );
+    }
 }

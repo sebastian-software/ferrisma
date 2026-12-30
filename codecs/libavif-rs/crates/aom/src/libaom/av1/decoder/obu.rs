@@ -1176,12 +1176,15 @@ pub unsafe extern "C-unwind" fn aom_decode_frame_from_obus(
             break;
         } else {
             let status: aom_codec_err_t = aom_read_obu_header_and_size(
-                data,
-                bytes_available,
-                (*pbi).is_annexb,
-                &raw mut obu_header,
-                &raw mut payload_size,
-                &raw mut bytes_read,
+                if data.is_null() || bytes_available == 0 {
+                    &[]
+                } else {
+                    core::slice::from_raw_parts(data, bytes_available)
+                },
+                (*pbi).is_annexb != 0,
+                &mut obu_header,
+                &mut payload_size,
+                &mut bytes_read,
             );
             if status as u32 != AOM_CODEC_OK as i32 as u32 {
                 (*pbi).error.error_code = status;

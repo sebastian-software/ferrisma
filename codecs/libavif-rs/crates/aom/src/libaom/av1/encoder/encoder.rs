@@ -6962,11 +6962,11 @@ unsafe fn init_config_sequence(ppi: *mut AV1_PRIMARY, oxcf: *const AV1EncoderCon
     match timing_mode {
         core::SeqTimingInitMode::DecoderModel => {
             (*ppi).buffer_removal_time_present = true;
-            av1_set_aom_dec_model_info(&raw mut (*seq_params).decoder_model_info);
-            av1_set_dec_model_op_parameters(op0);
+            av1_set_aom_dec_model_info(&mut (*seq_params).decoder_model_info);
+            av1_set_dec_model_op_parameters(&mut *op0);
         }
         core::SeqTimingInitMode::ResourceAvailability => {
-            av1_set_resource_availability_parameters(op0);
+            av1_set_resource_availability_parameters(&mut *op0);
         }
         core::SeqTimingInitMode::DefaultDisplayDelay => {}
     }
@@ -7036,11 +7036,11 @@ pub unsafe extern "C-unwind" fn av1_change_config_seq(
     match timing_mode {
         core::SeqTimingInitMode::DecoderModel => {
             (*ppi).buffer_removal_time_present = true;
-            av1_set_aom_dec_model_info(&raw mut (*seq_params).decoder_model_info);
-            av1_set_dec_model_op_parameters(op0);
+            av1_set_aom_dec_model_info(&mut (*seq_params).decoder_model_info);
+            av1_set_dec_model_op_parameters(&mut *op0);
         }
         core::SeqTimingInitMode::ResourceAvailability => {
-            av1_set_resource_availability_parameters(op0);
+            av1_set_resource_availability_parameters(&mut *op0);
         }
         core::SeqTimingInitMode::DefaultDisplayDelay => {}
     }
