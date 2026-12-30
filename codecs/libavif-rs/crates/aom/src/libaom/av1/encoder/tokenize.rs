@@ -12,354 +12,402 @@
 // Ported from upstream/aom/av1/encoder/tokenize.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::aom_dsp::prob::update_cdf;
+use core::mem::MaybeUninit;
+
 use crate::aom_mem::aom_mem::aom_free;
 use crate::av1::common::av1_common_int::{av1_num_planes, max_block_high, max_block_wide};
 use crate::av1::common::blockd::{
-    av1_get_block_dimensions, av1_get_max_uv_txsize, av1_get_txb_size_index,
-    av1_reset_entropy_context, get_plane_block_size, get_vartx_max_txsize,
+    av1_get_block_dimensions, av1_get_max_uv_txsize, av1_reset_entropy_context,
+    get_plane_block_size, get_vartx_max_txsize,
 };
-use crate::av1::common::common_data::{
-    mi_size_high, mi_size_wide, sub_tx_size_map, tx_size_high_unit, tx_size_wide_unit,
-    txsize_to_bsize,
-};
-use crate::av1::common::entropymode::av1_palette_color_index_context_lookup;
 use crate::av1::encoder::encodetxb::{av1_record_txb_context, av1_update_and_record_txb_context};
 use crate::av1::encoder::types::*;
 use crate::platform::c_assert;
 use crate::types::*;
-use libc::memset;
 
-#[inline]
-unsafe extern "C-unwind" fn av1_fast_palette_color_index_context_on_edge(
-    color_map: *const u8,
-    stride: i32,
-    r: i32,
-    c: i32,
-    color_idx: *mut i32,
-) -> i32 {
-    let has_left: bool = c - 1 >= 0;
-    let has_above: bool = r - 1 >= 0;
-    c_assert!(
-        r > 0 || c > 0,
-        c"r > 0 || c > 0",
-        c"upstream/aom/av1/encoder/tokenize.c",
-        34,
-        c"av1_fast_palette_color_index_context_on_edge"
-    );
-    c_assert!(
-        has_above as i32 ^ has_left as i32 != 0,
-        c"has_above ^ has_left",
-        c"upstream/aom/av1/encoder/tokenize.c",
-        35,
-        c"av1_fast_palette_color_index_context_on_edge"
-    );
-    c_assert!(
-        !color_idx.is_null(),
-        c"color_idx",
-        c"upstream/aom/av1/encoder/tokenize.c",
-        36,
-        c"av1_fast_palette_color_index_context_on_edge"
-    );
-    let color_neighbor: u8 = (if has_above as i32 != 0 {
-        *color_map.offset(((r - 1) * stride + (c - 0)) as isize) as i32
-    } else {
-        *color_map.offset(((r - 0) * stride + (c - 1)) as isize) as i32
-    }) as u8;
-    *color_idx = *color_map.offset((r * stride + c) as isize) as i32;
-    let current_color: u8 = *color_idx as u8;
-    if color_neighbor as i32 > current_color as i32 {
-        *color_idx += 1;
-    } else if color_neighbor as i32 == current_color as i32 {
-        *color_idx = 0;
-    }
-    let color_score: u8 = 2 as u8;
-    let hash_multiplier: u8 = 1 as u8;
-    let color_index_ctx_hash: u8 = (color_score as i32 * hash_multiplier as i32) as u8;
-    let color_index_ctx: i32 =
-        av1_palette_color_index_context_lookup[color_index_ctx_hash as usize];
-    c_assert!(
-        color_index_ctx == 0,
-        c"color_index_ctx == 0",
-        c"upstream/aom/av1/encoder/tokenize.c",
-        60,
-        c"av1_fast_palette_color_index_context_on_edge"
-    );
-    return 0;
-}
 pub const INVALID_COLOR_IDX: i32 = 255;
-#[inline]
-unsafe extern "C-unwind" fn av1_fast_palette_color_index_context(
-    color_map: *const u8,
-    stride: i32,
-    r: i32,
-    c: i32,
-    color_idx: *mut i32,
-) -> i32 {
-    c_assert!(
-        r > 0 || c > 0,
-        c"r > 0 || c > 0",
-        c"upstream/aom/av1/encoder/tokenize.c",
-        81,
-        c"av1_fast_palette_color_index_context"
-    );
-    let has_above: bool = r - 1 >= 0;
-    let has_left: bool = c - 1 >= 0;
-    c_assert!(
-        has_above as i32 != 0 || has_left as i32 != 0,
-        c"has_above || has_left",
-        c"upstream/aom/av1/encoder/tokenize.c",
-        85,
-        c"av1_fast_palette_color_index_context"
-    );
-    if has_above as i32 ^ has_left as i32 != 0 {
-        return av1_fast_palette_color_index_context_on_edge(color_map, stride, r, c, color_idx);
+
+#[forbid(unsafe_code)]
+pub(crate) mod core_impl {
+    use core::mem::MaybeUninit;
+
+    use crate::aom_dsp::prob::update_cdf_slice;
+    use crate::av1::common::blockd::{av1_get_txb_size_index, get_plane_block_size};
+    use crate::av1::common::common_data::{
+        mi_size_high, mi_size_wide, sub_tx_size_map, tx_size_high_unit, tx_size_wide_unit,
+        txsize_to_bsize,
+    };
+    use crate::av1::encoder::types::*;
+    use crate::platform::c_assert;
+    use crate::types::*;
+
+    #[inline(always)]
+    fn palette_context_edge(neighbor: u8, cur: u8) -> (usize, usize) {
+        let idx = if neighbor == cur {
+            0
+        } else {
+            usize::from(cur) + usize::from(neighbor > cur)
+        };
+        (0, idx)
     }
-    let mut color_neighbors: [u8; 3] = [0; 3];
-    color_neighbors[0] = *color_map.offset(((r - 0) * stride + (c - 1)) as isize);
-    color_neighbors[1] = *color_map.offset(((r - 1) * stride + (c - 0)) as isize);
-    color_neighbors[2] = *color_map.offset(((r - 1) * stride + (c - 1)) as isize);
-    let mut scores: [u8; 3] = [2 as u8, 2 as u8, 1 as u8];
-    let mut num_invalid_colors: u8 = 0 as u8;
-    if color_neighbors[0] as i32 == color_neighbors[1] as i32 {
-        scores[0] = (scores[0] as i32 + scores[1] as i32) as u8;
-        color_neighbors[1] = INVALID_COLOR_IDX as u8;
-        num_invalid_colors = (num_invalid_colors as i32 + 1) as u8;
-        if color_neighbors[0] as i32 == color_neighbors[2] as i32 {
-            scores[0] = (scores[0] as i32 + scores[2] as i32) as u8;
-            num_invalid_colors = (num_invalid_colors as i32 + 1) as u8;
-        }
-    } else if color_neighbors[0] as i32 == color_neighbors[2] as i32 {
-        scores[0] = (scores[0] as i32 + scores[2] as i32) as u8;
-        num_invalid_colors = (num_invalid_colors as i32 + 1) as u8;
-    } else if color_neighbors[1] as i32 == color_neighbors[2] as i32 {
-        scores[1] = (scores[1] as i32 + scores[2] as i32) as u8;
-        num_invalid_colors = (num_invalid_colors as i32 + 1) as u8;
-    }
-    let num_valid_colors: u8 = (NUM_PALETTE_NEIGHBORS - num_invalid_colors as i32) as u8;
-    let color_rank: *mut u8 = color_neighbors.as_mut_ptr();
-    let score_rank: *mut u8 = scores.as_mut_ptr();
-    if num_valid_colors as i32 > 1 {
-        if color_neighbors[1] as i32 == INVALID_COLOR_IDX {
-            scores[1] = scores[2];
-            color_neighbors[1] = color_neighbors[2];
-        }
-        if (*score_rank.offset(0) as i32) < *score_rank.offset(1) as i32
-            || *score_rank.offset(0) as i32 == *score_rank.offset(1) as i32
-                && *color_rank.offset(0) as i32 > *color_rank.offset(1) as i32
-        {
-            let tmp_score: u8 = *score_rank.offset(0);
-            let tmp_color: u8 = *color_rank.offset(0);
-            *score_rank.offset(0) = *score_rank.offset(1);
-            *color_rank.offset(0) = *color_rank.offset(1);
-            *score_rank.offset(1) = tmp_score;
-            *color_rank.offset(1) = tmp_color;
-        }
-        if num_valid_colors as i32 > 2 {
-            if (*score_rank.offset(0) as i32) < *score_rank.offset(2) as i32 {
-                let tmp_score_0: u8 = *score_rank.offset(0);
-                let tmp_color_0: u8 = *color_rank.offset(0);
-                *score_rank.offset(0) = *score_rank.offset(2);
-                *color_rank.offset(0) = *color_rank.offset(2);
-                *score_rank.offset(2) = tmp_score_0;
-                *color_rank.offset(2) = tmp_color_0;
+
+    #[inline(always)]
+    fn palette_context_interior(left: u8, above: u8, above_left: u8, cur: u8) -> (usize, usize) {
+        if left == above {
+            if left == above_left {
+                let idx = if cur == left {
+                    0
+                } else {
+                    usize::from(cur) + usize::from(left > cur)
+                };
+                (4, idx)
+            } else {
+                let idx = if cur == left {
+                    0
+                } else if cur == above_left {
+                    1
+                } else {
+                    usize::from(cur) + usize::from(left > cur) + usize::from(above_left > cur)
+                };
+                (3, idx)
             }
-            if (*score_rank.offset(1) as i32) < *score_rank.offset(2) as i32 {
-                let tmp_score_1: u8 = *score_rank.offset(1);
-                let tmp_color_1: u8 = *color_rank.offset(1);
-                *score_rank.offset(1) = *score_rank.offset(2);
-                *color_rank.offset(1) = *color_rank.offset(2);
-                *score_rank.offset(2) = tmp_score_1;
-                *color_rank.offset(2) = tmp_color_1;
+        } else if left == above_left {
+            let idx = if cur == left {
+                0
+            } else if cur == above {
+                1
+            } else {
+                usize::from(cur) + usize::from(left > cur) + usize::from(above > cur)
+            };
+            (2, idx)
+        } else if above == above_left {
+            let idx = if cur == above {
+                0
+            } else if cur == left {
+                1
+            } else {
+                usize::from(cur) + usize::from(above > cur) + usize::from(left > cur)
+            };
+            (2, idx)
+        } else {
+            let (r0, r1) = if left < above {
+                (left, above)
+            } else {
+                (above, left)
+            };
+            let r2 = above_left;
+            let idx = if cur == r0 {
+                0
+            } else if cur == r1 {
+                1
+            } else if cur == r2 {
+                2
+            } else {
+                usize::from(cur)
+                    + usize::from(r0 > cur)
+                    + usize::from(r1 > cur)
+                    + usize::from(r2 > cur)
+            };
+            (1, idx)
+        }
+    }
+
+    #[cfg(test)]
+    #[inline(always)]
+    pub(crate) fn fast_palette_color_index_context_on_edge(
+        color_map: &[u8],
+        stride: usize,
+        r: usize,
+        c: usize,
+    ) -> (i32, i32) {
+        let has_left = c > 0;
+        let has_above = r > 0;
+        c_assert!(
+            r > 0 || c > 0,
+            c"r > 0 || c > 0",
+            c"upstream/aom/av1/encoder/tokenize.c",
+            34,
+            c"av1_fast_palette_color_index_context_on_edge"
+        );
+        c_assert!(
+            has_above ^ has_left,
+            c"has_above ^ has_left",
+            c"upstream/aom/av1/encoder/tokenize.c",
+            35,
+            c"av1_fast_palette_color_index_context_on_edge"
+        );
+        let color_neighbor = if has_above {
+            color_map[(r - 1) * stride + c]
+        } else {
+            color_map[r * stride + (c - 1)]
+        };
+        let current_color = color_map[r * stride + c];
+        let (ctx, idx) = palette_context_edge(color_neighbor, current_color);
+        (ctx as i32, idx as i32)
+    }
+
+    #[cfg(test)]
+    #[inline(always)]
+    pub(crate) fn fast_palette_color_index_context(
+        color_map: &[u8],
+        stride: usize,
+        r: usize,
+        c: usize,
+    ) -> (i32, i32) {
+        c_assert!(
+            r > 0 || c > 0,
+            c"r > 0 || c > 0",
+            c"upstream/aom/av1/encoder/tokenize.c",
+            81,
+            c"av1_fast_palette_color_index_context"
+        );
+        let has_above = r > 0;
+        let has_left = c > 0;
+        c_assert!(
+            has_above || has_left,
+            c"has_above || has_left",
+            c"upstream/aom/av1/encoder/tokenize.c",
+            85,
+            c"av1_fast_palette_color_index_context"
+        );
+        if has_above ^ has_left {
+            return fast_palette_color_index_context_on_edge(color_map, stride, r, c);
+        }
+        let idx = r * stride + c;
+        let w = &color_map[..idx + 1];
+        let up = idx - stride;
+        let (ctx, color_idx) = palette_context_interior(w[idx - 1], w[up], w[up - 1], w[idx]);
+        (ctx as i32, color_idx as i32)
+    }
+
+    pub(crate) fn cost_color_map(
+        color_map: &[u8],
+        stride: usize,
+        rows: usize,
+        cols: usize,
+        n_colors: usize,
+        color_cost: &[[[i32; 8]; 5]],
+    ) -> i32 {
+        if rows == 0 || cols == 0 {
+            return 0;
+        }
+        let palette_size_idx = n_colors - PALETTE_MIN_SIZE as usize;
+        let cost_table = &color_cost[palette_size_idx];
+        let mut this_rate = 0i32;
+
+        // Top row (r == 0, c in 1..cols): only left neighbor exists (ctx == 0).
+        let row0 = &color_map[..cols];
+        for pair in row0.windows(2) {
+            let (_, idx) = palette_context_edge(pair[0], pair[1]);
+            this_rate += cost_table[0][idx & 7];
+        }
+
+        // Remaining rows (r in 1..rows): col 0 uses above neighbor (ctx == 0),
+        // interior cols use (left, above, above_left) sequentially with zero bounds checks.
+        for r in 1..rows {
+            let prev = &color_map[(r - 1) * stride..(r - 1) * stride + cols];
+            let cur = &color_map[r * stride..r * stride + cols];
+            let (_, idx0) = palette_context_edge(prev[0], cur[0]);
+            this_rate += cost_table[0][idx0 & 7];
+            for (p_win, c_win) in prev.windows(2).zip(cur.windows(2)) {
+                let (ctx, idx) = palette_context_interior(c_win[0], p_win[1], p_win[0], c_win[1]);
+                this_rate += cost_table[ctx][idx & 7];
             }
         }
+        this_rate
     }
-    *color_idx = *color_map.offset((r * stride + c) as isize) as i32;
-    let current_color: u8 = *color_idx as u8;
-    let mut idx: i32 = 0;
-    while idx < num_valid_colors as i32 {
-        if *color_rank.offset(idx as isize) as i32 > current_color as i32 {
-            *color_idx += 1;
-        } else if *color_rank.offset(idx as isize) as i32 == current_color as i32 {
-            *color_idx = idx;
-            break;
-        }
-        idx += 1;
-    }
-    let mut color_index_ctx_hash: u8 = 0 as u8;
-    static hash_multipliers: [u8; 3] = [1 as u8, 2 as u8, 2 as u8];
-    let mut idx_0: i32 = 0;
-    while idx_0 < num_valid_colors as i32 {
-        color_index_ctx_hash = (color_index_ctx_hash as i32
-            + *score_rank.offset(idx_0 as isize) as i32 * hash_multipliers[idx_0 as usize] as i32)
-            as u8;
-        idx_0 += 1;
-    }
-    c_assert!(
-        color_index_ctx_hash as i32 > 0,
-        c"color_index_ctx_hash > 0",
-        c"upstream/aom/av1/encoder/tokenize.c",
-        168,
-        c"av1_fast_palette_color_index_context"
-    );
-    c_assert!(
-        color_index_ctx_hash as i32 <= 8,
-        c"color_index_ctx_hash <= MAX_COLOR_CONTEXT_HASH",
-        c"upstream/aom/av1/encoder/tokenize.c",
-        169,
-        c"av1_fast_palette_color_index_context"
-    );
-    let color_index_ctx: i32 = 9 - color_index_ctx_hash as i32;
-    c_assert!(
-        color_index_ctx == av1_palette_color_index_context_lookup[color_index_ctx_hash as usize],
-        c"color_index_ctx == av1_palette_color_index_context_lookup[color_index_ctx_hash]",
-        c"upstream/aom/av1/encoder/tokenize.c",
-        174,
-        c"av1_fast_palette_color_index_context"
-    );
-    c_assert!(
-        color_index_ctx >= 0,
-        c"color_index_ctx >= 0",
-        c"upstream/aom/av1/encoder/tokenize.c",
-        175,
-        c"av1_fast_palette_color_index_context"
-    );
-    c_assert!(
-        color_index_ctx < 5,
-        c"color_index_ctx < PALETTE_COLOR_INDEX_CONTEXTS",
-        c"upstream/aom/av1/encoder/tokenize.c",
-        176,
-        c"av1_fast_palette_color_index_context"
-    );
-    return color_index_ctx;
-}
-unsafe extern "C-unwind" fn cost_and_tokenize_map(
-    param: *mut Av1ColorMapParam,
-    t: *mut *mut TokenExtra,
-    plane: i32,
-    calc_rate: i32,
-    allow_update_cdf: i32,
-    counts: *mut FRAME_COUNTS,
-) -> i32 {
-    let color_map: *const u8 = (*param).color_map;
-    let map_cdf: MapCdf = (*param).map_cdf;
-    let color_cost: ColorCost = (*param).color_cost;
-    let plane_block_width: i32 = (*param).plane_width;
-    let rows: i32 = (*param).rows;
-    let cols: i32 = (*param).cols;
-    let n: i32 = (*param).n_colors;
-    let palette_size_idx: i32 = n - PALETTE_MIN_SIZE;
-    let mut this_rate: i32 = 0;
-    let mut k: i32 = 1;
-    while k < rows + cols - 1 {
-        let mut j: i32 = if k < cols - 1 { k } else { cols - 1 };
-        while j >= (if 0 > k - rows + 1 { 0 } else { k - rows + 1 }) {
-            let i: i32 = k - j;
-            let mut color_new_idx: i32 = 0;
-            let color_ctx: i32 = av1_fast_palette_color_index_context(
-                color_map,
-                plane_block_width,
-                i,
-                j,
-                &raw mut color_new_idx,
-            ) as i32;
+
+    pub(crate) fn tokenize_color_map(
+        color_map: &[u8],
+        stride: usize,
+        rows: usize,
+        cols: usize,
+        n_colors: usize,
+        tokens: &mut [MaybeUninit<TokenExtra>],
+        mut map_cdf: Option<&mut [[[aom_cdf_prob; 9]; 5]]>,
+    ) -> usize {
+        let palette_size_idx = n_colors - PALETTE_MIN_SIZE as usize;
+        let mut first = TokenExtra {
+            token_reserved_color_ctx: [0],
+        };
+        first.set_token(color_map[0]);
+        first.set_color_ctx(-1);
+        tokens[0].write(first);
+        let mut out = 1usize;
+
+        let mut emit = |color_ctx: usize, color_new_idx: usize| {
             c_assert!(
-                color_new_idx >= 0 && color_new_idx < n,
+                color_new_idx < n_colors,
                 c"color_new_idx >= 0 && color_new_idx < n",
                 c"upstream/aom/av1/encoder/tokenize.c",
                 204,
                 c"cost_and_tokenize_map"
             );
-            if calc_rate != 0 {
-                this_rate += (*color_cost.offset(palette_size_idx as isize))[color_ctx as usize]
-                    [color_new_idx as usize];
-            } else {
-                (**t).set_token(color_new_idx as u8 as u8);
-                (**t).set_color_ctx(color_ctx as i8 as i8);
-                *t = (*t).offset(1);
-                if allow_update_cdf != 0 {
-                    update_cdf(
-                        ((*map_cdf.offset(palette_size_idx as isize))[color_ctx as usize])
-                            .as_mut_ptr(),
-                        color_new_idx as i8,
-                        n,
-                    );
+            let mut tok = TokenExtra {
+                token_reserved_color_ctx: [0],
+            };
+            tok.set_token(color_new_idx as u8);
+            tok.set_color_ctx(color_ctx as i8);
+            tokens[out].write(tok);
+            out += 1;
+            if let Some(cdf_table) = map_cdf.as_deref_mut() {
+                update_cdf_slice(
+                    &mut cdf_table[palette_size_idx][color_ctx],
+                    color_new_idx as i8,
+                    n_colors,
+                );
+            }
+        };
+
+        for k in 1..(rows + cols - 1) {
+            let mut j_start = k.min(cols - 1);
+            let mut j_end = (k + 1).saturating_sub(rows);
+            if k < cols {
+                // Top edge: i == 0, j == k
+                let (ctx, idx) = palette_context_edge(color_map[k - 1], color_map[k]);
+                emit(ctx, idx);
+                if j_start == j_end {
+                    continue;
+                }
+                j_start -= 1;
+            }
+            let has_left_edge = j_end == 0;
+            if has_left_edge {
+                j_end = 1;
+            }
+            if j_end <= j_start {
+                for j in (j_end..=j_start).rev() {
+                    let i = k - j;
+                    let pos = i * stride + j;
+                    let w = &color_map[..pos + 1];
+                    let up = pos - stride;
+                    let (ctx, idx) = palette_context_interior(w[pos - 1], w[up], w[up - 1], w[pos]);
+                    emit(ctx, idx);
                 }
             }
-            j -= 1;
+            if has_left_edge {
+                // Left edge: i == k, j == 0
+                let pos = k * stride;
+                let (ctx, idx) = palette_context_edge(color_map[pos - stride], color_map[pos]);
+                emit(ctx, idx);
+            }
         }
-        k += 1;
+        out
     }
-    if calc_rate != 0 {
-        return this_rate;
+
+    pub(crate) struct VartxWalkSpec<'a> {
+        pub plane: i32,
+        pub plane_bsize: BLOCK_SIZE,
+        pub leaf_plane_bsize: BLOCK_SIZE,
+        pub max_blocks_high: i32,
+        pub max_blocks_wide: i32,
+        pub chroma_tx_size: TX_SIZE,
+        pub inter_tx_size: &'a [u8],
     }
-    return 0;
-}
-unsafe extern "C-unwind" fn get_palette_params(
-    x: *const MACROBLOCK,
-    plane: i32,
-    bsize: BLOCK_SIZE,
-    params: *mut Av1ColorMapParam,
-) {
-    let xd: *const MACROBLOCKD = &(*x).e_mbd;
-    let mbmi: *const MB_MODE_INFO = *((*xd).mi).offset(0);
-    let pmi: *const PALETTE_MODE_INFO = &(*mbmi).palette_mode_info;
-    (*params).color_map = (*xd).plane[plane as usize].color_index_map;
-    (*params).map_cdf = (if plane != 0 {
-        ((*(*xd).tile_ctx).palette_uv_color_index_cdf).as_mut_ptr()
-    } else {
-        ((*(*xd).tile_ctx).palette_y_color_index_cdf).as_mut_ptr()
-    }) as MapCdf;
-    (*params).color_cost = (if plane != 0 {
-        ((*x).mode_costs.palette_uv_color_cost).as_ptr()
-    } else {
-        ((*x).mode_costs.palette_y_color_cost).as_ptr()
-    }) as ColorCost;
-    (*params).n_colors = (*pmi).palette_size[plane as usize] as i32;
-    av1_get_block_dimensions(
-        bsize,
-        plane,
-        xd,
-        &raw mut (*params).plane_width,
-        0 as *mut i32,
-        &raw mut (*params).rows,
-        &raw mut (*params).cols,
-    );
-}
-unsafe extern "C-unwind" fn get_color_map_params(
-    x: *const MACROBLOCK,
-    plane: i32,
-    bsize: BLOCK_SIZE,
-    tx_size: TX_SIZE,
-    type_0: COLOR_MAP_TYPE,
-    params: *mut Av1ColorMapParam,
-) {
-    memset(
-        params as *mut core::ffi::c_void,
-        0,
-        ::core::mem::size_of::<Av1ColorMapParam>() as usize,
-    );
-    match type_0 as i32 {
-        0 => {
-            get_palette_params(x, plane, bsize, params);
-        }
-        _ => {
-            c_assert!(
-                false,
-                c"0 && \"Invalid color map type\"",
-                c"upstream/aom/av1/encoder/tokenize.c",
-                253,
-                c"get_color_map_params"
-            );
+
+    pub(crate) fn walk_vartx<F>(
+        spec: &VartxWalkSpec<'_>,
+        tx_size: TX_SIZE,
+        blk_row: i32,
+        blk_col: i32,
+        mut block: i32,
+        visit: &mut F,
+    ) where
+        F: FnMut(i32, i32, i32, BLOCK_SIZE, TX_SIZE),
+    {
+        if blk_row >= spec.max_blocks_high || blk_col >= spec.max_blocks_wide {
             return;
         }
-    };
+        let plane_tx_size = if spec.plane != 0 {
+            spec.chroma_tx_size
+        } else {
+            spec.inter_tx_size[av1_get_txb_size_index(spec.plane_bsize, blk_row, blk_col) as usize]
+                as TX_SIZE
+        };
+        if tx_size == plane_tx_size || spec.plane != 0 {
+            visit(block, blk_row, blk_col, spec.leaf_plane_bsize, tx_size);
+        } else {
+            let sub_txs = sub_tx_size_map[tx_size as usize];
+            let bsw = tx_size_wide_unit[sub_txs as usize];
+            let bsh = tx_size_high_unit[sub_txs as usize];
+            let step = bsw * bsh;
+            let row_end = tx_size_high_unit[tx_size as usize].min(spec.max_blocks_high - blk_row);
+            let col_end = tx_size_wide_unit[tx_size as usize].min(spec.max_blocks_wide - blk_col);
+            c_assert!(
+                bsw > 0 && bsh > 0,
+                c"bsw > 0 && bsh > 0",
+                c"upstream/aom/av1/encoder/tokenize.c",
+                321,
+                c"tokenize_vartx"
+            );
+            let mut row = 0;
+            while row < row_end {
+                let offsetr = blk_row + row;
+                let mut col = 0;
+                while col < col_end {
+                    let offsetc = blk_col + col;
+                    walk_vartx(spec, sub_txs, offsetr, offsetc, block, visit);
+                    block += step;
+                    col += bsw;
+                }
+                row += bsh;
+            }
+        }
+    }
+
+    pub(crate) fn walk_sb_vartx_plane<F>(
+        spec: &VartxWalkSpec<'_>,
+        ss_x: i32,
+        ss_y: i32,
+        max_tx_size: TX_SIZE,
+        mut visit: F,
+    ) where
+        F: FnMut(i32, i32, i32, BLOCK_SIZE, TX_SIZE),
+    {
+        let mi_width = i32::from(mi_size_wide[spec.plane_bsize as usize]);
+        let mi_height = i32::from(mi_size_high[spec.plane_bsize as usize]);
+        let txb_size = txsize_to_bsize[max_tx_size as usize];
+        let bw = i32::from(mi_size_wide[txb_size as usize]);
+        let bh = i32::from(mi_size_high[txb_size as usize]);
+        let mut block = 0;
+        let step =
+            tx_size_wide_unit[max_tx_size as usize] * tx_size_high_unit[max_tx_size as usize];
+        let max_unit_bsize = get_plane_block_size(BLOCK_64X64, ss_x, ss_y);
+        let mu_blocks_wide = mi_width.min(i32::from(mi_size_wide[max_unit_bsize as usize]));
+        let mu_blocks_high = mi_height.min(i32::from(mi_size_high[max_unit_bsize as usize]));
+
+        let mut idy = 0;
+        while idy < mi_height {
+            let mut idx = 0;
+            while idx < mi_width {
+                let unit_height = (mu_blocks_high + idy).min(mi_height);
+                let unit_width = (mu_blocks_wide + idx).min(mi_width);
+                let mut blk_row = idy;
+                while blk_row < unit_height {
+                    let mut blk_col = idx;
+                    while blk_col < unit_width {
+                        walk_vartx(spec, max_tx_size, blk_row, blk_col, block, &mut visit);
+                        block += step;
+                        blk_col += bw;
+                    }
+                    blk_row += bh;
+                }
+                idx += mu_blocks_wide;
+            }
+            idy += mu_blocks_high;
+        }
+    }
 }
+
+// SAFETY: caller guarantees `x` points to a valid `MACROBLOCK` with `e_mbd.mi[0]`
+// and `e_mbd.plane[plane].color_index_map` initialized for `bsize` (with at least
+// `rows * plane_width` readable bytes), `plane` is `0` or `1`, and `type_0` is
+// `PALETTE_MAP` (`0`).
 pub unsafe extern "C-unwind" fn av1_cost_color_map(
     x: *const MACROBLOCK,
     plane: i32,
     bsize: BLOCK_SIZE,
-    tx_size: TX_SIZE,
+    _tx_size: TX_SIZE,
     type_0: COLOR_MAP_TYPE,
 ) -> i32 {
     c_assert!(
@@ -369,35 +417,61 @@ pub unsafe extern "C-unwind" fn av1_cost_color_map(
         259,
         c"av1_cost_color_map"
     );
-    let mut color_map_params: Av1ColorMapParam = Av1ColorMapParam {
-        rows: 0,
-        cols: 0,
-        n_colors: 0,
-        plane_width: 0,
-        plane_height: 0,
-        color_map: 0 as *mut u8,
-        map_cdf: 0 as *mut [[aom_cdf_prob; 9]; 5],
-        color_cost: 0 as *const [[i32; 8]; 5],
-    };
-    get_color_map_params(x, plane, bsize, tx_size, type_0, &raw mut color_map_params);
-    return cost_and_tokenize_map(
-        &raw mut color_map_params,
-        0 as *mut *mut TokenExtra,
+    if type_0 != 0 {
+        c_assert!(
+            false,
+            c"0 && \"Invalid color map type\"",
+            c"upstream/aom/av1/encoder/tokenize.c",
+            253,
+            c"get_color_map_params"
+        );
+        return 0;
+    }
+    let xd = &raw const (*x).e_mbd;
+    let mbmi = *(*xd).mi;
+    let n_colors = (*mbmi).palette_mode_info.palette_size[plane as usize] as usize;
+    let mut plane_width = 0i32;
+    let mut rows = 0i32;
+    let mut cols = 0i32;
+    av1_get_block_dimensions(
+        bsize,
         plane,
-        1,
-        0,
-        0 as *mut FRAME_COUNTS,
+        xd,
+        &raw mut plane_width,
+        core::ptr::null_mut(),
+        &raw mut rows,
+        &raw mut cols,
     );
+    let (rows, cols, stride) = (rows as usize, cols as usize, plane_width as usize);
+    let map_len = if rows > 0 && cols > 0 {
+        (rows - 1) * stride + cols
+    } else {
+        0
+    };
+    let color_map =
+        core::slice::from_raw_parts((*xd).plane[plane as usize].color_index_map, map_len);
+    let color_cost: &[[[i32; 8]; 5]] = if plane != 0 {
+        &(*x).mode_costs.palette_uv_color_cost
+    } else {
+        &(*x).mode_costs.palette_y_color_cost
+    };
+    core_impl::cost_color_map(color_map, stride, rows, cols, n_colors, color_cost)
 }
+
+// SAFETY: caller guarantees `x` points to a valid `MACROBLOCK` with palette state
+// for `plane` (`0` or `1`) and `bsize`, `t` points to a writable `*mut TokenExtra`
+// cursor with at least `rows * cols` writable (possibly uninitialized) `TokenExtra`
+// slots remaining, and when `allow_update_cdf != 0`, `(*xd).tile_ctx` is exclusively
+// writable for this thread.
 pub unsafe extern "C-unwind" fn av1_tokenize_color_map(
     x: *const MACROBLOCK,
     plane: i32,
     t: *mut *mut TokenExtra,
     bsize: BLOCK_SIZE,
-    tx_size: TX_SIZE,
+    _tx_size: TX_SIZE,
     type_0: COLOR_MAP_TYPE,
     allow_update_cdf: i32,
-    counts: *mut FRAME_COUNTS,
+    _counts: *mut FRAME_COUNTS,
 ) {
     c_assert!(
         plane == 0 || plane == 1,
@@ -406,115 +480,66 @@ pub unsafe extern "C-unwind" fn av1_tokenize_color_map(
         269,
         c"av1_tokenize_color_map"
     );
-    let mut color_map_params: Av1ColorMapParam = Av1ColorMapParam {
-        rows: 0,
-        cols: 0,
-        n_colors: 0,
-        plane_width: 0,
-        plane_height: 0,
-        color_map: 0 as *mut u8,
-        map_cdf: 0 as *mut [[aom_cdf_prob; 9]; 5],
-        color_cost: 0 as *const [[i32; 8]; 5],
-    };
-    get_color_map_params(x, plane, bsize, tx_size, type_0, &raw mut color_map_params);
-    (**t).set_token(*(color_map_params.color_map).offset(0) as u8);
-    (**t).set_color_ctx(-1 as i8 as i8);
-    *t = (*t).offset(1);
-    cost_and_tokenize_map(
-        &raw mut color_map_params,
-        t,
-        plane,
-        0,
-        allow_update_cdf,
-        counts,
-    );
-}
-unsafe extern "C-unwind" fn tokenize_vartx(
-    td: *mut ThreadData,
-    tx_size: TX_SIZE,
-    mut plane_bsize: BLOCK_SIZE,
-    blk_row: i32,
-    blk_col: i32,
-    mut block: i32,
-    plane: i32,
-    arg: *mut core::ffi::c_void,
-) {
-    let x: *mut MACROBLOCK = &raw mut (*td).mb;
-    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    let pd: *const macroblockd_plane =
-        &raw mut *((*xd).plane).as_mut_ptr().offset(plane as isize) as *mut macroblockd_plane;
-    let max_blocks_high: i32 = max_block_high(xd, plane_bsize, plane) as i32;
-    let max_blocks_wide: i32 = max_block_wide(xd, plane_bsize, plane) as i32;
-    if blk_row >= max_blocks_high || blk_col >= max_blocks_wide {
+    if type_0 != 0 {
+        c_assert!(
+            false,
+            c"0 && \"Invalid color map type\"",
+            c"upstream/aom/av1/encoder/tokenize.c",
+            253,
+            c"get_color_map_params"
+        );
         return;
     }
-    let plane_tx_size: TX_SIZE = (if plane != 0 {
-        av1_get_max_uv_txsize((*mbmi).bsize, (*pd).subsampling_x, (*pd).subsampling_y) as i32
+    let xd = &raw const (*x).e_mbd;
+    let mbmi = *(*xd).mi;
+    let n_colors = (*mbmi).palette_mode_info.palette_size[plane as usize] as usize;
+    let mut plane_width = 0i32;
+    let mut rows = 0i32;
+    let mut cols = 0i32;
+    av1_get_block_dimensions(
+        bsize,
+        plane,
+        xd,
+        &raw mut plane_width,
+        core::ptr::null_mut(),
+        &raw mut rows,
+        &raw mut cols,
+    );
+    let (rows, cols, stride) = (rows as usize, cols as usize, plane_width as usize);
+    let map_len = if rows > 0 && cols > 0 {
+        (rows - 1) * stride + cols
     } else {
-        (*mbmi).inter_tx_size[av1_get_txb_size_index(plane_bsize, blk_row, blk_col) as usize] as i32
-    }) as TX_SIZE;
-    if tx_size as i32 == plane_tx_size as i32 || plane != 0 {
-        plane_bsize = get_plane_block_size((*mbmi).bsize, (*pd).subsampling_x, (*pd).subsampling_y);
-        let args: *mut tokenize_b_args = arg as *mut tokenize_b_args;
-        if (*args).allow_update_cdf != 0 {
-            av1_update_and_record_txb_context(
-                plane,
-                block,
-                blk_row,
-                blk_col,
-                plane_bsize,
-                tx_size,
-                arg,
-            );
-        } else {
-            av1_record_txb_context(plane, block, blk_row, blk_col, plane_bsize, tx_size, arg);
-        }
-    } else {
-        let sub_txs: TX_SIZE = sub_tx_size_map[tx_size as usize];
-        let bsw: i32 = tx_size_wide_unit[sub_txs as usize];
-        let bsh: i32 = tx_size_high_unit[sub_txs as usize];
-        let step: i32 = bsw * bsh;
-        let row_end: i32 = if tx_size_high_unit[tx_size as usize] < max_blocks_high - blk_row {
-            tx_size_high_unit[tx_size as usize]
-        } else {
-            max_blocks_high - blk_row
-        };
-        let col_end: i32 = if tx_size_wide_unit[tx_size as usize] < max_blocks_wide - blk_col {
-            tx_size_wide_unit[tx_size as usize]
-        } else {
-            max_blocks_wide - blk_col
-        };
-        c_assert!(
-            bsw > 0 && bsh > 0,
-            c"bsw > 0 && bsh > 0",
-            c"upstream/aom/av1/encoder/tokenize.c",
-            321,
-            c"tokenize_vartx"
-        );
-        let mut row: i32 = 0;
-        while row < row_end {
-            let offsetr: i32 = blk_row + row;
-            let mut col: i32 = 0;
-            while col < col_end {
-                let offsetc: i32 = blk_col + col;
-                tokenize_vartx(
-                    td,
-                    sub_txs,
-                    plane_bsize,
-                    offsetr,
-                    offsetc,
-                    block,
-                    plane,
-                    arg,
-                );
-                block += step;
-                col += bsw;
-            }
-            row += bsh;
-        }
+        0
     };
+    let color_map =
+        core::slice::from_raw_parts((*xd).plane[plane as usize].color_index_map, map_len);
+    let token_slice =
+        core::slice::from_raw_parts_mut((*t).cast::<MaybeUninit<TokenExtra>>(), rows * cols);
+    let map_cdf = if allow_update_cdf != 0 {
+        let tile_ctx = (*xd).tile_ctx;
+        Some(if plane != 0 {
+            &mut (&mut (*tile_ctx).palette_uv_color_index_cdf)[..]
+        } else {
+            &mut (&mut (*tile_ctx).palette_y_color_index_cdf)[..]
+        })
+    } else {
+        None
+    };
+    let written = core_impl::tokenize_color_map(
+        color_map,
+        stride,
+        rows,
+        cols,
+        n_colors,
+        token_slice,
+        map_cdf,
+    );
+    *t = (*t).add(written);
 }
+
+// SAFETY: caller guarantees `cpi` and `td` point to valid encoder/thread state for
+// the current superblock, `(*td).mb.e_mbd.mi[0]` is valid, `rate` is either null or
+// points to a writable `i32`, and any tile-context updates are thread-local to `td`.
 pub unsafe extern "C-unwind" fn av1_tokenize_sb_vartx(
     cpi: *const AV1_COMP,
     td: *mut ThreadData,
@@ -530,40 +555,35 @@ pub unsafe extern "C-unwind" fn av1_tokenize_sb_vartx(
         339,
         c"av1_tokenize_sb_vartx"
     );
-    let cm: *const AV1_COMMON = &(*cpi).common;
-    let x: *mut MACROBLOCK = &raw mut (*td).mb;
-    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let mi_row: i32 = (*xd).mi_row;
-    let mi_col: i32 = (*xd).mi_col;
+    let cm = &raw const (*cpi).common;
+    let x = &raw mut (*td).mb;
+    let xd = &raw mut (*x).e_mbd;
+    let mi_row = (*xd).mi_row;
+    let mi_col = (*xd).mi_col;
     if mi_row >= (*cm).mi_params.mi_rows || mi_col >= (*cm).mi_params.mi_cols {
         return;
     }
-    let num_planes: i32 = av1_num_planes(cm) as i32;
-    let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    let mut arg: tokenize_b_args = {
-        let init = tokenize_b_args {
-            cpi: cpi as *const AV1_COMP,
-            td: td as *mut ThreadData,
-            this_rate: 0,
-            allow_update_cdf: allow_update_cdf,
-            dry_run: dry_run,
-        };
-        init
+    let num_planes = av1_num_planes(cm);
+    let mbmi = *(*xd).mi;
+    let mut arg = tokenize_b_args {
+        cpi,
+        td,
+        this_rate: 0,
+        allow_update_cdf,
+        dry_run,
     };
     if (*mbmi).skip_txfm != 0 {
         av1_reset_entropy_context(xd, bsize, num_planes);
         return;
     }
-    let mut plane: i32 = 0;
-    while plane < num_planes {
+    for plane in 0..num_planes {
         if plane != 0 && !(*xd).is_chroma_ref {
             break;
         }
-        let pd: *const macroblockd_plane =
-            &raw mut *((*xd).plane).as_mut_ptr().offset(plane as isize) as *mut macroblockd_plane;
-        let ss_x: i32 = (*pd).subsampling_x;
-        let ss_y: i32 = (*pd).subsampling_y;
-        let plane_bsize: BLOCK_SIZE = get_plane_block_size(bsize, ss_x, ss_y) as BLOCK_SIZE;
+        let pd = &raw const (*xd).plane[plane as usize];
+        let ss_x = (*pd).subsampling_x;
+        let ss_y = (*pd).subsampling_y;
+        let plane_bsize = get_plane_block_size(bsize, ss_x, ss_y);
         c_assert!(
             (plane_bsize as i32) < BLOCK_SIZES_ALL as i32,
             c"plane_bsize < BLOCK_SIZES_ALL",
@@ -571,85 +591,160 @@ pub unsafe extern "C-unwind" fn av1_tokenize_sb_vartx(
             363,
             c"av1_tokenize_sb_vartx"
         );
-        let mi_width: i32 = mi_size_wide[plane_bsize as usize] as i32;
-        let mi_height: i32 = mi_size_high[plane_bsize as usize] as i32;
-        let max_tx_size: TX_SIZE = get_vartx_max_txsize(xd, plane_bsize, plane) as TX_SIZE;
-        let txb_size: BLOCK_SIZE = txsize_to_bsize[max_tx_size as usize];
-        let bw: i32 = mi_size_wide[txb_size as usize] as i32;
-        let bh: i32 = mi_size_high[txb_size as usize] as i32;
-        let mut block: i32 = 0;
-        let step: i32 =
-            tx_size_wide_unit[max_tx_size as usize] * tx_size_high_unit[max_tx_size as usize];
-        let max_unit_bsize: BLOCK_SIZE =
-            get_plane_block_size(BLOCK_64X64, ss_x, ss_y) as BLOCK_SIZE;
-        let mut mu_blocks_wide: i32 = mi_size_wide[max_unit_bsize as usize] as i32;
-        let mut mu_blocks_high: i32 = mi_size_high[max_unit_bsize as usize] as i32;
-        mu_blocks_wide = if mi_width < mu_blocks_wide {
-            mi_width
+        let max_tx_size = get_vartx_max_txsize(xd, plane_bsize, plane) as TX_SIZE;
+        let leaf_plane_bsize = get_plane_block_size((*mbmi).bsize, ss_x, ss_y);
+        let chroma_tx_size = if plane != 0 {
+            av1_get_max_uv_txsize((*mbmi).bsize, ss_x, ss_y)
         } else {
-            mu_blocks_wide
+            TX_4X4 as TX_SIZE
         };
-        mu_blocks_high = if mi_height < mu_blocks_high {
-            mi_height
-        } else {
-            mu_blocks_high
+        let spec = core_impl::VartxWalkSpec {
+            plane,
+            plane_bsize,
+            leaf_plane_bsize,
+            max_blocks_high: max_block_high(xd, plane_bsize, plane),
+            max_blocks_wide: max_block_wide(xd, plane_bsize, plane),
+            chroma_tx_size,
+            inter_tx_size: &(*mbmi).inter_tx_size,
         };
-        let mut idy: i32 = 0;
-        while idy < mi_height {
-            let mut idx: i32 = 0;
-            while idx < mi_width {
-                let unit_height: i32 = if mu_blocks_high + idy < mi_height {
-                    mu_blocks_high + idy
+        let arg_ptr = (&raw mut arg).cast::<core::ffi::c_void>();
+        core_impl::walk_sb_vartx_plane(
+            &spec,
+            ss_x,
+            ss_y,
+            max_tx_size,
+            |block, blk_row, blk_col, leaf_bsize, tx_size| {
+                if allow_update_cdf != 0 {
+                    av1_update_and_record_txb_context(
+                        plane, block, blk_row, blk_col, leaf_bsize, tx_size, arg_ptr,
+                    );
                 } else {
-                    mi_height
-                };
-                let unit_width: i32 = if mu_blocks_wide + idx < mi_width {
-                    mu_blocks_wide + idx
-                } else {
-                    mi_width
-                };
-                let mut blk_row: i32 = idy;
-                while blk_row < unit_height {
-                    let mut blk_col: i32 = idx;
-                    while blk_col < unit_width {
-                        tokenize_vartx(
-                            td,
-                            max_tx_size,
-                            plane_bsize,
-                            blk_row,
-                            blk_col,
-                            block,
-                            plane,
-                            &raw mut arg as *mut tokenize_b_args as *mut core::ffi::c_void,
-                        );
-                        block += step;
-                        blk_col += bw;
-                    }
-                    blk_row += bh;
+                    av1_record_txb_context(
+                        plane, block, blk_row, blk_col, leaf_bsize, tx_size, arg_ptr,
+                    );
                 }
-                idx += mu_blocks_wide;
-            }
-            idy += mu_blocks_high;
-        }
-        plane += 1;
+            },
+        );
     }
     if !rate.is_null() {
         *rate += arg.this_rate;
     }
 }
 
+// SAFETY: caller guarantees `token_info` points to a valid `TokenInfo` whose
+// `tile_tok[0][0]` and `tplist[0][0]` pointers are either null or were allocated
+// by `aom_malloc`/`aom_calloc` and are not aliased elsewhere.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn free_token_info(token_info: *mut TokenInfo) {
-    aom_free((*token_info).tile_tok[0][0] as *mut core::ffi::c_void);
-    (*token_info).tile_tok[0][0] = 0 as *mut TokenExtra;
-    aom_free((*token_info).tplist[0][0] as *mut core::ffi::c_void);
-    (*token_info).tplist[0][0] = 0 as *mut TokenList;
-    (*token_info).tokens_allocated = 0 as u32;
+    aom_free((*token_info).tile_tok[0][0].cast::<core::ffi::c_void>());
+    (*token_info).tile_tok[0][0] = core::ptr::null_mut();
+    aom_free((*token_info).tplist[0][0].cast::<core::ffi::c_void>());
+    (*token_info).tplist[0][0] = core::ptr::null_mut();
+    (*token_info).tokens_allocated = 0;
 }
 
+// SAFETY: caller guarantees `token_info` points to a readable `TokenInfo`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn is_token_info_allocated(
     token_info: *const TokenInfo,
 ) -> bool {
-    return !((*token_info).tile_tok[0][0]).is_null() && !((*token_info).tplist[0][0]).is_null();
+    !(*token_info).tile_tok[0][0].is_null() && !(*token_info).tplist[0][0].is_null()
+}
+
+#[cfg(test)]
+mod tests {
+    use core::mem::MaybeUninit;
+
+    use super::*;
+
+    #[test]
+    fn palette_context_edge_and_interior_neighbors() {
+        // 4x4 color map with 3 colors (0, 1, 2)
+        #[rustfmt::skip]
+        let map: [u8; 16] = [
+            0, 0, 1, 2,
+            0, 1, 1, 2,
+            2, 1, 0, 2,
+            2, 2, 0, 1,
+        ];
+        // Top edge (0, 1): left neighbor is 0, current is 0 -> ctx 0, new_idx 0
+        assert_eq!(
+            core_impl::fast_palette_color_index_context(&map, 4, 0, 1),
+            (0, 0)
+        );
+        // Top edge (0, 2): left neighbor is 0, current is 1 -> ctx 0, new_idx 1
+        assert_eq!(
+            core_impl::fast_palette_color_index_context(&map, 4, 0, 2),
+            (0, 1)
+        );
+        // Left edge (2, 0): top neighbor is 0, current is 2 -> ctx 0, new_idx 2
+        assert_eq!(
+            core_impl::fast_palette_color_index_context(&map, 4, 2, 0),
+            (0, 2)
+        );
+        // Interior (1, 1): top=0, left=0, top_left=0 -> 3-way match => ctx 4; current=1 -> new_idx 1
+        assert_eq!(
+            core_impl::fast_palette_color_index_context(&map, 4, 1, 1),
+            (4, 1)
+        );
+        // Interior (2, 1): top=1, left=2, top_left=0 -> 3 distinct (scores 2,2,1 => ctx 1); cur=1 -> 0
+        assert_eq!(
+            core_impl::fast_palette_color_index_context(&map, 4, 2, 1),
+            (1, 0)
+        );
+    }
+
+    #[test]
+    fn cost_and_tokenize_color_map_roundtrip() {
+        let map: [u8; 4] = [1, 1, 0, 1];
+        let mut color_cost = [[[10i32; 8]; 5]; 7];
+        color_cost[0][0][0] = 3;
+        color_cost[0][0][1] = 7;
+        color_cost[0][2][0] = 5;
+        let cost = core_impl::cost_color_map(&map, 2, 2, 2, 2, &color_cost);
+        assert!(cost > 0);
+
+        let mut tokens = [MaybeUninit::<TokenExtra>::uninit(); 4];
+        let mut cdf = [[[16384u16, 0, 0, 0, 0, 0, 0, 0, 0]; 5]; 7];
+        let written = core_impl::tokenize_color_map(&map, 2, 2, 2, 2, &mut tokens, Some(&mut cdf));
+        assert_eq!(written, 4);
+        // SAFETY: `tokenize_color_map` initializes `written` (4) tokens.
+        unsafe {
+            let t0 = tokens[0].assume_init();
+            assert_eq!(t0.token(), 1);
+            assert_eq!(t0.color_ctx(), -1);
+            let t1 = tokens[1].assume_init();
+            assert_eq!(t1.token(), 0);
+            assert_eq!(t1.color_ctx(), 0);
+        }
+        // CDF entry for ctx 0 should have been updated (count incremented).
+        assert!(cdf[0][0][2] > 0);
+    }
+
+    #[test]
+    fn walk_sb_vartx_plane_visits_expected_leaves() {
+        let inter_tx = [TX_4X4 as TX_SIZE; 64];
+        let spec = core_impl::VartxWalkSpec {
+            plane: 0,
+            plane_bsize: BLOCK_8X8 as BLOCK_SIZE,
+            leaf_plane_bsize: BLOCK_8X8 as BLOCK_SIZE,
+            max_blocks_high: 2,
+            max_blocks_wide: 2,
+            chroma_tx_size: TX_4X4 as TX_SIZE,
+            inter_tx_size: &inter_tx,
+        };
+        let mut visited = Vec::new();
+        core_impl::walk_sb_vartx_plane(&spec, 0, 0, TX_8X8 as TX_SIZE, |blk, r, c, _, txs| {
+            visited.push((blk, r, c, txs));
+        });
+        assert_eq!(
+            visited,
+            vec![
+                (0, 0, 0, TX_4X4 as TX_SIZE),
+                (1, 0, 1, TX_4X4 as TX_SIZE),
+                (2, 1, 0, TX_4X4 as TX_SIZE),
+                (3, 1, 1, TX_4X4 as TX_SIZE),
+            ]
+        );
+    }
 }
