@@ -193,12 +193,30 @@ impl Dav1dRef {
         }
     }
 
+    /// Borrows the content light level metadata owned by this reference.
+    #[inline]
+    pub(crate) fn as_content_light(&self) -> &Dav1dContentLightLevel {
+        match &*self.0 {
+            RefPayload::ContentLight(cll) => cll.get(),
+            _ => panic!("as_content_light called on non-content-light Dav1dRef"),
+        }
+    }
+
     /// Returns the stable raw pointer to the content light level metadata.
     #[inline]
     pub(crate) fn as_content_light_ptr(&self) -> *mut Dav1dContentLightLevel {
         match &*self.0 {
             RefPayload::ContentLight(cll) => cll.as_mut_ptr(),
             _ => panic!("as_content_light_ptr called on non-content-light Dav1dRef"),
+        }
+    }
+
+    /// Borrows the mastering display metadata owned by this reference.
+    #[inline]
+    pub(crate) fn as_mastering_display(&self) -> &Dav1dMasteringDisplay {
+        match &*self.0 {
+            RefPayload::MasteringDisplay(mdcv) => mdcv.get(),
+            _ => panic!("as_mastering_display called on non-mastering-display Dav1dRef"),
         }
     }
 

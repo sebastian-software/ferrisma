@@ -5,14 +5,14 @@
 //! The interface of the crate. It has the features of `include/dav1d` of the original, except
 //! those that are only for callers in C.
 
-#![warn(missing_docs, unsafe_op_in_unsafe_fn, clippy::all)]
-#![deny(clippy::undocumented_unsafe_blocks)]
+#![forbid(unsafe_code)]
+#![warn(missing_docs, clippy::all)]
 
+use core::fmt;
 use core::ptr::NonNull;
-use core::{fmt, mem, slice};
 
-use crate::common::picture::dav1d_picture_unref;
-use crate::common::{context, obu};
+use crate::common::context::{OwnedContext, OwnedPicture, AGAIN};
+use crate::common::obu;
 use crate::types::*;
 
 /// The version of the original
@@ -187,10 +187,7 @@ pub struct Events {
 /// }
 /// # assert!(decode(&[]).unwrap().is_empty());
 /// ```
-pub struct Decoder(NonNull<Dav1dContext>);
-
-// SAFETY: the context does not depend on a thread, and its logger can be used by all of them.
-unsafe impl Send for Decoder {}
+pub struct Decoder(OwnedContext);
 
 impl Decoder {
     /// Starts the threads.
@@ -199,11 +196,9 @@ impl Decoder {
         if settings.threads > limit || settings.operating_point > 31 {
             return Err(Error::Invalid);
         }
-        // SAFETY: the settings are valid.
-        match unsafe { context::open(settings) } {
-            Ok(context) => Ok(Self(NonNull::new(context).unwrap())),
-            Err(error) => Err(Error::from_code(error)),
-        }
+        OwnedContext::open(settings)
+            .map(Self)
+            .map_err(Error::from_code)
     }
 
     /// Takes a copy of the data, usually of a temporal unit, and decodes it up to the next
@@ -214,17 +209,14 @@ impl Decoder {
     ///
     /// After an error, the rest of the data is lost, but the decoder can go on.
     pub fn send(&mut self, data: &[u8], timestamp: i64) -> Result<bool, Error> {
-        let context = self.0.as_ptr();
         if data.is_empty() {
             return Err(Error::Invalid);
         }
-        // SAFETY: the context is open.
-        if !unsafe { context::can_take_data(context) } {
+        if !self.0.can_take_data() {
             return Ok(false);
         }
         let data = Dav1dData::copy(data, timestamp).ok_or(Error::OutOfMemory)?;
-        // SAFETY: the context is open and can take data, and the data is valid.
-        match unsafe { context::send(context, data) } {
+        match self.0.send(data) {
             0 => Ok(true),
             error => Err(Error::from_code(error)),
         }
@@ -232,12 +224,10 @@ impl Decoder {
 
     /// The next picture, or `None` if the decoder needs more data.
     pub fn picture(&mut self) -> Result<Option<Picture>, Error> {
-        let mut picture = Dav1dPicture::EMPTY;
-        // SAFETY: the context is open, and the picture is empty.
-        match unsafe { context::get_picture(self.0.as_ptr(), &mut picture) } {
-            0 => Ok(Some(Picture(picture))),
-            context::AGAIN => Ok(None),
-            error => Err(Error::from_code(error)),
+        match self.0.get_picture() {
+            Ok(picture) => Ok(Some(Picture(picture))),
+            Err(AGAIN) => Ok(None),
+            Err(error) => Err(Error::from_code(error)),
         }
     }
 
@@ -250,14 +240,12 @@ impl Decoder {
     /// Forgets the stream, for example before a jump to another position. The next data must have
     /// a sequence header and a key frame.
     pub fn flush(&mut self) {
-        // SAFETY: the context is open.
-        unsafe { context::flush(self.0.as_ptr()) };
+        self.0.flush();
     }
 
     /// What has changed since the last call
     pub fn take_events(&mut self) -> Events {
-        // SAFETY: the context is open, and only its owner uses the flags.
-        let flags = unsafe { mem::take(&mut (*self.0.as_ptr()).event_flags) };
+        let flags = self.0.take_events();
         Events {
             new_sequence: flags & DAV1D_EVENT_FLAG_NEW_SEQUENCE != 0,
             new_operating_parameters: flags & DAV1D_EVENT_FLAG_NEW_OP_PARAMS_INFO != 0,
@@ -267,19 +255,10 @@ impl Decoder {
     /// The timestamp of the last data that could not be parsed or decoded, once. Some errors do not
     /// have it, for example [`Error::TooLarge`].
     pub fn take_error_timestamp(&mut self) -> Option<i64> {
-        // SAFETY: the context is open, and only its owner uses the timestamp.
-        let timestamp = unsafe { &mut (*self.0.as_ptr()).cached_error_timestamp };
-        match mem::replace(timestamp, NO_TIMESTAMP) {
+        match self.0.take_error_timestamp() {
             NO_TIMESTAMP => None,
             timestamp => Some(timestamp),
         }
-    }
-}
-
-impl Drop for Decoder {
-    fn drop(&mut self) {
-        // SAFETY: the context is open, and nobody uses it again.
-        unsafe { context::close(self.0.as_ptr()) };
     }
 }
 
@@ -323,32 +302,27 @@ pub struct ItutT35<'a> {
 }
 
 /// A decoded picture. It does not need its decoder any more.
-pub struct Picture(Dav1dPicture);
-
-// SAFETY: nobody writes to the picture, and its counters of references are atomic.
-unsafe impl Send for Picture {}
-// SAFETY: as above.
-unsafe impl Sync for Picture {}
+pub struct Picture(OwnedPicture);
 
 impl Picture {
     /// The width in pixels
     pub fn width(&self) -> u32 {
-        self.0.p.w as u32
+        self.0.inner().p.w as u32
     }
 
     /// The height in pixels
     pub fn height(&self) -> u32 {
-        self.0.p.h as u32
+        self.0.inner().p.h as u32
     }
 
     /// The bits of a sample: 8, 10 or 12
     pub fn bit_depth(&self) -> u8 {
-        self.0.p.bpc as u8
+        self.0.inner().p.bpc as u8
     }
 
     /// The layout of the chroma planes
     pub fn layout(&self) -> PixelLayout {
-        match self.0.p.layout {
+        match self.0.inner().p.layout {
             DAV1D_PIXEL_LAYOUT_I400 => PixelLayout::I400,
             DAV1D_PIXEL_LAYOUT_I420 => PixelLayout::I420,
             DAV1D_PIXEL_LAYOUT_I422 => PixelLayout::I422,
@@ -358,7 +332,7 @@ impl Picture {
 
     /// The timestamp of the data
     pub fn timestamp(&self) -> i64 {
-        self.0.timestamp
+        self.0.inner().timestamp
     }
 
     /// Plane 0 is luma. The chroma planes 1 and 2 are `None` in a picture without them.
@@ -367,7 +341,8 @@ impl Picture {
     ///
     /// For any other plane
     pub fn plane(&self, index: usize) -> Option<Plane> {
-        let data = NonNull::new(self.0.data[index].cast())?;
+        let pic = self.0.inner();
+        let data = NonNull::new(pic.data[index].cast())?;
         let (width, height) = (self.width() as usize, self.height() as usize);
         let (width, height) = match self.layout() {
             _ if index == 0 => (width, height),
@@ -375,7 +350,7 @@ impl Picture {
             PixelLayout::I422 => (width.div_ceil(2), height),
             _ => (width, height),
         };
-        let stride = self.0.stride[usize::from(index > 0)] as usize;
+        let stride = pic.stride[usize::from(index > 0)] as usize;
         Some(Plane {
             data,
             stride,
@@ -394,38 +369,52 @@ impl Picture {
         let plane = self.plane(plane)?;
         assert!(row < plane.height);
         let bytes = plane.width * if self.bit_depth() > 8 { 2 } else { 1 };
-        // SAFETY: the row is a part of the plane, and the decoder has written its samples.
-        Some(unsafe { slice::from_raw_parts(plane.data.as_ptr().add(row * plane.stride), bytes) })
+        Some(self.0.row_bytes(plane.data, plane.stride, row, bytes))
     }
 
     /// The header of the sequence
     pub fn sequence_header(&self) -> &Dav1dSequenceHeader {
-        // SAFETY: each picture has one, and a reference to it.
-        unsafe { &*self.0.seq_hdr }
+        self.0
+            .inner()
+            .seq_hdr_ref
+            .as_ref()
+            .expect("picture has sequence header")
+            .as_seq_hdr()
     }
 
     /// The header of the frame
     pub fn frame_header(&self) -> &Dav1dFrameHeader {
-        // SAFETY: each picture has one, and a reference to it.
-        unsafe { &*self.0.frame_hdr }
+        self.0
+            .inner()
+            .frame_hdr_ref
+            .as_ref()
+            .expect("picture has frame header")
+            .as_frame_hdr()
     }
 
     /// The brightness of the content
     pub fn content_light(&self) -> Option<&Dav1dContentLightLevel> {
-        // SAFETY: the picture has a reference to it.
-        unsafe { self.0.content_light.as_ref() }
+        self.0
+            .inner()
+            .content_light_ref
+            .as_ref()
+            .map(Dav1dRef::as_content_light)
     }
 
     /// The colors of the display that the content was made with
     pub fn mastering_display(&self) -> Option<&Dav1dMasteringDisplay> {
-        // SAFETY: the picture has a reference to it.
-        unsafe { self.0.mastering_display.as_ref() }
+        self.0
+            .inner()
+            .mastering_display_ref
+            .as_ref()
+            .map(Dav1dRef::as_mastering_display)
     }
 
     /// All metadata after ITU-T T.35
     pub fn itut_t35(&self) -> impl ExactSizeIterator<Item = ItutT35<'_>> {
         let items = self
             .0
+            .inner()
             .itut_t35_ref
             .as_ref()
             .map_or(&[][..], Dav1dRef::itut_t35_items);
@@ -434,12 +423,6 @@ impl Picture {
             country_code_extension: item.country_code_extension,
             payload: &item.payload,
         })
-    }
-}
-
-impl Drop for Picture {
-    fn drop(&mut self) {
-        dav1d_picture_unref(&mut self.0);
     }
 }
 

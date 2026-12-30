@@ -27,10 +27,16 @@
 
 // Ported from upstream/dav1d/src/lib.c.
 
+#![warn(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
+
 use core::ffi::c_void;
-use core::sync::atomic::Ordering;
-use core::{mem, ptr};
+use core::ptr::NonNull;
+use core::sync::atomic::{AtomicBool, Ordering};
+use core::{mem, ptr, slice};
+use std::any::Any;
 use std::sync::Once;
+use std::thread::JoinHandle;
 
 use libc::free;
 
@@ -43,640 +49,929 @@ use crate::common::decode::dav1d_submit_frame;
 use crate::common::mem::{HeaderPool, MemPool};
 use crate::common::obu::{dav1d_parse_obus, ObuContext, ObuOutcome};
 use crate::common::picture::{
-    dav1d_picture_alloc_copy, dav1d_picture_move_ref, dav1d_thread_picture_move_ref,
-    dav1d_thread_picture_unref, PictureAllocator,
+    dav1d_picture_alloc_copy, dav1d_picture_move_ref, dav1d_picture_unref,
+    dav1d_thread_picture_move_ref, dav1d_thread_picture_unref, PictureAllocator,
 };
-use crate::common::thread_task::{dav1d_task_delayed_fg, dav1d_worker_task};
+use crate::common::thread_task::{dav1d_task_delayed_fg, dav1d_task_stop, dav1d_worker_task};
 use crate::common::wedge::dav1d_init_ii_wedge_masks;
-use crate::decoder::Settings;
-use crate::platform::{
-    alloc_aligned, atomic_store_seqcst, free_aligned, glibc_extra_stack_size, pthread_attr_destroy,
-    pthread_attr_init, pthread_attr_setstacksize, pthread_cond_broadcast, pthread_cond_destroy,
-    pthread_cond_init, pthread_cond_wait, pthread_create, pthread_join, pthread_mutex_destroy,
-    pthread_mutex_init, pthread_mutex_lock, pthread_mutex_unlock,
-};
+use crate::decoder::{Logger, Settings};
+use crate::platform::{alloc_aligned, fault_fails, free_aligned};
 use crate::types::*;
 
-/// The error without memory, and without a thread or a lock
+/// The error without memory, and without a thread or a lock.
 const OUT_OF_MEMORY: i32 = -libc::ENOMEM;
 
 /// The context needs more data, or somebody has to get a picture first.
 pub(crate) const AGAIN: i32 = -libc::EAGAIN;
 
+/// Worker thread stack size matching upstream dav1d (`1 MiB`).
+const WORKER_STACK_SIZE: usize = 1024 * 1024;
+
+/// Wrapper transferring a raw pointer across a thread spawn boundary while
+/// preserving strict pointer provenance under Miri.
+#[repr(transparent)]
+struct SendPtr<T>(*mut T);
+
+// SAFETY: `SendPtr<T>` only transports a pointer whose synchronization and
+// lifetime invariants are upheld by the caller (`join_threads` joins every
+// worker before the pointee is freed).
+unsafe impl<T> Send for SendPtr<T> {}
+
 fn init_cpu() {
     dav1d_init_cpu();
 }
 
-/// The number of worker threads
-unsafe fn thread_count(c: *mut Dav1dContext, threads: u32) -> u32 {
+/// Computes the number of worker threads to use.
+fn thread_count(logger: Option<&Logger>, threads: u32) -> u32 {
     match threads {
-        0 => dav1d_num_logical_processors((*c).logger.as_ref()).clamp(1, DAV1D_MAX_THREADS) as u32,
+        0 => dav1d_num_logical_processors(logger).clamp(1, DAV1D_MAX_THREADS) as u32,
         threads => threads,
     }
 }
 
-/// Memory with zeros for some values
-unsafe fn alloc_zeroed<T>(count: usize, align: usize) -> Result<*mut T, i32> {
-    let memory = alloc_aligned(count * size_of::<T>(), align).cast::<T>();
-    if memory.is_null() {
-        return Err(OUT_OF_MEMORY);
-    }
-    memory.write_bytes(0, count);
-    Ok(memory)
-}
-
-unsafe fn init_lock(lock: *mut pthread_mutex_t) -> Result<(), i32> {
-    match pthread_mutex_init(lock, ptr::null()) {
-        0 => Ok(()),
-        _ => Err(OUT_OF_MEMORY),
-    }
-}
-
-unsafe fn init_condition(condition: *mut pthread_cond_t) -> Result<(), i32> {
-    match pthread_cond_init(condition, ptr::null()) {
-        0 => Ok(()),
-        _ => Err(OUT_OF_MEMORY),
-    }
-}
-
-/// The settings must be valid. [`close`] is for the result.
-#[cold]
-pub(crate) unsafe fn open(settings: Settings) -> Result<*mut Dav1dContext, i32> {
-    static CPU_INIT: Once = Once::new();
-    // SAFETY: nobody else writes to the CPU feature flags.
-    CPU_INIT.call_once(init_cpu);
-    if !dav1d_init_ii_wedge_masks() {
-        return Err(OUT_OF_MEMORY);
-    }
-
-    let mut attributes: pthread_attr_t = mem::zeroed();
-    if pthread_attr_init(&raw mut attributes) != 0 {
-        return Err(OUT_OF_MEMORY);
-    }
-    let stack_size = 1024 * 1024 + glibc_extra_stack_size(&raw const attributes);
-    pthread_attr_setstacksize(&raw mut attributes, stack_size);
-    let context = match alloc_zeroed::<Dav1dContext>(1, 64) {
-        Ok(c) => match init(c, settings, &raw const attributes) {
-            Ok(()) => Ok(c),
-            Err(error) => {
-                free_context(c);
-                Err(error)
-            }
-        },
-        Err(error) => Err(error),
-    };
-    pthread_attr_destroy(&raw mut attributes);
-    context
-}
-
-/// Initializes all Rust-owned fields of a freshly zero-allocated [`Dav1dContext`]
-/// before any fallible step runs, so [`free_context`] can always drop them safely.
-unsafe fn init_context_owned_fields(c: *mut Dav1dContext, logger: Option<crate::decoder::Logger>) {
-    (&raw mut (*c).logger).write(logger);
-    (&raw mut (*c).tile).write(None);
-    (&raw mut (*c).seq_hdr_pool).write(None);
-    (&raw mut (*c).frame_hdr_pool).write(None);
-    (&raw mut (*c).segmap_pool).write(None);
-    (&raw mut (*c).refmvs_pool).write(None);
-    (&raw mut (*c).cdf_pool).write(None);
-    (&raw mut (*c).picture_pool).write(None);
-    (&raw mut (*c).seq_hdr_ref).write(None);
-    (&raw mut (*c).frame_hdr_ref).write(None);
-    (&raw mut (*c).content_light_ref).write(None);
-    (&raw mut (*c).mastering_display_ref).write(None);
-    (&raw mut (*c).itut_t35_ref).write(None);
-    (&raw mut (*c).in_0).write(Dav1dData::EMPTY);
-    (&raw mut (*c).out).write(Dav1dThreadPicture::EMPTY);
-    (&raw mut (*c).cache).write(Dav1dThreadPicture::EMPTY);
-    for i in 0..8 {
-        (&raw mut (*c).refs[i].p).write(Dav1dThreadPicture::EMPTY);
-        (&raw mut (*c).refs[i].segmap).write(None);
-        (&raw mut (*c).refs[i].refmvs).write(None);
-        (&raw mut (*c).cdf[i]).write(CdfThreadContext::EMPTY);
-    }
-}
-
-/// Drops all Rust-owned fields of a [`Dav1dContext`] before its raw allocation is freed.
-unsafe fn drop_context_owned_fields(c: *mut Dav1dContext) {
-    (&raw mut (*c).in_0).drop_in_place();
-    (&raw mut (*c).out).drop_in_place();
-    (&raw mut (*c).cache).drop_in_place();
-    for i in 0..8 {
-        (&raw mut (*c).refs[i].p).drop_in_place();
-        (&raw mut (*c).refs[i].segmap).drop_in_place();
-        (&raw mut (*c).refs[i].refmvs).drop_in_place();
-        (&raw mut (*c).cdf[i]).drop_in_place();
-    }
-    (&raw mut (*c).seq_hdr_ref).drop_in_place();
-    (&raw mut (*c).frame_hdr_ref).drop_in_place();
-    (&raw mut (*c).content_light_ref).drop_in_place();
-    (&raw mut (*c).mastering_display_ref).drop_in_place();
-    (&raw mut (*c).itut_t35_ref).drop_in_place();
-    (&raw mut (*c).seq_hdr_pool).drop_in_place();
-    (&raw mut (*c).frame_hdr_pool).drop_in_place();
-    (&raw mut (*c).segmap_pool).drop_in_place();
-    (&raw mut (*c).refmvs_pool).drop_in_place();
-    (&raw mut (*c).cdf_pool).drop_in_place();
-    (&raw mut (*c).picture_pool).drop_in_place();
-    (&raw mut (*c).tile).drop_in_place();
-    (&raw mut (*c).logger).drop_in_place();
-}
-
-/// Initializes all Rust-owned fields of a freshly zero-allocated [`Dav1dFrameContext`].
-unsafe fn init_frame_owned_fields(f: *mut Dav1dFrameContext) {
-    (&raw mut (*f).seq_hdr_ref).write(None);
-    (&raw mut (*f).frame_hdr_ref).write(None);
-    for i in 0..7 {
-        (&raw mut (*f).refp[i]).write(Dav1dThreadPicture::EMPTY);
-        (&raw mut (*f).ref_mvs_ref[i]).write(None);
-    }
-    (&raw mut (*f).cur).write(Dav1dPicture::EMPTY);
-    (&raw mut (*f).sr_cur).write(Dav1dThreadPicture::EMPTY);
-    (&raw mut (*f).mvs_ref).write(None);
-    (&raw mut (*f).cur_segmap_ref).write(None);
-    (&raw mut (*f).prev_segmap_ref).write(None);
-    (&raw mut (*f).in_cdf).write(CdfThreadContext::EMPTY);
-    (&raw mut (*f).out_cdf).write(CdfThreadContext::EMPTY);
-    (&raw mut (*f).rf).write(RefMvsFrame::new());
-    (&raw mut (*f).qm).write([[None; 3]; 19]);
-}
-
-/// Drops all Rust-owned fields of a [`Dav1dFrameContext`] before its raw allocation is freed.
-unsafe fn drop_frame_owned_fields(f: *mut Dav1dFrameContext) {
-    (&raw mut (*f).seq_hdr_ref).drop_in_place();
-    (&raw mut (*f).frame_hdr_ref).drop_in_place();
-    for i in 0..7 {
-        (&raw mut (*f).refp[i]).drop_in_place();
-        (&raw mut (*f).ref_mvs_ref[i]).drop_in_place();
-    }
-    (&raw mut (*f).cur).drop_in_place();
-    (&raw mut (*f).sr_cur).drop_in_place();
-    (&raw mut (*f).mvs_ref).drop_in_place();
-    (&raw mut (*f).cur_segmap_ref).drop_in_place();
-    (&raw mut (*f).prev_segmap_ref).drop_in_place();
-    (&raw mut (*f).in_cdf).drop_in_place();
-    (&raw mut (*f).out_cdf).drop_in_place();
-    (&raw mut (*f).rf).drop_in_place();
-}
-
-/// Fills a context of zeros. After an error, [`free_context`] can free the first part of it.
-unsafe fn init(
-    c: *mut Dav1dContext,
-    settings: Settings,
-    attributes: *const pthread_attr_t,
-) -> Result<(), i32> {
-    init_context_owned_fields(c, settings.logger);
-    (*c).apply_grain = settings.apply_grain.into();
-    (*c).operating_point = settings.operating_point.into();
-    (*c).all_layers = settings.all_layers.into();
-    (*c).frame_size_limit = settings.frame_size_limit;
-    (*c).strict_std_compliance = settings.strict.into();
-    (*c).output_invisible_frames = settings.output_invisible_frames.into();
-    (*c).inloop_filters = settings.inloop_filters.flags();
-    (*c).decode_frame_type = settings.frame_types as Dav1dDecodeFrameType;
-    (*c).cached_error_timestamp = NO_TIMESTAMP;
-    (*c).flush = &raw mut (*c).flush_mem;
-
-    (*c).seq_hdr_pool = Some(HeaderPool::new().ok_or(OUT_OF_MEMORY)?);
-    (*c).frame_hdr_pool = Some(HeaderPool::new().ok_or(OUT_OF_MEMORY)?);
-    for pool in [
-        &mut (*c).segmap_pool,
-        &mut (*c).refmvs_pool,
-        &mut (*c).picture_pool,
-    ] {
-        *pool = Some(MemPool::new().ok_or(OUT_OF_MEMORY)?);
-    }
-    (*c).cdf_pool = Some(CdfPool::new().ok_or(OUT_OF_MEMORY)?);
-
-    let threads = thread_count(c, settings.threads);
-    (*c).n_tc = threads;
-    (*c).fc = alloc_zeroed(1, 32)?;
-    init_frame_owned_fields((*c).fc);
-    (*c).tc = alloc_zeroed(threads as usize, 64)?;
-    if threads > 1 {
-        let shared = &raw mut (*c).task_thread;
-        init_lock(&raw mut (*shared).lock)?;
-        if let Err(error) = init_condition(&raw mut (*shared).cond) {
-            pthread_mutex_destroy(&raw mut (*shared).lock);
-            return Err(error);
-        }
-        if let Err(error) = init_condition(&raw mut (*shared).delayed_fg.cond) {
-            pthread_cond_destroy(&raw mut (*shared).cond);
-            pthread_mutex_destroy(&raw mut (*shared).lock);
-            return Err(error);
-        }
-        (*shared).scan_exhausted = true;
-        (*shared).needs_rescan.store(false, Ordering::SeqCst);
-        (*shared).inited = 1;
-    }
-    let f = (*c).fc;
-    if threads > 1 {
-        let sync = &raw mut (*f).task_thread;
-        init_lock(&raw mut (*sync).lock)?;
-        if let Err(error) = init_condition(&raw mut (*sync).cond) {
-            pthread_mutex_destroy(&raw mut (*sync).lock);
-            return Err(error);
-        }
-        if let Err(error) = init_lock(&raw mut (*sync).pending_tasks.lock) {
-            pthread_cond_destroy(&raw mut (*sync).cond);
-            pthread_mutex_destroy(&raw mut (*sync).lock);
-            return Err(error);
-        }
-    }
-    (*f).c = c;
-    (*f).task_thread.ttd = &raw mut (*c).task_thread;
-    (*f).lf.last_sharpness = -1;
-    for index in 0..threads as usize {
-        let t = (*c).tc.add(index);
-        (&raw mut (*t).rt).write(RefMvsTile::EMPTY);
-        (*t).f = (*c).fc;
-        (*t).task_thread.ttd = &raw mut (*c).task_thread;
-        (*t).c = c;
-        if threads > 1 {
-            start_thread(t, attributes)?;
-        }
-    }
-    Ok(())
-}
-
-unsafe fn start_thread(
-    t: *mut Dav1dTaskContext,
-    attributes: *const pthread_attr_t,
-) -> Result<(), i32> {
-    let td = &raw mut (*t).task_thread.td;
-    init_lock(&raw mut (*td).lock)?;
-    if let Err(error) = init_condition(&raw mut (*td).cond) {
-        pthread_mutex_destroy(&raw mut (*td).lock);
-        return Err(error);
-    }
-    let thread = &raw mut (*td).thread;
-    if pthread_create(thread, attributes, Some(dav1d_worker_task), t.cast()) != 0 {
-        pthread_cond_destroy(&raw mut (*td).cond);
-        pthread_mutex_destroy(&raw mut (*td).lock);
-        return Err(OUT_OF_MEMORY);
-    }
-    (*td).inited = 1;
-    Ok(())
-}
-
-unsafe fn has_grain(picture: *const Dav1dPicture) -> bool {
-    let data = &(*(*picture).frame_hdr).film_grain.data;
+/// Whether `picture` carries active film grain synthesis parameters.
+fn has_grain(picture: &Dav1dPicture) -> bool {
+    let data = &picture
+        .frame_hdr_ref
+        .as_ref()
+        .expect("output picture has frame header")
+        .as_frame_hdr()
+        .film_grain
+        .data;
     data.num_y_points != 0
         || data.num_uv_points != [0; 2]
         || data.clip_to_restricted_range != 0 && data.chroma_scaling_from_luma != 0
 }
 
-/// Whether only the highest spatial layer is a result.
-unsafe fn is_one_layer(c: *const Dav1dContext) -> bool {
-    (*c).all_layers == 0 && (*c).max_spatial_id != 0
+/// Whether only the highest spatial layer is emitted as an output picture.
+fn is_one_layer(all_layers: i32, max_spatial_id: i32) -> bool {
+    all_layers == 0 && max_spatial_id != 0
 }
 
-/// Moves the next picture to `out`.
-unsafe fn output_image(c: *mut Dav1dContext, out: *mut Dav1dPicture) -> i32 {
-    let next = match is_one_layer(c) {
-        true => &raw mut (*c).cache,
-        false => &raw mut (*c).out,
-    };
-    let mut result = 0;
-    if (*c).apply_grain != 0 && has_grain(&raw const (*next).p) {
-        result = apply_grain(c, out, &raw const (*next).p);
-    } else {
-        dav1d_picture_move_ref(&mut *out, &mut (*next).p);
-    }
-    dav1d_thread_picture_unref(&mut *next);
-    if is_one_layer(c) && !(*c).out.p.data[0].is_null() {
-        dav1d_thread_picture_move_ref(&mut (*c).cache, &mut (*c).out);
-    }
-    result
+/// Allocates `count` zero-initialized elements of `T` aligned to `align`.
+///
+/// # Safety
+/// Caller must ensure `align` is a valid alignment for [`alloc_aligned`] and
+/// must pair the returned allocation with [`free_aligned`].
+unsafe fn alloc_zeroed<T>(count: usize, align: usize) -> Result<NonNull<T>, i32> {
+    let bytes = count.checked_mul(size_of::<T>()).ok_or(OUT_OF_MEMORY)?;
+    // SAFETY: `align` is forwarded to `alloc_aligned`; null is checked immediately.
+    let memory = unsafe { alloc_aligned(bytes, align) }.cast::<T>();
+    let ptr = NonNull::new(memory).ok_or(OUT_OF_MEMORY)?;
+    // SAFETY: `ptr` is non-null, aligned, and exclusively owned for `count` `T`s.
+    unsafe { ptr.as_ptr().write_bytes(0, count) };
+    Ok(ptr)
 }
 
-/// Whether there is a picture or an error for the caller. `drain` is for the end of the data,
-/// after which no higher layer can come.
-unsafe fn output_picture_ready(c: *mut Dav1dContext, drain: bool) -> bool {
-    if (*c).cached_error != 0 {
-        return true;
-    }
-    let has_out = !(*c).out.p.data[0].is_null();
-    if !is_one_layer(c) {
-        return has_out;
-    }
-    if (*c).cache.p.data[0].is_null() {
-        if has_out {
-            dav1d_thread_picture_move_ref(&mut (*c).cache, &mut (*c).out);
+/// Initializes all Rust-owned fields of a freshly zero-allocated [`Dav1dContext`]
+/// before any fallible step runs, so [`free_context`] can always drop them safely.
+///
+/// # Safety
+/// `c` must point to freshly zero-allocated, 64-byte-aligned memory for one [`Dav1dContext`].
+unsafe fn init_context_owned_fields(c: *mut Dav1dContext, logger: Option<Logger>) {
+    // SAFETY: `c` is uniquely owned and zero-initialized; writing each Rust-owned
+    // field in place establishes valid values before any reads or drops occur.
+    unsafe {
+        (&raw mut (*c).logger).write(logger);
+        (&raw mut (*c).tile).write(None);
+        (&raw mut (*c).seq_hdr_pool).write(None);
+        (&raw mut (*c).frame_hdr_pool).write(None);
+        (&raw mut (*c).segmap_pool).write(None);
+        (&raw mut (*c).refmvs_pool).write(None);
+        (&raw mut (*c).cdf_pool).write(None);
+        (&raw mut (*c).picture_pool).write(None);
+        (&raw mut (*c).seq_hdr_ref).write(None);
+        (&raw mut (*c).frame_hdr_ref).write(None);
+        (&raw mut (*c).content_light_ref).write(None);
+        (&raw mut (*c).mastering_display_ref).write(None);
+        (&raw mut (*c).itut_t35_ref).write(None);
+        (&raw mut (*c).in_0).write(Dav1dData::EMPTY);
+        (&raw mut (*c).out).write(Dav1dThreadPicture::EMPTY);
+        (&raw mut (*c).cache).write(Dav1dThreadPicture::EMPTY);
+        (&raw mut (*c).flush).write(AtomicBool::new(false));
+        TaskThreadData::init_in_place(&raw mut (*c).task_thread);
+        (&raw mut (*c).workers).write(Vec::new());
+        for i in 0..8 {
+            (&raw mut (*c).refs[i].p).write(Dav1dThreadPicture::EMPTY);
+            (&raw mut (*c).refs[i].segmap).write(None);
+            (&raw mut (*c).refs[i].refmvs).write(None);
+            (&raw mut (*c).cdf[i]).write(CdfThreadContext::EMPTY);
         }
-        return false;
     }
-    if !has_out {
-        return drain;
-    }
-    if (*c).max_spatial_id == i32::from((*(*c).cache.p.frame_hdr).spatial_id)
-        || (*c).out.flags & PICTURE_FLAG_NEW_TEMPORAL_UNIT != 0
-    {
-        return true;
-    }
-    dav1d_thread_picture_unref(&mut (*c).cache);
-    dav1d_thread_picture_move_ref(&mut (*c).cache, &mut (*c).out);
-    false
 }
 
-/// Decodes the data of the context until there is a picture.
-unsafe fn gen_picture(c: *mut Dav1dContext) -> i32 {
-    let data = &raw mut (*c).in_0;
-    if output_picture_ready(c, false) {
-        return 0;
+/// Drops all Rust-owned fields of a [`Dav1dContext`] before its raw allocation is freed.
+///
+/// # Safety
+/// `c` must have been initialized by [`init_context_owned_fields`], all worker
+/// threads must already have been joined, and `c` must not be accessed after return.
+unsafe fn drop_context_owned_fields(c: *mut Dav1dContext) {
+    // SAFETY: `c` is exclusively owned after workers have joined; each field was
+    // initialized by `init_context_owned_fields` and is dropped exactly once.
+    unsafe {
+        (&raw mut (*c).in_0).drop_in_place();
+        (&raw mut (*c).out).drop_in_place();
+        (&raw mut (*c).cache).drop_in_place();
+        for i in 0..8 {
+            (&raw mut (*c).refs[i].p).drop_in_place();
+            (&raw mut (*c).refs[i].segmap).drop_in_place();
+            (&raw mut (*c).refs[i].refmvs).drop_in_place();
+            (&raw mut (*c).cdf[i]).drop_in_place();
+        }
+        (&raw mut (*c).seq_hdr_ref).drop_in_place();
+        (&raw mut (*c).frame_hdr_ref).drop_in_place();
+        (&raw mut (*c).content_light_ref).drop_in_place();
+        (&raw mut (*c).mastering_display_ref).drop_in_place();
+        (&raw mut (*c).itut_t35_ref).drop_in_place();
+        (&raw mut (*c).seq_hdr_pool).drop_in_place();
+        (&raw mut (*c).frame_hdr_pool).drop_in_place();
+        (&raw mut (*c).segmap_pool).drop_in_place();
+        (&raw mut (*c).refmvs_pool).drop_in_place();
+        (&raw mut (*c).cdf_pool).drop_in_place();
+        (&raw mut (*c).picture_pool).drop_in_place();
+        (&raw mut (*c).tile).drop_in_place();
+        (&raw mut (*c).workers).drop_in_place();
+        (&raw mut (*c).task_thread).drop_in_place();
+        (&raw mut (*c).flush).drop_in_place();
+        (&raw mut (*c).logger).drop_in_place();
     }
-    while (*data).sz > 0 {
-        let outcome = {
-            let in_bytes = core::slice::from_raw_parts((*data).data, (*data).sz);
-            let obu_ctx = ObuContext {
-                strict_std_compliance: (*c).strict_std_compliance != 0,
-                operating_point: (*c).operating_point,
-                frame_size_limit: (*c).frame_size_limit,
-                decode_frame_type: (*c).decode_frame_type,
-                logger: (&*(&raw const (*c).logger)).as_ref(),
-                operating_point_idc: &mut *(&raw mut (*c).operating_point_idc),
-                max_spatial_id: &mut *(&raw mut (*c).max_spatial_id),
-                seq_hdr_pool: (&*(&raw const (*c).seq_hdr_pool)).as_ref(),
-                seq_hdr_ref: &mut *(&raw mut (*c).seq_hdr_ref),
-                seq_hdr: &mut *(&raw mut (*c).seq_hdr),
-                frame_hdr_pool: (&*(&raw const (*c).frame_hdr_pool)).as_ref(),
-                frame_hdr_ref: &mut *(&raw mut (*c).frame_hdr_ref),
-                frame_hdr: &mut *(&raw mut (*c).frame_hdr),
-                content_light_ref: &mut *(&raw mut (*c).content_light_ref),
-                content_light: &mut *(&raw mut (*c).content_light),
-                mastering_display_ref: &mut *(&raw mut (*c).mastering_display_ref),
-                mastering_display: &mut *(&raw mut (*c).mastering_display),
-                itut_t35_ref: &mut *(&raw mut (*c).itut_t35_ref),
-                tile: &mut *(&raw mut (*c).tile),
-                n_tiles: &mut *(&raw mut (*c).n_tiles),
-                refs: &mut *(&raw mut (*c).refs),
-                cdf: &mut *(&raw mut (*c).cdf),
-                out: &mut *(&raw mut (*c).out),
-                frame_flags: &mut *(&raw mut (*c).frame_flags),
-                event_flags: &mut *(&raw mut (*c).event_flags),
-                cached_error_timestamp: &mut *(&raw mut (*c).cached_error_timestamp),
-            };
-            dav1d_parse_obus(obu_ctx, &*data, in_bytes)
-        };
-        let result = match outcome {
-            Ok(ObuOutcome::Consumed(consumed)) => consumed as isize,
-            Ok(ObuOutcome::SubmitFrame(consumed)) => {
-                let res = dav1d_submit_frame(c);
-                if res < 0 {
-                    res as isize
-                } else {
-                    debug_assert!((*c).tile.as_ref().is_none_or(Vec::is_empty));
-                    (*c).frame_hdr = ptr::null_mut();
-                    (*c).n_tiles = 0;
-                    consumed as isize
+}
+
+/// Initializes all Rust-owned fields of a freshly zero-allocated [`Dav1dFrameContext`].
+///
+/// # Safety
+/// `f` must point to freshly zero-allocated, 32-byte-aligned memory for one [`Dav1dFrameContext`].
+unsafe fn init_frame_owned_fields(f: *mut Dav1dFrameContext) {
+    // SAFETY: `f` is uniquely owned and zero-initialized; writing each Rust-owned
+    // field in place establishes valid values before any reads or drops occur.
+    unsafe {
+        (&raw mut (*f).seq_hdr_ref).write(None);
+        (&raw mut (*f).frame_hdr_ref).write(None);
+        for i in 0..7 {
+            (&raw mut (*f).refp[i]).write(Dav1dThreadPicture::EMPTY);
+            (&raw mut (*f).ref_mvs_ref[i]).write(None);
+        }
+        (&raw mut (*f).cur).write(Dav1dPicture::EMPTY);
+        (&raw mut (*f).sr_cur).write(Dav1dThreadPicture::EMPTY);
+        (&raw mut (*f).mvs_ref).write(None);
+        (&raw mut (*f).cur_segmap_ref).write(None);
+        (&raw mut (*f).prev_segmap_ref).write(None);
+        (&raw mut (*f).in_cdf).write(CdfThreadContext::EMPTY);
+        (&raw mut (*f).out_cdf).write(CdfThreadContext::EMPTY);
+        (&raw mut (*f).rf).write(RefMvsFrame::new());
+        (&raw mut (*f).qm).write([[None; 3]; 19]);
+        (&raw mut (*f).frame_thread).write(Dav1dFrameContextFrameThread::new());
+        (&raw mut (*f).task_thread).write(Dav1dFrameContextTaskThread::new());
+    }
+}
+
+/// Drops all Rust-owned fields of a [`Dav1dFrameContext`] before its raw allocation is freed.
+///
+/// # Safety
+/// `f` must have been initialized by [`init_frame_owned_fields`], all worker
+/// threads must already have been joined, and `f` must not be accessed after return.
+unsafe fn drop_frame_owned_fields(f: *mut Dav1dFrameContext) {
+    // SAFETY: `f` is exclusively owned after workers have joined; each field is dropped once.
+    unsafe {
+        (&raw mut (*f).seq_hdr_ref).drop_in_place();
+        (&raw mut (*f).frame_hdr_ref).drop_in_place();
+        for i in 0..7 {
+            (&raw mut (*f).refp[i]).drop_in_place();
+            (&raw mut (*f).ref_mvs_ref[i]).drop_in_place();
+        }
+        (&raw mut (*f).cur).drop_in_place();
+        (&raw mut (*f).sr_cur).drop_in_place();
+        (&raw mut (*f).mvs_ref).drop_in_place();
+        (&raw mut (*f).cur_segmap_ref).drop_in_place();
+        (&raw mut (*f).prev_segmap_ref).drop_in_place();
+        (&raw mut (*f).in_cdf).drop_in_place();
+        (&raw mut (*f).out_cdf).drop_in_place();
+        (&raw mut (*f).rf).drop_in_place();
+        (&raw mut (*f).frame_thread).drop_in_place();
+        (&raw mut (*f).task_thread).drop_in_place();
+    }
+}
+
+/// Projects narrow, non-scheduler fields of `c` into an [`ObuContext`] without
+/// forming `&Dav1dContext` or `&mut Dav1dContext` across `c.task_thread` or `c.flush`.
+///
+/// # Safety
+/// - `c` must point to a live, initialized [`Dav1dContext`].
+/// - The caller must hold exclusive access to all stream/OBU fields of `c`
+///   (everything except `c.task_thread`, `c.flush`, and `c.fc`) for `'a`.
+unsafe fn project_obu_context<'a>(c: *mut Dav1dContext) -> ObuContext<'a> {
+    // SAFETY: every projected field is disjoint from `c.task_thread`, `c.flush`,
+    // and `c.fc`, so concurrent worker accesses to scheduler state never alias.
+    unsafe {
+        ObuContext {
+            strict_std_compliance: *(&raw const (*c).strict_std_compliance) != 0,
+            operating_point: *(&raw const (*c).operating_point),
+            frame_size_limit: *(&raw const (*c).frame_size_limit),
+            decode_frame_type: *(&raw const (*c).decode_frame_type),
+            logger: (&*(&raw const (*c).logger)).as_ref(),
+            operating_point_idc: &mut *(&raw mut (*c).operating_point_idc),
+            max_spatial_id: &mut *(&raw mut (*c).max_spatial_id),
+            seq_hdr_pool: (&*(&raw const (*c).seq_hdr_pool)).as_ref(),
+            seq_hdr_ref: &mut *(&raw mut (*c).seq_hdr_ref),
+            seq_hdr: &mut *(&raw mut (*c).seq_hdr),
+            frame_hdr_pool: (&*(&raw const (*c).frame_hdr_pool)).as_ref(),
+            frame_hdr_ref: &mut *(&raw mut (*c).frame_hdr_ref),
+            frame_hdr: &mut *(&raw mut (*c).frame_hdr),
+            content_light_ref: &mut *(&raw mut (*c).content_light_ref),
+            content_light: &mut *(&raw mut (*c).content_light),
+            mastering_display_ref: &mut *(&raw mut (*c).mastering_display_ref),
+            mastering_display: &mut *(&raw mut (*c).mastering_display),
+            itut_t35_ref: &mut *(&raw mut (*c).itut_t35_ref),
+            tile: &mut *(&raw mut (*c).tile),
+            n_tiles: &mut *(&raw mut (*c).n_tiles),
+            refs: &mut *(&raw mut (*c).refs),
+            cdf: &mut *(&raw mut (*c).cdf),
+            out: &mut *(&raw mut (*c).out),
+            frame_flags: &mut *(&raw mut (*c).frame_flags),
+            event_flags: &mut *(&raw mut (*c).event_flags),
+            cached_error_timestamp: &mut *(&raw mut (*c).cached_error_timestamp),
+        }
+    }
+}
+
+/// Spawns one worker thread for `tc` via the provided spawner closure, updating
+/// `live_workers` atomically under `ttd.state` so rollback and shutdown stay exact.
+///
+/// # Safety
+/// `c` and `tc` must remain valid until the returned [`JoinHandle`] is joined.
+unsafe fn start_worker_with<F>(
+    c: *mut Dav1dContext,
+    tc: *mut Dav1dTaskContext,
+    spawn: F,
+) -> Result<JoinHandle<()>, i32>
+where
+    F: FnOnce(String, usize, Box<dyn FnOnce() + Send + 'static>) -> std::io::Result<JoinHandle<()>>,
+{
+    if fault_fails() {
+        return Err(OUT_OF_MEMORY);
+    }
+    let mut name = String::new();
+    name.try_reserve_exact("dav1d-worker".len())
+        .map_err(|_| OUT_OF_MEMORY)?;
+    name.push_str("dav1d-worker");
+
+    // SAFETY: `c.task_thread` is initialized before workers are spawned.
+    let ttd = unsafe { &*(&raw const (*c).task_thread) };
+    {
+        let mut state = ttd.state.lock().unwrap_or_else(|err| err.into_inner());
+        state.live_workers += 1;
+    }
+
+    let tc_ptr = SendPtr(tc);
+    let entry: Box<dyn FnOnce() + Send + 'static> = Box::new(move || {
+        // Move the whole `SendPtr` wrapper into the closure so strict provenance
+        // is preserved across the thread boundary.
+        let tc_ptr = tc_ptr;
+        // SAFETY: `tc_ptr.0` points to this worker's exclusively owned `Dav1dTaskContext`
+        // slot, and `join_threads` joins this handle before freeing `tc`/`fc`/`c`.
+        unsafe { dav1d_worker_task(tc_ptr.0) };
+    });
+
+    match spawn(name, WORKER_STACK_SIZE, entry) {
+        Ok(handle) => Ok(handle),
+        Err(_) => {
+            let mut state = ttd.state.lock().unwrap_or_else(|err| err.into_inner());
+            state.live_workers = state.live_workers.saturating_sub(1);
+            ttd.flushed_cond.notify_all();
+            Err(OUT_OF_MEMORY)
+        }
+    }
+}
+
+/// Initializes a freshly zero-allocated [`Dav1dContext`]. On error, [`free_context`]
+/// safely tears down any partially initialized pools, buffers, or worker threads.
+///
+/// # Safety
+/// `c` must point to freshly zero-allocated, 64-byte-aligned memory for one [`Dav1dContext`].
+unsafe fn init_context_with<F>(
+    c: *mut Dav1dContext,
+    settings: Settings,
+    mut spawn: F,
+) -> Result<(), i32>
+where
+    F: FnMut(String, usize, Box<dyn FnOnce() + Send + 'static>) -> std::io::Result<JoinHandle<()>>,
+{
+    // SAFETY: `c` is uniquely owned during initialization; every step before worker
+    // spawning has exclusive access, and any partial state is cleaned up by `free_context`.
+    unsafe {
+        init_context_owned_fields(c, settings.logger);
+        *(&raw mut (*c).apply_grain) = settings.apply_grain.into();
+        *(&raw mut (*c).operating_point) = settings.operating_point.into();
+        *(&raw mut (*c).all_layers) = settings.all_layers.into();
+        *(&raw mut (*c).frame_size_limit) = settings.frame_size_limit;
+        *(&raw mut (*c).strict_std_compliance) = settings.strict.into();
+        *(&raw mut (*c).output_invisible_frames) = settings.output_invisible_frames.into();
+        *(&raw mut (*c).inloop_filters) = settings.inloop_filters.flags();
+        *(&raw mut (*c).decode_frame_type) = settings.frame_types as Dav1dDecodeFrameType;
+        *(&raw mut (*c).cached_error_timestamp) = NO_TIMESTAMP;
+
+        *(&raw mut (*c).seq_hdr_pool) = Some(HeaderPool::new().ok_or(OUT_OF_MEMORY)?);
+        *(&raw mut (*c).frame_hdr_pool) = Some(HeaderPool::new().ok_or(OUT_OF_MEMORY)?);
+        for pool in [
+            &raw mut (*c).segmap_pool,
+            &raw mut (*c).refmvs_pool,
+            &raw mut (*c).picture_pool,
+        ] {
+            *pool = Some(MemPool::new().ok_or(OUT_OF_MEMORY)?);
+        }
+        *(&raw mut (*c).cdf_pool) = Some(CdfPool::new().ok_or(OUT_OF_MEMORY)?);
+
+        let threads = thread_count((&*(&raw const (*c).logger)).as_ref(), settings.threads);
+        *(&raw mut (*c).n_tc) = threads;
+
+        let f = alloc_zeroed::<Dav1dFrameContext>(1, 32)?.as_ptr();
+        *(&raw mut (*c).fc) = f;
+        init_frame_owned_fields(f);
+
+        let tc = alloc_zeroed::<Dav1dTaskContext>(threads as usize, 64)?.as_ptr();
+        *(&raw mut (*c).tc) = tc;
+
+        *(&raw mut (*f).c) = c;
+        *(&raw mut (*f).task_thread.ttd) = &raw const (*c).task_thread;
+        *(&raw mut (*f).lf.last_sharpness) = -1;
+
+        for index in 0..threads as usize {
+            let t = tc.add(index);
+            (&raw mut (*t).rt).write(RefMvsTile::EMPTY);
+            *(&raw mut (*t).f) = f;
+            *(&raw mut (*t).c) = c;
+        }
+
+        if threads > 1 {
+            if fault_fails() {
+                return Err(OUT_OF_MEMORY);
+            }
+            (&mut *(&raw mut (*c).workers))
+                .try_reserve_exact(threads as usize)
+                .map_err(|_| OUT_OF_MEMORY)?;
+
+            // Warm std `Mutex` and `Condvar` lazy OS allocations (macOS `OnceBox`)
+            // during `open` so `send`, `picture`, `flush`, and `drop` allocate zero bytes.
+            {
+                let ttd = &*(&raw const (*c).task_thread);
+                let _state = ttd.state.lock().unwrap_or_else(|err| err.into_inner());
+                ttd.cond.notify_all();
+                ttd.flushed_cond.notify_all();
+                ttd.delayed_fg_cond.notify_all();
+                let f_tt = &*(&raw const (*f).task_thread);
+                f_tt.cond.notify_all();
+                let _pending = f_tt
+                    .pending_tasks
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
+            }
+
+            for index in 0..threads as usize {
+                let handle = start_worker_with(c, tc.add(index), &mut spawn)?;
+                (&mut *(&raw mut (*c).workers)).push(handle);
+            }
+
+            // Wait until every spawned worker has completed `libstd` thread startup
+            // (including TLS / stack-overflow handler setup) and entered the idle loop
+            // before returning, so no deferred thread-boot allocations happen during
+            // subsequent `send`, `picture`, `flush`, or `drop`.
+            {
+                let ttd = &*(&raw const (*c).task_thread);
+                let mut state = ttd.state.lock().unwrap_or_else(|err| err.into_inner());
+                while !state.worker_panicked && state.flushed_workers < state.live_workers {
+                    state = ttd
+                        .flushed_cond
+                        .wait(state)
+                        .unwrap_or_else(|err| err.into_inner());
                 }
             }
-            Err(err) => err as isize,
-        };
-        if result < 0 {
-            dav1d_data_unref(&mut *data);
-        } else {
-            let size = result as usize;
-            debug_assert!(size <= (*data).sz);
-            (*data).sz -= size;
-            (*data).data = (*data).data.add(size);
-            if (*data).sz == 0 {
-                dav1d_data_unref(&mut *data);
+        }
+        Ok(())
+    }
+}
+
+/// Releases the 8 reference frame slots and their CDFs.
+///
+/// # Safety
+/// `c` must point to an initialized [`Dav1dContext`] with no active worker tasks
+/// reading `c.refs` or `c.cdf`.
+unsafe fn free_references(c: *mut Dav1dContext) {
+    // SAFETY: projects only `c.refs` and `c.cdf` without aliasing `c.task_thread`.
+    unsafe {
+        for index in 0..8usize {
+            let reference = &mut *(&raw mut (*c).refs[index]);
+            if !reference.p.p.frame_hdr.is_null() {
+                dav1d_thread_picture_unref(&mut reference.p);
+            }
+            reference.segmap = None;
+            reference.refmvs = None;
+            dav1d_cdf_thread_unref(&mut *(&raw mut (*c).cdf[index]));
+        }
+    }
+}
+
+/// Signals all spawned worker threads to exit and joins them, returning the
+/// first worker panic payload if any worker unwound unexpectedly.
+///
+/// # Safety
+/// `c` must point to an initialized [`Dav1dContext`].
+unsafe fn join_threads(c: *mut Dav1dContext) -> Option<Box<dyn Any + Send>> {
+    // SAFETY: `c.workers` is owned exclusively by the main thread; `c.task_thread`
+    // stays live until every `JoinHandle` has been joined.
+    unsafe {
+        let workers = mem::take(&mut *(&raw mut (*c).workers));
+        if workers.is_empty() {
+            return None;
+        }
+        {
+            let ttd = &*(&raw const (*c).task_thread);
+            let mut state = ttd.state.lock().unwrap_or_else(|err| err.into_inner());
+            state.die = true;
+            ttd.cond.notify_all();
+        }
+        let mut first_panic: Option<Box<dyn Any + Send>> = None;
+        for handle in workers {
+            if let Err(payload) = handle.join() {
+                if first_panic.is_none() {
+                    first_panic = Some(payload);
+                }
             }
         }
-        if output_picture_ready(c, false) {
-            break;
+        first_panic
+    }
+}
+
+/// Frees the C-allocated buffers of `f` and drops its Rust-owned fields.
+///
+/// # Safety
+/// `f` must point to an initialized [`Dav1dFrameContext`] after all workers have joined.
+unsafe fn free_frame(f: *mut Dav1dFrameContext) {
+    // SAFETY: all workers have exited and been joined; every pointer was allocated
+    // by `malloc`/`alloc_aligned` or is null, and each is freed exactly once.
+    unsafe {
+        free_aligned((*(&raw const (*f).ts)).cast());
+        free_aligned((*(&raw const (*f).ipred_edge[0])).cast::<c_void>());
+        free((*(&raw const (*f).a)).cast());
+        let n_tile_data = *(&raw const (*f).n_tile_data);
+        let tile_ptr = *(&raw const (*f).tile);
+        for index in 0..n_tile_data as usize {
+            dav1d_data_unref(&mut *(&raw mut (*tile_ptr.add(index)).data));
         }
-        if result < 0 {
-            return result as i32;
-        }
-    }
-    0
-}
-
-/// Whether [`send`] can take data.
-pub(crate) unsafe fn can_take_data(c: *const Dav1dContext) -> bool {
-    (*c).in_0.data.is_null()
-}
-
-/// Decodes the data, and keeps what is left after the next picture. Only after
-/// [`can_take_data`].
-pub(crate) unsafe fn send(c: *mut Dav1dContext, mut data: Dav1dData) -> i32 {
-    debug_assert!((*c).in_0.data.is_null() && data.sz > 0);
-    dav1d_data_ref(&mut (*c).in_0, &data);
-    let result = gen_picture(c);
-    dav1d_data_unref(&mut data);
-    result
-}
-
-/// [`AGAIN`] without a picture. `out` must be empty.
-pub(crate) unsafe fn get_picture(c: *mut Dav1dContext, out: *mut Dav1dPicture) -> i32 {
-    let result = gen_picture(c);
-    if result < 0 {
-        return result;
-    }
-    let error = mem::take(&mut (*c).cached_error);
-    if error != 0 {
-        return error;
-    }
-    if output_picture_ready(c, true) {
-        return output_image(c, out);
-    }
-    AGAIN
-}
-
-/// The picture must have film grain.
-unsafe fn apply_grain(
-    c: *mut Dav1dContext,
-    out: *mut Dav1dPicture,
-    picture: *const Dav1dPicture,
-) -> i32 {
-    let alloc = PictureAllocator {
-        pool: &*(&raw const (*c).picture_pool),
-        logger: &*(&raw const (*c).logger),
-    };
-    let result = dav1d_picture_alloc_copy(alloc, &mut *out, (*picture).p.w, &*picture);
-    if result < 0 {
-        return result;
-    }
-    if (*c).n_tc > 1 {
-        dav1d_task_delayed_fg(c, out, picture);
-        return 0;
-    }
-    let dsp = &raw const (*c).dsp;
-    match (*out).p.bpc {
-        8 => dav1d_apply_grain_8bpc(&raw const (*dsp)[0].b8.fg, out, picture),
-        bits @ (10 | 12) => {
-            let dsp = &raw const (*dsp)[(bits as usize >> 1) - 4];
-            dav1d_apply_grain_16bpc(&raw const (*dsp).b16.fg, out, picture);
-        }
-        _ => unreachable!(),
-    }
-    0
-}
-
-/// Forgets everything about the stream.
-pub(crate) unsafe fn flush(c: *mut Dav1dContext) {
-    dav1d_data_unref(&mut (*c).in_0);
-    for picture in [&mut (*c).out, &mut (*c).cache] {
-        if !picture.p.frame_hdr.is_null() {
-            dav1d_thread_picture_unref(picture);
-        }
-    }
-    (*c).cached_error = 0;
-    free_references(c);
-    (*c).frame_hdr = ptr::null_mut();
-    (*c).seq_hdr = ptr::null_mut();
-    (*c).mastering_display = ptr::null_mut();
-    (*c).content_light = ptr::null_mut();
-    (*c).seq_hdr_ref = None;
-    (*c).mastering_display_ref = None;
-    (*c).content_light_ref = None;
-    (*c).itut_t35_ref = None;
-    (*c).cached_error_timestamp = NO_TIMESTAMP;
-    if (*c).n_tc == 1 {
-        return;
-    }
-    atomic_store_seqcst((*c).flush, 1);
-    stop_tasks(c);
-    atomic_store_seqcst((*c).flush, 0);
-}
-
-/// Waits until no thread has a task, and removes all tasks. `flush` must be set.
-unsafe fn stop_tasks(c: *mut Dav1dContext) {
-    let shared = &raw mut (*c).task_thread;
-    pthread_mutex_lock(&raw mut (*shared).lock);
-    for index in 0..(*c).n_tc as usize {
-        let t = (*c).tc.add(index);
-        while (*t).task_thread.flushed == 0 {
-            pthread_cond_wait(&raw mut (*t).task_thread.td.cond, &raw mut (*shared).lock);
-        }
-    }
-    let tasks = &raw mut (*(*c).fc).task_thread;
-    (*tasks).task_head = ptr::null_mut();
-    (*tasks).task_tail = ptr::null_mut();
-    (*tasks).task_cur_prev = ptr::null_mut();
-    (*tasks).pending_tasks.head = ptr::null_mut();
-    (*tasks).pending_tasks.tail = ptr::null_mut();
-    (*tasks).pending_tasks.merge = 0;
-    (*shared).scan_exhausted = true;
-    (*shared).needs_rescan.store(false, Ordering::SeqCst);
-    atomic_store_seqcst(&raw mut (*shared).cond_signaled, 0);
-    pthread_mutex_unlock(&raw mut (*shared).lock);
-}
-
-/// Releases the reference frames.
-unsafe fn free_references(c: *mut Dav1dContext) {
-    for index in 0..8 {
-        let reference = &mut (*c).refs[index];
-        if !reference.p.p.frame_hdr.is_null() {
-            dav1d_thread_picture_unref(&mut reference.p);
-        }
-        reference.segmap = None;
-        reference.refmvs = None;
-        dav1d_cdf_thread_unref(&mut (*c).cdf[index]);
+        free(tile_ptr.cast());
+        free((*(&raw const (*f).lf.mask)).cast());
+        free((*(&raw const (*f).lf.level)).cast());
+        free((*(&raw const (*f).lf.lr_mask)).cast());
+        free((*(&raw const (*f).lf.tx_lpf_right_edge[0])).cast());
+        free((*(&raw const (*f).lf.start_of_tile_row)).cast());
+        free_aligned((*(&raw const (*f).lf.cdef_line_buf)).cast());
+        free_aligned((*(&raw const (*f).lf.lr_line_buf)).cast());
+        drop_frame_owned_fields(f);
     }
 }
 
-/// Frees an open context. Its pictures stay valid.
+/// Tears down a partially or fully initialized [`Dav1dContext`] and frees its
+/// allocation. Returns the first worker panic payload if any worker panicked.
+///
+/// # Safety
+/// `c` must have been allocated by [`alloc_zeroed`] and initialized by
+/// [`init_context_owned_fields`], and must not be used after this call.
 #[cold]
-pub(crate) unsafe fn close(c: *mut Dav1dContext) {
-    flush(c);
-    free_context(c);
-}
-
-/// Frees what is there of a context.
-#[cold]
-unsafe fn free_context(c: *mut Dav1dContext) {
-    if !(*c).tc.is_null() {
-        if (*c).task_thread.inited != 0 {
-            join_threads(c);
+unsafe fn free_context(c: *mut Dav1dContext) -> Option<Box<dyn Any + Send>> {
+    // SAFETY: joins all workers before freeing `tc`, `fc`, pools, and `c`.
+    unsafe {
+        let worker_panic = join_threads(c);
+        let tc = *(&raw const (*c).tc);
+        if !tc.is_null() {
+            free_aligned(tc.cast());
         }
-        free_aligned((*c).tc.cast());
-    }
-    if !(*c).fc.is_null() {
-        free_frame(c, (*c).fc);
-        free_aligned((*c).fc.cast());
-    }
-    (*c).tile = None;
-    free_references(c);
-    (*c).seq_hdr_ref = None;
-    (*c).frame_hdr_ref = None;
-    (*c).mastering_display_ref = None;
-    (*c).content_light_ref = None;
-    (*c).itut_t35_ref = None;
-    if let Some(pool) = (*c).seq_hdr_pool.take() {
-        pool.end();
-    }
-    if let Some(pool) = (*c).frame_hdr_pool.take() {
-        pool.end();
-    }
-    for pool in [
-        &mut (*c).segmap_pool,
-        &mut (*c).refmvs_pool,
-        &mut (*c).picture_pool,
-    ] {
-        if let Some(pool) = pool.take() {
+        let fc = *(&raw const (*c).fc);
+        if !fc.is_null() {
+            free_frame(fc);
+            free_aligned(fc.cast());
+        }
+        *(&raw mut (*c).tile) = None;
+        free_references(c);
+        *(&raw mut (*c).seq_hdr_ref) = None;
+        *(&raw mut (*c).frame_hdr_ref) = None;
+        *(&raw mut (*c).mastering_display_ref) = None;
+        *(&raw mut (*c).content_light_ref) = None;
+        *(&raw mut (*c).itut_t35_ref) = None;
+        if let Some(pool) = (&mut *(&raw mut (*c).seq_hdr_pool)).take() {
             pool.end();
         }
+        if let Some(pool) = (&mut *(&raw mut (*c).frame_hdr_pool)).take() {
+            pool.end();
+        }
+        for pool in [
+            &raw mut (*c).segmap_pool,
+            &raw mut (*c).refmvs_pool,
+            &raw mut (*c).picture_pool,
+        ] {
+            if let Some(pool) = (*pool).take() {
+                pool.end();
+            }
+        }
+        if let Some(pool) = (&mut *(&raw mut (*c).cdf_pool)).take() {
+            pool.end();
+        }
+        drop_context_owned_fields(c);
+        free_aligned(c.cast());
+        worker_panic
     }
-    if let Some(pool) = (*c).cdf_pool.take() {
-        pool.end();
-    }
-    drop_context_owned_fields(c);
-    free_aligned(c.cast());
 }
 
-/// Stops the threads and destroys their locks.
-unsafe fn join_threads(c: *mut Dav1dContext) {
-    let shared = &raw mut (*c).task_thread;
-    let threads = (0..(*c).n_tc as usize)
-        .map(|index| &raw mut (*(*c).tc.add(index)).task_thread)
-        .take_while(|thread| (**thread).td.inited != 0);
-    pthread_mutex_lock(&raw mut (*shared).lock);
-    for thread in threads.clone() {
-        (*thread).die = 1;
+/// Safe owned handle to a decoded [`Dav1dPicture`].
+pub(crate) struct OwnedPicture(Dav1dPicture);
+
+// SAFETY: nobody writes to a finished picture after it is returned from the decoder,
+// and all backing buffers use atomic reference counting.
+unsafe impl Send for OwnedPicture {}
+// SAFETY: as above.
+unsafe impl Sync for OwnedPicture {}
+
+impl OwnedPicture {
+    #[inline]
+    pub(crate) fn inner(&self) -> &Dav1dPicture {
+        &self.0
     }
-    pthread_cond_broadcast(&raw mut (*shared).cond);
-    pthread_mutex_unlock(&raw mut (*shared).lock);
-    for thread in threads {
-        let td = &raw mut (*thread).td;
-        pthread_join((*td).thread, ptr::null_mut());
-        pthread_cond_destroy(&raw mut (*td).cond);
-        pthread_mutex_destroy(&raw mut (*td).lock);
+
+    /// Borrows `bytes` of row `row` starting from `plane_data` at `stride` bytes per row.
+    ///
+    /// Caller must ensure `plane_data` belongs to `self`, `row < plane_height`, and
+    /// `bytes` fits within the row's decoded sample span.
+    #[inline]
+    pub(crate) fn row_bytes(
+        &self,
+        plane_data: NonNull<u8>,
+        stride: usize,
+        row: usize,
+        bytes: usize,
+    ) -> &[u8] {
+        // SAFETY: `plane_data` points into `self.0.ref_0`, all worker writes have
+        // synchronized before `OwnedPicture` was created, and `row * stride + bytes`
+        // lies within the allocated plane.
+        unsafe { slice::from_raw_parts(plane_data.as_ptr().add(row * stride), bytes) }
     }
-    pthread_cond_destroy(&raw mut (*shared).delayed_fg.cond);
-    pthread_cond_destroy(&raw mut (*shared).cond);
-    pthread_mutex_destroy(&raw mut (*shared).lock);
 }
 
-/// Frees the buffers of a frame.
-unsafe fn free_frame(c: *const Dav1dContext, f: *mut Dav1dFrameContext) {
-    // `init` sets this after the locks.
-    if (*c).n_tc > 1 && !(*f).task_thread.ttd.is_null() {
-        let sync = &raw mut (*f).task_thread;
-        pthread_mutex_destroy(&raw mut (*sync).pending_tasks.lock);
-        pthread_cond_destroy(&raw mut (*sync).cond);
-        pthread_mutex_destroy(&raw mut (*sync).lock);
+impl Drop for OwnedPicture {
+    fn drop(&mut self) {
+        dav1d_picture_unref(&mut self.0);
     }
-    free((*f).frame_thread.frame_progress.cast());
-    free((*f).task_thread.tasks.cast());
-    free((*f).task_thread.tile_tasks.cast());
-    free_aligned((*f).ts.cast());
-    free_aligned((*f).ipred_edge[0].cast::<c_void>());
-    free((*f).a.cast());
-    for index in 0..(*f).n_tile_data as usize {
-        dav1d_data_unref(&mut (*(*f).tile.add(index)).data);
+}
+
+/// Safe owned handle to a live [`Dav1dContext`] and its worker pool.
+///
+/// The context is stored behind a pinned raw pointer (`NonNull<Dav1dContext>`)
+/// rather than `Box<Dav1dContext>` so that field-level projections on the main
+/// thread never create whole-struct `&mut Dav1dContext` borrows that would alias
+/// concurrent worker accesses to `task_thread` and `flush` under Miri.
+pub(crate) struct OwnedContext {
+    ptr: NonNull<Dav1dContext>,
+}
+
+// SAFETY: `OwnedContext` is not tied to any OS thread, its worker threads
+// synchronize through `task_thread`, and its `Logger` is `Send + Sync`.
+unsafe impl Send for OwnedContext {}
+
+impl OwnedContext {
+    /// Opens a new decoder context with validated `settings`.
+    #[cold]
+    pub(crate) fn open(settings: Settings) -> Result<Self, i32> {
+        Self::open_with_spawner(settings, |name, stack_size, entry| {
+            std::thread::Builder::new()
+                .name(name)
+                .stack_size(stack_size)
+                .spawn(entry)
+        })
     }
-    free((*f).tile.cast());
-    free((*f).lf.mask.cast());
-    free((*f).lf.level.cast());
-    free((*f).lf.lr_mask.cast());
-    free((*f).lf.tx_lpf_right_edge[0].cast());
-    free((*f).lf.start_of_tile_row.cast());
-    free_aligned((*f).lf.cdef_line_buf.cast());
-    free_aligned((*f).lf.lr_line_buf.cast());
-    drop_frame_owned_fields(f);
+
+    #[cold]
+    fn open_with_spawner<F>(settings: Settings, spawn: F) -> Result<Self, i32>
+    where
+        F: FnMut(
+            String,
+            usize,
+            Box<dyn FnOnce() + Send + 'static>,
+        ) -> std::io::Result<JoinHandle<()>>,
+    {
+        static CPU_INIT: Once = Once::new();
+        CPU_INIT.call_once(init_cpu);
+        if !dav1d_init_ii_wedge_masks() {
+            return Err(OUT_OF_MEMORY);
+        }
+
+        // SAFETY: `alloc_zeroed` allocates a 64-byte-aligned `Dav1dContext` which
+        // is either returned inside `Self` or torn down completely via `free_context`.
+        let ptr = unsafe { alloc_zeroed::<Dav1dContext>(1, 64)? };
+        // SAFETY: `ptr` is freshly zero-allocated and uniquely owned.
+        match unsafe { init_context_with(ptr.as_ptr(), settings, spawn) } {
+            Ok(()) => Ok(Self { ptr }),
+            Err(error) => {
+                // SAFETY: `init_context_with` initialized owned fields first, so
+                // `free_context` safely joins any spawned workers and frees everything.
+                let _ = unsafe { free_context(ptr.as_ptr()) };
+                Err(error)
+            }
+        }
+    }
+
+    /// Whether [`Self::send`] can accept another input packet.
+    pub(crate) fn can_take_data(&self) -> bool {
+        let c = self.ptr.as_ptr();
+        // SAFETY: projects only `c.in_0.data` (main-thread-owned, disjoint from `task_thread`).
+        unsafe { (*(&raw const (*c).in_0.data)).is_null() }
+    }
+
+    /// Submits `data` to the decoder and advances decoding up to the next output picture.
+    pub(crate) fn send(&mut self, mut data: Dav1dData) -> i32 {
+        let c = self.ptr.as_ptr();
+        debug_assert!(self.can_take_data() && data.sz > 0);
+        // SAFETY: `c.in_0` is exclusively owned by the main thread.
+        unsafe { dav1d_data_ref(&mut *(&raw mut (*c).in_0), &data) };
+        let result = self.gen_picture();
+        dav1d_data_unref(&mut data);
+        result
+    }
+
+    /// Returns the next decoded picture, `Err(AGAIN)` if more input is needed, or
+    /// a negative errno on error.
+    pub(crate) fn get_picture(&mut self) -> Result<OwnedPicture, i32> {
+        let result = self.gen_picture();
+        if result < 0 {
+            return Err(result);
+        }
+        let c = self.ptr.as_ptr();
+        // SAFETY: `c.cached_error` is exclusively owned by the main thread.
+        let error = unsafe { mem::take(&mut *(&raw mut (*c).cached_error)) };
+        if error != 0 {
+            return Err(error);
+        }
+        if self.output_picture_ready(true) {
+            let mut picture = Dav1dPicture::EMPTY;
+            let res = self.output_image(&mut picture);
+            if res < 0 {
+                dav1d_picture_unref(&mut picture);
+                return Err(res);
+            }
+            return Ok(OwnedPicture(picture));
+        }
+        Err(AGAIN)
+    }
+
+    /// Forgets all buffered stream state, reference frames, and pending worker tasks.
+    pub(crate) fn flush(&mut self) {
+        let c = self.ptr.as_ptr();
+        // SAFETY: `c` is open; projects only main-thread-owned stream/ref fields before
+        // signaling `c.flush` and stopping workers via `dav1d_task_stop`.
+        unsafe {
+            dav1d_data_unref(&mut *(&raw mut (*c).in_0));
+            for picture in [&raw mut (*c).out, &raw mut (*c).cache] {
+                if !(*(&raw const (*picture).p.frame_hdr)).is_null() {
+                    dav1d_thread_picture_unref(&mut *picture);
+                }
+            }
+            *(&raw mut (*c).cached_error) = 0;
+            free_references(c);
+            *(&raw mut (*c).frame_hdr) = ptr::null_mut();
+            *(&raw mut (*c).seq_hdr) = ptr::null_mut();
+            *(&raw mut (*c).mastering_display) = ptr::null_mut();
+            *(&raw mut (*c).content_light) = ptr::null_mut();
+            *(&raw mut (*c).seq_hdr_ref) = None;
+            *(&raw mut (*c).mastering_display_ref) = None;
+            *(&raw mut (*c).content_light_ref) = None;
+            *(&raw mut (*c).itut_t35_ref) = None;
+            *(&raw mut (*c).cached_error_timestamp) = NO_TIMESTAMP;
+            if *(&raw const (*c).n_tc) == 1 {
+                return;
+            }
+            (*(&raw const (*c).flush)).store(true, Ordering::SeqCst);
+            dav1d_task_stop(c);
+            (*(&raw const (*c).flush)).store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// Takes and clears accumulated stream event flags.
+    pub(crate) fn take_events(&mut self) -> Dav1dEventFlags {
+        let c = self.ptr.as_ptr();
+        // SAFETY: `c.event_flags` is exclusively owned by the main thread.
+        unsafe { mem::take(&mut *(&raw mut (*c).event_flags)) }
+    }
+
+    /// Takes and clears the cached error timestamp (`NO_TIMESTAMP` if none).
+    pub(crate) fn take_error_timestamp(&mut self) -> i64 {
+        let c = self.ptr.as_ptr();
+        // SAFETY: `c.cached_error_timestamp` is exclusively owned by the main thread.
+        unsafe { mem::replace(&mut *(&raw mut (*c).cached_error_timestamp), NO_TIMESTAMP) }
+    }
+
+    /// Whether only the highest spatial layer is emitted.
+    fn is_one_layer(&self) -> bool {
+        let c = self.ptr.as_ptr();
+        // SAFETY: `all_layers` and `max_spatial_id` are main-thread-owned fields.
+        unsafe {
+            is_one_layer(
+                *(&raw const (*c).all_layers),
+                *(&raw const (*c).max_spatial_id),
+            )
+        }
+    }
+
+    /// Whether there is a ready picture or cached error for the caller.
+    fn output_picture_ready(&mut self, drain: bool) -> bool {
+        let c = self.ptr.as_ptr();
+        // SAFETY: `cached_error`, `out`, `cache`, and `max_spatial_id` are main-thread-owned.
+        unsafe {
+            if *(&raw const (*c).cached_error) != 0 {
+                return true;
+            }
+            let has_out = !(*(&raw const (*c).out.p.data[0])).is_null();
+            if !self.is_one_layer() {
+                return has_out;
+            }
+            if (*(&raw const (*c).cache.p.data[0])).is_null() {
+                if has_out {
+                    dav1d_thread_picture_move_ref(
+                        &mut *(&raw mut (*c).cache),
+                        &mut *(&raw mut (*c).out),
+                    );
+                }
+                return false;
+            }
+            if !has_out {
+                return drain;
+            }
+            let cache_spatial_id = (&*(&raw const (*c).cache.p.frame_hdr_ref))
+                .as_ref()
+                .expect("cached picture has frame header")
+                .as_frame_hdr()
+                .spatial_id;
+            if *(&raw const (*c).max_spatial_id) == i32::from(cache_spatial_id)
+                || *(&raw const (*c).out.flags) & PICTURE_FLAG_NEW_TEMPORAL_UNIT != 0
+            {
+                return true;
+            }
+            dav1d_thread_picture_unref(&mut *(&raw mut (*c).cache));
+            dav1d_thread_picture_move_ref(&mut *(&raw mut (*c).cache), &mut *(&raw mut (*c).out));
+            false
+        }
+    }
+
+    /// Moves the next output picture into `out`, applying film grain if enabled.
+    fn output_image(&mut self, out: &mut Dav1dPicture) -> i32 {
+        let c = self.ptr.as_ptr();
+        let one_layer = self.is_one_layer();
+        // SAFETY: `out`, `cache`, and `apply_grain` are main-thread-owned; `apply_grain`
+        // runs either single-threaded or synchronized via `dav1d_task_delayed_fg`.
+        unsafe {
+            let next = if one_layer {
+                &raw mut (*c).cache
+            } else {
+                &raw mut (*c).out
+            };
+            let mut result = 0;
+            if *(&raw const (*c).apply_grain) != 0 && has_grain(&*(&raw const (*next).p)) {
+                result = self.apply_grain(out, &*(&raw const (*next).p));
+            } else {
+                dav1d_picture_move_ref(out, &mut *(&raw mut (*next).p));
+            }
+            dav1d_thread_picture_unref(&mut *next);
+            if one_layer && !(*(&raw const (*c).out.p.data[0])).is_null() {
+                dav1d_thread_picture_move_ref(
+                    &mut *(&raw mut (*c).cache),
+                    &mut *(&raw mut (*c).out),
+                );
+            }
+            result
+        }
+    }
+
+    /// Allocates `out` and applies film grain from `picture` (multi-threaded when `n_tc > 1`).
+    fn apply_grain(&mut self, out: &mut Dav1dPicture, picture: &Dav1dPicture) -> i32 {
+        let c = self.ptr.as_ptr();
+        // SAFETY: projects only `picture_pool` and `logger` (disjoint from `task_thread`).
+        let result = unsafe {
+            let alloc = PictureAllocator {
+                pool: &*(&raw const (*c).picture_pool),
+                logger: &*(&raw const (*c).logger),
+            };
+            dav1d_picture_alloc_copy(alloc, out, picture.p.w, picture)
+        };
+        if result < 0 {
+            return result;
+        }
+        // SAFETY: `n_tc` is immutable after `open`; `dsp` was initialized during frame decode.
+        unsafe {
+            if *(&raw const (*c).n_tc) > 1 {
+                dav1d_task_delayed_fg(c, out, picture);
+                return 0;
+            }
+            let dsp = &raw const (*c).dsp;
+            match out.p.bpc {
+                8 => dav1d_apply_grain_8bpc(&raw const (*dsp)[0].b8.fg, out, picture),
+                bits @ (10 | 12) => {
+                    let dsp = &raw const (*dsp)[(bits as usize >> 1) - 4];
+                    dav1d_apply_grain_16bpc(&raw const (*dsp).b16.fg, out, picture);
+                }
+                _ => unreachable!("unexpected bit depth {}", out.p.bpc),
+            }
+        }
+        0
+    }
+
+    /// Parses OBUs from `c.in_0` and submits frames until an output picture is ready
+    /// or `c.in_0` is exhausted.
+    fn gen_picture(&mut self) -> i32 {
+        let c = self.ptr.as_ptr();
+        if self.output_picture_ready(false) {
+            return 0;
+        }
+        // SAFETY: `c.in_0` and OBU parser fields are exclusively owned by the main thread;
+        // `project_obu_context` never borrows `c.task_thread` or `c.flush`.
+        unsafe {
+            let data = &raw mut (*c).in_0;
+            while *(&raw const (*data).sz) > 0 {
+                let outcome = {
+                    let in_bytes =
+                        slice::from_raw_parts(*(&raw const (*data).data), *(&raw const (*data).sz));
+                    // SAFETY: projects only non-scheduler stream fields of `c` for the
+                    // duration of `dav1d_parse_obus` while workers remain idle on `task_thread`.
+                    let obu_ctx = project_obu_context(c);
+                    dav1d_parse_obus(obu_ctx, &*data, in_bytes)
+                };
+                let result = match outcome {
+                    Ok(ObuOutcome::Consumed(consumed)) => consumed as isize,
+                    Ok(ObuOutcome::SubmitFrame(consumed)) => {
+                        let res = dav1d_submit_frame(c);
+                        if res < 0 {
+                            res as isize
+                        } else {
+                            debug_assert!((&*(&raw const (*c).tile))
+                                .as_ref()
+                                .is_none_or(Vec::is_empty));
+                            *(&raw mut (*c).frame_hdr) = ptr::null_mut();
+                            *(&raw mut (*c).n_tiles) = 0;
+                            consumed as isize
+                        }
+                    }
+                    Err(err) => err as isize,
+                };
+                if result < 0 {
+                    dav1d_data_unref(&mut *data);
+                } else {
+                    let size = result as usize;
+                    debug_assert!(size <= *(&raw const (*data).sz));
+                    *(&raw mut (*data).sz) -= size;
+                    *(&raw mut (*data).data) = (*(&raw const (*data).data)).add(size);
+                    if *(&raw const (*data).sz) == 0 {
+                        dav1d_data_unref(&mut *data);
+                    }
+                }
+                if self.output_picture_ready(false) {
+                    break;
+                }
+                if result < 0 {
+                    return result as i32;
+                }
+            }
+        }
+        0
+    }
+}
+
+impl Drop for OwnedContext {
+    fn drop(&mut self) {
+        self.flush();
+        // SAFETY: `self.ptr` is live and uniquely owned in `Drop`, and never used again.
+        let worker_panic = unsafe { free_context(self.ptr.as_ptr()) };
+        if let Some(payload) = worker_panic {
+            if !std::thread::panicking() {
+                std::panic::resume_unwind(payload);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn new_test_context() -> Box<Dav1dContext> {
+    let mut storage = Box::new(mem::MaybeUninit::<Dav1dContext>::zeroed());
+    // SAFETY: `storage` is zero-allocated and uniquely owned; `init_context_owned_fields`
+    // initializes every non-zeroable Rust-owned field before `assume_init`.
+    unsafe {
+        init_context_owned_fields(storage.as_mut_ptr(), None);
+        storage.assume_init()
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn new_test_frame_context() -> Box<Dav1dFrameContext> {
+    let mut storage = Box::new(mem::MaybeUninit::<Dav1dFrameContext>::zeroed());
+    // SAFETY: `storage` is zero-allocated and uniquely owned; `init_frame_owned_fields`
+    // initializes every non-zeroable Rust-owned field before `assume_init`.
+    unsafe {
+        init_frame_owned_fields(storage.as_mut_ptr());
+        storage.assume_init()
+    }
 }
 
 #[cfg(test)]
@@ -688,6 +983,26 @@ mod tests {
         ThreadPictureFrame, ThreadPictureStream,
     };
     use crate::common::r#ref::Dav1dRef;
+    use crate::decoder::{Decoder, Error};
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Arc;
+
+    /// 188-byte AV1 OBU sequence+frame extracted from `tests/fixtures/orientation/avif-1.avif`.
+    const AV1_OBU_FIXTURE: &[u8] = &[
+        0x12, 0x00, 0x0a, 0x09, 0x18, 0x10, 0xef, 0xec, 0x10, 0x10, 0xd0, 0x68, 0x40, 0x32, 0xac,
+        0x01, 0x10, 0x00, 0x00, 0xf1, 0xfd, 0x9f, 0xe9, 0x16, 0x69, 0x42, 0xb8, 0x29, 0xde, 0x44,
+        0xdd, 0x91, 0x10, 0x63, 0xd4, 0x9f, 0x87, 0xff, 0xaf, 0xad, 0xbb, 0x1e, 0x4d, 0x14, 0xd0,
+        0x2a, 0x79, 0x83, 0x3f, 0x3d, 0xaf, 0xa6, 0x15, 0xa5, 0x38, 0x95, 0xb8, 0x36, 0xc9, 0x55,
+        0x26, 0x9f, 0xda, 0x6e, 0xeb, 0xba, 0xe8, 0xbe, 0xbf, 0xef, 0x26, 0xc6, 0x92, 0xe6, 0xaa,
+        0x42, 0x67, 0x4a, 0xe3, 0xa4, 0xcd, 0x13, 0xf2, 0xf9, 0x39, 0x58, 0x15, 0xb7, 0xde, 0xe9,
+        0x44, 0x25, 0xda, 0x12, 0x42, 0x52, 0x27, 0xda, 0xb2, 0x3e, 0x3d, 0x9b, 0x0a, 0xbd, 0xfd,
+        0x65, 0xca, 0xad, 0x90, 0xf9, 0x1e, 0xc0, 0x6b, 0x30, 0x7f, 0xb5, 0x38, 0xfd, 0x0c, 0x92,
+        0x7f, 0x8a, 0x58, 0xa6, 0xef, 0xf0, 0x3a, 0x45, 0xa5, 0x22, 0x0b, 0xcf, 0x22, 0x97, 0xaa,
+        0xfa, 0x13, 0x7e, 0x2b, 0x3a, 0x71, 0xc6, 0x58, 0xcc, 0xd1, 0x7e, 0x47, 0x92, 0x14, 0x11,
+        0x4f, 0x96, 0x00, 0xa2, 0xdd, 0xbf, 0xf1, 0xee, 0x4d, 0x97, 0xf1, 0xa8, 0x6e, 0x70, 0xfd,
+        0x0f, 0x05, 0x5e, 0xd6, 0x64, 0x54, 0x1a, 0x92, 0x30, 0xc9, 0xa8, 0x04, 0x5b, 0xfb, 0x0c,
+        0x94, 0x1d, 0x58, 0x82, 0xec, 0xa8, 0xaa, 0x40,
+    ];
 
     /// Regression test for Miri Stacked/Tree Borrows: picture allocation and metadata
     /// helpers must never form `&Dav1dContext`/`&mut Dav1dContext` or `&mut Dav1dFrameContext`
@@ -695,52 +1010,51 @@ mod tests {
     #[test]
     fn picture_alloc_does_not_alias_concurrent_scheduler_writes() {
         // SAFETY: allocates and cleans up a minimal `Dav1dContext` + `Dav1dFrameContext`
-        // with initialized owned fields and a `task_thread.lock` shared with one worker.
+        // with initialized owned fields and `task_thread.state` shared with one worker.
         unsafe {
-            let c = alloc_zeroed::<Dav1dContext>(1, 64).unwrap();
+            let c = alloc_zeroed::<Dav1dContext>(1, 64).unwrap().as_ptr();
             init_context_owned_fields(c, None);
-            (*c).picture_pool = Some(MemPool::new().unwrap());
-            (*c).seq_hdr_pool = Some(HeaderPool::new().unwrap());
-            (*c).frame_hdr_pool = Some(HeaderPool::new().unwrap());
-            assert_eq!(
-                pthread_mutex_init(&raw mut (*c).task_thread.lock, ptr::null()),
-                0
-            );
+            *(&raw mut (*c).picture_pool) = Some(MemPool::new().unwrap());
+            *(&raw mut (*c).seq_hdr_pool) = Some(HeaderPool::new().unwrap());
+            *(&raw mut (*c).frame_hdr_pool) = Some(HeaderPool::new().unwrap());
 
-            let f = alloc_zeroed::<Dav1dFrameContext>(1, 32).unwrap();
+            let f = alloc_zeroed::<Dav1dFrameContext>(1, 32).unwrap().as_ptr();
             init_frame_owned_fields(f);
-            (*c).fc = f;
+            *(&raw mut (*c).fc) = f;
 
             let mut seq_ref =
-                Dav1dRef::create_seq_hdr((*c).seq_hdr_pool.as_ref().unwrap()).unwrap();
+                Dav1dRef::create_seq_hdr((&*(&raw const (*c).seq_hdr_pool)).as_ref().unwrap())
+                    .unwrap();
             seq_ref.as_seq_hdr_mut().unwrap().layout = DAV1D_PIXEL_LAYOUT_I420;
-            (*f).seq_hdr = seq_ref.as_seq_hdr_ptr();
-            (*f).seq_hdr_ref = Some(seq_ref);
+            *(&raw mut (*f).seq_hdr) = seq_ref.as_seq_hdr_ptr();
+            *(&raw mut (*f).seq_hdr_ref) = Some(seq_ref);
 
             let mut frame_ref =
-                Dav1dRef::create_frame_hdr((*c).frame_hdr_pool.as_ref().unwrap()).unwrap();
+                Dav1dRef::create_frame_hdr((&*(&raw const (*c).frame_hdr_pool)).as_ref().unwrap())
+                    .unwrap();
             {
                 let frame_hdr = frame_ref.as_frame_hdr_mut().unwrap();
                 frame_hdr.width = [64, 64];
                 frame_hdr.height = 64;
                 frame_hdr.show_frame = 1;
             }
-            (*f).frame_hdr = frame_ref.as_frame_hdr_ptr();
-            (*f).frame_hdr_ref = Some(frame_ref);
+            *(&raw mut (*f).frame_hdr) = frame_ref.as_frame_hdr_ptr();
+            *(&raw mut (*f).frame_hdr_ref) = Some(frame_ref);
 
-            let stop = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
-            let worker_stop = std::sync::Arc::clone(&stop);
-            let c_addr = c as usize;
-            let f_addr = f as usize;
+            let stop = Arc::new(AtomicBool::new(false));
+            let worker_stop = Arc::clone(&stop);
+            let c_send = SendPtr(c);
+            let f_send = SendPtr(f);
 
             let worker = std::thread::spawn(move || {
-                let c_ptr = c_addr as *mut Dav1dContext;
-                let f_ptr = f_addr as *mut Dav1dFrameContext;
+                let c_ptr = c_send;
+                let f_ptr = f_send;
                 while !worker_stop.load(Ordering::Relaxed) {
-                    pthread_mutex_lock(&raw mut (*c_ptr).task_thread.lock);
-                    (*c_ptr).task_thread.scan_exhausted = !(*c_ptr).task_thread.scan_exhausted;
-                    (*f_ptr).task_thread.error = 0;
-                    pthread_mutex_unlock(&raw mut (*c_ptr).task_thread.lock);
+                    let ttd = &*(&raw const (*c_ptr.0).task_thread);
+                    let mut st = ttd.state.lock().unwrap();
+                    st.scan_cursor = usize::from(st.scan_cursor == 0);
+                    (*(&raw const (*f_ptr.0).task_thread.error)).store(0, Ordering::SeqCst);
+                    drop(st);
                     std::thread::yield_now();
                 }
             });
@@ -755,21 +1069,21 @@ mod tests {
                         output_invisible_frames: 0,
                         max_spatial_id: 0,
                         frame_flags: &mut *(&raw mut (*c).frame_flags),
-                        content_light: (*c).content_light,
+                        content_light: *(&raw const (*c).content_light),
                         content_light_ref: &*(&raw const (*c).content_light_ref),
-                        mastering_display: (*c).mastering_display,
+                        mastering_display: *(&raw const (*c).mastering_display),
                         mastering_display_ref: &*(&raw const (*c).mastering_display_ref),
                         itut_t35_ref: &mut *(&raw mut (*c).itut_t35_ref),
                     },
                     ThreadPictureFrame {
                         sr_cur: &mut *(&raw mut (*f).sr_cur),
-                        seq_hdr: (*f).seq_hdr,
+                        seq_hdr: *(&raw const (*f).seq_hdr),
                         seq_hdr_ref: &*(&raw const (*f).seq_hdr_ref),
-                        frame_hdr: (*f).frame_hdr,
+                        frame_hdr: *(&raw const (*f).frame_hdr),
                         frame_hdr_ref: &*(&raw const (*f).frame_hdr_ref),
                     },
-                    &*(*f).frame_hdr,
-                    (*(*f).seq_hdr).layout,
+                    &*(*(&raw const (*f).frame_hdr)),
+                    *(&raw const (*(*(&raw const (*f).seq_hdr))).layout),
                     iter,
                     8,
                 );
@@ -788,9 +1102,9 @@ mod tests {
                 assert_eq!(res, 0);
 
                 let metadata = Metadata::from_stream_fields(
-                    (*c).content_light,
+                    *(&raw const (*c).content_light),
                     &*(&raw const (*c).content_light_ref),
-                    (*c).mastering_display,
+                    *(&raw const (*c).mastering_display),
                     &*(&raw const (*c).mastering_display_ref),
                     &*(&raw const (*c).itut_t35_ref),
                 );
@@ -802,17 +1116,16 @@ mod tests {
             stop.store(true, Ordering::Relaxed);
             worker.join().unwrap();
 
-            pthread_mutex_destroy(&raw mut (*c).task_thread.lock);
             drop_frame_owned_fields(f);
             free_aligned(f.cast());
-            (*c).fc = ptr::null_mut();
-            if let Some(pool) = (*c).seq_hdr_pool.take() {
+            *(&raw mut (*c).fc) = ptr::null_mut();
+            if let Some(pool) = (&mut *(&raw mut (*c).seq_hdr_pool)).take() {
                 pool.end();
             }
-            if let Some(pool) = (*c).frame_hdr_pool.take() {
+            if let Some(pool) = (&mut *(&raw mut (*c).frame_hdr_pool)).take() {
                 pool.end();
             }
-            if let Some(pool) = (*c).picture_pool.take() {
+            if let Some(pool) = (&mut *(&raw mut (*c).picture_pool)).take() {
                 pool.end();
             }
             drop_context_owned_fields(c);
@@ -825,28 +1138,25 @@ mod tests {
     /// while a worker thread concurrently mutates `task_thread`.
     #[test]
     fn obu_parse_does_not_alias_concurrent_scheduler_writes() {
-        // SAFETY: allocates and cleans up a minimal `Dav1dContext` with `task_thread.lock`
-        // shared with one worker thread while the caller parses TD OBUs via `ObuContext`.
+        // SAFETY: allocates and cleans up a minimal `Dav1dContext` with `task_thread.state`
+        // shared with one worker thread while the caller parses TD OBUs via `project_obu_context`.
         unsafe {
-            let c = alloc_zeroed::<Dav1dContext>(1, 64).unwrap();
+            let c = alloc_zeroed::<Dav1dContext>(1, 64).unwrap().as_ptr();
             init_context_owned_fields(c, None);
-            (*c).seq_hdr_pool = Some(HeaderPool::new().unwrap());
-            (*c).frame_hdr_pool = Some(HeaderPool::new().unwrap());
-            assert_eq!(
-                pthread_mutex_init(&raw mut (*c).task_thread.lock, ptr::null()),
-                0
-            );
+            *(&raw mut (*c).seq_hdr_pool) = Some(HeaderPool::new().unwrap());
+            *(&raw mut (*c).frame_hdr_pool) = Some(HeaderPool::new().unwrap());
 
-            let stop = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
-            let worker_stop = std::sync::Arc::clone(&stop);
-            let c_addr = c as usize;
+            let stop = Arc::new(AtomicBool::new(false));
+            let worker_stop = Arc::clone(&stop);
+            let c_send = SendPtr(c);
 
             let worker = std::thread::spawn(move || {
-                let c_ptr = c_addr as *mut Dav1dContext;
+                let c_ptr = c_send;
                 while !worker_stop.load(Ordering::Relaxed) {
-                    pthread_mutex_lock(&raw mut (*c_ptr).task_thread.lock);
-                    (*c_ptr).task_thread.scan_exhausted = !(*c_ptr).task_thread.scan_exhausted;
-                    pthread_mutex_unlock(&raw mut (*c_ptr).task_thread.lock);
+                    let ttd = &*(&raw const (*c_ptr.0).task_thread);
+                    let mut st = ttd.state.lock().unwrap();
+                    st.scan_cursor = usize::from(st.scan_cursor == 0);
+                    drop(st);
                     std::thread::yield_now();
                 }
             });
@@ -855,54 +1165,182 @@ mod tests {
             let td_bytes = [0x12u8, 0x00];
             let td_data = Dav1dData::copy(&td_bytes, 7).unwrap();
             for _ in 0..8 {
-                let obu_ctx = ObuContext {
-                    strict_std_compliance: false,
-                    operating_point: 0,
-                    frame_size_limit: 0,
-                    decode_frame_type: DAV1D_DECODEFRAMETYPE_ALL,
-                    logger: (&*(&raw const (*c).logger)).as_ref(),
-                    operating_point_idc: &mut *(&raw mut (*c).operating_point_idc),
-                    max_spatial_id: &mut *(&raw mut (*c).max_spatial_id),
-                    seq_hdr_pool: (&*(&raw const (*c).seq_hdr_pool)).as_ref(),
-                    seq_hdr_ref: &mut *(&raw mut (*c).seq_hdr_ref),
-                    seq_hdr: &mut *(&raw mut (*c).seq_hdr),
-                    frame_hdr_pool: (&*(&raw const (*c).frame_hdr_pool)).as_ref(),
-                    frame_hdr_ref: &mut *(&raw mut (*c).frame_hdr_ref),
-                    frame_hdr: &mut *(&raw mut (*c).frame_hdr),
-                    content_light_ref: &mut *(&raw mut (*c).content_light_ref),
-                    content_light: &mut *(&raw mut (*c).content_light),
-                    mastering_display_ref: &mut *(&raw mut (*c).mastering_display_ref),
-                    mastering_display: &mut *(&raw mut (*c).mastering_display),
-                    itut_t35_ref: &mut *(&raw mut (*c).itut_t35_ref),
-                    tile: &mut *(&raw mut (*c).tile),
-                    n_tiles: &mut *(&raw mut (*c).n_tiles),
-                    refs: &mut *(&raw mut (*c).refs),
-                    cdf: &mut *(&raw mut (*c).cdf),
-                    out: &mut *(&raw mut (*c).out),
-                    frame_flags: &mut *(&raw mut (*c).frame_flags),
-                    event_flags: &mut *(&raw mut (*c).event_flags),
-                    cached_error_timestamp: &mut *(&raw mut (*c).cached_error_timestamp),
-                };
+                let obu_ctx = project_obu_context(c);
                 assert_eq!(
                     dav1d_parse_obus(obu_ctx, &td_data, &td_bytes),
                     Ok(ObuOutcome::Consumed(2))
                 );
-                assert_ne!((*c).frame_flags & PICTURE_FLAG_NEW_TEMPORAL_UNIT, 0);
+                assert_ne!(
+                    *(&raw const (*c).frame_flags) & PICTURE_FLAG_NEW_TEMPORAL_UNIT,
+                    0
+                );
             }
             drop(td_data);
 
             stop.store(true, Ordering::Relaxed);
             worker.join().unwrap();
 
-            pthread_mutex_destroy(&raw mut (*c).task_thread.lock);
-            if let Some(pool) = (*c).seq_hdr_pool.take() {
+            if let Some(pool) = (&mut *(&raw mut (*c).seq_hdr_pool)).take() {
                 pool.end();
             }
-            if let Some(pool) = (*c).frame_hdr_pool.take() {
+            if let Some(pool) = (&mut *(&raw mut (*c).frame_hdr_pool)).take() {
                 pool.end();
             }
             drop_context_owned_fields(c);
             free_aligned(c.cast());
         }
+    }
+
+    /// Verifies worker-pool startup, repeated flushes, and clean shutdown across thread counts.
+    #[test]
+    fn worker_pool_startup_flush_and_shutdown() {
+        for threads in [1, 2, 4] {
+            let mut decoder = Decoder::open(Settings {
+                threads,
+                ..Settings::default()
+            })
+            .unwrap();
+            // Flush immediately after open (before any frame is submitted).
+            decoder.flush();
+            assert_eq!(decoder.send(AV1_OBU_FIXTURE, 11), Ok(true));
+            let pic = decoder.picture().unwrap().expect("decoded picture");
+            assert_eq!(pic.timestamp(), 11);
+            assert_eq!((pic.width(), pic.height(), pic.bit_depth()), (24, 16, 8));
+            drop(pic);
+            // Flush after decode and decode again to verify workers wake cleanly.
+            decoder.flush();
+            assert_eq!(decoder.send(AV1_OBU_FIXTURE, 22), Ok(true));
+            let pic2 = decoder.picture().unwrap().expect("second decoded picture");
+            assert_eq!(pic2.timestamp(), 22);
+            drop(pic2);
+            drop(decoder);
+        }
+    }
+
+    /// Verifies multi-threaded decode errors propagate cleanly without deadlocking
+    /// and leave the decoder usable after `flush`.
+    #[test]
+    fn multithreaded_error_propagates_without_deadlock() {
+        // Corrupt the tile payload bytes of `AV1_OBU_FIXTURE` while keeping sequence/frame headers valid.
+        let mut corrupt = AV1_OBU_FIXTURE.to_vec();
+        corrupt.truncate(corrupt.len() - 32);
+
+        for threads in [2, 4] {
+            let mut decoder = Decoder::open(Settings {
+                threads,
+                strict: true,
+                ..Settings::default()
+            })
+            .unwrap();
+            let err = decoder.send(&corrupt, 99);
+            assert_eq!(err, Err(Error::Invalid));
+            assert_eq!(decoder.take_error_timestamp(), Some(99));
+            assert!(decoder.picture().unwrap().is_none());
+
+            // Flushing restores clean decoding of valid data.
+            decoder.flush();
+            assert_eq!(decoder.send(AV1_OBU_FIXTURE, 100), Ok(true));
+            let pic = decoder.picture().unwrap().expect("recovered picture");
+            assert_eq!(pic.timestamp(), 100);
+        }
+    }
+
+    /// Verifies partial worker-pool initialization rollback when spawning worker #k fails:
+    /// already-started workers are joined cleanly and all context memory is freed without leaks.
+    #[test]
+    fn partial_worker_spawn_failure_rolls_back_cleanly() {
+        let spawned = Arc::new(AtomicUsize::new(0));
+        let spawned_cb = Arc::clone(&spawned);
+        let result = OwnedContext::open_with_spawner(
+            Settings {
+                threads: 4,
+                ..Settings::default()
+            },
+            move |name, stack_size, entry| {
+                let idx = spawned_cb.fetch_add(1, Ordering::SeqCst);
+                if idx == 2 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::WouldBlock,
+                        "simulated thread spawn failure",
+                    ));
+                }
+                std::thread::Builder::new()
+                    .name(name)
+                    .stack_size(stack_size)
+                    .spawn(entry)
+            },
+        );
+        assert!(matches!(result, Err(OUT_OF_MEMORY)));
+        assert_eq!(spawned.load(Ordering::SeqCst), 3);
+    }
+
+    /// Verifies ADR-0042 fail-stop on worker panics: if a worker unwinds through
+    /// `WorkerExitGuard`, waiting main-thread operations wake immediately, subsequent
+    /// `send` calls fail stop instead of deadlocking or returning a corrupt picture,
+    /// and `Drop` cleans up without leaking or double-panicking.
+    #[test]
+    fn worker_unwind_during_frame_wakes_waiter_and_fails_stop() {
+        let mut ctx = OwnedContext::open(Settings {
+            threads: 2,
+            ..Settings::default()
+        })
+        .unwrap();
+
+        let c = ctx.ptr.as_ptr();
+        let wait_outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: injects one invalid task type (`999`) so a real worker panics
+            // inside `dav1d_worker_task` and unwinds through `WorkerExitGuard` while
+            // the main thread waits on `f.task_thread.cond`.
+            unsafe {
+                let f = *(&raw const (*c).fc);
+                let ttd = &*(&raw const (*c).task_thread);
+                let f_tt = &*(&raw const (*f).task_thread);
+                f_tt.done.store(false, Ordering::SeqCst);
+                f_tt.task_counter.store(1, Ordering::SeqCst);
+                let mut st = ttd.state.lock().unwrap();
+                st.ready.push(Dav1dTask {
+                    type_0: 999,
+                    sby: 0,
+                    recon_progress: 0,
+                    deblock_progress: 1,
+                    tile_idx: 0,
+                });
+                st.scan_cursor = 0;
+                (*(&raw const (*f).frame_thread.deblock_progress)).store(1, Ordering::SeqCst);
+                ttd.cond.notify_one();
+                while !st.worker_panicked
+                    && (!f_tt.done.load(Ordering::SeqCst)
+                        || f_tt.task_counter.load(Ordering::SeqCst) > 0)
+                {
+                    st = f_tt.cond.wait(st).unwrap();
+                }
+                assert!(st.worker_panicked);
+                while st.live_workers > 0 {
+                    st = ttd.flushed_cond.wait(st).unwrap();
+                }
+                panic!("worker panic detected");
+            }
+        }));
+        assert!(wait_outcome.is_err());
+
+        // Subsequent `send` on the panicked worker pool must fail stop cleanly, not hang.
+        let send_outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let data = Dav1dData::copy(AV1_OBU_FIXTURE, 1).unwrap();
+            let _ = ctx.send(data);
+        }));
+        assert!(
+            send_outcome.is_err(),
+            "expected fail-stop panic on panicked pool"
+        );
+
+        // Dropping `ctx` must clean up all allocations without hanging or leaking, and
+        // propagate the joined worker panic payload when not already unwinding.
+        let drop_outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            drop(ctx);
+        }));
+        assert!(
+            drop_outcome.is_err(),
+            "expected Drop to propagate joined worker panic"
+        );
     }
 }

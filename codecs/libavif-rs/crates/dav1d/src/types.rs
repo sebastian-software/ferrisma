@@ -12,7 +12,6 @@
 pub(crate) use crate::common::mem::{HeaderPool, MemPool};
 pub(crate) use crate::common::r#ref::Dav1dRef;
 pub(crate) use crate::common::refmvs::{RefMvsFrame, RefMvsTile};
-pub use crate::platform::{pthread_attr_t, pthread_cond_t, pthread_mutex_t, pthread_t};
 
 /// A pointer to pixels or coefficients whose size depends on the bit depth of
 /// the frame.
@@ -590,9 +589,9 @@ pub struct Dav1dContext {
     pub in_0: Dav1dData,
     pub out: Dav1dThreadPicture,
     pub cache: Dav1dThreadPicture,
-    pub flush_mem: atomic_int,
-    pub flush: *mut atomic_int,
+    pub flush: core::sync::atomic::AtomicBool,
     pub task_thread: TaskThreadData,
+    pub workers: Vec<std::thread::JoinHandle<()>>,
     pub segmap_pool: Option<MemPool>,
     pub refmvs_pool: Option<MemPool>,
     pub refs: [Dav1dContextRef; 8],
@@ -642,12 +641,6 @@ pub const DAV1D_EVENT_FLAG_NEW_OP_PARAMS_INFO: Dav1dEventFlags = 2;
 // ---- include/common/bitdepth.h ----
 
 pub const BITDEPTH_MAX: i32 = 0xff;
-
-// ---- include/compat/gcc/stdatomic.h ----
-
-pub type atomic_int = i32;
-
-pub type atomic_uint = u32;
 
 // ---- include/dav1d/version.h ----
 
@@ -925,34 +918,32 @@ pub const SCALING_SIZE: i32 = 256;
 
 // ---- src/internal.h ----
 
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Dav1dFrameContextTaskThreadPendingTasks {
-    pub merge: atomic_int,
-    pub lock: pthread_mutex_t,
-    pub head: *mut Dav1dTask,
-    pub tail: *mut Dav1dTask,
+pub struct Dav1dFrameContextTaskThread {
+    pub cond: std::sync::Condvar,
+    pub ttd: *const TaskThreadData,
+    pub done: core::sync::atomic::AtomicBool,
+    pub retval: core::sync::atomic::AtomicI32,
+    pub update_set: core::sync::atomic::AtomicBool,
+    pub error: core::sync::atomic::AtomicI32,
+    pub task_counter: core::sync::atomic::AtomicI32,
+    pub pending_merge: core::sync::atomic::AtomicBool,
+    pub pending_tasks: std::sync::Mutex<Vec<Dav1dTask>>,
 }
 
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Dav1dFrameContextTaskThread {
-    pub lock: pthread_mutex_t,
-    pub cond: pthread_cond_t,
-    pub ttd: *mut TaskThreadData,
-    pub tasks: *mut Dav1dTask,
-    pub tile_tasks: *mut Dav1dTask,
-    pub num_tasks: i32,
-    pub num_tile_tasks: i32,
-    pub done: atomic_int,
-    pub retval: i32,
-    pub update_set: i32,
-    pub error: atomic_int,
-    pub task_counter: atomic_int,
-    pub task_head: *mut Dav1dTask,
-    pub task_tail: *mut Dav1dTask,
-    pub task_cur_prev: *mut Dav1dTask,
-    pub pending_tasks: Dav1dFrameContextTaskThreadPendingTasks,
+impl Dav1dFrameContextTaskThread {
+    pub(crate) fn new() -> Self {
+        Self {
+            cond: std::sync::Condvar::new(),
+            ttd: core::ptr::null(),
+            done: core::sync::atomic::AtomicBool::new(false),
+            retval: core::sync::atomic::AtomicI32::new(0),
+            update_set: core::sync::atomic::AtomicBool::new(false),
+            error: core::sync::atomic::AtomicI32::new(0),
+            task_counter: core::sync::atomic::AtomicI32::new(0),
+            pending_merge: core::sync::atomic::AtomicBool::new(false),
+            pending_tasks: std::sync::Mutex::new(Vec::new()),
+        }
+    }
 }
 
 #[derive(Copy, Clone)]
@@ -985,14 +976,22 @@ pub struct Dav1dFrameContextLf {
     pub restore_planes: i32,
 }
 
-#[derive(Copy, Clone)]
-#[repr(C)]
 pub struct Dav1dFrameContextFrameThread {
     pub next_tile_row: i32,
-    pub deblock_progress: atomic_int,
-    pub frame_progress: *mut atomic_uint,
-    pub copy_lpf_progress: *mut atomic_uint,
-    pub prog_sz: i32,
+    pub deblock_progress: core::sync::atomic::AtomicI32,
+    pub frame_progress: Vec<core::sync::atomic::AtomicU32>,
+    pub copy_lpf_progress: Vec<core::sync::atomic::AtomicU32>,
+}
+
+impl Dav1dFrameContextFrameThread {
+    pub(crate) fn new() -> Self {
+        Self {
+            next_tile_row: 0,
+            deblock_progress: core::sync::atomic::AtomicI32::new(0),
+            frame_progress: Vec::new(),
+            copy_lpf_progress: Vec::new(),
+        }
+    }
 }
 
 #[derive(Copy, Clone)]
@@ -1087,13 +1086,12 @@ pub struct Dav1dTileStateTiling {
     pub row: i32,
 }
 
-#[derive(Copy, Clone)]
 #[repr(C)]
 pub struct Dav1dTileState {
     pub cdf: CdfContext,
     pub msac: MsacContext,
     pub tiling: Dav1dTileStateTiling,
-    pub progress: atomic_int,
+    pub progress: core::sync::atomic::AtomicI32,
     pub dqmem: [[[u16; 2]; 3]; 8],
     pub dq: *const [[u16; 2]; 3],
     pub last_qidx: i32,
@@ -1190,15 +1188,6 @@ pub struct Dav1dTaskContextScratchInter {
 }
 
 #[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Dav1dTaskContextTaskThread {
-    pub td: thread_data,
-    pub ttd: *mut TaskThreadData,
-    pub flushed: i32,
-    pub die: i32,
-}
-
-#[derive(Copy, Clone)]
 #[repr(C, align(64))]
 pub union Dav1dTaskContextScratch {
     pub c2rust_unnamed: Dav1dTaskContextScratchInter,
@@ -1239,17 +1228,15 @@ pub struct Dav1dTaskContext {
     pub top_pre_cdef_toggle: i32,
     pub cur_sb_cdef_idx_ptr: *mut i8,
     pub tl_4x4_filter: Filter2d,
-    pub task_thread: Dav1dTaskContextTaskThread,
 }
 
-#[derive(Copy, Clone)]
-#[repr(C)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Dav1dTask {
     pub type_0: TaskType,
     pub sby: i32,
     pub recon_progress: i32,
     pub deblock_progress: i32,
-    pub next: *mut Dav1dTask,
+    pub tile_idx: u32,
 }
 
 #[derive(Clone)]
@@ -1267,8 +1254,6 @@ pub const DAV1D_TASK_TYPE_DEBLOCK_ROWS: TaskType = 6;
 pub const DAV1D_TASK_TYPE_CDEF: TaskType = 7;
 pub const DAV1D_TASK_TYPE_SUPER_RESOLUTION: TaskType = 8;
 pub const DAV1D_TASK_TYPE_RECONSTRUCTION_PROGRESS: TaskType = 10;
-pub const DAV1D_TASK_TYPE_FG_PREP: TaskType = 11;
-pub const DAV1D_TASK_TYPE_FG_APPLY: TaskType = 12;
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -1297,28 +1282,92 @@ pub union TaskThreadDataDelayedFgTables {
     pub c2rust_unnamed_0: TaskThreadDataDelayedFgTables16bpc,
 }
 
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct TaskThreadDataDelayedFg {
-    pub exec: i32,
-    pub finished: i32,
-    pub cond: pthread_cond_t,
-    pub in_0: *const Dav1dPicture,
-    pub out: *mut Dav1dPicture,
-    pub type_0: TaskType,
-    pub progress: [atomic_int; 2],
-    pub c2rust_unnamed: TaskThreadDataDelayedFgTables,
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DelayedFgStage {
+    Prep,
+    Apply,
+}
+
+/// Scheduler state shared between worker threads and the decoder owner,
+/// protected by [`TaskThreadData::state`].
+pub struct SchedulerState {
+    pub ready: Vec<Dav1dTask>,
+    pub drain_scratch: Vec<Dav1dTask>,
+    pub scan_cursor: usize,
+    pub die: bool,
+    pub worker_panicked: bool,
+    pub live_workers: usize,
+    pub flushed_workers: usize,
+    pub delayed_fg_exec: bool,
+    pub delayed_fg_finished: bool,
+    pub delayed_fg_stage: DelayedFgStage,
+    pub delayed_fg_in: *const Dav1dPicture,
+    pub delayed_fg_out: *mut Dav1dPicture,
+}
+
+// SAFETY: `delayed_fg_in` and `delayed_fg_out` point to live `Dav1dPicture`s
+// owned by the caller for the duration of `dav1d_task_delayed_fg`, while the
+// caller blocks on `delayed_fg_cond`.
+unsafe impl Send for SchedulerState {}
+
+impl SchedulerState {
+    pub(crate) fn new() -> Self {
+        Self {
+            ready: Vec::new(),
+            drain_scratch: Vec::new(),
+            scan_cursor: 0,
+            die: false,
+            worker_panicked: false,
+            live_workers: 0,
+            flushed_workers: 0,
+            delayed_fg_exec: false,
+            delayed_fg_finished: false,
+            delayed_fg_stage: DelayedFgStage::Prep,
+            delayed_fg_in: core::ptr::null(),
+            delayed_fg_out: core::ptr::null_mut(),
+        }
+    }
 }
 
 #[repr(C)]
 pub struct TaskThreadData {
-    pub lock: pthread_mutex_t,
-    pub cond: pthread_cond_t,
-    pub scan_exhausted: bool,
+    pub state: std::sync::Mutex<SchedulerState>,
+    pub cond: std::sync::Condvar,
+    pub flushed_cond: std::sync::Condvar,
+    pub delayed_fg_cond: std::sync::Condvar,
     pub needs_rescan: core::sync::atomic::AtomicBool,
-    pub cond_signaled: atomic_int,
-    pub delayed_fg: TaskThreadDataDelayedFg,
-    pub inited: i32,
+    pub cond_signaled: core::sync::atomic::AtomicBool,
+    pub delayed_fg_progress: [core::sync::atomic::AtomicI32; 2],
+    pub delayed_fg_tables: core::cell::UnsafeCell<TaskThreadDataDelayedFgTables>,
+}
+
+// SAFETY: `TaskThreadData` synchronizes `state` via `Mutex`, progress/wakeup
+// flags via atomics, and `delayed_fg_tables` via `state` lock release/acquire
+// handoff between `Prep` and `Apply` phases.
+unsafe impl Sync for TaskThreadData {}
+
+impl TaskThreadData {
+    /// Initializes all Rust-owned fields of a freshly zero-allocated [`TaskThreadData`]
+    /// in place without placing the ~49 KiB `delayed_fg_tables` union on the stack.
+    ///
+    /// # Safety
+    /// `ptr` must point to valid, aligned, writable memory of size `size_of::<Self>()`
+    /// whose `delayed_fg_tables` bytes are already zero-initialized.
+    pub(crate) unsafe fn init_in_place(ptr: *mut Self) {
+        // SAFETY: caller guarantees `ptr` is valid, aligned, writable, and zeroed.
+        unsafe {
+            (&raw mut (*ptr).state).write(std::sync::Mutex::new(SchedulerState::new()));
+            (&raw mut (*ptr).cond).write(std::sync::Condvar::new());
+            (&raw mut (*ptr).flushed_cond).write(std::sync::Condvar::new());
+            (&raw mut (*ptr).delayed_fg_cond).write(std::sync::Condvar::new());
+            (&raw mut (*ptr).needs_rescan).write(core::sync::atomic::AtomicBool::new(false));
+            (&raw mut (*ptr).cond_signaled).write(core::sync::atomic::AtomicBool::new(false));
+            (&raw mut (*ptr).delayed_fg_progress).write([
+                core::sync::atomic::AtomicI32::new(0),
+                core::sync::atomic::AtomicI32::new(0),
+            ]);
+        }
+    }
 }
 
 #[derive(Copy, Clone)]
@@ -1971,17 +2020,6 @@ pub struct TxfmInfo {
     pub max: u8,
     pub sub: u8,
     pub ctx: u8,
-}
-
-// ---- src/thread_data.h ----
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct thread_data {
-    pub thread: pthread_t,
-    pub cond: pthread_cond_t,
-    pub lock: pthread_mutex_t,
-    pub inited: i32,
 }
 
 // ---- src/thread_task.h ----
