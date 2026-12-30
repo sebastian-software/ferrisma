@@ -10,57 +10,82 @@
  */
 
 // Ported from upstream/aom/aom_dsp/bitwriter.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom_dsp::entenc::{
     od_ec_enc_clear, od_ec_enc_done, od_ec_enc_init, od_ec_enc_tell, od_ec_encode_bool_q15,
     od_ec_encode_cdf_q15,
 };
-use crate::aom_dsp::prob::update_cdf;
+use crate::aom_dsp::prob::update_cdf_slice;
 use crate::types::*;
-use libc::memcpy;
 
-pub unsafe extern "C-unwind" fn aom_start_encode(w: *mut aom_writer, source: *mut u8, size: usize) {
-    (*w).buffer = source;
-    (*w).size = size;
-    (*w).pos = 0 as u32;
-    od_ec_enc_init(&raw mut (*w).ec, 62025 as u32);
+pub fn aom_start_encode(w: &mut aom_writer, source: *mut u8, size: usize) {
+    w.buffer = source;
+    w.size = size;
+    w.pos = 0;
+    od_ec_enc_init(&mut w.ec, 62025);
 }
+
+// SAFETY: caller guarantees `w` is valid and, when `(*w).size > 0`,
+// `(*w).buffer` points to at least `(*w).size` writable (possibly
+// uninitialized) bytes that do not overlap `(*w).ec`'s internal buffer.
 pub unsafe extern "C-unwind" fn aom_stop_encode(w: *mut aom_writer) -> i32 {
-    let mut nb_bits: i32 = 0;
-    let mut bytes: u32 = 0;
-    let mut data: *mut u8 = 0 as *mut u8;
-    data = od_ec_enc_done(&raw mut (*w).ec, &raw mut bytes);
-    if data.is_null() || bytes as usize > (*w).size {
-        od_ec_enc_clear(&raw mut (*w).ec);
+    let w = &mut *w;
+    let Some(data) = od_ec_enc_done(&mut w.ec) else {
+        od_ec_enc_clear(&mut w.ec);
+        return -1;
+    };
+    let bytes = data.len();
+    if bytes > w.size {
+        od_ec_enc_clear(&mut w.ec);
         return -1;
     }
-    nb_bits = od_ec_enc_tell(&raw mut (*w).ec);
-    memcpy(
-        (*w).buffer as *mut core::ffi::c_void,
-        data as *const core::ffi::c_void,
-        bytes as usize,
-    );
-    (*w).pos = bytes as u32;
-    od_ec_enc_clear(&raw mut (*w).ec);
-    return nb_bits;
-}
-pub unsafe extern "C-unwind" fn aom_tell_size(w: *mut aom_writer) -> i32 {
-    let nb_bits: i32 = od_ec_enc_tell(&raw mut (*w).ec) as i32;
-    return nb_bits;
+    if bytes > 0 {
+        core::ptr::copy_nonoverlapping(data.as_ptr(), w.buffer, bytes);
+    }
+    let nb_bits = od_ec_enc_tell(&w.ec);
+    w.pos = bytes as u32;
+    od_ec_enc_clear(&mut w.ec);
+    nb_bits
 }
 
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn aom_write(w: *mut aom_writer, bit: i32, probability: i32) {
-    let p: i32 = 0x7fffff - (probability << 15) + probability >> 8;
-    od_ec_encode_bool_q15(&raw mut (*w).ec, bit, p as u32);
+pub fn aom_tell_size(w: &aom_writer) -> i32 {
+    od_ec_enc_tell(&w.ec)
 }
 
+#[inline]
+pub(crate) fn write_bool(w: &mut aom_writer, bit: i32, probability: i32) {
+    let p = (0x7fffff - (probability << 15) + probability) >> 8;
+    od_ec_encode_bool_q15(&mut w.ec, bit, p as u32);
+}
+
+#[inline]
+pub(crate) fn write_bit(w: &mut aom_writer, bit: i32) {
+    write_bool(w, bit, 128);
+}
+
+#[inline]
+pub(crate) fn write_cdf(w: &mut aom_writer, symb: i32, cdf: &[aom_cdf_prob]) {
+    od_ec_encode_cdf_q15(&mut w.ec, symb, cdf);
+}
+
+#[inline]
+pub(crate) fn write_literal(w: &mut aom_writer, data: i32, bits: i32) {
+    let mut bit = bits - 1;
+    while bit >= 0 {
+        write_bit(w, 1 & (data >> bit));
+        bit -= 1;
+    }
+}
+
+// SAFETY: caller guarantees `w` points to a valid `aom_writer`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn aom_write_bit(w: *mut aom_writer, bit: i32) {
-    aom_write(w, bit, 128);
+    write_bit(&mut *w, bit);
 }
 
+// SAFETY: caller guarantees `w` points to a valid `aom_writer` and `cdf` points
+// to at least `nsymbs` readable `aom_cdf_prob` entries.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn aom_write_cdf(
     w: *mut aom_writer,
@@ -68,19 +93,19 @@ pub(crate) unsafe extern "C-unwind" fn aom_write_cdf(
     cdf: *const aom_cdf_prob,
     nsymbs: i32,
 ) {
-    od_ec_encode_cdf_q15(&raw mut (*w).ec, symb, cdf as *const u16, nsymbs);
+    let cdf_slice = core::slice::from_raw_parts(cdf, nsymbs as usize);
+    write_cdf(&mut *w, symb, cdf_slice);
 }
 
+// SAFETY: caller guarantees `w` points to a valid `aom_writer`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn aom_write_literal(w: *mut aom_writer, data: i32, bits: i32) {
-    let mut bit: i32 = 0;
-    bit = bits - 1;
-    while bit >= 0 {
-        aom_write_bit(w, 1 & data >> bit);
-        bit -= 1;
-    }
+    write_literal(&mut *w, data, bits);
 }
 
+// SAFETY: caller guarantees `w` points to a valid `aom_writer` and `cdf` points
+// to `nsymbs` readable entries (plus a writable count entry at index `nsymbs`
+// when `(*w).allow_update_cdf != 0`).
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn aom_write_symbol(
     w: *mut aom_writer,
@@ -88,8 +113,12 @@ pub(crate) unsafe extern "C-unwind" fn aom_write_symbol(
     cdf: *mut aom_cdf_prob,
     nsymbs: i32,
 ) {
-    aom_write_cdf(w, symb, cdf, nsymbs);
-    if (*w).allow_update_cdf != 0 {
-        update_cdf(cdf, symb as i8, nsymbs);
+    let w = &mut *w;
+    let n = nsymbs as usize;
+    let cdf_read = core::slice::from_raw_parts(cdf, n);
+    write_cdf(w, symb, cdf_read);
+    if w.allow_update_cdf != 0 {
+        let cdf_mut = core::slice::from_raw_parts_mut(cdf, n + 1);
+        update_cdf_slice(cdf_mut, symb as i8, n);
     }
 }

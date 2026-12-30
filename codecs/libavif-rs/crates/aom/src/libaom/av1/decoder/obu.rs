@@ -441,7 +441,7 @@ unsafe extern "C-unwind" fn read_one_tile_group_obu(
         c"read_one_tile_group_obu"
     );
     c_assert!(
-        ((*rb).bit_buffer).offset(aom_rb_bytes_read(rb) as isize) == data,
+        ((*rb).bit_buffer).offset(aom_rb_bytes_read(&*rb) as isize) == data,
         c"rb->bit_buffer + aom_rb_bytes_read(rb) == data",
         c"upstream/aom/av1/decoder/obu.c",
         358,

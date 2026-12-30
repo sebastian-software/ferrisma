@@ -14,8 +14,10 @@
 use crate::platform::c_assert;
 use crate::types::*;
 
+/// Updates an AV1 CDF table (`cdf[0..nsymbs]` probabilities and `cdf[nsymbs]`
+/// adaptation counter) in place after observing symbol `val`.
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn update_cdf(cdf: *mut aom_cdf_prob, val: i8, nsymbs: i32) {
+pub(crate) fn update_cdf_slice(cdf: &mut [aom_cdf_prob], val: i8, nsymbs: usize) {
     c_assert!(
         nsymbs < 17,
         c"nsymbs < 17",
@@ -23,23 +25,26 @@ pub(crate) unsafe extern "C-unwind" fn update_cdf(cdf: *mut aom_cdf_prob, val: i
         111,
         c"update_cdf"
     );
-    let count: i32 = *cdf.offset(nsymbs as isize) as i32;
-    let rate: i32 = 4 + (count >> 4) + (nsymbs > 3) as i32;
-    let mut i: i32 = 0;
-    loop {
-        if i < val as i32 {
-            let fresh0 = &raw mut *cdf.offset(i as isize);
-            *fresh0 = (*fresh0 as i32 + (CDF_PROB_TOP - *cdf.offset(i as isize) as i32 >> rate))
-                as aom_cdf_prob;
+    let count = cdf[nsymbs] as i32;
+    let rate = 4 + (count >> 4) + i32::from(nsymbs > 3);
+    let val_idx = val as i32;
+    let limit = nsymbs.saturating_sub(1).max(1);
+    for (i, slot) in cdf[..limit].iter_mut().enumerate() {
+        let prob = *slot as i32;
+        if (i as i32) < val_idx {
+            *slot = (prob + ((CDF_PROB_TOP - prob) >> rate)) as aom_cdf_prob;
         } else {
-            let fresh1 = &raw mut *cdf.offset(i as isize);
-            *fresh1 = (*fresh1 as i32 - (*cdf.offset(i as isize) as i32 >> rate)) as aom_cdf_prob;
-        }
-        i += 1;
-        if !(i < nsymbs - 1) {
-            break;
+            *slot = (prob - (prob >> rate)) as aom_cdf_prob;
         }
     }
-    let fresh2 = &raw mut *cdf.offset(nsymbs as isize);
-    *fresh2 = (*fresh2 as i32 + (count < 32) as i32) as aom_cdf_prob;
+    cdf[nsymbs] = (cdf[nsymbs] as i32 + i32::from(count < 32)) as aom_cdf_prob;
+}
+
+// SAFETY: caller guarantees `cdf` points to at least `nsymbs + 1` writable
+// `aom_cdf_prob` entries (the AV1 `CDF_SIZE(nsymbs)` layout) with `1 <= nsymbs < 17`.
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn update_cdf(cdf: *mut aom_cdf_prob, val: i8, nsymbs: i32) {
+    let n = nsymbs as usize;
+    let slice = core::slice::from_raw_parts_mut(cdf, n + 1);
+    update_cdf_slice(slice, val, n);
 }

@@ -11,75 +11,62 @@
 
 // Ported from upstream/aom/aom_dsp/mathutils.h: the functions and tables that more than one module uses.
 
-use crate::platform::libm::fabs;
+#![forbid(unsafe_code)]
 
 pub(crate) const TINY_NEAR_ZERO: f64 = 1.0E-16f64;
 
+/// Solves `A * x = b` via Gaussian elimination with partial pivoting, preserving
+/// upstream libaom's exact pivot-comparison and floating-point operation order.
+/// Returns `1` on success and `0` if a pivot is smaller than [`TINY_NEAR_ZERO`].
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn linsolve(
-    n: i32,
-    A: *mut f64,
-    stride: i32,
-    b: *mut f64,
-    x: *mut f64,
+pub(crate) fn linsolve(
+    n: usize,
+    a: &mut [f64],
+    stride: usize,
+    b: &mut [f64],
+    x: &mut [f64],
 ) -> i32 {
-    let mut i: i32 = 0;
-    let mut j: i32 = 0;
-    let mut k: i32 = 0;
-    let mut c: f64 = 0.;
-    k = 0;
-    while k < n - 1 {
-        i = n - 1;
-        while i > k {
-            if fabs(*A.offset(((i - 1) * stride + k) as isize))
-                < fabs(*A.offset((i * stride + k) as isize))
-            {
-                j = 0;
-                while j < n {
-                    c = *A.offset((i * stride + j) as isize);
-                    *A.offset((i * stride + j) as isize) =
-                        *A.offset(((i - 1) * stride + j) as isize);
-                    *A.offset(((i - 1) * stride + j) as isize) = c;
-                    j += 1;
+    if n == 0 {
+        return 1;
+    }
+    for k in 0..n - 1 {
+        // Bring the largest pivot into row `k` via adjacent swaps, matching
+        // upstream's exact tie-breaking and swap order.
+        for i in (k + 1..n).rev() {
+            if a[(i - 1) * stride + k].abs() < a[i * stride + k].abs() {
+                for j in 0..n {
+                    a.swap(i * stride + j, (i - 1) * stride + j);
                 }
-                c = *b.offset(i as isize);
-                *b.offset(i as isize) = *b.offset((i - 1) as isize);
-                *b.offset((i - 1) as isize) = c;
+                b.swap(i, i - 1);
             }
-            i -= 1;
         }
-        i = k;
-        while i < n - 1 {
-            if fabs(*A.offset((k * stride + k) as isize)) < TINY_NEAR_ZERO {
+        // Forward elimination.
+        for i in k..n - 1 {
+            let pivot = a[k * stride + k];
+            if pivot.abs() < TINY_NEAR_ZERO {
                 return 0;
             }
-            c = *A.offset(((i + 1) * stride + k) as isize) / *A.offset((k * stride + k) as isize);
-            j = 0;
-            while j < n {
-                *A.offset(((i + 1) * stride + j) as isize) -=
-                    c * *A.offset((k * stride + j) as isize);
-                j += 1;
+            let c = a[(i + 1) * stride + k] / pivot;
+            for j in 0..n {
+                let val = a[k * stride + j];
+                a[(i + 1) * stride + j] -= c * val;
             }
-            *b.offset((i + 1) as isize) -= c * *b.offset(k as isize);
-            i += 1;
+            b[i + 1] -= c * b[k];
         }
-        k += 1;
     }
-    i = n - 1;
-    while i >= 0 {
-        if fabs(*A.offset((i * stride + i) as isize)) < TINY_NEAR_ZERO {
+    // Back substitution.
+    for i in (0..n).rev() {
+        let diag = a[i * stride + i];
+        if diag.abs() < TINY_NEAR_ZERO {
             return 0;
         }
-        c = 0 as f64;
-        j = i + 1;
-        while j <= n - 1 {
-            c += *A.offset((i * stride + j) as isize) * *x.offset(j as isize);
-            j += 1;
+        let mut c = 0.0f64;
+        for j in i + 1..n {
+            c += a[i * stride + j] * x[j];
         }
-        *x.offset(i as isize) = (*b.offset(i as isize) - c) / *A.offset((i * stride + i) as isize);
-        i -= 1;
+        x[i] = (b[i] - c) / diag;
     }
-    return 1;
+    1
 }
 
 #[inline]
@@ -91,4 +78,33 @@ pub(crate) fn approx_exp(y: f32) -> f32 {
     // Magic number that controls the accuracy of the approximation.
     const C: i32 = 60801;
     f32::from_bits(((y * A) as i32 + ((B << 23) - C)) as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linsolve_solves_pivoted_and_singular_systems() {
+        // 3x3 system requiring row swaps (zero in A[0,0]), solution x = (1, 2, 1):
+        //   0*x + 2*y + 1*z =  5
+        //   1*x - 2*y - 3*z = -6
+        //  -1*x + 1*y + 2*z =  3
+        let mut a = [0.0, 2.0, 1.0, 1.0, -2.0, -3.0, -1.0, 1.0, 2.0];
+        let mut b = [5.0, -6.0, 3.0];
+        let mut x = [0.0; 3];
+        assert_eq!(linsolve(3, &mut a, 3, &mut b, &mut x), 1);
+        assert!((x[0] - 1.0).abs() < 1e-12);
+        assert!((x[1] - 2.0).abs() < 1e-12);
+        assert!((x[2] - 1.0).abs() < 1e-12);
+
+        // Singular system must return 0.
+        let mut singular = [1.0, 2.0, 2.0, 4.0];
+        let mut sb = [3.0, 6.0];
+        let mut sx = [0.0; 2];
+        assert_eq!(linsolve(2, &mut singular, 2, &mut sb, &mut sx), 0);
+
+        // Empty system succeeds trivially.
+        assert_eq!(linsolve(0, &mut [], 0, &mut [], &mut []), 1);
+    }
 }

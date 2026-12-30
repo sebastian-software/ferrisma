@@ -83,7 +83,17 @@ unsafe extern "C-unwind" fn least_squares_solve(
     x: *mut f64,
     n: i32,
 ) -> i32 {
-    return linsolve(n, mat, n, y, x);
+    if n <= 0 {
+        return 1;
+    }
+    let nu = n as usize;
+    return linsolve(
+        nu,
+        core::slice::from_raw_parts_mut(mat, nu * nu),
+        nu,
+        core::slice::from_raw_parts_mut(y, nu),
+        core::slice::from_raw_parts_mut(x, nu),
+    );
 }
 #[inline]
 unsafe extern "C-unwind" fn lcg_randint(state: *mut u32, n: u32) -> u32 {

@@ -2168,6 +2168,7 @@ pub type InterpKernel = [i16; 8];
 pub struct aom_reader {
     pub buffer: *const u8,
     pub buffer_end: *const u8,
+    pub buffer_len: usize,
     pub ec: od_ec_dec,
     pub allow_update_cdf: u8,
 }
@@ -2188,8 +2189,6 @@ pub struct aom_read_bit_buffer {
 
 // ---- aom_dsp/bitwriter.h ----
 
-#[derive(Copy, Clone)]
-#[repr(C)]
 pub struct aom_writer {
     pub pos: u32,
     pub buffer: *mut u8,
@@ -2235,27 +2234,30 @@ pub const OD_BITRES: i32 = 3;
 
 // ---- aom_dsp/entdec.h ----
 
+#[derive(Copy, Clone, Default)]
+pub struct OdEcDecCore {
+    pub tell_offs: i32,
+    pub pos: usize,
+    pub dif: od_ec_window,
+    pub rng: u16,
+    pub cnt: i16,
+}
+
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct od_ec_dec {
     pub buf: *const u8,
-    pub tell_offs: i32,
-    pub end: *const u8,
-    pub bptr: *const u8,
-    pub dif: od_ec_window,
-    pub rng: u16,
-    pub cnt: i16,
+    pub len: usize,
+    pub core: OdEcDecCore,
 }
 
 // ---- aom_dsp/entenc.h ----
 
 pub type od_ec_enc_window = u64;
 
-#[derive(Copy, Clone)]
-#[repr(C)]
+#[derive(Default)]
 pub struct od_ec_enc {
-    pub buf: *mut u8,
-    pub storage: u32,
+    pub buf: Vec<u8>,
     pub offs: u32,
     pub low: od_ec_enc_window,
     pub rng: u16,
