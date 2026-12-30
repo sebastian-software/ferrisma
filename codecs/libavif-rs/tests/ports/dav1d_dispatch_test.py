@@ -39,13 +39,50 @@ def function_body(source, name):
     return source[start:source.index('\n}\n', start) + 3]
 
 
-def kernel_init_problems(source, name, calls):
+def strip_cfg_test_modules(source):
+    """Strip brace-balanced `#[cfg(test)] mod <name> { ... }` blocks from comment/literal-blanked code."""
+    pattern = re.compile(r'^#\[cfg\(test\)\]\n(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{', re.M)
+    out = []
+    pos = 0
+    while True:
+        match = pattern.search(source, pos)
+        if not match:
+            out.append(source[pos:])
+            return ''.join(out)
+        out.append(source[pos:match.start()])
+        depth = 0
+        idx = match.end() - 1
+        while idx < len(source):
+            ch = source[idx]
+            if ch == '{':
+                depth += 1
+            elif ch == '}':
+                depth -= 1
+                if depth == 0:
+                    idx += 1
+                    break
+            idx += 1
+        else:
+            raise AssertionError('Unbalanced braces in #[cfg(test)] module')
+        pos = idx
+
+
+def kernel_init_problems(source, name, calls, total_simd_calls=None):
     """Whether the function `name` makes exactly the (cfg, call) kernel initializations."""
-    source = code(source)
-    body = function_body(source, name)
+    stripped = code(source)
+    body = function_body(stripped, name)
     # Each pair follows a finished statement, so no further attribute applies to it.
-    problems = [call for cfg, call in calls if not re.search(rf'[;}}]\n    {re.escape(cfg)}\n    {re.escape(call)}\n', body)]
-    if source.count('simd::') != len(calls):
+    problems = [
+        call
+        for cfg, call in calls
+        if not re.search(
+            rf'[;}}]\n    {re.escape(cfg)}\n    (?:unsafe \{{\n        {re.escape(call)}\n    \}}|{re.escape(call)})\n',
+            body,
+        )
+    ]
+    non_test = strip_cfg_test_modules(code(source, literals=True))
+    expected_total = len(calls) if total_simd_calls is None else total_simd_calls
+    if non_test.count('simd::') != expected_total:
         problems.append('another use of a kernel module')
     return problems
 
@@ -100,14 +137,20 @@ class Dav1dDispatchTest(unittest.TestCase):
 
     def test_every_family_calls_its_kernel_init_per_target(self):
         for family, (unit, init, arguments) in FAMILIES.items():
+            dedup = SRC / f'{family}_dsp.rs'
             for bpc in (8, 16):
-                source = (SRC / f'b{bpc}/{family}_tmpl.rs').read_text()
+                source_path = dedup if dedup.exists() else SRC / f'b{bpc}/{family}_tmpl.rs'
+                source = source_path.read_text()
                 calls = [(cfg, f'crate::simd::{arch}::{family}::{init}_{arch}_{bpc}bpc({arguments});')
                          for arch, cfg in ARCH_CFG.items()
                          # The x86 loop-restoration kernels are not ported.
                          if (family, arch) != ('looprestoration', 'x86')]
+                total_simd_calls = len(calls) * 2 if dedup.exists() else len(calls)
                 with self.subTest(family=family, bpc=bpc):
-                    self.assertEqual(kernel_init_problems(source, f'dav1d_{unit}_dsp_init_{bpc}bpc', calls), [])
+                    self.assertEqual(
+                        kernel_init_problems(source, f'dav1d_{unit}_dsp_init_{bpc}bpc', calls, total_simd_calls),
+                        [],
+                    )
 
     def test_changed_kernel_init_is_found(self):
         cfg, call = ARCH_CFG['arm'], 'crate::simd::arm::cdef::init(c);'
@@ -121,9 +164,12 @@ class Dav1dDispatchTest(unittest.TestCase):
             source.replace(f'    {cfg}\n    {call}', f'    /*\n    {cfg}\n    {call}\n    */'),
             source.replace('aarch64', 'x86_64'),
             source.replace(call, call + '\n    crate::simd::arm::cdef::other();'),
+            source + '#[cfg(test)]\nmod tests {\n    fn t() { let _ = "{"; crate::simd::cpu::CPU_MASK_TEST_LOCK; }\n}\nfn after_tests() {\n    crate::simd::foo();\n}\n',
         ):
             self.assertNotEqual(changed, source)
             self.assertNotEqual(kernel_init_problems(changed, 'init', [(cfg, call)]), [], changed)
+        with_tests_only = source + '#[cfg(test)]\nmod tests {\n    fn t() { let _ = "{"; crate::simd::cpu::CPU_MASK_TEST_LOCK; }\n}\n'
+        self.assertEqual(kernel_init_problems(with_tests_only, 'init', [(cfg, call)]), [])
 
     def test_symbol_reader_uses_the_kernels_with_the_original_sizes(self):
         original = original_symbol_sizes()

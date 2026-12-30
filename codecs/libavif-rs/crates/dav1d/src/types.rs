@@ -1430,17 +1430,6 @@ pub const FLIPADST_FLIPADST: TxfmType = 6;
 pub const V_DCT: TxfmType = 10;
 pub const WHT_WHT: TxfmType = 16;
 
-// ---- src/itx_1d.h ----
-
-pub type Tx1dType = u32;
-
-pub const DCT: Tx1dType = 0;
-pub const ADST: Tx1dType = 1;
-pub const IDENTITY: Tx1dType = 2;
-pub const FLIPADST: Tx1dType = 3;
-
-pub type itx_1d_fn = Option<unsafe extern "C" fn(*mut i32, isize, i32, i32) -> ()>;
-
 // ---- src/levels.h ----
 
 pub type ObuMetaType = u32;

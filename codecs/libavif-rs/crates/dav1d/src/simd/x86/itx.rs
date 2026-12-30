@@ -252,7 +252,7 @@ mod tests {
 
     /// The table after the translated init under a CPU mask.
     fn table8(mask: u32) -> [[Option<usize>; 17]; 19] {
-        use crate::b8::itx_tmpl::dav1d_itx_dsp_init_8bpc;
+        use crate::itx_dsp::dav1d_itx_dsp_init_8bpc;
         use crate::b8::types::Dav1dInvTxfmDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
         unsafe {
@@ -330,7 +330,7 @@ mod tests {
 
     /// The 16 bpc table after the translated init at `bpc` under a CPU mask.
     fn table16(mask: u32, bpc: c_int) -> [[Option<usize>; 17]; 19] {
-        use crate::b16::itx_tmpl::dav1d_itx_dsp_init_16bpc;
+        use crate::itx_dsp::dav1d_itx_dsp_init_16bpc;
         use crate::b16::types::Dav1dInvTxfmDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
         unsafe {
