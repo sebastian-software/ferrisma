@@ -10,28 +10,41 @@
  */
 
 // Ported from upstream/aom/aom_dsp/blk_sse_sum.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+#[inline]
+fn blk_sse_sum_row(row: &[i16]) -> (i32, i64) {
+    let mut sum: i32 = 0;
+    let mut sse: i64 = 0;
+    for &v in row {
+        let val = i32::from(v);
+        sum = sum.wrapping_add(val);
+        sse = sse.wrapping_add(i64::from(val.wrapping_mul(val)));
+    }
+    (sum, sse)
+}
+
+// SAFETY: caller guarantees `x_sum` and `x2_sum` are valid for writes (they may
+// be uninitialized) and, when `bw > 0 && bh > 0`, `data` points to `bh`
+// readable rows of `bw` `i16` values at `stride`.
 pub unsafe extern "C-unwind" fn aom_get_blk_sse_sum_c(
-    mut data: *const i16,
+    data: *const i16,
     stride: i32,
     bw: i32,
     bh: i32,
     x_sum: *mut i32,
     x2_sum: *mut i64,
 ) {
-    *x_sum = 0;
-    *x2_sum = 0 as i64;
-    let mut i: i32 = 0;
-    while i < bh {
-        let mut j: i32 = 0;
-        while j < bw {
-            let val: i32 = *data.offset(j as isize) as i32;
-            *x_sum += val;
-            *x2_sum += (val * val) as i64;
-            j += 1;
+    let mut sum: i32 = 0;
+    let mut sse: i64 = 0;
+    if bw > 0 && bh > 0 {
+        let bw = bw as usize;
+        for i in 0..bh as isize {
+            let row = core::slice::from_raw_parts(data.offset(i * stride as isize), bw);
+            let (rs, r2) = blk_sse_sum_row(row);
+            sum = sum.wrapping_add(rs);
+            sse = sse.wrapping_add(r2);
         }
-        data = data.offset(stride as isize);
-        i += 1;
     }
+    x_sum.write(sum);
+    x2_sum.write(sse);
 }

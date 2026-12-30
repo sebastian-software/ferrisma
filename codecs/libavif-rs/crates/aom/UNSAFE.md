@@ -24,12 +24,12 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 1.97 % |
-| Function-body lines | 344,199 |
-| Safe function-body lines | 6,791 |
-| `unsafe` function-body lines | 337,408 |
-| `unsafe` regions | 8,423 |
-| Regions without a `SAFETY:` comment | 8,362 |
+| Safe share of function-body lines | 2.18 % |
+| Function-body lines | 343,489 |
+| Safe function-body lines | 7,522 |
+| `unsafe` function-body lines | 335,967 |
+| `unsafe` regions | 8,418 |
+| Regions without a `SAFETY:` comment | 8,281 |
 | Modules | 324 |
 | Modules without an `unsafe` region | 30 |
 | Modules under `#![forbid(unsafe_code)]` | 28 |
@@ -47,7 +47,7 @@ No region is a measured exception so far.
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 17 | 17 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 2,796 | 2,794 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 5,605 | 5,551 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 5,600 | 5,470 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -82,6 +82,28 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom/src/aom_image.rs` | `unsafe` block in `picture_metadata_count` | translated C | `img` is a valid decoded `aom_image_t` whose non-null `metadata` pointer refers to a live `aom_metadata_array_t`. |
 | `libaom/aom/src/aom_image.rs` | `unsafe` block in `picture_metadata` | translated C | `img` is a valid decoded `aom_image_t`; `index` is bounds-checked against `array.sz`, and the payload slice borrows `img` for `'_`. |
 | `libaom/aom/src/aom_image.rs` | `unsafe` block in `image_samples` | translated C | `img` comes from `AV1_GET_NEW_FRAME_IMAGE` on a live codec context, so its plane pointers and strides cover `plane_width` x `plane_height` samples for each active plane. |
+| `libaom/aom_dsp/avg.rs` | `fn aom_minmax_8x8_c` | translated C | caller guarantees `s` and `d` point to 8 readable rows of 8 `u8` samples at strides `p` and `dp`, and `min`/`max` are valid for writes. |
+| `libaom/aom_dsp/avg.rs` | `fn aom_avg_4x4_c` | translated C | caller guarantees `s` points to 4 readable rows of 4 `u8` samples at stride `p`. |
+| `libaom/aom_dsp/avg.rs` | `fn aom_avg_8x8_c` | translated C | caller guarantees `s` points to 8 readable rows of 8 `u8` samples at stride `p`. |
+| `libaom/aom_dsp/avg.rs` | `fn aom_avg_8x8_quad_c` | translated C | caller guarantees `s` covers the 16x16 region at `(x16_idx, y16_idx)` with stride `p`, and `avg` points to 4 writable (possibly uninitialized) `i32` slots. |
+| `libaom/aom_dsp/avg.rs` | `fn aom_highbd_avg_8x8_c` | translated C | caller guarantees `s8` is a `CONVERT_TO_BYTEPTR`-encoded pointer to 8 readable rows of 8 `u16` samples at stride `p`. |
+| `libaom/aom_dsp/avg.rs` | `fn aom_highbd_avg_4x4_c` | translated C | caller guarantees `s8` is a `CONVERT_TO_BYTEPTR`-encoded pointer to 4 readable rows of 4 `u16` samples at stride `p`. |
+| `libaom/aom_dsp/avg.rs` | `fn aom_highbd_minmax_8x8_c` | translated C | caller guarantees `s8` and `d8` are `CONVERT_TO_BYTEPTR`-encoded pointers to 8 readable rows of 8 `u16` samples at strides `p` and `dp`, and `min`/`max` are valid for writes. |
+| `libaom/aom_dsp/avg.rs` | `fn aom_hadamard_4x4_c` | translated C | caller guarantees `src_diff` points to 4 readable rows of 4 `i16` values at `src_stride`, and `coeff` points to 16 writable (possibly uninitialized) `tran_low_t` values not aliasing `src_diff`. |
+| `libaom/aom_dsp/avg.rs` | `fn aom_hadamard_8x8_c` | translated C | caller guarantees `src_diff` points to 8 readable rows of 8 `i16` values at `src_stride`, and `coeff` points to 64 writable (possibly uninitialized) `tran_low_t` values not aliasing `src_diff`. |
+| `libaom/aom_dsp/avg.rs` | `fn aom_hadamard_lp_8x8_c` | translated C | caller guarantees `src_diff` points to 8 readable rows of 8 `i16` values at `src_stride`, and `coeff` points to 64 writable (possibly uninitialized) `i16` values not aliasing `src_diff`. |
+| `libaom/aom_dsp/avg.rs` | `fn aom_hadamard_lp_8x8_dual_c` | translated C | caller guarantees `src_diff` points to 8 readable rows of 16 `i16` values at `src_stride`, and `coeff` points to 128 writable (possibly uninitialized) `i16` values not aliasing `src_diff`. |
+| `libaom/aom_dsp/avg.rs` | `fn aom_hadamard_16x16_c` | translated C | caller guarantees `src_diff` points to 16 readable rows of 16 `i16` values at `src_stride`, and `coeff` points to 256 writable (possibly uninitialized) `tran_low_t` values not aliasing `src_diff`. |
+| `libaom/aom_dsp/avg.rs` | `fn aom_hadamard_lp_16x16_c` | translated C | caller guarantees `src_diff` points to 16 readable rows of 16 `i16` values at `src_stride`, and `coeff` points to 256 writable (possibly uninitialized) `i16` values not aliasing `src_diff`. |
+| `libaom/aom_dsp/avg.rs` | `fn aom_hadamard_32x32_c` | translated C | caller guarantees `src_diff` points to 32 readable rows of 32 `i16` values at `src_stride`, and `coeff` points to 1024 writable (possibly uninitialized) `tran_low_t` values not aliasing `src_diff`. |
+| `libaom/aom_dsp/avg.rs` | `fn aom_highbd_hadamard_8x8_c` | translated C | caller guarantees `src_diff` points to 8 readable rows of 8 `i16` values at `src_stride`, and `coeff` points to 64 writable (possibly uninitialized) `tran_low_t` values not aliasing `src_diff`. |
+| `libaom/aom_dsp/avg.rs` | `fn aom_highbd_hadamard_16x16_c` | translated C | caller guarantees `src_diff` points to 16 readable rows of 16 `i16` values at `src_stride`, and `coeff` points to 256 writable (possibly uninitialized) `tran_low_t` values not aliasing `src_diff`. |
+| `libaom/aom_dsp/avg.rs` | `fn aom_highbd_hadamard_32x32_c` | translated C | caller guarantees `src_diff` points to 32 readable rows of 32 `i16` values at `src_stride`, and `coeff` points to 1024 writable (possibly uninitialized) `tran_low_t` values not aliasing `src_diff`. |
+| `libaom/aom_dsp/avg.rs` | `fn aom_satd_c` | translated C | caller guarantees that when `length > 0`, `coeff` points to `length` readable `tran_low_t` values. |
+| `libaom/aom_dsp/avg.rs` | `fn aom_satd_lp_c` | translated C | caller guarantees that when `length > 0`, `coeff` points to `length` readable `i16` values. |
+| `libaom/aom_dsp/avg.rs` | `fn aom_int_pro_row_c` | translated C | caller guarantees `height >= 2`, and when `width > 0`, `hbuf` points to `width` writable (possibly uninitialized) `i16` entries and `ref_0` points to `height` readable rows of `width` `u8` samples at `ref_stride`, not aliasing `hbuf`. |
+| `libaom/aom_dsp/avg.rs` | `fn aom_int_pro_col_c` | translated C | caller guarantees that when `height > 0`, `vbuf` points to `height` writable (possibly uninitialized) `i16` entries and, when `width > 0`, `ref_0` points to `height` readable rows of `width` `u8` samples at `ref_stride`, not aliasing `vbuf`. |
+| `libaom/aom_dsp/avg.rs` | `fn aom_vector_var_c` | translated C | caller guarantees `bwl >= 0` and `ref_0` and `src` each point to `4 << bwl` readable `i16` values. |
 | `libaom/aom_dsp/bitreader.rs` | `fn aom_reader_init` | translated C | caller guarantees `r` is valid for writes (it may point to uninitialized `aom_reader` storage) and, when `size != 0`, `buffer` points to at least `size` readable bytes that remain valid for the reader's lifetime. |
 | `libaom/aom_dsp/bitreader.rs` | `fn reader_parts` | translated C | caller guarantees `r` points to an initialized `aom_reader` whose underlying buffer (`ec.buf[..ec.len]`) remains valid and readable for `'a`. |
 | `libaom/aom_dsp/bitreader.rs` | `fn aom_read_bit_` | translated C | caller guarantees `r` points to an initialized `aom_reader` with a live backing buffer. |
@@ -108,7 +130,61 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/bitwriter_buffer.rs` | `fn aom_wb_write_inv_signed_literal` | translated C | caller guarantees `wb` is valid and its backing buffer has room for `bits + 1` written bits. |
 | `libaom/aom_dsp/bitwriter_buffer.rs` | `fn aom_wb_write_uvlc` | translated C | caller guarantees `wb` is valid and its backing buffer has room for the UVLC codeword. |
 | `libaom/aom_dsp/bitwriter_buffer.rs` | `fn aom_wb_write_signed_primitive_refsubexpfin` | translated C | caller guarantees `wb` is valid and its backing buffer has room for the encoded primitive. |
+| `libaom/aom_dsp/blk_sse_sum.rs` | `fn aom_get_blk_sse_sum_c` | translated C | caller guarantees `x_sum` and `x2_sum` are valid for writes (they may be uninitialized) and, when `bw > 0 && bh > 0`, `data` points to `bh` readable rows of `bw` `i16` values at `stride`. |
+| `libaom/aom_dsp/fwd_txfm.rs` | `fn aom_fdct4x4_c` | translated C | caller guarantees `input` points to 4 readable rows of 4 `i16` values at `stride`, and `output` points to 16 writable (possibly uninitialized) `tran_low_t` entries not aliasing `input`. |
+| `libaom/aom_dsp/fwd_txfm.rs` | `fn aom_fdct4x4_lp_c` | translated C | caller guarantees `input` points to 4 readable rows of 4 `i16` values at `stride`, and `output` points to 16 writable (possibly uninitialized) `i16` entries not aliasing `input`. |
 | `libaom/aom_dsp/prob.rs` | `fn update_cdf` | translated C | caller guarantees `cdf` points to at least `nsymbs + 1` writable `aom_cdf_prob` entries (the AV1 `CDF_SIZE(nsymbs)` layout) with `1 <= nsymbs < 17`. |
+| `libaom/aom_dsp/psnr.rs` | `fn get_sse` | translated C | caller guarantees `a` and `b` point to `height` readable rows of `width` `u8` samples at `a_stride` and `b_stride`, and `aom_sse` RTCD is initialized. |
+| `libaom/aom_dsp/psnr.rs` | `fn highbd_get_sse` | translated C | caller guarantees `a8` and `b8` are `CONVERT_TO_BYTEPTR`-encoded pointers to `height` readable rows of `width` `u16` samples at `a_stride` and `b_stride`, and `aom_highbd_sse` RTCD is initialized. |
+| `libaom/aom_dsp/psnr.rs` | `fn plane_var` | translated C | caller guarantees `a` points to a valid `YV12_BUFFER_CONFIG` whose `plane` (`0..3`) buffer covers `[hstart..hstart+width] x [vstart..vstart+height]` (encoded via `CONVERT_TO_BYTEPTR` when `highbd`), and RTCD `aom_var_2d_u{8,16}` is initialized. |
+| `libaom/aom_dsp/psnr.rs` | `fn plane_sse_part` | translated C | caller guarantees `a` and `b` point to valid `YV12_BUFFER_CONFIG` structs whose `plane` (`0..3`) buffers cover `[hstart..hstart+width] x [vstart..vstart+height]` (encoded via `CONVERT_TO_BYTEPTR` when `highbd`). |
+| `libaom/aom_dsp/psnr.rs` | `fn plane_sse_full` | translated C | caller guarantees `a` and `b` point to valid `YV12_BUFFER_CONFIG` structs with matching crop dimensions on `plane` (`0..3`) and readable plane buffers (with `YV12_FLAG_HIGHBITDEPTH` set when `highbd`). |
+| `libaom/aom_dsp/psnr.rs` | `fn aom_get_y_var` | translated C | caller guarantees `a` points to a valid 8-bit `YV12_BUFFER_CONFIG` whose Y plane covers `[hstart..hstart+width] x [vstart..vstart+height]`. |
+| `libaom/aom_dsp/psnr.rs` | `fn aom_get_u_var` | translated C | caller guarantees `a` points to a valid 8-bit `YV12_BUFFER_CONFIG` whose U plane covers `[hstart..hstart+width] x [vstart..vstart+height]`. |
+| `libaom/aom_dsp/psnr.rs` | `fn aom_get_v_var` | translated C | caller guarantees `a` points to a valid 8-bit `YV12_BUFFER_CONFIG` whose V plane covers `[hstart..hstart+width] x [vstart..vstart+height]`. |
+| `libaom/aom_dsp/psnr.rs` | `fn aom_get_y_sse_part` | translated C | caller guarantees `a` and `b` point to valid 8-bit `YV12_BUFFER_CONFIG` buffers whose Y planes cover `[hstart..hstart+width] x [vstart..vstart+height]`. |
+| `libaom/aom_dsp/psnr.rs` | `fn aom_get_y_sse` | translated C | caller guarantees `a` and `b` point to valid 8-bit `YV12_BUFFER_CONFIG` buffers with matching Y crop dimensions. |
+| `libaom/aom_dsp/psnr.rs` | `fn aom_get_u_sse_part` | translated C | caller guarantees `a` and `b` point to valid 8-bit `YV12_BUFFER_CONFIG` buffers whose U planes cover `[hstart..hstart+width] x [vstart..vstart+height]`. |
+| `libaom/aom_dsp/psnr.rs` | `fn aom_get_u_sse` | translated C | caller guarantees `a` and `b` point to valid 8-bit `YV12_BUFFER_CONFIG` buffers with matching UV crop dimensions. |
+| `libaom/aom_dsp/psnr.rs` | `fn aom_get_v_sse_part` | translated C | caller guarantees `a` and `b` point to valid 8-bit `YV12_BUFFER_CONFIG` buffers whose V planes cover `[hstart..hstart+width] x [vstart..vstart+height]`. |
+| `libaom/aom_dsp/psnr.rs` | `fn aom_get_v_sse` | translated C | caller guarantees `a` and `b` point to valid 8-bit `YV12_BUFFER_CONFIG` buffers with matching UV crop dimensions. |
+| `libaom/aom_dsp/psnr.rs` | `fn aom_highbd_get_y_var` | translated C | caller guarantees `a` points to a valid high-bitdepth `YV12_BUFFER_CONFIG` whose Y plane covers `[hstart..hstart+width] x [vstart..vstart+height]`. |
+| `libaom/aom_dsp/psnr.rs` | `fn aom_highbd_get_u_var` | translated C | caller guarantees `a` points to a valid high-bitdepth `YV12_BUFFER_CONFIG` whose U plane covers `[hstart..hstart+width] x [vstart..vstart+height]`. |
+| `libaom/aom_dsp/psnr.rs` | `fn aom_highbd_get_v_var` | translated C | caller guarantees `a` points to a valid high-bitdepth `YV12_BUFFER_CONFIG` whose V plane covers `[hstart..hstart+width] x [vstart..vstart+height]`. |
+| `libaom/aom_dsp/psnr.rs` | `fn aom_highbd_get_y_sse_part` | translated C | caller guarantees `a` and `b` point to valid high-bitdepth `YV12_BUFFER_CONFIG` buffers whose Y planes cover `[hstart..hstart+width] x [vstart..vstart+height]`. |
+| `libaom/aom_dsp/psnr.rs` | `fn aom_highbd_get_y_sse` | translated C | caller guarantees `a` and `b` point to valid high-bitdepth `YV12_BUFFER_CONFIG` buffers with matching Y crop dimensions. |
+| `libaom/aom_dsp/psnr.rs` | `fn aom_highbd_get_u_sse_part` | translated C | caller guarantees `a` and `b` point to valid high-bitdepth `YV12_BUFFER_CONFIG` buffers whose U planes cover `[hstart..hstart+width] x [vstart..vstart+height]`. |
+| `libaom/aom_dsp/psnr.rs` | `fn aom_highbd_get_u_sse` | translated C | caller guarantees `a` and `b` point to valid high-bitdepth `YV12_BUFFER_CONFIG` buffers with matching UV crop dimensions. |
+| `libaom/aom_dsp/psnr.rs` | `fn aom_highbd_get_v_sse_part` | translated C | caller guarantees `a` and `b` point to valid high-bitdepth `YV12_BUFFER_CONFIG` buffers whose V planes cover `[hstart..hstart+width] x [vstart..vstart+height]`. |
+| `libaom/aom_dsp/psnr.rs` | `fn aom_highbd_get_v_sse` | translated C | caller guarantees `a` and `b` point to valid high-bitdepth `YV12_BUFFER_CONFIG` buffers with matching UV crop dimensions. |
+| `libaom/aom_dsp/psnr.rs` | `fn aom_get_sse_plane` | translated C | caller guarantees `a` and `b` point to valid `YV12_BUFFER_CONFIG` buffers with matching crop dimensions for `plane` (`0..=2`), and highbd flags set when `highbd != 0`. |
+| `libaom/aom_dsp/psnr.rs` | `fn aom_calc_highbd_psnr` | translated C | caller guarantees `a` and `b` point to valid `YV12_BUFFER_CONFIG` buffers with matching Y and UV crop dimensions and readable planes, and `psnr` is valid for writes (it may point to uninitialized `PSNR_STATS`). |
+| `libaom/aom_dsp/psnr.rs` | `fn aom_calc_psnr` | translated C | caller guarantees `a` and `b` point to valid 8-bit `YV12_BUFFER_CONFIG` buffers with matching Y and UV crop dimensions and readable planes, and `psnr` is valid for writes (it may point to uninitialized `PSNR_STATS`). |
+| `libaom/aom_dsp/quantize.rs` | `fn aom_quantize_b_adaptive_helper_c` | translated C | caller guarantees `zbin_ptr`, `round_ptr`, `quant_ptr`, `quant_shift_ptr`, and `dequant_ptr` each point to at least 2 readable `i16` entries; `eob_ptr` is valid for writes; and when `n_coeffs > 0`, `coeff_ptr` and `scan` (and non-null `qm_ptr`/`iqm_ptr`) point to `n_coeffs` readable entries, `qcoeff_ptr` and `dqcoeff_ptr` point to `n_coeffs` non-aliasing writable (possibly uninitialized) `tran_low_t` entries, and `scan` values are in `0..n_coeffs`. |
+| `libaom/aom_dsp/quantize.rs` | `fn aom_quantize_b_helper_c` | translated C | caller guarantees the same buffer validity, length, non-aliasing, and scan-range preconditions as `aom_quantize_b_adaptive_helper_c`, plus non-null `iscan` points to `n_coeffs` readable entries. |
+| `libaom/aom_dsp/quantize.rs` | `fn aom_highbd_quantize_b_adaptive_helper_c` | translated C | caller guarantees the same buffer validity, length, non-aliasing, and scan-range preconditions as `aom_quantize_b_adaptive_helper_c`. |
+| `libaom/aom_dsp/quantize.rs` | `fn aom_highbd_quantize_b_helper_c` | translated C | caller guarantees the same buffer validity, length, non-aliasing, and scan-range preconditions as `aom_quantize_b_helper_c`. |
+| `libaom/aom_dsp/quantize.rs` | `fn aom_quantize_b_adaptive_c` | translated C | caller upholds `aom_quantize_b_adaptive_helper_c`'s buffer contract. |
+| `libaom/aom_dsp/quantize.rs` | `fn aom_quantize_b_32x32_adaptive_c` | translated C | caller upholds `aom_quantize_b_adaptive_helper_c`'s buffer contract. |
+| `libaom/aom_dsp/quantize.rs` | `fn aom_quantize_b_64x64_adaptive_c` | translated C | caller upholds `aom_quantize_b_adaptive_helper_c`'s buffer contract. |
+| `libaom/aom_dsp/quantize.rs` | `fn aom_highbd_quantize_b_adaptive_c` | translated C | caller upholds `aom_highbd_quantize_b_adaptive_helper_c`'s buffer contract. |
+| `libaom/aom_dsp/quantize.rs` | `fn aom_highbd_quantize_b_32x32_adaptive_c` | translated C | caller upholds `aom_highbd_quantize_b_adaptive_helper_c`'s buffer contract. |
+| `libaom/aom_dsp/quantize.rs` | `fn aom_highbd_quantize_b_64x64_adaptive_c` | translated C | caller upholds `aom_highbd_quantize_b_adaptive_helper_c`'s buffer contract. |
+| `libaom/aom_dsp/quantize.rs` | `fn aom_quantize_b_c` | translated C | caller upholds `aom_quantize_b_helper_c`'s buffer contract. |
+| `libaom/aom_dsp/quantize.rs` | `fn aom_quantize_b_32x32_c` | translated C | caller upholds `aom_quantize_b_helper_c`'s buffer contract. |
+| `libaom/aom_dsp/quantize.rs` | `fn aom_quantize_b_64x64_c` | translated C | caller upholds `aom_quantize_b_helper_c`'s buffer contract. |
+| `libaom/aom_dsp/quantize.rs` | `fn aom_highbd_quantize_b_c` | translated C | caller upholds `aom_highbd_quantize_b_helper_c`'s buffer contract. |
+| `libaom/aom_dsp/quantize.rs` | `fn aom_highbd_quantize_b_32x32_c` | translated C | caller upholds `aom_highbd_quantize_b_helper_c`'s buffer contract. |
+| `libaom/aom_dsp/quantize.rs` | `fn aom_highbd_quantize_b_64x64_c` | translated C | caller upholds `aom_highbd_quantize_b_helper_c`'s buffer contract. |
+| `libaom/aom_dsp/sse.rs` | `fn aom_sse_c` | translated C | caller guarantees that when `width > 0 && height > 0`, `a` and `b` point to `height` readable rows of `width` `u8` samples at `a_stride` and `b_stride`. |
+| `libaom/aom_dsp/sse.rs` | `fn aom_highbd_sse_c` | translated C | caller guarantees that when `width > 0 && height > 0`, `a8` and `b8` are `CONVERT_TO_BYTEPTR`-encoded pointers to `height` readable rows of `width` `u16` samples at `a_stride` and `b_stride`. |
+| `libaom/aom_dsp/subtract.rs` | `fn aom_subtract_block_c` | translated C | caller guarantees that when `rows > 0 && cols > 0`, `diff` points to `rows` writable (possibly uninitialized) rows of `cols` `i16` values at `diff_stride`, `src` and `pred` point to `rows` readable rows of `cols` `u8` values at `src_stride` and `pred_stride`, and `diff` does not alias `src` or `pred`. |
+| `libaom/aom_dsp/subtract.rs` | `fn aom_highbd_subtract_block_c` | translated C | caller guarantees that when `rows > 0 && cols > 0`, `diff` points to `rows` writable (possibly uninitialized) rows of `cols` `i16` values at `diff_stride`, `src8` and `pred8` are `CONVERT_TO_BYTEPTR`-encoded pointers to `rows` readable rows of `cols` `u16` values at `src_stride` and `pred_stride`, and `diff` does not alias those source rows. |
+| `libaom/aom_dsp/sum_squares.rs` | `fn aom_sum_squares_2d_i16_c` | translated C | caller guarantees that when `width > 0 && height > 0`, `src` points to `height` readable rows of `width` `i16` values at `src_stride`. |
+| `libaom/aom_dsp/sum_squares.rs` | `fn aom_sum_squares_i16_c` | translated C | caller guarantees that when `n > 0`, `src` points to `n` readable `i16` values. |
+| `libaom/aom_dsp/sum_squares.rs` | `fn aom_var_2d_u8_c` | translated C | caller guarantees `width > 0 && height > 0` and `src` points to `height` readable rows of `width` `u8` samples at `src_stride`. |
+| `libaom/aom_dsp/sum_squares.rs` | `fn aom_var_2d_u16_c` | translated C | caller guarantees `width > 0 && height > 0` and `src` is a `CONVERT_TO_BYTEPTR`-encoded pointer to `height` readable rows of `width` `u16` samples at `src_stride`. |
+| `libaom/aom_dsp/sum_squares.rs` | `fn aom_sum_sse_2d_i16_c` | translated C | caller guarantees `sum` points to an initialized writable `i32` accumulator (not aliasing `src`), and when `width > 0 && height > 0`, `src` points to `height` readable rows of `width` `i16` values at `src_stride`. |
 | `libaom/aom_ports/x86.rs` | `fn xgetbv` | translated C | XGETBV needs CR4.OSXSAVE, which CPUID.1:ECX bit 27 (OSXSAVE) reports and the OS can set only on a CPU with XSAVE, the feature `read_xcr` enables. The original calls xgetbv() only inside its branch that requires CPUID.1:ECX bits 27 and 28; the callers keep that branch. |
 | `libaom/av1/encoder/tx_search.rs` | `fn dist_block_tx_domain` | translated C | the transform and the quantizer have written the `n` coefficients of this block to the plane's buffers, `qmatrix` and `scan` are the static tables of a transform with `n` coefficients, and nothing writes to any of them before the call returns. |
 | `platform.rs` | `unsafe` block in `assert_failed` | foreign call | the C library only reads the strings, which end with a NUL. |
@@ -129,7 +205,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom/src/aom_image.rs` | 17 | 12 | 78 | 434 | translated C |
 | `libaom/aom_dsp/aom_convolve.rs` | 16 | 16 | 1 | 201 | translated C |
 | `libaom/aom_dsp/aom_dsp_rtcd.rs` | 4 | 4 | 0 | 3,865 | CPU feature dispatch |
-| `libaom/aom_dsp/avg.rs` | 26 | 26 | 0 | 551 | translated C |
+| `libaom/aom_dsp/avg.rs` | 22 | 0 | 246 | 181 | translated C |
 | `libaom/aom_dsp/bitreader.rs` | 6 | 0 | 18 | 51 | translated C |
 | `libaom/aom_dsp/bitreader_buffer.rs` | 7 | 0 | 85 | 24 | translated C |
 | `libaom/aom_dsp/bitwriter.rs` | 5 | 0 | 14 | 29 | translated C |
@@ -137,29 +213,29 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/blend_a64_hmask.rs` | 2 | 2 | 0 | 156 | translated C |
 | `libaom/aom_dsp/blend_a64_mask.rs` | 4 | 4 | 0 | 729 | translated C |
 | `libaom/aom_dsp/blend_a64_vmask.rs` | 2 | 2 | 0 | 136 | translated C |
-| `libaom/aom_dsp/blk_sse_sum.rs` | 1 | 1 | 0 | 14 | translated C |
+| `libaom/aom_dsp/blk_sse_sum.rs` | 1 | 0 | 8 | 13 | translated C |
 | `libaom/aom_dsp/fft.rs` | 25 | 25 | 3 | 1,941 | translated C |
 | `libaom/aom_dsp/flow_estimation/corner_detect.rs` | 6 | 6 | 1 | 162 | translated C |
 | `libaom/aom_dsp/flow_estimation/corner_match.rs` | 4 | 4 | 7 | 277 | translated C |
 | `libaom/aom_dsp/flow_estimation/disflow.rs` | 17 | 17 | 0 | 652 | translated C |
 | `libaom/aom_dsp/flow_estimation/flow_estimation.rs` | 1 | 1 | 0 | 36 | translated C |
 | `libaom/aom_dsp/flow_estimation/ransac.rs` | 12 | 12 | 0 | 398 | translated C |
-| `libaom/aom_dsp/fwd_txfm.rs` | 2 | 2 | 2 | 144 | translated C |
+| `libaom/aom_dsp/fwd_txfm.rs` | 2 | 0 | 95 | 18 | translated C |
 | `libaom/aom_dsp/grain_table.rs` | 7 | 7 | 0 | 553 | translated C |
 | `libaom/aom_dsp/intrapred.rs` | 402 | 402 | 14 | 1,252 | translated C |
 | `libaom/aom_dsp/loopfilter.rs` | 64 | 64 | 12 | 1,349 | translated C |
 | `libaom/aom_dsp/noise_model.rs` | 54 | 54 | 7 | 2,510 | translated C |
 | `libaom/aom_dsp/noise_util.rs` | 8 | 8 | 1 | 253 | translated C |
 | `libaom/aom_dsp/prob.rs` | 1 | 0 | 20 | 3 | translated C |
-| `libaom/aom_dsp/psnr.rs` | 27 | 27 | 0 | 700 | translated C |
+| `libaom/aom_dsp/psnr.rs` | 26 | 0 | 142 | 207 | translated C |
 | `libaom/aom_dsp/pyramid.rs` | 8 | 8 | 0 | 311 | translated C |
-| `libaom/aom_dsp/quantize.rs` | 16 | 16 | 0 | 775 | translated C |
+| `libaom/aom_dsp/quantize.rs` | 16 | 0 | 202 | 370 | translated C |
 | `libaom/aom_dsp/sad.rs` | 229 | 229 | 0 | 1,226 | translated C |
 | `libaom/aom_dsp/sad_av1.rs` | 92 | 92 | 0 | 1,320 | translated C |
-| `libaom/aom_dsp/sse.rs` | 2 | 2 | 0 | 34 | translated C |
+| `libaom/aom_dsp/sse.rs` | 2 | 0 | 8 | 24 | translated C |
 | `libaom/aom_dsp/ssim.rs` | 6 | 6 | 32 | 132 | translated C |
-| `libaom/aom_dsp/subtract.rs` | 2 | 2 | 0 | 32 | translated C |
-| `libaom/aom_dsp/sum_squares.rs` | 5 | 5 | 0 | 79 | translated C |
+| `libaom/aom_dsp/subtract.rs` | 2 | 0 | 5 | 22 | translated C |
+| `libaom/aom_dsp/sum_squares.rs` | 5 | 0 | 27 | 53 | translated C |
 | `libaom/aom_dsp/variance.rs` | 572 | 572 | 0 | 12,541 | translated C |
 | `libaom/aom_mem/aom_mem.rs` | 8 | 8 | 45 | 45 | translated C |
 | `libaom/aom_ports/mem_ops.rs` | 1 | 1 | 0 | 7 | translated C |
