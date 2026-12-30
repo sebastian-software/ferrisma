@@ -192,10 +192,10 @@ mod safe {
     }
 
     pub(super) fn for_each_precal_hash_entry(
-        pic_hash: &[u32],
         pic_width: i32,
         pic_height: i32,
         block_size: i32,
+        mut read_hash: impl FnMut(i32, i32) -> u32,
         mut add: impl FnMut(u32, block_hash) -> bool,
     ) -> bool {
         let x_end = pic_width - block_size + 1;
@@ -218,8 +218,7 @@ mod safe {
             while x_pos < x_end {
                 let mut y_pos = y_offset;
                 while y_pos < y_end {
-                    let pos = (y_pos * pic_width + x_pos) as usize;
-                    let h = pic_hash[pos];
+                    let h = read_hash(x_pos, y_pos);
                     let hash_value1 = (h & crc_mask).wrapping_add(add_value as u32);
                     let entry = _block_hash {
                         x: x_pos as i16,
@@ -465,9 +464,10 @@ pub unsafe extern "C-unwind" fn av1_generate_block_hash_value(
 }
 
 // SAFETY: caller guarantees `p_hash_table` has an allocated `p_lookup_table`,
-// `pic_hash` points to `pic_width * pic_height` readable `u32` entries (with
-// entries in `[0..y_end) x [0..x_end)` initialized), and `block_size` is a
-// valid power-of-two block size in `4..=128`.
+// `pic_hash` points to an allocation of at least `pic_width * pic_height`
+// `u32` slots where every entry in `[0..y_end) x [0..x_end)` is initialized
+// (trailing columns/rows beyond `x_end`/`y_end` may remain uninitialized), and
+// `block_size` is a valid power-of-two block size in `4..=128`.
 pub unsafe extern "C-unwind" fn av1_add_to_hash_map_by_row_with_precal_data(
     p_hash_table: *mut hash_table,
     pic_hash: *const u32,
@@ -475,21 +475,11 @@ pub unsafe extern "C-unwind" fn av1_add_to_hash_map_by_row_with_precal_data(
     pic_height: i32,
     block_size: i32,
 ) -> bool {
-    let total = if pic_width > 0 && pic_height > 0 {
-        (pic_width as usize) * (pic_height as usize)
-    } else {
-        0
-    };
-    let hash_slice = if total == 0 {
-        &[]
-    } else {
-        core::slice::from_raw_parts(pic_hash, total)
-    };
     safe::for_each_precal_hash_entry(
-        hash_slice,
         pic_width,
         pic_height,
         block_size,
+        |x_pos, y_pos| pic_hash.offset((y_pos * pic_width + x_pos) as isize).read(),
         |h1, entry| hash_table_add_to_table(p_hash_table, h1, &raw const entry),
     )
 }
@@ -730,6 +720,56 @@ mod tests {
         unsafe {
             assert_eq!(av1_hash_is_horizontal_perfect(&raw const pic, 4, 0, 0), 0);
             assert_eq!(av1_hash_is_vertical_perfect(&raw const pic, 4, 0, 0), 1);
+        }
+    }
+
+    #[test]
+    fn add_to_hash_map_handles_uninit_aom_malloc_trailing_entries() {
+        // Mirrors `encodeframe.rs`: `pic_block_hash` is allocated via `aom_malloc`
+        // so entries outside `[0..y_end) x [0..x_end)` remain uninitialized.
+        let pic_w = 8i32;
+        let pic_h = 8i32;
+        let mut img = [0u8; 64];
+        for (i, px) in img.iter_mut().enumerate() {
+            *px = (i as u8).wrapping_mul(17).wrapping_add(3);
+        }
+        // SAFETY: zeroed structs are valid before setting fields / init.
+        let mut pic: YV12_BUFFER_CONFIG = unsafe { MaybeUninit::zeroed().assume_init() };
+        pic.c2rust_unnamed_1.c2rust_unnamed.y_crop_width = pic_w;
+        pic.c2rust_unnamed_2.c2rust_unnamed.y_crop_height = pic_h;
+        pic.c2rust_unnamed_3.c2rust_unnamed.y_stride = pic_w;
+        pic.c2rust_unnamed_4.c2rust_unnamed.y_buffer = img.as_mut_ptr();
+
+        // SAFETY: zeroed `IntraBCHashInfo` is valid before `av1_hash_table_init`.
+        let mut info: IntraBCHashInfo = unsafe { MaybeUninit::zeroed().assume_init() };
+        // SAFETY: allocates uninitialized `u32` buffers, populates valid regions,
+        // inserts into hash table, and frees all allocations.
+        unsafe {
+            av1_hash_table_init(&raw mut info);
+            assert!(av1_hash_table_create(&raw mut info.intrabc_hash_table));
+
+            let bytes = (pic_w * pic_h) as usize * core::mem::size_of::<u32>();
+            let hash_2x2 = aom_malloc(bytes) as *mut u32;
+            let hash_4x4 = aom_malloc(bytes) as *mut u32;
+            assert!(!hash_2x2.is_null() && !hash_4x4.is_null());
+
+            av1_generate_block_2x2_hash_value(&raw const pic, hash_2x2);
+            av1_generate_block_hash_value(&raw mut info, &raw const pic, 4, hash_2x2, hash_4x4);
+            assert!(av1_add_to_hash_map_by_row_with_precal_data(
+                &raw mut info.intrabc_hash_table,
+                hash_4x4,
+                pic_w,
+                pic_h,
+                4,
+            ));
+
+            let h0 = hash_4x4.read();
+            let h1 = h0 & ((1 << kSrcBits) - 1);
+            assert!(av1_hash_table_count(&raw const info.intrabc_hash_table, h1) >= 1);
+
+            aom_free(hash_4x4.cast());
+            aom_free(hash_2x2.cast());
+            av1_hash_table_destroy(&raw mut info.intrabc_hash_table);
         }
     }
 }

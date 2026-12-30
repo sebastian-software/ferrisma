@@ -25,9 +25,9 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 | Measure | Value |
 | --- | ---: |
 | Safe share of function-body lines | 6.64 % |
-| Function-body lines | 314,247 |
+| Function-body lines | 314,244 |
 | Safe function-body lines | 20,870 |
-| `unsafe` function-body lines | 293,377 |
+| `unsafe` function-body lines | 293,374 |
 | `unsafe` regions | 7,301 |
 | Regions without a `SAFETY:` comment | 6,106 |
 | Modules | 324 |
@@ -1165,7 +1165,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/hash_motion.rs` | `fn av1_hash_get_first_iterator` | translated C | caller guarantees `p_hash_table` has an allocated `p_lookup_table`, `hash_value < kMaxAddr as u32`, and the bucket is non-empty. |
 | `libaom/av1/encoder/hash_motion.rs` | `fn av1_generate_block_2x2_hash_value` | translated C | caller guarantees `picture` points to a valid `YV12_BUFFER_CONFIG` whose luma buffer covers `y_crop_height` rows of `y_crop_width` samples at `y_stride`, and `pic_block_hash` points to at least `y_crop_width * y_crop_height` writable (possibly uninitialized) `u32` slots. |
 | `libaom/av1/encoder/hash_motion.rs` | `fn av1_generate_block_hash_value` | translated C | caller guarantees `intrabc_hash_info` has an initialized CRC32C table, `picture` is valid, `src_pic_block_hash` holds readable hashes for the previous pyramid level, and `dst_pic_block_hash` points to disjoint writable (possibly uninitialized) storage of `y_crop_width * y_crop_height` `u32` entries. |
-| `libaom/av1/encoder/hash_motion.rs` | `fn av1_add_to_hash_map_by_row_with_precal_data` | translated C | caller guarantees `p_hash_table` has an allocated `p_lookup_table`, `pic_hash` points to `pic_width * pic_height` readable `u32` entries (with entries in `[0..y_end) x [0..x_end)` initialized), and `block_size` is a valid power-of-two block size in `4..=128`. |
+| `libaom/av1/encoder/hash_motion.rs` | `fn av1_add_to_hash_map_by_row_with_precal_data` | translated C | caller guarantees `p_hash_table` has an allocated `p_lookup_table`, `pic_hash` points to an allocation of at least `pic_width * pic_height` `u32` slots where every entry in `[0..y_end) x [0..x_end)` is initialized (trailing columns/rows beyond `x_end`/`y_end` may remain uninitialized), and `block_size` is a valid power-of-two block size in `4..=128`. |
 | `libaom/av1/encoder/hash_motion.rs` | `fn av1_hash_is_horizontal_perfect` | translated C | caller guarantees `picture` points to a valid `YV12_BUFFER_CONFIG` whose luma buffer covers `[y_start..y_start+block_size) x [x_start..x_start+block_size)` at `y_stride`. |
 | `libaom/av1/encoder/hash_motion.rs` | `fn av1_hash_is_vertical_perfect` | translated C | caller guarantees `picture` points to a valid `YV12_BUFFER_CONFIG` whose luma buffer covers `[y_start..y_start+block_size) x [x_start..x_start+block_size)` at `y_stride`. |
 | `libaom/av1/encoder/hash_motion.rs` | `fn av1_get_block_hash_value` | translated C | caller guarantees `intra_bc_hash_info` has an initialized CRC32C table and two disjoint 4096-element `hash_value_buffer` scratch buffers, `y_src` covers `block_size x block_size` readable samples at `stride` (encoded via `CONVERT_TO_BYTEPTR` when `use_highbitdepth != 0`), `block_size` is in `{4, 8, 16, 32, 64, 128}`, and `hash_value1`/`hash_value2` are valid for writes. |
@@ -1358,7 +1358,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/av1_quantize.rs` | 23 | 0 | 668 | 745 | translated C |
 | `libaom/av1/encoder/bitstream.rs` | 117 | 117 | 13 | 5,678 | translated C |
 | `libaom/av1/encoder/block.rs` | 2 | 0 | 24 | 28 | translated C |
-| `libaom/av1/encoder/cnn.rs` | 21 | 0 | 563 | 1,101 | translated C |
+| `libaom/av1/encoder/cnn.rs` | 21 | 0 | 563 | 1,100 | translated C |
 | `libaom/av1/encoder/compound_type.rs` | 35 | 35 | 5 | 2,463 | translated C |
 | `libaom/av1/encoder/context_tree.rs` | 10 | 0 | 80 | 289 | translated C |
 | `libaom/av1/encoder/cost.rs` | 1 | 1 | 31 | 22 | translated C |
@@ -1379,7 +1379,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/global_motion_facade.rs` | 13 | 13 | 0 | 610 | translated C |
 | `libaom/av1/encoder/gop_structure.rs` | 16 | 16 | 0 | 1,010 | translated C |
 | `libaom/av1/encoder/hash.rs` | 2 | 0 | 41 | 9 | translated C |
-| `libaom/av1/encoder/hash_motion.rs` | 13 | 0 | 178 | 246 | translated C |
+| `libaom/av1/encoder/hash_motion.rs` | 13 | 0 | 177 | 236 | translated C |
 | `libaom/av1/encoder/hybrid_fwd_txfm.rs` | 6 | 0 | 110 | 270 | translated C |
 | `libaom/av1/encoder/interp_search.rs` | 15 | 15 | 1 | 992 | translated C |
 | `libaom/av1/encoder/intra_mode_search.rs` | 39 | 39 | 1 | 2,652 | translated C |
@@ -1393,7 +1393,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/mv_prec.rs` | 12 | 12 | 0 | 530 | translated C |
 | `libaom/av1/encoder/nonrd_opt.rs` | 16 | 16 | 0 | 1,205 | translated C |
 | `libaom/av1/encoder/nonrd_pickmode.rs` | 53 | 53 | 61 | 5,130 | translated C |
-| `libaom/av1/encoder/palette.rs` | 16 | 0 | 621 | 933 | translated C |
+| `libaom/av1/encoder/palette.rs` | 16 | 0 | 622 | 941 | translated C |
 | `libaom/av1/encoder/partition_search.rs` | 61 | 61 | 24 | 6,105 | translated C |
 | `libaom/av1/encoder/partition_strategy.rs` | 29 | 29 | 45 | 3,016 | translated C |
 | `libaom/av1/encoder/pass2_strategy.rs` | 82 | 82 | 58 | 4,675 | translated C |

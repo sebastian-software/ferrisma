@@ -1002,7 +1002,6 @@ unsafe fn concat_tensor(src: &TENSOR, dst: &mut TENSOR) -> bool {
     for c in 1..(channels as usize) {
         dst.buf[c] = base.add(c * plane_len);
     }
-    dst.channels = channels;
     copy_tensor(src, src.channels, dst_channels, dst);
     true
 }
@@ -2233,6 +2232,7 @@ mod tests {
         let in0: [f32; 9] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0];
         let weights: [f32; 4] = [1.0, 0.0, 0.0, 1.0]; // 2x2 identity diagonal
         let bias: [f32; 1] = [0.5];
+        // SAFETY: zeroed `CNN_LAYER_CONFIG` is valid before setting required fields.
         let mut layer: CNN_LAYER_CONFIG = unsafe { MaybeUninit::zeroed().assume_init() };
         layer.in_channels = 1;
         layer.out_channels = 1;
@@ -2313,6 +2313,7 @@ mod tests {
         let mut in_ptrs = [in0.as_ptr()];
         let weights: [f32; 4] = [1.0, 2.0, 3.0, 4.0];
         let bias: [f32; 1] = [0.0];
+        // SAFETY: zeroed `CNN_LAYER_CONFIG` is valid before setting required fields.
         let mut layer: CNN_LAYER_CONFIG = unsafe { MaybeUninit::zeroed().assume_init() };
         layer.in_channels = 1;
         layer.out_channels = 1;

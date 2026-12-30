@@ -257,6 +257,11 @@ mod safe {
         total_bits * (1 << AV1_PROB_COST_SHIFT)
     }
 
+    #[inline]
+    pub(super) fn copy_to_uninit_u8(dst: &mut [MaybeUninit<u8>], src: &[u8]) {
+        dst.write_copy_of_slice(src);
+    }
+
     pub(super) fn extend_palette_color_map(
         color_map: &mut [MaybeUninit<u8>],
         orig_width: usize,
@@ -1284,15 +1289,19 @@ unsafe fn palette_rd_y_inner(
         let area = (s.block_width * s.block_height) as usize;
         if area > 0 {
             let src_map = core::slice::from_raw_parts(color_map, area);
-            let dst_map = core::slice::from_raw_parts_mut(s.best_palette_color_map, area);
-            dst_map.copy_from_slice(src_map);
+            let dst_map = core::slice::from_raw_parts_mut(
+                s.best_palette_color_map.cast::<MaybeUninit<u8>>(),
+                area,
+            );
+            safe::copy_to_uninit_u8(dst_map, src_map);
         }
         *s.best_mbmi = *s.mbmi;
         let num_blk = (*s.ctx).num_4x4_blk as usize;
         if num_blk > 0 {
             let src_tx = core::slice::from_raw_parts((*xd).tx_type_map, num_blk);
-            let dst_tx = core::slice::from_raw_parts_mut(s.tx_type_map, num_blk);
-            dst_tx.copy_from_slice(src_tx);
+            let dst_tx =
+                core::slice::from_raw_parts_mut(s.tx_type_map.cast::<MaybeUninit<u8>>(), num_blk);
+            safe::copy_to_uninit_u8(dst_tx, src_tx);
         }
         if !s.rate.is_null() {
             *s.rate = this_rate;
@@ -1740,8 +1749,9 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_palette_intra_sby(
         let area = (block_width * block_height) as usize;
         if area > 0 {
             let src_map = core::slice::from_raw_parts(best_palette_color_map, area);
-            let dst_map = core::slice::from_raw_parts_mut(color_map, area);
-            dst_map.copy_from_slice(src_map);
+            let dst_map =
+                core::slice::from_raw_parts_mut(color_map.cast::<MaybeUninit<u8>>(), area);
+            safe::copy_to_uninit_u8(dst_map, src_map);
         }
     }
     *mbmi = *best_mbmi;
@@ -1977,8 +1987,11 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_palette_intra_sbuv(
                 *best_mbmi = *mbmi;
                 if area > 0 {
                     let src_map = core::slice::from_raw_parts(color_map, area);
-                    let dst_map = core::slice::from_raw_parts_mut(best_palette_color_map, area);
-                    dst_map.copy_from_slice(src_map);
+                    let dst_map = core::slice::from_raw_parts_mut(
+                        best_palette_color_map.cast::<MaybeUninit<u8>>(),
+                        area,
+                    );
+                    safe::copy_to_uninit_u8(dst_map, src_map);
                 }
                 *rate = this_rate;
                 *distortion = tokenonly_rd_stats.dist;
@@ -1990,8 +2003,8 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_palette_intra_sbuv(
 
     if (*best_mbmi).palette_mode_info.palette_size[1] > 0 && area > 0 {
         let src_map = core::slice::from_raw_parts(best_palette_color_map, area);
-        let dst_map = core::slice::from_raw_parts_mut(color_map, area);
-        dst_map.copy_from_slice(src_map);
+        let dst_map = core::slice::from_raw_parts_mut(color_map.cast::<MaybeUninit<u8>>(), area);
+        safe::copy_to_uninit_u8(dst_map, src_map);
     }
 }
 
@@ -2174,5 +2187,37 @@ mod tests {
         safe::find_top_colors(&counts, 3, &mut top);
         // Tie between 42 and 100 breaks by smaller index (42 before 100).
         assert_eq!(&top[..3], &[42, 100, 5]);
+    }
+
+    #[test]
+    fn copy_to_uninit_color_map_and_tx_type_map_is_miri_clean() {
+        use crate::aom_mem::aom_mem::{aom_free, aom_memalign};
+
+        let src_map = [7u8; 64];
+        let src_tx = [3u8; 16];
+        let mut uninit_tx = MaybeUninit::<[u8; 1024]>::uninit();
+        // SAFETY: `aom_memalign` returns 64 writable (uninitialized) bytes and
+        // `uninit_tx` provides 1024 writable (uninitialized) bytes.
+        unsafe {
+            let uninit_map_ptr = aom_memalign(32, 64) as *mut u8;
+            assert!(!uninit_map_ptr.is_null());
+
+            let dst_map =
+                core::slice::from_raw_parts_mut(uninit_map_ptr.cast::<MaybeUninit<u8>>(), 64);
+            safe::copy_to_uninit_u8(dst_map, &src_map);
+            assert_eq!(core::slice::from_raw_parts(uninit_map_ptr, 64), &src_map);
+
+            let dst_tx = core::slice::from_raw_parts_mut(
+                uninit_tx.as_mut_ptr().cast::<MaybeUninit<u8>>(),
+                16,
+            );
+            safe::copy_to_uninit_u8(dst_tx, &src_tx);
+            assert_eq!(
+                core::slice::from_raw_parts(uninit_tx.as_ptr().cast::<u8>(), 16),
+                &src_tx
+            );
+
+            aom_free(uninit_map_ptr.cast());
+        }
     }
 }

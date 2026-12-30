@@ -590,8 +590,8 @@ mod safe {
         mult: i32,
     ) -> i32 {
         let max_offset = delta_q_res * mult;
-        offset = offset.clamp(-max_offset + 1, max_offset - 1);
-        let mut qindex = (base_qindex + offset).clamp(0, 255);
+        offset = offset.min(max_offset - 1).max(-max_offset + 1);
+        let mut qindex = (base_qindex + offset).min(255).max(0);
         if base_qindex > MINQ {
             qindex = qindex.max(1);
         }
@@ -1615,6 +1615,7 @@ mod tests {
         assert_eq!(safe::variance_boost_sb_qindex(100, 100), 100);
         assert_eq!(safe::clamp_sbq_from_offset(100, 200, 1, 10), 109);
         assert_eq!(safe::clamp_sbq_from_offset(10, -50, 10, 10), 1);
+        assert_eq!(safe::clamp_sbq_from_offset(100, 5, 0, 10), 101);
 
         let (d0, d1) = safe::ur_model_delta_q(50.0);
         let mut out = [0i32; 2];
