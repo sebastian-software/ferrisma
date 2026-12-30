@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 12695 307950
+lines 14805 304507
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -84,7 +84,7 @@ module libaom/av1/common/av1_txfm.rs 3 0
 module libaom/av1/common/blockd.rs 30 30
 module libaom/av1/common/cdef.rs 15 15
 module libaom/av1/common/cdef_block.rs 17 17
-module libaom/av1/common/cfl.rs 156 156
+module libaom/av1/common/cfl.rs 16 0
 module libaom/av1/common/common.rs 0 0 forbid
 module libaom/av1/common/common_data.rs 0 0 forbid
 module libaom/av1/common/convolve.rs 37 37
@@ -98,10 +98,10 @@ module libaom/av1/common/mv.rs 7 7
 module libaom/av1/common/mvref_common.rs 41 41
 module libaom/av1/common/obmc.rs 2 2
 module libaom/av1/common/obu_util.rs 4 4
-module libaom/av1/common/pred_common.rs 51 51
+module libaom/av1/common/pred_common.rs 44 0
 module libaom/av1/common/quant_common.rs 7 7
 module libaom/av1/common/reconinter.rs 51 51
-module libaom/av1/common/reconintra.rs 37 37
+module libaom/av1/common/reconintra.rs 29 0
 module libaom/av1/common/resize.rs 32 32
 module libaom/av1/common/restoration.rs 41 41
 module libaom/av1/common/scale.rs 6 6
@@ -333,6 +333,6 @@ module simd/av1/encoder/x86/model_rd_sse2.rs 1 1
 module simd/av1/encoder/x86/rdopt_avx2.rs 2 2
 module simd/av1/encoder/x86/rdopt_sse4.rs 2 2
 module simd/mod.rs 0 0
-copies 9
-copy fn aom_once 5
+copies 8
+copy fn aom_once 4
 copy static INIT_ARRAY 4
