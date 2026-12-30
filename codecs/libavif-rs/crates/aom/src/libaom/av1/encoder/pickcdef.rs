@@ -1093,7 +1093,9 @@ unsafe fn get_filt_error(
 // distinct `sb_count` values, so it only reads immutable fields of
 // `cdef_search_ctx` (never forming `&*cdef_search_ctx` or `&mut *cdef_search_ctx`
 // while another thread updates `cdef_search_ctx.sb_count`) and writes exclusively
-// to slot `sb_count` of `mse[0]`, `mse[1]`, and `sb_index`.
+// to slot `sb_count` of `mse[0]`, `mse[1]`, and `sb_index`. `inbuf_ptr` is
+// derived once from `inbuf.0` and is never reborrowed through `&mut inbuf.0`
+// while `in_0` is live.
 pub unsafe extern "C-unwind" fn av1_cdef_mse_calc_block(
     cdef_search_ctx: *mut CdefSearchCtx,
     _error_info: *mut aom_internal_error_info,
@@ -1133,9 +1135,8 @@ pub unsafe extern "C-unwind" fn av1_cdef_mse_calc_block(
     let mut dlist = [MaybeUninit::<cdef_list>::uninit(); 1024];
     let mut dir = [[0_i32; 16]; 16];
     let mut var = [[0_i32; 16]; 16];
-    let in_0 = inbuf
-        .0
-        .as_mut_ptr()
+    let inbuf_ptr = inbuf.0.as_mut_ptr();
+    let in_0 = inbuf_ptr
         .cast::<u16>()
         .offset((CDEF_VBORDER * CDEF_BSTRIDE + CDEF_HBORDER) as isize);
 
@@ -1247,7 +1248,7 @@ pub unsafe extern "C-unwind" fn av1_cdef_mse_calc_block(
             xsize,
         );
         fill_borders_for_fbs_on_frame_boundary_safe(
-            &mut inbuf.0,
+            core::slice::from_raw_parts_mut(inbuf_ptr, 19008),
             hfilt_size as usize,
             vfilt_size as usize,
             is_left,
@@ -1881,5 +1882,146 @@ mod tests {
         mi_params.mi_grid_base = grid.as_mut_ptr();
         assert_eq!(unsafe { cdef_sb_skip(&mi_params, 0, 0) }, 0);
         assert_eq!(unsafe { cdef_sb_skip(&mi_params, 0, 1) }, 1);
+    }
+
+    #[cfg(miri)]
+    unsafe extern "C-unwind" fn test_sse_u8(
+        a: *const u8,
+        a_stride: i32,
+        b: *const u8,
+        b_stride: i32,
+        width: i32,
+        height: i32,
+    ) -> i64 {
+        let mut sse = 0_i64;
+        for r in 0..height as isize {
+            let a_row =
+                core::slice::from_raw_parts(a.offset(r * a_stride as isize), width as usize);
+            let b_row =
+                core::slice::from_raw_parts(b.offset(r * b_stride as isize), width as usize);
+            for (&av, &bv) in a_row.iter().zip(b_row.iter()) {
+                let d = i64::from(av) - i64::from(bv);
+                sse += d * d;
+            }
+        }
+        sse
+    }
+
+    #[cfg(miri)]
+    unsafe extern "C-unwind" fn test_copy_sb8_16(
+        dst: *mut u16,
+        dstride: i32,
+        src: *const u8,
+        src_voffset: i32,
+        src_hoffset: i32,
+        sstride: i32,
+        vsize: i32,
+        hsize: i32,
+    ) {
+        for r in 0..vsize as isize {
+            let s_row = core::slice::from_raw_parts(
+                src.offset((src_voffset as isize + r) * sstride as isize + src_hoffset as isize),
+                hsize as usize,
+            );
+            let d_row = core::slice::from_raw_parts_mut(
+                dst.offset(r * dstride as isize).cast::<MaybeUninit<u16>>(),
+                hsize as usize,
+            );
+            for (d, &s) in d_row.iter_mut().zip(s_row.iter()) {
+                d.write(u16::from(s));
+            }
+        }
+    }
+
+    #[test]
+    fn cdef_mse_calc_block_preserves_inbuf_provenance_across_planes() {
+        #[cfg(miri)]
+        unsafe {
+            aom_sse = Some(test_sse_u8);
+        }
+        #[cfg(not(miri))]
+        unsafe {
+            crate::aom_dsp::aom_dsp_rtcd::aom_dsp_rtcd();
+            crate::av1::common::av1_rtcd::av1_rtcd();
+        }
+
+        // Single 64x64 superblock on all four frame boundaries with 2 planes
+        // (4:2:0) so `av1_cdef_mse_calc_block` runs `copy_fn` +
+        // `fill_borders_for_fbs_on_frame_boundary_safe` on plane 0 and then
+        // reuses `in_0` on plane 1.
+        let mut mbmi: MB_MODE_INFO = unsafe { core::mem::zeroed() };
+        mbmi.bsize = BLOCK_64X64;
+        mbmi.skip_txfm = 0;
+        let mut grid = [&raw mut mbmi; 16 * 16];
+        let mut mi_params = CommonModeInfoParams {
+            mi_rows: 16,
+            mi_cols: 16,
+            mi_stride: 16,
+            mi_grid_base: grid.as_mut_ptr(),
+            ..unsafe { core::mem::zeroed() }
+        };
+
+        let mut ref_y = vec![100_u8; 64 * 64];
+        let mut dst_y = vec![102_u8; 64 * 64];
+        let mut ref_u = vec![50_u8; 32 * 32];
+        let mut dst_u = vec![53_u8; 32 * 32];
+
+        let mut ref_buf: YV12_BUFFER_CONFIG = unsafe { core::mem::zeroed() };
+        ref_buf.c2rust_unnamed_4.c2rust_unnamed.y_buffer = ref_y.as_mut_ptr();
+        ref_buf.c2rust_unnamed_4.c2rust_unnamed.u_buffer = ref_u.as_mut_ptr();
+        ref_buf.c2rust_unnamed_3.c2rust_unnamed.y_stride = 64;
+        ref_buf.c2rust_unnamed_3.c2rust_unnamed.uv_stride = 32;
+
+        let mut mse0 = [MaybeUninit::<[u64; 64]>::uninit(); 1];
+        let mut mse1 = [MaybeUninit::<[u64; 64]>::uninit(); 1];
+        let mut sb_index = [0_i32; 1];
+
+        let mut ctx: CdefSearchCtx = unsafe { core::mem::zeroed() };
+        ctx.mi_params = &raw mut mi_params;
+        ctx.ref_0 = &ref_buf;
+        ctx.nvfb = 1;
+        ctx.nhfb = 1;
+        ctx.num_planes = 2;
+        ctx.total_strengths = 1;
+        ctx.pick_method = CDEF_FAST_SEARCH_LVL5 as i32;
+        ctx.use_highbitdepth = false;
+        ctx.xdec = [0, 1, 1];
+        ctx.ydec = [0, 1, 1];
+        ctx.mi_wide_l2 = [MI_SIZE_LOG2, MI_SIZE_LOG2 - 1, MI_SIZE_LOG2 - 1];
+        ctx.mi_high_l2 = [MI_SIZE_LOG2, MI_SIZE_LOG2 - 1, MI_SIZE_LOG2 - 1];
+        ctx.plane[0].dst.buf = dst_y.as_mut_ptr();
+        ctx.plane[0].dst.stride = 64;
+        ctx.plane[0].subsampling_x = 0;
+        ctx.plane[0].subsampling_y = 0;
+        ctx.plane[1].dst.buf = dst_u.as_mut_ptr();
+        ctx.plane[1].dst.stride = 32;
+        ctx.plane[1].subsampling_x = 1;
+        ctx.plane[1].subsampling_y = 1;
+        #[cfg(miri)]
+        {
+            ctx.copy_fn = Some(test_copy_sb8_16);
+        }
+        #[cfg(not(miri))]
+        {
+            ctx.copy_fn = Some(av1_cdef_copy_sb8_16_lowbd);
+        }
+        ctx.mse = [
+            mse0.as_mut_ptr().cast::<[u64; 64]>(),
+            mse1.as_mut_ptr().cast::<[u64; 64]>(),
+        ];
+        ctx.sb_index = sb_index.as_mut_ptr();
+
+        unsafe {
+            av1_cdef_mse_calc_block(&mut ctx, core::ptr::null_mut(), 0, 0, 0, 0);
+        }
+
+        let got_mse0 = unsafe { mse0[0].assume_init() };
+        let got_mse1 = unsafe { mse1[0].assume_init() };
+        // 64x64 * (102 - 100)^2 = 16384; 32x32 * (53 - 50)^2 = 9216
+        assert_eq!(got_mse0[0], 64 * 64 * 4);
+        assert_eq!(got_mse1[0], 32 * 32 * 9);
+        assert!(got_mse0[1..].iter().all(|&v| v == 0));
+        assert!(got_mse1[1..].iter().all(|&v| v == 0));
+        assert_eq!(sb_index[0], 0);
     }
 }

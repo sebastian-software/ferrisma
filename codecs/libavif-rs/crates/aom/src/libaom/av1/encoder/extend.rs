@@ -499,13 +499,43 @@ mod tests {
     }
 
     #[test]
-    fn copy_and_extend_plane_slice_interleaved_nv12_and_highbd_10_12bit() {
-        // Interleaved UV (chroma_step = 2)
+    fn copy_and_extend_plane_raw_interleaved_nv12_and_highbd_10_12bit() {
+        // Interleaved UV (chroma_step = 2) directly through production `copy_and_extend_plane_raw`
         let uv_packed: [u8; 12] = [1, 101, 2, 102, 3, 103, 4, 104, 5, 105, 6, 106];
         let mut dst_u = vec![MaybeUninit::<u8>::uninit(); 5 * 8];
         let mut dst_v = vec![MaybeUninit::<u8>::uninit(); 5 * 8];
-        copy_and_extend_plane_slice(&uv_packed, 0, 6, &mut dst_u, 8 + 2, 8, 3, 2, 1, 2, 2, 2, 2);
-        copy_and_extend_plane_slice(&uv_packed, 1, 6, &mut dst_v, 8 + 2, 8, 3, 2, 1, 2, 2, 2, 2);
+        unsafe {
+            copy_and_extend_plane_raw::<u8>(
+                uv_packed.as_ptr(),
+                6,
+                dst_u.as_mut_ptr().add(8 + 2).cast::<u8>(),
+                8,
+                3,
+                2,
+                1,
+                2,
+                2,
+                2,
+                2,
+                56,
+                c"copy_and_extend_plane",
+            );
+            copy_and_extend_plane_raw::<u8>(
+                uv_packed.as_ptr().add(1),
+                6,
+                dst_v.as_mut_ptr().add(8 + 2).cast::<u8>(),
+                8,
+                3,
+                2,
+                1,
+                2,
+                2,
+                2,
+                2,
+                56,
+                c"copy_and_extend_plane",
+            );
+        }
         for r in 0_usize..5 {
             let sr = r.saturating_sub(1).min(1);
             for c in 0_usize..7 {
@@ -517,10 +547,26 @@ mod tests {
             }
         }
 
-        // 10-bit and 12-bit (`u16`) with negative source pitch
+        // 10-bit and 12-bit (`u16`) with negative source pitch via production `copy_and_extend_plane_raw`
         let src16: [u16; 6] = [100, 512, 1023, 2048, 3072, 4095];
         let mut dst16 = vec![MaybeUninit::<u16>::uninit(); 4 * 8];
-        copy_and_extend_plane_slice(&src16, 3, -3, &mut dst16, 8 + 2, 8, 3, 2, 1, 2, 1, 2, 1);
+        unsafe {
+            copy_and_extend_plane_raw::<u16>(
+                src16.as_ptr().add(3),
+                -3,
+                dst16.as_mut_ptr().add(8 + 2).cast::<u16>(),
+                8,
+                3,
+                2,
+                1,
+                2,
+                1,
+                2,
+                1,
+                100,
+                c"highbd_copy_and_extend_plane",
+            );
+        }
         let expected_rows: [[u16; 7]; 4] = [
             [2048, 2048, 2048, 3072, 4095, 4095, 4095],
             [2048, 2048, 2048, 3072, 4095, 4095, 4095],
@@ -531,6 +577,38 @@ mod tests {
             for (c, &exp) in exp_row.iter().enumerate() {
                 let got = unsafe { dst16[r * 8 + c].assume_init() };
                 assert_eq!(got, exp, "12-bit mismatch at ({r}, {c})");
+            }
+        }
+
+        // Also exercise positive-stride 10-bit `u16` via `copy_and_extend_plane_raw`
+        let mut dst16_pos = vec![MaybeUninit::<u16>::uninit(); 4 * 8];
+        unsafe {
+            copy_and_extend_plane_raw::<u16>(
+                src16.as_ptr(),
+                3,
+                dst16_pos.as_mut_ptr().add(8 + 2).cast::<u16>(),
+                8,
+                3,
+                2,
+                1,
+                2,
+                1,
+                2,
+                1,
+                100,
+                c"highbd_copy_and_extend_plane",
+            );
+        }
+        let expected_pos: [[u16; 7]; 4] = [
+            [100, 100, 100, 512, 1023, 1023, 1023],
+            [100, 100, 100, 512, 1023, 1023, 1023],
+            [2048, 2048, 2048, 3072, 4095, 4095, 4095],
+            [2048, 2048, 2048, 3072, 4095, 4095, 4095],
+        ];
+        for (r, exp_row) in expected_pos.iter().enumerate() {
+            for (c, &exp) in exp_row.iter().enumerate() {
+                let got = unsafe { dst16_pos[r * 8 + c].assume_init() };
+                assert_eq!(got, exp, "10-bit pos mismatch at ({r}, {c})");
             }
         }
     }

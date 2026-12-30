@@ -260,6 +260,10 @@ pub(crate) fn validate_size_scales_core(
 // SAFETY: `cpi` must point to a valid compressor whose `source` frame buffer
 // has readable luma samples of dimensions `y_crop_width x y_crop_height` with
 // `y_stride`, and `av1_fwd_txfm2d_16x4` must be initialized by RTCD.
+// `av1_fwd_txfm2d_16x4` requires 16-byte alignment for its output `coeff`
+// buffer (satisfied by `Aligned16`) and input `i16` buffer (`Aligned16` on the
+// 8-bit path; `CONVERT_TO_SHORTPTR(y_buffer)` with 16-pixel horizontal stepping
+// on the high-bitdepth path).
 unsafe fn analyze_hor_freq(cpi: *const AV1_COMP, energy: &mut [f64; 16]) {
     let mut freq_energy = [0_u64; 16];
     let buf = &*(*cpi).source;
@@ -803,5 +807,21 @@ mod tests {
             get_energy_by_q2_thresh_core(ARF_UPDATE as FRAME_UPDATE_TYPE, 5),
             SUPERRES_ENERGY_BY_Q2_THRESH_ARFFRAME
         );
+    }
+
+    #[test]
+    fn random_scale_denom_matches_lcg_rand16() {
+        for &initial_seed in &[56789_u32, 34567_u32, 0_u32, 1_u32, u32::MAX] {
+            let atomic_seed = AtomicU32::new(initial_seed);
+            let mut ref_seed = initial_seed;
+            for _ in 0..32 {
+                let got = next_random_scale_denom(&atomic_seed);
+                let expected = (unsafe { crate::av1::encoder::random::lcg_rand16(&mut ref_seed) }
+                    .wrapping_rem(9)
+                    .wrapping_add(8)) as u8;
+                assert_eq!(got, expected);
+                assert_eq!(atomic_seed.load(Ordering::Relaxed), ref_seed);
+            }
+        }
     }
 }

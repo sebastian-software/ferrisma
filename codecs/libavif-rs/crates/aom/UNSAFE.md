@@ -25,9 +25,9 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 | Measure | Value |
 | --- | ---: |
 | Safe share of function-body lines | 5.22 % |
-| Function-body lines | 318,260 |
+| Function-body lines | 318,259 |
 | Safe function-body lines | 16,625 |
-| `unsafe` function-body lines | 301,635 |
+| `unsafe` function-body lines | 301,634 |
 | `unsafe` regions | 7,388 |
 | Regions without a `SAFETY:` comment | 6,425 |
 | Modules | 324 |
@@ -975,7 +975,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/pickcdef.rs` | `fn compute_cdef_dist_highbd` | translated C | `dst` must be a valid high-bitdepth (`CONVERT_TO_SHORTPTR`-encoded) plane pointer with stride `dstride` covering every block in `dlist[0..cdef_count]` relative to `(row, col)`; `src` must hold `cdef_count` contiguous blocks of size `1 << (width_log2 + height_log2)`. |
 | `libaom/av1/encoder/pickcdef.rs` | `fn compute_cdef_dist` | translated C | `dst` must point to a valid 8-bit plane buffer with stride `dstride` covering every block in `dlist[0..cdef_count]` relative to `(row, col)`; `src` must hold `cdef_count` contiguous blocks of size `1 << (width_log2 + height_log2)`. |
 | `libaom/av1/encoder/pickcdef.rs` | `fn get_filt_error` | translated C | `dlist` must contain `cdef_count` initialized entries; `in_0`, `ref_buffer`, and `pd.dst.buf` must be valid for the superblock region at `(row, col)` with their respective strides; `dir`/`var`/`dirinit` are per-thread stack buffers owned by the caller. |
-| `libaom/av1/encoder/pickcdef.rs` | `fn av1_cdef_mse_calc_block` | translated C | `cdef_search_ctx` must be initialized by `cdef_params_init` and `cdef_alloc_data`; this function may run concurrently on worker threads with distinct `sb_count` values, so it only reads immutable fields of `cdef_search_ctx` (never forming `&*cdef_search_ctx` or `&mut *cdef_search_ctx` while another thread updates `cdef_search_ctx.sb_count`) and writes exclusively to slot `sb_count` of `mse[0]`, `mse[1]`, and `sb_index`. |
+| `libaom/av1/encoder/pickcdef.rs` | `fn av1_cdef_mse_calc_block` | translated C | `cdef_search_ctx` must be initialized by `cdef_params_init` and `cdef_alloc_data`; this function may run concurrently on worker threads with distinct `sb_count` values, so it only reads immutable fields of `cdef_search_ctx` (never forming `&*cdef_search_ctx` or `&mut *cdef_search_ctx` while another thread updates `cdef_search_ctx.sb_count`) and writes exclusively to slot `sb_count` of `mse[0]`, `mse[1]`, and `sb_index`. `inbuf_ptr` is derived once from `inbuf.0` and is never reborrowed through `&mut inbuf.0` while `in_0` is live. |
 | `libaom/av1/encoder/pickcdef.rs` | `fn cdef_mse_calc_frame` | translated C | `cdef_search_ctx` must be initialized by `cdef_params_init` and `cdef_alloc_data`; single-threaded path. |
 | `libaom/av1/encoder/pickcdef.rs` | `fn cdef_alloc_data` | translated C | `cm` and `cdef_search_ctx` must be valid; `(*cm).error` must have an active `setjmp` target for fallible `aom_malloc` error reporting. Any partial allocations stored in `cdef_search_ctx` are freed by `av1_cdef_dealloc_data`. |
 | `libaom/av1/encoder/pickcdef.rs` | `fn av1_cdef_dealloc_data` | translated C | `cdef_search_ctx` may be null or point to a valid `CdefSearchCtx` whose `mse[0]`, `mse[1]`, and `sb_index` pointers were allocated by `aom_malloc` or are null. |
@@ -1005,7 +1005,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/pickrst.rs` | `fn allocate_search_structs` | translated C | `cm` and `rsi` must be valid; `(*cm).error` must have an active `setjmp` target for fallible `aom_memalign` error reporting. Any previous `(*rsi).unit_info` is freed first; if the second allocation fails, the freshly stored `(*rsi).unit_info` is cleaned up during compressor teardown. |
 | `libaom/av1/encoder/pickrst.rs` | `fn set_restoration_unit_size` | translated C | `cm` and `rsi` must be valid. |
 | `libaom/av1/encoder/pickrst.rs` | `fn av1_pick_filter_restoration` | translated C | `src` and `cpi` must point to valid, initialized source buffer and compressor state (`common.seq_params`, `common.cur_frame`, `common.error` with active `setjmp`, `td.mb.e_mbd.tile_ctx`, and `common.rst_tmpbuf`). |
-| `libaom/av1/encoder/superres_scale.rs` | `fn analyze_hor_freq` | translated C | `cpi` must point to a valid compressor whose `source` frame buffer has readable luma samples of dimensions `y_crop_width x y_crop_height` with `y_stride`, and `av1_fwd_txfm2d_16x4` must be initialized by RTCD. |
+| `libaom/av1/encoder/superres_scale.rs` | `fn analyze_hor_freq` | translated C | `cpi` must point to a valid compressor whose `source` frame buffer has readable luma samples of dimensions `y_crop_width x y_crop_height` with `y_stride`, and `av1_fwd_txfm2d_16x4` must be initialized by RTCD. `av1_fwd_txfm2d_16x4` requires 16-byte alignment for its output `coeff` buffer (satisfied by `Aligned16`) and input `i16` buffer (`Aligned16` on the 8-bit path; `CONVERT_TO_SHORTPTR(y_buffer)` with 16-pixel horizontal stepping on the high-bitdepth path). |
 | `libaom/av1/encoder/superres_scale.rs` | `fn av1_superres_in_recode_allowed` | translated C | `cpi` must point to a valid `AV1_COMP` instance. |
 | `libaom/av1/encoder/superres_scale.rs` | `fn get_superres_denom_for_qindex` | translated C | `cpi` must point to a valid `AV1_COMP` with initialized `ppi`, `source`, and `gf_frame_index` in bounds of `gf_group.update_type`. |
 | `libaom/av1/encoder/superres_scale.rs` | `fn calculate_next_superres_scale` | translated C | `cpi` must point to a valid `AV1_COMP` with initialized `common.seq_params`, `ppi`, `source`, and rate-control state. |
@@ -1165,7 +1165,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/partition_search.rs` | 61 | 61 | 24 | 6,105 | translated C |
 | `libaom/av1/encoder/partition_strategy.rs` | 29 | 29 | 45 | 3,016 | translated C |
 | `libaom/av1/encoder/pass2_strategy.rs` | 82 | 82 | 58 | 4,675 | translated C |
-| `libaom/av1/encoder/pickcdef.rs` | 12 | 0 | 509 | 804 | translated C |
+| `libaom/av1/encoder/pickcdef.rs` | 12 | 0 | 509 | 803 | translated C |
 | `libaom/av1/encoder/picklpf.rs` | 4 | 0 | 206 | 282 | translated C |
 | `libaom/av1/encoder/pickrst.rs` | 19 | 0 | 950 | 1,073 | translated C |
 | `libaom/av1/encoder/random.rs` | 2 | 2 | 0 | 7 | translated C |

@@ -513,12 +513,12 @@ pub unsafe extern "C-unwind" fn av1_pick_filter_level(
         }
     } else {
         let last_frame_filter_level = if frame_is_intra_only(cm) == 0 {
-            let ppi = &*(*cpi).ppi;
+            let ppi = (*cpi).ppi;
             [
-                ppi.filter_level[0],
-                ppi.filter_level[1],
-                ppi.filter_level_u,
-                ppi.filter_level_v,
+                (*ppi).filter_level[0],
+                (*ppi).filter_level[1],
+                (*ppi).filter_level_u,
+                (*ppi).filter_level_v,
             ]
         } else {
             [0; 4]
