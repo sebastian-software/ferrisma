@@ -1510,9 +1510,6 @@ pub(crate) fn recon_b_inter<P: ReconPixel, B: ReconBackend<P>>(
                     let mut v_off = 0isize;
                     if let Some(tl_blk) = r_tl {
                         let tl_ref = (tl_blk.ref_0.ref_0[0] - 1) as usize;
-                        // Top-left 4x4 uses `t.tl_4x4_filter`, read lazily via a
-                        // dedicated helper on `backend`? No — pass via `a_filter`?
-                        // Wait: handled cleanly via `tl_4x4_filter` method!
                         let tl_filter = backend.tl_4x4_filter();
                         for pl in 1..3 {
                             mc(

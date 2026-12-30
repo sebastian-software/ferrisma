@@ -76,7 +76,7 @@
 //!   `.w16_wpad` with `wpad` 3, 444 `.w16` and `.w32_wpad`), inside the luma
 //!   rows' stride.
 //!
-//! Safety (argued once for the family): the callers (`recon_tmpl`, the
+//! Safety (argued once for the family): the callers (`recon_dsp`, the
 //! test) pass a destination block of `width` x `height` pixels with its
 //! stride in bytes, `topleft` as above, `width` and `height` powers of two
 //! from 4 to 64 (the ones the original's tables have), the angle with its

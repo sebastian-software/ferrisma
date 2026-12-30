@@ -50,6 +50,7 @@ use crate::b8::lr_apply_tmpl::dav1d_lr_sbrow_8bpc;
 use crate::b8::types::Dav1dDSPContext as Dav1dDSPContext8;
 use crate::common::coefs::{decode_coefs, CoefBlockCtx, CoefBlockPred};
 use crate::common::ctx::{memset_likely_pow2, memset_pow2};
+use crate::common::tables::dav1d_txfm_dimensions;
 use crate::intra_neighbors::{
     prefilter_row, prepare as prepare_intra_edges, Block as NeighborBlock, Pixel as NeighborPixel,
     Plane as NeighborPlane,
@@ -1690,7 +1691,10 @@ impl<P: DspReconPixel> ReconBackend<P> for RawReconBackend<P> {
 
     #[inline(always)]
     fn a_filter(&self, dir: usize, idx: usize) -> u8 {
-        // SAFETY: `self.a` is the current tile-owned `BlockContext`; `dir < 2`, `idx < 32`.
+        // SAFETY: only this tile's column range inside `self.a` is exclusive to
+        // the current tile worker (two SB64 tiles on an odd 64-px superblock
+        // share one 128-px `BlockContext`); projecting the single byte at `idx`
+        // (`dir < 2`, `idx < 32`) never touches a neighboring tile's columns.
         unsafe { *(&raw const (*self.a).filter[dir][idx]) }
     }
 
@@ -1702,7 +1706,9 @@ impl<P: DspReconPixel> ReconBackend<P> for RawReconBackend<P> {
 
     #[inline(always)]
     fn a_intra_mode(&self, idx: usize) -> (u8, u8) {
-        // SAFETY: `self.a` is the current tile-owned `BlockContext`; `idx < 32`.
+        // SAFETY: only this tile's column range inside `self.a` is exclusive to
+        // the current tile worker; projecting the single bytes at `idx < 32`
+        // never touches a neighboring tile's columns.
         unsafe {
             (
                 *(&raw const (*self.a).intra[idx]),
@@ -1724,7 +1730,9 @@ impl<P: DspReconPixel> ReconBackend<P> for RawReconBackend<P> {
 
     #[inline(always)]
     fn a_uvmode(&self, idx: usize) -> u8 {
-        // SAFETY: `self.a` is the current tile-owned `BlockContext`; `idx < 32`.
+        // SAFETY: only this tile's column range inside `self.a` is exclusive to
+        // the current tile worker; projecting the single byte at `idx < 32`
+        // never touches a neighboring tile's columns.
         unsafe { *(&raw const (*self.a).uvmode[idx]) }
     }
 
@@ -2520,8 +2528,11 @@ impl<P: DspReconPixel> ReconBackend<P> for RawReconBackend<P> {
         cf_ctx: &mut u8,
     ) -> i32 {
         // SAFETY: projects only tile-exclusive fields (`ts.msac`, `ts.cdf`,
-        // `t.a.{l,c}coef`, `t.l.{l,c}coef`, `t.scratch.levels`, `t.cf`) and
-        // immutable frame header/qm/dq entries.
+        // `t.l.{l,c}coef`, `t.scratch.levels`, `t.cf`), immutable frame
+        // header/qm/dq entries, and ONLY this transform block's exact column
+        // span `a_off..a_off + tx_w4` inside `self.a.{l,c}coef` (neighboring
+        // SB64 tiles may concurrently access the other half of the same 128-px
+        // `BlockContext`).
         unsafe {
             let hdr = *(&raw const (*self.f).frame_hdr);
             let dq_ptr = *(&raw const (*self.ts).dq);
@@ -2538,13 +2549,16 @@ impl<P: DspReconPixel> ReconBackend<P> for RawReconBackend<P> {
                 dq: (*dq_ptr.add(seg_id))[plane],
                 qm: *(&raw const (*self.f).qm[tx as usize][plane]),
             };
-            let a_slice: &[u8] = if plane == 0 {
-                let arr = &*(&raw const (*self.a).lcoef);
-                &arr[a_off..]
+            let tx_w4 = usize::from(dav1d_txfm_dimensions[tx as usize].w);
+            debug_assert!(a_off + tx_w4 <= 32);
+            let a_ptr = if plane == 0 {
+                (&raw const (*self.a).lcoef).cast::<u8>().add(a_off)
             } else {
-                let arr = &*(&raw const (*self.a).ccoef[plane - 1]);
-                &arr[a_off..]
+                (&raw const (*self.a).ccoef[plane - 1])
+                    .cast::<u8>()
+                    .add(a_off)
             };
+            let a_slice: &[u8] = core::slice::from_raw_parts(a_ptr, tx_w4);
             let l_slice: &[u8] = if plane == 0 {
                 let arr = &*(&raw const (*self.t).l.lcoef);
                 &arr[l_off..]
@@ -2579,11 +2593,16 @@ impl<P: DspReconPixel> ReconBackend<P> for RawReconBackend<P> {
         l_len: usize,
         val: u8,
     ) {
-        // SAFETY: `self.a.lcoef` and `t.l.lcoef` are 32-byte tile-owned arrays.
+        debug_assert!(a_off + a_len <= 32);
+        // SAFETY: only this tile's column range `a_off..a_off + a_len` inside
+        // `self.a.lcoef` is exclusive to the current tile worker (two SB64
+        // tiles on an odd 64-px superblock share one 128-px `BlockContext`);
+        // `t.l.lcoef` is exclusively owned by this task context.
         unsafe {
-            let a_lcoef = &mut *(&raw mut (*self.a).lcoef);
+            let a_ptr = (&raw mut (*self.a).lcoef).cast::<u8>().add(a_off);
+            let a_slice = core::slice::from_raw_parts_mut(a_ptr, a_len);
             let l_lcoef = &mut *(&raw mut (*self.t).l.lcoef);
-            memset_likely_pow2(&mut a_lcoef[a_off..], a_len, val);
+            memset_likely_pow2(a_slice, a_len, val);
             memset_likely_pow2(&mut l_lcoef[l_off..], l_len, val);
         }
     }
@@ -2597,11 +2616,16 @@ impl<P: DspReconPixel> ReconBackend<P> for RawReconBackend<P> {
         l_log2: usize,
         val: u8,
     ) {
-        // SAFETY: `self.a.lcoef` and `t.l.lcoef` are 32-byte tile-owned arrays.
+        let a_len = 1usize << a_log2;
+        debug_assert!(a_off + a_len <= 32);
+        // SAFETY: only this tile's column range `a_off..a_off + (1 << a_log2)`
+        // inside `self.a.lcoef` is exclusive to the current tile worker;
+        // `t.l.lcoef` is exclusively owned by this task context.
         unsafe {
-            let a_lcoef = &mut *(&raw mut (*self.a).lcoef);
+            let a_ptr = (&raw mut (*self.a).lcoef).cast::<u8>().add(a_off);
+            let a_slice = core::slice::from_raw_parts_mut(a_ptr, a_len);
             let l_lcoef = &mut *(&raw mut (*self.t).l.lcoef);
-            memset_pow2(&mut a_lcoef[a_off..], a_log2, val);
+            memset_pow2(a_slice, a_log2, val);
             memset_pow2(&mut l_lcoef[l_off..], l_log2, val);
         }
     }
@@ -2616,11 +2640,15 @@ impl<P: DspReconPixel> ReconBackend<P> for RawReconBackend<P> {
         l_len: usize,
         val: u8,
     ) {
-        // SAFETY: `self.a.ccoef[uv_pl]` and `t.l.ccoef[uv_pl]` are 32-byte tile-owned arrays.
+        debug_assert!(a_off + a_len <= 32);
+        // SAFETY: only this tile's column range `a_off..a_off + a_len` inside
+        // `self.a.ccoef[uv_pl]` is exclusive to the current tile worker;
+        // `t.l.ccoef[uv_pl]` is exclusively owned by this task context.
         unsafe {
-            let a_ccoef = &mut *(&raw mut (*self.a).ccoef[uv_pl]);
+            let a_ptr = (&raw mut (*self.a).ccoef[uv_pl]).cast::<u8>().add(a_off);
+            let a_slice = core::slice::from_raw_parts_mut(a_ptr, a_len);
             let l_ccoef = &mut *(&raw mut (*self.t).l.ccoef[uv_pl]);
-            memset_likely_pow2(&mut a_ccoef[a_off..], a_len, val);
+            memset_likely_pow2(a_slice, a_len, val);
             memset_likely_pow2(&mut l_ccoef[l_off..], l_len, val);
         }
     }
@@ -2635,11 +2663,16 @@ impl<P: DspReconPixel> ReconBackend<P> for RawReconBackend<P> {
         l_log2: usize,
         val: u8,
     ) {
-        // SAFETY: `self.a.ccoef[uv_pl]` and `t.l.ccoef[uv_pl]` are 32-byte tile-owned arrays.
+        let a_len = 1usize << a_log2;
+        debug_assert!(a_off + a_len <= 32);
+        // SAFETY: only this tile's column range `a_off..a_off + (1 << a_log2)`
+        // inside `self.a.ccoef[uv_pl]` is exclusive to the current tile worker;
+        // `t.l.ccoef[uv_pl]` is exclusively owned by this task context.
         unsafe {
-            let a_ccoef = &mut *(&raw mut (*self.a).ccoef[uv_pl]);
+            let a_ptr = (&raw mut (*self.a).ccoef[uv_pl]).cast::<u8>().add(a_off);
+            let a_slice = core::slice::from_raw_parts_mut(a_ptr, a_len);
             let l_ccoef = &mut *(&raw mut (*self.t).l.ccoef[uv_pl]);
-            memset_pow2(&mut a_ccoef[a_off..], a_log2, val);
+            memset_pow2(a_slice, a_log2, val);
             memset_pow2(&mut l_ccoef[l_off..], l_log2, val);
         }
     }
@@ -3579,5 +3612,174 @@ mod tests {
             check::<u8>(neg);
             check::<u16>(neg);
         }
+    }
+
+    #[test]
+    fn concurrent_sb64_tiles_sharing_block_context_are_race_free() {
+        use core::cell::UnsafeCell;
+        use core::mem::MaybeUninit;
+        use std::sync::Barrier;
+
+        use crate::common::cdf::{
+            dav1d_cdf_thread_copy, dav1d_cdf_thread_init_static, CdfThreadContext,
+        };
+        use crate::common::msac::dav1d_msac_init;
+        use crate::types::{BS_16x16, BS_8x8, Dav1dFrameHeader, DCT_DCT, TX_16X16, TX_4X4, TX_8X8};
+
+        struct SharedBlockCtx(UnsafeCell<BlockContext>);
+        // SAFETY: Two SB64 tile workers share one 128-px `BlockContext` only on
+        // disjoint column halves (`0..16` vs `16..32`).
+        unsafe impl Sync for SharedBlockCtx {}
+
+        struct SendFramePtr(*const Dav1dFrameContext);
+        // SAFETY: Only immutable `frame_hdr` and `qm` fields are read concurrently.
+        unsafe impl Sync for SendFramePtr {}
+        unsafe impl Send for SendFramePtr {}
+
+        // SAFETY: `BlockContext` and `Dav1dFrameHeader` are plain-old-data C structs.
+        let shared_a = SharedBlockCtx(UnsafeCell::new(unsafe {
+            MaybeUninit::<BlockContext>::zeroed().assume_init()
+        }));
+        let mut frame_hdr =
+            Box::new(unsafe { MaybeUninit::<Dav1dFrameHeader>::zeroed().assume_init() });
+        frame_hdr.segmentation.qidx[0] = 128;
+
+        // Keep `Dav1dFrameContext` in `MaybeUninit` because `rf: RefMvsFrame` contains
+        // a `Vec` that must not be zero-initialized; only initialize the fields read by
+        // `RawReconBackend::decode_coefs`.
+        let mut f_storage = Box::new(MaybeUninit::<Dav1dFrameContext>::zeroed());
+        let f_ptr = f_storage.as_mut_ptr();
+        // SAFETY: initializes only `frame_hdr` and `qm` via raw field pointers.
+        unsafe {
+            (&raw mut (*f_ptr).frame_hdr).write(&raw mut *frame_hdr);
+            (&raw mut (*f_ptr).qm).write([[None; 3]; 19]);
+        }
+        let shared_f = SendFramePtr(f_ptr.cast_const());
+
+        let mut static_cdf = CdfThreadContext::EMPTY;
+        dav1d_cdf_thread_init_static(&mut static_cdf, 128);
+        let barrier = Barrier::new(2);
+        let bitstream = [0x5au8; 256];
+
+        std::thread::scope(|s| {
+            let shared_a_ref = &shared_a;
+            let shared_f_ref = &shared_f;
+            let static_cdf_ref = &static_cdf;
+            let barrier_ref = &barrier;
+            let bitstream_ref = &bitstream;
+
+            let spawn_tile = |tile_half: usize| {
+                s.spawn(move || {
+                    let a_off_y = tile_half * 16; // 0 or 16
+                    let a_off_uv = tile_half * 16; // 0 or 16 (I444)
+                    let val_y = if tile_half == 0 { 0x11u8 } else { 0x22u8 };
+                    let val_u = if tile_half == 0 { 0x33u8 } else { 0x44u8 };
+                    let val_v = if tile_half == 0 { 0x55u8 } else { 0x66u8 };
+
+                    // SAFETY: `Dav1dTaskContext` and `Dav1dTileState` contain only
+                    // POD integers, arrays, and raw pointers.
+                    let mut task_ctx = Box::new(unsafe {
+                        MaybeUninit::<Dav1dTaskContext>::zeroed().assume_init()
+                    });
+                    let mut tile_state =
+                        Box::new(unsafe { MaybeUninit::<Dav1dTileState>::zeroed().assume_init() });
+                    dav1d_cdf_thread_copy(&mut tile_state.cdf, static_cdf_ref);
+                    tile_state.dqmem[0] = [[16, 16]; 3];
+                    tile_state.dq = tile_state.dqmem.as_ptr();
+
+                    let mut backend = RawReconBackend::<u8> {
+                        t: &raw mut *task_ctx,
+                        ts: &raw mut *tile_state,
+                        f: shared_f_ref.0,
+                        dsp: core::ptr::null(),
+                        cur_data: [core::ptr::null_mut(); 3],
+                        byte_stride: [0, 0],
+                        px_stride: [0, 0],
+                        layout: DAV1D_PIXEL_LAYOUT_I444,
+                        ss_ver: 0,
+                        ss_hor: 0,
+                        bpc: 8,
+                        bitdepth_max: 255,
+                        sb_step: 16,
+                        sb_shift: 4,
+                        sb128w: 1,
+                        col_start: (tile_half * 16) as i32,
+                        col_end: ((tile_half + 1) * 16) as i32,
+                        row_start: 0,
+                        row_end: 16,
+                        ipred_edge: [core::ptr::null(); 3],
+                        a: shared_a_ref.0.get(),
+                    };
+
+                    barrier_ref.wait();
+                    for iter in 0..8usize {
+                        // Exercise non-power-of-two and full-half writes on `lcoef` & `ccoef`.
+                        backend.fill_lcoef_likely_pow2(a_off_y, 6, 0, 6, val_y);
+                        backend.fill_ccoef_likely_pow2(0, a_off_uv, 6, 0, 6, val_u);
+                        backend.fill_ccoef_likely_pow2(1, a_off_uv, 6, 0, 6, val_v);
+
+                        backend.fill_lcoef_pow2(a_off_y, 4, 0, 4, val_y);
+                        backend.fill_ccoef_pow2(0, a_off_uv, 4, 0, 4, val_u);
+                        backend.fill_ccoef_pow2(1, a_off_uv, 4, 0, 4, val_v);
+
+                        // Reset MSAC and exercise `decode_coefs` above-context reads on
+                        // luma (`TX_16X16`, width 4) and chroma (`TX_8X8` / `TX_4X4`).
+                        // SAFETY: `backend.ts` is exclusively owned by this thread.
+                        unsafe {
+                            dav1d_msac_init(&mut (*backend.ts).msac, bitstream_ref, false);
+                        }
+                        let mut txtp = DCT_DCT;
+                        let mut cf_ctx = 0;
+                        let _ = backend.decode_coefs(
+                            0,
+                            a_off_y + (iter & 3) * 4,
+                            0,
+                            TX_16X16,
+                            BS_16x16,
+                            CoefBlockPred::Inter,
+                            0,
+                            &mut txtp,
+                            &mut cf_ctx,
+                        );
+                        let _ = backend.decode_coefs(
+                            1,
+                            a_off_uv + (iter & 3) * 2,
+                            0,
+                            TX_8X8,
+                            BS_8x8,
+                            CoefBlockPred::Inter,
+                            0,
+                            &mut txtp,
+                            &mut cf_ctx,
+                        );
+                        let _ = backend.decode_coefs(
+                            2,
+                            a_off_uv + (iter & 7),
+                            0,
+                            TX_4X4,
+                            BS_8x8,
+                            CoefBlockPred::Inter,
+                            0,
+                            &mut txtp,
+                            &mut cf_ctx,
+                        );
+                    }
+                })
+            };
+
+            let h0 = spawn_tile(0);
+            let h1 = spawn_tile(1);
+            h0.join().expect("tile 0 worker succeeded");
+            h1.join().expect("tile 1 worker succeeded");
+        });
+
+        // SAFETY: both threads have joined; verify each half retained its values.
+        let final_a = unsafe { &*shared_a.0.get() };
+        assert_eq!(&final_a.lcoef[0..16], &[0x11u8; 16]);
+        assert_eq!(&final_a.lcoef[16..32], &[0x22u8; 16]);
+        assert_eq!(&final_a.ccoef[0][0..16], &[0x33u8; 16]);
+        assert_eq!(&final_a.ccoef[0][16..32], &[0x44u8; 16]);
+        assert_eq!(&final_a.ccoef[1][0..16], &[0x55u8; 16]);
+        assert_eq!(&final_a.ccoef[1][16..32], &[0x66u8; 16]);
     }
 }
