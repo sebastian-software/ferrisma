@@ -22,8 +22,9 @@ use crate::aom_dsp::prob::update_cdf_slice;
 use crate::platform::c_assert;
 use crate::types::*;
 
-// SAFETY: caller guarantees `r` is writable and, when `size != 0`, `buffer`
-// points to at least `size` readable bytes that remain valid for the reader's
+// SAFETY: caller guarantees `r` is valid for writes (it may point to
+// uninitialized `aom_reader` storage) and, when `size != 0`, `buffer` points
+// to at least `size` readable bytes that remain valid for the reader's
 // lifetime.
 pub unsafe extern "C-unwind" fn aom_reader_init(
     r: *mut aom_reader,
@@ -33,19 +34,25 @@ pub unsafe extern "C-unwind" fn aom_reader_init(
     if size != 0 && buffer.is_null() {
         return 1;
     }
-    let r = &mut *r;
-    r.buffer_end = buffer.offset(size as isize);
-    r.buffer = buffer;
-    r.buffer_len = size;
     let ec_len = (size as u32) as usize;
-    r.ec.buf = buffer;
-    r.ec.len = ec_len;
     let slice = if ec_len == 0 {
         &[]
     } else {
         core::slice::from_raw_parts(buffer, ec_len)
     };
-    od_ec_dec_init(&mut r.ec.core, slice);
+    let mut core = OdEcDecCore::default();
+    od_ec_dec_init(&mut core, slice);
+    r.write(aom_reader {
+        buffer,
+        buffer_end: buffer.offset(size as isize),
+        buffer_len: size,
+        ec: od_ec_dec {
+            buf: buffer,
+            len: ec_len,
+            core,
+        },
+        allow_update_cdf: 0,
+    });
     0
 }
 

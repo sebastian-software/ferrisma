@@ -29,12 +29,8 @@ pub fn aom_wb_bytes_written(wb: &aom_write_bit_buffer) -> u32 {
 }
 
 #[inline]
-fn put_bit(byte: &mut u8, q: i32, bit: i32, overwrite: bool) {
-    if !overwrite && q == 7 {
-        *byte = (bit << q) as u8;
-    } else {
-        *byte = ((*byte as i32 & !(1 << q)) | (bit << q)) as u8;
-    }
+fn set_bit_in_byte(prev: u8, q: i32, bit: i32) -> u8 {
+    (((prev as i32) & !(1 << q)) | (bit << q)) as u8
 }
 
 #[inline]
@@ -161,14 +157,22 @@ fn write_signed_primitive_refsubexpfin_with(
 }
 
 // SAFETY: caller guarantees `wb` is valid and `(*wb).bit_buffer` has writable
-// space at byte offset `(*wb).bit_offset / 8`.
+// space at byte offset `(*wb).bit_offset / 8`. When `overwrite` is true or
+// `(*wb).bit_offset % 8 != 0`, that byte must already be initialized; when
+// `!overwrite && (*wb).bit_offset % 8 == 0`, the byte may be uninitialized.
 #[inline]
 unsafe fn write_bit_raw(wb: *mut aom_write_bit_buffer, bit: i32, overwrite: bool) {
     let wb = &mut *wb;
     let off = wb.bit_offset as i32;
     let p = off / 8;
     let q = 7 - off % 8;
-    put_bit(&mut *wb.bit_buffer.offset(p as isize), q, bit, overwrite);
+    let byte_ptr = wb.bit_buffer.offset(p as isize);
+    if !overwrite && q == 7 {
+        byte_ptr.write((bit << q) as u8);
+    } else {
+        let prev = byte_ptr.read();
+        byte_ptr.write(set_bit_in_byte(prev, q, bit));
+    }
     wb.bit_offset = (off + 1) as u32;
 }
 

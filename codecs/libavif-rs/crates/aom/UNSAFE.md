@@ -25,9 +25,9 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 | Measure | Value |
 | --- | ---: |
 | Safe share of function-body lines | 1.84 % |
-| Function-body lines | 346,693 |
-| Safe function-body lines | 6,412 |
-| `unsafe` function-body lines | 340,281 |
+| Function-body lines | 346,701 |
+| Safe function-body lines | 6,408 |
+| `unsafe` function-body lines | 340,293 |
 | `unsafe` regions | 8,473 |
 | Regions without a `SAFETY:` comment | 8,411 |
 | Modules | 329 |
@@ -82,7 +82,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom/src/aom_image.rs` | `unsafe` block in `picture_metadata_count` | translated C | `img` is a valid decoded `aom_image_t` whose non-null `metadata` pointer refers to a live `aom_metadata_array_t`. |
 | `libaom/aom/src/aom_image.rs` | `unsafe` block in `picture_metadata` | translated C | `img` is a valid decoded `aom_image_t`; `index` is bounds-checked against `array.sz`, and the payload slice borrows `img` for `'_`. |
 | `libaom/aom/src/aom_image.rs` | `unsafe` block in `image_samples` | translated C | `img` comes from `AV1_GET_NEW_FRAME_IMAGE` on a live codec context, so its plane pointers and strides cover `plane_width` x `plane_height` samples for each active plane. |
-| `libaom/aom_dsp/bitreader.rs` | `fn aom_reader_init` | translated C | caller guarantees `r` is writable and, when `size != 0`, `buffer` points to at least `size` readable bytes that remain valid for the reader's lifetime. |
+| `libaom/aom_dsp/bitreader.rs` | `fn aom_reader_init` | translated C | caller guarantees `r` is valid for writes (it may point to uninitialized `aom_reader` storage) and, when `size != 0`, `buffer` points to at least `size` readable bytes that remain valid for the reader's lifetime. |
 | `libaom/aom_dsp/bitreader.rs` | `fn reader_parts` | translated C | caller guarantees `r` points to an initialized `aom_reader` whose underlying buffer (`ec.buf[..ec.len]`) remains valid and readable for `'a`. |
 | `libaom/aom_dsp/bitreader.rs` | `fn aom_read_bit_` | translated C | caller guarantees `r` points to an initialized `aom_reader` with a live backing buffer. |
 | `libaom/aom_dsp/bitreader.rs` | `fn aom_read_cdf_` | translated C | caller guarantees `r` points to an initialized `aom_reader` with a live backing buffer and `cdf` points to at least `nsymbs` readable entries. |
@@ -95,12 +95,12 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/bitreader_buffer.rs` | `fn aom_rb_read_inv_signed_literal` | translated C | caller guarantees `rb` points to a valid `aom_read_bit_buffer` with readable `bit_buffer..bit_buffer_end` and a sound optional `error_handler`. |
 | `libaom/aom_dsp/bitreader_buffer.rs` | `fn aom_rb_read_uvlc` | translated C | caller guarantees `rb` points to a valid `aom_read_bit_buffer` with readable `bit_buffer..bit_buffer_end` and a sound optional `error_handler`. |
 | `libaom/aom_dsp/bitreader_buffer.rs` | `fn aom_rb_read_signed_primitive_refsubexpfin` | translated C | caller guarantees `rb` points to a valid `aom_read_bit_buffer` with readable `bit_buffer..bit_buffer_end` and a sound optional `error_handler`. |
-| `libaom/aom_dsp/bitwriter.rs` | `fn aom_stop_encode` | translated C | caller guarantees `w` is valid and `(*w).buffer` is writable for at least `(*w).size` bytes (when `(*w).size > 0`). |
+| `libaom/aom_dsp/bitwriter.rs` | `fn aom_stop_encode` | translated C | caller guarantees `w` is valid and, when `(*w).size > 0`, `(*w).buffer` points to at least `(*w).size` writable (possibly uninitialized) bytes that do not overlap `(*w).ec`'s internal buffer. |
 | `libaom/aom_dsp/bitwriter.rs` | `fn aom_write_bit` | translated C | caller guarantees `w` points to a valid `aom_writer`. |
 | `libaom/aom_dsp/bitwriter.rs` | `fn aom_write_cdf` | translated C | caller guarantees `w` points to a valid `aom_writer` and `cdf` points to at least `nsymbs` readable `aom_cdf_prob` entries. |
 | `libaom/aom_dsp/bitwriter.rs` | `fn aom_write_literal` | translated C | caller guarantees `w` points to a valid `aom_writer`. |
 | `libaom/aom_dsp/bitwriter.rs` | `fn aom_write_symbol` | translated C | caller guarantees `w` points to a valid `aom_writer` and `cdf` points to `nsymbs` readable entries (plus a writable count entry at index `nsymbs` when `(*w).allow_update_cdf != 0`). |
-| `libaom/aom_dsp/bitwriter_buffer.rs` | `fn write_bit_raw` | translated C | caller guarantees `wb` is valid and `(*wb).bit_buffer` has writable space at byte offset `(*wb).bit_offset / 8`. |
+| `libaom/aom_dsp/bitwriter_buffer.rs` | `fn write_bit_raw` | translated C | caller guarantees `wb` is valid and `(*wb).bit_buffer` has writable space at byte offset `(*wb).bit_offset / 8`. When `overwrite` is true or `(*wb).bit_offset % 8 != 0`, that byte must already be initialized; when `!overwrite && (*wb).bit_offset % 8 == 0`, the byte may be uninitialized. |
 | `libaom/aom_dsp/bitwriter_buffer.rs` | `fn aom_wb_write_bit` | translated C | caller guarantees `wb` is valid and its backing buffer has room for the bit being written. |
 | `libaom/aom_dsp/bitwriter_buffer.rs` | `fn aom_wb_write_literal` | translated C | caller guarantees `wb` is valid and its backing buffer has room for `bits` written bits. |
 | `libaom/aom_dsp/bitwriter_buffer.rs` | `fn aom_wb_write_unsigned_literal` | translated C | caller guarantees `wb` is valid and its backing buffer has room for `bits` written bits. |
@@ -132,10 +132,10 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/aom_convolve.rs` | 16 | 16 | 1 | 201 | translated C |
 | `libaom/aom_dsp/aom_dsp_rtcd.rs` | 4 | 4 | 0 | 3,865 | CPU feature dispatch |
 | `libaom/aom_dsp/avg.rs` | 26 | 26 | 0 | 551 | translated C |
-| `libaom/aom_dsp/bitreader.rs` | 6 | 0 | 18 | 45 | translated C |
+| `libaom/aom_dsp/bitreader.rs` | 6 | 0 | 18 | 51 | translated C |
 | `libaom/aom_dsp/bitreader_buffer.rs` | 7 | 0 | 85 | 24 | translated C |
 | `libaom/aom_dsp/bitwriter.rs` | 5 | 0 | 14 | 29 | translated C |
-| `libaom/aom_dsp/bitwriter_buffer.rs` | 8 | 0 | 88 | 13 | translated C |
+| `libaom/aom_dsp/bitwriter_buffer.rs` | 8 | 0 | 84 | 19 | translated C |
 | `libaom/aom_dsp/blend_a64_hmask.rs` | 2 | 2 | 0 | 156 | translated C |
 | `libaom/aom_dsp/blend_a64_mask.rs` | 4 | 4 | 0 | 729 | translated C |
 | `libaom/aom_dsp/blend_a64_vmask.rs` | 2 | 2 | 0 | 136 | translated C |

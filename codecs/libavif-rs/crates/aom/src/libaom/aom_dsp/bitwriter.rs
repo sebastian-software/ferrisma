@@ -25,8 +25,9 @@ pub fn aom_start_encode(w: &mut aom_writer, source: *mut u8, size: usize) {
     od_ec_enc_init(&mut w.ec, 62025);
 }
 
-// SAFETY: caller guarantees `w` is valid and `(*w).buffer` is writable for at
-// least `(*w).size` bytes (when `(*w).size > 0`).
+// SAFETY: caller guarantees `w` is valid and, when `(*w).size > 0`,
+// `(*w).buffer` points to at least `(*w).size` writable (possibly
+// uninitialized) bytes that do not overlap `(*w).ec`'s internal buffer.
 pub unsafe extern "C-unwind" fn aom_stop_encode(w: *mut aom_writer) -> i32 {
     let w = &mut *w;
     let Some(data) = od_ec_enc_done(&mut w.ec) else {
@@ -39,7 +40,7 @@ pub unsafe extern "C-unwind" fn aom_stop_encode(w: *mut aom_writer) -> i32 {
         return -1;
     }
     if bytes > 0 {
-        core::slice::from_raw_parts_mut(w.buffer, bytes).copy_from_slice(data);
+        core::ptr::copy_nonoverlapping(data.as_ptr(), w.buffer, bytes);
     }
     let nb_bits = od_ec_enc_tell(&w.ec);
     w.pos = bytes as u32;
