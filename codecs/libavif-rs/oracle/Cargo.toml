@@ -14,7 +14,7 @@ name = "oracle"
 [dependencies]
 ferrisma-libavif = { path = ".." }
 ferrisma-dav1d = { path = "../crates/dav1d" }
-ferrisma-libaom = { path = "../crates/aom" }
+ferrisma-libaom = { path = "../crates/aom", features = ["fault-injection"] }
 libc = "0.2.191"
 
 [build-dependencies]

@@ -138,8 +138,8 @@ fn codec_image(picture: &Picture<'_>) -> Option<CodecImage> {
     let plane = |index: usize| {
         let p = picture.plane(index)?;
         Some(CodecPlane {
-            data: p.data,
-            row_bytes: p.stride as u32,
+            data: p.data(),
+            row_bytes: p.stride() as u32,
         })
     };
     Some(CodecImage {

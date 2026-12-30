@@ -1,0 +1,97 @@
+# Deep-tier validation for the Rust-only libaom port (engine ADR-0027, libavif-rs
+# ADR 0059 amendment 2026-12-30, issue #743): deterministic allocation-failure
+# sweeps (debug + AddressSanitizer), DSP golden & kernel comparisons (debug +
+# release), and deep C-vs-Rust libaom oracle and SIMD/DSP comparisons.
+name: 'AVIF: Deep libaom validation'
+'on':
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: avif-deep-${{ github.run_id }}
+  cancel-in-progress: false
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  aom-dsp-and-faults:
+    name: 'AVIF Deep: AOM DSP, fault sweeps, and ASan allocation faults'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain info
+        run: rustup show active-toolchain
+      - name: Verify AVIF provenance, dispatch tables, and zero C symbol exports
+        run: |
+          cargo xtask provenance --codec avif --tracked
+          python3 codecs/libavif-rs/tools/check_aom_dispatch.py
+          python3 codecs/libavif-rs/tools/check_symbol_isolation.py
+      - name: Run libaom DSP golden, worker fault, and API tests (debug)
+        run: >-
+          cargo test --locked -p ferrisma-libaom
+          --test dsp_golden --test fault_sweeps --test qmatrix_level --test feature_configs
+      - name: Run libaom DSP golden, SIMD kernel, worker fault, and API tests (release)
+        run: >-
+          cargo test --locked --release -p ferrisma-libaom
+          --test dsp_golden --test simd --test fault_sweeps --test qmatrix_level --test feature_configs
+      - name: Run deterministic libaom allocation-failure sweep (debug)
+        run: cargo test --locked -p ferrisma-libavif-oracle --test aom_faults
+      - name: Run deterministic libaom allocation-failure sweep under AddressSanitizer
+        run: >-
+          cargo test --locked --release -p ferrisma-libavif-oracle --test aom_faults
+          --target x86_64-unknown-linux-gnu --target-dir target/aom-faults-asan
+        env:
+          RUSTFLAGS: -Zsanitizer=address --cfg libavif_rs_asan
+          ASAN_OPTIONS: allocator_may_return_null=1
+
+  aom-original-simd-dsp:
+    name: 'AVIF Deep: Original C libaom oracle and SIMD/DSP comparison'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install original libaom build tools
+        run: |
+          for attempt in 1 2 3; do
+            sudo apt-get update && break
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::apt-get update failed after 3 attempts"
+              exit 1
+            fi
+            sleep 10
+          done
+          sudo apt-get install -y --no-install-recommends nasm ninja-build libjpeg-turbo-progs
+          rustup show active-toolchain
+          command -v cmake nasm ninja djpeg
+      - name: Deep C-vs-Rust libaom oracle comparison
+        run: cargo test --locked --release -p ferrisma-libavif-oracle --test aom
+        env:
+          ORACLE_SCALE: '24'
+          ORACLE_SEED: ${{ github.run_number }}
+      - name: Build original libaom at scalar and AVX2 levels and compare SIMD/DSP
+        working-directory: codecs/libavif-rs
+        run: |
+          python3 tools/build_aom.py --library-only --jobs 4
+          python3 tools/build_aom.py --library-only --simd avx2 --jobs 4
+          python3 tools/check_aom_simd_original.py --jobs 4 \
+            --output build/aom-simd-original-deep-linux-x86_64.json
+
+  gate:
+    if: always()
+    needs:
+      - aom-dsp-and-faults
+      - aom-original-simd-dsp
+    runs-on: ubuntu-24.04
+    env:
+      DSP_FAULTS: ${{ needs.aom-dsp-and-faults.result }}
+      ORIGINAL_SIMD: ${{ needs.aom-original-simd-dsp.result }}
+    steps:
+      - run: |
+          printf 'AVIF deep results: dsp-faults=%s original-simd=%s\n' \
+            "$DSP_FAULTS" "$ORIGINAL_SIMD" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$DSP_FAULTS" = success ] && [ "$ORIGINAL_SIMD" = success ]

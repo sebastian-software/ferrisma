@@ -1675,10 +1675,9 @@ mod port {
                         continue;
                     }
                     let plane = pic.plane(plane_idx).expect("decoded plane present");
-                    let mut out = Vec::with_capacity(
-                        plane.height * plane.width * if pic.bit_depth() > 8 { 2 } else { 1 },
-                    );
-                    for y in 0..plane.height {
+                    let mut out =
+                        Vec::with_capacity(plane.height() * plane.width() * plane.sample_bytes());
+                    for y in 0..plane.height() {
                         out.extend_from_slice(plane.row(y));
                     }
                     *slot = out;

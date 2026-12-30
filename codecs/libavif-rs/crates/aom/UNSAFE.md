@@ -24,10 +24,10 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 1.63 % |
-| Function-body lines | 346,609 |
-| Safe function-body lines | 5,678 |
-| `unsafe` function-body lines | 340,931 |
+| Safe share of function-body lines | 1.64 % |
+| Function-body lines | 346,650 |
+| Safe function-body lines | 5,692 |
+| `unsafe` function-body lines | 340,958 |
 | `unsafe` regions | 8,517 |
 | Regions without a `SAFETY:` comment | 8,482 |
 | Modules | 329 |
@@ -100,7 +100,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom/src/aom_codec.rs` | 15 | 8 | 43 | 144 | translated C |
 | `libaom/aom/src/aom_decoder.rs` | 6 | 0 | 22 | 84 | translated C |
 | `libaom/aom/src/aom_encoder.rs` | 9 | 2 | 11 | 159 | translated C |
-| `libaom/aom/src/aom_image.rs` | 17 | 12 | 72 | 434 | translated C |
+| `libaom/aom/src/aom_image.rs` | 17 | 12 | 78 | 434 | translated C |
 | `libaom/aom/src/aom_integer.rs` | 3 | 3 | 9 | 72 | translated C |
 | `libaom/aom_dsp/aom_convolve.rs` | 16 | 16 | 1 | 201 | translated C |
 | `libaom/aom_dsp/aom_dsp_rtcd.rs` | 4 | 4 | 0 | 3,865 | CPU feature dispatch |
@@ -141,14 +141,14 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/subtract.rs` | 2 | 2 | 0 | 32 | translated C |
 | `libaom/aom_dsp/sum_squares.rs` | 5 | 5 | 0 | 79 | translated C |
 | `libaom/aom_dsp/variance.rs` | 572 | 572 | 0 | 12,541 | translated C |
-| `libaom/aom_mem/aom_mem.rs` | 8 | 8 | 45 | 42 | translated C |
+| `libaom/aom_mem/aom_mem.rs` | 8 | 8 | 45 | 45 | translated C |
 | `libaom/aom_ports/mem_ops.rs` | 1 | 1 | 0 | 7 | translated C |
 | `libaom/aom_ports/x86.rs` | 3 | 2 | 0 | 120 | translated C |
 | `libaom/aom_scale/aom_scale_rtcd.rs` | 4 | 4 | 0 | 8 | CPU feature dispatch |
 | `libaom/aom_scale/generic/yv12config.rs` | 7 | 7 | 1 | 279 | translated C |
 | `libaom/aom_scale/generic/yv12extend.rs` | 17 | 17 | 0 | 707 | translated C |
 | `libaom/aom_util/aom_thread.rs` | 9 | 9 | 1 | 263 | translated C |
-| `libaom/av1/av1_cx_iface.rs` | 200 | 200 | 17 | 5,878 | translated C |
+| `libaom/av1/av1_cx_iface.rs` | 200 | 200 | 17 | 5,890 | translated C |
 | `libaom/av1/av1_dx_iface.rs` | 68 | 68 | 3 | 1,836 | translated C |
 | `libaom/av1/av1_iface_common.rs` | 2 | 2 | 0 | 124 | translated C |
 | `libaom/av1/common/alloccommon.rs` | 19 | 19 | 7 | 828 | translated C |
@@ -221,7 +221,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/encoder_utils.rs` | 30 | 30 | 9 | 1,579 | translated C |
 | `libaom/av1/encoder/encodetxb.rs` | 17 | 17 | 11 | 1,241 | translated C |
 | `libaom/av1/encoder/ethread.rs` | 108 | 108 | 2 | 4,451 | translated C |
-| `libaom/av1/encoder/extend.rs` | 3 | 3 | 0 | 260 | translated C |
+| `libaom/av1/encoder/extend.rs` | 3 | 3 | 0 | 272 | translated C |
 | `libaom/av1/encoder/external_partition.rs` | 5 | 5 | 0 | 107 | translated C |
 | `libaom/av1/encoder/firstpass.rs` | 45 | 45 | 41 | 1,802 | translated C |
 | `libaom/av1/encoder/global_motion.rs` | 14 | 14 | 16 | 629 | translated C |
@@ -273,7 +273,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/third_party/fastfeat/fast_9.rs` | 4 | 4 | 0 | 8,531 | translated C |
 | `libaom/third_party/fastfeat/nonmax.rs` | 1 | 1 | 0 | 181 | translated C |
 | `libaom/third_party/vector/vector.rs` | 14 | 14 | 0 | 150 | translated C |
-| `platform.rs` | 6 | 0 | 11 | 132 | foreign call |
+| `platform.rs` | 6 | 0 | 19 | 132 | foreign call |
 | `simd/aom_dsp/arm/blk_sse_sum_neon.rs` | 4 | 4 | 0 | 75 | SIMD kernel |
 | `simd/aom_dsp/arm/hadamard_neon.rs` | 8 | 7 | 32 | 184 | SIMD kernel |
 | `simd/aom_dsp/arm/highbd_hadamard_neon.rs` | 5 | 5 | 0 | 141 | SIMD kernel |

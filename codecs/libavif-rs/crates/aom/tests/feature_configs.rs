@@ -103,4 +103,232 @@ fn combined_encode_then_decode_roundtrip() {
     assert_eq!(decoded.width(), 16);
     assert_eq!(decoded.height(), 16);
     assert_eq!(decoded.format(), Some(PixelFormat::I420));
+    let y_plane = decoded.plane(0).expect("Y plane");
+    assert_eq!(y_plane.width(), 16);
+    assert_eq!(y_plane.height(), 16);
+    assert!(y_plane.stride() >= 16);
+    assert_eq!(y_plane.sample_bytes(), 1);
+    assert!(!y_plane.is_high_bit_depth());
+    assert_eq!(y_plane.row(0).len(), 16);
+}
+
+#[cfg(all(feature = "encode", feature = "decode"))]
+#[test]
+fn monochrome_i400_roundtrip_and_format_mismatch_rejection() {
+    use aom::{
+        DecodeConfig, Decoder, EncodeConfig, EncodeFlags, Encoder, ErrorCode, Frame, Packet,
+        PixelFormat, Usage,
+    };
+
+    let y = vec![180u8; 32 * 32];
+    let u = vec![128u8; 16 * 16];
+    let v = vec![128u8; 16 * 16];
+    let mono_frame = Frame::from_u8(32, 32, PixelFormat::I400, [&y, &[], &[]], [32, 0, 0]).unwrap();
+    let color_frame =
+        Frame::from_u8(32, 32, PixelFormat::I420, [&y, &u, &v], [32, 16, 16]).unwrap();
+
+    // Default color config (monochrome == false) must reject I400 instead of silently
+    // corrupting it into I420 with zeroed chroma planes.
+    let mut color_cfg = EncodeConfig::default_for(Usage::AllIntra).unwrap();
+    color_cfg.set_size(32, 32).set_limit(2).set_lag_in_frames(0);
+    assert!(!color_cfg.monochrome());
+    let mut encoder = Encoder::open(&color_cfg).unwrap();
+    let err = encoder
+        .encode(&mono_frame, 0, 1, EncodeFlags::NONE)
+        .err()
+        .expect("I400 frame must be rejected when monochrome == false");
+    assert_eq!(err.code(), ErrorCode::InvalidParam);
+
+    // A matching color frame succeeds before reconfiguration.
+    {
+        let mut packets = encoder.encode(&color_frame, 0, 1, EncodeFlags::NONE).unwrap();
+        while packets.next_packet().is_some() {}
+    }
+
+    // Reconfiguring the encoder to monochrome == true flips which frame format is accepted.
+    color_cfg.set_monochrome(true);
+    encoder.set_config(&color_cfg).unwrap();
+    let err = encoder
+        .encode(&color_frame, 1, 1, EncodeFlags::NONE)
+        .err()
+        .expect("I420 frame must be rejected after set_config(monochrome = true)");
+    assert_eq!(err.code(), ErrorCode::InvalidParam);
+    {
+        let mut packets = encoder.encode(&mono_frame, 1, 1, EncodeFlags::NONE).unwrap();
+        while packets.next_packet().is_some() {}
+    }
+    drop(encoder);
+
+    // Monochrome encoder opened with monochrome == true rejects color frames and round-trips I400.
+    for bit_depth in [8u32, 10u32] {
+        let mut mono_cfg = EncodeConfig::default_for(Usage::AllIntra).unwrap();
+        mono_cfg
+            .set_size(32, 32)
+            .set_bit_depth(bit_depth)
+            .set_monochrome(true)
+            .set_limit(1)
+            .set_lag_in_frames(0);
+        let mut enc = Encoder::open(&mono_cfg).unwrap();
+
+        if bit_depth == 8 {
+            let err = enc
+                .encode(&color_frame, 0, 1, EncodeFlags::NONE)
+                .err()
+                .expect("I420 frame must be rejected when monochrome == true");
+            assert_eq!(err.code(), ErrorCode::InvalidParam);
+        } else {
+            let y16 = vec![600u16; 32 * 32];
+            let u16p = vec![512u16; 16 * 16];
+            let v16p = vec![512u16; 16 * 16];
+            let color10 =
+                Frame::from_u16(32, 32, PixelFormat::I420, [&y16, &u16p, &v16p], [32, 16, 16])
+                    .unwrap();
+            let err = enc
+                .encode(&color10, 0, 1, EncodeFlags::NONE)
+                .err()
+                .expect("10-bit I420 frame must be rejected when monochrome == true");
+            assert_eq!(err.code(), ErrorCode::InvalidParam);
+        }
+
+        let mut bitstream = Vec::new();
+        if bit_depth == 8 {
+            let mut packets = enc.encode(&mono_frame, 0, 1, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = packets.next_packet() {
+                if let Packet::Frame(fp) = pkt {
+                    bitstream.extend_from_slice(fp.data);
+                }
+            }
+        } else {
+            let y16 = vec![600u16; 32 * 32];
+            let mono10 =
+                Frame::from_u16(32, 32, PixelFormat::I400, [&y16, &[], &[]], [32, 0, 0]).unwrap();
+            let mut packets = enc.encode(&mono10, 0, 1, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = packets.next_packet() {
+                if let Packet::Frame(fp) = pkt {
+                    bitstream.extend_from_slice(fp.data);
+                }
+            }
+        }
+        {
+            let mut packets = enc.flush(-1, 0, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = packets.next_packet() {
+                if let Packet::Frame(fp) = pkt {
+                    bitstream.extend_from_slice(fp.data);
+                }
+            }
+        }
+        assert!(!bitstream.is_empty());
+
+        let mut dec = Decoder::open(DecodeConfig::default()).unwrap();
+        dec.decode(&bitstream).unwrap();
+        let pic = dec.next_picture().expect("decoded monochrome picture");
+        assert!(pic.monochrome());
+        assert_eq!(pic.format(), Some(PixelFormat::I400));
+        assert_eq!(pic.bit_depth(), bit_depth);
+        assert!(pic.plane(1).is_none());
+        assert!(pic.plane(2).is_none());
+        let y_plane = pic.plane(0).expect("monochrome Y plane");
+        assert_eq!(y_plane.width(), 32);
+        assert_eq!(y_plane.height(), 32);
+        assert_eq!(y_plane.is_high_bit_depth(), bit_depth > 8);
+        assert_eq!(y_plane.sample_bytes(), if bit_depth > 8 { 2 } else { 1 });
+        assert_eq!(y_plane.row(31).len(), 32 * y_plane.sample_bytes());
+    }
+}
+
+#[cfg(all(feature = "encode", feature = "decode"))]
+#[test]
+fn tightly_sized_padded_stride_frames_encode_and_decode_cleanly() {
+    use aom::{
+        DecodeConfig, Decoder, EncodeConfig, EncodeFlags, Encoder, Frame, Packet, PixelFormat,
+        Usage,
+    };
+
+    // 8-bit 17x13 I420 with stride > width and exact minimal slice lengths:
+    // (height - 1) * stride + width (no trailing padding after the final row).
+    let (w, h) = (17usize, 13usize);
+    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+    let (y_stride, uv_stride) = (23usize, 13usize);
+    let y8 = vec![140u8; (h - 1) * y_stride + w];
+    let u8p = vec![128u8; (ch - 1) * uv_stride + cw];
+    let v8p = vec![128u8; (ch - 1) * uv_stride + cw];
+    let frame8 = Frame::from_u8(
+        w as u32,
+        h as u32,
+        PixelFormat::I420,
+        [&y8, &u8p, &v8p],
+        [y_stride, uv_stride, uv_stride],
+    )
+    .unwrap();
+
+    let mut cfg8 = EncodeConfig::default_for(Usage::AllIntra).unwrap();
+    cfg8.set_size(w as u32, h as u32)
+        .set_limit(1)
+        .set_lag_in_frames(0);
+    let mut enc8 = Encoder::open(&cfg8).unwrap();
+    let mut bs8 = Vec::new();
+    {
+        let mut packets = enc8.encode(&frame8, 0, 1, EncodeFlags::NONE).unwrap();
+        while let Some(pkt) = packets.next_packet() {
+            if let Packet::Frame(fp) = pkt {
+                bs8.extend_from_slice(fp.data);
+            }
+        }
+    }
+    {
+        let mut packets = enc8.flush(-1, 0, EncodeFlags::NONE).unwrap();
+        while let Some(pkt) = packets.next_packet() {
+            if let Packet::Frame(fp) = pkt {
+                bs8.extend_from_slice(fp.data);
+            }
+        }
+    }
+    let mut dec8 = Decoder::open(DecodeConfig::default()).unwrap();
+    dec8.decode(&bs8).unwrap();
+    let pic8 = dec8.next_picture().expect("decoded 8-bit tight frame");
+    assert_eq!((pic8.width(), pic8.height()), (w as u32, h as u32));
+
+    // 10-bit 17x13 I420 with stride > width and exact minimal u16 slice lengths.
+    let (y_stride16, uv_stride16) = (20usize, 12usize);
+    let y16 = vec![512u16; (h - 1) * y_stride16 + w];
+    let u16p = vec![512u16; (ch - 1) * uv_stride16 + cw];
+    let v16p = vec![512u16; (ch - 1) * uv_stride16 + cw];
+    let frame10 = Frame::from_u16(
+        w as u32,
+        h as u32,
+        PixelFormat::I420,
+        [&y16, &u16p, &v16p],
+        [y_stride16, uv_stride16, uv_stride16],
+    )
+    .unwrap();
+
+    let mut cfg10 = EncodeConfig::default_for(Usage::AllIntra).unwrap();
+    cfg10
+        .set_size(w as u32, h as u32)
+        .set_bit_depth(10)
+        .set_limit(1)
+        .set_lag_in_frames(0);
+    let mut enc10 = Encoder::open(&cfg10).unwrap();
+    let mut bs10 = Vec::new();
+    {
+        let mut packets = enc10.encode(&frame10, 0, 1, EncodeFlags::NONE).unwrap();
+        while let Some(pkt) = packets.next_packet() {
+            if let Packet::Frame(fp) = pkt {
+                bs10.extend_from_slice(fp.data);
+            }
+        }
+    }
+    {
+        let mut packets = enc10.flush(-1, 0, EncodeFlags::NONE).unwrap();
+        while let Some(pkt) = packets.next_packet() {
+            if let Packet::Frame(fp) = pkt {
+                bs10.extend_from_slice(fp.data);
+            }
+        }
+    }
+    let mut dec10 = Decoder::open(DecodeConfig::default()).unwrap();
+    dec10.decode(&bs10).unwrap();
+    let pic10 = dec10.next_picture().expect("decoded 10-bit tight frame");
+    assert_eq!((pic10.width(), pic10.height()), (w as u32, h as u32));
+    assert!(pic10.plane(0).unwrap().is_high_bit_depth());
 }

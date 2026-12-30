@@ -1,8 +1,10 @@
 //! Rust port of the portable libaom 3.15.2 codec, configured without VMAF
 //! tuning (ADR 0057).
 //!
-//! The public API is re-exported at the crate root from [`api`]. Internal
-//! translated modules remain `#[doc(hidden)]` for crate integration tests.
+//! The public encode and decode API is re-exported directly at the crate root
+//! (`Encoder`, `Decoder`, `Frame`, `Picture`, [`PixelFormat`], [`Error`], gated
+//! by the `encode` and `decode` Cargo features). Internal translated modules
+//! remain `#[doc(hidden)]` for crate integration tests.
 #![cfg_attr(libavif_rs_asan, feature(sanitize))]
 // Names follow the C source.
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals)]
@@ -64,6 +66,9 @@ mod jump;
     unpredictable_function_pointer_comparisons
 )]
 mod platform;
+#[cfg(any(libavif_rs_asan, feature = "fault-injection"))]
+#[doc(hidden)]
+pub use platform::faults;
 // `tools/x86_c2r` prints some of the x86 kernels from the C files.
 #[doc(hidden)]
 #[cfg_attr(

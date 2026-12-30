@@ -83,6 +83,9 @@ unsafe extern "C-unwind" fn GetActualMallocAddress(
 }
 pub unsafe extern "C-unwind" fn aom_memalign(align: usize, size: usize) -> *mut core::ffi::c_void {
     let mut x: *mut core::ffi::c_void = core::ptr::null_mut::<core::ffi::c_void>();
+    if crate::platform::faults::fails() {
+        return core::ptr::null_mut::<core::ffi::c_void>();
+    }
     if check_size_argument_overflow(1 as usize, size, align) == 0 {
         return core::ptr::null_mut::<core::ffi::c_void>();
     }

@@ -5710,6 +5710,9 @@ unsafe extern "C-unwind" fn allocate_mc_tmp_buf(
     buf_size: i32,
     use_highbd: i32,
 ) {
+    // Record the pointer representation before storing `mc_buf[0]` so that an
+    // OOM on `ref_0 == 1` still frees `mc_buf[0]` via the matching highbd path.
+    (*thread_data).mc_buf_use_highbd = use_highbd;
     let mut ref_0: i32 = 0;
     while ref_0 < 2 {
         if use_highbd != 0 {
@@ -5782,7 +5785,6 @@ unsafe extern "C-unwind" fn allocate_mc_tmp_buf(
         ref_0 += 1;
     }
     (*thread_data).mc_buf_size = buf_size as i32;
-    (*thread_data).mc_buf_use_highbd = use_highbd;
     c_assert!(
         (*(*cm).error).setjmp != 0,
         c"((cm)->error)->setjmp",

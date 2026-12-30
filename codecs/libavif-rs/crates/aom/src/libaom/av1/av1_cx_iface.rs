@@ -1274,6 +1274,16 @@ unsafe extern "C-unwind" fn validate_img(
     ctx: *mut aom_codec_alg_priv,
     img: *const aom_image_t,
 ) -> aom_codec_err_t {
+    if ((*img).monochrome != 0) != ((*ctx).cfg.monochrome != 0) {
+        (*ctx).base.err_detail = if (*ctx).cfg.monochrome != 0 {
+            b"Monochrome encoder requires I400 input frame\0" as *const u8
+                as *const core::ffi::c_char
+        } else {
+            b"I400 input frame requires monochrome encoder configuration\0" as *const u8
+                as *const core::ffi::c_char
+        };
+        return AOM_CODEC_INVALID_PARAM;
+    }
     match (*img).fmt as u32 {
         769 | 263 | 258 | 2817 | 2306 => {}
         262 | 2310 => {
@@ -1354,8 +1364,10 @@ unsafe extern "C-unwind" fn validate_img(
                     }
                     j = j.wrapping_add(1);
                 }
-                src = src.offset(stride as isize);
                 i = i.wrapping_add(1);
+                if i < ph {
+                    src = src.offset(stride as isize);
+                }
             }
             plane += 1;
         }

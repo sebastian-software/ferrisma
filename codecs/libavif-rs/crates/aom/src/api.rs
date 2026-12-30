@@ -942,6 +942,11 @@ impl Encoder {
     }
 
     /// Encodes one input frame and returns the packets emitted for it.
+    ///
+    /// Returns [`ErrorCode::InvalidParam`] if `frame`'s pixel format
+    /// (monochrome vs. color or chroma subsampling), dimensions, or bit depth
+    /// do not match the encoder's active configuration (including after
+    /// [`Encoder::set_config`]).
     pub fn encode(
         &mut self,
         frame: &Frame<'_>,

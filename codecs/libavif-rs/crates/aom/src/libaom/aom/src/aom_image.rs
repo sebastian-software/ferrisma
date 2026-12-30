@@ -135,26 +135,52 @@ pub(crate) fn build_frame_image(
 #[cfg(feature = "decode")]
 #[derive(Clone, Copy, Debug)]
 pub struct DecodedPlane<'a> {
-    /// Pointer to the first row. Samples are `u8` (8-bit) or native-endian
-    /// `u16` (10- or 12-bit) and stay valid for `'a`.
-    pub data: NonNull<u8>,
-    /// Bytes from one row to the next.
-    pub stride: usize,
-    /// Active samples per row.
-    pub width: usize,
-    /// Number of active rows.
-    pub height: usize,
+    pub(crate) data: NonNull<u8>,
+    pub(crate) stride: usize,
+    pub(crate) width: usize,
+    pub(crate) height: usize,
     pub(crate) sample_bytes: usize,
     pub(crate) _marker: PhantomData<&'a [u8]>,
 }
 
 #[cfg(feature = "decode")]
 impl<'a> DecodedPlane<'a> {
+    /// Pointer to the first row. Samples are `u8` (8-bit) or native-endian
+    /// `u16` (10- or 12-bit) and stay valid for `'a`.
+    pub fn data(&self) -> NonNull<u8> {
+        self.data
+    }
+
+    /// Bytes from one row to the next.
+    pub fn stride(&self) -> usize {
+        self.stride
+    }
+
+    /// Active samples per row.
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    /// Number of active rows.
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    /// Bytes per stored sample (`1` for 8-bit, `2` for 10- or 12-bit).
+    pub fn sample_bytes(&self) -> usize {
+        self.sample_bytes
+    }
+
+    /// Whether samples are stored as native-endian `u16` values (`> 8`-bit).
+    pub fn is_high_bit_depth(&self) -> bool {
+        self.sample_bytes == 2
+    }
+
     /// Active sample bytes of row `y` (excluding stride padding).
     ///
     /// # Panics
     ///
-    /// Panics if `y >= self.height`.
+    /// Panics if `y >= self.height()`.
     pub fn row(&self, y: usize) -> &'a [u8] {
         assert!(
             y < self.height,

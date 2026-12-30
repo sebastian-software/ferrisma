@@ -787,6 +787,42 @@ mod tests {
     }
 }
 
+/// Deterministic heap allocation fault injection for internal test harnesses
+/// (`ferrisma-libavif-oracle` and AddressSanitizer sweeps). Compiled out in
+/// default production builds.
+#[cfg(any(libavif_rs_asan, feature = "fault-injection"))]
+pub mod faults {
+    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    /// Calls remaining before the next failure, and interval between subsequent
+    /// failures. `u64::MAX` disables fault injection.
+    static NEXT: AtomicU64 = AtomicU64::new(u64::MAX);
+    static PERIOD: AtomicU64 = AtomicU64::new(u64::MAX);
+
+    /// Configures `aom_memalign` to fail on call index `calls` (0-based), and
+    /// again every `period` calls thereafter. Pass `u64::MAX` to disable.
+    pub fn fail_after(calls: u64, period: u64) {
+        PERIOD.store(period, Relaxed);
+        NEXT.store(calls, Relaxed);
+    }
+
+    pub(crate) fn fails() -> bool {
+        NEXT.try_update(Relaxed, Relaxed, |next| match next {
+            0 => Some(PERIOD.load(Relaxed)),
+            u64::MAX => None,
+            n => Some(n - 1),
+        }) == Ok(0)
+    }
+}
+
+#[cfg(not(any(libavif_rs_asan, feature = "fault-injection")))]
+pub(crate) mod faults {
+    #[inline(always)]
+    pub(crate) fn fails() -> bool {
+        false
+    }
+}
+
 /// Functions of the C math library and of the C runtime that the `libc` crate
 /// does not declare on every target. The port calls the library functions the
 /// original calls, so results do not depend on a Rust reimplementation.

@@ -74,6 +74,18 @@ class CliAndPlatformMatrixTests(unittest.TestCase):
                 )
             with self.assertRaises(SystemExit):
                 subject.parse_args(
+                    ["--skip-rust-tests"],
+                    system="Darwin",
+                    machine="arm64",
+                )
+            with self.assertRaises(SystemExit):
+                subject.parse_args(
+                    ["--crate", "aom", "--skip-rust-tests"],
+                    system="Linux",
+                    machine="x86_64",
+                )
+            with self.assertRaises(SystemExit):
+                subject.parse_args(
                     ["--c-compiler", "clang", "--llvm-prefix", "/opt/llvm"],
                     system="Darwin",
                     machine="arm64",

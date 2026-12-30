@@ -923,6 +923,13 @@ def parse_args(
     if args.vmaf_source is not None:
         args.vmaf = True
 
+    if args.skip_rust_tests and not any(
+        "c_source" in CRATE_SPECS[crate] for crate in args.crates
+    ):
+        parser.error(
+            "--skip-rust-tests would execute 0 tests because none of the selected crates define a C-ABI harness"
+        )
+
     return args
 
 

@@ -26,6 +26,9 @@ libc = "0.2.191"
 default = ["encode", "decode"]
 encode = []
 decode = []
+# Test-only allocation fault injection hook used by `ferrisma-libavif-oracle`
+# (always disabled in default/production builds).
+fault-injection = []
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(libavif_rs_asan)"] }
