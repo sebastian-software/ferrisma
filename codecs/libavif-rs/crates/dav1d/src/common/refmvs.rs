@@ -233,7 +233,7 @@ impl RefMvsFrame {
 /// Per-tile/sbrow motion vector reference view (`refmvs_tile`).
 #[derive(Copy, Clone)]
 pub(crate) struct RefMvsTile {
-    /// Raw row pointers kept for `decode.rs` / `recon_tmpl.rs` callers until D9/D10.
+    /// Raw row pointers kept for `decode.rs` / `recon_dsp.rs` callers until D10.
     pub r: [*mut refmvs_block; 37],
     /// Element offsets into [`RefMvsFrame::r`] corresponding 1-to-1 with [`Self::r`].
     r_row_offsets: [usize; 37],

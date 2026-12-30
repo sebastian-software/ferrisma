@@ -94,34 +94,6 @@ pub(crate) unsafe fn assertion(
     }
 }
 
-/// The C library's `stdout` stream.
-pub(crate) unsafe fn stdout() -> *mut libc::FILE {
-    #[cfg(target_os = "macos")]
-    {
-        extern "C" {
-            static mut __stdoutp: *mut libc::FILE;
-        }
-        // SAFETY: the C library initializes its standard streams before main.
-        __stdoutp
-    }
-    #[cfg(target_os = "linux")]
-    {
-        extern "C" {
-            static mut stdout: *mut libc::FILE;
-        }
-        // SAFETY: the C library initializes its standard streams before main.
-        stdout
-    }
-    #[cfg(target_os = "windows")]
-    {
-        extern "C" {
-            fn __acrt_iob_func(ix: core::ffi::c_uint) -> *mut libc::FILE;
-        }
-        // SAFETY: MSVC UCRT initializes stdin (0), stdout (1), stderr (2) before main.
-        __acrt_iob_func(1)
-    }
-}
-
 /// Logical processor count matching upstream dav1d (`src/cpu.c`):
 /// on Linux, count the CPUs in the calling thread's affinity mask (both glibc
 /// and musl, without clamping by cgroup CPU quotas so `dav1d_get_frame_delay`

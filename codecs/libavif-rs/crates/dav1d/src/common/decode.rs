@@ -33,25 +33,11 @@ use crate::b16::filmgrain_tmpl::dav1d_film_grain_dsp_init_16bpc;
 use crate::b16::loopfilter_tmpl::dav1d_loop_filter_dsp_init_16bpc;
 use crate::b16::looprestoration_tmpl::dav1d_loop_restoration_dsp_init_16bpc;
 use crate::b16::mc_tmpl::dav1d_mc_dsp_init_16bpc;
-use crate::b16::recon_tmpl::{
-    dav1d_backup_ipred_edge_16bpc, dav1d_copy_pal_block_uv_16bpc, dav1d_copy_pal_block_y_16bpc,
-    dav1d_filter_sbrow_16bpc, dav1d_filter_sbrow_cdef_16bpc, dav1d_filter_sbrow_deblock_cols_16bpc,
-    dav1d_filter_sbrow_deblock_rows_16bpc, dav1d_filter_sbrow_lr_16bpc,
-    dav1d_filter_sbrow_resize_16bpc, dav1d_read_pal_plane_16bpc, dav1d_read_pal_uv_16bpc,
-    dav1d_recon_b_inter_16bpc, dav1d_recon_b_intra_16bpc,
-};
 use crate::b8::cdef_tmpl::dav1d_cdef_dsp_init_8bpc;
 use crate::b8::filmgrain_tmpl::dav1d_film_grain_dsp_init_8bpc;
 use crate::b8::loopfilter_tmpl::dav1d_loop_filter_dsp_init_8bpc;
 use crate::b8::looprestoration_tmpl::dav1d_loop_restoration_dsp_init_8bpc;
 use crate::b8::mc_tmpl::dav1d_mc_dsp_init_8bpc;
-use crate::b8::recon_tmpl::{
-    dav1d_backup_ipred_edge_8bpc, dav1d_copy_pal_block_uv_8bpc, dav1d_copy_pal_block_y_8bpc,
-    dav1d_filter_sbrow_8bpc, dav1d_filter_sbrow_cdef_8bpc, dav1d_filter_sbrow_deblock_cols_8bpc,
-    dav1d_filter_sbrow_deblock_rows_8bpc, dav1d_filter_sbrow_lr_8bpc,
-    dav1d_filter_sbrow_resize_8bpc, dav1d_read_pal_plane_8bpc, dav1d_read_pal_uv_8bpc,
-    dav1d_recon_b_inter_8bpc, dav1d_recon_b_intra_8bpc,
-};
 use crate::common::cdf::{
     dav1d_cdf_thread_alloc, dav1d_cdf_thread_copy, dav1d_cdf_thread_init_static,
     dav1d_cdf_thread_ref, dav1d_cdf_thread_unref, dav1d_cdf_thread_update,
@@ -89,6 +75,18 @@ use crate::common::warpmv::{dav1d_find_affine_int, dav1d_get_shear_params};
 use crate::ipred_dsp::{dav1d_intra_pred_dsp_init_16bpc, dav1d_intra_pred_dsp_init_8bpc};
 use crate::itx_dsp::{dav1d_itx_dsp_init_16bpc, dav1d_itx_dsp_init_8bpc};
 use crate::platform::malloc;
+use crate::recon_dsp::{
+    dav1d_backup_ipred_edge_16bpc, dav1d_backup_ipred_edge_8bpc, dav1d_copy_pal_block_uv_16bpc,
+    dav1d_copy_pal_block_uv_8bpc, dav1d_copy_pal_block_y_16bpc, dav1d_copy_pal_block_y_8bpc,
+    dav1d_filter_sbrow_16bpc, dav1d_filter_sbrow_8bpc, dav1d_filter_sbrow_cdef_16bpc,
+    dav1d_filter_sbrow_cdef_8bpc, dav1d_filter_sbrow_deblock_cols_16bpc,
+    dav1d_filter_sbrow_deblock_cols_8bpc, dav1d_filter_sbrow_deblock_rows_16bpc,
+    dav1d_filter_sbrow_deblock_rows_8bpc, dav1d_filter_sbrow_lr_16bpc, dav1d_filter_sbrow_lr_8bpc,
+    dav1d_filter_sbrow_resize_16bpc, dav1d_filter_sbrow_resize_8bpc, dav1d_read_pal_plane_16bpc,
+    dav1d_read_pal_plane_8bpc, dav1d_read_pal_uv_16bpc, dav1d_read_pal_uv_8bpc,
+    dav1d_recon_b_inter_16bpc, dav1d_recon_b_inter_8bpc, dav1d_recon_b_intra_16bpc,
+    dav1d_recon_b_intra_8bpc,
+};
 use crate::types::*;
 use libc::{free, memcpy, memset, printf};
 

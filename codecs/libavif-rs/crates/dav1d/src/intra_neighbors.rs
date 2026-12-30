@@ -28,8 +28,7 @@
 //! Collects the reconstructed neighbors that the intra predictors read.
 //!
 //! One implementation for both pixel sizes of upstream's
-//! `src/ipred_prepare_tmpl.c`, called directly by `b8/recon_tmpl.rs` and
-//! `b16/recon_tmpl.rs`.
+//! `src/ipred_prepare_tmpl.c`, called directly by `recon_dsp.rs`.
 
 use core::ffi::{c_int, c_uint};
 use core::mem::MaybeUninit;

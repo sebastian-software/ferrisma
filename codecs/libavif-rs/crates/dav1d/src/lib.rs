@@ -138,6 +138,23 @@ pub(crate) mod mc_dsp;
     unpredictable_function_pointer_comparisons
 )]
 mod platform;
+/// Safe, bit-depth-generic block reconstruction, sbrow filtering, and palettes.
+#[warn(
+    unused_variables,
+    unused_assignments,
+    static_mut_refs,
+    unpredictable_function_pointer_comparisons
+)]
+pub(crate) mod recon;
+/// Thin C-ABI DSP and context-projection adapters for [`recon`].
+#[warn(
+    unsafe_op_in_unsafe_fn,
+    unused_variables,
+    unused_assignments,
+    static_mut_refs,
+    unpredictable_function_pointer_comparisons
+)]
+pub(crate) mod recon_dsp;
 /// SIMD kernels: rebuilt from the original's assembly with intrinsics, or written from the algorithm on
 /// `fearless_simd` (CDEF, inverse transforms); ADR 0062.
 #[warn(
@@ -194,7 +211,6 @@ pub(crate) mod b8 {
     pub(crate) mod looprestoration_tmpl;
     pub(crate) mod lr_apply_tmpl;
     pub(crate) mod mc_tmpl;
-    pub(crate) mod recon_tmpl;
     pub(crate) mod types;
 }
 pub(crate) mod b16 {
@@ -207,7 +223,6 @@ pub(crate) mod b16 {
     pub(crate) mod looprestoration_tmpl;
     pub(crate) mod lr_apply_tmpl;
     pub(crate) mod mc_tmpl;
-    pub(crate) mod recon_tmpl;
     pub(crate) mod types;
 }
 

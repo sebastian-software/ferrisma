@@ -21,7 +21,7 @@ FAMILIES = {
     'loopfilter': ('loop_filter', 'loop_filter_dsp_init', 'c'),
     'looprestoration': ('loop_restoration', 'loop_restoration_dsp_init', 'c, bpc'),
 }
-MSAC_UNITS = ('common/decode.rs', 'common/coefs.rs', 'b8/recon_tmpl.rs', 'b16/recon_tmpl.rs', 'common/msac.rs')
+MSAC_UNITS = ('common/decode.rs', 'common/coefs.rs', 'recon.rs', 'recon_dsp.rs', 'common/msac.rs')
 SYMBOL_ADAPT = re.compile(r'dav1d_msac_decode_symbol_adapt(4|8|16|##ns)\(')
 OS_SPECIFIC = ('__stderrp', '__stdoutp', '__error(', 'sysctlbyname', 'pthread_setname_np', 'pthread_once(',
                'pub type va_list = __darwin_va_list;')
@@ -126,7 +126,7 @@ def original_symbol_sizes():
     if bins != cases or set(coefficients) != {4}:
         raise AssertionError('Unexpected order of the symbols in recon_tmpl.c')
     coefs = transform + [size for size, _ in groupby(cases)]
-    return dict(zip(MSAC_UNITS, [decode, coefs, expanded[last:], expanded[last:], sizes(hi_tok)]))
+    return dict(zip(MSAC_UNITS, [decode, coefs, expanded[last:], [], sizes(hi_tok)]))
 
 
 class Dav1dDispatchTest(unittest.TestCase):
@@ -174,7 +174,7 @@ class Dav1dDispatchTest(unittest.TestCase):
     def test_symbol_reader_uses_the_kernels_with_the_original_sizes(self):
         original = original_symbol_sizes()
         self.assertEqual({unit: len(sizes) for unit, sizes in original.items()},
-                         dict(zip(MSAC_UNITS, [27, 6, 1, 1, 4])))
+                         dict(zip(MSAC_UNITS, [27, 6, 1, 0, 4])))
         for unit, sizes in original.items():
             with self.subTest(unit=unit):
                 self.assertEqual(symbol_reader_problems((SRC / unit).read_text(), sizes), [])

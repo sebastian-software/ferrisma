@@ -74,7 +74,7 @@
 //! - `cfl_ac` loads 16 or 32 bytes of luma rows where C reads 8 or 16
 //!   (`.w8_wpad`, `.w16_pad1`, 444 `.w8`), inside the luma rows' stride.
 //!
-//! Safety (argued once for the family): the callers (`recon_tmpl`, the
+//! Safety (argued once for the family): the callers (`recon_dsp`, the
 //! test) pass a destination block of `width` x `height` pixels with its
 //! stride in bytes, `topleft` as above, `width` and `height` powers of two
 //! from 4 to 64 (the ones the original's tables have), the angle with its
