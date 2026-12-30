@@ -309,6 +309,13 @@ class AomDispatchTest(unittest.TestCase):
             dispatch.check()
         self.assertIn('crates/aom/src/libaom/av1/av1_cx_iface.rs: missing from tree', str(failure.exception))
 
+    def test_stale_retired_unit_not_in_manifest_is_rejected(self):
+        stale = 'crates/aom/src/libaom/av1/encoder/not_in_manifest.rs'
+        with mock.patch.object(dispatch, 'RETIRED_UNITS', dispatch.RETIRED_UNITS | {stale}), \
+                self.assertRaises(SystemExit) as failure:
+            dispatch.check()
+        self.assertIn(f'{stale}: listed in RETIRED_UNITS but not in TRANSLATION.json', str(failure.exception))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -406,6 +406,8 @@ def check():
     units = record['units']
     tree = 'crates/aom/src/libaom'
     problems, counts = [], {}
+    stale = sorted(RETIRED_UNITS - {unit['rust'] for unit in units})
+    problems += [f'{rust}: listed in RETIRED_UNITS but not in TRANSLATION.json' for rust in stale]
     texts = {}
     for unit in units:
         rust = unit['rust']
