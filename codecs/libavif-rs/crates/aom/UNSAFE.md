@@ -24,12 +24,12 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 23.47 % |
-| Function-body lines | 275,098 |
-| Safe function-body lines | 64,585 |
-| `unsafe` function-body lines | 210,513 |
-| `unsafe` regions | 5,863 |
-| Regions without a `SAFETY:` comment | 3,294 |
+| Safe share of function-body lines | 24.61 % |
+| Function-body lines | 273,551 |
+| Safe function-body lines | 67,341 |
+| `unsafe` function-body lines | 206,210 |
+| `unsafe` regions | 5,805 |
+| Regions without a `SAFETY:` comment | 3,132 |
 | Modules | 324 |
 | Modules without an `unsafe` region | 38 |
 | Modules under `#![forbid(unsafe_code)]` | 36 |
@@ -47,7 +47,7 @@ No region is a measured exception so far.
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 17 | 17 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 2,796 | 2,794 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 3,045 | 483 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 2,987 | 321 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -1681,6 +1681,88 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/cost.rs` | `fn av1_cost_tokens_from_cdf` | translated C | caller guarantees `cdf` points to a valid AV1 CDF array terminated by `CDF_PROB_TOP - (1 << 15)` (0), `inv_map` when non-null points to at least as many readable non-negative indices, and `costs` points to enough writable (possibly uninitialized) `i32` slots to cover every written index without aliasing `cdf` or `inv_map`. |
 | `libaom/av1/encoder/dwt.rs` | `fn av1_fdwt8x8_uint8_input_c` | translated C | caller guarantees `stride >= 0`, `output` points to 64 writable (possibly uninitialized) `tran_low_t` entries, and `input` points to 8 initialized readable rows of 8 samples at `stride` (`u8` when `hbd == 0`, or a `CONVERT_TO_BYTEPTR`-encoded `u16` buffer when `hbd != 0`). |
 | `libaom/av1/encoder/dwt.rs` | `fn av1_haar_ac_sad_mxn_uint8_input` | translated C | caller guarantees `stride >= 0`, and when `num_8x8_rows > 0` and `num_8x8_cols > 0`, `input` points to `8 * num_8x8_rows` initialized readable rows of `8 * num_8x8_cols` samples at `stride` (`u8` when `hbd == 0`, or a `CONVERT_TO_BYTEPTR`-encoded `u16` buffer when `hbd != 0`). |
+| `libaom/av1/encoder/encode_strategy.rs` | `fn read_ext_refresh_flags` | translated C | `ptr` must point to an initialized `ExtRefreshFrameFlagsInfo`. |
+| `libaom/av1/encoder/encode_strategy.rs` | `fn read_rtc_ref_summary` | translated C | `ptr` must point to an initialized `RTC_REF`. |
+| `libaom/av1/encoder/encode_strategy.rs` | `fn is_frame_droppable` | translated C | `rtc_ref` and `ext_refresh_frame_flags` must point to valid, initialized `RTC_REF` and `ExtRefreshFrameFlagsInfo` structs. |
+| `libaom/av1/encoder/encode_strategy.rs` | `fn get_current_frame_ref_type` | translated C | `cpi` and `(*cpi).ppi` must be valid and initialized with `(*cpi).gf_frame_index` in bounds of `gf_group.layer_depth`. |
+| `libaom/av1/encoder/encode_strategy.rs` | `fn av1_configure_buffer_updates` | translated C | `cpi`, `(*cpi).ppi`, and `refresh_frame` must be valid and writable (`refresh_frame` may be uninitialized on entry as all fields are written). |
+| `libaom/av1/encoder/encode_strategy.rs` | `fn choose_primary_ref_frame` | translated C | `cpi`, `(*cpi).ppi`, and `frame_params` must be valid and initialized with `(*cpi).gf_frame_index` in bounds of `gf_group`. |
+| `libaom/av1/encoder/encode_strategy.rs` | `fn adjust_frame_rate` | translated C | `cpi` and `(*cpi).ppi` must be valid and initialized with `(*cpi).gf_frame_index` in bounds of `gf_group.frame_parallel_level`. |
+| `libaom/av1/encoder/encode_strategy.rs` | `fn is_forced_keyframe_pending` | translated C | `lookahead` must be a valid pointer to `lookahead_ctx` (or null if `up_to_index < 0` or handled by `av1_lookahead_peek`). |
+| `libaom/av1/encoder/encode_strategy.rs` | `fn choose_frame_source` | translated C | `cpi`, `(*cpi).ppi`, `flush`, `pop_lookahead`, `last_source`, and `show_frame` must be valid writable pointers; `(*cpi).gf_frame_index` must be in bounds of `gf_group`. |
+| `libaom/av1/encoder/encode_strategy.rs` | `fn allow_show_existing` | translated C | `cpi` and `(*cpi).ppi` must be valid and initialized. |
+| `libaom/av1/encoder/encode_strategy.rs` | `fn av1_calc_refresh_idx_for_intnl_arf` | translated C | `cpi` and `(*cpi).ppi` must be valid, `ref_frame_map_pairs` must point to `REF_FRAMES` (8) initialized `RefFrameMapPair` entries, and `gf_index` must be in bounds of `gf_group`. |
+| `libaom/av1/encoder/encode_strategy.rs` | `fn av1_get_refresh_frame_flags` | translated C | `cpi`, `(*cpi).ppi`, and `frame_params` must be valid and initialized; `ref_frame_map_pairs` must point to 8 initialized `RefFrameMapPair` entries; `gf_index` must be in bounds of `gf_group`. |
+| `libaom/av1/encoder/encode_strategy.rs` | `fn denoise_and_encode` | translated C | `cpi`, `(*cpi).ppi`, `dest` (writable for `dest_size` bytes), `frame_input`, `frame_params`, and `frame_size` must be valid for the duration of encoding. |
+| `libaom/av1/encoder/encode_strategy.rs` | `fn av1_get_ref_frames` | translated C | `ref_frame_map_pairs` must point to 8 initialized `RefFrameMapPair` entries, `cpi` and `(*cpi).ppi` must be valid with `gf_index` in bounds of `gf_group`, and `remapped_ref_idx` must point to 8 writable `i32` slots. |
+| `libaom/av1/encoder/encode_strategy.rs` | `fn av1_encode_strategy` | translated C | `cpi`, `(*cpi).ppi`, `size`, `dest` (writable for `dest_size` bytes), `frame_flags`, `time_stamp`, `time_end`, `timestamp_ratio`, and `pop_lookahead` must be valid for the call. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn alloc_token_info` | translated C | `cm` (`(*cm).error` with active setjmp, `(*cm).seq_params`) and `token_info` must point to valid initialized structs. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn lowbd_compute_gradient_info_sb` | translated C | `x` must point to a valid `MACROBLOCK` with `pixel_gradient_info` allocated for `(plane + 1) * MAX_SB_SQUARE` elements and `plane[plane].src` covering the superblock's low-bitdepth samples. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn highbd_compute_gradient_info_sb` | translated C | `x` must point to a valid `MACROBLOCK` with `pixel_gradient_info` allocated for `(plane + 1) * MAX_SB_SQUARE` elements and `plane[plane].src` holding a `CONVERT_TO_BYTEPTR`-encoded pointer to the superblock's 16-bit samples. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn produce_gradients_for_sb` | translated C | `cpi`, `(*cpi).source`, and `x` must be valid for the superblock at `(mi_row, mi_col)`. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn set_max_min_partition_size` | translated C | `cpi`, `(*cpi).ppi`, `sb_enc`, `x`, and `sf` must be valid initialized structs. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn av1_init_rtc_counters` | translated C | `x` must point to a valid, initialized `MACROBLOCK`. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn av1_accumulate_rtc_counters` | translated C | `cpi` and `x` must point to valid, initialized structs. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn av1_get_perpixel_variance` | translated C | `cpi`, `(*cpi).ppi`, `xd`, and `ref_0` must be valid, with `(*ref_0).buf` readable for the `plane_bsize` block at `(*ref_0).stride` (and properly `CONVERT_TO_BYTEPTR`-encoded when `use_hbd != 0`). |
+| `libaom/av1/encoder/encodeframe.rs` | `fn av1_get_perpixel_variance_facade` | translated C | `cpi`, `xd`, and `ref_0` must satisfy `av1_get_perpixel_variance`. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn av1_setup_src_planes` | translated C | `x` and `src` must point to valid initialized structs with plane buffers covering `(mi_row, mi_col)` for `bsize` and `num_planes`. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn fill_sb_delta_lf` | translated C | `cm` (`mi_params.mi_alloc`, `seq_params`) must be valid for the SB at `(mi_row, mi_col)`. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn setup_delta_q_nonrd` | translated C | `cpi`, `td`, `x`, and `tile_info` must be valid initialized structs. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn setup_delta_q` | translated C | `cpi`, `td`, `x`, and `tile_info` must be valid initialized structs. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn init_ref_frame_space` | translated C | `cpi`, `(*cpi).ppi`, `td`, and active TPL stats buffers must be valid. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn encode_nonrd_sb` | translated C | `cpi`, `td`, `tile_data`, and `tp` must be valid for the SB at `(mi_row, mi_col)`. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn init_encode_rd_sb` | translated C | `cpi`, `td`, `tile_data`, `sms_root`, and `rd_cost` must be valid. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn sb_qp_sweep_init_quantizers` | translated C | `cpi`, `td`, `tile_data`, `sms_tree`, and `rd_cost` must be valid. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn sb_qp_sweep` | translated C | `cpi`, `td`, `tile_data`, `tp`, `sms_tree`, and `sb_org_stats` must be valid. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn encode_rd_sb` | translated C | `cpi`, `td`, `tile_data`, and `tp` must be valid for the SB at `(mi_row, mi_col)`. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn get_sb_source_sad` | translated C | `cpi` must point to a valid `AV1_COMP` with `src_sad_blk_64x64` either null or sized for the frame's 64x64 block grid. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn grade_source_content_sb` | translated C | `cpi`, `x`, and `tile_data` must be valid initialized structs. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn encode_sb_row` | translated C | `cpi`, `td`, `tile_data`, and `tp` must be valid for the tile row at `mi_row`; concurrent row-MT access is synchronized via `enc_row_mt` callbacks and mutex. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn av1_alloc_tile_data` | translated C | `cpi` (`(*cpi).common.error` with active setjmp) must be valid. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn av1_init_tile_data` | translated C | `cpi`, `(*cpi).tile_data` (sized for `tiles.cols * tiles.rows`), `(*cpi).common.fc`, and `(*cpi).common.seq_params` must be valid. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn av1_encode_sb_row` | translated C | `cpi`, `td`, and tile `(tile_row, tile_col)` must be valid for `mi_row`. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn av1_encode_tile` | translated C | `cpi`, `td`, and tile `(tile_row, tile_col)` must be valid. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn encode_tiles` | translated C | `cpi` and its tile/thread buffers must be valid for single-threaded tile encoding. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn check_skip_mode_enabled` | translated C | `cpi` and its active reference frame buffers must be valid. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn check_to_disable_ref_frame_mvs` | translated C | `cpi`, `(*cpi).ppi`, and active TPL/MV buffers must be valid. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn encode_frame_internal` | translated C | `cpi`, `(*cpi).ppi`, `(*cpi).source`, and all frame/thread buffers must be valid for encoding the current frame. |
+| `libaom/av1/encoder/encodeframe.rs` | `fn av1_encode_frame` | translated C | `cpi` and all initialized frame/reference/tile buffers must be valid. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn set_rdmult` | translated C | `cpi`, `(*cpi).ppi`, `(*cpi).common.seq_params`, and `x` must point to valid initialized structs with `(*cpi).gf_frame_index` in bounds of `gf_group`. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn read_one_frame_stats` | translated C | `p` and `(*p).stats_buf_ctx` must be valid, with `stats_in_start` and `stats_in_end` bounding the same stats allocation. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_set_ssim_rdmult` | translated C | `cpi`, `(*cpi).ssim_rdmult_scaling_factors`, `errorperbit`, and `rdmult` must be valid for the block's SSIM scaling grid. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_get_cb_rdmult` | translated C | `cpi`, `(*cpi).ppi`, `x`, and active TPL stats buffers (when ready) must point to valid initialized data. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_update_state` | translated C | `cpi`, `td`, `(*td).mb.e_mbd.mi`, `ctx` (or handled error jump when null), and all mode-info/plane buffers referenced by `td`/`ctx` must be valid. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_update_inter_mode_stats` | translated C | `fc` must point to a valid, initialized `FRAME_CONTEXT`. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_sum_intra_stats` | translated C | `cm`, `xd`, `(*xd).tile_ctx`, and `mbmi` must point to valid initialized structs; `above_mi` and `left_mi` may be null if absent. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_restore_context` | translated C | `x` and `ctx` must be valid, with all context buffers in `(*x).e_mbd` and `ctx` covering the `bsize` region at `(mi_row, mi_col)` for `num_planes`. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_save_context` | translated C | `x` and `ctx` must be valid, with all context buffers in `(*x).e_mbd` and `ctx` covering the `bsize` region at `(mi_row, mi_col)` for `num_planes`. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_set_fixed_partitioning` | translated C | `cpi`, `tile`, `mib`, and `(*cpi).common.mi_params` (`mi_alloc`) must be valid for the superblock at `(mi_row, mi_col)`. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_is_leaf_split_partition` | translated C | `cm` and its `mi_params` grid must be valid for `(mi_row, mi_col)`. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_get_rdmult_delta` | translated C | `cpi`, `(*cpi).ppi`, and active TPL stats buffers (when ready) must point to valid initialized data. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_active_h_edge` | translated C | `cpi` and `(*cpi).ppi` must be valid initialized pointers. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_active_v_edge` | translated C | `cpi` and `(*cpi).ppi` must be valid initialized pointers. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_get_tpl_stats_sb` | translated C | `cpi`, `(*cpi).ppi`, `sb_enc`, and active TPL stats buffers (when ready) must be valid initialized pointers. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_get_q_for_deltaq_objective` | translated C | `cpi`, `(*cpi).ppi`, `td`, and active TPL stats buffers must be valid; `delta_dist` may be null or a valid writable pointer. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_get_q_for_hdr` | translated C | `cpi` and `(*cpi).common.seq_params` must be valid initialized pointers. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_reset_simple_motion_tree_partition` | translated C | `sms_tree` may be null or a valid `SIMPLE_MOTION_DATA_TREE` node whose `split` children are null or valid nodes down to `BLOCK_4X4`. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_update_picked_ref_frames_mask` | translated C | `x` must point to a valid `MACROBLOCK` with initialized `picked_ref_frames_mask`. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_avg_cdf_symbols` | translated C | `ctx_left` and `ctx_tr` must point to valid, initialized `FRAME_CONTEXT` structs (`ctx_left` writable, `ctx_tr` readable). |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn fast_detect_non_zero_motion` | translated C | `cpi`, `(*cpi).ppi`, `src_y`, and `last_src_y` (with 1-pixel border in all directions for `sdx4df`) must be valid for the current superblock. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_source_content_sb` | translated C | `cpi`, `(*cpi).source`, `(*cpi).last_source`, `x`, and `tile_data` must be valid for the superblock at `(mi_row, mi_col)`; `source` and `last_source` must not alias when RTC temporal filtering blends pixels. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_reset_mbmi` | translated C | `mi_params` and its `mi_grid_base`, `tx_type_map`, and `mi_alloc` arrays must be valid and writable for the superblock at `(mi_row, mi_col)`. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_backup_sb_state` | translated C | `sb_fp_stats`, `cpi`, `td`, and `tile_data` must point to valid initialized encoder state for the superblock at `(mi_row, mi_col)`. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_restore_sb_state` | translated C | `sb_fp_stats`, `cpi`, `td`, and `tile_data` must point to valid initialized encoder state for the superblock at `(mi_row, mi_col)`. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_set_cost_upd_freq` | translated C | `cpi`, `td`, `(*td).mb.e_mbd.tile_ctx`, and `tile_info` must point to valid initialized encoder state. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_dealloc_src_diff_buf` | translated C | `mb` must point to a valid `macroblock` whose `plane[0..num_planes].src_diff` pointers were allocated by `aom_memalign` or are null. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_alloc_src_diff_buf` | translated C | `cm`, `(*cm).seq_params`, `(*cm).error` (with active setjmp), and `mb` must be valid initialized pointers. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn allocate_winner_mode_stats` | translated C | `cpi`, `(*cpi).common.error` (with active setjmp), and `mb` must be valid. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_alloc_mb_data` | translated C | `cpi`, `(*cpi).common.error` (with active setjmp), `(*cpi).common.seq_params`, and `mb` must be valid initialized pointers. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_blk_has_rows_and_cols` | translated C | `blk_params` must point to an initialized `PartitionBlkParams`. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_dealloc_mb_data` | translated C | `mb` must point to a valid `macroblock` whose sub-buffers were allocated by `av1_alloc_mb_data` (or are null). |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn av1_is_whole_blk_in_frame` | translated C | `blk_params` and `mi_params` must point to valid initialized structs. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn enforce_max_ref_frames` | translated C | `cpi`, `ref_frame_flags`, and `ref_display_order_hint` (at least `INTER_REFS_PER_FRAME` readable entries) must be valid. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn get_max_allowed_ref_frames` | translated C | `cpi`, `ref_frame_flags`, and `ref_display_order_hint` (at least `INTER_REFS_PER_FRAME` readable entries) must be valid. |
+| `libaom/av1/encoder/encodeframe_utils.rs` | `fn get_num_refs_to_disable` | translated C | `cpi`, `ref_frame_flags`, and `ref_display_order_hint` (at least `INTER_REFS_PER_FRAME` readable entries) must be valid; when twopass consumption is active, `(*(*cpi).ppi).twopass` stats must cover `cur_frame_display_index`. |
 | `libaom/av1/encoder/encodemb.rs` | `fn av1_set_txb_context` | translated C | caller guarantees `x` points to a valid `MACROBLOCK` with `plane[plane].txb_entropy_ctx[block]` readable, and `a` and `l` point to at least `tx_size_wide_unit[tx_size]` and `tx_size_high_unit[tx_size]` writable (possibly uninitialized) `ENTROPY_CONTEXT` entries respectively. |
 | `libaom/av1/encoder/encodemb.rs` | `fn av1_cost_skip_txb` | translated C | caller guarantees `coeff_costs` and `txb_ctx` point to valid readable structs. |
 | `libaom/av1/encoder/encodemb.rs` | `fn fill_residue_outside_frame_border` | translated C | caller guarantees `diff` covers `tx_rows x tx_cols` writable `i16` samples at `diff_stride` with `tx_rows <= 128`. Kept out-of-line so `av1_subtract_block` does not reserve a 2 KiB stack frame or stack probe on non-border blocks. |
@@ -1863,6 +1945,28 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/encoder_alloc.rs` | `fn realloc_and_scale_source` | translated C | caller guarantees `cpi` points to a valid, exclusively accessible `AV1_COMP` with initialized `unscaled_source`, `common.seq_params`, and `(*(*cpi).common.error).setjmp != 0`. |
 | `libaom/av1/encoder/encoder_alloc.rs` | `fn release_compound_type_rd_buffers` | translated C | caller guarantees `bufs` points to a valid `CompoundTypeRdBuffers` whose non-null pointers were allocated via `aom_memalign`/`aom_malloc`. |
 | `libaom/av1/encoder/encoder_alloc.rs` | `fn release_obmc_buffers` | translated C | caller guarantees `obmc_buffer` points to a valid `OBMCBuffer` whose non-null pointers were allocated via `aom_memalign`. |
+| `libaom/av1/encoder/encoder_utils.rs` | `fn release_scaled_references` | translated C | `cpi`, `(*cpi).ppi`, and any non-null entry in `(*cpi).scaled_ref_buf` must point to valid frame buffers and encoder state. |
+| `libaom/av1/encoder/encoder_utils.rs` | `fn configure_static_seg_features` | translated C | `cpi` and `(*cpi).ppi` must be valid and initialized; `(*cpi).enc_seg.map` must be writable for `mi_rows * mi_cols` bytes when segmentation is reset. |
+| `libaom/av1/encoder/encoder_utils.rs` | `fn av1_apply_roi_map` | translated C | `cpi` and `(*cpi).ppi` must be valid; when ROI is enabled and active, `(*cpi).enc_seg.map` and `(*cpi).roi.roi_map` must be valid for `mi_rows * mi_cols` bytes and non-overlapping. |
+| `libaom/av1/encoder/encoder_utils.rs` | `fn av1_apply_active_map` | translated C | `cpi` must be valid; when `active_map.update != 0 && active_map.enabled != 0`, `enc_seg.map` and `active_map.map` must be valid non-overlapping buffers of `mi_rows * mi_cols` bytes. |
+| `libaom/av1/encoder/encoder_utils.rs` | `fn process_tpl_stats_frame` | translated C | `cpi` and `(*cpi).ppi` must be valid, with `tpl_frame[gf_frame_index]` and its `tpl_stats_ptr` valid for the frame's TPL grid when `is_valid != 0`. |
+| `libaom/av1/encoder/encoder_utils.rs` | `fn av1_set_size_dependent_vars` | translated C | `cpi`, `(*cpi).ppi`, `q`, `bottom_index`, and `top_index` must be valid writable pointers. |
+| `libaom/av1/encoder/encoder_utils.rs` | `fn av1_update_film_grain_parameters_seq` | translated C | `ppi` and `oxcf` must point to valid, initialized structs. |
+| `libaom/av1/encoder/encoder_utils.rs` | `fn av1_update_film_grain_parameters` | translated C | `cpi`, `(*cpi).common.seq_params`, `(*cpi).common.error`, and `oxcf` must point to valid initialized structs. |
+| `libaom/av1/encoder/encoder_utils.rs` | `fn av1_scale_references` | translated C | `cpi`, `(*cpi).ppi`, `(*cpi).common.buffer_pool`, `seq_params`, and `error` must point to valid, initialized encoder state. |
+| `libaom/av1/encoder/encoder_utils.rs` | `fn av1_select_sb_size` | translated C | `oxcf` must point to a valid, initialized `AV1EncoderConfig`. |
+| `libaom/av1/encoder/encoder_utils.rs` | `fn av1_setup_frame` | translated C | `cpi`, `(*cpi).ppi`, `(*cpi).common.seq_params`, `(*cpi).common.cur_frame`, and `(*cpi).common.fc` must be valid initialized pointers. |
+| `libaom/av1/encoder/encoder_utils.rs` | `fn av1_setup_interp_filter_search_mask` | translated C | `cpi` and its active reference frame buffers must be valid. |
+| `libaom/av1/encoder/encoder_utils.rs` | `fn av1_determine_sc_tools_with_encoding` | translated C | `cpi`, `(*cpi).common.cur_frame`, `(*cpi).common.seq_params`, `(*cpi).unscaled_source`, and encoder buffers must be valid for trial encodes. |
+| `libaom/av1/encoder/encoder_utils.rs` | `fn av1_finalize_encoded_frame` | translated C | `cpi`, `(*cpi).common.seq_params`, `(*cpi).common.fc`, `(*cpi).tile_data` (with `tiles.cols * tiles.rows` entries), and `(*cpi).td.counts` (when non-intra) must be valid. |
+| `libaom/av1/encoder/encoder_utils.rs` | `fn av1_is_integer_mv` | translated C | `cur_picture` and `last_picture` must point to valid frame buffers with readable luma planes of at least `y_width` x `y_height` samples (8-bit or `CONVERT_TO_BYTEPTR`-encoded 16-bit when `YV12_FLAG_HIGHBITDEPTH` is set), and `force_intpel_info` must point to an initialized `ForceIntegerMVInfo`. |
+| `libaom/av1/encoder/encoder_utils.rs` | `fn av1_set_mb_ssim_rdmult_scaling` | translated C | `cpi`, `(*cpi).source`, and `(*cpi).ssim_rdmult_scaling_factors` (writable for `num_rows * num_cols` `f64` elements) must be valid. |
+| `libaom/av1/encoder/encoder_utils.rs` | `fn av1_save_all_coding_context` | translated C | `cpi` and `(*cpi).ppi` must be valid initialized structs. |
+| `libaom/av1/encoder/encoder_utils.rs` | `fn av1_is_resize_needed` | translated C | `oxcf` must point to a valid, initialized `AV1EncoderConfig`. |
+| `libaom/av1/encoder/encoder_utils.rs` | `fn equal_dimensions_and_border` | translated C | `a` and `b` must point to valid, initialized `YV12_BUFFER_CONFIG` structs. |
+| `libaom/av1/encoder/encoder_utils.rs` | `fn restore_all_coding_context` | translated C | `cpi` and `(*cpi).ppi` must be valid initialized structs. |
+| `libaom/av1/encoder/encoder_utils.rs` | `fn restore_cdef_coding_context` | translated C | `dst` and `src` must point to valid `CdefInfo` structs (`dst` writable, `src` readable). |
+| `libaom/av1/encoder/encoder_utils.rs` | `fn restore_extra_coding_context` | translated C | `cpi` and `(*cpi).ppi` must be valid initialized structs. |
 | `libaom/av1/encoder/encodetxb.rs` | `fn av1_alloc_txb_buf` | translated C | caller guarantees `cpi` points to a valid `AV1_COMP` with valid `common`, `common.seq_params`, and `common.error` (with active `setjmp` recovery). |
 | `libaom/av1/encoder/encodetxb.rs` | `fn av1_free_txb_buf` | translated C | caller guarantees `cpi` points to a valid `AV1_COMP` whose txb pool pointers are either null or exclusively owned `aom_malloc`/`aom_memalign` buffers. |
 | `libaom/av1/encoder/encodetxb.rs` | `fn av1_get_eob_pos_token` | translated C | caller guarantees `extra` points to a writable (possibly uninitialized) `i32`. |
@@ -2732,14 +2836,14 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/context_tree.rs` | 10 | 0 | 80 | 289 | translated C |
 | `libaom/av1/encoder/cost.rs` | 1 | 0 | 50 | 16 | translated C |
 | `libaom/av1/encoder/dwt.rs` | 2 | 0 | 108 | 24 | translated C |
-| `libaom/av1/encoder/encode_strategy.rs` | 23 | 23 | 16 | 1,600 | translated C |
-| `libaom/av1/encoder/encodeframe.rs` | 62 | 62 | 52 | 3,044 | translated C |
-| `libaom/av1/encoder/encodeframe_utils.rs` | 47 | 47 | 0 | 3,591 | translated C |
+| `libaom/av1/encoder/encode_strategy.rs` | 15 | 0 | 821 | 833 | translated C |
+| `libaom/av1/encoder/encodeframe.rs` | 31 | 0 | 565 | 2,103 | translated C |
+| `libaom/av1/encoder/encodeframe_utils.rs` | 36 | 0 | 1,064 | 1,454 | translated C |
 | `libaom/av1/encoder/encodemb.rs` | 23 | 0 | 369 | 728 | translated C |
 | `libaom/av1/encoder/encodemv.rs` | 8 | 0 | 366 | 59 | translated C |
 | `libaom/av1/encoder/encoder.rs` | 142 | 0 | 2,819 | 4,816 | translated C |
 | `libaom/av1/encoder/encoder_alloc.rs` | 9 | 0 | 8 | 289 | translated C |
-| `libaom/av1/encoder/encoder_utils.rs` | 30 | 30 | 9 | 1,579 | translated C |
+| `libaom/av1/encoder/encoder_utils.rs` | 22 | 0 | 383 | 1,121 | translated C |
 | `libaom/av1/encoder/encodetxb.rs` | 12 | 0 | 565 | 694 | translated C |
 | `libaom/av1/encoder/ethread.rs` | 69 | 0 | 686 | 2,489 | translated C |
 | `libaom/av1/encoder/extend.rs` | 2 | 0 | 30 | 193 | translated C |
