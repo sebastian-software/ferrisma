@@ -69,7 +69,7 @@ use crate::common::lf_mask::{
 };
 use crate::common::log::log;
 use crate::common::msac::{dav1d_msac_decode_subexp, dav1d_msac_init};
-use crate::common::pal::pal_idx_finish;
+use crate::common::pal::{pal_idx_finish, pal_idx_finish_in_place};
 use crate::common::picture::{
     dav1d_picture_alloc_copy, dav1d_picture_get_event_flags, dav1d_picture_ref,
     dav1d_picture_unref, dav1d_thread_picture_alloc, dav1d_thread_picture_ref,
@@ -1922,14 +1922,27 @@ unsafe extern "C" fn read_pal_indices(
     let bh = (bh4 * 4) as usize;
     let w = (w4 * 4) as usize;
     let h = (h4 * 4) as usize;
-    pal_idx_finish(
-        core::slice::from_raw_parts_mut(pal_idx, (bw / 2) * bh),
-        core::slice::from_raw_parts(pal_tmp, bw * h),
-        bw,
-        bh,
-        w,
-        h,
-    );
+    if core::ptr::eq(pal_idx, pal_tmp) {
+        pal_idx_finish_in_place(
+            core::slice::from_raw_parts_mut(pal_idx, (bw * h).max((bw / 2) * bh)),
+            bw,
+            bh,
+            w,
+            h,
+        );
+    } else {
+        pal_idx_finish(
+            core::slice::from_raw_parts_mut(
+                pal_idx.cast::<core::mem::MaybeUninit<u8>>(),
+                (bw / 2) * bh,
+            ),
+            core::slice::from_raw_parts(pal_tmp, bw * h),
+            bw,
+            bh,
+            w,
+            h,
+        );
+    }
 }
 unsafe extern "C" fn read_vartx_tree(
     t: *mut Dav1dTaskContext,

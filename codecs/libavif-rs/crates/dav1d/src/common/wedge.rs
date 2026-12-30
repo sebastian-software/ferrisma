@@ -31,7 +31,6 @@
 
 use std::sync::OnceLock;
 
-use crate::platform::{Aligned16, Aligned32, Aligned64};
 use crate::types::{
     BS_16x16, BS_16x32, BS_16x8, BS_32x16, BS_32x32, BS_32x8, BS_8x16, BS_8x32, BS_8x8, BlockSize,
     II_DC_PRED,
@@ -120,44 +119,89 @@ static WEDGE_CODEBOOK_16_HEQW: [WedgeCode; 16] = [
     code(WEDGE_OBLIQUE117, 6, 4),
 ];
 
+// Byte offsets inside a single 64-byte-aligned heap allocation. Every section
+// starts on a 64-byte boundary so every mask preserves upstream alignment
+// (64-byte for 444 / large II masks, 32-byte for 422 / 4x8 II, 16-byte for
+// 420 / 4x4 II).
+const OFF_444_32X32: usize = 0;
+const OFF_444_32X16: usize = OFF_444_32X32 + 16384;
+const OFF_444_32X8: usize = OFF_444_32X16 + 8192;
+const OFF_444_16X32: usize = OFF_444_32X8 + 4096;
+const OFF_444_16X16: usize = OFF_444_16X32 + 8192;
+const OFF_444_16X8: usize = OFF_444_16X16 + 4096;
+const OFF_444_8X32: usize = OFF_444_16X8 + 2048;
+const OFF_444_8X16: usize = OFF_444_8X32 + 4096;
+const OFF_444_8X8: usize = OFF_444_8X16 + 2048;
+const LEN_444: usize = OFF_444_8X8 + 1024;
+
+const OFF_422_16X32: usize = 0;
+const OFF_422_16X16: usize = OFF_422_16X32 + 16384;
+const OFF_422_16X8: usize = OFF_422_16X16 + 8192;
+const OFF_422_8X32: usize = OFF_422_16X8 + 4096;
+const OFF_422_8X16: usize = OFF_422_8X32 + 8192;
+const OFF_422_8X8: usize = OFF_422_8X16 + 4096;
+const OFF_422_4X32: usize = OFF_422_8X8 + 2048;
+const OFF_422_4X16: usize = OFF_422_4X32 + 4096;
+const OFF_422_4X8: usize = OFF_422_4X16 + 2048;
+const LEN_422: usize = OFF_422_4X8 + 1024;
+
+const OFF_420_16X16: usize = 0;
+const OFF_420_16X8: usize = OFF_420_16X16 + 8192;
+const OFF_420_16X4: usize = OFF_420_16X8 + 4096;
+const OFF_420_8X16: usize = OFF_420_16X4 + 2048;
+const OFF_420_8X8: usize = OFF_420_8X16 + 4096;
+const OFF_420_8X4: usize = OFF_420_8X8 + 2048;
+const OFF_420_4X16: usize = OFF_420_8X4 + 1024;
+const OFF_420_4X8: usize = OFF_420_4X16 + 2048;
+const OFF_420_4X4: usize = OFF_420_4X8 + 1024;
+const LEN_420: usize = OFF_420_4X4 + 512;
+
+const OFF_II_DC: usize = 0;
+const OFF_II_NONDC_32X32: usize = OFF_II_DC + 1024;
+const OFF_II_NONDC_16X32: usize = OFF_II_NONDC_32X32 + 3072;
+const OFF_II_NONDC_16X16: usize = OFF_II_NONDC_16X32 + 1536;
+const OFF_II_NONDC_8X32: usize = OFF_II_NONDC_16X16 + 768;
+const OFF_II_NONDC_8X16: usize = OFF_II_NONDC_8X32 + 768;
+const OFF_II_NONDC_8X8: usize = OFF_II_NONDC_8X16 + 384;
+const OFF_II_NONDC_4X16: usize = OFF_II_NONDC_8X8 + 192;
+const OFF_II_NONDC_4X8: usize = OFF_II_NONDC_4X16 + 192;
+// Pad `ii_nondc_4x8` (96 bytes) up to a 64-byte boundary (128 bytes) before `ii_nondc_4x4`.
+const OFF_II_NONDC_4X4: usize = OFF_II_NONDC_4X8 + 128;
+const LEN_II: usize = OFF_II_NONDC_4X4 + 48;
+
+const BASE_444: usize = 0;
+const BASE_422: usize = BASE_444 + LEN_444;
+const BASE_420: usize = BASE_422 + LEN_422;
+const BASE_II: usize = BASE_420 + LEN_420;
+const TOTAL_MASK_BYTES: usize = BASE_II + LEN_II;
+
+const MASK_ALIGN: usize = 64;
+
+/// Heap-allocated, 64-byte-aligned mask table built with negligible stack
+/// usage so initialization succeeds even on small thread stacks.
 struct WedgeMasks {
-    wedge_444_32x32: Aligned64<[u8; 16384]>,
-    wedge_444_32x16: Aligned64<[u8; 8192]>,
-    wedge_444_32x8: Aligned64<[u8; 4096]>,
-    wedge_444_16x32: Aligned64<[u8; 8192]>,
-    wedge_444_16x16: Aligned64<[u8; 4096]>,
-    wedge_444_16x8: Aligned64<[u8; 2048]>,
-    wedge_444_8x32: Aligned64<[u8; 4096]>,
-    wedge_444_8x16: Aligned64<[u8; 2048]>,
-    wedge_444_8x8: Aligned64<[u8; 1024]>,
-    wedge_422_16x32: Aligned64<[u8; 16384]>,
-    wedge_422_16x16: Aligned64<[u8; 8192]>,
-    wedge_422_16x8: Aligned64<[u8; 4096]>,
-    wedge_422_8x32: Aligned64<[u8; 8192]>,
-    wedge_422_8x16: Aligned64<[u8; 4096]>,
-    wedge_422_8x8: Aligned64<[u8; 2048]>,
-    wedge_422_4x32: Aligned64<[u8; 4096]>,
-    wedge_422_4x16: Aligned64<[u8; 2048]>,
-    wedge_422_4x8: Aligned64<[u8; 1024]>,
-    wedge_420_16x16: Aligned64<[u8; 8192]>,
-    wedge_420_16x8: Aligned64<[u8; 4096]>,
-    wedge_420_16x4: Aligned64<[u8; 2048]>,
-    wedge_420_8x16: Aligned64<[u8; 4096]>,
-    wedge_420_8x8: Aligned64<[u8; 2048]>,
-    wedge_420_8x4: Aligned64<[u8; 1024]>,
-    wedge_420_4x16: Aligned64<[u8; 2048]>,
-    wedge_420_4x8: Aligned64<[u8; 1024]>,
-    wedge_420_4x4: Aligned64<[u8; 512]>,
-    ii_dc: Aligned64<[u8; 1024]>,
-    ii_nondc_32x32: Aligned64<[u8; 3072]>,
-    ii_nondc_16x32: Aligned64<[u8; 1536]>,
-    ii_nondc_16x16: Aligned64<[u8; 768]>,
-    ii_nondc_8x32: Aligned64<[u8; 768]>,
-    ii_nondc_8x16: Aligned64<[u8; 384]>,
-    ii_nondc_8x8: Aligned64<[u8; 192]>,
-    ii_nondc_4x16: Aligned64<[u8; 192]>,
-    ii_nondc_4x8: Aligned32<[u8; 96]>,
-    ii_nondc_4x4: Aligned16<[u8; 48]>,
+    data: Box<[u8]>,
+    offset: usize,
+}
+
+impl WedgeMasks {
+    #[cold]
+    fn new_zeroed() -> Self {
+        let data = vec![0u8; TOTAL_MASK_BYTES + (MASK_ALIGN - 1)].into_boxed_slice();
+        let offset = data.as_ptr().align_offset(MASK_ALIGN);
+        debug_assert!(offset < MASK_ALIGN);
+        Self { data, offset }
+    }
+
+    #[inline]
+    fn buf(&self) -> &[u8] {
+        &self.data[self.offset..self.offset + TOTAL_MASK_BYTES]
+    }
+
+    #[inline]
+    fn buf_mut(&mut self) -> &mut [u8] {
+        &mut self.data[self.offset..self.offset + TOTAL_MASK_BYTES]
+    }
 }
 
 static MASKS: OnceLock<WedgeMasks> = OnceLock::new();
@@ -176,7 +220,8 @@ fn insert_border(dst: &mut [u8], src: &[u8; 8], ctr: usize) {
     }
 }
 
-fn transpose(dst: &mut [u8; 4096], src: &[u8; 4096]) {
+fn transpose(dst: &mut [u8], src: &[u8]) {
+    debug_assert!(dst.len() >= 4096 && src.len() >= 4096);
     for y in 0..64 {
         let y_off = y * 64;
         for x in 0..64 {
@@ -185,7 +230,8 @@ fn transpose(dst: &mut [u8; 4096], src: &[u8; 4096]) {
     }
 }
 
-fn hflip(dst: &mut [u8; 4096], src: &[u8; 4096]) {
+fn hflip(dst: &mut [u8], src: &[u8]) {
+    debug_assert!(dst.len() >= 4096 && src.len() >= 4096);
     for y in 0..64 {
         let y_off = y * 64;
         for x in 0..64 {
@@ -194,15 +240,7 @@ fn hflip(dst: &mut [u8; 4096], src: &[u8; 4096]) {
     }
 }
 
-fn copy2d(
-    dst: &mut [u8],
-    src: &[u8; 4096],
-    sign: bool,
-    w: usize,
-    h: usize,
-    x_off: usize,
-    y_off: usize,
-) {
+fn copy2d(dst: &mut [u8], src: &[u8], sign: bool, w: usize, h: usize, x_off: usize, y_off: usize) {
     let base = y_off * 64 + x_off;
     if sign {
         for y in 0..h {
@@ -256,7 +294,7 @@ fn init_chroma(chroma: &mut [u8], luma: &[u8], sign: u32, w: usize, h: usize, ss
 fn fill2d_16x2(
     w: usize,
     h: usize,
-    master: &[[u8; 4096]; 6],
+    master: &[u8],
     cb: &[WedgeCode; 16],
     masks_444: &mut [u8],
     masks_422: &mut [u8],
@@ -274,7 +312,7 @@ fn fill2d_16x2(
         let luma = &mut masks_444[n * n_stride_444..][..n_stride_444];
         copy2d(
             luma,
-            &master[code.direction],
+            &master[code.direction * 4096..][..4096],
             sign,
             w,
             h,
@@ -344,87 +382,68 @@ fn build_masks() -> WedgeMasks {
         [0, 2, 7, 21, 43, 57, 62, 64],
     ];
 
-    let mut master = [[0u8; 4096]; 6];
+    // Allocate the 24 KiB master scratchpad on the heap to keep stack usage tiny.
+    let mut master = vec![0u8; 6 * 4096];
 
-    for y in 0..64 {
-        insert_border(
-            &mut master[WEDGE_VERTICAL][y * 64..][..64],
-            &WEDGE_MASTER_BORDER[WEDGE_MASTER_LINE_VERT],
-            32,
-        );
+    {
+        let vertical = &mut master[WEDGE_VERTICAL * 4096..][..4096];
+        for y in 0..64 {
+            insert_border(
+                &mut vertical[y * 64..][..64],
+                &WEDGE_MASTER_BORDER[WEDGE_MASTER_LINE_VERT],
+                32,
+            );
+        }
     }
 
-    let mut ctr = 48usize;
-    for y in (0..64).step_by(2) {
-        insert_border(
-            &mut master[WEDGE_OBLIQUE63][y * 64..][..64],
-            &WEDGE_MASTER_BORDER[WEDGE_MASTER_LINE_EVEN],
-            ctr,
-        );
-        insert_border(
-            &mut master[WEDGE_OBLIQUE63][(y + 1) * 64..][..64],
-            &WEDGE_MASTER_BORDER[WEDGE_MASTER_LINE_ODD],
-            ctr - 1,
-        );
-        ctr -= 1;
+    {
+        let oblique63 = &mut master[WEDGE_OBLIQUE63 * 4096..][..4096];
+        let mut ctr = 48usize;
+        for y in (0..64).step_by(2) {
+            insert_border(
+                &mut oblique63[y * 64..][..64],
+                &WEDGE_MASTER_BORDER[WEDGE_MASTER_LINE_EVEN],
+                ctr,
+            );
+            insert_border(
+                &mut oblique63[(y + 1) * 64..][..64],
+                &WEDGE_MASTER_BORDER[WEDGE_MASTER_LINE_ODD],
+                ctr - 1,
+            );
+            ctr -= 1;
+        }
     }
 
-    let oblique63 = master[WEDGE_OBLIQUE63];
-    let vertical = master[WEDGE_VERTICAL];
-    transpose(&mut master[WEDGE_OBLIQUE27], &oblique63);
-    transpose(&mut master[WEDGE_HORIZONTAL], &vertical);
-    let oblique27 = master[WEDGE_OBLIQUE27];
-    hflip(&mut master[WEDGE_OBLIQUE117], &oblique63);
-    hflip(&mut master[WEDGE_OBLIQUE153], &oblique27);
+    {
+        let (left, right) = master.split_at_mut(WEDGE_OBLIQUE63 * 4096);
+        transpose(&mut left[WEDGE_OBLIQUE27 * 4096..][..4096], &right[..4096]);
+    }
+    {
+        let (left, right) = master.split_at_mut(WEDGE_VERTICAL * 4096);
+        transpose(&mut left[WEDGE_HORIZONTAL * 4096..][..4096], &right[..4096]);
+    }
+    {
+        let (left, right) = master.split_at_mut(WEDGE_OBLIQUE117 * 4096);
+        hflip(&mut right[..4096], &left[WEDGE_OBLIQUE63 * 4096..][..4096]);
+    }
+    {
+        let (left, right) = master.split_at_mut(WEDGE_OBLIQUE153 * 4096);
+        hflip(&mut right[..4096], &left[WEDGE_OBLIQUE27 * 4096..][..4096]);
+    }
 
-    let mut masks = WedgeMasks {
-        wedge_444_32x32: Aligned64([0; 16384]),
-        wedge_444_32x16: Aligned64([0; 8192]),
-        wedge_444_32x8: Aligned64([0; 4096]),
-        wedge_444_16x32: Aligned64([0; 8192]),
-        wedge_444_16x16: Aligned64([0; 4096]),
-        wedge_444_16x8: Aligned64([0; 2048]),
-        wedge_444_8x32: Aligned64([0; 4096]),
-        wedge_444_8x16: Aligned64([0; 2048]),
-        wedge_444_8x8: Aligned64([0; 1024]),
-        wedge_422_16x32: Aligned64([0; 16384]),
-        wedge_422_16x16: Aligned64([0; 8192]),
-        wedge_422_16x8: Aligned64([0; 4096]),
-        wedge_422_8x32: Aligned64([0; 8192]),
-        wedge_422_8x16: Aligned64([0; 4096]),
-        wedge_422_8x8: Aligned64([0; 2048]),
-        wedge_422_4x32: Aligned64([0; 4096]),
-        wedge_422_4x16: Aligned64([0; 2048]),
-        wedge_422_4x8: Aligned64([0; 1024]),
-        wedge_420_16x16: Aligned64([0; 8192]),
-        wedge_420_16x8: Aligned64([0; 4096]),
-        wedge_420_16x4: Aligned64([0; 2048]),
-        wedge_420_8x16: Aligned64([0; 4096]),
-        wedge_420_8x8: Aligned64([0; 2048]),
-        wedge_420_8x4: Aligned64([0; 1024]),
-        wedge_420_4x16: Aligned64([0; 2048]),
-        wedge_420_4x8: Aligned64([0; 1024]),
-        wedge_420_4x4: Aligned64([0; 512]),
-        ii_dc: Aligned64([32; 1024]),
-        ii_nondc_32x32: Aligned64([0; 3072]),
-        ii_nondc_16x32: Aligned64([0; 1536]),
-        ii_nondc_16x16: Aligned64([0; 768]),
-        ii_nondc_8x32: Aligned64([0; 768]),
-        ii_nondc_8x16: Aligned64([0; 384]),
-        ii_nondc_8x8: Aligned64([0; 192]),
-        ii_nondc_4x16: Aligned64([0; 192]),
-        ii_nondc_4x8: Aligned32([0; 96]),
-        ii_nondc_4x4: Aligned16([0; 48]),
-    };
+    let mut masks = WedgeMasks::new_zeroed();
+    let (buf_444, rest) = masks.buf_mut().split_at_mut(LEN_444);
+    let (buf_422, rest) = rest.split_at_mut(LEN_422);
+    let (buf_420, buf_ii) = rest.split_at_mut(LEN_420);
 
     fill2d_16x2(
         32,
         32,
         &master,
         &WEDGE_CODEBOOK_16_HEQW,
-        &mut masks.wedge_444_32x32.0,
-        &mut masks.wedge_422_16x32.0,
-        &mut masks.wedge_420_16x16.0,
+        &mut buf_444[OFF_444_32X32..][..16384],
+        &mut buf_422[OFF_422_16X32..][..16384],
+        &mut buf_420[OFF_420_16X16..][..8192],
         0x7bfb,
     );
     fill2d_16x2(
@@ -432,9 +451,9 @@ fn build_masks() -> WedgeMasks {
         16,
         &master,
         &WEDGE_CODEBOOK_16_HLTW,
-        &mut masks.wedge_444_32x16.0,
-        &mut masks.wedge_422_16x16.0,
-        &mut masks.wedge_420_16x8.0,
+        &mut buf_444[OFF_444_32X16..][..8192],
+        &mut buf_422[OFF_422_16X16..][..8192],
+        &mut buf_420[OFF_420_16X8..][..4096],
         0x7beb,
     );
     fill2d_16x2(
@@ -442,9 +461,9 @@ fn build_masks() -> WedgeMasks {
         8,
         &master,
         &WEDGE_CODEBOOK_16_HLTW,
-        &mut masks.wedge_444_32x8.0,
-        &mut masks.wedge_422_16x8.0,
-        &mut masks.wedge_420_16x4.0,
+        &mut buf_444[OFF_444_32X8..][..4096],
+        &mut buf_422[OFF_422_16X8..][..4096],
+        &mut buf_420[OFF_420_16X4..][..2048],
         0x6beb,
     );
     fill2d_16x2(
@@ -452,9 +471,9 @@ fn build_masks() -> WedgeMasks {
         32,
         &master,
         &WEDGE_CODEBOOK_16_HGTW,
-        &mut masks.wedge_444_16x32.0,
-        &mut masks.wedge_422_8x32.0,
-        &mut masks.wedge_420_8x16.0,
+        &mut buf_444[OFF_444_16X32..][..8192],
+        &mut buf_422[OFF_422_8X32..][..8192],
+        &mut buf_420[OFF_420_8X16..][..4096],
         0x7beb,
     );
     fill2d_16x2(
@@ -462,9 +481,9 @@ fn build_masks() -> WedgeMasks {
         16,
         &master,
         &WEDGE_CODEBOOK_16_HEQW,
-        &mut masks.wedge_444_16x16.0,
-        &mut masks.wedge_422_8x16.0,
-        &mut masks.wedge_420_8x8.0,
+        &mut buf_444[OFF_444_16X16..][..4096],
+        &mut buf_422[OFF_422_8X16..][..4096],
+        &mut buf_420[OFF_420_8X8..][..2048],
         0x7bfb,
     );
     fill2d_16x2(
@@ -472,9 +491,9 @@ fn build_masks() -> WedgeMasks {
         8,
         &master,
         &WEDGE_CODEBOOK_16_HLTW,
-        &mut masks.wedge_444_16x8.0,
-        &mut masks.wedge_422_8x8.0,
-        &mut masks.wedge_420_8x4.0,
+        &mut buf_444[OFF_444_16X8..][..2048],
+        &mut buf_422[OFF_422_8X8..][..2048],
+        &mut buf_420[OFF_420_8X4..][..1024],
         0x7beb,
     );
     fill2d_16x2(
@@ -482,9 +501,9 @@ fn build_masks() -> WedgeMasks {
         32,
         &master,
         &WEDGE_CODEBOOK_16_HGTW,
-        &mut masks.wedge_444_8x32.0,
-        &mut masks.wedge_422_4x32.0,
-        &mut masks.wedge_420_4x16.0,
+        &mut buf_444[OFF_444_8X32..][..4096],
+        &mut buf_422[OFF_422_4X32..][..4096],
+        &mut buf_420[OFF_420_4X16..][..2048],
         0x7aeb,
     );
     fill2d_16x2(
@@ -492,9 +511,9 @@ fn build_masks() -> WedgeMasks {
         16,
         &master,
         &WEDGE_CODEBOOK_16_HGTW,
-        &mut masks.wedge_444_8x16.0,
-        &mut masks.wedge_422_4x16.0,
-        &mut masks.wedge_420_4x8.0,
+        &mut buf_444[OFF_444_8X16..][..2048],
+        &mut buf_422[OFF_422_4X16..][..2048],
+        &mut buf_420[OFF_420_4X8..][..1024],
         0x7beb,
     );
     fill2d_16x2(
@@ -502,21 +521,22 @@ fn build_masks() -> WedgeMasks {
         8,
         &master,
         &WEDGE_CODEBOOK_16_HEQW,
-        &mut masks.wedge_444_8x8.0,
-        &mut masks.wedge_422_4x8.0,
-        &mut masks.wedge_420_4x4.0,
+        &mut buf_444[OFF_444_8X8..][..1024],
+        &mut buf_422[OFF_422_4X8..][..1024],
+        &mut buf_420[OFF_420_4X4..][..512],
         0x7bfb,
     );
 
-    build_nondc_ii_masks(&mut masks.ii_nondc_32x32.0, 32, 32, 1);
-    build_nondc_ii_masks(&mut masks.ii_nondc_16x32.0, 16, 32, 1);
-    build_nondc_ii_masks(&mut masks.ii_nondc_16x16.0, 16, 16, 2);
-    build_nondc_ii_masks(&mut masks.ii_nondc_8x32.0, 8, 32, 1);
-    build_nondc_ii_masks(&mut masks.ii_nondc_8x16.0, 8, 16, 2);
-    build_nondc_ii_masks(&mut masks.ii_nondc_8x8.0, 8, 8, 4);
-    build_nondc_ii_masks(&mut masks.ii_nondc_4x16.0, 4, 16, 2);
-    build_nondc_ii_masks(&mut masks.ii_nondc_4x8.0, 4, 8, 4);
-    build_nondc_ii_masks(&mut masks.ii_nondc_4x4.0, 4, 4, 8);
+    buf_ii[OFF_II_DC..][..1024].fill(32);
+    build_nondc_ii_masks(&mut buf_ii[OFF_II_NONDC_32X32..][..3072], 32, 32, 1);
+    build_nondc_ii_masks(&mut buf_ii[OFF_II_NONDC_16X32..][..1536], 16, 32, 1);
+    build_nondc_ii_masks(&mut buf_ii[OFF_II_NONDC_16X16..][..768], 16, 16, 2);
+    build_nondc_ii_masks(&mut buf_ii[OFF_II_NONDC_8X32..][..768], 8, 32, 1);
+    build_nondc_ii_masks(&mut buf_ii[OFF_II_NONDC_8X16..][..384], 8, 16, 2);
+    build_nondc_ii_masks(&mut buf_ii[OFF_II_NONDC_8X8..][..192], 8, 8, 4);
+    build_nondc_ii_masks(&mut buf_ii[OFF_II_NONDC_4X16..][..192], 4, 16, 2);
+    build_nondc_ii_masks(&mut buf_ii[OFF_II_NONDC_4X8..][..96], 4, 8, 4);
+    build_nondc_ii_masks(&mut buf_ii[OFF_II_NONDC_4X4..][..48], 4, 4, 8);
 
     masks
 }
@@ -524,61 +544,61 @@ fn build_masks() -> WedgeMasks {
 impl WedgeMasks {
     fn wedge(&self, layout: usize, bs: BlockSize, sign: usize, idx: usize) -> &[u8] {
         debug_assert!(layout < 3 && sign < 2 && idx < 16);
-        let (table, stride): (&[u8], usize) = match (layout, bs) {
-            (0, BS_32x32) => (&self.wedge_444_32x32.0, 1024),
-            (0, BS_32x16) => (&self.wedge_444_32x16.0, 512),
-            (0, BS_32x8) => (&self.wedge_444_32x8.0, 256),
-            (0, BS_16x32) => (&self.wedge_444_16x32.0, 512),
-            (0, BS_16x16) => (&self.wedge_444_16x16.0, 256),
-            (0, BS_16x8) => (&self.wedge_444_16x8.0, 128),
-            (0, BS_8x32) => (&self.wedge_444_8x32.0, 256),
-            (0, BS_8x16) => (&self.wedge_444_8x16.0, 128),
-            (0, BS_8x8) => (&self.wedge_444_8x8.0, 64),
-            (1, BS_32x32) => (&self.wedge_422_16x32.0, 512),
-            (1, BS_32x16) => (&self.wedge_422_16x16.0, 256),
-            (1, BS_32x8) => (&self.wedge_422_16x8.0, 128),
-            (1, BS_16x32) => (&self.wedge_422_8x32.0, 256),
-            (1, BS_16x16) => (&self.wedge_422_8x16.0, 128),
-            (1, BS_16x8) => (&self.wedge_422_8x8.0, 64),
-            (1, BS_8x32) => (&self.wedge_422_4x32.0, 128),
-            (1, BS_8x16) => (&self.wedge_422_4x16.0, 64),
-            (1, BS_8x8) => (&self.wedge_422_4x8.0, 32),
-            (2, BS_32x32) => (&self.wedge_420_16x16.0, 256),
-            (2, BS_32x16) => (&self.wedge_420_16x8.0, 128),
-            (2, BS_32x8) => (&self.wedge_420_16x4.0, 64),
-            (2, BS_16x32) => (&self.wedge_420_8x16.0, 128),
-            (2, BS_16x16) => (&self.wedge_420_8x8.0, 64),
-            (2, BS_16x8) => (&self.wedge_420_8x4.0, 32),
-            (2, BS_8x32) => (&self.wedge_420_4x16.0, 64),
-            (2, BS_8x16) => (&self.wedge_420_4x8.0, 32),
-            (2, BS_8x8) => (&self.wedge_420_4x4.0, 16),
+        let (base, stride): (usize, usize) = match (layout, bs) {
+            (0, BS_32x32) => (BASE_444 + OFF_444_32X32, 1024),
+            (0, BS_32x16) => (BASE_444 + OFF_444_32X16, 512),
+            (0, BS_32x8) => (BASE_444 + OFF_444_32X8, 256),
+            (0, BS_16x32) => (BASE_444 + OFF_444_16X32, 512),
+            (0, BS_16x16) => (BASE_444 + OFF_444_16X16, 256),
+            (0, BS_16x8) => (BASE_444 + OFF_444_16X8, 128),
+            (0, BS_8x32) => (BASE_444 + OFF_444_8X32, 256),
+            (0, BS_8x16) => (BASE_444 + OFF_444_8X16, 128),
+            (0, BS_8x8) => (BASE_444 + OFF_444_8X8, 64),
+            (1, BS_32x32) => (BASE_422 + OFF_422_16X32, 512),
+            (1, BS_32x16) => (BASE_422 + OFF_422_16X16, 256),
+            (1, BS_32x8) => (BASE_422 + OFF_422_16X8, 128),
+            (1, BS_16x32) => (BASE_422 + OFF_422_8X32, 256),
+            (1, BS_16x16) => (BASE_422 + OFF_422_8X16, 128),
+            (1, BS_16x8) => (BASE_422 + OFF_422_8X8, 64),
+            (1, BS_8x32) => (BASE_422 + OFF_422_4X32, 128),
+            (1, BS_8x16) => (BASE_422 + OFF_422_4X16, 64),
+            (1, BS_8x8) => (BASE_422 + OFF_422_4X8, 32),
+            (2, BS_32x32) => (BASE_420 + OFF_420_16X16, 256),
+            (2, BS_32x16) => (BASE_420 + OFF_420_16X8, 128),
+            (2, BS_32x8) => (BASE_420 + OFF_420_16X4, 64),
+            (2, BS_16x32) => (BASE_420 + OFF_420_8X16, 128),
+            (2, BS_16x16) => (BASE_420 + OFF_420_8X8, 64),
+            (2, BS_16x8) => (BASE_420 + OFF_420_8X4, 32),
+            (2, BS_8x32) => (BASE_420 + OFF_420_4X16, 64),
+            (2, BS_8x16) => (BASE_420 + OFF_420_4X8, 32),
+            (2, BS_8x8) => (BASE_420 + OFF_420_4X4, 16),
             _ => unreachable!("invalid wedge mask lookup: layout={layout}, bs={bs}"),
         };
         let slot = if layout == 0 { idx } else { sign * 16 + idx };
-        &table[slot * stride..][..stride]
+        &self.buf()[base + slot * stride..][..stride]
     }
 
     fn ii(&self, layout: usize, bs: BlockSize, mode: usize) -> &[u8] {
         debug_assert!(layout < 3 && mode < 4);
         if mode == II_DC_PRED as usize {
-            return &self.ii_dc.0;
+            return &self.buf()[BASE_II + OFF_II_DC..][..1024];
         }
         let p = mode - 1;
-        let (table, stride): (&[u8], usize) = match (layout, bs) {
-            (0, BS_32x32 | BS_32x16) => (&self.ii_nondc_32x32.0, 1024),
-            (1, BS_32x32) | (0, BS_16x32) => (&self.ii_nondc_16x32.0, 512),
+        let (off, stride): (usize, usize) = match (layout, bs) {
+            (0, BS_32x32 | BS_32x16) => (OFF_II_NONDC_32X32, 1024),
+            (1, BS_32x32) | (0, BS_16x32) => (OFF_II_NONDC_16X32, 512),
             (2, BS_32x32 | BS_32x16) | (1, BS_32x16) | (0, BS_16x16 | BS_16x8) => {
-                (&self.ii_nondc_16x16.0, 256)
+                (OFF_II_NONDC_16X16, 256)
             }
-            (1, BS_16x32) => (&self.ii_nondc_8x32.0, 256),
-            (2, BS_16x32) | (1, BS_16x16) | (0, BS_8x16) => (&self.ii_nondc_8x16.0, 128),
-            (2, BS_16x16 | BS_16x8) | (1, BS_16x8) | (0, BS_8x8) => (&self.ii_nondc_8x8.0, 64),
-            (1, BS_8x16) => (&self.ii_nondc_4x16.0, 64),
-            (2, BS_8x16) | (1, BS_8x8) => (&self.ii_nondc_4x8.0, 32),
-            (2, BS_8x8) => (&self.ii_nondc_4x4.0, 16),
+            (1, BS_16x32) => (OFF_II_NONDC_8X32, 256),
+            (2, BS_16x32) | (1, BS_16x16) | (0, BS_8x16) => (OFF_II_NONDC_8X16, 128),
+            (2, BS_16x16 | BS_16x8) | (1, BS_16x8) | (0, BS_8x8) => (OFF_II_NONDC_8X8, 64),
+            (1, BS_8x16) => (OFF_II_NONDC_4X16, 64),
+            (2, BS_8x16) | (1, BS_8x8) => (OFF_II_NONDC_4X8, 32),
+            (2, BS_8x8) => (OFF_II_NONDC_4X4, 16),
             _ => unreachable!("invalid interintra mask lookup: layout={layout}, bs={bs}"),
         };
-        &table[p * stride..][..stride]
+        &self.buf()[BASE_II + off + p * stride..][..stride]
     }
 }
 
@@ -611,9 +631,15 @@ mod tests {
             for idx in 0..16 {
                 assert_eq!(wedge_mask(0, bs, 0, idx), wedge_mask(0, bs, 1, idx));
                 for layout in 0..3 {
+                    let min_align = match layout {
+                        0 => 64,
+                        1 => 32,
+                        _ => 16,
+                    };
                     for sign in 0..2 {
                         let mask = wedge_mask(layout, bs, sign, idx);
                         assert!(!mask.is_empty());
+                        assert_eq!((mask.as_ptr() as usize) % min_align, 0);
                         assert!(mask.iter().all(|&w| w <= 64));
                     }
                 }
@@ -625,14 +651,36 @@ mod tests {
         ];
         for bs in ii_bs {
             for layout in 0..3 {
-                assert!(ii_mask(layout, bs, II_DC_PRED as usize)
-                    .iter()
-                    .all(|&w| w == 32));
+                let dc = ii_mask(layout, bs, II_DC_PRED as usize);
+                assert_eq!((dc.as_ptr() as usize) % 64, 0);
+                assert!(dc.iter().all(|&w| w == 32));
                 for mode in 1..=3 {
                     let mask = ii_mask(layout, bs, mode);
+                    let min_align = mask.len().min(64);
+                    assert_eq!((mask.as_ptr() as usize) % min_align, 0);
                     assert!(mask.iter().all(|&w| (1..=60).contains(&w)));
                 }
             }
         }
+    }
+
+    #[test]
+    fn wedge_masks_build_on_small_thread_stack() {
+        // Build a fresh `WedgeMasks` table on a 128 KiB thread stack to ensure
+        // neither `WedgeMasks` nor the 24 KiB master scratchpad lives on the stack.
+        let handle = std::thread::Builder::new()
+            .name("wedge-small-stack".into())
+            .stack_size(128 * 1024)
+            .spawn(|| {
+                let masks = build_masks();
+                assert_eq!((masks.buf().as_ptr() as usize) % MASK_ALIGN, 0);
+                assert_eq!(masks.wedge(0, BS_8x8, 0, 0).len(), 64);
+                assert!(masks
+                    .ii(0, BS_8x8, II_DC_PRED as usize)
+                    .iter()
+                    .all(|&w| w == 32));
+            })
+            .expect("spawn small-stack thread");
+        handle.join().expect("wedge init overflowed small stack");
     }
 }

@@ -86,9 +86,17 @@ unsafe extern "C" fn pal_idx_finish_c(
     let h = h as usize;
     // SAFETY: checkasm and upstream dav1d guarantee `dst` has `(bw / 2) * bh`
     // writable bytes and `src` has at least `bw * h` readable bytes.
-    let dst_slice = core::slice::from_raw_parts_mut(dst, (bw / 2) * bh);
-    let src_slice = core::slice::from_raw_parts(src, bw * h);
-    crate::common::pal::pal_idx_finish(dst_slice, src_slice, bw, bh, w, h);
+    if core::ptr::eq(dst, src) {
+        let buf = core::slice::from_raw_parts_mut(dst, (bw * h).max((bw / 2) * bh));
+        crate::common::pal::pal_idx_finish_in_place(buf, bw, bh, w, h);
+    } else {
+        let dst_slice = core::slice::from_raw_parts_mut(
+            dst.cast::<core::mem::MaybeUninit<u8>>(),
+            (bw / 2) * bh,
+        );
+        let src_slice = core::slice::from_raw_parts(src, bw * h);
+        crate::common::pal::pal_idx_finish(dst_slice, src_slice, bw, bh, w, h);
+    }
 }
 
 #[cfg_attr(feature = "port-test-bridges", no_mangle)]
