@@ -595,7 +595,7 @@ LC_ALL=C /usr/bin/time -p env RUSTUP_TOOLCHAIN=stable RUSTC_WRAPPER="$BASE/pgo-w
   RUSTFLAGS="-Cprofile-generate=$BASE/profraw-cgu16" \
   cargo build --release --locked --features cli --bin ferrisma
 rm -f "$BASE/profraw-cgu16"/*.profraw  # drop build-script profiles
-LC_ALL=C /usr/bin/time -p run_training "$BASE/target-pgo-gen/release/ferrisma" "$BASE/profraw-cgu16" "$BASE/train-out-cgu16"
+time -p LC_ALL=C run_training "$BASE/target-pgo-gen/release/ferrisma" "$BASE/profraw-cgu16" "$BASE/train-out-cgu16"
 LC_ALL=C /usr/bin/time -p "$LLVM_PROFDATA" merge -o "$BASE/merged-cgu16.profdata" "$BASE/profraw-cgu16"
 LC_ALL=C /usr/bin/time -p env RUSTUP_TOOLCHAIN=stable RUSTC_WRAPPER="$BASE/pgo-wrapper.sh" \
   CARGO_TARGET_DIR="$BASE/target-pgo-default" \
@@ -611,7 +611,7 @@ LC_ALL=C /usr/bin/time -p env RUSTUP_TOOLCHAIN=stable RUSTC_WRAPPER="$BASE/pgo-w
   RUSTFLAGS="-Cprofile-generate=$BASE/profraw-cgu1" \
   cargo build --release --locked --features cli --bin ferrisma
 rm -f "$BASE/profraw-cgu1"/*.profraw  # drop build-script profiles
-LC_ALL=C /usr/bin/time -p run_training "$BASE/target-pgo-gen-cgu1/release/ferrisma" "$BASE/profraw-cgu1" "$BASE/train-out-cgu1"
+time -p LC_ALL=C run_training "$BASE/target-pgo-gen-cgu1/release/ferrisma" "$BASE/profraw-cgu1" "$BASE/train-out-cgu1"
 LC_ALL=C /usr/bin/time -p "$LLVM_PROFDATA" merge -o "$BASE/merged-cgu1.profdata" "$BASE/profraw-cgu1"
 LC_ALL=C /usr/bin/time -p env RUSTUP_TOOLCHAIN=stable RUSTC_WRAPPER="$BASE/pgo-wrapper.sh" \
   CARGO_TARGET_DIR="$BASE/target-pgo-lto" \
