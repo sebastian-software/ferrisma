@@ -683,6 +683,35 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "encode")]
+    #[test]
+    fn auto_tiles_conflict_preserves_explicit_error_detail() {
+        use crate::{EncodeConfig, Encoder, ErrorCode, Usage};
+
+        let mut cfg = EncodeConfig::default_for(Usage::AllIntra).unwrap();
+        cfg.set_size(64, 64).set_threads(1).set_limit(1);
+        let mut encoder = Encoder::open(&cfg).unwrap();
+        encoder.set_option("auto-tiles", "1").unwrap();
+
+        let cols_err = encoder
+            .set_option("tile-columns", "abc")
+            .expect_err("tile-columns with auto-tiles must fail");
+        assert_eq!(cols_err.code(), ErrorCode::InvalidParam);
+        assert_eq!(
+            cols_err.detail(),
+            Some("Cannot set tile-cols because auto-tiles is already set.")
+        );
+
+        let rows_err = encoder
+            .set_option("tile-rows", "-1")
+            .expect_err("tile-rows with auto-tiles must fail");
+        assert_eq!(rows_err.code(), ErrorCode::InvalidParam);
+        assert_eq!(
+            rows_err.detail(),
+            Some("Cannot set tile-rows because auto-tiles is already set.")
+        );
+    }
+
     #[cfg(target_os = "windows")]
     #[test]
     fn avx_worker_panic_wakes_sync_and_cleans_up() {

@@ -489,6 +489,11 @@ fn invalid_configs_and_options_match_original() {
         assert!(pair.set_option(k, v).is_err());
         bad_options.set(bad_options.get() + 1);
     }
+    assert!(pair.set_option("auto-tiles", "1").is_ok());
+    for (k, v) in [("tile-columns", "abc"), ("tile-rows", "-1")] {
+        assert!(pair.set_option(k, v).is_err());
+        bad_options.set(bad_options.get() + 1);
+    }
     for ctrl in [
         Control::CpuUsed(99),
         Control::CqLevel(99),

@@ -446,3 +446,23 @@ fn film_grain_allocation_failure_reports_out_of_memory() {
         "expected at least 2 film-grain OOM points (frame buffer + grain arrays), saw {oom_count}"
     );
 }
+
+/// Option-string allocation in `Encoder::set_option()` must flow through the
+/// codec allocator so allocation failures return `ErrorCode::OutOfMemory`.
+#[test]
+fn set_option_allocation_failure_reports_out_of_memory() {
+    let guard = FaultGuard::acquire();
+    let mut cfg = EncodeConfig::default_for(Usage::AllIntra).unwrap();
+    cfg.set_size(32, 32)
+        .set_threads(1)
+        .set_limit(1)
+        .set_lag_in_frames(0);
+    let mut encoder = Encoder::open(&cfg).unwrap();
+
+    guard.set(0, u64::MAX);
+    let err = encoder
+        .set_option("no-such-option", "1")
+        .expect_err("expected OutOfMemory on injected set_option allocation failure");
+    guard.clear();
+    assert_eq!(err.code(), ErrorCode::OutOfMemory);
+}

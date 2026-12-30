@@ -5978,11 +5978,30 @@ unsafe extern "C-unwind" fn encoder_set_option(
     *err_string = 0;
     let name_bytes = core::ffi::CStr::from_ptr(name).to_bytes();
     let value_bytes = core::ffi::CStr::from_ptr(value).to_bytes();
-    let mut opt_buf = Vec::with_capacity(name_bytes.len() + value_bytes.len() + 3);
-    opt_buf.extend_from_slice(b"--");
-    opt_buf.extend_from_slice(name_bytes);
-    opt_buf.push(b'=');
-    opt_buf.extend_from_slice(value_bytes);
+    let Some(opt_len) = name_bytes
+        .len()
+        .checked_add(value_bytes.len())
+        .and_then(|n| n.checked_add(3))
+    else {
+        return AOM_CODEC_MEM_ERROR;
+    };
+    let Some(alloc_len) = opt_len.checked_add(1) else {
+        return AOM_CODEC_MEM_ERROR;
+    };
+    let opt_ptr = aom_malloc(alloc_len) as *mut u8;
+    if opt_ptr.is_null() {
+        return AOM_CODEC_MEM_ERROR;
+    }
+    core::ptr::copy_nonoverlapping(b"--".as_ptr(), opt_ptr, 2);
+    core::ptr::copy_nonoverlapping(name_bytes.as_ptr(), opt_ptr.add(2), name_bytes.len());
+    *opt_ptr.add(2 + name_bytes.len()) = b'=';
+    core::ptr::copy_nonoverlapping(
+        value_bytes.as_ptr(),
+        opt_ptr.add(3 + name_bytes.len()),
+        value_bytes.len(),
+    );
+    *opt_ptr.add(opt_len) = 0;
+    let opt_buf = core::slice::from_raw_parts(opt_ptr, opt_len);
     let mut err_buf = [0u8; ARG_ERR_MSG_MAX_LEN as usize];
     let mut err: aom_codec_err_t = AOM_CODEC_OK;
     let mut match_0: i32 = 1;
@@ -6954,7 +6973,8 @@ unsafe extern "C-unwind" fn encoder_set_option(
             name,
         );
     }
-    if err_buf[0] != 0 {
+    aom_free(opt_ptr as *mut core::ffi::c_void);
+    if *err_string == 0 && err_buf[0] != 0 {
         for (idx, &b) in err_buf.iter().enumerate() {
             *err_string.add(idx) = b as core::ffi::c_char;
             if b == 0 {

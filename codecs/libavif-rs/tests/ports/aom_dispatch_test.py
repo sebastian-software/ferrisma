@@ -296,6 +296,19 @@ class AomDispatchTest(unittest.TestCase):
         self.assertEqual([path.relative_to(tree).as_posix() for path in sources
                           if NONLOCAL_CALL.search(path.read_text())], [])
 
+    def test_unexpected_missing_unit_is_rejected(self):
+        missing = ROOT / 'crates/aom/src/libaom/av1/av1_cx_iface.rs'
+        real_exists = Path.exists
+
+        def patched_exists(path):
+            if path == missing:
+                return False
+            return real_exists(path)
+
+        with mock.patch.object(Path, 'exists', patched_exists), self.assertRaises(SystemExit) as failure:
+            dispatch.check()
+        self.assertIn('crates/aom/src/libaom/av1/av1_cx_iface.rs: missing from tree', str(failure.exception))
+
 
 if __name__ == '__main__':
     unittest.main()

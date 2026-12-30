@@ -5213,35 +5213,33 @@ pub unsafe extern "C-unwind" fn av1_write_uleb_obu_size(
     dest: *mut u8,
     dest_size: usize,
 ) -> i32 {
-    let Some(coded_obu_size) = (!dest.is_null())
-        .then(|| {
-            aom_uleb_encode(
-                obu_payload_size as u64,
-                core::slice::from_raw_parts_mut(dest, dest_size),
-            )
-        })
-        .flatten()
+    if dest.is_null() {
+        return AOM_CODEC_ERROR as i32;
+    }
+    let mut tmp = [0u8; 8];
+    let Some(coded_obu_size) =
+        aom_uleb_encode(obu_payload_size as u64, &mut tmp[..dest_size.min(8)])
     else {
         return AOM_CODEC_ERROR as i32;
     };
     if coded_obu_size != dest_size {
         return AOM_CODEC_ERROR as i32;
     }
+    core::ptr::copy_nonoverlapping(tmp.as_ptr(), dest, coded_obu_size);
     return AOM_CODEC_OK as i32;
 }
 unsafe extern "C-unwind" fn av1_write_uleb_obu_size_unsafe(
     obu_payload_size: usize,
     dest: *mut u8,
 ) -> i32 {
-    if dest.is_null()
-        || aom_uleb_encode(
-            obu_payload_size as u64,
-            core::slice::from_raw_parts_mut(dest, ::core::mem::size_of::<u32>()),
-        )
-        .is_none()
-    {
+    if dest.is_null() {
         return AOM_CODEC_ERROR as i32;
     }
+    let mut tmp = [0u8; 4];
+    let Some(coded_obu_size) = aom_uleb_encode(obu_payload_size as u64, &mut tmp) else {
+        return AOM_CODEC_ERROR as i32;
+    };
+    core::ptr::copy_nonoverlapping(tmp.as_ptr(), dest, coded_obu_size);
     return AOM_CODEC_OK as i32;
 }
 unsafe extern "C-unwind" fn obu_memmove(
@@ -6203,17 +6201,13 @@ unsafe extern "C-unwind" fn write_tile_obu_size(
     let new_payload_size: u64 = ((*total_size).wrapping_sub(obu_header_size) as usize)
         .wrapping_sub(length_field_size) as u64;
     if new_payload_size != payload_size {
+        let mut tmp = [0u8; 8];
         let encoded = (!dst.is_null())
-            .then(|| {
-                aom_uleb_encode(
-                    new_payload_size,
-                    core::slice::from_raw_parts_mut(
-                        dst.offset(obu_header_size as isize),
-                        length_field_size,
-                    ),
-                )
-            })
+            .then(|| aom_uleb_encode(new_payload_size, &mut tmp[..length_field_size.min(8)]))
             .flatten();
+        if let Some(len) = encoded {
+            core::ptr::copy_nonoverlapping(tmp.as_ptr(), dst.offset(obu_header_size as isize), len);
+        }
         let new_length_field_size: usize = encoded.unwrap_or(0);
         c_assert!(
             encoded.is_some(),
@@ -6386,17 +6380,15 @@ unsafe extern "C-unwind" fn av1_write_metadata_obu(
     dst_size: usize,
 ) -> usize {
     let metadata_type: u64 = (*metadata).type_0 as u64;
-    let Some(coded_metadata_size) = (!dst.is_null())
-        .then(|| {
-            aom_uleb_encode(
-                metadata_type,
-                core::slice::from_raw_parts_mut(dst, dst_size),
-            )
-        })
-        .flatten()
+    if dst.is_null() {
+        return 0 as usize;
+    }
+    let mut tmp = [0u8; 8];
+    let Some(coded_metadata_size) = aom_uleb_encode(metadata_type, &mut tmp[..dst_size.min(8)])
     else {
         return 0 as usize;
     };
+    core::ptr::copy_nonoverlapping(tmp.as_ptr(), dst, coded_metadata_size);
     if coded_metadata_size
         .wrapping_add((*metadata).sz)
         .wrapping_add(1 as usize)

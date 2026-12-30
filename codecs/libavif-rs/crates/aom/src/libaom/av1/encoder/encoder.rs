@@ -18068,14 +18068,14 @@ pub unsafe extern "C-unwind" fn av1_convert_sect5obus_to_annexb(
             remaining_size.wrapping_sub(obu_bytes_read),
         );
         obu_bytes_read = obu_bytes_read.wrapping_add(obu_payload_size as usize);
+        let mut tmp = [0u8; 8];
         if buff_ptr.is_null()
-            || aom_uleb_encode(
-                obu_size,
-                core::slice::from_raw_parts_mut(buff_ptr, length_of_obu_size),
-            ) != Some(length_of_obu_size)
+            || aom_uleb_encode(obu_size, &mut tmp[..length_of_obu_size.min(8)])
+                != Some(length_of_obu_size)
         {
             return AOM_CODEC_ERROR as i32;
         }
+        core::ptr::copy_nonoverlapping(tmp.as_ptr(), buff_ptr, length_of_obu_size);
         memcpy(
             buff_ptr.offset(length_of_obu_size as isize) as *mut core::ffi::c_void,
             saved_obu_header.as_mut_ptr() as *const core::ffi::c_void,

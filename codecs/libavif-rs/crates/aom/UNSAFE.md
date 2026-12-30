@@ -25,9 +25,9 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 | Measure | Value |
 | --- | ---: |
 | Safe share of function-body lines | 1.97 % |
-| Function-body lines | 344,187 |
+| Function-body lines | 344,199 |
 | Safe function-body lines | 6,791 |
-| `unsafe` function-body lines | 337,396 |
+| `unsafe` function-body lines | 337,408 |
 | `unsafe` regions | 8,423 |
 | Regions without a `SAFETY:` comment | 8,362 |
 | Modules | 324 |
@@ -168,7 +168,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_scale/generic/yv12config.rs` | 7 | 7 | 1 | 279 | translated C |
 | `libaom/aom_scale/generic/yv12extend.rs` | 17 | 17 | 0 | 707 | translated C |
 | `libaom/aom_util/aom_thread.rs` | 9 | 9 | 1 | 263 | translated C |
-| `libaom/av1/av1_cx_iface.rs` | 197 | 197 | 17 | 5,665 | translated C |
+| `libaom/av1/av1_cx_iface.rs` | 197 | 197 | 17 | 5,685 | translated C |
 | `libaom/av1/av1_dx_iface.rs` | 68 | 68 | 3 | 1,841 | translated C |
 | `libaom/av1/av1_iface_common.rs` | 2 | 2 | 0 | 124 | translated C |
 | `libaom/av1/common/alloccommon.rs` | 19 | 19 | 7 | 828 | translated C |
@@ -222,7 +222,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/av1_fwd_txfm2d.rs` | 23 | 23 | 48 | 720 | translated C |
 | `libaom/av1/encoder/av1_noise_estimate.rs` | 4 | 4 | 0 | 254 | translated C |
 | `libaom/av1/encoder/av1_quantize.rs` | 27 | 27 | 97 | 1,400 | translated C |
-| `libaom/av1/encoder/bitstream.rs` | 117 | 117 | 13 | 5,686 | translated C |
+| `libaom/av1/encoder/bitstream.rs` | 117 | 117 | 13 | 5,678 | translated C |
 | `libaom/av1/encoder/block.rs` | 2 | 2 | 15 | 48 | translated C |
 | `libaom/av1/encoder/cnn.rs` | 31 | 31 | 16 | 1,937 | translated C |
 | `libaom/av1/encoder/compound_type.rs` | 35 | 35 | 5 | 2,463 | translated C |
