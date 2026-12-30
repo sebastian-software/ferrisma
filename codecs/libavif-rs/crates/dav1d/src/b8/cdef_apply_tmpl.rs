@@ -25,149 +25,271 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Ported from upstream/dav1d/src/cdef_apply_tmpl.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+//! Thin C-ABI shim for 8-bit CDEF row application (`src/cdef_apply_tmpl.c`).
+//!
+//! All control flow, edge handling, and line selection live in `crate::cdef_apply`
+//! under `#![forbid(unsafe_code)]`.
+
+use core::mem::MaybeUninit;
 
 use super::types::*;
+use crate::cdef::CdefPixel;
+use crate::cdef_apply::{
+    self, Backup2x8Flags, CdefBackend, CdefBrowConfig, LineRef, BACKUP_2X8_UV, BACKUP_2X8_Y,
+};
 use crate::types::*;
-use libc::memcpy;
 
-pub type Backup2x8Flags = u32;
-pub const BACKUP_2X8_UV: Backup2x8Flags = 2;
-pub const BACKUP_2X8_Y: Backup2x8Flags = 1;
-#[inline]
-unsafe extern "C" fn clz(mask: u32) -> i32 {
-    return mask.leading_zeros() as i32;
-}
-#[inline]
-unsafe extern "C" fn imin(a: i32, b: i32) -> i32 {
-    return if a < b { a } else { b };
-}
-#[inline]
-unsafe extern "C" fn ulog2(v: u32) -> i32 {
-    return 31 ^ clz(v);
-}
-unsafe extern "C" fn backup2lines(
-    dst: *const *mut pixel,
-    src: *const *mut pixel,
-    stride: *const isize,
+struct RawCdefBackend8 {
+    ptrs: [*mut pixel; 3],
+    lflvl: *const Av1Filter,
+    byte_stride: [isize; 2],
+    y_stride: isize,
+    uv_stride: isize,
     layout: Dav1dPixelLayout,
-) {
-    let y_stride: isize = *stride.offset(0);
-    if y_stride < 0 as isize {
-        memcpy(
-            (*dst.offset(0)).offset(y_stride as isize) as *mut core::ffi::c_void,
-            (*src.offset(0)).offset((7 as isize * y_stride) as isize) as *const core::ffi::c_void,
-            (-2 as isize * y_stride) as usize,
-        );
-    } else {
-        memcpy(
-            *dst.offset(0) as *mut core::ffi::c_void,
-            (*src.offset(0)).offset((6 as isize * y_stride) as isize) as *const core::ffi::c_void,
-            (2 as isize * y_stride) as usize,
-        );
-    }
-    if layout as u32 != DAV1D_PIXEL_LAYOUT_I400 as i32 as u32 {
-        let uv_stride: isize = *stride.offset(1);
-        if uv_stride < 0 as isize {
-            let uv_off: i32 = if layout as u32 == DAV1D_PIXEL_LAYOUT_I420 as i32 as u32 {
-                3
-            } else {
-                7
-            };
-            memcpy(
-                (*dst.offset(1)).offset(uv_stride as isize) as *mut core::ffi::c_void,
-                (*src.offset(1)).offset((uv_off as isize * uv_stride) as isize)
-                    as *const core::ffi::c_void,
-                (-2 as isize * uv_stride) as usize,
-            );
-            memcpy(
-                (*dst.offset(2)).offset(uv_stride as isize) as *mut core::ffi::c_void,
-                (*src.offset(2)).offset((uv_off as isize * uv_stride) as isize)
-                    as *const core::ffi::c_void,
-                (-2 as isize * uv_stride) as usize,
-            );
+    ss_ver: i32,
+    ss_hor: i32,
+    have_tt: bool,
+    cdef_line: [[BitDepthPtr; 3]; 2],
+    cdef_lpf_line: [BitDepthPtr; 3],
+    lr_lpf_line: [BitDepthPtr; 3],
+    dsp: Dav1dCdefDSPContext,
+}
+
+impl RawCdefBackend8 {
+    #[inline]
+    unsafe fn block_ptr(&self, plane: usize, by_step: usize, bx: i32) -> *mut pixel {
+        if plane == 0 {
+            let row_off = (by_step as isize * 8) * self.y_stride;
+            // SAFETY: caller ensures `by_step` and `bx` lie inside the frame band.
+            unsafe { self.ptrs[0].offset(row_off + bx as isize * 4) }
         } else {
-            let uv_off_0: i32 = if layout as u32 == DAV1D_PIXEL_LAYOUT_I420 as i32 as u32 {
+            let row_off = (by_step as isize * (8 >> self.ss_ver) as isize) * self.uv_stride;
+            let col_off = ((bx * 4) >> self.ss_hor) as isize;
+            // SAFETY: caller ensures `by_step` and `bx` lie inside the chroma band.
+            unsafe { self.ptrs[plane].offset(row_off + col_off) }
+        }
+    }
+
+    #[inline]
+    fn resolve_line(&self, plane: usize, bptr: *const pixel, line: LineRef) -> *const pixel {
+        // Use `wrapping_offset` because `top`/`bot` are passed even when the
+        // corresponding edge flag is clear (where the offset may lie outside
+        // the line buffer and is never dereferenced).
+        match line {
+            LineRef::CdefLine { tf, offset } => self.cdef_line[tf][plane]
+                .cast::<pixel>()
+                .wrapping_offset(offset),
+            LineRef::CdefLpfLine { offset } => self.cdef_lpf_line[plane]
+                .cast::<pixel>()
+                .wrapping_offset(offset),
+            LineRef::LrLpfLine { offset } => self.lr_lpf_line[plane]
+                .cast::<pixel>()
+                .wrapping_offset(offset),
+            LineRef::CurBlock { offset } => bptr.wrapping_offset(offset),
+        }
+    }
+}
+
+/// Copies 2 full stride rows as raw `MaybeUninit<pixel>` samples so uninitialized
+/// alignment padding or freshly allocated line buffers are handled soundly.
+#[inline]
+unsafe fn copy_2lines(dst: *mut pixel, src: *const pixel, stride: isize, pos_row_off: isize) {
+    if stride < 0 {
+        let count = (-2 * stride) as usize;
+        // SAFETY: negative stride places rows `pos_row_off + 1` and `pos_row_off`
+        // contiguously starting at `(pos_row_off + 1) * stride`, and the
+        // destination 2-line buffer starts at `dst + stride`.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                src.offset((pos_row_off + 1) * stride)
+                    .cast::<MaybeUninit<pixel>>(),
+                dst.offset(stride).cast::<MaybeUninit<pixel>>(),
+                count,
+            );
+        }
+    } else {
+        let count = (2 * stride) as usize;
+        // SAFETY: positive stride places rows `pos_row_off` and `pos_row_off + 1`
+        // contiguously starting at `pos_row_off * stride`.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                src.offset(pos_row_off * stride)
+                    .cast::<MaybeUninit<pixel>>(),
+                dst.cast::<MaybeUninit<pixel>>(),
+                count,
+            );
+        }
+    }
+}
+
+impl CdefBackend<pixel> for RawCdefBackend8 {
+    #[inline]
+    fn cdef_idx(&self, sb128x: usize, sb64_idx: usize) -> i8 {
+        // SAFETY: Reads only `cdef_idx[sb64_idx]` via raw field projection,
+        // avoiding any `&Av1Filter` borrow over sibling 64x64 sbrow fields that
+        // may be written concurrently.
+        unsafe {
+            let entry = self.lflvl.add(sb128x);
+            core::ptr::read(&raw const (*entry).cdef_idx[sb64_idx])
+        }
+    }
+
+    #[inline]
+    fn noskip_row(&self, sb128x: usize, by_idx: usize) -> [u16; 2] {
+        // SAFETY: Reads only `noskip_mask[by_idx]` via raw field projection,
+        // avoiding any `&Av1Filter` borrow over sibling 64x64 sbrow fields that
+        // may be written concurrently.
+        unsafe {
+            let entry = self.lflvl.add(sb128x);
+            core::ptr::read(&raw const (*entry).noskip_mask[by_idx])
+        }
+    }
+
+    fn backup_2lines(&mut self, tf_dst: usize, by_step: usize, sby: i32) {
+        let y_src_row = (by_step as isize * 8) * self.y_stride;
+        let y_dst_off = if self.have_tt {
+            (sby as isize * 4) * self.y_stride
+        } else {
+            0
+        };
+        // SAFETY: `ptrs[0]` and `cdef_line[tf_dst][0]` are disjoint and valid
+        // for the 2-line backup of this sbrow.
+        unsafe {
+            copy_2lines(
+                self.cdef_line[tf_dst][0].cast::<pixel>().offset(y_dst_off),
+                self.ptrs[0].offset(y_src_row),
+                self.y_stride,
+                6,
+            );
+        }
+
+        if self.layout != DAV1D_PIXEL_LAYOUT_I400 {
+            let uv_src_row = (by_step as isize * (8 >> self.ss_ver) as isize) * self.uv_stride;
+            let uv_dst_off = if self.have_tt {
+                (sby as isize * 8) * self.uv_stride
+            } else {
+                0
+            };
+            let pos_off = if self.layout == DAV1D_PIXEL_LAYOUT_I420 {
                 2
             } else {
                 6
             };
-            memcpy(
-                *dst.offset(1) as *mut core::ffi::c_void,
-                (*src.offset(1)).offset((uv_off_0 as isize * uv_stride) as isize)
-                    as *const core::ffi::c_void,
-                (2 as isize * uv_stride) as usize,
-            );
-            memcpy(
-                *dst.offset(2) as *mut core::ffi::c_void,
-                (*src.offset(2)).offset((uv_off_0 as isize * uv_stride) as isize)
-                    as *const core::ffi::c_void,
-                (2 as isize * uv_stride) as usize,
+            for pl in 1..=2 {
+                // SAFETY: `ptrs[pl]` and `cdef_line[tf_dst][pl]` are disjoint
+                // and valid for the 2-line chroma backup of this sbrow.
+                unsafe {
+                    copy_2lines(
+                        self.cdef_line[tf_dst][pl]
+                            .cast::<pixel>()
+                            .offset(uv_dst_off),
+                        self.ptrs[pl].offset(uv_src_row),
+                        self.uv_stride,
+                        pos_off,
+                    );
+                }
+            }
+        }
+    }
+
+    fn backup_2x8(
+        &self,
+        dst: &mut [[[pixel; 2]; 8]; 3],
+        by_step: usize,
+        bx: i32,
+        x_off: i32,
+        flag: Backup2x8Flags,
+    ) {
+        if flag & BACKUP_2X8_Y != 0 {
+            // SAFETY: `x_off` is `0` (with `CDEF_HAVE_LEFT`) or `8` (inside block),
+            // so the 2 samples `[x_off - 2, x_off - 1]` are readable across all 8 rows.
+            unsafe {
+                let base = self.block_ptr(0, by_step, bx).offset(x_off as isize - 2);
+                for (y, row) in dst[0].iter_mut().enumerate() {
+                    let src = base.offset(y as isize * self.y_stride);
+                    *row = [*src, *src.add(1)];
+                }
+            }
+        }
+        if self.layout == DAV1D_PIXEL_LAYOUT_I400 || (flag & BACKUP_2X8_UV == 0) {
+            return;
+        }
+        let x_uv = (x_off >> self.ss_hor) as isize - 2;
+        let h_uv = (8 >> self.ss_ver) as usize;
+        for (idx, dst_plane) in dst[1..=2].iter_mut().enumerate() {
+            let pl = idx + 1;
+            // SAFETY: `x_uv` addresses 2 readable chroma samples across `h_uv` rows.
+            unsafe {
+                let base = self.block_ptr(pl, by_step, bx).offset(x_uv);
+                for (y, row) in dst_plane[..h_uv].iter_mut().enumerate() {
+                    let src = base.offset(y as isize * self.uv_stride);
+                    *row = [*src, *src.add(1)];
+                }
+            }
+        }
+    }
+
+    fn find_dir(&self, by_step: usize, bx: i32) -> (i32, u32) {
+        let mut variance = 0u32;
+        // SAFETY: `block_ptr(0, by_step, bx)` points to an 8x8 readable luma block.
+        let dir = unsafe {
+            let ptr = self.block_ptr(0, by_step, bx);
+            (self.dsp.dir).expect("non-null function pointer")(
+                ptr,
+                self.byte_stride[0],
+                &raw mut variance,
+            )
+        };
+        (dir, variance)
+    }
+
+    fn filter_block(
+        &mut self,
+        plane: usize,
+        fb_idx: usize,
+        by_step: usize,
+        bx: i32,
+        left: &[[pixel; 2]; 8],
+        top: LineRef,
+        bot: LineRef,
+        pri_strength: i32,
+        sec_strength: i32,
+        dir: i32,
+        damping: i32,
+        edges: CdefEdgeFlags,
+    ) {
+        let stride = self.byte_stride[usize::from(plane != 0)];
+        // SAFETY: `bptr`, `left`, `top_ptr`, and `bot_ptr` satisfy the CDEF
+        // DSP contract for `edges` and `fb_idx`.
+        unsafe {
+            let bptr = self.block_ptr(plane, by_step, bx);
+            let top_ptr = self.resolve_line(plane, bptr, top);
+            let bot_ptr = self.resolve_line(plane, bptr, bot);
+            (self.dsp.fb[fb_idx]).expect("non-null function pointer")(
+                bptr,
+                stride,
+                left.as_ptr(),
+                top_ptr,
+                bot_ptr,
+                pri_strength,
+                sec_strength,
+                dir,
+                damping,
+                edges,
             );
         }
     }
 }
-unsafe extern "C" fn backup2x8(
-    dst: *mut [[pixel; 2]; 8],
-    src: *const *mut pixel,
-    src_stride: *const isize,
-    mut x_off: i32,
-    layout: Dav1dPixelLayout,
-    flag: Backup2x8Flags,
-) {
-    let mut y_off: isize = 0 as isize;
-    if flag as u32 & BACKUP_2X8_Y as i32 as u32 != 0 {
-        let mut y: i32 = 0;
-        while y < 8 {
-            memcpy(
-                ((*dst.offset(0))[y as usize]).as_mut_ptr() as *mut core::ffi::c_void,
-                &raw mut *(*src.offset(0)).offset((y_off + x_off as isize - 2 as isize) as isize)
-                    as *mut pixel as *const core::ffi::c_void,
-                2 as usize,
-            );
-            y += 1;
-            y_off += *src_stride.offset(0);
-        }
-    }
-    if layout as u32 == DAV1D_PIXEL_LAYOUT_I400 as i32 as u32
-        || flag as u32 & BACKUP_2X8_UV as i32 as u32 == 0
-    {
-        return;
-    }
-    let ss_ver: i32 = (layout as u32 == DAV1D_PIXEL_LAYOUT_I420 as i32 as u32) as i32;
-    let ss_hor: i32 = (layout as u32 != DAV1D_PIXEL_LAYOUT_I444 as i32 as u32) as i32;
-    x_off >>= ss_hor;
-    y_off = 0 as isize;
-    let mut y_0: i32 = 0;
-    while y_0 < 8 >> ss_ver {
-        memcpy(
-            ((*dst.offset(1))[y_0 as usize]).as_mut_ptr() as *mut core::ffi::c_void,
-            &raw mut *(*src.offset(1)).offset((y_off + x_off as isize - 2 as isize) as isize)
-                as *mut pixel as *const core::ffi::c_void,
-            2 as usize,
-        );
-        memcpy(
-            ((*dst.offset(2))[y_0 as usize]).as_mut_ptr() as *mut core::ffi::c_void,
-            &raw mut *(*src.offset(2)).offset((y_off + x_off as isize - 2 as isize) as isize)
-                as *mut pixel as *const core::ffi::c_void,
-            2 as usize,
-        );
-        y_0 += 1;
-        y_off += *src_stride.offset(1);
-    }
-}
-unsafe extern "C" fn adjust_strength(strength: i32, var: u32) -> i32 {
-    if var == 0 {
-        return 0;
-    }
-    let i: i32 = if var >> 6 != 0 {
-        imin(ulog2(var >> 6), 12) as i32
-    } else {
-        0
-    };
-    return strength * (4 + i) + 8 >> 4;
-}
+
+/// Applies 8-bit CDEF across block rows `by_start..by_end` for superblock row `sby`.
+///
+/// # Safety
+/// - `tc` must be a valid task context whose `f` points to the active frame
+///   context; sibling fields of `*f` may be accessed concurrently by worker
+///   threads, so only immutable/disjoint fields are projected via raw pointers.
+/// - `p` must point to 3 plane row pointers valid for `by_start..by_end`.
+/// - `lflvl` must point to `(*f).sb128w` initialized `Av1Filter` entries for
+///   this superblock row.
 pub unsafe extern "C" fn dav1d_cdef_brow_8bpc(
     tc: *mut Dav1dTaskContext,
     p: *const *mut pixel,
@@ -177,412 +299,171 @@ pub unsafe extern "C" fn dav1d_cdef_brow_8bpc(
     sbrow_start: i32,
     sby: i32,
 ) {
-    let f: *mut Dav1dFrameContext = (*tc).f as *mut Dav1dFrameContext;
-    let bitdepth_min_8: i32 = if BITDEPTH == 8 { 0 } else { (*f).cur.p.bpc - 8 };
-    let dsp: *const Dav1dDSPContext = &raw const (*(*f).dsp).b8;
-    let mut edges: CdefEdgeFlags = (CDEF_HAVE_BOTTOM as i32
-        | (if by_start > 0 {
-            CDEF_HAVE_TOP as i32
-        } else {
-            0
-        })) as CdefEdgeFlags;
-    let mut ptrs: [*mut pixel; 3] = [*p.offset(0), *p.offset(1), *p.offset(2)];
-    let sbsz: i32 = 16;
-    let sb64w: i32 = (*f).sb128w << 1;
-    let damping: i32 = (*(*f).frame_hdr).cdef.damping as i32 + bitdepth_min_8;
-    let layout: Dav1dPixelLayout = (*f).cur.p.layout;
-    let uv_idx: i32 = (DAV1D_PIXEL_LAYOUT_I444 as i32 as u32).wrapping_sub(layout as u32) as i32;
-    let ss_ver: i32 = (layout as u32 == DAV1D_PIXEL_LAYOUT_I420 as i32 as u32) as i32;
-    let ss_hor: i32 = (layout as u32 != DAV1D_PIXEL_LAYOUT_I444 as i32 as u32) as i32;
-    static uv_dirs: [[u8; 8]; 2] = [[0, 1, 2, 3, 4, 5, 6, 7], [7, 0, 2, 4, 5, 6, 6, 6]];
-    let uv_dir: *const u8 = (uv_dirs
-        [(layout as u32 == DAV1D_PIXEL_LAYOUT_I422 as i32 as u32) as i32 as usize])
-        .as_ptr();
-    let have_tt: i32 = ((*(*f).c).n_tc > 1 as u32) as i32;
-    let sb128: i32 = (*(*f).seq_hdr).sb128 as i32;
-    let resize: i32 = ((*(*f).frame_hdr).width[0] != (*(*f).frame_hdr).width[1]) as i32;
-    let y_stride: isize = (*f).cur.stride[0];
-    let uv_stride: isize = (*f).cur.stride[1];
-    let mut bit: i32 = 0;
-    let mut by: i32 = by_start;
-    while by < by_end {
-        let tf: i32 = (*tc).top_pre_cdef_toggle;
-        let by_idx: i32 = (by & 30) >> 1;
-        if by + 2 >= (*f).bh {
-            edges = ::core::mem::transmute::<u32, CdefEdgeFlags>(
-                edges as u32 & !(CDEF_HAVE_BOTTOM as i32) as u32,
-            );
+    // SAFETY: Project only the immutable/disjoint fields needed for CDEF
+    // without creating whole-struct borrows of `Dav1dFrameContext`,
+    // `Dav1dContext`, or `Av1Filter`.
+    let (cfg, mut backend, mut toggle) = unsafe {
+        let f: *const Dav1dFrameContext = (*tc).f;
+        let toggle = (*tc).top_pre_cdef_toggle;
+        let frame_hdr = (*f).frame_hdr;
+        let seq_hdr = (*f).seq_hdr;
+        let layout = (*f).cur.p.layout;
+        let byte_stride = (*f).cur.stride;
+        let y_stride = pixel::px_stride(byte_stride[0]);
+        let uv_stride = pixel::px_stride(byte_stride[1]);
+        let have_tt = (*(*f).c).n_tc > 1;
+        let sb128w = (*f).sb128w;
+
+        let cfg = CdefBrowConfig {
+            bitdepth_min_8: 0,
+            sb128w,
+            bw: (*f).bw,
+            bh: (*f).bh,
+            cdef_damping: i32::from((*frame_hdr).cdef.damping),
+            y_strength: (*frame_hdr).cdef.y_strength,
+            uv_strength: (*frame_hdr).cdef.uv_strength,
+            layout,
+            have_tt,
+            sb128: (*seq_hdr).sb128 != 0,
+            resize: (*frame_hdr).width[0] != (*frame_hdr).width[1],
+            y_stride,
+            uv_stride,
+        };
+
+        let backend = RawCdefBackend8 {
+            ptrs: [*p.add(0), *p.add(1), *p.add(2)],
+            lflvl,
+            byte_stride,
+            y_stride,
+            uv_stride,
+            layout,
+            ss_ver: i32::from(layout == DAV1D_PIXEL_LAYOUT_I420),
+            ss_hor: i32::from(layout != DAV1D_PIXEL_LAYOUT_I444),
+            have_tt,
+            cdef_line: (*f).lf.cdef_line,
+            cdef_lpf_line: (*f).lf.cdef_lpf_line,
+            lr_lpf_line: (*f).lf.lr_lpf_line,
+            dsp: (*(*f).dsp).b8.cdef,
+        };
+
+        (cfg, backend, toggle)
+    };
+
+    cdef_apply::cdef_brow(
+        &cfg,
+        &mut backend,
+        &mut toggle,
+        by_start,
+        by_end,
+        sbrow_start != 0,
+        sby,
+    );
+
+    // SAFETY: `tc` is thread-local to this worker task.
+    unsafe {
+        (*tc).top_pre_cdef_toggle = toggle;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::mem::MaybeUninit;
+
+    use super::*;
+    use crate::b8::cdef_tmpl::dav1d_cdef_dsp_init_8bpc;
+
+    #[test]
+    fn dav1d_cdef_brow_8bpc_reads_only_active_lflvl_fields_and_matches_negative_stride() {
+        const STRIDE: usize = 64;
+        const H: usize = 16;
+
+        // Leave sibling `Av1Filter` fields uninitialized to prove we never form
+        // a whole-struct `&Av1Filter` borrow.
+        let mut lflvl = MaybeUninit::<Av1Filter>::uninit();
+        unsafe {
+            let ptr = lflvl.as_mut_ptr();
+            core::ptr::write(&raw mut (*ptr).cdef_idx[0], 0);
+            core::ptr::write(&raw mut (*ptr).cdef_idx[1], -1);
+            core::ptr::write(&raw mut (*ptr).noskip_mask[0], [0b1111, 0]);
+            core::ptr::write(&raw mut (*ptr).noskip_mask[1], [0b1111, 0]);
         }
-        if (have_tt == 0 || sbrow_start != 0 || (by + 2) < by_end)
-            && edges as u32 & CDEF_HAVE_BOTTOM as i32 as u32 != 0
-        {
-            let cdef_top_bak: [*mut pixel; 3] = [
-                ((*f).lf.cdef_line[(tf == 0) as i32 as usize][0].cast::<pixel>())
-                    .offset(((have_tt * sby * 4) as isize * y_stride) as isize),
-                ((*f).lf.cdef_line[(tf == 0) as i32 as usize][1].cast::<pixel>())
-                    .offset(((have_tt * sby * 8) as isize * uv_stride) as isize),
-                ((*f).lf.cdef_line[(tf == 0) as i32 as usize][2].cast::<pixel>())
-                    .offset(((have_tt * sby * 8) as isize * uv_stride) as isize),
-            ];
-            backup2lines(
-                cdef_top_bak.as_ptr(),
-                ptrs.as_mut_ptr() as *const *mut pixel,
-                ((*f).cur.stride).as_mut_ptr() as *const isize,
-                layout,
-            );
+
+        let mut seed = 0xCAFE_BABEu32;
+        let mut y_pos = vec![0u8; STRIDE * H];
+        for px in &mut y_pos {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            *px = (seed >> 24) as u8;
         }
-        let mut lr_bak: crate::platform::Aligned16<[[[[pixel; 2]; 8]; 3]; 2]> =
-            crate::platform::Aligned16([[[[0; 2]; 8]; 3]; 2]);
-        let mut iptrs: [*mut pixel; 3] = [ptrs[0], ptrs[1], ptrs[2]];
-        edges = ::core::mem::transmute::<u32, CdefEdgeFlags>(
-            edges as u32 & !(CDEF_HAVE_LEFT as i32) as u32,
-        );
-        edges = ::core::mem::transmute::<u32, CdefEdgeFlags>(
-            edges as u32 | CDEF_HAVE_RIGHT as i32 as u32,
-        );
-        let mut prev_flag: Backup2x8Flags = 0 as Backup2x8Flags;
-        let mut sbx: i32 = 0;
-        while sbx < sb64w {
-            let mut noskip_row: *const [u16; 2] = 0 as *const [u16; 2];
-            let mut noskip_mask: u32 = 0;
-            let mut y_lvl: i32 = 0;
-            let mut uv_lvl: i32 = 0;
-            let mut flag: Backup2x8Flags = 0 as Backup2x8Flags;
-            let mut y_pri_lvl: i32 = 0;
-            let mut y_sec_lvl: i32 = 0;
-            let mut uv_pri_lvl: i32 = 0;
-            let mut uv_sec_lvl: i32 = 0;
-            let mut bptrs: [*mut pixel; 3] = [0 as *mut pixel; 3];
-            let sb128x: i32 = sbx >> 1;
-            let sb64_idx: i32 = ((by & sbsz) >> 3) + (sbx & 1);
-            let cdef_idx: i32 = (*lflvl.offset(sb128x as isize)).cdef_idx[sb64_idx as usize] as i32;
-            if cdef_idx == -1
-                || (*(*f).frame_hdr).cdef.y_strength[cdef_idx as usize] == 0
-                    && (*(*f).frame_hdr).cdef.uv_strength[cdef_idx as usize] == 0
-            {
-                prev_flag = 0 as Backup2x8Flags;
+        let mut y_neg = vec![0u8; STRIDE * H];
+        for y in 0..H {
+            y_neg[(H - 1 - y) * STRIDE..(H - y) * STRIDE]
+                .copy_from_slice(&y_pos[y * STRIDE..(y + 1) * STRIDE]);
+        }
+
+        let run_case = |plane: &mut [u8], stride_bytes: isize, row0_off: usize| unsafe {
+            let mut c = MaybeUninit::<Dav1dContext>::zeroed().assume_init();
+            c.n_tc = 1;
+            let mut seq_hdr = MaybeUninit::<Dav1dSequenceHeader>::zeroed().assume_init();
+            seq_hdr.sb128 = 0;
+            let mut frame_hdr = MaybeUninit::<Dav1dFrameHeader>::zeroed().assume_init();
+            frame_hdr.cdef.damping = 5;
+            frame_hdr.cdef.y_strength[0] = (8 << 2) | 2;
+            frame_hdr.width = [16, 16];
+            let mut dsp = MaybeUninit::<Dav1dDSPTables>::zeroed().assume_init();
+            dav1d_cdef_dsp_init_8bpc(&raw mut dsp.b8.cdef);
+
+            // Uninitialized 2-line backup buffers (2 toggles * 2 rows * STRIDE).
+            let mut line_buf = vec![MaybeUninit::<u8>::uninit(); STRIDE * 4];
+            let (line0, line1) = if stride_bytes < 0 {
+                (
+                    line_buf.as_mut_ptr().add(3 * STRIDE).cast::<u8>(),
+                    line_buf.as_mut_ptr().add(STRIDE).cast::<u8>(),
+                )
             } else {
-                noskip_row = &*((*lflvl.offset(sb128x as isize)).noskip_mask)
-                    .as_ptr()
-                    .offset(by_idx as isize) as *const [u16; 2];
-                noskip_mask = ((*noskip_row.offset(0 as isize))[1] as u32) << 16
-                    | (*noskip_row.offset(0 as isize))[0] as u32;
-                y_lvl = (*(*f).frame_hdr).cdef.y_strength[cdef_idx as usize] as i32;
-                uv_lvl = (*(*f).frame_hdr).cdef.uv_strength[cdef_idx as usize] as i32;
-                flag = ((y_lvl != 0) as i32 + (((uv_lvl != 0) as i32) << 1)) as Backup2x8Flags;
-                y_pri_lvl = (y_lvl >> 2) << bitdepth_min_8;
-                y_sec_lvl = y_lvl & 3;
-                y_sec_lvl += (y_sec_lvl == 3) as i32;
-                y_sec_lvl <<= bitdepth_min_8;
-                uv_pri_lvl = (uv_lvl >> 2) << bitdepth_min_8;
-                uv_sec_lvl = uv_lvl & 3;
-                uv_sec_lvl += (uv_sec_lvl == 3) as i32;
-                uv_sec_lvl <<= bitdepth_min_8;
-                bptrs = [iptrs[0], iptrs[1], iptrs[2]];
-                let mut bx: i32 = sbx * sbsz;
-                while bx < imin((sbx + 1) * sbsz, (*f).bw) {
-                    let mut uvdir: i32 = 0;
-                    let mut do_left: Backup2x8Flags = 0 as Backup2x8Flags;
-                    let mut dir: i32 = 0;
-                    let mut variance: u32 = 0;
-                    let mut top: *const pixel = 0 as *const pixel;
-                    let mut bot: *const pixel = 0 as *const pixel;
-                    let mut offset: isize = 0;
-                    let current_block_80: u64;
-                    if bx + 2 >= (*f).bw {
-                        edges = ::core::mem::transmute::<u32, CdefEdgeFlags>(
-                            edges as u32 & !(CDEF_HAVE_RIGHT as i32) as u32,
-                        );
-                    }
-                    let bx_mask: u32 = (3 as u32) << (bx & 30);
-                    if noskip_mask as u32 & bx_mask == 0 {
-                        prev_flag = 0 as Backup2x8Flags;
-                    } else {
-                        do_left =
-                            ((prev_flag as u32 ^ flag as u32) & flag as u32) as Backup2x8Flags;
-                        prev_flag = flag;
-                        if do_left as u32 != 0 && edges as u32 & CDEF_HAVE_LEFT as i32 as u32 != 0 {
-                            backup2x8(
-                                (lr_bak.0[bit as usize]).as_mut_ptr(),
-                                bptrs.as_mut_ptr() as *const *mut pixel,
-                                ((*f).cur.stride).as_mut_ptr() as *const isize,
-                                0,
-                                layout,
-                                do_left,
-                            );
-                        }
-                        if edges as u32 & CDEF_HAVE_RIGHT as i32 as u32 != 0 {
-                            backup2x8(
-                                (lr_bak.0[(bit == 0) as i32 as usize]).as_mut_ptr(),
-                                bptrs.as_mut_ptr() as *const *mut pixel,
-                                ((*f).cur.stride).as_mut_ptr() as *const isize,
-                                8,
-                                layout,
-                                flag,
-                            );
-                        }
-                        dir = 0;
-                        variance = 0;
-                        if y_pri_lvl != 0 || uv_pri_lvl != 0 {
-                            dir = ((*dsp).cdef.dir).expect("non-null function pointer")(
-                                bptrs[0],
-                                (*f).cur.stride[0],
-                                &raw mut variance,
-                            );
-                        }
-                        top = 0 as *const pixel;
-                        bot = 0 as *const pixel;
-                        offset = 0;
-                        if have_tt == 0 {
-                            current_block_80 = 0;
-                        } else if sbrow_start != 0 && by == by_start {
-                            if resize != 0 {
-                                offset = ((sby - 1) * 4) as isize * y_stride + (bx * 4) as isize;
-                                top = &raw mut *(*((*f).lf.cdef_lpf_line)
-                                    .as_mut_ptr()
-                                    .cast::<*mut pixel>()
-                                    .offset(0))
-                                .offset(offset as isize)
-                                    as *mut pixel;
-                            } else {
-                                offset = (sby * (4 << sb128) - 4) as isize * y_stride
-                                    + (bx * 4) as isize;
-                                top = &raw mut *(*((*f).lf.lr_lpf_line)
-                                    .as_mut_ptr()
-                                    .cast::<*mut pixel>()
-                                    .offset(0))
-                                .offset(offset as isize)
-                                    as *mut pixel;
-                            }
-                            bot = (bptrs[0]).offset((8 as isize * y_stride) as isize);
-                            current_block_80 = 1;
-                        } else if sbrow_start == 0 && by + 2 >= by_end {
-                            top = &raw mut *(*(*((*f).lf.cdef_line)
-                                .as_mut_ptr()
-                                .cast::<[*mut pixel; 3]>()
-                                .offset(tf as isize))
-                            .as_mut_ptr()
-                            .offset(0))
-                            .offset(((sby * 4) as isize * y_stride + (bx * 4) as isize) as isize)
-                                as *mut pixel;
-                            if resize != 0 {
-                                offset = (sby * 4 + 2) as isize * y_stride + (bx * 4) as isize;
-                                bot = &raw mut *(*((*f).lf.cdef_lpf_line)
-                                    .as_mut_ptr()
-                                    .cast::<*mut pixel>()
-                                    .offset(0))
-                                .offset(offset as isize)
-                                    as *mut pixel;
-                            } else {
-                                let line: i32 = sby * (4 << sb128) + 4 * sb128 + 2;
-                                offset = line as isize * y_stride + (bx * 4) as isize;
-                                bot = &raw mut *(*((*f).lf.lr_lpf_line)
-                                    .as_mut_ptr()
-                                    .cast::<*mut pixel>()
-                                    .offset(0))
-                                .offset(offset as isize)
-                                    as *mut pixel;
-                            }
-                            current_block_80 = 1;
-                        } else {
-                            current_block_80 = 0;
-                        }
-                        match current_block_80 {
-                            0 => {
-                                offset = (sby * 4) as isize * y_stride;
-                                top = &raw mut *(*(*((*f).lf.cdef_line)
-                                    .as_mut_ptr()
-                                    .cast::<[*mut pixel; 3]>()
-                                    .offset(tf as isize))
-                                .as_mut_ptr()
-                                .offset(0))
-                                .offset((have_tt as isize * offset + (bx * 4) as isize) as isize)
-                                    as *mut pixel;
-                                bot = (bptrs[0]).offset((8 as isize * y_stride) as isize);
-                            }
-                            _ => {}
-                        }
-                        if y_pri_lvl != 0 {
-                            let adj_y_pri_lvl: i32 = adjust_strength(y_pri_lvl, variance) as i32;
-                            if adj_y_pri_lvl != 0 || y_sec_lvl != 0 {
-                                ((*dsp).cdef.fb[0]).expect("non-null function pointer")(
-                                    bptrs[0],
-                                    (*f).cur.stride[0],
-                                    (lr_bak.0[bit as usize][0]).as_mut_ptr()
-                                        as const_left_pixel_row_2px,
-                                    top,
-                                    bot,
-                                    adj_y_pri_lvl,
-                                    y_sec_lvl,
-                                    dir,
-                                    damping,
-                                    edges,
-                                );
-                            }
-                        } else if y_sec_lvl != 0 {
-                            ((*dsp).cdef.fb[0]).expect("non-null function pointer")(
-                                bptrs[0],
-                                (*f).cur.stride[0],
-                                (lr_bak.0[bit as usize][0]).as_mut_ptr()
-                                    as const_left_pixel_row_2px,
-                                top,
-                                bot,
-                                0,
-                                y_sec_lvl,
-                                0,
-                                damping,
-                                edges,
-                            );
-                        }
-                        if !(uv_lvl == 0) {
-                            if !(layout as u32 != DAV1D_PIXEL_LAYOUT_I400 as i32 as u32) as i32
-                                as core::ffi::c_long
-                                != 0
-                            {
-                                crate::platform::assertion(
-                                    (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                                        *b"dav1d_cdef_brow_8bpc\0",
-                                    ))
-                                    .as_ptr(),
-                                    b"cdef_apply_tmpl.c\0" as *const u8 as *const core::ffi::c_char,
-                                    249,
-                                    b"layout != DAV1D_PIXEL_LAYOUT_I400\0" as *const u8
-                                        as *const core::ffi::c_char,
-                                );
-                            } else {
-                            };
-                            uvdir = if uv_pri_lvl != 0 {
-                                *uv_dir.offset(dir as isize) as i32
-                            } else {
-                                0
-                            };
-                            let mut pl: i32 = 1;
-                            while pl <= 2 {
-                                let current_block_74: u64;
-                                if have_tt == 0 {
-                                    current_block_74 = 2;
-                                } else if sbrow_start != 0 && by == by_start {
-                                    if resize != 0 {
-                                        offset = ((sby - 1) * 4) as isize * uv_stride
-                                            + (bx * 4 >> ss_hor) as isize;
-                                        top = &raw mut *(*((*f).lf.cdef_lpf_line)
-                                            .as_mut_ptr()
-                                            .cast::<*mut pixel>()
-                                            .offset(pl as isize))
-                                        .offset(offset as isize)
-                                            as *mut pixel;
-                                    } else {
-                                        let line_0: i32 = sby * (4 << sb128) - 4;
-                                        offset = line_0 as isize * uv_stride
-                                            + (bx * 4 >> ss_hor) as isize;
-                                        top = &raw mut *(*((*f).lf.lr_lpf_line)
-                                            .as_mut_ptr()
-                                            .cast::<*mut pixel>()
-                                            .offset(pl as isize))
-                                        .offset(offset as isize)
-                                            as *mut pixel;
-                                    }
-                                    bot = (bptrs[pl as usize])
-                                        .offset(((8 >> ss_ver) as isize * uv_stride) as isize);
-                                    current_block_74 = 3;
-                                } else if sbrow_start == 0 && by + 2 >= by_end {
-                                    let top_offset: isize = (sby * 8) as isize * uv_stride
-                                        + (bx * 4 >> ss_hor) as isize;
-                                    top = &raw mut *(*(*((*f).lf.cdef_line)
-                                        .as_mut_ptr()
-                                        .cast::<[*mut pixel; 3]>()
-                                        .offset(tf as isize))
-                                    .as_mut_ptr()
-                                    .offset(pl as isize))
-                                    .offset(top_offset as isize)
-                                        as *mut pixel;
-                                    if resize != 0 {
-                                        offset = (sby * 4 + 2) as isize * uv_stride
-                                            + (bx * 4 >> ss_hor) as isize;
-                                        bot = &raw mut *(*((*f).lf.cdef_lpf_line)
-                                            .as_mut_ptr()
-                                            .cast::<*mut pixel>()
-                                            .offset(pl as isize))
-                                        .offset(offset as isize)
-                                            as *mut pixel;
-                                    } else {
-                                        let line_1: i32 = sby * (4 << sb128) + 4 * sb128 + 2;
-                                        offset = line_1 as isize * uv_stride
-                                            + (bx * 4 >> ss_hor) as isize;
-                                        bot = &raw mut *(*((*f).lf.lr_lpf_line)
-                                            .as_mut_ptr()
-                                            .cast::<*mut pixel>()
-                                            .offset(pl as isize))
-                                        .offset(offset as isize)
-                                            as *mut pixel;
-                                    }
-                                    current_block_74 = 3;
-                                } else {
-                                    current_block_74 = 2;
-                                }
-                                match current_block_74 {
-                                    2 => {
-                                        let offset_0: isize = (sby * 8) as isize * uv_stride;
-                                        top = &raw mut *(*(*((*f).lf.cdef_line)
-                                            .as_mut_ptr()
-                                            .cast::<[*mut pixel; 3]>()
-                                            .offset(tf as isize))
-                                        .as_mut_ptr()
-                                        .offset(pl as isize))
-                                        .offset(
-                                            (have_tt as isize * offset_0
-                                                + (bx * 4 >> ss_hor) as isize)
-                                                as isize,
-                                        )
-                                            as *mut pixel;
-                                        bot = (bptrs[pl as usize])
-                                            .offset(((8 >> ss_ver) as isize * uv_stride) as isize);
-                                    }
-                                    _ => {}
-                                }
-                                ((*dsp).cdef.fb[uv_idx as usize])
-                                    .expect("non-null function pointer")(
-                                    bptrs[pl as usize],
-                                    (*f).cur.stride[1],
-                                    (lr_bak.0[bit as usize][pl as usize]).as_mut_ptr()
-                                        as const_left_pixel_row_2px,
-                                    top,
-                                    bot,
-                                    uv_pri_lvl,
-                                    uv_sec_lvl,
-                                    uvdir,
-                                    damping - 1,
-                                    edges,
-                                );
-                                pl += 1;
-                            }
-                        }
-                        bit ^= 1;
-                    }
-                    bptrs[0] = (bptrs[0]).offset(8);
-                    bptrs[1] = (bptrs[1]).offset((8 >> ss_hor) as isize);
-                    bptrs[2] = (bptrs[2]).offset((8 >> ss_hor) as isize);
-                    bx += 2;
-                    edges = ::core::mem::transmute::<u32, CdefEdgeFlags>(
-                        edges as u32 | CDEF_HAVE_LEFT as i32 as u32,
-                    );
-                }
-            }
-            iptrs[0] = (iptrs[0]).offset((sbsz * 4) as isize);
-            iptrs[1] = (iptrs[1]).offset((sbsz * 4 >> ss_hor) as isize);
-            iptrs[2] = (iptrs[2]).offset((sbsz * 4 >> ss_hor) as isize);
-            sbx += 1;
-            edges = ::core::mem::transmute::<u32, CdefEdgeFlags>(
-                edges as u32 | CDEF_HAVE_LEFT as i32 as u32,
+                (
+                    line_buf.as_mut_ptr().cast::<u8>(),
+                    line_buf.as_mut_ptr().add(2 * STRIDE).cast::<u8>(),
+                )
+            };
+
+            let mut f = MaybeUninit::<Dav1dFrameContext>::zeroed().assume_init();
+            f.c = &c;
+            f.seq_hdr = &raw mut seq_hdr;
+            f.frame_hdr = &raw mut frame_hdr;
+            f.dsp = &dsp;
+            f.sb128w = 1;
+            f.bw = 4; // 16 luma pixels
+            f.bh = 4; // 16 luma pixels
+            f.cur.p.bpc = 8;
+            f.cur.p.layout = DAV1D_PIXEL_LAYOUT_I400;
+            f.cur.stride = [stride_bytes, 0];
+            let null_ptr = BitDepthPtr::new(core::ptr::null_mut::<u8>());
+            f.lf.cdef_line = [
+                [BitDepthPtr::new(line0), null_ptr, null_ptr],
+                [BitDepthPtr::new(line1), null_ptr, null_ptr],
+            ];
+
+            let mut tc = MaybeUninit::<Dav1dTaskContext>::zeroed().assume_init();
+            tc.f = &f;
+            tc.top_pre_cdef_toggle = 0;
+
+            let p = [
+                plane.as_mut_ptr().add(row0_off),
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+            ];
+            dav1d_cdef_brow_8bpc(&raw mut tc, p.as_ptr(), lflvl.as_ptr(), 0, 4, 0, 0);
+            assert_eq!(tc.top_pre_cdef_toggle, 0);
+        };
+
+        run_case(&mut y_pos, STRIDE as isize, 0);
+        run_case(&mut y_neg, -(STRIDE as isize), (H - 1) * STRIDE);
+
+        for y in 0..H {
+            assert_eq!(
+                &y_pos[y * STRIDE..y * STRIDE + 16],
+                &y_neg[(H - 1 - y) * STRIDE..(H - 1 - y) * STRIDE + 16]
             );
         }
-        ptrs[0] = (ptrs[0]).offset((8 as isize * (*f).cur.stride[0]) as isize);
-        ptrs[1] = (ptrs[1]).offset((8 as isize * (*f).cur.stride[1] >> ss_ver) as isize);
-        ptrs[2] = (ptrs[2]).offset((8 as isize * (*f).cur.stride[1] >> ss_ver) as isize);
-        (*tc).top_pre_cdef_toggle ^= 1;
-        by += 2;
-        edges = ::core::mem::transmute::<u32, CdefEdgeFlags>(
-            edges as u32 | CDEF_HAVE_TOP as i32 as u32,
-        );
     }
 }

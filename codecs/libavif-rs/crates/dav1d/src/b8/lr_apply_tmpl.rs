@@ -25,307 +25,266 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Ported from upstream/dav1d/src/lr_apply_tmpl.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+//! Thin C-ABI shim for 8-bit loop-restoration row application (`src/lr_apply_tmpl.c`).
+//!
+//! All unit traversal, parameter setup, and stripe scheduling live in `crate::lr_apply`
+//! under `#![forbid(unsafe_code)]`.
 
 use super::types::*;
-use crate::common::tables::dav1d_sgr_params;
+use crate::looprestoration::LrPixel;
+use crate::lr_apply::{self, LrBackend, LrFilterParams, LrSbrowConfig, RestorationUnit};
 use crate::types::*;
-use libc::memcpy;
 
-#[inline]
-unsafe extern "C" fn imin(a: i32, b: i32) -> i32 {
-    return if a < b { a } else { b };
+struct RawLrBackend8 {
+    dst: [*mut pixel; 3],
+    byte_stride: [isize; 2],
+    px_stride: [isize; 2],
+    lr_mask: *const Av1Restoration,
+    lr_lpf_line: [BitDepthPtr; 3],
+    dsp: Dav1dLoopRestorationDSPContext,
 }
-unsafe extern "C" fn lr_stripe(
-    f: *const Dav1dFrameContext,
-    mut p: *mut pixel,
-    mut left: *const [pixel; 4],
-    x: i32,
-    mut y: i32,
-    plane: i32,
-    unit_w: i32,
-    row_h: i32,
-    lr: *const Av1RestorationUnit,
-    mut edges: LrEdgeFlags,
-) {
-    let dsp: *const Dav1dDSPContext = &raw const (*(*f).dsp).b8;
-    let chroma: i32 = (plane != 0) as i32;
-    let ss_ver: i32 =
-        chroma & ((*f).sr_cur.p.p.layout as u32 == DAV1D_PIXEL_LAYOUT_I420 as i32 as u32) as i32;
-    let stride: isize = (*f).sr_cur.p.stride[chroma as usize];
-    let sby: i32 =
-        y + (if y != 0 { 8 << ss_ver } else { 0 }) >> 6 - ss_ver + (*(*f).seq_hdr).sb128 as i32;
-    let have_tt: i32 = ((*(*f).c).n_tc > 1 as u32) as i32;
-    let mut lpf: *const pixel = ((*f).lf.lr_lpf_line[plane as usize].cast::<pixel>())
-        .offset(
-            ((have_tt * (sby * (4 << (*(*f).seq_hdr).sb128 as i32) - 4)) as isize * stride)
-                as isize,
-        )
-        .offset(x as isize);
-    let mut stripe_h: i32 = imin(64 - 8 * (y == 0) as i32 >> ss_ver, row_h - y);
-    let mut lr_fn: looprestorationfilter_fn = None;
-    let mut params: LooprestorationParams = LooprestorationParams {
-        filter: [[0; 8]; 2],
-    };
-    if (*lr).type_0 as i32 == DAV1D_RESTORATION_WIENER as i32 {
-        let filter: *mut [i16; 8] = (params.filter).as_mut_ptr() as *mut [i16; 8];
-        let fresh0 = &raw mut (*filter.offset(0))[6];
-        *fresh0 = (*lr).filter_h[0] as i16;
-        (*filter.offset(0))[0] = *fresh0;
-        let fresh1 = &raw mut (*filter.offset(0))[5];
-        *fresh1 = (*lr).filter_h[1] as i16;
-        (*filter.offset(0))[1] = *fresh1;
-        let fresh2 = &raw mut (*filter.offset(0))[4];
-        *fresh2 = (*lr).filter_h[2] as i16;
-        (*filter.offset(0))[2] = *fresh2;
-        (*filter.offset(0))[3] = (-((*filter.offset(0))[0] as i32
-            + (*filter.offset(0))[1] as i32
-            + (*filter.offset(0))[2] as i32)
-            * 2) as i16;
-        let fresh3 = &raw mut (*filter.offset(1))[6];
-        *fresh3 = (*lr).filter_v[0] as i16;
-        (*filter.offset(1))[0] = *fresh3;
-        let fresh4 = &raw mut (*filter.offset(1))[5];
-        *fresh4 = (*lr).filter_v[1] as i16;
-        (*filter.offset(1))[1] = *fresh4;
-        let fresh5 = &raw mut (*filter.offset(1))[4];
-        *fresh5 = (*lr).filter_v[2] as i16;
-        (*filter.offset(1))[2] = *fresh5;
-        (*filter.offset(1))[3] = (128
-            - ((*filter.offset(1))[0] as i32
-                + (*filter.offset(1 as isize))[1] as i32
-                + (*filter.offset(1 as isize))[2] as i32)
-                * 2) as i16;
-        lr_fn = (*dsp).lr.wiener
-            [((*filter.offset(0))[0] as i32 | (*filter.offset(1))[0] as i32 == 0) as i32 as usize];
-    } else {
-        if !((*lr).type_0 as i32 >= DAV1D_RESTORATION_SGRPROJ as i32) as i32 as core::ffi::c_long
-            != 0
-        {
-            crate::platform::assertion(
-                (::core::mem::transmute::<[u8; 10], [core::ffi::c_char; 10]>(*b"lr_stripe\0"))
-                    .as_ptr(),
-                b"lr_apply_tmpl.c\0" as *const u8 as *const core::ffi::c_char,
-                74,
-                b"lr->type >= DAV1D_RESTORATION_SGRPROJ\0" as *const u8 as *const core::ffi::c_char,
-            );
-        } else {
+
+impl LrBackend<pixel> for RawLrBackend8 {
+    #[inline]
+    fn lr_unit(&self, sb: usize, plane: usize, unit: usize) -> RestorationUnit {
+        // SAFETY: Project directly to the single `Av1RestorationUnit` entry and
+        // read `type_0` first via `&raw const` so uninitialized fields of
+        // `DAV1D_RESTORATION_NONE` and sibling units written concurrently by
+        // 64x64 superblock reconstruction are never touched.
+        unsafe {
+            let entry = self.lr_mask.add(sb);
+            let unit_ptr = &raw const (*entry).lr[plane][unit];
+            let type_0 = core::ptr::read(&raw const (*unit_ptr).type_0);
+            if u32::from(type_0) == DAV1D_RESTORATION_NONE {
+                RestorationUnit::None
+            } else if u32::from(type_0) == DAV1D_RESTORATION_WIENER {
+                let filter_h = core::ptr::read(&raw const (*unit_ptr).filter_h);
+                let filter_v = core::ptr::read(&raw const (*unit_ptr).filter_v);
+                RestorationUnit::Wiener { filter_h, filter_v }
+            } else {
+                assert!(u32::from(type_0) >= DAV1D_RESTORATION_SGRPROJ);
+                let sgr_idx = (u32::from(type_0) - DAV1D_RESTORATION_SGRPROJ) as u8;
+                let sgr_weights = core::ptr::read(&raw const (*unit_ptr).sgr_weights);
+                RestorationUnit::Sgrproj {
+                    sgr_idx,
+                    sgr_weights,
+                }
+            }
+        }
+    }
+
+    fn backup_4xu(&self, plane: usize, row_offset: isize, x_offset: isize, dst: &mut [[pixel; 4]]) {
+        let px_stride = self.px_stride[usize::from(plane != 0)];
+        // SAFETY: `dst.len()` rows of 4 samples starting at `(row_offset, x_offset)`
+        // lie within the restored superblock row of `self.dst[plane]`.
+        unsafe {
+            let base = self.dst[plane].offset(row_offset * px_stride + x_offset);
+            for (y, out) in dst.iter_mut().enumerate() {
+                let src = base.offset(y as isize * px_stride);
+                *out = [*src, *src.add(1), *src.add(2), *src.add(3)];
+            }
+        }
+    }
+
+    fn apply_stripe(
+        &mut self,
+        plane: usize,
+        p_row_offset: isize,
+        x: i32,
+        left: &[[pixel; 4]],
+        lpf_row_offset: isize,
+        unit_w: i32,
+        stripe_h: i32,
+        params: LrFilterParams,
+        edges: LrEdgeFlags,
+    ) {
+        let chroma = usize::from(plane != 0);
+        let byte_stride = self.byte_stride[chroma];
+        let px_stride = self.px_stride[chroma];
+
+        let (lr_fn, raw_params) = match params {
+            LrFilterParams::Wiener { tap_idx, filter } => {
+                (self.dsp.wiener[tap_idx], LooprestorationParams { filter })
+            }
+            LrFilterParams::Sgr {
+                mode_idx,
+                s0,
+                s1,
+                w0,
+                w1,
+            } => (
+                self.dsp.sgr[mode_idx],
+                LooprestorationParams {
+                    sgr: LooprestorationParamsSgr { s0, s1, w0, w1 },
+                },
+            ),
         };
-        let sgr_idx: i32 = (*lr).type_0 as i32 - DAV1D_RESTORATION_SGRPROJ as i32 as i32;
-        let sgr_params: *const u16 = (dav1d_sgr_params.0[sgr_idx as usize]).as_ptr();
-        params.sgr.s0 = *sgr_params.offset(0) as u32;
-        params.sgr.s1 = *sgr_params.offset(1) as u32;
-        params.sgr.w0 = (*lr).sgr_weights[0] as i16;
-        params.sgr.w1 = (128 - ((*lr).sgr_weights[0] as i32 + (*lr).sgr_weights[1] as i32)) as i16;
-        lr_fn = (*dsp).lr.sgr[((*sgr_params.offset(0) != 0) as i32
-            + (*sgr_params.offset(1) != 0) as i32 * 2
-            - 1) as usize];
-    }
-    while y + stripe_h <= row_h {
-        edges = ::core::mem::transmute::<u32, LrEdgeFlags>(
-            edges as u32
-                ^ (-((sby + 1 != (*f).sbh || y + stripe_h != row_h) as i32) as u32 ^ edges as u32)
-                    & LR_HAVE_BOTTOM as i32 as u32,
-        );
-        lr_fn.expect("non-null function pointer")(
-            p,
-            stride,
-            left as const_left_pixel_row,
-            lpf,
-            unit_w,
-            stripe_h,
-            &raw mut params,
-            edges,
-        );
-        left = left.offset(stripe_h as isize);
-        y += stripe_h;
-        p = p.offset((stripe_h as isize * stride) as isize);
-        edges =
-            ::core::mem::transmute::<u32, LrEdgeFlags>(edges as u32 | LR_HAVE_TOP as i32 as u32);
-        stripe_h = imin(64 >> ss_ver, row_h - y);
-        if stripe_h == 0 {
-            break;
-        }
-        lpf = lpf.offset((4 as isize * stride) as isize);
-    }
-}
-unsafe extern "C" fn backup4xU(
-    mut dst: *mut [pixel; 4],
-    mut src: *const pixel,
-    src_stride: isize,
-    mut u: i32,
-) {
-    while u > 0 {
-        memcpy(
-            dst as *mut core::ffi::c_void,
-            src as *const core::ffi::c_void,
-            4 as usize,
-        );
-        u -= 1;
-        dst = dst.offset(1);
-        src = src.offset(src_stride as isize);
-    }
-}
-unsafe extern "C" fn lr_sbrow(
-    f: *const Dav1dFrameContext,
-    mut p: *mut pixel,
-    y: i32,
-    w: i32,
-    h: i32,
-    row_h: i32,
-    plane: i32,
-) {
-    let chroma: i32 = (plane != 0) as i32;
-    let ss_ver: i32 =
-        chroma & ((*f).sr_cur.p.p.layout as u32 == DAV1D_PIXEL_LAYOUT_I420 as i32 as u32) as i32;
-    let ss_hor: i32 =
-        chroma & ((*f).sr_cur.p.p.layout as u32 != DAV1D_PIXEL_LAYOUT_I444 as i32 as u32) as i32;
-    let p_stride: isize = (*f).sr_cur.p.stride[chroma as usize];
-    let unit_size_log2: i32 =
-        (*(*f).frame_hdr).restoration.unit_size[(plane != 0) as i32 as usize] as i32;
-    let unit_size: i32 = 1 << unit_size_log2;
-    let half_unit_size: i32 = unit_size >> 1;
-    let max_unit_size: i32 = unit_size + half_unit_size;
-    let row_y: i32 = y + (8 >> ss_ver) * (y != 0) as i32;
-    let shift_hor: i32 = 7 - ss_hor;
-    let mut pre_lr_border: crate::platform::Aligned16<[[[pixel; 4]; 136]; 2]> =
-        crate::platform::Aligned16([[[0; 4]; 136]; 2]);
-    let mut lr: [*const Av1RestorationUnit; 2] = [0 as *const Av1RestorationUnit; 2];
-    let mut edges: LrEdgeFlags =
-        ((if y > 0 { LR_HAVE_TOP as i32 } else { 0 }) | LR_HAVE_RIGHT as i32) as LrEdgeFlags;
-    let mut aligned_unit_pos: i32 = row_y & !(unit_size - 1);
-    if aligned_unit_pos != 0 && aligned_unit_pos + half_unit_size > h {
-        aligned_unit_pos -= unit_size;
-    }
-    aligned_unit_pos <<= ss_ver;
-    let sb_idx: i32 = (aligned_unit_pos >> 7) * (*f).sr_sb128w;
-    let unit_idx: i32 = (aligned_unit_pos >> 6 & 1) << 1;
-    lr[0] = &raw mut *(*((*((*f).lf.lr_mask).offset(sb_idx as isize)).lr)
-        .as_mut_ptr()
-        .offset(plane as isize))
-    .as_mut_ptr()
-    .offset(unit_idx as isize) as *mut Av1RestorationUnit;
-    let mut restore: i32 = ((*lr[0]).type_0 as i32 != DAV1D_RESTORATION_NONE as i32) as i32;
-    let mut x: i32 = 0;
-    let mut bit: i32 = 0;
-    let backup_h: i32 = row_h - y;
-    while x + max_unit_size <= w {
-        let next_x: i32 = x + unit_size;
-        let next_u_idx: i32 = unit_idx + (next_x >> shift_hor - 1 & 1);
-        lr[(bit == 0) as i32 as usize] =
-            &raw mut *(*((*((*f).lf.lr_mask).offset((sb_idx + (next_x >> shift_hor)) as isize)).lr)
-                .as_mut_ptr()
-                .offset(plane as isize))
-            .as_mut_ptr()
-            .offset(next_u_idx as isize) as *mut Av1RestorationUnit;
-        let restore_next: i32 = ((*lr[(bit == 0) as i32 as usize]).type_0 as i32
-            != DAV1D_RESTORATION_NONE as i32) as i32;
-        if restore_next != 0 {
-            backup4xU(
-                (pre_lr_border.0[bit as usize]).as_mut_ptr() as *mut [pixel; 4],
-                p.offset(unit_size as isize).offset(-(4 as isize)),
-                p_stride,
-                backup_h,
-            );
-        }
-        if restore != 0 {
-            lr_stripe(
-                f,
+
+        // SAFETY: `p` lies in-bounds of the stripe; `lpf` uses `wrapping_offset`
+        // because `lpf_row_offset == -4` when `sby == 0 && have_tt` (with
+        // `LR_HAVE_TOP` clear so only `lpf + 6 * px_stride` is read).
+        unsafe {
+            let p = self.dst[plane].offset(p_row_offset * px_stride + x as isize);
+            let lpf = self.lr_lpf_line[plane]
+                .cast::<pixel>()
+                .wrapping_offset(lpf_row_offset * px_stride + x as isize);
+            lr_fn.expect("non-null function pointer")(
                 p,
-                (pre_lr_border.0[(bit == 0) as i32 as usize]).as_mut_ptr() as *const [pixel; 4],
-                x,
-                y,
-                plane,
-                unit_size,
-                row_h,
-                lr[bit as usize],
+                byte_stride,
+                left.as_ptr(),
+                lpf,
+                unit_w,
+                stripe_h,
+                &raw const raw_params,
                 edges,
             );
         }
-        x = next_x;
-        restore = restore_next;
-        p = p.offset(unit_size as isize);
-        edges =
-            ::core::mem::transmute::<u32, LrEdgeFlags>(edges as u32 | LR_HAVE_LEFT as i32 as u32);
-        bit ^= 1;
-    }
-    if restore != 0 {
-        edges = ::core::mem::transmute::<u32, LrEdgeFlags>(
-            edges as u32 & !(LR_HAVE_RIGHT as i32) as u32,
-        );
-        let unit_w: i32 = w - x;
-        lr_stripe(
-            f,
-            p,
-            (pre_lr_border.0[(bit == 0) as i32 as usize]).as_mut_ptr() as *const [pixel; 4],
-            x,
-            y,
-            plane,
-            unit_w,
-            row_h,
-            lr[bit as usize],
-            edges,
-        );
     }
 }
+
+/// Applies 8-bit loop restoration for superblock row `sby`.
+///
+/// # Safety
+/// - `f` must point to the active frame context; sibling fields may be mutated
+///   concurrently by worker threads, so only immutable/disjoint fields are
+///   projected via raw pointers.
+/// - `dst` must point to 3 plane row pointers valid for superblock row `sby`.
 pub unsafe extern "C" fn dav1d_lr_sbrow_8bpc(
     f: *mut Dav1dFrameContext,
     dst: *const *mut pixel,
     sby: i32,
 ) {
-    let offset_y: i32 = 8 * (sby != 0) as i32;
-    let dst_stride: *const isize = ((*f).sr_cur.p.stride).as_mut_ptr();
-    let restore_planes: i32 = (*f).lf.restore_planes;
-    let sb128: i32 = (*(*f).seq_hdr).sb128 as i32;
-    let not_last: i32 = ((sby + 1) < (*f).sbh) as i32;
-    if restore_planes & LR_RESTORE_Y as i32 != 0 {
-        let h: i32 = (*f).sr_cur.p.p.h;
-        let w: i32 = (*f).sr_cur.p.p.w;
-        let next_row_y: i32 = (sby + 1) << 6 + sb128;
-        let row_h: i32 = imin(next_row_y - 8 * not_last, h) as i32;
-        let y_stripe: i32 = (sby << 6 + sb128) - offset_y;
-        lr_sbrow(
-            f,
-            (*dst.offset(0)).offset(-((offset_y as isize * *dst_stride.offset(0)) as isize)),
-            y_stripe,
-            w,
-            h,
-            row_h,
-            0,
-        );
-    }
-    if restore_planes & (LR_RESTORE_U as i32 | LR_RESTORE_V as i32) != 0 {
-        let ss_ver: i32 =
-            ((*f).sr_cur.p.p.layout as u32 == DAV1D_PIXEL_LAYOUT_I420 as i32 as u32) as i32;
-        let ss_hor: i32 =
-            ((*f).sr_cur.p.p.layout as u32 != DAV1D_PIXEL_LAYOUT_I444 as i32 as u32) as i32;
-        let h_0: i32 = (*f).sr_cur.p.p.h + ss_ver >> ss_ver;
-        let w_0: i32 = (*f).sr_cur.p.p.w + ss_hor >> ss_hor;
-        let next_row_y_0: i32 = (sby + 1) << 6 - ss_ver + sb128;
-        let row_h_0: i32 = imin(next_row_y_0 - (8 >> ss_ver) * not_last, h_0) as i32;
-        let offset_uv: i32 = offset_y >> ss_ver;
-        let y_stripe_0: i32 = (sby << 6 - ss_ver + sb128) - offset_uv;
-        if restore_planes & LR_RESTORE_U as i32 != 0 {
-            lr_sbrow(
-                f,
-                (*dst.offset(1)).offset(-((offset_uv as isize * *dst_stride.offset(1)) as isize)),
-                y_stripe_0,
-                w_0,
-                h_0,
-                row_h_0,
-                1,
-            );
+    // SAFETY: Project only immutable/disjoint fields from `*f` without creating
+    // whole-struct borrows of `Dav1dFrameContext` or `Dav1dContext`.
+    let (cfg, mut backend) = unsafe {
+        let byte_stride = (*f).sr_cur.p.stride;
+        let px_stride = [
+            pixel::px_stride(byte_stride[0]),
+            pixel::px_stride(byte_stride[1]),
+        ];
+        let p_params = (*f).sr_cur.p.p;
+        let sr_sb128w = (*f).sr_sb128w;
+
+        let cfg = LrSbrowConfig {
+            restore_planes: (*f).lf.restore_planes,
+            layout: p_params.layout,
+            w: p_params.w,
+            h: p_params.h,
+            sbh: (*f).sbh,
+            sr_sb128w,
+            sb128: (*(*f).seq_hdr).sb128 != 0,
+            have_tt: (*(*f).c).n_tc > 1,
+            unit_size_log2: (*(*f).frame_hdr).restoration.unit_size,
+        };
+
+        let backend = RawLrBackend8 {
+            dst: [*dst.add(0), *dst.add(1), *dst.add(2)],
+            byte_stride,
+            px_stride,
+            lr_mask: (*f).lf.lr_mask,
+            lr_lpf_line: (*f).lf.lr_lpf_line,
+            dsp: (*(*f).dsp).b8.lr,
+        };
+
+        (cfg, backend)
+    };
+
+    lr_apply::lr_sbrow(&cfg, &mut backend, sby);
+}
+
+#[cfg(test)]
+mod tests {
+    use core::mem::MaybeUninit;
+
+    use super::*;
+    use crate::b8::looprestoration_tmpl::dav1d_loop_restoration_dsp_init_8bpc;
+
+    #[test]
+    fn dav1d_lr_sbrow_8bpc_handles_uninit_none_unit_and_negative_stride() {
+        const W: usize = 128;
+        const H: usize = 16;
+        const STRIDE: usize = 160;
+
+        // Allocate `Av1Restoration` completely uninitialized (like `malloc`),
+        // writing only `type_0` for `DAV1D_RESTORATION_NONE` and only
+        // `type_0` + `filter_h`/`filter_v` for `DAV1D_RESTORATION_WIENER`.
+        let mut lr_mask = MaybeUninit::<Av1Restoration>::uninit();
+        unsafe {
+            let base = lr_mask.as_mut_ptr();
+            let u0 = &raw mut (*base).lr[0][0];
+            core::ptr::write(&raw mut (*u0).type_0, DAV1D_RESTORATION_NONE as u8);
+            let u1 = &raw mut (*base).lr[0][1];
+            core::ptr::write(&raw mut (*u1).type_0, DAV1D_RESTORATION_WIENER as u8);
+            core::ptr::write(&raw mut (*u1).filter_h, [3, -7, 15]);
+            core::ptr::write(&raw mut (*u1).filter_v, [2, -5, 19]);
         }
-        if restore_planes & LR_RESTORE_V as i32 != 0 {
-            lr_sbrow(
-                f,
-                (*dst.offset(2)).offset(-((offset_uv as isize * *dst_stride.offset(1)) as isize)),
-                y_stripe_0,
-                w_0,
-                h_0,
-                row_h_0,
-                2,
+
+        let mut seed = 0x1357_2468u32;
+        let mut src_pos = vec![0u8; STRIDE * H];
+        for px in &mut src_pos {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            *px = (seed >> 24) as u8;
+        }
+        let mut src_neg = vec![0u8; STRIDE * H];
+        for y in 0..H {
+            src_neg[(H - 1 - y) * STRIDE..(H - y) * STRIDE]
+                .copy_from_slice(&src_pos[y * STRIDE..(y + 1) * STRIDE]);
+        }
+
+        let mut run_case = |plane: &mut [u8], stride_bytes: isize, row0_off: usize| unsafe {
+            let mut c = MaybeUninit::<Dav1dContext>::zeroed().assume_init();
+            c.n_tc = 1;
+            let mut seq_hdr = MaybeUninit::<Dav1dSequenceHeader>::zeroed().assume_init();
+            seq_hdr.sb128 = 1;
+            let mut frame_hdr = MaybeUninit::<Dav1dFrameHeader>::zeroed().assume_init();
+            frame_hdr.restoration.unit_size = [6, 6];
+            let mut dsp = MaybeUninit::<Dav1dDSPTables>::zeroed().assume_init();
+            dav1d_loop_restoration_dsp_init_8bpc(&raw mut dsp.b8.lr, 8);
+            let mut lpf_buf = vec![0u8; STRIDE * 12];
+            let lpf_base = if stride_bytes < 0 {
+                lpf_buf.as_mut_ptr().add(11 * STRIDE)
+            } else {
+                lpf_buf.as_mut_ptr()
+            };
+
+            let mut f = MaybeUninit::<Dav1dFrameContext>::zeroed().assume_init();
+            f.c = &c;
+            f.seq_hdr = &raw mut seq_hdr;
+            f.frame_hdr = &raw mut frame_hdr;
+            f.dsp = &dsp;
+            f.sbh = 1;
+            f.sr_sb128w = 1;
+            f.sr_cur.p.p.w = W as i32;
+            f.sr_cur.p.p.h = H as i32;
+            f.sr_cur.p.p.layout = DAV1D_PIXEL_LAYOUT_I420;
+            f.sr_cur.p.stride = [stride_bytes, stride_bytes];
+            f.lf.restore_planes = LR_RESTORE_Y as i32;
+            f.lf.lr_mask = lr_mask.as_mut_ptr();
+            let null_ptr = BitDepthPtr::new(core::ptr::null_mut::<u8>());
+            f.lf.lr_lpf_line = [BitDepthPtr::new(lpf_base), null_ptr, null_ptr];
+
+            let dst_ptrs = [
+                plane.as_mut_ptr().add(row0_off),
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+            ];
+            dav1d_lr_sbrow_8bpc(&raw mut f, dst_ptrs.as_ptr(), 0);
+        };
+
+        let before_pos = src_pos.clone();
+        run_case(&mut src_pos, STRIDE as isize, 0);
+        run_case(&mut src_neg, -(STRIDE as isize), (H - 1) * STRIDE);
+
+        for y in 0..H {
+            // Unit 0 (x in 0..64) was DAV1D_RESTORATION_NONE => unchanged.
+            assert_eq!(
+                &src_pos[y * STRIDE..y * STRIDE + 64],
+                &before_pos[y * STRIDE..y * STRIDE + 64]
+            );
+            // Positive and negative stride results match across the full row.
+            assert_eq!(
+                &src_pos[y * STRIDE..y * STRIDE + W],
+                &src_neg[(H - 1 - y) * STRIDE..(H - 1 - y) * STRIDE + W]
             );
         }
     }
