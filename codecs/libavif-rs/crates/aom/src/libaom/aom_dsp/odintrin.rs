@@ -16,7 +16,7 @@
 
 #![forbid(unsafe_code)]
 
-pub static mut OD_DIVU_SMALL_CONSTS: [[u32; 2]; 1024] = [
+pub static OD_DIVU_SMALL_CONSTS: [[u32; 2]; 1024] = [
     [0xffffffff, 0xffffffff],
     [0xffffffff, 0xffffffff],
     [0xaaaaaaab, 0],

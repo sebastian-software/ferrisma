@@ -24,12 +24,12 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 17.47 % |
-| Function-body lines | 292,148 |
-| Safe function-body lines | 51,062 |
-| `unsafe` function-body lines | 241,086 |
-| `unsafe` regions | 6,147 |
-| Regions without a `SAFETY:` comment | 3,982 |
+| Safe share of function-body lines | 17.48 % |
+| Function-body lines | 292,102 |
+| Safe function-body lines | 51,084 |
+| `unsafe` function-body lines | 241,018 |
+| `unsafe` regions | 6,139 |
+| Regions without a `SAFETY:` comment | 3,959 |
 | Modules | 324 |
 | Modules without an `unsafe` region | 30 |
 | Modules under `#![forbid(unsafe_code)]` | 28 |
@@ -47,7 +47,7 @@ No region is a measured exception so far.
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 17 | 17 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 2,796 | 2,794 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 3,329 | 1,171 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 3,321 | 1,148 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -809,6 +809,11 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/variance.rs` | `fn $highbd_masked_fn` | translated C | caller guarantees `src`, `ref_0`, and `second_pred` are valid `CONVERT_TO_BYTEPTR` handles, `msk` covers `$w x $h` bytes at `msk_stride`, `xoffset`/`yoffset` are in `0..8`, and `sse` is valid for a single `u32` write. |
 | `libaom/aom_dsp/variance.rs` | `fn $highbd_obmc_fn` | translated C | caller guarantees `pre` is a valid `CONVERT_TO_BYTEPTR` handle covering `$w x $h` `u16`s at `pre_stride`, `wsrc` and `mask` each point to `$w * $h` readable `i32`s, and `sse` is valid for a single `u32` write. |
 | `libaom/aom_dsp/variance.rs` | `fn $highbd_obmc_sub_fn` | translated C | caller guarantees `pre` is a valid `CONVERT_TO_BYTEPTR` handle covering `($w + 1) x ($h + 1)` `u16`s at `pre_stride`, `wsrc` and `mask` each point to `$w * $h` readable `i32`s, `xoffset`/`yoffset` are in `0..8`, and `sse` is writable. |
+| `libaom/aom_mem/aom_mem.rs` | `unsafe` block in `aom_memalign` | translated C | `aligned_size` is positive (`>= ADDRESS_STORAGE_SIZE`) and bounded by `AOM_MAX_ALLOCABLE_MEMORY` (`<= isize::MAX`). When `malloc` succeeds, it returns a live allocation of `aligned_size` bytes. `offset` lies in `ADDRESS_STORAGE_SIZE..=padding`, so `x` is aligned to `align`, `[offset - ADDRESS_STORAGE_SIZE..offset]` lies inside the allocation for storing `addr`, and `[offset..offset + payload_size]` stays in bounds. |
+| `libaom/aom_mem/aom_mem.rs` | `unsafe` block in `aom_calloc` | translated C | `aom_malloc(total_size)` returned a live allocation with at least `total_size` writable bytes starting at `x`. |
+| `libaom/aom_mem/aom_mem.rs` | `fn aom_free` | translated C | `memblk` must either be null or a live pointer previously returned by `aom_memalign`, `aom_malloc`, or `aom_calloc` that has not yet been freed. |
+| `libaom/aom_mem/aom_mem.rs` | `fn aom_memset16` | translated C | caller guarantees that when `length > 0`, `dest` is non-null, 2-byte aligned, and valid for writing `length` (possibly uninitialized) `u16` elements. |
+| `libaom/aom_ports/mem_ops.rs` | `fn mem_get_le32_as_int` | translated C | caller guarantees `vmem` is non-null and points to at least 4 readable, initialized bytes (no alignment requirement). |
 | `libaom/aom_ports/x86.rs` | `fn xgetbv` | translated C | XGETBV needs CR4.OSXSAVE, which CPUID.1:ECX bit 27 (OSXSAVE) reports and the OS can set only on a CPU with XSAVE, the feature `read_xcr` enables. The original calls xgetbv() only inside its branch that requires CPUID.1:ECX bits 27 and 28; the callers keep that branch. |
 | `libaom/aom_scale/generic/yv12config.rs` | `fn aom_free_frame_buffer` | translated C | caller guarantees `ybf` is either null or points to a valid `YV12_BUFFER_CONFIG` whose owned `buffer_alloc` (when `buffer_alloc_sz > 0`), `y_pyramid`, `corners`, and `metadata` pointers were allocated by their corresponding libaom allocators. |
 | `libaom/aom_scale/generic/yv12config.rs` | `fn aom_realloc_frame_buffer` | translated C | caller guarantees `ybf` is either null or points to a valid `YV12_BUFFER_CONFIG`. When `cb` is `Some`, caller guarantees `fb` is a valid writable `aom_codec_frame_buffer_t` not aliasing `ybf`, and `cb` upholds the libaom external frame buffer callback contract for `cb_priv`. |
@@ -2215,6 +2220,16 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/wedge_utils.rs` | `fn av1_wedge_sse_from_residuals_c` | translated C | caller guarantees `N >= 0`, and when `N > 0`, `r1`, `d`, and `m` each point to at least `N` initialized, properly aligned elements. |
 | `libaom/av1/encoder/wedge_utils.rs` | `fn av1_wedge_sign_from_residuals_c` | translated C | caller guarantees `N > 0`, and `ds` and `m` each point to at least `N` initialized, properly aligned elements. |
 | `libaom/av1/encoder/wedge_utils.rs` | `fn av1_wedge_compute_delta_squares_c` | translated C | caller guarantees `N >= 0`, and when `N > 0`, `a` and `b` point to at least `N` initialized, properly aligned `i16` values, and `d` points to at least `N` writable, properly aligned `i16` values. `d` may alias `a` exactly (`d == a`, as used in-place by `pick_wedge`) or `b` exactly (`d == b`)—in which case `d` is already initialized—or be disjoint from both `a` and `b` (in which case `d` may be uninitialized). Partial overlap is forbidden. |
+| `libaom/third_party/vector/vector.rs` | `fn vector_reallocate` | translated C | `vec` is an initialized `Vector` whose `data` (when non-null) was allocated by `aom_malloc` for `vec.capacity * vec.element_size` bytes with `vec.size <= vec.capacity`. |
+| `libaom/third_party/vector/vector.rs` | `fn aom_vector_setup` | translated C | caller guarantees `vector` is either null or valid for writing a (possibly uninitialized) `Vector`. |
+| `libaom/third_party/vector/vector.rs` | `fn aom_vector_destroy` | translated C | caller guarantees `vector` is either null or points to a `Vector` initialized by `aom_vector_setup` (or already destroyed). |
+| `libaom/third_party/vector/vector.rs` | `fn aom_vector_push_back` | translated C | caller guarantees `vector` is either null or points to an initialized `Vector`, and `element` is either null or points to at least `(*vector).element_size` readable bytes not aliasing `(*vector).data`. |
+| `libaom/third_party/vector/vector.rs` | `fn aom_vector_is_initialized` | translated C | caller guarantees `vector` is either null or points to an initialized `Vector`. |
+| `libaom/third_party/vector/vector.rs` | `fn aom_vector_byte_size` | translated C | caller guarantees `vector` is either null or points to an initialized `Vector`. |
+| `libaom/third_party/vector/vector.rs` | `fn aom_vector_begin` | translated C | caller guarantees `vector` is either null or points to an initialized `Vector` whose `data` covers `size * element_size` bytes. |
+| `libaom/third_party/vector/vector.rs` | `fn aom_vector_iterator` | translated C | caller guarantees `vector` is either null or points to an initialized `Vector` whose `data` covers `size * element_size` bytes. |
+| `libaom/third_party/vector/vector.rs` | `fn aom_iterator_get` | translated C | caller guarantees `iterator` is non-null and points to an initialized `VectorIterator`. |
+| `libaom/third_party/vector/vector.rs` | `fn aom_iterator_increment` | translated C | caller guarantees `iterator` is non-null and points to an initialized `VectorIterator`. |
 | `platform.rs` | `unsafe` block in `assert_failed` | foreign call | the C library only reads the strings, which end with a NUL. |
 | `platform.rs` | `fn ferrisma_stderr` | foreign call | the C library initializes its standard streams before main. |
 | `platform.rs` | `fn ferrisma_feenableexcept` | foreign call | changes only the calling thread's floating-point trap mask. |
@@ -2265,8 +2280,8 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/subtract.rs` | 2 | 0 | 5 | 22 | translated C |
 | `libaom/aom_dsp/sum_squares.rs` | 5 | 0 | 27 | 53 | translated C |
 | `libaom/aom_dsp/variance.rs` | 136 | 0 | 607 | 411 | translated C |
-| `libaom/aom_mem/aom_mem.rs` | 8 | 8 | 45 | 45 | translated C |
-| `libaom/aom_ports/mem_ops.rs` | 1 | 1 | 0 | 7 | translated C |
+| `libaom/aom_mem/aom_mem.rs` | 4 | 0 | 31 | 27 | translated C |
+| `libaom/aom_ports/mem_ops.rs` | 1 | 0 | 7 | 1 | translated C |
 | `libaom/aom_ports/x86.rs` | 3 | 2 | 0 | 120 | translated C |
 | `libaom/aom_scale/aom_scale_rtcd.rs` | 4 | 4 | 0 | 8 | CPU feature dispatch |
 | `libaom/aom_scale/generic/yv12config.rs` | 5 | 0 | 188 | 205 | translated C |
@@ -2311,7 +2326,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/timing.rs` | 3 | 3 | 9 | 15 | translated C |
 | `libaom/av1/common/txb_common.rs` | 12 | 12 | 29 | 496 | translated C |
 | `libaom/av1/common/warped_motion.rs` | 8 | 0 | 455 | 265 | translated C |
-| `libaom/av1/decoder/decodeframe.rs` | 135 | 135 | 12 | 7,388 | translated C |
+| `libaom/av1/decoder/decodeframe.rs` | 135 | 135 | 12 | 7,379 | translated C |
 | `libaom/av1/decoder/decodemv.rs` | 45 | 45 | 25 | 2,006 | translated C |
 | `libaom/av1/decoder/decoder.rs` | 19 | 19 | 0 | 520 | translated C |
 | `libaom/av1/decoder/decodetxb.rs` | 7 | 7 | 5 | 483 | translated C |
@@ -2326,7 +2341,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/av1_fwd_txfm2d.rs` | 22 | 0 | 156 | 70 | translated C |
 | `libaom/av1/encoder/av1_noise_estimate.rs` | 4 | 4 | 0 | 254 | translated C |
 | `libaom/av1/encoder/av1_quantize.rs` | 23 | 0 | 668 | 745 | translated C |
-| `libaom/av1/encoder/bitstream.rs` | 26 | 0 | 2,152 | 2,978 | translated C |
+| `libaom/av1/encoder/bitstream.rs` | 26 | 0 | 2,146 | 2,978 | translated C |
 | `libaom/av1/encoder/block.rs` | 2 | 0 | 24 | 28 | translated C |
 | `libaom/av1/encoder/cnn.rs` | 21 | 0 | 563 | 1,100 | translated C |
 | `libaom/av1/encoder/compound_type.rs` | 17 | 0 | 218 | 1,749 | translated C |
@@ -2392,7 +2407,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/third_party/fastfeat/fast.rs` | 1 | 1 | 0 | 19 | translated C |
 | `libaom/third_party/fastfeat/fast_9.rs` | 4 | 4 | 0 | 8,531 | translated C |
 | `libaom/third_party/fastfeat/nonmax.rs` | 1 | 1 | 0 | 181 | translated C |
-| `libaom/third_party/vector/vector.rs` | 14 | 14 | 0 | 150 | translated C |
+| `libaom/third_party/vector/vector.rs` | 10 | 0 | 35 | 115 | translated C |
 | `platform.rs` | 5 | 0 | 19 | 190 | foreign call |
 | `simd/aom_dsp/arm/blk_sse_sum_neon.rs` | 4 | 4 | 0 | 75 | SIMD kernel |
 | `simd/aom_dsp/arm/hadamard_neon.rs` | 8 | 7 | 32 | 184 | SIMD kernel |

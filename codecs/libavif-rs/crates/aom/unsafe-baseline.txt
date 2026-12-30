@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 51062 241086
+lines 51084 241018
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -61,10 +61,10 @@ module libaom/aom_dsp/ssim.rs 6 6
 module libaom/aom_dsp/subtract.rs 2 0
 module libaom/aom_dsp/sum_squares.rs 5 0
 module libaom/aom_dsp/variance.rs 136 0
-module libaom/aom_mem/aom_mem.rs 8 8
+module libaom/aom_mem/aom_mem.rs 4 0
 module libaom/aom_ports/bitops.rs 0 0 forbid
 module libaom/aom_ports/mem.rs 0 0 forbid
-module libaom/aom_ports/mem_ops.rs 1 1
+module libaom/aom_ports/mem_ops.rs 1 0
 module libaom/aom_ports/x86.rs 3 2
 module libaom/aom_scale/aom_scale_rtcd.rs 4 4
 module libaom/aom_scale/generic/yv12config.rs 5 0
@@ -197,7 +197,7 @@ module libaom/generated/config/aom_config.rs 0 0 forbid
 module libaom/third_party/fastfeat/fast.rs 1 1
 module libaom/third_party/fastfeat/fast_9.rs 4 4
 module libaom/third_party/fastfeat/nonmax.rs 1 1
-module libaom/third_party/vector/vector.rs 14 14
+module libaom/third_party/vector/vector.rs 10 0
 module libaom/types.rs 0 0 forbid
 module platform.rs 5 0
 module simd/aom_dsp/arm/blk_sse_sum_neon.rs 4 4

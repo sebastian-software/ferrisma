@@ -323,28 +323,22 @@ pub(crate) mod core_impl {
 
     #[inline]
     pub(crate) fn put_le16(dst: &mut [u8], val: i32) {
-        dst[0] = (val & 0xff) as u8;
-        dst[1] = ((val >> 8) & 0xff) as u8;
+        dst[..2].copy_from_slice(&crate::aom_ports::mem_ops::put_le16(val));
     }
 
     #[inline]
     pub(crate) fn put_le24(dst: &mut [u8], val: i32) {
-        dst[0] = (val & 0xff) as u8;
-        dst[1] = ((val >> 8) & 0xff) as u8;
-        dst[2] = ((val >> 16) & 0xff) as u8;
+        dst[..3].copy_from_slice(&crate::aom_ports::mem_ops::put_le24(val));
     }
 
     #[inline]
     pub(crate) fn put_le32(dst: &mut [u8], val: i32) {
-        dst[0] = (val & 0xff) as u8;
-        dst[1] = ((val >> 8) & 0xff) as u8;
-        dst[2] = ((val >> 16) & 0xff) as u8;
-        dst[3] = ((val >> 24) & 0xff) as u8;
+        dst[..4].copy_from_slice(&crate::aom_ports::mem_ops::put_le32(val));
     }
 
     #[inline]
     pub(crate) fn put_le32_uninit(dst: &mut [MaybeUninit<u8>], val: i32) {
-        let bytes = (val as u32).to_le_bytes();
+        let bytes = crate::aom_ports::mem_ops::put_le32(val);
         dst[0].write(bytes[0]);
         dst[1].write(bytes[1]);
         dst[2].write(bytes[2]);
@@ -353,7 +347,7 @@ pub(crate) mod core_impl {
 
     #[inline]
     pub(crate) fn get_le32(src: &[u8]) -> u32 {
-        u32::from_le_bytes([src[0], src[1], src[2], src[3]])
+        crate::aom_ports::mem_ops::get_le32([src[0], src[1], src[2], src[3]])
     }
 
     #[inline]
