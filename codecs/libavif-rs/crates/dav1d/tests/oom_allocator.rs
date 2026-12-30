@@ -87,7 +87,14 @@ unsafe impl GlobalAlloc for FailingAllocator {
 static ALLOC: FailingAllocator = FailingAllocator;
 
 fn check_open_oom() {
-    for threads in [1, 2, 4] {
+    // On Windows, `threads > 1` spawns via `std::thread::Builder::spawn` + `Box::new` in
+    // `platform.rs`, which performs infallible allocations outside the pool/ref layer.
+    #[cfg(not(windows))]
+    const THREAD_COUNTS: &[u32] = &[1, 2, 4];
+    #[cfg(windows)]
+    const THREAD_COUNTS: &[u32] = &[1];
+
+    for &threads in THREAD_COUNTS {
         let mut step = 0usize;
         let mut oom_count = 0usize;
         loop {

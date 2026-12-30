@@ -384,12 +384,22 @@ unsafe impl<T: Send> Send for SharedMutex<T> {}
 unsafe impl<T: Send> Sync for SharedMutex<T> {}
 
 pub(crate) struct SharedMutexGuard<'a, T> {
-    owner: &'a SharedMutex<T>,
+    // Holds an owned strong reference so `mem::forget(guard); drop(mutex);` keeps
+    // `SharedMutexInner` alive instead of destroying a locked OS mutex.
+    owner: core::mem::ManuallyDrop<SharedMutex<T>>,
+    _borrow: core::marker::PhantomData<&'a mut T>,
+    // Prevents `Send` (unlocking a POSIX mutex on another thread is UB) and disables
+    // default `Sync` unless `T: Sync`.
+    _not_send: core::marker::PhantomData<*const ()>,
 }
+
+// SAFETY: sharing `&SharedMutexGuard<'_, T>` only exposes `&T`, which is sound iff `T: Sync`.
+// `SharedMutexGuard` remains `!Send` via `_not_send`, so unlock always runs on the locking thread.
+unsafe impl<T: Sync> Sync for SharedMutexGuard<'_, T> {}
 
 impl<T> SharedMutex<T> {
     /// Allocates and initializes a new [`SharedMutex`], returning `None` on OOM,
-    /// `pthread_mutex_init` failure, or fault injection without aborting.
+    /// mutex initialization failure, or fault injection without aborting.
     pub(crate) fn try_new(value: T) -> Option<Self> {
         const { assert!(core::mem::size_of::<SharedMutexInner<T>>() > 0) };
         if fault_fails() {
@@ -400,11 +410,30 @@ impl<T> SharedMutex<T> {
         let raw = unsafe { std::alloc::alloc(layout) }.cast::<SharedMutexInner<T>>();
         let ptr = core::ptr::NonNull::new(raw)?;
         // SAFETY: `ptr` is non-null, properly aligned, and exclusively owned; initializing
-        // `pthread_mutex_t` in place at its fixed heap address satisfies POSIX/macOS rules.
+        // `pthread_mutex_t` in place at its fixed heap address satisfies POSIX/macOS/Windows rules.
         unsafe {
             (&raw mut (*raw).count).write(core::sync::atomic::AtomicUsize::new(1));
             (&raw mut (*raw).lock).write(core::cell::UnsafeCell::new(core::mem::zeroed()));
-            if pthread_mutex_init((*raw).lock.get(), core::ptr::null()) != 0 {
+            #[cfg(unix)]
+            let init_rc = {
+                let mut attr: pthread_mutexattr_t = core::mem::zeroed();
+                if libc::pthread_mutexattr_init(&raw mut attr) != 0 {
+                    std::alloc::dealloc(raw.cast(), layout);
+                    return None;
+                }
+                let set_rc =
+                    libc::pthread_mutexattr_settype(&raw mut attr, libc::PTHREAD_MUTEX_ERRORCHECK);
+                let rc = if set_rc == 0 {
+                    pthread_mutex_init((*raw).lock.get(), &raw const attr)
+                } else {
+                    set_rc
+                };
+                let _ = libc::pthread_mutexattr_destroy(&raw mut attr);
+                rc
+            };
+            #[cfg(not(unix))]
+            let init_rc = pthread_mutex_init((*raw).lock.get(), core::ptr::null());
+            if init_rc != 0 {
                 std::alloc::dealloc(raw.cast(), layout);
                 return None;
             }
@@ -417,13 +446,22 @@ impl<T> SharedMutex<T> {
     }
 
     /// Acquires the mutex without allocating memory.
+    ///
+    /// On Unix, the underlying mutex uses `PTHREAD_MUTEX_ERRORCHECK`, so recursive
+    /// locking panics cleanly instead of invoking POSIX undefined behavior. On Windows,
+    /// `SRWLOCK` is non-recursive and cannot return an aliased guard.
     #[inline]
     pub(crate) fn lock(&self) -> SharedMutexGuard<'_, T> {
         // SAFETY: `self.ptr` points to a live `SharedMutexInner` with an initialized mutex.
-        unsafe {
-            pthread_mutex_lock((*self.ptr.as_ptr()).lock.get());
+        let rc = unsafe { pthread_mutex_lock((*self.ptr.as_ptr()).lock.get()) };
+        if rc != 0 {
+            panic!("SharedMutex::lock failed (rc={rc}): recursive lock or invalid mutex");
         }
-        SharedMutexGuard { owner: self }
+        SharedMutexGuard {
+            owner: core::mem::ManuallyDrop::new(self.clone()),
+            _borrow: core::marker::PhantomData,
+            _not_send: core::marker::PhantomData,
+        }
     }
 }
 
@@ -488,9 +526,13 @@ impl<T> core::ops::DerefMut for SharedMutexGuard<'_, T> {
 impl<T> Drop for SharedMutexGuard<'_, T> {
     #[inline]
     fn drop(&mut self) {
-        // SAFETY: the mutex was locked by `SharedMutex::lock` and is held by `self`.
+        // SAFETY: the mutex was locked by `SharedMutex::lock` on this thread and is held by
+        // `self`. Unlock strictly before dropping `self.owner` so `SharedMutex::drop` never
+        // destroys a locked mutex.
         unsafe {
-            pthread_mutex_unlock((*self.owner.ptr.as_ptr()).lock.get());
+            let rc = pthread_mutex_unlock((*self.owner.ptr.as_ptr()).lock.get());
+            debug_assert_eq!(rc, 0, "SharedMutexGuard unlock failed (rc={rc})");
+            core::mem::ManuallyDrop::drop(&mut self.owner);
         }
     }
 }
@@ -1179,5 +1221,73 @@ mod tests {
         assert!(!single.is_empty());
         // Verify non-trivial decoded pixels (not all zero / uninitialized).
         assert!(single.iter().any(|&b| b != single[0]));
+    }
+
+    #[test]
+    fn shared_mutex_guard_is_not_send_and_sync_matches_t() {
+        trait Fallback {
+            fn is_send() -> bool {
+                false
+            }
+            fn is_sync() -> bool {
+                false
+            }
+        }
+        struct SendProbe<T: ?Sized>(core::marker::PhantomData<T>);
+        struct SyncProbe<T: ?Sized>(core::marker::PhantomData<T>);
+        impl<T: ?Sized> Fallback for SendProbe<T> {}
+        impl<T: ?Sized> Fallback for SyncProbe<T> {}
+        impl<T: ?Sized + Send> SendProbe<T> {
+            fn is_send() -> bool {
+                true
+            }
+        }
+        impl<T: ?Sized + Sync> SyncProbe<T> {
+            fn is_sync() -> bool {
+                true
+            }
+        }
+
+        assert!(SendProbe::<SharedMutex<core::cell::Cell<i32>>>::is_send());
+        assert!(SyncProbe::<SharedMutex<core::cell::Cell<i32>>>::is_sync());
+        assert!(!SendProbe::<SharedMutexGuard<'_, i32>>::is_send());
+        assert!(!SendProbe::<SharedMutexGuard<'_, core::cell::Cell<i32>>>::is_send());
+        assert!(SyncProbe::<SharedMutexGuard<'_, i32>>::is_sync());
+        assert!(!SyncProbe::<SharedMutexGuard<'_, core::cell::Cell<i32>>>::is_sync());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[should_panic(expected = "recursive lock")]
+    fn shared_mutex_recursive_lock_panics_cleanly() {
+        let mutex = SharedMutex::try_new(42i32).unwrap();
+        let _first = mutex.lock();
+        let _second = mutex.lock();
+    }
+
+    #[test]
+    fn shared_mutex_forgotten_guard_does_not_destroy_locked_mutex() {
+        let mutex = SharedMutex::try_new(7i32).unwrap();
+        let raw = mutex.ptr.as_ptr();
+        let mut guard = mutex.lock();
+        *guard = 9;
+        core::mem::forget(guard);
+        // Dropping the user's `SharedMutex` handle must not destroy the locked mutex
+        // because the forgotten guard retains its own strong reference.
+        drop(mutex);
+
+        // Verify the allocation is still live and locked with count == 1, then unlock and
+        // clean up so Miri's leak detector and LSan stay green without special flags.
+        // SAFETY: `raw` remains live and locked by the current thread with count == 1.
+        unsafe {
+            assert_eq!((*raw).count.load(Ordering::Acquire), 1);
+            assert_eq!(*(*raw).value.get(), 9);
+            assert_eq!(pthread_mutex_unlock((*raw).lock.get()), 0);
+            pthread_mutex_destroy((*raw).lock.get());
+            std::alloc::dealloc(
+                raw.cast(),
+                std::alloc::Layout::new::<SharedMutexInner<i32>>(),
+            );
+        }
     }
 }
