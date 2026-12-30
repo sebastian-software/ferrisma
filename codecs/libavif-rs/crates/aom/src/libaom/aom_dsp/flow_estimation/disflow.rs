@@ -342,11 +342,6 @@ unsafe extern "C-unwind" fn invert_2x2(M: *const f64, M_inv: *mut f64) {
     *M_inv.offset(2) = -*M.offset(2) * det_inv;
     *M_inv.offset(3) = *M.offset(0) * det_inv;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_compute_flow_at_point_c"
-)]
 pub unsafe extern "C-unwind" fn aom_compute_flow_at_point_c(
     src: *const u8,
     ref_0: *const u8,
@@ -735,11 +730,6 @@ unsafe extern "C-unwind" fn free_flow_field(flow: *mut FlowField) {
     aom_free((*flow).buf0 as *mut core::ffi::c_void);
     aom_free(flow as *mut core::ffi::c_void);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_compute_global_motion_disflow"
-)]
 pub unsafe extern "C-unwind" fn av1_compute_global_motion_disflow(
     type_0: TransformationType,
     src: *mut YV12_BUFFER_CONFIG,

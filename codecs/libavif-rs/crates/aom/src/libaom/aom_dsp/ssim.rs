@@ -14,8 +14,6 @@
 
 use crate::platform::c_assert;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_ssim_parms_8x8_c")]
 pub unsafe extern "C-unwind" fn aom_ssim_parms_8x8_c(
     mut s: *const u8,
     sp: i32,
@@ -115,8 +113,6 @@ unsafe extern "C-unwind" fn ssim_8x8(s: *const u8, sp: i32, r: *const u8, rp: i3
     );
     return similarity(sum_s, sum_r, sum_sq_s, sum_sq_r, sum_sxr, 64, 8 as u32);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_ssim2")]
 pub unsafe extern "C-unwind" fn aom_ssim2(
     mut img1: *const u8,
     mut img2: *const u8,
@@ -150,11 +146,6 @@ pub unsafe extern "C-unwind" fn aom_ssim2(
     ssim_total /= samples as f64;
     return ssim_total;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_ssim_parms_8x8_c"
-)]
 pub unsafe extern "C-unwind" fn aom_highbd_ssim_parms_8x8_c(
     mut s: *const u16,
     sp: i32,
@@ -221,8 +212,6 @@ unsafe extern "C-unwind" fn highbd_ssim_8x8(
         bd,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_ssim2")]
 pub unsafe extern "C-unwind" fn aom_highbd_ssim2(
     mut img1: *const u8,
     mut img2: *const u8,

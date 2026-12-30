@@ -17,11 +17,6 @@ use crate::platform::c_assert;
 use crate::types::*;
 use libc::memset;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_alloc_internal_frame_buffers"
-)]
 pub unsafe extern "C-unwind" fn av1_alloc_internal_frame_buffers(
     list: *mut InternalFrameBufferList,
 ) -> i32 {
@@ -44,11 +39,6 @@ pub unsafe extern "C-unwind" fn av1_alloc_internal_frame_buffers(
     }
     return 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_free_internal_frame_buffers"
-)]
 pub unsafe extern "C-unwind" fn av1_free_internal_frame_buffers(
     list: *mut InternalFrameBufferList,
 ) {
@@ -71,11 +61,6 @@ pub unsafe extern "C-unwind" fn av1_free_internal_frame_buffers(
     (*list).int_fb = 0 as *mut InternalFrameBuffer;
     (*list).num_internal_frame_buffers = 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_zero_unused_internal_frame_buffers"
-)]
 pub unsafe extern "C-unwind" fn av1_zero_unused_internal_frame_buffers(
     list: *mut InternalFrameBufferList,
 ) {
@@ -101,8 +86,6 @@ pub unsafe extern "C-unwind" fn av1_zero_unused_internal_frame_buffers(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_frame_buffer")]
 pub unsafe extern "C-unwind" fn av1_get_frame_buffer(
     cb_priv: *mut core::ffi::c_void,
     min_size: usize,
@@ -140,11 +123,6 @@ pub unsafe extern "C-unwind" fn av1_get_frame_buffer(
         as *mut core::ffi::c_void;
     return 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_release_frame_buffer"
-)]
 pub unsafe extern "C-unwind" fn av1_release_frame_buffer(
     cb_priv: *mut core::ffi::c_void,
     fb: *mut aom_codec_frame_buffer_t,

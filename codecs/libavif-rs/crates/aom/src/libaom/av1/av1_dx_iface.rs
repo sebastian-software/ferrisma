@@ -879,6 +879,7 @@ unsafe extern "C-unwind" fn add_grain_if_needed(
     img: *mut aom_image_t,
     grain_img: *mut aom_image_t,
     grain_params: *mut aom_film_grain_t,
+    error_code: *mut aom_codec_err_t,
 ) -> *mut aom_image_t {
     if (*grain_params).apply_grain == 0 {
         return img;
@@ -909,12 +910,19 @@ unsafe extern "C-unwind" fn add_grain_if_needed(
     ))
     .is_null()
     {
+        *error_code = AOM_CODEC_MEM_ERROR;
         return 0 as *mut aom_image_t;
     }
     (*grain_img).user_priv = (*img).user_priv;
     (*grain_img).fb_priv = (*fb).priv_0;
-    if av1_add_film_grain(grain_params, img, grain_img) != 0 {
+    let grain_status: i32 = av1_add_film_grain(grain_params, img, grain_img);
+    if grain_status != 0 {
         ((*pool).release_fb_cb).expect("non-null function pointer")((*pool).cb_priv, fb);
+        *error_code = if grain_status == AOM_CODEC_MEM_ERROR as i32 {
+            AOM_CODEC_MEM_ERROR
+        } else {
+            AOM_CODEC_CORRUPT_FRAME
+        };
         return 0 as *mut aom_image_t;
     }
     (*ctx).num_grain_image_frame_buffers = ((*ctx).num_grain_image_frame_buffers).wrapping_add(1);
@@ -1074,15 +1082,26 @@ unsafe extern "C-unwind" fn decoder_get_frame(
     if (*pbi).skip_film_grain != 0 {
         (*grain_params).apply_grain = 0;
     }
-    let res: *mut aom_image_t =
-        add_grain_if_needed(ctx, img, &raw mut (*ctx).image_with_grain, grain_params);
+    let mut grain_err: aom_codec_err_t = AOM_CODEC_CORRUPT_FRAME;
+    let res: *mut aom_image_t = add_grain_if_needed(
+        ctx,
+        img,
+        &raw mut (*ctx).image_with_grain,
+        grain_params,
+        &raw mut grain_err,
+    );
     if res.is_null() {
-        (*pbi).error.error_code = AOM_CODEC_CORRUPT_FRAME;
+        (*pbi).error.error_code = grain_err;
         (*pbi).error.has_detail = 1;
+        let detail = if grain_err == AOM_CODEC_MEM_ERROR {
+            b"Failed to allocate film grain buffers\n\0" as *const u8 as *const core::ffi::c_char
+        } else {
+            b"Grain synthesis failed\n\0" as *const u8 as *const core::ffi::c_char
+        };
         snprintf(
             ((*pbi).error.detail).as_mut_ptr(),
             ::core::mem::size_of::<[core::ffi::c_char; 200]>() as usize,
-            b"Grain synthesis failed\n\0" as *const u8 as *const core::ffi::c_char,
+            detail,
         );
         return res;
     }
@@ -2596,8 +2615,6 @@ static decoder_ctrl_maps: [aom_codec_ctrl_fn_map_t; 46] = [
         init
     },
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_av1_dx_algo")]
 pub static mut aom_codec_av1_dx_algo: aom_codec_iface_t = {
     let init = aom_codec_iface {
         name: b"AOMedia Project AV1 Decoder v3.15.2\0" as *const u8 as *const core::ffi::c_char,
@@ -2632,11 +2649,6 @@ pub static mut aom_codec_av1_dx_algo: aom_codec_iface_t = {
     };
     init
 };
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_codec_av1_inspect_algo"
-)]
 pub static mut aom_codec_av1_inspect_algo: aom_codec_iface_t = {
     let init = aom_codec_iface {
         name: b"AOMedia Project AV1 Decoder Inspector v3.15.2\0" as *const u8
@@ -2672,8 +2684,6 @@ pub static mut aom_codec_av1_inspect_algo: aom_codec_iface_t = {
     };
     init
 };
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_av1_dx")]
 pub extern "C-unwind" fn aom_codec_av1_dx() -> *const aom_codec_iface_t {
     return &raw const aom_codec_av1_dx_algo;
 }

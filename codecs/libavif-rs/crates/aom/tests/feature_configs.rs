@@ -1,260 +1,343 @@
 //! Integration tests validating `ferrisma-libaom` under encode-only,
 //! decode-only, and combined feature configurations (issue #152).
 
-use std::ffi::CStr;
-
-use aom::raw::*;
+use aom::{BUILD_CONFIG, VERSION, VERSION_CODE};
 
 #[test]
 fn version_and_build_config_are_always_available() {
-    // SAFETY: `aom_codec_version`, `aom_codec_version_str`, and
-    // `aom_codec_build_config` return process-lifetime values with no inputs.
-    unsafe {
-        assert!(aom_codec_version() > 0);
-        let version = CStr::from_ptr(aom_codec_version_str())
-            .to_str()
-            .expect("UTF-8 version string");
-        assert!(!version.is_empty());
-        let config = CStr::from_ptr(aom_codec_build_config())
-            .to_str()
-            .expect("UTF-8 build config");
-        assert!(!config.is_empty());
-    }
+    assert!(VERSION_CODE > 0);
+    assert!(!VERSION.is_empty());
+    assert!(!BUILD_CONFIG.is_empty());
 }
 
 #[cfg(feature = "encode")]
 #[test]
 fn encode_interface_initializes_and_emits_frame_packet() {
-    // SAFETY: All libaom structs are zero-initialized per header contract,
-    // pointers remain valid for the duration of each call, and every allocated
-    // resource is freed before return.
-    unsafe {
-        let iface = aom_codec_av1_cx();
-        assert!(!iface.is_null());
-        let caps = aom_codec_get_caps(iface);
-        assert_ne!(caps & AOM_CODEC_CAP_ENCODER, 0);
-        assert_eq!(caps & AOM_CODEC_CAP_DECODER, 0);
+    use aom::{EncodeConfig, EncodeFlags, Encoder, Frame, Packet, PixelFormat, Usage};
 
-        let mut cfg: aom_codec_enc_cfg_t = core::mem::zeroed();
-        assert_eq!(
-            aom_codec_enc_config_default(iface, &raw mut cfg, AOM_USAGE_ALL_INTRA),
-            AOM_CODEC_OK
-        );
-        cfg.g_w = 16;
-        cfg.g_h = 16;
-        cfg.g_limit = 1;
-        cfg.g_lag_in_frames = 0;
+    let mut cfg = EncodeConfig::default_for(Usage::AllIntra).unwrap();
+    cfg.set_size(16, 16).set_limit(1).set_lag_in_frames(0);
+    let mut encoder = Encoder::open(&cfg).unwrap();
 
-        let mut ctx: aom_codec_ctx_t = core::mem::zeroed();
-        assert_eq!(
-            aom_codec_enc_init_ver(&raw mut ctx, iface, &raw const cfg, 0, AOM_ENCODER_ABI_VERSION),
-            AOM_CODEC_OK
-        );
+    let y = vec![128u8; 16 * 16];
+    let u = vec![128u8; 8 * 8];
+    let v = vec![128u8; 8 * 8];
+    let frame = Frame::from_u8(16, 16, PixelFormat::I420, [&y, &u, &v], [16, 8, 8]).unwrap();
 
-        let img = aom_img_alloc(core::ptr::null_mut(), AOM_IMG_FMT_I420, 16, 16, 16);
-        assert!(!img.is_null());
-        for y in 0..16usize {
-            let row = (*img).planes[0].add(y * (*img).stride[0] as usize);
-            core::ptr::write_bytes(row, 128, 16);
-        }
-        for plane in [1usize, 2usize] {
-            for y in 0..8usize {
-                let row = (*img).planes[plane].add(y * (*img).stride[plane] as usize);
-                core::ptr::write_bytes(row, 128, 8);
+    let mut packet_bytes = 0usize;
+    {
+        let mut packets = encoder.encode(&frame, 0, 1, EncodeFlags::NONE).unwrap();
+        while let Some(pkt) = packets.next_packet() {
+            if let Packet::Frame(frame_pkt) = pkt {
+                packet_bytes += frame_pkt.data.len();
             }
         }
-
-        let mut packet_bytes = 0usize;
-        assert_eq!(aom_codec_encode(&raw mut ctx, img, 0, 1, 0), AOM_CODEC_OK);
-        let mut iter: aom_codec_iter_t = core::ptr::null();
-        loop {
-            let pkt = aom_codec_get_cx_data(&raw mut ctx, &raw mut iter);
-            if pkt.is_null() {
-                break;
-            }
-            if (*pkt).kind == AOM_CODEC_CX_FRAME_PKT {
-                packet_bytes += (*pkt).data.frame.sz;
-            }
-        }
-        assert_eq!(
-            aom_codec_encode(&raw mut ctx, core::ptr::null(), -1, 0, 0),
-            AOM_CODEC_OK
-        );
-        let mut flush_iter: aom_codec_iter_t = core::ptr::null();
-        loop {
-            let pkt = aom_codec_get_cx_data(&raw mut ctx, &raw mut flush_iter);
-            if pkt.is_null() {
-                break;
-            }
-            if (*pkt).kind == AOM_CODEC_CX_FRAME_PKT {
-                packet_bytes += (*pkt).data.frame.sz;
-            }
-        }
-        assert!(packet_bytes > 0, "expected non-empty encoded AV1 frame");
-
-        aom_img_free(img);
-        assert_eq!(aom_codec_destroy(&raw mut ctx), AOM_CODEC_OK);
     }
+    {
+        let mut packets = encoder.flush(-1, 0, EncodeFlags::NONE).unwrap();
+        while let Some(pkt) = packets.next_packet() {
+            if let Packet::Frame(frame_pkt) = pkt {
+                packet_bytes += frame_pkt.data.len();
+            }
+        }
+    }
+    assert!(packet_bytes > 0, "expected non-empty encoded AV1 frame");
 }
 
 #[cfg(feature = "decode")]
 #[test]
-fn decode_interface_initializes_and_reports_decoder_caps() {
-    // SAFETY: Zero-initialized `aom_codec_dec_cfg_t` and `aom_codec_ctx_t`
-    // satisfy `aom_codec_dec_init_ver`, and `ctx` is destroyed before return.
-    unsafe {
-        let iface = aom_codec_av1_dx();
-        assert!(!iface.is_null());
-        let caps = aom_codec_get_caps(iface);
-        assert_ne!(caps & AOM_CODEC_CAP_DECODER, 0);
-        assert_eq!(caps & AOM_CODEC_CAP_ENCODER, 0);
+fn decode_interface_initializes_cleanly() {
+    use aom::{DecodeConfig, Decoder};
 
-        let mut cfg: aom_codec_dec_cfg_t = core::mem::zeroed();
-        cfg.threads = 1;
-        cfg.allow_lowbitdepth = 1;
-        let mut ctx: aom_codec_ctx_t = core::mem::zeroed();
-        assert_eq!(
-            aom_codec_dec_init_ver(&raw mut ctx, iface, &raw const cfg, 0, AOM_DECODER_ABI_VERSION),
-            AOM_CODEC_OK
-        );
-        assert_eq!(aom_codec_destroy(&raw mut ctx), AOM_CODEC_OK);
-    }
+    let _decoder = Decoder::open(DecodeConfig {
+        threads: 1,
+        allow_lowbitdepth: true,
+    })
+    .unwrap();
 }
 
 #[cfg(all(feature = "encode", feature = "decode"))]
 #[test]
 fn combined_encode_then_decode_roundtrip() {
-    // SAFETY: All libaom encoder/decoder contexts and images are created, used
-    // within valid lifetimes, and destroyed before return.
-    unsafe {
-        let enc_iface = aom_codec_av1_cx();
-        let mut enc_cfg: aom_codec_enc_cfg_t = core::mem::zeroed();
-        assert_eq!(
-            aom_codec_enc_config_default(enc_iface, &raw mut enc_cfg, AOM_USAGE_ALL_INTRA),
-            AOM_CODEC_OK
-        );
-        enc_cfg.g_w = 16;
-        enc_cfg.g_h = 16;
-        enc_cfg.g_limit = 1;
-        enc_cfg.g_lag_in_frames = 0;
+    use aom::{
+        DecodeConfig, Decoder, EncodeConfig, EncodeFlags, Encoder, Frame, Packet, PixelFormat,
+        Usage,
+    };
 
-        let mut enc_ctx: aom_codec_ctx_t = core::mem::zeroed();
-        assert_eq!(
-            aom_codec_enc_init_ver(
-                &raw mut enc_ctx,
-                enc_iface,
-                &raw const enc_cfg,
-                0,
-                AOM_ENCODER_ABI_VERSION,
-            ),
-            AOM_CODEC_OK
-        );
+    let mut enc_cfg = EncodeConfig::default_for(Usage::AllIntra).unwrap();
+    enc_cfg.set_size(16, 16).set_limit(1).set_lag_in_frames(0);
+    let mut encoder = Encoder::open(&enc_cfg).unwrap();
 
-        let img = aom_img_alloc(core::ptr::null_mut(), AOM_IMG_FMT_I420, 16, 16, 16);
-        assert!(!img.is_null());
-        for y in 0..16usize {
-            core::ptr::write_bytes((*img).planes[0].add(y * (*img).stride[0] as usize), 200, 16);
-        }
-        for plane in [1usize, 2usize] {
-            for y in 0..8usize {
-                core::ptr::write_bytes(
-                    (*img).planes[plane].add(y * (*img).stride[plane] as usize),
-                    128,
-                    8,
-                );
+    let y = vec![200u8; 16 * 16];
+    let u = vec![128u8; 8 * 8];
+    let v = vec![128u8; 8 * 8];
+    let frame = Frame::from_u8(16, 16, PixelFormat::I420, [&y, &u, &v], [16, 8, 8]).unwrap();
+
+    let mut bitstream = Vec::new();
+    {
+        let mut packets = encoder.encode(&frame, 0, 1, EncodeFlags::NONE).unwrap();
+        while let Some(pkt) = packets.next_packet() {
+            if let Packet::Frame(frame_pkt) = pkt {
+                bitstream.extend_from_slice(frame_pkt.data);
             }
+        }
+    }
+    {
+        let mut packets = encoder.flush(-1, 0, EncodeFlags::NONE).unwrap();
+        while let Some(pkt) = packets.next_packet() {
+            if let Packet::Frame(frame_pkt) = pkt {
+                bitstream.extend_from_slice(frame_pkt.data);
+            }
+        }
+    }
+    assert!(!bitstream.is_empty());
+    drop(encoder);
+
+    let mut decoder = Decoder::open(DecodeConfig {
+        threads: 1,
+        allow_lowbitdepth: true,
+    })
+    .unwrap();
+    decoder.decode(&bitstream).unwrap();
+    let decoded = decoder.next_picture().unwrap().expect("decoded picture");
+    assert_eq!(decoded.width(), 16);
+    assert_eq!(decoded.height(), 16);
+    assert_eq!(decoded.format(), Some(PixelFormat::I420));
+    let y_plane = decoded.plane(0).expect("Y plane");
+    assert_eq!(y_plane.width(), 16);
+    assert_eq!(y_plane.height(), 16);
+    assert!(y_plane.stride() >= 16);
+    assert_eq!(y_plane.sample_bytes(), 1);
+    assert!(!y_plane.is_high_bit_depth());
+    assert_eq!(y_plane.row(0).len(), 16);
+}
+
+#[cfg(all(feature = "encode", feature = "decode"))]
+#[test]
+fn monochrome_i400_roundtrip_and_format_mismatch_rejection() {
+    use aom::{
+        DecodeConfig, Decoder, EncodeConfig, EncodeFlags, Encoder, ErrorCode, Frame, Packet,
+        PixelFormat, Usage,
+    };
+
+    let y = vec![180u8; 32 * 32];
+    let u = vec![128u8; 16 * 16];
+    let v = vec![128u8; 16 * 16];
+    let mono_frame = Frame::from_u8(32, 32, PixelFormat::I400, [&y, &[], &[]], [32, 0, 0]).unwrap();
+    let color_frame =
+        Frame::from_u8(32, 32, PixelFormat::I420, [&y, &u, &v], [32, 16, 16]).unwrap();
+
+    // Default color config (monochrome == false) must reject I400 instead of silently
+    // corrupting it into I420 with zeroed chroma planes.
+    let mut color_cfg = EncodeConfig::default_for(Usage::AllIntra).unwrap();
+    color_cfg.set_size(32, 32).set_limit(2).set_lag_in_frames(0);
+    assert!(!color_cfg.monochrome());
+    let mut encoder = Encoder::open(&color_cfg).unwrap();
+    let err = encoder
+        .encode(&mono_frame, 0, 1, EncodeFlags::NONE)
+        .err()
+        .expect("I400 frame must be rejected when monochrome == false");
+    assert_eq!(err.code(), ErrorCode::InvalidParam);
+
+    // A matching color frame succeeds before reconfiguration.
+    {
+        let mut packets = encoder.encode(&color_frame, 0, 1, EncodeFlags::NONE).unwrap();
+        while packets.next_packet().is_some() {}
+    }
+
+    // Reconfiguring the encoder to monochrome == true flips which frame format is accepted.
+    color_cfg.set_monochrome(true);
+    encoder.set_config(&color_cfg).unwrap();
+    let err = encoder
+        .encode(&color_frame, 1, 1, EncodeFlags::NONE)
+        .err()
+        .expect("I420 frame must be rejected after set_config(monochrome = true)");
+    assert_eq!(err.code(), ErrorCode::InvalidParam);
+    {
+        let mut packets = encoder.encode(&mono_frame, 1, 1, EncodeFlags::NONE).unwrap();
+        while packets.next_packet().is_some() {}
+    }
+    drop(encoder);
+
+    // Monochrome encoder opened with monochrome == true rejects color frames and round-trips I400.
+    for bit_depth in [8u32, 10u32] {
+        let mut mono_cfg = EncodeConfig::default_for(Usage::AllIntra).unwrap();
+        mono_cfg
+            .set_size(32, 32)
+            .set_bit_depth(bit_depth)
+            .set_monochrome(true)
+            .set_limit(1)
+            .set_lag_in_frames(0);
+        let mut enc = Encoder::open(&mono_cfg).unwrap();
+
+        if bit_depth == 8 {
+            let err = enc
+                .encode(&color_frame, 0, 1, EncodeFlags::NONE)
+                .err()
+                .expect("I420 frame must be rejected when monochrome == true");
+            assert_eq!(err.code(), ErrorCode::InvalidParam);
+        } else {
+            let y16 = vec![600u16; 32 * 32];
+            let u16p = vec![512u16; 16 * 16];
+            let v16p = vec![512u16; 16 * 16];
+            let color10 =
+                Frame::from_u16(32, 32, PixelFormat::I420, [&y16, &u16p, &v16p], [32, 16, 16])
+                    .unwrap();
+            let err = enc
+                .encode(&color10, 0, 1, EncodeFlags::NONE)
+                .err()
+                .expect("10-bit I420 frame must be rejected when monochrome == true");
+            assert_eq!(err.code(), ErrorCode::InvalidParam);
         }
 
         let mut bitstream = Vec::new();
-        assert_eq!(aom_codec_encode(&raw mut enc_ctx, img, 0, 1, 0), AOM_CODEC_OK);
-        let mut iter: aom_codec_iter_t = core::ptr::null();
-        loop {
-            let pkt = aom_codec_get_cx_data(&raw mut enc_ctx, &raw mut iter);
-            if pkt.is_null() {
-                break;
+        if bit_depth == 8 {
+            let mut packets = enc.encode(&mono_frame, 0, 1, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = packets.next_packet() {
+                if let Packet::Frame(fp) = pkt {
+                    bitstream.extend_from_slice(fp.data);
+                }
             }
-            if (*pkt).kind == AOM_CODEC_CX_FRAME_PKT {
-                let bytes = core::slice::from_raw_parts(
-                    (*pkt).data.frame.buf.cast::<u8>(),
-                    (*pkt).data.frame.sz,
-                );
-                bitstream.extend_from_slice(bytes);
+        } else {
+            let y16 = vec![600u16; 32 * 32];
+            let mono10 =
+                Frame::from_u16(32, 32, PixelFormat::I400, [&y16, &[], &[]], [32, 0, 0]).unwrap();
+            let mut packets = enc.encode(&mono10, 0, 1, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = packets.next_packet() {
+                if let Packet::Frame(fp) = pkt {
+                    bitstream.extend_from_slice(fp.data);
+                }
             }
         }
-        assert_eq!(
-            aom_codec_encode(&raw mut enc_ctx, core::ptr::null(), -1, 0, 0),
-            AOM_CODEC_OK
-        );
-        let mut flush_iter: aom_codec_iter_t = core::ptr::null();
-        loop {
-            let pkt = aom_codec_get_cx_data(&raw mut enc_ctx, &raw mut flush_iter);
-            if pkt.is_null() {
-                break;
-            }
-            if (*pkt).kind == AOM_CODEC_CX_FRAME_PKT {
-                let bytes = core::slice::from_raw_parts(
-                    (*pkt).data.frame.buf.cast::<u8>(),
-                    (*pkt).data.frame.sz,
-                );
-                bitstream.extend_from_slice(bytes);
+        {
+            let mut packets = enc.flush(-1, 0, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = packets.next_packet() {
+                if let Packet::Frame(fp) = pkt {
+                    bitstream.extend_from_slice(fp.data);
+                }
             }
         }
         assert!(!bitstream.is_empty());
-        aom_img_free(img);
-        assert_eq!(aom_codec_destroy(&raw mut enc_ctx), AOM_CODEC_OK);
 
-        let dec_iface = aom_codec_av1_dx();
-        let mut dec_cfg: aom_codec_dec_cfg_t = core::mem::zeroed();
-        dec_cfg.threads = 1;
-        dec_cfg.allow_lowbitdepth = 1;
-        let mut dec_ctx: aom_codec_ctx_t = core::mem::zeroed();
-        assert_eq!(
-            aom_codec_dec_init_ver(
-                &raw mut dec_ctx,
-                dec_iface,
-                &raw const dec_cfg,
-                0,
-                AOM_DECODER_ABI_VERSION,
-            ),
-            AOM_CODEC_OK
-        );
-        assert_eq!(
-            aom_codec_decode(
-                &raw mut dec_ctx,
-                bitstream.as_ptr(),
-                bitstream.len(),
-                core::ptr::null_mut(),
-            ),
-            AOM_CODEC_OK
-        );
-        let mut dec_iter: aom_codec_iter_t = core::ptr::null();
-        let decoded = aom_codec_get_frame(&raw mut dec_ctx, &raw mut dec_iter);
-        assert!(!decoded.is_null());
-        assert_eq!((*decoded).d_w, 16);
-        assert_eq!((*decoded).d_h, 16);
-        assert_eq!(aom_codec_destroy(&raw mut dec_ctx), AOM_CODEC_OK);
+        let mut dec = Decoder::open(DecodeConfig::default()).unwrap();
+        dec.decode(&bitstream).unwrap();
+        let pic = dec
+            .next_picture()
+            .unwrap()
+            .expect("decoded monochrome picture");
+        assert!(pic.monochrome());
+        assert_eq!(pic.format(), Some(PixelFormat::I400));
+        assert_eq!(pic.bit_depth(), bit_depth);
+        assert!(pic.plane(1).is_none());
+        assert!(pic.plane(2).is_none());
+        let y_plane = pic.plane(0).expect("monochrome Y plane");
+        assert_eq!(y_plane.width(), 32);
+        assert_eq!(y_plane.height(), 32);
+        assert_eq!(y_plane.is_high_bit_depth(), bit_depth > 8);
+        assert_eq!(y_plane.sample_bytes(), if bit_depth > 8 { 2 } else { 1 });
+        assert_eq!(y_plane.row(31).len(), 32 * y_plane.sample_bytes());
     }
 }
 
+#[cfg(all(feature = "encode", feature = "decode"))]
 #[test]
-fn interface_tables_are_the_ones_the_functions_return() {
-    #[cfg(feature = "encode")]
-    assert_eq!(aom_codec_av1_cx(), &raw const aom_codec_av1_cx_algo);
-    #[cfg(feature = "decode")]
-    assert_eq!(aom_codec_av1_dx(), &raw const aom_codec_av1_dx_algo);
-}
+fn tightly_sized_padded_stride_frames_encode_and_decode_cleanly() {
+    use aom::{
+        DecodeConfig, Decoder, EncodeConfig, EncodeFlags, Encoder, Frame, Packet, PixelFormat,
+        Usage,
+    };
 
-/// Compiles against the types of the public headers, as a caller outside the crate does.
-#[cfg(feature = "encode")]
-#[test]
-fn control_argument_types_follow_the_public_headers() {
-    let cpu_used: aom_codec_control_type_AOME_SET_CPUUSED = 6_i32;
-    let cq_level: aom_codec_control_type_AOME_SET_CQ_LEVEL = 30_u32;
-    let path: aom_codec_control_type_AV1E_SET_FILM_GRAIN_TABLE = c"grain.tbl".as_ptr();
-    let partition: aom_codec_control_type_AV1E_SET_EXTERNAL_PARTITION =
-        core::ptr::null_mut::<aom_ext_part_funcs_t>();
-    let rate_control: aom_codec_control_type_AV1E_SET_EXTERNAL_RATE_CONTROL =
-        core::ptr::null_mut::<aom_rc_funcs_t>();
-    assert_eq!((cpu_used, cq_level), (6, 30));
-    assert!(!path.is_null() && partition.is_null() && rate_control.is_null());
+    // 8-bit 17x13 I420 with stride > width and exact minimal slice lengths:
+    // (height - 1) * stride + width (no trailing padding after the final row).
+    let (w, h) = (17usize, 13usize);
+    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+    let (y_stride, uv_stride) = (23usize, 13usize);
+    let y8 = vec![140u8; (h - 1) * y_stride + w];
+    let u8p = vec![128u8; (ch - 1) * uv_stride + cw];
+    let v8p = vec![128u8; (ch - 1) * uv_stride + cw];
+    let frame8 = Frame::from_u8(
+        w as u32,
+        h as u32,
+        PixelFormat::I420,
+        [&y8, &u8p, &v8p],
+        [y_stride, uv_stride, uv_stride],
+    )
+    .unwrap();
+
+    let mut cfg8 = EncodeConfig::default_for(Usage::AllIntra).unwrap();
+    cfg8.set_size(w as u32, h as u32)
+        .set_limit(1)
+        .set_lag_in_frames(0);
+    let mut enc8 = Encoder::open(&cfg8).unwrap();
+    let mut bs8 = Vec::new();
+    {
+        let mut packets = enc8.encode(&frame8, 0, 1, EncodeFlags::NONE).unwrap();
+        while let Some(pkt) = packets.next_packet() {
+            if let Packet::Frame(fp) = pkt {
+                bs8.extend_from_slice(fp.data);
+            }
+        }
+    }
+    {
+        let mut packets = enc8.flush(-1, 0, EncodeFlags::NONE).unwrap();
+        while let Some(pkt) = packets.next_packet() {
+            if let Packet::Frame(fp) = pkt {
+                bs8.extend_from_slice(fp.data);
+            }
+        }
+    }
+    let mut dec8 = Decoder::open(DecodeConfig::default()).unwrap();
+    dec8.decode(&bs8).unwrap();
+    let pic8 = dec8
+        .next_picture()
+        .unwrap()
+        .expect("decoded 8-bit tight frame");
+    assert_eq!((pic8.width(), pic8.height()), (w as u32, h as u32));
+
+    // 10-bit 17x13 I420 with stride > width and exact minimal u16 slice lengths.
+    let (y_stride16, uv_stride16) = (20usize, 12usize);
+    let y16 = vec![512u16; (h - 1) * y_stride16 + w];
+    let u16p = vec![512u16; (ch - 1) * uv_stride16 + cw];
+    let v16p = vec![512u16; (ch - 1) * uv_stride16 + cw];
+    let frame10 = Frame::from_u16(
+        w as u32,
+        h as u32,
+        PixelFormat::I420,
+        [&y16, &u16p, &v16p],
+        [y_stride16, uv_stride16, uv_stride16],
+    )
+    .unwrap();
+
+    let mut cfg10 = EncodeConfig::default_for(Usage::AllIntra).unwrap();
+    cfg10
+        .set_size(w as u32, h as u32)
+        .set_bit_depth(10)
+        .set_limit(1)
+        .set_lag_in_frames(0);
+    let mut enc10 = Encoder::open(&cfg10).unwrap();
+    let mut bs10 = Vec::new();
+    {
+        let mut packets = enc10.encode(&frame10, 0, 1, EncodeFlags::NONE).unwrap();
+        while let Some(pkt) = packets.next_packet() {
+            if let Packet::Frame(fp) = pkt {
+                bs10.extend_from_slice(fp.data);
+            }
+        }
+    }
+    {
+        let mut packets = enc10.flush(-1, 0, EncodeFlags::NONE).unwrap();
+        while let Some(pkt) = packets.next_packet() {
+            if let Packet::Frame(fp) = pkt {
+                bs10.extend_from_slice(fp.data);
+            }
+        }
+    }
+    let mut dec10 = Decoder::open(DecodeConfig::default()).unwrap();
+    dec10.decode(&bs10).unwrap();
+    let pic10 = dec10
+        .next_picture()
+        .unwrap()
+        .expect("decoded 10-bit tight frame");
+    assert_eq!((pic10.width(), pic10.height()), (w as u32, h as u32));
+    assert!(pic10.plane(0).unwrap().is_high_bit_depth());
 }

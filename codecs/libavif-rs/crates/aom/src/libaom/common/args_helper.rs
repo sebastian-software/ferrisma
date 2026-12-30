@@ -31,8 +31,6 @@ extern "C-unwind" fn arg_init(argv: *mut *mut core::ffi::c_char) -> arg {
     a.def = 0 as *const arg_def;
     return a;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_arg_match_helper")]
 pub unsafe extern "C-unwind" fn arg_match_helper(
     arg_: *mut arg,
     def: *const arg_def,
@@ -129,8 +127,6 @@ pub unsafe extern "C-unwind" fn arg_match_helper(
     }
     return 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_arg_parse_uint_helper")]
 pub unsafe extern "C-unwind" fn arg_parse_uint_helper(
     arg: *const arg,
     err_msg: *mut core::ffi::c_char,
@@ -169,8 +165,6 @@ pub unsafe extern "C-unwind" fn arg_parse_uint_helper(
     }
     return 0 as u32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_arg_parse_int_helper")]
 pub unsafe extern "C-unwind" fn arg_parse_int_helper(
     arg: *const arg,
     err_msg: *mut core::ffi::c_char,
@@ -209,11 +203,6 @@ pub unsafe extern "C-unwind" fn arg_parse_int_helper(
     }
     return 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_arg_parse_rational_helper"
-)]
 pub unsafe extern "C-unwind" fn arg_parse_rational_helper(
     arg: *const arg,
     err_msg: *mut core::ffi::c_char,
@@ -291,8 +280,6 @@ pub unsafe extern "C-unwind" fn arg_parse_rational_helper(
     }
     return rat;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_arg_parse_enum_helper")]
 pub unsafe extern "C-unwind" fn arg_parse_enum_helper(
     arg: *const arg,
     err_msg: *mut core::ffi::c_char,
@@ -335,11 +322,6 @@ pub unsafe extern "C-unwind" fn arg_parse_enum_helper(
     }
     return 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_arg_parse_enum_or_int_helper"
-)]
 pub unsafe extern "C-unwind" fn arg_parse_enum_or_int_helper(
     arg: *const arg,
     err_msg: *mut core::ffi::c_char,
@@ -349,8 +331,6 @@ pub unsafe extern "C-unwind" fn arg_parse_enum_or_int_helper(
     }
     return arg_parse_int_helper(arg, err_msg);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_arg_parse_list_helper")]
 pub unsafe extern "C-unwind" fn arg_parse_list_helper(
     arg: *const arg,
     list: *mut i32,

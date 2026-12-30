@@ -20,11 +20,7 @@ use aom::simd::av1__encoder__x86__rdopt_sse4::av1_get_horver_correlation_full_ss
 
 use super::acm_random::ACMRandom;
 
-extern "C-unwind" {
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_horver_correlation_full_c")]
-    fn av1_get_horver_correlation_full_c(diff: *const i16, stride: i32, width: i32, height: i32,
-                                         hcorr: *mut f32, vcorr: *mut f32);
-}
+use aom::av1::encoder::rdopt::av1_get_horver_correlation_full_c;
 
 type HorverFunc = unsafe extern "C-unwind" fn(*const i16, i32, i32, i32, *mut f32, *mut f32);
 

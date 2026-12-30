@@ -68,8 +68,6 @@ unsafe fn quantize_fp_8(
     v_nz_mask
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_quantize_fp_neon")]
 pub unsafe extern "C-unwind" fn av1_quantize_fp_neon(
     mut coeff_ptr: *const tran_low_t,
     mut count: isize,
@@ -145,8 +143,6 @@ unsafe fn quantize_lp_8(
     v_nz_mask
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_quantize_lp_neon")]
 pub unsafe extern "C-unwind" fn av1_quantize_lp_neon(
     mut coeff_ptr: *const i16,
     n_coeffs: isize,
@@ -360,8 +356,6 @@ unsafe fn quantize_fp_no_qmatrix_neon(
     *eob_ptr = get_max_eob(v_eobmax_76543210);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_quantize_fp_32x32_neon")]
 pub unsafe extern "C-unwind" fn av1_quantize_fp_32x32_neon(
     coeff_ptr: *const tran_low_t,
     n_coeffs: isize,
@@ -382,8 +376,6 @@ pub unsafe extern "C-unwind" fn av1_quantize_fp_32x32_neon(
     );
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_quantize_fp_64x64_neon")]
 pub unsafe extern "C-unwind" fn av1_quantize_fp_64x64_neon(
     coeff_ptr: *const tran_low_t,
     n_coeffs: isize,
@@ -439,8 +431,6 @@ unsafe fn quantize_b_logscale0_8(
     nz_mask
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_quantize_b_neon")]
 pub unsafe extern "C-unwind" fn aom_quantize_b_neon(
     coeff_ptr: *const tran_low_t,
     n_coeffs: isize,
@@ -984,8 +974,6 @@ unsafe fn aom_quantize_b_helper_64x64_neon(
     *eob_ptr = get_max_eob(v_eobmax_76543210);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_quantize_b_helper_neon")]
 pub unsafe extern "C-unwind" fn aom_quantize_b_helper_neon(
     coeff_ptr: *const tran_low_t,
     n_coeffs: isize,
@@ -1066,8 +1054,6 @@ unsafe fn quantize_b_logscale1_8(
     nz_mask
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_quantize_b_32x32_neon")]
 pub unsafe extern "C-unwind" fn aom_quantize_b_32x32_neon(
     coeff_ptr: *const tran_low_t,
     n_coeffs: isize,
@@ -1198,8 +1184,6 @@ unsafe fn quantize_b_logscale2_8(
     nz_mask
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_quantize_b_64x64_neon")]
 pub unsafe extern "C-unwind" fn aom_quantize_b_64x64_neon(
     coeff_ptr: *const tran_low_t,
     n_coeffs: isize,

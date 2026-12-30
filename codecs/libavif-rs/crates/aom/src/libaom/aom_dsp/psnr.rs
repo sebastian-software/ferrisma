@@ -208,8 +208,6 @@ unsafe extern "C-unwind" fn highbd_get_sse(
     }
     return total_sse;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_get_y_var")]
 pub unsafe extern "C-unwind" fn aom_get_y_var(
     a: *const YV12_BUFFER_CONFIG,
     hstart: i32,
@@ -227,8 +225,6 @@ pub unsafe extern "C-unwind" fn aom_get_y_var(
     ))
     .wrapping_div((width * height) as u64);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_get_u_var")]
 pub unsafe extern "C-unwind" fn aom_get_u_var(
     a: *const YV12_BUFFER_CONFIG,
     hstart: i32,
@@ -246,8 +242,6 @@ pub unsafe extern "C-unwind" fn aom_get_u_var(
     ))
     .wrapping_div((width * height) as u64);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_get_v_var")]
 pub unsafe extern "C-unwind" fn aom_get_v_var(
     a: *const YV12_BUFFER_CONFIG,
     hstart: i32,
@@ -265,8 +259,6 @@ pub unsafe extern "C-unwind" fn aom_get_v_var(
     ))
     .wrapping_div((width * height) as u64);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_get_y_sse_part")]
 pub unsafe extern "C-unwind" fn aom_get_y_sse_part(
     a: *const YV12_BUFFER_CONFIG,
     b: *const YV12_BUFFER_CONFIG,
@@ -288,8 +280,6 @@ pub unsafe extern "C-unwind" fn aom_get_y_sse_part(
         height,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_get_y_sse")]
 pub unsafe extern "C-unwind" fn aom_get_y_sse(
     a: *const YV12_BUFFER_CONFIG,
     b: *const YV12_BUFFER_CONFIG,
@@ -319,8 +309,6 @@ pub unsafe extern "C-unwind" fn aom_get_y_sse(
         (*a).c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_get_u_sse_part")]
 pub unsafe extern "C-unwind" fn aom_get_u_sse_part(
     a: *const YV12_BUFFER_CONFIG,
     b: *const YV12_BUFFER_CONFIG,
@@ -342,8 +330,6 @@ pub unsafe extern "C-unwind" fn aom_get_u_sse_part(
         height,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_get_u_sse")]
 pub unsafe extern "C-unwind" fn aom_get_u_sse(
     a: *const YV12_BUFFER_CONFIG,
     b: *const YV12_BUFFER_CONFIG,
@@ -373,8 +359,6 @@ pub unsafe extern "C-unwind" fn aom_get_u_sse(
         (*a).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_get_v_sse_part")]
 pub unsafe extern "C-unwind" fn aom_get_v_sse_part(
     a: *const YV12_BUFFER_CONFIG,
     b: *const YV12_BUFFER_CONFIG,
@@ -396,8 +380,6 @@ pub unsafe extern "C-unwind" fn aom_get_v_sse_part(
         height,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_get_v_sse")]
 pub unsafe extern "C-unwind" fn aom_get_v_sse(
     a: *const YV12_BUFFER_CONFIG,
     b: *const YV12_BUFFER_CONFIG,
@@ -427,8 +409,6 @@ pub unsafe extern "C-unwind" fn aom_get_v_sse(
         (*a).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_get_y_var")]
 pub unsafe extern "C-unwind" fn aom_highbd_get_y_var(
     a: *const YV12_BUFFER_CONFIG,
     hstart: i32,
@@ -446,8 +426,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_get_y_var(
     ))
     .wrapping_div((width * height) as u64);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_get_u_var")]
 pub unsafe extern "C-unwind" fn aom_highbd_get_u_var(
     a: *const YV12_BUFFER_CONFIG,
     hstart: i32,
@@ -465,8 +443,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_get_u_var(
     ))
     .wrapping_div((width * height) as u64);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_get_v_var")]
 pub unsafe extern "C-unwind" fn aom_highbd_get_v_var(
     a: *const YV12_BUFFER_CONFIG,
     hstart: i32,
@@ -484,11 +460,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_get_v_var(
     ))
     .wrapping_div((width * height) as u64);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_get_y_sse_part"
-)]
 pub unsafe extern "C-unwind" fn aom_highbd_get_y_sse_part(
     a: *const YV12_BUFFER_CONFIG,
     b: *const YV12_BUFFER_CONFIG,
@@ -510,8 +481,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_get_y_sse_part(
         height,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_get_y_sse")]
 pub unsafe extern "C-unwind" fn aom_highbd_get_y_sse(
     a: *const YV12_BUFFER_CONFIG,
     b: *const YV12_BUFFER_CONFIG,
@@ -555,11 +524,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_get_y_sse(
         (*a).c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_get_u_sse_part"
-)]
 pub unsafe extern "C-unwind" fn aom_highbd_get_u_sse_part(
     a: *const YV12_BUFFER_CONFIG,
     b: *const YV12_BUFFER_CONFIG,
@@ -581,8 +545,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_get_u_sse_part(
         height,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_get_u_sse")]
 pub unsafe extern "C-unwind" fn aom_highbd_get_u_sse(
     a: *const YV12_BUFFER_CONFIG,
     b: *const YV12_BUFFER_CONFIG,
@@ -626,11 +588,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_get_u_sse(
         (*a).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_highbd_get_v_sse_part"
-)]
 pub unsafe extern "C-unwind" fn aom_highbd_get_v_sse_part(
     a: *const YV12_BUFFER_CONFIG,
     b: *const YV12_BUFFER_CONFIG,
@@ -652,8 +609,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_get_v_sse_part(
         height,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_get_v_sse")]
 pub unsafe extern "C-unwind" fn aom_highbd_get_v_sse(
     a: *const YV12_BUFFER_CONFIG,
     b: *const YV12_BUFFER_CONFIG,
@@ -697,8 +652,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_get_v_sse(
         (*a).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_get_sse_plane")]
 pub unsafe extern "C-unwind" fn aom_get_sse_plane(
     a: *const YV12_BUFFER_CONFIG,
     b: *const YV12_BUFFER_CONFIG,
@@ -739,8 +692,6 @@ pub unsafe extern "C-unwind" fn aom_get_sse_plane(
         }
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_calc_highbd_psnr")]
 pub unsafe extern "C-unwind" fn aom_calc_highbd_psnr(
     a: *const YV12_BUFFER_CONFIG,
     b: *const YV12_BUFFER_CONFIG,
@@ -883,8 +834,6 @@ pub unsafe extern "C-unwind" fn aom_calc_highbd_psnr(
         (*psnr).psnr_hbd[0] = aom_sse_to_psnr(total_samples as f64, peak, total_sse as f64);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_calc_psnr")]
 pub unsafe extern "C-unwind" fn aom_calc_psnr(
     a: *const YV12_BUFFER_CONFIG,
     b: *const YV12_BUFFER_CONFIG,

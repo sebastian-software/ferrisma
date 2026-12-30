@@ -7871,17 +7871,7 @@ static default_tx_size_cdf: [[[aom_cdf_prob; 4]; 3]; 4] = [
         ],
     ],
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_palette_color_index_context_lookup"
-)]
 pub static av1_palette_color_index_context_lookup: [i32; 9] = [-1, -1, 0, -1, -1, 4, 3, 2, 1];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_palette_color_index_context"
-)]
 pub unsafe extern "C-unwind" fn av1_get_palette_color_index_context(
     color_map: *const u8,
     stride: i32,
@@ -8008,8 +7998,6 @@ pub unsafe extern "C-unwind" fn av1_get_palette_color_index_context(
     );
     return color_index_ctx;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_init_mode_probs")]
 pub unsafe extern "C-unwind" fn av1_init_mode_probs(fc: *mut FRAME_CONTEXT) {
     memcpy(
         ((*fc).palette_y_size_cdf).as_mut_ptr() as *mut core::ffi::c_void,
@@ -8325,11 +8313,6 @@ pub unsafe extern "C-unwind" fn av1_init_mode_probs(fc: *mut FRAME_CONTEXT) {
         ::core::mem::size_of::<[aom_cdf_prob; 3]>() as usize,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_set_default_ref_deltas"
-)]
 pub unsafe extern "C-unwind" fn av1_set_default_ref_deltas(ref_deltas: *mut i8) {
     c_assert!(
         !ref_deltas.is_null(),
@@ -8350,11 +8333,6 @@ pub unsafe extern "C-unwind" fn av1_set_default_ref_deltas(ref_deltas: *mut i8) 
     *ref_deltas.offset(ALTREF2_FRAME as i32 as isize) = -1 as i8;
     *ref_deltas.offset(ALTREF_FRAME as i32 as isize) = -1 as i8;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_set_default_mode_deltas"
-)]
 pub unsafe extern "C-unwind" fn av1_set_default_mode_deltas(mode_deltas: *mut i8) {
     c_assert!(
         !mode_deltas.is_null(),
@@ -8372,11 +8350,6 @@ unsafe extern "C-unwind" fn set_default_lf_deltas(lf: *mut loopfilter) {
     av1_set_default_ref_deltas(((*lf).ref_deltas).as_mut_ptr());
     av1_set_default_mode_deltas(((*lf).mode_deltas).as_mut_ptr());
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_setup_frame_contexts"
-)]
 pub unsafe extern "C-unwind" fn av1_setup_frame_contexts(cm: *mut AV1_COMMON) {
     *(*cm).default_frame_context = *(*cm).fc;
     if (*cm).tiles.large_scale != 0 {
@@ -8396,11 +8369,6 @@ pub unsafe extern "C-unwind" fn av1_setup_frame_contexts(cm: *mut AV1_COMMON) {
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_setup_past_independence"
-)]
 pub unsafe extern "C-unwind" fn av1_setup_past_independence(cm: *mut AV1_COMMON) {
     av1_clearall_segfeatures(&raw mut (*cm).seg);
     if !((*(*cm).cur_frame).seg_map).is_null() {

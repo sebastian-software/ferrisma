@@ -36,8 +36,6 @@ fn aom_clzll(n: u64) -> i32 {
     n.leading_zeros() as i32
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_copy_rect8_8bit_to_16bit_neon")]
 pub unsafe extern "C-unwind" fn cdef_copy_rect8_8bit_to_16bit_neon(
     mut dst: *mut u16,
     dstride: i32,
@@ -79,8 +77,6 @@ pub unsafe extern "C-unwind" fn cdef_copy_rect8_8bit_to_16bit_neon(
 }
 
 // CONFIG_AV1_HIGHBITDEPTH
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_copy_rect8_16bit_to_16bit_neon")]
 pub unsafe extern "C-unwind" fn cdef_copy_rect8_16bit_to_16bit_neon(
     mut dst: *mut u16,
     dstride: i32,
@@ -412,8 +408,6 @@ unsafe fn compute_horiz_directions_neon(lines: *const int16x8_t, cost: *mut u32)
     costs[0]
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_find_dir_neon")]
 pub unsafe extern "C-unwind" fn cdef_find_dir_neon(
     img: *const u16,
     stride: i32,
@@ -464,8 +458,6 @@ pub unsafe extern "C-unwind" fn cdef_find_dir_neon(
     best_dir
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_find_dir_dual_neon")]
 pub unsafe extern "C-unwind" fn cdef_find_dir_dual_neon(
     img1: *const u16,
     img2: *const u16,
@@ -553,8 +545,6 @@ unsafe fn secondary_filter(
     *sum = vmlaq_n_s16(*sum, s0, *sec_taps.add(1) as i16);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_8_0_neon")]
 pub unsafe extern "C-unwind" fn cdef_filter_8_0_neon(
     dest: *mut c_void,
     dstride: i32,
@@ -770,8 +760,6 @@ pub unsafe extern "C-unwind" fn cdef_filter_8_0_neon(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_8_1_neon")]
 pub unsafe extern "C-unwind" fn cdef_filter_8_1_neon(
     dest: *mut c_void,
     dstride: i32,
@@ -864,8 +852,6 @@ pub unsafe extern "C-unwind" fn cdef_filter_8_1_neon(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_8_2_neon")]
 pub unsafe extern "C-unwind" fn cdef_filter_8_2_neon(
     dest: *mut c_void,
     dstride: i32,
@@ -968,8 +954,6 @@ pub unsafe extern "C-unwind" fn cdef_filter_8_2_neon(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_8_3_neon")]
 pub unsafe extern "C-unwind" fn cdef_filter_8_3_neon(
     dest: *mut c_void,
     dstride: i32,
@@ -1018,8 +1002,6 @@ pub unsafe extern "C-unwind" fn cdef_filter_8_3_neon(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_16_0_neon")]
 pub unsafe extern "C-unwind" fn cdef_filter_16_0_neon(
     dest: *mut c_void,
     dstride: i32,
@@ -1248,8 +1230,6 @@ pub unsafe extern "C-unwind" fn cdef_filter_16_0_neon(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_16_1_neon")]
 pub unsafe extern "C-unwind" fn cdef_filter_16_1_neon(
     dest: *mut c_void,
     dstride: i32,
@@ -1340,8 +1320,6 @@ pub unsafe extern "C-unwind" fn cdef_filter_16_1_neon(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_16_2_neon")]
 pub unsafe extern "C-unwind" fn cdef_filter_16_2_neon(
     dest: *mut c_void,
     dstride: i32,
@@ -1442,8 +1420,6 @@ pub unsafe extern "C-unwind" fn cdef_filter_16_2_neon(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_16_3_neon")]
 pub unsafe extern "C-unwind" fn cdef_filter_16_3_neon(
     dest: *mut c_void,
     dstride: i32,

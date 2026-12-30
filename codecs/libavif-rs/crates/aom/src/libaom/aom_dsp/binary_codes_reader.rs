@@ -12,8 +12,6 @@
 // Ported from upstream/aom/aom_dsp/binary_codes_reader.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-#[cfg(feature = "port-test-bridges")]
-use crate::aom_dsp::bitreader::aom_read_;
 use crate::aom_dsp::bitreader::{aom_read_bit_, aom_read_literal_};
 use crate::aom_dsp::recenter::inv_recenter_finite_nonneg;
 use crate::aom_ports::bitops::get_msb;
@@ -48,11 +46,6 @@ unsafe extern "C-unwind" fn read_primitive_subexpfin_(r: *mut aom_reader, n: u16
         mk += a;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_read_primitive_refsubexpfin_"
-)]
 pub unsafe extern "C-unwind" fn aom_read_primitive_refsubexpfin_(
     r: *mut aom_reader,
     n: u16,
@@ -60,14 +53,4 @@ pub unsafe extern "C-unwind" fn aom_read_primitive_refsubexpfin_(
     ref_0: u16,
 ) -> u16 {
     return inv_recenter_finite_nonneg(n, ref_0, read_primitive_subexpfin_(r, n, k));
-}
-
-#[cfg(feature = "port-test-bridges")]
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_port_aom_inline_aom_read_"
-)]
-pub unsafe extern "C-unwind" fn port_aom_inline_aom_read_(r: *mut aom_reader, prob: i32) -> i32 {
-    aom_read_(r, prob)
 }

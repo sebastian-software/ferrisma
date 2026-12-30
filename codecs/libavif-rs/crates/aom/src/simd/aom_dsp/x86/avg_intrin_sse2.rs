@@ -87,8 +87,6 @@ unsafe fn hadamard_col4_sse2(in_: *mut __m128i, iter: i32) {
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_hadamard_4x4_sse2")]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_hadamard_4x4_sse2(
     mut src_diff: *const i16,
@@ -258,8 +256,6 @@ unsafe fn hadamard_8x8_sse2(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_hadamard_8x8_sse2")]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_hadamard_8x8_sse2(
     src_diff: *const i16,
@@ -318,11 +314,6 @@ unsafe fn hadamard_lp_8x8_sse2(mut src_diff: *const i16, src_stride: isize, mut 
     _mm_store_si128(coeff as *mut __m128i, src[7]);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_hadamard_lp_8x8_sse2"
-)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_hadamard_lp_8x8_sse2(
     src_diff: *const i16,
@@ -332,11 +323,6 @@ pub unsafe extern "C-unwind" fn aom_hadamard_lp_8x8_sse2(
     hadamard_lp_8x8_sse2(src_diff, src_stride, coeff);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_hadamard_lp_8x8_dual_sse2"
-)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_hadamard_lp_8x8_dual_sse2(
     src_diff: *const i16,
@@ -352,11 +338,6 @@ pub unsafe extern "C-unwind" fn aom_hadamard_lp_8x8_dual_sse2(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_hadamard_lp_16x16_sse2"
-)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_hadamard_lp_16x16_sse2(
     src_diff: *const i16,
@@ -468,11 +449,6 @@ unsafe fn hadamard_16x16_sse2(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_hadamard_16x16_sse2"
-)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_hadamard_16x16_sse2(
     src_diff: *const i16,
@@ -482,11 +458,6 @@ pub unsafe extern "C-unwind" fn aom_hadamard_16x16_sse2(
     hadamard_16x16_sse2(src_diff, src_stride, coeff, 1);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_hadamard_32x32_sse2"
-)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_hadamard_32x32_sse2(
     src_diff: *const i16,

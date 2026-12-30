@@ -188,11 +188,6 @@ unsafe extern "C-unwind" fn calculate_next_resize_scale(cpi: *const AV1_COMP) ->
     }
     return new_denom;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_superres_in_recode_allowed"
-)]
 pub unsafe extern "C-unwind" fn av1_superres_in_recode_allowed(cpi: *const AV1_COMP) -> i32 {
     let oxcf: *const AV1EncoderConfig = &(*cpi).oxcf;
     return ((*oxcf).superres_cfg.superres_mode as u32 == AOM_SUPERRES_AUTO as i32 as u32
@@ -575,8 +570,6 @@ unsafe extern "C-unwind" fn setup_frame_size_from_params(
     );
     av1_set_frame_size(cpi, encode_width, encode_height);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_setup_frame_size")]
 pub unsafe extern "C-unwind" fn av1_setup_frame_size(cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     (*cm).superres_scale_denominator = SCALE_NUMERATOR as u8;
@@ -590,11 +583,6 @@ pub unsafe extern "C-unwind" fn av1_setup_frame_size(cpi: *mut AV1_COMP) {
         c"av1_setup_frame_size"
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_superres_post_encode"
-)]
 pub unsafe extern "C-unwind" fn av1_superres_post_encode(cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     c_assert!(

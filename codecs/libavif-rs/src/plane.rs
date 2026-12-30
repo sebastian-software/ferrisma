@@ -142,6 +142,11 @@ impl<'a> Plane<'a> {
         self.row_bytes
     }
 
+    #[cfg(feature = "codec-aom-encode")]
+    pub(crate) fn byte_len(&self) -> usize {
+        self.bytes.len()
+    }
+
     /// Samples per row.
     #[must_use]
     pub const fn width(&self) -> u32 {

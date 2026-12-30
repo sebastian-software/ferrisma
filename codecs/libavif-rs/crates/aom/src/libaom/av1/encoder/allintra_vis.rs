@@ -49,11 +49,6 @@ use libc::{abs, fclose, fopen, fscanf, memset};
 
 pub const MB_WIENER_PRED_BUF_STRIDE: i32 = 128;
 pub const VAR_BOOST_MAX_BOOST: f64 = 8.0f64;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_alloc_mb_wiener_var_pred_buf"
-)]
 pub unsafe extern "C-unwind" fn av1_alloc_mb_wiener_var_pred_buf(
     cm: *mut AV1_COMMON,
     td: *mut ThreadData,
@@ -107,20 +102,10 @@ pub unsafe extern "C-unwind" fn av1_alloc_mb_wiener_var_pred_buf(
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_dealloc_mb_wiener_var_pred_buf"
-)]
 pub unsafe extern "C-unwind" fn av1_dealloc_mb_wiener_var_pred_buf(td: *mut ThreadData) {
     aom_free((*td).wiener_tmp_pred_buf as *mut core::ffi::c_void);
     (*td).wiener_tmp_pred_buf = 0 as *mut u8;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_init_mb_wiener_var_buffer"
-)]
 pub unsafe extern "C-unwind" fn av1_init_mb_wiener_var_buffer(cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     (*cpi).weber_bsize = BLOCK_8X8;
@@ -449,11 +434,6 @@ unsafe extern "C-unwind" fn rate_estimator(
     }
     return rate_cost << AV1_PROB_COST_SHIFT;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_calc_mb_wiener_var_row"
-)]
 pub unsafe extern "C-unwind" fn av1_calc_mb_wiener_var_row(
     cpi: *mut AV1_COMP,
     x: *mut MACROBLOCK,
@@ -1039,11 +1019,6 @@ unsafe extern "C-unwind" fn ext_rate_guided_quantization(cpi: *mut AV1_COMP) {
     let scale: f64 = uniform_rate_sum as f64 / ext_rate_sum;
     (*cpi).ext_rate_scale = scale;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_set_mb_wiener_variance"
-)]
 pub unsafe extern "C-unwind" fn av1_set_mb_wiener_variance(cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let seq_params: *const SequenceHeader = (*cm).seq_params;
@@ -1282,11 +1257,6 @@ unsafe extern "C-unwind" fn get_rate_guided_quantizer(
     }
     return qindex;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_sbq_perceptual_ai"
-)]
 pub unsafe extern "C-unwind" fn av1_get_sbq_perceptual_ai(
     cpi: *const AV1_COMP,
     bsize: BLOCK_SIZE,
@@ -1334,11 +1304,6 @@ pub unsafe extern "C-unwind" fn av1_get_sbq_perceptual_ai(
     }
     return qindex;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_init_mb_ur_var_buffer"
-)]
 pub unsafe extern "C-unwind" fn av1_init_mb_ur_var_buffer(cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     if !((*cpi).mb_delta_q).is_null() {
@@ -1375,11 +1340,6 @@ pub unsafe extern "C-unwind" fn av1_init_mb_ur_var_buffer(cpi: *mut AV1_COMP) {
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_set_mb_ur_variance"
-)]
 pub unsafe extern "C-unwind" fn av1_set_mb_ur_variance(cpi: *mut AV1_COMP) {
     let cm: *const AV1_COMMON = &raw mut (*cpi).common;
     let mi_params: *const CommonModeInfoParams = &(*cm).mi_params;
@@ -1600,11 +1560,6 @@ pub unsafe extern "C-unwind" fn av1_set_mb_ur_variance(cpi: *mut AV1_COMP) {
     aom_free(mb_delta_q[0] as *mut core::ffi::c_void);
     aom_free(mb_delta_q[1] as *mut core::ffi::c_void);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_sbq_user_rating_based"
-)]
 pub unsafe extern "C-unwind" fn av1_get_sbq_user_rating_based(
     cpi: *const AV1_COMP,
     mi_row: i32,
@@ -1627,11 +1582,6 @@ pub unsafe extern "C-unwind" fn av1_get_sbq_user_rating_based(
     qindex = if qindex > 0 + 1 { qindex } else { 0 + 1 };
     return qindex;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_sbq_variance_boost"
-)]
 pub unsafe extern "C-unwind" fn av1_get_sbq_variance_boost(
     cpi: *const AV1_COMP,
     x: *const MACROBLOCK,

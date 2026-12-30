@@ -16,11 +16,6 @@ use crate::av1::encoder::encoder::is_frame_resize_pending;
 use crate::av1::encoder::types::*;
 use crate::types::*;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_noise_estimate_init"
-)]
 pub unsafe extern "C-unwind" fn av1_noise_estimate_init(
     ne: *mut NOISE_ESTIMATE,
     width: i32,
@@ -67,11 +62,6 @@ unsafe extern "C-unwind" fn enable_noise_estimation(cpi: *mut AV1_COMP) -> i32 {
         return 0;
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_noise_estimate_extract_level"
-)]
 pub unsafe extern "C-unwind" fn av1_noise_estimate_extract_level(
     ne: *mut NOISE_ESTIMATE,
 ) -> NOISE_LEVEL {
@@ -87,11 +77,6 @@ pub unsafe extern "C-unwind" fn av1_noise_estimate_extract_level(
     }
     return noise_level as NOISE_LEVEL;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_update_noise_estimate"
-)]
 pub unsafe extern "C-unwind" fn av1_update_noise_estimate(cpi: *mut AV1_COMP) {
     let cm: *const AV1_COMMON = &raw mut (*cpi).common;
     let mi_params: *const CommonModeInfoParams = &(*cm).mi_params;

@@ -1274,6 +1274,16 @@ unsafe extern "C-unwind" fn validate_img(
     ctx: *mut aom_codec_alg_priv,
     img: *const aom_image_t,
 ) -> aom_codec_err_t {
+    if ((*img).monochrome != 0) != ((*ctx).cfg.monochrome != 0) {
+        (*ctx).base.err_detail = if (*ctx).cfg.monochrome != 0 {
+            b"Monochrome encoder requires I400 input frame\0" as *const u8
+                as *const core::ffi::c_char
+        } else {
+            b"I400 input frame requires monochrome encoder configuration\0" as *const u8
+                as *const core::ffi::c_char
+        };
+        return AOM_CODEC_INVALID_PARAM;
+    }
     match (*img).fmt as u32 {
         769 | 263 | 258 | 2817 | 2306 => {}
         262 | 2310 => {
@@ -1354,8 +1364,10 @@ unsafe extern "C-unwind" fn validate_img(
                     }
                     j = j.wrapping_add(1);
                 }
-                src = src.offset(stride as isize);
                 i = i.wrapping_add(1);
+                if i < ph {
+                    src = src.offset(stride as isize);
+                }
             }
             plane += 1;
         }
@@ -1900,11 +1912,6 @@ unsafe extern "C-unwind" fn set_encoder_config(
     (*oxcf).kf_max_pyr_height = (*extra_cfg).kf_max_pyr_height;
     (*oxcf).sb_qp_sweep = (*extra_cfg).sb_qp_sweep;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_encoder_config"
-)]
 pub unsafe extern "C-unwind" fn av1_get_encoder_config(
     cfg: *const aom_codec_enc_cfg_t,
 ) -> AV1EncoderConfig {
@@ -3788,11 +3795,6 @@ unsafe extern "C-unwind" fn create_stats_buffer(
     av1_twopass_zero_stats((*stats_buf_context).total_stats);
     return res;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_create_context_and_bufferpool"
-)]
 pub unsafe extern "C-unwind" fn av1_create_context_and_bufferpool(
     ppi: *mut AV1_PRIMARY,
     p_cpi: *mut *mut AV1_COMP,
@@ -4034,11 +4036,6 @@ unsafe extern "C-unwind" fn encoder_init(ctx: *mut aom_codec_ctx_t) -> aom_codec
     }
     return res;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_destroy_context_and_bufferpool"
-)]
 pub unsafe extern "C-unwind" fn av1_destroy_context_and_bufferpool(
     cpi: *mut AV1_COMP,
     p_buffer_pool: *mut *mut BufferPool,
@@ -8822,8 +8819,6 @@ static mut encoder_usage_cfg: [aom_codec_enc_cfg_t; 3] = [
         init
     },
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_av1_cx_algo")]
 pub static mut aom_codec_av1_cx_algo: aom_codec_iface_t = aom_codec_iface {
     name: 0 as *const core::ffi::c_char,
     abi_version: 0,
@@ -8849,8 +8844,6 @@ pub static mut aom_codec_av1_cx_algo: aom_codec_iface_t = aom_codec_iface {
     },
     set_option: None,
 };
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_av1_cx")]
 pub extern "C-unwind" fn aom_codec_av1_cx() -> *const aom_codec_iface_t {
     return &raw const aom_codec_av1_cx_algo;
 }

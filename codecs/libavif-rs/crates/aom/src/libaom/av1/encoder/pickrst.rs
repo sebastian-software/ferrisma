@@ -307,11 +307,6 @@ unsafe extern "C-unwind" fn try_restoration_unit(
     );
     return sse_restoration_unit(limits, (*rsc).src, (*rsc).dst, plane, highbd);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_lowbd_pixel_proj_error_c"
-)]
 pub unsafe extern "C-unwind" fn av1_lowbd_pixel_proj_error_c(
     src8: *const u8,
     width: i32,
@@ -432,11 +427,6 @@ pub unsafe extern "C-unwind" fn av1_lowbd_pixel_proj_error_c(
     }
     return err;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_pixel_proj_error_c"
-)]
 pub unsafe extern "C-unwind" fn av1_highbd_pixel_proj_error_c(
     src8: *const u8,
     width: i32,
@@ -922,11 +912,6 @@ unsafe extern "C-unwind" fn calc_proj_params_r1_high_bd_c(
     (*H.offset(1))[1] /= size as i64;
     *C.offset(1) /= size as i64;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_calc_proj_params_c"
-)]
 pub unsafe extern "C-unwind" fn av1_calc_proj_params_c(
     src8: *const u8,
     width: i32,
@@ -985,11 +970,6 @@ pub unsafe extern "C-unwind" fn av1_calc_proj_params_c(
         );
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_calc_proj_params_high_bd_c"
-)]
 pub unsafe extern "C-unwind" fn av1_calc_proj_params_high_bd_c(
     src8: *const u8,
     width: i32,
@@ -1698,8 +1678,6 @@ unsafe extern "C-unwind" fn acc_stat_one_line(
         j += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_compute_stats_c")]
 pub unsafe extern "C-unwind" fn av1_compute_stats_c(
     wiener_win: i32,
     dgd: *const u8,
@@ -1794,11 +1772,6 @@ pub unsafe extern "C-unwind" fn av1_compute_stats_c(
         k += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_compute_stats_highbd_c"
-)]
 pub unsafe extern "C-unwind" fn av1_compute_stats_highbd_c(
     wiener_win: i32,
     dgd8: *const u8,
@@ -3244,11 +3217,6 @@ unsafe extern "C-unwind" fn set_restoration_unit_size(
     (*rsi).horz_units = horz_units;
     (*rsi).vert_units = vert_units;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_pick_filter_restoration"
-)]
 pub unsafe extern "C-unwind" fn av1_pick_filter_restoration(
     src: *const YV12_BUFFER_CONFIG,
     cpi: *mut AV1_COMP,

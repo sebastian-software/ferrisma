@@ -215,8 +215,6 @@ unsafe fn highbd_quantize_b_neon(
     *eob_ptr = get_max_eob(v_eobmax);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_neon(
     coeff_ptr: *const tran_low_t, n_coeffs: isize, zbin_ptr: *const i16, round_ptr: *const i16,
     quant_ptr: *const i16, quant_shift_ptr: *const i16, qcoeff_ptr: *mut tran_low_t,
@@ -227,8 +225,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_neon(
                            qcoeff_ptr, dqcoeff_ptr, dequant_ptr, eob_ptr, scan, iscan, 0);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_32x32_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_32x32_neon(
     coeff_ptr: *const tran_low_t, n_coeffs: isize, zbin_ptr: *const i16, round_ptr: *const i16,
     quant_ptr: *const i16, quant_shift_ptr: *const i16, qcoeff_ptr: *mut tran_low_t,
@@ -239,8 +235,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_32x32_neon(
                            qcoeff_ptr, dqcoeff_ptr, dequant_ptr, eob_ptr, scan, iscan, 1);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_64x64_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_64x64_neon(
     coeff_ptr: *const tran_low_t, n_coeffs: isize, zbin_ptr: *const i16, round_ptr: *const i16,
     quant_ptr: *const i16, quant_shift_ptr: *const i16, qcoeff_ptr: *mut tran_low_t,
@@ -381,8 +375,6 @@ unsafe fn highbd_quantize_b_adaptive_neon(
     *eob_ptr = (eob + 1) as u16;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_adaptive_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_adaptive_neon(
     coeff_ptr: *const tran_low_t, n_coeffs: isize, zbin_ptr: *const i16, round_ptr: *const i16,
     quant_ptr: *const i16, quant_shift_ptr: *const i16, qcoeff_ptr: *mut tran_low_t,
@@ -394,8 +386,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_adaptive_neon(
                                     eob_ptr, scan, iscan, 0);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_32x32_adaptive_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_32x32_adaptive_neon(
     coeff_ptr: *const tran_low_t, n_coeffs: isize, zbin_ptr: *const i16, round_ptr: *const i16,
     quant_ptr: *const i16, quant_shift_ptr: *const i16, qcoeff_ptr: *mut tran_low_t,
@@ -407,8 +397,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_32x32_adaptive_neon(
                                     eob_ptr, scan, iscan, 1);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_64x64_adaptive_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_64x64_adaptive_neon(
     coeff_ptr: *const tran_low_t, n_coeffs: isize, zbin_ptr: *const i16, round_ptr: *const i16,
     quant_ptr: *const i16, quant_shift_ptr: *const i16, qcoeff_ptr: *mut tran_low_t,

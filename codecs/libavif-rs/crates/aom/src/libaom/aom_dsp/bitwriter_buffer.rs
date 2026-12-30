@@ -17,23 +17,14 @@ use crate::aom_ports::bitops::get_msb;
 use crate::platform::c_assert;
 use crate::types::*;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_wb_is_byte_aligned"
-)]
 pub unsafe extern "C-unwind" fn aom_wb_is_byte_aligned(wb: *const aom_write_bit_buffer) -> i32 {
     return (((*wb).bit_offset).wrapping_rem(8 as u32) == 0 as u32) as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_wb_bytes_written")]
 pub unsafe extern "C-unwind" fn aom_wb_bytes_written(wb: *const aom_write_bit_buffer) -> u32 {
     return ((*wb).bit_offset)
         .wrapping_div(8 as u32)
         .wrapping_add((((*wb).bit_offset).wrapping_rem(8 as u32) > 0 as u32) as i32 as u32);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_wb_write_bit")]
 pub unsafe extern "C-unwind" fn aom_wb_write_bit(wb: *mut aom_write_bit_buffer, bit: i32) {
     let off: i32 = (*wb).bit_offset as i32;
     let p: i32 = off / 8;
@@ -58,8 +49,6 @@ unsafe extern "C-unwind" fn overwrite_bit(wb: *mut aom_write_bit_buffer, bit: i3
     *fresh3 = (*fresh3 as i32 | bit << q) as u8;
     (*wb).bit_offset = (off + 1) as u32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_wb_write_literal")]
 pub unsafe extern "C-unwind" fn aom_wb_write_literal(
     wb: *mut aom_write_bit_buffer,
     data: i32,
@@ -79,11 +68,6 @@ pub unsafe extern "C-unwind" fn aom_wb_write_literal(
         bit -= 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_wb_write_unsigned_literal"
-)]
 pub unsafe extern "C-unwind" fn aom_wb_write_unsigned_literal(
     wb: *mut aom_write_bit_buffer,
     data: u32,
@@ -103,11 +87,6 @@ pub unsafe extern "C-unwind" fn aom_wb_write_unsigned_literal(
         bit -= 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_wb_overwrite_literal"
-)]
 pub unsafe extern "C-unwind" fn aom_wb_overwrite_literal(
     wb: *mut aom_write_bit_buffer,
     data: i32,
@@ -120,11 +99,6 @@ pub unsafe extern "C-unwind" fn aom_wb_overwrite_literal(
         bit -= 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_wb_write_inv_signed_literal"
-)]
 pub unsafe extern "C-unwind" fn aom_wb_write_inv_signed_literal(
     wb: *mut aom_write_bit_buffer,
     data: i32,
@@ -132,8 +106,6 @@ pub unsafe extern "C-unwind" fn aom_wb_write_inv_signed_literal(
 ) {
     aom_wb_write_literal(wb, data, bits + 1);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_wb_write_uvlc")]
 pub unsafe extern "C-unwind" fn aom_wb_write_uvlc(wb: *mut aom_write_bit_buffer, mut v: u32) {
     c_assert!(
         v != 4294967295 as u32,
@@ -200,11 +172,6 @@ unsafe extern "C-unwind" fn wb_write_primitive_refsubexpfin(
 ) {
     wb_write_primitive_subexpfin(wb, n, k, recenter_finite_nonneg(n, ref_0, v));
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_wb_write_signed_primitive_refsubexpfin"
-)]
 pub unsafe extern "C-unwind" fn aom_wb_write_signed_primitive_refsubexpfin(
     wb: *mut aom_write_bit_buffer,
     n: u16,

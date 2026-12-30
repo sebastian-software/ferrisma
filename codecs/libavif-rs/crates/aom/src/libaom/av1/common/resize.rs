@@ -315,11 +315,6 @@ static filteredinterp_filters875: [InterpKernel; 64] = [
     [-1, 3, -9, 17, 112, 10, -7, 3],
     [-1, 3, -8, 15, 112, 12, -7, 2],
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_resize_filter_normative"
-)]
 pub static av1_resize_filter_normative: [[i16; 8]; 64] = [
     [0, 0, 0, 128, 0, 0, 0, 0],
     [0, 0, -1, 128, 2, -1, 0, 0],
@@ -550,11 +545,6 @@ unsafe extern "C-unwind" fn interpolate(
         SUBPEL_TAPS,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_upscale_convolve_step"
-)]
 pub extern "C-unwind" fn av1_get_upscale_convolve_step(in_length: i32, out_length: i32) -> i32 {
     return (((in_length as i32) << RS_SCALE_SUBPEL_BITS) + out_length as i32 / 2)
         / out_length as i32;
@@ -572,8 +562,6 @@ extern "C-unwind" fn get_upscale_convolve_x0(
         - err as i32 / 2;
     return (x0 as u32 & RS_SCALE_SUBPEL_MASK as u32) as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_down2_symeven")]
 pub unsafe extern "C-unwind" fn down2_symeven(
     input: *const u8,
     length: i32,
@@ -852,8 +840,6 @@ unsafe extern "C-unwind" fn fill_arr_to_col(img: *mut u8, stride: i32, len: i32,
         iptr = iptr.offset(stride as isize);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_resize_vert_dir_c")]
 pub unsafe extern "C-unwind" fn av1_resize_vert_dir_c(
     intbuf: *mut u8,
     output: *mut u8,
@@ -885,8 +871,6 @@ pub unsafe extern "C-unwind" fn av1_resize_vert_dir_c(
     aom_free(arrbuf2 as *mut core::ffi::c_void);
     return mem_status;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_resize_horz_dir_c")]
 pub unsafe extern "C-unwind" fn av1_resize_horz_dir_c(
     input: *const u8,
     in_stride: i32,
@@ -906,11 +890,6 @@ pub unsafe extern "C-unwind" fn av1_resize_horz_dir_c(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_resize_plane_to_half"
-)]
 pub unsafe extern "C-unwind" fn av1_resize_plane_to_half(
     input: *const u8,
     height: i32,
@@ -935,8 +914,6 @@ pub unsafe extern "C-unwind" fn av1_resize_plane_to_half(
     aom_free(intbuf as *mut core::ffi::c_void);
     return mem_status;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_should_resize_by_half")]
 pub extern "C-unwind" fn should_resize_by_half(
     height: i32,
     width: i32,
@@ -947,8 +924,6 @@ pub extern "C-unwind" fn should_resize_by_half(
     let is_height_by_2: bool = get_down2_length(height, 1) == height2;
     return is_width_by_2 as i32 != 0 && is_height_by_2 as i32 != 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_resize_plane")]
 pub unsafe extern "C-unwind" fn av1_resize_plane(
     input: *const u8,
     height: i32,
@@ -1813,11 +1788,6 @@ unsafe extern "C-unwind" fn highbd_upscale_normative_rect(
     }
     return 1 != 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_resize_and_extend_frame_c"
-)]
 pub unsafe extern "C-unwind" fn av1_resize_and_extend_frame_c(
     src: *const YV12_BUFFER_CONFIG,
     dst: *mut YV12_BUFFER_CONFIG,
@@ -1906,11 +1876,6 @@ pub unsafe extern "C-unwind" fn av1_resize_and_extend_frame_c(
     }
     aom_extend_frame_borders_c(dst as *mut yv12_buffer_config, num_planes);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_resize_and_extend_frame_nonnormative"
-)]
 pub unsafe extern "C-unwind" fn av1_resize_and_extend_frame_nonnormative(
     src: *const YV12_BUFFER_CONFIG,
     dst: *mut YV12_BUFFER_CONFIG,
@@ -1949,11 +1914,6 @@ pub unsafe extern "C-unwind" fn av1_resize_and_extend_frame_nonnormative(
     aom_extend_frame_borders_c(dst as *mut yv12_buffer_config, num_planes);
     return 1 != 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_upscale_normative_rows"
-)]
 pub unsafe extern "C-unwind" fn av1_upscale_normative_rows(
     cm: *const AV1_COMMON,
     src: *const u8,
@@ -2066,11 +2026,6 @@ unsafe extern "C-unwind" fn upscale_normative_and_extend_frame(
     }
     aom_extend_frame_borders_c(dst as *mut yv12_buffer_config, num_planes);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_realloc_and_scale_if_required"
-)]
 pub unsafe extern "C-unwind" fn av1_realloc_and_scale_if_required(
     cm: *mut AV1_COMMON,
     unscaled: *mut YV12_BUFFER_CONFIG,
@@ -2175,11 +2130,6 @@ unsafe extern "C-unwind" fn calculate_scaled_size_helper(dim: *mut i32, denom: i
         *dim = if *dim > min_dim { *dim } else { min_dim };
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_calculate_scaled_size"
-)]
 pub unsafe extern "C-unwind" fn av1_calculate_scaled_size(
     width: *mut i32,
     height: *mut i32,
@@ -2188,11 +2138,6 @@ pub unsafe extern "C-unwind" fn av1_calculate_scaled_size(
     calculate_scaled_size_helper(width, resize_denom);
     calculate_scaled_size_helper(height, resize_denom);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_calculate_scaled_superres_size"
-)]
 pub unsafe extern "C-unwind" fn av1_calculate_scaled_superres_size(
     width: *mut i32,
     height: *mut i32,
@@ -2212,8 +2157,6 @@ unsafe extern "C-unwind" fn copy_buffer_config(
     (*dst).chroma_sample_position = (*src).chroma_sample_position;
     (*dst).color_range = (*src).color_range;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_superres_upscale")]
 pub unsafe extern "C-unwind" fn av1_superres_upscale(
     cm: *mut AV1_COMMON,
     pool: *mut BufferPool,

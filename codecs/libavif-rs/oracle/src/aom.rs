@@ -5,15 +5,14 @@ use std::mem::{self, MaybeUninit};
 use std::ptr::{self, NonNull};
 use std::slice;
 
-use ::aom::raw::{
-    self, aom_bit_depth_t, aom_codec_ctx_t, aom_codec_cx_pkt_t, aom_codec_dec_cfg_t,
-    aom_codec_enc_cfg_t, aom_codec_flags_t, aom_codec_iter_t, aom_codec_stream_info_t, aom_image_t,
-    aom_img_fmt_t, AOMD_SET_FRAME_SIZE_LIMIT, AOME_SET_CPUUSED, AOME_SET_CQ_LEVEL,
-    AOME_SET_NUMBER_SPATIAL_LAYERS, AOME_SET_SHARPNESS, AOME_SET_SPATIAL_LAYER_ID, AOME_SET_TUNING,
-    AOM_CODEC_CX_FRAME_PKT, AOM_CODEC_OK, AOM_CODEC_USE_HIGHBITDEPTH, AOM_DECODER_ABI_VERSION,
-    AOM_ENCODER_ABI_VERSION, AOM_IMG_FMT_HIGHBITDEPTH, AOM_IMG_FMT_I420, AOM_IMG_FMT_I422,
-    AOM_IMG_FMT_I444, AV1D_SET_OPERATING_POINT, AV1D_SET_OUTPUT_ALL_LAYERS, AV1D_SET_ROW_MT,
-    AV1D_SET_SKIP_FILM_GRAIN, AV1E_SET_AQ_MODE, AV1E_SET_CHROMA_SAMPLE_POSITION,
+use ::aom::types::{
+    aom_codec_ctx_t, aom_codec_cx_pkt_t, aom_codec_dec_cfg_t, aom_codec_enc_cfg_t,
+    aom_codec_flags_t, aom_codec_iter_t, aom_codec_stream_info_t, aom_image_t, aom_img_fmt_t,
+    AOMD_SET_FRAME_SIZE_LIMIT, AOME_SET_CPUUSED, AOME_SET_CQ_LEVEL, AOME_SET_NUMBER_SPATIAL_LAYERS,
+    AOME_SET_SHARPNESS, AOME_SET_SPATIAL_LAYER_ID, AOME_SET_TUNING, AOM_CODEC_CX_FRAME_PKT,
+    AOM_CODEC_OK, AOM_CODEC_USE_HIGHBITDEPTH, AOM_IMG_FMT_HIGHBITDEPTH, AOM_IMG_FMT_I420,
+    AOM_IMG_FMT_I422, AOM_IMG_FMT_I444, AV1D_SET_OPERATING_POINT, AV1D_SET_OUTPUT_ALL_LAYERS,
+    AV1D_SET_ROW_MT, AV1D_SET_SKIP_FILM_GRAIN, AV1E_SET_AQ_MODE, AV1E_SET_CHROMA_SAMPLE_POSITION,
     AV1E_SET_COLOR_PRIMARIES, AV1E_SET_COLOR_RANGE, AV1E_SET_DELTAQ_MODE, AV1E_SET_ENABLE_CDEF,
     AV1E_SET_ENABLE_INTRABC, AV1E_SET_ENABLE_PALETTE, AV1E_SET_ENABLE_QM,
     AV1E_SET_ENABLE_RESTORATION, AV1E_SET_FILM_GRAIN_TEST_VECTOR, AV1E_SET_LOSSLESS,
@@ -30,37 +29,27 @@ pub fn link() {
     original::link();
 }
 
-/// Checks that declarations, version strings, error strings, and symbol isolation match the
-/// original C libaom.
+/// Checks that declarations, version strings, and error strings match the original C libaom.
 pub fn check_declarations() {
-    // Guard against accidental `ferrisma-libaom/c-abi` symbol collision or interposition: both
-    // sides must resolve to distinct non-null entry points.
-    let orig_syms = original::entry_points();
-    let port_syms = port::entry_points();
-    for (name, (orig, port)) in [
+    for (name, addr) in [
         "aom_codec_version",
         "aom_codec_av1_cx",
         "aom_codec_av1_dx",
         "aom_codec_encode",
     ]
     .into_iter()
-    .zip(orig_syms.into_iter().zip(port_syms))
+    .zip(original::entry_points())
     {
-        assert_ne!(orig, 0, "original {name} address is null");
-        assert_ne!(port, 0, "port {name} address is null");
-        assert_ne!(
-            orig, port,
-            "{name} resolved to the same symbol on both sides (possible c-abi collision)"
-        );
+        assert_ne!(addr, 0, "original {name} address is null");
     }
 
     assert_eq!(original::sizes(), port::sizes());
-    assert_eq!(original::version(), port::version());
-    assert_eq!(original::version_str(), port::version_str());
+    assert_eq!(original::version(), ::aom::VERSION_CODE);
+    assert_eq!(original::version_str(), ::aom::VERSION);
     for err in 0..=9 {
         assert_eq!(
             original::err_to_string(err),
-            port::err_to_string(err),
+            ::aom::status_message(err as u32),
             "error string for code {err}"
         );
     }
@@ -100,9 +89,18 @@ impl PixelFormat {
             Self::I444 => AOM_IMG_FMT_I444,
         };
         if depth > 8 {
-            base | AOM_IMG_FMT_HIGHBITDEPTH
+            base | (AOM_IMG_FMT_HIGHBITDEPTH as u32)
         } else {
             base
+        }
+    }
+
+    fn to_port(self) -> ::aom::PixelFormat {
+        match self {
+            Self::I420 => ::aom::PixelFormat::I420,
+            Self::I422 => ::aom::PixelFormat::I422,
+            Self::I444 => ::aom::PixelFormat::I444,
+            Self::Mono => ::aom::PixelFormat::I400,
         }
     }
 
@@ -382,6 +380,28 @@ impl FrameInput {
         }
     }
 
+    fn as_port_frame(&self) -> ::aom::Frame<'_> {
+        let format = self.format.to_port();
+        match &self.planes {
+            PlaneStorage::U8(p) => ::aom::Frame::from_u8(
+                self.width,
+                self.height,
+                format,
+                [&p[0], &p[1], &p[2]],
+                self.strides,
+            )
+            .expect("validated u8 frame"),
+            PlaneStorage::U16(p) => ::aom::Frame::from_u16(
+                self.width,
+                self.height,
+                format,
+                [&p[0], &p[1], &p[2]],
+                self.strides,
+            )
+            .expect("validated u16 frame"),
+        }
+    }
+
     /// Builds an `aom_image_t` borrowing `self.planes`. The returned image is only valid while
     /// `self` stays pinned in place and unmodified.
     fn as_aom_image(&self) -> aom_image_t {
@@ -554,30 +574,29 @@ pub struct EncodeConfig {
 }
 
 impl EncodeConfig {
-    pub fn apply(&self, cfg: &mut aom_codec_enc_cfg_t) {
-        cfg.g_w = self.width;
-        cfg.g_h = self.height;
-        cfg.g_profile = self.format.profile(self.depth);
-        cfg.g_bit_depth = self.depth as aom_bit_depth_t;
-        cfg.g_input_bit_depth = self.depth;
-        cfg.monochrome = u32::from(self.format == PixelFormat::Mono);
-        cfg.g_threads = self.threads;
-        cfg.rc_end_usage = self.end_usage;
-        cfg.rc_target_bitrate = self.target_bitrate;
-        cfg.rc_min_quantizer = self.min_quantizer;
-        cfg.rc_max_quantizer = self.max_quantizer;
-        cfg.g_lag_in_frames = self.lag_in_frames;
-        cfg.g_limit = self.limit;
-        cfg.kf_max_dist = self.kf_max_dist;
-        cfg.use_fixed_qp_offsets = self.use_fixed_qp_offsets;
+    pub fn apply(&self, cfg: &mut ::aom::EncodeConfig) {
+        let end_usage = match self.end_usage {
+            x if x == ::aom::RateControlMode::Vbr as u32 => ::aom::RateControlMode::Vbr,
+            x if x == ::aom::RateControlMode::Cbr as u32 => ::aom::RateControlMode::Cbr,
+            x if x == ::aom::RateControlMode::Cq as u32 => ::aom::RateControlMode::Cq,
+            _ => ::aom::RateControlMode::Q,
+        };
+        cfg.set_size(self.width, self.height)
+            .set_profile(self.format.profile(self.depth))
+            .set_bit_depth(self.depth)
+            .set_monochrome(self.format == PixelFormat::Mono)
+            .set_threads(self.threads)
+            .set_end_usage(end_usage)
+            .set_target_bitrate(self.target_bitrate)
+            .set_quantizer_range(self.min_quantizer, self.max_quantizer)
+            .set_lag_in_frames(self.lag_in_frames)
+            .set_limit(self.limit)
+            .set_kf_max_dist(self.kf_max_dist)
+            .set_use_fixed_qp_offsets(self.use_fixed_qp_offsets);
     }
 
-    pub fn flags(&self) -> aom_codec_flags_t {
-        if self.depth > 8 {
-            AOM_CODEC_USE_HIGHBITDEPTH
-        } else {
-            0
-        }
+    pub fn high_bit_depth(&self) -> bool {
+        self.depth > 8
     }
 }
 
@@ -695,7 +714,7 @@ unsafe fn extract_planes(
     monochrome: bool,
     chroma_shift: (u32, u32),
 ) -> [Vec<u8>; 3] {
-    let highbd = fmt & AOM_IMG_FMT_HIGHBITDEPTH != 0;
+    let highbd = fmt & (AOM_IMG_FMT_HIGHBITDEPTH as u32) != 0;
     let sample_bytes = if highbd { 2usize } else { 1usize };
     let mut index = 0usize;
     planes.map(|ptr| {
@@ -1359,29 +1378,6 @@ mod original {
 mod port {
     use super::*;
 
-    pub fn version() -> c_int {
-        raw::aom_codec_version()
-    }
-
-    pub fn version_str() -> String {
-        // SAFETY: returns a static NUL-terminated string.
-        unsafe { opt_cstr(raw::aom_codec_version_str()) }.unwrap()
-    }
-
-    pub fn err_to_string(err: c_int) -> String {
-        // SAFETY: returns a static NUL-terminated string.
-        unsafe { opt_cstr(raw::aom_codec_err_to_string(err as raw::aom_codec_err_t)) }.unwrap()
-    }
-
-    pub fn entry_points() -> [usize; 4] {
-        [
-            raw::aom_codec_version as *const () as usize,
-            raw::aom_codec_av1_cx as *const () as usize,
-            raw::aom_codec_av1_dx as *const () as usize,
-            raw::aom_codec_encode as *const () as usize,
-        ]
-    }
-
     pub fn sizes() -> [usize; 6] {
         [
             size_of::<aom_codec_enc_cfg_t>(),
@@ -1393,123 +1389,146 @@ mod port {
         ]
     }
 
-    pub fn enc_config_default(usage: u32) -> Result<aom_codec_enc_cfg_t, c_int> {
-        let mut cfg = MaybeUninit::zeroed();
-        // SAFETY: `cfg` is valid for writes.
-        let err = unsafe {
-            raw::aom_codec_enc_config_default(raw::aom_codec_av1_cx(), cfg.as_mut_ptr(), usage)
-        };
-        if err == AOM_CODEC_OK {
-            // SAFETY: libaom initialized `cfg` on `AOM_CODEC_OK`.
-            Ok(unsafe { cfg.assume_init() })
-        } else {
-            Err(err as c_int)
-        }
+    pub fn enc_config_default(usage: u32) -> Result<::aom::EncodeConfig, c_int> {
+        ::aom::EncodeConfig::default_for_raw_usage(usage).map_err(|err| err.code().raw() as c_int)
     }
 
     pub fn peek_stream_info(data: &[u8]) -> Result<StreamInfo, c_int> {
-        let mut si = MaybeUninit::zeroed();
-        // SAFETY: `data` and `si` are valid for the call.
-        let err = unsafe {
-            raw::aom_codec_peek_stream_info(
-                raw::aom_codec_av1_dx(),
-                data.as_ptr(),
-                data.len(),
-                si.as_mut_ptr(),
-            )
-        };
-        if err == AOM_CODEC_OK {
-            // SAFETY: libaom initialized `si` on `AOM_CODEC_OK`.
-            Ok(unsafe { si.assume_init() }.into())
-        } else {
-            Err(err as c_int)
+        match ::aom::peek_stream_info(data) {
+            Ok(si) => Ok(StreamInfo {
+                w: si.width,
+                h: si.height,
+                is_kf: u32::from(si.is_keyframe),
+                number_spatial_layers: si.number_spatial_layers,
+                number_temporal_layers: si.number_temporal_layers,
+                is_annexb: u32::from(si.is_annexb),
+            }),
+            Err(err) => Err(err.code().raw() as c_int),
         }
     }
 
-    pub struct Context(aom_codec_ctx_t);
+    pub struct Encoder {
+        inner: ::aom::Encoder,
+        last_error: Option<::aom::Error>,
+    }
 
-    impl Context {
-        pub fn open_encoder(
-            cfg: &aom_codec_enc_cfg_t,
-            flags: aom_codec_flags_t,
-        ) -> Result<Self, c_int> {
-            assert_no_raw_stats_buffers(cfg);
-            // SAFETY: zeroed context is initialized by `aom_codec_enc_init_ver`.
-            unsafe {
-                let mut ctx: aom_codec_ctx_t = mem::zeroed();
-                let err = raw::aom_codec_enc_init_ver(
-                    &mut ctx,
-                    raw::aom_codec_av1_cx(),
-                    cfg,
-                    flags,
-                    AOM_ENCODER_ABI_VERSION,
-                );
-                if err == AOM_CODEC_OK {
-                    Ok(Self(ctx))
-                } else {
-                    Err(err as c_int)
+    impl Encoder {
+        pub fn open(cfg: &::aom::EncodeConfig, high_bit_depth: bool) -> Result<Self, c_int> {
+            ::aom::Encoder::open_with_high_bit_depth(cfg, high_bit_depth)
+                .map(|inner| Self {
+                    inner,
+                    last_error: None,
+                })
+                .map_err(|err| err.code().raw() as c_int)
+        }
+
+        fn record(&mut self, result: Result<(), ::aom::Error>) -> Result<(), c_int> {
+            match result {
+                Ok(()) => {
+                    self.last_error = None;
+                    Ok(())
+                }
+                Err(err) => {
+                    let code = err.code().raw() as c_int;
+                    self.last_error = Some(err);
+                    Err(code)
                 }
             }
         }
 
-        pub fn open_decoder(
-            cfg: &aom_codec_dec_cfg_t,
-            flags: aom_codec_flags_t,
-        ) -> Result<Self, c_int> {
-            // SAFETY: zeroed context is initialized by `aom_codec_dec_init_ver`.
-            unsafe {
-                let mut ctx: aom_codec_ctx_t = mem::zeroed();
-                let err = raw::aom_codec_dec_init_ver(
-                    &mut ctx,
-                    raw::aom_codec_av1_dx(),
-                    cfg,
-                    flags,
-                    AOM_DECODER_ABI_VERSION,
-                );
-                if err == AOM_CODEC_OK {
-                    Ok(Self(ctx))
-                } else {
-                    Err(err as c_int)
-                }
-            }
-        }
-
-        pub fn set_config(&mut self, cfg: &aom_codec_enc_cfg_t) -> Result<(), c_int> {
-            assert_no_raw_stats_buffers(cfg);
-            // SAFETY: context and config (with null stats buffers) are valid.
-            let err = unsafe { raw::aom_codec_enc_config_set(&mut self.0, cfg) };
-            if err == AOM_CODEC_OK {
-                Ok(())
-            } else {
-                Err(err as c_int)
-            }
+        pub fn set_config(&mut self, cfg: &::aom::EncodeConfig) -> Result<(), c_int> {
+            let res = self.inner.set_config(cfg);
+            self.record(res)
         }
 
         pub fn control(&mut self, control: Control) -> Result<(), c_int> {
-            // SAFETY: `Control` is a closed enum whose variants match the C variadic parameter
-            // types declared in `aomcx.h`/`aomdx.h`.
-            let err = unsafe {
-                match control.to_raw() {
-                    RawControl::Int(id, value) => raw::aom_codec_control(&mut self.0, id, value),
-                    RawControl::Uint(id, value) => raw::aom_codec_control(&mut self.0, id, value),
+            let res = match control {
+                Control::CpuUsed(v) => self.inner.set_control(::aom::EncoderControl::CpuUsed(v)),
+                Control::CqLevel(v) => self.inner.set_control(::aom::EncoderControl::CqLevel(v)),
+                Control::Lossless(v) => self.inner.set_control(::aom::EncoderControl::Lossless(v)),
+                Control::TileRows(v) => self.inner.set_control(::aom::EncoderControl::TileRows(v)),
+                Control::TileColumns(v) => self
+                    .inner
+                    .set_control(::aom::EncoderControl::TileColumns(v)),
+                Control::RowMt(v) => self.inner.set_control(::aom::EncoderControl::RowMt(v)),
+                Control::Tuning(v) => self.inner.set_raw_tuning(v),
+                Control::SkipPostprocFiltering(v) => self
+                    .inner
+                    .set_control(::aom::EncoderControl::SkipPostprocFiltering(v)),
+                Control::ColorPrimaries(v) => self
+                    .inner
+                    .set_control(::aom::EncoderControl::ColorPrimaries(v)),
+                Control::TransferCharacteristics(v) => self
+                    .inner
+                    .set_control(::aom::EncoderControl::TransferCharacteristics(v)),
+                Control::MatrixCoefficients(v) => self
+                    .inner
+                    .set_control(::aom::EncoderControl::MatrixCoefficients(v)),
+                Control::ChromaSamplePosition(v) => self
+                    .inner
+                    .set_control(::aom::EncoderControl::ChromaSamplePosition(v)),
+                Control::ColorRange(v) => self.inner.set_control(
+                    ::aom::EncoderControl::ColorRange(if v == ::aom::ColorRange::Studio as c_int {
+                        ::aom::ColorRange::Studio
+                    } else {
+                        ::aom::ColorRange::Full
+                    }),
+                ),
+                Control::EnableQm(v) => self.inner.set_control(::aom::EncoderControl::EnableQm(v)),
+                Control::QmMax(v) => self.inner.set_control(::aom::EncoderControl::QmMax(v)),
+                Control::EnableCdef(v) => {
+                    self.inner.set_control(::aom::EncoderControl::EnableCdef(v))
                 }
+                Control::EnableRestoration(v) => self
+                    .inner
+                    .set_control(::aom::EncoderControl::EnableRestoration(v)),
+                Control::AqMode(v) => self.inner.set_control(::aom::EncoderControl::AqMode(v)),
+                Control::DeltaqMode(v) => {
+                    self.inner.set_control(::aom::EncoderControl::DeltaqMode(v))
+                }
+                Control::Sharpness(v) => {
+                    self.inner.set_control(::aom::EncoderControl::Sharpness(v))
+                }
+                Control::TuneContent(v) => self
+                    .inner
+                    .set_control(::aom::EncoderControl::TuneContent(v)),
+                Control::SuperblockSize(v) => {
+                    let sb = match v {
+                        x if x == ::aom::SuperblockSize::Size64x64 as u32 => {
+                            ::aom::SuperblockSize::Size64x64
+                        }
+                        x if x == ::aom::SuperblockSize::Size128x128 as u32 => {
+                            ::aom::SuperblockSize::Size128x128
+                        }
+                        _ => ::aom::SuperblockSize::Dynamic,
+                    };
+                    self.inner
+                        .set_control(::aom::EncoderControl::SuperblockSize(sb))
+                }
+                Control::EnablePalette(v) => self
+                    .inner
+                    .set_control(::aom::EncoderControl::EnablePalette(v)),
+                Control::EnableIntrabc(v) => self
+                    .inner
+                    .set_control(::aom::EncoderControl::EnableIntrabc(v)),
+                Control::FilmGrainTestVector(v) => self
+                    .inner
+                    .set_control(::aom::EncoderControl::FilmGrainTestVector(v)),
+                Control::NumberSpatialLayers(v) => self
+                    .inner
+                    .set_control(::aom::EncoderControl::NumberSpatialLayers(v)),
+                Control::SpatialLayerId(v) => self
+                    .inner
+                    .set_control(::aom::EncoderControl::SpatialLayerId(v)),
+                Control::UnknownControl(v) => self.inner.set_unknown_control(v),
+                _ => panic!("decoder control passed to encoder: {control:?}"),
             };
-            if err == AOM_CODEC_OK {
-                Ok(())
-            } else {
-                Err(err as c_int)
-            }
+            self.record(res)
         }
 
         pub fn set_option(&mut self, name: &CStr, value: &CStr) -> Result<(), c_int> {
-            // SAFETY: context and strings are valid.
-            let err =
-                unsafe { raw::aom_codec_set_option(&mut self.0, name.as_ptr(), value.as_ptr()) };
-            if err == AOM_CODEC_OK {
-                Ok(())
-            } else {
-                Err(err as c_int)
-            }
+            let res = self.inner.set_option_cstr(name, value);
+            self.record(res)
         }
 
         pub fn encode(
@@ -1519,119 +1538,174 @@ mod port {
             duration: u64,
             flags: u32,
         ) -> Result<Vec<Packet>, c_int> {
-            let raw_img = frame.map(FrameInput::as_aom_image);
-            let img_ptr = raw_img.as_ref().map_or(ptr::null(), |img| img);
-            // SAFETY: context and validated `img_ptr` (borrowing `frame`) are valid for the call.
-            let err = unsafe {
-                raw::aom_codec_encode(
-                    &mut self.0,
-                    img_ptr,
-                    pts,
-                    duration,
-                    flags as raw::aom_enc_frame_flags_t,
-                )
+            let enc_flags = ::aom::EncodeFlags::from_bits(flags);
+            let res = match frame {
+                Some(input) => {
+                    let port_frame = input.as_port_frame();
+                    self.inner
+                        .encode(&port_frame, pts, duration as u32, enc_flags)
+                }
+                None => self.inner.flush(pts, duration as u32, enc_flags),
             };
-            if err != AOM_CODEC_OK {
-                return Err(err as c_int);
-            }
+            let mut pkt_iter = match res {
+                Ok(iter) => {
+                    self.last_error = None;
+                    iter
+                }
+                Err(err) => {
+                    let code = err.code().raw() as c_int;
+                    self.last_error = Some(err);
+                    return Err(code);
+                }
+            };
             let mut packets = Vec::new();
-            let mut iter: aom_codec_iter_t = ptr::null();
-            loop {
-                // SAFETY: context and iterator are valid; returned packet stays valid until the
-                // next encoder call.
-                let pkt = unsafe { raw::aom_codec_get_cx_data(&mut self.0, &mut iter) };
-                let Some(pkt) = (unsafe { pkt.as_ref() }) else {
-                    break;
-                };
-                if pkt.kind == AOM_CODEC_CX_FRAME_PKT {
-                    // SAFETY: `pkt.kind == AOM_CODEC_CX_FRAME_PKT` selects the `frame` union field.
-                    let frame = unsafe { pkt.data.frame };
-                    let data = if frame.sz > 0 {
-                        // SAFETY: payload buffer is valid for `frame.sz` bytes.
-                        unsafe { slice::from_raw_parts(frame.buf.cast::<u8>(), frame.sz) }.to_vec()
-                    } else {
-                        Vec::new()
-                    };
-                    packets.push(Packet {
-                        kind: pkt.kind as c_int,
+            while let Some(pkt) = pkt_iter.next_packet() {
+                match pkt {
+                    ::aom::Packet::Frame(frame) => packets.push(Packet {
+                        kind: AOM_CODEC_CX_FRAME_PKT as c_int,
                         pts: frame.pts,
                         duration: frame.duration,
-                        flags: frame.flags,
+                        flags: frame.flags.bits(),
                         partition_id: frame.partition_id,
                         vis_frame_size: frame.vis_frame_size,
-                        data,
-                    });
-                } else {
-                    packets.push(Packet {
-                        kind: pkt.kind as c_int,
+                        data: frame.data.to_vec(),
+                    }),
+                    ::aom::Packet::Other { kind } => packets.push(Packet {
+                        kind: kind as c_int,
                         pts: 0,
                         duration: 0,
                         flags: 0,
                         partition_id: 0,
                         vis_frame_size: 0,
                         data: Vec::new(),
-                    });
+                    }),
+                    _ => unreachable!(),
                 }
             }
             Ok(packets)
         }
 
-        pub fn decode(&mut self, data: Option<&[u8]>) -> Result<Vec<DecodedFrame>, c_int> {
-            let (ptr, len) = match data {
-                Some(bytes) => (bytes.as_ptr(), bytes.len()),
-                None => (ptr::null(), 0),
-            };
-            // SAFETY: context and buffer are valid for the call.
-            let err = unsafe { raw::aom_codec_decode(&mut self.0, ptr, len, ptr::null_mut()) };
-            if err != AOM_CODEC_OK {
-                return Err(err as c_int);
+        pub fn error(&self) -> String {
+            self.last_error
+                .as_ref()
+                .map_or_else(|| "Success".to_owned(), |e| e.message().to_owned())
+        }
+
+        pub fn error_detail(&self) -> Option<String> {
+            self.last_error
+                .as_ref()
+                .and_then(|e| e.detail().map(ToOwned::to_owned))
+        }
+    }
+
+    pub struct Decoder {
+        inner: ::aom::Decoder,
+        last_error: Option<::aom::Error>,
+    }
+
+    impl Decoder {
+        pub fn open(config: &DecodeConfig) -> Result<Self, c_int> {
+            ::aom::Decoder::open(::aom::DecodeConfig {
+                threads: config.threads,
+                allow_lowbitdepth: config.allow_lowbitdepth != 0,
+            })
+            .map(|inner| Self {
+                inner,
+                last_error: None,
+            })
+            .map_err(|err| err.code().raw() as c_int)
+        }
+
+        fn record(&mut self, result: Result<(), ::aom::Error>) -> Result<(), c_int> {
+            match result {
+                Ok(()) => {
+                    self.last_error = None;
+                    Ok(())
+                }
+                Err(err) => {
+                    let code = err.code().raw() as c_int;
+                    self.last_error = Some(err);
+                    Err(code)
+                }
             }
+        }
+
+        pub fn control(&mut self, control: Control) -> Result<(), c_int> {
+            let res = match control {
+                Control::FrameSizeLimit(v) => self
+                    .inner
+                    .set_control(::aom::DecoderControl::FrameSizeLimit(v)),
+                Control::OperatingPoint(v) => self
+                    .inner
+                    .set_control(::aom::DecoderControl::OperatingPoint(v)),
+                Control::OutputAllLayers(v) => self
+                    .inner
+                    .set_control(::aom::DecoderControl::OutputAllLayers(v)),
+                Control::DecoderRowMt(v) => self.inner.set_control(::aom::DecoderControl::RowMt(v)),
+                Control::SkipFilmGrain(v) => self
+                    .inner
+                    .set_control(::aom::DecoderControl::SkipFilmGrain(v)),
+                Control::UnknownControl(v) => self.inner.set_unknown_control(v),
+                _ => panic!("encoder control passed to decoder: {control:?}"),
+            };
+            self.record(res)
+        }
+
+        pub fn decode(&mut self, data: Option<&[u8]>) -> Result<Vec<DecodedFrame>, c_int> {
+            let res = match data {
+                Some(bytes) => self.inner.decode(bytes),
+                None => self.inner.flush(),
+            };
+            self.record(res)?;
             let mut frames = Vec::new();
-            let mut iter: aom_codec_iter_t = ptr::null();
             loop {
-                // SAFETY: context and iterator are valid; image stays valid until next call.
-                let img = unsafe { raw::aom_codec_get_frame(&mut self.0, &mut iter) };
-                let Some(img) = (unsafe { img.as_ref() }) else {
-                    break;
+                let pic = match self.inner.next_picture() {
+                    Ok(Some(pic)) => pic,
+                    Ok(None) => break,
+                    Err(err) => {
+                        let code = err.code().raw() as c_int;
+                        self.last_error = Some(err);
+                        return Err(code);
+                    }
                 };
-                let size = (img.d_w, img.d_h);
-                let monochrome = img.monochrome != 0;
-                let chroma_shift = (img.x_chroma_shift, img.y_chroma_shift);
-                // SAFETY: `img` is a valid decoded `aom_image_t`.
-                let num_metadata = unsafe { raw::aom_img_num_metadata(img) };
-                let mut metadata = Vec::with_capacity(num_metadata);
-                for index in 0..num_metadata {
-                    // SAFETY: `img` is valid and `index < num_metadata`.
-                    let meta = unsafe { raw::aom_img_get_metadata(img, index) };
-                    if let Some(meta) = unsafe { meta.as_ref() } {
-                        let bytes = if meta.payload.is_null() || meta.sz == 0 {
-                            Vec::new()
-                        } else {
-                            // SAFETY: payload is valid for `meta.sz` bytes.
-                            unsafe { slice::from_raw_parts(meta.payload, meta.sz) }.to_vec()
-                        };
-                        metadata.push((meta.type_0, bytes));
+                let size = (pic.width(), pic.height());
+                let monochrome = pic.monochrome();
+                let chroma_shift = pic.chroma_shift();
+                let color = pic.color();
+                let mut metadata = Vec::with_capacity(pic.metadata_count());
+                for index in 0..pic.metadata_count() {
+                    if let Some(meta) = pic.metadata(index) {
+                        metadata.push((meta.kind, meta.payload.to_vec()));
                     }
                 }
-                let plane_ptrs = [
-                    img.planes[0].cast_const(),
-                    img.planes[1].cast_const(),
-                    img.planes[2].cast_const(),
-                ];
-                let strides = [img.stride[0], img.stride[1], img.stride[2]];
-                // SAFETY: plane pointers and strides come from the decoded `aom_image_t`.
-                let planes = unsafe {
-                    extract_planes(plane_ptrs, strides, img.fmt, size, monochrome, chroma_shift)
-                };
+                let mut planes: [Vec<u8>; 3] = Default::default();
+                for (plane_idx, slot) in planes.iter_mut().enumerate() {
+                    if plane_idx > 0 && monochrome {
+                        continue;
+                    }
+                    let plane = pic.plane(plane_idx).expect("decoded plane present");
+                    let mut out =
+                        Vec::with_capacity(plane.height() * plane.width() * plane.sample_bytes());
+                    for y in 0..plane.height() {
+                        out.extend_from_slice(plane.row(y));
+                    }
+                    *slot = out;
+                }
                 frames.push(DecodedFrame {
-                    fmt: img.fmt,
+                    fmt: pic.raw_format(),
                     size,
-                    depth: img.bit_depth,
+                    depth: pic.bit_depth(),
                     monochrome,
                     chroma_shift,
-                    color: (img.cp, img.tc, img.mc, img.range, img.csp),
-                    spatial_id: img.spatial_id,
-                    temporal_id: img.temporal_id,
+                    color: (
+                        u32::from(color.primaries),
+                        u32::from(color.transfer),
+                        u32::from(color.matrix),
+                        color.range as u32,
+                        color.chroma_sample_position,
+                    ),
+                    spatial_id: pic.spatial_id(),
+                    temporal_id: pic.temporal_id(),
                     metadata,
                     planes,
                 });
@@ -1640,40 +1714,43 @@ mod port {
         }
 
         pub fn stream_info(&mut self) -> Result<StreamInfo, c_int> {
-            let mut si = MaybeUninit::zeroed();
-            // SAFETY: context and output struct are valid.
-            let err = unsafe { raw::aom_codec_get_stream_info(&mut self.0, si.as_mut_ptr()) };
-            if err == AOM_CODEC_OK {
-                // SAFETY: libaom initialized `si` on `AOM_CODEC_OK`.
-                Ok(unsafe { si.assume_init() }.into())
-            } else {
-                Err(err as c_int)
+            match self.inner.stream_info() {
+                Ok(si) => {
+                    self.last_error = None;
+                    Ok(StreamInfo {
+                        w: si.width,
+                        h: si.height,
+                        is_kf: u32::from(si.is_keyframe),
+                        number_spatial_layers: si.number_spatial_layers,
+                        number_temporal_layers: si.number_temporal_layers,
+                        is_annexb: u32::from(si.is_annexb),
+                    })
+                }
+                Err(err) => {
+                    let code = err.code().raw() as c_int;
+                    self.last_error = Some(err);
+                    Err(code)
+                }
             }
         }
 
         pub fn error(&self) -> String {
-            // SAFETY: context is valid.
-            unsafe { opt_cstr(raw::aom_codec_error(&self.0)) }.unwrap()
+            self.last_error
+                .as_ref()
+                .map_or_else(|| "Success".to_owned(), |e| e.message().to_owned())
         }
 
         pub fn error_detail(&self) -> Option<String> {
-            // SAFETY: context is valid.
-            unsafe { opt_cstr(raw::aom_codec_error_detail(&self.0)) }
-        }
-    }
-
-    impl Drop for Context {
-        fn drop(&mut self) {
-            // SAFETY: `self` exclusively owns the context.
-            let err = unsafe { raw::aom_codec_destroy(&mut self.0) };
-            assert_eq!(err, AOM_CODEC_OK, "port aom_codec_destroy");
+            self.last_error
+                .as_ref()
+                .and_then(|e| e.detail().map(ToOwned::to_owned))
         }
     }
 }
 
 /// Returns the default encoder configuration from both sides after asserting every field is
 /// identical.
-pub fn default_enc_config(usage: u32) -> Result<aom_codec_enc_cfg_t, c_int> {
+pub fn default_enc_config(usage: u32) -> Result<::aom::EncodeConfig, c_int> {
     let orig = original::enc_config_default(usage);
     let port = port::enc_config_default(usage);
     assert_eq!(
@@ -1682,14 +1759,14 @@ pub fn default_enc_config(usage: u32) -> Result<aom_codec_enc_cfg_t, c_int> {
         "enc_config_default({usage})"
     );
     let (orig, port) = (orig?, port?);
-    assert_enc_cfg_eq(&orig, &port);
-    Ok(orig)
+    assert_enc_cfg_eq(&orig, port.as_raw());
+    Ok(port)
 }
 
 /// Encodes with both the original C libaom and the Rust port side by side.
 pub struct EncoderPair {
     original: original::Context,
-    port: port::Context,
+    port: port::Encoder,
 }
 
 impl EncoderPair {
@@ -1697,13 +1774,18 @@ impl EncoderPair {
     pub fn open(config: &EncodeConfig) -> Result<Self, c_int> {
         let mut cfg = default_enc_config(config.usage)?;
         config.apply(&mut cfg);
-        Self::open_raw(&cfg, config.flags())
+        Self::open_config(&cfg, config.high_bit_depth())
     }
 
-    /// Opens both encoders from a raw `aom_codec_enc_cfg_t` (stats pointers must be null).
-    pub fn open_raw(cfg: &aom_codec_enc_cfg_t, flags: aom_codec_flags_t) -> Result<Self, c_int> {
-        let orig = original::Context::open_encoder(cfg, flags);
-        let port = port::Context::open_encoder(cfg, flags);
+    /// Opens both encoders from a `::aom::EncodeConfig`.
+    pub fn open_config(cfg: &::aom::EncodeConfig, high_bit_depth: bool) -> Result<Self, c_int> {
+        let flags = if high_bit_depth {
+            AOM_CODEC_USE_HIGHBITDEPTH as aom_codec_flags_t
+        } else {
+            0
+        };
+        let orig = original::Context::open_encoder(cfg.as_raw(), flags);
+        let port = port::Encoder::open(cfg, high_bit_depth);
         assert_eq!(
             orig.as_ref().err(),
             port.as_ref().err(),
@@ -1715,8 +1797,8 @@ impl EncoderPair {
         })
     }
 
-    pub fn set_config(&mut self, cfg: &aom_codec_enc_cfg_t) -> Result<(), c_int> {
-        let orig = self.original.set_config(cfg);
+    pub fn set_config(&mut self, cfg: &::aom::EncodeConfig) -> Result<(), c_int> {
+        let orig = self.original.set_config(cfg.as_raw());
         let port = self.port.set_config(cfg);
         assert_eq!(orig, port, "aom_codec_enc_config_set");
         if orig.is_err() {
@@ -1842,7 +1924,7 @@ pub struct DecodeCount {
 /// Decodes with both the original C libaom and the Rust port side by side.
 pub struct DecoderPair {
     original: original::Context,
-    port: port::Context,
+    port: port::Decoder,
     pub count: DecodeCount,
 }
 
@@ -1857,7 +1939,7 @@ impl DecoderPair {
             allow_lowbitdepth: config.allow_lowbitdepth,
         };
         let orig = original::Context::open_decoder(&raw_cfg, 0);
-        let port = port::Context::open_decoder(&raw_cfg, 0);
+        let port = port::Decoder::open(config);
         assert_eq!(
             orig.as_ref().err(),
             port.as_ref().err(),

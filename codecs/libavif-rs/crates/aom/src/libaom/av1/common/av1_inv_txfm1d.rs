@@ -32,8 +32,6 @@ pub(crate) extern "C-unwind" fn clamp_value(value: i32, bit: i8) -> i32 {
     let min_value: i64 = -((1 as i64) << bit as i32 - 1);
     return clamp64(value as i64, min_value, max_value) as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_idct4")]
 pub unsafe extern "C-unwind" fn av1_idct4(
     input: *const i32,
     output: *mut i32,
@@ -112,8 +110,6 @@ pub unsafe extern "C-unwind" fn av1_idct4(
         *stage_range.offset(stage as isize),
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_idct8")]
 pub unsafe extern "C-unwind" fn av1_idct8(
     input: *const i32,
     output: *mut i32,
@@ -300,8 +296,6 @@ pub unsafe extern "C-unwind" fn av1_idct8(
         *stage_range.offset(stage as isize),
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_idct16")]
 pub unsafe extern "C-unwind" fn av1_idct16(
     input: *const i32,
     output: *mut i32,
@@ -760,8 +754,6 @@ pub unsafe extern "C-unwind" fn av1_idct16(
         *stage_range.offset(stage as isize),
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_idct32")]
 pub unsafe extern "C-unwind" fn av1_idct32(
     input: *const i32,
     output: *mut i32,
@@ -1884,8 +1876,6 @@ pub unsafe extern "C-unwind" fn av1_idct32(
         *stage_range.offset(stage as isize),
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_iadst4")]
 pub unsafe extern "C-unwind" fn av1_iadst4(
     input: *const i32,
     output: *mut i32,
@@ -1971,8 +1961,6 @@ pub unsafe extern "C-unwind" fn av1_iadst4(
     *output.offset(2) = round_shift(x2, bit);
     *output.offset(3) = round_shift(x3, bit);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_iadst8")]
 pub unsafe extern "C-unwind" fn av1_iadst8(
     input: *const i32,
     output: *mut i32,
@@ -2218,8 +2206,6 @@ pub unsafe extern "C-unwind" fn av1_iadst8(
     *bf1.offset(6) = *bf0.offset(5);
     *bf1.offset(7) = -*bf0.offset(1);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_iadst16")]
 pub unsafe extern "C-unwind" fn av1_iadst16(
     input: *const i32,
     output: *mut i32,
@@ -2801,8 +2787,6 @@ pub unsafe extern "C-unwind" fn av1_iadst16(
     *bf1.offset(14) = *bf0.offset(9);
     *bf1.offset(15) = -*bf0.offset(1);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_iidentity4_c")]
 pub unsafe extern "C-unwind" fn av1_iidentity4_c(
     input: *const i32,
     output: *mut i32,
@@ -2825,8 +2809,6 @@ pub unsafe extern "C-unwind" fn av1_iidentity4_c(
         c"av1_iidentity4_c"
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_iidentity8_c")]
 pub unsafe extern "C-unwind" fn av1_iidentity8_c(
     input: *const i32,
     output: *mut i32,
@@ -2839,8 +2821,6 @@ pub unsafe extern "C-unwind" fn av1_iidentity8_c(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_iidentity16_c")]
 pub unsafe extern "C-unwind" fn av1_iidentity16_c(
     input: *const i32,
     output: *mut i32,
@@ -2863,8 +2843,6 @@ pub unsafe extern "C-unwind" fn av1_iidentity16_c(
         c"av1_iidentity16_c"
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_iidentity32_c")]
 pub unsafe extern "C-unwind" fn av1_iidentity32_c(
     input: *const i32,
     output: *mut i32,
@@ -2877,8 +2855,6 @@ pub unsafe extern "C-unwind" fn av1_iidentity32_c(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_idct64")]
 pub unsafe extern "C-unwind" fn av1_idct64(
     input: *const i32,
     output: *mut i32,
@@ -5576,14 +5552,4 @@ pub unsafe extern "C-unwind" fn av1_idct64(
         *bf0.offset(0) - *bf0.offset(63),
         *stage_range.offset(stage as isize),
     );
-}
-
-#[cfg(feature = "port-test-bridges")]
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_port_aom_inline_round_shift"
-)]
-pub unsafe extern "C-unwind" fn port_aom_inline_round_shift(value: i64, bit: i32) -> i32 {
-    round_shift(value, bit)
 }

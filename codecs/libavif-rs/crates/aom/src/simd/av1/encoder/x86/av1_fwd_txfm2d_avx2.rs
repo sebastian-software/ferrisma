@@ -44,6 +44,7 @@ use crate::av1::common::av1_txfm::{
 };
 use crate::av1::common::common_data::{tx_size_high, tx_size_wide};
 use crate::av1::encoder::av1_fwd_txfm2d::*;
+use crate::av1::encoder::hybrid_fwd_txfm::av1_lowbd_fwd_txfm_c;
 use crate::simd::aom_dsp__x86__transpose_sse2::*;
 use crate::simd::aom_dsp__x86__txfm_common_avx2::*;
 use crate::simd::aom_dsp__x86__txfm_common_sse2::*;
@@ -63,18 +64,6 @@ use core::arch::x86_64::*;
 // av1/common/enums.h
 type TX_SIZE = u8;
 type TX_TYPE = u8;
-
-extern "C-unwind" {
-    // av1/encoder/hybrid_fwd_txfm.c, declared with this crate's TxfmParam as the Neon
-    // translation does.
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_lowbd_fwd_txfm_c")]
-    fn av1_lowbd_fwd_txfm_c(
-        src_diff: *const i16,
-        coeff: *mut i32,
-        diff_stride: i32,
-        txfm_param: *mut TxfmParam,
-    );
-}
 
 type transform_1d_avx2 = Option<unsafe fn(*const __m256i, *mut __m256i, i8)>;
 type FwdTxfm2dFunc = Option<unsafe fn(*const i16, *mut i32, i32, u8, i32)>;
@@ -6439,11 +6428,6 @@ static fwd_txfm2d_func_ls: [FwdTxfm2dFunc; (TX_SIZES_ALL) as usize] = [
 // 32x8 transform
 // 16x64 transform
 // 64x16 transform
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_lowbd_fwd_txfm_avx2"
-)]
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_lowbd_fwd_txfm_avx2(
     src_diff: *const i16,

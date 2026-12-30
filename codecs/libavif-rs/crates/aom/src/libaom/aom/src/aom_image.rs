@@ -10,12 +10,249 @@
  */
 
 // Ported from upstream/aom/aom/src/aom_image.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+
+use core::marker::PhantomData;
+#[cfg(feature = "encode")]
+use core::mem;
+#[cfg(feature = "decode")]
+use core::ptr::NonNull;
+#[cfg(feature = "decode")]
+use core::slice;
 
 use crate::aom_mem::aom_mem::{aom_free, aom_memalign};
+#[cfg(feature = "decode")]
+use crate::api::Metadata;
+#[cfg(feature = "encode")]
+use crate::api::PixelFormat;
 use crate::platform::c_assert;
 use crate::types::*;
-use libc::{calloc, free, malloc, memcpy, memset, realloc};
+use libc::{calloc, free, malloc, memcpy, memset};
+
+/// A borrowed plane of uncompressed input samples for [`Frame`](crate::Frame).
+#[cfg(feature = "encode")]
+#[derive(Clone, Copy, Debug)]
+pub struct PlaneRef<'a> {
+    pub(crate) data: *const u8,
+    pub(crate) stride: usize,
+    pub(crate) byte_len: usize,
+    _marker: PhantomData<&'a [u8]>,
+}
+
+#[cfg(feature = "encode")]
+impl<'a> PlaneRef<'a> {
+    /// Borrows an 8-bit plane with `stride` bytes between adjacent rows.
+    pub const fn from_u8(data: &'a [u8], stride: usize) -> Self {
+        Self {
+            data: data.as_ptr(),
+            stride,
+            byte_len: data.len(),
+            _marker: PhantomData,
+        }
+    }
+
+    /// Borrows a 10- or 12-bit plane stored in native-endian `u16` samples,
+    /// with `stride_samples` elements between adjacent rows.
+    pub const fn from_u16(data: &'a [u16], stride_samples: usize) -> Self {
+        Self {
+            data: data.as_ptr().cast::<u8>(),
+            stride: stride_samples.saturating_mul(2),
+            byte_len: data.len().saturating_mul(2),
+            _marker: PhantomData,
+        }
+    }
+
+    /// Borrows a plane from a raw pointer, byte stride, and accessible extent.
+    ///
+    /// This allows callers whose row padding bytes may be uninitialized (for
+    /// example, `&[MaybeUninit<u8>]`) to pass planes without constructing a
+    /// `&[u8]` slice over uninitialized padding.
+    ///
+    /// # Safety
+    ///
+    /// - `data` must be valid for reads over the active sample bytes of every
+    ///   row (`(height - 1) * stride + row_bytes <= byte_len`) for `'a`.
+    /// - Every active sample byte (width * sample_bytes per row) must be
+    ///   initialized.
+    /// - For high-bit-depth frames (> 8 bits), `data` must be 2-byte aligned
+    ///   and `stride` must be even.
+    pub const unsafe fn from_raw_parts(data: *const u8, stride: usize, byte_len: usize) -> Self {
+        Self {
+            data,
+            stride,
+            byte_len,
+            _marker: PhantomData,
+        }
+    }
+}
+
+#[cfg(feature = "encode")]
+pub(crate) fn build_frame_image(
+    width: u32,
+    height: u32,
+    high_bit_depth: bool,
+    format: PixelFormat,
+    planes: [Option<PlaneRef<'_>>; 3],
+) -> aom_image_t {
+    let (base_fmt, base_bps) = match format {
+        PixelFormat::I400 | PixelFormat::I420 => (AOM_IMG_FMT_I420, 12),
+        PixelFormat::I422 => (AOM_IMG_FMT_I422, 16),
+        PixelFormat::I444 => (AOM_IMG_FMT_I444, 24),
+    };
+    let (shift_x, shift_y) = format.chroma_shift();
+    // SAFETY: all-zero `aom_image_t` is valid; `Frame::from_planes` has
+    // already validated dimensions, alignment, strides, and extents.
+    let mut img: aom_image_t = unsafe { mem::zeroed() };
+    img.fmt = if high_bit_depth {
+        base_fmt | (AOM_IMG_FMT_HIGHBITDEPTH as u32)
+    } else {
+        base_fmt
+    };
+    img.bit_depth = if high_bit_depth { 16 } else { 8 };
+    img.bps = if high_bit_depth {
+        base_bps * 2
+    } else {
+        base_bps
+    };
+    img.monochrome = i32::from(format == PixelFormat::I400);
+    img.w = width;
+    img.h = height;
+    img.d_w = width;
+    img.d_h = height;
+    img.r_w = width;
+    img.r_h = height;
+    img.x_chroma_shift = shift_x;
+    img.y_chroma_shift = shift_y;
+    for (index, plane) in planes.iter().enumerate().take(format.plane_count()) {
+        if let Some(plane) = plane {
+            img.planes[index] = plane.data.cast_mut();
+            img.stride[index] = plane.stride as i32;
+        }
+    }
+    img
+}
+
+/// A borrowed plane of a decoded [`Picture`](crate::Picture).
+#[cfg(feature = "decode")]
+#[derive(Clone, Copy, Debug)]
+pub struct DecodedPlane<'a> {
+    pub(crate) data: NonNull<u8>,
+    pub(crate) stride: usize,
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+    pub(crate) sample_bytes: usize,
+    pub(crate) _marker: PhantomData<&'a [u8]>,
+}
+
+#[cfg(feature = "decode")]
+impl<'a> DecodedPlane<'a> {
+    /// Pointer to the first row. Samples are `u8` (8-bit) or native-endian
+    /// `u16` (10- or 12-bit) and stay valid for `'a`.
+    pub fn data(&self) -> NonNull<u8> {
+        self.data
+    }
+
+    /// Bytes from one row to the next.
+    pub fn stride(&self) -> usize {
+        self.stride
+    }
+
+    /// Active samples per row.
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    /// Number of active rows.
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    /// Bytes per stored sample (`1` for 8-bit, `2` for 10- or 12-bit).
+    pub fn sample_bytes(&self) -> usize {
+        self.sample_bytes
+    }
+
+    /// Whether samples are stored as native-endian `u16` values (`> 8`-bit).
+    pub fn is_high_bit_depth(&self) -> bool {
+        self.sample_bytes == 2
+    }
+
+    /// Active sample bytes of row `y` (excluding stride padding).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `y >= self.height()`.
+    pub fn row(&self, y: usize) -> &'a [u8] {
+        assert!(
+            y < self.height,
+            "row {y} out of bounds for height {}",
+            self.height
+        );
+        let row_bytes = self.width * self.sample_bytes;
+        // SAFETY: `y < self.height` and `self` borrows a valid decoded
+        // `aom_image_t` plane for `'a`, with `row_bytes <= self.stride`.
+        unsafe { slice::from_raw_parts(self.data.as_ptr().add(y * self.stride), row_bytes) }
+    }
+}
+
+#[cfg(feature = "decode")]
+pub(crate) fn picture_metadata_count(img: &aom_image_t) -> usize {
+    if img.metadata.is_null() {
+        return 0;
+    }
+    // SAFETY: `img` is a valid decoded `aom_image_t` whose non-null `metadata`
+    // pointer refers to a live `aom_metadata_array_t`.
+    unsafe { (*img.metadata).sz }
+}
+
+#[cfg(feature = "decode")]
+pub(crate) fn picture_metadata(img: &aom_image_t, index: usize) -> Option<Metadata<'_>> {
+    if img.metadata.is_null() {
+        return None;
+    }
+    // SAFETY: `img` is a valid decoded `aom_image_t`; `index` is bounds-checked
+    // against `array.sz`, and the payload slice borrows `img` for `'_`.
+    unsafe {
+        let array = &*img.metadata;
+        if index >= array.sz || array.metadata_array.is_null() {
+            return None;
+        }
+        let item = (*array.metadata_array.add(index)).as_ref()?;
+        let payload = if item.payload.is_null() || item.sz == 0 {
+            &[]
+        } else {
+            slice::from_raw_parts(item.payload, item.sz)
+        };
+        Some(Metadata {
+            kind: item.type_0,
+            payload,
+        })
+    }
+}
+
+pub(crate) fn image_samples(img: &aom_image_t, planes: usize) -> Vec<u16> {
+    let mut out = Vec::new();
+    let high = img.fmt & (AOM_IMG_FMT_HIGHBITDEPTH as u32) != 0;
+    // SAFETY: `img` comes from `AV1_GET_NEW_FRAME_IMAGE` on a live codec
+    // context, so its plane pointers and strides cover `plane_width` x
+    // `plane_height` samples for each active plane.
+    unsafe {
+        for plane in 0..planes.min(3) {
+            let width = aom_img_plane_width(img, plane as i32) as usize;
+            let height = aom_img_plane_height(img, plane as i32) as usize;
+            for y in 0..height {
+                let row = img.planes[plane].offset(y as isize * img.stride[plane] as isize);
+                for x in 0..width {
+                    out.push(if high {
+                        row.cast::<u16>().add(x).read()
+                    } else {
+                        u16::from(row.add(x).read())
+                    });
+                }
+            }
+        }
+    }
+    out
+}
 
 #[inline]
 extern "C-unwind" fn align_image_dimension(d: u32, subsampling: u32, size_align: u32) -> u32 {
@@ -277,31 +514,6 @@ unsafe extern "C-unwind" fn img_alloc_helper(
     aom_img_free(img);
     return 0 as *mut aom_image_t;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_alloc")]
-pub unsafe extern "C-unwind" fn aom_img_alloc(
-    img: *mut aom_image_t,
-    fmt: aom_img_fmt_t,
-    d_w: u32,
-    d_h: u32,
-    align: u32,
-) -> *mut aom_image_t {
-    return img_alloc_helper(
-        img,
-        fmt,
-        d_w,
-        d_h,
-        align,
-        align,
-        1 as u32,
-        0 as u32,
-        0 as *mut u8,
-        None,
-        core::ptr::null_mut::<core::ffi::c_void>(),
-    );
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_alloc_with_cb")]
 pub unsafe extern "C-unwind" fn aom_img_alloc_with_cb(
     img: *mut aom_image_t,
     fmt: aom_img_fmt_t,
@@ -325,60 +537,6 @@ pub unsafe extern "C-unwind" fn aom_img_alloc_with_cb(
         cb_priv,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_wrap")]
-pub unsafe extern "C-unwind" fn aom_img_wrap(
-    img: *mut aom_image_t,
-    fmt: aom_img_fmt_t,
-    d_w: u32,
-    d_h: u32,
-    stride_align: u32,
-    img_data: *mut u8,
-) -> *mut aom_image_t {
-    return img_alloc_helper(
-        img,
-        fmt,
-        d_w,
-        d_h,
-        1 as u32,
-        stride_align,
-        1 as u32,
-        0 as u32,
-        img_data,
-        None,
-        core::ptr::null_mut::<core::ffi::c_void>(),
-    );
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_img_alloc_with_border"
-)]
-pub unsafe extern "C-unwind" fn aom_img_alloc_with_border(
-    img: *mut aom_image_t,
-    fmt: aom_img_fmt_t,
-    d_w: u32,
-    d_h: u32,
-    align: u32,
-    size_align: u32,
-    border: u32,
-) -> *mut aom_image_t {
-    return img_alloc_helper(
-        img,
-        fmt,
-        d_w,
-        d_h,
-        align,
-        align,
-        size_align,
-        border,
-        0 as *mut u8,
-        None,
-        core::ptr::null_mut::<core::ffi::c_void>(),
-    );
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_set_rect")]
 pub unsafe extern "C-unwind" fn aom_img_set_rect(
     img: *mut aom_image_t,
     mut x: u32,
@@ -460,35 +618,6 @@ pub unsafe extern "C-unwind" fn aom_img_set_rect(
     }
     return -1;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_flip")]
-pub unsafe extern "C-unwind" fn aom_img_flip(img: *mut aom_image_t) {
-    let chroma_height: u32 =
-        ((*img).d_h).wrapping_add((*img).y_chroma_shift) >> (*img).y_chroma_shift;
-    if !((*img).planes[AOM_PLANE_Y as usize]).is_null() {
-        (*img).planes[AOM_PLANE_Y as usize] = ((*img).planes[AOM_PLANE_Y as usize]).offset(
-            (((*img).d_h).wrapping_sub(1 as u32) as isize
-                * (*img).stride[AOM_PLANE_Y as usize] as isize) as isize,
-        );
-    }
-    (*img).stride[AOM_PLANE_Y as usize] = -(*img).stride[AOM_PLANE_Y as usize];
-    if !((*img).planes[AOM_PLANE_U as usize]).is_null() {
-        (*img).planes[AOM_PLANE_U as usize] = ((*img).planes[AOM_PLANE_U as usize]).offset(
-            (chroma_height.wrapping_sub(1 as u32) as isize
-                * (*img).stride[AOM_PLANE_U as usize] as isize) as isize,
-        );
-    }
-    (*img).stride[AOM_PLANE_U as usize] = -(*img).stride[AOM_PLANE_U as usize];
-    if !((*img).planes[AOM_PLANE_V as usize]).is_null() {
-        (*img).planes[AOM_PLANE_V as usize] = ((*img).planes[AOM_PLANE_V as usize]).offset(
-            (chroma_height.wrapping_sub(1 as u32) as isize
-                * (*img).stride[AOM_PLANE_V as usize] as isize) as isize,
-        );
-    }
-    (*img).stride[AOM_PLANE_V as usize] = -(*img).stride[AOM_PLANE_V as usize];
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_free")]
 pub unsafe extern "C-unwind" fn aom_img_free(img: *mut aom_image_t) {
     if !img.is_null() {
         aom_img_remove_metadata(img);
@@ -500,8 +629,6 @@ pub unsafe extern "C-unwind" fn aom_img_free(img: *mut aom_image_t) {
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_plane_width")]
 pub unsafe extern "C-unwind" fn aom_img_plane_width(img: *const aom_image_t, plane: i32) -> i32 {
     if plane > 0 {
         return (((*img).d_w).wrapping_add((*img).x_chroma_shift) >> (*img).x_chroma_shift) as i32;
@@ -509,8 +636,6 @@ pub unsafe extern "C-unwind" fn aom_img_plane_width(img: *const aom_image_t, pla
         return (*img).d_w as i32;
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_plane_height")]
 pub unsafe extern "C-unwind" fn aom_img_plane_height(img: *const aom_image_t, plane: i32) -> i32 {
     if plane > 0 {
         return (((*img).d_h).wrapping_add((*img).y_chroma_shift) >> (*img).y_chroma_shift) as i32;
@@ -518,11 +643,6 @@ pub unsafe extern "C-unwind" fn aom_img_plane_height(img: *const aom_image_t, pl
         return (*img).d_h as i32;
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_img_metadata_alloc"
-)]
 pub unsafe extern "C-unwind" fn aom_img_metadata_alloc(
     type_0: u32,
     data: *const u8,
@@ -552,8 +672,6 @@ pub unsafe extern "C-unwind" fn aom_img_metadata_alloc(
     (*metadata).insert_flag = insert_flag;
     return metadata;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_metadata_free")]
 pub unsafe extern "C-unwind" fn aom_img_metadata_free(metadata: *mut aom_metadata_t) {
     if !metadata.is_null() {
         if !((*metadata).payload).is_null() {
@@ -562,11 +680,6 @@ pub unsafe extern "C-unwind" fn aom_img_metadata_free(metadata: *mut aom_metadat
         free(metadata as *mut core::ffi::c_void);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_img_metadata_array_alloc"
-)]
 pub unsafe extern "C-unwind" fn aom_img_metadata_array_alloc(
     sz: usize,
 ) -> *mut aom_metadata_array_t {
@@ -588,11 +701,6 @@ pub unsafe extern "C-unwind" fn aom_img_metadata_array_alloc(
     }
     return arr;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_img_metadata_array_free"
-)]
 pub unsafe extern "C-unwind" fn aom_img_metadata_array_free(arr: *mut aom_metadata_array_t) {
     if !arr.is_null() {
         if !((*arr).metadata_array).is_null() {
@@ -606,82 +714,54 @@ pub unsafe extern "C-unwind" fn aom_img_metadata_array_free(arr: *mut aom_metada
         free(arr as *mut core::ffi::c_void);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_add_metadata")]
-pub unsafe extern "C-unwind" fn aom_img_add_metadata(
-    img: *mut aom_image_t,
-    type_0: u32,
-    data: *const u8,
-    sz: usize,
-    insert_flag: aom_metadata_insert_flags_t,
-) -> i32 {
-    if img.is_null() {
-        return -1;
-    }
-    if ((*img).metadata).is_null() {
-        (*img).metadata = aom_img_metadata_array_alloc(0 as usize);
-        if ((*img).metadata).is_null() {
-            return -1;
-        }
-    }
-    if insert_flag as u32 & AOM_MIF_LAYER_SPECIFIC as u32 != 0
-        && (type_0 == OBU_METADATA_TYPE_SCALABILITY as i32 as u32
-            || type_0 == OBU_METADATA_TYPE_TIMECODE as i32 as u32)
-    {
-        return -1;
-    }
-    let metadata: *mut aom_metadata_t = aom_img_metadata_alloc(type_0, data, sz, insert_flag);
-    if metadata.is_null() {
-        return -1;
-    }
-    let metadata_array: *mut *mut aom_metadata_t = realloc(
-        (*(*img).metadata).metadata_array as *mut core::ffi::c_void,
-        ((*(*img).metadata).sz)
-            .wrapping_add(1 as usize)
-            .wrapping_mul(::core::mem::size_of::<*mut aom_metadata_t>() as usize),
-    ) as *mut *mut aom_metadata_t;
-    if metadata_array.is_null() {
-        aom_img_metadata_free(metadata);
-        return -1;
-    }
-    (*(*img).metadata).metadata_array = metadata_array;
-    let fresh0 =
-        &raw mut *((*(*img).metadata).metadata_array).offset((*(*img).metadata).sz as isize);
-    *fresh0 = metadata;
-    (*(*img).metadata).sz = ((*(*img).metadata).sz).wrapping_add(1);
-    return 0;
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_img_remove_metadata"
-)]
 pub unsafe extern "C-unwind" fn aom_img_remove_metadata(img: *mut aom_image_t) {
     if !img.is_null() && !((*img).metadata).is_null() {
         aom_img_metadata_array_free((*img).metadata);
         (*img).metadata = 0 as *mut aom_metadata_array_t;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_get_metadata")]
-pub unsafe extern "C-unwind" fn aom_img_get_metadata(
-    img: *const aom_image_t,
-    index: usize,
-) -> *const aom_metadata_t {
-    if img.is_null() {
-        return 0 as *const aom_metadata_t;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allocation_overflow_paths_fail_cleanly() {
+        // SAFETY: Passing oversized dimensions exercises libaom's overflow
+        // guards; null return is expected and checked.
+        unsafe {
+            let huge = img_alloc_helper(
+                core::ptr::null_mut(),
+                AOM_IMG_FMT_I420,
+                u32::MAX,
+                u32::MAX,
+                16,
+                16,
+                1,
+                0,
+                core::ptr::null_mut(),
+                None,
+                core::ptr::null_mut(),
+            );
+            assert!(huge.is_null(), "expected overflow rejection for u32::MAX");
+
+            let huge_border = img_alloc_helper(
+                core::ptr::null_mut(),
+                AOM_IMG_FMT_I42016,
+                1 << 20,
+                1 << 20,
+                32,
+                32,
+                32,
+                128,
+                core::ptr::null_mut(),
+                None,
+                core::ptr::null_mut(),
+            );
+            assert!(
+                huge_border.is_null(),
+                "expected overflow rejection with border"
+            );
+        }
     }
-    let array: *const aom_metadata_array_t = (*img).metadata;
-    if !array.is_null() && index < (*array).sz {
-        return *((*array).metadata_array).offset(index as isize);
-    }
-    return 0 as *const aom_metadata_t;
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_img_num_metadata")]
-pub unsafe extern "C-unwind" fn aom_img_num_metadata(img: *const aom_image_t) -> usize {
-    if img.is_null() || ((*img).metadata).is_null() {
-        return 0 as usize;
-    }
-    return (*(*img).metadata).sz;
 }

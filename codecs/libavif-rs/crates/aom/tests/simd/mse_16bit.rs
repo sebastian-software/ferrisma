@@ -22,16 +22,7 @@ use aom::simd::aom_dsp__x86__variance_avx2::{aom_mse_16xh_16bit_avx2, aom_mse_wx
 #[cfg(target_arch = "x86_64")]
 use aom::simd::aom_dsp__x86__variance_sse2::{aom_mse_16xh_16bit_sse2, aom_mse_wxh_16bit_sse2};
 
-extern "C-unwind" {
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_mse_wxh_16bit_c")]
-    fn aom_mse_wxh_16bit_c(dst: *mut u8, dstride: i32, src: *mut u16, sstride: i32, w: i32,
-                           h: i32) -> u64;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_mse_16xh_16bit_c")]
-    fn aom_mse_16xh_16bit_c(dst: *mut u8, dstride: i32, src: *mut u16, w: i32, h: i32) -> u64;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_mse_wxh_16bit_highbd_c")]
-    fn aom_mse_wxh_16bit_highbd_c(dst: *mut u16, dstride: i32, src: *mut u16, sstride: i32,
-                                  w: i32, h: i32) -> u64;
-}
+use aom::aom_dsp::variance::{aom_mse_16xh_16bit_c, aom_mse_wxh_16bit_c, aom_mse_wxh_16bit_highbd_c};
 
 // av1/common/cdef_block.h
 const CDEF_VERY_LARGE: u16 = 0x4000;

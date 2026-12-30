@@ -154,8 +154,6 @@ unsafe extern "C-unwind" fn get_filter_level(
             [(*mbmi).ref_frame[0] as usize][mode_lf_lut[(*mbmi).mode as usize] as usize];
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_loop_filter_init")]
 pub unsafe extern "C-unwind" fn av1_loop_filter_init(cm: *mut AV1_COMMON) {
     c_assert!(
         MB_MODE_COUNT as i32
@@ -180,11 +178,6 @@ pub unsafe extern "C-unwind" fn av1_loop_filter_init(cm: *mut AV1_COMMON) {
         lvl += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_loop_filter_frame_init"
-)]
 pub unsafe extern "C-unwind" fn av1_loop_filter_frame_init(
     cm: *mut AV1_COMMON,
     plane_start: i32,
@@ -1807,11 +1800,6 @@ unsafe extern "C-unwind" fn filter_vert_chroma(
         }
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_filter_block_plane_vert"
-)]
 pub unsafe extern "C-unwind" fn av1_filter_block_plane_vert(
     cm: *const AV1_COMMON,
     xd: *const MACROBLOCKD,
@@ -1889,11 +1877,6 @@ pub unsafe extern "C-unwind" fn av1_filter_block_plane_vert(
         y += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_filter_block_plane_vert_opt"
-)]
 pub unsafe extern "C-unwind" fn av1_filter_block_plane_vert_opt(
     cm: *const AV1_COMMON,
     xd: *const MACROBLOCKD,
@@ -1967,11 +1950,6 @@ pub unsafe extern "C-unwind" fn av1_filter_block_plane_vert_opt(
         y += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_filter_block_plane_vert_opt_chroma"
-)]
 pub unsafe extern "C-unwind" fn av1_filter_block_plane_vert_opt_chroma(
     cm: *const AV1_COMMON,
     xd: *const MACROBLOCKD,
@@ -2838,11 +2816,6 @@ unsafe extern "C-unwind" fn filter_horz_chroma(
         }
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_filter_block_plane_horz"
-)]
 pub unsafe extern "C-unwind" fn av1_filter_block_plane_horz(
     cm: *const AV1_COMMON,
     xd: *const MACROBLOCKD,
@@ -2924,11 +2897,6 @@ pub unsafe extern "C-unwind" fn av1_filter_block_plane_horz(
         x += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_filter_block_plane_horz_opt"
-)]
 pub unsafe extern "C-unwind" fn av1_filter_block_plane_horz_opt(
     cm: *const AV1_COMMON,
     xd: *const MACROBLOCKD,
@@ -3006,11 +2974,6 @@ pub unsafe extern "C-unwind" fn av1_filter_block_plane_horz_opt(
         x += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_filter_block_plane_horz_opt_chroma"
-)]
 pub unsafe extern "C-unwind" fn av1_filter_block_plane_horz_opt_chroma(
     cm: *const AV1_COMMON,
     xd: *const MACROBLOCKD,

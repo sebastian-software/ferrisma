@@ -70,8 +70,6 @@ pub(crate) extern "C-unwind" fn get_plane_type(plane: i32) -> PLANE_TYPE {
         PLANE_TYPE_UV as i32
     }) as PLANE_TYPE;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_left_block_mode")]
 pub unsafe extern "C-unwind" fn av1_left_block_mode(
     left_mi: *const MB_MODE_INFO,
 ) -> PREDICTION_MODE {
@@ -87,8 +85,6 @@ pub unsafe extern "C-unwind" fn av1_left_block_mode(
     );
     return (*left_mi).mode;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_above_block_mode")]
 pub unsafe extern "C-unwind" fn av1_above_block_mode(
     above_mi: *const MB_MODE_INFO,
 ) -> PREDICTION_MODE {
@@ -104,11 +100,6 @@ pub unsafe extern "C-unwind" fn av1_above_block_mode(
     );
     return (*above_mi).mode;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_set_entropy_contexts"
-)]
 pub unsafe extern "C-unwind" fn av1_set_entropy_contexts(
     xd: *const MACROBLOCKD,
     pd: *mut macroblockd_plane,
@@ -176,11 +167,6 @@ pub unsafe extern "C-unwind" fn av1_set_entropy_contexts(
         );
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_reset_entropy_context"
-)]
 pub unsafe extern "C-unwind" fn av1_reset_entropy_context(
     xd: *mut MACROBLOCKD,
     bsize: BLOCK_SIZE,
@@ -215,11 +201,6 @@ pub unsafe extern "C-unwind" fn av1_reset_entropy_context(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_reset_loop_filter_delta"
-)]
 pub unsafe extern "C-unwind" fn av1_reset_loop_filter_delta(xd: *mut MACROBLOCKD, num_planes: i32) {
     (*xd).delta_lf_from_base = 0 as i8;
     let frame_lf_count: i32 = if num_planes > 1 {
@@ -233,11 +214,6 @@ pub unsafe extern "C-unwind" fn av1_reset_loop_filter_delta(xd: *mut MACROBLOCKD
         lf_id += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_reset_loop_restoration"
-)]
 pub unsafe extern "C-unwind" fn av1_reset_loop_restoration(xd: *mut MACROBLOCKD, num_planes: i32) {
     let mut p: i32 = 0;
     while p < num_planes {
@@ -246,11 +222,6 @@ pub unsafe extern "C-unwind" fn av1_reset_loop_restoration(xd: *mut MACROBLOCKD,
         p += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_setup_block_planes"
-)]
 pub unsafe extern "C-unwind" fn av1_setup_block_planes(
     xd: *mut MACROBLOCKD,
     ss_x: i32,

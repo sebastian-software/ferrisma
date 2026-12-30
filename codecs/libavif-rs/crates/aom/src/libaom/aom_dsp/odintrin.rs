@@ -14,8 +14,8 @@
 // Ported from upstream/aom/aom_dsp/odintrin.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_OD_DIVU_SMALL_CONSTS")]
+#![forbid(unsafe_code)]
+
 pub static mut OD_DIVU_SMALL_CONSTS: [[u32; 2]; 1024] = [
     [0xffffffff, 0xffffffff],
     [0xffffffff, 0xffffffff],

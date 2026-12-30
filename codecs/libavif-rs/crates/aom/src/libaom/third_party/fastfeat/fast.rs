@@ -38,11 +38,6 @@ use crate::third_party::fastfeat::nonmax::aom_nonmax_suppression;
 use crate::types::*;
 use libc::free;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_fast9_detect_nonmax"
-)]
 pub unsafe extern "C-unwind" fn aom_fast9_detect_nonmax(
     im: *const byte,
     xsize: i32,

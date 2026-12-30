@@ -5,7 +5,7 @@ Extends AddressSanitizer coverage (ADR 0009, ADR 0052) with ThreadSanitizer
 (`thread`), LeakSanitizer (`leak`), MemorySanitizer (`memory`), and Undefined
 Behavior checks (`undefined`: Rust `-Zub-checks=yes` + Clang `-fsanitize=undefined`)
 for:
-- `aom` (`ferrisma-libaom` + `tests/ports/aom_roundtrip.c`)
+- `aom` (`ferrisma-libaom` Rust tests), which has no C interface
 - `dav1d` (`ferrisma-dav1d` + `ferrisma-libavif` `safe_api`), which has no C interface
 
 Also provides native `libvmaf` Meson sanitizer instrumentation planning (and
@@ -103,15 +103,11 @@ SANITIZER_SPECS: dict[str, dict[str, object]] = {
 CRATE_SPECS: dict[str, dict[str, object]] = {
     "aom": {
         "package": "ferrisma-libaom",
-        "archive_name": "libaom.a",
-        "c_source": "tests/ports/aom_roundtrip.c",
-        "c_std": "c11",
-        "include_dir": "upstream/aom",
         "smoke_rust_tests": (
             {"package": "ferrisma-libaom", "args": ("--lib", "--test", "fault_sweeps", "--test", "feature_configs", "--test", "dispatch_scope")},
         ),
         "full_rust_tests": (
-            {"package": "ferrisma-libaom", "args": ("--lib", "--test", "fault_sweeps", "--test", "feature_configs", "--test", "dispatch_scope", "--test", "dsp_golden")},
+            {"package": "ferrisma-libaom", "args": ("--lib", "--test", "fault_sweeps", "--test", "feature_configs", "--test", "dispatch_scope", "--test", "qmatrix_level", "--test", "dsp_golden")},
         ),
     },
     "dav1d": {
@@ -926,6 +922,13 @@ def parse_args(
 
     if args.vmaf_source is not None:
         args.vmaf = True
+
+    if args.skip_rust_tests and not any(
+        "c_source" in CRATE_SPECS[crate] for crate in args.crates
+    ):
+        parser.error(
+            "--skip-rust-tests would execute 0 tests because none of the selected crates define a C-ABI harness"
+        )
 
     return args
 

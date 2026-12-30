@@ -216,16 +216,9 @@ unsafe extern "C-unwind" fn rc_init_minq_luts() {
         AOM_BITS_12,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_rc_init_minq_luts")]
 pub unsafe extern "C-unwind" fn av1_rc_init_minq_luts() {
     aom_once(Some(rc_init_minq_luts));
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_convert_qindex_to_q"
-)]
 pub unsafe extern "C-unwind" fn av1_convert_qindex_to_q(
     qindex: i32,
     bit_depth: aom_bit_depth_t,
@@ -252,11 +245,6 @@ pub unsafe extern "C-unwind" fn av1_convert_qindex_to_q(
         }
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_convert_q_to_qindex"
-)]
 pub unsafe extern "C-unwind" fn av1_convert_q_to_qindex(q: f64, bit_depth: aom_bit_depth_t) -> i32 {
     let mut qindex: i32 = MINQ;
     while qindex < MAXQ && av1_convert_qindex_to_q(qindex, bit_depth) < q {
@@ -318,8 +306,6 @@ unsafe extern "C-unwind" fn adjust_rtc_keyframe(rc: *const RATE_CONTROL, enumera
     }
     return enumerator;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_rc_bits_per_mb")]
 pub unsafe extern "C-unwind" fn av1_rc_bits_per_mb(
     cpi: *const AV1_COMP,
     frame_type: FRAME_TYPE,
@@ -364,11 +350,6 @@ pub unsafe extern "C-unwind" fn av1_rc_bits_per_mb(
     }
     return (enumerator as f64 * correction_factor / q) as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_estimate_bits_at_q"
-)]
 pub unsafe extern "C-unwind" fn av1_estimate_bits_at_q(
     cpi: *const AV1_COMP,
     q: i32,
@@ -493,11 +474,6 @@ unsafe extern "C-unwind" fn update_buffer_level(cpi: *mut AV1_COMP, encoded_fram
         );
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_rc_get_default_min_gf_interval"
-)]
 pub extern "C-unwind" fn av1_rc_get_default_min_gf_interval(
     width: i32,
     height: i32,
@@ -534,8 +510,6 @@ extern "C-unwind" fn get_default_max_gf_interval(framerate: f64, min_gf_interval
         min_gf_interval
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_primary_rc_init")]
 pub unsafe extern "C-unwind" fn av1_primary_rc_init(
     oxcf: *const AV1EncoderConfig,
     p_rc: *mut PRIMARY_RATE_CONTROL,
@@ -603,8 +577,6 @@ pub unsafe extern "C-unwind" fn av1_primary_rc_init(
     };
     (*p_rc).rolling_actual_bits = (*p_rc).rolling_target_bits;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_rc_init")]
 pub unsafe extern "C-unwind" fn av1_rc_init(oxcf: *const AV1EncoderConfig, rc: *mut RATE_CONTROL) {
     let rc_cfg: *const RateControlCfg = &(*oxcf).rc_cfg;
     (*rc).frames_since_key = 8;
@@ -670,8 +642,6 @@ unsafe extern "C-unwind" fn check_buffer_below_thresh(
         return 0 != 0;
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_rc_drop_frame")]
 pub unsafe extern "C-unwind" fn av1_rc_drop_frame(cpi: *mut AV1_COMP) -> i32 {
     let oxcf: *const AV1EncoderConfig = &raw mut (*cpi).oxcf;
     let rc: *mut RATE_CONTROL = &raw mut (*cpi).rc;
@@ -1058,11 +1028,6 @@ unsafe extern "C-unwind" fn set_rate_correction_factor(
         }
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_rc_update_rate_correction_factors"
-)]
 pub unsafe extern "C-unwind" fn av1_rc_update_rate_correction_factors(
     cpi: *mut AV1_COMP,
     is_encode_stage: i32,
@@ -1276,8 +1241,6 @@ unsafe extern "C-unwind" fn find_closest_qindex_by_rate(
         prev_q
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_rc_regulate_q")]
 pub unsafe extern "C-unwind" fn av1_rc_regulate_q(
     cpi: *const AV1_COMP,
     target_bits_per_frame: i32,
@@ -2992,11 +2955,6 @@ unsafe extern "C-unwind" fn rc_compute_variance_onepass_rt(cpi: *mut AV1_COMP) {
         (*cpi).rec_sse = if fsse > 0 as u64 { fsse } else { 1 as u64 };
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_rc_pick_q_and_bounds"
-)]
 pub unsafe extern "C-unwind" fn av1_rc_pick_q_and_bounds(
     cpi: *mut AV1_COMP,
     width: i32,
@@ -3032,11 +2990,6 @@ pub unsafe extern "C-unwind" fn av1_rc_pick_q_and_bounds(
     }
     return q;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_rc_compute_frame_size_bounds"
-)]
 pub unsafe extern "C-unwind" fn av1_rc_compute_frame_size_bounds(
     cpi: *const AV1_COMP,
     frame_target: i32,
@@ -3074,11 +3027,6 @@ pub unsafe extern "C-unwind" fn av1_rc_compute_frame_size_bounds(
             }) as i32;
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_rc_set_frame_target"
-)]
 pub unsafe extern "C-unwind" fn av1_rc_set_frame_target(
     cpi: *mut AV1_COMP,
     target: i32,
@@ -3113,11 +3061,6 @@ unsafe extern "C-unwind" fn update_golden_frame_stats(cpi: *mut AV1_COMP) {
         (*rc).frames_since_golden += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_rc_postencode_update"
-)]
 pub unsafe extern "C-unwind" fn av1_rc_postencode_update(cpi: *mut AV1_COMP, bytes_used: u64) {
     let cm: *const AV1_COMMON = &raw mut (*cpi).common;
     let current_frame: *const CurrentFrame = &(*cm).current_frame;
@@ -3233,11 +3176,6 @@ pub unsafe extern "C-unwind" fn av1_rc_postencode_update(cpi: *mut AV1_COMP, byt
     (*rc).prev_frame_is_dropped = 0;
     (*rc).drop_count_consec = 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_rc_postencode_update_drop_frame"
-)]
 pub unsafe extern "C-unwind" fn av1_rc_postencode_update_drop_frame(cpi: *mut AV1_COMP) {
     update_buffer_level(cpi, 0);
     (*cpi).rc.rc_2_frame = 0;
@@ -3258,8 +3196,6 @@ pub unsafe extern "C-unwind" fn av1_rc_postencode_update_drop_frame(cpi: *mut AV
     }
     (*cpi).svc.prev_number_temporal_layers = (*cpi).svc.number_temporal_layers;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_find_qindex")]
 pub unsafe extern "C-unwind" fn av1_find_qindex(
     desired_q: f64,
     bit_depth: aom_bit_depth_t,
@@ -3300,8 +3236,6 @@ pub unsafe extern "C-unwind" fn av1_find_qindex(
     );
     return low;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_compute_qdelta")]
 pub unsafe extern "C-unwind" fn av1_compute_qdelta(
     rc: *const RATE_CONTROL,
     qstart: f64,
@@ -3350,11 +3284,6 @@ unsafe extern "C-unwind" fn find_qindex_by_rate(
             || low == worst_qindex, c"av1_rc_bits_per_mb(cpi, frame_type, low, 1.0, 0) <= desired_bits_per_mb || low == worst_qindex", c"upstream/aom/av1/encoder/ratectrl.c", 2672, c"find_qindex_by_rate");
     return low;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_compute_qdelta_by_rate"
-)]
 pub unsafe extern "C-unwind" fn av1_compute_qdelta_by_rate(
     cpi: *const AV1_COMP,
     frame_type: FRAME_TYPE,
@@ -3402,11 +3331,6 @@ unsafe extern "C-unwind" fn set_gf_interval_range(cpi: *const AV1_COMP, rc: *mut
         (*rc).max_gf_interval
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_rc_update_framerate"
-)]
 pub unsafe extern "C-unwind" fn av1_rc_update_framerate(
     cpi: *mut AV1_COMP,
     width: i32,
@@ -3534,8 +3458,6 @@ unsafe extern "C-unwind" fn vbr_rate_correction(cpi: *mut AV1_COMP, this_frame_t
         2147483647 as i64
     }) as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_set_target_rate")]
 pub unsafe extern "C-unwind" fn av1_set_target_rate(cpi: *mut AV1_COMP, width: i32, height: i32) {
     let rc: *mut RATE_CONTROL = &raw mut (*cpi).rc;
     let mut target_rate: i32 = (*rc).base_frame_target;
@@ -3546,11 +3468,6 @@ pub unsafe extern "C-unwind" fn av1_set_target_rate(cpi: *mut AV1_COMP, width: i
     }
     av1_rc_set_frame_target(cpi, target_rate, width, height);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_calc_pframe_target_size_one_pass_vbr"
-)]
 pub unsafe extern "C-unwind" fn av1_calc_pframe_target_size_one_pass_vbr(
     cpi: *const AV1_COMP,
     frame_update_type: FRAME_UPDATE_TYPE,
@@ -3577,11 +3494,6 @@ pub unsafe extern "C-unwind" fn av1_calc_pframe_target_size_one_pass_vbr(
     }
     return clamp_pframe_target_size(cpi, target, frame_update_type);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_calc_iframe_target_size_one_pass_vbr"
-)]
 pub unsafe extern "C-unwind" fn av1_calc_iframe_target_size_one_pass_vbr(
     cpi: *const AV1_COMP,
 ) -> i32 {
@@ -3590,11 +3502,6 @@ pub unsafe extern "C-unwind" fn av1_calc_iframe_target_size_one_pass_vbr(
     let target: i64 = (*rc).avg_frame_bandwidth as i64 * kf_ratio as i64;
     return clamp_iframe_target_size(cpi, target);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_calc_pframe_target_size_one_pass_cbr"
-)]
 pub unsafe extern "C-unwind" fn av1_calc_pframe_target_size_one_pass_cbr(
     cpi: *const AV1_COMP,
     frame_update_type: FRAME_UPDATE_TYPE,
@@ -3679,11 +3586,6 @@ pub unsafe extern "C-unwind" fn av1_calc_pframe_target_size_one_pass_cbr(
         target as i32
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_calc_iframe_target_size_one_pass_cbr"
-)]
 pub unsafe extern "C-unwind" fn av1_calc_iframe_target_size_one_pass_cbr(
     cpi: *const AV1_COMP,
 ) -> i32 {
@@ -3791,11 +3693,6 @@ unsafe extern "C-unwind" fn set_baseline_gf_interval(cpi: *mut AV1_COMP, frame_t
             REFBUF_UPDATE as i32
         }) as REFBUF_STATE;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_adjust_gf_refresh_qp_one_pass_rt"
-)]
 pub unsafe extern "C-unwind" fn av1_adjust_gf_refresh_qp_one_pass_rt(cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let rc: *mut RATE_CONTROL = &raw mut (*cpi).rc;
@@ -3838,11 +3735,6 @@ pub unsafe extern "C-unwind" fn av1_adjust_gf_refresh_qp_one_pass_rt(cpi: *mut A
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_set_rtc_reference_structure_one_layer"
-)]
 pub unsafe extern "C-unwind" fn av1_set_rtc_reference_structure_one_layer(
     cpi: *mut AV1_COMP,
     gf_update: i32,
@@ -4093,11 +3985,6 @@ unsafe extern "C-unwind" fn estimate_scroll_motion(
     aom_free(src_vbuf as *mut core::ffi::c_void);
     return best_sad;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_rc_scene_detection_onepass_rt"
-)]
 pub unsafe extern "C-unwind" fn av1_rc_scene_detection_onepass_rt(
     cpi: *mut AV1_COMP,
     frame_input: *const EncodeFrameInput,
@@ -4793,11 +4680,6 @@ unsafe extern "C-unwind" fn set_flag_rps_bias_recovery_frame(cpi: *const AV1_COM
     }
     return 0 != 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_one_pass_rt_params"
-)]
 pub unsafe extern "C-unwind" fn av1_get_one_pass_rt_params(
     cpi: *mut AV1_COMP,
     frame_type: *mut FRAME_TYPE,
@@ -4976,11 +4858,6 @@ pub unsafe extern "C-unwind" fn av1_get_one_pass_rt_params(
         (*ext_flags).ref_frame_flags ^= AOM_GOLD_FLAG as i32;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_encodedframe_overshoot_cbr"
-)]
 pub unsafe extern "C-unwind" fn av1_encodedframe_overshoot_cbr(
     cpi: *mut AV1_COMP,
     q: *mut i32,
@@ -5090,11 +4967,6 @@ pub unsafe extern "C-unwind" fn av1_encodedframe_overshoot_cbr(
     }
     return 1;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_postencode_drop_cbr"
-)]
 pub unsafe extern "C-unwind" fn av1_postencode_drop_cbr(
     cpi: *mut AV1_COMP,
     size: *mut usize,

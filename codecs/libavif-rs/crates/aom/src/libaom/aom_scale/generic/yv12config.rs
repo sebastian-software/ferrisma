@@ -28,8 +28,6 @@ use libc::memset;
 pub(crate) extern "C-unwind" fn aom_calc_y_stride(aligned_width: i32, border: i32) -> i32 {
     return aligned_width + 2 * border + 31 & !(31);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_free_frame_buffer")]
 pub unsafe extern "C-unwind" fn aom_free_frame_buffer(ybf: *mut YV12_BUFFER_CONFIG) -> i32 {
     if !ybf.is_null() {
         if (*ybf).buffer_alloc_sz > 0 as usize {
@@ -245,11 +243,6 @@ unsafe extern "C-unwind" fn calc_stride_and_planesize(
     }
     return 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_realloc_frame_buffer"
-)]
 pub unsafe extern "C-unwind" fn aom_realloc_frame_buffer(
     ybf: *mut YV12_BUFFER_CONFIG,
     width: i32,
@@ -321,11 +314,6 @@ pub unsafe extern "C-unwind" fn aom_realloc_frame_buffer(
     }
     return AOM_CODEC_MEM_ERROR as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_alloc_frame_buffer"
-)]
 pub unsafe extern "C-unwind" fn aom_alloc_frame_buffer(
     ybf: *mut YV12_BUFFER_CONFIG,
     width: i32,
@@ -358,11 +346,6 @@ pub unsafe extern "C-unwind" fn aom_alloc_frame_buffer(
     }
     return AOM_CODEC_MEM_ERROR as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_remove_metadata_from_frame_buffer"
-)]
 pub unsafe extern "C-unwind" fn aom_remove_metadata_from_frame_buffer(
     ybf: *mut YV12_BUFFER_CONFIG,
 ) {
@@ -371,11 +354,6 @@ pub unsafe extern "C-unwind" fn aom_remove_metadata_from_frame_buffer(
         (*ybf).metadata = 0 as *mut aom_metadata_array_t;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_copy_metadata_to_frame_buffer"
-)]
 pub unsafe extern "C-unwind" fn aom_copy_metadata_to_frame_buffer(
     ybf: *mut YV12_BUFFER_CONFIG,
     arr: *const aom_metadata_array_t,

@@ -22,11 +22,6 @@ use crate::platform::c_assert;
 use crate::types::*;
 use libc::memset;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_convolve_horiz_rs_c"
-)]
 pub unsafe extern "C-unwind" fn av1_convolve_horiz_rs_c(
     mut src: *const u8,
     src_stride: i32,
@@ -71,11 +66,6 @@ pub unsafe extern "C-unwind" fn av1_convolve_horiz_rs_c(
         y += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_convolve_horiz_rs_c"
-)]
 pub unsafe extern "C-unwind" fn av1_highbd_convolve_horiz_rs_c(
     mut src: *const u16,
     src_stride: i32,
@@ -121,8 +111,6 @@ pub unsafe extern "C-unwind" fn av1_highbd_convolve_horiz_rs_c(
         y += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_convolve_2d_sr_c")]
 pub unsafe extern "C-unwind" fn av1_convolve_2d_sr_c(
     src: *const u8,
     src_stride: i32,
@@ -214,8 +202,6 @@ pub unsafe extern "C-unwind" fn av1_convolve_2d_sr_c(
         y_0 += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_convolve_y_sr_c")]
 pub unsafe extern "C-unwind" fn av1_convolve_y_sr_c(
     src: *const u8,
     src_stride: i32,
@@ -249,8 +235,6 @@ pub unsafe extern "C-unwind" fn av1_convolve_y_sr_c(
         y += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_convolve_x_sr_c")]
 pub unsafe extern "C-unwind" fn av1_convolve_x_sr_c(
     src: *const u8,
     src_stride: i32,
@@ -296,11 +280,6 @@ pub unsafe extern "C-unwind" fn av1_convolve_x_sr_c(
         y += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_convolve_2d_sr_intrabc_c"
-)]
 pub unsafe extern "C-unwind" fn av1_convolve_2d_sr_intrabc_c(
     mut src: *const u8,
     src_stride: i32,
@@ -398,11 +377,6 @@ pub unsafe extern "C-unwind" fn av1_convolve_2d_sr_intrabc_c(
         y_0 += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_convolve_y_sr_intrabc_c"
-)]
 pub unsafe extern "C-unwind" fn av1_convolve_y_sr_intrabc_c(
     mut src: *const u8,
     src_stride: i32,
@@ -441,11 +415,6 @@ pub unsafe extern "C-unwind" fn av1_convolve_y_sr_intrabc_c(
         y += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_convolve_x_sr_intrabc_c"
-)]
 pub unsafe extern "C-unwind" fn av1_convolve_x_sr_intrabc_c(
     mut src: *const u8,
     src_stride: i32,
@@ -491,11 +460,6 @@ pub unsafe extern "C-unwind" fn av1_convolve_x_sr_intrabc_c(
         y += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_dist_wtd_convolve_2d_c"
-)]
 pub unsafe extern "C-unwind" fn av1_dist_wtd_convolve_2d_c(
     src: *const u8,
     src_stride: i32,
@@ -597,11 +561,6 @@ pub unsafe extern "C-unwind" fn av1_dist_wtd_convolve_2d_c(
         y_0 += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_dist_wtd_convolve_y_c"
-)]
 pub unsafe extern "C-unwind" fn av1_dist_wtd_convolve_y_c(
     src: *const u8,
     src_stride: i32,
@@ -661,11 +620,6 @@ pub unsafe extern "C-unwind" fn av1_dist_wtd_convolve_y_c(
         y += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_dist_wtd_convolve_x_c"
-)]
 pub unsafe extern "C-unwind" fn av1_dist_wtd_convolve_x_c(
     src: *const u8,
     src_stride: i32,
@@ -725,11 +679,6 @@ pub unsafe extern "C-unwind" fn av1_dist_wtd_convolve_x_c(
         y += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_dist_wtd_convolve_2d_copy_c"
-)]
 pub unsafe extern "C-unwind" fn av1_dist_wtd_convolve_2d_copy_c(
     src: *const u8,
     src_stride: i32,
@@ -774,11 +723,6 @@ pub unsafe extern "C-unwind" fn av1_dist_wtd_convolve_2d_copy_c(
         y += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_convolve_2d_scale_c"
-)]
 pub unsafe extern "C-unwind" fn av1_convolve_2d_scale_c(
     src: *const u8,
     src_stride: i32,
@@ -1091,11 +1035,6 @@ unsafe extern "C-unwind" fn convolve_2d_facade_single(
         );
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_convolve_2d_facade"
-)]
 pub unsafe extern "C-unwind" fn av1_convolve_2d_facade(
     src: *const u8,
     src_stride: i32,
@@ -1216,11 +1155,6 @@ pub unsafe extern "C-unwind" fn av1_convolve_2d_facade(
         );
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_convolve_x_sr_c"
-)]
 pub unsafe extern "C-unwind" fn av1_highbd_convolve_x_sr_c(
     src: *const u16,
     src_stride: i32,
@@ -1267,11 +1201,6 @@ pub unsafe extern "C-unwind" fn av1_highbd_convolve_x_sr_c(
         y += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_convolve_y_sr_c"
-)]
 pub unsafe extern "C-unwind" fn av1_highbd_convolve_y_sr_c(
     src: *const u16,
     src_stride: i32,
@@ -1306,11 +1235,6 @@ pub unsafe extern "C-unwind" fn av1_highbd_convolve_y_sr_c(
         y += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_convolve_2d_sr_c"
-)]
 pub unsafe extern "C-unwind" fn av1_highbd_convolve_2d_sr_c(
     src: *const u16,
     src_stride: i32,
@@ -1408,11 +1332,6 @@ pub unsafe extern "C-unwind" fn av1_highbd_convolve_2d_sr_c(
         y_0 += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_convolve_2d_sr_intrabc_c"
-)]
 pub unsafe extern "C-unwind" fn av1_highbd_convolve_2d_sr_intrabc_c(
     mut src: *const u16,
     src_stride: i32,
@@ -1523,11 +1442,6 @@ pub unsafe extern "C-unwind" fn av1_highbd_convolve_2d_sr_intrabc_c(
         y_0 += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_convolve_y_sr_intrabc_c"
-)]
 pub unsafe extern "C-unwind" fn av1_highbd_convolve_y_sr_intrabc_c(
     mut src: *const u16,
     src_stride: i32,
@@ -1567,11 +1481,6 @@ pub unsafe extern "C-unwind" fn av1_highbd_convolve_y_sr_intrabc_c(
         y += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_convolve_x_sr_intrabc_c"
-)]
 pub unsafe extern "C-unwind" fn av1_highbd_convolve_x_sr_intrabc_c(
     mut src: *const u16,
     src_stride: i32,
@@ -1628,11 +1537,6 @@ pub unsafe extern "C-unwind" fn av1_highbd_convolve_x_sr_intrabc_c(
         y += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_dist_wtd_convolve_2d_c"
-)]
 pub unsafe extern "C-unwind" fn av1_highbd_dist_wtd_convolve_2d_c(
     src: *const u16,
     src_stride: i32,
@@ -1744,11 +1648,6 @@ pub unsafe extern "C-unwind" fn av1_highbd_dist_wtd_convolve_2d_c(
         y += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_dist_wtd_convolve_x_c"
-)]
 pub unsafe extern "C-unwind" fn av1_highbd_dist_wtd_convolve_x_c(
     src: *const u16,
     src_stride: i32,
@@ -1822,11 +1721,6 @@ pub unsafe extern "C-unwind" fn av1_highbd_dist_wtd_convolve_x_c(
         y += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_dist_wtd_convolve_y_c"
-)]
 pub unsafe extern "C-unwind" fn av1_highbd_dist_wtd_convolve_y_c(
     src: *const u16,
     src_stride: i32,
@@ -1900,11 +1794,6 @@ pub unsafe extern "C-unwind" fn av1_highbd_dist_wtd_convolve_y_c(
         y += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_dist_wtd_convolve_2d_copy_c"
-)]
 pub unsafe extern "C-unwind" fn av1_highbd_dist_wtd_convolve_2d_copy_c(
     src: *const u16,
     src_stride: i32,
@@ -1956,11 +1845,6 @@ pub unsafe extern "C-unwind" fn av1_highbd_dist_wtd_convolve_2d_copy_c(
         y += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_convolve_2d_scale_c"
-)]
 pub unsafe extern "C-unwind" fn av1_highbd_convolve_2d_scale_c(
     src: *const u16,
     src_stride: i32,
@@ -2250,11 +2134,6 @@ unsafe extern "C-unwind" fn highbd_convolve_2d_facade_single(
         );
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_convolve_2d_facade"
-)]
 pub unsafe extern "C-unwind" fn av1_highbd_convolve_2d_facade(
     src8: *const u8,
     src_stride: i32,
@@ -2469,11 +2348,6 @@ unsafe extern "C-unwind" fn convolve_add_src_vert_hip(
         x += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_wiener_convolve_add_src_c"
-)]
 pub unsafe extern "C-unwind" fn av1_wiener_convolve_add_src_c(
     src: *const u8,
     src_stride: isize,
@@ -2633,11 +2507,6 @@ unsafe extern "C-unwind" fn highbd_convolve_add_src_vert_hip(
         x += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_wiener_convolve_add_src_c"
-)]
 pub unsafe extern "C-unwind" fn av1_highbd_wiener_convolve_add_src_c(
     src: *const u8,
     src_stride: isize,

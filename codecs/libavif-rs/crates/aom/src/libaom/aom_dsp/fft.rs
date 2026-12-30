@@ -74,8 +74,6 @@ unsafe extern "C-unwind" fn unpack_2d_output(col_fft: *const f32, output: *mut f
         y += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_fft_2d_gen")]
 pub unsafe extern "C-unwind" fn aom_fft_2d_gen(
     input: *const f32,
     temp: *mut f32,
@@ -124,8 +122,6 @@ extern "C-unwind" fn sub_float(a: f32, b: f32) -> f32 {
 extern "C-unwind" fn mul_float(a: f32, b: f32) -> f32 {
     return a * b;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_fft1d_2_float")]
 pub unsafe extern "C-unwind" fn aom_fft1d_2_float(
     input: *const f32,
     output: *mut f32,
@@ -136,8 +132,6 @@ pub unsafe extern "C-unwind" fn aom_fft1d_2_float(
     store_float(output.offset((0 * stride) as isize), i0 + i1);
     store_float(output.offset((1 * stride) as isize), i0 - i1);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_fft1d_4_float")]
 pub unsafe extern "C-unwind" fn aom_fft1d_4_float(
     input: *const f32,
     output: *mut f32,
@@ -160,8 +154,6 @@ pub unsafe extern "C-unwind" fn aom_fft1d_4_float(
         sub_float(kWeight0, w3),
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_fft1d_8_float")]
 pub unsafe extern "C-unwind" fn aom_fft1d_8_float(
     input: *const f32,
     output: *mut f32,
@@ -216,8 +208,6 @@ pub unsafe extern "C-unwind" fn aom_fft1d_8_float(
         sub_float(w3, mul_float(kWeight2, add_float(w10, w8))),
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_fft1d_16_float")]
 pub unsafe extern "C-unwind" fn aom_fft1d_16_float(
     input: *const f32,
     output: *mut f32,
@@ -382,8 +372,6 @@ pub unsafe extern "C-unwind" fn aom_fft1d_16_float(
         ),
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_fft1d_32_float")]
 pub unsafe extern "C-unwind" fn aom_fft1d_32_float(
     input: *const f32,
     output: *mut f32,
@@ -860,8 +848,6 @@ pub unsafe extern "C-unwind" fn aom_fft1d_32_float(
         ),
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_fft2x2_float_c")]
 pub unsafe extern "C-unwind" fn aom_fft2x2_float_c(
     input: *const f32,
     temp: *mut f32,
@@ -878,8 +864,6 @@ pub unsafe extern "C-unwind" fn aom_fft2x2_float_c(
         1,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_fft4x4_float_c")]
 pub unsafe extern "C-unwind" fn aom_fft4x4_float_c(
     input: *const f32,
     temp: *mut f32,
@@ -896,8 +880,6 @@ pub unsafe extern "C-unwind" fn aom_fft4x4_float_c(
         1,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_fft8x8_float_c")]
 pub unsafe extern "C-unwind" fn aom_fft8x8_float_c(
     input: *const f32,
     temp: *mut f32,
@@ -914,8 +896,6 @@ pub unsafe extern "C-unwind" fn aom_fft8x8_float_c(
         1,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_fft16x16_float_c")]
 pub unsafe extern "C-unwind" fn aom_fft16x16_float_c(
     input: *const f32,
     temp: *mut f32,
@@ -932,8 +912,6 @@ pub unsafe extern "C-unwind" fn aom_fft16x16_float_c(
         1,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_fft32x32_float_c")]
 pub unsafe extern "C-unwind" fn aom_fft32x32_float_c(
     input: *const f32,
     temp: *mut f32,
@@ -950,8 +928,6 @@ pub unsafe extern "C-unwind" fn aom_fft32x32_float_c(
         1,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_ifft_2d_gen")]
 pub unsafe extern "C-unwind" fn aom_ifft_2d_gen(
     input: *const f32,
     temp: *mut f32,
@@ -2038,8 +2014,6 @@ unsafe extern "C-unwind" fn aom_ifft1d_32_float(input: *const f32, output: *mut 
         ),
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_ifft2x2_float_c")]
 pub unsafe extern "C-unwind" fn aom_ifft2x2_float_c(
     input: *const f32,
     temp: *mut f32,
@@ -2057,8 +2031,6 @@ pub unsafe extern "C-unwind" fn aom_ifft2x2_float_c(
         1,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_ifft4x4_float_c")]
 pub unsafe extern "C-unwind" fn aom_ifft4x4_float_c(
     input: *const f32,
     temp: *mut f32,
@@ -2076,8 +2048,6 @@ pub unsafe extern "C-unwind" fn aom_ifft4x4_float_c(
         1,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_ifft8x8_float_c")]
 pub unsafe extern "C-unwind" fn aom_ifft8x8_float_c(
     input: *const f32,
     temp: *mut f32,
@@ -2095,8 +2065,6 @@ pub unsafe extern "C-unwind" fn aom_ifft8x8_float_c(
         1,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_ifft16x16_float_c")]
 pub unsafe extern "C-unwind" fn aom_ifft16x16_float_c(
     input: *const f32,
     temp: *mut f32,
@@ -2114,8 +2082,6 @@ pub unsafe extern "C-unwind" fn aom_ifft16x16_float_c(
         1,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_ifft32x32_float_c")]
 pub unsafe extern "C-unwind" fn aom_ifft32x32_float_c(
     input: *const f32,
     temp: *mut f32,

@@ -516,8 +516,6 @@ static ransac_model_info: [RansacModelInfo; 4] = [
         init
     },
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ransac")]
 pub unsafe extern "C-unwind" fn ransac(
     matched_points: *const Correspondence,
     npoints: i32,

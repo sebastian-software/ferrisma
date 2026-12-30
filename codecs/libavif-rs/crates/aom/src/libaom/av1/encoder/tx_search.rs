@@ -10011,8 +10011,6 @@ unsafe extern "C-unwind" fn fetch_mb_rd_info(
     );
     *rd_stats = (*mb_rd_info).rd_stats;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_pixel_diff_dist")]
 pub unsafe extern "C-unwind" fn av1_pixel_diff_dist(
     x: *const MACROBLOCK,
     plane: i32,
@@ -13937,8 +13935,6 @@ unsafe extern "C-unwind" fn block_rd_txfm(
         (*args).exit_early = 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_estimate_txfm_yrd")]
 pub unsafe extern "C-unwind" fn av1_estimate_txfm_yrd(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
@@ -14695,11 +14691,6 @@ unsafe extern "C-unwind" fn model_based_tx_search_prune(
     let factor: i32 = prune_factor_by8[(level - 1) as usize];
     return (model_rd * factor as i64 >> 3 > ref_best_rd) as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_pick_recursive_tx_size_type_yrd"
-)]
 pub unsafe extern "C-unwind" fn av1_pick_recursive_tx_size_type_yrd(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
@@ -14785,11 +14776,6 @@ pub unsafe extern "C-unwind" fn av1_pick_recursive_tx_size_type_yrd(
         save_mb_rd_info(n4, hash, x, rd_stats, mb_rd_record);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_pick_uniform_tx_size_type_yrd"
-)]
 pub unsafe extern "C-unwind" fn av1_pick_uniform_tx_size_type_yrd(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
@@ -14862,8 +14848,6 @@ pub unsafe extern "C-unwind" fn av1_pick_uniform_tx_size_type_yrd(
         save_mb_rd_info(num_blks, hash, x, rd_stats, mb_rd_record);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_txfm_uvrd")]
 pub unsafe extern "C-unwind" fn av1_txfm_uvrd(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
@@ -14956,8 +14940,6 @@ pub unsafe extern "C-unwind" fn av1_txfm_uvrd(
     }
     return is_cost_valid;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_txfm_rd_in_plane")]
 pub unsafe extern "C-unwind" fn av1_txfm_rd_in_plane(
     x: *mut MACROBLOCK,
     cpi: *const AV1_COMP,
@@ -15047,8 +15029,6 @@ pub unsafe extern "C-unwind" fn av1_txfm_rd_in_plane(
         *rd_stats = args.rd_stats;
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_txfm_search")]
 pub unsafe extern "C-unwind" fn av1_txfm_search(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,

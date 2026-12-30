@@ -851,19 +851,12 @@ unsafe extern "C-unwind" fn get_var_offs(use_hbd: i32, bd: i32) -> *const u8 {
     );
     return core::ptr::addr_of!(AV1_VAR_OFFS).cast::<u8>();
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_init_rtc_counters")]
 pub unsafe extern "C-unwind" fn av1_init_rtc_counters(x: *mut MACROBLOCK) {
     av1_init_cyclic_refresh_counters(x);
     (*x).cnt_zeromv = 0;
     (*x).sb_col_scroll = 0;
     (*x).sb_row_scroll = 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_accumulate_rtc_counters"
-)]
 pub unsafe extern "C-unwind" fn av1_accumulate_rtc_counters(
     cpi: *mut AV1_COMP,
     x: *const MACROBLOCK,
@@ -875,11 +868,6 @@ pub unsafe extern "C-unwind" fn av1_accumulate_rtc_counters(
     (*cpi).rc.num_col_blscroll_last_tl0 += (*x).sb_col_scroll;
     (*cpi).rc.num_row_blscroll_last_tl0 += (*x).sb_row_scroll;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_perpixel_variance"
-)]
 pub unsafe extern "C-unwind" fn av1_get_perpixel_variance(
     cpi: *const AV1_COMP,
     xd: *const MACROBLOCKD,
@@ -904,11 +892,6 @@ pub unsafe extern "C-unwind" fn av1_get_perpixel_variance(
     return var.wrapping_add((1 << num_pels_log2_lookup[plane_bsize as usize] as i32 >> 1) as u32)
         >> num_pels_log2_lookup[plane_bsize as usize] as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_perpixel_variance_facade"
-)]
 pub unsafe extern "C-unwind" fn av1_get_perpixel_variance_facade(
     cpi: *const AV1_COMP,
     xd: *const MACROBLOCKD,
@@ -919,8 +902,6 @@ pub unsafe extern "C-unwind" fn av1_get_perpixel_variance_facade(
     let use_hbd: i32 = is_cur_buf_hbd(xd) as i32;
     return av1_get_perpixel_variance(cpi, xd, ref_0, bsize, plane, use_hbd);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_setup_src_planes")]
 pub unsafe extern "C-unwind" fn av1_setup_src_planes(
     x: *mut MACROBLOCK,
     src: *const YV12_BUFFER_CONFIG,
@@ -2312,8 +2293,6 @@ unsafe extern "C-unwind" fn init_encode_frame_mb_context(cpi: *mut AV1_COMP) {
         num_planes,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_alloc_tile_data")]
 pub unsafe extern "C-unwind" fn av1_alloc_tile_data(cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let tile_cols: i32 = (*cm).tiles.cols;
@@ -2372,8 +2351,6 @@ pub unsafe extern "C-unwind" fn av1_alloc_tile_data(cpi: *mut AV1_COMP) {
         tile_row += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_init_tile_data")]
 pub unsafe extern "C-unwind" fn av1_init_tile_data(cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let num_planes: i32 = av1_num_planes(cm) as i32;
@@ -2506,8 +2483,6 @@ unsafe extern "C-unwind" fn populate_token_count(
                 num_planes,
             ), c"(unsigned int)(tok - tplist[sb_row_in_tile].start) <= get_token_alloc(num_mb_rows_in_sb, tile_mb_cols, cm->seq_params->mib_size_log2 + MI_SIZE_LOG2, num_planes)", c"upstream/aom/av1/encoder/encodeframe.c", 1503, c"populate_token_count");
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_encode_sb_row")]
 pub unsafe extern "C-unwind" fn av1_encode_sb_row(
     cpi: *mut AV1_COMP,
     td: *mut ThreadData,
@@ -2526,8 +2501,6 @@ pub unsafe extern "C-unwind" fn av1_encode_sb_row(
     encode_sb_row(cpi, td, this_tile, mi_row, &raw mut tok);
     populate_token_count(cpi, tile_info, tile_row, tile_col, mi_row, tok);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_encode_tile")]
 pub unsafe extern "C-unwind" fn av1_encode_tile(
     cpi: *mut AV1_COMP,
     td: *mut ThreadData,
@@ -3837,8 +3810,6 @@ unsafe extern "C-unwind" fn encode_frame_internal(cpi: *mut AV1_COMP) {
         av1_hash_table_destroy(&raw mut (*intrabc_hash_info).intrabc_hash_table);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_encode_frame")]
 pub unsafe extern "C-unwind" fn av1_encode_frame(cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let current_frame: *mut CurrentFrame = &raw mut (*cm).current_frame;

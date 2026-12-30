@@ -55,8 +55,6 @@ pub(crate) extern "C-unwind" fn av1_cost_symbol(mut p15: aom_cdf_prob) -> i32 {
     );
     return av1_prob_cost[(prob - 128) as usize] as i32 + shift * (1 << AV1_PROB_COST_SHIFT);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_prob_cost")]
 pub static av1_prob_cost: [u16; 128] = [
     512, 506, 501, 495, 489, 484, 478, 473, 467, 462, 456, 451, 446, 441, 435, 430, 425, 420, 415,
     410, 405, 400, 395, 390, 385, 380, 375, 371, 366, 361, 356, 352, 347, 343, 338, 333, 329, 324,
@@ -66,11 +64,6 @@ pub static av1_prob_cost: [u16; 128] = [
     102, 99, 95, 92, 89, 86, 82, 79, 76, 73, 70, 66, 63, 60, 57, 54, 51, 48, 45, 42, 38, 35, 32,
     29, 26, 23, 20, 18, 15, 12, 9, 6, 3,
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_cost_tokens_from_cdf"
-)]
 pub unsafe extern "C-unwind" fn av1_cost_tokens_from_cdf(
     costs: *mut i32,
     cdf: *const aom_cdf_prob,

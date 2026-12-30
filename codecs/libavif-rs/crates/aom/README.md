@@ -4,8 +4,9 @@ Rust port of the portable libaom 3.15.2 codec, commit
 `af3dc9aadc793c1b00edc003e3fc19a44fdeb574`, built without VMAF tuning
 ([ADR 0057](../../docs/adr/0057-translate-libaom-without-vmaf-tuning.md)). It
 covers the 166 C translation units of the generic configuration; the reference
-boundary and the original test inventories are in the docstring of
-`tools/build_aom.py`. The Rust API keeps the original unsafe contracts. The
+boundary is in the docstring of `tools/build_aom.py`. The crate exposes a safe
+Rust interface (`Encoder`, `Decoder`, `EncodeConfig`, `DecodeConfig`, `Frame`,
+`Picture`) with no C ABI exports. The
 crate is the mandatory root codec ([ADR 0049](../../docs/adr/0049-use-rust-aom-as-the-mandatory-root-codec.md)),
 acceptance follows [ADR 0048](../../docs/adr/0048-require-complete-release-and-focused-debug-aom-acceptance.md),
 and encoder output is gated on golden outputs
@@ -20,8 +21,8 @@ indexed by `NOTICE.md`.
 
 | Cargo feature | Included interface |
 | --- | --- |
-| `encode` | `aom_codec_av1_cx()` and encoder raw API declarations |
-| `decode` | `aom_codec_av1_dx()`, `aom_decoder`, `av1/decoder/*`, and decoder raw API declarations |
+| `encode` | `Encoder`, `EncodeConfig`, `Frame`, `PlaneRef`, `Packet`, `EncoderControl`, and encoder units |
+| `decode` | `Decoder`, `DecodeConfig`, `Picture`, `DecodedPlane`, `StreamInfo`, `peek_stream_info`, and decoder units |
 
 Validate the feature combinations with `tests/feature_configs.rs`:
 
@@ -75,7 +76,7 @@ reached through the RTCD tables
 Each target has a list of the functions the port implements: `rtcd/arm64.pl`
 for AArch64 and `rtcd/x86_64.pl` for x86-64. They were written as overlays for
 the original `cmake/rtcd.pl`, which withdraw every specialization that has no
-kernel here. `tools/audit_aom_header_roles.py` checks that the RTCD units
+kernel here. `tools/check_aom_dispatch.py` checks that the RTCD units
 dispatch exactly these functions, so a new kernel needs its entry in the list
 and its assignment in the RTCD unit (ADR 0056, ADR 0058).
 

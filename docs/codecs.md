@@ -144,15 +144,11 @@ The former C ABI test crates for JPEG XL (`ferrisma-libjxl-abi`) and WebP
 retired on 2026-12-29 in issue #743 in favor of pure-Rust conformance and
 oracle tests.
 The three published AVIF crates (`ferrisma-libavif`, `ferrisma-libaom`,
-`ferrisma-dav1d`) build as `rlib` only by default.
-`ferrisma-libavif` has only a Rust interface since 2026-12-26, and
-`ferrisma-dav1d` since 2026-12-27. `ferrisma-libaom`
-exports internal C symbols with a `ferrisma_` prefix (`export_name` /
-`link_name`), so downstream binaries linking system C `libaom`
-do not collide; its unprefixed C ABI exports and
-`staticlib`/`cdylib` artifacts are opt-in via `--features c-abi` and
-`cargo rustc --crate-type ...` for C harnesses, oracles, and fuzzers (issue
-#497, libavif-rs ADR 0059).
+`ferrisma-dav1d`) build as `rlib` only and expose Rust-only interfaces with
+zero exported C symbols (`ferrisma-libavif` since 2026-12-26, `ferrisma-dav1d`
+since 2026-12-27, and `ferrisma-libaom` since 2026-12-30; issues #497, #742,
+#743, libavif-rs ADR 0059), so downstream binaries linking system C `libavif`,
+`libaom`, or `libdav1d` do not collide.
 Shared development does not grant publication authority or relicense imported
 source. The root license screen still covers the engine's reachable dependency
 graph; codec notice and provenance checks remain separate.

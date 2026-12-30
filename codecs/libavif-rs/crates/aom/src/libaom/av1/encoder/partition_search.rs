@@ -804,11 +804,6 @@ unsafe extern "C-unwind" fn setup_block_rdmult(
     }
     (*x).rdmult = if (*x).rdmult > 0 { (*x).rdmult } else { 1 };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_set_offsets_without_segment_id"
-)]
 pub unsafe extern "C-unwind" fn av1_set_offsets_without_segment_id(
     cpi: *const AV1_COMP,
     tile: *const TileInfo,
@@ -901,8 +896,6 @@ pub unsafe extern "C-unwind" fn av1_set_offsets_without_segment_id(
     );
     (*xd).tile = *tile;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_set_offsets")]
 pub unsafe extern "C-unwind" fn av1_set_offsets(
     cpi: *const AV1_COMP,
     tile: *const TileInfo,
@@ -2209,8 +2202,6 @@ unsafe extern "C-unwind" fn is_adjust_var_based_part_enabled(
     }
     return 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_rd_use_partition")]
 pub unsafe extern "C-unwind" fn av1_rd_use_partition(
     cpi: *mut AV1_COMP,
     td: *mut ThreadData,
@@ -4077,11 +4068,6 @@ unsafe extern "C-unwind" fn direct_partition_merging(
         }
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_nonrd_use_partition"
-)]
 pub unsafe extern "C-unwind" fn av1_nonrd_use_partition(
     cpi: *mut AV1_COMP,
     td: *mut ThreadData,
@@ -6420,8 +6406,6 @@ unsafe extern "C-unwind" fn set_sms_tree_partitioning(
     }
     (*sms_tree).partitioning = partition;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_rd_pick_partition")]
 pub unsafe extern "C-unwind" fn av1_rd_pick_partition(
     cpi: *mut AV1_COMP,
     td: *mut ThreadData,

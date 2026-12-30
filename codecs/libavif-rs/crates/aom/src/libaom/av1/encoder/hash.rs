@@ -15,11 +15,6 @@
 use crate::av1::encoder::types::*;
 
 pub const POLY: u32 = 0x82f63b78 as u32;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_crc32c_calculator_init"
-)]
 pub unsafe extern "C-unwind" fn av1_crc32c_calculator_init(p_crc32c: *mut CRC32C) {
     let mut crc: u32 = 0;
     let mut n: i32 = 0;
@@ -80,11 +75,6 @@ pub unsafe extern "C-unwind" fn av1_crc32c_calculator_init(p_crc32c: *mut CRC32C
         n_0 += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_crc32c_value_c"
-)]
 pub unsafe extern "C-unwind" fn av1_get_crc32c_value_c(
     c: *mut core::ffi::c_void,
     buf: *const u8,

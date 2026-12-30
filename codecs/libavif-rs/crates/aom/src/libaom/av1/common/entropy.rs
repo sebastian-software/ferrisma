@@ -23859,11 +23859,6 @@ extern "C-unwind" fn get_q_ctx(q: i32) -> i32 {
     }
     return 3;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_default_coef_probs"
-)]
 pub unsafe extern "C-unwind" fn av1_default_coef_probs(cm: *mut AV1_COMMON) {
     let index: i32 = get_q_ctx((*cm).quant_params.base_qindex) as i32;
     memcpy(
@@ -24009,11 +24004,6 @@ unsafe extern "C-unwind" fn reset_nmv_counter(nmv: *mut nmv_context) {
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_reset_cdf_symbol_counters"
-)]
 pub unsafe extern "C-unwind" fn av1_reset_cdf_symbol_counters(fc: *mut FRAME_CONTEXT) {
     let cdf_ptr: *mut aom_cdf_prob = ((*fc).txb_skip_cdf).as_mut_ptr() as *mut aom_cdf_prob;
     let array_size: i32 = (::core::mem::size_of::<[[[aom_cdf_prob; 3]; 13]; 5]>() as i32 as usize)

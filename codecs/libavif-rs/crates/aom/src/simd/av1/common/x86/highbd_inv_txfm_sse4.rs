@@ -326,8 +326,6 @@ unsafe fn load_buffer_4x4(mut coeff: *const i32, mut in_: *mut __m128i) {
     *in_.add(3) = _mm_load_si128(coeff.add(12) as *const __m128i);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_highbd_iwht4x4_16_add_sse4_1")]
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn av1_highbd_iwht4x4_16_add_sse4_1(
     mut input: *const tran_low_t,
@@ -1029,8 +1027,6 @@ unsafe fn iidentity4_sse4_1(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_inv_txfm2d_add_4x4_sse4_1")]
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_4x4_sse4_1(
     mut input: *const i32,
@@ -1868,8 +1864,6 @@ unsafe fn write_buffer_8x8(
     _mm_store_si128(output.offset((7 * stride) as isize) as *mut __m128i, u7);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_inv_txfm2d_add_8x8_sse4_1")]
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x8_sse4_1(
     mut input: *const i32,
@@ -10244,8 +10238,6 @@ unsafe fn av1_highbd_inv_txfm_add_16x4_sse4_1(
     );
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_highbd_inv_txfm_add_sse4_1")]
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn av1_highbd_inv_txfm_add_sse4_1(
     mut input: *const tran_low_t,

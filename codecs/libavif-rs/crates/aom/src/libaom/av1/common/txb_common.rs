@@ -271,8 +271,6 @@ static av1_nz_map_ctx_offset_32x8: [i8; 256] = [
     21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21,
     21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21,
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_nz_map_ctx_offset")]
 pub static mut av1_nz_map_ctx_offset: [*const i8; 19] = [
     core::ptr::addr_of!(av1_nz_map_ctx_offset_4x4).cast::<i8>(),
     core::ptr::addr_of!(av1_nz_map_ctx_offset_8x8).cast::<i8>(),
@@ -294,11 +292,7 @@ pub static mut av1_nz_map_ctx_offset: [*const i8; 19] = [
     core::ptr::addr_of!(av1_nz_map_ctx_offset_32x64).cast::<i8>(),
     core::ptr::addr_of!(av1_nz_map_ctx_offset_32x16).cast::<i8>(),
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_eob_group_start")]
 pub static av1_eob_group_start: [i16; 12] = [0, 1, 2, 3, 5, 9, 17, 33, 65, 129, 257, 513];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_eob_offset_bits")]
 pub static av1_eob_offset_bits: [i16; 12] = [0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 
 pub(crate) static clip_max3: [u8; 256] = [

@@ -34,17 +34,10 @@ pub(crate) fn cast_to_int32(input: *const tran_low_t) -> *const i32 {
     input as *const i32
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_tx_scale")]
 pub extern "C-unwind" fn av1_get_tx_scale(tx_size: TX_SIZE) -> i32 {
     let pels: i32 = tx_size_2d[tx_size as usize];
     return (pels > 256) as i32 + (pels > 1024) as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_iwht4x4_add"
-)]
 pub unsafe extern "C-unwind" fn av1_highbd_iwht4x4_add(
     input: *const tran_low_t,
     dest: *mut u8,
@@ -385,11 +378,6 @@ unsafe extern "C-unwind" fn init_txfm_param(
         reduced_tx_set,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_inv_txfm_add_c"
-)]
 pub unsafe extern "C-unwind" fn av1_highbd_inv_txfm_add_c(
     input: *const tran_low_t,
     dest: *mut u8,
@@ -473,8 +461,6 @@ pub unsafe extern "C-unwind" fn av1_highbd_inv_txfm_add_c(
         }
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_inv_txfm_add_c")]
 pub unsafe extern "C-unwind" fn av1_inv_txfm_add_c(
     dqcoeff: *const tran_low_t,
     dst: *mut u8,
@@ -512,11 +498,6 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm_add_c(
         r_0 += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_inverse_transform_block"
-)]
 pub unsafe extern "C-unwind" fn av1_inverse_transform_block(
     xd: *const MACROBLOCKD,
     dqcoeff: *const tran_low_t,

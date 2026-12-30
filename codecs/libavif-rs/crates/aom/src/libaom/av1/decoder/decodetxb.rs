@@ -22,8 +22,6 @@ use crate::av1::common::common_data::{tx_size_high_unit, tx_size_wide_unit, txsi
 use crate::av1::common::entropy::get_txsize_entropy_ctx;
 use crate::av1::common::idct::av1_get_tx_scale;
 use crate::av1::common::quant_common::av1_get_iqmatrix;
-#[cfg(feature = "port-test-bridges")]
-use crate::av1::common::scan::get_default_scan;
 use crate::av1::common::scan::get_scan;
 use crate::av1::common::txb_common::{
     av1_eob_group_start, av1_eob_offset_bits, av1_nz_map_ctx_offset, get_br_ctx, get_br_ctx_eob,
@@ -505,8 +503,6 @@ unsafe extern "C-unwind" fn read_coeffs_txb(
     set_dc_sign(&raw mut cul_level, dc_val);
     return cul_level as u8;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_read_coeffs_txb")]
 pub unsafe extern "C-unwind" fn av1_read_coeffs_txb(
     cm: *const AV1_COMMON,
     dcb: *mut DecoderCodingBlock,
@@ -592,17 +588,4 @@ pub unsafe extern "C-unwind" fn av1_read_coeffs_txb(
             }
         }
     }
-}
-
-#[cfg(feature = "port-test-bridges")]
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_port_aom_inline_get_default_scan"
-)]
-pub unsafe extern "C-unwind" fn port_aom_inline_get_default_scan(
-    tx_size: TX_SIZE,
-    tx_type: TX_TYPE,
-) -> *const SCAN_ORDER {
-    get_default_scan(tx_size, tx_type)
 }

@@ -11,17 +11,33 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::thread;
 
-use ::aom::raw::{
-    AOM_CBR, AOM_CQ, AOM_EFLAG_FORCE_KF, AOM_EFLAG_NO_REF_ARF, AOM_EFLAG_NO_REF_ARF2,
-    AOM_EFLAG_NO_REF_BWD, AOM_EFLAG_NO_REF_GF, AOM_EFLAG_NO_UPD_ARF, AOM_EFLAG_NO_UPD_GF, AOM_Q,
-    AOM_SUPERBLOCK_SIZE_128X128, AOM_SUPERBLOCK_SIZE_64X64, AOM_SUPERBLOCK_SIZE_DYNAMIC,
-    AOM_TUNE_IQ, AOM_TUNE_PSNR, AOM_TUNE_SSIM, AOM_TUNE_SSIMULACRA2, AOM_USAGE_ALL_INTRA,
-    AOM_USAGE_GOOD_QUALITY, AOM_USAGE_REALTIME, AOM_VBR,
-};
+use ::aom::{EncodeFlags, RateControlMode, SuperblockSize, TuneMetric, Usage};
 use oracle::aom::{
     check_declarations, compare_stream_info, default_enc_config, link, Control, DecodeConfig,
     DecodeCount, DecoderPair, EncodeConfig, EncoderPair, FrameInput, PixelFormat,
 };
+
+const AOM_VBR: u32 = RateControlMode::Vbr as u32;
+const AOM_CBR: u32 = RateControlMode::Cbr as u32;
+const AOM_CQ: u32 = RateControlMode::Cq as u32;
+const AOM_Q: u32 = RateControlMode::Q as u32;
+const AOM_USAGE_GOOD_QUALITY: u32 = Usage::GoodQuality as u32;
+const AOM_USAGE_REALTIME: u32 = Usage::Realtime as u32;
+const AOM_USAGE_ALL_INTRA: u32 = Usage::AllIntra as u32;
+const AOM_TUNE_PSNR: u32 = TuneMetric::Psnr as u32;
+const AOM_TUNE_SSIM: u32 = TuneMetric::Ssim as u32;
+const AOM_TUNE_IQ: u32 = TuneMetric::Iq as u32;
+const AOM_TUNE_SSIMULACRA2: u32 = TuneMetric::Ssimulacra2 as u32;
+const AOM_SUPERBLOCK_SIZE_64X64: u32 = SuperblockSize::Size64x64 as u32;
+const AOM_SUPERBLOCK_SIZE_128X128: u32 = SuperblockSize::Size128x128 as u32;
+const AOM_SUPERBLOCK_SIZE_DYNAMIC: u32 = SuperblockSize::Dynamic as u32;
+const AOM_EFLAG_FORCE_KF: u32 = EncodeFlags::FORCE_KEYFRAME.bits();
+const AOM_EFLAG_NO_REF_GF: u32 = EncodeFlags::NO_REF_GF.bits();
+const AOM_EFLAG_NO_REF_ARF: u32 = EncodeFlags::NO_REF_ARF.bits();
+const AOM_EFLAG_NO_REF_BWD: u32 = EncodeFlags::NO_REF_BWD.bits();
+const AOM_EFLAG_NO_REF_ARF2: u32 = EncodeFlags::NO_REF_ARF2.bits();
+const AOM_EFLAG_NO_UPD_GF: u32 = EncodeFlags::NO_UPD_GF.bits();
+const AOM_EFLAG_NO_UPD_ARF: u32 = EncodeFlags::NO_UPD_ARF.bits();
 use oracle::streams::{damage, files, random_stream, File};
 use oracle::{assert_often, for_each_case, Random};
 
@@ -357,8 +373,7 @@ fn encode_sequences_and_layers() {
             } else if random.once_in(4) {
                 flags |= AOM_EFLAG_FORCE_KF;
             }
-            let Ok(packets) = encoder.encode(Some(&frame), i64::from(index), 1, flags as u32)
-            else {
+            let Ok(packets) = encoder.encode(Some(&frame), i64::from(index), 1, flags) else {
                 return;
             };
             for pkt in packets {
@@ -404,20 +419,17 @@ fn invalid_configs_and_options_match_original() {
             bad_configs.set(bad_configs.get() + 1);
             return;
         };
-        cfg.g_w = random.pick(&[0, 16, 65537]);
-        cfg.g_h = random.pick(&[0, 16, 65537]);
-        cfg.g_profile = random.pick(&[0, 1, 2, 3, 9]);
-        cfg.g_bit_depth = random.pick(&[8, 10, 12, 16]);
-        cfg.g_input_bit_depth = random.pick(&[8, 10, 12, 16]);
-        cfg.rc_min_quantizer = random.pick(&[0, 20, 64, 100]);
-        cfg.rc_max_quantizer = random.pick(&[0, 10, 63, 100]);
-        cfg.g_threads = random.pick(&[0, 1, 65, 999]);
-        let flags = if cfg.g_bit_depth > 8 && random.once_in(2) {
-            ::aom::raw::AOM_CODEC_USE_HIGHBITDEPTH
-        } else {
-            0
-        };
-        let Ok(mut pair) = EncoderPair::open_raw(&cfg, flags) else {
+        cfg.set_size(random.pick(&[0, 16, 65537]), random.pick(&[0, 16, 65537]))
+            .set_profile(random.pick(&[0, 1, 2, 3, 9]))
+            .set_bit_depth(random.pick(&[8, 10, 12, 16]))
+            .set_input_bit_depth(random.pick(&[8, 10, 12, 16]))
+            .set_quantizer_range(
+                random.pick(&[0, 20, 64, 100]),
+                random.pick(&[0, 10, 63, 100]),
+            )
+            .set_threads(random.pick(&[0, 1, 65, 999]));
+        let high_bit_depth = cfg.bit_depth() > 8 && random.once_in(2);
+        let Ok(mut pair) = EncoderPair::open_config(&cfg, high_bit_depth) else {
             bad_configs.set(bad_configs.get() + 1);
             return;
         };

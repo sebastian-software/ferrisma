@@ -49,10 +49,10 @@ pub const BASELINE: &str = "codecs/libavif-rs/crates/aom/unsafe-baseline.txt";
 pub const REPORT: &str = "codecs/libavif-rs/crates/aom/UNSAFE.md";
 /// The crate's features that exist for its tests: what they gate is not
 /// measured. `measure_crate` fails on a feature this list does not decide.
-pub const TEST_FEATURES: [&str; 2] = ["port-test-bridges", "port-macro-tests"];
+pub const TEST_FEATURES: [&str; 3] = ["port-test-bridges", "port-macro-tests", "fault-injection"];
 /// The crate's production features that gate measured code: every module they
 /// gate remains part of the measured non-test tree.
-pub const MEASURED_FEATURES: [&str; 4] = ["default", "encode", "decode", "c-abi"];
+pub const MEASURED_FEATURES: [&str; 3] = ["default", "encode", "decode"];
 /// What a contributor runs.
 pub const CHECK: &str = "cargo xtask aom-unsafe";
 pub const WRITE: &str = "cargo xtask aom-unsafe --write";

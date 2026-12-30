@@ -4475,8 +4475,6 @@ unsafe extern "C-unwind" fn make_offsets(pixel: *mut i32, row_stride: i32) {
     *pixel.offset(14) = -2 + row_stride * 2;
     *pixel.offset(15) = -1 + row_stride * 3;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_fast9_score")]
 pub unsafe extern "C-unwind" fn aom_fast9_score(
     i: *const byte,
     stride: i32,
@@ -4505,8 +4503,6 @@ pub unsafe extern "C-unwind" fn aom_fast9_score(
     }
     return scores;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_fast9_detect")]
 pub unsafe extern "C-unwind" fn aom_fast9_detect(
     im: *const byte,
     xsize: i32,

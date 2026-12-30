@@ -208,11 +208,6 @@ pub const AOM_MIN_THREADS_PER_TILE: i32 = 1;
 pub const AOM_MAX_THREADS_PER_TILE: i32 = 2;
 pub const MC_TEMP_BUF_PELS: i32 =
     ((1 << MAX_SB_SIZE_LOG2) * 2 + 4 * 2) * ((1 << MAX_SB_SIZE_LOG2) * 2 + 4 * 2);
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_check_trailing_bits"
-)]
 pub unsafe extern "C-unwind" fn av1_check_trailing_bits(
     pbi: *mut AV1Decoder,
     rb: *mut aom_read_bit_buffer,
@@ -3963,11 +3958,6 @@ unsafe extern "C-unwind" fn read_tile_info_max_tile(
         tiles as *mut CommonTileParams,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_set_single_tile_decoding_mode"
-)]
 pub unsafe extern "C-unwind" fn av1_set_single_tile_decoding_mode(cm: *mut AV1_COMMON) {
     (*cm).tiles.single_tile_decoding = 0 as u32;
     if (*cm).tiles.large_scale != 0 {
@@ -4635,11 +4625,6 @@ unsafe extern "C-unwind" fn dec_row_mt_alloc(
     }
     (*dec_row_mt_sync).sync_range = get_sync_range((*cm).width);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_dec_row_mt_dealloc"
-)]
 pub unsafe extern "C-unwind" fn av1_dec_row_mt_dealloc(dec_row_mt_sync: *mut AV1DecRowMTSync) {
     if !dec_row_mt_sync.is_null() {
         let mut i: i32 = 0;
@@ -5690,8 +5675,6 @@ unsafe extern "C-unwind" fn alloc_dec_jobs(
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_free_mc_tmp_buf")]
 pub unsafe extern "C-unwind" fn av1_free_mc_tmp_buf(thread_data: *mut ThreadData) {
     let mut ref_0: i32 = 0;
     ref_0 = 0;
@@ -5727,6 +5710,9 @@ unsafe extern "C-unwind" fn allocate_mc_tmp_buf(
     buf_size: i32,
     use_highbd: i32,
 ) {
+    // Record the pointer representation before storing `mc_buf[0]` so that an
+    // OOM on `ref_0 == 1` still frees `mc_buf[0]` via the matching highbd path.
+    (*thread_data).mc_buf_use_highbd = use_highbd;
     let mut ref_0: i32 = 0;
     while ref_0 < 2 {
         if use_highbd != 0 {
@@ -5799,7 +5785,6 @@ unsafe extern "C-unwind" fn allocate_mc_tmp_buf(
         ref_0 += 1;
     }
     (*thread_data).mc_buf_size = buf_size as i32;
-    (*thread_data).mc_buf_use_highbd = use_highbd;
     c_assert!(
         (*(*cm).error).setjmp != 0,
         c"((cm)->error)->setjmp",
@@ -7052,8 +7037,6 @@ unsafe extern "C-unwind" fn read_film_grain(cm: *mut AV1_COMMON, rb: *mut aom_re
     (*cm).film_grain_params.bit_depth = (*(*cm).seq_params).bit_depth as u32;
     (*(*cm).cur_frame).film_grain_params = (*cm).film_grain_params;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_read_color_config")]
 pub unsafe extern "C-unwind" fn av1_read_color_config(
     rb: *mut aom_read_bit_buffer,
     allow_lowbitdepth: i32,
@@ -7151,11 +7134,6 @@ pub unsafe extern "C-unwind" fn av1_read_color_config(
     }
     (*seq_params).separate_uv_delta_q = aom_rb_read_bit(rb) as u8;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_read_timing_info_header"
-)]
 pub unsafe extern "C-unwind" fn av1_read_timing_info_header(
     timing_info: *mut aom_timing_info_t,
     error: *mut aom_internal_error_info,
@@ -7186,11 +7164,6 @@ pub unsafe extern "C-unwind" fn av1_read_timing_info_header(
         (*timing_info).num_ticks_per_picture = num_ticks_per_picture_minus_1.wrapping_add(1 as u32);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_read_decoder_model_info"
-)]
 pub unsafe extern "C-unwind" fn av1_read_decoder_model_info(
     decoder_model_info: *mut aom_dec_model_info_t,
     rb: *mut aom_read_bit_buffer,
@@ -7200,11 +7173,6 @@ pub unsafe extern "C-unwind" fn av1_read_decoder_model_info(
     (*decoder_model_info).buffer_removal_time_length = aom_rb_read_literal(rb, 5) + 1;
     (*decoder_model_info).frame_presentation_time_length = aom_rb_read_literal(rb, 5) + 1;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_read_op_parameters_info"
-)]
 pub unsafe extern "C-unwind" fn av1_read_op_parameters_info(
     op_params: *mut aom_dec_model_op_parameters_t,
     buffer_delay_length: i32,
@@ -7226,11 +7194,6 @@ unsafe extern "C-unwind" fn read_temporal_point_info(
             .frame_presentation_time_length,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_read_sequence_header"
-)]
 pub unsafe extern "C-unwind" fn av1_read_sequence_header(
     cm: *mut AV1_COMMON,
     rb: *mut aom_read_bit_buffer,
@@ -8244,11 +8207,6 @@ unsafe extern "C-unwind" fn read_uncompressed_header(
     }
     return 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_init_read_bit_buffer"
-)]
 pub unsafe extern "C-unwind" fn av1_init_read_bit_buffer(
     pbi: *mut AV1Decoder,
     rb: *mut aom_read_bit_buffer,
@@ -8262,8 +8220,6 @@ pub unsafe extern "C-unwind" fn av1_init_read_bit_buffer(
     (*rb).bit_buffer_end = data_end;
     return rb;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_read_profile")]
 pub unsafe extern "C-unwind" fn av1_read_profile(
     rb: *mut aom_read_bit_buffer,
 ) -> BITSTREAM_PROFILE {
@@ -8286,11 +8242,6 @@ unsafe extern "C-unwind" fn superres_post_decode(pbi: *mut AV1Decoder) {
     );
     av1_superres_upscale(cm, pool, 0 != 0);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_decode_frame_headers_and_setup"
-)]
 pub unsafe extern "C-unwind" fn av1_decode_frame_headers_and_setup(
     pbi: *mut AV1Decoder,
     rb: *mut aom_read_bit_buffer,
@@ -8404,11 +8355,6 @@ unsafe extern "C-unwind" fn setup_frame_info(pbi: *mut AV1Decoder) {
         allocate_mc_tmp_buf(cm, &raw mut (*pbi).td, buf_size, use_highbd);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_decode_tg_tiles_and_wrapup"
-)]
 pub unsafe extern "C-unwind" fn av1_decode_tg_tiles_and_wrapup(
     pbi: *mut AV1Decoder,
     data: *const u8,
@@ -8585,17 +8531,4 @@ pub unsafe extern "C-unwind" fn av1_decode_tg_tiles_and_wrapup(
     if (*cm).show_frame != 0 && (*(*cm).seq_params).order_hint_info.enable_order_hint == 0 {
         (*cm).current_frame.frame_number = ((*cm).current_frame.frame_number).wrapping_add(1);
     }
-}
-
-#[cfg(feature = "port-test-bridges")]
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_port_aom_inline_get_partition_subsize"
-)]
-pub extern "C-unwind" fn port_aom_inline_get_partition_subsize(
-    bsize: BLOCK_SIZE,
-    partition: PARTITION_TYPE,
-) -> BLOCK_SIZE {
-    get_partition_subsize(bsize, partition)
 }

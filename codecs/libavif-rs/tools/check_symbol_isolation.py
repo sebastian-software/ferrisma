@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Verify AVIF port crate artifact types, zero unprefixed C exports, and C coexistence.
+"""Verify AVIF port crate artifact types, zero C exports, and C coexistence.
 
 Usage:
     python3 -I tools/check_symbol_isolation.py [--target-dir DIR]
 
-Checks (issue #497):
+Checks (issues #497, #742, #743):
 1. Default `cargo build` of the three published AVIF crates (`ferrisma-libavif`,
    `ferrisma-libaom`, `ferrisma-dav1d`) emits ONLY
    `.rlib` artifacts and NO `.a`, `.dylib`, or `.so` files.
 2. Every compiled codegen unit inside each default `.rlib` exports ZERO
-   non-Rust-mangled global symbols outside `ferrisma_*` (and standard compiler
-   runtime symbols). Only `ferrisma-libaom` still has `ferrisma_*` symbols.
+   non-Rust-mangled global symbols (including ZERO `ferrisma_*` symbols and
+   ZERO unprefixed C codec symbols; only Rust-mangled and compiler runtime
+   symbols remain).
 3. A real C object compiled with `cc` defining `avifDecoderCreate`,
    `dav1d_open`, and `aom_codec_version` links cleanly into a
    C/Rust executable alongside default `ferrisma-libavif` with zero duplicate
@@ -34,7 +35,7 @@ PACKAGES = (
 )
 # Rust-mangled symbols (v0 `_R...` and legacy `_ZN...`), compiler-internal helpers,
 # and DWARF/Mach-O/ELF metadata symbols are not C ABI exports.
-ALLOWED_NON_FERRISMA_RE = re.compile(
+ALLOWED_SYMBOL_RE = re.compile(
     r'^(?:'
     r'_?R[A-Za-z0-9_$]+|'          # Rust v0 mangling
     r'_?ZN[A-Za-z0-9_.$]+|'        # Rust legacy mangling
@@ -73,7 +74,7 @@ def defined_symbols_in_archive(archive: Path, work_dir: Path, stem: str) -> set[
 
 
 def is_isolated_symbol(name: str) -> bool:
-    return name.startswith('ferrisma_') or bool(ALLOWED_NON_FERRISMA_RE.match(name))
+    return bool(ALLOWED_SYMBOL_RE.match(name))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -85,7 +86,7 @@ def main(argv: list[str] | None = None) -> int:
         work = Path(tmp)
         target_dir = args.target_dir or (work / 'target')
 
-        # 1. Build the three AVIF crates with default features (no `c-abi`).
+        # 1. Build the three AVIF crates with default features.
         cmd = [
             'cargo',
             'build',
@@ -111,25 +112,20 @@ def main(argv: list[str] | None = None) -> int:
 
         # 2. Audit every defined global symbol across the three default `.rlib`s.
         leaked: dict[str, list[str]] = {}
-        total_ferrisma = 0
         for pkg, lib_stem in PACKAGES:
             rlib = debug_dir / f'{lib_stem}.rlib'
             syms = defined_symbols_in_archive(rlib, work, lib_stem)
             bad = sorted(s for s in syms if not is_isolated_symbol(s))
             if bad:
                 leaked[pkg] = bad
-            prefixed = sum(1 for s in syms if s.startswith('ferrisma_'))
-            if prefixed and pkg != 'ferrisma-libaom':
-                raise SystemExit(f'{pkg} exports {prefixed} C symbols')
-            total_ferrisma += prefixed
         if leaked:
-            lines = ['Leaked unprefixed global symbols in default AVIF builds:']
+            lines = ['Leaked C global symbols in default AVIF builds:']
             for pkg, names in leaked.items():
                 lines.append(f'  {pkg}: {len(names)} symbol(s), e.g. {names[:10]}')
             raise SystemExit('\n'.join(lines))
         print(
-            f'Default build OK: 0 .a/.dylib/.so artifacts, 0 leaked C symbols '
-            f'({total_ferrisma} ferrisma_* symbols across 3 rlibs)'
+            'Default build OK: 0 .a/.dylib/.so artifacts, 0 leaked C symbols '
+            '(0 ferrisma_* symbols across 3 rlibs)'
         )
 
         # 3. Real C object collision test using `cc` + default `ferrisma-libavif`.
@@ -175,14 +171,10 @@ def main(argv: list[str] | None = None) -> int:
         driver_bin = work / 'driver'
         driver_c.write_text(
             '#include <stdio.h>\n'
-            '#include <string.h>\n'
             'extern int colliding_c_check(void);\n'
-            'extern int ferrisma_aom_codec_version(void);\n'
             'int main(void) {\n'
             '    if (colliding_c_check() != 42) return 10;\n'
-            '    int aomv = ferrisma_aom_codec_version();\n'
-            '    if (aomv <= 0) return 11;\n'
-            '    printf("C collision link OK: aom=%d\\n", aomv);\n'
+            '    printf("C collision link OK: 0 symbol conflicts\\n");\n'
             '    return 0;\n'
             '}\n',
             encoding='utf-8',

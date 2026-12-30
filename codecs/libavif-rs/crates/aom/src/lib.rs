@@ -1,15 +1,10 @@
 //! Rust port of the portable libaom 3.15.2 codec, configured without VMAF
 //! tuning (ADR 0057).
 //!
-//! The modules follow the C units. They share the C-ABI types in [`types`];
-//! the types of one side alone are in `av1::encoder::types` and
-//! `av1::decoder::types`. [`raw`] is the C API for callers outside the crate.
-//!
-//! # Safety
-//! Pointer validity, record/buffer alignment, allocation extent, ownership,
-//! callbacks, error state, and thread synchronization follow the original
-//! headers in `upstream/aom`. These entry points retain those unsafe caller
-//! contracts.
+//! The public encode and decode API is re-exported directly at the crate root
+//! (`Encoder`, `Decoder`, `Frame`, `Picture`, [`PixelFormat`], [`Error`], gated
+//! by the `encode` and `decode` Cargo features). Internal translated modules
+//! remain `#[doc(hidden)]` for crate integration tests.
 #![cfg_attr(libavif_rs_asan, feature(sanitize))]
 // Names follow the C source.
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals)]
@@ -71,22 +66,26 @@ mod jump;
     unpredictable_function_pointer_comparisons
 )]
 mod platform;
+#[cfg(any(libavif_rs_asan, feature = "fault-injection"))]
+#[doc(hidden)]
+pub use platform::faults;
 // `tools/x86_c2r` prints some of the x86 kernels from the C files.
+#[doc(hidden)]
 #[cfg_attr(
     target_arch = "x86_64",
     allow(unused_braces, unused_imports, unused_mut)
 )]
 pub mod simd;
-#[cfg(feature = "port-macro-tests")]
-mod test_macros;
 
 // The modules below follow the C units. One source serves every build profile
 // and target (ADR 0063): target differences are `cfg(target_arch)` items,
 // Debug-only C code is `cfg(debug_assertions)`.
 /// The types and constants that more than one module uses, by C header.
+#[doc(hidden)]
 #[path = "libaom/types.rs"]
 pub mod types;
 
+#[doc(hidden)]
 #[path = "libaom/aom/src"]
 pub mod aom {
     pub mod aom_codec;
@@ -97,6 +96,7 @@ pub mod aom {
     pub mod aom_integer;
 }
 
+#[doc(hidden)]
 #[path = "libaom/aom_dsp"]
 pub mod aom_dsp {
     pub mod aom_convolve;
@@ -147,11 +147,13 @@ pub mod aom_dsp {
     }
 }
 
+#[doc(hidden)]
 #[path = "libaom/aom_mem"]
 pub mod aom_mem {
     pub mod aom_mem;
 }
 
+#[doc(hidden)]
 #[path = "libaom/aom_ports"]
 pub mod aom_ports {
     pub(crate) mod bitops;
@@ -161,6 +163,7 @@ pub mod aom_ports {
     pub(crate) mod x86;
 }
 
+#[doc(hidden)]
 #[path = "libaom/aom_scale"]
 pub mod aom_scale {
     pub mod aom_scale_rtcd;
@@ -171,11 +174,13 @@ pub mod aom_scale {
     }
 }
 
+#[doc(hidden)]
 #[path = "libaom/aom_util"]
 pub mod aom_util {
     pub mod aom_thread;
 }
 
+#[doc(hidden)]
 #[path = "libaom/av1"]
 pub mod av1 {
     pub mod arg_defs;
@@ -323,11 +328,13 @@ pub mod av1 {
     }
 }
 
+#[doc(hidden)]
 #[path = "libaom/common"]
 pub mod common {
     pub mod args_helper;
 }
 
+#[doc(hidden)]
 #[path = "libaom/generated"]
 pub mod generated {
     pub mod config {
@@ -340,6 +347,7 @@ pub mod generated {
     }
 }
 
+#[doc(hidden)]
 #[path = "libaom/third_party"]
 pub mod third_party {
     pub mod fastfeat {
@@ -353,9 +361,8 @@ pub mod third_party {
     }
 }
 
-/// Raw original API with one nominal Rust representation for public records.
-#[path = "api.rs"]
-pub mod raw;
+mod api;
+pub use api::*;
 
 #[cfg(test)]
 mod fast_paths_tests {

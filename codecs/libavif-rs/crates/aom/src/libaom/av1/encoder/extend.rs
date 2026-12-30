@@ -62,11 +62,13 @@ unsafe extern "C-unwind" fn copy_and_extend_plane(
             *src_ptr2.offset(0) as i32,
             extend_right as usize,
         );
-        src_ptr1 = src_ptr1.offset(src_pitch as isize);
-        src_ptr2 = src_ptr2.offset(src_pitch as isize);
-        dst_ptr1 = dst_ptr1.offset(dst_pitch as isize);
-        dst_ptr2 = dst_ptr2.offset(dst_pitch as isize);
         i += 1;
+        if i < h {
+            src_ptr1 = src_ptr1.offset(src_pitch as isize);
+            src_ptr2 = src_ptr2.offset(src_pitch as isize);
+            dst_ptr1 = dst_ptr1.offset(dst_pitch as isize);
+            dst_ptr2 = dst_ptr2.offset(dst_pitch as isize);
+        }
     }
     src_ptr1 = dst.offset(-(extend_left as isize));
     src_ptr2 = dst
@@ -93,8 +95,10 @@ unsafe extern "C-unwind" fn copy_and_extend_plane(
             src_ptr1 as *const core::ffi::c_void,
             linesize as usize,
         );
-        dst_ptr1 = dst_ptr1.offset(dst_pitch as isize);
         i += 1;
+        if i < extend_top {
+            dst_ptr1 = dst_ptr1.offset(dst_pitch as isize);
+        }
     }
     i = 0;
     while i < extend_bottom {
@@ -103,8 +107,10 @@ unsafe extern "C-unwind" fn copy_and_extend_plane(
             src_ptr2 as *const core::ffi::c_void,
             linesize as usize,
         );
-        dst_ptr2 = dst_ptr2.offset(dst_pitch as isize);
         i += 1;
+        if i < extend_bottom {
+            dst_ptr2 = dst_ptr2.offset(dst_pitch as isize);
+        }
     }
 }
 unsafe extern "C-unwind" fn highbd_copy_and_extend_plane(
@@ -144,11 +150,13 @@ unsafe extern "C-unwind" fn highbd_copy_and_extend_plane(
             *src_ptr2.offset(0) as i32,
             extend_right as usize,
         );
-        src_ptr1 = src_ptr1.offset(src_pitch as isize);
-        src_ptr2 = src_ptr2.offset(src_pitch as isize);
-        dst_ptr1 = dst_ptr1.offset(dst_pitch as isize);
-        dst_ptr2 = dst_ptr2.offset(dst_pitch as isize);
         i += 1;
+        if i < h {
+            src_ptr1 = src_ptr1.offset(src_pitch as isize);
+            src_ptr2 = src_ptr2.offset(src_pitch as isize);
+            dst_ptr1 = dst_ptr1.offset(dst_pitch as isize);
+            dst_ptr2 = dst_ptr2.offset(dst_pitch as isize);
+        }
     }
     src_ptr1 = dst.offset(-(extend_left as isize));
     src_ptr2 = dst
@@ -175,8 +183,10 @@ unsafe extern "C-unwind" fn highbd_copy_and_extend_plane(
             src_ptr1 as *const core::ffi::c_void,
             (linesize as usize).wrapping_mul(::core::mem::size_of::<u16>() as usize),
         );
-        dst_ptr1 = dst_ptr1.offset(dst_pitch as isize);
         i += 1;
+        if i < extend_top {
+            dst_ptr1 = dst_ptr1.offset(dst_pitch as isize);
+        }
     }
     i = 0;
     while i < extend_bottom {
@@ -185,15 +195,12 @@ unsafe extern "C-unwind" fn highbd_copy_and_extend_plane(
             src_ptr2 as *const core::ffi::c_void,
             (linesize as usize).wrapping_mul(::core::mem::size_of::<u16>() as usize),
         );
-        dst_ptr2 = dst_ptr2.offset(dst_pitch as isize);
         i += 1;
+        if i < extend_bottom {
+            dst_ptr2 = dst_ptr2.offset(dst_pitch as isize);
+        }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_copy_and_extend_frame"
-)]
 pub unsafe extern "C-unwind" fn av1_copy_and_extend_frame(
     src: *const YV12_BUFFER_CONFIG,
     dst: *mut YV12_BUFFER_CONFIG,

@@ -17,11 +17,6 @@ use crate::av1::encoder::types::*;
 use crate::platform::c_assert;
 use crate::platform::libm::expf;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_nn_output_prec_reduce"
-)]
 pub unsafe extern "C-unwind" fn av1_nn_output_prec_reduce(output: *mut f32, num_output: i32) {
     let prec_bits: i32 = 9;
     let prec: i32 = 1 << prec_bits;
@@ -33,8 +28,6 @@ pub unsafe extern "C-unwind" fn av1_nn_output_prec_reduce(output: *mut f32, num_
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_nn_predict_c")]
 pub unsafe extern "C-unwind" fn av1_nn_predict_c(
     mut input_nodes: *const f32,
     nn_config: *const NN_CONFIG,
@@ -101,8 +94,6 @@ pub unsafe extern "C-unwind" fn av1_nn_predict_c(
         av1_nn_output_prec_reduce(output, (*nn_config).num_outputs);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_nn_softmax")]
 pub unsafe extern "C-unwind" fn av1_nn_softmax(input: *const f32, output: *mut f32, n: i32) {
     let mut max_input: f32 = *input.offset(0);
     let mut i: i32 = 1;
@@ -132,11 +123,6 @@ pub unsafe extern "C-unwind" fn av1_nn_softmax(input: *const f32, output: *mut f
         i_1 += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_nn_fast_softmax_16_c"
-)]
 pub unsafe extern "C-unwind" fn av1_nn_fast_softmax_16_c(input: *const f32, output: *mut f32) {
     let kNumClasses: i32 = 16;
     let mut max_input: f32 = *input.offset(0);

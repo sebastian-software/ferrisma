@@ -315,11 +315,6 @@ static mut g_worker_interface: AVxWorkerInterface = {
     };
     init
 };
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_set_worker_interface"
-)]
 pub unsafe extern "C-unwind" fn aom_set_worker_interface(
     winterface: *const AVxWorkerInterface,
 ) -> i32 {
@@ -336,11 +331,6 @@ pub unsafe extern "C-unwind" fn aom_set_worker_interface(
     g_worker_interface = *winterface;
     return 1;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_get_worker_interface"
-)]
 pub extern "C-unwind" fn aom_get_worker_interface() -> *const AVxWorkerInterface {
     return &raw mut g_worker_interface;
 }

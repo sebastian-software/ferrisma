@@ -76,10 +76,7 @@ mod cfl;
 pub(crate) fn scalar_round_shift_reference() {
     #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     {
-        extern "C-unwind" {
-            #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_round_shift_array_c")]
-            fn av1_round_shift_array_c(arr: *mut i32, size: i32, bit: i32);
-        }
+        use aom::av1::common::av1_txfm::av1_round_shift_array_c;
         // SAFETY: a plain store of the `_c` function into its RTCD pointer.
         unsafe {
             aom::av1::common::av1_rtcd::av1_round_shift_array = Some(av1_round_shift_array_c);

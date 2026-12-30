@@ -382,11 +382,6 @@ unsafe extern "C-unwind" fn grain_table_entry_write(
         fprintf(file, b"\n\0" as *const u8 as *const core::ffi::c_char);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_film_grain_table_append"
-)]
 pub unsafe extern "C-unwind" fn aom_film_grain_table_append(
     t: *mut aom_film_grain_table_t,
     time_stamp: i64,
@@ -434,11 +429,6 @@ pub unsafe extern "C-unwind" fn aom_film_grain_table_append(
         };
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_film_grain_table_lookup"
-)]
 pub unsafe extern "C-unwind" fn aom_film_grain_table_lookup(
     t: *mut aom_film_grain_table_t,
     time_stamp: i64,
@@ -521,11 +511,6 @@ pub unsafe extern "C-unwind" fn aom_film_grain_table_lookup(
     }
     return 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_film_grain_table_read"
-)]
 pub unsafe extern "C-unwind" fn aom_film_grain_table_read(
     t: *mut aom_film_grain_table_t,
     filename: *const core::ffi::c_char,
@@ -603,11 +588,6 @@ pub unsafe extern "C-unwind" fn aom_film_grain_table_read(
     (*error_info).setjmp = 0;
     return (*error_info).error_code;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_film_grain_table_write"
-)]
 pub unsafe extern "C-unwind" fn aom_film_grain_table_write(
     t: *const aom_film_grain_table_t,
     filename: *const core::ffi::c_char,
@@ -648,11 +628,6 @@ pub unsafe extern "C-unwind" fn aom_film_grain_table_write(
     (*error_info).setjmp = 0;
     return (*error_info).error_code;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_film_grain_table_free"
-)]
 pub unsafe extern "C-unwind" fn aom_film_grain_table_free(t: *mut aom_film_grain_table_t) {
     let mut entry: *mut aom_film_grain_table_entry_t = (*t).head;
     while !entry.is_null() {

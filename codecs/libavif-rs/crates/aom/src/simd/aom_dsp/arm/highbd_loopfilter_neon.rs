@@ -216,8 +216,6 @@ unsafe fn filter4(p0q0: uint16x8_t, p0q1: uint16x8_t, p1q1: uint16x8_t, hev_mask
     *p0q0_result = convert_to_unsigned_pixel_u16(p0q0_a, bitdepth);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_lpf_horizontal_4_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_4_neon(s: *mut u16, pitch: i32,
                                                                  blimit: *const u8,
                                                                  limit: *const u8,
@@ -267,8 +265,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_4_neon(s: *mut u16, pi
                   vget_high_u16(p1q1_output));
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_lpf_horizontal_4_dual_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_4_dual_neon(
     s: *mut u16, pitch: i32, blimit0: *const u8, limit0: *const u8, thresh0: *const u8,
     blimit1: *const u8, limit1: *const u8, thresh1: *const u8, bd: i32,
@@ -277,8 +273,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_4_dual_neon(
     aom_highbd_lpf_horizontal_4_neon(s.offset(4), pitch, blimit1, limit1, thresh1, bd);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_lpf_vertical_4_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_4_neon(s: *mut u16, pitch: i32,
                                                                blimit: *const u8,
                                                                limit: *const u8,
@@ -338,8 +332,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_4_neon(s: *mut u16, pitc
     store_u16_4x4(s.offset(-2), pitch, output[0], output[1], output[2], output[3]);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_lpf_vertical_4_dual_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_4_dual_neon(
     s: *mut u16, pitch: i32, blimit0: *const u8, limit0: *const u8, thresh0: *const u8,
     blimit1: *const u8, limit1: *const u8, thresh1: *const u8, bd: i32,
@@ -390,8 +382,6 @@ unsafe fn filter6(p2q2: uint16x8_t, p1q1: uint16x8_t, p0q0: uint16x8_t,
     *p0q0_output = vrshrq_n_u16::<3>(sum);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_lpf_horizontal_6_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_6_neon(s: *mut u16, pitch: i32,
                                                                  blimit: *const u8,
                                                                  limit: *const u8,
@@ -471,8 +461,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_6_neon(s: *mut u16, pi
                   vget_high_u16(p1q1_output));
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_lpf_horizontal_6_dual_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_6_dual_neon(
     s: *mut u16, pitch: i32, blimit0: *const u8, limit0: *const u8, thresh0: *const u8,
     blimit1: *const u8, limit1: *const u8, thresh1: *const u8, bd: i32,
@@ -481,8 +469,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_6_dual_neon(
     aom_highbd_lpf_horizontal_6_neon(s.offset(4), pitch, blimit1, limit1, thresh1, bd);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_lpf_vertical_6_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_6_neon(s: *mut u16, pitch: i32,
                                                                blimit: *const u8,
                                                                limit: *const u8,
@@ -581,8 +567,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_6_neon(s: *mut u16, pitc
     store_u16_4x4(s.offset(-2), pitch, output[0], output[1], output[2], output[3]);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_lpf_vertical_6_dual_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_6_dual_neon(
     s: *mut u16, pitch: i32, blimit0: *const u8, limit0: *const u8, thresh0: *const u8,
     blimit1: *const u8, limit1: *const u8, thresh1: *const u8, bd: i32,
@@ -645,8 +629,6 @@ unsafe fn filter8(p3q3: uint16x8_t, p2q2: uint16x8_t, p1q1: uint16x8_t, p0q0: ui
     *p0q0_output = vrshrq_n_u16::<3>(sum);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_lpf_horizontal_8_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_8_neon(s: *mut u16, pitch: i32,
                                                                  blimit: *const u8,
                                                                  limit: *const u8,
@@ -732,8 +714,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_8_neon(s: *mut u16, pi
                   vget_high_u16(p2q2_output));
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_lpf_horizontal_8_dual_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_8_dual_neon(
     s: *mut u16, pitch: i32, blimit0: *const u8, limit0: *const u8, thresh0: *const u8,
     blimit1: *const u8, limit1: *const u8, thresh1: *const u8, bd: i32,
@@ -747,8 +727,6 @@ unsafe fn reverse_low_half(a: uint16x8_t) -> uint16x8_t {
     vcombine_u16(vrev64_u16(vget_low_u16(a)), vget_high_u16(a))
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_lpf_vertical_8_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_8_neon(s: *mut u16, pitch: i32,
                                                                blimit: *const u8,
                                                                limit: *const u8,
@@ -848,8 +826,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_8_neon(s: *mut u16, pitc
                   reverse_low_half(output[2]), reverse_low_half(output[3]));
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_lpf_vertical_8_dual_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_8_dual_neon(
     s: *mut u16, pitch: i32, blimit0: *const u8, limit0: *const u8, thresh0: *const u8,
     blimit1: *const u8, limit1: *const u8, thresh1: *const u8, bd: i32,
@@ -946,8 +922,6 @@ unsafe fn filter14(p6q6: uint16x8_t, p5q5: uint16x8_t, p4q4: uint16x8_t, p3q3: u
     *p0q0_output = vrshrq_n_u16::<4>(sum);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_lpf_horizontal_14_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_14_neon(s: *mut u16, pitch: i32,
                                                                   blimit: *const u8,
                                                                   limit: *const u8,
@@ -1097,8 +1071,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_14_neon(s: *mut u16, p
                    vget_high_u16(p5q5_output));
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_lpf_horizontal_14_dual_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_14_dual_neon(
     s: *mut u16, pitch: i32, blimit0: *const u8, limit0: *const u8, thresh0: *const u8,
     blimit1: *const u8, limit1: *const u8, thresh1: *const u8, bd: i32,
@@ -1119,8 +1091,6 @@ unsafe fn permute_acdb64(ab: uint16x8_t, cd: uint16x8_t) -> uint16x8x2_t {
     acdb
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_lpf_vertical_14_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_14_neon(s: *mut u16, pitch: i32,
                                                                 blimit: *const u8,
                                                                 limit: *const u8,
@@ -1298,8 +1268,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_14_neon(s: *mut u16, pit
     store_u16_8x4(s, pitch, output_q[0], output_q[1], output_q[2], output_q[3]);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_lpf_vertical_14_dual_neon")]
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_14_dual_neon(
     s: *mut u16, pitch: i32, blimit0: *const u8, limit0: *const u8, thresh0: *const u8,
     blimit1: *const u8, limit1: *const u8, thresh1: *const u8, bd: i32,

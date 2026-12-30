@@ -277,8 +277,6 @@ unsafe extern "C-unwind" fn search_filter_level(
     *best_filter_sse = ss_err[filt_best as usize];
     return filt_best;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_pick_filter_level")]
 pub unsafe extern "C-unwind" fn av1_pick_filter_level(
     sd: *const YV12_BUFFER_CONFIG,
     cpi: *mut AV1_COMP,

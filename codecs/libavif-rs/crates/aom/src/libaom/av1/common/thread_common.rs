@@ -231,8 +231,6 @@ extern "C-unwind" fn get_sync_range(width: i32) -> i32 {
 extern "C-unwind" fn get_lr_sync_range(width: i32) -> i32 {
     return 1;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_loop_filter_alloc")]
 pub unsafe extern "C-unwind" fn av1_loop_filter_alloc(
     lf_sync: *mut AV1LfSync,
     cm: *mut AV1_COMMON,
@@ -462,11 +460,6 @@ pub unsafe extern "C-unwind" fn av1_loop_filter_alloc(
     }
     (*lf_sync).sync_range = get_sync_range(width);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_loop_filter_dealloc"
-)]
 pub unsafe extern "C-unwind" fn av1_loop_filter_dealloc(lf_sync: *mut AV1LfSync) {
     if !lf_sync.is_null() {
         let mut j: i32 = 0;
@@ -515,8 +508,6 @@ pub unsafe extern "C-unwind" fn av1_loop_filter_dealloc(lf_sync: *mut AV1LfSync)
         );
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_alloc_cdef_sync")]
 pub unsafe extern "C-unwind" fn av1_alloc_cdef_sync(
     cm: *mut AV1_COMMON,
     cdef_sync: *mut AV1CdefSync,
@@ -563,8 +554,6 @@ pub unsafe extern "C-unwind" fn av1_alloc_cdef_sync(
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_free_cdef_sync")]
 pub unsafe extern "C-unwind" fn av1_free_cdef_sync(cdef_sync: *mut AV1CdefSync) {
     if cdef_sync.is_null() {
         return;
@@ -663,11 +652,6 @@ unsafe extern "C-unwind" fn sync_write(
         ));
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_thread_loop_filter_rows"
-)]
 pub unsafe extern "C-unwind" fn av1_thread_loop_filter_rows(
     frame_buffer: *const YV12_BUFFER_CONFIG,
     cm: *mut AV1_COMMON,
@@ -821,11 +805,6 @@ pub unsafe extern "C-unwind" fn av1_thread_loop_filter_rows(
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_set_vert_loop_filter_done"
-)]
 pub unsafe extern "C-unwind" fn av1_set_vert_loop_filter_done(
     cm: *mut AV1_COMMON,
     lf_sync: *mut AV1LfSync,
@@ -1024,11 +1003,6 @@ unsafe extern "C-unwind" fn loop_filter_rows(
         mi_row += MAX_MIB_SIZE;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_loop_filter_frame_mt"
-)]
 pub unsafe extern "C-unwind" fn av1_loop_filter_frame_mt(
     frame: *mut YV12_BUFFER_CONFIG,
     cm: *mut AV1_COMMON,
@@ -1162,11 +1136,6 @@ unsafe extern "C-unwind" fn lr_sync_write(
         ));
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_loop_restoration_alloc"
-)]
 pub unsafe extern "C-unwind" fn av1_loop_restoration_alloc(
     lr_sync: *mut AV1LrSync,
     cm: *mut AV1_COMMON,
@@ -1473,11 +1442,6 @@ pub unsafe extern "C-unwind" fn av1_loop_restoration_alloc(
     }
     (*lr_sync).sync_range = get_lr_sync_range(width);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_loop_restoration_dealloc"
-)]
 pub unsafe extern "C-unwind" fn av1_loop_restoration_dealloc(lr_sync: *mut AV1LrSync) {
     if !lr_sync.is_null() {
         let mut j: i32 = 0;
@@ -1954,11 +1918,6 @@ unsafe extern "C-unwind" fn foreach_rest_unit_in_planes_mt(
     }
     sync_lr_workers(workers, cm, num_workers);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_loop_restoration_filter_frame_mt"
-)]
 pub unsafe extern "C-unwind" fn av1_loop_restoration_filter_frame_mt(
     frame: *mut YV12_BUFFER_CONFIG,
     cm: *mut AV1_COMMON,
@@ -2190,11 +2149,6 @@ unsafe extern "C-unwind" fn prepare_cdef_frame_workers(
         i -= 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_cdef_init_fb_row_mt"
-)]
 pub unsafe extern "C-unwind" fn av1_cdef_init_fb_row_mt(
     cm: *const AV1_COMMON,
     xd: *const MACROBLOCKD,
@@ -2284,8 +2238,6 @@ pub unsafe extern "C-unwind" fn av1_cdef_init_fb_row_mt(
     cdef_row_mt_sync_write(cdef_sync as *mut AV1CdefSync, fbr);
     cdef_row_mt_sync_read(cdef_sync as *mut AV1CdefSync, fbr);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cdef_frame_mt")]
 pub unsafe extern "C-unwind" fn av1_cdef_frame_mt(
     cm: *mut AV1_COMMON,
     xd: *mut MACROBLOCKD,
@@ -2322,11 +2274,6 @@ pub unsafe extern "C-unwind" fn av1_cdef_frame_mt(
     launch_cdef_workers(workers, num_workers);
     sync_cdef_workers(workers, cm, num_workers);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_intrabc_extra_top_right_sb_delay"
-)]
 pub unsafe extern "C-unwind" fn av1_get_intrabc_extra_top_right_sb_delay(
     cm: *const AV1_COMMON,
 ) -> i32 {

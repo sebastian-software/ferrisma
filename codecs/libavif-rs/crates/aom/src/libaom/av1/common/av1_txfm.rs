@@ -46,8 +46,6 @@ pub(crate) fn get_log_range_out(bd: i32) -> i32 {
     debug_assert!(log_range_out <= 18);
     log_range_out
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cospi_arr_data")]
 pub static av1_cospi_arr_data: [[i32; 64]; 4] = [
     [
         1024, 1024, 1023, 1021, 1019, 1016, 1013, 1009, 1004, 999, 993, 987, 980, 972, 964, 955,
@@ -77,19 +75,12 @@ pub static av1_cospi_arr_data: [[i32; 64]; 4] = [
         803, 603, 402, 201,
     ],
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_sinpi_arr_data")]
 pub static av1_sinpi_arr_data: [[i32; 5]; 4] = [
     [0, 330, 621, 836, 951],
     [0, 660, 1241, 1672, 1901],
     [0, 1321, 2482, 3344, 3803],
     [0, 2642, 4964, 6689, 7606],
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_round_shift_array_c"
-)]
 pub unsafe extern "C-unwind" fn av1_round_shift_array_c(arr: *mut i32, size: i32, bit: i32) {
     let mut i: i32 = 0;
     if bit == 0 {
@@ -112,8 +103,6 @@ pub unsafe extern "C-unwind" fn av1_round_shift_array_c(arr: *mut i32, size: i32
         }
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_txfm_type_ls")]
 pub static av1_txfm_type_ls: [[TXFM_TYPE; 4]; 5] = [
     [
         TXFM_TYPE_DCT4 as i32 as TXFM_TYPE,
@@ -146,14 +135,7 @@ pub static av1_txfm_type_ls: [[TXFM_TYPE; 4]; 5] = [
         TXFM_TYPE_INVALID as i32 as TXFM_TYPE,
     ],
 ];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_txfm_stage_num_list"
-)]
 pub static av1_txfm_stage_num_list: [i8; 12] = [4, 6, 8, 10, 12, 7, 8, 10, 1, 1, 1, 1];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_range_check_buf")]
 pub extern "C-unwind" fn av1_range_check_buf(
     stage: i32,
     input: *const i32,

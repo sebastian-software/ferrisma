@@ -784,11 +784,6 @@ static highbd_all_zeros: crate::platform::Aligned16<[u16; 128]> = crate::platfor
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ]);
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_calc_normalized_variance"
-)]
 pub unsafe extern "C-unwind" fn av1_calc_normalized_variance(
     vf: aom_variance_fn_t,
     buf: *const u8,
@@ -1061,8 +1056,6 @@ unsafe extern "C-unwind" fn rd_pick_filter_intra_sby(
         return 0;
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_count_colors")]
 pub unsafe extern "C-unwind" fn av1_count_colors(
     src: *const u8,
     stride: i32,
@@ -1105,11 +1098,6 @@ pub unsafe extern "C-unwind" fn av1_count_colors(
     }
     *num_colors = n;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_count_colors_highbd"
-)]
 pub unsafe extern "C-unwind" fn av1_count_colors_highbd(
     src8: *const u8,
     stride: i32,
@@ -1189,11 +1177,6 @@ pub unsafe extern "C-unwind" fn av1_count_colors_highbd(
         *num_colors = n;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_count_colors_with_threshold"
-)]
 pub unsafe extern "C-unwind" fn av1_count_colors_with_threshold(
     src: *const u8,
     stride: i32,
@@ -1479,11 +1462,6 @@ pub unsafe extern "C-unwind" fn av1_count_colors_with_threshold(
     }
     return 1 != 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_set_y_mode_and_delta_angle"
-)]
 pub unsafe extern "C-unwind" fn set_y_mode_and_delta_angle(
     mode_idx: i32,
     mbmi: *mut MB_MODE_INFO,
@@ -2139,11 +2117,6 @@ unsafe extern "C-unwind" fn should_prune_chroma_smooth_pred_based_on_source_vari
     }
     return 1 != 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_rd_pick_intra_sbuv_mode"
-)]
 pub unsafe extern "C-unwind" fn av1_rd_pick_intra_sbuv_mode(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
@@ -2432,11 +2405,6 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_intra_sbuv_mode(
     );
     return best_rd;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_search_palette_mode"
-)]
 pub unsafe extern "C-unwind" fn av1_search_palette_mode(
     intra_search_state: *mut IntraModeSearchState,
     cpi: *const AV1_COMP,
@@ -2571,11 +2539,6 @@ pub unsafe extern "C-unwind" fn av1_search_palette_mode(
     (*this_rd_cost).rdcost = this_rd;
     return skippable;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_search_palette_mode_luma"
-)]
 pub unsafe extern "C-unwind" fn av1_search_palette_mode_luma(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
@@ -2811,11 +2774,6 @@ unsafe extern "C-unwind" fn handle_filter_intra_mode(
         (*mbmi).filter_intra_mode_info.use_filter_intra = 0 as u8;
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_handle_intra_y_mode"
-)]
 pub unsafe extern "C-unwind" fn av1_handle_intra_y_mode(
     intra_search_state: *mut IntraModeSearchState,
     cpi: *const AV1_COMP,
@@ -2948,11 +2906,6 @@ pub unsafe extern "C-unwind" fn av1_handle_intra_y_mode(
     }
     return 1;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_search_intra_uv_modes_in_interframe"
-)]
 pub unsafe extern "C-unwind" fn av1_search_intra_uv_modes_in_interframe(
     intra_search_state: *mut IntraModeSearchState,
     cpi: *const AV1_COMP,
@@ -3051,11 +3004,6 @@ unsafe extern "C-unwind" fn prune_luma_odd_delta_angles_using_rd_cost(
         && *intra_modes_rd_cost.offset((luma_delta_angle + MAX_ANGLE_DELTA + 2) as isize)
             > rd_thresh) as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_rd_pick_intra_sby_mode"
-)]
 pub unsafe extern "C-unwind" fn av1_rd_pick_intra_sby_mode(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,

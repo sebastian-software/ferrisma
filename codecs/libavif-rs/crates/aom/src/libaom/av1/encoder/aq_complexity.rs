@@ -62,11 +62,6 @@ unsafe extern "C-unwind" fn is_frame_aq_enabled(cpi: *const AV1_COMP) -> bool {
 unsafe extern "C-unwind" fn is_sb_aq_enabled(cpi: *const AV1_COMP) -> bool {
     return (*cpi).rc.sb64_target_rate >= 256;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_setup_in_frame_q_adj"
-)]
 pub unsafe extern "C-unwind" fn av1_setup_in_frame_q_adj(cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let base_qindex: i32 = (*cm).quant_params.base_qindex;
@@ -131,11 +126,6 @@ pub unsafe extern "C-unwind" fn av1_setup_in_frame_q_adj(cpi: *mut AV1_COMP) {
     }
 }
 pub const DEFAULT_LV_THRESH: f64 = 10.0f64;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_caq_select_segment"
-)]
 pub unsafe extern "C-unwind" fn av1_caq_select_segment(
     cpi: *const AV1_COMP,
     mb: *mut MACROBLOCK,

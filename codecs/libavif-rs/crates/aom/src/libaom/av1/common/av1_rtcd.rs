@@ -281,11 +281,6 @@ use crate::simd::av1__encoder__x86__rdopt_avx2::av1_get_horver_correlation_full_
 use crate::simd::av1__encoder__x86__rdopt_sse4::av1_get_horver_correlation_full_sse4_1;
 use crate::types::*;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_apply_selfguided_restoration"
-)]
 pub static mut av1_apply_selfguided_restoration: Option<
     unsafe extern "C-unwind" fn(
         *const u8,
@@ -301,21 +296,12 @@ pub static mut av1_apply_selfguided_restoration: Option<
         i32,
     ) -> i32,
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_block_error")]
 pub static mut av1_block_error: Option<
     unsafe extern "C-unwind" fn(*const tran_low_t, *const tran_low_t, isize, *mut i64) -> i64,
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_block_error_lp")]
 pub static mut av1_block_error_lp: Option<
     unsafe extern "C-unwind" fn(*const i16, *const i16, isize) -> i64,
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_cnn_convolve_no_maxpool_padding_valid"
-)]
 pub static mut av1_cnn_convolve_no_maxpool_padding_valid: Option<
     unsafe extern "C-unwind" fn(
         *mut *const f32,
@@ -330,8 +316,6 @@ pub static mut av1_cnn_convolve_no_maxpool_padding_valid: Option<
         i32,
     ) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_dr_prediction_z1")]
 pub static mut av1_dr_prediction_z1: Option<
     unsafe extern "C-unwind" fn(
         *mut u8,
@@ -345,8 +329,6 @@ pub static mut av1_dr_prediction_z1: Option<
         i32,
     ) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_dr_prediction_z2")]
 pub static mut av1_dr_prediction_z2: Option<
     unsafe extern "C-unwind" fn(
         *mut u8,
@@ -361,8 +343,6 @@ pub static mut av1_dr_prediction_z2: Option<
         i32,
     ) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_dr_prediction_z3")]
 pub static mut av1_dr_prediction_z3: Option<
     unsafe extern "C-unwind" fn(
         *mut u8,
@@ -376,147 +356,80 @@ pub static mut av1_dr_prediction_z3: Option<
         i32,
     ) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_filter_intra_edge")]
 pub static mut av1_filter_intra_edge: Option<unsafe extern "C-unwind" fn(*mut u8, i32, i32) -> ()> =
     None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_filter_intra_predictor"
-)]
 pub static mut av1_filter_intra_predictor: Option<
     unsafe extern "C-unwind" fn(*mut u8, isize, TX_SIZE, *const u8, *const u8, i32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_16x16")]
 pub static mut av1_fwd_txfm2d_16x16: Option<
     unsafe extern "C-unwind" fn(*const i16, *mut i32, i32, TX_TYPE, i32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_16x32")]
 pub static mut av1_fwd_txfm2d_16x32: Option<
     unsafe extern "C-unwind" fn(*const i16, *mut i32, i32, TX_TYPE, i32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_16x4")]
 pub static mut av1_fwd_txfm2d_16x4: Option<
     unsafe extern "C-unwind" fn(*const i16, *mut i32, i32, TX_TYPE, i32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_16x64")]
 pub static mut av1_fwd_txfm2d_16x64: Option<
     unsafe extern "C-unwind" fn(*const i16, *mut i32, i32, TX_TYPE, i32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_16x8")]
 pub static mut av1_fwd_txfm2d_16x8: Option<
     unsafe extern "C-unwind" fn(*const i16, *mut i32, i32, TX_TYPE, i32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_32x16")]
 pub static mut av1_fwd_txfm2d_32x16: Option<
     unsafe extern "C-unwind" fn(*const i16, *mut i32, i32, TX_TYPE, i32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_32x32")]
 pub static mut av1_fwd_txfm2d_32x32: Option<
     unsafe extern "C-unwind" fn(*const i16, *mut i32, i32, TX_TYPE, i32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_32x64")]
 pub static mut av1_fwd_txfm2d_32x64: Option<
     unsafe extern "C-unwind" fn(*const i16, *mut i32, i32, TX_TYPE, i32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_32x8")]
 pub static mut av1_fwd_txfm2d_32x8: Option<
     unsafe extern "C-unwind" fn(*const i16, *mut i32, i32, TX_TYPE, i32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_4x16")]
 pub static mut av1_fwd_txfm2d_4x16: Option<
     unsafe extern "C-unwind" fn(*const i16, *mut i32, i32, TX_TYPE, i32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_4x4")]
 pub static mut av1_fwd_txfm2d_4x4: Option<
     unsafe extern "C-unwind" fn(*const i16, *mut i32, i32, TX_TYPE, i32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_4x8")]
 pub static mut av1_fwd_txfm2d_4x8: Option<
     unsafe extern "C-unwind" fn(*const i16, *mut i32, i32, TX_TYPE, i32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_64x16")]
 pub static mut av1_fwd_txfm2d_64x16: Option<
     unsafe extern "C-unwind" fn(*const i16, *mut i32, i32, TX_TYPE, i32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_64x32")]
 pub static mut av1_fwd_txfm2d_64x32: Option<
     unsafe extern "C-unwind" fn(*const i16, *mut i32, i32, TX_TYPE, i32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_64x64")]
 pub static mut av1_fwd_txfm2d_64x64: Option<
     unsafe extern "C-unwind" fn(*const i16, *mut i32, i32, TX_TYPE, i32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_8x16")]
 pub static mut av1_fwd_txfm2d_8x16: Option<
     unsafe extern "C-unwind" fn(*const i16, *mut i32, i32, TX_TYPE, i32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_8x32")]
 pub static mut av1_fwd_txfm2d_8x32: Option<
     unsafe extern "C-unwind" fn(*const i16, *mut i32, i32, TX_TYPE, i32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_8x4")]
 pub static mut av1_fwd_txfm2d_8x4: Option<
     unsafe extern "C-unwind" fn(*const i16, *mut i32, i32, TX_TYPE, i32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwd_txfm2d_8x8")]
 pub static mut av1_fwd_txfm2d_8x8: Option<
     unsafe extern "C-unwind" fn(*const i16, *mut i32, i32, TX_TYPE, i32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwht4x4")]
 pub static mut av1_fwht4x4: Option<
     unsafe extern "C-unwind" fn(*const i16, *mut tran_low_t, i32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_horver_correlation_full"
-)]
 pub static mut av1_get_horver_correlation_full: Option<
     unsafe extern "C-unwind" fn(*const i16, i32, i32, i32, *mut f32, *mut f32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_nz_map_contexts"
-)]
 pub static mut av1_get_nz_map_contexts: Option<
     unsafe extern "C-unwind" fn(*const u8, *const i16, i32, TX_SIZE, TX_CLASS, *mut i8) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_block_error"
-)]
 pub static mut av1_highbd_block_error: Option<
     unsafe extern "C-unwind" fn(*const tran_low_t, *const tran_low_t, isize, *mut i64, i32) -> i64,
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_dr_prediction_z1"
-)]
 pub static mut av1_highbd_dr_prediction_z1: Option<
     unsafe extern "C-unwind" fn(
         *mut u16,
@@ -531,11 +444,6 @@ pub static mut av1_highbd_dr_prediction_z1: Option<
         i32,
     ) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_dr_prediction_z2"
-)]
 pub static mut av1_highbd_dr_prediction_z2: Option<
     unsafe extern "C-unwind" fn(
         *mut u16,
@@ -551,11 +459,6 @@ pub static mut av1_highbd_dr_prediction_z2: Option<
         i32,
     ) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_dr_prediction_z3"
-)]
 pub static mut av1_highbd_dr_prediction_z3: Option<
     unsafe extern "C-unwind" fn(
         *mut u16,
@@ -570,27 +473,12 @@ pub static mut av1_highbd_dr_prediction_z3: Option<
         i32,
     ) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_filter_intra_edge"
-)]
 pub static mut av1_highbd_filter_intra_edge: Option<
     unsafe extern "C-unwind" fn(*mut u16, i32, i32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_inv_txfm_add"
-)]
 pub static mut av1_highbd_inv_txfm_add: Option<
     unsafe extern "C-unwind" fn(*const tran_low_t, *mut u8, i32, *const TxfmParam) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_quantize_fp"
-)]
 pub static mut av1_highbd_quantize_fp: Option<
     unsafe extern "C-unwind" fn(
         *const tran_low_t,
@@ -608,19 +496,9 @@ pub static mut av1_highbd_quantize_fp: Option<
         i32,
     ) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_upsample_intra_edge"
-)]
 pub static mut av1_highbd_upsample_intra_edge: Option<
     unsafe extern "C-unwind" fn(*mut u16, i32, i32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_wiener_convolve_add_src"
-)]
 pub static mut av1_highbd_wiener_convolve_add_src: Option<
     unsafe extern "C-unwind" fn(
         *const u8,
@@ -638,40 +516,22 @@ pub static mut av1_highbd_wiener_convolve_add_src: Option<
     ) -> (),
 > = None;
 #[cfg(target_arch = "x86_64")]
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_interp_cubic_rate_dist"
-)]
 pub static mut av1_interp_cubic_rate_dist: Option<
     unsafe extern "C-unwind" fn(*const f64, *const f64, f64, *mut f64) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_inv_txfm_add")]
 pub static mut av1_inv_txfm_add: Option<
     unsafe extern "C-unwind" fn(*const tran_low_t, *mut u8, i32, *const TxfmParam) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_lowbd_fwd_txfm")]
 pub static mut av1_lowbd_fwd_txfm: Option<
     unsafe extern "C-unwind" fn(*const i16, *mut tran_low_t, i32, *mut TxfmParam) -> (),
 > = None;
 #[cfg(target_arch = "x86_64")]
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_nn_fast_softmax_16"
-)]
 pub static mut av1_nn_fast_softmax_16: Option<
     unsafe extern "C-unwind" fn(*const f32, *mut f32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_nn_predict")]
 pub static mut av1_nn_predict: Option<
     unsafe extern "C-unwind" fn(*const f32, *const NN_CONFIG, i32, *mut f32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_quantize_fp")]
 pub static mut av1_quantize_fp: Option<
     unsafe extern "C-unwind" fn(
         *const tran_low_t,
@@ -688,8 +548,6 @@ pub static mut av1_quantize_fp: Option<
         *const i16,
     ) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_quantize_fp_32x32")]
 pub static mut av1_quantize_fp_32x32: Option<
     unsafe extern "C-unwind" fn(
         *const tran_low_t,
@@ -706,8 +564,6 @@ pub static mut av1_quantize_fp_32x32: Option<
         *const i16,
     ) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_quantize_fp_64x64")]
 pub static mut av1_quantize_fp_64x64: Option<
     unsafe extern "C-unwind" fn(
         *const tran_low_t,
@@ -724,8 +580,6 @@ pub static mut av1_quantize_fp_64x64: Option<
         *const i16,
     ) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_quantize_lp")]
 pub static mut av1_quantize_lp: Option<
     unsafe extern "C-unwind" fn(
         *const i16,
@@ -740,16 +594,9 @@ pub static mut av1_quantize_lp: Option<
         *const i16,
     ) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_round_shift_array")]
 pub static mut av1_round_shift_array: Option<
     unsafe extern "C-unwind" fn(*mut i32, i32, i32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_selfguided_restoration"
-)]
 pub static mut av1_selfguided_restoration: Option<
     unsafe extern "C-unwind" fn(
         *const u8,
@@ -764,23 +611,11 @@ pub static mut av1_selfguided_restoration: Option<
         i32,
     ) -> i32,
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_txb_init_levels")]
 pub static mut av1_txb_init_levels: Option<
     unsafe extern "C-unwind" fn(*const tran_low_t, i32, i32, *mut u8) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_upsample_intra_edge"
-)]
 pub static mut av1_upsample_intra_edge: Option<unsafe extern "C-unwind" fn(*mut u8, i32) -> ()> =
     None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_wiener_convolve_add_src"
-)]
 pub static mut av1_wiener_convolve_add_src: Option<
     unsafe extern "C-unwind" fn(
         *const u8,
@@ -796,24 +631,12 @@ pub static mut av1_wiener_convolve_add_src: Option<
         *const WienerConvolveParams,
     ) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_cdef_copy_rect8_16bit_to_16bit"
-)]
 pub static mut cdef_copy_rect8_16bit_to_16bit: Option<
     unsafe extern "C-unwind" fn(*mut u16, i32, *const u16, i32, i32, i32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_cdef_copy_rect8_8bit_to_16bit"
-)]
 pub static mut cdef_copy_rect8_8bit_to_16bit: Option<
     unsafe extern "C-unwind" fn(*mut u16, i32, *const u8, i32, i32, i32) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_16_0")]
 pub static mut cdef_filter_16_0: Option<
     unsafe extern "C-unwind" fn(
         *mut core::ffi::c_void,
@@ -829,8 +652,6 @@ pub static mut cdef_filter_16_0: Option<
         i32,
     ) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_16_1")]
 pub static mut cdef_filter_16_1: Option<
     unsafe extern "C-unwind" fn(
         *mut core::ffi::c_void,
@@ -846,8 +667,6 @@ pub static mut cdef_filter_16_1: Option<
         i32,
     ) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_16_2")]
 pub static mut cdef_filter_16_2: Option<
     unsafe extern "C-unwind" fn(
         *mut core::ffi::c_void,
@@ -863,8 +682,6 @@ pub static mut cdef_filter_16_2: Option<
         i32,
     ) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_16_3")]
 pub static mut cdef_filter_16_3: Option<
     unsafe extern "C-unwind" fn(
         *mut core::ffi::c_void,
@@ -880,8 +697,6 @@ pub static mut cdef_filter_16_3: Option<
         i32,
     ) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_8_0")]
 pub static mut cdef_filter_8_0: Option<
     unsafe extern "C-unwind" fn(
         *mut core::ffi::c_void,
@@ -897,8 +712,6 @@ pub static mut cdef_filter_8_0: Option<
         i32,
     ) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_8_1")]
 pub static mut cdef_filter_8_1: Option<
     unsafe extern "C-unwind" fn(
         *mut core::ffi::c_void,
@@ -914,8 +727,6 @@ pub static mut cdef_filter_8_1: Option<
         i32,
     ) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_8_2")]
 pub static mut cdef_filter_8_2: Option<
     unsafe extern "C-unwind" fn(
         *mut core::ffi::c_void,
@@ -931,8 +742,6 @@ pub static mut cdef_filter_8_2: Option<
         i32,
     ) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_filter_8_3")]
 pub static mut cdef_filter_8_3: Option<
     unsafe extern "C-unwind" fn(
         *mut core::ffi::c_void,
@@ -948,13 +757,9 @@ pub static mut cdef_filter_8_3: Option<
         i32,
     ) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_find_dir")]
 pub static mut cdef_find_dir: Option<
     unsafe extern "C-unwind" fn(*const u16, i32, *mut i32, i32) -> i32,
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_find_dir_dual")]
 pub static mut cdef_find_dir_dual: Option<
     unsafe extern "C-unwind" fn(
         *const u16,
@@ -967,75 +772,30 @@ pub static mut cdef_find_dir_dual: Option<
         *mut i32,
     ) -> (),
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_cfl_get_luma_subsampling_420_hbd"
-)]
 pub static mut cfl_get_luma_subsampling_420_hbd: Option<
     unsafe extern "C-unwind" fn(TX_SIZE) -> cfl_subsample_hbd_fn,
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_cfl_get_luma_subsampling_420_lbd"
-)]
 pub static mut cfl_get_luma_subsampling_420_lbd: Option<
     unsafe extern "C-unwind" fn(TX_SIZE) -> cfl_subsample_lbd_fn,
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_cfl_get_luma_subsampling_422_hbd"
-)]
 pub static mut cfl_get_luma_subsampling_422_hbd: Option<
     unsafe extern "C-unwind" fn(TX_SIZE) -> cfl_subsample_hbd_fn,
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_cfl_get_luma_subsampling_422_lbd"
-)]
 pub static mut cfl_get_luma_subsampling_422_lbd: Option<
     unsafe extern "C-unwind" fn(TX_SIZE) -> cfl_subsample_lbd_fn,
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_cfl_get_luma_subsampling_444_hbd"
-)]
 pub static mut cfl_get_luma_subsampling_444_hbd: Option<
     unsafe extern "C-unwind" fn(TX_SIZE) -> cfl_subsample_hbd_fn,
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_cfl_get_luma_subsampling_444_lbd"
-)]
 pub static mut cfl_get_luma_subsampling_444_lbd: Option<
     unsafe extern "C-unwind" fn(TX_SIZE) -> cfl_subsample_lbd_fn,
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_cfl_get_predict_hbd_fn"
-)]
 pub static mut cfl_get_predict_hbd_fn: Option<
     unsafe extern "C-unwind" fn(TX_SIZE) -> cfl_predict_hbd_fn,
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_cfl_get_predict_lbd_fn"
-)]
 pub static mut cfl_get_predict_lbd_fn: Option<
     unsafe extern "C-unwind" fn(TX_SIZE) -> cfl_predict_lbd_fn,
 > = None;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_cfl_get_subtract_average_fn"
-)]
 pub static mut cfl_get_subtract_average_fn: Option<
     unsafe extern "C-unwind" fn(TX_SIZE) -> cfl_subtract_average_fn,
 > = None;
@@ -1778,8 +1538,6 @@ unsafe extern "C-unwind" fn aom_once(func: Option<unsafe extern "C-unwind" fn() 
         }
     });
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_rtcd")]
 pub unsafe extern "C-unwind" fn av1_rtcd() {
     aom_once(Some(setup_rtcd_internal));
 }

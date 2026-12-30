@@ -94,8 +94,6 @@ extern "C-unwind" fn get_xor_hash_value_hbd(a: u16, b: u16, c: u16, d: u16) -> u
         .wrapping_add((d as i32 & 0xff00) as u32 >> 8);
     return result;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_hash_table_init")]
 pub unsafe extern "C-unwind" fn av1_hash_table_init(intrabc_hash_info: *mut IntraBCHashInfo) {
     if (*intrabc_hash_info).crc_initialized == 0 {
         av1_crc32c_calculator_init(&raw mut (*intrabc_hash_info).crc_calculator);
@@ -118,18 +116,11 @@ unsafe extern "C-unwind" fn clear_all(p_hash_table: *mut hash_table) {
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_hash_table_destroy"
-)]
 pub unsafe extern "C-unwind" fn av1_hash_table_destroy(p_hash_table: *mut hash_table) {
     clear_all(p_hash_table);
     aom_free((*p_hash_table).p_lookup_table as *mut core::ffi::c_void);
     (*p_hash_table).p_lookup_table = 0 as *mut *mut Vector;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_hash_table_create")]
 pub unsafe extern "C-unwind" fn av1_hash_table_create(p_hash_table: *mut hash_table) -> bool {
     if !((*p_hash_table).p_lookup_table).is_null() {
         clear_all(p_hash_table);
@@ -178,8 +169,6 @@ unsafe extern "C-unwind" fn hash_table_add_to_table(
     }
     return 1 != 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_hash_table_count")]
 pub unsafe extern "C-unwind" fn av1_hash_table_count(
     p_hash_table: *const hash_table,
     hash_value: u32,
@@ -190,11 +179,6 @@ pub unsafe extern "C-unwind" fn av1_hash_table_count(
         return (**((*p_hash_table).p_lookup_table).offset(hash_value as isize)).size as i32;
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_hash_get_first_iterator"
-)]
 pub unsafe extern "C-unwind" fn av1_hash_get_first_iterator(
     p_hash_table: *mut hash_table,
     hash_value: u32,
@@ -208,11 +192,6 @@ pub unsafe extern "C-unwind" fn av1_hash_get_first_iterator(
     );
     return aom_vector_begin(*((*p_hash_table).p_lookup_table).offset(hash_value as isize));
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_generate_block_2x2_hash_value"
-)]
 pub unsafe extern "C-unwind" fn av1_generate_block_2x2_hash_value(
     picture: *const YV12_BUFFER_CONFIG,
     pic_block_hash: *mut u32,
@@ -273,11 +252,6 @@ pub unsafe extern "C-unwind" fn av1_generate_block_2x2_hash_value(
         }
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_generate_block_hash_value"
-)]
 pub unsafe extern "C-unwind" fn av1_generate_block_hash_value(
     intrabc_hash_info: *mut IntraBCHashInfo,
     picture: *const YV12_BUFFER_CONFIG,
@@ -313,11 +287,6 @@ pub unsafe extern "C-unwind" fn av1_generate_block_hash_value(
         y_pos += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_add_to_hash_map_by_row_with_precal_data"
-)]
 pub unsafe extern "C-unwind" fn av1_add_to_hash_map_by_row_with_precal_data(
     p_hash_table: *mut hash_table,
     pic_hash: *const u32,
@@ -385,11 +354,6 @@ pub unsafe extern "C-unwind" fn av1_add_to_hash_map_by_row_with_precal_data(
     }
     return 1 != 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_hash_is_horizontal_perfect"
-)]
 pub unsafe extern "C-unwind" fn av1_hash_is_horizontal_perfect(
     picture: *const YV12_BUFFER_CONFIG,
     block_size: i32,
@@ -430,11 +394,6 @@ pub unsafe extern "C-unwind" fn av1_hash_is_horizontal_perfect(
     }
     return 1;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_hash_is_vertical_perfect"
-)]
 pub unsafe extern "C-unwind" fn av1_hash_is_vertical_perfect(
     picture: *const YV12_BUFFER_CONFIG,
     block_size: i32,
@@ -474,11 +433,6 @@ pub unsafe extern "C-unwind" fn av1_hash_is_vertical_perfect(
     }
     return 1;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_block_hash_value"
-)]
 pub unsafe extern "C-unwind" fn av1_get_block_hash_value(
     intra_bc_hash_info: *mut IntraBCHashInfo,
     y_src: *const u8,

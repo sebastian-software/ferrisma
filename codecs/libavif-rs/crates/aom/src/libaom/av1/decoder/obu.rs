@@ -40,11 +40,6 @@ use libc::{memcmp, memset, realloc};
 
 pub const CONFIG_MAX_DECODE_PROFILE: i32 = 2;
 pub const CONFIG_NORMAL_TILE_MODE: i32 = 0;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_get_num_layers_from_operating_point_idc"
-)]
 pub unsafe extern "C-unwind" fn aom_get_num_layers_from_operating_point_idc(
     operating_point_idc: i32,
     number_spatial_layers: *mut u32,
@@ -1118,11 +1113,6 @@ unsafe extern "C-unwind" fn read_padding(
     }
     return sz;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_decode_frame_from_obus"
-)]
 pub unsafe extern "C-unwind" fn aom_decode_frame_from_obus(
     pbi: *mut AV1Decoder,
     mut data: *const u8,

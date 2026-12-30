@@ -19,11 +19,9 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use aom::raw::{
-    aom_codec_av1_cx, aom_codec_ctx_t, aom_codec_destroy, aom_codec_enc_cfg_t,
-    aom_codec_enc_config_default, aom_codec_enc_init_ver, aom_codec_encode, aom_codec_get_cx_data,
-    aom_codec_set_option, aom_img_alloc, aom_img_free, AOM_CODEC_USE_HIGHBITDEPTH,
-    AOM_ENCODER_ABI_VERSION, AOM_IMG_FMT_I420, AOM_USAGE_ALL_INTRA,
+use aom::{
+    EncodeConfig, EncodeFlags, Encoder as AomEncoder, Frame as AomFrame,
+    PixelFormat as AomPixelFormat, RateControlMode, Usage,
 };
 use avif::safe::{
     auto_tiling_log2, Channel, Cicp, CodecChoice, Encoder, Image, PixelFormat, RgbFormat, RgbImage,
@@ -309,41 +307,19 @@ fn bench_init_destroy_ms(w: u32, h: u32, depth: u32, threads: u32, reps: usize) 
     let mut init_times = Vec::with_capacity(reps);
     let mut destroy_times = Vec::with_capacity(reps);
     for _ in 0..reps {
-        // SAFETY: valid libaom encoder config/init/destroy sequence.
-        unsafe {
-            let iface = aom_codec_av1_cx().cast();
-            let mut cfg: aom_codec_enc_cfg_t = std::mem::zeroed();
-            let res = aom_codec_enc_config_default(iface, &raw mut cfg, AOM_USAGE_ALL_INTRA);
-            assert_eq!(res, 0);
-            cfg.g_w = w;
-            cfg.g_h = h;
-            cfg.g_bit_depth = depth;
-            cfg.g_input_bit_depth = depth;
-            cfg.g_threads = threads;
-            cfg.g_profile = if depth == 12 { 2 } else { 0 };
-            let flags = if depth > 8 {
-                AOM_CODEC_USE_HIGHBITDEPTH as _
-            } else {
-                0
-            };
-            let mut ctx: aom_codec_ctx_t = std::mem::zeroed();
-            let t0 = Instant::now();
-            let res = aom_codec_enc_init_ver(
-                (&raw mut ctx).cast(),
-                iface,
-                &raw const cfg,
-                flags,
-                AOM_ENCODER_ABI_VERSION,
-            );
-            let init_ms = t0.elapsed().as_secs_f64() * 1000.0;
-            assert_eq!(res, 0, "aom_codec_enc_init_ver failed: {res}");
-            let t1 = Instant::now();
-            let res = aom_codec_destroy(&raw mut ctx);
-            let destroy_ms = t1.elapsed().as_secs_f64() * 1000.0;
-            assert_eq!(res, 0, "aom_codec_destroy failed: {res}");
-            init_times.push(init_ms);
-            destroy_times.push(destroy_ms);
-        }
+        let mut cfg = EncodeConfig::default_for(Usage::AllIntra).expect("default config");
+        cfg.set_size(w, h)
+            .set_bit_depth(depth)
+            .set_threads(threads)
+            .set_profile(if depth == 12 { 2 } else { 0 });
+        let t0 = Instant::now();
+        let encoder = AomEncoder::open(&cfg).expect("open encoder");
+        let init_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let t1 = Instant::now();
+        drop(encoder);
+        let destroy_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        init_times.push(init_ms);
+        destroy_times.push(destroy_ms);
     }
     init_times.sort_by(|a, b| a.total_cmp(b));
     destroy_times.sort_by(|a, b| a.total_cmp(b));
@@ -530,102 +506,77 @@ fn bench_reuse_two_frames_ms(
     let mut f1_times = Vec::with_capacity(reps);
     let mut f2_times = Vec::with_capacity(reps);
     let mut destroy_times = Vec::with_capacity(reps);
-    // SAFETY: valid libaom all-intra two-frame encode reusing one `aom_codec_ctx_t`.
-    unsafe {
-        let (w, h) = (img.width(), img.height());
-        let mut raw = std::mem::zeroed();
-        let p = aom_img_alloc(&raw mut raw, AOM_IMG_FMT_I420, w, h, 16);
-        assert!(!p.is_null(), "aom_img_alloc failed");
-        for (plane, channel) in [Channel::Y, Channel::U, Channel::V].into_iter().enumerate() {
-            let samples = img.as_ref().plane(channel).expect("a color image");
-            for y in 0..samples.height() {
-                let row = samples.row(y).expect("a row of the plane");
-                std::ptr::copy_nonoverlapping(
-                    row.as_ptr(),
-                    raw.planes[plane].add(y as usize * raw.stride[plane] as usize),
-                    row.len(),
-                );
-            }
+
+    let (w, h) = (img.width(), img.height());
+    let mut plane_bufs: [Vec<u8>; 3] = Default::default();
+    let mut strides = [0usize; 3];
+    for (plane, channel) in [Channel::Y, Channel::U, Channel::V].into_iter().enumerate() {
+        let samples = img.as_ref().plane(channel).expect("a color image");
+        let pw = samples.width() as usize;
+        let ph = samples.height() as usize;
+        strides[plane] = pw;
+        let mut buf = Vec::with_capacity(pw * ph);
+        for y in 0..samples.height() {
+            buf.extend_from_slice(samples.row(y).expect("a row of the plane"));
+        }
+        plane_bufs[plane] = buf;
+    }
+    let frame = AomFrame::from_u8(
+        w,
+        h,
+        AomPixelFormat::I420,
+        [&plane_bufs[0], &plane_bufs[1], &plane_bufs[2]],
+        strides,
+    )
+    .expect("valid frame");
+
+    let speed_str = speed.to_string();
+    for _ in 0..reps {
+        let mut cfg = EncodeConfig::default_for(Usage::AllIntra).expect("default config");
+        cfg.set_size(w, h)
+            .set_bit_depth(8)
+            .set_threads(threads as u32)
+            .set_profile(0)
+            .set_end_usage(RateControlMode::Q);
+        let mut encoder = AomEncoder::open(&cfg).expect("open encoder");
+        encoder
+            .set_option("cpu-used", &speed_str)
+            .expect("cpu-used");
+        encoder.set_option("cq-level", "16").expect("cq-level");
+        encoder.set_option("row-mt", "1").expect("row-mt");
+        encoder.set_option("tune", "iq").expect("tune");
+        if w >= 2048 {
+            encoder
+                .set_option("tile-columns", "2")
+                .expect("tile-columns");
+            encoder.set_option("tile-rows", "1").expect("tile-rows");
         }
 
-        let speed_c = std::ffi::CString::new(speed.to_string()).unwrap();
-        for _ in 0..reps {
-            let iface = aom_codec_av1_cx().cast();
-            let mut cfg: aom_codec_enc_cfg_t = std::mem::zeroed();
-            assert_eq!(
-                aom_codec_enc_config_default(iface, &raw mut cfg, AOM_USAGE_ALL_INTRA),
-                0
-            );
-            cfg.g_w = w;
-            cfg.g_h = h;
-            cfg.g_bit_depth = 8;
-            cfg.g_input_bit_depth = 8;
-            cfg.g_threads = threads as u32;
-            cfg.g_profile = 0;
-            cfg.rc_end_usage = 3; // AOM_Q
-            let mut ctx: aom_codec_ctx_t = std::mem::zeroed();
-            assert_eq!(
-                aom_codec_enc_init_ver(
-                    (&raw mut ctx).cast(),
-                    iface,
-                    &raw const cfg,
-                    0,
-                    AOM_ENCODER_ABI_VERSION
-                ),
-                0
-            );
-            assert_eq!(
-                aom_codec_set_option(
-                    &raw mut ctx,
-                    b"cpu-used\0".as_ptr().cast(),
-                    speed_c.as_ptr()
-                ),
-                0
-            );
-            let mut set = |k: &[u8], v: &[u8]| {
-                let res = aom_codec_set_option(&raw mut ctx, k.as_ptr().cast(), v.as_ptr().cast());
-                assert_eq!(
-                    res,
-                    0,
-                    "set option {:?} failed: {res}",
-                    std::str::from_utf8(k)
-                );
-            };
-            set(b"cq-level\0", b"16\0");
-            set(b"row-mt\0", b"1\0");
-            set(b"tune\0", b"iq\0");
-            if w >= 2048 {
-                set(b"tile-columns\0", b"2\0");
-                set(b"tile-rows\0", b"1\0");
-            }
-
-            let t0 = Instant::now();
-            assert_eq!(
-                aom_codec_encode((&raw mut ctx).cast(), (&raw const raw).cast(), 0, 1, 0),
-                0
-            );
-            let mut iter = std::ptr::null();
-            while !aom_codec_get_cx_data((&raw mut ctx).cast(), &raw mut iter).is_null() {}
-            let f1_ms = t0.elapsed().as_secs_f64() * 1000.0;
-
-            let t1 = Instant::now();
-            assert_eq!(
-                aom_codec_encode((&raw mut ctx).cast(), (&raw const raw).cast(), 1, 1, 0),
-                0
-            );
-            let mut iter = std::ptr::null();
-            while !aom_codec_get_cx_data((&raw mut ctx).cast(), &raw mut iter).is_null() {}
-            let f2_ms = t1.elapsed().as_secs_f64() * 1000.0;
-
-            let t2 = Instant::now();
-            assert_eq!(aom_codec_destroy(&raw mut ctx), 0);
-            let destroy_ms = t2.elapsed().as_secs_f64() * 1000.0;
-
-            f1_times.push(f1_ms);
-            f2_times.push(f2_ms);
-            destroy_times.push(destroy_ms);
+        let t0 = Instant::now();
+        {
+            let mut packets = encoder
+                .encode(&frame, 0, 1, EncodeFlags::NONE)
+                .expect("encode frame 1");
+            while packets.next_packet().is_some() {}
         }
-        aom_img_free(&raw mut raw);
+        let f1_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t1 = Instant::now();
+        {
+            let mut packets = encoder
+                .encode(&frame, 1, 1, EncodeFlags::NONE)
+                .expect("encode frame 2");
+            while packets.next_packet().is_some() {}
+        }
+        let f2_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+        let t2 = Instant::now();
+        drop(encoder);
+        let destroy_ms = t2.elapsed().as_secs_f64() * 1000.0;
+
+        f1_times.push(f1_ms);
+        f2_times.push(f2_ms);
+        destroy_times.push(destroy_ms);
     }
     f1_times.sort_by(|a, b| a.total_cmp(b));
     f2_times.sort_by(|a, b| a.total_cmp(b));

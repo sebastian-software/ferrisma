@@ -547,11 +547,6 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_32x8_ssse3(
     cfl_luma_subsampling_420_lbd_ssse3(cfl_type, input_stride, output_q3, 32, 8);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_cfl_get_luma_subsampling_420_lbd_ssse3"
-)]
 #[target_feature(enable = "ssse3")]
 pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_420_lbd_ssse3(
     tx_size: u8,
@@ -706,11 +701,6 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_32x8_ssse3(
     cfl_luma_subsampling_422_lbd_ssse3(cfl_type, input_stride, output_q3, 32, 8);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_cfl_get_luma_subsampling_422_lbd_ssse3"
-)]
 #[target_feature(enable = "ssse3")]
 pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_422_lbd_ssse3(
     tx_size: u8,
@@ -865,11 +855,6 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_32x8_ssse3(
     cfl_luma_subsampling_444_lbd_ssse3(cfl_type, input_stride, output_q3, 32, 8);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_cfl_get_luma_subsampling_444_lbd_ssse3"
-)]
 #[target_feature(enable = "ssse3")]
 pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_444_lbd_ssse3(
     tx_size: u8,
@@ -1024,11 +1009,6 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_32x8_ssse3(
     cfl_luma_subsampling_420_hbd_ssse3(cfl_type, input_stride, output_q3, 32, 8);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_cfl_get_luma_subsampling_420_hbd_ssse3"
-)]
 #[target_feature(enable = "ssse3")]
 pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_420_hbd_ssse3(
     tx_size: u8,
@@ -1183,11 +1163,6 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_32x8_ssse3(
     cfl_luma_subsampling_422_hbd_ssse3(cfl_type, input_stride, output_q3, 32, 8);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_cfl_get_luma_subsampling_422_hbd_ssse3"
-)]
 #[target_feature(enable = "ssse3")]
 pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_422_hbd_ssse3(
     tx_size: u8,
@@ -1342,11 +1317,6 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_32x8_ssse3(
     cfl_luma_subsampling_444_hbd_ssse3(cfl_type, input_stride, output_q3, 32, 8);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_cfl_get_luma_subsampling_444_hbd_ssse3"
-)]
 #[target_feature(enable = "ssse3")]
 pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_444_hbd_ssse3(
     tx_size: u8,
@@ -1590,11 +1560,6 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_32x32_ssse3(
     cfl_predict_lbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, 32, 32);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_cfl_get_predict_lbd_fn_ssse3"
-)]
 #[target_feature(enable = "ssse3")]
 pub unsafe extern "C-unwind" fn cfl_get_predict_lbd_fn_ssse3(tx_size: u8) -> cfl_predict_lbd_fn {
     let mut pred: [cfl_predict_lbd_fn; (TX_SIZES_ALL) as usize] = [
@@ -1859,11 +1824,6 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_32x32_ssse3(
     cfl_predict_hbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, bd, 32, 32);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_cfl_get_predict_hbd_fn_ssse3"
-)]
 #[target_feature(enable = "ssse3")]
 pub unsafe extern "C-unwind" fn cfl_get_predict_hbd_fn_ssse3(tx_size: u8) -> cfl_predict_hbd_fn {
     let mut pred: [cfl_predict_hbd_fn; (TX_SIZES_ALL) as usize] = [

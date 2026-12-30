@@ -12,8 +12,6 @@
 // Ported from upstream/aom/aom_dsp/binary_codes_writer.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-#[cfg(feature = "port-test-bridges")]
-use crate::aom_dsp::bitwriter::aom_write;
 use crate::aom_dsp::bitwriter::{aom_write_bit, aom_write_literal};
 use crate::aom_dsp::recenter::recenter_finite_nonneg;
 use crate::aom_ports::bitops::get_msb;
@@ -86,11 +84,6 @@ extern "C-unwind" fn count_primitive_subexpfin(n: u16, k: u16, v: u16) -> i32 {
     }
     return count;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_write_primitive_refsubexpfin"
-)]
 pub unsafe extern "C-unwind" fn aom_write_primitive_refsubexpfin(
     w: *mut aom_writer,
     n: u16,
@@ -100,11 +93,6 @@ pub unsafe extern "C-unwind" fn aom_write_primitive_refsubexpfin(
 ) {
     write_primitive_subexpfin(w, n, k, recenter_finite_nonneg(n, ref_0, v));
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_count_primitive_refsubexpfin"
-)]
 pub unsafe extern "C-unwind" fn aom_count_primitive_refsubexpfin(
     n: u16,
     k: u16,
@@ -113,11 +101,6 @@ pub unsafe extern "C-unwind" fn aom_count_primitive_refsubexpfin(
 ) -> i32 {
     return count_primitive_subexpfin(n, k, recenter_finite_nonneg(n, ref_0, v));
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_count_signed_primitive_refsubexpfin"
-)]
 pub unsafe extern "C-unwind" fn aom_count_signed_primitive_refsubexpfin(
     n: u16,
     k: u16,
@@ -128,18 +111,4 @@ pub unsafe extern "C-unwind" fn aom_count_signed_primitive_refsubexpfin(
     v = (v as i32 + (n as i32 - 1)) as i16;
     let scaled_n: u16 = (((n as i32) << 1) - 1) as u16;
     return aom_count_primitive_refsubexpfin(scaled_n, k, ref_0 as u16, v as u16);
-}
-
-#[cfg(feature = "port-test-bridges")]
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_port_aom_inline_aom_write"
-)]
-pub unsafe extern "C-unwind" fn port_aom_inline_aom_write(
-    w: *mut aom_writer,
-    bit: i32,
-    probability: i32,
-) {
-    aom_write(w, bit, probability)
 }

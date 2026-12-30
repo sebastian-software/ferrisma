@@ -19,12 +19,8 @@ use aom::simd::aom_dsp__x86__highbd_adaptive_quantize_sse2::aom_fdct4x4_sse2;
 
 use super::acm_random::ACMRandom;
 
-extern "C-unwind" {
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_fdct4x4_c")]
-    fn aom_fdct4x4_c(input: *const i16, output: *mut i32, stride: i32);
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_dsp_rtcd")]
-    fn aom_dsp_rtcd();
-}
+use aom::aom_dsp::aom_dsp_rtcd::aom_dsp_rtcd;
+use aom::aom_dsp::fwd_txfm::aom_fdct4x4_c;
 
 type Fdct4x4Func = unsafe extern "C-unwind" fn(*const i16, *mut i32, i32);
 

@@ -1,12 +1,11 @@
 //! Linker-level symbol-isolation and collision-resistance tests (issue #497).
 //!
-//! `ferrisma-libavif` and `ferrisma-dav1d` export no C symbols. `ferrisma-libaom` exports its
-//! internal C symbols with a `ferrisma_` prefix rather than the names of the original.
+//! `ferrisma-libavif`, `ferrisma-dav1d`, and `ferrisma-libaom` export no C symbols.
 //!
 //! This test binary defines its own C symbols with the names of the originals and links them
-//! alongside `ferrisma-libavif`. Any symbol without the prefix from any of the crates
-//! causes a duplicate-symbol linker error or silent interposition returning a sentinel value
-//! instead of the real codec result.
+//! alongside `ferrisma-libavif`. Any C symbol exported by any of the crates causes a
+//! duplicate-symbol linker error or silent interposition returning a sentinel value instead of
+//! the real codec result.
 
 use std::ffi::{c_char, c_int, c_void, CStr};
 
@@ -64,8 +63,8 @@ fn default_build_coexists_with_unprefixed_c_codec_symbols_without_collision_or_i
     );
     assert!(colliding_aom_codec_av1_cx().is_null());
 
-    // 2. Confirm that the ports use their own functions, in libaom `ferrisma_*` symbols,
-    //    and are NOT interposed by the colliding unprefixed C definitions.
+    // 2. Confirm that the ports use their own Rust functions and are NOT
+    //    interposed by the colliding unprefixed C definitions.
     let real_avif_version = avif::safe::version();
     assert_ne!(real_avif_version, "DUMMY-COLLISION-AVIF");
     assert!(
@@ -73,12 +72,16 @@ fn default_build_coexists_with_unprefixed_c_codec_symbols_without_collision_or_i
         "unexpected real libavif version: {real_avif_version}"
     );
 
-    let real_aom_version = aom::raw::aom_codec_version();
+    let real_aom_version = aom::VERSION_CODE;
     assert_ne!(real_aom_version, DUMMY_AOM_VERSION);
     assert!(
         real_aom_version > 0,
         "unexpected aom version: {real_aom_version}"
     );
+    #[cfg(feature = "codec-aom-decode")]
+    {
+        assert!(aom::Decoder::open(aom::DecodeConfig::default()).is_ok());
+    }
 
     let real_dav1d_decoder = dav1d::Decoder::open(dav1d::Settings::default());
     assert!(real_dav1d_decoder.is_ok());

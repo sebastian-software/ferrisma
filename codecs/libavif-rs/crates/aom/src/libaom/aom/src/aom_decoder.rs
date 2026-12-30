@@ -15,184 +15,181 @@
  */
 
 // Ported from upstream/aom/aom/src/aom_decoder.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::aom::aom_codec::{aom_codec_destroy, get_alg_priv};
+use core::mem;
+
+use crate::aom::aom_codec::{aom_codec_destroy, error_from_ctx, get_alg_priv, CodecContext};
+use crate::api::{Error, ErrorCode, Picture, StreamInfo};
+use crate::av1::av1_dx_iface::{aom_codec_alg_priv, aom_codec_av1_dx};
+use crate::av1::decoder::types::FrameWorkerData;
 use crate::types::*;
-use libc::memset;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_codec_dec_init_ver"
-)]
-pub unsafe extern "C-unwind" fn aom_codec_dec_init_ver(
-    ctx: *mut aom_codec_ctx_t,
-    iface: *const aom_codec_iface_t,
-    cfg: *const aom_codec_dec_cfg_t,
-    flags: aom_codec_flags_t,
-    ver: i32,
-) -> aom_codec_err_t {
-    let mut res: aom_codec_err_t = AOM_CODEC_OK;
-    if ver != AOM_DECODER_ABI_VERSION {
-        res = AOM_CODEC_ABI_MISMATCH;
-    } else if ctx.is_null() || iface.is_null() {
-        res = AOM_CODEC_INVALID_PARAM;
-    } else if (*iface).abi_version != AOM_CODEC_INTERNAL_ABI_VERSION {
-        res = AOM_CODEC_ABI_MISMATCH;
-    } else if (*iface).caps & AOM_CODEC_CAP_DECODER as aom_codec_caps_t == 0 {
-        res = AOM_CODEC_INCAPABLE;
-    } else {
-        memset(
-            ctx as *mut core::ffi::c_void,
-            0,
-            ::core::mem::size_of::<aom_codec_ctx_t>() as usize,
-        );
-        (*ctx).iface = iface;
-        (*ctx).name = (*iface).name;
-        (*ctx).priv_0 = 0 as *mut aom_codec_priv_t;
-        (*ctx).init_flags = flags;
-        (*ctx).config.dec = cfg as *const aom_codec_dec_cfg;
-        res = ((*(*ctx).iface).init).expect("non-null function pointer")(ctx);
-        if res as u64 != 0 {
-            (*ctx).err_detail = if !((*ctx).priv_0).is_null() {
-                (*(*ctx).priv_0).err_detail
-            } else {
-                0 as *const core::ffi::c_char
-            };
-            aom_codec_destroy(ctx);
+pub(crate) fn dec_open(cfg: &aom_codec_dec_cfg_t) -> Result<CodecContext, Error> {
+    // SAFETY: zeroed `aom_codec_ctx_t` is valid for initialization, `iface` is
+    // the static AV1 decoder interface, and `cfg` is borrowed only during
+    // `init`. On failure, `error_from_ctx` copies any detail string before
+    // `aom_codec_destroy` releases partial state.
+    unsafe {
+        let iface = aom_codec_av1_dx();
+        let mut ctx: aom_codec_ctx_t = mem::zeroed();
+        if (*iface).abi_version != AOM_CODEC_INTERNAL_ABI_VERSION {
+            ctx.err = AOM_CODEC_ABI_MISMATCH;
+            return Err(error_from_ctx(&ctx, AOM_CODEC_ABI_MISMATCH));
         }
+        if (*iface).caps & AOM_CODEC_CAP_DECODER as aom_codec_caps_t == 0 {
+            ctx.err = AOM_CODEC_INCAPABLE;
+            return Err(error_from_ctx(&ctx, AOM_CODEC_INCAPABLE));
+        }
+        ctx.iface = iface;
+        ctx.name = (*iface).name;
+        ctx.priv_0 = core::ptr::null_mut();
+        ctx.init_flags = 0;
+        ctx.config.dec = cfg as *const aom_codec_dec_cfg;
+        let res = ((*iface).init).expect("non-null function pointer")(&raw mut ctx);
+        ctx.err = res;
+        if res != AOM_CODEC_OK {
+            let err = error_from_ctx(&ctx, res);
+            aom_codec_destroy(&raw mut ctx);
+            return Err(err);
+        }
+        Ok(CodecContext::from_initialized(ctx))
     }
-    return (if !ctx.is_null() {
-        (*ctx).err = res;
-        (*ctx).err as u32
-    } else {
-        res as u32
-    }) as aom_codec_err_t;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_codec_peek_stream_info"
-)]
-pub unsafe extern "C-unwind" fn aom_codec_peek_stream_info(
-    iface: *const aom_codec_iface_t,
-    data: *const u8,
-    data_sz: usize,
-    si: *mut aom_codec_stream_info_t,
-) -> aom_codec_err_t {
-    let mut res: aom_codec_err_t = AOM_CODEC_OK;
-    if iface.is_null() || data.is_null() || data_sz == 0 || si.is_null() {
-        res = AOM_CODEC_INVALID_PARAM;
-    } else {
-        (*si).w = 0 as u32;
-        (*si).h = 0 as u32;
-        res = ((*iface).dec.peek_si).expect("non-null function pointer")(data, data_sz, si);
+
+pub(crate) fn dec_peek_stream_info(data: &[u8]) -> Result<StreamInfo, Error> {
+    if data.is_empty() {
+        return Err(Error::new(ErrorCode::InvalidParam, None));
     }
-    return res;
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_codec_get_stream_info"
-)]
-pub unsafe extern "C-unwind" fn aom_codec_get_stream_info(
-    ctx: *mut aom_codec_ctx_t,
-    si: *mut aom_codec_stream_info_t,
-) -> aom_codec_err_t {
-    let mut res: aom_codec_err_t = AOM_CODEC_OK;
-    if ctx.is_null() || si.is_null() {
-        res = AOM_CODEC_INVALID_PARAM;
-    } else if ((*ctx).iface).is_null() || ((*ctx).priv_0).is_null() {
-        res = AOM_CODEC_ERROR;
-    } else {
-        (*si).w = 0 as u32;
-        (*si).h = 0 as u32;
-        res =
-            ((*(*ctx).iface).dec.get_si).expect("non-null function pointer")(get_alg_priv(ctx), si);
-    }
-    return (if !ctx.is_null() {
-        (*ctx).err = res;
-        (*ctx).err as u32
-    } else {
-        res as u32
-    }) as aom_codec_err_t;
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_decode")]
-pub unsafe extern "C-unwind" fn aom_codec_decode(
-    ctx: *mut aom_codec_ctx_t,
-    data: *const u8,
-    data_sz: usize,
-    user_priv: *mut core::ffi::c_void,
-) -> aom_codec_err_t {
-    let mut res: aom_codec_err_t = AOM_CODEC_OK;
-    if ctx.is_null() {
-        res = AOM_CODEC_INVALID_PARAM;
-    } else if ((*ctx).iface).is_null() || ((*ctx).priv_0).is_null() {
-        res = AOM_CODEC_ERROR;
-    } else {
-        res = ((*(*ctx).iface).dec.decode).expect("non-null function pointer")(
-            get_alg_priv(ctx),
-            data,
-            data_sz,
-            user_priv,
+    // SAFETY: `aom_codec_av1_dx()` is the static AV1 decoder interface, `data`
+    // is a non-empty valid byte slice, and `si` is valid for writes.
+    let (res, si) = unsafe {
+        let iface = aom_codec_av1_dx();
+        let mut si: aom_codec_stream_info_t = mem::zeroed();
+        let res = ((*iface).dec.peek_si).expect("non-null function pointer")(
+            data.as_ptr(),
+            data.len(),
+            &raw mut si,
         );
-    }
-    return (if !ctx.is_null() {
-        (*ctx).err = res;
-        (*ctx).err as u32
+        (res, si)
+    };
+    if res == AOM_CODEC_OK {
+        Ok(StreamInfo::from_raw(si))
     } else {
-        res as u32
-    }) as aom_codec_err_t;
+        Err(Error::new(
+            ErrorCode::from_raw(res).unwrap_or(ErrorCode::Unspecified),
+            None,
+        ))
+    }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_get_frame")]
-pub unsafe extern "C-unwind" fn aom_codec_get_frame(
-    ctx: *mut aom_codec_ctx_t,
-    iter: *mut aom_codec_iter_t,
-) -> *mut aom_image_t {
-    let mut img: *mut aom_image_t = 0 as *mut aom_image_t;
-    if ctx.is_null() || iter.is_null() || ((*ctx).iface).is_null() || ((*ctx).priv_0).is_null() {
-        img = 0 as *mut aom_image_t;
-    } else {
-        img = ((*(*ctx).iface).dec.get_frame).expect("non-null function pointer")(
-            get_alg_priv(ctx),
-            iter,
+
+pub(crate) fn dec_stream_info(ctx: &mut CodecContext) -> Result<StreamInfo, Error> {
+    // SAFETY: `ctx.ctx` is an initialized decoder context and `si` is valid
+    // for writes.
+    let (res, si) = unsafe {
+        let raw = &raw mut ctx.ctx;
+        let mut si: aom_codec_stream_info_t = mem::zeroed();
+        let res = ((*(*raw).iface).dec.get_si).expect("non-null function pointer")(
+            get_alg_priv(raw),
+            &raw mut si,
         );
+        (*raw).err = res;
+        (res, si)
+    };
+    if res == AOM_CODEC_OK {
+        Ok(StreamInfo::from_raw(si))
+    } else {
+        Err(ctx.error(res))
     }
-    return img;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_codec_set_frame_buffer_functions"
-)]
-pub unsafe extern "C-unwind" fn aom_codec_set_frame_buffer_functions(
-    ctx: *mut aom_codec_ctx_t,
-    cb_get: aom_get_frame_buffer_cb_fn_t,
-    cb_release: aom_release_frame_buffer_cb_fn_t,
-    cb_priv: *mut core::ffi::c_void,
-) -> aom_codec_err_t {
-    let mut res: aom_codec_err_t = AOM_CODEC_OK;
-    if ctx.is_null() || cb_get.is_none() || cb_release.is_none() {
-        res = AOM_CODEC_INVALID_PARAM;
-    } else if ((*ctx).iface).is_null() || ((*ctx).priv_0).is_null() {
-        res = AOM_CODEC_ERROR;
-    } else if (*(*ctx).iface).caps & AOM_CODEC_CAP_EXTERNAL_FRAME_BUFFER as aom_codec_caps_t == 0 {
-        res = AOM_CODEC_INCAPABLE;
-    } else {
-        res = ((*(*ctx).iface).dec.set_fb_fn).expect("non-null function pointer")(
-            get_alg_priv(ctx),
-            cb_get,
-            cb_release,
-            cb_priv,
+
+pub(crate) fn dec_decode(ctx: &mut CodecContext, data: Option<&[u8]>) -> Result<(), Error> {
+    ctx.iter = core::ptr::null();
+    // SAFETY: `ctx.ctx` is an initialized decoder context. `av1_dx_iface`
+    // decodes the input buffer synchronously before returning, so `data` does
+    // not need to outlive this call.
+    let res = unsafe {
+        let raw = &raw mut ctx.ctx;
+        let (ptr, len) = match data {
+            Some(bytes) => (bytes.as_ptr(), bytes.len()),
+            None => (core::ptr::null(), 0),
+        };
+        let res = ((*(*raw).iface).dec.decode).expect("non-null function pointer")(
+            get_alg_priv(raw),
+            ptr,
+            len,
+            core::ptr::null_mut(),
         );
-    }
-    return (if !ctx.is_null() {
-        (*ctx).err = res;
-        (*ctx).err as u32
+        (*raw).err = res;
+        res
+    };
+    if res == AOM_CODEC_OK {
+        Ok(())
     } else {
-        res as u32
-    }) as aom_codec_err_t;
+        Err(ctx.error(res))
+    }
+}
+
+pub(crate) fn dec_next_picture(ctx: &mut CodecContext) -> Result<Option<Picture<'_>>, Error> {
+    // SAFETY: `ctx.ctx` is an initialized decoder context and `ctx.iter` is
+    // reset on every `dec_decode` call. The returned `Picture<'_>` borrows
+    // `&mut ctx`, preventing any decoding or teardown while the picture view
+    // is alive. When `get_frame` returns null, `pbi->error` (reset at the
+    // start of `decoder_get_frame`) distinguishes frame-retrieval errors (such
+    // as film-grain synthesis failure) from normal exhaustion.
+    let err = unsafe {
+        let raw = &raw mut ctx.ctx;
+        let img = ((*(*raw).iface).dec.get_frame).expect("non-null function pointer")(
+            get_alg_priv(raw),
+            &raw mut ctx.iter,
+        );
+        if let Some(img) = img.as_ref() {
+            return Ok(Some(Picture::from_raw(img)));
+        }
+        let priv_ptr = (*raw).priv_0.cast::<aom_codec_alg_priv>();
+        let mut failure = None;
+        if !priv_ptr.is_null() && !(*priv_ptr).frame_worker.is_null() {
+            let worker = (*(*priv_ptr).frame_worker).data1.cast::<FrameWorkerData>();
+            if !worker.is_null() && !(*worker).pbi.is_null() {
+                let err = &(*(*worker).pbi).error;
+                if err.error_code != AOM_CODEC_OK {
+                    (*raw).err = err.error_code;
+                    let detail = (err.has_detail != 0).then(|| {
+                        core::ffi::CStr::from_ptr(err.detail.as_ptr())
+                            .to_string_lossy()
+                            .into_owned()
+                    });
+                    failure = Some((err.error_code, detail));
+                }
+            }
+        }
+        failure
+    };
+    match err {
+        Some((code, detail)) => Err(Error::new(
+            ErrorCode::from_raw(code).unwrap_or(ErrorCode::Unspecified),
+            detail,
+        )),
+        None => Ok(None),
+    }
+}
+
+pub(crate) fn dec_qmatrix_levels(ctx: &CodecContext) -> Option<[i32; 3]> {
+    // SAFETY: `ctx` is an open AV1 decoder context and no worker threads run
+    // between decode calls, so reading `pbi->common.quant_params` is valid.
+    unsafe {
+        let priv_ptr = ctx.raw().priv_0.cast::<aom_codec_alg_priv>();
+        if priv_ptr.is_null() || (*priv_ptr).frame_worker.is_null() {
+            return None;
+        }
+        let worker = (*(*priv_ptr).frame_worker).data1.cast::<FrameWorkerData>();
+        if worker.is_null() || (*worker).pbi.is_null() {
+            return None;
+        }
+        let quant = &(*(*worker).pbi).common.quant_params;
+        quant.using_qmatrix.then_some([
+            quant.qmatrix_level_y,
+            quant.qmatrix_level_u,
+            quant.qmatrix_level_v,
+        ])
+    }
 }

@@ -41,11 +41,6 @@ unsafe extern "C-unwind" fn clamp_buf(buf: *mut i32, size: i32, bit: i8) {
     }
 }
 static inv_start_range: [i8; 19] = [5, 6, 7, 7, 7, 5, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_iwht4x4_16_add_c"
-)]
 pub unsafe extern "C-unwind" fn av1_highbd_iwht4x4_16_add_c(
     input: *const tran_low_t,
     dest8: *mut u8,
@@ -114,11 +109,6 @@ pub unsafe extern "C-unwind" fn av1_highbd_iwht4x4_16_add_c(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_highbd_iwht4x4_1_add_c"
-)]
 pub unsafe extern "C-unwind" fn av1_highbd_iwht4x4_1_add_c(
     in_0: *const tran_low_t,
     dest8: *mut u8,
@@ -241,8 +231,6 @@ static inv_shift_8x32: [i8; 2] = [-2, -4];
 static inv_shift_32x8: [i8; 2] = [-2, -4];
 static inv_shift_16x64: [i8; 2] = [-2, -4];
 static inv_shift_64x16: [i8; 2] = [-2, -4];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_inv_txfm_shift_ls")]
 pub static mut av1_inv_txfm_shift_ls: [*const i8; 19] = [
     core::ptr::addr_of!(inv_shift_4x4).cast::<i8>(),
     core::ptr::addr_of!(inv_shift_8x8).cast::<i8>(),
@@ -265,8 +253,6 @@ pub static mut av1_inv_txfm_shift_ls: [*const i8; 19] = [
     core::ptr::addr_of!(inv_shift_64x16).cast::<i8>(),
 ];
 static iadst4_range: [i8; 7] = [0, 1, 0, 0, 0, 0, 0];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_inv_txfm_cfg")]
 pub unsafe extern "C-unwind" fn av1_get_inv_txfm_cfg(
     tx_type: TX_TYPE,
     tx_size: TX_SIZE,
@@ -317,11 +303,6 @@ pub unsafe extern "C-unwind" fn av1_get_inv_txfm_cfg(
     (*cfg).stage_num_col = av1_txfm_stage_num_list[(*cfg).txfm_type_col as usize] as i32;
     (*cfg).stage_num_row = av1_txfm_stage_num_list[(*cfg).txfm_type_row as usize] as i32;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_gen_inv_stage_range"
-)]
 pub unsafe extern "C-unwind" fn av1_gen_inv_stage_range(
     stage_range_col: *mut i8,
     stage_range_row: *mut i8,
@@ -564,11 +545,6 @@ unsafe extern "C-unwind" fn inv_txfm2d_add_facade(
     av1_get_inv_txfm_cfg(tx_type, tx_size, &raw mut cfg);
     inv_txfm2d_add_c(input, output, stride, &raw mut cfg, txfm_buf, tx_size, bd);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_inv_txfm2d_add_4x8_c"
-)]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_4x8_c(
     input: *const i32,
     output: *mut u16,
@@ -587,11 +563,6 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_4x8_c(
         bd,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_inv_txfm2d_add_8x4_c"
-)]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x4_c(
     input: *const i32,
     output: *mut u16,
@@ -610,11 +581,6 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x4_c(
         bd,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_inv_txfm2d_add_8x16_c"
-)]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x16_c(
     input: *const i32,
     output: *mut u16,
@@ -633,11 +599,6 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x16_c(
         bd,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_inv_txfm2d_add_16x8_c"
-)]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x8_c(
     input: *const i32,
     output: *mut u16,
@@ -656,11 +617,6 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x8_c(
         bd,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_inv_txfm2d_add_16x32_c"
-)]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x32_c(
     input: *const i32,
     output: *mut u16,
@@ -679,11 +635,6 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x32_c(
         bd,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_inv_txfm2d_add_32x16_c"
-)]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_32x16_c(
     input: *const i32,
     output: *mut u16,
@@ -702,11 +653,6 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_32x16_c(
         bd,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_inv_txfm2d_add_4x4_c"
-)]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_4x4_c(
     input: *const i32,
     output: *mut u16,
@@ -725,11 +671,6 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_4x4_c(
         bd,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_inv_txfm2d_add_8x8_c"
-)]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x8_c(
     input: *const i32,
     output: *mut u16,
@@ -748,11 +689,6 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x8_c(
         bd,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_inv_txfm2d_add_16x16_c"
-)]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x16_c(
     input: *const i32,
     output: *mut u16,
@@ -771,11 +707,6 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x16_c(
         bd,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_inv_txfm2d_add_32x32_c"
-)]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_32x32_c(
     input: *const i32,
     output: *mut u16,
@@ -795,11 +726,6 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_32x32_c(
         bd,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_inv_txfm2d_add_64x64_c"
-)]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_64x64_c(
     input: *const i32,
     output: *mut u16,
@@ -842,11 +768,6 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_64x64_c(
         bd,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_inv_txfm2d_add_64x32_c"
-)]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_64x32_c(
     input: *const i32,
     output: *mut u16,
@@ -877,11 +798,6 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_64x32_c(
         bd,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_inv_txfm2d_add_32x64_c"
-)]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_32x64_c(
     input: *const i32,
     output: *mut u16,
@@ -919,11 +835,6 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_32x64_c(
         bd,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_inv_txfm2d_add_16x64_c"
-)]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x64_c(
     input: *const i32,
     output: *mut u16,
@@ -961,11 +872,6 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x64_c(
         bd,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_inv_txfm2d_add_64x16_c"
-)]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_64x16_c(
     input: *const i32,
     output: *mut u16,
@@ -996,11 +902,6 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_64x16_c(
         bd,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_inv_txfm2d_add_4x16_c"
-)]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_4x16_c(
     input: *const i32,
     output: *mut u16,
@@ -1019,11 +920,6 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_4x16_c(
         bd,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_inv_txfm2d_add_16x4_c"
-)]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x4_c(
     input: *const i32,
     output: *mut u16,
@@ -1042,11 +938,6 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x4_c(
         bd,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_inv_txfm2d_add_8x32_c"
-)]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x32_c(
     input: *const i32,
     output: *mut u16,
@@ -1065,11 +956,6 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x32_c(
         bd,
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_inv_txfm2d_add_32x8_c"
-)]
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_32x8_c(
     input: *const i32,
     output: *mut u16,

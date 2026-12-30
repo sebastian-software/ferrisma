@@ -75,11 +75,6 @@ unsafe fn sum_squares_i16_4x4_sse2(src: *const i16, stride: i32) -> __m128i {
     return _mm_add_epi32(v_sq_01_d, v_sq_23_d);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_sum_squares_2d_i16_4x4_sse2"
-)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_sum_squares_2d_i16_4x4_sse2(
     src: *const i16,
@@ -91,11 +86,6 @@ pub unsafe extern "C-unwind" fn aom_sum_squares_2d_i16_4x4_sse2(
     return _mm_cvtsi128_si32(v_sum_d) as u64;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_sum_sse_2d_i16_4x4_sse2"
-)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_sum_sse_2d_i16_4x4_sse2(
     src: *const i16,
@@ -128,11 +118,6 @@ pub unsafe extern "C-unwind" fn aom_sum_sse_2d_i16_4x4_sse2(
     return _mm_cvtsi128_si32(v_sq_0123_d) as u64;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_sum_squares_2d_i16_4xn_sse2"
-)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_sum_squares_2d_i16_4xn_sse2(
     mut src: *const i16,
@@ -159,11 +144,6 @@ pub unsafe extern "C-unwind" fn aom_sum_squares_2d_i16_4xn_sse2(
     return xx_cvtsi128_si64(v_acc_64);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_sum_sse_2d_i16_4xn_sse2"
-)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_sum_sse_2d_i16_4xn_sse2(
     mut src: *const i16,
@@ -303,11 +283,6 @@ pub unsafe fn aom_sum_sse_2d_i16_nxn_sse2(
     return result;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_sum_squares_2d_i16_sse2"
-)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_sum_squares_2d_i16_sse2(
     src: *const i16,
@@ -330,11 +305,6 @@ pub unsafe extern "C-unwind" fn aom_sum_squares_2d_i16_sse2(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_sum_sse_2d_i16_sse2"
-)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_sum_sse_2d_i16_sse2(
     src: *const i16,
@@ -399,11 +369,6 @@ unsafe fn aom_sum_squares_i16_64n_sse2(mut src: *const i16, n: u32) -> u64 {
     return xx_cvtsi128_si64(v_acc0_q);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_sum_squares_i16_sse2"
-)]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_sum_squares_i16_sse2(src: *const i16, n: u32) -> u64 {
     if n % 64 == 0 {
@@ -441,8 +406,6 @@ unsafe fn mm_accumulate_epi32(mut vec_a: __m128i) -> i32 {
     return _mm_cvtsi128_si32(vec_a);
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_var_2d_u8_sse2")]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_var_2d_u8_sse2(
     src: *mut u8,
@@ -527,8 +490,6 @@ pub unsafe extern "C-unwind" fn aom_var_2d_u8_sse2(
     return ss - s * s / (width * height) as u64;
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_var_2d_u16_sse2")]
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_var_2d_u16_sse2(
     src: *mut u8,

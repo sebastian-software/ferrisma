@@ -10,13 +10,16 @@
  */
 
 /*!\file
- * \brief Provides the high level interface to wrap decoder algorithms.
+ * \brief Provides the high level interface to wrap codec algorithms.
  *
  */
 
 // Ported from upstream/aom/aom/src/aom_codec.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use core::ffi::CStr;
+use core::mem;
+
+use crate::api::{Error, ErrorCode};
 use crate::platform::c_assert;
 use crate::platform::libm::vsnprintf;
 use crate::types::*;
@@ -24,107 +27,163 @@ use crate::types::*;
 pub const VERSION_MAJOR: i32 = 3;
 pub const VERSION_MINOR: i32 = 15;
 pub const VERSION_PATCH: i32 = 2;
-pub const VERSION_EXTRA: [core::ffi::c_char; 1] =
-    unsafe { ::core::mem::transmute::<[u8; 1], [core::ffi::c_char; 1]>(*b"\0") };
-pub const VERSION_PACKED: i32 = VERSION_MAJOR << 16 | VERSION_MINOR << 8 | 2;
-pub const VERSION_STRING_NOSP: [core::ffi::c_char; 8] =
-    unsafe { ::core::mem::transmute::<[u8; 8], [core::ffi::c_char; 8]>(*b"v3.15.2\0") };
-#[inline]
-unsafe extern "C-unwind" fn at_ctrl_map_end(e: *const aom_codec_ctrl_fn_map_t) -> i32 {
-    return ((*e).ctrl_id == 0 && ((*e).fn_0).is_none()) as i32;
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_version")]
-pub extern "C-unwind" fn aom_codec_version() -> i32 {
-    return VERSION_PACKED;
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_version_str")]
-pub extern "C-unwind" fn aom_codec_version_str() -> *const core::ffi::c_char {
-    return VERSION_STRING_NOSP.as_ptr();
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_codec_version_extra_str"
-)]
-pub extern "C-unwind" fn aom_codec_version_extra_str() -> *const core::ffi::c_char {
-    return VERSION_EXTRA.as_ptr();
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_iface_name")]
-pub unsafe extern "C-unwind" fn aom_codec_iface_name(
-    iface: *const aom_codec_iface_t,
-) -> *const core::ffi::c_char {
-    return if !iface.is_null() {
-        (*iface).name
-    } else {
-        b"<invalid interface>\0" as *const u8 as *const core::ffi::c_char
-    };
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_codec_err_to_string"
-)]
-pub extern "C-unwind" fn aom_codec_err_to_string(err: aom_codec_err_t) -> *const core::ffi::c_char {
-    match err as u32 {
-        0 => return b"Success\0" as *const u8 as *const core::ffi::c_char,
-        1 => {
-            return b"Unspecified internal error\0" as *const u8 as *const core::ffi::c_char;
-        }
-        2 => return b"Memory allocation error\0" as *const u8 as *const core::ffi::c_char,
-        3 => return b"ABI version mismatch\0" as *const u8 as *const core::ffi::c_char,
-        4 => {
-            return b"Codec does not implement requested capability\0" as *const u8
-                as *const core::ffi::c_char;
-        }
-        5 => {
-            return b"Bitstream not supported by this decoder\0" as *const u8
-                as *const core::ffi::c_char;
-        }
-        6 => {
-            return b"Bitstream required feature not supported by this decoder\0" as *const u8
-                as *const core::ffi::c_char;
-        }
-        7 => return b"Corrupt frame detected\0" as *const u8 as *const core::ffi::c_char,
-        8 => return b"Invalid parameter\0" as *const u8 as *const core::ffi::c_char,
-        9 => return b"End of iterated list\0" as *const u8 as *const core::ffi::c_char,
-        _ => {}
+pub const VERSION_PACKED: i32 = VERSION_MAJOR << 16 | VERSION_MINOR << 8 | VERSION_PATCH;
+pub const VERSION_STR: &str = "v3.15.2";
+
+pub(crate) const fn err_code_to_str(err: u32) -> &'static str {
+    match err {
+        0 => "Success",
+        1 => "Unspecified internal error",
+        2 => "Memory allocation error",
+        3 => "ABI version mismatch",
+        4 => "Codec does not implement requested capability",
+        5 => "Bitstream not supported by this decoder",
+        6 => "Bitstream required feature not supported by this decoder",
+        7 => "Corrupt frame detected",
+        8 => "Invalid parameter",
+        9 => "End of iterated list",
+        _ => "Unrecognized error code",
     }
-    return b"Unrecognized error code\0" as *const u8 as *const core::ffi::c_char;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_error")]
-pub unsafe extern "C-unwind" fn aom_codec_error(
-    ctx: *const aom_codec_ctx_t,
-) -> *const core::ffi::c_char {
-    return if !ctx.is_null() {
-        aom_codec_err_to_string((*ctx).err)
-    } else {
-        aom_codec_err_to_string(AOM_CODEC_INVALID_PARAM)
-    };
+
+/// Owned, initialized libaom encoder or decoder context together with its
+/// packet/picture iteration cursor.
+pub(crate) struct CodecContext {
+    pub(crate) ctx: aom_codec_ctx_t,
+    pub(crate) iter: aom_codec_iter_t,
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_codec_error_detail"
-)]
-pub unsafe extern "C-unwind" fn aom_codec_error_detail(
-    ctx: *const aom_codec_ctx_t,
-) -> *const core::ffi::c_char {
-    if !ctx.is_null() && (*ctx).err as u32 != 0 {
-        return if !((*ctx).priv_0).is_null() {
-            (*(*ctx).priv_0).err_detail
+
+// SAFETY: an initialized libaom context has no thread-local affinity; between
+// calls its worker threads are idle waiting on work.
+unsafe impl Send for CodecContext {}
+
+impl CodecContext {
+    pub(crate) fn from_initialized(ctx: aom_codec_ctx_t) -> Self {
+        Self {
+            ctx,
+            iter: core::ptr::null(),
+        }
+    }
+
+    #[cfg(feature = "decode")]
+    pub(crate) fn raw(&self) -> &aom_codec_ctx_t {
+        &self.ctx
+    }
+
+    pub(crate) fn error(&self, code: aom_codec_err_t) -> Error {
+        error_from_ctx(&self.ctx, code)
+    }
+
+    pub(crate) fn control_int(&mut self, ctrl_id: i32, value: i32) -> Result<(), Error> {
+        // SAFETY: `self.ctx` is initialized and the caller selected a control
+        // ID whose libaom variadic parameter is `c_int`.
+        let err = unsafe { aom_codec_control(&raw mut self.ctx, ctrl_id, value) };
+        if err == AOM_CODEC_OK {
+            Ok(())
         } else {
-            (*ctx).err_detail
-        };
+            Err(self.error(err))
+        }
     }
-    return 0 as *const core::ffi::c_char;
+
+    pub(crate) fn control_uint(&mut self, ctrl_id: i32, value: u32) -> Result<(), Error> {
+        // SAFETY: `self.ctx` is initialized and the caller selected a control
+        // ID whose libaom variadic parameter is `c_uint`.
+        let err = unsafe { aom_codec_control(&raw mut self.ctx, ctrl_id, value) };
+        if err == AOM_CODEC_OK {
+            Ok(())
+        } else {
+            Err(self.error(err))
+        }
+    }
+
+    #[cfg(feature = "encode")]
+    pub(crate) fn set_option(&mut self, name: &CStr, value: &CStr) -> Result<(), Error> {
+        // SAFETY: `self.ctx` is initialized and `name`/`value` are valid
+        // NUL-terminated strings for the duration of the call.
+        let err = unsafe {
+            let ctx = &raw mut self.ctx;
+            if (*ctx).iface.is_null()
+                || (*ctx).priv_0.is_null()
+                || (*(*ctx).iface).set_option.is_none()
+            {
+                (*ctx).err = AOM_CODEC_ERROR;
+                AOM_CODEC_ERROR
+            } else {
+                (*ctx).err = ((*(*ctx).iface).set_option).expect("non-null function pointer")(
+                    (*ctx).priv_0 as *mut aom_codec_alg_priv_t,
+                    name.as_ptr(),
+                    value.as_ptr(),
+                );
+                (*ctx).err
+            }
+        };
+        if err == AOM_CODEC_OK {
+            Ok(())
+        } else {
+            Err(self.error(err))
+        }
+    }
+
+    pub(crate) fn new_frame_image(&mut self) -> Result<aom_image_t, Error> {
+        // SAFETY: `self.ctx` is initialized, `aom_image_t` is valid zeroed, and
+        // `AV1_GET_NEW_FRAME_IMAGE` writes an image view into `img`.
+        let (err, img) = unsafe {
+            let mut img: aom_image_t = mem::zeroed();
+            let err = aom_codec_control(
+                &raw mut self.ctx,
+                AV1_GET_NEW_FRAME_IMAGE as i32,
+                &raw mut img,
+            );
+            (err, img)
+        };
+        if err == AOM_CODEC_OK {
+            Ok(img)
+        } else {
+            Err(self.error(err))
+        }
+    }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_destroy")]
-pub unsafe extern "C-unwind" fn aom_codec_destroy(ctx: *mut aom_codec_ctx_t) -> aom_codec_err_t {
+
+impl Drop for CodecContext {
+    fn drop(&mut self) {
+        // SAFETY: `self.ctx` was initialized by libaom and is owned exclusively
+        // by `self`.
+        unsafe {
+            aom_codec_destroy(&raw mut self.ctx);
+        }
+    }
+}
+
+/// Captures the error code and optional detail string from `ctx`.
+pub(crate) fn error_from_ctx(ctx: &aom_codec_ctx_t, code: aom_codec_err_t) -> Error {
+    // SAFETY: `ctx.err_detail` and `(*ctx.priv_0).err_detail`, when non-null,
+    // point to NUL-terminated error strings owned by the context or static
+    // storage.
+    let detail = unsafe {
+        let ptr = if code != AOM_CODEC_OK {
+            if !ctx.priv_0.is_null() {
+                (*ctx.priv_0).err_detail
+            } else {
+                ctx.err_detail
+            }
+        } else {
+            core::ptr::null()
+        };
+        if ptr.is_null() {
+            None
+        } else {
+            Some(CStr::from_ptr(ptr).to_string_lossy().into_owned())
+        }
+    };
+    Error::new(
+        ErrorCode::from_raw(code).unwrap_or(ErrorCode::Unspecified),
+        detail,
+    )
+}
+
+pub(crate) unsafe extern "C-unwind" fn aom_codec_destroy(
+    ctx: *mut aom_codec_ctx_t,
+) -> aom_codec_err_t {
     if ctx.is_null() {
         return AOM_CODEC_INVALID_PARAM;
     }
@@ -141,20 +200,8 @@ pub unsafe extern "C-unwind" fn aom_codec_destroy(ctx: *mut aom_codec_ctx_t) -> 
     (*ctx).err = AOM_CODEC_OK;
     return AOM_CODEC_OK;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_get_caps")]
-pub unsafe extern "C-unwind" fn aom_codec_get_caps(
-    iface: *const aom_codec_iface_t,
-) -> aom_codec_caps_t {
-    return if !iface.is_null() {
-        (*iface).caps
-    } else {
-        0 as aom_codec_caps_t
-    };
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_control")]
-pub unsafe extern "C-unwind" fn aom_codec_control(
+
+pub(crate) unsafe extern "C-unwind" fn aom_codec_control(
     ctx: *mut aom_codec_ctx_t,
     ctrl_id: i32,
     args: ...
@@ -174,7 +221,7 @@ pub unsafe extern "C-unwind" fn aom_codec_control(
         return AOM_CODEC_ERROR;
     }
     let mut entry: *const aom_codec_ctrl_fn_map_t = (*(*ctx).iface).ctrl_maps;
-    while at_ctrl_map_end(entry) == 0 {
+    while !((*entry).ctrl_id == 0 && ((*entry).fn_0).is_none()) {
         if (*entry).ctrl_id == ctrl_id {
             let ap: core::ffi::VaList<'_> = args.clone();
             (*ctx).err = ((*entry).fn_0).expect("non-null function pointer")(
@@ -189,30 +236,7 @@ pub unsafe extern "C-unwind" fn aom_codec_control(
     (*(*ctx).priv_0).err_detail = b"Invalid control ID\0" as *const u8 as *const core::ffi::c_char;
     return AOM_CODEC_ERROR;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_codec_set_option")]
-pub unsafe extern "C-unwind" fn aom_codec_set_option(
-    ctx: *mut aom_codec_ctx_t,
-    name: *const core::ffi::c_char,
-    value: *const core::ffi::c_char,
-) -> aom_codec_err_t {
-    if ctx.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    if ((*ctx).iface).is_null()
-        || ((*ctx).priv_0).is_null()
-        || ((*(*ctx).iface).set_option).is_none()
-    {
-        (*ctx).err = AOM_CODEC_ERROR;
-        return AOM_CODEC_ERROR;
-    }
-    (*ctx).err = ((*(*ctx).iface).set_option).expect("non-null function pointer")(
-        (*ctx).priv_0 as *mut aom_codec_alg_priv_t,
-        name,
-        value,
-    );
-    return (*ctx).err;
-}
+
 unsafe extern "C-unwind" fn set_error(
     info: *mut aom_internal_error_info,
     error: aom_codec_err_t,
@@ -233,8 +257,7 @@ unsafe extern "C-unwind" fn set_error(
         (*info).detail[sz.wrapping_sub(1 as usize) as usize] = '\0' as i32 as core::ffi::c_char;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_set_error")]
+
 pub unsafe extern "C-unwind" fn aom_set_error(
     info: *mut aom_internal_error_info,
     error: aom_codec_err_t,
@@ -251,8 +274,7 @@ pub unsafe extern "C-unwind" fn aom_set_error(
         c"aom_set_error"
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_internal_error")]
+
 pub unsafe extern "C-unwind" fn aom_internal_error(
     info: *mut aom_internal_error_info,
     error: aom_codec_err_t,
@@ -265,11 +287,7 @@ pub unsafe extern "C-unwind" fn aom_internal_error(
         crate::jump::raise(((*info).jmp).as_mut_ptr(), (*info).error_code as i32);
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_internal_error_copy"
-)]
+
 pub unsafe extern "C-unwind" fn aom_internal_error_copy(
     info: *mut aom_internal_error_info,
     src: *const aom_internal_error_info,
@@ -299,35 +317,9 @@ pub unsafe extern "C-unwind" fn aom_internal_error_copy(
         );
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_merge_corrupted_flag"
-)]
+
 pub unsafe extern "C-unwind" fn aom_merge_corrupted_flag(corrupted: *mut i32, value: i32) {
     *corrupted |= value;
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_aom_obu_type_to_string"
-)]
-pub extern "C-unwind" fn aom_obu_type_to_string(type_0: OBU_TYPE) -> *const core::ffi::c_char {
-    match type_0 as i32 {
-        1 => return b"OBU_SEQUENCE_HEADER\0" as *const u8 as *const core::ffi::c_char,
-        2 => return b"OBU_TEMPORAL_DELIMITER\0" as *const u8 as *const core::ffi::c_char,
-        3 => return b"OBU_FRAME_HEADER\0" as *const u8 as *const core::ffi::c_char,
-        7 => {
-            return b"OBU_REDUNDANT_FRAME_HEADER\0" as *const u8 as *const core::ffi::c_char;
-        }
-        6 => return b"OBU_FRAME\0" as *const u8 as *const core::ffi::c_char,
-        4 => return b"OBU_TILE_GROUP\0" as *const u8 as *const core::ffi::c_char,
-        5 => return b"OBU_METADATA\0" as *const u8 as *const core::ffi::c_char,
-        8 => return b"OBU_TILE_LIST\0" as *const u8 as *const core::ffi::c_char,
-        15 => return b"OBU_PADDING\0" as *const u8 as *const core::ffi::c_char,
-        _ => {}
-    }
-    return b"<Invalid OBU Type>\0" as *const u8 as *const core::ffi::c_char;
 }
 
 pub(crate) unsafe extern "C-unwind" fn get_alg_priv(

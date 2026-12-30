@@ -1063,8 +1063,6 @@ class Printer:
                          for p, t in params)
         r = '' if ret[0] == 'void' else f' -> {rust_type(ret)}'
         if name in self.exports:
-            self.line('#[cfg_attr(feature = "c-abi", no_mangle)]')
-            self.line(f'#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_{name}")]')
             self.line(f'#[target_feature(enable = "{self.feature}")]')
             self.line(f'pub unsafe extern "C-unwind" fn {name}({args}){r} {{')
         else:

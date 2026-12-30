@@ -271,11 +271,6 @@ unsafe extern "C-unwind" fn get_mv_candidate_from_tpl(
         }
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_single_motion_search"
-)]
 pub unsafe extern "C-unwind" fn av1_single_motion_search(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
@@ -979,11 +974,6 @@ pub unsafe extern "C-unwind" fn av1_single_motion_search(
         );
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_joint_motion_search"
-)]
 pub unsafe extern "C-unwind" fn av1_joint_motion_search(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
@@ -1443,11 +1433,6 @@ pub unsafe extern "C-unwind" fn av1_joint_motion_search(
         last_besterr[1]
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_compound_single_motion_search"
-)]
 pub unsafe extern "C-unwind" fn av1_compound_single_motion_search(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
@@ -1911,11 +1896,6 @@ unsafe extern "C-unwind" fn do_masked_motion_search_indexed(
         );
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_interinter_compound_motion_search"
-)]
 pub unsafe extern "C-unwind" fn av1_interinter_compound_motion_search(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
@@ -1963,11 +1943,6 @@ pub unsafe extern "C-unwind" fn av1_interinter_compound_motion_search(
     }
     return tmp_rate_mv;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_simple_motion_search_sse_var"
-)]
 pub unsafe extern "C-unwind" fn av1_simple_motion_search_sse_var(
     cpi: *mut AV1_COMP,
     x: *mut MACROBLOCK,

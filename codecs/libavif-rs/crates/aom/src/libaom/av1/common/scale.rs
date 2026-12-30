@@ -53,8 +53,6 @@ extern "C-unwind" fn get_fixed_point_scale_factor(other_size: i32, this_size: i3
 extern "C-unwind" fn fixed_point_scale_to_coarse_point_scale(scale_fp: i32) -> i32 {
     return scale_fp + (1 << 14 - 10 >> 1) >> 14 - 10;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_scale_mv")]
 pub unsafe extern "C-unwind" fn av1_scale_mv(
     mvq4: *const MV,
     x: i32,
@@ -72,11 +70,6 @@ pub unsafe extern "C-unwind" fn av1_scale_mv(
     };
     return res;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_setup_scale_factors_for_frame"
-)]
 pub unsafe extern "C-unwind" fn av1_setup_scale_factors_for_frame(
     sf: *mut scale_factors,
     other_w: i32,

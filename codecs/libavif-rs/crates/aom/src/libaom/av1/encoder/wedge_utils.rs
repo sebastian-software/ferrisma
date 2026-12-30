@@ -16,11 +16,6 @@ use crate::aom_dsp::aom_dsp_common::clamp;
 use crate::types::*;
 
 pub const MAX_MASK_VALUE: i32 = 1 << WEDGE_WEIGHT_BITS;
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_wedge_sse_from_residuals_c"
-)]
 pub unsafe extern "C-unwind" fn av1_wedge_sse_from_residuals_c(
     r1: *const i16,
     d: *const i16,
@@ -39,11 +34,6 @@ pub unsafe extern "C-unwind" fn av1_wedge_sse_from_residuals_c(
     }
     return csse.wrapping_add((1 << 2 * 6 >> 1) as u64) >> 2 * 6;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_wedge_sign_from_residuals_c"
-)]
 pub unsafe extern "C-unwind" fn av1_wedge_sign_from_residuals_c(
     mut ds: *const i16,
     mut m: *const u8,
@@ -64,11 +54,6 @@ pub unsafe extern "C-unwind" fn av1_wedge_sign_from_residuals_c(
     }
     return (acc > limit) as i32 as i8;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_wedge_compute_delta_squares_c"
-)]
 pub unsafe extern "C-unwind" fn av1_wedge_compute_delta_squares_c(
     d: *mut i16,
     a: *const i16,

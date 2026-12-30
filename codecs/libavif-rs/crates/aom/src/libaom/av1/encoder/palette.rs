@@ -203,8 +203,6 @@ unsafe extern "C-unwind" fn delta_encode_cost(
     }
     return bits_cost;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_index_color_cache")]
 pub unsafe extern "C-unwind" fn av1_index_color_cache(
     color_cache: *const u16,
     n_cache: i32,
@@ -267,11 +265,6 @@ pub unsafe extern "C-unwind" fn av1_index_color_cache(
     );
     return j_0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_palette_delta_bits_v"
-)]
 pub unsafe extern "C-unwind" fn av1_get_palette_delta_bits_v(
     pmi: *const PALETTE_MODE_INFO,
     bit_depth: i32,
@@ -303,11 +296,6 @@ pub unsafe extern "C-unwind" fn av1_get_palette_delta_bits_v(
         *min_bits
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_palette_color_cost_y"
-)]
 pub unsafe extern "C-unwind" fn av1_palette_color_cost_y(
     pmi: *const PALETTE_MODE_INFO,
     color_cache: *const u16,
@@ -329,11 +317,6 @@ pub unsafe extern "C-unwind" fn av1_palette_color_cost_y(
         + delta_encode_cost(out_cache_colors.as_mut_ptr(), n_out_cache, bit_depth, 1) as i32;
     return total_bits * (1 << AV1_PROB_COST_SHIFT);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_palette_color_cost_uv"
-)]
 pub unsafe extern "C-unwind" fn av1_palette_color_cost_uv(
     pmi: *const PALETTE_MODE_INFO,
     color_cache: *const u16,
@@ -1039,11 +1022,6 @@ unsafe extern "C-unwind" fn find_top_colors(
         i_0 += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_rd_pick_palette_intra_sby"
-)]
 pub unsafe extern "C-unwind" fn av1_rd_pick_palette_intra_sby(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
@@ -1516,11 +1494,6 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_palette_intra_sby(
     }
     *mbmi = *best_mbmi;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_rd_pick_palette_intra_sbuv"
-)]
 pub unsafe extern "C-unwind" fn av1_rd_pick_palette_intra_sbuv(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
@@ -1837,11 +1810,6 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_palette_intra_sbuv(
         );
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_restore_uv_color_map"
-)]
 pub unsafe extern "C-unwind" fn av1_restore_uv_color_map(cpi: *const AV1_COMP, x: *mut MACROBLOCK) {
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
     let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
@@ -1912,11 +1880,6 @@ pub unsafe extern "C-unwind" fn av1_restore_uv_color_map(cpi: *const AV1_COMP, x
 unsafe extern "C-unwind" fn calc_dist_dim1(p1: *const i16, p2: *const i16) -> i32 {
     return abs(*p1.offset(0) as i32 - *p2.offset(0) as i32);
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_calc_indices_dim1_c"
-)]
 pub unsafe extern "C-unwind" fn av1_calc_indices_dim1_c(
     data: *const i16,
     centroids: *const i16,
@@ -2020,8 +1983,6 @@ unsafe extern "C-unwind" fn calc_centroids_dim1(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_k_means_dim1")]
 pub unsafe extern "C-unwind" fn av1_k_means_dim1(
     data: *const i16,
     centroids: *mut i16,
@@ -2112,11 +2073,6 @@ unsafe extern "C-unwind" fn calc_dist_dim2(p1: *const i16, p2: *const i16) -> i3
     }
     return dist;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_calc_indices_dim2_c"
-)]
 pub unsafe extern "C-unwind" fn av1_calc_indices_dim2_c(
     data: *const i16,
     centroids: *const i16,
@@ -2220,8 +2176,6 @@ unsafe extern "C-unwind" fn calc_centroids_dim2(
         i += 1;
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_k_means_dim2")]
 pub unsafe extern "C-unwind" fn av1_k_means_dim2(
     data: *const i16,
     centroids: *mut i16,

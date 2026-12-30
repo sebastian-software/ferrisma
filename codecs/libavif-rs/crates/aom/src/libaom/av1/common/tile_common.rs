@@ -16,8 +16,6 @@ use crate::av1::common::resize::av1_superres_scaled;
 use crate::platform::c_assert;
 use crate::types::*;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_tile_init")]
 pub unsafe extern "C-unwind" fn av1_tile_init(
     tile: *mut TileInfo,
     cm: *const AV1_COMMON,
@@ -35,8 +33,6 @@ extern "C-unwind" fn tile_log2(blk_size: i32, target: i32) -> i32 {
     }
     return k;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_tile_limits")]
 pub unsafe extern "C-unwind" fn av1_get_tile_limits(cm: *mut AV1_COMMON) {
     let seq_params: *const SequenceHeader = (*cm).seq_params;
     let tiles: *mut CommonTileParams = &raw mut (*cm).tiles;
@@ -57,11 +53,6 @@ pub unsafe extern "C-unwind" fn av1_get_tile_limits(cm: *mut AV1_COMMON) {
         (*tiles).min_log2_cols
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_calculate_tile_cols"
-)]
 pub unsafe extern "C-unwind" fn av1_calculate_tile_cols(
     seq_params: *const SequenceHeader,
     cm_mi_rows: i32,
@@ -144,11 +135,6 @@ pub unsafe extern "C-unwind" fn av1_calculate_tile_cols(
         }
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_calculate_tile_rows"
-)]
 pub unsafe extern "C-unwind" fn av1_calculate_tile_rows(
     seq_params: *const SequenceHeader,
     cm_mi_rows: i32,
@@ -187,8 +173,6 @@ pub unsafe extern "C-unwind" fn av1_calculate_tile_rows(
         (*tiles).log2_rows = tile_log2(1, (*tiles).rows);
     };
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_tile_set_row")]
 pub unsafe extern "C-unwind" fn av1_tile_set_row(
     tile: *mut TileInfo,
     cm: *const AV1_COMMON,
@@ -220,8 +204,6 @@ pub unsafe extern "C-unwind" fn av1_tile_set_row(
         c"av1_tile_set_row"
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_tile_set_col")]
 pub unsafe extern "C-unwind" fn av1_tile_set_col(
     tile: *mut TileInfo,
     cm: *const AV1_COMMON,
@@ -253,11 +235,6 @@ pub unsafe extern "C-unwind" fn av1_tile_set_col(
         c"av1_tile_set_col"
     );
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_sb_rows_in_tile"
-)]
 pub unsafe extern "C-unwind" fn av1_get_sb_rows_in_tile(
     cm: *const AV1_COMMON,
     tile: *const TileInfo,
@@ -266,11 +243,6 @@ pub unsafe extern "C-unwind" fn av1_get_sb_rows_in_tile(
         - 1
         >> (*(*cm).seq_params).mib_size_log2;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_sb_cols_in_tile"
-)]
 pub unsafe extern "C-unwind" fn av1_get_sb_cols_in_tile(
     cm: *const AV1_COMMON,
     tile: *const TileInfo,
@@ -279,11 +251,6 @@ pub unsafe extern "C-unwind" fn av1_get_sb_cols_in_tile(
         - 1
         >> (*(*cm).seq_params).mib_size_log2;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_get_uniform_tile_size"
-)]
 pub unsafe extern "C-unwind" fn av1_get_uniform_tile_size(
     cm: *const AV1_COMMON,
     w: *mut i32,
@@ -319,11 +286,6 @@ pub unsafe extern "C-unwind" fn av1_get_uniform_tile_size(
     }
     return 1 != 0;
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_av1_is_min_tile_width_satisfied"
-)]
 pub unsafe extern "C-unwind" fn av1_is_min_tile_width_satisfied(cm: *const AV1_COMMON) -> i32 {
     if (*cm).tiles.cols == 1 {
         return 1;

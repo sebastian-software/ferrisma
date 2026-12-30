@@ -113,8 +113,6 @@ unsafe fn filter_intra_predictor(
     vqrshrun_n_s16::<FILTER_INTRA_SCALE_BITS>(vreinterpretq_s16_u16(acc))
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_filter_intra_predictor_neon")]
 pub unsafe extern "C-unwind" fn av1_filter_intra_predictor_neon(
     dst: *mut u8,
     stride: isize,
@@ -286,8 +284,6 @@ pub unsafe extern "C-unwind" fn av1_filter_intra_predictor_neon(
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_filter_intra_edge_neon")]
 pub unsafe extern "C-unwind" fn av1_filter_intra_edge_neon(p: *mut u8, mut sz: i32, strength: i32) {
     if strength == 0 {
         return;
@@ -440,8 +436,6 @@ pub unsafe extern "C-unwind" fn av1_filter_intra_edge_neon(p: *mut u8, mut sz: i
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_upsample_intra_edge_neon")]
 pub unsafe extern "C-unwind" fn av1_upsample_intra_edge_neon(p: *mut u8, mut sz: i32) {
     if sz == 0 {
         return;

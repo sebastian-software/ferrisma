@@ -12,10 +12,10 @@
 // Ported from upstream/aom/av1/common/common_data.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+#![forbid(unsafe_code)]
+
 use crate::types::*;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_ss_size_lookup")]
 pub static av1_ss_size_lookup: [[[BLOCK_SIZE; 2]; 2]; 22] = [
     [[BLOCK_4X4, BLOCK_4X4], [BLOCK_4X4, BLOCK_4X4]],
     [[BLOCK_4X8, BLOCK_4X4], [BLOCK_INVALID, BLOCK_4X4]],

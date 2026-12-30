@@ -27,8 +27,6 @@ use core::arch::x86_64::*;
 #[repr(C, align(16))]
 struct Aligned16<T>(T);
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_filter_intra_edge_sse4_1")]
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn av1_filter_intra_edge_sse4_1(p: *mut u8, sz: i32, strength: i32) {
     if strength == 0 {
@@ -134,8 +132,6 @@ pub unsafe extern "C-unwind" fn av1_filter_intra_edge_sse4_1(p: *mut u8, sz: i32
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_upsample_intra_edge_sse4_1")]
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn av1_upsample_intra_edge_sse4_1(p: *mut u8, sz: i32) {
     // interpolate half-sample positions
@@ -199,8 +195,6 @@ pub unsafe extern "C-unwind" fn av1_upsample_intra_edge_sse4_1(p: *mut u8, sz: i
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_highbd_filter_intra_edge_sse4_1")]
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn av1_highbd_filter_intra_edge_sse4_1(p: *mut u16, sz: i32, strength: i32) {
     if strength == 0 {
@@ -297,8 +291,6 @@ pub unsafe extern "C-unwind" fn av1_highbd_filter_intra_edge_sse4_1(p: *mut u16,
     }
 }
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_highbd_upsample_intra_edge_sse4_1")]
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn av1_highbd_upsample_intra_edge_sse4_1(p: *mut u16, sz: i32, bd: i32) {
     // interpolate half-sample positions

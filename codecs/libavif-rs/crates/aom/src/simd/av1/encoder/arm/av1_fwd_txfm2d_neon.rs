@@ -21,6 +21,10 @@
 #![allow(unused_mut, unused_parens, unused_variables, dead_code, clippy::all)]
 
 use crate::av1::common::av1_txfm::get_flip_cfg;
+use crate::av1::encoder::av1_fwd_txfm2d::{
+    av1_fwd_txfm2d_16x32_c, av1_fwd_txfm2d_32x16_c, av1_fwd_txfm2d_32x32_c,
+};
+use crate::av1::encoder::hybrid_fwd_txfm::av1_lowbd_fwd_txfm_c;
 use crate::types::{TxfmParam, tran_low_t};
 use core::arch::aarch64::*;
 
@@ -28,21 +32,6 @@ use crate::simd::aom_dsp__arm__transpose_neon::*;
 use crate::simd::av1__common__av1_txfm::{cospi_arr_q13, sinpi_arr_q13};
 use crate::simd::av1__encoder__arm__shift_neon::*;
 use crate::simd::av1__encoder__arm__txfm_neon::ud_adjust_input_and_stride;
-
-extern "C-unwind" {
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_16x32_c")]
-    fn av1_fwd_txfm2d_16x32_c(input: *const i16, output: *mut i32, stride: i32, tx_type: TX_TYPE,
-                              bd: i32);
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_32x16_c")]
-    fn av1_fwd_txfm2d_32x16_c(input: *const i16, output: *mut i32, stride: i32, tx_type: TX_TYPE,
-                              bd: i32);
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_32x32_c")]
-    fn av1_fwd_txfm2d_32x32_c(input: *const i16, output: *mut i32, stride: i32, tx_type: TX_TYPE,
-                              bd: i32);
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_lowbd_fwd_txfm_c")]
-    fn av1_lowbd_fwd_txfm_c(src_diff: *const i16, coeff: *mut tran_low_t, diff_stride: i32,
-                            txfm_param: *mut TxfmParam);
-}
 
 // ---------------------------------------------------------------------------
 // Header items used by the original translation unit.
@@ -2830,8 +2819,6 @@ static lowbd_fwd_txfm_func_ls: [FwdTxfm2dFunc; TX_SIZES_ALL] = [
     Some(lowbd_fwd_txfm2d_64x16_neon), // 64x16 transform
 ];
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_lowbd_fwd_txfm_neon")]
 pub unsafe extern "C-unwind" fn av1_lowbd_fwd_txfm_neon(src_diff: *const i16, coeff: *mut tran_low_t,
                                                        diff_stride: i32, txfm_param: *mut TxfmParam) {
     let fwd_txfm2d_func: FwdTxfm2dFunc = lowbd_fwd_txfm_func_ls[(*txfm_param).tx_size as usize];
