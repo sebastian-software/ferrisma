@@ -30,6 +30,9 @@
 //! All unit traversal, parameter setup, and stripe scheduling live in `crate::lr_apply`
 //! under `#![forbid(unsafe_code)]`.
 
+#![warn(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
+
 use super::types::*;
 use crate::looprestoration::LrPixel;
 use crate::lr_apply::{self, LrBackend, LrFilterParams, LrSbrowConfig, RestorationUnit};
@@ -210,6 +213,7 @@ mod tests {
         const STRIDE_BYTES: isize = (STRIDE * 2) as isize;
 
         let mut lr_mask = MaybeUninit::<Av1Restoration>::uninit();
+        // SAFETY: initializes only the unit fields read for NONE and WIENER units.
         unsafe {
             let base = lr_mask.as_mut_ptr();
             let u0 = &raw mut (*base).lr[0][0];
@@ -232,45 +236,48 @@ mod tests {
                 .copy_from_slice(&src_pos[y * STRIDE..(y + 1) * STRIDE]);
         }
 
-        let mut run_case = |plane: &mut [u16], stride_bytes: isize, row0_off: usize| unsafe {
-            let mut c = crate::common::context::new_test_context();
-            c.n_tc = 1;
-            let mut seq_hdr = MaybeUninit::<Dav1dSequenceHeader>::zeroed().assume_init();
-            seq_hdr.sb128 = 1;
-            let mut frame_hdr = MaybeUninit::<Dav1dFrameHeader>::zeroed().assume_init();
-            frame_hdr.restoration.unit_size = [6, 6];
-            let mut dsp = MaybeUninit::<Dav1dDSPTables>::zeroed().assume_init();
-            dav1d_loop_restoration_dsp_init_16bpc(&raw mut dsp.b16.lr, 10);
-            let mut lpf_buf = vec![0u16; STRIDE * 12];
-            let lpf_base = if stride_bytes < 0 {
-                lpf_buf.as_mut_ptr().add(11 * STRIDE)
-            } else {
-                lpf_buf.as_mut_ptr()
-            };
+        let mut run_case = |plane: &mut [u16], stride_bytes: isize, row0_off: usize| {
+            // SAFETY: test fixture builds valid POD structs and plane pointers for one sbrow.
+            unsafe {
+                let mut c = crate::common::context::new_test_context();
+                c.n_tc = 1;
+                let mut seq_hdr = MaybeUninit::<Dav1dSequenceHeader>::zeroed().assume_init();
+                seq_hdr.sb128 = 1;
+                let mut frame_hdr = MaybeUninit::<Dav1dFrameHeader>::zeroed().assume_init();
+                frame_hdr.restoration.unit_size = [6, 6];
+                let mut dsp = MaybeUninit::<Dav1dDSPTables>::zeroed().assume_init();
+                dav1d_loop_restoration_dsp_init_16bpc(&raw mut dsp.b16.lr, 10);
+                let mut lpf_buf = vec![0u16; STRIDE * 12];
+                let lpf_base = if stride_bytes < 0 {
+                    lpf_buf.as_mut_ptr().add(11 * STRIDE)
+                } else {
+                    lpf_buf.as_mut_ptr()
+                };
 
-            let mut f = crate::common::context::new_test_frame_context();
-            f.c = &*c;
-            f.seq_hdr = &raw mut seq_hdr;
-            f.frame_hdr = &raw mut frame_hdr;
-            f.dsp = &dsp;
-            f.bitdepth_max = 1023;
-            f.sbh = 1;
-            f.sr_sb128w = 1;
-            f.sr_cur.p.p.w = W as i32;
-            f.sr_cur.p.p.h = H as i32;
-            f.sr_cur.p.p.layout = DAV1D_PIXEL_LAYOUT_I420;
-            f.sr_cur.p.stride = [stride_bytes, stride_bytes];
-            f.lf.restore_planes = LR_RESTORE_Y as i32;
-            f.lf.lr_mask = lr_mask.as_mut_ptr();
-            let null_ptr = BitDepthPtr::new(core::ptr::null_mut::<u8>());
-            f.lf.lr_lpf_line = [BitDepthPtr::new(lpf_base.cast::<u8>()), null_ptr, null_ptr];
+                let mut f = crate::common::context::new_test_frame_context();
+                f.c = &*c;
+                f.seq_hdr = &raw mut seq_hdr;
+                f.frame_hdr = &raw mut frame_hdr;
+                f.dsp = &dsp;
+                f.bitdepth_max = 1023;
+                f.sbh = 1;
+                f.sr_sb128w = 1;
+                f.sr_cur.p.p.w = W as i32;
+                f.sr_cur.p.p.h = H as i32;
+                f.sr_cur.p.p.layout = DAV1D_PIXEL_LAYOUT_I420;
+                f.sr_cur.p.stride = [stride_bytes, stride_bytes];
+                f.lf.restore_planes = LR_RESTORE_Y as i32;
+                f.lf.lr_mask = lr_mask.as_mut_ptr();
+                let null_ptr = BitDepthPtr::new(core::ptr::null_mut::<u8>());
+                f.lf.lr_lpf_line = [BitDepthPtr::new(lpf_base.cast::<u8>()), null_ptr, null_ptr];
 
-            let dst_ptrs = [
-                plane.as_mut_ptr().add(row0_off),
-                core::ptr::null_mut(),
-                core::ptr::null_mut(),
-            ];
-            dav1d_lr_sbrow_16bpc(&raw mut *f, dst_ptrs.as_ptr(), 0);
+                let dst_ptrs = [
+                    plane.as_mut_ptr().add(row0_off),
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                ];
+                dav1d_lr_sbrow_16bpc(&raw mut *f, dst_ptrs.as_ptr(), 0);
+            }
         };
 
         let before_pos = src_pos.clone();

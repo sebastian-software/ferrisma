@@ -2,6 +2,9 @@
 //! `tools/check_dav1d_dsp.py` and `tools/measure_dav1d_kernels.py` can load
 //! safe Rust tables and functions by their original C symbol names.
 
+#![warn(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
+
 use core::ffi::c_void;
 use core::mem::MaybeUninit;
 
@@ -76,6 +79,11 @@ pub static dav1d_scans: [SyncPtr<u16>; 19] = [
     SyncPtr(crate::common::scan::dav1d_scans[18].as_ptr()),
 ];
 
+/// C-ABI `pal_idx_finish` bridge for checkasm.
+///
+/// # Safety
+/// `src` must hold `h` rows of stride `bw` with `w` readable bytes (`bw <= 64`,
+/// `h <= bh <= 64`, `w <= bw`) and `dst` must hold `(bw / 2) * bh` writable bytes.
 unsafe extern "C" fn pal_idx_finish_c(
     dst: *mut u8,
     src: *const u8,
@@ -94,21 +102,30 @@ unsafe extern "C" fn pal_idx_finish_c(
     // Copying into `scratch` before borrowing `dst` handles disjoint, equal,
     // and partially overlapping buffers soundly under Stacked and Tree Borrows,
     // and avoids creating `&mut [u8]` over uninitialized `dst` bytes.
-    for y in 0..h {
-        core::ptr::copy_nonoverlapping(src.add(y * bw), scratch.as_mut_ptr().add(y * bw), w);
+    unsafe {
+        for y in 0..h {
+            core::ptr::copy_nonoverlapping(src.add(y * bw), scratch.as_mut_ptr().add(y * bw), w);
+        }
     }
     // SAFETY: `dst` has `(bw / 2) * bh` writable (possibly uninitialized)
     // bytes and is not aliased by any live read from `src`.
-    let dst_slice =
-        core::slice::from_raw_parts_mut(dst.cast::<core::mem::MaybeUninit<u8>>(), (bw / 2) * bh);
+    let dst_slice = unsafe {
+        core::slice::from_raw_parts_mut(dst.cast::<core::mem::MaybeUninit<u8>>(), (bw / 2) * bh)
+    };
     crate::common::pal::pal_idx_finish(dst_slice, &scratch[..bw * h], bw, bh, w, h);
 }
 
+/// C-ABI `dav1d_pal_dsp_init` bridge for checkasm.
+///
+/// # Safety
+/// `c` must point to a valid, exclusively accessible `Dav1dPalDSPContext`.
 #[cfg_attr(feature = "port-test-bridges", no_mangle)]
 #[cold]
 pub unsafe extern "C" fn dav1d_pal_dsp_init(c: *mut Dav1dPalDSPContext) {
     // SAFETY: checkasm passes a valid mutable `Dav1dPalDSPContext`.
-    (*c).pal_idx_finish = Some(pal_idx_finish_c);
+    unsafe {
+        (*c).pal_idx_finish = Some(pal_idx_finish_c);
+    }
 }
 
 /// C ABI layout matching `struct refmvs_frame` in `upstream/dav1d/src/refmvs.h`.
@@ -164,6 +181,11 @@ pub struct CDav1dRefmvsDSPContext {
     pub splat_mv: CSplatMvFn,
 }
 
+/// C-ABI `load_tmvs` bridge for checkasm.
+///
+/// # Safety
+/// `rf` must point to a valid `CRefmvsFrame` with valid `rp_proj` and initialized
+/// `rp_ref` buffers covering `[row_start8, row_end8)`.
 unsafe extern "C" fn load_tmvs_bridge(
     rf: *const CRefmvsFrame,
     tile_row_idx: i32,
@@ -214,6 +236,10 @@ unsafe extern "C" fn load_tmvs_bridge(
     );
 }
 
+/// C-ABI `save_tmvs` bridge for checkasm.
+///
+/// # Safety
+/// `ref_sign`, `rr`, and `rp` must satisfy checkasm's `save_tmvs` buffer bounds.
 unsafe extern "C" fn save_tmvs_bridge(
     rp: *mut refmvs_temporal_block,
     stride: isize,
@@ -248,6 +274,10 @@ unsafe extern "C" fn save_tmvs_bridge(
     );
 }
 
+/// C-ABI `splat_mv` bridge for checkasm.
+///
+/// # Safety
+/// `rmv` must be readable and `rr[0..bh4]` must each hold `bx4 + bw4` writable blocks.
 unsafe extern "C" fn splat_mv_bridge(
     rr: *mut *mut refmvs_block,
     rmv: *const refmvs_block,
@@ -255,13 +285,14 @@ unsafe extern "C" fn splat_mv_bridge(
     bw4: i32,
     bh4: i32,
 ) {
-    // SAFETY: `rmv` points to a valid `refmvs_block`, and `rr[0..bh4]` each point
-    // to at least `bx4 + bw4` writable (possibly uninitialized) `refmvs_block` slots.
+    // SAFETY: `rmv` points to a valid `refmvs_block`.
     let block = unsafe { rmv.read() };
     let bx4 = bx4 as usize;
     let bw4 = bw4 as usize;
     let bh4 = bh4 as usize;
     for row in 0..bh4 {
+        // SAFETY: `rr[row]` points to at least `bx4 + bw4` writable (possibly uninitialized)
+        // `refmvs_block` slots.
         let dst = unsafe {
             let row_ptr = (*rr.add(row)).add(bx4).cast::<MaybeUninit<refmvs_block>>();
             core::slice::from_raw_parts_mut(row_ptr, bw4)
@@ -270,6 +301,10 @@ unsafe extern "C" fn splat_mv_bridge(
     }
 }
 
+/// C-ABI `dav1d_refmvs_dsp_init` bridge for checkasm.
+///
+/// # Safety
+/// `c` must point to a valid, exclusively accessible `CDav1dRefmvsDSPContext`.
 #[cfg_attr(feature = "port-test-bridges", no_mangle)]
 #[cold]
 pub unsafe extern "C" fn dav1d_refmvs_dsp_init(c: *mut CDav1dRefmvsDSPContext) {
@@ -281,6 +316,11 @@ pub unsafe extern "C" fn dav1d_refmvs_dsp_init(c: *mut CDav1dRefmvsDSPContext) {
     }
 }
 
+/// C-ABI `dav1d_msac_init` bridge for checkasm and kernel benchmarks.
+///
+/// # Safety
+/// `s` must point to a valid writable `MsacContext`, and `data` must point to `sz`
+/// readable bytes (or be null when `sz == 0`).
 #[cfg_attr(feature = "port-test-bridges", no_mangle)]
 pub unsafe extern "C" fn dav1d_msac_init(
     s: *mut MsacContext,
@@ -289,29 +329,43 @@ pub unsafe extern "C" fn dav1d_msac_init(
     disable_cdf_update_flag: i32,
 ) {
     // SAFETY: checkasm/bench passes a live `MsacContext` and `sz` readable bytes at `data`.
-    let slice = if data.is_null() {
-        debug_assert_eq!(sz, 0);
-        &[]
-    } else {
-        core::slice::from_raw_parts(data, sz)
-    };
-    crate::common::msac::dav1d_msac_init(&mut *s, slice, disable_cdf_update_flag != 0);
+    unsafe {
+        let slice = if data.is_null() {
+            debug_assert_eq!(sz, 0);
+            &[]
+        } else {
+            core::slice::from_raw_parts(data, sz)
+        };
+        crate::common::msac::dav1d_msac_init(&mut *s, slice, disable_cdf_update_flag != 0);
+    }
 }
 
+/// C-ABI `dav1d_msac_decode_bool_equi_c` bridge for checkasm.
+///
+/// # Safety
+/// `s` must point to a live, initialized `MsacContext` whose backing buffer is readable.
 #[cfg_attr(feature = "port-test-bridges", no_mangle)]
 pub unsafe extern "C" fn dav1d_msac_decode_bool_equi_c(s: *mut MsacContext) -> u32 {
     // SAFETY: checkasm passes an initialized `MsacContext` whose buffer is live.
-    let mut msac = crate::simd::Msac::from_raw(&mut *s);
+    let mut msac = unsafe { crate::simd::Msac::from_raw(&mut *s) };
     crate::common::msac::dav1d_msac_decode_bool_equi_c(&mut msac)
 }
 
+/// C-ABI `dav1d_msac_decode_bool_c` bridge for checkasm.
+///
+/// # Safety
+/// `s` must point to a live, initialized `MsacContext` whose backing buffer is readable.
 #[cfg_attr(feature = "port-test-bridges", no_mangle)]
 pub unsafe extern "C" fn dav1d_msac_decode_bool_c(s: *mut MsacContext, f: u32) -> u32 {
     // SAFETY: checkasm passes an initialized `MsacContext` whose buffer is live.
-    let mut msac = crate::simd::Msac::from_raw(&mut *s);
+    let mut msac = unsafe { crate::simd::Msac::from_raw(&mut *s) };
     crate::common::msac::dav1d_msac_decode_bool_c(&mut msac, f)
 }
 
+/// C-ABI `dav1d_msac_decode_symbol_adapt_c` bridge for checkasm.
+///
+/// # Safety
+/// `s` must point to a live, initialized `MsacContext` and `cdf` to `n_symbols + 1` writable entries.
 #[cfg_attr(feature = "port-test-bridges", no_mangle)]
 pub unsafe extern "C" fn dav1d_msac_decode_symbol_adapt_c(
     s: *mut MsacContext,
@@ -319,23 +373,45 @@ pub unsafe extern "C" fn dav1d_msac_decode_symbol_adapt_c(
     n_symbols: usize,
 ) -> u32 {
     // SAFETY: checkasm passes an initialized `MsacContext` and at least `n_symbols + 1` CDF entries.
-    let mut msac = crate::simd::Msac::from_raw(&mut *s);
-    let cdf = core::slice::from_raw_parts_mut(cdf, n_symbols + 1);
+    let (mut msac, cdf) = unsafe {
+        (
+            crate::simd::Msac::from_raw(&mut *s),
+            core::slice::from_raw_parts_mut(cdf, n_symbols + 1),
+        )
+    };
     crate::common::msac::dav1d_msac_decode_symbol_adapt_c(&mut msac, cdf, n_symbols)
 }
 
+/// C-ABI `dav1d_msac_decode_bool_adapt_c` bridge for checkasm.
+///
+/// # Safety
+/// `s` must point to a live, initialized `MsacContext` and `cdf` to 2 writable entries.
 #[cfg_attr(feature = "port-test-bridges", no_mangle)]
 pub unsafe extern "C" fn dav1d_msac_decode_bool_adapt_c(s: *mut MsacContext, cdf: *mut u16) -> u32 {
     // SAFETY: checkasm passes an initialized `MsacContext` and a 2-entry CDF.
-    let mut msac = crate::simd::Msac::from_raw(&mut *s);
-    crate::common::msac::dav1d_msac_decode_bool_adapt_c(&mut msac, &mut *cdf.cast::<[u16; 2]>())
+    let (mut msac, cdf) = unsafe {
+        (
+            crate::simd::Msac::from_raw(&mut *s),
+            &mut *cdf.cast::<[u16; 2]>(),
+        )
+    };
+    crate::common::msac::dav1d_msac_decode_bool_adapt_c(&mut msac, cdf)
 }
 
+/// C-ABI `dav1d_msac_decode_hi_tok_c` bridge for checkasm.
+///
+/// # Safety
+/// `s` must point to a live, initialized `MsacContext` and `cdf` to 4 writable entries.
 #[cfg_attr(feature = "port-test-bridges", no_mangle)]
 pub unsafe extern "C" fn dav1d_msac_decode_hi_tok_c(s: *mut MsacContext, cdf: *mut u16) -> u32 {
     // SAFETY: checkasm passes an initialized `MsacContext` and a 4-entry CDF.
-    let mut msac = crate::simd::Msac::from_raw(&mut *s);
-    crate::common::msac::dav1d_msac_decode_hi_tok_c(&mut msac, &mut *cdf.cast::<[u16; 4]>())
+    let (mut msac, cdf) = unsafe {
+        (
+            crate::simd::Msac::from_raw(&mut *s),
+            &mut *cdf.cast::<[u16; 4]>(),
+        )
+    };
+    crate::common::msac::dav1d_msac_decode_hi_tok_c(&mut msac, cdf)
 }
 
 #[cfg(test)]

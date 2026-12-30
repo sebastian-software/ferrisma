@@ -18,6 +18,9 @@
 //! assignments have no counterpart (ADR 0062, "Levels"; engine ADR-0041
 //! section 4): below AVX2 the C kernels stay.
 
+#![warn(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
+
 use super::super::cpu::{dav1d_get_cpu_flags, DAV1D_X86_CPU_FLAG_AVX2, DAV1D_X86_CPU_FLAG_SSSE3};
 use super::super::x86_64::ipred16_avx2::*;
 use super::super::x86_64::ipred_avx2::*;
@@ -45,14 +48,14 @@ const DAV1D_PIXEL_LAYOUT_I420: usize = 1;
 const DAV1D_PIXEL_LAYOUT_I422: usize = 2;
 const DAV1D_PIXEL_LAYOUT_I444: usize = 3;
 
-/// Called at the end of the translated `dav1d_intra_pred_dsp_init_8bpc`,
-/// where the original calls `intra_pred_dsp_init_x86(c)`.
+/// Called at the end of `dav1d_intra_pred_dsp_init_8bpc`, where the original
+/// calls `intra_pred_dsp_init_x86(c)`.
 ///
 /// # Safety
-/// `c` points to the `Dav1dIntraPredDSPContext` being initialized, not otherwise accessed
-/// during the call.
+/// `c` must point to a valid, exclusively accessible `Dav1dIntraPredDSPContext`.
 pub unsafe fn intra_pred_dsp_init_x86_8bpc(c: *mut Dav1dIntraPredDSPContext) {
-    let c = &mut *c;
+    // SAFETY: caller guarantees `c` is valid and exclusively accessible.
+    let c = unsafe { &mut *c };
     let flags = dav1d_get_cpu_flags();
 
     if flags & DAV1D_X86_CPU_FLAG_SSSE3 == 0 {
@@ -96,12 +99,13 @@ pub unsafe fn intra_pred_dsp_init_x86_8bpc(c: *mut Dav1dIntraPredDSPContext) {
     // avx512icl assignments: above the scope (module documentation).
 }
 
-/// Called at the end of the translated `dav1d_intra_pred_dsp_init_16bpc`.
+/// Called at the end of `dav1d_intra_pred_dsp_init_16bpc`.
 ///
 /// # Safety
-/// As for `intra_pred_dsp_init_x86_8bpc`.
+/// `c` must point to a valid, exclusively accessible `Dav1dIntraPredDSPContext16`.
 pub unsafe fn intra_pred_dsp_init_x86_16bpc(c: *mut Dav1dIntraPredDSPContext16) {
-    let c = &mut *c;
+    // SAFETY: caller guarantees `c` is valid and exclusively accessible.
+    let c = unsafe { &mut *c };
     let flags = dav1d_get_cpu_flags();
 
     if flags & DAV1D_X86_CPU_FLAG_SSSE3 == 0 {
@@ -173,13 +177,16 @@ mod tests {
         {
             use crate::ipred_dsp::dav1d_intra_pred_dsp_init_8bpc;
             use crate::b8::types::Dav1dIntraPredDSPContext as Translated;
-            let init = |mask: u32| unsafe {
-                dav1d_init_cpu();
-                dav1d_set_cpu_flags_mask(mask);
-                let mut c: Translated = core::mem::zeroed();
-                dav1d_intra_pred_dsp_init_8bpc(&mut c);
-                dav1d_set_cpu_flags_mask(!0);
-                c
+            let init = |mask: u32| {
+                // SAFETY: `Dav1dIntraPredDSPContext` is POD and exclusively owned during init.
+                unsafe {
+                    dav1d_init_cpu();
+                    dav1d_set_cpu_flags_mask(mask);
+                    let mut c: Translated = core::mem::zeroed();
+                    dav1d_intra_pred_dsp_init_8bpc(&mut c);
+                    dav1d_set_cpu_flags_mask(!0);
+                    c
+                }
             };
             let (port, c) = (init(!0), init(0));
             assert_ne!(
@@ -189,26 +196,32 @@ mod tests {
             crate::simd::edge_test::check(
                 |v| v as u8,
                 compared,
-                |is_port, mode, dst, stride, topleft, w, h, angle| unsafe {
-                    let f = if is_port {
-                        port.intra_pred[mode]
-                    } else {
-                        c.intra_pred[mode]
-                    };
-                    f.unwrap()(dst, stride, topleft, w, h, angle, w, h)
+                |is_port, mode, dst, stride, topleft, w, h, angle| {
+                    // SAFETY: `edge_test::check` provides valid `dst` and guarded 257-pixel `topleft`.
+                    unsafe {
+                        let f = if is_port {
+                            port.intra_pred[mode]
+                        } else {
+                            c.intra_pred[mode]
+                        };
+                        f.unwrap()(dst, stride, topleft, w, h, angle, w, h)
+                    }
                 },
             );
         }
         {
             use crate::ipred_dsp::dav1d_intra_pred_dsp_init_16bpc;
             use crate::b16::types::Dav1dIntraPredDSPContext as Translated;
-            let init = |mask: u32| unsafe {
-                dav1d_init_cpu();
-                dav1d_set_cpu_flags_mask(mask);
-                let mut c: Translated = core::mem::zeroed();
-                dav1d_intra_pred_dsp_init_16bpc(&mut c);
-                dav1d_set_cpu_flags_mask(!0);
-                c
+            let init = |mask: u32| {
+                // SAFETY: `Dav1dIntraPredDSPContext16` is POD and exclusively owned during init.
+                unsafe {
+                    dav1d_init_cpu();
+                    dav1d_set_cpu_flags_mask(mask);
+                    let mut c: Translated = core::mem::zeroed();
+                    dav1d_intra_pred_dsp_init_16bpc(&mut c);
+                    dav1d_set_cpu_flags_mask(!0);
+                    c
+                }
             };
             let (port, c) = (init(!0), init(0));
             assert_ne!(
@@ -219,13 +232,16 @@ mod tests {
                 crate::simd::edge_test::check(
                     |v| (v & bitdepth_max) as u16,
                     compared,
-                    |is_port, mode, dst, stride, topleft, w, h, angle| unsafe {
-                        let f = if is_port {
-                            port.intra_pred[mode]
-                        } else {
-                            c.intra_pred[mode]
-                        };
-                        f.unwrap()(dst, stride, topleft, w, h, angle, w, h, bitdepth_max as core::ffi::c_int)
+                    |is_port, mode, dst, stride, topleft, w, h, angle| {
+                        // SAFETY: `edge_test::check` provides valid `dst` and guarded 257-pixel `topleft`.
+                        unsafe {
+                            let f = if is_port {
+                                port.intra_pred[mode]
+                            } else {
+                                c.intra_pred[mode]
+                            };
+                            f.unwrap()(dst, stride, topleft, w, h, angle, w, h, bitdepth_max as core::ffi::c_int)
+                        }
                     },
                 );
             }
@@ -237,6 +253,7 @@ mod tests {
         use crate::ipred_dsp::dav1d_intra_pred_dsp_init_8bpc;
         use crate::b8::types::Dav1dIntraPredDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
+        // SAFETY: `Dav1dIntraPredDSPContext` is POD and exclusively owned during init.
         unsafe {
             dav1d_init_cpu();
             dav1d_set_cpu_flags_mask(mask);
@@ -255,6 +272,7 @@ mod tests {
         use crate::ipred_dsp::dav1d_intra_pred_dsp_init_16bpc;
         use crate::b16::types::Dav1dIntraPredDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
+        // SAFETY: `Dav1dIntraPredDSPContext16` is POD and exclusively owned during init.
         unsafe {
             dav1d_init_cpu();
             dav1d_set_cpu_flags_mask(mask);

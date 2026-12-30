@@ -745,8 +745,8 @@ pub(crate) fn mc<P: ReconPixel, B: ReconBackend<P>>(
     } else {
         debug_assert_ne!(ref_id, RefPicId::SrCur);
         let svc = backend.svc(refidx);
-        let orig_pos_y = (by * v_mul << 4) + mvy * (1 << i32::from(ss_ver == 0));
-        let orig_pos_x = (bx * h_mul << 4) + mvx * (1 << i32::from(ss_hor == 0));
+        let orig_pos_y = ((by * v_mul) << 4) + mvy * (1 << i32::from(ss_ver == 0));
+        let orig_pos_x = ((bx * h_mul) << 4) + mvx * (1 << i32::from(ss_hor == 0));
 
         let tmp_x = i64::from(orig_pos_x) * i64::from(svc[0].scale)
             + i64::from((svc[0].scale - 0x4000) * 8);

@@ -780,13 +780,13 @@ pub(crate) unsafe fn dav1d_worker_task(tc: *mut Dav1dTaskContext) {
                     continue 'worker;
                 }
                 ttd.cond_signaled.store(false, Ordering::SeqCst);
-                if !flush.load(Ordering::SeqCst) && !state.die {
-                    if state.reset_task_cur(&ttd.needs_rescan, false)
+                if !flush.load(Ordering::SeqCst)
+                    && !state.die
+                    && (state.reset_task_cur(&ttd.needs_rescan, false)
                         || merge_pending_frame(f_tt, &mut state, &ttd.needs_rescan, flush)
-                        || state.delayed_fg_exec
-                    {
-                        continue 'worker;
-                    }
+                        || state.delayed_fg_exec)
+                {
+                    continue 'worker;
                 }
                 state.flushed_workers += 1;
                 ttd.flushed_cond.notify_all();

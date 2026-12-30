@@ -35,6 +35,85 @@ MSAC_UNITS = (
 SYMBOL_ADAPT = re.compile(r'dav1d_msac_decode_symbol_adapt(4|8|16|##ns)\(')
 OS_SPECIFIC = ('__stderrp', '__stdoutp', '__error(', 'sysctlbyname', 'pthread_setname_np', 'pthread_once(',
                'pub type va_list = __darwin_va_list;')
+# Exact allowlist of non-SIMD modules permitted to contain narrow, documented
+# `unsafe` FFI/DSP/raw-pointer shims (Phase D12). Every other non-SIMD module
+# in `crates/dav1d/src/` MUST carry `#![forbid(unsafe_code)]`.
+ALLOWED_NON_SIMD_UNSAFE_MODULES = frozenset({
+    'lib.rs',  # crate root (cannot forbid recursively); only 1 documented test block
+    'types.rs',
+    'platform.rs',
+    'common/context.rs',
+    'common/decode.rs',
+    'common/thread_task.rs',
+    'ipred_dsp.rs',
+    'itx_dsp.rs',
+    'mc_dsp.rs',
+    'recon_dsp.rs',
+    'port_test_bridges.rs',
+    'b8/cdef_apply_tmpl.rs',
+    'b8/cdef_tmpl.rs',
+    'b8/fg_apply_tmpl.rs',
+    'b8/filmgrain_tmpl.rs',
+    'b8/lf_apply_tmpl.rs',
+    'b8/loopfilter_tmpl.rs',
+    'b8/looprestoration_tmpl.rs',
+    'b8/lr_apply_tmpl.rs',
+    'b8/mc_tmpl.rs',
+    'b16/cdef_apply_tmpl.rs',
+    'b16/cdef_tmpl.rs',
+    'b16/fg_apply_tmpl.rs',
+    'b16/filmgrain_tmpl.rs',
+    'b16/lf_apply_tmpl.rs',
+    'b16/loopfilter_tmpl.rs',
+    'b16/looprestoration_tmpl.rs',
+    'b16/lr_apply_tmpl.rs',
+    'b16/mc_tmpl.rs',
+})
+SIMD_DISPATCH_BOUNDARY_MODULES = (
+    'simd/cpu.rs',
+    'simd/arm/cdef.rs',
+    'simd/arm/ipred.rs',
+    'simd/arm/itx.rs',
+    'simd/arm/loopfilter.rs',
+    'simd/arm/looprestoration.rs',
+    'simd/arm/msac.rs',
+    'simd/x86/cdef.rs',
+    'simd/x86/ipred.rs',
+    'simd/x86/itx.rs',
+    'simd/x86/loopfilter.rs',
+    'simd/x86/msac.rs',
+)
+UNSAFE_FN_DEF = re.compile(r'^\s*(?:pub(?:\([^)]*\))?\s+)?unsafe\s+(?:extern\s+"[^"]+"\s+)?fn\s+[A-Za-z_]')
+UNSAFE_BLOCK = re.compile(r'\bunsafe\s*\{')
+UNSAFE_IMPL = re.compile(r'^\s*unsafe\s+impl\b')
+
+
+def undocumented_unsafe_lines(source):
+    """Return line numbers of `unsafe` blocks, `unsafe impl`s, or `unsafe fn`s lacking SAFETY docs."""
+    lines = source.splitlines()
+    undocumented = []
+    for idx, line in enumerate(lines):
+        stripped = line.lstrip()
+        if stripped.startswith('//'):
+            continue
+        if UNSAFE_BLOCK.search(line) or UNSAFE_IMPL.match(line):
+            window = '\n'.join(lines[max(0, idx - 8):idx + 1])
+            if 'SAFETY:' not in window:
+                undocumented.append(idx + 1)
+        elif UNSAFE_FN_DEF.match(line):
+            # Trait-method declarations (ending with `;` rather than `{`) inside a
+            # trait documented with `# Safety` are covered by the trait-level safety
+            # contract; concrete `unsafe fn` definitions must carry `# Safety` or
+            # `SAFETY:` in their preceding doc/comment window.
+            sig = '\n'.join(lines[idx:min(len(lines), idx + 20)])
+            semi = sig.find(';')
+            brace = sig.find('{')
+            if semi != -1 and (brace == -1 or semi < brace):
+                continue
+            window = '\n'.join(lines[max(0, idx - 25):idx + 1])
+            if '# Safety' not in window and 'SAFETY:' not in window:
+                undocumented.append(idx + 1)
+    return undocumented
 
 
 def code(source, literals=False):
@@ -220,6 +299,53 @@ class Dav1dDispatchTest(unittest.TestCase):
             source = path.read_text()
             for symbol in OS_SPECIFIC:
                 self.assertNotIn(symbol, source, path.relative_to(CRATE))
+
+    def test_non_simd_forbid_unsafe_code_and_documented_boundaries(self):
+        """Prevent regressions in `#![forbid(unsafe_code)]` coverage and safety documentation (D12)."""
+        forbid_re = re.compile(r'^\s*#!\[forbid\(unsafe_code\)\]', re.M)
+        warn_op_re = re.compile(r'^\s*#!\[warn\(unsafe_op_in_unsafe_fn\)\]', re.M)
+        deny_undoc_re = re.compile(r'^\s*#!\[deny\(clippy::undocumented_unsafe_blocks\)\]', re.M)
+
+        forbid_count = 0
+        for path in sorted(SRC.rglob('*.rs')):
+            rel = path.relative_to(SRC).as_posix()
+            if rel.startswith('simd/'):
+                continue
+            source = path.read_text()
+            if rel not in ALLOWED_NON_SIMD_UNSAFE_MODULES:
+                self.assertRegex(
+                    source,
+                    forbid_re,
+                    f'{rel} must carry #![forbid(unsafe_code)] (not in ALLOWED_NON_SIMD_UNSAFE_MODULES)',
+                )
+                forbid_count += 1
+            else:
+                if rel != 'lib.rs':
+                    self.assertRegex(source, warn_op_re, f'{rel} must carry #![warn(unsafe_op_in_unsafe_fn)]')
+                    self.assertRegex(
+                        source,
+                        deny_undoc_re,
+                        f'{rel} must carry #![deny(clippy::undocumented_unsafe_blocks)]',
+                    )
+                self.assertEqual(
+                    undocumented_unsafe_lines(source),
+                    [],
+                    f'{rel} has undocumented unsafe items',
+                )
+        self.assertGreaterEqual(forbid_count, 43)
+
+        for rel in SIMD_DISPATCH_BOUNDARY_MODULES:
+            source = (SRC / rel).read_text()
+            self.assertRegex(
+                source,
+                deny_undoc_re,
+                f'{rel} must carry #![deny(clippy::undocumented_unsafe_blocks)]',
+            )
+            self.assertEqual(
+                undocumented_unsafe_lines(source),
+                [],
+                f'{rel} has undocumented unsafe items',
+            )
 
 
 if __name__ == '__main__':

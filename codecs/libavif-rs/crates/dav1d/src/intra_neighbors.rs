@@ -27,8 +27,10 @@
 
 //! Collects the reconstructed neighbors that the intra predictors read.
 //!
-//! One implementation for both pixel sizes of upstream's
-//! `src/ipred_prepare_tmpl.c`, called directly by `recon_dsp.rs`.
+//! One safe `#![forbid(unsafe_code)]` implementation for both pixel sizes of
+//! upstream's `src/ipred_prepare_tmpl.c`, called directly by `recon_dsp.rs`.
+
+#![forbid(unsafe_code)]
 
 use core::ffi::{c_int, c_uint};
 use core::mem::MaybeUninit;
@@ -126,6 +128,26 @@ impl Pixel for u16 {
     }
 }
 
+/// Output slot for [`prepare`]: implemented for both initialized `P` slices
+/// and [`MaybeUninit<P>`] scratch buffers.
+pub trait EdgeSlot<P: Copy> {
+    fn write_sample(&mut self, value: P);
+}
+
+impl<P: Copy> EdgeSlot<P> for P {
+    #[inline(always)]
+    fn write_sample(&mut self, value: P) {
+        *self = value;
+    }
+}
+
+impl<P: Copy> EdgeSlot<P> for MaybeUninit<P> {
+    #[inline(always)]
+    fn write_sample(&mut self, value: P) {
+        self.write(value);
+    }
+}
+
 /// Position and size of a transform block in units of four samples, and the
 /// availability of its neighbors.
 #[derive(Clone, Copy)]
@@ -142,43 +164,48 @@ pub struct Block {
     pub edge_flags: EdgeFlags,
 }
 
-/// The picture plane that the neighbors come from.
-#[derive(Clone, Copy)]
-pub struct Plane<P> {
-    /// First sample of the block.
-    pub dst: *const P,
-    /// Distance between two rows in samples.
-    pub stride: isize,
-    /// If not null, the row above the superblock row before the loop filters,
-    /// starting at the left picture edge. It replaces the row above the block.
-    pub prefilter_top: *const P,
-    /// Half the sample range, `1 << (bit depth - 1)`.
-    pub mid_gray: c_int,
+/// Safe read-only view of the reconstructed neighbors of a transform block.
+pub trait NeighborSource<P: Pixel> {
+    /// Returns a contiguous slice of `len` samples on the row above the block
+    /// (from the prefilter top edge when on a superblock boundary, otherwise
+    /// row `-1` of the plane), starting `col_offset` samples to the right of
+    /// the block's left edge.
+    ///
+    /// Only called when [`Block::have_top`] is `true`.
+    fn top_row(&self, col_offset: usize, len: usize) -> &[P];
+
+    /// Returns the sample immediately above and to the left of the block
+    /// (`top_row[-1]`).
+    ///
+    /// Only called when both [`Block::have_top`] and [`Block::have_left`] are `true`.
+    fn top_left_sample(&self) -> P;
+
+    /// Returns the sample immediately to the left of `row` of the block
+    /// (`row >= 0`, advancing downwards in picture coordinates).
+    ///
+    /// Only called when [`Block::have_left`] is `true`.
+    fn left_sample(&self, row: usize) -> P;
 }
 
-/// Returns the row above the superblock row of `by` as it was before the loop
-/// filters, or null if `by` is not at the top of a superblock or has no
+/// Returns the sample offset of the prefilter row above the superblock row of
+/// `by`, or `None` if `by` is not at the top of a superblock or has no
 /// superblock above it.
 ///
-/// `rows` holds one such row of `128 * sb128w` samples for each superblock row.
-/// `subsampling` is 1 for a plane with half the rows, else 0.
-///
-/// # Safety
-/// `rows` must point to the rows of all superblock rows above that of `by`.
-pub unsafe fn prefilter_row<P>(
-    rows: *const P,
+/// The prefilter buffer holds one row of `128 * sb128w` samples per superblock
+/// row. `subsampling` is `1` for a plane with half the rows, else `0`.
+#[inline(always)]
+pub fn prefilter_row_offset(
     by: c_int,
     subsampling: c_int,
     sb_step: c_int,
     sb_shift: c_int,
     sb128w: c_int,
-) -> *const P {
+) -> Option<usize> {
     let superblock_row = by >> sb_shift;
     if by & !subsampling & (sb_step - 1) != 0 || superblock_row == 0 {
-        return core::ptr::null();
+        return None;
     }
-    // SAFETY: the row of the superblock row above is inside `rows`.
-    unsafe { rows.offset(sb128w as isize * 128 * (superblock_row as isize - 1)) }
+    Some(sb128w as usize * 128 * (superblock_row as usize - 1))
 }
 
 /// Selects the predictor that implements the coded `mode` with the available
@@ -227,71 +254,73 @@ fn available(size: usize, remaining: c_int) -> usize {
     size.min(remaining as usize * 4)
 }
 
-/// Copies a row of `available` samples, repeats the last one to the end of
-/// `out`, and returns it.
-///
-/// # Safety
-/// `row` must be readable for `available` samples, `1 <= available <= out.len()`,
-/// and `out` must not overlap the row.
 #[inline(always)]
-unsafe fn copy_row<P: Pixel>(out: &mut [MaybeUninit<P>], row: *const P, available: usize) -> P {
+fn fill_slots<P: Copy, Slot: EdgeSlot<P>>(slots: &mut [Slot], value: P) {
+    for slot in slots {
+        slot.write_sample(value);
+    }
+}
+
+/// Copies `row` into the start of `out`, repeats the last sample to the end of
+/// `out`, and returns `(first, last)`.
+#[inline(always)]
+fn copy_row<P: Pixel, Slot: EdgeSlot<P>>(out: &mut [Slot], row: &[P]) -> (P, P) {
+    let available = row.len();
+    debug_assert!(available >= 1 && available <= out.len());
     let (inside, outside) = out.split_at_mut(available);
-    // SAFETY: the caller guarantees the readable and separate row, and
-    // `MaybeUninit<P>` has the layout of `P`.
-    let last = unsafe {
-        core::ptr::copy_nonoverlapping(row, inside.as_mut_ptr().cast::<P>(), available);
-        *row.add(available - 1)
-    };
-    outside.fill(MaybeUninit::new(last));
-    last
+    for (dst, &src) in inside.iter_mut().zip(row) {
+        dst.write_sample(src);
+    }
+    let first = row[0];
+    let last = row[available - 1];
+    fill_slots(outside, last);
+    (first, last)
 }
 
 /// Copies a column of `available` samples from the end of `out` to its start,
-/// repeats the last one to the start, and returns it.
-///
-/// # Safety
-/// `column` must be readable at `available` steps of `stride` samples,
-/// `1 <= available <= out.len()`, and `out` must not overlap the column.
+/// repeats the last sample to the start, and returns `(first, last)`.
 #[inline(always)]
-unsafe fn copy_column_reversed<P: Pixel>(
-    out: &mut [MaybeUninit<P>],
-    column: *const P,
-    stride: isize,
+fn copy_column_reversed<P: Pixel, Slot: EdgeSlot<P>>(
+    out: &mut [Slot],
     available: usize,
-) -> P {
+    read_row: impl Fn(usize) -> P,
+) -> (P, P) {
+    debug_assert!(available >= 1 && available <= out.len());
     let (outside, inside) = out.split_at_mut(out.len() - available);
+    let mut first = P::from_int(0);
+    let mut last = P::from_int(0);
     for (row, sample) in inside.iter_mut().rev().enumerate() {
-        // SAFETY: `row < available`, which the caller guarantees to be readable.
-        *sample = MaybeUninit::new(unsafe { *column.offset(row as isize * stride) });
+        let px = read_row(row);
+        if row == 0 {
+            first = px;
+        }
+        last = px;
+        sample.write_sample(px);
     }
-    // SAFETY: as above, for the last of the `available` rows.
-    let last = unsafe { *column.offset((available as isize - 1) * stride) };
-    outside.fill(MaybeUninit::new(last));
-    last
+    fill_slots(outside, last);
+    (first, last)
 }
 
 /// Writes the neighbors that the predictor of `mode` reads around
-/// `top_left_out` and returns this predictor.
+/// `edge_buf[top_left_idx]` and returns this predictor.
 ///
-/// The left column runs upwards in memory: `top_left_out[-1]` is the sample
-/// next to the first row. The row above starts at `top_left_out[1]`.
+/// The left column runs upwards in memory: `edge_buf[top_left_idx - 1]` is the
+/// sample next to the first row. The row above starts at
+/// `edge_buf[top_left_idx + 1]`.
 ///
-/// # Safety
-/// - `block.width` and `block.height` must be positive.
-/// - The neighbors that `block` describes as available must be readable in
-///   `plane`, and those above the block also in a non-null `prefilter_top`.
-/// - The output must not overlap `plane` and must be writable for the edges
-///   that the returned predictor reads: `4 * block.height` samples before
-///   `top_left_out` and `4 * block.width` after it, and twice as many on the
-///   side that `Z3_PRED` or `Z1_PRED` extends. It may be uninitialized.
+/// `edge_buf` may be uninitialized on entry (via [`MaybeUninit<P>`]); only the
+/// edges read by the returned predictor are written.
 #[inline(always)]
-pub unsafe fn prepare<P: Pixel>(
+#[allow(clippy::too_many_arguments)]
+pub fn prepare<P: Pixel, S: NeighborSource<P>, Slot: EdgeSlot<P>>(
     block: Block,
-    plane: Plane<P>,
+    source: &S,
+    mid_gray: c_int,
     mode: IntraPredMode,
     angle: &mut c_int,
     filter_edge: bool,
-    top_left_out: *mut P,
+    edge_buf: &mut [Slot],
+    top_left_idx: usize,
 ) -> IntraPredMode {
     let Block {
         x,
@@ -304,54 +333,40 @@ pub unsafe fn prepare<P: Pixel>(
         have_top,
         edge_flags,
     } = block;
-    let Plane {
-        dst,
-        stride,
-        prefilter_top,
-        mid_gray,
-    } = plane;
     assert!(y < tile_height && x < tile_width);
+    assert!(width > 0 && height > 0);
 
     let mode = select_predictor(mode, angle, have_left, have_top);
     let needs = Neighbors::read_by(mode);
 
-    // SAFETY, for every access below: the caller guarantees that the picture is
-    // readable at the neighbors that `block` declares as available, and that
-    // the output is writable for every edge in `needs`.
-    let top_row = have_top.then(|| {
-        if prefilter_top.is_null() {
-            unsafe { dst.offset(-stride) }
-        } else {
-            unsafe { prefilter_top.offset(x as isize * 4) }
-        }
-    });
+    let mut first_left: Option<P> = None;
+    let mut first_top: Option<P> = None;
 
     if needs.left {
         let size = height as usize * 4;
         let len = if needs.bottom_left { 2 * size } else { size };
-        let edge = unsafe {
-            core::slice::from_raw_parts_mut(top_left_out.sub(len).cast::<MaybeUninit<P>>(), len)
-        };
+        let edge = &mut edge_buf[top_left_idx - len..top_left_idx];
         let (below, left) = edge.split_at_mut(len - size);
-        let last = if have_left {
+        let (first, last) = if have_left {
             let inside = available(size, tile_height - y);
-            unsafe { copy_column_reversed(left, dst.offset(-1), stride, inside) }
+            copy_column_reversed(left, inside, |row| source.left_sample(row))
         } else {
-            let sample = match top_row {
-                Some(row) => unsafe { *row },
-                None => P::from_int(mid_gray + 1),
+            let sample = if have_top {
+                source.top_row(0, 1)[0]
+            } else {
+                P::from_int(mid_gray + 1)
             };
-            left.fill(MaybeUninit::new(sample));
-            sample
+            fill_slots(left, sample);
+            (sample, sample)
         };
+        first_left = Some(first);
         if needs.bottom_left {
             let remaining = tile_height - y - height;
             if have_left && remaining > 0 && edge_flags & EDGE_I444_LEFT_HAS_BOTTOM != 0 {
-                let column = unsafe { dst.offset(size as isize * stride - 1) };
                 let inside = available(size, remaining);
-                unsafe { copy_column_reversed(below, column, stride, inside) };
+                copy_column_reversed(below, inside, |row| source.left_sample(size + row));
             } else {
-                below.fill(MaybeUninit::new(last));
+                fill_slots(below, last);
             }
         }
     }
@@ -359,46 +374,46 @@ pub unsafe fn prepare<P: Pixel>(
     if needs.top {
         let size = width as usize * 4;
         let len = if needs.top_right { 2 * size } else { size };
-        let edge = unsafe {
-            core::slice::from_raw_parts_mut(top_left_out.add(1).cast::<MaybeUninit<P>>(), len)
-        };
+        let edge = &mut edge_buf[top_left_idx + 1..top_left_idx + 1 + len];
         let (top, right) = edge.split_at_mut(size);
-        let last = if let Some(row) = top_row {
-            unsafe { copy_row(top, row, available(size, tile_width - x)) }
+        let (first, last) = if have_top {
+            let inside = available(size, tile_width - x);
+            copy_row(top, source.top_row(0, inside))
         } else {
             let sample = if have_left {
-                unsafe { *dst.offset(-1) }
+                source.left_sample(0)
             } else {
                 P::from_int(mid_gray - 1)
             };
-            top.fill(MaybeUninit::new(sample));
-            sample
+            fill_slots(top, sample);
+            (sample, sample)
         };
+        first_top = Some(first);
         if needs.top_right {
             let remaining = tile_width - x - width;
-            match top_row {
-                Some(row) if remaining > 0 && edge_flags & EDGE_I444_TOP_HAS_RIGHT != 0 => unsafe {
-                    copy_row(right, row.add(size), available(size, remaining));
-                },
-                _ => right.fill(MaybeUninit::new(last)),
+            if have_top && remaining > 0 && edge_flags & EDGE_I444_TOP_HAS_RIGHT != 0 {
+                let inside = available(size, remaining);
+                copy_row(right, source.top_row(size, inside));
+            } else {
+                fill_slots(right, last);
             }
         }
     }
 
     if needs.top_left {
-        let mut corner = match top_row {
-            Some(row) if have_left => unsafe { *row.offset(-1) },
-            Some(row) => unsafe { *row },
-            None if have_left => unsafe { *dst.offset(-1) },
-            None => P::from_int(mid_gray),
+        let mut corner = match (have_top, have_left) {
+            (true, true) => source.top_left_sample(),
+            (true, false) => source.top_row(0, 1)[0],
+            (false, true) => source.left_sample(0),
+            (false, false) => P::from_int(mid_gray),
         };
         if mode == Z2_PRED && width + height >= 6 && filter_edge {
-            // `Z2_PRED` reads both edges, so their first samples are written.
-            let (left, top): (c_int, c_int) =
-                unsafe { ((*top_left_out.sub(1)).into(), (*top_left_out.add(1)).into()) };
+            // `Z2_PRED` reads both edges, so their first samples were written above.
+            let left: c_int = first_left.expect("Z2_PRED populates left edge").into();
+            let top: c_int = first_top.expect("Z2_PRED populates top edge").into();
             corner = P::from_int(((left + top) * 5 + corner.into() * 6 + 8) >> 4);
         }
-        unsafe { *top_left_out = corner };
+        edge_buf[top_left_idx].write_sample(corner);
     }
 
     mode
@@ -411,6 +426,41 @@ mod tests {
     const STRIDE: usize = 32;
     /// Marks edge samples that `prepare` must not write.
     const UNTOUCHED: u16 = 0xffff;
+
+    struct SlicePlane<'a, P> {
+        data: &'a [P],
+        dst_off: usize,
+        stride: isize,
+        prefilter_top: Option<(&'a [P], usize)>,
+    }
+
+    impl<P: Pixel> NeighborSource<P> for SlicePlane<'_, P> {
+        fn top_row(&self, col_offset: usize, len: usize) -> &[P] {
+            if let Some((buf, base)) = self.prefilter_top {
+                &buf[base + col_offset..base + col_offset + len]
+            } else {
+                let base = self.dst_off.checked_add_signed(-self.stride).unwrap() + col_offset;
+                &self.data[base..base + len]
+            }
+        }
+
+        fn top_left_sample(&self) -> P {
+            if let Some((buf, base)) = self.prefilter_top {
+                buf[base - 1]
+            } else {
+                let idx = self.dst_off.checked_add_signed(-self.stride - 1).unwrap();
+                self.data[idx]
+            }
+        }
+
+        fn left_sample(&self, row: usize) -> P {
+            let idx = self
+                .dst_off
+                .checked_add_signed(row as isize * self.stride - 1)
+                .unwrap();
+            self.data[idx]
+        }
+    }
 
     /// Runs `prepare` for a 4×4 block at (1, 1) of a 3×3-unit tile whose sample
     /// at (column, row) is `100 * row + column`, and returns the predictor and
@@ -437,34 +487,19 @@ mod tests {
         change(&mut block);
         let mut edge = [UNTOUCHED; 17];
         let mut angle = delta;
-        // SAFETY: the block and its neighbors lie inside `picture`, and `edge`
-        // holds eight samples on either side of index 8.
-        let predictor = unsafe {
-            prepare(
-                block,
-                Plane {
-                    dst: picture.as_ptr().add(4 * STRIDE + 4),
-                    stride: STRIDE as isize,
-                    prefilter_top: core::ptr::null(),
-                    mid_gray: 512,
-                },
-                mode,
-                &mut angle,
-                false,
-                edge.as_mut_ptr().add(8),
-            )
+        let plane = SlicePlane {
+            data: &picture,
+            dst_off: 4 * STRIDE + 4,
+            stride: STRIDE as isize,
+            prefilter_top: None,
         };
+        let predictor = prepare(block, &plane, 512, mode, &mut angle, false, &mut edge, 8);
         (predictor, edge)
     }
 
     #[test]
     fn prefilter_rows_exist_below_the_first_superblock_row() {
-        let rows = [0u8; 3 * 128];
-        let offset = |by, subsampling| {
-            // SAFETY: `rows` holds the rows of three superblock rows of 64 samples.
-            let row = unsafe { prefilter_row(rows.as_ptr(), by, subsampling, 16, 4, 1) };
-            (!row.is_null()).then(|| row as usize - rows.as_ptr() as usize)
-        };
+        let offset = |by, subsampling| prefilter_row_offset(by, subsampling, 16, 4, 1);
         assert_eq!(offset(0, 0), None);
         assert_eq!(offset(1, 1), None);
         assert_eq!(offset(16, 0), Some(0));
@@ -555,5 +590,107 @@ mod tests {
             (vec![703, 603, 503, 403], vec![403; 4])
         );
         assert_eq!(smooth(false, false), (vec![513; 4], vec![511; 4]));
+    }
+
+    #[test]
+    fn z2_corner_filter_and_negative_stride_match() {
+        let rows = 32usize;
+        let mut pos = vec![0u16; rows * STRIDE];
+        let mut neg = vec![0u16; rows * STRIDE];
+        for r in 0..rows {
+            for c in 0..STRIDE {
+                let val = (10 * r + c) as u16;
+                pos[r * STRIDE + c] = val;
+                neg[(rows - 1 - r) * STRIDE + c] = val;
+            }
+        }
+        let block = Block {
+            x: 1,
+            y: 1,
+            tile_width: 8,
+            tile_height: 8,
+            width: 4,
+            height: 2,
+            have_left: true,
+            have_top: true,
+            edge_flags: 0,
+        };
+        let pos_plane = SlicePlane {
+            data: &pos,
+            dst_off: 4 * STRIDE + 4,
+            stride: STRIDE as isize,
+            prefilter_top: None,
+        };
+        let neg_plane = SlicePlane {
+            data: &neg,
+            dst_off: (rows - 1 - 4) * STRIDE + 4,
+            stride: -(STRIDE as isize),
+            prefilter_top: None,
+        };
+        let mut edge_pos = [UNTOUCHED; 64];
+        let mut edge_neg = [UNTOUCHED; 64];
+        let mut angle_pos = 1;
+        let mut angle_neg = 1;
+        let m_pos = prepare(
+            block,
+            &pos_plane,
+            512,
+            VERT_PRED,
+            &mut angle_pos,
+            true,
+            &mut edge_pos,
+            32,
+        );
+        let m_neg = prepare(
+            block,
+            &neg_plane,
+            512,
+            VERT_PRED,
+            &mut angle_neg,
+            true,
+            &mut edge_neg,
+            32,
+        );
+        assert_eq!(m_pos, Z2_PRED);
+        assert_eq!(m_pos, m_neg);
+        assert_eq!(angle_pos, angle_neg);
+        assert_eq!(edge_pos, edge_neg);
+        // Expected filtered corner: ((left=43 + top=34) * 5 + corner=33 * 6 + 8) >> 4
+        let expected_corner = (((43 + 34) * 5 + 33 * 6 + 8) >> 4) as u16;
+        assert_eq!(edge_pos[32], expected_corner);
+    }
+
+    #[test]
+    fn prefilter_top_replaces_plane_row_above() {
+        let picture = vec![0u16; STRIDE * STRIDE];
+        let mut prefilter = vec![0u16; STRIDE];
+        for (i, slot) in prefilter.iter_mut().enumerate() {
+            *slot = (700 + i) as u16;
+        }
+        let block = Block {
+            x: 1,
+            y: 1,
+            tile_width: 3,
+            tile_height: 3,
+            width: 1,
+            height: 1,
+            have_left: true,
+            have_top: true,
+            edge_flags: 0,
+        };
+        let plane = SlicePlane {
+            data: &picture,
+            dst_off: 4 * STRIDE + 4,
+            stride: STRIDE as isize,
+            prefilter_top: Some((&prefilter, 4)),
+        };
+        let mut edge = [UNTOUCHED; 17];
+        let mut angle = 0;
+        let mode = prepare(
+            block, &plane, 512, PAETH_PRED, &mut angle, false, &mut edge, 8,
+        );
+        assert_eq!(mode, PAETH_PRED);
+        assert_eq!(edge[8], 703);
+        assert_eq!(&edge[9..13], &[704, 705, 706, 707]);
     }
 }

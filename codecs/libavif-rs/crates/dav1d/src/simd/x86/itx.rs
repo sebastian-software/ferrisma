@@ -26,6 +26,10 @@
 //! AVX2 assignments, which cover every slot, and stays 0 at 12 bits, where
 //! the eight DCT_DCT slots of 16x32 and larger keep the C kernels (as in
 //! the original).
+
+#![warn(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
+
 use core::ffi::c_int;
 
 use super::super::cpu::{
@@ -36,15 +40,15 @@ use super::super::itx::*;
 pub use crate::b16::types::Dav1dInvTxfmDSPContext as Dav1dInvTxfmDSPContext16;
 pub use crate::b8::types::Dav1dInvTxfmDSPContext;
 
-/// Called by the translated `dav1d_itx_dsp_init_8bpc` where the original
-/// calls `itx_dsp_init_x86(c, bpc, &all_simd)`.
+/// Called by `dav1d_itx_dsp_init_8bpc` where the original calls
+/// `itx_dsp_init_x86(c, bpc, &all_simd)`.
 ///
 /// # Safety
-/// `c` points to the `Dav1dInvTxfmDSPContext` being initialized
-/// and `all_simd` to the init's local flag;
-/// neither is otherwise accessed during the call.
+/// `c` must point to a valid, exclusively accessible `Dav1dInvTxfmDSPContext`
+/// and `all_simd` must point to a valid, exclusively accessible `c_int`.
 pub unsafe fn itx_dsp_init_x86_8bpc(c: *mut Dav1dInvTxfmDSPContext, _bpc: c_int, all_simd: *mut c_int) {
-    let c = &mut *c;
+    // SAFETY: caller guarantees `c` and `all_simd` are valid and exclusively accessible.
+    let (c, all_simd) = unsafe { (&mut *c, &mut *all_simd) };
     let flags = dav1d_get_cpu_flags();
 
     if flags & DAV1D_X86_CPU_FLAG_SSE2 == 0 {
@@ -125,15 +129,15 @@ pub unsafe fn itx_dsp_init_x86_8bpc(c: *mut Dav1dInvTxfmDSPContext, _bpc: c_int,
     // avx512icl assignments: above the scope (module documentation).
 }
 
-/// Called by the translated `dav1d_itx_dsp_init_16bpc` where the original
-/// calls `itx_dsp_init_x86(c, bpc, &all_simd)`.
+/// Called by `dav1d_itx_dsp_init_16bpc` where the original calls
+/// `itx_dsp_init_x86(c, bpc, &all_simd)`.
 ///
 /// # Safety
-/// `c` points to the translated 16 bpc `Dav1dInvTxfmDSPContext` being
-/// initialized (same layout, checked by a test) and `all_simd` to the
-/// init's local flag; neither is otherwise accessed during the call.
+/// `c` must point to a valid, exclusively accessible `Dav1dInvTxfmDSPContext16`
+/// and `all_simd` must point to a valid, exclusively accessible `c_int`.
 pub unsafe fn itx_dsp_init_x86_16bpc(c: *mut Dav1dInvTxfmDSPContext16, bpc: c_int, all_simd: *mut c_int) {
-    let c = &mut *c;
+    // SAFETY: caller guarantees `c` and `all_simd` are valid and exclusively accessible.
+    let (c, all_simd) = unsafe { (&mut *c, &mut *all_simd) };
     let flags = dav1d_get_cpu_flags();
 
     if flags & DAV1D_X86_CPU_FLAG_SSE2 == 0 {
@@ -255,6 +259,7 @@ mod tests {
         use crate::itx_dsp::dav1d_itx_dsp_init_8bpc;
         use crate::b8::types::Dav1dInvTxfmDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
+        // SAFETY: `Dav1dInvTxfmDSPContext` is POD and exclusively owned during init.
         unsafe {
             dav1d_init_cpu();
             dav1d_set_cpu_flags_mask(mask);
@@ -333,6 +338,7 @@ mod tests {
         use crate::itx_dsp::dav1d_itx_dsp_init_16bpc;
         use crate::b16::types::Dav1dInvTxfmDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
+        // SAFETY: `Dav1dInvTxfmDSPContext16` is POD and exclusively owned during init.
         unsafe {
             dav1d_init_cpu();
             dav1d_set_cpu_flags_mask(mask);

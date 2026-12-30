@@ -12,6 +12,8 @@
 //! rewrite's slots do the same in one function (`simd/cdef/mod.rs`: the C
 //! `padding`, then the filter), so no wrapper is left here.
 
+#![warn(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 use super::super::cpu::{dav1d_get_cpu_flags, DAV1D_ARM_CPU_FLAG_NEON};
 pub use crate::b16::types::Dav1dCdefDSPContext as Dav1dCdefDSPContext16;
@@ -42,23 +44,23 @@ fn cdef_dsp_init_arm16(c: &mut Dav1dCdefDSPContext16) {
     crate::simd::cdef::install_16bpc(c);
 }
 
-/// Called at the end of the translated `dav1d_cdef_dsp_init_8bpc`, where
-/// the original calls `cdef_dsp_init_arm(c)`.
+/// Called at the end of `dav1d_cdef_dsp_init_8bpc`, where the original calls
+/// `cdef_dsp_init_arm(c)`.
 ///
 /// # Safety
-/// `c` points to the `Dav1dCdefDSPContext` being initialized
-///, not otherwise accessed during the
-/// call.
+/// `c` must point to a valid, exclusively accessible `Dav1dCdefDSPContext`.
 pub unsafe fn cdef_dsp_init_arm_8bpc(c: *mut Dav1dCdefDSPContext) {
-    cdef_dsp_init_arm(&mut *c)
+    // SAFETY: caller guarantees `c` is valid and exclusively accessible.
+    cdef_dsp_init_arm(unsafe { &mut *c })
 }
 
-/// Called at the end of the translated `dav1d_cdef_dsp_init_16bpc`.
+/// Called at the end of `dav1d_cdef_dsp_init_16bpc`.
 ///
 /// # Safety
-/// As for `cdef_dsp_init_arm_8bpc`.
+/// `c` must point to a valid, exclusively accessible `Dav1dCdefDSPContext16`.
 pub unsafe fn cdef_dsp_init_arm_16bpc(c: *mut Dav1dCdefDSPContext16) {
-    cdef_dsp_init_arm16(&mut *c)
+    // SAFETY: caller guarantees `c` is valid and exclusively accessible.
+    cdef_dsp_init_arm16(unsafe { &mut *c })
 }
 
 #[cfg(test)]
@@ -75,6 +77,7 @@ mod tests {
             let fb = c.fb.map(|f| f.map(|f| f as usize));
             [c.dir.map(|f| f as usize), fb[0], fb[1], fb[2]]
         };
+        // SAFETY: `Dav1dCdefDSPContext` is POD and exclusively owned during init.
         unsafe {
             dav1d_init_cpu();
             let mut c: Translated = core::mem::zeroed();
@@ -96,6 +99,7 @@ mod tests {
             let fb = c.fb.map(|f| f.map(|f| f as usize));
             [c.dir.map(|f| f as usize), fb[0], fb[1], fb[2]]
         };
+        // SAFETY: `Dav1dCdefDSPContext16` is POD and exclusively owned during init.
         unsafe {
             dav1d_init_cpu();
             let mut c: Translated = core::mem::zeroed();

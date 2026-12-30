@@ -35,6 +35,7 @@
 //! `f.task_thread.*`) are never borrowed.
 
 #![warn(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 use crate::b16::cdef_apply_tmpl::dav1d_cdef_brow_16bpc;
 use crate::b16::lf_apply_tmpl::{
@@ -52,8 +53,8 @@ use crate::common::coefs::{decode_coefs, CoefBlockCtx, CoefBlockPred};
 use crate::common::ctx::{memset_likely_pow2, memset_pow2};
 use crate::common::tables::dav1d_txfm_dimensions;
 use crate::intra_neighbors::{
-    prefilter_row, prepare as prepare_intra_edges, Block as NeighborBlock, Pixel as NeighborPixel,
-    Plane as NeighborPlane,
+    prefilter_row_offset, prepare as prepare_intra_edges, Block as NeighborBlock, NeighborSource,
+    Pixel as NeighborPixel,
 };
 use crate::recon::{
     self, BackupIpredEdgeConfig, BackupIpredEdgeTarget, CompoundKind, FilterSbrowBackend,
@@ -71,6 +72,15 @@ use crate::types::{
 
 /// Bit-depth specialization of the raw DSP tables and `Dav1dTaskContext` union
 /// projections for 8-bit (`u8`) and 10/12-bit (`u16`).
+///
+/// # Safety (shared contract for all `unsafe fn` trait methods below)
+/// - `tables` must point to an initialized `Dav1dDSPTables` matching `Self`'s bit depth.
+/// - `t` must point to the calling worker's exclusively owned `Dav1dTaskContext` for a
+///   frame of `Self`'s bit depth; returned scratch pointers must not be aliased across
+///   disjoint union arms simultaneously.
+/// - `call_*` DSP wrappers forward raw picture/scratch/mask pointers to the active DSP
+///   table slots; callers must uphold the corresponding `Dav1d*DSPContext` bounds,
+///   stride, alignment, and non-aliasing preconditions.
 #[allow(clippy::too_many_arguments)]
 trait DspReconPixel: ReconPixel + NeighborPixel {
     type Dsp: Copy;
@@ -374,6 +384,8 @@ trait DspReconPixel: ReconPixel + NeighborPixel {
 impl DspReconPixel for u8 {
     type Dsp = Dav1dDSPContext8;
 
+    /// # Safety
+    /// Upheld by [`DspReconPixel`] trait safety contract.
     #[inline(always)]
     unsafe fn dsp(tables: *const Dav1dDSPTables) -> *const Self::Dsp {
         // SAFETY: caller provides a valid `f.dsp` table pointer.
@@ -1546,6 +1558,12 @@ struct RawReconBackend<P: DspReconPixel> {
 }
 
 impl<P: DspReconPixel> RawReconBackend<P> {
+    /// Projects tile-local and frame-immutable fields out of `t` without forming
+    /// whole-struct borrows of `Dav1dFrameContext` or `Dav1dTileState`.
+    ///
+    /// # Safety
+    /// `t` must point to the calling worker's active `Dav1dTaskContext` with valid
+    /// `t.f`, `t.ts`, `f.frame_hdr`, `f.seq_hdr`, `f.dsp`, and `f.c` pointers.
     #[inline]
     unsafe fn new(t: *mut Dav1dTaskContext) -> Self {
         // SAFETY: projects only tile-local and frame-immutable scalar/pointer
@@ -1597,6 +1615,11 @@ impl<P: DspReconPixel> RawReconBackend<P> {
         }
     }
 
+    /// Computes the pixel pointer at `(row_px, col_px)` in `f.cur.data[plane]`.
+    ///
+    /// # Safety
+    /// `plane < 3` must be active for this frame and `(row_px, col_px)` must lie
+    /// inside this tile's slice of `self.cur_data[plane]`.
     #[inline(always)]
     unsafe fn cur_ptr(&self, plane: usize, row_px: isize, col_px: isize) -> *mut P {
         let stride = self.px_stride[usize::from(plane != 0)];
@@ -1643,6 +1666,71 @@ impl<P: DspReconPixel> RawReconBackend<P> {
                 }
             }
         }
+    }
+}
+
+/// Raw-pointer picture plane adapter implementing safe [`NeighborSource`]
+/// for [`crate::intra_neighbors::prepare`].
+struct RawNeighborPlane<P> {
+    dst: *const P,
+    stride: isize,
+    top_row: *const P,
+}
+
+impl<P: NeighborPixel> NeighborSource<P> for RawNeighborPlane<P> {
+    #[inline(always)]
+    fn top_row(&self, col_offset: usize, len: usize) -> &[P] {
+        // SAFETY: `prepare` only calls `top_row` when `block.have_top` is true, and the
+        // caller guarantees `top_row[col_offset..col_offset + len]` lies inside the live
+        // picture plane or prefilter top-edge row.
+        unsafe { core::slice::from_raw_parts(self.top_row.add(col_offset), len) }
+    }
+
+    #[inline(always)]
+    fn top_left_sample(&self) -> P {
+        // SAFETY: `prepare` only calls `top_left_sample` when both `have_top` and `have_left`
+        // are true, so `top_row[-1]` lies inside the live picture plane or prefilter row.
+        unsafe { *self.top_row.offset(-1) }
+    }
+
+    #[inline(always)]
+    fn left_sample(&self, row: usize) -> P {
+        // SAFETY: `prepare` only calls `left_sample` when `block.have_left` is true, and `row`
+        // stays within the available tile rows, so `dst[row * stride - 1]` is readable.
+        unsafe { *self.dst.offset(row as isize * self.stride - 1) }
+    }
+}
+
+/// Computes the pointer to the row immediately above a block when `have_top` is true
+/// (either the superblock prefilter top-edge buffer or `dst.offset(-px_stride)`), or null.
+///
+/// # Safety
+/// When `have_top` is true, either `prefilter_row_offset` returns `Some(off)` and
+/// `ipred_edge` holds at least `off + (xpos * 4)` readable samples, or `dst.offset(-px_stride)`
+/// lies inside the plane.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+unsafe fn neighbor_top_row<P>(
+    dst: *const P,
+    px_stride: isize,
+    ipred_edge: *const P,
+    xpos: i32,
+    by: i32,
+    subsampling: i32,
+    sb_step: i32,
+    sb_shift: i32,
+    sb128w: i32,
+    have_top: bool,
+) -> *const P {
+    if !have_top {
+        return core::ptr::null();
+    }
+    if let Some(off) = prefilter_row_offset(by, subsampling, sb_step, sb_shift, sb128w) {
+        // SAFETY: `off` indexes the prefilter row above `by`, and `xpos * 4` is the block's column.
+        unsafe { ipred_edge.add(off).offset(xpos as isize * 4) }
+    } else {
+        // SAFETY: `have_top` is true, so the row above `dst` lies inside the tile.
+        unsafe { dst.offset(-px_stride) }
     }
 }
 
@@ -2282,20 +2370,32 @@ impl<P: DspReconPixel> ReconBackend<P> for RawReconBackend<P> {
         let px_stride = self.px_stride[usize::from(is_chroma)];
         let byte_stride = self.byte_stride[usize::from(is_chroma)];
 
-        // SAFETY: `edge + 128` has 128 samples on each side inside `edge[257]`,
-        // `dst` lies inside the tile, and `prefilter_row` indexes the superblock
-        // row above when `by` is on a superblock boundary.
+        let have_left = xpos > xstart;
+        let have_top = ypos > ystart;
+
+        // SAFETY: `edge_buf` aliases `(*self.t).scratch.edge_{8,16}bpc` exclusively as
+        // `MaybeUninit<P>`, `dst` and `top_row` lie inside the live plane / prefilter row,
+        // and `edge = edge_buf[128..]` has 128 samples on each side inside `edge[257]`.
         unsafe {
             let dst = self.cur_ptr(plane, row_px, col_px);
-            let edge = P::edge_mut(self.t).cast::<P>().add(128);
-            let top_sb_edge = prefilter_row(
+            let edge_buf = &mut *P::edge_mut(self.t).cast::<[core::mem::MaybeUninit<P>; 257]>();
+            let top_row = neighbor_top_row(
+                dst,
+                px_stride,
                 self.ipred_edge[plane],
+                xpos,
                 by,
                 ss_ver,
                 self.sb_step,
                 self.sb_shift,
                 self.sb128w,
+                have_top,
             );
+            let source = RawNeighborPlane {
+                dst,
+                stride: px_stride,
+                top_row,
+            };
             let m = prepare_intra_edges(
                 NeighborBlock {
                     x: xpos,
@@ -2304,21 +2404,19 @@ impl<P: DspReconPixel> ReconBackend<P> for RawReconBackend<P> {
                     tile_height: tile_h,
                     width: tx_w4,
                     height: tx_h4,
-                    have_left: xpos > xstart,
-                    have_top: ypos > ystart,
+                    have_left,
+                    have_top,
                     edge_flags,
                 },
-                NeighborPlane {
-                    dst,
-                    stride: px_stride,
-                    prefilter_top: top_sb_edge,
-                    mid_gray: P::mid_gray(self.bitdepth_max),
-                },
+                &source,
+                P::mid_gray(self.bitdepth_max),
                 mode,
                 &mut angle,
                 have_edge_filter,
-                edge,
+                edge_buf,
+                128,
             );
+            let edge = edge_buf.as_ptr().add(128).cast::<P>();
             P::call_intra_pred(
                 self.dsp,
                 m,
@@ -2358,20 +2456,32 @@ impl<P: DspReconPixel> ReconBackend<P> for RawReconBackend<P> {
         let tile_h = self.row_end >> ss_ver;
         let px_stride = self.px_stride[usize::from(is_chroma)];
 
-        // SAFETY: interintra blocks are at most 32x32 so `edge + 32` provides
+        let have_left = xpos > xstart;
+        let have_top = ypos > ystart;
+
+        // SAFETY: interintra blocks are at most 32x32 so `edge_buf[32..]` provides
         // all needed left/top neighbors, and `interintra` holds up to 4096 samples.
         unsafe {
             let dst = self.cur_ptr(plane, row_px, col_px);
-            let tl_edge = P::edge_mut(self.t).cast::<P>().add(32);
+            let edge_buf = &mut *P::edge_mut(self.t).cast::<[core::mem::MaybeUninit<P>; 257]>();
             let tmp = P::interintra_mut(self.t).cast::<P>();
-            let top_sb_edge = prefilter_row(
+            let top_row = neighbor_top_row(
+                dst,
+                px_stride,
                 self.ipred_edge[plane],
+                xpos,
                 by,
                 0,
                 self.sb_step,
                 self.sb_shift,
                 self.sb128w,
+                have_top,
             );
+            let source = RawNeighborPlane {
+                dst,
+                stride: px_stride,
+                top_row,
+            };
             let mut angle = 0;
             let m = prepare_intra_edges(
                 NeighborBlock {
@@ -2381,21 +2491,19 @@ impl<P: DspReconPixel> ReconBackend<P> for RawReconBackend<P> {
                     tile_height: tile_h,
                     width: w4,
                     height: h4,
-                    have_left: xpos > xstart,
-                    have_top: ypos > ystart,
+                    have_left,
+                    have_top,
                     edge_flags: 0,
                 },
-                NeighborPlane {
-                    dst,
-                    stride: px_stride,
-                    prefilter_top: top_sb_edge,
-                    mid_gray: P::mid_gray(self.bitdepth_max),
-                },
+                &source,
+                P::mid_gray(self.bitdepth_max),
                 mode,
                 &mut angle,
                 false,
-                tl_edge,
+                edge_buf,
+                32,
             );
+            let tl_edge = edge_buf.as_ptr().add(32).cast::<P>();
             P::call_intra_pred(
                 self.dsp,
                 m,
@@ -2460,21 +2568,33 @@ impl<P: DspReconPixel> ReconBackend<P> for RawReconBackend<P> {
         let xstart = self.col_start >> self.ss_hor;
         let ystart = self.row_start >> self.ss_ver;
 
-        // SAFETY: `ac` was populated by `cfl_ac`, `edge + 128` is valid inside
+        let have_left = xpos > xstart;
+        let have_top = ypos > ystart;
+
+        // SAFETY: `ac` was populated by `cfl_ac`, `edge_buf[128..]` is valid inside
         // `edge[257]`, and `uv_dst` lies in the tile's chroma plane.
         unsafe {
             let uv_dst = self.cur_ptr(1 + uv_pl, uv_row_px, uv_col_px);
-            let edge = P::edge_mut(self.t).cast::<P>().add(128);
+            let edge_buf = &mut *P::edge_mut(self.t).cast::<[core::mem::MaybeUninit<P>; 257]>();
             let ac =
                 (&raw const (*self.t).scratch.c2rust_unnamed_0.c2rust_unnamed_0.ac).cast::<i16>();
-            let top_sb_edge = prefilter_row(
+            let top_row = neighbor_top_row(
+                uv_dst,
+                self.px_stride[1],
                 self.ipred_edge[1 + uv_pl],
+                xpos,
                 by,
                 self.ss_ver,
                 self.sb_step,
                 self.sb_shift,
                 self.sb128w,
+                have_top,
             );
+            let source = RawNeighborPlane {
+                dst: uv_dst,
+                stride: self.px_stride[1],
+                top_row,
+            };
             let mut angle = 0;
             let m = prepare_intra_edges(
                 NeighborBlock {
@@ -2484,21 +2604,19 @@ impl<P: DspReconPixel> ReconBackend<P> for RawReconBackend<P> {
                     tile_height: self.row_end >> self.ss_ver,
                     width: uv_tx_w4,
                     height: uv_tx_h4,
-                    have_left: xpos > xstart,
-                    have_top: ypos > ystart,
+                    have_left,
+                    have_top,
                     edge_flags: 0,
                 },
-                NeighborPlane {
-                    dst: uv_dst,
-                    stride: self.px_stride[1],
-                    prefilter_top: top_sb_edge,
-                    mid_gray: P::mid_gray(self.bitdepth_max),
-                },
+                &source,
+                P::mid_gray(self.bitdepth_max),
                 DC_PRED,
                 &mut angle,
                 false,
-                edge,
+                edge_buf,
+                128,
             );
+            let edge = edge_buf.as_ptr().add(128).cast::<P>();
             P::call_cfl_pred(
                 self.dsp,
                 m,
@@ -2754,6 +2872,10 @@ struct RawFilterSbrowBackend<P: DspReconPixel> {
 }
 
 impl<P: DspReconPixel> RawFilterSbrowBackend<P> {
+    /// Computes the 3 plane pointers for superblock row offsets `(y, y_uv)`.
+    ///
+    /// # Safety
+    /// `y` and `y_uv` must be valid superblock-row pixel offsets for `self.f.cur`.
     #[inline(always)]
     unsafe fn lf_planes(&self, y: isize, y_uv: isize) -> [*mut P; 3] {
         // SAFETY: `y` and `y_uv` are validated sbrow pixel row offsets.
@@ -2965,6 +3087,11 @@ unsafe fn recon_b_intra_generic<P: DspReconPixel>(
     }
 }
 
+/// Generic inter-block reconstruction entry point backing `dav1d_recon_b_inter_{8,16}bpc`.
+///
+/// # Safety
+/// `t` must point to the worker's active `Dav1dTaskContext` and `b` to a valid
+/// decoded inter `Av1Block` for block size `bs`.
 unsafe fn recon_b_inter_generic<P: DspReconPixel>(
     t: *mut Dav1dTaskContext,
     bs: BlockSize,
@@ -3073,6 +3200,11 @@ unsafe fn recon_b_inter_generic<P: DspReconPixel>(
     0
 }
 
+/// Generic superblock-row column deblocking entry point.
+///
+/// # Safety
+/// `f` must point to a valid active `Dav1dFrameContext` with exclusive access to
+/// superblock row `sby`'s deblocking column pass.
 unsafe fn filter_sbrow_deblock_cols_generic<P: DspReconPixel>(f: *mut Dav1dFrameContext, sby: i32) {
     // SAFETY: projects immutable frame fields and dispatches to `recon::filter_sbrow_deblock_cols`.
     unsafe {
@@ -3187,6 +3319,11 @@ unsafe fn backup_ipred_edge_generic<P: DspReconPixel>(t: *mut Dav1dTaskContext) 
     }
 }
 
+/// Generic luma palette-index copy entry point.
+///
+/// # Safety
+/// `t` must point to the worker's active `Dav1dTaskContext` with valid `a`/`l`
+/// palette context arrays for `(bx4, by4, bw4, bh4)`.
 unsafe fn copy_pal_block_y_generic<P: DspReconPixel>(
     t: *mut Dav1dTaskContext,
     bx4: i32,
@@ -3286,6 +3423,11 @@ unsafe fn read_pal_plane_generic<P: DspReconPixel>(
     }
 }
 
+/// Generic chroma palette decoder entry point.
+///
+/// # Safety
+/// `t` must point to the worker's active `Dav1dTaskContext` with a live MSAC
+/// stream, and `b` to the current block's `Av1Block`.
 unsafe fn read_pal_uv_generic<P: DspReconPixel>(
     t: *mut Dav1dTaskContext,
     b: *mut Av1Block,
@@ -3634,12 +3776,14 @@ mod tests {
         struct SendFramePtr(*const Dav1dFrameContext);
         // SAFETY: Only immutable `frame_hdr` and `qm` fields are read concurrently.
         unsafe impl Sync for SendFramePtr {}
+        // SAFETY: Only immutable `frame_hdr` and `qm` fields are read concurrently.
         unsafe impl Send for SendFramePtr {}
 
-        // SAFETY: `BlockContext` and `Dav1dFrameHeader` are plain-old-data C structs.
+        // SAFETY: `BlockContext` is a plain-old-data C struct.
         let shared_a = SharedBlockCtx(UnsafeCell::new(unsafe {
             MaybeUninit::<BlockContext>::zeroed().assume_init()
         }));
+        // SAFETY: `Dav1dFrameHeader` is a plain-old-data C struct.
         let mut frame_hdr =
             Box::new(unsafe { MaybeUninit::<Dav1dFrameHeader>::zeroed().assume_init() });
         frame_hdr.segmentation.qidx[0] = 128;
@@ -3678,9 +3822,11 @@ mod tests {
 
                     // SAFETY: `Dav1dTaskContext` and `Dav1dTileState` contain only
                     // POD integers, arrays, and raw pointers.
+                    // SAFETY: `Dav1dTaskContext` is a POD struct for thread-local scratch.
                     let mut task_ctx = Box::new(unsafe {
                         MaybeUninit::<Dav1dTaskContext>::zeroed().assume_init()
                     });
+                    // SAFETY: `Dav1dTileState` is a POD struct for thread-local tile state.
                     let mut tile_state =
                         Box::new(unsafe { MaybeUninit::<Dav1dTileState>::zeroed().assume_init() });
                     dav1d_cdf_thread_copy(&mut tile_state.cdf, static_cdf_ref);

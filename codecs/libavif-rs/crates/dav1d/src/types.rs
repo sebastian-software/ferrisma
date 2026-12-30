@@ -9,6 +9,9 @@
 //! `b8/types.rs` and `b16/types.rs`; the original compiles the same headers
 //! once per bit depth.
 
+#![warn(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
+
 pub(crate) use crate::common::mem::{HeaderPool, MemPool};
 pub(crate) use crate::common::r#ref::Dav1dRef;
 pub(crate) use crate::common::refmvs::{RefMvsFrame, RefMvsTile};

@@ -39,6 +39,7 @@
 //! `BlockContext` never alias under Stacked or Tree Borrows.
 
 #![warn(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 use core::ffi::c_void;
 use core::mem::{size_of, MaybeUninit};
@@ -2729,9 +2730,11 @@ mod tests {
         // SAFETY: same disjoint column/quadrant partitioning invariant.
         unsafe impl<T> Sync for SendCellPtr<T> {}
 
+        // SAFETY: `BlockContext` is a plain-old-data C struct.
         let shared_a = Box::new(UnsafeCell::new(unsafe {
             MaybeUninit::<BlockContext>::zeroed().assume_init()
         }));
+        // SAFETY: `Av1Filter` is a plain-old-data C struct.
         let shared_lf = Box::new(UnsafeCell::new(unsafe {
             MaybeUninit::<Av1Filter>::zeroed().assume_init()
         }));
@@ -2750,16 +2753,18 @@ mod tests {
                     let bx8 = half * 8; // 0 or 8
                     let cbx4 = half * 16; // 0 or 16 (I444)
 
-                    // SAFETY: POD task/frame/tile structs for thread-local scratch.
+                    // SAFETY: `Dav1dTaskContext` is a POD struct for thread-local scratch.
                     let mut task = Box::new(unsafe {
                         MaybeUninit::<Dav1dTaskContext>::zeroed().assume_init()
                     });
+                    // SAFETY: `Dav1dTileState` is a POD struct for thread-local tile state.
                     let mut tile =
                         Box::new(unsafe { MaybeUninit::<Dav1dTileState>::zeroed().assume_init() });
                     task.a = a_ref.0;
                     task.lf_mask = lf_ref.0;
                     task.bx = bx4 as i32;
                     task.by = 0;
+                    // SAFETY: `half` is 0 or 1 inside `Av1Filter::cdef_idx: [i8; 4]`.
                     task.cur_sb_cdef_idx_ptr =
                         unsafe { (&raw mut (*lf_ref.0).cdef_idx).cast::<i8>().add(half) };
 
@@ -2831,8 +2836,7 @@ mod tests {
         });
 
         // SAFETY: both threads joined; verify both halves preserved their exact values.
-        let final_a = unsafe { &*shared_a.get() };
-        let final_lf = unsafe { &*shared_lf.get() };
+        let (final_a, final_lf) = unsafe { (&*shared_a.get(), &*shared_lf.get()) };
         assert_eq!(&final_a.tx[0..16], &[1i8; 16]);
         assert_eq!(&final_a.tx[16..32], &[2i8; 16]);
         assert_eq!(&final_a.uvmode[0..16], &[11u8; 16]);

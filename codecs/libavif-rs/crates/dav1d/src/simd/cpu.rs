@@ -11,6 +11,10 @@
 //! (`dav1d_get_default_cpu_flags`). DotProd, I8MM, SVE and SVE2 are above
 //! the v1.0 scope of the supported matrix and the port has no kernel for
 //! them, so they are not reported; nothing in the port would select on them.
+
+#![warn(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
+
 use core::ffi::c_uint;
 use core::sync::atomic::Ordering::Relaxed;
 
@@ -48,10 +52,16 @@ pub fn dav1d_get_cpu_flags_native() -> c_uint {
     0
 }
 
+/// Reads Extended Control Register 0 (`XCR0`) to verify OS-saved vector state.
+///
+/// # Safety
+/// Caller must have verified via CPUID leaf 1 that both `XSAVE` and `OSXSAVE`
+/// (ECX bits 26 and 27) are enabled on the current CPU.
 #[cfg(all(target_arch = "x86_64", not(dav1d_portable)))]
 #[target_feature(enable = "xsave")]
 unsafe fn xgetbv0() -> u64 {
-    core::arch::x86_64::_xgetbv(0)
+    // SAFETY: `xsave` target feature is enabled and caller confirmed `OSXSAVE` via CPUID.
+    unsafe { core::arch::x86_64::_xgetbv(0) }
 }
 
 /// `dav1d_get_cpu_flags_x86()` (src/x86/cpu.c, ARCH_X86_64), statement by

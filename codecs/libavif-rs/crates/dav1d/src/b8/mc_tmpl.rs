@@ -31,6 +31,7 @@
 //! pointer-to-slice conversion lives in [`crate::mc_dsp`].
 
 #![warn(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 use super::types::*;
 use crate::mc_dsp::{
@@ -42,6 +43,10 @@ use crate::types::*;
 
 const BITDEPTH_MAX_8BPC: i32 = 255;
 
+/// 8-bit 8-tap motion compensation DSP entry point.
+///
+/// # Safety
+/// Caller upholds `Dav1dMCDSPContext::mc` preconditions.
 unsafe extern "C" fn put_8tap_c<const FILTER_TYPE: i32>(
     dst: *mut pixel,
     dst_stride: isize,

@@ -8,6 +8,8 @@
 //! every high bit depth as in the original); with the flag masked off the
 //! C kernels stay.
 
+#![warn(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 use super::super::arm64::loopfilter::*;
 use super::super::arm64::loopfilter16::*;
@@ -15,14 +17,14 @@ use super::super::cpu::{dav1d_get_cpu_flags, DAV1D_ARM_CPU_FLAG_NEON};
 pub use crate::b16::types::Dav1dLoopFilterDSPContext as Dav1dLoopFilterDSPContext16;
 pub use crate::b8::types::Dav1dLoopFilterDSPContext;
 
-/// Called at the end of the translated `dav1d_loop_filter_dsp_init_8bpc`,
-/// where the original calls `loop_filter_dsp_init_arm(c)`.
+/// Called at the end of `dav1d_loop_filter_dsp_init_8bpc`, where the original
+/// calls `loop_filter_dsp_init_arm(c)`.
 ///
 /// # Safety
-/// `c` points to the `Dav1dLoopFilterDSPContext` being initialized, not otherwise accessed
-/// during the call.
+/// `c` must point to a valid, exclusively accessible `Dav1dLoopFilterDSPContext`.
 pub unsafe fn loop_filter_dsp_init_arm_8bpc(c: *mut Dav1dLoopFilterDSPContext) {
-    let c = &mut *c;
+    // SAFETY: caller guarantees `c` is valid and exclusively accessible.
+    let c = unsafe { &mut *c };
     let flags = dav1d_get_cpu_flags();
 
     if flags & DAV1D_ARM_CPU_FLAG_NEON == 0 {
@@ -35,12 +37,13 @@ pub unsafe fn loop_filter_dsp_init_arm_8bpc(c: *mut Dav1dLoopFilterDSPContext) {
     c.loop_filter_sb[1][1] = Some(dav1d_lpf_v_sb_uv_8bpc_neon);
 }
 
-/// Called at the end of the translated `dav1d_loop_filter_dsp_init_16bpc`.
+/// Called at the end of `dav1d_loop_filter_dsp_init_16bpc`.
 ///
 /// # Safety
-/// As for `loop_filter_dsp_init_arm_8bpc`.
+/// `c` must point to a valid, exclusively accessible `Dav1dLoopFilterDSPContext16`.
 pub unsafe fn loop_filter_dsp_init_arm_16bpc(c: *mut Dav1dLoopFilterDSPContext16) {
-    let c = &mut *c;
+    // SAFETY: caller guarantees `c` is valid and exclusively accessible.
+    let c = unsafe { &mut *c };
     let flags = dav1d_get_cpu_flags();
 
     if flags & DAV1D_ARM_CPU_FLAG_NEON == 0 {
@@ -66,13 +69,16 @@ mod tests {
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
         let rebuilt = dav1d_lpf_v_sb_y_8bpc_neon as *const () as usize;
         let _guard = crate::simd::cpu::CPU_MASK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let slot = |mask: u32| unsafe {
-            dav1d_init_cpu();
-            dav1d_set_cpu_flags_mask(mask);
-            let mut c: Translated = core::mem::zeroed();
-            dav1d_loop_filter_dsp_init_8bpc(&mut c);
-            dav1d_set_cpu_flags_mask(!0);
-            c.loop_filter_sb[0][1].map(|f| f as usize)
+        let slot = |mask: u32| {
+            // SAFETY: `Dav1dLoopFilterDSPContext` is POD and exclusively owned during init.
+            unsafe {
+                dav1d_init_cpu();
+                dav1d_set_cpu_flags_mask(mask);
+                let mut c: Translated = core::mem::zeroed();
+                dav1d_loop_filter_dsp_init_8bpc(&mut c);
+                dav1d_set_cpu_flags_mask(!0);
+                c.loop_filter_sb[0][1].map(|f| f as usize)
+            }
         };
         assert_eq!(slot(!0), Some(rebuilt));
         assert_ne!(slot(0), Some(rebuilt));
@@ -86,13 +92,16 @@ mod tests {
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
         let rebuilt = dav1d_lpf_h_sb_uv_16bpc_neon as *const () as usize;
         let _guard = crate::simd::cpu::CPU_MASK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let slot = |mask: u32| unsafe {
-            dav1d_init_cpu();
-            dav1d_set_cpu_flags_mask(mask);
-            let mut c: Translated = core::mem::zeroed();
-            dav1d_loop_filter_dsp_init_16bpc(&mut c);
-            dav1d_set_cpu_flags_mask(!0);
-            c.loop_filter_sb[1][0].map(|f| f as usize)
+        let slot = |mask: u32| {
+            // SAFETY: `Dav1dLoopFilterDSPContext16` is POD and exclusively owned during init.
+            unsafe {
+                dav1d_init_cpu();
+                dav1d_set_cpu_flags_mask(mask);
+                let mut c: Translated = core::mem::zeroed();
+                dav1d_loop_filter_dsp_init_16bpc(&mut c);
+                dav1d_set_cpu_flags_mask(!0);
+                c.loop_filter_sb[1][0].map(|f| f as usize)
+            }
         };
         assert_eq!(slot(!0), Some(rebuilt));
         assert_ne!(slot(0), Some(rebuilt));

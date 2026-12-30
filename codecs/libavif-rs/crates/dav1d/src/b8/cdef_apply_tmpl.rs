@@ -30,6 +30,9 @@
 //! All control flow, edge handling, and line selection live in `crate::cdef_apply`
 //! under `#![forbid(unsafe_code)]`.
 
+#![warn(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
+
 use core::mem::MaybeUninit;
 
 use super::types::*;
@@ -56,6 +59,10 @@ struct RawCdefBackend8 {
 }
 
 impl RawCdefBackend8 {
+    /// Returns the block base pointer inside `self.ptrs[plane]`.
+    ///
+    /// # Safety
+    /// Caller ensures `by_step` and `bx` lie inside the frame band for `plane`.
     #[inline]
     unsafe fn block_ptr(&self, plane: usize, by_step: usize, bx: i32) -> *mut pixel {
         if plane == 0 {
@@ -92,6 +99,10 @@ impl RawCdefBackend8 {
 
 /// Copies 2 full stride rows as raw `MaybeUninit<pixel>` samples so uninitialized
 /// alignment padding or freshly allocated line buffers are handled soundly.
+///
+/// # Safety
+/// `src` and `dst` must be non-overlapping and valid for 2 rows spaced by `stride`
+/// starting at `pos_row_off` in `src` and row `0` in `dst`.
 #[inline]
 unsafe fn copy_2lines(dst: *mut pixel, src: *const pixel, stride: isize, pos_row_off: isize) {
     if stride < 0 {
@@ -380,6 +391,7 @@ mod tests {
         // Leave sibling `Av1Filter` fields uninitialized to prove we never form
         // a whole-struct `&Av1Filter` borrow.
         let mut lflvl = MaybeUninit::<Av1Filter>::uninit();
+        // SAFETY: initializes only the CDEF fields read by `dav1d_cdef_brow_8bpc`.
         unsafe {
             let ptr = lflvl.as_mut_ptr();
             core::ptr::write(&raw mut (*ptr).cdef_idx[0], 0);
@@ -400,60 +412,63 @@ mod tests {
                 .copy_from_slice(&y_pos[y * STRIDE..(y + 1) * STRIDE]);
         }
 
-        let run_case = |plane: &mut [u8], stride_bytes: isize, row0_off: usize| unsafe {
-            let mut c = crate::common::context::new_test_context();
-            c.n_tc = 1;
-            let mut seq_hdr = MaybeUninit::<Dav1dSequenceHeader>::zeroed().assume_init();
-            seq_hdr.sb128 = 0;
-            let mut frame_hdr = MaybeUninit::<Dav1dFrameHeader>::zeroed().assume_init();
-            frame_hdr.cdef.damping = 5;
-            frame_hdr.cdef.y_strength[0] = (8 << 2) | 2;
-            frame_hdr.width = [16, 16];
-            let mut dsp = MaybeUninit::<Dav1dDSPTables>::zeroed().assume_init();
-            dav1d_cdef_dsp_init_8bpc(&raw mut dsp.b8.cdef);
+        let run_case = |plane: &mut [u8], stride_bytes: isize, row0_off: usize| {
+            // SAFETY: test fixture constructs valid POD frame/task structs and plane pointers.
+            unsafe {
+                let mut c = crate::common::context::new_test_context();
+                c.n_tc = 1;
+                let mut seq_hdr = MaybeUninit::<Dav1dSequenceHeader>::zeroed().assume_init();
+                seq_hdr.sb128 = 0;
+                let mut frame_hdr = MaybeUninit::<Dav1dFrameHeader>::zeroed().assume_init();
+                frame_hdr.cdef.damping = 5;
+                frame_hdr.cdef.y_strength[0] = (8 << 2) | 2;
+                frame_hdr.width = [16, 16];
+                let mut dsp = MaybeUninit::<Dav1dDSPTables>::zeroed().assume_init();
+                dav1d_cdef_dsp_init_8bpc(&raw mut dsp.b8.cdef);
 
-            // Uninitialized 2-line backup buffers (2 toggles * 2 rows * STRIDE).
-            let mut line_buf = vec![MaybeUninit::<u8>::uninit(); STRIDE * 4];
-            let (line0, line1) = if stride_bytes < 0 {
-                (
-                    line_buf.as_mut_ptr().add(3 * STRIDE).cast::<u8>(),
-                    line_buf.as_mut_ptr().add(STRIDE).cast::<u8>(),
-                )
-            } else {
-                (
-                    line_buf.as_mut_ptr().cast::<u8>(),
-                    line_buf.as_mut_ptr().add(2 * STRIDE).cast::<u8>(),
-                )
-            };
+                // Uninitialized 2-line backup buffers (2 toggles * 2 rows * STRIDE).
+                let mut line_buf = vec![MaybeUninit::<u8>::uninit(); STRIDE * 4];
+                let (line0, line1) = if stride_bytes < 0 {
+                    (
+                        line_buf.as_mut_ptr().add(3 * STRIDE).cast::<u8>(),
+                        line_buf.as_mut_ptr().add(STRIDE).cast::<u8>(),
+                    )
+                } else {
+                    (
+                        line_buf.as_mut_ptr().cast::<u8>(),
+                        line_buf.as_mut_ptr().add(2 * STRIDE).cast::<u8>(),
+                    )
+                };
 
-            let mut f = crate::common::context::new_test_frame_context();
-            f.c = &*c;
-            f.seq_hdr = &raw mut seq_hdr;
-            f.frame_hdr = &raw mut frame_hdr;
-            f.dsp = &dsp;
-            f.sb128w = 1;
-            f.bw = 4; // 16 luma pixels
-            f.bh = 4; // 16 luma pixels
-            f.cur.p.bpc = 8;
-            f.cur.p.layout = DAV1D_PIXEL_LAYOUT_I400;
-            f.cur.stride = [stride_bytes, 0];
-            let null_ptr = BitDepthPtr::new(core::ptr::null_mut::<u8>());
-            f.lf.cdef_line = [
-                [BitDepthPtr::new(line0), null_ptr, null_ptr],
-                [BitDepthPtr::new(line1), null_ptr, null_ptr],
-            ];
+                let mut f = crate::common::context::new_test_frame_context();
+                f.c = &*c;
+                f.seq_hdr = &raw mut seq_hdr;
+                f.frame_hdr = &raw mut frame_hdr;
+                f.dsp = &dsp;
+                f.sb128w = 1;
+                f.bw = 4; // 16 luma pixels
+                f.bh = 4; // 16 luma pixels
+                f.cur.p.bpc = 8;
+                f.cur.p.layout = DAV1D_PIXEL_LAYOUT_I400;
+                f.cur.stride = [stride_bytes, 0];
+                let null_ptr = BitDepthPtr::new(core::ptr::null_mut::<u8>());
+                f.lf.cdef_line = [
+                    [BitDepthPtr::new(line0), null_ptr, null_ptr],
+                    [BitDepthPtr::new(line1), null_ptr, null_ptr],
+                ];
 
-            let mut tc = MaybeUninit::<Dav1dTaskContext>::zeroed().assume_init();
-            tc.f = &*f;
-            tc.top_pre_cdef_toggle = 0;
+                let mut tc = MaybeUninit::<Dav1dTaskContext>::zeroed().assume_init();
+                tc.f = &*f;
+                tc.top_pre_cdef_toggle = 0;
 
-            let p = [
-                plane.as_mut_ptr().add(row0_off),
-                core::ptr::null_mut(),
-                core::ptr::null_mut(),
-            ];
-            dav1d_cdef_brow_8bpc(&raw mut tc, p.as_ptr(), lflvl.as_ptr(), 0, 4, 0, 0);
-            assert_eq!(tc.top_pre_cdef_toggle, 0);
+                let p = [
+                    plane.as_mut_ptr().add(row0_off),
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                ];
+                dav1d_cdef_brow_8bpc(&raw mut tc, p.as_ptr(), lflvl.as_ptr(), 0, 4, 0, 0);
+                assert_eq!(tc.top_pre_cdef_toggle, 0);
+            }
         };
 
         run_case(&mut y_pos, STRIDE as isize, 0);

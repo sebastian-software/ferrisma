@@ -33,6 +33,7 @@
 //! `port-test-bridges` checkasm.
 
 #![warn(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 use core::mem::MaybeUninit;
 
@@ -290,6 +291,9 @@ unsafe fn dispatch_cfl_pred<P: DspPixel, const MODE: usize>(
 }
 
 /// C-ABI `angular_ipred_fn` entry point for 8-bit DSP slots.
+///
+/// # Safety
+/// Caller upholds the `angular_ipred_fn` DSP contract.
 unsafe extern "C" fn intra_pred_8bpc_c<const MODE: usize>(
     dst: *mut u8,
     stride: isize,
@@ -472,12 +476,13 @@ pub unsafe extern "C" fn dav1d_intra_pred_dsp_init_8bpc(c: *mut Dav1dIntraPredDS
 
     ctx.pal_pred = Some(pal_pred_c::<u8>);
 
-    // SAFETY: `c` is exclusively owned for the duration of init.
     #[cfg(target_arch = "aarch64")]
+    // SAFETY: `c` is exclusively owned for the duration of init.
     unsafe {
         crate::simd::arm::ipred::intra_pred_dsp_init_arm_8bpc(c); // dav1d-dispatch
     }
     #[cfg(target_arch = "x86_64")]
+    // SAFETY: `c` is exclusively owned for the duration of init.
     unsafe {
         crate::simd::x86::ipred::intra_pred_dsp_init_x86_8bpc(c); // dav1d-dispatch
     }
@@ -519,12 +524,13 @@ pub unsafe extern "C" fn dav1d_intra_pred_dsp_init_16bpc(c: *mut Dav1dIntraPredD
 
     ctx.pal_pred = Some(pal_pred_c::<u16>);
 
-    // SAFETY: `c` is exclusively owned for the duration of init.
     #[cfg(target_arch = "aarch64")]
+    // SAFETY: `c` is exclusively owned for the duration of init.
     unsafe {
         crate::simd::arm::ipred::intra_pred_dsp_init_arm_16bpc(c); // dav1d-dispatch
     }
     #[cfg(target_arch = "x86_64")]
+    // SAFETY: `c` is exclusively owned for the duration of init.
     unsafe {
         crate::simd::x86::ipred::intra_pred_dsp_init_x86_16bpc(c); // dav1d-dispatch
     }
@@ -540,11 +546,13 @@ mod tests {
         for (i, slot) in edge.iter_mut().enumerate() {
             *slot = ((i * 37 + 13) & 0xff) as u8;
         }
+        // SAFETY: index 128 lies inside `edge[257]` with 128 samples on each side.
         let topleft = unsafe { edge.as_ptr().add(128) };
         let w = 8i32;
         let h = 8i32;
         let stride = 16isize;
 
+        // SAFETY: `Dav1dIntraPredDSPContext8` is a POD table of `Option<fn>` slots.
         let mut c: Dav1dIntraPredDSPContext8 = unsafe { core::mem::zeroed() };
         {
             let _guard = crate::simd::cpu::CPU_MASK_TEST_LOCK
@@ -552,6 +560,7 @@ mod tests {
                 .unwrap_or_else(|e| e.into_inner());
             crate::common::cpu::dav1d_init_cpu();
             crate::common::cpu::dav1d_set_cpu_flags_mask(0);
+            // SAFETY: `c` is valid and exclusively owned.
             unsafe { dav1d_intra_pred_dsp_init_8bpc(&mut c) };
             crate::common::cpu::dav1d_set_cpu_flags_mask(!0);
         }
@@ -567,6 +576,7 @@ mod tests {
             let mut pos = vec![MaybeUninit::<u8>::uninit(); (h as usize) * (stride as usize)];
             let mut neg = vec![MaybeUninit::<u8>::uninit(); (h as usize) * (stride as usize)];
             let f = c.intra_pred[mode].unwrap();
+            // SAFETY: `pos` and `neg` hold `h` rows of `stride` bytes, and `topleft` has 128 samples on each side.
             unsafe {
                 f(
                     pos.as_mut_ptr().cast::<u8>(),
@@ -586,9 +596,13 @@ mod tests {
             }
             for y in 0..h as usize {
                 for x in 0..w as usize {
-                    let p = unsafe { pos[y * stride as usize + x].assume_init() };
-                    let n =
-                        unsafe { neg[(h as usize - 1 - y) * stride as usize + x].assume_init() };
+                    // SAFETY: `f` initialized every `(x, y)` in `0..w x 0..h`.
+                    let (p, n) = unsafe {
+                        (
+                            pos[y * stride as usize + x].assume_init(),
+                            neg[(h as usize - 1 - y) * stride as usize + x].assume_init(),
+                        )
+                    };
                     assert_eq!(p, n, "mode {mode} ({x}, {y})");
                 }
             }
@@ -610,6 +624,7 @@ mod tests {
             luma_flip[(15 - y) * 32..(15 - y) * 32 + 16]
                 .copy_from_slice(&luma[y * 32..y * 32 + 16]);
         }
+        // SAFETY: `luma` / `luma_flip` hold 16x16 readable samples and `ac_*` hold 64 writable `i16` slots.
         unsafe {
             cfl_ac_c::<u16, true, true>(
                 ac_pos.as_mut_ptr().cast::<i16>(),
@@ -630,7 +645,9 @@ mod tests {
                 8,
             );
         }
+        // SAFETY: `cfl_ac_c` initialized all 64 `i16` entries of `ac_pos` and `ac_neg`.
         let ac_pos_init: Vec<i16> = ac_pos.iter().map(|v| unsafe { v.assume_init() }).collect();
+        // SAFETY: as above for `ac_neg`.
         let ac_neg_init: Vec<i16> = ac_neg.iter().map(|v| unsafe { v.assume_init() }).collect();
         assert_eq!(ac_pos_init, ac_neg_init);
 
@@ -640,6 +657,7 @@ mod tests {
         let mut p_pos = [MaybeUninit::<u16>::uninit(); 4 * 8];
         let mut p_neg = [MaybeUninit::<u16>::uninit(); 4 * 8];
         let p_stride = (8 * core::mem::size_of::<u16>()) as isize;
+        // SAFETY: `p_pos` and `p_neg` hold 4 rows of 8 samples and `pal`/`idx` match a 4x4 block.
         unsafe {
             pal_pred_c::<u16>(
                 p_pos.as_mut_ptr().cast::<u16>(),
@@ -660,8 +678,13 @@ mod tests {
         }
         for y in 0..4 {
             for x in 0..4 {
-                let a = unsafe { p_pos[y * 8 + x].assume_init() };
-                let b = unsafe { p_neg[(3 - y) * 8 + x].assume_init() };
+                // SAFETY: `pal_pred_c` initialized every `(x, y)` in `0..4 x 0..4`.
+                let (a, b) = unsafe {
+                    (
+                        p_pos[y * 8 + x].assume_init(),
+                        p_neg[(3 - y) * 8 + x].assume_init(),
+                    )
+                };
                 assert_eq!(a, b);
             }
         }

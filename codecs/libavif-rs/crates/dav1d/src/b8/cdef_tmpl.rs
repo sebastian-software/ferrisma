@@ -29,6 +29,9 @@
 //!
 //! All scalar CDEF logic lives in `crate::cdef` under `#![forbid(unsafe_code)]`.
 
+#![warn(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
+
 use super::types::*;
 use crate::cdef::{self, CdefPixel};
 use crate::types::*;
@@ -74,15 +77,27 @@ unsafe fn cdef_filter_block_shim<const W: usize, const H: usize>(
         let src_rows: [&[pixel]; H] = core::array::from_fn(|y| unsafe {
             core::slice::from_raw_parts(dst.offset(y as isize * px_stride), src_w)
         });
-        let left_opt = have_left.then(|| unsafe { &*left.cast::<[[pixel; 2]; H]>() });
+        let left_opt = have_left.then(|| {
+            // SAFETY: `CDEF_HAVE_LEFT` guarantees `left` points to `H` readable `[pixel; 2]` rows.
+            unsafe { &*left.cast::<[[pixel; 2]; H]>() }
+        });
         let top_opt = (edges & CDEF_HAVE_TOP != 0).then(|| {
-            core::array::from_fn(|y| unsafe {
-                core::slice::from_raw_parts(top.offset(y as isize * px_stride + x_start), row_w)
+            core::array::from_fn(|y| {
+                // SAFETY: `CDEF_HAVE_TOP` guarantees 2 readable neighbor rows spaced by `px_stride`.
+                unsafe {
+                    core::slice::from_raw_parts(top.offset(y as isize * px_stride + x_start), row_w)
+                }
             })
         });
         let bot_opt = (edges & CDEF_HAVE_BOTTOM != 0).then(|| {
-            core::array::from_fn(|y| unsafe {
-                core::slice::from_raw_parts(bottom.offset(y as isize * px_stride + x_start), row_w)
+            core::array::from_fn(|y| {
+                // SAFETY: `CDEF_HAVE_BOTTOM` guarantees 2 readable neighbor rows spaced by `px_stride`.
+                unsafe {
+                    core::slice::from_raw_parts(
+                        bottom.offset(y as isize * px_stride + x_start),
+                        row_w,
+                    )
+                }
             })
         });
         cdef::pad_block::<pixel, W, H>(&mut tmp, src_rows, left_opt, top_opt, bot_opt, edges);
@@ -206,16 +221,27 @@ unsafe extern "C" fn cdef_find_dir_c(img: *const pixel, stride: isize, var: *mut
     dir
 }
 
+/// Initializes the 8-bit CDEF DSP table (scalar defaults plus target SIMD overrides).
+///
+/// # Safety
+/// `c` must point to a valid, exclusively accessible `Dav1dCdefDSPContext`.
 #[cfg_attr(feature = "port-test-bridges", no_mangle)]
 #[cold]
 pub unsafe extern "C" fn dav1d_cdef_dsp_init_8bpc(c: *mut Dav1dCdefDSPContext) {
-    // SAFETY: caller provides a valid mutable `Dav1dCdefDSPContext`.
-    (*c).dir = Some(cdef_find_dir_c);
-    (*c).fb[0] = Some(cdef_filter_block_8x8_c);
-    (*c).fb[1] = Some(cdef_filter_block_4x8_c);
-    (*c).fb[2] = Some(cdef_filter_block_4x4_c);
+    // SAFETY: caller provides a valid, exclusively accessible `Dav1dCdefDSPContext`.
+    let dst = unsafe { &mut *c };
+    dst.dir = Some(cdef_find_dir_c);
+    dst.fb[0] = Some(cdef_filter_block_8x8_c);
+    dst.fb[1] = Some(cdef_filter_block_4x8_c);
+    dst.fb[2] = Some(cdef_filter_block_4x4_c);
     #[cfg(target_arch = "aarch64")]
-    crate::simd::arm::cdef::cdef_dsp_init_arm_8bpc(c); // dav1d-dispatch
+    // SAFETY: `c` is valid and exclusively accessible for DSP table initialization.
+    unsafe {
+        crate::simd::arm::cdef::cdef_dsp_init_arm_8bpc(c); // dav1d-dispatch
+    }
     #[cfg(target_arch = "x86_64")]
-    crate::simd::x86::cdef::cdef_dsp_init_x86_8bpc(c); // dav1d-dispatch
+    // SAFETY: `c` is valid and exclusively accessible for DSP table initialization.
+    unsafe {
+        crate::simd::x86::cdef::cdef_dsp_init_x86_8bpc(c); // dav1d-dispatch
+    }
 }
