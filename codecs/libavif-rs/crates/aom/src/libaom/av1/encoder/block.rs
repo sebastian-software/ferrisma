@@ -11,21 +11,67 @@
 
 // Ported from upstream/aom/av1/encoder/block.h: the functions and tables that more than one module uses.
 
-use crate::av1::common::common_data::{
-    block_size_high, block_size_wide, max_txsize_rect_lookup, sub_tx_size_map,
-};
+use core::mem::MaybeUninit;
+
+use crate::av1::common::common_data::{max_txsize_rect_lookup, sub_tx_size_map};
 use crate::av1::encoder::types::*;
 use crate::platform::c_assert;
 use crate::types::*;
-use libc::memset;
 
+#[forbid(unsafe_code)]
+mod safe {
+    use core::mem::MaybeUninit;
+
+    use crate::av1::common::common_data::{block_size_high, block_size_wide};
+    use crate::av1::encoder::types::*;
+    use crate::types::*;
+
+    #[inline]
+    pub(super) fn is_rect_tx_allowed(
+        bsize: BLOCK_SIZE,
+        segment_id: u8,
+        lossless: &[i32; 8],
+    ) -> i32 {
+        i32::from(super::is_rect_tx_allowed_bsize(bsize) != 0 && lossless[segment_id as usize] == 0)
+    }
+
+    #[inline]
+    pub(super) fn block_area(bsize: BLOCK_SIZE) -> usize {
+        (block_size_wide[bsize as usize] as usize) * (block_size_high[bsize as usize] as usize)
+    }
+
+    #[inline]
+    pub(super) fn zero_winner_mode_stat_fields(
+        mbmi: &mut MaybeUninit<MB_MODE_INFO>,
+        rd_cost: &mut MaybeUninit<RD_STATS>,
+        rd: &mut MaybeUninit<i64>,
+        rate_y: &mut MaybeUninit<i32>,
+        rate_uv: &mut MaybeUninit<i32>,
+        color_index_map: &mut [MaybeUninit<u8>],
+        mode_index: &mut MaybeUninit<THR_MODES>,
+    ) {
+        *mbmi = MaybeUninit::zeroed();
+        *rd_cost = MaybeUninit::zeroed();
+        *rd = MaybeUninit::zeroed();
+        *rate_y = MaybeUninit::zeroed();
+        *rate_uv = MaybeUninit::zeroed();
+        color_index_map.fill(MaybeUninit::new(0));
+        *mode_index = MaybeUninit::zeroed();
+    }
+}
+
+// SAFETY: caller guarantees `xd` points to a valid `MACROBLOCKD` whose
+// `lossless` array is initialized, and `mbmi` points to an initialized
+// `MB_MODE_INFO` with a valid `bsize` and `segment_id < 8`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn is_rect_tx_allowed(
     xd: *const MACROBLOCKD,
     mbmi: *const MB_MODE_INFO,
 ) -> i32 {
-    return (is_rect_tx_allowed_bsize((*mbmi).bsize) != 0
-        && (*xd).lossless[(*mbmi).segment_id() as usize] == 0) as i32;
+    let bsize = (&raw const (*mbmi).bsize).read();
+    let seg_id = (*mbmi).segment_id();
+    let lossless = &*(&raw const (*xd).lossless);
+    safe::is_rect_tx_allowed(bsize, seg_id, lossless)
 }
 
 #[inline]
@@ -54,7 +100,7 @@ pub(crate) extern "C-unwind" fn is_rect_tx_allowed_bsize(bsize: BLOCK_SIZE) -> i
         1 as core::ffi::c_char,
         1 as core::ffi::c_char,
     ];
-    return LUT[bsize as usize] as i32;
+    LUT[bsize as usize] as i32
 }
 
 #[inline]
@@ -72,59 +118,85 @@ pub(crate) extern "C-unwind" fn tx_size_to_depth(tx_size: TX_SIZE, bsize: BLOCK_
             c"tx_size_to_depth"
         );
     }
-    return depth;
+    depth
 }
 
+// SAFETY: caller guarantees either `stats` is null or `n_stats >= 0` and
+// `stats` points to `n_stats` aligned, writable (possibly uninitialized)
+// `WinnerModeStats` entries, and `bsize` is a valid `BLOCK_SIZE` whose
+// `block_width * block_height <= 16384`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn zero_winner_mode_stats(
     bsize: BLOCK_SIZE,
     n_stats: i32,
     stats: *mut WinnerModeStats,
 ) {
-    if stats.is_null() {
+    if stats.is_null() || n_stats <= 0 {
         return;
     }
-    let block_height: i32 = block_size_high[bsize as usize] as i32;
-    let block_width: i32 = block_size_wide[bsize as usize] as i32;
-    let mut i: i32 = 0;
-    while i < n_stats {
-        let stat: *mut WinnerModeStats = &raw mut *stats.offset(i as isize) as *mut WinnerModeStats;
-        memset(
-            &raw mut (*stat).mbmi as *mut MB_MODE_INFO as *mut core::ffi::c_void,
-            0,
-            ::core::mem::size_of::<MB_MODE_INFO>() as usize,
+    let area = safe::block_area(bsize);
+    for i in 0..(n_stats as usize) {
+        let stat = stats.add(i);
+        let mbmi = &mut *(&raw mut (*stat).mbmi).cast::<MaybeUninit<MB_MODE_INFO>>();
+        let rd_cost = &mut *(&raw mut (*stat).rd_cost).cast::<MaybeUninit<RD_STATS>>();
+        let rd = &mut *(&raw mut (*stat).rd).cast::<MaybeUninit<i64>>();
+        let rate_y = &mut *(&raw mut (*stat).rate_y).cast::<MaybeUninit<i32>>();
+        let rate_uv = &mut *(&raw mut (*stat).rate_uv).cast::<MaybeUninit<i32>>();
+        let map_ptr = (&raw mut (*stat).color_index_map).cast::<MaybeUninit<u8>>();
+        let color_index_map = core::slice::from_raw_parts_mut(map_ptr, area);
+        let mode_index = &mut *(&raw mut (*stat).mode_index).cast::<MaybeUninit<THR_MODES>>();
+        safe::zero_winner_mode_stat_fields(
+            mbmi,
+            rd_cost,
+            rd,
+            rate_y,
+            rate_uv,
+            color_index_map,
+            mode_index,
         );
-        memset(
-            &raw mut (*stat).rd_cost as *mut RD_STATS as *mut core::ffi::c_void,
-            0,
-            ::core::mem::size_of::<RD_STATS>() as usize,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_winner_mode_stats_handles_uninit_and_null() {
+        // SAFETY: null pointer is explicitly handled as a no-op.
+        unsafe { zero_winner_mode_stats(BLOCK_8X8 as BLOCK_SIZE, 2, core::ptr::null_mut()) };
+
+        let mut stats = [
+            MaybeUninit::<WinnerModeStats>::uninit(),
+            MaybeUninit::<WinnerModeStats>::uninit(),
+        ];
+        // SAFETY: `stats` has 2 writable uninitialized entries and BLOCK_8X8 has area 64 <= 16384.
+        unsafe {
+            zero_winner_mode_stats(BLOCK_8X8 as BLOCK_SIZE, 2, stats.as_mut_ptr().cast());
+            for entry in &stats {
+                let p = entry.as_ptr();
+                assert_eq!((&raw const (*p).rd).read(), 0);
+                assert_eq!((&raw const (*p).rate_y).read(), 0);
+                assert_eq!((&raw const (*p).rate_uv).read(), 0);
+                let map =
+                    core::slice::from_raw_parts((&raw const (*p).color_index_map).cast::<u8>(), 64);
+                assert!(map.iter().all(|&b| b == 0));
+            }
+        }
+    }
+
+    #[test]
+    fn rect_tx_and_depth_helpers() {
+        assert_eq!(is_rect_tx_allowed_bsize(BLOCK_4X4 as BLOCK_SIZE), 0);
+        assert_eq!(is_rect_tx_allowed_bsize(BLOCK_4X8 as BLOCK_SIZE), 1);
+        assert_eq!(is_rect_tx_allowed_bsize(BLOCK_8X8 as BLOCK_SIZE), 0);
+        assert_eq!(
+            tx_size_to_depth(TX_8X8 as TX_SIZE, BLOCK_8X8 as BLOCK_SIZE),
+            0
         );
-        memset(
-            &raw mut (*stat).rd as *mut i64 as *mut core::ffi::c_void,
-            0,
-            ::core::mem::size_of::<i64>() as usize,
+        assert_eq!(
+            tx_size_to_depth(TX_4X4 as TX_SIZE, BLOCK_8X8 as BLOCK_SIZE),
+            1
         );
-        memset(
-            &raw mut (*stat).rate_y as *mut i32 as *mut core::ffi::c_void,
-            0,
-            ::core::mem::size_of::<i32>() as usize,
-        );
-        memset(
-            &raw mut (*stat).rate_uv as *mut i32 as *mut core::ffi::c_void,
-            0,
-            ::core::mem::size_of::<i32>() as usize,
-        );
-        memset(
-            &raw mut (*stat).color_index_map as *mut [u8; 16384] as *mut core::ffi::c_void,
-            0,
-            ((block_width * block_height) as usize)
-                .wrapping_mul(::core::mem::size_of::<u8>() as usize),
-        );
-        memset(
-            &raw mut (*stat).mode_index as *mut THR_MODES as *mut core::ffi::c_void,
-            0,
-            ::core::mem::size_of::<THR_MODES>() as usize,
-        );
-        i += 1;
     }
 }
