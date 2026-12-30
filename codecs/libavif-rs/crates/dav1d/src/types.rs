@@ -853,35 +853,6 @@ pub struct CdfContext {
 
 pub(crate) use crate::common::cdf::CdfThreadContext;
 
-// ---- src/ctx.h ----
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union alias64 {
-    pub u64_0: u64,
-    pub u8_0: [u8; 8],
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union alias32 {
-    pub u32_0: u32,
-    pub u8_0: [u8; 4],
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union alias16 {
-    pub u16_0: u16,
-    pub u8_0: [u8; 2],
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union alias8 {
-    pub u8_0: u8,
-}
-
 // ---- src/env.h ----
 
 #[derive(Copy, Clone)]

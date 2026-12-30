@@ -216,6 +216,89 @@ const fn build_edge_nodes() -> EdgeNodes {
 
 pub(crate) static INTRA_EDGE_NODES: Aligned16<EdgeNodes> = Aligned16(build_edge_nodes());
 
+/// Safe handle to a node inside [`INTRA_EDGE_NODES`], replacing raw byte-offset
+/// pointer arithmetic (`EdgeNode` -> `EdgeBranch` / `EdgeTip`) in `decode_sb`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum EdgeNodeRef {
+    Branch { sb128: bool, idx: usize },
+    Tip { sb128: bool, idx: usize },
+}
+
+impl EdgeNodeRef {
+    /// Returns the root branch for a 128x128 (`sb128 == true`) or 64x64 (`sb128 == false`) tree.
+    #[inline(always)]
+    pub(crate) const fn root(sb128: bool) -> Self {
+        Self::Branch { sb128, idx: 0 }
+    }
+
+    /// Returns the common [`EdgeNode`] flags for this branch or tip.
+    #[inline(always)]
+    pub(crate) fn node(self) -> &'static EdgeNode {
+        let nodes = &INTRA_EDGE_NODES.0;
+        match self {
+            Self::Branch { sb128: true, idx } => &nodes.branch_sb128[idx].node,
+            Self::Branch { sb128: false, idx } => &nodes.branch_sb64[idx].node,
+            Self::Tip { sb128: true, idx } => &nodes.tip_sb128[idx].node,
+            Self::Tip { sb128: false, idx } => &nodes.tip_sb64[idx].node,
+        }
+    }
+
+    /// Returns the underlying [`EdgeBranch`] (caller guarantees `bl < BL_8X8`).
+    #[inline(always)]
+    pub(crate) fn branch(self) -> &'static EdgeBranch {
+        let nodes = &INTRA_EDGE_NODES.0;
+        match self {
+            Self::Branch { sb128: true, idx } => &nodes.branch_sb128[idx],
+            Self::Branch { sb128: false, idx } => &nodes.branch_sb64[idx],
+            Self::Tip { .. } => unreachable!("expected EdgeBranch at non-tip block level"),
+        }
+    }
+
+    /// Returns the underlying [`EdgeTip`] (caller guarantees `bl == BL_8X8`).
+    #[inline(always)]
+    pub(crate) fn tip(self) -> &'static EdgeTip {
+        let nodes = &INTRA_EDGE_NODES.0;
+        match self {
+            Self::Tip { sb128: true, idx } => &nodes.tip_sb128[idx],
+            Self::Tip { sb128: false, idx } => &nodes.tip_sb64[idx],
+            Self::Branch { .. } => unreachable!("expected EdgeTip at BL_8X8"),
+        }
+    }
+
+    /// Steps from a branch node to child quadrant `quad` (`0..4`).
+    #[inline(always)]
+    pub(crate) fn child(self, quad: usize) -> Self {
+        let Self::Branch { sb128, idx } = self else {
+            unreachable!("EdgeTip has no children");
+        };
+        let (branch_base, tip_base, split_off) = if sb128 {
+            (
+                offset_of!(EdgeNodes, branch_sb128),
+                offset_of!(EdgeNodes, tip_sb128),
+                usize::from(INTRA_EDGE_NODES.0.branch_sb128[idx].split_offset[quad]),
+            )
+        } else {
+            (
+                offset_of!(EdgeNodes, branch_sb64),
+                offset_of!(EdgeNodes, tip_sb64),
+                usize::from(INTRA_EDGE_NODES.0.branch_sb64[idx].split_offset[quad]),
+            )
+        };
+        let target = branch_base + idx * size_of::<EdgeBranch>() + split_off;
+        if target < tip_base {
+            Self::Branch {
+                sb128,
+                idx: (target - branch_base) / size_of::<EdgeBranch>(),
+            }
+        } else {
+            Self::Tip {
+                sb128,
+                idx: (target - tip_base) / size_of::<EdgeTip>(),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

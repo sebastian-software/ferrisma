@@ -59,6 +59,35 @@ pub(crate) mod cdef;
     unpredictable_function_pointer_comparisons
 )]
 pub(crate) mod cdef_apply;
+/// Safe frame, tile, superblock/block, and mode/MV decoding (`#![forbid(unsafe_code)]`).
+#[warn(
+    unused_variables,
+    unused_assignments,
+    static_mut_refs,
+    unpredictable_function_pointer_comparisons
+)]
+pub(crate) mod decode_block;
+#[warn(
+    unused_variables,
+    unused_assignments,
+    static_mut_refs,
+    unpredictable_function_pointer_comparisons
+)]
+pub(crate) mod decode_frame;
+#[warn(
+    unused_variables,
+    unused_assignments,
+    static_mut_refs,
+    unpredictable_function_pointer_comparisons
+)]
+pub(crate) mod decode_mode;
+#[warn(
+    unused_variables,
+    unused_assignments,
+    static_mut_refs,
+    unpredictable_function_pointer_comparisons
+)]
+pub(crate) mod decode_tile;
 /// Safe, bit-depth-generic film grain synthesis and application.
 #[warn(
     unused_variables,
