@@ -24,7 +24,7 @@ use crate::aom_dsp::bitreader_buffer::{
     aom_rb_read_signed_primitive_refsubexpfin, aom_rb_read_unsigned_literal, aom_rb_read_uvlc,
 };
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc, aom_memalign, aom_memset16};
-use crate::aom_ports::mem_ops::mem_get_le32_as_int;
+use crate::aom_ports::mem_ops::{get_le16, get_le24, mem_get_le32_as_int};
 use crate::aom_scale::generic::yv12config::aom_realloc_frame_buffer;
 use crate::aom_util::aom_thread::aom_get_worker_interface;
 use crate::av1::common::alloccommon::{
@@ -133,19 +133,10 @@ pub struct PadBlock {
     pub y1: i32,
 }
 unsafe extern "C-unwind" fn mem_get_le16_as_int(vmem: *const core::ffi::c_void) -> u32 {
-    let mut val: u32 = 0;
-    let mem: *const u8 = vmem as *const u8;
-    val = ((*mem.offset(1) as i32) << 8) as u32;
-    val |= *mem.offset(0) as u32;
-    return val;
+    get_le16(vmem.cast::<[u8; 2]>().read_unaligned())
 }
 unsafe extern "C-unwind" fn mem_get_le24_as_int(vmem: *const core::ffi::c_void) -> u32 {
-    let mut val: u32 = 0;
-    let mem: *const u8 = vmem as *const u8;
-    val = ((*mem.offset(2) as i32) << 16) as u32;
-    val |= ((*mem.offset(1) as i32) << 8) as u32;
-    val |= *mem.offset(0) as u32;
-    return val;
+    get_le24(vmem.cast::<[u8; 3]>().read_unaligned())
 }
 #[inline]
 extern "C-unwind" fn depth_to_tx_size(depth: i32, bsize: BLOCK_SIZE) -> TX_SIZE {
