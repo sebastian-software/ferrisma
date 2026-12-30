@@ -44,6 +44,19 @@ compile_error!(
     "ferrisma-dav1d supports aarch64-apple-darwin, x86_64/aarch64-unknown-linux-gnu, x86_64/aarch64-unknown-linux-musl, and x86_64-pc-windows-msvc"
 );
 
+/// Safe, bit-depth-generic film grain synthesis and application.
+#[warn(
+    unused_variables,
+    static_mut_refs,
+    unpredictable_function_pointer_comparisons
+)]
+mod fg_apply;
+#[warn(
+    unused_variables,
+    static_mut_refs,
+    unpredictable_function_pointer_comparisons
+)]
+mod filmgrain;
 /// Neighbor preparation of the intra predictors, shared by both pixel sizes.
 #[warn(
     unsafe_op_in_unsafe_fn,
