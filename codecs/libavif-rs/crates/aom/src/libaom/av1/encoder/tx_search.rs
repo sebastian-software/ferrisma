@@ -5,15 +5,16 @@
  * the Alliance for Open Media Patent License 1.0. If the BSD 2 Clause License
  * was not distributed with this source code in the LICENSE file, you can
  * obtain it at www.aomedia.org/license/software. If the Alliance for Open
- * Media Patent License 1.0 was not distributed with this source code in the
- * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
+ * Media Patent License 1.0 was not distributed with the LICENSE file, you can
+ * obtain it at www.aomedia.org/license/patent.
  */
 
 // Ported from upstream/aom/av1/encoder/tx_search.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+// Pure transform-search heuristics, RD accumulation, sorting networks, and
+// energy/feature math live in `#[forbid(unsafe_code)] mod core` behind narrow,
+// documented boundary shims.
 
 use crate::aom_dsp::aom_convolve::{aom_convolve_copy_c, aom_highbd_convolve_copy_c};
-use crate::aom_dsp::aom_dsp_common::clamp;
 use crate::aom_dsp::aom_dsp_rtcd::{
     aom_get_blk_sse_sum, aom_sum_squares_2d_i16, aom_sum_sse_2d_i16,
 };
@@ -28,10 +29,9 @@ use crate::av1::common::av1_rtcd::{
 };
 use crate::av1::common::blockd::{
     av1_get_ext_tx_set_type, av1_get_max_eob, av1_get_tx_size, av1_get_tx_type,
-    av1_get_txb_size_index, block_signals_txsize, bsize_to_tx_size_cat, fimode_to_intradir,
-    get_default_tx_type, get_plane_block_size, get_plane_type, get_vartx_max_txsize,
-    is_cur_buf_hbd, is_inter_block, is_intrabc_block, is_rect_tx, tx_size_from_tx_mode,
-    update_txk_array,
+    av1_get_txb_size_index, block_signals_txsize, bsize_to_tx_size_cat, get_default_tx_type,
+    get_plane_block_size, get_plane_type, get_vartx_max_txsize, is_cur_buf_hbd, is_inter_block,
+    is_intrabc_block, is_rect_tx, tx_size_from_tx_mode, update_txk_array,
 };
 use crate::av1::common::cfl::cfl_store_tx;
 use crate::av1::common::common_data::{
@@ -40,7 +40,7 @@ use crate::av1::common::common_data::{
     tx_size_wide_log2, tx_size_wide_unit, txsize_sqr_up_map, txsize_to_bsize,
 };
 use crate::av1::common::entropy::get_txsize_entropy_ctx;
-use crate::av1::common::idct::{av1_get_tx_scale, av1_inverse_transform_block};
+use crate::av1::common::idct::av1_inverse_transform_block;
 use crate::av1::common::pred_common::{av1_get_skip_txfm_context, get_tx_size_context};
 use crate::av1::common::quant_common::{av1_ac_quant_QTX, av1_dc_quant_QTX, av1_use_qmatrix};
 use crate::av1::common::reconintra::av1_predict_intra_block_facade;
@@ -50,7 +50,7 @@ use crate::av1::encoder::block::{is_rect_tx_allowed_bsize, tx_size_to_depth};
 use crate::av1::encoder::encodemb::{
     av1_foreach_transformed_block_in_plane, av1_optimize_b, av1_quant, av1_set_txb_context,
     av1_setup_qmatrix, av1_setup_quant, av1_setup_xform, av1_subtract_plane, av1_subtract_txb,
-    av1_xform, av1_xform_dc_only, av1_xform_quant, dc_coeff_scale, is_trellis_used,
+    av1_xform, av1_xform_dc_only, av1_xform_quant, is_trellis_used,
 };
 use crate::av1::encoder::encoder::get_frame_update_type;
 use crate::av1::encoder::hash::av1_get_crc32c_value_c;
@@ -58,18 +58,16 @@ use crate::av1::encoder::hybrid_fwd_txfm::av1_fwd_txfm;
 #[cfg(target_arch = "aarch64")]
 use crate::av1::encoder::ml::av1_nn_fast_softmax_16_c;
 use crate::av1::encoder::model_rd::{model_rd_sb_fn, pixel_dist_visible_only};
-use crate::av1::encoder::rd::{
-    av1_get_entropy_contexts, av1_init_rd_stats, av1_invalid_rd_stats, av1_merge_rd_stats,
-};
+use crate::av1::encoder::rd::av1_get_entropy_contexts;
 use crate::av1::encoder::rdopt_utils::{bsize_to_num_blk, get_visible_dimensions};
 use crate::av1::encoder::txb_rdopt::{
     av1_cost_coeffs_txb, av1_cost_coeffs_txb_laplacian, optimize_b_below,
 };
 use crate::av1::encoder::types::*;
-use crate::platform::c_assert;
-use crate::platform::libm::{llabs, log1pf, sqrtf};
+use crate::platform::{c_assert, Aligned32};
 use crate::types::*;
-use libc::{abs, memcpy, memset};
+
+pub const PROB_THRESH_OFFSET_TX_TYPE: i32 = 100;
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -86,6 +84,7 @@ pub struct rdcost_block_args {
     pub ftxs_mode: FAST_TX_SEARCH_MODE,
     pub skip_trellis: i32,
 }
+
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct TxCandidateInfo {
@@ -93,2092 +92,1980 @@ pub struct TxCandidateInfo {
     pub txb_entropy_ctx: i32,
     pub tx_type: TX_TYPE,
 }
-static c2rust_aom_float_table_0: [f32; 14] = [
-    0.00549f32, 0.01306f32, 0.02039f32, 0.02747f32, 0.03406f32, 0.04065f32, 0.04724f32, 0.05383f32,
-    0.06067f32, 0.06799f32, 0.07605f32, 0.08533f32, 0.09778f32, 0.11780f32,
-];
-static c2rust_aom_float_table_1: [f32; 14] = [
-    0.00037f32, 0.00183f32, 0.00525f32, 0.01038f32, 0.01697f32, 0.02502f32, 0.03381f32, 0.04333f32,
-    0.05286f32, 0.06287f32, 0.07434f32, 0.08850f32, 0.10803f32, 0.14124f32,
-];
-static c2rust_aom_float_table_2: [f32; 10] = [
-    0.01404f32, 0.02000f32, 0.04211f32, 0.05164f32, 0.05798f32, 0.06335f32, 0.06897f32, 0.07629f32,
-    0.08875f32, 0.11169f32,
-];
-static c2rust_aom_float_table_3: [f32; 14] = [
-    0.00183f32, 0.00745f32, 0.01428f32, 0.02185f32, 0.02966f32, 0.03723f32, 0.04456f32, 0.05188f32,
-    0.05920f32, 0.06702f32, 0.07605f32, 0.08704f32, 0.10168f32, 0.12585f32,
-];
-static c2rust_aom_float_table_4: [f32; 14] = [
-    0.00085f32, 0.00476f32, 0.01135f32, 0.01892f32, 0.02698f32, 0.03528f32, 0.04358f32, 0.05164f32,
-    0.05994f32, 0.06848f32, 0.07849f32, 0.09021f32, 0.10583f32, 0.13123f32,
-];
-static av1_derived_intra_tx_used_flag: [u16; 13] = [
-    0x209, 0x403, 0x805, 0x20f, 0x9, 0x9, 0x9, 0x805, 0x403, 0x205, 0x403, 0x805, 0x209,
-];
-static av1_reduced_intra_tx_used_flag: [u16; 13] = [
-    0x80f, 0x40f, 0x80f, 0x20f, 0x80f, 0x40f, 0x80f, 0x80f, 0x40f, 0x80f, 0x40f, 0x80f, 0xc0e,
-];
-static av1_ext_tx_used_flag: [u16; 6] = [0x1, 0x201, 0x20f, 0xe0f, 0xfff, 0xffff];
-static c2rust_aom_float_table_5: [f32; 14] = [
-    0.00037f32, 0.00232f32, 0.00671f32, 0.01257f32, 0.01965f32, 0.02722f32, 0.03552f32, 0.04382f32,
-    0.05237f32, 0.06189f32, 0.07336f32, 0.08728f32, 0.10730f32, 0.14221f32,
-];
-static c2rust_aom_float_table_6: [f32; 14] = [
-    0.00061f32, 0.00330f32, 0.00818f32, 0.01453f32, 0.02185f32, 0.02966f32, 0.03772f32, 0.04578f32,
-    0.05383f32, 0.06262f32, 0.07288f32, 0.08582f32, 0.10339f32, 0.13464f32,
-];
-#[inline]
-unsafe extern "C-unwind" fn av1_merge_rd_stats_weighted(
-    rd_stats_dst: *mut RD_STATS,
-    rd_stats_src: *const RD_STATS,
-) {
-    if (*rd_stats_dst).rate == i32::MAX || (*rd_stats_src).rate == i32::MAX {
-        av1_invalid_rd_stats(rd_stats_dst);
-        return;
+
+#[repr(transparent)]
+struct SyncNnConfig(NN_CONFIG);
+
+// SAFETY: Every `SyncNnConfig` in this module is an immutable static neural-network
+// descriptor whose weight and bias pointers target immutable `'static` `f32` arrays,
+// so concurrent shared reads across encoder tile threads are data-race free.
+unsafe impl Sync for SyncNnConfig {}
+
+#[forbid(unsafe_code)]
+mod core {
+    use crate::aom_dsp::aom_dsp_common::clamp;
+    use crate::av1::common::blockd::fimode_to_intradir;
+    use crate::av1::common::common_data::{
+        block_size_high, block_size_wide, mi_size_high, mi_size_wide, sub_tx_size_map,
+        tx_size_high, tx_size_high_log2, tx_size_high_unit, tx_size_wide, tx_size_wide_log2,
+        tx_size_wide_unit, txsize_sqr_up_map,
+    };
+    use crate::av1::common::idct::av1_get_tx_scale;
+    use crate::av1::encoder::encodemb::dc_coeff_scale;
+    use crate::av1::encoder::types::*;
+    use crate::platform::c_assert;
+    use crate::types::*;
+
+    use super::{
+        av1_intra_tx_prune_nn_thresh_8x8, av1_intra_tx_split_8x8_mean, av1_intra_tx_split_8x8_std,
+        PROB_THRESH_OFFSET_TX_TYPE,
+    };
+
+    pub(super) const TX_TYPE_TABLE_2D: [i32; 16] = [
+        DCT_DCT as i32,
+        DCT_ADST as i32,
+        DCT_FLIPADST as i32,
+        V_DCT as i32,
+        ADST_DCT as i32,
+        ADST_ADST as i32,
+        ADST_FLIPADST as i32,
+        V_ADST as i32,
+        FLIPADST_DCT as i32,
+        FLIPADST_ADST as i32,
+        FLIPADST_FLIPADST as i32,
+        V_FLIPADST as i32,
+        H_DCT as i32,
+        H_ADST as i32,
+        H_FLIPADST as i32,
+        IDTX as i32,
+    ];
+
+    const PRUNE_2D_THRESH_4X4: [f32; 14] = [
+        0.00549f32, 0.01306f32, 0.02039f32, 0.02747f32, 0.03406f32, 0.04065f32, 0.04724f32,
+        0.05383f32, 0.06067f32, 0.06799f32, 0.07605f32, 0.08533f32, 0.09778f32, 0.11780f32,
+    ];
+    const PRUNE_2D_THRESH_8X8: [f32; 14] = [
+        0.00037f32, 0.00183f32, 0.00525f32, 0.01038f32, 0.01697f32, 0.02502f32, 0.03381f32,
+        0.04333f32, 0.05286f32, 0.06287f32, 0.07434f32, 0.08850f32, 0.10803f32, 0.14124f32,
+    ];
+    const PRUNE_2D_THRESH_16X16: [f32; 10] = [
+        0.01404f32, 0.02000f32, 0.04211f32, 0.05164f32, 0.05798f32, 0.06335f32, 0.06897f32,
+        0.07629f32, 0.08875f32, 0.11169f32,
+    ];
+    const PRUNE_2D_THRESH_4X8: [f32; 14] = [
+        0.00183f32, 0.00745f32, 0.01428f32, 0.02185f32, 0.02966f32, 0.03723f32, 0.04456f32,
+        0.05188f32, 0.05920f32, 0.06702f32, 0.07605f32, 0.08704f32, 0.10168f32, 0.12585f32,
+    ];
+    const PRUNE_2D_THRESH_8X4: [f32; 14] = [
+        0.00085f32, 0.00476f32, 0.01135f32, 0.01892f32, 0.02698f32, 0.03528f32, 0.04358f32,
+        0.05164f32, 0.05994f32, 0.06848f32, 0.07849f32, 0.09021f32, 0.10583f32, 0.13123f32,
+    ];
+    const PRUNE_2D_THRESH_8X16: [f32; 14] = [
+        0.00037f32, 0.00232f32, 0.00671f32, 0.01257f32, 0.01965f32, 0.02722f32, 0.03552f32,
+        0.04382f32, 0.05237f32, 0.06189f32, 0.07336f32, 0.08728f32, 0.10730f32, 0.14221f32,
+    ];
+    const PRUNE_2D_THRESH_16X8: [f32; 14] = [
+        0.00061f32, 0.00330f32, 0.00818f32, 0.01453f32, 0.02185f32, 0.02966f32, 0.03772f32,
+        0.04578f32, 0.05383f32, 0.06262f32, 0.07288f32, 0.08582f32, 0.10339f32, 0.13464f32,
+    ];
+    const PRUNE_2D_THRESH_4X16: [f32; 14] = [
+        0.00232f32, 0.00671f32, 0.01257f32, 0.01941f32, 0.02673f32, 0.03430f32, 0.04211f32,
+        0.04968f32, 0.05750f32, 0.06580f32, 0.07507f32, 0.08655f32, 0.10242f32, 0.12878f32,
+    ];
+    const PRUNE_2D_THRESH_16X4: [f32; 14] = [
+        0.00110f32, 0.00525f32, 0.01208f32, 0.01990f32, 0.02795f32, 0.03601f32, 0.04358f32,
+        0.05115f32, 0.05896f32, 0.06702f32, 0.07629f32, 0.08752f32, 0.10217f32, 0.12610f32,
+    ];
+
+    static PRUNE_2D_ADAPTIVE_THRESHOLDS: [Option<&'static [f32]>; 19] = [
+        Some(&PRUNE_2D_THRESH_4X4),
+        Some(&PRUNE_2D_THRESH_8X8),
+        Some(&PRUNE_2D_THRESH_16X16),
+        None,
+        None,
+        Some(&PRUNE_2D_THRESH_4X8),
+        Some(&PRUNE_2D_THRESH_8X4),
+        Some(&PRUNE_2D_THRESH_8X16),
+        Some(&PRUNE_2D_THRESH_16X8),
+        None,
+        None,
+        None,
+        None,
+        Some(&PRUNE_2D_THRESH_4X16),
+        Some(&PRUNE_2D_THRESH_16X4),
+        None,
+        None,
+        None,
+        None,
+    ];
+
+    static AV1_DERIVED_INTRA_TX_USED_FLAG: [u16; 13] = [
+        0x209, 0x403, 0x805, 0x20f, 0x9, 0x9, 0x9, 0x805, 0x403, 0x205, 0x403, 0x805, 0x209,
+    ];
+    static AV1_REDUCED_INTRA_TX_USED_FLAG: [u16; 13] = [
+        0x80f, 0x40f, 0x80f, 0x20f, 0x80f, 0x40f, 0x80f, 0x80f, 0x40f, 0x80f, 0x40f, 0x80f, 0xc0e,
+    ];
+    static AV1_EXT_TX_USED_FLAG: [u16; 6] = [0x1, 0x201, 0x20f, 0xe0f, 0xfff, 0xffff];
+
+    static SKIP_PRED_THRESHOLD: [[u32; 22]; 3] = [
+        [
+            64, 64, 64, 70, 60, 60, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 64, 64, 70, 70, 68, 68,
+        ],
+        [
+            88, 88, 88, 86, 87, 87, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 88, 88, 86, 86, 68, 68,
+        ],
+        [
+            90, 93, 93, 90, 93, 93, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 90, 90, 90, 90, 74, 74,
+        ],
+    ];
+
+    pub(super) static MAX_PREDICT_SF_TX_SIZE: [TX_SIZE; 22] = [
+        TX_4X4 as i32 as TX_SIZE,
+        TX_4X8 as i32 as TX_SIZE,
+        TX_8X4 as i32 as TX_SIZE,
+        TX_8X8 as i32 as TX_SIZE,
+        TX_8X16 as i32 as TX_SIZE,
+        TX_16X8 as i32 as TX_SIZE,
+        TX_16X16 as i32 as TX_SIZE,
+        TX_16X16 as i32 as TX_SIZE,
+        TX_16X16 as i32 as TX_SIZE,
+        TX_16X16 as i32 as TX_SIZE,
+        TX_16X16 as i32 as TX_SIZE,
+        TX_16X16 as i32 as TX_SIZE,
+        TX_16X16 as i32 as TX_SIZE,
+        TX_16X16 as i32 as TX_SIZE,
+        TX_16X16 as i32 as TX_SIZE,
+        TX_16X16 as i32 as TX_SIZE,
+        TX_4X16 as i32 as TX_SIZE,
+        TX_16X4 as i32 as TX_SIZE,
+        TX_8X8 as i32 as TX_SIZE,
+        TX_8X8 as i32 as TX_SIZE,
+        TX_16X16 as i32 as TX_SIZE,
+        TX_16X16 as i32 as TX_SIZE,
+    ];
+
+    static SQRT_TX_PIXELS_2D: [i32; 19] = [
+        4, 8, 16, 32, 32, 6, 6, 12, 12, 23, 23, 32, 32, 8, 8, 16, 16, 23, 23,
+    ];
+
+    static NUM_INTER_TX_NO_SPLIT_CAND: [i32; 2] = [4, 3];
+    static PRUNE_FACTORS: [i32; 5] = [200, 200, 120, 80, 40];
+    static MUL_FACTORS: [i32; 5] = [80, 80, 70, 50, 30];
+
+    #[inline(always)]
+    pub(super) fn rdcost(rdmult: i32, rate: i32, dist: i64) -> i64 {
+        ((rate as i64 * rdmult as i64 + (1 << 9 >> 1) as i64) >> 9)
+            + dist * (1 << RDDIV_BITS) as i64
     }
-    (*rd_stats_dst).rate =
-        (if ((*rd_stats_dst).rate as i64 + (*rd_stats_src).rate as i64) < 2147483647 as i64 {
-            (*rd_stats_dst).rate as i64 + (*rd_stats_src).rate as i64
+
+    #[inline(always)]
+    pub(super) fn rdcost_i64_rate(rdmult: i32, rate: i64, dist: i64) -> i64 {
+        ((rate * rdmult as i64 + (1 << 9 >> 1) as i64) >> 9) + dist * (1 << RDDIV_BITS) as i64
+    }
+
+    pub(super) use crate::av1::encoder::rd::core_impl::{init_rd_stats, invalid_rd_stats};
+
+    #[inline]
+    pub(super) fn merge_rd_stats(dst: &mut RD_STATS, src: &RD_STATS) {
+        if dst.rate == i32::MAX || src.rate == i32::MAX {
+            *dst = invalid_rd_stats();
+            return;
+        }
+        let sum_rate = dst.rate as i64 + src.rate as i64;
+        dst.rate = sum_rate.min(i32::MAX as i64) as i32;
+        if dst.zero_rate == 0 {
+            dst.zero_rate = src.zero_rate;
+        }
+        dst.dist += src.dist;
+        if dst.sse < i64::MAX && src.sse < i64::MAX {
+            dst.sse += src.sse;
+        }
+        dst.skip_txfm &= src.skip_txfm;
+    }
+
+    #[inline]
+    pub(super) fn merge_rd_stats_weighted(dst: &mut RD_STATS, src: &RD_STATS) {
+        if dst.rate == i32::MAX || src.rate == i32::MAX {
+            *dst = invalid_rd_stats();
+            return;
+        }
+        let sum_rate = dst.rate as i64 + src.rate as i64;
+        dst.rate = sum_rate.min(i32::MAX as i64) as i32;
+        if dst.zero_rate == 0 {
+            dst.zero_rate = src.zero_rate;
+        }
+        dst.dist += src.dist * 15 / 16;
+        if dst.sse < i64::MAX && src.sse < i64::MAX {
+            dst.sse += src.sse * 15 / 16;
+        }
+        dst.skip_txfm &= src.skip_txfm;
+    }
+
+    /// The lowest rate that alone, without any distortion, costs more than `rd`:
+    /// `RDCOST(rdmult, rate, 0) > rd`. `i32::MAX` when no useful one exists.
+    #[inline]
+    pub(super) fn lowest_rate_above(rdmult: i32, rd: i64) -> i32 {
+        if rdmult <= 0 || !(0..i64::MAX >> 10).contains(&rd) {
+            return i32::MAX;
+        }
+        let cost = ((rd + 1) << 9) - (1 << 9 >> 1);
+        let rate = (cost + i64::from(rdmult) - 1) / i64::from(rdmult);
+        rate.min(i64::from(i32::MAX)) as i32
+    }
+
+    #[inline]
+    pub(super) fn sort_rd(rds: &mut [i64], txk: &mut [i32]) {
+        let len = rds.len().min(txk.len());
+        let mut i: usize = 1;
+        while i < len {
+            let mut j: usize = 0;
+            while j < i {
+                if rds[j] > rds[i] {
+                    rds[j..=i].rotate_right(1);
+                    txk[j..=i].rotate_right(1);
+                    break;
+                }
+                j += 1;
+            }
+            i += 1;
+        }
+    }
+
+    #[inline(always)]
+    fn cmp_swap_desc(k: &mut [f32], v: &mut [i32], a: usize, b: usize) {
+        if !(k[a] >= k[b]) {
+            k.swap(a, b);
+            v.swap(a, b);
+        }
+    }
+
+    #[inline]
+    pub(super) fn sort_fi32_16(k: &mut [f32; 16], v: &mut [i32; 16]) {
+        const PAIRS: [(usize, usize); 65] = [
+            (0, 1),
+            (2, 3),
+            (4, 5),
+            (6, 7),
+            (8, 9),
+            (10, 11),
+            (12, 13),
+            (14, 15),
+            (0, 2),
+            (1, 3),
+            (4, 6),
+            (5, 7),
+            (8, 10),
+            (9, 11),
+            (12, 14),
+            (13, 15),
+            (1, 2),
+            (5, 6),
+            (0, 4),
+            (3, 7),
+            (9, 10),
+            (13, 14),
+            (8, 12),
+            (11, 15),
+            (1, 5),
+            (2, 6),
+            (9, 13),
+            (10, 14),
+            (0, 8),
+            (7, 15),
+            (1, 4),
+            (3, 6),
+            (9, 12),
+            (11, 14),
+            (2, 4),
+            (3, 5),
+            (10, 12),
+            (11, 13),
+            (1, 9),
+            (6, 14),
+            (3, 4),
+            (11, 12),
+            (1, 8),
+            (2, 10),
+            (5, 13),
+            (7, 14),
+            (3, 11),
+            (2, 8),
+            (4, 12),
+            (7, 13),
+            (3, 10),
+            (5, 12),
+            (3, 9),
+            (6, 12),
+            (3, 8),
+            (7, 12),
+            (5, 9),
+            (6, 10),
+            (4, 8),
+            (7, 11),
+            (5, 8),
+            (7, 10),
+            (6, 8),
+            (7, 9),
+            (7, 8),
+        ];
+        for &(a, b) in &PAIRS {
+            cmp_swap_desc(k, v, a, b);
+        }
+    }
+
+    #[inline]
+    pub(super) fn sort_fi32_8(k: &mut [f32; 8], v: &mut [i32; 8]) {
+        const PAIRS: [(usize, usize); 19] = [
+            (0, 1),
+            (2, 3),
+            (4, 5),
+            (6, 7),
+            (0, 2),
+            (1, 3),
+            (4, 6),
+            (5, 7),
+            (1, 2),
+            (5, 6),
+            (0, 4),
+            (3, 7),
+            (1, 5),
+            (2, 6),
+            (1, 4),
+            (3, 6),
+            (2, 4),
+            (3, 5),
+            (3, 4),
+        ];
+        for &(a, b) in &PAIRS {
+            cmp_swap_desc(k, v, a, b);
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn check_bit_mask(mask: u16, val: i32) -> bool {
+        (mask as i32) & (1 << val) != 0
+    }
+
+    #[inline(always)]
+    pub(super) fn set_bit_mask(mask: &mut u16, val: i32) {
+        *mask = (*mask as i32 | (1 << val)) as u16;
+    }
+
+    #[inline(always)]
+    pub(super) fn unset_bit_mask(mask: &mut u16, val: i32) {
+        *mask = (*mask as i32 & !(1 << val)) as u16;
+    }
+
+    #[inline(always)]
+    pub(super) fn hbd_round_shift_i64(val: i64, bd: i32) -> i64 {
+        let shift = (bd - 8) * 2;
+        (val + ((1 << shift) >> 1) as i64) >> shift
+    }
+
+    #[inline(always)]
+    pub(super) fn hbd_round_shift_u32(val: u32, bd: i32) -> u32 {
+        let shift = (bd - 8) * 2;
+        val.wrapping_add(((1 << shift) >> 1) as u32) >> shift
+    }
+
+    #[inline(always)]
+    pub(super) fn hbd_round_shift_u64(val: u64, bd: i32) -> u64 {
+        let shift = (bd - 8) * 2;
+        val.wrapping_add(((1 << shift) >> 1) as u64) >> shift
+    }
+
+    #[inline]
+    pub(super) fn get_adaptive_thresholds(
+        tx_size: TX_SIZE,
+        tx_set_type: TxSetType,
+        prune_2d_txfm_mode: TX_TYPE_PRUNE_MODE,
+    ) -> f32 {
+        const PRUNE_AGGR_TABLE: [[i32; 2]; 5] = [[4, 1], [6, 3], [9, 6], [9, 6], [12, 9]];
+        let mode_idx = (prune_2d_txfm_mode as i32 - TX_TYPE_PRUNE_1 as i32) as usize;
+        let pruning_aggressiveness: i32 = if tx_set_type as i32 == EXT_TX_SET_ALL16 as i32 {
+            PRUNE_AGGR_TABLE[mode_idx][0]
+        } else if tx_set_type as i32 == EXT_TX_SET_DTT9_IDTX_1DDCT as i32 {
+            PRUNE_AGGR_TABLE[mode_idx][1]
         } else {
-            2147483647 as i64
-        }) as i32;
-    if (*rd_stats_dst).zero_rate == 0 {
-        (*rd_stats_dst).zero_rate = (*rd_stats_src).zero_rate;
+            0
+        };
+        let table = PRUNE_2D_ADAPTIVE_THRESHOLDS[tx_size as usize]
+            .expect("adaptive threshold table exists for pruned tx_size");
+        table[pruning_aggressiveness as usize]
     }
-    (*rd_stats_dst).dist += (*rd_stats_src).dist * 15 as i64 / 16 as i64;
-    if (*rd_stats_dst).sse < i64::MAX as i64 && (*rd_stats_src).sse < i64::MAX as i64 {
-        (*rd_stats_dst).sse += (*rd_stats_src).sse * 15 as i64 / 16 as i64;
+
+    #[inline]
+    pub(super) fn find_mb_rd_info(
+        num: i32,
+        index_start: i32,
+        ref_best_rd: i64,
+        hash: u32,
+        mut hash_at: impl FnMut(usize) -> u32,
+    ) -> i32 {
+        if ref_best_rd == i64::MAX {
+            return -1;
+        }
+        for i in 0..num {
+            let index = (index_start + i) % RD_RECORD_BUFFER_LEN;
+            if hash_at(index as usize) == hash {
+                return index;
+            }
+        }
+        -1
     }
-    (*rd_stats_dst).skip_txfm =
-        ((*rd_stats_dst).skip_txfm as i32 & (*rd_stats_src).skip_txfm as i32) as u8;
+
+    #[inline]
+    pub(super) fn alloc_mb_rd_record_slot(num: i32, index_start: i32) -> (usize, i32, i32) {
+        if num < RD_RECORD_BUFFER_LEN {
+            let index = (index_start + num) % RD_RECORD_BUFFER_LEN;
+            (index as usize, num + 1, index_start)
+        } else {
+            let index = index_start;
+            let next_start = (index_start + 1) % RD_RECORD_BUFFER_LEN;
+            (index as usize, num, next_start)
+        }
+    }
+
+    #[inline]
+    pub(super) fn compute_block_mse_q8(sse: u64, visible_cols: i32, visible_rows: i32) -> u32 {
+        256u64
+            .wrapping_mul(sse)
+            .wrapping_div((visible_cols * visible_rows) as u64) as u32
+    }
+
+    #[inline]
+    pub(super) fn compute_pixel_diff_stats(
+        sse: u64,
+        sum: i32,
+        visible_cols: i32,
+        visible_rows: i32,
+    ) -> (u32, i64, u64) {
+        let norm_factor: f64 = 1.0f64 / (visible_cols * visible_rows) as f64;
+        let sign_sum: i32 = if sum > 0 { 1 } else { -1 };
+        let abs_mean = ((norm_factor * sum.wrapping_abs() as f64) as i64) << 7;
+        let per_px_mean = sign_sum as i64 * abs_mean;
+        let block_mse_q8 = (norm_factor * 256u64.wrapping_mul(sse) as f64) as u32;
+        let block_var = sse.wrapping_sub((norm_factor * sum as f64 * sum as f64) as u64);
+        (block_mse_q8, per_px_mean, block_var)
+    }
+
+    #[inline]
+    pub(super) fn predict_skip_txfm_initial(
+        dist: i64,
+        bw: i32,
+        bh: i32,
+        dc_q: i16,
+        skip_txfm_level: u32,
+    ) -> Option<i32> {
+        let mse = dist / bw as i64 / bh as i64;
+        let normalized_dc_q = (dc_q as i32 >> 3) as i16;
+        let mse_thresh = normalized_dc_q as i64 * normalized_dc_q as i64 / 8;
+        let pred_err = if skip_txfm_level >= 2 { dist } else { mse };
+        if pred_err > mse_thresh {
+            Some(0)
+        } else if skip_txfm_level >= 2 {
+            Some(1)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub(super) fn skip_txfm_thresholds(
+        bd: i32,
+        bsize: BLOCK_SIZE,
+        dc_q: i16,
+        ac_q: i16,
+    ) -> (u32, u32) {
+        let bd_idx = if bd == 8 {
+            0
+        } else if bd == 10 {
+            1
+        } else {
+            2
+        };
+        let max_qcoef_thresh = SKIP_PRED_THRESHOLD[bd_idx][bsize as usize];
+        (
+            max_qcoef_thresh.wrapping_mul(dc_q as u32),
+            max_qcoef_thresh.wrapping_mul(ac_q as u32),
+        )
+    }
+
+    #[inline]
+    pub(super) fn check_skip_txfm_coefs(
+        coefs: &[tran_low_t],
+        dc_thresh: u32,
+        ac_thresh: u32,
+    ) -> bool {
+        if let Some((&dc, ac_slice)) = coefs.split_first() {
+            if ((dc.wrapping_abs() as u32) << 7) >= dc_thresh {
+                return false;
+            }
+            for &ac in ac_slice {
+                if ((ac.wrapping_abs() as u32) << 7) >= ac_thresh {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    #[inline]
+    pub(super) fn apply_skip_txfm_rd_stats(
+        rd_stats: &mut RD_STATS,
+        bsize: BLOCK_SIZE,
+        tx_size: TX_SIZE,
+        is_hbd: bool,
+        bd: i32,
+        mut dist: i64,
+        zero_blk_rate: i32,
+    ) {
+        rd_stats.skip_txfm = 1;
+        if is_hbd {
+            dist = hbd_round_shift_i64(dist, bd);
+        }
+        rd_stats.sse = dist << 4;
+        rd_stats.dist = rd_stats.sse;
+        let num_tx_w =
+            block_size_wide[bsize as usize] as i32 >> tx_size_wide_log2[tx_size as usize];
+        let num_tx_h =
+            block_size_high[bsize as usize] as i32 >> tx_size_high_log2[tx_size as usize];
+        rd_stats.rate = zero_blk_rate * num_tx_w * num_tx_h;
+    }
+
+    #[inline]
+    pub(super) fn push_inter_block_tx_no_split_rd(
+        top_rd: &mut [[i64; 4]; 4],
+        skip_mode: bool,
+        is_intrabc: bool,
+        tmp_rd: i64,
+        blk_idx: i32,
+        prune_lvl: i32,
+    ) {
+        c_assert!(
+            blk_idx < 1 << ((7 - 6) * 2),
+            c"blk_idx < MAX_TX_BLOCKS_IN_MAX_SB",
+            c"upstream/aom/av1/encoder/tx_search.c",
+            321,
+            c"push_inter_block_tx_no_split_rd"
+        );
+        if prune_lvl == 0 || blk_idx == -1 || tmp_rd == i64::MAX || skip_mode || is_intrabc {
+            return;
+        }
+        c_assert!(
+            prune_lvl <= 2,
+            c"prune_inter_tx_split_rd_eval_lvl <= 2",
+            c"upstream/aom/av1/encoder/tx_search.c",
+            329,
+            c"push_inter_block_tx_no_split_rd"
+        );
+        let num_top_cand = NUM_INTER_TX_NO_SPLIT_CAND[(prune_lvl - 1) as usize] as usize;
+        c_assert!(
+            num_top_cand <= 4,
+            c"num_top_cand <= TOP_INTER_TX_NO_SPLIT_COUNT",
+            c"upstream/aom/av1/encoder/tx_search.c",
+            332,
+            c"push_inter_block_tx_no_split_rd"
+        );
+        let row = &mut top_rd[blk_idx as usize][..num_top_cand];
+        for i in 0..num_top_cand {
+            if tmp_rd < row[i] {
+                row[i..].rotate_right(1);
+                row[i] = tmp_rd;
+                break;
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn prune_tx_split_eval_using_no_split_rd(
+        top_rd: &[[i64; 4]; 4],
+        skip_mode: bool,
+        is_intrabc: bool,
+        tmp_rd: i64,
+        blk_idx: i32,
+        prune_lvl: i32,
+    ) -> bool {
+        if prune_lvl == 0 || blk_idx == -1 || tmp_rd == i64::MAX || skip_mode || is_intrabc {
+            return false;
+        }
+        c_assert!(
+            prune_lvl <= 2,
+            c"prune_inter_tx_split_rd_eval_lvl <= 2",
+            c"upstream/aom/av1/encoder/tx_search.c",
+            358,
+            c"prune_tx_split_eval_using_no_split_rd"
+        );
+        let num_top_cand = NUM_INTER_TX_NO_SPLIT_CAND[(prune_lvl - 1) as usize] as usize;
+        c_assert!(
+            num_top_cand <= 4,
+            c"num_top_cand <= TOP_INTER_TX_NO_SPLIT_COUNT",
+            c"upstream/aom/av1/encoder/tx_search.c",
+            361,
+            c"prune_tx_split_eval_using_no_split_rd"
+        );
+        let worst = top_rd[blk_idx as usize][num_top_cand - 1];
+        worst != i64::MAX && tmp_rd > worst
+    }
+
+    #[inline]
+    pub(super) fn get_search_init_depth(
+        mi_width: i32,
+        mi_height: i32,
+        is_inter: i32,
+        tx_sf: &TX_SPEED_FEATURES,
+        tx_size_search_method: i32,
+    ) -> i32 {
+        if tx_size_search_method == USE_LARGESTALL as i32 {
+            return MAX_VARTX_DEPTH;
+        }
+        if tx_sf.tx_size_search_lgr_block != 0
+            && (mi_width > mi_size_wide[BLOCK_64X64 as usize] as i32
+                || mi_height > mi_size_high[BLOCK_64X64 as usize] as i32)
+        {
+            return MAX_VARTX_DEPTH;
+        }
+        if is_inter != 0 {
+            if mi_height != mi_width {
+                tx_sf.inter_tx_size_search_init_depth_rect
+            } else {
+                tx_sf.inter_tx_size_search_init_depth_sqr
+            }
+        } else if mi_height != mi_width {
+            tx_sf.intra_tx_size_search_init_depth_rect
+        } else {
+            tx_sf.intra_tx_size_search_init_depth_sqr
+        }
+    }
+
+    #[inline]
+    pub(super) fn should_recon_intra(
+        is_inter: i32,
+        best_eob: u16,
+        blk_row: i32,
+        blk_col: i32,
+        tx_size: TX_SIZE,
+        plane_bsize: BLOCK_SIZE,
+    ) -> bool {
+        is_inter == 0
+            && best_eob != 0
+            && (blk_row + tx_size_high_unit[tx_size as usize]
+                < mi_size_high[plane_bsize as usize] as i32
+                || blk_col + tx_size_wide_unit[tx_size as usize]
+                    < mi_size_wide[plane_bsize as usize] as i32)
+    }
+
+    #[inline(always)]
+    pub(super) fn quant_mode_for_skip_trellis(skip_trellis: i32) -> i32 {
+        if skip_trellis != 0 && USE_B_QUANT_NO_TRELLIS != 0 {
+            AV1_XFORM_QUANT_B as i32
+        } else {
+            AV1_XFORM_QUANT_FP as i32
+        }
+    }
+
+    #[inline]
+    pub(super) fn scale_tx_domain_dist(dist: i64, sse: i64, tx_size: TX_SIZE) -> (i64, i64) {
+        let shift = (MAX_TX_SCALE - av1_get_tx_scale(tx_size)) * 2;
+        if shift < 0 {
+            (dist << -shift, sse << -shift)
+        } else {
+            (dist >> shift, sse >> shift)
+        }
+    }
+
+    #[inline]
+    pub(super) fn mark_separ_skipped_1d(
+        rds: &mut [i64; 4],
+        idxs: &mut [i32; 4],
+        skip: &mut [i32; 4],
+    ) {
+        sort_rd(rds, idxs);
+        let threshold = rds[0] as f64 * 1.2f64;
+        for idx in 1..4 {
+            if (rds[idx] as f64) > threshold {
+                skip[idxs[idx] as usize] = 1;
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn finalize_prune_txk_type_separ(
+        rds_h: &[i64; 4],
+        rds_v: &[i64; 4],
+        idx_h: &[i32; 4],
+        idx_v: &[i32; 4],
+        skip_h: &[i32; 4],
+        skip_v: &[i32; 4],
+        allowed_tx_mask: i16,
+        prune_factor: i32,
+        mut num_sel: i32,
+        txk_map: &mut [i32; 16],
+    ) -> u16 {
+        const SEL_PATTERN_V: [usize; 16] = [0, 0, 1, 1, 0, 2, 1, 2, 2, 0, 3, 1, 3, 2, 3, 3];
+        const SEL_PATTERN_H: [usize; 16] = [0, 1, 0, 1, 2, 0, 2, 1, 2, 3, 0, 3, 1, 3, 2, 3];
+        let mut rds = [0i64; 16];
+        let mut num_cand: usize = 0;
+        let mut last: usize = TX_TYPES as usize - 1;
+        for i in 0..16 {
+            let i_v = SEL_PATTERN_V[i];
+            let i_h = SEL_PATTERN_H[i];
+            let iv = idx_v[i_v] as usize;
+            let ih = idx_h[i_h] as usize;
+            let tx_type = TX_TYPE_TABLE_2D[iv * 4 + ih];
+            if (allowed_tx_mask as i32 & (1 << tx_type)) == 0 || skip_h[ih] != 0 || skip_v[iv] != 0
+            {
+                txk_map[last] = tx_type;
+                last = last.wrapping_sub(1);
+            } else {
+                txk_map[num_cand] = tx_type;
+                let mut sum_rd = rds_v[i_v] + rds_h[i_h];
+                if sum_rd == 0 {
+                    sum_rd = 1;
+                }
+                rds[num_cand] = sum_rd;
+                num_cand += 1;
+            }
+        }
+        sort_rd(&mut rds[..num_cand], &mut txk_map[..num_cand]);
+        let mut prune = !(1i32 << txk_map[0]) as u16;
+        num_sel = num_sel.min(num_cand as i32);
+        for i in 1..(num_sel.max(0) as usize) {
+            let factor = 1800i64 * (rds[i] - rds[0]) / rds[0];
+            if factor >= prune_factor as i64 {
+                break;
+            }
+            prune = (prune as i32 & !(1 << txk_map[i])) as u16;
+        }
+        prune
+    }
+
+    #[inline]
+    pub(super) fn finalize_prune_txk_type(
+        rds: &mut [i64; 16],
+        num_cand: usize,
+        prune_factor: i32,
+        txk_map: &mut [i32; 16],
+    ) -> u16 {
+        if num_cand == 0 {
+            return 0xffff;
+        }
+        sort_rd(&mut rds[..num_cand], &mut txk_map[..num_cand]);
+        let mut prune = !(1i32 << txk_map[0]) as u16;
+        for idx in 1..num_cand {
+            let factor = 1000i64 * (rds[idx] - rds[0]) / rds[0];
+            if factor >= prune_factor as i64 {
+                break;
+            }
+            prune = (prune as i32 & !(1 << txk_map[idx])) as u16;
+        }
+        prune
+    }
+
+    #[inline]
+    pub(super) fn get_energy_distribution_finer(
+        diff: &[i16],
+        stride: usize,
+        bw: usize,
+        bh: usize,
+        hordist: &mut [f32],
+        verdist: &mut [f32],
+    ) {
+        let mut esq = [0u32; 256];
+        let w_shift: usize = usize::from(bw > 8);
+        let h_shift: usize = usize::from(bh > 8);
+        let esq_w = bw >> w_shift;
+        let esq_h = bh >> h_shift;
+        let esq_sz = esq_w * esq_h;
+
+        if w_shift != 0 {
+            for i in 0..bh {
+                let row_base = (i >> h_shift) * esq_w;
+                let cur_esq_row = &mut esq[row_base..row_base + esq_w];
+                let cur_diff_row = &diff[i * stride..i * stride + bw];
+                for (dst, pair) in cur_esq_row.iter_mut().zip(cur_diff_row.chunks_exact(2)) {
+                    let d0 = pair[0] as i32;
+                    let d1 = pair[1] as i32;
+                    let e = d0.wrapping_mul(d0).wrapping_add(d1.wrapping_mul(d1)) as u32;
+                    *dst = dst.wrapping_add(e);
+                }
+            }
+        } else {
+            for i in 0..bh {
+                let row_base = (i >> h_shift) * esq_w;
+                let cur_esq_row = &mut esq[row_base..row_base + esq_w];
+                let cur_diff_row = &diff[i * stride..i * stride + bw];
+                for (dst, &d) in cur_esq_row.iter_mut().zip(cur_diff_row.iter()) {
+                    let di = d as i32;
+                    *dst = dst.wrapping_add(di.wrapping_mul(di) as u32);
+                }
+            }
+        }
+
+        let mut total: u64 = 0;
+        for &e in &esq[..esq_sz] {
+            total = total.wrapping_add(e as u64);
+        }
+        let hor = &mut hordist[..esq_w - 1];
+        let ver = &mut verdist[..esq_h - 1];
+        if total == 0 {
+            hor.fill(1.0f32 / esq_w as f32);
+            ver.fill(1.0f32 / esq_h as f32);
+            return;
+        }
+        let e_recip = 1.0f32 / total as f32;
+        hor.fill(0.0f32);
+        ver.fill(0.0f32);
+        for (i, ver_slot) in ver.iter_mut().enumerate() {
+            let cur_esq_row = &esq[i * esq_w..i * esq_w + esq_w];
+            for j in 0..(esq_w - 1) {
+                let v = cur_esq_row[j] as f32;
+                hor[j] += v;
+                *ver_slot += v;
+            }
+            *ver_slot += cur_esq_row[esq_w - 1] as f32;
+        }
+        let last_esq_row = &esq[(esq_h - 1) * esq_w..(esq_h - 1) * esq_w + esq_w];
+        for j in 0..(esq_w - 1) {
+            hor[j] += last_esq_row[j] as f32;
+        }
+        for h in hor.iter_mut() {
+            *h *= e_recip;
+        }
+        for v in ver.iter_mut() {
+            *v *= e_recip;
+        }
+    }
+
+    #[inline]
+    pub(super) fn compute_2d_raw_scores(hscores: &[f32; 4], vscores: &[f32; 4]) -> [f32; 16] {
+        let mut scores_2d_raw = [0.0f32; 16];
+        for i in 0..4 {
+            let vs = vscores[i];
+            scores_2d_raw[i * 4] = vs * hscores[0];
+            scores_2d_raw[i * 4 + 1] = vs * hscores[1];
+            scores_2d_raw[i * 4 + 2] = vs * hscores[2];
+            scores_2d_raw[i * 4 + 3] = vs * hscores[3];
+        }
+        scores_2d_raw
+    }
+
+    #[inline]
+    pub(super) fn select_prune_2d_candidates(
+        scores_2d_raw: &[f32; 16],
+        tx_size: TX_SIZE,
+        tx_set_type: TxSetType,
+        prune_2d_txfm_mode: TX_TYPE_PRUNE_MODE,
+        txk_map: &mut [i32; 16],
+        allowed_tx_mask: &mut u16,
+    ) {
+        let score_thresh = get_adaptive_thresholds(tx_size, tx_set_type, prune_2d_txfm_mode);
+        let mut max_score_i: usize = 0;
+        let mut max_score: f32 = 0.0f32;
+        let mut allow_bitmask: u16 = 0;
+        let mut sum_score: f32 = 0.0f32;
+        let mut allow_count: usize = 0;
+        let mut tx_type_allowed = [TX_TYPE_INVALID as i32; 16];
+        let mut scores_2d = [-1.0f32; 16];
+
+        for tx_idx in 0..TX_TYPES as usize {
+            let tx_type = TX_TYPE_TABLE_2D[tx_idx];
+            if !check_bit_mask(*allowed_tx_mask, tx_type) {
+                continue;
+            }
+            let s = scores_2d_raw[tx_idx];
+            if s > max_score {
+                max_score = s;
+                max_score_i = tx_idx;
+            }
+            if s >= score_thresh {
+                set_bit_mask(&mut allow_bitmask, tx_type);
+                sum_score += s;
+                scores_2d[allow_count] = s;
+                tx_type_allowed[allow_count] = tx_type;
+                allow_count += 1;
+            }
+        }
+
+        if !check_bit_mask(allow_bitmask, TX_TYPE_TABLE_2D[max_score_i]) {
+            set_bit_mask(&mut allow_bitmask, TX_TYPE_TABLE_2D[max_score_i]);
+            *txk_map = TX_TYPE_TABLE_2D;
+            *allowed_tx_mask = allow_bitmask;
+            return;
+        }
+
+        if allow_count <= 8 {
+            let k8: &mut [f32; 8] = (&mut scores_2d[..8]).try_into().unwrap();
+            let v8: &mut [i32; 8] = (&mut tx_type_allowed[..8]).try_into().unwrap();
+            sort_fi32_8(k8, v8);
+        } else {
+            sort_fi32_16(&mut scores_2d, &mut tx_type_allowed);
+        }
+
+        if prune_2d_txfm_mode as i32 >= TX_TYPE_PRUNE_4 as i32 {
+            let mut temp_score: f32 = 0.0f32;
+            let mut score_ratio: f32 = 0.0f32;
+            let mut tx_idx: usize = 0;
+            let mut tx_count: i32 = 0;
+            let inv_sum_score: f32 = 100.0f32 / sum_score;
+            while tx_idx < allow_count {
+                if (score_ratio as f64) > 30.0f64 && tx_count >= 2 {
+                    break;
+                }
+                c_assert!(
+                    check_bit_mask(allow_bitmask, tx_type_allowed[tx_idx]),
+                    c"check_bit_mask(allow_bitmask, tx_type_allowed[tx_idx])",
+                    c"upstream/aom/av1/encoder/tx_search.c",
+                    1664,
+                    c"prune_tx_2D"
+                );
+                temp_score += scores_2d[tx_idx];
+                score_ratio = temp_score * inv_sum_score;
+                tx_count += 1;
+                tx_idx += 1;
+            }
+            while tx_idx < allow_count {
+                unset_bit_mask(&mut allow_bitmask, tx_type_allowed[tx_idx]);
+                tx_idx += 1;
+            }
+        }
+
+        *txk_map = tx_type_allowed;
+        *allowed_tx_mask = allow_bitmask;
+    }
+
+    #[inline]
+    pub(super) fn get_var(mean: f32, x2_sum: f64, num: i32) -> f32 {
+        let e_x2 = (x2_sum / num as f64) as f32;
+        e_x2 - mean * mean
+    }
+
+    #[inline]
+    pub(super) fn get_dev(mean: f32, x2_sum: f64, num: i32) -> f32 {
+        let diff = get_var(mean, x2_sum, num);
+        if diff > 0.0f32 {
+            diff.sqrt()
+        } else {
+            0.0f32
+        }
+    }
+
+    #[inline]
+    pub(super) fn subblock_dims(bw: i32, bh: i32) -> (i32, i32) {
+        let subh = if bh >= bw { bh >> 1 } else { bh };
+        let subw = if bw >= bh { bw >> 1 } else { bw };
+        (subw, subh)
+    }
+
+    #[inline]
+    pub(super) fn compute_mean_dev_features(
+        subblocks: &[(i32, i64)],
+        bw: i32,
+        bh: i32,
+        subw: i32,
+        subh: i32,
+        features: &mut [f32],
+    ) -> usize {
+        let num = bw * bh;
+        let sub_num = subw * subh;
+        let mut feature_idx: usize = 2;
+        let mut total_x_sum: i32 = 0;
+        let mut total_x2_sum: i64 = 0;
+        let mut mean2_sum: f64 = 0.0;
+        let mut dev_sum: f32 = 0.0;
+        for &(x_sum, x2_sum) in subblocks {
+            total_x_sum += x_sum;
+            total_x2_sum += x2_sum;
+            let mean = x_sum as f32 / sub_num as f32;
+            let dev = get_dev(mean, x2_sum as f64, sub_num);
+            features[feature_idx] = mean;
+            feature_idx += 1;
+            features[feature_idx] = dev;
+            feature_idx += 1;
+            mean2_sum += (mean * mean) as f64;
+            dev_sum += dev;
+        }
+        let num_sub_blks = subblocks.len() as i32;
+        let lvl0_mean = total_x_sum as f32 / num as f32;
+        features[0] = lvl0_mean;
+        features[1] = get_dev(lvl0_mean, total_x2_sum as f64, num);
+        features[feature_idx] = get_dev(lvl0_mean, mean2_sum, num_sub_blks);
+        feature_idx += 1;
+        features[feature_idx] = dev_sum / num_sub_blks as f32;
+        feature_idx += 1;
+        feature_idx
+    }
+
+    #[inline]
+    pub(super) fn compute_blk_var_dev(
+        subblocks: &[(i32, i64)],
+        bw: i32,
+        bh: i32,
+        subw: i32,
+        subh: i32,
+    ) -> (f32, f32) {
+        let num = bw * bh;
+        let sub_num = subw * subh;
+        let mut total_x_sum: i32 = 0;
+        let mut total_x2_sum: i64 = 0;
+        let mut var_sum: f32 = 0.0;
+        let mut mean_sum: f32 = 0.0;
+        let mut var2_sum: f64 = 0.0;
+        let mut mean2_sum: f64 = 0.0;
+        for &(x_sum, x2_sum) in subblocks {
+            total_x_sum += x_sum;
+            total_x2_sum += x2_sum;
+            let mean = x_sum as f32 / sub_num as f32;
+            let var = get_var(mean, x2_sum as f64, sub_num);
+            mean_sum += mean;
+            mean2_sum += (mean * mean) as f64;
+            var_sum += var;
+            var2_sum += (var * var) as f64;
+        }
+        let lvl0_mean = total_x_sum as f32 / num as f32;
+        let block_var = get_var(lvl0_mean, total_x2_sum as f64, num);
+        mean_sum += lvl0_mean;
+        mean2_sum += (lvl0_mean * lvl0_mean) as f64;
+        var_sum += block_var;
+        var2_sum += (block_var * block_var) as f64;
+        let av_mean = mean_sum / 5.0f32;
+        let blk_idx = subblocks.len() as i32;
+        if blk_idx > 1 {
+            let dev_of_mean = get_dev(av_mean, mean2_sum, blk_idx + 1);
+            let mean_var = var_sum / (blk_idx + 1) as f32;
+            let var_of_vars = get_var(mean_var, var2_sum, blk_idx + 1);
+            (dev_of_mean, var_of_vars)
+        } else {
+            (0.0, 0.0)
+        }
+    }
+
+    #[inline]
+    pub(super) fn clamp_ml_tx_split_score(score: f32) -> i32 {
+        let int_score = (score * 10000.0f32) as i32;
+        clamp(int_score, -80000, 80000)
+    }
+
+    #[inline]
+    pub(super) fn decide_tx_split_no_split(
+        dev_of_means: f32,
+        var_of_vars: f32,
+        dc_q: i32,
+        ac_q: i32,
+        pruning_level: i32,
+        try_no_split: &mut i32,
+        try_split: &mut i32,
+    ) {
+        const NO_SPLIT_THRESH_SCALES: [i32; 4] = [0, 24, 8, 8];
+        const SPLIT_THRESH_SCALES: [i32; 4] = [0, 24, 10, 8];
+        let no_split_thresh_scale = NO_SPLIT_THRESH_SCALES[pruning_level as usize];
+        let split_thresh_scale = SPLIT_THRESH_SCALES[pruning_level as usize];
+        if dev_of_means <= dc_q as f32
+            && (split_thresh_scale as f32) * var_of_vars <= (ac_q * ac_q) as f32
+        {
+            *try_split = 0;
+        }
+        if dev_of_means > (no_split_thresh_scale * dc_q) as f32
+            && var_of_vars > (no_split_thresh_scale * ac_q * ac_q) as f32
+        {
+            *try_no_split = 0;
+        }
+    }
+
+    #[inline]
+    pub(super) fn finalize_intra_tx_split_features(
+        features: &mut [f32; 14],
+        mut feature_idx: usize,
+        source_variance: u32,
+        dc_q: i32,
+    ) {
+        features[feature_idx] = (source_variance as f32).ln_1p();
+        feature_idx += 1;
+        features[feature_idx] = ((dc_q * dc_q) as f32 / 256.0f32).ln_1p();
+        feature_idx += 1;
+        c_assert!(
+            feature_idx == NUM_INTRA_TX_SPLIT_FEATURES as usize,
+            c"feature_idx == NUM_INTRA_TX_SPLIT_FEATURES",
+            c"upstream/aom/av1/encoder/tx_search.c",
+            2874,
+            c"ml_predict_intra_tx_depth_prune"
+        );
+        for i in 0..NUM_INTRA_TX_SPLIT_FEATURES as usize {
+            features[i] =
+                (features[i] - av1_intra_tx_split_8x8_mean[i]) / av1_intra_tx_split_8x8_std[i];
+        }
+    }
+
+    #[inline]
+    pub(super) fn classify_intra_tx_depth_prune(score: f32) -> Option<TX_PRUNE_TYPE> {
+        if score <= av1_intra_tx_prune_nn_thresh_8x8[0] {
+            Some(TX_PRUNE_SPLIT as TX_PRUNE_TYPE)
+        } else if score > av1_intra_tx_prune_nn_thresh_8x8[1] {
+            Some(TX_PRUNE_LARGEST as TX_PRUNE_TYPE)
+        } else {
+            None
+        }
+    }
+
+    #[derive(Copy, Clone)]
+    pub(super) struct TxMaskInputs {
+        pub plane: i32,
+        pub is_inter: i32,
+        pub tx_size: TX_SIZE,
+        pub tx_set_type: TxSetType,
+        pub update_type: FRAME_UPDATE_TYPE,
+        pub tx_type_probs: [i32; 16],
+        pub ftxs_mode: FAST_TX_SEARCH_MODE,
+        pub default_inter_tx_type_prob_thresh: i32,
+        pub use_derived_intra_tx_type_set: i32,
+        pub prune_2d_txfm_mode: i32,
+        pub rd_model: TXFM_RD_MODEL,
+        pub default_tx_type_if_forced: Option<TX_TYPE>,
+        pub uv_tx_type: TX_TYPE,
+        pub use_filter_intra: u8,
+        pub filter_intra_mode: FILTER_INTRA_MODE,
+        pub mode: PREDICTION_MODE,
+        pub use_reduced_intra_txset: i32,
+        pub is_lossless: bool,
+        pub use_inter_dct_only: bool,
+        pub use_intra_dct_only: bool,
+        pub enable_flip_idtx: bool,
+        pub prune_tx_type_using_stats: i32,
+        pub prune_tx_type_est_rd: i32,
+    }
+
+    pub(super) enum TxMaskPlan {
+        Ready {
+            allowed_tx_mask: u16,
+            txk_allowed: TX_TYPE,
+        },
+        PruneFull {
+            allowed_tx_mask: u16,
+            txk_allowed: TX_TYPE,
+            pf: i32,
+        },
+        PruneSepar {
+            allowed_tx_mask: u16,
+            txk_allowed: TX_TYPE,
+            pf: i32,
+            num_sel: i32,
+        },
+        Prune2d {
+            allowed_tx_mask: u16,
+            txk_allowed: TX_TYPE,
+        },
+    }
+
+    #[inline]
+    pub(super) fn plan_tx_mask(inp: &TxMaskInputs) -> TxMaskPlan {
+        let fast_tx_search = (inp.ftxs_mode as i32) & (FTXS_DCT_AND_1D_DCT_ONLY as i32);
+        let mut txk_allowed: TX_TYPE = TX_TYPES as TX_TYPE;
+        if let Some(default_tx) = inp.default_tx_type_if_forced {
+            txk_allowed = default_tx;
+        } else if inp.is_inter != 0 && inp.default_inter_tx_type_prob_thresh != i32::MAX {
+            if inp.tx_type_probs[DCT_DCT as usize] > inp.default_inter_tx_type_prob_thresh {
+                txk_allowed = DCT_DCT as TX_TYPE;
+            } else {
+                let mut force_tx_type: i32 = 0;
+                let mut max_prob: i32 = 0;
+                let tx_type_prob_threshold =
+                    inp.default_inter_tx_type_prob_thresh + PROB_THRESH_OFFSET_TX_TYPE;
+                for i in 1..TX_TYPES as usize {
+                    if inp.tx_type_probs[i] > max_prob {
+                        max_prob = inp.tx_type_probs[i];
+                        force_tx_type = i as i32;
+                    }
+                }
+                if max_prob > tx_type_prob_threshold {
+                    txk_allowed = force_tx_type as TX_TYPE;
+                } else if inp.rd_model as i32 == LOW_TXFM_RD as i32 && inp.plane == 0 {
+                    txk_allowed = DCT_DCT as TX_TYPE;
+                }
+            }
+        } else if inp.rd_model as i32 == LOW_TXFM_RD as i32 && inp.plane == 0 {
+            txk_allowed = DCT_DCT as TX_TYPE;
+        }
+
+        if inp.plane != 0 {
+            txk_allowed = inp.uv_tx_type;
+        }
+
+        let intra_dir: usize = if inp.use_filter_intra != 0 {
+            fimode_to_intradir[inp.filter_intra_mode as usize] as usize
+        } else {
+            inp.mode as usize
+        };
+
+        let mut ext_tx_used_flag: u16 = if inp.use_reduced_intra_txset != 0
+            && inp.tx_set_type as i32 == EXT_TX_SET_DTT4_IDTX_1DDCT as i32
+        {
+            AV1_REDUCED_INTRA_TX_USED_FLAG[intra_dir]
+        } else {
+            AV1_EXT_TX_USED_FLAG[inp.tx_set_type as usize]
+        };
+        if inp.use_reduced_intra_txset == 2 {
+            ext_tx_used_flag &= AV1_DERIVED_INTRA_TX_USED_FLAG[intra_dir];
+        }
+        if inp.is_lossless
+            || txsize_sqr_up_map[inp.tx_size as usize] as i32 > TX_32X32 as i32
+            || ext_tx_used_flag == 0x1
+            || (inp.is_inter != 0 && inp.use_inter_dct_only)
+            || (inp.is_inter == 0 && inp.use_intra_dct_only)
+        {
+            txk_allowed = DCT_DCT as TX_TYPE;
+        }
+        if !inp.enable_flip_idtx {
+            ext_tx_used_flag &= DCT_ADST_TX_MASK as u16;
+        }
+
+        if (txk_allowed as i32) < TX_TYPES as i32 {
+            let allowed_tx_mask = ((1u16) << txk_allowed) & ext_tx_used_flag;
+            return TxMaskPlan::Ready {
+                allowed_tx_mask,
+                txk_allowed,
+            };
+        }
+        if fast_tx_search != 0 {
+            return TxMaskPlan::Ready {
+                allowed_tx_mask: 0xc01u16 & ext_tx_used_flag,
+                txk_allowed,
+            };
+        }
+        if inp.is_inter == 0 && inp.use_derived_intra_tx_type_set != 0 {
+            return TxMaskPlan::Ready {
+                allowed_tx_mask: AV1_DERIVED_INTRA_TX_USED_FLAG[intra_dir] & ext_tx_used_flag,
+                txk_allowed,
+            };
+        }
+
+        c_assert!(
+            inp.plane == 0,
+            c"plane == 0",
+            c"upstream/aom/av1/encoder/tx_search.c",
+            1866,
+            c"get_tx_mask"
+        );
+        let mut allowed_tx_mask = ext_tx_used_flag;
+        if inp.prune_tx_type_using_stats != 0 {
+            const THRESH_ARR: [[i32; 7]; 2] =
+                [[10, 15, 15, 10, 15, 15, 15], [10, 17, 17, 10, 17, 17, 17]];
+            let thresh =
+                THRESH_ARR[(inp.prune_tx_type_using_stats - 1) as usize][inp.update_type as usize];
+            let mut prune: u16 = 0;
+            let mut max_prob: i32 = -1;
+            let mut max_idx: i32 = 0;
+            for i in 0..TX_TYPES as i32 {
+                let prob = inp.tx_type_probs[i as usize];
+                if prob > max_prob && (allowed_tx_mask as i32 & (1 << i)) != 0 {
+                    max_prob = prob;
+                    max_idx = i;
+                }
+                if prob < thresh {
+                    prune |= 1u16 << i;
+                }
+            }
+            if ((prune as i32 >> max_idx) & 0x1) != 0 {
+                prune &= !(1u16 << max_idx);
+            }
+            allowed_tx_mask &= !prune;
+        }
+
+        let num_allowed = allowed_tx_mask.count_ones() as i32;
+        c_assert!(
+            num_allowed > 0,
+            c"num_allowed > 0",
+            c"upstream/aom/av1/encoder/tx_search.c",
+            1893,
+            c"get_tx_mask"
+        );
+        if num_allowed > 2 && inp.prune_tx_type_est_rd != 0 {
+            let pf = PRUNE_FACTORS[inp.prune_2d_txfm_mode as usize];
+            let mf = MUL_FACTORS[inp.prune_2d_txfm_mode as usize];
+            if num_allowed <= 7 {
+                TxMaskPlan::PruneFull {
+                    allowed_tx_mask,
+                    txk_allowed,
+                    pf,
+                }
+            } else {
+                let num_sel = (num_allowed * mf + 50) / 100;
+                TxMaskPlan::PruneSepar {
+                    allowed_tx_mask,
+                    txk_allowed,
+                    pf,
+                    num_sel,
+                }
+            }
+        } else {
+            c_assert!(
+                num_allowed > 0,
+                c"num_allowed > 0",
+                c"upstream/aom/av1/encoder/tx_search.c",
+                1914,
+                c"get_tx_mask"
+            );
+            let allowed_tx_count = if inp.prune_2d_txfm_mode >= TX_TYPE_PRUNE_4 as i32 {
+                1
+            } else {
+                5
+            };
+            if inp.prune_2d_txfm_mode >= TX_TYPE_PRUNE_1 as i32
+                && inp.is_inter != 0
+                && num_allowed > allowed_tx_count
+            {
+                TxMaskPlan::Prune2d {
+                    allowed_tx_mask,
+                    txk_allowed,
+                }
+            } else {
+                TxMaskPlan::Ready {
+                    allowed_tx_mask,
+                    txk_allowed,
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn finalize_tx_mask(
+        mut allowed_tx_mask: u16,
+        mut txk_allowed: TX_TYPE,
+        plane: i32,
+        uv_tx_type: TX_TYPE,
+    ) -> (u16, TX_TYPE) {
+        if allowed_tx_mask == 0 {
+            txk_allowed = if plane != 0 {
+                uv_tx_type
+            } else {
+                DCT_DCT as TX_TYPE
+            };
+            allowed_tx_mask = 1u16 << txk_allowed;
+        }
+        c_assert!(
+            !((txk_allowed as i32) < TX_TYPES as i32)
+                || allowed_tx_mask as i32 == (1 << txk_allowed as i32),
+            c"IMPLIES(txk_allowed < TX_TYPES, allowed_tx_mask == 1 << txk_allowed)",
+            c"upstream/aom/av1/encoder/tx_search.c",
+            1932,
+            c"get_tx_mask"
+        );
+        (allowed_tx_mask, txk_allowed)
+    }
+
+    #[inline]
+    pub(super) fn should_skip_trellis_on_satd(
+        satd_raw: i32,
+        tx_size: TX_SIZE,
+        bd: i32,
+        qstep: i32,
+        coeff_opt_satd_threshold: u32,
+    ) -> bool {
+        let shift = MAX_TX_SCALE - av1_get_tx_scale(tx_size);
+        let mut satd = if shift < 0 {
+            satd_raw << -shift
+        } else {
+            satd_raw >> shift
+        };
+        satd >>= bd - 8;
+        (satd as u64)
+            > (coeff_opt_satd_threshold as u64)
+                .wrapping_mul(qstep as u64)
+                .wrapping_mul(SQRT_TX_PIXELS_2D[tx_size as usize] as u64)
+    }
+
+    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+    pub(super) enum DcOnlyDecision {
+        None,
+        SkipBlock,
+        DcOnly,
+    }
+
+    #[inline]
+    pub(super) fn decide_dc_only_block(
+        mut block_var: u64,
+        per_px_mean: i64,
+        qstep: i32,
+        dc_qstep: i32,
+        tx_size: TX_SIZE,
+        is_hbd: bool,
+        bd: i32,
+        predict_dc_level: u32,
+        plane: i32,
+        is_inter: bool,
+    ) -> DcOnlyDecision {
+        let var_threshold = (1.8f64 * qstep as f64 * qstep as f64) as u64;
+        if is_hbd {
+            block_var = hbd_round_shift_u64(block_var, bd);
+        }
+        if block_var >= var_threshold {
+            return DcOnlyDecision::None;
+        }
+        c_assert!(
+            predict_dc_level != 0,
+            c"predict_dc_level != 0",
+            c"upstream/aom/av1/encoder/tx_search.c",
+            2019,
+            c"predict_dc_only_block"
+        );
+        if (per_px_mean.wrapping_abs() * dc_coeff_scale[tx_size as usize] as i64)
+            < ((dc_qstep << 12) as i64)
+        {
+            DcOnlyDecision::SkipBlock
+        } else if predict_dc_level > 1 && (plane == 0 || (plane > 0 && is_inter)) {
+            DcOnlyDecision::DcOnly
+        } else {
+            DcOnlyDecision::None
+        }
+    }
+
+    pub(super) struct SearchTxTypeConfig {
+        pub block_sse: i64,
+        pub skip_trellis: i32,
+        pub use_transform_domain_distortion: bool,
+        pub calc_pixel_domain_distortion_final: bool,
+    }
+
+    #[inline]
+    pub(super) fn compute_search_tx_type_config(
+        mut block_sse: i64,
+        mut block_mse_q8: u32,
+        is_hbd: bool,
+        bd: i32,
+        qstep: i32,
+        tx_size: TX_SIZE,
+        dc_only_blk: i32,
+        initial_skip_trellis: i32,
+        coeff_opt_threshold_0: u32,
+        use_tx_domain_dist_cfg: u32,
+        tx_domain_dist_threshold: u32,
+        rd_model: TXFM_RD_MODEL,
+        txk_allowed: TX_TYPE,
+        allowed_tx_mask: u16,
+    ) -> SearchTxTypeConfig {
+        if is_hbd {
+            block_sse = hbd_round_shift_i64(block_sse, bd);
+            block_mse_q8 = hbd_round_shift_u32(block_mse_q8, bd);
+        }
+        block_sse *= 16;
+        let perform_block_coeff_opt = (block_mse_q8 as u64)
+            <= (coeff_opt_threshold_0 as u64)
+                .wrapping_mul(qstep as u64)
+                .wrapping_mul(qstep as u64);
+        let skip_trellis = initial_skip_trellis | i32::from(!perform_block_coeff_opt);
+        let mut use_transform_domain_distortion = use_tx_domain_dist_cfg > 0
+            && block_mse_q8 >= tx_domain_dist_threshold
+            && txsize_sqr_up_map[tx_size as usize] as i32 != TX_64X64 as i32
+            && dc_only_blk == 0;
+        let mut calc_pixel_domain_distortion_final = use_tx_domain_dist_cfg == 1
+            && use_transform_domain_distortion
+            && rd_model as i32 != LOW_TXFM_RD as i32;
+        if calc_pixel_domain_distortion_final
+            && ((txk_allowed as i32) < TX_TYPES as i32 || allowed_tx_mask == 0x1)
+        {
+            use_transform_domain_distortion = false;
+            calc_pixel_domain_distortion_final = false;
+        }
+        SearchTxTypeConfig {
+            block_sse,
+            skip_trellis,
+            use_transform_domain_distortion,
+            calc_pixel_domain_distortion_final,
+        }
+    }
+
+    #[inline]
+    pub(super) fn should_early_break_tx_type(
+        best_rd: i64,
+        ref_best_rd: i64,
+        adaptive_level: i32,
+        skip_tx_search: i32,
+        best_eob: u16,
+    ) -> bool {
+        if adaptive_level != 0 && (best_rd - (best_rd >> adaptive_level)) > ref_best_rd {
+            return true;
+        }
+        skip_tx_search != 0 && best_eob == 0
+    }
+
+    #[inline]
+    pub(super) fn finalize_tx_block_no_split(
+        rd_stats: &mut RD_STATS,
+        zero_blk_rate: i32,
+        rdmult: i32,
+        is_lossless: bool,
+        tx_size: TX_SIZE,
+        depth: i32,
+        txfm_part_cost_0: i32,
+    ) -> (bool, i64) {
+        c_assert!(
+            rd_stats.rate < i32::MAX,
+            c"rd_stats->rate < INT_MAX",
+            c"upstream/aom/av1/encoder/tx_search.c",
+            2430,
+            c"try_tx_block_no_split"
+        );
+        let pick_skip_txfm = !is_lossless
+            && (rd_stats.skip_txfm == 1
+                || rdcost(rdmult, rd_stats.rate, rd_stats.dist)
+                    >= rdcost(rdmult, zero_blk_rate, rd_stats.sse));
+        if pick_skip_txfm {
+            rd_stats.rate = zero_blk_rate;
+            rd_stats.dist = rd_stats.sse;
+        }
+        rd_stats.skip_txfm = u8::from(pick_skip_txfm);
+        if tx_size as i32 > TX_4X4 as i32 && depth < MAX_VARTX_DEPTH {
+            rd_stats.rate += txfm_part_cost_0;
+        }
+        let no_split_rd = rdcost(rdmult, rd_stats.rate, rd_stats.dist);
+        (pick_skip_txfm, no_split_rd)
+    }
+
+    pub(super) struct SplitTxGeometry {
+        pub sub_txs: TX_SIZE,
+        pub txb_width: i32,
+        pub txb_height: i32,
+        pub sub_txb_width: i32,
+        pub sub_txb_height: i32,
+        pub sub_step: i32,
+        pub nblks: i32,
+    }
+
+    #[inline]
+    pub(super) fn split_tx_block_geometry(tx_size: TX_SIZE) -> SplitTxGeometry {
+        let txb_width = tx_size_wide_unit[tx_size as usize];
+        let txb_height = tx_size_high_unit[tx_size as usize];
+        let sub_txs = sub_tx_size_map[tx_size as usize];
+        let sub_txb_width = tx_size_wide_unit[sub_txs as usize];
+        let sub_txb_height = tx_size_high_unit[sub_txs as usize];
+        let sub_step = sub_txb_width * sub_txb_height;
+        let nblks = (txb_height / sub_txb_height) * (txb_width / sub_txb_width);
+        c_assert!(
+            nblks > 0,
+            c"nblks > 0",
+            c"upstream/aom/av1/encoder/tx_search.c",
+            2475,
+            c"try_tx_block_split"
+        );
+        SplitTxGeometry {
+            sub_txs,
+            txb_width,
+            txb_height,
+            sub_txb_width,
+            sub_txb_height,
+            sub_step,
+            nblks,
+        }
+    }
+
+    #[inline]
+    pub(super) fn initial_select_tx_try_flags(
+        tx_size: TX_SIZE,
+        depth: i32,
+        enable_tx64: bool,
+        enable_rect_tx: bool,
+    ) -> (i32, i32) {
+        let try_no_split = i32::from(
+            (enable_tx64 || txsize_sqr_up_map[tx_size as usize] as i32 != TX_64X64 as i32)
+                && (enable_rect_tx
+                    || tx_size_wide[tx_size as usize] == tx_size_high[tx_size as usize]),
+        );
+        let try_split = i32::from(tx_size as i32 > TX_4X4 as i32 && depth < MAX_VARTX_DEPTH);
+        (try_no_split, try_split)
+    }
+
+    #[inline]
+    pub(super) fn evaluate_no_split_adaptive_pruning(
+        no_split_rd: i64,
+        ref_best_rd: i64,
+        prev_level_rd: i64,
+        search_level: i32,
+    ) -> (bool, bool) {
+        if search_level == 0 {
+            return (false, false);
+        }
+        if (no_split_rd - (no_split_rd >> (1 + search_level))) > ref_best_rd {
+            return (true, false);
+        }
+        let disable_split = (no_split_rd - (no_split_rd >> (2 + search_level))) > prev_level_rd;
+        (false, disable_split)
+    }
+
+    #[inline]
+    pub(super) fn choose_largest_tx_size_clamped(
+        base_tx_size: TX_SIZE,
+        enable_tx64: bool,
+        enable_rect_tx: bool,
+    ) -> TX_SIZE {
+        const TX_SIZE_MAX_32: [TX_SIZE; 19] = [
+            TX_4X4 as TX_SIZE,
+            TX_8X8 as TX_SIZE,
+            TX_16X16 as TX_SIZE,
+            TX_32X32 as TX_SIZE,
+            TX_32X32 as TX_SIZE,
+            TX_4X8 as TX_SIZE,
+            TX_8X4 as TX_SIZE,
+            TX_8X16 as TX_SIZE,
+            TX_16X8 as TX_SIZE,
+            TX_16X32 as TX_SIZE,
+            TX_32X16 as TX_SIZE,
+            TX_32X32 as TX_SIZE,
+            TX_32X32 as TX_SIZE,
+            TX_4X16 as TX_SIZE,
+            TX_16X4 as TX_SIZE,
+            TX_8X32 as TX_SIZE,
+            TX_32X8 as TX_SIZE,
+            TX_16X32 as TX_SIZE,
+            TX_32X16 as TX_SIZE,
+        ];
+        const TX_SIZE_MAX_SQUARE: [TX_SIZE; 19] = [
+            TX_4X4 as TX_SIZE,
+            TX_8X8 as TX_SIZE,
+            TX_16X16 as TX_SIZE,
+            TX_32X32 as TX_SIZE,
+            TX_64X64 as TX_SIZE,
+            TX_4X4 as TX_SIZE,
+            TX_4X4 as TX_SIZE,
+            TX_8X8 as TX_SIZE,
+            TX_8X8 as TX_SIZE,
+            TX_16X16 as TX_SIZE,
+            TX_16X16 as TX_SIZE,
+            TX_32X32 as TX_SIZE,
+            TX_32X32 as TX_SIZE,
+            TX_4X4 as TX_SIZE,
+            TX_4X4 as TX_SIZE,
+            TX_8X8 as TX_SIZE,
+            TX_8X8 as TX_SIZE,
+            TX_16X16 as TX_SIZE,
+            TX_16X16 as TX_SIZE,
+        ];
+        const TX_SIZE_MAX_32_SQUARE: [TX_SIZE; 19] = [
+            TX_4X4 as TX_SIZE,
+            TX_8X8 as TX_SIZE,
+            TX_16X16 as TX_SIZE,
+            TX_32X32 as TX_SIZE,
+            TX_32X32 as TX_SIZE,
+            TX_4X4 as TX_SIZE,
+            TX_4X4 as TX_SIZE,
+            TX_8X8 as TX_SIZE,
+            TX_8X8 as TX_SIZE,
+            TX_16X16 as TX_SIZE,
+            TX_16X16 as TX_SIZE,
+            TX_32X32 as TX_SIZE,
+            TX_32X32 as TX_SIZE,
+            TX_4X4 as TX_SIZE,
+            TX_4X4 as TX_SIZE,
+            TX_8X8 as TX_SIZE,
+            TX_8X8 as TX_SIZE,
+            TX_16X16 as TX_SIZE,
+            TX_16X16 as TX_SIZE,
+        ];
+        if !enable_tx64 && enable_rect_tx {
+            TX_SIZE_MAX_32[base_tx_size as usize]
+        } else if enable_tx64 && !enable_rect_tx {
+            TX_SIZE_MAX_SQUARE[base_tx_size as usize]
+        } else if !enable_tx64 && !enable_rect_tx {
+            TX_SIZE_MAX_32_SQUARE[base_tx_size as usize]
+        } else {
+            base_tx_size
+        }
+    }
+
+    #[inline]
+    pub(super) fn finalize_uniform_txfm_yrd(
+        rd_stats: &mut RD_STATS,
+        is_inter: bool,
+        is_lossless: bool,
+        rdmult: i32,
+        no_skip_txfm_rate: i32,
+        skip_txfm_rate: i32,
+        tx_size_rate: i32,
+    ) -> i64 {
+        if rd_stats.rate == i32::MAX {
+            return i64::MAX;
+        }
+        let mut rd = if rd_stats.skip_txfm != 0 && is_inter {
+            rdcost(rdmult, skip_txfm_rate, rd_stats.sse)
+        } else {
+            let cost = rdcost(
+                rdmult,
+                rd_stats.rate + no_skip_txfm_rate + tx_size_rate,
+                rd_stats.dist,
+            );
+            rd_stats.rate += tx_size_rate;
+            cost
+        };
+        if is_inter && rd_stats.skip_txfm == 0 && !is_lossless {
+            let temp_skip_txfm_rd = rdcost(rdmult, skip_txfm_rate, rd_stats.sse);
+            if temp_skip_txfm_rd <= rd {
+                rd = temp_skip_txfm_rd;
+                rd_stats.rate = 0;
+                rd_stats.dist = rd_stats.sse;
+                rd_stats.skip_txfm = 1;
+            }
+        }
+        rd
+    }
+
+    #[inline]
+    pub(super) fn should_skip_uniform_tx_size(
+        tx_size: TX_SIZE,
+        enable_tx64: bool,
+        enable_rect_tx: bool,
+    ) -> bool {
+        (!enable_tx64 && txsize_sqr_up_map[tx_size as usize] as i32 == TX_64X64 as i32)
+            || (!enable_rect_tx && tx_size_wide[tx_size as usize] != tx_size_high[tx_size as usize])
+    }
+
+    #[inline]
+    pub(super) fn should_break_intra_tx_depth(
+        depth: i32,
+        init_depth: i32,
+        source_variance: u32,
+        rd: &[i64; 3],
+    ) -> bool {
+        depth > init_depth
+            && depth != MAX_TX_DEPTH
+            && source_variance < 256
+            && rd[(depth - 1) as usize] != i64::MAX
+            && rd[depth as usize] > rd[(depth - 1) as usize]
+    }
+
+    #[inline]
+    pub(super) fn compute_block_rd_contribution(
+        this_rd_stats: &mut RD_STATS,
+        is_inter: bool,
+        eob_zero: bool,
+        rdmult: i32,
+    ) -> i64 {
+        if is_inter {
+            let no_skip_txfm_rd = rdcost(rdmult, this_rd_stats.rate, this_rd_stats.dist);
+            let skip_txfm_rd = rdcost(rdmult, 0, this_rd_stats.sse);
+            this_rd_stats.skip_txfm &= u8::from(eob_zero);
+            no_skip_txfm_rd.min(skip_txfm_rd)
+        } else {
+            this_rd_stats.skip_txfm = 0;
+            rdcost(rdmult, this_rd_stats.rate, this_rd_stats.dist)
+        }
+    }
+
+    #[inline]
+    pub(super) fn finalize_inter_leaf_tx_block(
+        rd_stats: &mut RD_STATS,
+        zero_blk_rate: i32,
+        rdmult: i32,
+        tx_size: TX_SIZE,
+        depth: i32,
+        txfm_part_cost_0: i32,
+    ) -> bool {
+        let pick_skip = rdcost(rdmult, rd_stats.rate, rd_stats.dist)
+            >= rdcost(rdmult, zero_blk_rate, rd_stats.sse)
+            || rd_stats.skip_txfm == 1;
+        if pick_skip {
+            rd_stats.rate = zero_blk_rate;
+            rd_stats.dist = rd_stats.sse;
+            rd_stats.skip_txfm = 1;
+        } else {
+            rd_stats.skip_txfm = 0;
+        }
+        if tx_size as i32 > TX_4X4 as i32 && depth < MAX_VARTX_DEPTH {
+            rd_stats.rate += txfm_part_cost_0;
+        }
+        pick_skip
+    }
+
+    #[inline]
+    pub(super) fn finalize_inter_block_yrd(
+        rd_stats: &mut RD_STATS,
+        rdmult: i32,
+        no_skip_txfm_rate: i32,
+        skip_txfm_rate: i32,
+        ref_best_rd: i64,
+    ) -> i32 {
+        let skip_txfm_rd = rdcost(rdmult, skip_txfm_rate, rd_stats.sse);
+        let mut this_rd = rdcost(rdmult, rd_stats.rate + no_skip_txfm_rate, rd_stats.dist);
+        if skip_txfm_rd < this_rd {
+            this_rd = skip_txfm_rd;
+            rd_stats.rate = 0;
+            rd_stats.dist = rd_stats.sse;
+            rd_stats.skip_txfm = 1;
+        }
+        let is_cost_valid = i32::from(this_rd > ref_best_rd);
+        if is_cost_valid == 0 {
+            *rd_stats = invalid_rd_stats();
+        }
+        is_cost_valid
+    }
+
+    #[inline]
+    pub(super) fn compute_select_tx_rd_thresh(
+        ref_best_rd: i64,
+        fast_tx_search: bool,
+    ) -> Option<i64> {
+        let mut rd_thresh = ref_best_rd;
+        if rd_thresh == 0 {
+            return None;
+        }
+        if fast_tx_search && rd_thresh < i64::MAX && (i64::MAX - rd_thresh) > (rd_thresh >> 3) {
+            rd_thresh += rd_thresh >> 3;
+        }
+        c_assert!(
+            rd_thresh > 0,
+            c"rd_thresh > 0",
+            c"upstream/aom/av1/encoder/tx_search.c",
+            3455,
+            c"select_tx_size_and_type"
+        );
+        Some(rd_thresh)
+    }
+
+    #[inline]
+    pub(super) fn finalize_select_tx_size_and_type(
+        rd_stats: &RD_STATS,
+        rdmult: i32,
+        no_skip_txfm_cost: i32,
+        skip_txfm_cost: i32,
+        is_lossless: bool,
+    ) -> i64 {
+        if rd_stats.skip_txfm != 0 {
+            rdcost(rdmult, skip_txfm_cost, rd_stats.sse)
+        } else {
+            let mut final_rd = rdcost(rdmult, rd_stats.rate + no_skip_txfm_cost, rd_stats.dist);
+            if !is_lossless {
+                final_rd = final_rd.min(rdcost(rdmult, skip_txfm_cost, rd_stats.sse));
+            }
+            final_rd
+        }
+    }
+
+    #[inline]
+    pub(super) fn should_model_prune_tx_search(
+        model_rate: i32,
+        model_dist: i64,
+        model_skip: u8,
+        rdmult: i32,
+        level: i32,
+        ref_best_rd: i64,
+    ) -> i32 {
+        if model_skip != 0 {
+            return 0;
+        }
+        let model_rd = rdcost(rdmult, model_rate, model_dist);
+        const PRUNE_FACTOR_BY8: [i32; 2] = [3, 5];
+        let factor = PRUNE_FACTOR_BY8[(level - 1) as usize];
+        i32::from(((model_rd * factor as i64) >> 3) > ref_best_rd)
+    }
+
+    #[inline]
+    pub(super) fn is_within_tile_border(
+        mi_row: i32,
+        mi_col: i32,
+        bsize: BLOCK_SIZE,
+        mi_row_start: i32,
+        mi_row_end: i32,
+        mi_col_start: i32,
+        mi_col_end: i32,
+    ) -> bool {
+        mi_row >= mi_row_start
+            && (mi_row + mi_size_high[bsize as usize] as i32) < mi_row_end
+            && mi_col >= mi_col_start
+            && (mi_col + mi_size_wide[bsize as usize] as i32) < mi_col_end
+    }
+
+    #[inline]
+    pub(super) fn compute_chroma_ref_best_rd(
+        ref_best_rd: i64,
+        this_rd: i64,
+        skip_txfm_rd: i64,
+        gate_chroma: bool,
+        is_inter: bool,
+    ) -> i64 {
+        if gate_chroma && is_inter && ref_best_rd != i64::MAX {
+            ref_best_rd - this_rd.min(skip_txfm_rd)
+        } else {
+            ref_best_rd
+        }
+    }
+
+    #[inline]
+    pub(super) fn check_chroma_rd_budget(
+        rd_stats: &RD_STATS,
+        rdmult: i32,
+        ref_best_rd: i64,
+    ) -> (i64, i64, bool) {
+        let this_rd = rdcost(rdmult, rd_stats.rate, rd_stats.dist);
+        let skip_txfm_rd = rdcost(rdmult, 0, rd_stats.sse);
+        (
+            this_rd,
+            skip_txfm_rd,
+            this_rd.min(skip_txfm_rd) <= ref_best_rd,
+        )
+    }
+
+    #[inline]
+    pub(super) fn compute_tx_search_header_budget(
+        mode_rate: i32,
+        skip_txfm_cost: [i32; 2],
+        rdmult: i32,
+        ref_best_rd: i64,
+    ) -> Option<i64> {
+        let min_header_rate = (mode_rate + skip_txfm_cost[0].min(skip_txfm_cost[1])) as i64;
+        let min_header_rd_possible = rdcost_i64_rate(rdmult, min_header_rate, 0);
+        if min_header_rd_possible > ref_best_rd {
+            return None;
+        }
+        let mode_rd = rdcost(rdmult, mode_rate, 0);
+        let rd_thresh = if ref_best_rd == i64::MAX {
+            i64::MAX
+        } else {
+            ref_best_rd - mode_rd
+        };
+        Some(rd_thresh)
+    }
+
+    #[inline]
+    pub(super) fn finalize_txfm_search(
+        rd_stats: &mut RD_STATS,
+        rd_stats_y: &mut RD_STATS,
+        rd_stats_uv: &mut RD_STATS,
+        mode_rate: i32,
+        skip_txfm_cost: [i32; 2],
+        rdmult: i32,
+        ref_best_rd: i64,
+        is_lossless: bool,
+    ) -> (i32, u8) {
+        let mut choose_skip_txfm = rd_stats.skip_txfm != 0;
+        if !choose_skip_txfm && !is_lossless {
+            let rdcost_no_skip_txfm = rdcost(
+                rdmult,
+                rd_stats_y.rate + rd_stats_uv.rate + skip_txfm_cost[0],
+                rd_stats.dist,
+            );
+            let rdcost_skip_txfm = rdcost(rdmult, skip_txfm_cost[1], rd_stats.sse);
+            if rdcost_no_skip_txfm >= rdcost_skip_txfm {
+                choose_skip_txfm = true;
+            }
+        }
+        if choose_skip_txfm {
+            rd_stats_y.rate = 0;
+            rd_stats_uv.rate = 0;
+            rd_stats.rate = mode_rate + skip_txfm_cost[1];
+            rd_stats.dist = rd_stats.sse;
+            rd_stats_y.dist = rd_stats_y.sse;
+            rd_stats_uv.dist = rd_stats_uv.sse;
+            if rd_stats.skip_txfm != 0 {
+                let tmprd = rdcost(rdmult, rd_stats.rate, rd_stats.dist);
+                if tmprd > ref_best_rd {
+                    return (0, 1);
+                }
+            }
+            (1, 1)
+        } else {
+            rd_stats.rate += skip_txfm_cost[0];
+            (1, 0)
+        }
+    }
 }
-static c2rust_aom_float_table_7: [f32; 14] = [
-    0.00232f32, 0.00671f32, 0.01257f32, 0.01941f32, 0.02673f32, 0.03430f32, 0.04211f32, 0.04968f32,
-    0.05750f32, 0.06580f32, 0.07507f32, 0.08655f32, 0.10242f32, 0.12878f32,
-];
-#[inline]
-unsafe extern "C-unwind" fn av1_sort_fi32_16(k: *mut f32, v: *mut i32) {
-    let maxf: f32 = if *k.offset(0) >= *k.offset(1) {
-        *k.offset(0)
-    } else {
-        *k.offset(1)
-    };
-    let minf: f32 = if *k.offset(0) >= *k.offset(1) {
-        *k.offset(1)
-    } else {
-        *k.offset(0)
-    };
-    let maxi: i32 = if *k.offset(0) >= *k.offset(1) {
-        *v.offset(0)
-    } else {
-        *v.offset(1)
-    };
-    let mini: i32 = if *k.offset(0) >= *k.offset(1) {
-        *v.offset(1)
-    } else {
-        *v.offset(0)
-    };
-    *k.offset(0) = maxf;
-    *k.offset(1) = minf;
-    *v.offset(0) = maxi as i32;
-    *v.offset(1) = mini as i32;
-    let maxf_0: f32 = if *k.offset(2) >= *k.offset(3) {
-        *k.offset(2)
-    } else {
-        *k.offset(3)
-    };
-    let minf_0: f32 = if *k.offset(2) >= *k.offset(3) {
-        *k.offset(3)
-    } else {
-        *k.offset(2)
-    };
-    let maxi_0: i32 = if *k.offset(2) >= *k.offset(3) {
-        *v.offset(2)
-    } else {
-        *v.offset(3)
-    };
-    let mini_0: i32 = if *k.offset(2) >= *k.offset(3) {
-        *v.offset(3)
-    } else {
-        *v.offset(2)
-    };
-    *k.offset(2) = maxf_0;
-    *k.offset(3) = minf_0;
-    *v.offset(2) = maxi_0 as i32;
-    *v.offset(3) = mini_0 as i32;
-    let maxf_1: f32 = if *k.offset(4) >= *k.offset(5) {
-        *k.offset(4)
-    } else {
-        *k.offset(5)
-    };
-    let minf_1: f32 = if *k.offset(4) >= *k.offset(5) {
-        *k.offset(5)
-    } else {
-        *k.offset(4)
-    };
-    let maxi_1: i32 = if *k.offset(4) >= *k.offset(5) {
-        *v.offset(4)
-    } else {
-        *v.offset(5)
-    };
-    let mini_1: i32 = if *k.offset(4) >= *k.offset(5) {
-        *v.offset(5)
-    } else {
-        *v.offset(4)
-    };
-    *k.offset(4) = maxf_1;
-    *k.offset(5) = minf_1;
-    *v.offset(4) = maxi_1 as i32;
-    *v.offset(5) = mini_1 as i32;
-    let maxf_2: f32 = if *k.offset(6) >= *k.offset(7) {
-        *k.offset(6)
-    } else {
-        *k.offset(7)
-    };
-    let minf_2: f32 = if *k.offset(6) >= *k.offset(7) {
-        *k.offset(7)
-    } else {
-        *k.offset(6)
-    };
-    let maxi_2: i32 = if *k.offset(6) >= *k.offset(7) {
-        *v.offset(6)
-    } else {
-        *v.offset(7)
-    };
-    let mini_2: i32 = if *k.offset(6) >= *k.offset(7) {
-        *v.offset(7)
-    } else {
-        *v.offset(6)
-    };
-    *k.offset(6) = maxf_2;
-    *k.offset(7) = minf_2;
-    *v.offset(6) = maxi_2 as i32;
-    *v.offset(7) = mini_2 as i32;
-    let maxf_3: f32 = if *k.offset(8) >= *k.offset(9) {
-        *k.offset(8)
-    } else {
-        *k.offset(9)
-    };
-    let minf_3: f32 = if *k.offset(8) >= *k.offset(9) {
-        *k.offset(9)
-    } else {
-        *k.offset(8)
-    };
-    let maxi_3: i32 = if *k.offset(8) >= *k.offset(9) {
-        *v.offset(8)
-    } else {
-        *v.offset(9)
-    };
-    let mini_3: i32 = if *k.offset(8) >= *k.offset(9) {
-        *v.offset(9)
-    } else {
-        *v.offset(8)
-    };
-    *k.offset(8) = maxf_3;
-    *k.offset(9) = minf_3;
-    *v.offset(8) = maxi_3 as i32;
-    *v.offset(9) = mini_3 as i32;
-    let maxf_4: f32 = if *k.offset(10) >= *k.offset(11) {
-        *k.offset(10)
-    } else {
-        *k.offset(11)
-    };
-    let minf_4: f32 = if *k.offset(10) >= *k.offset(11) {
-        *k.offset(11)
-    } else {
-        *k.offset(10)
-    };
-    let maxi_4: i32 = if *k.offset(10) >= *k.offset(11) {
-        *v.offset(10)
-    } else {
-        *v.offset(11)
-    };
-    let mini_4: i32 = if *k.offset(10) >= *k.offset(11) {
-        *v.offset(11)
-    } else {
-        *v.offset(10)
-    };
-    *k.offset(10) = maxf_4;
-    *k.offset(11) = minf_4;
-    *v.offset(10) = maxi_4 as i32;
-    *v.offset(11) = mini_4 as i32;
-    let maxf_5: f32 = if *k.offset(12) >= *k.offset(13) {
-        *k.offset(12)
-    } else {
-        *k.offset(13)
-    };
-    let minf_5: f32 = if *k.offset(12) >= *k.offset(13) {
-        *k.offset(13)
-    } else {
-        *k.offset(12)
-    };
-    let maxi_5: i32 = if *k.offset(12) >= *k.offset(13) {
-        *v.offset(12)
-    } else {
-        *v.offset(13)
-    };
-    let mini_5: i32 = if *k.offset(12) >= *k.offset(13) {
-        *v.offset(13)
-    } else {
-        *v.offset(12)
-    };
-    *k.offset(12) = maxf_5;
-    *k.offset(13) = minf_5;
-    *v.offset(12) = maxi_5 as i32;
-    *v.offset(13) = mini_5 as i32;
-    let maxf_6: f32 = if *k.offset(14) >= *k.offset(15) {
-        *k.offset(14)
-    } else {
-        *k.offset(15)
-    };
-    let minf_6: f32 = if *k.offset(14) >= *k.offset(15) {
-        *k.offset(15)
-    } else {
-        *k.offset(14)
-    };
-    let maxi_6: i32 = if *k.offset(14) >= *k.offset(15) {
-        *v.offset(14)
-    } else {
-        *v.offset(15)
-    };
-    let mini_6: i32 = if *k.offset(14) >= *k.offset(15) {
-        *v.offset(15)
-    } else {
-        *v.offset(14)
-    };
-    *k.offset(14) = maxf_6;
-    *k.offset(15) = minf_6;
-    *v.offset(14) = maxi_6 as i32;
-    *v.offset(15) = mini_6 as i32;
-    let maxf_7: f32 = if *k.offset(0) >= *k.offset(2) {
-        *k.offset(0)
-    } else {
-        *k.offset(2)
-    };
-    let minf_7: f32 = if *k.offset(0) >= *k.offset(2) {
-        *k.offset(2)
-    } else {
-        *k.offset(0)
-    };
-    let maxi_7: i32 = if *k.offset(0) >= *k.offset(2) {
-        *v.offset(0)
-    } else {
-        *v.offset(2)
-    };
-    let mini_7: i32 = if *k.offset(0) >= *k.offset(2) {
-        *v.offset(2)
-    } else {
-        *v.offset(0)
-    };
-    *k.offset(0) = maxf_7;
-    *k.offset(2) = minf_7;
-    *v.offset(0) = maxi_7 as i32;
-    *v.offset(2) = mini_7 as i32;
-    let maxf_8: f32 = if *k.offset(1) >= *k.offset(3) {
-        *k.offset(1)
-    } else {
-        *k.offset(3)
-    };
-    let minf_8: f32 = if *k.offset(1) >= *k.offset(3) {
-        *k.offset(3)
-    } else {
-        *k.offset(1)
-    };
-    let maxi_8: i32 = if *k.offset(1) >= *k.offset(3) {
-        *v.offset(1)
-    } else {
-        *v.offset(3)
-    };
-    let mini_8: i32 = if *k.offset(1) >= *k.offset(3) {
-        *v.offset(3)
-    } else {
-        *v.offset(1)
-    };
-    *k.offset(1) = maxf_8;
-    *k.offset(3) = minf_8;
-    *v.offset(1) = maxi_8 as i32;
-    *v.offset(3) = mini_8 as i32;
-    let maxf_9: f32 = if *k.offset(4) >= *k.offset(6) {
-        *k.offset(4)
-    } else {
-        *k.offset(6)
-    };
-    let minf_9: f32 = if *k.offset(4) >= *k.offset(6) {
-        *k.offset(6)
-    } else {
-        *k.offset(4)
-    };
-    let maxi_9: i32 = if *k.offset(4) >= *k.offset(6) {
-        *v.offset(4)
-    } else {
-        *v.offset(6)
-    };
-    let mini_9: i32 = if *k.offset(4) >= *k.offset(6) {
-        *v.offset(6)
-    } else {
-        *v.offset(4)
-    };
-    *k.offset(4) = maxf_9;
-    *k.offset(6) = minf_9;
-    *v.offset(4) = maxi_9 as i32;
-    *v.offset(6) = mini_9 as i32;
-    let maxf_10: f32 = if *k.offset(5) >= *k.offset(7) {
-        *k.offset(5)
-    } else {
-        *k.offset(7)
-    };
-    let minf_10: f32 = if *k.offset(5) >= *k.offset(7) {
-        *k.offset(7)
-    } else {
-        *k.offset(5)
-    };
-    let maxi_10: i32 = if *k.offset(5) >= *k.offset(7) {
-        *v.offset(5)
-    } else {
-        *v.offset(7)
-    };
-    let mini_10: i32 = if *k.offset(5) >= *k.offset(7) {
-        *v.offset(7)
-    } else {
-        *v.offset(5)
-    };
-    *k.offset(5) = maxf_10;
-    *k.offset(7) = minf_10;
-    *v.offset(5) = maxi_10 as i32;
-    *v.offset(7) = mini_10 as i32;
-    let maxf_11: f32 = if *k.offset(8) >= *k.offset(10) {
-        *k.offset(8)
-    } else {
-        *k.offset(10)
-    };
-    let minf_11: f32 = if *k.offset(8) >= *k.offset(10) {
-        *k.offset(10)
-    } else {
-        *k.offset(8)
-    };
-    let maxi_11: i32 = if *k.offset(8) >= *k.offset(10) {
-        *v.offset(8)
-    } else {
-        *v.offset(10)
-    };
-    let mini_11: i32 = if *k.offset(8) >= *k.offset(10) {
-        *v.offset(10)
-    } else {
-        *v.offset(8)
-    };
-    *k.offset(8) = maxf_11;
-    *k.offset(10) = minf_11;
-    *v.offset(8) = maxi_11 as i32;
-    *v.offset(10) = mini_11 as i32;
-    let maxf_12: f32 = if *k.offset(9) >= *k.offset(11) {
-        *k.offset(9)
-    } else {
-        *k.offset(11)
-    };
-    let minf_12: f32 = if *k.offset(9) >= *k.offset(11) {
-        *k.offset(11)
-    } else {
-        *k.offset(9)
-    };
-    let maxi_12: i32 = if *k.offset(9) >= *k.offset(11) {
-        *v.offset(9)
-    } else {
-        *v.offset(11)
-    };
-    let mini_12: i32 = if *k.offset(9) >= *k.offset(11) {
-        *v.offset(11)
-    } else {
-        *v.offset(9)
-    };
-    *k.offset(9) = maxf_12;
-    *k.offset(11) = minf_12;
-    *v.offset(9) = maxi_12 as i32;
-    *v.offset(11) = mini_12 as i32;
-    let maxf_13: f32 = if *k.offset(12) >= *k.offset(14) {
-        *k.offset(12)
-    } else {
-        *k.offset(14)
-    };
-    let minf_13: f32 = if *k.offset(12) >= *k.offset(14) {
-        *k.offset(14)
-    } else {
-        *k.offset(12)
-    };
-    let maxi_13: i32 = if *k.offset(12) >= *k.offset(14) {
-        *v.offset(12)
-    } else {
-        *v.offset(14)
-    };
-    let mini_13: i32 = if *k.offset(12) >= *k.offset(14) {
-        *v.offset(14)
-    } else {
-        *v.offset(12)
-    };
-    *k.offset(12) = maxf_13;
-    *k.offset(14) = minf_13;
-    *v.offset(12) = maxi_13 as i32;
-    *v.offset(14) = mini_13 as i32;
-    let maxf_14: f32 = if *k.offset(13) >= *k.offset(15) {
-        *k.offset(13)
-    } else {
-        *k.offset(15)
-    };
-    let minf_14: f32 = if *k.offset(13) >= *k.offset(15) {
-        *k.offset(15)
-    } else {
-        *k.offset(13)
-    };
-    let maxi_14: i32 = if *k.offset(13) >= *k.offset(15) {
-        *v.offset(13)
-    } else {
-        *v.offset(15)
-    };
-    let mini_14: i32 = if *k.offset(13) >= *k.offset(15) {
-        *v.offset(15)
-    } else {
-        *v.offset(13)
-    };
-    *k.offset(13) = maxf_14;
-    *k.offset(15) = minf_14;
-    *v.offset(13) = maxi_14 as i32;
-    *v.offset(15) = mini_14 as i32;
-    let maxf_15: f32 = if *k.offset(1) >= *k.offset(2) {
-        *k.offset(1)
-    } else {
-        *k.offset(2)
-    };
-    let minf_15: f32 = if *k.offset(1) >= *k.offset(2) {
-        *k.offset(2)
-    } else {
-        *k.offset(1)
-    };
-    let maxi_15: i32 = if *k.offset(1) >= *k.offset(2) {
-        *v.offset(1)
-    } else {
-        *v.offset(2)
-    };
-    let mini_15: i32 = if *k.offset(1) >= *k.offset(2) {
-        *v.offset(2)
-    } else {
-        *v.offset(1)
-    };
-    *k.offset(1) = maxf_15;
-    *k.offset(2) = minf_15;
-    *v.offset(1) = maxi_15 as i32;
-    *v.offset(2) = mini_15 as i32;
-    let maxf_16: f32 = if *k.offset(5) >= *k.offset(6) {
-        *k.offset(5)
-    } else {
-        *k.offset(6)
-    };
-    let minf_16: f32 = if *k.offset(5) >= *k.offset(6) {
-        *k.offset(6)
-    } else {
-        *k.offset(5)
-    };
-    let maxi_16: i32 = if *k.offset(5) >= *k.offset(6) {
-        *v.offset(5)
-    } else {
-        *v.offset(6)
-    };
-    let mini_16: i32 = if *k.offset(5) >= *k.offset(6) {
-        *v.offset(6)
-    } else {
-        *v.offset(5)
-    };
-    *k.offset(5) = maxf_16;
-    *k.offset(6) = minf_16;
-    *v.offset(5) = maxi_16 as i32;
-    *v.offset(6) = mini_16 as i32;
-    let maxf_17: f32 = if *k.offset(0) >= *k.offset(4) {
-        *k.offset(0)
-    } else {
-        *k.offset(4)
-    };
-    let minf_17: f32 = if *k.offset(0) >= *k.offset(4) {
-        *k.offset(4)
-    } else {
-        *k.offset(0)
-    };
-    let maxi_17: i32 = if *k.offset(0) >= *k.offset(4) {
-        *v.offset(0)
-    } else {
-        *v.offset(4)
-    };
-    let mini_17: i32 = if *k.offset(0) >= *k.offset(4) {
-        *v.offset(4)
-    } else {
-        *v.offset(0)
-    };
-    *k.offset(0) = maxf_17;
-    *k.offset(4) = minf_17;
-    *v.offset(0) = maxi_17 as i32;
-    *v.offset(4) = mini_17 as i32;
-    let maxf_18: f32 = if *k.offset(3) >= *k.offset(7) {
-        *k.offset(3)
-    } else {
-        *k.offset(7)
-    };
-    let minf_18: f32 = if *k.offset(3) >= *k.offset(7) {
-        *k.offset(7)
-    } else {
-        *k.offset(3)
-    };
-    let maxi_18: i32 = if *k.offset(3) >= *k.offset(7) {
-        *v.offset(3)
-    } else {
-        *v.offset(7)
-    };
-    let mini_18: i32 = if *k.offset(3) >= *k.offset(7) {
-        *v.offset(7)
-    } else {
-        *v.offset(3)
-    };
-    *k.offset(3) = maxf_18;
-    *k.offset(7) = minf_18;
-    *v.offset(3) = maxi_18 as i32;
-    *v.offset(7) = mini_18 as i32;
-    let maxf_19: f32 = if *k.offset(9) >= *k.offset(10) {
-        *k.offset(9)
-    } else {
-        *k.offset(10)
-    };
-    let minf_19: f32 = if *k.offset(9) >= *k.offset(10) {
-        *k.offset(10)
-    } else {
-        *k.offset(9)
-    };
-    let maxi_19: i32 = if *k.offset(9) >= *k.offset(10) {
-        *v.offset(9)
-    } else {
-        *v.offset(10)
-    };
-    let mini_19: i32 = if *k.offset(9) >= *k.offset(10) {
-        *v.offset(10)
-    } else {
-        *v.offset(9)
-    };
-    *k.offset(9) = maxf_19;
-    *k.offset(10) = minf_19;
-    *v.offset(9) = maxi_19 as i32;
-    *v.offset(10) = mini_19 as i32;
-    let maxf_20: f32 = if *k.offset(13) >= *k.offset(14) {
-        *k.offset(13)
-    } else {
-        *k.offset(14)
-    };
-    let minf_20: f32 = if *k.offset(13) >= *k.offset(14) {
-        *k.offset(14)
-    } else {
-        *k.offset(13)
-    };
-    let maxi_20: i32 = if *k.offset(13) >= *k.offset(14) {
-        *v.offset(13)
-    } else {
-        *v.offset(14)
-    };
-    let mini_20: i32 = if *k.offset(13) >= *k.offset(14) {
-        *v.offset(14)
-    } else {
-        *v.offset(13)
-    };
-    *k.offset(13) = maxf_20;
-    *k.offset(14) = minf_20;
-    *v.offset(13) = maxi_20 as i32;
-    *v.offset(14) = mini_20 as i32;
-    let maxf_21: f32 = if *k.offset(8) >= *k.offset(12) {
-        *k.offset(8)
-    } else {
-        *k.offset(12)
-    };
-    let minf_21: f32 = if *k.offset(8) >= *k.offset(12) {
-        *k.offset(12)
-    } else {
-        *k.offset(8)
-    };
-    let maxi_21: i32 = if *k.offset(8) >= *k.offset(12) {
-        *v.offset(8)
-    } else {
-        *v.offset(12)
-    };
-    let mini_21: i32 = if *k.offset(8) >= *k.offset(12) {
-        *v.offset(12)
-    } else {
-        *v.offset(8)
-    };
-    *k.offset(8) = maxf_21;
-    *k.offset(12) = minf_21;
-    *v.offset(8) = maxi_21 as i32;
-    *v.offset(12) = mini_21 as i32;
-    let maxf_22: f32 = if *k.offset(11) >= *k.offset(15) {
-        *k.offset(11)
-    } else {
-        *k.offset(15)
-    };
-    let minf_22: f32 = if *k.offset(11) >= *k.offset(15) {
-        *k.offset(15)
-    } else {
-        *k.offset(11)
-    };
-    let maxi_22: i32 = if *k.offset(11) >= *k.offset(15) {
-        *v.offset(11)
-    } else {
-        *v.offset(15)
-    };
-    let mini_22: i32 = if *k.offset(11) >= *k.offset(15) {
-        *v.offset(15)
-    } else {
-        *v.offset(11)
-    };
-    *k.offset(11) = maxf_22;
-    *k.offset(15) = minf_22;
-    *v.offset(11) = maxi_22 as i32;
-    *v.offset(15) = mini_22 as i32;
-    let maxf_23: f32 = if *k.offset(1) >= *k.offset(5) {
-        *k.offset(1)
-    } else {
-        *k.offset(5)
-    };
-    let minf_23: f32 = if *k.offset(1) >= *k.offset(5) {
-        *k.offset(5)
-    } else {
-        *k.offset(1)
-    };
-    let maxi_23: i32 = if *k.offset(1) >= *k.offset(5) {
-        *v.offset(1)
-    } else {
-        *v.offset(5)
-    };
-    let mini_23: i32 = if *k.offset(1) >= *k.offset(5) {
-        *v.offset(5)
-    } else {
-        *v.offset(1)
-    };
-    *k.offset(1) = maxf_23;
-    *k.offset(5) = minf_23;
-    *v.offset(1) = maxi_23 as i32;
-    *v.offset(5) = mini_23 as i32;
-    let maxf_24: f32 = if *k.offset(2) >= *k.offset(6) {
-        *k.offset(2)
-    } else {
-        *k.offset(6)
-    };
-    let minf_24: f32 = if *k.offset(2) >= *k.offset(6) {
-        *k.offset(6)
-    } else {
-        *k.offset(2)
-    };
-    let maxi_24: i32 = if *k.offset(2) >= *k.offset(6) {
-        *v.offset(2)
-    } else {
-        *v.offset(6)
-    };
-    let mini_24: i32 = if *k.offset(2) >= *k.offset(6) {
-        *v.offset(6)
-    } else {
-        *v.offset(2)
-    };
-    *k.offset(2) = maxf_24;
-    *k.offset(6) = minf_24;
-    *v.offset(2) = maxi_24 as i32;
-    *v.offset(6) = mini_24 as i32;
-    let maxf_25: f32 = if *k.offset(9) >= *k.offset(13) {
-        *k.offset(9)
-    } else {
-        *k.offset(13)
-    };
-    let minf_25: f32 = if *k.offset(9) >= *k.offset(13) {
-        *k.offset(13)
-    } else {
-        *k.offset(9)
-    };
-    let maxi_25: i32 = if *k.offset(9) >= *k.offset(13) {
-        *v.offset(9)
-    } else {
-        *v.offset(13)
-    };
-    let mini_25: i32 = if *k.offset(9) >= *k.offset(13) {
-        *v.offset(13)
-    } else {
-        *v.offset(9)
-    };
-    *k.offset(9) = maxf_25;
-    *k.offset(13) = minf_25;
-    *v.offset(9) = maxi_25 as i32;
-    *v.offset(13) = mini_25 as i32;
-    let maxf_26: f32 = if *k.offset(10) >= *k.offset(14) {
-        *k.offset(10)
-    } else {
-        *k.offset(14)
-    };
-    let minf_26: f32 = if *k.offset(10) >= *k.offset(14) {
-        *k.offset(14)
-    } else {
-        *k.offset(10)
-    };
-    let maxi_26: i32 = if *k.offset(10) >= *k.offset(14) {
-        *v.offset(10)
-    } else {
-        *v.offset(14)
-    };
-    let mini_26: i32 = if *k.offset(10) >= *k.offset(14) {
-        *v.offset(14)
-    } else {
-        *v.offset(10)
-    };
-    *k.offset(10) = maxf_26;
-    *k.offset(14) = minf_26;
-    *v.offset(10) = maxi_26 as i32;
-    *v.offset(14) = mini_26 as i32;
-    let maxf_27: f32 = if *k.offset(0) >= *k.offset(8) {
-        *k.offset(0)
-    } else {
-        *k.offset(8)
-    };
-    let minf_27: f32 = if *k.offset(0) >= *k.offset(8) {
-        *k.offset(8)
-    } else {
-        *k.offset(0)
-    };
-    let maxi_27: i32 = if *k.offset(0) >= *k.offset(8) {
-        *v.offset(0)
-    } else {
-        *v.offset(8)
-    };
-    let mini_27: i32 = if *k.offset(0) >= *k.offset(8) {
-        *v.offset(8)
-    } else {
-        *v.offset(0)
-    };
-    *k.offset(0) = maxf_27;
-    *k.offset(8) = minf_27;
-    *v.offset(0) = maxi_27 as i32;
-    *v.offset(8) = mini_27 as i32;
-    let maxf_28: f32 = if *k.offset(7) >= *k.offset(15) {
-        *k.offset(7)
-    } else {
-        *k.offset(15)
-    };
-    let minf_28: f32 = if *k.offset(7) >= *k.offset(15) {
-        *k.offset(15)
-    } else {
-        *k.offset(7)
-    };
-    let maxi_28: i32 = if *k.offset(7) >= *k.offset(15) {
-        *v.offset(7)
-    } else {
-        *v.offset(15)
-    };
-    let mini_28: i32 = if *k.offset(7) >= *k.offset(15) {
-        *v.offset(15)
-    } else {
-        *v.offset(7)
-    };
-    *k.offset(7) = maxf_28;
-    *k.offset(15) = minf_28;
-    *v.offset(7) = maxi_28 as i32;
-    *v.offset(15) = mini_28 as i32;
-    let maxf_29: f32 = if *k.offset(1) >= *k.offset(4) {
-        *k.offset(1)
-    } else {
-        *k.offset(4)
-    };
-    let minf_29: f32 = if *k.offset(1) >= *k.offset(4) {
-        *k.offset(4)
-    } else {
-        *k.offset(1)
-    };
-    let maxi_29: i32 = if *k.offset(1) >= *k.offset(4) {
-        *v.offset(1)
-    } else {
-        *v.offset(4)
-    };
-    let mini_29: i32 = if *k.offset(1) >= *k.offset(4) {
-        *v.offset(4)
-    } else {
-        *v.offset(1)
-    };
-    *k.offset(1) = maxf_29;
-    *k.offset(4) = minf_29;
-    *v.offset(1) = maxi_29 as i32;
-    *v.offset(4) = mini_29 as i32;
-    let maxf_30: f32 = if *k.offset(3) >= *k.offset(6) {
-        *k.offset(3)
-    } else {
-        *k.offset(6)
-    };
-    let minf_30: f32 = if *k.offset(3) >= *k.offset(6) {
-        *k.offset(6)
-    } else {
-        *k.offset(3)
-    };
-    let maxi_30: i32 = if *k.offset(3) >= *k.offset(6) {
-        *v.offset(3)
-    } else {
-        *v.offset(6)
-    };
-    let mini_30: i32 = if *k.offset(3) >= *k.offset(6) {
-        *v.offset(6)
-    } else {
-        *v.offset(3)
-    };
-    *k.offset(3) = maxf_30;
-    *k.offset(6) = minf_30;
-    *v.offset(3) = maxi_30 as i32;
-    *v.offset(6) = mini_30 as i32;
-    let maxf_31: f32 = if *k.offset(9) >= *k.offset(12) {
-        *k.offset(9)
-    } else {
-        *k.offset(12)
-    };
-    let minf_31: f32 = if *k.offset(9) >= *k.offset(12) {
-        *k.offset(12)
-    } else {
-        *k.offset(9)
-    };
-    let maxi_31: i32 = if *k.offset(9) >= *k.offset(12) {
-        *v.offset(9)
-    } else {
-        *v.offset(12)
-    };
-    let mini_31: i32 = if *k.offset(9) >= *k.offset(12) {
-        *v.offset(12)
-    } else {
-        *v.offset(9)
-    };
-    *k.offset(9) = maxf_31;
-    *k.offset(12) = minf_31;
-    *v.offset(9) = maxi_31 as i32;
-    *v.offset(12) = mini_31 as i32;
-    let maxf_32: f32 = if *k.offset(11) >= *k.offset(14) {
-        *k.offset(11)
-    } else {
-        *k.offset(14)
-    };
-    let minf_32: f32 = if *k.offset(11) >= *k.offset(14) {
-        *k.offset(14)
-    } else {
-        *k.offset(11)
-    };
-    let maxi_32: i32 = if *k.offset(11) >= *k.offset(14) {
-        *v.offset(11)
-    } else {
-        *v.offset(14)
-    };
-    let mini_32: i32 = if *k.offset(11) >= *k.offset(14) {
-        *v.offset(14)
-    } else {
-        *v.offset(11)
-    };
-    *k.offset(11) = maxf_32;
-    *k.offset(14) = minf_32;
-    *v.offset(11) = maxi_32 as i32;
-    *v.offset(14) = mini_32 as i32;
-    let maxf_33: f32 = if *k.offset(2) >= *k.offset(4) {
-        *k.offset(2)
-    } else {
-        *k.offset(4)
-    };
-    let minf_33: f32 = if *k.offset(2) >= *k.offset(4) {
-        *k.offset(4)
-    } else {
-        *k.offset(2)
-    };
-    let maxi_33: i32 = if *k.offset(2) >= *k.offset(4) {
-        *v.offset(2)
-    } else {
-        *v.offset(4)
-    };
-    let mini_33: i32 = if *k.offset(2) >= *k.offset(4) {
-        *v.offset(4)
-    } else {
-        *v.offset(2)
-    };
-    *k.offset(2) = maxf_33;
-    *k.offset(4) = minf_33;
-    *v.offset(2) = maxi_33 as i32;
-    *v.offset(4) = mini_33 as i32;
-    let maxf_34: f32 = if *k.offset(3) >= *k.offset(5) {
-        *k.offset(3)
-    } else {
-        *k.offset(5)
-    };
-    let minf_34: f32 = if *k.offset(3) >= *k.offset(5) {
-        *k.offset(5)
-    } else {
-        *k.offset(3)
-    };
-    let maxi_34: i32 = if *k.offset(3) >= *k.offset(5) {
-        *v.offset(3)
-    } else {
-        *v.offset(5)
-    };
-    let mini_34: i32 = if *k.offset(3) >= *k.offset(5) {
-        *v.offset(5)
-    } else {
-        *v.offset(3)
-    };
-    *k.offset(3) = maxf_34;
-    *k.offset(5) = minf_34;
-    *v.offset(3) = maxi_34 as i32;
-    *v.offset(5) = mini_34 as i32;
-    let maxf_35: f32 = if *k.offset(10) >= *k.offset(12) {
-        *k.offset(10)
-    } else {
-        *k.offset(12)
-    };
-    let minf_35: f32 = if *k.offset(10) >= *k.offset(12) {
-        *k.offset(12)
-    } else {
-        *k.offset(10)
-    };
-    let maxi_35: i32 = if *k.offset(10) >= *k.offset(12) {
-        *v.offset(10)
-    } else {
-        *v.offset(12)
-    };
-    let mini_35: i32 = if *k.offset(10) >= *k.offset(12) {
-        *v.offset(12)
-    } else {
-        *v.offset(10)
-    };
-    *k.offset(10) = maxf_35;
-    *k.offset(12) = minf_35;
-    *v.offset(10) = maxi_35 as i32;
-    *v.offset(12) = mini_35 as i32;
-    let maxf_36: f32 = if *k.offset(11) >= *k.offset(13) {
-        *k.offset(11)
-    } else {
-        *k.offset(13)
-    };
-    let minf_36: f32 = if *k.offset(11) >= *k.offset(13) {
-        *k.offset(13)
-    } else {
-        *k.offset(11)
-    };
-    let maxi_36: i32 = if *k.offset(11) >= *k.offset(13) {
-        *v.offset(11)
-    } else {
-        *v.offset(13)
-    };
-    let mini_36: i32 = if *k.offset(11) >= *k.offset(13) {
-        *v.offset(13)
-    } else {
-        *v.offset(11)
-    };
-    *k.offset(11) = maxf_36;
-    *k.offset(13) = minf_36;
-    *v.offset(11) = maxi_36 as i32;
-    *v.offset(13) = mini_36 as i32;
-    let maxf_37: f32 = if *k.offset(1) >= *k.offset(9) {
-        *k.offset(1)
-    } else {
-        *k.offset(9)
-    };
-    let minf_37: f32 = if *k.offset(1) >= *k.offset(9) {
-        *k.offset(9)
-    } else {
-        *k.offset(1)
-    };
-    let maxi_37: i32 = if *k.offset(1) >= *k.offset(9) {
-        *v.offset(1)
-    } else {
-        *v.offset(9)
-    };
-    let mini_37: i32 = if *k.offset(1) >= *k.offset(9) {
-        *v.offset(9)
-    } else {
-        *v.offset(1)
-    };
-    *k.offset(1) = maxf_37;
-    *k.offset(9) = minf_37;
-    *v.offset(1) = maxi_37 as i32;
-    *v.offset(9) = mini_37 as i32;
-    let maxf_38: f32 = if *k.offset(6) >= *k.offset(14) {
-        *k.offset(6)
-    } else {
-        *k.offset(14)
-    };
-    let minf_38: f32 = if *k.offset(6) >= *k.offset(14) {
-        *k.offset(14)
-    } else {
-        *k.offset(6)
-    };
-    let maxi_38: i32 = if *k.offset(6) >= *k.offset(14) {
-        *v.offset(6)
-    } else {
-        *v.offset(14)
-    };
-    let mini_38: i32 = if *k.offset(6) >= *k.offset(14) {
-        *v.offset(14)
-    } else {
-        *v.offset(6)
-    };
-    *k.offset(6) = maxf_38;
-    *k.offset(14) = minf_38;
-    *v.offset(6) = maxi_38 as i32;
-    *v.offset(14) = mini_38 as i32;
-    let maxf_39: f32 = if *k.offset(3) >= *k.offset(4) {
-        *k.offset(3)
-    } else {
-        *k.offset(4)
-    };
-    let minf_39: f32 = if *k.offset(3) >= *k.offset(4) {
-        *k.offset(4)
-    } else {
-        *k.offset(3)
-    };
-    let maxi_39: i32 = if *k.offset(3) >= *k.offset(4) {
-        *v.offset(3)
-    } else {
-        *v.offset(4)
-    };
-    let mini_39: i32 = if *k.offset(3) >= *k.offset(4) {
-        *v.offset(4)
-    } else {
-        *v.offset(3)
-    };
-    *k.offset(3) = maxf_39;
-    *k.offset(4) = minf_39;
-    *v.offset(3) = maxi_39 as i32;
-    *v.offset(4) = mini_39 as i32;
-    let maxf_40: f32 = if *k.offset(11) >= *k.offset(12) {
-        *k.offset(11)
-    } else {
-        *k.offset(12)
-    };
-    let minf_40: f32 = if *k.offset(11) >= *k.offset(12) {
-        *k.offset(12)
-    } else {
-        *k.offset(11)
-    };
-    let maxi_40: i32 = if *k.offset(11) >= *k.offset(12) {
-        *v.offset(11)
-    } else {
-        *v.offset(12)
-    };
-    let mini_40: i32 = if *k.offset(11) >= *k.offset(12) {
-        *v.offset(12)
-    } else {
-        *v.offset(11)
-    };
-    *k.offset(11) = maxf_40;
-    *k.offset(12) = minf_40;
-    *v.offset(11) = maxi_40 as i32;
-    *v.offset(12) = mini_40 as i32;
-    let maxf_41: f32 = if *k.offset(1) >= *k.offset(8) {
-        *k.offset(1)
-    } else {
-        *k.offset(8)
-    };
-    let minf_41: f32 = if *k.offset(1) >= *k.offset(8) {
-        *k.offset(8)
-    } else {
-        *k.offset(1)
-    };
-    let maxi_41: i32 = if *k.offset(1) >= *k.offset(8) {
-        *v.offset(1)
-    } else {
-        *v.offset(8)
-    };
-    let mini_41: i32 = if *k.offset(1) >= *k.offset(8) {
-        *v.offset(8)
-    } else {
-        *v.offset(1)
-    };
-    *k.offset(1) = maxf_41;
-    *k.offset(8) = minf_41;
-    *v.offset(1) = maxi_41 as i32;
-    *v.offset(8) = mini_41 as i32;
-    let maxf_42: f32 = if *k.offset(2) >= *k.offset(10) {
-        *k.offset(2)
-    } else {
-        *k.offset(10)
-    };
-    let minf_42: f32 = if *k.offset(2) >= *k.offset(10) {
-        *k.offset(10)
-    } else {
-        *k.offset(2)
-    };
-    let maxi_42: i32 = if *k.offset(2) >= *k.offset(10) {
-        *v.offset(2)
-    } else {
-        *v.offset(10)
-    };
-    let mini_42: i32 = if *k.offset(2) >= *k.offset(10) {
-        *v.offset(10)
-    } else {
-        *v.offset(2)
-    };
-    *k.offset(2) = maxf_42;
-    *k.offset(10) = minf_42;
-    *v.offset(2) = maxi_42 as i32;
-    *v.offset(10) = mini_42 as i32;
-    let maxf_43: f32 = if *k.offset(5) >= *k.offset(13) {
-        *k.offset(5)
-    } else {
-        *k.offset(13)
-    };
-    let minf_43: f32 = if *k.offset(5) >= *k.offset(13) {
-        *k.offset(13)
-    } else {
-        *k.offset(5)
-    };
-    let maxi_43: i32 = if *k.offset(5) >= *k.offset(13) {
-        *v.offset(5)
-    } else {
-        *v.offset(13)
-    };
-    let mini_43: i32 = if *k.offset(5) >= *k.offset(13) {
-        *v.offset(13)
-    } else {
-        *v.offset(5)
-    };
-    *k.offset(5) = maxf_43;
-    *k.offset(13) = minf_43;
-    *v.offset(5) = maxi_43 as i32;
-    *v.offset(13) = mini_43 as i32;
-    let maxf_44: f32 = if *k.offset(7) >= *k.offset(14) {
-        *k.offset(7)
-    } else {
-        *k.offset(14)
-    };
-    let minf_44: f32 = if *k.offset(7) >= *k.offset(14) {
-        *k.offset(14)
-    } else {
-        *k.offset(7)
-    };
-    let maxi_44: i32 = if *k.offset(7) >= *k.offset(14) {
-        *v.offset(7)
-    } else {
-        *v.offset(14)
-    };
-    let mini_44: i32 = if *k.offset(7) >= *k.offset(14) {
-        *v.offset(14)
-    } else {
-        *v.offset(7)
-    };
-    *k.offset(7) = maxf_44;
-    *k.offset(14) = minf_44;
-    *v.offset(7) = maxi_44 as i32;
-    *v.offset(14) = mini_44 as i32;
-    let maxf_45: f32 = if *k.offset(3) >= *k.offset(11) {
-        *k.offset(3)
-    } else {
-        *k.offset(11)
-    };
-    let minf_45: f32 = if *k.offset(3) >= *k.offset(11) {
-        *k.offset(11)
-    } else {
-        *k.offset(3)
-    };
-    let maxi_45: i32 = if *k.offset(3) >= *k.offset(11) {
-        *v.offset(3)
-    } else {
-        *v.offset(11)
-    };
-    let mini_45: i32 = if *k.offset(3) >= *k.offset(11) {
-        *v.offset(11)
-    } else {
-        *v.offset(3)
-    };
-    *k.offset(3) = maxf_45;
-    *k.offset(11) = minf_45;
-    *v.offset(3) = maxi_45 as i32;
-    *v.offset(11) = mini_45 as i32;
-    let maxf_46: f32 = if *k.offset(2) >= *k.offset(8) {
-        *k.offset(2)
-    } else {
-        *k.offset(8)
-    };
-    let minf_46: f32 = if *k.offset(2) >= *k.offset(8) {
-        *k.offset(8)
-    } else {
-        *k.offset(2)
-    };
-    let maxi_46: i32 = if *k.offset(2) >= *k.offset(8) {
-        *v.offset(2)
-    } else {
-        *v.offset(8)
-    };
-    let mini_46: i32 = if *k.offset(2) >= *k.offset(8) {
-        *v.offset(8)
-    } else {
-        *v.offset(2)
-    };
-    *k.offset(2) = maxf_46;
-    *k.offset(8) = minf_46;
-    *v.offset(2) = maxi_46 as i32;
-    *v.offset(8) = mini_46 as i32;
-    let maxf_47: f32 = if *k.offset(4) >= *k.offset(12) {
-        *k.offset(4)
-    } else {
-        *k.offset(12)
-    };
-    let minf_47: f32 = if *k.offset(4) >= *k.offset(12) {
-        *k.offset(12)
-    } else {
-        *k.offset(4)
-    };
-    let maxi_47: i32 = if *k.offset(4) >= *k.offset(12) {
-        *v.offset(4)
-    } else {
-        *v.offset(12)
-    };
-    let mini_47: i32 = if *k.offset(4) >= *k.offset(12) {
-        *v.offset(12)
-    } else {
-        *v.offset(4)
-    };
-    *k.offset(4) = maxf_47;
-    *k.offset(12) = minf_47;
-    *v.offset(4) = maxi_47 as i32;
-    *v.offset(12) = mini_47 as i32;
-    let maxf_48: f32 = if *k.offset(7) >= *k.offset(13) {
-        *k.offset(7)
-    } else {
-        *k.offset(13)
-    };
-    let minf_48: f32 = if *k.offset(7) >= *k.offset(13) {
-        *k.offset(13)
-    } else {
-        *k.offset(7)
-    };
-    let maxi_48: i32 = if *k.offset(7) >= *k.offset(13) {
-        *v.offset(7)
-    } else {
-        *v.offset(13)
-    };
-    let mini_48: i32 = if *k.offset(7) >= *k.offset(13) {
-        *v.offset(13)
-    } else {
-        *v.offset(7)
-    };
-    *k.offset(7) = maxf_48;
-    *k.offset(13) = minf_48;
-    *v.offset(7) = maxi_48 as i32;
-    *v.offset(13) = mini_48 as i32;
-    let maxf_49: f32 = if *k.offset(3) >= *k.offset(10) {
-        *k.offset(3)
-    } else {
-        *k.offset(10)
-    };
-    let minf_49: f32 = if *k.offset(3) >= *k.offset(10) {
-        *k.offset(10)
-    } else {
-        *k.offset(3)
-    };
-    let maxi_49: i32 = if *k.offset(3) >= *k.offset(10) {
-        *v.offset(3)
-    } else {
-        *v.offset(10)
-    };
-    let mini_49: i32 = if *k.offset(3) >= *k.offset(10) {
-        *v.offset(10)
-    } else {
-        *v.offset(3)
-    };
-    *k.offset(3) = maxf_49;
-    *k.offset(10) = minf_49;
-    *v.offset(3) = maxi_49 as i32;
-    *v.offset(10) = mini_49 as i32;
-    let maxf_50: f32 = if *k.offset(5) >= *k.offset(12) {
-        *k.offset(5)
-    } else {
-        *k.offset(12)
-    };
-    let minf_50: f32 = if *k.offset(5) >= *k.offset(12) {
-        *k.offset(12)
-    } else {
-        *k.offset(5)
-    };
-    let maxi_50: i32 = if *k.offset(5) >= *k.offset(12) {
-        *v.offset(5)
-    } else {
-        *v.offset(12)
-    };
-    let mini_50: i32 = if *k.offset(5) >= *k.offset(12) {
-        *v.offset(12)
-    } else {
-        *v.offset(5)
-    };
-    *k.offset(5) = maxf_50;
-    *k.offset(12) = minf_50;
-    *v.offset(5) = maxi_50 as i32;
-    *v.offset(12) = mini_50 as i32;
-    let maxf_51: f32 = if *k.offset(3) >= *k.offset(9) {
-        *k.offset(3)
-    } else {
-        *k.offset(9)
-    };
-    let minf_51: f32 = if *k.offset(3) >= *k.offset(9) {
-        *k.offset(9)
-    } else {
-        *k.offset(3)
-    };
-    let maxi_51: i32 = if *k.offset(3) >= *k.offset(9) {
-        *v.offset(3)
-    } else {
-        *v.offset(9)
-    };
-    let mini_51: i32 = if *k.offset(3) >= *k.offset(9) {
-        *v.offset(9)
-    } else {
-        *v.offset(3)
-    };
-    *k.offset(3) = maxf_51;
-    *k.offset(9) = minf_51;
-    *v.offset(3) = maxi_51 as i32;
-    *v.offset(9) = mini_51 as i32;
-    let maxf_52: f32 = if *k.offset(6) >= *k.offset(12) {
-        *k.offset(6)
-    } else {
-        *k.offset(12)
-    };
-    let minf_52: f32 = if *k.offset(6) >= *k.offset(12) {
-        *k.offset(12)
-    } else {
-        *k.offset(6)
-    };
-    let maxi_52: i32 = if *k.offset(6) >= *k.offset(12) {
-        *v.offset(6)
-    } else {
-        *v.offset(12)
-    };
-    let mini_52: i32 = if *k.offset(6) >= *k.offset(12) {
-        *v.offset(12)
-    } else {
-        *v.offset(6)
-    };
-    *k.offset(6) = maxf_52;
-    *k.offset(12) = minf_52;
-    *v.offset(6) = maxi_52 as i32;
-    *v.offset(12) = mini_52 as i32;
-    let maxf_53: f32 = if *k.offset(3) >= *k.offset(8) {
-        *k.offset(3)
-    } else {
-        *k.offset(8)
-    };
-    let minf_53: f32 = if *k.offset(3) >= *k.offset(8) {
-        *k.offset(8)
-    } else {
-        *k.offset(3)
-    };
-    let maxi_53: i32 = if *k.offset(3) >= *k.offset(8) {
-        *v.offset(3)
-    } else {
-        *v.offset(8)
-    };
-    let mini_53: i32 = if *k.offset(3) >= *k.offset(8) {
-        *v.offset(8)
-    } else {
-        *v.offset(3)
-    };
-    *k.offset(3) = maxf_53;
-    *k.offset(8) = minf_53;
-    *v.offset(3) = maxi_53 as i32;
-    *v.offset(8) = mini_53 as i32;
-    let maxf_54: f32 = if *k.offset(7) >= *k.offset(12) {
-        *k.offset(7)
-    } else {
-        *k.offset(12)
-    };
-    let minf_54: f32 = if *k.offset(7) >= *k.offset(12) {
-        *k.offset(12)
-    } else {
-        *k.offset(7)
-    };
-    let maxi_54: i32 = if *k.offset(7) >= *k.offset(12) {
-        *v.offset(7)
-    } else {
-        *v.offset(12)
-    };
-    let mini_54: i32 = if *k.offset(7) >= *k.offset(12) {
-        *v.offset(12)
-    } else {
-        *v.offset(7)
-    };
-    *k.offset(7) = maxf_54;
-    *k.offset(12) = minf_54;
-    *v.offset(7) = maxi_54 as i32;
-    *v.offset(12) = mini_54 as i32;
-    let maxf_55: f32 = if *k.offset(5) >= *k.offset(9) {
-        *k.offset(5)
-    } else {
-        *k.offset(9)
-    };
-    let minf_55: f32 = if *k.offset(5) >= *k.offset(9) {
-        *k.offset(9)
-    } else {
-        *k.offset(5)
-    };
-    let maxi_55: i32 = if *k.offset(5) >= *k.offset(9) {
-        *v.offset(5)
-    } else {
-        *v.offset(9)
-    };
-    let mini_55: i32 = if *k.offset(5) >= *k.offset(9) {
-        *v.offset(9)
-    } else {
-        *v.offset(5)
-    };
-    *k.offset(5) = maxf_55;
-    *k.offset(9) = minf_55;
-    *v.offset(5) = maxi_55 as i32;
-    *v.offset(9) = mini_55 as i32;
-    let maxf_56: f32 = if *k.offset(6) >= *k.offset(10) {
-        *k.offset(6)
-    } else {
-        *k.offset(10)
-    };
-    let minf_56: f32 = if *k.offset(6) >= *k.offset(10) {
-        *k.offset(10)
-    } else {
-        *k.offset(6)
-    };
-    let maxi_56: i32 = if *k.offset(6) >= *k.offset(10) {
-        *v.offset(6)
-    } else {
-        *v.offset(10)
-    };
-    let mini_56: i32 = if *k.offset(6) >= *k.offset(10) {
-        *v.offset(10)
-    } else {
-        *v.offset(6)
-    };
-    *k.offset(6) = maxf_56;
-    *k.offset(10) = minf_56;
-    *v.offset(6) = maxi_56 as i32;
-    *v.offset(10) = mini_56 as i32;
-    let maxf_57: f32 = if *k.offset(4) >= *k.offset(8) {
-        *k.offset(4)
-    } else {
-        *k.offset(8)
-    };
-    let minf_57: f32 = if *k.offset(4) >= *k.offset(8) {
-        *k.offset(8)
-    } else {
-        *k.offset(4)
-    };
-    let maxi_57: i32 = if *k.offset(4) >= *k.offset(8) {
-        *v.offset(4)
-    } else {
-        *v.offset(8)
-    };
-    let mini_57: i32 = if *k.offset(4) >= *k.offset(8) {
-        *v.offset(8)
-    } else {
-        *v.offset(4)
-    };
-    *k.offset(4) = maxf_57;
-    *k.offset(8) = minf_57;
-    *v.offset(4) = maxi_57 as i32;
-    *v.offset(8) = mini_57 as i32;
-    let maxf_58: f32 = if *k.offset(7) >= *k.offset(11) {
-        *k.offset(7)
-    } else {
-        *k.offset(11)
-    };
-    let minf_58: f32 = if *k.offset(7) >= *k.offset(11) {
-        *k.offset(11)
-    } else {
-        *k.offset(7)
-    };
-    let maxi_58: i32 = if *k.offset(7) >= *k.offset(11) {
-        *v.offset(7)
-    } else {
-        *v.offset(11)
-    };
-    let mini_58: i32 = if *k.offset(7) >= *k.offset(11) {
-        *v.offset(11)
-    } else {
-        *v.offset(7)
-    };
-    *k.offset(7) = maxf_58;
-    *k.offset(11) = minf_58;
-    *v.offset(7) = maxi_58 as i32;
-    *v.offset(11) = mini_58 as i32;
-    let maxf_59: f32 = if *k.offset(5) >= *k.offset(8) {
-        *k.offset(5)
-    } else {
-        *k.offset(8)
-    };
-    let minf_59: f32 = if *k.offset(5) >= *k.offset(8) {
-        *k.offset(8)
-    } else {
-        *k.offset(5)
-    };
-    let maxi_59: i32 = if *k.offset(5) >= *k.offset(8) {
-        *v.offset(5)
-    } else {
-        *v.offset(8)
-    };
-    let mini_59: i32 = if *k.offset(5) >= *k.offset(8) {
-        *v.offset(8)
-    } else {
-        *v.offset(5)
-    };
-    *k.offset(5) = maxf_59;
-    *k.offset(8) = minf_59;
-    *v.offset(5) = maxi_59 as i32;
-    *v.offset(8) = mini_59 as i32;
-    let maxf_60: f32 = if *k.offset(7) >= *k.offset(10) {
-        *k.offset(7)
-    } else {
-        *k.offset(10)
-    };
-    let minf_60: f32 = if *k.offset(7) >= *k.offset(10) {
-        *k.offset(10)
-    } else {
-        *k.offset(7)
-    };
-    let maxi_60: i32 = if *k.offset(7) >= *k.offset(10) {
-        *v.offset(7)
-    } else {
-        *v.offset(10)
-    };
-    let mini_60: i32 = if *k.offset(7) >= *k.offset(10) {
-        *v.offset(10)
-    } else {
-        *v.offset(7)
-    };
-    *k.offset(7) = maxf_60;
-    *k.offset(10) = minf_60;
-    *v.offset(7) = maxi_60 as i32;
-    *v.offset(10) = mini_60 as i32;
-    let maxf_61: f32 = if *k.offset(6) >= *k.offset(8) {
-        *k.offset(6)
-    } else {
-        *k.offset(8)
-    };
-    let minf_61: f32 = if *k.offset(6) >= *k.offset(8) {
-        *k.offset(8)
-    } else {
-        *k.offset(6)
-    };
-    let maxi_61: i32 = if *k.offset(6) >= *k.offset(8) {
-        *v.offset(6)
-    } else {
-        *v.offset(8)
-    };
-    let mini_61: i32 = if *k.offset(6) >= *k.offset(8) {
-        *v.offset(8)
-    } else {
-        *v.offset(6)
-    };
-    *k.offset(6) = maxf_61;
-    *k.offset(8) = minf_61;
-    *v.offset(6) = maxi_61 as i32;
-    *v.offset(8) = mini_61 as i32;
-    let maxf_62: f32 = if *k.offset(7) >= *k.offset(9) {
-        *k.offset(7)
-    } else {
-        *k.offset(9)
-    };
-    let minf_62: f32 = if *k.offset(7) >= *k.offset(9) {
-        *k.offset(9)
-    } else {
-        *k.offset(7)
-    };
-    let maxi_62: i32 = if *k.offset(7) >= *k.offset(9) {
-        *v.offset(7)
-    } else {
-        *v.offset(9)
-    };
-    let mini_62: i32 = if *k.offset(7) >= *k.offset(9) {
-        *v.offset(9)
-    } else {
-        *v.offset(7)
-    };
-    *k.offset(7) = maxf_62;
-    *k.offset(9) = minf_62;
-    *v.offset(7) = maxi_62 as i32;
-    *v.offset(9) = mini_62 as i32;
-    let maxf_63: f32 = if *k.offset(7) >= *k.offset(8) {
-        *k.offset(7)
-    } else {
-        *k.offset(8)
-    };
-    let minf_63: f32 = if *k.offset(7) >= *k.offset(8) {
-        *k.offset(8)
-    } else {
-        *k.offset(7)
-    };
-    let maxi_63: i32 = if *k.offset(7) >= *k.offset(8) {
-        *v.offset(7)
-    } else {
-        *v.offset(8)
-    };
-    let mini_63: i32 = if *k.offset(7) >= *k.offset(8) {
-        *v.offset(8)
-    } else {
-        *v.offset(7)
-    };
-    *k.offset(7) = maxf_63;
-    *k.offset(8) = minf_63;
-    *v.offset(7) = maxi_63 as i32;
-    *v.offset(8) = mini_63 as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_sort_fi32_8(k: *mut f32, v: *mut i32) {
-    let maxf: f32 = if *k.offset(0) >= *k.offset(1) {
-        *k.offset(0)
-    } else {
-        *k.offset(1)
-    };
-    let minf: f32 = if *k.offset(0) >= *k.offset(1) {
-        *k.offset(1)
-    } else {
-        *k.offset(0)
-    };
-    let maxi: i32 = if *k.offset(0) >= *k.offset(1) {
-        *v.offset(0)
-    } else {
-        *v.offset(1)
-    };
-    let mini: i32 = if *k.offset(0) >= *k.offset(1) {
-        *v.offset(1)
-    } else {
-        *v.offset(0)
-    };
-    *k.offset(0) = maxf;
-    *k.offset(1) = minf;
-    *v.offset(0) = maxi as i32;
-    *v.offset(1) = mini as i32;
-    let maxf_0: f32 = if *k.offset(2) >= *k.offset(3) {
-        *k.offset(2)
-    } else {
-        *k.offset(3)
-    };
-    let minf_0: f32 = if *k.offset(2) >= *k.offset(3) {
-        *k.offset(3)
-    } else {
-        *k.offset(2)
-    };
-    let maxi_0: i32 = if *k.offset(2) >= *k.offset(3) {
-        *v.offset(2)
-    } else {
-        *v.offset(3)
-    };
-    let mini_0: i32 = if *k.offset(2) >= *k.offset(3) {
-        *v.offset(3)
-    } else {
-        *v.offset(2)
-    };
-    *k.offset(2) = maxf_0;
-    *k.offset(3) = minf_0;
-    *v.offset(2) = maxi_0 as i32;
-    *v.offset(3) = mini_0 as i32;
-    let maxf_1: f32 = if *k.offset(4) >= *k.offset(5) {
-        *k.offset(4)
-    } else {
-        *k.offset(5)
-    };
-    let minf_1: f32 = if *k.offset(4) >= *k.offset(5) {
-        *k.offset(5)
-    } else {
-        *k.offset(4)
-    };
-    let maxi_1: i32 = if *k.offset(4) >= *k.offset(5) {
-        *v.offset(4)
-    } else {
-        *v.offset(5)
-    };
-    let mini_1: i32 = if *k.offset(4) >= *k.offset(5) {
-        *v.offset(5)
-    } else {
-        *v.offset(4)
-    };
-    *k.offset(4) = maxf_1;
-    *k.offset(5) = minf_1;
-    *v.offset(4) = maxi_1 as i32;
-    *v.offset(5) = mini_1 as i32;
-    let maxf_2: f32 = if *k.offset(6) >= *k.offset(7) {
-        *k.offset(6)
-    } else {
-        *k.offset(7)
-    };
-    let minf_2: f32 = if *k.offset(6) >= *k.offset(7) {
-        *k.offset(7)
-    } else {
-        *k.offset(6)
-    };
-    let maxi_2: i32 = if *k.offset(6) >= *k.offset(7) {
-        *v.offset(6)
-    } else {
-        *v.offset(7)
-    };
-    let mini_2: i32 = if *k.offset(6) >= *k.offset(7) {
-        *v.offset(7)
-    } else {
-        *v.offset(6)
-    };
-    *k.offset(6) = maxf_2;
-    *k.offset(7) = minf_2;
-    *v.offset(6) = maxi_2 as i32;
-    *v.offset(7) = mini_2 as i32;
-    let maxf_3: f32 = if *k.offset(0) >= *k.offset(2) {
-        *k.offset(0)
-    } else {
-        *k.offset(2)
-    };
-    let minf_3: f32 = if *k.offset(0) >= *k.offset(2) {
-        *k.offset(2)
-    } else {
-        *k.offset(0)
-    };
-    let maxi_3: i32 = if *k.offset(0) >= *k.offset(2) {
-        *v.offset(0)
-    } else {
-        *v.offset(2)
-    };
-    let mini_3: i32 = if *k.offset(0) >= *k.offset(2) {
-        *v.offset(2)
-    } else {
-        *v.offset(0)
-    };
-    *k.offset(0) = maxf_3;
-    *k.offset(2) = minf_3;
-    *v.offset(0) = maxi_3 as i32;
-    *v.offset(2) = mini_3 as i32;
-    let maxf_4: f32 = if *k.offset(1) >= *k.offset(3) {
-        *k.offset(1)
-    } else {
-        *k.offset(3)
-    };
-    let minf_4: f32 = if *k.offset(1) >= *k.offset(3) {
-        *k.offset(3)
-    } else {
-        *k.offset(1)
-    };
-    let maxi_4: i32 = if *k.offset(1) >= *k.offset(3) {
-        *v.offset(1)
-    } else {
-        *v.offset(3)
-    };
-    let mini_4: i32 = if *k.offset(1) >= *k.offset(3) {
-        *v.offset(3)
-    } else {
-        *v.offset(1)
-    };
-    *k.offset(1) = maxf_4;
-    *k.offset(3) = minf_4;
-    *v.offset(1) = maxi_4 as i32;
-    *v.offset(3) = mini_4 as i32;
-    let maxf_5: f32 = if *k.offset(4) >= *k.offset(6) {
-        *k.offset(4)
-    } else {
-        *k.offset(6)
-    };
-    let minf_5: f32 = if *k.offset(4) >= *k.offset(6) {
-        *k.offset(6)
-    } else {
-        *k.offset(4)
-    };
-    let maxi_5: i32 = if *k.offset(4) >= *k.offset(6) {
-        *v.offset(4)
-    } else {
-        *v.offset(6)
-    };
-    let mini_5: i32 = if *k.offset(4) >= *k.offset(6) {
-        *v.offset(6)
-    } else {
-        *v.offset(4)
-    };
-    *k.offset(4) = maxf_5;
-    *k.offset(6) = minf_5;
-    *v.offset(4) = maxi_5 as i32;
-    *v.offset(6) = mini_5 as i32;
-    let maxf_6: f32 = if *k.offset(5) >= *k.offset(7) {
-        *k.offset(5)
-    } else {
-        *k.offset(7)
-    };
-    let minf_6: f32 = if *k.offset(5) >= *k.offset(7) {
-        *k.offset(7)
-    } else {
-        *k.offset(5)
-    };
-    let maxi_6: i32 = if *k.offset(5) >= *k.offset(7) {
-        *v.offset(5)
-    } else {
-        *v.offset(7)
-    };
-    let mini_6: i32 = if *k.offset(5) >= *k.offset(7) {
-        *v.offset(7)
-    } else {
-        *v.offset(5)
-    };
-    *k.offset(5) = maxf_6;
-    *k.offset(7) = minf_6;
-    *v.offset(5) = maxi_6 as i32;
-    *v.offset(7) = mini_6 as i32;
-    let maxf_7: f32 = if *k.offset(1) >= *k.offset(2) {
-        *k.offset(1)
-    } else {
-        *k.offset(2)
-    };
-    let minf_7: f32 = if *k.offset(1) >= *k.offset(2) {
-        *k.offset(2)
-    } else {
-        *k.offset(1)
-    };
-    let maxi_7: i32 = if *k.offset(1) >= *k.offset(2) {
-        *v.offset(1)
-    } else {
-        *v.offset(2)
-    };
-    let mini_7: i32 = if *k.offset(1) >= *k.offset(2) {
-        *v.offset(2)
-    } else {
-        *v.offset(1)
-    };
-    *k.offset(1) = maxf_7;
-    *k.offset(2) = minf_7;
-    *v.offset(1) = maxi_7 as i32;
-    *v.offset(2) = mini_7 as i32;
-    let maxf_8: f32 = if *k.offset(5) >= *k.offset(6) {
-        *k.offset(5)
-    } else {
-        *k.offset(6)
-    };
-    let minf_8: f32 = if *k.offset(5) >= *k.offset(6) {
-        *k.offset(6)
-    } else {
-        *k.offset(5)
-    };
-    let maxi_8: i32 = if *k.offset(5) >= *k.offset(6) {
-        *v.offset(5)
-    } else {
-        *v.offset(6)
-    };
-    let mini_8: i32 = if *k.offset(5) >= *k.offset(6) {
-        *v.offset(6)
-    } else {
-        *v.offset(5)
-    };
-    *k.offset(5) = maxf_8;
-    *k.offset(6) = minf_8;
-    *v.offset(5) = maxi_8 as i32;
-    *v.offset(6) = mini_8 as i32;
-    let maxf_9: f32 = if *k.offset(0) >= *k.offset(4) {
-        *k.offset(0)
-    } else {
-        *k.offset(4)
-    };
-    let minf_9: f32 = if *k.offset(0) >= *k.offset(4) {
-        *k.offset(4)
-    } else {
-        *k.offset(0)
-    };
-    let maxi_9: i32 = if *k.offset(0) >= *k.offset(4) {
-        *v.offset(0)
-    } else {
-        *v.offset(4)
-    };
-    let mini_9: i32 = if *k.offset(0) >= *k.offset(4) {
-        *v.offset(4)
-    } else {
-        *v.offset(0)
-    };
-    *k.offset(0) = maxf_9;
-    *k.offset(4) = minf_9;
-    *v.offset(0) = maxi_9 as i32;
-    *v.offset(4) = mini_9 as i32;
-    let maxf_10: f32 = if *k.offset(3) >= *k.offset(7) {
-        *k.offset(3)
-    } else {
-        *k.offset(7)
-    };
-    let minf_10: f32 = if *k.offset(3) >= *k.offset(7) {
-        *k.offset(7)
-    } else {
-        *k.offset(3)
-    };
-    let maxi_10: i32 = if *k.offset(3) >= *k.offset(7) {
-        *v.offset(3)
-    } else {
-        *v.offset(7)
-    };
-    let mini_10: i32 = if *k.offset(3) >= *k.offset(7) {
-        *v.offset(7)
-    } else {
-        *v.offset(3)
-    };
-    *k.offset(3) = maxf_10;
-    *k.offset(7) = minf_10;
-    *v.offset(3) = maxi_10 as i32;
-    *v.offset(7) = mini_10 as i32;
-    let maxf_11: f32 = if *k.offset(1) >= *k.offset(5) {
-        *k.offset(1)
-    } else {
-        *k.offset(5)
-    };
-    let minf_11: f32 = if *k.offset(1) >= *k.offset(5) {
-        *k.offset(5)
-    } else {
-        *k.offset(1)
-    };
-    let maxi_11: i32 = if *k.offset(1) >= *k.offset(5) {
-        *v.offset(1)
-    } else {
-        *v.offset(5)
-    };
-    let mini_11: i32 = if *k.offset(1) >= *k.offset(5) {
-        *v.offset(5)
-    } else {
-        *v.offset(1)
-    };
-    *k.offset(1) = maxf_11;
-    *k.offset(5) = minf_11;
-    *v.offset(1) = maxi_11 as i32;
-    *v.offset(5) = mini_11 as i32;
-    let maxf_12: f32 = if *k.offset(2) >= *k.offset(6) {
-        *k.offset(2)
-    } else {
-        *k.offset(6)
-    };
-    let minf_12: f32 = if *k.offset(2) >= *k.offset(6) {
-        *k.offset(6)
-    } else {
-        *k.offset(2)
-    };
-    let maxi_12: i32 = if *k.offset(2) >= *k.offset(6) {
-        *v.offset(2)
-    } else {
-        *v.offset(6)
-    };
-    let mini_12: i32 = if *k.offset(2) >= *k.offset(6) {
-        *v.offset(6)
-    } else {
-        *v.offset(2)
-    };
-    *k.offset(2) = maxf_12;
-    *k.offset(6) = minf_12;
-    *v.offset(2) = maxi_12 as i32;
-    *v.offset(6) = mini_12 as i32;
-    let maxf_13: f32 = if *k.offset(1) >= *k.offset(4) {
-        *k.offset(1)
-    } else {
-        *k.offset(4)
-    };
-    let minf_13: f32 = if *k.offset(1) >= *k.offset(4) {
-        *k.offset(4)
-    } else {
-        *k.offset(1)
-    };
-    let maxi_13: i32 = if *k.offset(1) >= *k.offset(4) {
-        *v.offset(1)
-    } else {
-        *v.offset(4)
-    };
-    let mini_13: i32 = if *k.offset(1) >= *k.offset(4) {
-        *v.offset(4)
-    } else {
-        *v.offset(1)
-    };
-    *k.offset(1) = maxf_13;
-    *k.offset(4) = minf_13;
-    *v.offset(1) = maxi_13 as i32;
-    *v.offset(4) = mini_13 as i32;
-    let maxf_14: f32 = if *k.offset(3) >= *k.offset(6) {
-        *k.offset(3)
-    } else {
-        *k.offset(6)
-    };
-    let minf_14: f32 = if *k.offset(3) >= *k.offset(6) {
-        *k.offset(6)
-    } else {
-        *k.offset(3)
-    };
-    let maxi_14: i32 = if *k.offset(3) >= *k.offset(6) {
-        *v.offset(3)
-    } else {
-        *v.offset(6)
-    };
-    let mini_14: i32 = if *k.offset(3) >= *k.offset(6) {
-        *v.offset(6)
-    } else {
-        *v.offset(3)
-    };
-    *k.offset(3) = maxf_14;
-    *k.offset(6) = minf_14;
-    *v.offset(3) = maxi_14 as i32;
-    *v.offset(6) = mini_14 as i32;
-    let maxf_15: f32 = if *k.offset(2) >= *k.offset(4) {
-        *k.offset(2)
-    } else {
-        *k.offset(4)
-    };
-    let minf_15: f32 = if *k.offset(2) >= *k.offset(4) {
-        *k.offset(4)
-    } else {
-        *k.offset(2)
-    };
-    let maxi_15: i32 = if *k.offset(2) >= *k.offset(4) {
-        *v.offset(2)
-    } else {
-        *v.offset(4)
-    };
-    let mini_15: i32 = if *k.offset(2) >= *k.offset(4) {
-        *v.offset(4)
-    } else {
-        *v.offset(2)
-    };
-    *k.offset(2) = maxf_15;
-    *k.offset(4) = minf_15;
-    *v.offset(2) = maxi_15 as i32;
-    *v.offset(4) = mini_15 as i32;
-    let maxf_16: f32 = if *k.offset(3) >= *k.offset(5) {
-        *k.offset(3)
-    } else {
-        *k.offset(5)
-    };
-    let minf_16: f32 = if *k.offset(3) >= *k.offset(5) {
-        *k.offset(5)
-    } else {
-        *k.offset(3)
-    };
-    let maxi_16: i32 = if *k.offset(3) >= *k.offset(5) {
-        *v.offset(3)
-    } else {
-        *v.offset(5)
-    };
-    let mini_16: i32 = if *k.offset(3) >= *k.offset(5) {
-        *v.offset(5)
-    } else {
-        *v.offset(3)
-    };
-    *k.offset(3) = maxf_16;
-    *k.offset(5) = minf_16;
-    *v.offset(3) = maxi_16 as i32;
-    *v.offset(5) = mini_16 as i32;
-    let maxf_17: f32 = if *k.offset(3) >= *k.offset(4) {
-        *k.offset(3)
-    } else {
-        *k.offset(4)
-    };
-    let minf_17: f32 = if *k.offset(3) >= *k.offset(4) {
-        *k.offset(4)
-    } else {
-        *k.offset(3)
-    };
-    let maxi_17: i32 = if *k.offset(3) >= *k.offset(4) {
-        *v.offset(3)
-    } else {
-        *v.offset(4)
-    };
-    let mini_17: i32 = if *k.offset(3) >= *k.offset(4) {
-        *v.offset(4)
-    } else {
-        *v.offset(3)
-    };
-    *k.offset(3) = maxf_17;
-    *k.offset(4) = minf_17;
-    *v.offset(3) = maxi_17 as i32;
-    *v.offset(4) = mini_17 as i32;
-}
+
 static av1_tx_type_nn_weights_4x4_hor_layer0: [f32; 32] = [
     -1.64947f32,
     -1.54497f32,
@@ -2259,41 +2146,38 @@ static av1_tx_type_nn_weights_4x4_hor_layer1: [f32; 32] = [
 ];
 static av1_tx_type_nn_bias_4x4_hor_layer1: [f32; 4] =
     [4.07177f32, 3.26961f32, 0.58083f32, 1.21199f32];
-static mut av1_tx_type_nnconfig_4x4_hor: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: 4,
-        num_outputs: 4,
-        num_hidden_layers: 1,
-        num_hidden_nodes: [8, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_tx_type_nn_weights_4x4_hor_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_weights_4x4_hor_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_tx_type_nn_bias_4x4_hor_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_bias_4x4_hor_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
+static av1_tx_type_nnconfig_4x4_hor: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: 4,
+    num_outputs: 4,
+    num_hidden_layers: 1,
+    num_hidden_nodes: [8, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_4x4_hor_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_4x4_hor_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_4x4_hor_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_4x4_hor_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
 static av1_tx_type_nn_weights_4x4_ver_layer0: [f32; 32] = [
     -0.02032f32,
     2.61610f32,
@@ -2374,41 +2258,38 @@ static av1_tx_type_nn_weights_4x4_ver_layer1: [f32; 32] = [
 ];
 static av1_tx_type_nn_bias_4x4_ver_layer1: [f32; 4] =
     [-1.31519f32, -3.26321f32, 1.71794f32, -1.90778f32];
-static mut av1_tx_type_nnconfig_4x4_ver: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: 4,
-        num_outputs: 4,
-        num_hidden_layers: 1,
-        num_hidden_nodes: [8, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_tx_type_nn_weights_4x4_ver_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_weights_4x4_ver_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_tx_type_nn_bias_4x4_ver_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_bias_4x4_ver_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
+static av1_tx_type_nnconfig_4x4_ver: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: 4,
+    num_outputs: 4,
+    num_hidden_layers: 1,
+    num_hidden_nodes: [8, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_4x4_ver_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_4x4_ver_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_4x4_ver_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_4x4_ver_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
 static av1_tx_type_nn_weights_4x8_hor_layer0: [f32; 32] = [
     0.00218f32,
     -0.41880f32,
@@ -2489,41 +2370,38 @@ static av1_tx_type_nn_weights_4x8_hor_layer1: [f32; 32] = [
 ];
 static av1_tx_type_nn_bias_4x8_hor_layer1: [f32; 4] =
     [-1.17455f32, -2.26089f32, -1.79863f32, -2.26333f32];
-static mut av1_tx_type_nnconfig_4x8_hor: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: 4,
-        num_outputs: 4,
-        num_hidden_layers: 1,
-        num_hidden_nodes: [8, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_tx_type_nn_weights_4x8_hor_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_weights_4x8_hor_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_tx_type_nn_bias_4x8_hor_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_bias_4x8_hor_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
+static av1_tx_type_nnconfig_4x8_hor: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: 4,
+    num_outputs: 4,
+    num_hidden_layers: 1,
+    num_hidden_nodes: [8, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_4x8_hor_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_4x8_hor_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_4x8_hor_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_4x8_hor_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
 static av1_tx_type_nn_weights_4x8_ver_layer0: [f32; 128] = [
     -0.00952f32,
     -0.98858f32,
@@ -2740,41 +2618,38 @@ static av1_tx_type_nn_weights_4x8_ver_layer1: [f32; 64] = [
 ];
 static av1_tx_type_nn_bias_4x8_ver_layer1: [f32; 4] =
     [-1.45955f32, -2.08949f32, -1.24813f32, -1.55368f32];
-static mut av1_tx_type_nnconfig_4x8_ver: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: 8,
-        num_outputs: 4,
-        num_hidden_layers: 1,
-        num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_tx_type_nn_weights_4x8_ver_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_weights_4x8_ver_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_tx_type_nn_bias_4x8_ver_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_bias_4x8_ver_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
+static av1_tx_type_nnconfig_4x8_ver: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: 8,
+    num_outputs: 4,
+    num_hidden_layers: 1,
+    num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_4x8_ver_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_4x8_ver_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_4x8_ver_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_4x8_ver_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
 static av1_tx_type_nn_weights_8x4_hor_layer0: [f32; 128] = [
     -0.22492f32,
     0.13341f32,
@@ -2991,41 +2866,38 @@ static av1_tx_type_nn_weights_8x4_hor_layer1: [f32; 64] = [
 ];
 static av1_tx_type_nn_bias_8x4_hor_layer1: [f32; 4] =
     [-0.92861f32, -1.45151f32, -1.33588f32, -4.33853f32];
-static mut av1_tx_type_nnconfig_8x4_hor: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: 8,
-        num_outputs: 4,
-        num_hidden_layers: 1,
-        num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_tx_type_nn_weights_8x4_hor_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_weights_8x4_hor_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_tx_type_nn_bias_8x4_hor_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_bias_8x4_hor_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
+static av1_tx_type_nnconfig_8x4_hor: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: 8,
+    num_outputs: 4,
+    num_hidden_layers: 1,
+    num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_8x4_hor_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_8x4_hor_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_8x4_hor_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_8x4_hor_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
 static av1_tx_type_nn_weights_8x4_ver_layer0: [f32; 32] = [
     -1.10946f32,
     1.86574f32,
@@ -3106,41 +2978,38 @@ static av1_tx_type_nn_weights_8x4_ver_layer1: [f32; 32] = [
 ];
 static av1_tx_type_nn_bias_8x4_ver_layer1: [f32; 4] =
     [1.81013f32, 1.10517f32, 2.90059f32, 0.95391f32];
-static mut av1_tx_type_nnconfig_8x4_ver: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: 4,
-        num_outputs: 4,
-        num_hidden_layers: 1,
-        num_hidden_nodes: [8, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_tx_type_nn_weights_8x4_ver_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_weights_8x4_ver_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_tx_type_nn_bias_8x4_ver_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_bias_8x4_ver_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
+static av1_tx_type_nnconfig_8x4_ver: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: 4,
+    num_outputs: 4,
+    num_hidden_layers: 1,
+    num_hidden_nodes: [8, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_8x4_ver_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_8x4_ver_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_8x4_ver_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_8x4_ver_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
 static av1_tx_type_nn_weights_8x8_hor_layer0: [f32; 128] = [
     -0.85529f32,
     0.37619f32,
@@ -3357,41 +3226,38 @@ static av1_tx_type_nn_weights_8x8_hor_layer1: [f32; 64] = [
 ];
 static av1_tx_type_nn_bias_8x8_hor_layer1: [f32; 4] =
     [1.70385f32, 1.82373f32, 1.78496f32, 1.80826f32];
-static mut av1_tx_type_nnconfig_8x8_hor: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: 8,
-        num_outputs: 4,
-        num_hidden_layers: 1,
-        num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_tx_type_nn_weights_8x8_hor_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_weights_8x8_hor_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_tx_type_nn_bias_8x8_hor_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_bias_8x8_hor_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
+static av1_tx_type_nnconfig_8x8_hor: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: 8,
+    num_outputs: 4,
+    num_hidden_layers: 1,
+    num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_8x8_hor_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_8x8_hor_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_8x8_hor_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_8x8_hor_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
 static av1_tx_type_nn_weights_8x8_ver_layer0: [f32; 128] = [
     -0.67016f32,
     -1.72366f32,
@@ -3608,41 +3474,38 @@ static av1_tx_type_nn_weights_8x8_ver_layer1: [f32; 64] = [
 ];
 static av1_tx_type_nn_bias_8x8_ver_layer1: [f32; 4] =
     [2.14067f32, 2.76699f32, 2.04233f32, 1.34803f32];
-static mut av1_tx_type_nnconfig_8x8_ver: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: 8,
-        num_outputs: 4,
-        num_hidden_layers: 1,
-        num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_tx_type_nn_weights_8x8_ver_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_weights_8x8_ver_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_tx_type_nn_bias_8x8_ver_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_bias_8x8_ver_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
+static av1_tx_type_nnconfig_8x8_ver: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: 8,
+    num_outputs: 4,
+    num_hidden_layers: 1,
+    num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_8x8_ver_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_8x8_ver_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_8x8_ver_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_8x8_ver_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
 static av1_tx_type_nn_weights_8x16_hor_layer0: [f32; 128] = [
     -1.61872f32,
     -1.58520f32,
@@ -3859,41 +3722,38 @@ static av1_tx_type_nn_weights_8x16_hor_layer1: [f32; 64] = [
 ];
 static av1_tx_type_nn_bias_8x16_hor_layer1: [f32; 4] =
     [0.83359f32, 1.06875f32, 1.77645f32, 1.49570f32];
-static mut av1_tx_type_nnconfig_8x16_hor: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: 8,
-        num_outputs: 4,
-        num_hidden_layers: 1,
-        num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_tx_type_nn_weights_8x16_hor_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_weights_8x16_hor_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_tx_type_nn_bias_8x16_hor_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_bias_8x16_hor_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
+static av1_tx_type_nnconfig_8x16_hor: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: 8,
+    num_outputs: 4,
+    num_hidden_layers: 1,
+    num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_8x16_hor_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_8x16_hor_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_8x16_hor_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_8x16_hor_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
 static av1_tx_type_nn_weights_8x16_ver_layer0: [f32; 128] = [
     0.32858f32,
     -1.28887f32,
@@ -4110,41 +3970,38 @@ static av1_tx_type_nn_weights_8x16_ver_layer1: [f32; 64] = [
 ];
 static av1_tx_type_nn_bias_8x16_ver_layer1: [f32; 4] =
     [-0.44080f32, -1.67455f32, -1.46332f32, -6.13206f32];
-static mut av1_tx_type_nnconfig_8x16_ver: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: 8,
-        num_outputs: 4,
-        num_hidden_layers: 1,
-        num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_tx_type_nn_weights_8x16_ver_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_weights_8x16_ver_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_tx_type_nn_bias_8x16_ver_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_bias_8x16_ver_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
+static av1_tx_type_nnconfig_8x16_ver: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: 8,
+    num_outputs: 4,
+    num_hidden_layers: 1,
+    num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_8x16_ver_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_8x16_ver_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_8x16_ver_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_8x16_ver_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
 static av1_tx_type_nn_weights_16x8_hor_layer0: [f32; 128] = [
     0.02600f32,
     0.09786f32,
@@ -4361,41 +4218,38 @@ static av1_tx_type_nn_weights_16x8_hor_layer1: [f32; 64] = [
 ];
 static av1_tx_type_nn_bias_16x8_hor_layer1: [f32; 4] =
     [3.57175f32, 2.42612f32, 3.31259f32, 2.08287f32];
-static mut av1_tx_type_nnconfig_16x8_hor: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: 8,
-        num_outputs: 4,
-        num_hidden_layers: 1,
-        num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_tx_type_nn_weights_16x8_hor_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_weights_16x8_hor_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_tx_type_nn_bias_16x8_hor_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_bias_16x8_hor_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
+static av1_tx_type_nnconfig_16x8_hor: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: 8,
+    num_outputs: 4,
+    num_hidden_layers: 1,
+    num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_16x8_hor_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_16x8_hor_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_16x8_hor_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_16x8_hor_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
 static av1_tx_type_nn_weights_16x8_ver_layer0: [f32; 128] = [
     0.46633f32,
     1.55328f32,
@@ -4612,41 +4466,38 @@ static av1_tx_type_nn_weights_16x8_ver_layer1: [f32; 64] = [
 ];
 static av1_tx_type_nn_bias_16x8_ver_layer1: [f32; 4] =
     [3.34981f32, 3.74710f32, 1.38339f32, 0.45176f32];
-static mut av1_tx_type_nnconfig_16x8_ver: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: 8,
-        num_outputs: 4,
-        num_hidden_layers: 1,
-        num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_tx_type_nn_weights_16x8_ver_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_weights_16x8_ver_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_tx_type_nn_bias_16x8_ver_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_bias_16x8_ver_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
+static av1_tx_type_nnconfig_16x8_ver: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: 8,
+    num_outputs: 4,
+    num_hidden_layers: 1,
+    num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_16x8_ver_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_16x8_ver_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_16x8_ver_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_16x8_ver_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
 static av1_tx_type_nn_weights_16x16_layer0: [f32; 128] = [
     1.26592f32,
     1.36313f32,
@@ -4863,41 +4714,38 @@ static av1_tx_type_nn_weights_16x16_layer1: [f32; 64] = [
 ];
 static av1_tx_type_nn_bias_16x16_layer1: [f32; 4] =
     [0.81986f32, 1.26865f32, 0.11118f32, 2.48404f32];
-static mut av1_tx_type_nnconfig_16x16: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: 8,
-        num_outputs: 4,
-        num_hidden_layers: 1,
-        num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_tx_type_nn_weights_16x16_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_weights_16x16_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_tx_type_nn_bias_16x16_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_bias_16x16_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
+static av1_tx_type_nnconfig_16x16: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: 8,
+    num_outputs: 4,
+    num_hidden_layers: 1,
+    num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_16x16_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_16x16_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_16x16_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_16x16_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
 static av1_tx_type_nn_weights_4x16_hor_layer0: [f32; 32] = [
     0.36539f32,
     0.25667f32,
@@ -4978,41 +4826,38 @@ static av1_tx_type_nn_weights_4x16_hor_layer1: [f32; 32] = [
 ];
 static av1_tx_type_nn_bias_4x16_hor_layer1: [f32; 4] =
     [2.33198f32, 3.36245f32, 1.62603f32, 2.91056f32];
-static mut av1_tx_type_nnconfig_4x16_hor: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: 4,
-        num_outputs: 4,
-        num_hidden_layers: 1,
-        num_hidden_nodes: [8, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_tx_type_nn_weights_4x16_hor_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_weights_4x16_hor_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_tx_type_nn_bias_4x16_hor_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_bias_4x16_hor_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
+static av1_tx_type_nnconfig_4x16_hor: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: 4,
+    num_outputs: 4,
+    num_hidden_layers: 1,
+    num_hidden_nodes: [8, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_4x16_hor_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_4x16_hor_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_4x16_hor_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_4x16_hor_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
 static av1_tx_type_nn_weights_4x16_ver_layer0: [f32; 128] = [
     1.61392f32,
     1.41239f32,
@@ -5229,41 +5074,38 @@ static av1_tx_type_nn_weights_4x16_ver_layer1: [f32; 64] = [
 ];
 static av1_tx_type_nn_bias_4x16_ver_layer1: [f32; 4] =
     [4.60896f32, 4.53551f32, 4.53124f32, 4.27435f32];
-static mut av1_tx_type_nnconfig_4x16_ver: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: 8,
-        num_outputs: 4,
-        num_hidden_layers: 1,
-        num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_tx_type_nn_weights_4x16_ver_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_weights_4x16_ver_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_tx_type_nn_bias_4x16_ver_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_bias_4x16_ver_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
+static av1_tx_type_nnconfig_4x16_ver: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: 8,
+    num_outputs: 4,
+    num_hidden_layers: 1,
+    num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_4x16_ver_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_4x16_ver_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_4x16_ver_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_4x16_ver_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
 static av1_tx_type_nn_weights_16x4_hor_layer0: [f32; 128] = [
     1.45347f32,
     -0.15743f32,
@@ -5480,41 +5322,38 @@ static av1_tx_type_nn_weights_16x4_hor_layer1: [f32; 64] = [
 ];
 static av1_tx_type_nn_bias_16x4_hor_layer1: [f32; 4] =
     [2.32575f32, 2.75703f32, 1.12304f32, 2.15567f32];
-static mut av1_tx_type_nnconfig_16x4_hor: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: 8,
-        num_outputs: 4,
-        num_hidden_layers: 1,
-        num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_tx_type_nn_weights_16x4_hor_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_weights_16x4_hor_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_tx_type_nn_bias_16x4_hor_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_bias_16x4_hor_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
+static av1_tx_type_nnconfig_16x4_hor: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: 8,
+    num_outputs: 4,
+    num_hidden_layers: 1,
+    num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_16x4_hor_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_16x4_hor_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_16x4_hor_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_16x4_hor_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
 static av1_tx_type_nn_weights_16x4_ver_layer0: [f32; 32] = [
     0.26047f32,
     0.99930f32,
@@ -5595,82 +5434,79 @@ static av1_tx_type_nn_weights_16x4_ver_layer1: [f32; 32] = [
 ];
 static av1_tx_type_nn_bias_16x4_ver_layer1: [f32; 4] =
     [2.34713f32, 1.68667f32, 1.25488f32, 1.69812f32];
-static mut av1_tx_type_nnconfig_16x4_ver: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: 4,
-        num_outputs: 4,
-        num_hidden_layers: 1,
-        num_hidden_nodes: [8, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_tx_type_nn_weights_16x4_ver_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_weights_16x4_ver_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_tx_type_nn_bias_16x4_ver_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_type_nn_bias_16x4_ver_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
-static mut av1_tx_type_nnconfig_map_hor: [*const NN_CONFIG; 19] = [
-    &raw const av1_tx_type_nnconfig_4x4_hor as *const NN_CONFIG,
-    &raw const av1_tx_type_nnconfig_8x8_hor as *const NN_CONFIG,
-    &raw const av1_tx_type_nnconfig_16x16 as *const NN_CONFIG,
-    0 as *const NN_CONFIG,
-    0 as *const NN_CONFIG,
-    &raw const av1_tx_type_nnconfig_4x8_hor as *const NN_CONFIG,
-    &raw const av1_tx_type_nnconfig_8x4_hor as *const NN_CONFIG,
-    &raw const av1_tx_type_nnconfig_8x16_hor as *const NN_CONFIG,
-    &raw const av1_tx_type_nnconfig_16x8_hor as *const NN_CONFIG,
-    0 as *const NN_CONFIG,
-    0 as *const NN_CONFIG,
-    0 as *const NN_CONFIG,
-    0 as *const NN_CONFIG,
-    &raw const av1_tx_type_nnconfig_4x16_hor as *const NN_CONFIG,
-    &raw const av1_tx_type_nnconfig_16x4_hor as *const NN_CONFIG,
-    0 as *const NN_CONFIG,
-    0 as *const NN_CONFIG,
-    0 as *const NN_CONFIG,
-    0 as *const NN_CONFIG,
+static av1_tx_type_nnconfig_16x4_ver: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: 4,
+    num_outputs: 4,
+    num_hidden_layers: 1,
+    num_hidden_nodes: [8, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_16x4_ver_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_weights_16x4_ver_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_16x4_ver_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_type_nn_bias_16x4_ver_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
+static av1_tx_type_nnconfig_map_hor: [Option<&'static SyncNnConfig>; 19] = [
+    Some(&av1_tx_type_nnconfig_4x4_hor),
+    Some(&av1_tx_type_nnconfig_8x8_hor),
+    Some(&av1_tx_type_nnconfig_16x16),
+    None,
+    None,
+    Some(&av1_tx_type_nnconfig_4x8_hor),
+    Some(&av1_tx_type_nnconfig_8x4_hor),
+    Some(&av1_tx_type_nnconfig_8x16_hor),
+    Some(&av1_tx_type_nnconfig_16x8_hor),
+    None,
+    None,
+    None,
+    None,
+    Some(&av1_tx_type_nnconfig_4x16_hor),
+    Some(&av1_tx_type_nnconfig_16x4_hor),
+    None,
+    None,
+    None,
+    None,
 ];
-static mut av1_tx_type_nnconfig_map_ver: [*const NN_CONFIG; 19] = [
-    &raw const av1_tx_type_nnconfig_4x4_ver as *const NN_CONFIG,
-    &raw const av1_tx_type_nnconfig_8x8_ver as *const NN_CONFIG,
-    &raw const av1_tx_type_nnconfig_16x16 as *const NN_CONFIG,
-    0 as *const NN_CONFIG,
-    0 as *const NN_CONFIG,
-    &raw const av1_tx_type_nnconfig_4x8_ver as *const NN_CONFIG,
-    &raw const av1_tx_type_nnconfig_8x4_ver as *const NN_CONFIG,
-    &raw const av1_tx_type_nnconfig_8x16_ver as *const NN_CONFIG,
-    &raw const av1_tx_type_nnconfig_16x8_ver as *const NN_CONFIG,
-    0 as *const NN_CONFIG,
-    0 as *const NN_CONFIG,
-    0 as *const NN_CONFIG,
-    0 as *const NN_CONFIG,
-    &raw const av1_tx_type_nnconfig_4x16_ver as *const NN_CONFIG,
-    &raw const av1_tx_type_nnconfig_16x4_ver as *const NN_CONFIG,
-    0 as *const NN_CONFIG,
-    0 as *const NN_CONFIG,
-    0 as *const NN_CONFIG,
-    0 as *const NN_CONFIG,
+static av1_tx_type_nnconfig_map_ver: [Option<&'static SyncNnConfig>; 19] = [
+    Some(&av1_tx_type_nnconfig_4x4_ver),
+    Some(&av1_tx_type_nnconfig_8x8_ver),
+    Some(&av1_tx_type_nnconfig_16x16),
+    None,
+    None,
+    Some(&av1_tx_type_nnconfig_4x8_ver),
+    Some(&av1_tx_type_nnconfig_8x4_ver),
+    Some(&av1_tx_type_nnconfig_8x16_ver),
+    Some(&av1_tx_type_nnconfig_16x8_ver),
+    None,
+    None,
+    None,
+    None,
+    Some(&av1_tx_type_nnconfig_4x16_ver),
+    Some(&av1_tx_type_nnconfig_16x4_ver),
+    None,
+    None,
+    None,
+    None,
 ];
 static av1_tx_split_nn_weights_4x8_layer0: [f32; 128] = [
     0.068650f32,
@@ -5839,41 +5675,38 @@ static av1_tx_split_nn_weights_4x8_layer1: [f32; 16] = [
     0.637578f32,
 ];
 static av1_tx_split_nn_bias_4x8_layer1: [f32; 1] = [0.20586078f32];
-static mut av1_tx_split_nnconfig_4x8: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: 8,
-        num_outputs: 1,
-        num_hidden_layers: 1,
-        num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_tx_split_nn_weights_4x8_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_split_nn_weights_4x8_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_tx_split_nn_bias_4x8_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_split_nn_bias_4x8_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
+static av1_tx_split_nnconfig_4x8: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: 8,
+    num_outputs: 1,
+    num_hidden_layers: 1,
+    num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_tx_split_nn_weights_4x8_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_split_nn_weights_4x8_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_tx_split_nn_bias_4x8_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_split_nn_bias_4x8_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
 static av1_tx_split_nn_weights_8x8_layer0: [f32; 144] = [
     0.177983f32,
     -0.938386f32,
@@ -6049,41 +5882,38 @@ static av1_tx_split_nn_weights_8x8_layer1: [f32; 12] = [
     -0.443506f32,
 ];
 static av1_tx_split_nn_bias_8x8_layer1: [f32; 1] = [-0.156294f32];
-static mut av1_tx_split_nnconfig_8x8: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: 12,
-        num_outputs: 1,
-        num_hidden_layers: 1,
-        num_hidden_nodes: [12, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_tx_split_nn_weights_8x8_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_split_nn_weights_8x8_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_tx_split_nn_bias_8x8_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_split_nn_bias_8x8_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
+static av1_tx_split_nnconfig_8x8: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: 12,
+    num_outputs: 1,
+    num_hidden_layers: 1,
+    num_hidden_nodes: [12, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_tx_split_nn_weights_8x8_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_split_nn_weights_8x8_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_tx_split_nn_bias_8x8_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_split_nn_bias_8x8_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
 static av1_tx_split_nn_weights_8x16_layer0: [f32; 512] = [
     0.374660f32,
     0.218905f32,
@@ -6731,41 +6561,38 @@ static av1_tx_split_nn_weights_8x16_layer1: [f32; 64] = [
     -0.530158f32,
 ];
 static av1_tx_split_nn_bias_8x16_layer1: [f32; 1] = [0.14910713f32];
-static mut av1_tx_split_nnconfig_8x16: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: 8,
-        num_outputs: 1,
-        num_hidden_layers: 1,
-        num_hidden_nodes: [64, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_tx_split_nn_weights_8x16_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_split_nn_weights_8x16_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_tx_split_nn_bias_8x16_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_split_nn_bias_8x16_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
+static av1_tx_split_nnconfig_8x16: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: 8,
+    num_outputs: 1,
+    num_hidden_layers: 1,
+    num_hidden_nodes: [64, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_tx_split_nn_weights_8x16_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_split_nn_weights_8x16_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_tx_split_nn_bias_8x16_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_split_nn_bias_8x16_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
 static av1_tx_split_nn_weights_16x16_layer0: [f32; 288] = [
     -0.177215f32,
     -0.297166f32,
@@ -7109,41 +6936,38 @@ static av1_tx_split_nn_weights_16x16_layer1: [f32; 24] = [
     -0.603250f32,
 ];
 static av1_tx_split_nn_bias_16x16_layer1: [f32; 1] = [0.184803f32];
-static mut av1_tx_split_nnconfig_16x16: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: 12,
-        num_outputs: 1,
-        num_hidden_layers: 1,
-        num_hidden_nodes: [24, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_tx_split_nn_weights_16x16_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_split_nn_weights_16x16_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_tx_split_nn_bias_16x16_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_split_nn_bias_16x16_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
+static av1_tx_split_nnconfig_16x16: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: 12,
+    num_outputs: 1,
+    num_hidden_layers: 1,
+    num_hidden_nodes: [24, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_tx_split_nn_weights_16x16_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_split_nn_weights_16x16_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_tx_split_nn_bias_16x16_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_split_nn_bias_16x16_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
 static av1_tx_split_nn_weights_32x32_layer0: [f32; 384] = [
     -0.439303f32,
     0.004813f32,
@@ -7599,41 +7423,38 @@ static av1_tx_split_nn_weights_32x32_layer1: [f32; 32] = [
     -0.154148f32,
 ];
 static av1_tx_split_nn_bias_32x32_layer1: [f32; 1] = [0.316622f32];
-static mut av1_tx_split_nnconfig_32x32: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: 12,
-        num_outputs: 1,
-        num_hidden_layers: 1,
-        num_hidden_nodes: [32, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_tx_split_nn_weights_32x32_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_split_nn_weights_32x32_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_tx_split_nn_bias_32x32_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_split_nn_bias_32x32_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
+static av1_tx_split_nnconfig_32x32: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: 12,
+    num_outputs: 1,
+    num_hidden_layers: 1,
+    num_hidden_nodes: [32, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_tx_split_nn_weights_32x32_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_split_nn_weights_32x32_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_tx_split_nn_bias_32x32_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_split_nn_bias_32x32_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
 static av1_tx_split_nn_weights_64x64_layer0: [f32; 384] = [
     -0.006828f32,
     0.149944f32,
@@ -8089,41 +7910,38 @@ static av1_tx_split_nn_weights_64x64_layer1: [f32; 32] = [
     0.513560f32,
 ];
 static av1_tx_split_nn_bias_64x64_layer1: [f32; 1] = [-0.2307045f32];
-static mut av1_tx_split_nnconfig_64x64: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: 12,
-        num_outputs: 1,
-        num_hidden_layers: 1,
-        num_hidden_nodes: [32, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_tx_split_nn_weights_64x64_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_split_nn_weights_64x64_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_tx_split_nn_bias_64x64_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_split_nn_bias_64x64_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
+static av1_tx_split_nnconfig_64x64: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: 12,
+    num_outputs: 1,
+    num_hidden_layers: 1,
+    num_hidden_nodes: [32, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_tx_split_nn_weights_64x64_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_split_nn_weights_64x64_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_tx_split_nn_bias_64x64_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_split_nn_bias_64x64_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
 static av1_tx_split_nn_weights_4x16_layer0: [f32; 128] = [
     -1.344184f32,
     -1.454625f32,
@@ -8291,41 +8109,38 @@ static av1_tx_split_nn_weights_4x16_layer1: [f32; 16] = [
     0.483152f32,
 ];
 static av1_tx_split_nn_bias_4x16_layer1: [f32; 1] = [0.8205083f32];
-static mut av1_tx_split_nnconfig_4x16: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: 8,
-        num_outputs: 1,
-        num_hidden_layers: 1,
-        num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_tx_split_nn_weights_4x16_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_split_nn_weights_4x16_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_tx_split_nn_bias_4x16_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_split_nn_bias_4x16_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
+static av1_tx_split_nnconfig_4x16: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: 8,
+    num_outputs: 1,
+    num_hidden_layers: 1,
+    num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_tx_split_nn_weights_4x16_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_split_nn_weights_4x16_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_tx_split_nn_bias_4x16_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_split_nn_bias_4x16_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
 static av1_tx_split_nn_weights_16x32_layer0: [f32; 256] = [
     0.180713f32,
     0.033211f32,
@@ -8653,41 +8468,38 @@ static av1_tx_split_nn_weights_16x32_layer1: [f32; 32] = [
     1.792187f32,
 ];
 static av1_tx_split_nn_bias_16x32_layer1: [f32; 1] = [-0.29233751f32];
-static mut av1_tx_split_nnconfig_16x32: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: 8,
-        num_outputs: 1,
-        num_hidden_layers: 1,
-        num_hidden_nodes: [32, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_tx_split_nn_weights_16x32_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_split_nn_weights_16x32_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_tx_split_nn_bias_16x32_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_split_nn_bias_16x32_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
+static av1_tx_split_nnconfig_16x32: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: 8,
+    num_outputs: 1,
+    num_hidden_layers: 1,
+    num_hidden_nodes: [32, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_tx_split_nn_weights_16x32_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_split_nn_weights_16x32_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_tx_split_nn_bias_16x32_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_split_nn_bias_16x32_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
 static av1_tx_split_nn_weights_32x64_layer0: [f32; 256] = [
     0.031614f32,
     -0.110926f32,
@@ -9015,41 +8827,38 @@ static av1_tx_split_nn_weights_32x64_layer1: [f32; 32] = [
     0.111265f32,
 ];
 static av1_tx_split_nn_bias_32x64_layer1: [f32; 1] = [-0.18160765f32];
-static mut av1_tx_split_nnconfig_32x64: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: 8,
-        num_outputs: 1,
-        num_hidden_layers: 1,
-        num_hidden_nodes: [32, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_tx_split_nn_weights_32x64_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_split_nn_weights_32x64_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_tx_split_nn_bias_32x64_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_split_nn_bias_32x64_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
+static av1_tx_split_nnconfig_32x64: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: 8,
+    num_outputs: 1,
+    num_hidden_layers: 1,
+    num_hidden_nodes: [32, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_tx_split_nn_weights_32x64_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_split_nn_weights_32x64_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_tx_split_nn_bias_32x64_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_split_nn_bias_32x64_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
 static av1_tx_split_nn_weights_8x32_layer0: [f32; 192] = [
     -0.687846f32,
     0.121404f32,
@@ -9297,41 +9106,38 @@ static av1_tx_split_nn_weights_8x32_layer1: [f32; 24] = [
     -1.232857f32,
 ];
 static av1_tx_split_nn_bias_8x32_layer1: [f32; 1] = [0.13435879f32];
-static mut av1_tx_split_nnconfig_8x32: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: 8,
-        num_outputs: 1,
-        num_hidden_layers: 1,
-        num_hidden_nodes: [24, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_tx_split_nn_weights_8x32_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_split_nn_weights_8x32_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_tx_split_nn_bias_8x32_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_split_nn_bias_8x32_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
+static av1_tx_split_nnconfig_8x32: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: 8,
+    num_outputs: 1,
+    num_hidden_layers: 1,
+    num_hidden_nodes: [24, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_tx_split_nn_weights_8x32_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_split_nn_weights_8x32_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_tx_split_nn_bias_8x32_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_split_nn_bias_8x32_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
 static av1_tx_split_nn_weights_16x64_layer0: [f32; 128] = [
     -0.378223f32,
     -0.124216f32,
@@ -9499,61 +9305,58 @@ static av1_tx_split_nn_weights_16x64_layer1: [f32; 16] = [
     -0.322277f32,
 ];
 static av1_tx_split_nn_bias_16x64_layer1: [f32; 1] = [0.04230947f32];
-static mut av1_tx_split_nnconfig_16x64: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: 8,
-        num_outputs: 1,
-        num_hidden_layers: 1,
-        num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_tx_split_nn_weights_16x64_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_split_nn_weights_16x64_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_tx_split_nn_bias_16x64_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_tx_split_nn_bias_16x64_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
-static mut av1_tx_split_nnconfig_map: [*const NN_CONFIG; 19] = [
-    0 as *const NN_CONFIG,
-    &raw const av1_tx_split_nnconfig_8x8 as *const NN_CONFIG,
-    &raw const av1_tx_split_nnconfig_16x16 as *const NN_CONFIG,
-    &raw const av1_tx_split_nnconfig_32x32 as *const NN_CONFIG,
-    &raw const av1_tx_split_nnconfig_64x64 as *const NN_CONFIG,
-    &raw const av1_tx_split_nnconfig_4x8 as *const NN_CONFIG,
-    &raw const av1_tx_split_nnconfig_4x8 as *const NN_CONFIG,
-    &raw const av1_tx_split_nnconfig_8x16 as *const NN_CONFIG,
-    &raw const av1_tx_split_nnconfig_8x16 as *const NN_CONFIG,
-    &raw const av1_tx_split_nnconfig_16x32 as *const NN_CONFIG,
-    &raw const av1_tx_split_nnconfig_16x32 as *const NN_CONFIG,
-    &raw const av1_tx_split_nnconfig_32x64 as *const NN_CONFIG,
-    &raw const av1_tx_split_nnconfig_32x64 as *const NN_CONFIG,
-    &raw const av1_tx_split_nnconfig_4x16 as *const NN_CONFIG,
-    &raw const av1_tx_split_nnconfig_4x16 as *const NN_CONFIG,
-    &raw const av1_tx_split_nnconfig_8x32 as *const NN_CONFIG,
-    &raw const av1_tx_split_nnconfig_8x32 as *const NN_CONFIG,
-    &raw const av1_tx_split_nnconfig_16x64 as *const NN_CONFIG,
-    &raw const av1_tx_split_nnconfig_16x64 as *const NN_CONFIG,
+static av1_tx_split_nnconfig_16x64: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: 8,
+    num_outputs: 1,
+    num_hidden_layers: 1,
+    num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_tx_split_nn_weights_16x64_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_split_nn_weights_16x64_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_tx_split_nn_bias_16x64_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_tx_split_nn_bias_16x64_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
+static av1_tx_split_nnconfig_map: [Option<&'static SyncNnConfig>; 19] = [
+    None,
+    Some(&av1_tx_split_nnconfig_8x8),
+    Some(&av1_tx_split_nnconfig_16x16),
+    Some(&av1_tx_split_nnconfig_32x32),
+    Some(&av1_tx_split_nnconfig_64x64),
+    Some(&av1_tx_split_nnconfig_4x8),
+    Some(&av1_tx_split_nnconfig_4x8),
+    Some(&av1_tx_split_nnconfig_8x16),
+    Some(&av1_tx_split_nnconfig_8x16),
+    Some(&av1_tx_split_nnconfig_16x32),
+    Some(&av1_tx_split_nnconfig_16x32),
+    Some(&av1_tx_split_nnconfig_32x64),
+    Some(&av1_tx_split_nnconfig_32x64),
+    Some(&av1_tx_split_nnconfig_4x16),
+    Some(&av1_tx_split_nnconfig_4x16),
+    Some(&av1_tx_split_nnconfig_8x32),
+    Some(&av1_tx_split_nnconfig_8x32),
+    Some(&av1_tx_split_nnconfig_16x64),
+    Some(&av1_tx_split_nnconfig_16x64),
 ];
 static av1_intra_tx_split_8x8_mean: [f32; 14] = [
     0.110706f32,
@@ -9850,50 +9653,52 @@ static av1_intra_tx_split_nn_weights_8x8_layer1: [f32; 16] = [
     -0.533590f32,
 ];
 static av1_intra_tx_split_nn_bias_8x8_layer1: [f32; 1] = [-0.488888f32];
-static mut av1_intra_tx_split_nnconfig_8x8: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: NUM_INTRA_TX_SPLIT_FEATURES,
-        num_outputs: 1,
-        num_hidden_layers: NUM_INTRA_TX_SPLIT_HIDDEN_LAYERS,
-        num_hidden_nodes: [NUM_INTRA_TX_SPLIT_HIDDEN_NODES, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_intra_tx_split_nn_weights_8x8_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_intra_tx_split_nn_weights_8x8_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_intra_tx_split_nn_bias_8x8_layer0).cast::<f32>(),
-            core::ptr::addr_of!(av1_intra_tx_split_nn_bias_8x8_layer1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
+static av1_intra_tx_split_nnconfig_8x8: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: NUM_INTRA_TX_SPLIT_FEATURES,
+    num_outputs: 1,
+    num_hidden_layers: NUM_INTRA_TX_SPLIT_HIDDEN_LAYERS,
+    num_hidden_nodes: [NUM_INTRA_TX_SPLIT_HIDDEN_NODES, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        ::core::ptr::addr_of!(av1_intra_tx_split_nn_weights_8x8_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_intra_tx_split_nn_weights_8x8_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+    bias: [
+        ::core::ptr::addr_of!(av1_intra_tx_split_nn_bias_8x8_layer0).cast::<f32>(),
+        ::core::ptr::addr_of!(av1_intra_tx_split_nn_bias_8x8_layer1).cast::<f32>(),
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+        0 as *const f32,
+    ],
+});
 static av1_intra_tx_prune_nn_thresh_8x8: [f32; 2] = [-0.405465f32, 0.405465f32];
+
+// SAFETY: Caller guarantees `x` points to an initialized `MACROBLOCK` whose
+// `e_mbd.mi[0]` is a valid `MB_MODE_INFO` pointer matching `bsize` and `tx_size`
+// is a valid transform size for `bsize`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn tx_size_cost(
     x: *const MACROBLOCK,
     bsize: BLOCK_SIZE,
     tx_size: TX_SIZE,
 ) -> i32 {
+    let xd: *const MACROBLOCKD = &raw const (*x).e_mbd;
     c_assert!(
-        bsize as i32 == (**((*x).e_mbd.mi).offset(0)).bsize as i32,
+        bsize as i32 == (**(*xd).mi).bsize as i32,
         c"bsize == x->e_mbd.mi[0]->bsize",
         c"upstream/aom/av1/encoder/tx_search.h",
         38,
@@ -9904,113 +9709,107 @@ pub(crate) unsafe extern "C-unwind" fn tx_size_cost(
     {
         return 0;
     }
-    let tx_size_cat: i32 = bsize_to_tx_size_cat(bsize) as i32;
-    let depth: i32 = tx_size_to_depth(tx_size, bsize) as i32;
-    let xd: *const MACROBLOCKD = &(*x).e_mbd;
-    let tx_size_ctx: i32 = get_tx_size_context(xd) as i32;
-    return (*x).mode_costs.tx_size_cost[tx_size_cat as usize][tx_size_ctx as usize]
-        [depth as usize];
+    let tx_size_cat = bsize_to_tx_size_cat(bsize) as usize;
+    let depth = tx_size_to_depth(tx_size, bsize) as usize;
+    let tx_size_ctx = get_tx_size_context(xd) as usize;
+    (*x).mode_costs.tx_size_cost[tx_size_cat][tx_size_ctx][depth]
 }
-static c2rust_aom_float_table_8: [f32; 14] = [
-    0.00110f32, 0.00525f32, 0.01208f32, 0.01990f32, 0.02795f32, 0.03601f32, 0.04358f32, 0.05115f32,
-    0.05896f32, 0.06702f32, 0.07629f32, 0.08752f32, 0.10217f32, 0.12610f32,
-];
-pub const PROB_THRESH_OFFSET_TX_TYPE: i32 = 100;
-static skip_pred_threshold: [[u32; 22]; 3] = [
-    [
-        64, 64, 64, 70, 60, 60, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 64, 64, 70, 70, 68, 68,
-    ],
-    [
-        88, 88, 88, 86, 87, 87, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 88, 88, 86, 86, 68, 68,
-    ],
-    [
-        90, 93, 93, 90, 93, 93, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 90, 90, 90, 90, 74, 74,
-    ],
-];
-static max_predict_sf_tx_size: [TX_SIZE; 22] = [
-    TX_4X4 as i32 as TX_SIZE,
-    TX_4X8 as i32 as TX_SIZE,
-    TX_8X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_8X16 as i32 as TX_SIZE,
-    TX_16X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_4X16 as i32 as TX_SIZE,
-    TX_16X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-];
-static sqrt_tx_pixels_2d: [i32; 19] = [
-    4, 8, 16, 32, 32, 6, 6, 12, 12, 23, 23, 32, 32, 8, 8, 16, 16, 23, 23,
-];
-static num_inter_tx_no_split_cand: [i32; 2] = [4, 3];
+
+// SAFETY: Caller guarantees `x` points to a thread-local `MACROBLOCK` whose
+// `plane[0].src_diff` covers `block_size_wide[bsize] * block_size_high[bsize]`
+// readable `i16` samples and `txfm_search_info.mb_rd_record` is non-null.
 #[inline]
-unsafe extern "C-unwind" fn get_block_residue_hash(x: *mut MACROBLOCK, bsize: BLOCK_SIZE) -> u32 {
-    let rows: i32 = block_size_high[bsize as usize] as i32;
-    let cols: i32 = block_size_wide[bsize as usize] as i32;
-    let diff: *const i16 = (*x).plane[0].src_diff;
-    let hash: u32 = av1_get_crc32c_value_c(
-        &raw mut (*(*x).txfm_search_info.mb_rd_record).crc_calculator as *mut CRC32C
-            as *mut core::ffi::c_void,
+unsafe fn get_block_residue_hash(x: *mut MACROBLOCK, bsize: BLOCK_SIZE) -> u32 {
+    let rows = block_size_high[bsize as usize] as usize;
+    let cols = block_size_wide[bsize as usize] as usize;
+    let diff = (*x).plane[0].src_diff;
+    let hash = av1_get_crc32c_value_c(
+        &raw mut (*(*x).txfm_search_info.mb_rd_record).crc_calculator as *mut ::core::ffi::c_void,
         diff as *mut u8,
-        (2 * rows * cols) as usize,
-    ) as u32;
-    return (hash << 5 as i32).wrapping_add(bsize as u32);
+        2 * rows * cols,
+    );
+    (hash << 5).wrapping_add(bsize as u32)
 }
+
+// SAFETY: Caller guarantees `mb_rd_record` points to a (possibly partially
+// uninitialized) `MB_RD_RECORD` whose `num` and `index_start` fields are
+// initialized and whose `num` active ring-buffer slots each have an
+// initialized `hash_value`.
 #[inline]
-unsafe extern "C-unwind" fn find_mb_rd_info(
-    mb_rd_record: *const MB_RD_RECORD,
-    ref_best_rd: i64,
-    hash: u32,
-) -> i32 {
-    let mut match_index: i32 = -1;
-    if ref_best_rd != i64::MAX as i64 {
-        let mut i: i32 = 0;
-        while i < (*mb_rd_record).num {
-            let index: i32 = ((*mb_rd_record).index_start + i) % RD_RECORD_BUFFER_LEN;
-            if (*mb_rd_record).mb_rd_info[index as usize].hash_value == hash {
-                match_index = index as i32;
-                break;
-            } else {
-                i += 1;
-            }
-        }
-    }
-    return match_index;
+unsafe fn find_mb_rd_info(mb_rd_record: *const MB_RD_RECORD, ref_best_rd: i64, hash: u32) -> i32 {
+    let num = (&raw const (*mb_rd_record).num).read();
+    let index_start = (&raw const (*mb_rd_record).index_start).read();
+    let entries = (&raw const (*mb_rd_record).mb_rd_info).cast::<MB_RD_INFO>();
+    core::find_mb_rd_info(num, index_start, ref_best_rd, hash, |slot| {
+        (&raw const (*entries.add(slot)).hash_value).read()
+    })
 }
+
+// SAFETY: Caller guarantees `x` points to a thread-local `MACROBLOCK` whose
+// `e_mbd.mi[0]` is valid and `e_mbd.tx_type_map` has at least `n4` writable
+// bytes, and `mb_rd_record` points to a (possibly partially uninitialized)
+// `MB_RD_RECORD` whose slot `match_index` was previously populated for `n4 <= 1024`.
 #[inline]
-unsafe extern "C-unwind" fn fetch_mb_rd_info(
+unsafe fn fetch_mb_rd_info(
     n4: i32,
-    mb_rd_info: *const MB_RD_INFO,
-    rd_stats: *mut RD_STATS,
+    mb_rd_record: *const MB_RD_RECORD,
+    match_index: i32,
+    rd_stats: &mut RD_STATS,
     x: *mut MACROBLOCK,
 ) {
+    let mb_rd_info: *const MB_RD_INFO = (&raw const (*mb_rd_record).mb_rd_info)
+        .cast::<MB_RD_INFO>()
+        .add(match_index as usize);
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    (*mbmi).tx_size = (*mb_rd_info).tx_size;
-    memcpy(
-        ((*mbmi).inter_tx_size).as_mut_ptr() as *mut core::ffi::c_void,
-        ((*mb_rd_info).inter_tx_size).as_ptr() as *const core::ffi::c_void,
-        ::core::mem::size_of::<[TX_SIZE; 16]>() as usize,
+    let mbmi: *mut MB_MODE_INFO = *(*xd).mi;
+    (*mbmi).tx_size = (&raw const (*mb_rd_info).tx_size).read();
+    (*mbmi).inter_tx_size = (&raw const (*mb_rd_info).inter_tx_size).read();
+    ::core::ptr::copy_nonoverlapping(
+        (&raw const (*mb_rd_info).tx_type_map).cast::<u8>(),
+        (*xd).tx_type_map,
+        n4 as usize,
     );
-    memcpy(
-        (*xd).tx_type_map as *mut core::ffi::c_void,
-        ((*mb_rd_info).tx_type_map).as_ptr() as *const core::ffi::c_void,
-        (n4 as usize).wrapping_mul(::core::mem::size_of::<u8>() as usize),
-    );
-    *rd_stats = (*mb_rd_info).rd_stats;
+    *rd_stats = (&raw const (*mb_rd_info).rd_stats).read();
 }
+
+// SAFETY: Caller guarantees `x` points to a thread-local `MACROBLOCK` whose
+// `e_mbd.mi[0]` is valid and `e_mbd.tx_type_map` has at least `n4` readable
+// bytes, and `mb_rd_record` points to a mutable (possibly partially
+// uninitialized) `MB_RD_RECORD` whose `num` and `index_start` are initialized.
+#[inline]
+unsafe fn save_mb_rd_info(
+    n4: i32,
+    hash: u32,
+    x: *const MACROBLOCK,
+    rd_stats: &RD_STATS,
+    mb_rd_record: *mut MB_RD_RECORD,
+) {
+    let num = (&raw const (*mb_rd_record).num).read();
+    let index_start = (&raw const (*mb_rd_record).index_start).read();
+    let (index, new_num, new_index_start) = core::alloc_mb_rd_record_slot(num, index_start);
+    (&raw mut (*mb_rd_record).num).write(new_num);
+    (&raw mut (*mb_rd_record).index_start).write(new_index_start);
+    let mb_rd_info: *mut MB_RD_INFO = (&raw mut (*mb_rd_record).mb_rd_info)
+        .cast::<MB_RD_INFO>()
+        .add(index);
+    let xd: *const MACROBLOCKD = &raw const (*x).e_mbd;
+    let mbmi: *const MB_MODE_INFO = *(*xd).mi;
+    (&raw mut (*mb_rd_info).hash_value).write(hash);
+    (&raw mut (*mb_rd_info).tx_size).write((*mbmi).tx_size);
+    (&raw mut (*mb_rd_info).inter_tx_size).write((*mbmi).inter_tx_size);
+    ::core::ptr::copy_nonoverlapping(
+        (*xd).tx_type_map,
+        (&raw mut (*mb_rd_info).tx_type_map).cast::<u8>(),
+        n4 as usize,
+    );
+    (&raw mut (*mb_rd_info).rd_stats).write(*rd_stats);
+}
+
+// SAFETY: Caller guarantees `x` points to a valid `MACROBLOCK` whose
+// `plane[plane].src_diff` has at least the visible block dimensions at stride
+// `block_size_wide[plane_bsize]` meeting `aom_sum_squares_2d_i16` SIMD
+// alignment/padding preconditions, and `block_mse_q8` is either null or valid
+// for a single `u32` write.
 pub unsafe extern "C-unwind" fn av1_pixel_diff_dist(
     x: *const MACROBLOCK,
     plane: i32,
@@ -10022,8 +9821,8 @@ pub unsafe extern "C-unwind" fn av1_pixel_diff_dist(
 ) -> i64 {
     let mut visible_rows: i32 = 0;
     let mut visible_cols: i32 = 0;
-    let txb_cols: i32 = block_size_wide[tx_bsize as usize] as i32;
-    let txb_rows: i32 = block_size_high[tx_bsize as usize] as i32;
+    let txb_cols = block_size_wide[tx_bsize as usize] as i32;
+    let txb_rows = block_size_high[tx_bsize as usize] as i32;
     get_visible_dimensions(
         x,
         plane,
@@ -10032,15 +9831,16 @@ pub unsafe extern "C-unwind" fn av1_pixel_diff_dist(
         blk_row,
         txb_cols,
         txb_rows,
-        1 != 0,
+        true,
         &raw mut visible_cols,
         &raw mut visible_rows,
     );
-    let mut sse: u64 = 0 as u64;
+    let mut sse: u64 = 0;
     if visible_cols > 0 && visible_rows > 0 {
-        let diff_stride: i32 = block_size_wide[plane_bsize as usize] as i32;
-        let mut diff: *const i16 = (*x).plane[plane as usize].src_diff;
-        diff = diff.offset((blk_row * diff_stride + blk_col << MI_SIZE_LOG2) as isize);
+        let diff_stride = block_size_wide[plane_bsize as usize] as i32;
+        let offset =
+            ((blk_row as isize) * (diff_stride as isize) + (blk_col as isize)) << MI_SIZE_LOG2;
+        let diff = (*x).plane[plane as usize].src_diff.offset(offset);
         sse = aom_sum_squares_2d_i16.expect("non-null function pointer")(
             diff,
             diff_stride,
@@ -10048,379 +9848,134 @@ pub unsafe extern "C-unwind" fn av1_pixel_diff_dist(
             visible_rows,
         );
         if !block_mse_q8.is_null() {
-            *block_mse_q8 = (256 as u64)
-                .wrapping_mul(sse)
-                .wrapping_div((visible_cols * visible_rows) as u64)
-                as u32;
+            *block_mse_q8 = core::compute_block_mse_q8(sse, visible_cols, visible_rows);
         }
     } else if !block_mse_q8.is_null() {
-        *block_mse_q8 = 0 as u32;
+        *block_mse_q8 = 0;
     }
-    return sse as i64;
+    sse as i64
 }
-#[inline]
-unsafe extern "C-unwind" fn pixel_diff_stats(
-    x: *mut MACROBLOCK,
-    plane: i32,
-    blk_row: i32,
-    blk_col: i32,
-    plane_bsize: BLOCK_SIZE,
-    tx_bsize: BLOCK_SIZE,
-    block_mse_q8: *mut u32,
-    per_px_mean: *mut i64,
-    block_var: *mut u64,
-) -> i64 {
-    let mut visible_rows: i32 = 0;
-    let mut visible_cols: i32 = 0;
-    let txb_cols: i32 = block_size_wide[tx_bsize as usize] as i32;
-    let txb_rows: i32 = block_size_high[tx_bsize as usize] as i32;
-    get_visible_dimensions(
-        x,
-        plane,
-        plane_bsize,
-        blk_col,
-        blk_row,
-        txb_cols,
-        txb_rows,
-        1 != 0,
-        &raw mut visible_cols,
-        &raw mut visible_rows,
-    );
-    let mut sse: u64 = 0 as u64;
-    if visible_cols > 0 && visible_rows > 0 {
-        let diff_stride: i32 = block_size_wide[plane_bsize as usize] as i32;
-        let mut diff: *const i16 = (*x).plane[plane as usize].src_diff;
-        diff = diff.offset((blk_row * diff_stride + blk_col << MI_SIZE_LOG2) as isize);
-        let mut sum: i32 = 0;
-        sse = aom_sum_sse_2d_i16.expect("non-null function pointer")(
-            diff,
-            diff_stride,
-            visible_cols,
-            visible_rows,
-            &raw mut sum,
-        );
-        let norm_factor: f64 = 1.0f64 / (visible_cols * visible_rows) as f64;
-        let sign_sum: i32 = if sum > 0 { 1 } else { -1 };
-        *per_px_mean = ((norm_factor * abs(sum) as f64) as i64) << 7;
-        *per_px_mean = sign_sum as i64 * *per_px_mean;
-        *block_mse_q8 = (norm_factor * (256 as u64).wrapping_mul(sse) as f64) as u32;
-        *block_var = sse.wrapping_sub((norm_factor * sum as f64 * sum as f64) as u64);
-    } else {
-        *block_mse_q8 = 0 as u32;
-        *block_var = 0 as u64;
-        *per_px_mean = 0 as i64;
-    }
-    return sse as i64;
-}
-unsafe extern "C-unwind" fn predict_skip_txfm(
+
+// SAFETY: Caller guarantees `x` points to a valid thread-local `MACROBLOCK`
+// whose `plane[0].src_diff` covers `bsize` at stride `block_size_wide[bsize]`
+// with alignment/padding suitable for `aom_sum_squares_2d_i16` and
+// `av1_fwd_txfm`, and `e_mbd.mi[0]` is valid.
+unsafe fn predict_skip_txfm(
     x: *mut MACROBLOCK,
     bsize: BLOCK_SIZE,
-    dist: *mut i64,
+    dist: &mut i64,
     reduced_tx_set: i32,
 ) -> i32 {
-    let txfm_params: *const TxfmSearchParams = &raw mut (*x).txfm_search_params;
-    let bw: i32 = block_size_wide[bsize as usize] as i32;
-    let bh: i32 = block_size_high[bsize as usize] as i32;
-    let xd: *const MACROBLOCKD = &raw mut (*x).e_mbd;
-    let dc_q: i16 = av1_dc_quant_QTX((*x).qindex, 0, (*xd).bd as aom_bit_depth_t) as i16;
-    *dist = av1_pixel_diff_dist(x, 0, 0, 0, bsize, bsize, 0 as *mut u32);
-    let mse: i64 = *dist / bw as i64 / bh as i64;
-    let normalized_dc_q: i16 = (dc_q as i32 >> 3) as i16;
-    let mse_thresh: i64 = normalized_dc_q as i64 * normalized_dc_q as i64 / 8 as i64;
-    let pred_err: i64 = if (*txfm_params).skip_txfm_level >= 2 as u32 {
-        *dist
-    } else {
-        mse
-    };
-    if pred_err > mse_thresh {
-        return 0;
-    } else if (*txfm_params).skip_txfm_level >= 2 as u32 {
-        return 1;
+    let bw = block_size_wide[bsize as usize] as i32;
+    let bh = block_size_high[bsize as usize] as i32;
+    let xd: *const MACROBLOCKD = &raw const (*x).e_mbd;
+    let bd = (*xd).bd;
+    let dc_q = av1_dc_quant_QTX((*x).qindex, 0, bd as aom_bit_depth_t) as i16;
+    *dist = av1_pixel_diff_dist(x, 0, 0, 0, bsize, bsize, ::core::ptr::null_mut());
+    if let Some(res) = core::predict_skip_txfm_initial(
+        *dist,
+        bw,
+        bh,
+        dc_q,
+        (*x).txfm_search_params.skip_txfm_level,
+    ) {
+        return res;
     }
-    let max_tx_size: i32 = max_predict_sf_tx_size[bsize as usize] as i32;
-    let tx_h: i32 = tx_size_high[max_tx_size as usize];
-    let tx_w: i32 = tx_size_wide[max_tx_size as usize];
-    let mut coefs: crate::platform::Aligned32<[tran_low_t; 1024]> =
-        crate::platform::Aligned32([0; 1024]);
-    let mut param: TxfmParam = txfm_param {
-        tx_type: 0,
-        tx_size: 0,
+    let max_tx_size = core::MAX_PREDICT_SF_TX_SIZE[bsize as usize];
+    let tx_h = tx_size_high[max_tx_size as usize];
+    let tx_w = tx_size_wide[max_tx_size as usize];
+    let mut coefs: Aligned32<[tran_low_t; 1024]> = Aligned32([0; 1024]);
+    let mut param = TxfmParam {
+        tx_type: DCT_DCT as TX_TYPE,
+        tx_size: max_tx_size,
         lossless: 0,
-        bd: 0,
-        is_hbd: 0,
-        tx_set_type: 0,
+        bd,
+        is_hbd: is_cur_buf_hbd(xd),
+        tx_set_type: av1_get_ext_tx_set_type(
+            max_tx_size,
+            is_inter_block(*(*xd).mi),
+            reduced_tx_set,
+        ),
         eob: 0,
     };
-    param.tx_type = DCT_DCT as i32 as TX_TYPE;
-    param.tx_size = max_tx_size as TX_SIZE;
-    param.bd = (*xd).bd;
-    param.is_hbd = is_cur_buf_hbd(xd);
-    param.lossless = 0;
-    param.tx_set_type = av1_get_ext_tx_set_type(
-        param.tx_size,
-        is_inter_block(*((*xd).mi).offset(0)),
-        reduced_tx_set,
-    );
-    let bd_idx: i32 = if (*xd).bd == 8 {
-        0
-    } else if (*xd).bd == 10 {
-        1
-    } else {
-        2
-    };
-    let max_qcoef_thresh: u32 = skip_pred_threshold[bd_idx as usize][bsize as usize];
-    let mut src_diff: *const i16 = (*x).plane[0].src_diff;
-    let n_coeff: i32 = tx_w * tx_h;
-    let ac_q: i16 = av1_ac_quant_QTX((*x).qindex, 0, (*xd).bd as aom_bit_depth_t) as i16;
-    let dc_thresh: u32 = max_qcoef_thresh.wrapping_mul(dc_q as u32);
-    let ac_thresh: u32 = max_qcoef_thresh.wrapping_mul(ac_q as u32);
+    let src_diff = (*x).plane[0].src_diff;
+    let n_coeff = (tx_w * tx_h) as usize;
+    let ac_q = av1_ac_quant_QTX((*x).qindex, 0, bd as aom_bit_depth_t) as i16;
+    let (dc_thresh, ac_thresh) = core::skip_txfm_thresholds(bd, bsize, dc_q, ac_q);
     let mut row: i32 = 0;
     while row < bh {
+        let row_base = (row as isize) * (bw as isize);
         let mut col: i32 = 0;
         while col < bw {
             av1_fwd_txfm(
-                src_diff.offset(col as isize),
+                src_diff.offset(row_base + col as isize),
                 coefs.0.as_mut_ptr(),
                 bw,
                 &raw mut param,
             );
-            let dc_coef: u32 = (abs(coefs.0[0]) as u32) << 7;
-            if dc_coef >= dc_thresh {
+            if !core::check_skip_txfm_coefs(&coefs.0[..n_coeff], dc_thresh, ac_thresh) {
                 return 0;
-            }
-            let mut i: i32 = 1;
-            while i < n_coeff {
-                let ac_coef: u32 = (abs(coefs.0[i as usize]) as u32) << 7;
-                if ac_coef >= ac_thresh {
-                    return 0;
-                }
-                i += 1;
             }
             col += tx_w;
         }
-        src_diff = src_diff.offset((tx_h * bw) as isize);
         row += tx_h;
     }
-    return 1;
+    1
 }
+
+// SAFETY: Caller guarantees `x` points to a valid thread-local `MACROBLOCK`
+// whose `e_mbd.mi[0]` is valid, `e_mbd.tx_type_map` has at least
+// `bsize_to_num_blk(bsize)` writable bytes, and plane 0 entropy contexts are
+// initialized.
 #[inline]
-unsafe extern "C-unwind" fn set_skip_txfm(
-    x: *mut MACROBLOCK,
-    rd_stats: *mut RD_STATS,
-    bsize: BLOCK_SIZE,
-    mut dist: i64,
-) {
+unsafe fn set_skip_txfm(x: *mut MACROBLOCK, rd_stats: &mut RD_STATS, bsize: BLOCK_SIZE, dist: i64) {
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    let n4: i32 = bsize_to_num_blk(bsize) as i32;
-    let tx_size: TX_SIZE = max_txsize_rect_lookup[bsize as usize];
-    memset(
-        (*xd).tx_type_map as *mut core::ffi::c_void,
-        DCT_DCT as i32,
-        (::core::mem::size_of::<u8>() as usize).wrapping_mul(n4 as usize),
-    );
-    memset(
-        ((*mbmi).inter_tx_size).as_mut_ptr() as *mut core::ffi::c_void,
-        tx_size as i32,
-        ::core::mem::size_of::<[TX_SIZE; 16]>() as usize,
-    );
+    let mbmi: *mut MB_MODE_INFO = *(*xd).mi;
+    let n4 = bsize_to_num_blk(bsize) as usize;
+    let tx_size = max_txsize_rect_lookup[bsize as usize];
+    ::core::ptr::write_bytes((*xd).tx_type_map, DCT_DCT as u8, n4);
+    (*mbmi).inter_tx_size = [tx_size; 16];
     (*mbmi).tx_size = tx_size;
-    (*rd_stats).skip_txfm = 1 as u8;
-    if is_cur_buf_hbd(xd) != 0 {
-        dist = dist + (1 << ((*xd).bd - 8) * 2 >> 1) as i64 >> ((*xd).bd - 8) * 2;
-    }
-    (*rd_stats).sse = dist << 4;
-    (*rd_stats).dist = (*rd_stats).sse;
     let mut ctxa: [ENTROPY_CONTEXT; 32] = [0; 32];
     let mut ctxl: [ENTROPY_CONTEXT; 32] = [0; 32];
     av1_get_entropy_contexts(
         bsize,
-        &raw mut *((*xd).plane).as_mut_ptr().offset(0),
+        &raw mut (*xd).plane[0],
         ctxa.as_mut_ptr(),
         ctxl.as_mut_ptr(),
     );
-    let ta: *mut ENTROPY_CONTEXT = ctxa.as_mut_ptr();
-    let tl: *mut ENTROPY_CONTEXT = ctxl.as_mut_ptr();
-    let txs_ctx: TX_SIZE = get_txsize_entropy_ctx(tx_size) as TX_SIZE;
-    let mut txb_ctx: TXB_CTX = txb_ctx {
+    let txs_ctx = get_txsize_entropy_ctx(tx_size);
+    let mut txb_ctx = TXB_CTX {
         txb_skip_ctx: 0,
         dc_sign_ctx: 0,
     };
-    get_txb_ctx(bsize, tx_size, 0, ta, tl, &raw mut txb_ctx);
-    let zero_blk_rate: i32 = (*x).coeff_costs.coeff_costs[txs_ctx as usize]
-        [PLANE_TYPE_Y as i32 as usize]
+    get_txb_ctx(
+        bsize,
+        tx_size,
+        0,
+        ctxa.as_ptr(),
+        ctxl.as_ptr(),
+        &raw mut txb_ctx,
+    );
+    let zero_blk_rate = (*x).coeff_costs.coeff_costs[txs_ctx as usize][PLANE_TYPE_Y as usize]
         .txb_skip_cost[txb_ctx.txb_skip_ctx as usize][1];
-    (*rd_stats).rate = zero_blk_rate
-        * (block_size_wide[bsize as usize] as i32 >> tx_size_wide_log2[tx_size as usize])
-        * (block_size_high[bsize as usize] as i32 >> tx_size_high_log2[tx_size as usize]);
+    core::apply_skip_txfm_rd_stats(
+        rd_stats,
+        bsize,
+        tx_size,
+        is_cur_buf_hbd(xd) != 0,
+        (*xd).bd,
+        dist,
+        zero_blk_rate,
+    );
 }
+
+// SAFETY: Caller guarantees `x` points to a valid thread-local `MACROBLOCK`
+// whose `plane[plane].dqcoeff` has coefficients at `block << 4` and
+// `e_mbd.plane[plane].dst.buf` has valid writable reconstruction pixels at
+// `(blk_row, blk_col)` for `av1_inverse_transform_block`.
 #[inline]
-unsafe extern "C-unwind" fn save_mb_rd_info(
-    n4: i32,
-    hash: u32,
-    x: *const MACROBLOCK,
-    rd_stats: *const RD_STATS,
-    mb_rd_record: *mut MB_RD_RECORD,
-) {
-    let mut index: i32 = 0;
-    if (*mb_rd_record).num < RD_RECORD_BUFFER_LEN {
-        index = ((*mb_rd_record).index_start + (*mb_rd_record).num) % RD_RECORD_BUFFER_LEN;
-        (*mb_rd_record).num += 1;
-    } else {
-        index = (*mb_rd_record).index_start;
-        (*mb_rd_record).index_start = ((*mb_rd_record).index_start + 1) % RD_RECORD_BUFFER_LEN;
-    }
-    let mb_rd_info: *mut MB_RD_INFO = &raw mut *((*mb_rd_record).mb_rd_info)
-        .as_mut_ptr()
-        .offset(index as isize) as *mut MB_RD_INFO;
-    let xd: *const MACROBLOCKD = &(*x).e_mbd;
-    let mbmi: *const MB_MODE_INFO = *((*xd).mi).offset(0);
-    (*mb_rd_info).hash_value = hash;
-    (*mb_rd_info).tx_size = (*mbmi).tx_size;
-    memcpy(
-        ((*mb_rd_info).inter_tx_size).as_mut_ptr() as *mut core::ffi::c_void,
-        ((*mbmi).inter_tx_size).as_ptr() as *const core::ffi::c_void,
-        ::core::mem::size_of::<[TX_SIZE; 16]>() as usize,
-    );
-    memcpy(
-        ((*mb_rd_info).tx_type_map).as_mut_ptr() as *mut core::ffi::c_void,
-        (*xd).tx_type_map as *const core::ffi::c_void,
-        (n4 as usize).wrapping_mul(::core::mem::size_of::<u8>() as usize),
-    );
-    (*mb_rd_info).rd_stats = *rd_stats;
-}
-#[inline]
-unsafe extern "C-unwind" fn push_inter_block_tx_no_split_rd(
-    x: *mut MACROBLOCK,
-    mbmi: *const MB_MODE_INFO,
-    tmp_rd: i64,
-    blk_idx: i32,
-    prune_inter_tx_split_rd_eval_lvl: i32,
-) {
-    c_assert!(
-        blk_idx < 1 << (7 - 6) * 2,
-        c"blk_idx < MAX_TX_BLOCKS_IN_MAX_SB",
-        c"upstream/aom/av1/encoder/tx_search.c",
-        321,
-        c"push_inter_block_tx_no_split_rd"
-    );
-    if prune_inter_tx_split_rd_eval_lvl == 0 {
-        return;
-    }
-    if blk_idx == -1 || tmp_rd == i64::MAX as i64 {
-        return;
-    }
-    if (*mbmi).skip_mode() as i32 != 0 || is_intrabc_block(mbmi) != 0 {
-        return;
-    }
-    c_assert!(
-        prune_inter_tx_split_rd_eval_lvl <= 2,
-        c"prune_inter_tx_split_rd_eval_lvl <= 2",
-        c"upstream/aom/av1/encoder/tx_search.c",
-        329,
-        c"push_inter_block_tx_no_split_rd"
-    );
-    let num_top_cand: i32 =
-        num_inter_tx_no_split_cand[(prune_inter_tx_split_rd_eval_lvl - 1) as usize];
-    c_assert!(
-        num_top_cand <= 4,
-        c"num_top_cand <= TOP_INTER_TX_NO_SPLIT_COUNT",
-        c"upstream/aom/av1/encoder/tx_search.c",
-        332,
-        c"push_inter_block_tx_no_split_rd"
-    );
-    let mut i: i32 = 0;
-    while i < num_top_cand {
-        if tmp_rd < (*x).top_inter_tx_no_split_rd[blk_idx as usize][i as usize] {
-            let mut j: i32 = num_top_cand - 1;
-            while j > i {
-                (*x).top_inter_tx_no_split_rd[blk_idx as usize][j as usize] =
-                    (*x).top_inter_tx_no_split_rd[blk_idx as usize][(j - 1) as usize];
-                j -= 1;
-            }
-            (*x).top_inter_tx_no_split_rd[blk_idx as usize][i as usize] = tmp_rd;
-            break;
-        } else {
-            i += 1;
-        }
-    }
-}
-#[inline]
-unsafe extern "C-unwind" fn prune_tx_split_eval_using_no_split_rd(
-    x: *const MACROBLOCK,
-    mbmi: *const MB_MODE_INFO,
-    tmp_rd: i64,
-    blk_idx: i32,
-    prune_inter_tx_split_rd_eval_lvl: i32,
-) -> bool {
-    if prune_inter_tx_split_rd_eval_lvl == 0 {
-        return 0 != 0;
-    }
-    if blk_idx == -1 || tmp_rd == i64::MAX as i64 {
-        return 0 != 0;
-    }
-    if (*mbmi).skip_mode() as i32 != 0 || is_intrabc_block(mbmi) != 0 {
-        return 0 != 0;
-    }
-    c_assert!(
-        prune_inter_tx_split_rd_eval_lvl <= 2,
-        c"prune_inter_tx_split_rd_eval_lvl <= 2",
-        c"upstream/aom/av1/encoder/tx_search.c",
-        358,
-        c"prune_tx_split_eval_using_no_split_rd"
-    );
-    let num_top_cand: i32 =
-        num_inter_tx_no_split_cand[(prune_inter_tx_split_rd_eval_lvl - 1) as usize];
-    c_assert!(
-        num_top_cand <= 4,
-        c"num_top_cand <= TOP_INTER_TX_NO_SPLIT_COUNT",
-        c"upstream/aom/av1/encoder/tx_search.c",
-        361,
-        c"prune_tx_split_eval_using_no_split_rd"
-    );
-    if (*x).top_inter_tx_no_split_rd[blk_idx as usize][(num_top_cand - 1) as usize]
-        == i64::MAX as i64
-    {
-        return 0 != 0;
-    }
-    if tmp_rd > (*x).top_inter_tx_no_split_rd[blk_idx as usize][(num_top_cand - 1) as usize] {
-        return 1 != 0;
-    }
-    return 0 != 0;
-}
-unsafe extern "C-unwind" fn get_search_init_depth(
-    mi_width: i32,
-    mi_height: i32,
-    is_inter: i32,
-    sf: *const SPEED_FEATURES,
-    tx_size_search_method: i32,
-) -> i32 {
-    if tx_size_search_method == USE_LARGESTALL as i32 {
-        return MAX_VARTX_DEPTH;
-    }
-    if (*sf).tx_sf.tx_size_search_lgr_block != 0 {
-        if mi_width > mi_size_wide[BLOCK_64X64 as i32 as usize] as i32
-            || mi_height > mi_size_high[BLOCK_64X64 as i32 as usize] as i32
-        {
-            return MAX_VARTX_DEPTH;
-        }
-    }
-    if is_inter != 0 {
-        return if mi_height != mi_width {
-            (*sf).tx_sf.inter_tx_size_search_init_depth_rect
-        } else {
-            (*sf).tx_sf.inter_tx_size_search_init_depth_sqr
-        };
-    } else {
-        return if mi_height != mi_width {
-            (*sf).tx_sf.intra_tx_size_search_init_depth_rect
-        } else {
-            (*sf).tx_sf.intra_tx_size_search_init_depth_sqr
-        };
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn inverse_transform_block_facade(
+unsafe fn inverse_transform_block_facade(
     x: *mut MACROBLOCK,
     plane: i32,
     block: i32,
@@ -10432,20 +9987,17 @@ unsafe extern "C-unwind" fn inverse_transform_block_facade(
     if eob == 0 {
         return;
     }
-    let p: *mut macroblock_plane =
-        &raw mut *((*x).plane).as_mut_ptr().offset(plane as isize) as *mut macroblock_plane;
+    let p: *mut macroblock_plane = &raw mut (*x).plane[plane as usize];
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let dqcoeff: *mut tran_low_t = ((*p).dqcoeff).offset((block << 4) as isize);
-    let plane_type: PLANE_TYPE = get_plane_type(plane) as PLANE_TYPE;
-    let tx_size: TX_SIZE = av1_get_tx_size(plane, xd) as TX_SIZE;
-    let tx_type: TX_TYPE =
-        av1_get_tx_type(xd, plane_type, blk_row, blk_col, tx_size, reduced_tx_set) as TX_TYPE;
-    let pd: *mut macroblockd_plane =
-        &raw mut *((*xd).plane).as_mut_ptr().offset(plane as isize) as *mut macroblockd_plane;
-    let dst_stride: i32 = (*pd).dst.stride;
-    let dst: *mut u8 = &raw mut *((*pd).dst.buf)
-        .offset((blk_row * dst_stride + blk_col << MI_SIZE_LOG2) as isize)
-        as *mut u8;
+    let dqcoeff = (*p).dqcoeff.offset((block as isize) << 4);
+    let plane_type = get_plane_type(plane);
+    let tx_size = av1_get_tx_size(plane, xd);
+    let tx_type = av1_get_tx_type(xd, plane_type, blk_row, blk_col, tx_size, reduced_tx_set);
+    let pd: *mut macroblockd_plane = &raw mut (*xd).plane[plane as usize];
+    let dst_stride = (*pd).dst.stride;
+    let dst_offset =
+        ((blk_row as isize) * (dst_stride as isize) + (blk_col as isize)) << MI_SIZE_LOG2;
+    let dst = (*pd).dst.buf.wrapping_offset(dst_offset);
     av1_inverse_transform_block(
         xd,
         dqcoeff,
@@ -10458,8 +10010,12 @@ unsafe extern "C-unwind" fn inverse_transform_block_facade(
         reduced_tx_set,
     );
 }
+
+// SAFETY: Caller guarantees `cpi` points to a valid `AV1_COMP` (read-only
+// across tile threads), `x` points to a valid thread-local `MACROBLOCK`, and
+// `txb_ctx` points to a valid `TXB_CTX` for the block at `(blk_row, blk_col)`.
 #[inline]
-unsafe extern "C-unwind" fn recon_intra(
+unsafe fn recon_intra(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
     plane: i32,
@@ -10472,131 +10028,179 @@ unsafe extern "C-unwind" fn recon_intra(
     skip_trellis: i32,
     best_tx_type: TX_TYPE,
     do_quant: i32,
-    rate_cost: *mut i32,
+    rate_cost: &mut i32,
     best_eob: u16,
 ) {
-    let cm: *const AV1_COMMON = &(*cpi).common;
+    let cm: *const AV1_COMMON = &raw const (*cpi).common;
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    let is_inter: i32 = is_inter_block(mbmi) as i32;
-    if is_inter == 0
-        && best_eob as i32 != 0
-        && (blk_row + tx_size_high_unit[tx_size as usize]
-            < mi_size_high[plane_bsize as usize] as i32
-            || blk_col + tx_size_wide_unit[tx_size as usize]
-                < mi_size_wide[plane_bsize as usize] as i32)
-    {
-        if do_quant != 0 {
-            let mut txfm_param_intra: TxfmParam = txfm_param {
-                tx_type: 0,
-                tx_size: 0,
-                lossless: 0,
-                bd: 0,
-                is_hbd: 0,
-                tx_set_type: 0,
-                eob: 0,
-            };
-            let mut quant_param_intra: QUANT_PARAM = QUANT_PARAM {
-                log_scale: 0,
-                tx_size: 0,
-                qmatrix: 0 as *const qm_val_t,
-                iqmatrix: 0 as *const qm_val_t,
-                use_quant_b_adapt: 0,
-                use_optimize_b: 0,
-                xform_quant_idx: 0,
-            };
-            av1_setup_xform(cm, x, tx_size, best_tx_type, &raw mut txfm_param_intra);
-            av1_setup_quant(
-                tx_size,
-                (skip_trellis == 0) as i32,
-                if skip_trellis != 0 {
-                    if USE_B_QUANT_NO_TRELLIS != 0 {
-                        AV1_XFORM_QUANT_B as i32
-                    } else {
-                        AV1_XFORM_QUANT_FP as i32
-                    }
-                } else {
-                    AV1_XFORM_QUANT_FP as i32
-                },
-                (*cpi).oxcf.q_cfg.quant_b_adapt,
-                &raw mut quant_param_intra,
-            );
-            av1_setup_qmatrix(
-                &(*cm).quant_params,
-                xd,
-                plane,
-                tx_size,
-                best_tx_type,
-                &raw mut quant_param_intra,
-            );
-            av1_xform_quant(
-                x,
-                plane,
-                block,
-                blk_row,
-                blk_col,
-                plane_bsize,
-                &raw mut txfm_param_intra,
-                &raw mut quant_param_intra,
-            );
-            if quant_param_intra.use_optimize_b != 0 {
-                av1_optimize_b(
-                    cpi as *const AV1_COMP,
-                    x,
-                    plane,
-                    block,
-                    tx_size,
-                    best_tx_type,
-                    txb_ctx,
-                    rate_cost,
-                );
-            }
-        }
-        inverse_transform_block_facade(
+    let mbmi: *mut MB_MODE_INFO = *(*xd).mi;
+    let is_inter = is_inter_block(mbmi);
+    if !core::should_recon_intra(is_inter, best_eob, blk_row, blk_col, tx_size, plane_bsize) {
+        return;
+    }
+    if do_quant != 0 {
+        let mut txfm_param_intra = TxfmParam {
+            tx_type: 0,
+            tx_size: 0,
+            lossless: 0,
+            bd: 0,
+            is_hbd: 0,
+            tx_set_type: 0,
+            eob: 0,
+        };
+        let mut quant_param_intra = QUANT_PARAM {
+            log_scale: 0,
+            tx_size: 0,
+            qmatrix: ::core::ptr::null(),
+            iqmatrix: ::core::ptr::null(),
+            use_quant_b_adapt: 0,
+            use_optimize_b: 0,
+            xform_quant_idx: 0,
+        };
+        av1_setup_xform(cm, x, tx_size, best_tx_type, &raw mut txfm_param_intra);
+        av1_setup_quant(
+            tx_size,
+            i32::from(skip_trellis == 0),
+            core::quant_mode_for_skip_trellis(skip_trellis),
+            (*cpi).oxcf.q_cfg.quant_b_adapt,
+            &raw mut quant_param_intra,
+        );
+        av1_setup_qmatrix(
+            &raw const (*cm).quant_params,
+            xd,
+            plane,
+            tx_size,
+            best_tx_type,
+            &raw mut quant_param_intra,
+        );
+        av1_xform_quant(
             x,
             plane,
             block,
             blk_row,
             blk_col,
-            *((*x).plane[plane as usize].eobs).offset(block as isize) as i32,
-            (*cm).features.reduced_tx_set_used as i32,
+            plane_bsize,
+            &raw mut txfm_param_intra,
+            &raw mut quant_param_intra,
         );
-        if plane == 0
-            && *((*x).plane[plane as usize].eobs).offset(block as isize) as i32 == 0
-            && best_tx_type as i32 != DCT_DCT as i32
-        {
-            update_txk_array(xd, blk_row, blk_col, tx_size, DCT_DCT as i32 as TX_TYPE);
+        if quant_param_intra.use_optimize_b != 0 {
+            av1_optimize_b(
+                cpi,
+                x,
+                plane,
+                block,
+                tx_size,
+                best_tx_type,
+                txb_ctx,
+                rate_cost as *mut i32,
+            );
         }
     }
+    let eob = *(*x).plane[plane as usize].eobs.offset(block as isize) as i32;
+    inverse_transform_block_facade(
+        x,
+        plane,
+        block,
+        blk_row,
+        blk_col,
+        eob,
+        (*cm).features.reduced_tx_set_used as i32,
+    );
+    if plane == 0 && eob == 0 && best_tx_type as i32 != DCT_DCT as i32 {
+        update_txk_array(xd, blk_row, blk_col, tx_size, DCT_DCT as TX_TYPE);
+    }
 }
-unsafe extern "C-unwind" fn pixel_dist(
+
+// SAFETY: Caller guarantees `cpi` is a valid non-null `AV1_COMP`, `x` is a
+// valid thread-local `MACROBLOCK`, and `plane[plane]` has valid `src`, `dst`,
+// `eobs`, and `dqcoeff` buffers covering `tx_size` at `(blk_row, blk_col)`.
+#[inline]
+unsafe fn dist_block_px_domain(
     cpi: *const AV1_COMP,
-    x: *const MACROBLOCK,
+    x: *mut MACROBLOCK,
     plane: i32,
-    src: *const u8,
-    src_stride: i32,
-    dst: *const u8,
-    dst_stride: i32,
+    plane_bsize: BLOCK_SIZE,
+    block: i32,
     blk_row: i32,
     blk_col: i32,
-    plane_bsize: BLOCK_SIZE,
-    tx_bsize: BLOCK_SIZE,
-) -> u32 {
-    let mut txb_rows: i32 = 0;
-    let mut txb_cols: i32 = 0;
+    tx_size: TX_SIZE,
+) -> i64 {
+    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
+    let p: *const macroblock_plane = &raw const (*x).plane[plane as usize];
+    let eob = *(*p).eobs.offset(block as isize);
+    let tx_bsize = txsize_to_bsize[tx_size as usize];
+    let bsw = block_size_wide[tx_bsize as usize] as i32;
+    let bsh = block_size_high[tx_bsize as usize] as i32;
+    let src_stride = (*p).src.stride;
+    let dst_stride = (*xd).plane[plane as usize].dst.stride;
+    let src_idx = ((blk_row as isize) * (src_stride as isize) + (blk_col as isize)) << MI_SIZE_LOG2;
+    let dst_idx = ((blk_row as isize) * (dst_stride as isize) + (blk_col as isize)) << MI_SIZE_LOG2;
+    let src = (*p).src.buf.wrapping_offset(src_idx);
+    let dst = (*xd).plane[plane as usize].dst.buf.wrapping_offset(dst_idx);
+    let dqcoeff = (*p).dqcoeff.offset((block as isize) << 4);
+    c_assert!(
+        !cpi.is_null(),
+        c"cpi != NULL",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        1023,
+        c"dist_block_px_domain"
+    );
+    c_assert!(
+        tx_size_wide_log2[0] == tx_size_high_log2[0],
+        c"tx_size_wide_log2[0] == tx_size_high_log2[0]",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        1024,
+        c"dist_block_px_domain"
+    );
+    let mut recon16 = Aligned32(::core::mem::MaybeUninit::<[u16; 4096]>::uninit());
+    let recon: *mut u8 = if is_cur_buf_hbd(xd) != 0 {
+        let recon_u16 = recon16.0.as_mut_ptr().cast::<u16>();
+        aom_highbd_convolve_copy_c(
+            ((dst as usize) << 1) as *mut u16,
+            dst_stride as isize,
+            recon_u16,
+            MAX_TX_SIZE as isize,
+            bsw,
+            bsh,
+        );
+        ((recon_u16 as usize) >> 1) as *mut u8
+    } else {
+        let recon_u8 = recon16.0.as_mut_ptr().cast::<u8>();
+        aom_convolve_copy_c(
+            dst,
+            dst_stride as isize,
+            recon_u8,
+            MAX_TX_SIZE as isize,
+            bsw,
+            bsh,
+        );
+        recon_u8
+    };
+    let reduced_tx_set = (*cpi).common.features.reduced_tx_set_used as i32;
+    let plane_type = get_plane_type(plane);
+    let tx_type = av1_get_tx_type(xd, plane_type, blk_row, blk_col, tx_size, reduced_tx_set);
+    av1_inverse_transform_block(
+        xd,
+        dqcoeff,
+        plane,
+        tx_type,
+        tx_size,
+        recon,
+        MAX_TX_SIZE,
+        eob as i32,
+        reduced_tx_set,
+    );
     let mut visible_rows: i32 = 0;
     let mut visible_cols: i32 = 0;
-    txb_cols = block_size_wide[tx_bsize as usize] as i32;
-    txb_rows = block_size_high[tx_bsize as usize] as i32;
     get_visible_dimensions(
         x,
         plane,
         plane_bsize,
         blk_col,
         blk_row,
-        txb_cols,
-        txb_rows,
-        1 != 0,
+        bsw,
+        bsh,
+        true,
         &raw mut visible_cols,
         &raw mut visible_rows,
     );
@@ -10614,203 +10218,145 @@ unsafe extern "C-unwind" fn pixel_dist(
         995,
         c"pixel_dist"
     );
-    let sse: u32 = pixel_dist_visible_only(
+    let sse = pixel_dist_visible_only(
         cpi,
         x,
         src,
         src_stride,
-        dst,
-        dst_stride,
+        recon,
+        MAX_TX_SIZE,
         tx_bsize,
-        txb_rows,
-        txb_cols,
+        bsh,
+        bsw,
         visible_rows,
         visible_cols,
     );
-    return sse;
+    16u32.wrapping_mul(sse) as i64
 }
+
+// SAFETY: Caller guarantees `x` points to a valid thread-local `MACROBLOCK`
+// whose `plane[plane].coeff` and `dqcoeff` hold `av1_get_max_eob(tx_size)`
+// readable coefficients at `block << 4` meeting `av1_block_error` /
+// `av1_highbd_block_error` SIMD alignment preconditions, and `qmatrix` (when
+// non-null) and `scan` point to static tables of at least that length.
 #[inline]
-unsafe extern "C-unwind" fn dist_block_px_domain(
-    cpi: *const AV1_COMP,
-    x: *mut MACROBLOCK,
-    plane: i32,
-    plane_bsize: BLOCK_SIZE,
-    block: i32,
-    blk_row: i32,
-    blk_col: i32,
-    tx_size: TX_SIZE,
-) -> i64 {
-    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let p: *const macroblock_plane =
-        &raw mut *((*x).plane).as_mut_ptr().offset(plane as isize) as *mut macroblock_plane;
-    let eob: u16 = *((*p).eobs).offset(block as isize);
-    let tx_bsize: BLOCK_SIZE = txsize_to_bsize[tx_size as usize];
-    let bsw: i32 = block_size_wide[tx_bsize as usize] as i32;
-    let bsh: i32 = block_size_high[tx_bsize as usize] as i32;
-    let src_stride: i32 = (*x).plane[plane as usize].src.stride;
-    let dst_stride: i32 = (*xd).plane[plane as usize].dst.stride;
-    let src_idx: i32 = blk_row * src_stride + blk_col << MI_SIZE_LOG2;
-    let dst_idx: i32 = blk_row * dst_stride + blk_col << MI_SIZE_LOG2;
-    let src: *const u8 = &raw mut *((*((*x).plane).as_mut_ptr().offset(plane as isize)).src.buf)
-        .offset(src_idx as isize) as *mut u8;
-    let dst: *const u8 = &raw mut *((*((*xd).plane).as_mut_ptr().offset(plane as isize)).dst.buf)
-        .offset(dst_idx as isize) as *mut u8;
-    let dqcoeff: *const tran_low_t = ((*p).dqcoeff).offset((block << 4) as isize);
-    c_assert!(
-        !cpi.is_null(),
-        c"cpi != NULL",
-        c"upstream/aom/av1/encoder/tx_search.c",
-        1023,
-        c"dist_block_px_domain"
-    );
-    c_assert!(
-        tx_size_wide_log2[0] == tx_size_high_log2[0],
-        c"tx_size_wide_log2[0] == tx_size_high_log2[0]",
-        c"upstream/aom/av1/encoder/tx_search.c",
-        1024,
-        c"dist_block_px_domain"
-    );
-    let mut recon: *mut u8 = 0 as *mut u8;
-    let mut recon16 = crate::platform::Aligned16(core::mem::MaybeUninit::<[u16; 4096]>::uninit());
-    if is_cur_buf_hbd(xd) != 0 {
-        recon = (recon16.0.as_mut_ptr() as usize >> 1) as *mut u8;
-        aom_highbd_convolve_copy_c(
-            ((dst as usize) << 1) as *mut u16,
-            dst_stride as isize,
-            ((recon as usize) << 1) as *mut u16,
-            MAX_TX_SIZE as isize,
-            bsw,
-            bsh,
-        );
-    } else {
-        recon = recon16.0.as_mut_ptr() as *mut u8;
-        aom_convolve_copy_c(
-            dst,
-            dst_stride as isize,
-            recon,
-            MAX_TX_SIZE as isize,
-            bsw,
-            bsh,
-        );
-    }
-    let plane_type: PLANE_TYPE = get_plane_type(plane) as PLANE_TYPE;
-    let tx_type: TX_TYPE = av1_get_tx_type(
-        xd,
-        plane_type,
-        blk_row,
-        blk_col,
-        tx_size,
-        (*cpi).common.features.reduced_tx_set_used as i32,
-    );
-    av1_inverse_transform_block(
-        xd,
-        dqcoeff,
-        plane,
-        tx_type,
-        tx_size,
-        recon,
-        MAX_TX_SIZE,
-        eob as i32,
-        (*cpi).common.features.reduced_tx_set_used as i32,
-    );
-    return (16 as u32).wrapping_mul(pixel_dist(
-        cpi,
-        x,
-        plane,
-        src,
-        src_stride,
-        recon,
-        MAX_TX_SIZE,
-        blk_row,
-        blk_col,
-        plane_bsize,
-        tx_bsize,
-    )) as i64;
-}
-static prune_factors: [i32; 5] = [200, 200, 120, 80, 40];
-static mul_factors: [i32; 5] = [80, 80, 70, 50, 30];
-#[inline]
-fn sort_rd(rds: &mut [i64], txk: &mut [i32]) {
-    let mut i: usize = 1;
-    while i < rds.len() {
-        let mut j: usize = 0;
-        while j < i {
-            if rds[j] > rds[i] {
-                rds[j..=i].rotate_right(1);
-                txk[j..=i].rotate_right(1);
-                break;
-            }
-            j += 1;
-        }
-        i += 1;
-    }
-}
-#[inline]
-unsafe extern "C-unwind" fn dist_block_tx_domain(
+unsafe fn dist_block_tx_domain(
     x: *mut MACROBLOCK,
     plane: i32,
     block: i32,
     tx_size: TX_SIZE,
     qmatrix: *const qm_val_t,
     scan: *const i16,
-    out_dist: *mut i64,
-    out_sse: *mut i64,
+    out_dist: &mut i64,
+    out_sse: &mut i64,
 ) {
-    let p: *const macroblock_plane =
-        &raw mut *((*x).plane).as_mut_ptr().offset(plane as isize) as *mut macroblock_plane;
-    let buffer_length: i32 = av1_get_max_eob(tx_size) as i32;
+    let p: *const macroblock_plane = &raw const (*x).plane[plane as usize];
+    let buffer_length = av1_get_max_eob(tx_size);
     let mut this_sse: i64 = 0;
-    let shift: i32 = (MAX_TX_SCALE - av1_get_tx_scale(tx_size)) * 2;
-    let block_offset: i32 = block << 4;
-    let coeff: *mut tran_low_t = ((*p).coeff).offset(block_offset as isize);
-    let dqcoeff: *mut tran_low_t = ((*p).dqcoeff).offset(block_offset as isize);
+    let block_offset = (block as isize) << 4;
+    let coeff = (*p).coeff.offset(block_offset);
+    let dqcoeff = (*p).dqcoeff.offset(block_offset);
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    if !qmatrix.is_null() && (*x).txfm_search_params.use_qm_dist_metric != 0 {
-        let n: usize = buffer_length as usize;
-        // SAFETY: the transform and the quantizer have written the `n`
-        // coefficients of this block to the plane's buffers, `qmatrix` and `scan` are the static
-        // tables of a transform with `n` coefficients, and nothing writes to
-        // any of them before the call returns.
-        let (dist, sse) = unsafe {
-            crate::fast_paths::block_error_qm(
-                core::slice::from_raw_parts(coeff, n),
-                core::slice::from_raw_parts(dqcoeff, n),
-                core::slice::from_raw_parts(qmatrix, n),
-                core::slice::from_raw_parts(scan, n),
-            )
-        };
-        let shift: i32 = 2 * ((*xd).bd - 8);
-        let rounding: i64 = (1 << shift >> 1) as i64;
-        *out_dist = dist + rounding >> shift;
-        this_sse = sse + rounding >> shift;
+    let raw_dist = if !qmatrix.is_null() && (*x).txfm_search_params.use_qm_dist_metric != 0 {
+        let n = buffer_length as usize;
+        let (dist, sse) = crate::fast_paths::block_error_qm(
+            ::core::slice::from_raw_parts(coeff, n),
+            ::core::slice::from_raw_parts(dqcoeff, n),
+            ::core::slice::from_raw_parts(qmatrix, n),
+            ::core::slice::from_raw_parts(scan, n),
+        );
+        let bd = (*xd).bd;
+        this_sse = core::hbd_round_shift_i64(sse, bd);
+        core::hbd_round_shift_i64(dist, bd)
     } else if is_cur_buf_hbd(xd) != 0 {
-        *out_dist = av1_highbd_block_error.expect("non-null function pointer")(
+        av1_highbd_block_error.expect("non-null function pointer")(
             coeff,
             dqcoeff,
             buffer_length as isize,
             &raw mut this_sse,
             (*xd).bd,
-        );
+        )
     } else {
-        *out_dist = av1_block_error.expect("non-null function pointer")(
+        av1_block_error.expect("non-null function pointer")(
             coeff,
             dqcoeff,
             buffer_length as isize,
             &raw mut this_sse,
-        );
-    }
-    *out_dist = if shift < 0 {
-        *out_dist << -shift
-    } else {
-        *out_dist >> shift
+        )
     };
-    *out_sse = if shift < 0 {
-        this_sse << -shift
-    } else {
-        this_sse >> shift
-    };
+    let (scaled_dist, scaled_sse) = core::scale_tx_domain_dist(raw_dist, this_sse, tx_size);
+    *out_dist = scaled_dist;
+    *out_sse = scaled_sse;
 }
-unsafe extern "C-unwind" fn prune_txk_type_separ(
+
+// SAFETY: Caller guarantees `cm`, `x`, and `txb_ctx` are valid for the block
+// at `(blk_row, blk_col)`, `txfm_param` and `quant_param` are initialized for
+// `tx_size`, and `tx_type` is valid for `txfm_param.tx_set_type`.
+#[inline]
+unsafe fn eval_tx_type_laplacian_rd(
+    cm: *const AV1_COMMON,
+    x: *mut MACROBLOCK,
+    plane: i32,
+    block: i32,
+    tx_size: TX_SIZE,
+    blk_row: i32,
+    blk_col: i32,
+    plane_bsize: BLOCK_SIZE,
+    tx_type: TX_TYPE,
+    txb_ctx: *const TXB_CTX,
+    reduced_tx_set_used: i32,
+    txfm_param: &mut TxfmParam,
+    quant_param: &mut QUANT_PARAM,
+) -> i64 {
+    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
+    txfm_param.tx_type = tx_type;
+    av1_setup_qmatrix(
+        &raw const (*cm).quant_params,
+        xd,
+        plane,
+        tx_size,
+        tx_type,
+        quant_param as *mut QUANT_PARAM,
+    );
+    av1_xform_quant(
+        x,
+        plane,
+        block,
+        blk_row,
+        blk_col,
+        plane_bsize,
+        txfm_param as *mut TxfmParam,
+        quant_param as *mut QUANT_PARAM,
+    );
+    let scan_order = get_scan(txfm_param.tx_size, txfm_param.tx_type);
+    let mut dist: i64 = 0;
+    let mut sse: i64 = 0;
+    dist_block_tx_domain(
+        x,
+        plane,
+        block,
+        tx_size,
+        quant_param.qmatrix,
+        (*scan_order).scan,
+        &mut dist,
+        &mut sse,
+    );
+    let rate_cost = av1_cost_coeffs_txb_laplacian(
+        x,
+        plane,
+        block,
+        tx_size,
+        tx_type,
+        txb_ctx,
+        reduced_tx_set_used,
+        0,
+    );
+    core::rdcost((*x).rdmult, rate_cost, dist)
+}
+
+// SAFETY: Caller guarantees `cpi`, `x`, and `txb_ctx` are valid for the block
+// at `(blk_row, blk_col)` and `txsize_sqr_up_map[tx_size] <= TX_16X16`.
+unsafe fn prune_txk_type_separ(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
     plane: i32,
@@ -10819,53 +10365,31 @@ unsafe extern "C-unwind" fn prune_txk_type_separ(
     blk_row: i32,
     blk_col: i32,
     plane_bsize: BLOCK_SIZE,
-    txk_map: *mut i32,
+    txk_map: &mut [i32; 16],
     allowed_tx_mask: i16,
     prune_factor: i32,
     txb_ctx: *const TXB_CTX,
     reduced_tx_set_used: i32,
     ref_best_rd: i64,
-    mut num_sel: i32,
+    num_sel: i32,
 ) -> u16 {
-    let cm: *const AV1_COMMON = &(*cpi).common;
-    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let mut idx: i32 = 0;
-    let mut rds_v: [i64; 4] = [0; 4];
-    let mut rds_h: [i64; 4] = [0; 4];
-    let mut idx_v: [i32; 4] = [0, 1, 2, 3];
-    let mut idx_h: [i32; 4] = [0, 1, 2, 3];
-    let mut skip_v: [i32; 4] = [0; 4];
-    let mut skip_h: [i32; 4] = [0; 4];
-    let idx_map: [i32; 16] = [
-        DCT_DCT as i32,
-        DCT_ADST as i32,
-        DCT_FLIPADST as i32,
-        V_DCT as i32,
-        ADST_DCT as i32,
-        ADST_ADST as i32,
-        ADST_FLIPADST as i32,
-        V_ADST as i32,
-        FLIPADST_DCT as i32,
-        FLIPADST_ADST as i32,
-        FLIPADST_FLIPADST as i32,
-        V_FLIPADST as i32,
-        H_DCT as i32,
-        H_ADST as i32,
-        H_FLIPADST as i32,
-        IDTX as i32,
-    ];
-    let sel_pattern_v: [i32; 16] = [0, 0, 1, 1, 0, 2, 1, 2, 2, 0, 3, 1, 3, 2, 3, 3];
-    let sel_pattern_h: [i32; 16] = [0, 1, 0, 1, 2, 0, 2, 1, 2, 3, 0, 3, 1, 3, 2, 3];
-    let mut quant_param: QUANT_PARAM = QUANT_PARAM {
+    let cm: *const AV1_COMMON = &raw const (*cpi).common;
+    let mut rds_v = [0i64; 4];
+    let mut rds_h = [0i64; 4];
+    let mut idx_v = [0i32, 1, 2, 3];
+    let mut idx_h = [0i32, 1, 2, 3];
+    let mut skip_v = [0i32; 4];
+    let mut skip_h = [0i32; 4];
+    let mut quant_param = QUANT_PARAM {
         log_scale: 0,
         tx_size: 0,
-        qmatrix: 0 as *const qm_val_t,
-        iqmatrix: 0 as *const qm_val_t,
+        qmatrix: ::core::ptr::null(),
+        iqmatrix: ::core::ptr::null(),
         use_quant_b_adapt: 0,
         use_optimize_b: 0,
         xform_quant_idx: 0,
     };
-    let mut txfm_param: TxfmParam = txfm_param {
+    let mut txfm_param = TxfmParam {
         tx_type: 0,
         tx_size: 0,
         lossless: 0,
@@ -10874,13 +10398,7 @@ unsafe extern "C-unwind" fn prune_txk_type_separ(
         tx_set_type: 0,
         eob: 0,
     };
-    av1_setup_xform(
-        cm,
-        x,
-        tx_size,
-        DCT_DCT as i32 as TX_TYPE,
-        &raw mut txfm_param,
-    );
+    av1_setup_xform(cm, x, tx_size, DCT_DCT as TX_TYPE, &raw mut txfm_param);
     av1_setup_quant(
         tx_size,
         1,
@@ -10888,7 +10406,6 @@ unsafe extern "C-unwind" fn prune_txk_type_separ(
         (*cpi).oxcf.q_cfg.quant_b_adapt,
         &raw mut quant_param,
     );
-    let mut tx_type: i32 = 0;
     c_assert!(
         txsize_sqr_up_map[tx_size as usize] as i32 <= TX_16X16 as i32,
         c"txsize_sqr_up_map[tx_size] <= TX_16X16",
@@ -10896,183 +10413,75 @@ unsafe extern "C-unwind" fn prune_txk_type_separ(
         1195,
         c"prune_txk_type_separ"
     );
-    txfm_param.tx_set_type = EXT_TX_SET_ALL16 as i32 as TxSetType;
-    let mut rate_cost: i32 = 0;
-    let mut dist: i64 = 0 as i64;
-    let mut sse: i64 = 0 as i64;
-    idx = 0;
-    while idx < 4 {
-        tx_type = idx_map[idx as usize];
-        txfm_param.tx_type = tx_type as TX_TYPE;
-        av1_setup_qmatrix(
-            &(*cm).quant_params,
-            xd,
-            plane,
-            tx_size,
-            tx_type as TX_TYPE,
-            &raw mut quant_param,
-        );
-        av1_xform_quant(
+    txfm_param.tx_set_type = EXT_TX_SET_ALL16 as TxSetType;
+    for idx in 0..4usize {
+        let tx_type = core::TX_TYPE_TABLE_2D[idx] as TX_TYPE;
+        let rd = eval_tx_type_laplacian_rd(
+            cm,
             x,
             plane,
             block,
+            tx_size,
             blk_row,
             blk_col,
             plane_bsize,
-            &raw mut txfm_param,
-            &raw mut quant_param,
-        );
-        let scan_order: *const SCAN_ORDER =
-            get_scan(txfm_param.tx_size, txfm_param.tx_type) as *const SCAN_ORDER;
-        dist_block_tx_domain(
-            x,
-            plane,
-            block,
-            tx_size,
-            quant_param.qmatrix,
-            (*scan_order).scan,
-            &raw mut dist,
-            &raw mut sse,
-        );
-        rate_cost = av1_cost_coeffs_txb_laplacian(
-            x,
-            plane,
-            block,
-            tx_size,
-            tx_type as TX_TYPE,
+            tx_type,
             txb_ctx,
             reduced_tx_set_used,
-            0,
+            &mut txfm_param,
+            &mut quant_param,
         );
-        rds_h[idx as usize] = (rate_cost as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-            + dist * (1 << RDDIV_BITS) as i64;
-        if rds_h[idx as usize] - (rds_h[idx as usize] >> 2) > ref_best_rd {
-            skip_h[idx as usize] = 1;
+        rds_h[idx] = rd;
+        if rd - (rd >> 2) > ref_best_rd {
+            skip_h[idx] = 1;
         }
-        idx += 1;
     }
-    sort_rd(&mut rds_h, &mut idx_h);
-    idx = 1;
-    while idx < 4 {
-        if rds_h[idx as usize] as f64 > rds_h[0] as f64 * 1.2f64 {
-            skip_h[idx_h[idx as usize] as usize] = 1;
-        }
-        idx += 1;
-    }
+    core::mark_separ_skipped_1d(&mut rds_h, &mut idx_h, &mut skip_h);
     if skip_h[idx_h[0] as usize] != 0 {
-        return 0xffff as u16;
+        return 0xffff;
     }
     rds_v[0] = rds_h[0];
-    let start_v: i32 = 1;
-    let end_v: i32 = 4;
-    let idx_map_v: *const i32 = idx_map.as_ptr().offset(idx_h[0] as isize);
-    idx = start_v;
-    while idx < end_v {
-        tx_type = *idx_map_v.offset((idx_v[idx as usize] * 4) as isize);
-        txfm_param.tx_type = tx_type as TX_TYPE;
-        av1_setup_qmatrix(
-            &(*cm).quant_params,
-            xd,
-            plane,
-            tx_size,
-            tx_type as TX_TYPE,
-            &raw mut quant_param,
-        );
-        av1_xform_quant(
+    let best_h = idx_h[0] as usize;
+    for idx in 1..4usize {
+        let tx_type = core::TX_TYPE_TABLE_2D[best_h + (idx_v[idx] as usize) * 4] as TX_TYPE;
+        let rd = eval_tx_type_laplacian_rd(
+            cm,
             x,
             plane,
             block,
+            tx_size,
             blk_row,
             blk_col,
             plane_bsize,
-            &raw mut txfm_param,
-            &raw mut quant_param,
-        );
-        let scan_order_0: *const SCAN_ORDER =
-            get_scan(txfm_param.tx_size, txfm_param.tx_type) as *const SCAN_ORDER;
-        dist_block_tx_domain(
-            x,
-            plane,
-            block,
-            tx_size,
-            quant_param.qmatrix,
-            (*scan_order_0).scan,
-            &raw mut dist,
-            &raw mut sse,
-        );
-        rate_cost = av1_cost_coeffs_txb_laplacian(
-            x,
-            plane,
-            block,
-            tx_size,
-            tx_type as TX_TYPE,
+            tx_type,
             txb_ctx,
             reduced_tx_set_used,
-            0,
+            &mut txfm_param,
+            &mut quant_param,
         );
-        rds_v[idx as usize] = (rate_cost as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-            + dist * (1 << RDDIV_BITS) as i64;
-        if rds_v[idx as usize] - (rds_v[idx as usize] >> 2) > ref_best_rd {
-            skip_v[idx as usize] = 1;
+        rds_v[idx] = rd;
+        if rd - (rd >> 2) > ref_best_rd {
+            skip_v[idx] = 1;
         }
-        idx += 1;
     }
-    sort_rd(&mut rds_v, &mut idx_v);
-    idx = 1;
-    while idx < 4 {
-        if rds_v[idx as usize] as f64 > rds_v[0] as f64 * 1.2f64 {
-            skip_v[idx_v[idx as usize] as usize] = 1;
-        }
-        idx += 1;
-    }
-    let mut i_v: i32 = 0;
-    let mut i_h: i32 = 0;
-    let mut rds: [i64; 16] = [0; 16];
-    let mut num_cand: i32 = 0;
-    let mut last: i32 = TX_TYPES as i32 - 1;
-    let mut i: i32 = 0;
-    while i < 16 {
-        i_v = sel_pattern_v[i as usize];
-        i_h = sel_pattern_h[i as usize];
-        tx_type = idx_map[(idx_v[i_v as usize] * 4 + idx_h[i_h as usize]) as usize];
-        if allowed_tx_mask as i32 & 1 << tx_type == 0
-            || skip_h[idx_h[i_h as usize] as usize] != 0
-            || skip_v[idx_v[i_v as usize] as usize] != 0
-        {
-            *txk_map.offset(last as isize) = tx_type;
-            last -= 1;
-        } else {
-            *txk_map.offset(num_cand as isize) = tx_type;
-            rds[num_cand as usize] = rds_v[i_v as usize] + rds_h[i_h as usize];
-            if rds[num_cand as usize] == 0 as i64 {
-                rds[num_cand as usize] = 1 as i64;
-            }
-            num_cand += 1;
-        }
-        i += 1;
-    }
-    sort_rd(
-        &mut rds[..num_cand as usize],
-        core::slice::from_raw_parts_mut(txk_map, num_cand as usize),
-    );
-    let mut prune: u16 = !(1 << *txk_map.offset(0)) as u16;
-    num_sel = if num_sel < num_cand {
-        num_sel
-    } else {
-        num_cand
-    };
-    let mut i_0: i32 = 1;
-    while i_0 < num_sel {
-        let factor: i64 = 1800 as i64 * (rds[i_0 as usize] - rds[0]) / rds[0];
-        if !(factor < prune_factor as i64) {
-            break;
-        }
-        prune = (prune as i32 & !(1 << *txk_map.offset(i_0 as isize))) as u16;
-        i_0 += 1;
-    }
-    return prune;
+    core::mark_separ_skipped_1d(&mut rds_v, &mut idx_v, &mut skip_v);
+    core::finalize_prune_txk_type_separ(
+        &rds_h,
+        &rds_v,
+        &idx_h,
+        &idx_v,
+        &skip_h,
+        &skip_v,
+        allowed_tx_mask,
+        prune_factor,
+        num_sel,
+        txk_map,
+    )
 }
-unsafe extern "C-unwind" fn prune_txk_type(
+
+// SAFETY: Caller guarantees `cpi`, `x`, and `txb_ctx` are valid for the block
+// at `(blk_row, blk_col)` and `tx_size`.
+unsafe fn prune_txk_type(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
     plane: i32,
@@ -11081,19 +10490,17 @@ unsafe extern "C-unwind" fn prune_txk_type(
     blk_row: i32,
     blk_col: i32,
     plane_bsize: BLOCK_SIZE,
-    txk_map: *mut i32,
+    txk_map: &mut [i32; 16],
     allowed_tx_mask: u16,
     prune_factor: i32,
     txb_ctx: *const TXB_CTX,
     reduced_tx_set_used: i32,
 ) -> u16 {
-    let cm: *const AV1_COMMON = &(*cpi).common;
-    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let mut tx_type: i32 = 0;
-    let mut rds: [i64; 16] = [0; 16];
-    let mut num_cand: i32 = 0;
-    let mut last: i32 = TX_TYPES as i32 - 1;
-    let mut txfm_param: TxfmParam = txfm_param {
+    let cm: *const AV1_COMMON = &raw const (*cpi).common;
+    let mut rds = [0i64; 16];
+    let mut num_cand: usize = 0;
+    let mut last: usize = TX_TYPES as usize - 1;
+    let mut txfm_param = TxfmParam {
         tx_type: 0,
         tx_size: 0,
         lossless: 0,
@@ -11102,22 +10509,16 @@ unsafe extern "C-unwind" fn prune_txk_type(
         tx_set_type: 0,
         eob: 0,
     };
-    let mut quant_param: QUANT_PARAM = QUANT_PARAM {
+    let mut quant_param = QUANT_PARAM {
         log_scale: 0,
         tx_size: 0,
-        qmatrix: 0 as *const qm_val_t,
-        iqmatrix: 0 as *const qm_val_t,
+        qmatrix: ::core::ptr::null(),
+        iqmatrix: ::core::ptr::null(),
         use_quant_b_adapt: 0,
         use_optimize_b: 0,
         xform_quant_idx: 0,
     };
-    av1_setup_xform(
-        cm,
-        x,
-        tx_size,
-        DCT_DCT as i32 as TX_TYPE,
-        &raw mut txfm_param,
-    );
+    av1_setup_xform(cm, x, tx_size, DCT_DCT as TX_TYPE, &raw mut txfm_param);
     av1_setup_quant(
         tx_size,
         1,
@@ -11125,813 +10526,195 @@ unsafe extern "C-unwind" fn prune_txk_type(
         (*cpi).oxcf.q_cfg.quant_b_adapt,
         &raw mut quant_param,
     );
-    let mut idx: i32 = 0;
-    while idx < TX_TYPES as i32 {
-        tx_type = idx;
-        let mut rate_cost: i32 = 0;
-        let mut dist: i64 = 0 as i64;
-        let mut sse: i64 = 0 as i64;
-        if allowed_tx_mask as i32 & 1 << tx_type == 0 {
-            *txk_map.offset(last as isize) = tx_type;
-            last -= 1;
+    for tx_type in 0..TX_TYPES as i32 {
+        if (allowed_tx_mask as i32 & (1 << tx_type)) == 0 {
+            txk_map[last] = tx_type;
+            last = last.wrapping_sub(1);
         } else {
-            txfm_param.tx_type = tx_type as TX_TYPE;
-            av1_setup_qmatrix(
-                &(*cm).quant_params,
-                xd,
-                plane,
-                tx_size,
-                tx_type as TX_TYPE,
-                &raw mut quant_param,
-            );
-            av1_xform_quant(
+            let mut rd = eval_tx_type_laplacian_rd(
+                cm,
                 x,
                 plane,
                 block,
+                tx_size,
                 blk_row,
                 blk_col,
                 plane_bsize,
-                &raw mut txfm_param,
-                &raw mut quant_param,
-            );
-            rate_cost = av1_cost_coeffs_txb_laplacian(
-                x,
-                plane,
-                block,
-                tx_size,
                 tx_type as TX_TYPE,
                 txb_ctx,
                 reduced_tx_set_used,
-                0,
+                &mut txfm_param,
+                &mut quant_param,
             );
-            let scan_order: *const SCAN_ORDER =
-                get_scan(txfm_param.tx_size, txfm_param.tx_type) as *const SCAN_ORDER;
-            dist_block_tx_domain(
-                x,
-                plane,
-                block,
-                tx_size,
-                quant_param.qmatrix,
-                (*scan_order).scan,
-                &raw mut dist,
-                &raw mut sse,
-            );
-            *txk_map.offset(num_cand as isize) = tx_type;
-            rds[num_cand as usize] = (rate_cost as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64
-                >> 9)
-                + dist * (1 << RDDIV_BITS) as i64;
-            if rds[num_cand as usize] == 0 as i64 {
-                rds[num_cand as usize] = 1 as i64;
+            if rd == 0 {
+                rd = 1;
             }
+            txk_map[num_cand] = tx_type;
+            rds[num_cand] = rd;
             num_cand += 1;
         }
-        idx += 1;
     }
-    if num_cand == 0 {
-        return 0xffff as u16;
-    }
-    sort_rd(
-        &mut rds[..num_cand as usize],
-        core::slice::from_raw_parts_mut(txk_map, num_cand as usize),
-    );
-    let mut prune: u16 = !(1 << *txk_map.offset(0)) as u16;
-    let mut factor: i64 = 0 as i64;
-    let mut idx_0: i32 = 1;
-    while idx_0 < num_cand {
-        factor = 1000 as i64 * (rds[idx_0 as usize] - rds[0]) / rds[0];
-        if !(factor < prune_factor as i64) {
-            break;
-        }
-        prune = (prune as i32 & !(1 << *txk_map.offset(idx_0 as isize))) as u16;
-        idx_0 += 1;
-    }
-    return prune;
+    core::finalize_prune_txk_type(&mut rds, num_cand, prune_factor, txk_map)
 }
-static mut prune_2D_adaptive_thresholds: [*const f32; 19] = [
-    core::ptr::addr_of!(c2rust_aom_float_table_0).cast::<f32>() as *const f32,
-    core::ptr::addr_of!(c2rust_aom_float_table_1).cast::<f32>() as *const f32,
-    core::ptr::addr_of!(c2rust_aom_float_table_2).cast::<f32>() as *const f32,
-    0 as *const f32,
-    0 as *const f32,
-    core::ptr::addr_of!(c2rust_aom_float_table_3).cast::<f32>() as *const f32,
-    core::ptr::addr_of!(c2rust_aom_float_table_4).cast::<f32>() as *const f32,
-    core::ptr::addr_of!(c2rust_aom_float_table_5).cast::<f32>() as *const f32,
-    core::ptr::addr_of!(c2rust_aom_float_table_6).cast::<f32>() as *const f32,
-    0 as *const f32,
-    0 as *const f32,
-    0 as *const f32,
-    0 as *const f32,
-    core::ptr::addr_of!(c2rust_aom_float_table_7).cast::<f32>() as *const f32,
-    core::ptr::addr_of!(c2rust_aom_float_table_8).cast::<f32>() as *const f32,
-    0 as *const f32,
-    0 as *const f32,
-    0 as *const f32,
-    0 as *const f32,
-];
-#[inline]
-unsafe extern "C-unwind" fn get_adaptive_thresholds(
-    tx_size: TX_SIZE,
-    tx_set_type: TxSetType,
-    prune_2d_txfm_mode: TX_TYPE_PRUNE_MODE,
-) -> f32 {
-    let prune_aggr_table: [[i32; 2]; 5] = [[4, 1], [6, 3], [9, 6], [9, 6], [12, 9]];
-    let mut pruning_aggressiveness: i32 = 0;
-    if tx_set_type as i32 == EXT_TX_SET_ALL16 as i32 {
-        pruning_aggressiveness =
-            prune_aggr_table[(prune_2d_txfm_mode as i32 - TX_TYPE_PRUNE_1 as i32) as usize][0];
-    } else if tx_set_type as i32 == EXT_TX_SET_DTT9_IDTX_1DDCT as i32 {
-        pruning_aggressiveness =
-            prune_aggr_table[(prune_2d_txfm_mode as i32 - TX_TYPE_PRUNE_1 as i32) as usize][1];
-    }
-    return *(prune_2D_adaptive_thresholds[tx_size as usize])
-        .offset(pruning_aggressiveness as isize);
-}
-#[inline]
-unsafe extern "C-unwind" fn get_energy_distribution_finer(
-    diff: *const i16,
-    stride: i32,
-    bw: i32,
-    bh: i32,
-    hordist: *mut f32,
-    verdist: *mut f32,
-) {
-    let mut esq: [u32; 256] = [0; 256];
-    let w_shift: i32 = if bw <= 8 { 0 } else { 1 };
-    let h_shift: i32 = if bh <= 8 { 0 } else { 1 };
-    let esq_w: i32 = bw >> w_shift;
-    let esq_h: i32 = bh >> h_shift;
-    let esq_sz: i32 = esq_w * esq_h;
-    let mut i: i32 = 0;
-    let mut j: i32 = 0;
-    memset(
-        esq.as_mut_ptr() as *mut core::ffi::c_void,
-        0,
-        (esq_sz as usize).wrapping_mul(::core::mem::size_of::<u32>() as usize),
-    );
-    if w_shift != 0 {
-        i = 0;
-        while i < bh {
-            let cur_esq_row: *mut u32 = esq.as_mut_ptr().offset(((i >> h_shift) * esq_w) as isize);
-            let cur_diff_row: *const i16 = diff.offset((i * stride) as isize);
-            j = 0;
-            while j < bw {
-                let fresh0 = &raw mut *cur_esq_row.offset((j >> 1) as isize);
-                *fresh0 = (*fresh0).wrapping_add(
-                    (*cur_diff_row.offset(j as isize) as i32
-                        * *cur_diff_row.offset(j as isize) as i32
-                        + *cur_diff_row.offset((j + 1) as isize) as i32
-                            * *cur_diff_row.offset((j + 1) as isize) as i32)
-                        as u32,
-                );
-                j += 2;
-            }
-            i += 1;
-        }
-    } else {
-        i = 0;
-        while i < bh {
-            let cur_esq_row_0: *mut u32 =
-                esq.as_mut_ptr().offset(((i >> h_shift) * esq_w) as isize);
-            let cur_diff_row_0: *const i16 = diff.offset((i * stride) as isize);
-            j = 0;
-            while j < bw {
-                let fresh1 = &raw mut *cur_esq_row_0.offset(j as isize);
-                *fresh1 = (*fresh1).wrapping_add(
-                    (*cur_diff_row_0.offset(j as isize) as i32
-                        * *cur_diff_row_0.offset(j as isize) as i32) as u32,
-                );
-                j += 1;
-            }
-            i += 1;
-        }
-    }
-    let mut total: u64 = 0 as u64;
-    i = 0;
-    while i < esq_sz {
-        total = total.wrapping_add(esq[i as usize] as u64);
-        i += 1;
-    }
-    if total == 0 as u64 {
-        let hor_val: f32 = 1.0f32 / esq_w as f32;
-        j = 0;
-        while j < esq_w - 1 {
-            *hordist.offset(j as isize) = hor_val;
-            j += 1;
-        }
-        let ver_val: f32 = 1.0f32 / esq_h as f32;
-        i = 0;
-        while i < esq_h - 1 {
-            *verdist.offset(i as isize) = ver_val;
-            i += 1;
-        }
-        return;
-    }
-    let e_recip: f32 = 1.0f32 / total as f32;
-    memset(
-        hordist as *mut core::ffi::c_void,
-        0,
-        ((esq_w - 1) as usize).wrapping_mul(::core::mem::size_of::<f32>() as usize),
-    );
-    memset(
-        verdist as *mut core::ffi::c_void,
-        0,
-        ((esq_h - 1) as usize).wrapping_mul(::core::mem::size_of::<f32>() as usize),
-    );
-    let mut cur_esq_row_1: *const u32 = 0 as *const u32;
-    i = 0;
-    while i < esq_h - 1 {
-        cur_esq_row_1 = esq.as_mut_ptr().offset((i * esq_w) as isize);
-        j = 0;
-        while j < esq_w - 1 {
-            *hordist.offset(j as isize) += *cur_esq_row_1.offset(j as isize) as f32;
-            *verdist.offset(i as isize) += *cur_esq_row_1.offset(j as isize) as f32;
-            j += 1;
-        }
-        *verdist.offset(i as isize) += *cur_esq_row_1.offset(j as isize) as f32;
-        i += 1;
-    }
-    cur_esq_row_1 = esq.as_mut_ptr().offset((i * esq_w) as isize);
-    j = 0;
-    while j < esq_w - 1 {
-        *hordist.offset(j as isize) += *cur_esq_row_1.offset(j as isize) as f32;
-        j += 1;
-    }
-    j = 0;
-    while j < esq_w - 1 {
-        *hordist.offset(j as isize) *= e_recip;
-        j += 1;
-    }
-    i = 0;
-    while i < esq_h - 1 {
-        *verdist.offset(i as isize) *= e_recip;
-        i += 1;
-    }
-}
-#[inline]
-extern "C-unwind" fn check_bit_mask(mask: u16, val: i32) -> bool {
-    return mask as i32 & 1 << val != 0;
-}
-#[inline]
-unsafe extern "C-unwind" fn set_bit_mask(mask: *mut u16, val: i32) {
-    *mask = (*mask as i32 | 1 << val) as u16;
-}
-#[inline]
-unsafe extern "C-unwind" fn unset_bit_mask(mask: *mut u16, val: i32) {
-    *mask = (*mask as i32 & !(1 << val)) as u16;
-}
+
+// SAFETY: Caller guarantees `scores` holds 16 initialized, 32-byte-aligned `f32` values.
 #[cfg(target_arch = "aarch64")]
-unsafe extern "C-unwind" fn prune_tx_2D(
-    x: *mut MACROBLOCK,
-    bsize: BLOCK_SIZE,
-    tx_size: TX_SIZE,
-    blk_row: i32,
-    blk_col: i32,
-    tx_set_type: TxSetType,
-    prune_2d_txfm_mode: TX_TYPE_PRUNE_MODE,
-    txk_map: *mut i32,
-    allowed_tx_mask: *mut u16,
-) {
-    static tx_type_table_2D: [i32; 16] = [
-        DCT_DCT as i32,
-        DCT_ADST as i32,
-        DCT_FLIPADST as i32,
-        V_DCT as i32,
-        ADST_DCT as i32,
-        ADST_ADST as i32,
-        ADST_FLIPADST as i32,
-        V_ADST as i32,
-        FLIPADST_DCT as i32,
-        FLIPADST_ADST as i32,
-        FLIPADST_FLIPADST as i32,
-        V_FLIPADST as i32,
-        H_DCT as i32,
-        H_ADST as i32,
-        H_FLIPADST as i32,
-        IDTX as i32,
-    ];
-    if tx_set_type as i32 != EXT_TX_SET_ALL16 as i32
-        && tx_set_type as i32 != EXT_TX_SET_DTT9_IDTX_1DDCT as i32
-    {
-        return;
-    }
-    let nn_config_hor: *const NN_CONFIG = av1_tx_type_nnconfig_map_hor[tx_size as usize];
-    let nn_config_ver: *const NN_CONFIG = av1_tx_type_nnconfig_map_ver[tx_size as usize];
-    if nn_config_hor.is_null() || nn_config_ver.is_null() {
-        return;
-    }
-    let mut hfeatures: [f32; 16] = [0.; 16];
-    let mut vfeatures: [f32; 16] = [0.; 16];
-    let mut hscores: [f32; 4] = [0.; 4];
-    let mut vscores: [f32; 4] = [0.; 4];
-    let mut scores_2D_raw: [f32; 16] = [0.; 16];
-    let bw: i32 = tx_size_wide[tx_size as usize];
-    let bh: i32 = tx_size_high[tx_size as usize];
-    let hfeatures_num: i32 = if bw <= 8 { bw } else { bw / 2 };
-    let vfeatures_num: i32 = if bh <= 8 { bh } else { bh / 2 };
-    c_assert!(
-        hfeatures_num <= 16,
-        c"hfeatures_num <= 16",
-        c"upstream/aom/av1/encoder/tx_search.c",
-        1556,
-        c"prune_tx_2D"
-    );
-    c_assert!(
-        vfeatures_num <= 16,
-        c"vfeatures_num <= 16",
-        c"upstream/aom/av1/encoder/tx_search.c",
-        1557,
-        c"prune_tx_2D"
-    );
-    let p: *const macroblock_plane =
-        &raw mut *((*x).plane).as_mut_ptr().offset(0) as *mut macroblock_plane;
-    let diff_stride: i32 = block_size_wide[bsize as usize] as i32;
-    let diff: *const i16 = ((*p).src_diff)
-        .offset((4 * blk_row * diff_stride) as isize)
-        .offset((4 * blk_col) as isize);
-    get_energy_distribution_finer(
-        diff,
-        diff_stride,
-        bw,
-        bh,
-        hfeatures.as_mut_ptr(),
-        vfeatures.as_mut_ptr(),
-    );
-    av1_get_horver_correlation_full.expect("non-null function pointer")(
-        diff,
-        diff_stride,
-        bw,
-        bh,
-        &raw mut *hfeatures.as_mut_ptr().offset((hfeatures_num - 1) as isize),
-        &raw mut *vfeatures.as_mut_ptr().offset((vfeatures_num - 1) as isize),
-    );
-    av1_nn_predict.expect("non-null function pointer")(
-        hfeatures.as_mut_ptr(),
-        nn_config_hor,
-        1,
-        hscores.as_mut_ptr(),
-    );
-    av1_nn_predict.expect("non-null function pointer")(
-        vfeatures.as_mut_ptr(),
-        nn_config_ver,
-        1,
-        vscores.as_mut_ptr(),
-    );
-    let mut i: i32 = 0;
-    while i < 4 {
-        let cur_scores_2D: *mut f32 = scores_2D_raw.as_mut_ptr().offset((i * 4) as isize);
-        *cur_scores_2D.offset(0) = vscores[i as usize] * hscores[0];
-        *cur_scores_2D.offset(1) = vscores[i as usize] * hscores[1];
-        *cur_scores_2D.offset(2) = vscores[i as usize] * hscores[2];
-        *cur_scores_2D.offset(3) = vscores[i as usize] * hscores[3];
-        i += 1;
-    }
-    c_assert!(
-        TX_TYPES as i32 == 16,
-        c"TX_TYPES == 16",
-        c"upstream/aom/av1/encoder/tx_search.c",
-        1585,
-        c"prune_tx_2D"
-    );
-    av1_nn_fast_softmax_16_c(scores_2D_raw.as_mut_ptr(), scores_2D_raw.as_mut_ptr());
-    let score_thresh: f32 =
-        get_adaptive_thresholds(tx_size, tx_set_type, prune_2d_txfm_mode) as f32;
-    let mut max_score_i: i32 = 0;
-    let mut max_score: f32 = 0.0f32;
-    let mut allow_bitmask: u16 = 0 as u16;
-    let mut sum_score: f32 = 0.0f32;
-    let mut allow_count: i32 = 0;
-    let mut tx_type_allowed: [i32; 16] = [
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-    ];
-    let mut scores_2D: [f32; 16] = [
-        -1 as f32, -1 as f32, -1 as f32, -1 as f32, -1 as f32, -1 as f32, -1 as f32, -1 as f32,
-        -1 as f32, -1 as f32, -1 as f32, -1 as f32, -1 as f32, -1 as f32, -1 as f32, -1 as f32,
-    ];
-    let mut tx_idx: i32 = 0;
-    while tx_idx < TX_TYPES as i32 {
-        let allow_tx_type: i32 =
-            check_bit_mask(*allowed_tx_mask, tx_type_table_2D[tx_idx as usize]) as i32;
-        if !(allow_tx_type == 0) {
-            if scores_2D_raw[tx_idx as usize] > max_score {
-                max_score = scores_2D_raw[tx_idx as usize];
-                max_score_i = tx_idx;
-            }
-            if scores_2D_raw[tx_idx as usize] >= score_thresh {
-                set_bit_mask(&raw mut allow_bitmask, tx_type_table_2D[tx_idx as usize]);
-                sum_score += scores_2D_raw[tx_idx as usize];
-                scores_2D[allow_count as usize] = scores_2D_raw[tx_idx as usize];
-                tx_type_allowed[allow_count as usize] = tx_type_table_2D[tx_idx as usize];
-                allow_count += 1;
-            }
-        }
-        tx_idx += 1;
-    }
-    if !check_bit_mask(allow_bitmask, tx_type_table_2D[max_score_i as usize]) {
-        set_bit_mask(
-            &raw mut allow_bitmask,
-            tx_type_table_2D[max_score_i as usize],
-        );
-        memcpy(
-            txk_map as *mut core::ffi::c_void,
-            core::ptr::addr_of!(tx_type_table_2D).cast::<i32>() as *const core::ffi::c_void,
-            ::core::mem::size_of::<[i32; 16]>() as usize,
-        );
-        *allowed_tx_mask = allow_bitmask;
-        return;
-    }
-    if allow_count <= 8 {
-        av1_sort_fi32_8(
-            scores_2D.as_mut_ptr(),
-            tx_type_allowed.as_mut_ptr() as *mut i32,
-        );
-    } else {
-        av1_sort_fi32_16(
-            scores_2D.as_mut_ptr(),
-            tx_type_allowed.as_mut_ptr() as *mut i32,
-        );
-    }
-    if prune_2d_txfm_mode as i32 >= TX_TYPE_PRUNE_4 as i32 {
-        let mut temp_score: f32 = 0.0f32;
-        let mut score_ratio: f32 = 0.0f32;
-        let mut tx_idx_0: i32 = 0;
-        let mut tx_count: i32 = 0;
-        let inv_sum_score: f32 = 100 as f32 / sum_score;
-        tx_idx_0 = 0;
-        while tx_idx_0 < allow_count {
-            if score_ratio as f64 > 30.0f64 && tx_count >= 2 {
-                break;
-            }
-            c_assert!(
-                check_bit_mask(allow_bitmask, tx_type_allowed[tx_idx_0 as usize]),
-                c"check_bit_mask(allow_bitmask, tx_type_allowed[tx_idx])",
-                c"upstream/aom/av1/encoder/tx_search.c",
-                1664,
-                c"prune_tx_2D"
-            );
-            temp_score += scores_2D[tx_idx_0 as usize];
-            score_ratio = temp_score * inv_sum_score;
-            tx_count += 1;
-            tx_idx_0 += 1;
-        }
-        while tx_idx_0 < allow_count {
-            unset_bit_mask(&raw mut allow_bitmask, tx_type_allowed[tx_idx_0 as usize]);
-            tx_idx_0 += 1;
-        }
-    }
-    memcpy(
-        txk_map as *mut core::ffi::c_void,
-        tx_type_allowed.as_mut_ptr() as *const core::ffi::c_void,
-        ::core::mem::size_of::<[i32; 16]>() as usize,
-    );
-    *allowed_tx_mask = allow_bitmask;
-}
-#[cfg(target_arch = "x86_64")]
-unsafe extern "C-unwind" fn prune_tx_2D(
-    x: *mut MACROBLOCK,
-    bsize: BLOCK_SIZE,
-    tx_size: TX_SIZE,
-    blk_row: i32,
-    blk_col: i32,
-    tx_set_type: TxSetType,
-    prune_2d_txfm_mode: TX_TYPE_PRUNE_MODE,
-    txk_map: *mut i32,
-    allowed_tx_mask: *mut u16,
-) {
-    static tx_type_table_2D: [i32; 16] = [
-        DCT_DCT as i32,
-        DCT_ADST as i32,
-        DCT_FLIPADST as i32,
-        V_DCT as i32,
-        ADST_DCT as i32,
-        ADST_ADST as i32,
-        ADST_FLIPADST as i32,
-        V_ADST as i32,
-        FLIPADST_DCT as i32,
-        FLIPADST_ADST as i32,
-        FLIPADST_FLIPADST as i32,
-        V_FLIPADST as i32,
-        H_DCT as i32,
-        H_ADST as i32,
-        H_FLIPADST as i32,
-        IDTX as i32,
-    ];
-    if tx_set_type as i32 != EXT_TX_SET_ALL16 as i32
-        && tx_set_type as i32 != EXT_TX_SET_DTT9_IDTX_1DDCT as i32
-    {
-        return;
-    }
-    let nn_config_hor: *const NN_CONFIG = av1_tx_type_nnconfig_map_hor[tx_size as usize];
-    let nn_config_ver: *const NN_CONFIG = av1_tx_type_nnconfig_map_ver[tx_size as usize];
-    if nn_config_hor.is_null() || nn_config_ver.is_null() {
-        return;
-    }
-    let mut hfeatures: [f32; 16] = [0.; 16];
-    let mut vfeatures: [f32; 16] = [0.; 16];
-    let mut hscores: [f32; 4] = [0.; 4];
-    let mut vscores: [f32; 4] = [0.; 4];
-    let mut scores_2D_raw: [f32; 16] = [0.; 16];
-    let bw: i32 = tx_size_wide[tx_size as usize];
-    let bh: i32 = tx_size_high[tx_size as usize];
-    let hfeatures_num: i32 = if bw <= 8 { bw } else { bw / 2 };
-    let vfeatures_num: i32 = if bh <= 8 { bh } else { bh / 2 };
-    c_assert!(
-        hfeatures_num <= 16,
-        c"hfeatures_num <= 16",
-        c"upstream/aom/av1/encoder/tx_search.c",
-        1556,
-        c"prune_tx_2D"
-    );
-    c_assert!(
-        vfeatures_num <= 16,
-        c"vfeatures_num <= 16",
-        c"upstream/aom/av1/encoder/tx_search.c",
-        1557,
-        c"prune_tx_2D"
-    );
-    let p: *const macroblock_plane =
-        &raw mut *((*x).plane).as_mut_ptr().offset(0) as *mut macroblock_plane;
-    let diff_stride: i32 = block_size_wide[bsize as usize] as i32;
-    let diff: *const i16 = ((*p).src_diff)
-        .offset((4 * blk_row * diff_stride) as isize)
-        .offset((4 * blk_col) as isize);
-    get_energy_distribution_finer(
-        diff,
-        diff_stride,
-        bw,
-        bh,
-        hfeatures.as_mut_ptr(),
-        vfeatures.as_mut_ptr(),
-    );
-    av1_get_horver_correlation_full.expect("non-null function pointer")(
-        diff,
-        diff_stride,
-        bw,
-        bh,
-        &raw mut *hfeatures.as_mut_ptr().offset((hfeatures_num - 1) as isize),
-        &raw mut *vfeatures.as_mut_ptr().offset((vfeatures_num - 1) as isize),
-    );
-    av1_nn_predict.expect("non-null function pointer")(
-        hfeatures.as_mut_ptr(),
-        nn_config_hor,
-        1,
-        hscores.as_mut_ptr(),
-    );
-    av1_nn_predict.expect("non-null function pointer")(
-        vfeatures.as_mut_ptr(),
-        nn_config_ver,
-        1,
-        vscores.as_mut_ptr(),
-    );
-    let mut i: i32 = 0;
-    while i < 4 {
-        let cur_scores_2D: *mut f32 = scores_2D_raw.as_mut_ptr().offset((i * 4) as isize);
-        *cur_scores_2D.offset(0) = vscores[i as usize] * hscores[0];
-        *cur_scores_2D.offset(1) = vscores[i as usize] * hscores[1];
-        *cur_scores_2D.offset(2) = vscores[i as usize] * hscores[2];
-        *cur_scores_2D.offset(3) = vscores[i as usize] * hscores[3];
-        i += 1;
-    }
-    c_assert!(
-        TX_TYPES as i32 == 16,
-        c"TX_TYPES == 16",
-        c"upstream/aom/av1/encoder/tx_search.c",
-        1585,
-        c"prune_tx_2D"
-    );
-    av1_nn_fast_softmax_16.expect("non-null function pointer")(
-        scores_2D_raw.as_mut_ptr(),
-        scores_2D_raw.as_mut_ptr(),
-    );
-    let score_thresh: f32 =
-        get_adaptive_thresholds(tx_size, tx_set_type, prune_2d_txfm_mode) as f32;
-    let mut max_score_i: i32 = 0;
-    let mut max_score: f32 = 0.0f32;
-    let mut allow_bitmask: u16 = 0 as u16;
-    let mut sum_score: f32 = 0.0f32;
-    let mut allow_count: i32 = 0;
-    let mut tx_type_allowed: [i32; 16] = [
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-        TX_TYPE_INVALID as i32,
-    ];
-    let mut scores_2D: [f32; 16] = [
-        -1 as f32, -1 as f32, -1 as f32, -1 as f32, -1 as f32, -1 as f32, -1 as f32, -1 as f32,
-        -1 as f32, -1 as f32, -1 as f32, -1 as f32, -1 as f32, -1 as f32, -1 as f32, -1 as f32,
-    ];
-    let mut tx_idx: i32 = 0;
-    while tx_idx < TX_TYPES as i32 {
-        let allow_tx_type: i32 =
-            check_bit_mask(*allowed_tx_mask, tx_type_table_2D[tx_idx as usize]) as i32;
-        if !(allow_tx_type == 0) {
-            if scores_2D_raw[tx_idx as usize] > max_score {
-                max_score = scores_2D_raw[tx_idx as usize];
-                max_score_i = tx_idx;
-            }
-            if scores_2D_raw[tx_idx as usize] >= score_thresh {
-                set_bit_mask(&raw mut allow_bitmask, tx_type_table_2D[tx_idx as usize]);
-                sum_score += scores_2D_raw[tx_idx as usize];
-                scores_2D[allow_count as usize] = scores_2D_raw[tx_idx as usize];
-                tx_type_allowed[allow_count as usize] = tx_type_table_2D[tx_idx as usize];
-                allow_count += 1;
-            }
-        }
-        tx_idx += 1;
-    }
-    if !check_bit_mask(allow_bitmask, tx_type_table_2D[max_score_i as usize]) {
-        set_bit_mask(
-            &raw mut allow_bitmask,
-            tx_type_table_2D[max_score_i as usize],
-        );
-        memcpy(
-            txk_map as *mut core::ffi::c_void,
-            core::ptr::addr_of!(tx_type_table_2D).cast::<i32>() as *const core::ffi::c_void,
-            ::core::mem::size_of::<[i32; 16]>() as usize,
-        );
-        *allowed_tx_mask = allow_bitmask;
-        return;
-    }
-    if allow_count <= 8 {
-        av1_sort_fi32_8(
-            scores_2D.as_mut_ptr(),
-            tx_type_allowed.as_mut_ptr() as *mut i32,
-        );
-    } else {
-        av1_sort_fi32_16(
-            scores_2D.as_mut_ptr(),
-            tx_type_allowed.as_mut_ptr() as *mut i32,
-        );
-    }
-    if prune_2d_txfm_mode as i32 >= TX_TYPE_PRUNE_4 as i32 {
-        let mut temp_score: f32 = 0.0f32;
-        let mut score_ratio: f32 = 0.0f32;
-        let mut tx_idx_0: i32 = 0;
-        let mut tx_count: i32 = 0;
-        let inv_sum_score: f32 = 100 as f32 / sum_score;
-        tx_idx_0 = 0;
-        while tx_idx_0 < allow_count {
-            if score_ratio as f64 > 30.0f64 && tx_count >= 2 {
-                break;
-            }
-            c_assert!(
-                check_bit_mask(allow_bitmask, tx_type_allowed[tx_idx_0 as usize]),
-                c"check_bit_mask(allow_bitmask, tx_type_allowed[tx_idx])",
-                c"upstream/aom/av1/encoder/tx_search.c",
-                1664,
-                c"prune_tx_2D"
-            );
-            temp_score += scores_2D[tx_idx_0 as usize];
-            score_ratio = temp_score * inv_sum_score;
-            tx_count += 1;
-            tx_idx_0 += 1;
-        }
-        while tx_idx_0 < allow_count {
-            unset_bit_mask(&raw mut allow_bitmask, tx_type_allowed[tx_idx_0 as usize]);
-            tx_idx_0 += 1;
-        }
-    }
-    memcpy(
-        txk_map as *mut core::ffi::c_void,
-        tx_type_allowed.as_mut_ptr() as *const core::ffi::c_void,
-        ::core::mem::size_of::<[i32; 16]>() as usize,
-    );
-    *allowed_tx_mask = allow_bitmask;
-}
-unsafe extern "C-unwind" fn get_dev(mean: f32, x2_sum: f64, num: i32) -> f32 {
-    let e_x2: f32 = (x2_sum / num as f64) as f32;
-    let diff: f32 = e_x2 - mean * mean;
-    let dev: f32 = if diff > 0 as f32 {
-        sqrtf(diff) as f32
-    } else {
-        0 as f32
-    };
-    return dev;
-}
 #[inline]
-unsafe extern "C-unwind" fn get_mean_dev_features(
+unsafe fn nn_fast_softmax_16(scores: &mut Aligned32<[f32; 16]>) {
+    let p = scores.0.as_mut_ptr();
+    av1_nn_fast_softmax_16_c(p, p);
+}
+
+// SAFETY: Caller guarantees `scores` holds 16 initialized, 32-byte-aligned `f32` values
+// meeting `av1_nn_fast_softmax_16` SIMD alignment preconditions.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+unsafe fn nn_fast_softmax_16(scores: &mut Aligned32<[f32; 16]>) {
+    let p = scores.0.as_mut_ptr();
+    av1_nn_fast_softmax_16.expect("non-null function pointer")(p, p);
+}
+
+// SAFETY: Caller guarantees `x` points to a valid thread-local `MACROBLOCK`
+// whose `plane[0].src_diff` covers `tx_size` at `(blk_row, blk_col)` with
+// stride `block_size_wide[bsize]` meeting `av1_get_horver_correlation_full`
+// SIMD alignment/padding preconditions.
+unsafe fn prune_tx_2D(
+    x: *mut MACROBLOCK,
+    bsize: BLOCK_SIZE,
+    tx_size: TX_SIZE,
+    blk_row: i32,
+    blk_col: i32,
+    tx_set_type: TxSetType,
+    prune_2d_txfm_mode: TX_TYPE_PRUNE_MODE,
+    txk_map: &mut [i32; 16],
+    allowed_tx_mask: &mut u16,
+) {
+    if tx_set_type as i32 != EXT_TX_SET_ALL16 as i32
+        && tx_set_type as i32 != EXT_TX_SET_DTT9_IDTX_1DDCT as i32
+    {
+        return;
+    }
+    let (Some(nn_config_hor), Some(nn_config_ver)) = (
+        av1_tx_type_nnconfig_map_hor[tx_size as usize],
+        av1_tx_type_nnconfig_map_ver[tx_size as usize],
+    ) else {
+        return;
+    };
+    let mut hfeatures = Aligned32([0.0f32; 16]);
+    let mut vfeatures = Aligned32([0.0f32; 16]);
+    let mut hscores = Aligned32([0.0f32; 4]);
+    let mut vscores = Aligned32([0.0f32; 4]);
+    let bw = tx_size_wide[tx_size as usize];
+    let bh = tx_size_high[tx_size as usize];
+    let hfeatures_num = if bw <= 8 { bw } else { bw / 2 };
+    let vfeatures_num = if bh <= 8 { bh } else { bh / 2 };
+    c_assert!(
+        hfeatures_num <= 16,
+        c"hfeatures_num <= 16",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        1556,
+        c"prune_tx_2D"
+    );
+    c_assert!(
+        vfeatures_num <= 16,
+        c"vfeatures_num <= 16",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        1557,
+        c"prune_tx_2D"
+    );
+    let diff_stride = block_size_wide[bsize as usize] as i32;
+    let diff_offset = (4 * blk_row as isize) * (diff_stride as isize) + (4 * blk_col as isize);
+    let diff = (*x).plane[0].src_diff.offset(diff_offset);
+    let diff_len = (bh as usize - 1) * (diff_stride as usize) + (bw as usize);
+    core::get_energy_distribution_finer(
+        ::core::slice::from_raw_parts(diff, diff_len),
+        diff_stride as usize,
+        bw as usize,
+        bh as usize,
+        &mut hfeatures.0,
+        &mut vfeatures.0,
+    );
+    av1_get_horver_correlation_full.expect("non-null function pointer")(
+        diff,
+        diff_stride,
+        bw,
+        bh,
+        &raw mut hfeatures.0[(hfeatures_num - 1) as usize],
+        &raw mut vfeatures.0[(vfeatures_num - 1) as usize],
+    );
+    av1_nn_predict.expect("non-null function pointer")(
+        hfeatures.0.as_ptr(),
+        &raw const nn_config_hor.0,
+        1,
+        hscores.0.as_mut_ptr(),
+    );
+    av1_nn_predict.expect("non-null function pointer")(
+        vfeatures.0.as_ptr(),
+        &raw const nn_config_ver.0,
+        1,
+        vscores.0.as_mut_ptr(),
+    );
+    let mut scores_2d_raw = Aligned32(core::compute_2d_raw_scores(&hscores.0, &vscores.0));
+    c_assert!(
+        TX_TYPES as i32 == 16,
+        c"TX_TYPES == 16",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        1585,
+        c"prune_tx_2D"
+    );
+    nn_fast_softmax_16(&mut scores_2d_raw);
+    core::select_prune_2d_candidates(
+        &scores_2d_raw.0,
+        tx_size,
+        tx_set_type,
+        prune_2d_txfm_mode,
+        txk_map,
+        allowed_tx_mask,
+    );
+}
+
+// SAFETY: Caller guarantees `data` points to `bh` readable rows of `bw` `i16`
+// residuals at row stride `stride`, meeting `aom_get_blk_sse_sum` SIMD
+// alignment/padding preconditions, with `bw >= 2` and `bh >= 2`.
+#[inline]
+unsafe fn collect_subblock_sse_sums(
     data: *const i16,
     stride: i32,
     bw: i32,
     bh: i32,
-    features: *mut f32,
-) -> i32 {
-    let data_ptr: *const i16 = &*data.offset(0) as *const i16;
-    let subh: i32 = if bh >= bw { bh >> 1 } else { bh };
-    let subw: i32 = if bw >= bh { bw >> 1 } else { bw };
-    let num: i32 = bw * bh;
-    let sub_num: i32 = subw * subh;
-    let mut feature_idx: i32 = 2;
-    let mut total_x_sum: i32 = 0;
-    let mut total_x2_sum: i64 = 0 as i64;
-    let mut num_sub_blks: i32 = 0;
-    let mut mean2_sum: f64 = 0.0f64;
-    let mut dev_sum: f32 = 0.0f32;
+) -> (usize, [(i32, i64); 4], i32, i32) {
+    let (subw, subh) = core::subblock_dims(bw, bh);
+    let mut out = [(0i32, 0i64); 4];
+    let mut count: usize = 0;
     let mut row: i32 = 0;
     while row < bh {
+        let row_base = (row as isize) * (stride as isize);
         let mut col: i32 = 0;
         while col < bw {
             let mut x_sum: i32 = 0;
             let mut x2_sum: i64 = 0;
             aom_get_blk_sse_sum.expect("non-null function pointer")(
-                data_ptr
-                    .offset((row * stride) as isize)
-                    .offset(col as isize),
+                data.offset(row_base + col as isize),
                 stride,
                 subw,
                 subh,
                 &raw mut x_sum,
                 &raw mut x2_sum,
             );
-            total_x_sum += x_sum;
-            total_x2_sum += x2_sum;
-            let mean: f32 = x_sum as f32 / sub_num as f32;
-            let dev: f32 = get_dev(mean, x2_sum as f64, sub_num) as f32;
-            let fresh2 = feature_idx;
-            feature_idx = feature_idx + 1;
-            *features.offset(fresh2 as isize) = mean;
-            let fresh3 = feature_idx;
-            feature_idx = feature_idx + 1;
-            *features.offset(fresh3 as isize) = dev;
-            mean2_sum += (mean * mean) as f64;
-            dev_sum += dev;
-            num_sub_blks += 1;
+            out[count] = (x_sum, x2_sum);
+            count += 1;
             col += subw;
         }
         row += subh;
     }
-    let lvl0_mean: f32 = total_x_sum as f32 / num as f32;
-    *features.offset(0) = lvl0_mean;
-    *features.offset(1) = get_dev(lvl0_mean, total_x2_sum as f64, num);
-    let fresh4 = feature_idx;
-    feature_idx = feature_idx + 1;
-    *features.offset(fresh4 as isize) = get_dev(lvl0_mean, mean2_sum, num_sub_blks);
-    let fresh5 = feature_idx;
-    feature_idx = feature_idx + 1;
-    *features.offset(fresh5 as isize) = dev_sum / num_sub_blks as f32;
-    return feature_idx;
+    (count, out, subw, subh)
 }
-unsafe extern "C-unwind" fn ml_predict_tx_split(
-    x: *mut MACROBLOCK,
-    bsize: BLOCK_SIZE,
-    blk_row: i32,
-    blk_col: i32,
-    tx_size: TX_SIZE,
-) -> i32 {
-    let nn_config: *const NN_CONFIG = av1_tx_split_nnconfig_map[tx_size as usize];
-    if nn_config.is_null() {
-        return -1;
-    }
-    let diff_stride: i32 = block_size_wide[bsize as usize] as i32;
-    let diff: *const i16 = ((*x).plane[0].src_diff)
-        .offset((4 * blk_row * diff_stride) as isize)
-        .offset((4 * blk_col) as isize);
-    let bw: i32 = tx_size_wide[tx_size as usize];
-    let bh: i32 = tx_size_high[tx_size as usize];
-    let mut features: [f32; 64] = [
-        0.0f32, 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
-        0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
-        0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
-    ];
-    get_mean_dev_features(diff, diff_stride, bw, bh, features.as_mut_ptr());
-    let mut score: f32 = 0.0f32;
-    av1_nn_predict.expect("non-null function pointer")(
-        features.as_mut_ptr(),
-        nn_config,
-        1,
-        &raw mut score,
-    );
-    let int_score: i32 = (score * 10000 as f32) as i32;
-    return clamp(int_score, -80000, 80000);
-}
+
+// SAFETY: Caller guarantees `cpi` is a valid `AV1_COMP` (read-only across tile
+// threads, never forming `&mut` or `&*(*cpi).ppi`), `x` is a valid thread-local
+// `MACROBLOCK`, and `txb_ctx` is valid for `(blk_row, blk_col)`.
 #[inline]
-unsafe extern "C-unwind" fn get_tx_mask(
+unsafe fn get_tx_mask(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
     plane: i32,
@@ -11943,289 +10726,155 @@ unsafe extern "C-unwind" fn get_tx_mask(
     txb_ctx: *const TXB_CTX,
     ftxs_mode: FAST_TX_SEARCH_MODE,
     ref_best_rd: i64,
-    allowed_txk_types: *mut TX_TYPE,
-    txk_map: *mut i32,
+    allowed_txk_types: &mut TX_TYPE,
+    txk_map: &mut [i32; 16],
 ) -> u16 {
-    let cm: *const AV1_COMMON = &(*cpi).common;
+    let cm: *const AV1_COMMON = &raw const (*cpi).common;
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    let txfm_params: *const TxfmSearchParams = &raw mut (*x).txfm_search_params;
-    let is_inter: i32 = is_inter_block(mbmi) as i32;
-    let fast_tx_search: i32 = ftxs_mode as i32 & FTXS_DCT_AND_1D_DCT_ONLY as i32 as i32;
-    let mut txk_allowed: TX_TYPE = TX_TYPES as i32 as TX_TYPE;
-    let update_type: FRAME_UPDATE_TYPE = get_frame_update_type(
-        &raw mut (*(*cpi).ppi).gf_group,
-        (*cpi).gf_frame_index as i32,
-    ) as FRAME_UPDATE_TYPE;
-    let use_actual_frame_probs: i32 = 1;
-    let mut tx_type_probs: *const i32 = 0 as *const i32;
-    if use_actual_frame_probs != 0 {
-        tx_type_probs = ((*(*cpi).ppi).frame_probs.tx_type_probs[update_type as usize]
-            [tx_size as usize])
-            .as_mut_ptr();
-    }
-    if is_inter == 0 && (*txfm_params).use_default_intra_tx_type != 0
-        || is_inter != 0 && (*txfm_params).default_inter_tx_type_prob_thresh == 0
+    let mbmi: *mut MB_MODE_INFO = *(*xd).mi;
+    let txfm_params: *const TxfmSearchParams = &raw const (*x).txfm_search_params;
+    let is_inter = is_inter_block(mbmi);
+    let ppi = (*cpi).ppi;
+    let update_type =
+        get_frame_update_type(&raw const (*ppi).gf_group, (*cpi).gf_frame_index as i32);
+    let tx_type_probs = ::core::ptr::read(
+        &raw const (*ppi).frame_probs.tx_type_probs[update_type as usize][tx_size as usize],
+    );
+    let default_tx_type_if_forced = if (is_inter == 0
+        && (*txfm_params).use_default_intra_tx_type != 0)
+        || (is_inter != 0 && (*txfm_params).default_inter_tx_type_prob_thresh == 0)
     {
-        txk_allowed = get_default_tx_type(
+        Some(get_default_tx_type(
             0 as PLANE_TYPE,
             xd,
             tx_size,
             (*cpi).use_screen_content_tools,
-        );
-    } else if is_inter != 0 && (*txfm_params).default_inter_tx_type_prob_thresh != i32::MAX {
-        if *tx_type_probs.offset(DCT_DCT as i32 as isize)
-            > (*txfm_params).default_inter_tx_type_prob_thresh
-        {
-            txk_allowed = DCT_DCT as i32 as TX_TYPE;
-        } else {
-            let mut force_tx_type: i32 = 0;
-            let mut max_prob: i32 = 0;
-            let tx_type_prob_threshold: i32 =
-                (*txfm_params).default_inter_tx_type_prob_thresh + PROB_THRESH_OFFSET_TX_TYPE;
-            let mut i: i32 = 1;
-            while i < TX_TYPES as i32 {
-                if *tx_type_probs.offset(i as isize) > max_prob {
-                    max_prob = *tx_type_probs.offset(i as isize);
-                    force_tx_type = i;
-                }
-                i += 1;
-            }
-            if max_prob > tx_type_prob_threshold {
-                txk_allowed = force_tx_type as TX_TYPE;
-            } else if (*x).rd_model as i32 == LOW_TXFM_RD as i32 {
-                if plane == 0 {
-                    txk_allowed = DCT_DCT as i32 as TX_TYPE;
-                }
-            }
-        }
-    } else if (*x).rd_model as i32 == LOW_TXFM_RD as i32 {
-        if plane == 0 {
-            txk_allowed = DCT_DCT as i32 as TX_TYPE;
-        }
-    }
-    let tx_set_type: TxSetType =
-        av1_get_ext_tx_set_type(tx_size, is_inter, (*cm).features.reduced_tx_set_used as i32)
-            as TxSetType;
-    let mut uv_tx_type: TX_TYPE = DCT_DCT as i32 as TX_TYPE;
-    if plane != 0 {
-        txk_allowed = av1_get_tx_type(
+        ))
+    } else {
+        None
+    };
+    let reduced_tx_set = (*cm).features.reduced_tx_set_used as i32;
+    let tx_set_type = av1_get_ext_tx_set_type(tx_size, is_inter, reduced_tx_set);
+    let uv_tx_type = if plane != 0 {
+        av1_get_tx_type(
             xd,
             get_plane_type(plane),
             blk_row,
             blk_col,
             tx_size,
-            (*cm).features.reduced_tx_set_used as i32,
-        );
-        uv_tx_type = txk_allowed;
-    }
-    let intra_dir: PREDICTION_MODE = (if (*mbmi).filter_intra_mode_info.use_filter_intra as i32 != 0
-    {
-        fimode_to_intradir[(*mbmi).filter_intra_mode_info.filter_intra_mode as usize] as i32
+            reduced_tx_set,
+        )
     } else {
-        (*mbmi).mode as i32
-    }) as PREDICTION_MODE;
-    let mut ext_tx_used_flag: u16 = (if (*cpi).sf.tx_sf.tx_type_search.use_reduced_intra_txset != 0
-        && tx_set_type as i32 == EXT_TX_SET_DTT4_IDTX_1DDCT as i32
-    {
-        av1_reduced_intra_tx_used_flag[intra_dir as usize] as i32
-    } else {
-        av1_ext_tx_used_flag[tx_set_type as usize] as i32
-    }) as u16;
-    if (*cpi).sf.tx_sf.tx_type_search.use_reduced_intra_txset == 2 {
-        ext_tx_used_flag = (ext_tx_used_flag as i32
-            & av1_derived_intra_tx_used_flag[intra_dir as usize] as i32)
-            as u16;
-    }
-    if (*xd).lossless[(*mbmi).segment_id() as usize] != 0
-        || txsize_sqr_up_map[tx_size as usize] as i32 > TX_32X32 as i32
-        || ext_tx_used_flag as i32 == 0x1
-        || is_inter != 0 && (*cpi).oxcf.txfm_cfg.use_inter_dct_only as i32 != 0
-        || is_inter == 0 && (*cpi).oxcf.txfm_cfg.use_intra_dct_only as i32 != 0
-    {
-        txk_allowed = DCT_DCT as i32 as TX_TYPE;
-    }
-    if (*cpi).oxcf.txfm_cfg.enable_flip_idtx as i32 == 0 {
-        ext_tx_used_flag = (ext_tx_used_flag as i32 & DCT_ADST_TX_MASK as i32) as u16;
-    }
-    let mut allowed_tx_mask: u16 = 0 as u16;
-    if (txk_allowed as i32) < TX_TYPES as i32 {
-        allowed_tx_mask = (1 << txk_allowed as i32) as u16;
-        allowed_tx_mask = (allowed_tx_mask as i32 & ext_tx_used_flag as i32) as u16;
-    } else if fast_tx_search != 0 {
-        allowed_tx_mask = 0xc01 as u16;
-        allowed_tx_mask = (allowed_tx_mask as i32 & ext_tx_used_flag as i32) as u16;
-    } else if is_inter == 0 && (*txfm_params).use_derived_intra_tx_type_set != 0 {
-        allowed_tx_mask = av1_derived_intra_tx_used_flag[intra_dir as usize];
-        allowed_tx_mask = (allowed_tx_mask as i32 & ext_tx_used_flag as i32) as u16;
-    } else {
-        c_assert!(
-            plane == 0,
-            c"plane == 0",
-            c"upstream/aom/av1/encoder/tx_search.c",
-            1866,
-            c"get_tx_mask"
-        );
-        allowed_tx_mask = ext_tx_used_flag;
-        let mut num_allowed: i32 = 0;
-        let mut i_0: i32 = 0;
-        if (*cpi).sf.tx_sf.tx_type_search.prune_tx_type_using_stats != 0 {
-            static thresh_arr: [[i32; 7]; 2] =
-                [[10, 15, 15, 10, 15, 15, 15], [10, 17, 17, 10, 17, 17, 17]];
-            let thresh: i32 = thresh_arr
-                [((*cpi).sf.tx_sf.tx_type_search.prune_tx_type_using_stats - 1) as usize]
-                [update_type as usize];
-            let mut prune: u16 = 0 as u16;
-            let mut max_prob_0: i32 = -1;
-            let mut max_idx: i32 = 0;
-            i_0 = 0;
-            while i_0 < TX_TYPES as i32 {
-                if *tx_type_probs.offset(i_0 as isize) > max_prob_0
-                    && allowed_tx_mask as i32 & 1 << i_0 != 0
-                {
-                    max_prob_0 = *tx_type_probs.offset(i_0 as isize);
-                    max_idx = i_0;
-                }
-                if *tx_type_probs.offset(i_0 as isize) < thresh {
-                    prune = (prune as i32 | 1 << i_0) as u16;
-                }
-                i_0 += 1;
-            }
-            if prune as i32 >> max_idx & 0x1 != 0 {
-                prune = (prune as i32 & !(1 << max_idx)) as u16;
-            }
-            allowed_tx_mask = (allowed_tx_mask as i32 & !(prune as i32)) as u16;
-        }
-        i_0 = 0;
-        while i_0 < TX_TYPES as i32 {
-            if allowed_tx_mask as i32 & 1 << i_0 != 0 {
-                num_allowed += 1;
-            }
-            i_0 += 1;
-        }
-        c_assert!(
-            num_allowed > 0,
-            c"num_allowed > 0",
-            c"upstream/aom/av1/encoder/tx_search.c",
-            1893,
-            c"get_tx_mask"
-        );
-        if num_allowed > 2 && (*cpi).sf.tx_sf.tx_type_search.prune_tx_type_est_rd != 0 {
-            let pf: i32 = prune_factors[(*txfm_params).prune_2d_txfm_mode as usize];
-            let mf: i32 = mul_factors[(*txfm_params).prune_2d_txfm_mode as usize];
-            if num_allowed <= 7 {
-                let prune_0: u16 = prune_txk_type(
-                    cpi,
-                    x,
-                    plane,
-                    block,
-                    tx_size,
-                    blk_row,
-                    blk_col,
-                    plane_bsize,
-                    txk_map,
-                    allowed_tx_mask,
-                    pf,
-                    txb_ctx,
-                    (*cm).features.reduced_tx_set_used as i32,
-                ) as u16;
-                allowed_tx_mask = (allowed_tx_mask as i32 & !(prune_0 as i32)) as u16;
-            } else {
-                let num_sel: i32 = (num_allowed * mf + 50) / 100;
-                let prune_1: u16 = prune_txk_type_separ(
-                    cpi,
-                    x,
-                    plane,
-                    block,
-                    tx_size,
-                    blk_row,
-                    blk_col,
-                    plane_bsize,
-                    txk_map,
-                    allowed_tx_mask as i16,
-                    pf,
-                    txb_ctx,
-                    (*cm).features.reduced_tx_set_used as i32,
-                    ref_best_rd,
-                    num_sel,
-                ) as u16;
-                allowed_tx_mask = (allowed_tx_mask as i32 & !(prune_1 as i32)) as u16;
-            }
-        } else {
-            c_assert!(
-                num_allowed > 0,
-                c"num_allowed > 0",
-                c"upstream/aom/av1/encoder/tx_search.c",
-                1914,
-                c"get_tx_mask"
-            );
-            let allowed_tx_count: i32 =
-                if (*txfm_params).prune_2d_txfm_mode >= TX_TYPE_PRUNE_4 as i32 {
-                    1
-                } else {
-                    5
-                };
-            if (*txfm_params).prune_2d_txfm_mode >= TX_TYPE_PRUNE_1 as i32
-                && is_inter != 0
-                && num_allowed > allowed_tx_count
-            {
-                prune_tx_2D(
-                    x,
-                    plane_bsize,
-                    tx_size,
-                    blk_row,
-                    blk_col,
-                    tx_set_type,
-                    (*txfm_params).prune_2d_txfm_mode as TX_TYPE_PRUNE_MODE,
-                    txk_map,
-                    &raw mut allowed_tx_mask,
-                );
-            }
-        }
-    }
-    if allowed_tx_mask as i32 == 0 {
-        txk_allowed = (if plane != 0 {
-            uv_tx_type as i32
-        } else {
-            DCT_DCT as i32
-        }) as TX_TYPE;
-        allowed_tx_mask = (1 << txk_allowed as i32) as u16;
-    }
-    c_assert!(
-        !((txk_allowed as i32) < TX_TYPES as i32)
-            || allowed_tx_mask as i32 == 1 << txk_allowed as i32,
-        c"IMPLIES(txk_allowed < TX_TYPES, allowed_tx_mask == 1 << txk_allowed)",
-        c"upstream/aom/av1/encoder/tx_search.c",
-        1932,
-        c"get_tx_mask"
-    );
-    *allowed_txk_types = txk_allowed;
-    return allowed_tx_mask;
-}
-#[inline]
-unsafe extern "C-unwind" fn cost_coeffs(
-    x: *mut MACROBLOCK,
-    plane: i32,
-    block: i32,
-    tx_size: TX_SIZE,
-    tx_type: TX_TYPE,
-    txb_ctx: *const TXB_CTX,
-    reduced_tx_set_used: i32,
-) -> i32 {
-    let cost: i32 = av1_cost_coeffs_txb(
-        x,
+        DCT_DCT as TX_TYPE
+    };
+    let inputs = core::TxMaskInputs {
         plane,
-        block,
+        is_inter,
         tx_size,
-        tx_type,
-        txb_ctx,
-        reduced_tx_set_used,
-    ) as i32;
-    return cost;
+        tx_set_type,
+        update_type,
+        tx_type_probs,
+        ftxs_mode,
+        default_inter_tx_type_prob_thresh: (*txfm_params).default_inter_tx_type_prob_thresh,
+        use_derived_intra_tx_type_set: (*txfm_params).use_derived_intra_tx_type_set,
+        prune_2d_txfm_mode: (*txfm_params).prune_2d_txfm_mode,
+        rd_model: (*x).rd_model,
+        default_tx_type_if_forced,
+        uv_tx_type,
+        use_filter_intra: (*mbmi).filter_intra_mode_info.use_filter_intra,
+        filter_intra_mode: (*mbmi).filter_intra_mode_info.filter_intra_mode,
+        mode: (*mbmi).mode,
+        use_reduced_intra_txset: (*cpi).sf.tx_sf.tx_type_search.use_reduced_intra_txset,
+        is_lossless: (*xd).lossless[(*mbmi).segment_id() as usize] != 0,
+        use_inter_dct_only: (*cpi).oxcf.txfm_cfg.use_inter_dct_only,
+        use_intra_dct_only: (*cpi).oxcf.txfm_cfg.use_intra_dct_only,
+        enable_flip_idtx: (*cpi).oxcf.txfm_cfg.enable_flip_idtx,
+        prune_tx_type_using_stats: (*cpi).sf.tx_sf.tx_type_search.prune_tx_type_using_stats,
+        prune_tx_type_est_rd: (*cpi).sf.tx_sf.tx_type_search.prune_tx_type_est_rd,
+    };
+    let (mut allowed_tx_mask, txk_allowed) = match core::plan_tx_mask(&inputs) {
+        core::TxMaskPlan::Ready {
+            allowed_tx_mask,
+            txk_allowed,
+        } => (allowed_tx_mask, txk_allowed),
+        core::TxMaskPlan::PruneFull {
+            allowed_tx_mask,
+            txk_allowed,
+            pf,
+        } => {
+            let prune = prune_txk_type(
+                cpi,
+                x,
+                plane,
+                block,
+                tx_size,
+                blk_row,
+                blk_col,
+                plane_bsize,
+                txk_map,
+                allowed_tx_mask,
+                pf,
+                txb_ctx,
+                reduced_tx_set,
+            );
+            (allowed_tx_mask & !prune, txk_allowed)
+        }
+        core::TxMaskPlan::PruneSepar {
+            allowed_tx_mask,
+            txk_allowed,
+            pf,
+            num_sel,
+        } => {
+            let prune = prune_txk_type_separ(
+                cpi,
+                x,
+                plane,
+                block,
+                tx_size,
+                blk_row,
+                blk_col,
+                plane_bsize,
+                txk_map,
+                allowed_tx_mask as i16,
+                pf,
+                txb_ctx,
+                reduced_tx_set,
+                ref_best_rd,
+                num_sel,
+            );
+            (allowed_tx_mask & !prune, txk_allowed)
+        }
+        core::TxMaskPlan::Prune2d {
+            mut allowed_tx_mask,
+            txk_allowed,
+        } => {
+            prune_tx_2D(
+                x,
+                plane_bsize,
+                tx_size,
+                blk_row,
+                blk_col,
+                tx_set_type,
+                (*txfm_params).prune_2d_txfm_mode as TX_TYPE_PRUNE_MODE,
+                txk_map,
+                &mut allowed_tx_mask,
+            );
+            (allowed_tx_mask, txk_allowed)
+        }
+    };
+    let (final_mask, final_allowed) =
+        core::finalize_tx_mask(allowed_tx_mask, txk_allowed, plane, uv_tx_type);
+    allowed_tx_mask = final_mask;
+    *allowed_txk_types = final_allowed;
+    allowed_tx_mask
 }
-unsafe extern "C-unwind" fn skip_trellis_opt_based_on_satd(
+
+// SAFETY: Caller guarantees `x` points to a valid thread-local `MACROBLOCK`
+// whose `plane[plane].coeff` holds `av1_get_max_eob(tx_size)` readable
+// coefficients at `block << 4`.
+unsafe fn skip_trellis_opt_based_on_satd(
     x: *mut MACROBLOCK,
-    quant_param: *mut QUANT_PARAM,
+    quant_param: &mut QUANT_PARAM,
     plane: i32,
     block: i32,
     tx_size: TX_SIZE,
@@ -12238,47 +10887,38 @@ unsafe extern "C-unwind" fn skip_trellis_opt_based_on_satd(
     if skip_trellis != 0 || coeff_opt_satd_threshold == u32::MAX {
         return skip_trellis;
     }
-    let p: *const macroblock_plane =
-        &raw mut *((*x).plane).as_mut_ptr().offset(plane as isize) as *mut macroblock_plane;
-    let block_offset: i32 = block << 4;
-    let coeff_ptr: *mut tran_low_t = ((*p).coeff).offset(block_offset as isize);
-    let n_coeffs: i32 = av1_get_max_eob(tx_size) as i32;
-    let shift: i32 = MAX_TX_SCALE - av1_get_tx_scale(tx_size) as i32;
-    let mut satd: i32 = if dc_only_blk != 0 {
-        abs(*coeff_ptr.offset(0))
+    let coeff_ptr = (*x).plane[plane as usize]
+        .coeff
+        .offset((block as isize) << 4);
+    let n_coeffs = av1_get_max_eob(tx_size);
+    let satd_raw = if dc_only_blk != 0 {
+        (*coeff_ptr).wrapping_abs()
     } else {
         aom_satd_c(coeff_ptr, n_coeffs)
     };
-    satd = if shift < 0 {
-        satd << -shift
-    } else {
-        satd >> shift
-    };
-    satd >>= (*x).e_mbd.bd - 8;
-    let skip_block_trellis: i32 = (satd as u64
-        > (coeff_opt_satd_threshold as u64)
-            .wrapping_mul(qstep as u64)
-            .wrapping_mul(sqrt_tx_pixels_2d[tx_size as usize] as u64))
-        as i32;
+    let skip_block_trellis = i32::from(core::should_skip_trellis_on_satd(
+        satd_raw,
+        tx_size,
+        (*x).e_mbd.bd,
+        qstep,
+        coeff_opt_satd_threshold,
+    ));
     av1_setup_quant(
         tx_size,
-        (skip_block_trellis == 0) as i32,
-        if skip_block_trellis != 0 {
-            if USE_B_QUANT_NO_TRELLIS != 0 {
-                AV1_XFORM_QUANT_B as i32
-            } else {
-                AV1_XFORM_QUANT_FP as i32
-            }
-        } else {
-            AV1_XFORM_QUANT_FP as i32
-        },
+        i32::from(skip_block_trellis == 0),
+        core::quant_mode_for_skip_trellis(skip_block_trellis),
         quant_b_adapt,
-        quant_param,
+        quant_param as *mut QUANT_PARAM,
     );
-    return skip_block_trellis;
+    skip_block_trellis
 }
+
+// SAFETY: Caller guarantees `x` points to a valid thread-local `MACROBLOCK`
+// whose `plane[plane]` has valid `src_diff`, `dequant_QTX`, `eobs`, and
+// `txb_entropy_ctx` for `tx_size` at `(blk_row, blk_col)` meeting
+// `aom_sum_sse_2d_i16` SIMD alignment/padding preconditions.
 #[inline]
-unsafe extern "C-unwind" fn predict_dc_only_block(
+unsafe fn predict_dc_only_block(
     x: *mut MACROBLOCK,
     plane: i32,
     plane_bsize: BLOCK_SIZE,
@@ -12286,109 +10926,132 @@ unsafe extern "C-unwind" fn predict_dc_only_block(
     block: i32,
     blk_row: i32,
     blk_col: i32,
-    best_rd_stats: *mut RD_STATS,
-    block_sse: *mut i64,
-    block_mse_q8: *mut u32,
-    per_px_mean: *mut i64,
-    dc_only_blk: *mut i32,
+    best_rd_stats: &mut RD_STATS,
+    block_sse: &mut i64,
+    block_mse_q8: &mut u32,
+    per_px_mean: &mut i64,
+    dc_only_blk: &mut i32,
 ) {
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    let dequant_shift: i32 = if is_cur_buf_hbd(xd) != 0 {
-        (*xd).bd - 5
-    } else {
-        3
-    };
-    let qstep: i32 = *((*x).plane[plane as usize].dequant_QTX).offset(1) as i32 >> dequant_shift;
-    let mut block_var: u64 = u64::MAX as u64;
-    let dc_qstep: i32 = *((*x).plane[plane as usize].dequant_QTX).offset(0) as i32 >> 3;
-    *block_sse = pixel_diff_stats(
+    let mbmi: *mut MB_MODE_INFO = *(*xd).mi;
+    let is_hbd = is_cur_buf_hbd(xd) != 0;
+    let bd = (*xd).bd;
+    let dequant_shift = if is_hbd { bd - 5 } else { 3 };
+    let qstep = (*(*x).plane[plane as usize].dequant_QTX.offset(1) as i32) >> dequant_shift;
+    let dc_qstep = (*(*x).plane[plane as usize].dequant_QTX as i32) >> 3;
+
+    let tx_bsize = txsize_to_bsize[tx_size as usize];
+    let txb_cols = block_size_wide[tx_bsize as usize] as i32;
+    let txb_rows = block_size_high[tx_bsize as usize] as i32;
+    let mut visible_rows: i32 = 0;
+    let mut visible_cols: i32 = 0;
+    get_visible_dimensions(
         x,
         plane,
-        blk_row,
-        blk_col,
         plane_bsize,
-        txsize_to_bsize[tx_size as usize],
-        block_mse_q8,
-        per_px_mean,
-        &raw mut block_var,
+        blk_col,
+        blk_row,
+        txb_cols,
+        txb_rows,
+        true,
+        &raw mut visible_cols,
+        &raw mut visible_rows,
     );
+    let mut sse: u64 = 0;
+    let block_var: u64;
+    if visible_cols > 0 && visible_rows > 0 {
+        let diff_stride = block_size_wide[plane_bsize as usize] as i32;
+        let offset =
+            ((blk_row as isize) * (diff_stride as isize) + (blk_col as isize)) << MI_SIZE_LOG2;
+        let diff = (*x).plane[plane as usize].src_diff.offset(offset);
+        let mut sum: i32 = 0;
+        sse = aom_sum_sse_2d_i16.expect("non-null function pointer")(
+            diff,
+            diff_stride,
+            visible_cols,
+            visible_rows,
+            &raw mut sum,
+        );
+        let (mse_q8, mean, var) =
+            core::compute_pixel_diff_stats(sse, sum, visible_cols, visible_rows);
+        *block_mse_q8 = mse_q8;
+        *per_px_mean = mean;
+        block_var = var;
+    } else {
+        *block_mse_q8 = 0;
+        *per_px_mean = 0;
+        block_var = 0;
+    }
+    *block_sse = sse as i64;
     c_assert!(
-        *block_mse_q8
-            != (2147483647 as u32)
-                .wrapping_mul(2 as u32)
-                .wrapping_add(1 as u32),
+        *block_mse_q8 != u32::MAX,
         c"(*block_mse_q8) != UINT_MAX",
         c"upstream/aom/av1/encoder/tx_search.c",
         2012,
         c"predict_dc_only_block"
     );
-    let var_threshold: u64 = (1.8f64 * qstep as f64 * qstep as f64) as u64;
-    if is_cur_buf_hbd(xd) != 0 {
-        block_var =
-            block_var.wrapping_add((1 << ((*xd).bd - 8) * 2 >> 1) as u64) >> ((*xd).bd - 8) * 2;
-    }
-    if block_var >= var_threshold {
-        return;
-    }
-    let predict_dc_level: u32 = (*x).txfm_search_params.predict_dc_level;
-    c_assert!(
-        predict_dc_level != 0 as u32,
-        c"predict_dc_level != 0",
-        c"upstream/aom/av1/encoder/tx_search.c",
-        2019,
-        c"predict_dc_only_block"
-    );
-    if (llabs(*per_px_mean) * dc_coeff_scale[tx_size as usize] as i64) < (dc_qstep << 12) as i64 {
-        (*best_rd_stats).skip_txfm = 1 as u8;
-        *((*x).plane[plane as usize].eobs).offset(block as isize) = 0 as u16;
-        if is_cur_buf_hbd(xd) != 0 {
-            *block_sse = *block_sse + (1 << ((*xd).bd - 8) * 2 >> 1) as i64 >> ((*xd).bd - 8) * 2;
+
+    match core::decide_dc_only_block(
+        block_var,
+        *per_px_mean,
+        qstep,
+        dc_qstep,
+        tx_size,
+        is_hbd,
+        bd,
+        (*x).txfm_search_params.predict_dc_level,
+        plane,
+        is_inter_block(mbmi) != 0,
+    ) {
+        core::DcOnlyDecision::None => {}
+        core::DcOnlyDecision::SkipBlock => {
+            best_rd_stats.skip_txfm = 1;
+            *(*x).plane[plane as usize].eobs.offset(block as isize) = 0;
+            if is_hbd {
+                *block_sse = core::hbd_round_shift_i64(*block_sse, bd);
+            }
+            best_rd_stats.dist = *block_sse << 4;
+            best_rd_stats.sse = best_rd_stats.dist;
+            let mut ctxa: [ENTROPY_CONTEXT; 32] = [0; 32];
+            let mut ctxl: [ENTROPY_CONTEXT; 32] = [0; 32];
+            av1_get_entropy_contexts(
+                plane_bsize,
+                &raw mut (*xd).plane[plane as usize],
+                ctxa.as_mut_ptr(),
+                ctxl.as_mut_ptr(),
+            );
+            let txs_ctx = get_txsize_entropy_ctx(tx_size);
+            let mut txb_ctx_tmp = TXB_CTX {
+                txb_skip_ctx: 0,
+                dc_sign_ctx: 0,
+            };
+            let plane_type = get_plane_type(plane);
+            get_txb_ctx(
+                plane_bsize,
+                tx_size,
+                plane,
+                ctxa.as_ptr(),
+                ctxl.as_ptr(),
+                &raw mut txb_ctx_tmp,
+            );
+            let zero_blk_rate = (*x).coeff_costs.coeff_costs[txs_ctx as usize][plane_type as usize]
+                .txb_skip_cost[txb_ctx_tmp.txb_skip_ctx as usize][1];
+            best_rd_stats.rate = zero_blk_rate;
+            best_rd_stats.rdcost = core::rdcost((*x).rdmult, zero_blk_rate, best_rd_stats.sse);
+            *(*x).plane[plane as usize]
+                .txb_entropy_ctx
+                .offset(block as isize) = 0;
         }
-        (*best_rd_stats).dist = *block_sse << 4;
-        (*best_rd_stats).sse = (*best_rd_stats).dist;
-        let mut ctxa: [ENTROPY_CONTEXT; 32] = [0; 32];
-        let mut ctxl: [ENTROPY_CONTEXT; 32] = [0; 32];
-        av1_get_entropy_contexts(
-            plane_bsize,
-            &raw mut *((*xd).plane).as_mut_ptr().offset(plane as isize),
-            ctxa.as_mut_ptr(),
-            ctxl.as_mut_ptr(),
-        );
-        let ta: *mut ENTROPY_CONTEXT = ctxa.as_mut_ptr();
-        let tl: *mut ENTROPY_CONTEXT = ctxl.as_mut_ptr();
-        let txs_ctx: TX_SIZE = get_txsize_entropy_ctx(tx_size) as TX_SIZE;
-        let mut txb_ctx_tmp: TXB_CTX = txb_ctx {
-            txb_skip_ctx: 0,
-            dc_sign_ctx: 0,
-        };
-        let plane_type: PLANE_TYPE = get_plane_type(plane) as PLANE_TYPE;
-        get_txb_ctx(plane_bsize, tx_size, plane, ta, tl, &raw mut txb_ctx_tmp);
-        let zero_blk_rate: i32 = (*x).coeff_costs.coeff_costs[txs_ctx as usize]
-            [plane_type as usize]
-            .txb_skip_cost[txb_ctx_tmp.txb_skip_ctx as usize][1];
-        (*best_rd_stats).rate = zero_blk_rate;
-        (*best_rd_stats).rdcost =
-            ((*best_rd_stats).rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-                + (*best_rd_stats).sse * (1 << RDDIV_BITS) as i64;
-        *((*x).plane[plane as usize].txb_entropy_ctx).offset(block as isize) = 0 as u8;
-    } else if predict_dc_level > 1 as u32 {
-        if plane == 0 || plane > 0 && is_inter_block(mbmi) != 0 {
+        core::DcOnlyDecision::DcOnly => {
             *dc_only_blk = 1;
         }
     }
 }
-/// The lowest rate that alone, without any distortion, costs more than `rd`:
-/// `RDCOST(rdmult, rate, 0) > rd`. `i32::MAX` when no useful one exists.
-fn lowest_rate_above(rdmult: i32, rd: i64) -> i32 {
-    if rdmult <= 0 || !(0..i64::MAX >> 10).contains(&rd) {
-        return i32::MAX;
-    }
-    let cost = (rd + 1 << 9) - (1 << 9 >> 1);
-    let rate = (cost + i64::from(rdmult) - 1) / i64::from(rdmult);
-    rate.min(i64::from(i32::MAX)) as i32
-}
-unsafe extern "C-unwind" fn search_tx_type(
+
+// SAFETY: Caller guarantees `cpi` is a valid `AV1_COMP` (read-only across tile
+// threads), `x` is a valid thread-local `MACROBLOCK` with valid plane buffers
+// and `dqcoeff_buf`, and `txb_ctx` is valid for `(blk_row, blk_col)`.
+unsafe fn search_tx_type(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
     plane: i32,
@@ -12400,47 +11063,45 @@ unsafe extern "C-unwind" fn search_tx_type(
     txb_ctx: *const TXB_CTX,
     ftxs_mode: FAST_TX_SEARCH_MODE,
     ref_best_rd: i64,
-    best_rd_stats: *mut RD_STATS,
+    best_rd_stats: &mut RD_STATS,
 ) {
-    let cm: *const AV1_COMMON = &(*cpi).common;
+    let cm: *const AV1_COMMON = &raw const (*cpi).common;
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    let txfm_params: *const TxfmSearchParams = &raw mut (*x).txfm_search_params;
-    let mut best_rd: i64 = i64::MAX as i64;
-    let mut best_eob: u16 = 0 as u16;
-    let mut best_tx_type: TX_TYPE = DCT_DCT as i32 as TX_TYPE;
+    let mbmi: *mut MB_MODE_INFO = *(*xd).mi;
+    let txfm_params: *const TxfmSearchParams = &raw const (*x).txfm_search_params;
+    let mut best_rd: i64 = i64::MAX;
+    let mut best_eob: u16 = 0;
+    let mut best_tx_type: TX_TYPE = DCT_DCT as TX_TYPE;
     let mut rate_cost: i32 = 0;
-    let p: *mut macroblock_plane =
-        &raw mut *((*x).plane).as_mut_ptr().offset(plane as isize) as *mut macroblock_plane;
-    let orig_dqcoeff: *mut tran_low_t = (*p).dqcoeff;
-    let mut best_dqcoeff: *mut tran_low_t = (*x).dqcoeff_buf;
-    let tx_type_map_idx: i32 = if plane != 0 {
+    let p: *mut macroblock_plane = &raw mut (*x).plane[plane as usize];
+    let orig_dqcoeff = (*p).dqcoeff;
+    let mut best_dqcoeff = (*x).dqcoeff_buf;
+    let tx_type_map_idx: isize = if plane != 0 {
         0
     } else {
-        blk_row * (*xd).tx_type_map_stride + blk_col
+        (blk_row as isize) * ((*xd).tx_type_map_stride as isize) + (blk_col as isize)
     };
-    av1_invalid_rd_stats(best_rd_stats);
-    let mut skip_trellis: i32 = (is_trellis_used(
-        (*cpi).optimize_seg_arr[(**((*xd).mi).offset(0)).segment_id() as usize],
-        DRY_RUN_NORMAL as i32 as RUN_TYPE,
-    ) == 0) as i32;
-    let mut best_txb_ctx: u8 = 0 as u8;
-    let mut txk_allowed: TX_TYPE = TX_TYPES as i32 as TX_TYPE;
+    *best_rd_stats = core::invalid_rd_stats();
+    let initial_skip_trellis = i32::from(
+        is_trellis_used(
+            (*cpi).optimize_seg_arr[(*mbmi).segment_id() as usize],
+            DRY_RUN_NORMAL as RUN_TYPE,
+        ) == 0,
+    );
+    let mut best_txb_ctx: u8 = 0;
+    let mut txk_allowed: TX_TYPE = TX_TYPES as TX_TYPE;
     let mut txk_map: [i32; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
-    let dequant_shift: i32 = if is_cur_buf_hbd(xd) != 0 {
-        (*xd).bd - 5
-    } else {
-        3
-    };
-    let qstep: i32 = *((*x).plane[plane as usize].dequant_QTX).offset(1) as i32 >> dequant_shift;
-    let txw: u8 = tx_size_wide[tx_size as usize] as u8;
-    let txh: u8 = tx_size_high[tx_size as usize] as u8;
+    let is_hbd = is_cur_buf_hbd(xd) != 0;
+    let bd = (*xd).bd;
+    let dequant_shift = if is_hbd { bd - 5 } else { 3 };
+    let qstep = (*(*p).dequant_QTX.offset(1) as i32) >> dequant_shift;
+    let txw = tx_size_wide[tx_size as usize];
+    let txh = tx_size_high[tx_size as usize];
     let mut block_sse: i64 = 0;
     let mut block_mse_q8: u32 = 0;
     let mut dc_only_blk: i32 = 0;
-    let predict_dc_block: bool =
-        (*txfm_params).predict_dc_level >= 1 as u32 && txw as i32 != 64 && txh as i32 != 64;
-    let mut per_px_mean: i64 = i64::MAX as i64;
+    let predict_dc_block = (*txfm_params).predict_dc_level >= 1 && txw != 64 && txh != 64;
+    let mut per_px_mean: i64 = i64::MAX;
     let mut is_border_block: i32 = 0;
     if (*cpi).do_border_pad {
         is_border_block = get_visible_dimensions(
@@ -12449,11 +11110,11 @@ unsafe extern "C-unwind" fn search_tx_type(
             plane_bsize,
             blk_col,
             blk_row,
-            txw as i32,
-            txh as i32,
-            1 != 0,
-            0 as *mut i32,
-            0 as *mut i32,
+            txw,
+            txh,
+            true,
+            ::core::ptr::null_mut(),
+            ::core::ptr::null_mut(),
         );
         if is_border_block != 0 {
             av1_subtract_txb(
@@ -12478,15 +11139,14 @@ unsafe extern "C-unwind" fn search_tx_type(
             blk_row,
             blk_col,
             best_rd_stats,
-            &raw mut block_sse,
-            &raw mut block_mse_q8,
-            &raw mut per_px_mean,
-            &raw mut dc_only_blk,
+            &mut block_sse,
+            &mut block_mse_q8,
+            &mut per_px_mean,
+            &mut dc_only_blk,
         );
-        if (*best_rd_stats).skip_txfm as i32 == 1 {
-            let tx_type: TX_TYPE = DCT_DCT as i32 as TX_TYPE;
+        if best_rd_stats.skip_txfm == 1 {
             if plane == 0 {
-                *((*xd).tx_type_map).offset(tx_type_map_idx as isize) = tx_type as u8;
+                *(*xd).tx_type_map.offset(tx_type_map_idx) = DCT_DCT as u8;
             }
             return;
         }
@@ -12501,21 +11161,17 @@ unsafe extern "C-unwind" fn search_tx_type(
             &raw mut block_mse_q8,
         );
         c_assert!(
-            block_mse_q8
-                != (2147483647 as u32)
-                    .wrapping_mul(2 as u32)
-                    .wrapping_add(1 as u32),
+            block_mse_q8 != u32::MAX,
             c"block_mse_q8 != UINT_MAX",
             c"upstream/aom/av1/encoder/tx_search.c",
             2128,
             c"search_tx_type"
         );
     }
-    let mut tx_mask: u16 = 0;
-    if dc_only_blk != 0 || (*cpi).sf.rt_sf.dct_only_palette_nonrd == 1 {
-        tx_mask = (1 << DCT_DCT as i32) as u16;
+    let allowed_tx_mask = if dc_only_blk != 0 || (*cpi).sf.rt_sf.dct_only_palette_nonrd == 1 {
+        1u16 << DCT_DCT
     } else {
-        tx_mask = get_tx_mask(
+        get_tx_mask(
             cpi,
             x,
             plane,
@@ -12527,39 +11183,30 @@ unsafe extern "C-unwind" fn search_tx_type(
             txb_ctx,
             ftxs_mode,
             ref_best_rd,
-            &raw mut txk_allowed,
-            txk_map.as_mut_ptr(),
-        );
-    }
-    let allowed_tx_mask: u16 = tx_mask;
-    if is_cur_buf_hbd(xd) != 0 {
-        block_sse = block_sse + (1 << ((*xd).bd - 8) * 2 >> 1) as i64 >> ((*xd).bd - 8) * 2;
-        block_mse_q8 =
-            block_mse_q8.wrapping_add((1 << ((*xd).bd - 8) * 2 >> 1) as u32) >> ((*xd).bd - 8) * 2;
-    }
-    block_sse *= 16 as i64;
-    let perform_block_coeff_opt: i32 = (block_mse_q8 as u64
-        <= ((*txfm_params).coeff_opt_thresholds[0] as u64)
-            .wrapping_mul(qstep as u64)
-            .wrapping_mul(qstep as u64)) as i32;
-    skip_trellis |= (perform_block_coeff_opt == 0) as i32;
-    let mut use_transform_domain_distortion: i32 = ((*txfm_params).use_transform_domain_distortion
-        > 0 as u32
-        && block_mse_q8 >= (*txfm_params).tx_domain_dist_threshold
-        && txsize_sqr_up_map[tx_size as usize] as i32 != TX_64X64 as i32
-        && dc_only_blk == 0) as i32;
-    let mut calc_pixel_domain_distortion_final: i32 =
-        ((*txfm_params).use_transform_domain_distortion == 1 as u32
-            && use_transform_domain_distortion != 0
-            && (*x).rd_model as i32 != LOW_TXFM_RD as i32) as i32;
-    if calc_pixel_domain_distortion_final != 0
-        && ((txk_allowed as i32) < TX_TYPES as i32 || allowed_tx_mask as i32 == 0x1)
-    {
-        use_transform_domain_distortion = 0;
-        calc_pixel_domain_distortion_final = use_transform_domain_distortion;
-    }
-    let eobs_ptr: *const u16 = (*x).plane[plane as usize].eobs;
-    let mut txfm_param: TxfmParam = txfm_param {
+            &mut txk_allowed,
+            &mut txk_map,
+        )
+    };
+    let cfg = core::compute_search_tx_type_config(
+        block_sse,
+        block_mse_q8,
+        is_hbd,
+        bd,
+        qstep,
+        tx_size,
+        dc_only_blk,
+        initial_skip_trellis,
+        (*txfm_params).coeff_opt_thresholds[0],
+        (*txfm_params).use_transform_domain_distortion,
+        (*txfm_params).tx_domain_dist_threshold,
+        (*x).rd_model,
+        txk_allowed,
+        allowed_tx_mask,
+    );
+    let block_sse = cfg.block_sse;
+    let mut skip_trellis = cfg.skip_trellis;
+    let eobs_ptr: *const u16 = (*p).eobs;
+    let mut txfm_param = TxfmParam {
         tx_type: 0,
         tx_size: 0,
         lossless: 0,
@@ -12568,258 +11215,212 @@ unsafe extern "C-unwind" fn search_tx_type(
         tx_set_type: 0,
         eob: 0,
     };
-    let mut quant_param: QUANT_PARAM = QUANT_PARAM {
+    let mut quant_param = QUANT_PARAM {
         log_scale: 0,
         tx_size: 0,
-        qmatrix: 0 as *const qm_val_t,
-        iqmatrix: 0 as *const qm_val_t,
+        qmatrix: ::core::ptr::null(),
+        iqmatrix: ::core::ptr::null(),
         use_quant_b_adapt: 0,
         use_optimize_b: 0,
         xform_quant_idx: 0,
     };
-    let mut skip_trellis_based_on_satd: [i32; 16] = [0; 16];
-    av1_setup_xform(
-        cm,
-        x,
-        tx_size,
-        DCT_DCT as i32 as TX_TYPE,
-        &raw mut txfm_param,
-    );
+    let mut skip_trellis_based_on_satd = [0i32; 16];
+    av1_setup_xform(cm, x, tx_size, DCT_DCT as TX_TYPE, &raw mut txfm_param);
     av1_setup_quant(
         tx_size,
-        (skip_trellis == 0) as i32,
-        if skip_trellis != 0 {
-            if USE_B_QUANT_NO_TRELLIS != 0 {
-                AV1_XFORM_QUANT_B as i32
-            } else {
-                AV1_XFORM_QUANT_FP as i32
-            }
-        } else {
-            AV1_XFORM_QUANT_FP as i32
-        },
+        i32::from(skip_trellis == 0),
+        core::quant_mode_for_skip_trellis(skip_trellis),
         (*cpi).oxcf.q_cfg.quant_b_adapt,
         &raw mut quant_param,
     );
-    let mut idx: i32 = 0;
-    while idx < TX_TYPES as i32 {
-        let tx_type_0: TX_TYPE = txk_map[idx as usize] as TX_TYPE;
-        if !(tx_type_0 as i32 == TX_TYPE_INVALID as i32
-            || !check_bit_mask(allowed_tx_mask, tx_type_0 as i32))
+    let reduced_tx_set = (*cm).features.reduced_tx_set_used as i32;
+    let high_energy_thresh = 128i64 * 128i64 * tx_size_2d[tx_size as usize] as i64;
+    let is_high_energy = block_sse >= high_energy_thresh;
+    let seg_id = (*mbmi).segment_id() as i32;
+    for &tx_type_i32 in &txk_map {
+        if tx_type_i32 == TX_TYPE_INVALID as i32
+            || !core::check_bit_mask(allowed_tx_mask, tx_type_i32)
         {
-            txfm_param.tx_type = tx_type_0;
-            if av1_use_qmatrix(&(*cm).quant_params, xd, (*mbmi).segment_id() as i32) {
-                av1_setup_qmatrix(
-                    &(*cm).quant_params,
-                    xd,
-                    plane,
-                    tx_size,
-                    tx_type_0,
-                    &raw mut quant_param,
-                );
-            }
-            if plane == 0 {
-                *((*xd).tx_type_map).offset(tx_type_map_idx as isize) = tx_type_0 as u8;
-            }
-            let mut this_rd_stats: RD_STATS = RD_STATS {
-                rate: 0,
-                zero_rate: 0,
-                dist: 0,
-                rdcost: 0,
-                sse: 0,
-                skip_txfm: 0,
-            };
-            av1_invalid_rd_stats(&raw mut this_rd_stats);
-            if is_border_block != 0 {
-                av1_subtract_txb(
-                    x,
-                    plane,
-                    plane_bsize,
-                    blk_col,
-                    blk_row,
-                    tx_size,
-                    tx_type_0,
-                    (*cpi).do_border_pad,
-                );
-            }
-            if dc_only_blk == 0 {
-                av1_xform(
-                    x,
-                    plane,
-                    block,
-                    blk_row,
-                    blk_col,
-                    plane_bsize,
-                    &raw mut txfm_param,
-                );
-            } else {
-                av1_xform_dc_only(x, plane, block, &raw mut txfm_param, per_px_mean);
-            }
-            skip_trellis_based_on_satd[tx_type_0 as usize] = skip_trellis_opt_based_on_satd(
-                x,
+            continue;
+        }
+        let tx_type_0 = tx_type_i32 as TX_TYPE;
+        txfm_param.tx_type = tx_type_0;
+        if av1_use_qmatrix(&raw const (*cm).quant_params, xd, seg_id) {
+            av1_setup_qmatrix(
+                &raw const (*cm).quant_params,
+                xd,
+                plane,
+                tx_size,
+                tx_type_0,
                 &raw mut quant_param,
+            );
+        }
+        if plane == 0 {
+            *(*xd).tx_type_map.offset(tx_type_map_idx) = tx_type_0 as u8;
+        }
+        let mut this_rd_stats = core::invalid_rd_stats();
+        if is_border_block != 0 {
+            av1_subtract_txb(
+                x,
+                plane,
+                plane_bsize,
+                blk_col,
+                blk_row,
+                tx_size,
+                tx_type_0,
+                (*cpi).do_border_pad,
+            );
+        }
+        if dc_only_blk == 0 {
+            av1_xform(
+                x,
+                plane,
+                block,
+                blk_row,
+                blk_col,
+                plane_bsize,
+                &raw mut txfm_param,
+            );
+        } else {
+            av1_xform_dc_only(x, plane, block, &raw mut txfm_param, per_px_mean);
+        }
+        skip_trellis_based_on_satd[tx_type_0 as usize] = skip_trellis_opt_based_on_satd(
+            x,
+            &mut quant_param,
+            plane,
+            block,
+            tx_size,
+            (*cpi).oxcf.q_cfg.quant_b_adapt,
+            qstep,
+            (*txfm_params).coeff_opt_thresholds[1],
+            skip_trellis,
+            dc_only_blk,
+        );
+        av1_quant(x, plane, block, &raw mut txfm_param, &raw mut quant_param);
+        if quant_param.use_optimize_b != 0 {
+            optimize_b_below(
+                cpi,
+                x,
                 plane,
                 block,
                 tx_size,
-                (*cpi).oxcf.q_cfg.quant_b_adapt,
-                qstep,
-                (*txfm_params).coeff_opt_thresholds[1],
-                skip_trellis,
-                dc_only_blk,
+                tx_type_0,
+                txb_ctx,
+                &raw mut rate_cost,
+                core::lowest_rate_above((*x).rdmult, best_rd),
             );
-            av1_quant(x, plane, block, &raw mut txfm_param, &raw mut quant_param);
-            if quant_param.use_optimize_b != 0 {
-                optimize_b_below(
-                    cpi as *const AV1_COMP,
-                    x,
-                    plane,
-                    block,
-                    tx_size,
-                    tx_type_0,
-                    txb_ctx,
-                    &raw mut rate_cost,
-                    lowest_rate_above((*x).rdmult, best_rd),
-                );
-            } else {
-                rate_cost = cost_coeffs(
-                    x,
-                    plane,
-                    block,
-                    tx_size,
-                    tx_type_0,
-                    txb_ctx,
-                    (*cm).features.reduced_tx_set_used as i32,
-                );
-            }
-            if !((rate_cost as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-                + (0 * (1 << RDDIV_BITS)) as i64
-                > best_rd)
-            {
-                if *eobs_ptr.offset(block as isize) as i32 == 0 {
-                    this_rd_stats.sse = block_sse;
-                    this_rd_stats.dist = this_rd_stats.sse;
-                } else if dc_only_blk != 0 {
-                    this_rd_stats.sse = block_sse;
-                    this_rd_stats.dist = dist_block_px_domain(
-                        cpi,
-                        x,
-                        plane,
-                        plane_bsize,
-                        block,
-                        blk_row,
-                        blk_col,
-                        tx_size,
-                    );
-                } else if use_transform_domain_distortion != 0 {
-                    let scan_order: *const SCAN_ORDER =
-                        get_scan(txfm_param.tx_size, txfm_param.tx_type) as *const SCAN_ORDER;
-                    dist_block_tx_domain(
-                        x,
-                        plane,
-                        block,
-                        tx_size,
-                        quant_param.qmatrix,
-                        (*scan_order).scan,
-                        &raw mut this_rd_stats.dist,
-                        &raw mut this_rd_stats.sse,
-                    );
-                } else {
-                    let mut sse_diff: i64 = i64::MAX as i64;
-                    let high_energy_thresh: i64 =
-                        128 as i64 * 128 as i64 * tx_size_2d[tx_size as usize] as i64;
-                    let is_high_energy: i32 = (block_sse >= high_energy_thresh) as i32;
-                    if tx_size as i32 == TX_64X64 as i32 || is_high_energy != 0 {
-                        let scan_order_0: *const SCAN_ORDER =
-                            get_scan(txfm_param.tx_size, txfm_param.tx_type) as *const SCAN_ORDER;
-                        dist_block_tx_domain(
-                            x,
-                            plane,
-                            block,
-                            tx_size,
-                            quant_param.qmatrix,
-                            (*scan_order_0).scan,
-                            &raw mut this_rd_stats.dist,
-                            &raw mut this_rd_stats.sse,
-                        );
-                        sse_diff = block_sse - this_rd_stats.sse;
-                    }
-                    if tx_size as i32 != TX_64X64 as i32
-                        || is_high_energy == 0
-                        || (sse_diff * 2 as i64) < this_rd_stats.sse
-                    {
-                        let tx_domain_dist: i64 = this_rd_stats.dist;
-                        this_rd_stats.dist = dist_block_px_domain(
-                            cpi,
-                            x,
-                            plane,
-                            plane_bsize,
-                            block,
-                            blk_row,
-                            blk_col,
-                            tx_size,
-                        );
-                        if is_high_energy != 0 && this_rd_stats.dist < tx_domain_dist {
-                            this_rd_stats.dist = tx_domain_dist;
-                        }
-                    } else {
-                        c_assert!(
-                            sse_diff < 9223372036854775807 as i64,
-                            c"sse_diff < INT64_MAX",
-                            c"upstream/aom/av1/encoder/tx_search.c",
-                            2285,
-                            c"search_tx_type"
-                        );
-                        this_rd_stats.dist += sse_diff;
-                    }
-                    this_rd_stats.sse = block_sse;
-                }
-                this_rd_stats.rate = rate_cost;
-                let rd: i64 =
-                    (this_rd_stats.rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-                        + this_rd_stats.dist * (1 << RDDIV_BITS) as i64;
-                if rd < best_rd {
-                    best_rd = rd;
-                    *best_rd_stats = this_rd_stats;
-                    best_tx_type = tx_type_0;
-                    best_txb_ctx =
-                        *((*x).plane[plane as usize].txb_entropy_ctx).offset(block as isize);
-                    best_eob = *((*x).plane[plane as usize].eobs).offset(block as isize);
-                    let tmp_dqcoeff: *mut tran_low_t = best_dqcoeff;
-                    best_dqcoeff = (*p).dqcoeff;
-                    (*p).dqcoeff = tmp_dqcoeff;
-                }
-                if (*cpi).sf.tx_sf.adaptive_txb_search_level != 0 {
-                    if best_rd - (best_rd >> (*cpi).sf.tx_sf.adaptive_txb_search_level)
-                        > ref_best_rd
-                    {
-                        break;
-                    }
-                }
-                if (*cpi).sf.tx_sf.tx_type_search.skip_tx_search != 0 && best_eob == 0 {
-                    break;
-                }
-            }
+        } else {
+            rate_cost =
+                av1_cost_coeffs_txb(x, plane, block, tx_size, tx_type_0, txb_ctx, reduced_tx_set);
         }
-        idx += 1;
+        if core::rdcost((*x).rdmult, rate_cost, 0) > best_rd {
+            continue;
+        }
+        let eob = *eobs_ptr.offset(block as isize);
+        if eob == 0 {
+            this_rd_stats.sse = block_sse;
+            this_rd_stats.dist = block_sse;
+        } else if dc_only_blk != 0 {
+            this_rd_stats.sse = block_sse;
+            this_rd_stats.dist =
+                dist_block_px_domain(cpi, x, plane, plane_bsize, block, blk_row, blk_col, tx_size);
+        } else if cfg.use_transform_domain_distortion {
+            let scan_order = get_scan(txfm_param.tx_size, txfm_param.tx_type);
+            dist_block_tx_domain(
+                x,
+                plane,
+                block,
+                tx_size,
+                quant_param.qmatrix,
+                (*scan_order).scan,
+                &mut this_rd_stats.dist,
+                &mut this_rd_stats.sse,
+            );
+        } else {
+            let mut sse_diff: i64 = i64::MAX;
+            if tx_size as i32 == TX_64X64 as i32 || is_high_energy {
+                let scan_order = get_scan(txfm_param.tx_size, txfm_param.tx_type);
+                dist_block_tx_domain(
+                    x,
+                    plane,
+                    block,
+                    tx_size,
+                    quant_param.qmatrix,
+                    (*scan_order).scan,
+                    &mut this_rd_stats.dist,
+                    &mut this_rd_stats.sse,
+                );
+                sse_diff = block_sse - this_rd_stats.sse;
+            }
+            if tx_size as i32 != TX_64X64 as i32
+                || !is_high_energy
+                || (sse_diff * 2) < this_rd_stats.sse
+            {
+                let tx_domain_dist = this_rd_stats.dist;
+                this_rd_stats.dist = dist_block_px_domain(
+                    cpi,
+                    x,
+                    plane,
+                    plane_bsize,
+                    block,
+                    blk_row,
+                    blk_col,
+                    tx_size,
+                );
+                if is_high_energy && this_rd_stats.dist < tx_domain_dist {
+                    this_rd_stats.dist = tx_domain_dist;
+                }
+            } else {
+                c_assert!(
+                    sse_diff < i64::MAX,
+                    c"sse_diff < INT64_MAX",
+                    c"upstream/aom/av1/encoder/tx_search.c",
+                    2285,
+                    c"search_tx_type"
+                );
+                this_rd_stats.dist += sse_diff;
+            }
+            this_rd_stats.sse = block_sse;
+        }
+        this_rd_stats.rate = rate_cost;
+        let rd = core::rdcost((*x).rdmult, this_rd_stats.rate, this_rd_stats.dist);
+        if rd < best_rd {
+            best_rd = rd;
+            *best_rd_stats = this_rd_stats;
+            best_tx_type = tx_type_0;
+            best_txb_ctx = *(*p).txb_entropy_ctx.offset(block as isize);
+            best_eob = eob;
+            ::core::mem::swap(&mut best_dqcoeff, &mut (*p).dqcoeff);
+        }
+        if core::should_early_break_tx_type(
+            best_rd,
+            ref_best_rd,
+            (*cpi).sf.tx_sf.adaptive_txb_search_level,
+            (*cpi).sf.tx_sf.tx_type_search.skip_tx_search,
+            best_eob,
+        ) {
+            break;
+        }
     }
     c_assert!(
-        best_rd != 9223372036854775807 as i64,
+        best_rd != i64::MAX,
         c"best_rd != INT64_MAX",
         c"upstream/aom/av1/encoder/tx_search.c",
         2364,
         c"search_tx_type"
     );
-    (*best_rd_stats).skip_txfm = (best_eob as i32 == 0) as i32 as u8;
+    best_rd_stats.skip_txfm = u8::from(best_eob == 0);
     if plane == 0 {
         update_txk_array(xd, blk_row, blk_col, tx_size, best_tx_type);
     }
-    *((*x).plane[plane as usize].txb_entropy_ctx).offset(block as isize) = best_txb_ctx;
-    *((*x).plane[plane as usize].eobs).offset(block as isize) = best_eob;
+    *(*p).txb_entropy_ctx.offset(block as isize) = best_txb_ctx;
+    *(*p).eobs.offset(block as isize) = best_eob;
     skip_trellis = skip_trellis_based_on_satd[best_tx_type as usize];
     (*p).dqcoeff = best_dqcoeff;
-    if calc_pixel_domain_distortion_final != 0 && best_eob as i32 != 0 {
-        (*best_rd_stats).dist =
+    if cfg.calc_pixel_domain_distortion_final && best_eob != 0 {
+        best_rd_stats.dist =
             dist_block_px_domain(cpi, x, plane, plane_bsize, block, blk_row, blk_col, tx_size);
-        (*best_rd_stats).sse = block_sse;
+        best_rd_stats.sse = block_sse;
     }
     if is_border_block != 0 {
         av1_subtract_txb(
@@ -12846,58 +11447,17 @@ unsafe extern "C-unwind" fn search_tx_type(
         skip_trellis,
         best_tx_type,
         0,
-        &raw mut rate_cost,
+        &mut rate_cost,
         best_eob,
     );
     (*p).dqcoeff = orig_dqcoeff;
 }
+
+// SAFETY: Caller guarantees `cpi` is a valid `AV1_COMP`, `x` is a valid
+// thread-local `MACROBLOCK` representing an inter block, and `(blk_row, blk_col)`
+// is within `plane_bsize`.
 #[inline]
-unsafe extern "C-unwind" fn tx_type_rd(
-    cpi: *const AV1_COMP,
-    x: *mut MACROBLOCK,
-    tx_size: TX_SIZE,
-    blk_row: i32,
-    blk_col: i32,
-    block: i32,
-    plane_bsize: i32,
-    txb_ctx: *mut TXB_CTX,
-    rd_stats: *mut RD_STATS,
-    ftxs_mode: FAST_TX_SEARCH_MODE,
-    ref_rdcost: i64,
-) {
-    c_assert!(
-        is_inter_block(*((*x).e_mbd.mi).offset(0)) != 0,
-        c"is_inter_block(x->e_mbd.mi[0])",
-        c"upstream/aom/av1/encoder/tx_search.c",
-        2401,
-        c"tx_type_rd"
-    );
-    let mut this_rd_stats: RD_STATS = RD_STATS {
-        rate: 0,
-        zero_rate: 0,
-        dist: 0,
-        rdcost: 0,
-        sse: 0,
-        skip_txfm: 0,
-    };
-    search_tx_type(
-        cpi,
-        x,
-        0,
-        block,
-        blk_row,
-        blk_col,
-        plane_bsize as BLOCK_SIZE,
-        tx_size,
-        txb_ctx,
-        ftxs_mode,
-        ref_rdcost,
-        &raw mut this_rd_stats,
-    );
-    av1_merge_rd_stats(rd_stats, &raw mut this_rd_stats);
-}
-#[inline]
-unsafe extern "C-unwind" fn try_tx_block_no_split(
+unsafe fn select_tx_block(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
     blk_row: i32,
@@ -12906,319 +11466,14 @@ unsafe extern "C-unwind" fn try_tx_block_no_split(
     tx_size: TX_SIZE,
     depth: i32,
     plane_bsize: BLOCK_SIZE,
-    ta: *const ENTROPY_CONTEXT,
-    tl: *const ENTROPY_CONTEXT,
-    txfm_partition_ctx: i32,
-    rd_stats: *mut RD_STATS,
-    ref_best_rd: i64,
-    ftxs_mode: FAST_TX_SEARCH_MODE,
-    no_split: *mut TxCandidateInfo,
-) {
-    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    let p: *mut macroblock_plane =
-        &raw mut *((*x).plane).as_mut_ptr().offset(0) as *mut macroblock_plane;
-    let pta: *const ENTROPY_CONTEXT = ta.offset(blk_col as isize);
-    let ptl: *const ENTROPY_CONTEXT = tl.offset(blk_row as isize);
-    let txs_ctx: TX_SIZE = get_txsize_entropy_ctx(tx_size) as TX_SIZE;
-    let mut txb_ctx: TXB_CTX = txb_ctx {
-        txb_skip_ctx: 0,
-        dc_sign_ctx: 0,
-    };
-    get_txb_ctx(plane_bsize, tx_size, 0, pta, ptl, &raw mut txb_ctx);
-    let zero_blk_rate: i32 = (*x).coeff_costs.coeff_costs[txs_ctx as usize]
-        [PLANE_TYPE_Y as i32 as usize]
-        .txb_skip_cost[txb_ctx.txb_skip_ctx as usize][1];
-    (*rd_stats).zero_rate = zero_blk_rate;
-    let index: i32 = av1_get_txb_size_index(plane_bsize, blk_row, blk_col) as i32;
-    (*mbmi).inter_tx_size[index as usize] = tx_size;
-    tx_type_rd(
-        cpi,
-        x,
-        tx_size,
-        blk_row,
-        blk_col,
-        block,
-        plane_bsize as i32,
-        &raw mut txb_ctx,
-        rd_stats,
-        ftxs_mode,
-        ref_best_rd,
-    );
-    c_assert!(
-        (*rd_stats).rate < 2147483647,
-        c"rd_stats->rate < INT_MAX",
-        c"upstream/aom/av1/encoder/tx_search.c",
-        2430,
-        c"try_tx_block_no_split"
-    );
-    let pick_skip_txfm: i32 = ((*xd).lossless[(*mbmi).segment_id() as usize] == 0
-        && ((*rd_stats).skip_txfm as i32 == 1
-            || ((*rd_stats).rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-                + (*rd_stats).dist * (1 << RDDIV_BITS) as i64
-                >= (zero_blk_rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-                    + (*rd_stats).sse * (1 << RDDIV_BITS) as i64))
-        as i32;
-    if pick_skip_txfm != 0 {
-        (*rd_stats).rate = zero_blk_rate;
-        (*rd_stats).dist = (*rd_stats).sse;
-        *((*p).eobs).offset(block as isize) = 0 as u16;
-        update_txk_array(xd, blk_row, blk_col, tx_size, DCT_DCT as i32 as TX_TYPE);
-    }
-    (*rd_stats).skip_txfm = pick_skip_txfm as u8;
-    if tx_size as i32 > TX_4X4 as i32 && depth < MAX_VARTX_DEPTH {
-        (*rd_stats).rate += (*x).mode_costs.txfm_partition_cost[txfm_partition_ctx as usize][0];
-    }
-    (*no_split).rd = ((*rd_stats).rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-        + (*rd_stats).dist * (1 << RDDIV_BITS) as i64;
-    (*no_split).txb_entropy_ctx = *((*p).txb_entropy_ctx).offset(block as isize) as i32;
-    (*no_split).tx_type = *((*xd).tx_type_map)
-        .offset((blk_row * (*xd).tx_type_map_stride + blk_col) as isize)
-        as TX_TYPE;
-}
-#[inline]
-unsafe extern "C-unwind" fn try_tx_block_split(
-    cpi: *const AV1_COMP,
-    x: *mut MACROBLOCK,
-    blk_row: i32,
-    blk_col: i32,
-    mut block: i32,
-    tx_size: TX_SIZE,
-    depth: i32,
-    plane_bsize: BLOCK_SIZE,
-    ta: *mut ENTROPY_CONTEXT,
-    tl: *mut ENTROPY_CONTEXT,
-    tx_above: *mut TXFM_CONTEXT,
-    tx_left: *mut TXFM_CONTEXT,
-    txfm_partition_ctx: i32,
-    no_split_rd: i64,
-    ref_best_rd: i64,
-    ftxs_mode: FAST_TX_SEARCH_MODE,
-    split_rd_stats: *mut RD_STATS,
-) {
-    c_assert!(
-        (tx_size as i32) < TX_SIZES_ALL as i32,
-        c"tx_size < TX_SIZES_ALL",
-        c"upstream/aom/av1/encoder/tx_search.c",
-        2463,
-        c"try_tx_block_split"
-    );
-    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let max_blocks_high: i32 = max_block_high(xd, plane_bsize, 0) as i32;
-    let max_blocks_wide: i32 = max_block_wide(xd, plane_bsize, 0) as i32;
-    let txb_width: i32 = tx_size_wide_unit[tx_size as usize];
-    let txb_height: i32 = tx_size_high_unit[tx_size as usize];
-    let sub_txs: TX_SIZE = sub_tx_size_map[tx_size as usize];
-    let sub_txb_width: i32 = tx_size_wide_unit[sub_txs as usize];
-    let sub_txb_height: i32 = tx_size_high_unit[sub_txs as usize];
-    let sub_step: i32 = sub_txb_width * sub_txb_height;
-    let nblks: i32 = txb_height / sub_txb_height * (txb_width / sub_txb_width);
-    c_assert!(
-        nblks > 0,
-        c"nblks > 0",
-        c"upstream/aom/av1/encoder/tx_search.c",
-        2475,
-        c"try_tx_block_split"
-    );
-    av1_init_rd_stats(split_rd_stats);
-    (*split_rd_stats).rate = (*x).mode_costs.txfm_partition_cost[txfm_partition_ctx as usize][1];
-    let mut r: i32 = 0;
-    let mut blk_idx: i32 = 0;
-    while r < txb_height {
-        let offsetr: i32 = blk_row + r;
-        if offsetr >= max_blocks_high {
-            break;
-        }
-        let mut c: i32 = 0;
-        while c < txb_width {
-            c_assert!(
-                blk_idx < 4,
-                c"blk_idx < 4",
-                c"upstream/aom/av1/encoder/tx_search.c",
-                2484,
-                c"try_tx_block_split"
-            );
-            let offsetc: i32 = blk_col + c;
-            if !(offsetc >= max_blocks_wide) {
-                let mut this_rd_stats: RD_STATS = RD_STATS {
-                    rate: 0,
-                    zero_rate: 0,
-                    dist: 0,
-                    rdcost: 0,
-                    sse: 0,
-                    skip_txfm: 0,
-                };
-                let mut this_cost_valid: i32 = 1;
-                select_tx_block(
-                    cpi,
-                    x,
-                    offsetr,
-                    offsetc,
-                    block,
-                    sub_txs,
-                    depth + 1,
-                    plane_bsize,
-                    ta,
-                    tl,
-                    tx_above,
-                    tx_left,
-                    &raw mut this_rd_stats,
-                    no_split_rd / nblks as i64,
-                    ref_best_rd - (*split_rd_stats).rdcost,
-                    &raw mut this_cost_valid,
-                    ftxs_mode,
-                    -1,
-                );
-                if this_cost_valid == 0 {
-                    (*split_rd_stats).rdcost = i64::MAX as i64;
-                    return;
-                }
-                av1_merge_rd_stats(split_rd_stats, &raw mut this_rd_stats);
-                (*split_rd_stats).rdcost = ((*split_rd_stats).rate as i64 * (*x).rdmult as i64
-                    + (1 << 9 >> 1) as i64
-                    >> 9)
-                    + (*split_rd_stats).dist * (1 << RDDIV_BITS) as i64;
-                if (*split_rd_stats).rdcost > ref_best_rd {
-                    (*split_rd_stats).rdcost = i64::MAX as i64;
-                    return;
-                }
-                block += sub_step;
-            }
-            c += sub_txb_width;
-            blk_idx += 1;
-        }
-        r += sub_txb_height;
-    }
-}
-extern "C-unwind" fn get_var(mean: f32, x2_sum: f64, num: i32) -> f32 {
-    let e_x2: f32 = (x2_sum / num as f64) as f32;
-    let diff: f32 = e_x2 - mean * mean;
-    return diff;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_blk_var_dev(
-    data: *const i16,
-    stride: i32,
-    bw: i32,
-    bh: i32,
-    dev_of_mean: *mut f32,
-    var_of_vars: *mut f32,
-) {
-    let data_ptr: *const i16 = &*data.offset(0) as *const i16;
-    let subh: i32 = if bh >= bw { bh >> 1 } else { bh };
-    let subw: i32 = if bw >= bh { bw >> 1 } else { bw };
-    let num: i32 = bw * bh;
-    let sub_num: i32 = subw * subh;
-    let mut total_x_sum: i32 = 0;
-    let mut total_x2_sum: i64 = 0 as i64;
-    let mut blk_idx: i32 = 0;
-    let mut var_sum: f32 = 0.0f32;
-    let mut mean_sum: f32 = 0.0f32;
-    let mut var2_sum: f64 = 0.0f64;
-    let mut mean2_sum: f64 = 0.0f64;
-    let mut row: i32 = 0;
-    while row < bh {
-        let mut col: i32 = 0;
-        while col < bw {
-            let mut x_sum: i32 = 0;
-            let mut x2_sum: i64 = 0;
-            aom_get_blk_sse_sum.expect("non-null function pointer")(
-                data_ptr
-                    .offset((row * stride) as isize)
-                    .offset(col as isize),
-                stride,
-                subw,
-                subh,
-                &raw mut x_sum,
-                &raw mut x2_sum,
-            );
-            total_x_sum += x_sum;
-            total_x2_sum += x2_sum;
-            let mean: f32 = x_sum as f32 / sub_num as f32;
-            let var: f32 = get_var(mean, x2_sum as f64, sub_num) as f32;
-            mean_sum += mean;
-            mean2_sum += (mean * mean) as f64;
-            var_sum += var;
-            var2_sum += (var * var) as f64;
-            blk_idx += 1;
-            col += subw;
-        }
-        row += subh;
-    }
-    let lvl0_mean: f32 = total_x_sum as f32 / num as f32;
-    let block_var: f32 = get_var(lvl0_mean, total_x2_sum as f64, num) as f32;
-    mean_sum += lvl0_mean;
-    mean2_sum += (lvl0_mean * lvl0_mean) as f64;
-    var_sum += block_var;
-    var2_sum += (block_var * block_var) as f64;
-    let av_mean: f32 = mean_sum / 5 as f32;
-    if blk_idx > 1 {
-        *dev_of_mean = get_dev(av_mean, mean2_sum, blk_idx + 1);
-        let mean_var: f32 = var_sum / (blk_idx + 1) as f32;
-        *var_of_vars = get_var(mean_var, var2_sum, blk_idx + 1);
-    }
-}
-unsafe extern "C-unwind" fn prune_tx_split_no_split(
-    x: *mut MACROBLOCK,
-    bsize: BLOCK_SIZE,
-    blk_row: i32,
-    blk_col: i32,
-    tx_size: TX_SIZE,
-    try_no_split: *mut i32,
-    try_split: *mut i32,
-    pruning_level: i32,
-) {
-    let diff_stride: i32 = block_size_wide[bsize as usize] as i32;
-    let diff: *const i16 = ((*x).plane[0].src_diff)
-        .offset((4 * blk_row * diff_stride) as isize)
-        .offset((4 * blk_col) as isize);
-    let bw: i32 = tx_size_wide[tx_size as usize];
-    let bh: i32 = tx_size_high[tx_size as usize];
-    let mut dev_of_means: f32 = 0.0f32;
-    let mut var_of_vars: f32 = 0.0f32;
-    get_blk_var_dev(
-        diff,
-        diff_stride,
-        bw,
-        bh,
-        &raw mut dev_of_means,
-        &raw mut var_of_vars,
-    );
-    let dc_q: i32 = *((*x).plane[0].dequant_QTX).offset(0) as i32 >> 3;
-    let ac_q: i32 = *((*x).plane[0].dequant_QTX).offset(1) as i32 >> 3;
-    let no_split_thresh_scales: [i32; 4] = [0, 24, 8, 8];
-    let no_split_thresh_scale: i32 = no_split_thresh_scales[pruning_level as usize];
-    let split_thresh_scales: [i32; 4] = [0, 24, 10, 8];
-    let split_thresh_scale: i32 = split_thresh_scales[pruning_level as usize];
-    if dev_of_means <= dc_q as f32
-        && split_thresh_scale as f32 * var_of_vars <= (ac_q * ac_q) as f32
-    {
-        *try_split = 0;
-    }
-    if dev_of_means > (no_split_thresh_scale * dc_q) as f32
-        && var_of_vars > (no_split_thresh_scale * ac_q * ac_q) as f32
-    {
-        *try_no_split = 0;
-    }
-}
-#[inline]
-unsafe extern "C-unwind" fn select_tx_block(
-    cpi: *const AV1_COMP,
-    x: *mut MACROBLOCK,
-    blk_row: i32,
-    blk_col: i32,
-    block: i32,
-    tx_size: TX_SIZE,
-    depth: i32,
-    plane_bsize: BLOCK_SIZE,
-    ta: *mut ENTROPY_CONTEXT,
-    tl: *mut ENTROPY_CONTEXT,
-    tx_above: *mut TXFM_CONTEXT,
-    tx_left: *mut TXFM_CONTEXT,
-    rd_stats: *mut RD_STATS,
+    ta: &mut [ENTROPY_CONTEXT; 32],
+    tl: &mut [ENTROPY_CONTEXT; 32],
+    tx_above: &mut [TXFM_CONTEXT; 32],
+    tx_left: &mut [TXFM_CONTEXT; 32],
+    rd_stats: &mut RD_STATS,
     prev_level_rd: i64,
     ref_best_rd: i64,
-    is_cost_valid: *mut i32,
+    is_cost_valid: &mut i32,
     ftxs_mode: FAST_TX_SEARCH_MODE,
     blk_idx: i32,
 ) {
@@ -13229,392 +11484,341 @@ unsafe extern "C-unwind" fn select_tx_block(
         2610,
         c"select_tx_block"
     );
-    av1_init_rd_stats(rd_stats);
-    if ref_best_rd < 0 as i64 {
+    *rd_stats = core::init_rd_stats();
+    if ref_best_rd < 0 {
         *is_cost_valid = 0;
         return;
     }
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    c_assert!(blk_row < max_block_high(xd, plane_bsize, 0)
-            && blk_col < max_block_wide(xd, plane_bsize, 0), c"blk_row < max_block_high(xd, plane_bsize, 0) && blk_col < max_block_wide(xd, plane_bsize, 0)", c"upstream/aom/av1/encoder/tx_search.c", 2619, c"select_tx_block");
-    let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    let ctx: i32 = txfm_partition_context(
-        tx_above.offset(blk_col as isize),
-        tx_left.offset(blk_row as isize),
+    c_assert!(
+        blk_row < max_block_high(xd, plane_bsize, 0) && blk_col < max_block_wide(xd, plane_bsize, 0),
+        c"blk_row < max_block_high(xd, plane_bsize, 0) && blk_col < max_block_wide(xd, plane_bsize, 0)",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        2619,
+        c"select_tx_block"
+    );
+    let mbmi: *mut MB_MODE_INFO = *(*xd).mi;
+    let ctx = txfm_partition_context(
+        tx_above[blk_col as usize..].as_ptr(),
+        tx_left[blk_row as usize..].as_ptr(),
         (*mbmi).bsize,
         tx_size,
-    ) as i32;
-    let p: *mut macroblock_plane =
-        &raw mut *((*x).plane).as_mut_ptr().offset(0) as *mut macroblock_plane;
-    let mut try_no_split: i32 = (((*cpi).oxcf.txfm_cfg.enable_tx64 as i32 != 0
-        || txsize_sqr_up_map[tx_size as usize] as i32 != TX_64X64 as i32)
-        && ((*cpi).oxcf.txfm_cfg.enable_rect_tx as i32 != 0
-            || tx_size_wide[tx_size as usize] == tx_size_high[tx_size as usize]))
-        as i32;
-    let mut try_split: i32 = (tx_size as i32 > TX_4X4 as i32 && depth < MAX_VARTX_DEPTH) as i32;
-    let mut no_split: TxCandidateInfo = {
-        let init = TxCandidateInfo {
-            rd: i64::MAX as i64,
-            txb_entropy_ctx: 0,
-            tx_type: TX_TYPES as i32 as TX_TYPE,
-        };
-        init
+    );
+    let p: *mut macroblock_plane = &raw mut (*x).plane[0];
+    let (mut try_no_split, mut try_split) = core::initial_select_tx_try_flags(
+        tx_size,
+        depth,
+        (*cpi).oxcf.txfm_cfg.enable_tx64,
+        (*cpi).oxcf.txfm_cfg.enable_rect_tx,
+    );
+    let mut no_split = TxCandidateInfo {
+        rd: i64::MAX,
+        txb_entropy_ctx: 0,
+        tx_type: TX_TYPES as TX_TYPE,
     };
     if tx_size as i32 != TX_4X4 as i32
         && try_split == 1
         && try_no_split == 1
         && (*cpi).sf.tx_sf.prune_tx_size_level > 0
     {
-        prune_tx_split_no_split(
-            x,
-            plane_bsize,
-            blk_row,
-            blk_col,
-            tx_size,
-            &raw mut try_no_split,
-            &raw mut try_split,
+        let diff_stride = block_size_wide[plane_bsize as usize] as i32;
+        let diff_offset = (4 * blk_row as isize) * (diff_stride as isize) + (4 * blk_col as isize);
+        let diff = (*p).src_diff.offset(diff_offset);
+        let bw = tx_size_wide[tx_size as usize];
+        let bh = tx_size_high[tx_size as usize];
+        let (count, subblocks, subw, subh) = collect_subblock_sse_sums(diff, diff_stride, bw, bh);
+        let (dev_of_means, var_of_vars) =
+            core::compute_blk_var_dev(&subblocks[..count], bw, bh, subw, subh);
+        let dc_q = (*(*p).dequant_QTX as i32) >> 3;
+        let ac_q = (*(*p).dequant_QTX.offset(1) as i32) >> 3;
+        core::decide_tx_split_no_split(
+            dev_of_means,
+            var_of_vars,
+            dc_q,
+            ac_q,
             (*cpi).sf.tx_sf.prune_tx_size_level,
+            &mut try_no_split,
+            &mut try_split,
         );
     }
-    if (*cpi).sf.rt_sf.skip_tx_no_split_var_based_partition != 0 {
-        if (*x).try_merge_partition != 0
-            && try_split != 0
-            && *((*p).eobs).offset(block as isize) as i32 != 0
-        {
-            try_no_split = 0;
-        }
+    if (*cpi).sf.rt_sf.skip_tx_no_split_var_based_partition != 0
+        && (*x).try_merge_partition != 0
+        && try_split != 0
+        && *(*p).eobs.offset(block as isize) != 0
+    {
+        try_no_split = 0;
     }
     if try_no_split != 0 {
-        try_tx_block_no_split(
+        let txs_ctx = get_txsize_entropy_ctx(tx_size);
+        let mut txb_ctx = TXB_CTX {
+            txb_skip_ctx: 0,
+            dc_sign_ctx: 0,
+        };
+        get_txb_ctx(
+            plane_bsize,
+            tx_size,
+            0,
+            ta[blk_col as usize..].as_ptr(),
+            tl[blk_row as usize..].as_ptr(),
+            &raw mut txb_ctx,
+        );
+        let zero_blk_rate = (*x).coeff_costs.coeff_costs[txs_ctx as usize][PLANE_TYPE_Y as usize]
+            .txb_skip_cost[txb_ctx.txb_skip_ctx as usize][1];
+        rd_stats.zero_rate = zero_blk_rate;
+        let index = av1_get_txb_size_index(plane_bsize, blk_row, blk_col) as usize;
+        (*mbmi).inter_tx_size[index] = tx_size;
+        c_assert!(
+            is_inter_block(mbmi) != 0,
+            c"is_inter_block(x->e_mbd.mi[0])",
+            c"upstream/aom/av1/encoder/tx_search.c",
+            2401,
+            c"tx_type_rd"
+        );
+        let mut this_rd_stats = RD_STATS {
+            rate: 0,
+            zero_rate: 0,
+            dist: 0,
+            rdcost: 0,
+            sse: 0,
+            skip_txfm: 0,
+        };
+        search_tx_type(
             cpi,
             x,
+            0,
+            block,
             blk_row,
             blk_col,
-            block,
+            plane_bsize,
+            tx_size,
+            &raw const txb_ctx,
+            ftxs_mode,
+            ref_best_rd,
+            &mut this_rd_stats,
+        );
+        core::merge_rd_stats(rd_stats, &this_rd_stats);
+        let (pick_skip_txfm, no_split_rd) = core::finalize_tx_block_no_split(
+            rd_stats,
+            zero_blk_rate,
+            (*x).rdmult,
+            (*xd).lossless[(*mbmi).segment_id() as usize] != 0,
             tx_size,
             depth,
-            plane_bsize,
-            ta,
-            tl,
-            ctx,
-            rd_stats,
+            (*x).mode_costs.txfm_partition_cost[ctx as usize][0],
+        );
+        if pick_skip_txfm {
+            *(*p).eobs.offset(block as isize) = 0;
+            update_txk_array(xd, blk_row, blk_col, tx_size, DCT_DCT as TX_TYPE);
+        }
+        no_split.rd = no_split_rd;
+        no_split.txb_entropy_ctx = *(*p).txb_entropy_ctx.offset(block as isize) as i32;
+        no_split.tx_type = *(*xd)
+            .tx_type_map
+            .offset((blk_row as isize) * ((*xd).tx_type_map_stride as isize) + (blk_col as isize))
+            as TX_TYPE;
+
+        let skip_mode = (*mbmi).skip_mode() != 0;
+        let is_intrabc = is_intrabc_block(mbmi) != 0;
+        let prune_lvl = (*cpi).sf.tx_sf.prune_inter_tx_split_rd_eval_lvl;
+        core::push_inter_block_tx_no_split_rd(
+            &mut (*x).top_inter_tx_no_split_rd,
+            skip_mode,
+            is_intrabc,
+            no_split.rd,
+            blk_idx,
+            prune_lvl,
+        );
+        let (invalidate, disable_split) = core::evaluate_no_split_adaptive_pruning(
+            no_split.rd,
             ref_best_rd,
-            ftxs_mode,
-            &raw mut no_split,
+            prev_level_rd,
+            (*cpi).sf.tx_sf.adaptive_txb_search_level,
         );
-        push_inter_block_tx_no_split_rd(
-            x,
-            mbmi,
+        if invalidate {
+            *is_cost_valid = 0;
+            return;
+        }
+        if disable_split {
+            try_split = 0;
+        }
+        if (*cpi).sf.tx_sf.txb_split_cap != 0 && *(*p).eobs.offset(block as isize) == 0 {
+            try_split = 0;
+        }
+        if core::prune_tx_split_eval_using_no_split_rd(
+            &(*x).top_inter_tx_no_split_rd,
+            skip_mode,
+            is_intrabc,
             no_split.rd,
             blk_idx,
-            (*cpi).sf.tx_sf.prune_inter_tx_split_rd_eval_lvl,
-        );
-        let search_level: i32 = (*cpi).sf.tx_sf.adaptive_txb_search_level;
-        if search_level != 0 {
-            if no_split.rd - (no_split.rd >> 1 + search_level) > ref_best_rd {
-                *is_cost_valid = 0;
-                return;
-            }
-            if no_split.rd - (no_split.rd >> 2 + search_level) > prev_level_rd {
-                try_split = 0;
-            }
-        }
-        if (*cpi).sf.tx_sf.txb_split_cap != 0 {
-            if *((*p).eobs).offset(block as isize) as i32 == 0 {
-                try_split = 0;
-            }
-        }
-        if prune_tx_split_eval_using_no_split_rd(
-            x,
-            mbmi,
-            no_split.rd,
-            blk_idx,
-            (*cpi).sf.tx_sf.prune_inter_tx_split_rd_eval_lvl,
+            prune_lvl,
         ) {
             try_split = 0;
         }
     }
-    if (*x).e_mbd.bd == 8
-        && try_split != 0
-        && !(ref_best_rd == i64::MAX as i64 && no_split.rd == i64::MAX as i64)
-    {
-        let threshold: i32 = (*cpi).sf.tx_sf.tx_type_search.ml_tx_split_thresh;
+    if (*xd).bd == 8 && try_split != 0 && !(ref_best_rd == i64::MAX && no_split.rd == i64::MAX) {
+        let threshold = (*cpi).sf.tx_sf.tx_type_search.ml_tx_split_thresh;
         if threshold >= 0 {
-            let split_score: i32 =
-                ml_predict_tx_split(x, plane_bsize, blk_row, blk_col, tx_size) as i32;
+            let split_score = if let Some(nn_config) = av1_tx_split_nnconfig_map[tx_size as usize] {
+                let diff_stride = block_size_wide[plane_bsize as usize] as i32;
+                let diff_offset =
+                    (4 * blk_row as isize) * (diff_stride as isize) + (4 * blk_col as isize);
+                let diff = (*p).src_diff.offset(diff_offset);
+                let bw = tx_size_wide[tx_size as usize];
+                let bh = tx_size_high[tx_size as usize];
+                let mut features = Aligned32([0.0f32; 64]);
+                let (count, subblocks, subw, subh) =
+                    collect_subblock_sse_sums(diff, diff_stride, bw, bh);
+                core::compute_mean_dev_features(
+                    &subblocks[..count],
+                    bw,
+                    bh,
+                    subw,
+                    subh,
+                    &mut features.0,
+                );
+                let mut score: f32 = 0.0;
+                av1_nn_predict.expect("non-null function pointer")(
+                    features.0.as_ptr(),
+                    &raw const nn_config.0,
+                    1,
+                    &raw mut score,
+                );
+                core::clamp_ml_tx_split_score(score)
+            } else {
+                -1
+            };
             if split_score < -threshold {
                 try_split = 0;
             }
         }
     }
-    let mut split_rd_stats: RD_STATS = RD_STATS {
+    let mut split_rd_stats = RD_STATS {
         rate: 0,
         zero_rate: 0,
         dist: 0,
-        rdcost: 0,
+        rdcost: i64::MAX,
         sse: 0,
         skip_txfm: 0,
     };
-    split_rd_stats.rdcost = i64::MAX as i64;
     if try_split != 0 {
-        try_tx_block_split(
-            cpi,
-            x,
-            blk_row,
-            blk_col,
-            block,
-            tx_size,
-            depth,
-            plane_bsize,
-            ta,
-            tl,
-            tx_above,
-            tx_left,
-            ctx,
-            no_split.rd,
-            if no_split.rd < ref_best_rd {
-                no_split.rd
-            } else {
-                ref_best_rd
-            },
-            ftxs_mode,
-            &raw mut split_rd_stats,
+        c_assert!(
+            (tx_size as i32) < TX_SIZES_ALL as i32,
+            c"tx_size < TX_SIZES_ALL",
+            c"upstream/aom/av1/encoder/tx_search.c",
+            2463,
+            c"try_tx_block_split"
         );
+        let max_blocks_high = max_block_high(xd, plane_bsize, 0);
+        let max_blocks_wide = max_block_wide(xd, plane_bsize, 0);
+        let geom = core::split_tx_block_geometry(tx_size);
+        split_rd_stats = core::init_rd_stats();
+        split_rd_stats.rate = (*x).mode_costs.txfm_partition_cost[ctx as usize][1];
+        let split_ref_best_rd = no_split.rd.min(ref_best_rd);
+        let mut sub_block = block;
+        let mut sub_blk_idx: i32 = 0;
+        let mut r: i32 = 0;
+        'split_loop: while r < geom.txb_height {
+            let offsetr = blk_row + r;
+            if offsetr >= max_blocks_high {
+                break;
+            }
+            let mut c: i32 = 0;
+            while c < geom.txb_width {
+                c_assert!(
+                    sub_blk_idx < 4,
+                    c"blk_idx < 4",
+                    c"upstream/aom/av1/encoder/tx_search.c",
+                    2484,
+                    c"try_tx_block_split"
+                );
+                let offsetc = blk_col + c;
+                if offsetc < max_blocks_wide {
+                    let mut this_rd_stats = RD_STATS {
+                        rate: 0,
+                        zero_rate: 0,
+                        dist: 0,
+                        rdcost: 0,
+                        sse: 0,
+                        skip_txfm: 0,
+                    };
+                    let mut this_cost_valid: i32 = 1;
+                    select_tx_block(
+                        cpi,
+                        x,
+                        offsetr,
+                        offsetc,
+                        sub_block,
+                        geom.sub_txs,
+                        depth + 1,
+                        plane_bsize,
+                        ta,
+                        tl,
+                        tx_above,
+                        tx_left,
+                        &mut this_rd_stats,
+                        no_split.rd / geom.nblks as i64,
+                        split_ref_best_rd - split_rd_stats.rdcost,
+                        &mut this_cost_valid,
+                        ftxs_mode,
+                        -1,
+                    );
+                    if this_cost_valid == 0 {
+                        split_rd_stats.rdcost = i64::MAX;
+                        break 'split_loop;
+                    }
+                    core::merge_rd_stats(&mut split_rd_stats, &this_rd_stats);
+                    split_rd_stats.rdcost =
+                        core::rdcost((*x).rdmult, split_rd_stats.rate, split_rd_stats.dist);
+                    if split_rd_stats.rdcost > split_ref_best_rd {
+                        split_rd_stats.rdcost = i64::MAX;
+                        break 'split_loop;
+                    }
+                    sub_block += geom.sub_step;
+                }
+                c += geom.sub_txb_width;
+                sub_blk_idx += 1;
+            }
+            r += geom.sub_txb_height;
+        }
     }
     if no_split.rd < split_rd_stats.rdcost {
-        let pta: *mut ENTROPY_CONTEXT = ta.offset(blk_col as isize);
-        let ptl: *mut ENTROPY_CONTEXT = tl.offset(blk_row as isize);
-        *((*p).txb_entropy_ctx).offset(block as isize) = no_split.txb_entropy_ctx as u8;
-        av1_set_txb_context(x, 0, block, tx_size, pta, ptl);
+        *(*p).txb_entropy_ctx.offset(block as isize) = no_split.txb_entropy_ctx as u8;
+        av1_set_txb_context(
+            x,
+            0,
+            block,
+            tx_size,
+            ta[blk_col as usize..].as_mut_ptr(),
+            tl[blk_row as usize..].as_mut_ptr(),
+        );
         txfm_partition_update(
-            tx_above.offset(blk_col as isize),
-            tx_left.offset(blk_row as isize),
+            tx_above[blk_col as usize..].as_mut_ptr(),
+            tx_left[blk_row as usize..].as_mut_ptr(),
             tx_size,
             tx_size,
         );
-        let mut idy: i32 = 0;
-        while idy < tx_size_high_unit[tx_size as usize] {
-            let mut idx: i32 = 0;
-            while idx < tx_size_wide_unit[tx_size as usize] {
-                let index: i32 =
-                    av1_get_txb_size_index(plane_bsize, blk_row + idy, blk_col + idx) as i32;
+        for idy in 0..tx_size_high_unit[tx_size as usize] {
+            for idx in 0..tx_size_wide_unit[tx_size as usize] {
+                let index = av1_get_txb_size_index(plane_bsize, blk_row + idy, blk_col + idx);
                 (*mbmi).inter_tx_size[index as usize] = tx_size;
-                idx += 1;
             }
-            idy += 1;
         }
         (*mbmi).tx_size = tx_size;
         update_txk_array(xd, blk_row, blk_col, tx_size, no_split.tx_type);
     } else {
         *rd_stats = split_rd_stats;
-        if split_rd_stats.rdcost == i64::MAX as i64 {
+        if split_rd_stats.rdcost == i64::MAX {
             *is_cost_valid = 0;
         }
-    };
+    }
 }
-#[inline]
-unsafe extern "C-unwind" fn choose_largest_tx_size(
+
+// SAFETY: Caller guarantees `cpi` is a valid `AV1_COMP`, `x` is a valid
+// thread-local `MACROBLOCK`, and `tx_size` is valid for `bs`.
+unsafe fn uniform_txfm_yrd(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
-    rd_stats: *mut RD_STATS,
-    ref_best_rd: i64,
-    bs: BLOCK_SIZE,
-) {
-    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    let txfm_params: *const TxfmSearchParams = &raw mut (*x).txfm_search_params;
-    (*mbmi).tx_size = tx_size_from_tx_mode(bs, (*txfm_params).tx_mode_search_type);
-    if !(*cpi).oxcf.txfm_cfg.enable_tx64 && (*cpi).oxcf.txfm_cfg.enable_rect_tx as i32 != 0 {
-        static tx_size_max_32: [TX_SIZE; 19] = [
-            TX_4X4 as i32 as TX_SIZE,
-            TX_8X8 as i32 as TX_SIZE,
-            TX_16X16 as i32 as TX_SIZE,
-            TX_32X32 as i32 as TX_SIZE,
-            TX_32X32 as i32 as TX_SIZE,
-            TX_4X8 as i32 as TX_SIZE,
-            TX_8X4 as i32 as TX_SIZE,
-            TX_8X16 as i32 as TX_SIZE,
-            TX_16X8 as i32 as TX_SIZE,
-            TX_16X32 as i32 as TX_SIZE,
-            TX_32X16 as i32 as TX_SIZE,
-            TX_32X32 as i32 as TX_SIZE,
-            TX_32X32 as i32 as TX_SIZE,
-            TX_4X16 as i32 as TX_SIZE,
-            TX_16X4 as i32 as TX_SIZE,
-            TX_8X32 as i32 as TX_SIZE,
-            TX_32X8 as i32 as TX_SIZE,
-            TX_16X32 as i32 as TX_SIZE,
-            TX_32X16 as i32 as TX_SIZE,
-        ];
-        (*mbmi).tx_size = tx_size_max_32[(*mbmi).tx_size as usize];
-    } else if (*cpi).oxcf.txfm_cfg.enable_tx64 as i32 != 0 && !(*cpi).oxcf.txfm_cfg.enable_rect_tx {
-        static tx_size_max_square: [TX_SIZE; 19] = [
-            TX_4X4 as i32 as TX_SIZE,
-            TX_8X8 as i32 as TX_SIZE,
-            TX_16X16 as i32 as TX_SIZE,
-            TX_32X32 as i32 as TX_SIZE,
-            TX_64X64 as i32 as TX_SIZE,
-            TX_4X4 as i32 as TX_SIZE,
-            TX_4X4 as i32 as TX_SIZE,
-            TX_8X8 as i32 as TX_SIZE,
-            TX_8X8 as i32 as TX_SIZE,
-            TX_16X16 as i32 as TX_SIZE,
-            TX_16X16 as i32 as TX_SIZE,
-            TX_32X32 as i32 as TX_SIZE,
-            TX_32X32 as i32 as TX_SIZE,
-            TX_4X4 as i32 as TX_SIZE,
-            TX_4X4 as i32 as TX_SIZE,
-            TX_8X8 as i32 as TX_SIZE,
-            TX_8X8 as i32 as TX_SIZE,
-            TX_16X16 as i32 as TX_SIZE,
-            TX_16X16 as i32 as TX_SIZE,
-        ];
-        (*mbmi).tx_size = tx_size_max_square[(*mbmi).tx_size as usize];
-    } else if !(*cpi).oxcf.txfm_cfg.enable_tx64 && !(*cpi).oxcf.txfm_cfg.enable_rect_tx {
-        static tx_size_max_32_square: [TX_SIZE; 19] = [
-            TX_4X4 as i32 as TX_SIZE,
-            TX_8X8 as i32 as TX_SIZE,
-            TX_16X16 as i32 as TX_SIZE,
-            TX_32X32 as i32 as TX_SIZE,
-            TX_32X32 as i32 as TX_SIZE,
-            TX_4X4 as i32 as TX_SIZE,
-            TX_4X4 as i32 as TX_SIZE,
-            TX_8X8 as i32 as TX_SIZE,
-            TX_8X8 as i32 as TX_SIZE,
-            TX_16X16 as i32 as TX_SIZE,
-            TX_16X16 as i32 as TX_SIZE,
-            TX_32X32 as i32 as TX_SIZE,
-            TX_32X32 as i32 as TX_SIZE,
-            TX_4X4 as i32 as TX_SIZE,
-            TX_4X4 as i32 as TX_SIZE,
-            TX_8X8 as i32 as TX_SIZE,
-            TX_8X8 as i32 as TX_SIZE,
-            TX_16X16 as i32 as TX_SIZE,
-            TX_16X16 as i32 as TX_SIZE,
-        ];
-        (*mbmi).tx_size = tx_size_max_32_square[(*mbmi).tx_size as usize];
-    }
-    let skip_ctx: i32 = av1_get_skip_txfm_context(xd) as i32;
-    let no_skip_txfm_rate: i32 = (*x).mode_costs.skip_txfm_cost[skip_ctx as usize][0];
-    let skip_txfm_rate: i32 = (*x).mode_costs.skip_txfm_cost[skip_ctx as usize][1];
-    let skip_txfm_rd: i64 = if is_inter_block(mbmi) != 0 {
-        (skip_txfm_rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-            + (0 * (1 << RDDIV_BITS)) as i64
-    } else {
-        i64::MAX as i64
-    };
-    let no_skip_txfm_rd: i64 =
-        (no_skip_txfm_rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-            + (0 * (1 << RDDIV_BITS)) as i64;
-    av1_txfm_rd_in_plane(
-        x,
-        cpi,
-        rd_stats,
-        ref_best_rd,
-        if no_skip_txfm_rd < skip_txfm_rd {
-            no_skip_txfm_rd
-        } else {
-            skip_txfm_rd
-        },
-        AOM_PLANE_Y,
-        bs,
-        (*mbmi).tx_size,
-        FTXS_NONE as i32 as FAST_TX_SEARCH_MODE,
-    );
-}
-#[inline]
-unsafe extern "C-unwind" fn choose_smallest_tx_size(
-    cpi: *const AV1_COMP,
-    x: *mut MACROBLOCK,
-    rd_stats: *mut RD_STATS,
-    ref_best_rd: i64,
-    bs: BLOCK_SIZE,
-) {
-    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    (*mbmi).tx_size = TX_4X4 as i32 as TX_SIZE;
-    av1_txfm_rd_in_plane(
-        x,
-        cpi,
-        rd_stats,
-        ref_best_rd,
-        0 as i64,
-        0,
-        bs,
-        (*mbmi).tx_size,
-        FTXS_NONE as i32 as FAST_TX_SEARCH_MODE,
-    );
-}
-unsafe extern "C-unwind" fn ml_predict_intra_tx_depth_prune(
-    x: *mut MACROBLOCK,
-    blk_row: i32,
-    blk_col: i32,
-    bsize: BLOCK_SIZE,
-    tx_size: TX_SIZE,
-) {
-    let xd: *const MACROBLOCKD = &raw mut (*x).e_mbd;
-    let mbmi: *const MB_MODE_INFO = *((*xd).mi).offset(0);
-    if (*xd).lossless[(*mbmi).segment_id() as usize] != 0
-        || txsize_to_bsize[tx_size as usize] as i32 != bsize as i32
-        || (*xd).bd != 8
-    {
-        return;
-    }
-    if tx_size as i32 != TX_8X8 as i32 {
-        return;
-    }
-    let nn_config: *const NN_CONFIG = &raw const av1_intra_tx_split_nnconfig_8x8;
-    let intra_tx_prune_thresh: *const f32 =
-        core::ptr::addr_of!(av1_intra_tx_prune_nn_thresh_8x8).cast::<f32>();
-    let mut features: [f32; 14] = [0.0f32, 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.];
-    let diff_stride: i32 = block_size_wide[bsize as usize] as i32;
-    let diff: *const i16 = ((*x).plane[0].src_diff)
-        .offset((MI_SIZE * blk_row * diff_stride) as isize)
-        .offset((MI_SIZE * blk_col) as isize);
-    let bw: i32 = tx_size_wide[tx_size as usize];
-    let bh: i32 = tx_size_high[tx_size as usize];
-    let mut feature_idx: i32 =
-        get_mean_dev_features(diff, diff_stride, bw, bh, features.as_mut_ptr());
-    let fresh6 = feature_idx;
-    feature_idx = feature_idx + 1;
-    features[fresh6 as usize] = log1pf((*x).source_variance as f32);
-    let dc_q: i32 =
-        av1_dc_quant_QTX((*x).qindex, 0, (*xd).bd as aom_bit_depth_t) as i32 >> (*xd).bd - 8;
-    let log_dc_q_square: f32 = log1pf((dc_q * dc_q) as f32 / 256.0f32) as f32;
-    let fresh7 = feature_idx;
-    feature_idx = feature_idx + 1;
-    features[fresh7 as usize] = log_dc_q_square;
-    c_assert!(
-        feature_idx == 14,
-        c"feature_idx == NUM_INTRA_TX_SPLIT_FEATURES",
-        c"upstream/aom/av1/encoder/tx_search.c",
-        2874,
-        c"ml_predict_intra_tx_depth_prune"
-    );
-    let mut i: i32 = 0;
-    while i < NUM_INTRA_TX_SPLIT_FEATURES {
-        features[i as usize] = (features[i as usize] - av1_intra_tx_split_8x8_mean[i as usize])
-            / av1_intra_tx_split_8x8_std[i as usize];
-        i += 1;
-    }
-    let mut score: f32 = 0.;
-    av1_nn_predict.expect("non-null function pointer")(
-        features.as_mut_ptr(),
-        nn_config,
-        1,
-        &raw mut score,
-    );
-    let txfm_params: *mut TxfmSearchParams = &raw mut (*x).txfm_search_params;
-    if score <= *intra_tx_prune_thresh.offset(0) {
-        (*txfm_params).nn_prune_depths_for_intra_tx = TX_PRUNE_SPLIT as i32 as TX_PRUNE_TYPE;
-    } else if score > *intra_tx_prune_thresh.offset(1) {
-        (*txfm_params).nn_prune_depths_for_intra_tx = TX_PRUNE_LARGEST as i32 as TX_PRUNE_TYPE;
-    }
-}
-unsafe extern "C-unwind" fn uniform_txfm_yrd(
-    cpi: *const AV1_COMP,
-    x: *mut MACROBLOCK,
-    rd_stats: *mut RD_STATS,
+    rd_stats: &mut RD_STATS,
     ref_best_rd: i64,
     bs: BLOCK_SIZE,
     tx_size: TX_SIZE,
@@ -13628,143 +11832,115 @@ unsafe extern "C-unwind" fn uniform_txfm_yrd(
         c"uniform_txfm_yrd"
     );
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    let txfm_params: *const TxfmSearchParams = &raw mut (*x).txfm_search_params;
-    let mode_costs: *const ModeCosts = &raw mut (*x).mode_costs;
-    let is_inter: i32 = is_inter_block(mbmi) as i32;
-    let tx_select: i32 = ((*txfm_params).tx_mode_search_type as i32 == TX_MODE_SELECT as i32
-        && block_signals_txsize((*mbmi).bsize) != 0) as i32;
-    let mut tx_size_rate: i32 = 0;
-    if tx_select != 0 {
-        let ctx: i32 = txfm_partition_context(
+    let mbmi: *mut MB_MODE_INFO = *(*xd).mi;
+    let is_inter = is_inter_block(mbmi) != 0;
+    let tx_select = (*x).txfm_search_params.tx_mode_search_type as i32 == TX_MODE_SELECT as i32
+        && block_signals_txsize((*mbmi).bsize) != 0;
+    let tx_size_rate = if tx_select {
+        let ctx = txfm_partition_context(
             (*xd).above_txfm_context,
             (*xd).left_txfm_context,
             (*mbmi).bsize,
             tx_size,
-        ) as i32;
-        tx_size_rate = if is_inter != 0 {
-            (*mode_costs).txfm_partition_cost[ctx as usize][0]
+        );
+        if is_inter {
+            (*x).mode_costs.txfm_partition_cost[ctx as usize][0]
         } else {
             tx_size_cost(x, bs, tx_size)
-        };
-    }
-    let skip_ctx: i32 = av1_get_skip_txfm_context(xd) as i32;
-    let no_skip_txfm_rate: i32 = (*mode_costs).skip_txfm_cost[skip_ctx as usize][0];
-    let skip_txfm_rate: i32 = (*mode_costs).skip_txfm_cost[skip_ctx as usize][1];
-    let skip_txfm_rd: i64 = if is_inter != 0 {
-        (skip_txfm_rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-            + (0 * (1 << RDDIV_BITS)) as i64
+        }
     } else {
-        i64::MAX as i64
+        0
     };
-    let no_this_rd: i64 = ((no_skip_txfm_rate + tx_size_rate) as i64 * (*x).rdmult as i64
-        + (1 << 9 >> 1) as i64
-        >> 9)
-        + (0 * (1 << RDDIV_BITS)) as i64;
+    let skip_ctx = av1_get_skip_txfm_context(xd) as usize;
+    let no_skip_txfm_rate = (*x).mode_costs.skip_txfm_cost[skip_ctx][0];
+    let skip_txfm_rate = (*x).mode_costs.skip_txfm_cost[skip_ctx][1];
+    let skip_txfm_rd = if is_inter {
+        core::rdcost((*x).rdmult, skip_txfm_rate, 0)
+    } else {
+        i64::MAX
+    };
+    let no_this_rd = core::rdcost((*x).rdmult, no_skip_txfm_rate + tx_size_rate, 0);
     (*mbmi).tx_size = tx_size;
     av1_txfm_rd_in_plane(
         x,
         cpi,
-        rd_stats,
+        rd_stats as *mut RD_STATS,
         ref_best_rd,
-        if no_this_rd < skip_txfm_rd {
-            no_this_rd
-        } else {
-            skip_txfm_rd
-        },
+        no_this_rd.min(skip_txfm_rd),
         AOM_PLANE_Y,
         bs,
         tx_size,
         ftxs_mode,
     );
-    if (*rd_stats).rate == i32::MAX {
-        return i64::MAX as i64;
-    }
-    let mut rd: i64 = 0;
-    if (*rd_stats).skip_txfm as i32 != 0 && is_inter != 0 {
-        rd = (skip_txfm_rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-            + (*rd_stats).sse * (1 << RDDIV_BITS) as i64;
-    } else {
-        rd = (((*rd_stats).rate + no_skip_txfm_rate + tx_size_rate) as i64 * (*x).rdmult as i64
-            + (1 << 9 >> 1) as i64
-            >> 9)
-            + (*rd_stats).dist * (1 << RDDIV_BITS) as i64;
-        (*rd_stats).rate += tx_size_rate;
-    }
-    if is_inter != 0
-        && (*rd_stats).skip_txfm == 0
-        && (*xd).lossless[(*mbmi).segment_id() as usize] == 0
-    {
-        let temp_skip_txfm_rd: i64 =
-            (skip_txfm_rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-                + (*rd_stats).sse * (1 << RDDIV_BITS) as i64;
-        if temp_skip_txfm_rd <= rd {
-            rd = temp_skip_txfm_rd;
-            (*rd_stats).rate = 0;
-            (*rd_stats).dist = (*rd_stats).sse;
-            (*rd_stats).skip_txfm = 1 as u8;
-        }
-    }
-    return rd;
+    core::finalize_uniform_txfm_yrd(
+        rd_stats,
+        is_inter,
+        (*xd).lossless[(*mbmi).segment_id() as usize] != 0,
+        (*x).rdmult,
+        no_skip_txfm_rate,
+        skip_txfm_rate,
+        tx_size_rate,
+    )
 }
+
+// SAFETY: Caller guarantees `cpi` is a valid `AV1_COMP`, `x` is a valid
+// thread-local `MACROBLOCK` whose `e_mbd.tx_type_map` has at least
+// `bsize_to_num_blk(bs)` bytes, and `bs` matches `e_mbd.mi[0]->bsize`.
 #[inline]
-unsafe extern "C-unwind" fn choose_tx_size_type_from_rd(
+unsafe fn choose_tx_size_type_from_rd(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
-    rd_stats: *mut RD_STATS,
+    rd_stats: &mut RD_STATS,
     ref_best_rd: i64,
     bs: BLOCK_SIZE,
 ) {
-    av1_invalid_rd_stats(rd_stats);
+    *rd_stats = core::invalid_rd_stats();
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
+    let mbmi: *mut MB_MODE_INFO = *(*xd).mi;
     let txfm_params: *mut TxfmSearchParams = &raw mut (*x).txfm_search_params;
-    let max_rect_tx_size: TX_SIZE = max_txsize_rect_lookup[bs as usize];
-    let tx_select: i32 =
-        ((*txfm_params).tx_mode_search_type as i32 == TX_MODE_SELECT as i32) as i32;
-    let mut start_tx: i32 = 0;
-    let mut init_depth: i32 = 0;
-    if tx_select != 0 {
-        start_tx = max_rect_tx_size as i32;
-        init_depth = get_search_init_depth(
+    let max_rect_tx_size = max_txsize_rect_lookup[bs as usize];
+    let tx_select = (*txfm_params).tx_mode_search_type as i32 == TX_MODE_SELECT as i32;
+    let (start_tx, init_depth) = if tx_select {
+        let mut st = max_rect_tx_size;
+        let tx_sf = ::core::ptr::read(&raw const (*cpi).sf.tx_sf);
+        let depth = core::get_search_init_depth(
             mi_size_wide[bs as usize] as i32,
             mi_size_high[bs as usize] as i32,
             is_inter_block(mbmi),
-            &(*cpi).sf,
+            &tx_sf,
             (*txfm_params).tx_size_search_method as i32,
         );
-        if init_depth == MAX_TX_DEPTH
+        if depth == MAX_TX_DEPTH
             && !(*cpi).oxcf.txfm_cfg.enable_tx64
-            && txsize_sqr_up_map[start_tx as usize] as i32 == TX_64X64 as i32
+            && txsize_sqr_up_map[st as usize] as i32 == TX_64X64 as i32
         {
-            start_tx = sub_tx_size_map[start_tx as usize] as i32;
+            st = sub_tx_size_map[st as usize];
         }
+        (st, depth)
     } else {
-        let chosen_tx_size: TX_SIZE =
-            tx_size_from_tx_mode(bs, (*txfm_params).tx_mode_search_type) as TX_SIZE;
-        start_tx = chosen_tx_size as i32;
-        init_depth = MAX_TX_DEPTH;
-    }
-    let mut best_txk_type_map: [u8; 1024] = [0; 1024];
-    let mut best_tx_size: TX_SIZE = max_rect_tx_size;
-    let mut best_rd: i64 = i64::MAX as i64;
-    let num_blks: i32 = bsize_to_num_blk(bs) as i32;
-    (*x).rd_model = FULL_TXFM_RD as i32 as TXFM_RD_MODEL;
-    let mut rd: [i64; 3] = [i64::MAX, i64::MAX, i64::MAX];
-    let mut tx_size: i32 = start_tx;
-    let mut depth: i32 = init_depth;
+        (
+            tx_size_from_tx_mode(bs, (*txfm_params).tx_mode_search_type),
+            MAX_TX_DEPTH,
+        )
+    };
+    let mut best_txk_type_map = [0u8; 1024];
+    let mut best_tx_size = max_rect_tx_size;
+    let mut best_rd: i64 = i64::MAX;
+    let num_blks = bsize_to_num_blk(bs) as usize;
+    (*x).rd_model = FULL_TXFM_RD as TXFM_RD_MODEL;
+    let mut rd = [i64::MAX; 3];
+    let mut tx_size = start_tx;
+    let mut depth = init_depth;
+    let enable_tx64 = (*cpi).oxcf.txfm_cfg.enable_tx64;
+    let enable_rect_tx = (*cpi).oxcf.txfm_cfg.enable_rect_tx;
     while depth <= MAX_TX_DEPTH {
-        if !(!(*cpi).oxcf.txfm_cfg.enable_tx64
-            && txsize_sqr_up_map[tx_size as usize] as i32 == TX_64X64 as i32
-            || !(*cpi).oxcf.txfm_cfg.enable_rect_tx
-                && tx_size_wide[tx_size as usize] != tx_size_high[tx_size as usize])
-        {
+        if !core::should_skip_uniform_tx_size(tx_size, enable_tx64, enable_rect_tx) {
             if (*txfm_params).nn_prune_depths_for_intra_tx as i32 == TX_PRUNE_SPLIT as i32 {
                 break;
             }
             (*txfm_params).enable_nn_prune_intra_tx_depths =
-                (*cpi).sf.tx_sf.prune_intra_tx_depths_using_nn as i32 != 0 && tx_size == start_tx;
-            let mut this_rd_stats: RD_STATS = RD_STATS {
+                (*cpi).sf.tx_sf.prune_intra_tx_depths_using_nn && tx_size == start_tx;
+            let mut this_rd_stats = RD_STATS {
                 rate: 0,
                 zero_rate: 0,
                 dist: 0,
@@ -13772,60 +11948,51 @@ unsafe extern "C-unwind" fn choose_tx_size_type_from_rd(
                 sse: 0,
                 skip_txfm: 0,
             };
-            let rd_thresh: i64 =
-                if (*cpi).sf.tx_sf.use_rd_based_breakout_for_intra_tx_search as i32 != 0 {
-                    if ref_best_rd < best_rd {
-                        ref_best_rd
-                    } else {
-                        best_rd
-                    }
-                } else {
-                    ref_best_rd
-                };
+            let rd_thresh = if (*cpi).sf.tx_sf.use_rd_based_breakout_for_intra_tx_search {
+                ref_best_rd.min(best_rd)
+            } else {
+                ref_best_rd
+            };
             rd[depth as usize] = uniform_txfm_yrd(
                 cpi,
                 x,
-                &raw mut this_rd_stats,
+                &mut this_rd_stats,
                 rd_thresh,
                 bs,
-                tx_size as TX_SIZE,
-                FTXS_NONE as i32 as FAST_TX_SEARCH_MODE,
+                tx_size,
+                FTXS_NONE as FAST_TX_SEARCH_MODE,
             );
             if rd[depth as usize] < best_rd {
-                memcpy(
-                    best_txk_type_map.as_mut_ptr() as *mut core::ffi::c_void,
-                    (*xd).tx_type_map as *const core::ffi::c_void,
-                    (num_blks as usize).wrapping_mul(::core::mem::size_of::<u8>() as usize),
+                ::core::ptr::copy_nonoverlapping(
+                    (*xd).tx_type_map,
+                    best_txk_type_map.as_mut_ptr(),
+                    num_blks,
                 );
-                best_tx_size = tx_size as TX_SIZE;
+                best_tx_size = tx_size;
                 best_rd = rd[depth as usize];
                 *rd_stats = this_rd_stats;
             }
-            if tx_size == TX_4X4 as i32 {
+            if tx_size as i32 == TX_4X4 as i32 {
                 break;
             }
-            if depth > init_depth && depth != MAX_TX_DEPTH && (*x).source_variance < 256 as u32 {
-                if rd[(depth - 1) as usize] != i64::MAX as i64
-                    && rd[depth as usize] > rd[(depth - 1) as usize]
-                {
-                    break;
-                }
+            if core::should_break_intra_tx_depth(depth, init_depth, (*x).source_variance, &rd) {
+                break;
             }
         }
         depth += 1;
-        tx_size = sub_tx_size_map[tx_size as usize] as i32;
+        tx_size = sub_tx_size_map[tx_size as usize];
     }
-    if (*rd_stats).rate != i32::MAX {
+    if rd_stats.rate != i32::MAX {
         (*mbmi).tx_size = best_tx_size;
-        memcpy(
-            (*xd).tx_type_map as *mut core::ffi::c_void,
-            best_txk_type_map.as_mut_ptr() as *const core::ffi::c_void,
-            (num_blks as usize).wrapping_mul(::core::mem::size_of::<u8>() as usize),
-        );
+        ::core::ptr::copy_nonoverlapping(best_txk_type_map.as_ptr(), (*xd).tx_type_map, num_blks);
     }
-    (*txfm_params).enable_nn_prune_intra_tx_depths = 0 != 0;
-    (*txfm_params).nn_prune_depths_for_intra_tx = TX_PRUNE_NONE as i32 as TX_PRUNE_TYPE;
+    (*txfm_params).enable_nn_prune_intra_tx_depths = false;
+    (*txfm_params).nn_prune_depths_for_intra_tx = TX_PRUNE_NONE as TX_PRUNE_TYPE;
 }
+
+// SAFETY: Visitor callback for `av1_foreach_transformed_block_in_plane`; caller
+// guarantees `arg` points to a valid `rdcost_block_args` whose `cpi` and `x`
+// are valid for the visited block `(plane, block, blk_row, blk_col, tx_size)`.
 #[inline]
 unsafe extern "C-unwind" fn block_rd_txfm(
     plane: i32,
@@ -13834,29 +12001,22 @@ unsafe extern "C-unwind" fn block_rd_txfm(
     blk_col: i32,
     plane_bsize: BLOCK_SIZE,
     tx_size: TX_SIZE,
-    arg: *mut core::ffi::c_void,
+    arg: *mut ::core::ffi::c_void,
 ) {
-    let args: *mut rdcost_block_args = arg as *mut rdcost_block_args;
+    let args = arg as *mut rdcost_block_args;
     if (*args).exit_early != 0 {
         (*args).incomplete_exit = 1;
         return;
     }
-    let x: *mut MACROBLOCK = (*args).x;
+    let x = (*args).x;
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let is_inter: i32 = is_inter_block(*((*xd).mi).offset(0)) as i32;
-    let cpi: *const AV1_COMP = (*args).cpi;
-    let a: *mut ENTROPY_CONTEXT = ((*args).t_above).as_mut_ptr().offset(blk_col as isize);
-    let l: *mut ENTROPY_CONTEXT = ((*args).t_left).as_mut_ptr().offset(blk_row as isize);
-    let cm: *const AV1_COMMON = &(*cpi).common;
-    let mut this_rd_stats: RD_STATS = RD_STATS {
-        rate: 0,
-        zero_rate: 0,
-        dist: 0,
-        rdcost: 0,
-        sse: 0,
-        skip_txfm: 0,
-    };
-    av1_init_rd_stats(&raw mut this_rd_stats);
+    let mbmi: *mut MB_MODE_INFO = *(*xd).mi;
+    let is_inter = is_inter_block(mbmi);
+    let cpi = (*args).cpi;
+    let a = (&raw mut (*args).t_above as *mut ENTROPY_CONTEXT).add(blk_col as usize);
+    let l = (&raw mut (*args).t_left as *mut ENTROPY_CONTEXT).add(blk_row as usize);
+    let cm: *const AV1_COMMON = &raw const (*cpi).common;
+    let mut this_rd_stats = core::init_rd_stats();
     if is_inter == 0 {
         av1_predict_intra_block_facade(cm, xd, plane, blk_col, blk_row, tx_size);
         av1_subtract_txb(
@@ -13866,20 +12026,61 @@ unsafe extern "C-unwind" fn block_rd_txfm(
             blk_col,
             blk_row,
             tx_size,
-            DCT_DCT as i32 as TX_TYPE,
-            0 != 0,
+            DCT_DCT as TX_TYPE,
+            false,
         );
-        let txfm_params: *const TxfmSearchParams = &raw mut (*x).txfm_search_params;
-        if (*txfm_params).enable_nn_prune_intra_tx_depths {
-            ml_predict_intra_tx_depth_prune(x, blk_row, blk_col, plane_bsize, tx_size);
-            if (*txfm_params).nn_prune_depths_for_intra_tx as i32 == TX_PRUNE_LARGEST as i32 {
-                av1_invalid_rd_stats(&raw mut (*args).rd_stats);
+        if (*x).txfm_search_params.enable_nn_prune_intra_tx_depths {
+            if (*xd).lossless[(*mbmi).segment_id() as usize] == 0
+                && txsize_to_bsize[tx_size as usize] as i32 == plane_bsize as i32
+                && (*xd).bd == 8
+                && tx_size as i32 == TX_8X8 as i32
+            {
+                let mut features = Aligned32([0.0f32; 14]);
+                let diff_stride = block_size_wide[plane_bsize as usize] as i32;
+                let diff_offset = (MI_SIZE as isize) * (blk_row as isize) * (diff_stride as isize)
+                    + (MI_SIZE as isize) * (blk_col as isize);
+                let diff = (*x).plane[0].src_diff.offset(diff_offset);
+                let bw = tx_size_wide[tx_size as usize];
+                let bh = tx_size_high[tx_size as usize];
+                let (count, subblocks, subw, subh) =
+                    collect_subblock_sse_sums(diff, diff_stride, bw, bh);
+                let feature_idx = core::compute_mean_dev_features(
+                    &subblocks[..count],
+                    bw,
+                    bh,
+                    subw,
+                    subh,
+                    &mut features.0,
+                );
+                let dc_q = av1_dc_quant_QTX((*x).qindex, 0, (*xd).bd as aom_bit_depth_t) as i32
+                    >> ((*xd).bd - 8);
+                core::finalize_intra_tx_split_features(
+                    &mut features.0,
+                    feature_idx,
+                    (*x).source_variance,
+                    dc_q,
+                );
+                let mut score: f32 = 0.0;
+                av1_nn_predict.expect("non-null function pointer")(
+                    features.0.as_ptr(),
+                    &raw const av1_intra_tx_split_nnconfig_8x8.0,
+                    1,
+                    &raw mut score,
+                );
+                if let Some(prune_type) = core::classify_intra_tx_depth_prune(score) {
+                    (*x).txfm_search_params.nn_prune_depths_for_intra_tx = prune_type;
+                }
+            }
+            if (*x).txfm_search_params.nn_prune_depths_for_intra_tx as i32
+                == TX_PRUNE_LARGEST as i32
+            {
+                (*args).rd_stats = core::invalid_rd_stats();
                 (*args).exit_early = 1;
                 return;
             }
         }
     }
-    let mut txb_ctx: TXB_CTX = txb_ctx {
+    let mut txb_ctx = TXB_CTX {
         txb_skip_ctx: 0,
         dc_sign_ctx: 0,
     };
@@ -13893,10 +12094,10 @@ unsafe extern "C-unwind" fn block_rd_txfm(
         blk_col,
         plane_bsize,
         tx_size,
-        &raw mut txb_ctx,
+        &raw const txb_ctx,
         (*args).ftxs_mode,
         (*args).best_rd - (*args).current_rd,
-        &raw mut this_rd_stats,
+        &mut this_rd_stats,
     );
     if plane == AOM_PLANE_Y && (*xd).cfl.store_y != 0 {
         c_assert!(
@@ -13909,32 +12110,23 @@ unsafe extern "C-unwind" fn block_rd_txfm(
         cfl_store_tx(xd, blk_row, blk_col, tx_size, plane_bsize);
     }
     av1_set_txb_context(x, plane, block, tx_size, a, l);
-    let mut rd: i64 = 0;
-    if is_inter != 0 {
-        let no_skip_txfm_rd: i64 =
-            (this_rd_stats.rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-                + this_rd_stats.dist * (1 << RDDIV_BITS) as i64;
-        let skip_txfm_rd: i64 = (0 as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-            + this_rd_stats.sse * (1 << RDDIV_BITS) as i64;
-        rd = if no_skip_txfm_rd < skip_txfm_rd {
-            no_skip_txfm_rd
-        } else {
-            skip_txfm_rd
-        };
-        this_rd_stats.skip_txfm = (this_rd_stats.skip_txfm as i32
-            & (*((*x).plane[plane as usize].eobs).offset(block as isize) == 0) as i32)
-            as u8;
-    } else {
-        rd = (this_rd_stats.rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-            + this_rd_stats.dist * (1 << RDDIV_BITS) as i64;
-        this_rd_stats.skip_txfm = 0 as u8;
-    }
-    av1_merge_rd_stats(&raw mut (*args).rd_stats, &raw mut this_rd_stats);
+    let eob_zero = *(*x).plane[plane as usize].eobs.offset(block as isize) == 0;
+    let rd = core::compute_block_rd_contribution(
+        &mut this_rd_stats,
+        is_inter != 0,
+        eob_zero,
+        (*x).rdmult,
+    );
+    core::merge_rd_stats(&mut (*args).rd_stats, &this_rd_stats);
     (*args).current_rd += rd;
     if (*args).current_rd > (*args).best_rd {
         (*args).exit_early = 1;
     }
 }
+
+// SAFETY: Caller guarantees `cpi` is a valid `AV1_COMP`, `x` is a valid
+// thread-local `MACROBLOCK`, `rd_stats` is valid for writes, and `tx_size` is
+// valid for `bs`.
 pub unsafe extern "C-unwind" fn av1_estimate_txfm_yrd(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
@@ -13944,223 +12136,153 @@ pub unsafe extern "C-unwind" fn av1_estimate_txfm_yrd(
     tx_size: TX_SIZE,
 ) -> i64 {
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    let txfm_params: *const TxfmSearchParams = &raw mut (*x).txfm_search_params;
-    let mode_costs: *const ModeCosts = &raw mut (*x).mode_costs;
-    let is_inter: i32 = is_inter_block(mbmi) as i32;
-    let tx_select: i32 = ((*txfm_params).tx_mode_search_type as i32 == TX_MODE_SELECT as i32
-        && block_signals_txsize((*mbmi).bsize) != 0) as i32;
-    let mut tx_size_rate: i32 = 0;
-    if tx_select != 0 {
-        let ctx: i32 = txfm_partition_context(
+    let mbmi: *mut MB_MODE_INFO = *(*xd).mi;
+    let is_inter = is_inter_block(mbmi) != 0;
+    let tx_select = (*x).txfm_search_params.tx_mode_search_type as i32 == TX_MODE_SELECT as i32
+        && block_signals_txsize((*mbmi).bsize) != 0;
+    let tx_size_rate = if tx_select {
+        let ctx = txfm_partition_context(
             (*xd).above_txfm_context,
             (*xd).left_txfm_context,
             (*mbmi).bsize,
             tx_size,
-        ) as i32;
-        tx_size_rate = (*mode_costs).txfm_partition_cost[ctx as usize][0];
-    }
-    let skip_ctx: i32 = av1_get_skip_txfm_context(xd) as i32;
-    let no_skip_txfm_rate: i32 = (*mode_costs).skip_txfm_cost[skip_ctx as usize][0];
-    let skip_txfm_rate: i32 = (*mode_costs).skip_txfm_cost[skip_ctx as usize][1];
-    let skip_txfm_rd: i64 = (skip_txfm_rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64
-        >> 9)
-        + (0 * (1 << RDDIV_BITS)) as i64;
-    let no_this_rd: i64 = ((no_skip_txfm_rate + tx_size_rate) as i64 * (*x).rdmult as i64
-        + (1 << 9 >> 1) as i64
-        >> 9)
-        + (0 * (1 << RDDIV_BITS)) as i64;
-    (*mbmi).tx_size = tx_size;
-    let txw_unit: u8 = tx_size_wide_unit[tx_size as usize] as u8;
-    let txh_unit: u8 = tx_size_high_unit[tx_size as usize] as u8;
-    let step: i32 = txw_unit as i32 * txh_unit as i32;
-    let max_blocks_wide: i32 = max_block_wide(xd, bs, 0) as i32;
-    let max_blocks_high: i32 = max_block_high(xd, bs, 0) as i32;
-    let mut args: rdcost_block_args = rdcost_block_args {
-        cpi: 0 as *const AV1_COMP,
-        x: 0 as *mut MACROBLOCK,
-        t_above: [0; 32],
-        t_left: [0; 32],
-        rd_stats: RD_STATS {
-            rate: 0,
-            zero_rate: 0,
-            dist: 0,
-            rdcost: 0,
-            sse: 0,
-            skip_txfm: 0,
-        },
-        current_rd: 0,
-        best_rd: 0,
-        exit_early: 0,
-        incomplete_exit: 0,
-        ftxs_mode: 0,
-        skip_trellis: 0,
-    };
-    memset(
-        &raw mut args as *mut rdcost_block_args as *mut core::ffi::c_void,
-        0,
-        ::core::mem::size_of::<rdcost_block_args>() as usize,
-    );
-    args.x = x;
-    args.cpi = cpi;
-    args.best_rd = ref_best_rd;
-    args.current_rd = if no_this_rd < skip_txfm_rd {
-        no_this_rd
+        );
+        (*x).mode_costs.txfm_partition_cost[ctx as usize][0]
     } else {
-        skip_txfm_rd
+        0
     };
-    av1_init_rd_stats(&raw mut args.rd_stats);
+    let skip_ctx = av1_get_skip_txfm_context(xd) as usize;
+    let no_skip_txfm_rate = (*x).mode_costs.skip_txfm_cost[skip_ctx][0];
+    let skip_txfm_rate = (*x).mode_costs.skip_txfm_cost[skip_ctx][1];
+    let skip_txfm_rd = core::rdcost((*x).rdmult, skip_txfm_rate, 0);
+    let no_this_rd = core::rdcost((*x).rdmult, no_skip_txfm_rate + tx_size_rate, 0);
+    (*mbmi).tx_size = tx_size;
+    let txw_unit = tx_size_wide_unit[tx_size as usize];
+    let txh_unit = tx_size_high_unit[tx_size as usize];
+    let step = txw_unit * txh_unit;
+    let max_blocks_wide = max_block_wide(xd, bs, 0);
+    let max_blocks_high = max_block_high(xd, bs, 0);
+    let mut t_above = [0 as ENTROPY_CONTEXT; 32];
+    let mut t_left = [0 as ENTROPY_CONTEXT; 32];
+    let mut acc_rd_stats = core::init_rd_stats();
+    let mut current_rd = no_this_rd.min(skip_txfm_rd);
+    let mut exit_early = false;
+    let mut incomplete_exit = false;
     av1_get_entropy_contexts(
         bs,
-        &raw mut *((*xd).plane).as_mut_ptr().offset(0),
-        (args.t_above).as_mut_ptr(),
-        (args.t_left).as_mut_ptr(),
+        &raw mut (*xd).plane[0],
+        t_above.as_mut_ptr(),
+        t_left.as_mut_ptr(),
     );
+    let cm: *const AV1_COMMON = &raw const (*cpi).common;
     let mut i: i32 = 0;
     let mut blk_row: i32 = 0;
-    while blk_row < max_blocks_high && args.incomplete_exit == 0 {
+    while blk_row < max_blocks_high && !incomplete_exit {
         let mut blk_col: i32 = 0;
         while blk_col < max_blocks_wide {
-            let mut this_rd_stats: RD_STATS = RD_STATS {
-                rate: 0,
-                zero_rate: 0,
-                dist: 0,
-                rdcost: 0,
-                sse: 0,
-                skip_txfm: 0,
-            };
-            av1_init_rd_stats(&raw mut this_rd_stats);
-            if args.exit_early != 0 {
-                args.incomplete_exit = 1;
+            let mut this_rd_stats = core::init_rd_stats();
+            if exit_early {
+                incomplete_exit = true;
                 break;
-            } else {
-                let a: *mut ENTROPY_CONTEXT = (args.t_above).as_mut_ptr().offset(blk_col as isize);
-                let l: *mut ENTROPY_CONTEXT = (args.t_left).as_mut_ptr().offset(blk_row as isize);
-                let mut txb_ctx: TXB_CTX = txb_ctx {
-                    txb_skip_ctx: 0,
-                    dc_sign_ctx: 0,
-                };
-                get_txb_ctx(bs, tx_size, 0, a, l, &raw mut txb_ctx);
-                let mut txfm_param: TxfmParam = txfm_param {
-                    tx_type: 0,
-                    tx_size: 0,
-                    lossless: 0,
-                    bd: 0,
-                    is_hbd: 0,
-                    tx_set_type: 0,
-                    eob: 0,
-                };
-                let mut quant_param: QUANT_PARAM = QUANT_PARAM {
-                    log_scale: 0,
-                    tx_size: 0,
-                    qmatrix: 0 as *const qm_val_t,
-                    iqmatrix: 0 as *const qm_val_t,
-                    use_quant_b_adapt: 0,
-                    use_optimize_b: 0,
-                    xform_quant_idx: 0,
-                };
-                av1_setup_xform(
-                    &(*cpi).common,
-                    x,
-                    tx_size,
-                    DCT_DCT as i32 as TX_TYPE,
-                    &raw mut txfm_param,
-                );
-                av1_setup_quant(
-                    tx_size,
-                    0,
-                    AV1_XFORM_QUANT_B as i32,
-                    0,
-                    &raw mut quant_param,
-                );
-                av1_subtract_txb(
-                    x,
-                    PLANE_TYPE_Y as i32,
-                    bs,
-                    blk_col,
-                    blk_row,
-                    tx_size,
-                    DCT_DCT as i32 as TX_TYPE,
-                    (*cpi).do_border_pad,
-                );
-                av1_xform(x, 0, i, blk_row, blk_col, bs, &raw mut txfm_param);
-                av1_quant(x, 0, i, &raw mut txfm_param, &raw mut quant_param);
-                this_rd_stats.rate =
-                    cost_coeffs(x, 0, i, tx_size, txfm_param.tx_type, &raw mut txb_ctx, 0);
-                let scan_order: *const SCAN_ORDER =
-                    get_scan(txfm_param.tx_size, txfm_param.tx_type) as *const SCAN_ORDER;
-                dist_block_tx_domain(
-                    x,
-                    0,
-                    i,
-                    tx_size,
-                    quant_param.qmatrix,
-                    (*scan_order).scan,
-                    &raw mut this_rd_stats.dist,
-                    &raw mut this_rd_stats.sse,
-                );
-                let no_skip_txfm_rd: i64 =
-                    (this_rd_stats.rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-                        + this_rd_stats.dist * (1 << RDDIV_BITS) as i64;
-                let skip_rd: i64 = (0 as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-                    + this_rd_stats.sse * (1 << RDDIV_BITS) as i64;
-                this_rd_stats.skip_txfm = (this_rd_stats.skip_txfm as i32
-                    & (*((*x).plane[0].eobs).offset(i as isize) == 0) as i32)
-                    as u8;
-                av1_merge_rd_stats(&raw mut args.rd_stats, &raw mut this_rd_stats);
-                args.current_rd += if no_skip_txfm_rd < skip_rd {
-                    no_skip_txfm_rd
-                } else {
-                    skip_rd
-                };
-                if args.current_rd > ref_best_rd {
-                    args.exit_early = 1;
-                    break;
-                } else {
-                    av1_set_txb_context(x, 0, i, tx_size, a, l);
-                    i += step;
-                    blk_col += txw_unit as i32;
-                }
             }
+            let a = t_above[blk_col as usize..].as_mut_ptr();
+            let l = t_left[blk_row as usize..].as_mut_ptr();
+            let mut txb_ctx = TXB_CTX {
+                txb_skip_ctx: 0,
+                dc_sign_ctx: 0,
+            };
+            get_txb_ctx(bs, tx_size, 0, a, l, &raw mut txb_ctx);
+            let mut txfm_param = TxfmParam {
+                tx_type: 0,
+                tx_size: 0,
+                lossless: 0,
+                bd: 0,
+                is_hbd: 0,
+                tx_set_type: 0,
+                eob: 0,
+            };
+            let mut quant_param = QUANT_PARAM {
+                log_scale: 0,
+                tx_size: 0,
+                qmatrix: ::core::ptr::null(),
+                iqmatrix: ::core::ptr::null(),
+                use_quant_b_adapt: 0,
+                use_optimize_b: 0,
+                xform_quant_idx: 0,
+            };
+            av1_setup_xform(cm, x, tx_size, DCT_DCT as TX_TYPE, &raw mut txfm_param);
+            av1_setup_quant(
+                tx_size,
+                0,
+                AV1_XFORM_QUANT_B as i32,
+                0,
+                &raw mut quant_param,
+            );
+            av1_subtract_txb(
+                x,
+                PLANE_TYPE_Y as i32,
+                bs,
+                blk_col,
+                blk_row,
+                tx_size,
+                DCT_DCT as TX_TYPE,
+                (*cpi).do_border_pad,
+            );
+            av1_xform(x, 0, i, blk_row, blk_col, bs, &raw mut txfm_param);
+            av1_quant(x, 0, i, &raw mut txfm_param, &raw mut quant_param);
+            this_rd_stats.rate =
+                av1_cost_coeffs_txb(x, 0, i, tx_size, txfm_param.tx_type, &raw const txb_ctx, 0);
+            let scan_order = get_scan(txfm_param.tx_size, txfm_param.tx_type);
+            dist_block_tx_domain(
+                x,
+                0,
+                i,
+                tx_size,
+                quant_param.qmatrix,
+                (*scan_order).scan,
+                &mut this_rd_stats.dist,
+                &mut this_rd_stats.sse,
+            );
+            let eob_zero = *(*x).plane[0].eobs.offset(i as isize) == 0;
+            let blk_rd = core::compute_block_rd_contribution(
+                &mut this_rd_stats,
+                true,
+                eob_zero,
+                (*x).rdmult,
+            );
+            core::merge_rd_stats(&mut acc_rd_stats, &this_rd_stats);
+            current_rd += blk_rd;
+            if current_rd > ref_best_rd {
+                exit_early = true;
+                break;
+            }
+            av1_set_txb_context(x, 0, i, tx_size, a, l);
+            i += step;
+            blk_col += txw_unit;
         }
-        blk_row += txh_unit as i32;
+        blk_row += txh_unit;
     }
-    if args.incomplete_exit != 0 {
-        av1_invalid_rd_stats(&raw mut args.rd_stats);
+    if incomplete_exit {
+        acc_rd_stats = core::invalid_rd_stats();
     }
-    *rd_stats = args.rd_stats;
-    if (*rd_stats).rate == i32::MAX {
-        return i64::MAX as i64;
-    }
-    let mut rd: i64 = 0;
-    if (*rd_stats).skip_txfm as i32 != 0 && is_inter != 0 {
-        rd = (skip_txfm_rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-            + (*rd_stats).sse * (1 << RDDIV_BITS) as i64;
-    } else {
-        rd = (((*rd_stats).rate + no_skip_txfm_rate + tx_size_rate) as i64 * (*x).rdmult as i64
-            + (1 << 9 >> 1) as i64
-            >> 9)
-            + (*rd_stats).dist * (1 << RDDIV_BITS) as i64;
-        (*rd_stats).rate += tx_size_rate;
-    }
-    if is_inter != 0
-        && (*rd_stats).skip_txfm == 0
-        && (*xd).lossless[(*mbmi).segment_id() as usize] == 0
-    {
-        let temp_skip_txfm_rd: i64 =
-            (skip_txfm_rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-                + (*rd_stats).sse * (1 << RDDIV_BITS) as i64;
-        if temp_skip_txfm_rd <= rd {
-            rd = temp_skip_txfm_rd;
-            (*rd_stats).rate = 0;
-            (*rd_stats).dist = (*rd_stats).sse;
-            (*rd_stats).skip_txfm = 1 as u8;
-        }
-    }
-    return rd;
+    let rd = core::finalize_uniform_txfm_yrd(
+        &mut acc_rd_stats,
+        is_inter,
+        (*xd).lossless[(*mbmi).segment_id() as usize] != 0,
+        (*x).rdmult,
+        no_skip_txfm_rate,
+        skip_txfm_rate,
+        tx_size_rate,
+    );
+    *rd_stats = acc_rd_stats;
+    rd
 }
+
+// SAFETY: Caller guarantees `cpi` is a valid `AV1_COMP`, `x` is a valid
+// thread-local `MACROBLOCK` representing an inter block, and `(blk_row, blk_col)`
+// is a valid subblock coordinate for `plane_bsize`.
 #[inline]
-unsafe extern "C-unwind" fn tx_block_yrd(
+unsafe fn tx_block_yrd(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
     blk_row: i32,
@@ -14169,12 +12291,12 @@ unsafe extern "C-unwind" fn tx_block_yrd(
     tx_size: TX_SIZE,
     plane_bsize: BLOCK_SIZE,
     depth: i32,
-    above_ctx: *mut ENTROPY_CONTEXT,
-    left_ctx: *mut ENTROPY_CONTEXT,
-    tx_above: *mut TXFM_CONTEXT,
-    tx_left: *mut TXFM_CONTEXT,
+    above_ctx: &mut [ENTROPY_CONTEXT; 32],
+    left_ctx: &mut [ENTROPY_CONTEXT; 32],
+    tx_above: &mut [TXFM_CONTEXT; 32],
+    tx_left: &mut [TXFM_CONTEXT; 32],
     ref_best_rd: i64,
-    rd_stats: *mut RD_STATS,
+    rd_stats: &mut RD_STATS,
     ftxs_mode: FAST_TX_SEARCH_MODE,
 ) {
     c_assert!(
@@ -14185,7 +12307,7 @@ unsafe extern "C-unwind" fn tx_block_yrd(
         c"tx_block_yrd"
     );
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
+    let mbmi: *mut MB_MODE_INFO = *(*xd).mi;
     c_assert!(
         is_inter_block(mbmi) != 0,
         c"is_inter_block(mbmi)",
@@ -14193,87 +12315,34 @@ unsafe extern "C-unwind" fn tx_block_yrd(
         3282,
         c"tx_block_yrd"
     );
-    let max_blocks_high: i32 = max_block_high(xd, plane_bsize, 0) as i32;
-    let max_blocks_wide: i32 = max_block_wide(xd, plane_bsize, 0) as i32;
+    let max_blocks_high = max_block_high(xd, plane_bsize, 0);
+    let max_blocks_wide = max_block_wide(xd, plane_bsize, 0);
     if blk_row >= max_blocks_high || blk_col >= max_blocks_wide {
         return;
     }
-    let plane_tx_size: TX_SIZE =
+    let plane_tx_size =
         (*mbmi).inter_tx_size[av1_get_txb_size_index(plane_bsize, blk_row, blk_col) as usize];
-    let ctx: i32 = txfm_partition_context(
-        tx_above.offset(blk_col as isize),
-        tx_left.offset(blk_row as isize),
+    let ctx = txfm_partition_context(
+        tx_above[blk_col as usize..].as_ptr(),
+        tx_left[blk_row as usize..].as_ptr(),
         (*mbmi).bsize,
         tx_size,
-    ) as i32;
-    av1_init_rd_stats(rd_stats);
-    if tx_size as i32 == plane_tx_size as i32 {
-        let ta: *mut ENTROPY_CONTEXT = above_ctx.offset(blk_col as isize);
-        let tl: *mut ENTROPY_CONTEXT = left_ctx.offset(blk_row as isize);
-        let txs_ctx: TX_SIZE = get_txsize_entropy_ctx(tx_size) as TX_SIZE;
-        let mut txb_ctx: TXB_CTX = txb_ctx {
+    );
+    *rd_stats = core::init_rd_stats();
+    if tx_size == plane_tx_size {
+        let ta = above_ctx[blk_col as usize..].as_mut_ptr();
+        let tl = left_ctx[blk_row as usize..].as_mut_ptr();
+        let txs_ctx = get_txsize_entropy_ctx(tx_size);
+        let mut txb_ctx = TXB_CTX {
             txb_skip_ctx: 0,
             dc_sign_ctx: 0,
         };
         get_txb_ctx(plane_bsize, tx_size, 0, ta, tl, &raw mut txb_ctx);
-        let zero_blk_rate: i32 = (*x).coeff_costs.coeff_costs[txs_ctx as usize]
+        let zero_blk_rate = (*x).coeff_costs.coeff_costs[txs_ctx as usize]
             [get_plane_type(0) as usize]
             .txb_skip_cost[txb_ctx.txb_skip_ctx as usize][1];
-        (*rd_stats).zero_rate = zero_blk_rate;
-        tx_type_rd(
-            cpi,
-            x,
-            tx_size,
-            blk_row,
-            blk_col,
-            block,
-            plane_bsize as i32,
-            &raw mut txb_ctx,
-            rd_stats,
-            ftxs_mode,
-            ref_best_rd,
-        );
-        if ((*rd_stats).rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-            + (*rd_stats).dist * (1 << RDDIV_BITS) as i64
-            >= (zero_blk_rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-                + (*rd_stats).sse * (1 << RDDIV_BITS) as i64
-            || (*rd_stats).skip_txfm as i32 == 1
-        {
-            (*rd_stats).rate = zero_blk_rate;
-            (*rd_stats).dist = (*rd_stats).sse;
-            (*rd_stats).skip_txfm = 1 as u8;
-            *((*x).plane[0].eobs).offset(block as isize) = 0 as u16;
-            *((*x).plane[0].txb_entropy_ctx).offset(block as isize) = 0 as u8;
-            update_txk_array(xd, blk_row, blk_col, tx_size, DCT_DCT as i32 as TX_TYPE);
-        } else {
-            (*rd_stats).skip_txfm = 0 as u8;
-        }
-        if tx_size as i32 > TX_4X4 as i32 && depth < MAX_VARTX_DEPTH {
-            (*rd_stats).rate += (*x).mode_costs.txfm_partition_cost[ctx as usize][0];
-        }
-        av1_set_txb_context(x, 0, block, tx_size, ta, tl);
-        txfm_partition_update(
-            tx_above.offset(blk_col as isize),
-            tx_left.offset(blk_row as isize),
-            tx_size,
-            tx_size,
-        );
-    } else {
-        let sub_txs: TX_SIZE = sub_tx_size_map[tx_size as usize];
-        let txb_width: i32 = tx_size_wide_unit[sub_txs as usize];
-        let txb_height: i32 = tx_size_high_unit[sub_txs as usize];
-        let step: i32 = txb_height * txb_width;
-        let row_end: i32 = if tx_size_high_unit[tx_size as usize] < max_blocks_high - blk_row {
-            tx_size_high_unit[tx_size as usize]
-        } else {
-            max_blocks_high - blk_row
-        };
-        let col_end: i32 = if tx_size_wide_unit[tx_size as usize] < max_blocks_wide - blk_col {
-            tx_size_wide_unit[tx_size as usize]
-        } else {
-            max_blocks_wide - blk_col
-        };
-        let mut pn_rd_stats: RD_STATS = RD_STATS {
+        rd_stats.zero_rate = zero_blk_rate;
+        let mut this_rd_stats = RD_STATS {
             rate: 0,
             zero_rate: 0,
             dist: 0,
@@ -14281,7 +12350,48 @@ unsafe extern "C-unwind" fn tx_block_yrd(
             sse: 0,
             skip_txfm: 0,
         };
-        let mut this_rd: i64 = 0 as i64;
+        search_tx_type(
+            cpi,
+            x,
+            0,
+            block,
+            blk_row,
+            blk_col,
+            plane_bsize,
+            tx_size,
+            &raw const txb_ctx,
+            ftxs_mode,
+            ref_best_rd,
+            &mut this_rd_stats,
+        );
+        core::merge_rd_stats(rd_stats, &this_rd_stats);
+        if core::finalize_inter_leaf_tx_block(
+            rd_stats,
+            zero_blk_rate,
+            (*x).rdmult,
+            tx_size,
+            depth,
+            (*x).mode_costs.txfm_partition_cost[ctx as usize][0],
+        ) {
+            *(*x).plane[0].eobs.offset(block as isize) = 0;
+            *(*x).plane[0].txb_entropy_ctx.offset(block as isize) = 0;
+            update_txk_array(xd, blk_row, blk_col, tx_size, DCT_DCT as TX_TYPE);
+        }
+        av1_set_txb_context(x, 0, block, tx_size, ta, tl);
+        txfm_partition_update(
+            tx_above[blk_col as usize..].as_mut_ptr(),
+            tx_left[blk_row as usize..].as_mut_ptr(),
+            tx_size,
+            tx_size,
+        );
+    } else {
+        let sub_txs = sub_tx_size_map[tx_size as usize];
+        let txb_width = tx_size_wide_unit[sub_txs as usize];
+        let txb_height = tx_size_high_unit[sub_txs as usize];
+        let step = txb_height * txb_width;
+        let row_end = tx_size_high_unit[tx_size as usize].min(max_blocks_high - blk_row);
+        let col_end = tx_size_wide_unit[tx_size as usize].min(max_blocks_wide - blk_col);
+        let mut this_rd: i64 = 0;
         c_assert!(
             txb_width > 0 && txb_height > 0,
             c"txb_width > 0 && txb_height > 0",
@@ -14291,11 +12401,11 @@ unsafe extern "C-unwind" fn tx_block_yrd(
         );
         let mut row: i32 = 0;
         while row < row_end {
-            let offsetr: i32 = blk_row + row;
+            let offsetr = blk_row + row;
             let mut col: i32 = 0;
             while col < col_end {
-                let offsetc: i32 = blk_col + col;
-                av1_init_rd_stats(&raw mut pn_rd_stats);
+                let offsetc = blk_col + col;
+                let mut pn_rd_stats = core::init_rd_stats();
                 tx_block_yrd(
                     cpi,
                     x,
@@ -14310,159 +12420,40 @@ unsafe extern "C-unwind" fn tx_block_yrd(
                     tx_above,
                     tx_left,
                     ref_best_rd - this_rd,
-                    &raw mut pn_rd_stats,
+                    &mut pn_rd_stats,
                     ftxs_mode,
                 );
                 if pn_rd_stats.rate == i32::MAX {
-                    av1_invalid_rd_stats(rd_stats);
+                    *rd_stats = core::invalid_rd_stats();
                     return;
                 }
-                av1_merge_rd_stats(rd_stats, &raw mut pn_rd_stats);
-                this_rd += (pn_rd_stats.rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64
-                    >> 9)
-                    + pn_rd_stats.dist * (1 << RDDIV_BITS) as i64;
+                core::merge_rd_stats(rd_stats, &pn_rd_stats);
+                this_rd += core::rdcost((*x).rdmult, pn_rd_stats.rate, pn_rd_stats.dist);
                 block += step;
                 col += txb_width;
             }
             row += txb_height;
         }
         if tx_size as i32 > TX_4X4 as i32 && depth < MAX_VARTX_DEPTH {
-            (*rd_stats).rate += (*x).mode_costs.txfm_partition_cost[ctx as usize][1];
+            rd_stats.rate += (*x).mode_costs.txfm_partition_cost[ctx as usize][1];
         }
-    };
+    }
 }
-unsafe extern "C-unwind" fn inter_block_yrd(
+
+// SAFETY: Caller guarantees `cpi` is a valid `AV1_COMP`, `x` is a valid
+// thread-local `MACROBLOCK` representing an inter block of size `bsize`, and
+// `e_mbd.above_txfm_context` / `left_txfm_context` cover `mi_width` / `mi_height`.
+unsafe fn select_tx_size_and_type(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
-    rd_stats: *mut RD_STATS,
-    bsize: BLOCK_SIZE,
-    ref_best_rd: i64,
-    ftxs_mode: FAST_TX_SEARCH_MODE,
-) -> i32 {
-    if ref_best_rd < 0 as i64 {
-        av1_invalid_rd_stats(rd_stats);
-        return 0;
-    }
-    av1_init_rd_stats(rd_stats);
-    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let txfm_params: *const TxfmSearchParams = &raw mut (*x).txfm_search_params;
-    let pd: *const macroblockd_plane =
-        &raw mut *((*xd).plane).as_mut_ptr().offset(0) as *mut macroblockd_plane;
-    let mi_width: i32 = mi_size_wide[bsize as usize] as i32;
-    let mi_height: i32 = mi_size_high[bsize as usize] as i32;
-    let max_tx_size: TX_SIZE = get_vartx_max_txsize(xd, bsize, 0) as TX_SIZE;
-    let bh: i32 = tx_size_high_unit[max_tx_size as usize];
-    let bw: i32 = tx_size_wide_unit[max_tx_size as usize];
-    let step: i32 = bw * bh;
-    let init_depth: i32 = get_search_init_depth(
-        mi_width,
-        mi_height,
-        1,
-        &(*cpi).sf,
-        (*txfm_params).tx_size_search_method as i32,
-    ) as i32;
-    let mut ctxa: [ENTROPY_CONTEXT; 32] = [0; 32];
-    let mut ctxl: [ENTROPY_CONTEXT; 32] = [0; 32];
-    let mut tx_above: [TXFM_CONTEXT; 32] = [0; 32];
-    let mut tx_left: [TXFM_CONTEXT; 32] = [0; 32];
-    av1_get_entropy_contexts(bsize, pd, ctxa.as_mut_ptr(), ctxl.as_mut_ptr());
-    memcpy(
-        tx_above.as_mut_ptr() as *mut core::ffi::c_void,
-        (*xd).above_txfm_context as *const core::ffi::c_void,
-        (::core::mem::size_of::<TXFM_CONTEXT>() as usize).wrapping_mul(mi_width as usize),
-    );
-    memcpy(
-        tx_left.as_mut_ptr() as *mut core::ffi::c_void,
-        (*xd).left_txfm_context as *const core::ffi::c_void,
-        (::core::mem::size_of::<TXFM_CONTEXT>() as usize).wrapping_mul(mi_height as usize),
-    );
-    let mut this_rd: i64 = 0 as i64;
-    let mut idy: i32 = 0;
-    let mut block: i32 = 0;
-    while idy < mi_height {
-        let mut idx: i32 = 0;
-        while idx < mi_width {
-            let mut pn_rd_stats: RD_STATS = RD_STATS {
-                rate: 0,
-                zero_rate: 0,
-                dist: 0,
-                rdcost: 0,
-                sse: 0,
-                skip_txfm: 0,
-            };
-            av1_init_rd_stats(&raw mut pn_rd_stats);
-            tx_block_yrd(
-                cpi,
-                x,
-                idy,
-                idx,
-                block,
-                max_tx_size,
-                bsize,
-                init_depth,
-                ctxa.as_mut_ptr(),
-                ctxl.as_mut_ptr(),
-                tx_above.as_mut_ptr(),
-                tx_left.as_mut_ptr(),
-                ref_best_rd - this_rd,
-                &raw mut pn_rd_stats,
-                ftxs_mode,
-            );
-            if pn_rd_stats.rate == i32::MAX {
-                av1_invalid_rd_stats(rd_stats);
-                return 0;
-            }
-            av1_merge_rd_stats(rd_stats, &raw mut pn_rd_stats);
-            this_rd += if ((pn_rd_stats.rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64
-                >> 9)
-                + pn_rd_stats.dist * (1 << 7) as i64)
-                < (pn_rd_stats.zero_rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-                    + pn_rd_stats.sse * (1 << 7) as i64
-            {
-                (pn_rd_stats.rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-                    + pn_rd_stats.dist * (1 << 7) as i64
-            } else {
-                (pn_rd_stats.zero_rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-                    + pn_rd_stats.sse * (1 << 7) as i64
-            };
-            block += step;
-            idx += bw;
-        }
-        idy += bh;
-    }
-    let skip_ctx: i32 = av1_get_skip_txfm_context(xd) as i32;
-    let no_skip_txfm_rate: i32 = (*x).mode_costs.skip_txfm_cost[skip_ctx as usize][0];
-    let skip_txfm_rate: i32 = (*x).mode_costs.skip_txfm_cost[skip_ctx as usize][1];
-    let skip_txfm_rd: i64 = (skip_txfm_rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64
-        >> 9)
-        + (*rd_stats).sse * (1 << RDDIV_BITS) as i64;
-    this_rd = (((*rd_stats).rate + no_skip_txfm_rate) as i64 * (*x).rdmult as i64
-        + (1 << 9 >> 1) as i64
-        >> 9)
-        + (*rd_stats).dist * (1 << RDDIV_BITS) as i64;
-    if skip_txfm_rd < this_rd {
-        this_rd = skip_txfm_rd;
-        (*rd_stats).rate = 0;
-        (*rd_stats).dist = (*rd_stats).sse;
-        (*rd_stats).skip_txfm = 1 as u8;
-    }
-    let is_cost_valid: i32 = (this_rd > ref_best_rd) as i32;
-    if is_cost_valid == 0 {
-        av1_invalid_rd_stats(rd_stats);
-    }
-    return is_cost_valid;
-}
-unsafe extern "C-unwind" fn select_tx_size_and_type(
-    cpi: *const AV1_COMP,
-    x: *mut MACROBLOCK,
-    rd_stats: *mut RD_STATS,
+    rd_stats: &mut RD_STATS,
     bsize: BLOCK_SIZE,
     ref_best_rd: i64,
 ) -> i64 {
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let txfm_params: *const TxfmSearchParams = &raw mut (*x).txfm_search_params;
+    let txfm_params: *const TxfmSearchParams = &raw const (*x).txfm_search_params;
     c_assert!(
-        is_inter_block(*((*xd).mi).offset(0)) != 0,
+        is_inter_block(*(*xd).mi) != 0,
         c"is_inter_block(xd->mi[0])",
         c"upstream/aom/av1/encoder/tx_search.c",
         3444,
@@ -14475,95 +12466,67 @@ unsafe extern "C-unwind" fn select_tx_size_and_type(
         3445,
         c"select_tx_size_and_type"
     );
-    let fast_tx_search: i32 =
-        ((*txfm_params).tx_size_search_method as i32 > USE_FULL_RD as i32) as i32;
-    let mut rd_thresh: i64 = ref_best_rd;
-    if rd_thresh == 0 as i64 {
-        av1_invalid_rd_stats(rd_stats);
-        return i64::MAX as i64;
-    }
-    if fast_tx_search != 0 && rd_thresh < i64::MAX as i64 {
-        if i64::MAX as i64 - rd_thresh > rd_thresh >> 3 {
-            rd_thresh += rd_thresh >> 3;
-        }
-    }
-    c_assert!(
-        rd_thresh > 0 as i64,
-        c"rd_thresh > 0",
-        c"upstream/aom/av1/encoder/tx_search.c",
-        3455,
-        c"select_tx_size_and_type"
-    );
-    let ftxs_mode: FAST_TX_SEARCH_MODE = (if fast_tx_search != 0 {
-        FTXS_DCT_AND_1D_DCT_ONLY as i32
+    let fast_tx_search = (*txfm_params).tx_size_search_method as i32 > USE_FULL_RD as i32;
+    let Some(rd_thresh) = core::compute_select_tx_rd_thresh(ref_best_rd, fast_tx_search) else {
+        *rd_stats = core::invalid_rd_stats();
+        return i64::MAX;
+    };
+    let ftxs_mode = if fast_tx_search {
+        FTXS_DCT_AND_1D_DCT_ONLY as FAST_TX_SEARCH_MODE
     } else {
-        FTXS_NONE as i32
-    }) as FAST_TX_SEARCH_MODE;
-    let pd: *const macroblockd_plane =
-        &raw mut *((*xd).plane).as_mut_ptr().offset(0) as *mut macroblockd_plane;
-    c_assert!(
-        (bsize as i32) < BLOCK_SIZES_ALL as i32,
-        c"bsize < BLOCK_SIZES_ALL",
-        c"upstream/aom/av1/encoder/tx_search.c",
-        3459,
-        c"select_tx_size_and_type"
-    );
-    let mi_width: i32 = mi_size_wide[bsize as usize] as i32;
-    let mi_height: i32 = mi_size_high[bsize as usize] as i32;
-    let mut ctxa: [ENTROPY_CONTEXT; 32] = [0; 32];
-    let mut ctxl: [ENTROPY_CONTEXT; 32] = [0; 32];
-    let mut tx_above: [TXFM_CONTEXT; 32] = [0; 32];
-    let mut tx_left: [TXFM_CONTEXT; 32] = [0; 32];
+        FTXS_NONE as FAST_TX_SEARCH_MODE
+    };
+    let pd: *const macroblockd_plane = &raw const (*xd).plane[0];
+    let mi_width = mi_size_wide[bsize as usize] as i32;
+    let mi_height = mi_size_high[bsize as usize] as i32;
+    let mut ctxa = [0 as ENTROPY_CONTEXT; 32];
+    let mut ctxl = [0 as ENTROPY_CONTEXT; 32];
+    let mut tx_above = [0 as TXFM_CONTEXT; 32];
+    let mut tx_left = [0 as TXFM_CONTEXT; 32];
     av1_get_entropy_contexts(bsize, pd, ctxa.as_mut_ptr(), ctxl.as_mut_ptr());
-    memcpy(
-        tx_above.as_mut_ptr() as *mut core::ffi::c_void,
-        (*xd).above_txfm_context as *const core::ffi::c_void,
-        (::core::mem::size_of::<TXFM_CONTEXT>() as usize).wrapping_mul(mi_width as usize),
+    ::core::ptr::copy_nonoverlapping(
+        (*xd).above_txfm_context,
+        tx_above.as_mut_ptr(),
+        mi_width as usize,
     );
-    memcpy(
-        tx_left.as_mut_ptr() as *mut core::ffi::c_void,
-        (*xd).left_txfm_context as *const core::ffi::c_void,
-        (::core::mem::size_of::<TXFM_CONTEXT>() as usize).wrapping_mul(mi_height as usize),
+    ::core::ptr::copy_nonoverlapping(
+        (*xd).left_txfm_context,
+        tx_left.as_mut_ptr(),
+        mi_height as usize,
     );
-    let init_depth: i32 = get_search_init_depth(
+    let tx_sf = ::core::ptr::read(&raw const (*cpi).sf.tx_sf);
+    let init_depth = core::get_search_init_depth(
         mi_width,
         mi_height,
         1,
-        &(*cpi).sf,
+        &tx_sf,
         (*txfm_params).tx_size_search_method as i32,
-    ) as i32;
-    let max_tx_size: TX_SIZE = max_txsize_rect_lookup[bsize as usize];
-    let bh: i32 = tx_size_high_unit[max_tx_size as usize];
-    let bw: i32 = tx_size_wide_unit[max_tx_size as usize];
-    let step: i32 = bw * bh;
-    let skip_ctx: i32 = av1_get_skip_txfm_context(xd) as i32;
-    let no_skip_txfm_cost: i32 = (*x).mode_costs.skip_txfm_cost[skip_ctx as usize][0];
-    let skip_txfm_cost: i32 = (*x).mode_costs.skip_txfm_cost[skip_ctx as usize][1];
-    let mut skip_txfm_rd: i64 = (skip_txfm_cost as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64
-        >> 9)
-        + (0 * (1 << RDDIV_BITS)) as i64;
-    let mut no_skip_txfm_rd: i64 =
-        (no_skip_txfm_cost as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-            + (0 * (1 << RDDIV_BITS)) as i64;
+    );
+    let max_tx_size = max_txsize_rect_lookup[bsize as usize];
+    let bh = tx_size_high_unit[max_tx_size as usize];
+    let bw = tx_size_wide_unit[max_tx_size as usize];
+    let step = bw * bh;
+    let skip_ctx = av1_get_skip_txfm_context(xd) as usize;
+    let no_skip_txfm_cost = (*x).mode_costs.skip_txfm_cost[skip_ctx][0];
+    let skip_txfm_cost = (*x).mode_costs.skip_txfm_cost[skip_ctx][1];
+    let mut skip_txfm_rd = core::rdcost((*x).rdmult, skip_txfm_cost, 0);
+    let mut no_skip_txfm_rd = core::rdcost((*x).rdmult, no_skip_txfm_cost, 0);
     let mut block: i32 = 0;
     let mut blk_idx: i32 = 0;
-    av1_init_rd_stats(rd_stats);
+    *rd_stats = core::init_rd_stats();
+    let max_h = max_block_high(xd, bsize, 0);
+    let max_w = max_block_wide(xd, bsize, 0);
     let mut idy: i32 = 0;
-    while idy < max_block_high(xd, bsize, 0) {
+    while idy < max_h {
         let mut idx: i32 = 0;
-        while idx < max_block_wide(xd, bsize, 0) {
-            let best_rd_sofar: i64 = if rd_thresh == i64::MAX as i64 {
-                i64::MAX as i64
+        while idx < max_w {
+            let best_rd_sofar = if rd_thresh == i64::MAX {
+                i64::MAX
             } else {
-                rd_thresh
-                    - (if skip_txfm_rd < no_skip_txfm_rd {
-                        skip_txfm_rd
-                    } else {
-                        no_skip_txfm_rd
-                    })
+                rd_thresh - skip_txfm_rd.min(no_skip_txfm_rd)
             };
             let mut is_cost_valid: i32 = 1;
-            let mut pn_rd_stats: RD_STATS = RD_STATS {
+            let mut pn_rd_stats = RD_STATS {
                 rate: 0,
                 zero_rate: 0,
                 dist: 0,
@@ -14580,117 +12543,127 @@ unsafe extern "C-unwind" fn select_tx_size_and_type(
                 max_tx_size,
                 init_depth,
                 bsize,
-                ctxa.as_mut_ptr(),
-                ctxl.as_mut_ptr(),
-                tx_above.as_mut_ptr(),
-                tx_left.as_mut_ptr(),
-                &raw mut pn_rd_stats,
-                i64::MAX as i64,
+                &mut ctxa,
+                &mut ctxl,
+                &mut tx_above,
+                &mut tx_left,
+                &mut pn_rd_stats,
+                i64::MAX,
                 best_rd_sofar,
-                &raw mut is_cost_valid,
+                &mut is_cost_valid,
                 ftxs_mode,
                 blk_idx,
             );
             blk_idx += 1;
             if is_cost_valid == 0 || pn_rd_stats.rate == i32::MAX {
-                av1_invalid_rd_stats(rd_stats);
-                return i64::MAX as i64;
+                *rd_stats = core::invalid_rd_stats();
+                return i64::MAX;
             }
-            av1_merge_rd_stats(rd_stats, &raw mut pn_rd_stats);
-            skip_txfm_rd = (skip_txfm_cost as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-                + (*rd_stats).sse * (1 << RDDIV_BITS) as i64;
-            no_skip_txfm_rd = (((*rd_stats).rate + no_skip_txfm_cost) as i64 * (*x).rdmult as i64
-                + (1 << 9 >> 1) as i64
-                >> 9)
-                + (*rd_stats).dist * (1 << RDDIV_BITS) as i64;
+            core::merge_rd_stats(rd_stats, &pn_rd_stats);
+            skip_txfm_rd = core::rdcost((*x).rdmult, skip_txfm_cost, rd_stats.sse);
+            no_skip_txfm_rd = core::rdcost(
+                (*x).rdmult,
+                rd_stats.rate + no_skip_txfm_cost,
+                rd_stats.dist,
+            );
             block += step;
             idx += bw;
         }
         idy += bh;
     }
-    if (*rd_stats).rate == i32::MAX {
-        return i64::MAX as i64;
+    if rd_stats.rate == i32::MAX {
+        return i64::MAX;
     }
-    (*rd_stats).skip_txfm = (skip_txfm_rd <= no_skip_txfm_rd) as i32 as u8;
-    if fast_tx_search != 0 && (*cpi).sf.tx_sf.refine_fast_tx_search_results != 0 {
-        if inter_block_yrd(
-            cpi,
-            x,
+    rd_stats.skip_txfm = u8::from(skip_txfm_rd <= no_skip_txfm_rd);
+    if fast_tx_search && (*cpi).sf.tx_sf.refine_fast_tx_search_results != 0 {
+        if ref_best_rd < 0 {
+            *rd_stats = core::invalid_rd_stats();
+            return i64::MAX;
+        }
+        *rd_stats = core::init_rd_stats();
+        let refine_max_tx = get_vartx_max_txsize(xd, bsize, 0) as TX_SIZE;
+        let r_bh = tx_size_high_unit[refine_max_tx as usize];
+        let r_bw = tx_size_wide_unit[refine_max_tx as usize];
+        let r_step = r_bw * r_bh;
+        let r_init_depth = core::get_search_init_depth(
+            mi_width,
+            mi_height,
+            1,
+            &tx_sf,
+            (*txfm_params).tx_size_search_method as i32,
+        );
+        av1_get_entropy_contexts(bsize, pd, ctxa.as_mut_ptr(), ctxl.as_mut_ptr());
+        ::core::ptr::copy_nonoverlapping(
+            (*xd).above_txfm_context,
+            tx_above.as_mut_ptr(),
+            mi_width as usize,
+        );
+        ::core::ptr::copy_nonoverlapping(
+            (*xd).left_txfm_context,
+            tx_left.as_mut_ptr(),
+            mi_height as usize,
+        );
+        let mut this_rd: i64 = 0;
+        let mut r_block: i32 = 0;
+        let mut r_idy: i32 = 0;
+        while r_idy < mi_height {
+            let mut r_idx: i32 = 0;
+            while r_idx < mi_width {
+                let mut pn_rd_stats = core::init_rd_stats();
+                tx_block_yrd(
+                    cpi,
+                    x,
+                    r_idy,
+                    r_idx,
+                    r_block,
+                    refine_max_tx,
+                    bsize,
+                    r_init_depth,
+                    &mut ctxa,
+                    &mut ctxl,
+                    &mut tx_above,
+                    &mut tx_left,
+                    ref_best_rd - this_rd,
+                    &mut pn_rd_stats,
+                    FTXS_NONE as FAST_TX_SEARCH_MODE,
+                );
+                if pn_rd_stats.rate == i32::MAX {
+                    *rd_stats = core::invalid_rd_stats();
+                    return i64::MAX;
+                }
+                core::merge_rd_stats(rd_stats, &pn_rd_stats);
+                let blk_rd = core::rdcost((*x).rdmult, pn_rd_stats.rate, pn_rd_stats.dist);
+                let blk_zero_rd = core::rdcost((*x).rdmult, pn_rd_stats.zero_rate, pn_rd_stats.sse);
+                this_rd += blk_rd.min(blk_zero_rd);
+                r_block += r_step;
+                r_idx += r_bw;
+            }
+            r_idy += r_bh;
+        }
+        let r_skip_ctx = av1_get_skip_txfm_context(xd) as usize;
+        let valid = core::finalize_inter_block_yrd(
             rd_stats,
-            bsize,
+            (*x).rdmult,
+            (*x).mode_costs.skip_txfm_cost[r_skip_ctx][0],
+            (*x).mode_costs.skip_txfm_cost[r_skip_ctx][1],
             ref_best_rd,
-            FTXS_NONE as i32 as FAST_TX_SEARCH_MODE,
-        ) == 0
-        {
-            return i64::MAX as i64;
+        );
+        if valid == 0 {
+            return i64::MAX;
         }
     }
-    let mut final_rd: i64 = 0;
-    if (*rd_stats).skip_txfm != 0 {
-        final_rd = (skip_txfm_cost as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-            + (*rd_stats).sse * (1 << RDDIV_BITS) as i64;
-    } else {
-        final_rd = (((*rd_stats).rate + no_skip_txfm_cost) as i64 * (*x).rdmult as i64
-            + (1 << 9 >> 1) as i64
-            >> 9)
-            + (*rd_stats).dist * (1 << RDDIV_BITS) as i64;
-        if (*xd).lossless[(**((*xd).mi).offset(0)).segment_id() as usize] == 0 {
-            final_rd = if final_rd
-                < (skip_txfm_cost as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-                    + (*rd_stats).sse * (1 << 7) as i64
-            {
-                final_rd
-            } else {
-                (skip_txfm_cost as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-                    + (*rd_stats).sse * (1 << 7) as i64
-            };
-        }
-    }
-    return final_rd;
+    core::finalize_select_tx_size_and_type(
+        rd_stats,
+        (*x).rdmult,
+        no_skip_txfm_cost,
+        skip_txfm_cost,
+        (*xd).lossless[(**(*xd).mi).segment_id() as usize] != 0,
+    )
 }
-#[inline]
-unsafe extern "C-unwind" fn model_based_tx_search_prune(
-    cpi: *const AV1_COMP,
-    x: *mut MACROBLOCK,
-    bsize: BLOCK_SIZE,
-    ref_best_rd: i64,
-) -> i32 {
-    let level: i32 = (*cpi).sf.tx_sf.model_based_prune_tx_search_level;
-    c_assert!(
-        level >= 0 && level <= 2,
-        c"level >= 0 && level <= 2",
-        c"upstream/aom/av1/encoder/tx_search.c",
-        3542,
-        c"model_based_tx_search_prune"
-    );
-    let mut model_rate: i32 = 0;
-    let mut model_dist: i64 = 0;
-    let mut model_skip: u8 = 0;
-    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    (model_rd_sb_fn[MODELRD_TYPE_TX_SEARCH_PRUNE as usize]).expect("non-null function pointer")(
-        cpi,
-        bsize,
-        x,
-        xd,
-        0,
-        0,
-        &raw mut model_rate,
-        &raw mut model_dist,
-        &raw mut model_skip,
-        0 as *mut i64,
-        0 as *mut i32,
-        0 as *mut i64,
-        0 as *mut i64,
-    );
-    if model_skip != 0 {
-        return 0;
-    }
-    let model_rd: i64 = (model_rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-        + model_dist * (1 << RDDIV_BITS) as i64;
-    static prune_factor_by8: [i32; 2] = [3, 5];
-    let factor: i32 = prune_factor_by8[(level - 1) as usize];
-    return (model_rd * factor as i64 >> 3 > ref_best_rd) as i32;
-}
+
+// SAFETY: Caller guarantees `cpi` is a valid `AV1_COMP`, `x` is a valid
+// thread-local `MACROBLOCK` representing an inter block of size `bsize`, and
+// `rd_stats` is valid for writes.
 pub unsafe extern "C-unwind" fn av1_pick_recursive_tx_size_type_yrd(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
@@ -14699,73 +12672,106 @@ pub unsafe extern "C-unwind" fn av1_pick_recursive_tx_size_type_yrd(
     ref_best_rd: i64,
 ) {
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let txfm_params: *const TxfmSearchParams = &raw mut (*x).txfm_search_params;
     c_assert!(
-        is_inter_block(*((*xd).mi).offset(0)) != 0,
+        is_inter_block(*(*xd).mi) != 0,
         c"is_inter_block(xd->mi[0])",
         c"upstream/aom/av1/encoder/tx_search.c",
         3564,
         c"av1_pick_recursive_tx_size_type_yrd"
     );
-    av1_invalid_rd_stats(rd_stats);
-    if (*cpi).sf.tx_sf.model_based_prune_tx_search_level != 0 && ref_best_rd != i64::MAX as i64 {
-        if model_based_tx_search_prune(cpi, x, bsize, ref_best_rd) != 0 {
+    let mut local_rd_stats = core::invalid_rd_stats();
+    let prune_lvl = (*cpi).sf.tx_sf.model_based_prune_tx_search_level;
+    if prune_lvl != 0 && ref_best_rd != i64::MAX {
+        c_assert!(
+            (0..=2).contains(&prune_lvl),
+            c"level >= 0 && level <= 2",
+            c"upstream/aom/av1/encoder/tx_search.c",
+            3542,
+            c"model_based_tx_search_prune"
+        );
+        let mut model_rate: i32 = 0;
+        let mut model_dist: i64 = 0;
+        let mut model_skip: u8 = 0;
+        (model_rd_sb_fn[MODELRD_TYPE_TX_SEARCH_PRUNE as usize]).expect("non-null function pointer")(
+            cpi,
+            bsize,
+            x,
+            xd,
+            0,
+            0,
+            &raw mut model_rate,
+            &raw mut model_dist,
+            &raw mut model_skip,
+            ::core::ptr::null_mut(),
+            ::core::ptr::null_mut(),
+            ::core::ptr::null_mut(),
+            ::core::ptr::null_mut(),
+        );
+        if core::should_model_prune_tx_search(
+            model_rate,
+            model_dist,
+            model_skip,
+            (*x).rdmult,
+            prune_lvl,
+            ref_best_rd,
+        ) != 0
+        {
+            *rd_stats = local_rd_stats;
             return;
         }
     }
-    let mut hash: u32 = 0 as u32;
-    let mut mb_rd_record: *mut MB_RD_RECORD = 0 as *mut MB_RD_RECORD;
-    let mi_row: i32 = (*x).e_mbd.mi_row;
-    let mi_col: i32 = (*x).e_mbd.mi_col;
-    let within_border: i32 = (mi_row >= (*xd).tile.mi_row_start
-        && (mi_row + mi_size_high[bsize as usize] as i32) < (*xd).tile.mi_row_end
-        && mi_col >= (*xd).tile.mi_col_start
-        && (mi_col + mi_size_wide[bsize as usize] as i32) < (*xd).tile.mi_col_end)
-        as i32;
-    let is_mb_rd_hash_enabled: i32 =
-        (within_border != 0 && (*cpi).sf.rd_sf.use_mb_rd_hash != 0) as i32;
-    let n4: i32 = bsize_to_num_blk(bsize) as i32;
-    if is_mb_rd_hash_enabled != 0 {
+    let within_border = core::is_within_tile_border(
+        (*xd).mi_row,
+        (*xd).mi_col,
+        bsize,
+        (*xd).tile.mi_row_start,
+        (*xd).tile.mi_row_end,
+        (*xd).tile.mi_col_start,
+        (*xd).tile.mi_col_end,
+    );
+    let is_mb_rd_hash_enabled = within_border && (*cpi).sf.rd_sf.use_mb_rd_hash != 0;
+    let n4 = bsize_to_num_blk(bsize);
+    let mut hash: u32 = 0;
+    let mut mb_rd_record: *mut MB_RD_RECORD = ::core::ptr::null_mut();
+    if is_mb_rd_hash_enabled {
         hash = get_block_residue_hash(x, bsize);
         mb_rd_record = (*x).txfm_search_info.mb_rd_record;
-        let match_index: i32 = find_mb_rd_info(mb_rd_record, ref_best_rd, hash) as i32;
+        let match_index = find_mb_rd_info(mb_rd_record, ref_best_rd, hash);
         if match_index != -1 {
-            let mb_rd_info: *mut MB_RD_INFO = &raw mut *((*mb_rd_record).mb_rd_info)
-                .as_mut_ptr()
-                .offset(match_index as isize)
-                as *mut MB_RD_INFO;
-            fetch_mb_rd_info(n4, mb_rd_info, rd_stats, x);
+            fetch_mb_rd_info(n4, mb_rd_record, match_index, &mut local_rd_stats, x);
+            *rd_stats = local_rd_stats;
             return;
         }
     }
     let mut dist: i64 = 0;
-    if (*txfm_params).skip_txfm_level != 0
+    if (*x).txfm_search_params.skip_txfm_level != 0
         && predict_skip_txfm(
             x,
             bsize,
-            &raw mut dist,
+            &mut dist,
             (*cpi).common.features.reduced_tx_set_used as i32,
         ) != 0
     {
-        set_skip_txfm(x, rd_stats, bsize, dist);
-        if is_mb_rd_hash_enabled != 0 {
-            save_mb_rd_info(n4, hash, x, rd_stats, mb_rd_record);
+        set_skip_txfm(x, &mut local_rd_stats, bsize, dist);
+        if is_mb_rd_hash_enabled {
+            save_mb_rd_info(n4, hash, x, &local_rd_stats, mb_rd_record);
         }
+        *rd_stats = local_rd_stats;
         return;
     }
-    let rd: i64 = select_tx_size_and_type(cpi, x, rd_stats, bsize, ref_best_rd) as i64;
-    if rd == i64::MAX as i64 {
+    let rd = select_tx_size_and_type(cpi, x, &mut local_rd_stats, bsize, ref_best_rd);
+    if rd == i64::MAX {
         c_assert!(
-            ref_best_rd != 9223372036854775807 as i64,
+            ref_best_rd != i64::MAX,
             c"ref_best_rd != INT64_MAX",
             c"upstream/aom/av1/encoder/tx_search.c",
             3622,
             c"av1_pick_recursive_tx_size_type_yrd"
         );
-        av1_invalid_rd_stats(rd_stats);
+        *rd_stats = core::invalid_rd_stats();
         return;
     }
-    if is_mb_rd_hash_enabled != 0 {
+    if is_mb_rd_hash_enabled {
         c_assert!(
             !mb_rd_record.is_null(),
             c"mb_rd_record != NULL",
@@ -14773,9 +12779,14 @@ pub unsafe extern "C-unwind" fn av1_pick_recursive_tx_size_type_yrd(
             3629,
             c"av1_pick_recursive_tx_size_type_yrd"
         );
-        save_mb_rd_info(n4, hash, x, rd_stats, mb_rd_record);
+        save_mb_rd_info(n4, hash, x, &local_rd_stats, mb_rd_record);
     }
+    *rd_stats = local_rd_stats;
 }
+
+// SAFETY: Caller guarantees `cpi` is a valid `AV1_COMP`, `x` is a valid
+// thread-local `MACROBLOCK` with `e_mbd.mi[0]->bsize == bs`, and `rd_stats` is
+// valid for writes.
 pub unsafe extern "C-unwind" fn av1_pick_uniform_tx_size_type_yrd(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
@@ -14784,8 +12795,7 @@ pub unsafe extern "C-unwind" fn av1_pick_uniform_tx_size_type_yrd(
     ref_best_rd: i64,
 ) {
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    let tx_params: *const TxfmSearchParams = &raw mut (*x).txfm_search_params;
+    let mbmi: *mut MB_MODE_INFO = *(*xd).mi;
     c_assert!(
         bs as i32 == (*mbmi).bsize as i32,
         c"bs == mbmi->bsize",
@@ -14793,61 +12803,102 @@ pub unsafe extern "C-unwind" fn av1_pick_uniform_tx_size_type_yrd(
         3640,
         c"av1_pick_uniform_tx_size_type_yrd"
     );
-    let is_inter: i32 = is_inter_block(mbmi) as i32;
-    let mi_row: i32 = (*xd).mi_row;
-    let mi_col: i32 = (*xd).mi_col;
-    av1_init_rd_stats(rd_stats);
-    let mut hash: u32 = 0 as u32;
-    let mut mb_rd_record: *mut MB_RD_RECORD = 0 as *mut MB_RD_RECORD;
-    let num_blks: i32 = bsize_to_num_blk(bs) as i32;
-    if is_inter != 0 && (*cpi).sf.rd_sf.use_mb_rd_hash != 0 {
-        let within_border: i32 = (mi_row >= (*xd).tile.mi_row_start
-            && (mi_row + mi_size_high[bs as usize] as i32) < (*xd).tile.mi_row_end
-            && mi_col >= (*xd).tile.mi_col_start
-            && (mi_col + mi_size_wide[bs as usize] as i32) < (*xd).tile.mi_col_end)
-            as i32;
-        if within_border != 0 {
-            hash = get_block_residue_hash(x, bs);
-            mb_rd_record = (*x).txfm_search_info.mb_rd_record;
-            let match_index: i32 = find_mb_rd_info(mb_rd_record, ref_best_rd, hash) as i32;
-            if match_index != -1 {
-                let mb_rd_info: *mut MB_RD_INFO = &raw mut *((*mb_rd_record).mb_rd_info)
-                    .as_mut_ptr()
-                    .offset(match_index as isize)
-                    as *mut MB_RD_INFO;
-                fetch_mb_rd_info(num_blks, mb_rd_info, rd_stats, x);
-                return;
-            }
+    let is_inter = is_inter_block(mbmi) != 0;
+    let mut local_rd_stats = core::init_rd_stats();
+    let mut hash: u32 = 0;
+    let mut mb_rd_record: *mut MB_RD_RECORD = ::core::ptr::null_mut();
+    let num_blks = bsize_to_num_blk(bs);
+    if is_inter
+        && (*cpi).sf.rd_sf.use_mb_rd_hash != 0
+        && core::is_within_tile_border(
+            (*xd).mi_row,
+            (*xd).mi_col,
+            bs,
+            (*xd).tile.mi_row_start,
+            (*xd).tile.mi_row_end,
+            (*xd).tile.mi_col_start,
+            (*xd).tile.mi_col_end,
+        )
+    {
+        hash = get_block_residue_hash(x, bs);
+        mb_rd_record = (*x).txfm_search_info.mb_rd_record;
+        let match_index = find_mb_rd_info(mb_rd_record, ref_best_rd, hash);
+        if match_index != -1 {
+            fetch_mb_rd_info(num_blks, mb_rd_record, match_index, &mut local_rd_stats, x);
+            *rd_stats = local_rd_stats;
+            return;
         }
     }
+    let is_lossless = (*xd).lossless[(*mbmi).segment_id() as usize] != 0;
     let mut dist: i64 = 0;
-    if (*tx_params).skip_txfm_level != 0
-        && is_inter != 0
-        && (*xd).lossless[(*mbmi).segment_id() as usize] == 0
+    if (*x).txfm_search_params.skip_txfm_level != 0
+        && is_inter
+        && !is_lossless
         && predict_skip_txfm(
             x,
             bs,
-            &raw mut dist,
+            &mut dist,
             (*cpi).common.features.reduced_tx_set_used as i32,
         ) != 0
     {
-        set_skip_txfm(x, rd_stats, bs, dist);
+        set_skip_txfm(x, &mut local_rd_stats, bs, dist);
         if !mb_rd_record.is_null() {
-            save_mb_rd_info(num_blks, hash, x, rd_stats, mb_rd_record);
+            save_mb_rd_info(num_blks, hash, x, &local_rd_stats, mb_rd_record);
         }
+        *rd_stats = local_rd_stats;
         return;
     }
-    if (*xd).lossless[(*mbmi).segment_id() as usize] != 0 {
-        choose_smallest_tx_size(cpi, x, rd_stats, ref_best_rd, bs);
-    } else if (*tx_params).tx_size_search_method as i32 == USE_LARGESTALL as i32 {
-        choose_largest_tx_size(cpi, x, rd_stats, ref_best_rd, bs);
+    if is_lossless {
+        (*mbmi).tx_size = TX_4X4 as TX_SIZE;
+        av1_txfm_rd_in_plane(
+            x,
+            cpi,
+            &raw mut local_rd_stats,
+            ref_best_rd,
+            0,
+            0,
+            bs,
+            (*mbmi).tx_size,
+            FTXS_NONE as FAST_TX_SEARCH_MODE,
+        );
+    } else if (*x).txfm_search_params.tx_size_search_method as i32 == USE_LARGESTALL as i32 {
+        let base_tx = tx_size_from_tx_mode(bs, (*x).txfm_search_params.tx_mode_search_type);
+        (*mbmi).tx_size = core::choose_largest_tx_size_clamped(
+            base_tx,
+            (*cpi).oxcf.txfm_cfg.enable_tx64,
+            (*cpi).oxcf.txfm_cfg.enable_rect_tx,
+        );
+        let skip_ctx = av1_get_skip_txfm_context(xd) as usize;
+        let no_skip_txfm_rd =
+            core::rdcost((*x).rdmult, (*x).mode_costs.skip_txfm_cost[skip_ctx][0], 0);
+        let skip_txfm_rd = if is_inter {
+            core::rdcost((*x).rdmult, (*x).mode_costs.skip_txfm_cost[skip_ctx][1], 0)
+        } else {
+            i64::MAX
+        };
+        av1_txfm_rd_in_plane(
+            x,
+            cpi,
+            &raw mut local_rd_stats,
+            ref_best_rd,
+            no_skip_txfm_rd.min(skip_txfm_rd),
+            AOM_PLANE_Y,
+            bs,
+            (*mbmi).tx_size,
+            FTXS_NONE as FAST_TX_SEARCH_MODE,
+        );
     } else {
-        choose_tx_size_type_from_rd(cpi, x, rd_stats, ref_best_rd, bs);
+        choose_tx_size_type_from_rd(cpi, x, &mut local_rd_stats, ref_best_rd, bs);
     }
     if !mb_rd_record.is_null() {
-        save_mb_rd_info(num_blks, hash, x, rd_stats, mb_rd_record);
+        save_mb_rd_info(num_blks, hash, x, &local_rd_stats, mb_rd_record);
     }
+    *rd_stats = local_rd_stats;
 }
+
+// SAFETY: Caller guarantees `cpi` is a valid `AV1_COMP`, `x` is a valid
+// thread-local `MACROBLOCK` with valid chroma planes `1..MAX_MB_PLANE`, and
+// `rd_stats` is valid for writes.
 pub unsafe extern "C-unwind" fn av1_txfm_uvrd(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
@@ -14855,34 +12906,32 @@ pub unsafe extern "C-unwind" fn av1_txfm_uvrd(
     bsize: BLOCK_SIZE,
     ref_best_rd: i64,
 ) -> i32 {
-    av1_init_rd_stats(rd_stats);
-    if ref_best_rd < 0 as i64 {
+    let mut local_rd_stats = core::init_rd_stats();
+    if ref_best_rd < 0 {
+        *rd_stats = local_rd_stats;
         return 0;
     }
     if !(*x).e_mbd.is_chroma_ref {
+        *rd_stats = local_rd_stats;
         return 1;
     }
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    let pd: *mut macroblockd_plane =
-        &raw mut *((*xd).plane).as_mut_ptr().offset(AOM_PLANE_U as isize) as *mut macroblockd_plane;
-    let is_inter: i32 = is_inter_block(mbmi) as i32;
-    let mut this_rd: i64 = 0 as i64;
-    let mut skip_txfm_rd: i64 = 0 as i64;
-    let plane_bsize: BLOCK_SIZE =
-        get_plane_block_size(bsize, (*pd).subsampling_x, (*pd).subsampling_y) as BLOCK_SIZE;
-    if is_inter != 0 {
-        let mut plane: i32 = 1;
-        while plane < MAX_MB_PLANE {
+    let mbmi: *mut MB_MODE_INFO = *(*xd).mi;
+    let pd: *const macroblockd_plane = &raw const (*xd).plane[AOM_PLANE_U as usize];
+    let is_inter = is_inter_block(mbmi) != 0;
+    let mut this_rd: i64 = 0;
+    let mut skip_txfm_rd: i64 = 0;
+    let plane_bsize = get_plane_block_size(bsize, (*pd).subsampling_x, (*pd).subsampling_y);
+    if is_inter {
+        for plane in 1..MAX_MB_PLANE {
             av1_subtract_plane(x, plane_bsize, plane, (*cpi).do_border_pad);
-            plane += 1;
         }
     }
-    let uv_tx_size: TX_SIZE = av1_get_tx_size(AOM_PLANE_U, xd) as TX_SIZE;
+    let uv_tx_size = av1_get_tx_size(AOM_PLANE_U, xd);
+    let gate_chroma = (*cpi).sf.inter_sf.perform_best_rd_based_gating_for_chroma != 0;
     let mut is_cost_valid: i32 = 1;
-    let mut plane_0: i32 = 1;
-    while plane_0 < MAX_MB_PLANE {
-        let mut this_rd_stats: RD_STATS = RD_STATS {
+    for plane in 1..MAX_MB_PLANE {
+        let mut this_rd_stats = RD_STATS {
             rate: 0,
             zero_rate: 0,
             dist: 0,
@@ -14890,56 +12939,48 @@ pub unsafe extern "C-unwind" fn av1_txfm_uvrd(
             sse: 0,
             skip_txfm: 0,
         };
-        let mut chroma_ref_best_rd: i64 = ref_best_rd;
-        if (*cpi).sf.inter_sf.perform_best_rd_based_gating_for_chroma != 0
-            && is_inter != 0
-            && chroma_ref_best_rd != i64::MAX as i64
-        {
-            chroma_ref_best_rd = ref_best_rd
-                - (if this_rd < skip_txfm_rd {
-                    this_rd
-                } else {
-                    skip_txfm_rd
-                });
-        }
+        let chroma_ref_best_rd = core::compute_chroma_ref_best_rd(
+            ref_best_rd,
+            this_rd,
+            skip_txfm_rd,
+            gate_chroma,
+            is_inter,
+        );
         av1_txfm_rd_in_plane(
             x,
             cpi,
             &raw mut this_rd_stats,
             chroma_ref_best_rd,
-            0 as i64,
-            plane_0,
+            0,
+            plane,
             plane_bsize,
             uv_tx_size,
-            FTXS_NONE as i32 as FAST_TX_SEARCH_MODE,
+            FTXS_NONE as FAST_TX_SEARCH_MODE,
         );
         if this_rd_stats.rate == i32::MAX {
             is_cost_valid = 0;
             break;
-        } else {
-            av1_merge_rd_stats(rd_stats, &raw mut this_rd_stats);
-            this_rd = ((*rd_stats).rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-                + (*rd_stats).dist * (1 << RDDIV_BITS) as i64;
-            skip_txfm_rd = (0 as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-                + (*rd_stats).sse * (1 << RDDIV_BITS) as i64;
-            if (if this_rd < skip_txfm_rd {
-                this_rd
-            } else {
-                skip_txfm_rd
-            }) > ref_best_rd
-            {
-                is_cost_valid = 0;
-                break;
-            } else {
-                plane_0 += 1;
-            }
+        }
+        core::merge_rd_stats(&mut local_rd_stats, &this_rd_stats);
+        let (next_rd, next_skip_rd, within_budget) =
+            core::check_chroma_rd_budget(&local_rd_stats, (*x).rdmult, ref_best_rd);
+        this_rd = next_rd;
+        skip_txfm_rd = next_skip_rd;
+        if !within_budget {
+            is_cost_valid = 0;
+            break;
         }
     }
     if is_cost_valid == 0 {
-        av1_invalid_rd_stats(rd_stats);
+        local_rd_stats = core::invalid_rd_stats();
     }
-    return is_cost_valid;
+    *rd_stats = local_rd_stats;
+    is_cost_valid
 }
+
+// SAFETY: Caller guarantees `x` is a valid thread-local `MACROBLOCK`, `cpi` is
+// a valid `AV1_COMP`, `rd_stats` is valid for writes, and when `plane == 0`,
+// `x->e_mbd.mi[0]->tx_size == tx_size`.
 pub unsafe extern "C-unwind" fn av1_txfm_rd_in_plane(
     x: *mut MACROBLOCK,
     cpi: *const AV1_COMP,
@@ -14952,83 +12993,63 @@ pub unsafe extern "C-unwind" fn av1_txfm_rd_in_plane(
     ftxs_mode: FAST_TX_SEARCH_MODE,
 ) {
     c_assert!(
-        !(plane == 0) || (**((*x).e_mbd.mi).offset(0)).tx_size as i32 == tx_size as i32,
+        plane != 0 || (**(*x).e_mbd.mi).tx_size == tx_size,
         c"IMPLIES(plane == 0, x->e_mbd.mi[0]->tx_size == tx_size)",
         c"upstream/aom/av1/encoder/tx_search.c",
         3761,
         c"av1_txfm_rd_in_plane"
     );
-    if !(*cpi).oxcf.txfm_cfg.enable_tx64
-        && txsize_sqr_up_map[tx_size as usize] as i32 == TX_64X64 as i32
+    if (!(*cpi).oxcf.txfm_cfg.enable_tx64
+        && txsize_sqr_up_map[tx_size as usize] as i32 == TX_64X64 as i32)
+        || current_rd > ref_best_rd
     {
-        av1_invalid_rd_stats(rd_stats);
-        return;
-    }
-    if current_rd > ref_best_rd {
-        av1_invalid_rd_stats(rd_stats);
+        *rd_stats = core::invalid_rd_stats();
         return;
     }
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let pd: *const macroblockd_plane =
-        &raw mut *((*xd).plane).as_mut_ptr().offset(plane as isize) as *mut macroblockd_plane;
-    let mut args: rdcost_block_args = rdcost_block_args {
-        cpi: 0 as *const AV1_COMP,
-        x: 0 as *mut MACROBLOCK,
+    let pd: *const macroblockd_plane = &raw const (*xd).plane[plane as usize];
+    let mut args = rdcost_block_args {
+        cpi,
+        x,
         t_above: [0; 32],
         t_left: [0; 32],
-        rd_stats: RD_STATS {
-            rate: 0,
-            zero_rate: 0,
-            dist: 0,
-            rdcost: 0,
-            sse: 0,
-            skip_txfm: 0,
-        },
-        current_rd: 0,
-        best_rd: 0,
+        rd_stats: core::init_rd_stats(),
+        current_rd,
+        best_rd: ref_best_rd,
         exit_early: 0,
         incomplete_exit: 0,
-        ftxs_mode: 0,
+        ftxs_mode,
         skip_trellis: 0,
     };
-    memset(
-        &raw mut args as *mut rdcost_block_args as *mut core::ffi::c_void,
-        0,
-        ::core::mem::size_of::<rdcost_block_args>() as usize,
-    );
-    args.x = x;
-    args.cpi = cpi;
-    args.best_rd = ref_best_rd;
-    args.current_rd = current_rd;
-    args.ftxs_mode = ftxs_mode;
-    args.skip_trellis = 0;
-    av1_init_rd_stats(&raw mut args.rd_stats);
     av1_get_entropy_contexts(
         plane_bsize,
         pd,
-        (args.t_above).as_mut_ptr(),
-        (args.t_left).as_mut_ptr(),
+        args.t_above.as_mut_ptr(),
+        args.t_left.as_mut_ptr(),
     );
     av1_foreach_transformed_block_in_plane(
         xd,
         plane_bsize,
         plane,
         Some(block_rd_txfm),
-        &raw mut args as *mut rdcost_block_args as *mut core::ffi::c_void,
+        &raw mut args as *mut ::core::ffi::c_void,
     );
-    let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    let is_inter: i32 = is_inter_block(mbmi) as i32;
-    let invalid_rd: i32 = if is_inter != 0 {
-        args.incomplete_exit
+    let is_inter = is_inter_block(*(*xd).mi) != 0;
+    let invalid_rd = if is_inter {
+        args.incomplete_exit != 0
     } else {
-        args.exit_early
+        args.exit_early != 0
     };
-    if invalid_rd != 0 {
-        av1_invalid_rd_stats(rd_stats);
+    *rd_stats = if invalid_rd {
+        core::invalid_rd_stats()
     } else {
-        *rd_stats = args.rd_stats;
+        args.rd_stats
     };
 }
+
+// SAFETY: Caller guarantees `cpi` is a valid `AV1_COMP`, `x` is a valid
+// thread-local `MACROBLOCK` for a block of size `bsize`, and `rd_stats`,
+// `rd_stats_y`, and `rd_stats_uv` are valid non-aliasing writable pointers.
 pub unsafe extern "C-unwind" fn av1_txfm_search(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
@@ -15040,135 +13061,98 @@ pub unsafe extern "C-unwind" fn av1_txfm_search(
     ref_best_rd: i64,
 ) -> i32 {
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let txfm_params: *mut TxfmSearchParams = &raw mut (*x).txfm_search_params;
-    let skip_ctx: i32 = av1_get_skip_txfm_context(xd) as i32;
-    let skip_txfm_cost: [i32; 2] = [
-        (*x).mode_costs.skip_txfm_cost[skip_ctx as usize][0],
-        (*x).mode_costs.skip_txfm_cost[skip_ctx as usize][1],
-    ];
-    let min_header_rate: i64 = (mode_rate
-        + (if skip_txfm_cost[0] < skip_txfm_cost[1] {
-            skip_txfm_cost[0]
-        } else {
-            skip_txfm_cost[1]
-        })) as i64;
-    let min_header_rd_possible: i64 = (min_header_rate * (*x).rdmult as i64 + (1 << 9 >> 1) as i64
-        >> 9)
-        + (0 * (1 << RDDIV_BITS)) as i64;
-    if min_header_rd_possible > ref_best_rd {
-        av1_invalid_rd_stats(rd_stats_y);
+    let skip_ctx = av1_get_skip_txfm_context(xd) as usize;
+    let skip_txfm_cost = (*x).mode_costs.skip_txfm_cost[skip_ctx];
+    let Some(rd_thresh) =
+        core::compute_tx_search_header_budget(mode_rate, skip_txfm_cost, (*x).rdmult, ref_best_rd)
+    else {
+        *rd_stats_y = core::invalid_rd_stats();
         return 0;
-    }
-    let cm: *const AV1_COMMON = &(*cpi).common;
-    let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    let mode_rd: i64 = (mode_rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-        + (0 * (1 << RDDIV_BITS)) as i64;
-    let rd_thresh: i64 = if ref_best_rd == i64::MAX as i64 {
-        i64::MAX as i64
-    } else {
-        ref_best_rd - mode_rd
     };
-    av1_init_rd_stats(rd_stats);
-    av1_init_rd_stats(rd_stats_y);
-    (*rd_stats).rate = mode_rate;
+    let cm: *const AV1_COMMON = &raw const (*cpi).common;
+    let mbmi: *mut MB_MODE_INFO = *(*xd).mi;
+    let is_lossless = (*xd).lossless[(*mbmi).segment_id() as usize] != 0;
+    let mut local_rd_stats = core::init_rd_stats();
+    let mut local_rd_stats_y = core::init_rd_stats();
+    local_rd_stats.rate = mode_rate;
     av1_subtract_plane(x, bsize, PLANE_TYPE_Y as i32, (*cpi).do_border_pad);
-    if (*txfm_params).tx_mode_search_type as i32 == TX_MODE_SELECT as i32
-        && (*xd).lossless[(*mbmi).segment_id() as usize] == 0
-    {
-        av1_pick_recursive_tx_size_type_yrd(cpi, x, rd_stats_y, bsize, rd_thresh);
+    if (*x).txfm_search_params.tx_mode_search_type as i32 == TX_MODE_SELECT as i32 && !is_lossless {
+        av1_pick_recursive_tx_size_type_yrd(cpi, x, &raw mut local_rd_stats_y, bsize, rd_thresh);
     } else {
-        av1_pick_uniform_tx_size_type_yrd(cpi, x, rd_stats_y, bsize, rd_thresh);
-        memset(
-            ((*mbmi).inter_tx_size).as_mut_ptr() as *mut core::ffi::c_void,
-            (*mbmi).tx_size as i32,
-            ::core::mem::size_of::<[TX_SIZE; 16]>() as usize,
-        );
+        av1_pick_uniform_tx_size_type_yrd(cpi, x, &raw mut local_rd_stats_y, bsize, rd_thresh);
+        (*mbmi).inter_tx_size = [(*mbmi).tx_size; 16];
     }
-    if (*rd_stats_y).rate == i32::MAX {
+    if local_rd_stats_y.rate == i32::MAX {
+        *rd_stats = local_rd_stats;
+        *rd_stats_y = local_rd_stats_y;
         return 0;
     }
-    av1_merge_rd_stats(rd_stats, rd_stats_y);
-    let non_skip_txfm_rdcosty: i64 =
-        (((*rd_stats).rate + skip_txfm_cost[0]) as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64
-            >> 9)
-            + (*rd_stats).dist * (1 << RDDIV_BITS) as i64;
-    let skip_txfm_rdcosty: i64 =
-        ((mode_rate + skip_txfm_cost[1]) as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-            + (*rd_stats).sse * (1 << RDDIV_BITS) as i64;
-    let min_rdcosty: i64 = if non_skip_txfm_rdcosty < skip_txfm_rdcosty {
-        non_skip_txfm_rdcosty
-    } else {
-        skip_txfm_rdcosty
-    };
+    core::merge_rd_stats(&mut local_rd_stats, &local_rd_stats_y);
+    let non_skip_txfm_rdcosty = core::rdcost(
+        (*x).rdmult,
+        local_rd_stats.rate + skip_txfm_cost[0],
+        local_rd_stats.dist,
+    );
+    let skip_txfm_rdcosty = core::rdcost(
+        (*x).rdmult,
+        mode_rate + skip_txfm_cost[1],
+        local_rd_stats.sse,
+    );
+    let min_rdcosty = non_skip_txfm_rdcosty.min(skip_txfm_rdcosty);
     if min_rdcosty > ref_best_rd {
+        *rd_stats = local_rd_stats;
+        *rd_stats_y = local_rd_stats_y;
         return 0;
     }
-    av1_init_rd_stats(rd_stats_uv);
-    let num_planes: i32 = av1_num_planes(cm) as i32;
-    if num_planes > 1 {
-        let mut ref_best_chroma_rd: i64 = ref_best_rd;
-        if (*cpi).sf.inter_sf.perform_best_rd_based_gating_for_chroma != 0
-            && ref_best_chroma_rd != i64::MAX as i64
+    let mut local_rd_stats_uv = core::init_rd_stats();
+    if av1_num_planes(cm) > 1 {
+        let ref_best_chroma_rd = if (*cpi).sf.inter_sf.perform_best_rd_based_gating_for_chroma != 0
+            && ref_best_rd != i64::MAX
         {
-            ref_best_chroma_rd = ref_best_chroma_rd
-                - (if non_skip_txfm_rdcosty < skip_txfm_rdcosty {
-                    non_skip_txfm_rdcosty
-                } else {
-                    skip_txfm_rdcosty
-                });
-        }
-        let is_cost_valid_uv: i32 =
-            av1_txfm_uvrd(cpi, x, rd_stats_uv, bsize, ref_best_chroma_rd) as i32;
-        if is_cost_valid_uv == 0 {
+            ref_best_rd - min_rdcosty
+        } else {
+            ref_best_rd
+        };
+        if av1_txfm_uvrd(
+            cpi,
+            x,
+            &raw mut local_rd_stats_uv,
+            bsize,
+            ref_best_chroma_rd,
+        ) == 0
+        {
+            *rd_stats = local_rd_stats;
+            *rd_stats_y = local_rd_stats_y;
+            *rd_stats_uv = local_rd_stats_uv;
             return 0;
         }
         if (*cpi).sf.hl_sf.weighted_chroma_distortion != 0 {
-            av1_merge_rd_stats_weighted(rd_stats, rd_stats_uv);
+            core::merge_rd_stats_weighted(&mut local_rd_stats, &local_rd_stats_uv);
         } else {
-            av1_merge_rd_stats(rd_stats, rd_stats_uv);
+            core::merge_rd_stats(&mut local_rd_stats, &local_rd_stats_uv);
         }
     }
-    let mut choose_skip_txfm: i32 = (*rd_stats).skip_txfm as i32;
-    if choose_skip_txfm == 0 && (*xd).lossless[(*mbmi).segment_id() as usize] == 0 {
-        let rdcost_no_skip_txfm: i64 =
-            (((*rd_stats_y).rate + (*rd_stats_uv).rate + skip_txfm_cost[0]) as i64
-                * (*x).rdmult as i64
-                + (1 << 9 >> 1) as i64
-                >> 9)
-                + (*rd_stats).dist * (1 << RDDIV_BITS) as i64;
-        let rdcost_skip_txfm: i64 =
-            (skip_txfm_cost[1] as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-                + (*rd_stats).sse * (1 << RDDIV_BITS) as i64;
-        if rdcost_no_skip_txfm >= rdcost_skip_txfm {
-            choose_skip_txfm = 1;
-        }
-    }
-    if choose_skip_txfm != 0 {
-        (*rd_stats_y).rate = 0;
-        (*rd_stats_uv).rate = 0;
-        (*rd_stats).rate = mode_rate + skip_txfm_cost[1];
-        (*rd_stats).dist = (*rd_stats).sse;
-        (*rd_stats_y).dist = (*rd_stats_y).sse;
-        (*rd_stats_uv).dist = (*rd_stats_uv).sse;
-        (*mbmi).skip_txfm = 1 as u8;
-        if (*rd_stats).skip_txfm != 0 {
-            let tmprd: i64 = ((*rd_stats).rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64
-                >> 9)
-                + (*rd_stats).dist * (1 << RDDIV_BITS) as i64;
-            if tmprd > ref_best_rd {
-                return 0;
-            }
-        }
-    } else {
-        (*rd_stats).rate += skip_txfm_cost[0];
-        (*mbmi).skip_txfm = 0 as u8;
-    }
-    return 1;
+    let (valid, mbmi_skip_txfm) = core::finalize_txfm_search(
+        &mut local_rd_stats,
+        &mut local_rd_stats_y,
+        &mut local_rd_stats_uv,
+        mode_rate,
+        skip_txfm_cost,
+        (*x).rdmult,
+        ref_best_rd,
+        is_lossless,
+    );
+    (*mbmi).skip_txfm = mbmi_skip_txfm;
+    *rd_stats = local_rd_stats;
+    *rd_stats_y = local_rd_stats_y;
+    *rd_stats_uv = local_rd_stats_uv;
+    valid
 }
 
 #[cfg(test)]
 mod tests {
-    use super::lowest_rate_above;
+    use super::core as tx_core;
+    use super::*;
 
     #[test]
     fn lowest_rate_above_is_the_first_rate_over_the_cost() {
@@ -15187,14 +13171,602 @@ mod tests {
                 1 << 24,
                 (1 << 31) + 5,
             ] {
-                let rate = lowest_rate_above(rdmult, rd);
+                let rate = tx_core::lowest_rate_above(rdmult, rd);
                 if rate < i32::MAX {
                     assert!(rd_cost(rate, rdmult) > rd, "rdmult={rdmult} rd={rd}");
                 }
                 assert!(rd_cost(rate - 1, rdmult) <= rd, "rdmult={rdmult} rd={rd}");
             }
         }
-        assert_eq!(lowest_rate_above(0, 5), i32::MAX);
-        assert_eq!(lowest_rate_above(100, i64::MAX), i32::MAX);
+        assert_eq!(tx_core::lowest_rate_above(0, 5), i32::MAX);
+        assert_eq!(tx_core::lowest_rate_above(100, i64::MAX), i32::MAX);
+    }
+
+    #[test]
+    fn sort_fi32_networks_sort_descending_and_preserve_payloads() {
+        let mut k8 = [0.2f32, 0.9, -1.0, 0.5, 0.5, 0.1, 0.8, 0.0];
+        let mut v8 = [10, 11, 12, 13, 14, 15, 16, 17];
+        tx_core::sort_fi32_8(&mut k8, &mut v8);
+        for w in k8.windows(2) {
+            assert!(w[0] >= w[1], "not sorted descending: {k8:?}");
+        }
+        assert_eq!(v8[0], 11);
+        assert_eq!(v8[7], 12);
+        // Verify permutation integrity.
+        let mut sorted_v8 = v8;
+        sorted_v8.sort();
+        assert_eq!(sorted_v8, [10, 11, 12, 13, 14, 15, 16, 17]);
+
+        let mut k16 = [
+            0.05f32, 0.95, 0.15, 0.85, 0.25, 0.75, 0.35, 0.65, 0.45, 0.55, -0.5, 1.5, 0.55, 0.0,
+            -1.0, 0.25,
+        ];
+        let mut v16: [i32; 16] = ::core::array::from_fn(|i| i as i32);
+        tx_core::sort_fi32_16(&mut k16, &mut v16);
+        for w in k16.windows(2) {
+            assert!(w[0] >= w[1], "not sorted descending: {k16:?}");
+        }
+        assert_eq!(v16[0], 11);
+        assert_eq!(v16[15], 14);
+        let mut sorted_v16 = v16;
+        sorted_v16.sort();
+        assert_eq!(
+            sorted_v16,
+            ::core::array::from_fn::<i32, 16, _>(|i| i as i32)
+        );
+    }
+
+    #[test]
+    fn sort_rd_orders_ascending_with_matching_txk() {
+        let mut rds = [500i64, 100, 300, 100, 200];
+        let mut txk = [0, 1, 2, 3, 4];
+        tx_core::sort_rd(&mut rds, &mut txk);
+        assert_eq!(rds, [100, 100, 200, 300, 500]);
+        assert_eq!(txk, [1, 3, 4, 2, 0]);
+    }
+
+    #[test]
+    fn merge_rd_stats_and_weighted_handle_valid_and_invalid_inputs() {
+        let mut dst = tx_core::init_rd_stats();
+        let src = RD_STATS {
+            rate: 100,
+            zero_rate: 12,
+            dist: 320,
+            rdcost: 0,
+            sse: 640,
+            skip_txfm: 0,
+        };
+        tx_core::merge_rd_stats(&mut dst, &src);
+        assert_eq!(dst.rate, 100);
+        assert_eq!(dst.zero_rate, 12);
+        assert_eq!(dst.dist, 320);
+        assert_eq!(dst.sse, 640);
+        assert_eq!(dst.skip_txfm, 0);
+
+        let uv = RD_STATS {
+            rate: 40,
+            zero_rate: 8,
+            dist: 160,
+            rdcost: 0,
+            sse: 320,
+            skip_txfm: 1,
+        };
+        tx_core::merge_rd_stats_weighted(&mut dst, &uv);
+        assert_eq!(dst.rate, 140);
+        assert_eq!(dst.zero_rate, 12);
+        assert_eq!(dst.dist, 320 + 150);
+        assert_eq!(dst.sse, 640 + 300);
+        assert_eq!(dst.skip_txfm, 0);
+
+        tx_core::merge_rd_stats_weighted(&mut dst, &tx_core::invalid_rd_stats());
+        assert_eq!(dst.rate, i32::MAX);
+        assert_eq!(dst.dist, i64::MAX);
+    }
+
+    #[test]
+    fn energy_distribution_finer_handles_zero_and_strided_blocks() {
+        // Zero block produces uniform 1/esq_w and 1/esq_h distributions.
+        let zeros = [0i16; 16 * 16];
+        let mut h = [0.0f32; 16];
+        let mut v = [0.0f32; 16];
+        tx_core::get_energy_distribution_finer(&zeros, 16, 16, 16, &mut h, &mut v);
+        for i in 0..7 {
+            assert_eq!(h[i], 0.125f32);
+            assert_eq!(v[i], 0.125f32);
+        }
+
+        // Exact strided 4x4 subblock at the bottom-right corner of an 8x8 plane:
+        // slice length is (bh - 1) * stride + bw = 3 * 8 + 4 = 28 (NOT bh * stride = 32).
+        let mut diff = [0i16; 28];
+        // Put energy only at (row=0, col=0) and (row=3, col=3).
+        diff[0] = 3; // e = 9
+        diff[3 * 8 + 3] = 4; // e = 16, total = 25
+        let mut h4 = [0.0f32; 4];
+        let mut v4 = [0.0f32; 4];
+        tx_core::get_energy_distribution_finer(&diff, 8, 4, 4, &mut h4, &mut v4);
+        assert!((h4[0] - 9.0 / 25.0).abs() < 1e-6);
+        assert_eq!(h4[1], 0.0);
+        assert_eq!(h4[2], 0.0);
+        assert!((v4[0] - 9.0 / 25.0).abs() < 1e-6);
+        assert_eq!(v4[1], 0.0);
+        assert_eq!(v4[2], 0.0);
+    }
+
+    #[test]
+    fn select_prune_2d_candidates_respects_threshold_and_fallback() {
+        // Case 1: all scores below threshold -> keeps max-scoring allowed tx_type.
+        let low_scores = [0.0001f32; 16];
+        let mut txk_map = [0i32; 16];
+        let mut mask: u16 = 0xffff;
+        tx_core::select_prune_2d_candidates(
+            &low_scores,
+            TX_4X4 as TX_SIZE,
+            EXT_TX_SET_ALL16 as TxSetType,
+            TX_TYPE_PRUNE_1 as TX_TYPE_PRUNE_MODE,
+            &mut txk_map,
+            &mut mask,
+        );
+        assert_eq!(mask, 1u16 << DCT_DCT);
+        assert_eq!(txk_map, tx_core::TX_TYPE_TABLE_2D);
+
+        // Case 2: two strong candidates under TX_TYPE_PRUNE_4 keep both sorted by score.
+        let mut scores = [0.001f32; 16];
+        scores[0] = 0.25; // DCT_DCT
+        scores[1] = 0.45; // DCT_ADST
+        scores[15] = 0.20; // IDTX
+        let mut mask2: u16 = 0xffff;
+        tx_core::select_prune_2d_candidates(
+            &scores,
+            TX_4X4 as TX_SIZE,
+            EXT_TX_SET_ALL16 as TxSetType,
+            TX_TYPE_PRUNE_4 as TX_TYPE_PRUNE_MODE,
+            &mut txk_map,
+            &mut mask2,
+        );
+        assert_eq!(txk_map[0], DCT_ADST as i32);
+        assert_eq!(txk_map[1], DCT_DCT as i32);
+        assert!(tx_core::check_bit_mask(mask2, DCT_ADST as i32));
+        assert!(tx_core::check_bit_mask(mask2, DCT_DCT as i32));
+        // Third candidate should be pruned because cumulative ratio > 30% after 2.
+        assert!(!tx_core::check_bit_mask(mask2, IDTX as i32));
+    }
+
+    #[test]
+    fn no_split_rd_ring_and_pruning_behave_consistently() {
+        let mut top_rd = [[i64::MAX; 4]; 4];
+        tx_core::push_inter_block_tx_no_split_rd(&mut top_rd, false, false, 300, 0, 2);
+        tx_core::push_inter_block_tx_no_split_rd(&mut top_rd, false, false, 100, 0, 2);
+        tx_core::push_inter_block_tx_no_split_rd(&mut top_rd, false, false, 200, 0, 2);
+        assert_eq!(top_rd[0], [100, 200, 300, i64::MAX]);
+        assert!(tx_core::prune_tx_split_eval_using_no_split_rd(
+            &top_rd, false, false, 301, 0, 2
+        ));
+        assert!(!tx_core::prune_tx_split_eval_using_no_split_rd(
+            &top_rd, false, false, 300, 0, 2
+        ));
+        // Intrabc or skip_mode disables pruning.
+        assert!(!tx_core::prune_tx_split_eval_using_no_split_rd(
+            &top_rd, true, false, 999, 0, 2
+        ));
+    }
+
+    #[test]
+    fn predict_skip_txfm_and_dc_only_decisions_match_thresholds() {
+        assert_eq!(
+            tx_core::predict_skip_txfm_initial(1000, 8, 8, 64, 1),
+            Some(0)
+        );
+        assert_eq!(tx_core::predict_skip_txfm_initial(0, 8, 8, 64, 2), Some(1));
+        assert_eq!(tx_core::predict_skip_txfm_initial(0, 8, 8, 64, 1), None);
+
+        let (dc_t, ac_t) = tx_core::skip_txfm_thresholds(8, BLOCK_8X8 as BLOCK_SIZE, 16, 16);
+        assert!(tx_core::check_skip_txfm_coefs(&[0, 1, -1, 0], dc_t, ac_t));
+        assert!(!tx_core::check_skip_txfm_coefs(
+            &[1000, 0, 0, 0],
+            dc_t,
+            ac_t
+        ));
+
+        assert_eq!(
+            tx_core::decide_dc_only_block(10, 0, 16, 16, TX_8X8 as TX_SIZE, false, 8, 2, 0, true,),
+            tx_core::DcOnlyDecision::SkipBlock
+        );
+        assert_eq!(
+            tx_core::decide_dc_only_block(
+                10,
+                100_000,
+                16,
+                16,
+                TX_8X8 as TX_SIZE,
+                false,
+                8,
+                2,
+                0,
+                true,
+            ),
+            tx_core::DcOnlyDecision::DcOnly
+        );
+        assert_eq!(
+            tx_core::decide_dc_only_block(
+                10_000,
+                0,
+                16,
+                16,
+                TX_8X8 as TX_SIZE,
+                false,
+                8,
+                2,
+                0,
+                true,
+            ),
+            tx_core::DcOnlyDecision::None
+        );
+    }
+
+    #[test]
+    fn feature_aggregation_and_intra_ml_normalization_are_miri_clean() {
+        let subblocks = [(16, 64i64), (-16, 64), (32, 256), (0, 0)];
+        let mut features = [0.0f32; 14];
+        let idx = tx_core::compute_mean_dev_features(&subblocks, 8, 8, 4, 4, &mut features);
+        assert_eq!(idx, 12);
+        tx_core::finalize_intra_tx_split_features(&mut features, idx, 100, 32);
+        assert!(features.iter().all(|f| f.is_finite()));
+
+        let (dev_m, var_v) = tx_core::compute_blk_var_dev(&subblocks, 8, 8, 4, 4);
+        assert!(dev_m >= 0.0 && var_v.is_finite());
+
+        assert_eq!(
+            tx_core::classify_intra_tx_depth_prune(-1.0),
+            Some(TX_PRUNE_SPLIT as TX_PRUNE_TYPE)
+        );
+        assert_eq!(
+            tx_core::classify_intra_tx_depth_prune(1.0),
+            Some(TX_PRUNE_LARGEST as TX_PRUNE_TYPE)
+        );
+        assert_eq!(tx_core::classify_intra_tx_depth_prune(0.0), None);
+    }
+
+    #[test]
+    fn choose_largest_tx_size_and_finalize_txfm_search_cover_modes() {
+        assert_eq!(
+            tx_core::choose_largest_tx_size_clamped(TX_64X64 as TX_SIZE, false, true),
+            TX_32X32 as TX_SIZE
+        );
+        assert_eq!(
+            tx_core::choose_largest_tx_size_clamped(TX_16X32 as TX_SIZE, true, false),
+            TX_16X16 as TX_SIZE
+        );
+        assert_eq!(
+            tx_core::choose_largest_tx_size_clamped(TX_64X64 as TX_SIZE, false, false),
+            TX_32X32 as TX_SIZE
+        );
+
+        let mut rd = RD_STATS {
+            rate: 500,
+            zero_rate: 0,
+            dist: 100,
+            rdcost: 0,
+            sse: 100,
+            skip_txfm: 0,
+        };
+        let mut rd_y = rd;
+        let mut rd_uv = tx_core::init_rd_stats();
+        let (valid, skip) = tx_core::finalize_txfm_search(
+            &mut rd,
+            &mut rd_y,
+            &mut rd_uv,
+            50,
+            [100, 10],
+            512,
+            i64::MAX,
+            false,
+        );
+        assert_eq!(valid, 1);
+        assert_eq!(skip, 1);
+        assert_eq!(rd.rate, 60);
+        assert_eq!(rd_y.rate, 0);
+    }
+
+    #[test]
+    fn mb_rd_record_ring_buffer_wraps_and_matches_over_uninit_memory() {
+        // Match production `aom_malloc` allocation: leave all 8 `mb_rd_info`
+        // slots (including `blk_skip` and `tx_type_map[n4..]`) and
+        // `crc_calculator` uninitialized; only `num` and `index_start` are set.
+        let mut rec = ::core::mem::MaybeUninit::<MB_RD_RECORD>::uninit();
+        let rec_ptr = rec.as_mut_ptr();
+        // SAFETY: `rec_ptr` points to allocated storage for `MB_RD_RECORD`;
+        // writing only `num` and `index_start` initializes the ring header.
+        unsafe {
+            (&raw mut (*rec_ptr).num).write(0);
+            (&raw mut (*rec_ptr).index_start).write(0);
+        }
+
+        // SAFETY: `MACROBLOCK` and `MB_MODE_INFO` are POD structs.
+        let mut x: MACROBLOCK = unsafe { ::core::mem::zeroed() };
+        let mut mbmi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        let mut mi_ptr: *mut MB_MODE_INFO = &raw mut mbmi;
+        let mut tx_type_map = [0u8; 32];
+        let tx_type_map_ptr = tx_type_map.as_mut_ptr();
+        x.e_mbd.mi = &raw mut mi_ptr;
+        x.e_mbd.tx_type_map = tx_type_map_ptr;
+
+        let n4 = 16;
+        for i in 0..(RD_RECORD_BUFFER_LEN + 3) {
+            let hash = (i + 1) as u32;
+            let saved_stats = RD_STATS {
+                rate: 100 + i,
+                zero_rate: 10,
+                dist: 500 + i as i64,
+                rdcost: 0,
+                sse: 700 + i as i64,
+                skip_txfm: (i & 1) as u8,
+            };
+            // SAFETY: Route all accesses through `mi_ptr` and `tx_type_map_ptr`
+            // so Stacked/Tree Borrows provenance stays intact across calls;
+            // `rec_ptr` has initialized `num` and `index_start`.
+            unsafe {
+                (&raw mut (*mi_ptr).tx_size).write((i % 4) as TX_SIZE);
+                (&raw mut (*mi_ptr).inter_tx_size).write([(i % 3) as TX_SIZE; 16]);
+                for j in 0..(n4 as usize) {
+                    tx_type_map_ptr
+                        .add(j)
+                        .write(((i as usize + j) & 0x0f) as u8);
+                }
+                save_mb_rd_info(n4, hash, &raw const x, &saved_stats, rec_ptr);
+            }
+        }
+
+        // SAFETY: `rec_ptr` has initialized `num`, `index_start`, and active slot hashes;
+        // all `mbmi` and `tx_type_map` accesses go through `mi_ptr` and `tx_type_map_ptr`.
+        unsafe {
+            assert_eq!((&raw const (*rec_ptr).num).read(), RD_RECORD_BUFFER_LEN);
+            // Oldest entries (1, 2, 3) were evicted; latest entry is found.
+            assert_eq!(find_mb_rd_info(rec_ptr, 1000, 1), -1);
+            let latest_hash = (RD_RECORD_BUFFER_LEN + 3) as u32;
+            let hit = find_mb_rd_info(rec_ptr, 1000, latest_hash);
+            assert_ne!(hit, -1);
+            assert_eq!(find_mb_rd_info(rec_ptr, i64::MAX, latest_hash), -1);
+
+            // Clobber `mbmi` and `tx_type_map`, then restore via `fetch_mb_rd_info`
+            // without touching uninitialized `tx_type_map[16..]` or `blk_skip`.
+            (&raw mut (*mi_ptr).tx_size).write(TX_64X64 as TX_SIZE);
+            (&raw mut (*mi_ptr).inter_tx_size).write([TX_64X64 as TX_SIZE; 16]);
+            for j in 0..32usize {
+                tx_type_map_ptr.add(j).write(0xff);
+            }
+            let mut fetched = tx_core::invalid_rd_stats();
+            fetch_mb_rd_info(n4, rec_ptr, hit, &mut fetched, &raw mut x);
+            let last_i = RD_RECORD_BUFFER_LEN + 2;
+            assert_eq!(fetched.rate, 100 + last_i);
+            assert_eq!(fetched.dist, 500 + last_i as i64);
+            assert_eq!(fetched.sse, 700 + last_i as i64);
+            assert_eq!(
+                (&raw const (*mi_ptr).tx_size).read(),
+                (last_i % 4) as TX_SIZE
+            );
+            assert_eq!(
+                (&raw const (*mi_ptr).inter_tx_size).read(),
+                [(last_i % 3) as TX_SIZE; 16]
+            );
+            for j in 0..(n4 as usize) {
+                assert_eq!(
+                    tx_type_map_ptr.add(j).read(),
+                    ((last_i as usize + j) & 0x0f) as u8
+                );
+            }
+            for j in (n4 as usize)..32usize {
+                assert_eq!(tx_type_map_ptr.add(j).read(), 0xff);
+            }
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn nn_fast_softmax_16_in_place_preserves_provenance() {
+        let mut scores = Aligned32([
+            0.0f32, 1.0, -1.0, 2.0, 0.5, -0.5, 0.25, -0.25, 1.5, -1.5, 0.1, 0.2, 0.3, 0.4, -0.1,
+            -0.2,
+        ]);
+        // SAFETY: `scores` holds 16 initialized, 32-byte-aligned `f32` values.
+        unsafe { nn_fast_softmax_16(&mut scores) };
+        let sum: f32 = scores.0.iter().sum();
+        assert!((sum - 1.0).abs() < 1e-3, "softmax sum={sum}");
+        assert!(scores.0.iter().all(|&v| v.is_finite() && v > 0.0));
+        assert!(scores.0[3] > scores.0[8] && scores.0[8] > scores.0[1]);
+    }
+
+    #[test]
+    fn plan_and_finalize_tx_mask_cover_pruning_and_fallbacks() {
+        let base = tx_core::TxMaskInputs {
+            plane: 0,
+            is_inter: 1,
+            tx_size: TX_8X8 as TX_SIZE,
+            tx_set_type: EXT_TX_SET_ALL16 as TxSetType,
+            update_type: KF_UPDATE as FRAME_UPDATE_TYPE,
+            tx_type_probs: [200; 16],
+            ftxs_mode: FTXS_NONE as FAST_TX_SEARCH_MODE,
+            default_inter_tx_type_prob_thresh: i32::MAX,
+            use_derived_intra_tx_type_set: 0,
+            prune_2d_txfm_mode: TX_TYPE_PRUNE_2 as i32,
+            rd_model: FULL_TXFM_RD as TXFM_RD_MODEL,
+            default_tx_type_if_forced: None,
+            uv_tx_type: DCT_DCT as TX_TYPE,
+            use_filter_intra: 0,
+            filter_intra_mode: FILTER_DC_PRED as FILTER_INTRA_MODE,
+            mode: DC_PRED as PREDICTION_MODE,
+            use_reduced_intra_txset: 0,
+            is_lossless: false,
+            use_inter_dct_only: false,
+            use_intra_dct_only: false,
+            enable_flip_idtx: true,
+            prune_tx_type_using_stats: 0,
+            prune_tx_type_est_rd: 0,
+        };
+        assert!(matches!(
+            tx_core::plan_tx_mask(&base),
+            tx_core::TxMaskPlan::Prune2d {
+                allowed_tx_mask: 0xffff,
+                ..
+            }
+        ));
+
+        let mut est_rd = base;
+        est_rd.prune_tx_type_est_rd = 1;
+        assert!(matches!(
+            tx_core::plan_tx_mask(&est_rd),
+            tx_core::TxMaskPlan::PruneSepar {
+                allowed_tx_mask: 0xffff,
+                ..
+            }
+        ));
+
+        let mut stats_prune = base;
+        stats_prune.prune_tx_type_using_stats = 1;
+        stats_prune.tx_type_probs = [0; 16];
+        stats_prune.tx_type_probs[ADST_DCT as usize] = 5;
+        stats_prune.prune_2d_txfm_mode = TX_TYPE_PRUNE_0 as i32;
+        match tx_core::plan_tx_mask(&stats_prune) {
+            tx_core::TxMaskPlan::Ready {
+                allowed_tx_mask, ..
+            } => assert_eq!(allowed_tx_mask, 1u16 << ADST_DCT),
+            _ => panic!("expected Ready plan with single surviving max_prob tx_type"),
+        }
+
+        let (mask_y, allowed_y) =
+            tx_core::finalize_tx_mask(0, TX_TYPES as TX_TYPE, 0, ADST_ADST as TX_TYPE);
+        assert_eq!(mask_y, 1u16 << DCT_DCT);
+        assert_eq!(allowed_y, DCT_DCT as TX_TYPE);
+
+        let (mask_uv, allowed_uv) =
+            tx_core::finalize_tx_mask(0, TX_TYPES as TX_TYPE, 1, ADST_ADST as TX_TYPE);
+        assert_eq!(mask_uv, 1u16 << ADST_ADST);
+        assert_eq!(allowed_uv, ADST_ADST as TX_TYPE);
+    }
+
+    #[test]
+    fn finalize_prune_txk_type_and_separ_rank_and_prune() {
+        let mut rds = [0i64; 16];
+        let mut txk_map = [0i32; 16];
+        rds[0] = 2000;
+        txk_map[0] = DCT_DCT as i32;
+        rds[1] = 1000;
+        txk_map[1] = ADST_DCT as i32;
+        rds[2] = 1050;
+        txk_map[2] = DCT_ADST as i32;
+        let prune = tx_core::finalize_prune_txk_type(&mut rds, 3, 100, &mut txk_map);
+        assert_eq!(txk_map[0], ADST_DCT as i32);
+        assert_eq!(txk_map[1], DCT_ADST as i32);
+        // ADST_DCT (best) and DCT_ADST (factor 50 < 100) are unpruned; DCT_DCT (factor 1000) is pruned.
+        assert_eq!(prune & (1u16 << ADST_DCT), 0);
+        assert_eq!(prune & (1u16 << DCT_ADST), 0);
+        assert_ne!(prune & (1u16 << DCT_DCT), 0);
+
+        let mut rds_h = [1000i64, 1500, 1100, 2000];
+        let mut idx_h = [0, 1, 2, 3];
+        let mut skip_h = [0; 4];
+        tx_core::mark_separ_skipped_1d(&mut rds_h, &mut idx_h, &mut skip_h);
+        assert_eq!(idx_h[0], 0);
+        assert_eq!(skip_h[0], 0);
+        assert_eq!(skip_h[2], 0);
+        assert_eq!(skip_h[1], 1);
+        assert_eq!(skip_h[3], 1);
+
+        let rds_v = [1000i64, 1050, 2000, 2500];
+        let idx_v = [0, 1, 2, 3];
+        let skip_v = [0, 0, 1, 1];
+        let mut sep_map = [0i32; 16];
+        let sep_prune = tx_core::finalize_prune_txk_type_separ(
+            &rds_h,
+            &rds_v,
+            &idx_h,
+            &idx_v,
+            &skip_h,
+            &skip_v,
+            -1i16,
+            200,
+            4,
+            &mut sep_map,
+        );
+        assert_eq!(sep_map[0], DCT_DCT as i32);
+        assert_eq!(sep_prune & (1u16 << DCT_DCT), 0);
+    }
+
+    #[test]
+    fn pixel_diff_stats_and_rd_budget_helpers_are_exact() {
+        let (mse_q8, mean, var) = tx_core::compute_pixel_diff_stats(640, -32, 4, 4);
+        assert_eq!(mse_q8, (256u64 * 640 / 16) as u32);
+        assert_eq!(mean, -256);
+        assert_eq!(var, 640 - 64);
+
+        let mut st = tx_core::init_rd_stats();
+        tx_core::apply_skip_txfm_rd_stats(
+            &mut st,
+            BLOCK_16X16 as BLOCK_SIZE,
+            TX_8X8 as TX_SIZE,
+            false,
+            8,
+            100,
+            25,
+        );
+        assert_eq!(st.skip_txfm, 1);
+        assert_eq!(st.sse, 1600);
+        assert_eq!(st.dist, 1600);
+        assert_eq!(st.rate, 100);
+
+        assert_eq!(
+            tx_core::compute_tx_search_header_budget(100, [50, 20], 512, 50),
+            None
+        );
+        assert_eq!(
+            tx_core::compute_tx_search_header_budget(100, [50, 20], 512, 1000),
+            Some(900)
+        );
+        assert_eq!(
+            tx_core::should_model_prune_tx_search(100, 10, 0, 512, 2, 100),
+            1
+        );
+        assert_eq!(
+            tx_core::should_model_prune_tx_search(100, 10, 1, 512, 2, 100),
+            0
+        );
+        assert_eq!(tx_core::compute_select_tx_rd_thresh(0, true), None);
+        assert_eq!(tx_core::compute_select_tx_rd_thresh(800, true), Some(900));
+    }
+
+    #[test]
+    fn dist_block_tx_domain_qm_path_is_miri_clean() {
+        let mut coeff = Aligned32([0 as tran_low_t; 32]);
+        let mut dqcoeff = Aligned32([0 as tran_low_t; 32]);
+        let qmatrix = Aligned32([16 as qm_val_t; 32]);
+        let mut scan = Aligned32([0i16; 32]);
+        for i in 0..16 {
+            coeff.0[i] = (i as tran_low_t + 1) * 4;
+            dqcoeff.0[i] = (i as tran_low_t + 1) * 3;
+            scan.0[i] = i as i16;
+        }
+        // SAFETY: `MACROBLOCK` is POD; zeroing initializes all non-pointer fields validly.
+        let mut x: MACROBLOCK = unsafe { ::core::mem::zeroed() };
+        x.e_mbd.bd = 8;
+        x.txfm_search_params.use_qm_dist_metric = 1;
+        x.plane[0].coeff = coeff.0.as_mut_ptr();
+        x.plane[0].dqcoeff = dqcoeff.0.as_mut_ptr();
+        let mut out_dist: i64 = 0;
+        let mut out_sse: i64 = 0;
+        // SAFETY: `x.plane[0].coeff`/`dqcoeff` hold 16 initialized entries for `TX_4X4`,
+        // and `qmatrix`/`scan` hold 16 valid entries matching `av1_get_max_eob(TX_4X4)`.
+        unsafe {
+            dist_block_tx_domain(
+                &raw mut x,
+                0,
+                0,
+                TX_4X4 as TX_SIZE,
+                qmatrix.0.as_ptr(),
+                scan.0.as_ptr(),
+                &mut out_dist,
+                &mut out_sse,
+            );
+        }
+        assert!(out_dist > 0);
+        assert!(out_sse > 0);
     }
 }
