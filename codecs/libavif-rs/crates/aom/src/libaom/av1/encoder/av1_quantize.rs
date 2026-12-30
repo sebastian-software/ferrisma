@@ -10,7 +10,8 @@
  */
 
 // Ported from upstream/aom/av1/encoder/av1_quantize.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+
+use core::mem::MaybeUninit;
 
 use crate::aom_dsp::aom_dsp_common::{clamp, clamp64};
 use crate::aom_dsp::aom_dsp_rtcd::{
@@ -36,7 +37,38 @@ use crate::av1::encoder::rd::{av1_compute_rd_mult, av1_set_error_per_bit, av1_se
 use crate::av1::encoder::types::*;
 use crate::platform::c_assert;
 use crate::types::*;
-use libc::{memcpy, memset};
+
+#[inline]
+fn scaled_round(v: i16, log_scale: i32) -> i32 {
+    (i32::from(v) + ((1 << log_scale) >> 1)) >> log_scale
+}
+
+#[inline]
+fn scaled_round_pair(round: [i16; 2], log_scale: i32) -> [i32; 2] {
+    [
+        scaled_round(round[0], log_scale),
+        scaled_round(round[1], log_scale),
+    ]
+}
+
+#[inline]
+fn qmatrix_weight_or_unit(qm: Option<&[qm_val_t]>, rc: usize) -> i32 {
+    qm.map_or(1 << AOM_QM_BITS, |m| i32::from(m[rc]))
+}
+
+#[inline]
+fn dc_quant_qtx(q: i32, delta: i32, bit_depth: aom_bit_depth_t) -> i32 {
+    // SAFETY: `av1_dc_quant_QTX` performs a bounds-clamped lookup in static tables
+    // and takes no pointers.
+    i32::from(unsafe { av1_dc_quant_QTX(q, delta, bit_depth) })
+}
+
+#[inline]
+fn ac_quant_qtx(q: i32, delta: i32, bit_depth: aom_bit_depth_t) -> i32 {
+    // SAFETY: `av1_ac_quant_QTX` performs a bounds-clamped lookup in static tables
+    // and takes no pointers.
+    i32::from(unsafe { av1_ac_quant_QTX(q, delta, bit_depth) })
+}
 
 /// Maps a qindex to a quantization matrix level from `first` to `last`.
 ///
@@ -45,96 +77,971 @@ use libc::{memcpy, memset};
 /// reads past its matrix tables and writes the level to the frame header as 0.
 /// This port uses level 15 there (ADR 0059).
 #[inline]
-extern "C-unwind" fn aom_get_qmlevel(qindex: i32, first: i32, last: i32) -> i32 {
+fn aom_get_qmlevel(qindex: i32, first: i32, last: i32) -> i32 {
     let level = first + qindex * (last + 1 - first) / QINDEX_RANGE;
     level.min(NUM_QM_LEVELS - 1)
 }
+
 #[inline]
-extern "C-unwind" fn aom_get_qmlevel_allintra(qindex: i32, first: i32, last: i32) -> i32 {
-    let mut qm_level: i32 = 0;
-    if qindex <= 40 {
-        qm_level = 10;
+fn aom_get_qmlevel_allintra(qindex: i32, first: i32, last: i32) -> i32 {
+    let qm_level = if qindex <= 40 {
+        10
     } else if qindex <= 100 {
-        qm_level = 9;
+        9
     } else if qindex <= 160 {
-        qm_level = 8;
+        8
     } else if qindex <= 200 {
-        qm_level = 7;
+        7
     } else if qindex <= 220 {
-        qm_level = 6;
+        6
     } else if qindex <= 240 {
-        qm_level = 5;
+        5
     } else {
-        qm_level = 4;
-    }
-    return clamp(qm_level, first, last);
+        4
+    };
+    clamp(qm_level, first, last)
 }
+
 #[inline]
-extern "C-unwind" fn aom_get_qmlevel_luma_ssimulacra2(qindex: i32, first: i32, last: i32) -> i32 {
-    let mut qm_level: i32 = 0;
-    if qindex <= 40 {
-        qm_level = 10;
+fn aom_get_qmlevel_luma_ssimulacra2(qindex: i32, first: i32, last: i32) -> i32 {
+    let qm_level = if qindex <= 40 {
+        10
     } else if qindex <= 60 {
-        qm_level = 9;
+        9
     } else if qindex <= 90 {
-        qm_level = 8;
+        8
     } else if qindex <= 120 {
-        qm_level = 7;
+        7
     } else if qindex <= 130 {
-        qm_level = 6;
+        6
     } else if qindex <= 140 {
-        qm_level = 5;
+        5
     } else if qindex <= 160 {
-        qm_level = 4;
+        4
     } else if qindex <= 200 {
-        qm_level = 3;
+        3
     } else {
-        qm_level = 2;
-    }
-    return clamp(qm_level, first, last);
+        2
+    };
+    clamp(qm_level, first, last)
 }
+
 #[inline]
-extern "C-unwind" fn aom_get_qmlevel_444_chroma(qindex: i32, first: i32, last: i32) -> i32 {
-    let mut chroma_qm_level: i32 = 0;
-    if qindex <= 12 {
-        chroma_qm_level = 10;
+fn aom_get_qmlevel_444_chroma(qindex: i32, first: i32, last: i32) -> i32 {
+    let chroma_qm_level = if qindex <= 12 {
+        10
     } else if qindex <= 24 {
-        chroma_qm_level = 9;
+        9
     } else if qindex <= 32 {
-        chroma_qm_level = 8;
+        8
     } else if qindex <= 36 {
-        chroma_qm_level = 7;
+        7
     } else if qindex <= 44 {
-        chroma_qm_level = 6;
+        6
     } else if qindex <= 48 {
-        chroma_qm_level = 5;
+        5
     } else if qindex <= 56 {
-        chroma_qm_level = 4;
+        4
     } else if qindex <= 88 {
-        chroma_qm_level = 3;
+        3
     } else {
-        chroma_qm_level = 2;
-    }
-    return clamp(chroma_qm_level, first, last);
+        2
+    };
+    clamp(chroma_qm_level, first, last)
 }
+
+pub(crate) fn quantize_skip(
+    qcoeff: &mut [MaybeUninit<tran_low_t>],
+    dqcoeff: &mut [MaybeUninit<tran_low_t>],
+) -> u16 {
+    qcoeff.fill(MaybeUninit::new(0));
+    dqcoeff.fill(MaybeUninit::new(0));
+    0
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn quantize_fp_no_qmatrix_core(
+    quant: [i16; 2],
+    dequant: [i16; 2],
+    round: [i16; 2],
+    log_scale: i32,
+    scan: &[i16],
+    coeff: &[tran_low_t],
+    qcoeff: &mut [MaybeUninit<tran_low_t>],
+    dqcoeff: &mut [MaybeUninit<tran_low_t>],
+) -> i32 {
+    let n = scan.len();
+    let coeff = &coeff[..n];
+    let qcoeff = &mut qcoeff[..n];
+    let dqcoeff = &mut dqcoeff[..n];
+    qcoeff.fill(MaybeUninit::new(0));
+    dqcoeff.fill(MaybeUninit::new(0));
+    let rounding = scaled_round_pair(round, log_scale);
+    let shift = 16 - log_scale;
+    let thresh_shift = 1 + log_scale;
+    let mut eob = 0i32;
+
+    for (i, &rc_i16) in scan.iter().enumerate() {
+        let rc = rc_i16 as usize;
+        assert!(rc < n);
+        let idx = usize::from(rc != 0);
+        let deq = i32::from(dequant[idx]);
+        let c = coeff[rc];
+        let coeff_sign = if c < 0 { -1 } else { 0 };
+        let mut abs_coeff = i64::from((c ^ coeff_sign).wrapping_sub(coeff_sign));
+        let mut tmp32 = 0i32;
+        if (abs_coeff << thresh_shift) >= i64::from(deq) {
+            abs_coeff = clamp64(
+                abs_coeff + i64::from(rounding[idx]),
+                i64::from(i16::MIN),
+                i64::from(i16::MAX),
+            );
+            tmp32 = ((abs_coeff * i64::from(quant[idx])) >> shift) as i32;
+            if tmp32 != 0 {
+                qcoeff[rc].write((tmp32 ^ coeff_sign).wrapping_sub(coeff_sign) as tran_low_t);
+                let abs_dqcoeff = tmp32.wrapping_mul(deq) >> log_scale;
+                dqcoeff[rc]
+                    .write((abs_dqcoeff ^ coeff_sign).wrapping_sub(coeff_sign) as tran_low_t);
+            }
+        }
+        if tmp32 != 0 {
+            eob = i as i32 + 1;
+        }
+    }
+    eob
+}
+
+/// Linear `0..n` scan-free variant of `quantize_fp_no_qmatrix_core` when `iscan`
+/// is available: eliminates `scan[i]` gather/scatter, the upfront zero-fill,
+/// per-element bounds checks, and the DC/AC branch inside the AC loop.
+#[allow(clippy::too_many_arguments)]
+fn quantize_fp_no_qmatrix_linear(
+    quant: [i16; 2],
+    dequant: [i16; 2],
+    round: [i16; 2],
+    log_scale: i32,
+    iscan: &[i16],
+    coeff: &[tran_low_t],
+    qcoeff: &mut [MaybeUninit<tran_low_t>],
+    dqcoeff: &mut [MaybeUninit<tran_low_t>],
+) -> u16 {
+    let n = coeff.len();
+    if n == 0 {
+        return 0;
+    }
+    let iscan = &iscan[..n];
+    let qcoeff = &mut qcoeff[..n];
+    let dqcoeff = &mut dqcoeff[..n];
+
+    let rounding = scaled_round_pair(round, log_scale);
+    let shift = 16 - log_scale;
+    let thresh_shift = 1 + log_scale;
+    let mut eob = 0i32;
+
+    // DC coefficient (rc == 0)
+    {
+        let c = coeff[0];
+        let coeff_sign = c >> 31;
+        let abs_coeff = i64::from((c ^ coeff_sign).wrapping_sub(coeff_sign));
+        let deq = i32::from(dequant[0]);
+        if (abs_coeff << thresh_shift) >= i64::from(deq) {
+            let clamped = clamp64(
+                abs_coeff + i64::from(rounding[0]),
+                i64::from(i16::MIN),
+                i64::from(i16::MAX),
+            );
+            let tmp32 = ((clamped * i64::from(quant[0])) >> shift) as i32;
+            if tmp32 != 0 {
+                qcoeff[0].write((tmp32 ^ coeff_sign).wrapping_sub(coeff_sign) as tran_low_t);
+                let abs_dqcoeff = tmp32.wrapping_mul(deq) >> log_scale;
+                dqcoeff[0].write((abs_dqcoeff ^ coeff_sign).wrapping_sub(coeff_sign) as tran_low_t);
+                eob = i32::from(iscan[0]) + 1;
+            } else {
+                qcoeff[0].write(0);
+                dqcoeff[0].write(0);
+            }
+        } else {
+            qcoeff[0].write(0);
+            dqcoeff[0].write(0);
+        }
+    }
+
+    // AC coefficients (rc == 1..n)
+    let ac_round = i64::from(rounding[1]);
+    let ac_quant = i64::from(quant[1]);
+    let ac_deq = i32::from(dequant[1]);
+    let ac_thresh = i64::from(ac_deq);
+    for (((&c, &isc), qc), dqc) in coeff[1..]
+        .iter()
+        .zip(&iscan[1..])
+        .zip(&mut qcoeff[1..])
+        .zip(&mut dqcoeff[1..])
+    {
+        let coeff_sign = c >> 31;
+        let abs_coeff = i64::from((c ^ coeff_sign).wrapping_sub(coeff_sign));
+        if (abs_coeff << thresh_shift) >= ac_thresh {
+            let clamped = clamp64(
+                abs_coeff + ac_round,
+                i64::from(i16::MIN),
+                i64::from(i16::MAX),
+            );
+            let tmp32 = ((clamped * ac_quant) >> shift) as i32;
+            if tmp32 != 0 {
+                qc.write((tmp32 ^ coeff_sign).wrapping_sub(coeff_sign) as tran_low_t);
+                let abs_dqcoeff = tmp32.wrapping_mul(ac_deq) >> log_scale;
+                dqc.write((abs_dqcoeff ^ coeff_sign).wrapping_sub(coeff_sign) as tran_low_t);
+                eob = eob.max(i32::from(isc) + 1);
+            } else {
+                qc.write(0);
+                dqc.write(0);
+            }
+        } else {
+            qc.write(0);
+            dqc.write(0);
+        }
+    }
+    eob as u16
+}
+
+#[allow(clippy::too_many_arguments)]
+fn quantize_fp_core(
+    coeff: &[tran_low_t],
+    round: [i16; 2],
+    quant: [i16; 2],
+    dequant: [i16; 2],
+    qcoeff: &mut [MaybeUninit<tran_low_t>],
+    dqcoeff: &mut [MaybeUninit<tran_low_t>],
+    scan: &[i16],
+    iscan: Option<&[i16]>,
+    qm: Option<&[qm_val_t]>,
+    iqm: Option<&[qm_val_t]>,
+    log_scale: i32,
+) -> u16 {
+    if let (Some(qm_s), Some(iqm_s), Some(iscan_s)) = (qm, iqm, iscan) {
+        if !coeff.is_empty() {
+            return call_quantize_fp_qmatrix::<false>(
+                coeff, qm_s, iqm_s, iscan_s, qcoeff, dqcoeff, round, quant, dequant, log_scale,
+            );
+        }
+    }
+
+    if qm.is_none() && iqm.is_none() {
+        if let Some(iscan_s) = iscan {
+            return quantize_fp_no_qmatrix_linear(
+                quant, dequant, round, log_scale, iscan_s, coeff, qcoeff, dqcoeff,
+            );
+        }
+        return quantize_fp_no_qmatrix_core(
+            quant, dequant, round, log_scale, scan, coeff, qcoeff, dqcoeff,
+        ) as u16;
+    }
+
+    let rounding = scaled_round_pair(round, log_scale);
+    let qshift = 16 - log_scale + AOM_QM_BITS;
+    let thresh_shift = AOM_QM_BITS - (1 + log_scale);
+    qcoeff.fill(MaybeUninit::new(0));
+    dqcoeff.fill(MaybeUninit::new(0));
+
+    let mut eob = -1i32;
+    for (i, &rc_i16) in scan.iter().enumerate() {
+        let rc = rc_i16 as usize;
+        let idx = usize::from(rc != 0);
+        let c = coeff[rc];
+        let wt = qmatrix_weight_or_unit(qm, rc);
+        let iwt = qmatrix_weight_or_unit(iqm, rc);
+        let deq = (i32::from(dequant[idx]) * iwt + (1 << (AOM_QM_BITS - 1))) >> AOM_QM_BITS;
+        let coeff_sign = if c < 0 { -1 } else { 0 };
+        let mut abs_coeff = i64::from((c ^ coeff_sign).wrapping_sub(coeff_sign));
+        let mut tmp32 = 0i32;
+        if abs_coeff * i64::from(wt) >= (i64::from(dequant[idx]) << thresh_shift) {
+            abs_coeff = clamp64(
+                abs_coeff + i64::from(rounding[idx]),
+                i64::from(i16::MIN),
+                i64::from(i16::MAX),
+            );
+            tmp32 = ((abs_coeff * i64::from(wt) * i64::from(quant[idx])) >> qshift) as i32;
+            qcoeff[rc].write((tmp32 ^ coeff_sign).wrapping_sub(coeff_sign) as tran_low_t);
+            let abs_dqcoeff = tmp32.wrapping_mul(deq) >> log_scale;
+            dqcoeff[rc].write((abs_dqcoeff ^ coeff_sign).wrapping_sub(coeff_sign) as tran_low_t);
+        }
+        if tmp32 != 0 {
+            eob = i as i32;
+        }
+    }
+    (eob + 1) as u16
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn call_quantize_fp_qmatrix<const HIGHBD: bool>(
+    coeff: &[tran_low_t],
+    qm: &[qm_val_t],
+    iqm: &[qm_val_t],
+    iscan: &[i16],
+    qcoeff: &mut [MaybeUninit<tran_low_t>],
+    dqcoeff: &mut [MaybeUninit<tran_low_t>],
+    round: [i16; 2],
+    quant: [i16; 2],
+    dequant: [i16; 2],
+    log_scale: i32,
+) -> u16 {
+    #[cfg(target_arch = "x86_64")]
+    if crate::fast_paths::avx2_enabled() {
+        // SAFETY: `avx2_enabled()` verified AVX2 CPU support at runtime.
+        return unsafe {
+            if HIGHBD {
+                crate::fast_paths::highbd_quantize_fp_qmatrix_avx2(
+                    coeff, qm, iqm, iscan, qcoeff, dqcoeff, round, quant, dequant, log_scale,
+                )
+            } else {
+                crate::fast_paths::quantize_fp_qmatrix_avx2(
+                    coeff, qm, iqm, iscan, qcoeff, dqcoeff, round, quant, dequant, log_scale,
+                )
+            }
+        };
+    }
+    #[cfg(target_arch = "aarch64")]
+    if crate::fast_paths::neon_enabled() {
+        // SAFETY: NEON is mandatory on `aarch64` and permitted by `neon_enabled()`.
+        return unsafe {
+            if HIGHBD {
+                crate::fast_paths::highbd_quantize_fp_qmatrix_neon(
+                    coeff, qm, iqm, iscan, qcoeff, dqcoeff, round, quant, dequant, log_scale,
+                )
+            } else {
+                crate::fast_paths::quantize_fp_qmatrix_neon(
+                    coeff, qm, iqm, iscan, qcoeff, dqcoeff, round, quant, dequant, log_scale,
+                )
+            }
+        };
+    }
+    if HIGHBD {
+        crate::fast_paths::highbd_quantize_fp_qmatrix(
+            coeff, qm, iqm, iscan, qcoeff, dqcoeff, round, quant, dequant, log_scale,
+        )
+    } else {
+        crate::fast_paths::quantize_fp_qmatrix(
+            coeff, qm, iqm, iscan, qcoeff, dqcoeff, round, quant, dequant, log_scale,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn highbd_quantize_fp_core(
+    coeff: &[tran_low_t],
+    round: [i16; 2],
+    quant: [i16; 2],
+    dequant: [i16; 2],
+    qcoeff: &mut [MaybeUninit<tran_low_t>],
+    dqcoeff: &mut [MaybeUninit<tran_low_t>],
+    scan: &[i16],
+    iscan: Option<&[i16]>,
+    qm: Option<&[qm_val_t]>,
+    iqm: Option<&[qm_val_t]>,
+    log_scale: i32,
+) -> u16 {
+    if let (Some(qm_s), Some(iqm_s), Some(iscan_s)) = (qm, iqm, iscan) {
+        if !coeff.is_empty() {
+            return call_quantize_fp_qmatrix::<true>(
+                coeff, qm_s, iqm_s, iscan_s, qcoeff, dqcoeff, round, quant, dequant, log_scale,
+            );
+        }
+    }
+
+    let mut eob = -1i32;
+    let shift = 16 - log_scale;
+    let rounding = scaled_round_pair(round, log_scale);
+
+    if qm.is_some() || iqm.is_some() {
+        let qshift = shift + AOM_QM_BITS;
+        let thresh_shift = AOM_QM_BITS - (1 + log_scale);
+        for (i, &rc_i16) in scan.iter().enumerate() {
+            let rc = rc_i16 as usize;
+            let idx = usize::from(rc != 0);
+            let c = coeff[rc];
+            let wt = qmatrix_weight_or_unit(qm, rc);
+            let iwt = qmatrix_weight_or_unit(iqm, rc);
+            let deq = (i32::from(dequant[idx]) * iwt + (1 << (AOM_QM_BITS - 1))) >> AOM_QM_BITS;
+            let coeff_sign = if c < 0 { -1 } else { 0 };
+            let abs_coeff = i64::from((c ^ coeff_sign).wrapping_sub(coeff_sign));
+            if abs_coeff * i64::from(wt) >= (i64::from(dequant[idx]) << thresh_shift) {
+                let tmp = abs_coeff + i64::from(rounding[idx]);
+                let abs_qcoeff = ((tmp * i64::from(quant[idx]) * i64::from(wt)) >> qshift) as i32;
+                qcoeff[rc].write((abs_qcoeff ^ coeff_sign).wrapping_sub(coeff_sign) as tran_low_t);
+                let abs_dqcoeff = abs_qcoeff.wrapping_mul(deq) >> log_scale;
+                dqcoeff[rc]
+                    .write((abs_dqcoeff ^ coeff_sign).wrapping_sub(coeff_sign) as tran_low_t);
+                if abs_qcoeff != 0 {
+                    eob = i as i32;
+                }
+            } else {
+                qcoeff[rc].write(0);
+                dqcoeff[rc].write(0);
+            }
+        }
+    } else {
+        let thresh_shift = 1 + log_scale;
+        for (i, &rc_i16) in scan.iter().enumerate() {
+            let rc = rc_i16 as usize;
+            let idx = usize::from(rc != 0);
+            let c = coeff[rc];
+            let coeff_sign = if c < 0 { -1 } else { 0 };
+            let abs_coeff = (c ^ coeff_sign).wrapping_sub(coeff_sign);
+            let deq = i32::from(dequant[idx]);
+            // Compute the threshold shift in i64 to avoid signed i32 overflow for
+            // out-of-range coefficients (matching C for all valid AV1 coefficient ranges).
+            if (i64::from(abs_coeff) << thresh_shift) >= i64::from(deq) {
+                let tmp = i64::from(abs_coeff) + i64::from(rounding[idx]);
+                let abs_qcoeff = ((tmp * i64::from(quant[idx])) >> shift) as i32;
+                qcoeff[rc].write((abs_qcoeff ^ coeff_sign).wrapping_sub(coeff_sign) as tran_low_t);
+                let abs_dqcoeff = abs_qcoeff.wrapping_mul(deq) >> log_scale;
+                if abs_qcoeff != 0 {
+                    eob = i as i32;
+                }
+                dqcoeff[rc]
+                    .write((abs_dqcoeff ^ coeff_sign).wrapping_sub(coeff_sign) as tran_low_t);
+            } else {
+                qcoeff[rc].write(0);
+                dqcoeff[rc].write(0);
+            }
+        }
+    }
+    (eob + 1) as u16
+}
+
+pub(crate) fn quantize_lp_core(
+    coeff: &[i16],
+    round: [i16; 2],
+    quant: [i16; 2],
+    dequant: [i16; 2],
+    qcoeff: &mut [MaybeUninit<i16>],
+    dqcoeff: &mut [MaybeUninit<i16>],
+    scan: &[i16],
+) -> u16 {
+    qcoeff.fill(MaybeUninit::new(0));
+    dqcoeff.fill(MaybeUninit::new(0));
+    let mut eob = -1i32;
+
+    for (i, &rc_i16) in scan.iter().enumerate() {
+        let rc = rc_i16 as usize;
+        let idx = usize::from(rc != 0);
+        let c = i32::from(coeff[rc]);
+        let coeff_sign = if c < 0 { -1 } else { 0 };
+        let abs_coeff = (c ^ coeff_sign).wrapping_sub(coeff_sign);
+        let mut tmp = clamp(
+            abs_coeff + i32::from(round[idx]),
+            i32::from(i16::MIN),
+            i32::from(i16::MAX),
+        );
+        tmp = (tmp * i32::from(quant[idx])) >> 16;
+        let qc = (tmp ^ coeff_sign).wrapping_sub(coeff_sign) as i16;
+        qcoeff[rc].write(qc);
+        dqcoeff[rc].write(i32::from(qc).wrapping_mul(i32::from(dequant[idx])) as i16);
+        if tmp != 0 {
+            eob = i as i32;
+        }
+    }
+    (eob + 1) as u16
+}
+
+#[allow(clippy::too_many_arguments)]
+fn quantize_dc_core<const HIGHBD: bool>(
+    coeff: &[tran_low_t],
+    skip_block: bool,
+    round0: i16,
+    quant0: i16,
+    dequant0: i16,
+    qcoeff: &mut [MaybeUninit<tran_low_t>],
+    dqcoeff: &mut [MaybeUninit<tran_low_t>],
+    qm0: Option<qm_val_t>,
+    iqm0: Option<qm_val_t>,
+    log_scale: i32,
+) -> u16 {
+    qcoeff.fill(MaybeUninit::new(0));
+    dqcoeff.fill(MaybeUninit::new(0));
+    if skip_block || coeff.is_empty() {
+        return 0;
+    }
+
+    let c = coeff[0];
+    let coeff_sign = if c < 0 { -1 } else { 0 };
+    let abs_coeff = (c ^ coeff_sign).wrapping_sub(coeff_sign);
+    let wt = qm0.map_or(1 << AOM_QM_BITS, i32::from);
+    let iwt = iqm0.map_or(1 << AOM_QM_BITS, i32::from);
+    let r = scaled_round(round0, log_scale);
+    let tmp = if HIGHBD {
+        i64::from(abs_coeff.wrapping_add(r))
+    } else {
+        i64::from(clamp(
+            abs_coeff.wrapping_add(r),
+            i32::from(i16::MIN),
+            i32::from(i16::MAX),
+        ))
+    };
+    let abs_qcoeff =
+        ((tmp * i64::from(wt) * i64::from(quant0)) >> (16 - log_scale + AOM_QM_BITS)) as i32;
+    qcoeff[0].write((abs_qcoeff ^ coeff_sign).wrapping_sub(coeff_sign) as tran_low_t);
+    let dequant = (i32::from(dequant0) * iwt + (1 << (AOM_QM_BITS - 1))) >> AOM_QM_BITS;
+    let abs_dqcoeff = abs_qcoeff.wrapping_mul(dequant) >> log_scale;
+    dqcoeff[0].write((abs_dqcoeff ^ coeff_sign).wrapping_sub(coeff_sign) as tran_low_t);
+    u16::from(abs_qcoeff != 0)
+}
+
+#[inline]
+fn invert_quant(d: i32) -> (i16, i16) {
+    let l = get_msb(d as u32);
+    let m = 1 + (1_i32 << (16 + l)) / d;
+    ((m - (1 << 16)) as i16, (1_i32 << (16 - l)) as i16)
+}
+
+fn get_qzbin_factor(q: i32, bit_depth: aom_bit_depth_t) -> i32 {
+    let quant = dc_quant_qtx(q, 0, bit_depth);
+    match bit_depth {
+        8 => {
+            if q == 0 {
+                64
+            } else if quant < 148 {
+                84
+            } else {
+                80
+            }
+        }
+        10 => {
+            if q == 0 {
+                64
+            } else if quant < 592 {
+                84
+            } else {
+                80
+            }
+        }
+        12 => {
+            if q == 0 {
+                64
+            } else if quant < 2368 {
+                84
+            } else {
+                80
+            }
+        }
+        _ => {
+            c_assert!(
+                false,
+                c"0 && \"bit_depth should be AOM_BITS_8, AOM_BITS_10 or AOM_BITS_12\"",
+                c"upstream/aom/av1/encoder/av1_quantize.c",
+                599,
+                c"get_qzbin_factor"
+            );
+            -1
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn fill_plane_quant_entry(
+    quant_qtx: i32,
+    qzbin_factor: i32,
+    qrounding_factor: i32,
+    qrounding_factor_fp: i32,
+    quant: &mut i16,
+    quant_shift: &mut i16,
+    quant_fp: &mut i16,
+    round_fp: &mut i16,
+    zbin: &mut i16,
+    round: &mut i16,
+    dequant: &mut i16,
+) {
+    let (q, shift) = invert_quant(quant_qtx);
+    *quant = q;
+    *quant_shift = shift;
+    *quant_fp = ((1 << 16) / quant_qtx) as i16;
+    *round_fp = ((qrounding_factor_fp * quant_qtx) >> 7) as i16;
+    *zbin = ((qzbin_factor * quant_qtx + ((1 << 7) >> 1)) >> 7) as i16;
+    *round = ((qrounding_factor * quant_qtx) >> 7) as i16;
+    *dequant = quant_qtx as i16;
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_quantizer(
+    bit_depth: aom_bit_depth_t,
+    y_dc_delta_q: i32,
+    u_dc_delta_q: i32,
+    u_ac_delta_q: i32,
+    v_dc_delta_q: i32,
+    v_ac_delta_q: i32,
+    quants: &mut QUANTS,
+    deq: &mut Dequants,
+    sharpness: i32,
+) {
+    let sharpness_adjustment = 16 * (7 - sharpness) / 7;
+    for q in 0..QINDEX_RANGE as usize {
+        let q_i32 = q as i32;
+        let qzbin_factor = get_qzbin_factor(q_i32, bit_depth);
+        let mut qrounding_factor = if q_i32 == 0 { 64 } else { 48 };
+        for i in 0..2 {
+            let mut qrounding_factor_fp = 64;
+            if sharpness != 0 && q_i32 != 0 {
+                qrounding_factor = 64 - sharpness_adjustment;
+                qrounding_factor_fp = 64 - sharpness_adjustment;
+            }
+
+            let y_qtx = if i == 0 {
+                dc_quant_qtx(q_i32, y_dc_delta_q, bit_depth)
+            } else {
+                ac_quant_qtx(q_i32, 0, bit_depth)
+            };
+            fill_plane_quant_entry(
+                y_qtx,
+                qzbin_factor,
+                qrounding_factor,
+                qrounding_factor_fp,
+                &mut quants.y_quant[q][i],
+                &mut quants.y_quant_shift[q][i],
+                &mut quants.y_quant_fp[q][i],
+                &mut quants.y_round_fp[q][i],
+                &mut quants.y_zbin[q][i],
+                &mut quants.y_round[q][i],
+                &mut deq.y_dequant_QTX[q][i],
+            );
+
+            let u_qtx = if i == 0 {
+                dc_quant_qtx(q_i32, u_dc_delta_q, bit_depth)
+            } else {
+                ac_quant_qtx(q_i32, u_ac_delta_q, bit_depth)
+            };
+            fill_plane_quant_entry(
+                u_qtx,
+                qzbin_factor,
+                qrounding_factor,
+                qrounding_factor_fp,
+                &mut quants.u_quant[q][i],
+                &mut quants.u_quant_shift[q][i],
+                &mut quants.u_quant_fp[q][i],
+                &mut quants.u_round_fp[q][i],
+                &mut quants.u_zbin[q][i],
+                &mut quants.u_round[q][i],
+                &mut deq.u_dequant_QTX[q][i],
+            );
+
+            let v_qtx = if i == 0 {
+                dc_quant_qtx(q_i32, v_dc_delta_q, bit_depth)
+            } else {
+                ac_quant_qtx(q_i32, v_ac_delta_q, bit_depth)
+            };
+            fill_plane_quant_entry(
+                v_qtx,
+                qzbin_factor,
+                qrounding_factor,
+                qrounding_factor_fp,
+                &mut quants.v_quant[q][i],
+                &mut quants.v_quant_shift[q][i],
+                &mut quants.v_quant_fp[q][i],
+                &mut quants.v_round_fp[q][i],
+                &mut quants.v_zbin[q][i],
+                &mut quants.v_round[q][i],
+                &mut deq.v_dequant_QTX[q][i],
+            );
+        }
+
+        #[inline]
+        fn replicate_ac(arr: &mut [i16; 8]) {
+            let v = arr[1];
+            arr[2..8].fill(v);
+        }
+
+        replicate_ac(&mut quants.y_quant[q]);
+        replicate_ac(&mut quants.y_quant_fp[q]);
+        replicate_ac(&mut quants.y_round_fp[q]);
+        replicate_ac(&mut quants.y_quant_shift[q]);
+        replicate_ac(&mut quants.y_zbin[q]);
+        replicate_ac(&mut quants.y_round[q]);
+        replicate_ac(&mut deq.y_dequant_QTX[q]);
+
+        replicate_ac(&mut quants.u_quant[q]);
+        replicate_ac(&mut quants.u_quant_fp[q]);
+        replicate_ac(&mut quants.u_round_fp[q]);
+        replicate_ac(&mut quants.u_quant_shift[q]);
+        replicate_ac(&mut quants.u_zbin[q]);
+        replicate_ac(&mut quants.u_round[q]);
+        replicate_ac(&mut deq.u_dequant_QTX[q]);
+
+        replicate_ac(&mut quants.v_quant[q]);
+        replicate_ac(&mut quants.v_quant_fp[q]);
+        replicate_ac(&mut quants.v_round_fp[q]);
+        replicate_ac(&mut quants.v_quant_shift[q]);
+        replicate_ac(&mut quants.v_zbin[q]);
+        replicate_ac(&mut quants.v_round[q]);
+        replicate_ac(&mut deq.v_dequant_QTX[q]);
+    }
+}
+
+#[inline]
+fn deltaq_params_have_changed(prev: &DeltaQuantParams, quant_params: &CommonQuantParams) -> bool {
+    prev.y_dc_delta_q != quant_params.y_dc_delta_q
+        || prev.u_dc_delta_q != quant_params.u_dc_delta_q
+        || prev.v_dc_delta_q != quant_params.v_dc_delta_q
+        || prev.u_ac_delta_q != quant_params.u_ac_delta_q
+        || prev.v_ac_delta_q != quant_params.v_ac_delta_q
+        || prev.sharpness != quant_params.sharpness
+}
+
+pub(crate) fn init_quantizer(
+    enc_quant_dequant_params: &mut EncQuantDequantParams,
+    quant_params: &mut CommonQuantParams,
+    bit_depth: aom_bit_depth_t,
+    sharpness: i32,
+) {
+    quant_params.sharpness = sharpness;
+    if !deltaq_params_have_changed(&enc_quant_dequant_params.prev_deltaq_params, quant_params) {
+        return;
+    }
+    build_quantizer(
+        bit_depth,
+        quant_params.y_dc_delta_q,
+        quant_params.u_dc_delta_q,
+        quant_params.u_ac_delta_q,
+        quant_params.v_dc_delta_q,
+        quant_params.v_ac_delta_q,
+        &mut enc_quant_dequant_params.quants,
+        &mut enc_quant_dequant_params.dequants,
+        sharpness,
+    );
+    let prev = &mut enc_quant_dequant_params.prev_deltaq_params;
+    prev.y_dc_delta_q = quant_params.y_dc_delta_q;
+    prev.u_dc_delta_q = quant_params.u_dc_delta_q;
+    prev.v_dc_delta_q = quant_params.v_dc_delta_q;
+    prev.u_ac_delta_q = quant_params.u_ac_delta_q;
+    prev.v_ac_delta_q = quant_params.v_ac_delta_q;
+    prev.sharpness = sharpness;
+}
+
+fn set_q_index(enc_quant_dequant_params: &EncQuantDequantParams, qindex: i32, x: &mut MACROBLOCK) {
+    let quants = &enc_quant_dequant_params.quants;
+    let dequants = &enc_quant_dequant_params.dequants;
+    let q = qindex as usize;
+    x.qindex = qindex;
+    x.seg_skip_block = 0;
+
+    x.plane[0].quant_QTX = quants.y_quant[q].as_ptr();
+    x.plane[0].quant_fp_QTX = quants.y_quant_fp[q].as_ptr();
+    x.plane[0].round_fp_QTX = quants.y_round_fp[q].as_ptr();
+    x.plane[0].quant_shift_QTX = quants.y_quant_shift[q].as_ptr();
+    x.plane[0].zbin_QTX = quants.y_zbin[q].as_ptr();
+    x.plane[0].round_QTX = quants.y_round[q].as_ptr();
+    x.plane[0].dequant_QTX = dequants.y_dequant_QTX[q].as_ptr();
+
+    x.plane[1].quant_QTX = quants.u_quant[q].as_ptr();
+    x.plane[1].quant_fp_QTX = quants.u_quant_fp[q].as_ptr();
+    x.plane[1].round_fp_QTX = quants.u_round_fp[q].as_ptr();
+    x.plane[1].quant_shift_QTX = quants.u_quant_shift[q].as_ptr();
+    x.plane[1].zbin_QTX = quants.u_zbin[q].as_ptr();
+    x.plane[1].round_QTX = quants.u_round[q].as_ptr();
+    x.plane[1].dequant_QTX = dequants.u_dequant_QTX[q].as_ptr();
+
+    x.plane[2].quant_QTX = quants.v_quant[q].as_ptr();
+    x.plane[2].quant_fp_QTX = quants.v_quant_fp[q].as_ptr();
+    x.plane[2].round_fp_QTX = quants.v_round_fp[q].as_ptr();
+    x.plane[2].quant_shift_QTX = quants.v_quant_shift[q].as_ptr();
+    x.plane[2].zbin_QTX = quants.v_zbin[q].as_ptr();
+    x.plane[2].round_QTX = quants.v_round[q].as_ptr();
+    x.plane[2].dequant_QTX = dequants.v_dequant_QTX[q].as_ptr();
+}
+
+fn set_qmatrix_planes(
+    quant_params: &CommonQuantParams,
+    segment_id: usize,
+    use_qmatrix: bool,
+    xd: &mut MACROBLOCKD,
+) {
+    let qmlevel_ls = if use_qmatrix {
+        [
+            quant_params.qmatrix_level_y as usize,
+            quant_params.qmatrix_level_u as usize,
+            quant_params.qmatrix_level_v as usize,
+        ]
+    } else {
+        [(NUM_QM_LEVELS - 1) as usize; 3]
+    };
+
+    for (plane, &qmlevel) in qmlevel_ls.iter().enumerate() {
+        for tx_size in 0..TX_SIZES_ALL as usize {
+            xd.plane[plane].seg_qmatrix[segment_id][tx_size] =
+                quant_params.gqmatrix[qmlevel][plane][tx_size].cast_mut();
+            xd.plane[plane].seg_iqmatrix[segment_id][tx_size] =
+                quant_params.giqmatrix[qmlevel][plane][tx_size].cast_mut();
+        }
+    }
+}
+
+fn adjust_hdr_cb_deltaq(base_qindex: i32) -> i32 {
+    let base_qp = f64::from(base_qindex) / QP_SCALE_FACTOR;
+    let chroma_qp = CHROMA_QP_SCALE * base_qp + CHROMA_QP_OFFSET;
+    let dcb_qp = CHROMA_CB_QP_SCALE * chroma_qp * QP_SCALE_FACTOR;
+    let mut dqp_cb = (dcb_qp + if dcb_qp < 0.0 { -0.5 } else { 0.5 }) as i32;
+    dqp_cb = dqp_cb.min(0);
+    f64::from(dqp_cb).clamp(-12.0 * 2.0, 12.0 * 2.0) as i32
+}
+
+fn adjust_hdr_cr_deltaq(base_qindex: i32) -> i32 {
+    let base_qp = f64::from(base_qindex) / QP_SCALE_FACTOR;
+    let chroma_qp = CHROMA_QP_SCALE * base_qp + CHROMA_QP_OFFSET;
+    let dcr_qp = CHROMA_CR_QP_SCALE * chroma_qp * QP_SCALE_FACTOR;
+    let mut dqp_cr = (dcr_qp + if dcr_qp < 0.0 { -0.5 } else { 0.5 }) as i32;
+    dqp_cr = dqp_cr.min(0);
+    f64::from(dqp_cr).clamp(-12.0 * 2.0, 12.0 * 2.0) as i32
+}
+
+#[allow(clippy::too_many_arguments)]
+fn set_quantizer_core(
+    quant_params: &mut CommonQuantParams,
+    delta_q_present_flag: i32,
+    subsampling_x: i32,
+    subsampling_y: i32,
+    separate_uv_delta_q: &mut u8,
+    min_qmlevel: i32,
+    max_qmlevel: i32,
+    q: i32,
+    enable_chroma_deltaq: i32,
+    enable_hdr_deltaq: i32,
+    is_allintra: bool,
+    tuning: aom_tune_metric,
+) {
+    quant_params.base_qindex = delta_q_present_flag.max(q);
+    quant_params.y_dc_delta_q = 0;
+
+    if enable_chroma_deltaq != 0 && q != 0 {
+        if tuning == AOM_TUNE_IQ || tuning == AOM_TUNE_SSIMULACRA2 {
+            let mut chroma_dc_delta_q = 0;
+            let mut chroma_ac_delta_q = 0;
+            if subsampling_x == 1 && subsampling_y == 1 {
+                let offset = if tuning == AOM_TUNE_SSIMULACRA2 {
+                    20
+                } else {
+                    16
+                };
+                chroma_dc_delta_q = -clamp(quant_params.base_qindex / 2 - 14, 0, offset);
+                chroma_ac_delta_q = chroma_dc_delta_q;
+            } else if subsampling_x == 1 && subsampling_y == 0 {
+                chroma_dc_delta_q = 0;
+                chroma_ac_delta_q = clamp(quant_params.base_qindex / 2, 0, 6);
+            } else if subsampling_x == 0 && subsampling_y == 0 {
+                chroma_dc_delta_q = 0;
+                chroma_ac_delta_q = clamp(quant_params.base_qindex / 2, 0, 24);
+            }
+            quant_params.u_dc_delta_q = chroma_dc_delta_q;
+            quant_params.u_ac_delta_q = chroma_ac_delta_q;
+            quant_params.v_dc_delta_q = chroma_dc_delta_q;
+            quant_params.v_ac_delta_q = chroma_ac_delta_q;
+        } else {
+            quant_params.u_dc_delta_q = 2;
+            quant_params.u_ac_delta_q = 2;
+            quant_params.v_dc_delta_q = 2;
+            quant_params.v_ac_delta_q = 2;
+        }
+    } else {
+        quant_params.u_dc_delta_q = 0;
+        quant_params.u_ac_delta_q = 0;
+        quant_params.v_dc_delta_q = 0;
+        quant_params.v_ac_delta_q = 0;
+    }
+
+    if enable_hdr_deltaq != 0 && q != 0 {
+        let dqp_cb = adjust_hdr_cb_deltaq(quant_params.base_qindex);
+        let dqp_cr = adjust_hdr_cr_deltaq(quant_params.base_qindex);
+        quant_params.u_ac_delta_q = dqp_cb;
+        quant_params.u_dc_delta_q = dqp_cb;
+        quant_params.v_ac_delta_q = dqp_cr;
+        quant_params.v_dc_delta_q = dqp_cr;
+        if dqp_cb != dqp_cr {
+            *separate_uv_delta_q = 1;
+        }
+    }
+
+    let (get_luma_qmlevel, get_chroma_qmlevel): (
+        fn(i32, i32, i32) -> i32,
+        fn(i32, i32, i32) -> i32,
+    ) = if tuning == AOM_TUNE_IQ || tuning == AOM_TUNE_SSIMULACRA2 {
+        let luma_fn = if tuning == AOM_TUNE_SSIMULACRA2 {
+            aom_get_qmlevel_luma_ssimulacra2
+        } else {
+            aom_get_qmlevel_allintra
+        };
+        let chroma_fn = if subsampling_x == 0 && subsampling_y == 0 {
+            aom_get_qmlevel_444_chroma
+        } else {
+            aom_get_qmlevel_allintra
+        };
+        (luma_fn, chroma_fn)
+    } else if is_allintra {
+        (aom_get_qmlevel_allintra, aom_get_qmlevel_allintra)
+    } else {
+        (aom_get_qmlevel, aom_get_qmlevel)
+    };
+
+    quant_params.qmatrix_level_y =
+        get_luma_qmlevel(quant_params.base_qindex, min_qmlevel, max_qmlevel);
+    quant_params.qmatrix_level_u = get_chroma_qmlevel(
+        quant_params.base_qindex + quant_params.u_ac_delta_q,
+        min_qmlevel,
+        max_qmlevel,
+    );
+    if *separate_uv_delta_q != 0 {
+        quant_params.qmatrix_level_v = get_chroma_qmlevel(
+            quant_params.base_qindex + quant_params.v_ac_delta_q,
+            min_qmlevel,
+            max_qmlevel,
+        );
+    } else {
+        quant_params.qmatrix_level_v = quant_params.qmatrix_level_u;
+    }
+}
+
+static QUANTIZER_TO_QINDEX: [i32; 64] = [
+    0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60, 64, 68, 72, 76, 80, 84, 88, 92,
+    96, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 148, 152, 156, 160, 164, 168,
+    172, 176, 180, 184, 188, 192, 196, 200, 204, 208, 212, 216, 220, 224, 228, 232, 236, 240, 244,
+    249, 255,
+];
+
+pub extern "C-unwind" fn av1_quantizer_to_qindex(quantizer: i32) -> i32 {
+    QUANTIZER_TO_QINDEX[quantizer as usize]
+}
+
+pub extern "C-unwind" fn av1_qindex_to_quantizer(qindex: i32) -> i32 {
+    for (quantizer, &q) in QUANTIZER_TO_QINDEX.iter().enumerate() {
+        if q >= qindex {
+            return quantizer as i32;
+        }
+    }
+    63
+}
+
+// SAFETY: caller guarantees `eob_ptr` is valid for writes and, when
+// `n_coeffs > 0`, `qcoeff_ptr` and `dqcoeff_ptr` point to `n_coeffs`
+// non-aliasing writable (possibly uninitialized) `tran_low_t` entries.
 pub unsafe extern "C-unwind" fn av1_quantize_skip(
     n_coeffs: isize,
     qcoeff_ptr: *mut tran_low_t,
     dqcoeff_ptr: *mut tran_low_t,
     eob_ptr: *mut u16,
 ) {
-    memset(
-        qcoeff_ptr as *mut core::ffi::c_void,
-        0,
-        (n_coeffs as usize).wrapping_mul(::core::mem::size_of::<tran_low_t>() as usize),
-    );
-    memset(
-        dqcoeff_ptr as *mut core::ffi::c_void,
-        0,
-        (n_coeffs as usize).wrapping_mul(::core::mem::size_of::<tran_low_t>() as usize),
-    );
-    *eob_ptr = 0 as u16;
+    if n_coeffs > 0 {
+        let n = n_coeffs as usize;
+        let qcoeff = core::slice::from_raw_parts_mut(qcoeff_ptr.cast(), n);
+        let dqcoeff = core::slice::from_raw_parts_mut(dqcoeff_ptr.cast(), n);
+        eob_ptr.write(quantize_skip(qcoeff, dqcoeff));
+    } else {
+        eob_ptr.write(0);
+    }
 }
+
+// SAFETY: caller guarantees `quant_ptr`, `dequant_ptr`, and `round_ptr` each
+// point to at least 2 readable `i16` entries; when `coeff_count > 0`, `scan`
+// and `coeff_ptr` point to `coeff_count` readable entries, `qcoeff_ptr` and
+// `dqcoeff_ptr` point to `coeff_count` non-aliasing writable (possibly
+// uninitialized) `tran_low_t` entries, and `scan` values are in
+// `0..coeff_count`.
 pub unsafe extern "C-unwind" fn av1_quantize_fp_no_qmatrix(
     quant_ptr: *const i16,
     dequant_ptr: *const i16,
@@ -146,60 +1053,34 @@ pub unsafe extern "C-unwind" fn av1_quantize_fp_no_qmatrix(
     qcoeff_ptr: *mut tran_low_t,
     dqcoeff_ptr: *mut tran_low_t,
 ) -> i32 {
-    memset(
-        qcoeff_ptr as *mut core::ffi::c_void,
-        0,
-        (coeff_count as usize).wrapping_mul(::core::mem::size_of::<tran_low_t>() as usize),
-    );
-    memset(
-        dqcoeff_ptr as *mut core::ffi::c_void,
-        0,
-        (coeff_count as usize).wrapping_mul(::core::mem::size_of::<tran_low_t>() as usize),
-    );
-    let rounding: [i32; 2] = [
-        *round_ptr.offset(0) as i32 + (1 << log_scale >> 1) >> log_scale,
-        *round_ptr.offset(1) as i32 + (1 << log_scale >> 1) >> log_scale,
-    ];
-    let mut eob: i32 = 0;
-    let mut i: i32 = 0;
-    while i < coeff_count {
-        let rc: i32 = *scan.offset(i as isize) as i32;
-        let thresh: i32 = *dequant_ptr.offset((rc != 0) as i32 as isize) as i32;
-        let coeff: i32 = *coeff_ptr.offset(rc as isize);
-        let coeff_sign: i32 = if coeff < 0 { -1 } else { 0 };
-        let mut abs_coeff: i64 = ((coeff ^ coeff_sign) - coeff_sign) as i64;
-        let mut tmp32: i32 = 0;
-        if abs_coeff << 1 + log_scale >= thresh as i64 {
-            abs_coeff = clamp64(
-                abs_coeff + rounding[(rc != 0) as i32 as usize] as i64,
-                (i16::MIN as i32) as i64,
-                (i16::MAX as i32) as i64,
-            );
-            tmp32 = (abs_coeff * *quant_ptr.offset((rc != 0) as i32 as isize) as i64
-                >> 16 - log_scale) as i32;
-            if tmp32 != 0 {
-                *qcoeff_ptr.offset(rc as isize) = ((tmp32 ^ coeff_sign) - coeff_sign) as tran_low_t;
-                let abs_dqcoeff: tran_low_t = tmp32 as tran_low_t
-                    * *dequant_ptr.offset((rc != 0) as i32 as isize) as tran_low_t
-                    >> log_scale;
-                *dqcoeff_ptr.offset(rc as isize) =
-                    (abs_dqcoeff ^ coeff_sign as tran_low_t) - coeff_sign as tran_low_t;
-            }
-        }
-        if tmp32 != 0 {
-            eob = i + 1;
-        }
-        i += 1;
+    if coeff_count <= 0 {
+        return 0;
     }
-    return eob;
+    let n = coeff_count as usize;
+    let quant = [*quant_ptr, *quant_ptr.offset(1)];
+    let dequant = [*dequant_ptr, *dequant_ptr.offset(1)];
+    let round = [*round_ptr, *round_ptr.offset(1)];
+    let scan_s = core::slice::from_raw_parts(scan, n);
+    let coeff = core::slice::from_raw_parts(coeff_ptr, n);
+    let qcoeff = core::slice::from_raw_parts_mut(qcoeff_ptr.cast(), n);
+    let dqcoeff = core::slice::from_raw_parts_mut(dqcoeff_ptr.cast(), n);
+    quantize_fp_no_qmatrix_core(
+        quant, dequant, round, log_scale, scan_s, coeff, qcoeff, dqcoeff,
+    )
 }
-unsafe extern "C-unwind" fn quantize_fp_helper_c(
+
+// SAFETY: caller guarantees `round_ptr`, `quant_ptr`, and `dequant_ptr` each
+// point to at least 2 readable `i16` entries; `eob_ptr` is valid for writes;
+// and when `n_coeffs > 0`, `coeff_ptr` and `scan` (and non-null `iscan`,
+// `qm_ptr`, `iqm_ptr`) point to `n_coeffs` readable entries, `qcoeff_ptr` and
+// `dqcoeff_ptr` point to `n_coeffs` non-aliasing writable (possibly
+// uninitialized) `tran_low_t` entries, and `scan` values are in `0..n_coeffs`.
+#[allow(clippy::too_many_arguments)]
+unsafe fn quantize_fp_helper_raw<const HIGHBD: bool>(
     coeff_ptr: *const tran_low_t,
     n_coeffs: isize,
-    zbin_ptr: *const i16,
     round_ptr: *const i16,
     quant_ptr: *const i16,
-    quant_shift_ptr: *const i16,
     qcoeff_ptr: *mut tran_low_t,
     dqcoeff_ptr: *mut tran_low_t,
     dequant_ptr: *const i16,
@@ -210,266 +1091,41 @@ unsafe extern "C-unwind" fn quantize_fp_helper_c(
     iqm_ptr: *const qm_val_t,
     log_scale: i32,
 ) {
-    if !qm_ptr.is_null() && !iqm_ptr.is_null() && !iscan.is_null() && n_coeffs > 0 {
-        let n = n_coeffs as usize;
-        let coeff = core::slice::from_raw_parts(coeff_ptr, n);
-        let qm = core::slice::from_raw_parts(qm_ptr, n);
-        let iqm = core::slice::from_raw_parts(iqm_ptr, n);
-        let iscan_s = core::slice::from_raw_parts(iscan, n);
-        let qcoeff = core::slice::from_raw_parts_mut(qcoeff_ptr.cast(), n);
-        let dqcoeff = core::slice::from_raw_parts_mut(dqcoeff_ptr.cast(), n);
-        let round = [*round_ptr.offset(0), *round_ptr.offset(1)];
-        let quant = [*quant_ptr.offset(0), *quant_ptr.offset(1)];
-        let dequant = [*dequant_ptr.offset(0), *dequant_ptr.offset(1)];
-        #[cfg(target_arch = "x86_64")]
-        let eob = if crate::fast_paths::avx2_enabled() {
-            crate::fast_paths::quantize_fp_qmatrix_avx2(
-                coeff, qm, iqm, iscan_s, qcoeff, dqcoeff, round, quant, dequant, log_scale,
-            )
-        } else {
-            crate::fast_paths::quantize_fp_qmatrix(
-                coeff, qm, iqm, iscan_s, qcoeff, dqcoeff, round, quant, dequant, log_scale,
-            )
-        };
-        #[cfg(target_arch = "aarch64")]
-        let eob = if crate::fast_paths::neon_enabled() {
-            crate::fast_paths::quantize_fp_qmatrix_neon(
-                coeff, qm, iqm, iscan_s, qcoeff, dqcoeff, round, quant, dequant, log_scale,
-            )
-        } else {
-            crate::fast_paths::quantize_fp_qmatrix(
-                coeff, qm, iqm, iscan_s, qcoeff, dqcoeff, round, quant, dequant, log_scale,
-            )
-        };
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-        let eob = crate::fast_paths::quantize_fp_qmatrix(
-            coeff, qm, iqm, iscan_s, qcoeff, dqcoeff, round, quant, dequant, log_scale,
-        );
-        *eob_ptr = eob;
+    if n_coeffs <= 0 {
+        eob_ptr.write(0);
         return;
     }
-    let mut i: i32 = 0;
-    let mut eob: i32 = -1;
-    let rounding: [i32; 2] = [
-        *round_ptr.offset(0) as i32 + (1 << log_scale >> 1) >> log_scale,
-        *round_ptr.offset(1) as i32 + (1 << log_scale >> 1) >> log_scale,
-    ];
-    memset(
-        qcoeff_ptr as *mut core::ffi::c_void,
-        0,
-        (n_coeffs as usize).wrapping_mul(::core::mem::size_of::<tran_low_t>() as usize),
-    );
-    memset(
-        dqcoeff_ptr as *mut core::ffi::c_void,
-        0,
-        (n_coeffs as usize).wrapping_mul(::core::mem::size_of::<tran_low_t>() as usize),
-    );
-    if qm_ptr.is_null() && iqm_ptr.is_null() {
-        *eob_ptr = av1_quantize_fp_no_qmatrix(
-            quant_ptr as *const i16,
-            dequant_ptr as *const i16,
-            round_ptr as *const i16,
-            log_scale,
-            scan,
-            n_coeffs as i32,
-            coeff_ptr,
-            qcoeff_ptr,
-            dqcoeff_ptr,
-        ) as u16;
+    let n = n_coeffs as usize;
+    let round = [*round_ptr, *round_ptr.offset(1)];
+    let quant = [*quant_ptr, *quant_ptr.offset(1)];
+    let dequant = [*dequant_ptr, *dequant_ptr.offset(1)];
+    let coeff = core::slice::from_raw_parts(coeff_ptr, n);
+    let qcoeff = core::slice::from_raw_parts_mut(qcoeff_ptr.cast(), n);
+    let dqcoeff = core::slice::from_raw_parts_mut(dqcoeff_ptr.cast(), n);
+    let scan_s = core::slice::from_raw_parts(scan, n);
+    let iscan_s = (!iscan.is_null()).then(|| core::slice::from_raw_parts(iscan, n));
+    let qm = (!qm_ptr.is_null()).then(|| core::slice::from_raw_parts(qm_ptr, n));
+    let iqm = (!iqm_ptr.is_null()).then(|| core::slice::from_raw_parts(iqm_ptr, n));
+    let eob = if HIGHBD {
+        highbd_quantize_fp_core(
+            coeff, round, quant, dequant, qcoeff, dqcoeff, scan_s, iscan_s, qm, iqm, log_scale,
+        )
     } else {
-        i = 0;
-        while (i as isize) < n_coeffs {
-            let rc: i32 = *scan.offset(i as isize) as i32;
-            let coeff: i32 = *coeff_ptr.offset(rc as isize);
-            let wt: qm_val_t = (if !qm_ptr.is_null() {
-                *qm_ptr.offset(rc as isize) as i32
-            } else {
-                1 << AOM_QM_BITS
-            }) as qm_val_t;
-            let iwt: qm_val_t = (if !iqm_ptr.is_null() {
-                *iqm_ptr.offset(rc as isize) as i32
-            } else {
-                1 << AOM_QM_BITS
-            }) as qm_val_t;
-            let dequant: i32 = *dequant_ptr.offset((rc != 0) as i32 as isize) as i32 * iwt as i32
-                + (1 << AOM_QM_BITS - 1)
-                >> AOM_QM_BITS;
-            let coeff_sign: i32 = if coeff < 0 { -1 } else { 0 };
-            let mut abs_coeff: i64 = ((coeff ^ coeff_sign) - coeff_sign) as i64;
-            let mut tmp32: i32 = 0;
-            if abs_coeff * wt as i64
-                >= ((*dequant_ptr.offset((rc != 0) as i32 as isize) as i32)
-                    << AOM_QM_BITS - (1 + log_scale)) as i64
-            {
-                abs_coeff += rounding[(rc != 0) as i32 as usize] as i64;
-                abs_coeff = clamp64(
-                    abs_coeff,
-                    (i16::MIN as i32) as i64,
-                    (i16::MAX as i32) as i64,
-                );
-                tmp32 =
-                    (abs_coeff * wt as i64 * *quant_ptr.offset((rc != 0) as i32 as isize) as i64
-                        >> 16 - log_scale + AOM_QM_BITS) as i32;
-                *qcoeff_ptr.offset(rc as isize) = ((tmp32 ^ coeff_sign) - coeff_sign) as tran_low_t;
-                let abs_dqcoeff: tran_low_t =
-                    tmp32 as tran_low_t * dequant as tran_low_t >> log_scale;
-                *dqcoeff_ptr.offset(rc as isize) =
-                    (abs_dqcoeff ^ coeff_sign as tran_low_t) - coeff_sign as tran_low_t;
-            }
-            if tmp32 != 0 {
-                eob = i;
-            }
-            i += 1;
-        }
-        *eob_ptr = (eob + 1) as u16;
+        quantize_fp_core(
+            coeff, round, quant, dequant, qcoeff, dqcoeff, scan_s, iscan_s, qm, iqm, log_scale,
+        )
     };
+    eob_ptr.write(eob);
 }
-unsafe extern "C-unwind" fn highbd_quantize_fp_helper_c(
-    coeff_ptr: *const tran_low_t,
-    count: isize,
-    zbin_ptr: *const i16,
-    round_ptr: *const i16,
-    quant_ptr: *const i16,
-    quant_shift_ptr: *const i16,
-    qcoeff_ptr: *mut tran_low_t,
-    dqcoeff_ptr: *mut tran_low_t,
-    dequant_ptr: *const i16,
-    eob_ptr: *mut u16,
-    scan: *const i16,
-    iscan: *const i16,
-    qm_ptr: *const qm_val_t,
-    iqm_ptr: *const qm_val_t,
-    log_scale: i32,
-) {
-    if !qm_ptr.is_null() && !iqm_ptr.is_null() && !iscan.is_null() && count > 0 {
-        let n = count as usize;
-        let coeff = core::slice::from_raw_parts(coeff_ptr, n);
-        let qm = core::slice::from_raw_parts(qm_ptr, n);
-        let iqm = core::slice::from_raw_parts(iqm_ptr, n);
-        let iscan_s = core::slice::from_raw_parts(iscan, n);
-        let qcoeff = core::slice::from_raw_parts_mut(qcoeff_ptr.cast(), n);
-        let dqcoeff = core::slice::from_raw_parts_mut(dqcoeff_ptr.cast(), n);
-        let round = [*round_ptr.offset(0), *round_ptr.offset(1)];
-        let quant = [*quant_ptr.offset(0), *quant_ptr.offset(1)];
-        let dequant = [*dequant_ptr.offset(0), *dequant_ptr.offset(1)];
-        #[cfg(target_arch = "x86_64")]
-        let eob = if crate::fast_paths::avx2_enabled() {
-            crate::fast_paths::highbd_quantize_fp_qmatrix_avx2(
-                coeff, qm, iqm, iscan_s, qcoeff, dqcoeff, round, quant, dequant, log_scale,
-            )
-        } else {
-            crate::fast_paths::highbd_quantize_fp_qmatrix(
-                coeff, qm, iqm, iscan_s, qcoeff, dqcoeff, round, quant, dequant, log_scale,
-            )
-        };
-        #[cfg(target_arch = "aarch64")]
-        let eob = if crate::fast_paths::neon_enabled() {
-            crate::fast_paths::highbd_quantize_fp_qmatrix_neon(
-                coeff, qm, iqm, iscan_s, qcoeff, dqcoeff, round, quant, dequant, log_scale,
-            )
-        } else {
-            crate::fast_paths::highbd_quantize_fp_qmatrix(
-                coeff, qm, iqm, iscan_s, qcoeff, dqcoeff, round, quant, dequant, log_scale,
-            )
-        };
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-        let eob = crate::fast_paths::highbd_quantize_fp_qmatrix(
-            coeff, qm, iqm, iscan_s, qcoeff, dqcoeff, round, quant, dequant, log_scale,
-        );
-        *eob_ptr = eob;
-        return;
-    }
-    let mut i: i32 = 0;
-    let mut eob: i32 = -1;
-    let shift: i32 = 16 - log_scale;
-    if !qm_ptr.is_null() || !iqm_ptr.is_null() {
-        i = 0;
-        while (i as isize) < count {
-            let rc: i32 = *scan.offset(i as isize) as i32;
-            let coeff: i32 = *coeff_ptr.offset(rc as isize);
-            let wt: qm_val_t = (if !qm_ptr.is_null() {
-                *qm_ptr.offset(rc as isize) as i32
-            } else {
-                1 << AOM_QM_BITS
-            }) as qm_val_t;
-            let iwt: qm_val_t = (if !iqm_ptr.is_null() {
-                *iqm_ptr.offset(rc as isize) as i32
-            } else {
-                1 << AOM_QM_BITS
-            }) as qm_val_t;
-            let dequant: i32 = *dequant_ptr.offset((rc != 0) as i32 as isize) as i32 * iwt as i32
-                + (1 << AOM_QM_BITS - 1)
-                >> AOM_QM_BITS;
-            let coeff_sign: i32 = if coeff < 0 { -1 } else { 0 };
-            let abs_coeff: i64 = ((coeff ^ coeff_sign) - coeff_sign) as i64;
-            let mut abs_qcoeff: i32 = 0;
-            if abs_coeff * wt as i64
-                >= ((*dequant_ptr.offset((rc != 0) as i32 as isize) as i32)
-                    << AOM_QM_BITS - (1 + log_scale)) as i64
-            {
-                let tmp: i64 = abs_coeff
-                    + (*round_ptr.offset((rc != 0) as i32 as isize) as i32 + (1 << log_scale >> 1)
-                        >> log_scale) as i64;
-                abs_qcoeff = (tmp * *quant_ptr.offset((rc != 0) as i32 as isize) as i64 * wt as i64
-                    >> shift + AOM_QM_BITS) as i32;
-                *qcoeff_ptr.offset(rc as isize) =
-                    ((abs_qcoeff ^ coeff_sign) - coeff_sign) as tran_low_t;
-                let abs_dqcoeff: tran_low_t =
-                    abs_qcoeff as tran_low_t * dequant as tran_low_t >> log_scale;
-                *dqcoeff_ptr.offset(rc as isize) =
-                    (abs_dqcoeff ^ coeff_sign as tran_low_t) - coeff_sign as tran_low_t;
-                if abs_qcoeff != 0 {
-                    eob = i;
-                }
-            } else {
-                *qcoeff_ptr.offset(rc as isize) = 0 as tran_low_t;
-                *dqcoeff_ptr.offset(rc as isize) = 0 as tran_low_t;
-            }
-            i += 1;
-        }
-    } else {
-        let log_scaled_round_arr: [i32; 2] = [
-            *round_ptr.offset(0) as i32 + (1 << log_scale >> 1) >> log_scale,
-            *round_ptr.offset(1) as i32 + (1 << log_scale >> 1) >> log_scale,
-        ];
-        i = 0;
-        while (i as isize) < count {
-            let rc_0: i32 = *scan.offset(i as isize) as i32;
-            let coeff_0: i32 = *coeff_ptr.offset(rc_0 as isize);
-            let rc01: i32 = (rc_0 != 0) as i32;
-            let coeff_sign_0: i32 = if coeff_0 < 0 { -1 } else { 0 };
-            let abs_coeff_0: i32 = (coeff_0 ^ coeff_sign_0) - coeff_sign_0;
-            let log_scaled_round: i32 = log_scaled_round_arr[rc01 as usize];
-            if abs_coeff_0 << 1 + log_scale >= *dequant_ptr.offset(rc01 as isize) as i32 {
-                let quant: i32 = *quant_ptr.offset(rc01 as isize) as i32;
-                let dequant_0: i32 = *dequant_ptr.offset(rc01 as isize) as i32;
-                let tmp_0: i64 = abs_coeff_0 as i64 + log_scaled_round as i64;
-                let abs_qcoeff_0: i32 = (tmp_0 * quant as i64 >> shift) as i32;
-                *qcoeff_ptr.offset(rc_0 as isize) =
-                    ((abs_qcoeff_0 ^ coeff_sign_0) - coeff_sign_0) as tran_low_t;
-                let abs_dqcoeff_0: tran_low_t =
-                    abs_qcoeff_0 as tran_low_t * dequant_0 as tran_low_t >> log_scale;
-                if abs_qcoeff_0 != 0 {
-                    eob = i;
-                }
-                *dqcoeff_ptr.offset(rc_0 as isize) =
-                    (abs_dqcoeff_0 ^ coeff_sign_0 as tran_low_t) - coeff_sign_0 as tran_low_t;
-            } else {
-                *qcoeff_ptr.offset(rc_0 as isize) = 0 as tran_low_t;
-                *dqcoeff_ptr.offset(rc_0 as isize) = 0 as tran_low_t;
-            }
-            i += 1;
-        }
-    }
-    *eob_ptr = (eob + 1) as u16;
-}
+
+// SAFETY: caller upholds `quantize_fp_helper_raw`'s buffer contract.
 pub unsafe extern "C-unwind" fn av1_quantize_fp_c(
     coeff_ptr: *const tran_low_t,
     n_coeffs: isize,
-    zbin_ptr: *const i16,
+    _zbin_ptr: *const i16,
     round_ptr: *const i16,
     quant_ptr: *const i16,
-    quant_shift_ptr: *const i16,
+    _quant_shift_ptr: *const i16,
     qcoeff_ptr: *mut tran_low_t,
     dqcoeff_ptr: *mut tran_low_t,
     dequant_ptr: *const i16,
@@ -477,24 +1133,29 @@ pub unsafe extern "C-unwind" fn av1_quantize_fp_c(
     scan: *const i16,
     iscan: *const i16,
 ) {
-    quantize_fp_helper_c(
+    quantize_fp_helper_raw::<false>(
         coeff_ptr,
         n_coeffs,
-        zbin_ptr,
         round_ptr,
         quant_ptr,
-        quant_shift_ptr,
         qcoeff_ptr,
         dqcoeff_ptr,
         dequant_ptr,
         eob_ptr,
         scan,
         iscan,
-        0 as *const qm_val_t,
-        0 as *const qm_val_t,
+        core::ptr::null(),
+        core::ptr::null(),
         0,
     );
 }
+
+// SAFETY: caller guarantees `round_ptr`, `quant_ptr`, and `dequant_ptr` each
+// point to at least 2 readable `i16` entries; `eob_ptr` is valid for writes;
+// and when `n_coeffs > 0`, `coeff_ptr` and `scan` point to `n_coeffs` readable
+// `i16` entries, `qcoeff_ptr` and `dqcoeff_ptr` point to `n_coeffs`
+// non-aliasing writable (possibly uninitialized) `i16` entries, and `scan`
+// values are in `0..n_coeffs`.
 pub unsafe extern "C-unwind" fn av1_quantize_lp_c(
     coeff_ptr: *const i16,
     n_coeffs: isize,
@@ -505,49 +1166,33 @@ pub unsafe extern "C-unwind" fn av1_quantize_lp_c(
     dequant_ptr: *const i16,
     eob_ptr: *mut u16,
     scan: *const i16,
-    iscan: *const i16,
+    _iscan: *const i16,
 ) {
-    let mut eob: i32 = -1;
-    memset(
-        qcoeff_ptr as *mut core::ffi::c_void,
-        0,
-        (n_coeffs as usize).wrapping_mul(::core::mem::size_of::<i16>() as usize),
-    );
-    memset(
-        dqcoeff_ptr as *mut core::ffi::c_void,
-        0,
-        (n_coeffs as usize).wrapping_mul(::core::mem::size_of::<i16>() as usize),
-    );
-    let mut i: i32 = 0;
-    while (i as isize) < n_coeffs {
-        let rc: i32 = *scan.offset(i as isize) as i32;
-        let coeff: i32 = *coeff_ptr.offset(rc as isize) as i32;
-        let coeff_sign: i32 = if coeff < 0 { -1 } else { 0 };
-        let abs_coeff: i32 = (coeff ^ coeff_sign) - coeff_sign;
-        let mut tmp: i32 = clamp(
-            abs_coeff + *round_ptr.offset((rc != 0) as i32 as isize) as i32,
-            i16::MIN as i32,
-            i16::MAX as i32,
-        );
-        tmp = tmp * *quant_ptr.offset((rc != 0) as i32 as isize) as i32 >> 16;
-        *qcoeff_ptr.offset(rc as isize) = ((tmp ^ coeff_sign) - coeff_sign) as i16;
-        *dqcoeff_ptr.offset(rc as isize) = (*qcoeff_ptr.offset(rc as isize) as i32
-            * *dequant_ptr.offset((rc != 0) as i32 as isize) as i32)
-            as i16;
-        if tmp != 0 {
-            eob = i;
-        }
-        i += 1;
+    if n_coeffs <= 0 {
+        eob_ptr.write(0);
+        return;
     }
-    *eob_ptr = (eob + 1) as u16;
+    let n = n_coeffs as usize;
+    let round = [*round_ptr, *round_ptr.offset(1)];
+    let quant = [*quant_ptr, *quant_ptr.offset(1)];
+    let dequant = [*dequant_ptr, *dequant_ptr.offset(1)];
+    let coeff = core::slice::from_raw_parts(coeff_ptr, n);
+    let qcoeff = core::slice::from_raw_parts_mut(qcoeff_ptr.cast(), n);
+    let dqcoeff = core::slice::from_raw_parts_mut(dqcoeff_ptr.cast(), n);
+    let scan_s = core::slice::from_raw_parts(scan, n);
+    eob_ptr.write(quantize_lp_core(
+        coeff, round, quant, dequant, qcoeff, dqcoeff, scan_s,
+    ));
 }
+
+// SAFETY: caller upholds `quantize_fp_helper_raw`'s buffer contract.
 pub unsafe extern "C-unwind" fn av1_quantize_fp_32x32_c(
     coeff_ptr: *const tran_low_t,
     n_coeffs: isize,
-    zbin_ptr: *const i16,
+    _zbin_ptr: *const i16,
     round_ptr: *const i16,
     quant_ptr: *const i16,
-    quant_shift_ptr: *const i16,
+    _quant_shift_ptr: *const i16,
     qcoeff_ptr: *mut tran_low_t,
     dqcoeff_ptr: *mut tran_low_t,
     dequant_ptr: *const i16,
@@ -555,31 +1200,31 @@ pub unsafe extern "C-unwind" fn av1_quantize_fp_32x32_c(
     scan: *const i16,
     iscan: *const i16,
 ) {
-    quantize_fp_helper_c(
+    quantize_fp_helper_raw::<false>(
         coeff_ptr,
         n_coeffs,
-        zbin_ptr,
         round_ptr,
         quant_ptr,
-        quant_shift_ptr,
         qcoeff_ptr,
         dqcoeff_ptr,
         dequant_ptr,
         eob_ptr,
         scan,
         iscan,
-        0 as *const qm_val_t,
-        0 as *const qm_val_t,
+        core::ptr::null(),
+        core::ptr::null(),
         1,
     );
 }
+
+// SAFETY: caller upholds `quantize_fp_helper_raw`'s buffer contract.
 pub unsafe extern "C-unwind" fn av1_quantize_fp_64x64_c(
     coeff_ptr: *const tran_low_t,
     n_coeffs: isize,
-    zbin_ptr: *const i16,
+    _zbin_ptr: *const i16,
     round_ptr: *const i16,
     quant_ptr: *const i16,
-    quant_shift_ptr: *const i16,
+    _quant_shift_ptr: *const i16,
     qcoeff_ptr: *mut tran_low_t,
     dqcoeff_ptr: *mut tran_low_t,
     dequant_ptr: *const i16,
@@ -587,24 +1232,31 @@ pub unsafe extern "C-unwind" fn av1_quantize_fp_64x64_c(
     scan: *const i16,
     iscan: *const i16,
 ) {
-    quantize_fp_helper_c(
+    quantize_fp_helper_raw::<false>(
         coeff_ptr,
         n_coeffs,
-        zbin_ptr,
         round_ptr,
         quant_ptr,
-        quant_shift_ptr,
         qcoeff_ptr,
         dqcoeff_ptr,
         dequant_ptr,
         eob_ptr,
         scan,
         iscan,
-        0 as *const qm_val_t,
-        0 as *const qm_val_t,
+        core::ptr::null(),
+        core::ptr::null(),
         2,
     );
 }
+
+// SAFETY: caller guarantees `p`, `sc`, and `qparam` point to valid structs
+// whose embedded quant/scan/matrix pointers satisfy the active quantizer's
+// buffer and alignment contracts (`coeff_ptr`/`qcoeff_ptr`/`dqcoeff_ptr`
+// 32-byte aligned for AVX2 / 16-byte for SSE2, and `zbin_ptr`/`round_ptr`/
+// `quant_ptr`/`quant_shift_ptr`/`dequant_ptr`/`iscan` 16-byte aligned when
+// dispatched through x86 SIMD kernels), `coeff_ptr`/`qcoeff_ptr`/`dqcoeff_ptr`/
+// `eob_ptr` are valid for `n_coeffs`, and RTCD quantizer pointers are
+// initialized.
 pub unsafe extern "C-unwind" fn av1_quantize_fp_facade(
     coeff_ptr: *const tran_low_t,
     n_coeffs: isize,
@@ -615,16 +1267,14 @@ pub unsafe extern "C-unwind" fn av1_quantize_fp_facade(
     sc: *const SCAN_ORDER,
     qparam: *const QUANT_PARAM,
 ) {
-    let qm_ptr: *const qm_val_t = (*qparam).qmatrix;
-    let iqm_ptr: *const qm_val_t = (*qparam).iqmatrix;
+    let qm_ptr = (*qparam).qmatrix;
+    let iqm_ptr = (*qparam).iqmatrix;
     if !qm_ptr.is_null() && !iqm_ptr.is_null() {
-        quantize_fp_helper_c(
+        quantize_fp_helper_raw::<false>(
             coeff_ptr,
             n_coeffs,
-            (*p).zbin_QTX,
             (*p).round_fp_QTX,
             (*p).quant_fp_QTX,
-            (*p).quant_shift_QTX,
             qcoeff_ptr,
             dqcoeff_ptr,
             (*p).dequant_QTX,
@@ -695,8 +1345,11 @@ pub unsafe extern "C-unwind" fn av1_quantize_fp_facade(
                 );
             }
         }
-    };
+    }
 }
+
+// SAFETY: caller upholds `av1_quantize_fp_facade`'s struct, buffer, and RTCD
+// contract.
 pub unsafe extern "C-unwind" fn av1_quantize_b_facade(
     coeff_ptr: *const tran_low_t,
     n_coeffs: isize,
@@ -707,8 +1360,8 @@ pub unsafe extern "C-unwind" fn av1_quantize_b_facade(
     sc: *const SCAN_ORDER,
     qparam: *const QUANT_PARAM,
 ) {
-    let qm_ptr: *const qm_val_t = (*qparam).qmatrix;
-    let iqm_ptr: *const qm_val_t = (*qparam).iqmatrix;
+    let qm_ptr = (*qparam).qmatrix;
+    let iqm_ptr = (*qparam).iqmatrix;
     if (*qparam).use_quant_b_adapt != 0 {
         if !qm_ptr.is_null() && !iqm_ptr.is_null() {
             aom_quantize_b_adaptive_helper_c(
@@ -869,71 +1522,14 @@ pub unsafe extern "C-unwind" fn av1_quantize_b_facade(
                 );
             }
         }
-    };
-}
-unsafe extern "C-unwind" fn quantize_dc(
-    coeff_ptr: *const tran_low_t,
-    n_coeffs: i32,
-    skip_block: i32,
-    round_ptr: *const i16,
-    quant: i16,
-    qcoeff_ptr: *mut tran_low_t,
-    dqcoeff_ptr: *mut tran_low_t,
-    dequant_ptr: i16,
-    eob_ptr: *mut u16,
-    qm_ptr: *const qm_val_t,
-    iqm_ptr: *const qm_val_t,
-    log_scale: i32,
-) {
-    let rc: i32 = 0;
-    let coeff: i32 = *coeff_ptr.offset(rc as isize);
-    let coeff_sign: i32 = if coeff < 0 { -1 } else { 0 };
-    let abs_coeff: i32 = (coeff ^ coeff_sign) - coeff_sign;
-    let mut tmp: i64 = 0;
-    let mut eob: i32 = -1;
-    let mut tmp32: i32 = 0;
-    let mut dequant: i32 = 0;
-    memset(
-        qcoeff_ptr as *mut core::ffi::c_void,
-        0,
-        (n_coeffs as usize).wrapping_mul(::core::mem::size_of::<tran_low_t>() as usize),
-    );
-    memset(
-        dqcoeff_ptr as *mut core::ffi::c_void,
-        0,
-        (n_coeffs as usize).wrapping_mul(::core::mem::size_of::<tran_low_t>() as usize),
-    );
-    if skip_block == 0 {
-        let wt: i32 = if !qm_ptr.is_null() {
-            *qm_ptr.offset(rc as isize) as i32
-        } else {
-            1 << AOM_QM_BITS
-        };
-        let iwt: i32 = if !iqm_ptr.is_null() {
-            *iqm_ptr.offset(rc as isize) as i32
-        } else {
-            1 << AOM_QM_BITS
-        };
-        tmp = clamp(
-            abs_coeff
-                + (*round_ptr.offset((rc != 0) as i32 as isize) as i32 + (1 << log_scale >> 1)
-                    >> log_scale),
-            i16::MIN as i32,
-            i16::MAX as i32,
-        ) as i64;
-        tmp32 = (tmp * wt as i64 * quant as i64 >> 16 - log_scale + AOM_QM_BITS) as i32;
-        *qcoeff_ptr.offset(rc as isize) =
-            ((tmp32 ^ coeff_sign as i32) - coeff_sign as i32) as tran_low_t;
-        dequant = dequant_ptr as i32 * iwt + (1 << AOM_QM_BITS - 1) >> AOM_QM_BITS;
-        let abs_dqcoeff: tran_low_t = tmp32 as tran_low_t * dequant as tran_low_t >> log_scale;
-        *dqcoeff_ptr.offset(rc as isize) =
-            (abs_dqcoeff ^ coeff_sign as tran_low_t) - coeff_sign as tran_low_t;
-        if tmp32 != 0 {
-            eob = 0;
-        }
     }
-    *eob_ptr = (eob + 1) as u16;
 }
+
+// SAFETY: caller guarantees `p` and `qparam` point to valid structs whose
+// DC quant/matrix pointers are valid, `eob_ptr` is valid for writes, and when
+// `n_coeffs > 0`, `coeff_ptr` points to at least 1 readable `tran_low_t` and
+// `qcoeff_ptr`/`dqcoeff_ptr` point to `n_coeffs` non-aliasing writable
+// (possibly uninitialized) `tran_low_t` entries.
 pub unsafe extern "C-unwind" fn av1_quantize_dc_facade(
     coeff_ptr: *const tran_low_t,
     n_coeffs: isize,
@@ -941,10 +1537,9 @@ pub unsafe extern "C-unwind" fn av1_quantize_dc_facade(
     qcoeff_ptr: *mut tran_low_t,
     dqcoeff_ptr: *mut tran_low_t,
     eob_ptr: *mut u16,
-    sc: *const SCAN_ORDER,
+    _sc: *const SCAN_ORDER,
     qparam: *const QUANT_PARAM,
 ) {
-    let skip_block: i32 = 0;
     c_assert!(
         (*qparam).log_scale >= 0 && (*qparam).log_scale < 3,
         c"qparam->log_scale >= 0 && qparam->log_scale < (3)",
@@ -952,23 +1547,32 @@ pub unsafe extern "C-unwind" fn av1_quantize_dc_facade(
         416,
         c"av1_quantize_dc_facade"
     );
-    let qm_ptr: *const qm_val_t = (*qparam).qmatrix;
-    let iqm_ptr: *const qm_val_t = (*qparam).iqmatrix;
-    quantize_dc(
-        coeff_ptr,
-        n_coeffs as i32,
-        skip_block,
-        (*p).round_QTX,
-        *((*p).quant_fp_QTX).offset(0),
-        qcoeff_ptr,
-        dqcoeff_ptr,
-        *((*p).dequant_QTX).offset(0),
-        eob_ptr,
-        qm_ptr,
-        iqm_ptr,
+    if n_coeffs <= 0 {
+        eob_ptr.write(0);
+        return;
+    }
+    let n = n_coeffs as usize;
+    let coeff = core::slice::from_raw_parts(coeff_ptr, 1);
+    let qcoeff = core::slice::from_raw_parts_mut(qcoeff_ptr.cast(), n);
+    let dqcoeff = core::slice::from_raw_parts_mut(dqcoeff_ptr.cast(), n);
+    let qm0 = (!(*qparam).qmatrix.is_null()).then(|| (*qparam).qmatrix.read());
+    let iqm0 = (!(*qparam).iqmatrix.is_null()).then(|| (*qparam).iqmatrix.read());
+    eob_ptr.write(quantize_dc_core::<false>(
+        coeff,
+        false,
+        (*p).round_QTX.read(),
+        (*p).quant_fp_QTX.read(),
+        (*p).dequant_QTX.read(),
+        qcoeff,
+        dqcoeff,
+        qm0,
+        iqm0,
         (*qparam).log_scale,
-    );
+    ));
 }
+
+// SAFETY: caller upholds `av1_quantize_fp_facade`'s struct, buffer, and RTCD
+// contract.
 pub unsafe extern "C-unwind" fn av1_highbd_quantize_fp_facade(
     coeff_ptr: *const tran_low_t,
     n_coeffs: isize,
@@ -979,16 +1583,14 @@ pub unsafe extern "C-unwind" fn av1_highbd_quantize_fp_facade(
     sc: *const SCAN_ORDER,
     qparam: *const QUANT_PARAM,
 ) {
-    let qm_ptr: *const qm_val_t = (*qparam).qmatrix;
-    let iqm_ptr: *const qm_val_t = (*qparam).iqmatrix;
+    let qm_ptr = (*qparam).qmatrix;
+    let iqm_ptr = (*qparam).iqmatrix;
     if !qm_ptr.is_null() && !iqm_ptr.is_null() {
-        highbd_quantize_fp_helper_c(
+        quantize_fp_helper_raw::<true>(
             coeff_ptr,
             n_coeffs,
-            (*p).zbin_QTX,
             (*p).round_fp_QTX,
             (*p).quant_fp_QTX,
-            (*p).quant_shift_QTX,
             qcoeff_ptr,
             dqcoeff_ptr,
             (*p).dequant_QTX,
@@ -1015,8 +1617,11 @@ pub unsafe extern "C-unwind" fn av1_highbd_quantize_fp_facade(
             (*sc).iscan,
             (*qparam).log_scale,
         );
-    };
+    }
 }
+
+// SAFETY: caller upholds `av1_quantize_fp_facade`'s struct, buffer, and RTCD
+// contract.
 pub unsafe extern "C-unwind" fn av1_highbd_quantize_b_facade(
     coeff_ptr: *const tran_low_t,
     n_coeffs: isize,
@@ -1027,8 +1632,8 @@ pub unsafe extern "C-unwind" fn av1_highbd_quantize_b_facade(
     sc: *const SCAN_ORDER,
     qparam: *const QUANT_PARAM,
 ) {
-    let qm_ptr: *const qm_val_t = (*qparam).qmatrix;
-    let iqm_ptr: *const qm_val_t = (*qparam).iqmatrix;
+    let qm_ptr = (*qparam).qmatrix;
+    let iqm_ptr = (*qparam).iqmatrix;
     if (*qparam).use_quant_b_adapt != 0 {
         if !qm_ptr.is_null() && !iqm_ptr.is_null() {
             aom_highbd_quantize_b_adaptive_helper_c(
@@ -1189,63 +1794,10 @@ pub unsafe extern "C-unwind" fn av1_highbd_quantize_b_facade(
                 );
             }
         }
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn highbd_quantize_dc(
-    coeff_ptr: *const tran_low_t,
-    n_coeffs: i32,
-    skip_block: i32,
-    round_ptr: *const i16,
-    quant: i16,
-    qcoeff_ptr: *mut tran_low_t,
-    dqcoeff_ptr: *mut tran_low_t,
-    dequant_ptr: i16,
-    eob_ptr: *mut u16,
-    qm_ptr: *const qm_val_t,
-    iqm_ptr: *const qm_val_t,
-    log_scale: i32,
-) {
-    let mut eob: i32 = -1;
-    memset(
-        qcoeff_ptr as *mut core::ffi::c_void,
-        0,
-        (n_coeffs as usize).wrapping_mul(::core::mem::size_of::<tran_low_t>() as usize),
-    );
-    memset(
-        dqcoeff_ptr as *mut core::ffi::c_void,
-        0,
-        (n_coeffs as usize).wrapping_mul(::core::mem::size_of::<tran_low_t>() as usize),
-    );
-    if skip_block == 0 {
-        let wt: qm_val_t = (if !qm_ptr.is_null() {
-            *qm_ptr.offset(0) as i32
-        } else {
-            1 << AOM_QM_BITS
-        }) as qm_val_t;
-        let iwt: qm_val_t = (if !iqm_ptr.is_null() {
-            *iqm_ptr.offset(0) as i32
-        } else {
-            1 << AOM_QM_BITS
-        }) as qm_val_t;
-        let coeff: i32 = *coeff_ptr.offset(0);
-        let coeff_sign: i32 = if coeff < 0 { -1 } else { 0 };
-        let abs_coeff: i32 = (coeff ^ coeff_sign) - coeff_sign;
-        let tmp: i64 =
-            (abs_coeff + (*round_ptr.offset(0) as i32 + (1 << log_scale >> 1) >> log_scale)) as i64;
-        let tmpw: i64 = tmp * wt as i64;
-        let abs_qcoeff: i32 = (tmpw * quant as i64 >> 16 - log_scale + AOM_QM_BITS) as i32;
-        *qcoeff_ptr.offset(0) = ((abs_qcoeff ^ coeff_sign) - coeff_sign) as tran_low_t;
-        let dequant: i32 = dequant_ptr as i32 * iwt as i32 + (1 << AOM_QM_BITS - 1) >> AOM_QM_BITS;
-        let abs_dqcoeff: tran_low_t = abs_qcoeff as tran_low_t * dequant as tran_low_t >> log_scale;
-        *dqcoeff_ptr.offset(0) =
-            (abs_dqcoeff ^ coeff_sign as tran_low_t) - coeff_sign as tran_low_t;
-        if abs_qcoeff != 0 {
-            eob = 0;
-        }
     }
-    *eob_ptr = (eob + 1) as u16;
 }
+
+// SAFETY: caller upholds `av1_quantize_dc_facade`'s buffer contract.
 pub unsafe extern "C-unwind" fn av1_highbd_quantize_dc_facade(
     coeff_ptr: *const tran_low_t,
     n_coeffs: isize,
@@ -1253,34 +1805,41 @@ pub unsafe extern "C-unwind" fn av1_highbd_quantize_dc_facade(
     qcoeff_ptr: *mut tran_low_t,
     dqcoeff_ptr: *mut tran_low_t,
     eob_ptr: *mut u16,
-    sc: *const SCAN_ORDER,
+    _sc: *const SCAN_ORDER,
     qparam: *const QUANT_PARAM,
 ) {
-    let skip_block: i32 = 0;
-    let qm_ptr: *const qm_val_t = (*qparam).qmatrix;
-    let iqm_ptr: *const qm_val_t = (*qparam).iqmatrix;
-    highbd_quantize_dc(
-        coeff_ptr,
-        n_coeffs as i32,
-        skip_block,
-        (*p).round_QTX,
-        *((*p).quant_fp_QTX).offset(0),
-        qcoeff_ptr,
-        dqcoeff_ptr,
-        *((*p).dequant_QTX).offset(0),
-        eob_ptr,
-        qm_ptr,
-        iqm_ptr,
+    if n_coeffs <= 0 {
+        eob_ptr.write(0);
+        return;
+    }
+    let n = n_coeffs as usize;
+    let coeff = core::slice::from_raw_parts(coeff_ptr, 1);
+    let qcoeff = core::slice::from_raw_parts_mut(qcoeff_ptr.cast(), n);
+    let dqcoeff = core::slice::from_raw_parts_mut(dqcoeff_ptr.cast(), n);
+    let qm0 = (!(*qparam).qmatrix.is_null()).then(|| (*qparam).qmatrix.read());
+    let iqm0 = (!(*qparam).iqmatrix.is_null()).then(|| (*qparam).iqmatrix.read());
+    eob_ptr.write(quantize_dc_core::<true>(
+        coeff,
+        false,
+        (*p).round_QTX.read(),
+        (*p).quant_fp_QTX.read(),
+        (*p).dequant_QTX.read(),
+        qcoeff,
+        dqcoeff,
+        qm0,
+        iqm0,
         (*qparam).log_scale,
-    );
+    ));
 }
+
+// SAFETY: caller upholds `quantize_fp_helper_raw`'s buffer contract.
 pub unsafe extern "C-unwind" fn av1_highbd_quantize_fp_c(
     coeff_ptr: *const tran_low_t,
     count: isize,
-    zbin_ptr: *const i16,
+    _zbin_ptr: *const i16,
     round_ptr: *const i16,
     quant_ptr: *const i16,
-    quant_shift_ptr: *const i16,
+    _quant_shift_ptr: *const i16,
     qcoeff_ptr: *mut tran_low_t,
     dqcoeff_ptr: *mut tran_low_t,
     dequant_ptr: *const i16,
@@ -1289,76 +1848,25 @@ pub unsafe extern "C-unwind" fn av1_highbd_quantize_fp_c(
     iscan: *const i16,
     log_scale: i32,
 ) {
-    highbd_quantize_fp_helper_c(
+    quantize_fp_helper_raw::<true>(
         coeff_ptr,
         count,
-        zbin_ptr,
         round_ptr,
         quant_ptr,
-        quant_shift_ptr,
         qcoeff_ptr,
         dqcoeff_ptr,
         dequant_ptr,
         eob_ptr,
         scan,
         iscan,
-        0 as *const qm_val_t,
-        0 as *const qm_val_t,
+        core::ptr::null(),
+        core::ptr::null(),
         log_scale,
     );
 }
-unsafe extern "C-unwind" fn invert_quant(quant: *mut i16, shift: *mut i16, d: i32) {
-    let mut t: u32 = 0;
-    let mut l: i32 = 0;
-    let mut m: i32 = 0;
-    t = d as u32;
-    l = get_msb(t as u32);
-    m = 1 + (1 << 16 + l) / d;
-    *quant = (m - (1 << 16)) as i16;
-    *shift = (1 << 16 - l) as i16;
-}
-unsafe extern "C-unwind" fn get_qzbin_factor(q: i32, bit_depth: aom_bit_depth_t) -> i32 {
-    let quant: i32 = av1_dc_quant_QTX(q, 0, bit_depth) as i32;
-    match bit_depth as u32 {
-        8 => {
-            return if q == 0 {
-                64
-            } else if quant < 148 {
-                84
-            } else {
-                80
-            };
-        }
-        10 => {
-            return if q == 0 {
-                64
-            } else if quant < 592 {
-                84
-            } else {
-                80
-            };
-        }
-        12 => {
-            return if q == 0 {
-                64
-            } else if quant < 2368 {
-                84
-            } else {
-                80
-            };
-        }
-        _ => {
-            c_assert!(
-                false,
-                c"0 && \"bit_depth should be AOM_BITS_8, AOM_BITS_10 or AOM_BITS_12\"",
-                c"upstream/aom/av1/encoder/av1_quantize.c",
-                599,
-                c"get_qzbin_factor"
-            );
-            return -1;
-        }
-    };
-}
+
+// SAFETY: caller guarantees `quants` and `deq` are valid, exclusively
+// accessible pointers to `QUANTS` and `Dequants`.
 pub unsafe extern "C-unwind" fn av1_build_quantizer(
     bit_depth: aom_bit_depth_t,
     y_dc_delta_q: i32,
@@ -1370,296 +1878,93 @@ pub unsafe extern "C-unwind" fn av1_build_quantizer(
     deq: *mut Dequants,
     sharpness: i32,
 ) {
-    let mut i: i32 = 0;
-    let mut q: i32 = 0;
-    let mut quant_QTX: i32 = 0;
-    let sharpness_adjustment: i32 = 16 * (7 - sharpness) / 7;
-    q = 0;
-    while q < QINDEX_RANGE {
-        let qzbin_factor: i32 = get_qzbin_factor(q, bit_depth) as i32;
-        let mut qrounding_factor: i32 = if q == 0 { 64 } else { 48 };
-        i = 0;
-        while i < 2 {
-            let mut qrounding_factor_fp: i32 = 64;
-            if sharpness != 0 && q != 0 {
-                qrounding_factor = 64 - sharpness_adjustment;
-                qrounding_factor_fp = 64 - sharpness_adjustment;
-            }
-            quant_QTX = if i == 0 {
-                av1_dc_quant_QTX(q, y_dc_delta_q, bit_depth) as i32
-            } else {
-                av1_ac_quant_QTX(q, 0, bit_depth) as i32
-            };
-            invert_quant(
-                &raw mut *(*((*quants).y_quant).as_mut_ptr().offset(q as isize))
-                    .as_mut_ptr()
-                    .offset(i as isize),
-                &raw mut *(*((*quants).y_quant_shift).as_mut_ptr().offset(q as isize))
-                    .as_mut_ptr()
-                    .offset(i as isize),
-                quant_QTX,
-            );
-            (*quants).y_quant_fp[q as usize][i as usize] = ((1 << 16) / quant_QTX) as i16;
-            (*quants).y_round_fp[q as usize][i as usize] =
-                (qrounding_factor_fp * quant_QTX >> 7) as i16;
-            (*quants).y_zbin[q as usize][i as usize] =
-                (qzbin_factor * quant_QTX + (1 << 7 >> 1) >> 7) as i16;
-            (*quants).y_round[q as usize][i as usize] = (qrounding_factor * quant_QTX >> 7) as i16;
-            (*deq).y_dequant_QTX[q as usize][i as usize] = quant_QTX as i16;
-            quant_QTX = if i == 0 {
-                av1_dc_quant_QTX(q, u_dc_delta_q, bit_depth) as i32
-            } else {
-                av1_ac_quant_QTX(q, u_ac_delta_q, bit_depth) as i32
-            };
-            invert_quant(
-                &raw mut *(*((*quants).u_quant).as_mut_ptr().offset(q as isize))
-                    .as_mut_ptr()
-                    .offset(i as isize),
-                &raw mut *(*((*quants).u_quant_shift).as_mut_ptr().offset(q as isize))
-                    .as_mut_ptr()
-                    .offset(i as isize),
-                quant_QTX,
-            );
-            (*quants).u_quant_fp[q as usize][i as usize] = ((1 << 16) / quant_QTX) as i16;
-            (*quants).u_round_fp[q as usize][i as usize] =
-                (qrounding_factor_fp * quant_QTX >> 7) as i16;
-            (*quants).u_zbin[q as usize][i as usize] =
-                (qzbin_factor * quant_QTX + (1 << 7 >> 1) >> 7) as i16;
-            (*quants).u_round[q as usize][i as usize] = (qrounding_factor * quant_QTX >> 7) as i16;
-            (*deq).u_dequant_QTX[q as usize][i as usize] = quant_QTX as i16;
-            quant_QTX = if i == 0 {
-                av1_dc_quant_QTX(q, v_dc_delta_q, bit_depth) as i32
-            } else {
-                av1_ac_quant_QTX(q, v_ac_delta_q, bit_depth) as i32
-            };
-            invert_quant(
-                &raw mut *(*((*quants).v_quant).as_mut_ptr().offset(q as isize))
-                    .as_mut_ptr()
-                    .offset(i as isize),
-                &raw mut *(*((*quants).v_quant_shift).as_mut_ptr().offset(q as isize))
-                    .as_mut_ptr()
-                    .offset(i as isize),
-                quant_QTX,
-            );
-            (*quants).v_quant_fp[q as usize][i as usize] = ((1 << 16) / quant_QTX) as i16;
-            (*quants).v_round_fp[q as usize][i as usize] =
-                (qrounding_factor_fp * quant_QTX >> 7) as i16;
-            (*quants).v_zbin[q as usize][i as usize] =
-                (qzbin_factor * quant_QTX + (1 << 7 >> 1) >> 7) as i16;
-            (*quants).v_round[q as usize][i as usize] = (qrounding_factor * quant_QTX >> 7) as i16;
-            (*deq).v_dequant_QTX[q as usize][i as usize] = quant_QTX as i16;
-            i += 1;
-        }
-        i = 2;
-        while i < 8 {
-            (*quants).y_quant[q as usize][i as usize] = (*quants).y_quant[q as usize][1];
-            (*quants).y_quant_fp[q as usize][i as usize] = (*quants).y_quant_fp[q as usize][1];
-            (*quants).y_round_fp[q as usize][i as usize] = (*quants).y_round_fp[q as usize][1];
-            (*quants).y_quant_shift[q as usize][i as usize] =
-                (*quants).y_quant_shift[q as usize][1];
-            (*quants).y_zbin[q as usize][i as usize] = (*quants).y_zbin[q as usize][1];
-            (*quants).y_round[q as usize][i as usize] = (*quants).y_round[q as usize][1];
-            (*deq).y_dequant_QTX[q as usize][i as usize] = (*deq).y_dequant_QTX[q as usize][1];
-            (*quants).u_quant[q as usize][i as usize] = (*quants).u_quant[q as usize][1];
-            (*quants).u_quant_fp[q as usize][i as usize] = (*quants).u_quant_fp[q as usize][1];
-            (*quants).u_round_fp[q as usize][i as usize] = (*quants).u_round_fp[q as usize][1];
-            (*quants).u_quant_shift[q as usize][i as usize] =
-                (*quants).u_quant_shift[q as usize][1];
-            (*quants).u_zbin[q as usize][i as usize] = (*quants).u_zbin[q as usize][1];
-            (*quants).u_round[q as usize][i as usize] = (*quants).u_round[q as usize][1];
-            (*deq).u_dequant_QTX[q as usize][i as usize] = (*deq).u_dequant_QTX[q as usize][1];
-            (*quants).v_quant[q as usize][i as usize] = (*quants).v_quant[q as usize][1];
-            (*quants).v_quant_fp[q as usize][i as usize] = (*quants).v_quant_fp[q as usize][1];
-            (*quants).v_round_fp[q as usize][i as usize] = (*quants).v_round_fp[q as usize][1];
-            (*quants).v_quant_shift[q as usize][i as usize] =
-                (*quants).v_quant_shift[q as usize][1];
-            (*quants).v_zbin[q as usize][i as usize] = (*quants).v_zbin[q as usize][1];
-            (*quants).v_round[q as usize][i as usize] = (*quants).v_round[q as usize][1];
-            (*deq).v_dequant_QTX[q as usize][i as usize] = (*deq).v_dequant_QTX[q as usize][1];
-            i += 1;
-        }
-        q += 1;
-    }
+    build_quantizer(
+        bit_depth,
+        y_dc_delta_q,
+        u_dc_delta_q,
+        u_ac_delta_q,
+        v_dc_delta_q,
+        v_ac_delta_q,
+        &mut *quants,
+        &mut *deq,
+        sharpness,
+    );
 }
-#[inline]
-unsafe extern "C-unwind" fn deltaq_params_have_changed(
-    prev_deltaq_params: *const DeltaQuantParams,
-    quant_params: *const CommonQuantParams,
-) -> bool {
-    return (*prev_deltaq_params).y_dc_delta_q != (*quant_params).y_dc_delta_q
-        || (*prev_deltaq_params).u_dc_delta_q != (*quant_params).u_dc_delta_q
-        || (*prev_deltaq_params).v_dc_delta_q != (*quant_params).v_dc_delta_q
-        || (*prev_deltaq_params).u_ac_delta_q != (*quant_params).u_ac_delta_q
-        || (*prev_deltaq_params).v_ac_delta_q != (*quant_params).v_ac_delta_q
-        || (*prev_deltaq_params).sharpness != (*quant_params).sharpness;
-}
+
+// SAFETY: caller guarantees `enc_quant_dequant_params` and `quant_params` are
+// valid, non-aliasing mutable pointers.
 pub unsafe extern "C-unwind" fn av1_init_quantizer(
     enc_quant_dequant_params: *mut EncQuantDequantParams,
     quant_params: *mut CommonQuantParams,
     bit_depth: aom_bit_depth_t,
     sharpness: i32,
 ) {
-    let prev_deltaq_params: *mut DeltaQuantParams =
-        &raw mut (*enc_quant_dequant_params).prev_deltaq_params;
-    (*quant_params).sharpness = sharpness;
-    if !deltaq_params_have_changed(prev_deltaq_params, quant_params) {
-        return;
-    }
-    let quants: *mut QUANTS = &raw mut (*enc_quant_dequant_params).quants;
-    let dequants: *mut Dequants = &raw mut (*enc_quant_dequant_params).dequants;
-    av1_build_quantizer(
+    init_quantizer(
+        &mut *enc_quant_dequant_params,
+        &mut *quant_params,
         bit_depth,
-        (*quant_params).y_dc_delta_q,
-        (*quant_params).u_dc_delta_q,
-        (*quant_params).u_ac_delta_q,
-        (*quant_params).v_dc_delta_q,
-        (*quant_params).v_ac_delta_q,
-        quants,
-        dequants,
         sharpness,
     );
-    (*prev_deltaq_params).y_dc_delta_q = (*quant_params).y_dc_delta_q;
-    (*prev_deltaq_params).u_dc_delta_q = (*quant_params).u_dc_delta_q;
-    (*prev_deltaq_params).v_dc_delta_q = (*quant_params).v_dc_delta_q;
-    (*prev_deltaq_params).u_ac_delta_q = (*quant_params).u_ac_delta_q;
-    (*prev_deltaq_params).v_ac_delta_q = (*quant_params).v_ac_delta_q;
-    (*prev_deltaq_params).sharpness = sharpness;
 }
-unsafe extern "C-unwind" fn set_q_index(
-    enc_quant_dequant_params: *const EncQuantDequantParams,
-    qindex: i32,
-    x: *mut MACROBLOCK,
-) {
-    let quants: *const QUANTS = &(*enc_quant_dequant_params).quants;
-    let dequants: *const Dequants = &(*enc_quant_dequant_params).dequants;
-    (*x).qindex = qindex;
-    (*x).seg_skip_block = 0;
-    (*x).plane[0].quant_QTX = ((*quants).y_quant[qindex as usize]).as_ptr();
-    (*x).plane[0].quant_fp_QTX = ((*quants).y_quant_fp[qindex as usize]).as_ptr();
-    (*x).plane[0].round_fp_QTX = ((*quants).y_round_fp[qindex as usize]).as_ptr();
-    (*x).plane[0].quant_shift_QTX = ((*quants).y_quant_shift[qindex as usize]).as_ptr();
-    (*x).plane[0].zbin_QTX = ((*quants).y_zbin[qindex as usize]).as_ptr();
-    (*x).plane[0].round_QTX = ((*quants).y_round[qindex as usize]).as_ptr();
-    (*x).plane[0].dequant_QTX = ((*dequants).y_dequant_QTX[qindex as usize]).as_ptr();
-    (*x).plane[1].quant_QTX = ((*quants).u_quant[qindex as usize]).as_ptr();
-    (*x).plane[1].quant_fp_QTX = ((*quants).u_quant_fp[qindex as usize]).as_ptr();
-    (*x).plane[1].round_fp_QTX = ((*quants).u_round_fp[qindex as usize]).as_ptr();
-    (*x).plane[1].quant_shift_QTX = ((*quants).u_quant_shift[qindex as usize]).as_ptr();
-    (*x).plane[1].zbin_QTX = ((*quants).u_zbin[qindex as usize]).as_ptr();
-    (*x).plane[1].round_QTX = ((*quants).u_round[qindex as usize]).as_ptr();
-    (*x).plane[1].dequant_QTX = ((*dequants).u_dequant_QTX[qindex as usize]).as_ptr();
-    (*x).plane[2].quant_QTX = ((*quants).v_quant[qindex as usize]).as_ptr();
-    (*x).plane[2].quant_fp_QTX = ((*quants).v_quant_fp[qindex as usize]).as_ptr();
-    (*x).plane[2].round_fp_QTX = ((*quants).v_round_fp[qindex as usize]).as_ptr();
-    (*x).plane[2].quant_shift_QTX = ((*quants).v_quant_shift[qindex as usize]).as_ptr();
-    (*x).plane[2].zbin_QTX = ((*quants).v_zbin[qindex as usize]).as_ptr();
-    (*x).plane[2].round_QTX = ((*quants).v_round[qindex as usize]).as_ptr();
-    (*x).plane[2].dequant_QTX = ((*dequants).v_dequant_QTX[qindex as usize]).as_ptr();
-}
-unsafe extern "C-unwind" fn set_qmatrix(
-    quant_params: *const CommonQuantParams,
-    segment_id: i32,
-    xd: *mut MACROBLOCKD,
-) {
-    let use_qmatrix: i32 =
-        av1_use_qmatrix(quant_params as *const CommonQuantParams, xd, segment_id) as i32;
-    let qmlevel_y: i32 = if use_qmatrix != 0 {
-        (*quant_params).qmatrix_level_y
-    } else {
-        NUM_QM_LEVELS - 1
-    };
-    let qmlevel_u: i32 = if use_qmatrix != 0 {
-        (*quant_params).qmatrix_level_u
-    } else {
-        NUM_QM_LEVELS - 1
-    };
-    let qmlevel_v: i32 = if use_qmatrix != 0 {
-        (*quant_params).qmatrix_level_v
-    } else {
-        NUM_QM_LEVELS - 1
-    };
-    let qmlevel_ls: [i32; 3] = [qmlevel_y, qmlevel_u, qmlevel_v];
-    let mut i: i32 = 0;
-    while i < MAX_MB_PLANE {
-        let qmlevel: i32 = qmlevel_ls[i as usize];
-        memcpy(
-            &raw mut *((*((*xd).plane).as_mut_ptr().offset(i as isize)).seg_qmatrix)
-                .as_mut_ptr()
-                .offset(segment_id as isize) as *mut [*mut qm_val_t; 19]
-                as *mut core::ffi::c_void,
-            ((*quant_params).gqmatrix[qmlevel as usize][i as usize]).as_ptr()
-                as *const core::ffi::c_void,
-            ::core::mem::size_of::<[*const qm_val_t; 19]>() as usize,
-        );
-        memcpy(
-            &raw mut *((*((*xd).plane).as_mut_ptr().offset(i as isize)).seg_iqmatrix)
-                .as_mut_ptr()
-                .offset(segment_id as isize) as *mut [*mut qm_val_t; 19]
-                as *mut core::ffi::c_void,
-            ((*quant_params).giqmatrix[qmlevel as usize][i as usize]).as_ptr()
-                as *const core::ffi::c_void,
-            ::core::mem::size_of::<[*const qm_val_t; 19]>() as usize,
-        );
-        i += 1;
-    }
-}
+
+// SAFETY: caller guarantees `cpi` points to a valid `AV1_COMP` (with valid
+// `ppi` and `common.seq_params`), `x` points to a valid mutable `MACROBLOCK`
+// distinct from `cpi`'s read-only quantizer tables, and `segment_id` is in
+// `0..MAX_SEGMENTS`.
 pub unsafe extern "C-unwind" fn av1_init_plane_quantizers(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
     segment_id: i32,
     do_update: i32,
 ) {
-    let cm: *const AV1_COMMON = &(*cpi).common;
-    let quant_params: *const CommonQuantParams = &(*cm).quant_params;
-    let gf_group: *const GF_GROUP = &raw mut (*(*cpi).ppi).gf_group;
-    let boost_index: i32 = if 15 < (*(*cpi).ppi).p_rc.gfu_boost / 100 {
-        15
-    } else {
-        (*(*cpi).ppi).p_rc.gfu_boost / 100
-    };
-    let layer_depth: i32 = if (*gf_group).layer_depth[(*cpi).gf_frame_index as usize] < 6 {
-        (*gf_group).layer_depth[(*cpi).gf_frame_index as usize]
-    } else {
-        6
-    };
-    let frame_type: FRAME_TYPE = (*cm).current_frame.frame_type;
-    let mut qindex_rd: i32 = 0;
-    let current_qindex: i32 = clamp(
-        if (*cm).delta_q_info.delta_q_present_flag != 0 {
-            (*quant_params).base_qindex + (*x).delta_qindex
+    let cm = &(*cpi).common;
+    let quant_params = &cm.quant_params;
+    let ppi = (*cpi).ppi;
+    let gf_idx = (*cpi).gf_frame_index as usize;
+    let boost_index = 15.min((&raw const (*ppi).p_rc.gfu_boost).read() / 100);
+    let layer_depth = (&raw const (*ppi).gf_group.layer_depth[gf_idx])
+        .read()
+        .min(6);
+    let update_type = (&raw const (*ppi).gf_group.update_type[gf_idx]).read();
+    let frame_type = cm.current_frame.frame_type;
+
+    let current_qindex = clamp(
+        if cm.delta_q_info.delta_q_present_flag != 0 {
+            quant_params.base_qindex + (*x).delta_qindex
         } else {
-            (*quant_params).base_qindex
+            quant_params.base_qindex
         },
         0,
         QINDEX_RANGE - 1,
-    ) as i32;
-    let qindex: i32 = av1_get_qindex(&(*cm).seg, segment_id, current_qindex) as i32;
-    if (*cpi).oxcf.sb_qp_sweep != 0 {
-        let current_rd_qindex: i32 = clamp(
-            if (*cm).delta_q_info.delta_q_present_flag != 0 {
-                (*quant_params).base_qindex + (*x).rdmult_delta_qindex
+    );
+    let qindex = av1_get_qindex(&cm.seg, segment_id, current_qindex);
+    let qindex_rd = if (*cpi).oxcf.sb_qp_sweep != 0 {
+        let current_rd_qindex = clamp(
+            if cm.delta_q_info.delta_q_present_flag != 0 {
+                quant_params.base_qindex + (*x).rdmult_delta_qindex
             } else {
-                (*quant_params).base_qindex
+                quant_params.base_qindex
             },
             0,
             QINDEX_RANGE - 1,
-        ) as i32;
-        qindex_rd = av1_get_qindex(&(*cm).seg, segment_id, current_rd_qindex);
+        );
+        av1_get_qindex(&cm.seg, segment_id, current_rd_qindex)
     } else if (*cpi).cb_delta_rdmult_enabled != 0 {
-        let current_rd_qindex_0: i32 = clamp(
-            (*quant_params).base_qindex + (*x).rdmult_delta_qindex,
+        let current_rd_qindex = clamp(
+            quant_params.base_qindex + (*x).rdmult_delta_qindex,
             0,
             QINDEX_RANGE - 1,
-        ) as i32;
-        qindex_rd = av1_get_qindex(&(*cm).seg, segment_id, current_rd_qindex_0);
+        );
+        av1_get_qindex(&cm.seg, segment_id, current_rd_qindex)
     } else {
-        qindex_rd = qindex;
-    }
-    let qindex_rdmult: i32 = qindex_rd + (*quant_params).y_dc_delta_q;
-    let rdmult: i32 = av1_compute_rd_mult(
+        qindex
+    };
+
+    let qindex_rdmult = qindex_rd + quant_params.y_dc_delta_q;
+    let rdmult = av1_compute_rd_mult(
         qindex_rdmult,
-        (*(*cm).seq_params).bit_depth,
-        (*(*cpi).ppi).gf_group.update_type[(*cpi).gf_frame_index as usize],
+        (*cm.seq_params).bit_depth,
+        update_type,
         layer_depth,
         boost_index,
         frame_type,
@@ -1667,62 +1972,36 @@ pub unsafe extern "C-unwind" fn av1_init_plane_quantizers(
         is_stat_consumption_stage(cpi),
         (*cpi).oxcf.tune_cfg.tuning,
         (*cpi).oxcf.mode,
-    ) as i32;
-    let qindex_change: i32 = ((*x).qindex != qindex) as i32;
-    if qindex_change != 0 || do_update != 0 {
-        set_q_index(&(*cpi).enc_quant_dequant_params, qindex, x);
-    }
-    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    if segment_id != (*x).prev_segment_id
-        || av1_use_qmatrix(quant_params as *const CommonQuantParams, xd, segment_id) as i32 != 0
-    {
-        set_qmatrix(quant_params, segment_id, xd);
-    }
-    (*x).seg_skip_block = segfeature_active(
-        &(*cm).seg,
-        segment_id as u8,
-        SEG_LVL_SKIP as i32 as SEG_LVL_FEATURES,
     );
+
+    if (*x).qindex != qindex || do_update != 0 {
+        set_q_index(&(*cpi).enc_quant_dequant_params, qindex, &mut *x);
+    }
+
+    let xd = &raw mut (*x).e_mbd;
+    let use_qmatrix = av1_use_qmatrix(quant_params, xd, segment_id);
+    if segment_id != (*x).prev_segment_id || use_qmatrix {
+        set_qmatrix_planes(quant_params, segment_id as usize, use_qmatrix, &mut *xd);
+    }
+
+    (*x).seg_skip_block =
+        segfeature_active(&cm.seg, segment_id as u8, SEG_LVL_SKIP as SEG_LVL_FEATURES);
     av1_set_error_per_bit(&raw mut (*x).errorperbit, rdmult);
-    av1_set_sad_per_bit(cpi as *const AV1_COMP, &raw mut (*x).sadperbit, qindex_rd);
+    av1_set_sad_per_bit(cpi, &raw mut (*x).sadperbit, qindex_rd);
     (*x).prev_segment_id = segment_id;
 }
+
+// SAFETY: caller guarantees `cpi` points to a valid `AV1_COMP` whose
+// `td.mb.e_mbd.mi[0]` is valid and satisfies `av1_init_plane_quantizers`.
 pub unsafe extern "C-unwind" fn av1_frame_init_quantizer(cpi: *mut AV1_COMP) {
-    let x: *mut MACROBLOCK = &raw mut (*cpi).td.mb;
-    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
+    let x = &raw mut (*cpi).td.mb;
+    let xd = &raw mut (*x).e_mbd;
     (*x).prev_segment_id = -1;
-    av1_init_plane_quantizers(cpi, x, (**((*xd).mi).offset(0)).segment_id() as i32, 1);
+    av1_init_plane_quantizers(cpi, x, (**(*xd).mi.offset(0)).segment_id() as i32, 1);
 }
-extern "C-unwind" fn adjust_hdr_cb_deltaq(base_qindex: i32) -> i32 {
-    let baseQp: f64 = base_qindex as f64 / QP_SCALE_FACTOR;
-    let chromaQp: f64 = CHROMA_QP_SCALE * baseQp + CHROMA_QP_OFFSET;
-    let dcbQP: f64 = CHROMA_CB_QP_SCALE * chromaQp * QP_SCALE_FACTOR;
-    let mut dqpCb: i32 = (dcbQP + (if dcbQP < 0 as f64 { -0.5f64 } else { 0.5f64 })) as i32;
-    dqpCb = if 0 < dqpCb { 0 } else { dqpCb };
-    dqpCb = (if (dqpCb as f64) < -12 as f64 * 2.0f64 {
-        -12 as f64 * 2.0f64
-    } else if dqpCb as f64 > 12 as f64 * 2.0f64 {
-        12 as f64 * 2.0f64
-    } else {
-        dqpCb as f64
-    }) as i32;
-    return dqpCb;
-}
-extern "C-unwind" fn adjust_hdr_cr_deltaq(base_qindex: i32) -> i32 {
-    let baseQp: f64 = base_qindex as f64 / QP_SCALE_FACTOR;
-    let chromaQp: f64 = CHROMA_QP_SCALE * baseQp + CHROMA_QP_OFFSET;
-    let dcrQP: f64 = CHROMA_CR_QP_SCALE * chromaQp * QP_SCALE_FACTOR;
-    let mut dqpCr: i32 = (dcrQP + (if dcrQP < 0 as f64 { -0.5f64 } else { 0.5f64 })) as i32;
-    dqpCr = if 0 < dqpCr { 0 } else { dqpCr };
-    dqpCr = (if (dqpCr as f64) < -12 as f64 * 2.0f64 {
-        -12 as f64 * 2.0f64
-    } else if dqpCr as f64 > 12 as f64 * 2.0f64 {
-        12 as f64 * 2.0f64
-    } else {
-        dqpCr as f64
-    }) as i32;
-    return dqpCr;
-}
+
+// SAFETY: caller guarantees `cm` points to a valid mutable `AV1_COMMON` whose
+// `seq_params` points to a valid mutable `SequenceHeader`.
 pub unsafe extern "C-unwind" fn av1_set_quantizer(
     cm: *mut AV1_COMMON,
     min_qmlevel: i32,
@@ -1733,126 +2012,26 @@ pub unsafe extern "C-unwind" fn av1_set_quantizer(
     is_allintra: bool,
     tuning: aom_tune_metric,
 ) {
-    let quant_params: *mut CommonQuantParams = &raw mut (*cm).quant_params;
-    (*quant_params).base_qindex = if (*cm).delta_q_info.delta_q_present_flag > q {
-        (*cm).delta_q_info.delta_q_present_flag
-    } else {
-        q
-    };
-    (*quant_params).y_dc_delta_q = 0;
-    if enable_chroma_deltaq != 0 && q != 0 {
-        if tuning as u32 == AOM_TUNE_IQ as i32 as u32
-            || tuning as u32 == AOM_TUNE_SSIMULACRA2 as i32 as u32
-        {
-            let mut chroma_dc_delta_q: i32 = 0;
-            let mut chroma_ac_delta_q: i32 = 0;
-            if (*(*cm).seq_params).subsampling_x == 1 && (*(*cm).seq_params).subsampling_y == 1 {
-                let offset: i32 = if tuning as u32 == AOM_TUNE_SSIMULACRA2 as i32 as u32 {
-                    20
-                } else {
-                    16
-                };
-                chroma_dc_delta_q = -clamp((*quant_params).base_qindex / 2 - 14, 0, offset);
-                chroma_ac_delta_q = chroma_dc_delta_q;
-            } else if (*(*cm).seq_params).subsampling_x == 1
-                && (*(*cm).seq_params).subsampling_y == 0
-            {
-                chroma_dc_delta_q = 0;
-                chroma_ac_delta_q = clamp((*quant_params).base_qindex / 2, 0, 6);
-            } else if (*(*cm).seq_params).subsampling_x == 0
-                && (*(*cm).seq_params).subsampling_y == 0
-            {
-                chroma_dc_delta_q = 0;
-                chroma_ac_delta_q = clamp((*quant_params).base_qindex / 2, 0, 24);
-            }
-            (*quant_params).u_dc_delta_q = chroma_dc_delta_q;
-            (*quant_params).u_ac_delta_q = chroma_ac_delta_q;
-            (*quant_params).v_dc_delta_q = chroma_dc_delta_q;
-            (*quant_params).v_ac_delta_q = chroma_ac_delta_q;
-        } else {
-            (*quant_params).u_dc_delta_q = 2;
-            (*quant_params).u_ac_delta_q = 2;
-            (*quant_params).v_dc_delta_q = 2;
-            (*quant_params).v_ac_delta_q = 2;
-        }
-    } else {
-        (*quant_params).u_dc_delta_q = 0;
-        (*quant_params).u_ac_delta_q = 0;
-        (*quant_params).v_dc_delta_q = 0;
-        (*quant_params).v_ac_delta_q = 0;
-    }
-    if enable_hdr_deltaq != 0 && q != 0 {
-        let dqpCb: i32 = adjust_hdr_cb_deltaq((*quant_params).base_qindex);
-        let dqpCr: i32 = adjust_hdr_cr_deltaq((*quant_params).base_qindex);
-        (*quant_params).u_ac_delta_q = dqpCb;
-        (*quant_params).u_dc_delta_q = (*quant_params).u_ac_delta_q;
-        (*quant_params).v_ac_delta_q = dqpCr;
-        (*quant_params).v_dc_delta_q = (*quant_params).v_ac_delta_q;
-        if dqpCb != dqpCr {
-            (*(*cm).seq_params).separate_uv_delta_q = 1 as u8;
-        }
-    }
-    let mut get_luma_qmlevel: Option<unsafe extern "C-unwind" fn(i32, i32, i32) -> i32> = None;
-    let mut get_chroma_qmlevel: Option<unsafe extern "C-unwind" fn(i32, i32, i32) -> i32> = None;
-    if tuning as u32 == AOM_TUNE_IQ as i32 as u32
-        || tuning as u32 == AOM_TUNE_SSIMULACRA2 as i32 as u32
-    {
-        if tuning as u32 == AOM_TUNE_SSIMULACRA2 as i32 as u32 {
-            get_luma_qmlevel = Some(aom_get_qmlevel_luma_ssimulacra2);
-        } else {
-            get_luma_qmlevel = Some(aom_get_qmlevel_allintra);
-        }
-        if (*(*cm).seq_params).subsampling_x == 0 && (*(*cm).seq_params).subsampling_y == 0 {
-            get_chroma_qmlevel = Some(aom_get_qmlevel_444_chroma);
-        } else {
-            get_chroma_qmlevel = Some(aom_get_qmlevel_allintra);
-        }
-    } else if is_allintra {
-        get_luma_qmlevel = Some(aom_get_qmlevel_allintra);
-        get_chroma_qmlevel = Some(aom_get_qmlevel_allintra);
-    } else {
-        get_luma_qmlevel = Some(aom_get_qmlevel);
-        get_chroma_qmlevel = Some(aom_get_qmlevel);
-    }
-    (*quant_params).qmatrix_level_y = get_luma_qmlevel.expect("non-null function pointer")(
-        (*quant_params).base_qindex,
+    let delta_q_present_flag = (*cm).delta_q_info.delta_q_present_flag;
+    let seq = (*cm).seq_params;
+    let subsampling_x = (&raw const (*seq).subsampling_x).read();
+    let subsampling_y = (&raw const (*seq).subsampling_y).read();
+    let mut separate_uv_delta_q = (&raw const (*seq).separate_uv_delta_q).read();
+    set_quantizer_core(
+        &mut (*cm).quant_params,
+        delta_q_present_flag,
+        subsampling_x,
+        subsampling_y,
+        &mut separate_uv_delta_q,
         min_qmlevel,
         max_qmlevel,
+        q,
+        enable_chroma_deltaq,
+        enable_hdr_deltaq,
+        is_allintra,
+        tuning,
     );
-    (*quant_params).qmatrix_level_u = get_chroma_qmlevel.expect("non-null function pointer")(
-        (*quant_params).base_qindex + (*quant_params).u_ac_delta_q,
-        min_qmlevel,
-        max_qmlevel,
-    );
-    if (*(*cm).seq_params).separate_uv_delta_q != 0 {
-        (*quant_params).qmatrix_level_v = get_chroma_qmlevel.expect("non-null function pointer")(
-            (*quant_params).base_qindex + (*quant_params).v_ac_delta_q,
-            min_qmlevel,
-            max_qmlevel,
-        );
-    } else {
-        (*quant_params).qmatrix_level_v = (*quant_params).qmatrix_level_u;
-    };
-}
-static quantizer_to_qindex: [i32; 64] = [
-    0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60, 64, 68, 72, 76, 80, 84, 88, 92,
-    96, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 148, 152, 156, 160, 164, 168,
-    172, 176, 180, 184, 188, 192, 196, 200, 204, 208, 212, 216, 220, 224, 228, 232, 236, 240, 244,
-    249, 255,
-];
-pub extern "C-unwind" fn av1_quantizer_to_qindex(quantizer: i32) -> i32 {
-    return quantizer_to_qindex[quantizer as usize];
-}
-pub extern "C-unwind" fn av1_qindex_to_quantizer(qindex: i32) -> i32 {
-    let mut quantizer: i32 = 0;
-    quantizer = 0;
-    while quantizer < 64 {
-        if quantizer_to_qindex[quantizer as usize] >= qindex {
-            return quantizer;
-        }
-        quantizer += 1;
-    }
-    return 63;
+    (&raw mut (*seq).separate_uv_delta_q).write(separate_uv_delta_q);
 }
 
 #[cfg(test)]
@@ -1881,5 +2060,248 @@ mod tests {
         }
         // Only the exact level that C writes keeps the output identical.
         assert_eq!(aom_get_qmlevel(257, 0, 14), 15);
+    }
+
+    #[test]
+    fn quantize_fp_lp_highbd_skip_and_dc_handle_uninitialized_outputs() {
+        // SAFETY: `QUANTS` is a plain integer table; all-zero is a valid initial state.
+        let mut quants = Box::new(unsafe { core::mem::zeroed::<QUANTS>() });
+        // SAFETY: `Dequants` is a plain integer table; all-zero is a valid initial state.
+        let mut deq = Box::new(unsafe { core::mem::zeroed::<Dequants>() });
+        build_quantizer(8, 0, 0, 0, 0, 0, &mut quants, &mut deq, 0);
+
+        let q = 80usize;
+        let scan: [i16; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15];
+        let mut iscan = [0i16; 16];
+        for (i, &rc) in scan.iter().enumerate() {
+            iscan[rc as usize] = i as i16;
+        }
+        let coeff: [tran_low_t; 16] = [
+            1200, -450, 180, 0, -95, 42, -12, 5, 0, 0, -300, 0, 0, 0, 0, 0,
+        ];
+
+        // 1. `av1_quantize_skip` with uninitialized outputs.
+        let mut qc = [MaybeUninit::<tran_low_t>::uninit(); 16];
+        let mut dqc = [MaybeUninit::<tran_low_t>::uninit(); 16];
+        let mut eob = MaybeUninit::<u16>::uninit();
+        // SAFETY: `qc`, `dqc`, and `eob` are valid writable buffers of length 16 / 1.
+        unsafe {
+            av1_quantize_skip(
+                16,
+                qc.as_mut_ptr().cast::<tran_low_t>(),
+                dqc.as_mut_ptr().cast::<tran_low_t>(),
+                eob.as_mut_ptr(),
+            );
+            assert_eq!(eob.assume_init(), 0);
+            for i in 0..16 {
+                assert_eq!(qc[i].assume_init(), 0);
+                assert_eq!(dqc[i].assume_init(), 0);
+            }
+        }
+
+        // 2. Lowbd FP quantization for log_scale 0/1/2 with uninitialized outputs.
+        for log_scale in 0..=2 {
+            let mut qc = [MaybeUninit::<tran_low_t>::uninit(); 16];
+            let mut dqc = [MaybeUninit::<tran_low_t>::uninit(); 16];
+            let mut eob = MaybeUninit::<u16>::uninit();
+            // SAFETY: all slices and tables cover 16 coefficients / 8 quant entries.
+            unsafe {
+                quantize_fp_helper_raw::<false>(
+                    coeff.as_ptr(),
+                    16,
+                    quants.y_round_fp[q].as_ptr(),
+                    quants.y_quant_fp[q].as_ptr(),
+                    qc.as_mut_ptr().cast::<tran_low_t>(),
+                    dqc.as_mut_ptr().cast::<tran_low_t>(),
+                    deq.y_dequant_QTX[q].as_ptr(),
+                    eob.as_mut_ptr(),
+                    scan.as_ptr(),
+                    iscan.as_ptr(),
+                    core::ptr::null(),
+                    core::ptr::null(),
+                    log_scale,
+                );
+                let got_eob = eob.assume_init();
+                assert!(got_eob > 0 && got_eob <= 16, "log_scale={log_scale}");
+                assert_ne!(qc[0].assume_init(), 0);
+                assert_ne!(dqc[0].assume_init(), 0);
+
+                // Linear `iscan` path must match scan-ordered `quantize_fp_no_qmatrix_core` bit-for-bit.
+                let mut ref_qc = [MaybeUninit::<tran_low_t>::uninit(); 16];
+                let mut ref_dqc = [MaybeUninit::<tran_low_t>::uninit(); 16];
+                let ref_eob = quantize_fp_no_qmatrix_core(
+                    [quants.y_quant_fp[q][0], quants.y_quant_fp[q][1]],
+                    [deq.y_dequant_QTX[q][0], deq.y_dequant_QTX[q][1]],
+                    [quants.y_round_fp[q][0], quants.y_round_fp[q][1]],
+                    log_scale,
+                    &scan,
+                    &coeff,
+                    &mut ref_qc,
+                    &mut ref_dqc,
+                );
+                assert_eq!(i32::from(got_eob), ref_eob, "log_scale={log_scale}");
+                for i in 0..16 {
+                    assert_eq!(qc[i].assume_init(), ref_qc[i].assume_init(), "qc[{i}]");
+                    assert_eq!(dqc[i].assume_init(), ref_dqc[i].assume_init(), "dqc[{i}]");
+                }
+            }
+        }
+
+        // 3. LP quantization core with uninitialized outputs.
+        let coeff_lp: [i16; 16] = [
+            1200, -450, 180, 0, -95, 42, -12, 5, 0, 0, -300, 0, 0, 0, 0, 0,
+        ];
+        let mut qc_lp = [MaybeUninit::<i16>::uninit(); 16];
+        let mut dqc_lp = [MaybeUninit::<i16>::uninit(); 16];
+        let eob_lp = quantize_lp_core(
+            &coeff_lp,
+            [quants.y_round_fp[q][0], quants.y_round_fp[q][1]],
+            [quants.y_quant_fp[q][0], quants.y_quant_fp[q][1]],
+            [deq.y_dequant_QTX[q][0], deq.y_dequant_QTX[q][1]],
+            &mut qc_lp,
+            &mut dqc_lp,
+            &scan,
+        );
+        assert!(eob_lp > 0);
+        // SAFETY: `quantize_lp_core` initialized all 16 entries.
+        unsafe {
+            assert_ne!(qc_lp[0].assume_init(), 0);
+            assert_ne!(dqc_lp[0].assume_init(), 0);
+        }
+
+        // 4. Highbd FP quantization across 10/12-bit and log_scale 0/1/2 with uninit outputs.
+        for bd in [10u32, 12] {
+            build_quantizer(bd, 0, 0, 0, 0, 0, &mut quants, &mut deq, 0);
+            let hbd_coeff: [tran_low_t; 16] = [
+                40000, -18000, 6000, 0, -2500, 900, 0, 0, 0, 0, -9000, 0, 0, 0, 0, 0,
+            ];
+            for log_scale in 0..=2 {
+                let mut qc = [MaybeUninit::<tran_low_t>::uninit(); 16];
+                let mut dqc = [MaybeUninit::<tran_low_t>::uninit(); 16];
+                let mut eob = MaybeUninit::<u16>::uninit();
+                // SAFETY: buffers match 16 entries and quantizer arrays cover 8 entries.
+                unsafe {
+                    quantize_fp_helper_raw::<true>(
+                        hbd_coeff.as_ptr(),
+                        16,
+                        quants.y_round_fp[q].as_ptr(),
+                        quants.y_quant_fp[q].as_ptr(),
+                        qc.as_mut_ptr().cast::<tran_low_t>(),
+                        dqc.as_mut_ptr().cast::<tran_low_t>(),
+                        deq.y_dequant_QTX[q].as_ptr(),
+                        eob.as_mut_ptr(),
+                        scan.as_ptr(),
+                        iscan.as_ptr(),
+                        core::ptr::null(),
+                        core::ptr::null(),
+                        log_scale,
+                    );
+                    let got_eob = eob.assume_init();
+                    assert!(
+                        got_eob > 0 && got_eob <= 16,
+                        "bd={bd} log_scale={log_scale}"
+                    );
+                    assert_ne!(qc[0].assume_init(), 0);
+                    assert_ne!(dqc[0].assume_init(), 0);
+                }
+            }
+        }
+
+        // 5. Partial qmatrix (qm without iqm) & DC quantize safe cores with uninit outputs.
+        build_quantizer(8, 0, 0, 0, 0, 0, &mut quants, &mut deq, 0);
+        let qm = [32 as qm_val_t; 16];
+        let mut qc_qm = [MaybeUninit::<tran_low_t>::uninit(); 16];
+        let mut dqc_qm = [MaybeUninit::<tran_low_t>::uninit(); 16];
+        let eob_qm = quantize_fp_core(
+            &coeff,
+            [quants.y_round_fp[q][0], quants.y_round_fp[q][1]],
+            [quants.y_quant_fp[q][0], quants.y_quant_fp[q][1]],
+            [deq.y_dequant_QTX[q][0], deq.y_dequant_QTX[q][1]],
+            &mut qc_qm,
+            &mut dqc_qm,
+            &scan,
+            Some(&iscan),
+            Some(&qm),
+            None,
+            0,
+        );
+        let mut qc_no_qm = [MaybeUninit::<tran_low_t>::uninit(); 16];
+        let mut dqc_no_qm = [MaybeUninit::<tran_low_t>::uninit(); 16];
+        let eob_no_qm = quantize_fp_core(
+            &coeff,
+            [quants.y_round_fp[q][0], quants.y_round_fp[q][1]],
+            [quants.y_quant_fp[q][0], quants.y_quant_fp[q][1]],
+            [deq.y_dequant_QTX[q][0], deq.y_dequant_QTX[q][1]],
+            &mut qc_no_qm,
+            &mut dqc_no_qm,
+            &scan,
+            Some(&iscan),
+            None,
+            None,
+            0,
+        );
+        assert_eq!(eob_qm, eob_no_qm);
+        for i in 0..16 {
+            // SAFETY: both calls initialized all 16 elements.
+            unsafe {
+                assert_eq!(qc_qm[i].assume_init(), qc_no_qm[i].assume_init());
+                assert_eq!(dqc_qm[i].assume_init(), dqc_no_qm[i].assume_init());
+            }
+        }
+
+        // DC-only quantization (lowbd & highbd) zeroes AC and quantizes DC.
+        let mut qc_dc = [MaybeUninit::<tran_low_t>::uninit(); 16];
+        let mut dqc_dc = [MaybeUninit::<tran_low_t>::uninit(); 16];
+        let eob_dc = quantize_dc_core::<false>(
+            &coeff,
+            false,
+            quants.y_round[q][0],
+            quants.y_quant_fp[q][0],
+            deq.y_dequant_QTX[q][0],
+            &mut qc_dc,
+            &mut dqc_dc,
+            None,
+            None,
+            0,
+        );
+        assert_eq!(eob_dc, 1);
+        // SAFETY: `quantize_dc_core` initialized all 16 elements.
+        unsafe {
+            assert_ne!(qc_dc[0].assume_init(), 0);
+            for i in 1..16 {
+                assert_eq!(qc_dc[i].assume_init(), 0);
+                assert_eq!(dqc_dc[i].assume_init(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn init_quantizer_rebuilds_only_on_change_and_qindex_maps_roundtrip() {
+        // SAFETY: plain integer structs; zeroed is valid initial state.
+        let mut enc_params = Box::new(unsafe { core::mem::zeroed::<EncQuantDequantParams>() });
+        let mut common_params = Box::new(unsafe { core::mem::zeroed::<CommonQuantParams>() });
+        enc_params.prev_deltaq_params.sharpness = -1;
+
+        init_quantizer(&mut enc_params, &mut common_params, 10, 0);
+        assert_eq!(enc_params.prev_deltaq_params.sharpness, 0);
+        assert_ne!(enc_params.dequants.y_dequant_QTX[100][0], 0);
+        let saved = enc_params.quants.y_round[100][1];
+
+        // Calling again with identical params is a no-op (keeps sentinel intact).
+        enc_params.quants.y_round[100][1] = 12345;
+        init_quantizer(&mut enc_params, &mut common_params, 10, 0);
+        assert_eq!(enc_params.quants.y_round[100][1], 12345);
+
+        // Changing sharpness triggers a rebuild.
+        init_quantizer(&mut enc_params, &mut common_params, 10, 4);
+        assert_eq!(enc_params.prev_deltaq_params.sharpness, 4);
+        assert_ne!(enc_params.quants.y_round[100][1], 12345);
+        assert_ne!(enc_params.quants.y_round[100][1], saved);
+
+        for quantizer in 0..64 {
+            let qindex = av1_quantizer_to_qindex(quantizer);
+            assert_eq!(av1_qindex_to_quantizer(qindex), quantizer);
+        }
+        assert_eq!(av1_qindex_to_quantizer(999), 63);
     }
 }
