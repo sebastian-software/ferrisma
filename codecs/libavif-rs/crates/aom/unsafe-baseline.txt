@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 39141 264928
+lines 42324 258168
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -131,7 +131,7 @@ module libaom/av1/encoder/av1_quantize.rs 23 0
 module libaom/av1/encoder/bitstream.rs 26 0
 module libaom/av1/encoder/block.rs 2 0
 module libaom/av1/encoder/cnn.rs 21 0
-module libaom/av1/encoder/compound_type.rs 35 35
+module libaom/av1/encoder/compound_type.rs 17 0
 module libaom/av1/encoder/context_tree.rs 10 0
 module libaom/av1/encoder/cost.rs 1 0
 module libaom/av1/encoder/dwt.rs 7 7
@@ -139,7 +139,7 @@ module libaom/av1/encoder/encode_strategy.rs 23 23
 module libaom/av1/encoder/encodeframe.rs 62 62
 module libaom/av1/encoder/encodeframe_utils.rs 47 47
 module libaom/av1/encoder/encodemb.rs 23 0
-module libaom/av1/encoder/encodemv.rs 12 12
+module libaom/av1/encoder/encodemv.rs 8 0
 module libaom/av1/encoder/encoder.rs 615 615
 module libaom/av1/encoder/encoder_alloc.rs 9 0
 module libaom/av1/encoder/encoder_utils.rs 30 30
@@ -153,16 +153,16 @@ module libaom/av1/encoder/gop_structure.rs 16 16
 module libaom/av1/encoder/hash.rs 2 0
 module libaom/av1/encoder/hash_motion.rs 13 0
 module libaom/av1/encoder/hybrid_fwd_txfm.rs 6 0
-module libaom/av1/encoder/interp_search.rs 15 15
+module libaom/av1/encoder/interp_search.rs 15 0
 module libaom/av1/encoder/intra_mode_search.rs 15 0
 module libaom/av1/encoder/intra_mode_search_utils.rs 4 0
 module libaom/av1/encoder/level.rs 6 0
 module libaom/av1/encoder/lookahead.rs 9 9
-module libaom/av1/encoder/mcomp.rs 97 97
+module libaom/av1/encoder/mcomp.rs 52 0
 module libaom/av1/encoder/ml.rs 4 0
 module libaom/av1/encoder/model_rd.rs 6 0
-module libaom/av1/encoder/motion_search_facade.rs 15 15
-module libaom/av1/encoder/mv_prec.rs 12 12
+module libaom/av1/encoder/motion_search_facade.rs 9 0
+module libaom/av1/encoder/mv_prec.rs 6 0
 module libaom/av1/encoder/nonrd_opt.rs 16 16
 module libaom/av1/encoder/nonrd_pickmode.rs 53 53
 module libaom/av1/encoder/palette.rs 16 0
@@ -178,7 +178,7 @@ module libaom/av1/encoder/rc_utils.rs 3 3
 module libaom/av1/encoder/rd.rs 31 0
 module libaom/av1/encoder/rdopt.rs 108 108
 module libaom/av1/encoder/rdopt_utils.rs 14 0
-module libaom/av1/encoder/reconinter_enc.rs 28 28
+module libaom/av1/encoder/reconinter_enc.rs 21 0
 module libaom/av1/encoder/segmentation.rs 5 0
 module libaom/av1/encoder/speed_features.rs 3 0
 module libaom/av1/encoder/superres_scale.rs 7 0
@@ -191,7 +191,7 @@ module libaom/av1/encoder/txb_rdopt.rs 6 0
 module libaom/av1/encoder/txb_rdopt_utils.rs 1 0
 module libaom/av1/encoder/types.rs 0 0 forbid
 module libaom/av1/encoder/var_based_part.rs 33 33
-module libaom/av1/encoder/wedge_utils.rs 3 3
+module libaom/av1/encoder/wedge_utils.rs 3 0
 module libaom/common/args_helper.rs 0 0 forbid
 module libaom/generated/config/aom_config.rs 0 0 forbid
 module libaom/third_party/fastfeat/fast.rs 1 1

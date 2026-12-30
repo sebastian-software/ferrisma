@@ -24,12 +24,12 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 12.87 % |
-| Function-body lines | 304,069 |
-| Safe function-body lines | 39,141 |
-| `unsafe` function-body lines | 264,928 |
-| `unsafe` regions | 6,862 |
-| Regions without a `SAFETY:` comment | 5,138 |
+| Safe share of function-body lines | 14.08 % |
+| Function-body lines | 300,492 |
+| Safe function-body lines | 42,324 |
+| `unsafe` function-body lines | 258,168 |
+| `unsafe` regions | 6,776 |
+| Regions without a `SAFETY:` comment | 4,921 |
 | Modules | 324 |
 | Modules without an `unsafe` region | 30 |
 | Modules under `#![forbid(unsafe_code)]` | 28 |
@@ -47,7 +47,7 @@ No region is a measured exception so far.
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 17 | 17 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 2,796 | 2,794 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 4,044 | 2,327 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 3,958 | 2,110 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -1356,6 +1356,23 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/cnn.rs` | `fn cnn_predict_img_multi_out_impl` | translated C | caller guarantees `dgd` points to `in_channels` planes covering `height x width` (or `(height + 2*ext_height) x (width + 2*ext_width)` centered at `(0, 0)` when `strict_bounds == 0`) at `stride`. |
 | `libaom/av1/encoder/cnn.rs` | `fn av1_cnn_predict_img_multi_out` | translated C | caller guarantees `dgd`, `cnn_config`, `thread_data`, and `output` satisfy the preconditions of `cnn_predict_img_multi_out_impl` for 8-bit input. |
 | `libaom/av1/encoder/cnn.rs` | `fn av1_cnn_predict_img_multi_out_highbd` | translated C | caller guarantees `dgd`, `cnn_config`, `thread_data`, and `output` satisfy the preconditions of `cnn_predict_img_multi_out_impl` for HBD input. |
+| `libaom/av1/encoder/compound_type.rs` | `fn get_wedge_types_lookup` | translated C | `av1_wedge_params_lookup` is a read-only static table indexed by valid `BLOCK_SIZE`. |
+| `libaom/av1/encoder/compound_type.rs` | `fn compute_sse_plane` | translated C | caller guarantees `cpi`, `x`, and `xd` are valid for computing SSE on `plane`. |
+| `libaom/av1/encoder/compound_type.rs` | `fn find_comp_rd_in_stats` | translated C | caller guarantees `cpi`, `x`, and `mbmi` are valid initialized structures. |
+| `libaom/av1/encoder/compound_type.rs` | `fn estimate_wedge_sign` | translated C | caller guarantees `cpi`, `x`, `pred0`, and `pred1` cover `bsize` at `stride0` and `stride1` (in the HBD/LBD convention of `compound_type`). |
+| `libaom/av1/encoder/compound_type.rs` | `fn pick_wedge` | translated C | caller guarantees `cpi`, `x`, `p0`, `residual1`, `diff10` cover `N` samples for `bsize` (with `N >= 64`), and output pointers are valid for writes. |
+| `libaom/av1/encoder/compound_type.rs` | `fn pick_wedge_fixed_sign` | translated C | caller guarantees `cpi`, `x`, `residual1`, `diff10` cover `N` samples for `bsize` (with `N >= 64`), and output pointers are valid for writes. |
+| `libaom/av1/encoder/compound_type.rs` | `fn pick_interinter_wedge` | translated C | caller guarantees `cpi`, `x`, `p0`, `p1`, `residual1`, `diff10`, and `best_sse` are valid for inter-inter wedge mask selection on `bsize`. |
+| `libaom/av1/encoder/compound_type.rs` | `fn pick_interinter_seg` | translated C | caller guarantees `cpi`, `x`, `p0`, `p1`, `residual1`, `diff10`, and `best_sse` are valid for diff-weighted mask selection on `bsize`, and `x->e_mbd.seg_mask` has capacity `2 * MAX_SB_SQUARE`. |
+| `libaom/av1/encoder/compound_type.rs` | `fn pick_interintra_wedge` | translated C | caller guarantees `cpi`, `x`, `p0`, and `p1` cover `bsize` for inter-intra wedge selection. |
+| `libaom/av1/encoder/compound_type.rs` | `fn get_inter_predictors_masked_compound` | translated C | caller guarantees `x`, `preds0`, `preds1`, `residual1`, `diff10`, and `strides` point to valid buffers covering `bsize`. |
+| `libaom/av1/encoder/compound_type.rs` | `fn compute_best_interintra_mode` | translated C | caller guarantees `cpi`, `mbmi`, `xd`, `x`, `interintra_mode_cost`, `orig_dst`, `intrapred`, and `tmp_buf` are valid for inter-intra mode evaluation. |
+| `libaom/av1/encoder/compound_type.rs` | `fn estimate_yrd_for_sb` | translated C | caller guarantees `cpi`, `x`, and `rd_stats` are valid for luma transform RD estimation. |
+| `libaom/av1/encoder/compound_type.rs` | `fn prune_mode_by_skip_rd` | translated C | caller guarantees `cpi`, `x`, and `xd` are valid for skip-RD transform gating. |
+| `libaom/av1/encoder/compound_type.rs` | `fn av1_handle_inter_intra_mode` | translated C | caller guarantees `cpi`, `x`, `mbmi`, `args`, `rate_mv`, `tmp_rate2`, and `orig_dst` point to valid encoder structures for inter-intra mode search. |
+| `libaom/av1/encoder/compound_type.rs` | `fn masked_compound_type_rd` | translated C | caller guarantees all pointers are valid for masked compound-type RD evaluation. |
+| `libaom/av1/encoder/compound_type.rs` | `fn save_comp_rd_search_stat` | translated C | caller guarantees `x`, `mbmi`, and `cur_mv` are valid and `x->comp_rd_stats_idx < MAX_COMP_RD_STATS` when saving. |
+| `libaom/av1/encoder/compound_type.rs` | `fn av1_compound_type_rd` | translated C | caller guarantees all pointers are valid encoder structures for compound-type RD search on the calling worker thread. |
 | `libaom/av1/encoder/context_tree.rs` | `fn av1_copy_tree_context` | translated C | caller guarantees `dst_ctx` and `src_ctx` point to distinct, initialized `PICK_MODE_CONTEXT` structs whose `tx_type_map` pointers each cover at least `(*src_ctx).num_4x4_blk` bytes. |
 | `libaom/av1/encoder/context_tree.rs` | `fn av1_setup_shared_coeff_buffer` | translated C | caller guarantees `seq_params`, `shared_bufs`, and `error` point to valid structures, with `(*error).setjmp != 0` to catch `AOM_CODEC_MEM_ERROR`. |
 | `libaom/av1/encoder/context_tree.rs` | `fn av1_free_shared_coeff_buffer` | translated C | caller guarantees `shared_bufs` points to a valid `PC_TREE_SHARED_BUFFERS` whose non-null pointers were allocated via `aom_memalign`. |
@@ -1390,6 +1407,14 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/encodemb.rs` | `fn av1_encode_sb` | translated C | caller guarantees `cpi` and `x` point to valid encoder/macroblock state for superblock encoding of `bsize` (with thread-local `x` and `(*x).e_mbd`). |
 | `libaom/av1/encoder/encodemb.rs` | `fn encode_block_intra_and_set_context` | translated C | caller guarantees `arg` points to a valid `encode_b_args` for intra block encoding and entropy-context updates on `(plane, block, blk_row, blk_col)`. |
 | `libaom/av1/encoder/encodemb.rs` | `fn av1_encode_intra_block_plane` | translated C | caller guarantees `cpi` and `x` point to valid encoder/macroblock state for intra block encoding on `plane` for `bsize`. |
+| `libaom/av1/encoder/encodemv.rs` | `fn av1_update_mv_stats` | translated C | caller guarantees `mv` and `ref_0` point to initialized `MV`s and `mvctx` points to an exclusively-accessible initialized `nmv_context`. |
+| `libaom/av1/encoder/encodemv.rs` | `fn av1_build_nmv_component_cost_table` | translated C | caller guarantees `mvcost` points to the center (`index MV_MAX`) of a writable (possibly uninitialized) `i32` buffer spanning `[-MV_MAX..=MV_MAX]` (`2 * MV_MAX + 1` entries), and `mvcomp` points to an initialized `nmv_component`. |
+| `libaom/av1/encoder/encodemv.rs` | `fn av1_encode_mv` | translated C | caller guarantees `cpi` has initialized `common.features.cur_frame_force_integer_mv` and `sf.mv_sf.auto_mv_step_size`, `w` points to a valid `aom_writer`, `td` has an exclusively-writable `max_mv_magnitude` field, `mv` and `ref_0` point to initialized `MV`s, and `mvctx` points to an exclusively-accessible initialized `nmv_context`. |
+| `libaom/av1/encoder/encodemv.rs` | `fn av1_encode_dv` | translated C | caller guarantees `w` points to a valid `aom_writer`, `mv` and `ref_0` point to initialized `MV`s with multiples of 8, and `mvctx` points to an exclusively-accessible initialized `nmv_context`. |
+| `libaom/av1/encoder/encodemv.rs` | `fn av1_build_nmv_cost_table` | translated C | caller guarantees `mvjoint` points to `MV_JOINTS` writable (possibly uninitialized) `i32` entries, `mvcost` points to 2 pointers each centered at `MV_MAX` inside a `2 * MV_MAX + 1` writable `i32` buffer, and `ctx` points to an initialized `nmv_context`. |
+| `libaom/av1/encoder/encodemv.rs` | `fn av1_get_ref_mv_from_stack` | translated C | caller guarantees `ref_frame` points to 2 initialized `MV_REFERENCE_FRAME` entries, `mbmi_ext` has initialized `ref_mv_stack`, `ref_mv_count`, and `global_mvs` for the resulting `ref_frame_type`, and `ref_mv_idx` is in bounds when accessing the stack. |
+| `libaom/av1/encoder/encodemv.rs` | `fn av1_get_ref_mv` | translated C | caller guarantees `x` has valid `e_mbd.mi[0]` pointing to an initialized `MB_MODE_INFO` and valid `mbmi_ext` entries for its `ref_frame`. |
+| `libaom/av1/encoder/encodemv.rs` | `fn av1_find_best_ref_mvs_from_stack` | translated C | caller guarantees `mbmi_ext` has valid reference-MV stack entries for `ref_frame`, and `nearest_mv` and `near_mv` are valid for writes. |
 | `libaom/av1/encoder/encoder_alloc.rs` | `fn alloc_compound_type_rd_buffers` | translated C | caller guarantees `error` and `bufs` point to valid structures, with `(*error).setjmp != 0` installed to catch `AOM_CODEC_MEM_ERROR`. |
 | `libaom/av1/encoder/encoder_alloc.rs` | `fn alloc_context_buffers_ext` | translated C | caller guarantees `cm` and `mbmi_ext_info` point to valid structures, with `(*(*cm).error).setjmp != 0` installed to catch `AOM_CODEC_MEM_ERROR`. |
 | `libaom/av1/encoder/encoder_alloc.rs` | `fn alloc_mb_mode_info_buffers` | translated C | caller guarantees `cpi` points to a valid, exclusively accessible `AV1_COMP` during frame setup with `(*(*cpi).common.error).setjmp != 0`. |
@@ -1504,6 +1529,21 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/hybrid_fwd_txfm.rs` | `fn av1_lowbd_fwd_txfm_c` | translated C | caller upholds `av1_highbd_fwd_txfm`'s buffer and RTCD contract. |
 | `libaom/av1/encoder/hybrid_fwd_txfm.rs` | `fn av1_highbd_fwd_txfm` | translated C | caller guarantees `txfm_param` points to a valid `TxfmParam`, `src_diff` points to `tx_size_high` readable rows of `tx_size_wide` `i16` residuals at `diff_stride`, `coeff` is 32-byte aligned (as required by dispatched x86 AVX2 / 16-byte SSE2/SSE4.1 SIMD kernels) and points to enough writable (possibly uninitialized) `tran_low_t` entries for `txfm_param.tx_size`, and RTCD forward-transform pointers are initialized. |
 | `libaom/av1/encoder/hybrid_fwd_txfm.rs` | `fn av1_quick_txfm` | translated C | caller guarantees `src_diff` points to `tx_size_high` readable rows of `tx_size_wide` `i16` residuals at `src_stride`, `coeff` is 32-byte aligned (as required by dispatched x86 AVX2 / 16-byte SSE2/SSE4.1 Hadamard and forward-transform SIMD kernels) and points to enough writable (possibly uninitialized) `tran_low_t` entries for `tx_size`, and RTCD Hadamard and forward-transform function pointers are initialized. |
+| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `filters_from_union` | translated C | `int_interpfilters` is a plain POD union of `u32` and `InterpFilters { y_filter: u16, x_filter: u16 }`. |
+| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `get_interp_filters` | translated C | `self.x` has an initialized `e_mbd.mi[0]` pointing to a live `MB_MODE_INFO`. |
+| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `set_interp_filters` | translated C | `self.x` has an exclusively-mutable `e_mbd.mi[0]->interp_filters`. |
+| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `switchable_interp_cost` | translated C | `ctx` and `filter` are valid AV1 switchable-interp indices and `self.x->mode_costs.switchable_interp_costs` is initialized. |
+| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `pred_ctx_switchable` | translated C | `self.x->e_mbd` is a valid `MACROBLOCKD` for switchable-interp context lookup. |
+| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `frame_interp_probs` | translated C | `self.cpi->ppi` is valid for reading `frame_probs.switchable_interp_probs`. |
+| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `eval_model_rd` | translated C | `self.cpi`, `self.x`, and `self.orig_dst` are valid for `av1_enc_build_inter_predictor` and `model_rd_sb_fn`. |
+| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `build_inter_predictor_y` | translated C | `self.cpi`, `self.x->e_mbd`, and `self.orig_dst` are valid for luma inter prediction. |
+| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `swap_dst` | translated C | `self.x->e_mbd` and `self.dst_bufs` hold valid destination buffer sets. |
+| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `restore_tmp_dst` | translated C | `self.x->e_mbd` and `self.dst_bufs[0]` (`tmp_dst`) are valid. |
+| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `is_ref_scaled` | translated C | `self.cpi->common` has valid reference scale factors for `ref_frame`. |
+| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `clamp_mv_umv` | translated C | `self.x->e_mbd` has valid plane descriptors for `plane_idx < MAX_MB_PLANE`. |
+| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `get_stat` | translated C | `idx < stats_idx <= MAX_INTERP_FILTER_STATS` and `self.stats[idx]` was previously written. |
+| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `set_stat` | translated C | `idx < MAX_INTERP_FILTER_STATS` and `self.stats` points to `args.interp_filter_stats`. |
+| `libaom/av1/encoder/interp_search.rs` | `fn av1_interpolation_filter_search` | translated C | caller guarantees `x`, `cpi`, `tmp_dst`, `orig_dst`, `rd`, `switchable_rate`, `skip_build_pred`, and `args` point to valid encoder structures for the current inter-mode search, with `x`, `rd`, `switchable_rate`, `skip_build_pred`, and `args` exclusively accessible on the calling worker thread. |
 | `libaom/av1/encoder/intra_mode_search.rs` | `fn init_intra_mode_search_state` | translated C | caller guarantees `intra_search_state` is valid for writes (it may point to uninitialized `IntraModeSearchState` storage). |
 | `libaom/av1/encoder/intra_mode_search.rs` | `fn prune_intra_mode_with_hog_raw` | translated C | caller guarantees `x` is valid, `plane` is in `0..MAX_MB_PLANE`, `bsize`/`sb_size < BLOCK_SIZES_ALL`, and either the gradient cache covers initialized interior elements `(1..rows-1, 1..cols-1)` (outer border entries may remain uninitialized) or the source plane buffer covers `rows` x `cols`. |
 | `libaom/av1/encoder/intra_mode_search.rs` | `fn intra_model_rd_raw` | translated C | caller guarantees `cm` and `x` are valid, `(*x).e_mbd.mi[0]` is a valid intra `MB_MODE_INFO`, `plane` is in `0..MAX_MB_PLANE`, and plane buffers (`src`, `dst`, `src_diff`, `coeff`) cover `plane_bsize`. |
@@ -1529,6 +1569,58 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/level.rs` | `fn av1_update_level_info` | translated C | caller guarantees `cpi` points to a valid `AV1_COMP` with valid `common`, `common.seq_params`, `ppi`, `tile_data` covering `tiles.rows * tiles.cols` entries, and exclusively owned `level_info[i]` pointers for all active operating points. |
 | `libaom/av1/encoder/level.rs` | `fn av1_get_seq_level_idx` | translated C | caller guarantees `seq_params` and `level_params` point to valid structs, `level_params.level_info[op]` is valid whenever bit `op` of `keep_level_stats` is set, and `seq_level_idx` points to at least `operating_points_cnt_minus_1 + 1` writable (possibly uninitialized) `i32` entries. |
 | `libaom/av1/encoder/level.rs` | `fn av1_get_target_seq_level_idx` | translated C | caller guarantees `seq_params` and `level_params` point to valid structs and `target_seq_level_idx` points to at least `operating_points_cnt_minus_1 + 1` writable (possibly uninitialized) `i32` entries. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_set_ms_compound_refs` | translated C | caller guarantees `ms_buffers` is valid for writes. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_is_fullmv_in_range` | translated C | caller guarantees `mv_limits` points to an initialized `FullMvLimits`. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_set_subpel_mv_search_range` | translated C | caller guarantees `subpel_limits` is valid for writes and `mv_limits` and `ref_mv` point to initialized structures. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_is_subpelmv_in_range` | translated C | caller guarantees `mv_limits` points to an initialized `SubpelMvLimits`. |
+| `libaom/av1/encoder/mcomp.rs` | `fn get_buf_from_fullmv` | translated C | caller guarantees `buf` and `mv` are valid and the computed offset stays within the allocation of `(*buf).buf`. |
+| `libaom/av1/encoder/mcomp.rs` | `fn get_buf_from_mv` | translated C | caller guarantees `buf` is valid and `mv` lies within the reference frame. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_init_obmc_buffer` | translated C | caller guarantees `obmc_buffer` is valid for writes. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_make_default_fullpel_ms_params` | translated C | caller guarantees `ms_params` is valid for writes, `cpi`, `x`, `ref_mv`, and `search_sites` are valid initialized encoder structures. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_set_ms_to_intra_mode` | translated C | caller guarantees `ms_params` is valid for writes and `dv_costs` is initialized. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_make_default_subpel_ms_params` | translated C | caller guarantees `ms_params` is valid for writes and `cpi`, `x`, and `ref_mv` are valid initialized encoder structures. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_set_mv_search_range` | translated C | caller guarantees `mv_limits` is valid for reads/writes and `mv` is initialized. |
+| `libaom/av1/encoder/mcomp.rs` | `fn raw_mv_cost` | translated C | caller guarantees `joint_cost` has `MV_JOINTS` readable entries and `comp_cost[0..2]` point to centered MV cost tables spanning `[-MV_MAX..=MV_MAX]`. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_mv_bit_cost` | translated C | caller guarantees `mv`, `ref_mv`, `mvjcost`, and `mvcost[0..2]` are valid for MV cost lookup. |
+| `libaom/av1/encoder/mcomp.rs` | `fn mv_err_cost_` | translated C | caller guarantees `mv_cost_params` is initialized with valid `ref_mv` and cost tables when `mv_cost_type == MV_COST_ENTROPY`. |
+| `libaom/av1/encoder/mcomp.rs` | `fn mvsad_err_cost_` | translated C | caller guarantees `mv_cost_params` is initialized with valid cost tables when `mv_cost_type == MV_COST_ENTROPY`. |
+| `libaom/av1/encoder/mcomp.rs` | `fn estimate_obmc_mvcost` | translated C | caller guarantees `mv_cost_params` is initialized with valid `ref_mv` and cost tables when `mv_cost_type == MV_COST_ENTROPY`. |
+| `libaom/av1/encoder/mcomp.rs` | `fn init_dsmotion_compensation` | translated C | caller guarantees `cfg` is valid for writes (it may be uninitialized). |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_init_motion_fpf` | translated C | caller guarantees `cfg` is valid for writes (it may be uninitialized). |
+| `libaom/av1/encoder/mcomp.rs` | `fn init_motion_compensation_nstep` | translated C | caller guarantees `cfg` is valid for writes (it may be uninitialized). |
+| `libaom/av1/encoder/mcomp.rs` | `fn init_motion_compensation_bigdia` | translated C | caller guarantees `cfg` is valid for writes (it may be uninitialized). |
+| `libaom/av1/encoder/mcomp.rs` | `fn init_motion_compensation_hex` | translated C | caller guarantees `cfg` is valid for writes (it may be uninitialized). |
+| `libaom/av1/encoder/mcomp.rs` | `fn get_mvpred_var_cost` | translated C | caller guarantees `ms_params` has valid `vfp`, `ms_buffers`, and `mv_cost_params`, and `mv_stats` is valid for writes. |
+| `libaom/av1/encoder/mcomp.rs` | `fn get_mvpred_compound_var_cost` | translated C | caller guarantees `ms_params` has valid `vfp`, `ms_buffers`, and `mv_cost_params`, and `mv_stats` is valid for writes. |
+| `libaom/av1/encoder/mcomp.rs` | `fn get_mvpred_compound_sad` | translated C | caller guarantees `ms_params` has valid `vfp`/`sdf` and `ms_buffers` and `ref_address` points to a readable block at `ref_stride`. |
+| `libaom/av1/encoder/mcomp.rs` | `fn calc_int_sad_list` | translated C | caller guarantees `ms_params` is valid and `cost_list` points to 5 writable `i32` entries (initialized when `costlist_has_sad` is true). |
+| `libaom/av1/encoder/mcomp.rs` | `fn run_pattern_search` | translated C | caller guarantees `ms_params` has valid buffers, search sites, and function pointers, and `best_mv` / `best_mv_stats` / optional `cost_list` are valid. |
+| `libaom/av1/encoder/mcomp.rs` | `fn run_full_pixel_diamond` | translated C | caller guarantees `ms_params` and output pointers are valid for diamond search. |
+| `libaom/av1/encoder/mcomp.rs` | `fn exhaustive_mesh_search` | translated C | caller guarantees `ms_params` and output pointers are valid for mesh search. |
+| `libaom/av1/encoder/mcomp.rs` | `fn full_pixel_exhaustive` | translated C | caller guarantees `ms_params`, `mesh_patterns`, and output pointers are valid. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_refining_search_8p_c` | translated C | caller guarantees `ms_params` is valid and `best_mv` is valid for writes. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_full_pixel_search` | translated C | caller guarantees `ms_params`, `best_mv`, `best_mv_stats`, and optional `cost_list` / `second_best_mv` point to valid encoder structures. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_intrabc_hash_search` | translated C | caller guarantees `cpi`, `xd`, `ms_params`, `intrabc_hash_info`, and `best_mv` point to valid encoder structures. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_vector_match` | translated C | caller guarantees `ref_0` points to at least `(search_size_top + search_size_bottom) + (4 << bwl)` readable `i16` values, `src` points to `4 << bwl` readable `i16` values, and `sad` is valid for writes. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_int_pro_motion_estimation` | translated C | caller guarantees `cpi`, `x`, `ref_mv`, and `y_sad_zero` are valid for integral-projection motion estimation on `bsize`. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_obmc_full_pixel_search` | translated C | caller guarantees `ms_params` has valid OBMC variance/SAD pointers and buffers, and `best_mv` is valid for writes. |
+| `libaom/av1/encoder/mcomp.rs` | `fn estimated_pref_error` | translated C | caller guarantees `var_params` has valid `vfp` and `ms_buffers`, and `sse` is writable. |
+| `libaom/av1/encoder/mcomp.rs` | `fn upsampled_pref_error` | translated C | caller guarantees `xd`, `cm`, `var_params`, and `sse` are valid for upsampled subpel prediction error evaluation. |
+| `libaom/av1/encoder/mcomp.rs` | `fn setup_center_error` | translated C | caller guarantees `xd`, `var_params`, `mv_cost_params`, `sse1`, and `distortion` are valid for subpel center error evaluation. |
+| `libaom/av1/encoder/mcomp.rs` | `fn check_repeated_mv_and_update` | translated C | caller guarantees `last_mv_search_list`, if non-null, points to at least `iter + 1` initialized `int_mv` entries. |
+| `libaom/av1/encoder/mcomp.rs` | `fn find_best_sub_pixel_tree_pruned_impl` | translated C | caller guarantees `xd`, `cm`, `ms_params`, `bestmv`, `distortion`, `sse1`, and optional `start_mv_stats` / `last_mv_search_list` are valid. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_find_best_sub_pixel_tree_pruned_more` | translated C | caller guarantees `xd`, `cm`, `ms_params`, `bestmv`, `distortion`, `sse1`, and optional `start_mv_stats` / `last_mv_search_list` are valid. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_find_best_sub_pixel_tree_pruned` | translated C | caller guarantees `xd`, `cm`, `ms_params`, `bestmv`, `distortion`, `sse1`, and optional `start_mv_stats` / `last_mv_search_list` are valid. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_find_best_sub_pixel_tree` | translated C | caller guarantees `xd`, `cm`, `ms_params`, `bestmv`, `distortion`, `sse1`, and optional `start_mv_stats` / `last_mv_search_list` are valid. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_return_max_sub_pixel_mv` | translated C | caller guarantees `ms_params`, `bestmv`, `distortion`, and `sse1` are valid. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_return_min_sub_pixel_mv` | translated C | caller guarantees `ms_params`, `bestmv`, `distortion`, and `sse1` are valid. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_refine_warped_mv` | translated C | caller guarantees `xd`, `cm`, `ms_params`, `pts0`, and `pts_inref0` (`total_samples * 2` entries each, `<= 16`) are valid for warped MV refinement. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_find_best_obmc_sub_pixel_tree_up` | translated C | caller guarantees `xd`, `cm`, `ms_params`, `bestmv`, `distortion`, and `sse1` are valid for OBMC subpel motion search. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_get_mvpred_sse` | translated C | caller guarantees `mv_cost_params`, `vfp`, `src`, and `pre` are valid. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_refresh_search_site_config` | translated C | caller guarantees `ss_cfg_buf` points to an array of `NUM_DISTINCT_SEARCH_METHODS` writable `search_site_config` entries. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_set_mv_col_limits` | translated C | caller guarantees `mi_params` is initialized and `mv_limits` is valid for writes. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_set_mv_limits` | translated C | caller guarantees `mi_params` is initialized and `mv_limits` is valid for writes. |
+| `libaom/av1/encoder/mcomp.rs` | `fn av1_set_mv_row_limits` | translated C | caller guarantees `mi_params` is initialized and `mv_limits` is valid for writes. |
 | `libaom/av1/encoder/ml.rs` | `fn av1_nn_output_prec_reduce` | translated C | caller guarantees that when `num_output > 0`, `output` points to `num_output` initialized, exclusively accessible `f32` values. |
 | `libaom/av1/encoder/ml.rs` | `fn av1_nn_predict_c` | translated C | caller guarantees `nn_config` points to a valid `NN_CONFIG` with `num_hidden_layers <= 10`, every hidden layer width `< 128`, non-null `weights[l]` and `bias[l]` covering the layer dimensions for `0..=num_hidden_layers`, `input_nodes` pointing to `num_inputs` readable `f32` values, and `output` pointing to `num_outputs` writable (possibly uninitialized) `f32` values not aliasing `input_nodes`. |
 | `libaom/av1/encoder/ml.rs` | `fn av1_nn_softmax` | translated C | caller guarantees `n >= 1`, `input` points to `n` readable `f32` values, and `output` points to `n` writable `f32` values (either identical to `input` for in-place operation, or disjoint and possibly uninitialized). |
@@ -1539,6 +1631,21 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/model_rd.rs` | `fn model_rd_from_sse` | translated C | caller guarantees `cpi`, `x`, `rate`, and `dist` are valid pointers, `plane` is in `0..MAX_MB_PLANE`, and `(*x).plane[plane].dequant_QTX` has at least 2 readable entries. |
 | `libaom/av1/encoder/model_rd.rs` | `fn model_rd_with_curvfit` | translated C | caller guarantees `x` is valid, `plane` is in `0..MAX_MB_PLANE`, `(*x).plane[plane].dequant_QTX` has at least 2 readable entries, and `rate` and `dist` are valid for writes when non-null. |
 | `libaom/av1/encoder/model_rd.rs` | `fn pixel_dist_visible_only` | translated C | caller guarantees `cpi` and `x` are valid, `(*cpi).ppi` is valid with an initialized `fn_ptr[tx_bsize].vf` function pointer when the full block is visible, and `src`/`dst` point to readable sample buffers covering `visible_rows` x `visible_cols` at `src_stride`/`dst_stride` meeting the alignment and padding preconditions of the selected RTCD SSE/variance kernel. |
+| `libaom/av1/encoder/motion_search_facade.rs` | `fn av1_get_search_site_config` | translated C | caller guarantees `cpi` has initialized `mv_search_params.search_site_cfg` and `x` has valid `e_mbd.plane[0].pre[0].stride` and writable `search_site_cfg_buf`. |
+| `libaom/av1/encoder/motion_search_facade.rs` | `fn av1_get_default_mv_search_method` | translated C | caller guarantees `x` and `mv_sf` point to valid initialized structures. |
+| `libaom/av1/encoder/motion_search_facade.rs` | `fn compare_weight` | translated C | callback for `qsort` on a `cand_mv_t` array; `a` and `b` point to initialized `cand_mv_t` elements. |
+| `libaom/av1/encoder/motion_search_facade.rs` | `fn use_fine_search_interval` | translated C | caller guarantees `cpi` has initialized `is_screen_content_type`, `gf_frame_index`, `ppi->gf_group`, and `oxcf.speed`. |
+| `libaom/av1/encoder/motion_search_facade.rs` | `fn av1_single_motion_search` | translated C | caller guarantees `cpi`, `x`, `rate_mv`, `best_mv`, and when used `mode_info` / `args` point to valid encoder structures for the calling thread. |
+| `libaom/av1/encoder/motion_search_facade.rs` | `fn av1_joint_motion_search` | translated C | caller guarantees `cpi`, `x`, `cur_mv` (2 entries), `rate_mv`, and optional `mask` (at `mask_stride`) are valid for joint compound motion search. |
+| `libaom/av1/encoder/motion_search_facade.rs` | `fn av1_compound_single_motion_search` | translated C | caller guarantees `cpi`, `x`, `this_mv`, `second_pred`, optional `mask`, and `rate_mv` are valid for single-reference compound motion search. |
+| `libaom/av1/encoder/motion_search_facade.rs` | `fn av1_interinter_compound_motion_search` | translated C | caller guarantees `cpi`, `x`, and `cur_mv` (2 entries) are valid for inter-inter compound motion search. |
+| `libaom/av1/encoder/motion_search_facade.rs` | `fn av1_simple_motion_search_sse_var` | translated C | caller guarantees `cpi`, `x`, `sse`, and `var` are valid for luma simple motion search on a non-intra frame (`num_planes == 1`). |
+| `libaom/av1/encoder/mv_prec.rs` | `unsafe impl Sync for SyncNnConfig` | translated C | `SyncNnConfig` wraps an immutable `NN_CONFIG` whose weight and bias pointers refer exclusively to `'static` read-only float arrays and are never mutated. |
+| `libaom/av1/encoder/mv_prec.rs` | `fn av1_frame_allows_smart_mv` | translated C | caller guarantees `cpi` has initialized `common`, `gf_frame_index`, and `ppi->gf_group.update_type[gf_frame_index]`. |
+| `libaom/av1/encoder/mv_prec.rs` | `fn av1_set_high_precision_mv` | translated C | caller guarantees `cpi` is valid for writes to `common.features.allow_high_precision_mv` and, when `td.mb.mv_costs` is non-null, it points to an exclusively-writable `MvCosts` allocation. |
+| `libaom/av1/encoder/mv_prec.rs` | `fn collect_mv_stats_block` | translated C | caller guarantees `cpi` has initialized `common.mi_params`, `source`, `mbmi_ext_info`, `common.seq_params`, and `common.features`, and `mv_stats` and `nmvc` are exclusively writable and do not alias each other. |
+| `libaom/av1/encoder/mv_prec.rs` | `fn av1_collect_mv_stats` | translated C | caller guarantees `cpi` is a valid encoder instance whose tiles, `tile_data`, `common.fc`, `mi_params`, `source`, and `mbmi_ext_info` are initialized and no concurrent tile workers are running. |
+| `libaom/av1/encoder/mv_prec.rs` | `fn av1_pick_and_set_high_precision_mv` | translated C | caller guarantees `cpi` is valid for reading `common`, `sf.hl_sf`, `mv_stats`, and `ppi->gf_group`, and for updating `common.features` and `td.mb.mv_costs` via `av1_set_high_precision_mv`. |
 | `libaom/av1/encoder/palette.rs` | `fn av1_index_color_cache` | translated C | caller guarantees `n_colors >= 0`, `colors` points to `n_colors` readable `u16`s, `out_cache_colors` points to `n_colors` writable `i32`s, and when `n_cache > 0`, `color_cache` points to `n_cache` readable `u16`s and `cache_color_found` points to `n_cache` writable `u8`s. |
 | `libaom/av1/encoder/palette.rs` | `fn av1_get_palette_delta_bits_v` | translated C | caller guarantees `pmi` points to a valid `PALETTE_MODE_INFO` and `zero_count`/`min_bits` are valid for writes. |
 | `libaom/av1/encoder/palette.rs` | `fn av1_palette_color_cost_y` | translated C | caller guarantees `pmi` points to a valid `PALETTE_MODE_INFO` and, when `n_cache > 0`, `color_cache` points to `n_cache` readable `u16`s. |
@@ -1711,6 +1818,27 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/rdopt_utils.rs` | `fn store_cfl_required_rdo` | translated C | caller guarantees `cm`, `(*cm).seq_params`, and `x` point to valid initialized structs. |
 | `libaom/av1/encoder/rdopt_utils.rs` | `fn store_winner_mode_stats` | translated C | caller guarantees `cpi`, `x`, and `mbmi` are valid, `(*x).winner_mode_stats` points to at least `winner_mode_count_allowed[multi_winner_mode_type]` writable (possibly uninitialized beyond `(*x).winner_mode_count`) `WinnerModeStats` slots, and optional pointers (`rd_cost`, `rd_cost_y`, `rd_cost_uv`, `color_map`) are valid for reads when non-null. |
 | `libaom/av1/encoder/rdopt_utils.rs` | `fn swap_dst_buf` | translated C | caller guarantees `xd` is valid, `dst_bufs` points to at least 2 valid `*const BUFFER_SET` pointers whose pointees are readable, and `num_planes` is in `0..=MAX_MB_PLANE`. |
+| `libaom/av1/encoder/reconinter_enc.rs` | `fn resolve_upsampled_filter` | translated C | `av1_interp_4tap` and `av1_interp_filter_params_list` are read-only constant filter tables initialized at startup; `idx` is a valid `InterpFilter`. |
+| `libaom/av1/encoder/reconinter_enc.rs` | `fn enc_calc_subpel_params` | translated C | caller guarantees `src_mv` is valid and `inter_pred_params` has an initialized `ref_frame_buf` whose backing plane covers the clamped subpel position. `pre`, `subpel_params`, and `src_stride` must be valid for writes. |
+| `libaom/av1/encoder/reconinter_enc.rs` | `fn av1_enc_build_one_inter_predictor` | translated C | caller guarantees `dst` has room for `inter_pred_params`'s block dimensions at `dst_stride`, `src_mv` is valid, and `inter_pred_params` is initialized with a valid reference buffer. |
+| `libaom/av1/encoder/reconinter_enc.rs` | `fn build_inter_predictors_sub8x8` | translated C | caller guarantees `cm`, `xd`, and `mi` are valid for sub-8x8 chroma inter prediction on `plane` (1 or 2). |
+| `libaom/av1/encoder/reconinter_enc.rs` | `fn build_inter_predictors_8x8_and_bigger` | translated C | caller guarantees `cm`, `xd`, and `mi` are valid for inter prediction on `plane` with block size `bw x bh`. |
+| `libaom/av1/encoder/reconinter_enc.rs` | `fn av1_enc_build_inter_predictor_y` | translated C | caller guarantees `xd` has valid luma plane destination, reference plane `pre[0]`, `block_ref_scale_factors[0]`, `mi[0]`, and `tmp_conv_dst`. |
+| `libaom/av1/encoder/reconinter_enc.rs` | `fn av1_enc_build_inter_predictor_y_nonrd` | translated C | caller guarantees `xd`, `inter_pred_params`, and `subpel_params` are valid and `xd->plane[0].pre[0]` covers the subpel position in `subpel_params`. |
+| `libaom/av1/encoder/reconinter_enc.rs` | `fn av1_enc_build_inter_predictor` | translated C | caller guarantees `cm` and `xd` are valid for inter prediction over `plane_from..=plane_to` and `ctx`, if non-null, is a valid `BUFFER_SET`. |
+| `libaom/av1/encoder/reconinter_enc.rs` | `fn build_obmc_prediction` | translated C | callback invoked by `foreach_overlappable_nb_above` / `foreach_overlappable_nb_left` with a valid `xd`, neighbor `above_mbmi`, and `fun_ctxt` pointing to a live `build_prediction_ctxt`. |
+| `libaom/av1/encoder/reconinter_enc.rs` | `fn av1_build_prediction_by_above_preds` | translated C | caller guarantees `cm`, `xd`, and the per-plane `tmp_*` arrays (at least `av1_num_planes(cm)` entries) are valid for OBMC above-neighbor prediction. |
+| `libaom/av1/encoder/reconinter_enc.rs` | `fn av1_build_prediction_by_left_preds` | translated C | caller guarantees `cm`, `xd`, and the per-plane `tmp_*` arrays (at least `av1_num_planes(cm)` entries) are valid for OBMC left-neighbor prediction. |
+| `libaom/av1/encoder/reconinter_enc.rs` | `fn av1_build_obmc_inter_predictors_sb` | translated C | caller guarantees `cm` and `xd` are valid encoder contexts with initialized OBMC scratch buffers and `cm->cur_frame`. |
+| `libaom/av1/encoder/reconinter_enc.rs` | `fn av1_build_inter_predictors_for_planes_single_buf` | translated C | caller guarantees `xd` is valid and `ext_dst` / `ext_dst_stride` have valid destination buffers covering `plane_from..=plane_to` for `bsize`. |
+| `libaom/av1/encoder/reconinter_enc.rs` | `fn av1_build_wedge_inter_predictor_from_buf` | translated C | caller guarantees `xd` is valid and `ext_dst0`/`ext_dst1` (with their strides) cover `plane_from..=plane_to` for `bsize` in the bit-depth convention expected by masked-compound vs non-masked paths. |
+| `libaom/av1/encoder/reconinter_enc.rs` | `fn aom_upsampled_pred_scaled` | translated C | caller guarantees either `xd` is null or `xd`, `cm`, `mv`, and `comp_pred` (at stride `width` for `height` rows) are valid for scaled inter prediction. |
+| `libaom/av1/encoder/reconinter_enc.rs` | `fn aom_upsampled_pred_c` | translated C | caller guarantees `ref_0` has sufficient filter padding around `width x height` at `ref_stride`, `comp_pred` has room for `width * height` (or `intermediate_height * MAX_SB_SIZE` when both subpel offsets are nonzero), and if `xd` is non-null, `xd`, `cm`, and `mv` are valid. |
+| `libaom/av1/encoder/reconinter_enc.rs` | `fn aom_comp_avg_upsampled_pred_c` | translated C | caller guarantees the preconditions of `aom_upsampled_pred_c`, and `pred` points to `width * height` initialized `u8` samples not aliasing `comp_pred`. |
+| `libaom/av1/encoder/reconinter_enc.rs` | `fn aom_comp_mask_upsampled_pred` | translated C | caller guarantees the preconditions of `aom_upsampled_pred_c`, plus `pred` covers `width * height` samples and `mask` covers `height` rows of `width` weights at `mask_stride`. |
+| `libaom/av1/encoder/reconinter_enc.rs` | `fn aom_highbd_upsampled_pred_c` | translated C | caller guarantees `ref8` and `comp_pred8` are `CONVERT_TO_BYTEPTR`-encoded pointers to 16-bit sample buffers with the padding and capacity required by `aom_upsampled_pred_c`, and `xd`, `cm`, `mv` are valid when `xd` is non-null. |
+| `libaom/av1/encoder/reconinter_enc.rs` | `fn aom_highbd_comp_avg_upsampled_pred_c` | translated C | caller guarantees the preconditions of `aom_highbd_upsampled_pred_c`, and `pred8` is a `CONVERT_TO_BYTEPTR`-encoded pointer to `width * height` initialized `u16` samples not aliasing `comp_pred8`. |
+| `libaom/av1/encoder/reconinter_enc.rs` | `fn aom_highbd_comp_mask_upsampled_pred` | translated C | caller guarantees the preconditions of `aom_highbd_upsampled_pred_c`, plus `pred8` covers `width * height` `u16` samples (`CONVERT_TO_BYTEPTR`-encoded) and `mask` covers `height` rows of `width` weights at `mask_stride`. |
 | `libaom/av1/encoder/segmentation.rs` | `fn av1_enable_segmentation` | translated C | caller guarantees `seg` points to an initialized, exclusively accessible `segmentation` struct. |
 | `libaom/av1/encoder/segmentation.rs` | `fn av1_disable_segmentation` | translated C | caller guarantees `seg` points to an initialized, exclusively accessible `segmentation` struct. |
 | `libaom/av1/encoder/segmentation.rs` | `fn av1_disable_segfeature` | translated C | caller guarantees `seg` points to an initialized, exclusively accessible `segmentation` struct and `segment_id` / `feature_id` are in bounds. |
@@ -1774,6 +1902,9 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/txb_rdopt.rs` | `fn av1_cost_coeffs_txb` | translated C | `coeff_contexts` is 16-byte aligned with 4096 bytes of headroom as required by SSE2/NEON `av1_get_nz_map_contexts` kernels; `levels_buf` has 1312 bytes total and `av1_txb_init_levels` initialized `levels_ptr[..levels_len]`, while `av1_get_nz_map_contexts` initializes `ctx_ptr[scan[i]]` for `0..eob`. |
 | `libaom/av1/encoder/txb_rdopt.rs` | `fn av1_cost_coeffs_txb_laplacian` | translated C | caller guarantees `x` and `txb_ctx` point to valid macroblock/context state, `plane == 0`, and when `adjust_eob != 0`, `(*x).plane[0]`'s `qcoeff`, `dqcoeff`, and `eobs` are exclusively writable for this thread. |
 | `libaom/av1/encoder/txb_rdopt_utils.rs` | `fn get_dqv` | translated C | caller guarantees `dequant` points to readable DC/AC dequant entries covering index `usize::from(coeff_idx != 0)` and, when `iqmatrix` is non-null, `iqmatrix` points to a readable `qm_val_t` at index `coeff_idx`. |
+| `libaom/av1/encoder/wedge_utils.rs` | `fn av1_wedge_sse_from_residuals_c` | translated C | caller guarantees `N >= 0`, and when `N > 0`, `r1`, `d`, and `m` each point to at least `N` initialized, properly aligned elements. |
+| `libaom/av1/encoder/wedge_utils.rs` | `fn av1_wedge_sign_from_residuals_c` | translated C | caller guarantees `N > 0`, and `ds` and `m` each point to at least `N` initialized, properly aligned elements. |
+| `libaom/av1/encoder/wedge_utils.rs` | `fn av1_wedge_compute_delta_squares_c` | translated C | caller guarantees `N >= 0`, and when `N > 0`, `a` and `b` point to at least `N` initialized, properly aligned `i16` values, and `d` points to at least `N` writable, properly aligned `i16` values. `d` may alias `a` exactly (`d == a`, as used in-place by `pick_wedge`) or `b` exactly (`d == b`)—in which case `d` is already initialized—or be disjoint from both `a` and `b` (in which case `d` may be uninitialized). Partial overlap is forbidden. |
 | `platform.rs` | `unsafe` block in `assert_failed` | foreign call | the C library only reads the strings, which end with a NUL. |
 | `platform.rs` | `fn ferrisma_stderr` | foreign call | the C library initializes its standard streams before main. |
 | `platform.rs` | `fn ferrisma_feenableexcept` | foreign call | changes only the calling thread's floating-point trap mask. |
@@ -1888,7 +2019,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/bitstream.rs` | 26 | 0 | 2,152 | 2,978 | translated C |
 | `libaom/av1/encoder/block.rs` | 2 | 0 | 24 | 28 | translated C |
 | `libaom/av1/encoder/cnn.rs` | 21 | 0 | 563 | 1,100 | translated C |
-| `libaom/av1/encoder/compound_type.rs` | 35 | 35 | 5 | 2,463 | translated C |
+| `libaom/av1/encoder/compound_type.rs` | 17 | 0 | 218 | 1,749 | translated C |
 | `libaom/av1/encoder/context_tree.rs` | 10 | 0 | 80 | 289 | translated C |
 | `libaom/av1/encoder/cost.rs` | 1 | 0 | 50 | 16 | translated C |
 | `libaom/av1/encoder/dwt.rs` | 7 | 7 | 0 | 205 | translated C |
@@ -1896,7 +2027,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/encodeframe.rs` | 62 | 62 | 52 | 3,044 | translated C |
 | `libaom/av1/encoder/encodeframe_utils.rs` | 47 | 47 | 0 | 3,591 | translated C |
 | `libaom/av1/encoder/encodemb.rs` | 23 | 0 | 369 | 728 | translated C |
-| `libaom/av1/encoder/encodemv.rs` | 12 | 12 | 6 | 473 | translated C |
+| `libaom/av1/encoder/encodemv.rs` | 8 | 0 | 366 | 59 | translated C |
 | `libaom/av1/encoder/encoder.rs` | 615 | 615 | 25 | 13,389 | translated C |
 | `libaom/av1/encoder/encoder_alloc.rs` | 9 | 0 | 8 | 289 | translated C |
 | `libaom/av1/encoder/encoder_utils.rs` | 30 | 30 | 9 | 1,579 | translated C |
@@ -1910,16 +2041,16 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/hash.rs` | 2 | 0 | 41 | 9 | translated C |
 | `libaom/av1/encoder/hash_motion.rs` | 13 | 0 | 177 | 236 | translated C |
 | `libaom/av1/encoder/hybrid_fwd_txfm.rs` | 6 | 0 | 110 | 270 | translated C |
-| `libaom/av1/encoder/interp_search.rs` | 15 | 15 | 1 | 992 | translated C |
+| `libaom/av1/encoder/interp_search.rs` | 15 | 0 | 671 | 237 | translated C |
 | `libaom/av1/encoder/intra_mode_search.rs` | 15 | 0 | 671 | 1,356 | translated C |
 | `libaom/av1/encoder/intra_mode_search_utils.rs` | 4 | 0 | 122 | 107 | translated C |
 | `libaom/av1/encoder/level.rs` | 6 | 0 | 752 | 173 | translated C |
 | `libaom/av1/encoder/lookahead.rs` | 9 | 9 | 0 | 337 | translated C |
-| `libaom/av1/encoder/mcomp.rs` | 97 | 97 | 29 | 5,424 | translated C |
+| `libaom/av1/encoder/mcomp.rs` | 52 | 0 | 1,092 | 2,037 | translated C |
 | `libaom/av1/encoder/ml.rs` | 4 | 0 | 100 | 103 | translated C |
 | `libaom/av1/encoder/model_rd.rs` | 6 | 0 | 156 | 223 | translated C |
-| `libaom/av1/encoder/motion_search_facade.rs` | 15 | 15 | 21 | 1,977 | translated C |
-| `libaom/av1/encoder/mv_prec.rs` | 12 | 12 | 0 | 530 | translated C |
+| `libaom/av1/encoder/motion_search_facade.rs` | 9 | 0 | 291 | 1,326 | translated C |
+| `libaom/av1/encoder/mv_prec.rs` | 6 | 0 | 391 | 187 | translated C |
 | `libaom/av1/encoder/nonrd_opt.rs` | 16 | 16 | 0 | 1,205 | translated C |
 | `libaom/av1/encoder/nonrd_pickmode.rs` | 53 | 53 | 61 | 5,130 | translated C |
 | `libaom/av1/encoder/palette.rs` | 16 | 0 | 622 | 941 | translated C |
@@ -1935,7 +2066,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/rd.rs` | 31 | 0 | 1,071 | 474 | translated C |
 | `libaom/av1/encoder/rdopt.rs` | 108 | 108 | 121 | 9,656 | translated C |
 | `libaom/av1/encoder/rdopt_utils.rs` | 14 | 0 | 338 | 255 | translated C |
-| `libaom/av1/encoder/reconinter_enc.rs` | 28 | 28 | 0 | 1,496 | translated C |
+| `libaom/av1/encoder/reconinter_enc.rs` | 21 | 0 | 177 | 1,001 | translated C |
 | `libaom/av1/encoder/segmentation.rs` | 5 | 0 | 13 | 7 | translated C |
 | `libaom/av1/encoder/speed_features.rs` | 3 | 0 | 2,338 | 233 | translated C |
 | `libaom/av1/encoder/superres_scale.rs` | 7 | 0 | 139 | 371 | translated C |
@@ -1947,7 +2078,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/txb_rdopt.rs` | 6 | 0 | 997 | 348 | translated C |
 | `libaom/av1/encoder/txb_rdopt_utils.rs` | 1 | 0 | 9 | 3 | translated C |
 | `libaom/av1/encoder/var_based_part.rs` | 33 | 33 | 27 | 2,497 | translated C |
-| `libaom/av1/encoder/wedge_utils.rs` | 3 | 3 | 0 | 35 | translated C |
+| `libaom/av1/encoder/wedge_utils.rs` | 3 | 0 | 39 | 34 | translated C |
 | `libaom/third_party/fastfeat/fast.rs` | 1 | 1 | 0 | 19 | translated C |
 | `libaom/third_party/fastfeat/fast_9.rs` | 4 | 4 | 0 | 8,531 | translated C |
 | `libaom/third_party/fastfeat/nonmax.rs` | 1 | 1 | 0 | 181 | translated C |
