@@ -10,990 +10,1231 @@
  */
 
 // Ported from upstream/aom/av1/encoder/interp_search.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::av1::common::av1_common_int::{av1_num_planes, get_ref_scale_factors_const};
-use crate::av1::common::blockd::{
-    compound_ref0_mode, compound_ref1_mode, has_second_ref, have_newmv_in_inter_mode,
-    is_inter_block, is_intrabc_block,
-};
-use crate::av1::common::common_data::{block_size_high, block_size_wide, mi_size_wide_log2};
-use crate::av1::common::filter::{av1_broadcast_interp_filter, reset_interp_filter_allowed_mask};
 use crate::av1::common::pred_common::av1_get_pred_context_switchable_interp;
-use crate::av1::common::reconinter::{
-    av1_is_interp_needed, clamp_mv_to_umv_border_sb, set_default_interp_filters,
-};
+use crate::av1::common::reconinter::{av1_is_interp_needed, clamp_mv_to_umv_border_sb};
 use crate::av1::common::scale::av1_is_scaled;
-use crate::av1::encoder::encoder::{get_chessboard_index, get_frame_update_type};
+use crate::av1::encoder::encoder::get_frame_update_type;
 use crate::av1::encoder::model_rd::model_rd_sb_fn;
-use crate::av1::encoder::rd::{av1_init_rd_stats, av1_merge_rd_stats};
 use crate::av1::encoder::rdopt_utils::{restore_dst_buf, swap_dst_buf};
 use crate::av1::encoder::reconinter_enc::av1_enc_build_inter_predictor;
 use crate::av1::encoder::types::*;
-use crate::platform::c_assert;
 use crate::types::*;
-use libc::abs;
 
-static av1_interp_dual_filt_mask: [[u16; 3]; 2] = [
-    [
-        (1 << REG_REG as i32 | 1 << SMOOTH_REG as i32 | 1 << SHARP_REG as i32) as u16,
-        (1 << REG_SMOOTH as i32 | 1 << SMOOTH_SMOOTH as i32 | 1 << SHARP_SMOOTH as i32) as u16,
-        (1 << REG_SHARP as i32 | 1 << SMOOTH_SHARP as i32 | 1 << SHARP_SHARP as i32) as u16,
-    ],
-    [
-        (1 << REG_REG as i32 | 1 << REG_SMOOTH as i32 | 1 << REG_SHARP as i32) as u16,
-        (1 << SMOOTH_REG as i32 | 1 << SMOOTH_SMOOTH as i32 | 1 << SMOOTH_SHARP as i32) as u16,
-        (1 << SHARP_REG as i32 | 1 << SHARP_SMOOTH as i32 | 1 << SHARP_SHARP as i32) as u16,
-    ],
-];
-#[inline]
-unsafe extern "C-unwind" fn set_interp_filter_allowed_mask(
-    allow_interp_mask: *mut u16,
-    filt_type: DUAL_FILTER_TYPE,
-) {
-    *allow_interp_mask = (*allow_interp_mask as i32 | 1 << filt_type as i32) as u16;
-}
-#[inline]
-extern "C-unwind" fn get_interp_filter_allowed_mask(
-    allow_interp_mask: u16,
-    filt_type: DUAL_FILTER_TYPE,
-) -> u8 {
-    return (allow_interp_mask as i32 >> filt_type as i32 & 1) as u8;
-}
-static filter_sets: [int_interpfilters; 9] = [
-    int_interpfilters { as_int: 0 },
-    int_interpfilters { as_int: 0x10000 },
-    int_interpfilters { as_int: 0x20000 },
-    int_interpfilters { as_int: 0x1 },
-    int_interpfilters { as_int: 0x10001 },
-    int_interpfilters { as_int: 0x20001 },
-    int_interpfilters { as_int: 0x2 },
-    int_interpfilters { as_int: 0x10002 },
-    int_interpfilters { as_int: 0x20002 },
-];
-#[inline]
-unsafe extern "C-unwind" fn is_interp_filter_good_match(
-    st: *const INTERPOLATION_FILTER_STATS,
-    mi: *mut MB_MODE_INFO,
-    skip_level: i32,
-) -> i32 {
-    let is_comp: i32 = has_second_ref(mi) as i32;
-    let mut i: i32 = 0;
-    i = 0;
-    while i < 1 + is_comp {
-        if (*st).ref_frames[i as usize] as i32 != (*mi).ref_frame[i as usize] as i32 {
-            return i32::MAX;
-        }
-        i += 1;
+#[forbid(unsafe_code)]
+mod core {
+    use crate::av1::common::blockd::{
+        compound_ref0_mode, compound_ref1_mode, have_newmv_in_inter_mode,
+    };
+    use crate::av1::common::common_data::{block_size_high, block_size_wide, mi_size_wide_log2};
+    use crate::av1::encoder::encoder::get_chessboard_index;
+    use crate::av1::encoder::types::*;
+    use crate::platform::c_assert;
+    use crate::types::*;
+
+    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+    pub(super) struct FilterPair {
+        pub y_filter: u16,
+        pub x_filter: u16,
     }
-    if skip_level == 1 && is_comp != 0 {
-        if (*st).comp_type as i32 != (*mi).interinter_comp.type_0 as i32 {
-            return i32::MAX;
-        }
-        if (*st).compound_idx != (*mi).compound_idx() as i32 {
-            return i32::MAX;
+
+    impl FilterPair {
+        #[inline]
+        pub(super) const fn broadcast(f: InterpFilter) -> Self {
+            Self {
+                y_filter: f as u16,
+                x_filter: f as u16,
+            }
         }
     }
-    let mut mv_diff: i32 = 0;
-    i = 0;
-    while i < 1 + is_comp {
-        mv_diff += abs(
-            (*st).mv[i as usize].as_mv.row as i32 - (*mi).mv[i as usize].as_mv.row as i32
-        ) + abs(
-            (*st).mv[i as usize].as_mv.col as i32 - (*mi).mv[i as usize].as_mv.col as i32
-        );
-        i += 1;
+
+    pub(super) static AV1_INTERP_DUAL_FILT_MASK: [[u16; 3]; 2] = [
+        [
+            (1 << REG_REG as i32 | 1 << SMOOTH_REG as i32 | 1 << SHARP_REG as i32) as u16,
+            (1 << REG_SMOOTH as i32 | 1 << SMOOTH_SMOOTH as i32 | 1 << SHARP_SMOOTH as i32) as u16,
+            (1 << REG_SHARP as i32 | 1 << SMOOTH_SHARP as i32 | 1 << SHARP_SHARP as i32) as u16,
+        ],
+        [
+            (1 << REG_REG as i32 | 1 << REG_SMOOTH as i32 | 1 << REG_SHARP as i32) as u16,
+            (1 << SMOOTH_REG as i32 | 1 << SMOOTH_SMOOTH as i32 | 1 << SMOOTH_SHARP as i32) as u16,
+            (1 << SHARP_REG as i32 | 1 << SHARP_SMOOTH as i32 | 1 << SHARP_SHARP as i32) as u16,
+        ],
+    ];
+
+    pub(super) static FILTER_SETS: [FilterPair; 9] = [
+        FilterPair {
+            y_filter: 0,
+            x_filter: 0,
+        },
+        FilterPair {
+            y_filter: 0,
+            x_filter: 1,
+        },
+        FilterPair {
+            y_filter: 0,
+            x_filter: 2,
+        },
+        FilterPair {
+            y_filter: 1,
+            x_filter: 0,
+        },
+        FilterPair {
+            y_filter: 1,
+            x_filter: 1,
+        },
+        FilterPair {
+            y_filter: 1,
+            x_filter: 2,
+        },
+        FilterPair {
+            y_filter: 2,
+            x_filter: 0,
+        },
+        FilterPair {
+            y_filter: 2,
+            x_filter: 1,
+        },
+        FilterPair {
+            y_filter: 2,
+            x_filter: 2,
+        },
+    ];
+
+    #[inline]
+    pub(super) fn set_interp_filter_allowed_mask(
+        allow_interp_mask: &mut u16,
+        filt_type: DUAL_FILTER_TYPE,
+    ) {
+        *allow_interp_mask = (i32::from(*allow_interp_mask) | (1 << filt_type as i32)) as u16;
     }
-    return mv_diff;
-}
-#[inline]
-unsafe extern "C-unwind" fn save_interp_filter_search_stat(
-    mbmi: *mut MB_MODE_INFO,
-    rd: i64,
-    pred_sse: u32,
-    interp_filter_stats: *mut INTERPOLATION_FILTER_STATS,
-    mut interp_filter_stats_idx: i32,
-) -> i32 {
-    if interp_filter_stats_idx < MAX_INTERP_FILTER_STATS {
-        let stat: INTERPOLATION_FILTER_STATS = {
-            let init = INTERPOLATION_FILTER_STATS {
-                filters: (*mbmi).interp_filters,
-                mv: [(*mbmi).mv[0], (*mbmi).mv[1]],
-                ref_frames: [(*mbmi).ref_frame[0], (*mbmi).ref_frame[1]],
-                comp_type: (*mbmi).interinter_comp.type_0,
-                compound_idx: (*mbmi).compound_idx() as i32,
-                rd: rd,
-                pred_sse: pred_sse,
-            };
-            init
-        };
-        *interp_filter_stats.offset(interp_filter_stats_idx as isize) = stat;
-        interp_filter_stats_idx += 1;
+
+    #[inline]
+    pub(super) fn reset_interp_filter_allowed_mask(
+        allow_interp_mask: &mut u16,
+        filt_type: DUAL_FILTER_TYPE,
+    ) {
+        *allow_interp_mask = (i32::from(*allow_interp_mask) & !(1 << filt_type as i32)) as u16;
     }
-    return interp_filter_stats_idx;
-}
-#[inline]
-unsafe extern "C-unwind" fn find_interp_filter_in_stats(
-    mbmi: *mut MB_MODE_INFO,
-    interp_filter_stats: *mut INTERPOLATION_FILTER_STATS,
-    interp_filter_stats_idx: i32,
-    skip_level: i32,
-) -> i32 {
-    let thr: [[i32; 2]; 2] = [[0, 0], [3, 7]];
-    let is_comp: i32 = has_second_ref(mbmi) as i32;
-    let mut best: i32 = i32::MAX;
-    let mut match_0: i32 = -1;
-    let mut j: i32 = 0;
-    while j < interp_filter_stats_idx {
-        let st: *const INTERPOLATION_FILTER_STATS =
-            &raw mut *interp_filter_stats.offset(j as isize) as *mut INTERPOLATION_FILTER_STATS;
-        let mv_diff: i32 = is_interp_filter_good_match(st, mbmi, skip_level) as i32;
-        if mv_diff == 0 {
-            match_0 = j;
-            break;
+
+    #[inline]
+    pub(super) fn get_interp_filter_allowed_mask(
+        allow_interp_mask: u16,
+        filt_type: DUAL_FILTER_TYPE,
+    ) -> u8 {
+        ((i32::from(allow_interp_mask) >> filt_type as i32) & 1) as u8
+    }
+
+    #[inline]
+    pub(super) fn default_interp_filters(assign_filter: InterpFilter) -> FilterPair {
+        let f = if assign_filter as i32 == SWITCHABLE as i32 {
+            EIGHTTAP_REGULAR
         } else {
-            if mv_diff < best && mv_diff <= thr[(skip_level - 1) as usize][is_comp as usize] {
+            assign_filter
+        };
+        FilterPair::broadcast(f)
+    }
+
+    #[inline]
+    pub(super) fn init_rd_stats() -> RD_STATS {
+        RD_STATS {
+            rate: 0,
+            zero_rate: 0,
+            dist: 0,
+            rdcost: 0,
+            sse: 0,
+            skip_txfm: 1,
+        }
+    }
+
+    #[inline]
+    pub(super) fn merge_rd_stats(rd_stats_dst: &mut RD_STATS, rd_stats_src: &RD_STATS) {
+        rd_stats_dst.rate =
+            if (rd_stats_dst.rate as i64 + rd_stats_src.rate as i64) < i32::MAX as i64 {
+                rd_stats_dst.rate + rd_stats_src.rate
+            } else {
+                i32::MAX
+            };
+        if rd_stats_dst.zero_rate == 0 && rd_stats_src.zero_rate == 0 {
+            rd_stats_dst.zero_rate = 0;
+        } else {
+            rd_stats_dst.zero_rate = if (rd_stats_dst.zero_rate as i64
+                + rd_stats_src.zero_rate as i64)
+                < i32::MAX as i64
+            {
+                rd_stats_dst.zero_rate + rd_stats_src.zero_rate
+            } else {
+                i32::MAX
+            };
+        }
+        rd_stats_dst.dist =
+            if (rd_stats_dst.dist as i128 + rd_stats_src.dist as i128) < i64::MAX as i128 {
+                rd_stats_dst.dist + rd_stats_src.dist
+            } else {
+                i64::MAX
+            };
+        rd_stats_dst.sse =
+            if (rd_stats_dst.sse as i128 + rd_stats_src.sse as i128) < i64::MAX as i128 {
+                rd_stats_dst.sse + rd_stats_src.sse
+            } else {
+                i64::MAX
+            };
+        rd_stats_dst.skip_txfm &= rd_stats_src.skip_txfm;
+    }
+
+    #[derive(Copy, Clone)]
+    pub(super) struct StatEntry {
+        pub filters: FilterPair,
+        pub mv: [MV; 2],
+        pub ref_frames: [MV_REFERENCE_FRAME; 2],
+        pub comp_type: COMPOUND_TYPE,
+        pub compound_idx: i32,
+        pub rd: i64,
+        pub pred_sse: u32,
+    }
+
+    #[derive(Copy, Clone)]
+    pub(super) struct MbmiSnapshot {
+        pub mode: PREDICTION_MODE,
+        pub ref_frame: [MV_REFERENCE_FRAME; 2],
+        pub mv: [MV; 2],
+        pub comp_type: COMPOUND_TYPE,
+        pub compound_idx: i32,
+        pub comp_group_idx: i32,
+        pub ref_mv_idx: i32,
+        pub is_intrabc: bool,
+    }
+
+    impl MbmiSnapshot {
+        #[inline]
+        pub(super) fn is_compound(&self) -> bool {
+            i32::from(self.ref_frame[1]) > INTRA_FRAME
+        }
+    }
+
+    #[derive(Copy, Clone)]
+    pub(super) struct SearchConfig {
+        pub bsize: BLOCK_SIZE,
+        pub num_planes: i32,
+        pub rdmult: i32,
+        pub assign_filter: InterpFilter,
+        pub enable_dual_filter: bool,
+        pub need_search: bool,
+        pub default_interp_skip_flags: i32,
+        pub interp_filter_search_mask: u16,
+        pub use_interp_filter: i32,
+        pub use_more_sharp_interp: bool,
+        pub skip_model_rd_uv: bool,
+        pub cb_pred_filter_search: bool,
+        pub use_fast_interpolation_filter_search: bool,
+        pub adaptive_interp_filter_search: i32,
+        pub skip_sharp_interp_filter_search: bool,
+        pub sharpness: i32,
+        pub frame_number: i32,
+        pub mi_row: i32,
+        pub mi_col: i32,
+        pub above_inter_filters: Option<FilterPair>,
+        pub left_inter_filters: Option<FilterPair>,
+        pub update_type: FRAME_UPDATE_TYPE,
+        pub modelled_rd_min: Option<i64>,
+        pub ref_best_rd: i64,
+    }
+
+    pub(super) trait InterpSearchBackend {
+        fn get_interp_filters(&self) -> FilterPair;
+        fn set_interp_filters(&mut self, filters: FilterPair);
+        fn switchable_interp_cost(&self, ctx: usize, filter: usize) -> i32;
+        fn pred_ctx_switchable(&self, dir: i32) -> i32;
+        fn frame_interp_probs(&self, update_type: usize, ctx: usize) -> [i32; 3];
+        fn eval_model_rd(
+            &mut self,
+            bsize: BLOCK_SIZE,
+            plane_from: i32,
+            plane_to: i32,
+            is_skip_build_pred: i32,
+        ) -> RD_STATS;
+        fn build_inter_predictor_y(&mut self, bsize: BLOCK_SIZE);
+        fn swap_dst(&mut self, num_planes: i32);
+        fn restore_tmp_dst(&mut self, num_planes: i32);
+        fn is_ref_scaled(&self, ref_frame: MV_REFERENCE_FRAME) -> bool;
+        fn clamp_mv_umv(&self, mv: MV, plane_idx: usize) -> MV;
+        fn get_stat(&self, idx: usize) -> StatEntry;
+        fn set_stat(&mut self, idx: usize, entry: StatEntry);
+    }
+
+    #[inline]
+    pub(super) fn is_interp_filter_good_match(
+        st: &StatEntry,
+        mi: &MbmiSnapshot,
+        skip_level: i32,
+    ) -> i32 {
+        let is_comp = usize::from(mi.is_compound());
+        for i in 0..(1 + is_comp) {
+            if st.ref_frames[i] != mi.ref_frame[i] {
+                return i32::MAX;
+            }
+        }
+        if skip_level == 1 && is_comp != 0 {
+            if st.comp_type != mi.comp_type {
+                return i32::MAX;
+            }
+            if st.compound_idx != mi.compound_idx {
+                return i32::MAX;
+            }
+        }
+        let mut mv_diff = 0;
+        for i in 0..(1 + is_comp) {
+            mv_diff += (i32::from(st.mv[i].row) - i32::from(mi.mv[i].row)).abs()
+                + (i32::from(st.mv[i].col) - i32::from(mi.mv[i].col)).abs();
+        }
+        mv_diff
+    }
+
+    #[inline]
+    fn find_interp_filter_in_stats<B: InterpSearchBackend>(
+        backend: &B,
+        mi: &MbmiSnapshot,
+        stats_idx: i32,
+        skip_level: i32,
+    ) -> Option<(i32, StatEntry)> {
+        const THR: [[i32; 2]; 2] = [[0, 0], [3, 7]];
+        let is_comp = usize::from(mi.is_compound());
+        let mut best = i32::MAX;
+        let mut match_idx: i32 = -1;
+        for j in 0..stats_idx {
+            let st = backend.get_stat(j as usize);
+            let mv_diff = is_interp_filter_good_match(&st, mi, skip_level);
+            if mv_diff == 0 {
+                match_idx = j;
+                break;
+            }
+            if mv_diff < best && mv_diff <= THR[(skip_level - 1) as usize][is_comp] {
                 best = mv_diff;
-                match_0 = j;
+                match_idx = j;
             }
-            j += 1;
+        }
+        if match_idx != -1 {
+            Some((match_idx, backend.get_stat(match_idx as usize)))
+        } else {
+            None
         }
     }
-    if match_0 != -1 {
-        (*mbmi).interp_filters = (*interp_filter_stats.offset(match_0 as isize)).filters;
-        return match_0;
-    }
-    return -1;
-}
-unsafe extern "C-unwind" fn find_interp_filter_match(
-    mbmi: *mut MB_MODE_INFO,
-    cpi: *const AV1_COMP,
-    assign_filter: InterpFilter,
-    need_search: i32,
-    interp_filter_stats: *mut INTERPOLATION_FILTER_STATS,
-    interp_filter_stats_idx: i32,
-) -> i32 {
-    let mut match_found_idx: i32 = -1;
-    if (*cpi).sf.interp_sf.use_interp_filter != 0 && need_search != 0 {
-        match_found_idx = find_interp_filter_in_stats(
-            mbmi,
-            interp_filter_stats,
-            interp_filter_stats_idx,
-            (*cpi).sf.interp_sf.use_interp_filter,
-        );
-    }
-    if need_search == 0 || match_found_idx == -1 {
-        set_default_interp_filters(mbmi, assign_filter);
-    }
-    return match_found_idx;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_switchable_rate(
-    x: *mut MACROBLOCK,
-    filters: int_interpfilters,
-    ctx: *const i32,
-    dual_filter: i32,
-) -> i32 {
-    let filter0: InterpFilter = filters.as_filters.y_filter as InterpFilter;
-    let mut inter_filter_cost: i32 =
-        (*x).mode_costs.switchable_interp_costs[*ctx.offset(0) as usize][filter0 as usize];
-    if dual_filter != 0 {
-        let filter1: InterpFilter = filters.as_filters.x_filter as InterpFilter;
-        inter_filter_cost +=
-            (*x).mode_costs.switchable_interp_costs[*ctx.offset(1) as usize][filter1 as usize];
-    }
-    return SWITCHABLE_INTERP_RATE_FACTOR * inter_filter_cost;
-}
-#[inline]
-unsafe extern "C-unwind" fn interp_model_rd_eval(
-    x: *mut MACROBLOCK,
-    cpi: *const AV1_COMP,
-    bsize: BLOCK_SIZE,
-    orig_dst: *const BUFFER_SET,
-    plane_from: i32,
-    plane_to: i32,
-    rd_stats: *mut RD_STATS,
-    is_skip_build_pred: i32,
-) {
-    let cm: *const AV1_COMMON = &(*cpi).common;
-    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let mut tmp_rd_stats: RD_STATS = RD_STATS {
-        rate: 0,
-        zero_rate: 0,
-        dist: 0,
-        rdcost: 0,
-        sse: 0,
-        skip_txfm: 0,
-    };
-    av1_init_rd_stats(&raw mut tmp_rd_stats);
-    if is_skip_build_pred == 0 {
-        let mi_row: i32 = (*xd).mi_row;
-        let mi_col: i32 = (*xd).mi_col;
-        av1_enc_build_inter_predictor(
-            cm, xd, mi_row, mi_col, orig_dst, bsize, plane_from, plane_to,
-        );
-    }
-    (model_rd_sb_fn[(if (*cpi).sf.rt_sf.use_simple_rd_model != 0 {
-        MODELRD_LEGACY as i32
-    } else {
-        MODELRD_TYPE_INTERP_FILTER
-    }) as usize])
-        .expect("non-null function pointer")(
-        cpi,
-        bsize,
-        x,
-        xd,
-        plane_from,
-        plane_to,
-        &raw mut tmp_rd_stats.rate,
-        &raw mut tmp_rd_stats.dist,
-        &raw mut tmp_rd_stats.skip_txfm,
-        &raw mut tmp_rd_stats.sse,
-        0 as *mut i32,
-        0 as *mut i64,
-        0 as *mut i64,
-    );
-    av1_merge_rd_stats(rd_stats, &raw mut tmp_rd_stats);
-}
-#[inline]
-unsafe extern "C-unwind" fn interpolation_filter_rd(
-    x: *mut MACROBLOCK,
-    cpi: *const AV1_COMP,
-    tile_data: *const TileDataEnc,
-    bsize: BLOCK_SIZE,
-    orig_dst: *const BUFFER_SET,
-    rd: *mut i64,
-    rd_stats_luma: *mut RD_STATS,
-    rd_stats: *mut RD_STATS,
-    switchable_rate: *mut i32,
-    dst_bufs: *mut *const BUFFER_SET,
-    filter_idx: i32,
-    switchable_ctx: *const i32,
-    skip_pred: i32,
-) -> i64 {
-    let cm: *const AV1_COMMON = &(*cpi).common;
-    let interp_search_flags: *const InterpSearchFlags = &(*cpi).interp_search_flags;
-    let num_planes: i32 = av1_num_planes(cm) as i32;
-    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    let mut this_rd_stats_luma: RD_STATS = RD_STATS {
-        rate: 0,
-        zero_rate: 0,
-        dist: 0,
-        rdcost: 0,
-        sse: 0,
-        skip_txfm: 0,
-    };
-    let mut this_rd_stats: RD_STATS = RD_STATS {
-        rate: 0,
-        zero_rate: 0,
-        dist: 0,
-        rdcost: 0,
-        sse: 0,
-        skip_txfm: 0,
-    };
-    av1_init_rd_stats(&raw mut this_rd_stats_luma);
-    this_rd_stats = *rd_stats_luma;
-    let last_best: int_interpfilters = (*mbmi).interp_filters;
-    (*mbmi).interp_filters = filter_sets[filter_idx as usize];
-    let is_sharp: i32 = ((*mbmi).interp_filters.as_filters.x_filter as i32 == MULTITAP_SHARP as i32
-        || (*mbmi).interp_filters.as_filters.y_filter as i32 == MULTITAP_SHARP as i32)
-        as i32;
-    let mul: i32 = if is_sharp != 0 && (*cpi).sf.interp_sf.use_more_sharp_interp != 0 {
-        90
-    } else {
-        100
-    };
-    let tmp_rs: i32 = get_switchable_rate(
-        x,
-        (*mbmi).interp_filters,
-        switchable_ctx,
-        (*(*cm).seq_params).enable_dual_filter as i32,
-    ) as i32;
-    let min_rd: i64 = (tmp_rs as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-        + (0 * (1 << RDDIV_BITS)) as i64;
-    if min_rd * mul as i64 / 100 as i64 > *rd {
-        (*mbmi).interp_filters = last_best;
-        return 0 as i64;
-    }
-    c_assert!(
-        (*rd_stats_luma).rate >= 0 && (*rd_stats).rate >= 0,
-        c"(rd_stats_luma->rate >= 0) && (rd_stats->rate >= 0)",
-        c"upstream/aom/av1/encoder/interp_search.c",
-        191,
-        c"interpolation_filter_rd"
-    );
-    c_assert!(
-        (*rd_stats_luma).dist >= 0 as i64 && (*rd_stats).dist >= 0 as i64,
-        c"(rd_stats_luma->dist >= 0) && (rd_stats->dist >= 0)",
-        c"upstream/aom/av1/encoder/interp_search.c",
-        192,
-        c"interpolation_filter_rd"
-    );
-    c_assert!(
-        (*rd_stats_luma).sse >= 0 as i64 && (*rd_stats).sse >= 0 as i64,
-        c"(rd_stats_luma->sse >= 0) && (rd_stats->sse >= 0)",
-        c"upstream/aom/av1/encoder/interp_search.c",
-        193,
-        c"interpolation_filter_rd"
-    );
-    c_assert!(
-        (*rd_stats_luma).skip_txfm as i32 == 0 || (*rd_stats_luma).skip_txfm as i32 == 1,
-        c"(rd_stats_luma->skip_txfm == 0) || (rd_stats_luma->skip_txfm == 1)",
-        c"upstream/aom/av1/encoder/interp_search.c",
-        194,
-        c"interpolation_filter_rd"
-    );
-    c_assert!(
-        (*rd_stats).skip_txfm as i32 == 0 || (*rd_stats).skip_txfm as i32 == 1,
-        c"(rd_stats->skip_txfm == 0) || (rd_stats->skip_txfm == 1)",
-        c"upstream/aom/av1/encoder/interp_search.c",
-        195,
-        c"interpolation_filter_rd"
-    );
-    c_assert!(
-        skip_pred >= 0 && skip_pred <= (*interp_search_flags).default_interp_skip_flags,
-        c"(skip_pred >= 0) && (skip_pred <= interp_search_flags->default_interp_skip_flags)",
-        c"upstream/aom/av1/encoder/interp_search.c",
-        197,
-        c"interpolation_filter_rd"
-    );
-    let tmp_skip_pred: i32 = if skip_pred == (*interp_search_flags).default_interp_skip_flags {
-        INTERP_SKIP_LUMA_SKIP_CHROMA as i32
-    } else {
-        skip_pred
-    };
-    c_assert!(!(tmp_skip_pred == INTERP_EVAL_LUMA_SKIP_CHROMA as i32)
-            || (*cpi).sf.interp_sf.skip_model_rd_uv != 0, c"IMPLIES(tmp_skip_pred == INTERP_EVAL_LUMA_SKIP_CHROMA, cpi->sf.interp_sf.skip_model_rd_uv)", c"upstream/aom/av1/encoder/interp_search.c", 211, c"interpolation_filter_rd");
-    if tmp_skip_pred == INTERP_SKIP_LUMA_SKIP_CHROMA as i32 {
-        this_rd_stats = *rd_stats;
-    } else {
-        if tmp_skip_pred == INTERP_EVAL_LUMA_EVAL_CHROMA as i32
-            || tmp_skip_pred == INTERP_EVAL_LUMA_SKIP_CHROMA as i32
-        {
-            interp_model_rd_eval(
-                x,
-                cpi,
-                bsize,
-                orig_dst,
-                AOM_PLANE_Y,
-                AOM_PLANE_Y,
-                &raw mut this_rd_stats_luma,
-                0,
-            );
-            this_rd_stats = this_rd_stats_luma;
+
+    #[inline]
+    fn get_switchable_rate<B: InterpSearchBackend>(
+        backend: &B,
+        filters: FilterPair,
+        ctx: [i32; 2],
+        dual_filter: bool,
+    ) -> i32 {
+        let filter0 = filters.y_filter as usize;
+        let mut inter_filter_cost = backend.switchable_interp_cost(ctx[0] as usize, filter0);
+        if dual_filter {
+            let filter1 = filters.x_filter as usize;
+            inter_filter_cost += backend.switchable_interp_cost(ctx[1] as usize, filter1);
         }
-        if tmp_skip_pred == INTERP_EVAL_LUMA_EVAL_CHROMA as i32
-            || tmp_skip_pred == INTERP_SKIP_LUMA_EVAL_CHROMA as i32
-        {
-            let mut plane: i32 = 1;
-            while plane < num_planes {
-                let tmp_rd: i64 = ((tmp_rs + this_rd_stats.rate) as i64 * (*x).rdmult as i64
-                    + (1 << 9 >> 1) as i64
-                    >> 9)
-                    + this_rd_stats.dist * (1 << RDDIV_BITS) as i64;
-                if tmp_rd * mul as i64 / 100 as i64 >= *rd {
-                    (*mbmi).interp_filters = last_best;
-                    return 0 as i64;
+        SWITCHABLE_INTERP_RATE_FACTOR * inter_filter_cost
+    }
+
+    use crate::av1::encoder::compound_type::core::rd_cost;
+
+    struct SearchState<'a> {
+        rd: &'a mut i64,
+        rd_stats_luma: RD_STATS,
+        rd_stats: RD_STATS,
+        switchable_rate: &'a mut i32,
+        recalc_luma_mc_data: i32,
+        switchable_ctx: [i32; 2],
+    }
+
+    fn interpolation_filter_rd<B: InterpSearchBackend>(
+        backend: &mut B,
+        cfg: &SearchConfig,
+        st: &mut SearchState<'_>,
+        filter_idx: i32,
+        skip_pred: i32,
+    ) -> i64 {
+        let mut this_rd_stats_luma = init_rd_stats();
+        let mut this_rd_stats = st.rd_stats_luma;
+        let last_best = backend.get_interp_filters();
+        let trial_filters = FILTER_SETS[filter_idx as usize];
+        backend.set_interp_filters(trial_filters);
+
+        let is_sharp = i32::from(trial_filters.x_filter) == MULTITAP_SHARP as i32
+            || i32::from(trial_filters.y_filter) == MULTITAP_SHARP as i32;
+        let mul: i64 = if is_sharp && cfg.use_more_sharp_interp {
+            90
+        } else {
+            100
+        };
+        let tmp_rs = get_switchable_rate(
+            backend,
+            trial_filters,
+            st.switchable_ctx,
+            cfg.enable_dual_filter,
+        );
+        let min_rd = rd_cost(cfg.rdmult, tmp_rs, 0);
+        if min_rd * mul / 100 > *st.rd {
+            backend.set_interp_filters(last_best);
+            return 0;
+        }
+
+        c_assert!(
+            st.rd_stats_luma.rate >= 0 && st.rd_stats.rate >= 0,
+            c"(rd_stats_luma->rate >= 0) && (rd_stats->rate >= 0)",
+            c"upstream/aom/av1/encoder/interp_search.c",
+            191,
+            c"interpolation_filter_rd"
+        );
+        c_assert!(
+            st.rd_stats_luma.dist >= 0 && st.rd_stats.dist >= 0,
+            c"(rd_stats_luma->dist >= 0) && (rd_stats->dist >= 0)",
+            c"upstream/aom/av1/encoder/interp_search.c",
+            192,
+            c"interpolation_filter_rd"
+        );
+        c_assert!(
+            st.rd_stats_luma.sse >= 0 && st.rd_stats.sse >= 0,
+            c"(rd_stats_luma->sse >= 0) && (rd_stats->sse >= 0)",
+            c"upstream/aom/av1/encoder/interp_search.c",
+            193,
+            c"interpolation_filter_rd"
+        );
+        c_assert!(
+            st.rd_stats_luma.skip_txfm == 0 || st.rd_stats_luma.skip_txfm == 1,
+            c"(rd_stats_luma->skip_txfm == 0) || (rd_stats_luma->skip_txfm == 1)",
+            c"upstream/aom/av1/encoder/interp_search.c",
+            194,
+            c"interpolation_filter_rd"
+        );
+        c_assert!(
+            st.rd_stats.skip_txfm == 0 || st.rd_stats.skip_txfm == 1,
+            c"(rd_stats->skip_txfm == 0) || (rd_stats->skip_txfm == 1)",
+            c"upstream/aom/av1/encoder/interp_search.c",
+            195,
+            c"interpolation_filter_rd"
+        );
+        c_assert!(
+            skip_pred >= 0 && skip_pred <= cfg.default_interp_skip_flags,
+            c"(skip_pred >= 0) && (skip_pred <= interp_search_flags->default_interp_skip_flags)",
+            c"upstream/aom/av1/encoder/interp_search.c",
+            197,
+            c"interpolation_filter_rd"
+        );
+
+        let tmp_skip_pred = if skip_pred == cfg.default_interp_skip_flags {
+            INTERP_SKIP_LUMA_SKIP_CHROMA as i32
+        } else {
+            skip_pred
+        };
+        c_assert!(
+            !(tmp_skip_pred == INTERP_EVAL_LUMA_SKIP_CHROMA as i32) || cfg.skip_model_rd_uv,
+            c"IMPLIES(tmp_skip_pred == INTERP_EVAL_LUMA_SKIP_CHROMA, cpi->sf.interp_sf.skip_model_rd_uv)",
+            c"upstream/aom/av1/encoder/interp_search.c",
+            211,
+            c"interpolation_filter_rd"
+        );
+
+        if tmp_skip_pred == INTERP_SKIP_LUMA_SKIP_CHROMA as i32 {
+            this_rd_stats = st.rd_stats;
+        } else {
+            if tmp_skip_pred == INTERP_EVAL_LUMA_EVAL_CHROMA as i32
+                || tmp_skip_pred == INTERP_EVAL_LUMA_SKIP_CHROMA as i32
+            {
+                let eval = backend.eval_model_rd(cfg.bsize, AOM_PLANE_Y, AOM_PLANE_Y, 0);
+                merge_rd_stats(&mut this_rd_stats_luma, &eval);
+                this_rd_stats = this_rd_stats_luma;
+            }
+            if tmp_skip_pred == INTERP_EVAL_LUMA_EVAL_CHROMA as i32
+                || tmp_skip_pred == INTERP_SKIP_LUMA_EVAL_CHROMA as i32
+            {
+                for plane in 1..cfg.num_planes {
+                    let tmp_rd =
+                        rd_cost(cfg.rdmult, tmp_rs + this_rd_stats.rate, this_rd_stats.dist);
+                    if tmp_rd * mul / 100 >= *st.rd {
+                        backend.set_interp_filters(last_best);
+                        return 0;
+                    }
+                    let eval = backend.eval_model_rd(cfg.bsize, plane, plane, 0);
+                    merge_rd_stats(&mut this_rd_stats, &eval);
                 }
-                interp_model_rd_eval(
-                    x,
-                    cpi,
-                    bsize,
-                    orig_dst,
-                    plane,
-                    plane,
-                    &raw mut this_rd_stats,
-                    0,
-                );
-                plane += 1;
             }
         }
-    }
-    let tmp_rd_0: i64 =
-        ((tmp_rs + this_rd_stats.rate) as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
-            + this_rd_stats.dist * (1 << RDDIV_BITS) as i64;
-    if (tmp_rd_0 * mul as i64 / 100 as i64) < *rd {
-        *rd = tmp_rd_0;
-        *switchable_rate = tmp_rs;
-        if skip_pred != (*interp_search_flags).default_interp_skip_flags {
-            if skip_pred == INTERP_EVAL_LUMA_EVAL_CHROMA as i32 {
-                *rd_stats_luma = this_rd_stats_luma;
-                *rd_stats = this_rd_stats;
-                (*x).recalc_luma_mc_data = 0;
-            } else if skip_pred == INTERP_SKIP_LUMA_EVAL_CHROMA as i32 {
-                *rd_stats = this_rd_stats;
-                (*x).recalc_luma_mc_data ^= 1;
+
+        let tmp_rd = rd_cost(cfg.rdmult, tmp_rs + this_rd_stats.rate, this_rd_stats.dist);
+        if tmp_rd * mul / 100 < *st.rd {
+            *st.rd = tmp_rd;
+            *st.switchable_rate = tmp_rs;
+            if skip_pred != cfg.default_interp_skip_flags {
+                if skip_pred == INTERP_EVAL_LUMA_EVAL_CHROMA as i32 {
+                    st.rd_stats_luma = this_rd_stats_luma;
+                    st.rd_stats = this_rd_stats;
+                    st.recalc_luma_mc_data = 0;
+                } else if skip_pred == INTERP_SKIP_LUMA_EVAL_CHROMA as i32 {
+                    st.rd_stats = this_rd_stats;
+                    st.recalc_luma_mc_data ^= 1;
+                }
+                backend.swap_dst(cfg.num_planes);
             }
-            swap_dst_buf(xd, dst_bufs, num_planes);
+            return 1;
         }
-        return 1 as i64;
-    }
-    (*mbmi).interp_filters = last_best;
-    return 0 as i64;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_pred_filter_search_allowed(
-    cpi: *const AV1_COMP,
-    xd: *mut MACROBLOCKD,
-    bsize: BLOCK_SIZE,
-    af: *mut int_interpfilters,
-    lf: *mut int_interpfilters,
-) -> INTERP_PRED_TYPE {
-    let cm: *const AV1_COMMON = &(*cpi).common;
-    let above_mbmi: *const MB_MODE_INFO = (*xd).above_mbmi;
-    let left_mbmi: *const MB_MODE_INFO = (*xd).left_mbmi;
-    let bsl: i32 = mi_size_wide_log2[bsize as usize] as i32;
-    let mut is_horiz_eq: i32 = 0;
-    let mut is_vert_eq: i32 = 0;
-    if !above_mbmi.is_null() && is_inter_block(above_mbmi) != 0 {
-        *af = (*above_mbmi).interp_filters;
-    }
-    if !left_mbmi.is_null() && is_inter_block(left_mbmi) != 0 {
-        *lf = (*left_mbmi).interp_filters;
-    }
-    if (*af).as_filters.x_filter as i32 != INTERP_INVALID as i32 {
-        is_horiz_eq = ((*af).as_filters.x_filter as i32 == (*lf).as_filters.x_filter as i32) as i32;
-    }
-    if (*af).as_filters.y_filter as i32 != INTERP_INVALID as i32 {
-        is_vert_eq = ((*af).as_filters.y_filter as i32 == (*lf).as_filters.y_filter as i32) as i32;
-    }
-    let pred_filter_type: INTERP_PRED_TYPE = ((is_vert_eq << 1) + is_horiz_eq) as INTERP_PRED_TYPE;
-    let mi_row: i32 = (*xd).mi_row;
-    let mi_col: i32 = (*xd).mi_col;
-    let mut pred_filter_enable: i32 = if (*cpi).sf.interp_sf.cb_pred_filter_search != 0 {
-        (mi_row + mi_col >> bsl) + get_chessboard_index((*cm).current_frame.frame_number as i32)
-            & 0x1
-    } else {
+        backend.set_interp_filters(last_best);
         0
-    };
-    pred_filter_enable &= (is_horiz_eq != 0 || is_vert_eq != 0) as i32;
-    return (pred_filter_enable * pred_filter_type as i32) as INTERP_PRED_TYPE;
-}
-unsafe extern "C-unwind" fn find_best_interp_rd_facade(
-    x: *mut MACROBLOCK,
-    cpi: *const AV1_COMP,
-    tile_data: *const TileDataEnc,
-    bsize: BLOCK_SIZE,
-    orig_dst: *const BUFFER_SET,
-    rd: *mut i64,
-    rd_stats_y: *mut RD_STATS,
-    rd_stats: *mut RD_STATS,
-    switchable_rate: *mut i32,
-    dst_bufs: *mut *const BUFFER_SET,
-    switchable_ctx: *const i32,
-    skip_pred: i32,
-    allow_interp_mask: u16,
-    is_w4_or_h4: i32,
-) -> DUAL_FILTER_TYPE {
-    let mut tmp_skip_pred: i32 = skip_pred;
-    let mut best_filt_type: DUAL_FILTER_TYPE = REG_REG as i32 as DUAL_FILTER_TYPE;
-    if allow_interp_mask as i32 == 0 {
-        return best_filt_type;
     }
-    tmp_skip_pred = if is_w4_or_h4 != 0 {
-        (*cpi).interp_search_flags.default_interp_skip_flags
-    } else {
-        skip_pred
-    };
-    let mut filt_type: i32 = SHARP_SHARP as i32;
-    while filt_type >= REG_REG as i32 {
-        let is_filter_allowed: i32 =
-            get_interp_filter_allowed_mask(allow_interp_mask, filt_type as DUAL_FILTER_TYPE) as i32;
-        if is_filter_allowed != 0 {
-            if interpolation_filter_rd(
-                x,
-                cpi,
-                tile_data,
-                bsize,
-                orig_dst,
-                rd,
-                rd_stats_y,
-                rd_stats,
-                switchable_rate,
-                dst_bufs,
-                filt_type,
-                switchable_ctx,
-                tmp_skip_pred,
-            ) != 0
+
+    pub(super) fn is_pred_filter_search_allowed(
+        cfg: &SearchConfig,
+    ) -> (INTERP_PRED_TYPE, FilterPair, FilterPair) {
+        let bsl = i32::from(mi_size_wide_log2[cfg.bsize as usize]);
+        let invalid = FilterPair::broadcast(INTERP_INVALID);
+        let af = cfg.above_inter_filters.unwrap_or(invalid);
+        let lf = cfg.left_inter_filters.unwrap_or(invalid);
+        let is_horiz_eq = if i32::from(af.x_filter) != INTERP_INVALID as i32 {
+            i32::from(af.x_filter == lf.x_filter)
+        } else {
+            0
+        };
+        let is_vert_eq = if i32::from(af.y_filter) != INTERP_INVALID as i32 {
+            i32::from(af.y_filter == lf.y_filter)
+        } else {
+            0
+        };
+        let pred_filter_type = ((is_vert_eq << 1) + is_horiz_eq) as INTERP_PRED_TYPE;
+        let mut pred_filter_enable = if cfg.cb_pred_filter_search {
+            (((cfg.mi_row + cfg.mi_col) >> bsl) + get_chessboard_index(cfg.frame_number)) & 0x1
+        } else {
+            0
+        };
+        pred_filter_enable &= i32::from(is_horiz_eq != 0 || is_vert_eq != 0);
+        (
+            (pred_filter_enable * pred_filter_type as i32) as INTERP_PRED_TYPE,
+            af,
+            lf,
+        )
+    }
+
+    fn find_best_interp_rd_facade<B: InterpSearchBackend>(
+        backend: &mut B,
+        cfg: &SearchConfig,
+        st: &mut SearchState<'_>,
+        skip_pred: i32,
+        allow_interp_mask: u16,
+        is_w4_or_h4: bool,
+    ) -> DUAL_FILTER_TYPE {
+        let mut best_filt_type = REG_REG as DUAL_FILTER_TYPE;
+        if allow_interp_mask == 0 {
+            return best_filt_type;
+        }
+        let mut tmp_skip_pred = if is_w4_or_h4 {
+            cfg.default_interp_skip_flags
+        } else {
+            skip_pred
+        };
+        for filt_type in (REG_REG as i32..=SHARP_SHARP as i32).rev() {
+            if get_interp_filter_allowed_mask(allow_interp_mask, filt_type as DUAL_FILTER_TYPE) != 0
+                && interpolation_filter_rd(backend, cfg, st, filt_type, tmp_skip_pred) != 0
             {
                 best_filt_type = filt_type as DUAL_FILTER_TYPE;
             }
+            tmp_skip_pred = skip_pred;
         }
-        tmp_skip_pred = skip_pred;
-        filt_type -= 1;
+        best_filt_type
     }
-    return best_filt_type;
-}
-#[inline]
-unsafe extern "C-unwind" fn pred_dual_interp_filter_rd(
-    x: *mut MACROBLOCK,
-    cpi: *const AV1_COMP,
-    tile_data: *const TileDataEnc,
-    bsize: BLOCK_SIZE,
-    orig_dst: *const BUFFER_SET,
-    rd: *mut i64,
-    rd_stats_y: *mut RD_STATS,
-    rd_stats: *mut RD_STATS,
-    switchable_rate: *mut i32,
-    dst_bufs: *mut *const BUFFER_SET,
-    switchable_ctx: *const i32,
-    skip_pred: i32,
-    pred_filt_type: INTERP_PRED_TYPE,
-    af: *mut int_interpfilters,
-    lf: *mut int_interpfilters,
-) {
-    c_assert!(
-        pred_filt_type as i32 > INTERP_HORZ_NEQ_VERT_NEQ as i32,
-        c"pred_filt_type > INTERP_HORZ_NEQ_VERT_NEQ",
-        c"upstream/aom/av1/encoder/interp_search.c",
-        355,
-        c"pred_dual_interp_filter_rd"
-    );
-    c_assert!(
-        (pred_filt_type as i32) < INTERP_PRED_TYPE_ALL as i32,
-        c"pred_filt_type < INTERP_PRED_TYPE_ALL",
-        c"upstream/aom/av1/encoder/interp_search.c",
-        356,
-        c"pred_dual_interp_filter_rd"
-    );
-    let mut allowed_interp_mask: u16 = 0 as u16;
-    if pred_filt_type as i32 == INTERP_HORZ_EQ_VERT_NEQ as i32 {
-        allowed_interp_mask = av1_interp_dual_filt_mask[(pred_filt_type as i32 - 1) as usize]
-            [(*af).as_filters.x_filter as usize];
-    } else if pred_filt_type as i32 == INTERP_HORZ_NEQ_VERT_EQ as i32 {
-        allowed_interp_mask = av1_interp_dual_filt_mask[(pred_filt_type as i32 - 1) as usize]
-            [(*af).as_filters.y_filter as usize];
-    } else {
-        let filt_type: i32 = (*af).as_filters.x_filter as i32
-            + (*af).as_filters.y_filter as i32 * SWITCHABLE_FILTERS as i32;
-        set_interp_filter_allowed_mask(&raw mut allowed_interp_mask, filt_type as DUAL_FILTER_TYPE);
-    }
-    reset_interp_filter_allowed_mask(
-        &raw mut allowed_interp_mask,
-        REG_REG as i32 as DUAL_FILTER_TYPE,
-    );
-    find_best_interp_rd_facade(
-        x,
-        cpi,
-        tile_data,
-        bsize,
-        orig_dst,
-        rd,
-        rd_stats_y,
-        rd_stats,
-        switchable_rate,
-        dst_bufs,
-        switchable_ctx,
-        skip_pred,
-        allowed_interp_mask,
-        0,
-    );
-}
-#[inline]
-unsafe extern "C-unwind" fn fast_dual_interp_filter_rd(
-    x: *mut MACROBLOCK,
-    cpi: *const AV1_COMP,
-    tile_data: *const TileDataEnc,
-    bsize: BLOCK_SIZE,
-    orig_dst: *const BUFFER_SET,
-    rd: *mut i64,
-    rd_stats_y: *mut RD_STATS,
-    rd_stats: *mut RD_STATS,
-    switchable_rate: *mut i32,
-    dst_bufs: *mut *const BUFFER_SET,
-    switchable_ctx: *const i32,
-    skip_hor: i32,
-    skip_ver: i32,
-) {
-    let interp_search_flags: *const InterpSearchFlags = &(*cpi).interp_search_flags;
-    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    let mut pred_filter_type: INTERP_PRED_TYPE =
-        INTERP_HORZ_NEQ_VERT_NEQ as i32 as INTERP_PRED_TYPE;
-    let mut af: int_interpfilters = av1_broadcast_interp_filter(INTERP_INVALID);
-    let mut lf: int_interpfilters = af;
-    if have_newmv_in_inter_mode((*mbmi).mode) == 0 {
-        pred_filter_type = is_pred_filter_search_allowed(cpi, xd, bsize, &raw mut af, &raw mut lf);
-    }
-    if pred_filter_type != 0 {
-        pred_dual_interp_filter_rd(
-            x,
-            cpi,
-            tile_data,
-            bsize,
-            orig_dst,
-            rd,
-            rd_stats_y,
-            rd_stats,
-            switchable_rate,
-            dst_bufs,
-            switchable_ctx,
-            skip_hor & skip_ver,
-            pred_filter_type,
-            &raw mut af,
-            &raw mut lf,
+
+    fn pred_dual_interp_filter_rd<B: InterpSearchBackend>(
+        backend: &mut B,
+        cfg: &SearchConfig,
+        st: &mut SearchState<'_>,
+        skip_pred: i32,
+        pred_filt_type: INTERP_PRED_TYPE,
+        af: FilterPair,
+    ) {
+        c_assert!(
+            pred_filt_type as i32 > INTERP_HORZ_NEQ_VERT_NEQ as i32,
+            c"pred_filt_type > INTERP_HORZ_NEQ_VERT_NEQ",
+            c"upstream/aom/av1/encoder/interp_search.c",
+            355,
+            c"pred_dual_interp_filter_rd"
         );
-    } else {
-        let bw: i32 = block_size_wide[bsize as usize] as i32;
-        let bh: i32 = block_size_high[bsize as usize] as i32;
-        let mut best_dual_mode: i32 = 0;
-        let mut skip_pred: i32 = if bw <= 4 {
-            (*interp_search_flags).default_interp_skip_flags
+        c_assert!(
+            (pred_filt_type as i32) < INTERP_PRED_TYPE_ALL as i32,
+            c"pred_filt_type < INTERP_PRED_TYPE_ALL",
+            c"upstream/aom/av1/encoder/interp_search.c",
+            356,
+            c"pred_dual_interp_filter_rd"
+        );
+        let mut allowed_interp_mask: u16 = 0;
+        if pred_filt_type as i32 == INTERP_HORZ_EQ_VERT_NEQ as i32 {
+            allowed_interp_mask = AV1_INTERP_DUAL_FILT_MASK[(pred_filt_type as i32 - 1) as usize]
+                [af.x_filter as usize];
+        } else if pred_filt_type as i32 == INTERP_HORZ_NEQ_VERT_EQ as i32 {
+            allowed_interp_mask = AV1_INTERP_DUAL_FILT_MASK[(pred_filt_type as i32 - 1) as usize]
+                [af.y_filter as usize];
         } else {
-            skip_hor
-        };
-        let mut i: i32 = SWITCHABLE_FILTERS as i32 - 1;
-        while i >= 1 {
-            if interpolation_filter_rd(
-                x,
-                cpi,
-                tile_data,
-                bsize,
-                orig_dst,
-                rd,
-                rd_stats_y,
-                rd_stats,
-                switchable_rate,
-                dst_bufs,
-                i,
-                switchable_ctx,
-                skip_pred,
-            ) != 0
-            {
-                best_dual_mode = i;
-            }
-            skip_pred = skip_hor;
-            i -= 1;
+            let filt_type =
+                i32::from(af.x_filter) + i32::from(af.y_filter) * SWITCHABLE_FILTERS as i32;
+            set_interp_filter_allowed_mask(&mut allowed_interp_mask, filt_type as DUAL_FILTER_TYPE);
         }
-        skip_pred = if bh <= 4 {
-            (*interp_search_flags).default_interp_skip_flags
+        reset_interp_filter_allowed_mask(&mut allowed_interp_mask, REG_REG as DUAL_FILTER_TYPE);
+        find_best_interp_rd_facade(backend, cfg, st, skip_pred, allowed_interp_mask, false);
+    }
+
+    fn fast_dual_interp_filter_rd<B: InterpSearchBackend>(
+        backend: &mut B,
+        cfg: &SearchConfig,
+        mi: &MbmiSnapshot,
+        st: &mut SearchState<'_>,
+        skip_hor: i32,
+        skip_ver: i32,
+    ) {
+        let (pred_filter_type, af, _) = if have_newmv_in_inter_mode(mi.mode) == 0 {
+            is_pred_filter_search_allowed(cfg)
         } else {
-            skip_ver
+            let inv = FilterPair::broadcast(INTERP_INVALID);
+            (INTERP_HORZ_NEQ_VERT_NEQ as INTERP_PRED_TYPE, inv, inv)
         };
-        let mut i_0: i32 = best_dual_mode + SWITCHABLE_FILTERS as i32 * 2;
-        while i_0 >= best_dual_mode + SWITCHABLE_FILTERS as i32 {
-            interpolation_filter_rd(
-                x,
-                cpi,
-                tile_data,
-                bsize,
-                orig_dst,
-                rd,
-                rd_stats_y,
-                rd_stats,
-                switchable_rate,
-                dst_bufs,
-                i_0,
-                switchable_ctx,
-                skip_pred,
-            );
-            skip_pred = skip_ver;
-            i_0 -= SWITCHABLE_FILTERS as i32;
-        }
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn find_best_non_dual_interp_filter(
-    x: *mut MACROBLOCK,
-    cpi: *const AV1_COMP,
-    tile_data: *const TileDataEnc,
-    bsize: BLOCK_SIZE,
-    orig_dst: *const BUFFER_SET,
-    rd: *mut i64,
-    rd_stats_y: *mut RD_STATS,
-    rd_stats: *mut RD_STATS,
-    switchable_rate: *mut i32,
-    dst_bufs: *mut *const BUFFER_SET,
-    switchable_ctx: *const i32,
-    skip_ver: i32,
-    skip_hor: i32,
-) {
-    let interp_search_flags: *const InterpSearchFlags = &(*cpi).interp_search_flags;
-    let mut i: i8 = 0;
-    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    let mut interp_filter_search_mask: u16 = (*interp_search_flags).interp_filter_search_mask;
-    if (*cpi).sf.interp_sf.adaptive_interp_filter_search == 2 {
-        let update_type: FRAME_UPDATE_TYPE = get_frame_update_type(
-            &raw mut (*(*cpi).ppi).gf_group,
-            (*cpi).gf_frame_index as i32,
-        ) as FRAME_UPDATE_TYPE;
-        let ctx0: i32 = av1_get_pred_context_switchable_interp(xd, 0) as i32;
-        let ctx1: i32 = av1_get_pred_context_switchable_interp(xd, 1) as i32;
-        let use_actual_frame_probs: i32 = 1;
-        let mut switchable_interp_p0: *const i32 = 0 as *const i32;
-        let mut switchable_interp_p1: *const i32 = 0 as *const i32;
-        if use_actual_frame_probs != 0 {
-            switchable_interp_p0 = ((*(*cpi).ppi).frame_probs.switchable_interp_probs
-                [update_type as usize][ctx0 as usize])
-                .as_mut_ptr();
-            switchable_interp_p1 = ((*(*cpi).ppi).frame_probs.switchable_interp_probs
-                [update_type as usize][ctx1 as usize])
-                .as_mut_ptr();
-        }
-        static thr: [i32; 7] = [0, 8, 8, 8, 8, 0, 8];
-        let thresh: i32 = thr[update_type as usize];
-        i = 0 as i8;
-        while (i as i32) < SWITCHABLE_FILTERS as i32 {
-            c_assert!(
-                *switchable_interp_p0.offset(i as isize)
-                    == *switchable_interp_p1.offset(i as isize),
-                c"switchable_interp_p0[i] == switchable_interp_p1[i]",
-                c"upstream/aom/av1/encoder/interp_search.c",
-                479,
-                c"find_best_non_dual_interp_filter"
-            );
-            if *switchable_interp_p0.offset(i as isize) < thresh
-                && *switchable_interp_p1.offset(i as isize) < thresh
-            {
-                let filt_type: DUAL_FILTER_TYPE =
-                    (i as i32 + SWITCHABLE_FILTERS as i32 * i as i32) as DUAL_FILTER_TYPE;
-                reset_interp_filter_allowed_mask(&raw mut interp_filter_search_mask, filt_type);
+        if pred_filter_type != 0 {
+            pred_dual_interp_filter_rd(backend, cfg, st, skip_hor & skip_ver, pred_filter_type, af);
+        } else {
+            let bw = i32::from(block_size_wide[cfg.bsize as usize]);
+            let bh = i32::from(block_size_high[cfg.bsize as usize]);
+            let mut best_dual_mode = 0;
+            let mut skip_pred = if bw <= 4 {
+                cfg.default_interp_skip_flags
+            } else {
+                skip_hor
+            };
+            for i in (1..SWITCHABLE_FILTERS as i32).rev() {
+                if interpolation_filter_rd(backend, cfg, st, i, skip_pred) != 0 {
+                    best_dual_mode = i;
+                }
+                skip_pred = skip_hor;
             }
-            if (*cpi).oxcf.algo_cfg.sharpness == 3 && i as i32 == EIGHTTAP_SMOOTH as i32 {
-                let filt_type_0: DUAL_FILTER_TYPE =
-                    (i as i32 + SWITCHABLE_FILTERS as i32 * i as i32) as DUAL_FILTER_TYPE;
-                reset_interp_filter_allowed_mask(&raw mut interp_filter_search_mask, filt_type_0);
+            skip_pred = if bh <= 4 {
+                cfg.default_interp_skip_flags
+            } else {
+                skip_ver
+            };
+            let mut i = best_dual_mode + SWITCHABLE_FILTERS as i32 * 2;
+            while i >= best_dual_mode + SWITCHABLE_FILTERS as i32 {
+                interpolation_filter_rd(backend, cfg, st, i, skip_pred);
+                skip_pred = skip_ver;
+                i -= SWITCHABLE_FILTERS as i32;
             }
-            i += 1;
         }
     }
-    c_assert!(
-        (**((*x).e_mbd.mi).offset(0)).interp_filters.as_int == filter_sets[0].as_int,
-        c"x->e_mbd.mi[0]->interp_filters.as_int == filter_sets[0].as_int",
-        c"upstream/aom/av1/encoder/interp_search.c",
-        495,
-        c"find_best_non_dual_interp_filter"
-    );
-    if skip_hor & skip_ver != (*interp_search_flags).default_interp_skip_flags {
-        let mut pred_filter_type: INTERP_PRED_TYPE =
-            INTERP_HORZ_NEQ_VERT_NEQ as i32 as INTERP_PRED_TYPE;
-        let mut af: int_interpfilters = av1_broadcast_interp_filter(INTERP_INVALID);
-        let mut lf: int_interpfilters = af;
-        pred_filter_type = is_pred_filter_search_allowed(cpi, xd, bsize, &raw mut af, &raw mut lf);
-        if pred_filter_type != 0 {
-            c_assert!(
-                af.as_filters.x_filter as i32 != INTERP_INVALID as i32,
-                c"af.as_filters.x_filter != INTERP_INVALID",
-                c"upstream/aom/av1/encoder/interp_search.c",
-                503,
-                c"find_best_non_dual_interp_filter"
-            );
-            let filter_idx: i32 = SWITCHABLE as i32 * af.as_filters.x_filter as i32;
-            c_assert!(filter_sets[filter_idx as usize].as_filters.x_filter as i32
-                    == filter_sets[filter_idx as usize].as_filters.y_filter as i32, c"filter_sets[filter_idx].as_filters.x_filter == filter_sets[filter_idx].as_filters.y_filter", c"upstream/aom/av1/encoder/interp_search.c", 507, c"find_best_non_dual_interp_filter");
-            if (*cpi).sf.interp_sf.adaptive_interp_filter_search != 0
-                && get_interp_filter_allowed_mask(
-                    interp_filter_search_mask,
-                    filter_idx as DUAL_FILTER_TYPE,
-                ) == 0
-            {
+
+    fn find_best_non_dual_interp_filter<B: InterpSearchBackend>(
+        backend: &mut B,
+        cfg: &SearchConfig,
+        st: &mut SearchState<'_>,
+        skip_ver: i32,
+        skip_hor: i32,
+    ) {
+        let mut interp_filter_search_mask = cfg.interp_filter_search_mask;
+        if cfg.adaptive_interp_filter_search == 2 {
+            let ctx0 = backend.pred_ctx_switchable(0) as usize;
+            let ctx1 = backend.pred_ctx_switchable(1) as usize;
+            let p0 = backend.frame_interp_probs(cfg.update_type as usize, ctx0);
+            let p1 = backend.frame_interp_probs(cfg.update_type as usize, ctx1);
+            const THR: [i32; 7] = [0, 8, 8, 8, 8, 0, 8];
+            let thresh = THR[cfg.update_type as usize];
+            for i in 0..SWITCHABLE_FILTERS as usize {
+                c_assert!(
+                    p0[i] == p1[i],
+                    c"switchable_interp_p0[i] == switchable_interp_p1[i]",
+                    c"upstream/aom/av1/encoder/interp_search.c",
+                    479,
+                    c"find_best_non_dual_interp_filter"
+                );
+                let filt_type =
+                    (i as i32 + SWITCHABLE_FILTERS as i32 * i as i32) as DUAL_FILTER_TYPE;
+                if p0[i] < thresh && p1[i] < thresh {
+                    reset_interp_filter_allowed_mask(&mut interp_filter_search_mask, filt_type);
+                }
+                if cfg.sharpness == 3 && i as i32 == EIGHTTAP_SMOOTH as i32 {
+                    reset_interp_filter_allowed_mask(&mut interp_filter_search_mask, filt_type);
+                }
+            }
+        }
+
+        c_assert!(
+            backend.get_interp_filters() == FILTER_SETS[0],
+            c"x->e_mbd.mi[0]->interp_filters.as_int == filter_sets[0].as_int",
+            c"upstream/aom/av1/encoder/interp_search.c",
+            495,
+            c"find_best_non_dual_interp_filter"
+        );
+
+        if (skip_hor & skip_ver) != cfg.default_interp_skip_flags {
+            let (pred_filter_type, af, _) = is_pred_filter_search_allowed(cfg);
+            if pred_filter_type != 0 {
+                c_assert!(
+                    i32::from(af.x_filter) != INTERP_INVALID as i32,
+                    c"af.as_filters.x_filter != INTERP_INVALID",
+                    c"upstream/aom/av1/encoder/interp_search.c",
+                    503,
+                    c"find_best_non_dual_interp_filter"
+                );
+                let filter_idx = SWITCHABLE as i32 * i32::from(af.x_filter);
+                c_assert!(
+                    FILTER_SETS[filter_idx as usize].x_filter
+                        == FILTER_SETS[filter_idx as usize].y_filter,
+                    c"filter_sets[filter_idx].as_filters.x_filter == filter_sets[filter_idx].as_filters.y_filter",
+                    c"upstream/aom/av1/encoder/interp_search.c",
+                    507,
+                    c"find_best_non_dual_interp_filter"
+                );
+                if cfg.adaptive_interp_filter_search != 0
+                    && get_interp_filter_allowed_mask(
+                        interp_filter_search_mask,
+                        filter_idx as DUAL_FILTER_TYPE,
+                    ) == 0
+                {
+                    return;
+                }
+                if filter_idx != 0 {
+                    interpolation_filter_rd(backend, cfg, st, filter_idx, skip_hor & skip_ver);
+                }
                 return;
             }
-            if filter_idx != 0 {
-                interpolation_filter_rd(
-                    x,
-                    cpi,
-                    tile_data,
-                    bsize,
-                    orig_dst,
-                    rd,
-                    rd_stats_y,
-                    rd_stats,
-                    switchable_rate,
-                    dst_bufs,
-                    filter_idx,
-                    switchable_ctx,
-                    skip_hor & skip_ver,
-                );
-            }
-            return;
         }
-    }
-    if bsize as i32 == BLOCK_4X4 as i32
-        || block_size_wide[bsize as usize] as i32 == 4
-            && skip_ver == (*interp_search_flags).default_interp_skip_flags
-        || block_size_high[bsize as usize] as i32 == 4
-            && skip_hor == (*interp_search_flags).default_interp_skip_flags
-    {
-        let skip_pred: i32 = skip_hor & skip_ver;
-        let mut allowed_interp_mask: u16 = 0 as u16;
-        set_interp_filter_allowed_mask(
-            &raw mut allowed_interp_mask,
-            SHARP_SHARP as i32 as DUAL_FILTER_TYPE,
-        );
-        set_interp_filter_allowed_mask(
-            &raw mut allowed_interp_mask,
-            SMOOTH_SMOOTH as i32 as DUAL_FILTER_TYPE,
-        );
-        if (*cpi).sf.interp_sf.adaptive_interp_filter_search != 0 {
-            allowed_interp_mask =
-                (allowed_interp_mask as i32 & interp_filter_search_mask as i32) as u16;
-        }
-        find_best_interp_rd_facade(
-            x,
-            cpi,
-            tile_data,
-            bsize,
-            orig_dst,
-            rd,
-            rd_stats_y,
-            rd_stats,
-            switchable_rate,
-            dst_bufs,
-            switchable_ctx,
-            skip_pred,
-            allowed_interp_mask,
-            1,
-        );
-    } else {
-        let skip_pred_0: i32 = skip_hor & skip_ver;
-        i = (SWITCHABLE_FILTERS as i32 + 1) as i8;
-        while (i as i32) < SWITCHABLE_FILTERS as i32 * SWITCHABLE_FILTERS as i32 {
-            c_assert!(
-                filter_sets[i as usize].as_filters.x_filter as i32
-                    == filter_sets[i as usize].as_filters.y_filter as i32,
-                c"filter_sets[i].as_filters.x_filter == filter_sets[i].as_filters.y_filter",
-                c"upstream/aom/av1/encoder/interp_search.c",
-                556,
-                c"find_best_non_dual_interp_filter"
+
+        if cfg.bsize == BLOCK_4X4
+            || (i32::from(block_size_wide[cfg.bsize as usize]) == 4
+                && skip_ver == cfg.default_interp_skip_flags)
+            || (i32::from(block_size_high[cfg.bsize as usize]) == 4
+                && skip_hor == cfg.default_interp_skip_flags)
+        {
+            let skip_pred = skip_hor & skip_ver;
+            let mut allowed_interp_mask: u16 = 0;
+            set_interp_filter_allowed_mask(
+                &mut allowed_interp_mask,
+                SHARP_SHARP as DUAL_FILTER_TYPE,
             );
-            if !((*cpi).sf.interp_sf.adaptive_interp_filter_search != 0
-                && get_interp_filter_allowed_mask(interp_filter_search_mask, i as DUAL_FILTER_TYPE)
-                    == 0)
-            {
-                interpolation_filter_rd(
-                    x,
-                    cpi,
-                    tile_data,
-                    bsize,
-                    orig_dst,
-                    rd,
-                    rd_stats_y,
-                    rd_stats,
-                    switchable_rate,
-                    dst_bufs,
-                    i as i32,
-                    switchable_ctx,
-                    skip_pred_0,
+            set_interp_filter_allowed_mask(
+                &mut allowed_interp_mask,
+                SMOOTH_SMOOTH as DUAL_FILTER_TYPE,
+            );
+            if cfg.adaptive_interp_filter_search != 0 {
+                allowed_interp_mask &= interp_filter_search_mask;
+            }
+            find_best_interp_rd_facade(backend, cfg, st, skip_pred, allowed_interp_mask, true);
+        } else {
+            let skip_pred = skip_hor & skip_ver;
+            let step = SWITCHABLE_FILTERS as i32 + 1;
+            let mut i = step;
+            while i < SWITCHABLE_FILTERS as i32 * SWITCHABLE_FILTERS as i32 {
+                c_assert!(
+                    FILTER_SETS[i as usize].x_filter == FILTER_SETS[i as usize].y_filter,
+                    c"filter_sets[i].as_filters.x_filter == filter_sets[i].as_filters.y_filter",
+                    c"upstream/aom/av1/encoder/interp_search.c",
+                    556,
+                    c"find_best_non_dual_interp_filter"
                 );
-                if (*cpi).sf.interp_sf.skip_sharp_interp_filter_search != 0
-                    && skip_pred_0 != (*interp_search_flags).default_interp_skip_flags
+                if !(cfg.adaptive_interp_filter_search != 0
+                    && get_interp_filter_allowed_mask(
+                        interp_filter_search_mask,
+                        i as DUAL_FILTER_TYPE,
+                    ) == 0)
                 {
-                    if (*mbmi).interp_filters.as_int
-                        == filter_sets[SMOOTH_SMOOTH as i32 as usize].as_int
+                    interpolation_filter_rd(backend, cfg, st, i, skip_pred);
+                    if cfg.skip_sharp_interp_filter_search
+                        && skip_pred != cfg.default_interp_skip_flags
+                        && backend.get_interp_filters() == FILTER_SETS[SMOOTH_SMOOTH as usize]
                     {
                         break;
                     }
                 }
+                i += step;
             }
-            i = (i as i32 + (SWITCHABLE_FILTERS as i32 + 1)) as i8;
         }
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn calc_interp_skip_pred_flag(
-    x: *mut MACROBLOCK,
-    cpi: *const AV1_COMP,
-    skip_hor: *mut i32,
-    skip_ver: *mut i32,
-) {
-    let cm: *const AV1_COMMON = &(*cpi).common;
-    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    let num_planes: i32 = av1_num_planes(cm) as i32;
-    let is_compound: i32 = has_second_ref(mbmi) as i32;
-    c_assert!(
-        is_intrabc_block(mbmi) == 0,
-        c"is_intrabc_block(mbmi) == 0",
-        c"upstream/aom/av1/encoder/interp_search.c",
-        586,
-        c"calc_interp_skip_pred_flag"
-    );
-    let mut ref_0: i32 = 0;
-    while ref_0 < 1 + is_compound {
-        let sf: *const scale_factors =
-            get_ref_scale_factors_const(cm, (*mbmi).ref_frame[ref_0 as usize])
-                as *const scale_factors;
-        if av1_is_scaled(sf) != 0 {
-            *skip_hor = 0;
-            *skip_ver = 0;
-            break;
-        } else {
-            let mv: MV = (*mbmi).mv[ref_0 as usize].as_mv;
-            let mut skip_hor_plane: i32 = 0;
-            let mut skip_ver_plane: i32 = 0;
-            let mut plane_idx: i32 = 0;
-            while plane_idx
-                < (if 1 > num_planes - 1 {
-                    1
-                } else {
-                    num_planes - 1
-                })
-            {
-                let pd: *mut macroblockd_plane =
-                    &raw mut *((*xd).plane).as_mut_ptr().offset(plane_idx as isize)
-                        as *mut macroblockd_plane;
-                let bw: i32 = (*pd).width as i32;
-                let bh: i32 = (*pd).height as i32;
-                let mv_q4: MV = clamp_mv_to_umv_border_sb(
-                    xd,
-                    &mv,
-                    bw,
-                    bh,
-                    (*pd).subsampling_x,
-                    (*pd).subsampling_y,
-                ) as MV;
-                let sub_x: i32 = (mv_q4.col as i32 & SUBPEL_MASK) << SCALE_EXTRA_BITS;
-                let sub_y: i32 = (mv_q4.row as i32 & SUBPEL_MASK) << SCALE_EXTRA_BITS;
-                skip_hor_plane |= ((sub_x == 0) as i32) << plane_idx;
-                skip_ver_plane |= ((sub_y == 0) as i32) << plane_idx;
-                plane_idx += 1;
+    }
+
+    pub(super) fn calc_interp_skip_pred_flag<B: InterpSearchBackend>(
+        backend: &B,
+        cfg: &SearchConfig,
+        mi: &MbmiSnapshot,
+    ) -> (i32, i32) {
+        let is_compound = mi.is_compound();
+        c_assert!(
+            !mi.is_intrabc,
+            c"is_intrabc_block(mbmi) == 0",
+            c"upstream/aom/av1/encoder/interp_search.c",
+            586,
+            c"calc_interp_skip_pred_flag"
+        );
+        let mut skip_hor = cfg.default_interp_skip_flags;
+        let mut skip_ver = cfg.default_interp_skip_flags;
+        let plane_limit = (cfg.num_planes - 1).max(1) as usize;
+        for ref_0 in 0..(1 + usize::from(is_compound)) {
+            if backend.is_ref_scaled(mi.ref_frame[ref_0]) {
+                skip_hor = 0;
+                skip_ver = 0;
+                break;
             }
-            *skip_hor &= skip_hor_plane;
-            *skip_ver &= skip_ver_plane;
+            let mv = mi.mv[ref_0];
+            let mut skip_hor_plane = 0;
+            let mut skip_ver_plane = 0;
+            for plane_idx in 0..plane_limit {
+                let mv_q4 = backend.clamp_mv_umv(mv, plane_idx);
+                let sub_x = (i32::from(mv_q4.col) & SUBPEL_MASK) << SCALE_EXTRA_BITS;
+                let sub_y = (i32::from(mv_q4.row) & SUBPEL_MASK) << SCALE_EXTRA_BITS;
+                skip_hor_plane |= i32::from(sub_x == 0) << plane_idx;
+                skip_ver_plane |= i32::from(sub_y == 0) << plane_idx;
+            }
+            skip_hor &= skip_hor_plane;
+            skip_ver &= skip_ver_plane;
             c_assert!(
-                *skip_hor != 2,
+                skip_hor != 2,
                 c"*skip_hor != 2",
                 c"upstream/aom/av1/encoder/interp_search.c",
                 614,
                 c"calc_interp_skip_pred_flag"
             );
             c_assert!(
-                *skip_ver != 2,
+                skip_ver != 2,
                 c"*skip_ver != 2",
                 c"upstream/aom/av1/encoder/interp_search.c",
                 615,
                 c"calc_interp_skip_pred_flag"
             );
-            ref_0 += 1;
         }
+        if is_compound && mi.compound_idx == 1 && u32::from(mi.comp_type) == COMPOUND_DIFFWTD {
+            c_assert!(
+                mi.comp_group_idx == 1,
+                c"mbmi->comp_group_idx == 1",
+                c"upstream/aom/av1/encoder/interp_search.c",
+                625,
+                c"calc_interp_skip_pred_flag"
+            );
+            if skip_hor == 0 && skip_ver == 1 {
+                skip_ver = 0;
+            }
+        }
+        if cfg.skip_model_rd_uv && cfg.num_planes > 1 {
+            skip_hor |= INTERP_EVAL_LUMA_SKIP_CHROMA as i32;
+            skip_ver |= INTERP_EVAL_LUMA_SKIP_CHROMA as i32;
+        }
+        (skip_hor, skip_ver)
     }
-    if is_compound != 0
-        && (*mbmi).compound_idx() as i32 == 1
-        && (*mbmi).interinter_comp.type_0 as i32 == COMPOUND_DIFFWTD as i32
-    {
-        c_assert!(
-            (*mbmi).comp_group_idx() as i32 == 1,
-            c"mbmi->comp_group_idx == 1",
-            c"upstream/aom/av1/encoder/interp_search.c",
-            625,
-            c"calc_interp_skip_pred_flag"
+
+    pub(super) struct SearchOutcome {
+        pub ret: i64,
+        pub pred_sse: u32,
+        pub recalc_luma_mc_data: Option<i32>,
+        pub new_stats_idx: i32,
+    }
+
+    pub(super) fn interpolation_filter_search<B: InterpSearchBackend>(
+        backend: &mut B,
+        cfg: &SearchConfig,
+        mi: &MbmiSnapshot,
+        rd: &mut i64,
+        switchable_rate: &mut i32,
+        skip_build_pred: &mut i32,
+        stats_idx: i32,
+    ) -> SearchOutcome {
+        let match_found = if cfg.use_interp_filter != 0 && cfg.need_search {
+            find_interp_filter_in_stats(backend, mi, stats_idx, cfg.use_interp_filter)
+        } else {
+            None
+        };
+        if let Some((_match_idx, entry)) = match_found {
+            backend.set_interp_filters(entry.filters);
+            *rd = entry.rd;
+            *skip_build_pred = INTERP_EVAL_LUMA_EVAL_CHROMA as i32;
+            return SearchOutcome {
+                ret: 0,
+                pred_sse: entry.pred_sse,
+                recalc_luma_mc_data: None,
+                new_stats_idx: stats_idx,
+            };
+        }
+
+        backend.set_interp_filters(default_interp_filters(cfg.assign_filter));
+
+        let switchable_ctx = [
+            backend.pred_ctx_switchable(0),
+            backend.pred_ctx_switchable(1),
+        ];
+        *switchable_rate = get_switchable_rate(
+            backend,
+            backend.get_interp_filters(),
+            switchable_ctx,
+            cfg.enable_dual_filter,
         );
-        if *skip_hor == 0 && *skip_ver == 1 {
-            *skip_ver = 0;
+
+        let mut rd_stats_luma = init_rd_stats();
+        let mut rd_stats = init_rd_stats();
+        let eval_y = backend.eval_model_rd(cfg.bsize, AOM_PLANE_Y, AOM_PLANE_Y, *skip_build_pred);
+        merge_rd_stats(&mut rd_stats_luma, &eval_y);
+        if cfg.num_planes > 1 && !cfg.skip_model_rd_uv {
+            let eval_uv =
+                backend.eval_model_rd(cfg.bsize, AOM_PLANE_U, AOM_PLANE_V, *skip_build_pred);
+            merge_rd_stats(&mut rd_stats, &eval_uv);
+        }
+        *skip_build_pred = if cfg.num_planes > 1 && cfg.skip_model_rd_uv {
+            INTERP_SKIP_LUMA_EVAL_CHROMA as i32
+        } else {
+            INTERP_SKIP_LUMA_SKIP_CHROMA as i32
+        };
+        merge_rd_stats(&mut rd_stats, &rd_stats_luma);
+        c_assert!(
+            rd_stats.rate >= 0,
+            c"rd_stats.rate >= 0",
+            c"upstream/aom/av1/encoder/interp_search.c",
+            737,
+            c"av1_interpolation_filter_search"
+        );
+        *rd = rd_cost(cfg.rdmult, *switchable_rate + rd_stats.rate, rd_stats.dist);
+        let initial_pred_sse = (rd_stats_luma.sse >> 4) as u32;
+
+        if cfg.assign_filter as i32 != SWITCHABLE as i32 {
+            return SearchOutcome {
+                ret: 0,
+                pred_sse: initial_pred_sse,
+                recalc_luma_mc_data: None,
+                new_stats_idx: stats_idx,
+            };
+        }
+        if !cfg.need_search {
+            let filters = FilterPair::broadcast(EIGHTTAP_REGULAR);
+            c_assert!(
+                backend.get_interp_filters() == filters,
+                c"mbmi->interp_filters.as_int == filters.as_int",
+                c"upstream/aom/av1/encoder/interp_search.c",
+                747,
+                c"av1_interpolation_filter_search"
+            );
+            return SearchOutcome {
+                ret: 0,
+                pred_sse: initial_pred_sse,
+                recalc_luma_mc_data: None,
+                new_stats_idx: stats_idx,
+            };
+        }
+        if let Some(mrd) = cfg.modelled_rd_min {
+            if (*rd >> 1) > mrd && cfg.ref_best_rd < i64::MAX {
+                return SearchOutcome {
+                    ret: i64::MAX,
+                    pred_sse: initial_pred_sse,
+                    recalc_luma_mc_data: None,
+                    new_stats_idx: stats_idx,
+                };
+            }
+        }
+
+        let (skip_hor, skip_ver) = calc_interp_skip_pred_flag(backend, cfg, mi);
+        backend.restore_tmp_dst(cfg.num_planes);
+        let mut st = SearchState {
+            rd,
+            rd_stats_luma,
+            rd_stats,
+            switchable_rate,
+            recalc_luma_mc_data: 0,
+            switchable_ctx,
+        };
+        if cfg.enable_dual_filter {
+            if cfg.use_fast_interpolation_filter_search {
+                fast_dual_interp_filter_rd(backend, cfg, mi, &mut st, skip_hor, skip_ver);
+            } else {
+                let mut allowed_interp_mask = ALLOW_ALL_INTERP_FILT_MASK as u16;
+                reset_interp_filter_allowed_mask(
+                    &mut allowed_interp_mask,
+                    REG_REG as DUAL_FILTER_TYPE,
+                );
+                find_best_interp_rd_facade(
+                    backend,
+                    cfg,
+                    &mut st,
+                    skip_hor & skip_ver,
+                    allowed_interp_mask,
+                    false,
+                );
+            }
+        } else {
+            find_best_non_dual_interp_filter(backend, cfg, &mut st, skip_ver, skip_hor);
+        }
+        backend.swap_dst(cfg.num_planes);
+        if st.recalc_luma_mc_data == 1 {
+            c_assert!(
+                skip_hor == 1 || skip_ver == 1,
+                c"(skip_hor == 1) || (skip_ver == 1)",
+                c"upstream/aom/av1/encoder/interp_search.c",
+                809,
+                c"av1_interpolation_filter_search"
+            );
+            backend.build_inter_predictor_y(cfg.bsize);
+        }
+        let final_pred_sse = (st.rd_stats_luma.sse >> 4) as u32;
+        let new_stats_idx = if cfg.use_interp_filter != 0 && stats_idx < MAX_INTERP_FILTER_STATS {
+            backend.set_stat(
+                stats_idx as usize,
+                StatEntry {
+                    filters: backend.get_interp_filters(),
+                    mv: mi.mv,
+                    ref_frames: mi.ref_frame,
+                    comp_type: mi.comp_type,
+                    compound_idx: mi.compound_idx,
+                    rd: *st.rd,
+                    pred_sse: final_pred_sse,
+                },
+            );
+            stats_idx + 1
+        } else {
+            stats_idx
+        };
+        SearchOutcome {
+            ret: 0,
+            pred_sse: final_pred_sse,
+            recalc_luma_mc_data: Some(st.recalc_luma_mc_data),
+            new_stats_idx,
         }
     }
-    if (*cpi).sf.interp_sf.skip_model_rd_uv != 0 && num_planes > 1 {
-        *skip_hor |= INTERP_EVAL_LUMA_SKIP_CHROMA as i32;
-        *skip_ver |= INTERP_EVAL_LUMA_SKIP_CHROMA as i32;
+
+    #[inline]
+    pub(super) fn compound_ref_modes(mode: PREDICTION_MODE) -> (usize, usize) {
+        (
+            compound_ref0_mode(mode) as usize,
+            compound_ref1_mode(mode) as usize,
+        )
     }
 }
+
+#[inline]
+fn filters_from_union(f: int_interpfilters) -> core::FilterPair {
+    // SAFETY: `int_interpfilters` is a plain POD union of `u32` and `InterpFilters { y_filter: u16, x_filter: u16 }`.
+    let af = unsafe { f.as_filters };
+    core::FilterPair {
+        y_filter: af.y_filter,
+        x_filter: af.x_filter,
+    }
+}
+
+#[inline]
+fn filters_to_union(p: core::FilterPair) -> int_interpfilters {
+    int_interpfilters {
+        as_filters: InterpFilters {
+            y_filter: p.y_filter,
+            x_filter: p.x_filter,
+        },
+    }
+}
+
+struct RawInterpBackend {
+    x: *mut MACROBLOCK,
+    cpi: *const AV1_COMP,
+    orig_dst: *const BUFFER_SET,
+    dst_bufs: [*const BUFFER_SET; 2],
+    stats: *mut INTERPOLATION_FILTER_STATS,
+    use_simple_rd_model: bool,
+}
+
+impl core::InterpSearchBackend for RawInterpBackend {
+    #[inline]
+    fn get_interp_filters(&self) -> core::FilterPair {
+        // SAFETY: `self.x` has an initialized `e_mbd.mi[0]` pointing to a live `MB_MODE_INFO`.
+        let f = unsafe {
+            let mbmi = *(*(&raw const (*self.x).e_mbd.mi));
+            *(&raw const (*mbmi).interp_filters)
+        };
+        filters_from_union(f)
+    }
+
+    #[inline]
+    fn set_interp_filters(&mut self, filters: core::FilterPair) {
+        // SAFETY: `self.x` has an exclusively-mutable `e_mbd.mi[0]->interp_filters`.
+        unsafe {
+            let mbmi = *(*(&raw const (*self.x).e_mbd.mi));
+            *(&raw mut (*mbmi).interp_filters) = filters_to_union(filters);
+        }
+    }
+
+    #[inline]
+    fn switchable_interp_cost(&self, ctx: usize, filter: usize) -> i32 {
+        // SAFETY: `ctx` and `filter` are valid AV1 switchable-interp indices and
+        // `self.x->mode_costs.switchable_interp_costs` is initialized.
+        unsafe { *(&raw const (*self.x).mode_costs.switchable_interp_costs[ctx][filter]) }
+    }
+
+    #[inline]
+    fn pred_ctx_switchable(&self, dir: i32) -> i32 {
+        // SAFETY: `self.x->e_mbd` is a valid `MACROBLOCKD` for switchable-interp context lookup.
+        unsafe { av1_get_pred_context_switchable_interp(&raw const (*self.x).e_mbd, dir) }
+    }
+
+    #[inline]
+    fn frame_interp_probs(&self, update_type: usize, ctx: usize) -> [i32; 3] {
+        // SAFETY: `self.cpi->ppi` is valid for reading `frame_probs.switchable_interp_probs`.
+        unsafe {
+            let ppi = *(&raw const (*self.cpi).ppi);
+            *(&raw const (*ppi).frame_probs.switchable_interp_probs[update_type][ctx])
+        }
+    }
+
+    #[inline]
+    fn eval_model_rd(
+        &mut self,
+        bsize: BLOCK_SIZE,
+        plane_from: i32,
+        plane_to: i32,
+        is_skip_build_pred: i32,
+    ) -> RD_STATS {
+        let mut tmp_rd_stats = core::init_rd_stats();
+        // SAFETY: `self.cpi`, `self.x`, and `self.orig_dst` are valid for
+        // `av1_enc_build_inter_predictor` and `model_rd_sb_fn`.
+        unsafe {
+            let cm = &raw const (*self.cpi).common;
+            let xd = &raw mut (*self.x).e_mbd;
+            if is_skip_build_pred == 0 {
+                let mi_row = *(&raw const (*xd).mi_row);
+                let mi_col = *(&raw const (*xd).mi_col);
+                av1_enc_build_inter_predictor(
+                    cm,
+                    xd,
+                    mi_row,
+                    mi_col,
+                    self.orig_dst,
+                    bsize,
+                    plane_from,
+                    plane_to,
+                );
+            }
+            let fn_idx = if self.use_simple_rd_model {
+                MODELRD_LEGACY as usize
+            } else {
+                MODELRD_TYPE_INTERP_FILTER as usize
+            };
+            model_rd_sb_fn[fn_idx].expect("non-null function pointer")(
+                self.cpi,
+                bsize,
+                self.x,
+                xd,
+                plane_from,
+                plane_to,
+                &raw mut tmp_rd_stats.rate,
+                &raw mut tmp_rd_stats.dist,
+                &raw mut tmp_rd_stats.skip_txfm,
+                &raw mut tmp_rd_stats.sse,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null_mut(),
+                ::core::ptr::null_mut(),
+            );
+        }
+        tmp_rd_stats
+    }
+
+    #[inline]
+    fn build_inter_predictor_y(&mut self, bsize: BLOCK_SIZE) {
+        // SAFETY: `self.cpi`, `self.x->e_mbd`, and `self.orig_dst` are valid for
+        // luma inter prediction.
+        unsafe {
+            let cm = &raw const (*self.cpi).common;
+            let xd = &raw mut (*self.x).e_mbd;
+            let mi_row = *(&raw const (*xd).mi_row);
+            let mi_col = *(&raw const (*xd).mi_col);
+            av1_enc_build_inter_predictor(
+                cm,
+                xd,
+                mi_row,
+                mi_col,
+                self.orig_dst,
+                bsize,
+                AOM_PLANE_Y,
+                AOM_PLANE_Y,
+            );
+        }
+    }
+
+    #[inline]
+    fn swap_dst(&mut self, num_planes: i32) {
+        // SAFETY: `self.x->e_mbd` and `self.dst_bufs` hold valid destination buffer sets.
+        unsafe {
+            swap_dst_buf(
+                &raw mut (*self.x).e_mbd,
+                self.dst_bufs.as_mut_ptr(),
+                num_planes,
+            );
+        }
+    }
+
+    #[inline]
+    fn restore_tmp_dst(&mut self, num_planes: i32) {
+        // SAFETY: `self.x->e_mbd` and `self.dst_bufs[0]` (`tmp_dst`) are valid.
+        unsafe {
+            restore_dst_buf(&raw mut (*self.x).e_mbd, *self.dst_bufs[0], num_planes);
+        }
+    }
+
+    #[inline]
+    fn is_ref_scaled(&self, ref_frame: MV_REFERENCE_FRAME) -> bool {
+        // SAFETY: `self.cpi->common` has valid reference scale factors for `ref_frame`.
+        unsafe {
+            let sf = get_ref_scale_factors_const(&raw const (*self.cpi).common, ref_frame);
+            av1_is_scaled(sf) != 0
+        }
+    }
+
+    #[inline]
+    fn clamp_mv_umv(&self, mv: MV, plane_idx: usize) -> MV {
+        // SAFETY: `self.x->e_mbd` has valid plane descriptors for `plane_idx < MAX_MB_PLANE`.
+        unsafe {
+            let xd = &raw const (*self.x).e_mbd;
+            let pd = &raw const (*xd).plane[plane_idx];
+            clamp_mv_to_umv_border_sb(
+                xd,
+                &mv,
+                i32::from(*(&raw const (*pd).width)),
+                i32::from(*(&raw const (*pd).height)),
+                *(&raw const (*pd).subsampling_x),
+                *(&raw const (*pd).subsampling_y),
+            )
+        }
+    }
+
+    #[inline]
+    fn get_stat(&self, idx: usize) -> core::StatEntry {
+        // SAFETY: `idx < stats_idx <= MAX_INTERP_FILTER_STATS` and `self.stats[idx]` was previously written.
+        unsafe {
+            let st = *self.stats.add(idx);
+            core::StatEntry {
+                filters: filters_from_union(st.filters),
+                mv: [st.mv[0].as_mv, st.mv[1].as_mv],
+                ref_frames: st.ref_frames,
+                comp_type: st.comp_type,
+                compound_idx: st.compound_idx,
+                rd: st.rd,
+                pred_sse: st.pred_sse,
+            }
+        }
+    }
+
+    #[inline]
+    fn set_stat(&mut self, idx: usize, entry: core::StatEntry) {
+        // SAFETY: `idx < MAX_INTERP_FILTER_STATS` and `self.stats` points to `args.interp_filter_stats`.
+        unsafe {
+            *self.stats.add(idx) = INTERPOLATION_FILTER_STATS {
+                filters: filters_to_union(entry.filters),
+                mv: [int_mv { as_mv: entry.mv[0] }, int_mv { as_mv: entry.mv[1] }],
+                ref_frames: entry.ref_frames,
+                comp_type: entry.comp_type,
+                compound_idx: entry.compound_idx,
+                rd: entry.rd,
+                pred_sse: entry.pred_sse,
+            };
+        }
+    }
+}
+
+// SAFETY: caller guarantees `x`, `cpi`, `tmp_dst`, `orig_dst`, `rd`,
+// `switchable_rate`, `skip_build_pred`, and `args` point to valid encoder
+// structures for the current inter-mode search, with `x`, `rd`, `switchable_rate`,
+// `skip_build_pred`, and `args` exclusively accessible on the calling worker thread.
 pub unsafe extern "C-unwind" fn av1_interpolation_filter_search(
     x: *mut MACROBLOCK,
     cpi: *const AV1_COMP,
-    tile_data: *const TileDataEnc,
+    _tile_data: *const TileDataEnc,
     bsize: BLOCK_SIZE,
     tmp_dst: *const BUFFER_SET,
     orig_dst: *const BUFFER_SET,
@@ -1003,234 +1244,323 @@ pub unsafe extern "C-unwind" fn av1_interpolation_filter_search(
     args: *mut HandleInterModeArgs,
     ref_best_rd: i64,
 ) -> i64 {
-    let cm: *const AV1_COMMON = &(*cpi).common;
-    let interp_search_flags: *const InterpSearchFlags = &(*cpi).interp_search_flags;
-    let num_planes: i32 = av1_num_planes(cm) as i32;
-    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    let need_search: i32 = av1_is_interp_needed(xd) as i32;
-    let ref_frame: i32 = (**((*xd).mi).offset(0)).ref_frame[0] as i32;
-    let skip_model_rd_uv: i32 = (*cpi).sf.interp_sf.skip_model_rd_uv;
-    let mut rd_stats_luma: RD_STATS = RD_STATS {
-        rate: 0,
-        zero_rate: 0,
-        dist: 0,
-        rdcost: 0,
-        sse: 0,
-        skip_txfm: 0,
+    let cm = &raw const (*cpi).common;
+    let xd = &raw mut (*x).e_mbd;
+    let mbmi = *(*(&raw const (*xd).mi));
+
+    let ref_frame = *(&raw const (*mbmi).ref_frame);
+    let mi = core::MbmiSnapshot {
+        mode: *(&raw const (*mbmi).mode),
+        ref_frame,
+        mv: [
+            (*(&raw const (*mbmi).mv[0])).as_mv,
+            (*(&raw const (*mbmi).mv[1])).as_mv,
+        ],
+        comp_type: *(&raw const (*mbmi).interinter_comp.type_0),
+        compound_idx: i32::from((*mbmi).compound_idx()),
+        comp_group_idx: i32::from((*mbmi).comp_group_idx()),
+        ref_mv_idx: i32::from((*mbmi).ref_mv_idx()),
+        is_intrabc: (*mbmi).use_intrabc() != 0,
     };
-    let mut rd_stats: RD_STATS = RD_STATS {
-        rate: 0,
-        zero_rate: 0,
-        dist: 0,
-        rdcost: 0,
-        sse: 0,
-        skip_txfm: 0,
-    };
-    av1_init_rd_stats(&raw mut rd_stats_luma);
-    av1_init_rd_stats(&raw mut rd_stats);
-    let mut match_found_idx: i32 = -1;
-    let assign_filter: InterpFilter = (*cm).features.interp_filter;
-    match_found_idx = find_interp_filter_match(
-        mbmi,
-        cpi,
-        assign_filter,
-        need_search,
-        ((*args).interp_filter_stats).as_mut_ptr(),
-        (*args).interp_filter_stats_idx,
-    );
-    if match_found_idx != -1 {
-        *rd = (*args).interp_filter_stats[match_found_idx as usize].rd;
-        (*x).pred_sse[ref_frame as usize] =
-            (*args).interp_filter_stats[match_found_idx as usize].pred_sse;
-        *skip_build_pred = INTERP_EVAL_LUMA_EVAL_CHROMA as i32;
-        return 0 as i64;
-    }
-    let mut switchable_ctx: [i32; 2] = [0; 2];
-    switchable_ctx[0] = av1_get_pred_context_switchable_interp(xd, 0);
-    switchable_ctx[1] = av1_get_pred_context_switchable_interp(xd, 1);
-    *switchable_rate = get_switchable_rate(
-        x,
-        (*mbmi).interp_filters,
-        switchable_ctx.as_mut_ptr() as *const i32,
-        (*(*cm).seq_params).enable_dual_filter as i32,
-    );
-    interp_model_rd_eval(
-        x,
-        cpi,
-        bsize,
-        orig_dst,
-        AOM_PLANE_Y,
-        AOM_PLANE_Y,
-        &raw mut rd_stats_luma,
-        *skip_build_pred,
-    );
-    if num_planes > 1 && skip_model_rd_uv == 0 {
-        interp_model_rd_eval(
-            x,
-            cpi,
-            bsize,
-            orig_dst,
-            AOM_PLANE_U,
-            AOM_PLANE_V,
-            &raw mut rd_stats,
-            *skip_build_pred,
-        );
-    }
-    *skip_build_pred = if num_planes > 1 && skip_model_rd_uv != 0 {
-        INTERP_SKIP_LUMA_EVAL_CHROMA as i32
+
+    let above_mbmi = *(&raw const (*xd).above_mbmi);
+    let above_inter_filters = if !above_mbmi.is_null()
+        && ((*above_mbmi).use_intrabc() != 0
+            || i32::from(*(&raw const (*above_mbmi).ref_frame[0])) > INTRA_FRAME)
+    {
+        Some(filters_from_union(
+            *(&raw const (*above_mbmi).interp_filters),
+        ))
     } else {
-        INTERP_SKIP_LUMA_SKIP_CHROMA as i32
+        None
     };
-    av1_merge_rd_stats(&raw mut rd_stats, &raw mut rd_stats_luma);
-    c_assert!(
-        rd_stats.rate >= 0,
-        c"rd_stats.rate >= 0",
-        c"upstream/aom/av1/encoder/interp_search.c",
-        737,
-        c"av1_interpolation_filter_search"
+    let left_mbmi = *(&raw const (*xd).left_mbmi);
+    let left_inter_filters = if !left_mbmi.is_null()
+        && ((*left_mbmi).use_intrabc() != 0
+            || i32::from(*(&raw const (*left_mbmi).ref_frame[0])) > INTRA_FRAME)
+    {
+        Some(filters_from_union(
+            *(&raw const (*left_mbmi).interp_filters),
+        ))
+    } else {
+        None
+    };
+
+    let adaptive_interp = *(&raw const (*cpi).sf.interp_sf.adaptive_interp_filter_search);
+    let update_type = if adaptive_interp == 2 {
+        let ppi = *(&raw const (*cpi).ppi);
+        let gf_idx = *(&raw const (*cpi).gf_frame_index) as i32;
+        get_frame_update_type(&raw const (*ppi).gf_group, gf_idx)
+    } else {
+        KF_UPDATE as FRAME_UPDATE_TYPE
+    };
+
+    let modelled_rd_ptr = *(&raw const (*args).modelled_rd);
+    let modelled_rd_min = if !modelled_rd_ptr.is_null() && mi.is_compound() {
+        let (mode0, mode1) = core::compound_ref_modes(mi.mode);
+        let r0 = (*modelled_rd_ptr.add(mode0))[mi.ref_mv_idx as usize][ref_frame[0] as usize];
+        let r1 = (*modelled_rd_ptr.add(mode1))[mi.ref_mv_idx as usize][ref_frame[1] as usize];
+        Some(r0.min(r1))
+    } else {
+        None
+    };
+
+    let seq_params = *(&raw const (*cm).seq_params);
+    let cfg = core::SearchConfig {
+        bsize,
+        num_planes: av1_num_planes(cm),
+        rdmult: *(&raw const (*x).rdmult),
+        assign_filter: *(&raw const (*cm).features.interp_filter),
+        enable_dual_filter: *(&raw const (*seq_params).enable_dual_filter) != 0,
+        need_search: av1_is_interp_needed(xd) != 0,
+        default_interp_skip_flags: *(&raw const (*cpi)
+            .interp_search_flags
+            .default_interp_skip_flags),
+        interp_filter_search_mask: *(&raw const (*cpi)
+            .interp_search_flags
+            .interp_filter_search_mask),
+        use_interp_filter: *(&raw const (*cpi).sf.interp_sf.use_interp_filter),
+        use_more_sharp_interp: *(&raw const (*cpi).sf.interp_sf.use_more_sharp_interp) != 0,
+        skip_model_rd_uv: *(&raw const (*cpi).sf.interp_sf.skip_model_rd_uv) != 0,
+        cb_pred_filter_search: *(&raw const (*cpi).sf.interp_sf.cb_pred_filter_search) != 0,
+        use_fast_interpolation_filter_search: *(&raw const (*cpi)
+            .sf
+            .interp_sf
+            .use_fast_interpolation_filter_search)
+            != 0,
+        adaptive_interp_filter_search: adaptive_interp,
+        skip_sharp_interp_filter_search: *(&raw const (*cpi)
+            .sf
+            .interp_sf
+            .skip_sharp_interp_filter_search)
+            != 0,
+        sharpness: *(&raw const (*cpi).oxcf.algo_cfg.sharpness),
+        frame_number: *(&raw const (*cm).current_frame.frame_number) as i32,
+        mi_row: *(&raw const (*xd).mi_row),
+        mi_col: *(&raw const (*xd).mi_col),
+        above_inter_filters,
+        left_inter_filters,
+        update_type,
+        modelled_rd_min,
+        ref_best_rd,
+    };
+
+    let mut backend = RawInterpBackend {
+        x,
+        cpi,
+        orig_dst,
+        dst_bufs: [tmp_dst, orig_dst],
+        stats: (&raw mut (*args).interp_filter_stats).cast::<INTERPOLATION_FILTER_STATS>(),
+        use_simple_rd_model: *(&raw const (*cpi).sf.rt_sf.use_simple_rd_model) != 0,
+    };
+
+    let stats_idx = *(&raw const (*args).interp_filter_stats_idx);
+    let outcome = core::interpolation_filter_search(
+        &mut backend,
+        &cfg,
+        &mi,
+        &mut *rd,
+        &mut *switchable_rate,
+        &mut *skip_build_pred,
+        stats_idx,
     );
-    *rd = ((*switchable_rate + rd_stats.rate) as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64
-        >> 9)
-        + rd_stats.dist * (1 << RDDIV_BITS) as i64;
-    (*x).pred_sse[ref_frame as usize] = (rd_stats_luma.sse >> 4) as u32;
-    if assign_filter as i32 != SWITCHABLE as i32 || match_found_idx != -1 {
-        return 0 as i64;
+    *(&raw mut (*x).pred_sse[ref_frame[0] as usize]) = outcome.pred_sse;
+    if let Some(recalc) = outcome.recalc_luma_mc_data {
+        *(&raw mut (*x).recalc_luma_mc_data) = recalc;
     }
-    if need_search == 0 {
-        let filters: int_interpfilters = av1_broadcast_interp_filter(EIGHTTAP_REGULAR);
-        c_assert!(
-            (*mbmi).interp_filters.as_int == filters.as_int,
-            c"mbmi->interp_filters.as_int == filters.as_int",
-            c"upstream/aom/av1/encoder/interp_search.c",
-            747,
-            c"av1_interpolation_filter_search"
-        );
-        return 0 as i64;
+    *(&raw mut (*args).interp_filter_stats_idx) = outcome.new_stats_idx;
+    outcome.ret
+}
+
+#[cfg(test)]
+mod tests {
+    use super::core::*;
+    use crate::av1::encoder::types::*;
+    use crate::types::*;
+
+    struct MockInterpBackend {
+        filters: FilterPair,
+        costs: [[i32; 3]; 4],
+        stats: [StatEntry; MAX_INTERP_FILTER_STATS as usize],
+        eval_calls: usize,
+        swaps: usize,
+        rebuilt_y: bool,
     }
-    if !((*args).modelled_rd).is_null() {
-        if has_second_ref(mbmi) != 0 {
-            let ref_mv_idx: i32 = (*mbmi).ref_mv_idx() as i32;
-            let refs: *mut MV_REFERENCE_FRAME = ((*mbmi).ref_frame).as_mut_ptr();
-            let mode0: i32 = compound_ref0_mode((*mbmi).mode) as i32;
-            let mode1: i32 = compound_ref1_mode((*mbmi).mode) as i32;
-            let mrd: i64 = if (*((*args).modelled_rd).offset(mode0 as isize))[ref_mv_idx as usize]
-                [*refs.offset(0) as usize]
-                < (*((*args).modelled_rd).offset(mode1 as isize))[ref_mv_idx as usize]
-                    [*refs.offset(1) as usize]
-            {
-                (*((*args).modelled_rd).offset(mode0 as isize))[ref_mv_idx as usize]
-                    [*refs.offset(0) as usize]
+
+    impl InterpSearchBackend for MockInterpBackend {
+        fn get_interp_filters(&self) -> FilterPair {
+            self.filters
+        }
+        fn set_interp_filters(&mut self, filters: FilterPair) {
+            self.filters = filters;
+        }
+        fn switchable_interp_cost(&self, ctx: usize, filter: usize) -> i32 {
+            self.costs[ctx % 4][filter % 3]
+        }
+        fn pred_ctx_switchable(&self, dir: i32) -> i32 {
+            dir
+        }
+        fn frame_interp_probs(&self, _update_type: usize, _ctx: usize) -> [i32; 3] {
+            [100, 100, 100]
+        }
+        fn eval_model_rd(
+            &mut self,
+            _bsize: BLOCK_SIZE,
+            _plane_from: i32,
+            _plane_to: i32,
+            _is_skip_build_pred: i32,
+        ) -> RD_STATS {
+            self.eval_calls += 1;
+            let dist = if self.filters == FILTER_SETS[SMOOTH_SMOOTH as usize] {
+                100
             } else {
-                (*((*args).modelled_rd).offset(mode1 as isize))[ref_mv_idx as usize]
-                    [*refs.offset(1) as usize]
+                500
             };
-            if *rd >> 1 > mrd && ref_best_rd < i64::MAX as i64 {
-                return i64::MAX as i64;
+            RD_STATS {
+                rate: 10,
+                zero_rate: 0,
+                dist,
+                rdcost: 0,
+                sse: dist * 16,
+                skip_txfm: 0,
             }
         }
-    }
-    (*x).recalc_luma_mc_data = 0;
-    let mut skip_hor: i32 = (*interp_search_flags).default_interp_skip_flags;
-    let mut skip_ver: i32 = (*interp_search_flags).default_interp_skip_flags;
-    calc_interp_skip_pred_flag(x, cpi, &raw mut skip_hor, &raw mut skip_ver);
-    restore_dst_buf(xd, *tmp_dst, num_planes);
-    let mut dst_bufs: [*const BUFFER_SET; 2] = [tmp_dst, orig_dst];
-    if (*(*cm).seq_params).enable_dual_filter != 0 {
-        if (*cpi).sf.interp_sf.use_fast_interpolation_filter_search != 0 {
-            fast_dual_interp_filter_rd(
-                x,
-                cpi,
-                tile_data,
-                bsize,
-                orig_dst,
-                rd,
-                &raw mut rd_stats_luma,
-                &raw mut rd_stats,
-                switchable_rate,
-                dst_bufs.as_mut_ptr(),
-                switchable_ctx.as_mut_ptr() as *const i32,
-                skip_hor,
-                skip_ver,
-            );
-        } else {
-            let mut allowed_interp_mask: u16 = ALLOW_ALL_INTERP_FILT_MASK as u16;
-            reset_interp_filter_allowed_mask(
-                &raw mut allowed_interp_mask,
-                REG_REG as i32 as DUAL_FILTER_TYPE,
-            );
-            find_best_interp_rd_facade(
-                x,
-                cpi,
-                tile_data,
-                bsize,
-                orig_dst,
-                rd,
-                &raw mut rd_stats_luma,
-                &raw mut rd_stats,
-                switchable_rate,
-                dst_bufs.as_mut_ptr(),
-                switchable_ctx.as_mut_ptr() as *const i32,
-                skip_hor & skip_ver,
-                allowed_interp_mask,
-                0,
-            );
+        fn build_inter_predictor_y(&mut self, _bsize: BLOCK_SIZE) {
+            self.rebuilt_y = true;
         }
-    } else {
-        find_best_non_dual_interp_filter(
-            x,
-            cpi,
-            tile_data,
-            bsize,
-            orig_dst,
-            rd,
-            &raw mut rd_stats_luma,
-            &raw mut rd_stats,
-            switchable_rate,
-            dst_bufs.as_mut_ptr(),
-            switchable_ctx.as_mut_ptr() as *const i32,
-            skip_ver,
-            skip_hor,
-        );
+        fn swap_dst(&mut self, _num_planes: i32) {
+            self.swaps += 1;
+        }
+        fn restore_tmp_dst(&mut self, _num_planes: i32) {}
+        fn is_ref_scaled(&self, _ref_frame: MV_REFERENCE_FRAME) -> bool {
+            false
+        }
+        fn clamp_mv_umv(&self, mv: MV, _plane_idx: usize) -> MV {
+            mv
+        }
+        fn get_stat(&self, idx: usize) -> StatEntry {
+            self.stats[idx]
+        }
+        fn set_stat(&mut self, idx: usize, entry: StatEntry) {
+            self.stats[idx] = entry;
+        }
     }
-    swap_dst_buf(xd, dst_bufs.as_mut_ptr(), num_planes);
-    if (*x).recalc_luma_mc_data == 1 {
-        c_assert!(
-            skip_hor == 1 || skip_ver == 1,
-            c"(skip_hor == 1) || (skip_ver == 1)",
-            c"upstream/aom/av1/encoder/interp_search.c",
-            809,
-            c"av1_interpolation_filter_search"
-        );
-        let mi_row: i32 = (*xd).mi_row;
-        let mi_col: i32 = (*xd).mi_col;
-        av1_enc_build_inter_predictor(
-            cm,
-            xd,
-            mi_row,
-            mi_col,
-            orig_dst,
-            bsize,
-            AOM_PLANE_Y,
-            AOM_PLANE_Y,
-        );
+
+    fn base_mi() -> MbmiSnapshot {
+        MbmiSnapshot {
+            mode: NEWMV as PREDICTION_MODE,
+            ref_frame: [LAST_FRAME as i8, NONE_FRAME as i8],
+            mv: [MV { row: 4, col: 4 }, MV { row: 0, col: 0 }],
+            comp_type: COMPOUND_AVERAGE as COMPOUND_TYPE,
+            compound_idx: 0,
+            comp_group_idx: 0,
+            ref_mv_idx: 0,
+            is_intrabc: false,
+        }
     }
-    (*x).pred_sse[ref_frame as usize] = (rd_stats_luma.sse >> 4) as u32;
-    if (*cpi).sf.interp_sf.use_interp_filter != 0 {
-        c_assert!(
-            match_found_idx == -1,
-            c"match_found_idx == -1",
-            c"upstream/aom/av1/encoder/interp_search.c",
-            819,
-            c"av1_interpolation_filter_search"
-        );
-        (*args).interp_filter_stats_idx = save_interp_filter_search_stat(
-            mbmi,
-            *rd,
-            (*x).pred_sse[ref_frame as usize],
-            ((*args).interp_filter_stats).as_mut_ptr(),
-            (*args).interp_filter_stats_idx,
-        );
+
+    fn base_cfg() -> SearchConfig {
+        SearchConfig {
+            bsize: BLOCK_16X16,
+            num_planes: 3,
+            rdmult: 64,
+            assign_filter: SWITCHABLE,
+            enable_dual_filter: false,
+            need_search: true,
+            default_interp_skip_flags: 3,
+            interp_filter_search_mask: ALLOW_ALL_INTERP_FILT_MASK as u16,
+            use_interp_filter: 1,
+            use_more_sharp_interp: false,
+            skip_model_rd_uv: false,
+            cb_pred_filter_search: false,
+            use_fast_interpolation_filter_search: false,
+            adaptive_interp_filter_search: 0,
+            skip_sharp_interp_filter_search: false,
+            sharpness: 0,
+            frame_number: 1,
+            mi_row: 0,
+            mi_col: 0,
+            above_inter_filters: None,
+            left_inter_filters: None,
+            update_type: LF_UPDATE as FRAME_UPDATE_TYPE,
+            modelled_rd_min: None,
+            ref_best_rd: i64::MAX,
+        }
     }
-    return 0 as i64;
+
+    fn empty_stats() -> [StatEntry; MAX_INTERP_FILTER_STATS as usize] {
+        [StatEntry {
+            filters: FILTER_SETS[0],
+            mv: [MV { row: 0, col: 0 }; 2],
+            ref_frames: [0; 2],
+            comp_type: 0,
+            compound_idx: 0,
+            rd: 0,
+            pred_sse: 0,
+        }; MAX_INTERP_FILTER_STATS as usize]
+    }
+
+    #[test]
+    fn non_dual_search_picks_smooth_and_caches_stat() {
+        let mut backend = MockInterpBackend {
+            filters: FilterPair::broadcast(EIGHTTAP_REGULAR),
+            costs: [[10, 12, 14]; 4],
+            stats: empty_stats(),
+            eval_calls: 0,
+            swaps: 0,
+            rebuilt_y: false,
+        };
+        let cfg = base_cfg();
+        let mi = base_mi();
+        let mut rd = i64::MAX;
+        let mut sw_rate = 0;
+        let mut skip_build_pred = 0;
+
+        let out = interpolation_filter_search(
+            &mut backend,
+            &cfg,
+            &mi,
+            &mut rd,
+            &mut sw_rate,
+            &mut skip_build_pred,
+            0,
+        );
+        assert_eq!(out.ret, 0);
+        assert_eq!(out.new_stats_idx, 1);
+        assert_eq!(backend.filters, FILTER_SETS[SMOOTH_SMOOTH as usize]);
+
+        let prev_evals = backend.eval_calls;
+        let mut rd2 = 0;
+        let mut skip2 = 0;
+        let out2 = interpolation_filter_search(
+            &mut backend,
+            &cfg,
+            &mi,
+            &mut rd2,
+            &mut sw_rate,
+            &mut skip2,
+            out.new_stats_idx,
+        );
+        assert_eq!(out2.ret, 0);
+        assert_eq!(backend.eval_calls, prev_evals);
+        assert_eq!(rd2, rd);
+    }
+
+    #[test]
+    fn skip_pred_flags_detect_integer_and_subpel_mvs() {
+        let backend = MockInterpBackend {
+            filters: FilterPair::broadcast(EIGHTTAP_REGULAR),
+            costs: [[0; 3]; 4],
+            stats: empty_stats(),
+            eval_calls: 0,
+            swaps: 0,
+            rebuilt_y: false,
+        };
+        let cfg = base_cfg();
+        let mut mi = base_mi();
+        mi.mv[0] = MV { row: 16, col: 4 };
+        let (skip_hor, skip_ver) = calc_interp_skip_pred_flag(&backend, &cfg, &mi);
+        assert_eq!(skip_hor, 0);
+        assert_eq!(skip_ver, 3);
+    }
 }

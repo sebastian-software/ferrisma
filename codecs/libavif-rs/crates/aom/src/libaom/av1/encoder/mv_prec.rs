@@ -10,24 +10,19 @@
  */
 
 // Ported from upstream/aom/av1/encoder/mv_prec.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::aom_dsp::prob::update_cdf;
+use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 use crate::av1::common::av1_common_int::{frame_is_intra_only, get_partition};
 use crate::av1::common::av1_rtcd::av1_nn_predict;
-use crate::av1::common::blockd::{get_partition_subsize, has_second_ref, is_inter_block};
-use crate::av1::common::common_data::{block_size_high, block_size_wide, mi_size_wide};
+use crate::av1::common::common_data::{block_size_high, block_size_wide};
 use crate::av1::common::mvref_common::av1_ref_frame_type;
 use crate::av1::common::tile_common::{av1_tile_set_col, av1_tile_set_row};
-use crate::av1::encoder::cost::av1_cost_symbol;
-use crate::av1::encoder::encodemv::{av1_get_mv_class, av1_get_mv_joint};
 use crate::av1::encoder::encoder::get_mi_ext_idx;
 use crate::av1::encoder::types::*;
-use crate::platform::c_assert;
 use crate::types::*;
-use libc::{abs, memset};
 
 pub const NUM_LOGITS: i32 = 1;
+
 static av1_mv_prec_mean: [f32; 18] = [
     143.67358891063745f32,
     141.6251917346238f32,
@@ -48,6 +43,7 @@ static av1_mv_prec_mean: [f32; 18] = [
     5.518483124004564f32,
     87.63597847427077f32,
 ];
+
 static av1_mv_prec_std: [f32; 18] = [
     66.86256140247244f32,
     68.04472572607503f32,
@@ -68,6 +64,7 @@ static av1_mv_prec_std: [f32; 18] = [
     3.8911353973740535f32,
     112.07985259573601f32,
 ];
+
 static av1_mv_prec_nn_weights_layer_0: [f32; 576] = [
     -0.13008492159557145f32,
     -0.1483527373474774f32,
@@ -646,6 +643,7 @@ static av1_mv_prec_nn_weights_layer_0: [f32; 576] = [
     -0.4351697502345834f32,
     -0.33253649399571805f32,
 ];
+
 static av1_mv_prec_nn_bias_layer_0: [f32; 32] = [
     -0.651213833993862f32,
     -1.1243309933417809f32,
@@ -680,6 +678,7 @@ static av1_mv_prec_nn_bias_layer_0: [f32; 32] = [
     -0.41957330902404616f32,
     -0.9658160514319954f32,
 ];
+
 static av1_mv_prec_nn_weights_layer_1: [f32; 32] = [
     1.5017296484510276f32,
     1.044216918060133f32,
@@ -714,557 +713,760 @@ static av1_mv_prec_nn_weights_layer_1: [f32; 32] = [
     -1.249673977776904f32,
     -1.2890127265725608f32,
 ];
+
 static av1_mv_prec_nn_bias_layer_1: [f32; 1] = [-0.341771735378258f32];
-static mut av1_mv_prec_dnn_config: NN_CONFIG = {
-    let init = NN_CONFIG {
-        num_inputs: NUM_DNN_FEATURES,
-        num_outputs: NUM_LOGITS,
-        num_hidden_layers: NUM_DNN_LAYERS,
-        num_hidden_nodes: [MV_PREC_LAYER_SIZE_0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        weights: [
-            core::ptr::addr_of!(av1_mv_prec_nn_weights_layer_0).cast::<f32>(),
-            core::ptr::addr_of!(av1_mv_prec_nn_weights_layer_1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-        bias: [
-            core::ptr::addr_of!(av1_mv_prec_nn_bias_layer_0).cast::<f32>(),
-            core::ptr::addr_of!(av1_mv_prec_nn_bias_layer_1).cast::<f32>(),
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-            0 as *const f32,
-        ],
-    };
-    init
-};
+
+#[repr(transparent)]
+struct SyncNnConfig(NN_CONFIG);
+
+// SAFETY: `SyncNnConfig` wraps an immutable `NN_CONFIG` whose weight and bias
+// pointers refer exclusively to `'static` read-only float arrays and are never mutated.
+unsafe impl Sync for SyncNnConfig {}
+
+static AV1_MV_PREC_DNN_CONFIG: SyncNnConfig = SyncNnConfig(NN_CONFIG {
+    num_inputs: NUM_DNN_FEATURES,
+    num_outputs: NUM_LOGITS,
+    num_hidden_layers: NUM_DNN_LAYERS,
+    num_hidden_nodes: [MV_PREC_LAYER_SIZE_0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    weights: [
+        av1_mv_prec_nn_weights_layer_0.as_ptr(),
+        av1_mv_prec_nn_weights_layer_1.as_ptr(),
+        ::core::ptr::null(),
+        ::core::ptr::null(),
+        ::core::ptr::null(),
+        ::core::ptr::null(),
+        ::core::ptr::null(),
+        ::core::ptr::null(),
+        ::core::ptr::null(),
+        ::core::ptr::null(),
+        ::core::ptr::null(),
+    ],
+    bias: [
+        av1_mv_prec_nn_bias_layer_0.as_ptr(),
+        av1_mv_prec_nn_bias_layer_1.as_ptr(),
+        ::core::ptr::null(),
+        ::core::ptr::null(),
+        ::core::ptr::null(),
+        ::core::ptr::null(),
+        ::core::ptr::null(),
+        ::core::ptr::null(),
+        ::core::ptr::null(),
+        ::core::ptr::null(),
+        ::core::ptr::null(),
+    ],
+});
+
+#[forbid(unsafe_code)]
+mod core {
+    use super::{av1_mv_prec_mean, av1_mv_prec_std};
+    use crate::aom_dsp::prob::update_cdf_slice;
+    use crate::av1::common::blockd::get_partition_subsize;
+    use crate::av1::common::common_data::mi_size_wide;
+    use crate::av1::encoder::cost::av1_cost_symbol;
+    use crate::av1::encoder::encodemv::{mv_class_and_offset, mv_joint};
+    use crate::av1::encoder::types::*;
+    use crate::platform::c_assert;
+    use crate::types::*;
+
+    #[inline]
+    pub(super) fn frame_allows_smart_mv(is_intra_only: bool, gf_update_type: i32) -> i32 {
+        i32::from(
+            !is_intra_only
+                && !(gf_update_type == INTNL_OVERLAY_UPDATE as i32
+                    || gf_update_type == OVERLAY_UPDATE as i32),
+        )
+    }
+
+    #[derive(Copy, Clone)]
+    pub(super) struct CandMv {
+        pub this_mv: MV,
+        pub comp_mv: MV,
+    }
+
+    #[inline]
+    pub(super) fn get_ref_mv_for_mv_stats(
+        mode: PREDICTION_MODE,
+        mut ref_mv_idx: i32,
+        is_compound: bool,
+        ref_frame_type: usize,
+        ref_mv_count: u8,
+        ref_mv_stack: &[CandMv],
+        global_mv: MV,
+        ref_idx: i32,
+    ) -> MV {
+        if i32::from(mode) == NEAR_NEWMV as i32 || i32::from(mode) == NEW_NEARMV as i32 {
+            c_assert!(
+                is_compound,
+                c"has_second_ref(mbmi)",
+                c"upstream/aom/av1/encoder/mv_prec.c",
+                26,
+                c"get_ref_mv_for_mv_stats"
+            );
+            ref_mv_idx += 1;
+        }
+        let _ = ref_frame_type;
+        if is_compound {
+            c_assert!(
+                ref_idx == 0 || ref_idx == 1,
+                c"ref_idx == 0 || ref_idx == 1",
+                c"upstream/aom/av1/encoder/mv_prec.c",
+                35,
+                c"get_ref_mv_for_mv_stats"
+            );
+            let cand = ref_mv_stack[ref_mv_idx as usize];
+            return if ref_idx != 0 {
+                cand.comp_mv
+            } else {
+                cand.this_mv
+            };
+        }
+        c_assert!(
+            ref_idx == 0,
+            c"ref_idx == 0",
+            c"upstream/aom/av1/encoder/mv_prec.c",
+            40,
+            c"get_ref_mv_for_mv_stats"
+        );
+        if ref_mv_idx < i32::from(ref_mv_count) {
+            ref_mv_stack[ref_mv_idx as usize].this_mv
+        } else {
+            global_mv
+        }
+    }
+
+    #[inline]
+    pub(super) fn get_symbol_cost(cdf: &[aom_cdf_prob], symbol: usize) -> i32 {
+        let cur_cdf = (CDF_PROB_TOP - i32::from(cdf[symbol])) as aom_cdf_prob;
+        let prev_cdf = if symbol != 0 {
+            (CDF_PROB_TOP - i32::from(cdf[symbol - 1])) as aom_cdf_prob
+        } else {
+            0
+        };
+        let diff = i32::from(cur_cdf) - i32::from(prev_cdf);
+        let p15 = diff.max(4) as aom_cdf_prob;
+        av1_cost_symbol(p15)
+    }
+
+    fn keep_one_comp_stat(
+        mv_stats: &mut MV_STATS,
+        comp_val: i32,
+        cur_mvcomp_ctx: &mut nmv_component,
+        use_hp: bool,
+        rates: &mut [i32; 5],
+    ) -> i32 {
+        c_assert!(
+            comp_val != 0,
+            c"comp_val != 0 && \"mv component should not have zero value!\"",
+            c"upstream/aom/av1/encoder/mv_prec.c",
+            57,
+            c"keep_one_comp_stat"
+        );
+        let sign = i32::from(comp_val < 0);
+        let mag = if sign != 0 { -comp_val } else { comp_val };
+        let (mv_class_u8, offset) = mv_class_and_offset(mag - 1);
+        let mv_class = i32::from(mv_class_u8);
+        let int_part = offset >> 3;
+        let frac_part = (offset >> 1) & 3;
+        let high_part = offset & 1;
+
+        let sign_rate = get_symbol_cost(&cur_mvcomp_ctx.sign_cdf, sign as usize);
+        rates[0] = sign_rate;
+        update_cdf_slice(&mut cur_mvcomp_ctx.sign_cdf, sign as i8, 2);
+
+        let class_rate = get_symbol_cost(&cur_mvcomp_ctx.classes_cdf, mv_class as usize);
+        rates[1] = class_rate;
+        update_cdf_slice(
+            &mut cur_mvcomp_ctx.classes_cdf,
+            mv_class as i8,
+            MV_CLASSES as usize,
+        );
+
+        let mut int_bit_rate = 0;
+        if mv_class == MV_CLASS_0 as i32 {
+            int_bit_rate = get_symbol_cost(&cur_mvcomp_ctx.class0_cdf, int_part as usize);
+            update_cdf_slice(
+                &mut cur_mvcomp_ctx.class0_cdf,
+                int_part as i8,
+                CLASS0_SIZE as usize,
+            );
+        } else {
+            let n = (mv_class + CLASS0_BITS - 1) as usize;
+            for i in 0..n {
+                let bit = (int_part >> i) & 1;
+                int_bit_rate += get_symbol_cost(&cur_mvcomp_ctx.bits_cdf[i], bit as usize);
+                update_cdf_slice(&mut cur_mvcomp_ctx.bits_cdf[i], bit as i8, 2);
+            }
+        }
+        rates[2] = int_bit_rate;
+
+        let frac_cdf = if mv_class != 0 {
+            &mut cur_mvcomp_ctx.fp_cdf
+        } else {
+            &mut cur_mvcomp_ctx.class0_fp_cdf[int_part as usize]
+        };
+        let frac_part_rate = get_symbol_cost(frac_cdf, frac_part as usize);
+        rates[3] = frac_part_rate;
+        update_cdf_slice(frac_cdf, frac_part as i8, MV_FP_SIZE as usize);
+
+        let high_cdf = if mv_class != 0 {
+            &mut cur_mvcomp_ctx.hp_cdf
+        } else {
+            &mut cur_mvcomp_ctx.class0_hp_cdf
+        };
+        let high_part_rate = if use_hp {
+            let rate = get_symbol_cost(high_cdf, high_part as usize);
+            update_cdf_slice(high_cdf, high_part as i8, 2);
+            rate
+        } else {
+            0
+        };
+        rates[4] = high_part_rate;
+
+        mv_stats.last_bit_zero += i32::from(high_part == 0);
+        mv_stats.last_bit_nonzero += high_part;
+        sign_rate + class_rate + int_bit_rate + frac_part_rate + high_part_rate
+    }
+
+    pub(super) fn keep_one_mv_stat(
+        mv_stats: &mut MV_STATS,
+        ref_mv: MV,
+        cur_mv: MV,
+        nmvc: &mut nmv_context,
+        use_hp: bool,
+    ) {
+        let diff = MV {
+            row: (i32::from(cur_mv.row) - i32::from(ref_mv.row)) as i16,
+            col: (i32::from(cur_mv.col) - i32::from(ref_mv.col)) as i16,
+        };
+        let mv_joint_val = i32::from(mv_joint(diff));
+        let hp_diff = diff;
+        let hp_mv_joint = i32::from(mv_joint(hp_diff));
+        let truncated_diff = MV {
+            row: (i32::from(diff.row) / 2 * 2) as i16,
+            col: (i32::from(diff.col) / 2 * 2) as i16,
+        };
+        let lp_diff = if use_hp { truncated_diff } else { diff };
+        let lp_mv_joint = i32::from(mv_joint(lp_diff));
+
+        let mv_joint_rate = get_symbol_cost(&nmvc.joints_cdf, mv_joint_val as usize);
+        let hp_mv_joint_rate = get_symbol_cost(&nmvc.joints_cdf, hp_mv_joint as usize);
+        let lp_mv_joint_rate = get_symbol_cost(&nmvc.joints_cdf, lp_mv_joint as usize);
+        update_cdf_slice(&mut nmvc.joints_cdf, mv_joint_val as i8, MV_JOINTS as usize);
+
+        mv_stats.total_mv_rate += mv_joint_rate;
+        mv_stats.hp_total_mv_rate += hp_mv_joint_rate;
+        mv_stats.lp_total_mv_rate += lp_mv_joint_rate;
+        mv_stats.mv_joint_count[mv_joint_val as usize] += 1;
+
+        for comp_idx in 0..2usize {
+            let (comp_val, hp_comp_val, lp_comp_val) = if comp_idx != 0 {
+                (
+                    i32::from(diff.col),
+                    i32::from(hp_diff.col),
+                    i32::from(lp_diff.col),
+                )
+            } else {
+                (
+                    i32::from(diff.row),
+                    i32::from(hp_diff.row),
+                    i32::from(lp_diff.row),
+                )
+            };
+            let mut rates = [0_i32; 5];
+            let comp_rate = if comp_val != 0 {
+                keep_one_comp_stat(
+                    mv_stats,
+                    comp_val,
+                    &mut nmvc.comps[comp_idx],
+                    use_hp,
+                    &mut rates,
+                )
+            } else {
+                0
+            };
+            let hp_rate = if hp_comp_val != 0 {
+                rates[0] + rates[1] + rates[2] + rates[3] + rates[4]
+            } else {
+                0
+            };
+            let lp_rate = if lp_comp_val != 0 {
+                rates[0] + rates[1] + rates[2] + rates[3]
+            } else {
+                0
+            };
+            mv_stats.total_mv_rate += comp_rate;
+            mv_stats.hp_total_mv_rate += hp_rate;
+            mv_stats.lp_total_mv_rate += lp_rate;
+        }
+    }
+
+    pub(super) fn collect_block_mv_stats(
+        mv_stats: &mut MV_STATS,
+        nmvc: &mut nmv_context,
+        use_hp: bool,
+        mode: PREDICTION_MODE,
+        ref_mv_idx: i32,
+        is_compound: bool,
+        ref_frame_type: usize,
+        block_mvs: [MV; 2],
+        ref_mv_count: u8,
+        ref_mv_stack: &[CandMv],
+        global_mv: MV,
+    ) {
+        mv_stats.inter_count += 1;
+        let comp_i = i32::from(is_compound);
+        let mode_i = i32::from(mode);
+        if mode_i == NEWMV as i32 || mode_i == NEW_NEWMV as i32 {
+            for ref_idx in 0..(1 + comp_i) {
+                let ref_mv = get_ref_mv_for_mv_stats(
+                    mode,
+                    ref_mv_idx,
+                    is_compound,
+                    ref_frame_type,
+                    ref_mv_count,
+                    ref_mv_stack,
+                    global_mv,
+                    ref_idx,
+                );
+                keep_one_mv_stat(mv_stats, ref_mv, block_mvs[ref_idx as usize], nmvc, use_hp);
+            }
+        } else if mode_i == NEAREST_NEWMV as i32
+            || mode_i == NEAR_NEWMV as i32
+            || mode_i == NEW_NEARESTMV as i32
+            || mode_i == NEW_NEARMV as i32
+        {
+            mv_stats.default_mvs += 1;
+            let ref_idx = i32::from(mode_i == NEAREST_NEWMV as i32 || mode_i == NEAR_NEWMV as i32);
+            let ref_mv = get_ref_mv_for_mv_stats(
+                mode,
+                ref_mv_idx,
+                is_compound,
+                ref_frame_type,
+                ref_mv_count,
+                ref_mv_stack,
+                global_mv,
+                ref_idx,
+            );
+            keep_one_mv_stat(mv_stats, ref_mv, block_mvs[ref_idx as usize], nmvc, use_hp);
+        } else {
+            mv_stats.default_mvs += 1 + comp_i;
+        }
+    }
+
+    #[inline]
+    pub(super) fn accumulate_texture_row_u8(
+        mv_stats: &mut MV_STATS,
+        cur_row: &[u8],
+        next_row: &[u8],
+    ) {
+        let limit = cur_row.len().saturating_sub(1);
+        for col in 0..limit {
+            let c0 = i32::from(cur_row[col]);
+            let horz_diff = (i32::from(cur_row[col + 1]) - c0).abs();
+            let vert_diff = (i32::from(next_row[col]) - c0).abs();
+            mv_stats.horz_text += horz_diff;
+            mv_stats.vert_text += vert_diff;
+            mv_stats.diag_text += horz_diff * vert_diff;
+        }
+    }
+
+    #[inline]
+    pub(super) fn accumulate_texture_row_u16(
+        mv_stats: &mut MV_STATS,
+        cur_row: &[u16],
+        next_row: &[u16],
+        bd_shift: i32,
+    ) {
+        let limit = cur_row.len().saturating_sub(1);
+        for col in 0..limit {
+            let c0 = i32::from(cur_row[col]);
+            let horz_diff = (i32::from(cur_row[col + 1]) - c0).abs() >> bd_shift;
+            let vert_diff = (i32::from(next_row[col]) - c0).abs() >> bd_shift;
+            mv_stats.horz_text += horz_diff;
+            mv_stats.vert_text += vert_diff;
+            mv_stats.diag_text += horz_diff * vert_diff;
+        }
+    }
+
+    pub(super) fn visit_sb_partition<FPart, FBlock>(
+        mi_row: i32,
+        mi_col: i32,
+        mi_rows: i32,
+        mi_cols: i32,
+        bsize: BLOCK_SIZE,
+        get_part: &FPart,
+        visit_block: &mut FBlock,
+    ) where
+        FPart: Fn(i32, i32, BLOCK_SIZE) -> PARTITION_TYPE,
+        FBlock: FnMut(i32, i32),
+    {
+        c_assert!(
+            (bsize as i32) < BLOCK_SIZES_ALL as i32,
+            c"bsize < BLOCK_SIZES_ALL",
+            c"upstream/aom/av1/encoder/mv_prec.c",
+            265,
+            c"collect_mv_stats_sb"
+        );
+        if mi_row >= mi_rows || mi_col >= mi_cols {
+            return;
+        }
+        let partition = get_part(mi_row, mi_col, bsize);
+        let subsize = get_partition_subsize(bsize, partition);
+        let hbs = i32::from(mi_size_wide[bsize as usize]) / 2;
+        let qbs = i32::from(mi_size_wide[bsize as usize]) / 4;
+        match partition as i32 {
+            0 => {
+                visit_block(mi_row, mi_col);
+            }
+            1 => {
+                visit_block(mi_row, mi_col);
+                visit_block(mi_row + hbs, mi_col);
+            }
+            2 => {
+                visit_block(mi_row, mi_col);
+                visit_block(mi_row, mi_col + hbs);
+            }
+            3 => {
+                visit_sb_partition(
+                    mi_row,
+                    mi_col,
+                    mi_rows,
+                    mi_cols,
+                    subsize,
+                    get_part,
+                    visit_block,
+                );
+                visit_sb_partition(
+                    mi_row,
+                    mi_col + hbs,
+                    mi_rows,
+                    mi_cols,
+                    subsize,
+                    get_part,
+                    visit_block,
+                );
+                visit_sb_partition(
+                    mi_row + hbs,
+                    mi_col,
+                    mi_rows,
+                    mi_cols,
+                    subsize,
+                    get_part,
+                    visit_block,
+                );
+                visit_sb_partition(
+                    mi_row + hbs,
+                    mi_col + hbs,
+                    mi_rows,
+                    mi_cols,
+                    subsize,
+                    get_part,
+                    visit_block,
+                );
+            }
+            4 => {
+                visit_block(mi_row, mi_col);
+                visit_block(mi_row, mi_col + hbs);
+                visit_block(mi_row + hbs, mi_col);
+            }
+            5 => {
+                visit_block(mi_row, mi_col);
+                visit_block(mi_row + hbs, mi_col);
+                visit_block(mi_row + hbs, mi_col + hbs);
+            }
+            6 => {
+                visit_block(mi_row, mi_col);
+                visit_block(mi_row + hbs, mi_col);
+                visit_block(mi_row, mi_col + hbs);
+            }
+            7 => {
+                visit_block(mi_row, mi_col);
+                visit_block(mi_row, mi_col + hbs);
+                visit_block(mi_row + hbs, mi_col + hbs);
+            }
+            8 => {
+                for i in 0..4 {
+                    visit_block(mi_row + i * qbs, mi_col);
+                }
+            }
+            9 => {
+                for i in 0..4 {
+                    visit_block(mi_row, mi_col + i * qbs);
+                }
+            }
+            _ => {
+                c_assert!(
+                    false,
+                    c"0",
+                    c"upstream/aom/av1/encoder/mv_prec.c",
+                    326,
+                    c"collect_mv_stats_sb"
+                );
+            }
+        }
+    }
+
+    pub(super) fn visit_tile_sbs<FPart, FBlock>(
+        tile_info: &TileInfo,
+        mi_rows: i32,
+        mi_cols: i32,
+        sb_size_mi: i32,
+        sb_size: BLOCK_SIZE,
+        get_part: &FPart,
+        visit_block: &mut FBlock,
+    ) where
+        FPart: Fn(i32, i32, BLOCK_SIZE) -> PARTITION_TYPE,
+        FBlock: FnMut(i32, i32),
+    {
+        let mut mi_row = tile_info.mi_row_start;
+        while mi_row < tile_info.mi_row_end {
+            let mut mi_col = tile_info.mi_col_start;
+            while mi_col < tile_info.mi_col_end {
+                visit_sb_partition(
+                    mi_row,
+                    mi_col,
+                    mi_rows,
+                    mi_cols,
+                    sb_size,
+                    get_part,
+                    visit_block,
+                );
+                mi_col += sb_size_mi;
+            }
+            mi_row += sb_size_mi;
+        }
+    }
+
+    pub(super) fn compute_smart_mv_prec_features(
+        mv_stats: &MV_STATS,
+        current_q: i32,
+        order_hint: i32,
+        width: i32,
+        height: i32,
+    ) -> [f32; 18] {
+        let order_diff = order_hint - mv_stats.order;
+        let area = (width * height) as f32;
+        let mut features = [
+            current_q as f32,
+            mv_stats.q as f32,
+            order_diff as f32,
+            mv_stats.inter_count as f32 / area,
+            mv_stats.intra_count as f32 / area,
+            mv_stats.default_mvs as f32 / area,
+            mv_stats.mv_joint_count[0] as f32 / area,
+            mv_stats.mv_joint_count[1] as f32 / area,
+            mv_stats.mv_joint_count[2] as f32 / area,
+            mv_stats.mv_joint_count[3] as f32 / area,
+            mv_stats.last_bit_zero as f32 / area,
+            mv_stats.last_bit_nonzero as f32 / area,
+            mv_stats.total_mv_rate as f32 / area,
+            mv_stats.hp_total_mv_rate as f32 / area,
+            mv_stats.lp_total_mv_rate as f32 / area,
+            mv_stats.horz_text as f32 / area,
+            mv_stats.vert_text as f32 / area,
+            mv_stats.diag_text as f32 / area,
+        ];
+        for f_idx in 0..MV_PREC_FEATURE_SIZE as usize {
+            features[f_idx] = (features[f_idx] - av1_mv_prec_mean[f_idx]) / av1_mv_prec_std[f_idx];
+        }
+        features
+    }
+
+    #[inline]
+    pub(super) fn select_high_precision_mv(
+        qindex: i32,
+        high_precision_mv_usage: i32,
+        allows_smart_mv: bool,
+        mv_stats_valid: bool,
+        eval_smart: impl FnOnce() -> i32,
+    ) -> i32 {
+        if high_precision_mv_usage == QTR_ONLY as i32 {
+            0
+        } else if high_precision_mv_usage == LAST_MV_DATA as i32
+            && allows_smart_mv
+            && mv_stats_valid
+        {
+            eval_smart()
+        } else {
+            i32::from(qindex < HIGH_PRECISION_MV_QTHRESH)
+        }
+    }
+}
+
+// SAFETY: caller guarantees `cpi` has initialized `common`, `gf_frame_index`,
+// and `ppi->gf_group.update_type[gf_frame_index]`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn av1_frame_allows_smart_mv(cpi: *const AV1_COMP) -> i32 {
-    let gf_group_index: i32 = (*cpi).gf_frame_index as i32;
-    let gf_update_type: i32 = (*(*cpi).ppi).gf_group.update_type[gf_group_index as usize] as i32;
-    return (frame_is_intra_only(&(*cpi).common) == 0
-        && !(gf_update_type == INTNL_OVERLAY_UPDATE as i32
-            || gf_update_type == OVERLAY_UPDATE as i32)) as i32;
+    let gf_group_index = *(&raw const (*cpi).gf_frame_index) as usize;
+    let ppi = *(&raw const (*cpi).ppi);
+    let gf_update_type = i32::from(*(&raw const (*ppi).gf_group.update_type[gf_group_index]));
+    let is_intra_only = frame_is_intra_only(&raw const (*cpi).common) != 0;
+    core::frame_allows_smart_mv(is_intra_only, gf_update_type)
 }
+
+// SAFETY: caller guarantees `cpi` is valid for writes to
+// `common.features.allow_high_precision_mv` and, when `td.mb.mv_costs` is
+// non-null, it points to an exclusively-writable `MvCosts` allocation.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn av1_set_high_precision_mv(
     cpi: *mut AV1_COMP,
     allow_high_precision_mv: i32,
     cur_frame_force_integer_mv: i32,
 ) {
-    let mv_costs: *mut MvCosts = (*cpi).td.mb.mv_costs;
+    let mv_costs = *(&raw const (*cpi).td.mb.mv_costs);
     if mv_costs.is_null() {
         return;
     }
-    (*cpi).common.features.allow_high_precision_mv =
-        allow_high_precision_mv != 0 && cur_frame_force_integer_mv == 0;
-    let copy_hp: i32 = (*cpi).common.features.allow_high_precision_mv as i32;
-    (*mv_costs).nmv_cost[0] = &raw mut *(*((*mv_costs).nmv_cost_alloc).as_mut_ptr().offset(0))
-        .as_mut_ptr()
-        .offset(MV_MAX as isize) as *mut i32;
-    (*mv_costs).nmv_cost[1] = &raw mut *(*((*mv_costs).nmv_cost_alloc).as_mut_ptr().offset(1))
-        .as_mut_ptr()
-        .offset(MV_MAX as isize) as *mut i32;
-    (*mv_costs).nmv_cost_hp[0] = &raw mut *(*((*mv_costs).nmv_cost_hp_alloc).as_mut_ptr().offset(0))
-        .as_mut_ptr()
-        .offset(MV_MAX as isize) as *mut i32;
-    (*mv_costs).nmv_cost_hp[1] = &raw mut *(*((*mv_costs).nmv_cost_hp_alloc).as_mut_ptr().offset(1))
-        .as_mut_ptr()
-        .offset(MV_MAX as isize) as *mut i32;
-    (*mv_costs).mv_cost_stack = if copy_hp != 0 {
-        ((*mv_costs).nmv_cost_hp).as_mut_ptr()
+    let copy_hp = allow_high_precision_mv != 0 && cur_frame_force_integer_mv == 0;
+    *(&raw mut (*cpi).common.features.allow_high_precision_mv) = copy_hp;
+    let mv_max = MV_MAX as usize;
+    (*mv_costs).nmv_cost[0] = (&raw mut (*mv_costs).nmv_cost_alloc[0])
+        .cast::<i32>()
+        .add(mv_max);
+    (*mv_costs).nmv_cost[1] = (&raw mut (*mv_costs).nmv_cost_alloc[1])
+        .cast::<i32>()
+        .add(mv_max);
+    (*mv_costs).nmv_cost_hp[0] = (&raw mut (*mv_costs).nmv_cost_hp_alloc[0])
+        .cast::<i32>()
+        .add(mv_max);
+    (*mv_costs).nmv_cost_hp[1] = (&raw mut (*mv_costs).nmv_cost_hp_alloc[1])
+        .cast::<i32>()
+        .add(mv_max);
+    (*mv_costs).mv_cost_stack = if copy_hp {
+        (&raw mut (*mv_costs).nmv_cost_hp).cast::<*mut i32>()
     } else {
-        ((*mv_costs).nmv_cost).as_mut_ptr()
+        (&raw mut (*mv_costs).nmv_cost).cast::<*mut i32>()
     };
 }
-#[inline]
-unsafe extern "C-unwind" fn get_ref_mv_for_mv_stats(
-    mbmi: *const MB_MODE_INFO,
-    mbmi_ext_frame: *const MB_MODE_INFO_EXT_FRAME,
-    ref_idx: i32,
-) -> int_mv {
-    let mut ref_mv_idx: i32 = (*mbmi).ref_mv_idx() as i32;
-    if (*mbmi).mode as i32 == NEAR_NEWMV as i32 || (*mbmi).mode as i32 == NEW_NEARMV as i32 {
-        c_assert!(
-            has_second_ref(mbmi) != 0,
-            c"has_second_ref(mbmi)",
-            c"upstream/aom/av1/encoder/mv_prec.c",
-            26,
-            c"get_ref_mv_for_mv_stats"
-        );
-        ref_mv_idx += 1;
-    }
-    let ref_frames: *const MV_REFERENCE_FRAME = ((*mbmi).ref_frame).as_ptr();
-    let ref_frame_type: i8 = av1_ref_frame_type(ref_frames) as i8;
-    let curr_ref_mv_stack: *const CANDIDATE_MV = ((*mbmi_ext_frame).ref_mv_stack).as_ptr();
-    if *ref_frames.offset(1) as i32 > INTRA_FRAME as i32 {
-        c_assert!(
-            ref_idx == 0 || ref_idx == 1,
-            c"ref_idx == 0 || ref_idx == 1",
-            c"upstream/aom/av1/encoder/mv_prec.c",
-            35,
-            c"get_ref_mv_for_mv_stats"
-        );
-        return if ref_idx != 0 {
-            (*curr_ref_mv_stack.offset(ref_mv_idx as isize)).comp_mv
-        } else {
-            (*curr_ref_mv_stack.offset(ref_mv_idx as isize)).this_mv
-        };
-    }
-    c_assert!(
-        ref_idx == 0,
-        c"ref_idx == 0",
-        c"upstream/aom/av1/encoder/mv_prec.c",
-        40,
-        c"get_ref_mv_for_mv_stats"
-    );
-    return if ref_mv_idx < (*mbmi_ext_frame).ref_mv_count as i32 {
-        (*curr_ref_mv_stack.offset(ref_mv_idx as isize)).this_mv
-    } else {
-        (*mbmi_ext_frame).global_mvs[ref_frame_type as usize]
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn get_symbol_cost(cdf: *const aom_cdf_prob, symbol: i32) -> i32 {
-    let cur_cdf: aom_cdf_prob =
-        (CDF_PROB_TOP - *cdf.offset(symbol as isize) as i32) as aom_cdf_prob;
-    let prev_cdf: aom_cdf_prob = (if symbol != 0 {
-        CDF_PROB_TOP - *cdf.offset((symbol - 1) as isize) as i32
-    } else {
-        0
-    }) as aom_cdf_prob;
-    let p15: aom_cdf_prob = (if cur_cdf as i32 - prev_cdf as i32 > 4 {
-        cur_cdf as i32 - prev_cdf as i32
-    } else {
-        4
-    }) as aom_cdf_prob;
-    return av1_cost_symbol(p15);
-}
-#[inline]
-unsafe extern "C-unwind" fn keep_one_comp_stat(
-    mv_stats: *mut MV_STATS,
-    comp_val: i32,
-    comp_idx: i32,
-    cpi: *const AV1_COMP,
-    rates: *mut i32,
-) -> i32 {
-    c_assert!(
-        comp_val != 0,
-        c"comp_val != 0 && \"mv component should not have zero value!\"",
-        c"upstream/aom/av1/encoder/mv_prec.c",
-        57,
-        c"keep_one_comp_stat"
-    );
-    let sign: i32 = (comp_val < 0) as i32;
-    let mag: i32 = if sign != 0 { -comp_val } else { comp_val };
-    let mag_minus_1: i32 = mag - 1;
-    let mut offset: i32 = 0;
-    let mv_class: i32 = av1_get_mv_class(mag_minus_1, &raw mut offset) as i32;
-    let int_part: i32 = offset >> 3;
-    let frac_part: i32 = offset >> 1 & 3;
-    let high_part: i32 = offset & 1;
-    let use_hp: i32 = (*cpi).common.features.allow_high_precision_mv as i32;
-    let mut r_idx: i32 = 0;
-    let x: *const MACROBLOCK = &(*cpi).td.mb;
-    let xd: *const MACROBLOCKD = &(*x).e_mbd;
-    let ec_ctx: *mut FRAME_CONTEXT = (*xd).tile_ctx;
-    let nmvc: *mut nmv_context = &raw mut (*ec_ctx).nmvc;
-    let mvcomp_ctx: *mut nmv_component = ((*nmvc).comps).as_mut_ptr();
-    let cur_mvcomp_ctx: *mut nmv_component =
-        &raw mut *mvcomp_ctx.offset(comp_idx as isize) as *mut nmv_component;
-    let sign_cdf: *mut aom_cdf_prob = ((*cur_mvcomp_ctx).sign_cdf).as_mut_ptr();
-    let class_cdf: *mut aom_cdf_prob = ((*cur_mvcomp_ctx).classes_cdf).as_mut_ptr();
-    let class0_cdf: *mut aom_cdf_prob = ((*cur_mvcomp_ctx).class0_cdf).as_mut_ptr();
-    let bits_cdf: *mut [aom_cdf_prob; 3] =
-        ((*cur_mvcomp_ctx).bits_cdf).as_mut_ptr() as *mut [aom_cdf_prob; 3];
-    let frac_part_cdf: *mut aom_cdf_prob = if mv_class != 0 {
-        ((*cur_mvcomp_ctx).fp_cdf).as_mut_ptr()
-    } else {
-        ((*cur_mvcomp_ctx).class0_fp_cdf[int_part as usize]).as_mut_ptr()
-    };
-    let high_part_cdf: *mut aom_cdf_prob = if mv_class != 0 {
-        ((*cur_mvcomp_ctx).hp_cdf).as_mut_ptr()
-    } else {
-        ((*cur_mvcomp_ctx).class0_hp_cdf).as_mut_ptr()
-    };
-    let sign_rate: i32 = get_symbol_cost(sign_cdf, sign) as i32;
-    let fresh3 = r_idx;
-    r_idx = r_idx + 1;
-    *rates.offset(fresh3 as isize) = sign_rate;
-    update_cdf(sign_cdf, sign as i8, 2);
-    let class_rate: i32 = get_symbol_cost(class_cdf, mv_class) as i32;
-    let fresh4 = r_idx;
-    r_idx = r_idx + 1;
-    *rates.offset(fresh4 as isize) = class_rate;
-    update_cdf(class_cdf, mv_class as i8, MV_CLASSES);
-    let mut int_bit_rate: i32 = 0;
-    if mv_class == MV_CLASS_0 as i32 {
-        int_bit_rate = get_symbol_cost(class0_cdf, int_part);
-        update_cdf(class0_cdf, int_part as i8, CLASS0_SIZE);
-    } else {
-        let n: i32 = mv_class + CLASS0_BITS - 1;
-        let mut i: i32 = 0;
-        while i < n {
-            int_bit_rate += get_symbol_cost(
-                (*bits_cdf.offset(i as isize)).as_mut_ptr(),
-                int_part >> i & 1,
-            );
-            update_cdf(
-                (*bits_cdf.offset(i as isize)).as_mut_ptr(),
-                (int_part >> i & 1) as i8,
-                2,
-            );
-            i += 1;
-        }
-    }
-    let fresh5 = r_idx;
-    r_idx = r_idx + 1;
-    *rates.offset(fresh5 as isize) = int_bit_rate;
-    let frac_part_rate: i32 = get_symbol_cost(frac_part_cdf, frac_part) as i32;
-    let fresh6 = r_idx;
-    r_idx = r_idx + 1;
-    *rates.offset(fresh6 as isize) = frac_part_rate;
-    update_cdf(frac_part_cdf, frac_part as i8, MV_FP_SIZE);
-    let high_part_rate: i32 = if use_hp != 0 {
-        get_symbol_cost(high_part_cdf, high_part) as i32
-    } else {
-        0
-    };
-    if use_hp != 0 {
-        update_cdf(high_part_cdf, high_part as i8, 2);
-    }
-    let fresh7 = r_idx;
-    r_idx = r_idx + 1;
-    *rates.offset(fresh7 as isize) = high_part_rate;
-    (*mv_stats).last_bit_zero += (high_part == 0) as i32;
-    (*mv_stats).last_bit_nonzero += high_part;
-    let total_rate: i32 = sign_rate + class_rate + int_bit_rate + frac_part_rate + high_part_rate;
-    return total_rate;
-}
-#[inline]
-unsafe extern "C-unwind" fn keep_one_mv_stat(
-    mv_stats: *mut MV_STATS,
-    ref_mv: *const MV,
-    cur_mv: *const MV,
-    cpi: *const AV1_COMP,
-) {
-    let x: *const MACROBLOCK = &(*cpi).td.mb;
-    let xd: *const MACROBLOCKD = &(*x).e_mbd;
-    let ec_ctx: *mut FRAME_CONTEXT = (*xd).tile_ctx;
-    let nmvc: *mut nmv_context = &raw mut (*ec_ctx).nmvc;
-    let joint_cdf: *mut aom_cdf_prob = ((*nmvc).joints_cdf).as_mut_ptr();
-    let use_hp: i32 = (*cpi).common.features.allow_high_precision_mv as i32;
-    let diff: MV = {
-        let init = mv {
-            row: ((*cur_mv).row as i32 - (*ref_mv).row as i32) as i16,
-            col: ((*cur_mv).col as i32 - (*ref_mv).col as i32) as i16,
-        };
-        init
-    };
-    let mv_joint: i32 = av1_get_mv_joint(&diff) as i32;
-    let hp_diff: MV = diff;
-    let hp_mv_joint: i32 = av1_get_mv_joint(&hp_diff) as i32;
-    let truncated_diff: MV = {
-        let init = mv {
-            row: (diff.row as i32 / 2 * 2) as i16,
-            col: (diff.col as i32 / 2 * 2) as i16,
-        };
-        init
-    };
-    let lp_diff: MV = if use_hp != 0 { truncated_diff } else { diff };
-    let lp_mv_joint: i32 = av1_get_mv_joint(&lp_diff) as i32;
-    let mv_joint_rate: i32 = get_symbol_cost(joint_cdf, mv_joint) as i32;
-    let hp_mv_joint_rate: i32 = get_symbol_cost(joint_cdf, hp_mv_joint) as i32;
-    let lp_mv_joint_rate: i32 = get_symbol_cost(joint_cdf, lp_mv_joint) as i32;
-    update_cdf(joint_cdf, mv_joint as i8, MV_JOINTS);
-    (*mv_stats).total_mv_rate += mv_joint_rate;
-    (*mv_stats).hp_total_mv_rate += hp_mv_joint_rate;
-    (*mv_stats).lp_total_mv_rate += lp_mv_joint_rate;
-    (*mv_stats).mv_joint_count[mv_joint as usize] += 1;
-    let mut comp_idx: i32 = 0;
-    while comp_idx < 2 {
-        let comp_val: i32 = if comp_idx != 0 {
-            diff.col as i32
-        } else {
-            diff.row as i32
-        };
-        let hp_comp_val: i32 = if comp_idx != 0 {
-            hp_diff.col as i32
-        } else {
-            hp_diff.row as i32
-        };
-        let lp_comp_val: i32 = if comp_idx != 0 {
-            lp_diff.col as i32
-        } else {
-            lp_diff.row as i32
-        };
-        let mut rates: [i32; 5] = [0; 5];
-        memset(
-            rates.as_mut_ptr() as *mut core::ffi::c_void,
-            0,
-            (5 as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize),
-        );
-        let comp_rate: i32 = if comp_val != 0 {
-            keep_one_comp_stat(mv_stats, comp_val, comp_idx, cpi, rates.as_mut_ptr()) as i32
-        } else {
-            0
-        };
-        let hp_rate: i32 = if hp_comp_val != 0 {
-            rates[0] + rates[1] + rates[2] + rates[3] + rates[4]
-        } else {
-            0
-        };
-        let lp_rate: i32 = if lp_comp_val != 0 {
-            rates[0] + rates[1] + rates[2] + rates[3]
-        } else {
-            0
-        };
-        (*mv_stats).total_mv_rate += comp_rate;
-        (*mv_stats).hp_total_mv_rate += hp_rate;
-        (*mv_stats).lp_total_mv_rate += lp_rate;
-        comp_idx += 1;
-    }
-}
-#[inline]
-unsafe extern "C-unwind" fn collect_mv_stats_b(
-    mv_stats: *mut MV_STATS,
+
+// SAFETY: caller guarantees `cpi` has initialized `common.mi_params`, `source`,
+// `mbmi_ext_info`, `common.seq_params`, and `common.features`, and `mv_stats`
+// and `nmvc` are exclusively writable and do not alias each other.
+unsafe fn collect_mv_stats_block(
+    mv_stats: &mut MV_STATS,
+    nmvc: &mut nmv_context,
     cpi: *const AV1_COMP,
     mi_row: i32,
     mi_col: i32,
 ) {
-    let cm: *const AV1_COMMON = &(*cpi).common;
-    let mi_params: *const CommonModeInfoParams = &(*cm).mi_params;
-    if mi_row >= (*mi_params).mi_rows || mi_col >= (*mi_params).mi_cols {
+    let cm = &raw const (*cpi).common;
+    let mi_rows = *(&raw const (*cm).mi_params.mi_rows);
+    let mi_cols = *(&raw const (*cm).mi_params.mi_cols);
+    if mi_row >= mi_rows || mi_col >= mi_cols {
         return;
     }
-    let mbmi: *const MB_MODE_INFO =
-        *((*mi_params).mi_grid_base).offset((mi_row * (*mi_params).mi_stride + mi_col) as isize);
-    let mbmi_ext_frame: *const MB_MODE_INFO_EXT_FRAME =
-        ((*cpi).mbmi_ext_info.frame_base).offset(get_mi_ext_idx(
-            mi_row,
-            mi_col,
-            (*cm).mi_params.mi_alloc_bsize,
-            (*cpi).mbmi_ext_info.stride,
-        ) as isize);
-    if is_inter_block(mbmi) == 0 {
-        (*mv_stats).intra_count += 1;
+    let mi_stride = *(&raw const (*cm).mi_params.mi_stride);
+    let mi_grid_base = *(&raw const (*cm).mi_params.mi_grid_base);
+    let mbmi = *mi_grid_base.offset((mi_row * mi_stride + mi_col) as isize);
+
+    let ref_frame = *(&raw const (*mbmi).ref_frame);
+    let is_inter = (*mbmi).use_intrabc() != 0 || i32::from(ref_frame[0]) > INTRA_FRAME;
+    if !is_inter {
+        mv_stats.intra_count += 1;
         return;
     }
-    (*mv_stats).inter_count += 1;
-    let mode: PREDICTION_MODE = (*mbmi).mode;
-    let is_compound: i32 = has_second_ref(mbmi) as i32;
-    if mode as i32 == NEWMV as i32 || mode as i32 == NEW_NEWMV as i32 {
-        let mut ref_idx: i32 = 0;
-        while ref_idx < 1 + is_compound {
-            let ref_mv: MV = (get_ref_mv_for_mv_stats(mbmi, mbmi_ext_frame, ref_idx)).as_mv as MV;
-            let cur_mv: MV = (*mbmi).mv[ref_idx as usize].as_mv;
-            keep_one_mv_stat(mv_stats, &ref_mv, &cur_mv, cpi);
-            ref_idx += 1;
-        }
-    } else if mode as i32 == NEAREST_NEWMV as i32
-        || mode as i32 == NEAR_NEWMV as i32
-        || mode as i32 == NEW_NEARESTMV as i32
-        || mode as i32 == NEW_NEARMV as i32
-    {
-        (*mv_stats).default_mvs += 1;
-        let ref_idx_0: i32 =
-            (mode as i32 == NEAREST_NEWMV as i32 || mode as i32 == NEAR_NEWMV as i32) as i32;
-        let ref_mv_0: MV = (get_ref_mv_for_mv_stats(mbmi, mbmi_ext_frame, ref_idx_0)).as_mv as MV;
-        let cur_mv_0: MV = (*mbmi).mv[ref_idx_0 as usize].as_mv;
-        keep_one_mv_stat(mv_stats, &ref_mv_0, &cur_mv_0, cpi);
-    } else {
-        (*mv_stats).default_mvs += 1 + is_compound;
+
+    let mi_alloc_bsize = *(&raw const (*cm).mi_params.mi_alloc_bsize);
+    let ext_stride = *(&raw const (*cpi).mbmi_ext_info.stride);
+    let ext_idx = get_mi_ext_idx(mi_row, mi_col, mi_alloc_bsize, ext_stride);
+    let mbmi_ext_frame = (*(&raw const (*cpi).mbmi_ext_info.frame_base)).offset(ext_idx as isize);
+
+    let mode = *(&raw const (*mbmi).mode);
+    let is_compound = i32::from(ref_frame[1]) > INTRA_FRAME;
+    let ref_mv_idx = i32::from((*mbmi).ref_mv_idx());
+    let ref_frame_type = av1_ref_frame_type(ref_frame.as_ptr()) as usize;
+    let block_mvs = [
+        *(&raw const (*mbmi).mv[0].as_mv),
+        *(&raw const (*mbmi).mv[1].as_mv),
+    ];
+    let ref_mv_count = *(&raw const (*mbmi_ext_frame).ref_mv_count);
+    let raw_stack = &*(&raw const (*mbmi_ext_frame).ref_mv_stack);
+    let mut stack = [core::CandMv {
+        this_mv: MV { row: 0, col: 0 },
+        comp_mv: MV { row: 0, col: 0 },
+    }; USABLE_REF_MV_STACK_SIZE as usize];
+    for (dst, src) in stack.iter_mut().zip(raw_stack.iter()) {
+        *dst = core::CandMv {
+            this_mv: src.this_mv.as_mv,
+            comp_mv: src.comp_mv.as_mv,
+        };
     }
-    let bsize: BLOCK_SIZE = (*mbmi).bsize;
-    let num_rows: i32 = block_size_high[bsize as usize] as i32;
-    let num_cols: i32 = block_size_wide[bsize as usize] as i32;
-    let y_stride: i32 = (*(*cpi).source).c2rust_unnamed_3.c2rust_unnamed.y_stride;
-    let px_row: i32 = 4 * mi_row;
-    let px_col: i32 = 4 * mi_col;
-    let buf_is_hbd: i32 = (*(*cpi).source).flags & YV12_FLAG_HIGHBITDEPTH;
-    let bd: i32 = (*(*cm).seq_params).bit_depth as i32;
-    if buf_is_hbd != 0 {
-        let source_buf: *mut u16 = ((((*(*cpi).source).c2rust_unnamed_4.c2rust_unnamed.y_buffer
-            as usize)
-            << 1) as *mut u16)
-            .offset((px_row * y_stride) as isize)
-            .offset(px_col as isize);
-        let mut row: i32 = 0;
-        while row < num_rows - 1 {
-            let mut col: i32 = 0;
-            while col < num_cols - 1 {
-                let offset: i32 = row * y_stride + col;
-                let horz_diff: i32 = abs(*source_buf.offset((offset + 1) as isize) as i32
-                    - *source_buf.offset(offset as isize) as i32)
-                    as i32
-                    >> bd - 8;
-                let vert_diff: i32 = abs(*source_buf.offset((offset + y_stride) as isize) as i32
-                    - *source_buf.offset(offset as isize) as i32)
-                    as i32
-                    >> bd - 8;
-                (*mv_stats).horz_text += horz_diff;
-                (*mv_stats).vert_text += vert_diff;
-                (*mv_stats).diag_text += horz_diff * vert_diff;
-                col += 1;
-            }
-            row += 1;
-        }
+    // `global_mvs` has length `REF_FRAMES` (8) and is only read for single-reference
+    // blocks; compound reference frame types (`ref_frame_type >= REF_FRAMES`) never
+    // consult `global_mvs` (matching upstream `mv_prec.c:34-43`).
+    let global_mv = if is_compound {
+        MV { row: 0, col: 0 }
     } else {
-        let source_buf_0: *mut u8 = ((*(*cpi).source).c2rust_unnamed_4.c2rust_unnamed.y_buffer)
-            .offset((px_row * y_stride) as isize)
-            .offset(px_col as isize);
-        let mut row_0: i32 = 0;
-        while row_0 < num_rows - 1 {
-            let mut col_0: i32 = 0;
-            while col_0 < num_cols - 1 {
-                let offset_0: i32 = row_0 * y_stride + col_0;
-                let horz_diff_0: i32 = abs(*source_buf_0.offset((offset_0 + 1) as isize) as i32
-                    - *source_buf_0.offset(offset_0 as isize) as i32)
-                    as i32;
-                let vert_diff_0: i32 = abs(*source_buf_0.offset((offset_0 + y_stride) as isize)
-                    as i32
-                    - *source_buf_0.offset(offset_0 as isize) as i32)
-                    as i32;
-                (*mv_stats).horz_text += horz_diff_0;
-                (*mv_stats).vert_text += vert_diff_0;
-                (*mv_stats).diag_text += horz_diff_0 * vert_diff_0;
-                col_0 += 1;
-            }
-            row_0 += 1;
-        }
+        (*(&raw const (*mbmi_ext_frame).global_mvs[ref_frame_type])).as_mv
     };
-}
-#[inline]
-unsafe extern "C-unwind" fn collect_mv_stats_sb(
-    mv_stats: *mut MV_STATS,
-    cpi: *const AV1_COMP,
-    mi_row: i32,
-    mi_col: i32,
-    bsize: BLOCK_SIZE,
-) {
-    c_assert!(
-        (bsize as i32) < BLOCK_SIZES_ALL as i32,
-        c"bsize < BLOCK_SIZES_ALL",
-        c"upstream/aom/av1/encoder/mv_prec.c",
-        265,
-        c"collect_mv_stats_sb"
+    let use_hp = *(&raw const (*cm).features.allow_high_precision_mv);
+
+    core::collect_block_mv_stats(
+        mv_stats,
+        nmvc,
+        use_hp,
+        mode,
+        ref_mv_idx,
+        is_compound,
+        ref_frame_type,
+        block_mvs,
+        ref_mv_count,
+        &stack,
+        global_mv,
     );
-    let cm: *const AV1_COMMON = &(*cpi).common;
-    if mi_row >= (*cm).mi_params.mi_rows || mi_col >= (*cm).mi_params.mi_cols {
-        return;
-    }
-    let partition: PARTITION_TYPE = get_partition(cm, mi_row, mi_col, bsize) as PARTITION_TYPE;
-    let subsize: BLOCK_SIZE = get_partition_subsize(bsize, partition) as BLOCK_SIZE;
-    let hbs: i32 = mi_size_wide[bsize as usize] as i32 / 2;
-    let qbs: i32 = mi_size_wide[bsize as usize] as i32 / 4;
-    match partition as i32 {
-        0 => {
-            collect_mv_stats_b(mv_stats, cpi, mi_row, mi_col);
+
+    let bsize = *(&raw const (*mbmi).bsize);
+    let num_rows = i32::from(block_size_high[bsize as usize]);
+    let num_cols = i32::from(block_size_wide[bsize as usize]) as usize;
+    let source = *(&raw const (*cpi).source);
+    let y_stride = *(&raw const (*source).c2rust_unnamed_3.c2rust_unnamed.y_stride) as isize;
+    let y_buffer = *(&raw const (*source).c2rust_unnamed_4.c2rust_unnamed.y_buffer);
+    let px_row = (4 * mi_row) as isize;
+    let px_col = (4 * mi_col) as isize;
+    let buf_is_hbd = (*(&raw const (*source).flags) & YV12_FLAG_HIGHBITDEPTH) != 0;
+    let seq_params = *(&raw const (*cm).seq_params);
+    let bd = *(&raw const (*seq_params).bit_depth) as i32;
+
+    if buf_is_hbd {
+        let base = CONVERT_TO_SHORTPTR(y_buffer)
+            .cast_const()
+            .offset(px_row * y_stride + px_col);
+        let bd_shift = bd - 8;
+        for row in 0..(num_rows - 1) as isize {
+            let cur_row = ::core::slice::from_raw_parts(base.offset(row * y_stride), num_cols);
+            let next_row =
+                ::core::slice::from_raw_parts(base.offset((row + 1) * y_stride), num_cols);
+            core::accumulate_texture_row_u16(mv_stats, cur_row, next_row, bd_shift);
         }
-        1 => {
-            collect_mv_stats_b(mv_stats, cpi, mi_row, mi_col);
-            collect_mv_stats_b(mv_stats, cpi, mi_row + hbs, mi_col);
+    } else {
+        let base = y_buffer.cast_const().offset(px_row * y_stride + px_col);
+        for row in 0..(num_rows - 1) as isize {
+            let cur_row = ::core::slice::from_raw_parts(base.offset(row * y_stride), num_cols);
+            let next_row =
+                ::core::slice::from_raw_parts(base.offset((row + 1) * y_stride), num_cols);
+            core::accumulate_texture_row_u8(mv_stats, cur_row, next_row);
         }
-        2 => {
-            collect_mv_stats_b(mv_stats, cpi, mi_row, mi_col);
-            collect_mv_stats_b(mv_stats, cpi, mi_row, mi_col + hbs);
-        }
-        3 => {
-            collect_mv_stats_sb(mv_stats, cpi, mi_row, mi_col, subsize);
-            collect_mv_stats_sb(mv_stats, cpi, mi_row, mi_col + hbs, subsize);
-            collect_mv_stats_sb(mv_stats, cpi, mi_row + hbs, mi_col, subsize);
-            collect_mv_stats_sb(mv_stats, cpi, mi_row + hbs, mi_col + hbs, subsize);
-        }
-        4 => {
-            collect_mv_stats_b(mv_stats, cpi, mi_row, mi_col);
-            collect_mv_stats_b(mv_stats, cpi, mi_row, mi_col + hbs);
-            collect_mv_stats_b(mv_stats, cpi, mi_row + hbs, mi_col);
-        }
-        5 => {
-            collect_mv_stats_b(mv_stats, cpi, mi_row, mi_col);
-            collect_mv_stats_b(mv_stats, cpi, mi_row + hbs, mi_col);
-            collect_mv_stats_b(mv_stats, cpi, mi_row + hbs, mi_col + hbs);
-        }
-        6 => {
-            collect_mv_stats_b(mv_stats, cpi, mi_row, mi_col);
-            collect_mv_stats_b(mv_stats, cpi, mi_row + hbs, mi_col);
-            collect_mv_stats_b(mv_stats, cpi, mi_row, mi_col + hbs);
-        }
-        7 => {
-            collect_mv_stats_b(mv_stats, cpi, mi_row, mi_col);
-            collect_mv_stats_b(mv_stats, cpi, mi_row, mi_col + hbs);
-            collect_mv_stats_b(mv_stats, cpi, mi_row + hbs, mi_col + hbs);
-        }
-        8 => {
-            let mut i: i32 = 0;
-            while i < 4 {
-                let this_mi_row: i32 = mi_row + i * qbs;
-                collect_mv_stats_b(mv_stats, cpi, this_mi_row, mi_col);
-                i += 1;
-            }
-        }
-        9 => {
-            let mut i_0: i32 = 0;
-            while i_0 < 4 {
-                let this_mi_col: i32 = mi_col + i_0 * qbs;
-                collect_mv_stats_b(mv_stats, cpi, mi_row, this_mi_col);
-                i_0 += 1;
-            }
-        }
-        _ => {
-            c_assert!(
-                false,
-                c"0",
-                c"upstream/aom/av1/encoder/mv_prec.c",
-                326,
-                c"collect_mv_stats_sb"
-            );
-        }
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn collect_mv_stats_tile(
-    mv_stats: *mut MV_STATS,
-    cpi: *const AV1_COMP,
-    tile_info: *const TileInfo,
-) {
-    let cm: *const AV1_COMMON = &(*cpi).common;
-    let mi_row_start: i32 = (*tile_info).mi_row_start;
-    let mi_row_end: i32 = (*tile_info).mi_row_end;
-    let mi_col_start: i32 = (*tile_info).mi_col_start;
-    let mi_col_end: i32 = (*tile_info).mi_col_end;
-    let sb_size_mi: i32 = (*(*cm).seq_params).mib_size;
-    let sb_size: BLOCK_SIZE = (*(*cm).seq_params).sb_size;
-    let mut mi_row: i32 = mi_row_start;
-    while mi_row < mi_row_end {
-        let mut mi_col: i32 = mi_col_start;
-        while mi_col < mi_col_end {
-            collect_mv_stats_sb(mv_stats, cpi, mi_row, mi_col, sb_size);
-            mi_col += sb_size_mi;
-        }
-        mi_row += sb_size_mi;
     }
 }
+
+// SAFETY: caller guarantees `cpi` is a valid encoder instance whose tiles,
+// `tile_data`, `common.fc`, `mi_params`, `source`, and `mbmi_ext_info` are
+// initialized and no concurrent tile workers are running.
 pub unsafe extern "C-unwind" fn av1_collect_mv_stats(cpi: *mut AV1_COMP, current_q: i32) {
-    let mv_stats: *mut MV_STATS = &raw mut (*cpi).mv_stats;
-    let cm: *const AV1_COMMON = &raw mut (*cpi).common;
-    let tile_cols: i32 = (*cm).tiles.cols;
-    let tile_rows: i32 = (*cm).tiles.rows;
-    let mut tile_row: i32 = 0;
-    while tile_row < tile_rows {
-        let mut tile_info: TileInfo = TileInfo {
+    let cm = &raw const (*cpi).common;
+    let tile_cols = *(&raw const (*cm).tiles.cols);
+    let tile_rows = *(&raw const (*cm).tiles.rows);
+    let mi_rows = *(&raw const (*cm).mi_params.mi_rows);
+    let mi_cols = *(&raw const (*cm).mi_params.mi_cols);
+    let seq_params = *(&raw const (*cm).seq_params);
+    let sb_size_mi = *(&raw const (*seq_params).mib_size);
+    let sb_size = *(&raw const (*seq_params).sb_size);
+    let tile_data = *(&raw const (*cpi).tile_data);
+    let fc = *(&raw const (*cm).fc);
+
+    let mut stats = *(&raw const (*cpi).mv_stats);
+    for tile_row in 0..tile_rows {
+        let mut tile_info = TileInfo {
             mi_row_start: 0,
             mi_row_end: 0,
             mi_col_start: 0,
@@ -1272,86 +1474,322 @@ pub unsafe extern "C-unwind" fn av1_collect_mv_stats(cpi: *mut AV1_COMP, current
             tile_row: 0,
             tile_col: 0,
         };
-        av1_tile_set_row(&raw mut tile_info, cm as *const AV1Common, tile_row);
-        let mut tile_col: i32 = 0;
-        while tile_col < tile_cols {
-            let tile_idx: i32 = tile_row * tile_cols + tile_col;
-            av1_tile_set_col(&raw mut tile_info, cm as *const AV1Common, tile_col);
-            (*((*cpi).tile_data).offset(tile_idx as isize)).tctx = *(*cm).fc;
-            (*cpi).td.mb.e_mbd.tile_ctx =
-                &raw mut (*((*cpi).tile_data).offset(tile_idx as isize)).tctx;
-            collect_mv_stats_tile(mv_stats, cpi, &raw mut tile_info);
-            tile_col += 1;
+        av1_tile_set_row(&raw mut tile_info, cm, tile_row);
+        for tile_col in 0..tile_cols {
+            let tile_idx = (tile_row * tile_cols + tile_col) as isize;
+            av1_tile_set_col(&raw mut tile_info, cm, tile_col);
+            let td_tile = tile_data.offset(tile_idx);
+            *(&raw mut (*td_tile).tctx) = *fc;
+            *(&raw mut (*cpi).td.mb.e_mbd.tile_ctx) = &raw mut (*td_tile).tctx;
+            let nmvc = &mut *(&raw mut (*td_tile).tctx.nmvc);
+            let get_part = |r: i32, c: i32, bs: BLOCK_SIZE| get_partition(cm, r, c, bs);
+            let mut visit_block = |r: i32, c: i32| {
+                collect_mv_stats_block(&mut stats, nmvc, cpi as *const AV1_COMP, r, c);
+            };
+            core::visit_tile_sbs(
+                &tile_info,
+                mi_rows,
+                mi_cols,
+                sb_size_mi,
+                sb_size,
+                &get_part,
+                &mut visit_block,
+            );
         }
-        tile_row += 1;
     }
-    (*mv_stats).q = current_q;
-    (*mv_stats).order = (*cpi).common.current_frame.order_hint as i32;
-    (*mv_stats).valid = 1;
+    stats.q = current_q;
+    stats.order = *(&raw const (*cpi).common.current_frame.order_hint) as i32;
+    stats.valid = 1;
+    *(&raw mut (*cpi).mv_stats) = stats;
 }
-#[inline]
-unsafe extern "C-unwind" fn get_smart_mv_prec(
-    cpi: *mut AV1_COMP,
-    mv_stats: *const MV_STATS,
-    current_q: i32,
-) -> i32 {
-    let cm: *const AV1_COMMON = &raw mut (*cpi).common;
-    let order_hint: i32 = (*cpi).common.current_frame.order_hint as i32;
-    let order_diff: i32 = order_hint - (*mv_stats).order;
-    let area: f32 = ((*cm).width * (*cm).height) as f32;
-    let mut features: [f32; 18] = [
-        current_q as f32,
-        (*mv_stats).q as f32,
-        order_diff as f32,
-        (*mv_stats).inter_count as f32 / area,
-        (*mv_stats).intra_count as f32 / area,
-        (*mv_stats).default_mvs as f32 / area,
-        (*mv_stats).mv_joint_count[0] as f32 / area,
-        (*mv_stats).mv_joint_count[1] as f32 / area,
-        (*mv_stats).mv_joint_count[2] as f32 / area,
-        (*mv_stats).mv_joint_count[3] as f32 / area,
-        (*mv_stats).last_bit_zero as f32 / area,
-        (*mv_stats).last_bit_nonzero as f32 / area,
-        (*mv_stats).total_mv_rate as f32 / area,
-        (*mv_stats).hp_total_mv_rate as f32 / area,
-        (*mv_stats).lp_total_mv_rate as f32 / area,
-        (*mv_stats).horz_text as f32 / area,
-        (*mv_stats).vert_text as f32 / area,
-        (*mv_stats).diag_text as f32 / area,
-    ];
-    let mut f_idx: i32 = 0;
-    while f_idx < MV_PREC_FEATURE_SIZE {
-        features[f_idx as usize] = (features[f_idx as usize] - av1_mv_prec_mean[f_idx as usize])
-            / av1_mv_prec_std[f_idx as usize];
-        f_idx += 1;
-    }
-    let mut score: f32 = 0.0f32;
-    av1_nn_predict.expect("non-null function pointer")(
-        features.as_mut_ptr(),
-        &raw const av1_mv_prec_dnn_config,
-        1,
-        &raw mut score,
-    );
-    let use_high_hp: i32 = (score >= 0.0f32) as i32;
-    return use_high_hp;
-}
+
+// SAFETY: caller guarantees `cpi` is valid for reading `common`, `sf.hl_sf`,
+// `mv_stats`, and `ppi->gf_group`, and for updating `common.features` and
+// `td.mb.mv_costs` via `av1_set_high_precision_mv`.
 pub unsafe extern "C-unwind" fn av1_pick_and_set_high_precision_mv(
     cpi: *mut AV1_COMP,
     qindex: i32,
 ) {
-    let mut use_hp: i32 = (qindex < HIGH_PRECISION_MV_QTHRESH) as i32;
-    let mv_stats: *mut MV_STATS = &raw mut (*cpi).mv_stats;
-    if (*cpi).sf.hl_sf.high_precision_mv_usage as i32 == QTR_ONLY as i32 {
-        use_hp = 0;
-    } else if (*cpi).sf.hl_sf.high_precision_mv_usage as i32 == LAST_MV_DATA as i32
-        && av1_frame_allows_smart_mv(cpi) != 0
-        && (*mv_stats).valid != 0
-    {
-        use_hp = get_smart_mv_prec(cpi, mv_stats, qindex);
+    let usage = *(&raw const (*cpi).sf.hl_sf.high_precision_mv_usage) as i32;
+    let allows_smart =
+        usage == LAST_MV_DATA as i32 && av1_frame_allows_smart_mv(cpi as *const AV1_COMP) != 0;
+    let mv_stats = *(&raw const (*cpi).mv_stats);
+    let use_hp =
+        core::select_high_precision_mv(qindex, usage, allows_smart, mv_stats.valid != 0, || {
+            let order_hint = *(&raw const (*cpi).common.current_frame.order_hint) as i32;
+            let width = *(&raw const (*cpi).common.width);
+            let height = *(&raw const (*cpi).common.height);
+            let features =
+                core::compute_smart_mv_prec_features(&mv_stats, qindex, order_hint, width, height);
+            let mut score = 0.0f32;
+            av1_nn_predict.expect("non-null function pointer")(
+                features.as_ptr(),
+                &raw const AV1_MV_PREC_DNN_CONFIG.0,
+                1,
+                &raw mut score,
+            );
+            i32::from(score >= 0.0f32)
+        });
+    let force_int = i32::from(*(&raw const (*cpi).common.features.cur_frame_force_integer_mv));
+    av1_set_high_precision_mv(cpi, use_hp, force_int);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_nmv_context() -> nmv_context {
+        let comp = nmv_component {
+            classes_cdf: [
+                28672, 24576, 20480, 16384, 12288, 8192, 6144, 4096, 2048, 1024, 0, 0,
+            ],
+            class0_fp_cdf: [[24576, 16384, 8192, 0, 0], [24576, 16384, 8192, 0, 0]],
+            fp_cdf: [24576, 16384, 8192, 0, 0],
+            sign_cdf: [16384, 0, 0],
+            class0_hp_cdf: [16384, 0, 0],
+            hp_cdf: [16384, 0, 0],
+            class0_cdf: [16384, 0, 0],
+            bits_cdf: [[16384, 0, 0]; 10],
+        };
+        nmv_context {
+            joints_cdf: [24576, 16384, 8192, 0, 0],
+            comps: [comp, comp],
+        }
     }
-    av1_set_high_precision_mv(
-        cpi,
-        use_hp,
-        (*cpi).common.features.cur_frame_force_integer_mv as i32,
-    );
+
+    #[test]
+    fn frame_allows_smart_mv_excludes_intra_and_overlay() {
+        assert_eq!(core::frame_allows_smart_mv(true, ARF_UPDATE as i32), 0);
+        assert_eq!(core::frame_allows_smart_mv(false, OVERLAY_UPDATE as i32), 0);
+        assert_eq!(
+            core::frame_allows_smart_mv(false, INTNL_OVERLAY_UPDATE as i32),
+            0
+        );
+        assert_eq!(core::frame_allows_smart_mv(false, LF_UPDATE as i32), 1);
+    }
+
+    #[test]
+    fn keep_one_mv_stat_tracks_hp_and_lp_rates() {
+        let mut stats: MV_STATS = unsafe { ::core::mem::zeroed() };
+        let mut nmvc = sample_nmv_context();
+        let ref_mv = MV { row: 0, col: 0 };
+        let cur_mv = MV { row: 1, col: -5 };
+        core::keep_one_mv_stat(&mut stats, ref_mv, cur_mv, &mut nmvc, true);
+        assert_eq!(stats.mv_joint_count[MV_JOINT_HNZVNZ as usize], 1);
+        assert_eq!(stats.last_bit_zero, 2);
+        assert_eq!(stats.last_bit_nonzero, 0);
+        assert!(stats.hp_total_mv_rate > stats.lp_total_mv_rate);
+        assert_eq!(nmvc.joints_cdf[MV_JOINTS as usize], 1);
+    }
+
+    #[test]
+    fn texture_row_accumulation_u8_and_u16_match() {
+        let mut s8: MV_STATS = unsafe { ::core::mem::zeroed() };
+        core::accumulate_texture_row_u8(&mut s8, &[10, 14, 20, 18], &[13, 19, 25, 20]);
+        // col=0: h=4, v=3, d=12; col=1: h=6, v=5, d=30; col=2: h=2, v=5, d=10
+        assert_eq!((s8.horz_text, s8.vert_text, s8.diag_text), (12, 13, 52));
+
+        let mut s10: MV_STATS = unsafe { ::core::mem::zeroed() };
+        core::accumulate_texture_row_u16(&mut s10, &[40, 56, 80, 72], &[52, 76, 100, 80], 2);
+        assert_eq!((s10.horz_text, s10.vert_text, s10.diag_text), (12, 13, 52));
+    }
+
+    #[test]
+    fn smart_mv_prec_features_and_selection() {
+        let mut stats: MV_STATS = unsafe { ::core::mem::zeroed() };
+        stats.q = 120;
+        stats.order = 4;
+        stats.inter_count = 32;
+        stats.intra_count = 4;
+        stats.valid = 1;
+        let feats = core::compute_smart_mv_prec_features(&stats, 128, 8, 64, 64);
+        assert!(feats.iter().all(|v| v.is_finite()));
+
+        assert_eq!(
+            core::select_high_precision_mv(10, QTR_ONLY as i32, true, true, || 1),
+            0
+        );
+        assert_eq!(
+            core::select_high_precision_mv(200, LAST_MV_DATA as i32, true, true, || 1),
+            1
+        );
+        assert_eq!(
+            core::select_high_precision_mv(
+                HIGH_PRECISION_MV_QTHRESH - 1,
+                QTR_ONLY as i32 + 10,
+                false,
+                false,
+                || 0,
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn visit_sb_partition_splits_recursively() {
+        let mut visited = Vec::new();
+        let tile = TileInfo {
+            mi_row_start: 0,
+            mi_row_end: 16,
+            mi_col_start: 0,
+            mi_col_end: 16,
+            tile_row: 0,
+            tile_col: 0,
+        };
+        let get_part = |_r: i32, _c: i32, bs: BLOCK_SIZE| -> PARTITION_TYPE {
+            if bs == BLOCK_64X64 {
+                PARTITION_SPLIT as PARTITION_TYPE
+            } else {
+                PARTITION_NONE as PARTITION_TYPE
+            }
+        };
+        core::visit_tile_sbs(&tile, 16, 16, 16, BLOCK_64X64, &get_part, &mut |r, c| {
+            visited.push((r, c))
+        });
+        assert_eq!(visited, vec![(0, 0), (0, 8), (8, 0), (8, 8)]);
+    }
+
+    #[test]
+    fn collect_mv_stats_block_handles_compound_ref_frame_type() {
+        let mut cpi = Box::<AV1_COMP>::new_uninit();
+        let cpi_ptr = cpi.as_mut_ptr();
+
+        let mut mbmi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        mbmi.bsize = BLOCK_8X8;
+        mbmi.mode = NEW_NEWMV as PREDICTION_MODE;
+        mbmi.ref_frame = [
+            LAST_FRAME as MV_REFERENCE_FRAME,
+            GOLDEN_FRAME as MV_REFERENCE_FRAME,
+        ];
+        mbmi.mv[0] = int_mv {
+            as_mv: MV { row: 4, col: -2 },
+        };
+        mbmi.mv[1] = int_mv {
+            as_mv: MV { row: -6, col: 8 },
+        };
+        let rft = unsafe { av1_ref_frame_type(mbmi.ref_frame.as_ptr()) } as usize;
+        assert!(rft >= REF_FRAMES as usize);
+
+        let mut mi_grid = [&raw mut mbmi];
+
+        let mut ext: MB_MODE_INFO_EXT_FRAME = unsafe { ::core::mem::zeroed() };
+        ext.ref_mv_count = 1;
+        ext.ref_mv_stack[0].this_mv = int_mv {
+            as_mv: MV { row: 2, col: 0 },
+        };
+        ext.ref_mv_stack[0].comp_mv = int_mv {
+            as_mv: MV { row: -2, col: 4 },
+        };
+
+        let mut seq_params: SequenceHeader = unsafe { ::core::mem::zeroed() };
+        seq_params.bit_depth = AOM_BITS_8;
+
+        let mut y_buf = [0u8; 8 * 8];
+        for r in 0..8 {
+            for c in 0..8 {
+                y_buf[r * 8 + c] = (r * 10 + c * 3) as u8;
+            }
+        }
+        let mut src_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
+        src_buf.c2rust_unnamed_3.c2rust_unnamed.y_stride = 8;
+        src_buf.c2rust_unnamed_4.c2rust_unnamed.y_buffer = y_buf.as_mut_ptr();
+        src_buf.flags = 0;
+
+        unsafe {
+            (&raw mut (*cpi_ptr).common.mi_params.mi_rows).write(2);
+            (&raw mut (*cpi_ptr).common.mi_params.mi_cols).write(2);
+            (&raw mut (*cpi_ptr).common.mi_params.mi_grid_base).write(mi_grid.as_mut_ptr());
+            (&raw mut (*cpi_ptr).common.mi_params.mi_stride).write(1);
+            (&raw mut (*cpi_ptr).common.mi_params.mi_alloc_bsize).write(BLOCK_8X8);
+            (&raw mut (*cpi_ptr).common.features.allow_high_precision_mv).write(true);
+            (&raw mut (*cpi_ptr).common.seq_params).write(&raw mut seq_params);
+            (&raw mut (*cpi_ptr).mbmi_ext_info.stride).write(1);
+            (&raw mut (*cpi_ptr).mbmi_ext_info.frame_base).write(&raw mut ext);
+            (&raw mut (*cpi_ptr).source).write(&raw mut src_buf);
+        }
+
+        let mut stats: MV_STATS = unsafe { ::core::mem::zeroed() };
+        let mut nmvc = sample_nmv_context();
+        unsafe {
+            collect_mv_stats_block(&mut stats, &mut nmvc, cpi_ptr.cast_const(), 0, 0);
+        }
+        assert_eq!(stats.inter_count, 1);
+        assert_eq!(stats.intra_count, 0);
+        assert_eq!(stats.mv_joint_count[MV_JOINT_HNZVNZ as usize], 2);
+        assert!(stats.horz_text > 0 && stats.vert_text > 0 && stats.diag_text > 0);
+    }
+
+    #[test]
+    #[cfg(all(feature = "encode", not(miri)))]
+    fn multiframe_good_quality_speed2_compound_mv_stats_succeeds() {
+        use crate::{
+            EncodeConfig, EncodeFlags, Encoder, EncoderControl, Frame, Packet, PixelFormat,
+            RateControlMode, Usage,
+        };
+
+        let w = 64u32;
+        let h = 64u32;
+        let mut cfg = EncodeConfig::default_for(Usage::GoodQuality).unwrap();
+        cfg.set_size(w, h)
+            .set_threads(1)
+            .set_limit(8)
+            .set_lag_in_frames(10)
+            .set_end_usage(RateControlMode::Q);
+        let mut enc = Encoder::open(&cfg).unwrap();
+        enc.set_control(EncoderControl::CpuUsed(2)).unwrap();
+        enc.set_control(EncoderControl::CqLevel(32)).unwrap();
+
+        let u = vec![128u8; ((w / 2) * (h / 2)) as usize];
+        let v = vec![128u8; ((w / 2) * (h / 2)) as usize];
+        let mut total_bytes = 0usize;
+        let mut frame_packets = 0usize;
+        for f in 0..8u32 {
+            let mut y = vec![0u8; (w * h) as usize];
+            for row in 0..h as usize {
+                for col in 0..w as usize {
+                    let sr = row.wrapping_add((f as usize) * 2);
+                    let sc = col.wrapping_add((f as usize) * 3);
+                    let block = ((sr / 8) ^ (sc / 8)) & 3;
+                    y[row * w as usize + col] =
+                        (20 + ((sr * 5 + sc * 7 + block * 31) & 0xbf)) as u8;
+                }
+            }
+            let frame = Frame::from_u8(
+                w,
+                h,
+                PixelFormat::I420,
+                [&y, &u, &v],
+                [w as usize, (w / 2) as usize, (w / 2) as usize],
+            )
+            .unwrap();
+            let mut pkts = enc
+                .encode(&frame, i64::from(f), 1, EncodeFlags::NONE)
+                .unwrap();
+            while let Some(pkt) = pkts.next_packet() {
+                if let Packet::Frame(fp) = pkt {
+                    frame_packets += 1;
+                    total_bytes += fp.data.len();
+                }
+            }
+        }
+        loop {
+            let mut got_packet = false;
+            let mut pkts = enc.flush(-1, 0, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = pkts.next_packet() {
+                got_packet = true;
+                if let Packet::Frame(fp) = pkt {
+                    frame_packets += 1;
+                    total_bytes += fp.data.len();
+                }
+            }
+            if !got_packet {
+                break;
+            }
+        }
+        assert!(
+            frame_packets >= 8,
+            "expected >= 8 emitted frame packets, got {frame_packets}"
+        );
+        assert!(total_bytes > 0);
+    }
 }
