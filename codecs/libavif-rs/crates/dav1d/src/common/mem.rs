@@ -31,7 +31,7 @@
 
 use core::ffi::c_void;
 use core::mem;
-use core::sync::atomic::AtomicU8;
+use core::sync::atomic::{AtomicU8, Ordering};
 
 use crate::platform::{fault_fails, SharedMutex};
 
@@ -117,6 +117,66 @@ impl AlignedBuf {
     #[inline]
     pub(crate) fn size(&self) -> usize {
         self.size
+    }
+
+    /// Loads `N` bytes starting at `byte_offset` using relaxed atomic loads.
+    ///
+    /// Safe for concurrent tile workers reading immutable or disjoint regions.
+    #[inline]
+    pub(crate) fn load_bytes<const N: usize>(&self, byte_offset: usize) -> [u8; N] {
+        const { assert!(N <= BUFFER_ALIGN) };
+        debug_assert!(byte_offset
+            .checked_add(N)
+            .is_some_and(|end| end <= self.size));
+        let block_idx = byte_offset / BUFFER_ALIGN;
+        let in_block = byte_offset % BUFFER_ALIGN;
+        let mut out = [0u8; N];
+        if in_block + N <= BUFFER_ALIGN {
+            let block = &self.storage[block_idx].0;
+            for i in 0..N {
+                out[i] = block[in_block + i].load(Ordering::Relaxed);
+            }
+        } else {
+            let first = &self.storage[block_idx].0;
+            let second = &self.storage[block_idx + 1].0;
+            let split = BUFFER_ALIGN - in_block;
+            for i in 0..split {
+                out[i] = first[in_block + i].load(Ordering::Relaxed);
+            }
+            for i in split..N {
+                out[i] = second[i - split].load(Ordering::Relaxed);
+            }
+        }
+        out
+    }
+
+    /// Stores `N` bytes starting at `byte_offset` using relaxed atomic stores.
+    ///
+    /// Safe for concurrent tile workers writing disjoint byte ranges.
+    #[inline]
+    pub(crate) fn store_bytes<const N: usize>(&self, byte_offset: usize, bytes: [u8; N]) {
+        const { assert!(N <= BUFFER_ALIGN) };
+        debug_assert!(byte_offset
+            .checked_add(N)
+            .is_some_and(|end| end <= self.size));
+        let block_idx = byte_offset / BUFFER_ALIGN;
+        let in_block = byte_offset % BUFFER_ALIGN;
+        if in_block + N <= BUFFER_ALIGN {
+            let block = &self.storage[block_idx].0;
+            for i in 0..N {
+                block[in_block + i].store(bytes[i], Ordering::Relaxed);
+            }
+        } else {
+            let first = &self.storage[block_idx].0;
+            let second = &self.storage[block_idx + 1].0;
+            let split = BUFFER_ALIGN - in_block;
+            for i in 0..split {
+                first[in_block + i].store(bytes[i], Ordering::Relaxed);
+            }
+            for i in split..N {
+                second[i - split].store(bytes[i], Ordering::Relaxed);
+            }
+        }
     }
 }
 
@@ -204,6 +264,22 @@ impl PooledBuf {
     #[inline]
     pub(crate) fn as_void_ptr(&self) -> *mut c_void {
         self.as_mut_ptr().cast()
+    }
+
+    #[inline]
+    pub(crate) fn load_bytes<const N: usize>(&self, byte_offset: usize) -> [u8; N] {
+        self.buf
+            .as_ref()
+            .expect("PooledBuf accessed after drop")
+            .load_bytes(byte_offset)
+    }
+
+    #[inline]
+    pub(crate) fn store_bytes<const N: usize>(&self, byte_offset: usize, bytes: [u8; N]) {
+        self.buf
+            .as_ref()
+            .expect("PooledBuf accessed after drop")
+            .store_bytes(byte_offset, bytes);
     }
 }
 
@@ -310,5 +386,21 @@ mod tests {
             .collect();
         assert_eq!(&bytes[..input.len()], &input[..]);
         assert!(bytes[input.len()..].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn load_and_store_bytes_work_within_and_across_block_boundaries() {
+        let buf = AlignedBuf::new_zeroed(130).unwrap();
+        for offset in [0usize, 5, 59, 60, 61, 62, 63, 64, 125] {
+            let pattern = [
+                (offset as u8).wrapping_add(1),
+                (offset as u8).wrapping_add(2),
+                (offset as u8).wrapping_add(3),
+                (offset as u8).wrapping_add(4),
+                (offset as u8).wrapping_add(5),
+            ];
+            buf.store_bytes(offset, pattern);
+            assert_eq!(buf.load_bytes::<5>(offset), pattern);
+        }
     }
 }

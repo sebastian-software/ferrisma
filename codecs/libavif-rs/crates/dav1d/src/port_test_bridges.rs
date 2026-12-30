@@ -3,8 +3,10 @@
 //! safe Rust tables and functions by their original C symbol names.
 
 use core::ffi::c_void;
+use core::mem::MaybeUninit;
 
-use crate::types::Dav1dPalDSPContext;
+use crate::common::refmvs::{load_tmvs_with, save_tmvs_with, splat_mv_row_uninit};
+use crate::types::{mv, refmvs_block, refmvs_temporal_block, Dav1dFrameHeader, Dav1dPalDSPContext};
 
 #[repr(transparent)]
 pub struct SyncPtr<T>(*const T);
@@ -105,6 +107,176 @@ unsafe extern "C" fn pal_idx_finish_c(
 pub unsafe extern "C" fn dav1d_pal_dsp_init(c: *mut Dav1dPalDSPContext) {
     // SAFETY: checkasm passes a valid mutable `Dav1dPalDSPContext`.
     (*c).pal_idx_finish = Some(pal_idx_finish_c);
+}
+
+/// C ABI layout matching `struct refmvs_frame` in `upstream/dav1d/src/refmvs.h`.
+#[repr(C)]
+pub struct CRefmvsFrame {
+    pub frm_hdr: *const Dav1dFrameHeader,
+    pub iw4: i32,
+    pub ih4: i32,
+    pub iw8: i32,
+    pub ih8: i32,
+    pub sbsz: i32,
+    pub use_ref_frame_mvs: i32,
+    pub sign_bias: [u8; 7],
+    pub mfmv_sign: [u8; 7],
+    pub pocdiff: [i8; 7],
+    pub mfmv_ref: [u8; 3],
+    pub mfmv_ref2cur: [i8; 3],
+    pub mfmv_ref2ref: [[u8; 7]; 3],
+    pub n_mfmvs: i32,
+    pub n_blocks: i32,
+    pub rp: *mut refmvs_temporal_block,
+    pub rp_ref: *const *mut refmvs_temporal_block,
+    pub rp_proj: *mut refmvs_temporal_block,
+    pub rp_stride: isize,
+    pub r: *mut refmvs_block,
+    pub n_tile_threads: i32,
+    pub n_frame_threads: i32,
+}
+
+type CLoadTmvsFn = Option<unsafe extern "C" fn(*const CRefmvsFrame, i32, i32, i32, i32, i32)>;
+
+type CSaveTmvsFn = Option<
+    unsafe extern "C" fn(
+        *mut refmvs_temporal_block,
+        isize,
+        *const *mut refmvs_block,
+        *const u8,
+        i32,
+        i32,
+        i32,
+        i32,
+    ),
+>;
+
+type CSplatMvFn =
+    Option<unsafe extern "C" fn(*mut *mut refmvs_block, *const refmvs_block, i32, i32, i32)>;
+
+/// C ABI layout matching `Dav1dRefmvsDSPContext` in `upstream/dav1d/src/refmvs.h`.
+#[repr(C)]
+pub struct CDav1dRefmvsDSPContext {
+    pub load_tmvs: CLoadTmvsFn,
+    pub save_tmvs: CSaveTmvsFn,
+    pub splat_mv: CSplatMvFn,
+}
+
+unsafe extern "C" fn load_tmvs_bridge(
+    rf: *const CRefmvsFrame,
+    tile_row_idx: i32,
+    col_start8: i32,
+    col_end8: i32,
+    row_start8: i32,
+    row_end8: i32,
+) {
+    // SAFETY: checkasm passes a valid `CRefmvsFrame` with valid `rp_proj` and
+    // initialized `rp_ref[mfmv_ref[n]]` rows covering `[row_start8, row_end8)`.
+    let rf_ref = unsafe { &*rf };
+    let rp_proj = rf_ref.rp_proj;
+    let rp_ref = rf_ref.rp_ref;
+    load_tmvs_with(
+        rf_ref.iw8,
+        rf_ref.ih8,
+        rf_ref.rp_stride as usize,
+        rf_ref.n_tile_threads,
+        rf_ref.n_mfmvs as usize,
+        &rf_ref.mfmv_ref,
+        &rf_ref.mfmv_ref2cur,
+        &rf_ref.mfmv_ref2ref,
+        tile_row_idx,
+        col_start8,
+        col_end8,
+        row_start8,
+        row_end8,
+        |idx| {
+            // SAFETY: `idx` lies within `[tile_base + (row_start8&15)*stride, ...]` allocated by caller.
+            unsafe {
+                let dst = rp_proj.add(idx);
+                core::ptr::addr_of_mut!((*dst).mv).write_unaligned(mv::INVALID);
+            }
+        },
+        |idx, mv_val, ref_val| {
+            // SAFETY: `idx` lies within the caller's `rp_proj` projection region.
+            unsafe {
+                rp_proj.add(idx).write(refmvs_temporal_block {
+                    mv: mv_val,
+                    ref_0: ref_val,
+                });
+            }
+        },
+        |ref_idx, elem_idx| {
+            // SAFETY: `rp_ref[ref_idx]` is initialized by caller for all accessed `(y, x)`.
+            unsafe { (*rp_ref.add(ref_idx)).add(elem_idx).read() }
+        },
+    );
+}
+
+unsafe extern "C" fn save_tmvs_bridge(
+    rp: *mut refmvs_temporal_block,
+    stride: isize,
+    rr: *const *mut refmvs_block,
+    ref_sign: *const u8,
+    col_end8: i32,
+    row_end8: i32,
+    col_start8: i32,
+    row_start8: i32,
+) {
+    // SAFETY: checkasm passes a valid 7-byte `ref_sign` array, initialized block
+    // entries at every `(rr_row, x * 2 + 1)` visited, and writable `rp` buffer.
+    let sign = unsafe { ref_sign.cast::<[u8; 7]>().read() };
+    save_tmvs_with(
+        stride as usize,
+        &sign,
+        col_end8,
+        row_end8,
+        col_start8,
+        row_start8,
+        |rr_row, col| {
+            // SAFETY: caller initializes `rr[rr_row][col]` for each visited block.
+            unsafe { (*rr.add(rr_row)).add(col).read() }
+        },
+        |rp_off, tmv| {
+            // SAFETY: `rp_off` lies within the caller's writable `rp` output buffer
+            // (which may be uninitialized prior to this write).
+            unsafe {
+                rp.add(rp_off).write(tmv);
+            }
+        },
+    );
+}
+
+unsafe extern "C" fn splat_mv_bridge(
+    rr: *mut *mut refmvs_block,
+    rmv: *const refmvs_block,
+    bx4: i32,
+    bw4: i32,
+    bh4: i32,
+) {
+    // SAFETY: `rmv` points to a valid `refmvs_block`, and `rr[0..bh4]` each point
+    // to at least `bx4 + bw4` writable (possibly uninitialized) `refmvs_block` slots.
+    let block = unsafe { rmv.read() };
+    let bx4 = bx4 as usize;
+    let bw4 = bw4 as usize;
+    let bh4 = bh4 as usize;
+    for row in 0..bh4 {
+        let dst = unsafe {
+            let row_ptr = (*rr.add(row)).add(bx4).cast::<MaybeUninit<refmvs_block>>();
+            core::slice::from_raw_parts_mut(row_ptr, bw4)
+        };
+        splat_mv_row_uninit(dst, block);
+    }
+}
+
+#[cfg_attr(feature = "port-test-bridges", no_mangle)]
+#[cold]
+pub unsafe extern "C" fn dav1d_refmvs_dsp_init(c: *mut CDav1dRefmvsDSPContext) {
+    // SAFETY: checkasm passes a valid writable `Dav1dRefmvsDSPContext` pointer.
+    unsafe {
+        (*c).load_tmvs = Some(load_tmvs_bridge);
+        (*c).save_tmvs = Some(save_tmvs_bridge);
+        (*c).splat_mv = Some(splat_mv_bridge);
+    }
 }
 
 #[cfg(test)]

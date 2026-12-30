@@ -11,6 +11,7 @@
 
 pub(crate) use crate::common::mem::MemPool;
 pub(crate) use crate::common::r#ref::Dav1dRef;
+pub(crate) use crate::common::refmvs::{RefMvsFrame, RefMvsTile};
 pub use crate::platform::{pthread_attr_t, pthread_cond_t, pthread_mutex_t, pthread_t};
 
 /// A pointer to pixels or coefficients whose size depends on the bit depth of
@@ -570,7 +571,6 @@ pub struct Dav1dContext {
     pub cdf: [CdfThreadContext; 8],
     pub dsp: [Dav1dDSPTables; 3],
     pub pal_dsp: Dav1dPalDSPContext,
-    pub refmvs_dsp: Dav1dRefmvsDSPContext,
     pub apply_grain: i32,
     pub operating_point: i32,
     pub operating_point_idc: u32,
@@ -1051,8 +1051,6 @@ pub struct Dav1dFrameContext {
     pub cur: Dav1dPicture,
     pub sr_cur: Dav1dThreadPicture,
     pub mvs_ref: Option<Dav1dRef>,
-    pub mvs: *mut refmvs_temporal_block,
-    pub ref_mvs: [*mut refmvs_temporal_block; 7],
     pub ref_mvs_ref: [Option<Dav1dRef>; 7],
     pub cur_segmap_ref: Option<Dav1dRef>,
     pub prev_segmap_ref: Option<Dav1dRef>,
@@ -1091,7 +1089,7 @@ pub struct Dav1dFrameContext {
     pub qm: [[*const u8; 3]; 19],
     pub a: *mut BlockContext,
     pub a_sz: i32,
-    pub rf: refmvs_frame,
+    pub rf: RefMvsFrame,
     pub jnt_weights: [[u8; 7]; 7],
     pub bitdepth_max: i32,
     pub frame_thread: Dav1dFrameContextFrameThread,
@@ -1259,7 +1257,7 @@ pub struct Dav1dTaskContext {
     pub by: i32,
     pub l: BlockContext,
     pub a: *mut BlockContext,
-    pub rt: refmvs_tile,
+    pub rt: RefMvsTile,
     pub c2rust_unnamed: Dav1dTaskContextCoefs,
     pub c2rust_unnamed_0: Dav1dTaskContextPalettes,
     pub pal_sz_uv: [[u8; 32]; 2],
@@ -1574,7 +1572,7 @@ pub const INTER_INTRA_NONE: InterIntraType = 0;
 pub const INTER_INTRA_BLEND: InterIntraType = 1;
 pub const INTER_INTRA_WEDGE: InterIntraType = 2;
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct mv_yx {
     pub y: i16,
@@ -1586,6 +1584,67 @@ pub struct mv_yx {
 pub union mv {
     pub c2rust_unnamed: mv_yx,
     pub n: u32,
+}
+
+impl mv {
+    pub const ZERO: Self = Self { n: 0 };
+    pub const INVALID: Self = Self { n: INVALID_MV };
+
+    #[inline(always)]
+    pub const fn yx(y: i16, x: i16) -> Self {
+        Self {
+            c2rust_unnamed: mv_yx { y, x },
+        }
+    }
+
+    #[inline(always)]
+    pub const fn from_n(n: u32) -> Self {
+        Self { n }
+    }
+
+    #[inline(always)]
+    pub const fn to_yx(self) -> mv_yx {
+        // SAFETY: `mv_yx` (`{ y: i16, x: i16 }`) and `n: u32` are both 4-byte POD types.
+        unsafe { self.c2rust_unnamed }
+    }
+
+    #[inline(always)]
+    pub const fn to_n(self) -> u32 {
+        // SAFETY: `mv_yx` (`{ y: i16, x: i16 }`) and `n: u32` are both 4-byte POD types.
+        unsafe { self.n }
+    }
+
+    #[inline(always)]
+    pub const fn y(self) -> i16 {
+        self.to_yx().y
+    }
+
+    #[inline(always)]
+    pub const fn x(self) -> i16 {
+        self.to_yx().x
+    }
+}
+
+impl Default for mv {
+    #[inline(always)]
+    fn default() -> Self {
+        Self::ZERO
+    }
+}
+
+impl PartialEq for mv {
+    #[inline(always)]
+    fn eq(&self, other: &Self) -> bool {
+        self.to_n() == other.to_n()
+    }
+}
+
+impl Eq for mv {}
+
+impl core::fmt::Debug for mv {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.to_yx().fmt(f)
+    }
 }
 
 pub type MotionMode = u32;
@@ -1807,7 +1866,7 @@ pub type read_pal_uv_fn =
 
 // ---- src/refmvs.h ----
 
-pub const INVALID_MV: u32 = 0x80008000 as u32;
+pub const INVALID_MV: u32 = 0x80008000;
 pub const INVALID_REF2CUR: i32 = -32;
 
 #[derive(Copy, Clone)]
@@ -1817,22 +1876,41 @@ pub struct refmvs_temporal_block {
     pub ref_0: u8,
 }
 
-#[derive(Copy, Clone)]
+impl refmvs_temporal_block {
+    pub const ZERO: Self = Self {
+        mv: mv::ZERO,
+        ref_0: 0,
+    };
+
+    #[inline(always)]
+    pub const fn to_bytes(self) -> [u8; 5] {
+        let [b0, b1, b2, b3] = self.mv.to_n().to_ne_bytes();
+        [b0, b1, b2, b3, self.ref_0]
+    }
+
+    #[inline(always)]
+    pub const fn from_bytes(bytes: [u8; 5]) -> Self {
+        Self {
+            mv: mv::from_n(u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
+            ref_0: bytes[4],
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
-pub union refmvs_refpair {
+pub struct refmvs_refpair {
     pub ref_0: [i8; 2],
-    pub pair: u16,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
-pub union refmvs_mvpair {
+pub struct refmvs_mvpair {
     pub mv: [mv; 2],
-    pub n: u64,
 }
 
-#[derive(Copy, Clone)]
-#[repr(C, packed(4))]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
 pub struct refmvs_block {
     pub mv: refmvs_mvpair,
     pub ref_0: refmvs_refpair,
@@ -1840,82 +1918,63 @@ pub struct refmvs_block {
     pub mf: u8,
 }
 
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct refmvs_frame {
-    pub frm_hdr: *const Dav1dFrameHeader,
-    pub iw4: i32,
-    pub ih4: i32,
-    pub iw8: i32,
-    pub ih8: i32,
-    pub sbsz: i32,
-    pub use_ref_frame_mvs: i32,
-    pub sign_bias: [u8; 7],
-    pub mfmv_sign: [u8; 7],
-    pub pocdiff: [i8; 7],
-    pub mfmv_ref: [u8; 3],
-    pub mfmv_ref2cur: [i8; 3],
-    pub mfmv_ref2ref: [[u8; 7]; 3],
-    pub n_mfmvs: i32,
-    pub n_blocks: i32,
-    pub rp: *mut refmvs_temporal_block,
-    pub rp_ref: *const *mut refmvs_temporal_block,
-    pub rp_proj: *mut refmvs_temporal_block,
-    pub rp_stride: isize,
-    pub r: *mut refmvs_block,
-    pub n_tile_threads: i32,
+impl refmvs_block {
+    #[inline(always)]
+    pub const fn to_u32_words(self) -> [u32; 3] {
+        let tail = u32::from_ne_bytes([
+            self.ref_0.ref_0[0] as u8,
+            self.ref_0.ref_0[1] as u8,
+            self.bs,
+            self.mf,
+        ]);
+        [self.mv.mv[0].to_n(), self.mv.mv[1].to_n(), tail]
+    }
+
+    #[inline(always)]
+    pub const fn from_u32_words(words: [u32; 3]) -> Self {
+        let [r0, r1, bs, mf] = words[2].to_ne_bytes();
+        Self {
+            mv: refmvs_mvpair {
+                mv: [mv::from_n(words[0]), mv::from_n(words[1])],
+            },
+            ref_0: refmvs_refpair {
+                ref_0: [r0 as i8, r1 as i8],
+            },
+            bs,
+            mf,
+        }
+    }
 }
 
-#[derive(Copy, Clone)]
+const _: () = assert!(
+    core::mem::size_of::<mv>() == 4
+        && core::mem::align_of::<mv>() == 4
+        && core::mem::size_of::<refmvs_temporal_block>() == 5
+        && core::mem::align_of::<refmvs_temporal_block>() == 1
+        && core::mem::size_of::<refmvs_refpair>() == 2
+        && core::mem::size_of::<refmvs_mvpair>() == 8
+        && core::mem::size_of::<refmvs_block>() == 12
+        && core::mem::align_of::<refmvs_block>() == 4
+);
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct refmvs_tile_range {
     pub start: i32,
     pub end: i32,
 }
 
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct refmvs_tile {
-    pub rf: *const refmvs_frame,
-    pub r: [*mut refmvs_block; 37],
-    pub rp_proj: *mut refmvs_temporal_block,
-    pub tile_col: refmvs_tile_range,
-    pub tile_row: refmvs_tile_range,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[repr(C, align(8))]
 pub struct refmvs_candidate {
     pub mv: refmvs_mvpair,
     pub weight: i32,
 }
 
-pub type load_tmvs_fn =
-    Option<unsafe extern "C" fn(*const refmvs_frame, i32, i32, i32, i32, i32) -> ()>;
-
-pub type save_tmvs_fn = Option<
-    unsafe extern "C" fn(
-        *mut refmvs_temporal_block,
-        isize,
-        *const *mut refmvs_block,
-        *const u8,
-        i32,
-        i32,
-        i32,
-        i32,
-    ) -> (),
->;
-
-pub type splat_mv_fn =
-    Option<unsafe extern "C" fn(*mut *mut refmvs_block, *const refmvs_block, i32, i32, i32) -> ()>;
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Dav1dRefmvsDSPContext {
-    pub load_tmvs: load_tmvs_fn,
-    pub save_tmvs: save_tmvs_fn,
-    pub splat_mv: splat_mv_fn,
-}
+const _: () = assert!(
+    core::mem::size_of::<refmvs_candidate>() == 16
+        && core::mem::align_of::<refmvs_candidate>() == 8
+);
 
 // ---- src/tables.h ----
 
