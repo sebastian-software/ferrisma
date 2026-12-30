@@ -24,12 +24,12 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 18.84 % |
-| Function-body lines | 289,102 |
-| Safe function-body lines | 54,488 |
-| `unsafe` function-body lines | 234,614 |
-| `unsafe` regions | 6,026 |
-| Regions without a `SAFETY:` comment | 3,716 |
+| Safe share of function-body lines | 20.78 % |
+| Function-body lines | 286,990 |
+| Safe function-body lines | 59,656 |
+| `unsafe` function-body lines | 227,334 |
+| `unsafe` regions | 5,967 |
+| Regions without a `SAFETY:` comment | 3,608 |
 | Modules | 324 |
 | Modules without an `unsafe` region | 30 |
 | Modules under `#![forbid(unsafe_code)]` | 28 |
@@ -47,7 +47,7 @@ No region is a measured exception so far.
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 17 | 17 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 2,796 | 2,794 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 3,208 | 905 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 3,149 | 797 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -2176,6 +2176,55 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/rd.rs` | `fn av1_rd_cost_update` | translated C | caller guarantees `rd_cost` points to a valid initialized `RD_STATS`. |
 | `libaom/av1/encoder/rd.rs` | `fn get_rd_opt_coeff_thresh` | translated C | caller guarantees `coeff_opt_threshold` points to 3 readable `[u32; 2]` entries and `txfm_params` is valid for writes. |
 | `libaom/av1/encoder/rd.rs` | `fn reset_mb_rd_record` | translated C | caller guarantees `mb_rd_record`, when non-null, is valid for writes. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe impl Sync for SyncNnConfig` | translated C | `SyncNnConfig` only wraps read-only `NN_CONFIG` descriptors whose `weights` and `bias` pointers reference immutable `'static` `f32` arrays and are never mutated. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `mv_bits` | translated C | `int_mv` is a 4-byte `#[repr(C)]` union of `u32` and `MV { row: i16, col: i16 }` with no padding bytes; every bit pattern is valid for both fields. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `filters_bits` | translated C | `int_interpfilters` is a 4-byte `#[repr(C)]` union of `u32` and `InterpFilters { y_filter: u16, x_filter: u16 }` with no padding bytes; every bit pattern is valid for both fields. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `frame_config` | translated C | `self.cpi` points to a valid `AV1_COMP` whose read-only frame/speed/seq/ppi metadata is immutable during tile RD search; all fields are copied via raw projections without creating whole-struct `&AV1_COMP` / `&AV1_COMMON` / `&AV1_PRIMARY` borrows. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `block_ctx` | translated C | `self.x`, `self.ctx`, and `self.cpi`'s `common.seg` are valid per the entrypoint contract; all block-level scalar fields are copied via raw field projections. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `read_mbmi` | translated C | `self.x` is owned by the current tile thread and `e_mbd.mi[0]` points to the current block's initialized `MB_MODE_INFO`. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `write_mbmi` | translated C | `self.x` is owned exclusively by this tile thread and `e_mbd.mi[0]` is valid for writes to the current block's `MB_MODE_INFO`. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `tx_map_op` | translated C | `(*self.x).e_mbd.tx_type_map` and `(*self.ctx).tx_type_map` point to at least `(*self.ctx).num_4x4_blk` (and `xd.width * xd.height`) bytes owned by this tile thread; `TxTypeMapScratch` only exposes the prefix initialized by `Save`. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `with_mode_costs` | translated C | `(*self.x).mode_costs` is an initialized per-thread table of `i32` costs and is borrowed transiently without calling any mutating operation during `f`. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `with_mbmi_ext` | translated C | `(*self.x).mbmi_ext` is a per-thread initialized `MB_MODE_INFO_EXT` and is borrowed transiently without calling any mutating operation during `f`. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `query_i32` | translated C | `self.cpi`, `self.x`, `self.tile_data` (when used), and `e_mbd.mi[0]` are valid per the entrypoint contract; all C helpers receive valid raw pointers and no whole-frame Rust references are formed across tile threads. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `mbmi_rate_query` | translated C | `self.cpi` and `self.x` are valid per the entrypoint contract, and `mbmi` is a valid local `MB_MODE_INFO`. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `read_x_pred_info` | translated C | `self.x` is owned by this tile thread; `mb_mode_cache`, `left_mbmi`, and `above_mbmi` are valid initialized `MB_MODE_INFO` pointers when non-null / available. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `read_xd_bufs` | translated C | `self.x` is valid and `e_mbd.plane[0..3].dst` and `tmp_pred_bufs[0]` are valid buffer descriptors for the current macroblock. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `read_search_state_threshes` | translated C | `segment_id < MAX_SEGMENTS` and `bsize < BLOCK_SIZES_ALL`; both threshold tables are initialized and read via raw field projections without forming `&AV1_COMP`. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `update_x_state` | translated C | `self.x` and `self.ctx` are owned exclusively by this tile thread for the duration of the mode search call. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `ref_frame_cost_ctxs` | translated C | `self.x` and its embedded `MACROBLOCKD` neighbor pointers are valid for calling the `pred_common` context query helpers. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `mv_op` | translated C | `self.x`, `(*self.x).mv_costs`, and `(*self.x).mbmi_ext` are valid for the duration of the mode search call. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `pred_op` | translated C | `self.cpi` and `self.x` are valid per the entrypoint contract; OBMC neighbor prediction buffers use `wrapping_offset` only on `CONVERT_TO_BYTEPTR`-halved pointers and write only within the per-thread `OBMCBuffer`. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `warp_op` | translated C | `self.cpi`, `self.x`, `(*self.x).warp_sample_info`, and `(*self.x).e_mbd.mi[0]` are valid per the entrypoint contract; sample buffers hold up to 16 `i32` entries. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `inter_modes_op` | translated C | `self.tile_data` and `(*self.x).inter_modes_info` are exclusively owned by this tile thread; only initialized fields of `InterModeRdModel` and initialized slots `0..num` of `InterModesInfo` are read or sliced. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `winner_ctx_op` | translated C | `self.cpi`, `self.x`, `self.ctx`, and `(*self.x).winner_mode_stats` are valid per the entrypoint contract; `StoreCodingContext` / `StoreIntraPickContext` write `mbmi_ext_best` via `av1_copy_mbmi_ext_to_mbmi_ext_frame`. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `distortion_op` | translated C | `self.cpi`, `self.x`, `(*self.cpi).ppi`, and the plane/variance function tables are valid for the active macroblock; HBD pointers are converted via `<< 1` as `u16` pointers per `CONVERT_TO_SHORTPTR`. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `tpl_nb_op` | translated C | `self.cpi`, `(*self.cpi).ppi`, `self.x`, and neighbor `mi` / `tpl_stats_ptr` arrays are valid for the addressed block coordinates per libaom's frame setup invariants. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `intra_op` | translated C | `self.cpi`, `self.x`, `self.ctx`, and the `IntraModeSearchState` / `RD_STATS` pointers are valid for the duration of each intra/palette search call. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `single_motion_search` | translated C | `self.cpi`, `self.x`, and the optional `mode_info`/`args` buffers are valid; `args` raw pointers into `search_state`/`interintra_modes` are bound fresh for this call so no conflicting `&mut` borrow is live during `av1_single_motion_search`. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `handle_inter_intra_mode` | translated C | `self.cpi`, `self.x`, `orig_dst`, and `args` (freshly bound to `search_state` and `interintra_modes`) satisfy `av1_handle_inter_intra_mode`'s contract. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `compound_type_rd` | translated C | `self.cpi_mut` (non-null in `av1_rd_pick_inter_mode`), `self.x`, `comp_rd_buffer`, `orig_dst`, `tmp_dst`, and freshly bound `args` satisfy `av1_compound_type_rd`'s contract. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `interpolation_filter_search` | translated C | `self.cpi_mut`, `self.tile_data`, `self.x`, `tmp_dst`, `orig_dst`, and freshly bound `args` satisfy `av1_interpolation_filter_search`'s contract. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `txfm_search` | translated C | `self.cpi`, `self.x`, and the three `RD_STATS` outputs are valid per the entrypoint contract. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `fast_interp_search_exec` | translated C | `self.cpi` and `self.x` are valid; `tmp_buf` offsets use `wrapping_offset` to preserve `CONVERT_TO_BYTEPTR`-halved HBD pointers, and `aom_*convolve_copy_c` receives valid width x height buffers. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `refine_winner_yrd_and_uvrd` | translated C | `self.cpi`, `self.x`, `rd_stats_y`, and `rd_stats_uv` are valid per the entrypoint contract. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `setup_ref_mvs` | translated C | `self.cpi`, `self.x`, `(*self.x).e_mbd`, and `yv12_mb` (when `Some`) are valid for setting up reference prediction blocks and finding MV refs for `ref_frame`. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `intrabc_search_and_eval` | translated C | `self.cpi`, `self.x`, `self.ctx`, and `(*self.x).dv_costs` are valid for IntraBC search on this block; `best_tx_type_map` only reads back the initialized prefix. |
+| `libaom/av1/encoder/rdopt.rs` | `unsafe` block in `nn_predict_skip_intra` | translated C | `AV1_INTRAP_NN_CONFIG` and `AV1_INTRAP_HD_NN_CONFIG` are immutable `'static` `NN_CONFIG` descriptors; `features` (6 `f32`) and `scores` (2 `f32`) match `num_inputs` and `num_outputs`; `av1_nn_predict` RTCD pointer is initialized. |
+| `libaom/av1/encoder/rdopt.rs` | `fn calc_target_weighted_pred_above` | translated C | caller (`foreach_overlappable_nb_above`) guarantees `xd` and `fun_ctxt` point to valid `MACROBLOCKD` and `calc_target_weighted_pred_ctxt`, `obmc_buffer.{wsrc,mask}` have at least `overlap * bw` initialized `i32` entries, `tmp` (or its `<< 1` HBD pointer) covers `overlap` rows at `tmp_stride` starting at `rel_mi_col * MI_SIZE`, and `mask1d` has `overlap` bytes. |
+| `libaom/av1/encoder/rdopt.rs` | `fn calc_target_weighted_pred_left` | translated C | caller (`foreach_overlappable_nb_left`) guarantees `xd` and `fun_ctxt` point to valid `MACROBLOCKD` and `calc_target_weighted_pred_ctxt`, `obmc_buffer.{wsrc,mask}` have initialized rows `rel_mi_row*MI_SIZE..rel_mi_row*MI_SIZE + op_mi_size*MI_SIZE` at stride `bw`, `tmp` (or its `<< 1` HBD pointer) covers those rows at `tmp_stride`, and `mask1d` has `overlap` bytes. |
+| `libaom/av1/encoder/rdopt.rs` | `fn calc_target_weighted_pred` | translated C | caller guarantees `cm`, `x`, `xd` are valid, `(*x).obmc_buffer.{wsrc,mask}` point to at least `bw * bh` writable (possibly uninitialized) `i32` entries, `above`/`left` cover the OBMC neighbor predictions at `above_stride`/`left_stride`, and `(*x).plane[0].src` covers `bh` rows of `bw` samples at `(*x).plane[0].src.stride`. |
+| `libaom/av1/encoder/rdopt.rs` | `fn prune_ref_by_selective_ref_frame` | translated C | caller guarantees `cpi` points to a valid `AV1_COMP`, `x` (when non-null) points to a valid `MACROBLOCK`, `ref_frame` points to 2 readable `MV_REFERENCE_FRAME` entries, and `ref_display_order_hint` points to 7 readable `u32` entries; only scalar fields are read from `cpi` via raw projections without creating a whole-struct `&AV1_COMP` borrow. |
+| `libaom/av1/encoder/rdopt.rs` | `fn av1_copy_mbmi_ext_to_mbmi_ext_frame` | translated C | caller guarantees `mbmi_ext` points to a valid `MB_MODE_INFO_EXT`, `ref_frame_type < 29`, and `mbmi_ext_best` is valid for writes (it may point to uninitialized `MB_MODE_INFO_EXT_FRAME` storage, so fields are written individually via `ptr::write` without forming `&mut *mbmi_ext_best`). |
+| `libaom/av1/encoder/rdopt.rs` | `fn av1_inter_mode_data_init` | translated C | caller guarantees `tile_data` points to exclusively accessible `TileDataEnc` storage (whose `inter_mode_rd_models` may be uninitialized; only the initialized accumulator fields are written via `ptr::write` without forming `&mut InterModeRdModel`). |
+| `libaom/av1/encoder/rdopt.rs` | `fn av1_inter_mode_data_fit` | translated C | caller guarantees `tile_data` points to exclusively accessible `TileDataEnc` initialized by `av1_inter_mode_data_init`; mean/slope fields are only read when `ready != 0` and written via `ptr::write`, keeping partially initialized `ready == 0` models Miri-clean. |
+| `libaom/av1/encoder/rdopt.rs` | `fn av1_get_horver_correlation_full_c` | translated C | caller guarantees `width >= 1`, `height >= 1`, `stride >= width`, `diff` points to at least `(height - 1) * stride + width` readable `i16` values (with 16/32-byte alignment and SIMD padding when called through x86 SSE4.1/AVX2 or NEON RTCD dispatch), and `hcorr`/`vcorr` are valid for writes (possibly uninitialized). |
+| `libaom/av1/encoder/rdopt.rs` | `fn av1_block_error_c` | translated C | caller guarantees `block_size >= 0`, when `block_size > 0` `coeff` and `dqcoeff` each point to `block_size` readable `tran_low_t` values (32-byte aligned and multiple of 16 when dispatched through x86 AVX2 / NEON RTCD), and `ssz` is valid for writes (possibly uninitialized). |
+| `libaom/av1/encoder/rdopt.rs` | `fn av1_block_error_lp_c` | translated C | caller guarantees `block_size >= 0`, and when `block_size > 0` `coeff` and `dqcoeff` each point to `block_size` readable `i16` values (32-byte aligned and multiple of 16 when dispatched through x86 AVX2 / NEON RTCD). |
+| `libaom/av1/encoder/rdopt.rs` | `fn av1_highbd_block_error_c` | translated C | caller guarantees `block_size >= 0`, `bd >= 8`, when `block_size > 0` `coeff` and `dqcoeff` each point to `block_size` readable `tran_low_t` values (32-byte aligned when dispatched through x86 AVX2 / NEON RTCD), and `ssz` is valid for writes (possibly uninitialized). |
+| `libaom/av1/encoder/rdopt.rs` | `fn av1_rd_pick_intra_mode_sb` | translated C | caller guarantees `cpi` points to a valid `AV1_COMP` (read-only during tile encoding), `x`, `rd_cost`, and `ctx` point to valid, exclusively owned per-thread structs, and `bsize` is a valid `BLOCK_SIZE`. |
+| `libaom/av1/encoder/rdopt.rs` | `fn av1_rd_pick_inter_mode` | translated C | caller guarantees `cpi` points to a valid `AV1_COMP`, `tile_data`, `x`, `rd_cost`, and `ctx` point to valid per-thread/per-tile mutable structs not aliased by other tile threads, and `bsize` is a valid `BLOCK_SIZE`. |
+| `libaom/av1/encoder/rdopt.rs` | `fn av1_rd_pick_inter_mode_sb_seg_skip` | translated C | caller guarantees `cpi` points to a valid `AV1_COMP`, `x`, `rd_cost`, and `ctx` point to valid per-thread mutable structs (`tile_data` is unused), and `bsize` is a valid `BLOCK_SIZE`. |
 | `libaom/av1/encoder/rdopt_utils.rs` | `fn av1_copy_usable_ref_mv_stack_and_weight` | translated C | caller guarantees `xd` and `mbmi_ext` are valid non-overlapping pointers (`mbmi_ext` may contain uninitialized slots) and `ref_frame` is in `0..29` (`MODE_CTX_REF_FRAMES`). |
 | `libaom/av1/encoder/rdopt_utils.rs` | `fn check_txfm_eval` | translated C | caller guarantees `x` points to an initialized `MACROBLOCK`. |
 | `libaom/av1/encoder/rdopt_utils.rs` | `fn get_global_mv_mode_bias` | translated C | caller guarantees `cpi` and `mbmi` point to valid initialized structs and `(*mbmi).ref_frame` entries index into `(*cpi).common.global_motion`. |
@@ -2519,7 +2568,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/ratectrl.rs` | 29 | 0 | 1,404 | 2,473 | translated C |
 | `libaom/av1/encoder/rc_utils.rs` | 2 | 0 | 43 | 31 | translated C |
 | `libaom/av1/encoder/rd.rs` | 31 | 0 | 1,071 | 474 | translated C |
-| `libaom/av1/encoder/rdopt.rs` | 108 | 108 | 121 | 9,656 | translated C |
+| `libaom/av1/encoder/rdopt.rs` | 49 | 0 | 5,289 | 2,376 | translated C |
 | `libaom/av1/encoder/rdopt_utils.rs` | 14 | 0 | 338 | 255 | translated C |
 | `libaom/av1/encoder/reconinter_enc.rs` | 21 | 0 | 177 | 1,001 | translated C |
 | `libaom/av1/encoder/segmentation.rs` | 5 | 0 | 13 | 7 | translated C |
