@@ -291,10 +291,30 @@ class AomDispatchTest(unittest.TestCase):
             self.assertRegex(spelling, NONLOCAL_CALL)
         tree = ROOT / 'crates/aom/src/libaom'
         sources = sorted(tree.rglob('*.rs'))
-        # 166 C units and the three modules with their shared types.
-        self.assertEqual(len(sources), 191)
+        # Remaining C units (after Tier 1 dead-module removals) and the three shared type modules.
+        self.assertEqual(len(sources), 186)
         self.assertEqual([path.relative_to(tree).as_posix() for path in sources
                           if NONLOCAL_CALL.search(path.read_text())], [])
+
+    def test_unexpected_missing_unit_is_rejected(self):
+        missing = ROOT / 'crates/aom/src/libaom/av1/av1_cx_iface.rs'
+        real_exists = Path.exists
+
+        def patched_exists(path):
+            if path == missing:
+                return False
+            return real_exists(path)
+
+        with mock.patch.object(Path, 'exists', patched_exists), self.assertRaises(SystemExit) as failure:
+            dispatch.check()
+        self.assertIn('crates/aom/src/libaom/av1/av1_cx_iface.rs: missing from tree', str(failure.exception))
+
+    def test_stale_retired_unit_not_in_manifest_is_rejected(self):
+        stale = 'crates/aom/src/libaom/av1/encoder/not_in_manifest.rs'
+        with mock.patch.object(dispatch, 'RETIRED_UNITS', dispatch.RETIRED_UNITS | {stale}), \
+                self.assertRaises(SystemExit) as failure:
+            dispatch.check()
+        self.assertIn(f'{stale}: listed in RETIRED_UNITS but not in TRANSLATION.json', str(failure.exception))
 
 
 if __name__ == '__main__':

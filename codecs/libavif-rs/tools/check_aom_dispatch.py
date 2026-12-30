@@ -391,12 +391,37 @@ def bypassed(source, c_source, dispatched):
     return sorted(name for name in names if not original.fullmatch(name + '_c'))
 
 
+# Units deliberately retired from the owned Rust tree (issue #743 Tier 1).
+RETIRED_UNITS = frozenset({
+    'crates/aom/src/libaom/av1/common/debugmodes.rs',
+    'crates/aom/src/libaom/av1/encoder/av1_ext_ratectrl.rs',
+    'crates/aom/src/libaom/av1/encoder/external_partition.rs',
+    'crates/aom/src/libaom/generated/gen_src/aom_av1_no_op.rs',
+    'crates/aom/src/libaom/generated/gen_src/aom_dsp_no_op.rs',
+})
+
+
 def check():
     record = json.loads(MANIFEST.read_text())
     units = record['units']
     tree = 'crates/aom/src/libaom'
     problems, counts = [], {}
-    texts = {unit['rust']: (ROOT / unit['rust']).read_text() for unit in units}
+    stale = sorted(RETIRED_UNITS - {unit['rust'] for unit in units})
+    problems += [f'{rust}: listed in RETIRED_UNITS but not in TRANSLATION.json' for rust in stale]
+    texts = {}
+    for unit in units:
+        rust = unit['rust']
+        path = ROOT / rust
+        if rust in RETIRED_UNITS:
+            if path.exists():
+                problems.append(f'{rust}: listed in RETIRED_UNITS but still exists')
+            continue
+        if not path.exists():
+            problems.append(f'{rust}: missing from tree (not in RETIRED_UNITS)')
+            continue
+        texts[rust] = path.read_text()
+    if problems:
+        raise SystemExit('\n'.join(problems))
     others = {path.relative_to(ROOT).as_posix(): path.read_text() for path in sorted((ROOT / 'crates/aom/src').rglob('*.rs'))
               if path.relative_to(ROOT).as_posix() not in texts}
     modules = {**texts, **others}
@@ -446,7 +471,7 @@ def check():
                      if module not in FLAG_MODULES and 'HAS_' in text and not flags_are_shared(project(text, arch))]
         for unit in units:
             rust = unit['rust']
-            if rust.removeprefix(tree + '/') in [unit for unit, _ in RTCD_UNITS.values()]:
+            if rust not in texts or rust.removeprefix(tree + '/') in [unit for unit, _ in RTCD_UNITS.values()]:
                 continue
             text = texts[rust]
             if not dispatched & scalar_uses(sources[rust]):

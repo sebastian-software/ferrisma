@@ -706,31 +706,25 @@ unsafe extern "C-unwind" fn decoder_inspect(
     let mut data_end: *const u8 = data.offset(data_sz as isize);
     let mut frame_size: u64 = 0;
     if (*ctx).is_annexb != 0 {
-        let mut length_of_size: usize = 0;
-        let mut temporal_unit_size: u64 = 0;
-        if aom_uleb_decode(
-            data_start,
-            data_sz,
-            &raw mut temporal_unit_size,
-            &raw mut length_of_size,
-        ) != 0
-        {
+        let Some((temporal_unit_size, length_of_size)) = (!data_start.is_null())
+            .then(|| aom_uleb_decode(core::slice::from_raw_parts(data_start, data_sz)))
+            .flatten()
+        else {
             return AOM_CODEC_CORRUPT_FRAME;
-        }
+        };
         data_start = data_start.offset(length_of_size as isize);
         if temporal_unit_size > data_end.offset_from(data_start) as isize as usize as u64 {
             return AOM_CODEC_CORRUPT_FRAME;
         }
         data_end = data_start.offset(temporal_unit_size as isize);
-        if aom_uleb_decode(
-            data_start,
-            data_end.offset_from(data_start) as isize as usize,
-            &raw mut frame_size,
-            &raw mut length_of_size,
-        ) != 0
-        {
+        let avail = data_end.offset_from(data_start) as isize as usize;
+        let Some((decoded_frame_size, length_of_size)) = (!data_start.is_null())
+            .then(|| aom_uleb_decode(core::slice::from_raw_parts(data_start, avail)))
+            .flatten()
+        else {
             return AOM_CODEC_CORRUPT_FRAME;
-        }
+        };
+        frame_size = decoded_frame_size;
         data_start = data_start.offset(length_of_size as isize);
         if frame_size > data_end.offset_from(data_start) as isize as usize as u64 {
             return AOM_CODEC_CORRUPT_FRAME;
@@ -805,17 +799,12 @@ unsafe extern "C-unwind" fn decoder_decode(
     let mut data_start: *const u8 = data;
     let mut data_end: *const u8 = data.offset(data_sz as isize);
     if (*ctx).is_annexb != 0 {
-        let mut length_of_size: usize = 0;
-        let mut temporal_unit_size: u64 = 0;
-        if aom_uleb_decode(
-            data_start,
-            data_sz,
-            &raw mut temporal_unit_size,
-            &raw mut length_of_size,
-        ) != 0
-        {
+        let Some((temporal_unit_size, length_of_size)) = (!data_start.is_null())
+            .then(|| aom_uleb_decode(core::slice::from_raw_parts(data_start, data_sz)))
+            .flatten()
+        else {
             return AOM_CODEC_CORRUPT_FRAME;
-        }
+        };
         data_start = data_start.offset(length_of_size as isize);
         if temporal_unit_size > data_end.offset_from(data_start) as isize as usize as u64 {
             return AOM_CODEC_CORRUPT_FRAME;
@@ -825,16 +814,14 @@ unsafe extern "C-unwind" fn decoder_decode(
     while data_start < data_end {
         let mut frame_size: u64 = 0;
         if (*ctx).is_annexb != 0 {
-            let mut length_of_size_0: usize = 0;
-            if aom_uleb_decode(
-                data_start,
-                data_end.offset_from(data_start) as isize as usize,
-                &raw mut frame_size,
-                &raw mut length_of_size_0,
-            ) != 0
-            {
+            let avail = data_end.offset_from(data_start) as isize as usize;
+            let Some((decoded_frame_size, length_of_size_0)) = (!data_start.is_null())
+                .then(|| aom_uleb_decode(core::slice::from_raw_parts(data_start, avail)))
+                .flatten()
+            else {
                 return AOM_CODEC_CORRUPT_FRAME;
-            }
+            };
+            frame_size = decoded_frame_size;
             data_start = data_start.offset(length_of_size_0 as isize);
             if frame_size > data_end.offset_from(data_start) as isize as usize as u64 {
                 return AOM_CODEC_CORRUPT_FRAME;

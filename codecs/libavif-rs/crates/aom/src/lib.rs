@@ -205,7 +205,6 @@ pub mod av1 {
         pub(crate) mod common;
         pub mod common_data;
         pub mod convolve;
-        pub mod debugmodes;
         pub mod entropy;
         pub mod entropymode;
         pub mod entropymv;
@@ -255,7 +254,6 @@ pub mod av1 {
         pub mod aq_complexity;
         pub mod aq_cyclicrefresh;
         pub mod aq_variance;
-        pub mod av1_ext_ratectrl;
         pub mod av1_fwd_txfm1d;
         pub mod av1_fwd_txfm2d;
         pub mod av1_noise_estimate;
@@ -278,7 +276,6 @@ pub mod av1 {
         pub mod encodetxb;
         pub mod ethread;
         pub mod extend;
-        pub mod external_partition;
         pub mod firstpass;
         pub mod global_motion;
         pub mod global_motion_facade;
@@ -339,11 +336,6 @@ pub mod common {
 pub mod generated {
     pub mod config {
         pub mod aom_config;
-    }
-
-    pub mod gen_src {
-        pub mod aom_av1_no_op;
-        pub mod aom_dsp_no_op;
     }
 }
 

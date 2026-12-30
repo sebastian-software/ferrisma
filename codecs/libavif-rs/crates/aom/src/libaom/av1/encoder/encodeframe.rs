@@ -995,20 +995,6 @@ unsafe extern "C-unwind" fn setup_delta_q(
     {
         current_qindex = *((*cpi).ducky_encode_info.frame_info.superblock_encode_qindex)
             .offset(sb_index as isize);
-    } else if (*cpi).ext_ratectrl.ready != 0
-        && (*cpi).ext_ratectrl.funcs.rc_type as u32 & AOM_RC_QP as i32 as u32 != 0 as u32
-        && ((*cpi).ext_ratectrl.funcs.get_encodeframe_decision).is_some()
-        && !((*cpi).ext_ratectrl.sb_params_list).is_null()
-    {
-        if (*cpi).ext_ratectrl.use_delta_q != 0 {
-            current_qindex =
-                av1_get_q_for_deltaq_objective(cpi, td, 0 as *mut i64, sb_size, mi_row, mi_col);
-            let q_index: i32 =
-                (*((*cpi).ext_ratectrl.sb_params_list).offset(sb_index as isize)).q_index;
-            if q_index != AOM_DEFAULT_Q {
-                current_qindex = q_index;
-            }
-        }
     } else if (*cpi).oxcf.q_cfg.deltaq_mode as i32 == DELTA_Q_PERCEPTUAL as i32 {
         if DELTA_Q_PERCEPTUAL_MODULATION == 1 {
             let block_wavelet_energy_level: i32 =

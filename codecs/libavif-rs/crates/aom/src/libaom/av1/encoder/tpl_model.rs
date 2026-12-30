@@ -40,7 +40,6 @@ use crate::av1::common::reconintra::av1_predict_intra_block;
 use crate::av1::common::scale::av1_setup_scale_factors_for_frame;
 use crate::av1::common::scan::av1_scan_orders;
 use crate::av1::common::tile_common::av1_tile_init;
-use crate::av1::encoder::av1_ext_ratectrl::av1_extrc_send_tpl_stats;
 use crate::av1::encoder::av1_quantize::{
     av1_frame_init_quantizer, av1_highbd_quantize_fp_facade, av1_quantize_fp_facade,
 };
@@ -107,12 +106,6 @@ pub(crate) extern "C-unwind" fn convert_length_to_bsize(length: i32) -> BLOCK_SI
             return BLOCK_16X16;
         }
     };
-}
-#[inline]
-pub(crate) unsafe extern "C-unwind" fn av1_use_tpl_for_extrc(
-    ext_rc: *const AOM_EXT_RATECTRL,
-) -> bool {
-    return (*ext_rc).ready != 0 && ((*ext_rc).funcs.send_tpl_gop_stats).is_some();
 }
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn tpl_dealloc_temp_buffers(tpl_tmp_buffers: *mut TplBuffers) {
@@ -2768,56 +2761,6 @@ unsafe extern "C-unwind" fn init_mc_flow_dispenser(
         && (*gf_group).layer_depth[frame_idx as usize] >= layer_depth_th)
         as i32;
 }
-unsafe extern "C-unwind" fn tpl_store_before_propagation(
-    cpi: *mut AV1_COMP,
-    tpl_block_stats: *mut AomTplBlockStats,
-    src_stats: *mut TplDepStats,
-    mi_row: i32,
-    mi_col: i32,
-) {
-    let tpl_data: *mut TplParams = &raw mut (*(*cpi).ppi).tpl_data;
-    let gf_group: *mut GF_GROUP = &raw mut (*(*cpi).ppi).gf_group;
-    (*tpl_block_stats).row = (mi_row * MI_SIZE) as i16;
-    (*tpl_block_stats).col = (mi_col * MI_SIZE) as i16;
-    (*tpl_block_stats).srcrf_sse = (*src_stats).srcrf_sse;
-    (*tpl_block_stats).srcrf_dist = (*src_stats).srcrf_dist >> TPL_DEP_COST_SCALE_LOG2;
-    (*tpl_block_stats).recrf_sse = (*src_stats).recrf_sse >> TPL_DEP_COST_SCALE_LOG2;
-    (*tpl_block_stats).recrf_dist = (*src_stats).recrf_dist >> TPL_DEP_COST_SCALE_LOG2;
-    (*tpl_block_stats).intra_sse = (*src_stats).intra_sse >> TPL_DEP_COST_SCALE_LOG2;
-    (*tpl_block_stats).intra_dist = (*src_stats).intra_dist >> TPL_DEP_COST_SCALE_LOG2;
-    (*tpl_block_stats).cmp_recrf_dist[0] = (*src_stats).cmp_recrf_dist[0];
-    (*tpl_block_stats).cmp_recrf_dist[1] = (*src_stats).cmp_recrf_dist[1];
-    (*tpl_block_stats).mc_dep_rate = (*src_stats).mc_dep_rate;
-    (*tpl_block_stats).mc_dep_dist = (*src_stats).mc_dep_dist;
-    (*tpl_block_stats).inter_cost = (*src_stats).inter_cost;
-    (*tpl_block_stats).intra_cost = (*src_stats).intra_cost;
-    (*tpl_block_stats).srcrf_rate = (*src_stats).srcrf_rate;
-    (*tpl_block_stats).recrf_rate = (*src_stats).recrf_rate;
-    (*tpl_block_stats).intra_rate = (*src_stats).intra_rate;
-    (*tpl_block_stats).cmp_recrf_rate[0] = (*src_stats).cmp_recrf_rate[0];
-    (*tpl_block_stats).cmp_recrf_rate[1] = (*src_stats).cmp_recrf_rate[1];
-    let mut ref_0: i32 = 0;
-    while ref_0 < 2 {
-        let ref_frame_index: i32 = (*src_stats).ref_frame_index[ref_0 as usize] as i32;
-        if ref_frame_index < 0 {
-            (*tpl_block_stats).ref_frame_index[ref_0 as usize] = -1 as i8;
-        } else {
-            (*tpl_block_stats).ref_frame_index[ref_0 as usize] = (*gf_group).ref_frame_list
-                [(*tpl_data).frame_idx as usize][(LAST_FRAME as i32 + ref_frame_index) as usize];
-            let full_mv: FULLPEL_MV = get_fullmv_from_mv(
-                &raw mut (*((*src_stats).mv)
-                    .as_mut_ptr()
-                    .offset(ref_frame_index as isize))
-                .as_mv,
-            ) as FULLPEL_MV;
-            (*tpl_block_stats).mv[ref_0 as usize].as_mv.row = full_mv.row;
-            (*tpl_block_stats).mv[ref_0 as usize].as_mv.col = full_mv.col;
-            (*tpl_block_stats).pred_error[ref_0 as usize] =
-                (*src_stats).pred_error[ref_frame_index as usize];
-        }
-        ref_0 += 1;
-    }
-}
 pub unsafe extern "C-unwind" fn av1_mc_flow_dispenser_row(
     cpi: *mut AV1_COMP,
     tpl_txfm_stats: *mut TplTxfmStats,
@@ -2857,16 +2800,6 @@ pub unsafe extern "C-unwind" fn av1_mc_flow_dispenser_row(
         1560,
         c"av1_mc_flow_dispenser_row"
     );
-    let use_extrc: i32 = av1_use_tpl_for_extrc(&raw mut (*cpi).ext_ratectrl) as i32;
-    let mut tpl_frame_stats_before_propagation: *mut AomTplFrameStats = 0 as *mut AomTplFrameStats;
-    let mut cols: i32 = 0;
-    if use_extrc != 0 {
-        tpl_frame_stats_before_propagation = &raw mut *((*cpi).extrc_tpl_gop_stats.frame_stats_list)
-            .offset((*tpl_data).frame_idx as isize)
-            as *mut AomTplFrameStats;
-        let mi_to_blocks: i32 = 1 << block_mis_log2;
-        cols = ((*mi_params).mi_cols + mi_to_blocks - 1) / mi_to_blocks;
-    }
     let mut mi_col: i32 = 0;
     let mut tplb_col_in_tile: i32 = 0;
     while mi_col < (*mi_params).mi_cols {
@@ -2932,21 +2865,6 @@ pub unsafe extern "C-unwind" fn av1_mc_flow_dispenser_row(
             &raw mut tpl_stats,
             block_mis_log2 as u8,
         );
-        if use_extrc != 0 {
-            let block_index: i32 =
-                av1_tpl_ptr_pos(mi_row, mi_col, cols, block_mis_log2 as u8) as i32;
-            c_assert!(
-                block_index < (*tpl_frame_stats_before_propagation).num_blocks,
-                c"block_index < tpl_frame_stats_before_propagation->num_blocks",
-                c"upstream/aom/av1/encoder/tpl_model.c",
-                1605,
-                c"av1_mc_flow_dispenser_row"
-            );
-            let block_stats: *mut AomTplBlockStats =
-                &raw mut *((*tpl_frame_stats_before_propagation).block_stats_list)
-                    .offset(block_index as isize) as *mut AomTplBlockStats;
-            tpl_store_before_propagation(cpi, block_stats, &raw mut tpl_stats, mi_row, mi_col);
-        }
         (Some(((*tpl_row_mt).sync_write_ptr).expect("non-null function pointer")))
             .expect("non-null function pointer")(
             &raw mut (*tpl_data).tpl_mt_sync,
@@ -3468,208 +3386,6 @@ unsafe extern "C-unwind" fn get_frame_importance(
     }
     return exp((mc_dep_cost_base - intra_cost_base) / cbcmp_base);
 }
-pub unsafe extern "C-unwind" fn av1_free_tpl_gop_stats(extrc_tpl_gop_stats: *mut AomTplGopStats) {
-    if extrc_tpl_gop_stats.is_null() || ((*extrc_tpl_gop_stats).frame_stats_list).is_null() {
-        return;
-    }
-    let mut frame_index: i32 = 0;
-    while frame_index < (*extrc_tpl_gop_stats).size {
-        let this_frame_stats: *mut AomTplFrameStats =
-            &raw mut *((*extrc_tpl_gop_stats).frame_stats_list).offset(frame_index as isize)
-                as *mut AomTplFrameStats;
-        aom_free((*this_frame_stats).block_stats_list as *mut core::ffi::c_void);
-        (*this_frame_stats).block_stats_list = 0 as *mut AomTplBlockStats;
-        frame_index += 1;
-    }
-    aom_free((*extrc_tpl_gop_stats).frame_stats_list as *mut core::ffi::c_void);
-    (*extrc_tpl_gop_stats).frame_stats_list = 0 as *mut AomTplFrameStats;
-    (*extrc_tpl_gop_stats).size = 0;
-}
-unsafe extern "C-unwind" fn init_tpl_stats_before_propagation(
-    mi_params: *mut CommonModeInfoParams,
-    error_info: *mut aom_internal_error_info,
-    extrc_tpl_gop_stats: *mut AomTplGopStats,
-    tpl_stats: *mut TplParams,
-    tpl_gop_frames: i32,
-    frame_width: i32,
-    frame_height: i32,
-) {
-    av1_free_tpl_gop_stats(extrc_tpl_gop_stats);
-    c_assert!(
-        (*error_info).setjmp != 0,
-        c"(error_info)->setjmp",
-        c"upstream/aom/av1/encoder/tpl_model.c",
-        2051,
-        c"init_tpl_stats_before_propagation"
-    );
-    (*extrc_tpl_gop_stats).frame_stats_list = aom_calloc(
-        tpl_gop_frames as usize,
-        ::core::mem::size_of::<AomTplFrameStats>() as usize,
-    ) as *mut AomTplFrameStats;
-    if ((*extrc_tpl_gop_stats).frame_stats_list).is_null() {
-        if cfg!(debug_assertions) {
-            aom_internal_error(
-                error_info,
-                AOM_CODEC_MEM_ERROR,
-                b"Failed to allocate extrc_tpl_gop_stats->frame_stats_list at %s:%d\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8 as *const core::ffi::c_char,
-                2051,
-            );
-        } else {
-            aom_internal_error(
-                error_info,
-                AOM_CODEC_MEM_ERROR,
-                b"Failed to allocate extrc_tpl_gop_stats->frame_stats_list\0" as *const u8
-                    as *const core::ffi::c_char,
-            );
-        }
-    }
-    (*extrc_tpl_gop_stats).size = tpl_gop_frames;
-    let mut frame_index: i32 = 0;
-    while frame_index < tpl_gop_frames {
-        let block_mis_log2: i32 = (*tpl_stats).tpl_stats_block_mis_log2 as i32;
-        let mi_to_blocks: i32 = 1 << block_mis_log2;
-        let block_rows: i32 = ((*mi_params).mi_rows + mi_to_blocks - 1) / mi_to_blocks;
-        let block_cols: i32 = ((*mi_params).mi_cols + mi_to_blocks - 1) / mi_to_blocks;
-        let this_frame_stats: *mut AomTplFrameStats =
-            &raw mut *((*extrc_tpl_gop_stats).frame_stats_list).offset(frame_index as isize)
-                as *mut AomTplFrameStats;
-        c_assert!(
-            (*error_info).setjmp != 0,
-            c"(error_info)->setjmp",
-            c"upstream/aom/av1/encoder/tpl_model.c",
-            2065,
-            c"init_tpl_stats_before_propagation"
-        );
-        (*this_frame_stats).block_stats_list = aom_calloc(
-            (block_rows * block_cols) as usize,
-            ::core::mem::size_of::<AomTplBlockStats>() as usize,
-        ) as *mut AomTplBlockStats;
-        if ((*this_frame_stats).block_stats_list).is_null() {
-            if cfg!(debug_assertions) {
-                aom_internal_error(
-                    error_info,
-                    AOM_CODEC_MEM_ERROR,
-                    b"Failed to allocate this_frame_stats->block_stats_list at %s:%d\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    2065,
-                );
-            } else {
-                aom_internal_error(
-                    error_info,
-                    AOM_CODEC_MEM_ERROR,
-                    b"Failed to allocate this_frame_stats->block_stats_list\0" as *const u8
-                        as *const core::ffi::c_char,
-                );
-            }
-        }
-        (*this_frame_stats).num_blocks = block_rows * block_cols;
-        (*this_frame_stats).frame_width = frame_width;
-        (*this_frame_stats).frame_height = frame_height;
-        frame_index += 1;
-    }
-}
-unsafe extern "C-unwind" fn trim_tpl_stats(
-    error_info: *mut aom_internal_error_info,
-    extrc_tpl_gop_stats: *mut AomTplGopStats,
-    extra_frames: i32,
-) {
-    let mut i: i32 = 0;
-    let mut new_frame_stats: *mut AomTplFrameStats = 0 as *mut AomTplFrameStats;
-    let new_size: i32 = (*extrc_tpl_gop_stats).size - extra_frames;
-    if (*extrc_tpl_gop_stats).size <= extra_frames {
-        aom_internal_error(
-            error_info,
-            AOM_CODEC_ERROR,
-            b"The number of frames in AomTplGopStats is fewer than expected.\0" as *const u8
-                as *const core::ffi::c_char,
-        );
-    }
-    c_assert!(
-        (*error_info).setjmp != 0,
-        c"(error_info)->setjmp",
-        c"upstream/aom/av1/encoder/tpl_model.c",
-        2083,
-        c"trim_tpl_stats"
-    );
-    new_frame_stats = aom_calloc(
-        new_size as usize,
-        ::core::mem::size_of::<AomTplFrameStats>() as usize,
-    ) as *mut AomTplFrameStats;
-    if new_frame_stats.is_null() {
-        if cfg!(debug_assertions) {
-            aom_internal_error(
-                error_info,
-                AOM_CODEC_MEM_ERROR,
-                b"Failed to allocate new_frame_stats at %s:%d\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8 as *const core::ffi::c_char,
-                2083,
-            );
-        } else {
-            aom_internal_error(
-                error_info,
-                AOM_CODEC_MEM_ERROR,
-                b"Failed to allocate new_frame_stats\0" as *const u8 as *const core::ffi::c_char,
-            );
-        }
-    }
-    i = 0;
-    while i < new_size {
-        let frame_stats: *mut AomTplFrameStats = &raw mut *((*extrc_tpl_gop_stats).frame_stats_list)
-            .offset(i as isize)
-            as *mut AomTplFrameStats;
-        let num_blocks: i32 = (*frame_stats).num_blocks;
-        (*new_frame_stats.offset(i as isize)).num_blocks = (*frame_stats).num_blocks;
-        (*new_frame_stats.offset(i as isize)).frame_width = (*frame_stats).frame_width;
-        (*new_frame_stats.offset(i as isize)).frame_height = (*frame_stats).frame_height;
-        (*new_frame_stats.offset(i as isize)).num_blocks = num_blocks;
-        c_assert!(
-            (*error_info).setjmp != 0,
-            c"(error_info)->setjmp",
-            c"upstream/aom/av1/encoder/tpl_model.c",
-            2093,
-            c"trim_tpl_stats"
-        );
-        let fresh7 = &raw mut (*new_frame_stats.offset(i as isize)).block_stats_list;
-        *fresh7 = aom_calloc(
-            num_blocks as usize,
-            ::core::mem::size_of::<AomTplBlockStats>() as usize,
-        ) as *mut AomTplBlockStats;
-        if ((*new_frame_stats.offset(i as isize)).block_stats_list).is_null() {
-            if cfg!(debug_assertions) {
-                aom_internal_error(
-                    error_info,
-                    AOM_CODEC_MEM_ERROR,
-                    b"Failed to allocate new_frame_stats[i].block_stats_list at %s:%d\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    2093,
-                );
-            } else {
-                aom_internal_error(
-                    error_info,
-                    AOM_CODEC_MEM_ERROR,
-                    b"Failed to allocate new_frame_stats[i].block_stats_list\0" as *const u8
-                        as *const core::ffi::c_char,
-                );
-            }
-        }
-        memcpy(
-            (*new_frame_stats.offset(i as isize)).block_stats_list as *mut core::ffi::c_void,
-            (*frame_stats).block_stats_list as *const core::ffi::c_void,
-            (num_blocks as usize).wrapping_mul(::core::mem::size_of::<AomTplBlockStats>() as usize),
-        );
-        i += 1;
-    }
-    av1_free_tpl_gop_stats(extrc_tpl_gop_stats);
-    (*extrc_tpl_gop_stats).size = new_size;
-    (*extrc_tpl_gop_stats).frame_stats_list = new_frame_stats;
-}
 pub unsafe extern "C-unwind" fn av1_tpl_setup_stats(
     cpi: *mut AV1_COMP,
     gop_eval: i32,
@@ -3730,17 +3446,6 @@ pub unsafe extern "C-unwind" fn av1_tpl_setup_stats(
     );
     (*(*cpi).ppi).p_rc.base_layer_qp = pframe_qindex;
     av1_init_tpl_stats(tpl_data);
-    if av1_use_tpl_for_extrc(&raw mut (*cpi).ext_ratectrl) {
-        init_tpl_stats_before_propagation(
-            &raw mut (*cm).mi_params,
-            (*cpi).common.error,
-            &raw mut (*cpi).extrc_tpl_gop_stats,
-            tpl_data,
-            tpl_gf_group_frames,
-            (*cpi).common.width,
-            (*cpi).common.height,
-        );
-    }
     let tpl_tmp_buffers: *mut TplBuffers = &raw mut (*cpi).td.tpl_tmp_buffers;
     if !tpl_alloc_temp_buffers(tpl_tmp_buffers, (*tpl_data).tpl_bsize_1d) {
         aom_internal_error(
@@ -3805,24 +3510,6 @@ pub unsafe extern "C-unwind" fn av1_tpl_setup_stats(
             );
         }
         frame_idx += 1;
-    }
-    if av1_use_tpl_for_extrc(&raw mut (*cpi).ext_ratectrl) {
-        trim_tpl_stats(
-            (*cpi).common.error,
-            &raw mut (*cpi).extrc_tpl_gop_stats,
-            extended_frame_count,
-        );
-        let codec_status: aom_codec_err_t = av1_extrc_send_tpl_stats(
-            &raw mut (*cpi).ext_ratectrl,
-            &raw mut (*cpi).extrc_tpl_gop_stats,
-        ) as aom_codec_err_t;
-        if codec_status as u32 != AOM_CODEC_OK as i32 as u32 {
-            aom_internal_error(
-                (*cpi).common.error,
-                codec_status,
-                b"av1_extrc_send_tpl_stats() failed\0" as *const u8 as *const core::ffi::c_char,
-            );
-        }
     }
     let mut frame_idx_0: i32 = tpl_gf_group_frames - 1;
     while frame_idx_0 >= (*cpi).gf_frame_index as i32 {

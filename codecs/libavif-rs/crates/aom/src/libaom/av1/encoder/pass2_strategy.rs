@@ -24,14 +24,11 @@ use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_dsp::aom_dsp_common::{clamp, fclamp};
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc};
 use crate::av1::common::av1_common_int::is_valid_seq_level_idx;
-use crate::av1::encoder::av1_ext_ratectrl::{
-    av1_extrc_get_key_frame_decision, av1_extrc_send_firstpass_stats,
-};
 use crate::av1::encoder::encode_strategy::is_forced_keyframe_pending;
 use crate::av1::encoder::encoder::{
-    av1_encode_for_extrc, av1_new_framerate, frame_is_kf_gf_arf, get_frame_update_type,
-    has_no_stats_stage, is_altref_enabled, is_lossless_requested, is_one_pass_rt_lag_params,
-    is_stat_consumption_stage, is_stat_consumption_stage_twopass,
+    av1_new_framerate, frame_is_kf_gf_arf, get_frame_update_type, has_no_stats_stage,
+    is_altref_enabled, is_lossless_requested, is_one_pass_rt_lag_params, is_stat_consumption_stage,
+    is_stat_consumption_stage_twopass,
 };
 use crate::av1::encoder::firstpass::{
     av1_accumulate_stats, av1_firstpass_info_future_count, av1_firstpass_info_peek,
@@ -49,9 +46,7 @@ use crate::av1::encoder::ratectrl::{
 };
 use crate::av1::encoder::rc_utils::av1_get_gfu_boost_projection_factor;
 use crate::av1::encoder::temporal_filter::{av1_tf_info_filtering, av1_tf_info_reset};
-use crate::av1::encoder::tpl_model::{
-    av1_tpl_preload_rc_estimate, av1_tpl_setup_stats, av1_use_tpl_for_extrc,
-};
+use crate::av1::encoder::tpl_model::{av1_tpl_preload_rc_estimate, av1_tpl_setup_stats};
 use crate::av1::encoder::types::*;
 use crate::platform::c_assert;
 use crate::platform::libm::{fabs, log1p, pow, rint, sqrt};
@@ -1236,11 +1231,6 @@ unsafe extern "C-unwind" fn is_shorter_gf_interval_better(
     cpi: *mut AV1_COMP,
     frame_params: *const EncodeFrameParams,
 ) -> i32 {
-    if av1_use_tpl_for_extrc(&raw mut (*cpi).ext_ratectrl) as i32 != 0
-        || av1_encode_for_extrc(&raw mut (*cpi).ext_ratectrl) as i32 != 0
-    {
-        return 0;
-    }
     let rc: *const RATE_CONTROL = &raw mut (*cpi).rc;
     let p_rc: *mut PRIMARY_RATE_CONTROL = &raw mut (*(*cpi).ppi).p_rc;
     let gop_length_decision_method: i32 = (*cpi).sf.tpl_sf.gop_length_decision_method;
@@ -3990,29 +3980,7 @@ unsafe extern "C-unwind" fn find_next_key_frame(
     (*twopass).kf_group_error_left = 0 as f64;
     kf_raw_err = (*this_frame).intra_error;
     kf_mod_err = calculate_modified_err(frame_info, twopass, oxcf, this_frame);
-    if (*cpi).ext_ratectrl.ready != 0
-        && (*cpi).ext_ratectrl.funcs.rc_type as u32 & AOM_RC_GOP as i32 as u32 != 0 as u32
-        && ((*cpi).ext_ratectrl.funcs.get_key_frame_decision).is_some()
     {
-        let mut key_frame_decision: aom_rc_key_frame_decision_t = aom_rc_key_frame_decision {
-            key_frame_show_index: 0,
-            key_frame_group_size: 0,
-        };
-        let codec_status: aom_codec_err_t = av1_extrc_get_key_frame_decision(
-            &raw mut (*cpi).ext_ratectrl,
-            &raw mut key_frame_decision,
-        );
-        if codec_status as u32 == AOM_CODEC_OK as i32 as u32 {
-            (*rc).frames_to_key = key_frame_decision.key_frame_group_size;
-        } else {
-            aom_internal_error(
-                (*cpi).common.error,
-                codec_status,
-                b"av1_extrc_get_key_frame_decision() failed\0" as *const u8
-                    as *const core::ffi::c_char,
-            );
-        }
-    } else {
         frames_to_key = define_kf_interval(cpi, firstpass_info, (*kf_cfg).key_freq_max, 1);
         if frames_to_key != -1 {
             (*rc).frames_to_key = if (*kf_cfg).key_freq_max < frames_to_key {
@@ -4657,15 +4625,6 @@ pub unsafe extern "C-unwind" fn av1_get_second_pass_params(
         get_one_pass_rt_lag_params(cpi, frame_flags, frame_params);
         return;
     }
-    if (*cpi).ext_ratectrl.ready != 0
-        && (*cpi).ext_ratectrl.funcs.rc_type as u32 & AOM_RC_GOP as i32 as u32 != 0 as u32
-        && ((*cpi).ext_ratectrl.funcs.get_gop_decision).is_some()
-    {
-        (*frame_params).show_frame =
-            !((*gf_group).update_type[(*cpi).gf_frame_index as usize] as i32 == ARF_UPDATE as i32
-                || (*gf_group).update_type[(*cpi).gf_frame_index as usize] as i32
-                    == INTNL_ARF_UPDATE as i32) as i32;
-    }
     if (*cpi).use_ducky_encode != 0
         && (*cpi).ducky_encode_info.frame_info.gop_mode as i32 == DUCKY_ENCODE_GOP_MODE_RCL as i32
     {
@@ -4683,22 +4642,6 @@ pub unsafe extern "C-unwind" fn av1_get_second_pass_params(
             );
         }
         return;
-    }
-    if (*cpi).common.current_frame.frame_number == 0 as u32
-        && ((*cpi).ext_ratectrl.funcs.send_firstpass_stats).is_some()
-    {
-        let codec_status: aom_codec_err_t = av1_extrc_send_firstpass_stats(
-            &raw mut (*cpi).ext_ratectrl,
-            &raw mut (*(*cpi).ppi).twopass.firstpass_info,
-        ) as aom_codec_err_t;
-        if codec_status as u32 != AOM_CODEC_OK as i32 as u32 {
-            aom_internal_error(
-                (*cpi).common.error,
-                codec_status,
-                b"av1_extrc_send_firstpass_stats() failed\0" as *const u8
-                    as *const core::ffi::c_char,
-            );
-        }
     }
     let start_pos: *const FIRSTPASS_STATS = (*cpi).twopass_frame.stats_in;
     let mut update_total_stats: i32 = 0;

@@ -1002,12 +1002,13 @@ unsafe extern "C-unwind" fn read_metadata(
     sz: usize,
     has_obu_extension_header: bool,
 ) -> usize {
-    let mut type_length: usize = 0;
-    let mut type_value: u64 = 0;
-    if aom_uleb_decode(data, sz, &raw mut type_value, &raw mut type_length) < 0 {
+    let Some((type_value, type_length)) = (!data.is_null())
+        .then(|| aom_uleb_decode(core::slice::from_raw_parts(data, sz)))
+        .flatten()
+    else {
         (*pbi).error.error_code = AOM_CODEC_CORRUPT_FRAME;
         return 0 as usize;
-    }
+    };
     let metadata_type: OBU_METADATA_TYPE = type_value as OBU_METADATA_TYPE;
     if metadata_type as u32 == 0 as u32 || metadata_type as u32 >= 6 as u32 {
         if get_last_nonzero_byte(

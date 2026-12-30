@@ -93,21 +93,6 @@ pub struct CYCLIC_REFRESH {
     pub use_block_sad_scene_det: i32,
 }
 
-// ---- av1/encoder/av1_ext_ratectrl.h ----
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AOM_EXT_RATECTRL {
-    pub ready: i32,
-    pub ext_rdmult: i32,
-    pub use_delta_q: i32,
-    pub model: aom_rc_model_t,
-    pub funcs: aom_rc_funcs_t,
-    pub ratectrl_config: aom_rc_config_t,
-    pub rc_firstpass_stats: aom_rc_firstpass_stats_t,
-    pub sb_params_list: *mut aom_sb_params,
-}
-
 // ---- av1/encoder/av1_fwd_txfm2d_hwy.h ----
 
 pub const kBlockWidth: u32 = 16;
@@ -1501,7 +1486,6 @@ pub struct TileConfig {
     pub tile_heights: [i32; 64],
     pub enable_large_scale_tile: bool,
     pub enable_single_tile_decoding: bool,
-    pub enable_ext_tile_debug: bool,
 }
 
 #[derive(Copy, Clone)]
@@ -2385,7 +2369,6 @@ pub struct AV1_COMP {
     pub consec_zero_mv_alloc_size: i32,
     pub fp_block_size: BLOCK_SIZE,
     pub sb_counter: i32,
-    pub ext_part_controller: ExtPartController,
     pub mv_stats: MV_STATS,
     pub ref_refresh_index: i32,
     pub refresh_idx_available: bool,
@@ -2412,8 +2395,6 @@ pub struct AV1_COMP {
     pub palette_pixel_num: i32,
     pub scaled_last_source_available: i32,
     pub roi: aom_roi_map_t,
-    pub ext_ratectrl: AOM_EXT_RATECTRL,
-    pub extrc_tpl_gop_stats: AomTplGopStats,
     pub do_border_pad: bool,
 }
 
@@ -2477,18 +2458,6 @@ pub struct EncWorkerData {
     pub lf_data: *mut LFWorkerData,
     pub start: i32,
     pub thread_id: i32,
-}
-
-// ---- av1/encoder/external_partition.h ----
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct ExtPartController {
-    pub ready: i32,
-    pub test_mode: i32,
-    pub config: aom_ext_part_config_t,
-    pub model: aom_ext_part_model_t,
-    pub funcs: aom_ext_part_funcs_t,
 }
 
 // ---- av1/encoder/firstpass.h ----
