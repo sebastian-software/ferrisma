@@ -77,7 +77,7 @@ impl McPixel for u8 {
 
     #[inline(always)]
     fn clip(v: i32, _bitdepth_max: i32) -> Self {
-        v.clamp(0, 255) as u8
+        v.max(0).min(255) as u8
     }
 }
 
@@ -101,12 +101,12 @@ impl McPixel for u16 {
 
     #[inline(always)]
     fn clip(v: i32, bitdepth_max: i32) -> Self {
-        v.clamp(0, bitdepth_max) as u16
+        v.max(0).min(bitdepth_max) as u16
     }
 }
 
 #[inline(always)]
-fn subpel_filter_h(mx: i32, w: usize, filter_type: i32) -> Option<&'static [i8; 8]> {
+pub(crate) fn subpel_filter_h(mx: i32, w: usize, filter_type: i32) -> Option<&'static [i8; 8]> {
     if mx == 0 {
         None
     } else if w > 4 {
@@ -117,7 +117,7 @@ fn subpel_filter_h(mx: i32, w: usize, filter_type: i32) -> Option<&'static [i8; 
 }
 
 #[inline(always)]
-fn subpel_filter_v(my: i32, h: usize, filter_type: i32) -> Option<&'static [i8; 8]> {
+pub(crate) fn subpel_filter_v(my: i32, h: usize, filter_type: i32) -> Option<&'static [i8; 8]> {
     if my == 0 {
         None
     } else if h > 4 {
@@ -128,8 +128,7 @@ fn subpel_filter_v(my: i32, h: usize, filter_type: i32) -> Option<&'static [i8; 
 }
 
 #[inline(always)]
-fn dot8_pixels<P: McPixel>(f: &[i8; 8], s: &[P]) -> i32 {
-    let s = &s[..8];
+fn dot8_pixels<P: McPixel>(f: &[i8; 8], s: &[P; 8]) -> i32 {
     i32::from(f[0]) * s[0].into()
         + i32::from(f[1]) * s[1].into()
         + i32::from(f[2]) * s[2].into()
@@ -140,48 +139,27 @@ fn dot8_pixels<P: McPixel>(f: &[i8; 8], s: &[P]) -> i32 {
         + i32::from(f[7]) * s[7].into()
 }
 
+/// Copies one row of samples from `src` into `dst`.
 #[inline(always)]
-fn dot8_col_pixels<P: McPixel>(f: &[i8; 8], rows: &[&[P]], y: usize, x: usize) -> i32 {
-    i32::from(f[0]) * rows[y][x].into()
-        + i32::from(f[1]) * rows[y + 1][x].into()
-        + i32::from(f[2]) * rows[y + 2][x].into()
-        + i32::from(f[3]) * rows[y + 3][x].into()
-        + i32::from(f[4]) * rows[y + 4][x].into()
-        + i32::from(f[5]) * rows[y + 5][x].into()
-        + i32::from(f[6]) * rows[y + 6][x].into()
-        + i32::from(f[7]) * rows[y + 7][x].into()
+pub(crate) fn put_row<P: McPixel>(dst: &mut [MaybeUninit<P>], src: &[P]) {
+    dst.write_copy_of_slice(src);
 }
 
+/// Shifts one row of samples into `tmp` with `PREP_BIAS` subtracted.
 #[inline(always)]
-fn dot8_mid_col<const W: usize>(f: &[i8; 8], mid: &[[i16; W]], y: usize, x: usize) -> i32 {
-    i32::from(f[0]) * i32::from(mid[y][x])
-        + i32::from(f[1]) * i32::from(mid[y + 1][x])
-        + i32::from(f[2]) * i32::from(mid[y + 2][x])
-        + i32::from(f[3]) * i32::from(mid[y + 3][x])
-        + i32::from(f[4]) * i32::from(mid[y + 4][x])
-        + i32::from(f[5]) * i32::from(mid[y + 5][x])
-        + i32::from(f[6]) * i32::from(mid[y + 6][x])
-        + i32::from(f[7]) * i32::from(mid[y + 7][x])
-}
-
-#[inline(always)]
-fn dot8_ring_col(f: &[i8; 8], mid: &[[i16; 128]; 8], ring: &[usize; 8], x: usize) -> i32 {
-    i32::from(f[0]) * i32::from(mid[ring[0]][x])
-        + i32::from(f[1]) * i32::from(mid[ring[1]][x])
-        + i32::from(f[2]) * i32::from(mid[ring[2]][x])
-        + i32::from(f[3]) * i32::from(mid[ring[3]][x])
-        + i32::from(f[4]) * i32::from(mid[ring[4]][x])
-        + i32::from(f[5]) * i32::from(mid[ring[5]][x])
-        + i32::from(f[6]) * i32::from(mid[ring[6]][x])
-        + i32::from(f[7]) * i32::from(mid[ring[7]][x])
+pub(crate) fn prep_row<P: McPixel>(tmp: &mut [MaybeUninit<i16>], src: &[P], bitdepth_max: i32) {
+    let ib = P::intermediate_bits(bitdepth_max);
+    let w = src.len();
+    let dst = &mut tmp[..w];
+    for x in 0..w {
+        dst[x].write(((src[x].into() << ib) - P::PREP_BIAS) as i16);
+    }
 }
 
 /// Copies `h` rows of `w` samples from `src` into `dst`.
 pub(crate) fn put<P: McPixel>(dst: &mut [&mut [MaybeUninit<P>]], src: &[&[P]]) {
     for (dst_row, src_row) in dst.iter_mut().zip(src.iter()) {
-        for (d, &s) in dst_row.iter_mut().zip(src_row.iter()) {
-            d.write(s);
-        }
+        put_row(dst_row, src_row);
     }
 }
 
@@ -192,10 +170,204 @@ pub(crate) fn prep<P: McPixel>(
     w: usize,
     bitdepth_max: i32,
 ) {
-    let ib = P::intermediate_bits(bitdepth_max);
     for (tmp_row, src_row) in tmp.chunks_exact_mut(w).zip(src.iter()) {
-        for (t, &s) in tmp_row.iter_mut().zip(src_row.iter()) {
-            t.write(((s.into() << ib) - P::PREP_BIAS) as i16);
+        prep_row(tmp_row, &src_row[..w], bitdepth_max);
+    }
+}
+
+/// Horizontal-only 8-tap `put` for one row (`src` has length `>= w + 7`).
+#[inline(always)]
+pub(crate) fn put_8tap_h_row<P: McPixel>(
+    dst: &mut [MaybeUninit<P>],
+    src: &[P],
+    fh: &[i8; 8],
+    bitdepth_max: i32,
+) {
+    let w = dst.len();
+    let ib = P::intermediate_bits(bitdepth_max);
+    let intermediate_rnd = 32 + ((1 << (6 - ib)) >> 1);
+    let [f0, f1, f2, f3, f4, f5, f6, f7] = fh.map(i32::from);
+    let s = &src[..w + 7];
+    let s0 = &s[0..w];
+    let s1 = &s[1..w + 1];
+    let s2 = &s[2..w + 2];
+    let s3 = &s[3..w + 3];
+    let s4 = &s[4..w + 4];
+    let s5 = &s[5..w + 5];
+    let s6 = &s[6..w + 6];
+    let s7 = &s[7..w + 7];
+    for x in 0..w {
+        let sum = f0 * s0[x].into()
+            + f1 * s1[x].into()
+            + f2 * s2[x].into()
+            + f3 * s3[x].into()
+            + f4 * s4[x].into()
+            + f5 * s5[x].into()
+            + f6 * s6[x].into()
+            + f7 * s7[x].into();
+        dst[x].write(P::clip((sum + intermediate_rnd) >> 6, bitdepth_max));
+    }
+}
+
+/// Horizontal-only 8-tap `prep` for one row (`src` has length `>= w + 7`).
+#[inline(always)]
+pub(crate) fn prep_8tap_h_row<P: McPixel>(
+    tmp: &mut [MaybeUninit<i16>],
+    src: &[P],
+    fh: &[i8; 8],
+    bitdepth_max: i32,
+) {
+    let w = tmp.len();
+    let ib = P::intermediate_bits(bitdepth_max);
+    let h_shift = 6 - ib;
+    let h_rnd = (1 << h_shift) >> 1;
+    let [f0, f1, f2, f3, f4, f5, f6, f7] = fh.map(i32::from);
+    let s = &src[..w + 7];
+    let s0 = &s[0..w];
+    let s1 = &s[1..w + 1];
+    let s2 = &s[2..w + 2];
+    let s3 = &s[3..w + 3];
+    let s4 = &s[4..w + 4];
+    let s5 = &s[5..w + 5];
+    let s6 = &s[6..w + 6];
+    let s7 = &s[7..w + 7];
+    for x in 0..w {
+        let sum = f0 * s0[x].into()
+            + f1 * s1[x].into()
+            + f2 * s2[x].into()
+            + f3 * s3[x].into()
+            + f4 * s4[x].into()
+            + f5 * s5[x].into()
+            + f6 * s6[x].into()
+            + f7 * s7[x].into();
+        tmp[x].write((((sum + h_rnd) >> h_shift) - P::PREP_BIAS) as i16);
+    }
+}
+
+#[inline(always)]
+fn horiz_8tap_to_mid<P: McPixel, const MW: usize>(
+    mid: &mut [[i16; MW]],
+    src: &[&[P]],
+    w: usize,
+    fh: &[i8; 8],
+    h_shift: i32,
+    h_rnd: i32,
+) {
+    let [f0, f1, f2, f3, f4, f5, f6, f7] = fh.map(i32::from);
+    for (mid_row, src_row) in mid.iter_mut().zip(src.iter()) {
+        let s = &src_row[..w + 7];
+        let s0 = &s[0..w];
+        let s1 = &s[1..w + 1];
+        let s2 = &s[2..w + 2];
+        let s3 = &s[3..w + 3];
+        let s4 = &s[4..w + 4];
+        let s5 = &s[5..w + 5];
+        let s6 = &s[6..w + 6];
+        let s7 = &s[7..w + 7];
+        let m = &mut mid_row[..w];
+        for x in 0..w {
+            let sum = f0 * s0[x].into()
+                + f1 * s1[x].into()
+                + f2 * s2[x].into()
+                + f3 * s3[x].into()
+                + f4 * s4[x].into()
+                + f5 * s5[x].into()
+                + f6 * s6[x].into()
+                + f7 * s7[x].into();
+            m[x] = ((sum + h_rnd) >> h_shift) as i16;
+        }
+    }
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn put_8tap_hv_mid<P: McPixel, const MW: usize, const MH: usize>(
+    dst: &mut [&mut [MaybeUninit<P>]],
+    src: &[&[P]],
+    w: usize,
+    h: usize,
+    fh: &[i8; 8],
+    fv: &[i8; 8],
+    bitdepth_max: i32,
+) {
+    let ib = P::intermediate_bits(bitdepth_max);
+    let h_shift = 6 - ib;
+    let h_rnd = (1 << h_shift) >> 1;
+    let tmp_h = h + 7;
+    let mut mid = [[0i16; MW]; MH];
+    horiz_8tap_to_mid(&mut mid[..tmp_h], &src[..tmp_h], w, fh, h_shift, h_rnd);
+
+    let v_shift = 6 + ib;
+    let v_rnd = (1 << v_shift) >> 1;
+    let [f0, f1, f2, f3, f4, f5, f6, f7] = fv.map(i32::from);
+    for (y, dst_row) in dst[..h].iter_mut().enumerate() {
+        let r0 = &mid[y][..w];
+        let r1 = &mid[y + 1][..w];
+        let r2 = &mid[y + 2][..w];
+        let r3 = &mid[y + 3][..w];
+        let r4 = &mid[y + 4][..w];
+        let r5 = &mid[y + 5][..w];
+        let r6 = &mid[y + 6][..w];
+        let r7 = &mid[y + 7][..w];
+        let d = &mut dst_row[..w];
+        for x in 0..w {
+            let sum = f0 * i32::from(r0[x])
+                + f1 * i32::from(r1[x])
+                + f2 * i32::from(r2[x])
+                + f3 * i32::from(r3[x])
+                + f4 * i32::from(r4[x])
+                + f5 * i32::from(r5[x])
+                + f6 * i32::from(r6[x])
+                + f7 * i32::from(r7[x]);
+            d[x].write(P::clip((sum + v_rnd) >> v_shift, bitdepth_max));
+        }
+    }
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn prep_8tap_hv_mid<P: McPixel, const MW: usize, const MH: usize>(
+    tmp: &mut [MaybeUninit<i16>],
+    src: &[&[P]],
+    w: usize,
+    h: usize,
+    fh: &[i8; 8],
+    fv: &[i8; 8],
+    bitdepth_max: i32,
+) {
+    let ib = P::intermediate_bits(bitdepth_max);
+    let h_shift = 6 - ib;
+    let h_rnd = (1 << h_shift) >> 1;
+    let tmp_h = h + 7;
+    let mut mid = [[0i16; MW]; MH];
+    horiz_8tap_to_mid(&mut mid[..tmp_h], &src[..tmp_h], w, fh, h_shift, h_rnd);
+
+    let v_rnd = (1 << 6) >> 1;
+    let [f0, f1, f2, f3, f4, f5, f6, f7] = fv.map(i32::from);
+    for (y, tmp_row) in tmp[..w * h].chunks_exact_mut(w).enumerate() {
+        let r0 = &mid[y][..w];
+        let r1 = &mid[y + 1][..w];
+        let r2 = &mid[y + 2][..w];
+        let r3 = &mid[y + 3][..w];
+        let r4 = &mid[y + 4][..w];
+        let r5 = &mid[y + 5][..w];
+        let r6 = &mid[y + 6][..w];
+        let r7 = &mid[y + 7][..w];
+        for x in 0..w {
+            let sum = f0 * i32::from(r0[x])
+                + f1 * i32::from(r1[x])
+                + f2 * i32::from(r2[x])
+                + f3 * i32::from(r3[x])
+                + f4 * i32::from(r4[x])
+                + f5 * i32::from(r5[x])
+                + f6 * i32::from(r6[x])
+                + f7 * i32::from(r7[x]);
+            let t = ((sum + v_rnd) >> 6) - P::PREP_BIAS;
+            debug_assert!(
+                (i32::from(i16::MIN)..=i32::from(i16::MAX)).contains(&t),
+                "t >= INT16_MIN && t <= INT16_MAX"
+            );
+            tmp_row[x].write(t as i16);
         }
     }
 }
@@ -216,45 +388,48 @@ pub(crate) fn put_8tap<P: McPixel>(
     filter_type: i32,
     bitdepth_max: i32,
 ) {
-    let ib = P::intermediate_bits(bitdepth_max);
-    let h_shift = 6 - ib;
-    let h_rnd = (1 << h_shift) >> 1;
-    let intermediate_rnd = 32 + h_rnd;
     let fh = subpel_filter_h(mx, w, filter_type);
     let fv = subpel_filter_v(my, h, filter_type);
 
     match (fh, fv) {
         (Some(fh), Some(fv)) => {
-            let mut mid = [[0i16; 128]; 135];
             let tmp_h = h + 7;
-            for (mid_row, src_row) in mid[..tmp_h].iter_mut().zip(src[..tmp_h].iter()) {
-                for (x, m) in mid_row[..w].iter_mut().enumerate() {
-                    *m = ((dot8_pixels(fh, &src_row[x..]) + h_rnd) >> h_shift) as i16;
-                }
-            }
-            let v_shift = 6 + ib;
-            let v_rnd = (1 << v_shift) >> 1;
-            for (y, dst_row) in dst[..h].iter_mut().enumerate() {
-                for (x, d) in dst_row[..w].iter_mut().enumerate() {
-                    let sum = dot8_mid_col(fv, &mid, y, x);
-                    d.write(P::clip((sum + v_rnd) >> v_shift, bitdepth_max));
-                }
+            if w <= 16 && tmp_h <= 24 {
+                put_8tap_hv_mid::<P, 16, 24>(dst, src, w, h, fh, fv, bitdepth_max);
+            } else if w <= 64 && tmp_h <= 72 {
+                put_8tap_hv_mid::<P, 64, 72>(dst, src, w, h, fh, fv, bitdepth_max);
+            } else {
+                put_8tap_hv_mid::<P, 128, 135>(dst, src, w, h, fh, fv, bitdepth_max);
             }
         }
         (Some(fh), None) => {
             for (dst_row, src_row) in dst[..h].iter_mut().zip(src[..h].iter()) {
-                for (x, d) in dst_row[..w].iter_mut().enumerate() {
-                    let sum = dot8_pixels(fh, &src_row[x..]);
-                    d.write(P::clip((sum + intermediate_rnd) >> 6, bitdepth_max));
-                }
+                put_8tap_h_row(&mut dst_row[..w], src_row, fh, bitdepth_max);
             }
         }
         (None, Some(fv)) => {
             let v_rnd = (1 << 6) >> 1;
+            let [f0, f1, f2, f3, f4, f5, f6, f7] = fv.map(i32::from);
             for (y, dst_row) in dst[..h].iter_mut().enumerate() {
-                for (x, d) in dst_row[..w].iter_mut().enumerate() {
-                    let sum = dot8_col_pixels(fv, src, y, x);
-                    d.write(P::clip((sum + v_rnd) >> 6, bitdepth_max));
+                let r0 = &src[y][..w];
+                let r1 = &src[y + 1][..w];
+                let r2 = &src[y + 2][..w];
+                let r3 = &src[y + 3][..w];
+                let r4 = &src[y + 4][..w];
+                let r5 = &src[y + 5][..w];
+                let r6 = &src[y + 6][..w];
+                let r7 = &src[y + 7][..w];
+                let d = &mut dst_row[..w];
+                for x in 0..w {
+                    let sum = f0 * r0[x].into()
+                        + f1 * r1[x].into()
+                        + f2 * r2[x].into()
+                        + f3 * r3[x].into()
+                        + f4 * r4[x].into()
+                        + f5 * r5[x].into()
+                        + f6 * r6[x].into()
+                        + f7 * r7[x].into();
+                    d[x].write(P::clip((sum + v_rnd) >> 6, bitdepth_max));
                 }
             }
         }
@@ -304,7 +479,8 @@ pub(crate) fn put_8tap_scaled<P: McPixel>(
             for m in mid_row.iter_mut() {
                 let fh = subpel_filter_h(imx >> 6, w, filter_type);
                 *m = if let Some(fh) = fh {
-                    ((dot8_pixels(fh, &src_row[ioff..]) + h_rnd) >> h_shift) as i16
+                    let taps: &[P; 8] = src_row[ioff..ioff + 8].try_into().unwrap();
+                    ((dot8_pixels(fh, taps) + h_rnd) >> h_shift) as i16
                 } else {
                     (src_row[ioff + 3].into() << ib) as i16
                 };
@@ -316,16 +492,33 @@ pub(crate) fn put_8tap_scaled<P: McPixel>(
             in_y += 1;
         }
 
+        let d = &mut dst_row[..w];
         if let Some(fv) = fv {
-            for (x, d) in dst_row[..w].iter_mut().enumerate() {
-                let sum = dot8_ring_col(fv, &mid, &ring, x);
-                d.write(P::clip((sum + v_rnd) >> v_shift, bitdepth_max));
+            let [f0, f1, f2, f3, f4, f5, f6, f7] = fv.map(i32::from);
+            let r0 = &mid[ring[0]][..w];
+            let r1 = &mid[ring[1]][..w];
+            let r2 = &mid[ring[2]][..w];
+            let r3 = &mid[ring[3]][..w];
+            let r4 = &mid[ring[4]][..w];
+            let r5 = &mid[ring[5]][..w];
+            let r6 = &mid[ring[6]][..w];
+            let r7 = &mid[ring[7]][..w];
+            for x in 0..w {
+                let sum = f0 * i32::from(r0[x])
+                    + f1 * i32::from(r1[x])
+                    + f2 * i32::from(r2[x])
+                    + f3 * i32::from(r3[x])
+                    + f4 * i32::from(r4[x])
+                    + f5 * i32::from(r5[x])
+                    + f6 * i32::from(r6[x])
+                    + f7 * i32::from(r7[x]);
+                d[x].write(P::clip((sum + v_rnd) >> v_shift, bitdepth_max));
             }
         } else {
             let center = &mid[ring[3]][..w];
-            for (d, &m) in dst_row[..w].iter_mut().zip(center.iter()) {
-                d.write(P::clip(
-                    (i32::from(m) + intermediate_rnd) >> ib,
+            for x in 0..w {
+                d[x].write(P::clip(
+                    (i32::from(center[x]) + intermediate_rnd) >> ib,
                     bitdepth_max,
                 ));
             }
@@ -354,38 +547,42 @@ pub(crate) fn prep_8tap<P: McPixel>(
 
     match (fh, fv) {
         (Some(fh), Some(fv)) => {
-            let mut mid = [[0i16; 128]; 135];
             let tmp_h = h + 7;
-            for (mid_row, src_row) in mid[..tmp_h].iter_mut().zip(src[..tmp_h].iter()) {
-                for (x, m) in mid_row[..w].iter_mut().enumerate() {
-                    *m = ((dot8_pixels(fh, &src_row[x..]) + h_rnd) >> h_shift) as i16;
-                }
-            }
-            let v_rnd = (1 << 6) >> 1;
-            for (y, tmp_row) in tmp[..w * h].chunks_exact_mut(w).enumerate() {
-                for (x, out) in tmp_row.iter_mut().enumerate() {
-                    let t = ((dot8_mid_col(fv, &mid, y, x) + v_rnd) >> 6) - P::PREP_BIAS;
-                    assert!(
-                        (i32::from(i16::MIN)..=i32::from(i16::MAX)).contains(&t),
-                        "t >= INT16_MIN && t <= INT16_MAX"
-                    );
-                    out.write(t as i16);
-                }
+            if w <= 16 && tmp_h <= 24 {
+                prep_8tap_hv_mid::<P, 16, 24>(tmp, src, w, h, fh, fv, bitdepth_max);
+            } else if w <= 64 && tmp_h <= 72 {
+                prep_8tap_hv_mid::<P, 64, 72>(tmp, src, w, h, fh, fv, bitdepth_max);
+            } else {
+                prep_8tap_hv_mid::<P, 128, 135>(tmp, src, w, h, fh, fv, bitdepth_max);
             }
         }
         (Some(fh), None) => {
             for (tmp_row, src_row) in tmp[..w * h].chunks_exact_mut(w).zip(src[..h].iter()) {
-                for (x, out) in tmp_row.iter_mut().enumerate() {
-                    let v = ((dot8_pixels(fh, &src_row[x..]) + h_rnd) >> h_shift) - P::PREP_BIAS;
-                    out.write(v as i16);
-                }
+                prep_8tap_h_row(tmp_row, src_row, fh, bitdepth_max);
             }
         }
         (None, Some(fv)) => {
+            let [f0, f1, f2, f3, f4, f5, f6, f7] = fv.map(i32::from);
             for (y, tmp_row) in tmp[..w * h].chunks_exact_mut(w).enumerate() {
-                for (x, out) in tmp_row.iter_mut().enumerate() {
-                    let v = ((dot8_col_pixels(fv, src, y, x) + h_rnd) >> h_shift) - P::PREP_BIAS;
-                    out.write(v as i16);
+                let r0 = &src[y][..w];
+                let r1 = &src[y + 1][..w];
+                let r2 = &src[y + 2][..w];
+                let r3 = &src[y + 3][..w];
+                let r4 = &src[y + 4][..w];
+                let r5 = &src[y + 5][..w];
+                let r6 = &src[y + 6][..w];
+                let r7 = &src[y + 7][..w];
+                for x in 0..w {
+                    let sum = f0 * r0[x].into()
+                        + f1 * r1[x].into()
+                        + f2 * r2[x].into()
+                        + f3 * r3[x].into()
+                        + f4 * r4[x].into()
+                        + f5 * r5[x].into()
+                        + f6 * r6[x].into()
+                        + f7 * r7[x].into();
+                    let v = ((sum + h_rnd) >> h_shift) - P::PREP_BIAS;
+                    tmp_row[x].write(v as i16);
                 }
             }
         }
@@ -430,7 +627,8 @@ pub(crate) fn prep_8tap_scaled<P: McPixel>(
             for m in mid_row.iter_mut() {
                 let fh = subpel_filter_h(imx >> 6, w, filter_type);
                 *m = if let Some(fh) = fh {
-                    ((dot8_pixels(fh, &src_row[ioff..]) + h_rnd) >> h_shift) as i16
+                    let taps: &[P; 8] = src_row[ioff..ioff + 8].try_into().unwrap();
+                    ((dot8_pixels(fh, taps) + h_rnd) >> h_shift) as i16
                 } else {
                     (src_row[ioff + 3].into() << ib) as i16
                 };
@@ -443,17 +641,165 @@ pub(crate) fn prep_8tap_scaled<P: McPixel>(
         }
 
         if let Some(fv) = fv {
-            for (x, out) in tmp_row.iter_mut().enumerate() {
-                let v = ((dot8_ring_col(fv, &mid, &ring, x) + v_rnd) >> 6) - P::PREP_BIAS;
-                out.write(v as i16);
+            let [f0, f1, f2, f3, f4, f5, f6, f7] = fv.map(i32::from);
+            let r0 = &mid[ring[0]][..w];
+            let r1 = &mid[ring[1]][..w];
+            let r2 = &mid[ring[2]][..w];
+            let r3 = &mid[ring[3]][..w];
+            let r4 = &mid[ring[4]][..w];
+            let r5 = &mid[ring[5]][..w];
+            let r6 = &mid[ring[6]][..w];
+            let r7 = &mid[ring[7]][..w];
+            for x in 0..w {
+                let sum = f0 * i32::from(r0[x])
+                    + f1 * i32::from(r1[x])
+                    + f2 * i32::from(r2[x])
+                    + f3 * i32::from(r3[x])
+                    + f4 * i32::from(r4[x])
+                    + f5 * i32::from(r5[x])
+                    + f6 * i32::from(r6[x])
+                    + f7 * i32::from(r7[x]);
+                let v = ((sum + v_rnd) >> 6) - P::PREP_BIAS;
+                tmp_row[x].write(v as i16);
             }
         } else {
             let center = &mid[ring[3]][..w];
-            for (out, &m) in tmp_row.iter_mut().zip(center.iter()) {
-                out.write((i32::from(m) - P::PREP_BIAS) as i16);
+            for x in 0..w {
+                tmp_row[x].write((i32::from(center[x]) - P::PREP_BIAS) as i16);
             }
         }
         my += dy;
+    }
+}
+
+/// Horizontal-only bilinear `put` for one row (`src` has length `>= w + 1`).
+#[inline(always)]
+pub(crate) fn put_bilin_h_row<P: McPixel>(
+    dst: &mut [MaybeUninit<P>],
+    src: &[P],
+    mx: i32,
+    bitdepth_max: i32,
+) {
+    let w = dst.len();
+    let ib = P::intermediate_bits(bitdepth_max);
+    let intermediate_rnd = (1 << ib) >> 1;
+    let h_shift = 4 - ib;
+    let h_rnd = (1 << h_shift) >> 1;
+    let s0 = &src[0..w];
+    let s1 = &src[1..w + 1];
+    for x in 0..w {
+        let a = s0[x].into();
+        let b = s1[x].into();
+        let px = (16 * a + mx * (b - a) + h_rnd) >> h_shift;
+        dst[x].write(P::clip((px + intermediate_rnd) >> ib, bitdepth_max));
+    }
+}
+
+/// Horizontal-only bilinear `prep` for one row (`src` has length `>= w + 1`).
+#[inline(always)]
+pub(crate) fn prep_bilin_h_row<P: McPixel>(
+    tmp: &mut [MaybeUninit<i16>],
+    src: &[P],
+    mx: i32,
+    bitdepth_max: i32,
+) {
+    let w = tmp.len();
+    let ib = P::intermediate_bits(bitdepth_max);
+    let h_shift = 4 - ib;
+    let h_rnd = (1 << h_shift) >> 1;
+    let s0 = &src[0..w];
+    let s1 = &src[1..w + 1];
+    for x in 0..w {
+        let a = s0[x].into();
+        let b = s1[x].into();
+        let v = ((16 * a + mx * (b - a) + h_rnd) >> h_shift) - P::PREP_BIAS;
+        tmp[x].write(v as i16);
+    }
+}
+
+#[inline(always)]
+fn horiz_bilin_to_mid<P: McPixel, const MW: usize>(
+    mid: &mut [[i16; MW]],
+    src: &[&[P]],
+    w: usize,
+    mx: i32,
+    h_shift: i32,
+    h_rnd: i32,
+) {
+    for (mid_row, src_row) in mid.iter_mut().zip(src.iter()) {
+        let s0 = &src_row[0..w];
+        let s1 = &src_row[1..w + 1];
+        let m = &mut mid_row[..w];
+        for x in 0..w {
+            let a = s0[x].into();
+            let b = s1[x].into();
+            m[x] = ((16 * a + mx * (b - a) + h_rnd) >> h_shift) as i16;
+        }
+    }
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn put_bilin_hv_mid<P: McPixel, const MW: usize, const MH: usize>(
+    dst: &mut [&mut [MaybeUninit<P>]],
+    src: &[&[P]],
+    w: usize,
+    h: usize,
+    mx: i32,
+    my: i32,
+    bitdepth_max: i32,
+) {
+    let ib = P::intermediate_bits(bitdepth_max);
+    let h_shift = 4 - ib;
+    let h_rnd = (1 << h_shift) >> 1;
+    let tmp_h = h + 1;
+    let mut mid = [[0i16; MW]; MH];
+    horiz_bilin_to_mid(&mut mid[..tmp_h], &src[..tmp_h], w, mx, h_shift, h_rnd);
+
+    let v_shift = 4 + ib;
+    let v_rnd = (1 << v_shift) >> 1;
+    for (y, dst_row) in dst[..h].iter_mut().enumerate() {
+        let m0 = &mid[y][..w];
+        let m1 = &mid[y + 1][..w];
+        let d = &mut dst_row[..w];
+        for x in 0..w {
+            let a = i32::from(m0[x]);
+            let b = i32::from(m1[x]);
+            d[x].write(P::clip(
+                (16 * a + my * (b - a) + v_rnd) >> v_shift,
+                bitdepth_max,
+            ));
+        }
+    }
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn prep_bilin_hv_mid<P: McPixel, const MW: usize, const MH: usize>(
+    tmp: &mut [MaybeUninit<i16>],
+    src: &[&[P]],
+    w: usize,
+    h: usize,
+    mx: i32,
+    my: i32,
+    bitdepth_max: i32,
+) {
+    let ib = P::intermediate_bits(bitdepth_max);
+    let h_shift = 4 - ib;
+    let h_rnd = (1 << h_shift) >> 1;
+    let tmp_h = h + 1;
+    let mut mid = [[0i16; MW]; MH];
+    horiz_bilin_to_mid(&mut mid[..tmp_h], &src[..tmp_h], w, mx, h_shift, h_rnd);
+
+    let v_rnd = (1 << 4) >> 1;
+    for (y, tmp_row) in tmp[..w * h].chunks_exact_mut(w).enumerate() {
+        let m0 = &mid[y][..w];
+        let m1 = &mid[y + 1][..w];
+        for x in 0..w {
+            let a = i32::from(m0[x]);
+            let b = i32::from(m1[x]);
+            tmp_row[x].write((((16 * a + my * (b - a) + v_rnd) >> 4) - P::PREP_BIAS) as i16);
+        }
     }
 }
 
@@ -468,66 +814,30 @@ pub(crate) fn put_bilin<P: McPixel>(
     my: i32,
     bitdepth_max: i32,
 ) {
-    let ib = P::intermediate_bits(bitdepth_max);
-    let intermediate_rnd = (1 << ib) >> 1;
-    let h_shift = 4 - ib;
-    let h_rnd = (1 << h_shift) >> 1;
-
     if mx != 0 {
         if my != 0 {
-            let mut mid = [[0i16; 128]; 129];
             let tmp_h = h + 1;
-            for (mid_row, src_row) in mid[..tmp_h].iter_mut().zip(src[..tmp_h].iter()) {
-                for (x, m) in mid_row[..w].iter_mut().enumerate() {
-                    let s0 = src_row[x].into();
-                    let s1 = src_row[x + 1].into();
-                    *m = ((16 * s0 + mx * (s1 - s0) + h_rnd) >> h_shift) as i16;
-                }
-            }
-            let v_shift = 4 + ib;
-            let v_rnd = (1 << v_shift) >> 1;
-            for (y, dst_row) in dst[..h].iter_mut().enumerate() {
-                let m0_row = &mid[y][..w];
-                let m1_row = &mid[y + 1][..w];
-                for ((d, &m0), &m1) in dst_row[..w]
-                    .iter_mut()
-                    .zip(m0_row.iter())
-                    .zip(m1_row.iter())
-                {
-                    let m0 = i32::from(m0);
-                    let m1 = i32::from(m1);
-                    d.write(P::clip(
-                        (16 * m0 + my * (m1 - m0) + v_rnd) >> v_shift,
-                        bitdepth_max,
-                    ));
-                }
+            if w <= 16 && tmp_h <= 18 {
+                put_bilin_hv_mid::<P, 16, 18>(dst, src, w, h, mx, my, bitdepth_max);
+            } else if w <= 64 && tmp_h <= 66 {
+                put_bilin_hv_mid::<P, 64, 66>(dst, src, w, h, mx, my, bitdepth_max);
+            } else {
+                put_bilin_hv_mid::<P, 128, 129>(dst, src, w, h, mx, my, bitdepth_max);
             }
         } else {
             for (dst_row, src_row) in dst[..h].iter_mut().zip(src[..h].iter()) {
-                for (x, d) in dst_row[..w].iter_mut().enumerate() {
-                    let s0 = src_row[x].into();
-                    let s1 = src_row[x + 1].into();
-                    let px = (16 * s0 + mx * (s1 - s0) + h_rnd) >> h_shift;
-                    d.write(P::clip((px + intermediate_rnd) >> ib, bitdepth_max));
-                }
+                put_bilin_h_row(&mut dst_row[..w], src_row, mx, bitdepth_max);
             }
         }
     } else if my != 0 {
         let v_rnd = (1 << 4) >> 1;
         for (y, dst_row) in dst[..h].iter_mut().enumerate() {
-            let s0_row = &src[y][..w];
-            let s1_row = &src[y + 1][..w];
-            for ((d, &s0), &s1) in dst_row[..w]
-                .iter_mut()
-                .zip(s0_row.iter())
-                .zip(s1_row.iter())
-            {
-                let s0 = s0.into();
-                let s1 = s1.into();
-                d.write(P::clip(
-                    (16 * s0 + my * (s1 - s0) + v_rnd) >> 4,
-                    bitdepth_max,
-                ));
+            let s0 = &src[y][..w];
+            let s1 = &src[y + 1][..w];
+            for ((d, &a), &b) in dst_row[..w].iter_mut().zip(s0.iter()).zip(s1.iter()) {
+                let a = a.into();
+                let b = b.into();
+                d.write(P::clip((16 * a + my * (b - a) + v_rnd) >> 4, bitdepth_max));
             }
         }
     } else {
@@ -580,10 +890,11 @@ pub(crate) fn put_bilin_scaled<P: McPixel>(
         let mid1 = &mid[(y & 1) as usize][..w];
         let mid2 = &mid[((y + 1) & 1) as usize][..w];
         let my_f = dmy >> 6;
-        for ((d, &m1), &m2) in dst_row[..w].iter_mut().zip(mid1.iter()).zip(mid2.iter()) {
-            let m1 = i32::from(m1);
-            let m2 = i32::from(m2);
-            d.write(P::clip(
+        let d = &mut dst_row[..w];
+        for x in 0..w {
+            let m1 = i32::from(mid1[x]);
+            let m2 = i32::from(mid2[x]);
+            d[x].write(P::clip(
                 (16 * m1 + my_f * (m2 - m1) + v_rnd) >> v_shift,
                 bitdepth_max,
             ));
@@ -609,44 +920,28 @@ pub(crate) fn prep_bilin<P: McPixel>(
 
     if mx != 0 {
         if my != 0 {
-            let mut mid = [[0i16; 128]; 129];
             let tmp_h = h + 1;
-            for (mid_row, src_row) in mid[..tmp_h].iter_mut().zip(src[..tmp_h].iter()) {
-                for (x, m) in mid_row[..w].iter_mut().enumerate() {
-                    let s0 = src_row[x].into();
-                    let s1 = src_row[x + 1].into();
-                    *m = ((16 * s0 + mx * (s1 - s0) + h_rnd) >> h_shift) as i16;
-                }
-            }
-            let v_rnd = (1 << 4) >> 1;
-            for (y, tmp_row) in tmp[..w * h].chunks_exact_mut(w).enumerate() {
-                let m0_row = &mid[y][..w];
-                let m1_row = &mid[y + 1][..w];
-                for ((out, &m0), &m1) in tmp_row.iter_mut().zip(m0_row.iter()).zip(m1_row.iter()) {
-                    let m0 = i32::from(m0);
-                    let m1 = i32::from(m1);
-                    out.write((((16 * m0 + my * (m1 - m0) + v_rnd) >> 4) - P::PREP_BIAS) as i16);
-                }
+            if w <= 16 && tmp_h <= 18 {
+                prep_bilin_hv_mid::<P, 16, 18>(tmp, src, w, h, mx, my, bitdepth_max);
+            } else if w <= 64 && tmp_h <= 66 {
+                prep_bilin_hv_mid::<P, 64, 66>(tmp, src, w, h, mx, my, bitdepth_max);
+            } else {
+                prep_bilin_hv_mid::<P, 128, 129>(tmp, src, w, h, mx, my, bitdepth_max);
             }
         } else {
             for (tmp_row, src_row) in tmp[..w * h].chunks_exact_mut(w).zip(src[..h].iter()) {
-                for (x, out) in tmp_row.iter_mut().enumerate() {
-                    let s0 = src_row[x].into();
-                    let s1 = src_row[x + 1].into();
-                    let v = ((16 * s0 + mx * (s1 - s0) + h_rnd) >> h_shift) - P::PREP_BIAS;
-                    out.write(v as i16);
-                }
+                prep_bilin_h_row(tmp_row, src_row, mx, bitdepth_max);
             }
         }
     } else if my != 0 {
         for (y, tmp_row) in tmp[..w * h].chunks_exact_mut(w).enumerate() {
-            let s0_row = &src[y][..w];
-            let s1_row = &src[y + 1][..w];
-            for ((out, &s0), &s1) in tmp_row.iter_mut().zip(s0_row.iter()).zip(s1_row.iter()) {
-                let s0 = s0.into();
-                let s1 = s1.into();
-                let v = ((16 * s0 + my * (s1 - s0) + h_rnd) >> h_shift) - P::PREP_BIAS;
-                out.write(v as i16);
+            let s0 = &src[y][..w];
+            let s1 = &src[y + 1][..w];
+            for x in 0..w {
+                let a = s0[x].into();
+                let b = s1[x].into();
+                let v = ((16 * a + my * (b - a) + h_rnd) >> h_shift) - P::PREP_BIAS;
+                tmp_row[x].write(v as i16);
             }
         }
     } else {
@@ -698,50 +993,43 @@ pub(crate) fn prep_bilin_scaled<P: McPixel>(
         let mid1 = &mid[(y & 1) as usize][..w];
         let mid2 = &mid[((y + 1) & 1) as usize][..w];
         let my_f = dmy >> 6;
-        for ((out, &m1), &m2) in tmp_row.iter_mut().zip(mid1.iter()).zip(mid2.iter()) {
-            let m1 = i32::from(m1);
-            let m2 = i32::from(m2);
-            out.write((((16 * m1 + my_f * (m2 - m1) + v_rnd) >> 4) - P::PREP_BIAS) as i16);
+        for x in 0..w {
+            let m1 = i32::from(mid1[x]);
+            let m2 = i32::from(mid2[x]);
+            tmp_row[x].write((((16 * m1 + my_f * (m2 - m1) + v_rnd) >> 4) - P::PREP_BIAS) as i16);
         }
         my += dy;
     }
 }
 
-/// Averages two `prep_*` prediction blocks into `dst`.
-pub(crate) fn avg<P: McPixel>(
-    dst: &mut [&mut [MaybeUninit<P>]],
+/// Averages one row of two `prep_*` prediction blocks into `dst`.
+#[inline(always)]
+pub(crate) fn avg_row<P: McPixel>(
+    dst: &mut [MaybeUninit<P>],
     tmp1: &[i16],
     tmp2: &[i16],
-    w: usize,
     bitdepth_max: i32,
 ) {
     let ib = P::intermediate_bits(bitdepth_max);
     let sh = ib + 1;
     let rnd = (1 << ib) + P::PREP_BIAS * 2;
-    for ((dst_row, t1_row), t2_row) in dst
-        .iter_mut()
-        .zip(tmp1.chunks_exact(w))
-        .zip(tmp2.chunks_exact(w))
-    {
-        for ((d, &t1), &t2) in dst_row[..w]
-            .iter_mut()
-            .zip(t1_row.iter())
-            .zip(t2_row.iter())
-        {
-            d.write(P::clip(
-                (i32::from(t1) + i32::from(t2) + rnd) >> sh,
-                bitdepth_max,
-            ));
-        }
+    let w = dst.len();
+    let t1 = &tmp1[..w];
+    let t2 = &tmp2[..w];
+    for x in 0..w {
+        dst[x].write(P::clip(
+            (i32::from(t1[x]) + i32::from(t2[x]) + rnd) >> sh,
+            bitdepth_max,
+        ));
     }
 }
 
-/// Weighted average of two `prep_*` prediction blocks into `dst`.
-pub(crate) fn w_avg<P: McPixel>(
-    dst: &mut [&mut [MaybeUninit<P>]],
+/// Weighted average of one row of two `prep_*` prediction blocks into `dst`.
+#[inline(always)]
+pub(crate) fn w_avg_row<P: McPixel>(
+    dst: &mut [MaybeUninit<P>],
     tmp1: &[i16],
     tmp2: &[i16],
-    w: usize,
     weight: i32,
     bitdepth_max: i32,
 ) {
@@ -749,69 +1037,49 @@ pub(crate) fn w_avg<P: McPixel>(
     let sh = ib + 4;
     let rnd = (8 << ib) + P::PREP_BIAS * 16;
     let w2 = 16 - weight;
-    for ((dst_row, t1_row), t2_row) in dst
-        .iter_mut()
-        .zip(tmp1.chunks_exact(w))
-        .zip(tmp2.chunks_exact(w))
-    {
-        for ((d, &t1), &t2) in dst_row[..w]
-            .iter_mut()
-            .zip(t1_row.iter())
-            .zip(t2_row.iter())
-        {
-            d.write(P::clip(
-                (i32::from(t1) * weight + i32::from(t2) * w2 + rnd) >> sh,
-                bitdepth_max,
-            ));
-        }
+    let w = dst.len();
+    let t1 = &tmp1[..w];
+    let t2 = &tmp2[..w];
+    for x in 0..w {
+        dst[x].write(P::clip(
+            (i32::from(t1[x]) * weight + i32::from(t2[x]) * w2 + rnd) >> sh,
+            bitdepth_max,
+        ));
     }
 }
 
-/// Blends two `prep_*` prediction blocks with a per-sample weight `mask`.
-pub(crate) fn mask<P: McPixel>(
-    dst: &mut [&mut [MaybeUninit<P>]],
+/// Blends one row of two `prep_*` prediction blocks with a per-sample `mask`.
+#[inline(always)]
+pub(crate) fn mask_row<P: McPixel>(
+    dst: &mut [MaybeUninit<P>],
     tmp1: &[i16],
     tmp2: &[i16],
-    w: usize,
     mask: &[u8],
     bitdepth_max: i32,
 ) {
     let ib = P::intermediate_bits(bitdepth_max);
     let sh = ib + 6;
     let rnd = (32 << ib) + P::PREP_BIAS * 64;
-    for (((dst_row, t1_row), t2_row), mask_row) in dst
-        .iter_mut()
-        .zip(tmp1.chunks_exact(w))
-        .zip(tmp2.chunks_exact(w))
-        .zip(mask.chunks_exact(w))
-    {
-        for (((d, &t1), &t2), &m) in dst_row[..w]
-            .iter_mut()
-            .zip(t1_row.iter())
-            .zip(t2_row.iter())
-            .zip(mask_row.iter())
-        {
-            let m = i32::from(m);
-            d.write(P::clip(
-                (i32::from(t1) * m + i32::from(t2) * (64 - m) + rnd) >> sh,
-                bitdepth_max,
-            ));
-        }
+    let w = dst.len();
+    let t1 = &tmp1[..w];
+    let t2 = &tmp2[..w];
+    let m = &mask[..w];
+    for x in 0..w {
+        let mv = i32::from(m[x]);
+        dst[x].write(P::clip(
+            (i32::from(t1[x]) * mv + i32::from(t2[x]) * (64 - mv) + rnd) >> sh,
+            bitdepth_max,
+        ));
     }
 }
 
-/// Computes a difference-weighted compound prediction into `dst` and writes the
-/// subsampled (444/422/420) blending mask into `mask`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn w_mask<P: McPixel>(
-    dst: &mut [&mut [MaybeUninit<P>]],
+/// Difference-weighted compound prediction for one 444 row.
+#[inline(always)]
+pub(crate) fn w_mask_444_row<P: McPixel>(
+    dst: &mut [MaybeUninit<P>],
     tmp1: &[i16],
     tmp2: &[i16],
-    w: usize,
     mask: &mut [MaybeUninit<u8>],
-    sign: i32,
-    ss_hor: bool,
-    ss_ver: bool,
     bitdepth_max: i32,
 ) {
     let ib = P::intermediate_bits(bitdepth_max);
@@ -820,139 +1088,148 @@ pub(crate) fn w_mask<P: McPixel>(
     let rnd = (32 << ib) + P::PREP_BIAS * 64;
     let mask_sh = bitdepth + ib - 4;
     let mask_rnd = 1 << (mask_sh - 5);
-
-    let eval = |t1: i16, t2: i16| -> (i32, P) {
-        let t2 = i32::from(t2);
-        let diff = i32::from(t1) - t2;
+    let w = dst.len();
+    let t1 = &tmp1[..w];
+    let t2 = &tmp2[..w];
+    let out_m = &mut mask[..w];
+    for x in 0..w {
+        let b = i32::from(t2[x]);
+        let diff = i32::from(t1[x]) - b;
         let m = (38 + ((diff.abs() + mask_rnd) >> mask_sh)).min(64);
-        let px = P::clip((diff * m + t2 * 64 + rnd) >> sh, bitdepth_max);
-        (m, px)
-    };
-
-    match (ss_hor, ss_ver) {
-        (false, false) => {
-            for (((dst_row, t1_row), t2_row), mask_row) in dst
-                .iter_mut()
-                .zip(tmp1.chunks_exact(w))
-                .zip(tmp2.chunks_exact(w))
-                .zip(mask.chunks_exact_mut(w))
-            {
-                for (((d, &t1), &t2), out_m) in dst_row[..w]
-                    .iter_mut()
-                    .zip(t1_row.iter())
-                    .zip(t2_row.iter())
-                    .zip(mask_row.iter_mut())
-                {
-                    let (m, px) = eval(t1, t2);
-                    d.write(px);
-                    out_m.write(m as u8);
-                }
-            }
-        }
-        (true, false) => {
-            assert_eq!(w & 1, 0, "w_mask_422 requires even width");
-            let mw = w >> 1;
-            for (((dst_row, t1_row), t2_row), mask_row) in dst
-                .iter_mut()
-                .zip(tmp1.chunks_exact(w))
-                .zip(tmp2.chunks_exact(w))
-                .zip(mask.chunks_exact_mut(mw))
-            {
-                for (k, out_m) in mask_row.iter_mut().enumerate() {
-                    let x = k * 2;
-                    let (m, px0) = eval(t1_row[x], t2_row[x]);
-                    let (n, px1) = eval(t1_row[x + 1], t2_row[x + 1]);
-                    dst_row[x].write(px0);
-                    dst_row[x + 1].write(px1);
-                    out_m.write(((m + n + 1 - sign) >> 1) as u8);
-                }
-            }
-        }
-        (true, true) => {
-            assert_eq!(w & 1, 0, "w_mask_420 requires even width");
-            assert_eq!(dst.len() & 1, 0, "w_mask_420 requires even height");
-            let mw = w >> 1;
-            for ((([dst0, dst1], t1_pair), t2_pair), mask_row) in dst
-                .as_chunks_mut::<2>()
-                .0
-                .iter_mut()
-                .zip(tmp1.chunks_exact(w * 2))
-                .zip(tmp2.chunks_exact(w * 2))
-                .zip(mask.chunks_exact_mut(mw))
-            {
-                let (t1_0, t1_1) = t1_pair.split_at(w);
-                let (t2_0, t2_1) = t2_pair.split_at(w);
-                for (k, out_m) in mask_row.iter_mut().enumerate() {
-                    let x = k * 2;
-                    let (m0, px00) = eval(t1_0[x], t2_0[x]);
-                    let (n0, px01) = eval(t1_0[x + 1], t2_0[x + 1]);
-                    let (m1, px10) = eval(t1_1[x], t2_1[x]);
-                    let (n1, px11) = eval(t1_1[x + 1], t2_1[x + 1]);
-                    dst0[x].write(px00);
-                    dst0[x + 1].write(px01);
-                    dst1[x].write(px10);
-                    dst1[x + 1].write(px11);
-                    out_m.write(((m0 + n0 + m1 + n1 + 2 - sign) >> 2) as u8);
-                }
-            }
-        }
-        (false, true) => unreachable!("unsupported chroma subsampling (ss_hor=false, ss_ver=true)"),
+        dst[x].write(P::clip((diff * m + b * 64 + rnd) >> sh, bitdepth_max));
+        out_m[x].write(m as u8);
     }
 }
 
-/// Blends `tmp` into initialized `dst` in place using per-sample `mask`.
-pub(crate) fn blend<P: McPixel>(dst: &mut [&mut [P]], tmp: &[P], w: usize, mask: &[u8]) {
-    for ((dst_row, tmp_row), mask_row) in dst
-        .iter_mut()
-        .zip(tmp.chunks_exact(w))
-        .zip(mask.chunks_exact(w))
-    {
-        for ((d, &t), &m) in dst_row[..w]
-            .iter_mut()
-            .zip(tmp_row.iter())
-            .zip(mask_row.iter())
-        {
-            let m = i32::from(m);
-            *d = P::from_i32(((*d).into() * (64 - m) + t.into() * m + 32) >> 6);
-        }
+/// Difference-weighted compound prediction for one 422 row.
+#[inline(always)]
+pub(crate) fn w_mask_422_row<P: McPixel>(
+    dst: &mut [MaybeUninit<P>],
+    tmp1: &[i16],
+    tmp2: &[i16],
+    mask: &mut [MaybeUninit<u8>],
+    sign: i32,
+    bitdepth_max: i32,
+) {
+    let ib = P::intermediate_bits(bitdepth_max);
+    let bitdepth = P::bitdepth(bitdepth_max);
+    let sh = ib + 6;
+    let rnd = (32 << ib) + P::PREP_BIAS * 64;
+    let mask_sh = bitdepth + ib - 4;
+    let mask_rnd = 1 << (mask_sh - 5);
+    let w = dst.len();
+    assert_eq!(w & 1, 0, "w_mask_422 requires even width");
+    let mw = w >> 1;
+    let t1 = &tmp1[..w];
+    let t2 = &tmp2[..w];
+    let out_m = &mut mask[..mw];
+    for k in 0..mw {
+        let x = k * 2;
+        let b0 = i32::from(t2[x]);
+        let d0 = i32::from(t1[x]) - b0;
+        let m = (38 + ((d0.abs() + mask_rnd) >> mask_sh)).min(64);
+        dst[x].write(P::clip((d0 * m + b0 * 64 + rnd) >> sh, bitdepth_max));
+
+        let b1 = i32::from(t2[x + 1]);
+        let d1 = i32::from(t1[x + 1]) - b1;
+        let n = (38 + ((d1.abs() + mask_rnd) >> mask_sh)).min(64);
+        dst[x + 1].write(P::clip((d1 * n + b1 * 64 + rnd) >> sh, bitdepth_max));
+
+        out_m[k].write(((m + n + 1 - sign) >> 1) as u8);
     }
 }
 
-/// OBMC vertical blend of `tmp_rows` into initialized `dst` in place.
-///
-/// Each row of `dst` and `tmp_rows` has length `w_eff = (w * 3) >> 2`.
-pub(crate) fn blend_v<P: McPixel>(dst: &mut [&mut [P]], tmp_rows: &[&[P]], w: usize) {
+/// Difference-weighted compound prediction for one 420 row pair.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn w_mask_420_pair<P: McPixel>(
+    dst0: &mut [MaybeUninit<P>],
+    dst1: &mut [MaybeUninit<P>],
+    t1_0: &[i16],
+    t1_1: &[i16],
+    t2_0: &[i16],
+    t2_1: &[i16],
+    mask: &mut [MaybeUninit<u8>],
+    sign: i32,
+    bitdepth_max: i32,
+) {
+    let ib = P::intermediate_bits(bitdepth_max);
+    let bitdepth = P::bitdepth(bitdepth_max);
+    let sh = ib + 6;
+    let rnd = (32 << ib) + P::PREP_BIAS * 64;
+    let mask_sh = bitdepth + ib - 4;
+    let mask_rnd = 1 << (mask_sh - 5);
+    let w = dst0.len();
+    assert_eq!(w & 1, 0, "w_mask_420 requires even width");
+    let mw = w >> 1;
+    let dst1 = &mut dst1[..w];
+    let t1_0 = &t1_0[..w];
+    let t1_1 = &t1_1[..w];
+    let t2_0 = &t2_0[..w];
+    let t2_1 = &t2_1[..w];
+    let out_m = &mut mask[..mw];
+    for k in 0..mw {
+        let x = k * 2;
+        let b00 = i32::from(t2_0[x]);
+        let d00 = i32::from(t1_0[x]) - b00;
+        let m0 = (38 + ((d00.abs() + mask_rnd) >> mask_sh)).min(64);
+        dst0[x].write(P::clip((d00 * m0 + b00 * 64 + rnd) >> sh, bitdepth_max));
+
+        let b01 = i32::from(t2_0[x + 1]);
+        let d01 = i32::from(t1_0[x + 1]) - b01;
+        let n0 = (38 + ((d01.abs() + mask_rnd) >> mask_sh)).min(64);
+        dst0[x + 1].write(P::clip((d01 * n0 + b01 * 64 + rnd) >> sh, bitdepth_max));
+
+        let b10 = i32::from(t2_1[x]);
+        let d10 = i32::from(t1_1[x]) - b10;
+        let m1 = (38 + ((d10.abs() + mask_rnd) >> mask_sh)).min(64);
+        dst1[x].write(P::clip((d10 * m1 + b10 * 64 + rnd) >> sh, bitdepth_max));
+
+        let b11 = i32::from(t2_1[x + 1]);
+        let d11 = i32::from(t1_1[x + 1]) - b11;
+        let n1 = (38 + ((d11.abs() + mask_rnd) >> mask_sh)).min(64);
+        dst1[x + 1].write(P::clip((d11 * n1 + b11 * 64 + rnd) >> sh, bitdepth_max));
+
+        out_m[k].write(((m0 + n0 + m1 + n1 + 2 - sign) >> 2) as u8);
+    }
+}
+
+/// Blends one row of `tmp` into initialized `dst` in place using per-sample `mask`.
+#[inline(always)]
+pub(crate) fn blend_row<P: McPixel>(dst: &mut [P], tmp: &[P], mask: &[u8]) {
+    let w = dst.len();
+    let t = &tmp[..w];
+    let m = &mask[..w];
+    for x in 0..w {
+        let mv = i32::from(m[x]);
+        dst[x] = P::from_i32((dst[x].into() * (64 - mv) + t[x].into() * mv + 32) >> 6);
+    }
+}
+
+/// OBMC vertical blend for one row (`dst` and `tmp` have length `w_eff = (w * 3) >> 2`).
+#[inline(always)]
+pub(crate) fn blend_v_row<P: McPixel>(dst: &mut [P], tmp: &[P], w: usize) {
     let w_eff = (w * 3) >> 2;
     let mask = &dav1d_obmc_masks.0[w..w + w_eff];
-    for (dst_row, tmp_row) in dst.iter_mut().zip(tmp_rows.iter()) {
-        for ((d, &t), &m) in dst_row[..w_eff]
-            .iter_mut()
-            .zip(tmp_row[..w_eff].iter())
-            .zip(mask.iter())
-        {
-            let m = i32::from(m);
-            *d = P::from_i32(((*d).into() * (64 - m) + t.into() * m + 32) >> 6);
-        }
+    blend_row(&mut dst[..w_eff], &tmp[..w_eff], mask);
+}
+
+/// OBMC horizontal blend for one row with scalar mask weight `m`.
+#[inline(always)]
+pub(crate) fn blend_h_row<P: McPixel>(dst: &mut [P], tmp: &[P], m: i32) {
+    let w = dst.len();
+    let t = &tmp[..w];
+    let inv = 64 - m;
+    for x in 0..w {
+        dst[x] = P::from_i32((dst[x].into() * inv + t[x].into() * m + 32) >> 6);
     }
 }
 
-/// OBMC horizontal blend of `tmp` into initialized `dst` in place.
-///
-/// `dst` has `h_eff = (h * 3) >> 2` rows of length `w`, and `tmp` has
-/// `h_eff * w` samples.
-pub(crate) fn blend_h<P: McPixel>(dst: &mut [&mut [P]], tmp: &[P], w: usize, h: usize) {
+/// Returns the OBMC mask slice for [`blend_h_row`] rows (`length = (h * 3) >> 2`).
+#[inline(always)]
+pub(crate) fn obmc_h_mask(h: usize) -> &'static [u8] {
     let h_eff = (h * 3) >> 2;
-    let mask = &dav1d_obmc_masks.0[h..h + h_eff];
-    for ((dst_row, tmp_row), &m) in dst[..h_eff]
-        .iter_mut()
-        .zip(tmp.chunks_exact(w))
-        .zip(mask.iter())
-    {
-        let m = i32::from(m);
-        for (d, &t) in dst_row[..w].iter_mut().zip(tmp_row.iter()) {
-            *d = P::from_i32(((*d).into() * (64 - m) + t.into() * m + 32) >> 6);
-        }
-    }
+    &dav1d_obmc_masks.0[h..h + h_eff]
 }
 
 #[inline(always)]
@@ -969,10 +1246,19 @@ fn warp_affine_horiz<P: McPixel>(
     let mut mid = [[0i16; 8]; 15];
 
     for (mid_row, src_row) in mid.iter_mut().zip(src.iter()) {
+        let s: &[P; 15] = src_row[..15].try_into().unwrap();
         let mut tmx = mx;
-        for (x, m) in mid_row.iter_mut().enumerate() {
-            let filter = &dav1d_mc_warp_filter.0[(64 + ((tmx + 512) >> 10)) as usize];
-            *m = ((dot8_pixels(filter, &src_row[x..]) + h_rnd) >> h_shift) as i16;
+        for x in 0..8 {
+            let f = &dav1d_mc_warp_filter.0[(64 + ((tmx + 512) >> 10)) as usize];
+            let sum = i32::from(f[0]) * s[x].into()
+                + i32::from(f[1]) * s[x + 1].into()
+                + i32::from(f[2]) * s[x + 2].into()
+                + i32::from(f[3]) * s[x + 3].into()
+                + i32::from(f[4]) * s[x + 4].into()
+                + i32::from(f[5]) * s[x + 5].into()
+                + i32::from(f[6]) * s[x + 6].into()
+                + i32::from(f[7]) * s[x + 7].into();
+            mid_row[x] = ((sum + h_rnd) >> h_shift) as i16;
             tmx += a;
         }
         mx += b;
@@ -1000,11 +1286,27 @@ pub(crate) fn warp_affine_8x8<P: McPixel>(
     let d = i32::from(abcd[3]);
 
     for (y, dst_row) in dst.iter_mut().enumerate() {
+        let r0 = &mid[y];
+        let r1 = &mid[y + 1];
+        let r2 = &mid[y + 2];
+        let r3 = &mid[y + 3];
+        let r4 = &mid[y + 4];
+        let r5 = &mid[y + 5];
+        let r6 = &mid[y + 6];
+        let r7 = &mid[y + 7];
+        let out = &mut dst_row[..8];
         let mut tmy = my;
-        for (x, out) in dst_row[..8].iter_mut().enumerate() {
-            let filter = &dav1d_mc_warp_filter.0[(64 + ((tmy + 512) >> 10)) as usize];
-            let sum = dot8_mid_col(filter, &mid, y, x);
-            out.write(P::clip((sum + v_rnd) >> v_shift, bitdepth_max));
+        for x in 0..8 {
+            let f = &dav1d_mc_warp_filter.0[(64 + ((tmy + 512) >> 10)) as usize];
+            let sum = i32::from(f[0]) * i32::from(r0[x])
+                + i32::from(f[1]) * i32::from(r1[x])
+                + i32::from(f[2]) * i32::from(r2[x])
+                + i32::from(f[3]) * i32::from(r3[x])
+                + i32::from(f[4]) * i32::from(r4[x])
+                + i32::from(f[5]) * i32::from(r5[x])
+                + i32::from(f[6]) * i32::from(r6[x])
+                + i32::from(f[7]) * i32::from(r7[x]);
+            out[x].write(P::clip((sum + v_rnd) >> v_shift, bitdepth_max));
             tmy += c;
         }
         my += d;
@@ -1027,18 +1329,34 @@ pub(crate) fn warp_affine_8x8t<P: McPixel>(
     let d = i32::from(abcd[3]);
 
     for (y, tmp_row) in tmp.iter_mut().enumerate() {
+        let r0 = &mid[y];
+        let r1 = &mid[y + 1];
+        let r2 = &mid[y + 2];
+        let r3 = &mid[y + 3];
+        let r4 = &mid[y + 4];
+        let r5 = &mid[y + 5];
+        let r6 = &mid[y + 6];
+        let r7 = &mid[y + 7];
+        let out = &mut tmp_row[..8];
         let mut tmy = my;
-        for (x, out) in tmp_row[..8].iter_mut().enumerate() {
-            let filter = &dav1d_mc_warp_filter.0[(64 + ((tmy + 512) >> 10)) as usize];
-            let sum = dot8_mid_col(filter, &mid, y, x);
-            out.write((((sum + v_rnd) >> 7) - P::PREP_BIAS) as i16);
+        for x in 0..8 {
+            let f = &dav1d_mc_warp_filter.0[(64 + ((tmy + 512) >> 10)) as usize];
+            let sum = i32::from(f[0]) * i32::from(r0[x])
+                + i32::from(f[1]) * i32::from(r1[x])
+                + i32::from(f[2]) * i32::from(r2[x])
+                + i32::from(f[3]) * i32::from(r3[x])
+                + i32::from(f[4]) * i32::from(r4[x])
+                + i32::from(f[5]) * i32::from(r5[x])
+                + i32::from(f[6]) * i32::from(r6[x])
+                + i32::from(f[7]) * i32::from(r7[x]);
+            out[x].write((((sum + v_rnd) >> 7) - P::PREP_BIAS) as i16);
             tmy += c;
         }
         my += d;
     }
 }
 
-/// Clamped coordinates and border extension counts for [`emu_edge`].
+/// Clamped coordinates and border extension counts for edge emulation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct EmuEdgeParams {
     pub(crate) start_x: isize,
@@ -1083,57 +1401,34 @@ pub(crate) fn emu_edge_params(
     }
 }
 
-/// Copies the in-bounds center rectangle from `src` into `dst` and replicates
-/// edge samples into the surrounding `left_ext`, `right_ext`, `top_ext`, and
-/// `bottom_ext` borders.
-pub(crate) fn emu_edge<P: McPixel>(
-    dst: &mut [&mut [MaybeUninit<P>]],
-    src: &[&[P]],
-    params: EmuEdgeParams,
+/// Fills one center row of an emulated-edge block by copying `src_row` and
+/// extending the left/right border samples.
+#[inline(always)]
+pub(crate) fn emu_edge_center_row<P: McPixel>(
+    dst_row: &mut [MaybeUninit<P>],
+    src_row: &[P],
+    left_ext: usize,
+    right_ext: usize,
 ) {
-    let EmuEdgeParams {
-        left_ext,
-        right_ext,
-        top_ext,
-        bottom_ext,
-        center_w,
-        center_h,
-        ..
-    } = params;
-    let bw = left_ext + center_w + right_ext;
-    debug_assert_eq!(dst.len(), top_ext + center_h + bottom_ext);
-    debug_assert_eq!(src.len(), center_h);
-
-    let (top_rows, rest) = dst.split_at_mut(top_ext);
-    let (center_rows, bottom_rows) = rest.split_at_mut(center_h);
-
-    for (dst_row, src_row) in center_rows.iter_mut().zip(src.iter()) {
-        let (left, rest) = dst_row[..bw].split_at_mut(left_ext);
-        let (center, right) = rest.split_at_mut(center_w);
-        for (d, &s) in center.iter_mut().zip(src_row[..center_w].iter()) {
-            d.write(s);
-        }
-        if left_ext != 0 {
-            left.fill(MaybeUninit::new(src_row[0]));
-        }
-        if right_ext != 0 {
-            right.fill(MaybeUninit::new(src_row[center_w - 1]));
-        }
+    let center_w = src_row.len();
+    let (left, rest) = dst_row.split_at_mut(left_ext);
+    let (center, right) = rest.split_at_mut(center_w);
+    center.write_copy_of_slice(src_row);
+    if left_ext != 0 {
+        left.fill(MaybeUninit::new(src_row[0]));
     }
-
-    if top_ext != 0 {
-        let first_center = &center_rows[0][..bw];
-        for top_row in top_rows {
-            top_row[..bw].copy_from_slice(first_center);
-        }
+    if right_ext != 0 {
+        right.fill(MaybeUninit::new(src_row[center_w - 1]));
     }
+}
 
-    if bottom_ext != 0 {
-        let last_center = &center_rows[center_h - 1][..bw];
-        for bottom_row in bottom_rows {
-            bottom_row[..bw].copy_from_slice(last_center);
-        }
-    }
+/// Replicates an already-filled row of `MaybeUninit<P>` into a top/bottom border row.
+#[inline(always)]
+pub(crate) fn copy_uninit_row<P: McPixel>(
+    dst_row: &mut [MaybeUninit<P>],
+    src_row: &[MaybeUninit<P>],
+) {
+    dst_row.copy_from_slice(src_row);
 }
 
 /// Horizontally upscales one row using the 8-tap super-resolution filter.
@@ -1144,12 +1439,23 @@ pub(crate) fn resize_row<P: McPixel>(
     mx0: i32,
     bitdepth_max: i32,
 ) {
-    let src_max = (src.len() as i32) - 1;
+    let dst_w = dst.len();
+    let src_len = src.len();
+    if dst_w == 0 || src_len == 0 {
+        return;
+    }
+    assert!(dx >= 0, "resize step dx must be non-negative");
+    assert!((0..0x4000).contains(&mx0), "resize mx0 out of range");
+
+    let src_max = (src_len as i32) - 1;
+    let interior_max = src_max - 4;
     let mut mx = mx0;
     let mut src_x: i32 = -1;
+    let mut x = 0usize;
 
-    for out in dst.iter_mut() {
-        let f = &dav1d_resize_filter.0[(mx >> 8) as usize];
+    // Left border (src_x < 3): clamp taps at the left edge.
+    while x < dst_w && src_x < 3 {
+        let f = &dav1d_resize_filter.0[((mx >> 8) & 63) as usize];
         let sum = i32::from(f[0]) * src[(src_x - 3).clamp(0, src_max) as usize].into()
             + i32::from(f[1]) * src[(src_x - 2).clamp(0, src_max) as usize].into()
             + i32::from(f[2]) * src[(src_x - 1).clamp(0, src_max) as usize].into()
@@ -1158,10 +1464,43 @@ pub(crate) fn resize_row<P: McPixel>(
             + i32::from(f[5]) * src[(src_x + 2).clamp(0, src_max) as usize].into()
             + i32::from(f[6]) * src[(src_x + 3).clamp(0, src_max) as usize].into()
             + i32::from(f[7]) * src[(src_x + 4).clamp(0, src_max) as usize].into();
-        out.write(P::clip((-sum + 64) >> 7, bitdepth_max));
+        dst[x].write(P::clip((-sum + 64) >> 7, bitdepth_max));
         mx += dx;
         src_x += mx >> 14;
         mx &= 0x3fff;
+        x += 1;
+    }
+
+    // Unclamped interior: `src_x >= 3` and `src_x + 4 <= src_max`, so
+    // `src[src_x - 3 .. src_x + 5]` lies strictly within `src`.
+    while x < dst_w && src_x <= interior_max {
+        let f = &dav1d_resize_filter.0[((mx >> 8) & 63) as usize];
+        let base = (src_x - 3) as usize;
+        let taps: &[P; 8] = src[base..base + 8].try_into().unwrap();
+        let sum = dot8_pixels(f, taps);
+        dst[x].write(P::clip((-sum + 64) >> 7, bitdepth_max));
+        mx += dx;
+        src_x += mx >> 14;
+        mx &= 0x3fff;
+        x += 1;
+    }
+
+    // Right border (src_x + 4 > src_max): clamp taps at the right edge.
+    while x < dst_w {
+        let f = &dav1d_resize_filter.0[((mx >> 8) & 63) as usize];
+        let sum = i32::from(f[0]) * src[(src_x - 3).clamp(0, src_max) as usize].into()
+            + i32::from(f[1]) * src[(src_x - 2).clamp(0, src_max) as usize].into()
+            + i32::from(f[2]) * src[(src_x - 1).clamp(0, src_max) as usize].into()
+            + i32::from(f[3]) * src[src_x.clamp(0, src_max) as usize].into()
+            + i32::from(f[4]) * src[(src_x + 1).clamp(0, src_max) as usize].into()
+            + i32::from(f[5]) * src[(src_x + 2).clamp(0, src_max) as usize].into()
+            + i32::from(f[6]) * src[(src_x + 3).clamp(0, src_max) as usize].into()
+            + i32::from(f[7]) * src[(src_x + 4).clamp(0, src_max) as usize].into();
+        dst[x].write(P::clip((-sum + 64) >> 7, bitdepth_max));
+        mx += dx;
+        src_x += mx >> 14;
+        mx &= 0x3fff;
+        x += 1;
     }
 }
 
@@ -1232,16 +1571,15 @@ mod tests {
     fn blend_in_place_matches_formula_for_8_and_16_bit() {
         let mut r0 = [10u8, 20, 30, 40];
         let mut r1 = [50u8, 60, 70, 80];
-        let mut dst: [&mut [u8]; 2] = [&mut r0, &mut r1];
         let tmp = [100u8, 120, 140, 160, 180, 200, 220, 240];
         let m = [0u8, 16, 32, 64, 64, 32, 16, 0];
-        blend(&mut dst, &tmp, 4, &m);
-        assert_eq!(dst[0], [10, 45, 85, 160]);
-        assert_eq!(dst[1], [180, 130, 108, 80]);
+        blend_row(&mut r0, &tmp[0..4], &m[0..4]);
+        blend_row(&mut r1, &tmp[4..8], &m[4..8]);
+        assert_eq!(r0, [10, 45, 85, 160]);
+        assert_eq!(r1, [180, 130, 108, 80]);
 
         let mut r0_16 = [100u16, 1000];
-        let mut dst16: [&mut [u16]; 1] = [&mut r0_16];
-        blend(&mut dst16, &[300, 2000], 2, &[32, 16]);
-        assert_eq!(dst16[0], [200, 1250]);
+        blend_row(&mut r0_16, &[300, 2000], &[32, 16]);
+        assert_eq!(r0_16, [200, 1250]);
     }
 }

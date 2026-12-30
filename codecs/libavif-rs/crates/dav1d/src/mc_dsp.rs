@@ -187,60 +187,6 @@ unsafe fn with_dst_rows_uninit<const STACK: usize, T, R>(
     }
 }
 
-/// Builds `num_rows` writable, already-initialized row slices of `row_len`
-/// elements starting at `base` with sample stride `stride`, without borrowing
-/// inter-row padding.
-///
-/// # Safety
-/// Same as [`with_dst_rows_uninit`], plus every element in every row must be
-/// initialized on entry.
-#[inline(always)]
-unsafe fn with_dst_rows_mut<const STACK: usize, T, R>(
-    base: *mut T,
-    stride: isize,
-    num_rows: usize,
-    row_len: usize,
-    f: impl FnOnce(&mut [&mut [T]]) -> R,
-) -> R {
-    if num_rows == 0 {
-        return f(&mut []);
-    }
-    if num_rows > 1 {
-        assert!(
-            stride.unsigned_abs() >= row_len,
-            "overlapping destination rows"
-        );
-    }
-    if num_rows <= STACK {
-        let mut stack: [MaybeUninit<&mut [T]>; STACK] = [const { MaybeUninit::uninit() }; STACK];
-        for (r, slot) in stack[..num_rows].iter_mut().enumerate() {
-            let off = (r as isize)
-                .checked_mul(stride)
-                .expect("dst row offset overflow");
-            // SAFETY: caller guarantees each row holds `row_len` initialized
-            // readable/writable elements and rows are pairwise disjoint.
-            let row = unsafe { core::slice::from_raw_parts_mut(base.offset(off), row_len) };
-            slot.write(row);
-        }
-        // SAFETY: `stack[..num_rows]` were initialized above.
-        let rows = unsafe {
-            core::slice::from_raw_parts_mut(stack.as_mut_ptr().cast::<&mut [T]>(), num_rows)
-        };
-        f(rows)
-    } else {
-        let mut vec = Vec::with_capacity(num_rows);
-        for r in 0..num_rows {
-            let off = (r as isize)
-                .checked_mul(stride)
-                .expect("dst row offset overflow");
-            // SAFETY: same as above.
-            let row = unsafe { core::slice::from_raw_parts_mut(base.offset(off), row_len) };
-            vec.push(row);
-        }
-        f(&mut vec)
-    }
-}
-
 /// Bridges `put_8tap_*_c` to [`mc::put_8tap`].
 ///
 /// # Safety
@@ -269,17 +215,48 @@ pub(crate) unsafe fn put_8tap<P: McPixel>(
     let h = h as usize;
     let dst_s = px_stride::<P>(dst_stride);
     let src_s = px_stride::<P>(src_stride);
+    if my == 0 {
+        // Row-independent fast path: avoids materializing stack slice tables.
+        if let Some(fh) = mc::subpel_filter_h(mx, w, filter_type) {
+            // SAFETY: caller guarantees `src` covers `[-3..w+4]` per row and
+            // `dst` covers `[0..w]` per row, disjoint from `src`.
+            unsafe {
+                let src_base = src.offset(-3);
+                for y in 0..h {
+                    let y = y as isize;
+                    let dst_row = core::slice::from_raw_parts_mut(
+                        dst.offset(y * dst_s).cast::<MaybeUninit<P>>(),
+                        w,
+                    );
+                    let src_row = core::slice::from_raw_parts(src_base.offset(y * src_s), w + 7);
+                    mc::put_8tap_h_row(dst_row, src_row, fh, bitdepth_max);
+                }
+            }
+        } else {
+            // SAFETY: caller guarantees `src` and `dst` each cover `h` rows of `w` pixels, disjoint.
+            unsafe {
+                for y in 0..h {
+                    let y = y as isize;
+                    let dst_row = core::slice::from_raw_parts_mut(
+                        dst.offset(y * dst_s).cast::<MaybeUninit<P>>(),
+                        w,
+                    );
+                    let src_row = core::slice::from_raw_parts(src.offset(y * src_s), w);
+                    mc::put_row(dst_row, src_row);
+                }
+            }
+        }
+        return;
+    }
     let has_h = mx != 0;
-    let has_v = my != 0;
     let x_off: isize = if has_h { -3 } else { 0 };
-    let y_off: isize = if has_v { -3 } else { 0 };
     let src_w = w + if has_h { 7 } else { 0 };
-    let src_h = h + if has_v { 7 } else { 0 };
+    let src_h = h + 7;
     // SAFETY: caller guarantees the negative tap offsets lie within `src`'s
     // readable reference/emulated-edge buffer, and `dst`/`src` rows are valid
     // and disjoint.
     unsafe {
-        let src_base = src.offset(y_off * src_s + x_off);
+        let src_base = src.offset(-3 * src_s + x_off);
         with_dst_rows_uninit::<128, P, _>(dst, dst_s, h, w, |dst_rows| {
             with_src_rows::<136, P, _>(src_base, src_s, src_h, src_w, |src_rows| {
                 mc::put_8tap(dst_rows, src_rows, w, h, mx, my, filter_type, bitdepth_max);
@@ -369,17 +346,36 @@ pub(crate) unsafe fn prep_8tap<P: McPixel>(
     let w = w as usize;
     let h = h as usize;
     let src_s = px_stride::<P>(src_stride);
+    if my == 0 {
+        // SAFETY: caller guarantees `tmp` is writable for `w * h` elements and
+        // `src` covers `[-3..w+4]` (or `[0..w]` when `mx == 0`) per row.
+        unsafe {
+            let tmp_slice = core::slice::from_raw_parts_mut(tmp.cast::<MaybeUninit<i16>>(), w * h);
+            if let Some(fh) = mc::subpel_filter_h(mx, w, filter_type) {
+                let src_base = src.offset(-3);
+                for (y, tmp_row) in tmp_slice.chunks_exact_mut(w).enumerate() {
+                    let src_row =
+                        core::slice::from_raw_parts(src_base.offset(y as isize * src_s), w + 7);
+                    mc::prep_8tap_h_row(tmp_row, src_row, fh, bitdepth_max);
+                }
+            } else {
+                for (y, tmp_row) in tmp_slice.chunks_exact_mut(w).enumerate() {
+                    let src_row = core::slice::from_raw_parts(src.offset(y as isize * src_s), w);
+                    mc::prep_row(tmp_row, src_row, bitdepth_max);
+                }
+            }
+        }
+        return;
+    }
     let has_h = mx != 0;
-    let has_v = my != 0;
     let x_off: isize = if has_h { -3 } else { 0 };
-    let y_off: isize = if has_v { -3 } else { 0 };
     let src_w = w + if has_h { 7 } else { 0 };
-    let src_h = h + if has_v { 7 } else { 0 };
+    let src_h = h + 7;
     // SAFETY: caller guarantees `tmp` is writable for `w * h` elements and
     // `src` covers the required filter neighborhood.
     unsafe {
         let tmp_slice = core::slice::from_raw_parts_mut(tmp.cast::<MaybeUninit<i16>>(), w * h);
-        let src_base = src.offset(y_off * src_s + x_off);
+        let src_base = src.offset(-3 * src_s + x_off);
         with_src_rows::<136, P, _>(src_base, src_s, src_h, src_w, |src_rows| {
             mc::prep_8tap(tmp_slice, src_rows, w, h, mx, my, filter_type, bitdepth_max);
         });
@@ -465,8 +461,35 @@ pub(crate) unsafe fn put_bilin<P: McPixel>(
     let h = h as usize;
     let dst_s = px_stride::<P>(dst_stride);
     let src_s = px_stride::<P>(src_stride);
+    if my == 0 {
+        // SAFETY: caller guarantees `dst` and `src` bounds and disjointness.
+        unsafe {
+            if mx != 0 {
+                for y in 0..h {
+                    let y = y as isize;
+                    let dst_row = core::slice::from_raw_parts_mut(
+                        dst.offset(y * dst_s).cast::<MaybeUninit<P>>(),
+                        w,
+                    );
+                    let src_row = core::slice::from_raw_parts(src.offset(y * src_s), w + 1);
+                    mc::put_bilin_h_row(dst_row, src_row, mx, bitdepth_max);
+                }
+            } else {
+                for y in 0..h {
+                    let y = y as isize;
+                    let dst_row = core::slice::from_raw_parts_mut(
+                        dst.offset(y * dst_s).cast::<MaybeUninit<P>>(),
+                        w,
+                    );
+                    let src_row = core::slice::from_raw_parts(src.offset(y * src_s), w);
+                    mc::put_row(dst_row, src_row);
+                }
+            }
+        }
+        return;
+    }
     let src_w = w + usize::from(mx != 0);
-    let src_h = h + usize::from(my != 0);
+    let src_h = h + 1;
     // SAFETY: caller guarantees `dst` and `src` bounds and disjointness.
     unsafe {
         with_dst_rows_uninit::<128, P, _>(dst, dst_s, h, w, |dst_rows| {
@@ -543,8 +566,27 @@ pub(crate) unsafe fn prep_bilin<P: McPixel>(
     let w = w as usize;
     let h = h as usize;
     let src_s = px_stride::<P>(src_stride);
+    if my == 0 {
+        // SAFETY: caller guarantees `tmp` and `src` bounds and disjointness.
+        unsafe {
+            let tmp_slice = core::slice::from_raw_parts_mut(tmp.cast::<MaybeUninit<i16>>(), w * h);
+            if mx != 0 {
+                for (y, tmp_row) in tmp_slice.chunks_exact_mut(w).enumerate() {
+                    let src_row =
+                        core::slice::from_raw_parts(src.offset(y as isize * src_s), w + 1);
+                    mc::prep_bilin_h_row(tmp_row, src_row, mx, bitdepth_max);
+                }
+            } else {
+                for (y, tmp_row) in tmp_slice.chunks_exact_mut(w).enumerate() {
+                    let src_row = core::slice::from_raw_parts(src.offset(y as isize * src_s), w);
+                    mc::prep_row(tmp_row, src_row, bitdepth_max);
+                }
+            }
+        }
+        return;
+    }
     let src_w = w + usize::from(mx != 0);
-    let src_h = h + usize::from(my != 0);
+    let src_h = h + 1;
     // SAFETY: caller guarantees `tmp` and `src` bounds and disjointness.
     unsafe {
         let tmp_slice = core::slice::from_raw_parts_mut(tmp.cast::<MaybeUninit<i16>>(), w * h);
@@ -593,7 +635,7 @@ pub(crate) unsafe fn prep_bilin_scaled<P: McPixel>(
     }
 }
 
-/// Bridges `avg_c` to [`mc::avg`].
+/// Bridges `avg_c` to [`mc::avg_row`].
 ///
 /// # Safety
 /// `dst` must have `h` writable rows of `w` pixels (stride `dst_stride` bytes),
@@ -618,13 +660,17 @@ pub(crate) unsafe fn avg<P: McPixel>(
     unsafe {
         let t1 = core::slice::from_raw_parts(tmp1, w * h);
         let t2 = core::slice::from_raw_parts(tmp2, w * h);
-        with_dst_rows_uninit::<128, P, _>(dst, dst_s, h, w, |dst_rows| {
-            mc::avg(dst_rows, t1, t2, w, bitdepth_max);
-        });
+        for (y, (t1_row, t2_row)) in t1.chunks_exact(w).zip(t2.chunks_exact(w)).enumerate() {
+            let dst_row = core::slice::from_raw_parts_mut(
+                dst.offset(y as isize * dst_s).cast::<MaybeUninit<P>>(),
+                w,
+            );
+            mc::avg_row(dst_row, t1_row, t2_row, bitdepth_max);
+        }
     }
 }
 
-/// Bridges `w_avg_c` to [`mc::w_avg`].
+/// Bridges `w_avg_c` to [`mc::w_avg_row`].
 ///
 /// # Safety
 /// Same as [`avg`].
@@ -650,13 +696,17 @@ pub(crate) unsafe fn w_avg<P: McPixel>(
     unsafe {
         let t1 = core::slice::from_raw_parts(tmp1, w * h);
         let t2 = core::slice::from_raw_parts(tmp2, w * h);
-        with_dst_rows_uninit::<128, P, _>(dst, dst_s, h, w, |dst_rows| {
-            mc::w_avg(dst_rows, t1, t2, w, weight, bitdepth_max);
-        });
+        for (y, (t1_row, t2_row)) in t1.chunks_exact(w).zip(t2.chunks_exact(w)).enumerate() {
+            let dst_row = core::slice::from_raw_parts_mut(
+                dst.offset(y as isize * dst_s).cast::<MaybeUninit<P>>(),
+                w,
+            );
+            mc::w_avg_row(dst_row, t1_row, t2_row, weight, bitdepth_max);
+        }
     }
 }
 
-/// Bridges `mask_c` to [`mc::mask`].
+/// Bridges `mask_c` to [`mc::mask_row`].
 ///
 /// # Safety
 /// Same as [`avg`], plus `mask` must hold `w * h` readable bytes.
@@ -683,13 +733,23 @@ pub(crate) unsafe fn mask<P: McPixel>(
         let t1 = core::slice::from_raw_parts(tmp1, w * h);
         let t2 = core::slice::from_raw_parts(tmp2, w * h);
         let m = core::slice::from_raw_parts(mask, w * h);
-        with_dst_rows_uninit::<128, P, _>(dst, dst_s, h, w, |dst_rows| {
-            mc::mask(dst_rows, t1, t2, w, m, bitdepth_max);
-        });
+        for (y, ((t1_row, t2_row), m_row)) in t1
+            .chunks_exact(w)
+            .zip(t2.chunks_exact(w))
+            .zip(m.chunks_exact(w))
+            .enumerate()
+        {
+            let dst_row = core::slice::from_raw_parts_mut(
+                dst.offset(y as isize * dst_s).cast::<MaybeUninit<P>>(),
+                w,
+            );
+            mc::mask_row(dst_row, t1_row, t2_row, m_row, bitdepth_max);
+        }
     }
 }
 
-/// Bridges `w_mask_{444,422,420}_c` to [`mc::w_mask`].
+/// Bridges `w_mask_{444,422,420}_c` to [`mc::w_mask_444_row`],
+/// [`mc::w_mask_422_row`], and [`mc::w_mask_420_pair`].
 ///
 /// # Safety
 /// `dst` must have `h` writable rows of `w` pixels (stride `dst_stride` bytes),
@@ -724,9 +784,72 @@ pub(crate) unsafe fn w_mask<P: McPixel>(
         let t1 = core::slice::from_raw_parts(tmp1, w * h);
         let t2 = core::slice::from_raw_parts(tmp2, w * h);
         let m = core::slice::from_raw_parts_mut(mask.cast::<MaybeUninit<u8>>(), mask_len);
-        with_dst_rows_uninit::<128, P, _>(dst, dst_s, h, w, |dst_rows| {
-            mc::w_mask(dst_rows, t1, t2, w, m, sign, ss_hor, ss_ver, bitdepth_max);
-        });
+        match (ss_hor, ss_ver) {
+            (false, false) => {
+                for (y, ((t1_row, t2_row), m_row)) in t1
+                    .chunks_exact(w)
+                    .zip(t2.chunks_exact(w))
+                    .zip(m.chunks_exact_mut(w))
+                    .enumerate()
+                {
+                    let dst_row = core::slice::from_raw_parts_mut(
+                        dst.offset(y as isize * dst_s).cast::<MaybeUninit<P>>(),
+                        w,
+                    );
+                    mc::w_mask_444_row(dst_row, t1_row, t2_row, m_row, bitdepth_max);
+                }
+            }
+            (true, false) => {
+                let mw = w >> 1;
+                for (y, ((t1_row, t2_row), m_row)) in t1
+                    .chunks_exact(w)
+                    .zip(t2.chunks_exact(w))
+                    .zip(m.chunks_exact_mut(mw))
+                    .enumerate()
+                {
+                    let dst_row = core::slice::from_raw_parts_mut(
+                        dst.offset(y as isize * dst_s).cast::<MaybeUninit<P>>(),
+                        w,
+                    );
+                    mc::w_mask_422_row(dst_row, t1_row, t2_row, m_row, sign, bitdepth_max);
+                }
+            }
+            (true, true) => {
+                assert_eq!(h & 1, 0, "w_mask_420 requires even height");
+                assert!(dst_s.unsigned_abs() >= w, "overlapping w_mask_420 dst rows");
+                let mw = w >> 1;
+                for (y_pair, ((t1_pair, t2_pair), m_row)) in t1
+                    .chunks_exact(w * 2)
+                    .zip(t2.chunks_exact(w * 2))
+                    .zip(m.chunks_exact_mut(mw))
+                    .enumerate()
+                {
+                    let y0 = (y_pair * 2) as isize;
+                    let dst0 = core::slice::from_raw_parts_mut(
+                        dst.offset(y0 * dst_s).cast::<MaybeUninit<P>>(),
+                        w,
+                    );
+                    let dst1 = core::slice::from_raw_parts_mut(
+                        dst.offset((y0 + 1) * dst_s).cast::<MaybeUninit<P>>(),
+                        w,
+                    );
+                    let (t1_0, t1_1) = t1_pair.split_at(w);
+                    let (t2_0, t2_1) = t2_pair.split_at(w);
+                    mc::w_mask_420_pair(
+                        dst0,
+                        dst1,
+                        t1_0,
+                        t1_1,
+                        t2_0,
+                        t2_1,
+                        m_row,
+                        sign,
+                        bitdepth_max,
+                    );
+                }
+            }
+            (false, true) => unreachable!("unsupported chroma subsampling"),
+        }
     }
 }
 
@@ -754,9 +877,14 @@ pub(crate) unsafe extern "C" fn blend_c<P: McPixel>(
     unsafe {
         let tmp_slice = core::slice::from_raw_parts(tmp, w * h);
         let mask_slice = core::slice::from_raw_parts(mask, w * h);
-        with_dst_rows_mut::<128, P, _>(dst, dst_s, h, w, |dst_rows| {
-            mc::blend(dst_rows, tmp_slice, w, mask_slice);
-        });
+        for (y, (tmp_row, mask_row)) in tmp_slice
+            .chunks_exact(w)
+            .zip(mask_slice.chunks_exact(w))
+            .enumerate()
+        {
+            let dst_row = core::slice::from_raw_parts_mut(dst.offset(y as isize * dst_s), w);
+            mc::blend_row(dst_row, tmp_row, mask_row);
+        }
     }
 }
 
@@ -782,11 +910,11 @@ pub(crate) unsafe extern "C" fn blend_v_c<P: McPixel>(
     let dst_s = px_stride::<P>(dst_stride);
     // SAFETY: caller guarantees `dst` is initialized and disjoint from `tmp`.
     unsafe {
-        with_dst_rows_mut::<128, P, _>(dst, dst_s, h, w_eff, |dst_rows| {
-            with_src_rows::<128, P, _>(tmp, w as isize, h, w_eff, |tmp_rows| {
-                mc::blend_v(dst_rows, tmp_rows, w);
-            });
-        });
+        for y in 0..h {
+            let dst_row = core::slice::from_raw_parts_mut(dst.offset(y as isize * dst_s), w_eff);
+            let tmp_row = core::slice::from_raw_parts(tmp.add(y * w), w_eff);
+            mc::blend_v_row(dst_row, tmp_row, w);
+        }
     }
 }
 
@@ -810,12 +938,14 @@ pub(crate) unsafe extern "C" fn blend_h_c<P: McPixel>(
     let h = h as usize;
     let h_eff = (h * 3) >> 2;
     let dst_s = px_stride::<P>(dst_stride);
+    let mask = mc::obmc_h_mask(h);
     // SAFETY: caller guarantees `dst` is initialized and disjoint from `tmp`.
     unsafe {
         let tmp_slice = core::slice::from_raw_parts(tmp, h_eff * w);
-        with_dst_rows_mut::<128, P, _>(dst, dst_s, h_eff, w, |dst_rows| {
-            mc::blend_h(dst_rows, tmp_slice, w, h);
-        });
+        for (y, (tmp_row, &m)) in tmp_slice.chunks_exact(w).zip(mask.iter()).enumerate() {
+            let dst_row = core::slice::from_raw_parts_mut(dst.offset(y as isize * dst_s), w);
+            mc::blend_h_row(dst_row, tmp_row, i32::from(m));
+        }
     }
 }
 
@@ -921,25 +1051,63 @@ pub(crate) unsafe extern "C" fn emu_edge_c<P: McPixel>(
     ref_stride: isize,
 ) {
     let params = mc::emu_edge_params(bw, bh, iw, ih, x, y);
+    let bw = bw as usize;
+    let bh = bh as usize;
     let dst_s = px_stride::<P>(dst_stride);
     let ref_s = px_stride::<P>(ref_stride);
+    if bh > 1 {
+        assert!(dst_s.unsigned_abs() >= bw, "overlapping emu_edge dst rows");
+        let _ = ((bh - 1) as isize)
+            .checked_mul(dst_s)
+            .expect("emu_edge dst offset overflow");
+    }
+    if params.center_h > 1 {
+        let _ = ((params.center_h - 1) as isize)
+            .checked_mul(ref_s)
+            .expect("emu_edge ref offset overflow");
+    }
     // SAFETY: `params.start_x + params.center_w <= iw` and
     // `params.start_y + params.center_h <= ih`, so every sliced row lies inside
-    // `ref_0`'s readable `[0..ih) x [0..iw)` plane; `dst` is writable and
-    // disjoint from `ref_0`.
+    // `ref_0`'s readable `[0..ih) x [0..iw)` plane; `dst` rows are pairwise
+    // disjoint and disjoint from `ref_0`.
     unsafe {
         let ref_base = ref_0.offset(params.start_y * ref_s + params.start_x);
-        with_dst_rows_uninit::<272, P, _>(dst, dst_s, bh as usize, bw as usize, |dst_rows| {
-            with_src_rows::<272, P, _>(
-                ref_base,
-                ref_s,
-                params.center_h,
-                params.center_w,
-                |src_rows| {
-                    mc::emu_edge(dst_rows, src_rows, params);
-                },
+        let center_dst_base = dst.offset(params.top_ext as isize * dst_s);
+        for r in 0..params.center_h {
+            let r = r as isize;
+            let dst_row = core::slice::from_raw_parts_mut(
+                center_dst_base.offset(r * dst_s).cast::<MaybeUninit<P>>(),
+                bw,
             );
-        });
+            let src_row = core::slice::from_raw_parts(ref_base.offset(r * ref_s), params.center_w);
+            mc::emu_edge_center_row(dst_row, src_row, params.left_ext, params.right_ext);
+        }
+        if params.top_ext != 0 {
+            let first_center =
+                core::slice::from_raw_parts(center_dst_base.cast::<MaybeUninit<P>>(), bw);
+            for r in 0..params.top_ext {
+                let dst_row = core::slice::from_raw_parts_mut(
+                    dst.offset(r as isize * dst_s).cast::<MaybeUninit<P>>(),
+                    bw,
+                );
+                mc::copy_uninit_row(dst_row, first_center);
+            }
+        }
+        if params.bottom_ext != 0 {
+            let last_center = core::slice::from_raw_parts(
+                center_dst_base
+                    .offset((params.center_h - 1) as isize * dst_s)
+                    .cast::<MaybeUninit<P>>(),
+                bw,
+            );
+            for r in (params.top_ext + params.center_h)..bh {
+                let dst_row = core::slice::from_raw_parts_mut(
+                    dst.offset(r as isize * dst_s).cast::<MaybeUninit<P>>(),
+                    bw,
+                );
+                mc::copy_uninit_row(dst_row, last_center);
+            }
+        }
     }
 }
 
@@ -997,6 +1165,7 @@ pub(crate) unsafe fn resize<P: McPixel>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::tables::dav1d_mc_warp_filter;
 
     #[test]
     fn put_8tap_handles_uninit_dst_and_negative_strides() {
@@ -1123,12 +1292,48 @@ mod tests {
     }
 
     #[test]
-    fn warp8x8_and_warp8x8t_initialize_all_outputs_for_12bit() {
+    fn warp8x8_and_warp8x8t_match_exact_12bit_reference() {
         let mut src = [0u16; 15 * 15];
         for (i, v) in src.iter_mut().enumerate() {
             *v = ((i * 97 + 13) & 0xfff) as u16;
         }
         let abcd = [64i16, -32, 48, -16];
+        let mx0 = 128i32;
+        let my0 = -64i32;
+        let bitdepth_max = 0xfff;
+
+        // Direct reference per AV1 12-bit warp equations (intermediate_bits = 2, PREP_BIAS = 8192).
+        let mut mid = [[0i16; 8]; 15];
+        let mut mx = mx0;
+        for y in 0..15 {
+            let mut tmx = mx;
+            for x in 0..8 {
+                let f = &dav1d_mc_warp_filter.0[(64 + ((tmx + 512) >> 10)) as usize];
+                let sum: i32 = (0..8)
+                    .map(|k| i32::from(f[k]) * i32::from(src[y * 15 + x + k]))
+                    .sum();
+                mid[y][x] = ((sum + (1 << 4)) >> 5) as i16;
+                tmx += i32::from(abcd[0]);
+            }
+            mx += i32::from(abcd[1]);
+        }
+        let mut expected_dst = [0u16; 64];
+        let mut expected_tmp = [0i16; 64];
+        let mut my = my0;
+        for y in 0..8 {
+            let mut tmy = my;
+            for x in 0..8 {
+                let f = &dav1d_mc_warp_filter.0[(64 + ((tmy + 512) >> 10)) as usize];
+                let sum: i32 = (0..8)
+                    .map(|k| i32::from(f[k]) * i32::from(mid[y + k][x]))
+                    .sum();
+                expected_dst[y * 8 + x] = ((sum + (1 << 8)) >> 9).clamp(0, bitdepth_max) as u16;
+                expected_tmp[y * 8 + x] = (((sum + (1 << 6)) >> 7) - 8192) as i16;
+                tmy += i32::from(abcd[2]);
+            }
+            my += i32::from(abcd[3]);
+        }
+
         let mut dst = [MaybeUninit::<u16>::uninit(); 8 * 8];
         let mut tmp = [MaybeUninit::<i16>::uninit(); 8 * 8];
         // SAFETY: `src` holds 15x15 samples around `(3, 3)` and outputs are 8x8.
@@ -1139,9 +1344,9 @@ mod tests {
                 src.as_ptr().add(3 * 15 + 3),
                 30,
                 abcd.as_ptr(),
-                128,
-                -64,
-                0xfff,
+                mx0,
+                my0,
+                bitdepth_max,
             );
             warp_affine_8x8t::<u16>(
                 tmp.as_mut_ptr().cast::<i16>(),
@@ -1149,52 +1354,151 @@ mod tests {
                 src.as_ptr().add(3 * 15 + 3),
                 30,
                 abcd.as_ptr(),
-                128,
-                -64,
-                0xfff,
+                mx0,
+                my0,
+                bitdepth_max,
             );
         }
         for i in 0..64 {
             // SAFETY: both outputs were completely written above.
-            let d = unsafe { dst[i].assume_init() };
-            let t = unsafe { tmp[i].assume_init() };
-            assert!(d <= 0xfff);
-            // `warp8x8t` matches `warp8x8` after adding `PREP_BIAS` and rounding `>> 2`.
-            let from_t = ((i32::from(t) + u16::PREP_BIAS + 2) >> 2).clamp(0, 0xfff) as u16;
-            assert!(d.abs_diff(from_t) <= 1);
+            assert_eq!(
+                unsafe { dst[i].assume_init() },
+                expected_dst[i],
+                "warp8x8 mismatch at {i}"
+            );
+            assert_eq!(
+                unsafe { tmp[i].assume_init() },
+                expected_tmp[i],
+                "warp8x8t mismatch at {i}"
+            );
         }
     }
 
     #[test]
-    fn w_mask_420_writes_uninit_dst_and_mask() {
-        let tmp1 = [1000i16; 4 * 4];
-        let tmp2 = [-1000i16; 4 * 4];
-        let mut dst = [MaybeUninit::<u8>::uninit(); 4 * 4];
-        let mut mask = [MaybeUninit::<u8>::uninit(); 2 * 2];
-        // SAFETY: all slices match 4x4 luma / 2x2 420 mask dimensions.
-        unsafe {
-            w_mask::<u8>(
-                dst.as_mut_ptr().cast::<u8>(),
-                4,
-                tmp1.as_ptr(),
-                tmp2.as_ptr(),
-                4,
-                4,
-                mask.as_mut_ptr().cast::<u8>(),
-                0,
-                true,
-                true,
-                255,
-            );
+    fn w_mask_matches_exact_dst_and_mask_across_layouts_signs_and_bitdepths() {
+        let tmp1: [i16; 16] = [
+            -4000, -1500, 0, 500, 1200, 3400, -250, 7700, 900, -3100, 4200, -800, 100, 2600, -5000,
+            6100,
+        ];
+        let tmp2: [i16; 16] = [
+            2000, -100, 100, -2000, 300, 3300, 4000, -1000, -1500, 2900, -300, 1200, -900, 100,
+            1500, -2400,
+        ];
+
+        fn ref_w_mask<P: McPixel>(
+            t1: &[i16; 16],
+            t2: &[i16; 16],
+            sign: i32,
+            ss_hor: bool,
+            ss_ver: bool,
+            bitdepth_max: i32,
+        ) -> ([P; 16], Vec<u8>) {
+            let ib = P::intermediate_bits(bitdepth_max);
+            let bd = P::bitdepth(bitdepth_max);
+            let sh = ib + 6;
+            let rnd = (32 << ib) + P::PREP_BIAS * 64;
+            let mask_sh = bd + ib - 4;
+            let mask_rnd = 1 << (mask_sh - 5);
+            let mut dst = [P::from_i32(0); 16];
+            let mut m_full = [0i32; 16];
+            for i in 0..16 {
+                let diff = i32::from(t1[i]) - i32::from(t2[i]);
+                let m = (38 + ((diff.abs() + mask_rnd) >> mask_sh)).min(64);
+                dst[i] = P::clip((diff * m + i32::from(t2[i]) * 64 + rnd) >> sh, bitdepth_max);
+                m_full[i] = m;
+            }
+            let mask = match (ss_hor, ss_ver) {
+                (false, false) => m_full.iter().map(|&m| m as u8).collect(),
+                (true, false) => (0..4)
+                    .flat_map(|y| {
+                        (0..2).map(move |k| {
+                            ((m_full[y * 4 + k * 2] + m_full[y * 4 + k * 2 + 1] + 1 - sign) >> 1)
+                                as u8
+                        })
+                    })
+                    .collect(),
+                (true, true) => (0..2)
+                    .flat_map(|yp| {
+                        (0..2).map(move |k| {
+                            let y0 = yp * 2;
+                            let sum = m_full[y0 * 4 + k * 2]
+                                + m_full[y0 * 4 + k * 2 + 1]
+                                + m_full[(y0 + 1) * 4 + k * 2]
+                                + m_full[(y0 + 1) * 4 + k * 2 + 1];
+                            ((sum + 2 - sign) >> 2) as u8
+                        })
+                    })
+                    .collect(),
+                _ => unreachable!(),
+            };
+            (dst, mask)
         }
-        for slot in &dst {
-            // SAFETY: initialized by `w_mask`.
-            let _ = unsafe { slot.assume_init() };
-        }
-        for slot in &mask {
-            // SAFETY: initialized by `w_mask`.
-            let m = unsafe { slot.assume_init() };
-            assert!((38..=64).contains(&m));
+
+        for &(ss_hor, ss_ver) in &[(false, false), (true, false), (true, true)] {
+            let mask_len = (4 >> usize::from(ss_hor)) * (4 >> usize::from(ss_ver));
+            for sign in [0, 1] {
+                // 8-bit
+                let (exp_dst8, exp_mask8) =
+                    ref_w_mask::<u8>(&tmp1, &tmp2, sign, ss_hor, ss_ver, 255);
+                let mut dst8 = [MaybeUninit::<u8>::uninit(); 16];
+                let mut mask8 = vec![MaybeUninit::<u8>::uninit(); mask_len];
+                // SAFETY: 4x4 block with matching mask buffer size.
+                unsafe {
+                    w_mask::<u8>(
+                        dst8.as_mut_ptr().cast::<u8>(),
+                        4,
+                        tmp1.as_ptr(),
+                        tmp2.as_ptr(),
+                        4,
+                        4,
+                        mask8.as_mut_ptr().cast::<u8>(),
+                        sign,
+                        ss_hor,
+                        ss_ver,
+                        255,
+                    );
+                }
+                for i in 0..16 {
+                    // SAFETY: initialized by `w_mask`.
+                    assert_eq!(unsafe { dst8[i].assume_init() }, exp_dst8[i]);
+                }
+                for i in 0..mask_len {
+                    // SAFETY: initialized by `w_mask`.
+                    assert_eq!(unsafe { mask8[i].assume_init() }, exp_mask8[i]);
+                }
+
+                // 10-bit and 12-bit
+                for bitdepth_max in [0x3ff, 0xfff] {
+                    let (exp_dst16, exp_mask16) =
+                        ref_w_mask::<u16>(&tmp1, &tmp2, sign, ss_hor, ss_ver, bitdepth_max);
+                    let mut dst16 = [MaybeUninit::<u16>::uninit(); 16];
+                    let mut mask16 = vec![MaybeUninit::<u8>::uninit(); mask_len];
+                    // SAFETY: 4x4 16-bit block (stride 8 bytes) with matching mask buffer size.
+                    unsafe {
+                        w_mask::<u16>(
+                            dst16.as_mut_ptr().cast::<u16>(),
+                            8,
+                            tmp1.as_ptr(),
+                            tmp2.as_ptr(),
+                            4,
+                            4,
+                            mask16.as_mut_ptr().cast::<u8>(),
+                            sign,
+                            ss_hor,
+                            ss_ver,
+                            bitdepth_max,
+                        );
+                    }
+                    for i in 0..16 {
+                        // SAFETY: initialized by `w_mask`.
+                        assert_eq!(unsafe { dst16[i].assume_init() }, exp_dst16[i]);
+                    }
+                    for i in 0..mask_len {
+                        // SAFETY: initialized by `w_mask`.
+                        assert_eq!(unsafe { mask16[i].assume_init() }, exp_mask16[i]);
+                    }
+                }
+            }
         }
     }
 
