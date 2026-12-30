@@ -10,196 +10,186 @@
  */
 
 // Ported from upstream/aom/av1/common/av1_inv_txfm2d.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom_dsp::aom_dsp_common::clip_pixel_highbd;
 use crate::av1::common::av1_inv_txfm1d::{
-    av1_iadst16, av1_iadst4, av1_iadst8, av1_idct16, av1_idct32, av1_idct4, av1_idct64, av1_idct8,
-    av1_iidentity16_c, av1_iidentity32_c, av1_iidentity4_c, av1_iidentity8_c, clamp_value,
+    clamp_value, iadst16, iadst4, iadst8, idct16, idct32, idct4, idct64, idct8, iidentity16,
+    iidentity32, iidentity4, iidentity8,
 };
-use crate::av1::common::av1_rtcd::av1_round_shift_array;
 use crate::av1::common::av1_txfm::{
-    av1_txfm_stage_num_list, av1_txfm_type_ls, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx,
-    range_check_value, round_shift, set_flip_cfg,
+    av1_txfm_stage_num_list, av1_txfm_type_ls, flip_cfg, get_rect_tx_log_ratio, get_txh_idx,
+    get_txw_idx, round_shift, round_shift_array,
 };
 use crate::av1::common::common_data::{htx_tab, tx_size_high, tx_size_wide, vtx_tab};
 use crate::platform::c_assert;
 use crate::types::*;
-use libc::{abs, memcpy, memset};
 
-static NewInvSqrt2: i32 = 2896;
-#[inline]
-extern "C-unwind" fn highbd_clip_pixel_add(dest: u16, trans: tran_high_t, bd: i32) -> u16 {
-    return clip_pixel_highbd(dest as i32 + trans as i32, bd);
+const NEW_INV_SQRT2: i32 = 2896;
+
+type SafeTxfm1dFn = fn(&[i32], &mut [i32], i8, &[i8]);
+
+#[derive(Clone, Copy)]
+pub(crate) struct InvTxfm2dCfg {
+    pub tx_size: TX_SIZE,
+    pub ud_flip: bool,
+    pub lr_flip: bool,
+    pub shift: [i8; 2],
+    pub cos_bit_col: i8,
+    pub cos_bit_row: i8,
+    pub stage_range_col: [i8; 12],
+    pub stage_range_row: [i8; 12],
+    pub txfm_type_col: TXFM_TYPE,
+    pub txfm_type_row: TXFM_TYPE,
+    pub stage_num_col: usize,
+    pub stage_num_row: usize,
 }
+
 #[inline]
-unsafe extern "C-unwind" fn clamp_buf(buf: *mut i32, size: i32, bit: i8) {
-    let mut i: i32 = 0;
-    while (i as i32) < size {
-        *buf.offset(i as isize) = clamp_value(*buf.offset(i as isize), bit);
-        i += 1;
+pub(crate) fn highbd_clip_pixel_add(dest: u16, trans: i32, bd: i32) -> u16 {
+    clip_pixel_highbd(i32::from(dest).saturating_add(trans), bd)
+}
+
+#[inline]
+pub(crate) fn add_residual_row(dst: &mut [u16], residual: &[i32], bd: i32) {
+    for (d, &r) in dst.iter_mut().zip(residual) {
+        *d = highbd_clip_pixel_add(*d, r, bd);
     }
 }
-static inv_start_range: [i8; 19] = [5, 6, 7, 7, 7, 5, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7];
-pub unsafe extern "C-unwind" fn av1_highbd_iwht4x4_16_add_c(
-    input: *const tran_low_t,
-    dest8: *mut u8,
-    stride: i32,
-    bd: i32,
-) {
-    let mut i: i32 = 0;
-    let mut output: [tran_low_t; 16] = [0; 16];
-    let mut a1: tran_low_t = 0;
-    let mut b1: tran_low_t = 0;
-    let mut c1: tran_low_t = 0;
-    let mut d1: tran_low_t = 0;
-    let mut e1: tran_low_t = 0;
-    let mut ip: *const tran_low_t = input;
-    let mut op: *mut tran_low_t = output.as_mut_ptr();
-    let mut dest: *mut u16 = ((dest8 as usize) << 1) as *mut u16;
-    i = 0;
-    while i < 4 {
-        a1 = *ip.offset((4 * 0) as isize) >> UNIT_QUANT_SHIFT;
-        c1 = *ip.offset((4 * 1) as isize) >> UNIT_QUANT_SHIFT;
-        d1 = *ip.offset((4 * 2) as isize) >> UNIT_QUANT_SHIFT;
-        b1 = *ip.offset((4 * 3) as isize) >> UNIT_QUANT_SHIFT;
+
+#[inline]
+fn clamp_buf(buf: &mut [i32], bit: i8) {
+    for v in buf.iter_mut() {
+        *v = clamp_value(*v, bit);
+    }
+}
+
+static INV_START_RANGE: [i8; 19] = [5, 6, 7, 7, 7, 5, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7];
+
+static INV_TXFM_SHIFT_LS: [[i8; 2]; 19] = [
+    [0, -4],  // TX_4X4
+    [-1, -4], // TX_8X8
+    [-2, -4], // TX_16X16
+    [-2, -4], // TX_32X32
+    [-2, -4], // TX_64X64
+    [0, -4],  // TX_4X8
+    [0, -4],  // TX_8X4
+    [-1, -4], // TX_8X16
+    [-1, -4], // TX_16X8
+    [-1, -4], // TX_16X32
+    [-1, -4], // TX_32X16
+    [-1, -4], // TX_32X64
+    [-1, -4], // TX_64X32
+    [-1, -4], // TX_4X16
+    [-1, -4], // TX_16X4
+    [-2, -4], // TX_8X32
+    [-2, -4], // TX_32X8
+    [-2, -4], // TX_16X64
+    [-2, -4], // TX_64X16
+];
+
+// Kept for SIMD inverse-transform kernels that index `av1_inv_txfm_shift_ls[tx_size]`.
+pub static mut av1_inv_txfm_shift_ls: [*const i8; 19] = [
+    INV_TXFM_SHIFT_LS[0].as_ptr(),
+    INV_TXFM_SHIFT_LS[1].as_ptr(),
+    INV_TXFM_SHIFT_LS[2].as_ptr(),
+    INV_TXFM_SHIFT_LS[3].as_ptr(),
+    INV_TXFM_SHIFT_LS[4].as_ptr(),
+    INV_TXFM_SHIFT_LS[5].as_ptr(),
+    INV_TXFM_SHIFT_LS[6].as_ptr(),
+    INV_TXFM_SHIFT_LS[7].as_ptr(),
+    INV_TXFM_SHIFT_LS[8].as_ptr(),
+    INV_TXFM_SHIFT_LS[9].as_ptr(),
+    INV_TXFM_SHIFT_LS[10].as_ptr(),
+    INV_TXFM_SHIFT_LS[11].as_ptr(),
+    INV_TXFM_SHIFT_LS[12].as_ptr(),
+    INV_TXFM_SHIFT_LS[13].as_ptr(),
+    INV_TXFM_SHIFT_LS[14].as_ptr(),
+    INV_TXFM_SHIFT_LS[15].as_ptr(),
+    INV_TXFM_SHIFT_LS[16].as_ptr(),
+    INV_TXFM_SHIFT_LS[17].as_ptr(),
+    INV_TXFM_SHIFT_LS[18].as_ptr(),
+];
+
+static IADST4_RANGE: [i8; 7] = [0, 1, 0, 0, 0, 0, 0];
+
+/// Safe 4x4 inverse Walsh-Hadamard transform (full 16 coefficients).
+/// Returns row-major 4x4 residuals to add to the destination block.
+pub(crate) fn highbd_iwht4x4_16_residual(input: &[tran_low_t; 16]) -> [[tran_low_t; 4]; 4] {
+    let mut intermediate = [0 as tran_low_t; 16];
+    for i in 0..4 {
+        let mut a1 = input[i] >> UNIT_QUANT_SHIFT;
+        let mut c1 = input[4 + i] >> UNIT_QUANT_SHIFT;
+        let mut d1 = input[8 + i] >> UNIT_QUANT_SHIFT;
+        let mut b1 = input[12 + i] >> UNIT_QUANT_SHIFT;
         a1 += c1;
         d1 -= b1;
-        e1 = a1 - d1 >> 1;
+        let e1 = (a1 - d1) >> 1;
         b1 = e1 - b1;
         c1 = e1 - c1;
         a1 -= b1;
         d1 += c1;
-        *op.offset((4 * 0) as isize) = a1;
-        *op.offset((4 * 1) as isize) = b1;
-        *op.offset((4 * 2) as isize) = c1;
-        *op.offset((4 * 3) as isize) = d1;
-        ip = ip.offset(1);
-        op = op.offset(1);
-        i += 1;
+        intermediate[i] = a1;
+        intermediate[4 + i] = b1;
+        intermediate[8 + i] = c1;
+        intermediate[12 + i] = d1;
     }
-    ip = output.as_mut_ptr();
-    i = 0;
-    while i < 4 {
-        a1 = *ip.offset(0);
-        c1 = *ip.offset(1);
-        d1 = *ip.offset(2);
-        b1 = *ip.offset(3);
+
+    let mut res = [[0 as tran_low_t; 4]; 4];
+    for i in 0..4 {
+        let mut a1 = intermediate[4 * i];
+        let mut c1 = intermediate[4 * i + 1];
+        let mut d1 = intermediate[4 * i + 2];
+        let mut b1 = intermediate[4 * i + 3];
         a1 += c1;
         d1 -= b1;
-        e1 = a1 - d1 >> 1;
+        let e1 = (a1 - d1) >> 1;
         b1 = e1 - b1;
         c1 = e1 - c1;
         a1 -= b1;
         d1 += c1;
-        range_check_value(a1 as i32, (bd + 1) as i8);
-        range_check_value(b1 as i32, (bd + 1) as i8);
-        range_check_value(c1 as i32, (bd + 1) as i8);
-        range_check_value(d1 as i32, (bd + 1) as i8);
-        *dest.offset((stride * 0) as isize) =
-            highbd_clip_pixel_add(*dest.offset((stride * 0) as isize), a1 as tran_high_t, bd);
-        *dest.offset((stride * 1) as isize) =
-            highbd_clip_pixel_add(*dest.offset((stride * 1) as isize), b1 as tran_high_t, bd);
-        *dest.offset((stride * 2) as isize) =
-            highbd_clip_pixel_add(*dest.offset((stride * 2) as isize), c1 as tran_high_t, bd);
-        *dest.offset((stride * 3) as isize) =
-            highbd_clip_pixel_add(*dest.offset((stride * 3) as isize), d1 as tran_high_t, bd);
-        ip = ip.offset(4);
-        dest = dest.offset(1);
-        i += 1;
+        res[0][i] = a1;
+        res[1][i] = b1;
+        res[2][i] = c1;
+        res[3][i] = d1;
     }
+    res
 }
-pub unsafe extern "C-unwind" fn av1_highbd_iwht4x4_1_add_c(
-    in_0: *const tran_low_t,
-    dest8: *mut u8,
-    dest_stride: i32,
-    bd: i32,
-) {
-    let mut i: i32 = 0;
-    let mut a1: tran_low_t = 0;
-    let mut e1: tran_low_t = 0;
-    let mut tmp: [tran_low_t; 4] = [0; 4];
-    let mut ip: *const tran_low_t = in_0;
-    let op: *mut tran_low_t = tmp.as_mut_ptr();
-    let mut dest: *mut u16 = ((dest8 as usize) << 1) as *mut u16;
-    a1 = *ip.offset((0 * 4) as isize) >> UNIT_QUANT_SHIFT;
-    e1 = a1 >> 1;
+
+/// Safe 4x4 DC-only inverse Walsh-Hadamard transform (`eob <= 1`).
+/// Returns row-major 4x4 residuals to add to the destination block.
+pub(crate) fn highbd_iwht4x4_1_residual(dc: tran_low_t) -> [[tran_low_t; 4]; 4] {
+    let mut a1 = dc >> UNIT_QUANT_SHIFT;
+    let e1 = a1 >> 1;
     a1 -= e1;
-    *op.offset(0) = a1;
-    let fresh0 = &raw mut *op.offset(3);
-    *fresh0 = e1;
-    let fresh1 = &raw mut *op.offset(2);
-    *fresh1 = *fresh0;
-    *op.offset(1) = *fresh1;
-    ip = tmp.as_mut_ptr();
-    i = 0;
-    while i < 4 {
-        e1 = *ip.offset(0) >> 1;
-        a1 = *ip.offset(0) - e1;
-        *dest.offset((dest_stride * 0) as isize) = highbd_clip_pixel_add(
-            *dest.offset((dest_stride * 0) as isize),
-            a1 as tran_high_t,
-            bd,
-        );
-        *dest.offset((dest_stride * 1) as isize) = highbd_clip_pixel_add(
-            *dest.offset((dest_stride * 1) as isize),
-            e1 as tran_high_t,
-            bd,
-        );
-        *dest.offset((dest_stride * 2) as isize) = highbd_clip_pixel_add(
-            *dest.offset((dest_stride * 2) as isize),
-            e1 as tran_high_t,
-            bd,
-        );
-        *dest.offset((dest_stride * 3) as isize) = highbd_clip_pixel_add(
-            *dest.offset((dest_stride * 3) as isize),
-            e1 as tran_high_t,
-            bd,
-        );
-        ip = ip.offset(1);
-        dest = dest.offset(1);
-        i += 1;
+    let tmp = [a1, e1, e1, e1];
+
+    let mut res = [[0 as tran_low_t; 4]; 4];
+    for i in 0..4 {
+        let col_e1 = tmp[i] >> 1;
+        let col_a1 = tmp[i] - col_e1;
+        res[0][i] = col_a1;
+        res[1][i] = col_e1;
+        res[2][i] = col_e1;
+        res[3][i] = col_e1;
     }
+    res
 }
+
 #[inline]
-extern "C-unwind" fn inv_txfm_type_to_func(txfm_type: TXFM_TYPE) -> TxfmFunc {
-    match txfm_type as i32 {
-        0 => {
-            return Some(av1_idct4);
-        }
-        1 => {
-            return Some(av1_idct8);
-        }
-        2 => {
-            return Some(av1_idct16);
-        }
-        3 => {
-            return Some(av1_idct32);
-        }
-        4 => {
-            return Some(av1_idct64);
-        }
-        5 => {
-            return Some(av1_iadst4);
-        }
-        6 => {
-            return Some(av1_iadst8);
-        }
-        7 => {
-            return Some(av1_iadst16);
-        }
-        8 => {
-            return Some(av1_iidentity4_c);
-        }
-        9 => {
-            return Some(av1_iidentity8_c);
-        }
-        10 => {
-            return Some(av1_iidentity16_c);
-        }
-        11 => {
-            return Some(av1_iidentity32_c);
-        }
+fn inv_txfm_type_to_func(txfm_type: TXFM_TYPE) -> SafeTxfm1dFn {
+    match u32::from(txfm_type) {
+        TXFM_TYPE_DCT4 => idct4,
+        TXFM_TYPE_DCT8 => idct8,
+        TXFM_TYPE_DCT16 => idct16,
+        TXFM_TYPE_DCT32 => idct32,
+        TXFM_TYPE_DCT64 => idct64,
+        TXFM_TYPE_ADST4 => iadst4,
+        TXFM_TYPE_ADST8 => iadst8,
+        TXFM_TYPE_ADST16 => iadst16,
+        TXFM_TYPE_IDENTITY4 => iidentity4,
+        TXFM_TYPE_IDENTITY8 => iidentity8,
+        TXFM_TYPE_IDENTITY16 => iidentity16,
+        TXFM_TYPE_IDENTITY32 => iidentity32,
         _ => {
             c_assert!(
                 false,
@@ -208,118 +198,55 @@ extern "C-unwind" fn inv_txfm_type_to_func(txfm_type: TXFM_TYPE) -> TxfmFunc {
                 130,
                 c"inv_txfm_type_to_func"
             );
-            return None;
+            idct4
         }
-    };
-}
-static inv_shift_4x4: [i8; 2] = [0, -4];
-static inv_shift_8x8: [i8; 2] = [-1, -4];
-static inv_shift_16x16: [i8; 2] = [-2, -4];
-static inv_shift_32x32: [i8; 2] = [-2, -4];
-static inv_shift_64x64: [i8; 2] = [-2, -4];
-static inv_shift_4x8: [i8; 2] = [0, -4];
-static inv_shift_8x4: [i8; 2] = [0, -4];
-static inv_shift_8x16: [i8; 2] = [-1, -4];
-static inv_shift_16x8: [i8; 2] = [-1, -4];
-static inv_shift_16x32: [i8; 2] = [-1, -4];
-static inv_shift_32x16: [i8; 2] = [-1, -4];
-static inv_shift_32x64: [i8; 2] = [-1, -4];
-static inv_shift_64x32: [i8; 2] = [-1, -4];
-static inv_shift_4x16: [i8; 2] = [-1, -4];
-static inv_shift_16x4: [i8; 2] = [-1, -4];
-static inv_shift_8x32: [i8; 2] = [-2, -4];
-static inv_shift_32x8: [i8; 2] = [-2, -4];
-static inv_shift_16x64: [i8; 2] = [-2, -4];
-static inv_shift_64x16: [i8; 2] = [-2, -4];
-pub static mut av1_inv_txfm_shift_ls: [*const i8; 19] = [
-    core::ptr::addr_of!(inv_shift_4x4).cast::<i8>(),
-    core::ptr::addr_of!(inv_shift_8x8).cast::<i8>(),
-    core::ptr::addr_of!(inv_shift_16x16).cast::<i8>(),
-    core::ptr::addr_of!(inv_shift_32x32).cast::<i8>(),
-    core::ptr::addr_of!(inv_shift_64x64).cast::<i8>(),
-    core::ptr::addr_of!(inv_shift_4x8).cast::<i8>(),
-    core::ptr::addr_of!(inv_shift_8x4).cast::<i8>(),
-    core::ptr::addr_of!(inv_shift_8x16).cast::<i8>(),
-    core::ptr::addr_of!(inv_shift_16x8).cast::<i8>(),
-    core::ptr::addr_of!(inv_shift_16x32).cast::<i8>(),
-    core::ptr::addr_of!(inv_shift_32x16).cast::<i8>(),
-    core::ptr::addr_of!(inv_shift_32x64).cast::<i8>(),
-    core::ptr::addr_of!(inv_shift_64x32).cast::<i8>(),
-    core::ptr::addr_of!(inv_shift_4x16).cast::<i8>(),
-    core::ptr::addr_of!(inv_shift_16x4).cast::<i8>(),
-    core::ptr::addr_of!(inv_shift_8x32).cast::<i8>(),
-    core::ptr::addr_of!(inv_shift_32x8).cast::<i8>(),
-    core::ptr::addr_of!(inv_shift_16x64).cast::<i8>(),
-    core::ptr::addr_of!(inv_shift_64x16).cast::<i8>(),
-];
-static iadst4_range: [i8; 7] = [0, 1, 0, 0, 0, 0, 0];
-pub unsafe extern "C-unwind" fn av1_get_inv_txfm_cfg(
-    tx_type: TX_TYPE,
-    tx_size: TX_SIZE,
-    cfg: *mut TXFM_2D_FLIP_CFG,
-) {
-    c_assert!(
-        !cfg.is_null(),
-        c"cfg != NULL",
-        c"upstream/aom/av1/common/av1_inv_txfm2d.c",
-        166,
-        c"av1_get_inv_txfm_cfg"
-    );
-    (*cfg).tx_size = tx_size;
-    memset(
-        &raw mut (*cfg).stage_range_col as *mut [i8; 12] as *mut core::ffi::c_void,
-        0,
-        ::core::mem::size_of::<[i8; 12]>() as usize,
-    );
-    memset(
-        &raw mut (*cfg).stage_range_row as *mut [i8; 12] as *mut core::ffi::c_void,
-        0,
-        ::core::mem::size_of::<[i8; 12]>() as usize,
-    );
-    set_flip_cfg(tx_type, cfg);
-    let tx_type_1d_col: TX_TYPE_1D = vtx_tab[tx_type as usize];
-    let tx_type_1d_row: TX_TYPE_1D = htx_tab[tx_type as usize];
-    (*cfg).shift = av1_inv_txfm_shift_ls[tx_size as usize];
-    let txw_idx: i32 = get_txw_idx(tx_size) as i32;
-    let txh_idx: i32 = get_txh_idx(tx_size) as i32;
-    (*cfg).cos_bit_col = INV_COS_BIT as i8;
-    (*cfg).cos_bit_row = INV_COS_BIT as i8;
-    (*cfg).txfm_type_col = av1_txfm_type_ls[txh_idx as usize][tx_type_1d_col as usize];
-    if (*cfg).txfm_type_col as i32 == TXFM_TYPE_ADST4 as i32 {
-        memcpy(
-            ((*cfg).stage_range_col).as_mut_ptr() as *mut core::ffi::c_void,
-            core::ptr::addr_of!(iadst4_range).cast::<i8>() as *const core::ffi::c_void,
-            ::core::mem::size_of::<[i8; 7]>() as usize,
-        );
     }
-    (*cfg).txfm_type_row = av1_txfm_type_ls[txw_idx as usize][tx_type_1d_row as usize];
-    if (*cfg).txfm_type_row as i32 == TXFM_TYPE_ADST4 as i32 {
-        memcpy(
-            ((*cfg).stage_range_row).as_mut_ptr() as *mut core::ffi::c_void,
-            core::ptr::addr_of!(iadst4_range).cast::<i8>() as *const core::ffi::c_void,
-            ::core::mem::size_of::<[i8; 7]>() as usize,
-        );
-    }
-    (*cfg).stage_num_col = av1_txfm_stage_num_list[(*cfg).txfm_type_col as usize] as i32;
-    (*cfg).stage_num_row = av1_txfm_stage_num_list[(*cfg).txfm_type_row as usize] as i32;
 }
-pub unsafe extern "C-unwind" fn av1_gen_inv_stage_range(
-    stage_range_col: *mut i8,
-    stage_range_row: *mut i8,
-    cfg: *const TXFM_2D_FLIP_CFG,
+
+pub(crate) fn get_inv_txfm_cfg(tx_type: TX_TYPE, tx_size: TX_SIZE) -> InvTxfm2dCfg {
+    let (ud_flip, lr_flip) = flip_cfg(tx_type);
+    let tx_type_1d_col = vtx_tab[tx_type as usize];
+    let tx_type_1d_row = htx_tab[tx_type as usize];
+    let txw_idx = get_txw_idx(tx_size) as usize;
+    let txh_idx = get_txh_idx(tx_size) as usize;
+    let txfm_type_col = av1_txfm_type_ls[txh_idx][tx_type_1d_col as usize];
+    let txfm_type_row = av1_txfm_type_ls[txw_idx][tx_type_1d_row as usize];
+
+    let mut stage_range_col = [0i8; 12];
+    if u32::from(txfm_type_col) == TXFM_TYPE_ADST4 {
+        stage_range_col[..7].copy_from_slice(&IADST4_RANGE);
+    }
+    let mut stage_range_row = [0i8; 12];
+    if u32::from(txfm_type_row) == TXFM_TYPE_ADST4 {
+        stage_range_row[..7].copy_from_slice(&IADST4_RANGE);
+    }
+
+    InvTxfm2dCfg {
+        tx_size,
+        ud_flip: ud_flip != 0,
+        lr_flip: lr_flip != 0,
+        shift: INV_TXFM_SHIFT_LS[tx_size as usize],
+        cos_bit_col: INV_COS_BIT as i8,
+        cos_bit_row: INV_COS_BIT as i8,
+        stage_range_col,
+        stage_range_row,
+        txfm_type_col,
+        txfm_type_row,
+        stage_num_col: av1_txfm_stage_num_list[txfm_type_col as usize] as usize,
+        stage_num_row: av1_txfm_stage_num_list[txfm_type_row as usize] as usize,
+    }
+}
+
+pub(crate) fn gen_inv_stage_range(
+    cfg: &InvTxfm2dCfg,
     tx_size: TX_SIZE,
     bd: i32,
-) {
-    let fwd_shift: i32 = inv_start_range[tx_size as usize] as i32;
-    let shift: *const i8 = (*cfg).shift;
-    let mut opt_range_row: i8 = 0;
-    let mut opt_range_col: i8 = 0;
-    if bd == 8 {
-        opt_range_row = 16 as i8;
-        opt_range_col = 16 as i8;
+) -> ([i8; 12], [i8; 12]) {
+    let fwd_shift = i32::from(INV_START_RANGE[tx_size as usize]);
+    let (opt_range_row, opt_range_col): (i8, i8) = if bd == 8 {
+        (16, 16)
     } else if bd == 10 {
-        opt_range_row = 18 as i8;
-        opt_range_col = 16 as i8;
+        (18, 16)
     } else {
         c_assert!(
             bd == 12,
@@ -328,223 +255,196 @@ pub unsafe extern "C-unwind" fn av1_gen_inv_stage_range(
             203,
             c"av1_gen_inv_stage_range"
         );
-        opt_range_row = 20 as i8;
-        opt_range_col = 18 as i8;
-    }
-    let mut i: i32 = 0;
-    while i < (*cfg).stage_num_row && i < MAX_TXFM_STAGE_NUM {
-        let real_range_row: i32 = (*cfg).stage_range_row[i as usize] as i32 + fwd_shift + bd + 1;
-        if (*cfg).txfm_type_row as i32 == TXFM_TYPE_ADST4 as i32 && i == 1 {
-            *stage_range_row.offset(i as isize) = opt_range_row;
-        } else {
+        (20, 18)
+    };
+
+    let mut stage_range_row = [0i8; 12];
+    let mut stage_range_col = [0i8; 12];
+
+    let max_stages = MAX_TXFM_STAGE_NUM as usize;
+    for i in 0..cfg.stage_num_row.min(max_stages) {
+        let real_range_row = i32::from(cfg.stage_range_row[i]) + fwd_shift + bd + 1;
+        if !(u32::from(cfg.txfm_type_row) == TXFM_TYPE_ADST4 && i == 1) {
             c_assert!(
-                opt_range_row as i32 >= real_range_row,
+                i32::from(opt_range_row) >= real_range_row,
                 c"opt_range_row >= real_range_row",
                 c"upstream/aom/av1/common/av1_inv_txfm2d.c",
                 216,
                 c"av1_gen_inv_stage_range"
             );
-            *stage_range_row.offset(i as isize) = opt_range_row;
         }
-        i += 1;
+        stage_range_row[i] = opt_range_row;
     }
-    let mut i_0: i32 = 0;
-    while i_0 < (*cfg).stage_num_col && i_0 < MAX_TXFM_STAGE_NUM {
-        let real_range_col: i32 = (*cfg).stage_range_col[i_0 as usize] as i32
-            + fwd_shift
-            + *shift.offset(0) as i32
-            + bd
-            + 1;
-        if (*cfg).txfm_type_col as i32 == TXFM_TYPE_ADST4 as i32 && i_0 == 1 {
-            *stage_range_col.offset(i_0 as isize) = opt_range_col;
-        } else {
+
+    for i in 0..cfg.stage_num_col.min(max_stages) {
+        let real_range_col =
+            i32::from(cfg.stage_range_col[i]) + fwd_shift + i32::from(cfg.shift[0]) + bd + 1;
+        if !(u32::from(cfg.txfm_type_col) == TXFM_TYPE_ADST4 && i == 1) {
             c_assert!(
-                opt_range_col as i32 >= real_range_col,
+                i32::from(opt_range_col) >= real_range_col,
                 c"opt_range_col >= real_range_col",
                 c"upstream/aom/av1/common/av1_inv_txfm2d.c",
                 230,
                 c"av1_gen_inv_stage_range"
             );
-            *stage_range_col.offset(i_0 as isize) = opt_range_col;
         }
-        i_0 += 1;
+        stage_range_col[i] = opt_range_col;
     }
+
+    (stage_range_col, stage_range_row)
 }
-#[inline]
-unsafe extern "C-unwind" fn inv_txfm2d_add_c(
-    input: *const i32,
-    output: *mut u16,
-    stride: i32,
-    cfg: *mut TXFM_2D_FLIP_CFG,
-    txfm_buf: *mut i32,
+
+/// Safe 2D inverse transform core: reads `min(w, 32) * min(h, 32)` coefficients
+/// from `input` and writes `w * h` row-major residual values (with `lr_flip`
+/// and `ud_flip` applied) into `residual[..w * h]`.
+pub(crate) fn inv_txfm2d_compute(
+    input: &[i32],
+    residual: &mut [i32],
+    tx_type: TX_TYPE,
     tx_size: TX_SIZE,
     bd: i32,
 ) {
-    let txfm_size_col: i32 = tx_size_wide[(*cfg).tx_size as usize];
-    let txfm_size_row: i32 = tx_size_high[(*cfg).tx_size as usize];
-    let shift: *const i8 = (*cfg).shift;
-    let rect_type: i32 = get_rect_tx_log_ratio(txfm_size_col, txfm_size_row) as i32;
-    let mut stage_range_row: [i8; 12] = [0; 12];
-    let mut stage_range_col: [i8; 12] = [0; 12];
+    let cfg = get_inv_txfm_cfg(tx_type, tx_size);
+    let w = tx_size_wide[cfg.tx_size as usize] as usize;
+    let h = tx_size_high[cfg.tx_size as usize] as usize;
+    let input_w = w.min(32);
+    let input_h = h.min(32);
+    let rect_type = get_rect_tx_log_ratio(w as i32, h as i32);
+
     c_assert!(
-        (*cfg).stage_num_row <= 12,
+        cfg.stage_num_row <= MAX_TXFM_STAGE_NUM as usize,
         c"cfg->stage_num_row <= MAX_TXFM_STAGE_NUM",
         c"upstream/aom/av1/common/av1_inv_txfm2d.c",
         253,
         c"inv_txfm2d_add_c"
     );
     c_assert!(
-        (*cfg).stage_num_col <= 12,
+        cfg.stage_num_col <= MAX_TXFM_STAGE_NUM as usize,
         c"cfg->stage_num_col <= MAX_TXFM_STAGE_NUM",
         c"upstream/aom/av1/common/av1_inv_txfm2d.c",
         254,
         c"inv_txfm2d_add_c"
     );
-    av1_gen_inv_stage_range(
-        stage_range_col.as_mut_ptr(),
-        stage_range_row.as_mut_ptr(),
-        cfg,
-        tx_size,
-        bd,
-    );
-    let cos_bit_col: i8 = (*cfg).cos_bit_col;
-    let cos_bit_row: i8 = (*cfg).cos_bit_row;
-    let txfm_func_col: TxfmFunc = inv_txfm_type_to_func((*cfg).txfm_type_col) as TxfmFunc;
-    let txfm_func_row: TxfmFunc = inv_txfm_type_to_func((*cfg).txfm_type_row) as TxfmFunc;
-    let buf_offset: i32 = if txfm_size_row > txfm_size_col {
-        txfm_size_row
-    } else {
-        txfm_size_col
-    };
-    let temp_in: *mut i32 = txfm_buf;
-    let temp_out: *mut i32 = temp_in.offset(buf_offset as isize);
-    let buf: *mut i32 = temp_out.offset(buf_offset as isize);
-    let mut buf_ptr: *mut i32 = buf;
-    let mut c: i32 = 0;
-    let mut r: i32 = 0;
-    r = 0;
-    while r < txfm_size_row {
-        if abs(rect_type) == 1 {
-            c = 0;
-            while c < txfm_size_col {
-                *temp_in.offset(c as isize) = round_shift(
-                    *input.offset((c * txfm_size_row + r) as isize) as i64 * NewInvSqrt2 as i64,
-                    NewSqrt2Bits as i32,
-                );
-                c += 1;
+
+    let (stage_range_col, stage_range_row) = gen_inv_stage_range(&cfg, tx_size, bd);
+    let txfm_func_col = inv_txfm_type_to_func(cfg.txfm_type_col);
+    let txfm_func_row = inv_txfm_type_to_func(cfg.txfm_type_row);
+
+    let mut temp_in = [0i32; 64];
+    let mut temp_out = [0i32; 64];
+    let scale_rect = rect_type.abs() == 1;
+    let row_clamp_bit = (bd + 8) as i8;
+    let col_clamp_bit = (bd + 6).max(16) as i8;
+    let shift0 = -i32::from(cfg.shift[0]);
+    let shift1 = -i32::from(cfg.shift[1]);
+
+    // Row transforms: transpose column-major `input` (zero-padded past 32x32)
+    // into row-major intermediate `residual`.
+    for r in 0..h {
+        let row_out = &mut residual[r * w..(r + 1) * w];
+        if r < input_h {
+            if scale_rect {
+                for c in 0..input_w {
+                    temp_in[c] = round_shift(
+                        i64::from(input[c * input_h + r]) * i64::from(NEW_INV_SQRT2),
+                        NewSqrt2Bits,
+                    );
+                }
+            } else {
+                for c in 0..input_w {
+                    temp_in[c] = input[c * input_h + r];
+                }
             }
-            clamp_buf(temp_in, txfm_size_col as i32, (bd + 8) as i8);
-            txfm_func_row.expect("non-null function pointer")(
-                temp_in,
-                buf_ptr,
-                cos_bit_row,
-                stage_range_row.as_mut_ptr(),
-            );
+            if input_w < w {
+                temp_in[input_w..w].fill(0);
+            }
         } else {
-            c = 0;
-            while c < txfm_size_col {
-                *temp_in.offset(c as isize) = *input.offset((c * txfm_size_row + r) as isize);
-                c += 1;
-            }
-            clamp_buf(temp_in, txfm_size_col as i32, (bd + 8) as i8);
-            txfm_func_row.expect("non-null function pointer")(
-                temp_in,
-                buf_ptr,
-                cos_bit_row,
-                stage_range_row.as_mut_ptr(),
-            );
+            temp_in[..w].fill(0);
         }
-        av1_round_shift_array.expect("non-null function pointer")(
-            buf_ptr,
-            txfm_size_col,
-            -(*shift.offset(0) as i32),
-        );
-        buf_ptr = buf_ptr.offset(txfm_size_col as isize);
-        r += 1;
+        clamp_buf(&mut temp_in[..w], row_clamp_bit);
+        txfm_func_row(&temp_in[..w], row_out, cfg.cos_bit_row, &stage_range_row);
+        round_shift_array(row_out, shift0);
     }
-    c = 0;
-    while c < txfm_size_col {
-        if (*cfg).lr_flip == 0 {
-            r = 0;
-            while r < txfm_size_row {
-                *temp_in.offset(r as isize) = *buf.offset((r * txfm_size_col + c) as isize);
-                r += 1;
+
+    if cfg.lr_flip {
+        for row in residual[..w * h].chunks_exact_mut(w) {
+            row.reverse();
+        }
+    }
+
+    // Column transforms: transform each column in place and apply `ud_flip`.
+    for c in 0..w {
+        for r in 0..h {
+            temp_in[r] = residual[r * w + c];
+        }
+        clamp_buf(&mut temp_in[..h], col_clamp_bit);
+        txfm_func_col(
+            &temp_in[..h],
+            &mut temp_out[..h],
+            cfg.cos_bit_col,
+            &stage_range_col,
+        );
+        round_shift_array(&mut temp_out[..h], shift1);
+        if cfg.ud_flip {
+            for r in 0..h {
+                residual[r * w + c] = temp_out[h - 1 - r];
             }
         } else {
-            r = 0;
-            while r < txfm_size_row {
-                *temp_in.offset(r as isize) =
-                    *buf.offset((r * txfm_size_col + (txfm_size_col - c - 1)) as isize);
-                r += 1;
+            for r in 0..h {
+                residual[r * w + c] = temp_out[r];
             }
         }
-        clamp_buf(
-            temp_in,
-            txfm_size_row as i32,
-            (if bd + 6 > 16 { bd + 6 } else { 16 }) as i8,
-        );
-        txfm_func_col.expect("non-null function pointer")(
-            temp_in,
-            temp_out,
-            cos_bit_col,
-            stage_range_col.as_mut_ptr(),
-        );
-        av1_round_shift_array.expect("non-null function pointer")(
-            temp_out,
-            txfm_size_row,
-            -(*shift.offset(1) as i32),
-        );
-        if (*cfg).ud_flip == 0 {
-            r = 0;
-            while r < txfm_size_row {
-                *output.offset((r * stride + c) as isize) = highbd_clip_pixel_add(
-                    *output.offset((r * stride + c) as isize),
-                    *temp_out.offset(r as isize) as tran_high_t,
-                    bd,
-                );
-                r += 1;
-            }
-        } else {
-            r = 0;
-            while r < txfm_size_row {
-                *output.offset((r * stride + c) as isize) = highbd_clip_pixel_add(
-                    *output.offset((r * stride + c) as isize),
-                    *temp_out.offset((txfm_size_row - r - 1) as isize) as tran_high_t,
-                    bd,
-                );
-                r += 1;
-            }
-        }
-        c += 1;
     }
 }
-#[inline]
-unsafe extern "C-unwind" fn inv_txfm2d_add_facade(
-    input: *const i32,
-    output: *mut u16,
-    stride: i32,
-    txfm_buf: *mut i32,
+
+/// Safe slice-based 2D inverse transform and add onto a row-major `u16` plane.
+#[cfg(test)]
+pub(crate) fn inv_txfm2d_add_slice(
+    input: &[i32],
+    output: &mut [u16],
+    stride: usize,
     tx_type: TX_TYPE,
     tx_size: TX_SIZE,
     bd: i32,
 ) {
-    let mut cfg: TXFM_2D_FLIP_CFG = TXFM_2D_FLIP_CFG {
-        tx_size: 0,
-        ud_flip: 0,
-        lr_flip: 0,
-        shift: 0 as *const i8,
-        cos_bit_col: 0,
-        cos_bit_row: 0,
-        stage_range_col: [0; 12],
-        stage_range_row: [0; 12],
-        txfm_type_col: 0,
-        txfm_type_row: 0,
-        stage_num_col: 0,
-        stage_num_row: 0,
-    };
-    av1_get_inv_txfm_cfg(tx_type, tx_size, &raw mut cfg);
-    inv_txfm2d_add_c(input, output, stride, &raw mut cfg, txfm_buf, tx_size, bd);
+    let w = tx_size_wide[tx_size as usize] as usize;
+    let h = tx_size_high[tx_size as usize] as usize;
+    let mut residual = [0i32; 4096];
+    let res = &mut residual[..w * h];
+    inv_txfm2d_compute(input, res, tx_type, tx_size, bd);
+    for r in 0..h {
+        let dst_row = &mut output[r * stride..r * stride + w];
+        add_residual_row(dst_row, &res[r * w..(r + 1) * w], bd);
+    }
 }
+
+// SAFETY: caller guarantees `input` points to `W.min(32) * H.min(32)` readable
+// `i32` coefficients, `output` points to `H` readable and writable rows of `W`
+// `u16` pixels at `stride`, and `tx_size` has dimensions `W x H`.
+#[inline]
+pub(crate) unsafe fn inv_txfm2d_add_raw<const W: usize, const H: usize, const N: usize>(
+    input: *const i32,
+    output: *mut u16,
+    stride: i32,
+    tx_type: TX_TYPE,
+    tx_size: TX_SIZE,
+    bd: i32,
+) {
+    debug_assert_eq!(W * H, N);
+    let input_len = W.min(32) * H.min(32);
+    let inp = core::slice::from_raw_parts(input, input_len);
+    let mut residual = [0i32; N];
+    inv_txfm2d_compute(inp, &mut residual, tx_type, tx_size, bd);
+    let stride = stride as isize;
+    for r in 0..H {
+        let row = core::slice::from_raw_parts_mut(output.offset(r as isize * stride), W);
+        add_residual_row(row, &residual[r * W..(r + 1) * W], bd);
+    }
+}
+
+// SAFETY: caller guarantees `input` points to 32 readable `i32` coefficients
+// and `output` points to 8 readable and writable rows of 4 `u16` pixels at
+// `stride`.
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_4x8_c(
     input: *const i32,
     output: *mut u16,
@@ -552,17 +452,12 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_4x8_c(
     tx_type: TX_TYPE,
     bd: i32,
 ) {
-    let mut txfm_buf: crate::platform::Aligned32<[i32; 48]> = crate::platform::Aligned32([0; 48]);
-    inv_txfm2d_add_facade(
-        input,
-        output,
-        stride,
-        txfm_buf.0.as_mut_ptr() as *mut i32,
-        tx_type,
-        TX_4X8 as i32 as TX_SIZE,
-        bd,
-    );
+    inv_txfm2d_add_raw::<4, 8, 32>(input, output, stride, tx_type, TX_4X8 as TX_SIZE, bd);
 }
+
+// SAFETY: caller guarantees `input` points to 32 readable `i32` coefficients
+// and `output` points to 4 readable and writable rows of 8 `u16` pixels at
+// `stride`.
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x4_c(
     input: *const i32,
     output: *mut u16,
@@ -570,17 +465,12 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x4_c(
     tx_type: TX_TYPE,
     bd: i32,
 ) {
-    let mut txfm_buf: crate::platform::Aligned32<[i32; 48]> = crate::platform::Aligned32([0; 48]);
-    inv_txfm2d_add_facade(
-        input,
-        output,
-        stride,
-        txfm_buf.0.as_mut_ptr() as *mut i32,
-        tx_type,
-        TX_8X4 as i32 as TX_SIZE,
-        bd,
-    );
+    inv_txfm2d_add_raw::<8, 4, 32>(input, output, stride, tx_type, TX_8X4 as TX_SIZE, bd);
 }
+
+// SAFETY: caller guarantees `input` points to 128 readable `i32` coefficients
+// and `output` points to 16 readable and writable rows of 8 `u16` pixels at
+// `stride`.
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x16_c(
     input: *const i32,
     output: *mut u16,
@@ -588,17 +478,12 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x16_c(
     tx_type: TX_TYPE,
     bd: i32,
 ) {
-    let mut txfm_buf: crate::platform::Aligned32<[i32; 160]> = crate::platform::Aligned32([0; 160]);
-    inv_txfm2d_add_facade(
-        input,
-        output,
-        stride,
-        txfm_buf.0.as_mut_ptr() as *mut i32,
-        tx_type,
-        TX_8X16 as i32 as TX_SIZE,
-        bd,
-    );
+    inv_txfm2d_add_raw::<8, 16, 128>(input, output, stride, tx_type, TX_8X16 as TX_SIZE, bd);
 }
+
+// SAFETY: caller guarantees `input` points to 128 readable `i32` coefficients
+// and `output` points to 8 readable and writable rows of 16 `u16` pixels at
+// `stride`.
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x8_c(
     input: *const i32,
     output: *mut u16,
@@ -606,17 +491,12 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x8_c(
     tx_type: TX_TYPE,
     bd: i32,
 ) {
-    let mut txfm_buf: crate::platform::Aligned32<[i32; 160]> = crate::platform::Aligned32([0; 160]);
-    inv_txfm2d_add_facade(
-        input,
-        output,
-        stride,
-        txfm_buf.0.as_mut_ptr() as *mut i32,
-        tx_type,
-        TX_16X8 as i32 as TX_SIZE,
-        bd,
-    );
+    inv_txfm2d_add_raw::<16, 8, 128>(input, output, stride, tx_type, TX_16X8 as TX_SIZE, bd);
 }
+
+// SAFETY: caller guarantees `input` points to 512 readable `i32` coefficients
+// and `output` points to 32 readable and writable rows of 16 `u16` pixels at
+// `stride`.
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x32_c(
     input: *const i32,
     output: *mut u16,
@@ -624,17 +504,12 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x32_c(
     tx_type: TX_TYPE,
     bd: i32,
 ) {
-    let mut txfm_buf: crate::platform::Aligned32<[i32; 576]> = crate::platform::Aligned32([0; 576]);
-    inv_txfm2d_add_facade(
-        input,
-        output,
-        stride,
-        txfm_buf.0.as_mut_ptr() as *mut i32,
-        tx_type,
-        TX_16X32 as i32 as TX_SIZE,
-        bd,
-    );
+    inv_txfm2d_add_raw::<16, 32, 512>(input, output, stride, tx_type, TX_16X32 as TX_SIZE, bd);
 }
+
+// SAFETY: caller guarantees `input` points to 512 readable `i32` coefficients
+// and `output` points to 16 readable and writable rows of 32 `u16` pixels at
+// `stride`.
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_32x16_c(
     input: *const i32,
     output: *mut u16,
@@ -642,17 +517,12 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_32x16_c(
     tx_type: TX_TYPE,
     bd: i32,
 ) {
-    let mut txfm_buf: crate::platform::Aligned32<[i32; 576]> = crate::platform::Aligned32([0; 576]);
-    inv_txfm2d_add_facade(
-        input,
-        output,
-        stride,
-        txfm_buf.0.as_mut_ptr() as *mut i32,
-        tx_type,
-        TX_32X16 as i32 as TX_SIZE,
-        bd,
-    );
+    inv_txfm2d_add_raw::<32, 16, 512>(input, output, stride, tx_type, TX_32X16 as TX_SIZE, bd);
 }
+
+// SAFETY: caller guarantees `input` points to 16 readable `i32` coefficients
+// and `output` points to 4 readable and writable rows of 4 `u16` pixels at
+// `stride`.
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_4x4_c(
     input: *const i32,
     output: *mut u16,
@@ -660,17 +530,12 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_4x4_c(
     tx_type: TX_TYPE,
     bd: i32,
 ) {
-    let mut txfm_buf: crate::platform::Aligned32<[i32; 24]> = crate::platform::Aligned32([0; 24]);
-    inv_txfm2d_add_facade(
-        input,
-        output,
-        stride,
-        txfm_buf.0.as_mut_ptr() as *mut i32,
-        tx_type,
-        TX_4X4 as i32 as TX_SIZE,
-        bd,
-    );
+    inv_txfm2d_add_raw::<4, 4, 16>(input, output, stride, tx_type, TX_4X4 as TX_SIZE, bd);
 }
+
+// SAFETY: caller guarantees `input` points to 64 readable `i32` coefficients
+// and `output` points to 8 readable and writable rows of 8 `u16` pixels at
+// `stride`.
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x8_c(
     input: *const i32,
     output: *mut u16,
@@ -678,17 +543,12 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x8_c(
     tx_type: TX_TYPE,
     bd: i32,
 ) {
-    let mut txfm_buf: crate::platform::Aligned32<[i32; 80]> = crate::platform::Aligned32([0; 80]);
-    inv_txfm2d_add_facade(
-        input,
-        output,
-        stride,
-        txfm_buf.0.as_mut_ptr() as *mut i32,
-        tx_type,
-        TX_8X8 as i32 as TX_SIZE,
-        bd,
-    );
+    inv_txfm2d_add_raw::<8, 8, 64>(input, output, stride, tx_type, TX_8X8 as TX_SIZE, bd);
 }
+
+// SAFETY: caller guarantees `input` points to 256 readable `i32` coefficients
+// and `output` points to 16 readable and writable rows of 16 `u16` pixels at
+// `stride`.
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x16_c(
     input: *const i32,
     output: *mut u16,
@@ -696,17 +556,12 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x16_c(
     tx_type: TX_TYPE,
     bd: i32,
 ) {
-    let mut txfm_buf: crate::platform::Aligned32<[i32; 288]> = crate::platform::Aligned32([0; 288]);
-    inv_txfm2d_add_facade(
-        input,
-        output,
-        stride,
-        txfm_buf.0.as_mut_ptr() as *mut i32,
-        tx_type,
-        TX_16X16 as i32 as TX_SIZE,
-        bd,
-    );
+    inv_txfm2d_add_raw::<16, 16, 256>(input, output, stride, tx_type, TX_16X16 as TX_SIZE, bd);
 }
+
+// SAFETY: caller guarantees `input` points to 1024 readable `i32` coefficients
+// and `output` points to 32 readable and writable rows of 32 `u16` pixels at
+// `stride`.
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_32x32_c(
     input: *const i32,
     output: *mut u16,
@@ -714,18 +569,12 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_32x32_c(
     tx_type: TX_TYPE,
     bd: i32,
 ) {
-    let mut txfm_buf: crate::platform::Aligned32<[i32; 1088]> =
-        crate::platform::Aligned32([0; 1088]);
-    inv_txfm2d_add_facade(
-        input,
-        output,
-        stride,
-        txfm_buf.0.as_mut_ptr() as *mut i32,
-        tx_type,
-        TX_32X32 as i32 as TX_SIZE,
-        bd,
-    );
+    inv_txfm2d_add_raw::<32, 32, 1024>(input, output, stride, tx_type, TX_32X32 as TX_SIZE, bd);
 }
+
+// SAFETY: caller guarantees `input` points to 1024 readable `i32` coefficients
+// (upper-left 32x32 quadrant) and `output` points to 64 readable and writable
+// rows of 64 `u16` pixels at `stride`.
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_64x64_c(
     input: *const i32,
     output: *mut u16,
@@ -733,41 +582,12 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_64x64_c(
     tx_type: TX_TYPE,
     bd: i32,
 ) {
-    let mut mod_input: [i32; 4096] = [0; 4096];
-    let mut col: i32 = 0;
-    while col < 32 {
-        memcpy(
-            mod_input.as_mut_ptr().offset((col * 64) as isize) as *mut core::ffi::c_void,
-            input.offset((col * 32) as isize) as *const core::ffi::c_void,
-            (32 as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize),
-        );
-        memset(
-            mod_input
-                .as_mut_ptr()
-                .offset((col * 64) as isize)
-                .offset(32) as *mut core::ffi::c_void,
-            0,
-            (32 as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize),
-        );
-        col += 1;
-    }
-    memset(
-        mod_input.as_mut_ptr().offset((32 * 64) as isize) as *mut core::ffi::c_void,
-        0,
-        ((32 * 64) as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize),
-    );
-    let mut txfm_buf: crate::platform::Aligned32<[i32; 4224]> =
-        crate::platform::Aligned32([0; 4224]);
-    inv_txfm2d_add_facade(
-        mod_input.as_mut_ptr(),
-        output,
-        stride,
-        txfm_buf.0.as_mut_ptr() as *mut i32,
-        tx_type,
-        TX_64X64 as i32 as TX_SIZE,
-        bd,
-    );
+    inv_txfm2d_add_raw::<64, 64, 4096>(input, output, stride, tx_type, TX_64X64 as TX_SIZE, bd);
 }
+
+// SAFETY: caller guarantees `input` points to 1024 readable `i32` coefficients
+// (left 32x32 half) and `output` points to 32 readable and writable rows of 64
+// `u16` pixels at `stride`.
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_64x32_c(
     input: *const i32,
     output: *mut u16,
@@ -775,29 +595,12 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_64x32_c(
     tx_type: TX_TYPE,
     bd: i32,
 ) {
-    let mut mod_input: [i32; 2048] = [0; 2048];
-    memcpy(
-        mod_input.as_mut_ptr() as *mut core::ffi::c_void,
-        input as *const core::ffi::c_void,
-        ((32 * 32) as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize),
-    );
-    memset(
-        mod_input.as_mut_ptr().offset((32 * 32) as isize) as *mut core::ffi::c_void,
-        0,
-        ((32 * 32) as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize),
-    );
-    let mut txfm_buf: crate::platform::Aligned32<[i32; 2176]> =
-        crate::platform::Aligned32([0; 2176]);
-    inv_txfm2d_add_facade(
-        mod_input.as_mut_ptr(),
-        output,
-        stride,
-        txfm_buf.0.as_mut_ptr() as *mut i32,
-        tx_type,
-        TX_64X32 as i32 as TX_SIZE,
-        bd,
-    );
+    inv_txfm2d_add_raw::<64, 32, 2048>(input, output, stride, tx_type, TX_64X32 as TX_SIZE, bd);
 }
+
+// SAFETY: caller guarantees `input` points to 1024 readable `i32` coefficients
+// (top 32x32 half) and `output` points to 64 readable and writable rows of 32
+// `u16` pixels at `stride`.
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_32x64_c(
     input: *const i32,
     output: *mut u16,
@@ -805,36 +608,12 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_32x64_c(
     tx_type: TX_TYPE,
     bd: i32,
 ) {
-    let mut mod_input: [i32; 2048] = [0; 2048];
-    let mut col: i32 = 0;
-    while col < 32 {
-        memcpy(
-            mod_input.as_mut_ptr().offset((col * 64) as isize) as *mut core::ffi::c_void,
-            input.offset((col * 32) as isize) as *const core::ffi::c_void,
-            (32 as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize),
-        );
-        memset(
-            mod_input
-                .as_mut_ptr()
-                .offset((col * 64) as isize)
-                .offset(32) as *mut core::ffi::c_void,
-            0,
-            (32 as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize),
-        );
-        col += 1;
-    }
-    let mut txfm_buf: crate::platform::Aligned32<[i32; 2176]> =
-        crate::platform::Aligned32([0; 2176]);
-    inv_txfm2d_add_facade(
-        mod_input.as_mut_ptr(),
-        output,
-        stride,
-        txfm_buf.0.as_mut_ptr() as *mut i32,
-        tx_type,
-        TX_32X64 as i32 as TX_SIZE,
-        bd,
-    );
+    inv_txfm2d_add_raw::<32, 64, 2048>(input, output, stride, tx_type, TX_32X64 as TX_SIZE, bd);
 }
+
+// SAFETY: caller guarantees `input` points to 512 readable `i32` coefficients
+// (top 16x32 half) and `output` points to 64 readable and writable rows of 16
+// `u16` pixels at `stride`.
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x64_c(
     input: *const i32,
     output: *mut u16,
@@ -842,36 +621,12 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x64_c(
     tx_type: TX_TYPE,
     bd: i32,
 ) {
-    let mut mod_input: [i32; 1024] = [0; 1024];
-    let mut col: i32 = 0;
-    while col < 16 {
-        memcpy(
-            mod_input.as_mut_ptr().offset((col * 64) as isize) as *mut core::ffi::c_void,
-            input.offset((col * 32) as isize) as *const core::ffi::c_void,
-            (32 as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize),
-        );
-        memset(
-            mod_input
-                .as_mut_ptr()
-                .offset((col * 64) as isize)
-                .offset(32) as *mut core::ffi::c_void,
-            0,
-            (32 as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize),
-        );
-        col += 1;
-    }
-    let mut txfm_buf: crate::platform::Aligned32<[i32; 1152]> =
-        crate::platform::Aligned32([0; 1152]);
-    inv_txfm2d_add_facade(
-        mod_input.as_mut_ptr(),
-        output,
-        stride,
-        txfm_buf.0.as_mut_ptr() as *mut i32,
-        tx_type,
-        TX_16X64 as i32 as TX_SIZE,
-        bd,
-    );
+    inv_txfm2d_add_raw::<16, 64, 1024>(input, output, stride, tx_type, TX_16X64 as TX_SIZE, bd);
 }
+
+// SAFETY: caller guarantees `input` points to 512 readable `i32` coefficients
+// (left 32x16 half) and `output` points to 16 readable and writable rows of 64
+// `u16` pixels at `stride`.
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_64x16_c(
     input: *const i32,
     output: *mut u16,
@@ -879,29 +634,12 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_64x16_c(
     tx_type: TX_TYPE,
     bd: i32,
 ) {
-    let mut mod_input: [i32; 1024] = [0; 1024];
-    memcpy(
-        mod_input.as_mut_ptr() as *mut core::ffi::c_void,
-        input as *const core::ffi::c_void,
-        ((16 * 32) as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize),
-    );
-    memset(
-        mod_input.as_mut_ptr().offset((16 * 32) as isize) as *mut core::ffi::c_void,
-        0,
-        ((16 * 32) as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize),
-    );
-    let mut txfm_buf: crate::platform::Aligned32<[i32; 1152]> =
-        crate::platform::Aligned32([0; 1152]);
-    inv_txfm2d_add_facade(
-        mod_input.as_mut_ptr(),
-        output,
-        stride,
-        txfm_buf.0.as_mut_ptr() as *mut i32,
-        tx_type,
-        TX_64X16 as i32 as TX_SIZE,
-        bd,
-    );
+    inv_txfm2d_add_raw::<64, 16, 1024>(input, output, stride, tx_type, TX_64X16 as TX_SIZE, bd);
 }
+
+// SAFETY: caller guarantees `input` points to 64 readable `i32` coefficients
+// and `output` points to 16 readable and writable rows of 4 `u16` pixels at
+// `stride`.
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_4x16_c(
     input: *const i32,
     output: *mut u16,
@@ -909,17 +647,12 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_4x16_c(
     tx_type: TX_TYPE,
     bd: i32,
 ) {
-    let mut txfm_buf: crate::platform::Aligned32<[i32; 96]> = crate::platform::Aligned32([0; 96]);
-    inv_txfm2d_add_facade(
-        input,
-        output,
-        stride,
-        txfm_buf.0.as_mut_ptr() as *mut i32,
-        tx_type,
-        TX_4X16 as i32 as TX_SIZE,
-        bd,
-    );
+    inv_txfm2d_add_raw::<4, 16, 64>(input, output, stride, tx_type, TX_4X16 as TX_SIZE, bd);
 }
+
+// SAFETY: caller guarantees `input` points to 64 readable `i32` coefficients
+// and `output` points to 4 readable and writable rows of 16 `u16` pixels at
+// `stride`.
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x4_c(
     input: *const i32,
     output: *mut u16,
@@ -927,17 +660,12 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x4_c(
     tx_type: TX_TYPE,
     bd: i32,
 ) {
-    let mut txfm_buf: crate::platform::Aligned32<[i32; 96]> = crate::platform::Aligned32([0; 96]);
-    inv_txfm2d_add_facade(
-        input,
-        output,
-        stride,
-        txfm_buf.0.as_mut_ptr() as *mut i32,
-        tx_type,
-        TX_16X4 as i32 as TX_SIZE,
-        bd,
-    );
+    inv_txfm2d_add_raw::<16, 4, 64>(input, output, stride, tx_type, TX_16X4 as TX_SIZE, bd);
 }
+
+// SAFETY: caller guarantees `input` points to 256 readable `i32` coefficients
+// and `output` points to 32 readable and writable rows of 8 `u16` pixels at
+// `stride`.
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x32_c(
     input: *const i32,
     output: *mut u16,
@@ -945,17 +673,12 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x32_c(
     tx_type: TX_TYPE,
     bd: i32,
 ) {
-    let mut txfm_buf: crate::platform::Aligned32<[i32; 320]> = crate::platform::Aligned32([0; 320]);
-    inv_txfm2d_add_facade(
-        input,
-        output,
-        stride,
-        txfm_buf.0.as_mut_ptr() as *mut i32,
-        tx_type,
-        TX_8X32 as i32 as TX_SIZE,
-        bd,
-    );
+    inv_txfm2d_add_raw::<8, 32, 256>(input, output, stride, tx_type, TX_8X32 as TX_SIZE, bd);
 }
+
+// SAFETY: caller guarantees `input` points to 256 readable `i32` coefficients
+// and `output` points to 8 readable and writable rows of 32 `u16` pixels at
+// `stride`.
 pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_32x8_c(
     input: *const i32,
     output: *mut u16,
@@ -963,14 +686,239 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_32x8_c(
     tx_type: TX_TYPE,
     bd: i32,
 ) {
-    let mut txfm_buf: crate::platform::Aligned32<[i32; 320]> = crate::platform::Aligned32([0; 320]);
-    inv_txfm2d_add_facade(
-        input,
-        output,
-        stride,
-        txfm_buf.0.as_mut_ptr() as *mut i32,
-        tx_type,
-        TX_32X8 as i32 as TX_SIZE,
-        bd,
-    );
+    inv_txfm2d_add_raw::<32, 8, 256>(input, output, stride, tx_type, TX_32X8 as TX_SIZE, bd);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inv_txfm2d_flip_symmetries_across_bitdepths() {
+        // Non-symmetric 4x4 and 4x8 coefficients to exercise both lr_flip and ud_flip.
+        let coeffs: [i32; 32] = [
+            400, -120, 85, -40, 210, 60, -90, 30, -150, 75, 45, -25, 95, -50, 20, 15, 65, -35, 18,
+            -12, 40, 22, -16, 10, -30, 14, 9, -8, 12, -6, 5, -3,
+        ];
+        for bd in [8, 10, 12] {
+            for (tx_size, w, h) in [
+                (TX_4X4 as TX_SIZE, 4usize, 4usize),
+                (TX_4X8 as TX_SIZE, 4, 8),
+                (TX_8X4 as TX_SIZE, 8, 4),
+            ] {
+                let mut res_adst_dct = [0i32; 32];
+                let mut res_flip_dct = [0i32; 32];
+                let mut res_dct_adst = [0i32; 32];
+                let mut res_dct_flip = [0i32; 32];
+                let mut res_adst_adst = [0i32; 32];
+                let mut res_flip_flip = [0i32; 32];
+
+                inv_txfm2d_compute(
+                    &coeffs[..w * h],
+                    &mut res_adst_dct[..w * h],
+                    ADST_DCT as TX_TYPE,
+                    tx_size,
+                    bd,
+                );
+                inv_txfm2d_compute(
+                    &coeffs[..w * h],
+                    &mut res_flip_dct[..w * h],
+                    FLIPADST_DCT as TX_TYPE,
+                    tx_size,
+                    bd,
+                );
+                inv_txfm2d_compute(
+                    &coeffs[..w * h],
+                    &mut res_dct_adst[..w * h],
+                    DCT_ADST as TX_TYPE,
+                    tx_size,
+                    bd,
+                );
+                inv_txfm2d_compute(
+                    &coeffs[..w * h],
+                    &mut res_dct_flip[..w * h],
+                    DCT_FLIPADST as TX_TYPE,
+                    tx_size,
+                    bd,
+                );
+                inv_txfm2d_compute(
+                    &coeffs[..w * h],
+                    &mut res_adst_adst[..w * h],
+                    ADST_ADST as TX_TYPE,
+                    tx_size,
+                    bd,
+                );
+                inv_txfm2d_compute(
+                    &coeffs[..w * h],
+                    &mut res_flip_flip[..w * h],
+                    FLIPADST_FLIPADST as TX_TYPE,
+                    tx_size,
+                    bd,
+                );
+
+                for r in 0..h {
+                    for c in 0..w {
+                        assert_eq!(
+                            res_flip_dct[r * w + c],
+                            res_adst_dct[(h - 1 - r) * w + c],
+                            "ud_flip mismatch bd={bd} size={w}x{h} ({r},{c})"
+                        );
+                        assert_eq!(
+                            res_dct_flip[r * w + c],
+                            res_dct_adst[r * w + (w - 1 - c)],
+                            "lr_flip mismatch bd={bd} size={w}x{h} ({r},{c})"
+                        );
+                        assert_eq!(
+                            res_flip_flip[r * w + c],
+                            res_adst_adst[(h - 1 - r) * w + (w - 1 - c)],
+                            "ud+lr flip mismatch bd={bd} size={w}x{h} ({r},{c})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn inv_txfm2d_all_19_sizes_and_bitdepths_clamping_and_idtx() {
+        let mut coeffs = [0i32; 1024];
+        for bd in [8, 10, 12] {
+            let max_pel = ((1u32 << bd) - 1) as u16;
+            let mid = max_pel / 2;
+
+            // Every valid TX_SIZE runs DCT_DCT cleanly and saturates on large positive/negative DC.
+            for tx_size in 0..TX_SIZES_ALL as TX_SIZE {
+                let w = tx_size_wide[tx_size as usize] as usize;
+                let h = tx_size_high[tx_size as usize] as usize;
+                let in_len = w.min(32) * h.min(32);
+
+                coeffs[..in_len].fill(0);
+                // Exceeds the (bd + 8)-bit row-input clamp so both stage clamping
+                // and final pixel saturation are exercised for every block size.
+                coeffs[0] = 1 << (bd + 8);
+                let mut pos_out = vec![mid; w * h];
+                inv_txfm2d_add_slice(
+                    &coeffs[..in_len],
+                    &mut pos_out,
+                    w,
+                    DCT_DCT as TX_TYPE,
+                    tx_size,
+                    bd,
+                );
+                assert!(
+                    pos_out.iter().all(|&p| p == max_pel),
+                    "positive clamp failed bd={bd} size={w}x{h}"
+                );
+
+                coeffs[0] = -(1 << (bd + 8));
+                let mut neg_out = vec![mid; w * h];
+                inv_txfm2d_add_slice(
+                    &coeffs[..in_len],
+                    &mut neg_out,
+                    w,
+                    DCT_DCT as TX_TYPE,
+                    tx_size,
+                    bd,
+                );
+                assert!(
+                    neg_out.iter().all(|&p| p == 0),
+                    "negative clamp failed bd={bd} size={w}x{h}"
+                );
+            }
+
+            // IDTX across all square and rectangular sizes <= 32x32 preserves impulse location.
+            for tx_size in [
+                TX_4X4 as TX_SIZE,
+                TX_8X8 as TX_SIZE,
+                TX_16X16 as TX_SIZE,
+                TX_32X32 as TX_SIZE,
+                TX_4X8 as TX_SIZE,
+                TX_8X4 as TX_SIZE,
+                TX_8X16 as TX_SIZE,
+                TX_16X8 as TX_SIZE,
+                TX_16X32 as TX_SIZE,
+                TX_32X16 as TX_SIZE,
+                TX_4X16 as TX_SIZE,
+                TX_16X4 as TX_SIZE,
+                TX_8X32 as TX_SIZE,
+                TX_32X8 as TX_SIZE,
+            ] {
+                let w = tx_size_wide[tx_size as usize] as usize;
+                let h = tx_size_high[tx_size as usize] as usize;
+                coeffs[..w * h].fill(0);
+                // Input is column-major: col 2, row 1 -> index 2 * h + 1.
+                coeffs[2 * h + 1] = 256;
+                let mut out = vec![mid; w * h];
+                inv_txfm2d_add_slice(&coeffs[..w * h], &mut out, w, IDTX as TX_TYPE, tx_size, bd);
+                assert!(
+                    out[w + 2] > mid,
+                    "IDTX impulse missing at (1,2) bd={bd} size={w}x{h}"
+                );
+                for r in 0..h {
+                    for c in 0..w {
+                        if (r, c) != (1, 2) {
+                            assert_eq!(out[r * w + c], mid, "IDTX leakage at ({r},{c})");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn inv_txfm2d_raw_supports_negative_stride() {
+        let coeffs: [i32; 32] = [
+            300, -90, 40, -15, 110, 25, -35, 12, -80, 30, 15, -10, 50, -20, 8, 4, 24, -12, 6, -4,
+            16, 8, -6, 3, -10, 5, 3, -2, 4, -2, 2, -1,
+        ];
+        let mut pos_buf = [500u16; 8 * 8];
+        let mut neg_buf = [500u16; 8 * 8];
+
+        inv_txfm2d_add_slice(
+            &coeffs,
+            &mut pos_buf,
+            8,
+            FLIPADST_ADST as TX_TYPE,
+            TX_4X8 as TX_SIZE,
+            10,
+        );
+        // SAFETY: `neg_buf` has 8 rows of 8 `u16` elements; starting at row 7 with stride -8
+        // addresses rows 7, 6, ..., 0 in bounds.
+        unsafe {
+            av1_inv_txfm2d_add_4x8_c(
+                coeffs.as_ptr(),
+                neg_buf.as_mut_ptr().add(7 * 8),
+                -8,
+                FLIPADST_ADST as TX_TYPE,
+                10,
+            );
+        }
+        for r in 0..8 {
+            assert_eq!(
+                &pos_buf[r * 8..r * 8 + 4],
+                &neg_buf[(7 - r) * 8..(7 - r) * 8 + 4]
+            );
+        }
+    }
+
+    #[test]
+    fn iwht4x4_dc_only_matches_full_and_roundtrips_known_block() {
+        // When only DC is nonzero, iwht4x4_1 and iwht4x4_16 must be bit-identical.
+        for dc in [-4096, -17, -4, -1, 0, 1, 4, 17, 4096] {
+            let mut full = [0 as tran_low_t; 16];
+            full[0] = dc;
+            assert_eq!(
+                highbd_iwht4x4_1_residual(dc),
+                highbd_iwht4x4_16_residual(&full),
+                "dc={dc}"
+            );
+        }
+
+        // Lossless 4x4 WHT: verify known inverse residual adds & clamps across 8/10/12-bit.
+        let mut coeffs = [0 as tran_low_t; 16];
+        coeffs[0] = 64 << UNIT_QUANT_SHIFT;
+        let res = highbd_iwht4x4_16_residual(&coeffs);
+        // 64 splits twice by half: 64 -> (32,32,32,32) -> (16,16,16,16) everywhere.
+        assert_eq!(res, [[16; 4]; 4]);
+    }
 }

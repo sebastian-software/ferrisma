@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 8555 319319
+lines 10288 313133
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -76,11 +76,11 @@ module libaom/av1/av1_dx_iface.rs 68 68
 module libaom/av1/av1_iface_common.rs 2 2
 module libaom/av1/common/alloccommon.rs 19 19
 module libaom/av1/common/av1_common_int.rs 42 42
-module libaom/av1/common/av1_inv_txfm1d.rs 12 12
-module libaom/av1/common/av1_inv_txfm2d.rs 26 26
+module libaom/av1/common/av1_inv_txfm1d.rs 11 0
+module libaom/av1/common/av1_inv_txfm2d.rs 20 0
 module libaom/av1/common/av1_loopfilter.rs 20 20
 module libaom/av1/common/av1_rtcd.rs 4 4
-module libaom/av1/common/av1_txfm.rs 3 3
+module libaom/av1/common/av1_txfm.rs 3 0
 module libaom/av1/common/blockd.rs 30 30
 module libaom/av1/common/cdef.rs 15 15
 module libaom/av1/common/cdef_block.rs 17 17
@@ -93,7 +93,7 @@ module libaom/av1/common/entropymode.rs 7 7
 module libaom/av1/common/entropymv.rs 1 1
 module libaom/av1/common/filter.rs 4 4
 module libaom/av1/common/frame_buffers.rs 5 5
-module libaom/av1/common/idct.rs 24 24
+module libaom/av1/common/idct.rs 4 0
 module libaom/av1/common/mv.rs 7 7
 module libaom/av1/common/mvref_common.rs 41 41
 module libaom/av1/common/obmc.rs 2 2

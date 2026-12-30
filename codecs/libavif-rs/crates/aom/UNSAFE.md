@@ -24,12 +24,12 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 2.60 % |
-| Function-body lines | 327,874 |
-| Safe function-body lines | 8,555 |
-| `unsafe` function-body lines | 319,319 |
-| `unsafe` regions | 7,643 |
-| Regions without a `SAFETY:` comment | 6,922 |
+| Safe share of function-body lines | 3.18 % |
+| Function-body lines | 323,421 |
+| Safe function-body lines | 10,288 |
+| `unsafe` function-body lines | 313,133 |
+| `unsafe` regions | 7,616 |
+| Regions without a `SAFETY:` comment | 6,857 |
 | Modules | 324 |
 | Modules without an `unsafe` region | 30 |
 | Modules under `#![forbid(unsafe_code)]` | 28 |
@@ -47,7 +47,7 @@ No region is a measured exception so far.
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 17 | 17 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 2,796 | 2,794 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 4,825 | 4,111 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 4,798 | 4,046 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -770,6 +770,44 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/variance.rs` | `fn $highbd_obmc_fn` | translated C | caller guarantees `pre` is a valid `CONVERT_TO_BYTEPTR` handle covering `$w x $h` `u16`s at `pre_stride`, `wsrc` and `mask` each point to `$w * $h` readable `i32`s, and `sse` is valid for a single `u32` write. |
 | `libaom/aom_dsp/variance.rs` | `fn $highbd_obmc_sub_fn` | translated C | caller guarantees `pre` is a valid `CONVERT_TO_BYTEPTR` handle covering `($w + 1) x ($h + 1)` `u16`s at `pre_stride`, `wsrc` and `mask` each point to `$w * $h` readable `i32`s, `xoffset`/`yoffset` are in `0..8`, and `sse` is writable. |
 | `libaom/aom_ports/x86.rs` | `fn xgetbv` | translated C | XGETBV needs CR4.OSXSAVE, which CPUID.1:ECX bit 27 (OSXSAVE) reports and the OS can set only on a CPU with XSAVE, the feature `read_xcr` enables. The original calls xgetbv() only inside its branch that requires CPUID.1:ECX bits 27 and 28; the callers keep that branch. |
+| `libaom/av1/common/av1_inv_txfm1d.rs` | `fn av1_idct4` | translated C | caller guarantees `input` points to 4 readable `i32` values, `output` points to 4 writable (possibly uninitialized) `i32` values distinct from `input`, and `stage_range` points to at least 4 readable `i8` values. |
+| `libaom/av1/common/av1_inv_txfm1d.rs` | `fn av1_idct8` | translated C | caller guarantees `input` points to 8 readable `i32` values, `output` points to 8 writable (possibly uninitialized) `i32` values distinct from `input`, and `stage_range` points to at least 6 readable `i8` values. |
+| `libaom/av1/common/av1_inv_txfm1d.rs` | `fn av1_idct16` | translated C | caller guarantees `input` points to 16 readable `i32` values, `output` points to 16 writable (possibly uninitialized) `i32` values distinct from `input`, and `stage_range` points to at least 8 readable `i8` values. |
+| `libaom/av1/common/av1_inv_txfm1d.rs` | `fn av1_idct32` | translated C | caller guarantees `input` points to 32 readable `i32` values, `output` points to 32 writable (possibly uninitialized) `i32` values distinct from `input`, and `stage_range` points to at least 10 readable `i8` values. |
+| `libaom/av1/common/av1_inv_txfm1d.rs` | `fn av1_idct64` | translated C | caller guarantees `input` points to 64 readable `i32` values, `output` points to 64 writable (possibly uninitialized) `i32` values distinct from `input`, and `stage_range` points to at least 12 readable `i8` values. |
+| `libaom/av1/common/av1_inv_txfm1d.rs` | `fn av1_iadst4` | translated C | caller guarantees `input` points to 4 readable `i32` values, `output` points to 4 writable (possibly uninitialized) `i32` values, `stage_range` is unused. |
+| `libaom/av1/common/av1_inv_txfm1d.rs` | `fn av1_iadst8` | translated C | caller guarantees `input` points to 8 readable `i32` values, `output` points to 8 writable (possibly uninitialized) `i32` values distinct from `input`, and `stage_range` points to at least 6 readable `i8` values. |
+| `libaom/av1/common/av1_inv_txfm1d.rs` | `fn av1_iadst16` | translated C | caller guarantees `input` points to 16 readable `i32` values, `output` points to 16 writable (possibly uninitialized) `i32` values distinct from `input`, and `stage_range` points to at least 8 readable `i8` values. |
+| `libaom/av1/common/av1_inv_txfm1d.rs` | `fn av1_iidentity4_c` | translated C | caller guarantees `input` points to 4 readable `i32` values, `output` points to 4 writable (possibly uninitialized) `i32` values, and `stage_range` points to at least 1 readable `i8` value. |
+| `libaom/av1/common/av1_inv_txfm1d.rs` | `fn av1_iidentity8_c` | translated C | caller guarantees `input` points to 8 readable `i32` values, `output` points to 8 writable (possibly uninitialized) `i32` values, `stage_range` is unused. |
+| `libaom/av1/common/av1_inv_txfm1d.rs` | `fn av1_iidentity16_c` | translated C | caller guarantees `input` points to 16 readable `i32` values, `output` points to 16 writable (possibly uninitialized) `i32` values, and `stage_range` points to at least 1 readable `i8` value. |
+| `libaom/av1/common/av1_inv_txfm2d.rs` | `fn inv_txfm2d_add_raw` | translated C | caller guarantees `input` points to `W.min(32) * H.min(32)` readable `i32` coefficients, `output` points to `H` readable and writable rows of `W` `u16` pixels at `stride`, and `tx_size` has dimensions `W x H`. |
+| `libaom/av1/common/av1_inv_txfm2d.rs` | `fn av1_inv_txfm2d_add_4x8_c` | translated C | caller guarantees `input` points to 32 readable `i32` coefficients and `output` points to 8 readable and writable rows of 4 `u16` pixels at `stride`. |
+| `libaom/av1/common/av1_inv_txfm2d.rs` | `fn av1_inv_txfm2d_add_8x4_c` | translated C | caller guarantees `input` points to 32 readable `i32` coefficients and `output` points to 4 readable and writable rows of 8 `u16` pixels at `stride`. |
+| `libaom/av1/common/av1_inv_txfm2d.rs` | `fn av1_inv_txfm2d_add_8x16_c` | translated C | caller guarantees `input` points to 128 readable `i32` coefficients and `output` points to 16 readable and writable rows of 8 `u16` pixels at `stride`. |
+| `libaom/av1/common/av1_inv_txfm2d.rs` | `fn av1_inv_txfm2d_add_16x8_c` | translated C | caller guarantees `input` points to 128 readable `i32` coefficients and `output` points to 8 readable and writable rows of 16 `u16` pixels at `stride`. |
+| `libaom/av1/common/av1_inv_txfm2d.rs` | `fn av1_inv_txfm2d_add_16x32_c` | translated C | caller guarantees `input` points to 512 readable `i32` coefficients and `output` points to 32 readable and writable rows of 16 `u16` pixels at `stride`. |
+| `libaom/av1/common/av1_inv_txfm2d.rs` | `fn av1_inv_txfm2d_add_32x16_c` | translated C | caller guarantees `input` points to 512 readable `i32` coefficients and `output` points to 16 readable and writable rows of 32 `u16` pixels at `stride`. |
+| `libaom/av1/common/av1_inv_txfm2d.rs` | `fn av1_inv_txfm2d_add_4x4_c` | translated C | caller guarantees `input` points to 16 readable `i32` coefficients and `output` points to 4 readable and writable rows of 4 `u16` pixels at `stride`. |
+| `libaom/av1/common/av1_inv_txfm2d.rs` | `fn av1_inv_txfm2d_add_8x8_c` | translated C | caller guarantees `input` points to 64 readable `i32` coefficients and `output` points to 8 readable and writable rows of 8 `u16` pixels at `stride`. |
+| `libaom/av1/common/av1_inv_txfm2d.rs` | `fn av1_inv_txfm2d_add_16x16_c` | translated C | caller guarantees `input` points to 256 readable `i32` coefficients and `output` points to 16 readable and writable rows of 16 `u16` pixels at `stride`. |
+| `libaom/av1/common/av1_inv_txfm2d.rs` | `fn av1_inv_txfm2d_add_32x32_c` | translated C | caller guarantees `input` points to 1024 readable `i32` coefficients and `output` points to 32 readable and writable rows of 32 `u16` pixels at `stride`. |
+| `libaom/av1/common/av1_inv_txfm2d.rs` | `fn av1_inv_txfm2d_add_64x64_c` | translated C | caller guarantees `input` points to 1024 readable `i32` coefficients (upper-left 32x32 quadrant) and `output` points to 64 readable and writable rows of 64 `u16` pixels at `stride`. |
+| `libaom/av1/common/av1_inv_txfm2d.rs` | `fn av1_inv_txfm2d_add_64x32_c` | translated C | caller guarantees `input` points to 1024 readable `i32` coefficients (left 32x32 half) and `output` points to 32 readable and writable rows of 64 `u16` pixels at `stride`. |
+| `libaom/av1/common/av1_inv_txfm2d.rs` | `fn av1_inv_txfm2d_add_32x64_c` | translated C | caller guarantees `input` points to 1024 readable `i32` coefficients (top 32x32 half) and `output` points to 64 readable and writable rows of 32 `u16` pixels at `stride`. |
+| `libaom/av1/common/av1_inv_txfm2d.rs` | `fn av1_inv_txfm2d_add_16x64_c` | translated C | caller guarantees `input` points to 512 readable `i32` coefficients (top 16x32 half) and `output` points to 64 readable and writable rows of 16 `u16` pixels at `stride`. |
+| `libaom/av1/common/av1_inv_txfm2d.rs` | `fn av1_inv_txfm2d_add_64x16_c` | translated C | caller guarantees `input` points to 512 readable `i32` coefficients (left 32x16 half) and `output` points to 16 readable and writable rows of 64 `u16` pixels at `stride`. |
+| `libaom/av1/common/av1_inv_txfm2d.rs` | `fn av1_inv_txfm2d_add_4x16_c` | translated C | caller guarantees `input` points to 64 readable `i32` coefficients and `output` points to 16 readable and writable rows of 4 `u16` pixels at `stride`. |
+| `libaom/av1/common/av1_inv_txfm2d.rs` | `fn av1_inv_txfm2d_add_16x4_c` | translated C | caller guarantees `input` points to 64 readable `i32` coefficients and `output` points to 4 readable and writable rows of 16 `u16` pixels at `stride`. |
+| `libaom/av1/common/av1_inv_txfm2d.rs` | `fn av1_inv_txfm2d_add_8x32_c` | translated C | caller guarantees `input` points to 256 readable `i32` coefficients and `output` points to 32 readable and writable rows of 8 `u16` pixels at `stride`. |
+| `libaom/av1/common/av1_inv_txfm2d.rs` | `fn av1_inv_txfm2d_add_32x8_c` | translated C | caller guarantees `input` points to 256 readable `i32` coefficients and `output` points to 8 readable and writable rows of 32 `u16` pixels at `stride`. |
+| `libaom/av1/common/av1_txfm.rs` | `fn av1_round_shift_array_c` | translated C | caller guarantees that when `size > 0 && bit != 0`, `arr` points to `size` initialized, writable `i32` elements. |
+| `libaom/av1/common/av1_txfm.rs` | `fn get_flip_cfg` | translated C | caller guarantees `ud_flip` and `lr_flip` are valid, writable pointers to `i32`. |
+| `libaom/av1/common/av1_txfm.rs` | `fn set_flip_cfg` | translated C | caller guarantees `cfg` is a valid, writable pointer to `TXFM_2D_FLIP_CFG`. |
+| `libaom/av1/common/idct.rs` | `fn av1_highbd_iwht4x4_add` | translated C | caller guarantees `input` points to 16 readable `tran_low_t` coefficients when `eob > 1` (or 1 when `eob <= 1`), and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to 4 readable and writable rows of 4 `u16` pixels at `stride`. |
+| `libaom/av1/common/idct.rs` | `fn av1_highbd_inv_txfm_add_c` | translated C | caller guarantees `txfm_param` points to a valid `TxfmParam`, `input` points to enough readable `tran_low_t` coefficients for `txfm_param.tx_size` (or 1 for lossless `eob <= 1`), and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to `tx_size_high` readable and writable rows of `tx_size_wide` `u16` pixels at `stride`. |
+| `libaom/av1/common/idct.rs` | `fn av1_inv_txfm_add_c` | translated C | caller guarantees `txfm_param` points to a valid `TxfmParam` with `bd == 8`, `dqcoeff` points to enough readable `tran_low_t` coefficients for `txfm_param.tx_size`, `dst` points to `tx_size_high` readable and writable rows of `tx_size_wide` `u8` pixels at `stride`, and `av1_highbd_inv_txfm_add` has been initialized by RTCD setup. |
+| `libaom/av1/common/idct.rs` | `fn av1_inverse_transform_block` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD` whose `mi[0]` and `cur_buf` are valid, `dqcoeff` points to enough readable `tran_low_t` coefficients for `tx_size`, `dst` points to `tx_size_high` readable and writable rows of `tx_size_wide` pixels (`u8`, or `CONVERT_TO_BYTEPTR`-encoded `u16` when high-bitdepth) at `stride`, and RTCD pointers are initialized. |
 | `libaom/av1/encoder/tx_search.rs` | `fn dist_block_tx_domain` | translated C | the transform and the quantizer have written the `n` coefficients of this block to the plane's buffers, `qmatrix` and `scan` are the static tables of a transform with `n` coefficients, and nothing writes to any of them before the call returns. |
 | `platform.rs` | `unsafe` block in `assert_failed` | foreign call | the C library only reads the strings, which end with a NUL. |
 | `platform.rs` | `fn ferrisma_stderr` | foreign call | the C library initializes its standard streams before main. |
@@ -833,11 +871,11 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/av1_iface_common.rs` | 2 | 2 | 0 | 124 | translated C |
 | `libaom/av1/common/alloccommon.rs` | 19 | 19 | 7 | 828 | translated C |
 | `libaom/av1/common/av1_common_int.rs` | 42 | 42 | 31 | 780 | translated C |
-| `libaom/av1/common/av1_inv_txfm1d.rs` | 12 | 12 | 7 | 5,437 | translated C |
-| `libaom/av1/common/av1_inv_txfm2d.rs` | 26 | 26 | 49 | 644 | translated C |
+| `libaom/av1/common/av1_inv_txfm1d.rs` | 11 | 0 | 1,472 | 138 | translated C |
+| `libaom/av1/common/av1_inv_txfm2d.rs` | 20 | 0 | 239 | 29 | translated C |
 | `libaom/av1/common/av1_loopfilter.rs` | 20 | 20 | 0 | 2,663 | translated C |
 | `libaom/av1/common/av1_rtcd.rs` | 4 | 4 | 0 | 731 | CPU feature dispatch |
-| `libaom/av1/common/av1_txfm.rs` | 3 | 3 | 55 | 54 | translated C |
+| `libaom/av1/common/av1_txfm.rs` | 3 | 0 | 90 | 11 | translated C |
 | `libaom/av1/common/blockd.rs` | 30 | 30 | 254 | 432 | translated C |
 | `libaom/av1/common/cdef.rs` | 15 | 15 | 0 | 622 | translated C |
 | `libaom/av1/common/cdef_block.rs` | 17 | 17 | 15 | 518 | translated C |
@@ -848,7 +886,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/entropymv.rs` | 1 | 1 | 4 | 2 | translated C |
 | `libaom/av1/common/filter.rs` | 4 | 4 | 9 | 17 | translated C |
 | `libaom/av1/common/frame_buffers.rs` | 5 | 5 | 0 | 93 | translated C |
-| `libaom/av1/common/idct.rs` | 24 | 24 | 3 | 345 | translated C |
+| `libaom/av1/common/idct.rs` | 4 | 0 | 46 | 116 | translated C |
 | `libaom/av1/common/mv.rs` | 7 | 7 | 17 | 98 | translated C |
 | `libaom/av1/common/mvref_common.rs` | 41 | 41 | 11 | 2,188 | translated C |
 | `libaom/av1/common/obmc.rs` | 2 | 2 | 0 | 99 | translated C |

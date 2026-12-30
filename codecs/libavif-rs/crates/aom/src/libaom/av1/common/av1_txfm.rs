@@ -10,7 +10,6 @@
  */
 
 // Ported from upstream/aom/av1/common/av1_txfm.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom_dsp::aom_dsp_common::{clamp64, AOMMAX};
 use crate::av1::common::common_data::{tx_size_high_log2, tx_size_wide_log2};
@@ -26,7 +25,7 @@ pub(crate) extern "C-unwind" fn round_shift(value: i64, bit: i32) -> i32 {
         119,
         c"round_shift"
     );
-    return (value + ((1 as i64) << bit - 1) >> bit) as i32;
+    ((value + (1_i64 << (bit - 1))) >> bit) as i32
 }
 
 #[inline(always)]
@@ -46,6 +45,7 @@ pub(crate) fn get_log_range_out(bd: i32) -> i32 {
     debug_assert!(log_range_out <= 18);
     log_range_out
 }
+
 pub static av1_cospi_arr_data: [[i32; 64]; 4] = [
     [
         1024, 1024, 1023, 1021, 1019, 1016, 1013, 1009, 1004, 999, 993, 987, 980, 972, 964, 955,
@@ -75,73 +75,88 @@ pub static av1_cospi_arr_data: [[i32; 64]; 4] = [
         803, 603, 402, 201,
     ],
 ];
+
 pub static av1_sinpi_arr_data: [[i32; 5]; 4] = [
     [0, 330, 621, 836, 951],
     [0, 660, 1241, 1672, 1901],
     [0, 1321, 2482, 3344, 3803],
     [0, 2642, 4964, 6689, 7606],
 ];
-pub unsafe extern "C-unwind" fn av1_round_shift_array_c(arr: *mut i32, size: i32, bit: i32) {
-    let mut i: i32 = 0;
+
+/// Safe core for `av1_round_shift_array_c`: rounds-right-shifts every element
+/// when `bit > 0`, clamps left-shifted elements to `i32` when `bit < 0`, and
+/// leaves the slice untouched when `bit == 0`.
+pub(crate) fn round_shift_array(arr: &mut [i32], bit: i32) {
     if bit == 0 {
         return;
-    } else if bit > 0 {
-        i = 0;
-        while i < size {
-            *arr.offset(i as isize) = round_shift(*arr.offset(i as isize) as i64, bit);
-            i += 1;
+    }
+    if bit > 0 {
+        for v in arr.iter_mut() {
+            *v = round_shift(i64::from(*v), bit);
         }
     } else {
-        i = 0;
-        while i < size {
-            *arr.offset(i as isize) = clamp64(
-                ((1 as i64) << -bit) * *arr.offset(i as isize) as i64,
-                i32::MIN as i64,
-                i32::MAX as i64,
+        let scale = 1_i64 << -bit;
+        for v in arr.iter_mut() {
+            *v = clamp64(
+                scale * i64::from(*v),
+                i64::from(i32::MIN),
+                i64::from(i32::MAX),
             ) as i32;
-            i += 1;
         }
-    };
+    }
 }
+
+// SAFETY: caller guarantees that when `size > 0 && bit != 0`, `arr` points to
+// `size` initialized, writable `i32` elements.
+pub unsafe extern "C-unwind" fn av1_round_shift_array_c(arr: *mut i32, size: i32, bit: i32) {
+    if size <= 0 || bit == 0 {
+        return;
+    }
+    let slice = core::slice::from_raw_parts_mut(arr, size as usize);
+    round_shift_array(slice, bit);
+}
+
 pub static av1_txfm_type_ls: [[TXFM_TYPE; 4]; 5] = [
     [
-        TXFM_TYPE_DCT4 as i32 as TXFM_TYPE,
-        TXFM_TYPE_ADST4 as i32 as TXFM_TYPE,
-        TXFM_TYPE_ADST4 as i32 as TXFM_TYPE,
-        TXFM_TYPE_IDENTITY4 as i32 as TXFM_TYPE,
+        TXFM_TYPE_DCT4 as TXFM_TYPE,
+        TXFM_TYPE_ADST4 as TXFM_TYPE,
+        TXFM_TYPE_ADST4 as TXFM_TYPE,
+        TXFM_TYPE_IDENTITY4 as TXFM_TYPE,
     ],
     [
-        TXFM_TYPE_DCT8 as i32 as TXFM_TYPE,
-        TXFM_TYPE_ADST8 as i32 as TXFM_TYPE,
-        TXFM_TYPE_ADST8 as i32 as TXFM_TYPE,
-        TXFM_TYPE_IDENTITY8 as i32 as TXFM_TYPE,
+        TXFM_TYPE_DCT8 as TXFM_TYPE,
+        TXFM_TYPE_ADST8 as TXFM_TYPE,
+        TXFM_TYPE_ADST8 as TXFM_TYPE,
+        TXFM_TYPE_IDENTITY8 as TXFM_TYPE,
     ],
     [
-        TXFM_TYPE_DCT16 as i32 as TXFM_TYPE,
-        TXFM_TYPE_ADST16 as i32 as TXFM_TYPE,
-        TXFM_TYPE_ADST16 as i32 as TXFM_TYPE,
-        TXFM_TYPE_IDENTITY16 as i32 as TXFM_TYPE,
+        TXFM_TYPE_DCT16 as TXFM_TYPE,
+        TXFM_TYPE_ADST16 as TXFM_TYPE,
+        TXFM_TYPE_ADST16 as TXFM_TYPE,
+        TXFM_TYPE_IDENTITY16 as TXFM_TYPE,
     ],
     [
-        TXFM_TYPE_DCT32 as i32 as TXFM_TYPE,
-        TXFM_TYPE_INVALID as i32 as TXFM_TYPE,
-        TXFM_TYPE_INVALID as i32 as TXFM_TYPE,
-        TXFM_TYPE_IDENTITY32 as i32 as TXFM_TYPE,
+        TXFM_TYPE_DCT32 as TXFM_TYPE,
+        TXFM_TYPE_INVALID as TXFM_TYPE,
+        TXFM_TYPE_INVALID as TXFM_TYPE,
+        TXFM_TYPE_IDENTITY32 as TXFM_TYPE,
     ],
     [
-        TXFM_TYPE_DCT64 as i32 as TXFM_TYPE,
-        TXFM_TYPE_INVALID as i32 as TXFM_TYPE,
-        TXFM_TYPE_INVALID as i32 as TXFM_TYPE,
-        TXFM_TYPE_INVALID as i32 as TXFM_TYPE,
+        TXFM_TYPE_DCT64 as TXFM_TYPE,
+        TXFM_TYPE_INVALID as TXFM_TYPE,
+        TXFM_TYPE_INVALID as TXFM_TYPE,
+        TXFM_TYPE_INVALID as TXFM_TYPE,
     ],
 ];
+
 pub static av1_txfm_stage_num_list: [i8; 12] = [4, 6, 8, 10, 12, 7, 8, 10, 1, 1, 1, 1];
+
 pub extern "C-unwind" fn av1_range_check_buf(
-    stage: i32,
-    input: *const i32,
-    buf: *const i32,
-    size: i32,
-    bit: i8,
+    _stage: i32,
+    _input: *const i32,
+    _buf: *const i32,
+    _size: i32,
+    _bit: i8,
 ) {
 }
 
@@ -150,40 +165,28 @@ pub(crate) static NewSqrt2: i32 = 5793;
 pub(crate) static cos_bit_min: i32 = 10;
 
 #[inline]
-pub(crate) extern "C-unwind" fn cospi_arr(n: i32) -> *const i32 {
-    return (av1_cospi_arr_data[(n - cos_bit_min) as usize]).as_ptr();
+pub(crate) fn cospi_slice(n: i32) -> &'static [i32; 64] {
+    &av1_cospi_arr_data[(n - cos_bit_min) as usize]
 }
 
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn get_flip_cfg(
-    tx_type: TX_TYPE,
-    ud_flip: *mut i32,
-    lr_flip: *mut i32,
-) {
-    match tx_type as i32 {
-        0 | 1 | 2 | 3 => {
-            *ud_flip = 0;
-            *lr_flip = 0;
-        }
-        9 | 10 | 11 | 12 | 13 => {
-            *ud_flip = 0;
-            *lr_flip = 0;
-        }
-        4 | 8 | 14 => {
-            *ud_flip = 1;
-            *lr_flip = 0;
-        }
-        5 | 7 | 15 => {
-            *ud_flip = 0;
-            *lr_flip = 1;
-        }
-        6 => {
-            *ud_flip = 1;
-            *lr_flip = 1;
-        }
+pub(crate) fn sinpi_slice(n: i32) -> &'static [i32; 5] {
+    &av1_sinpi_arr_data[(n - cos_bit_min) as usize]
+}
+
+#[inline]
+pub(crate) extern "C-unwind" fn cospi_arr(n: i32) -> *const i32 {
+    cospi_slice(n).as_ptr()
+}
+
+#[inline]
+pub(crate) fn flip_cfg(tx_type: TX_TYPE) -> (i32, i32) {
+    match i32::from(tx_type) {
+        0..=3 | 9..=13 => (0, 0),
+        4 | 8 | 14 => (1, 0),
+        5 | 7 | 15 => (0, 1),
+        6 => (1, 1),
         _ => {
-            *ud_flip = 0;
-            *lr_flip = 0;
             c_assert!(
                 false,
                 c"0",
@@ -191,8 +194,22 @@ pub(crate) unsafe extern "C-unwind" fn get_flip_cfg(
                 244,
                 c"get_flip_cfg"
             );
+            (0, 0)
         }
-    };
+    }
+}
+
+// SAFETY: caller guarantees `ud_flip` and `lr_flip` are valid, writable
+// pointers to `i32`.
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn get_flip_cfg(
+    tx_type: TX_TYPE,
+    ud_flip: *mut i32,
+    lr_flip: *mut i32,
+) {
+    let (ud, lr) = flip_cfg(tx_type);
+    *ud_flip = ud;
+    *lr_flip = lr;
 }
 
 #[inline]
@@ -229,37 +246,103 @@ pub(crate) extern "C-unwind" fn get_rect_tx_log_ratio(col: i32, row: i32) -> i32
             c"get_rect_tx_log_ratio"
         );
     }
-    return 0;
+    0
 }
 
 #[inline]
 pub(crate) extern "C-unwind" fn get_txh_idx(tx_size: TX_SIZE) -> i32 {
-    return tx_size_high_log2[tx_size as usize] - tx_size_high_log2[0];
+    tx_size_high_log2[tx_size as usize] - tx_size_high_log2[0]
 }
 
 #[inline]
 pub(crate) extern "C-unwind" fn get_txw_idx(tx_size: TX_SIZE) -> i32 {
-    return tx_size_wide_log2[tx_size as usize] - tx_size_wide_log2[0];
+    tx_size_wide_log2[tx_size as usize] - tx_size_wide_log2[0]
 }
 
 #[inline]
 pub(crate) extern "C-unwind" fn half_btf(w0: i32, in0: i32, w1: i32, in1: i32, bit: i32) -> i32 {
-    let result_64: i64 = (w0 * in0) as i64 + (w1 * in1) as i64;
-    let intermediate: i64 = result_64 + ((1 as i64) << bit - 1);
-    return (intermediate >> bit) as i32;
+    let result_64 = i64::from(w0) * i64::from(in0) + i64::from(w1) * i64::from(in1);
+    let intermediate = result_64 + (1_i64 << (bit - 1));
+    (intermediate >> bit) as i32
 }
 
 #[inline]
-pub(crate) extern "C-unwind" fn range_check_value(value: i32, bit: i8) -> i32 {
-    return value;
+pub(crate) extern "C-unwind" fn range_check_value(value: i32, _bit: i8) -> i32 {
+    value
 }
 
+// SAFETY: caller guarantees `cfg` is a valid, writable pointer to
+// `TXFM_2D_FLIP_CFG`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn set_flip_cfg(tx_type: TX_TYPE, cfg: *mut TXFM_2D_FLIP_CFG) {
-    get_flip_cfg(tx_type, &raw mut (*cfg).ud_flip, &raw mut (*cfg).lr_flip);
+    let (ud, lr) = flip_cfg(tx_type);
+    (*cfg).ud_flip = ud;
+    (*cfg).lr_flip = lr;
 }
 
 #[inline]
 pub(crate) extern "C-unwind" fn sinpi_arr(n: i32) -> *const i32 {
-    return (av1_sinpi_arr_data[(n - cos_bit_min) as usize]).as_ptr();
+    sinpi_slice(n).as_ptr()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_shift_array_positive_zero_and_negative_clamping() {
+        let mut buf = [0, 1, -1, 7, -7, 8, -8, i32::MAX / 2, i32::MIN / 2];
+        let orig = buf;
+        round_shift_array(&mut buf, 0);
+        assert_eq!(buf, orig);
+
+        let mut pos = [0, 1, -1, 7, -7, 8, -8, 15, -16];
+        round_shift_array(&mut pos, 2);
+        // (v + 2) >> 2
+        assert_eq!(pos, [0, 0, 0, 2, -2, 2, -2, 4, -4]);
+
+        let mut neg = [0, 100, -100, i32::MAX / 2, i32::MIN / 2];
+        round_shift_array(&mut neg, -2);
+        assert_eq!(neg, [0, 400, -400, i32::MAX, i32::MIN]);
+    }
+
+    #[test]
+    fn flip_cfg_covers_all_tx_types() {
+        for tx_type in 0..TX_TYPES as TX_TYPE {
+            let (ud, lr) = flip_cfg(tx_type);
+            let expected_ud = i32::from(matches!(
+                u32::from(tx_type),
+                FLIPADST_DCT | FLIPADST_FLIPADST | FLIPADST_ADST | V_FLIPADST
+            ));
+            let expected_lr = i32::from(matches!(
+                u32::from(tx_type),
+                DCT_FLIPADST | FLIPADST_FLIPADST | ADST_FLIPADST | H_FLIPADST
+            ));
+            assert_eq!((ud, lr), (expected_ud, expected_lr), "tx_type={tx_type}");
+        }
+    }
+
+    #[test]
+    fn half_btf_handles_12bit_stage_extremes_without_overflow() {
+        let cospi = cospi_slice(12);
+        let max_val = (1_i32 << 19) - 1;
+        let min_val = -(1_i32 << 19);
+        assert_eq!(
+            half_btf(cospi[1], max_val, cospi[1], max_val, 12),
+            round_shift(2 * i64::from(cospi[1]) * i64::from(max_val), 12)
+        );
+        assert_eq!(
+            half_btf(-cospi[1], min_val, -cospi[1], min_val, 12),
+            round_shift(2 * i64::from(-cospi[1]) * i64::from(min_val), 12)
+        );
+    }
+
+    #[test]
+    fn rect_tx_log_ratio_valid_aspect_ratios() {
+        assert_eq!(get_rect_tx_log_ratio(8, 8), 0);
+        assert_eq!(get_rect_tx_log_ratio(16, 8), 1);
+        assert_eq!(get_rect_tx_log_ratio(32, 8), 2);
+        assert_eq!(get_rect_tx_log_ratio(8, 16), -1);
+        assert_eq!(get_rect_tx_log_ratio(8, 32), -2);
+    }
 }
