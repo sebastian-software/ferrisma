@@ -52,6 +52,14 @@ compile_error!(
     unpredictable_function_pointer_comparisons
 )]
 mod intra_neighbors;
+/// Safe generic scalar intra prediction shared by 8-bit and 10/12-bit.
+mod ipred;
+/// Thin C-ABI DSP function-pointer adapters for [`ipred`].
+mod ipred_dsp;
+/// Safe generic scalar inverse transforms shared by 8-bit and 10/12-bit.
+mod itx;
+/// Thin C-ABI DSP function-pointer adapters for [`itx`].
+mod itx_dsp;
 /// Safe, bit-depth-generic loopfilter application and post-deblock line backup.
 #[warn(
     unused_variables,
@@ -101,7 +109,6 @@ pub(crate) mod common {
     pub(crate) mod dequant_tables;
     pub(crate) mod getbits;
     pub(crate) mod intra_edge;
-    pub(crate) mod itx_1d;
     pub(crate) mod lf_mask;
     pub(crate) mod log;
     pub(crate) mod mem;
@@ -124,9 +131,6 @@ pub(crate) mod b8 {
     pub(crate) mod cdef_tmpl;
     pub(crate) mod fg_apply_tmpl;
     pub(crate) mod filmgrain_tmpl;
-    pub(crate) mod ipred_prepare_tmpl;
-    pub(crate) mod ipred_tmpl;
-    pub(crate) mod itx_tmpl;
     pub(crate) mod lf_apply_tmpl;
     pub(crate) mod loopfilter_tmpl;
     pub(crate) mod looprestoration_tmpl;
@@ -140,9 +144,6 @@ pub(crate) mod b16 {
     pub(crate) mod cdef_tmpl;
     pub(crate) mod fg_apply_tmpl;
     pub(crate) mod filmgrain_tmpl;
-    pub(crate) mod ipred_prepare_tmpl;
-    pub(crate) mod ipred_tmpl;
-    pub(crate) mod itx_tmpl;
     pub(crate) mod lf_apply_tmpl;
     pub(crate) mod loopfilter_tmpl;
     pub(crate) mod looprestoration_tmpl;

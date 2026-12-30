@@ -30,7 +30,6 @@
 
 use super::types::*;
 use crate::b8::cdef_apply_tmpl::dav1d_cdef_brow_8bpc;
-use crate::b8::ipred_prepare_tmpl::dav1d_prepare_intra_edges_8bpc;
 use crate::b8::lf_apply_tmpl::{
     dav1d_copy_lpf_8bpc, dav1d_loopfilter_sbrow_cols_8bpc, dav1d_loopfilter_sbrow_rows_8bpc,
 };
@@ -42,7 +41,7 @@ use crate::common::wedge::{ii_mask, wedge_mask};
 use crate::types::*;
 use libc::{memcpy, memset, printf};
 
-use crate::intra_neighbors::prefilter_row;
+use crate::intra_neighbors::{prefilter_row, prepare as prepare_intra_edges, Block, Plane};
 extern "C" {
     fn fprintf(_: *mut FILE, _: *const core::ffi::c_char, ...) -> i32;
     fn llabs(_: i64) -> i64;
@@ -1108,22 +1107,27 @@ pub unsafe extern "C" fn dav1d_recon_b_intra_8bpc(
                             (*f).sb_shift,
                             (*f).sb128w,
                         );
-                        m = dav1d_prepare_intra_edges_8bpc(
-                            (*t).bx,
-                            ((*t).bx > (*ts).tiling.col_start) as i32,
-                            (*t).by,
-                            ((*t).by > (*ts).tiling.row_start) as i32,
-                            (*ts).tiling.col_end,
-                            (*ts).tiling.row_end,
-                            edge_flags,
-                            dst_0,
-                            (*f).cur.stride[0],
-                            top_sb_edge,
+                        m = prepare_intra_edges(
+                            Block {
+                                x: (*t).bx,
+                                y: (*t).by,
+                                tile_width: (*ts).tiling.col_end,
+                                tile_height: (*ts).tiling.row_end,
+                                width: (*t_dim).w as i32,
+                                height: (*t_dim).h as i32,
+                                have_left: (*t).bx > (*ts).tiling.col_start,
+                                have_top: (*t).by > (*ts).tiling.row_start,
+                                edge_flags,
+                            },
+                            Plane {
+                                dst: dst_0,
+                                stride: (*f).cur.stride[0],
+                                prefilter_top: top_sb_edge,
+                                mid_gray: 128,
+                            },
                             (*b).c2rust_unnamed.c2rust_unnamed.y_mode as IntraPredMode,
-                            &raw mut angle,
-                            (*t_dim).w as i32,
-                            (*t_dim).h as i32,
-                            (*(*f).seq_hdr).intra_edge_filter as i32,
+                            &mut angle,
+                            (*(*f).seq_hdr).intra_edge_filter != 0,
                             edge,
                         ) as IntraPredMode;
                         ((*dsp).ipred.intra_pred[m as usize]).expect("non-null function pointer")(
@@ -1339,22 +1343,27 @@ pub unsafe extern "C" fn dav1d_recon_b_intra_8bpc(
                             let ypos: i32 = (*t).by >> ss_ver;
                             let xstart: i32 = (*ts).tiling.col_start >> ss_hor;
                             let ystart: i32 = (*ts).tiling.row_start >> ss_ver;
-                            let m_0: IntraPredMode = dav1d_prepare_intra_edges_8bpc(
-                                xpos,
-                                (xpos > xstart) as i32,
-                                ypos,
-                                (ypos > ystart) as i32,
-                                (*ts).tiling.col_end >> ss_hor,
-                                (*ts).tiling.row_end >> ss_ver,
-                                0 as EdgeFlags,
-                                uv_dst[pl as usize],
-                                stride,
-                                top_sb_edge_0,
+                            let m_0: IntraPredMode = prepare_intra_edges(
+                                Block {
+                                    x: xpos,
+                                    y: ypos,
+                                    tile_width: (*ts).tiling.col_end >> ss_hor,
+                                    tile_height: (*ts).tiling.row_end >> ss_ver,
+                                    width: (*uv_t_dim).w as i32,
+                                    height: (*uv_t_dim).h as i32,
+                                    have_left: xpos > xstart,
+                                    have_top: ypos > ystart,
+                                    edge_flags: 0 as EdgeFlags,
+                                },
+                                Plane {
+                                    dst: uv_dst[pl as usize],
+                                    stride,
+                                    prefilter_top: top_sb_edge_0,
+                                    mid_gray: 128,
+                                },
                                 DC_PRED,
-                                &raw mut angle_0,
-                                (*uv_t_dim).w as i32,
-                                (*uv_t_dim).h as i32,
-                                0,
+                                &mut angle_0,
+                                false,
                                 edge,
                             ) as IntraPredMode;
                             ((*dsp).ipred.cfl_pred[m_0 as usize])
@@ -1540,22 +1549,27 @@ pub unsafe extern "C" fn dav1d_recon_b_intra_8bpc(
                                 ypos_0 = (*t).by >> ss_ver;
                                 xstart_0 = (*ts).tiling.col_start >> ss_hor;
                                 ystart_0 = (*ts).tiling.row_start >> ss_ver;
-                                m_1 = dav1d_prepare_intra_edges_8bpc(
-                                    xpos_0,
-                                    (xpos_0 > xstart_0) as i32,
-                                    ypos_0,
-                                    (ypos_0 > ystart_0) as i32,
-                                    (*ts).tiling.col_end >> ss_hor,
-                                    (*ts).tiling.row_end >> ss_ver,
-                                    edge_flags_0,
-                                    dst_1,
-                                    stride,
-                                    top_sb_edge_1,
+                                m_1 = prepare_intra_edges(
+                                    Block {
+                                        x: xpos_0,
+                                        y: ypos_0,
+                                        tile_width: (*ts).tiling.col_end >> ss_hor,
+                                        tile_height: (*ts).tiling.row_end >> ss_ver,
+                                        width: (*uv_t_dim).w as i32,
+                                        height: (*uv_t_dim).h as i32,
+                                        have_left: xpos_0 > xstart_0,
+                                        have_top: ypos_0 > ystart_0,
+                                        edge_flags: edge_flags_0,
+                                    },
+                                    Plane {
+                                        dst: dst_1,
+                                        stride,
+                                        prefilter_top: top_sb_edge_1,
+                                        mid_gray: 128,
+                                    },
                                     uv_mode,
-                                    &raw mut angle_1,
-                                    (*uv_t_dim).w as i32,
-                                    (*uv_t_dim).h as i32,
-                                    (*(*f).seq_hdr).intra_edge_filter as i32,
+                                    &mut angle_1,
+                                    (*(*f).seq_hdr).intra_edge_filter != 0,
                                     edge,
                                 ) as IntraPredMode;
                                 angle_1 |= intra_edge_filter_flag;
@@ -1960,22 +1974,27 @@ pub unsafe extern "C" fn dav1d_recon_b_inter_8bpc(
                 (*f).sb_shift,
                 (*f).sb128w,
             );
-            m = dav1d_prepare_intra_edges_8bpc(
-                (*t).bx,
-                ((*t).bx > (*ts).tiling.col_start) as i32,
-                (*t).by,
-                ((*t).by > (*ts).tiling.row_start) as i32,
-                (*ts).tiling.col_end,
-                (*ts).tiling.row_end,
-                0 as EdgeFlags,
-                dst,
-                (*f).cur.stride[0],
-                top_sb_edge,
+            m = prepare_intra_edges(
+                Block {
+                    x: (*t).bx,
+                    y: (*t).by,
+                    tile_width: (*ts).tiling.col_end,
+                    tile_height: (*ts).tiling.row_end,
+                    width: bw4,
+                    height: bh4,
+                    have_left: (*t).bx > (*ts).tiling.col_start,
+                    have_top: (*t).by > (*ts).tiling.row_start,
+                    edge_flags: 0 as EdgeFlags,
+                },
+                Plane {
+                    dst,
+                    stride: (*f).cur.stride[0],
+                    prefilter_top: top_sb_edge,
+                    mid_gray: 128,
+                },
                 m,
-                &raw mut angle,
-                bw4,
-                bh4,
-                0,
+                &mut angle,
+                false,
                 tl_edge,
             );
             ((*dsp).ipred.intra_pred[m as usize]).expect("non-null function pointer")(
@@ -2383,22 +2402,27 @@ pub unsafe extern "C" fn dav1d_recon_b_inter_8bpc(
                             (*f).sb_shift,
                             (*f).sb128w,
                         );
-                        m_0 = dav1d_prepare_intra_edges_8bpc(
-                            (*t).bx >> ss_hor,
-                            ((*t).bx >> ss_hor > (*ts).tiling.col_start >> ss_hor) as i32,
-                            (*t).by >> ss_ver,
-                            ((*t).by >> ss_ver > (*ts).tiling.row_start >> ss_ver) as i32,
-                            (*ts).tiling.col_end >> ss_hor,
-                            (*ts).tiling.row_end >> ss_ver,
-                            0 as EdgeFlags,
-                            uvdst,
-                            (*f).cur.stride[1],
-                            top_sb_edge_0,
+                        m_0 = prepare_intra_edges(
+                            Block {
+                                x: (*t).bx >> ss_hor,
+                                y: (*t).by >> ss_ver,
+                                tile_width: (*ts).tiling.col_end >> ss_hor,
+                                tile_height: (*ts).tiling.row_end >> ss_ver,
+                                width: cbw4,
+                                height: cbh4,
+                                have_left: (*t).bx >> ss_hor > (*ts).tiling.col_start >> ss_hor,
+                                have_top: (*t).by >> ss_ver > (*ts).tiling.row_start >> ss_ver,
+                                edge_flags: 0 as EdgeFlags,
+                            },
+                            Plane {
+                                dst: uvdst,
+                                stride: (*f).cur.stride[1],
+                                prefilter_top: top_sb_edge_0,
+                                mid_gray: 128,
+                            },
                             m_0,
-                            &raw mut angle_0,
-                            cbw4,
-                            cbh4,
-                            0,
+                            &mut angle_0,
+                            false,
                             tl_edge_0,
                         );
                         ((*dsp).ipred.intra_pred[m_0 as usize]).expect("non-null function pointer")(

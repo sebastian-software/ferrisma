@@ -30,8 +30,6 @@
 
 use crate::b16::cdef_tmpl::dav1d_cdef_dsp_init_16bpc;
 use crate::b16::filmgrain_tmpl::dav1d_film_grain_dsp_init_16bpc;
-use crate::b16::ipred_tmpl::dav1d_intra_pred_dsp_init_16bpc;
-use crate::b16::itx_tmpl::dav1d_itx_dsp_init_16bpc;
 use crate::b16::loopfilter_tmpl::dav1d_loop_filter_dsp_init_16bpc;
 use crate::b16::looprestoration_tmpl::dav1d_loop_restoration_dsp_init_16bpc;
 use crate::b16::mc_tmpl::dav1d_mc_dsp_init_16bpc;
@@ -44,8 +42,6 @@ use crate::b16::recon_tmpl::{
 };
 use crate::b8::cdef_tmpl::dav1d_cdef_dsp_init_8bpc;
 use crate::b8::filmgrain_tmpl::dav1d_film_grain_dsp_init_8bpc;
-use crate::b8::ipred_tmpl::dav1d_intra_pred_dsp_init_8bpc;
-use crate::b8::itx_tmpl::dav1d_itx_dsp_init_8bpc;
 use crate::b8::loopfilter_tmpl::dav1d_loop_filter_dsp_init_8bpc;
 use crate::b8::looprestoration_tmpl::dav1d_loop_restoration_dsp_init_8bpc;
 use crate::b8::mc_tmpl::dav1d_mc_dsp_init_8bpc;
@@ -89,6 +85,8 @@ use crate::common::tables::{
 };
 use crate::common::thread_task::dav1d_task_create_tile_sbrow;
 use crate::common::warpmv::{dav1d_find_affine_int, dav1d_get_shear_params};
+use crate::ipred_dsp::{dav1d_intra_pred_dsp_init_16bpc, dav1d_intra_pred_dsp_init_8bpc};
+use crate::itx_dsp::{dav1d_itx_dsp_init_16bpc, dav1d_itx_dsp_init_8bpc};
 use crate::platform::malloc;
 use crate::types::*;
 use libc::{free, memcpy, memset, printf};

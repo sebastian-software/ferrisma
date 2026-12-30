@@ -561,7 +561,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         {
-            use crate::b8::ipred_tmpl::dav1d_intra_pred_dsp_init_8bpc;
+            use crate::ipred_dsp::dav1d_intra_pred_dsp_init_8bpc;
             use crate::b8::types::Dav1dIntraPredDSPContext as Translated;
             let init = |mask: u32| unsafe {
                 dav1d_init_cpu();
@@ -590,7 +590,7 @@ mod tests {
             );
         }
         {
-            use crate::b16::ipred_tmpl::dav1d_intra_pred_dsp_init_16bpc;
+            use crate::ipred_dsp::dav1d_intra_pred_dsp_init_16bpc;
             use crate::b16::types::Dav1dIntraPredDSPContext as Translated;
             let init = |mask: u32| unsafe {
                 dav1d_init_cpu();
@@ -626,7 +626,7 @@ mod tests {
     /// rebuilt kernel, and with `dav1d_set_cpu_flags_mask(0)` none does.
     #[test]
     fn neon_selects_the_rebuilt_kernels_and_mask_zero_keeps_c() {
-        use crate::b8::ipred_tmpl::dav1d_intra_pred_dsp_init_8bpc;
+        use crate::ipred_dsp::dav1d_intra_pred_dsp_init_8bpc;
         use crate::b8::types::Dav1dIntraPredDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
         use crate::simd::arm64::ipred as kernels;
@@ -670,7 +670,7 @@ mod tests {
     /// The same at 16 bpc.
     #[test]
     fn neon_selects_the_rebuilt_16bpc_kernels_and_mask_zero_keeps_c() {
-        use crate::b16::ipred_tmpl::dav1d_intra_pred_dsp_init_16bpc;
+        use crate::ipred_dsp::dav1d_intra_pred_dsp_init_16bpc;
         use crate::b16::types::Dav1dIntraPredDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
         use crate::simd::arm64::ipred16 as kernels;

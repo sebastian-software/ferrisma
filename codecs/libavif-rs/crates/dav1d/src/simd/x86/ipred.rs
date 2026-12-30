@@ -171,7 +171,7 @@ mod tests {
         // `gather_index_p4` in `simd/x86_64/ipred_avx2.rs`).
         let compared = |mode: usize| matches!(mode, Z1_PRED | Z3_PRED | SMOOTH_PRED | SMOOTH_H_PRED);
         {
-            use crate::b8::ipred_tmpl::dav1d_intra_pred_dsp_init_8bpc;
+            use crate::ipred_dsp::dav1d_intra_pred_dsp_init_8bpc;
             use crate::b8::types::Dav1dIntraPredDSPContext as Translated;
             let init = |mask: u32| unsafe {
                 dav1d_init_cpu();
@@ -200,7 +200,7 @@ mod tests {
             );
         }
         {
-            use crate::b16::ipred_tmpl::dav1d_intra_pred_dsp_init_16bpc;
+            use crate::ipred_dsp::dav1d_intra_pred_dsp_init_16bpc;
             use crate::b16::types::Dav1dIntraPredDSPContext as Translated;
             let init = |mask: u32| unsafe {
                 dav1d_init_cpu();
@@ -234,7 +234,7 @@ mod tests {
 
     /// The 24 slots after the translated init under a CPU mask.
     fn slots8(mask: u32) -> Vec<Option<usize>> {
-        use crate::b8::ipred_tmpl::dav1d_intra_pred_dsp_init_8bpc;
+        use crate::ipred_dsp::dav1d_intra_pred_dsp_init_8bpc;
         use crate::b8::types::Dav1dIntraPredDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
         unsafe {
@@ -252,7 +252,7 @@ mod tests {
     }
 
     fn slots16(mask: u32) -> Vec<Option<usize>> {
-        use crate::b16::ipred_tmpl::dav1d_intra_pred_dsp_init_16bpc;
+        use crate::ipred_dsp::dav1d_intra_pred_dsp_init_16bpc;
         use crate::b16::types::Dav1dIntraPredDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
         unsafe {

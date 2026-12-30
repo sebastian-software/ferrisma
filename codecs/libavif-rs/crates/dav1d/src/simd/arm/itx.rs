@@ -122,7 +122,7 @@ mod tests {
     /// The slots of the translated 8 bpc init under `mask` that differ from
     /// the C kernels (`dav1d_set_cpu_flags_mask(0)`).
     fn changed8(mask: u32) -> Vec<(usize, usize)> {
-        use crate::b8::itx_tmpl::dav1d_itx_dsp_init_8bpc;
+        use crate::itx_dsp::dav1d_itx_dsp_init_8bpc;
         use crate::b8::types::Dav1dInvTxfmDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
         let table = |mask: u32| unsafe {
@@ -185,7 +185,7 @@ mod tests {
     /// The slots of the translated 16 bpc init at `bpc` under `mask` that
     /// differ from the C kernels.
     fn changed16(mask: u32, bpc: c_int) -> Vec<(usize, usize)> {
-        use crate::b16::itx_tmpl::dav1d_itx_dsp_init_16bpc;
+        use crate::itx_dsp::dav1d_itx_dsp_init_16bpc;
         use crate::b16::types::Dav1dInvTxfmDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
         let table = |mask: u32| unsafe {
