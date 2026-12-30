@@ -24,12 +24,12 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 3.95 % |
-| Function-body lines | 320,645 |
-| Safe function-body lines | 12,695 |
-| `unsafe` function-body lines | 307,950 |
-| `unsafe` regions | 7,590 |
-| Regions without a `SAFETY:` comment | 6,760 |
+| Safe share of function-body lines | 4.63 % |
+| Function-body lines | 319,312 |
+| Safe function-body lines | 14,805 |
+| `unsafe` function-body lines | 304,507 |
+| `unsafe` regions | 7,435 |
+| Regions without a `SAFETY:` comment | 6,516 |
 | Modules | 324 |
 | Modules without an `unsafe` region | 30 |
 | Modules under `#![forbid(unsafe_code)]` | 28 |
@@ -47,7 +47,7 @@ No region is a measured exception so far.
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 17 | 17 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 2,796 | 2,794 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 4,772 | 3,949 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 4,617 | 3,705 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -812,10 +812,99 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/av1_txfm.rs` | `fn av1_round_shift_array_c` | translated C | caller guarantees that when `size > 0 && bit != 0`, `arr` points to `size` initialized, writable `i32` elements. |
 | `libaom/av1/common/av1_txfm.rs` | `fn get_flip_cfg` | translated C | caller guarantees `ud_flip` and `lr_flip` are valid, writable pointers to `i32`. |
 | `libaom/av1/common/av1_txfm.rs` | `fn set_flip_cfg` | translated C | caller guarantees `cfg` is a valid, writable pointer to `TXFM_2D_FLIP_CFG`. |
+| `libaom/av1/common/cfl.rs` | `fn cfl_subtract_average_c` | translated C | caller guarantees `src` is aligned for `u16` and initialized for `(H - 1) * 32 + W` elements, `dst` is aligned for `i16` and writable (possibly uninitialized) for `(H - 1) * 32 + W` elements, and `src` and `dst` do not overlap. |
+| `libaom/av1/common/cfl.rs` | `fn cfl_predict_lbd_c` | translated C | caller guarantees `pred_buf_q3` is aligned for `i16` and initialized for `(H - 1) * 32 + W` elements, `dst` has `H` initialized writable rows of `W` `u8` elements separated by `dst_stride` elements, and `pred_buf_q3` does not overlap `dst`. |
+| `libaom/av1/common/cfl.rs` | `fn cfl_predict_hbd_c` | translated C | caller guarantees `pred_buf_q3` is aligned for `i16` and initialized for `(H - 1) * 32 + W` elements, `dst` is aligned for `u16` and has `H` initialized writable rows of `W` `u16` elements separated by `dst_stride` elements, and `pred_buf_q3` does not overlap `dst`. |
+| `libaom/av1/common/cfl.rs` | `fn cfl_subsample_420_c` | translated C | caller guarantees `input` is aligned for `T` and has `H` initialized readable rows of `W` elements separated by `input_stride` elements, `output_q3` is aligned for `u16` and has `H / 2` writable (possibly uninitialized) rows of `W / 2` elements at stride 32, and `input` does not overlap `output_q3`. |
+| `libaom/av1/common/cfl.rs` | `fn cfl_subsample_422_c` | translated C | caller guarantees `input` is aligned for `T` and has `H` initialized readable rows of `W` elements separated by `input_stride` elements, `output_q3` is aligned for `u16` and has `H` writable (possibly uninitialized) rows of `W / 2` elements at stride 32, and `input` does not overlap `output_q3`. |
+| `libaom/av1/common/cfl.rs` | `fn cfl_subsample_444_c` | translated C | caller guarantees `input` is aligned for `T` and has `H` initialized readable rows of `W` elements separated by `input_stride` elements, `output_q3` is aligned for `u16` and has `H` writable (possibly uninitialized) rows of `W` elements at stride 32, and `input` does not overlap `output_q3`. |
+| `libaom/av1/common/cfl.rs` | `fn is_cfl_allowed` | translated C | caller guarantees `xd` and `*xd.mi` point to valid initialized structs. |
+| `libaom/av1/common/cfl.rs` | `fn clear_cfl_dc_pred_cache_flags` | translated C | caller guarantees `cfl` points to a valid, exclusively accessible `CFL_CTX`. |
+| `libaom/av1/common/cfl.rs` | `fn cfl_init` | translated C | caller guarantees `cfl` is valid and exclusively accessible, and `seq_params` is valid. |
+| `libaom/av1/common/cfl.rs` | `fn cfl_store_dc_pred` | translated C | caller guarantees `xd` is valid and exclusively accessible, `pred_plane < 2`, `0 <= width <= 32`, and `input` points to `width` initialized `u8` (or packed short-pointer `u16` when HBD) elements. |
+| `libaom/av1/common/cfl.rs` | `fn cfl_load_dc_pred` | translated C | caller guarantees `xd` is valid, `pred_plane < 2`, `tx_size` has width and height `<= 32`, and `dst` points to `height` writable (possibly uninitialized) rows of `width` `u8` (or aligned packed short-pointer `u16` when HBD) elements at stride `dst_stride`. |
+| `libaom/av1/common/cfl.rs` | `fn av1_cfl_predict_block` | translated C | caller guarantees `xd` and `*xd.mi` are valid, CfL is allowed for the block, `dst` holds initialized DC predictions for `tx_size` at `dst_stride` (packed short-pointer when HBD), and `av1_rtcd()` has initialized the CfL RTCD function pointers. |
+| `libaom/av1/common/cfl.rs` | `fn cfl_store` | translated C | caller guarantees `cfl` is valid and exclusively accessible, `input` points to `tx_size` initialized luma pixels at `input_stride` (packed short-pointer when `use_hbd`), and `av1_rtcd()` has initialized the CfL subsampling RTCD function pointers. |
+| `libaom/av1/common/cfl.rs` | `fn cfl_store_tx` | translated C | caller guarantees `xd` is valid and exclusively accessible, `xd.plane[0].dst.buf` has initialized reconstructed luma pixels covering `(row, col)` for `tx_size`, and `av1_rtcd()` has initialized the CfL RTCD function pointers. |
+| `libaom/av1/common/cfl.rs` | `fn cfl_store_block` | translated C | caller guarantees `xd` is valid and exclusively accessible, `xd.plane[0].dst.buf` has initialized reconstructed luma pixels for the block, and `av1_rtcd()` has initialized the CfL RTCD function pointers. |
+| `libaom/av1/common/cfl.rs` | `fn store_cfl_required` | translated C | caller guarantees `cm`, `cm.seq_params`, `xd`, and `*xd.mi` are valid. |
 | `libaom/av1/common/idct.rs` | `fn av1_highbd_iwht4x4_add` | translated C | caller guarantees `input` points to 16 readable `tran_low_t` coefficients when `eob > 1` (or 1 when `eob <= 1`), and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to 4 readable and writable rows of 4 `u16` pixels at `stride`. |
 | `libaom/av1/common/idct.rs` | `fn av1_highbd_inv_txfm_add_c` | translated C | caller guarantees `txfm_param` points to a valid `TxfmParam`, `input` points to enough readable `tran_low_t` coefficients for `txfm_param.tx_size` (or 1 for lossless `eob <= 1`), and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to `tx_size_high` readable and writable rows of `tx_size_wide` `u16` pixels at `stride`. |
 | `libaom/av1/common/idct.rs` | `fn av1_inv_txfm_add_c` | translated C | caller guarantees `txfm_param` points to a valid `TxfmParam` with `bd == 8`, `dqcoeff` points to enough readable `tran_low_t` coefficients for `txfm_param.tx_size`, `dst` points to `tx_size_high` readable and writable rows of `tx_size_wide` `u8` pixels at `stride`, and `av1_highbd_inv_txfm_add` has been initialized by RTCD setup. |
 | `libaom/av1/common/idct.rs` | `fn av1_inverse_transform_block` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD` whose `mi[0]` and `cur_buf` are valid, `dqcoeff` points to enough readable `tran_low_t` coefficients for `tx_size`, `dst` points to `tx_size_high` readable and writable rows of `tx_size_wide` pixels (`u8`, or `CONVERT_TO_BYTEPTR`-encoded `u16` when high-bitdepth) at `stride`, and RTCD pointers are initialized. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_switchable_interp` | translated C | caller guarantees `xd` is valid and `xd.mi` points to a valid `MB_MODE_INFO` pointer; when `xd.left_available` is true, `xd.mi.offset(-1)` holds a valid `MB_MODE_INFO` pointer; when `xd.up_available` is true, `xd.mi.offset(-xd.mi_stride as isize)` holds a valid pointer. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_palette_cache` | translated C | caller guarantees `xd` is valid, any non-null `xd.above_mbmi` / `xd.left_mbmi` point to valid `MB_MODE_INFO` structs, and when at least one neighbor has a non-empty palette for `plane`, `cache` is properly aligned for `u16` and writable for up to `2 * PALETTE_MAX_SIZE` (or at least `above_n + left_n`) elements. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_intra_inter_context` | translated C | caller guarantees `xd` is valid, and `xd.above_mbmi` / `xd.left_mbmi` are valid when `xd.up_available` / `xd.left_available` are respectively true. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_reference_mode_context` | translated C | caller guarantees `xd` is valid, and `xd.above_mbmi` / `xd.left_mbmi` are valid when `xd.up_available` / `xd.left_available` are respectively true. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_comp_reference_type_context` | translated C | caller guarantees `xd` is valid, and `xd.above_mbmi` / `xd.left_mbmi` are valid when `xd.up_available` / `xd.left_available` are respectively true. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_uni_comp_ref_p` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_uni_comp_ref_p1` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_uni_comp_ref_p2` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_comp_ref_p` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_comp_ref_p1` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_comp_ref_p2` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_comp_bwdref_p` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_comp_bwdref_p1` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_single_ref_p1` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_single_ref_p2` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_single_ref_p3` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_single_ref_p4` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_single_ref_p5` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_single_ref_p6` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_comp_reference_type_cdf` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid, and `xd.above_mbmi` / `xd.left_mbmi` are valid when `xd.up_available` / `xd.left_available` are true. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_palette_mode_ctx` | translated C | caller guarantees `xd` is valid and any non-null `xd.above_mbmi` / `xd.left_mbmi` point to valid `MB_MODE_INFO` structs. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_cdf_comp_bwdref_p` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_cdf_comp_bwdref_p1` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_cdf_comp_ref_p` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_cdf_comp_ref_p1` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_cdf_comp_ref_p2` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_cdf_single_ref_p1` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_cdf_single_ref_p2` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_cdf_single_ref_p3` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_cdf_single_ref_p4` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_cdf_single_ref_p5` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_cdf_single_ref_p6` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_cdf_uni_comp_ref_p` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_cdf_uni_comp_ref_p1` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_cdf_uni_comp_ref_p2` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_seg_id` | translated C | caller guarantees `xd` is valid and any non-null `xd.above_mbmi` / `xd.left_mbmi` point to valid `MB_MODE_INFO` structs. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_reference_mode_cdf` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid, and `xd.above_mbmi` / `xd.left_mbmi` are valid when `xd.up_available` / `xd.left_available` are true. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_skip_mode_context` | translated C | caller guarantees `xd` is valid and any non-null `xd.above_mbmi` / `xd.left_mbmi` point to valid `MB_MODE_INFO` structs. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_skip_txfm_context` | translated C | caller guarantees `xd` is valid and any non-null `xd.above_mbmi` / `xd.left_mbmi` point to valid `MB_MODE_INFO` structs. |
+| `libaom/av1/common/pred_common.rs` | `fn av1_get_spatial_seg_pred` | translated C | caller guarantees `cm`, `cm.cur_frame`, and `xd` are valid, `cdf_index` is aligned and writable for `i32`, and for each available neighbor (`xd.up_available`, `xd.left_available`) the addressed `BLOCK_4X4` cell in `cm.cur_frame.seg_map` (stride `cm.mi_params.mi_cols`) is valid, initialized, and has no concurrent writes from other tile threads. |
+| `libaom/av1/common/pred_common.rs` | `fn get_comp_group_idx_context` | translated C | caller guarantees `xd` is valid and any non-null `xd.above_mbmi` / `xd.left_mbmi` point to valid `MB_MODE_INFO` structs. |
+| `libaom/av1/common/pred_common.rs` | `fn get_comp_index_context` | translated C | caller guarantees `cm`, `cm.cur_frame`, `cm.seq_params`, `xd`, and `*xd.mi` are valid, and any non-null `xd.above_mbmi` / `xd.left_mbmi` point to valid `MB_MODE_INFO` structs. |
+| `libaom/av1/common/pred_common.rs` | `fn get_segment_id` | translated C | caller guarantees `mi_params` is valid, the clipped block's rows `(mi_row..mi_row + ymis, mi_col..mi_col + xmis)` in `segment_ids` (stride `mi_params.mi_cols`) point to valid initialized `u8` entries, and no other thread concurrently writes to the addressed block's bytes. Never creates a shared reference to bytes outside the addressed block. |
+| `libaom/av1/common/pred_common.rs` | `fn get_tx_size_context` | translated C | caller guarantees `xd` and `*xd.mi` are valid; when `xd.up_available` is true, `xd.above_mbmi` and `xd.above_txfm_context` are valid; when `xd.left_available` is true, `xd.left_mbmi` and `xd.left_txfm_context` are valid. |
+| `libaom/av1/common/reconintra.rs` | `fn resolve_predictors` | translated C | caller guarantees `aom_dsp_rtcd()` has already completed (synchronizing all `aom_dsp` RTCD static function pointers via `std::sync::Once`), so dereferencing every `PredEntry::Rtcd` pointer is valid and race-free. |
+| `libaom/av1/common/reconintra.rs` | `unsafe` block in `predictors` | translated C | `aom_dsp_rtcd()` initializes all `aom_dsp` RTCD static function pointers once under `std::sync::Once`, establishing a happens-before edge before `resolve_predictors` reads those statics. |
+| `libaom/av1/common/reconintra.rs` | `fn dr_prediction_z1_raw` | translated C | caller guarantees `dst` is aligned for `T` and has `bh` writable (possibly uninitialized) rows of `bw` elements separated by `stride`, `above` is aligned for `T` and initialized for `((bw + bh - 1) << upsample_above) + 1` elements, and `dst` does not overlap `above`. |
+| `libaom/av1/common/reconintra.rs` | `fn dr_prediction_z2_raw` | translated C | caller guarantees `dst`, `above`, and `left` are aligned for `T`, `dst` has `bh` writable (possibly uninitialized) rows of `bw` elements at `stride`, `above` is initialized from `-(1 << upsample_above)` through `(bw << upsample_above) - (1 << upsample_above)`, `left` is initialized from `-(1 << upsample_left)` through `(bh << upsample_left) - (1 << upsample_left)`, and `dst` does not overlap `above` or `left`. |
+| `libaom/av1/common/reconintra.rs` | `fn dr_prediction_z3_raw` | translated C | caller guarantees `dst` is aligned for `T` and has `bh` writable (possibly uninitialized) rows of `bw` elements separated by `stride`, `left` is aligned for `T` and initialized for `((bw + bh - 1) << upsample_left) + 1` elements, and `dst` does not overlap `left`. |
+| `libaom/av1/common/reconintra.rs` | `fn filter_intra_predictor_raw` | translated C | caller guarantees `dst` is aligned for `T` and has `bh` writable (possibly uninitialized) rows of `bw` elements at `stride`, `above` is initialized from `-1..bw`, `left` is initialized for `0..bh`, `mode < 5`, and `dst` does not overlap `above` or `left`. |
+| `libaom/av1/common/reconintra.rs` | `fn upsample_intra_edge_raw` | translated C | caller guarantees `p` is aligned for `T`, `p.offset(-1)` through `p.add(sz - 1)` are initialized and readable, and `p.offset(-2)` through `p.add(2 * sz - 2)` are writable (possibly uninitialized). |
+| `libaom/av1/common/reconintra.rs` | `fn av1_dr_prediction_z1_c` | translated C | caller guarantees `dst` has `bh` writable rows of `bw` `u8` at `stride` and `above` has `((bw + bh - 1) << upsample_above) + 1` initialized `u8` not overlapping `dst`. |
+| `libaom/av1/common/reconintra.rs` | `fn av1_dr_prediction_z2_c` | translated C | caller guarantees `dst` has `bh` writable rows of `bw` `u8` at `stride`, `above` has initialized `u8` at `-(1 << upsample_above)..=(bw << upsample_above) - (1 << upsample_above)`, `left` has initialized `u8` at `-(1 << upsample_left)..=(bh << upsample_left) - (1 << upsample_left)`, and `dst` does not overlap `above` or `left`. |
+| `libaom/av1/common/reconintra.rs` | `fn av1_dr_prediction_z3_c` | translated C | caller guarantees `dst` has `bh` writable rows of `bw` `u8` at `stride` and `left` has `((bw + bh - 1) << upsample_left) + 1` initialized `u8` not overlapping `dst`. |
+| `libaom/av1/common/reconintra.rs` | `fn av1_highbd_dr_prediction_z1_c` | translated C | caller guarantees `dst` and `above` are aligned for `u16`, `dst` has `bh` writable rows of `bw` `u16` at `stride`, `above` has `((bw + bh - 1) << upsample_above) + 1` initialized `u16`, and `dst` does not overlap `above`. |
+| `libaom/av1/common/reconintra.rs` | `fn av1_highbd_dr_prediction_z2_c` | translated C | caller guarantees `dst`, `above`, and `left` are aligned for `u16`, `dst` has `bh` writable rows of `bw` `u16` at `stride`, `above` and `left` are initialized over the full Z2 reference ranges, and `dst` does not overlap `above` or `left`. |
+| `libaom/av1/common/reconintra.rs` | `fn av1_highbd_dr_prediction_z3_c` | translated C | caller guarantees `dst` and `left` are aligned for `u16`, `dst` has `bh` writable rows of `bw` `u16` at `stride`, `left` has `((bw + bh - 1) << upsample_left) + 1` initialized `u16`, and `dst` does not overlap `left`. |
+| `libaom/av1/common/reconintra.rs` | `fn av1_filter_intra_predictor_c` | translated C | caller guarantees `dst` has `tx_size_high[tx_size]` writable rows of `tx_size_wide[tx_size]` `u8` at `stride`, `above` is initialized for `-1..bw`, `left` is initialized for `0..bh`, `mode < 5`, and `dst` does not overlap `above` or `left`. |
+| `libaom/av1/common/reconintra.rs` | `fn av1_filter_intra_edge_c` | translated C | caller guarantees `p` points to `sz` (`0 <= sz <= 129`) initialized writable `u8` elements and `strength` is in `0..=3`. |
+| `libaom/av1/common/reconintra.rs` | `fn av1_upsample_intra_edge_c` | translated C | caller guarantees `p` is initialized for `-1..sz` (`0 <= sz <= 16`) and writable (possibly uninitialized) for `-2..=(2 * sz - 2)`. |
+| `libaom/av1/common/reconintra.rs` | `fn av1_highbd_filter_intra_edge_c` | translated C | caller guarantees `p` is aligned for `u16`, points to `sz` (`0 <= sz <= 129`) initialized writable `u16` elements, and `strength` is in `0..=3`. |
+| `libaom/av1/common/reconintra.rs` | `fn av1_highbd_upsample_intra_edge_c` | translated C | caller guarantees `p` is aligned for `u16`, initialized for `-1..sz` (`0 <= sz <= 16`), and writable (possibly uninitialized) for `-2..=(2 * sz - 2)`. |
+| `libaom/av1/common/reconintra.rs` | `fn fill_block_raw` | translated C | caller guarantees `dst` is aligned for `T` and has `bh` writable (possibly uninitialized) rows of `bw` elements separated by `dst_stride`. |
+| `libaom/av1/common/reconintra.rs` | `fn load_and_prepare_neighbors` | translated C | caller guarantees `ref_0` is aligned for `T`, and any referenced neighbor pixels (`above` when `n_top_px > 0`, `left` when `n_left_px > 0`, `above[-1]` when both `> 0`) are initialized and readable at stride `ref_stride`. |
+| `libaom/av1/common/reconintra.rs` | `fn build_directional_and_filter_intra_predictors` | translated C | caller guarantees `ref_0` and `dst` are valid for the block dimensions and neighbor counts at `ref_stride` and `dst_stride`, and `av1_rtcd()` / `av1_init_intra_predictors()` have been initialized. |
+| `libaom/av1/common/reconintra.rs` | `fn build_non_directional_intra_predictors` | translated C | caller guarantees `ref_0` and `dst` are valid for the block dimensions and neighbor counts at `ref_stride` and `dst_stride`, and `av1_init_intra_predictors()` has initialized the predictor tables. |
+| `libaom/av1/common/reconintra.rs` | `fn highbd_build_directional_and_filter_intra_predictors` | translated C | caller guarantees `ref8` and `dst8` are valid packed short-pointers (`u16` buffers) for the block dimensions and neighbor counts at `ref_stride` and `dst_stride`, and `av1_rtcd()` / `av1_init_intra_predictors()` have been initialized. |
+| `libaom/av1/common/reconintra.rs` | `fn highbd_build_non_directional_intra_predictors` | translated C | caller guarantees `ref8` and `dst8` are valid packed short-pointers (`u16` buffers) for the block dimensions and neighbor counts at `ref_stride` and `dst_stride`, and `av1_init_intra_predictors()` has initialized the predictor tables. |
+| `libaom/av1/common/reconintra.rs` | `fn av1_predict_intra_block` | translated C | caller guarantees `xd` and `*xd.mi` are valid, `ref_0` and `dst` point to valid pixel buffers (packed short-pointers when HBD) for the requested plane and block geometry, and when `use_palette != 0`, `xd.plane[plane != 0].color_index_map` is valid over the block. |
+| `libaom/av1/common/reconintra.rs` | `fn av1_predict_intra_block_facade` | translated C | caller guarantees `cm`, `cm.seq_params`, `xd`, and `*xd.mi` are valid, `xd.plane[plane].dst.buf` has valid storage for `(blk_row, blk_col)` and `tx_size`, and `av1_rtcd()` / `av1_init_intra_predictors()` have been initialized. |
+| `libaom/av1/common/reconintra.rs` | `fn av1_allow_intrabc` | translated C | caller guarantees `cm` points to a valid `AV1_COMMON`. |
+| `libaom/av1/common/reconintra.rs` | `fn av1_filter_intra_allowed` | translated C | caller guarantees `cm`, `cm.seq_params`, and `mbmi` are valid. |
+| `libaom/av1/common/reconintra.rs` | `fn av1_filter_intra_allowed_bsize` | translated C | caller guarantees `cm` and `cm.seq_params` are valid. |
 | `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fdct4` | translated C | caller guarantees `input` points to 4 readable `i32` values and `output` points to 4 writable (possibly uninitialized) `i32` values; `stage_range` is unused. |
 | `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fdct8` | translated C | caller guarantees `input` points to 8 readable `i32` values and `output` points to 8 writable (possibly uninitialized) `i32` values; `stage_range` is unused. |
 | `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fdct16` | translated C | caller guarantees `input` points to 16 readable `i32` values and `output` points to 16 writable (possibly uninitialized) `i32` values; `stage_range` is unused. |
@@ -950,7 +1039,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/blockd.rs` | 30 | 30 | 254 | 432 | translated C |
 | `libaom/av1/common/cdef.rs` | 15 | 15 | 0 | 622 | translated C |
 | `libaom/av1/common/cdef_block.rs` | 17 | 17 | 15 | 518 | translated C |
-| `libaom/av1/common/cfl.rs` | 156 | 156 | 83 | 703 | translated C |
+| `libaom/av1/common/cfl.rs` | 16 | 0 | 279 | 272 | translated C |
 | `libaom/av1/common/convolve.rs` | 37 | 37 | 47 | 2,066 | translated C |
 | `libaom/av1/common/entropy.rs` | 5 | 5 | 13 | 780 | translated C |
 | `libaom/av1/common/entropymode.rs` | 7 | 7 | 0 | 491 | translated C |
@@ -962,10 +1051,10 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/mvref_common.rs` | 41 | 41 | 11 | 2,188 | translated C |
 | `libaom/av1/common/obmc.rs` | 2 | 2 | 0 | 99 | translated C |
 | `libaom/av1/common/obu_util.rs` | 4 | 4 | 0 | 123 | translated C |
-| `libaom/av1/common/pred_common.rs` | 51 | 51 | 9 | 770 | translated C |
+| `libaom/av1/common/pred_common.rs` | 44 | 0 | 377 | 176 | translated C |
 | `libaom/av1/common/quant_common.rs` | 7 | 7 | 1 | 124 | translated C |
 | `libaom/av1/common/reconinter.rs` | 51 | 51 | 1 | 1,721 | translated C |
-| `libaom/av1/common/reconintra.rs` | 37 | 37 | 80 | 3,387 | translated C |
+| `libaom/av1/common/reconintra.rs` | 29 | 0 | 1,626 | 969 | translated C |
 | `libaom/av1/common/resize.rs` | 32 | 32 | 52 | 1,679 | translated C |
 | `libaom/av1/common/restoration.rs` | 41 | 41 | 24 | 1,731 | translated C |
 | `libaom/av1/common/scale.rs` | 6 | 6 | 7 | 51 | translated C |
