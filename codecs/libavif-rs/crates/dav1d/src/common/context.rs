@@ -63,9 +63,8 @@ const OUT_OF_MEMORY: i32 = -libc::ENOMEM;
 /// The context needs more data, or somebody has to get a picture first.
 pub(crate) const AGAIN: i32 = -libc::EAGAIN;
 
-fn init_tables() {
+fn init_cpu() {
     dav1d_init_cpu();
-    dav1d_init_ii_wedge_masks();
 }
 
 /// The number of worker threads
@@ -103,9 +102,12 @@ unsafe fn init_condition(condition: *mut pthread_cond_t) -> Result<(), i32> {
 /// The settings must be valid. [`close`] is for the result.
 #[cold]
 pub(crate) unsafe fn open(settings: Settings) -> Result<*mut Dav1dContext, i32> {
-    static TABLES: Once = Once::new();
-    // SAFETY: nobody else writes to the tables.
-    TABLES.call_once(init_tables);
+    static CPU_INIT: Once = Once::new();
+    // SAFETY: nobody else writes to the CPU feature flags.
+    CPU_INIT.call_once(init_cpu);
+    if !dav1d_init_ii_wedge_masks() {
+        return Err(OUT_OF_MEMORY);
+    }
 
     let mut attributes: pthread_attr_t = mem::zeroed();
     if pthread_attr_init(&raw mut attributes) != 0 {

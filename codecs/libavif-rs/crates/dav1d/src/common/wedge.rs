@@ -180,17 +180,20 @@ const MASK_ALIGN: usize = 64;
 /// Heap-allocated, 64-byte-aligned mask table built with negligible stack
 /// usage so initialization succeeds even on small thread stacks.
 struct WedgeMasks {
-    data: Box<[u8]>,
+    data: Vec<u8>,
     offset: usize,
 }
 
 impl WedgeMasks {
     #[cold]
-    fn new_zeroed() -> Self {
-        let data = vec![0u8; TOTAL_MASK_BYTES + (MASK_ALIGN - 1)].into_boxed_slice();
+    fn try_new_zeroed() -> Option<Self> {
+        let len = TOTAL_MASK_BYTES + (MASK_ALIGN - 1);
+        let mut data = Vec::new();
+        data.try_reserve_exact(len).ok()?;
+        data.resize(len, 0);
         let offset = data.as_ptr().align_offset(MASK_ALIGN);
         debug_assert!(offset < MASK_ALIGN);
-        Self { data, offset }
+        Some(Self { data, offset })
     }
 
     #[inline]
@@ -375,15 +378,18 @@ fn build_nondc_ii_masks(dst: &mut [u8], w: usize, h: usize, step: usize) {
 }
 
 #[cold]
-fn build_masks() -> WedgeMasks {
+fn try_build_masks() -> Option<WedgeMasks> {
     const WEDGE_MASTER_BORDER: [[u8; 8]; 3] = [
         [1, 2, 6, 18, 37, 53, 60, 63],
         [1, 4, 11, 27, 46, 58, 62, 63],
         [0, 2, 7, 21, 43, 57, 62, 64],
     ];
 
-    // Allocate the 24 KiB master scratchpad on the heap to keep stack usage tiny.
-    let mut master = vec![0u8; 6 * 4096];
+    // Allocate the 24 KiB master scratchpad fallibly on the heap to keep stack
+    // usage tiny without aborting on OOM.
+    let mut master = Vec::new();
+    master.try_reserve_exact(6 * 4096).ok()?;
+    master.resize(6 * 4096, 0);
 
     {
         let vertical = &mut master[WEDGE_VERTICAL * 4096..][..4096];
@@ -431,7 +437,7 @@ fn build_masks() -> WedgeMasks {
         hflip(&mut right[..4096], &left[WEDGE_OBLIQUE27 * 4096..][..4096]);
     }
 
-    let mut masks = WedgeMasks::new_zeroed();
+    let mut masks = WedgeMasks::try_new_zeroed()?;
     let (buf_444, rest) = masks.buf_mut().split_at_mut(LEN_444);
     let (buf_422, rest) = rest.split_at_mut(LEN_422);
     let (buf_420, buf_ii) = rest.split_at_mut(LEN_420);
@@ -538,7 +544,12 @@ fn build_masks() -> WedgeMasks {
     build_nondc_ii_masks(&mut buf_ii[OFF_II_NONDC_4X8..][..96], 4, 8, 4);
     build_nondc_ii_masks(&mut buf_ii[OFF_II_NONDC_4X4..][..48], 4, 4, 8);
 
-    masks
+    Some(masks)
+}
+
+#[cold]
+fn build_masks() -> WedgeMasks {
+    try_build_masks().expect("wedge masks allocation failed")
 }
 
 impl WedgeMasks {
@@ -603,8 +614,15 @@ impl WedgeMasks {
 }
 
 #[cold]
-pub(crate) fn dav1d_init_ii_wedge_masks() {
-    let _ = MASKS.get_or_init(build_masks);
+pub(crate) fn dav1d_init_ii_wedge_masks() -> bool {
+    if MASKS.get().is_some() {
+        return true;
+    }
+    let Some(built) = try_build_masks() else {
+        return false;
+    };
+    let _ = MASKS.set(built);
+    true
 }
 
 #[inline]
