@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 7831 333886
+lines 8563 319319
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -54,13 +54,13 @@ module libaom/aom_dsp/psnr.rs 26 0
 module libaom/aom_dsp/pyramid.rs 8 8
 module libaom/aom_dsp/quantize.rs 16 0
 module libaom/aom_dsp/recenter.rs 0 0 forbid
-module libaom/aom_dsp/sad.rs 229 229
-module libaom/aom_dsp/sad_av1.rs 92 92
+module libaom/aom_dsp/sad.rs 12 0
+module libaom/aom_dsp/sad_av1.rs 4 0
 module libaom/aom_dsp/sse.rs 2 0
 module libaom/aom_dsp/ssim.rs 6 6
 module libaom/aom_dsp/subtract.rs 2 0
 module libaom/aom_dsp/sum_squares.rs 5 0
-module libaom/aom_dsp/variance.rs 572 572
+module libaom/aom_dsp/variance.rs 136 0
 module libaom/aom_mem/aom_mem.rs 8 8
 module libaom/aom_ports/bitops.rs 0 0 forbid
 module libaom/aom_ports/mem.rs 0 0 forbid
