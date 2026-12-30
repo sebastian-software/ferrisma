@@ -1305,7 +1305,7 @@ unsafe extern "C-unwind" fn add_film_grain_run(
         chroma_subsamp_y,
         chroma_subsamp_x,
     ) {
-        return -1;
+        return AOM_CODEC_MEM_ERROR as i32;
     }
     generate_luma_grain_block(
         params,

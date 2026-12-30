@@ -13,8 +13,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use ::aom::faults::fail_after;
 use ::aom::{
-    DecodeConfig, Decoder, EncodeConfig, EncodeFlags, Encoder, EncoderControl, Error, Frame,
-    Packet, PixelFormat, Usage,
+    DecodeConfig, Decoder, EncodeConfig, EncodeFlags, Encoder, EncoderControl, Error, ErrorCode,
+    Frame, Packet, PixelFormat, Usage,
 };
 use oracle::streams::random_stream;
 use oracle::{assert_often, for_each_case};
@@ -356,4 +356,93 @@ fn decode_allocation_fault_sweep() {
     assert_often("errors before the first picture", &at_start, 20);
     assert_often("streams without an effect", &survived, 10);
     let _ = later.get();
+}
+
+/// Film-grain buffer allocation failures during `Decoder::next_picture()` must
+/// report `ErrorCode::OutOfMemory` (ADR-0042), never `Ok(None)` or
+/// `ErrorCode::CorruptFrame`.
+#[test]
+fn film_grain_allocation_failure_reports_out_of_memory() {
+    let guard = FaultGuard::acquire();
+
+    let mut cfg = EncodeConfig::default_for(Usage::AllIntra).unwrap();
+    cfg.set_size(32, 32)
+        .set_threads(1)
+        .set_limit(1)
+        .set_lag_in_frames(0);
+    let mut encoder = Encoder::open(&cfg).unwrap();
+    encoder.set_control(EncoderControl::CpuUsed(8)).unwrap();
+    encoder.set_control(EncoderControl::CqLevel(32)).unwrap();
+    encoder
+        .set_control(EncoderControl::FilmGrainTestVector(1))
+        .unwrap();
+
+    let y: Vec<u8> = (0..(32 * 32)).map(|i| ((i * 7 + 31) % 251) as u8).collect();
+    let u = vec![128u8; 16 * 16];
+    let v = vec![128u8; 16 * 16];
+    let frame = Frame::from_u8(32, 32, PixelFormat::I420, [&y, &u, &v], [32, 16, 16]).unwrap();
+
+    let mut bitstream = Vec::new();
+    {
+        let mut packets = encoder.encode(&frame, 0, 1, EncodeFlags::NONE).unwrap();
+        while let Some(pkt) = packets.next_packet() {
+            if let Packet::Frame(fp) = pkt {
+                bitstream.extend_from_slice(fp.data);
+            }
+        }
+    }
+    {
+        let mut packets = encoder.flush(-1, 0, EncodeFlags::NONE).unwrap();
+        while let Some(pkt) = packets.next_packet() {
+            if let Packet::Frame(fp) = pkt {
+                bitstream.extend_from_slice(fp.data);
+            }
+        }
+    }
+    assert!(!bitstream.is_empty());
+
+    let (baseline, errors) = decode_packets(std::slice::from_ref(&bitstream), 1);
+    assert!(errors.is_empty());
+    assert_eq!(baseline.len(), 1);
+
+    // Sweep every allocation inside `next_picture()` (both `aom_img_alloc_with_cb`
+    // at call 0 and `alloc_arrays` inside `av1_add_film_grain` at subsequent calls).
+    let mut oom_count = 0usize;
+    for call in 0..128u64 {
+        let mut decoder = Decoder::open(DecodeConfig {
+            threads: 1,
+            allow_lowbitdepth: true,
+        })
+        .unwrap();
+        decoder.decode(&bitstream).unwrap();
+
+        guard.set(call, u64::MAX);
+        let outcome = decoder.next_picture();
+        guard.clear();
+
+        match outcome {
+            Ok(Some(pic)) => {
+                let plane = pic.plane(0).expect("Y plane");
+                let mut bytes = Vec::with_capacity(plane.height() * plane.width());
+                for row in 0..plane.height() {
+                    bytes.extend_from_slice(plane.row(row));
+                }
+                assert_eq!(bytes, baseline[0]);
+                break;
+            }
+            Ok(None) => panic!("call={call}: film-grain OOM silently returned Ok(None)"),
+            Err(err) => {
+                assert_eq!(
+                    err.code(),
+                    ErrorCode::OutOfMemory,
+                    "call={call}: expected OutOfMemory, got {err:?}"
+                );
+                oom_count += 1;
+            }
+        }
+    }
+    assert!(
+        oom_count >= 2,
+        "expected at least 2 film-grain OOM points (frame buffer + grain arrays), saw {oom_count}"
+    );
 }
