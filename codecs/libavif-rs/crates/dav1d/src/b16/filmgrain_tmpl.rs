@@ -238,7 +238,7 @@ unsafe extern "C" fn fgy_32x32xn_c(
 /// - `data` must point to a valid `Dav1dFilmGrainData`.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-unsafe fn fguv_32x32xn_c(
+unsafe fn fguv_32x32xn_c<const SX: usize, const SY: usize>(
     dst_row: *mut pixel,
     src_row: *const pixel,
     stride: isize,
@@ -252,8 +252,6 @@ unsafe fn fguv_32x32xn_c(
     luma_stride: isize,
     uv: i32,
     is_id: i32,
-    sx: usize,
-    sy: usize,
     bitdepth_max: i32,
 ) {
     assert!(
@@ -264,7 +262,7 @@ unsafe fn fguv_32x32xn_c(
         return;
     }
     let bh = bh as usize;
-    assert!(bh <= (FG_BLOCK_SIZE >> sy));
+    assert!(bh <= (FG_BLOCK_SIZE >> SY));
     let pstride = px_stride(stride);
     let luma_pstride = px_stride(luma_stride);
     assert!(bh <= 1 || pstride.unsigned_abs() >= pw);
@@ -293,23 +291,23 @@ unsafe fn fguv_32x32xn_c(
             &[]
         }
     });
-    let luma_w = pw << sx;
+    let luma_w = pw << SX;
     let luma_rows: [&[pixel]; FG_BLOCK_SIZE] = core::array::from_fn(|y| {
         if y < bh {
-            let row_off = ((y << sy) as isize) * luma_pstride;
-            // SAFETY: caller guarantees `luma_row` has `pw << sx` initialized samples
-            // at every `(y << sy)`-th row.
+            let row_off = ((y << SY) as isize) * luma_pstride;
+            // SAFETY: caller guarantees `luma_row` has `pw << SX` initialized samples
+            // at every `(y << SY)`-th row.
             unsafe { core::slice::from_raw_parts(luma_row.offset(row_off), luma_w) }
         } else {
             &[]
         }
     });
-    let chroma_w = if sx != 0 {
+    let chroma_w = if SX != 0 {
         SUB_GRAIN_WIDTH
     } else {
         GRAIN_WIDTH
     };
-    let chroma_h = if sy != 0 {
+    let chroma_h = if SY != 0 {
         SUB_GRAIN_HEIGHT
     } else {
         GRAIN_HEIGHT
@@ -328,7 +326,7 @@ unsafe fn fguv_32x32xn_c(
         unsafe { core::slice::from_raw_parts(scaling, (bitdepth_max + 1) as usize) };
     let data_ref = unsafe { &*data };
 
-    filmgrain::fguv_32x32xn(
+    filmgrain::fguv_32x32xn::<pixel, MaybeUninit<pixel>, SX, SY>(
         &mut dst_rows[..bh],
         &src_rows[..bh],
         &luma_rows[..bh],
@@ -339,8 +337,6 @@ unsafe fn fguv_32x32xn_c(
         row_num,
         uv as usize,
         is_id != 0,
-        sx,
-        sy,
         bitdepth_max,
     );
 }
@@ -363,7 +359,7 @@ unsafe extern "C" fn fguv_32x32xn_420_c(
 ) {
     // SAFETY: forwarded from C-ABI DSP caller with matching invariants.
     unsafe {
-        fguv_32x32xn_c(
+        fguv_32x32xn_c::<1, 1>(
             dst_row,
             src_row,
             stride,
@@ -377,8 +373,6 @@ unsafe extern "C" fn fguv_32x32xn_420_c(
             luma_stride,
             uv_pl,
             is_id,
-            1,
-            1,
             bitdepth_max,
         );
     }
@@ -402,7 +396,7 @@ unsafe extern "C" fn fguv_32x32xn_422_c(
 ) {
     // SAFETY: forwarded from C-ABI DSP caller with matching invariants.
     unsafe {
-        fguv_32x32xn_c(
+        fguv_32x32xn_c::<1, 0>(
             dst_row,
             src_row,
             stride,
@@ -416,8 +410,6 @@ unsafe extern "C" fn fguv_32x32xn_422_c(
             luma_stride,
             uv_pl,
             is_id,
-            1,
-            0,
             bitdepth_max,
         );
     }
@@ -441,7 +433,7 @@ unsafe extern "C" fn fguv_32x32xn_444_c(
 ) {
     // SAFETY: forwarded from C-ABI DSP caller with matching invariants.
     unsafe {
-        fguv_32x32xn_c(
+        fguv_32x32xn_c::<0, 0>(
             dst_row,
             src_row,
             stride,
@@ -455,8 +447,6 @@ unsafe extern "C" fn fguv_32x32xn_444_c(
             luma_stride,
             uv_pl,
             is_id,
-            0,
-            0,
             bitdepth_max,
         );
     }

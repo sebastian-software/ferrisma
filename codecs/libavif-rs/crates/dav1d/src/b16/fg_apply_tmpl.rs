@@ -90,9 +90,12 @@ impl PrepGrainBackend for Prep16bpc<'_> {
     }
 
     fn write_scaling(&mut self, plane: usize, values: &[u8]) {
-        debug_assert!(values.len() <= 4096);
+        assert!(
+            values.len() <= 4096,
+            "16-bit scaling table exceeds 4096 bytes"
+        );
         // SAFETY: `self.scaling` points to 3 writable `[u8; 4096]` arrays (possibly
-        // uninitialized), and `values.len() == (1 << bpc) <= 4096`.
+        // uninitialized), and `values.len() <= 4096` was checked above.
         let dst = unsafe {
             core::slice::from_raw_parts_mut(
                 self.scaling.add(plane).cast::<MaybeUninit<u8>>(),
@@ -179,18 +182,23 @@ impl ApplyGrainRowBackend for ApplyRow16bpc<'_> {
     }
 
     fn pad_odd_luma_row(&mut self, row: usize, bh_uv: usize, ss_y: usize, width: usize) {
+        debug_assert!(width >= 1);
         let in_pstride = px_stride(self.in_stride[0]);
         let in_off = fg_apply::row_pixel_offset(row, FG_BLOCK_SIZE, in_pstride);
-        // SAFETY: `width` is odd and picture luma planes are padded to at least a
+        // SAFETY: `width` is odd (>= 1) and picture luma planes are padded to at least a
         // 128-sample multiple, so column `width` is in-bounds and exclusive to this
-        // grain row strip (disjoint across worker threads).
+        // grain row strip (disjoint across worker threads). Raw read/write touches only
+        // `width - 1` (read) and `width` (write) without claiming exclusive access to
+        // pixels `0..width`.
         let luma_base = unsafe { self.in_data[0].cast::<MaybeUninit<pixel>>().offset(in_off) };
         for y in 0..bh_uv {
             let row_off = ((y << ss_y) as isize) * in_pstride;
             // SAFETY: row `y << ss_y` lies inside this strip's `[0..bh_y)` luma rows.
-            let row_slice =
-                unsafe { core::slice::from_raw_parts_mut(luma_base.offset(row_off), width + 1) };
-            fg_apply::pad_odd_luma_edge(row_slice);
+            unsafe {
+                let row_ptr = luma_base.offset(row_off);
+                let edge = row_ptr.add(width - 1).read();
+                row_ptr.add(width).write(edge);
+            }
         }
     }
 

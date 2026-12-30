@@ -92,14 +92,39 @@ impl GrainEntry for i16 {
 /// Associates a picture sample type with its film grain LUT entry type.
 pub(crate) trait FilmGrainPixel: Pixel {
     type Entry: GrainEntry;
+    const IS_8BIT: bool;
+    fn to_i32(self) -> i32;
+    fn to_usize(self) -> usize;
 }
 
 impl FilmGrainPixel for u8 {
     type Entry = i8;
+    const IS_8BIT: bool = true;
+
+    #[inline(always)]
+    fn to_i32(self) -> i32 {
+        i32::from(self)
+    }
+
+    #[inline(always)]
+    fn to_usize(self) -> usize {
+        usize::from(self)
+    }
 }
 
 impl FilmGrainPixel for u16 {
     type Entry = i16;
+    const IS_8BIT: bool = false;
+
+    #[inline(always)]
+    fn to_i32(self) -> i32 {
+        i32::from(self)
+    }
+
+    #[inline(always)]
+    fn to_usize(self) -> usize {
+        usize::from(self)
+    }
 }
 
 /// Output sample slot for film grain application: [`MaybeUninit<P>`] at the
@@ -132,7 +157,8 @@ fn bitdepth_min_8(bitdepth_max: i32) -> i32 {
 
 #[inline(always)]
 fn iclip(v: i32, min: i32, max: i32) -> i32 {
-    v.clamp(min, max)
+    debug_assert!(min <= max);
+    v.max(min).min(max)
 }
 
 #[inline(always)]
@@ -279,21 +305,15 @@ pub(crate) fn generate_grain_uv<E: GrainEntry>(
 }
 
 #[inline(always)]
-fn sample_lut<E: GrainEntry>(
-    grain_lut: &[&[E]],
-    offsets: &[[i32; 2]; 2],
-    subx: usize,
-    suby: usize,
-    bx: usize,
-    by: usize,
-    x: usize,
-    y: usize,
-) -> i32 {
-    let randval = offsets[bx][by] as usize;
-    let offx = 3 + (2 >> subx) * (3 + (randval >> 4));
-    let offy = 3 + (2 >> suby) * (3 + (randval & 0xf));
-    grain_lut[offy + y + (FG_BLOCK_SIZE >> suby) * by][offx + x + (FG_BLOCK_SIZE >> subx) * bx]
-        .to_i32()
+fn lut_offset<const SX: usize, const SY: usize>(
+    randval: i32,
+    bx_off: usize,
+    by_off: usize,
+) -> (usize, usize) {
+    let rv = randval as usize;
+    let offx = 3 + (2 >> SX) * (3 + (rv >> 4)) + (FG_BLOCK_SIZE >> SX) * bx_off;
+    let offy = 3 + (2 >> SY) * (3 + (rv & 0xf)) + (FG_BLOCK_SIZE >> SY) * by_off;
+    (offx, offy)
 }
 
 /// Applies synthesized luma film grain to a horizontal strip of `bh <= 32` rows
@@ -310,11 +330,12 @@ pub(crate) fn fgy_32x32xn<P: FilmGrainPixel, D: PixelSlot<P>>(
     bitdepth_max: i32,
 ) {
     let bh = dst_rows.len();
-    debug_assert_eq!(src_rows.len(), bh);
-    debug_assert!(bh <= FG_BLOCK_SIZE);
+    assert_eq!(src_rows.len(), bh);
+    assert!(bh <= FG_BLOCK_SIZE);
     if bh == 0 || pw == 0 {
         return;
     }
+    assert!(bitdepth_max >= 255 && scaling.len() > bitdepth_max as usize);
 
     let overlap = data.overlap_flag != 0;
     let rows = 1 + usize::from(overlap && row_num > 0);
@@ -332,13 +353,23 @@ pub(crate) fn fgy_32x32xn<P: FilmGrainPixel, D: PixelSlot<P>>(
     let mut seed = init_row_seeds(data.seed, row_num, rows);
     let mut offsets = [[0i32; 2]; 2];
     let scaling_shift = data.scaling_shift as u32;
+    debug_assert!(scaling_shift < 31);
+    let scaling_round = (1i32 << scaling_shift) >> 1;
     const W: [[i32; 2]; 2] = [[27, 17], [17, 27]];
-
-    let apply_sample = |src_px: P, grain: i32| -> D {
-        let src_val: i32 = src_px.into();
-        let noise = round2(i32::from(scaling[src_val as usize]) * grain, scaling_shift);
-        D::from_pixel(P::from_int(iclip(src_val + noise, min_value, max_value)))
+    let scaling_8: Option<&[u8; 256]> = if P::IS_8BIT {
+        Some(scaling[..256].try_into().unwrap())
+    } else {
+        None
     };
+
+    #[inline(always)]
+    fn scale_y<P: FilmGrainPixel>(scaling: &[u8], scaling_8: Option<&[u8; 256]>, src_px: P) -> i32 {
+        if let Some(tbl) = scaling_8 {
+            i32::from(tbl[src_px.to_usize() & 0xff])
+        } else {
+            i32::from(scaling[src_px.to_usize()])
+        }
+    }
 
     let mut bx = 0usize;
     while bx < pw {
@@ -359,59 +390,116 @@ pub(crate) fn fgy_32x32xn<P: FilmGrainPixel, D: PixelSlot<P>>(
         };
         let xstart = if overlap && bx != 0 { 2.min(bw) } else { 0 };
 
-        for y in ystart..bh {
-            let src_row = src_rows[y];
-            let dst_row = &mut dst_rows[y];
-            for x in xstart..bw {
-                let grain = sample_lut(grain_lut, &offsets, 0, 0, 0, 0, x, y);
-                dst_row[bx + x] = apply_sample(src_row[bx + x], grain);
+        let (offx_00, offy_00) = lut_offset::<0, 0>(offsets[0][0], 0, 0);
+        let (offx_10, offy_10) = if xstart != 0 {
+            lut_offset::<0, 0>(offsets[1][0], 1, 0)
+        } else {
+            (0, 0)
+        };
+        let (offx_01, offy_01) = if ystart != 0 {
+            lut_offset::<0, 0>(offsets[0][1], 0, 1)
+        } else {
+            (0, 0)
+        };
+        let (offx_11, offy_11) = if xstart != 0 && ystart != 0 {
+            lut_offset::<0, 0>(offsets[1][1], 1, 1)
+        } else {
+            (0, 0)
+        };
+
+        for (y_rel, ((dst_row, src_row), grain_row)) in dst_rows[ystart..bh]
+            .iter_mut()
+            .zip(&src_rows[ystart..bh])
+            .zip(&grain_lut[offy_00 + ystart..offy_00 + bh])
+            .enumerate()
+        {
+            let src_blk = &src_row[bx..bx + bw];
+            let dst_blk = &mut dst_row[bx..bx + bw];
+            let grain_cur = &grain_row[offx_00..offx_00 + bw];
+
+            for ((dst, &src_px), &grain_entry) in dst_blk[xstart..]
+                .iter_mut()
+                .zip(&src_blk[xstart..])
+                .zip(&grain_cur[xstart..])
+            {
+                let src_val = src_px.to_i32();
+                let noise = (scale_y(scaling, scaling_8, src_px) * grain_entry.to_i32()
+                    + scaling_round)
+                    >> scaling_shift;
+                *dst = D::from_pixel(P::from_int(iclip(src_val + noise, min_value, max_value)));
             }
-            for x in 0..xstart {
-                let grain = sample_lut(grain_lut, &offsets, 0, 0, 0, 0, x, y);
-                let old = sample_lut(grain_lut, &offsets, 0, 0, 1, 0, x, y);
-                let grain = iclip(
-                    round2(old * W[x][0] + grain * W[x][1], 5),
-                    grain_min,
-                    grain_max,
-                );
-                dst_row[bx + x] = apply_sample(src_row[bx + x], grain);
+
+            if xstart != 0 {
+                let grain_old = &grain_lut[offy_10 + ystart + y_rel][offx_10..offx_10 + xstart];
+                for x in 0..xstart {
+                    let grain = grain_cur[x].to_i32();
+                    let old = grain_old[x].to_i32();
+                    let grain = iclip(
+                        (old * W[x][0] + grain * W[x][1] + 16) >> 5,
+                        grain_min,
+                        grain_max,
+                    );
+                    let src_px = src_blk[x];
+                    let src_val = src_px.to_i32();
+                    let noise = (scale_y(scaling, scaling_8, src_px) * grain + scaling_round)
+                        >> scaling_shift;
+                    dst_blk[x] =
+                        D::from_pixel(P::from_int(iclip(src_val + noise, min_value, max_value)));
+                }
             }
         }
 
         for y in 0..ystart {
-            let src_row = src_rows[y];
-            let dst_row = &mut dst_rows[y];
-            for x in xstart..bw {
-                let grain = sample_lut(grain_lut, &offsets, 0, 0, 0, 0, x, y);
-                let old = sample_lut(grain_lut, &offsets, 0, 0, 0, 1, x, y);
+            let src_blk = &src_rows[y][bx..bx + bw];
+            let dst_blk = &mut dst_rows[y][bx..bx + bw];
+            let grain_cur = &grain_lut[offy_00 + y][offx_00..offx_00 + bw];
+            let grain_top = &grain_lut[offy_01 + y][offx_01..offx_01 + bw];
+            let wy0 = W[y][0];
+            let wy1 = W[y][1];
+
+            for (((dst, &src_px), &g_cur), &g_top) in dst_blk[xstart..]
+                .iter_mut()
+                .zip(&src_blk[xstart..])
+                .zip(&grain_cur[xstart..])
+                .zip(&grain_top[xstart..])
+            {
                 let grain = iclip(
-                    round2(old * W[y][0] + grain * W[y][1], 5),
+                    (g_top.to_i32() * wy0 + g_cur.to_i32() * wy1 + 16) >> 5,
                     grain_min,
                     grain_max,
                 );
-                dst_row[bx + x] = apply_sample(src_row[bx + x], grain);
+                let src_val = src_px.to_i32();
+                let noise =
+                    (scale_y(scaling, scaling_8, src_px) * grain + scaling_round) >> scaling_shift;
+                *dst = D::from_pixel(P::from_int(iclip(src_val + noise, min_value, max_value)));
             }
-            for x in 0..xstart {
-                let top = sample_lut(grain_lut, &offsets, 0, 0, 0, 1, x, y);
-                let old_top = sample_lut(grain_lut, &offsets, 0, 0, 1, 1, x, y);
-                let top = iclip(
-                    round2(old_top * W[x][0] + top * W[x][1], 5),
-                    grain_min,
-                    grain_max,
-                );
-                let grain = sample_lut(grain_lut, &offsets, 0, 0, 0, 0, x, y);
-                let old = sample_lut(grain_lut, &offsets, 0, 0, 1, 0, x, y);
-                let grain = iclip(
-                    round2(old * W[x][0] + grain * W[x][1], 5),
-                    grain_min,
-                    grain_max,
-                );
-                let grain = iclip(
-                    round2(top * W[y][0] + grain * W[y][1], 5),
-                    grain_min,
-                    grain_max,
-                );
-                dst_row[bx + x] = apply_sample(src_row[bx + x], grain);
+
+            if xstart != 0 {
+                let grain_old = &grain_lut[offy_10 + y][offx_10..offx_10 + xstart];
+                let grain_old_top = &grain_lut[offy_11 + y][offx_11..offx_11 + xstart];
+                for x in 0..xstart {
+                    let top = iclip(
+                        (grain_old_top[x].to_i32() * W[x][0]
+                            + grain_top[x].to_i32() * W[x][1]
+                            + 16)
+                            >> 5,
+                        grain_min,
+                        grain_max,
+                    );
+                    let grain = iclip(
+                        (grain_old[x].to_i32() * W[x][0] + grain_cur[x].to_i32() * W[x][1] + 16)
+                            >> 5,
+                        grain_min,
+                        grain_max,
+                    );
+                    let grain = iclip((top * wy0 + grain * wy1 + 16) >> 5, grain_min, grain_max);
+                    let src_px = src_blk[x];
+                    let src_val = src_px.to_i32();
+                    let noise = (scale_y(scaling, scaling_8, src_px) * grain + scaling_round)
+                        >> scaling_shift;
+                    dst_blk[x] =
+                        D::from_pixel(P::from_int(iclip(src_val + noise, min_value, max_value)));
+                }
             }
         }
 
@@ -420,12 +508,12 @@ pub(crate) fn fgy_32x32xn<P: FilmGrainPixel, D: PixelSlot<P>>(
 }
 
 /// Applies synthesized chroma film grain to a horizontal strip of `bh` rows and
-/// `pw` columns for chroma subsampling `(sx, sy)`.
+/// `pw` columns for compile-time chroma subsampling `(SX, SY)`.
 ///
-/// `luma_rows[y]` must provide row `y << sy` of the corresponding luma strip,
-/// with at least `pw << sx` initialized samples.
+/// `luma_rows[y]` must provide row `y << SY` of the corresponding luma strip,
+/// with at least `pw << SX` initialized samples.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn fguv_32x32xn<P: FilmGrainPixel, D: PixelSlot<P>>(
+pub(crate) fn fguv_32x32xn<P: FilmGrainPixel, D: PixelSlot<P>, const SX: usize, const SY: usize>(
     dst_rows: &mut [&mut [D]],
     src_rows: &[&[P]],
     luma_rows: &[&[P]],
@@ -436,17 +524,67 @@ pub(crate) fn fguv_32x32xn<P: FilmGrainPixel, D: PixelSlot<P>>(
     row_num: i32,
     uv: usize,
     is_id: bool,
-    sx: usize,
-    sy: usize,
+    bitdepth_max: i32,
+) {
+    if data.chroma_scaling_from_luma != 0 {
+        fguv_32x32xn_inner::<P, D, SX, SY, true>(
+            dst_rows,
+            src_rows,
+            luma_rows,
+            data,
+            pw,
+            scaling,
+            grain_lut,
+            row_num,
+            uv,
+            is_id,
+            bitdepth_max,
+        );
+    } else {
+        fguv_32x32xn_inner::<P, D, SX, SY, false>(
+            dst_rows,
+            src_rows,
+            luma_rows,
+            data,
+            pw,
+            scaling,
+            grain_lut,
+            row_num,
+            uv,
+            is_id,
+            bitdepth_max,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fguv_32x32xn_inner<
+    P: FilmGrainPixel,
+    D: PixelSlot<P>,
+    const SX: usize,
+    const SY: usize,
+    const CSFL: bool,
+>(
+    dst_rows: &mut [&mut [D]],
+    src_rows: &[&[P]],
+    luma_rows: &[&[P]],
+    data: &Dav1dFilmGrainData,
+    pw: usize,
+    scaling: &[u8],
+    grain_lut: &[&[P::Entry]],
+    row_num: i32,
+    uv: usize,
+    is_id: bool,
     bitdepth_max: i32,
 ) {
     let bh = dst_rows.len();
-    debug_assert_eq!(src_rows.len(), bh);
-    debug_assert_eq!(luma_rows.len(), bh);
-    debug_assert!(bh <= (FG_BLOCK_SIZE >> sy));
+    assert_eq!(src_rows.len(), bh);
+    assert_eq!(luma_rows.len(), bh);
+    assert!(bh <= (FG_BLOCK_SIZE >> SY));
     if bh == 0 || pw == 0 {
         return;
     }
+    assert!(bitdepth_max >= 255 && scaling.len() > bitdepth_max as usize);
 
     let overlap = data.overlap_flag != 0;
     let rows = 1 + usize::from(overlap && row_num > 0);
@@ -464,36 +602,56 @@ pub(crate) fn fguv_32x32xn<P: FilmGrainPixel, D: PixelSlot<P>>(
     let mut seed = init_row_seeds(data.seed, row_num, rows);
     let mut offsets = [[0i32; 2]; 2];
     let scaling_shift = data.scaling_shift as u32;
-    let csfl = data.chroma_scaling_from_luma != 0;
-    let uv_luma_mult = if csfl { 0 } else { data.uv_luma_mult[uv] };
-    let uv_mult = if csfl { 0 } else { data.uv_mult[uv] };
-    let uv_offset = if csfl {
+    debug_assert!(scaling_shift < 31);
+    let scaling_round = (1i32 << scaling_shift) >> 1;
+    let uv_luma_mult = if CSFL { 0 } else { data.uv_luma_mult[uv] };
+    let uv_mult = if CSFL { 0 } else { data.uv_mult[uv] };
+    let uv_offset = if CSFL {
         0
     } else {
         data.uv_offset[uv] * (1 << bd_min_8)
     };
 
     const W: [[[i32; 2]; 2]; 2] = [[[27, 17], [17, 27]], [[23, 22], [0, 0]]];
+    let scaling_8: Option<&[u8; 256]> = if P::IS_8BIT {
+        Some(scaling[..256].try_into().unwrap())
+    } else {
+        None
+    };
 
-    let apply_uv = |luma_row: &[P], src_px: P, bx_x: usize, grain: i32| -> D {
-        let lx = bx_x << sx;
-        let avg = if sx != 0 {
-            (luma_row[lx].into() + luma_row[lx + 1].into() + 1) >> 1
-        } else {
-            luma_row[lx].into()
-        };
-        let src_val: i32 = src_px.into();
-        let val = if csfl {
+    #[inline(always)]
+    fn apply_uv_pixel<P: FilmGrainPixel, D: PixelSlot<P>, const CSFL: bool>(
+        avg: i32,
+        src_px: P,
+        grain: i32,
+        scaling: &[u8],
+        scaling_8: Option<&[u8; 256]>,
+        scaling_shift: u32,
+        scaling_round: i32,
+        uv_luma_mult: i32,
+        uv_mult: i32,
+        uv_offset: i32,
+        bitdepth_max: i32,
+        min_value: i32,
+        max_value: i32,
+    ) -> D {
+        let src_val = src_px.to_i32();
+        let val = if CSFL {
             avg
         } else {
             let combined = avg * uv_luma_mult + src_val * uv_mult;
             iclip((combined >> 6) + uv_offset, 0, bitdepth_max)
         };
-        let noise = round2(i32::from(scaling[val as usize]) * grain, scaling_shift);
+        let scale = if let Some(tbl) = scaling_8 {
+            i32::from(tbl[(val as usize) & 0xff])
+        } else {
+            i32::from(scaling[val as usize])
+        };
+        let noise = (scale * grain + scaling_round) >> scaling_shift;
         D::from_pixel(P::from_int(iclip(src_val + noise, min_value, max_value)))
-    };
+    }
 
-    let block_step = FG_BLOCK_SIZE >> sx;
+    let block_step = FG_BLOCK_SIZE >> SX;
     let mut bx = 0usize;
     while bx < pw {
         let bw = block_step.min(pw - bx);
@@ -507,71 +665,310 @@ pub(crate) fn fguv_32x32xn<P: FilmGrainPixel, D: PixelSlot<P>>(
         }
 
         let ystart = if overlap && row_num != 0 {
-            (2 >> sy).min(bh)
+            (2 >> SY).min(bh)
         } else {
             0
         };
         let xstart = if overlap && bx != 0 {
-            (2 >> sx).min(bw)
+            (2 >> SX).min(bw)
         } else {
             0
         };
 
-        for y in ystart..bh {
-            let luma_row = luma_rows[y];
-            let src_row = src_rows[y];
-            let dst_row = &mut dst_rows[y];
-            for x in xstart..bw {
-                let grain = sample_lut(grain_lut, &offsets, sx, sy, 0, 0, x, y);
-                dst_row[bx + x] = apply_uv(luma_row, src_row[bx + x], bx + x, grain);
-            }
-            for x in 0..xstart {
-                let grain = sample_lut(grain_lut, &offsets, sx, sy, 0, 0, x, y);
-                let old = sample_lut(grain_lut, &offsets, sx, sy, 1, 0, x, y);
-                let grain = iclip(
-                    round2(old * W[sx][x][0] + grain * W[sx][x][1], 5),
-                    grain_min,
-                    grain_max,
-                );
-                dst_row[bx + x] = apply_uv(luma_row, src_row[bx + x], bx + x, grain);
+        let (offx_00, offy_00) = lut_offset::<SX, SY>(offsets[0][0], 0, 0);
+        let (offx_10, offy_10) = if xstart != 0 {
+            lut_offset::<SX, SY>(offsets[1][0], 1, 0)
+        } else {
+            (0, 0)
+        };
+        let (offx_01, offy_01) = if ystart != 0 {
+            lut_offset::<SX, SY>(offsets[0][1], 0, 1)
+        } else {
+            (0, 0)
+        };
+        let (offx_11, offy_11) = if xstart != 0 && ystart != 0 {
+            lut_offset::<SX, SY>(offsets[1][1], 1, 1)
+        } else {
+            (0, 0)
+        };
+
+        for (y_rel, (((dst_row, src_row), luma_row), grain_row)) in dst_rows[ystart..bh]
+            .iter_mut()
+            .zip(&src_rows[ystart..bh])
+            .zip(&luma_rows[ystart..bh])
+            .zip(&grain_lut[offy_00 + ystart..offy_00 + bh])
+            .enumerate()
+        {
+            let src_blk = &src_row[bx..bx + bw];
+            let dst_blk = &mut dst_row[bx..bx + bw];
+            let grain_cur = &grain_row[offx_00..offx_00 + bw];
+
+            if SX != 0 {
+                let luma_blk = &luma_row[(bx << 1)..((bx + bw) << 1)];
+                let (luma_pairs, _) = luma_blk.as_chunks::<2>();
+                for (((dst, &src_px), &[l0, l1]), &grain_entry) in dst_blk[xstart..]
+                    .iter_mut()
+                    .zip(&src_blk[xstart..])
+                    .zip(&luma_pairs[xstart..])
+                    .zip(&grain_cur[xstart..])
+                {
+                    let avg = (l0.to_i32() + l1.to_i32() + 1) >> 1;
+                    *dst = apply_uv_pixel::<P, D, CSFL>(
+                        avg,
+                        src_px,
+                        grain_entry.to_i32(),
+                        scaling,
+                        scaling_8,
+                        scaling_shift,
+                        scaling_round,
+                        uv_luma_mult,
+                        uv_mult,
+                        uv_offset,
+                        bitdepth_max,
+                        min_value,
+                        max_value,
+                    );
+                }
+
+                if xstart != 0 {
+                    let grain_old = &grain_lut[offy_10 + ystart + y_rel][offx_10..offx_10 + xstart];
+                    for x in 0..xstart {
+                        let grain = iclip(
+                            (grain_old[x].to_i32() * W[SX][x][0]
+                                + grain_cur[x].to_i32() * W[SX][x][1]
+                                + 16)
+                                >> 5,
+                            grain_min,
+                            grain_max,
+                        );
+                        let [l0, l1] = luma_pairs[x];
+                        let avg = (l0.to_i32() + l1.to_i32() + 1) >> 1;
+                        dst_blk[x] = apply_uv_pixel::<P, D, CSFL>(
+                            avg,
+                            src_blk[x],
+                            grain,
+                            scaling,
+                            scaling_8,
+                            scaling_shift,
+                            scaling_round,
+                            uv_luma_mult,
+                            uv_mult,
+                            uv_offset,
+                            bitdepth_max,
+                            min_value,
+                            max_value,
+                        );
+                    }
+                }
+            } else {
+                let luma_blk = &luma_row[bx..bx + bw];
+                for (((dst, &src_px), &luma_px), &grain_entry) in dst_blk[xstart..]
+                    .iter_mut()
+                    .zip(&src_blk[xstart..])
+                    .zip(&luma_blk[xstart..])
+                    .zip(&grain_cur[xstart..])
+                {
+                    *dst = apply_uv_pixel::<P, D, CSFL>(
+                        luma_px.to_i32(),
+                        src_px,
+                        grain_entry.to_i32(),
+                        scaling,
+                        scaling_8,
+                        scaling_shift,
+                        scaling_round,
+                        uv_luma_mult,
+                        uv_mult,
+                        uv_offset,
+                        bitdepth_max,
+                        min_value,
+                        max_value,
+                    );
+                }
+
+                if xstart != 0 {
+                    let grain_old = &grain_lut[offy_10 + ystart + y_rel][offx_10..offx_10 + xstart];
+                    for x in 0..xstart {
+                        let grain = iclip(
+                            (grain_old[x].to_i32() * W[SX][x][0]
+                                + grain_cur[x].to_i32() * W[SX][x][1]
+                                + 16)
+                                >> 5,
+                            grain_min,
+                            grain_max,
+                        );
+                        dst_blk[x] = apply_uv_pixel::<P, D, CSFL>(
+                            luma_blk[x].to_i32(),
+                            src_blk[x],
+                            grain,
+                            scaling,
+                            scaling_8,
+                            scaling_shift,
+                            scaling_round,
+                            uv_luma_mult,
+                            uv_mult,
+                            uv_offset,
+                            bitdepth_max,
+                            min_value,
+                            max_value,
+                        );
+                    }
+                }
             }
         }
 
         for y in 0..ystart {
+            let src_blk = &src_rows[y][bx..bx + bw];
+            let dst_blk = &mut dst_rows[y][bx..bx + bw];
             let luma_row = luma_rows[y];
-            let src_row = src_rows[y];
-            let dst_row = &mut dst_rows[y];
-            for x in xstart..bw {
-                let grain = sample_lut(grain_lut, &offsets, sx, sy, 0, 0, x, y);
-                let old = sample_lut(grain_lut, &offsets, sx, sy, 0, 1, x, y);
-                let grain = iclip(
-                    round2(old * W[sy][y][0] + grain * W[sy][y][1], 5),
-                    grain_min,
-                    grain_max,
-                );
-                dst_row[bx + x] = apply_uv(luma_row, src_row[bx + x], bx + x, grain);
-            }
-            for x in 0..xstart {
-                let top = sample_lut(grain_lut, &offsets, sx, sy, 0, 1, x, y);
-                let old_top = sample_lut(grain_lut, &offsets, sx, sy, 1, 1, x, y);
-                let top = iclip(
-                    round2(old_top * W[sx][x][0] + top * W[sx][x][1], 5),
-                    grain_min,
-                    grain_max,
-                );
-                let grain = sample_lut(grain_lut, &offsets, sx, sy, 0, 0, x, y);
-                let old = sample_lut(grain_lut, &offsets, sx, sy, 1, 0, x, y);
-                let grain = iclip(
-                    round2(old * W[sx][x][0] + grain * W[sx][x][1], 5),
-                    grain_min,
-                    grain_max,
-                );
-                let grain = iclip(
-                    round2(top * W[sy][y][0] + grain * W[sy][y][1], 5),
-                    grain_min,
-                    grain_max,
-                );
-                dst_row[bx + x] = apply_uv(luma_row, src_row[bx + x], bx + x, grain);
+            let grain_cur = &grain_lut[offy_00 + y][offx_00..offx_00 + bw];
+            let grain_top = &grain_lut[offy_01 + y][offx_01..offx_01 + bw];
+            let wy0 = W[SY][y][0];
+            let wy1 = W[SY][y][1];
+
+            if SX != 0 {
+                let luma_blk = &luma_row[(bx << 1)..((bx + bw) << 1)];
+                let (luma_pairs, _) = luma_blk.as_chunks::<2>();
+                for ((((dst, &src_px), &[l0, l1]), &g_cur), &g_top) in dst_blk[xstart..]
+                    .iter_mut()
+                    .zip(&src_blk[xstart..])
+                    .zip(&luma_pairs[xstart..])
+                    .zip(&grain_cur[xstart..])
+                    .zip(&grain_top[xstart..])
+                {
+                    let grain = iclip(
+                        (g_top.to_i32() * wy0 + g_cur.to_i32() * wy1 + 16) >> 5,
+                        grain_min,
+                        grain_max,
+                    );
+                    let avg = (l0.to_i32() + l1.to_i32() + 1) >> 1;
+                    *dst = apply_uv_pixel::<P, D, CSFL>(
+                        avg,
+                        src_px,
+                        grain,
+                        scaling,
+                        scaling_8,
+                        scaling_shift,
+                        scaling_round,
+                        uv_luma_mult,
+                        uv_mult,
+                        uv_offset,
+                        bitdepth_max,
+                        min_value,
+                        max_value,
+                    );
+                }
+
+                if xstart != 0 {
+                    let grain_old = &grain_lut[offy_10 + y][offx_10..offx_10 + xstart];
+                    let grain_old_top = &grain_lut[offy_11 + y][offx_11..offx_11 + xstart];
+                    for x in 0..xstart {
+                        let top = iclip(
+                            (grain_old_top[x].to_i32() * W[SX][x][0]
+                                + grain_top[x].to_i32() * W[SX][x][1]
+                                + 16)
+                                >> 5,
+                            grain_min,
+                            grain_max,
+                        );
+                        let grain = iclip(
+                            (grain_old[x].to_i32() * W[SX][x][0]
+                                + grain_cur[x].to_i32() * W[SX][x][1]
+                                + 16)
+                                >> 5,
+                            grain_min,
+                            grain_max,
+                        );
+                        let grain =
+                            iclip((top * wy0 + grain * wy1 + 16) >> 5, grain_min, grain_max);
+                        let [l0, l1] = luma_pairs[x];
+                        let avg = (l0.to_i32() + l1.to_i32() + 1) >> 1;
+                        dst_blk[x] = apply_uv_pixel::<P, D, CSFL>(
+                            avg,
+                            src_blk[x],
+                            grain,
+                            scaling,
+                            scaling_8,
+                            scaling_shift,
+                            scaling_round,
+                            uv_luma_mult,
+                            uv_mult,
+                            uv_offset,
+                            bitdepth_max,
+                            min_value,
+                            max_value,
+                        );
+                    }
+                }
+            } else {
+                let luma_blk = &luma_row[bx..bx + bw];
+                for ((((dst, &src_px), &luma_px), &g_cur), &g_top) in dst_blk[xstart..]
+                    .iter_mut()
+                    .zip(&src_blk[xstart..])
+                    .zip(&luma_blk[xstart..])
+                    .zip(&grain_cur[xstart..])
+                    .zip(&grain_top[xstart..])
+                {
+                    let grain = iclip(
+                        (g_top.to_i32() * wy0 + g_cur.to_i32() * wy1 + 16) >> 5,
+                        grain_min,
+                        grain_max,
+                    );
+                    *dst = apply_uv_pixel::<P, D, CSFL>(
+                        luma_px.to_i32(),
+                        src_px,
+                        grain,
+                        scaling,
+                        scaling_8,
+                        scaling_shift,
+                        scaling_round,
+                        uv_luma_mult,
+                        uv_mult,
+                        uv_offset,
+                        bitdepth_max,
+                        min_value,
+                        max_value,
+                    );
+                }
+
+                if xstart != 0 {
+                    let grain_old = &grain_lut[offy_10 + y][offx_10..offx_10 + xstart];
+                    let grain_old_top = &grain_lut[offy_11 + y][offx_11..offx_11 + xstart];
+                    for x in 0..xstart {
+                        let top = iclip(
+                            (grain_old_top[x].to_i32() * W[SX][x][0]
+                                + grain_top[x].to_i32() * W[SX][x][1]
+                                + 16)
+                                >> 5,
+                            grain_min,
+                            grain_max,
+                        );
+                        let grain = iclip(
+                            (grain_old[x].to_i32() * W[SX][x][0]
+                                + grain_cur[x].to_i32() * W[SX][x][1]
+                                + 16)
+                                >> 5,
+                            grain_min,
+                            grain_max,
+                        );
+                        let grain =
+                            iclip((top * wy0 + grain * wy1 + 16) >> 5, grain_min, grain_max);
+                        dst_blk[x] = apply_uv_pixel::<P, D, CSFL>(
+                            luma_blk[x].to_i32(),
+                            src_blk[x],
+                            grain,
+                            scaling,
+                            scaling_8,
+                            scaling_shift,
+                            scaling_round,
+                            uv_luma_mult,
+                            uv_mult,
+                            uv_offset,
+                            bitdepth_max,
+                            min_value,
+                            max_value,
+                        );
+                    }
+                }
             }
         }
 
@@ -882,6 +1279,55 @@ mod tests {
                 let src_rows: Vec<&[P]> = src_buf.iter().map(Vec::as_slice).collect();
                 let luma_rows: Vec<&[P]> = luma_buf.iter().map(Vec::as_slice).collect();
 
+                let call_fguv = |dst_rows: &mut [&mut [P]],
+                                 src_r: &[&[P]],
+                                 luma_r: &[&[P]],
+                                 d: &Dav1dFilmGrainData,
+                                 sc: &[u8],
+                                 rn: i32,
+                                 is_id: bool| match (sx, sy) {
+                    (1, 1) => fguv_32x32xn::<P, P, 1, 1>(
+                        dst_rows,
+                        src_r,
+                        luma_r,
+                        d,
+                        pw,
+                        sc,
+                        &grain_rows,
+                        rn,
+                        0,
+                        is_id,
+                        bitdepth_max,
+                    ),
+                    (1, 0) => fguv_32x32xn::<P, P, 1, 0>(
+                        dst_rows,
+                        src_r,
+                        luma_r,
+                        d,
+                        pw,
+                        sc,
+                        &grain_rows,
+                        rn,
+                        0,
+                        is_id,
+                        bitdepth_max,
+                    ),
+                    (0, 0) => fguv_32x32xn::<P, P, 0, 0>(
+                        dst_rows,
+                        src_r,
+                        luma_r,
+                        d,
+                        pw,
+                        sc,
+                        &grain_rows,
+                        rn,
+                        0,
+                        is_id,
+                        bitdepth_max,
+                    ),
+                    _ => unreachable!(),
+                };
+
                 let run = |overlap: bool, csfl: bool, restricted: bool, is_id: bool| {
                     let mut d = data;
                     d.overlap_flag = i32::from(overlap);
@@ -890,20 +1336,14 @@ mod tests {
                     let mut dst_buf = vec![vec![P::from_int(0); pw]; bh];
                     let mut dst_rows: Vec<&mut [P]> =
                         dst_buf.iter_mut().map(Vec::as_mut_slice).collect();
-                    fguv_32x32xn(
+                    call_fguv(
                         &mut dst_rows,
                         &src_rows,
                         &luma_rows,
                         &d,
-                        pw,
                         &scaling[..(bitdepth_max + 1) as usize],
-                        &grain_rows,
                         2,
-                        0,
                         is_id,
-                        sx,
-                        sy,
-                        bitdepth_max,
                     );
                     dst_buf
                 };
@@ -940,39 +1380,27 @@ mod tests {
                 {
                     let mut rows_id: Vec<&mut [P]> =
                         dst_id.iter_mut().map(Vec::as_mut_slice).collect();
-                    fguv_32x32xn(
+                    call_fguv(
                         &mut rows_id,
                         &high_src_rows,
                         &luma_rows,
                         &d,
-                        pw,
                         &max_scaling[..(bitdepth_max + 1) as usize],
-                        &grain_rows,
-                        0,
                         0,
                         true,
-                        sx,
-                        sy,
-                        bitdepth_max,
                     );
                 }
                 {
                     let mut rows_ycc: Vec<&mut [P]> =
                         dst_ycc.iter_mut().map(Vec::as_mut_slice).collect();
-                    fguv_32x32xn(
+                    call_fguv(
                         &mut rows_ycc,
                         &high_src_rows,
                         &luma_rows,
                         &d,
-                        pw,
                         &max_scaling[..(bitdepth_max + 1) as usize],
-                        &grain_rows,
-                        0,
                         0,
                         false,
-                        sx,
-                        sy,
-                        bitdepth_max,
                     );
                 }
                 let lo = 16 << bd_min_8;

@@ -159,16 +159,6 @@ pub(crate) fn copy_plane_bytes(dst: &mut [MaybeUninit<u8>], src: &[MaybeUninit<u
     dst.copy_from_slice(src);
 }
 
-/// Replicates the last visible sample on an odd-width luma row into the
-/// adjacent padding slot `row[w] = row[w - 1]`, preserving soundness even when
-/// the padding slot is uninitialized on entry.
-#[inline]
-pub(crate) fn pad_odd_luma_edge<P: Copy>(row: &mut [MaybeUninit<P>]) {
-    debug_assert!(row.len() >= 2);
-    let last = row.len() - 1;
-    row[last] = row[last - 1];
-}
-
 /// Computes the lowest-addressed byte offset relative to `data[plane]` and the
 /// total byte count for a plane of `height` rows with signed byte `stride`.
 ///
