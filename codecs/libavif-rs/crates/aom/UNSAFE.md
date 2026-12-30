@@ -24,12 +24,12 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 3.18 % |
-| Function-body lines | 323,421 |
-| Safe function-body lines | 10,288 |
-| `unsafe` function-body lines | 313,133 |
-| `unsafe` regions | 7,616 |
-| Regions without a `SAFETY:` comment | 6,857 |
+| Safe share of function-body lines | 3.22 % |
+| Function-body lines | 323,549 |
+| Safe function-body lines | 10,449 |
+| `unsafe` function-body lines | 313,100 |
+| `unsafe` regions | 7,615 |
+| Regions without a `SAFETY:` comment | 6,848 |
 | Modules | 324 |
 | Modules without an `unsafe` region | 30 |
 | Modules under `#![forbid(unsafe_code)]` | 28 |
@@ -47,7 +47,7 @@ No region is a measured exception so far.
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 17 | 17 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 2,796 | 2,794 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 4,798 | 4,046 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 4,797 | 4,037 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -770,6 +770,14 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/variance.rs` | `fn $highbd_obmc_fn` | translated C | caller guarantees `pre` is a valid `CONVERT_TO_BYTEPTR` handle covering `$w x $h` `u16`s at `pre_stride`, `wsrc` and `mask` each point to `$w * $h` readable `i32`s, and `sse` is valid for a single `u32` write. |
 | `libaom/aom_dsp/variance.rs` | `fn $highbd_obmc_sub_fn` | translated C | caller guarantees `pre` is a valid `CONVERT_TO_BYTEPTR` handle covering `($w + 1) x ($h + 1)` `u16`s at `pre_stride`, `wsrc` and `mask` each point to `$w * $h` readable `i32`s, `xoffset`/`yoffset` are in `0..8`, and `sse` is writable. |
 | `libaom/aom_ports/x86.rs` | `fn xgetbv` | translated C | XGETBV needs CR4.OSXSAVE, which CPUID.1:ECX bit 27 (OSXSAVE) reports and the OS can set only on a CPU with XSAVE, the feature `read_xcr` enables. The original calls xgetbv() only inside its branch that requires CPUID.1:ECX bits 27 and 28; the callers keep that branch. |
+| `libaom/aom_util/aom_thread.rs` | `fn thread_entry` | translated C | `arg` is a live `*mut AVxWorkerImpl` initialized by `reset` whose `mutex`, `cond`, `state`, and immutable `thread_name` stay valid until this entry returns and `end` joins the thread. Any `AVxWorkerHook` submitted via `launch` satisfies its caller-guaranteed data-pointer validity until `sync` or `end`. |
+| `libaom/aom_util/aom_thread.rs` | `fn init` | translated C | caller guarantees `worker` is a valid, exclusively owned pointer to writable (possibly uninitialized) `AVxWorker` storage. |
+| `libaom/aom_util/aom_thread.rs` | `fn sync` | translated C | caller guarantees `worker` points to a valid initialized `AVxWorker` whose `impl_` (if non-null) was created by `reset` and has not been passed to `end`. No `&mut AVxWorker` reference is held across the condvar wait, so nested worker hooks inspecting `worker` through raw pointers never alias an active unique reference. |
+| `libaom/aom_util/aom_thread.rs` | `fn reset` | translated C | caller guarantees `worker` points to a valid initialized `AVxWorker` whose `impl_` (if non-null) was created by `reset` and has not been passed to `end`, and whose `thread_name` (if non-null) points to a valid NUL-terminated C string. No `&mut AVxWorker` reference is held across the condvar wait or thread creation. |
+| `libaom/aom_util/aom_thread.rs` | `fn execute` | translated C | caller guarantees `worker` points to a valid initialized `AVxWorker` whose `hook`, `data1`, and `data2` (when `hook` is `Some`) satisfy the `AVxWorkerHook` contract for synchronous execution. Fields are accessed via raw pointers so hooks that re-enter `worker` do not alias a live `&mut`. |
+| `libaom/aom_util/aom_thread.rs` | `fn launch` | translated C | caller guarantees `worker` points to a valid initialized `AVxWorker` whose `impl_` (if non-null) was created by `reset` and has not been passed to `end`, and whose `hook`, `data1`, and `data2` remain valid until `sync` or `end` completes. No `&mut AVxWorker` reference is held across the condvar wait. |
+| `libaom/aom_util/aom_thread.rs` | `fn end` | translated C | caller guarantees `worker` points to a valid initialized `AVxWorker` whose `impl_` (if non-null) was created by `reset` and has not yet been passed to `end`. No `&mut AVxWorker` reference is held across the condvar wait or thread join. |
+| `libaom/aom_util/aom_thread.rs` | `fn aom_set_worker_interface` | translated C | caller guarantees `winterface`, when non-null, is valid for reads of `AVxWorkerInterface`, and synchronizes calls with any concurrent readers of `aom_get_worker_interface()`. |
 | `libaom/av1/common/av1_inv_txfm1d.rs` | `fn av1_idct4` | translated C | caller guarantees `input` points to 4 readable `i32` values, `output` points to 4 writable (possibly uninitialized) `i32` values distinct from `input`, and `stage_range` points to at least 4 readable `i8` values. |
 | `libaom/av1/common/av1_inv_txfm1d.rs` | `fn av1_idct8` | translated C | caller guarantees `input` points to 8 readable `i32` values, `output` points to 8 writable (possibly uninitialized) `i32` values distinct from `input`, and `stage_range` points to at least 6 readable `i8` values. |
 | `libaom/av1/common/av1_inv_txfm1d.rs` | `fn av1_idct16` | translated C | caller guarantees `input` points to 16 readable `i32` values, `output` points to 16 writable (possibly uninitialized) `i32` values distinct from `input`, and `stage_range` points to at least 8 readable `i8` values. |
@@ -813,7 +821,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `platform.rs` | `fn ferrisma_stderr` | foreign call | the C library initializes its standard streams before main. |
 | `platform.rs` | `fn ferrisma_feenableexcept` | foreign call | changes only the calling thread's floating-point trap mask. |
 | `platform.rs` | `fn ferrisma_fedisableexcept` | foreign call | changes only the calling thread's floating-point trap mask. |
-| `platform.rs` | `fn sync_op` | foreign call | callers uphold POSIX mutex/condvar initialization, lock ownership, and lifetime contracts for the pointed-to synchronization objects. |
+| `platform.rs` | `fn sync_op` | foreign call | callers uphold POSIX/Win32 mutex, condition-variable, and thread initialization, in-place address stability, balanced lock ownership, single-join, NUL-terminated thread-name, and destroy-after-last-use contracts for the pointed-to OS objects. |
 | `simd/aom_dsp/arm/hadamard_neon.rs` | `fn aom_fdct4x4_neon` | SIMD kernel | `input` points to 4 rows of 4 `i16` values separated by `stride` elements and `final_output` points to 16 writable `tran_low_t` elements, matching the C ABI of `aom_fdct4x4` in `aom_dsp_rtcd_defs.pl`. |
 | `simd/aom_dsp/x86/highbd_adaptive_quantize_sse2.rs` | `fn aom_fdct4x4_sse2` | SIMD kernel | `input` points to 4 rows of 4 `i16` values separated by `stride` elements and `output` points to 16 writable `tran_low_t` elements, matching the C ABI of `aom_fdct4x4` in `aom_dsp_rtcd_defs.pl`. |
 
@@ -865,7 +873,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_scale/aom_scale_rtcd.rs` | 4 | 4 | 0 | 8 | CPU feature dispatch |
 | `libaom/aom_scale/generic/yv12config.rs` | 7 | 7 | 1 | 279 | translated C |
 | `libaom/aom_scale/generic/yv12extend.rs` | 17 | 17 | 0 | 707 | translated C |
-| `libaom/aom_util/aom_thread.rs` | 9 | 9 | 1 | 263 | translated C |
+| `libaom/aom_util/aom_thread.rs` | 8 | 0 | 162 | 164 | translated C |
 | `libaom/av1/av1_cx_iface.rs` | 197 | 197 | 17 | 5,685 | translated C |
 | `libaom/av1/av1_dx_iface.rs` | 68 | 68 | 3 | 1,841 | translated C |
 | `libaom/av1/av1_iface_common.rs` | 2 | 2 | 0 | 124 | translated C |
@@ -987,7 +995,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/third_party/fastfeat/fast_9.rs` | 4 | 4 | 0 | 8,531 | translated C |
 | `libaom/third_party/fastfeat/nonmax.rs` | 1 | 1 | 0 | 181 | translated C |
 | `libaom/third_party/vector/vector.rs` | 14 | 14 | 0 | 150 | translated C |
-| `platform.rs` | 5 | 0 | 19 | 124 | foreign call |
+| `platform.rs` | 5 | 0 | 19 | 190 | foreign call |
 | `simd/aom_dsp/arm/blk_sse_sum_neon.rs` | 4 | 4 | 0 | 75 | SIMD kernel |
 | `simd/aom_dsp/arm/hadamard_neon.rs` | 8 | 7 | 32 | 184 | SIMD kernel |
 | `simd/aom_dsp/arm/highbd_hadamard_neon.rs` | 5 | 5 | 0 | 141 | SIMD kernel |
