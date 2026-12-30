@@ -10,192 +10,401 @@
  */
 
 // Ported from upstream/aom/aom_dsp/loopfilter.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom_dsp::aom_dsp_common::clamp;
-use libc::abs;
+
+trait LpfPixel: Copy + Default {
+    fn to_i32(self) -> i32;
+    fn to_signed_i32(self) -> i32;
+    fn from_i32(v: i32) -> Self;
+}
+
+impl LpfPixel for u8 {
+    #[inline]
+    fn to_i32(self) -> i32 {
+        i32::from(self)
+    }
+    #[inline]
+    fn to_signed_i32(self) -> i32 {
+        i32::from(self)
+    }
+    #[inline]
+    fn from_i32(v: i32) -> Self {
+        v as u8
+    }
+}
+
+impl LpfPixel for u16 {
+    #[inline]
+    fn to_i32(self) -> i32 {
+        i32::from(self)
+    }
+    #[inline]
+    fn to_signed_i32(self) -> i32 {
+        i32::from(self as i16)
+    }
+    #[inline]
+    fn from_i32(v: i32) -> Self {
+        v as u16
+    }
+}
 
 #[inline]
-extern "C-unwind" fn signed_char_clamp(t: i32) -> i8 {
-    return clamp(t, -128, 127) as i8;
-}
-#[inline]
-extern "C-unwind" fn signed_char_clamp_high(t: i32, bd: i32) -> i16 {
+fn signed_char_clamp(t: i32, bd: i32) -> i16 {
     match bd {
-        10 => {
-            return clamp(t, -128 * 4, 128 * 4 - 1) as i16;
-        }
-        12 => {
-            return clamp(t, -128 * 16, 128 * 16 - 1) as i16;
-        }
-        8 | _ => {
-            return clamp(t, -128, 128 - 1) as i16;
-        }
+        10 => clamp(t, -128 * 4, 128 * 4 - 1) as i16,
+        12 => clamp(t, -128 * 16, 128 * 16 - 1) as i16,
+        _ => clamp(t, -128, 128 - 1) as i16,
+    }
+}
+
+#[inline]
+fn filter_mask2<T: LpfPixel>(limit: u8, blimit: u8, s: &[T; 4], bd: i32) -> bool {
+    let shift = bd - 8;
+    let lim = i32::from(limit) << shift;
+    let blim = i32::from(blimit) << shift;
+    let [p1, p0, q0, q1] = [s[0].to_i32(), s[1].to_i32(), s[2].to_i32(), s[3].to_i32()];
+    (p1 - p0).abs() <= lim
+        && (q1 - q0).abs() <= lim
+        && (p0 - q0).abs() * 2 + (p1 - q1).abs() / 2 <= blim
+}
+
+#[inline]
+fn filter_mask3_chroma<T: LpfPixel>(limit: u8, blimit: u8, s: &[T; 6], bd: i32) -> bool {
+    let shift = bd - 8;
+    let lim = i32::from(limit) << shift;
+    let blim = i32::from(blimit) << shift;
+    let [p2, p1, p0, q0, q1, q2] = [
+        s[0].to_i32(),
+        s[1].to_i32(),
+        s[2].to_i32(),
+        s[3].to_i32(),
+        s[4].to_i32(),
+        s[5].to_i32(),
+    ];
+    (p2 - p1).abs() <= lim
+        && (p1 - p0).abs() <= lim
+        && (q1 - q0).abs() <= lim
+        && (q2 - q1).abs() <= lim
+        && (p0 - q0).abs() * 2 + (p1 - q1).abs() / 2 <= blim
+}
+
+#[inline]
+fn filter_mask<T: LpfPixel>(limit: u8, blimit: u8, s: &[T; 8], bd: i32) -> bool {
+    let shift = bd - 8;
+    let lim = i32::from(limit) << shift;
+    let blim = i32::from(blimit) << shift;
+    let [p3, p2, p1, p0, q0, q1, q2, q3] = [
+        s[0].to_i32(),
+        s[1].to_i32(),
+        s[2].to_i32(),
+        s[3].to_i32(),
+        s[4].to_i32(),
+        s[5].to_i32(),
+        s[6].to_i32(),
+        s[7].to_i32(),
+    ];
+    (p3 - p2).abs() <= lim
+        && (p2 - p1).abs() <= lim
+        && (p1 - p0).abs() <= lim
+        && (q1 - q0).abs() <= lim
+        && (q2 - q1).abs() <= lim
+        && (q3 - q2).abs() <= lim
+        && (p0 - q0).abs() * 2 + (p1 - q1).abs() / 2 <= blim
+}
+
+#[inline]
+fn flat_mask3_chroma<T: LpfPixel>(thresh: u8, s: &[T; 6], bd: i32) -> bool {
+    let thresh = i32::from(thresh) << (bd - 8);
+    let [p2, p1, p0, q0, q1, q2] = [
+        s[0].to_i32(),
+        s[1].to_i32(),
+        s[2].to_i32(),
+        s[3].to_i32(),
+        s[4].to_i32(),
+        s[5].to_i32(),
+    ];
+    (p1 - p0).abs() <= thresh
+        && (q1 - q0).abs() <= thresh
+        && (p2 - p0).abs() <= thresh
+        && (q2 - q0).abs() <= thresh
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn flat_mask4<T: LpfPixel>(
+    thresh: u8,
+    p3: T,
+    p2: T,
+    p1: T,
+    p0: T,
+    q0: T,
+    q1: T,
+    q2: T,
+    q3: T,
+    bd: i32,
+) -> bool {
+    let thresh = i32::from(thresh) << (bd - 8);
+    let [p3, p2, p1, p0, q0, q1, q2, q3] = [
+        p3.to_i32(),
+        p2.to_i32(),
+        p1.to_i32(),
+        p0.to_i32(),
+        q0.to_i32(),
+        q1.to_i32(),
+        q2.to_i32(),
+        q3.to_i32(),
+    ];
+    (p1 - p0).abs() <= thresh
+        && (q1 - q0).abs() <= thresh
+        && (p2 - p0).abs() <= thresh
+        && (q2 - q0).abs() <= thresh
+        && (p3 - p0).abs() <= thresh
+        && (q3 - q0).abs() <= thresh
+}
+
+#[inline]
+fn hev_mask<T: LpfPixel>(thresh: u8, p1: T, p0: T, q0: T, q1: T, bd: i32) -> bool {
+    let thresh = i32::from(thresh) << (bd - 8);
+    (p1.to_i32() - p0.to_i32()).abs() > thresh || (q1.to_i32() - q0.to_i32()).abs() > thresh
+}
+
+#[inline]
+fn filter4_inner<T: LpfPixel>(mask: bool, thresh: u8, s: &mut [T; 4], bd: i32) {
+    let shift = bd - 8;
+    let half = 0x80 << shift;
+    let [op1, op0, oq0, oq1] = *s;
+    let ps1 = (op1.to_signed_i32() - half) as i16;
+    let ps0 = (op0.to_signed_i32() - half) as i16;
+    let qs0 = (oq0.to_signed_i32() - half) as i16;
+    let qs1 = (oq1.to_signed_i32() - half) as i16;
+    let hev = hev_mask(thresh, op1, op0, oq0, oq1, bd);
+    let mut filter = if hev {
+        signed_char_clamp(i32::from(ps1) - i32::from(qs1), bd)
+    } else {
+        0
     };
+    filter = if mask {
+        signed_char_clamp(
+            i32::from(filter) + 3 * (i32::from(qs0) - i32::from(ps0)),
+            bd,
+        )
+    } else {
+        0
+    };
+    let filter1 = signed_char_clamp(i32::from(filter) + 4, bd) >> 3;
+    let filter2 = signed_char_clamp(i32::from(filter) + 3, bd) >> 3;
+    s[2] =
+        T::from_i32(i32::from(signed_char_clamp(i32::from(qs0) - i32::from(filter1), bd)) + half);
+    s[1] =
+        T::from_i32(i32::from(signed_char_clamp(i32::from(ps0) + i32::from(filter2), bd)) + half);
+    let filter_outer = if hev {
+        0
+    } else {
+        (i32::from(filter1) + 1) >> 1
+    };
+    s[3] = T::from_i32(i32::from(signed_char_clamp(i32::from(qs1) - filter_outer, bd)) + half);
+    s[0] = T::from_i32(i32::from(signed_char_clamp(i32::from(ps1) + filter_outer, bd)) + half);
 }
+
 #[inline]
-unsafe extern "C-unwind" fn filter_mask2(
-    limit: u8,
-    blimit: u8,
-    p1: u8,
-    p0: u8,
-    q0: u8,
-    q1: u8,
-) -> i8 {
-    let mut mask: i8 = 0 as i8;
-    mask = (mask as i32 | (abs(p1 as i32 - p0 as i32) > limit as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(q1 as i32 - q0 as i32) > limit as i32) as i32 * -1) as i8;
-    mask = (mask as i32
-        | (abs(p0 as i32 - q0 as i32) * 2 + abs(p1 as i32 - q1 as i32) / 2 > blimit as i32) as i32
-            * -1) as i8;
-    return !(mask as i32) as i8;
+fn filter6_inner<T: LpfPixel>(mask: bool, thresh: u8, flat: bool, s: &mut [T; 6], bd: i32) {
+    if flat && mask {
+        let [p2, p1, p0, q0, q1, q2] = [
+            s[0].to_i32(),
+            s[1].to_i32(),
+            s[2].to_i32(),
+            s[3].to_i32(),
+            s[4].to_i32(),
+            s[5].to_i32(),
+        ];
+        s[1] = T::from_i32((p2 * 3 + p1 * 2 + p0 * 2 + q0 + 4) >> 3);
+        s[2] = T::from_i32((p2 + p1 * 2 + p0 * 2 + q0 * 2 + q1 + 4) >> 3);
+        s[3] = T::from_i32((p1 + p0 * 2 + q0 * 2 + q1 * 2 + q2 + 4) >> 3);
+        s[4] = T::from_i32((p0 + q0 * 2 + q1 * 2 + q2 * 3 + 4) >> 3);
+    } else {
+        filter4_inner(mask, thresh, (&mut s[1..5]).try_into().unwrap(), bd);
+    }
 }
+
 #[inline]
-unsafe extern "C-unwind" fn filter_mask(
-    limit: u8,
-    blimit: u8,
-    p3: u8,
-    p2: u8,
-    p1: u8,
-    p0: u8,
-    q0: u8,
-    q1: u8,
-    q2: u8,
-    q3: u8,
-) -> i8 {
-    let mut mask: i8 = 0 as i8;
-    mask = (mask as i32 | (abs(p3 as i32 - p2 as i32) > limit as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(p2 as i32 - p1 as i32) > limit as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(p1 as i32 - p0 as i32) > limit as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(q1 as i32 - q0 as i32) > limit as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(q2 as i32 - q1 as i32) > limit as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(q3 as i32 - q2 as i32) > limit as i32) as i32 * -1) as i8;
-    mask = (mask as i32
-        | (abs(p0 as i32 - q0 as i32) * 2 + abs(p1 as i32 - q1 as i32) / 2 > blimit as i32) as i32
-            * -1) as i8;
-    return !(mask as i32) as i8;
+fn filter8_inner<T: LpfPixel>(mask: bool, thresh: u8, flat: bool, s: &mut [T; 8], bd: i32) {
+    if flat && mask {
+        let [p3, p2, p1, p0, q0, q1, q2, q3] = [
+            s[0].to_i32(),
+            s[1].to_i32(),
+            s[2].to_i32(),
+            s[3].to_i32(),
+            s[4].to_i32(),
+            s[5].to_i32(),
+            s[6].to_i32(),
+            s[7].to_i32(),
+        ];
+        s[1] = T::from_i32((p3 * 3 + p2 * 2 + p1 + p0 + q0 + 4) >> 3);
+        s[2] = T::from_i32((p3 * 2 + p2 + p1 * 2 + p0 + q0 + q1 + 4) >> 3);
+        s[3] = T::from_i32((p3 + p2 + p1 + p0 * 2 + q0 + q1 + q2 + 4) >> 3);
+        s[4] = T::from_i32((p2 + p1 + p0 + q0 * 2 + q1 + q2 + q3 + 4) >> 3);
+        s[5] = T::from_i32((p1 + p0 + q0 + q1 * 2 + q2 + q3 * 2 + 4) >> 3);
+        s[6] = T::from_i32((p0 + q0 + q1 + q2 * 2 + q3 * 3 + 4) >> 3);
+    } else {
+        filter4_inner(mask, thresh, (&mut s[2..6]).try_into().unwrap(), bd);
+    }
 }
+
 #[inline]
-unsafe extern "C-unwind" fn filter_mask3_chroma(
-    limit: u8,
-    blimit: u8,
-    p2: u8,
-    p1: u8,
-    p0: u8,
-    q0: u8,
-    q1: u8,
-    q2: u8,
-) -> i8 {
-    let mut mask: i8 = 0 as i8;
-    mask = (mask as i32 | (abs(p2 as i32 - p1 as i32) > limit as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(p1 as i32 - p0 as i32) > limit as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(q1 as i32 - q0 as i32) > limit as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(q2 as i32 - q1 as i32) > limit as i32) as i32 * -1) as i8;
-    mask = (mask as i32
-        | (abs(p0 as i32 - q0 as i32) * 2 + abs(p1 as i32 - q1 as i32) / 2 > blimit as i32) as i32
-            * -1) as i8;
-    return !(mask as i32) as i8;
-}
-#[inline]
-unsafe extern "C-unwind" fn flat_mask3_chroma(
+fn filter14_inner<T: LpfPixel>(
+    mask: bool,
     thresh: u8,
-    p2: u8,
-    p1: u8,
-    p0: u8,
-    q0: u8,
-    q1: u8,
-    q2: u8,
-) -> i8 {
-    let mut mask: i8 = 0 as i8;
-    mask = (mask as i32 | (abs(p1 as i32 - p0 as i32) > thresh as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(q1 as i32 - q0 as i32) > thresh as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(p2 as i32 - p0 as i32) > thresh as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(q2 as i32 - q0 as i32) > thresh as i32) as i32 * -1) as i8;
-    return !(mask as i32) as i8;
-}
-#[inline]
-unsafe extern "C-unwind" fn flat_mask4(
-    thresh: u8,
-    p3: u8,
-    p2: u8,
-    p1: u8,
-    p0: u8,
-    q0: u8,
-    q1: u8,
-    q2: u8,
-    q3: u8,
-) -> i8 {
-    let mut mask: i8 = 0 as i8;
-    mask = (mask as i32 | (abs(p1 as i32 - p0 as i32) > thresh as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(q1 as i32 - q0 as i32) > thresh as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(p2 as i32 - p0 as i32) > thresh as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(q2 as i32 - q0 as i32) > thresh as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(p3 as i32 - p0 as i32) > thresh as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(q3 as i32 - q0 as i32) > thresh as i32) as i32 * -1) as i8;
-    return !(mask as i32) as i8;
-}
-#[inline]
-unsafe extern "C-unwind" fn hev_mask(thresh: u8, p1: u8, p0: u8, q0: u8, q1: u8) -> i8 {
-    let mut hev: i8 = 0 as i8;
-    hev = (hev as i32 | (abs(p1 as i32 - p0 as i32) > thresh as i32) as i32 * -1) as i8;
-    hev = (hev as i32 | (abs(q1 as i32 - q0 as i32) > thresh as i32) as i32 * -1) as i8;
-    return hev;
-}
-#[inline]
-unsafe extern "C-unwind" fn filter4(
-    mask: i8,
-    thresh: u8,
-    op1: *mut u8,
-    op0: *mut u8,
-    oq0: *mut u8,
-    oq1: *mut u8,
+    flat: bool,
+    flat2: bool,
+    s: &mut [T; 14],
+    bd: i32,
 ) {
-    let mut filter1: i8 = 0;
-    let mut filter2: i8 = 0;
-    let ps1: i8 = (*op1 as i32 ^ 0x80) as i8;
-    let ps0: i8 = (*op0 as i32 ^ 0x80) as i8;
-    let qs0: i8 = (*oq0 as i32 ^ 0x80) as i8;
-    let qs1: i8 = (*oq1 as i32 ^ 0x80) as i8;
-    let hev: i8 = hev_mask(thresh, *op1, *op0, *oq0, *oq1) as i8;
-    let mut filter: i8 = (signed_char_clamp(ps1 as i32 - qs1 as i32) as i32 & hev as i32) as i8;
-    filter = (signed_char_clamp(filter as i32 + 3 * (qs0 as i32 - ps0 as i32)) as i32 & mask as i32)
-        as i8;
-    filter1 = (signed_char_clamp(filter as i32 + 4) as i32 >> 3) as i8;
-    filter2 = (signed_char_clamp(filter as i32 + 3) as i32 >> 3) as i8;
-    *oq0 = (signed_char_clamp(qs0 as i32 - filter1 as i32) as i32 ^ 0x80) as u8;
-    *op0 = (signed_char_clamp(ps0 as i32 + filter2 as i32) as i32 ^ 0x80) as u8;
-    filter = (filter1 as i32 + (1 << 1 >> 1) >> 1 & !(hev as i32)) as i8;
-    *oq1 = (signed_char_clamp(qs1 as i32 - filter as i32) as i32 ^ 0x80) as u8;
-    *op1 = (signed_char_clamp(ps1 as i32 + filter as i32) as i32 ^ 0x80) as u8;
+    if flat2 && flat && mask {
+        let [p6, p5, p4, p3, p2, p1, p0, q0, q1, q2, q3, q4, q5, q6] = [
+            s[0].to_i32(),
+            s[1].to_i32(),
+            s[2].to_i32(),
+            s[3].to_i32(),
+            s[4].to_i32(),
+            s[5].to_i32(),
+            s[6].to_i32(),
+            s[7].to_i32(),
+            s[8].to_i32(),
+            s[9].to_i32(),
+            s[10].to_i32(),
+            s[11].to_i32(),
+            s[12].to_i32(),
+            s[13].to_i32(),
+        ];
+        s[1] = T::from_i32((p6 * 7 + p5 * 2 + p4 * 2 + p3 + p2 + p1 + p0 + q0 + 8) >> 4);
+        s[2] = T::from_i32((p6 * 5 + p5 * 2 + p4 * 2 + p3 * 2 + p2 + p1 + p0 + q0 + q1 + 8) >> 4);
+        s[3] =
+            T::from_i32((p6 * 4 + p5 + p4 * 2 + p3 * 2 + p2 * 2 + p1 + p0 + q0 + q1 + q2 + 8) >> 4);
+        s[4] = T::from_i32(
+            (p6 * 3 + p5 + p4 + p3 * 2 + p2 * 2 + p1 * 2 + p0 + q0 + q1 + q2 + q3 + 8) >> 4,
+        );
+        s[5] = T::from_i32(
+            (p6 * 2 + p5 + p4 + p3 + p2 * 2 + p1 * 2 + p0 * 2 + q0 + q1 + q2 + q3 + q4 + 8) >> 4,
+        );
+        s[6] = T::from_i32(
+            (p6 + p5 + p4 + p3 + p2 + p1 * 2 + p0 * 2 + q0 * 2 + q1 + q2 + q3 + q4 + q5 + 8) >> 4,
+        );
+        s[7] = T::from_i32(
+            (p5 + p4 + p3 + p2 + p1 + p0 * 2 + q0 * 2 + q1 * 2 + q2 + q3 + q4 + q5 + q6 + 8) >> 4,
+        );
+        s[8] = T::from_i32(
+            (p4 + p3 + p2 + p1 + p0 + q0 * 2 + q1 * 2 + q2 * 2 + q3 + q4 + q5 + q6 * 2 + 8) >> 4,
+        );
+        s[9] = T::from_i32(
+            (p3 + p2 + p1 + p0 + q0 + q1 * 2 + q2 * 2 + q3 * 2 + q4 + q5 + q6 * 3 + 8) >> 4,
+        );
+        s[10] =
+            T::from_i32((p2 + p1 + p0 + q0 + q1 + q2 * 2 + q3 * 2 + q4 * 2 + q5 + q6 * 4 + 8) >> 4);
+        s[11] = T::from_i32((p1 + p0 + q0 + q1 + q2 + q3 * 2 + q4 * 2 + q5 * 2 + q6 * 5 + 8) >> 4);
+        s[12] = T::from_i32((p0 + q0 + q1 + q2 + q3 + q4 * 2 + q5 * 2 + q6 * 7 + 8) >> 4);
+    } else {
+        filter8_inner(mask, thresh, flat, (&mut s[3..11]).try_into().unwrap(), bd);
+    }
 }
+
+#[inline]
+fn filter4<T: LpfPixel>(s: &mut [T; 4], limit: u8, blimit: u8, thresh: u8, bd: i32) {
+    let mask = filter_mask2(limit, blimit, s, bd);
+    filter4_inner(mask, thresh, s, bd);
+}
+
+#[inline]
+fn filter6<T: LpfPixel>(s: &mut [T; 6], limit: u8, blimit: u8, thresh: u8, bd: i32) {
+    let mask = filter_mask3_chroma(limit, blimit, s, bd);
+    let flat = flat_mask3_chroma(1, s, bd);
+    filter6_inner(mask, thresh, flat, s, bd);
+}
+
+#[inline]
+fn filter8<T: LpfPixel>(s: &mut [T; 8], limit: u8, blimit: u8, thresh: u8, bd: i32) {
+    let mask = filter_mask(limit, blimit, s, bd);
+    let flat = flat_mask4(1, s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], bd);
+    filter8_inner(mask, thresh, flat, s, bd);
+}
+
+#[inline]
+fn filter14<T: LpfPixel>(s: &mut [T; 14], limit: u8, blimit: u8, thresh: u8, bd: i32) {
+    let inner: &[T; 8] = s[3..11].try_into().unwrap();
+    let mask = filter_mask(limit, blimit, inner, bd);
+    let flat = flat_mask4(1, s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10], bd);
+    let flat2 = flat_mask4(1, s[0], s[1], s[2], s[6], s[7], s[11], s[12], s[13], bd);
+    filter14_inner(mask, thresh, flat, flat2, s, bd);
+}
+
+// SAFETY: caller guarantees `s` is properly aligned for `T` and points to
+// initialized elements across `N` rows centered at `-HALF..HALF` by stride `p`
+// for `COLS` columns (writable on the filtered inner rows), and `blimit`,
+// `limit`, `thresh` each point to an initialized readable `u8`.
+#[inline]
+unsafe fn lpf_h<T: LpfPixel, const N: usize, const HALF: usize, const COLS: usize>(
+    s: *mut T,
+    p: i32,
+    blimit: *const u8,
+    limit: *const u8,
+    thresh: *const u8,
+    bd: i32,
+    filter: fn(&mut [T; N], u8, u8, u8, i32),
+) {
+    let stride = p as isize;
+    let (blimit, limit, thresh) = (*blimit, *limit, *thresh);
+    let write_start = if N == 4 { 0 } else { 1 };
+    let write_end = if N == 4 { 4 } else { N - 1 };
+    for col in 0..COLS as isize {
+        let mut samples = [T::default(); N];
+        for (k, slot) in samples.iter_mut().enumerate() {
+            *slot = *s.offset((k as isize - HALF as isize) * stride + col);
+        }
+        filter(&mut samples, limit, blimit, thresh, bd);
+        for (k, &val) in samples.iter().enumerate().take(write_end).skip(write_start) {
+            *s.offset((k as isize - HALF as isize) * stride + col) = val;
+        }
+    }
+}
+
+// SAFETY: caller guarantees `s` is properly aligned for `T` and points to
+// initialized, writable elements on the `N` contiguous pixels at
+// `row * pitch - HALF..row * pitch + HALF` for `row in 0..ROWS`, and `blimit`,
+// `limit`, `thresh` each point to an initialized readable `u8`.
+#[inline]
+unsafe fn lpf_v<T: LpfPixel, const N: usize, const HALF: usize, const ROWS: usize>(
+    s: *mut T,
+    pitch: i32,
+    blimit: *const u8,
+    limit: *const u8,
+    thresh: *const u8,
+    bd: i32,
+    filter: fn(&mut [T; N], u8, u8, u8, i32),
+) {
+    let stride = pitch as isize;
+    let (blimit, limit, thresh) = (*blimit, *limit, *thresh);
+    for row in 0..ROWS as isize {
+        let base = s.offset(row * stride - HALF as isize);
+        let slice = core::slice::from_raw_parts_mut(base, N);
+        let samples: &mut [T; N] = slice.try_into().unwrap();
+        filter(samples, limit, blimit, thresh, bd);
+    }
+}
+
+// SAFETY: caller guarantees `s` has a valid initialized 4-tap horizontal edge window
+// (rows `-2..2` at stride `p`, cols `0..4`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_4_c(
-    mut s: *mut u8,
+    s: *mut u8,
     p: i32,
     blimit: *const u8,
     limit: *const u8,
     thresh: *const u8,
 ) {
-    let mut i: i32 = 0;
-    let count: i32 = 4;
-    i = 0;
-    while i < count {
-        let p1: u8 = *s.offset((-2 * p) as isize);
-        let p0: u8 = *s.offset(-p as isize);
-        let q0: u8 = *s.offset((0 * p) as isize);
-        let q1: u8 = *s.offset((1 * p) as isize);
-        let mask: i8 = filter_mask2(*limit, *blimit, p1, p0, q0, q1) as i8;
-        filter4(
-            mask,
-            *thresh,
-            s.offset(-((2 * p) as isize)),
-            s.offset(-((1 * p) as isize)),
-            s,
-            s.offset((1 * p) as isize),
-        );
-        s = s.offset(1);
-        i += 1;
-    }
+    lpf_h::<u8, 4, 2, 4>(s, p, blimit, limit, thresh, 8, filter4);
 }
+
+// SAFETY: caller guarantees `s` has a valid initialized dual 4-tap horizontal edge window
+// (rows `-2..2` at stride `p`, cols `0..8`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_4_dual_c(
     s: *mut u8,
     p: i32,
@@ -206,9 +415,12 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_4_dual_c(
     limit1: *const u8,
     thresh1: *const u8,
 ) {
-    aom_lpf_horizontal_4_c(s, p, blimit0, limit0, thresh0);
-    aom_lpf_horizontal_4_c(s.offset(4), p, blimit1, limit1, thresh1);
+    lpf_h::<u8, 4, 2, 4>(s, p, blimit0, limit0, thresh0, 8, filter4);
+    lpf_h::<u8, 4, 2, 4>(s.add(4), p, blimit1, limit1, thresh1, 8, filter4);
 }
+
+// SAFETY: caller guarantees `s` has a valid initialized quad 4-tap horizontal edge window
+// (rows `-2..2` at stride `p`, cols `0..16`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_4_quad_c(
     s: *mut u8,
     p: i32,
@@ -216,39 +428,23 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_4_quad_c(
     limit0: *const u8,
     thresh0: *const u8,
 ) {
-    aom_lpf_horizontal_4_c(s, p, blimit0, limit0, thresh0);
-    aom_lpf_horizontal_4_c(s.offset(4), p, blimit0, limit0, thresh0);
-    aom_lpf_horizontal_4_c(s.offset(8), p, blimit0, limit0, thresh0);
-    aom_lpf_horizontal_4_c(s.offset(12), p, blimit0, limit0, thresh0);
+    lpf_h::<u8, 4, 2, 16>(s, p, blimit0, limit0, thresh0, 8, filter4);
 }
+
+// SAFETY: caller guarantees `s` has a valid initialized 4-tap vertical edge window
+// (cols `-2..2`, rows `0..4` at `pitch`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_c(
-    mut s: *mut u8,
+    s: *mut u8,
     pitch: i32,
     blimit: *const u8,
     limit: *const u8,
     thresh: *const u8,
 ) {
-    let mut i: i32 = 0;
-    let count: i32 = 4;
-    i = 0;
-    while i < count {
-        let p1: u8 = *s.offset(-2 as isize);
-        let p0: u8 = *s.offset(-1 as isize);
-        let q0: u8 = *s.offset(0);
-        let q1: u8 = *s.offset(1);
-        let mask: i8 = filter_mask2(*limit, *blimit, p1, p0, q0, q1) as i8;
-        filter4(
-            mask,
-            *thresh,
-            s.offset(-(2 as isize)),
-            s.offset(-(1 as isize)),
-            s,
-            s.offset(1),
-        );
-        s = s.offset(pitch as isize);
-        i += 1;
-    }
+    lpf_v::<u8, 4, 2, 4>(s, pitch, blimit, limit, thresh, 8, filter4);
 }
+
+// SAFETY: caller guarantees `s` has a valid initialized dual 4-tap vertical edge window
+// (cols `-2..2`, rows `0..8` at `pitch`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_dual_c(
     s: *mut u8,
     pitch: i32,
@@ -259,15 +455,13 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_dual_c(
     limit1: *const u8,
     thresh1: *const u8,
 ) {
-    aom_lpf_vertical_4_c(s, pitch, blimit0, limit0, thresh0);
-    aom_lpf_vertical_4_c(
-        s.offset((4 * pitch) as isize),
-        pitch,
-        blimit1,
-        limit1,
-        thresh1,
-    );
+    let s1 = s.offset(4 * pitch as isize);
+    lpf_v::<u8, 4, 2, 4>(s, pitch, blimit0, limit0, thresh0, 8, filter4);
+    lpf_v::<u8, 4, 2, 4>(s1, pitch, blimit1, limit1, thresh1, 8, filter4);
 }
+
+// SAFETY: caller guarantees `s` has a valid initialized quad 4-tap vertical edge window
+// (cols `-2..2`, rows `0..16` at `pitch`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_quad_c(
     s: *mut u8,
     pitch: i32,
@@ -275,177 +469,23 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_quad_c(
     limit0: *const u8,
     thresh0: *const u8,
 ) {
-    aom_lpf_vertical_4_c(s, pitch, blimit0, limit0, thresh0);
-    aom_lpf_vertical_4_c(
-        s.offset((4 * pitch) as isize),
-        pitch,
-        blimit0,
-        limit0,
-        thresh0,
-    );
-    aom_lpf_vertical_4_c(
-        s.offset((8 * pitch) as isize),
-        pitch,
-        blimit0,
-        limit0,
-        thresh0,
-    );
-    aom_lpf_vertical_4_c(
-        s.offset((12 * pitch) as isize),
-        pitch,
-        blimit0,
-        limit0,
-        thresh0,
-    );
+    lpf_v::<u8, 4, 2, 16>(s, pitch, blimit0, limit0, thresh0, 8, filter4);
 }
-#[inline]
-unsafe extern "C-unwind" fn filter6(
-    mask: i8,
-    thresh: u8,
-    flat: i8,
-    op2: *mut u8,
-    op1: *mut u8,
-    op0: *mut u8,
-    oq0: *mut u8,
-    oq1: *mut u8,
-    oq2: *mut u8,
-) {
-    if flat as i32 != 0 && mask as i32 != 0 {
-        let p2: u8 = *op2;
-        let p1: u8 = *op1;
-        let p0: u8 = *op0;
-        let q0: u8 = *oq0;
-        let q1: u8 = *oq1;
-        let q2: u8 = *oq2;
-        *op1 =
-            (p2 as i32 * 3 + p1 as i32 * 2 + p0 as i32 * 2 + q0 as i32 + (1 << 3 >> 1) >> 3) as u8;
-        *op0 =
-            (p2 as i32 + p1 as i32 * 2 + p0 as i32 * 2 + q0 as i32 * 2 + q1 as i32 + (1 << 3 >> 1)
-                >> 3) as u8;
-        *oq0 =
-            (p1 as i32 + p0 as i32 * 2 + q0 as i32 * 2 + q1 as i32 * 2 + q2 as i32 + (1 << 3 >> 1)
-                >> 3) as u8;
-        *oq1 =
-            (p0 as i32 + q0 as i32 * 2 + q1 as i32 * 2 + q2 as i32 * 3 + (1 << 3 >> 1) >> 3) as u8;
-    } else {
-        filter4(mask, thresh, op1, op0, oq0, oq1);
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn filter8(
-    mask: i8,
-    thresh: u8,
-    flat: i8,
-    op3: *mut u8,
-    op2: *mut u8,
-    op1: *mut u8,
-    op0: *mut u8,
-    oq0: *mut u8,
-    oq1: *mut u8,
-    oq2: *mut u8,
-    oq3: *mut u8,
-) {
-    if flat as i32 != 0 && mask as i32 != 0 {
-        let p3: u8 = *op3;
-        let p2: u8 = *op2;
-        let p1: u8 = *op1;
-        let p0: u8 = *op0;
-        let q0: u8 = *oq0;
-        let q1: u8 = *oq1;
-        let q2: u8 = *oq2;
-        let q3: u8 = *oq3;
-        *op2 = (p3 as i32
-            + p3 as i32
-            + p3 as i32
-            + 2 * p2 as i32
-            + p1 as i32
-            + p0 as i32
-            + q0 as i32
-            + (1 << 3 >> 1)
-            >> 3) as u8;
-        *op1 = (p3 as i32
-            + p3 as i32
-            + p2 as i32
-            + 2 * p1 as i32
-            + p0 as i32
-            + q0 as i32
-            + q1 as i32
-            + (1 << 3 >> 1)
-            >> 3) as u8;
-        *op0 = (p3 as i32
-            + p2 as i32
-            + p1 as i32
-            + 2 * p0 as i32
-            + q0 as i32
-            + q1 as i32
-            + q2 as i32
-            + (1 << 3 >> 1)
-            >> 3) as u8;
-        *oq0 = (p2 as i32
-            + p1 as i32
-            + p0 as i32
-            + 2 * q0 as i32
-            + q1 as i32
-            + q2 as i32
-            + q3 as i32
-            + (1 << 3 >> 1)
-            >> 3) as u8;
-        *oq1 = (p1 as i32
-            + p0 as i32
-            + q0 as i32
-            + 2 * q1 as i32
-            + q2 as i32
-            + q3 as i32
-            + q3 as i32
-            + (1 << 3 >> 1)
-            >> 3) as u8;
-        *oq2 = (p0 as i32
-            + q0 as i32
-            + q1 as i32
-            + 2 * q2 as i32
-            + q3 as i32
-            + q3 as i32
-            + q3 as i32
-            + (1 << 3 >> 1)
-            >> 3) as u8;
-    } else {
-        filter4(mask, thresh, op1, op0, oq0, oq1);
-    };
-}
+
+// SAFETY: caller guarantees `s` has a valid initialized 6-tap horizontal edge window
+// (rows `-3..3` at stride `p`, cols `0..4`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_c(
-    mut s: *mut u8,
+    s: *mut u8,
     p: i32,
     blimit: *const u8,
     limit: *const u8,
     thresh: *const u8,
 ) {
-    let mut i: i32 = 0;
-    let count: i32 = 4;
-    i = 0;
-    while i < count {
-        let p2: u8 = *s.offset((-3 * p) as isize);
-        let p1: u8 = *s.offset((-2 * p) as isize);
-        let p0: u8 = *s.offset(-p as isize);
-        let q0: u8 = *s.offset((0 * p) as isize);
-        let q1: u8 = *s.offset((1 * p) as isize);
-        let q2: u8 = *s.offset((2 * p) as isize);
-        let mask: i8 = filter_mask3_chroma(*limit, *blimit, p2, p1, p0, q0, q1, q2) as i8;
-        let flat: i8 = flat_mask3_chroma(1 as u8, p2, p1, p0, q0, q1, q2) as i8;
-        filter6(
-            mask,
-            *thresh,
-            flat,
-            s.offset(-((3 * p) as isize)),
-            s.offset(-((2 * p) as isize)),
-            s.offset(-((1 * p) as isize)),
-            s,
-            s.offset((1 * p) as isize),
-            s.offset((2 * p) as isize),
-        );
-        s = s.offset(1);
-        i += 1;
-    }
+    lpf_h::<u8, 6, 3, 4>(s, p, blimit, limit, thresh, 8, filter6);
 }
+
+// SAFETY: caller guarantees `s` has a valid initialized dual 6-tap horizontal edge window
+// (rows `-3..3` at stride `p`, cols `0..8`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_dual_c(
     s: *mut u8,
     p: i32,
@@ -456,9 +496,12 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_dual_c(
     limit1: *const u8,
     thresh1: *const u8,
 ) {
-    aom_lpf_horizontal_6_c(s, p, blimit0, limit0, thresh0);
-    aom_lpf_horizontal_6_c(s.offset(4), p, blimit1, limit1, thresh1);
+    lpf_h::<u8, 6, 3, 4>(s, p, blimit0, limit0, thresh0, 8, filter6);
+    lpf_h::<u8, 6, 3, 4>(s.add(4), p, blimit1, limit1, thresh1, 8, filter6);
 }
+
+// SAFETY: caller guarantees `s` has a valid initialized quad 6-tap horizontal edge window
+// (rows `-3..3` at stride `p`, cols `0..16`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_quad_c(
     s: *mut u8,
     p: i32,
@@ -466,49 +509,23 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_quad_c(
     limit0: *const u8,
     thresh0: *const u8,
 ) {
-    aom_lpf_horizontal_6_c(s, p, blimit0, limit0, thresh0);
-    aom_lpf_horizontal_6_c(s.offset(4), p, blimit0, limit0, thresh0);
-    aom_lpf_horizontal_6_c(s.offset(8), p, blimit0, limit0, thresh0);
-    aom_lpf_horizontal_6_c(s.offset(12), p, blimit0, limit0, thresh0);
+    lpf_h::<u8, 6, 3, 16>(s, p, blimit0, limit0, thresh0, 8, filter6);
 }
+
+// SAFETY: caller guarantees `s` has a valid initialized 8-tap horizontal edge window
+// (rows `-4..4` at stride `p`, cols `0..4`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_c(
-    mut s: *mut u8,
+    s: *mut u8,
     p: i32,
     blimit: *const u8,
     limit: *const u8,
     thresh: *const u8,
 ) {
-    let mut i: i32 = 0;
-    let count: i32 = 4;
-    i = 0;
-    while i < count {
-        let p3: u8 = *s.offset((-4 * p) as isize);
-        let p2: u8 = *s.offset((-3 * p) as isize);
-        let p1: u8 = *s.offset((-2 * p) as isize);
-        let p0: u8 = *s.offset(-p as isize);
-        let q0: u8 = *s.offset((0 * p) as isize);
-        let q1: u8 = *s.offset((1 * p) as isize);
-        let q2: u8 = *s.offset((2 * p) as isize);
-        let q3: u8 = *s.offset((3 * p) as isize);
-        let mask: i8 = filter_mask(*limit, *blimit, p3, p2, p1, p0, q0, q1, q2, q3) as i8;
-        let flat: i8 = flat_mask4(1 as u8, p3, p2, p1, p0, q0, q1, q2, q3) as i8;
-        filter8(
-            mask,
-            *thresh,
-            flat,
-            s.offset(-((4 * p) as isize)),
-            s.offset(-((3 * p) as isize)),
-            s.offset(-((2 * p) as isize)),
-            s.offset(-((1 * p) as isize)),
-            s,
-            s.offset((1 * p) as isize),
-            s.offset((2 * p) as isize),
-            s.offset((3 * p) as isize),
-        );
-        s = s.offset(1);
-        i += 1;
-    }
+    lpf_h::<u8, 8, 4, 4>(s, p, blimit, limit, thresh, 8, filter8);
 }
+
+// SAFETY: caller guarantees `s` has a valid initialized dual 8-tap horizontal edge window
+// (rows `-4..4` at stride `p`, cols `0..8`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_dual_c(
     s: *mut u8,
     p: i32,
@@ -519,9 +536,12 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_dual_c(
     limit1: *const u8,
     thresh1: *const u8,
 ) {
-    aom_lpf_horizontal_8_c(s, p, blimit0, limit0, thresh0);
-    aom_lpf_horizontal_8_c(s.offset(4), p, blimit1, limit1, thresh1);
+    lpf_h::<u8, 8, 4, 4>(s, p, blimit0, limit0, thresh0, 8, filter8);
+    lpf_h::<u8, 8, 4, 4>(s.add(4), p, blimit1, limit1, thresh1, 8, filter8);
 }
+
+// SAFETY: caller guarantees `s` has a valid initialized quad 8-tap horizontal edge window
+// (rows `-4..4` at stride `p`, cols `0..16`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_quad_c(
     s: *mut u8,
     p: i32,
@@ -529,45 +549,23 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_quad_c(
     limit0: *const u8,
     thresh0: *const u8,
 ) {
-    aom_lpf_horizontal_8_c(s, p, blimit0, limit0, thresh0);
-    aom_lpf_horizontal_8_c(s.offset(4), p, blimit0, limit0, thresh0);
-    aom_lpf_horizontal_8_c(s.offset(8), p, blimit0, limit0, thresh0);
-    aom_lpf_horizontal_8_c(s.offset(12), p, blimit0, limit0, thresh0);
+    lpf_h::<u8, 8, 4, 16>(s, p, blimit0, limit0, thresh0, 8, filter8);
 }
+
+// SAFETY: caller guarantees `s` has a valid initialized 6-tap vertical edge window
+// (cols `-3..3`, rows `0..4` at `pitch`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_c(
-    mut s: *mut u8,
+    s: *mut u8,
     pitch: i32,
     blimit: *const u8,
     limit: *const u8,
     thresh: *const u8,
 ) {
-    let mut i: i32 = 0;
-    let count: i32 = 4;
-    i = 0;
-    while i < count {
-        let p2: u8 = *s.offset(-3 as isize);
-        let p1: u8 = *s.offset(-2 as isize);
-        let p0: u8 = *s.offset(-1 as isize);
-        let q0: u8 = *s.offset(0);
-        let q1: u8 = *s.offset(1);
-        let q2: u8 = *s.offset(2);
-        let mask: i8 = filter_mask3_chroma(*limit, *blimit, p2, p1, p0, q0, q1, q2) as i8;
-        let flat: i8 = flat_mask3_chroma(1 as u8, p2, p1, p0, q0, q1, q2) as i8;
-        filter6(
-            mask,
-            *thresh,
-            flat,
-            s.offset(-(3 as isize)),
-            s.offset(-(2 as isize)),
-            s.offset(-(1 as isize)),
-            s,
-            s.offset(1),
-            s.offset(2),
-        );
-        s = s.offset(pitch as isize);
-        i += 1;
-    }
+    lpf_v::<u8, 6, 3, 4>(s, pitch, blimit, limit, thresh, 8, filter6);
 }
+
+// SAFETY: caller guarantees `s` has a valid initialized dual 6-tap vertical edge window
+// (cols `-3..3`, rows `0..8` at `pitch`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_dual_c(
     s: *mut u8,
     pitch: i32,
@@ -578,15 +576,13 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_dual_c(
     limit1: *const u8,
     thresh1: *const u8,
 ) {
-    aom_lpf_vertical_6_c(s, pitch, blimit0, limit0, thresh0);
-    aom_lpf_vertical_6_c(
-        s.offset((4 * pitch) as isize),
-        pitch,
-        blimit1,
-        limit1,
-        thresh1,
-    );
+    let s1 = s.offset(4 * pitch as isize);
+    lpf_v::<u8, 6, 3, 4>(s, pitch, blimit0, limit0, thresh0, 8, filter6);
+    lpf_v::<u8, 6, 3, 4>(s1, pitch, blimit1, limit1, thresh1, 8, filter6);
 }
+
+// SAFETY: caller guarantees `s` has a valid initialized quad 6-tap vertical edge window
+// (cols `-3..3`, rows `0..16` at `pitch`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_quad_c(
     s: *mut u8,
     pitch: i32,
@@ -594,67 +590,23 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_quad_c(
     limit0: *const u8,
     thresh0: *const u8,
 ) {
-    aom_lpf_vertical_6_c(s, pitch, blimit0, limit0, thresh0);
-    aom_lpf_vertical_6_c(
-        s.offset((4 * pitch) as isize),
-        pitch,
-        blimit0,
-        limit0,
-        thresh0,
-    );
-    aom_lpf_vertical_6_c(
-        s.offset((8 * pitch) as isize),
-        pitch,
-        blimit0,
-        limit0,
-        thresh0,
-    );
-    aom_lpf_vertical_6_c(
-        s.offset((12 * pitch) as isize),
-        pitch,
-        blimit0,
-        limit0,
-        thresh0,
-    );
+    lpf_v::<u8, 6, 3, 16>(s, pitch, blimit0, limit0, thresh0, 8, filter6);
 }
+
+// SAFETY: caller guarantees `s` has a valid initialized 8-tap vertical edge window
+// (cols `-4..4`, rows `0..4` at `pitch`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_8_c(
-    mut s: *mut u8,
+    s: *mut u8,
     pitch: i32,
     blimit: *const u8,
     limit: *const u8,
     thresh: *const u8,
 ) {
-    let mut i: i32 = 0;
-    let count: i32 = 4;
-    i = 0;
-    while i < count {
-        let p3: u8 = *s.offset(-4 as isize);
-        let p2: u8 = *s.offset(-3 as isize);
-        let p1: u8 = *s.offset(-2 as isize);
-        let p0: u8 = *s.offset(-1 as isize);
-        let q0: u8 = *s.offset(0);
-        let q1: u8 = *s.offset(1);
-        let q2: u8 = *s.offset(2);
-        let q3: u8 = *s.offset(3);
-        let mask: i8 = filter_mask(*limit, *blimit, p3, p2, p1, p0, q0, q1, q2, q3) as i8;
-        let flat: i8 = flat_mask4(1 as u8, p3, p2, p1, p0, q0, q1, q2, q3) as i8;
-        filter8(
-            mask,
-            *thresh,
-            flat,
-            s.offset(-(4 as isize)),
-            s.offset(-(3 as isize)),
-            s.offset(-(2 as isize)),
-            s.offset(-(1 as isize)),
-            s,
-            s.offset(1),
-            s.offset(2),
-            s.offset(3),
-        );
-        s = s.offset(pitch as isize);
-        i += 1;
-    }
+    lpf_v::<u8, 8, 4, 4>(s, pitch, blimit, limit, thresh, 8, filter8);
 }
+
+// SAFETY: caller guarantees `s` has a valid initialized dual 8-tap vertical edge window
+// (cols `-4..4`, rows `0..8` at `pitch`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_8_dual_c(
     s: *mut u8,
     pitch: i32,
@@ -665,15 +617,13 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_8_dual_c(
     limit1: *const u8,
     thresh1: *const u8,
 ) {
-    aom_lpf_vertical_8_c(s, pitch, blimit0, limit0, thresh0);
-    aom_lpf_vertical_8_c(
-        s.offset((4 * pitch) as isize),
-        pitch,
-        blimit1,
-        limit1,
-        thresh1,
-    );
+    let s1 = s.offset(4 * pitch as isize);
+    lpf_v::<u8, 8, 4, 4>(s, pitch, blimit0, limit0, thresh0, 8, filter8);
+    lpf_v::<u8, 8, 4, 4>(s1, pitch, blimit1, limit1, thresh1, 8, filter8);
 }
+
+// SAFETY: caller guarantees `s` has a valid initialized quad 8-tap vertical edge window
+// (cols `-4..4`, rows `0..16` at `pitch`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_8_quad_c(
     s: *mut u8,
     pitch: i32,
@@ -681,272 +631,11 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_8_quad_c(
     limit0: *const u8,
     thresh0: *const u8,
 ) {
-    aom_lpf_vertical_8_c(s, pitch, blimit0, limit0, thresh0);
-    aom_lpf_vertical_8_c(
-        s.offset((4 * pitch) as isize),
-        pitch,
-        blimit0,
-        limit0,
-        thresh0,
-    );
-    aom_lpf_vertical_8_c(
-        s.offset((8 * pitch) as isize),
-        pitch,
-        blimit0,
-        limit0,
-        thresh0,
-    );
-    aom_lpf_vertical_8_c(
-        s.offset((12 * pitch) as isize),
-        pitch,
-        blimit0,
-        limit0,
-        thresh0,
-    );
+    lpf_v::<u8, 8, 4, 16>(s, pitch, blimit0, limit0, thresh0, 8, filter8);
 }
-#[inline]
-unsafe extern "C-unwind" fn filter14(
-    mask: i8,
-    thresh: u8,
-    flat: i8,
-    flat2: i8,
-    op6: *mut u8,
-    op5: *mut u8,
-    op4: *mut u8,
-    op3: *mut u8,
-    op2: *mut u8,
-    op1: *mut u8,
-    op0: *mut u8,
-    oq0: *mut u8,
-    oq1: *mut u8,
-    oq2: *mut u8,
-    oq3: *mut u8,
-    oq4: *mut u8,
-    oq5: *mut u8,
-    oq6: *mut u8,
-) {
-    if flat2 as i32 != 0 && flat as i32 != 0 && mask as i32 != 0 {
-        let p6: u8 = *op6;
-        let p5: u8 = *op5;
-        let p4: u8 = *op4;
-        let p3: u8 = *op3;
-        let p2: u8 = *op2;
-        let p1: u8 = *op1;
-        let p0: u8 = *op0;
-        let q0: u8 = *oq0;
-        let q1: u8 = *oq1;
-        let q2: u8 = *oq2;
-        let q3: u8 = *oq3;
-        let q4: u8 = *oq4;
-        let q5: u8 = *oq5;
-        let q6: u8 = *oq6;
-        *op5 = (p6 as i32 * 7
-            + p5 as i32 * 2
-            + p4 as i32 * 2
-            + p3 as i32
-            + p2 as i32
-            + p1 as i32
-            + p0 as i32
-            + q0 as i32
-            + (1 << 4 >> 1)
-            >> 4) as u8;
-        *op4 = (p6 as i32 * 5
-            + p5 as i32 * 2
-            + p4 as i32 * 2
-            + p3 as i32 * 2
-            + p2 as i32
-            + p1 as i32
-            + p0 as i32
-            + q0 as i32
-            + q1 as i32
-            + (1 << 4 >> 1)
-            >> 4) as u8;
-        *op3 = (p6 as i32 * 4
-            + p5 as i32
-            + p4 as i32 * 2
-            + p3 as i32 * 2
-            + p2 as i32 * 2
-            + p1 as i32
-            + p0 as i32
-            + q0 as i32
-            + q1 as i32
-            + q2 as i32
-            + (1 << 4 >> 1)
-            >> 4) as u8;
-        *op2 = (p6 as i32 * 3
-            + p5 as i32
-            + p4 as i32
-            + p3 as i32 * 2
-            + p2 as i32 * 2
-            + p1 as i32 * 2
-            + p0 as i32
-            + q0 as i32
-            + q1 as i32
-            + q2 as i32
-            + q3 as i32
-            + (1 << 4 >> 1)
-            >> 4) as u8;
-        *op1 = (p6 as i32 * 2
-            + p5 as i32
-            + p4 as i32
-            + p3 as i32
-            + p2 as i32 * 2
-            + p1 as i32 * 2
-            + p0 as i32 * 2
-            + q0 as i32
-            + q1 as i32
-            + q2 as i32
-            + q3 as i32
-            + q4 as i32
-            + (1 << 4 >> 1)
-            >> 4) as u8;
-        *op0 = (p6 as i32
-            + p5 as i32
-            + p4 as i32
-            + p3 as i32
-            + p2 as i32
-            + p1 as i32 * 2
-            + p0 as i32 * 2
-            + q0 as i32 * 2
-            + q1 as i32
-            + q2 as i32
-            + q3 as i32
-            + q4 as i32
-            + q5 as i32
-            + (1 << 4 >> 1)
-            >> 4) as u8;
-        *oq0 = (p5 as i32
-            + p4 as i32
-            + p3 as i32
-            + p2 as i32
-            + p1 as i32
-            + p0 as i32 * 2
-            + q0 as i32 * 2
-            + q1 as i32 * 2
-            + q2 as i32
-            + q3 as i32
-            + q4 as i32
-            + q5 as i32
-            + q6 as i32
-            + (1 << 4 >> 1)
-            >> 4) as u8;
-        *oq1 = (p4 as i32
-            + p3 as i32
-            + p2 as i32
-            + p1 as i32
-            + p0 as i32
-            + q0 as i32 * 2
-            + q1 as i32 * 2
-            + q2 as i32 * 2
-            + q3 as i32
-            + q4 as i32
-            + q5 as i32
-            + q6 as i32 * 2
-            + (1 << 4 >> 1)
-            >> 4) as u8;
-        *oq2 = (p3 as i32
-            + p2 as i32
-            + p1 as i32
-            + p0 as i32
-            + q0 as i32
-            + q1 as i32 * 2
-            + q2 as i32 * 2
-            + q3 as i32 * 2
-            + q4 as i32
-            + q5 as i32
-            + q6 as i32 * 3
-            + (1 << 4 >> 1)
-            >> 4) as u8;
-        *oq3 = (p2 as i32
-            + p1 as i32
-            + p0 as i32
-            + q0 as i32
-            + q1 as i32
-            + q2 as i32 * 2
-            + q3 as i32 * 2
-            + q4 as i32 * 2
-            + q5 as i32
-            + q6 as i32 * 4
-            + (1 << 4 >> 1)
-            >> 4) as u8;
-        *oq4 = (p1 as i32
-            + p0 as i32
-            + q0 as i32
-            + q1 as i32
-            + q2 as i32
-            + q3 as i32 * 2
-            + q4 as i32 * 2
-            + q5 as i32 * 2
-            + q6 as i32 * 5
-            + (1 << 4 >> 1)
-            >> 4) as u8;
-        *oq5 = (p0 as i32
-            + q0 as i32
-            + q1 as i32
-            + q2 as i32
-            + q3 as i32
-            + q4 as i32 * 2
-            + q5 as i32 * 2
-            + q6 as i32 * 7
-            + (1 << 4 >> 1)
-            >> 4) as u8;
-    } else {
-        filter8(mask, thresh, flat, op3, op2, op1, op0, oq0, oq1, oq2, oq3);
-    };
-}
-unsafe extern "C-unwind" fn mb_lpf_horizontal_edge_w(
-    mut s: *mut u8,
-    p: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
-    count: i32,
-) {
-    let mut i: i32 = 0;
-    let step: i32 = 4;
-    i = 0;
-    while i < step * count {
-        let p6: u8 = *s.offset((-7 * p) as isize);
-        let p5: u8 = *s.offset((-6 * p) as isize);
-        let p4: u8 = *s.offset((-5 * p) as isize);
-        let p3: u8 = *s.offset((-4 * p) as isize);
-        let p2: u8 = *s.offset((-3 * p) as isize);
-        let p1: u8 = *s.offset((-2 * p) as isize);
-        let p0: u8 = *s.offset(-p as isize);
-        let q0: u8 = *s.offset((0 * p) as isize);
-        let q1: u8 = *s.offset((1 * p) as isize);
-        let q2: u8 = *s.offset((2 * p) as isize);
-        let q3: u8 = *s.offset((3 * p) as isize);
-        let q4: u8 = *s.offset((4 * p) as isize);
-        let q5: u8 = *s.offset((5 * p) as isize);
-        let q6: u8 = *s.offset((6 * p) as isize);
-        let mask: i8 = filter_mask(*limit, *blimit, p3, p2, p1, p0, q0, q1, q2, q3) as i8;
-        let flat: i8 = flat_mask4(1 as u8, p3, p2, p1, p0, q0, q1, q2, q3) as i8;
-        let flat2: i8 = flat_mask4(1 as u8, p6, p5, p4, p0, q0, q4, q5, q6) as i8;
-        filter14(
-            mask,
-            *thresh,
-            flat,
-            flat2,
-            s.offset(-((7 * p) as isize)),
-            s.offset(-((6 * p) as isize)),
-            s.offset(-((5 * p) as isize)),
-            s.offset(-((4 * p) as isize)),
-            s.offset(-((3 * p) as isize)),
-            s.offset(-((2 * p) as isize)),
-            s.offset(-((1 * p) as isize)),
-            s,
-            s.offset((1 * p) as isize),
-            s.offset((2 * p) as isize),
-            s.offset((3 * p) as isize),
-            s.offset((4 * p) as isize),
-            s.offset((5 * p) as isize),
-            s.offset((6 * p) as isize),
-        );
-        s = s.offset(1);
-        i += 1;
-    }
-}
+
+// SAFETY: caller guarantees `s` has a valid initialized 14-tap horizontal edge window
+// (rows `-7..7` at stride `p`, cols `0..4`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_c(
     s: *mut u8,
     p: i32,
@@ -954,8 +643,11 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_c(
     limit: *const u8,
     thresh: *const u8,
 ) {
-    mb_lpf_horizontal_edge_w(s, p, blimit, limit, thresh, 1);
+    lpf_h::<u8, 14, 7, 4>(s, p, blimit, limit, thresh, 8, filter14);
 }
+
+// SAFETY: caller guarantees `s` has a valid initialized dual 14-tap horizontal edge window
+// (rows `-7..7` at stride `p`, cols `0..8`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_dual_c(
     s: *mut u8,
     p: i32,
@@ -966,9 +658,12 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_dual_c(
     limit1: *const u8,
     thresh1: *const u8,
 ) {
-    mb_lpf_horizontal_edge_w(s, p, blimit0, limit0, thresh0, 1);
-    mb_lpf_horizontal_edge_w(s.offset(4), p, blimit1, limit1, thresh1, 1);
+    lpf_h::<u8, 14, 7, 4>(s, p, blimit0, limit0, thresh0, 8, filter14);
+    lpf_h::<u8, 14, 7, 4>(s.add(4), p, blimit1, limit1, thresh1, 8, filter14);
 }
+
+// SAFETY: caller guarantees `s` has a valid initialized quad 14-tap horizontal edge window
+// (rows `-7..7` at stride `p`, cols `0..16`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_quad_c(
     s: *mut u8,
     p: i32,
@@ -976,63 +671,11 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_quad_c(
     limit0: *const u8,
     thresh0: *const u8,
 ) {
-    mb_lpf_horizontal_edge_w(s, p, blimit0, limit0, thresh0, 1);
-    mb_lpf_horizontal_edge_w(s.offset(4), p, blimit0, limit0, thresh0, 1);
-    mb_lpf_horizontal_edge_w(s.offset(8), p, blimit0, limit0, thresh0, 1);
-    mb_lpf_horizontal_edge_w(s.offset(12), p, blimit0, limit0, thresh0, 1);
+    lpf_h::<u8, 14, 7, 16>(s, p, blimit0, limit0, thresh0, 8, filter14);
 }
-unsafe extern "C-unwind" fn mb_lpf_vertical_edge_w(
-    mut s: *mut u8,
-    p: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
-    count: i32,
-) {
-    let mut i: i32 = 0;
-    i = 0;
-    while i < count {
-        let p6: u8 = *s.offset(-7 as isize);
-        let p5: u8 = *s.offset(-6 as isize);
-        let p4: u8 = *s.offset(-5 as isize);
-        let p3: u8 = *s.offset(-4 as isize);
-        let p2: u8 = *s.offset(-3 as isize);
-        let p1: u8 = *s.offset(-2 as isize);
-        let p0: u8 = *s.offset(-1 as isize);
-        let q0: u8 = *s.offset(0);
-        let q1: u8 = *s.offset(1);
-        let q2: u8 = *s.offset(2);
-        let q3: u8 = *s.offset(3);
-        let q4: u8 = *s.offset(4);
-        let q5: u8 = *s.offset(5);
-        let q6: u8 = *s.offset(6);
-        let mask: i8 = filter_mask(*limit, *blimit, p3, p2, p1, p0, q0, q1, q2, q3) as i8;
-        let flat: i8 = flat_mask4(1 as u8, p3, p2, p1, p0, q0, q1, q2, q3) as i8;
-        let flat2: i8 = flat_mask4(1 as u8, p6, p5, p4, p0, q0, q4, q5, q6) as i8;
-        filter14(
-            mask,
-            *thresh,
-            flat,
-            flat2,
-            s.offset(-(7 as isize)),
-            s.offset(-(6 as isize)),
-            s.offset(-(5 as isize)),
-            s.offset(-(4 as isize)),
-            s.offset(-(3 as isize)),
-            s.offset(-(2 as isize)),
-            s.offset(-(1 as isize)),
-            s,
-            s.offset(1),
-            s.offset(2),
-            s.offset(3),
-            s.offset(4),
-            s.offset(5),
-            s.offset(6),
-        );
-        s = s.offset(p as isize);
-        i += 1;
-    }
-}
+
+// SAFETY: caller guarantees `s` has a valid initialized 14-tap vertical edge window
+// (cols `-7..7`, rows `0..4` at `p`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_c(
     s: *mut u8,
     p: i32,
@@ -1040,8 +683,11 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_c(
     limit: *const u8,
     thresh: *const u8,
 ) {
-    mb_lpf_vertical_edge_w(s, p, blimit, limit, thresh, 4);
+    lpf_v::<u8, 14, 7, 4>(s, p, blimit, limit, thresh, 8, filter14);
 }
+
+// SAFETY: caller guarantees `s` has a valid initialized dual 14-tap vertical edge window
+// (cols `-7..7`, rows `0..8` at `pitch`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_dual_c(
     s: *mut u8,
     pitch: i32,
@@ -1052,16 +698,13 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_dual_c(
     limit1: *const u8,
     thresh1: *const u8,
 ) {
-    mb_lpf_vertical_edge_w(s, pitch, blimit0, limit0, thresh0, 4);
-    mb_lpf_vertical_edge_w(
-        s.offset((4 * pitch) as isize),
-        pitch,
-        blimit1,
-        limit1,
-        thresh1,
-        4,
-    );
+    let s1 = s.offset(4 * pitch as isize);
+    lpf_v::<u8, 14, 7, 4>(s, pitch, blimit0, limit0, thresh0, 8, filter14);
+    lpf_v::<u8, 14, 7, 4>(s1, pitch, blimit1, limit1, thresh1, 8, filter14);
 }
+
+// SAFETY: caller guarantees `s` has a valid initialized quad 14-tap vertical edge window
+// (cols `-7..7`, rows `0..16` at `pitch`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_quad_c(
     s: *mut u8,
     pitch: i32,
@@ -1069,226 +712,24 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_quad_c(
     limit0: *const u8,
     thresh0: *const u8,
 ) {
-    mb_lpf_vertical_edge_w(s, pitch, blimit0, limit0, thresh0, 4);
-    mb_lpf_vertical_edge_w(
-        s.offset((4 * pitch) as isize),
-        pitch,
-        blimit0,
-        limit0,
-        thresh0,
-        4,
-    );
-    mb_lpf_vertical_edge_w(
-        s.offset((8 * pitch) as isize),
-        pitch,
-        blimit0,
-        limit0,
-        thresh0,
-        4,
-    );
-    mb_lpf_vertical_edge_w(
-        s.offset((12 * pitch) as isize),
-        pitch,
-        blimit0,
-        limit0,
-        thresh0,
-        4,
-    );
+    lpf_v::<u8, 14, 7, 16>(s, pitch, blimit0, limit0, thresh0, 8, filter14);
 }
-#[inline]
-unsafe extern "C-unwind" fn highbd_filter_mask2(
-    limit: u8,
-    blimit: u8,
-    p1: u16,
-    p0: u16,
-    q0: u16,
-    q1: u16,
-    bd: i32,
-) -> i8 {
-    let mut mask: i8 = 0 as i8;
-    let limit16: i16 = ((limit as u16 as i32) << bd - 8) as i16;
-    let blimit16: i16 = ((blimit as u16 as i32) << bd - 8) as i16;
-    mask = (mask as i32 | (abs(p1 as i32 - p0 as i32) > limit16 as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(q1 as i32 - q0 as i32) > limit16 as i32) as i32 * -1) as i8;
-    mask = (mask as i32
-        | (abs(p0 as i32 - q0 as i32) * 2 + abs(p1 as i32 - q1 as i32) / 2 > blimit16 as i32)
-            as i32
-            * -1) as i8;
-    return !(mask as i32) as i8;
-}
-#[inline]
-unsafe extern "C-unwind" fn highbd_filter_mask(
-    limit: u8,
-    blimit: u8,
-    p3: u16,
-    p2: u16,
-    p1: u16,
-    p0: u16,
-    q0: u16,
-    q1: u16,
-    q2: u16,
-    q3: u16,
-    bd: i32,
-) -> i8 {
-    let mut mask: i8 = 0 as i8;
-    let limit16: i16 = ((limit as u16 as i32) << bd - 8) as i16;
-    let blimit16: i16 = ((blimit as u16 as i32) << bd - 8) as i16;
-    mask = (mask as i32 | (abs(p3 as i32 - p2 as i32) > limit16 as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(p2 as i32 - p1 as i32) > limit16 as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(p1 as i32 - p0 as i32) > limit16 as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(q1 as i32 - q0 as i32) > limit16 as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(q2 as i32 - q1 as i32) > limit16 as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(q3 as i32 - q2 as i32) > limit16 as i32) as i32 * -1) as i8;
-    mask = (mask as i32
-        | (abs(p0 as i32 - q0 as i32) * 2 + abs(p1 as i32 - q1 as i32) / 2 > blimit16 as i32)
-            as i32
-            * -1) as i8;
-    return !(mask as i32) as i8;
-}
-#[inline]
-unsafe extern "C-unwind" fn highbd_filter_mask3_chroma(
-    limit: u8,
-    blimit: u8,
-    p2: u16,
-    p1: u16,
-    p0: u16,
-    q0: u16,
-    q1: u16,
-    q2: u16,
-    bd: i32,
-) -> i8 {
-    let mut mask: i8 = 0 as i8;
-    let limit16: i16 = ((limit as u16 as i32) << bd - 8) as i16;
-    let blimit16: i16 = ((blimit as u16 as i32) << bd - 8) as i16;
-    mask = (mask as i32 | (abs(p2 as i32 - p1 as i32) > limit16 as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(p1 as i32 - p0 as i32) > limit16 as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(q1 as i32 - q0 as i32) > limit16 as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(q2 as i32 - q1 as i32) > limit16 as i32) as i32 * -1) as i8;
-    mask = (mask as i32
-        | (abs(p0 as i32 - q0 as i32) * 2 + abs(p1 as i32 - q1 as i32) / 2 > blimit16 as i32)
-            as i32
-            * -1) as i8;
-    return !(mask as i32) as i8;
-}
-#[inline]
-unsafe extern "C-unwind" fn highbd_flat_mask3_chroma(
-    thresh: u8,
-    p2: u16,
-    p1: u16,
-    p0: u16,
-    q0: u16,
-    q1: u16,
-    q2: u16,
-    bd: i32,
-) -> i8 {
-    let mut mask: i8 = 0 as i8;
-    let thresh16: i16 = ((thresh as u16 as i32) << bd - 8) as i16;
-    mask = (mask as i32 | (abs(p1 as i32 - p0 as i32) > thresh16 as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(q1 as i32 - q0 as i32) > thresh16 as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(p2 as i32 - p0 as i32) > thresh16 as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(q2 as i32 - q0 as i32) > thresh16 as i32) as i32 * -1) as i8;
-    return !(mask as i32) as i8;
-}
-#[inline]
-unsafe extern "C-unwind" fn highbd_flat_mask4(
-    thresh: u8,
-    p3: u16,
-    p2: u16,
-    p1: u16,
-    p0: u16,
-    q0: u16,
-    q1: u16,
-    q2: u16,
-    q3: u16,
-    bd: i32,
-) -> i8 {
-    let mut mask: i8 = 0 as i8;
-    let thresh16: i16 = ((thresh as u16 as i32) << bd - 8) as i16;
-    mask = (mask as i32 | (abs(p1 as i32 - p0 as i32) > thresh16 as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(q1 as i32 - q0 as i32) > thresh16 as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(p2 as i32 - p0 as i32) > thresh16 as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(q2 as i32 - q0 as i32) > thresh16 as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(p3 as i32 - p0 as i32) > thresh16 as i32) as i32 * -1) as i8;
-    mask = (mask as i32 | (abs(q3 as i32 - q0 as i32) > thresh16 as i32) as i32 * -1) as i8;
-    return !(mask as i32) as i8;
-}
-#[inline]
-unsafe extern "C-unwind" fn highbd_hev_mask(
-    thresh: u8,
-    p1: u16,
-    p0: u16,
-    q0: u16,
-    q1: u16,
-    bd: i32,
-) -> i16 {
-    let mut hev: i16 = 0 as i16;
-    let thresh16: i16 = ((thresh as u16 as i32) << bd - 8) as i16;
-    hev = (hev as i32 | (abs(p1 as i32 - p0 as i32) > thresh16 as i32) as i32 * -1) as i16;
-    hev = (hev as i32 | (abs(q1 as i32 - q0 as i32) > thresh16 as i32) as i32 * -1) as i16;
-    return hev;
-}
-#[inline]
-unsafe extern "C-unwind" fn highbd_filter4(
-    mask: i8,
-    thresh: u8,
-    op1: *mut u16,
-    op0: *mut u16,
-    oq0: *mut u16,
-    oq1: *mut u16,
-    bd: i32,
-) {
-    let mut filter1: i16 = 0;
-    let mut filter2: i16 = 0;
-    let shift: i32 = bd - 8;
-    let ps1: i16 = (*op1 as i16 as i32 - (0x80 << shift)) as i16;
-    let ps0: i16 = (*op0 as i16 as i32 - (0x80 << shift)) as i16;
-    let qs0: i16 = (*oq0 as i16 as i32 - (0x80 << shift)) as i16;
-    let qs1: i16 = (*oq1 as i16 as i32 - (0x80 << shift)) as i16;
-    let hev: i16 = highbd_hev_mask(thresh, *op1, *op0, *oq0, *oq1, bd) as i16;
-    let mut filter: i16 =
-        (signed_char_clamp_high(ps1 as i32 - qs1 as i32, bd) as i32 & hev as i32) as i16;
-    filter = (signed_char_clamp_high(filter as i32 + 3 * (qs0 as i32 - ps0 as i32), bd) as i32
-        & mask as i32) as i16;
-    filter1 = (signed_char_clamp_high(filter as i32 + 4, bd) as i32 >> 3) as i16;
-    filter2 = (signed_char_clamp_high(filter as i32 + 3, bd) as i32 >> 3) as i16;
-    *oq0 =
-        (signed_char_clamp_high(qs0 as i32 - filter1 as i32, bd) as i32 + (0x80 << shift)) as u16;
-    *op0 =
-        (signed_char_clamp_high(ps0 as i32 + filter2 as i32, bd) as i32 + (0x80 << shift)) as u16;
-    filter = (filter1 as i32 + (1 << 1 >> 1) >> 1 & !(hev as i32)) as i16;
-    *oq1 = (signed_char_clamp_high(qs1 as i32 - filter as i32, bd) as i32 + (0x80 << shift)) as u16;
-    *op1 = (signed_char_clamp_high(ps1 as i32 + filter as i32, bd) as i32 + (0x80 << shift)) as u16;
-}
+
+// SAFETY: caller guarantees `s` has a properly aligned, initialized 4-tap highbd horizontal edge window
+// (rows `-2..2` at stride `p`, cols `0..4`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_4_c(
-    mut s: *mut u16,
+    s: *mut u16,
     p: i32,
     blimit: *const u8,
     limit: *const u8,
     thresh: *const u8,
     bd: i32,
 ) {
-    let mut i: i32 = 0;
-    let count: i32 = 4;
-    i = 0;
-    while i < count {
-        let p1: u16 = *s.offset((-2 * p) as isize);
-        let p0: u16 = *s.offset(-p as isize);
-        let q0: u16 = *s.offset((0 * p) as isize);
-        let q1: u16 = *s.offset((1 * p) as isize);
-        let mask: i8 = highbd_filter_mask2(*limit, *blimit, p1, p0, q0, q1, bd) as i8;
-        highbd_filter4(
-            mask,
-            *thresh,
-            s.offset(-((2 * p) as isize)),
-            s.offset(-((1 * p) as isize)),
-            s,
-            s.offset((1 * p) as isize),
-            bd,
-        );
-        s = s.offset(1);
-        i += 1;
-    }
+    lpf_h::<u16, 4, 2, 4>(s, p, blimit, limit, thresh, bd, filter4);
 }
+
+// SAFETY: caller guarantees `s` has a properly aligned, initialized dual 4-tap highbd horizontal edge
+// window (rows `-2..2` at stride `p`, cols `0..8`) and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_4_dual_c(
     s: *mut u16,
     p: i32,
@@ -1300,39 +741,25 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_4_dual_c(
     thresh1: *const u8,
     bd: i32,
 ) {
-    aom_highbd_lpf_horizontal_4_c(s, p, blimit0, limit0, thresh0, bd);
-    aom_highbd_lpf_horizontal_4_c(s.offset(4), p, blimit1, limit1, thresh1, bd);
+    lpf_h::<u16, 4, 2, 4>(s, p, blimit0, limit0, thresh0, bd, filter4);
+    lpf_h::<u16, 4, 2, 4>(s.add(4), p, blimit1, limit1, thresh1, bd, filter4);
 }
+
+// SAFETY: caller guarantees `s` has a properly aligned, initialized 4-tap highbd vertical edge window
+// (cols `-2..2`, rows `0..4` at `pitch`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_4_c(
-    mut s: *mut u16,
+    s: *mut u16,
     pitch: i32,
     blimit: *const u8,
     limit: *const u8,
     thresh: *const u8,
     bd: i32,
 ) {
-    let mut i: i32 = 0;
-    let count: i32 = 4;
-    i = 0;
-    while i < count {
-        let p1: u16 = *s.offset(-2 as isize);
-        let p0: u16 = *s.offset(-1 as isize);
-        let q0: u16 = *s.offset(0);
-        let q1: u16 = *s.offset(1);
-        let mask: i8 = highbd_filter_mask2(*limit, *blimit, p1, p0, q0, q1, bd) as i8;
-        highbd_filter4(
-            mask,
-            *thresh,
-            s.offset(-(2 as isize)),
-            s.offset(-(1 as isize)),
-            s,
-            s.offset(1),
-            bd,
-        );
-        s = s.offset(pitch as isize);
-        i += 1;
-    }
+    lpf_v::<u16, 4, 2, 4>(s, pitch, blimit, limit, thresh, bd, filter4);
 }
+
+// SAFETY: caller guarantees `s` has a properly aligned, initialized dual 4-tap highbd vertical edge
+// window (cols `-2..2`, rows `0..8` at `pitch`) and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_4_dual_c(
     s: *mut u16,
     pitch: i32,
@@ -1344,210 +771,39 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_4_dual_c(
     thresh1: *const u8,
     bd: i32,
 ) {
-    aom_highbd_lpf_vertical_4_c(s, pitch, blimit0, limit0, thresh0, bd);
-    aom_highbd_lpf_vertical_4_c(
-        s.offset((4 * pitch) as isize),
-        pitch,
-        blimit1,
-        limit1,
-        thresh1,
-        bd,
-    );
+    let s1 = s.offset(4 * pitch as isize);
+    lpf_v::<u16, 4, 2, 4>(s, pitch, blimit0, limit0, thresh0, bd, filter4);
+    lpf_v::<u16, 4, 2, 4>(s1, pitch, blimit1, limit1, thresh1, bd, filter4);
 }
-#[inline]
-unsafe extern "C-unwind" fn highbd_filter6(
-    mask: i8,
-    thresh: u8,
-    flat: i8,
-    op2: *mut u16,
-    op1: *mut u16,
-    op0: *mut u16,
-    oq0: *mut u16,
-    oq1: *mut u16,
-    oq2: *mut u16,
-    bd: i32,
-) {
-    if flat as i32 != 0 && mask as i32 != 0 {
-        let p2: u16 = *op2;
-        let p1: u16 = *op1;
-        let p0: u16 = *op0;
-        let q0: u16 = *oq0;
-        let q1: u16 = *oq1;
-        let q2: u16 = *oq2;
-        *op1 =
-            (p2 as i32 * 3 + p1 as i32 * 2 + p0 as i32 * 2 + q0 as i32 + (1 << 3 >> 1) >> 3) as u16;
-        *op0 =
-            (p2 as i32 + p1 as i32 * 2 + p0 as i32 * 2 + q0 as i32 * 2 + q1 as i32 + (1 << 3 >> 1)
-                >> 3) as u16;
-        *oq0 =
-            (p1 as i32 + p0 as i32 * 2 + q0 as i32 * 2 + q1 as i32 * 2 + q2 as i32 + (1 << 3 >> 1)
-                >> 3) as u16;
-        *oq1 =
-            (p0 as i32 + q0 as i32 * 2 + q1 as i32 * 2 + q2 as i32 * 3 + (1 << 3 >> 1) >> 3) as u16;
-    } else {
-        highbd_filter4(mask, thresh, op1, op0, oq0, oq1, bd);
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn highbd_filter8(
-    mask: i8,
-    thresh: u8,
-    flat: i8,
-    op3: *mut u16,
-    op2: *mut u16,
-    op1: *mut u16,
-    op0: *mut u16,
-    oq0: *mut u16,
-    oq1: *mut u16,
-    oq2: *mut u16,
-    oq3: *mut u16,
-    bd: i32,
-) {
-    if flat as i32 != 0 && mask as i32 != 0 {
-        let p3: u16 = *op3;
-        let p2: u16 = *op2;
-        let p1: u16 = *op1;
-        let p0: u16 = *op0;
-        let q0: u16 = *oq0;
-        let q1: u16 = *oq1;
-        let q2: u16 = *oq2;
-        let q3: u16 = *oq3;
-        *op2 = (p3 as i32
-            + p3 as i32
-            + p3 as i32
-            + 2 * p2 as i32
-            + p1 as i32
-            + p0 as i32
-            + q0 as i32
-            + (1 << 3 >> 1)
-            >> 3) as u16;
-        *op1 = (p3 as i32
-            + p3 as i32
-            + p2 as i32
-            + 2 * p1 as i32
-            + p0 as i32
-            + q0 as i32
-            + q1 as i32
-            + (1 << 3 >> 1)
-            >> 3) as u16;
-        *op0 = (p3 as i32
-            + p2 as i32
-            + p1 as i32
-            + 2 * p0 as i32
-            + q0 as i32
-            + q1 as i32
-            + q2 as i32
-            + (1 << 3 >> 1)
-            >> 3) as u16;
-        *oq0 = (p2 as i32
-            + p1 as i32
-            + p0 as i32
-            + 2 * q0 as i32
-            + q1 as i32
-            + q2 as i32
-            + q3 as i32
-            + (1 << 3 >> 1)
-            >> 3) as u16;
-        *oq1 = (p1 as i32
-            + p0 as i32
-            + q0 as i32
-            + 2 * q1 as i32
-            + q2 as i32
-            + q3 as i32
-            + q3 as i32
-            + (1 << 3 >> 1)
-            >> 3) as u16;
-        *oq2 = (p0 as i32
-            + q0 as i32
-            + q1 as i32
-            + 2 * q2 as i32
-            + q3 as i32
-            + q3 as i32
-            + q3 as i32
-            + (1 << 3 >> 1)
-            >> 3) as u16;
-    } else {
-        highbd_filter4(mask, thresh, op1, op0, oq0, oq1, bd);
-    };
-}
+
+// SAFETY: caller guarantees `s` has a properly aligned, initialized 8-tap highbd horizontal edge window
+// (rows `-4..4` at stride `p`, cols `0..4`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_8_c(
-    mut s: *mut u16,
+    s: *mut u16,
     p: i32,
     blimit: *const u8,
     limit: *const u8,
     thresh: *const u8,
     bd: i32,
 ) {
-    let mut i: i32 = 0;
-    let count: i32 = 4;
-    i = 0;
-    while i < count {
-        let p3: u16 = *s.offset((-4 * p) as isize);
-        let p2: u16 = *s.offset((-3 * p) as isize);
-        let p1: u16 = *s.offset((-2 * p) as isize);
-        let p0: u16 = *s.offset(-p as isize);
-        let q0: u16 = *s.offset((0 * p) as isize);
-        let q1: u16 = *s.offset((1 * p) as isize);
-        let q2: u16 = *s.offset((2 * p) as isize);
-        let q3: u16 = *s.offset((3 * p) as isize);
-        let mask: i8 =
-            highbd_filter_mask(*limit, *blimit, p3, p2, p1, p0, q0, q1, q2, q3, bd) as i8;
-        let flat: i8 = highbd_flat_mask4(1 as u8, p3, p2, p1, p0, q0, q1, q2, q3, bd) as i8;
-        highbd_filter8(
-            mask,
-            *thresh,
-            flat,
-            s.offset(-((4 * p) as isize)),
-            s.offset(-((3 * p) as isize)),
-            s.offset(-((2 * p) as isize)),
-            s.offset(-((1 * p) as isize)),
-            s,
-            s.offset((1 * p) as isize),
-            s.offset((2 * p) as isize),
-            s.offset((3 * p) as isize),
-            bd,
-        );
-        s = s.offset(1);
-        i += 1;
-    }
+    lpf_h::<u16, 8, 4, 4>(s, p, blimit, limit, thresh, bd, filter8);
 }
+
+// SAFETY: caller guarantees `s` has a properly aligned, initialized 6-tap highbd horizontal edge window
+// (rows `-3..3` at stride `p`, cols `0..4`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_6_c(
-    mut s: *mut u16,
+    s: *mut u16,
     p: i32,
     blimit: *const u8,
     limit: *const u8,
     thresh: *const u8,
     bd: i32,
 ) {
-    let mut i: i32 = 0;
-    let count: i32 = 4;
-    i = 0;
-    while i < count {
-        let p2: u16 = *s.offset((-3 * p) as isize);
-        let p1: u16 = *s.offset((-2 * p) as isize);
-        let p0: u16 = *s.offset(-p as isize);
-        let q0: u16 = *s.offset((0 * p) as isize);
-        let q1: u16 = *s.offset((1 * p) as isize);
-        let q2: u16 = *s.offset((2 * p) as isize);
-        let mask: i8 =
-            highbd_filter_mask3_chroma(*limit, *blimit, p2, p1, p0, q0, q1, q2, bd) as i8;
-        let flat: i8 = highbd_flat_mask3_chroma(1 as u8, p2, p1, p0, q0, q1, q2, bd) as i8;
-        highbd_filter6(
-            mask,
-            *thresh,
-            flat,
-            s.offset(-((3 * p) as isize)),
-            s.offset(-((2 * p) as isize)),
-            s.offset(-((1 * p) as isize)),
-            s,
-            s.offset((1 * p) as isize),
-            s.offset((2 * p) as isize),
-            bd,
-        );
-        s = s.offset(1);
-        i += 1;
-    }
+    lpf_h::<u16, 6, 3, 4>(s, p, blimit, limit, thresh, bd, filter6);
 }
+
+// SAFETY: caller guarantees `s` has a properly aligned, initialized dual 6-tap highbd horizontal edge
+// window (rows `-3..3` at stride `p`, cols `0..8`) and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_6_dual_c(
     s: *mut u16,
     p: i32,
@@ -1559,9 +815,12 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_6_dual_c(
     thresh1: *const u8,
     bd: i32,
 ) {
-    aom_highbd_lpf_horizontal_6_c(s, p, blimit0, limit0, thresh0, bd);
-    aom_highbd_lpf_horizontal_6_c(s.offset(4), p, blimit1, limit1, thresh1, bd);
+    lpf_h::<u16, 6, 3, 4>(s, p, blimit0, limit0, thresh0, bd, filter6);
+    lpf_h::<u16, 6, 3, 4>(s.add(4), p, blimit1, limit1, thresh1, bd, filter6);
 }
+
+// SAFETY: caller guarantees `s` has a properly aligned, initialized dual 8-tap highbd horizontal edge
+// window (rows `-4..4` at stride `p`, cols `0..8`) and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_8_dual_c(
     s: *mut u16,
     p: i32,
@@ -1573,46 +832,25 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_8_dual_c(
     thresh1: *const u8,
     bd: i32,
 ) {
-    aom_highbd_lpf_horizontal_8_c(s, p, blimit0, limit0, thresh0, bd);
-    aom_highbd_lpf_horizontal_8_c(s.offset(4), p, blimit1, limit1, thresh1, bd);
+    lpf_h::<u16, 8, 4, 4>(s, p, blimit0, limit0, thresh0, bd, filter8);
+    lpf_h::<u16, 8, 4, 4>(s.add(4), p, blimit1, limit1, thresh1, bd, filter8);
 }
+
+// SAFETY: caller guarantees `s` has a properly aligned, initialized 6-tap highbd vertical edge window
+// (cols `-3..3`, rows `0..4` at `pitch`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_6_c(
-    mut s: *mut u16,
+    s: *mut u16,
     pitch: i32,
     blimit: *const u8,
     limit: *const u8,
     thresh: *const u8,
     bd: i32,
 ) {
-    let mut i: i32 = 0;
-    let count: i32 = 4;
-    i = 0;
-    while i < count {
-        let p2: u16 = *s.offset(-3 as isize);
-        let p1: u16 = *s.offset(-2 as isize);
-        let p0: u16 = *s.offset(-1 as isize);
-        let q0: u16 = *s.offset(0);
-        let q1: u16 = *s.offset(1);
-        let q2: u16 = *s.offset(2);
-        let mask: i8 =
-            highbd_filter_mask3_chroma(*limit, *blimit, p2, p1, p0, q0, q1, q2, bd) as i8;
-        let flat: i8 = highbd_flat_mask3_chroma(1 as u8, p2, p1, p0, q0, q1, q2, bd) as i8;
-        highbd_filter6(
-            mask,
-            *thresh,
-            flat,
-            s.offset(-(3 as isize)),
-            s.offset(-(2 as isize)),
-            s.offset(-(1 as isize)),
-            s,
-            s.offset(1),
-            s.offset(2),
-            bd,
-        );
-        s = s.offset(pitch as isize);
-        i += 1;
-    }
+    lpf_v::<u16, 6, 3, 4>(s, pitch, blimit, limit, thresh, bd, filter6);
 }
+
+// SAFETY: caller guarantees `s` has a properly aligned, initialized dual 6-tap highbd vertical edge
+// window (cols `-3..3`, rows `0..8` at `pitch`) and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_6_dual_c(
     s: *mut u16,
     pitch: i32,
@@ -1624,57 +862,26 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_6_dual_c(
     thresh1: *const u8,
     bd: i32,
 ) {
-    aom_highbd_lpf_vertical_6_c(s, pitch, blimit0, limit0, thresh0, bd);
-    aom_highbd_lpf_vertical_6_c(
-        s.offset((4 * pitch) as isize),
-        pitch,
-        blimit1,
-        limit1,
-        thresh1,
-        bd,
-    );
+    let s1 = s.offset(4 * pitch as isize);
+    lpf_v::<u16, 6, 3, 4>(s, pitch, blimit0, limit0, thresh0, bd, filter6);
+    lpf_v::<u16, 6, 3, 4>(s1, pitch, blimit1, limit1, thresh1, bd, filter6);
 }
+
+// SAFETY: caller guarantees `s` has a properly aligned, initialized 8-tap highbd vertical edge window
+// (cols `-4..4`, rows `0..4` at `pitch`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_8_c(
-    mut s: *mut u16,
+    s: *mut u16,
     pitch: i32,
     blimit: *const u8,
     limit: *const u8,
     thresh: *const u8,
     bd: i32,
 ) {
-    let mut i: i32 = 0;
-    let count: i32 = 4;
-    i = 0;
-    while i < count {
-        let p3: u16 = *s.offset(-4 as isize);
-        let p2: u16 = *s.offset(-3 as isize);
-        let p1: u16 = *s.offset(-2 as isize);
-        let p0: u16 = *s.offset(-1 as isize);
-        let q0: u16 = *s.offset(0);
-        let q1: u16 = *s.offset(1);
-        let q2: u16 = *s.offset(2);
-        let q3: u16 = *s.offset(3);
-        let mask: i8 =
-            highbd_filter_mask(*limit, *blimit, p3, p2, p1, p0, q0, q1, q2, q3, bd) as i8;
-        let flat: i8 = highbd_flat_mask4(1 as u8, p3, p2, p1, p0, q0, q1, q2, q3, bd) as i8;
-        highbd_filter8(
-            mask,
-            *thresh,
-            flat,
-            s.offset(-(4 as isize)),
-            s.offset(-(3 as isize)),
-            s.offset(-(2 as isize)),
-            s.offset(-(1 as isize)),
-            s,
-            s.offset(1),
-            s.offset(2),
-            s.offset(3),
-            bd,
-        );
-        s = s.offset(pitch as isize);
-        i += 1;
-    }
+    lpf_v::<u16, 8, 4, 4>(s, pitch, blimit, limit, thresh, bd, filter8);
 }
+
+// SAFETY: caller guarantees `s` has a properly aligned, initialized dual 8-tap highbd vertical edge
+// window (cols `-4..4`, rows `0..8` at `pitch`) and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_8_dual_c(
     s: *mut u16,
     pitch: i32,
@@ -1686,270 +893,13 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_8_dual_c(
     thresh1: *const u8,
     bd: i32,
 ) {
-    aom_highbd_lpf_vertical_8_c(s, pitch, blimit0, limit0, thresh0, bd);
-    aom_highbd_lpf_vertical_8_c(
-        s.offset((4 * pitch) as isize),
-        pitch,
-        blimit1,
-        limit1,
-        thresh1,
-        bd,
-    );
+    let s1 = s.offset(4 * pitch as isize);
+    lpf_v::<u16, 8, 4, 4>(s, pitch, blimit0, limit0, thresh0, bd, filter8);
+    lpf_v::<u16, 8, 4, 4>(s1, pitch, blimit1, limit1, thresh1, bd, filter8);
 }
-#[inline]
-unsafe extern "C-unwind" fn highbd_filter14(
-    mask: i8,
-    thresh: u8,
-    flat: i8,
-    flat2: i8,
-    op6: *mut u16,
-    op5: *mut u16,
-    op4: *mut u16,
-    op3: *mut u16,
-    op2: *mut u16,
-    op1: *mut u16,
-    op0: *mut u16,
-    oq0: *mut u16,
-    oq1: *mut u16,
-    oq2: *mut u16,
-    oq3: *mut u16,
-    oq4: *mut u16,
-    oq5: *mut u16,
-    oq6: *mut u16,
-    bd: i32,
-) {
-    if flat2 as i32 != 0 && flat as i32 != 0 && mask as i32 != 0 {
-        let p6: u16 = *op6;
-        let p5: u16 = *op5;
-        let p4: u16 = *op4;
-        let p3: u16 = *op3;
-        let p2: u16 = *op2;
-        let p1: u16 = *op1;
-        let p0: u16 = *op0;
-        let q0: u16 = *oq0;
-        let q1: u16 = *oq1;
-        let q2: u16 = *oq2;
-        let q3: u16 = *oq3;
-        let q4: u16 = *oq4;
-        let q5: u16 = *oq5;
-        let q6: u16 = *oq6;
-        *op5 = (p6 as i32 * 7
-            + p5 as i32 * 2
-            + p4 as i32 * 2
-            + p3 as i32
-            + p2 as i32
-            + p1 as i32
-            + p0 as i32
-            + q0 as i32
-            + (1 << 4 >> 1)
-            >> 4) as u16;
-        *op4 = (p6 as i32 * 5
-            + p5 as i32 * 2
-            + p4 as i32 * 2
-            + p3 as i32 * 2
-            + p2 as i32
-            + p1 as i32
-            + p0 as i32
-            + q0 as i32
-            + q1 as i32
-            + (1 << 4 >> 1)
-            >> 4) as u16;
-        *op3 = (p6 as i32 * 4
-            + p5 as i32
-            + p4 as i32 * 2
-            + p3 as i32 * 2
-            + p2 as i32 * 2
-            + p1 as i32
-            + p0 as i32
-            + q0 as i32
-            + q1 as i32
-            + q2 as i32
-            + (1 << 4 >> 1)
-            >> 4) as u16;
-        *op2 = (p6 as i32 * 3
-            + p5 as i32
-            + p4 as i32
-            + p3 as i32 * 2
-            + p2 as i32 * 2
-            + p1 as i32 * 2
-            + p0 as i32
-            + q0 as i32
-            + q1 as i32
-            + q2 as i32
-            + q3 as i32
-            + (1 << 4 >> 1)
-            >> 4) as u16;
-        *op1 = (p6 as i32 * 2
-            + p5 as i32
-            + p4 as i32
-            + p3 as i32
-            + p2 as i32 * 2
-            + p1 as i32 * 2
-            + p0 as i32 * 2
-            + q0 as i32
-            + q1 as i32
-            + q2 as i32
-            + q3 as i32
-            + q4 as i32
-            + (1 << 4 >> 1)
-            >> 4) as u16;
-        *op0 = (p6 as i32
-            + p5 as i32
-            + p4 as i32
-            + p3 as i32
-            + p2 as i32
-            + p1 as i32 * 2
-            + p0 as i32 * 2
-            + q0 as i32 * 2
-            + q1 as i32
-            + q2 as i32
-            + q3 as i32
-            + q4 as i32
-            + q5 as i32
-            + (1 << 4 >> 1)
-            >> 4) as u16;
-        *oq0 = (p5 as i32
-            + p4 as i32
-            + p3 as i32
-            + p2 as i32
-            + p1 as i32
-            + p0 as i32 * 2
-            + q0 as i32 * 2
-            + q1 as i32 * 2
-            + q2 as i32
-            + q3 as i32
-            + q4 as i32
-            + q5 as i32
-            + q6 as i32
-            + (1 << 4 >> 1)
-            >> 4) as u16;
-        *oq1 = (p4 as i32
-            + p3 as i32
-            + p2 as i32
-            + p1 as i32
-            + p0 as i32
-            + q0 as i32 * 2
-            + q1 as i32 * 2
-            + q2 as i32 * 2
-            + q3 as i32
-            + q4 as i32
-            + q5 as i32
-            + q6 as i32 * 2
-            + (1 << 4 >> 1)
-            >> 4) as u16;
-        *oq2 = (p3 as i32
-            + p2 as i32
-            + p1 as i32
-            + p0 as i32
-            + q0 as i32
-            + q1 as i32 * 2
-            + q2 as i32 * 2
-            + q3 as i32 * 2
-            + q4 as i32
-            + q5 as i32
-            + q6 as i32 * 3
-            + (1 << 4 >> 1)
-            >> 4) as u16;
-        *oq3 = (p2 as i32
-            + p1 as i32
-            + p0 as i32
-            + q0 as i32
-            + q1 as i32
-            + q2 as i32 * 2
-            + q3 as i32 * 2
-            + q4 as i32 * 2
-            + q5 as i32
-            + q6 as i32 * 4
-            + (1 << 4 >> 1)
-            >> 4) as u16;
-        *oq4 = (p1 as i32
-            + p0 as i32
-            + q0 as i32
-            + q1 as i32
-            + q2 as i32
-            + q3 as i32 * 2
-            + q4 as i32 * 2
-            + q5 as i32 * 2
-            + q6 as i32 * 5
-            + (1 << 4 >> 1)
-            >> 4) as u16;
-        *oq5 = (p0 as i32
-            + q0 as i32
-            + q1 as i32
-            + q2 as i32
-            + q3 as i32
-            + q4 as i32 * 2
-            + q5 as i32 * 2
-            + q6 as i32 * 7
-            + (1 << 4 >> 1)
-            >> 4) as u16;
-    } else {
-        highbd_filter8(
-            mask, thresh, flat, op3, op2, op1, op0, oq0, oq1, oq2, oq3, bd,
-        );
-    };
-}
-unsafe extern "C-unwind" fn highbd_mb_lpf_horizontal_edge_w(
-    mut s: *mut u16,
-    p: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
-    count: i32,
-    bd: i32,
-) {
-    let mut i: i32 = 0;
-    let step: i32 = 4;
-    i = 0;
-    while i < step * count {
-        let p3: u16 = *s.offset((-4 * p) as isize);
-        let p2: u16 = *s.offset((-3 * p) as isize);
-        let p1: u16 = *s.offset((-2 * p) as isize);
-        let p0: u16 = *s.offset(-p as isize);
-        let q0: u16 = *s.offset((0 * p) as isize);
-        let q1: u16 = *s.offset((1 * p) as isize);
-        let q2: u16 = *s.offset((2 * p) as isize);
-        let q3: u16 = *s.offset((3 * p) as isize);
-        let mask: i8 =
-            highbd_filter_mask(*limit, *blimit, p3, p2, p1, p0, q0, q1, q2, q3, bd) as i8;
-        let flat: i8 = highbd_flat_mask4(1 as u8, p3, p2, p1, p0, q0, q1, q2, q3, bd) as i8;
-        let flat2: i8 = highbd_flat_mask4(
-            1 as u8,
-            *s.offset((-7 * p) as isize),
-            *s.offset((-6 * p) as isize),
-            *s.offset((-5 * p) as isize),
-            p0,
-            q0,
-            *s.offset((4 * p) as isize),
-            *s.offset((5 * p) as isize),
-            *s.offset((6 * p) as isize),
-            bd,
-        ) as i8;
-        highbd_filter14(
-            mask,
-            *thresh,
-            flat,
-            flat2,
-            s.offset(-((7 * p) as isize)),
-            s.offset(-((6 * p) as isize)),
-            s.offset(-((5 * p) as isize)),
-            s.offset(-((4 * p) as isize)),
-            s.offset(-((3 * p) as isize)),
-            s.offset(-((2 * p) as isize)),
-            s.offset(-((1 * p) as isize)),
-            s,
-            s.offset((1 * p) as isize),
-            s.offset((2 * p) as isize),
-            s.offset((3 * p) as isize),
-            s.offset((4 * p) as isize),
-            s.offset((5 * p) as isize),
-            s.offset((6 * p) as isize),
-            bd,
-        );
-        s = s.offset(1);
-        i += 1;
-    }
-}
+
+// SAFETY: caller guarantees `s` has a properly aligned, initialized 14-tap highbd horizontal edge
+// window (rows `-7..7` at stride `pitch`, cols `0..4`) and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_14_c(
     s: *mut u16,
     pitch: i32,
@@ -1958,8 +908,11 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_14_c(
     thresh: *const u8,
     bd: i32,
 ) {
-    highbd_mb_lpf_horizontal_edge_w(s, pitch, blimit, limit, thresh, 1, bd);
+    lpf_h::<u16, 14, 7, 4>(s, pitch, blimit, limit, thresh, bd, filter14);
 }
+
+// SAFETY: caller guarantees `s` has a properly aligned, initialized dual 14-tap highbd horizontal edge
+// window (rows `-7..7` at stride `p`, cols `0..8`) and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_14_dual_c(
     s: *mut u16,
     p: i32,
@@ -1971,69 +924,12 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_14_dual_c(
     thresh1: *const u8,
     bd: i32,
 ) {
-    highbd_mb_lpf_horizontal_edge_w(s, p, blimit0, limit0, thresh0, 1, bd);
-    highbd_mb_lpf_horizontal_edge_w(s.offset(4), p, blimit1, limit1, thresh1, 1, bd);
+    lpf_h::<u16, 14, 7, 4>(s, p, blimit0, limit0, thresh0, bd, filter14);
+    lpf_h::<u16, 14, 7, 4>(s.add(4), p, blimit1, limit1, thresh1, bd, filter14);
 }
-unsafe extern "C-unwind" fn highbd_mb_lpf_vertical_edge_w(
-    mut s: *mut u16,
-    p: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
-    count: i32,
-    bd: i32,
-) {
-    let mut i: i32 = 0;
-    i = 0;
-    while i < count {
-        let p3: u16 = *s.offset(-4 as isize);
-        let p2: u16 = *s.offset(-3 as isize);
-        let p1: u16 = *s.offset(-2 as isize);
-        let p0: u16 = *s.offset(-1 as isize);
-        let q0: u16 = *s.offset(0);
-        let q1: u16 = *s.offset(1);
-        let q2: u16 = *s.offset(2);
-        let q3: u16 = *s.offset(3);
-        let mask: i8 =
-            highbd_filter_mask(*limit, *blimit, p3, p2, p1, p0, q0, q1, q2, q3, bd) as i8;
-        let flat: i8 = highbd_flat_mask4(1 as u8, p3, p2, p1, p0, q0, q1, q2, q3, bd) as i8;
-        let flat2: i8 = highbd_flat_mask4(
-            1 as u8,
-            *s.offset(-7 as isize),
-            *s.offset(-6 as isize),
-            *s.offset(-5 as isize),
-            p0,
-            q0,
-            *s.offset(4),
-            *s.offset(5),
-            *s.offset(6),
-            bd,
-        ) as i8;
-        highbd_filter14(
-            mask,
-            *thresh,
-            flat,
-            flat2,
-            s.offset(-(7 as isize)),
-            s.offset(-(6 as isize)),
-            s.offset(-(5 as isize)),
-            s.offset(-(4 as isize)),
-            s.offset(-(3 as isize)),
-            s.offset(-(2 as isize)),
-            s.offset(-(1 as isize)),
-            s,
-            s.offset(1),
-            s.offset(2),
-            s.offset(3),
-            s.offset(4),
-            s.offset(5),
-            s.offset(6),
-            bd,
-        );
-        s = s.offset(p as isize);
-        i += 1;
-    }
-}
+
+// SAFETY: caller guarantees `s` has a properly aligned, initialized 14-tap highbd vertical edge window
+// (cols `-7..7`, rows `0..4` at `p`) and readable threshold pointers.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_14_c(
     s: *mut u16,
     p: i32,
@@ -2042,8 +938,11 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_14_c(
     thresh: *const u8,
     bd: i32,
 ) {
-    highbd_mb_lpf_vertical_edge_w(s, p, blimit, limit, thresh, 4, bd);
+    lpf_v::<u16, 14, 7, 4>(s, p, blimit, limit, thresh, bd, filter14);
 }
+
+// SAFETY: caller guarantees `s` has a properly aligned, initialized dual 14-tap highbd vertical edge
+// window (cols `-7..7`, rows `0..8` at `pitch`) and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_14_dual_c(
     s: *mut u16,
     pitch: i32,
@@ -2055,14 +954,162 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_14_dual_c(
     thresh1: *const u8,
     bd: i32,
 ) {
-    highbd_mb_lpf_vertical_edge_w(s, pitch, blimit0, limit0, thresh0, 4, bd);
-    highbd_mb_lpf_vertical_edge_w(
-        s.offset((4 * pitch) as isize),
-        pitch,
-        blimit1,
-        limit1,
-        thresh1,
-        4,
-        bd,
-    );
+    let s1 = s.offset(4 * pitch as isize);
+    lpf_v::<u16, 14, 7, 4>(s, pitch, blimit0, limit0, thresh0, bd, filter14);
+    lpf_v::<u16, 14, 7, 4>(s1, pitch, blimit1, limit1, thresh1, bd, filter14);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loopfilter_8bit_and_highbd_expected_outputs_and_extremes() {
+        let blimit = 63u8;
+        let limit = 63u8;
+        let thresh = 2u8;
+
+        // Flat 14-tap horizontal edge: step 100 -> 104 across row 16.
+        let mut buf_h14 = [0u8; 32 * 32];
+        for (idx, px) in buf_h14.iter_mut().enumerate() {
+            *px = if (idx / 32) < 16 { 100 } else { 104 };
+        }
+        let expected_flat14: [u8; 14] = [
+            100, 100, 101, 101, 101, 101, 102, 102, 103, 103, 103, 104, 104, 104,
+        ];
+        unsafe {
+            let edge = buf_h14.as_mut_ptr().add(16 * 32 + 8);
+            lpf_h::<u8, 14, 7, 16>(edge, 32, &blimit, &limit, &thresh, 8, filter14);
+        }
+        for col in 8..24 {
+            for (k, &exp) in expected_flat14.iter().enumerate() {
+                assert_eq!(buf_h14[(16 - 7 + k) * 32 + col], exp);
+            }
+        }
+        // Columns outside [8..24) remain untouched.
+        assert_eq!(buf_h14[15 * 32 + 7], 100);
+        assert_eq!(buf_h14[16 * 32 + 24], 104);
+
+        // Flat 14-tap vertical edge: step 100 -> 104 across col 16.
+        let mut buf_v14 = [0u8; 32 * 32];
+        for y in 0..32 {
+            for x in 0..32 {
+                buf_v14[y * 32 + x] = if x < 16 { 100 } else { 104 };
+            }
+        }
+        unsafe {
+            lpf_v::<u8, 14, 7, 16>(
+                buf_v14.as_mut_ptr().add(8 * 32 + 16),
+                32,
+                &blimit,
+                &limit,
+                &thresh,
+                8,
+                filter14,
+            );
+        }
+        for row in 8..24 {
+            assert_eq!(&buf_v14[row * 32 + 9..row * 32 + 23], &expected_flat14);
+        }
+
+        // Flat 8-tap vertical edge: step 100 -> 104 across col 16.
+        let mut buf_v8 = [0u8; 32 * 32];
+        for y in 0..32 {
+            for x in 0..32 {
+                buf_v8[y * 32 + x] = if x < 16 { 100 } else { 104 };
+            }
+        }
+        let expected_flat8: [u8; 8] = [100, 101, 101, 102, 103, 103, 104, 104];
+        unsafe {
+            lpf_v::<u8, 8, 4, 4>(
+                buf_v8.as_mut_ptr().add(8 * 32 + 16),
+                32,
+                &blimit,
+                &limit,
+                &thresh,
+                8,
+                filter8,
+            );
+        }
+        for row in 8..12 {
+            assert_eq!(&buf_v8[row * 32 + 12..row * 32 + 20], &expected_flat8);
+        }
+
+        // Non-flat 4-tap filter4 active edge: step 100 -> 110, thresh = 0.
+        let mut line4 = [100u8, 100, 110, 110];
+        filter4(&mut line4, limit, blimit, 0, 8);
+        assert_eq!(line4, [102, 104, 106, 108]);
+
+        // Extreme 0 / 255 step exceeds blimit (637 > 255): mask is false, no overflow, unchanged.
+        let mut ext8 = [0u8; 32 * 32];
+        for y in 0..32 {
+            for x in 0..32 {
+                ext8[y * 32 + x] = if y < 16 { 0 } else { 255 };
+            }
+        }
+        let max_lim = 255u8;
+        unsafe {
+            lpf_h::<u8, 14, 7, 8>(
+                ext8.as_mut_ptr().add(16 * 32 + 8),
+                32,
+                &max_lim,
+                &max_lim,
+                &max_lim,
+                8,
+                filter14,
+            );
+        }
+        for col in 8..16 {
+            assert_eq!(ext8[15 * 32 + col], 0);
+            assert_eq!(ext8[16 * 32 + col], 255);
+        }
+
+        // Highbd 12-bit flat 14-tap edge: step 2000 -> 2016 across col 16.
+        let mut buf16 = [0u16; 32 * 32];
+        for y in 0..32 {
+            for x in 0..32 {
+                buf16[y * 32 + x] = if x < 16 { 2000 } else { 2016 };
+            }
+        }
+        let expected_hbd14: [u16; 14] = [
+            2000, 2001, 2002, 2003, 2004, 2005, 2007, 2009, 2011, 2012, 2013, 2014, 2015, 2016,
+        ];
+        unsafe {
+            lpf_v::<u16, 14, 7, 8>(
+                buf16.as_mut_ptr().add(8 * 32 + 16),
+                32,
+                &blimit,
+                &limit,
+                &thresh,
+                12,
+                filter14,
+            );
+        }
+        for row in 8..16 {
+            assert_eq!(&buf16[row * 32 + 9..row * 32 + 23], &expected_hbd14);
+        }
+
+        // Highbd 12-bit 0 / 4095 extreme step must not overflow and remains unchanged.
+        let mut ext16 = [0u16; 32 * 32];
+        for y in 0..32 {
+            for x in 0..32 {
+                ext16[y * 32 + x] = if x < 16 { 0 } else { 4095 };
+            }
+        }
+        unsafe {
+            lpf_v::<u16, 14, 7, 8>(
+                ext16.as_mut_ptr().add(8 * 32 + 16),
+                32,
+                &max_lim,
+                &max_lim,
+                &max_lim,
+                12,
+                filter14,
+            );
+        }
+        for row in 8..16 {
+            assert_eq!(ext16[row * 32 + 15], 0);
+            assert_eq!(ext16[row * 32 + 16], 4095);
+        }
+    }
 }
