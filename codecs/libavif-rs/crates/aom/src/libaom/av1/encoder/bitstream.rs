@@ -2645,9 +2645,9 @@ unsafe extern "C-unwind" fn write_modes_b(
         );
     }
     if (*mbmi).skip_txfm == 0 {
-        let start: i32 = aom_tell_size(w);
+        let start: i32 = aom_tell_size(&*w);
         write_tokens_b(cpi, &raw mut (*td).mb, w, tok, tok_end);
-        let end: i32 = aom_tell_size(w) as i32;
+        let end: i32 = aom_tell_size(&*w) as i32;
         (*td).coefficient_size += end - start;
     }
 }
@@ -3163,7 +3163,7 @@ unsafe extern "C-unwind" fn write_wiener_filter(
 ) {
     if wiener_win == WIENER_WIN {
         aom_write_primitive_refsubexpfin(
-            wb,
+            &mut *wb,
             (WIENER_FILT_TAP0_MAXV - WIENER_FILT_TAP0_MINV + 1) as u16,
             WIENER_FILT_TAP0_SUBEXP_K as u16,
             ((*ref_wiener_info).vfilter[0] as i32 - WIENER_FILT_TAP0_MINV) as u16,
@@ -3180,14 +3180,14 @@ unsafe extern "C-unwind" fn write_wiener_filter(
         );
     }
     aom_write_primitive_refsubexpfin(
-        wb,
+        &mut *wb,
         (WIENER_FILT_TAP1_MAXV - WIENER_FILT_TAP1_MINV + 1) as u16,
         WIENER_FILT_TAP1_SUBEXP_K as u16,
         ((*ref_wiener_info).vfilter[1] as i32 - WIENER_FILT_TAP1_MINV) as u16,
         ((*wiener_info).vfilter[1] as i32 - WIENER_FILT_TAP1_MINV) as u16,
     );
     aom_write_primitive_refsubexpfin(
-        wb,
+        &mut *wb,
         (WIENER_FILT_TAP2_MAXV - WIENER_FILT_TAP2_MINV + 1) as u16,
         WIENER_FILT_TAP2_SUBEXP_K as u16,
         ((*ref_wiener_info).vfilter[2] as i32 - WIENER_FILT_TAP2_MINV) as u16,
@@ -3195,7 +3195,7 @@ unsafe extern "C-unwind" fn write_wiener_filter(
     );
     if wiener_win == WIENER_WIN {
         aom_write_primitive_refsubexpfin(
-            wb,
+            &mut *wb,
             (WIENER_FILT_TAP0_MAXV - WIENER_FILT_TAP0_MINV + 1) as u16,
             WIENER_FILT_TAP0_SUBEXP_K as u16,
             ((*ref_wiener_info).hfilter[0] as i32 - WIENER_FILT_TAP0_MINV) as u16,
@@ -3212,14 +3212,14 @@ unsafe extern "C-unwind" fn write_wiener_filter(
         );
     }
     aom_write_primitive_refsubexpfin(
-        wb,
+        &mut *wb,
         (WIENER_FILT_TAP1_MAXV - WIENER_FILT_TAP1_MINV + 1) as u16,
         WIENER_FILT_TAP1_SUBEXP_K as u16,
         ((*ref_wiener_info).hfilter[1] as i32 - WIENER_FILT_TAP1_MINV) as u16,
         ((*wiener_info).hfilter[1] as i32 - WIENER_FILT_TAP1_MINV) as u16,
     );
     aom_write_primitive_refsubexpfin(
-        wb,
+        &mut *wb,
         (WIENER_FILT_TAP2_MAXV - WIENER_FILT_TAP2_MINV + 1) as u16,
         WIENER_FILT_TAP2_SUBEXP_K as u16,
         ((*ref_wiener_info).hfilter[2] as i32 - WIENER_FILT_TAP2_MINV) as u16,
@@ -3245,7 +3245,7 @@ unsafe extern "C-unwind" fn write_sgrproj_filter(
             c"write_sgrproj_filter"
         );
         aom_write_primitive_refsubexpfin(
-            wb,
+            &mut *wb,
             (SGRPROJ_PRJ_MAX1 - SGRPROJ_PRJ_MIN1 + 1) as u16,
             SGRPROJ_PRJ_SUBEXP_K as u16,
             ((*ref_sgrproj_info).xqd[1] - SGRPROJ_PRJ_MIN1) as u16,
@@ -3253,7 +3253,7 @@ unsafe extern "C-unwind" fn write_sgrproj_filter(
         );
     } else if (*params).r[1] == 0 {
         aom_write_primitive_refsubexpfin(
-            wb,
+            &mut *wb,
             (SGRPROJ_PRJ_MAX0 - SGRPROJ_PRJ_MIN0 + 1) as u16,
             SGRPROJ_PRJ_SUBEXP_K as u16,
             ((*ref_sgrproj_info).xqd[0] - SGRPROJ_PRJ_MIN0) as u16,
@@ -3261,14 +3261,14 @@ unsafe extern "C-unwind" fn write_sgrproj_filter(
         );
     } else {
         aom_write_primitive_refsubexpfin(
-            wb,
+            &mut *wb,
             (SGRPROJ_PRJ_MAX0 - SGRPROJ_PRJ_MIN0 + 1) as u16,
             SGRPROJ_PRJ_SUBEXP_K as u16,
             ((*ref_sgrproj_info).xqd[0] - SGRPROJ_PRJ_MIN0) as u16,
             ((*sgrproj_info).xqd[0] - SGRPROJ_PRJ_MIN0) as u16,
         );
         aom_write_primitive_refsubexpfin(
-            wb,
+            &mut *wb,
             (SGRPROJ_PRJ_MAX1 - SGRPROJ_PRJ_MIN1 + 1) as u16,
             SGRPROJ_PRJ_SUBEXP_K as u16,
             ((*ref_sgrproj_info).xqd[1] - SGRPROJ_PRJ_MIN1) as u16,
@@ -3735,7 +3735,7 @@ unsafe extern "C-unwind" fn write_ext_tile_info(
         aom_wb_write_literal(wb, 0, 8 - mod_0);
     }
     c_assert!(
-        aom_wb_is_byte_aligned(wb) != 0,
+        aom_wb_is_byte_aligned(&*wb) != 0,
         c"aom_wb_is_byte_aligned(wb)",
         c"upstream/aom/av1/encoder/bitstream.c",
         2269,
@@ -5293,7 +5293,7 @@ unsafe extern "C-unwind" fn obu_memmove_unsafe(
 }
 #[inline]
 unsafe extern "C-unwind" fn add_trailing_bits(wb: *mut aom_write_bit_buffer) {
-    if aom_wb_is_byte_aligned(wb) != 0 {
+    if aom_wb_is_byte_aligned(&*wb) != 0 {
         aom_wb_write_literal(wb, 0x80, 8);
     } else {
         aom_wb_write_bit(wb, 1);
@@ -5441,7 +5441,7 @@ pub unsafe extern "C-unwind" fn av1_write_sequence_header_obu(
     write_color_config(seq_params, &raw mut wb);
     aom_wb_write_bit(&raw mut wb, (*seq_params).film_grain_params_present as i32);
     add_trailing_bits(&raw mut wb);
-    size = aom_wb_bytes_written(&raw mut wb);
+    size = aom_wb_bytes_written(&wb);
     return size;
 }
 unsafe extern "C-unwind" fn write_frame_header_obu(
@@ -5462,7 +5462,7 @@ unsafe extern "C-unwind" fn write_frame_header_obu(
     if append_trailing_bits != 0 {
         add_trailing_bits(&raw mut wb);
     }
-    return aom_wb_bytes_written(&raw mut wb);
+    return aom_wb_bytes_written(&wb);
 }
 unsafe extern "C-unwind" fn write_tile_group_header(
     dst: *mut u8,
@@ -5487,7 +5487,7 @@ unsafe extern "C-unwind" fn write_tile_group_header(
         aom_wb_write_literal(&raw mut wb, start_tile, tiles_log2);
         aom_wb_write_literal(&raw mut wb, end_tile, tiles_log2);
     }
-    size = aom_wb_bytes_written(&raw mut wb);
+    size = aom_wb_bytes_written(&wb);
     return size;
 }
 unsafe extern "C-unwind" fn init_large_scale_tile_obu_header(
@@ -5657,15 +5657,7 @@ unsafe extern "C-unwind" fn write_large_scale_tile_obu(
                 pos: 0,
                 buffer: 0 as *mut u8,
                 size: 0,
-                ec: od_ec_enc {
-                    buf: 0 as *mut u8,
-                    storage: 0,
-                    offs: 0,
-                    low: 0,
-                    rng: 0,
-                    cnt: 0,
-                    error: 0,
-                },
+                ec: od_ec_enc::default(),
                 allow_update_cdf: 0,
             };
             if *total_size as usize > dst_size
@@ -5698,7 +5690,7 @@ unsafe extern "C-unwind" fn write_large_scale_tile_obu(
                 && !(*cm).features.disable_cdf_update) as i32
                 as u8;
             aom_start_encode(
-                &raw mut mode_bc,
+                &mut mode_bc,
                 ((*buf).data).offset(data_offset as isize),
                 dst_size
                     .wrapping_sub(*total_size as usize)
@@ -5887,15 +5879,7 @@ pub unsafe extern "C-unwind" fn av1_pack_tile_info(
         pos: 0,
         buffer: 0 as *mut u8,
         size: 0,
-        ec: od_ec_enc {
-            buf: 0 as *mut u8,
-            storage: 0,
-            offs: 0,
-            low: 0,
-            rng: 0,
-            cnt: 0,
-            error: 0,
-        },
+        ec: od_ec_enc::default(),
         allow_update_cdf: 0,
     };
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
@@ -5930,7 +5914,7 @@ pub unsafe extern "C-unwind" fn av1_pack_tile_info(
         );
     }
     aom_start_encode(
-        &raw mut mode_bc,
+        &mut mode_bc,
         ((*pack_bs_params).dst).offset(*total_size as isize),
         ((*pack_bs_params).tile_buf_size).wrapping_sub(*total_size as usize),
     );

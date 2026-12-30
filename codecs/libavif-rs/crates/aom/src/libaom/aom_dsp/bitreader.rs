@@ -10,7 +10,6 @@
  */
 
 // Ported from upstream/aom/aom_dsp/bitreader.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 #[cfg(feature = "decode")]
 use crate::aom_dsp::entdec::od_ec_decode_cdf_q15;
@@ -18,11 +17,14 @@ use crate::aom_dsp::entdec::{
     od_ec_dec_init, od_ec_dec_tell, od_ec_dec_tell_frac, od_ec_decode_bool_q15,
 };
 #[cfg(feature = "decode")]
-use crate::aom_dsp::prob::update_cdf;
+use crate::aom_dsp::prob::update_cdf_slice;
 #[cfg(feature = "decode")]
 use crate::platform::c_assert;
 use crate::types::*;
 
+// SAFETY: caller guarantees `r` is writable and, when `size != 0`, `buffer`
+// points to at least `size` readable bytes that remain valid for the reader's
+// lifetime.
 pub unsafe extern "C-unwind" fn aom_reader_init(
     r: *mut aom_reader,
     buffer: *const u8,
@@ -31,43 +33,102 @@ pub unsafe extern "C-unwind" fn aom_reader_init(
     if size != 0 && buffer.is_null() {
         return 1;
     }
-    (*r).buffer_end = buffer.offset(size as isize);
-    (*r).buffer = buffer;
-    od_ec_dec_init(&raw mut (*r).ec, buffer as *const u8, size as u32);
-    return 0;
-}
-pub unsafe extern "C-unwind" fn aom_reader_find_begin(r: *mut aom_reader) -> *const u8 {
-    return (*r).buffer;
-}
-pub unsafe extern "C-unwind" fn aom_reader_find_end(r: *mut aom_reader) -> *const u8 {
-    return (*r).buffer_end;
-}
-pub unsafe extern "C-unwind" fn aom_reader_tell(r: *const aom_reader) -> u32 {
-    return od_ec_dec_tell(&(*r).ec) as u32;
-}
-pub unsafe extern "C-unwind" fn aom_reader_tell_frac(r: *const aom_reader) -> u32 {
-    return od_ec_dec_tell_frac(&(*r).ec);
-}
-pub unsafe extern "C-unwind" fn aom_reader_has_overflowed(r: *const aom_reader) -> i32 {
-    let tell_bits: u32 = aom_reader_tell(r) as u32;
-    let tell_bytes: u32 = tell_bits.wrapping_add(7 as u32) >> 3;
-    return (tell_bytes as isize > ((*r).buffer_end).offset_from((*r).buffer) as isize) as i32;
+    let r = &mut *r;
+    r.buffer_end = buffer.offset(size as isize);
+    r.buffer = buffer;
+    r.buffer_len = size;
+    let ec_len = (size as u32) as usize;
+    r.ec.buf = buffer;
+    r.ec.len = ec_len;
+    let slice = if ec_len == 0 {
+        &[]
+    } else {
+        core::slice::from_raw_parts(buffer, ec_len)
+    };
+    od_ec_dec_init(&mut r.ec.core, slice);
+    0
 }
 
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn aom_read_(r: *mut aom_reader, prob: i32) -> i32 {
-    let p: i32 = 0x7fffff - (prob << 15) + prob >> 8;
-    let bit: i32 = od_ec_decode_bool_q15(&raw mut (*r).ec, p as u32);
-    return bit;
+pub fn aom_reader_find_begin(r: &aom_reader) -> *const u8 {
+    r.buffer
 }
 
+#[inline]
+pub fn aom_reader_find_end(r: &aom_reader) -> *const u8 {
+    r.buffer_end
+}
+
+#[inline]
+pub fn aom_reader_tell(r: &aom_reader) -> u32 {
+    od_ec_dec_tell(&r.ec.core) as u32
+}
+
+#[inline]
+pub fn aom_reader_tell_frac(r: &aom_reader) -> u32 {
+    od_ec_dec_tell_frac(&r.ec.core)
+}
+
+#[inline]
+pub fn aom_reader_has_overflowed(r: &aom_reader) -> i32 {
+    let tell_bits = aom_reader_tell(r);
+    let tell_bytes = tell_bits.wrapping_add(7) >> 3;
+    i32::from((tell_bytes as usize) > r.buffer_len)
+}
+
+#[inline]
+pub(crate) fn read_bool(ec: &mut OdEcDecCore, buf: &[u8], prob: i32) -> i32 {
+    let p = (0x7fffff - (prob << 15) + prob) >> 8;
+    od_ec_decode_bool_q15(ec, buf, p as u32)
+}
+
+#[inline]
+pub(crate) fn read_bit(ec: &mut OdEcDecCore, buf: &[u8]) -> i32 {
+    read_bool(ec, buf, 128)
+}
+
+#[inline]
+pub(crate) fn read_literal(ec: &mut OdEcDecCore, buf: &[u8], bits: i32) -> i32 {
+    let mut literal = 0;
+    let mut bit = bits - 1;
+    while bit >= 0 {
+        literal |= read_bit(ec, buf) << bit;
+        bit -= 1;
+    }
+    literal
+}
+
+#[cfg(feature = "decode")]
+#[inline]
+pub(crate) fn read_cdf(ec: &mut OdEcDecCore, buf: &[u8], cdf: &[aom_cdf_prob]) -> i32 {
+    od_ec_decode_cdf_q15(ec, buf, cdf)
+}
+
+// SAFETY: caller guarantees `r` points to an initialized `aom_reader` whose
+// underlying buffer (`ec.buf[..ec.len]`) remains valid and readable for `'a`.
+#[cfg(feature = "decode")]
+#[inline]
+pub(crate) unsafe fn reader_parts<'a>(r: *mut aom_reader) -> (&'a mut OdEcDecCore, &'a [u8]) {
+    let r = &mut *r;
+    let buf = if r.ec.len == 0 {
+        &[]
+    } else {
+        core::slice::from_raw_parts(r.ec.buf, r.ec.len)
+    };
+    (&mut r.ec.core, buf)
+}
+
+// SAFETY: caller guarantees `r` points to an initialized `aom_reader` with a
+// live backing buffer.
+#[cfg(feature = "decode")]
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn aom_read_bit_(r: *mut aom_reader) -> i32 {
-    let mut ret: i32 = 0;
-    ret = aom_read_(r, 128);
-    return ret;
+    let (ec, buf) = reader_parts(r);
+    read_bit(ec, buf)
 }
 
+// SAFETY: caller guarantees `r` points to an initialized `aom_reader` with a
+// live backing buffer and `cdf` points to at least `nsymbs` readable entries.
 #[cfg(feature = "decode")]
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn aom_read_cdf_(
@@ -75,7 +136,6 @@ pub(crate) unsafe extern "C-unwind" fn aom_read_cdf_(
     cdf: *const aom_cdf_prob,
     nsymbs: i32,
 ) -> i32 {
-    let mut symb: i32 = 0;
     c_assert!(
         !cdf.is_null(),
         c"cdf != NULL",
@@ -83,22 +143,23 @@ pub(crate) unsafe extern "C-unwind" fn aom_read_cdf_(
         171,
         c"aom_read_cdf_"
     );
-    symb = od_ec_decode_cdf_q15(&raw mut (*r).ec, cdf as *const u16, nsymbs);
-    return symb;
+    let (ec, buf) = reader_parts(r);
+    let cdf_slice = core::slice::from_raw_parts(cdf, nsymbs as usize);
+    read_cdf(ec, buf, cdf_slice)
 }
 
+// SAFETY: caller guarantees `r` points to an initialized `aom_reader` with a
+// live backing buffer.
+#[cfg(feature = "decode")]
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn aom_read_literal_(r: *mut aom_reader, bits: i32) -> i32 {
-    let mut literal: i32 = 0;
-    let mut bit: i32 = 0;
-    bit = bits - 1;
-    while bit >= 0 {
-        literal |= aom_read_bit_(r) << bit;
-        bit -= 1;
-    }
-    return literal;
+    let (ec, buf) = reader_parts(r);
+    read_literal(ec, buf, bits)
 }
 
+// SAFETY: caller guarantees `r` points to an initialized `aom_reader` with a
+// live backing buffer, and `cdf` points to `nsymbs` readable entries (plus a
+// writable count entry at index `nsymbs` when `(*r).allow_update_cdf != 0`).
 #[cfg(feature = "decode")]
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn aom_read_symbol_(
@@ -106,10 +167,11 @@ pub(crate) unsafe extern "C-unwind" fn aom_read_symbol_(
     cdf: *mut aom_cdf_prob,
     nsymbs: i32,
 ) -> i32 {
-    let mut ret: i32 = 0;
-    ret = aom_read_cdf_(r, cdf, nsymbs);
+    let ret = aom_read_cdf_(r, cdf, nsymbs);
     if (*r).allow_update_cdf != 0 {
-        update_cdf(cdf, ret as i8, nsymbs);
+        let n = nsymbs as usize;
+        let cdf_slice = core::slice::from_raw_parts_mut(cdf, n + 1);
+        update_cdf_slice(cdf_slice, ret as i8, n);
     }
-    return ret;
+    ret
 }

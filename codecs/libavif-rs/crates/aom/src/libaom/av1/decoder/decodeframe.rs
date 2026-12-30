@@ -3117,9 +3117,11 @@ unsafe extern "C-unwind" fn read_wiener_filter(
         0,
         ::core::mem::size_of::<InterpKernel>() as usize,
     );
+    let (ec, buf) = crate::aom_dsp::bitreader::reader_parts(rb);
     if wiener_win == WIENER_WIN {
         (*wiener_info).vfilter[(WIENER_WIN - 1) as usize] = (aom_read_primitive_refsubexpfin_(
-            rb,
+            ec,
+            buf,
             (3 - 1 + (1 << 4) / 2 - (3 - (1 << 4) / 2) + 1) as u16,
             1 as u16,
             ((*ref_wiener_info).vfilter[0] as i32 - (3 - (1 << 4) / 2)) as u16,
@@ -3132,7 +3134,8 @@ unsafe extern "C-unwind" fn read_wiener_filter(
         (*wiener_info).vfilter[0] = (*wiener_info).vfilter[(WIENER_WIN - 1) as usize];
     }
     (*wiener_info).vfilter[(WIENER_WIN - 2) as usize] = (aom_read_primitive_refsubexpfin_(
-        rb,
+        ec,
+        buf,
         (-7 - 1 + (1 << 5) / 2 - (-7 - (1 << 5) / 2) + 1) as u16,
         2 as u16,
         ((*ref_wiener_info).vfilter[1] as i32 - (-7 - (1 << 5) / 2)) as u16,
@@ -3140,7 +3143,8 @@ unsafe extern "C-unwind" fn read_wiener_filter(
         + WIENER_FILT_TAP1_MINV) as i16;
     (*wiener_info).vfilter[1] = (*wiener_info).vfilter[(WIENER_WIN - 2) as usize];
     (*wiener_info).vfilter[(WIENER_WIN - 3) as usize] = (aom_read_primitive_refsubexpfin_(
-        rb,
+        ec,
+        buf,
         (15 - 1 + (1 << 6) / 2 - (15 - (1 << 6) / 2) + 1) as u16,
         3 as u16,
         ((*ref_wiener_info).vfilter[2] as i32 - (15 - (1 << 6) / 2)) as u16,
@@ -3153,7 +3157,8 @@ unsafe extern "C-unwind" fn read_wiener_filter(
             + (*wiener_info).vfilter[2] as i32)) as i16;
     if wiener_win == WIENER_WIN {
         (*wiener_info).hfilter[(WIENER_WIN - 1) as usize] = (aom_read_primitive_refsubexpfin_(
-            rb,
+            ec,
+            buf,
             (3 - 1 + (1 << 4) / 2 - (3 - (1 << 4) / 2) + 1) as u16,
             1 as u16,
             ((*ref_wiener_info).hfilter[0] as i32 - (3 - (1 << 4) / 2)) as u16,
@@ -3166,7 +3171,8 @@ unsafe extern "C-unwind" fn read_wiener_filter(
         (*wiener_info).hfilter[0] = (*wiener_info).hfilter[(WIENER_WIN - 1) as usize];
     }
     (*wiener_info).hfilter[(WIENER_WIN - 2) as usize] = (aom_read_primitive_refsubexpfin_(
-        rb,
+        ec,
+        buf,
         (-7 - 1 + (1 << 5) / 2 - (-7 - (1 << 5) / 2) + 1) as u16,
         2 as u16,
         ((*ref_wiener_info).hfilter[1] as i32 - (-7 - (1 << 5) / 2)) as u16,
@@ -3174,7 +3180,8 @@ unsafe extern "C-unwind" fn read_wiener_filter(
         + WIENER_FILT_TAP1_MINV) as i16;
     (*wiener_info).hfilter[1] = (*wiener_info).hfilter[(WIENER_WIN - 2) as usize];
     (*wiener_info).hfilter[(WIENER_WIN - 3) as usize] = (aom_read_primitive_refsubexpfin_(
-        rb,
+        ec,
+        buf,
         (15 - 1 + (1 << 6) / 2 - (15 - (1 << 6) / 2) + 1) as u16,
         3 as u16,
         ((*ref_wiener_info).hfilter[2] as i32 - (15 - (1 << 6) / 2)) as u16,
@@ -3194,12 +3201,14 @@ unsafe extern "C-unwind" fn read_sgrproj_filter(
     rb: *mut aom_reader,
 ) {
     (*sgrproj_info).ep = aom_read_literal_(rb, 4);
+    let (ec, buf) = crate::aom_dsp::bitreader::reader_parts(rb);
     let params: *const sgr_params_type =
         &*av1_sgr_params.as_ptr().offset((*sgrproj_info).ep as isize) as *const sgr_params_type;
     if (*params).r[0] == 0 {
         (*sgrproj_info).xqd[0] = 0;
         (*sgrproj_info).xqd[1] = aom_read_primitive_refsubexpfin_(
-            rb,
+            ec,
+            buf,
             (-(1 << 7) / 4 + (1 << 7) - 1 - -(1 << 7) / 4 + 1) as u16,
             4 as u16,
             ((*ref_sgrproj_info).xqd[1] - -(1 << 7) / 4) as u16,
@@ -3207,7 +3216,8 @@ unsafe extern "C-unwind" fn read_sgrproj_filter(
             + SGRPROJ_PRJ_MIN1;
     } else if (*params).r[1] == 0 {
         (*sgrproj_info).xqd[0] = aom_read_primitive_refsubexpfin_(
-            rb,
+            ec,
+            buf,
             (-(1 << 7) * 3 / 4 + (1 << 7) - 1 - -(1 << 7) * 3 / 4 + 1) as u16,
             4 as u16,
             ((*ref_sgrproj_info).xqd[0] - -(1 << 7) * 3 / 4) as u16,
@@ -3220,14 +3230,16 @@ unsafe extern "C-unwind" fn read_sgrproj_filter(
         );
     } else {
         (*sgrproj_info).xqd[0] = aom_read_primitive_refsubexpfin_(
-            rb,
+            ec,
+            buf,
             (-(1 << 7) * 3 / 4 + (1 << 7) - 1 - -(1 << 7) * 3 / 4 + 1) as u16,
             4 as u16,
             ((*ref_sgrproj_info).xqd[0] - -(1 << 7) * 3 / 4) as u16,
         ) as i32
             + SGRPROJ_PRJ_MIN0;
         (*sgrproj_info).xqd[1] = aom_read_primitive_refsubexpfin_(
-            rb,
+            ec,
+            buf,
             (-(1 << 7) / 4 + (1 << 7) - 1 - -(1 << 7) / 4 + 1) as u16,
             4 as u16,
             ((*ref_sgrproj_info).xqd[1] - -(1 << 7) / 4) as u16,
@@ -4784,18 +4796,18 @@ unsafe extern "C-unwind" fn decode_tile_sb_row(
     }
 }
 unsafe extern "C-unwind" fn check_trailing_bits_after_symbol_coder(r: *mut aom_reader) -> i32 {
-    if aom_reader_has_overflowed(r) != 0 {
+    if aom_reader_has_overflowed(&*r) != 0 {
         return -1;
     }
-    let nb_bits: u32 = aom_reader_tell(r);
+    let nb_bits: u32 = aom_reader_tell(&*r);
     let nb_bytes: u32 = nb_bits.wrapping_add(7 as u32) >> 3;
-    let mut p: *const u8 = (aom_reader_find_begin(r)).offset(nb_bytes as isize);
+    let mut p: *const u8 = (aom_reader_find_begin(&*r)).offset(nb_bytes as isize);
     let last_byte: u8 = *p.offset(-1 as isize);
     let pattern: u8 = (128 >> (nb_bits.wrapping_sub(1 as u32) & 7 as u32)) as u8;
     if last_byte as i32 & 2 * pattern as i32 - 1 != pattern as i32 {
         return -1;
     }
-    let p_end: *const u8 = aom_reader_find_end(r);
+    let p_end: *const u8 = aom_reader_find_end(&*r);
     while p < p_end {
         if *p as i32 != 0 {
             return -1;
@@ -4868,7 +4880,7 @@ unsafe extern "C-unwind" fn decode_tile(
                 (*(*cm).seq_params).sb_size,
                 0x3,
             );
-            if aom_reader_has_overflowed((*td).bit_reader) != 0 {
+            if aom_reader_has_overflowed(&*(*td).bit_reader) != 0 {
                 aom_merge_corrupted_flag(&raw mut (*dcb).corrupted, 1);
                 return;
             }
@@ -5088,12 +5100,12 @@ unsafe extern "C-unwind" fn decode_tiles(
     }
     if (*tiles).large_scale != 0 {
         if n_tiles == 1 {
-            return aom_reader_find_end(&raw mut (*(*pbi).tile_data).bit_reader);
+            return aom_reader_find_end(&(*(*pbi).tile_data).bit_reader);
         }
         return raw_data_end;
     }
     let tile_data_0: *mut TileDataDec = ((*pbi).tile_data).offset(end_tile as isize);
-    return aom_reader_find_end(&raw mut (*tile_data_0).bit_reader);
+    return aom_reader_find_end(&(*tile_data_0).bit_reader);
 }
 unsafe extern "C-unwind" fn get_dec_job_info(tile_mt_info: *mut AV1DecTileMT) -> *mut TileJobsDec {
     let mut cur_job_info: *mut TileJobsDec = 0 as *mut TileJobsDec;
@@ -5396,7 +5408,7 @@ unsafe extern "C-unwind" fn parse_tile_row_mt(
                 (*(*cm).seq_params).sb_size,
                 0x1,
             );
-            if aom_reader_has_overflowed((*td).bit_reader) != 0 {
+            if aom_reader_has_overflowed(&*(*td).bit_reader) != 0 {
                 aom_merge_corrupted_flag(&raw mut (*dcb).corrupted, 1);
                 return;
             }
@@ -6337,12 +6349,12 @@ unsafe extern "C-unwind" fn decode_tiles_mt(
     }
     if (*tiles).large_scale != 0 {
         if n_tiles == 1 {
-            return aom_reader_find_end(&raw mut (*(*pbi).tile_data).bit_reader);
+            return aom_reader_find_end(&(*(*pbi).tile_data).bit_reader);
         }
         return raw_data_end;
     }
     let tile_data_0: *mut TileDataDec = ((*pbi).tile_data).offset(end_tile as isize);
-    return aom_reader_find_end(&raw mut (*tile_data_0).bit_reader);
+    return aom_reader_find_end(&(*tile_data_0).bit_reader);
 }
 #[inline]
 unsafe extern "C-unwind" fn dec_alloc_cb_buf(pbi: *mut AV1Decoder) {
@@ -6758,12 +6770,12 @@ unsafe extern "C-unwind" fn decode_tiles_row_mt(
     }
     if (*tiles).large_scale != 0 {
         if n_tiles == 1 {
-            return aom_reader_find_end(&raw mut (*(*pbi).tile_data).bit_reader);
+            return aom_reader_find_end(&(*(*pbi).tile_data).bit_reader);
         }
         return raw_data_end;
     }
     let tile_data_2: *mut TileDataDec = ((*pbi).tile_data).offset(end_tile as isize);
-    return aom_reader_find_end(&raw mut (*tile_data_2).bit_reader);
+    return aom_reader_find_end(&(*tile_data_2).bit_reader);
 }
 #[inline]
 unsafe extern "C-unwind" fn error_handler(data: *mut core::ffi::c_void) {
@@ -8267,7 +8279,7 @@ pub unsafe extern "C-unwind" fn av1_decode_frame_headers_and_setup(
         (*pbi).dec_tile_row = -1;
         (*pbi).dec_tile_col = -1;
     }
-    let uncomp_hdr_size: u32 = aom_rb_bytes_read(rb) as u32;
+    let uncomp_hdr_size: u32 = aom_rb_bytes_read(&*rb) as u32;
     let new_fb: *mut YV12_BUFFER_CONFIG = &raw mut (*(*cm).cur_frame).buf;
     (*xd).cur_buf = new_fb;
     if av1_allow_intrabc(cm) != 0 {

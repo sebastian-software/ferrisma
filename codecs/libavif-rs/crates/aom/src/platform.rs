@@ -529,11 +529,10 @@ mod tests {
         use crate::aom_dsp::entenc::{
             od_ec_enc_clear, od_ec_enc_done, od_ec_enc_init, od_ec_encode_bool_q15,
         };
-        use crate::types::od_ec_dec;
-        use crate::types::od_ec_enc;
+        use crate::types::{od_ec_enc, OdEcDecCore};
 
         // 256 deterministic non-trivial symbols exercising both upper and lower
-        // 32-bit halves of `od_ec_enc`'s 64-bit output register and `BSwap64`.
+        // 32-bit halves of `od_ec_enc`'s 64-bit output register and big-endian output.
         let symbols: Vec<(c_int, u32)> = (0..256u32)
             .map(|i| {
                 let bit =
@@ -543,31 +542,27 @@ mod tests {
             })
             .collect();
 
-        // SAFETY: exercises `od_ec_enc` and `od_ec_dec` with valid stack structs
-        // and owned encoder buffer freed via `od_ec_enc_clear`.
-        unsafe {
-            let mut enc: od_ec_enc = core::mem::zeroed();
-            od_ec_enc_init(&raw mut enc, 128);
-            for &(bit, prob) in &symbols {
-                od_ec_encode_bool_q15(&raw mut enc, bit, prob);
-            }
-            let mut nbytes: u32 = 0;
-            let buf = od_ec_enc_done(&raw mut enc, &raw mut nbytes);
-            assert!(!buf.is_null());
-            assert!(
-                nbytes >= 16,
-                "expected multi-word entropy stream, got {nbytes} bytes"
-            );
-            let encoded = core::slice::from_raw_parts(buf, nbytes as usize).to_vec();
-            assert!(encoded.iter().any(|&b| b != 0));
-            od_ec_enc_clear(&raw mut enc);
+        let mut enc = od_ec_enc::default();
+        od_ec_enc_init(&mut enc, 128);
+        for &(bit, prob) in &symbols {
+            od_ec_encode_bool_q15(&mut enc, bit, prob);
+        }
+        let encoded = od_ec_enc_done(&mut enc)
+            .expect("entropy encoder failed")
+            .to_vec();
+        assert!(
+            encoded.len() >= 16,
+            "expected multi-word entropy stream, got {} bytes",
+            encoded.len()
+        );
+        assert!(encoded.iter().any(|&b| b != 0));
+        od_ec_enc_clear(&mut enc);
 
-            let mut dec: od_ec_dec = core::mem::zeroed();
-            od_ec_dec_init(&raw mut dec, encoded.as_ptr(), encoded.len() as u32);
-            for (idx, &(expected_bit, prob)) in symbols.iter().enumerate() {
-                let got = od_ec_decode_bool_q15(&raw mut dec, prob);
-                assert_eq!(got, expected_bit, "entropy mismatch at symbol {idx}");
-            }
+        let mut dec = OdEcDecCore::default();
+        od_ec_dec_init(&mut dec, &encoded);
+        for (idx, &(expected_bit, prob)) in symbols.iter().enumerate() {
+            let got = od_ec_decode_bool_q15(&mut dec, &encoded, prob);
+            assert_eq!(got, expected_bit, "entropy mismatch at symbol {idx}");
         }
     }
 

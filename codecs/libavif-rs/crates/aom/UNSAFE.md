@@ -24,15 +24,15 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 1.64 % |
-| Function-body lines | 346,728 |
-| Safe function-body lines | 5,699 |
-| `unsafe` function-body lines | 341,029 |
-| `unsafe` regions | 8,517 |
-| Regions without a `SAFETY:` comment | 8,482 |
+| Safe share of function-body lines | 1.84 % |
+| Function-body lines | 346,693 |
+| Safe function-body lines | 6,412 |
+| `unsafe` function-body lines | 340,281 |
+| `unsafe` regions | 8,473 |
+| Regions without a `SAFETY:` comment | 8,411 |
 | Modules | 329 |
-| Modules without an `unsafe` region | 25 |
-| Modules under `#![forbid(unsafe_code)]` | 23 |
+| Modules without an `unsafe` region | 30 |
+| Modules under `#![forbid(unsafe_code)]` | 28 |
 
 ## Categories
 
@@ -47,7 +47,7 @@ No region is a measured exception so far.
 | foreign call | 6 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 17 | 17 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 2,796 | 2,794 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 5,698 | 5,671 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 5,654 | 5,600 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -82,6 +82,33 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom/src/aom_image.rs` | `unsafe` block in `picture_metadata_count` | translated C | `img` is a valid decoded `aom_image_t` whose non-null `metadata` pointer refers to a live `aom_metadata_array_t`. |
 | `libaom/aom/src/aom_image.rs` | `unsafe` block in `picture_metadata` | translated C | `img` is a valid decoded `aom_image_t`; `index` is bounds-checked against `array.sz`, and the payload slice borrows `img` for `'_`. |
 | `libaom/aom/src/aom_image.rs` | `unsafe` block in `image_samples` | translated C | `img` comes from `AV1_GET_NEW_FRAME_IMAGE` on a live codec context, so its plane pointers and strides cover `plane_width` x `plane_height` samples for each active plane. |
+| `libaom/aom_dsp/bitreader.rs` | `fn aom_reader_init` | translated C | caller guarantees `r` is writable and, when `size != 0`, `buffer` points to at least `size` readable bytes that remain valid for the reader's lifetime. |
+| `libaom/aom_dsp/bitreader.rs` | `fn reader_parts` | translated C | caller guarantees `r` points to an initialized `aom_reader` whose underlying buffer (`ec.buf[..ec.len]`) remains valid and readable for `'a`. |
+| `libaom/aom_dsp/bitreader.rs` | `fn aom_read_bit_` | translated C | caller guarantees `r` points to an initialized `aom_reader` with a live backing buffer. |
+| `libaom/aom_dsp/bitreader.rs` | `fn aom_read_cdf_` | translated C | caller guarantees `r` points to an initialized `aom_reader` with a live backing buffer and `cdf` points to at least `nsymbs` readable entries. |
+| `libaom/aom_dsp/bitreader.rs` | `fn aom_read_literal_` | translated C | caller guarantees `r` points to an initialized `aom_reader` with a live backing buffer. |
+| `libaom/aom_dsp/bitreader.rs` | `fn aom_read_symbol_` | translated C | caller guarantees `r` points to an initialized `aom_reader` with a live backing buffer, and `cdf` points to `nsymbs` readable entries (plus a writable count entry at index `nsymbs` when `(*r).allow_update_cdf != 0`). |
+| `libaom/aom_dsp/bitreader_buffer.rs` | `fn raw_read_buf` | translated C | caller guarantees `rb` is valid, `bit_buffer..bit_buffer_end` (when `bit_buffer < bit_buffer_end`) is readable for the call, and `error_handler` (when `Some`) may be called with `error_handler_data` without aliasing `rb`. |
+| `libaom/aom_dsp/bitreader_buffer.rs` | `fn aom_rb_read_bit` | translated C | caller guarantees `rb` points to a valid `aom_read_bit_buffer` with readable `bit_buffer..bit_buffer_end` and a sound optional `error_handler`. |
+| `libaom/aom_dsp/bitreader_buffer.rs` | `fn aom_rb_read_literal` | translated C | caller guarantees `rb` points to a valid `aom_read_bit_buffer` with readable `bit_buffer..bit_buffer_end` and a sound optional `error_handler`. |
+| `libaom/aom_dsp/bitreader_buffer.rs` | `fn aom_rb_read_unsigned_literal` | translated C | caller guarantees `rb` points to a valid `aom_read_bit_buffer` with readable `bit_buffer..bit_buffer_end` and a sound optional `error_handler`. |
+| `libaom/aom_dsp/bitreader_buffer.rs` | `fn aom_rb_read_inv_signed_literal` | translated C | caller guarantees `rb` points to a valid `aom_read_bit_buffer` with readable `bit_buffer..bit_buffer_end` and a sound optional `error_handler`. |
+| `libaom/aom_dsp/bitreader_buffer.rs` | `fn aom_rb_read_uvlc` | translated C | caller guarantees `rb` points to a valid `aom_read_bit_buffer` with readable `bit_buffer..bit_buffer_end` and a sound optional `error_handler`. |
+| `libaom/aom_dsp/bitreader_buffer.rs` | `fn aom_rb_read_signed_primitive_refsubexpfin` | translated C | caller guarantees `rb` points to a valid `aom_read_bit_buffer` with readable `bit_buffer..bit_buffer_end` and a sound optional `error_handler`. |
+| `libaom/aom_dsp/bitwriter.rs` | `fn aom_stop_encode` | translated C | caller guarantees `w` is valid and `(*w).buffer` is writable for at least `(*w).size` bytes (when `(*w).size > 0`). |
+| `libaom/aom_dsp/bitwriter.rs` | `fn aom_write_bit` | translated C | caller guarantees `w` points to a valid `aom_writer`. |
+| `libaom/aom_dsp/bitwriter.rs` | `fn aom_write_cdf` | translated C | caller guarantees `w` points to a valid `aom_writer` and `cdf` points to at least `nsymbs` readable `aom_cdf_prob` entries. |
+| `libaom/aom_dsp/bitwriter.rs` | `fn aom_write_literal` | translated C | caller guarantees `w` points to a valid `aom_writer`. |
+| `libaom/aom_dsp/bitwriter.rs` | `fn aom_write_symbol` | translated C | caller guarantees `w` points to a valid `aom_writer` and `cdf` points to `nsymbs` readable entries (plus a writable count entry at index `nsymbs` when `(*w).allow_update_cdf != 0`). |
+| `libaom/aom_dsp/bitwriter_buffer.rs` | `fn write_bit_raw` | translated C | caller guarantees `wb` is valid and `(*wb).bit_buffer` has writable space at byte offset `(*wb).bit_offset / 8`. |
+| `libaom/aom_dsp/bitwriter_buffer.rs` | `fn aom_wb_write_bit` | translated C | caller guarantees `wb` is valid and its backing buffer has room for the bit being written. |
+| `libaom/aom_dsp/bitwriter_buffer.rs` | `fn aom_wb_write_literal` | translated C | caller guarantees `wb` is valid and its backing buffer has room for `bits` written bits. |
+| `libaom/aom_dsp/bitwriter_buffer.rs` | `fn aom_wb_write_unsigned_literal` | translated C | caller guarantees `wb` is valid and its backing buffer has room for `bits` written bits. |
+| `libaom/aom_dsp/bitwriter_buffer.rs` | `fn aom_wb_overwrite_literal` | translated C | caller guarantees `wb` is valid and its backing buffer covers the `bits` bit positions being overwritten. |
+| `libaom/aom_dsp/bitwriter_buffer.rs` | `fn aom_wb_write_inv_signed_literal` | translated C | caller guarantees `wb` is valid and its backing buffer has room for `bits + 1` written bits. |
+| `libaom/aom_dsp/bitwriter_buffer.rs` | `fn aom_wb_write_uvlc` | translated C | caller guarantees `wb` is valid and its backing buffer has room for the UVLC codeword. |
+| `libaom/aom_dsp/bitwriter_buffer.rs` | `fn aom_wb_write_signed_primitive_refsubexpfin` | translated C | caller guarantees `wb` is valid and its backing buffer has room for the encoded primitive. |
+| `libaom/aom_dsp/prob.rs` | `fn update_cdf` | translated C | caller guarantees `cdf` points to at least `nsymbs + 1` writable `aom_cdf_prob` entries (the AV1 `CDF_SIZE(nsymbs)` layout) with `1 <= nsymbs < 17`. |
 | `libaom/aom_ports/x86.rs` | `fn xgetbv` | translated C | XGETBV needs CR4.OSXSAVE, which CPUID.1:ECX bit 27 (OSXSAVE) reports and the OS can set only on a CPU with XSAVE, the feature `read_xcr` enables. The original calls xgetbv() only inside its branch that requires CPUID.1:ECX bits 27 and 28; the callers keep that branch. |
 | `libaom/av1/encoder/tx_search.rs` | `fn dist_block_tx_domain` | translated C | the transform and the quantizer have written the `n` coefficients of this block to the plane's buffers, `qmatrix` and `scan` are the static tables of a transform with `n` coefficients, and nothing writes to any of them before the call returns. |
 | `platform.rs` | `unsafe` block in `assert_failed` | foreign call | the C library only reads the strings, which end with a NUL. |
@@ -105,32 +132,27 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/aom_convolve.rs` | 16 | 16 | 1 | 201 | translated C |
 | `libaom/aom_dsp/aom_dsp_rtcd.rs` | 4 | 4 | 0 | 3,865 | CPU feature dispatch |
 | `libaom/aom_dsp/avg.rs` | 26 | 26 | 0 | 551 | translated C |
-| `libaom/aom_dsp/binary_codes_reader.rs` | 3 | 3 | 0 | 26 | translated C |
-| `libaom/aom_dsp/binary_codes_writer.rs` | 5 | 5 | 28 | 37 | translated C |
-| `libaom/aom_dsp/bitreader.rs` | 11 | 11 | 0 | 44 | translated C |
-| `libaom/aom_dsp/bitreader_buffer.rs` | 10 | 10 | 0 | 90 | translated C |
-| `libaom/aom_dsp/bitwriter.rs` | 8 | 8 | 0 | 37 | translated C |
-| `libaom/aom_dsp/bitwriter_buffer.rs` | 13 | 13 | 0 | 104 | translated C |
+| `libaom/aom_dsp/bitreader.rs` | 6 | 0 | 18 | 45 | translated C |
+| `libaom/aom_dsp/bitreader_buffer.rs` | 7 | 0 | 85 | 24 | translated C |
+| `libaom/aom_dsp/bitwriter.rs` | 5 | 0 | 14 | 29 | translated C |
+| `libaom/aom_dsp/bitwriter_buffer.rs` | 8 | 0 | 88 | 13 | translated C |
 | `libaom/aom_dsp/blend_a64_hmask.rs` | 2 | 2 | 0 | 156 | translated C |
 | `libaom/aom_dsp/blend_a64_mask.rs` | 4 | 4 | 0 | 729 | translated C |
 | `libaom/aom_dsp/blend_a64_vmask.rs` | 2 | 2 | 0 | 136 | translated C |
 | `libaom/aom_dsp/blk_sse_sum.rs` | 1 | 1 | 0 | 14 | translated C |
-| `libaom/aom_dsp/entdec.rs` | 7 | 7 | 0 | 174 | translated C |
-| `libaom/aom_dsp/entenc.rs` | 12 | 12 | 1 | 285 | translated C |
 | `libaom/aom_dsp/fft.rs` | 25 | 25 | 3 | 1,941 | translated C |
 | `libaom/aom_dsp/flow_estimation/corner_detect.rs` | 6 | 6 | 1 | 162 | translated C |
 | `libaom/aom_dsp/flow_estimation/corner_match.rs` | 4 | 4 | 7 | 277 | translated C |
 | `libaom/aom_dsp/flow_estimation/disflow.rs` | 17 | 17 | 0 | 652 | translated C |
 | `libaom/aom_dsp/flow_estimation/flow_estimation.rs` | 1 | 1 | 0 | 36 | translated C |
-| `libaom/aom_dsp/flow_estimation/ransac.rs` | 12 | 12 | 0 | 388 | translated C |
+| `libaom/aom_dsp/flow_estimation/ransac.rs` | 12 | 12 | 0 | 398 | translated C |
 | `libaom/aom_dsp/fwd_txfm.rs` | 2 | 2 | 2 | 144 | translated C |
 | `libaom/aom_dsp/grain_table.rs` | 7 | 7 | 0 | 553 | translated C |
 | `libaom/aom_dsp/intrapred.rs` | 402 | 402 | 14 | 1,252 | translated C |
 | `libaom/aom_dsp/loopfilter.rs` | 64 | 64 | 12 | 1,349 | translated C |
-| `libaom/aom_dsp/mathutils.rs` | 1 | 1 | 1 | 57 | translated C |
-| `libaom/aom_dsp/noise_model.rs` | 54 | 54 | 7 | 2,498 | translated C |
+| `libaom/aom_dsp/noise_model.rs` | 54 | 54 | 7 | 2,510 | translated C |
 | `libaom/aom_dsp/noise_util.rs` | 8 | 8 | 1 | 253 | translated C |
-| `libaom/aom_dsp/prob.rs` | 1 | 1 | 0 | 26 | translated C |
+| `libaom/aom_dsp/prob.rs` | 1 | 0 | 20 | 3 | translated C |
 | `libaom/aom_dsp/psnr.rs` | 27 | 27 | 0 | 700 | translated C |
 | `libaom/aom_dsp/pyramid.rs` | 8 | 8 | 0 | 311 | translated C |
 | `libaom/aom_dsp/quantize.rs` | 16 | 16 | 0 | 775 | translated C |
@@ -188,7 +210,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/timing.rs` | 3 | 3 | 9 | 15 | translated C |
 | `libaom/av1/common/txb_common.rs` | 12 | 12 | 29 | 496 | translated C |
 | `libaom/av1/common/warped_motion.rs` | 13 | 13 | 20 | 773 | translated C |
-| `libaom/av1/decoder/decodeframe.rs` | 135 | 135 | 12 | 7,376 | translated C |
+| `libaom/av1/decoder/decodeframe.rs` | 135 | 135 | 12 | 7,388 | translated C |
 | `libaom/av1/decoder/decodemv.rs` | 45 | 45 | 25 | 2,006 | translated C |
 | `libaom/av1/decoder/decoder.rs` | 19 | 19 | 0 | 520 | translated C |
 | `libaom/av1/decoder/decodetxb.rs` | 7 | 7 | 5 | 483 | translated C |
@@ -204,7 +226,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/av1_fwd_txfm2d.rs` | 23 | 23 | 48 | 720 | translated C |
 | `libaom/av1/encoder/av1_noise_estimate.rs` | 4 | 4 | 0 | 254 | translated C |
 | `libaom/av1/encoder/av1_quantize.rs` | 27 | 27 | 97 | 1,400 | translated C |
-| `libaom/av1/encoder/bitstream.rs` | 117 | 117 | 13 | 5,706 | translated C |
+| `libaom/av1/encoder/bitstream.rs` | 117 | 117 | 13 | 5,690 | translated C |
 | `libaom/av1/encoder/block.rs` | 2 | 2 | 15 | 48 | translated C |
 | `libaom/av1/encoder/cnn.rs` | 31 | 31 | 16 | 1,937 | translated C |
 | `libaom/av1/encoder/compound_type.rs` | 35 | 35 | 5 | 2,463 | translated C |
@@ -411,7 +433,12 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `jump.rs` | 14 | yes |
 | `lib.rs` | 0 | no |
 | `libaom/aom_dsp/aom_dsp_common.rs` | 58 | yes |
+| `libaom/aom_dsp/binary_codes_reader.rs` | 26 | yes |
+| `libaom/aom_dsp/binary_codes_writer.rs` | 67 | yes |
 | `libaom/aom_dsp/entcode.rs` | 19 | yes |
+| `libaom/aom_dsp/entdec.rs` | 151 | yes |
+| `libaom/aom_dsp/entenc.rs` | 236 | yes |
+| `libaom/aom_dsp/mathutils.rs` | 38 | yes |
 | `libaom/aom_dsp/odintrin.rs` | 0 | yes |
 | `libaom/aom_dsp/recenter.rs` | 28 | yes |
 | `libaom/aom_ports/bitops.rs` | 12 | yes |

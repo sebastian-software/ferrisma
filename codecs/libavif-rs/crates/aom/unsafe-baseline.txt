@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 5699 341029
+lines 6412 340281
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -22,19 +22,19 @@ module libaom/aom_dsp/aom_convolve.rs 16 16
 module libaom/aom_dsp/aom_dsp_common.rs 0 0 forbid
 module libaom/aom_dsp/aom_dsp_rtcd.rs 4 4
 module libaom/aom_dsp/avg.rs 26 26
-module libaom/aom_dsp/binary_codes_reader.rs 3 3
-module libaom/aom_dsp/binary_codes_writer.rs 5 5
-module libaom/aom_dsp/bitreader.rs 11 11
-module libaom/aom_dsp/bitreader_buffer.rs 10 10
-module libaom/aom_dsp/bitwriter.rs 8 8
-module libaom/aom_dsp/bitwriter_buffer.rs 13 13
+module libaom/aom_dsp/binary_codes_reader.rs 0 0 forbid
+module libaom/aom_dsp/binary_codes_writer.rs 0 0 forbid
+module libaom/aom_dsp/bitreader.rs 6 0
+module libaom/aom_dsp/bitreader_buffer.rs 7 0
+module libaom/aom_dsp/bitwriter.rs 5 0
+module libaom/aom_dsp/bitwriter_buffer.rs 8 0
 module libaom/aom_dsp/blend_a64_hmask.rs 2 2
 module libaom/aom_dsp/blend_a64_mask.rs 4 4
 module libaom/aom_dsp/blend_a64_vmask.rs 2 2
 module libaom/aom_dsp/blk_sse_sum.rs 1 1
 module libaom/aom_dsp/entcode.rs 0 0 forbid
-module libaom/aom_dsp/entdec.rs 7 7
-module libaom/aom_dsp/entenc.rs 12 12
+module libaom/aom_dsp/entdec.rs 0 0 forbid
+module libaom/aom_dsp/entenc.rs 0 0 forbid
 module libaom/aom_dsp/fft.rs 25 25
 module libaom/aom_dsp/flow_estimation/corner_detect.rs 6 6
 module libaom/aom_dsp/flow_estimation/corner_match.rs 4 4
@@ -45,11 +45,11 @@ module libaom/aom_dsp/fwd_txfm.rs 2 2
 module libaom/aom_dsp/grain_table.rs 7 7
 module libaom/aom_dsp/intrapred.rs 402 402
 module libaom/aom_dsp/loopfilter.rs 64 64
-module libaom/aom_dsp/mathutils.rs 1 1
+module libaom/aom_dsp/mathutils.rs 0 0 forbid
 module libaom/aom_dsp/noise_model.rs 54 54
 module libaom/aom_dsp/noise_util.rs 8 8
 module libaom/aom_dsp/odintrin.rs 0 0 forbid
-module libaom/aom_dsp/prob.rs 1 1
+module libaom/aom_dsp/prob.rs 1 0
 module libaom/aom_dsp/psnr.rs 27 27
 module libaom/aom_dsp/pyramid.rs 8 8
 module libaom/aom_dsp/quantize.rs 16 16

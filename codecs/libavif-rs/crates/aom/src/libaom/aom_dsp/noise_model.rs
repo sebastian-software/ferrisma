@@ -364,7 +364,19 @@ unsafe extern "C-unwind" fn equation_system_solve(eqns: *mut aom_equation_system
         (*eqns).b as *const core::ffi::c_void,
         (::core::mem::size_of::<f64>() as usize).wrapping_mul(n as usize),
     );
-    ret = linsolve(n, A, (*eqns).n, b, (*eqns).x);
+    ret = if n <= 0 {
+        1
+    } else {
+        let nu = n as usize;
+        let stride = (*eqns).n as usize;
+        linsolve(
+            nu,
+            core::slice::from_raw_parts_mut(A, nu * stride),
+            stride,
+            core::slice::from_raw_parts_mut(b, nu),
+            core::slice::from_raw_parts_mut((*eqns).x, nu),
+        )
+    };
     aom_free(b as *mut core::ffi::c_void);
     aom_free(A as *mut core::ffi::c_void);
     if ret == 0 {
