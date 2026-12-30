@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 10288 313133
+lines 10449 313100
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -69,7 +69,7 @@ module libaom/aom_ports/x86.rs 3 2
 module libaom/aom_scale/aom_scale_rtcd.rs 4 4
 module libaom/aom_scale/generic/yv12config.rs 7 7
 module libaom/aom_scale/generic/yv12extend.rs 17 17
-module libaom/aom_util/aom_thread.rs 9 9
+module libaom/aom_util/aom_thread.rs 8 0
 module libaom/av1/arg_defs.rs 0 0 forbid
 module libaom/av1/av1_cx_iface.rs 197 197
 module libaom/av1/av1_dx_iface.rs 68 68

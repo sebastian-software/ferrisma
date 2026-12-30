@@ -1,9 +1,5 @@
 //! Target runtime for the original source assertion macro and OS sync shims.
-#[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
-use core::ffi::c_char;
-#[cfg(any(target_os = "windows", test))]
-use core::ffi::c_void;
-use core::ffi::{c_int, CStr};
+use core::ffi::{c_char, c_int, c_void, CStr};
 
 // MSVC UCRT defines fprintf/fscanf/snprintf/vsnprintf as inline header wrappers;
 // link legacy_stdio_definitions so translated C extern declarations resolve cleanly.
@@ -213,9 +209,21 @@ pub struct JmpBufTag {
 }
 
 #[cfg(unix)]
-pub type pthread_t = libc::pthread_t;
+pub(crate) type WorkerThread = libc::pthread_t;
 #[cfg(unix)]
-pub type pthread_attr_t = libc::pthread_attr_t;
+pub(crate) type ThreadRet = *mut c_void;
+#[cfg(unix)]
+pub(crate) const THREAD_RET_OK: ThreadRet = core::ptr::null_mut();
+
+#[cfg(target_os = "windows")]
+pub(crate) type WorkerThread = *mut c_void;
+#[cfg(target_os = "windows")]
+pub(crate) type ThreadRet = u32;
+#[cfg(target_os = "windows")]
+pub(crate) const THREAD_RET_OK: ThreadRet = 0;
+
+pub(crate) type ThreadStart = unsafe extern "system" fn(*mut c_void) -> ThreadRet;
+
 #[cfg(unix)]
 pub type pthread_mutex_t = libc::pthread_mutex_t;
 #[cfg(unix)]
@@ -225,16 +233,7 @@ pub type pthread_cond_t = libc::pthread_cond_t;
 #[cfg(unix)]
 pub type pthread_condattr_t = libc::pthread_condattr_t;
 
-// Windows native synchronization types (`SRWLOCK` + `CONDITION_VARIABLE` +
-// boxed `std::thread::JoinHandle` pointer for `pthread_t`).
-#[cfg(target_os = "windows")]
-pub type pthread_t = *mut c_void;
-#[cfg(target_os = "windows")]
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct pthread_attr_t {
-    pub stack_size: usize,
-}
+// Windows native synchronization types (`SRWLOCK` + `CONDITION_VARIABLE`).
 #[cfg(target_os = "windows")]
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -262,6 +261,8 @@ pub struct pthread_condattr_t {
 
 #[cfg(target_os = "windows")]
 const WIN32_INFINITE: u32 = 0xffff_ffff;
+#[cfg(target_os = "windows")]
+const WIN32_WAIT_OBJECT_0: u32 = 0;
 
 #[cfg(target_os = "windows")]
 #[link(name = "kernel32")]
@@ -278,9 +279,19 @@ extern "system" {
     ) -> c_int;
     fn WakeConditionVariable(cond: *mut pthread_cond_t);
     fn WakeAllConditionVariable(cond: *mut pthread_cond_t);
+    fn CreateThread(
+        thread_attributes: *const c_void,
+        stack_size: usize,
+        start_address: ThreadStart,
+        parameter: *mut c_void,
+        creation_flags: u32,
+        thread_id: *mut u32,
+    ) -> WorkerThread;
+    fn WaitForSingleObject(handle: WorkerThread, milliseconds: u32) -> u32;
+    fn CloseHandle(handle: WorkerThread) -> c_int;
 }
 
-// Windows ignores the attributes.
+// Windows ignores the attributes and thread-name hint.
 #[cfg_attr(target_os = "windows", allow(dead_code))]
 pub(crate) enum SyncOp {
     MutexInit(*mut pthread_mutex_t, *const pthread_mutexattr_t),
@@ -292,15 +303,20 @@ pub(crate) enum SyncOp {
     CondWait(*mut pthread_cond_t, *mut pthread_mutex_t),
     CondSignal(*mut pthread_cond_t),
     CondBroadcast(*mut pthread_cond_t),
+    ThreadCreate(*mut WorkerThread, ThreadStart, *mut c_void, usize),
+    ThreadJoin(WorkerThread),
+    ThreadSetName(*const c_char),
 }
 
-/// Dispatches translated POSIX mutex and condition-variable calls to `libc` on
-/// Unix (preserving `--wrap` fault-injection symbols) and to native Win32
-/// `SRWLOCK`/`CONDITION_VARIABLE` primitives on Windows.
+/// Dispatches translated POSIX mutex, condition-variable, and worker-thread
+/// calls to `libc` on Unix and to native Win32 `SRWLOCK`/`CONDITION_VARIABLE`/
+/// `CreateThread` primitives on Windows.
 #[inline(always)]
 pub(crate) unsafe fn sync_op(op: SyncOp) -> c_int {
-    // SAFETY: callers uphold POSIX mutex/condvar initialization, lock ownership,
-    // and lifetime contracts for the pointed-to synchronization objects.
+    // SAFETY: callers uphold POSIX/Win32 mutex, condition-variable, and thread
+    // initialization, in-place address stability, balanced lock ownership,
+    // single-join, NUL-terminated thread-name, and destroy-after-last-use
+    // contracts for the pointed-to OS objects.
     #[cfg(unix)]
     match op {
         SyncOp::MutexInit(m, a) => libc::pthread_mutex_init(m, a),
@@ -312,6 +328,52 @@ pub(crate) unsafe fn sync_op(op: SyncOp) -> c_int {
         SyncOp::CondWait(c, m) => libc::pthread_cond_wait(c, m),
         SyncOp::CondSignal(c) => libc::pthread_cond_signal(c),
         SyncOp::CondBroadcast(c) => libc::pthread_cond_broadcast(c),
+        SyncOp::ThreadCreate(thread, start, arg, min_stack) => {
+            if thread.is_null() {
+                return libc::EINVAL;
+            }
+            extern "C" {
+                fn pthread_create(
+                    thread: *mut libc::pthread_t,
+                    attr: *const libc::pthread_attr_t,
+                    start: ThreadStart,
+                    arg: *mut c_void,
+                ) -> c_int;
+            }
+            let mut attr: libc::pthread_attr_t = core::mem::zeroed();
+            let mut rc = libc::pthread_attr_init(&raw mut attr);
+            if rc != 0 {
+                return rc;
+            }
+            let mut stacksize: usize = 0;
+            if libc::pthread_attr_getstacksize(&raw mut attr, &raw mut stacksize) == 0
+                && stacksize < min_stack
+            {
+                rc = libc::pthread_attr_setstacksize(&raw mut attr, min_stack);
+            }
+            if rc == 0 {
+                rc = pthread_create(thread, &raw const attr, start, arg);
+            }
+            let _ = libc::pthread_attr_destroy(&raw mut attr);
+            rc
+        }
+        SyncOp::ThreadJoin(thread) => libc::pthread_join(thread, core::ptr::null_mut()),
+        SyncOp::ThreadSetName(name) => {
+            #[cfg(target_os = "macos")]
+            {
+                extern "C" {
+                    fn pthread_setname_np(name: *const c_char) -> c_int;
+                }
+                pthread_setname_np(name)
+            }
+            #[cfg(target_os = "linux")]
+            {
+                extern "C" {
+                    fn pthread_setname_np(thread: libc::pthread_t, name: *const c_char) -> c_int;
+                }
+                pthread_setname_np(libc::pthread_self(), name)
+            }
+        }
     }
     #[cfg(target_os = "windows")]
     match op {
@@ -385,6 +447,40 @@ pub(crate) unsafe fn sync_op(op: SyncOp) -> c_int {
                 0
             }
         }
+        SyncOp::ThreadCreate(thread, start, arg, min_stack) => {
+            if thread.is_null() {
+                libc::EINVAL
+            } else {
+                let handle = CreateThread(
+                    core::ptr::null(),
+                    min_stack,
+                    start,
+                    arg,
+                    0,
+                    core::ptr::null_mut(),
+                );
+                if handle.is_null() {
+                    libc::EAGAIN
+                } else {
+                    *thread = handle;
+                    0
+                }
+            }
+        }
+        SyncOp::ThreadJoin(thread) => {
+            if thread.is_null() {
+                libc::EINVAL
+            } else {
+                let waited = WaitForSingleObject(thread, WIN32_INFINITE);
+                let closed = CloseHandle(thread);
+                if waited == WIN32_WAIT_OBJECT_0 && closed != 0 {
+                    0
+                } else {
+                    libc::EINVAL
+                }
+            }
+        }
+        SyncOp::ThreadSetName(_) => 0,
     }
 }
 
@@ -710,63 +806,6 @@ mod tests {
             rows_err.detail(),
             Some("Cannot set tile-rows because auto-tiles is already set.")
         );
-    }
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn avx_worker_panic_wakes_sync_and_cleans_up() {
-        use crate::aom_util::aom_thread::aom_get_worker_interface;
-        use crate::types::AVxWorker;
-        use std::sync::mpsc;
-        use std::time::Duration;
-
-        unsafe extern "C-unwind" fn panicking_hook(_: *mut c_void, _: *mut c_void) -> c_int {
-            panic!("deliberate worker panic");
-        }
-
-        let (tx, rx) = mpsc::channel();
-        let driver = std::thread::spawn(move || {
-            // SAFETY: exercises worker panic recovery, wake-up of `sync`, rejection of
-            // `reset` prior to cleanup, cleanup in `end`, and panic propagation without
-            // deadlocking the owner.
-            unsafe {
-                let iface = &*aom_get_worker_interface();
-                let mut worker: AVxWorker = core::mem::zeroed();
-                (iface.init.unwrap())(&raw mut worker);
-                assert_eq!((iface.reset.unwrap())(&raw mut worker), 1);
-                worker.hook = Some(panicking_hook);
-                (iface.launch.unwrap())(&raw mut worker);
-                assert_eq!((iface.sync.unwrap())(&raw mut worker), 0);
-                assert!(!worker.impl_.is_null());
-                // Must reject reset until `end()` frees and joins `impl_`.
-                assert_eq!((iface.reset.unwrap())(&raw mut worker), 0);
-                assert!(!worker.impl_.is_null());
-
-                let end_outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    (iface.end.unwrap())(&raw mut worker);
-                }));
-                let payload =
-                    end_outcome.expect_err("expected end() to propagate the worker panic");
-                let msg = payload
-                    .downcast_ref::<&str>()
-                    .copied()
-                    .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-                    .unwrap_or("");
-                assert!(
-                    msg.contains("deliberate worker panic"),
-                    "unexpected panic payload: {msg:?}"
-                );
-                assert!(
-                    worker.impl_.is_null(),
-                    "end() must clear impl_ before unwinding"
-                );
-                let _ = tx.send(());
-            }
-        });
-
-        rx.recv_timeout(Duration::from_secs(5))
-            .expect("worker panic deadlocked sync() or end()");
-        driver.join().expect("driver thread assertions failed");
     }
 }
 

@@ -21,15 +21,15 @@ ITEM = re.compile(r'(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:unsafe\s+)?(?:exter
 EXTERN_BLOCK = re.compile(r'\bextern(?:\s+"[^"]+")?\s*\{')
 # Names that the C library or the operating system defines.
 EXTERNAL = set("""
-    AcquireSRWLockExclusive GetCurrentProcess GetSystemInfo InitializeConditionVariable InitializeSRWLock
-    K32GetProcessMemoryInfo ReleaseSRWLockExclusive SleepConditionVariableSRW VirtualAlloc VirtualFree VirtualProtect
-    WakeAllConditionVariable WakeConditionVariable __acrt_iob_func __assert_fail __assert_rtn __stderrp __stdoutp
-    _aligned_free _aligned_malloc _errno _fseeki64 _ftelli64 _time64 abort abs atoi calloc ceil ceilf cos exp exp2f
-    expf fabs fclose fedisableexcept feenableexcept feof ferror fgetc floor floorf fmax fmaxf fminf fopen fprintf
-    fread free fscanf fseek fwrite getenv isprint llabs log log10 log10f log1p log1pf log2 log2f logf lrint lround
-    malloc memcmp memcpy memmove memset pow powf printf qsort rand realloc rint round roundf snprintf sqrt sqrtf
-    stderr stdout strchr strcmp strlen strncmp strncpy strtol strtoll strtoul strtoull sysctlbyname tanh ungetc
-    vfprintf vsnprintf
+    AcquireSRWLockExclusive CloseHandle CreateThread GetCurrentProcess GetSystemInfo InitializeConditionVariable
+    InitializeSRWLock K32GetProcessMemoryInfo ReleaseSRWLockExclusive SleepConditionVariableSRW VirtualAlloc
+    VirtualFree VirtualProtect WaitForSingleObject WakeAllConditionVariable WakeConditionVariable __acrt_iob_func
+    __assert_fail __assert_rtn __stderrp __stdoutp _aligned_free _aligned_malloc _errno _fseeki64 _ftelli64 _time64
+    abort abs atoi calloc ceil ceilf cos exp exp2f expf fabs fclose fedisableexcept feenableexcept feof ferror fgetc
+    floor floorf fmax fmaxf fminf fopen fprintf fread free fscanf fseek fwrite getenv isprint llabs log log10 log10f
+    log1p log1pf log2 log2f logf lrint lround malloc memcmp memcpy memmove memset pow powf printf qsort rand realloc
+    rint round roundf snprintf sqrt sqrtf stderr stdout strchr strcmp strlen strncmp strncpy strtol strtoll strtoul
+    strtoull sysctlbyname tanh ungetc vfprintf vsnprintf
 """.split())
 EXTERNAL_PREFIX = re.compile(r'pthread_')
 

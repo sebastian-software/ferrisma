@@ -17,7 +17,7 @@
 
 #![forbid(unsafe_code)]
 
-pub use crate::platform::{jmp_buf, pthread_cond_t, pthread_mutex_t, pthread_t};
+pub use crate::platform::{jmp_buf, pthread_cond_t, pthread_mutex_t};
 
 // ---- aom/aom.h ----
 
@@ -1328,10 +1328,6 @@ pub const ADDRESS_STORAGE_SIZE: usize = ::core::mem::size_of::<usize>();
 pub const DEFAULT_ALIGNMENT: usize =
     (2 as usize).wrapping_mul(::core::mem::size_of::<*mut core::ffi::c_void>() as usize);
 
-// ---- aom_util/aom_pthread.h ----
-
-pub const THREAD_EXIT_SUCCESS: *mut core::ffi::c_void = core::ptr::null_mut::<core::ffi::c_void>();
-
 // ---- aom_util/aom_thread.h ----
 
 pub const AVX_WORKER_STATUS_NOT_OK: AVxWorkerStatus = 0;
@@ -1343,13 +1339,7 @@ pub type AVxWorkerStatus = u32;
 pub type AVxWorkerHook =
     Option<unsafe extern "C-unwind" fn(*mut core::ffi::c_void, *mut core::ffi::c_void) -> i32>;
 
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AVxWorkerImpl {
-    pub mutex_: pthread_mutex_t,
-    pub condition_: pthread_cond_t,
-    pub thread_: pthread_t,
-}
+pub use crate::aom_util::aom_thread::AVxWorkerImpl;
 
 #[derive(Copy, Clone)]
 #[repr(C)]
