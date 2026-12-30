@@ -614,10 +614,6 @@ pub const DAV1D_EVENT_FLAG_NEW_OP_PARAMS_INFO: Dav1dEventFlags = 2;
 
 pub const BITDEPTH_MAX: i32 = 0xff;
 
-// ---- include/common/dump.h ----
-
-pub type FILE = libc::FILE;
-
 // ---- include/compat/gcc/stdatomic.h ----
 
 pub type atomic_int = i32;
@@ -1831,8 +1827,6 @@ pub struct Dav1dThreadPicture {
 }
 
 // ---- src/recon.h ----
-
-pub const DEBUG_B_PIXELS: i32 = 0;
 
 pub type recon_b_intra_fn = Option<
     unsafe extern "C" fn(*mut Dav1dTaskContext, BlockSize, EdgeFlags, *const Av1Block) -> (),

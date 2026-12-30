@@ -9,8 +9,6 @@ use crate::types::*;
 
 // ---- include/common/bitdepth.h ----
 
-pub const BITDEPTH: i32 = 8;
-
 pub type pixel = u8;
 
 pub type coef = i16;
