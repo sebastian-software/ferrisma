@@ -24,12 +24,12 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 12.06 % |
-| Function-body lines | 304,835 |
-| Safe function-body lines | 36,778 |
-| `unsafe` function-body lines | 268,057 |
-| `unsafe` regions | 6,893 |
-| Regions without a `SAFETY:` comment | 5,263 |
+| Safe share of function-body lines | 12.87 % |
+| Function-body lines | 304,069 |
+| Safe function-body lines | 39,141 |
+| `unsafe` function-body lines | 264,928 |
+| `unsafe` regions | 6,862 |
+| Regions without a `SAFETY:` comment | 5,138 |
 | Modules | 324 |
 | Modules without an `unsafe` region | 30 |
 | Modules under `#![forbid(unsafe_code)]` | 28 |
@@ -47,7 +47,7 @@ No region is a measured exception so far.
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 17 | 17 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 2,796 | 2,794 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 4,075 | 2,452 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 4,044 | 2,327 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -103,6 +103,17 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom/src/aom_image.rs` | `fn aom_img_metadata_array_alloc` | translated C | allocates a zero-initialized `aom_metadata_array_t` (and optional pointer array of `sz` null slots) owned by the caller until freed with `aom_img_metadata_array_free`. |
 | `libaom/aom/src/aom_image.rs` | `fn aom_img_metadata_array_free` | translated C | caller guarantees `arr` is null or was allocated by `aom_img_metadata_array_alloc` with `arr.sz` owned (or null) entries. |
 | `libaom/aom/src/aom_image.rs` | `fn aom_img_remove_metadata` | translated C | caller guarantees `img` is null or points to a valid `aom_image_t` whose non-null `metadata` field is exclusively owned. |
+| `libaom/aom_dsp/aom_convolve.rs` | `fn convolve_horiz_raw` | translated C | caller guarantees `src` points to `h` readable rows covering columns `[min_col, min_col + row_len)` at `src_stride` (where `min_col`/`row_len` match `core::horiz_col_bounds(x0_q4, x_step_q4, w)`), `dst` points to `h` writable (possibly uninitialized) rows of `w` `T` samples at `dst_stride` not aliasing `src`, and `x_filters` points to 16 readable `InterpKernel`s. |
+| `libaom/aom_dsp/aom_convolve.rs` | `fn convolve_vert_raw` | translated C | caller guarantees `src` points to readable rows covering `((y0_q4 + y * y_step_q4) >> SUBPEL_BITS) - 3 .. +8` of width `w` at `src_stride` for every `0 <= y < h`, `dst` points to `h` writable (possibly uninitialized) rows of `w` `T` samples at `dst_stride` not aliasing `src`, and `y_filters` points to 16 readable `InterpKernel`s. |
+| `libaom/aom_dsp/aom_convolve.rs` | `fn convolve_copy_raw` | translated C | caller guarantees that when `w > 0 && h > 0`, `src` points to `h` readable rows of `w` `T` elements at `src_stride` and `dst` points to `h` writable (possibly uninitialized) rows of `w` `T` elements at `dst_stride` (overlapping `src` and `dst` is permitted per upstream `memmove` semantics). |
+| `libaom/aom_dsp/aom_convolve.rs` | `fn get_filter_offset` | translated C | caller guarantees `f` and `base` lie in the same 256-byte-aligned `[InterpKernel; 16]` table allocation, with `f` aligned to `InterpKernel`. |
+| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_convolve8_horiz_c` | translated C | caller guarantees `filter_x` points into a 256-byte-aligned `[InterpKernel; 16]` table and `src`/`dst` satisfy `convolve_horiz_raw::<u8>` preconditions. |
+| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_convolve8_vert_c` | translated C | caller guarantees `filter_y` points into a 256-byte-aligned `[InterpKernel; 16]` table and `src`/`dst` satisfy `convolve_vert_raw::<u8>` preconditions. |
+| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_scaled_2d_c` | translated C | caller guarantees `w <= 64`, `h <= 64`, `x_step_q4 <= 64`, `y_step_q4 <= 32 \|\| (y_step_q4 <= 64 && h <= 32)`, `filter` points to 16 readable `InterpKernel`s, `src` has readable horizontal and vertical tap borders around the scaled footprint at `src_stride`, and `dst` points to `h` writable (possibly uninitialized) rows of `w` `u8` samples at `dst_stride` not aliasing `src`. |
+| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_convolve_copy_c` | translated C | caller guarantees that when `w > 0 && h > 0`, `src` points to `h` readable rows of `w` `u8` samples at `src_stride` and `dst` points to `h` writable (possibly uninitialized) rows of `w` `u8` samples at `dst_stride`. |
+| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_highbd_convolve8_horiz_c` | translated C | caller guarantees `src` and `dst` are `CONVERT_TO_BYTEPTR`-encoded pointers to 2-byte-aligned `u16` buffers satisfying `convolve_horiz_raw::<u16>` preconditions, and `filter_x` points into a 256-byte-aligned `[InterpKernel; 16]` table. |
+| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_highbd_convolve8_vert_c` | translated C | caller guarantees `src` and `dst` are `CONVERT_TO_BYTEPTR`-encoded pointers to 2-byte-aligned `u16` buffers satisfying `convolve_vert_raw::<u16>` preconditions, and `filter_y` points into a 256-byte-aligned `[InterpKernel; 16]` table. |
+| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_highbd_convolve_copy_c` | translated C | caller guarantees that when `w > 0 && h > 0`, `src` points to `h` readable rows of `w` `u16` samples at `src_stride` and `dst` points to `h` writable (possibly uninitialized) rows of `w` `u16` samples at `dst_stride`. |
 | `libaom/aom_dsp/avg.rs` | `fn aom_minmax_8x8_c` | translated C | caller guarantees `s` and `d` point to 8 readable rows of 8 `u8` samples at strides `p` and `dp`, and `min`/`max` are valid for writes. |
 | `libaom/aom_dsp/avg.rs` | `fn aom_avg_4x4_c` | translated C | caller guarantees `s` points to 4 readable rows of 4 `u8` samples at stride `p`. |
 | `libaom/aom_dsp/avg.rs` | `fn aom_avg_8x8_c` | translated C | caller guarantees `s` points to 8 readable rows of 8 `u8` samples at stride `p`. |
@@ -151,6 +162,14 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/bitwriter_buffer.rs` | `fn aom_wb_write_inv_signed_literal` | translated C | caller guarantees `wb` is valid and its backing buffer has room for `bits + 1` written bits. |
 | `libaom/aom_dsp/bitwriter_buffer.rs` | `fn aom_wb_write_uvlc` | translated C | caller guarantees `wb` is valid and its backing buffer has room for the UVLC codeword. |
 | `libaom/aom_dsp/bitwriter_buffer.rs` | `fn aom_wb_write_signed_primitive_refsubexpfin` | translated C | caller guarantees `wb` is valid and its backing buffer has room for the encoded primitive. |
+| `libaom/aom_dsp/blend_a64_hmask.rs` | `fn aom_blend_a64_hmask_c` | translated C | caller guarantees `w` and `h` are positive powers of two, `dst` has `h` writable rows of `w` `u8` samples at `dst_stride` (initialized if equal to `src0` or `src1`, with matching stride), `src0` and `src1` have `h` initialized readable rows of `w` `u8` samples at their strides, and `mask` has `w` initialized weights not overlapping `dst`. |
+| `libaom/aom_dsp/blend_a64_hmask.rs` | `fn aom_highbd_blend_a64_hmask_c` | translated C | caller guarantees `dst_8`, `src0_8`, and `src1_8` are `CONVERT_TO_BYTEPTR`-encoded pointers to 2-byte-aligned `u16` buffers with `h` rows of `w` elements at their strides (`dst` initialized if equal to `src0` or `src1`, with matching stride), `w` and `h` are positive powers of two, `bd` is 8/10/12, and `mask` has `w` initialized weights not overlapping `dst`. |
+| `libaom/aom_dsp/blend_a64_mask.rs` | `fn aom_lowbd_blend_a64_d16_mask_c` | translated C | caller guarantees `conv_params` is valid and readable, `w` and `h` are powers of two >= 4, `dst` points to `h` writable (possibly uninitialized) rows of `w` `u8` samples at `dst_stride` not aliasing `src0`, `src1`, or `mask`, `src0` and `src1` point to `h` initialized readable rows of `w` `CONV_BUF_TYPE` values at their strides, and `mask` points to `(h << subh)` rows of `(w << subw)` initialized `u8` weights at `mask_stride`. |
+| `libaom/aom_dsp/blend_a64_mask.rs` | `fn aom_highbd_blend_a64_d16_mask_c` | translated C | caller guarantees `conv_params` is valid and readable, `dst_8` is a `CONVERT_TO_BYTEPTR`-encoded pointer to a 2-byte-aligned `u16` buffer with `h` writable rows of `w` elements at `dst_stride` (initialized if equal to `src0` or `src1`, with matching stride), `w` and `h` are positive powers of two, `src0` and `src1` point to `h` initialized readable rows of `w` `CONV_BUF_TYPE` values, and `mask` points to `(h << subh)` rows of `(w << subw)` initialized `u8` weights not overlapping `dst`. |
+| `libaom/aom_dsp/blend_a64_mask.rs` | `fn aom_blend_a64_mask_c` | translated C | caller guarantees `w` and `h` are positive powers of two, `dst` has `h` writable rows of `w` `u8` samples at `dst_stride` (initialized if equal to `src0` or `src1`, with matching stride), `src0` and `src1` have `h` initialized readable rows of `w` `u8` samples at their strides, and `mask` has `(h << subh)` rows of `(w << subw)` initialized `u8` weights not overlapping `dst`. |
+| `libaom/aom_dsp/blend_a64_mask.rs` | `fn aom_highbd_blend_a64_mask_c` | translated C | caller guarantees `dst_8`, `src0_8`, and `src1_8` are `CONVERT_TO_BYTEPTR`-encoded pointers to 2-byte-aligned `u16` buffers with `h` rows of `w` elements at their strides (`dst` initialized if equal to `src0` or `src1`, with matching stride), `w` and `h` are positive powers of two, `bd` is 8/10/12, and `mask` has `(h << subh)` rows of `(w << subw)` initialized `u8` weights not overlapping `dst`. |
+| `libaom/aom_dsp/blend_a64_vmask.rs` | `fn aom_blend_a64_vmask_c` | translated C | caller guarantees `w` and `h` are positive powers of two, `dst` has `h` writable rows of `w` `u8` samples at `dst_stride` (initialized if equal to `src0` or `src1`, with matching stride), `src0` and `src1` have `h` initialized readable rows of `w` `u8` samples at their strides, and `mask` has `h` initialized weights not overlapping `dst`. |
+| `libaom/aom_dsp/blend_a64_vmask.rs` | `fn aom_highbd_blend_a64_vmask_c` | translated C | caller guarantees `dst_8`, `src0_8`, and `src1_8` are `CONVERT_TO_BYTEPTR`-encoded pointers to 2-byte-aligned `u16` buffers with `h` rows of `w` elements at their strides (`dst` initialized if equal to `src0` or `src1`, with matching stride), `w` and `h` are positive powers of two, `bd` is 8/10/12, and `mask` has `h` initialized weights not overlapping `dst`. |
 | `libaom/aom_dsp/blk_sse_sum.rs` | `fn aom_get_blk_sse_sum_c` | translated C | caller guarantees `x_sum` and `x2_sum` are valid for writes (they may be uninitialized) and, when `bw > 0 && bh > 0`, `data` points to `bh` readable rows of `bw` `i16` values at `stride`. |
 | `libaom/aom_dsp/fwd_txfm.rs` | `fn aom_fdct4x4_c` | translated C | caller guarantees `input` points to 4 readable rows of 4 `i16` values at `stride`, and `output` points to 16 writable (possibly uninitialized) `tran_low_t` entries not aliasing `input`. |
 | `libaom/aom_dsp/fwd_txfm.rs` | `fn aom_fdct4x4_lp_c` | translated C | caller guarantees `input` points to 4 readable rows of 4 `i16` values at `stride`, and `output` points to 16 writable (possibly uninitialized) `i16` entries not aliasing `input`. |
@@ -1008,6 +1027,39 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/idct.rs` | `fn av1_highbd_inv_txfm_add_c` | translated C | caller guarantees `txfm_param` points to a valid `TxfmParam`, `input` points to enough readable `tran_low_t` coefficients for `txfm_param.tx_size` (or 1 for lossless `eob <= 1`), and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to `tx_size_high` readable and writable rows of `tx_size_wide` `u16` pixels at `stride`. |
 | `libaom/av1/common/idct.rs` | `fn av1_inv_txfm_add_c` | translated C | caller guarantees `txfm_param` points to a valid `TxfmParam` with `bd == 8`, `dqcoeff` points to enough readable `tran_low_t` coefficients for `txfm_param.tx_size`, `dst` points to `tx_size_high` readable and writable rows of `tx_size_wide` `u8` pixels at `stride`, and `av1_highbd_inv_txfm_add` has been initialized by RTCD setup. |
 | `libaom/av1/common/idct.rs` | `fn av1_inverse_transform_block` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD` whose `mi[0]` and `cur_buf` are valid, `dqcoeff` points to enough readable `tran_low_t` coefficients for `tx_size`, `dst` points to `tx_size_high` readable and writable rows of `tx_size_wide` pixels (`u8`, or `CONVERT_TO_BYTEPTR`-encoded `u16` when high-bitdepth) at `stride`, and RTCD pointers are initialized. |
+| `libaom/av1/common/mv.rs` | `fn clamp_fullmv` | translated C | caller guarantees `mv` points to an initialized writable `FULLPEL_MV` and `mv_limits` points to an initialized readable `FullMvLimits`. |
+| `libaom/av1/common/mv.rs` | `fn clamp_mv` | translated C | caller guarantees `mv` points to an initialized writable `MV` and `mv_limits` points to an initialized readable `SubpelMvLimits`. |
+| `libaom/av1/common/mv.rs` | `fn convert_fullmv_to_mv` | translated C | caller guarantees `mv` points to a valid writable `int_mv` whose `as_fullmv` field is initialized. |
+| `libaom/av1/common/mv.rs` | `fn get_fullmv_from_mv` | translated C | caller guarantees `subpel_mv` points to an initialized readable `MV`. |
+| `libaom/av1/common/mv.rs` | `fn get_mv_from_fullmv` | translated C | caller guarantees `full_mv` points to an initialized readable `FULLPEL_MV`. |
+| `libaom/av1/common/mv.rs` | `fn gm_get_motion_vector` | translated C | caller guarantees `gm` points to an initialized readable `WarpedMotionParams`. |
+| `libaom/av1/common/mv.rs` | `fn integer_mv_precision` | translated C | caller guarantees `mv` points to an initialized writable `MV`. |
+| `libaom/av1/common/mvref_common.rs` | `fn read_candidate_info` | translated C | caller guarantees `candidate` points to a readable `MB_MODE_INFO`. |
+| `libaom/av1/common/mvref_common.rs` | `fn read_block_geom` | translated C | caller guarantees `cm` and `xd` point to valid initialized structs whose `seq_params`, `mi_params`, `tile`, `mi[0]` fields are readable. |
+| `libaom/av1/common/mvref_common.rs` | `fn get_relative_dist` | translated C | caller guarantees `oh` points to an initialized readable `OrderHintInfo`. |
+| `libaom/av1/common/mvref_common.rs` | `fn lower_mv_precision` | translated C | caller guarantees `mv` points to an initialized writable `MV`. |
+| `libaom/av1/common/mvref_common.rs` | `fn av1_set_ref_frame` | translated C | caller guarantees `rf` points to 2 writable `MV_REFERENCE_FRAME` slots. |
+| `libaom/av1/common/mvref_common.rs` | `fn av1_get_mv_projection` | translated C | caller guarantees `output` points to a writable (possibly uninitialized) `MV` and `den` is in `0..32` when clamped. |
+| `libaom/av1/common/mvref_common.rs` | `fn av1_copy_frame_mvs` | translated C | caller guarantees `cm` and `mi` are valid readable pointers and `(*(*cm).cur_frame).mvs` has disjointly writable storage for the `(y_mis + 1) >> 1` by `(x_mis + 1) >> 1` region at `(mi_row >> 1, mi_col >> 1)` with stride `(mi_cols + 1) >> 1`. Only per-row slices covering the current block's columns are formed so concurrent tile threads never alias. |
+| `libaom/av1/common/mvref_common.rs` | `fn av1_find_mv_refs` | translated C | caller guarantees `cm`, `xd`, and `mi` are valid readable pointers (with `(*xd).mi` indexing valid neighbors within `(*xd).tile` and `(*cm).tpl_mvs` valid when `allow_ref_frame_mvs` is true), and `ref_mv_count`, `ref_mv_stack`, `ref_mv_weight`, `mode_context` (and non-null `mv_ref_list` / `global_mvs`) have writable entries at index `ref_frame`. |
+| `libaom/av1/common/mvref_common.rs` | `fn av1_find_best_ref_mvs` | translated C | caller guarantees `mvlist` points to 2 initialized writable `int_mv` entries and `nearest_mv`/`near_mv` point to writable (possibly uninitialized) `int_mv` slots. |
+| `libaom/av1/common/mvref_common.rs` | `fn av1_setup_frame_buf_refs` | translated C | caller guarantees `cm` and `(*cm).cur_frame` are valid writable pointers with valid reference buffer slots. |
+| `libaom/av1/common/mvref_common.rs` | `fn av1_setup_frame_sign_bias` | translated C | caller guarantees `cm` and `(*cm).seq_params` are valid and `(*cm).ref_frame_sign_bias` is writable. |
+| `libaom/av1/common/mvref_common.rs` | `fn av1_calculate_ref_frame_side` | translated C | caller guarantees `cm`, `(*cm).seq_params`, and `(*cm).cur_frame` are valid and `(*cm).ref_frame_side` is writable. |
+| `libaom/av1/common/mvref_common.rs` | `fn motion_field_projection` | translated C | caller guarantees `cm` is valid, `tpl_mvs` covers the frame's initialized `TPL_MV_REF` buffer, and `start_frame`'s reference buffer (when non-null and inter with matching dimensions) has valid `mvs` storage. |
+| `libaom/av1/common/mvref_common.rs` | `fn av1_setup_motion_field` | translated C | caller guarantees `cm` is valid, single-threaded for frame setup, and when `enable_order_hint != 0`, `(*cm).tpl_mvs` points to `((mi_rows + MAX_MIB_SIZE) >> 1) * (mi_stride >> 1)` writable (possibly uninitialized) `TPL_MV_REF` entries. |
+| `libaom/av1/common/mvref_common.rs` | `fn av1_selectSamples` | translated C | caller guarantees `mv` points to a readable `MV`, `len >= 0 && len <= 8`, and `pts` and `pts_inref` point to disjoint initialized arrays of `2 * len` writable `i32` entries. |
+| `libaom/av1/common/mvref_common.rs` | `fn av1_findSamples` | translated C | caller guarantees `cm` and `xd` are valid readable pointers with valid neighbor pointers in `(*xd).mi` and `pts`/`pts_inref` each point to `2 * LEAST_SQUARES_SAMPLES_MAX` writable (possibly uninitialized) `i32` slots. |
+| `libaom/av1/common/mvref_common.rs` | `fn av1_setup_skip_mode_allowed` | translated C | caller guarantees `cm` and `(*cm).seq_params` are valid and `(*cm).current_frame.skip_mode_info` is writable. |
+| `libaom/av1/common/mvref_common.rs` | `fn av1_set_frame_refs` | translated C | caller guarantees `cm`, `(*cm).seq_params`, and `(*cm).error` are valid, `(*cm).ref_frame_map` entries are null or live `RefCntBuffer`s, and `remapped_ref_idx` points to `INTER_REFS_PER_FRAME` (7) writable `i32` slots. |
+| `libaom/av1/common/mvref_common.rs` | `fn av1_collect_neighbors_ref_counts` | translated C | caller guarantees `xd` is valid and `above_mbmi`/`left_mbmi` are readable whenever `up_available`/`left_available` is true. |
+| `libaom/av1/common/mvref_common.rs` | `fn av1_drl_ctx` | translated C | caller guarantees `ref_mv_weight` has readable entries at `ref_idx` and `ref_idx + 1`. |
+| `libaom/av1/common/mvref_common.rs` | `fn av1_find_ref_dv` | translated C | caller guarantees `tile` is readable and `ref_dv` is writable (possibly uninitialized). |
+| `libaom/av1/common/mvref_common.rs` | `fn av1_is_dv_valid` | translated C | caller guarantees `cm` and `xd` point to valid readable structs. |
+| `libaom/av1/common/mvref_common.rs` | `fn av1_mode_context_analyzer` | translated C | caller guarantees `rf` points to 2 readable `MV_REFERENCE_FRAME` values and `mode_context` has a readable entry at `av1_ref_frame_type(rf)`. |
+| `libaom/av1/common/mvref_common.rs` | `fn av1_ref_frame_type` | translated C | caller guarantees `rf` points to 2 readable `MV_REFERENCE_FRAME` values. |
+| `libaom/av1/common/obmc.rs` | `fn foreach_overlappable_nb_above` | translated C | caller guarantees `cm` and `xd` are valid pointers, `fun` is non-null, and when `(*xd).up_available` is true, `(*xd).mi` points into an MI pointer grid with valid above-row neighbors covering `[mi_col, min(mi_col + width, mi_cols))` (including `(pos & !1) + 1` when an above neighbor has 4px width). No `&*xd` or `&mut *xd` reference is held across `fun` calls. |
+| `libaom/av1/common/obmc.rs` | `fn foreach_overlappable_nb_left` | translated C | caller guarantees `cm` and `xd` are valid pointers, `fun` is non-null, and when `(*xd).left_available` is true, `(*xd).mi` points into an MI pointer grid with valid left-column neighbors covering `[mi_row, min(mi_row + height, mi_rows))` (including `(pos & !1) + 1` when a left neighbor has 4px height). No `&*xd` or `&mut *xd` reference is held across `fun` calls. |
 | `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_switchable_interp` | translated C | caller guarantees `xd` is valid and `xd.mi` points to a valid `MB_MODE_INFO` pointer; when `xd.left_available` is true, `xd.mi.offset(-1)` holds a valid `MB_MODE_INFO` pointer; when `xd.up_available` is true, `xd.mi.offset(-xd.mi_stride as isize)` holds a valid pointer. |
 | `libaom/av1/common/pred_common.rs` | `fn av1_get_palette_cache` | translated C | caller guarantees `xd` is valid, any non-null `xd.above_mbmi` / `xd.left_mbmi` point to valid `MB_MODE_INFO` structs, and when at least one neighbor has a non-empty palette for `plane`, `cache` is properly aligned for `u16` and writable for up to `2 * PALETTE_MAX_SIZE` (or at least `above_n + left_n`) elements. |
 | `libaom/av1/common/pred_common.rs` | `fn av1_get_intra_inter_context` | translated C | caller guarantees `xd` is valid, and `xd.above_mbmi` / `xd.left_mbmi` are valid when `xd.up_available` / `xd.left_available` are respectively true. |
@@ -1052,6 +1104,48 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/pred_common.rs` | `fn get_comp_index_context` | translated C | caller guarantees `cm`, `cm.cur_frame`, `cm.seq_params`, `xd`, and `*xd.mi` are valid, and any non-null `xd.above_mbmi` / `xd.left_mbmi` point to valid `MB_MODE_INFO` structs. |
 | `libaom/av1/common/pred_common.rs` | `fn get_segment_id` | translated C | caller guarantees `mi_params` is valid, the clipped block's rows `(mi_row..mi_row + ymis, mi_col..mi_col + xmis)` in `segment_ids` (stride `mi_params.mi_cols`) point to valid initialized `u8` entries, and no other thread concurrently writes to the addressed block's bytes. Never creates a shared reference to bytes outside the addressed block. |
 | `libaom/av1/common/pred_common.rs` | `fn get_tx_size_context` | translated C | caller guarantees `xd` and `*xd.mi` are valid; when `xd.up_available` is true, `xd.above_mbmi` and `xd.above_txfm_context` are valid; when `xd.left_available` is true, `xd.left_mbmi` and `xd.left_txfm_context` are valid. |
+| `libaom/av1/common/reconinter.rs` | `fn inter_predictor` | translated C | caller guarantees `src`, `dst`, `subpel_params`, `conv_params`, and `interp_filters` satisfy `av1_convolve_2d_facade`'s preconditions. |
+| `libaom/av1/common/reconinter.rs` | `fn highbd_inter_predictor` | translated C | caller guarantees `src`, `dst`, `subpel_params`, `conv_params`, and `interp_filters` satisfy `av1_highbd_convolve_2d_facade`'s preconditions. |
+| `libaom/av1/common/reconinter.rs` | `fn scaled_buffer_offset` | translated C | caller guarantees `sf` is either null or points to a valid readable `scale_factors`. |
+| `libaom/av1/common/reconinter.rs` | `fn setup_pred_plane` | translated C | caller guarantees `dst` points to a writable (possibly uninitialized) `buf_2d` and `scale` is null or points to a valid readable `scale_factors`. `src` may be a `CONVERT_TO_BYTEPTR`-halved HBD pointer, so `wrapping_offset` is used to avoid provenance UB. |
+| `libaom/av1/common/reconinter.rs` | `fn av1_init_warp_params` | translated C | caller guarantees `inter_pred_params`, `warp_types`, `xd`, and `mi` are valid readable pointers (`inter_pred_params` writable) and `ref_0` is in `0..2` with `(*mi).ref_frame[ref_0]` indexing `(*xd).global_motion`. |
+| `libaom/av1/common/reconinter.rs` | `fn av1_make_inter_predictor` | translated C | caller guarantees `inter_pred_params` and `subpel_params` are valid and `src`/`dst` satisfy the selected translation or warp predictor's buffer preconditions. |
+| `libaom/av1/common/reconinter.rs` | `fn av1_get_compound_type_mask` | translated C | caller guarantees `comp_data` points to a readable `INTERINTER_COMPOUND_DATA`. |
+| `libaom/av1/common/reconinter.rs` | `fn diffwtd_mask_d16` | translated C | caller guarantees `conv_params` is readable, `mask` points to `h * w` writable (possibly uninitialized) `u8` entries not aliasing `src0` or `src1`, and `src0`/`src1` point to `h` readable rows of `w` `CONV_BUF_TYPE` values at `src0_stride` and `src1_stride`. |
+| `libaom/av1/common/reconinter.rs` | `fn av1_build_compound_diffwtd_mask_d16_c` | translated C | caller guarantees `conv_params`, `mask`, `src0`, and `src1` satisfy `diffwtd_mask_d16`'s preconditions. |
+| `libaom/av1/common/reconinter.rs` | `fn diffwtd_mask` | translated C | caller guarantees `mask` points to `h * w` writable (possibly uninitialized) `u8` entries not aliasing `src0` or `src1`, and `src0`/`src1` point to `h` readable rows of `w` `u8` values at `src0_stride`/`src1_stride`. |
+| `libaom/av1/common/reconinter.rs` | `fn av1_build_compound_diffwtd_mask_c` | translated C | caller guarantees `mask`, `src0`, and `src1` satisfy `diffwtd_mask`'s preconditions. |
+| `libaom/av1/common/reconinter.rs` | `fn diffwtd_mask_highbd_raw` | translated C | caller guarantees `bd >= 8`, `mask` points to `h * w` writable (possibly uninitialized) `u8` entries not aliasing `src0` or `src1`, and `src0`/`src1` point to `h` readable rows of `w` `u16` values at `src0_stride`/`src1_stride`. |
+| `libaom/av1/common/reconinter.rs` | `fn av1_build_compound_diffwtd_mask_highbd_c` | translated C | caller guarantees `src0` and `src1` are `CONVERT_TO_BYTEPTR`-encoded pointers to 2-byte-aligned `u16` buffers satisfying `diffwtd_mask_highbd_raw` preconditions, `mask` has `h * w` writable bytes not aliasing `src0`/`src1`, and `bd >= 8`. |
+| `libaom/av1/common/reconinter.rs` | `fn build_masked_compound_no_round` | translated C | caller guarantees `dst`, `src0`, `src1`, `comp_data`, and `inter_pred_params` satisfy the selected `aom_*_blend_a64_d16_mask_c` preconditions. |
+| `libaom/av1/common/reconinter.rs` | `fn av1_make_masked_inter_predictor` | translated C | caller guarantees `pre`, `dst`, `inter_pred_params`, and `subpel_params` are valid for masked compound inter prediction, and `(*inter_pred_params).conv_params.dst` holds the first predictor's d16 output. |
+| `libaom/av1/common/reconinter.rs` | `fn av1_dist_wtd_comp_weight_assign` | translated C | caller guarantees `cm`, `mbmi` are valid readable pointers and `fwd_offset`, `bck_offset`, and `use_dist_wtd_comp_avg` are valid writable (possibly uninitialized) `i32` pointers. |
+| `libaom/av1/common/reconinter.rs` | `fn av1_setup_dst_planes` | translated C | caller guarantees `src` is readable and `planes` has writable `macroblockd_plane` entries for indices `plane_start..min(plane_end, 3)`. |
+| `libaom/av1/common/reconinter.rs` | `fn av1_setup_pre_planes` | translated C | caller guarantees `xd` is valid (with `(*xd).mi[0]` readable and `idx` in `0..2`), `src` is null or readable, and `sf` is null or readable. |
+| `libaom/av1/common/reconinter.rs` | `fn increment_int_ptr` | translated C | caller guarantees `fun_ctxt` points to a valid initialized `u8`. |
+| `libaom/av1/common/reconinter.rs` | `fn av1_count_overlappable_neighbors` | translated C | caller guarantees `cm` and `xd` satisfy `foreach_overlappable_nb_{above,left}` preconditions and `(*xd).mi[0]` is writable. |
+| `libaom/av1/common/reconinter.rs` | `fn av1_skip_u4x4_pred_in_obmc` | translated C | caller guarantees `pd` points to a readable `macroblockd_plane`. |
+| `libaom/av1/common/reconinter.rs` | `fn modify_neighbor_predictor_for_obmc` | translated C | caller guarantees `mbmi` points to a writable `MB_MODE_INFO`. |
+| `libaom/av1/common/reconinter.rs` | `fn build_obmc_inter_pred_above` | translated C | caller guarantees `xd` and `fun_ctxt` (`*mut obmc_inter_pred_ctxt`) are valid and their per-plane `dst`/`adjacent` buffers cover the OBMC overlap region. Plane offsets use `wrapping_offset` because HBD pointers are halved. |
+| `libaom/av1/common/reconinter.rs` | `fn build_obmc_inter_pred_left` | translated C | caller guarantees `xd` and `fun_ctxt` (`*mut obmc_inter_pred_ctxt`) are valid and their per-plane `dst`/`adjacent` buffers cover the OBMC overlap region. Plane offsets use `wrapping_offset` because HBD pointers are halved. |
+| `libaom/av1/common/reconinter.rs` | `fn av1_build_obmc_inter_prediction` | translated C | caller guarantees `cm`, `xd`, `above`, `above_stride`, `left`, and `left_stride` are valid for all active planes and overlappable neighbors. |
+| `libaom/av1/common/reconinter.rs` | `fn av1_setup_obmc_dst_bufs` | translated C | caller guarantees `xd` has two valid `tmp_obmc_bufs` allocations of `3 * MAX_SB_SQUARE` samples (2 bytes each when HBD, 1 byte when LBD) and `dst_buf1`/`dst_buf2` each point to 3 writable `*mut u8` slots. |
+| `libaom/av1/common/reconinter.rs` | `fn av1_setup_build_prediction_by_above_pred` | translated C | caller guarantees `xd`, `above_mbmi`, and `ctxt` (with per-plane buffers for `0..num_planes` and valid `cm`) are valid pointers. |
+| `libaom/av1/common/reconinter.rs` | `fn av1_setup_build_prediction_by_left_pred` | translated C | caller guarantees `xd`, `left_mbmi`, and `ctxt` (with per-plane buffers for `0..num_planes` and valid `cm`) are valid pointers. |
+| `libaom/av1/common/reconinter.rs` | `fn combine_interintra` | translated C | caller guarantees `comppred`, `interpred`, and `intrapred` cover `plane_bsize`'s dimensions at their respective strides. |
+| `libaom/av1/common/reconinter.rs` | `fn combine_interintra_highbd` | translated C | caller guarantees `comppred8`, `interpred8`, and `intrapred8` are `CONVERT_TO_BYTEPTR`-encoded pointers to 2-byte-aligned `u16` buffers covering `plane_bsize`'s dimensions at their strides, and `bd` is 8/10/12. |
+| `libaom/av1/common/reconinter.rs` | `fn av1_build_intra_predictors_for_interintra` | translated C | caller guarantees `cm`, `xd`, `ctx`, and `dst` are valid for `av1_predict_intra_block` on `plane` (`0..3`). |
+| `libaom/av1/common/reconinter.rs` | `fn av1_combine_interintra` | translated C | caller guarantees `xd`, `inter_pred`, and `intra_pred` are valid for `plane`'s block size and bit depth. |
+| `libaom/av1/common/reconinter.rs` | `fn av1_build_interintra_predictor` | translated C | caller guarantees `cm`, `xd`, `pred`, and `ctx` are valid for interintra prediction on `plane` with block size `bsize`. |
+| `libaom/av1/common/reconinter.rs` | `fn av1_init_comp_mode` | translated C | caller guarantees `inter_pred_params` points to a writable `InterPredParams`. |
+| `libaom/av1/common/reconinter.rs` | `fn av1_init_inter_params` | translated C | caller guarantees `inter_pred_params` is writable (possibly uninitialized), `ref_buf` is readable, and `sf` is valid for subsequent use. |
+| `libaom/av1/common/reconinter.rs` | `fn av1_is_interp_needed` | translated C | caller guarantees `xd` and `(*xd).mi[0]` are valid readable pointers. |
+| `libaom/av1/common/reconinter.rs` | `fn clamp_mv_to_umv_border_sb` | translated C | caller guarantees `xd` and `src_mv` point to valid readable structs. |
+| `libaom/av1/common/reconinter.rs` | `fn init_inter_block_params` | translated C | caller guarantees `inter_pred_params` points to a writable (possibly uninitialized) `InterPredParams`. |
+| `libaom/av1/common/reconinter.rs` | `fn init_interp_filter_params` | translated C | caller guarantees `interp_filter_params` points to 2 writable slots and `filter` is readable when `is_intrabc == 0`. |
+| `libaom/av1/common/reconinter.rs` | `fn init_subpel_params` | translated C | caller guarantees `src_mv` and `inter_pred_params` (with a valid `scale_factors`) are readable and `subpel_params` is writable (possibly uninitialized). |
+| `libaom/av1/common/reconinter.rs` | `fn is_sub8x8_inter` | translated C | caller guarantees `xd` is readable, `plane` is in `0..3`, and when `bsize` has sub-8x8 chroma, `(*xd).mi` covers the `[-1..=0] x [-1..=0]` neighbors. |
+| `libaom/av1/common/reconinter.rs` | `fn set_default_interp_filters` | translated C | caller guarantees `mbmi` points to a writable `MB_MODE_INFO`. |
 | `libaom/av1/common/reconintra.rs` | `fn resolve_predictors` | translated C | caller guarantees `aom_dsp_rtcd()` has already completed (synchronizing all `aom_dsp` RTCD static function pointers via `std::sync::Once`), so dereferencing every `PredEntry::Rtcd` pointer is valid and race-free. |
 | `libaom/av1/common/reconintra.rs` | `unsafe` block in `predictors` | translated C | `aom_dsp_rtcd()` initializes all `aom_dsp` RTCD static function pointers once under `std::sync::Once`, establishing a happens-before edge before `resolve_predictors` reads those statics. |
 | `libaom/av1/common/reconintra.rs` | `fn dr_prediction_z1_raw` | translated C | caller guarantees `dst` is aligned for `T` and has `bh` writable (possibly uninitialized) rows of `bw` elements separated by `stride`, `above` is aligned for `T` and initialized for `((bw + bh - 1) << upsample_above) + 1` elements, and `dst` does not overlap `above`. |
@@ -1696,16 +1790,16 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom/src/aom_decoder.rs` | 6 | 0 | 29 | 104 | translated C |
 | `libaom/aom/src/aom_encoder.rs` | 9 | 0 | 110 | 134 | translated C |
 | `libaom/aom/src/aom_image.rs` | 16 | 0 | 327 | 186 | translated C |
-| `libaom/aom_dsp/aom_convolve.rs` | 16 | 16 | 1 | 201 | translated C |
+| `libaom/aom_dsp/aom_convolve.rs` | 11 | 0 | 86 | 114 | translated C |
 | `libaom/aom_dsp/aom_dsp_rtcd.rs` | 4 | 4 | 0 | 3,865 | CPU feature dispatch |
 | `libaom/aom_dsp/avg.rs` | 22 | 0 | 246 | 181 | translated C |
 | `libaom/aom_dsp/bitreader.rs` | 6 | 0 | 18 | 51 | translated C |
 | `libaom/aom_dsp/bitreader_buffer.rs` | 7 | 0 | 85 | 24 | translated C |
 | `libaom/aom_dsp/bitwriter.rs` | 5 | 0 | 14 | 29 | translated C |
 | `libaom/aom_dsp/bitwriter_buffer.rs` | 8 | 0 | 84 | 19 | translated C |
-| `libaom/aom_dsp/blend_a64_hmask.rs` | 2 | 2 | 0 | 156 | translated C |
-| `libaom/aom_dsp/blend_a64_mask.rs` | 4 | 4 | 0 | 729 | translated C |
-| `libaom/aom_dsp/blend_a64_vmask.rs` | 2 | 2 | 0 | 136 | translated C |
+| `libaom/aom_dsp/blend_a64_hmask.rs` | 2 | 0 | 83 | 57 | translated C |
+| `libaom/aom_dsp/blend_a64_mask.rs` | 4 | 0 | 303 | 177 | translated C |
+| `libaom/aom_dsp/blend_a64_vmask.rs` | 2 | 0 | 82 | 57 | translated C |
 | `libaom/aom_dsp/blk_sse_sum.rs` | 1 | 0 | 8 | 13 | translated C |
 | `libaom/aom_dsp/fft.rs` | 25 | 25 | 3 | 1,941 | translated C |
 | `libaom/aom_dsp/flow_estimation/corner_detect.rs` | 6 | 6 | 1 | 162 | translated C |
@@ -1758,13 +1852,13 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/filter.rs` | 4 | 4 | 9 | 17 | translated C |
 | `libaom/av1/common/frame_buffers.rs` | 5 | 5 | 0 | 93 | translated C |
 | `libaom/av1/common/idct.rs` | 4 | 0 | 46 | 116 | translated C |
-| `libaom/av1/common/mv.rs` | 7 | 7 | 17 | 98 | translated C |
-| `libaom/av1/common/mvref_common.rs` | 41 | 41 | 11 | 2,188 | translated C |
-| `libaom/av1/common/obmc.rs` | 2 | 2 | 0 | 99 | translated C |
+| `libaom/av1/common/mv.rs` | 7 | 0 | 104 | 8 | translated C |
+| `libaom/av1/common/mvref_common.rs` | 24 | 0 | 1,379 | 579 | translated C |
+| `libaom/av1/common/obmc.rs` | 2 | 0 | 30 | 66 | translated C |
 | `libaom/av1/common/obu_util.rs` | 4 | 4 | 0 | 123 | translated C |
 | `libaom/av1/common/pred_common.rs` | 44 | 0 | 377 | 176 | translated C |
 | `libaom/av1/common/quant_common.rs` | 7 | 7 | 1 | 124 | translated C |
-| `libaom/av1/common/reconinter.rs` | 51 | 51 | 1 | 1,721 | translated C |
+| `libaom/av1/common/reconinter.rs` | 42 | 0 | 326 | 1,141 | translated C |
 | `libaom/av1/common/reconintra.rs` | 29 | 0 | 1,626 | 969 | translated C |
 | `libaom/av1/common/resize.rs` | 17 | 0 | 338 | 633 | translated C |
 | `libaom/av1/common/restoration.rs` | 27 | 0 | 380 | 1,238 | translated C |
