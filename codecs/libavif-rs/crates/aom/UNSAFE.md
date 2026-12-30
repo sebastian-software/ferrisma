@@ -24,9 +24,9 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 23.07 % |
-| Function-body lines | 275,384 |
-| Safe function-body lines | 63,549 |
+| Safe share of function-body lines | 23.08 % |
+| Function-body lines | 275,398 |
+| Safe function-body lines | 63,563 |
 | `unsafe` function-body lines | 211,835 |
 | `unsafe` regions | 5,879 |
 | Regions without a `SAFETY:` comment | 3,429 |
@@ -2559,7 +2559,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_util/aom_thread.rs` | 8 | 0 | 162 | 164 | translated C |
 | `libaom/av1/av1_cx_iface.rs` | 80 | 0 | 2,420 | 1,795 | translated C |
 | `libaom/av1/av1_dx_iface.rs` | 68 | 68 | 3 | 1,841 | translated C |
-| `libaom/av1/av1_iface_common.rs` | 2 | 0 | 121 | 14 | translated C |
+| `libaom/av1/av1_iface_common.rs` | 2 | 0 | 126 | 14 | translated C |
 | `libaom/av1/common/alloccommon.rs` | 19 | 19 | 7 | 828 | translated C |
 | `libaom/av1/common/av1_common_int.rs` | 42 | 42 | 31 | 780 | translated C |
 | `libaom/av1/common/av1_inv_txfm1d.rs` | 11 | 0 | 1,472 | 138 | translated C |
@@ -2654,7 +2654,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/picklpf.rs` | 4 | 0 | 206 | 282 | translated C |
 | `libaom/av1/encoder/pickrst.rs` | 19 | 0 | 950 | 1,073 | translated C |
 | `libaom/av1/encoder/random.rs` | 2 | 0 | 5 | 2 | translated C |
-| `libaom/av1/encoder/ratectrl.rs` | 29 | 0 | 1,404 | 2,473 | translated C |
+| `libaom/av1/encoder/ratectrl.rs` | 29 | 0 | 1,413 | 2,473 | translated C |
 | `libaom/av1/encoder/rc_utils.rs` | 2 | 0 | 43 | 31 | translated C |
 | `libaom/av1/encoder/rd.rs` | 31 | 0 | 1,071 | 474 | translated C |
 | `libaom/av1/encoder/rdopt.rs` | 49 | 0 | 5,289 | 2,376 | translated C |

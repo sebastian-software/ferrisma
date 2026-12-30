@@ -15,7 +15,6 @@
 use core::mem::size_of;
 use core::ptr;
 use core::slice;
-use std::sync::OnceLock;
 
 use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_dsp::avg::{aom_avg_4x4_c, aom_int_pro_col_c, aom_int_pro_row_c};
@@ -56,11 +55,11 @@ pub const SUPERRES_QADJ_PER_DENOM_ARFFRAME: i32 = 0;
 pub const FRAME_OVERHEAD_BITS: i32 = 200;
 pub const STATIC_MOTION_THRESH: i32 = 95;
 
-static MINQ_LUTS: OnceLock<core_impl::MinqLuts> = OnceLock::new();
+static MINQ_LUTS: core_impl::MinqLuts = core_impl::MinqLuts::new(qindex_to_q_safe);
 
 #[inline]
 fn minq_luts() -> &'static core_impl::MinqLuts {
-    MINQ_LUTS.get_or_init(|| core_impl::build_minq_luts(qindex_to_q_safe))
+    &MINQ_LUTS
 }
 
 #[inline]
@@ -81,6 +80,7 @@ mod core_impl {
     use crate::av1::encoder::types::*;
     use crate::platform::c_assert;
     use crate::types::*;
+    use std::sync::OnceLock;
 
     const GF_HIGH_1: i32 = 2875;
     const GF_LOW_1: i32 = 562;
@@ -127,12 +127,22 @@ mod core_impl {
     }
 
     pub(super) struct MinqLuts {
-        pub(super) b8: MinqLutsForBd,
-        pub(super) b10: MinqLutsForBd,
-        pub(super) b12: MinqLutsForBd,
+        q_at: fn(i32, aom_bit_depth_t) -> f64,
+        b8: OnceLock<MinqLutsForBd>,
+        b10: OnceLock<MinqLutsForBd>,
+        b12: OnceLock<MinqLutsForBd>,
     }
 
     impl MinqLuts {
+        pub(super) const fn new(q_at: fn(i32, aom_bit_depth_t) -> f64) -> Self {
+            Self {
+                q_at,
+                b8: OnceLock::new(),
+                b10: OnceLock::new(),
+                b12: OnceLock::new(),
+            }
+        }
+
         #[inline]
         pub(super) fn for_bd(
             &self,
@@ -141,9 +151,18 @@ mod core_impl {
             func: &core::ffi::CStr,
         ) -> Option<&MinqLutsForBd> {
             match bit_depth as u32 {
-                8 => Some(&self.b8),
-                10 => Some(&self.b10),
-                12 => Some(&self.b12),
+                8 => Some(
+                    self.b8
+                        .get_or_init(|| build_minq_for_bd(AOM_BITS_8, &self.q_at)),
+                ),
+                10 => Some(
+                    self.b10
+                        .get_or_init(|| build_minq_for_bd(AOM_BITS_10, &self.q_at)),
+                ),
+                12 => Some(
+                    self.b12
+                        .get_or_init(|| build_minq_for_bd(AOM_BITS_12, &self.q_at)),
+                ),
                 _ => {
                     c_assert!(
                         false,
@@ -154,6 +173,16 @@ mod core_impl {
                     );
                     None
                 }
+            }
+        }
+
+        #[cfg(test)]
+        pub(super) fn is_initialized(&self, bit_depth: aom_bit_depth_t) -> bool {
+            match bit_depth as u32 {
+                8 => self.b8.get().is_some(),
+                10 => self.b10.get().is_some(),
+                12 => self.b12.get().is_some(),
+                _ => false,
             }
         }
     }
@@ -275,10 +304,11 @@ mod core_impl {
             inter: [[[0; 256]; 2]; 2],
             rtc: [0; 256],
         };
-        for mode in 0..MODE_NUM as usize {
-            for res in 0..RES_NUM as usize {
-                for i in 0..QINDEX_RANGE as usize {
-                    let maxq = q_at(i as i32, bit_depth);
+        for i in 0..QINDEX_RANGE as usize {
+            let maxq = q_at(i as i32, bit_depth);
+            out.rtc[i] = get_minq_index(maxq, 0.00000271, -0.00113, 0.70, bit_depth, q_at);
+            for mode in 0..MODE_NUM as usize {
+                for res in 0..RES_NUM as usize {
                     out.kf_low[mode][res][i] =
                         get_minq_index(maxq, 0.000001, -0.0004, X1[mode][res][0], bit_depth, q_at);
                     out.kf_high[mode][res][i] = get_minq_index(
@@ -307,19 +337,10 @@ mod core_impl {
                         bit_depth,
                         q_at,
                     );
-                    out.rtc[i] = get_minq_index(maxq, 0.00000271, -0.00113, 0.70, bit_depth, q_at);
                 }
             }
         }
         out
-    }
-
-    pub(super) fn build_minq_luts<F: Fn(i32, aom_bit_depth_t) -> f64>(q_at: F) -> MinqLuts {
-        MinqLuts {
-            b8: build_minq_for_bd(AOM_BITS_8, &q_at),
-            b10: build_minq_for_bd(AOM_BITS_10, &q_at),
-            b12: build_minq_for_bd(AOM_BITS_12, &q_at),
-        }
     }
 
     #[inline]
@@ -1478,9 +1499,6 @@ mod core_impl {
         frames_since_key: i32,
         q_at: &F,
     ) -> i32 {
-        let bd = luts
-            .for_bd(bit_depth, 1380, c"calc_active_best_quality_no_stats_cbr")
-            .expect("valid bit depth");
         let res_idx = res_idx_from_dims(cm_width, cm_height);
         let mut abq = best_quality;
         if is_intra_only {
@@ -1538,6 +1556,9 @@ mod core_impl {
                 rtc_mode,
             );
         } else {
+            let bd = luts
+                .for_bd(bit_depth, 1380, c"calc_active_best_quality_no_stats_cbr")
+                .expect("valid bit depth");
             let avg_q = if frame_number > 1 {
                 avg_qindex_inter
             } else {
@@ -1682,9 +1703,6 @@ mod core_impl {
             || update_type as i32 == GF_UPDATE as i32
             || is_intrl_arf_boost);
         let res_idx = res_idx_from_dims(cm_width, cm_height);
-        let bd = luts
-            .for_bd(bit_depth, 2081, c"get_active_best_quality")
-            .expect("valid bit depth");
         if large_scale_tiles != 0 {
             is_leaf_frame = !(refresh_golden || refresh_alt_ref || is_intrl_arf_boost);
         }
@@ -1694,6 +1712,9 @@ mod core_impl {
             if rc_mode as u32 == AOM_Q as u32 {
                 return cq_level;
             }
+            let bd = luts
+                .for_bd(bit_depth, 2081, c"get_active_best_quality")
+                .expect("valid bit depth");
             let mut abq = bd.inter[usize::from(rtc_mode)][usize::from(res_idx > 1)]
                 [active_worst_quality as usize];
             if rc_mode as u32 == AOM_CQ as u32 && abq < cq_level {
@@ -2288,9 +2309,11 @@ mod core_impl {
     }
 }
 
-pub extern "C-unwind" fn av1_rc_init_minq_luts() {
-    let _ = minq_luts();
-}
+/// Kept for parity with upstream `av1_initialize_enc`; `MINQ_LUTS` initializes
+/// each bit-depth table lazily via `OnceLock` on first actual lookup so paths
+/// that never consult a min-q LUT (such as still-image `AOM_Q` encodes) pay no
+/// table-build cost.
+pub extern "C-unwind" fn av1_rc_init_minq_luts() {}
 
 pub extern "C-unwind" fn av1_convert_qindex_to_q(qindex: i32, bit_depth: aom_bit_depth_t) -> f64 {
     qindex_to_q_safe(qindex, bit_depth)
@@ -3088,10 +3111,6 @@ pub unsafe extern "C-unwind" fn av1_rc_pick_q_and_bounds(
                 refresh_bwd,
                 refresh_alt,
             );
-            let bd = luts
-                .for_bd(bit_depth, 1619, c"rc_pick_q_and_bounds_no_stats")
-                .expect("valid bit depth");
-            let inter_minq = &bd.inter[usize::from(rtc_mode)][usize::from(res_idx > 1)];
             let this_kf_forced = (&raw const (*ppi).p_rc.this_key_frame_forced).read();
             let last_boosted = (&raw const (*ppi).p_rc.last_boosted_qindex).read();
             let avg_qk = (&raw const (*ppi).p_rc.avg_frame_qindex[KEY_FRAME as usize]).read();
@@ -3202,6 +3221,10 @@ pub unsafe extern "C-unwind" fn av1_rc_pick_q_and_bounds(
                 );
                 abq = (cq_level + dq).max(best_quality);
             } else {
+                let bd = luts
+                    .for_bd(bit_depth, 1619, c"rc_pick_q_and_bounds_no_stats")
+                    .expect("valid bit depth");
+                let inter_minq = &bd.inter[usize::from(rtc_mode)][usize::from(res_idx > 1)];
                 abq = if frame_number > 1 {
                     inter_minq[avg_qi as usize]
                 } else {
@@ -5076,6 +5099,54 @@ mod tests {
             assert_eq!(av1_find_qindex(q128, bd, 0, 255), 128);
             assert_eq!(av1_convert_q_to_qindex(q128, bd), 128);
         }
+
+        // Verify lazy per-bit-depth initialization: still-image AOM_Q intra path
+        // must not populate any bit-depth LUT, and looking up one bit depth must
+        // leave the other bit depths uninitialized.
+        let fresh = core_impl::MinqLuts::new(qindex_to_q_safe);
+        assert!(!fresh.is_initialized(AOM_BITS_8));
+        assert!(!fresh.is_initialized(AOM_BITS_10));
+        assert!(!fresh.is_initialized(AOM_BITS_12));
+
+        let (abq, awq) = core_impl::get_intra_q_and_bounds(
+            &fresh,
+            640,
+            480,
+            640,
+            480,
+            AOM_BITS_8,
+            false,
+            AOM_Q as aom_rc_mode,
+            1,
+            120,
+            0,
+            120,
+            120,
+            0,
+            255,
+            0,
+            0,
+            false,
+            0,
+            0,
+            AOM_SUPERRES_NONE as aom_superres_mode,
+            SCALE_NUMERATOR,
+            255,
+            &qindex_to_q_safe,
+        );
+        assert_eq!((abq, awq), (120, 120));
+        assert!(!fresh.is_initialized(AOM_BITS_8));
+        assert!(!fresh.is_initialized(AOM_BITS_10));
+        assert!(!fresh.is_initialized(AOM_BITS_12));
+
+        let bd8 = fresh
+            .for_bd(AOM_BITS_8, 0, c"test")
+            .expect("8-bit LUT initializes lazily");
+        assert!(fresh.is_initialized(AOM_BITS_8));
+        assert!(!fresh.is_initialized(AOM_BITS_10));
+        assert!(!fresh.is_initialized(AOM_BITS_12));
+        assert_eq!(bd8.rtc[0], 0);
+        assert!(bd8.rtc[255] >= bd8.rtc[128] && bd8.rtc[128] >= bd8.rtc[0]);
     }
 
     #[test]

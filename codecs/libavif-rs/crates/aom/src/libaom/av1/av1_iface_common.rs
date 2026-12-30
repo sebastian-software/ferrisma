@@ -107,6 +107,19 @@ mod core {
         AOM_CODEC_OK
     }
 
+    /// Recovers a 16-bit plane byte pointer from a `CONVERT_TO_BYTEPTR`-halved
+    /// high-bit-depth buffer pointer, restoring exposed allocation provenance
+    /// (matching `CONVERT_TO_SHORTPTR`) while preserving null pointers for
+    /// absent chroma planes (e.g., monochrome frames).
+    #[inline]
+    fn recover_hbd_plane_ptr(ptr: *mut u8) -> *mut u8 {
+        if ptr.is_null() {
+            ::core::ptr::null_mut()
+        } else {
+            ::core::ptr::with_exposed_provenance_mut(ptr.expose_provenance() << 1)
+        }
+    }
+
     pub(super) fn yuv_config_to_image(
         img: &mut aom_image_t,
         yv12: &YV12_BUFFER_CONFIG,
@@ -150,9 +163,9 @@ mod core {
             bps *= 2;
             img.fmt |= AOM_IMG_FMT_HIGHBITDEPTH as u32;
             img.bit_depth = yv12.bit_depth;
-            img.planes[AOM_PLANE_Y as usize] = planes.y_buffer.map_addr(|addr| addr << 1);
-            img.planes[AOM_PLANE_U as usize] = planes.u_buffer.map_addr(|addr| addr << 1);
-            img.planes[AOM_PLANE_V as usize] = planes.v_buffer.map_addr(|addr| addr << 1);
+            img.planes[AOM_PLANE_Y as usize] = recover_hbd_plane_ptr(planes.y_buffer);
+            img.planes[AOM_PLANE_U as usize] = recover_hbd_plane_ptr(planes.u_buffer);
+            img.planes[AOM_PLANE_V as usize] = recover_hbd_plane_ptr(planes.v_buffer);
             img.stride[AOM_PLANE_Y as usize] = 2 * planes.y_stride;
             img.stride[AOM_PLANE_U as usize] = 2 * planes.uv_stride;
             img.stride[AOM_PLANE_V as usize] = 2 * planes.uv_stride;
@@ -228,6 +241,7 @@ mod tests {
     #[test]
     fn roundtrip_lbd_and_hbd_geometry_and_color_metadata() {
         let mut y_buf = [0u16; 64];
+        y_buf[0] = 0x035A;
         let mut u_buf = [0u16; 16];
         let mut v_buf = [0u16; 16];
 
@@ -287,11 +301,123 @@ mod tests {
             assert_eq!(yv12.c2rust_unnamed_3.c2rust_unnamed.uv_stride, 64);
             yv12.bit_depth = 10;
             yuvconfig2image(&raw mut dst, &raw const yv12, ::core::ptr::null_mut());
+            assert_eq!(dst.planes[0].cast::<u16>().read(), 0x035A);
         }
         assert_eq!(dst.fmt, AOM_IMG_FMT_I44416);
         assert_eq!(dst.bit_depth, 10);
         assert_eq!(dst.bps, 48);
         assert_eq!(dst.stride, [128, 128, 128]);
         assert_eq!(dst.planes[0] as usize, y_buf.as_ptr() as usize);
+    }
+
+    #[test]
+    fn hbd_yuvconfig2image_recovers_provenance_for_allocated_frame() {
+        use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
+        use crate::aom_scale::generic::yv12config::{
+            aom_alloc_frame_buffer, aom_free_frame_buffer,
+        };
+
+        // 10-bit I420 frame buffer: yv12config exposes `buffer_alloc` provenance
+        // and stores halved HBD pointers with `without_provenance_mut`.
+        let mut yv12 = zeroed_yv12();
+        // SAFETY: `yv12` is a zero-initialized local `YV12_BUFFER_CONFIG`.
+        let rc =
+            unsafe { aom_alloc_frame_buffer(&raw mut yv12, 16, 16, 1, 1, 1, 32, 32, false, 0) };
+        assert_eq!(rc, 0);
+        yv12.bit_depth = 10;
+
+        let mut img = zeroed_img();
+        // SAFETY: `yv12` holds a freshly allocated 16x16 HBD I420 buffer with
+        // valid Y/U/V planes and exposed provenance on `buffer_alloc`.
+        unsafe {
+            let y_stride = yv12.c2rust_unnamed_3.c2rust_unnamed.y_stride as usize;
+            let uv_stride = yv12.c2rust_unnamed_3.c2rust_unnamed.uv_stride as usize;
+            let y_ptr = CONVERT_TO_SHORTPTR(yv12.c2rust_unnamed_4.c2rust_unnamed.y_buffer);
+            let u_ptr = CONVERT_TO_SHORTPTR(yv12.c2rust_unnamed_4.c2rust_unnamed.u_buffer);
+            let v_ptr = CONVERT_TO_SHORTPTR(yv12.c2rust_unnamed_4.c2rust_unnamed.v_buffer);
+
+            y_ptr.write(0x0123);
+            y_ptr.add(y_stride + 3).write(0x03A5);
+            u_ptr.write(0x0246);
+            u_ptr.add(uv_stride + 1).write(0x02B7);
+            v_ptr.write(0x0357);
+            v_ptr.add(uv_stride + 2).write(0x03C9);
+
+            yuvconfig2image(&raw mut img, &raw const yv12, ::core::ptr::null_mut());
+
+            assert_eq!(img.fmt, AOM_IMG_FMT_I42016);
+            assert_eq!(img.bit_depth, 10);
+            assert_eq!(img.bps, 24);
+            assert_eq!(img.stride[AOM_PLANE_Y as usize], (2 * y_stride) as i32);
+            assert_eq!(img.stride[AOM_PLANE_U as usize], (2 * uv_stride) as i32);
+            assert_eq!(img.stride[AOM_PLANE_V as usize], (2 * uv_stride) as i32);
+
+            let img_y = img.planes[AOM_PLANE_Y as usize];
+            let img_u = img.planes[AOM_PLANE_U as usize];
+            let img_v = img.planes[AOM_PLANE_V as usize];
+            assert_eq!(img_y.cast::<u16>().read(), 0x0123);
+            assert_eq!(
+                img_y
+                    .add(img.stride[AOM_PLANE_Y as usize] as usize)
+                    .cast::<u16>()
+                    .add(3)
+                    .read(),
+                0x03A5
+            );
+            assert_eq!(img_u.cast::<u16>().read(), 0x0246);
+            assert_eq!(
+                img_u
+                    .add(img.stride[AOM_PLANE_U as usize] as usize)
+                    .cast::<u16>()
+                    .add(1)
+                    .read(),
+                0x02B7
+            );
+            assert_eq!(img_v.cast::<u16>().read(), 0x0357);
+            assert_eq!(
+                img_v
+                    .add(img.stride[AOM_PLANE_V as usize] as usize)
+                    .cast::<u16>()
+                    .add(2)
+                    .read(),
+                0x03C9
+            );
+
+            assert_eq!(aom_free_frame_buffer(&raw mut yv12), 0);
+        }
+
+        // 12-bit monochrome frame buffer (`alloc_y_plane_only = 1`): U/V are null.
+        let mut mono_yv12 = zeroed_yv12();
+        // SAFETY: `mono_yv12` is a zero-initialized local `YV12_BUFFER_CONFIG`.
+        let mono_rc = unsafe {
+            aom_alloc_frame_buffer(&raw mut mono_yv12, 16, 16, 1, 1, 1, 32, 32, false, 1)
+        };
+        assert_eq!(mono_rc, 0);
+        mono_yv12.bit_depth = 12;
+        mono_yv12.monochrome = 1;
+
+        let mut mono_img = zeroed_img();
+        // SAFETY: `mono_yv12` holds a freshly allocated 12-bit Y-only buffer.
+        unsafe {
+            let y_ptr = CONVERT_TO_SHORTPTR(mono_yv12.c2rust_unnamed_4.c2rust_unnamed.y_buffer);
+            y_ptr.write(0x0ABC);
+
+            yuvconfig2image(
+                &raw mut mono_img,
+                &raw const mono_yv12,
+                ::core::ptr::null_mut(),
+            );
+
+            assert_eq!(mono_img.bit_depth, 12);
+            assert_eq!(mono_img.monochrome, 1);
+            assert_eq!(
+                mono_img.planes[AOM_PLANE_Y as usize].cast::<u16>().read(),
+                0x0ABC
+            );
+            assert!(mono_img.planes[AOM_PLANE_U as usize].is_null());
+            assert!(mono_img.planes[AOM_PLANE_V as usize].is_null());
+
+            assert_eq!(aom_free_frame_buffer(&raw mut mono_yv12), 0);
+        }
     }
 }
