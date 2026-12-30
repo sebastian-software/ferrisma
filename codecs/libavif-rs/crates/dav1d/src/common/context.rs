@@ -45,7 +45,6 @@ use crate::common::picture::{
     dav1d_picture_alloc_copy, dav1d_picture_move_ref, dav1d_thread_picture_move_ref,
     dav1d_thread_picture_unref, PictureAllocator,
 };
-use crate::common::refmvs::dav1d_refmvs_dsp_init;
 use crate::common::thread_task::{dav1d_task_delayed_fg, dav1d_worker_task};
 use crate::common::wedge::dav1d_init_ii_wedge_masks;
 use crate::decoder::Settings;
@@ -195,6 +194,7 @@ unsafe fn init_frame_owned_fields(f: *mut Dav1dFrameContext) {
     (&raw mut (*f).prev_segmap_ref).write(None);
     (&raw mut (*f).in_cdf.ref_0).write(None);
     (&raw mut (*f).out_cdf.ref_0).write(None);
+    (&raw mut (*f).rf).write(RefMvsFrame::new());
 }
 
 /// Drops all Rust-owned fields of a [`Dav1dFrameContext`] before its raw allocation is freed.
@@ -212,6 +212,7 @@ unsafe fn drop_frame_owned_fields(f: *mut Dav1dFrameContext) {
     (&raw mut (*f).prev_segmap_ref).drop_in_place();
     (&raw mut (*f).in_cdf.ref_0).drop_in_place();
     (&raw mut (*f).out_cdf.ref_0).drop_in_place();
+    (&raw mut (*f).rf).drop_in_place();
 }
 
 /// Fills a context of zeros. After an error, [`free_context`] can free the first part of it.
@@ -283,6 +284,7 @@ unsafe fn init(
     (*f).lf.last_sharpness = -1;
     for index in 0..threads as usize {
         let t = (*c).tc.add(index);
+        (&raw mut (*t).rt).write(RefMvsTile::EMPTY);
         (*t).f = (*c).fc;
         (*t).task_thread.ttd = &raw mut (*c).task_thread;
         (*t).c = c;
@@ -290,7 +292,6 @@ unsafe fn init(
             start_thread(t, attributes)?;
         }
     }
-    dav1d_refmvs_dsp_init(&raw mut (*c).refmvs_dsp);
     Ok(())
 }
 
@@ -620,7 +621,6 @@ unsafe fn free_frame(c: *const Dav1dContext, f: *mut Dav1dFrameContext) {
     free((*f).lf.lr_mask.cast());
     free((*f).lf.tx_lpf_right_edge[0].cast());
     free((*f).lf.start_of_tile_row.cast());
-    free_aligned((*f).rf.r.cast());
     free_aligned((*f).lf.cdef_line_buf.cast());
     free_aligned((*f).lf.lr_line_buf.cast());
     drop_frame_owned_fields(f);

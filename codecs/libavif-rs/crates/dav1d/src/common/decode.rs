@@ -78,7 +78,8 @@ use crate::common::picture::{
 use crate::common::qm::dav1d_qm_tbl;
 use crate::common::r#ref::Dav1dRef;
 use crate::common::refmvs::{
-    dav1d_refmvs_find, dav1d_refmvs_init_frame, dav1d_refmvs_tile_sbrow_init,
+    dav1d_refmvs_find, dav1d_refmvs_init_frame, dav1d_refmvs_load_tmvs, dav1d_refmvs_save_tmvs,
+    dav1d_refmvs_splat_mv, dav1d_refmvs_tile_sbrow_init,
 };
 use crate::common::tables::{
     dav1d_al_part_ctx, dav1d_block_dimensions, dav1d_block_sizes, dav1d_comp_inter_pred_modes,
@@ -190,58 +191,6 @@ static interintra_allowed_mask: u32 = (1 << BS_32x32 as i32
     | 1 << BS_16x8 as i32
     | 1 << BS_8x16 as i32
     | 1 << BS_8x8 as i32) as u32;
-#[inline]
-unsafe extern "C" fn dav1d_refmvs_save_tmvs(
-    dsp: *const Dav1dRefmvsDSPContext,
-    rt: *const refmvs_tile,
-    col_start8: i32,
-    mut col_end8: i32,
-    row_start8: i32,
-    mut row_end8: i32,
-) {
-    let rf: *const refmvs_frame = (*rt).rf;
-    if !(row_start8 >= 0) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"dav1d_refmvs_save_tmvs\0",
-            ))
-            .as_ptr(),
-            b"refmvs.h\0" as *const u8 as *const core::ffi::c_char,
-            148,
-            b"row_start8 >= 0\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    if !((row_end8 - row_start8) as u32 <= 16 as u32) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"dav1d_refmvs_save_tmvs\0",
-            ))
-            .as_ptr(),
-            b"refmvs.h\0" as *const u8 as *const core::ffi::c_char,
-            149,
-            b"(unsigned) (row_end8 - row_start8) <= 16U\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    row_end8 = imin(row_end8, (*rf).ih8);
-    col_end8 = imin(col_end8, (*rf).iw8);
-    let stride: isize = (*rf).rp_stride;
-    let ref_sign: *const u8 = ((*rf).mfmv_sign).as_ptr();
-    let rp: *mut refmvs_temporal_block = &raw mut *((*rf).rp)
-        .offset((row_start8 as isize * stride) as isize)
-        as *mut refmvs_temporal_block;
-    ((*dsp).save_tmvs).expect("non-null function pointer")(
-        rp,
-        stride,
-        ((*rt).r).as_ptr().offset(6),
-        ref_sign,
-        col_end8,
-        row_end8,
-        col_start8,
-        row_start8,
-    );
-}
 #[inline]
 unsafe extern "C" fn get_intra_ctx(
     a: *const BlockContext,
@@ -2164,11 +2113,11 @@ unsafe extern "C" fn splat_oneref_mv(
         };
         init
     });
-    ((*c).refmvs_dsp.splat_mv).expect("non-null function pointer")(
-        &raw mut *((*t).rt.r)
-            .as_mut_ptr()
-            .offset((((*t).by & 31) + 5) as isize),
-        &tmpl.0,
+    dav1d_refmvs_splat_mv(
+        &*(&raw const (*(*t).f).rf),
+        &*(&raw const (*t).rt),
+        (((*t).by & 31) + 5) as usize,
+        tmpl.0,
         (*t).bx,
         bw4,
         bh4,
@@ -2205,11 +2154,11 @@ unsafe extern "C" fn splat_intrabc_mv(
         };
         init
     });
-    ((*c).refmvs_dsp.splat_mv).expect("non-null function pointer")(
-        &raw mut *((*t).rt.r)
-            .as_mut_ptr()
-            .offset((((*t).by & 31) + 5) as isize),
-        &tmpl.0,
+    dav1d_refmvs_splat_mv(
+        &*(&raw const (*(*t).f).rf),
+        &*(&raw const (*t).rt),
+        (((*t).by & 31) + 5) as usize,
+        tmpl.0,
         (*t).bx,
         bw4,
         bh4,
@@ -2264,11 +2213,11 @@ unsafe extern "C" fn splat_tworef_mv(
         };
         init
     });
-    ((*c).refmvs_dsp.splat_mv).expect("non-null function pointer")(
-        &raw mut *((*t).rt.r)
-            .as_mut_ptr()
-            .offset((((*t).by & 31) + 5) as isize),
-        &tmpl.0,
+    dav1d_refmvs_splat_mv(
+        &*(&raw const (*(*t).f).rf),
+        &*(&raw const (*t).rt),
+        (((*t).by & 31) + 5) as usize,
+        tmpl.0,
         (*t).bx,
         bw4,
         bh4,
@@ -2300,11 +2249,11 @@ unsafe extern "C" fn splat_intraref(
         };
         init
     });
-    ((*c).refmvs_dsp.splat_mv).expect("non-null function pointer")(
-        &raw mut *((*t).rt.r)
-            .as_mut_ptr()
-            .offset((((*t).by & 31) + 5) as isize),
-        &tmpl.0,
+    dav1d_refmvs_splat_mv(
+        &*(&raw const (*(*t).f).rf),
+        &*(&raw const (*t).rt),
+        (((*t).by & 31) + 5) as usize,
+        tmpl.0,
         (*t).bx,
         bw4,
         bh4,
@@ -3752,10 +3701,12 @@ unsafe extern "C" fn decode_b(
         let mut n_mvs: i32 = 0;
         let mut ctx_1: i32 = 0;
         dav1d_refmvs_find(
-            &raw mut (*t).rt,
-            mvstack.as_mut_ptr(),
-            &raw mut n_mvs,
-            &raw mut ctx_1,
+            &*(&raw const (*f).rf),
+            &*(*f).frame_hdr,
+            &*(&raw const (*t).rt),
+            &mut mvstack,
+            &mut n_mvs,
+            &mut ctx_1,
             refmvs_refpair {
                 ref_0: [0 as i8, -1 as i8],
             },
@@ -4258,10 +4209,12 @@ unsafe extern "C" fn decode_b(
             let mut n_mvs_0: i32 = 0;
             let mut ctx_3: i32 = 0;
             dav1d_refmvs_find(
-                &raw mut (*t).rt,
-                mvstack_0.as_mut_ptr(),
-                &raw mut n_mvs_0,
-                &raw mut ctx_3,
+                &*(&raw const (*f).rf),
+                &*(*f).frame_hdr,
+                &*(&raw const (*t).rt),
+                &mut mvstack_0,
+                &mut n_mvs_0,
+                &mut ctx_3,
                 refmvs_refpair {
                     ref_0: [
                         ((*b).c2rust_unnamed.c2rust_unnamed_0.ref_0[0] as i32 + 1) as i8,
@@ -4479,10 +4432,12 @@ unsafe extern "C" fn decode_b(
             let mut n_mvs_1: i32 = 0;
             let mut ctx_4: i32 = 0;
             dav1d_refmvs_find(
-                &raw mut (*t).rt,
-                mvstack_1.as_mut_ptr(),
-                &raw mut n_mvs_1,
-                &raw mut ctx_4,
+                &*(&raw const (*f).rf),
+                &*(*f).frame_hdr,
+                &*(&raw const (*t).rt),
+                &mut mvstack_1,
+                &mut n_mvs_1,
+                &mut ctx_4,
                 refmvs_refpair {
                     ref_0: [
                         ((*b).c2rust_unnamed.c2rust_unnamed_0.ref_0[0] as i32 + 1) as i8,
@@ -5032,10 +4987,12 @@ unsafe extern "C" fn decode_b(
             let mut n_mvs_2: i32 = 0;
             let mut ctx_6: i32 = 0;
             dav1d_refmvs_find(
-                &raw mut (*t).rt,
-                mvstack_2.as_mut_ptr(),
-                &raw mut n_mvs_2,
-                &raw mut ctx_6,
+                &*(&raw const (*f).rf),
+                &*(*f).frame_hdr,
+                &*(&raw const (*t).rt),
+                &mut mvstack_2,
+                &mut n_mvs_2,
+                &mut ctx_6,
                 refmvs_refpair {
                     ref_0: [
                         ((*b).c2rust_unnamed.c2rust_unnamed_0.ref_0[0] as i32 + 1) as i8,
@@ -7415,8 +7372,8 @@ pub unsafe extern "C" fn dav1d_decode_tile_sbrow(t: *mut Dav1dTaskContext) -> i3
         || (*(*f).frame_hdr).allow_intrabc as i32 != 0
     {
         dav1d_refmvs_tile_sbrow_init(
-            &raw mut (*t).rt,
-            &(*f).rf,
+            &mut *(&raw mut (*t).rt),
+            &*(&raw const (*f).rf),
             (*ts).tiling.col_start,
             (*ts).tiling.col_end,
             (*ts).tiling.row_start,
@@ -7430,8 +7387,9 @@ pub unsafe extern "C" fn dav1d_decode_tile_sbrow(t: *mut Dav1dTaskContext) -> i3
         ((*(*f).frame_hdr).frame_type as u32 & 1 as u32 == 0) as i32,
     );
     if (*(*f).c).n_tc > 1 as u32 && (*(*f).frame_hdr).use_ref_frame_mvs as i32 != 0 {
-        ((*(*f).c).refmvs_dsp.load_tmvs).expect("non-null function pointer")(
-            &(*f).rf,
+        dav1d_refmvs_load_tmvs(
+            &*(&raw const (*f).rf),
+            &*(&raw const (*f).ref_mvs_ref),
             (*ts).tiling.row,
             (*ts).tiling.col_start >> 1,
             (*ts).tiling.col_end >> 1,
@@ -7561,8 +7519,11 @@ pub unsafe extern "C" fn dav1d_decode_tile_sbrow(t: *mut Dav1dTaskContext) -> i3
         && (*(*f).frame_hdr).frame_type as u32 & 1 as u32 != 0
     {
         dav1d_refmvs_save_tmvs(
-            &(*(*f).c).refmvs_dsp,
-            &raw mut (*t).rt,
+            &*(&raw const (*f).rf),
+            &*(&raw const (*t).rt),
+            (*(&raw const (*f).mvs_ref))
+                .as_ref()
+                .expect("mvs_ref allocated for inter frame"),
             (*ts).tiling.col_start >> 1,
             (*ts).tiling.col_end >> 1,
             (*t).by >> 1,
@@ -8177,16 +8138,14 @@ pub unsafe extern "C" fn dav1d_decode_frame_init(f: *mut Dav1dFrameContext) -> i
                                                                                         || (*(*f).frame_hdr).allow_intrabc as i32 != 0
                                                                                     {
                                                                                         let ret: i32 = dav1d_refmvs_init_frame(
-                                                                                            &raw mut (*f).rf,
-                                                                                            (*f).seq_hdr,
-                                                                                            (*f).frame_hdr,
-                                                                                            ((*f).refpoc).as_mut_ptr() as *const u8,
-                                                                                            (*f).mvs,
-                                                                                            ((*f).refrefpoc).as_mut_ptr() as *const [u8; 7],
-                                                                                            ((*f).ref_mvs).as_mut_ptr()
-                                                                                                as *const *mut refmvs_temporal_block,
+                                                                                            &mut *(&raw mut (*f).rf),
+                                                                                            &*(*f).seq_hdr,
+                                                                                            &*(*f).frame_hdr,
+                                                                                            &*(&raw const (*f).refpoc),
+                                                                                            &*(&raw const (*f).refrefpoc),
+                                                                                            &*(&raw const (*f).ref_mvs_ref),
                                                                                             (*(*f).c).n_tc as i32,
-                                                                                        ) as i32;
+                                                                                        );
                                                                                         if ret < 0 {
                                                                                             current_block = 2;
                                                                                         } else {
@@ -8518,8 +8477,9 @@ pub unsafe extern "C" fn dav1d_decode_frame_main(f: *mut Dav1dFrameContext) -> i
             (*t).by = sby << 4 + (*(*f).seq_hdr).sb128 as i32;
             let by_end: i32 = (*t).by + (*f).sb_step >> 1;
             if (*(*f).frame_hdr).use_ref_frame_mvs != 0 {
-                ((*(*f).c).refmvs_dsp.load_tmvs).expect("non-null function pointer")(
-                    &raw mut (*f).rf,
+                dav1d_refmvs_load_tmvs(
+                    &*(&raw const (*f).rf),
+                    &*(&raw const (*f).ref_mvs_ref),
                     tile_row,
                     0,
                     (*f).bw >> 1,
@@ -8540,8 +8500,11 @@ pub unsafe extern "C" fn dav1d_decode_frame_main(f: *mut Dav1dFrameContext) -> i
             }
             if (*(*f).frame_hdr).frame_type as u32 & 1 as u32 != 0 {
                 dav1d_refmvs_save_tmvs(
-                    &(*(*f).c).refmvs_dsp,
-                    &raw mut (*t).rt,
+                    &*(&raw const (*f).rf),
+                    &*(&raw const (*t).rt),
+                    (*(&raw const (*f).mvs_ref))
+                        .as_ref()
+                        .expect("mvs_ref allocated for inter frame"),
                     0,
                     (*f).bw >> 1,
                     (*t).by >> 1,
@@ -9038,12 +9001,6 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                                                         res = -12;
                                                         current_block = 25;
                                                     } else {
-                                                        (*f).mvs = (*f)
-                                                            .mvs_ref
-                                                            .as_ref()
-                                                            .unwrap()
-                                                            .as_mut_ptr()
-                                                            .cast::<refmvs_temporal_block>();
                                                         if (*(*f).frame_hdr).allow_intrabc == 0 {
                                                             let mut i_0: i32 = 0;
                                                             while i_0 < 7 {
@@ -9090,16 +9047,10 @@ pub unsafe extern "C" fn dav1d_submit_frame(c: *mut Dav1dContext) -> i32 {
                                                                             && ref_h == (*f).bh
                                                                     })
                                                                 {
-                                                                    (*f).ref_mvs[i_1 as usize] =
-                                                                        refmvs
-                                                                            .as_mut_ptr()
-                                                                            .cast::<refmvs_temporal_block>();
                                                                     (*f).ref_mvs_ref
                                                                         [i_1 as usize] =
                                                                         Some(refmvs.clone());
                                                                 } else {
-                                                                    (*f).ref_mvs[i_1 as usize] = 0
-                                                                        as *mut refmvs_temporal_block;
                                                                     (*f).ref_mvs_ref
                                                                         [i_1 as usize] = None;
                                                                 }

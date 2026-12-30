@@ -87,6 +87,26 @@ impl Dav1dRef {
         }
     }
 
+    /// Loads `N` bytes starting at `byte_offset` using relaxed atomic loads.
+    #[inline]
+    pub(crate) fn load_bytes<const N: usize>(&self, byte_offset: usize) -> [u8; N] {
+        match &*self.0 {
+            RefPayload::Aligned(buf) => buf.load_bytes(byte_offset),
+            RefPayload::Pooled(buf) => buf.load_bytes(byte_offset),
+            RefPayload::ItutT35(_) => panic!("load_bytes called on ITU-T T.35 ref"),
+        }
+    }
+
+    /// Stores `N` bytes starting at `byte_offset` using relaxed atomic stores.
+    #[inline]
+    pub(crate) fn store_bytes<const N: usize>(&self, byte_offset: usize, bytes: [u8; N]) {
+        match &*self.0 {
+            RefPayload::Aligned(buf) => buf.store_bytes(byte_offset, bytes),
+            RefPayload::Pooled(buf) => buf.store_bytes(byte_offset, bytes),
+            RefPayload::ItutT35(_) => panic!("store_bytes called on ITU-T T.35 ref"),
+        }
+    }
+
     /// Returns `true` if this is the sole strong reference to the underlying payload.
     #[inline]
     pub(crate) fn is_unique(&self) -> bool {

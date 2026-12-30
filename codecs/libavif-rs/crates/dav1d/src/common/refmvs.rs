@@ -25,290 +25,476 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Ported from upstream/dav1d/src/refmvs.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+// Ported from upstream/dav1d/src/refmvs.c and src/refmvs.h.
 
+#![forbid(unsafe_code)]
+
+use core::mem;
+#[cfg(feature = "port-test-bridges")]
+use core::mem::MaybeUninit;
+use core::ptr;
+use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+
+use crate::common::r#ref::Dav1dRef;
 use crate::common::tables::dav1d_block_dimensions;
+use crate::platform::fault_fails;
 use crate::types::*;
 
-extern "C" {
-    fn abs(_: i32) -> i32;
+/// Out-of-memory error code matching `-ENOMEM`.
+const OUT_OF_MEMORY: i32 = -libc::ENOMEM;
+
+/// Sentinel stored in [`RefMvsTile::r_row_offsets`] for unused row slots (`off + 1`, `off + 3`).
+///
+/// Chosen as `isize::MAX as usize` rather than `usize::MAX` so `INVALID_ROW + bx4` can never
+/// wrap around to a small valid index in release builds and always fails bounds checks if reached.
+const INVALID_ROW: usize = isize::MAX as usize;
+
+/// Number of 12-byte [`AtomicRefmvsBlock`] entries per 64-byte-aligned chunk (`16 * 12 = 192 = 3 * 64`).
+const BLOCKS_PER_CHUNK: usize = 16;
+
+/// Packed byte size of [`refmvs_temporal_block`] in pooled `Dav1dRef` buffers.
+const TEMPORAL_BLOCK_BYTES: usize = mem::size_of::<refmvs_temporal_block>();
+
+const _: () = assert!(TEMPORAL_BLOCK_BYTES == 5);
+
+/// Interior-mutable, layout-identical cell for a single [`refmvs_block`] (12 bytes, align 4).
+///
+/// Storing `[AtomicU32; 3]` makes `&RefMvsBlockBuf` `Send + Sync` and legally interior-mutable
+/// across disjoint tile columns when multiple worker threads decode the same tile row concurrently.
+#[repr(C, align(4))]
+struct AtomicRefmvsBlock([AtomicU32; 3]);
+
+impl AtomicRefmvsBlock {
+    #[inline]
+    fn zeroed() -> Self {
+        Self([const { AtomicU32::new(0) }; 3])
+    }
+
+    #[inline]
+    fn load(&self) -> refmvs_block {
+        refmvs_block::from_u32_words([
+            self.0[0].load(Ordering::Relaxed),
+            self.0[1].load(Ordering::Relaxed),
+            self.0[2].load(Ordering::Relaxed),
+        ])
+    }
+
+    #[inline]
+    fn store(&self, block: refmvs_block) {
+        let [w0, w1, w2] = block.to_u32_words();
+        self.0[0].store(w0, Ordering::Relaxed);
+        self.0[1].store(w1, Ordering::Relaxed);
+        self.0[2].store(w2, Ordering::Relaxed);
+    }
 }
-#[inline]
-unsafe extern "C" fn imax(a: i32, b: i32) -> i32 {
-    return if a > b { a } else { b };
+
+/// 64-byte-aligned group of 16 contiguous [`AtomicRefmvsBlock`] cells with zero padding.
+#[repr(C, align(64))]
+struct RefmvsBlockChunk([AtomicRefmvsBlock; BLOCKS_PER_CHUNK]);
+
+impl RefmvsBlockChunk {
+    #[inline]
+    fn zeroed() -> Self {
+        Self(core::array::from_fn(|_| AtomicRefmvsBlock::zeroed()))
+    }
 }
-#[inline]
-unsafe extern "C" fn imin(a: i32, b: i32) -> i32 {
-    return if a < b { a } else { b };
+
+const _: () = assert!(
+    mem::size_of::<AtomicRefmvsBlock>() == mem::size_of::<refmvs_block>()
+        && mem::align_of::<AtomicRefmvsBlock>() == mem::align_of::<refmvs_block>()
+        && mem::size_of::<RefmvsBlockChunk>() == BLOCKS_PER_CHUNK * mem::size_of::<refmvs_block>()
+        && mem::align_of::<RefmvsBlockChunk>() == 64
+);
+
+/// Owned, 64-byte-aligned, interior-mutable grid of [`refmvs_block`] entries.
+pub(crate) struct RefMvsBlockBuf {
+    chunks: Vec<RefmvsBlockChunk>,
 }
+
+impl RefMvsBlockBuf {
+    pub(crate) const fn new() -> Self {
+        Self { chunks: Vec::new() }
+    }
+
+    fn try_alloc_zeroed(block_count: usize) -> Option<Self> {
+        let chunk_count = block_count.checked_add(BLOCKS_PER_CHUNK - 1)? / BLOCKS_PER_CHUNK;
+        let mut chunks = Vec::new();
+        chunks.try_reserve_exact(chunk_count).ok()?;
+        chunks.resize_with(chunk_count, RefmvsBlockChunk::zeroed);
+        Some(Self { chunks })
+    }
+
+    #[inline]
+    fn load(&self, index: usize) -> refmvs_block {
+        self.chunks[index >> 4].0[index & (BLOCKS_PER_CHUNK - 1)].load()
+    }
+
+    #[inline]
+    fn store(&self, index: usize, block: refmvs_block) {
+        self.chunks[index >> 4].0[index & (BLOCKS_PER_CHUNK - 1)].store(block);
+    }
+
+    /// Returns a raw `*mut refmvs_block` pointing to `offset` with interior-mutable provenance
+    /// over the entire allocation, for callers not yet rewritten to safe slices.
+    #[inline]
+    fn row_raw_ptr(&self, offset: usize) -> *mut refmvs_block {
+        debug_assert!(offset <= self.chunks.len() * BLOCKS_PER_CHUNK);
+        self.chunks
+            .as_slice()
+            .as_ptr()
+            .cast::<refmvs_block>()
+            .cast_mut()
+            .wrapping_add(offset)
+    }
+}
+
+/// Interior-mutable cell for projected temporal MVs (`rf.rp_proj`).
+pub(crate) struct AtomicTemporalBlock {
+    mv: AtomicU32,
+    ref_0: AtomicU8,
+}
+
+impl AtomicTemporalBlock {
+    #[inline]
+    fn zeroed() -> Self {
+        Self {
+            mv: AtomicU32::new(0),
+            ref_0: AtomicU8::new(0),
+        }
+    }
+
+    #[inline]
+    fn load(&self) -> refmvs_temporal_block {
+        refmvs_temporal_block {
+            mv: mv::from_n(self.mv.load(Ordering::Relaxed)),
+            ref_0: self.ref_0.load(Ordering::Relaxed),
+        }
+    }
+
+    #[inline]
+    fn store(&self, mv_val: mv, ref_val: u8) {
+        self.mv.store(mv_val.to_n(), Ordering::Relaxed);
+        self.ref_0.store(ref_val, Ordering::Relaxed);
+    }
+
+    #[inline]
+    fn set_invalid(&self) {
+        self.mv.store(INVALID_MV, Ordering::Relaxed);
+    }
+}
+
+/// Per-frame motion vector reference tracking state (`refmvs_frame`).
+pub(crate) struct RefMvsFrame {
+    pub iw4: i32,
+    pub ih4: i32,
+    pub iw8: i32,
+    pub ih8: i32,
+    pub sbsz: i32,
+    pub use_ref_frame_mvs: bool,
+    pub sign_bias: [u8; 7],
+    pub mfmv_sign: [u8; 7],
+    pub pocdiff: [i8; 7],
+    pub mfmv_ref: [u8; 3],
+    pub mfmv_ref2cur: [i8; 3],
+    pub mfmv_ref2ref: [[u8; 7]; 3],
+    pub n_mfmvs: usize,
+    pub n_blocks: i32,
+    pub rp_stride: usize,
+    pub n_tile_threads: i32,
+    r: RefMvsBlockBuf,
+    rp_proj: Vec<AtomicTemporalBlock>,
+}
+
+impl RefMvsFrame {
+    pub(crate) const fn new() -> Self {
+        Self {
+            iw4: 0,
+            ih4: 0,
+            iw8: 0,
+            ih8: 0,
+            sbsz: 0,
+            use_ref_frame_mvs: false,
+            sign_bias: [0; 7],
+            mfmv_sign: [0; 7],
+            pocdiff: [0; 7],
+            mfmv_ref: [0; 3],
+            mfmv_ref2cur: [0; 3],
+            mfmv_ref2ref: [[0; 7]; 3],
+            n_mfmvs: 0,
+            n_blocks: 0,
+            rp_stride: 0,
+            n_tile_threads: 0,
+            r: RefMvsBlockBuf::new(),
+            rp_proj: Vec::new(),
+        }
+    }
+}
+
+/// Per-tile/sbrow motion vector reference view (`refmvs_tile`).
+#[derive(Copy, Clone)]
+pub(crate) struct RefMvsTile {
+    /// Raw row pointers kept for `decode.rs` / `recon_tmpl.rs` callers until D9/D10.
+    pub r: [*mut refmvs_block; 37],
+    /// Element offsets into [`RefMvsFrame::r`] corresponding 1-to-1 with [`Self::r`].
+    r_row_offsets: [usize; 37],
+    /// Base element offset into [`RefMvsFrame::rp_proj`] for this tile row.
+    rp_proj_base: usize,
+    pub tile_col: refmvs_tile_range,
+    pub tile_row: refmvs_tile_range,
+}
+
+impl RefMvsTile {
+    pub(crate) const EMPTY: Self = Self {
+        r: [ptr::null_mut(); 37],
+        r_row_offsets: [INVALID_ROW; 37],
+        rp_proj_base: 0,
+        tile_col: refmvs_tile_range { start: 0, end: 0 },
+        tile_row: refmvs_tile_range { start: 0, end: 0 },
+    };
+
+    #[inline]
+    fn set_row(&mut self, slot: usize, offset: Option<usize>, buf: &RefMvsBlockBuf) {
+        match offset {
+            Some(off) => {
+                self.r_row_offsets[slot] = off;
+                self.r[slot] = buf.row_raw_ptr(off);
+            }
+            None => {
+                self.r_row_offsets[slot] = INVALID_ROW;
+                self.r[slot] = ptr::null_mut();
+            }
+        }
+    }
+
+    #[inline]
+    fn swap_rows(&mut self, a: usize, b: usize) {
+        self.r_row_offsets.swap(a, b);
+        self.r.swap(a, b);
+    }
+}
+
 #[inline]
-unsafe extern "C" fn iclip(v: i32, min: i32, max: i32) -> i32 {
-    return if v < min {
-        min
-    } else if v > max {
-        max
+fn apply_sign(v: i32, s: i32) -> i32 {
+    if s < 0 {
+        v.wrapping_neg()
     } else {
         v
-    };
+    }
 }
+
 #[inline]
-unsafe extern "C" fn apply_sign(v: i32, s: i32) -> i32 {
-    return if s < 0 { -v } else { v };
-}
-#[inline]
-unsafe extern "C" fn get_poc_diff(order_hint_n_bits: i32, poc0: i32, poc1: i32) -> i32 {
+fn get_poc_diff(order_hint_n_bits: i32, poc0: i32, poc1: i32) -> i32 {
     if order_hint_n_bits == 0 {
         return 0;
     }
-    let mask: i32 = 1 << order_hint_n_bits - 1;
-    let diff: i32 = poc0 - poc1;
-    return (diff & mask - 1) - (diff & mask);
+    let mask = 1i32 << (order_hint_n_bits - 1);
+    let diff = poc0 - poc1;
+    (diff & (mask - 1)) - (diff & mask)
 }
+
 #[inline]
-unsafe extern "C" fn fix_int_mv_precision(mv: *mut mv) {
-    (*mv).c2rust_unnamed.x =
-        (((*mv).c2rust_unnamed.x as i32 - ((*mv).c2rust_unnamed.x as i32 >> 15) + 3) as u32
-            & !(7 as u32)) as i16;
-    (*mv).c2rust_unnamed.y =
-        (((*mv).c2rust_unnamed.y as i32 - ((*mv).c2rust_unnamed.y as i32 >> 15) + 3) as u32
-            & !(7 as u32)) as i16;
+fn fix_int_mv_precision(mv_val: &mut mv) {
+    let x = mv_val.x() as i32;
+    let y = mv_val.y() as i32;
+    let nx = ((x - (x >> 15) + 3) as u32 & !7u32) as i16;
+    let ny = ((y - (y >> 15) + 3) as u32 & !7u32) as i16;
+    *mv_val = mv::yx(ny, nx);
 }
+
 #[inline]
-unsafe extern "C" fn fix_mv_precision(hdr: *const Dav1dFrameHeader, mv: *mut mv) {
-    if (*hdr).force_integer_mv != 0 {
-        fix_int_mv_precision(mv);
-    } else if (*hdr).hp == 0 {
-        (*mv).c2rust_unnamed.x = (((*mv).c2rust_unnamed.x as i32
-            - ((*mv).c2rust_unnamed.x as i32 >> 15)) as u32
-            & !(1 as u32)) as i16;
-        (*mv).c2rust_unnamed.y = (((*mv).c2rust_unnamed.y as i32
-            - ((*mv).c2rust_unnamed.y as i32 >> 15)) as u32
-            & !(1 as u32)) as i16;
+fn fix_mv_precision(hdr: &Dav1dFrameHeader, mv_val: &mut mv) {
+    if hdr.force_integer_mv != 0 {
+        fix_int_mv_precision(mv_val);
+    } else if hdr.hp == 0 {
+        let x = mv_val.x() as i32;
+        let y = mv_val.y() as i32;
+        let nx = ((x - (x >> 15)) as u32 & !1u32) as i16;
+        let ny = ((y - (y >> 15)) as u32 & !1u32) as i16;
+        *mv_val = mv::yx(ny, nx);
     }
 }
+
 #[inline]
-unsafe extern "C" fn get_gmv_2d(
-    gmv: *const Dav1dWarpedMotionParams,
+fn get_gmv_2d(
+    gmv: &Dav1dWarpedMotionParams,
     bx4: i32,
     by4: i32,
     bw4: i32,
     bh4: i32,
-    hdr: *const Dav1dFrameHeader,
+    hdr: &Dav1dFrameHeader,
 ) -> mv {
-    match (*gmv).type_0 as u32 {
-        2 => {
-            if !((*gmv).matrix[5] == (*gmv).matrix[2]) as i32 as core::ffi::c_long != 0 {
-                crate::platform::assertion(
-                    (::core::mem::transmute::<[u8; 11], [core::ffi::c_char; 11]>(*b"get_gmv_2d\0"))
-                        .as_ptr(),
-                    b"env.h\0" as *const u8 as *const core::ffi::c_char,
-                    485,
-                    b"gmv->matrix[5] == gmv->matrix[2]\0" as *const u8 as *const core::ffi::c_char,
-                );
-            } else {
-            };
-            if !((*gmv).matrix[4] == -(*gmv).matrix[3]) as i32 as core::ffi::c_long != 0 {
-                crate::platform::assertion(
-                    (::core::mem::transmute::<[u8; 11], [core::ffi::c_char; 11]>(*b"get_gmv_2d\0"))
-                        .as_ptr(),
-                    b"env.h\0" as *const u8 as *const core::ffi::c_char,
-                    486,
-                    b"gmv->matrix[4] == -gmv->matrix[3]\0" as *const u8 as *const core::ffi::c_char,
-                );
-            } else {
-            };
+    match gmv.type_0 {
+        DAV1D_WM_TYPE_ROT_ZOOM => {
+            debug_assert_eq!(gmv.matrix[5], gmv.matrix[2]);
+            debug_assert_eq!(gmv.matrix[4], gmv.matrix[3].wrapping_neg());
         }
-        1 => {
-            let mut res_0: mv = mv {
-                c2rust_unnamed: {
-                    let init = mv_yx {
-                        y: ((*gmv).matrix[0] >> 13) as i16,
-                        x: ((*gmv).matrix[1] >> 13) as i16,
-                    };
-                    init
-                },
-            };
-            if (*hdr).force_integer_mv != 0 {
-                fix_int_mv_precision(&raw mut res_0);
+        DAV1D_WM_TYPE_TRANSLATION => {
+            let mut res = mv::yx((gmv.matrix[0] >> 13) as i16, (gmv.matrix[1] >> 13) as i16);
+            if hdr.force_integer_mv != 0 {
+                fix_int_mv_precision(&mut res);
             }
-            return res_0;
+            return res;
         }
-        0 => {
-            return mv {
-                c2rust_unnamed: {
-                    let init = mv_yx {
-                        y: 0 as i16,
-                        x: 0 as i16,
-                    };
-                    init
-                },
-            };
-        }
-        3 | _ => {}
+        DAV1D_WM_TYPE_IDENTITY => return mv::ZERO,
+        _ => {}
     }
-    let x: i32 = bx4 * 4 + bw4 * 2 - 1;
-    let y: i32 = by4 * 4 + bh4 * 2 - 1;
-    let xc: i32 = ((*gmv).matrix[2] - (1 << 16)) * x + (*gmv).matrix[3] * y + (*gmv).matrix[0];
-    let yc: i32 = ((*gmv).matrix[5] - (1 << 16)) * y + (*gmv).matrix[4] * x + (*gmv).matrix[1];
-    let shift: i32 = 16 - (3 - ((*hdr).hp == 0) as i32);
-    let round: i32 = 1 << shift >> 1;
-    let mut res: mv = mv {
-        c2rust_unnamed: {
-            let init = mv_yx {
-                y: apply_sign(abs(yc) + round >> shift << ((*hdr).hp == 0) as i32, yc) as i16,
-                x: apply_sign(abs(xc) + round >> shift << ((*hdr).hp == 0) as i32, xc) as i16,
-            };
-            init
-        },
-    };
-    if (*hdr).force_integer_mv != 0 {
-        fix_int_mv_precision(&raw mut res);
+
+    let x = bx4 * 4 + bw4 * 2 - 1;
+    let y = by4 * 4 + bh4 * 2 - 1;
+    let xc = gmv.matrix[2]
+        .wrapping_sub(1 << 16)
+        .wrapping_mul(x)
+        .wrapping_add(gmv.matrix[3].wrapping_mul(y))
+        .wrapping_add(gmv.matrix[0]);
+    let yc = gmv.matrix[5]
+        .wrapping_sub(1 << 16)
+        .wrapping_mul(y)
+        .wrapping_add(gmv.matrix[4].wrapping_mul(x))
+        .wrapping_add(gmv.matrix[1]);
+
+    let hp_zero = i32::from(hdr.hp == 0);
+    let shift = 16 - (3 - hp_zero);
+    let round = (1i32 << shift) >> 1;
+    let mut res = mv::yx(
+        apply_sign(
+            (yc.wrapping_abs().wrapping_add(round) >> shift) << hp_zero,
+            yc,
+        ) as i16,
+        apply_sign(
+            (xc.wrapping_abs().wrapping_add(round) >> shift) << hp_zero,
+            xc,
+        ) as i16,
+    );
+    if hdr.force_integer_mv != 0 {
+        fix_int_mv_precision(&mut res);
     }
-    return res;
+    res
 }
-#[inline]
-unsafe extern "C" fn dav1d_alloc_aligned_internal(
-    sz: usize,
-    align: usize,
-) -> *mut core::ffi::c_void {
-    if (align & align.wrapping_sub(1 as usize) != 0) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"dav1d_alloc_aligned_internal\0",
-            ))
-            .as_ptr(),
-            b"mem.h\0" as *const u8 as *const core::ffi::c_char,
-            90,
-            b"!(align & (align - 1))\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    return crate::platform::alloc_aligned(sz, align);
-}
-#[inline]
-unsafe extern "C" fn dav1d_free_aligned_internal(ptr: *mut core::ffi::c_void) {
-    crate::platform::free_aligned(ptr);
-}
-unsafe extern "C" fn add_spatial_candidate(
-    mvstack: *mut refmvs_candidate,
-    cnt: *mut i32,
+
+#[allow(clippy::too_many_arguments)]
+fn add_spatial_candidate(
+    mvstack: &mut [refmvs_candidate; 8],
+    cnt: &mut usize,
     weight: i32,
-    b: *const refmvs_block,
+    b: &refmvs_block,
     ref_0: refmvs_refpair,
-    gmv: *const mv,
-    have_newmv_match: *mut i32,
-    have_refmv_match: *mut i32,
+    gmv: &[mv; 2],
+    have_newmv_match: &mut i32,
+    have_refmv_match: &mut i32,
 ) {
-    if (*b).mv.mv[0].n == INVALID_MV as u32 {
+    let b_mv = b.mv;
+    if b_mv.mv[0].to_n() == INVALID_MV {
         return;
     }
-    if ref_0.ref_0[1] as i32 == -1 {
-        let mut n: i32 = 0;
-        while n < 2 {
-            if (*b).ref_0.ref_0[n as usize] as i32 == ref_0.ref_0[0] as i32 {
-                let cand_mv: mv =
-                    if (*b).mf as i32 & 1 != 0 && (*gmv.offset(0)).n != INVALID_MV as u32 {
-                        *gmv.offset(0)
-                    } else {
-                        (*b).mv.mv[n as usize]
-                    };
+
+    let b_ref = b.ref_0;
+    let is_global = (b.mf & 1) != 0;
+
+    if ref_0.ref_0[1] == -1 {
+        for n in 0..2 {
+            if b_ref.ref_0[n] == ref_0.ref_0[0] {
+                let cand_mv = if is_global && gmv[0].to_n() != INVALID_MV {
+                    gmv[0]
+                } else {
+                    b_mv.mv[n]
+                };
                 *have_refmv_match = 1;
-                *have_newmv_match |= (*b).mf as i32 >> 1;
-                let last: i32 = *cnt;
-                let mut m: i32 = 0;
-                while m < last {
-                    if (*mvstack.offset(m as isize)).mv.mv[0].n == cand_mv.n {
-                        (*mvstack.offset(m as isize)).weight += weight;
+                *have_newmv_match |= (b.mf as i32) >> 1;
+
+                let last = *cnt;
+                for cand in &mut mvstack[..last] {
+                    if cand.mv.mv[0] == cand_mv {
+                        cand.weight += weight;
                         return;
                     }
-                    m += 1;
                 }
                 if last < 8 {
-                    (*mvstack.offset(last as isize)).mv.mv[0] = cand_mv;
-                    (*mvstack.offset(last as isize)).weight = weight;
+                    mvstack[last].mv.mv[0] = cand_mv;
+                    mvstack[last].weight = weight;
                     *cnt = last + 1;
                 }
                 return;
             }
-            n += 1;
         }
-    } else if (*b).ref_0.pair as i32 == ref_0.pair as i32 {
-        let cand_mv_0: refmvs_mvpair = refmvs_mvpair {
+    } else if b_ref == ref_0 {
+        let cand_mv = refmvs_mvpair {
             mv: [
-                if (*b).mf as i32 & 1 != 0 && (*gmv.offset(0)).n != INVALID_MV as u32 {
-                    *gmv.offset(0)
+                if is_global && gmv[0].to_n() != INVALID_MV {
+                    gmv[0]
                 } else {
-                    (*b).mv.mv[0]
+                    b_mv.mv[0]
                 },
-                if (*b).mf as i32 & 1 != 0 && (*gmv.offset(1)).n != INVALID_MV as u32 {
-                    *gmv.offset(1)
+                if is_global && gmv[1].to_n() != INVALID_MV {
+                    gmv[1]
                 } else {
-                    (*b).mv.mv[1]
+                    b_mv.mv[1]
                 },
             ],
         };
         *have_refmv_match = 1;
-        *have_newmv_match |= (*b).mf as i32 >> 1;
-        let last_0: i32 = *cnt;
-        let mut n_0: i32 = 0;
-        while n_0 < last_0 {
-            if (*mvstack.offset(n_0 as isize)).mv.n == cand_mv_0.n {
-                (*mvstack.offset(n_0 as isize)).weight += weight;
+        *have_newmv_match |= (b.mf as i32) >> 1;
+
+        let last = *cnt;
+        for cand in &mut mvstack[..last] {
+            if cand.mv == cand_mv {
+                cand.weight += weight;
                 return;
             }
-            n_0 += 1;
         }
-        if last_0 < 8 {
-            (*mvstack.offset(last_0 as isize)).mv = cand_mv_0;
-            (*mvstack.offset(last_0 as isize)).weight = weight;
-            *cnt = last_0 + 1;
+        if last < 8 {
+            mvstack[last].mv = cand_mv;
+            mvstack[last].weight = weight;
+            *cnt = last + 1;
         }
     }
 }
-unsafe extern "C" fn scan_row(
-    mvstack: *mut refmvs_candidate,
-    cnt: *mut i32,
+
+#[allow(clippy::too_many_arguments)]
+fn scan_row(
+    mvstack: &mut [refmvs_candidate; 8],
+    cnt: &mut usize,
     ref_0: refmvs_refpair,
-    gmv: *const mv,
-    b: *const refmvs_block,
+    gmv: &[mv; 2],
+    r_buf: &RefMvsBlockBuf,
+    row_base: usize,
     bw4: i32,
     w4: i32,
     max_rows: i32,
     step: i32,
-    have_newmv_match: *mut i32,
-    have_refmv_match: *mut i32,
-) -> i32 {
-    let mut cand_b: *const refmvs_block = b;
-    let first_cand_bs: BlockSize = (*cand_b).bs as BlockSize;
-    let first_cand_b_dim: *const u8 = (dav1d_block_dimensions[first_cand_bs as usize]).as_ptr();
-    let mut cand_bw4: i32 = *first_cand_b_dim.offset(0) as i32;
-    let mut len: i32 = imax(step, imin(bw4, cand_bw4));
+    have_newmv_match: &mut i32,
+    have_refmv_match: &mut i32,
+) -> u32 {
+    let mut cand_b = r_buf.load(row_base);
+    let first_cand_b_dim = dav1d_block_dimensions[cand_b.bs as usize];
+    let mut cand_bw4 = first_cand_b_dim[0] as i32;
+    let mut len = step.max(bw4.min(cand_bw4));
+
     if bw4 <= cand_bw4 {
-        let weight: i32 = if bw4 == 1 {
+        let weight = if bw4 == 1 {
             2
         } else {
-            imax(2, imin(2 * max_rows, *first_cand_b_dim.offset(1) as i32)) as i32
+            2.max((2 * max_rows).min(first_cand_b_dim[1] as i32))
         };
         add_spatial_candidate(
             mvstack,
             cnt,
             len * weight,
-            cand_b,
+            &cand_b,
             ref_0,
             gmv,
             have_newmv_match,
             have_refmv_match,
         );
-        return weight >> 1;
+        return (weight >> 1) as u32;
     }
-    let mut x: i32 = 0;
+
+    let mut x = 0i32;
     loop {
         add_spatial_candidate(
             mvstack,
             cnt,
             len * 2,
-            cand_b,
+            &cand_b,
             ref_0,
             gmv,
             have_newmv_match,
@@ -318,66 +504,60 @@ unsafe extern "C" fn scan_row(
         if x >= w4 {
             return 1;
         }
-        cand_b = &*b.offset(x as isize) as *const refmvs_block;
-        cand_bw4 = dav1d_block_dimensions[(*cand_b).bs as usize][0] as i32;
-        if !(cand_bw4 < bw4) as i32 as core::ffi::c_long != 0 {
-            crate::platform::assertion(
-                (::core::mem::transmute::<[u8; 9], [core::ffi::c_char; 9]>(*b"scan_row\0"))
-                    .as_ptr(),
-                b"refmvs.c\0" as *const u8 as *const core::ffi::c_char,
-                131,
-                b"cand_bw4 < bw4\0" as *const u8 as *const core::ffi::c_char,
-            );
-        } else {
-        };
-        len = imax(step, cand_bw4);
+        cand_b = r_buf.load(row_base + x as usize);
+        cand_bw4 = dav1d_block_dimensions[cand_b.bs as usize][0] as i32;
+        debug_assert!(cand_bw4 < bw4);
+        len = step.max(cand_bw4);
     }
 }
-unsafe extern "C" fn scan_col(
-    mvstack: *mut refmvs_candidate,
-    cnt: *mut i32,
+
+#[allow(clippy::too_many_arguments)]
+fn scan_col(
+    mvstack: &mut [refmvs_candidate; 8],
+    cnt: &mut usize,
     ref_0: refmvs_refpair,
-    gmv: *const mv,
-    b: *const *mut refmvs_block,
+    gmv: &[mv; 2],
+    r_buf: &RefMvsBlockBuf,
+    row_offsets: &[usize],
     bh4: i32,
     h4: i32,
-    bx4: i32,
+    bx4: usize,
     max_cols: i32,
     step: i32,
-    have_newmv_match: *mut i32,
-    have_refmv_match: *mut i32,
-) -> i32 {
-    let mut cand_b: *const refmvs_block =
-        &raw mut *(*b.offset(0)).offset(bx4 as isize) as *mut refmvs_block;
-    let first_cand_bs: BlockSize = (*cand_b).bs as BlockSize;
-    let first_cand_b_dim: *const u8 = (dav1d_block_dimensions[first_cand_bs as usize]).as_ptr();
-    let mut cand_bh4: i32 = *first_cand_b_dim.offset(1) as i32;
-    let mut len: i32 = imax(step, imin(bh4, cand_bh4));
+    have_newmv_match: &mut i32,
+    have_refmv_match: &mut i32,
+) -> u32 {
+    let mut cand_b = r_buf.load(row_offsets[0] + bx4);
+    let first_cand_b_dim = dav1d_block_dimensions[cand_b.bs as usize];
+    let mut cand_bh4 = first_cand_b_dim[1] as i32;
+    let mut len = step.max(bh4.min(cand_bh4));
+
     if bh4 <= cand_bh4 {
-        let weight: i32 = if bh4 == 1 {
+        let weight = if bh4 == 1 {
             2
         } else {
-            imax(2, imin(2 * max_cols, *first_cand_b_dim.offset(0) as i32)) as i32
+            2.max((2 * max_cols).min(first_cand_b_dim[0] as i32))
         };
         add_spatial_candidate(
             mvstack,
             cnt,
             len * weight,
-            cand_b,
+            &cand_b,
             ref_0,
             gmv,
             have_newmv_match,
             have_refmv_match,
         );
-        return weight >> 1;
+        return (weight >> 1) as u32;
     }
-    let mut y: i32 = 0;
+
+    let mut y = 0i32;
     loop {
         add_spatial_candidate(
             mvstack,
             cnt,
             len * 2,
-            cand_b,
+            &cand_b,
             ref_0,
             gmv,
             have_newmv_match,
@@ -387,814 +567,645 @@ unsafe extern "C" fn scan_col(
         if y >= h4 {
             return 1;
         }
-        cand_b = &raw mut *(*b.offset(y as isize)).offset(bx4 as isize) as *mut refmvs_block;
-        cand_bh4 = dav1d_block_dimensions[(*cand_b).bs as usize][1] as i32;
-        if !(cand_bh4 < bh4) as i32 as core::ffi::c_long != 0 {
-            crate::platform::assertion(
-                (::core::mem::transmute::<[u8; 9], [core::ffi::c_char; 9]>(*b"scan_col\0"))
-                    .as_ptr(),
-                b"refmvs.c\0" as *const u8 as *const core::ffi::c_char,
-                170,
-                b"cand_bh4 < bh4\0" as *const u8 as *const core::ffi::c_char,
-            );
-        } else {
-        };
-        len = imax(step, cand_bh4);
+        cand_b = r_buf.load(row_offsets[y as usize] + bx4);
+        cand_bh4 = dav1d_block_dimensions[cand_b.bs as usize][1] as i32;
+        debug_assert!(cand_bh4 < bh4);
+        len = step.max(cand_bh4);
     }
 }
+
 #[inline]
-unsafe extern "C" fn mv_projection(mv: mv, num: i32, den: i32) -> mv {
-    static div_mult: [u16; 32] = [
+fn mv_projection(mv_val: mv, num: i32, den: i32) -> mv {
+    const DIV_MULT: [u16; 32] = [
         0, 16384, 8192, 5461, 4096, 3276, 2730, 2340, 2048, 1820, 1638, 1489, 1365, 1260, 1170,
         1092, 1024, 963, 910, 862, 819, 780, 744, 712, 682, 655, 630, 606, 585, 564, 546, 528,
     ];
-    if !(den > 0 && den < 32) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"mv_projection\0"))
-                .as_ptr(),
-            b"refmvs.c\0" as *const u8 as *const core::ffi::c_char,
-            182,
-            b"den > 0 && den < 32\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    if !(num > -32 && num < 32) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"mv_projection\0"))
-                .as_ptr(),
-            b"refmvs.c\0" as *const u8 as *const core::ffi::c_char,
-            183,
-            b"num > -32 && num < 32\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    let frac: i32 = num * div_mult[den as usize] as i32;
-    let y: i32 = mv.c2rust_unnamed.y as i32 * frac;
-    let x: i32 = mv.c2rust_unnamed.x as i32 * frac;
-    return mv {
-        c2rust_unnamed: {
-            let init = mv_yx {
-                y: iclip(y + 8192 + (y >> 31) >> 14, -(0x3fff), 0x3fff) as i16,
-                x: iclip(x + 8192 + (x >> 31) >> 14, -(0x3fff), 0x3fff) as i16,
-            };
-            init
-        },
-    };
+    debug_assert!(den > 0 && den < 32);
+    debug_assert!(num > -32 && num < 32);
+    let frac = num * DIV_MULT[den as usize] as i32;
+    let y = (mv_val.y() as i32).wrapping_mul(frac);
+    let x = (mv_val.x() as i32).wrapping_mul(frac);
+    // Round to nearest (ties away from zero) and clamp to [-0x3fff, 0x3fff].
+    mv::yx(
+        (y.wrapping_add(8192).wrapping_add(y >> 31) >> 14).clamp(-0x3fff, 0x3fff) as i16,
+        (x.wrapping_add(8192).wrapping_add(x >> 31) >> 14).clamp(-0x3fff, 0x3fff) as i16,
+    )
 }
-unsafe extern "C" fn add_temporal_candidate(
-    rf: *const refmvs_frame,
-    mvstack: *mut refmvs_candidate,
-    cnt: *mut i32,
-    rb: *const refmvs_temporal_block,
+
+#[allow(clippy::too_many_arguments)]
+fn add_temporal_candidate(
+    rf: &RefMvsFrame,
+    frm_hdr: &Dav1dFrameHeader,
+    mvstack: &mut [refmvs_candidate; 8],
+    cnt: &mut usize,
+    rb: refmvs_temporal_block,
     ref_0: refmvs_refpair,
-    globalmv_ctx: *mut i32,
-    gmv: *const mv,
+    globalmv_ctx: Option<&mut i32>,
+    gmv0: mv,
 ) {
-    if (*rb).mv.n == INVALID_MV as u32 {
+    let rb_mv = rb.mv;
+    if rb_mv.to_n() == INVALID_MV {
         return;
     }
-    let mut mv: mv = mv_projection(
-        (*rb).mv as mv,
-        (*rf).pocdiff[(ref_0.ref_0[0] as i32 - 1) as usize] as i32,
-        (*rb).ref_0 as i32,
+
+    let mut mv0 = mv_projection(
+        rb_mv,
+        rf.pocdiff[(ref_0.ref_0[0] as i32 - 1) as usize] as i32,
+        rb.ref_0 as i32,
     );
-    fix_mv_precision((*rf).frm_hdr, &raw mut mv);
-    let last: i32 = *cnt;
-    if ref_0.ref_0[1] as i32 == -1 {
-        if !globalmv_ctx.is_null() {
-            *globalmv_ctx =
-                (abs(mv.c2rust_unnamed.x as i32 - (*gmv.offset(0)).c2rust_unnamed.x as i32)
-                    | abs(mv.c2rust_unnamed.y as i32 - (*gmv.offset(0)).c2rust_unnamed.y as i32)
-                    >= 16) as i32;
+    fix_mv_precision(frm_hdr, &mut mv0);
+
+    let last = *cnt;
+    if ref_0.ref_0[1] == -1 {
+        if let Some(gctx) = globalmv_ctx {
+            *gctx = i32::from(
+                ((mv0.x() as i32 - gmv0.x() as i32).abs()
+                    | (mv0.y() as i32 - gmv0.y() as i32).abs())
+                    >= 16,
+            );
         }
-        let mut n: i32 = 0;
-        while n < last {
-            if (*mvstack.offset(n as isize)).mv.mv[0].n == mv.n {
-                (*mvstack.offset(n as isize)).weight += 2;
+        for cand in &mut mvstack[..last] {
+            if cand.mv.mv[0] == mv0 {
+                cand.weight += 2;
                 return;
             }
-            n += 1;
         }
         if last < 8 {
-            (*mvstack.offset(last as isize)).mv.mv[0] = mv as mv;
-            (*mvstack.offset(last as isize)).weight = 2;
+            mvstack[last].mv.mv[0] = mv0;
+            mvstack[last].weight = 2;
             *cnt = last + 1;
         }
     } else {
-        let mut mvp: refmvs_mvpair = refmvs_mvpair {
-            mv: [
-                mv,
-                mv_projection(
-                    (*rb).mv as mv,
-                    (*rf).pocdiff[(ref_0.ref_0[1] as i32 - 1) as usize] as i32,
-                    (*rb).ref_0 as i32,
-                ),
-            ],
-        };
-        fix_mv_precision((*rf).frm_hdr, &raw mut *(mvp.mv).as_mut_ptr().offset(1));
-        let mut n_0: i32 = 0;
-        while n_0 < last {
-            if (*mvstack.offset(n_0 as isize)).mv.n == mvp.n {
-                (*mvstack.offset(n_0 as isize)).weight += 2;
+        let mut mv1 = mv_projection(
+            rb_mv,
+            rf.pocdiff[(ref_0.ref_0[1] as i32 - 1) as usize] as i32,
+            rb.ref_0 as i32,
+        );
+        fix_mv_precision(frm_hdr, &mut mv1);
+        let mvp = refmvs_mvpair { mv: [mv0, mv1] };
+        for cand in &mut mvstack[..last] {
+            if cand.mv == mvp {
+                cand.weight += 2;
                 return;
             }
-            n_0 += 1;
         }
         if last < 8 {
-            (*mvstack.offset(last as isize)).mv = mvp;
-            (*mvstack.offset(last as isize)).weight = 2;
+            mvstack[last].mv = mvp;
+            mvstack[last].weight = 2;
             *cnt = last + 1;
         }
-    };
+    }
 }
-unsafe extern "C" fn add_compound_extended_candidate(
-    same: *mut refmvs_candidate,
-    same_count: *mut i32,
-    cand_b: *const refmvs_block,
+
+#[allow(clippy::too_many_arguments)]
+fn add_compound_extended_candidate(
+    same: &mut [refmvs_candidate],
+    diff: &mut [refmvs_candidate],
+    same_count: &mut [usize; 2],
+    diff_count: &mut [usize; 2],
+    cand_b: &refmvs_block,
     sign0: i32,
     sign1: i32,
     ref_0: refmvs_refpair,
-    sign_bias: *const u8,
+    sign_bias: &[u8; 7],
 ) {
-    let diff: *mut refmvs_candidate = &raw mut *same.offset(2) as *mut refmvs_candidate;
-    let diff_count: *mut i32 = &raw mut *same_count.offset(2) as *mut i32;
-    let mut n: i32 = 0;
-    while n < 2 {
-        let cand_ref: i32 = (*cand_b).ref_0.ref_0[n as usize] as i32;
+    let cand_refs = cand_b.ref_0.ref_0;
+    let cand_mvs = cand_b.mv.mv;
+
+    for n in 0..2 {
+        let cand_ref = cand_refs[n] as i32;
         if cand_ref <= 0 {
             break;
         }
-        let mut cand_mv: mv = (*cand_b).mv.mv[n as usize];
+        let mut cand_mv = cand_mvs[n];
+        let bias = sign_bias[(cand_ref - 1) as usize] as i32;
         if cand_ref == ref_0.ref_0[0] as i32 {
-            if *same_count.offset(0) < 2 {
-                let fresh5 = &raw mut *same_count.offset(0);
-                let fresh6 = *fresh5;
-                *fresh5 = *fresh5 + 1;
-                (*same.offset(fresh6 as isize)).mv.mv[0] = cand_mv;
+            if same_count[0] < 2 {
+                same[same_count[0]].mv.mv[0] = cand_mv;
+                same_count[0] += 1;
             }
-            if *diff_count.offset(1) < 2 {
-                if sign1 ^ *sign_bias.offset((cand_ref - 1) as isize) as i32 != 0 {
-                    cand_mv.c2rust_unnamed.y = -(cand_mv.c2rust_unnamed.y as i32) as i16;
-                    cand_mv.c2rust_unnamed.x = -(cand_mv.c2rust_unnamed.x as i32) as i16;
+            if diff_count[1] < 2 {
+                if (sign1 ^ bias) != 0 {
+                    cand_mv = mv::yx(cand_mv.y().wrapping_neg(), cand_mv.x().wrapping_neg());
                 }
-                let fresh7 = &raw mut *diff_count.offset(1);
-                let fresh8 = *fresh7;
-                *fresh7 = *fresh7 + 1;
-                (*diff.offset(fresh8 as isize)).mv.mv[1] = cand_mv;
+                diff[diff_count[1]].mv.mv[1] = cand_mv;
+                diff_count[1] += 1;
             }
         } else if cand_ref == ref_0.ref_0[1] as i32 {
-            if *same_count.offset(1) < 2 {
-                let fresh9 = &raw mut *same_count.offset(1);
-                let fresh10 = *fresh9;
-                *fresh9 = *fresh9 + 1;
-                (*same.offset(fresh10 as isize)).mv.mv[1] = cand_mv;
+            if same_count[1] < 2 {
+                same[same_count[1]].mv.mv[1] = cand_mv;
+                same_count[1] += 1;
             }
-            if *diff_count.offset(0) < 2 {
-                if sign0 ^ *sign_bias.offset((cand_ref - 1) as isize) as i32 != 0 {
-                    cand_mv.c2rust_unnamed.y = -(cand_mv.c2rust_unnamed.y as i32) as i16;
-                    cand_mv.c2rust_unnamed.x = -(cand_mv.c2rust_unnamed.x as i32) as i16;
+            if diff_count[0] < 2 {
+                if (sign0 ^ bias) != 0 {
+                    cand_mv = mv::yx(cand_mv.y().wrapping_neg(), cand_mv.x().wrapping_neg());
                 }
-                let fresh11 = &raw mut *diff_count.offset(0);
-                let fresh12 = *fresh11;
-                *fresh11 = *fresh11 + 1;
-                (*diff.offset(fresh12 as isize)).mv.mv[0] = cand_mv;
+                diff[diff_count[0]].mv.mv[0] = cand_mv;
+                diff_count[0] += 1;
             }
         } else {
-            let i_cand_mv: mv = mv {
-                c2rust_unnamed: {
-                    let init = mv_yx {
-                        y: -(cand_mv.c2rust_unnamed.y as i32) as i16,
-                        x: -(cand_mv.c2rust_unnamed.x as i32) as i16,
-                    };
-                    init
-                },
-            };
-            if *diff_count.offset(0) < 2 {
-                let fresh13 = &raw mut *diff_count.offset(0);
-                let fresh14 = *fresh13;
-                *fresh13 = *fresh13 + 1;
-                (*diff.offset(fresh14 as isize)).mv.mv[0] =
-                    if sign0 ^ *sign_bias.offset((cand_ref - 1) as isize) as i32 != 0 {
-                        i_cand_mv
-                    } else {
-                        cand_mv
-                    };
+            let i_cand_mv = mv::yx(cand_mv.y().wrapping_neg(), cand_mv.x().wrapping_neg());
+            if diff_count[0] < 2 {
+                diff[diff_count[0]].mv.mv[0] = if (sign0 ^ bias) != 0 {
+                    i_cand_mv
+                } else {
+                    cand_mv
+                };
+                diff_count[0] += 1;
             }
-            if *diff_count.offset(1) < 2 {
-                let fresh15 = &raw mut *diff_count.offset(1);
-                let fresh16 = *fresh15;
-                *fresh15 = *fresh15 + 1;
-                (*diff.offset(fresh16 as isize)).mv.mv[1] =
-                    if sign1 ^ *sign_bias.offset((cand_ref - 1) as isize) as i32 != 0 {
-                        i_cand_mv
-                    } else {
-                        cand_mv
-                    };
+            if diff_count[1] < 2 {
+                diff[diff_count[1]].mv.mv[1] = if (sign1 ^ bias) != 0 {
+                    i_cand_mv
+                } else {
+                    cand_mv
+                };
+                diff_count[1] += 1;
             }
         }
-        n += 1;
     }
 }
-unsafe extern "C" fn add_single_extended_candidate(
-    mvstack: *mut refmvs_candidate,
-    cnt: *mut i32,
-    cand_b: *const refmvs_block,
+
+fn add_single_extended_candidate(
+    mvstack: &mut [refmvs_candidate; 8],
+    cnt: &mut usize,
+    cand_b: &refmvs_block,
     sign: i32,
-    sign_bias: *const u8,
+    sign_bias: &[u8; 7],
 ) {
-    let mut n: i32 = 0;
-    while n < 2 {
-        let cand_ref: i32 = (*cand_b).ref_0.ref_0[n as usize] as i32;
+    let cand_refs = cand_b.ref_0.ref_0;
+    let cand_mvs = cand_b.mv.mv;
+
+    for n in 0..2 {
+        let cand_ref = cand_refs[n] as i32;
         if cand_ref <= 0 {
             break;
         }
-        let mut cand_mv: mv = (*cand_b).mv.mv[n as usize];
-        if sign ^ *sign_bias.offset((cand_ref - 1) as isize) as i32 != 0 {
-            cand_mv.c2rust_unnamed.y = -(cand_mv.c2rust_unnamed.y as i32) as i16;
-            cand_mv.c2rust_unnamed.x = -(cand_mv.c2rust_unnamed.x as i32) as i16;
+        let mut cand_mv = cand_mvs[n];
+        if (sign ^ sign_bias[(cand_ref - 1) as usize] as i32) != 0 {
+            cand_mv = mv::yx(cand_mv.y().wrapping_neg(), cand_mv.x().wrapping_neg());
         }
-        let mut m: i32 = 0;
-        let last: i32 = *cnt;
-        m = 0;
-        while m < last {
-            if cand_mv.n == (*mvstack.offset(m as isize)).mv.mv[0].n {
-                break;
-            }
-            m += 1;
+        let last = *cnt;
+        if mvstack[..last].iter().any(|c| c.mv.mv[0] == cand_mv) {
+            continue;
         }
-        if m == last {
-            (*mvstack.offset(m as isize)).mv.mv[0] = cand_mv;
-            (*mvstack.offset(m as isize)).weight = 2;
-            *cnt = last + 1;
-        }
-        n += 1;
+        mvstack[last].mv.mv[0] = cand_mv;
+        mvstack[last].weight = 2;
+        *cnt = last + 1;
     }
 }
-pub unsafe extern "C" fn dav1d_refmvs_find(
-    rt: *const refmvs_tile,
-    mvstack: *mut refmvs_candidate,
-    cnt: *mut i32,
-    ctx: *mut i32,
+
+/// Stable descending sort by candidate weight (matches upstream dav1d's bubble sort).
+#[inline]
+fn sort_candidates_desc(slice: &mut [refmvs_candidate]) {
+    let mut len = slice.len();
+    while len != 0 {
+        let mut last = 0;
+        for n in 1..len {
+            if slice[n - 1].weight < slice[n].weight {
+                slice.swap(n - 1, n);
+                last = n;
+            }
+        }
+        len = last;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dav1d_refmvs_find(
+    rf: &RefMvsFrame,
+    frm_hdr: &Dav1dFrameHeader,
+    rt: &RefMvsTile,
+    mvstack: &mut [refmvs_candidate; 8],
+    cnt_out: &mut i32,
+    ctx_out: &mut i32,
     ref_0: refmvs_refpair,
     bs: BlockSize,
     edge_flags: EdgeFlags,
     by4: i32,
     bx4: i32,
 ) {
-    let rf: *const refmvs_frame = (*rt).rf;
-    let b_dim: *const u8 = (dav1d_block_dimensions[bs as usize]).as_ptr();
-    let bw4: i32 = *b_dim.offset(0) as i32;
-    let w4: i32 = imin(imin(bw4, 16), (*rt).tile_col.end - bx4) as i32;
-    let bh4: i32 = *b_dim.offset(1) as i32;
-    let h4: i32 = imin(imin(bh4, 16), (*rt).tile_row.end - by4) as i32;
-    let mut gmv: [mv; 2] = [mv {
-        c2rust_unnamed: mv_yx { y: 0, x: 0 },
-    }; 2];
-    let mut tgmv: [mv; 2] = [mv {
-        c2rust_unnamed: mv_yx { y: 0, x: 0 },
-    }; 2];
-    *cnt = 0;
-    if !(ref_0.ref_0[0] as i32 >= 0
-        && ref_0.ref_0[0] as i32 <= 8
-        && ref_0.ref_0[1] as i32 >= -1
-        && ref_0.ref_0[1] as i32 <= 8) as i32 as core::ffi::c_long
-        != 0
-    {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"dav1d_refmvs_find\0"))
-                .as_ptr(),
-            b"refmvs.c\0" as *const u8 as *const core::ffi::c_char,
-            363,
-            b"ref.ref[0] >= 0 && ref.ref[0] <= 8 && ref.ref[1] >= -1 && ref.ref[1] <= 8\0"
-                as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    if ref_0.ref_0[0] as i32 > 0 {
-        tgmv[0] = get_gmv_2d(
-            &*((*(*rf).frm_hdr).gmv)
-                .as_ptr()
-                .offset((*(ref_0.ref_0).as_ptr().offset(0) as i32 - 1) as isize),
-            bx4,
-            by4,
-            bw4,
-            bh4,
-            (*rf).frm_hdr,
-        );
-        gmv[0] = if (*(*rf).frm_hdr).gmv[(ref_0.ref_0[0] as i32 - 1) as usize].type_0 as u32
-            > DAV1D_WM_TYPE_TRANSLATION as i32 as u32
-        {
+    let b_dim = dav1d_block_dimensions[bs as usize];
+    let bw4 = b_dim[0] as i32;
+    let w4 = bw4.min(16).min(rt.tile_col.end - bx4);
+    let bh4 = b_dim[1] as i32;
+    let h4 = bh4.min(16).min(rt.tile_row.end - by4);
+    let mut gmv = [mv::ZERO; 2];
+    let mut tgmv = [mv::ZERO; 2];
+    let mut cnt = 0usize;
+
+    debug_assert!(
+        ref_0.ref_0[0] >= 0 && ref_0.ref_0[0] <= 8 && ref_0.ref_0[1] >= -1 && ref_0.ref_0[1] <= 8
+    );
+
+    if ref_0.ref_0[0] > 0 {
+        let ref_idx = (ref_0.ref_0[0] - 1) as usize;
+        tgmv[0] = get_gmv_2d(&frm_hdr.gmv[ref_idx], bx4, by4, bw4, bh4, frm_hdr);
+        gmv[0] = if frm_hdr.gmv[ref_idx].type_0 > DAV1D_WM_TYPE_TRANSLATION {
             tgmv[0]
         } else {
-            mv { n: INVALID_MV }
+            mv::INVALID
         };
     } else {
-        tgmv[0] = mv { n: 0 as u32 };
-        gmv[0] = mv { n: INVALID_MV };
+        tgmv[0] = mv::ZERO;
+        gmv[0] = mv::INVALID;
     }
-    if ref_0.ref_0[1] as i32 > 0 {
-        tgmv[1] = get_gmv_2d(
-            &*((*(*rf).frm_hdr).gmv)
-                .as_ptr()
-                .offset((*(ref_0.ref_0).as_ptr().offset(1) as i32 - 1) as isize),
-            bx4,
-            by4,
-            bw4,
-            bh4,
-            (*rf).frm_hdr,
-        );
-        gmv[1] = if (*(*rf).frm_hdr).gmv[(ref_0.ref_0[1] as i32 - 1) as usize].type_0 as u32
-            > DAV1D_WM_TYPE_TRANSLATION as i32 as u32
-        {
+
+    if ref_0.ref_0[1] > 0 {
+        let ref_idx = (ref_0.ref_0[1] - 1) as usize;
+        tgmv[1] = get_gmv_2d(&frm_hdr.gmv[ref_idx], bx4, by4, bw4, bh4, frm_hdr);
+        gmv[1] = if frm_hdr.gmv[ref_idx].type_0 > DAV1D_WM_TYPE_TRANSLATION {
             tgmv[1]
         } else {
-            mv { n: INVALID_MV }
+            mv::INVALID
         };
     }
-    let mut have_newmv: i32 = 0;
-    let mut have_col_mvs: i32 = 0;
-    let mut have_row_mvs: i32 = 0;
-    let mut max_rows: u32 = 0 as u32;
-    let mut n_rows: u32 = !(0) as u32;
-    let mut b_top: *const refmvs_block = 0 as *const refmvs_block;
-    if by4 > (*rt).tile_row.start {
-        max_rows = imin(by4 - (*rt).tile_row.start + 1 >> 1, 2 + (bh4 > 1) as i32) as u32;
-        b_top = &raw mut *(*((*rt).r).as_ptr().offset(((by4 & 31) - 1 + 5) as isize))
-            .offset(bx4 as isize) as *mut refmvs_block;
+
+    let mut have_newmv = 0i32;
+    let mut have_col_mvs = 0i32;
+    let mut have_row_mvs = 0i32;
+    let by_idx = (by4 & 31) as usize + 5;
+
+    // Scan the first above row.
+    let mut max_rows = 0u32;
+    let mut n_rows = u32::MAX;
+    let mut b_top_base = 0usize;
+    if by4 > rt.tile_row.start {
+        max_rows = ((by4 - rt.tile_row.start + 1) >> 1).min(2 + i32::from(bh4 > 1)) as u32;
+        b_top_base = rt.r_row_offsets[by_idx - 1] + bx4 as usize;
         n_rows = scan_row(
-            mvstack as *mut refmvs_candidate,
-            cnt,
+            mvstack,
+            &mut cnt,
             ref_0,
-            gmv.as_mut_ptr() as *const mv,
-            b_top,
+            &gmv,
+            &rf.r,
+            b_top_base,
             bw4,
             w4,
             max_rows as i32,
             if bw4 >= 16 { 4 } else { 1 },
-            &raw mut have_newmv,
-            &raw mut have_row_mvs,
-        ) as u32;
-    }
-    let mut max_cols: u32 = 0 as u32;
-    let mut n_cols: u32 = !(0 as u32);
-    let mut b_left: *const *mut refmvs_block = 0 as *const *mut refmvs_block;
-    if bx4 > (*rt).tile_col.start {
-        max_cols = imin(bx4 - (*rt).tile_col.start + 1 >> 1, 2 + (bw4 > 1) as i32) as u32;
-        b_left = &*((*rt).r).as_ptr().offset(((by4 & 31) + 5) as isize) as *const *mut refmvs_block;
-        n_cols = scan_col(
-            mvstack as *mut refmvs_candidate,
-            cnt,
-            ref_0,
-            gmv.as_mut_ptr() as *const mv,
-            b_left,
-            bh4,
-            h4,
-            bx4 - 1,
-            max_cols as i32,
-            if bh4 >= 16 { 4 } else { 1 },
-            &raw mut have_newmv,
-            &raw mut have_col_mvs,
-        ) as u32;
-    }
-    if n_rows != !(0 as u32)
-        && edge_flags as u32 & EDGE_I444_TOP_HAS_RIGHT as i32 as u32 != 0
-        && imax(bw4, bh4) <= 16
-        && bw4 + bx4 < (*rt).tile_col.end
-    {
-        add_spatial_candidate(
-            mvstack as *mut refmvs_candidate,
-            cnt,
-            4,
-            &*b_top.offset(bw4 as isize),
-            ref_0,
-            gmv.as_mut_ptr() as *const mv,
-            &raw mut have_newmv,
-            &raw mut have_row_mvs,
+            &mut have_newmv,
+            &mut have_row_mvs,
         );
     }
-    let nearest_match: i32 = have_col_mvs + have_row_mvs;
-    let nearest_cnt: i32 = *cnt;
-    let mut n: i32 = 0;
-    while n < nearest_cnt {
-        (*mvstack.offset(n as isize)).weight += 640;
-        n += 1;
+
+    // Scan the first left column.
+    let mut max_cols = 0u32;
+    let mut n_cols = u32::MAX;
+    if bx4 > rt.tile_col.start {
+        max_cols = ((bx4 - rt.tile_col.start + 1) >> 1).min(2 + i32::from(bw4 > 1)) as u32;
+        n_cols = scan_col(
+            mvstack,
+            &mut cnt,
+            ref_0,
+            &gmv,
+            &rf.r,
+            &rt.r_row_offsets[by_idx..],
+            bh4,
+            h4,
+            (bx4 - 1) as usize,
+            max_cols as i32,
+            if bh4 >= 16 { 4 } else { 1 },
+            &mut have_newmv,
+            &mut have_col_mvs,
+        );
     }
-    let mut globalmv_ctx: i32 = (*(*rf).frm_hdr).use_ref_frame_mvs as i32;
-    if (*rf).use_ref_frame_mvs != 0 {
-        let stride: isize = (*rf).rp_stride;
-        let by8: i32 = by4 >> 1;
-        let bx8: i32 = bx4 >> 1;
-        let rbi: *const refmvs_temporal_block = &raw mut *((*rt).rp_proj)
-            .offset(((by8 & 15) as isize * stride + bx8 as isize) as isize)
-            as *mut refmvs_temporal_block;
-        let mut rb: *const refmvs_temporal_block = rbi;
-        let step_h: i32 = if bw4 >= 16 { 2 } else { 1 };
-        let step_v: i32 = if bh4 >= 16 { 2 } else { 1 };
-        let w8: i32 = imin(w4 + 1 >> 1, 8) as i32;
-        let h8: i32 = imin(h4 + 1 >> 1, 8) as i32;
-        let mut y: i32 = 0;
+
+    // Check top-right neighbor.
+    if n_rows != u32::MAX
+        && (edge_flags & EDGE_I444_TOP_HAS_RIGHT) != 0
+        && bw4.max(bh4) <= 16
+        && bw4 + bx4 < rt.tile_col.end
+    {
+        let cand_b = rf.r.load(b_top_base + bw4 as usize);
+        add_spatial_candidate(
+            mvstack,
+            &mut cnt,
+            4,
+            &cand_b,
+            ref_0,
+            &gmv,
+            &mut have_newmv,
+            &mut have_row_mvs,
+        );
+    }
+
+    let nearest_match = have_col_mvs + have_row_mvs;
+    let nearest_cnt = cnt;
+    for cand in &mut mvstack[..nearest_cnt] {
+        cand.weight += 640;
+    }
+
+    // Temporal motion vector candidates.
+    let mut globalmv_ctx = frm_hdr.use_ref_frame_mvs as i32;
+    if rf.use_ref_frame_mvs {
+        let stride = rf.rp_stride;
+        let by8 = by4 >> 1;
+        let bx8 = bx4 >> 1;
+        let rbi_base = rt.rp_proj_base + ((by8 & 15) as usize) * stride + bx8 as usize;
+        let mut rb_base = rbi_base;
+        let step_h = if bw4 >= 16 { 2 } else { 1 };
+        let step_v = if bh4 >= 16 { 2 } else { 1 };
+        let w8 = ((w4 + 1) >> 1).min(8);
+        let h8 = ((h4 + 1) >> 1).min(8);
+
+        let mut y = 0;
         while y < h8 {
-            let mut x: i32 = 0;
+            let mut x = 0;
             while x < w8 {
+                let gctx = if (x | y) == 0 {
+                    Some(&mut globalmv_ctx)
+                } else {
+                    None
+                };
                 add_temporal_candidate(
                     rf,
-                    mvstack as *mut refmvs_candidate,
-                    cnt,
-                    &*rb.offset(x as isize),
+                    frm_hdr,
+                    mvstack,
+                    &mut cnt,
+                    rf.rp_proj[rb_base + x as usize].load(),
                     ref_0,
-                    if x | y == 0 {
-                        &raw mut globalmv_ctx
-                    } else {
-                        0 as *mut i32
-                    },
-                    tgmv.as_mut_ptr() as *const mv,
+                    gctx,
+                    tgmv[0],
                 );
                 x += step_h;
             }
-            rb = rb.offset((stride * step_v as isize) as isize);
+            rb_base += stride * step_v as usize;
             y += step_v;
         }
-        if imin(bw4, bh4) >= 2 && imax(bw4, bh4) < 16 {
-            let bh8: i32 = bh4 >> 1;
-            let bw8: i32 = bw4 >> 1;
-            rb = &*rbi.offset((bh8 as isize * stride) as isize) as *const refmvs_temporal_block;
-            let has_bottom: i32 =
-                (by8 + bh8 < imin((*rt).tile_row.end >> 1, (by8 & !(7)) + 8)) as i32;
-            if has_bottom != 0 && bx8 - 1 >= imax((*rt).tile_col.start >> 1, bx8 & !(7)) {
+
+        if bw4.min(bh4) >= 2 && bw4.max(bh4) < 16 {
+            let bh8 = bh4 >> 1;
+            let bw8 = bw4 >> 1;
+            let rb_bottom = rbi_base + (bh8 as usize) * stride;
+            let row_limit = (rt.tile_row.end >> 1).min((by8 & !7) + 8);
+            let has_bottom = by8 + bh8 < row_limit;
+            if has_bottom && bx8 > (rt.tile_col.start >> 1).max(bx8 & !7) {
                 add_temporal_candidate(
                     rf,
-                    mvstack as *mut refmvs_candidate,
-                    cnt,
-                    &*rb.offset(-1 as isize),
+                    frm_hdr,
+                    mvstack,
+                    &mut cnt,
+                    rf.rp_proj[rb_bottom - 1].load(),
                     ref_0,
-                    0 as *mut i32,
-                    0 as *const mv,
+                    None,
+                    mv::ZERO,
                 );
             }
-            if bx8 + bw8 < imin((*rt).tile_col.end >> 1, (bx8 & !(7)) + 8) {
-                if has_bottom != 0 {
+            if bx8 + bw8 < (rt.tile_col.end >> 1).min((bx8 & !7) + 8) {
+                if has_bottom {
                     add_temporal_candidate(
                         rf,
-                        mvstack as *mut refmvs_candidate,
-                        cnt,
-                        &*rb.offset(bw8 as isize),
+                        frm_hdr,
+                        mvstack,
+                        &mut cnt,
+                        rf.rp_proj[rb_bottom + bw8 as usize].load(),
                         ref_0,
-                        0 as *mut i32,
-                        0 as *const mv,
+                        None,
+                        mv::ZERO,
                     );
                 }
-                if (by8 + bh8 - 1) < imin((*rt).tile_row.end >> 1, (by8 & !(7)) + 8) {
+                if by8 + bh8 - 1 < row_limit {
                     add_temporal_candidate(
                         rf,
-                        mvstack as *mut refmvs_candidate,
-                        cnt,
-                        &*rb.offset((bw8 as isize - stride) as isize),
+                        frm_hdr,
+                        mvstack,
+                        &mut cnt,
+                        rf.rp_proj[rb_bottom + bw8 as usize - stride].load(),
                         ref_0,
-                        0 as *mut i32,
-                        0 as *const mv,
+                        None,
+                        mv::ZERO,
                     );
                 }
             }
         }
     }
-    if !(*cnt <= 8) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"dav1d_refmvs_find\0"))
-                .as_ptr(),
-            b"refmvs.c\0" as *const u8 as *const core::ffi::c_char,
-            453,
-            b"*cnt <= 8\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    let mut have_dummy_newmv_match: i32 = 0;
-    if n_rows | n_cols != !(0 as u32) {
+    debug_assert!(cnt <= 8);
+
+    // Top-left and outer spatial rows/columns.
+    let mut have_dummy_newmv_match = 0i32;
+    if (n_rows | n_cols) != u32::MAX {
+        let cand_b = rf.r.load(b_top_base - 1);
         add_spatial_candidate(
-            mvstack as *mut refmvs_candidate,
-            cnt,
+            mvstack,
+            &mut cnt,
             4,
-            &*b_top.offset(-1 as isize),
+            &cand_b,
             ref_0,
-            gmv.as_mut_ptr() as *const mv,
-            &raw mut have_dummy_newmv_match,
-            &raw mut have_row_mvs,
+            &gmv,
+            &mut have_dummy_newmv_match,
+            &mut have_row_mvs,
         );
     }
-    let mut n_0: i32 = 2;
-    while n_0 <= 3 {
-        if n_0 as u32 > n_rows && n_0 as u32 <= max_rows {
+
+    for n in 2..=3i32 {
+        let nu = n as u32;
+        if nu > n_rows && nu <= max_rows {
+            let row_slot = ((((by4 & 31) - 2 * n + 1) | 1) + 5) as usize;
+            let row_base = rt.r_row_offsets[row_slot] + (bx4 | 1) as usize;
             n_rows = n_rows.wrapping_add(scan_row(
-                mvstack as *mut refmvs_candidate,
-                cnt,
+                mvstack,
+                &mut cnt,
                 ref_0,
-                gmv.as_mut_ptr() as *const mv,
-                &raw mut *(*((*rt).r)
-                    .as_ptr()
-                    .offset((((by4 & 31) - 2 * n_0 + 1 | 1) + 5) as isize))
-                .offset((bx4 | 1) as isize),
+                &gmv,
+                &rf.r,
+                row_base,
                 bw4,
                 w4,
-                (1 as u32).wrapping_add(max_rows).wrapping_sub(n_0 as u32) as i32,
+                (1 + max_rows - nu) as i32,
                 if bw4 >= 16 { 4 } else { 2 },
-                &raw mut have_dummy_newmv_match,
-                &raw mut have_row_mvs,
-            ) as u32);
+                &mut have_dummy_newmv_match,
+                &mut have_row_mvs,
+            ));
         }
-        if n_0 as u32 > n_cols && n_0 as u32 <= max_cols {
+        if nu > n_cols && nu <= max_cols {
+            let col_row_slot = (((by4 & 31) | 1) + 5) as usize;
+            let col_x = ((bx4 - n * 2 + 1) | 1) as usize;
             n_cols = n_cols.wrapping_add(scan_col(
-                mvstack as *mut refmvs_candidate,
-                cnt,
+                mvstack,
+                &mut cnt,
                 ref_0,
-                gmv.as_mut_ptr() as *const mv,
-                &*((*rt).r).as_ptr().offset(((by4 & 31 | 1) + 5) as isize),
+                &gmv,
+                &rf.r,
+                &rt.r_row_offsets[col_row_slot..],
                 bh4,
                 h4,
-                bx4 - n_0 * 2 + 1 | 1,
-                (1 as u32).wrapping_add(max_cols).wrapping_sub(n_0 as u32) as i32,
+                col_x,
+                (1 + max_cols - nu) as i32,
                 if bh4 >= 16 { 4 } else { 2 },
-                &raw mut have_dummy_newmv_match,
-                &raw mut have_col_mvs,
-            ) as u32);
+                &mut have_dummy_newmv_match,
+                &mut have_col_mvs,
+            ));
         }
-        n_0 += 1;
     }
-    if !(*cnt <= 8) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"dav1d_refmvs_find\0"))
-                .as_ptr(),
-            b"refmvs.c\0" as *const u8 as *const core::ffi::c_char,
-            479,
-            b"*cnt <= 8\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
+    debug_assert!(cnt <= 8);
+
+    let ref_match_count = have_col_mvs + have_row_mvs;
+    let (refmv_ctx, newmv_ctx) = match nearest_match {
+        0 => (2.min(ref_match_count), i32::from(ref_match_count > 0)),
+        1 => ((ref_match_count * 3).min(4), 3 - have_newmv),
+        2 => (5, 5 - have_newmv),
+        _ => (0, 0),
     };
-    let ref_match_count: i32 = have_col_mvs + have_row_mvs;
-    let mut refmv_ctx: i32 = 0;
-    let mut newmv_ctx: i32 = 0;
-    match nearest_match {
-        0 => {
-            refmv_ctx = imin(2, ref_match_count);
-            newmv_ctx = (ref_match_count > 0) as i32;
-        }
-        1 => {
-            refmv_ctx = imin(ref_match_count * 3, 4);
-            newmv_ctx = 3 - have_newmv;
-        }
-        2 => {
-            refmv_ctx = 5;
-            newmv_ctx = 5 - have_newmv;
-        }
-        _ => {}
-    }
-    let mut len: i32 = nearest_cnt;
-    while len != 0 {
-        let mut last: i32 = 0;
-        let mut n_1: i32 = 1;
-        while n_1 < len {
-            if (*mvstack.offset((n_1 - 1) as isize)).weight < (*mvstack.offset(n_1 as isize)).weight
-            {
-                let tmp: refmvs_candidate = *mvstack.offset((n_1 - 1) as isize);
-                *mvstack.offset((n_1 - 1) as isize) = *mvstack.offset(n_1 as isize);
-                *mvstack.offset(n_1 as isize) = tmp;
-                last = n_1;
-            }
-            n_1 += 1;
-        }
-        len = last;
-    }
-    len = *cnt;
-    while len > nearest_cnt {
-        let mut last_0: i32 = nearest_cnt;
-        let mut n_2: i32 = nearest_cnt + 1;
-        while n_2 < len {
-            if (*mvstack.offset((n_2 - 1) as isize)).weight < (*mvstack.offset(n_2 as isize)).weight
-            {
-                let tmp_0: refmvs_candidate = *mvstack.offset((n_2 - 1) as isize);
-                *mvstack.offset((n_2 - 1) as isize) = *mvstack.offset(n_2 as isize);
-                *mvstack.offset(n_2 as isize) = tmp_0;
-                last_0 = n_2;
-            }
-            n_2 += 1;
-        }
-        len = last_0;
-    }
-    if ref_0.ref_0[1] as i32 > 0 {
-        if *cnt < 2 {
-            let sign0: i32 = (*rf).sign_bias[(ref_0.ref_0[0] as i32 - 1) as usize] as i32;
-            let sign1: i32 = (*rf).sign_bias[(ref_0.ref_0[1] as i32 - 1) as usize] as i32;
-            let sz4: i32 = imin(w4, h4) as i32;
-            let same: *mut refmvs_candidate =
-                &raw mut *mvstack.offset(*cnt as isize) as *mut refmvs_candidate;
-            let mut same_count: [i32; 4] = [0; 4];
-            if n_rows != !(0 as u32) {
-                let mut x_0: i32 = 0;
-                while x_0 < sz4 {
-                    let cand_b: *const refmvs_block =
-                        &*b_top.offset(x_0 as isize) as *const refmvs_block;
+
+    // Sort nearest and remaining candidates in descending order of weight.
+    sort_candidates_desc(&mut mvstack[..nearest_cnt]);
+    sort_candidates_desc(&mut mvstack[nearest_cnt..cnt]);
+
+    if ref_0.ref_0[1] > 0 {
+        if cnt < 2 {
+            let sign0 = rf.sign_bias[(ref_0.ref_0[0] - 1) as usize] as i32;
+            let sign1 = rf.sign_bias[(ref_0.ref_0[1] - 1) as usize] as i32;
+            let sz4 = w4.min(h4);
+            let (same, diff) = mvstack[cnt..cnt + 4].split_at_mut(2);
+            let mut same_count = [0usize; 2];
+            let mut diff_count = [0usize; 2];
+
+            if n_rows != u32::MAX {
+                let mut x = 0i32;
+                while x < sz4 {
+                    let cand_b = rf.r.load(b_top_base + x as usize);
                     add_compound_extended_candidate(
                         same,
-                        same_count.as_mut_ptr(),
-                        cand_b,
+                        diff,
+                        &mut same_count,
+                        &mut diff_count,
+                        &cand_b,
                         sign0,
                         sign1,
                         ref_0,
-                        ((*rf).sign_bias).as_ptr(),
+                        &rf.sign_bias,
                     );
-                    x_0 += dav1d_block_dimensions[(*cand_b).bs as usize][0] as i32;
+                    x += dav1d_block_dimensions[cand_b.bs as usize][0] as i32;
                 }
             }
-            if n_cols != !(0 as u32) {
-                let mut y_0: i32 = 0;
-                while y_0 < sz4 {
-                    let cand_b_0: *const refmvs_block = &raw mut *(*b_left.offset(y_0 as isize))
-                        .offset((bx4 - 1) as isize)
-                        as *mut refmvs_block;
+            if n_cols != u32::MAX {
+                let col_x = (bx4 - 1) as usize;
+                let mut y = 0i32;
+                while y < sz4 {
+                    let cand_b = rf.r.load(rt.r_row_offsets[by_idx + y as usize] + col_x);
                     add_compound_extended_candidate(
                         same,
-                        same_count.as_mut_ptr(),
-                        cand_b_0,
+                        diff,
+                        &mut same_count,
+                        &mut diff_count,
+                        &cand_b,
                         sign0,
                         sign1,
                         ref_0,
-                        ((*rf).sign_bias).as_ptr(),
+                        &rf.sign_bias,
                     );
-                    y_0 += dav1d_block_dimensions[(*cand_b_0).bs as usize][1] as i32;
+                    y += dav1d_block_dimensions[cand_b.bs as usize][1] as i32;
                 }
             }
-            let diff: *mut refmvs_candidate = &raw mut *same.offset(2) as *mut refmvs_candidate;
-            let diff_count: *const i32 = &raw mut *same_count.as_mut_ptr().offset(2) as *mut i32;
-            let mut current_block_109: u64;
-            let mut n_3: i32 = 0;
-            while n_3 < 2 {
-                let mut m: i32 = same_count[n_3 as usize];
-                if !(m >= 2) {
-                    let l: i32 = *diff_count.offset(n_3 as isize);
-                    if l != 0 {
-                        (*same.offset(m as isize)).mv.mv[n_3 as usize] =
-                            (*diff.offset(0)).mv.mv[n_3 as usize];
-                        m += 1;
-                        if m == 2 {
-                            current_block_109 = 0;
-                        } else if l == 2 {
-                            (*same.offset(1)).mv.mv[n_3 as usize] =
-                                (*diff.offset(1)).mv.mv[n_3 as usize];
-                            current_block_109 = 0;
-                        } else {
-                            current_block_109 = 1;
-                        }
-                    } else {
-                        current_block_109 = 1;
+
+            for n in 0..2 {
+                let mut m = same_count[n];
+                if m >= 2 {
+                    continue;
+                }
+                let l = diff_count[n];
+                if l != 0 {
+                    same[m].mv.mv[n] = diff[0].mv.mv[n];
+                    m += 1;
+                    if m == 2 {
+                        continue;
                     }
-                    match current_block_109 {
-                        0 => {}
-                        _ => loop {
-                            (*same.offset(m as isize)).mv.mv[n_3 as usize] = tgmv[n_3 as usize];
-                            m += 1;
-                            if !(m < 2) {
-                                break;
-                            }
-                        },
+                    if l == 2 {
+                        same[1].mv.mv[n] = diff[1].mv.mv[n];
+                        continue;
                     }
                 }
-                n_3 += 1;
-            }
-            let mut n_4: i32 = *cnt;
-            if n_4 == 1 && (*mvstack.offset(0)).mv.n == (*same.offset(0)).mv.n {
-                (*mvstack.offset(1)).mv = (*mvstack.offset(2)).mv;
-            }
-            loop {
-                (*mvstack.offset(n_4 as isize)).weight = 2;
-                n_4 += 1;
-                if !(n_4 < 2) {
-                    break;
+                while m < 2 {
+                    same[m].mv.mv[n] = tgmv[n];
+                    m += 1;
                 }
             }
-            *cnt = 2;
+
+            if cnt == 1 && mvstack[0].mv == mvstack[1].mv {
+                mvstack[1].mv = mvstack[2].mv;
+            }
+            for cand in &mut mvstack[cnt..2] {
+                cand.weight = 2;
+            }
+            cnt = 2;
         }
-        let left: i32 = -(bx4 + bw4 + 4) * 4 * 8;
-        let right: i32 = ((*rf).iw4 - bx4 + 4) * 4 * 8;
-        let top: i32 = -(by4 + bh4 + 4) * 4 * 8;
-        let bottom: i32 = ((*rf).ih4 - by4 + 4) * 4 * 8;
-        let n_refmvs: i32 = *cnt;
-        let mut n_5: i32 = 0;
-        loop {
-            (*mvstack.offset(n_5 as isize)).mv.mv[0].c2rust_unnamed.x = iclip(
-                (*mvstack.offset(n_5 as isize)).mv.mv[0].c2rust_unnamed.x as i32,
-                left,
-                right,
-            ) as i16;
-            (*mvstack.offset(n_5 as isize)).mv.mv[0].c2rust_unnamed.y = iclip(
-                (*mvstack.offset(n_5 as isize)).mv.mv[0].c2rust_unnamed.y as i32,
-                top,
-                bottom,
-            ) as i16;
-            (*mvstack.offset(n_5 as isize)).mv.mv[1].c2rust_unnamed.x = iclip(
-                (*mvstack.offset(n_5 as isize)).mv.mv[1].c2rust_unnamed.x as i32,
-                left,
-                right,
-            ) as i16;
-            (*mvstack.offset(n_5 as isize)).mv.mv[1].c2rust_unnamed.y = iclip(
-                (*mvstack.offset(n_5 as isize)).mv.mv[1].c2rust_unnamed.y as i32,
-                top,
-                bottom,
-            ) as i16;
-            n_5 += 1;
-            if !(n_5 < n_refmvs) {
-                break;
+
+        // Clamp MVs to frame + border bounds.
+        let left = -(bx4 + bw4 + 4) * 4 * 8;
+        let right = (rf.iw4 - bx4 + 4) * 4 * 8;
+        let top = -(by4 + bh4 + 4) * 4 * 8;
+        let bottom = (rf.ih4 - by4 + 4) * 4 * 8;
+
+        for cand in &mut mvstack[..cnt] {
+            for m in &mut cand.mv.mv {
+                *m = mv::yx(
+                    (m.y() as i32).clamp(top, bottom) as i16,
+                    (m.x() as i32).clamp(left, right) as i16,
+                );
             }
         }
-        match refmv_ctx >> 1 {
-            0 => {
-                *ctx = imin(newmv_ctx, 1);
-            }
-            1 => {
-                *ctx = 1 + imin(newmv_ctx, 3);
-            }
-            2 => {
-                *ctx = iclip(3 + newmv_ctx, 4, 7);
-            }
-            _ => {}
-        }
+
+        *ctx_out = match refmv_ctx >> 1 {
+            0 => newmv_ctx.min(1),
+            1 => 1 + newmv_ctx.min(3),
+            2 => (3 + newmv_ctx).clamp(4, 7),
+            _ => *ctx_out,
+        };
+        *cnt_out = cnt as i32;
         return;
-    } else if *cnt < 2 && ref_0.ref_0[0] as i32 > 0 {
-        let sign: i32 = (*rf).sign_bias[(ref_0.ref_0[0] as i32 - 1) as usize] as i32;
-        let sz4_0: i32 = imin(w4, h4) as i32;
-        if n_rows != !(0 as u32) {
-            let mut x_1: i32 = 0;
-            while x_1 < sz4_0 && *cnt < 2 {
-                let cand_b_1: *const refmvs_block =
-                    &*b_top.offset(x_1 as isize) as *const refmvs_block;
-                add_single_extended_candidate(
-                    mvstack,
-                    cnt,
-                    cand_b_1,
-                    sign,
-                    ((*rf).sign_bias).as_ptr(),
-                );
-                x_1 += dav1d_block_dimensions[(*cand_b_1).bs as usize][0] as i32;
+    } else if cnt < 2 && ref_0.ref_0[0] > 0 {
+        let sign = rf.sign_bias[(ref_0.ref_0[0] - 1) as usize] as i32;
+        let sz4 = w4.min(h4);
+
+        if n_rows != u32::MAX {
+            let mut x = 0i32;
+            while x < sz4 && cnt < 2 {
+                let cand_b = rf.r.load(b_top_base + x as usize);
+                add_single_extended_candidate(mvstack, &mut cnt, &cand_b, sign, &rf.sign_bias);
+                x += dav1d_block_dimensions[cand_b.bs as usize][0] as i32;
             }
         }
-        if n_cols != !(0 as u32) {
-            let mut y_1: i32 = 0;
-            while y_1 < sz4_0 && *cnt < 2 {
-                let cand_b_2: *const refmvs_block = &raw mut *(*b_left.offset(y_1 as isize))
-                    .offset((bx4 - 1) as isize)
-                    as *mut refmvs_block;
-                add_single_extended_candidate(
-                    mvstack,
-                    cnt,
-                    cand_b_2,
-                    sign,
-                    ((*rf).sign_bias).as_ptr(),
-                );
-                y_1 += dav1d_block_dimensions[(*cand_b_2).bs as usize][1] as i32;
+        if n_cols != u32::MAX {
+            let col_x = (bx4 - 1) as usize;
+            let mut y = 0i32;
+            while y < sz4 && cnt < 2 {
+                let cand_b = rf.r.load(rt.r_row_offsets[by_idx + y as usize] + col_x);
+                add_single_extended_candidate(mvstack, &mut cnt, &cand_b, sign, &rf.sign_bias);
+                y += dav1d_block_dimensions[cand_b.bs as usize][1] as i32;
             }
         }
     }
-    if !(*cnt <= 8) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"dav1d_refmvs_find\0"))
-                .as_ptr(),
-            b"refmvs.c\0" as *const u8 as *const core::ffi::c_char,
-            630,
-            b"*cnt <= 8\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    let n_refmvs_0: i32 = *cnt;
-    if n_refmvs_0 != 0 {
-        let left_0: i32 = -(bx4 + bw4 + 4) * 4 * 8;
-        let right_0: i32 = ((*rf).iw4 - bx4 + 4) * 4 * 8;
-        let top_0: i32 = -(by4 + bh4 + 4) * 4 * 8;
-        let bottom_0: i32 = ((*rf).ih4 - by4 + 4) * 4 * 8;
-        let mut n_6: i32 = 0;
-        loop {
-            (*mvstack.offset(n_6 as isize)).mv.mv[0].c2rust_unnamed.x = iclip(
-                (*mvstack.offset(n_6 as isize)).mv.mv[0].c2rust_unnamed.x as i32,
-                left_0,
-                right_0,
-            ) as i16;
-            (*mvstack.offset(n_6 as isize)).mv.mv[0].c2rust_unnamed.y = iclip(
-                (*mvstack.offset(n_6 as isize)).mv.mv[0].c2rust_unnamed.y as i32,
-                top_0,
-                bottom_0,
-            ) as i16;
-            n_6 += 1;
-            if !(n_6 < n_refmvs_0) {
-                break;
-            }
+    debug_assert!(cnt <= 8);
+
+    // Clamp single-ref MVs.
+    if cnt != 0 {
+        let left = -(bx4 + bw4 + 4) * 4 * 8;
+        let right = (rf.iw4 - bx4 + 4) * 4 * 8;
+        let top = -(by4 + bh4 + 4) * 4 * 8;
+        let bottom = (rf.ih4 - by4 + 4) * 4 * 8;
+
+        for cand in &mut mvstack[..cnt] {
+            let m = cand.mv.mv[0];
+            cand.mv.mv[0] = mv::yx(
+                (m.y() as i32).clamp(top, bottom) as i16,
+                (m.x() as i32).clamp(left, right) as i16,
+            );
         }
     }
-    let mut n_7: i32 = *cnt;
-    while n_7 < 2 {
-        (*mvstack.offset(n_7 as isize)).mv.mv[0] = tgmv[0];
-        n_7 += 1;
+
+    // Pad with global/zero MV up to 2 candidates.
+    for cand in &mut mvstack[cnt.min(2)..2] {
+        cand.mv.mv[0] = tgmv[0];
     }
-    *ctx = refmv_ctx << 4 | globalmv_ctx << 3 | newmv_ctx;
+
+    *cnt_out = cnt as i32;
+    *ctx_out = (refmv_ctx << 4) | (globalmv_ctx << 3) | newmv_ctx;
 }
-pub unsafe extern "C" fn dav1d_refmvs_tile_sbrow_init(
-    rt: *mut refmvs_tile,
-    rf: *const refmvs_frame,
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dav1d_refmvs_tile_sbrow_init(
+    rt: &mut RefMvsTile,
+    rf: &RefMvsFrame,
     tile_col_start4: i32,
     tile_col_end4: i32,
     tile_row_start4: i32,
@@ -1202,434 +1213,957 @@ pub unsafe extern "C" fn dav1d_refmvs_tile_sbrow_init(
     sby: i32,
     mut tile_row_idx: i32,
 ) {
-    if (*rf).n_tile_threads == 1 {
+    if rf.n_tile_threads == 1 {
         tile_row_idx = 0;
     }
-    (*rt).rp_proj = &raw mut *((*rf).rp_proj)
-        .offset((16 as isize * (*rf).rp_stride * tile_row_idx as isize) as isize)
-        as *mut refmvs_temporal_block;
-    let r_stride: isize = (*rf).rp_stride * 2 as isize;
-    let mut r: *mut refmvs_block = &raw mut *((*rf).r)
-        .offset((35 as isize * r_stride * tile_row_idx as isize) as isize)
-        as *mut refmvs_block;
-    let sbsz: i32 = (*rf).sbsz;
-    let off: i32 = sbsz * sby & 16;
-    let mut i: i32 = 0;
-    while i < sbsz {
-        (*rt).r[(off + 5 + i) as usize] = r;
-        i += 1;
-        r = r.offset(r_stride as isize);
+    let tile_row = tile_row_idx as usize;
+    rt.rp_proj_base = 16 * rf.rp_stride * tile_row;
+    let r_stride = rf.rp_stride * 2;
+    let mut r_off = 35 * r_stride * tile_row;
+    let sbsz = rf.sbsz as usize;
+    let off = (sbsz * sby as usize) & 16;
+
+    for i in 0..sbsz {
+        rt.set_row(off + 5 + i, Some(r_off), &rf.r);
+        r_off += r_stride;
     }
-    (*rt).r[(off + 0) as usize] = r;
-    r = r.offset(r_stride as isize);
-    (*rt).r[(off + 1) as usize] = 0 as *mut refmvs_block;
-    (*rt).r[(off + 2) as usize] = r;
-    r = r.offset(r_stride as isize);
-    (*rt).r[(off + 3) as usize] = 0 as *mut refmvs_block;
-    (*rt).r[(off + 4) as usize] = r;
-    if sby & 1 != 0 {
-        let tmp: *mut core::ffi::c_void = (*rt).r[(off + 0) as usize] as *mut core::ffi::c_void;
-        (*rt).r[(off + 0) as usize] = (*rt).r[(off + sbsz + 0) as usize];
-        (*rt).r[(off + sbsz + 0) as usize] = tmp as *mut refmvs_block;
-        let tmp_0: *mut core::ffi::c_void = (*rt).r[(off + 2) as usize] as *mut core::ffi::c_void;
-        (*rt).r[(off + 2) as usize] = (*rt).r[(off + sbsz + 2) as usize];
-        (*rt).r[(off + sbsz + 2) as usize] = tmp_0 as *mut refmvs_block;
-        let tmp_1: *mut core::ffi::c_void = (*rt).r[(off + 4) as usize] as *mut core::ffi::c_void;
-        (*rt).r[(off + 4) as usize] = (*rt).r[(off + sbsz + 4) as usize];
-        (*rt).r[(off + sbsz + 4) as usize] = tmp_1 as *mut refmvs_block;
+    rt.set_row(off, Some(r_off), &rf.r);
+    r_off += r_stride;
+    rt.set_row(off + 1, None, &rf.r);
+    rt.set_row(off + 2, Some(r_off), &rf.r);
+    r_off += r_stride;
+    rt.set_row(off + 3, None, &rf.r);
+    rt.set_row(off + 4, Some(r_off), &rf.r);
+
+    if (sby & 1) != 0 {
+        rt.swap_rows(off, off + sbsz);
+        rt.swap_rows(off + 2, off + sbsz + 2);
+        rt.swap_rows(off + 4, off + sbsz + 4);
     }
-    (*rt).rf = rf;
-    (*rt).tile_row.start = tile_row_start4;
-    (*rt).tile_row.end = imin(tile_row_end4, (*rf).ih4);
-    (*rt).tile_col.start = tile_col_start4;
-    (*rt).tile_col.end = imin(tile_col_end4, (*rf).iw4);
+
+    rt.tile_row.start = tile_row_start4;
+    rt.tile_row.end = tile_row_end4.min(rf.ih4);
+    rt.tile_col.start = tile_col_start4;
+    rt.tile_col.end = tile_col_end4.min(rf.iw4);
 }
-unsafe extern "C" fn load_tmvs_c(
-    rf: *const refmvs_frame,
+
+/// Core temporal MV projection algorithm shared between the decoder and `port-test-bridges`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_tmvs_with(
+    iw8: i32,
+    ih8: i32,
+    rp_stride: usize,
+    n_tile_threads: i32,
+    n_mfmvs: usize,
+    mfmv_ref: &[u8; 3],
+    mfmv_ref2cur: &[i8; 3],
+    mfmv_ref2ref: &[[u8; 7]; 3],
     mut tile_row_idx: i32,
     col_start8: i32,
     col_end8: i32,
     row_start8: i32,
     mut row_end8: i32,
+    mut set_proj_invalid: impl FnMut(usize),
+    mut store_proj: impl FnMut(usize, mv, u8),
+    load_ref: impl Fn(usize, usize) -> refmvs_temporal_block,
 ) {
-    if (*rf).n_tile_threads == 1 {
+    if n_tile_threads == 1 {
         tile_row_idx = 0;
     }
-    if !(row_start8 >= 0) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"load_tmvs_c\0"))
-                .as_ptr(),
-            b"refmvs.c\0" as *const u8 as *const core::ffi::c_char,
-            695,
-            b"row_start8 >= 0\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    if !((row_end8 - row_start8) as u32 <= 16 as u32) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"load_tmvs_c\0"))
-                .as_ptr(),
-            b"refmvs.c\0" as *const u8 as *const core::ffi::c_char,
-            696,
-            b"(unsigned) (row_end8 - row_start8) <= 16U\0" as *const u8 as *const core::ffi::c_char,
-        );
-    } else {
-    };
-    row_end8 = imin(row_end8, (*rf).ih8);
-    let col_start8i: i32 = imax(col_start8 - 8, 0) as i32;
-    let col_end8i: i32 = imin(col_end8 + 8, (*rf).iw8) as i32;
-    let stride: isize = (*rf).rp_stride;
-    let mut rp_proj: *mut refmvs_temporal_block = &raw mut *((*rf).rp_proj).offset(
-        (16 as isize * stride * tile_row_idx as isize + (row_start8 & 15) as isize * stride)
-            as isize,
-    ) as *mut refmvs_temporal_block;
-    let mut y: i32 = row_start8;
-    while y < row_end8 {
-        let mut x: i32 = col_start8;
-        while x < col_end8 {
-            (*rp_proj.offset(x as isize)).mv.n = INVALID_MV as u32;
-            x += 1;
+    debug_assert!(row_start8 >= 0);
+    debug_assert!((row_end8 - row_start8) as u32 <= 16);
+    row_end8 = row_end8.min(ih8);
+
+    let col_start8i = (col_start8 - 8).max(0);
+    let col_end8i = (col_end8 + 8).min(iw8);
+    let tile_base = 16 * rp_stride * tile_row_idx as usize;
+
+    let mut proj_row = tile_base + ((row_start8 & 15) as usize) * rp_stride;
+    for _ in row_start8..row_end8 {
+        for x in col_start8..col_end8 {
+            set_proj_invalid(proj_row + x as usize);
         }
-        rp_proj = rp_proj.offset(stride as isize);
-        y += 1;
+        proj_row += rp_stride;
     }
-    rp_proj = &raw mut *((*rf).rp_proj)
-        .offset((16 as isize * stride * tile_row_idx as isize) as isize)
-        as *mut refmvs_temporal_block;
-    let mut n: i32 = 0;
-    while n < (*rf).n_mfmvs {
-        let ref2cur: i32 = (*rf).mfmv_ref2cur[n as usize] as i32;
-        if !(ref2cur == INVALID_REF2CUR) {
-            let ref_0: i32 = (*rf).mfmv_ref[n as usize] as i32;
-            let ref_sign: i32 = ref_0 - 4;
-            let mut r: *const refmvs_temporal_block = &raw mut *(*((*rf).rp_ref)
-                .offset(ref_0 as isize))
-            .offset((row_start8 as isize * stride) as isize)
-                as *mut refmvs_temporal_block;
-            let mut y_0: i32 = row_start8;
-            while y_0 < row_end8 {
-                let y_sb_align: i32 = y_0 & !(7);
-                let y_proj_start: i32 = imax(y_sb_align, row_start8) as i32;
-                let y_proj_end: i32 = imin(y_sb_align + 8, row_end8) as i32;
-                let mut x_0: i32 = col_start8i;
-                while x_0 < col_end8i {
-                    let mut rb: *const refmvs_temporal_block =
-                        &*r.offset(x_0 as isize) as *const refmvs_temporal_block;
-                    let b_ref: i32 = (*rb).ref_0 as i32;
-                    if !(b_ref == 0) {
-                        let ref2ref: i32 =
-                            (*rf).mfmv_ref2ref[n as usize][(b_ref - 1) as usize] as i32;
-                        if !(ref2ref == 0) {
-                            let b_mv: mv = (*rb).mv;
-                            let offset: mv = mv_projection(b_mv as mv, ref2cur, ref2ref) as mv;
-                            let mut pos_x: i32 = x_0
-                                + apply_sign(
-                                    abs(offset.c2rust_unnamed.x as i32) >> 6,
-                                    offset.c2rust_unnamed.x as i32 ^ ref_sign,
-                                );
-                            let pos_y: i32 = y_0
-                                + apply_sign(
-                                    abs(offset.c2rust_unnamed.y as i32) >> 6,
-                                    offset.c2rust_unnamed.y as i32 ^ ref_sign,
-                                ) as i32;
-                            if pos_y >= y_proj_start && pos_y < y_proj_end {
-                                let pos: isize = (pos_y & 15) as isize * stride;
-                                loop {
-                                    let x_sb_align: i32 = x_0 & !(7);
-                                    if pos_x >= imax(x_sb_align - 8, col_start8)
-                                        && pos_x < imin(x_sb_align + 16, col_end8)
-                                    {
-                                        (*rp_proj.offset((pos + pos_x as isize) as isize)).mv =
-                                            (*rb).mv;
-                                        (*rp_proj.offset((pos + pos_x as isize) as isize)).ref_0 =
-                                            ref2ref as u8;
-                                    }
-                                    x_0 += 1;
-                                    if x_0 >= col_end8i {
-                                        break;
-                                    }
-                                    rb = rb.offset(1);
-                                    if (*rb).ref_0 as i32 != b_ref || (*rb).mv.n != b_mv.n {
-                                        break;
-                                    }
-                                    pos_x += 1;
-                                }
-                            } else {
-                                loop {
-                                    x_0 += 1;
-                                    if x_0 >= col_end8i {
-                                        break;
-                                    }
-                                    rb = rb.offset(1);
-                                    if (*rb).ref_0 as i32 != b_ref || (*rb).mv.n != b_mv.n {
-                                        break;
-                                    }
-                                }
-                            }
-                            x_0 -= 1;
+
+    for n in 0..n_mfmvs {
+        let ref2cur = mfmv_ref2cur[n] as i32;
+        if ref2cur == INVALID_REF2CUR {
+            continue;
+        }
+        let ref_idx = mfmv_ref[n] as usize;
+        let ref_sign = ref_idx as i32 - 4;
+
+        for y in row_start8..row_end8 {
+            let r_row = y as usize * rp_stride;
+            let y_sb_align = y & !7;
+            let y_proj_start = y_sb_align.max(row_start8);
+            let y_proj_end = (y_sb_align + 8).min(row_end8);
+
+            let mut x = col_start8i;
+            while x < col_end8i {
+                let mut rb = load_ref(ref_idx, r_row + x as usize);
+                let b_ref = rb.ref_0 as i32;
+                if b_ref == 0 {
+                    x += 1;
+                    continue;
+                }
+                let ref2ref = mfmv_ref2ref[n][(b_ref - 1) as usize] as i32;
+                if ref2ref == 0 {
+                    x += 1;
+                    continue;
+                }
+                let b_mv = rb.mv;
+                let offset = mv_projection(b_mv, ref2cur, ref2ref);
+                let mut pos_x =
+                    x + apply_sign((offset.x() as i32).abs() >> 6, offset.x() as i32 ^ ref_sign);
+                let pos_y =
+                    y + apply_sign((offset.y() as i32).abs() >> 6, offset.y() as i32 ^ ref_sign);
+
+                if pos_y >= y_proj_start && pos_y < y_proj_end {
+                    let pos = tile_base + ((pos_y & 15) as usize) * rp_stride;
+                    loop {
+                        let x_sb_align = x & !7;
+                        if pos_x >= (x_sb_align - 8).max(col_start8)
+                            && pos_x < (x_sb_align + 16).min(col_end8)
+                        {
+                            store_proj(pos + pos_x as usize, rb.mv, ref2ref as u8);
+                        }
+                        x += 1;
+                        if x >= col_end8i {
+                            break;
+                        }
+                        rb = load_ref(ref_idx, r_row + x as usize);
+                        if rb.ref_0 as i32 != b_ref || { rb.mv } != b_mv {
+                            break;
+                        }
+                        pos_x += 1;
+                    }
+                } else {
+                    loop {
+                        x += 1;
+                        if x >= col_end8i {
+                            break;
+                        }
+                        rb = load_ref(ref_idx, r_row + x as usize);
+                        if rb.ref_0 as i32 != b_ref || { rb.mv } != b_mv {
+                            break;
                         }
                     }
-                    x_0 += 1;
                 }
-                r = r.offset(stride as isize);
-                y_0 += 1;
             }
         }
-        n += 1;
     }
 }
-unsafe extern "C" fn save_tmvs_c(
-    mut rp: *mut refmvs_temporal_block,
-    stride: isize,
-    rr: *const *mut refmvs_block,
-    ref_sign: *const u8,
+
+pub(crate) fn dav1d_refmvs_load_tmvs(
+    rf: &RefMvsFrame,
+    rp_ref: &[Option<Dav1dRef>; 7],
+    tile_row_idx: i32,
+    col_start8: i32,
+    col_end8: i32,
+    row_start8: i32,
+    row_end8: i32,
+) {
+    load_tmvs_with(
+        rf.iw8,
+        rf.ih8,
+        rf.rp_stride,
+        rf.n_tile_threads,
+        rf.n_mfmvs,
+        &rf.mfmv_ref,
+        &rf.mfmv_ref2cur,
+        &rf.mfmv_ref2ref,
+        tile_row_idx,
+        col_start8,
+        col_end8,
+        row_start8,
+        row_end8,
+        |idx| rf.rp_proj[idx].set_invalid(),
+        |idx, mv_val, ref_val| rf.rp_proj[idx].store(mv_val, ref_val),
+        |ref_idx, elem_idx| {
+            let buf = rp_ref[ref_idx].as_ref().expect("mfmv ref_mvs_ref present");
+            refmvs_temporal_block::from_bytes(buf.load_bytes(elem_idx * TEMPORAL_BLOCK_BYTES))
+        },
+    );
+}
+
+/// Core temporal MV save algorithm shared between the decoder and `port-test-bridges`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn save_tmvs_with(
+    stride: usize,
+    ref_sign: &[u8; 7],
     col_end8: i32,
     row_end8: i32,
     col_start8: i32,
     row_start8: i32,
+    load_block: impl Fn(usize, usize) -> refmvs_block,
+    mut store_tmv: impl FnMut(usize, refmvs_temporal_block),
 ) {
-    let mut y: i32 = row_start8;
-    while y < row_end8 {
-        let b: *const refmvs_block = *rr.offset(((y & 15) * 2) as isize);
-        let mut x: i32 = col_start8;
+    let mut rp_row = 0usize;
+    for y in row_start8..row_end8 {
+        let rr_row = ((y & 15) * 2) as usize;
+        let mut x = col_start8;
         while x < col_end8 {
-            let cand_b: *const refmvs_block =
-                &*b.offset((x * 2 + 1) as isize) as *const refmvs_block;
-            let bw8: i32 = dav1d_block_dimensions[(*cand_b).bs as usize][0] as i32 + 1 >> 1;
-            if (*cand_b).ref_0.ref_0[1] as i32 > 0
-                && *ref_sign.offset(((*cand_b).ref_0.ref_0[1] as i32 - 1) as isize) as i32 != 0
-                && abs((*cand_b).mv.mv[1].c2rust_unnamed.y as i32)
-                    | abs((*cand_b).mv.mv[1].c2rust_unnamed.x as i32)
-                    < 4096
+            let cand_b = load_block(rr_row, (x * 2 + 1) as usize);
+            let bw8 = (dav1d_block_dimensions[cand_b.bs as usize][0] as i32 + 1) >> 1;
+            let cand_refs = cand_b.ref_0.ref_0;
+            let cand_mvs = cand_b.mv.mv;
+
+            let tmv = if cand_refs[1] > 0
+                && ref_sign[(cand_refs[1] - 1) as usize] != 0
+                && ((cand_mvs[1].y() as i32).abs() | (cand_mvs[1].x() as i32).abs()) < 4096
             {
-                let tmv: refmvs_temporal_block = {
-                    let init = refmvs_temporal_block {
-                        mv: (*cand_b).mv.mv[1],
-                        ref_0: (*cand_b).ref_0.ref_0[1] as u8,
-                    };
-                    init
-                };
-                let mut n: i32 = 0;
-                while n < bw8 {
-                    *rp.offset(x as isize) = tmv;
-                    n += 1;
-                    x += 1;
+                refmvs_temporal_block {
+                    mv: cand_mvs[1],
+                    ref_0: cand_refs[1] as u8,
                 }
-            } else if (*cand_b).ref_0.ref_0[0] as i32 > 0
-                && *ref_sign.offset(((*cand_b).ref_0.ref_0[0] as i32 - 1) as isize) as i32 != 0
-                && abs((*cand_b).mv.mv[0].c2rust_unnamed.y as i32)
-                    | abs((*cand_b).mv.mv[0].c2rust_unnamed.x as i32)
-                    < 4096
+            } else if cand_refs[0] > 0
+                && ref_sign[(cand_refs[0] - 1) as usize] != 0
+                && ((cand_mvs[0].y() as i32).abs() | (cand_mvs[0].x() as i32).abs()) < 4096
             {
-                let tmv_0: refmvs_temporal_block = {
-                    let init = refmvs_temporal_block {
-                        mv: (*cand_b).mv.mv[0],
-                        ref_0: (*cand_b).ref_0.ref_0[0] as u8,
-                    };
-                    init
-                };
-                let mut n_0: i32 = 0;
-                while n_0 < bw8 {
-                    *rp.offset(x as isize) = tmv_0;
-                    n_0 += 1;
-                    x += 1;
+                refmvs_temporal_block {
+                    mv: cand_mvs[0],
+                    ref_0: cand_refs[0] as u8,
                 }
             } else {
-                let tmv_1: refmvs_temporal_block = {
-                    let init = refmvs_temporal_block {
-                        mv: mv { n: 0 as u32 },
-                        ref_0: 0 as u8,
-                    };
-                    init
-                };
-                let mut n_1: i32 = 0;
-                while n_1 < bw8 {
-                    *rp.offset(x as isize) = tmv_1;
-                    n_1 += 1;
-                    x += 1;
-                }
+                refmvs_temporal_block::ZERO
+            };
+
+            for _ in 0..bw8 {
+                store_tmv(rp_row + x as usize, tmv);
+                x += 1;
             }
         }
-        rp = rp.offset(stride as isize);
-        y += 1;
+        rp_row += stride;
     }
 }
-pub unsafe extern "C" fn dav1d_refmvs_init_frame(
-    rf: *mut refmvs_frame,
-    seq_hdr: *const Dav1dSequenceHeader,
-    frm_hdr: *const Dav1dFrameHeader,
-    ref_poc: *const u8,
-    rp: *mut refmvs_temporal_block,
-    ref_ref_poc: *const [u8; 7],
-    rp_ref: *const *mut refmvs_temporal_block,
+
+pub(crate) fn dav1d_refmvs_save_tmvs(
+    rf: &RefMvsFrame,
+    rt: &RefMvsTile,
+    rp: &Dav1dRef,
+    col_start8: i32,
+    mut col_end8: i32,
+    row_start8: i32,
+    mut row_end8: i32,
+) {
+    debug_assert!(row_start8 >= 0);
+    debug_assert!((row_end8 - row_start8) as u32 <= 16);
+    row_end8 = row_end8.min(rf.ih8);
+    col_end8 = col_end8.min(rf.iw8);
+
+    let stride = rf.rp_stride;
+    let rp_base = row_start8 as usize * stride;
+    let rr_offsets = &rt.r_row_offsets[6..];
+
+    save_tmvs_with(
+        stride,
+        &rf.mfmv_sign,
+        col_end8,
+        row_end8,
+        col_start8,
+        row_start8,
+        |rr_row, col| rf.r.load(rr_offsets[rr_row] + col),
+        |rp_off, tmv| rp.store_bytes((rp_base + rp_off) * TEMPORAL_BLOCK_BYTES, tmv.to_bytes()),
+    );
+}
+
+pub(crate) fn dav1d_refmvs_splat_mv(
+    rf: &RefMvsFrame,
+    rt: &RefMvsTile,
+    row_start: usize,
+    rmv: refmvs_block,
+    bx4: i32,
+    bw4: i32,
+    bh4: i32,
+) {
+    let bx4 = bx4 as usize;
+    let bw4 = bw4 as usize;
+    let bh4 = bh4 as usize;
+    for &row_off in &rt.r_row_offsets[row_start..row_start + bh4] {
+        debug_assert_ne!(row_off, INVALID_ROW);
+        let base = row_off + bx4;
+        for x in 0..bw4 {
+            rf.r.store(base + x, rmv);
+        }
+    }
+}
+
+/// Writes `rmv` into every element of an uninitialized row slice (used by `port-test-bridges`).
+#[cfg(feature = "port-test-bridges")]
+#[inline]
+pub(crate) fn splat_mv_row_uninit(dst: &mut [MaybeUninit<refmvs_block>], rmv: refmvs_block) {
+    for slot in dst {
+        slot.write(rmv);
+    }
+}
+
+fn try_alloc_temporal_buf(
+    len: usize,
+    fail: impl FnOnce() -> bool,
+) -> Option<Vec<AtomicTemporalBlock>> {
+    if fail() {
+        return None;
+    }
+    let mut rp_proj = Vec::new();
+    rp_proj.try_reserve_exact(len).ok()?;
+    rp_proj.resize_with(len, AtomicTemporalBlock::zeroed);
+    Some(rp_proj)
+}
+
+fn try_realloc_frame_storage(
+    rf: &mut RefMvsFrame,
+    n_blocks: i32,
+    r_fail: impl FnOnce() -> bool,
+    rp_proj_fail: impl FnOnce() -> bool,
+) -> Result<(), i32> {
+    rf.r = RefMvsBlockBuf::new();
+    rf.rp_proj = Vec::new();
+    rf.n_blocks = 0;
+
+    let n_blocks_usize = usize::try_from(n_blocks).map_err(|_| OUT_OF_MEMORY)?;
+    let r_blocks = 70usize.checked_mul(n_blocks_usize).ok_or(OUT_OF_MEMORY)?;
+    let rp_proj_len = 16usize.checked_mul(n_blocks_usize).ok_or(OUT_OF_MEMORY)?;
+
+    if r_fail() {
+        return Err(OUT_OF_MEMORY);
+    }
+    let r_buf = RefMvsBlockBuf::try_alloc_zeroed(r_blocks).ok_or(OUT_OF_MEMORY)?;
+    let rp_proj = try_alloc_temporal_buf(rp_proj_len, rp_proj_fail).ok_or(OUT_OF_MEMORY)?;
+
+    rf.r = r_buf;
+    rf.rp_proj = rp_proj;
+    rf.n_blocks = n_blocks;
+    Ok(())
+}
+
+pub(crate) fn dav1d_refmvs_init_frame(
+    rf: &mut RefMvsFrame,
+    seq_hdr: &Dav1dSequenceHeader,
+    frm_hdr: &Dav1dFrameHeader,
+    ref_poc: &[u8; 7],
+    ref_ref_poc: &[[u8; 7]; 7],
+    rp_ref: &[Option<Dav1dRef>; 7],
     n_tile_threads: i32,
 ) -> i32 {
-    let rp_stride: i32 = ((*frm_hdr).width[0] + 127 & !(127)) >> 3;
-    let n_tile_rows: i32 = if n_tile_threads > 1 {
-        (*frm_hdr).tiling.rows as i32
+    let rp_stride = ((frm_hdr.width[0] + 127) & !127) >> 3;
+    let n_tile_rows = if n_tile_threads > 1 {
+        frm_hdr.tiling.rows as i32
     } else {
         1
     };
-    let n_blocks: i32 = rp_stride * n_tile_rows;
-    (*rf).sbsz = 16 << (*seq_hdr).sb128 as i32;
-    (*rf).frm_hdr = frm_hdr;
-    (*rf).iw8 = (*frm_hdr).width[0] + 7 >> 3;
-    (*rf).ih8 = (*frm_hdr).height + 7 >> 3;
-    (*rf).iw4 = (*rf).iw8 << 1;
-    (*rf).ih4 = (*rf).ih8 << 1;
-    (*rf).rp = rp;
-    (*rf).rp_stride = rp_stride as isize;
-    (*rf).n_tile_threads = n_tile_threads;
-    if n_blocks != (*rf).n_blocks {
-        let r_sz: usize = (::core::mem::size_of::<refmvs_block>() as usize)
-            .wrapping_mul(35 as usize)
-            .wrapping_mul(2 as usize)
-            .wrapping_mul(n_blocks as usize);
-        let rp_proj_sz: usize = (::core::mem::size_of::<refmvs_temporal_block>() as usize)
-            .wrapping_mul(16 as usize)
-            .wrapping_mul(n_blocks as usize);
-        dav1d_free_aligned_internal((*rf).r as *mut core::ffi::c_void);
-        (*rf).r = dav1d_alloc_aligned_internal(r_sz.wrapping_add(rp_proj_sz), 64 as usize)
-            as *mut refmvs_block;
-        if ((*rf).r).is_null() {
-            (*rf).n_blocks = 0;
-            return -12;
+    let Some(n_blocks) = rp_stride.checked_mul(n_tile_rows) else {
+        rf.r = RefMvsBlockBuf::new();
+        rf.rp_proj = Vec::new();
+        rf.n_blocks = 0;
+        return OUT_OF_MEMORY;
+    };
+
+    rf.sbsz = 16 << (seq_hdr.sb128 as i32);
+    rf.iw8 = (frm_hdr.width[0] + 7) >> 3;
+    rf.ih8 = (frm_hdr.height + 7) >> 3;
+    rf.iw4 = rf.iw8 << 1;
+    rf.ih4 = rf.ih8 << 1;
+    rf.rp_stride = rp_stride as usize;
+    rf.n_tile_threads = n_tile_threads;
+
+    if n_blocks != rf.n_blocks {
+        if let Err(err) = try_realloc_frame_storage(rf, n_blocks, fault_fails, fault_fails) {
+            return err;
         }
-        (*rf).rp_proj =
-            ((*rf).r as usize).wrapping_add(r_sz as usize) as *mut refmvs_temporal_block;
-        (*rf).n_blocks = n_blocks;
     }
-    let poc: i32 = (*frm_hdr).frame_offset as i32;
-    let mut i: i32 = 0;
-    while i < 7 {
-        let poc_diff: i32 = get_poc_diff(
-            (*seq_hdr).order_hint_n_bits as i32,
-            *ref_poc.offset(i as isize) as i32,
-            poc,
-        ) as i32;
-        (*rf).sign_bias[i as usize] = (poc_diff > 0) as i32 as u8;
-        (*rf).mfmv_sign[i as usize] = (poc_diff < 0) as i32 as u8;
-        (*rf).pocdiff[i as usize] = iclip(
-            get_poc_diff(
-                (*seq_hdr).order_hint_n_bits as i32,
-                poc,
-                *ref_poc.offset(i as isize) as i32,
-            ),
-            -31,
-            31,
-        ) as i8;
-        i += 1;
+
+    let poc = frm_hdr.frame_offset as i32;
+    let order_hint_n_bits = seq_hdr.order_hint_n_bits as i32;
+    for i in 0..7 {
+        let poc_diff = get_poc_diff(order_hint_n_bits, ref_poc[i] as i32, poc);
+        rf.sign_bias[i] = u8::from(poc_diff > 0);
+        rf.mfmv_sign[i] = u8::from(poc_diff < 0);
+        rf.pocdiff[i] =
+            get_poc_diff(order_hint_n_bits, poc, ref_poc[i] as i32).clamp(-31, 31) as i8;
     }
-    (*rf).n_mfmvs = 0;
-    (*rf).rp_ref = rp_ref as *const *mut refmvs_temporal_block;
-    if (*frm_hdr).use_ref_frame_mvs as i32 != 0 && (*seq_hdr).order_hint_n_bits as i32 != 0 {
-        let mut total: i32 = 2;
-        if !(*rp_ref.offset(0)).is_null()
-            && (*ref_ref_poc.offset(0))[6] as i32 != *ref_poc.offset(3) as i32
-        {
-            let fresh0 = (*rf).n_mfmvs;
-            (*rf).n_mfmvs = (*rf).n_mfmvs + 1;
-            (*rf).mfmv_ref[fresh0 as usize] = 0 as u8;
+
+    // Build list of reference frames used for temporal MV projection (up to 3).
+    rf.n_mfmvs = 0;
+    if frm_hdr.use_ref_frame_mvs != 0 && order_hint_n_bits != 0 {
+        let mut total = 2usize;
+        if rp_ref[0].is_some() && ref_ref_poc[0][6] != ref_poc[3] {
+            rf.mfmv_ref[rf.n_mfmvs] = 0;
+            rf.n_mfmvs += 1;
             total = 3;
         }
-        if !(*rp_ref.offset(4)).is_null()
-            && get_poc_diff(
-                (*seq_hdr).order_hint_n_bits as i32,
-                *ref_poc.offset(4) as i32,
-                (*frm_hdr).frame_offset as i32,
-            ) > 0
+        if rp_ref[4].is_some() && get_poc_diff(order_hint_n_bits, ref_poc[4] as i32, poc) > 0 {
+            rf.mfmv_ref[rf.n_mfmvs] = 4;
+            rf.n_mfmvs += 1;
+        }
+        if rp_ref[5].is_some() && get_poc_diff(order_hint_n_bits, ref_poc[5] as i32, poc) > 0 {
+            rf.mfmv_ref[rf.n_mfmvs] = 5;
+            rf.n_mfmvs += 1;
+        }
+        if rf.n_mfmvs < total
+            && rp_ref[6].is_some()
+            && get_poc_diff(order_hint_n_bits, ref_poc[6] as i32, poc) > 0
         {
-            let fresh1 = (*rf).n_mfmvs;
-            (*rf).n_mfmvs = (*rf).n_mfmvs + 1;
-            (*rf).mfmv_ref[fresh1 as usize] = 4 as u8;
+            rf.mfmv_ref[rf.n_mfmvs] = 6;
+            rf.n_mfmvs += 1;
         }
-        if !(*rp_ref.offset(5)).is_null()
-            && get_poc_diff(
-                (*seq_hdr).order_hint_n_bits as i32,
-                *ref_poc.offset(5) as i32,
-                (*frm_hdr).frame_offset as i32,
-            ) > 0
-        {
-            let fresh2 = (*rf).n_mfmvs;
-            (*rf).n_mfmvs = (*rf).n_mfmvs + 1;
-            (*rf).mfmv_ref[fresh2 as usize] = 5 as u8;
+        if rf.n_mfmvs < total && rp_ref[1].is_some() {
+            rf.mfmv_ref[rf.n_mfmvs] = 1;
+            rf.n_mfmvs += 1;
         }
-        if (*rf).n_mfmvs < total
-            && !(*rp_ref.offset(6)).is_null()
-            && get_poc_diff(
-                (*seq_hdr).order_hint_n_bits as i32,
-                *ref_poc.offset(6) as i32,
-                (*frm_hdr).frame_offset as i32,
-            ) > 0
-        {
-            let fresh3 = (*rf).n_mfmvs;
-            (*rf).n_mfmvs = (*rf).n_mfmvs + 1;
-            (*rf).mfmv_ref[fresh3 as usize] = 6 as u8;
-        }
-        if (*rf).n_mfmvs < total && !(*rp_ref.offset(1)).is_null() {
-            let fresh4 = (*rf).n_mfmvs;
-            (*rf).n_mfmvs = (*rf).n_mfmvs + 1;
-            (*rf).mfmv_ref[fresh4 as usize] = 1 as u8;
-        }
-        let mut n: i32 = 0;
-        while n < (*rf).n_mfmvs {
-            let rpoc: i32 = *ref_poc.offset((*rf).mfmv_ref[n as usize] as isize) as i32;
-            let diff1: i32 = get_poc_diff(
-                (*seq_hdr).order_hint_n_bits as i32,
-                rpoc,
-                (*frm_hdr).frame_offset as i32,
-            ) as i32;
-            if abs(diff1) > 31 {
-                (*rf).mfmv_ref2cur[n as usize] = INVALID_REF2CUR as i8;
+
+        for n in 0..rf.n_mfmvs {
+            let mfmv_ref = rf.mfmv_ref[n] as usize;
+            let rpoc = ref_poc[mfmv_ref] as i32;
+            let diff1 = get_poc_diff(order_hint_n_bits, rpoc, poc);
+            if diff1.abs() > 31 {
+                rf.mfmv_ref2cur[n] = INVALID_REF2CUR as i8;
             } else {
-                (*rf).mfmv_ref2cur[n as usize] = (if ((*rf).mfmv_ref[n as usize] as i32) < 4 {
-                    -diff1
-                } else {
-                    diff1
-                }) as i8;
-                let mut m: i32 = 0;
-                while m < 7 {
-                    let rrpoc: i32 = (*ref_ref_poc.offset((*rf).mfmv_ref[n as usize] as isize))
-                        [m as usize] as i32;
-                    let diff2: i32 =
-                        get_poc_diff((*seq_hdr).order_hint_n_bits as i32, rpoc, rrpoc) as i32;
-                    (*rf).mfmv_ref2ref[n as usize][m as usize] =
-                        (if diff2 as u32 > 31 as u32 { 0 } else { diff2 }) as u8;
-                    m += 1;
+                rf.mfmv_ref2cur[n] = (if mfmv_ref < 4 { -diff1 } else { diff1 }) as i8;
+                for m in 0..7 {
+                    let rrpoc = ref_ref_poc[mfmv_ref][m] as i32;
+                    let diff2 = get_poc_diff(order_hint_n_bits, rpoc, rrpoc);
+                    rf.mfmv_ref2ref[n][m] = if (diff2 as u32) > 31 { 0 } else { diff2 as u8 };
                 }
             }
-            n += 1;
         }
     }
-    (*rf).use_ref_frame_mvs = ((*rf).n_mfmvs > 0) as i32;
-    return 0;
+    rf.use_ref_frame_mvs = rf.n_mfmvs > 0;
+
+    0
 }
-unsafe extern "C" fn splat_mv_c(
-    mut rr: *mut *mut refmvs_block,
-    rmv: *const refmvs_block,
-    bx4: i32,
-    bw4: i32,
-    mut bh4: i32,
-) {
-    loop {
-        let fresh17 = rr;
-        rr = rr.offset(1);
-        let r: *mut refmvs_block = (*fresh17).offset(bx4 as isize);
-        let mut x: i32 = 0;
-        while x < bw4 {
-            *r.offset(x as isize) = *rmv;
-            x += 1;
-        }
-        bh4 -= 1;
-        if !(bh4 != 0) {
-            break;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn zero_seq_hdr(sb128: u8, order_hint_n_bits: u8) -> Dav1dSequenceHeader {
+        Dav1dSequenceHeader {
+            profile: 0,
+            max_width: 0,
+            max_height: 0,
+            layout: 0,
+            pri: 0,
+            trc: 0,
+            mtrx: 0,
+            chr: 0,
+            hbd: 0,
+            color_range: 0,
+            num_operating_points: 1,
+            operating_points: [Dav1dSequenceHeaderOperatingPoint {
+                major_level: 0,
+                minor_level: 0,
+                initial_display_delay: 0,
+                idc: 0,
+                tier: 0,
+                decoder_model_param_present: 0,
+                display_model_param_present: 0,
+            }; 32],
+            still_picture: 0,
+            reduced_still_picture_header: 0,
+            timing_info_present: 0,
+            num_units_in_tick: 0,
+            time_scale: 0,
+            equal_picture_interval: 0,
+            num_ticks_per_picture: 0,
+            decoder_model_info_present: 0,
+            encoder_decoder_buffer_delay_length: 0,
+            num_units_in_decoding_tick: 0,
+            buffer_removal_delay_length: 0,
+            frame_presentation_delay_length: 0,
+            display_model_info_present: 0,
+            width_n_bits: 0,
+            height_n_bits: 0,
+            frame_id_numbers_present: 0,
+            delta_frame_id_n_bits: 0,
+            frame_id_n_bits: 0,
+            sb128,
+            filter_intra: 0,
+            intra_edge_filter: 0,
+            inter_intra: 0,
+            masked_compound: 0,
+            warped_motion: 0,
+            dual_filter: 0,
+            order_hint: u8::from(order_hint_n_bits > 0),
+            jnt_comp: 0,
+            ref_frame_mvs: 0,
+            screen_content_tools: 0,
+            force_integer_mv: 0,
+            order_hint_n_bits,
+            super_res: 0,
+            cdef: 0,
+            restoration: 0,
+            ss_hor: 0,
+            ss_ver: 0,
+            monochrome: 0,
+            color_description_present: 0,
+            separate_uv_delta_q: 0,
+            film_grain_present: 0,
+            operating_parameter_info: [Dav1dSequenceHeaderOperatingParameterInfo {
+                decoder_buffer_delay: 0,
+                encoder_buffer_delay: 0,
+                low_delay_mode: 0,
+            }; 32],
         }
     }
-}
-#[cfg_attr(feature = "port-test-bridges", no_mangle)]
-#[cold]
-pub unsafe extern "C" fn dav1d_refmvs_dsp_init(c: *mut Dav1dRefmvsDSPContext) {
-    (*c).load_tmvs = Some(load_tmvs_c);
-    (*c).save_tmvs = Some(save_tmvs_c);
-    (*c).splat_mv = Some(splat_mv_c);
+
+    #[test]
+    fn mv_and_block_packing_roundtrip() {
+        let block = refmvs_block {
+            mv: refmvs_mvpair {
+                mv: [mv::yx(-1234, 5678), mv::yx(32767, -32768)],
+            },
+            ref_0: refmvs_refpair { ref_0: [3, -1] },
+            bs: BS_16x8 as u8,
+            mf: 3,
+        };
+        let words = block.to_u32_words();
+        let unpacked = refmvs_block::from_u32_words(words);
+        assert_eq!(unpacked.mv, block.mv);
+        assert_eq!(unpacked.ref_0, block.ref_0);
+        assert_eq!(unpacked.bs, block.bs);
+        assert_eq!(unpacked.mf, block.mf);
+
+        let tmv = refmvs_temporal_block {
+            mv: mv::yx(-512, 1024),
+            ref_0: 5,
+        };
+        let unpacked_tmv = refmvs_temporal_block::from_bytes(tmv.to_bytes());
+        assert_eq!({ unpacked_tmv.mv }, { tmv.mv });
+        assert_eq!(unpacked_tmv.ref_0, tmv.ref_0);
+    }
+
+    #[test]
+    fn mv_precision_and_projection_edge_cases() {
+        let mut m = mv::yx(-5, 5);
+        fix_int_mv_precision(&mut m);
+        assert_eq!(m, mv::yx(-8, 8));
+
+        let mut extreme = mv::yx(i16::MIN, i16::MAX);
+        fix_int_mv_precision(&mut extreme);
+        assert_eq!(extreme, mv::yx(i16::MIN, i16::MIN));
+
+        // Ties away from zero and clamping in mv_projection.
+        assert_eq!(mv_projection(mv::yx(100, -100), 1, 1), mv::yx(100, -100));
+        assert_eq!(mv_projection(mv::yx(100, -100), -2, 4), mv::yx(-50, 50));
+        assert_eq!(
+            mv_projection(mv::yx(4095, -4095), 31, 1),
+            mv::yx(0x3fff, -0x3fff)
+        );
+    }
+
+    #[test]
+    fn poc_diff_wraps_at_order_hint_bits() {
+        assert_eq!(get_poc_diff(0, 10, 5), 0);
+        assert_eq!(get_poc_diff(8, 10, 5), 5);
+        assert_eq!(get_poc_diff(8, 5, 10), -5);
+        assert_eq!(get_poc_diff(8, 0, 250), 6);
+        assert_eq!(get_poc_diff(8, 250, 0), -6);
+        assert_eq!(get_poc_diff(8, 128, 0), -128);
+    }
+
+    #[test]
+    fn block_buf_is_64_byte_aligned_and_concurrently_writable() {
+        let buf = RefMvsBlockBuf::try_alloc_zeroed(70 * 32).unwrap();
+        assert!(buf.row_raw_ptr(0).addr().is_multiple_of(64));
+
+        let sample_a = refmvs_block {
+            mv: refmvs_mvpair {
+                mv: [mv::yx(16, -24), mv::ZERO],
+            },
+            ref_0: refmvs_refpair { ref_0: [1, -1] },
+            bs: BS_8x8 as u8,
+            mf: 2,
+        };
+        let sample_b = refmvs_block {
+            mv: refmvs_mvpair {
+                mv: [mv::yx(-40, 80), mv::yx(8, 12)],
+            },
+            ref_0: refmvs_refpair { ref_0: [2, 5] },
+            bs: BS_16x16 as u8,
+            mf: 1,
+        };
+
+        std::thread::scope(|scope| {
+            let buf_ref = &buf;
+            scope.spawn(move || {
+                for i in 0..32 {
+                    buf_ref.store(i, sample_a);
+                }
+            });
+            scope.spawn(move || {
+                for i in 32..64 {
+                    buf_ref.store(i, sample_b);
+                }
+            });
+        });
+
+        for i in 0..32 {
+            assert_eq!(buf.load(i).mv, sample_a.mv);
+            assert_eq!(buf.load(i).ref_0, sample_a.ref_0);
+        }
+        for i in 32..64 {
+            assert_eq!(buf.load(i).mv, sample_b.mv);
+            assert_eq!(buf.load(i).ref_0, sample_b.ref_0);
+        }
+    }
+
+    #[test]
+    fn sort_candidates_desc_is_stable() {
+        let mut cands = [
+            refmvs_candidate {
+                mv: refmvs_mvpair {
+                    mv: [mv::yx(1, 0), mv::ZERO],
+                },
+                weight: 10,
+            },
+            refmvs_candidate {
+                mv: refmvs_mvpair {
+                    mv: [mv::yx(2, 0), mv::ZERO],
+                },
+                weight: 20,
+            },
+            refmvs_candidate {
+                mv: refmvs_mvpair {
+                    mv: [mv::yx(3, 0), mv::ZERO],
+                },
+                weight: 20,
+            },
+            refmvs_candidate {
+                mv: refmvs_mvpair {
+                    mv: [mv::yx(4, 0), mv::ZERO],
+                },
+                weight: 10,
+            },
+        ];
+        sort_candidates_desc(&mut cands);
+        assert_eq!(cands[0].mv.mv[0], mv::yx(2, 0));
+        assert_eq!(cands[1].mv.mv[0], mv::yx(3, 0));
+        assert_eq!(cands[2].mv.mv[0], mv::yx(1, 0));
+        assert_eq!(cands[3].mv.mv[0], mv::yx(4, 0));
+    }
+
+    #[test]
+    fn sbrow_init_and_splat_save_load_roundtrip() {
+        let seq_hdr = zero_seq_hdr(1, 8);
+        let mut frm_hdr: Dav1dFrameHeader = unsafe_free_default_frame_header(128, 128);
+        frm_hdr.frame_offset = 4;
+        frm_hdr.use_ref_frame_mvs = 1;
+
+        let ref_poc = [2, 1, 0, 3, 6, 8, 10];
+        let ref_ref_poc = [[0u8; 7]; 7];
+        let mvs_curr = Dav1dRef::create(16 * 16 * TEMPORAL_BLOCK_BYTES).unwrap();
+        let mvs_ref0 = Dav1dRef::create(16 * 16 * TEMPORAL_BLOCK_BYTES).unwrap();
+        let rp_ref = [Some(mvs_ref0.clone()), None, None, None, None, None, None];
+
+        let mut rf = RefMvsFrame::new();
+        assert_eq!(
+            dav1d_refmvs_init_frame(
+                &mut rf,
+                &seq_hdr,
+                &frm_hdr,
+                &ref_poc,
+                &ref_ref_poc,
+                &rp_ref,
+                1
+            ),
+            0
+        );
+        assert_eq!(rf.rp_stride, 16);
+        assert_eq!(rf.n_blocks, 16);
+        assert!(rf.use_ref_frame_mvs);
+        assert_eq!(rf.n_mfmvs, 1);
+        assert_eq!(rf.mfmv_ref[0], 0);
+
+        let mut rt = RefMvsTile::EMPTY;
+        dav1d_refmvs_tile_sbrow_init(&mut rt, &rf, 0, 32, 0, 32, 0, 0);
+        assert_eq!(rt.r_row_offsets[1], INVALID_ROW);
+        assert_eq!(rt.r_row_offsets[3], INVALID_ROW);
+        assert!(rt.r[1].is_null());
+        assert!(rt.r[3].is_null());
+        assert!(!rt.r[5].is_null());
+
+        let block = refmvs_block {
+            mv: refmvs_mvpair {
+                mv: [mv::yx(16, -32), mv::ZERO],
+            },
+            ref_0: refmvs_refpair { ref_0: [1, -1] },
+            bs: BS_8x8 as u8,
+            mf: 2,
+        };
+        dav1d_refmvs_splat_mv(&rf, &rt, 5, block, 0, 2, 2);
+        dav1d_refmvs_save_tmvs(&rf, &rt, &mvs_curr, 0, 1, 0, 1);
+
+        let saved = refmvs_temporal_block::from_bytes(mvs_curr.load_bytes(0));
+        assert_eq!({ saved.mv }, mv::yx(16, -32));
+        assert_eq!(saved.ref_0, 1);
+
+        // Odd SB row swaps top history rows 0/2/4 with sbsz + 0/2/4.
+        let mut rt_odd = RefMvsTile::EMPTY;
+        dav1d_refmvs_tile_sbrow_init(&mut rt_odd, &rf, 0, 32, 0, 64, 1, 0);
+        assert_eq!(rt_odd.r_row_offsets[4], rt.r_row_offsets[36]);
+        assert_eq!(rt_odd.r_row_offsets[2], rt.r_row_offsets[34]);
+        assert_eq!(rt_odd.r_row_offsets[0], rt.r_row_offsets[32]);
+    }
+
+    #[test]
+    fn find_handles_three_or_more_candidates_without_panicking() {
+        let seq_hdr = zero_seq_hdr(1, 8);
+        let mut frm_hdr = unsafe_free_default_frame_header(128, 128);
+        frm_hdr.frame_offset = 4;
+        let ref_poc = [2, 1, 0, 3, 6, 8, 10];
+        let ref_ref_poc = [[0u8; 7]; 7];
+        let rp_ref = [const { None }; 7];
+
+        let mut rf = RefMvsFrame::new();
+        assert_eq!(
+            dav1d_refmvs_init_frame(
+                &mut rf,
+                &seq_hdr,
+                &frm_hdr,
+                &ref_poc,
+                &ref_ref_poc,
+                &rp_ref,
+                1,
+            ),
+            0
+        );
+        let mut rt = RefMvsTile::EMPTY;
+        dav1d_refmvs_tile_sbrow_init(&mut rt, &rf, 0, 32, 0, 32, 0, 0);
+
+        // Populate all 4 columns (4..8) with distinct 4x4 neighbors above a 16x16 block at (bx4=4, by4=4).
+        for (idx, dx) in [(0, 16i16), (1, 32), (2, 48), (3, 56)] {
+            let b = refmvs_block {
+                mv: refmvs_mvpair {
+                    mv: [mv::yx(dx, -dx), mv::ZERO],
+                },
+                ref_0: refmvs_refpair { ref_0: [1, -1] },
+                bs: BS_4x4 as u8,
+                mf: 2,
+            };
+            dav1d_refmvs_splat_mv(&rf, &rt, 5 + 3, b, 4 + idx, 1, 1);
+        }
+        // Populate a 5th distinct neighbor on the left.
+        let left_b = refmvs_block {
+            mv: refmvs_mvpair {
+                mv: [mv::yx(64, -64), mv::ZERO],
+            },
+            ref_0: refmvs_refpair { ref_0: [1, -1] },
+            bs: BS_16x16 as u8,
+            mf: 2,
+        };
+        dav1d_refmvs_splat_mv(&rf, &rt, 5 + 4, left_b, 3, 1, 4);
+
+        let mut mvstack = [refmvs_candidate::default(); 8];
+        let mut cnt = 0;
+        let mut ctx = 0;
+        dav1d_refmvs_find(
+            &rf,
+            &frm_hdr,
+            &rt,
+            &mut mvstack,
+            &mut cnt,
+            &mut ctx,
+            refmvs_refpair { ref_0: [1, -1] },
+            BS_16x16,
+            0,
+            4,
+            4,
+        );
+        assert!(cnt >= 3);
+        assert_eq!(mvstack[0].mv.mv[0], mv::yx(64, -64));
+    }
+
+    #[test]
+    fn realloc_storage_rp_proj_oom_cleans_up_state() {
+        let mut rf = RefMvsFrame::new();
+        assert_eq!(
+            try_realloc_frame_storage(&mut rf, 16, || false, || false),
+            Ok(())
+        );
+        assert_eq!(rf.n_blocks, 16);
+        assert!(!rf.r.chunks.is_empty());
+        assert!(!rf.rp_proj.is_empty());
+
+        // Simulate `r` succeeding while `rp_proj` fails OOM/fault injection.
+        assert_eq!(
+            try_realloc_frame_storage(&mut rf, 32, || false, || true),
+            Err(OUT_OF_MEMORY)
+        );
+        assert_eq!(rf.n_blocks, 0);
+        assert!(rf.r.chunks.is_empty());
+        assert!(rf.rp_proj.is_empty());
+
+        // Subsequent init recovers cleanly.
+        assert_eq!(
+            try_realloc_frame_storage(&mut rf, 32, || false, || false),
+            Ok(())
+        );
+        assert_eq!(rf.n_blocks, 32);
+    }
+
+    fn unsafe_free_default_frame_header(w: i32, h: i32) -> Dav1dFrameHeader {
+        let mut hdr = Dav1dFrameHeader {
+            film_grain: Dav1dFrameHeaderFilmGrain {
+                data: Dav1dFilmGrainData {
+                    seed: 0,
+                    num_y_points: 0,
+                    y_points: [[0; 2]; 14],
+                    chroma_scaling_from_luma: 0,
+                    num_uv_points: [0; 2],
+                    uv_points: [[[0; 2]; 10]; 2],
+                    scaling_shift: 0,
+                    ar_coeff_lag: 0,
+                    ar_coeffs_y: [0; 24],
+                    ar_coeffs_uv: [[0; 28]; 2],
+                    ar_coeff_shift: 0,
+                    grain_scale_shift: 0,
+                    uv_mult: [0; 2],
+                    uv_luma_mult: [0; 2],
+                    uv_offset: [0; 2],
+                    overlap_flag: 0,
+                    clip_to_restricted_range: 0,
+                },
+                present: 0,
+                update: 0,
+            },
+            frame_type: DAV1D_FRAME_TYPE_INTER,
+            width: [w, w],
+            height: h,
+            frame_offset: 0,
+            temporal_id: 0,
+            spatial_id: 0,
+            show_existing_frame: 0,
+            existing_frame_idx: 0,
+            frame_id: 0,
+            frame_presentation_delay: 0,
+            show_frame: 1,
+            showable_frame: 0,
+            error_resilient_mode: 0,
+            disable_cdf_update: 0,
+            allow_screen_content_tools: 0,
+            force_integer_mv: 0,
+            frame_size_override: 0,
+            primary_ref_frame: 0,
+            buffer_removal_time_present: 0,
+            operating_points: [Dav1dFrameHeaderOperatingPoint {
+                buffer_removal_time: 0,
+            }; 32],
+            refresh_frame_flags: 0,
+            render_width: w,
+            render_height: h,
+            super_res: Dav1dFrameHeaderSuperRes {
+                width_scale_denominator: 8,
+                enabled: 0,
+            },
+            have_render_size: 0,
+            allow_intrabc: 0,
+            frame_ref_short_signaling: 0,
+            refidx: [0; 7],
+            hp: 1,
+            subpel_filter_mode: 0,
+            switchable_motion_mode: 0,
+            use_ref_frame_mvs: 0,
+            refresh_context: 0,
+            tiling: Dav1dFrameHeaderTiling {
+                uniform: 1,
+                n_bytes: 0,
+                min_log2_cols: 0,
+                max_log2_cols: 0,
+                log2_cols: 0,
+                cols: 1,
+                min_log2_rows: 0,
+                max_log2_rows: 0,
+                log2_rows: 0,
+                rows: 1,
+                col_start_sb: [0; 65],
+                row_start_sb: [0; 65],
+                update: 0,
+            },
+            quant: Dav1dFrameHeaderQuant {
+                yac: 0,
+                ydc_delta: 0,
+                udc_delta: 0,
+                uac_delta: 0,
+                vdc_delta: 0,
+                vac_delta: 0,
+                qm: 0,
+                qm_y: 0,
+                qm_u: 0,
+                qm_v: 0,
+            },
+            segmentation: Dav1dFrameHeaderSegmentation {
+                enabled: 0,
+                update_map: 0,
+                temporal: 0,
+                update_data: 0,
+                seg_data: Dav1dSegmentationDataSet {
+                    d: [Dav1dSegmentationData {
+                        delta_q: 0,
+                        delta_lf_y_v: 0,
+                        delta_lf_y_h: 0,
+                        delta_lf_u: 0,
+                        delta_lf_v: 0,
+                        ref_0: 0,
+                        skip: 0,
+                        globalmv: 0,
+                    }; 8],
+                    preskip: 0,
+                    last_active_segid: 0,
+                },
+                lossless: [0; 8],
+                qidx: [0; 8],
+            },
+            delta: Dav1dFrameHeaderDelta {
+                q: Dav1dFrameHeaderDeltaQ {
+                    present: 0,
+                    res_log2: 0,
+                },
+                lf: Dav1dFrameHeaderDeltaLf {
+                    present: 0,
+                    res_log2: 0,
+                    multi: 0,
+                },
+            },
+            all_lossless: 0,
+            loopfilter: Dav1dFrameHeaderLoopfilter {
+                level_y: [0; 2],
+                level_u: 0,
+                level_v: 0,
+                mode_ref_delta_enabled: 0,
+                mode_ref_delta_update: 0,
+                mode_ref_deltas: Dav1dLoopfilterModeRefDeltas {
+                    mode_delta: [0; 2],
+                    ref_delta: [0; 8],
+                },
+                sharpness: 0,
+            },
+            cdef: Dav1dFrameHeaderCdef {
+                damping: 0,
+                n_bits: 0,
+                y_strength: [0; 8],
+                uv_strength: [0; 8],
+            },
+            restoration: Dav1dFrameHeaderRestoration {
+                type_0: [0; 3],
+                unit_size: [0; 2],
+            },
+            txfm_mode: 0,
+            switchable_comp_refs: 0,
+            skip_mode_allowed: 0,
+            skip_mode_enabled: 0,
+            skip_mode_refs: [0; 2],
+            warp_motion: 0,
+            reduced_txtp_set: 0,
+            gmv: [Dav1dWarpedMotionParams {
+                type_0: DAV1D_WM_TYPE_IDENTITY,
+                matrix: [0; 6],
+                u: Dav1dWarpedMotionParamsUnion { abcd: [0; 4] },
+            }; 7],
+        };
+        hdr.tiling.col_start_sb[1] = 1;
+        hdr.tiling.row_start_sb[1] = 1;
+        hdr
+    }
 }
