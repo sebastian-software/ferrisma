@@ -1923,8 +1923,10 @@ unsafe extern "C" fn read_pal_indices(
     let w = (w4 * 4) as usize;
     let h = (h4 * 4) as usize;
     if core::ptr::eq(pal_idx, pal_tmp) {
+        // Use `pal_tmp` (not the earlier caller-derived `pal_idx`) so the
+        // in-place borrow stays valid under Stacked and Tree Borrows.
         pal_idx_finish_in_place(
-            core::slice::from_raw_parts_mut(pal_idx, (bw * h).max((bw / 2) * bh)),
+            core::slice::from_raw_parts_mut(pal_tmp, (bw * h).max((bw / 2) * bh)),
             bw,
             bh,
             w,

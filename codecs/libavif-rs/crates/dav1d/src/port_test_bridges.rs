@@ -84,19 +84,20 @@ unsafe extern "C" fn pal_idx_finish_c(
     let bh = bh as usize;
     let w = w as usize;
     let h = h as usize;
-    // SAFETY: checkasm and upstream dav1d guarantee `dst` has `(bw / 2) * bh`
-    // writable bytes and `src` has at least `bw * h` readable bytes.
-    if core::ptr::eq(dst, src) {
-        let buf = core::slice::from_raw_parts_mut(dst, (bw * h).max((bw / 2) * bh));
-        crate::common::pal::pal_idx_finish_in_place(buf, bw, bh, w, h);
-    } else {
-        let dst_slice = core::slice::from_raw_parts_mut(
-            dst.cast::<core::mem::MaybeUninit<u8>>(),
-            (bw / 2) * bh,
-        );
-        let src_slice = core::slice::from_raw_parts(src, bw * h);
-        crate::common::pal::pal_idx_finish(dst_slice, src_slice, bw, bh, w, h);
+    let mut scratch = [0u8; 64 * 64];
+    // SAFETY: `bw <= 64`, `h <= bh <= 64`, `w <= bw`, and callers guarantee
+    // `src` holds `h` rows of stride `bw` with `w` readable bytes per row.
+    // Copying into `scratch` before borrowing `dst` handles disjoint, equal,
+    // and partially overlapping buffers soundly under Stacked and Tree Borrows,
+    // and avoids creating `&mut [u8]` over uninitialized `dst` bytes.
+    for y in 0..h {
+        core::ptr::copy_nonoverlapping(src.add(y * bw), scratch.as_mut_ptr().add(y * bw), w);
     }
+    // SAFETY: `dst` has `(bw / 2) * bh` writable (possibly uninitialized)
+    // bytes and is not aliased by any live read from `src`.
+    let dst_slice =
+        core::slice::from_raw_parts_mut(dst.cast::<core::mem::MaybeUninit<u8>>(), (bw / 2) * bh);
+    crate::common::pal::pal_idx_finish(dst_slice, &scratch[..bw * h], bw, bh, w, h);
 }
 
 #[cfg_attr(feature = "port-test-bridges", no_mangle)]
@@ -104,4 +105,42 @@ unsafe extern "C" fn pal_idx_finish_c(
 pub unsafe extern "C" fn dav1d_pal_dsp_init(c: *mut Dav1dPalDSPContext) {
     // SAFETY: checkasm passes a valid mutable `Dav1dPalDSPContext`.
     (*c).pal_idx_finish = Some(pal_idx_finish_c);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pal_idx_finish_c_handles_disjoint_equal_and_partial_overlap() {
+        // 8x8 block with partial overlap: dst = p, src = p + 16 (and h = 4 < bh / 2 for 8x16).
+        let mut buf = [0u8; 256];
+        for y in 0..8 {
+            for x in 0..8 {
+                buf[16 + y * 8 + x] = ((y + x * 2) & 7) as u8;
+            }
+        }
+        let mut expected = [0u8; 32];
+        // SAFETY: `expected` and `buf[16..80]` are disjoint and valid.
+        unsafe {
+            pal_idx_finish_c(expected.as_mut_ptr(), buf.as_ptr().add(16), 8, 8, 8, 8);
+            pal_idx_finish_c(buf.as_mut_ptr(), buf.as_ptr().add(16), 8, 8, 8, 8);
+        }
+        assert_eq!(&buf[..32], &expected);
+
+        // Equal dst == src with h < bh / 2 (dst_len = 64 > src_len = 32).
+        let mut eq_buf = [0u8; 64];
+        for y in 0..4 {
+            for x in 0..8 {
+                eq_buf[y * 8 + x] = ((y * 5 + x) & 7) as u8;
+            }
+        }
+        let mut eq_expected = [0u8; 64];
+        // SAFETY: `eq_expected` and `eq_buf` are valid for 8x16 packing.
+        unsafe {
+            pal_idx_finish_c(eq_expected.as_mut_ptr(), eq_buf.as_ptr(), 8, 16, 8, 4);
+            pal_idx_finish_c(eq_buf.as_mut_ptr(), eq_buf.as_ptr(), 8, 16, 8, 4);
+        }
+        assert_eq!(eq_buf, eq_expected);
+    }
 }

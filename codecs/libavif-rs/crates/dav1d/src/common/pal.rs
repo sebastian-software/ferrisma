@@ -145,21 +145,12 @@ mod tests {
     fn pal_idx_finish_disjoint_and_in_place_match_all_shapes() {
         for bw in [4usize, 8, 16, 32, 64] {
             for bh in [4usize, 8, 16, 32, 64] {
-                if bh < bw / 4 || bh > bw * 4 {
-                    continue;
-                }
-                for &w in &[4, bw / 2, bw] {
-                    if w < 4 || w > bw || (w & 3) != 0 {
-                        continue;
-                    }
-                    for &h in &[4, bh / 2, bh] {
-                        if h < 4 || h > bh || (h & 3) != 0 {
-                            continue;
-                        }
+                for w in (4..=bw).step_by(4) {
+                    for h in (4..=bh).step_by(4) {
                         let dst_bw = bw / 2;
                         let dst_len = dst_bw * bh;
                         let buf_len = (bw * h).max(dst_len);
-                        let mut src = vec![0u8; buf_len];
+                        let mut src = vec![0xAAu8; buf_len];
                         for y in 0..h {
                             for x in 0..w {
                                 src[y * bw + x] = ((y * 3 + x * 5 + 1) & 7) as u8;
@@ -174,7 +165,7 @@ mod tests {
                         let mut disjoint_dst = vec![0xCCu8; dst_len];
                         pal_idx_finish_into(&mut disjoint_dst, &src[..bw * h], bw, bh, w, h);
 
-                        // Exercise in-place path on a single aliased buffer.
+                        // Exercise in-place path on a single aliased buffer (including h < bh / 2).
                         let mut in_place = src.clone();
                         pal_idx_finish_in_place(&mut in_place, bw, bh, w, h);
 
