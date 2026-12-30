@@ -25,333 +25,167 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Ported from upstream/dav1d/src/loopfilter_tmpl.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+//! Thin C-signature DSP shims for the 8-bit scalar loopfilter (`loopfilter_tmpl.c`).
+//!
+//! All filter math lives in safe generic Rust in [`crate::loopfilter`].
 
 use super::types::*;
-use crate::types::*;
+use crate::loopfilter::{
+    filter_half_width, loop_filter_h_line, loop_filter_sb_plan, loop_filter_v_4,
+};
+use crate::types::Av1FilterLUT;
 
-extern "C" {
-    fn abs(_: i32) -> i32;
-}
-#[inline]
-unsafe extern "C" fn imin(a: i32, b: i32) -> i32 {
-    return if a < b { a } else { b };
-}
-#[inline]
-unsafe extern "C" fn iclip(v: i32, min: i32, max: i32) -> i32 {
-    return if v < min {
-        min
-    } else if v > max {
-        max
-    } else {
-        v
-    };
-}
-#[inline]
-unsafe extern "C" fn iclip_u8(v: i32) -> i32 {
-    return iclip(v, 0, 255);
-}
-#[inline(never)]
-unsafe extern "C" fn loop_filter(
-    mut dst: *mut pixel,
-    mut E: i32,
-    mut I: i32,
-    mut H: i32,
-    stridea: isize,
-    strideb: isize,
-    wd: i32,
+#[inline(always)]
+unsafe fn run_h_sb128(
+    dst: *mut u8,
+    stride: isize,
+    vmask: *const u32,
+    l: *const [u8; 4],
+    b4_stride: isize,
+    lut: *const Av1FilterLUT,
+    is_uv: bool,
 ) {
-    let bitdepth_min_8: i32 = 8 - 8;
-    let F: i32 = 1 << bitdepth_min_8;
-    E <<= bitdepth_min_8;
-    I <<= bitdepth_min_8;
-    H <<= bitdepth_min_8;
-    let mut i: i32 = 0;
-    while i < 4 {
-        let mut p6: i32 = 0;
-        let mut p5: i32 = 0;
-        let mut p4: i32 = 0;
-        let mut p3: i32 = 0;
-        let mut p2: i32 = 0;
-        let p1: i32 = *dst.offset((strideb * -2 as isize) as isize) as i32;
-        let p0: i32 = *dst.offset((strideb * -1 as isize) as isize) as i32;
-        let q0: i32 = *dst.offset((strideb * 0 as isize) as isize) as i32;
-        let q1: i32 = *dst.offset((strideb * 1 as isize) as isize) as i32;
-        let mut q2: i32 = 0;
-        let mut q3: i32 = 0;
-        let mut q4: i32 = 0;
-        let mut q5: i32 = 0;
-        let mut q6: i32 = 0;
-        let mut fm: i32 = 0;
-        let mut flat8out: i32 = 0;
-        let mut flat8in: i32 = 0;
-        fm = (abs(p1 - p0) <= I && abs(q1 - q0) <= I && abs(p0 - q0) * 2 + (abs(p1 - q1) >> 1) <= E)
-            as i32;
-        if wd > 4 {
-            p2 = *dst.offset((strideb * -3 as isize) as isize) as i32;
-            q2 = *dst.offset((strideb * 2 as isize) as isize) as i32;
-            fm &= (abs(p2 - p1) <= I && abs(q2 - q1) <= I) as i32;
-            if wd > 6 {
-                p3 = *dst.offset((strideb * -4 as isize) as isize) as i32;
-                q3 = *dst.offset((strideb * 3 as isize) as isize) as i32;
-                fm &= (abs(p3 - p2) <= I && abs(q3 - q2) <= I) as i32;
-            }
-        }
-        if !(fm == 0) {
-            if wd >= 16 {
-                p6 = *dst.offset((strideb * -7 as isize) as isize) as i32;
-                p5 = *dst.offset((strideb * -6 as isize) as isize) as i32;
-                p4 = *dst.offset((strideb * -5 as isize) as isize) as i32;
-                q4 = *dst.offset((strideb * 4 as isize) as isize) as i32;
-                q5 = *dst.offset((strideb * 5 as isize) as isize) as i32;
-                q6 = *dst.offset((strideb * 6 as isize) as isize) as i32;
-                flat8out = (abs(p6 - p0) <= F
-                    && abs(p5 - p0) <= F
-                    && abs(p4 - p0) <= F
-                    && abs(q4 - q0) <= F
-                    && abs(q5 - q0) <= F
-                    && abs(q6 - q0) <= F) as i32;
-            }
-            if wd >= 6 {
-                flat8in = (abs(p2 - p0) <= F
-                    && abs(p1 - p0) <= F
-                    && abs(q1 - q0) <= F
-                    && abs(q2 - q0) <= F) as i32;
-            }
-            if wd >= 8 {
-                flat8in &= (abs(p3 - p0) <= F && abs(q3 - q0) <= F) as i32;
-            }
-            if wd >= 16 && flat8out & flat8in != 0 {
-                *dst.offset((strideb * -6 as isize) as isize) =
-                    (p6 + p6 + p6 + p6 + p6 + p6 * 2 + p5 * 2 + p4 * 2 + p3 + p2 + p1 + p0 + q0 + 8
-                        >> 4) as pixel;
-                *dst.offset((strideb * -5 as isize) as isize) =
-                    (p6 + p6 + p6 + p6 + p6 + p5 * 2 + p4 * 2 + p3 * 2 + p2 + p1 + p0 + q0 + q1 + 8
-                        >> 4) as pixel;
-                *dst.offset((strideb * -4 as isize) as isize) =
-                    (p6 + p6 + p6 + p6 + p5 + p4 * 2 + p3 * 2 + p2 * 2 + p1 + p0 + q0 + q1 + q2 + 8
-                        >> 4) as pixel;
-                *dst.offset((strideb * -3 as isize) as isize) =
-                    (p6 + p6 + p6 + p5 + p4 + p3 * 2 + p2 * 2 + p1 * 2 + p0 + q0 + q1 + q2 + q3 + 8
-                        >> 4) as pixel;
-                *dst.offset((strideb * -2 as isize) as isize) =
-                    (p6 + p6 + p5 + p4 + p3 + p2 * 2 + p1 * 2 + p0 * 2 + q0 + q1 + q2 + q3 + q4 + 8
-                        >> 4) as pixel;
-                *dst.offset((strideb * -1 as isize) as isize) =
-                    (p6 + p5 + p4 + p3 + p2 + p1 * 2 + p0 * 2 + q0 * 2 + q1 + q2 + q3 + q4 + q5 + 8
-                        >> 4) as pixel;
-                *dst.offset((strideb * 0 as isize) as isize) =
-                    (p5 + p4 + p3 + p2 + p1 + p0 * 2 + q0 * 2 + q1 * 2 + q2 + q3 + q4 + q5 + q6 + 8
-                        >> 4) as pixel;
-                *dst.offset((strideb * 1 as isize) as isize) =
-                    (p4 + p3 + p2 + p1 + p0 + q0 * 2 + q1 * 2 + q2 * 2 + q3 + q4 + q5 + q6 + q6 + 8
-                        >> 4) as pixel;
-                *dst.offset((strideb * 2 as isize) as isize) =
-                    (p3 + p2 + p1 + p0 + q0 + q1 * 2 + q2 * 2 + q3 * 2 + q4 + q5 + q6 + q6 + q6 + 8
-                        >> 4) as pixel;
-                *dst.offset((strideb * 3 as isize) as isize) =
-                    (p2 + p1 + p0 + q0 + q1 + q2 * 2 + q3 * 2 + q4 * 2 + q5 + q6 + q6 + q6 + q6 + 8
-                        >> 4) as pixel;
-                *dst.offset((strideb * 4 as isize) as isize) =
-                    (p1 + p0 + q0 + q1 + q2 + q3 * 2 + q4 * 2 + q5 * 2 + q6 + q6 + q6 + q6 + q6 + 8
-                        >> 4) as pixel;
-                *dst.offset((strideb * 5 as isize) as isize) =
-                    (p0 + q0 + q1 + q2 + q3 + q4 * 2 + q5 * 2 + q6 * 2 + q6 + q6 + q6 + q6 + q6 + 8
-                        >> 4) as pixel;
-            } else if wd >= 8 && flat8in != 0 {
-                *dst.offset((strideb * -3 as isize) as isize) =
-                    (p3 + p3 + p3 + 2 * p2 + p1 + p0 + q0 + 4 >> 3) as pixel;
-                *dst.offset((strideb * -2 as isize) as isize) =
-                    (p3 + p3 + p2 + 2 * p1 + p0 + q0 + q1 + 4 >> 3) as pixel;
-                *dst.offset((strideb * -1 as isize) as isize) =
-                    (p3 + p2 + p1 + 2 * p0 + q0 + q1 + q2 + 4 >> 3) as pixel;
-                *dst.offset((strideb * 0 as isize) as isize) =
-                    (p2 + p1 + p0 + 2 * q0 + q1 + q2 + q3 + 4 >> 3) as pixel;
-                *dst.offset((strideb * 1 as isize) as isize) =
-                    (p1 + p0 + q0 + 2 * q1 + q2 + q3 + q3 + 4 >> 3) as pixel;
-                *dst.offset((strideb * 2 as isize) as isize) =
-                    (p0 + q0 + q1 + 2 * q2 + q3 + q3 + q3 + 4 >> 3) as pixel;
-            } else if wd == 6 && flat8in != 0 {
-                *dst.offset((strideb * -2 as isize) as isize) =
-                    (p2 + 2 * p2 + 2 * p1 + 2 * p0 + q0 + 4 >> 3) as pixel;
-                *dst.offset((strideb * -1 as isize) as isize) =
-                    (p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4 >> 3) as pixel;
-                *dst.offset((strideb * 0 as isize) as isize) =
-                    (p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4 >> 3) as pixel;
-                *dst.offset((strideb * 1 as isize) as isize) =
-                    (p0 + 2 * q0 + 2 * q1 + 2 * q2 + q2 + 4 >> 3) as pixel;
+    let vmask_slice = core::slice::from_raw_parts(vmask, if is_uv { 2 } else { 3 });
+    let lut_ref = &*lut;
+    let l_u8 = l.cast::<u8>();
+    loop_filter_sb_plan(
+        vmask_slice,
+        is_uv,
+        |pos| {
+            // SAFETY: Read only byte `+0` of each `[u8; 4]` entry at stride 4 so
+            // concurrent writes to neighbor channel bytes remain race-free (#573).
+            let row_off = (pos as isize) * b4_stride * 4;
+            let cur = *l_u8.offset(row_off);
+            if cur != 0 {
+                cur
             } else {
-                let hev: i32 = (abs(p1 - p0) > H || abs(q1 - q0) > H) as i32;
-                if hev != 0 {
-                    let mut f: i32 = iclip(
-                        p1 - q1,
-                        -128 * (1 << bitdepth_min_8),
-                        128 * (1 << bitdepth_min_8) - 1,
-                    );
-                    let mut f1: i32 = 0;
-                    let mut f2: i32 = 0;
-                    f = iclip(
-                        3 * (q0 - p0) + f,
-                        -128 * (1 << bitdepth_min_8),
-                        128 * (1 << bitdepth_min_8) - 1,
-                    );
-                    f1 = imin(f + 4, (128 << bitdepth_min_8) - 1) >> 3;
-                    f2 = imin(f + 3, (128 << bitdepth_min_8) - 1) >> 3;
-                    *dst.offset((strideb * -1 as isize) as isize) = iclip_u8(p0 + f2) as pixel;
-                    *dst.offset((strideb * 0 as isize) as isize) = iclip_u8(q0 - f1) as pixel;
-                } else {
-                    let mut f_0: i32 = iclip(
-                        3 * (q0 - p0),
-                        -128 * (1 << bitdepth_min_8),
-                        128 * (1 << bitdepth_min_8) - 1,
-                    );
-                    let f1_0: i32 = imin(f_0 + 4, (128 << bitdepth_min_8) - 1) as i32 >> 3;
-                    let f2_0: i32 = imin(f_0 + 3, (128 << bitdepth_min_8) - 1) as i32 >> 3;
-                    *dst.offset((strideb * -1 as isize) as isize) = iclip_u8(p0 + f2_0) as pixel;
-                    *dst.offset((strideb * 0 as isize) as isize) = iclip_u8(q0 - f1_0) as pixel;
-                    f_0 = f1_0 + 1 >> 1;
-                    *dst.offset((strideb * -2 as isize) as isize) = iclip_u8(p1 + f_0) as pixel;
-                    *dst.offset((strideb * 1 as isize) as isize) = iclip_u8(q1 - f_0) as pixel;
+                *l_u8.offset(row_off - 4)
+            }
+        },
+        lut_ref,
+        |pos, e, i, h, wd| {
+            let half = filter_half_width(wd);
+            let base = dst.offset((pos as isize) * 4 * stride);
+            for r in 0..4isize {
+                let row_ptr = base.offset(r * stride - half as isize);
+                let line = core::slice::from_raw_parts_mut(row_ptr, 2 * half);
+                loop_filter_h_line(line, e, i, h, wd, 255);
+            }
+        },
+    );
+}
+
+#[inline(always)]
+unsafe fn run_v_sb128(
+    dst: *mut u8,
+    stride: isize,
+    vmask: *const u32,
+    l: *const [u8; 4],
+    b4_stride: isize,
+    lut: *const Av1FilterLUT,
+    is_uv: bool,
+) {
+    debug_assert!(stride.unsigned_abs() >= 4);
+    let vmask_slice = core::slice::from_raw_parts(vmask, if is_uv { 2 } else { 3 });
+    let lut_ref = &*lut;
+    let l_u8 = l.cast::<u8>();
+    loop_filter_sb_plan(
+        vmask_slice,
+        is_uv,
+        |pos| {
+            // SAFETY: Read only byte `+0` of each `[u8; 4]` entry at stride 4 (#573).
+            let cur = *l_u8.offset((pos as isize) * 4);
+            if cur != 0 {
+                cur
+            } else {
+                *l_u8.offset(((pos as isize) - b4_stride) * 4)
+            }
+        },
+        lut_ref,
+        |pos, e, i, h, wd| {
+            let base = dst.offset((pos as isize) * 4);
+            let half = filter_half_width(wd) as isize;
+            // SAFETY: `|stride| >= 4` guarantees all `2 * half` 4-pixel rows are
+            // strictly disjoint regardless of the sign of `stride`.
+            match wd {
+                4 => {
+                    let mut rows: [&mut [u8; 4]; 4] = core::array::from_fn(|k| {
+                        &mut *base.offset((k as isize - half) * stride).cast::<[u8; 4]>()
+                    });
+                    loop_filter_v_4(&mut rows, e, i, h, wd, 255);
                 }
+                6 => {
+                    let mut rows: [&mut [u8; 4]; 6] = core::array::from_fn(|k| {
+                        &mut *base.offset((k as isize - half) * stride).cast::<[u8; 4]>()
+                    });
+                    loop_filter_v_4(&mut rows, e, i, h, wd, 255);
+                }
+                8 => {
+                    let mut rows: [&mut [u8; 4]; 8] = core::array::from_fn(|k| {
+                        &mut *base.offset((k as isize - half) * stride).cast::<[u8; 4]>()
+                    });
+                    loop_filter_v_4(&mut rows, e, i, h, wd, 255);
+                }
+                16 => {
+                    let mut rows: [&mut [u8; 4]; 14] = core::array::from_fn(|k| {
+                        &mut *base.offset((k as isize - half) * stride).cast::<[u8; 4]>()
+                    });
+                    loop_filter_v_4(&mut rows, e, i, h, wd, 255);
+                }
+                _ => unreachable!("unsupported loopfilter width {wd}"),
             }
-        }
-        i += 1;
-        dst = dst.offset(stridea as isize);
-    }
+        },
+    );
 }
+
 unsafe extern "C" fn loop_filter_h_sb128y_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     vmask: *const u32,
-    mut l: *const [u8; 4],
+    l: *const [u8; 4],
     b4_stride: isize,
     lut: *const Av1FilterLUT,
-    h: i32,
+    _h: i32,
 ) {
-    let vm: u32 = *vmask.offset(0) | *vmask.offset(1) | *vmask.offset(2);
-    let mut y: u32 = 1 as u32;
-    while vm & !y.wrapping_sub(1 as u32) != 0 {
-        if vm & y != 0 {
-            let L: i32 = if (*l.offset(0))[0] as i32 != 0 {
-                (*l.offset(0 as isize))[0] as i32
-            } else {
-                (*l.offset(-1 as isize))[0] as i32
-            };
-            if !(L == 0) {
-                let H: i32 = L >> 4;
-                let E: i32 = (*lut).e[L as usize] as i32;
-                let I: i32 = (*lut).i[L as usize] as i32;
-                let idx: i32 = if *vmask.offset(2) & y as u32 != 0 {
-                    2
-                } else {
-                    (*vmask.offset(1) & y as u32 != 0) as i32
-                };
-                loop_filter(dst, E, I, H, stride, 1 as isize, 4 << idx);
-            }
-        }
-        y <<= 1;
-        dst = dst.offset((4 as isize * stride) as isize);
-        l = l.offset(b4_stride as isize);
-    }
+    run_h_sb128(dst, stride, vmask, l, b4_stride, lut, false);
 }
+
 unsafe extern "C" fn loop_filter_v_sb128y_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     vmask: *const u32,
-    mut l: *const [u8; 4],
+    l: *const [u8; 4],
     b4_stride: isize,
     lut: *const Av1FilterLUT,
-    w: i32,
+    _w: i32,
 ) {
-    let vm: u32 = *vmask.offset(0) | *vmask.offset(1) | *vmask.offset(2);
-    let mut x: u32 = 1 as u32;
-    while vm & !x.wrapping_sub(1 as u32) != 0 {
-        if vm & x != 0 {
-            let L: i32 = if (*l.offset(0))[0] as i32 != 0 {
-                (*l.offset(0 as isize))[0] as i32
-            } else {
-                (*l.offset(-b4_stride as isize))[0] as i32
-            };
-            if !(L == 0) {
-                let H: i32 = L >> 4;
-                let E: i32 = (*lut).e[L as usize] as i32;
-                let I: i32 = (*lut).i[L as usize] as i32;
-                let idx: i32 = if *vmask.offset(2) & x as u32 != 0 {
-                    2
-                } else {
-                    (*vmask.offset(1) & x as u32 != 0) as i32
-                };
-                loop_filter(dst, E, I, H, 1 as isize, stride, 4 << idx);
-            }
-        }
-        x <<= 1;
-        dst = dst.offset(4);
-        l = l.offset(1);
-    }
+    run_v_sb128(dst, stride, vmask, l, b4_stride, lut, false);
 }
+
 unsafe extern "C" fn loop_filter_h_sb128uv_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     vmask: *const u32,
-    mut l: *const [u8; 4],
+    l: *const [u8; 4],
     b4_stride: isize,
     lut: *const Av1FilterLUT,
-    h: i32,
+    _h: i32,
 ) {
-    let vm: u32 = *vmask.offset(0) | *vmask.offset(1);
-    let mut y: u32 = 1 as u32;
-    while vm & !y.wrapping_sub(1 as u32) != 0 {
-        if vm & y != 0 {
-            let L: i32 = if (*l.offset(0))[0] as i32 != 0 {
-                (*l.offset(0 as isize))[0] as i32
-            } else {
-                (*l.offset(-1 as isize))[0] as i32
-            };
-            if !(L == 0) {
-                let H: i32 = L >> 4;
-                let E: i32 = (*lut).e[L as usize] as i32;
-                let I: i32 = (*lut).i[L as usize] as i32;
-                let idx: i32 = (*vmask.offset(1) & y as u32 != 0) as i32;
-                loop_filter(dst, E, I, H, stride, 1 as isize, 4 + 2 * idx);
-            }
-        }
-        y <<= 1;
-        dst = dst.offset((4 as isize * stride) as isize);
-        l = l.offset(b4_stride as isize);
-    }
+    run_h_sb128(dst, stride, vmask, l, b4_stride, lut, true);
 }
+
 unsafe extern "C" fn loop_filter_v_sb128uv_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     vmask: *const u32,
-    mut l: *const [u8; 4],
+    l: *const [u8; 4],
     b4_stride: isize,
     lut: *const Av1FilterLUT,
-    w: i32,
+    _w: i32,
 ) {
-    let vm: u32 = *vmask.offset(0) | *vmask.offset(1);
-    let mut x: u32 = 1 as u32;
-    while vm & !x.wrapping_sub(1 as u32) != 0 {
-        if vm & x != 0 {
-            let L: i32 = if (*l.offset(0))[0] as i32 != 0 {
-                (*l.offset(0 as isize))[0] as i32
-            } else {
-                (*l.offset(-b4_stride as isize))[0] as i32
-            };
-            if !(L == 0) {
-                let H: i32 = L >> 4;
-                let E: i32 = (*lut).e[L as usize] as i32;
-                let I: i32 = (*lut).i[L as usize] as i32;
-                let idx: i32 = (*vmask.offset(1) & x as u32 != 0) as i32;
-                loop_filter(dst, E, I, H, 1 as isize, stride, 4 + 2 * idx);
-            }
-        }
-        x <<= 1;
-        dst = dst.offset(4);
-        l = l.offset(1);
-    }
+    run_v_sb128(dst, stride, vmask, l, b4_stride, lut, true);
 }
+
 #[cfg_attr(feature = "port-test-bridges", no_mangle)]
 #[cold]
 pub unsafe extern "C" fn dav1d_loop_filter_dsp_init_8bpc(c: *mut Dav1dLoopFilterDSPContext) {
@@ -363,4 +197,154 @@ pub unsafe extern "C" fn dav1d_loop_filter_dsp_init_8bpc(c: *mut Dav1dLoopFilter
     crate::simd::arm::loopfilter::loop_filter_dsp_init_arm_8bpc(c); // dav1d-dispatch
     #[cfg(target_arch = "x86_64")]
     crate::simd::x86::loopfilter::loop_filter_dsp_init_x86_8bpc(c); // dav1d-dispatch
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::lf_mask::dav1d_calc_eih;
+
+    #[test]
+    fn c_shim_8bpc_negative_stride_matches_vertically_flipped_positive_stride() {
+        let mut lut = Av1FilterLUT {
+            __dav1d_align_e: [],
+            e: [0; 64],
+            __dav1d_align_i: [],
+            i: [0; 64],
+            __dav1d_align_sharp: [],
+            sharp: [0; 2],
+        };
+        dav1d_calc_eih(&mut lut, 3);
+
+        const W: usize = 160;
+        const H: usize = 160;
+        const B4_STRIDE: usize = 34;
+        let mut grid = vec![[0u8; 4]; 34 * B4_STRIDE];
+        for (idx, cell) in grid.iter_mut().enumerate() {
+            let v = if idx % 4 == 0 {
+                0
+            } else {
+                ((idx * 11) % 63 + 1) as u8
+            };
+            *cell = [v, v, v, v];
+        }
+        let mut pos = vec![0u8; W * H];
+        for y in 0..H {
+            for x in 0..W {
+                pos[y * W + x] = ((y * 17 + x * 9) & 0xff) as u8;
+            }
+        }
+        let mut neg = vec![0u8; W * H];
+        for y in 0..H {
+            neg[(H - 1 - y) * W..(H - y) * W].copy_from_slice(&pos[y * W..(y + 1) * W]);
+        }
+        let mask_y = [0x8001_0015u32, 0x0002_002au32, 0x0004_0040u32, 0];
+        let mask_uv = [0x0000_5555u32, 0x0000_aaaau32, 0];
+        let pos_off = 16 * W + 16;
+        let neg_off = (H - 1 - 16) * W + 16;
+
+        // SAFETY: Both `pos` and `neg` have 16-row and 16-col margins around the 128x128 region,
+        // and `grid` has a valid predecessor row/col for neighbor level fallback.
+        unsafe {
+            let lvl_h = grid.as_ptr().add(B4_STRIDE + 1);
+            let lvl_v = grid
+                .as_ptr()
+                .add(B4_STRIDE)
+                .cast::<u8>()
+                .add(1)
+                .cast::<[u8; 4]>();
+            loop_filter_h_sb128y_c(
+                pos.as_mut_ptr().add(pos_off),
+                W as isize,
+                mask_y.as_ptr(),
+                lvl_h,
+                B4_STRIDE as isize,
+                &lut,
+                32,
+            );
+            loop_filter_h_sb128y_c(
+                neg.as_mut_ptr().add(neg_off),
+                -(W as isize),
+                mask_y.as_ptr(),
+                lvl_h,
+                B4_STRIDE as isize,
+                &lut,
+                32,
+            );
+            loop_filter_v_sb128y_c(
+                pos.as_mut_ptr().add(pos_off),
+                W as isize,
+                mask_y.as_ptr(),
+                lvl_v,
+                B4_STRIDE as isize,
+                &lut,
+                32,
+            );
+            loop_filter_v_sb128y_c(
+                neg.as_mut_ptr().add(neg_off),
+                -(W as isize),
+                mask_y.as_ptr(),
+                lvl_v,
+                B4_STRIDE as isize,
+                &lut,
+                32,
+            );
+            let lvl_u = grid
+                .as_ptr()
+                .add(B4_STRIDE + 1)
+                .cast::<u8>()
+                .add(2)
+                .cast::<[u8; 4]>();
+            loop_filter_h_sb128uv_c(
+                pos.as_mut_ptr().add(pos_off),
+                W as isize,
+                mask_uv.as_ptr(),
+                lvl_u,
+                B4_STRIDE as isize,
+                &lut,
+                16,
+            );
+            loop_filter_h_sb128uv_c(
+                neg.as_mut_ptr().add(neg_off),
+                -(W as isize),
+                mask_uv.as_ptr(),
+                lvl_u,
+                B4_STRIDE as isize,
+                &lut,
+                16,
+            );
+            let lvl_v_uv = grid
+                .as_ptr()
+                .add(B4_STRIDE)
+                .cast::<u8>()
+                .add(3)
+                .cast::<[u8; 4]>();
+            loop_filter_v_sb128uv_c(
+                pos.as_mut_ptr().add(pos_off),
+                W as isize,
+                mask_uv.as_ptr(),
+                lvl_v_uv,
+                B4_STRIDE as isize,
+                &lut,
+                16,
+            );
+            loop_filter_v_sb128uv_c(
+                neg.as_mut_ptr().add(neg_off),
+                -(W as isize),
+                mask_uv.as_ptr(),
+                lvl_v_uv,
+                B4_STRIDE as isize,
+                &lut,
+                16,
+            );
+        }
+
+        for y in 0..H {
+            assert_eq!(
+                &pos[y * W..(y + 1) * W],
+                &neg[(H - 1 - y) * W..(H - y) * W],
+                "8bpc C shim negative stride mismatch at row {y}"
+            );
+        }
+    }
 }

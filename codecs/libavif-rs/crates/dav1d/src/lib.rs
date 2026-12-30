@@ -52,6 +52,20 @@ compile_error!(
     unpredictable_function_pointer_comparisons
 )]
 mod intra_neighbors;
+/// Safe, bit-depth-generic loopfilter application and post-deblock line backup.
+#[warn(
+    unused_variables,
+    static_mut_refs,
+    unpredictable_function_pointer_comparisons
+)]
+pub(crate) mod lf_apply;
+/// Safe, bit-depth-generic scalar AV1 deblocking loopfilter.
+#[warn(
+    unused_variables,
+    static_mut_refs,
+    unpredictable_function_pointer_comparisons
+)]
+pub(crate) mod loopfilter;
 #[warn(
     unused_variables,
     static_mut_refs,

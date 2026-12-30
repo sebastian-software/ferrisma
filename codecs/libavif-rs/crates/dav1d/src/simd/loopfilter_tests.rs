@@ -79,7 +79,7 @@ fn init_dsp16(mask: u32) -> Dsp16 {
 
 fn make_lut(sharpness: c_int) -> CommonLut {
     let mut lut: CommonLut = unsafe { core::mem::zeroed() };
-    unsafe { dav1d_calc_eih(&mut lut, sharpness) };
+    dav1d_calc_eih(&mut lut, sharpness);
     lut
 }
 
