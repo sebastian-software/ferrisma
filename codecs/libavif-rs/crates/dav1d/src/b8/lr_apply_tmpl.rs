@@ -78,10 +78,10 @@ impl LrBackend<pixel> for RawLrBackend8 {
         // SAFETY: `dst.len()` rows of 4 samples starting at `(row_offset, x_offset)`
         // lie within the restored superblock row of `self.dst[plane]`.
         unsafe {
-            let mut src = self.dst[plane].offset(row_offset * px_stride + x_offset);
-            for out in dst.iter_mut() {
+            let base = self.dst[plane].offset(row_offset * px_stride + x_offset);
+            for (y, out) in dst.iter_mut().enumerate() {
+                let src = base.offset(y as isize * px_stride);
                 *out = [*src, *src.add(1), *src.add(2), *src.add(3)];
-                src = src.offset(px_stride);
             }
         }
     }

@@ -204,10 +204,10 @@ impl CdefBackend<pixel> for RawCdefBackend8 {
             // SAFETY: `x_off` is `0` (with `CDEF_HAVE_LEFT`) or `8` (inside block),
             // so the 2 samples `[x_off - 2, x_off - 1]` are readable across all 8 rows.
             unsafe {
-                let mut src = self.block_ptr(0, by_step, bx).offset(x_off as isize - 2);
-                for row in &mut dst[0] {
+                let base = self.block_ptr(0, by_step, bx).offset(x_off as isize - 2);
+                for (y, row) in dst[0].iter_mut().enumerate() {
+                    let src = base.offset(y as isize * self.y_stride);
                     *row = [*src, *src.add(1)];
-                    src = src.offset(self.y_stride);
                 }
             }
         }
@@ -220,10 +220,10 @@ impl CdefBackend<pixel> for RawCdefBackend8 {
             let pl = idx + 1;
             // SAFETY: `x_uv` addresses 2 readable chroma samples across `h_uv` rows.
             unsafe {
-                let mut src = self.block_ptr(pl, by_step, bx).offset(x_uv);
-                for row in &mut dst_plane[..h_uv] {
+                let base = self.block_ptr(pl, by_step, bx).offset(x_uv);
+                for (y, row) in dst_plane[..h_uv].iter_mut().enumerate() {
+                    let src = base.offset(y as isize * self.uv_stride);
                     *row = [*src, *src.add(1)];
-                    src = src.offset(self.uv_stride);
                 }
             }
         }
