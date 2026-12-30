@@ -44,6 +44,21 @@ compile_error!(
     "ferrisma-dav1d supports aarch64-apple-darwin, x86_64/aarch64-unknown-linux-gnu, x86_64/aarch64-unknown-linux-musl, and x86_64-pc-windows-msvc"
 );
 
+/// Safe, bit-depth-generic scalar CDEF and CDEF row application.
+#[warn(
+    unused_variables,
+    unused_assignments,
+    static_mut_refs,
+    unpredictable_function_pointer_comparisons
+)]
+pub(crate) mod cdef;
+#[warn(
+    unused_variables,
+    unused_assignments,
+    static_mut_refs,
+    unpredictable_function_pointer_comparisons
+)]
+pub(crate) mod cdef_apply;
 /// Safe, bit-depth-generic film grain synthesis and application.
 #[warn(
     unused_variables,
@@ -87,6 +102,21 @@ pub(crate) mod lf_apply;
     unpredictable_function_pointer_comparisons
 )]
 pub(crate) mod loopfilter;
+/// Safe, bit-depth-generic scalar loop restoration and row application.
+#[warn(
+    unused_variables,
+    unused_assignments,
+    static_mut_refs,
+    unpredictable_function_pointer_comparisons
+)]
+pub(crate) mod looprestoration;
+#[warn(
+    unused_variables,
+    unused_assignments,
+    static_mut_refs,
+    unpredictable_function_pointer_comparisons
+)]
+pub(crate) mod lr_apply;
 /// Motion compensation scalar kernels, shared by both pixel sizes (`#![forbid(unsafe_code)]`).
 #[warn(
     unused_variables,

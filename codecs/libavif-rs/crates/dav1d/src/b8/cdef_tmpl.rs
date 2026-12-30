@@ -25,171 +25,26 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Ported from upstream/dav1d/src/cdef_tmpl.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+//! Thin C-ABI DSP shims for 8-bit scalar CDEF (`src/cdef_tmpl.c`).
+//!
+//! All scalar CDEF logic lives in `crate::cdef` under `#![forbid(unsafe_code)]`.
 
 use super::types::*;
-use crate::common::tables::dav1d_cdef_directions;
+use crate::cdef::{self, CdefPixel};
 use crate::types::*;
 
-extern "C" {
-    fn abs(_: i32) -> i32;
-}
+/// Bridges raw CDEF pointers/strides to the safe `crate::cdef` routines.
+///
+/// # Safety
+/// - `dst` must point to `H` readable/writable rows of at least `W` samples
+///   spaced by `dst_stride` bytes (and `W + 2` readable samples when
+///   `CDEF_HAVE_RIGHT` is set).
+/// - `left`, `top`, and `bottom` must be readable for the neighbor samples
+///   indicated by `edges`, with `top` and `bottom` spaced by `dst_stride` bytes.
 #[inline]
-unsafe extern "C" fn clz(mask: u32) -> i32 {
-    return mask.leading_zeros() as i32;
-}
-#[inline]
-unsafe extern "C" fn imax(a: i32, b: i32) -> i32 {
-    return if a > b { a } else { b };
-}
-#[inline]
-unsafe extern "C" fn imin(a: i32, b: i32) -> i32 {
-    return if a < b { a } else { b };
-}
-#[inline]
-unsafe extern "C" fn umin(a: u32, b: u32) -> u32 {
-    return if a < b { a } else { b };
-}
-#[inline]
-unsafe extern "C" fn iclip(v: i32, min: i32, max: i32) -> i32 {
-    return if v < min {
-        min
-    } else if v > max {
-        max
-    } else {
-        v
-    };
-}
-#[inline]
-unsafe extern "C" fn apply_sign(v: i32, s: i32) -> i32 {
-    return if s < 0 { -v } else { v };
-}
-#[inline]
-unsafe extern "C" fn ulog2(v: u32) -> i32 {
-    return 31 ^ clz(v);
-}
-#[inline]
-unsafe extern "C" fn constrain(diff: i32, threshold: i32, shift: i32) -> i32 {
-    let adiff: i32 = abs(diff) as i32;
-    return apply_sign(imin(adiff, imax(0, threshold - (adiff >> shift))), diff);
-}
-#[inline]
-unsafe extern "C" fn fill(mut tmp: *mut i16, stride: isize, w: i32, h: i32) {
-    let mut y: i32 = 0;
-    while y < h {
-        let mut x: i32 = 0;
-        while x < w {
-            *tmp.offset(x as isize) = (i16::MIN as i32) as i16;
-            x += 1;
-        }
-        tmp = tmp.offset(stride as isize);
-        y += 1;
-    }
-}
-unsafe extern "C" fn padding(
-    mut tmp: *mut i16,
-    tmp_stride: isize,
-    mut src: *const pixel,
-    src_stride: isize,
-    left: *const [pixel; 2],
-    mut top: *const pixel,
-    mut bottom: *const pixel,
-    w: i32,
-    h: i32,
-    edges: CdefEdgeFlags,
-) {
-    let mut x_start: i32 = -2;
-    let mut x_end: i32 = w + 2;
-    let mut y_start: i32 = -2;
-    let mut y_end: i32 = h + 2;
-    if edges as u32 & CDEF_HAVE_TOP as i32 as u32 == 0 {
-        fill(
-            tmp.offset(-(2 as isize))
-                .offset(-((2 as isize * tmp_stride) as isize)),
-            tmp_stride,
-            w + 4,
-            2,
-        );
-        y_start = 0;
-    }
-    if edges as u32 & CDEF_HAVE_BOTTOM as i32 as u32 == 0 {
-        fill(
-            tmp.offset((h as isize * tmp_stride) as isize)
-                .offset(-(2 as isize)),
-            tmp_stride,
-            w + 4,
-            2,
-        );
-        y_end -= 2;
-    }
-    if edges as u32 & CDEF_HAVE_LEFT as i32 as u32 == 0 {
-        fill(
-            tmp.offset((y_start as isize * tmp_stride) as isize)
-                .offset(-(2 as isize)),
-            tmp_stride,
-            2,
-            y_end - y_start,
-        );
-        x_start = 0;
-    }
-    if edges as u32 & CDEF_HAVE_RIGHT as i32 as u32 == 0 {
-        fill(
-            tmp.offset((y_start as isize * tmp_stride) as isize)
-                .offset(w as isize),
-            tmp_stride,
-            2,
-            y_end - y_start,
-        );
-        x_end -= 2;
-    }
-    let mut y: i32 = y_start;
-    while y < 0 {
-        let mut x: i32 = x_start;
-        while x < x_end {
-            *tmp.offset((x as isize + y as isize * tmp_stride) as isize) =
-                *top.offset(x as isize) as i16;
-            x += 1;
-        }
-        top = top.offset(src_stride as isize);
-        y += 1;
-    }
-    let mut y_0: i32 = 0;
-    while y_0 < h {
-        let mut x_0: i32 = x_start;
-        while x_0 < 0 {
-            *tmp.offset((x_0 as isize + y_0 as isize * tmp_stride) as isize) =
-                (*left.offset(y_0 as isize))[(2 + x_0) as usize] as i16;
-            x_0 += 1;
-        }
-        y_0 += 1;
-    }
-    let mut y_1: i32 = 0;
-    while y_1 < h {
-        let mut x_1: i32 = if y_1 < h { 0 } else { x_start };
-        while x_1 < x_end {
-            *tmp.offset(x_1 as isize) = *src.offset(x_1 as isize) as i16;
-            x_1 += 1;
-        }
-        src = src.offset(src_stride as isize);
-        tmp = tmp.offset(tmp_stride as isize);
-        y_1 += 1;
-    }
-    let mut y_2: i32 = h;
-    while y_2 < y_end {
-        let mut x_2: i32 = x_start;
-        while x_2 < x_end {
-            *tmp.offset(x_2 as isize) = *bottom.offset(x_2 as isize) as i16;
-            x_2 += 1;
-        }
-        bottom = bottom.offset(src_stride as isize);
-        tmp = tmp.offset(tmp_stride as isize);
-        y_2 += 1;
-    }
-}
-#[inline(never)]
-unsafe extern "C" fn cdef_filter_block_c(
-    mut dst: *mut pixel,
+#[allow(clippy::too_many_arguments)]
+unsafe fn cdef_filter_block_shim<const W: usize, const H: usize>(
+    dst: *mut pixel,
     dst_stride: isize,
     left: *const [pixel; 2],
     top: *const pixel,
@@ -198,166 +53,57 @@ unsafe extern "C" fn cdef_filter_block_c(
     sec_strength: i32,
     dir: i32,
     damping: i32,
-    w: i32,
-    mut h: i32,
     edges: CdefEdgeFlags,
 ) {
-    let tmp_stride: isize = 12 as isize;
-    if !((w == 4 || w == 8) && (h == 4 || h == 8)) as i32 as core::ffi::c_long != 0 {
-        crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"cdef_filter_block_c\0",
-            ))
-            .as_ptr(),
-            b"cdef_tmpl.c\0" as *const u8 as *const core::ffi::c_char,
-            113,
-            b"(w == 4 || w == 8) && (h == 4 || h == 8)\0" as *const u8 as *const core::ffi::c_char,
-        );
+    let px_stride = pixel::px_stride(dst_stride);
+    let have_left = edges & CDEF_HAVE_LEFT != 0;
+    let have_right = edges & CDEF_HAVE_RIGHT != 0;
+    let x_start: isize = if have_left { -2 } else { 0 };
+    let x_end: isize = if have_right {
+        W as isize + 2
     } else {
+        W as isize
     };
-    let mut tmp_buf: [i16; 144] = [0; 144];
-    let mut tmp: *mut i16 = tmp_buf
-        .as_mut_ptr()
-        .offset((2 as isize * tmp_stride) as isize)
-        .offset(2);
-    let cdef_dirs: *const [i8; 2] =
-        &*dav1d_cdef_directions.as_ptr().offset(dir as isize) as *const [i8; 2];
-    padding(
-        tmp, tmp_stride, dst, dst_stride, left, top, bottom, w, h, edges,
+    let row_w = (x_end - x_start) as usize;
+    let src_w = if have_right { W + 2 } else { W };
+
+    let mut tmp = [0i16; cdef::TMP_LEN];
+    {
+        // SAFETY: All borrows below are shared (`&`) and strictly within the
+        // readable extent guaranteed by the CDEF DSP contract and `edges`.
+        let src_rows: [&[pixel]; H] = core::array::from_fn(|y| unsafe {
+            core::slice::from_raw_parts(dst.offset(y as isize * px_stride), src_w)
+        });
+        let left_opt = have_left.then(|| unsafe { &*left.cast::<[[pixel; 2]; H]>() });
+        let top_opt = (edges & CDEF_HAVE_TOP != 0).then(|| {
+            core::array::from_fn(|y| unsafe {
+                core::slice::from_raw_parts(top.offset(y as isize * px_stride + x_start), row_w)
+            })
+        });
+        let bot_opt = (edges & CDEF_HAVE_BOTTOM != 0).then(|| {
+            core::array::from_fn(|y| unsafe {
+                core::slice::from_raw_parts(bottom.offset(y as isize * px_stride + x_start), row_w)
+            })
+        });
+        cdef::pad_block::<pixel, W, H>(&mut tmp, src_rows, left_opt, top_opt, bot_opt, edges);
+    }
+
+    // SAFETY: All shared borrows above have ended. Each of the `H` destination
+    // rows of length `W` is distinct and writable (spaced by `px_stride`).
+    let mut dst_rows: [&mut [pixel; W]; H] = core::array::from_fn(|y| unsafe {
+        &mut *dst.offset(y as isize * px_stride).cast::<[pixel; W]>()
+    });
+    cdef::filter_block_from_padded::<pixel, W, H>(
+        &mut dst_rows,
+        &tmp,
+        pri_strength,
+        sec_strength,
+        dir,
+        damping,
+        255,
     );
-    if pri_strength != 0 {
-        let bitdepth_min_8: i32 = 8 - 8;
-        let pri_tap: i32 = 4 - (pri_strength >> bitdepth_min_8 & 1);
-        let pri_shift: i32 = imax(0, damping - ulog2(pri_strength as u32)) as i32;
-        if sec_strength != 0 {
-            let sec_shift: i32 = damping - ulog2(sec_strength as u32) as i32;
-            loop {
-                let mut x: i32 = 0;
-                while x < w {
-                    let px: i32 = *dst.offset(x as isize) as i32;
-                    let mut sum: i32 = 0;
-                    let mut max: i32 = px;
-                    let mut min: i32 = px;
-                    let mut pri_tap_k: i32 = pri_tap;
-                    let mut k: i32 = 0;
-                    while k < 2 {
-                        let off1: i32 = (*cdef_dirs.offset(2))[k as usize] as i32;
-                        let p0: i32 = *tmp.offset((x + off1) as isize) as i32;
-                        let p1: i32 = *tmp.offset((x - off1) as isize) as i32;
-                        sum += pri_tap_k * constrain(p0 - px, pri_strength, pri_shift);
-                        sum += pri_tap_k * constrain(p1 - px, pri_strength, pri_shift);
-                        pri_tap_k = pri_tap_k & 3 | 2;
-                        min = umin(p0 as u32, min as u32) as i32;
-                        max = imax(p0, max);
-                        min = umin(p1 as u32, min as u32) as i32;
-                        max = imax(p1, max);
-                        let off2: i32 = (*cdef_dirs.offset(4))[k as usize] as i32;
-                        let off3: i32 = (*cdef_dirs.offset(0))[k as usize] as i32;
-                        let s0: i32 = *tmp.offset((x + off2) as isize) as i32;
-                        let s1: i32 = *tmp.offset((x - off2) as isize) as i32;
-                        let s2: i32 = *tmp.offset((x + off3) as isize) as i32;
-                        let s3: i32 = *tmp.offset((x - off3) as isize) as i32;
-                        let sec_tap: i32 = 2 - k;
-                        sum += sec_tap * constrain(s0 - px, sec_strength, sec_shift);
-                        sum += sec_tap * constrain(s1 - px, sec_strength, sec_shift);
-                        sum += sec_tap * constrain(s2 - px, sec_strength, sec_shift);
-                        sum += sec_tap * constrain(s3 - px, sec_strength, sec_shift);
-                        min = umin(s0 as u32, min as u32) as i32;
-                        max = imax(s0, max);
-                        min = umin(s1 as u32, min as u32) as i32;
-                        max = imax(s1, max);
-                        min = umin(s2 as u32, min as u32) as i32;
-                        max = imax(s2, max);
-                        min = umin(s3 as u32, min as u32) as i32;
-                        max = imax(s3, max);
-                        k += 1;
-                    }
-                    *dst.offset(x as isize) =
-                        iclip(px + (sum - (sum < 0) as i32 + 8 >> 4), min, max) as pixel;
-                    x += 1;
-                }
-                dst = dst.offset(dst_stride as isize);
-                tmp = tmp.offset(tmp_stride as isize);
-                h -= 1;
-                if !(h != 0) {
-                    break;
-                }
-            }
-        } else {
-            loop {
-                let mut x_0: i32 = 0;
-                while x_0 < w {
-                    let px_0: i32 = *dst.offset(x_0 as isize) as i32;
-                    let mut sum_0: i32 = 0;
-                    let mut pri_tap_k_0: i32 = pri_tap;
-                    let mut k_0: i32 = 0;
-                    while k_0 < 2 {
-                        let off: i32 = (*cdef_dirs.offset(2))[k_0 as usize] as i32;
-                        let p0_0: i32 = *tmp.offset((x_0 + off) as isize) as i32;
-                        let p1_0: i32 = *tmp.offset((x_0 - off) as isize) as i32;
-                        sum_0 += pri_tap_k_0 * constrain(p0_0 - px_0, pri_strength, pri_shift);
-                        sum_0 += pri_tap_k_0 * constrain(p1_0 - px_0, pri_strength, pri_shift);
-                        pri_tap_k_0 = pri_tap_k_0 & 3 | 2;
-                        k_0 += 1;
-                    }
-                    *dst.offset(x_0 as isize) =
-                        (px_0 + (sum_0 - (sum_0 < 0) as i32 + 8 >> 4)) as pixel;
-                    x_0 += 1;
-                }
-                dst = dst.offset(dst_stride as isize);
-                tmp = tmp.offset(tmp_stride as isize);
-                h -= 1;
-                if !(h != 0) {
-                    break;
-                }
-            }
-        }
-    } else {
-        if (sec_strength == 0) as i32 as core::ffi::c_long != 0 {
-            crate::platform::assertion(
-                (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                    *b"cdef_filter_block_c\0",
-                ))
-                .as_ptr(),
-                b"cdef_tmpl.c\0" as *const u8 as *const core::ffi::c_char,
-                191,
-                b"sec_strength\0" as *const u8 as *const core::ffi::c_char,
-            );
-        } else {
-        };
-        let sec_shift_0: i32 = damping - ulog2(sec_strength as u32) as i32;
-        loop {
-            let mut x_1: i32 = 0;
-            while x_1 < w {
-                let px_1: i32 = *dst.offset(x_1 as isize) as i32;
-                let mut sum_1: i32 = 0;
-                let mut k_1: i32 = 0;
-                while k_1 < 2 {
-                    let off1_0: i32 = (*cdef_dirs.offset(4))[k_1 as usize] as i32;
-                    let off2_0: i32 = (*cdef_dirs.offset(0))[k_1 as usize] as i32;
-                    let s0_0: i32 = *tmp.offset((x_1 + off1_0) as isize) as i32;
-                    let s1_0: i32 = *tmp.offset((x_1 - off1_0) as isize) as i32;
-                    let s2_0: i32 = *tmp.offset((x_1 + off2_0) as isize) as i32;
-                    let s3_0: i32 = *tmp.offset((x_1 - off2_0) as isize) as i32;
-                    let sec_tap_0: i32 = 2 - k_1;
-                    sum_1 += sec_tap_0 * constrain(s0_0 - px_1, sec_strength, sec_shift_0);
-                    sum_1 += sec_tap_0 * constrain(s1_0 - px_1, sec_strength, sec_shift_0);
-                    sum_1 += sec_tap_0 * constrain(s2_0 - px_1, sec_strength, sec_shift_0);
-                    sum_1 += sec_tap_0 * constrain(s3_0 - px_1, sec_strength, sec_shift_0);
-                    k_1 += 1;
-                }
-                *dst.offset(x_1 as isize) = (px_1 + (sum_1 - (sum_1 < 0) as i32 + 8 >> 4)) as pixel;
-                x_1 += 1;
-            }
-            dst = dst.offset(dst_stride as isize);
-            tmp = tmp.offset(tmp_stride as isize);
-            h -= 1;
-            if !(h != 0) {
-                break;
-            }
-        }
-    };
 }
+
 unsafe extern "C" fn cdef_filter_block_4x4_c(
     dst: *mut pixel,
     stride: isize,
@@ -370,21 +116,23 @@ unsafe extern "C" fn cdef_filter_block_4x4_c(
     damping: i32,
     edges: CdefEdgeFlags,
 ) {
-    cdef_filter_block_c(
-        dst,
-        stride,
-        left,
-        top,
-        bottom,
-        pri_strength,
-        sec_strength,
-        dir,
-        damping,
-        4,
-        4,
-        edges,
-    );
+    // SAFETY: upheld by the CDEF DSP table caller contract.
+    unsafe {
+        cdef_filter_block_shim::<4, 4>(
+            dst,
+            stride,
+            left,
+            top,
+            bottom,
+            pri_strength,
+            sec_strength,
+            dir,
+            damping,
+            edges,
+        );
+    }
 }
+
 unsafe extern "C" fn cdef_filter_block_4x8_c(
     dst: *mut pixel,
     stride: isize,
@@ -397,21 +145,23 @@ unsafe extern "C" fn cdef_filter_block_4x8_c(
     damping: i32,
     edges: CdefEdgeFlags,
 ) {
-    cdef_filter_block_c(
-        dst,
-        stride,
-        left,
-        top,
-        bottom,
-        pri_strength,
-        sec_strength,
-        dir,
-        damping,
-        4,
-        8,
-        edges,
-    );
+    // SAFETY: upheld by the CDEF DSP table caller contract.
+    unsafe {
+        cdef_filter_block_shim::<4, 8>(
+            dst,
+            stride,
+            left,
+            top,
+            bottom,
+            pri_strength,
+            sec_strength,
+            dir,
+            damping,
+            edges,
+        );
+    }
 }
+
 unsafe extern "C" fn cdef_filter_block_8x8_c(
     dst: *mut pixel,
     stride: isize,
@@ -424,120 +174,42 @@ unsafe extern "C" fn cdef_filter_block_8x8_c(
     damping: i32,
     edges: CdefEdgeFlags,
 ) {
-    cdef_filter_block_c(
-        dst,
-        stride,
-        left,
-        top,
-        bottom,
-        pri_strength,
-        sec_strength,
-        dir,
-        damping,
-        8,
-        8,
-        edges,
-    );
-}
-unsafe extern "C" fn cdef_find_dir_c(mut img: *const pixel, stride: isize, var: *mut u32) -> i32 {
-    let bitdepth_min_8: i32 = 8 - 8;
-    let mut partial_sum_hv: [[i32; 8]; 2] = [[0; 8], [0; 8]];
-    let mut partial_sum_diag: [[i32; 15]; 2] = [[0; 15], [0; 15]];
-    let mut partial_sum_alt: [[i32; 11]; 4] = [[0; 11], [0; 11], [0; 11], [0; 11]];
-    let mut y: i32 = 0;
-    while y < 8 {
-        let mut x: i32 = 0;
-        while x < 8 {
-            let px: i32 = (*img.offset(x as isize) as i32 >> bitdepth_min_8) - 128;
-            partial_sum_diag[0][(y + x) as usize] += px;
-            partial_sum_alt[0][(y + (x >> 1)) as usize] += px;
-            partial_sum_hv[0][y as usize] += px;
-            partial_sum_alt[1][(3 + y - (x >> 1)) as usize] += px;
-            partial_sum_diag[1][(7 + y - x) as usize] += px;
-            partial_sum_alt[2][(3 - (y >> 1) + x) as usize] += px;
-            partial_sum_hv[1][x as usize] += px;
-            partial_sum_alt[3][((y >> 1) + x) as usize] += px;
-            x += 1;
-        }
-        img = img.offset(stride as isize);
-        y += 1;
-    }
-    let mut cost: [u32; 8] = [0 as u32, 0, 0, 0, 0, 0, 0, 0];
-    let mut n: i32 = 0;
-    while n < 8 {
-        cost[2] = (cost[2])
-            .wrapping_add((partial_sum_hv[0][n as usize] * partial_sum_hv[0][n as usize]) as u32);
-        cost[6] = (cost[6])
-            .wrapping_add((partial_sum_hv[1][n as usize] * partial_sum_hv[1][n as usize]) as u32);
-        n += 1;
-    }
-    cost[2] = (cost[2]).wrapping_mul(105 as u32);
-    cost[6] = (cost[6]).wrapping_mul(105 as u32);
-    static div_table: [u16; 7] = [840, 420, 280, 210, 168, 140, 120];
-    let mut n_0: i32 = 0;
-    while n_0 < 7 {
-        let d: i32 = div_table[n_0 as usize] as i32;
-        cost[0] = (cost[0]).wrapping_add(
-            ((partial_sum_diag[0][n_0 as usize] * partial_sum_diag[0][n_0 as usize]
-                + partial_sum_diag[0][(14 - n_0) as usize]
-                    * partial_sum_diag[0][(14 - n_0) as usize])
-                * d) as u32,
+    // SAFETY: upheld by the CDEF DSP table caller contract.
+    unsafe {
+        cdef_filter_block_shim::<8, 8>(
+            dst,
+            stride,
+            left,
+            top,
+            bottom,
+            pri_strength,
+            sec_strength,
+            dir,
+            damping,
+            edges,
         );
-        cost[4] = (cost[4]).wrapping_add(
-            ((partial_sum_diag[1][n_0 as usize] * partial_sum_diag[1][n_0 as usize]
-                + partial_sum_diag[1][(14 - n_0) as usize]
-                    * partial_sum_diag[1][(14 - n_0) as usize])
-                * d) as u32,
-        );
-        n_0 += 1;
     }
-    cost[0] =
-        (cost[0]).wrapping_add((partial_sum_diag[0][7] * partial_sum_diag[0][7] * 105) as u32);
-    cost[4] =
-        (cost[4]).wrapping_add((partial_sum_diag[1][7] * partial_sum_diag[1][7] * 105) as u32);
-    let mut n_1: i32 = 0;
-    while n_1 < 4 {
-        let cost_ptr: *mut u32 =
-            &raw mut *cost.as_mut_ptr().offset((n_1 * 2 + 1) as isize) as *mut u32;
-        let mut m: i32 = 0;
-        while m < 5 {
-            *cost_ptr = (*cost_ptr).wrapping_add(
-                (partial_sum_alt[n_1 as usize][(3 + m) as usize]
-                    * partial_sum_alt[n_1 as usize][(3 + m) as usize]) as u32,
-            );
-            m += 1;
-        }
-        *cost_ptr = (*cost_ptr).wrapping_mul(105 as u32);
-        let mut m_0: i32 = 0;
-        while m_0 < 3 {
-            let d_0: i32 = div_table[(2 * m_0 + 1) as usize] as i32;
-            *cost_ptr = (*cost_ptr).wrapping_add(
-                ((partial_sum_alt[n_1 as usize][m_0 as usize]
-                    * partial_sum_alt[n_1 as usize][m_0 as usize]
-                    + partial_sum_alt[n_1 as usize][(10 - m_0) as usize]
-                        * partial_sum_alt[n_1 as usize][(10 - m_0) as usize])
-                    * d_0) as u32,
-            );
-            m_0 += 1;
-        }
-        n_1 += 1;
-    }
-    let mut best_dir: i32 = 0;
-    let mut best_cost: u32 = cost[0];
-    let mut n_2: i32 = 1;
-    while n_2 < 8 {
-        if cost[n_2 as usize] > best_cost {
-            best_cost = cost[n_2 as usize];
-            best_dir = n_2;
-        }
-        n_2 += 1;
-    }
-    *var = best_cost.wrapping_sub(cost[(best_dir ^ 4) as usize]) >> 10;
-    return best_dir;
 }
+
+unsafe extern "C" fn cdef_find_dir_c(img: *const pixel, stride: isize, var: *mut u32) -> i32 {
+    let px_stride = pixel::px_stride(stride);
+    // SAFETY: caller guarantees `img` holds 8 readable rows of 8 pixels spaced
+    // by `stride` bytes, and `var` is valid for writes.
+    let rows: [&[pixel; 8]; 8] = core::array::from_fn(|y| unsafe {
+        &*img.offset(y as isize * px_stride).cast::<[pixel; 8]>()
+    });
+    let (dir, variance) = cdef::find_dir(rows, 255);
+    // SAFETY: caller provides a valid writable `var`.
+    unsafe {
+        *var = variance;
+    }
+    dir
+}
+
 #[cfg_attr(feature = "port-test-bridges", no_mangle)]
 #[cold]
 pub unsafe extern "C" fn dav1d_cdef_dsp_init_8bpc(c: *mut Dav1dCdefDSPContext) {
+    // SAFETY: caller provides a valid mutable `Dav1dCdefDSPContext`.
     (*c).dir = Some(cdef_find_dir_c);
     (*c).fb[0] = Some(cdef_filter_block_8x8_c);
     (*c).fb[1] = Some(cdef_filter_block_4x8_c);
