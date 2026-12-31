@@ -2811,12 +2811,22 @@ mod env {
             (*cpi).ppi
         };
         let tp_stats = |frm: i32| -> *const FIRSTPASS_STATS {
-            let c = (*ppi).twopass.stats_buf_ctx;
-            if frm < 0 || (*c).stats_in_start.offset(frm as isize) > (*c).stats_in_end {
-                ptr::null()
-            } else {
-                (*c).stats_in_start.offset(frm as isize)
+            if ppi.is_null() || frm < 0 {
+                return ptr::null();
             }
+            let c = (*ppi).twopass.stats_buf_ctx;
+            if c.is_null() {
+                return ptr::null();
+            }
+            let (start, end) = ((*c).stats_in_start, (*c).stats_in_end);
+            if start.is_null() || end.is_null() || end <= start {
+                return ptr::null();
+            }
+            let len = end.offset_from(start);
+            if (frm as isize) >= len {
+                return ptr::null();
+            }
+            start.add(frm as usize)
         };
         let mut out = UOut::Unit;
         match op {
@@ -2842,6 +2852,7 @@ mod env {
                 }));
             }
             UOp::IsTplEligible(idx) => {
+                assert!(!ppi.is_null() && (0..MAX_STATIC_GF_GROUP_LENGTH).contains(&idx));
                 out = UOut::Bool(is_frame_tpl_eligible(&raw const (*ppi).gf_group, idx as u8) != 0)
             }
             UOp::ReadTplSample(idx, pos) => {
@@ -4491,15 +4502,22 @@ mod tests {
     #[test]
     fn tpl_info_out_of_range_gf_index_returns_none() {
         // C-parity regression: `TplInfo(100, true)` and `av1_get_tpl_stats_sb`
-        // with `gf_frame_index = 100 >= MAX_TPL_FRAME_IDX` must return not-ready
-        // (`OptTpl(None)`) without panicking.
+        // with `enable_tpl_model = true`, `INTER_FRAME`, `tpl_data.ready = 1`,
+        // and `gf_frame_index = 100 >= MAX_TPL_FRAME_IDX` must actually reach
+        // `TplInfo` and return not-ready (`OptTpl(None)`) without panicking.
         // SAFETY: All structs are zero-initialized and live for the test.
         unsafe {
             let mut seq: SequenceHeader = ::core::mem::zeroed();
             let mut ppi: Box<AV1_PRIMARY> = Box::new(::core::mem::zeroed());
+            ppi.tpl_data.ready = 1;
+            ppi.gf_group.size = 101;
+            ppi.gf_group.update_type[100] = LF_UPDATE as u8;
+
             let mut cpi: Box<AV1_COMP> = Box::new(::core::mem::zeroed());
             cpi.ppi = &raw mut *ppi;
             cpi.common.seq_params = &raw mut seq;
+            cpi.common.current_frame.frame_type = INTER_FRAME as u8;
+            cpi.oxcf.algo_cfg.enable_tpl_model = true;
             cpi.gf_frame_index = 100;
 
             let mut env = super::env::UtilsEnv::new(
@@ -4519,6 +4537,101 @@ mod tests {
             sb_enc.tpl_data_count = 7;
             super::av1_get_tpl_stats_sb(&raw mut *cpi, BLOCK_64X64, 0, 0, &raw mut sb_enc);
             assert_eq!(sb_enc.tpl_data_count, 0);
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn is_tpl_eligible_panics_on_null_ppi() {
+        // B5 Rule A Miri regression: `IsTplEligible` must panic cleanly when
+        // `cpi.ppi` is null.
+        // SAFETY: All structs are zero-initialized and dropped on unwind.
+        unsafe {
+            let mut cpi: Box<AV1_COMP> = Box::new(::core::mem::zeroed());
+            let mut env = super::env::UtilsEnv::new(
+                &raw mut *cpi,
+                ::core::ptr::null(),
+                ::core::ptr::null_mut(),
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+                ::core::ptr::null(),
+            );
+            env.op(super::env::UOp::IsTplEligible(0));
+        }
+    }
+
+    #[test]
+    fn two_pass_stats_ops_reject_out_of_bounds_without_ub() {
+        // B5 Rule A Miri regression: `ReadTwoPassCodedErr` and `ReadInactiveZone`
+        // must bounds-check against `[stats_in_start, stats_in_end)` without
+        // calling `ptr::offset` out of bounds or dereferencing null/end pointers.
+        // SAFETY: All structs and the 2-element stats array live for the test.
+        unsafe {
+            let mut stats = [::core::mem::zeroed::<FIRSTPASS_STATS>(); 2];
+            stats[0].coded_error = 12.5;
+            stats[0].inactive_zone_rows = 3.0;
+            stats[1].coded_error = 25.0;
+            stats[1].inactive_zone_cols = 4.0;
+
+            let base = stats.as_mut_ptr();
+            let mut sbc: STATS_BUFFER_CTX = ::core::mem::zeroed();
+            sbc.stats_in_start = base;
+            sbc.stats_in_end = base.add(stats.len());
+
+            let mut ppi: Box<AV1_PRIMARY> = Box::new(::core::mem::zeroed());
+            ppi.twopass.stats_buf_ctx = &raw mut sbc;
+
+            let mut cpi: Box<AV1_COMP> = Box::new(::core::mem::zeroed());
+            cpi.ppi = &raw mut *ppi;
+
+            let mut env = super::env::UtilsEnv::new(
+                &raw mut *cpi,
+                ::core::ptr::null(),
+                ::core::ptr::null_mut(),
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+                ::core::ptr::null(),
+            );
+
+            assert!(matches!(
+                env.op(super::env::UOp::ReadTwoPassCodedErr(1)),
+                super::env::UOut::OptF64(Some(v)) if v == 25.0
+            ));
+            assert!(matches!(
+                env.op(super::env::UOp::ReadInactiveZone(1, true)),
+                super::env::UOut::OptF64(Some(v)) if v == 4.0
+            ));
+            // Out-of-bounds indices (including exact end, huge positive, and negative)
+            // must return `None` with zero pointer-offset UB under Miri.
+            for bad in [-1, 2, 1_000_000, i32::MAX] {
+                assert!(matches!(
+                    env.op(super::env::UOp::ReadTwoPassCodedErr(bad)),
+                    super::env::UOut::OptF64(None)
+                ));
+                assert!(matches!(
+                    env.op(super::env::UOp::ReadInactiveZone(bad, false)),
+                    super::env::UOut::OptF64(None)
+                ));
+            }
+
+            // Null `ppi` also returns `None` cleanly.
+            cpi.ppi = ::core::ptr::null_mut();
+            let mut env_null = super::env::UtilsEnv::new(
+                &raw mut *cpi,
+                ::core::ptr::null(),
+                ::core::ptr::null_mut(),
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+                ::core::ptr::null(),
+            );
+            assert!(matches!(
+                env_null.op(super::env::UOp::ReadTwoPassCodedErr(0)),
+                super::env::UOut::OptF64(None)
+            ));
+            assert!(matches!(
+                env_null.op(super::env::UOp::ReadInactiveZone(0, true)),
+                super::env::UOut::OptF64(None)
+            ));
         }
     }
 }

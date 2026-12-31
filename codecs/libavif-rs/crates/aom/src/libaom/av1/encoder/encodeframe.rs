@@ -3124,14 +3124,23 @@ mod env {
                 let tk = &raw const (*cpi).token_info;
                 let root = (*tk).tile_tok[0][0];
                 let base = (*tk).tile_tok[e.tile_row as usize][e.tile_col as usize];
-                assert!(
-                    !root.is_null()
-                        && !base.is_null()
-                        && off >= 0
-                        && base.offset_from(root) >= 0
-                        && (base.offset_from(root) + off) <= (*tk).tokens_allocated as isize
-                );
-                e.tok = base.offset(off);
+                assert!(!root.is_null() && !base.is_null() && off >= 0);
+                if (*cm).features.allow_screen_content_tools {
+                    let base_off = base.offset_from(root);
+                    assert!(
+                        base_off >= 0
+                            && base_off
+                                .checked_add(off)
+                                .is_some_and(|n| n <= (*tk).tokens_allocated as isize)
+                    );
+                    e.tok = base.offset(off);
+                } else {
+                    // Palette tokens are unused when screen-content tools are off; keep `e.tok`
+                    // anchored at the live allocation base so `SetTokEnd` and bitstream setup
+                    // never form or offset an out-of-bounds pointer even if `token_info` was
+                    // sized for a smaller earlier screen-content frame.
+                    e.tok = root;
+                }
                 let tp = (*tk).tplist[e.tile_row as usize][e.tile_col as usize];
                 if !tp.is_null() {
                     let sb_rows = av1_get_sb_rows_in_tile(cm, ti);
@@ -3150,8 +3159,17 @@ mod env {
                 assert!(!tp.is_null() && sbr >= 0 && sbr < sb_rows);
                 let ent = tp.offset(sbr as isize);
                 assert!(!e.tok.is_null() && !(*ent).start.is_null());
-                let diff = e.tok.offset_from((*ent).start);
-                assert!(diff >= 0 && diff <= (*cpi).token_info.tokens_allocated as isize);
+                let diff = if (*cm).features.allow_screen_content_tools {
+                    let d = e.tok.offset_from((*ent).start);
+                    assert!(d >= 0 && d <= (*cpi).token_info.tokens_allocated as isize);
+                    d
+                } else if e.tok == (*ent).start {
+                    0
+                } else {
+                    let d = e.tok.offset_from((*ent).start);
+                    assert!(d >= 0);
+                    d
+                };
                 (*ent).count = diff as u32;
                 out = RowOut::U32((*ent).count);
             }
@@ -3388,13 +3406,16 @@ mod env {
                 av1_init_simple_motion_search_mvs_for_sb(cpi, ti, x, (*td).sms_root, r, c)
             }
             RowOp::InitRefFrameSpace(r, c, ov) => {
-                let (tpl, fi) = (
-                    &raw mut (*(*cpi).ppi).tpl_data,
-                    (*cpi).gf_frame_index as i32,
-                );
-                if av1_tpl_stats_ready(tpl, fi) != 0
-                    && is_frame_tpl_eligible(&raw const (*(*cpi).ppi).gf_group, fi as u8) != 0
-                {
+                let ppi = (*cpi).ppi;
+                assert!(!ppi.is_null());
+                let (tpl, fi) = (&raw mut (*ppi).tpl_data, (*cpi).gf_frame_index as i32);
+                let ready = if (*tpl).ready != 0 && (0..MAX_TPL_FRAME_IDX).contains(&fi) {
+                    assert!(!(*tpl).tpl_frame.is_null());
+                    av1_tpl_stats_ready(tpl, fi) != 0
+                } else {
+                    false
+                };
+                if ready && is_frame_tpl_eligible(&raw const (*ppi).gf_group, fi as u8) != 0 {
                     (*x).tpl_keep_ref_frame = if ov {
                         [1; 8]
                     } else {
@@ -3653,20 +3674,29 @@ mod env {
                             && !e.tplist.is_null()
                             && tpc >= 0
                     );
-                    let tok_off = e.pre_tok.offset_from(tok_root);
+                    if (*cm).features.allow_screen_content_tools {
+                        let tok_off = e.pre_tok.offset_from(tok_root);
+                        assert!(
+                            tok_off >= 0
+                                && tok_off
+                                    .checked_add(ttok as isize)
+                                    .is_some_and(|n| n <= (*tk).tokens_allocated as isize)
+                        );
+                        e.pre_tok = e.pre_tok.offset(ttok as isize);
+                    } else {
+                        // `realloc_tokens` only grows `tokens_allocated` when screen-content
+                        // tools are enabled; keep unused per-tile token pointers in-bounds at
+                        // `tok_root` instead of offsetting past a smaller prior allocation.
+                        e.pre_tok = tok_root;
+                    }
+                    (*tk).tile_tok[r as usize][c as usize] = e.pre_tok;
                     let tp_off = e.tplist.offset_from(tp_root);
                     assert!(
-                        tok_off >= 0
-                            && tok_off
-                                .checked_add(ttok as isize)
-                                .is_some_and(|n| n <= (*tk).tokens_allocated as isize)
-                            && tp_off >= 0
+                        tp_off >= 0
                             && tp_off
                                 .checked_add(tpc as isize)
                                 .is_some_and(|n| n <= tp_cap)
                     );
-                    e.pre_tok = e.pre_tok.offset(ttok as isize);
-                    (*tk).tile_tok[r as usize][c as usize] = e.pre_tok;
                     e.tplist = e.tplist.offset(tpc as isize);
                     (*tk).tplist[r as usize][c as usize] = e.tplist;
                     av1_get_sb_rows_in_tile(cm, info)
@@ -3725,7 +3755,13 @@ mod env {
             FrameOp::ReadTplMeta => {
                 assert!(!ppi.is_null());
                 let (fi, tpl) = ((*cpi).gf_frame_index as i32, &raw mut (*ppi).tpl_data);
-                out = FrameOut::OptTplMeta((av1_tpl_stats_ready(tpl, fi) != 0).then(|| {
+                let ready = if (*tpl).ready != 0 && (0..MAX_TPL_FRAME_IDX).contains(&fi) {
+                    assert!(!(*tpl).tpl_frame.is_null());
+                    av1_tpl_stats_ready(tpl, fi) != 0
+                } else {
+                    false
+                };
+                out = FrameOut::OptTplMeta(ready.then(|| {
                     let tf = (*tpl).tpl_frame.offset(fi as isize);
                     (
                         (*tpl).tpl_stats_block_mis_log2,
@@ -4613,6 +4649,148 @@ mod tests {
             cpi.ppi = &raw mut *ppi;
             let mut env = super::env::FrameEnv::new(&raw mut *cpi);
             env.op(super::env::FrameOp::ReadTplCur(0, 0, 0));
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn read_tpl_meta_panics_on_null_tpl_frame_when_ready() {
+        // B5 Rule A Miri regression: `ReadTplMeta` must panic cleanly when
+        // `tpl_data.ready != 0` and `tpl_frame` is null.
+        // SAFETY: All structs are zero-initialized and dropped on unwind.
+        unsafe {
+            let mut ppi: Box<AV1_PRIMARY> = Box::new(::core::mem::zeroed());
+            ppi.tpl_data.ready = 1;
+            let mut cpi: Box<AV1_COMP> = Box::new(::core::mem::zeroed());
+            cpi.ppi = &raw mut *ppi;
+            let mut env = super::env::FrameEnv::new(&raw mut *cpi);
+            env.op(super::env::FrameOp::ReadTplMeta);
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn init_ref_frame_space_panics_on_null_ppi() {
+        // B5 Rule A Miri regression: `InitRefFrameSpace` must panic cleanly
+        // when `cpi.ppi` is null instead of dereferencing a null pointer.
+        // SAFETY: All structs are zero-initialized and dropped on unwind.
+        unsafe {
+            let mut seq: SequenceHeader = ::core::mem::zeroed();
+            seq.sb_size = BLOCK_64X64;
+            let mut tile: TileDataEnc = ::core::mem::zeroed();
+            let mut cpi: Box<AV1_COMP> = Box::new(::core::mem::zeroed());
+            cpi.common.seq_params = &raw mut seq;
+            cpi.common.tiles.cols = 1;
+            cpi.common.tiles.rows = 1;
+            cpi.tile_data = &raw mut tile;
+            cpi.allocated_tiles = 1;
+            let mut td: Box<ThreadData> = Box::new(::core::mem::zeroed());
+
+            let mut env = super::env::RowEnv::new(&raw mut *cpi, &raw mut *td, 0, 0);
+            env.op(super::env::RowOp::InitRefFrameSpace(0, 0, false));
+        }
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn non_screen_frame_after_smaller_screen_frame_encodes_without_token_panic() {
+        // Regression test: encoding 512x512 default -> 256x256 screen (allocating
+        // `token_info` for 256x256) -> 512x512 default must NOT panic in
+        // `InitOneTile`, `SetTokStart`, or `SetTokEnd` for either 1 tile or 2 tile
+        // columns.
+        use crate::aom::aom_codec::aom_codec_control;
+        use crate::aom::aom_encoder::{enc_config_default, enc_encode, enc_open, enc_set_config};
+        use crate::aom::aom_image::{aom_img_alloc_with_cb, aom_img_free};
+
+        for tile_cols_log2 in [0_i32, 1_i32] {
+            let mut raw_cfg = enc_config_default(AOM_USAGE_ALL_INTRA).expect("default cfg");
+            raw_cfg.0.g_w = 512;
+            raw_cfg.0.g_h = 512;
+            raw_cfg.0.g_threads = 1;
+            raw_cfg.0.g_lag_in_frames = 0;
+
+            let mut ctx = enc_open(&raw_cfg.0, 0).expect("open encoder");
+            // SAFETY: Standard libaom encoder sequence across 3 frames with dynamic
+            // resolution and content-type changes.
+            unsafe {
+                assert_eq!(
+                    aom_codec_control(&raw mut ctx.ctx, AOME_SET_CPUUSED as i32, 6_i32),
+                    AOM_CODEC_OK
+                );
+                assert_eq!(
+                    aom_codec_control(
+                        &raw mut ctx.ctx,
+                        AV1E_SET_TILE_COLUMNS as i32,
+                        tile_cols_log2,
+                    ),
+                    AOM_CODEC_OK
+                );
+
+                let img512 = aom_img_alloc_with_cb(
+                    ::core::ptr::null_mut(),
+                    AOM_IMG_FMT_I420,
+                    512,
+                    512,
+                    1,
+                    None,
+                    ::core::ptr::null_mut(),
+                );
+                let img256 = aom_img_alloc_with_cb(
+                    ::core::ptr::null_mut(),
+                    AOM_IMG_FMT_I420,
+                    256,
+                    256,
+                    1,
+                    None,
+                    ::core::ptr::null_mut(),
+                );
+                assert!(!img512.is_null() && !img256.is_null());
+
+                // Frame 0: 512x512 default
+                assert_eq!(
+                    aom_codec_control(
+                        &raw mut ctx.ctx,
+                        AV1E_SET_TUNE_CONTENT as i32,
+                        AOM_CONTENT_DEFAULT as i32,
+                    ),
+                    AOM_CODEC_OK
+                );
+                enc_encode(&mut ctx, Some(&*img512), 0, 1, AOM_EFLAG_FORCE_KF as u32)
+                    .expect("encode 512x512 default #1");
+
+                // Frame 1: 256x256 screen (allocates token_info for 256x256)
+                raw_cfg.0.g_w = 256;
+                raw_cfg.0.g_h = 256;
+                enc_set_config(&mut ctx, &raw_cfg.0).expect("resize cfg to 256x256");
+                assert_eq!(
+                    aom_codec_control(
+                        &raw mut ctx.ctx,
+                        AV1E_SET_TUNE_CONTENT as i32,
+                        AOM_CONTENT_SCREEN as i32,
+                    ),
+                    AOM_CODEC_OK
+                );
+                enc_encode(&mut ctx, Some(&*img256), 1, 1, AOM_EFLAG_FORCE_KF as u32)
+                    .expect("encode 256x256 screen");
+
+                // Frame 2: 512x512 default (tokens_allocated stays at 256x256 size)
+                raw_cfg.0.g_w = 512;
+                raw_cfg.0.g_h = 512;
+                enc_set_config(&mut ctx, &raw_cfg.0).expect("resize cfg back to 512x512");
+                assert_eq!(
+                    aom_codec_control(
+                        &raw mut ctx.ctx,
+                        AV1E_SET_TUNE_CONTENT as i32,
+                        AOM_CONTENT_DEFAULT as i32,
+                    ),
+                    AOM_CODEC_OK
+                );
+                enc_encode(&mut ctx, Some(&*img512), 2, 1, AOM_EFLAG_FORCE_KF as u32)
+                    .expect("encode 512x512 default #2");
+
+                aom_img_free(img256);
+                aom_img_free(img512);
+            }
         }
     }
 
