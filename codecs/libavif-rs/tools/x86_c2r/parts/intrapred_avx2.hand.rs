@@ -666,19 +666,19 @@ fn z1_16_16bit_chunk(
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z1_4xN_internal_avx2(
+fn highbd_dr_prediction_z1_4xN_internal_avx2(
     N: i32,
-    dst: *mut __m128i,
-    above: *const u16,
+    dst: &mut [__m128i],
     upsample_above: i32,
     dx: i32,
+    load_above_u16: &impl Fn(isize) -> u16,
+    load_above_128: &impl Fn(isize) -> __m128i,
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `above` covers indices up to `max_base_x + 8`, and `dst` points to `N` writable `__m128i`s.
     let frac_bits = 6 - upsample_above;
     let max_base_x = ((N + 4) - 1) << upsample_above;
     debug_assert!(dx > 0);
     let a16 = _mm256_set1_epi16(16);
-    let a_mbase_x = _mm_set1_epi16(*above.offset(max_base_x as isize) as i16);
+    let a_mbase_x = _mm_set1_epi16(load_above_u16(max_base_x as isize) as i16);
     let max_base_x128 = _mm_set1_epi16(max_base_x as i16);
     let c3f = _mm256_set1_epi16(0x3f);
 
@@ -687,13 +687,13 @@ unsafe fn highbd_dr_prediction_z1_4xN_internal_avx2(
         let base = x >> frac_bits;
         if base >= max_base_x {
             for i in r..N {
-                *dst.add(i as usize) = a_mbase_x;
+                dst[i as usize] = a_mbase_x;
             }
             return;
         }
-        let a0_128 = _mm_loadu_si128(above.offset(base as isize) as *const __m128i);
-        let a1_128 = _mm_loadu_si128(above.offset(base as isize + 1) as *const __m128i);
-        *dst.add(r as usize) = z1_4_16bit_row(
+        let a0_128 = load_above_128(base as isize);
+        let a1_128 = load_above_128(base as isize + 1);
+        dst[r as usize] = z1_4_16bit_row(
             a0_128,
             a1_128,
             a_mbase_x,
@@ -710,19 +710,19 @@ unsafe fn highbd_dr_prediction_z1_4xN_internal_avx2(
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_32bit_z1_4xN_internal_avx2(
+fn highbd_dr_prediction_32bit_z1_4xN_internal_avx2(
     N: i32,
-    dst: *mut __m128i,
-    above: *const u16,
+    dst: &mut [__m128i],
     upsample_above: i32,
     dx: i32,
+    load_above_u16: &impl Fn(isize) -> u16,
+    load_above_128: &impl Fn(isize) -> __m128i,
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `above` covers indices up to `max_base_x + 8`, and `dst` points to `N` writable `__m128i`s.
     let frac_bits = 6 - upsample_above;
     let max_base_x = ((N + 4) - 1) << upsample_above;
     debug_assert!(dx > 0);
     let a16 = _mm256_set1_epi32(16);
-    let a_mbase_x = _mm_set1_epi16(*above.offset(max_base_x as isize) as i16);
+    let a_mbase_x = _mm_set1_epi16(load_above_u16(max_base_x as isize) as i16);
     let max_base_x128 = _mm_set1_epi32(max_base_x);
 
     let mut x = dx;
@@ -730,13 +730,13 @@ unsafe fn highbd_dr_prediction_32bit_z1_4xN_internal_avx2(
         let base = x >> frac_bits;
         if base >= max_base_x {
             for i in r..N {
-                *dst.add(i as usize) = a_mbase_x;
+                dst[i as usize] = a_mbase_x;
             }
             return;
         }
-        let a0_raw = _mm_loadu_si128(above.offset(base as isize) as *const __m128i);
-        let a1_raw = _mm_loadu_si128(above.offset(base as isize + 1) as *const __m128i);
-        *dst.add(r as usize) = z1_4_32bit_row(
+        let a0_raw = load_above_128(base as isize);
+        let a1_raw = load_above_128(base as isize + 1);
+        dst[r as usize] = z1_4_32bit_row(
             a0_raw,
             a1_raw,
             a_mbase_x,
@@ -750,52 +750,58 @@ unsafe fn highbd_dr_prediction_32bit_z1_4xN_internal_avx2(
     }
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z1_4xN_avx2(
+fn highbd_dr_prediction_z1_4xN_avx2(
     N: i32,
-    dst: *mut u16,
     stride: isize,
-    above: *const u16,
     upsample_above: i32,
     dx: i32,
     bd: i32,
+    load_above_u16: &impl Fn(isize) -> u16,
+    load_above_128: &impl Fn(isize) -> __m128i,
+    store_dst_64: &impl Fn(isize, __m128i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has `N` writable rows of 4 `u16`s at `stride`, and `above` covers the directional reference extent.
     let mut dstvec = [_mm_setzero_si128(); 16];
     if bd < 12 {
-        highbd_dr_prediction_z1_4xN_internal_avx2(N, dstvec.as_mut_ptr(), above, upsample_above, dx);
+        highbd_dr_prediction_z1_4xN_internal_avx2(
+            N,
+            &mut dstvec,
+            upsample_above,
+            dx,
+            load_above_u16,
+            load_above_128,
+        );
     } else {
         highbd_dr_prediction_32bit_z1_4xN_internal_avx2(
             N,
-            dstvec.as_mut_ptr(),
-            above,
+            &mut dstvec,
             upsample_above,
             dx,
+            load_above_u16,
+            load_above_128,
         );
     }
     for i in 0..N {
-        _mm_storel_epi64(
-            dst.offset(stride * i as isize) as *mut __m128i,
-            dstvec[i as usize],
-        );
+        store_dst_64(stride * i as isize, dstvec[i as usize]);
     }
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_32bit_z1_8xN_internal_avx2(
+fn highbd_dr_prediction_32bit_z1_8xN_internal_avx2(
     N: i32,
-    dst: *mut __m128i,
-    above: *const u16,
+    dst: &mut [__m128i],
     upsample_above: i32,
     dx: i32,
+    load_above_u16: &impl Fn(isize) -> u16,
+    load_above_128: &impl Fn(isize) -> __m128i,
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `above` covers indices up to `max_base_x + 16`, and `dst` points to `N` writable `__m128i`s.
     let frac_bits = 6 - upsample_above;
     let max_base_x = ((8 + N) - 1) << upsample_above;
     debug_assert!(dx > 0);
     let a16 = _mm256_set1_epi32(16);
-    let a_mbase_x = _mm256_set1_epi16(*above.offset(max_base_x as isize) as i16);
+    let a_mbase_x = _mm256_set1_epi16(load_above_u16(max_base_x as isize) as i16);
     let max_base_x256 = _mm256_set1_epi32(max_base_x);
 
     let mut x = dx;
@@ -803,18 +809,18 @@ unsafe fn highbd_dr_prediction_32bit_z1_8xN_internal_avx2(
         let base = x >> frac_bits;
         if base >= max_base_x {
             for i in r..N {
-                *dst.add(i as usize) = _mm256_castsi256_si128(a_mbase_x);
+                dst[i as usize] = _mm256_castsi256_si128(a_mbase_x);
             }
             return;
         }
-        let a0_raw = _mm_loadu_si128(above.offset(base as isize) as *const __m128i);
-        let a1_raw = _mm_loadu_si128(above.offset(base as isize + 1) as *const __m128i);
+        let a0_raw = load_above_128(base as isize);
+        let a1_raw = load_above_128(base as isize + 1);
         let a0_1_raw = if upsample_above != 0 {
-            _mm_loadu_si128(above.offset(base as isize + 8) as *const __m128i)
+            load_above_128(base as isize + 8)
         } else {
             _mm_setzero_si128()
         };
-        *dst.add(r as usize) = z1_8_32bit_row(
+        dst[r as usize] = z1_8_32bit_row(
             a0_raw,
             a1_raw,
             a0_1_raw,
@@ -831,19 +837,19 @@ unsafe fn highbd_dr_prediction_32bit_z1_8xN_internal_avx2(
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z1_8xN_internal_avx2(
+fn highbd_dr_prediction_z1_8xN_internal_avx2(
     N: i32,
-    dst: *mut __m128i,
-    above: *const u16,
+    dst: &mut [__m128i],
     upsample_above: i32,
     dx: i32,
+    load_above_u16: &impl Fn(isize) -> u16,
+    load_above_128: &impl Fn(isize) -> __m128i,
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `above` covers indices up to `max_base_x + 16`, and `dst` points to `N` writable `__m128i`s.
     let frac_bits = 6 - upsample_above;
     let max_base_x = ((8 + N) - 1) << upsample_above;
     debug_assert!(dx > 0);
     let a16 = _mm256_set1_epi16(16);
-    let a_mbase_x = _mm256_set1_epi16(*above.offset(max_base_x as isize) as i16);
+    let a_mbase_x = _mm256_set1_epi16(load_above_u16(max_base_x as isize) as i16);
     let max_base_x256 = _mm256_set1_epi16(max_base_x as i16);
     let c3f = _mm256_set1_epi16(0x3f);
 
@@ -852,17 +858,17 @@ unsafe fn highbd_dr_prediction_z1_8xN_internal_avx2(
         let base = x >> frac_bits;
         if base >= max_base_x {
             for i in r..N {
-                *dst.add(i as usize) = _mm256_castsi256_si128(a_mbase_x);
+                dst[i as usize] = _mm256_castsi256_si128(a_mbase_x);
             }
             return;
         }
-        let a0_x128 = _mm_loadu_si128(above.offset(base as isize) as *const __m128i);
+        let a0_x128 = load_above_128(base as isize);
         let a1_x128 = if upsample_above != 0 {
-            _mm_loadu_si128(above.offset(base as isize + 8) as *const __m128i)
+            load_above_128(base as isize + 8)
         } else {
-            _mm_loadu_si128(above.offset(base as isize + 1) as *const __m128i)
+            load_above_128(base as isize + 1)
         };
-        *dst.add(r as usize) = z1_8_16bit_row(
+        dst[r as usize] = z1_8_16bit_row(
             a0_x128,
             a1_x128,
             a_mbase_x,
@@ -877,52 +883,58 @@ unsafe fn highbd_dr_prediction_z1_8xN_internal_avx2(
     }
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z1_8xN_avx2(
+fn highbd_dr_prediction_z1_8xN_avx2(
     N: i32,
-    dst: *mut u16,
     stride: isize,
-    above: *const u16,
     upsample_above: i32,
     dx: i32,
     bd: i32,
+    load_above_u16: &impl Fn(isize) -> u16,
+    load_above_128: &impl Fn(isize) -> __m128i,
+    store_dst_128: &impl Fn(isize, __m128i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has `N` writable rows of 8 `u16`s at `stride`, and `above` covers the directional reference extent.
     let mut dstvec = [_mm_setzero_si128(); 32];
     if bd < 12 {
-        highbd_dr_prediction_z1_8xN_internal_avx2(N, dstvec.as_mut_ptr(), above, upsample_above, dx);
+        highbd_dr_prediction_z1_8xN_internal_avx2(
+            N,
+            &mut dstvec,
+            upsample_above,
+            dx,
+            load_above_u16,
+            load_above_128,
+        );
     } else {
         highbd_dr_prediction_32bit_z1_8xN_internal_avx2(
             N,
-            dstvec.as_mut_ptr(),
-            above,
+            &mut dstvec,
             upsample_above,
             dx,
+            load_above_u16,
+            load_above_128,
         );
     }
     for i in 0..N {
-        _mm_storeu_si128(
-            dst.offset(stride * i as isize) as *mut __m128i,
-            dstvec[i as usize],
-        );
+        store_dst_128(stride * i as isize, dstvec[i as usize]);
     }
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_32bit_z1_16xN_internal_avx2(
+fn highbd_dr_prediction_32bit_z1_16xN_internal_avx2(
     N: i32,
-    dstvec: *mut __m256i,
-    above: *const u16,
+    dstvec: &mut [__m256i],
     upsample_above: i32,
     dx: i32,
+    load_above_u16: &impl Fn(isize) -> u16,
+    load_above_128: &impl Fn(isize) -> __m128i,
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `above` covers indices up to `max_base_x + 16`, and `dstvec` points to `N` writable `__m256i`s.
     let _ = upsample_above;
     let frac_bits = 6;
     let max_base_x = (16 + N) - 1;
     let a16 = _mm256_set1_epi32(16);
-    let a_mbase_x = _mm256_set1_epi16(*above.offset(max_base_x as isize) as i16);
+    let a_mbase_x = _mm256_set1_epi16(load_above_u16(max_base_x as isize) as i16);
     let max_base_x256 = _mm256_set1_epi16(max_base_x as i16);
 
     let mut x = dx;
@@ -930,7 +942,7 @@ unsafe fn highbd_dr_prediction_32bit_z1_16xN_internal_avx2(
         let base = x >> frac_bits;
         if base >= max_base_x {
             for i in r..N {
-                *dstvec.add(i as usize) = a_mbase_x;
+                dstvec[i as usize] = a_mbase_x;
             }
             return;
         }
@@ -939,41 +951,41 @@ unsafe fn highbd_dr_prediction_32bit_z1_16xN_internal_avx2(
             _mm256_set1_epi32(0x3f),
         ));
         let res0 = interp_8_32bit_to_16bit(
-            _mm_loadu_si128(above.offset(base as isize) as *const __m128i),
-            _mm_loadu_si128(above.offset(base as isize + 1) as *const __m128i),
+            load_above_128(base as isize),
+            load_above_128(base as isize + 1),
             a16,
             shift,
         );
         let res1 = if max_base_x - base > 8 {
             interp_8_32bit_to_16bit(
-                _mm_loadu_si128(above.offset(base as isize + 8) as *const __m128i),
-                _mm_loadu_si128(above.offset(base as isize + 9) as *const __m128i),
+                load_above_128(base as isize + 8),
+                load_above_128(base as isize + 9),
                 a16,
                 shift,
             )
         } else {
             a_mbase_x
         };
-        *dstvec.add(r as usize) = z1_blend_16(res0, res1, a_mbase_x, max_base_x256, base);
+        dstvec[r as usize] = z1_blend_16(res0, res1, a_mbase_x, max_base_x256, base);
         x += dx;
     }
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z1_16xN_internal_avx2(
+fn highbd_dr_prediction_z1_16xN_internal_avx2(
     N: i32,
-    dstvec: *mut __m256i,
-    above: *const u16,
+    dstvec: &mut [__m256i],
     upsample_above: i32,
     dx: i32,
+    load_above_u16: &impl Fn(isize) -> u16,
+    load_above_256: &impl Fn(isize) -> __m256i,
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `above` covers indices up to `max_base_x + 16`, and `dstvec` points to `N` writable `__m256i`s.
     let _ = upsample_above;
     let frac_bits = 6;
     let max_base_x = (16 + N) - 1;
     let a16 = _mm256_set1_epi16(16);
-    let a_mbase_x = _mm256_set1_epi16(*above.offset(max_base_x as isize) as i16);
+    let a_mbase_x = _mm256_set1_epi16(load_above_u16(max_base_x as isize) as i16);
     let max_base_x256 = _mm256_set1_epi16(max_base_x as i16);
     let c3f = _mm256_set1_epi16(0x3f);
 
@@ -982,71 +994,72 @@ unsafe fn highbd_dr_prediction_z1_16xN_internal_avx2(
         let base = x >> frac_bits;
         if base >= max_base_x {
             for i in r..N {
-                *dstvec.add(i as usize) = a_mbase_x;
+                dstvec[i as usize] = a_mbase_x;
             }
             return;
         }
         let shift = _mm256_srli_epi16::<1>(_mm256_and_si256(_mm256_set1_epi16(x as i16), c3f));
-        let a0 = _mm256_loadu_si256(above.offset(base as isize) as *const __m256i);
-        let a1 = _mm256_loadu_si256(above.offset(base as isize + 1) as *const __m256i);
-        *dstvec.add(r as usize) =
+        let a0 = load_above_256(base as isize);
+        let a1 = load_above_256(base as isize + 1);
+        dstvec[r as usize] =
             z1_16_16bit_chunk(a0, a1, a_mbase_x, max_base_x256, a16, shift, base);
         x += dx;
     }
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z1_16xN_avx2(
+fn highbd_dr_prediction_z1_16xN_avx2(
     N: i32,
-    dst: *mut u16,
     stride: isize,
-    above: *const u16,
     upsample_above: i32,
     dx: i32,
     bd: i32,
+    load_above_u16: &impl Fn(isize) -> u16,
+    load_above_128: &impl Fn(isize) -> __m128i,
+    load_above_256: &impl Fn(isize) -> __m256i,
+    store_dst_256: &impl Fn(isize, __m256i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has `N` writable rows of 16 `u16`s at `stride`, and `above` covers the directional reference extent.
     let mut dstvec = [_mm256_setzero_si256(); 64];
     if bd < 12 {
         highbd_dr_prediction_z1_16xN_internal_avx2(
             N,
-            dstvec.as_mut_ptr(),
-            above,
+            &mut dstvec,
             upsample_above,
             dx,
+            load_above_u16,
+            load_above_256,
         );
     } else {
         highbd_dr_prediction_32bit_z1_16xN_internal_avx2(
             N,
-            dstvec.as_mut_ptr(),
-            above,
+            &mut dstvec,
             upsample_above,
             dx,
+            load_above_u16,
+            load_above_128,
         );
     }
     for i in 0..N {
-        _mm256_storeu_si256(
-            dst.offset(stride * i as isize) as *mut __m256i,
-            dstvec[i as usize],
-        );
+        store_dst_256(stride * i as isize, dstvec[i as usize]);
     }
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_32bit_z1_32xN_internal_avx2(
+fn highbd_dr_prediction_32bit_z1_32xN_internal_avx2(
     N: i32,
-    dstvec: *mut __m256i,
-    above: *const u16,
+    dstvec: &mut [__m256i],
     upsample_above: i32,
     dx: i32,
+    load_above_u16: &impl Fn(isize) -> u16,
+    load_above_128: &impl Fn(isize) -> __m128i,
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `above` covers indices up to `max_base_x + 32`, and `dstvec` points to `2 * N` writable `__m256i`s.
     let _ = upsample_above;
     let frac_bits = 6;
     let max_base_x = (32 + N) - 1;
     let a16 = _mm256_set1_epi32(16);
-    let a_mbase_x = _mm256_set1_epi16(*above.offset(max_base_x as isize) as i16);
+    let a_mbase_x = _mm256_set1_epi16(load_above_u16(max_base_x as isize) as i16);
     let max_base_x256 = _mm256_set1_epi16(max_base_x as i16);
     let c3f = _mm256_set1_epi16(0x3f);
 
@@ -1055,8 +1068,8 @@ unsafe fn highbd_dr_prediction_32bit_z1_32xN_internal_avx2(
         let base = x >> frac_bits;
         if base >= max_base_x {
             for i in r..N {
-                *dstvec.add(i as usize) = a_mbase_x;
-                *dstvec.add((i + N) as usize) = a_mbase_x;
+                dstvec[i as usize] = a_mbase_x;
+                dstvec[(i + N) as usize] = a_mbase_x;
             }
             return;
         }
@@ -1067,15 +1080,15 @@ unsafe fn highbd_dr_prediction_32bit_z1_32xN_internal_avx2(
                 a_mbase_x
             } else {
                 let res0 = interp_8_32bit_to_16bit(
-                    _mm_loadu_si128(above.offset((base + j) as isize) as *const __m128i),
-                    _mm_loadu_si128(above.offset((base + 1 + j) as isize) as *const __m128i),
+                    load_above_128((base + j) as isize),
+                    load_above_128((base + 1 + j) as isize),
                     a16,
                     shift,
                 );
                 let res_hi = if mdif > 8 {
                     interp_8_32bit_to_16bit(
-                        _mm_loadu_si128(above.offset((base + 8 + j) as isize) as *const __m128i),
-                        _mm_loadu_si128(above.offset((base + 9 + j) as isize) as *const __m128i),
+                        load_above_128((base + 8 + j) as isize),
+                        load_above_128((base + 9 + j) as isize),
                         a16,
                         shift,
                     )
@@ -1085,9 +1098,9 @@ unsafe fn highbd_dr_prediction_32bit_z1_32xN_internal_avx2(
                 z1_blend_16(res0, res_hi, a_mbase_x, max_base_x256, base + j)
             };
             if j == 0 {
-                *dstvec.add(r as usize) = res1;
+                dstvec[r as usize] = res1;
             } else {
-                *dstvec.add((r + N) as usize) = res1;
+                dstvec[(r + N) as usize] = res1;
             }
         }
         x += dx;
@@ -1096,19 +1109,19 @@ unsafe fn highbd_dr_prediction_32bit_z1_32xN_internal_avx2(
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z1_32xN_internal_avx2(
+fn highbd_dr_prediction_z1_32xN_internal_avx2(
     N: i32,
-    dstvec: *mut __m256i,
-    above: *const u16,
+    dstvec: &mut [__m256i],
     upsample_above: i32,
     dx: i32,
+    load_above_u16: &impl Fn(isize) -> u16,
+    load_above_256: &impl Fn(isize) -> __m256i,
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `above` covers indices up to `max_base_x + 32`, and `dstvec` points to `2 * N` writable `__m256i`s.
     let _ = upsample_above;
     let frac_bits = 6;
     let max_base_x = (32 + N) - 1;
     let a16 = _mm256_set1_epi16(16);
-    let a_mbase_x = _mm256_set1_epi16(*above.offset(max_base_x as isize) as i16);
+    let a_mbase_x = _mm256_set1_epi16(load_above_u16(max_base_x as isize) as i16);
     let max_base_x256 = _mm256_set1_epi16(max_base_x as i16);
     let c3f = _mm256_set1_epi16(0x3f);
 
@@ -1117,8 +1130,8 @@ unsafe fn highbd_dr_prediction_z1_32xN_internal_avx2(
         let base = x >> frac_bits;
         if base >= max_base_x {
             for i in r..N {
-                *dstvec.add(i as usize) = a_mbase_x;
-                *dstvec.add((i + N) as usize) = a_mbase_x;
+                dstvec[i as usize] = a_mbase_x;
+                dstvec[(i + N) as usize] = a_mbase_x;
             }
             return;
         }
@@ -1127,88 +1140,88 @@ unsafe fn highbd_dr_prediction_z1_32xN_internal_avx2(
             let res = if max_base_x - (base + j) <= 0 {
                 a_mbase_x
             } else {
-                let a0 = _mm256_loadu_si256(above.offset((base + j) as isize) as *const __m256i);
-                let a1 = _mm256_loadu_si256(above.offset((base + 1 + j) as isize) as *const __m256i);
+                let a0 = load_above_256((base + j) as isize);
+                let a1 = load_above_256((base + 1 + j) as isize);
                 z1_16_16bit_chunk(a0, a1, a_mbase_x, max_base_x256, a16, shift, base + j)
             };
             if j == 0 {
-                *dstvec.add(r as usize) = res;
+                dstvec[r as usize] = res;
             } else {
-                *dstvec.add((r + N) as usize) = res;
+                dstvec[(r + N) as usize] = res;
             }
         }
         x += dx;
     }
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z1_32xN_avx2(
+fn highbd_dr_prediction_z1_32xN_avx2(
     N: i32,
-    dst: *mut u16,
     stride: isize,
-    above: *const u16,
     upsample_above: i32,
     dx: i32,
     bd: i32,
+    load_above_u16: &impl Fn(isize) -> u16,
+    load_above_128: &impl Fn(isize) -> __m128i,
+    load_above_256: &impl Fn(isize) -> __m256i,
+    mut store_dst_256: impl FnMut(isize, __m256i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has `N` writable rows of 32 `u16`s at `stride`, and `above` covers the directional reference extent.
     let mut dstvec = [_mm256_setzero_si256(); 128];
     if bd < 12 {
         highbd_dr_prediction_z1_32xN_internal_avx2(
             N,
-            dstvec.as_mut_ptr(),
-            above,
+            &mut dstvec,
             upsample_above,
             dx,
+            load_above_u16,
+            load_above_256,
         );
     } else {
         highbd_dr_prediction_32bit_z1_32xN_internal_avx2(
             N,
-            dstvec.as_mut_ptr(),
-            above,
+            &mut dstvec,
             upsample_above,
             dx,
+            load_above_u16,
+            load_above_128,
         );
     }
     for i in 0..N {
-        _mm256_storeu_si256(
-            dst.offset(stride * i as isize) as *mut __m256i,
-            dstvec[i as usize],
-        );
-        _mm256_storeu_si256(
-            dst.offset(stride * i as isize + 16) as *mut __m256i,
-            dstvec[(i + N) as usize],
-        );
+        store_dst_256(stride * i as isize, dstvec[i as usize]);
+        store_dst_256(stride * i as isize + 16, dstvec[(i + N) as usize]);
     }
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_32bit_z1_64xN_avx2(
+fn highbd_dr_prediction_32bit_z1_64xN_avx2(
     N: i32,
-    mut dst: *mut u16,
     stride: isize,
-    above: *const u16,
     upsample_above: i32,
     dx: i32,
+    load_above_u16: &impl Fn(isize) -> u16,
+    load_above_128: &impl Fn(isize) -> __m128i,
+    mut store_dst_256: impl FnMut(isize, __m256i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has `N` writable rows of 64 `u16`s at `stride`, and `above` covers the directional reference extent.
     let _ = upsample_above;
     let frac_bits = 6;
     let max_base_x = (64 + N) - 1;
     let a16 = _mm256_set1_epi32(16);
-    let a_mbase_x = _mm256_set1_epi16(*above.offset(max_base_x as isize) as i16);
+    let a_mbase_x = _mm256_set1_epi16(load_above_u16(max_base_x as isize) as i16);
     let max_base_x256 = _mm256_set1_epi16(max_base_x as i16);
 
+    let mut dst_off: isize = 0;
     let mut x = dx;
     for r in 0..N {
         let base = x >> frac_bits;
         if base >= max_base_x {
             for _i in r..N {
-                _mm256_storeu_si256(dst as *mut __m256i, a_mbase_x);
-                _mm256_storeu_si256(dst.add(16) as *mut __m256i, a_mbase_x);
-                _mm256_storeu_si256(dst.add(32) as *mut __m256i, a_mbase_x);
-                _mm256_storeu_si256(dst.add(48) as *mut __m256i, a_mbase_x);
-                dst = dst.offset(stride);
+                store_dst_256(dst_off, a_mbase_x);
+                store_dst_256(dst_off + 16, a_mbase_x);
+                store_dst_256(dst_off + 32, a_mbase_x);
+                store_dst_256(dst_off + 48, a_mbase_x);
+                dst_off += stride;
             }
             return;
         }
@@ -1222,15 +1235,15 @@ unsafe fn highbd_dr_prediction_32bit_z1_64xN_avx2(
                 a_mbase_x
             } else {
                 let res0 = interp_8_32bit_to_16bit(
-                    _mm_loadu_si128(above.offset((base + j) as isize) as *const __m128i),
-                    _mm_loadu_si128(above.offset((base + 1 + j) as isize) as *const __m128i),
+                    load_above_128((base + j) as isize),
+                    load_above_128((base + 1 + j) as isize),
                     a16,
                     shift,
                 );
                 let res_hi = if mdif > 8 {
                     interp_8_32bit_to_16bit(
-                        _mm_loadu_si128(above.offset((base + 8 + j) as isize) as *const __m128i),
-                        _mm_loadu_si128(above.offset((base + 9 + j) as isize) as *const __m128i),
+                        load_above_128((base + 8 + j) as isize),
+                        load_above_128((base + 9 + j) as isize),
                         a16,
                         shift,
                     )
@@ -1239,41 +1252,43 @@ unsafe fn highbd_dr_prediction_32bit_z1_64xN_avx2(
                 };
                 z1_blend_16(res0, res_hi, a_mbase_x, max_base_x256, base + j)
             };
-            _mm256_storeu_si256(dst.add(j as usize) as *mut __m256i, res1);
+            store_dst_256(dst_off + j as isize, res1);
         }
         x += dx;
-        dst = dst.offset(stride);
+        dst_off += stride;
     }
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z1_64xN_avx2(
+fn highbd_dr_prediction_z1_64xN_avx2(
     N: i32,
-    mut dst: *mut u16,
     stride: isize,
-    above: *const u16,
     upsample_above: i32,
     dx: i32,
+    load_above_u16: &impl Fn(isize) -> u16,
+    load_above_256: &impl Fn(isize) -> __m256i,
+    mut store_dst_256: impl FnMut(isize, __m256i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has `N` writable rows of 64 `u16`s at `stride`, and `above` covers the directional reference extent.
     let _ = upsample_above;
     let frac_bits = 6;
     let max_base_x = (64 + N) - 1;
     let a16 = _mm256_set1_epi16(16);
-    let a_mbase_x = _mm256_set1_epi16(*above.offset(max_base_x as isize) as i16);
+    let a_mbase_x = _mm256_set1_epi16(load_above_u16(max_base_x as isize) as i16);
     let max_base_x256 = _mm256_set1_epi16(max_base_x as i16);
     let c3f = _mm256_set1_epi16(0x3f);
 
+    let mut dst_off: isize = 0;
     let mut x = dx;
     for r in 0..N {
         let base = x >> frac_bits;
         if base >= max_base_x {
             for _i in r..N {
-                _mm256_storeu_si256(dst as *mut __m256i, a_mbase_x);
-                _mm256_storeu_si256(dst.add(16) as *mut __m256i, a_mbase_x);
-                _mm256_storeu_si256(dst.add(32) as *mut __m256i, a_mbase_x);
-                _mm256_storeu_si256(dst.add(48) as *mut __m256i, a_mbase_x);
-                dst = dst.offset(stride);
+                store_dst_256(dst_off, a_mbase_x);
+                store_dst_256(dst_off + 16, a_mbase_x);
+                store_dst_256(dst_off + 32, a_mbase_x);
+                store_dst_256(dst_off + 48, a_mbase_x);
+                dst_off += stride;
             }
             return;
         }
@@ -1282,14 +1297,95 @@ unsafe fn highbd_dr_prediction_z1_64xN_avx2(
             let res = if max_base_x - (base + j) <= 0 {
                 a_mbase_x
             } else {
-                let a0 = _mm256_loadu_si256(above.offset((base + j) as isize) as *const __m256i);
-                let a1 = _mm256_loadu_si256(above.offset((base + 1 + j) as isize) as *const __m256i);
+                let a0 = load_above_256((base + j) as isize);
+                let a1 = load_above_256((base + 1 + j) as isize);
                 z1_16_16bit_chunk(a0, a1, a_mbase_x, max_base_x256, a16, shift, base + j)
             };
-            _mm256_storeu_si256(dst.add(j as usize) as *mut __m256i, res);
+            store_dst_256(dst_off + j as isize, res);
         }
         x += dx;
-        dst = dst.offset(stride);
+        dst_off += stride;
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn av1_highbd_dr_prediction_z1_body(
+    (stride, bw, bh, upsample_above, dx, bd): (isize, i32, i32, i32, i32, i32),
+    load_above_u16: impl Fn(isize) -> u16,
+    load_above_128: impl Fn(isize) -> __m128i,
+    load_above_256: impl Fn(isize) -> __m256i,
+    store_dst_64: impl Fn(isize, __m128i),
+    store_dst_128: impl Fn(isize, __m128i),
+    store_dst_256: impl Fn(isize, __m256i),
+) {
+    match bw {
+        4 => highbd_dr_prediction_z1_4xN_avx2(
+            bh,
+            stride,
+            upsample_above,
+            dx,
+            bd,
+            &load_above_u16,
+            &load_above_128,
+            &store_dst_64,
+        ),
+        8 => highbd_dr_prediction_z1_8xN_avx2(
+            bh,
+            stride,
+            upsample_above,
+            dx,
+            bd,
+            &load_above_u16,
+            &load_above_128,
+            &store_dst_128,
+        ),
+        16 => highbd_dr_prediction_z1_16xN_avx2(
+            bh,
+            stride,
+            upsample_above,
+            dx,
+            bd,
+            &load_above_u16,
+            &load_above_128,
+            &load_above_256,
+            &store_dst_256,
+        ),
+        32 => highbd_dr_prediction_z1_32xN_avx2(
+            bh,
+            stride,
+            upsample_above,
+            dx,
+            bd,
+            &load_above_u16,
+            &load_above_128,
+            &load_above_256,
+            store_dst_256,
+        ),
+        64 => {
+            if bd < 12 {
+                highbd_dr_prediction_z1_64xN_avx2(
+                    bh,
+                    stride,
+                    upsample_above,
+                    dx,
+                    &load_above_u16,
+                    &load_above_256,
+                    store_dst_256,
+                );
+            } else {
+                highbd_dr_prediction_32bit_z1_64xN_avx2(
+                    bh,
+                    stride,
+                    upsample_above,
+                    dx,
+                    &load_above_u16,
+                    &load_above_128,
+                    store_dst_256,
+                );
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1301,70 +1397,46 @@ pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z1_avx2(
     bw: i32,
     bh: i32,
     above: *const u16,
-    left: *const u16,
+    _left: *const u16,
     upsample_above: i32,
     dx: i32,
-    dy: i32,
+    _dy: i32,
     bd: i32,
 ) {
     // SAFETY: Caller guarantees AVX2 is available, `dst` has `bh` writable rows of `bw` `u16`s at `stride`, and `above` covers the directional reference extent.
-    let _ = left;
-    let _ = dy;
-
-    match bw {
-        4 => highbd_dr_prediction_z1_4xN_avx2(bh, dst, stride, above, upsample_above, dx, bd),
-        8 => highbd_dr_prediction_z1_8xN_avx2(bh, dst, stride, above, upsample_above, dx, bd),
-        16 => highbd_dr_prediction_z1_16xN_avx2(bh, dst, stride, above, upsample_above, dx, bd),
-        32 => highbd_dr_prediction_z1_32xN_avx2(bh, dst, stride, above, upsample_above, dx, bd),
-        64 => {
-            if bd < 12 {
-                highbd_dr_prediction_z1_64xN_avx2(bh, dst, stride, above, upsample_above, dx);
-            } else {
-                highbd_dr_prediction_32bit_z1_64xN_avx2(bh, dst, stride, above, upsample_above, dx);
-            }
-        }
-        _ => {}
-    }
+    av1_highbd_dr_prediction_z1_body(
+        (stride, bw, bh, upsample_above, dx, bd),
+        |o| unsafe { *above.offset(o) },
+        |o| unsafe { _mm_loadu_si128(above.offset(o) as *const __m128i) },
+        |o| unsafe { _mm256_loadu_si256(above.offset(o) as *const __m256i) },
+        |o, v| unsafe { _mm_storel_epi64(dst.offset(o) as *mut __m128i, v) },
+        |o, v| unsafe { _mm_storeu_si128(dst.offset(o) as *mut __m128i, v) },
+        |o, v| unsafe { _mm256_storeu_si256(dst.offset(o) as *mut __m256i, v) },
+    );
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_transpose_TX_16X16(
-    src: *const u16,
-    pitchSrc: isize,
-    dst: *mut u16,
-    pitchDst: isize,
-) {
-    // SAFETY: Caller guarantees AVX2 is available, `src` has 16 readable rows of 16 `u16`s at `pitchSrc`, and `dst` has 16 writable rows of 16 `u16`s at `pitchDst`.
-    let mut r = [_mm256_setzero_si256(); 16];
-    for j in 0..16 {
-        r[j] = _mm256_loadu_si256(src.offset(j as isize * pitchSrc) as *const __m256i);
-    }
-    let d = highbd_transpose16x16_avx2(&r);
-    for j in 0..16 {
-        _mm256_storeu_si256(dst.offset(j as isize * pitchDst) as *mut __m256i, d[j]);
-    }
-}
-
-#[target_feature(enable = "avx2")]
-unsafe fn highbd_transpose(
-    src: *const u16,
-    pitchSrc: isize,
-    dst: *mut u16,
-    pitchDst: isize,
+fn highbd_transpose_vecs(
+    src: &[__m256i],
+    pitch_src_vecs: usize,
+    pitch_dst: isize,
     width: i32,
     height: i32,
+    store_dst_256: &impl Fn(isize, __m256i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `width`/`height` are multiples of 16, and `src`/`dst` cover `width x height` transposed `u16` blocks at their strides.
     let mut j = 0;
     while j < height {
         let mut i = 0;
         while i < width {
-            highbd_transpose_TX_16X16(
-                src.offset(i as isize * pitchSrc + j as isize),
-                pitchSrc,
-                dst.offset(j as isize * pitchDst + i as isize),
-                pitchDst,
-            );
+            let mut r = [_mm256_setzero_si256(); 16];
+            for k in 0..16usize {
+                r[k] = src[(i as usize + k) * pitch_src_vecs + (j as usize >> 4)];
+            }
+            let d = highbd_transpose16x16_avx2(&r);
+            for k in 0..16usize {
+                store_dst_256((j as isize + k as isize) * pitch_dst + i as isize, d[k]);
+            }
             i += 16;
         }
         j += 16;
@@ -1490,19 +1562,19 @@ fn z2_nx4_32bit_finish(
     _mm_blendv_epi8(resx, resy, base_mask128(base_min_diff))
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_32bit_z2_Nx4_avx2(
+fn highbd_dr_prediction_32bit_z2_Nx4_avx2(
     N: i32,
-    mut dst: *mut u16,
     stride: isize,
-    above: *const u16,
-    left: *const u16,
     upsample_above: i32,
     upsample_left: i32,
     dx: i32,
     dy: i32,
+    load_above_128: &impl Fn(isize) -> __m128i,
+    load_left_u16: &impl Fn(isize) -> u16,
+    store_dst_64: &impl Fn(isize, __m128i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has `N` writable rows of 4 `u16`s at `stride`, and `above`/`left` cover the directional reference extents.
     let min_base_x = -(1 << upsample_above);
     let min_base_y = -(1 << upsample_left);
     let frac_bits_x = 6 - upsample_above;
@@ -1512,6 +1584,7 @@ unsafe fn highbd_dr_prediction_32bit_z2_Nx4_avx2(
     let c3f = _mm_set1_epi32(0x3f);
     let min_base_y128 = _mm_set1_epi32(min_base_y);
 
+    let mut dst_off: isize = 0;
     for r in 0..N {
         let y = r + 1;
         let base_x = (-y * dx) >> frac_bits_x;
@@ -1528,24 +1601,23 @@ unsafe fn highbd_dr_prediction_32bit_z2_Nx4_avx2(
                 _mm256_setzero_si256(),
             )
         } else {
-            let a0_x128 =
-                _mm_loadu_si128(above.offset((base_x + base_shift) as isize) as *const __m128i);
+            let a0_x128 = load_above_128((base_x + base_shift) as isize);
             z2_nx4_32bit_x(a0_x128, base_shift, y, dx, upsample_above, c3f)
         };
         let (a0_y, a1_y, y_c128) = if base_x < min_base_x {
             let (yc, bc) = z2_nx4_32bit_y_idx(r, dy, frac_bits_y, min_base_y128);
             (
                 _mm_setr_epi32(
-                    *left.offset(bc[0] as isize) as i32,
-                    *left.offset(bc[1] as isize) as i32,
-                    *left.offset(bc[2] as isize) as i32,
-                    *left.offset(bc[3] as isize) as i32,
+                    load_left_u16(bc[0] as isize) as i32,
+                    load_left_u16(bc[1] as isize) as i32,
+                    load_left_u16(bc[2] as isize) as i32,
+                    load_left_u16(bc[3] as isize) as i32,
                 ),
                 _mm_setr_epi32(
-                    *left.offset(bc[0] as isize + 1) as i32,
-                    *left.offset(bc[1] as isize + 1) as i32,
-                    *left.offset(bc[2] as isize + 1) as i32,
-                    *left.offset(bc[3] as isize + 1) as i32,
+                    load_left_u16(bc[0] as isize + 1) as i32,
+                    load_left_u16(bc[1] as isize + 1) as i32,
+                    load_left_u16(bc[2] as isize + 1) as i32,
+                    load_left_u16(bc[3] as isize + 1) as i32,
                 ),
                 yc,
             )
@@ -1565,8 +1637,8 @@ unsafe fn highbd_dr_prediction_32bit_z2_Nx4_avx2(
             a16,
             base_min_diff,
         );
-        _mm_storel_epi64(dst as *mut __m128i, resxy);
-        dst = dst.offset(stride);
+        store_dst_64(dst_off, resxy);
+        dst_off += stride;
     }
 }
 
@@ -1679,19 +1751,19 @@ fn z2_16bit_finish_128(
     _mm_blendv_epi8(resx, resy, base_mask128(base_min_diff))
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z2_Nx4_avx2(
+fn highbd_dr_prediction_z2_Nx4_avx2(
     N: i32,
-    mut dst: *mut u16,
     stride: isize,
-    above: *const u16,
-    left: *const u16,
     upsample_above: i32,
     upsample_left: i32,
     dx: i32,
     dy: i32,
+    load_above_128: &impl Fn(isize) -> __m128i,
+    load_left_u16: &impl Fn(isize) -> u16,
+    store_dst_64: &impl Fn(isize, __m128i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has `N` writable rows of 4 `u16`s at `stride`, and `above`/`left` cover the directional reference extents.
     let min_base_x = -(1 << upsample_above);
     let min_base_y = -(1 << upsample_left);
     let frac_bits_x = 6 - upsample_above;
@@ -1701,6 +1773,7 @@ unsafe fn highbd_dr_prediction_z2_Nx4_avx2(
     let c3f = _mm_set1_epi16(0x3f);
     let min_base_y128 = _mm_set1_epi16(min_base_y as i16);
 
+    let mut dst_off: isize = 0;
     for r in 0..N {
         let y = r + 1;
         let base_x = (-y * dx) >> frac_bits_x;
@@ -1717,28 +1790,27 @@ unsafe fn highbd_dr_prediction_z2_Nx4_avx2(
                 _mm256_setzero_si256(),
             )
         } else {
-            let a0_x128 =
-                _mm_loadu_si128(above.offset((base_x + base_shift) as isize) as *const __m128i);
+            let a0_x128 = load_above_128((base_x + base_shift) as isize);
             z2_nx4_16bit_x(a0_x128, base_shift, y, dx, upsample_above, c3f)
         };
         let (a0_y, a1_y, y_c128) = if base_x < min_base_x {
             let (yc, bc) = z2_nx4_16bit_y_idx(r, dy, frac_bits_y, min_base_y128);
             (
                 _mm_setr_epi16(
-                    *left.offset(bc[0] as isize) as i16,
-                    *left.offset(bc[1] as isize) as i16,
-                    *left.offset(bc[2] as isize) as i16,
-                    *left.offset(bc[3] as isize) as i16,
+                    load_left_u16(bc[0] as isize) as i16,
+                    load_left_u16(bc[1] as isize) as i16,
+                    load_left_u16(bc[2] as isize) as i16,
+                    load_left_u16(bc[3] as isize) as i16,
                     0,
                     0,
                     0,
                     0,
                 ),
                 _mm_setr_epi16(
-                    *left.offset(bc[0] as isize + 1) as i16,
-                    *left.offset(bc[1] as isize + 1) as i16,
-                    *left.offset(bc[2] as isize + 1) as i16,
-                    *left.offset(bc[3] as isize + 1) as i16,
+                    load_left_u16(bc[0] as isize + 1) as i16,
+                    load_left_u16(bc[1] as isize + 1) as i16,
+                    load_left_u16(bc[2] as isize + 1) as i16,
+                    load_left_u16(bc[3] as isize + 1) as i16,
                     0,
                     0,
                     0,
@@ -1762,8 +1834,8 @@ unsafe fn highbd_dr_prediction_z2_Nx4_avx2(
             a16,
             base_min_diff,
         );
-        _mm_storel_epi64(dst as *mut __m128i, resxy);
-        dst = dst.offset(stride);
+        store_dst_64(dst_off, resxy);
+        dst_off += stride;
     }
 }
 
@@ -1881,19 +1953,19 @@ fn z2_nx8_32bit_y_interp(
     _mm256_castsi256_si128(interp_8_32bit_to_16bit(a0_y_128, a1_y_128, a16, shift))
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_32bit_z2_Nx8_avx2(
+fn highbd_dr_prediction_32bit_z2_Nx8_avx2(
     N: i32,
-    mut dst: *mut u16,
     stride: isize,
-    above: *const u16,
-    left: *const u16,
     upsample_above: i32,
     upsample_left: i32,
     dx: i32,
     dy: i32,
+    load_above_128: &impl Fn(isize) -> __m128i,
+    load_left_u16: &impl Fn(isize) -> u16,
+    store_dst_128: &impl Fn(isize, __m128i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has `N` writable rows of 8 `u16`s at `stride`, and `above`/`left` cover the directional reference extents.
     let min_base_x = -(1 << upsample_above);
     let min_base_y = -(1 << upsample_left);
     let frac_bits_x = 6 - upsample_above;
@@ -1902,6 +1974,7 @@ unsafe fn highbd_dr_prediction_32bit_z2_Nx8_avx2(
     let c3f = _mm256_set1_epi32(0x3f);
     let min_base_y256 = _mm256_set1_epi32(min_base_y);
 
+    let mut dst_off: isize = 0;
     for r in 0..N {
         let y = r + 1;
         let base_x = (-y * dx) >> frac_bits_x;
@@ -1914,44 +1987,43 @@ unsafe fn highbd_dr_prediction_32bit_z2_Nx8_avx2(
         let resx = if base_shift > 7 {
             _mm_setzero_si128()
         } else {
-            let a0_raw =
-                _mm_loadu_si128(above.offset((base_x + base_shift) as isize) as *const __m128i);
+            let a0_raw = load_above_128((base_x + base_shift) as isize);
             let a1_raw = if upsample_above != 0 {
-                _mm_loadu_si128(above.offset((base_x + 8 + base_shift) as isize) as *const __m128i)
+                load_above_128((base_x + 8 + base_shift) as isize)
             } else {
-                _mm_loadu_si128(above.offset((base_x + 1 + base_shift) as isize) as *const __m128i)
+                load_above_128((base_x + 1 + base_shift) as isize)
             };
             z2_nx8_32bit_x(a0_raw, a1_raw, base_shift, y, dx, upsample_above, c3f, a16)
         };
         let resy = if base_x < min_base_x {
             let (y_c256, bc) = z2_nx8_32bit_y_idx(r, dy, frac_bits_y, min_base_y256);
             let a0_y_128 = _mm_setr_epi16(
-                *left.offset(bc[0] as isize) as i16,
-                *left.offset(bc[1] as isize) as i16,
-                *left.offset(bc[2] as isize) as i16,
-                *left.offset(bc[3] as isize) as i16,
-                *left.offset(bc[4] as isize) as i16,
-                *left.offset(bc[5] as isize) as i16,
-                *left.offset(bc[6] as isize) as i16,
-                *left.offset(bc[7] as isize) as i16,
+                load_left_u16(bc[0] as isize) as i16,
+                load_left_u16(bc[1] as isize) as i16,
+                load_left_u16(bc[2] as isize) as i16,
+                load_left_u16(bc[3] as isize) as i16,
+                load_left_u16(bc[4] as isize) as i16,
+                load_left_u16(bc[5] as isize) as i16,
+                load_left_u16(bc[6] as isize) as i16,
+                load_left_u16(bc[7] as isize) as i16,
             );
             let a1_y_128 = _mm_setr_epi16(
-                *left.offset(bc[0] as isize + 1) as i16,
-                *left.offset(bc[1] as isize + 1) as i16,
-                *left.offset(bc[2] as isize + 1) as i16,
-                *left.offset(bc[3] as isize + 1) as i16,
-                *left.offset(bc[4] as isize + 1) as i16,
-                *left.offset(bc[5] as isize + 1) as i16,
-                *left.offset(bc[6] as isize + 1) as i16,
-                *left.offset(bc[7] as isize + 1) as i16,
+                load_left_u16(bc[0] as isize + 1) as i16,
+                load_left_u16(bc[1] as isize + 1) as i16,
+                load_left_u16(bc[2] as isize + 1) as i16,
+                load_left_u16(bc[3] as isize + 1) as i16,
+                load_left_u16(bc[4] as isize + 1) as i16,
+                load_left_u16(bc[5] as isize + 1) as i16,
+                load_left_u16(bc[6] as isize + 1) as i16,
+                load_left_u16(bc[7] as isize + 1) as i16,
             );
             z2_nx8_32bit_y_interp(a0_y_128, a1_y_128, y_c256, upsample_left, c3f, a16)
         } else {
             resx
         };
         let resxy = _mm_blendv_epi8(resx, resy, base_mask128(base_min_diff));
-        _mm_storeu_si128(dst as *mut __m128i, resxy);
-        dst = dst.offset(stride);
+        store_dst_128(dst_off, resxy);
+        dst_off += stride;
     }
 }
 
@@ -2022,19 +2094,19 @@ fn z2_nx8_16bit_y_idx(
     )
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z2_Nx8_avx2(
+fn highbd_dr_prediction_z2_Nx8_avx2(
     N: i32,
-    mut dst: *mut u16,
     stride: isize,
-    above: *const u16,
-    left: *const u16,
     upsample_above: i32,
     upsample_left: i32,
     dx: i32,
     dy: i32,
+    load_above_128: &impl Fn(isize) -> __m128i,
+    load_left_u16: &impl Fn(isize) -> u16,
+    store_dst_128: &impl Fn(isize, __m128i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has `N` writable rows of 8 `u16`s at `stride`, and `above`/`left` cover the directional reference extents.
     let min_base_x = -(1 << upsample_above);
     let min_base_y = -(1 << upsample_left);
     let frac_bits_x = 6 - upsample_above;
@@ -2043,6 +2115,7 @@ unsafe fn highbd_dr_prediction_z2_Nx8_avx2(
     let c3f = _mm_set1_epi16(0x3f);
     let min_base_y128 = _mm_set1_epi16(min_base_y as i16);
 
+    let mut dst_off: isize = 0;
     for r in 0..N {
         let y = r + 1;
         let base_x = (-y * dx) >> frac_bits_x;
@@ -2059,12 +2132,11 @@ unsafe fn highbd_dr_prediction_z2_Nx8_avx2(
                 _mm256_setzero_si256(),
             )
         } else {
-            let a0_raw =
-                _mm_loadu_si128(above.offset((base_x + base_shift) as isize) as *const __m128i);
+            let a0_raw = load_above_128((base_x + base_shift) as isize);
             let a1_raw = if upsample_above != 0 {
-                _mm_loadu_si128(above.offset((base_x + 8 + base_shift) as isize) as *const __m128i)
+                load_above_128((base_x + 8 + base_shift) as isize)
             } else {
-                _mm_loadu_si128(above.offset((base_x + 1 + base_shift) as isize) as *const __m128i)
+                load_above_128((base_x + 1 + base_shift) as isize)
             };
             z2_nx8_16bit_x(a0_raw, a1_raw, base_shift, y, dx, upsample_above, c3f)
         };
@@ -2072,24 +2144,24 @@ unsafe fn highbd_dr_prediction_z2_Nx8_avx2(
             let (yc, bc) = z2_nx8_16bit_y_idx(r, dy, frac_bits_y, min_base_y128);
             (
                 _mm_setr_epi16(
-                    *left.offset(bc[0] as isize) as i16,
-                    *left.offset(bc[1] as isize) as i16,
-                    *left.offset(bc[2] as isize) as i16,
-                    *left.offset(bc[3] as isize) as i16,
-                    *left.offset(bc[4] as isize) as i16,
-                    *left.offset(bc[5] as isize) as i16,
-                    *left.offset(bc[6] as isize) as i16,
-                    *left.offset(bc[7] as isize) as i16,
+                    load_left_u16(bc[0] as isize) as i16,
+                    load_left_u16(bc[1] as isize) as i16,
+                    load_left_u16(bc[2] as isize) as i16,
+                    load_left_u16(bc[3] as isize) as i16,
+                    load_left_u16(bc[4] as isize) as i16,
+                    load_left_u16(bc[5] as isize) as i16,
+                    load_left_u16(bc[6] as isize) as i16,
+                    load_left_u16(bc[7] as isize) as i16,
                 ),
                 _mm_setr_epi16(
-                    *left.offset(bc[0] as isize + 1) as i16,
-                    *left.offset(bc[1] as isize + 1) as i16,
-                    *left.offset(bc[2] as isize + 1) as i16,
-                    *left.offset(bc[3] as isize + 1) as i16,
-                    *left.offset(bc[4] as isize + 1) as i16,
-                    *left.offset(bc[5] as isize + 1) as i16,
-                    *left.offset(bc[6] as isize + 1) as i16,
-                    *left.offset(bc[7] as isize + 1) as i16,
+                    load_left_u16(bc[0] as isize + 1) as i16,
+                    load_left_u16(bc[1] as isize + 1) as i16,
+                    load_left_u16(bc[2] as isize + 1) as i16,
+                    load_left_u16(bc[3] as isize + 1) as i16,
+                    load_left_u16(bc[4] as isize + 1) as i16,
+                    load_left_u16(bc[5] as isize + 1) as i16,
+                    load_left_u16(bc[6] as isize + 1) as i16,
+                    load_left_u16(bc[7] as isize + 1) as i16,
                 ),
                 yc,
             )
@@ -2109,8 +2181,8 @@ unsafe fn highbd_dr_prediction_z2_Nx8_avx2(
             a16,
             base_min_diff,
         );
-        _mm_storeu_si128(dst as *mut __m128i, resxy);
-        dst = dst.offset(stride);
+        store_dst_128(dst_off, resxy);
+        dst_off += stride;
     }
 }
 
@@ -2182,20 +2254,20 @@ fn z2_hxw_32bit_y_idx(
     )
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_32bit_z2_HxW_avx2(
+fn highbd_dr_prediction_32bit_z2_HxW_avx2(
     H: i32,
     W: i32,
-    mut dst: *mut u16,
     stride: isize,
-    above: *const u16,
-    left: *const u16,
     upsample_above: i32,
     upsample_left: i32,
     dx: i32,
     dy: i32,
+    load_above_128: &impl Fn(isize) -> __m128i,
+    load_left_u16: &impl Fn(isize) -> u16,
+    store_dst_256: &impl Fn(isize, __m256i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has `H` writable rows of `W` `u16`s at `stride`, and `above`/`left` cover the directional reference extents.
     let min_base_x = -1;
     let min_base_y = -1;
     let _ = upsample_above;
@@ -2210,6 +2282,7 @@ unsafe fn highbd_dr_prediction_32bit_z2_HxW_avx2(
     let c0123 = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
     let c1234 = _mm256_add_epi32(c0123, c1);
 
+    let mut dst_off: isize = 0;
     for r in 0..H {
         let mut j = 0;
         while j < W {
@@ -2228,10 +2301,8 @@ unsafe fn highbd_dr_prediction_32bit_z2_HxW_avx2(
                 _mm256_setzero_si256()
             } else {
                 z2_hxw_32bit_x_half(
-                    _mm_loadu_si128(above.offset((base_x + base_shift) as isize) as *const __m128i),
-                    _mm_loadu_si128(
-                        above.offset((base_x + base_shift + 1) as isize) as *const __m128i
-                    ),
+                    load_above_128((base_x + base_shift) as isize),
+                    load_above_128((base_x + base_shift + 1) as isize),
                     base_shift,
                     c0123,
                     j256,
@@ -2249,12 +2320,8 @@ unsafe fn highbd_dr_prediction_32bit_z2_HxW_avx2(
                 _mm256_setzero_si256()
             } else {
                 z2_hxw_32bit_x_half(
-                    _mm_loadu_si128(
-                        above.offset((base_x + base_shift8 + 8) as isize) as *const __m128i
-                    ),
-                    _mm_loadu_si128(
-                        above.offset((base_x + base_shift8 + 9) as isize) as *const __m128i
-                    ),
+                    load_above_128((base_x + base_shift8 + 8) as isize),
+                    load_above_128((base_x + base_shift8 + 9) as isize),
                     base_shift8,
                     c0123,
                     _mm256_add_epi32(j256, c8),
@@ -2270,48 +2337,48 @@ unsafe fn highbd_dr_prediction_32bit_z2_HxW_avx2(
                     z2_hxw_32bit_y_idx(r, j256, c1234, c8, dy256, min_base_y256);
                 let resy0 = interp_8_32bit_to_16bit(
                     _mm_setr_epi16(
-                        *left.offset(bc[0] as isize) as i16,
-                        *left.offset(bc[1] as isize) as i16,
-                        *left.offset(bc[2] as isize) as i16,
-                        *left.offset(bc[3] as isize) as i16,
-                        *left.offset(bc[4] as isize) as i16,
-                        *left.offset(bc[5] as isize) as i16,
-                        *left.offset(bc[6] as isize) as i16,
-                        *left.offset(bc[7] as isize) as i16,
+                        load_left_u16(bc[0] as isize) as i16,
+                        load_left_u16(bc[1] as isize) as i16,
+                        load_left_u16(bc[2] as isize) as i16,
+                        load_left_u16(bc[3] as isize) as i16,
+                        load_left_u16(bc[4] as isize) as i16,
+                        load_left_u16(bc[5] as isize) as i16,
+                        load_left_u16(bc[6] as isize) as i16,
+                        load_left_u16(bc[7] as isize) as i16,
                     ),
                     _mm_setr_epi16(
-                        *left.offset(bc[0] as isize + 1) as i16,
-                        *left.offset(bc[1] as isize + 1) as i16,
-                        *left.offset(bc[2] as isize + 1) as i16,
-                        *left.offset(bc[3] as isize + 1) as i16,
-                        *left.offset(bc[4] as isize + 1) as i16,
-                        *left.offset(bc[5] as isize + 1) as i16,
-                        *left.offset(bc[6] as isize + 1) as i16,
-                        *left.offset(bc[7] as isize + 1) as i16,
+                        load_left_u16(bc[0] as isize + 1) as i16,
+                        load_left_u16(bc[1] as isize + 1) as i16,
+                        load_left_u16(bc[2] as isize + 1) as i16,
+                        load_left_u16(bc[3] as isize + 1) as i16,
+                        load_left_u16(bc[4] as isize + 1) as i16,
+                        load_left_u16(bc[5] as isize + 1) as i16,
+                        load_left_u16(bc[6] as isize + 1) as i16,
+                        load_left_u16(bc[7] as isize + 1) as i16,
                     ),
                     a16,
                     _mm256_srli_epi32::<1>(_mm256_and_si256(y_c256, c3f)),
                 );
                 let resy1 = interp_8_32bit_to_16bit(
                     _mm_setr_epi16(
-                        *left.offset(bc[8] as isize) as i16,
-                        *left.offset(bc[9] as isize) as i16,
-                        *left.offset(bc[10] as isize) as i16,
-                        *left.offset(bc[11] as isize) as i16,
-                        *left.offset(bc[12] as isize) as i16,
-                        *left.offset(bc[13] as isize) as i16,
-                        *left.offset(bc[14] as isize) as i16,
-                        *left.offset(bc[15] as isize) as i16,
+                        load_left_u16(bc[8] as isize) as i16,
+                        load_left_u16(bc[9] as isize) as i16,
+                        load_left_u16(bc[10] as isize) as i16,
+                        load_left_u16(bc[11] as isize) as i16,
+                        load_left_u16(bc[12] as isize) as i16,
+                        load_left_u16(bc[13] as isize) as i16,
+                        load_left_u16(bc[14] as isize) as i16,
+                        load_left_u16(bc[15] as isize) as i16,
                     ),
                     _mm_setr_epi16(
-                        *left.offset(bc[8] as isize + 1) as i16,
-                        *left.offset(bc[9] as isize + 1) as i16,
-                        *left.offset(bc[10] as isize + 1) as i16,
-                        *left.offset(bc[11] as isize + 1) as i16,
-                        *left.offset(bc[12] as isize + 1) as i16,
-                        *left.offset(bc[13] as isize + 1) as i16,
-                        *left.offset(bc[14] as isize + 1) as i16,
-                        *left.offset(bc[15] as isize + 1) as i16,
+                        load_left_u16(bc[8] as isize + 1) as i16,
+                        load_left_u16(bc[9] as isize + 1) as i16,
+                        load_left_u16(bc[10] as isize + 1) as i16,
+                        load_left_u16(bc[11] as isize + 1) as i16,
+                        load_left_u16(bc[12] as isize + 1) as i16,
+                        load_left_u16(bc[13] as isize + 1) as i16,
+                        load_left_u16(bc[14] as isize + 1) as i16,
+                        load_left_u16(bc[15] as isize + 1) as i16,
                     ),
                     a16,
                     _mm256_srli_epi32::<1>(_mm256_and_si256(y_c_1_256, c3f)),
@@ -2322,10 +2389,10 @@ unsafe fn highbd_dr_prediction_32bit_z2_HxW_avx2(
             };
 
             let resxy = _mm256_blendv_epi8(resx, resy, base_mask256(base_min_diff));
-            _mm256_storeu_si256(dst.add(j as usize) as *mut __m256i, resxy);
+            store_dst_256(dst_off + j as isize, resxy);
             j += 16;
         }
-        dst = dst.offset(stride);
+        dst_off += stride;
     }
 }
 
@@ -2431,20 +2498,20 @@ fn z2_hxw_16bit_y_interp(
     _mm256_srli_epi16::<5>(_mm256_add_epi16(a32, _mm256_mullo_epi16(diff, shifty)))
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z2_HxW_avx2(
+fn highbd_dr_prediction_z2_HxW_avx2(
     H: i32,
     W: i32,
-    mut dst: *mut u16,
     stride: isize,
-    above: *const u16,
-    left: *const u16,
     upsample_above: i32,
     upsample_left: i32,
     dx: i32,
     dy: i32,
+    load_above_128: &impl Fn(isize) -> __m128i,
+    load_left_u16: &impl Fn(isize) -> u16,
+    store_dst_256: &impl Fn(isize, __m256i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has `H` writable rows of `W` `u16`s at `stride`, and `above`/`left` cover the directional reference extents.
     let min_base_x = -1;
     let min_base_y = -1;
     let _ = upsample_above;
@@ -2458,6 +2525,7 @@ unsafe fn highbd_dr_prediction_z2_HxW_avx2(
     let c0123 = _mm256_setr_epi16(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
     let c1234 = _mm256_add_epi16(c0123, c1);
 
+    let mut dst_off: isize = 0;
     for r in 0..H {
         let y = r + 1;
         let ydx = _mm256_set1_epi16((y * dx) as i16);
@@ -2473,10 +2541,8 @@ unsafe fn highbd_dr_prediction_z2_HxW_avx2(
             let base_min_diff = (min_base_x - base_x).clamp(0, 16);
             let (a0_lo, a1_lo) = if base_shift < 8 {
                 (
-                    _mm_loadu_si128(above.offset((base_x + base_shift) as isize) as *const __m128i),
-                    _mm_loadu_si128(
-                        above.offset((base_x + base_shift + 1) as isize) as *const __m128i
-                    ),
+                    load_above_128((base_x + base_shift) as isize),
+                    load_above_128((base_x + base_shift + 1) as isize),
                 )
             } else {
                 (_mm_setzero_si128(), _mm_setzero_si128())
@@ -2484,12 +2550,8 @@ unsafe fn highbd_dr_prediction_z2_HxW_avx2(
             let base_shift1 = if base_shift > 8 { base_shift - 8 } else { 0 };
             let (a0_hi, a1_hi) = if base_shift1 < 8 {
                 (
-                    _mm_loadu_si128(
-                        above.offset((base_x + base_shift1 + 8) as isize) as *const __m128i
-                    ),
-                    _mm_loadu_si128(
-                        above.offset((base_x + base_shift1 + 9) as isize) as *const __m128i
-                    ),
+                    load_above_128((base_x + base_shift1 + 8) as isize),
+                    load_above_128((base_x + base_shift1 + 9) as isize),
                 )
             } else {
                 (_mm_setzero_si128(), _mm_setzero_si128())
@@ -2513,50 +2575,158 @@ unsafe fn highbd_dr_prediction_z2_HxW_avx2(
                 let (y_c256, bc0, bc1) =
                     z2_hxw_16bit_y_idx(r, j256, c1234, c1, dy256, min_base_y256);
                 let a0_y = _mm256_setr_epi16(
-                    *left.offset(bc0[0] as isize) as i16,
-                    *left.offset(bc0[1] as isize) as i16,
-                    *left.offset(bc0[2] as isize) as i16,
-                    *left.offset(bc0[3] as isize) as i16,
-                    *left.offset(bc0[4] as isize) as i16,
-                    *left.offset(bc0[5] as isize) as i16,
-                    *left.offset(bc0[6] as isize) as i16,
-                    *left.offset(bc0[7] as isize) as i16,
-                    *left.offset(bc0[8] as isize) as i16,
-                    *left.offset(bc0[9] as isize) as i16,
-                    *left.offset(bc0[10] as isize) as i16,
-                    *left.offset(bc0[11] as isize) as i16,
-                    *left.offset(bc0[12] as isize) as i16,
-                    *left.offset(bc0[13] as isize) as i16,
-                    *left.offset(bc0[14] as isize) as i16,
-                    *left.offset(bc0[15] as isize) as i16,
+                    load_left_u16(bc0[0] as isize) as i16,
+                    load_left_u16(bc0[1] as isize) as i16,
+                    load_left_u16(bc0[2] as isize) as i16,
+                    load_left_u16(bc0[3] as isize) as i16,
+                    load_left_u16(bc0[4] as isize) as i16,
+                    load_left_u16(bc0[5] as isize) as i16,
+                    load_left_u16(bc0[6] as isize) as i16,
+                    load_left_u16(bc0[7] as isize) as i16,
+                    load_left_u16(bc0[8] as isize) as i16,
+                    load_left_u16(bc0[9] as isize) as i16,
+                    load_left_u16(bc0[10] as isize) as i16,
+                    load_left_u16(bc0[11] as isize) as i16,
+                    load_left_u16(bc0[12] as isize) as i16,
+                    load_left_u16(bc0[13] as isize) as i16,
+                    load_left_u16(bc0[14] as isize) as i16,
+                    load_left_u16(bc0[15] as isize) as i16,
                 );
                 let a1_y = _mm256_setr_epi16(
-                    *left.offset(bc1[0] as isize) as i16,
-                    *left.offset(bc1[1] as isize) as i16,
-                    *left.offset(bc1[2] as isize) as i16,
-                    *left.offset(bc1[3] as isize) as i16,
-                    *left.offset(bc1[4] as isize) as i16,
-                    *left.offset(bc1[5] as isize) as i16,
-                    *left.offset(bc1[6] as isize) as i16,
-                    *left.offset(bc1[7] as isize) as i16,
-                    *left.offset(bc1[8] as isize) as i16,
-                    *left.offset(bc1[9] as isize) as i16,
-                    *left.offset(bc1[10] as isize) as i16,
-                    *left.offset(bc1[11] as isize) as i16,
-                    *left.offset(bc1[12] as isize) as i16,
-                    *left.offset(bc1[13] as isize) as i16,
-                    *left.offset(bc1[14] as isize) as i16,
-                    *left.offset(bc1[15] as isize) as i16,
+                    load_left_u16(bc1[0] as isize) as i16,
+                    load_left_u16(bc1[1] as isize) as i16,
+                    load_left_u16(bc1[2] as isize) as i16,
+                    load_left_u16(bc1[3] as isize) as i16,
+                    load_left_u16(bc1[4] as isize) as i16,
+                    load_left_u16(bc1[5] as isize) as i16,
+                    load_left_u16(bc1[6] as isize) as i16,
+                    load_left_u16(bc1[7] as isize) as i16,
+                    load_left_u16(bc1[8] as isize) as i16,
+                    load_left_u16(bc1[9] as isize) as i16,
+                    load_left_u16(bc1[10] as isize) as i16,
+                    load_left_u16(bc1[11] as isize) as i16,
+                    load_left_u16(bc1[12] as isize) as i16,
+                    load_left_u16(bc1[13] as isize) as i16,
+                    load_left_u16(bc1[14] as isize) as i16,
+                    load_left_u16(bc1[15] as isize) as i16,
                 );
                 z2_hxw_16bit_y_interp(a0_y, a1_y, y_c256, c3f, a16)
             } else {
                 _mm256_setzero_si256()
             };
             let resxy = _mm256_blendv_epi8(resx, resy, base_mask256(base_min_diff));
-            _mm256_storeu_si256(dst.add(j as usize) as *mut __m256i, resxy);
+            store_dst_256(dst_off + j as isize, resxy);
             j += 16;
         }
-        dst = dst.offset(stride);
+        dst_off += stride;
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn av1_highbd_dr_prediction_z2_body(
+    (stride, bw, bh, upsample_above, upsample_left, dx, dy, bd): (
+        isize,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+    ),
+    load_above_128: impl Fn(isize) -> __m128i,
+    load_left_u16: impl Fn(isize) -> u16,
+    store_dst_64: impl Fn(isize, __m128i),
+    store_dst_128: impl Fn(isize, __m128i),
+    store_dst_256: impl Fn(isize, __m256i),
+) {
+    debug_assert!(dx > 0);
+    debug_assert!(dy > 0);
+    match bw {
+        4 => {
+            if bd < 12 {
+                highbd_dr_prediction_z2_Nx4_avx2(
+                    bh,
+                    stride,
+                    upsample_above,
+                    upsample_left,
+                    dx,
+                    dy,
+                    &load_above_128,
+                    &load_left_u16,
+                    &store_dst_64,
+                );
+            } else {
+                highbd_dr_prediction_32bit_z2_Nx4_avx2(
+                    bh,
+                    stride,
+                    upsample_above,
+                    upsample_left,
+                    dx,
+                    dy,
+                    &load_above_128,
+                    &load_left_u16,
+                    &store_dst_64,
+                );
+            }
+        }
+        8 => {
+            if bd < 12 {
+                highbd_dr_prediction_z2_Nx8_avx2(
+                    bh,
+                    stride,
+                    upsample_above,
+                    upsample_left,
+                    dx,
+                    dy,
+                    &load_above_128,
+                    &load_left_u16,
+                    &store_dst_128,
+                );
+            } else {
+                highbd_dr_prediction_32bit_z2_Nx8_avx2(
+                    bh,
+                    stride,
+                    upsample_above,
+                    upsample_left,
+                    dx,
+                    dy,
+                    &load_above_128,
+                    &load_left_u16,
+                    &store_dst_128,
+                );
+            }
+        }
+        _ => {
+            if bd < 12 {
+                highbd_dr_prediction_z2_HxW_avx2(
+                    bh,
+                    bw,
+                    stride,
+                    upsample_above,
+                    upsample_left,
+                    dx,
+                    dy,
+                    &load_above_128,
+                    &load_left_u16,
+                    &store_dst_256,
+                );
+            } else {
+                highbd_dr_prediction_32bit_z2_HxW_avx2(
+                    bh,
+                    bw,
+                    stride,
+                    upsample_above,
+                    upsample_left,
+                    dx,
+                    dy,
+                    &load_above_128,
+                    &load_left_u16,
+                    &store_dst_256,
+                );
+            }
+        }
     }
 }
 
@@ -2576,416 +2746,412 @@ pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z2_avx2(
     bd: i32,
 ) {
     // SAFETY: Caller guarantees AVX2 is available, `dst` has `bh` writable rows of `bw` `u16`s at `stride`, and `above`/`left` cover the directional reference extents.
-    debug_assert!(dx > 0);
-    debug_assert!(dy > 0);
-    match bw {
-        4 => {
-            if bd < 12 {
-                highbd_dr_prediction_z2_Nx4_avx2(
-                    bh,
-                    dst,
-                    stride,
-                    above,
-                    left,
-                    upsample_above,
-                    upsample_left,
-                    dx,
-                    dy,
-                );
-            } else {
-                highbd_dr_prediction_32bit_z2_Nx4_avx2(
-                    bh,
-                    dst,
-                    stride,
-                    above,
-                    left,
-                    upsample_above,
-                    upsample_left,
-                    dx,
-                    dy,
-                );
-            }
-        }
-        8 => {
-            if bd < 12 {
-                highbd_dr_prediction_z2_Nx8_avx2(
-                    bh,
-                    dst,
-                    stride,
-                    above,
-                    left,
-                    upsample_above,
-                    upsample_left,
-                    dx,
-                    dy,
-                );
-            } else {
-                highbd_dr_prediction_32bit_z2_Nx8_avx2(
-                    bh,
-                    dst,
-                    stride,
-                    above,
-                    left,
-                    upsample_above,
-                    upsample_left,
-                    dx,
-                    dy,
-                );
-            }
-        }
-        _ => {
-            if bd < 12 {
-                highbd_dr_prediction_z2_HxW_avx2(
-                    bh,
-                    bw,
-                    dst,
-                    stride,
-                    above,
-                    left,
-                    upsample_above,
-                    upsample_left,
-                    dx,
-                    dy,
-                );
-            } else {
-                highbd_dr_prediction_32bit_z2_HxW_avx2(
-                    bh,
-                    bw,
-                    dst,
-                    stride,
-                    above,
-                    left,
-                    upsample_above,
-                    upsample_left,
-                    dx,
-                    dy,
-                );
-            }
-        }
-    }
+    av1_highbd_dr_prediction_z2_body(
+        (stride, bw, bh, upsample_above, upsample_left, dx, dy, bd),
+        |o| unsafe { _mm_loadu_si128(above.offset(o) as *const __m128i) },
+        |o| unsafe { *left.offset(o) },
+        |o, v| unsafe { _mm_storel_epi64(dst.offset(o) as *mut __m128i, v) },
+        |o, v| unsafe { _mm_storeu_si128(dst.offset(o) as *mut __m128i, v) },
+        |o, v| unsafe { _mm256_storeu_si256(dst.offset(o) as *mut __m256i, v) },
+    );
 }
 
 // Directional prediction, zone 3 functions
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z3_4x4_avx2(
-    dst: *mut u16,
+fn highbd_dr_prediction_z3_4x4_avx2(
     stride: isize,
-    left: *const u16,
     upsample_left: i32,
     dy: i32,
     bd: i32,
+    load_left_u16: &impl Fn(isize) -> u16,
+    load_left_128: &impl Fn(isize) -> __m128i,
+    store_dst_64: &impl Fn(isize, __m128i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has 4 writable rows of 4 `u16`s at `stride`, and `left` covers the directional reference extent.
     let mut dstvec = [_mm_setzero_si128(); 4];
     if bd < 12 {
-        highbd_dr_prediction_z1_4xN_internal_avx2(4, dstvec.as_mut_ptr(), left, upsample_left, dy);
+        highbd_dr_prediction_z1_4xN_internal_avx2(
+            4,
+            &mut dstvec,
+            upsample_left,
+            dy,
+            load_left_u16,
+            load_left_128,
+        );
     } else {
         highbd_dr_prediction_32bit_z1_4xN_internal_avx2(
             4,
-            dstvec.as_mut_ptr(),
-            left,
+            &mut dstvec,
             upsample_left,
             dy,
+            load_left_u16,
+            load_left_128,
         );
     }
     let d = highbd_transpose4x8_8x4_low_sse2_val(dstvec[0], dstvec[1], dstvec[2], dstvec[3]);
     for i in 0..4 {
-        _mm_storel_epi64(dst.offset(i as isize * stride) as *mut __m128i, d[i]);
+        store_dst_64(i as isize * stride, d[i]);
     }
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z3_8x8_avx2(
-    dst: *mut u16,
+fn highbd_dr_prediction_z3_8x8_avx2(
     stride: isize,
-    left: *const u16,
     upsample_left: i32,
     dy: i32,
     bd: i32,
+    load_left_u16: &impl Fn(isize) -> u16,
+    load_left_128: &impl Fn(isize) -> __m128i,
+    store_dst_128: &impl Fn(isize, __m128i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has 8 writable rows of 8 `u16`s at `stride`, and `left` covers the directional reference extent.
     let mut dstvec = [_mm_setzero_si128(); 8];
     if bd < 12 {
-        highbd_dr_prediction_z1_8xN_internal_avx2(8, dstvec.as_mut_ptr(), left, upsample_left, dy);
+        highbd_dr_prediction_z1_8xN_internal_avx2(
+            8,
+            &mut dstvec,
+            upsample_left,
+            dy,
+            load_left_u16,
+            load_left_128,
+        );
     } else {
         highbd_dr_prediction_32bit_z1_8xN_internal_avx2(
             8,
-            dstvec.as_mut_ptr(),
-            left,
+            &mut dstvec,
             upsample_left,
             dy,
+            load_left_u16,
+            load_left_128,
         );
     }
     let d = highbd_transpose8x8_sse2_val(dstvec);
     for i in 0..8 {
-        _mm_storeu_si128(dst.offset(i as isize * stride) as *mut __m128i, d[i]);
+        store_dst_128(i as isize * stride, d[i]);
     }
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z3_4x8_avx2(
-    dst: *mut u16,
+fn highbd_dr_prediction_z3_4x8_avx2(
     stride: isize,
-    left: *const u16,
     upsample_left: i32,
     dy: i32,
     bd: i32,
+    load_left_u16: &impl Fn(isize) -> u16,
+    load_left_128: &impl Fn(isize) -> __m128i,
+    store_dst_64: &impl Fn(isize, __m128i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has 8 writable rows of 4 `u16`s at `stride`, and `left` covers the directional reference extent.
     let mut dstvec = [_mm_setzero_si128(); 4];
     if bd < 12 {
-        highbd_dr_prediction_z1_8xN_internal_avx2(4, dstvec.as_mut_ptr(), left, upsample_left, dy);
+        highbd_dr_prediction_z1_8xN_internal_avx2(
+            4,
+            &mut dstvec,
+            upsample_left,
+            dy,
+            load_left_u16,
+            load_left_128,
+        );
     } else {
         highbd_dr_prediction_32bit_z1_8xN_internal_avx2(
             4,
-            dstvec.as_mut_ptr(),
-            left,
+            &mut dstvec,
             upsample_left,
             dy,
+            load_left_u16,
+            load_left_128,
         );
     }
     let d = highbd_transpose4x8_8x4_sse2_val(dstvec);
     for i in 0..8 {
-        _mm_storel_epi64(dst.offset(i as isize * stride) as *mut __m128i, d[i]);
+        store_dst_64(i as isize * stride, d[i]);
     }
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z3_8x4_avx2(
-    dst: *mut u16,
+fn highbd_dr_prediction_z3_8x4_avx2(
     stride: isize,
-    left: *const u16,
     upsample_left: i32,
     dy: i32,
     bd: i32,
+    load_left_u16: &impl Fn(isize) -> u16,
+    load_left_128: &impl Fn(isize) -> __m128i,
+    store_dst_128: &impl Fn(isize, __m128i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has 4 writable rows of 8 `u16`s at `stride`, and `left` covers the directional reference extent.
     let mut dstvec = [_mm_setzero_si128(); 8];
     if bd < 12 {
-        highbd_dr_prediction_z1_4xN_internal_avx2(8, dstvec.as_mut_ptr(), left, upsample_left, dy);
+        highbd_dr_prediction_z1_4xN_internal_avx2(
+            8,
+            &mut dstvec,
+            upsample_left,
+            dy,
+            load_left_u16,
+            load_left_128,
+        );
     } else {
         highbd_dr_prediction_32bit_z1_4xN_internal_avx2(
             8,
-            dstvec.as_mut_ptr(),
-            left,
+            &mut dstvec,
             upsample_left,
             dy,
+            load_left_u16,
+            load_left_128,
         );
     }
     let d = highbd_transpose8x8_low_sse2_val(dstvec);
     for i in 0..4 {
-        _mm_storeu_si128(dst.offset(i as isize * stride) as *mut __m128i, d[i]);
+        store_dst_128(i as isize * stride, d[i]);
     }
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z3_8x16_avx2(
-    dst: *mut u16,
+fn highbd_dr_prediction_z3_8x16_avx2(
     stride: isize,
-    left: *const u16,
     upsample_left: i32,
     dy: i32,
     bd: i32,
+    load_left_u16: &impl Fn(isize) -> u16,
+    load_left_128: &impl Fn(isize) -> __m128i,
+    load_left_256: &impl Fn(isize) -> __m256i,
+    store_dst_128: &impl Fn(isize, __m128i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has 16 writable rows of 8 `u16`s at `stride`, and `left` covers the directional reference extent.
     let mut dstvec = [_mm256_setzero_si256(); 8];
     if bd < 12 {
-        highbd_dr_prediction_z1_16xN_internal_avx2(8, dstvec.as_mut_ptr(), left, upsample_left, dy);
+        highbd_dr_prediction_z1_16xN_internal_avx2(
+            8,
+            &mut dstvec,
+            upsample_left,
+            dy,
+            load_left_u16,
+            load_left_256,
+        );
     } else {
         highbd_dr_prediction_32bit_z1_16xN_internal_avx2(
             8,
-            dstvec.as_mut_ptr(),
-            left,
+            &mut dstvec,
             upsample_left,
             dy,
+            load_left_u16,
+            load_left_128,
         );
     }
     let d = highbd_transpose8x16_16x8_avx2(&dstvec);
     for i in 0..8 {
-        _mm_storeu_si128(
-            dst.offset(i as isize * stride) as *mut __m128i,
-            _mm256_castsi256_si128(d[i]),
-        );
+        store_dst_128(i as isize * stride, _mm256_castsi256_si128(d[i]));
     }
     for i in 8..16 {
-        _mm_storeu_si128(
-            dst.offset(i as isize * stride) as *mut __m128i,
+        store_dst_128(
+            i as isize * stride,
             _mm256_extracti128_si256::<1>(d[i - 8]),
         );
     }
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z3_16x8_avx2(
-    dst: *mut u16,
+fn highbd_dr_prediction_z3_16x8_avx2(
     stride: isize,
-    left: *const u16,
     upsample_left: i32,
     dy: i32,
     bd: i32,
+    load_left_u16: &impl Fn(isize) -> u16,
+    load_left_128: &impl Fn(isize) -> __m128i,
+    store_dst_128: &impl Fn(isize, __m128i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has 8 writable rows of 16 `u16`s at `stride`, and `left` covers the directional reference extent.
     let mut dstvec = [_mm_setzero_si128(); 16];
     if bd < 12 {
-        highbd_dr_prediction_z1_8xN_internal_avx2(16, dstvec.as_mut_ptr(), left, upsample_left, dy);
+        highbd_dr_prediction_z1_8xN_internal_avx2(
+            16,
+            &mut dstvec,
+            upsample_left,
+            dy,
+            load_left_u16,
+            load_left_128,
+        );
     } else {
         highbd_dr_prediction_32bit_z1_8xN_internal_avx2(
             16,
-            dstvec.as_mut_ptr(),
-            left,
+            &mut dstvec,
             upsample_left,
             dy,
+            load_left_u16,
+            load_left_128,
         );
     }
     let d0 = highbd_transpose8x8_sse2_val(dstvec[0..8].try_into().unwrap());
     let d1 = highbd_transpose8x8_sse2_val(dstvec[8..16].try_into().unwrap());
     for i in 0..8 {
-        _mm_storeu_si128(dst.offset(i as isize * stride) as *mut __m128i, d0[i]);
-        _mm_storeu_si128(dst.offset(i as isize * stride + 8) as *mut __m128i, d1[i]);
+        store_dst_128(i as isize * stride, d0[i]);
+        store_dst_128(i as isize * stride + 8, d1[i]);
     }
 }
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z3_4x16_avx2(
-    dst: *mut u16,
+fn highbd_dr_prediction_z3_4x16_avx2(
     stride: isize,
-    left: *const u16,
     upsample_left: i32,
     dy: i32,
     bd: i32,
+    load_left_u16: &impl Fn(isize) -> u16,
+    load_left_128: &impl Fn(isize) -> __m128i,
+    load_left_256: &impl Fn(isize) -> __m256i,
+    store_dst_64: &impl Fn(isize, __m128i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has 16 writable rows of 4 `u16`s at `stride`, and `left` covers the directional reference extent.
     let mut dstvec = [_mm256_setzero_si256(); 4];
     if bd < 12 {
-        highbd_dr_prediction_z1_16xN_internal_avx2(4, dstvec.as_mut_ptr(), left, upsample_left, dy);
+        highbd_dr_prediction_z1_16xN_internal_avx2(
+            4,
+            &mut dstvec,
+            upsample_left,
+            dy,
+            load_left_u16,
+            load_left_256,
+        );
     } else {
         highbd_dr_prediction_32bit_z1_16xN_internal_avx2(
             4,
-            dstvec.as_mut_ptr(),
-            left,
+            &mut dstvec,
             upsample_left,
             dy,
+            load_left_u16,
+            load_left_128,
         );
     }
     let d = highbd_transpose4x16_avx2(&dstvec);
     for i in 0..4 {
-        _mm_storel_epi64(
-            dst.offset(i as isize * stride) as *mut __m128i,
-            _mm256_castsi256_si128(d[i]),
-        );
+        store_dst_64(i as isize * stride, _mm256_castsi256_si128(d[i]));
         let d1 = _mm256_bsrli_epi128::<8>(d[i]);
-        _mm_storel_epi64(
-            dst.offset((i as isize + 4) * stride) as *mut __m128i,
-            _mm256_castsi256_si128(d1),
-        );
-        _mm_storel_epi64(
-            dst.offset((i as isize + 8) * stride) as *mut __m128i,
+        store_dst_64((i as isize + 4) * stride, _mm256_castsi256_si128(d1));
+        store_dst_64(
+            (i as isize + 8) * stride,
             _mm256_extracti128_si256::<1>(d[i]),
         );
-        _mm_storel_epi64(
-            dst.offset((i as isize + 12) * stride) as *mut __m128i,
+        store_dst_64(
+            (i as isize + 12) * stride,
             _mm256_extracti128_si256::<1>(d1),
         );
     }
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z3_16x4_avx2(
-    dst: *mut u16,
+fn highbd_dr_prediction_z3_16x4_avx2(
     stride: isize,
-    left: *const u16,
     upsample_left: i32,
     dy: i32,
     bd: i32,
+    load_left_u16: &impl Fn(isize) -> u16,
+    load_left_128: &impl Fn(isize) -> __m128i,
+    store_dst_128: &impl Fn(isize, __m128i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has 4 writable rows of 16 `u16`s at `stride`, and `left` covers the directional reference extent.
     let mut dstvec = [_mm_setzero_si128(); 16];
     if bd < 12 {
-        highbd_dr_prediction_z1_4xN_internal_avx2(16, dstvec.as_mut_ptr(), left, upsample_left, dy);
+        highbd_dr_prediction_z1_4xN_internal_avx2(
+            16,
+            &mut dstvec,
+            upsample_left,
+            dy,
+            load_left_u16,
+            load_left_128,
+        );
     } else {
         highbd_dr_prediction_32bit_z1_4xN_internal_avx2(
             16,
-            dstvec.as_mut_ptr(),
-            left,
+            &mut dstvec,
             upsample_left,
             dy,
+            load_left_u16,
+            load_left_128,
         );
     }
     let d = highbd_transpose16x4_8x8_sse2(&dstvec);
     for r in 0..4 {
-        _mm_storeu_si128(dst.offset(r as isize * stride) as *mut __m128i, d[2 * r]);
-        _mm_storeu_si128(
-            dst.offset(r as isize * stride + 8) as *mut __m128i,
-            d[2 * r + 1],
-        );
+        store_dst_128(r as isize * stride, d[2 * r]);
+        store_dst_128(r as isize * stride + 8, d[2 * r + 1]);
     }
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z3_8x32_avx2(
-    dst: *mut u16,
+fn highbd_dr_prediction_z3_8x32_avx2(
     stride: isize,
-    left: *const u16,
     upsample_left: i32,
     dy: i32,
     bd: i32,
+    load_left_u16: &impl Fn(isize) -> u16,
+    load_left_128: &impl Fn(isize) -> __m128i,
+    load_left_256: &impl Fn(isize) -> __m256i,
+    store_dst_128: &impl Fn(isize, __m128i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has 32 writable rows of 8 `u16`s at `stride`, and `left` covers the directional reference extent.
     let mut dstvec = [_mm256_setzero_si256(); 16];
     if bd < 12 {
-        highbd_dr_prediction_z1_32xN_internal_avx2(8, dstvec.as_mut_ptr(), left, upsample_left, dy);
+        highbd_dr_prediction_z1_32xN_internal_avx2(
+            8,
+            &mut dstvec,
+            upsample_left,
+            dy,
+            load_left_u16,
+            load_left_256,
+        );
     } else {
         highbd_dr_prediction_32bit_z1_32xN_internal_avx2(
             8,
-            dstvec.as_mut_ptr(),
-            left,
+            &mut dstvec,
             upsample_left,
             dy,
+            load_left_u16,
+            load_left_128,
         );
     }
     let d0 = highbd_transpose8x16_16x8_avx2((&dstvec[0..8]).try_into().unwrap());
     let d1 = highbd_transpose8x16_16x8_avx2((&dstvec[8..16]).try_into().unwrap());
     for i in 0..8 {
-        _mm_storeu_si128(
-            dst.offset(i as isize * stride) as *mut __m128i,
-            _mm256_castsi256_si128(d0[i]),
-        );
-        _mm_storeu_si128(
-            dst.offset((i as isize + 8) * stride) as *mut __m128i,
+        store_dst_128(i as isize * stride, _mm256_castsi256_si128(d0[i]));
+        store_dst_128(
+            (i as isize + 8) * stride,
             _mm256_extracti128_si256::<1>(d0[i]),
         );
-        _mm_storeu_si128(
-            dst.offset((i as isize + 16) * stride) as *mut __m128i,
-            _mm256_castsi256_si128(d1[i]),
-        );
-        _mm_storeu_si128(
-            dst.offset((i as isize + 24) * stride) as *mut __m128i,
+        store_dst_128((i as isize + 16) * stride, _mm256_castsi256_si128(d1[i]));
+        store_dst_128(
+            (i as isize + 24) * stride,
             _mm256_extracti128_si256::<1>(d1[i]),
         );
     }
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z3_32x8_avx2(
-    dst: *mut u16,
+fn highbd_dr_prediction_z3_32x8_avx2(
     stride: isize,
-    left: *const u16,
     upsample_left: i32,
     dy: i32,
     bd: i32,
+    load_left_u16: &impl Fn(isize) -> u16,
+    load_left_128: &impl Fn(isize) -> __m128i,
+    store_dst_128: &impl Fn(isize, __m128i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has 8 writable rows of 32 `u16`s at `stride`, and `left` covers the directional reference extent.
     let mut dstvec = [_mm_setzero_si128(); 32];
     if bd < 12 {
-        highbd_dr_prediction_z1_8xN_internal_avx2(32, dstvec.as_mut_ptr(), left, upsample_left, dy);
+        highbd_dr_prediction_z1_8xN_internal_avx2(
+            32,
+            &mut dstvec,
+            upsample_left,
+            dy,
+            load_left_u16,
+            load_left_128,
+        );
     } else {
         highbd_dr_prediction_32bit_z1_8xN_internal_avx2(
             32,
-            dstvec.as_mut_ptr(),
-            left,
+            &mut dstvec,
             upsample_left,
             dy,
+            load_left_u16,
+            load_left_128,
         );
     }
     let d0 = highbd_transpose8x8_sse2_val(dstvec[0..8].try_into().unwrap());
@@ -2993,139 +3159,160 @@ unsafe fn highbd_dr_prediction_z3_32x8_avx2(
     let d2 = highbd_transpose8x8_sse2_val(dstvec[16..24].try_into().unwrap());
     let d3 = highbd_transpose8x8_sse2_val(dstvec[24..32].try_into().unwrap());
     for i in 0..8 {
-        _mm_storeu_si128(dst.offset(i as isize * stride) as *mut __m128i, d0[i]);
-        _mm_storeu_si128(dst.offset(i as isize * stride + 8) as *mut __m128i, d1[i]);
-        _mm_storeu_si128(dst.offset(i as isize * stride + 16) as *mut __m128i, d2[i]);
-        _mm_storeu_si128(dst.offset(i as isize * stride + 24) as *mut __m128i, d3[i]);
+        store_dst_128(i as isize * stride, d0[i]);
+        store_dst_128(i as isize * stride + 8, d1[i]);
+        store_dst_128(i as isize * stride + 16, d2[i]);
+        store_dst_128(i as isize * stride + 24, d3[i]);
     }
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z3_16x16_avx2(
-    dst: *mut u16,
+fn highbd_dr_prediction_z3_16x16_avx2(
     stride: isize,
-    left: *const u16,
     upsample_left: i32,
     dy: i32,
     bd: i32,
+    load_left_u16: &impl Fn(isize) -> u16,
+    load_left_128: &impl Fn(isize) -> __m128i,
+    load_left_256: &impl Fn(isize) -> __m256i,
+    store_dst_256: &impl Fn(isize, __m256i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has 16 writable rows of 16 `u16`s at `stride`, and `left` covers the directional reference extent.
     let mut dstvec = [_mm256_setzero_si256(); 16];
     if bd < 12 {
         highbd_dr_prediction_z1_16xN_internal_avx2(
             16,
-            dstvec.as_mut_ptr(),
-            left,
+            &mut dstvec,
             upsample_left,
             dy,
+            load_left_u16,
+            load_left_256,
         );
     } else {
         highbd_dr_prediction_32bit_z1_16xN_internal_avx2(
             16,
-            dstvec.as_mut_ptr(),
-            left,
+            &mut dstvec,
             upsample_left,
             dy,
+            load_left_u16,
+            load_left_128,
         );
     }
     let d = highbd_transpose16x16_avx2(&dstvec);
     for i in 0..16 {
-        _mm256_storeu_si256(dst.offset(i as isize * stride) as *mut __m256i, d[i]);
+        store_dst_256(i as isize * stride, d[i]);
     }
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z3_32x32_avx2(
-    dst: *mut u16,
+fn highbd_dr_prediction_z3_32x32_avx2(
     stride: isize,
-    left: *const u16,
     upsample_left: i32,
     dy: i32,
     bd: i32,
+    load_left_u16: &impl Fn(isize) -> u16,
+    load_left_128: &impl Fn(isize) -> __m128i,
+    load_left_256: &impl Fn(isize) -> __m256i,
+    store_dst_256: &impl Fn(isize, __m256i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has 32 writable rows of 32 `u16`s at `stride`, and `left` covers the directional reference extent.
     let mut dstvec = [_mm256_setzero_si256(); 64];
     if bd < 12 {
         highbd_dr_prediction_z1_32xN_internal_avx2(
             32,
-            dstvec.as_mut_ptr(),
-            left,
+            &mut dstvec,
             upsample_left,
             dy,
+            load_left_u16,
+            load_left_256,
         );
     } else {
         highbd_dr_prediction_32bit_z1_32xN_internal_avx2(
             32,
-            dstvec.as_mut_ptr(),
-            left,
+            &mut dstvec,
             upsample_left,
             dy,
+            load_left_u16,
+            load_left_128,
         );
     }
     let tiles = [(0usize, 0isize, 0isize), (16, 0, 16), (32, 16, 0), (48, 16, 16)];
     for (src_off, row_off, col_off) in tiles {
         let d = highbd_transpose16x16_avx2((&dstvec[src_off..src_off + 16]).try_into().unwrap());
         for j in 0..16 {
-            _mm256_storeu_si256(
-                dst.offset((j as isize + row_off) * stride + col_off) as *mut __m256i,
-                d[j],
-            );
+            store_dst_256((j as isize + row_off) * stride + col_off, d[j]);
         }
     }
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z3_64x64_avx2(
-    dst: *mut u16,
+fn highbd_dr_prediction_z3_64x64_avx2(
     stride: isize,
-    left: *const u16,
     upsample_left: i32,
     dy: i32,
     bd: i32,
+    load_left_u16: &impl Fn(isize) -> u16,
+    load_left_128: &impl Fn(isize) -> __m128i,
+    load_left_256: &impl Fn(isize) -> __m256i,
+    store_dst_256: &impl Fn(isize, __m256i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has 64 writable rows of 64 `u16`s at `stride`, and `left` covers the directional reference extent.
-    let mut dstT: Aligned16<[u16; 64 * 64]> = Aligned16([0; 64 * 64]);
+    let mut dst_t = [_mm256_setzero_si256(); 64 * 4];
     if bd < 12 {
-        highbd_dr_prediction_z1_64xN_avx2(64, dstT.0.as_mut_ptr(), 64, left, upsample_left, dy);
+        highbd_dr_prediction_z1_64xN_avx2(
+            64,
+            64,
+            upsample_left,
+            dy,
+            load_left_u16,
+            load_left_256,
+            |o, v| dst_t[(o >> 4) as usize] = v,
+        );
     } else {
         highbd_dr_prediction_32bit_z1_64xN_avx2(
             64,
-            dstT.0.as_mut_ptr(),
             64,
-            left,
             upsample_left,
             dy,
+            load_left_u16,
+            load_left_128,
+            |o, v| dst_t[(o >> 4) as usize] = v,
         );
     }
-    highbd_transpose(dstT.0.as_ptr(), 64, dst, stride, 64, 64);
+    highbd_transpose_vecs(&dst_t, 4, stride, 64, 64, store_dst_256);
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z3_16x32_avx2(
-    dst: *mut u16,
+fn highbd_dr_prediction_z3_16x32_avx2(
     stride: isize,
-    left: *const u16,
     upsample_left: i32,
     dy: i32,
     bd: i32,
+    load_left_u16: &impl Fn(isize) -> u16,
+    load_left_128: &impl Fn(isize) -> __m128i,
+    load_left_256: &impl Fn(isize) -> __m256i,
+    store_dst_128: &impl Fn(isize, __m128i),
+    store_dst_256: &impl Fn(isize, __m256i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has 32 writable rows of 16 `u16`s at `stride`, and `left` covers the directional reference extent.
     let mut dstvec = [_mm256_setzero_si256(); 32];
     if bd < 12 {
         highbd_dr_prediction_z1_32xN_internal_avx2(
             16,
-            dstvec.as_mut_ptr(),
-            left,
+            &mut dstvec,
             upsample_left,
             dy,
+            load_left_u16,
+            load_left_256,
         );
     } else {
         highbd_dr_prediction_32bit_z1_32xN_internal_avx2(
             16,
-            dstvec.as_mut_ptr(),
-            left,
+            &mut dstvec,
             upsample_left,
             dy,
+            load_left_u16,
+            load_left_128,
         );
     }
     let mut d = [_mm256_setzero_si256(); 32];
@@ -3135,18 +3322,15 @@ unsafe fn highbd_dr_prediction_z3_16x32_avx2(
     }
     for j in (0..32).step_by(16) {
         for i in 0..8 {
-            _mm_storeu_si128(
-                dst.offset((i + j) as isize * stride) as *mut __m128i,
-                _mm256_castsi256_si128(d[i + j]),
-            );
-            _mm_storeu_si128(
-                dst.offset((i + j) as isize * stride + 8) as *mut __m128i,
+            store_dst_128((i + j) as isize * stride, _mm256_castsi256_si128(d[i + j]));
+            store_dst_128(
+                (i + j) as isize * stride + 8,
                 _mm256_castsi256_si128(d[i + j + 8]),
             );
         }
         for i in 8..16 {
-            _mm256_storeu_si256(
-                dst.offset((i + j) as isize * stride) as *mut __m256i,
+            store_dst_256(
+                (i + j) as isize * stride,
                 _mm256_inserti128_si256::<0>(
                     d[i + j],
                     _mm256_extracti128_si256::<1>(d[i + j - 8]),
@@ -3156,141 +3340,241 @@ unsafe fn highbd_dr_prediction_z3_16x32_avx2(
     }
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z3_32x16_avx2(
-    dst: *mut u16,
+fn highbd_dr_prediction_z3_32x16_avx2(
     stride: isize,
-    left: *const u16,
     upsample_left: i32,
     dy: i32,
     bd: i32,
+    load_left_u16: &impl Fn(isize) -> u16,
+    load_left_128: &impl Fn(isize) -> __m128i,
+    load_left_256: &impl Fn(isize) -> __m256i,
+    store_dst_256: &impl Fn(isize, __m256i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has 16 writable rows of 32 `u16`s at `stride`, and `left` covers the directional reference extent.
     let mut dstvec = [_mm256_setzero_si256(); 32];
     if bd < 12 {
         highbd_dr_prediction_z1_16xN_internal_avx2(
             32,
-            dstvec.as_mut_ptr(),
-            left,
+            &mut dstvec,
             upsample_left,
             dy,
+            load_left_u16,
+            load_left_256,
         );
     } else {
         highbd_dr_prediction_32bit_z1_16xN_internal_avx2(
             32,
-            dstvec.as_mut_ptr(),
-            left,
+            &mut dstvec,
             upsample_left,
             dy,
+            load_left_u16,
+            load_left_128,
         );
     }
     for i in (0..32).step_by(16) {
         let d = highbd_transpose16x16_avx2((&dstvec[i..i + 16]).try_into().unwrap());
         for j in 0..16 {
-            _mm256_storeu_si256(
-                dst.offset(j as isize * stride + i as isize) as *mut __m256i,
-                d[j],
-            );
+            store_dst_256(j as isize * stride + i as isize, d[j]);
         }
     }
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z3_32x64_avx2(
-    dst: *mut u16,
+fn highbd_dr_prediction_z3_32x64_avx2(
     stride: isize,
-    left: *const u16,
     upsample_left: i32,
     dy: i32,
     bd: i32,
+    load_left_u16: &impl Fn(isize) -> u16,
+    load_left_128: &impl Fn(isize) -> __m128i,
+    load_left_256: &impl Fn(isize) -> __m256i,
+    store_dst_256: &impl Fn(isize, __m256i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has 64 writable rows of 32 `u16`s at `stride`, and `left` covers the directional reference extent.
-    let mut dstT: [u16; 64 * 32] = [0; 64 * 32];
+    let mut dst_t = [_mm256_setzero_si256(); 32 * 4];
     if bd < 12 {
-        highbd_dr_prediction_z1_64xN_avx2(32, dstT.as_mut_ptr(), 64, left, upsample_left, dy);
+        highbd_dr_prediction_z1_64xN_avx2(
+            32,
+            64,
+            upsample_left,
+            dy,
+            load_left_u16,
+            load_left_256,
+            |o, v| dst_t[(o >> 4) as usize] = v,
+        );
     } else {
-        highbd_dr_prediction_32bit_z1_64xN_avx2(32, dstT.as_mut_ptr(), 64, left, upsample_left, dy);
+        highbd_dr_prediction_32bit_z1_64xN_avx2(
+            32,
+            64,
+            upsample_left,
+            dy,
+            load_left_u16,
+            load_left_128,
+            |o, v| dst_t[(o >> 4) as usize] = v,
+        );
     }
-    highbd_transpose(dstT.as_ptr(), 64, dst, stride, 32, 64);
+    highbd_transpose_vecs(&dst_t, 4, stride, 32, 64, store_dst_256);
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z3_64x32_avx2(
-    dst: *mut u16,
+fn highbd_dr_prediction_z3_64x32_avx2(
     stride: isize,
-    left: *const u16,
     upsample_left: i32,
     dy: i32,
     bd: i32,
+    load_left_u16: &impl Fn(isize) -> u16,
+    load_left_128: &impl Fn(isize) -> __m128i,
+    load_left_256: &impl Fn(isize) -> __m256i,
+    store_dst_256: &impl Fn(isize, __m256i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has 32 writable rows of 64 `u16`s at `stride`, and `left` covers the directional reference extent.
-    let mut dstT: Aligned16<[u16; 32 * 64]> = Aligned16([0; 32 * 64]);
-    highbd_dr_prediction_z1_32xN_avx2(64, dstT.0.as_mut_ptr(), 32, left, upsample_left, dy, bd);
-    highbd_transpose(dstT.0.as_ptr(), 32, dst, stride, 64, 32);
+    let mut dst_t = [_mm256_setzero_si256(); 64 * 2];
+    highbd_dr_prediction_z1_32xN_avx2(
+        64,
+        32,
+        upsample_left,
+        dy,
+        bd,
+        load_left_u16,
+        load_left_128,
+        load_left_256,
+        |o, v| dst_t[(o >> 4) as usize] = v,
+    );
+    highbd_transpose_vecs(&dst_t, 2, stride, 64, 32, store_dst_256);
 }
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z3_16x64_avx2(
-    dst: *mut u16,
+fn highbd_dr_prediction_z3_16x64_avx2(
     stride: isize,
-    left: *const u16,
     upsample_left: i32,
     dy: i32,
     bd: i32,
+    load_left_u16: &impl Fn(isize) -> u16,
+    load_left_128: &impl Fn(isize) -> __m128i,
+    load_left_256: &impl Fn(isize) -> __m256i,
+    store_dst_256: &impl Fn(isize, __m256i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has 64 writable rows of 16 `u16`s at `stride`, and `left` covers the directional reference extent.
-    let mut dstT: Aligned16<[u16; 64 * 16]> = Aligned16([0; 64 * 16]);
+    let mut dst_t = [_mm256_setzero_si256(); 16 * 4];
     if bd < 12 {
-        highbd_dr_prediction_z1_64xN_avx2(16, dstT.0.as_mut_ptr(), 64, left, upsample_left, dy);
+        highbd_dr_prediction_z1_64xN_avx2(
+            16,
+            64,
+            upsample_left,
+            dy,
+            load_left_u16,
+            load_left_256,
+            |o, v| dst_t[(o >> 4) as usize] = v,
+        );
     } else {
         highbd_dr_prediction_32bit_z1_64xN_avx2(
             16,
-            dstT.0.as_mut_ptr(),
             64,
-            left,
             upsample_left,
             dy,
+            load_left_u16,
+            load_left_128,
+            |o, v| dst_t[(o >> 4) as usize] = v,
         );
     }
-    highbd_transpose(dstT.0.as_ptr(), 64, dst, stride, 16, 64);
+    highbd_transpose_vecs(&dst_t, 4, stride, 16, 64, store_dst_256);
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_dr_prediction_z3_64x16_avx2(
-    dst: *mut u16,
+fn highbd_dr_prediction_z3_64x16_avx2(
     stride: isize,
-    left: *const u16,
     upsample_left: i32,
     dy: i32,
     bd: i32,
+    load_left_u16: &impl Fn(isize) -> u16,
+    load_left_128: &impl Fn(isize) -> __m128i,
+    load_left_256: &impl Fn(isize) -> __m256i,
+    store_dst_256: &impl Fn(isize, __m256i),
 ) {
-    // SAFETY: Caller guarantees AVX2 is available, `dst` has 16 writable rows of 64 `u16`s at `stride`, and `left` covers the directional reference extent.
     let mut dstvec = [_mm256_setzero_si256(); 64];
     if bd < 12 {
         highbd_dr_prediction_z1_16xN_internal_avx2(
             64,
-            dstvec.as_mut_ptr(),
-            left,
+            &mut dstvec,
             upsample_left,
             dy,
+            load_left_u16,
+            load_left_256,
         );
     } else {
         highbd_dr_prediction_32bit_z1_16xN_internal_avx2(
             64,
-            dstvec.as_mut_ptr(),
-            left,
+            &mut dstvec,
             upsample_left,
             dy,
+            load_left_u16,
+            load_left_128,
         );
     }
     for i in (0..64).step_by(16) {
         let d = highbd_transpose16x16_avx2((&dstvec[i..i + 16]).try_into().unwrap());
         for j in 0..16 {
-            _mm256_storeu_si256(
-                dst.offset(j as isize * stride + i as isize) as *mut __m256i,
-                d[j],
-            );
+            store_dst_256(j as isize * stride + i as isize, d[j]);
+        }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn av1_highbd_dr_prediction_z3_body(
+    (stride, bw, bh, upsample_left, dx, dy, bd): (isize, i32, i32, i32, i32, i32, i32),
+    load_left_u16: impl Fn(isize) -> u16,
+    load_left_128: impl Fn(isize) -> __m128i,
+    load_left_256: impl Fn(isize) -> __m256i,
+    store_dst_64: impl Fn(isize, __m128i),
+    store_dst_128: impl Fn(isize, __m128i),
+    store_dst_256: impl Fn(isize, __m256i),
+) {
+    debug_assert!(dx == 1);
+    debug_assert!(dy > 0);
+    if bw == bh {
+        match bw {
+            4 => highbd_dr_prediction_z3_4x4_avx2(stride, upsample_left, dy, bd, &load_left_u16, &load_left_128, &store_dst_64),
+            8 => highbd_dr_prediction_z3_8x8_avx2(stride, upsample_left, dy, bd, &load_left_u16, &load_left_128, &store_dst_128),
+            16 => highbd_dr_prediction_z3_16x16_avx2(stride, upsample_left, dy, bd, &load_left_u16, &load_left_128, &load_left_256, &store_dst_256),
+            32 => highbd_dr_prediction_z3_32x32_avx2(stride, upsample_left, dy, bd, &load_left_u16, &load_left_128, &load_left_256, &store_dst_256),
+            64 => highbd_dr_prediction_z3_64x64_avx2(stride, upsample_left, dy, bd, &load_left_u16, &load_left_128, &load_left_256, &store_dst_256),
+            _ => {}
+        }
+    } else if bw < bh {
+        if bw + bw == bh {
+            match bw {
+                4 => highbd_dr_prediction_z3_4x8_avx2(stride, upsample_left, dy, bd, &load_left_u16, &load_left_128, &store_dst_64),
+                8 => highbd_dr_prediction_z3_8x16_avx2(stride, upsample_left, dy, bd, &load_left_u16, &load_left_128, &load_left_256, &store_dst_128),
+                16 => highbd_dr_prediction_z3_16x32_avx2(stride, upsample_left, dy, bd, &load_left_u16, &load_left_128, &load_left_256, &store_dst_128, &store_dst_256),
+                32 => highbd_dr_prediction_z3_32x64_avx2(stride, upsample_left, dy, bd, &load_left_u16, &load_left_128, &load_left_256, &store_dst_256),
+                _ => {}
+            }
+        } else {
+            match bw {
+                4 => highbd_dr_prediction_z3_4x16_avx2(stride, upsample_left, dy, bd, &load_left_u16, &load_left_128, &load_left_256, &store_dst_64),
+                8 => highbd_dr_prediction_z3_8x32_avx2(stride, upsample_left, dy, bd, &load_left_u16, &load_left_128, &load_left_256, &store_dst_128),
+                16 => highbd_dr_prediction_z3_16x64_avx2(stride, upsample_left, dy, bd, &load_left_u16, &load_left_128, &load_left_256, &store_dst_256),
+                _ => {}
+            }
+        }
+    } else if bh + bh == bw {
+        match bh {
+            4 => highbd_dr_prediction_z3_8x4_avx2(stride, upsample_left, dy, bd, &load_left_u16, &load_left_128, &store_dst_128),
+            8 => highbd_dr_prediction_z3_16x8_avx2(stride, upsample_left, dy, bd, &load_left_u16, &load_left_128, &store_dst_128),
+            16 => highbd_dr_prediction_z3_32x16_avx2(stride, upsample_left, dy, bd, &load_left_u16, &load_left_128, &load_left_256, &store_dst_256),
+            32 => highbd_dr_prediction_z3_64x32_avx2(stride, upsample_left, dy, bd, &load_left_u16, &load_left_128, &load_left_256, &store_dst_256),
+            _ => {}
+        }
+    } else {
+        match bh {
+            4 => highbd_dr_prediction_z3_16x4_avx2(stride, upsample_left, dy, bd, &load_left_u16, &load_left_128, &store_dst_128),
+            8 => highbd_dr_prediction_z3_32x8_avx2(stride, upsample_left, dy, bd, &load_left_u16, &load_left_128, &store_dst_128),
+            16 => highbd_dr_prediction_z3_64x16_avx2(stride, upsample_left, dy, bd, &load_left_u16, &load_left_128, &load_left_256, &store_dst_256),
+            _ => {}
         }
     }
 }
@@ -3301,7 +3585,7 @@ pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z3_avx2(
     stride: isize,
     bw: i32,
     bh: i32,
-    above: *const u16,
+    _above: *const u16,
     left: *const u16,
     upsample_left: i32,
     dx: i32,
@@ -3309,51 +3593,210 @@ pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z3_avx2(
     bd: i32,
 ) {
     // SAFETY: Caller guarantees AVX2 is available, `dst` has `bh` writable rows of `bw` `u16`s at `stride`, and `left` covers the directional reference extent.
-    let _ = above;
-    let _ = dx;
+    av1_highbd_dr_prediction_z3_body(
+        (stride, bw, bh, upsample_left, dx, dy, bd),
+        |o| unsafe { *left.offset(o) },
+        |o| unsafe { _mm_loadu_si128(left.offset(o) as *const __m128i) },
+        |o| unsafe { _mm256_loadu_si256(left.offset(o) as *const __m256i) },
+        |o, v| unsafe { _mm_storel_epi64(dst.offset(o) as *mut __m128i, v) },
+        |o, v| unsafe { _mm_storeu_si128(dst.offset(o) as *mut __m128i, v) },
+        |o, v| unsafe { _mm256_storeu_si256(dst.offset(o) as *mut __m256i, v) },
+    );
+}
 
-    debug_assert!(dx == 1);
-    debug_assert!(dy > 0);
-    if bw == bh {
-        match bw {
-            4 => highbd_dr_prediction_z3_4x4_avx2(dst, stride, left, upsample_left, dy, bd),
-            8 => highbd_dr_prediction_z3_8x8_avx2(dst, stride, left, upsample_left, dy, bd),
-            16 => highbd_dr_prediction_z3_16x16_avx2(dst, stride, left, upsample_left, dy, bd),
-            32 => highbd_dr_prediction_z3_32x32_avx2(dst, stride, left, upsample_left, dy, bd),
-            64 => highbd_dr_prediction_z3_64x64_avx2(dst, stride, left, upsample_left, dy, bd),
-            _ => {}
+#[allow(dead_code)]
+pub(crate) mod ptr_ops {
+    //! Unsafe pointer-closure factories shared by `x86_c2r`-generated SIMD shims.
+    //! Every factory is `unsafe fn` so safe `*_body` kernels never touch raw pointers (Rule A).
+
+    #[inline]
+    pub(crate) unsafe fn _rd<T: Copy>(p: *const T) -> impl Fn(isize) -> T {
+        // SAFETY: Caller guarantees every offset `o` passed to the closure is readable and in-bounds for `p`.
+        move |o| unsafe { *p.offset(o) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _rd_n<const N: usize, T: Copy>(ps: [*const T; N]) -> impl Fn(usize, isize) -> T {
+        // SAFETY: Caller guarantees every `(i, o)` selects a valid pointer `ps[i]` and readable in-bounds offset `o`.
+        move |i, o| unsafe { *ps[i].offset(o) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _rdm_n<const N: usize, T: Copy>(ps: [*mut T; N]) -> impl Fn(usize, isize) -> T {
+        // SAFETY: Caller guarantees every `(i, o)` selects a valid pointer `ps[i]` and readable in-bounds offset `o`.
+        move |i, o| unsafe { *ps[i].offset(o) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _wr<T: Copy>(p: *mut T) -> impl Fn(isize, T) {
+        // SAFETY: Caller guarantees every offset `o` passed to the closure is writable and in-bounds for `p`.
+        move |o, v| unsafe { *p.offset(o) = v }
+    }
+    #[inline]
+    pub(crate) unsafe fn _wr_n<const N: usize, T: Copy>(ps: [*mut T; N]) -> impl Fn(usize, isize, T) {
+        // SAFETY: Caller guarantees every `(i, o)` selects a valid pointer `ps[i]` and writable in-bounds offset `o`.
+        move |i, o, v| unsafe { *ps[i].offset(o) = v }
+    }
+    #[inline]
+    pub(crate) unsafe fn _rdu<P, T: Copy>(p: *const P) -> impl Fn(isize) -> T {
+        // SAFETY: Caller guarantees `p.offset(o)` is readable for `size_of::<T>()` bytes for every offset `o`.
+        move |o| unsafe { core::ptr::read_unaligned(p.offset(o).cast::<T>()) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _rdu_n<const N: usize, P, T: Copy>(ps: [*const P; N]) -> impl Fn(usize, isize) -> T {
+        // SAFETY: Caller guarantees `ps[i].offset(o)` is readable for `size_of::<T>()` bytes for every `(i, o)`.
+        move |i, o| unsafe { core::ptr::read_unaligned(ps[i].offset(o).cast::<T>()) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _wru<P, T: Copy>(p: *mut P) -> impl Fn(isize, T) {
+        // SAFETY: Caller guarantees `p.offset(o)` is writable for `size_of::<T>()` bytes for every offset `o`.
+        move |o, v| unsafe { core::ptr::write_unaligned(p.offset(o).cast::<T>(), v) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _wru_n<const N: usize, P, T: Copy>(ps: [*mut P; N]) -> impl Fn(usize, isize, T) {
+        // SAFETY: Caller guarantees `ps[i].offset(o)` is writable for `size_of::<T>()` bytes for every `(i, o)`.
+        move |i, o, v| unsafe { core::ptr::write_unaligned(ps[i].offset(o).cast::<T>(), v) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _rda<P, T: Copy>(p: *const P) -> impl Fn(isize) -> T {
+        // SAFETY: Caller guarantees `p.offset(o)` is properly aligned and readable as `T` for every offset `o`.
+        move |o| unsafe { core::ptr::read(p.offset(o).cast::<T>()) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _rda_n<const N: usize, P, T: Copy>(ps: [*const P; N]) -> impl Fn(usize, isize) -> T {
+        // SAFETY: Caller guarantees `ps[i].offset(o)` is properly aligned and readable as `T` for every `(i, o)`.
+        move |i, o| unsafe { core::ptr::read(ps[i].offset(o).cast::<T>()) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _wra<P, T: Copy>(p: *mut P) -> impl Fn(isize, T) {
+        // SAFETY: Caller guarantees `p.offset(o)` is properly aligned and writable as `T` for every offset `o`.
+        move |o, v| unsafe { core::ptr::write(p.offset(o).cast::<T>(), v) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _wra_n<const N: usize, P, T: Copy>(ps: [*mut P; N]) -> impl Fn(usize, isize, T) {
+        // SAFETY: Caller guarantees `ps[i].offset(o)` is properly aligned and writable as `T` for every `(i, o)`.
+        move |i, o, v| unsafe { core::ptr::write(ps[i].offset(o).cast::<T>(), v) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _rdu_b<P, T: Copy>(p: *const P) -> impl Fn(isize) -> T {
+        // SAFETY: Caller guarantees `p.byte_offset(o)` is readable for `size_of::<T>()` bytes for every offset `o`.
+        move |o| unsafe { core::ptr::read_unaligned(p.byte_offset(o).cast::<T>()) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _rdu_bn<const N: usize, P, T: Copy>(ps: [*const P; N]) -> impl Fn(usize, isize) -> T {
+        // SAFETY: Caller guarantees `ps[i].byte_offset(o)` is readable for `size_of::<T>()` bytes for every `(i, o)`.
+        move |i, o| unsafe { core::ptr::read_unaligned(ps[i].byte_offset(o).cast::<T>()) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _wru_b<P, T: Copy>(p: *mut P) -> impl Fn(isize, T) {
+        // SAFETY: Caller guarantees `p.byte_offset(o)` is writable for `size_of::<T>()` bytes for every offset `o`.
+        move |o, v| unsafe { core::ptr::write_unaligned(p.byte_offset(o).cast::<T>(), v) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _wru_bn<const N: usize, P, T: Copy>(ps: [*mut P; N]) -> impl Fn(usize, isize, T) {
+        // SAFETY: Caller guarantees `ps[i].byte_offset(o)` is writable for `size_of::<T>()` bytes for every `(i, o)`.
+        move |i, o, v| unsafe { core::ptr::write_unaligned(ps[i].byte_offset(o).cast::<T>(), v) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _rda_b<P, T: Copy>(p: *const P) -> impl Fn(isize) -> T {
+        // SAFETY: Caller guarantees `p.byte_offset(o)` is properly aligned and readable as `T` for every offset `o`.
+        move |o| unsafe { core::ptr::read(p.byte_offset(o).cast::<T>()) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _rda_bn<const N: usize, P, T: Copy>(ps: [*const P; N]) -> impl Fn(usize, isize) -> T {
+        // SAFETY: Caller guarantees `ps[i].byte_offset(o)` is properly aligned and readable as `T` for every `(i, o)`.
+        move |i, o| unsafe { core::ptr::read(ps[i].byte_offset(o).cast::<T>()) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _wra_b<P, T: Copy>(p: *mut P) -> impl Fn(isize, T) {
+        // SAFETY: Caller guarantees `p.byte_offset(o)` is properly aligned and writable as `T` for every offset `o`.
+        move |o, v| unsafe { core::ptr::write(p.byte_offset(o).cast::<T>(), v) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _wra_bn<const N: usize, P, T: Copy>(ps: [*mut P; N]) -> impl Fn(usize, isize, T) {
+        // SAFETY: Caller guarantees `ps[i].byte_offset(o)` is properly aligned and writable as `T` for every `(i, o)`.
+        move |i, o, v| unsafe { core::ptr::write(ps[i].byte_offset(o).cast::<T>(), v) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _rd_tab<const N: usize, T: Copy>(tab: *const [*const T; N]) -> impl Fn(usize, isize) -> T {
+        // SAFETY: Caller guarantees `(*tab)[ti].offset(o)` is readable and in-bounds for every `(ti, o)`.
+        let p = tab.cast::<*const T>();
+        move |ti, o| unsafe { *(*p.add(ti)).offset(o) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _wbytes<P>(p: *mut P) -> impl Fn(isize, u8, usize) {
+        // SAFETY: Caller guarantees `p.offset(o)` is writable for `n` bytes for every `(o, n)`.
+        move |o, v, n| unsafe { core::ptr::write_bytes(p.offset(o).cast::<u8>(), v, n) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _fn_var<P, Q, F>(
+        a: *const P,
+        b: *const Q,
+    ) -> impl Fn(Option<unsafe fn(*const F, i32, *const F, i32, *mut u32, *mut i32)>, isize, i32, isize, i32, &mut u32, &mut i32) {
+        // SAFETY: Caller guarantees `f` is `Some` and `a.offset(o0)` / `b.offset(o2)` satisfy `f`'s preconditions.
+        move |f, o0, s0, o2, s2, sse, sum| unsafe {
+            f.unwrap()(a.offset(o0).cast::<F>(), s0, b.offset(o2).cast::<F>(), s2, sse as *mut _, sum as *mut _)
         }
-    } else if bw < bh {
-        if bw + bw == bh {
-            match bw {
-                4 => highbd_dr_prediction_z3_4x8_avx2(dst, stride, left, upsample_left, dy, bd),
-                8 => highbd_dr_prediction_z3_8x16_avx2(dst, stride, left, upsample_left, dy, bd),
-                16 => highbd_dr_prediction_z3_16x32_avx2(dst, stride, left, upsample_left, dy, bd),
-                32 => highbd_dr_prediction_z3_32x64_avx2(dst, stride, left, upsample_left, dy, bd),
-                _ => {}
-            }
-        } else {
-            match bw {
-                4 => highbd_dr_prediction_z3_4x16_avx2(dst, stride, left, upsample_left, dy, bd),
-                8 => highbd_dr_prediction_z3_8x32_avx2(dst, stride, left, upsample_left, dy, bd),
-                16 => highbd_dr_prediction_z3_16x64_avx2(dst, stride, left, upsample_left, dy, bd),
-                _ => {}
-            }
-        }
-    } else if bh + bh == bw {
-        match bh {
-            4 => highbd_dr_prediction_z3_8x4_avx2(dst, stride, left, upsample_left, dy, bd),
-            8 => highbd_dr_prediction_z3_16x8_avx2(dst, stride, left, upsample_left, dy, bd),
-            16 => highbd_dr_prediction_z3_32x16_avx2(dst, stride, left, upsample_left, dy, bd),
-            32 => highbd_dr_prediction_z3_64x32_avx2(dst, stride, left, upsample_left, dy, bd),
-            _ => {}
-        }
-    } else {
-        match bh {
-            4 => highbd_dr_prediction_z3_16x4_avx2(dst, stride, left, upsample_left, dy, bd),
-            8 => highbd_dr_prediction_z3_32x8_avx2(dst, stride, left, upsample_left, dy, bd),
-            16 => highbd_dr_prediction_z3_64x16_avx2(dst, stride, left, upsample_left, dy, bd),
-            _ => {}
-        }
+    }
+    #[inline]
+    pub(crate) unsafe fn _fn_tx2<P>(
+        p: *mut P,
+    ) -> impl Fn(Option<unsafe fn(*const P, *mut P)>, isize, isize) {
+        // SAFETY: Caller guarantees `f` is `Some` and `p.offset(o0)` / `p.offset(o1)` satisfy `f`'s preconditions.
+        move |f, o0, o1| unsafe { f.unwrap()(p.offset(o0).cast_const(), p.offset(o1)) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _fn_tx2_n<const N: usize, P>(
+        ps: [*mut P; N],
+    ) -> impl Fn(usize, Option<unsafe fn(*const P, *mut P)>, isize, isize) {
+        // SAFETY: Caller guarantees `f` is `Some` and `ps[i].offset(o0)` / `ps[i].offset(o1)` satisfy `f`'s preconditions.
+        move |i, f, o0, o1| unsafe { f.unwrap()(ps[i].offset(o0).cast_const(), ps[i].offset(o1)) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _fn_tx3<P, A>(
+        p: *mut P,
+    ) -> impl Fn(Option<unsafe fn(*const P, *mut P, A)>, isize, isize, A) {
+        // SAFETY: Caller guarantees `f` is `Some` and `p.offset(o0)` / `p.offset(o1)` satisfy `f`'s preconditions.
+        move |f, o0, o1, a| unsafe { f.unwrap()(p.offset(o0).cast_const(), p.offset(o1), a) }
+    }
+    #[inline]
+    pub(crate) unsafe fn _fn_tx3_n<const N: usize, P, A>(
+        ps: [*mut P; N],
+    ) -> impl Fn(usize, Option<unsafe fn(*const P, *mut P, A)>, isize, isize, A) {
+        // SAFETY: Caller guarantees `f` is `Some` and `ps[i].offset(o0)` / `ps[i].offset(o1)` satisfy `f`'s preconditions.
+        move |i, f, o0, o1, a| unsafe { f.unwrap()(ps[i].offset(o0).cast_const(), ps[i].offset(o1), a) }
+    }
+    #[inline]
+    #[target_feature(enable = "sse2")]
+    pub(crate) unsafe fn _tr4x4(
+        a: *const core::arch::x86_64::__m128i,
+        b: *mut core::arch::x86_64::__m128i,
+    ) -> impl Fn(isize, isize) {
+        // SAFETY: Caller guarantees SSE2 is available and `a.offset(o0)` / `b.offset(o1)` point to valid 4-vector buffers.
+        move |o0, o1| unsafe { crate::simd::aom_dsp__x86__transpose_sse2::transpose_16bit_4x4(a.offset(o0), b.offset(o1)) }
+    }
+    #[inline]
+    #[target_feature(enable = "sse2")]
+    pub(crate) unsafe fn _tr8x8(
+        a: *const core::arch::x86_64::__m128i,
+        b: *mut core::arch::x86_64::__m128i,
+    ) -> impl Fn(isize, isize) {
+        // SAFETY: Caller guarantees SSE2 is available and `a.offset(o0)` / `b.offset(o1)` point to valid 8-vector buffers.
+        move |o0, o1| unsafe { crate::simd::aom_dsp__x86__transpose_sse2::transpose_16bit_8x8(a.offset(o0), b.offset(o1)) }
+    }
+    #[inline]
+    #[target_feature(enable = "sse2")]
+    pub(crate) unsafe fn _tr4x8(
+        a: *const core::arch::x86_64::__m128i,
+        b: *mut core::arch::x86_64::__m128i,
+    ) -> impl Fn(isize, isize) {
+        // SAFETY: Caller guarantees SSE2 is available and `a.offset(o0)` / `b.offset(o1)` point to valid 4x8-vector buffers.
+        move |o0, o1| unsafe { crate::simd::aom_dsp__x86__transpose_sse2::transpose_16bit_4x8(a.offset(o0), b.offset(o1)) }
+    }
+    #[inline]
+    #[target_feature(enable = "sse2")]
+    pub(crate) unsafe fn _tr8x4(
+        a: *const core::arch::x86_64::__m128i,
+        b: *mut core::arch::x86_64::__m128i,
+    ) -> impl Fn(isize, isize) {
+        // SAFETY: Caller guarantees SSE2 is available and `a.offset(o0)` / `b.offset(o1)` point to valid 8x4-vector buffers.
+        move |o0, o1| unsafe { crate::simd::aom_dsp__x86__transpose_sse2::transpose_16bit_8x4(a.offset(o0), b.offset(o1)) }
     }
 }

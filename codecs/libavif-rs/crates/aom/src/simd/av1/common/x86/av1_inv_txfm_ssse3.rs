@@ -48,6 +48,7 @@
 )]
 #![allow(unused_variables, dead_code, clippy::all)]
 
+use crate::simd::aom_dsp__x86__intrapred_avx2::ptr_ops::*;
 use core::arch::x86_64::*;
 
 use crate::aom_dsp::aom_dsp_common::AOMMIN;
@@ -80,7 +81,7 @@ pub const ITX_TYPES_1D: i32 = 3;
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-fn get_eobx_eoby_scan_default_val(tx_size: TX_SIZE, eob: i32) -> (i32, i32) {
+pub(crate) fn get_eobx_eoby_scan_default_val(tx_size: TX_SIZE, eob: i32) -> (i32, i32) {
     if eob == 1 {
         return (0, 0);
     }
@@ -107,7 +108,7 @@ pub unsafe fn get_eobx_eoby_scan_default(
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-fn get_eobx_eoby_scan_h_identity_val(tx_size: TX_SIZE, mut eob: i32) -> (i32, i32) {
+pub(crate) fn get_eobx_eoby_scan_h_identity_val(tx_size: TX_SIZE, mut eob: i32) -> (i32, i32) {
     eob -= 1;
     let txfm_size_col: i32 = tx_size_wide[tx_size as usize];
     let eobx_max: i32 = AOMMIN(32, txfm_size_col) - 1;
@@ -138,7 +139,7 @@ pub unsafe fn get_eobx_eoby_scan_h_identity(
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-fn get_eobx_eoby_scan_v_identity_val(tx_size: TX_SIZE, mut eob: i32) -> (i32, i32) {
+pub(crate) fn get_eobx_eoby_scan_v_identity_val(tx_size: TX_SIZE, mut eob: i32) -> (i32, i32) {
     eob -= 1;
     let txfm_size_row: i32 = tx_size_high[tx_size as usize];
     let eoby_max: i32 = AOMMIN(32, txfm_size_row) - 1;
@@ -4653,30 +4654,22 @@ fn lowbd_get_recon_8x8_sse2(pred: __m128i, res: __m128i) -> __m128i {
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn lowbd_write_buffer_4xn_sse2(
-    in_: *mut __m128i,
-    output: *mut u8,
-    stride: i32,
-    flipud: i32,
-    height: i32,
+fn lowbd_write_buffer_4xn_sse2_body(
+    (stride, flipud, height): (i32, i32, i32),
+    _op0: impl Fn(isize) -> i32,
+    _op1: impl Fn(isize) -> __m128i,
+    _op2: impl Fn(isize, i32),
 ) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`in_`, `output`) are valid for the region and alignment accessed by `lowbd_write_buffer_4xn_sse2`.
     let mut j: i32 = if flipud != 0 { height - 1 } else { 0 };
     let step: i32 = if flipud != 0 { -1 } else { 1 };
     let zero: __m128i = _mm_setzero_si128();
     {
         let mut i: i32 = 0;
         while i < height {
-            let v: __m128i = _mm_cvtsi32_si128(core::ptr::read_unaligned(
-                output.offset((i * stride) as isize) as *mut i32,
-            ));
-            let mut u: __m128i =
-                _mm_adds_epi16(*in_.offset(j as isize), _mm_unpacklo_epi8(v, zero));
+            let v: __m128i = _mm_cvtsi32_si128(_op0((i * stride) as isize));
+            let mut u: __m128i = _mm_adds_epi16(_op1(j as isize), _mm_unpacklo_epi8(v, zero));
             u = _mm_packus_epi16(u, zero);
-            core::ptr::write_unaligned(
-                output.offset((i * stride) as isize) as *mut i32,
-                _mm_cvtsi128_si32(u),
-            );
+            _op2((i * stride) as isize, _mm_cvtsi128_si32(u));
             i += 1;
             j += step;
         }
@@ -4685,23 +4678,20 @@ unsafe fn lowbd_write_buffer_4xn_sse2(
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn lowbd_write_buffer_8xn_sse2(
-    in_: *mut __m128i,
-    output: *mut u8,
-    stride: i32,
-    flipud: i32,
-    height: i32,
+fn lowbd_write_buffer_8xn_sse2_body(
+    (stride, flipud, height): (i32, i32, i32),
+    _op0: impl Fn(isize) -> i64,
+    _op1: impl Fn(isize) -> __m128i,
+    _op2: impl Fn(isize, i64),
 ) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`in_`, `output`) are valid for the region and alignment accessed by `lowbd_write_buffer_8xn_sse2`.
     let mut j: i32 = if flipud != 0 { height - 1 } else { 0 };
     let step: i32 = if flipud != 0 { -1 } else { 1 };
     {
         let mut i: i32 = 0;
         while i < height {
-            let v: __m128i =
-                _mm_loadl_epi64(output.offset((i * stride) as isize) as *const __m128i);
-            let u: __m128i = lowbd_get_recon_8x8_sse2(v, *in_.offset(j as isize));
-            _mm_storel_epi64(output.offset((i * stride) as isize) as *mut __m128i, u);
+            let v: __m128i = _mm_cvtsi64_si128(_op0((i * stride) as isize));
+            let u: __m128i = lowbd_get_recon_8x8_sse2(v, _op1(j as isize));
+            _op2((i * stride) as isize, _mm_cvtsi128_si64(u));
             i += 1;
             j += step;
         }
@@ -4807,19 +4797,49 @@ static lowbd_txfm_all_1d_w4_arr: [[transform_1d_ssse3; (ITX_TYPES_1D) as usize];
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-fn iidentity_row_8xn_ssse3_simd_1(
-    shift: i32,
-    txw_idx: i32,
-    one_out: &mut __m128i,
-    scale_rounding_out: &mut __m128i,
+fn iidentity_row_8xn_ssse3_ref_body(
+    (out, stride, shift, height, txw_idx, rect_type): (&mut [__m128i], i32, i32, i32, i32, i32),
+    _op0: impl Fn(isize) -> __m128i,
 ) {
+    let mut input_row: isize = 0_isize;
     let scale: __m128i = _mm_set1_epi16(NewSqrt2list[txw_idx as usize] as i16);
     let rounding: __m128i =
         _mm_set1_epi16(((1 << (NewSqrt2Bits - 1)) + (1 << (NewSqrt2Bits - shift - 1))) as i16);
     let one: __m128i = _mm_set1_epi16(1);
     let scale_rounding: __m128i = _mm_unpacklo_epi16(scale, rounding);
-    *one_out = one;
-    *scale_rounding_out = scale_rounding;
+    if rect_type != 1 && rect_type != -1 {
+        for i in 0..height {
+            let src: __m128i =
+                crate::simd::av1__common__x86__av1_txfm_sse2::load_32bit_to_16bit_body(|o| {
+                    _op0(((input_row) * 4_isize) + o)
+                });
+            input_row = input_row + (stride as isize);
+            let mut lo: __m128i = _mm_unpacklo_epi16(src, one);
+            let mut hi: __m128i = _mm_unpackhi_epi16(src, one);
+            lo = _mm_madd_epi16(lo, scale_rounding);
+            hi = _mm_madd_epi16(hi, scale_rounding);
+            lo = _mm_sra_epi32(lo, _mm_cvtsi32_si128(NewSqrt2Bits - shift));
+            hi = _mm_sra_epi32(hi, _mm_cvtsi32_si128(NewSqrt2Bits - shift));
+            out[i as usize] = _mm_packs_epi32(lo, hi);
+        }
+    } else {
+        let rect_scale: __m128i = _mm_set1_epi16((NewInvSqrt2 << (15 - NewSqrt2Bits)) as i16);
+        for i in 0..height {
+            let mut src: __m128i =
+                crate::simd::av1__common__x86__av1_txfm_sse2::load_32bit_to_16bit_body(|o| {
+                    _op0(((input_row) * 4_isize) + o)
+                });
+            src = _mm_mulhrs_epi16(src, rect_scale);
+            input_row = input_row + (stride as isize);
+            let mut lo: __m128i = _mm_unpacklo_epi16(src, one);
+            let mut hi: __m128i = _mm_unpackhi_epi16(src, one);
+            lo = _mm_madd_epi16(lo, scale_rounding);
+            hi = _mm_madd_epi16(hi, scale_rounding);
+            lo = _mm_sra_epi32(lo, _mm_cvtsi32_si128(NewSqrt2Bits - shift));
+            hi = _mm_sra_epi32(hi, _mm_cvtsi32_si128(NewSqrt2Bits - shift));
+            out[i as usize] = _mm_packs_epi32(lo, hi);
+        }
+    }
 }
 
 #[inline]
@@ -4834,37 +4854,10 @@ unsafe fn iidentity_row_8xn_ssse3_ref(
     rect_type: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`) are valid for the region and alignment accessed by `iidentity_row_8xn_ssse3_ref`.
-    let mut input_row: *const i32 = input;
-    let mut one: __m128i = _mm_setzero_si128();
-    let mut scale_rounding: __m128i = _mm_setzero_si128();
-    iidentity_row_8xn_ssse3_simd_1(shift, txw_idx, &mut one, &mut scale_rounding);
-    if rect_type != 1 && rect_type != -1 {
-        for i in 0..height {
-            let src: __m128i = load_32bit_to_16bit(input_row);
-            input_row = input_row.offset(stride as isize);
-            let mut lo: __m128i = _mm_unpacklo_epi16(src, one);
-            let mut hi: __m128i = _mm_unpackhi_epi16(src, one);
-            lo = _mm_madd_epi16(lo, scale_rounding);
-            hi = _mm_madd_epi16(hi, scale_rounding);
-            lo = _mm_sra_epi32(lo, _mm_cvtsi32_si128(NewSqrt2Bits - shift));
-            hi = _mm_sra_epi32(hi, _mm_cvtsi32_si128(NewSqrt2Bits - shift));
-            out[i as usize] = _mm_packs_epi32(lo, hi);
-        }
-    } else {
-        let rect_scale: __m128i = _mm_set1_epi16((NewInvSqrt2 << (15 - NewSqrt2Bits)) as i16);
-        for i in 0..height {
-            let mut src: __m128i = load_32bit_to_16bit(input_row);
-            src = _mm_mulhrs_epi16(src, rect_scale);
-            input_row = input_row.offset(stride as isize);
-            let mut lo: __m128i = _mm_unpacklo_epi16(src, one);
-            let mut hi: __m128i = _mm_unpackhi_epi16(src, one);
-            lo = _mm_madd_epi16(lo, scale_rounding);
-            hi = _mm_madd_epi16(hi, scale_rounding);
-            lo = _mm_sra_epi32(lo, _mm_cvtsi32_si128(NewSqrt2Bits - shift));
-            hi = _mm_sra_epi32(hi, _mm_cvtsi32_si128(NewSqrt2Bits - shift));
-            out[i as usize] = _mm_packs_epi32(lo, hi);
-        }
-    }
+    iidentity_row_8xn_ssse3_ref_body(
+        (out, stride, shift, height, txw_idx, rect_type),
+        _rda_b(input),
+    );
 }
 
 #[inline]
@@ -4892,62 +4885,82 @@ unsafe fn iidentity_row_8xn_ssse3(
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-fn iidentity_col_8xn_ssse3_simd_1(shift: i32, txh_idx: i32, _esc128: &mut [__m128i; 4]) {
+fn iidentity_col_8xn_ssse3_body(
+    (stride, shift, height, txh_idx): (i32, i32, i32, i32),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize) -> i64,
+    _op2: impl Fn(isize, i64),
+) {
+    let mut output: isize = 0;
     let scale: __m128i = _mm_set1_epi16(NewSqrt2list[txh_idx as usize] as i16);
     let scale_rounding: __m128i = _mm_set1_epi16((1 << (NewSqrt2Bits - 1)) as i16);
     let shift_rounding: __m128i = _mm_set1_epi32(1 << (-shift - 1));
     let one: __m128i = _mm_set1_epi16(1);
     let scale_coeff: __m128i = _mm_unpacklo_epi16(scale, scale_rounding);
     let zero: __m128i = _mm_setzero_si128();
-    *_esc128 = [shift_rounding, one, scale_coeff, zero];
-}
-
-#[inline]
-#[target_feature(enable = "ssse3")]
-fn iidentity_col_8xn_ssse3_simd_2(
-    hi_out: &mut __m128i,
-    lo_out: &mut __m128i,
-    scale_coeff: __m128i,
-    shift_rounding: __m128i,
-) {
-    let mut hi: __m128i = *hi_out;
-    let mut lo: __m128i = *lo_out;
-    lo = _mm_madd_epi16(lo, scale_coeff);
-    hi = _mm_madd_epi16(hi, scale_coeff);
-    lo = _mm_srai_epi32::<{ NewSqrt2Bits }>(lo);
-    hi = _mm_srai_epi32::<{ NewSqrt2Bits }>(hi);
-    lo = _mm_add_epi32(lo, shift_rounding);
-    hi = _mm_add_epi32(hi, shift_rounding);
-    *hi_out = hi;
-    *lo_out = lo;
-}
-
-#[inline]
-#[target_feature(enable = "ssse3")]
-unsafe fn iidentity_col_8xn_ssse3(
-    mut output: *mut u8,
-    stride: i32,
-    buf: *mut __m128i,
-    shift: i32,
-    height: i32,
-    txh_idx: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`output`, `buf`) are valid for the region and alignment accessed by `iidentity_col_8xn_ssse3`.
-    let mut _esc128 = [_mm_setzero_si128(); 4];
-    iidentity_col_8xn_ssse3_simd_1(shift, txh_idx, &mut _esc128);
-    let [mut shift_rounding, mut one, mut scale_coeff, mut zero] = _esc128;
     for h in 0..height {
-        let mut lo: __m128i = _mm_unpacklo_epi16(*buf.offset(h as isize), one);
-        let mut hi: __m128i = _mm_unpackhi_epi16(*buf.offset(h as isize), one);
-        iidentity_col_8xn_ssse3_simd_2(&mut hi, &mut lo, scale_coeff, shift_rounding);
+        let mut lo: __m128i = _mm_unpacklo_epi16(_op0(h as isize), one);
+        let mut hi: __m128i = _mm_unpackhi_epi16(_op0(h as isize), one);
+        lo = _mm_madd_epi16(lo, scale_coeff);
+        hi = _mm_madd_epi16(hi, scale_coeff);
+        lo = _mm_srai_epi32::<{ NewSqrt2Bits }>(lo);
+        hi = _mm_srai_epi32::<{ NewSqrt2Bits }>(hi);
+        lo = _mm_add_epi32(lo, shift_rounding);
+        hi = _mm_add_epi32(hi, shift_rounding);
         lo = _mm_sra_epi32(lo, _mm_cvtsi32_si128(-shift));
         hi = _mm_sra_epi32(hi, _mm_cvtsi32_si128(-shift));
         let mut x: __m128i = _mm_packs_epi32(lo, hi);
-        let pred: __m128i = _mm_loadl_epi64(output as *const __m128i);
+        let pred: __m128i = _mm_cvtsi64_si128(_op1(output));
         x = _mm_adds_epi16(x, _mm_unpacklo_epi8(pred, zero));
         let u: __m128i = _mm_packus_epi16(x, x);
-        _mm_storel_epi64(output as *mut __m128i, u);
-        output = output.offset(stride as isize);
+        _op2(output, _mm_cvtsi128_si64(u));
+        output = output + (stride as isize);
+    }
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn av1_lowbd_inv_txfm2d_add_idtx_ssse3_body<
+    _F0: Fn(usize, isize) -> i8,
+    _F1: Fn(isize, isize),
+    _F2: Fn(isize, i64),
+    _F3: Fn(isize) -> i64,
+    _F4: Fn(isize) -> __m128i,
+>(
+    (_op0, tx_size): (_F0, u8),
+    (_op2, _op5): (_F1, _F2),
+    (_op4, _op3): (_F3, _F4),
+    stride: i32,
+    _op1: impl Fn(isize, i32, i32, i32, i32, i32),
+) {
+    let _shift_ti: usize = tx_size as usize;
+    let mut shift: isize = 0_isize;
+    let txw_idx: i32 = get_txw_idx(tx_size);
+    let txh_idx: i32 = get_txh_idx(tx_size);
+    let txfm_size_col: i32 = tx_size_wide[tx_size as usize];
+    let txfm_size_row: i32 = tx_size_high[tx_size as usize];
+    let col_max: i32 = AOMMIN(32, txfm_size_col);
+    let row_max: i32 = AOMMIN(32, txfm_size_row);
+    let input_stride: i32 = row_max;
+    let rect_type: i32 = get_rect_tx_log_ratio(txfm_size_col, txfm_size_row);
+    for i in 0..(col_max >> 3) {
+        for j in 0..(row_max >> 3) {
+            _op1(
+                ((j * 8) as isize) + ((i * 8 * input_stride) as isize),
+                row_max,
+                _op0(_shift_ti, shift) as i32,
+                8,
+                txw_idx,
+                rect_type,
+            );
+            _op2(0_isize, 0_isize);
+            iidentity_col_8xn_ssse3_body(
+                (stride, _op0(_shift_ti, shift + 1_isize) as i32, 8, txh_idx),
+                &_op3,
+                |o| _op4((((i * 8) as isize) + ((j * 8 * stride) as isize)) + o),
+                |o, v| _op5((((i * 8) as isize) + ((j * 8 * stride) as isize)) + o, v),
+            );
+        }
     }
 }
 
@@ -4959,42 +4972,84 @@ pub unsafe fn av1_lowbd_inv_txfm2d_add_idtx_ssse3(
     tx_size: u8,
 ) {
     // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_inv_txfm2d_add_idtx_ssse3`.
-    let mut shift: *const i8 = av1_inv_txfm_shift_ls[tx_size as usize];
+    let mut buf = [_mm_setzero_si128(); 8];
+    let _p_buf = buf.as_mut_ptr();
+    av1_lowbd_inv_txfm2d_add_idtx_ssse3_body(
+        (_rd_tab(&raw const av1_inv_txfm_shift_ls), tx_size),
+        (_tr8x8(_p_buf.cast_const(), _p_buf), _wru(output)),
+        (_rdu(output.cast_const()), _rd(_p_buf.cast_const())),
+        stride,
+        |o1, a2, a3, a4, a5, a6| unsafe {
+            iidentity_row_8xn_ssse3(_p_buf, input.offset(o1), a2, a3, a4, a5, a6)
+        },
+    );
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn lowbd_inv_txfm2d_add_4x4_ssse3_body<
+    _F0: Fn(usize, isize) -> i8,
+    _F1: Fn(isize, __m128i),
+    _F2: Fn(isize, isize),
+    _F3: Fn(transform_1d_ssse3, isize, isize),
+    _F4: Fn(isize) -> i32,
+    _F5: Fn(isize) -> __m128i,
+    _F6: Fn(isize) -> __m128i,
+    _F7: Fn(isize, i32),
+>(
+    (_op6, _op1): (_F0, _F1),
+    (_op5, _op2): (_F2, _F3),
+    (_op8, _op3): (_F4, _F5),
+    (_op0, _op9, tx_size_, tx_type, stride): (_F6, _F7, u8, u8, i32),
+    eob: i32,
+    _op4: impl Fn(&[__m128i], isize, isize),
+    _op7: impl Fn(isize, i32, i32),
+) {
+    let _ = tx_size_;
+    let _ = eob;
+    let tx_size: u8 = TX_4X4 as u8;
+    let _shift_ti: usize = tx_size as usize;
+    let mut shift: isize = 0_isize;
     let txw_idx: i32 = get_txw_idx(tx_size);
     let txh_idx: i32 = get_txh_idx(tx_size);
     let txfm_size_col: i32 = tx_size_wide[tx_size as usize];
     let txfm_size_row: i32 = tx_size_high[tx_size as usize];
-    let col_max: i32 = AOMMIN(32, txfm_size_col);
-    let row_max: i32 = AOMMIN(32, txfm_size_row);
-    let input_stride: i32 = row_max;
-    let rect_type: i32 = get_rect_tx_log_ratio(txfm_size_col, txfm_size_row);
-    for i in 0..(col_max >> 3) {
-        for j in 0..(row_max >> 3) {
-            let mut buf: [__m128i; 8] = [_mm_setzero_si128(); 8];
-            iidentity_row_8xn_ssse3_ref(
-                &mut buf,
-                input
-                    .offset((j * 8) as isize)
-                    .offset((i * 8 * input_stride) as isize),
-                row_max,
-                *shift as i32,
-                8,
-                txw_idx,
-                rect_type,
-            );
-            transpose_16bit_8x8(buf.as_mut_ptr() as *const __m128i, buf.as_mut_ptr());
-            iidentity_col_8xn_ssse3(
-                output
-                    .offset((i * 8) as isize)
-                    .offset((j * 8 * stride) as isize),
-                stride,
-                buf.as_mut_ptr(),
-                *shift.offset(1) as i32,
-                8,
-                txh_idx,
-            );
-        }
+    let row_txfm: transform_1d_ssse3 =
+        lowbd_txfm_all_1d_w4_arr[txw_idx as usize][hitx_1d_tab[tx_type as usize] as usize];
+    let col_txfm: transform_1d_ssse3 =
+        lowbd_txfm_all_1d_w4_arr[txh_idx as usize][vitx_1d_tab[tx_type as usize] as usize];
+    let mut ud_flip: i32 = 0;
+    let mut lr_flip: i32 = 0;
+    {
+        let (_ud, _lr) = crate::av1::common::av1_txfm::flip_cfg(tx_type);
+        ud_flip = _ud;
+        lr_flip = _lr;
+    };
+    crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_32bit_to_16bit_w4_body(
+        (txfm_size_row, txfm_size_col),
+        &_op0,
+        &_op1,
+    );
+    _op2(row_txfm, 0_isize, 0_isize);
+    if lr_flip != 0 {
+        let mut temp: [__m128i; 4] = [_mm_setzero_si128(); 4];
+        {
+            let _fsz = txfm_size_col as isize;
+            for _fi in 0.._fsz {
+                temp[(_fsz - _fi - 1) as usize] = _op3((0_isize) + _fi);
+            }
+        };
+        _op4(&temp[..], 0_isize, 0_isize);
+    } else {
+        _op5(0_isize, 0_isize);
     }
+    _op2(col_txfm, 0_isize, 0_isize);
+    _op7(
+        0_isize,
+        txfm_size_row,
+        _op6(_shift_ti, shift + 1_isize) as i32,
+    );
+    lowbd_write_buffer_4xn_sse2_body((stride, ud_flip, txfm_size_row), &_op8, &_op3, &_op9);
 }
 
 #[inline]
@@ -5008,34 +5063,17 @@ unsafe fn lowbd_inv_txfm2d_add_4x4_ssse3(
     eob: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_inv_txfm2d_add_4x4_ssse3`.
-    let _ = tx_size_;
-    let _ = eob;
-    let mut buf: [__m128i; 4] = [_mm_setzero_si128(); 4];
-    let tx_size: u8 = TX_4X4 as u8;
-    let mut shift: *const i8 = av1_inv_txfm_shift_ls[tx_size as usize];
-    let txw_idx: i32 = get_txw_idx(tx_size);
-    let txh_idx: i32 = get_txh_idx(tx_size);
-    let txfm_size_col: i32 = tx_size_wide[tx_size as usize];
-    let txfm_size_row: i32 = tx_size_high[tx_size as usize];
-    let row_txfm: transform_1d_ssse3 =
-        lowbd_txfm_all_1d_w4_arr[txw_idx as usize][hitx_1d_tab[tx_type as usize] as usize];
-    let col_txfm: transform_1d_ssse3 =
-        lowbd_txfm_all_1d_w4_arr[txh_idx as usize][vitx_1d_tab[tx_type as usize] as usize];
-    let mut ud_flip: i32 = 0;
-    let mut lr_flip: i32 = 0;
-    get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
-    load_buffer_32bit_to_16bit_w4(input, txfm_size_row, buf.as_mut_ptr(), txfm_size_col);
-    row_txfm.unwrap()(buf.as_mut_ptr() as *const __m128i, buf.as_mut_ptr());
-    if lr_flip != 0 {
-        let mut temp: [__m128i; 4] = [_mm_setzero_si128(); 4];
-        flip_buf_sse2(buf.as_mut_ptr(), temp.as_mut_ptr(), txfm_size_col);
-        transpose_16bit_4x4(temp.as_mut_ptr() as *const __m128i, buf.as_mut_ptr());
-    } else {
-        transpose_16bit_4x4(buf.as_mut_ptr() as *const __m128i, buf.as_mut_ptr());
-    }
-    col_txfm.unwrap()(buf.as_mut_ptr() as *const __m128i, buf.as_mut_ptr());
-    round_shift_16bit_ssse3(buf.as_mut_ptr(), txfm_size_row, *shift.offset(1) as i32);
-    lowbd_write_buffer_4xn_sse2(buf.as_mut_ptr(), output, stride, ud_flip, txfm_size_row);
+    let mut buf = [_mm_setzero_si128(); 4];
+    let _p_buf = buf.as_mut_ptr();
+    lowbd_inv_txfm2d_add_4x4_ssse3_body(
+        (_rd_tab(&raw const av1_inv_txfm_shift_ls), _wr(_p_buf)),
+        (_tr4x4(_p_buf.cast_const(), _p_buf), _fn_tx2(_p_buf)),
+        (_rdu(output.cast_const()), _rd(_p_buf.cast_const())),
+        (_rda_b(input), _wru(output), tx_size_, tx_type, stride),
+        eob,
+        |a0, o0, o1| unsafe { transpose_16bit_4x4(a0.as_ptr().offset(o0), _p_buf.offset(o1)) },
+        |o0, a1, a2| unsafe { round_shift_16bit_ssse3(_p_buf.offset(o0), a1, a2) },
+    );
 }
 
 #[inline]
@@ -5051,27 +5089,21 @@ fn lowbd_get_recon_16x16_sse2(pred: __m128i, res0: __m128i, res1: __m128i) -> __
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn lowbd_write_buffer_16xn_sse2(
-    in_: *mut __m128i,
-    output: *mut u8,
-    stride: i32,
-    flipud: i32,
-    height: i32,
+fn lowbd_write_buffer_16xn_sse2_body(
+    (stride, flipud, height): (i32, i32, i32),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize) -> __m128i,
+    _op2: impl Fn(isize, __m128i),
 ) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`in_`, `output`) are valid for the region and alignment accessed by `lowbd_write_buffer_16xn_sse2`.
     let mut j: i32 = if flipud != 0 { height - 1 } else { 0 };
     let step: i32 = if flipud != 0 { -1 } else { 1 };
     {
         let mut i: i32 = 0;
         while i < height {
-            let mut v: __m128i =
-                _mm_loadu_si128(output.offset((i * stride) as isize) as *const __m128i);
-            let mut u: __m128i = lowbd_get_recon_16x16_sse2(
-                v,
-                *in_.offset(j as isize),
-                *in_.offset((j + height) as isize),
-            );
-            _mm_storeu_si128(output.offset((i * stride) as isize) as *mut __m128i, u);
+            let mut v: __m128i = _op0((i * stride) as isize);
+            let mut u: __m128i =
+                lowbd_get_recon_16x16_sse2(v, _op1(j as isize), _op1((j + height) as isize));
+            _op2((i * stride) as isize, u);
             i += 1;
             j += step;
         }
@@ -5080,30 +5112,52 @@ unsafe fn lowbd_write_buffer_16xn_sse2(
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn round_shift_ssse3(input: *const __m128i, output: *mut __m128i, size: i32) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `round_shift_ssse3`.
+fn round_shift_ssse3_body(
+    size: i32,
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize, __m128i),
+) {
     let scale: __m128i = _mm_set1_epi16((NewInvSqrt2 * 8) as i16);
     for i in 0..size {
-        *output.offset(i as isize) = _mm_mulhrs_epi16(*input.offset(i as isize), scale);
+        _op1(i as isize, _mm_mulhrs_epi16(_op0(i as isize), scale));
     }
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn lowbd_inv_txfm2d_add_no_identity_ssse3(
-    input: *const i32,
-    output: *mut u8,
-    stride: i32,
-    tx_type: u8,
-    tx_size: u8,
-    eob: i32,
+fn lowbd_inv_txfm2d_add_no_identity_ssse3_body<
+    _F0: Fn(usize, isize) -> i8,
+    _F1: Fn(isize, isize),
+    _F2: Fn(isize) -> __m128i,
+    _F3: Fn(usize, transform_1d_ssse3, isize, isize),
+    _F4: Fn(isize, __m128i),
+    _F5: Fn(usize, isize) -> __m128i,
+    _F6: Fn(isize) -> __m128i,
+    _F7: Fn(isize) -> i64,
+    _F8: Fn(isize, __m128i),
+    _F9: Fn(isize, i64),
+>(
+    (_op4, tx_type): (_F0, u8),
+    (_op7, _op0): (_F1, _F2),
+    (_op3, _op1, tx_size): (_F3, _F4, u8),
+    (_op2, _op10): (_F5, _F6),
+    (_op13, _op12, _op14): (_F7, _F8, _F9),
+    (stride, eob): (i32, i32),
+    _op5: impl Fn(usize, isize, i32, i32),
+    _op6: impl Fn(&[__m128i], isize, isize),
 ) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_inv_txfm2d_add_no_identity_ssse3`.
-    let mut buf1: [__m128i; (64 * 8) as usize] = [_mm_setzero_si128(); (64 * 8) as usize];
     let mut eobx: i32 = 0;
     let mut eoby: i32 = 0;
-    get_eobx_eoby_scan_default(&raw mut eobx, &raw mut eoby, tx_size, eob);
-    let mut shift: *const i8 = av1_inv_txfm_shift_ls[tx_size as usize];
+    {
+        let (_ex, _ey) =
+            crate::simd::av1__common__x86__av1_inv_txfm_ssse3::get_eobx_eoby_scan_default_val(
+                tx_size, eob,
+            );
+        eobx = _ex;
+        eoby = _ey;
+    };
+    let _shift_ti: usize = tx_size as usize;
+    let mut shift: isize = 0_isize;
     let txw_idx: i32 = get_txw_idx(tx_size);
     let txh_idx: i32 = get_txh_idx(tx_size);
     let txfm_size_col: i32 = tx_size_wide[tx_size as usize];
@@ -5123,75 +5177,80 @@ unsafe fn lowbd_inv_txfm2d_add_no_identity_ssse3(
     debug_assert!(!row_txfm.is_none());
     let mut ud_flip: i32 = 0;
     let mut lr_flip: i32 = 0;
-    get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
+    {
+        let (_ud, _lr) = crate::av1::common::av1_txfm::flip_cfg(tx_type);
+        ud_flip = _ud;
+        lr_flip = _lr;
+    };
     for i in 0..buf_size_nonzero_h_div8 {
-        let mut buf0: [__m128i; 64] = [_mm_setzero_si128(); 64];
-        load_buffer_32bit_to_16bit(
-            input.offset((8 * i) as isize),
-            input_stride,
-            buf0.as_mut_ptr(),
-            buf_size_nonzero_w,
+        crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_32bit_to_16bit_body(
+            (input_stride, buf_size_nonzero_w),
+            |o| _op0((((8 * i) as isize) * 4_isize) + o),
+            &_op1,
         );
         if rect_type == 1 || rect_type == -1 {
-            round_shift_ssse3(
-                buf0.as_mut_ptr() as *const __m128i,
-                buf0.as_mut_ptr(),
-                buf_size_nonzero_w,
-            );
+            round_shift_ssse3_body(buf_size_nonzero_w, |_r0| _op2(0, _r0), &_op1);
         } // rect special code
-        row_txfm.unwrap()(buf0.as_mut_ptr() as *const __m128i, buf0.as_mut_ptr());
-        round_shift_16bit_ssse3(buf0.as_mut_ptr(), txfm_size_col, *shift as i32);
-        let mut _buf1: *mut __m128i = buf1.as_mut_ptr().offset((i * 8) as isize);
+        _op3(0, row_txfm, 0_isize, 0_isize);
+        _op5(0, 0_isize, txfm_size_col, _op4(_shift_ti, shift) as i32);
+        let mut _buf1: isize = (i * 8) as isize;
         if lr_flip != 0 {
             for j in 0..buf_size_w_div8 {
                 let mut temp: [__m128i; 8] = [_mm_setzero_si128(); 8];
-                flip_buf_sse2(
-                    buf0.as_mut_ptr().offset((8 * j) as isize),
-                    temp.as_mut_ptr(),
-                    8,
-                );
-                transpose_16bit_8x8(
-                    temp.as_mut_ptr() as *const __m128i,
-                    _buf1.offset((txfm_size_row * (buf_size_w_div8 - 1 - j)) as isize),
+                {
+                    let _fsz = 8;
+                    for _fi in 0.._fsz {
+                        temp[(_fsz - _fi - 1) as usize] = _op2(0, ((8 * j) as isize) + _fi);
+                    }
+                };
+                _op6(
+                    &temp[..],
+                    0_isize,
+                    _buf1 + ((txfm_size_row * (buf_size_w_div8 - 1 - j)) as isize),
                 );
             }
         } else {
             for j in 0..buf_size_w_div8 {
-                transpose_16bit_8x8(
-                    buf0.as_mut_ptr().offset((8 * j) as isize) as *const __m128i,
-                    _buf1.offset((txfm_size_row * j) as isize),
-                );
+                _op7((8 * j) as isize, _buf1 + ((txfm_size_row * j) as isize));
             }
         }
     }
     for i in 0..buf_size_w_div8 {
-        col_txfm.unwrap()(
-            buf1.as_mut_ptr().offset((i * txfm_size_row) as isize) as *const __m128i,
-            buf1.as_mut_ptr().offset((i * txfm_size_row) as isize),
+        _op3(
+            1,
+            col_txfm,
+            (i * txfm_size_row) as isize,
+            (i * txfm_size_row) as isize,
         );
-        round_shift_16bit_ssse3(
-            buf1.as_mut_ptr().offset((i * txfm_size_row) as isize),
+        _op5(
+            1,
+            (i * txfm_size_row) as isize,
             txfm_size_row,
-            *shift.offset(1) as i32,
+            _op4(_shift_ti, shift + 1_isize) as i32,
         );
     }
     if txfm_size_col >= 16 {
         for i in 0..(txfm_size_col >> 4) {
-            lowbd_write_buffer_16xn_sse2(
-                buf1.as_mut_ptr().offset((i * txfm_size_row * 2) as isize),
-                output.offset((16 * i) as isize),
-                stride,
-                ud_flip,
-                txfm_size_row,
+            lowbd_write_buffer_16xn_sse2_body(
+                (stride, ud_flip, txfm_size_row),
+                |o| _op10(((16 * i) as isize) + o),
+                |o| _op2(1, ((i * txfm_size_row * 2) as isize) + o),
+                |o, v| _op12(((16 * i) as isize) + o, v),
             );
         }
     } else if txfm_size_col == 8 {
-        lowbd_write_buffer_8xn_sse2(buf1.as_mut_ptr(), output, stride, ud_flip, txfm_size_row);
+        lowbd_write_buffer_8xn_sse2_body(
+            (stride, ud_flip, txfm_size_row),
+            &_op13,
+            |_r0| _op2(1, _r0),
+            &_op14,
+        );
     }
 }
 
+#[inline]
 #[target_feature(enable = "ssse3")]
-pub unsafe fn av1_lowbd_inv_txfm2d_add_h_identity_ssse3(
+unsafe fn lowbd_inv_txfm2d_add_no_identity_ssse3(
     input: *const i32,
     output: *mut u8,
     stride: i32,
@@ -5199,11 +5258,52 @@ pub unsafe fn av1_lowbd_inv_txfm2d_add_h_identity_ssse3(
     tx_size: u8,
     eob: i32,
 ) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_inv_txfm2d_add_h_identity_ssse3`.
-    let mut shift: *const i8 = av1_inv_txfm_shift_ls[tx_size as usize];
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_inv_txfm2d_add_no_identity_ssse3`.
+    let mut buf1 = [_mm_setzero_si128(); (64 * 8) as usize];
+    let mut buf0 = [_mm_setzero_si128(); 64];
+    let (_p_buf1, _p_buf0) = (buf1.as_mut_ptr(), buf0.as_mut_ptr());
+    lowbd_inv_txfm2d_add_no_identity_ssse3_body(
+        (_rd_tab(&raw const av1_inv_txfm_shift_ls), tx_type),
+        (_tr8x8(_p_buf0.cast_const(), _p_buf1), _rda_b(input)),
+        (_fn_tx2_n([_p_buf0, _p_buf1]), _wr(_p_buf0), tx_size),
+        (_rdm_n([_p_buf0, _p_buf1]), _rdu(output.cast_const())),
+        (_rdu(output.cast_const()), _wru(output), _wru(output)),
+        (stride, eob),
+        |i: usize, o0, a1, a2| unsafe {
+            round_shift_16bit_ssse3([_p_buf0, _p_buf1][i].offset(o0), a1, a2)
+        },
+        |a0, o0, o1| unsafe { transpose_16bit_8x8(a0.as_ptr().offset(o0), _p_buf1.offset(o1)) },
+    );
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn av1_lowbd_inv_txfm2d_add_h_identity_ssse3_body<
+    _F0: Fn(usize, isize) -> i8,
+    _F1: Fn(isize, isize),
+    _F2: Fn(isize, i64),
+    _F3: Fn(isize) -> i64,
+    _F4: Fn(isize) -> __m128i,
+    _F5: Fn(transform_1d_ssse3, isize, isize),
+>(
+    (_op0, tx_type): (_F0, u8),
+    (_op2, _op6): (_F1, _F2),
+    (_op4, _op5): (_F3, _F4),
+    (_op3, tx_size, stride, eob): (_F5, u8, i32, i32),
+    _op1: impl Fn(isize, isize, i32, i32, i32, i32, i32),
+) {
+    let _shift_ti: usize = tx_size as usize;
+    let mut shift: isize = 0_isize;
     let mut eobx: i32 = 0;
     let mut eoby: i32 = 0;
-    get_eobx_eoby_scan_h_identity(&raw mut eobx, &raw mut eoby, tx_size, eob);
+    {
+        let (_ex, _ey) =
+            crate::simd::av1__common__x86__av1_inv_txfm_ssse3::get_eobx_eoby_scan_h_identity_val(
+                tx_size, eob,
+            );
+        eobx = _ex;
+        eoby = _ey;
+    };
     let txw_idx: i32 = get_txw_idx(tx_size);
     let txh_idx: i32 = get_txh_idx(tx_size);
     let txfm_size_col: i32 = tx_size_wide[tx_size as usize];
@@ -5219,38 +5319,40 @@ pub unsafe fn av1_lowbd_inv_txfm2d_add_h_identity_ssse3(
     debug_assert!(!col_txfm.is_none());
     let mut ud_flip: i32 = 0;
     let mut lr_flip: i32 = 0;
-    get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
+    {
+        let (_ud, _lr) = crate::av1::common::av1_txfm::flip_cfg(tx_type);
+        ud_flip = _ud;
+        lr_flip = _lr;
+    };
     for i in 0..buf_size_w_div8 {
-        let mut buf0: [__m128i; 64] = [_mm_setzero_si128(); 64];
         for j in 0..buf_size_h_div8 {
-            let mut buf0_cur: *mut __m128i = buf0.as_mut_ptr().offset((j * 8) as isize);
-            let mut input_cur: *const i32 = input
-                .offset((i * 8 * input_stride) as isize)
-                .offset((j * 8) as isize);
-            iidentity_row_8xn_ssse3(
+            let mut buf0_cur: isize = (j * 8) as isize;
+            let mut input_cur: isize = ((i * 8 * input_stride) as isize) + ((j * 8) as isize);
+            _op1(
                 buf0_cur,
                 input_cur,
                 input_stride,
-                *shift as i32,
+                _op0(_shift_ti, shift) as i32,
                 8,
                 txw_idx,
                 rect_type,
             );
-            transpose_16bit_8x8(buf0_cur as *const __m128i, buf0_cur);
+            _op2(buf0_cur, buf0_cur);
         }
-        col_txfm.unwrap()(buf0.as_mut_ptr() as *const __m128i, buf0.as_mut_ptr());
-        let mut mshift: __m128i = _mm_set1_epi16((1 << (15 + *shift.offset(1) as i32)) as i16);
+        _op3(col_txfm, 0_isize, 0_isize);
+        let mut mshift: __m128i =
+            _mm_set1_epi16((1 << (15 + _op0(_shift_ti, shift + 1_isize) as i32)) as i16);
         let mut k: i32 = if ud_flip != 0 { txfm_size_row - 1 } else { 0 };
         let step: i32 = if ud_flip != 0 { -1 } else { 1 };
-        let mut out: *mut u8 = output.offset((8 * i) as isize);
+        let mut out: isize = (8 * i) as isize;
         {
             let mut j: i32 = 0;
             while j < txfm_size_row {
-                let v: __m128i = _mm_loadl_epi64(out as *const __m128i);
-                let mut res: __m128i = _mm_mulhrs_epi16(buf0[k as usize], mshift);
+                let v: __m128i = _mm_cvtsi64_si128(_op4(out));
+                let mut res: __m128i = _mm_mulhrs_epi16(_op5(k as isize), mshift);
                 let u: __m128i = lowbd_get_recon_8x8_sse2(v, res);
-                _mm_storel_epi64(out as *mut __m128i, u);
-                out = out.offset(stride as isize);
+                _op6(out, _mm_cvtsi128_si64(u));
+                out = out + (stride as isize);
                 j += 1;
                 k += step;
             }
@@ -5259,7 +5361,7 @@ pub unsafe fn av1_lowbd_inv_txfm2d_add_h_identity_ssse3(
 }
 
 #[target_feature(enable = "ssse3")]
-pub unsafe fn av1_lowbd_inv_txfm2d_add_v_identity_ssse3(
+pub unsafe fn av1_lowbd_inv_txfm2d_add_h_identity_ssse3(
     input: *const i32,
     output: *mut u8,
     stride: i32,
@@ -5267,12 +5369,52 @@ pub unsafe fn av1_lowbd_inv_txfm2d_add_v_identity_ssse3(
     tx_size: u8,
     eob: i32,
 ) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_inv_txfm2d_add_v_identity_ssse3`.
-    let mut buf1: [__m128i; 64] = [_mm_setzero_si128(); 64];
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_inv_txfm2d_add_h_identity_ssse3`.
+    let mut buf0 = [_mm_setzero_si128(); 64];
+    let _p_buf0 = buf0.as_mut_ptr();
+    av1_lowbd_inv_txfm2d_add_h_identity_ssse3_body(
+        (_rd_tab(&raw const av1_inv_txfm_shift_ls), tx_type),
+        (_tr8x8(_p_buf0.cast_const(), _p_buf0), _wru(output)),
+        (_rdu(output.cast_const()), _rd(_p_buf0.cast_const())),
+        (_fn_tx2(_p_buf0), tx_size, stride, eob),
+        |o0, o1, a2, a3, a4, a5, a6| unsafe {
+            iidentity_row_8xn_ssse3(_p_buf0.offset(o0), input.offset(o1), a2, a3, a4, a5, a6)
+        },
+    );
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn av1_lowbd_inv_txfm2d_add_v_identity_ssse3_body<
+    _F0: Fn(usize, isize) -> i8,
+    _F1: Fn(isize, isize),
+    _F2: Fn(isize) -> __m128i,
+    _F3: Fn(usize, isize) -> __m128i,
+    _F4: Fn(isize) -> i64,
+    _F5: Fn(transform_1d_ssse3, isize, isize),
+    _F6: Fn(isize, __m128i),
+    _F7: Fn(isize, i64),
+>(
+    (_op4, tx_type): (_F0, u8),
+    (_op7, _op0): (_F1, _F2),
+    (_op2, _op9): (_F3, _F4),
+    (_op3, _op1, _op10, tx_size): (_F5, _F6, _F7, u8),
+    (stride, eob): (i32, i32),
+    _op5: impl Fn(isize, i32, i32),
+    _op6: impl Fn(&[__m128i], isize, isize),
+) {
     let mut eobx: i32 = 0;
     let mut eoby: i32 = 0;
-    get_eobx_eoby_scan_v_identity(&raw mut eobx, &raw mut eoby, tx_size, eob);
-    let mut shift: *const i8 = av1_inv_txfm_shift_ls[tx_size as usize];
+    {
+        let (_ex, _ey) =
+            crate::simd::av1__common__x86__av1_inv_txfm_ssse3::get_eobx_eoby_scan_v_identity_val(
+                tx_size, eob,
+            );
+        eobx = _ex;
+        eoby = _ey;
+    };
+    let _shift_ti: usize = tx_size as usize;
+    let mut shift: isize = 0_isize;
     let txw_idx: i32 = get_txw_idx(tx_size);
     let txh_idx: i32 = get_txh_idx(tx_size);
     let txfm_size_col: i32 = tx_size_wide[tx_size as usize];
@@ -5288,62 +5430,106 @@ pub unsafe fn av1_lowbd_inv_txfm2d_add_v_identity_ssse3(
     debug_assert!(!row_txfm.is_none());
     let mut ud_flip: i32 = 0;
     let mut lr_flip: i32 = 0;
-    get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
+    {
+        let (_ud, _lr) = crate::av1::common::av1_txfm::flip_cfg(tx_type);
+        ud_flip = _ud;
+        lr_flip = _lr;
+    };
     for i in 0..buf_size_h_div8 {
-        let mut buf0: [__m128i; 64] = [_mm_setzero_si128(); 64];
-        load_buffer_32bit_to_16bit(
-            input.offset((i * 8) as isize),
-            input_stride,
-            buf0.as_mut_ptr(),
-            buf_size_nonzero_w,
+        crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_32bit_to_16bit_body(
+            (input_stride, buf_size_nonzero_w),
+            |o| _op0((((i * 8) as isize) * 4_isize) + o),
+            &_op1,
         );
         if rect_type == 1 || rect_type == -1 {
-            round_shift_ssse3(
-                buf0.as_mut_ptr() as *const __m128i,
-                buf0.as_mut_ptr(),
-                buf_size_nonzero_w,
-            );
+            round_shift_ssse3_body(buf_size_nonzero_w, |_r0| _op2(0, _r0), &_op1);
         } // rect special code
-        row_txfm.unwrap()(buf0.as_mut_ptr() as *const __m128i, buf0.as_mut_ptr());
-        round_shift_16bit_ssse3(buf0.as_mut_ptr(), txfm_size_col, *shift as i32);
-        let mut _buf1: *mut __m128i = buf1.as_mut_ptr();
+        _op3(row_txfm, 0_isize, 0_isize);
+        _op5(0_isize, txfm_size_col, _op4(_shift_ti, shift) as i32);
+        let mut _buf1: isize = 0_isize;
         if lr_flip != 0 {
             for j in 0..buf_size_w_div8 {
                 let mut temp: [__m128i; 8] = [_mm_setzero_si128(); 8];
-                flip_buf_sse2(
-                    buf0.as_mut_ptr().offset((8 * j) as isize),
-                    temp.as_mut_ptr(),
-                    8,
-                );
-                transpose_16bit_8x8(
-                    temp.as_mut_ptr() as *const __m128i,
-                    _buf1.offset((8 * (buf_size_w_div8 - 1 - j)) as isize),
+                {
+                    let _fsz = 8;
+                    for _fi in 0.._fsz {
+                        temp[(_fsz - _fi - 1) as usize] = _op2(0, ((8 * j) as isize) + _fi);
+                    }
+                };
+                _op6(
+                    &temp[..],
+                    0_isize,
+                    _buf1 + ((8 * (buf_size_w_div8 - 1 - j)) as isize),
                 );
             }
         } else {
             for j in 0..buf_size_w_div8 {
-                transpose_16bit_8x8(
-                    buf0.as_mut_ptr().offset((8 * j) as isize) as *const __m128i,
-                    _buf1.offset((8 * j) as isize),
-                );
+                _op7((8 * j) as isize, _buf1 + ((8 * j) as isize));
             }
         }
         for j in 0..buf_size_w_div8 {
-            iidentity_col_8xn_ssse3(
-                output
-                    .offset((i * 8 * stride) as isize)
-                    .offset((j * 8) as isize),
-                stride,
-                buf1.as_mut_ptr().offset((j * 8) as isize),
-                *shift.offset(1) as i32,
-                8,
-                txh_idx,
+            iidentity_col_8xn_ssse3_body(
+                (stride, _op4(_shift_ti, shift + 1_isize) as i32, 8, txh_idx),
+                |o| _op2(1, ((j * 8) as isize) + o),
+                |o| _op9((((i * 8 * stride) as isize) + ((j * 8) as isize)) + o),
+                |o, v| _op10((((i * 8 * stride) as isize) + ((j * 8) as isize)) + o, v),
             );
         }
     }
 }
 
+#[target_feature(enable = "ssse3")]
+pub unsafe fn av1_lowbd_inv_txfm2d_add_v_identity_ssse3(
+    input: *const i32,
+    output: *mut u8,
+    stride: i32,
+    tx_type: u8,
+    tx_size: u8,
+    eob: i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_inv_txfm2d_add_v_identity_ssse3`.
+    let (mut buf1, mut buf0) = ([_mm_setzero_si128(); 64], [_mm_setzero_si128(); 64]);
+    let (_p_buf1, _p_buf0) = (buf1.as_mut_ptr(), buf0.as_mut_ptr());
+    av1_lowbd_inv_txfm2d_add_v_identity_ssse3_body(
+        (_rd_tab(&raw const av1_inv_txfm_shift_ls), tx_type),
+        (_tr8x8(_p_buf0.cast_const(), _p_buf1), _rda_b(input)),
+        (_rdm_n([_p_buf0, _p_buf1]), _rdu(output.cast_const())),
+        (_fn_tx2(_p_buf0), _wr(_p_buf0), _wru(output), tx_size),
+        (stride, eob),
+        |o0, a1, a2| unsafe { round_shift_16bit_ssse3(_p_buf0.offset(o0), a1, a2) },
+        |a0, o0, o1| unsafe { transpose_16bit_8x8(a0.as_ptr().offset(o0), _p_buf1.offset(o1)) },
+    );
+}
+
 // for 32x32,32x64,64x32,64x64,32x8,8x32,16x32,32x16,64x16,16x64
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn lowbd_inv_txfm2d_add_universe_ssse3_body(
+    (stride, tx_type, tx_size, eob): (i32, u8, u8, i32),
+    _op0: impl Fn(i32, u8, u8, i32),
+    _op1: impl Fn(i32, u8),
+    _op2: impl Fn(i32, u8, u8, i32),
+    _op3: impl Fn(i32, u8, u8, i32),
+) {
+    match tx_type as i32 {
+        DCT_DCT => {
+            _op0(stride, tx_type, tx_size, eob);
+        }
+        IDTX => {
+            _op1(stride, tx_size);
+        }
+        V_DCT | V_ADST | V_FLIPADST => {
+            _op2(stride, tx_type, tx_size, eob);
+        }
+        H_DCT | H_ADST | H_FLIPADST => {
+            _op3(stride, tx_type, tx_size, eob);
+        }
+        _ => {
+            _op0(stride, tx_type, tx_size, eob);
+        }
+    }
+}
+
 #[inline]
 #[target_feature(enable = "ssse3")]
 unsafe fn lowbd_inv_txfm2d_add_universe_ssse3(
@@ -5355,23 +5541,88 @@ unsafe fn lowbd_inv_txfm2d_add_universe_ssse3(
     eob: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_inv_txfm2d_add_universe_ssse3`.
-    match tx_type as i32 {
-        DCT_DCT => {
-            lowbd_inv_txfm2d_add_no_identity_ssse3(input, output, stride, tx_type, tx_size, eob);
-        }
-        IDTX => {
-            av1_lowbd_inv_txfm2d_add_idtx_ssse3(input, output, stride, tx_size);
-        }
-        V_DCT | V_ADST | V_FLIPADST => {
-            av1_lowbd_inv_txfm2d_add_h_identity_ssse3(input, output, stride, tx_type, tx_size, eob);
-        }
-        H_DCT | H_ADST | H_FLIPADST => {
-            av1_lowbd_inv_txfm2d_add_v_identity_ssse3(input, output, stride, tx_type, tx_size, eob);
-        }
-        _ => {
-            lowbd_inv_txfm2d_add_no_identity_ssse3(input, output, stride, tx_type, tx_size, eob);
-        }
+    lowbd_inv_txfm2d_add_universe_ssse3_body(
+        (stride, tx_type, tx_size, eob),
+        |a2, a3, a4, a5| unsafe {
+            lowbd_inv_txfm2d_add_no_identity_ssse3(input, output, a2, a3, a4, a5)
+        },
+        |a2, a3| unsafe { av1_lowbd_inv_txfm2d_add_idtx_ssse3(input, output, a2, a3) },
+        |a2, a3, a4, a5| unsafe {
+            av1_lowbd_inv_txfm2d_add_h_identity_ssse3(input, output, a2, a3, a4, a5)
+        },
+        |a2, a3, a4, a5| unsafe {
+            av1_lowbd_inv_txfm2d_add_v_identity_ssse3(input, output, a2, a3, a4, a5)
+        },
+    );
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn lowbd_inv_txfm2d_add_4x8_ssse3_body<
+    _F0: Fn(usize, isize) -> i8,
+    _F1: Fn(isize, __m128i),
+    _F2: Fn(isize, isize),
+    _F3: Fn(transform_1d_ssse3, isize, isize),
+    _F4: Fn(isize) -> i32,
+    _F5: Fn(isize) -> __m128i,
+    _F6: Fn(isize) -> __m128i,
+    _F7: Fn(isize, i32),
+>(
+    (_op6, _op1): (_F0, _F1),
+    (_op5, _op3): (_F2, _F3),
+    (_op8, _op2): (_F4, _F5),
+    (_op0, _op9, tx_size_, tx_type, stride): (_F6, _F7, u8, u8, i32),
+    eob: i32,
+    _op4: impl Fn(&[__m128i], isize, isize),
+    _op7: impl Fn(isize, i32, i32),
+) {
+    let _ = tx_size_;
+    let _ = eob;
+    let tx_size: u8 = TX_4X8 as u8;
+    let _shift_ti: usize = tx_size as usize;
+    let mut shift: isize = 0_isize;
+    let txw_idx: i32 = get_txw_idx(tx_size);
+    let txh_idx: i32 = get_txh_idx(tx_size);
+    let txfm_size_col: i32 = tx_size_wide[tx_size as usize];
+    let txfm_size_row: i32 = tx_size_high[tx_size as usize];
+    let row_txfm: transform_1d_ssse3 =
+        lowbd_txfm_all_1d_w8_arr[txw_idx as usize][hitx_1d_tab[tx_type as usize] as usize];
+    let col_txfm: transform_1d_ssse3 =
+        lowbd_txfm_all_1d_w4_arr[txh_idx as usize][vitx_1d_tab[tx_type as usize] as usize];
+    let mut ud_flip: i32 = 0;
+    let mut lr_flip: i32 = 0;
+    {
+        let (_ud, _lr) = crate::av1::common::av1_txfm::flip_cfg(tx_type);
+        ud_flip = _ud;
+        lr_flip = _lr;
+    };
+    crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_32bit_to_16bit_body(
+        (txfm_size_row, txfm_size_col),
+        &_op0,
+        &_op1,
+    );
+    round_shift_ssse3_body(txfm_size_col, &_op2, &_op1); // rect special code
+    _op3(row_txfm, 0_isize, 0_isize);
+    // round_shift_16bit_ssse3(buf, txfm_size_col, shift[0]);// shift[0] is 0
+    if lr_flip != 0 {
+        let mut temp: [__m128i; 4] = [_mm_setzero_si128(); 4];
+        {
+            let _fsz = txfm_size_col as isize;
+            for _fi in 0.._fsz {
+                temp[(_fsz - _fi - 1) as usize] = _op2((0_isize) + _fi);
+            }
+        };
+        _op4(&temp[..], 0_isize, 0_isize);
+    } else {
+        _op5(0_isize, 0_isize);
     }
+    _op3(col_txfm, 0_isize, 0_isize);
+    _op7(
+        0_isize,
+        txfm_size_row,
+        _op6(_shift_ti, shift + 1_isize) as i32,
+    );
+    lowbd_write_buffer_4xn_sse2_body((stride, ud_flip, txfm_size_row), &_op8, &_op2, &_op9);
 }
 
 #[inline]
@@ -5385,40 +5636,86 @@ unsafe fn lowbd_inv_txfm2d_add_4x8_ssse3(
     eob: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_inv_txfm2d_add_4x8_ssse3`.
+    let mut buf = [_mm_setzero_si128(); 8];
+    let _p_buf = buf.as_mut_ptr();
+    lowbd_inv_txfm2d_add_4x8_ssse3_body(
+        (_rd_tab(&raw const av1_inv_txfm_shift_ls), _wr(_p_buf)),
+        (_tr8x4(_p_buf.cast_const(), _p_buf), _fn_tx2(_p_buf)),
+        (_rdu(output.cast_const()), _rd(_p_buf.cast_const())),
+        (_rda_b(input), _wru(output), tx_size_, tx_type, stride),
+        eob,
+        |a0, o0, o1| unsafe { transpose_16bit_8x4(a0.as_ptr().offset(o0), _p_buf.offset(o1)) },
+        |o0, a1, a2| unsafe { round_shift_16bit_ssse3(_p_buf.offset(o0), a1, a2) },
+    );
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn lowbd_inv_txfm2d_add_8x4_ssse3_body<
+    _F0: Fn(usize, isize) -> i8,
+    _F1: Fn(isize, __m128i),
+    _F2: Fn(isize, isize),
+    _F3: Fn(transform_1d_ssse3, isize, isize),
+    _F4: Fn(isize) -> i64,
+    _F5: Fn(isize) -> __m128i,
+    _F6: Fn(isize) -> __m128i,
+    _F7: Fn(isize, i64),
+>(
+    (_op6, _op1): (_F0, _F1),
+    (_op5, _op3): (_F2, _F3),
+    (_op8, _op2): (_F4, _F5),
+    (_op0, _op9, tx_size_, tx_type, stride): (_F6, _F7, u8, u8, i32),
+    eob: i32,
+    _op4: impl Fn(&[__m128i], isize, isize),
+    _op7: impl Fn(isize, i32, i32),
+) {
     let _ = tx_size_;
     let _ = eob;
-    let mut buf: [__m128i; 8] = [_mm_setzero_si128(); 8];
-    let tx_size: u8 = TX_4X8 as u8;
-    let mut shift: *const i8 = av1_inv_txfm_shift_ls[tx_size as usize];
+    let tx_size: u8 = TX_8X4 as u8;
+    let _shift_ti: usize = tx_size as usize;
+    let mut shift: isize = 0_isize;
     let txw_idx: i32 = get_txw_idx(tx_size);
     let txh_idx: i32 = get_txh_idx(tx_size);
     let txfm_size_col: i32 = tx_size_wide[tx_size as usize];
     let txfm_size_row: i32 = tx_size_high[tx_size as usize];
     let row_txfm: transform_1d_ssse3 =
-        lowbd_txfm_all_1d_w8_arr[txw_idx as usize][hitx_1d_tab[tx_type as usize] as usize];
+        lowbd_txfm_all_1d_w4_arr[txw_idx as usize][hitx_1d_tab[tx_type as usize] as usize];
     let col_txfm: transform_1d_ssse3 =
-        lowbd_txfm_all_1d_w4_arr[txh_idx as usize][vitx_1d_tab[tx_type as usize] as usize];
+        lowbd_txfm_all_1d_w8_arr[txh_idx as usize][vitx_1d_tab[tx_type as usize] as usize];
     let mut ud_flip: i32 = 0;
     let mut lr_flip: i32 = 0;
-    get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
-    load_buffer_32bit_to_16bit(input, txfm_size_row, buf.as_mut_ptr(), txfm_size_col);
-    round_shift_ssse3(
-        buf.as_mut_ptr() as *const __m128i,
-        buf.as_mut_ptr(),
-        txfm_size_col,
-    ); // rect special code
-    row_txfm.unwrap()(buf.as_mut_ptr() as *const __m128i, buf.as_mut_ptr());
-    // round_shift_16bit_ssse3(buf, txfm_size_col, shift[0]);// shift[0] is 0
+    {
+        let (_ud, _lr) = crate::av1::common::av1_txfm::flip_cfg(tx_type);
+        ud_flip = _ud;
+        lr_flip = _lr;
+    };
+    crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_32bit_to_16bit_w4_body(
+        (txfm_size_row, txfm_size_col),
+        &_op0,
+        &_op1,
+    );
+    round_shift_ssse3_body(txfm_size_col, &_op2, &_op1); // rect special code
+    _op3(row_txfm, 0_isize, 0_isize);
+    // round_shift_16bit_ssse3(buf, txfm_size_col, shift[0]); // shift[0] is 0
     if lr_flip != 0 {
-        let mut temp: [__m128i; 4] = [_mm_setzero_si128(); 4];
-        flip_buf_sse2(buf.as_mut_ptr(), temp.as_mut_ptr(), txfm_size_col);
-        transpose_16bit_8x4(temp.as_mut_ptr() as *const __m128i, buf.as_mut_ptr());
+        let mut temp: [__m128i; 8] = [_mm_setzero_si128(); 8];
+        {
+            let _fsz = txfm_size_col as isize;
+            for _fi in 0.._fsz {
+                temp[(_fsz - _fi - 1) as usize] = _op2((0_isize) + _fi);
+            }
+        };
+        _op4(&temp[..], 0_isize, 0_isize);
     } else {
-        transpose_16bit_8x4(buf.as_mut_ptr() as *const __m128i, buf.as_mut_ptr());
+        _op5(0_isize, 0_isize);
     }
-    col_txfm.unwrap()(buf.as_mut_ptr() as *const __m128i, buf.as_mut_ptr());
-    round_shift_16bit_ssse3(buf.as_mut_ptr(), txfm_size_row, *shift.offset(1) as i32);
-    lowbd_write_buffer_4xn_sse2(buf.as_mut_ptr(), output, stride, ud_flip, txfm_size_row);
+    _op3(col_txfm, 0_isize, 0_isize);
+    _op7(
+        0_isize,
+        txfm_size_row,
+        _op6(_shift_ti, shift + 1_isize) as i32,
+    );
+    lowbd_write_buffer_8xn_sse2_body((stride, ud_flip, txfm_size_row), &_op8, &_op2, &_op9);
 }
 
 #[inline]
@@ -5432,40 +5729,107 @@ unsafe fn lowbd_inv_txfm2d_add_8x4_ssse3(
     eob: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_inv_txfm2d_add_8x4_ssse3`.
+    let mut buf = [_mm_setzero_si128(); 8];
+    let _p_buf = buf.as_mut_ptr();
+    lowbd_inv_txfm2d_add_8x4_ssse3_body(
+        (_rd_tab(&raw const av1_inv_txfm_shift_ls), _wr(_p_buf)),
+        (_tr4x8(_p_buf.cast_const(), _p_buf), _fn_tx2(_p_buf)),
+        (_rdu(output.cast_const()), _rd(_p_buf.cast_const())),
+        (_rda_b(input), _wru(output), tx_size_, tx_type, stride),
+        eob,
+        |a0, o0, o1| unsafe { transpose_16bit_4x8(a0.as_ptr().offset(o0), _p_buf.offset(o1)) },
+        |o0, a1, a2| unsafe { round_shift_16bit_ssse3(_p_buf.offset(o0), a1, a2) },
+    );
+}
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn lowbd_inv_txfm2d_add_4x16_ssse3_body<
+    _F0: Fn(usize, isize) -> i8,
+    _F1: Fn(isize, __m128i),
+    _F2: Fn(isize, isize),
+    _F3: Fn(transform_1d_ssse3, isize, isize),
+    _F4: Fn(isize) -> i32,
+    _F5: Fn(isize) -> __m128i,
+    _F6: Fn(isize) -> __m128i,
+    _F7: Fn(isize, i32),
+>(
+    (_op4, _op1): (_F0, _F1),
+    (_op7, _op3): (_F2, _F3),
+    (_op8, _op2): (_F4, _F5),
+    (_op0, _op9, tx_size_, tx_type, stride): (_F6, _F7, u8, u8, i32),
+    eob: i32,
+    _op5: impl Fn(isize, i32, i32),
+    _op6: impl Fn(&[__m128i], isize, isize),
+) {
     let _ = tx_size_;
     let _ = eob;
-    let mut buf: [__m128i; 8] = [_mm_setzero_si128(); 8];
-    let tx_size: u8 = TX_8X4 as u8;
-    let mut shift: *const i8 = av1_inv_txfm_shift_ls[tx_size as usize];
+    let tx_size: u8 = TX_4X16 as u8;
+    let _shift_ti: usize = tx_size as usize;
+    let mut shift: isize = 0_isize;
     let txw_idx: i32 = get_txw_idx(tx_size);
     let txh_idx: i32 = get_txh_idx(tx_size);
     let txfm_size_col: i32 = tx_size_wide[tx_size as usize];
     let txfm_size_row: i32 = tx_size_high[tx_size as usize];
     let row_txfm: transform_1d_ssse3 =
-        lowbd_txfm_all_1d_w4_arr[txw_idx as usize][hitx_1d_tab[tx_type as usize] as usize];
+        lowbd_txfm_all_1d_w8_arr[txw_idx as usize][hitx_1d_tab[tx_type as usize] as usize];
     let col_txfm: transform_1d_ssse3 =
-        lowbd_txfm_all_1d_w8_arr[txh_idx as usize][vitx_1d_tab[tx_type as usize] as usize];
+        lowbd_txfm_all_1d_w4_arr[txh_idx as usize][vitx_1d_tab[tx_type as usize] as usize];
     let mut ud_flip: i32 = 0;
     let mut lr_flip: i32 = 0;
-    get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
-    load_buffer_32bit_to_16bit_w4(input, txfm_size_row, buf.as_mut_ptr(), txfm_size_col);
-    round_shift_ssse3(
-        buf.as_mut_ptr() as *const __m128i,
-        buf.as_mut_ptr(),
-        txfm_size_col,
-    ); // rect special code
-    row_txfm.unwrap()(buf.as_mut_ptr() as *const __m128i, buf.as_mut_ptr());
-    // round_shift_16bit_ssse3(buf, txfm_size_col, shift[0]); // shift[0] is 0
-    if lr_flip != 0 {
-        let mut temp: [__m128i; 8] = [_mm_setzero_si128(); 8];
-        flip_buf_sse2(buf.as_mut_ptr(), temp.as_mut_ptr(), txfm_size_col);
-        transpose_16bit_4x8(temp.as_mut_ptr() as *const __m128i, buf.as_mut_ptr());
-    } else {
-        transpose_16bit_4x8(buf.as_mut_ptr() as *const __m128i, buf.as_mut_ptr());
+    {
+        let (_ud, _lr) = crate::av1::common::av1_txfm::flip_cfg(tx_type);
+        ud_flip = _ud;
+        lr_flip = _lr;
+    };
+    let row_one_loop: i32 = 8;
+    for i in 0..2 {
+        let mut input_cur: isize = (i * row_one_loop) as isize;
+        let mut buf_cur: isize = (i * row_one_loop) as isize;
+        crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_32bit_to_16bit_body(
+            (txfm_size_row, txfm_size_col),
+            |o| _op0(((input_cur) * 4_isize) + o),
+            |o, v| _op1((buf_cur) + o, v),
+        );
+        if row_txfm == Some(iidentity4_ssse3) {
+            let scale: __m128i = pair_set_epi16(NewSqrt2, 3 << (NewSqrt2Bits - 1));
+            let ones: __m128i = _mm_set1_epi16(1);
+            for j in 0..4 {
+                let buf_lo: __m128i = _mm_unpacklo_epi16(_op2(buf_cur + (j as isize)), ones);
+                let buf_hi: __m128i = _mm_unpackhi_epi16(_op2(buf_cur + (j as isize)), ones);
+                let buf_32_lo: __m128i =
+                    _mm_srai_epi32::<{ NewSqrt2Bits + 1 }>(_mm_madd_epi16(buf_lo, scale));
+                let buf_32_hi: __m128i =
+                    _mm_srai_epi32::<{ NewSqrt2Bits + 1 }>(_mm_madd_epi16(buf_hi, scale));
+                _op1(
+                    buf_cur + (j as isize),
+                    _mm_packs_epi32(buf_32_lo, buf_32_hi),
+                );
+            }
+        } else {
+            _op3(row_txfm, buf_cur, buf_cur);
+            _op5(buf_cur, row_one_loop, _op4(_shift_ti, shift) as i32);
+        }
+        if lr_flip != 0 {
+            let mut temp: [__m128i; 8] = [_mm_setzero_si128(); 8];
+            {
+                let _fsz = txfm_size_col as isize;
+                for _fi in 0.._fsz {
+                    temp[(_fsz - _fi - 1) as usize] = _op2((buf_cur) + _fi);
+                }
+            };
+            _op6(&temp[..], 0_isize, buf_cur);
+        } else {
+            _op7(buf_cur, buf_cur);
+        }
     }
-    col_txfm.unwrap()(buf.as_mut_ptr() as *const __m128i, buf.as_mut_ptr());
-    round_shift_16bit_ssse3(buf.as_mut_ptr(), txfm_size_row, *shift.offset(1) as i32);
-    lowbd_write_buffer_8xn_sse2(buf.as_mut_ptr(), output, stride, ud_flip, txfm_size_row);
+    _op3(col_txfm, 0_isize, 0_isize);
+    _op5(
+        0_isize,
+        txfm_size_row,
+        _op4(_shift_ti, shift + 1_isize) as i32,
+    );
+    lowbd_write_buffer_4xn_sse2_body((stride, ud_flip, txfm_size_row), &_op8, &_op2, &_op9);
 }
 
 #[inline]
@@ -5479,70 +5843,115 @@ unsafe fn lowbd_inv_txfm2d_add_4x16_ssse3(
     eob: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_inv_txfm2d_add_4x16_ssse3`.
-    let _ = tx_size_;
-    let _ = eob;
-    let mut buf: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    let tx_size: u8 = TX_4X16 as u8;
-    let mut shift: *const i8 = av1_inv_txfm_shift_ls[tx_size as usize];
-    let txw_idx: i32 = get_txw_idx(tx_size);
-    let txh_idx: i32 = get_txh_idx(tx_size);
-    let txfm_size_col: i32 = tx_size_wide[tx_size as usize];
-    let txfm_size_row: i32 = tx_size_high[tx_size as usize];
-    let row_txfm: transform_1d_ssse3 =
-        lowbd_txfm_all_1d_w8_arr[txw_idx as usize][hitx_1d_tab[tx_type as usize] as usize];
-    let col_txfm: transform_1d_ssse3 =
-        lowbd_txfm_all_1d_w4_arr[txh_idx as usize][vitx_1d_tab[tx_type as usize] as usize];
-    let mut ud_flip: i32 = 0;
-    let mut lr_flip: i32 = 0;
-    get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
-    let row_one_loop: i32 = 8;
-    for i in 0..2 {
-        let mut input_cur: *const i32 = input.offset((i * row_one_loop) as isize);
-        let mut buf_cur: *mut __m128i = buf.as_mut_ptr().offset((i * row_one_loop) as isize);
-        load_buffer_32bit_to_16bit(input_cur, txfm_size_row, buf_cur, txfm_size_col);
-        if row_txfm == Some(iidentity4_ssse3) {
-            let scale: __m128i = pair_set_epi16(NewSqrt2, 3 << (NewSqrt2Bits - 1));
-            let ones: __m128i = _mm_set1_epi16(1);
-            for j in 0..4 {
-                let buf_lo: __m128i = _mm_unpacklo_epi16(*buf_cur.offset(j as isize), ones);
-                let buf_hi: __m128i = _mm_unpackhi_epi16(*buf_cur.offset(j as isize), ones);
-                let buf_32_lo: __m128i =
-                    _mm_srai_epi32::<{ NewSqrt2Bits + 1 }>(_mm_madd_epi16(buf_lo, scale));
-                let buf_32_hi: __m128i =
-                    _mm_srai_epi32::<{ NewSqrt2Bits + 1 }>(_mm_madd_epi16(buf_hi, scale));
-                *buf_cur.offset(j as isize) = _mm_packs_epi32(buf_32_lo, buf_32_hi);
-            }
-        } else {
-            row_txfm.unwrap()(buf_cur as *const __m128i, buf_cur);
-            round_shift_16bit_ssse3(buf_cur, row_one_loop, *shift as i32);
-        }
-        if lr_flip != 0 {
-            let mut temp: [__m128i; 8] = [_mm_setzero_si128(); 8];
-            flip_buf_sse2(buf_cur, temp.as_mut_ptr(), txfm_size_col);
-            transpose_16bit_8x4(temp.as_mut_ptr() as *const __m128i, buf_cur);
-        } else {
-            transpose_16bit_8x4(buf_cur as *const __m128i, buf_cur);
-        }
-    }
-    col_txfm.unwrap()(buf.as_mut_ptr() as *const __m128i, buf.as_mut_ptr());
-    round_shift_16bit_ssse3(buf.as_mut_ptr(), txfm_size_row, *shift.offset(1) as i32);
-    lowbd_write_buffer_4xn_sse2(buf.as_mut_ptr(), output, stride, ud_flip, txfm_size_row);
+    let mut buf = [_mm_setzero_si128(); 16];
+    let _p_buf = buf.as_mut_ptr();
+    lowbd_inv_txfm2d_add_4x16_ssse3_body(
+        (_rd_tab(&raw const av1_inv_txfm_shift_ls), _wr(_p_buf)),
+        (_tr8x4(_p_buf.cast_const(), _p_buf), _fn_tx2(_p_buf)),
+        (_rdu(output.cast_const()), _rd(_p_buf.cast_const())),
+        (_rda_b(input), _wru(output), tx_size_, tx_type, stride),
+        eob,
+        |o0, a1, a2| unsafe { round_shift_16bit_ssse3(_p_buf.offset(o0), a1, a2) },
+        |a0, o0, o1| unsafe { transpose_16bit_8x4(a0.as_ptr().offset(o0), _p_buf.offset(o1)) },
+    );
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-fn lowbd_inv_txfm2d_add_16x4_ssse3_simd_1(buf: &mut [__m128i; 16]) {
-    let scale: __m128i = pair_set_epi16(2 * NewSqrt2, 3 << (NewSqrt2Bits - 1));
-    let ones: __m128i = _mm_set1_epi16(1);
-    for j in 0..16 {
-        let buf_lo: __m128i = _mm_unpacklo_epi16(buf[j as usize], ones);
-        let buf_hi: __m128i = _mm_unpackhi_epi16(buf[j as usize], ones);
-        let buf_32_lo: __m128i =
-            _mm_srai_epi32::<{ NewSqrt2Bits + 1 }>(_mm_madd_epi16(buf_lo, scale));
-        let buf_32_hi: __m128i =
-            _mm_srai_epi32::<{ NewSqrt2Bits + 1 }>(_mm_madd_epi16(buf_hi, scale));
-        buf[j as usize] = _mm_packs_epi32(buf_32_lo, buf_32_hi);
+fn lowbd_inv_txfm2d_add_16x4_ssse3_body<
+    _F0: Fn(usize, isize) -> i8,
+    _F1: Fn(isize, __m128i),
+    _F2: Fn(isize, isize),
+    _F3: Fn(transform_1d_ssse3, isize, isize),
+    _F4: Fn(isize) -> i64,
+    _F5: Fn(isize) -> __m128i,
+    _F6: Fn(isize) -> __m128i,
+    _F7: Fn(isize, i64),
+>(
+    (_op4, _op1): (_F0, _F1),
+    (_op7, _op3): (_F2, _F3),
+    (_op8, _op2): (_F4, _F5),
+    (_op0, _op9, tx_size_, tx_type, stride): (_F6, _F7, u8, u8, i32),
+    eob: i32,
+    _op5: impl Fn(isize, i32, i32),
+    _op6: impl Fn(&[__m128i], isize, isize),
+) {
+    let _ = tx_size_;
+    let _ = eob;
+    let tx_size: u8 = TX_16X4 as u8;
+    let _shift_ti: usize = tx_size as usize;
+    let mut shift: isize = 0_isize;
+    let txw_idx: i32 = get_txw_idx(tx_size);
+    let txh_idx: i32 = get_txh_idx(tx_size);
+    let txfm_size_col: i32 = tx_size_wide[tx_size as usize];
+    let txfm_size_row: i32 = tx_size_high[tx_size as usize];
+    let buf_size_w_div8: i32 = txfm_size_col >> 3;
+    let row_txfm: transform_1d_ssse3 =
+        lowbd_txfm_all_1d_w4_arr[txw_idx as usize][hitx_1d_tab[tx_type as usize] as usize];
+    let col_txfm: transform_1d_ssse3 =
+        lowbd_txfm_all_1d_w8_arr[txh_idx as usize][vitx_1d_tab[tx_type as usize] as usize];
+    let mut ud_flip: i32 = 0;
+    let mut lr_flip: i32 = 0;
+    {
+        let (_ud, _lr) = crate::av1::common::av1_txfm::flip_cfg(tx_type);
+        ud_flip = _ud;
+        lr_flip = _lr;
+    };
+    let row_one_loop: i32 = 8;
+    crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_32bit_to_16bit_w4_body(
+        (txfm_size_row, txfm_size_col),
+        &_op0,
+        &_op1,
+    );
+    if row_txfm == Some(iidentity16_ssse3) {
+        let scale: __m128i = pair_set_epi16(2 * NewSqrt2, 3 << (NewSqrt2Bits - 1));
+        let ones: __m128i = _mm_set1_epi16(1);
+        for j in 0..16 {
+            let buf_lo: __m128i = _mm_unpacklo_epi16(_op2(j as isize), ones);
+            let buf_hi: __m128i = _mm_unpackhi_epi16(_op2(j as isize), ones);
+            let buf_32_lo: __m128i =
+                _mm_srai_epi32::<{ NewSqrt2Bits + 1 }>(_mm_madd_epi16(buf_lo, scale));
+            let buf_32_hi: __m128i =
+                _mm_srai_epi32::<{ NewSqrt2Bits + 1 }>(_mm_madd_epi16(buf_hi, scale));
+            _op1(j as isize, _mm_packs_epi32(buf_32_lo, buf_32_hi));
+        }
+    } else {
+        _op3(row_txfm, 0_isize, 0_isize);
+        _op5(0_isize, txfm_size_col, _op4(_shift_ti, shift) as i32);
     }
+    if lr_flip != 0 {
+        let mut temp: [__m128i; 16] = [_mm_setzero_si128(); 16];
+        {
+            let _fsz = 16;
+            for _fi in 0.._fsz {
+                temp[(_fsz - _fi - 1) as usize] = _op2((0_isize) + _fi);
+            }
+        };
+        _op6(&temp[..], 0_isize, 0_isize);
+        _op6(&temp[..], 8 as isize, 8_isize);
+    } else {
+        _op7(0_isize, 0_isize);
+        _op7(row_one_loop as isize, row_one_loop as isize);
+    }
+    for i in 0..buf_size_w_div8 {
+        _op3(
+            col_txfm,
+            (i * row_one_loop) as isize,
+            (i * row_one_loop) as isize,
+        );
+        _op5(
+            (i * row_one_loop) as isize,
+            txfm_size_row,
+            _op4(_shift_ti, shift + 1_isize) as i32,
+        );
+    }
+    lowbd_write_buffer_8xn_sse2_body((stride, ud_flip, 4), &_op8, &_op2, &_op9);
+    lowbd_write_buffer_8xn_sse2_body(
+        (stride, ud_flip, 4),
+        |o| _op8((8_isize) + o),
+        |o| _op2((8_isize) + o),
+        |o, v| _op9((8_isize) + o, v),
+    );
 }
 
 #[inline]
@@ -5556,64 +5965,16 @@ unsafe fn lowbd_inv_txfm2d_add_16x4_ssse3(
     eob: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_inv_txfm2d_add_16x4_ssse3`.
-    let _ = tx_size_;
-    let _ = eob;
-    let mut buf: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    let tx_size: u8 = TX_16X4 as u8;
-    let mut shift: *const i8 = av1_inv_txfm_shift_ls[tx_size as usize];
-    let txw_idx: i32 = get_txw_idx(tx_size);
-    let txh_idx: i32 = get_txh_idx(tx_size);
-    let txfm_size_col: i32 = tx_size_wide[tx_size as usize];
-    let txfm_size_row: i32 = tx_size_high[tx_size as usize];
-    let buf_size_w_div8: i32 = txfm_size_col >> 3;
-    let row_txfm: transform_1d_ssse3 =
-        lowbd_txfm_all_1d_w4_arr[txw_idx as usize][hitx_1d_tab[tx_type as usize] as usize];
-    let col_txfm: transform_1d_ssse3 =
-        lowbd_txfm_all_1d_w8_arr[txh_idx as usize][vitx_1d_tab[tx_type as usize] as usize];
-    let mut ud_flip: i32 = 0;
-    let mut lr_flip: i32 = 0;
-    get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
-    let row_one_loop: i32 = 8;
-    load_buffer_32bit_to_16bit_w4(input, txfm_size_row, buf.as_mut_ptr(), txfm_size_col);
-    if row_txfm == Some(iidentity16_ssse3) {
-        lowbd_inv_txfm2d_add_16x4_ssse3_simd_1(&mut buf);
-    } else {
-        row_txfm.unwrap()(buf.as_mut_ptr() as *const __m128i, buf.as_mut_ptr());
-        round_shift_16bit_ssse3(buf.as_mut_ptr(), txfm_size_col, *shift as i32);
-    }
-    if lr_flip != 0 {
-        let mut temp: [__m128i; 16] = [_mm_setzero_si128(); 16];
-        flip_buf_sse2(buf.as_mut_ptr(), temp.as_mut_ptr(), 16);
-        transpose_16bit_4x8(temp.as_mut_ptr() as *const __m128i, buf.as_mut_ptr());
-        transpose_16bit_4x8(
-            temp.as_mut_ptr().offset(8) as *const __m128i,
-            buf.as_mut_ptr().offset(8),
-        );
-    } else {
-        transpose_16bit_4x8(buf.as_mut_ptr() as *const __m128i, buf.as_mut_ptr());
-        transpose_16bit_4x8(
-            buf.as_mut_ptr().offset(row_one_loop as isize) as *const __m128i,
-            buf.as_mut_ptr().offset(row_one_loop as isize),
-        );
-    }
-    for i in 0..buf_size_w_div8 {
-        col_txfm.unwrap()(
-            buf.as_mut_ptr().offset((i * row_one_loop) as isize) as *const __m128i,
-            buf.as_mut_ptr().offset((i * row_one_loop) as isize),
-        );
-        round_shift_16bit_ssse3(
-            buf.as_mut_ptr().offset((i * row_one_loop) as isize),
-            txfm_size_row,
-            *shift.offset(1) as i32,
-        );
-    }
-    lowbd_write_buffer_8xn_sse2(buf.as_mut_ptr(), output, stride, ud_flip, 4);
-    lowbd_write_buffer_8xn_sse2(
-        buf.as_mut_ptr().offset(8),
-        output.offset(8),
-        stride,
-        ud_flip,
-        4,
+    let mut buf = [_mm_setzero_si128(); 16];
+    let _p_buf = buf.as_mut_ptr();
+    lowbd_inv_txfm2d_add_16x4_ssse3_body(
+        (_rd_tab(&raw const av1_inv_txfm_shift_ls), _wr(_p_buf)),
+        (_tr4x8(_p_buf.cast_const(), _p_buf), _fn_tx2(_p_buf)),
+        (_rdu(output.cast_const()), _rd(_p_buf.cast_const())),
+        (_rda_b(input), _wru(output), tx_size_, tx_type, stride),
+        eob,
+        |o0, a1, a2| unsafe { round_shift_16bit_ssse3(_p_buf.offset(o0), a1, a2) },
+        |a0, o0, o1| unsafe { transpose_16bit_4x8(a0.as_ptr().offset(o0), _p_buf.offset(o1)) },
     );
 }
 
@@ -5649,6 +6010,25 @@ pub unsafe extern "C-unwind" fn av1_lowbd_inv_txfm2d_add_ssse3(
     }
 }
 
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn av1_inv_txfm_add_ssse3_body(
+    stride: i32,
+    _op0: impl Fn(isize) -> i32,
+    _op1: impl Fn(isize) -> u8,
+    _op2: impl Fn(isize) -> u8,
+    _op3: impl Fn(isize) -> i32,
+    _op4: impl Fn(i32, u8, u8, i32),
+    _op5: impl Fn(i32),
+) {
+    if !(_op0(0_isize) != 0) {
+        let tx_type: u8 = _op1(0_isize);
+        _op4(stride, tx_type, _op2(0_isize), _op3(0_isize));
+    } else {
+        _op5(stride);
+    }
+}
+
 #[target_feature(enable = "ssse3")]
 pub unsafe extern "C-unwind" fn av1_inv_txfm_add_ssse3(
     dqcoeff: *const i32,
@@ -5657,17 +6037,13 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm_add_ssse3(
     txfm_param: *const TxfmParam,
 ) {
     // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dqcoeff`, `dst`, `txfm_param`) are valid for the region and alignment accessed by `av1_inv_txfm_add_ssse3`.
-    if !((*txfm_param).lossless != 0) {
-        let tx_type: u8 = (*txfm_param).tx_type;
-        av1_lowbd_inv_txfm2d_add_ssse3(
-            dqcoeff,
-            dst,
-            stride,
-            tx_type,
-            (*txfm_param).tx_size,
-            (*txfm_param).eob,
-        );
-    } else {
-        av1_inv_txfm_add_c(dqcoeff, dst, stride, txfm_param);
-    }
+    av1_inv_txfm_add_ssse3_body(
+        stride,
+        |o| unsafe { (*txfm_param.offset(o)).lossless },
+        |o| unsafe { (*txfm_param.offset(o)).tx_type },
+        |o| unsafe { (*txfm_param.offset(o)).tx_size },
+        |o| unsafe { (*txfm_param.offset(o)).eob },
+        |a2, a3, a4, a5| unsafe { av1_lowbd_inv_txfm2d_add_ssse3(dqcoeff, dst, a2, a3, a4, a5) },
+        |a2| unsafe { av1_inv_txfm_add_c(dqcoeff, dst, a2, txfm_param) },
+    );
 }
