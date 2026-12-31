@@ -11929,7 +11929,7 @@ mod tests {
         let mut seq: Box<SequenceHeader> = box_zeroed();
         pbi.common.seq_params = &raw mut *seq;
         pbi.common.above_contexts.num_mi_cols = 4;
-        let mut above_part = [0i8; 4];
+        let mut above_part = [0 as PARTITION_CONTEXT; 4];
         let mut td: Box<super::ThreadData> = box_zeroed();
         td.dcb.xd.above_partition_context = above_part.as_mut_ptr();
         let mut env = unsafe {
@@ -11955,7 +11955,7 @@ mod tests {
         let mut seq: Box<SequenceHeader> = box_zeroed();
         pbi.common.seq_params = &raw mut *seq;
         pbi.common.above_contexts.num_mi_cols = 4;
-        let mut above_part = [0i8; 4];
+        let mut above_part = [0 as PARTITION_CONTEXT; 4];
         let mut td: Box<super::ThreadData> = box_zeroed();
         td.dcb.xd.above_partition_context = above_part.as_mut_ptr();
         let mut env = unsafe {
