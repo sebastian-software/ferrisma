@@ -14,13 +14,12 @@
 use ::core::ffi::CStr;
 
 use crate::aom::aom_codec::aom_internal_error;
-use crate::av1::common::av1_common_int::{av1_num_planes, frame_is_intra_only, set_plane_n4};
+use crate::av1::common::av1_common_int::{av1_num_planes, set_plane_n4};
 use crate::av1::common::av1_rtcd::av1_nn_predict;
 use crate::av1::common::common_data::{mi_size_high, mi_size_wide};
 use crate::av1::common::mv::{get_fullmv_from_mv, kZeroFullMv};
 use crate::av1::common::mvref_common::av1_find_mv_refs;
 use crate::av1::common::reconinter::av1_setup_dst_planes;
-use crate::av1::common::resize::av1_superres_scaled;
 use crate::av1::encoder::cnn::{
     av1_cnn_predict_img_multi_out, av1_cnn_predict_img_multi_out_highbd,
 };
@@ -44054,7 +44053,7 @@ mod core {
     }
 
     #[derive(Clone, Copy)]
-    pub(super) struct CpiHeader {
+    pub(super) struct CpiHeader<'a> {
         pub(super) width: i32,
         pub(super) height: i32,
         pub(super) mi_rows: i32,
@@ -44065,7 +44064,7 @@ mod core {
         pub(super) ref_frame_flags: i32,
         pub(super) is_src_frame_alt_ref: i32,
         pub(super) enable_ab_partitions: bool,
-        pub(super) part_sf: PARTITION_SPEED_FEATURES,
+        pub(super) part_sf: &'a PARTITION_SPEED_FEATURES,
         pub(super) qindex: i32,
         pub(super) bd: i32,
         pub(super) rdmult: i32,
@@ -44154,7 +44153,7 @@ mod core {
             h.width,
             h.height,
             h.qindex,
-            &h.part_sf,
+            h.part_sf,
             left_bsize,
             above_bsize,
             h.is_intra_only,
@@ -44481,511 +44480,599 @@ mod core {
     }
 }
 
-/// Private invariant-carrying boundary handle for `partition_strategy` entry
-/// points. Only constructed inside `unsafe extern "C-unwind" fn` shims after
-/// caller invariants are established.
-struct StrategyCtx<'a> {
-    cpi: *mut AV1_COMP,
-    x: *mut MACROBLOCK,
-    sms_tree: *mut SIMPLE_MOTION_DATA_TREE,
-    _marker: ::core::marker::PhantomData<&'a mut ()>,
-}
+mod strategy_ctx {
+    use super::*;
 
-const ERR_ALLOC_CNN: &::core::ffi::CStr = c"Error allocating CNN data";
+    /// Opaque, private-field handle to a node in an owned `SIMPLE_MOTION_DATA_TREE`.
+    /// Only minted inside `strategy_ctx` from the validated tree root or its `split` links.
+    #[derive(Copy, Clone)]
+    struct SmsHandle(*mut SIMPLE_MOTION_DATA_TREE);
 
-fn assert_cnn_setjmp(sj: i32) {
-    c_assert!(
-        sj != 0,
-        c"x->e_mbd.error_info->setjmp",
-        c"upstream/aom/av1/encoder/partition_strategy.c",
-        1787,
-        c"av1_prune_partitions_before_search"
-    );
-}
-
-impl<'a> StrategyCtx<'a> {
-    #[inline]
-    fn new(cpi: *mut AV1_COMP, x: *mut MACROBLOCK, sms_tree: *mut SIMPLE_MOTION_DATA_TREE) -> Self {
-        Self {
-            cpi,
-            x,
-            sms_tree,
-            _marker: ::core::marker::PhantomData,
+    impl SmsHandle {
+        #[inline(always)]
+        fn is_null(self) -> bool {
+            self.0.is_null()
         }
     }
 
-    #[inline(always)]
-    fn header_and_path(&self) -> (core::CpiHeader, Option<&'a str>) {
-        // SAFETY: `self.cpi` and `self.x` are valid initialized pointers per `StrategyCtx`;
-        // shared immutable references only, ending before any mutation through `self.x`.
-        let (cm, cpi, x, path, sb, io, ns) = unsafe {
-            let cm = &raw const (*self.cpi).common;
-            let sp = (*cm).seq_params;
-            let p = (WRITE_FEATURE_TO_FILE != 0)
-                .then(|| {
-                    CStr::from_ptr((*self.cpi).oxcf.partition_info_path)
-                        .to_str()
-                        .ok()
-                })
-                .flatten();
-            let sb = if sp.is_null() {
-                BLOCK_INVALID
+    enum SmsOp<'a> {
+        Read,
+        SetStartMv(usize, FULLPEL_MV),
+        InitMvs(&'a [FULLPEL_MV; 8]),
+    }
+
+    /// Private invariant-carrying boundary handle for `partition_strategy` entry
+    /// points. Only constructed via `unsafe fn StrategyCtx::new` after caller
+    /// invariants are established.
+    pub(super) struct StrategyCtx<'a> {
+        cpi: *mut AV1_COMP,
+        x: *mut MACROBLOCK,
+        sms_tree: SmsHandle,
+        _marker: ::core::marker::PhantomData<&'a mut ()>,
+    }
+
+    const ERR_ALLOC_CNN: &::core::ffi::CStr = c"Error allocating CNN data";
+
+    fn assert_cnn_setjmp(sj: i32) {
+        c_assert!(
+            sj != 0,
+            c"x->e_mbd.error_info->setjmp",
+            c"upstream/aom/av1/encoder/partition_strategy.c",
+            1787,
+            c"av1_prune_partitions_before_search"
+        );
+    }
+
+    impl<'a> StrategyCtx<'a> {
+        // SAFETY:
+        // - For all encoder entry methods, `cpi` must point to a valid initialized `AV1_COMP`
+        //   whose immutable per-frame fields (`common.width`, `common.height`,
+        //   `common.superres_upscaled_width`, `common.mi_params`, `common.seq_params`,
+        //   `common.current_frame.frame_type`, `ref_frame_flags`, `rc.is_src_frame_alt_ref`,
+        //   `oxcf`, `sf`) are not concurrently mutated for the lifetime `'a`, and `x` must
+        //   point to a valid initialized `MACROBLOCK` exclusively owned by the current thread.
+        // - `cpi` and `x` may be null only when calling the SMS-tree-only methods
+        //   `init_root_sms_mvs` / `collect_root_min_bsize`.
+        // - When `sms_tree` is non-null, it and all reachable non-null `split` descendants
+        //   must be valid, disjoint, exclusively owned `SIMPLE_MOTION_DATA_TREE` nodes for `'a`.
+        #[inline(always)]
+        pub(super) unsafe fn new(
+            cpi: *mut AV1_COMP,
+            x: *mut MACROBLOCK,
+            sms_tree: *mut SIMPLE_MOTION_DATA_TREE,
+        ) -> Self {
+            Self {
+                cpi,
+                x,
+                sms_tree: SmsHandle(sms_tree),
+                _marker: ::core::marker::PhantomData,
+            }
+        }
+
+        #[inline(always)]
+        pub(super) fn header_and_path(&self) -> (core::CpiHeader<'a>, Option<&'a str>) {
+            // SAFETY: `self.cpi` and `self.x` are valid per `StrategyCtx::new`.
+            // Reads only individual immutable per-frame fields through raw pointers (never
+            // forming whole-struct `&AV1_COMP`, `&AV1_COMMON`, or `&MACROBLOCK`, avoiding
+            // concurrent data races with worker mutations to `cpi.td` / `tile_data.row_mt_sync`).
+            unsafe {
+                let cpi = self.cpi;
+                let cm = &raw const (*cpi).common;
+                let sp = (*cm).seq_params;
+                let path = (WRITE_FEATURE_TO_FILE != 0)
+                    .then(|| {
+                        CStr::from_ptr((*cpi).oxcf.partition_info_path)
+                            .to_str()
+                            .ok()
+                    })
+                    .flatten();
+                let sb_size = if sp.is_null() {
+                    BLOCK_INVALID
+                } else {
+                    (*sp).sb_size
+                };
+                let frame_type = u32::from((*cm).current_frame.frame_type);
+                let is_intra_only = matches!(frame_type, KEY_FRAME | INTRA_ONLY_FRAME);
+                let width = (*cm).width;
+                let not_scaled = width == (*cm).superres_upscaled_width;
+                let hdr = core::CpiHeader {
+                    width,
+                    height: (*cm).height,
+                    mi_rows: (*cm).mi_params.mi_rows,
+                    mi_cols: (*cm).mi_params.mi_cols,
+                    sb_size,
+                    is_intra_only,
+                    not_scaled,
+                    ref_frame_flags: (*cpi).ref_frame_flags,
+                    is_src_frame_alt_ref: (*cpi).rc.is_src_frame_alt_ref,
+                    enable_ab_partitions: (*cpi).oxcf.part_cfg.enable_ab_partitions,
+                    part_sf: &*(&raw const (*cpi).sf.part_sf),
+                    qindex: (*self.x).qindex,
+                    bd: (*self.x).e_mbd.bd,
+                    rdmult: (*self.x).rdmult,
+                    source_variance: (*self.x).source_variance,
+                    src_stride: (*self.x).plane[0].src.stride,
+                };
+                (hdr, path)
+            }
+        }
+
+        #[inline]
+        #[allow(clippy::too_many_arguments)]
+        pub(super) fn sms_search(
+            &mut self,
+            node_idx: Option<usize>,
+            r: i32,
+            c: i32,
+            bs: BLOCK_SIZE,
+            rf: i32,
+            sp: i32,
+            save_mv: bool,
+        ) -> (i16, i16, u32, u32) {
+            let (mut sse, mut var, save_ch) = (0u32, 0u32, save_mv && bs >= BLOCK_8X8);
+            let n = if self.sms_tree.is_null() {
+                SmsHandle(::core::ptr::null_mut())
+            } else if let Some(i) = node_idx {
+                self.sms_node_op(self.sms_tree, SmsOp::Read).2[i]
             } else {
-                (*sp).sb_size
+                self.sms_tree
             };
-            (
-                &*cm,
-                &*self.cpi,
-                &*self.x,
-                p,
-                sb,
-                frame_is_intra_only(cm) != 0,
-                av1_superres_scaled(cm) == 0,
-            )
-        };
-        let hdr = core::CpiHeader {
-            width: cm.width,
-            height: cm.height,
-            mi_rows: cm.mi_params.mi_rows,
-            mi_cols: cm.mi_params.mi_cols,
-            sb_size: sb,
-            is_intra_only: io,
-            not_scaled: ns,
-            ref_frame_flags: cpi.ref_frame_flags,
-            is_src_frame_alt_ref: cpi.rc.is_src_frame_alt_ref,
-            enable_ab_partitions: cpi.oxcf.part_cfg.enable_ab_partitions,
-            part_sf: cpi.sf.part_sf,
-            qindex: x.qindex,
-            bd: x.e_mbd.bd,
-            rdmult: x.rdmult,
-            source_variance: x.source_variance,
-            src_stride: x.plane[0].src.stride,
-        };
-        (hdr, path)
-    }
-
-    #[inline]
-    #[allow(clippy::too_many_arguments)]
-    fn sms_search(
-        &mut self,
-        node_idx: Option<usize>,
-        r: i32,
-        c: i32,
-        bs: BLOCK_SIZE,
-        rf: i32,
-        sp: i32,
-        save_mv: bool,
-    ) -> (i16, i16, u32, u32) {
-        let (mut sse, mut var, save_ch) = (0u32, 0u32, save_mv && bs >= BLOCK_8X8);
-        let n = if self.sms_tree.is_null() {
-            ::core::ptr::null_mut()
-        } else if let Some(i) = node_idx {
-            self.with_sms_node(self.sms_tree, |t| t.split[i])
-        } else {
-            self.sms_tree
-        };
-        let smv = if n.is_null() {
-            kZeroFullMv
-        } else {
-            self.with_sms_node(n, |t| t.start_mvs[rf as usize])
-        };
-        let (cpi, x, sp_p, vp_p) = (self.cpi, self.x, &raw mut sse, &raw mut var);
-        // SAFETY: `self.cpi` and `self.x` are valid for `(r, c, bs, rf)`.
-        let mv = unsafe {
-            av1_simple_motion_search_sse_var(cpi, x, r, c, bs, rf, smv, 1, sp, sp_p, vp_p).as_mv
-        };
-        if save_mv && !n.is_null() {
-            let s = FULLPEL_MV {
-                row: (i32::from(mv.row) / 8) as i16,
-                col: (i32::from(mv.col) / 8) as i16,
+            let smv = if n.is_null() {
+                kZeroFullMv
+            } else {
+                self.sms_node_op(n, SmsOp::Read).3[rf as usize]
             };
-            let ch = self.with_sms_node(n, |t| {
-                t.start_mvs[rf as usize] = s;
-                t.split
-            });
-            if save_ch {
-                for child in ch {
-                    self.with_sms_node(child, |t| t.start_mvs[rf as usize] = s);
-                }
-            }
-        }
-        (mv.row, mv.col, sse, var)
-    }
-
-    #[inline(always)]
-    fn with_sms_node<R>(
-        &mut self,
-        p: *mut SIMPLE_MOTION_DATA_TREE,
-        f: impl FnOnce(&mut SIMPLE_MOTION_DATA_TREE) -> R,
-    ) -> R {
-        // SAFETY: `p` is a valid non-self-referential `SIMPLE_MOTION_DATA_TREE` owned by this thread.
-        let r = unsafe { &mut *p };
-        f(r)
-    }
-
-    fn collect_min_bsize(
-        &mut self,
-        p: *mut SIMPLE_MOTION_DATA_TREE,
-        min_bw: &mut i32,
-        min_bh: &mut i32,
-    ) {
-        if p.is_null() {
-            return;
-        }
-        let (bs, pt, ch) = self.with_sms_node(p, |n| (n.block_size, n.partitioning, n.split));
-        if bs == BLOCK_4X4 {
-            (*min_bw, *min_bh) = (0, 0);
-        } else if u32::from(pt) == PARTITION_SPLIT {
-            for c in ch {
-                self.collect_min_bsize(c, min_bw, min_bh);
-            }
-        } else if u32::from(pt) != PARTITION_INVALID {
-            core::update_min_bsize_from_leaf(bs, pt, min_bw, min_bh);
-        }
-    }
-
-    fn init_sms_tree_mvs(&mut self, p: *mut SIMPLE_MOTION_DATA_TREE, start_mvs: &[FULLPEL_MV; 8]) {
-        let (bs, ch) = self.with_sms_node(p, |n| {
-            (
-                n.start_mvs,
-                n.sms_none_feat,
-                n.sms_rect_feat,
-                n.sms_none_valid,
-                n.sms_rect_valid,
-            ) = (*start_mvs, [0; 2], [0; 8], 0, 0);
-            (n.block_size, n.split)
-        });
-        if bs >= BLOCK_8X8 {
-            for c in ch {
-                self.init_sms_tree_mvs(c, start_mvs);
-            }
-        }
-    }
-
-    #[inline(always)]
-    fn sms_sync(
-        &mut self,
-        write: Option<&core::SmsNodeSnapshot>,
-        has_split: bool,
-        collect_min_bwh: bool,
-    ) -> (core::SmsNodeSnapshot, [(i32, i32); 4]) {
-        let mut min_bwh = [(MAX_SB_SIZE_LOG2, MAX_SB_SIZE_LOG2); 4];
-        let root = self.sms_tree;
-        if write.is_none() && collect_min_bwh {
-            let sp = self.with_sms_node(root, |n| n.split);
-            for (i, sl) in min_bwh.iter_mut().enumerate() {
-                self.collect_min_bsize(sp[i], &mut sl.0, &mut sl.1);
-            }
-        }
-        // SAFETY: `self.sms_tree` (and its 4 `split` children when `has_split`) are valid.
-        let snap = unsafe {
-            let s = (*root).split;
-            if let Some(w) = write {
-                w.write_back(
-                    &mut *root,
-                    has_split.then(|| [&mut *s[0], &mut *s[1], &mut *s[2], &mut *s[3]]),
-                );
-                *w
-            } else {
-                core::SmsNodeSnapshot::from_raw_parts(
-                    &*root,
-                    has_split.then(|| [&*s[0], &*s[1], &*s[2], &*s[3]]),
-                )
-            }
-        };
-        (snap, min_bwh)
-    }
-
-    #[inline(always)]
-    fn set_offsets_and_read_ctx(
-        &mut self,
-        r: i32,
-        c: i32,
-        bs: BLOCK_SIZE,
-    ) -> (i32, i32, Option<BLOCK_SIZE>, Option<BLOCK_SIZE>) {
-        let (lb, ab, _, _, _, _, q, bd) = self.aux_or_offsets(Some((r, c, bs)), None, None);
-        (q, bd, ab, lb)
-    }
-
-    #[inline(always)]
-    fn src_var(
-        &mut self,
-        setup_src: Option<(i32, i32, BLOCK_SIZE)>,
-        offset: isize,
-        bs: BLOCK_SIZE,
-    ) -> (i32, u32) {
-        let mut buf = buf_2d {
-            buf: ::core::ptr::null_mut(),
-            buf0: ::core::ptr::null_mut(),
-            width: 0,
-            height: 0,
-            stride: 0,
-        };
-        let (cpi, x, bp) = (self.cpi, self.x, &raw mut buf);
-        // SAFETY: `self.cpi` and `self.x` are valid; `plane[0].src` covers `bs` at `offset`.
-        unsafe {
-            if let Some((r, c, sbs)) = setup_src {
-                let np = av1_num_planes(&raw const (*cpi).common);
-                av1_setup_src_planes(x, (*cpi).source, r, c, np, sbs);
-                return ((*x).plane[0].src.stride, 0);
-            }
-            let (s, xd) = ((*x).plane[0].src, &raw const (*x).e_mbd);
-            ((*bp).buf, (*bp).stride) = (s.buf.wrapping_offset(offset), s.stride);
-            let v = av1_get_perpixel_variance_facade(cpi, xd, bp, bs, AOM_PLANE_Y);
-            (s.stride, v)
-        }
-    }
-
-    #[inline]
-    fn run_intra_cnn(
-        &mut self,
-        cnn_buf: &mut [f32; 1636],
-        out_chs: &[i32; 4],
-        output_dims: &[i32; 4],
-    ) {
-        let offsets = core::cnn_output_offsets(out_chs, output_dims);
-        let td = CNN_THREAD_DATA {
-            num_workers: 1,
-            workers: ::core::ptr::null_mut(),
-        };
-        let cfg = av1_intra_mode_cnn_partition_cnn_config.as_ptr();
-        let base = cnn_buf.as_mut_ptr();
-        let mut out_ptrs = ::core::array::from_fn::<_, 64, _>(|i| base.wrapping_add(offsets[i]));
-        let mut out = CNN_MULTI_OUT {
-            num_outputs: 4,
-            output_channels: out_chs.as_ptr(),
-            output_strides: output_dims.as_ptr(),
-            output_buffer: out_ptrs.as_mut_ptr(),
-        };
-        let (tdp, outp, errp) = (&raw const td, &raw mut out, ERR_ALLOC_CNN.as_ptr());
-        // SAFETY: `self.x` has a valid 65x65 Y plane window with 1-pixel above/left border, `out` points into `cnn_buf`, and `error_info->setjmp != 0`.
-        unsafe {
-            let (xd, s) = (&raw const (*self.x).e_mbd, (*self.x).plane[0].src);
-            let (ei, st, bd, off) = (
-                (*xd).error_info,
-                s.stride,
-                (*xd).bd,
-                -(s.stride as isize) - 1,
-            );
-            assert_cnn_setjmp((*ei).setjmp);
-            let ok = if (*(*xd).cur_buf).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
-                let mut im = [(((s.buf as usize) << 1) as *mut u16).wrapping_offset(off)];
-                av1_cnn_predict_img_multi_out_highbd(
-                    im.as_mut_ptr(),
-                    65,
-                    65,
-                    st,
-                    cfg,
-                    tdp,
-                    bd,
-                    outp,
-                )
-            } else {
-                let mut im = [s.buf.wrapping_offset(off)];
-                av1_cnn_predict_img_multi_out(im.as_mut_ptr(), 65, 65, st, cfg, tdp, outp)
+            let (cpi, x, sp_p, vp_p) = (self.cpi, self.x, &raw mut sse, &raw mut var);
+            // SAFETY: `self.cpi` and `self.x` are valid for `(r, c, bs, rf)` per `StrategyCtx::new`.
+            let mv = unsafe {
+                av1_simple_motion_search_sse_var(cpi, x, r, c, bs, rf, smv, 1, sp, sp_p, vp_p).as_mv
             };
-            if !ok {
-                aom_internal_error(ei, AOM_CODEC_MEM_ERROR, errp);
-            }
-        }
-    }
-
-    #[inline]
-    fn init_sb_mvs(&mut self, ti: *const TileInfo, r: i32, c: i32) {
-        let mut ref_mvs = [FULLPEL_MV { row: 0, col: 0 }; 8];
-        let (cpi, x, nl) = (self.cpi, self.x, ::core::ptr::null_mut());
-        // SAFETY: `self.cpi`, `self.x`, and optional `ti` are valid for `(r, c)`.
-        let (rf, fmv) = unsafe {
-            let (cm, xd) = (&raw const (*cpi).common, &raw mut (*x).e_mbd);
-            if !ti.is_null() {
-                av1_set_offsets_without_segment_id(cpi, ti, x, r, c, (*(*cm).seq_params).sb_size);
-            }
-            let mut me: MB_MODE_INFO_EXT = ::core::mem::zeroed();
-            let rf = if (*cpi).rc.is_src_frame_alt_ref != 0 {
-                ALTREF_FRAME
-            } else {
-                LAST_FRAME
-            } as usize;
-            let (mc, rs, wt) = (
-                me.ref_mv_count.as_mut_ptr(),
-                (*xd).ref_mv_stack.as_mut_ptr(),
-                (*xd).weight.as_mut_ptr(),
-            );
-            let (gm, cx, m) = (
-                me.global_mvs.as_mut_ptr(),
-                me.mode_context.as_mut_ptr(),
-                (*xd).mi.read(),
-            );
-            av1_find_mv_refs(cm, xd, m, rf as MV_REFERENCE_FRAME, mc, rs, wt, nl, gm, cx);
-            let p = if me.ref_mv_count[rf] > 0 {
-                &raw const (*xd).ref_mv_stack[rf][0].this_mv.as_mv
-            } else {
-                &raw const me.global_mvs[rf].as_mv
-            };
-            (rf, get_fullmv_from_mv(p))
-        };
-        ref_mvs[rf] = fmv;
-        self.init_sms_tree_mvs(self.sms_tree, &ref_mvs);
-    }
-
-    #[inline(always)]
-    fn aux_or_offsets(
-        &mut self,
-        offsets: Option<(i32, i32, BLOCK_SIZE)>,
-        part_blk: Option<&PartitionBlkParams>,
-        pc_tree: Option<*const PC_TREE>,
-    ) -> (
-        Option<BLOCK_SIZE>,
-        Option<BLOCK_SIZE>,
-        bool,
-        i16,
-        [Option<PARTITION_TYPE>; 4],
-        PartitionSearchInfo,
-        i32,
-        i32,
-    ) {
-        let bp_p: *const PartitionBlkParams =
-            part_blk.map_or(::core::ptr::null(), |b| b as *const _);
-        let (cpi, x, has_off) = (self.cpi, self.x, offsets.is_some());
-        let mut sp = [None; 4];
-        // SAFETY: `self.cpi`, `self.x`, and optional `pc_tree` are valid.
-        let (lb, ab, whole, dq, pi, q, bd) = unsafe {
-            let (cm, xd) = (&raw const (*cpi).common, &raw const (*x).e_mbd);
-            if let Some((r, c, bs)) = offsets {
-                set_offsets_for_motion_search(cpi, x, r, c, bs);
-            }
-            let (lm, am) = ((*xd).left_mbmi, (*xd).above_mbmi);
-            let lb = (if has_off {
-                !lm.is_null()
-            } else {
-                (*xd).left_available
-            })
-            .then(|| (*lm).bsize);
-            let ab = (if has_off {
-                !am.is_null()
-            } else {
-                (*xd).up_available
-            })
-            .then(|| (*am).bsize);
-            let whole =
-                !bp_p.is_null() && av1_is_whole_blk_in_frame(bp_p, &raw const (*cm).mi_params);
-            if let Some(pc) = pc_tree {
-                if (*cpi).sf.part_sf.prune_ext_part_using_split_info >= 2 {
-                    for (i, s) in sp.iter_mut().enumerate() {
-                        let ch = (*pc).split[i];
-                        if !ch.is_null() {
-                            *s = Some((*ch).partitioning);
-                        }
+            if save_mv && !n.is_null() {
+                let s = FULLPEL_MV {
+                    row: (i32::from(mv.row) / 8) as i16,
+                    col: (i32::from(mv.col) / 8) as i16,
+                };
+                let ch = self.sms_node_op(n, SmsOp::SetStartMv(rf as usize, s)).2;
+                if save_ch {
+                    for child in ch {
+                        self.sms_node_op(child, SmsOp::SetStartMv(rf as usize, s));
                     }
                 }
             }
-            let dqp = (*x).plane[0].dequant_QTX;
-            let dq = if dqp.is_null() { 0 } else { dqp.read() };
-            (
-                lb,
-                ab,
-                whole,
-                dq,
-                (*x).part_search_info,
-                (*x).qindex,
-                (*xd).bd,
-            )
-        };
-        (lb, ab, whole, dq, sp, pi, q, bd)
-    }
+            (mv.row, mv.col, sse, var)
+        }
 
-    #[inline(always)]
-    fn aux_read(
-        &mut self,
-        part_blk: Option<&PartitionBlkParams>,
-        pc_tree: Option<*const PC_TREE>,
-    ) -> (
-        Option<BLOCK_SIZE>,
-        Option<BLOCK_SIZE>,
-        bool,
-        i16,
-        [Option<PARTITION_TYPE>; 4],
-        PartitionSearchInfo,
-    ) {
-        let (lb, ab, w, dq, sp, pi, _, _) = self.aux_or_offsets(None, part_blk, pc_tree);
-        (lb, ab, w, dq, sp, pi)
-    }
+        #[inline(always)]
+        fn sms_node_op(
+            &mut self,
+            p: SmsHandle,
+            op: SmsOp<'_>,
+        ) -> (BLOCK_SIZE, u8, [SmsHandle; 4], [FULLPEL_MV; 8]) {
+            // SAFETY: `p` is a non-null `SmsHandle` derived from `self.sms_tree` or its validated
+            // `split` links. `SmsOp::Read` takes only a shared `&*p.0` borrow (valid even when
+            // `sms_tree` originated from `*const`); mutating ops require exclusive ownership per
+            // `StrategyCtx::new`.
+            unsafe {
+                match op {
+                    SmsOp::Read => {
+                        let r = &*p.0;
+                        (
+                            r.block_size,
+                            r.partitioning,
+                            r.split.map(SmsHandle),
+                            r.start_mvs,
+                        )
+                    }
+                    SmsOp::SetStartMv(rf, s) => {
+                        let r = &mut *p.0;
+                        r.start_mvs[rf] = s;
+                        (
+                            r.block_size,
+                            r.partitioning,
+                            r.split.map(SmsHandle),
+                            r.start_mvs,
+                        )
+                    }
+                    SmsOp::InitMvs(start_mvs) => {
+                        let r = &mut *p.0;
+                        (
+                            r.start_mvs,
+                            r.sms_none_feat,
+                            r.sms_rect_feat,
+                            r.sms_none_valid,
+                            r.sms_rect_valid,
+                        ) = (*start_mvs, [0; 2], [0; 8], 0, 0);
+                        (
+                            r.block_size,
+                            r.partitioning,
+                            r.split.map(SmsHandle),
+                            r.start_mvs,
+                        )
+                    }
+                }
+            }
+        }
 
-    #[inline(always)]
-    fn early_term_none_entry(&mut self, rdc: &RD_STATS, st: &mut PartitionSearchState) {
-        core::simple_motion_search_early_term_none_env(self, rdc, st);
-    }
+        fn collect_min_bsize(&mut self, p: SmsHandle, min_bw: &mut i32, min_bh: &mut i32) {
+            if p.is_null() {
+                return;
+            }
+            let (bs, pt, ch, _) = self.sms_node_op(p, SmsOp::Read);
+            if bs == BLOCK_4X4 {
+                (*min_bw, *min_bh) = (0, 0);
+            } else if u32::from(pt) == PARTITION_SPLIT {
+                for c in ch {
+                    self.collect_min_bsize(c, min_bw, min_bh);
+                }
+            } else if u32::from(pt) != PARTITION_INVALID {
+                core::update_min_bsize_from_leaf(bs, pt, min_bw, min_bh);
+            }
+        }
 
-    #[inline(always)]
-    fn ml_early_term_entry(
-        &mut self,
-        b: i64,
-        nr: i64,
-        sr: i64,
-        srd: [i64; 4],
-        st: &mut PartitionSearchState,
-    ) {
-        core::ml_early_term_after_split_env(self, b, nr, sr, srd, st);
-    }
+        fn init_sms_tree_mvs(&mut self, p: SmsHandle, start_mvs: &[FULLPEL_MV; 8]) {
+            let (bs, _, ch, _) = self.sms_node_op(p, SmsOp::InitMvs(start_mvs));
+            if bs >= BLOCK_8X8 {
+                for c in ch {
+                    self.init_sms_tree_mvs(c, start_mvs);
+                }
+            }
+        }
 
-    #[inline(always)]
-    fn ml_prune_rect_entry(
-        &mut self,
-        b: i64,
-        nr: i64,
-        srd: [i64; 4],
-        st: &mut PartitionSearchState,
-    ) {
-        core::ml_prune_rect_partition_env(self, b, nr, srd, st);
-    }
+        #[cfg(test)]
+        pub(super) fn init_root_sms_mvs(&mut self, start_mvs: &[FULLPEL_MV; 8]) {
+            self.init_sms_tree_mvs(self.sms_tree, start_mvs);
+        }
 
-    #[inline(always)]
-    fn ml_prune_4_entry(
-        &mut self,
-        pc: i32,
-        b: i64,
-        st: &PartitionSearchState,
-        al: &mut [i32; 2],
-        var: u32,
-    ) {
-        core::ml_prune_4_partition_env(self, pc, b, st, al, var);
-    }
+        #[cfg(test)]
+        pub(super) fn collect_root_min_bsize(&mut self, min_bw: &mut i32, min_bh: &mut i32) {
+            self.collect_min_bsize(self.sms_tree, min_bw, min_bh);
+        }
 
-    #[inline(always)]
-    fn ml_predict_breakout_entry(
-        &mut self,
-        rd: &RD_STATS,
-        var: u32,
-        bd: i32,
-        st: &mut PartitionSearchState,
-    ) {
-        let dq = self.aux_read(None, None).3;
-        core::ml_predict_breakout_env(self, rd, dq, var, bd, st);
-    }
+        #[inline(always)]
+        pub(super) fn sms_sync(
+            &mut self,
+            write: Option<&core::SmsNodeSnapshot>,
+            has_split: bool,
+            collect_min_bwh: bool,
+        ) -> (core::SmsNodeSnapshot, [(i32, i32); 4]) {
+            let mut min_bwh = [(MAX_SB_SIZE_LOG2, MAX_SB_SIZE_LOG2); 4];
+            let root = self.sms_tree;
+            if write.is_none() && collect_min_bwh {
+                let sp = self.sms_node_op(root, SmsOp::Read).2;
+                for (i, sl) in min_bwh.iter_mut().enumerate() {
+                    self.collect_min_bsize(sp[i], &mut sl.0, &mut sl.1);
+                }
+            }
+            // SAFETY: `self.sms_tree` (and its 4 disjoint `split` children when `has_split`)
+            // are valid exclusively-owned nodes per `StrategyCtx::new`.
+            let snap = unsafe {
+                let r = root.0;
+                let s = (*r).split;
+                if let Some(w) = write {
+                    w.write_back(
+                        &mut *r,
+                        has_split.then(|| [&mut *s[0], &mut *s[1], &mut *s[2], &mut *s[3]]),
+                    );
+                    *w
+                } else {
+                    core::SmsNodeSnapshot::from_raw_parts(
+                        &*r,
+                        has_split.then(|| [&*s[0], &*s[1], &*s[2], &*s[3]]),
+                    )
+                }
+            };
+            (snap, min_bwh)
+        }
 
-    #[inline(always)]
-    fn prune_before_entry(&mut self, st: &mut PartitionSearchState) -> PartitionSearchInfo {
-        let (lb, ab, whole, _, _, mut pi) = self.aux_read(Some(&st.part_blk_params), None);
-        core::prune_partitions_before_search_env(self, lb, ab, whole, &mut pi, st);
-        pi
-    }
+        #[inline(always)]
+        pub(super) fn set_offsets_and_read_ctx(
+            &mut self,
+            r: i32,
+            c: i32,
+            bs: BLOCK_SIZE,
+        ) -> (i32, i32, Option<BLOCK_SIZE>, Option<BLOCK_SIZE>) {
+            let (lb, ab, _, _, _, _, q, bd) = self.aux_or_offsets(Some((r, c, bs)), None, None);
+            (q, bd, ab, lb)
+        }
 
-    #[inline(always)]
-    #[allow(clippy::too_many_arguments)]
-    fn prune_ab_entry(
-        &mut self,
-        pc: &PC_TREE,
-        var: i32,
-        b: i64,
-        win: Option<&RD_RECT_PART_WIN_INFO>,
-        ext: bool,
-        st: &mut PartitionSearchState,
-    ) -> [i32; 4] {
-        let sp = self.aux_read(None, Some(pc as *const _)).4;
-        let w = win.map(|x| x.rect_part_win);
-        core::prune_ab_partitions_env(self, pc.partitioning, var, b, w, sp, ext, st)
+        #[inline(always)]
+        pub(super) fn src_var(
+            &mut self,
+            setup_src: Option<(i32, i32, BLOCK_SIZE)>,
+            offset: isize,
+            bs: BLOCK_SIZE,
+        ) -> (i32, u32) {
+            let mut buf = buf_2d {
+                buf: ::core::ptr::null_mut(),
+                buf0: ::core::ptr::null_mut(),
+                width: 0,
+                height: 0,
+                stride: 0,
+            };
+            let (cpi, x, bp) = (self.cpi, self.x, &raw mut buf);
+            // SAFETY: `self.cpi` and `self.x` are valid; `plane[0].src` covers `bs` at `offset`.
+            unsafe {
+                if let Some((r, c, sbs)) = setup_src {
+                    let np = av1_num_planes(&raw const (*cpi).common);
+                    av1_setup_src_planes(x, (*cpi).source, r, c, np, sbs);
+                    return ((*x).plane[0].src.stride, 0);
+                }
+                let (s, xd) = ((*x).plane[0].src, &raw const (*x).e_mbd);
+                ((*bp).buf, (*bp).stride) = (s.buf.wrapping_offset(offset), s.stride);
+                let v = av1_get_perpixel_variance_facade(cpi, xd, bp, bs, AOM_PLANE_Y);
+                (s.stride, v)
+            }
+        }
+
+        #[inline]
+        pub(super) fn run_intra_cnn(
+            &mut self,
+            cnn_buf: &mut [f32; 1636],
+            out_chs: &[i32; 4],
+            output_dims: &[i32; 4],
+        ) {
+            let offsets = core::cnn_output_offsets(out_chs, output_dims);
+            let td = CNN_THREAD_DATA {
+                num_workers: 1,
+                workers: ::core::ptr::null_mut(),
+            };
+            let cfg = av1_intra_mode_cnn_partition_cnn_config.as_ptr();
+            let base = cnn_buf.as_mut_ptr();
+            let mut out_ptrs =
+                ::core::array::from_fn::<_, 64, _>(|i| base.wrapping_add(offsets[i]));
+            let mut out = CNN_MULTI_OUT {
+                num_outputs: 4,
+                output_channels: out_chs.as_ptr(),
+                output_strides: output_dims.as_ptr(),
+                output_buffer: out_ptrs.as_mut_ptr(),
+            };
+            let (tdp, outp, errp) = (&raw const td, &raw mut out, ERR_ALLOC_CNN.as_ptr());
+            // SAFETY: `self.x` has a valid 65x65 Y plane window with 1-pixel above/left border, `out` points into `cnn_buf`, and `error_info->setjmp != 0`.
+            unsafe {
+                let (xd, s) = (&raw const (*self.x).e_mbd, (*self.x).plane[0].src);
+                let (ei, st, bd, off) = (
+                    (*xd).error_info,
+                    s.stride,
+                    (*xd).bd,
+                    -(s.stride as isize) - 1,
+                );
+                assert_cnn_setjmp((*ei).setjmp);
+                let ok = if (*(*xd).cur_buf).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
+                    let mut im = [(((s.buf as usize) << 1) as *mut u16).wrapping_offset(off)];
+                    av1_cnn_predict_img_multi_out_highbd(
+                        im.as_mut_ptr(),
+                        65,
+                        65,
+                        st,
+                        cfg,
+                        tdp,
+                        bd,
+                        outp,
+                    )
+                } else {
+                    let mut im = [s.buf.wrapping_offset(off)];
+                    av1_cnn_predict_img_multi_out(im.as_mut_ptr(), 65, 65, st, cfg, tdp, outp)
+                };
+                if !ok {
+                    aom_internal_error(ei, AOM_CODEC_MEM_ERROR, errp);
+                }
+            }
+        }
+
+        #[inline]
+        pub(super) fn init_sb_mvs(&mut self, ti: Option<&TileInfo>, r: i32, c: i32) {
+            let mut ref_mvs = [FULLPEL_MV { row: 0, col: 0 }; 8];
+            let ti_p: *const TileInfo = ti.map_or(::core::ptr::null(), |t| t as *const _);
+            let (cpi, x, nl) = (self.cpi, self.x, ::core::ptr::null_mut());
+            // SAFETY: `self.cpi`, `self.x`, and optional `ti` are valid for `(r, c)` per `StrategyCtx::new`.
+            let (rf, fmv) = unsafe {
+                let (cm, xd) = (&raw const (*cpi).common, &raw mut (*x).e_mbd);
+                if !ti_p.is_null() {
+                    av1_set_offsets_without_segment_id(
+                        cpi,
+                        ti_p,
+                        x,
+                        r,
+                        c,
+                        (*(*cm).seq_params).sb_size,
+                    );
+                }
+                let mut me: MB_MODE_INFO_EXT = ::core::mem::zeroed();
+                let rf = if (*cpi).rc.is_src_frame_alt_ref != 0 {
+                    ALTREF_FRAME
+                } else {
+                    LAST_FRAME
+                } as usize;
+                let (mc, rs, wt) = (
+                    me.ref_mv_count.as_mut_ptr(),
+                    (*xd).ref_mv_stack.as_mut_ptr(),
+                    (*xd).weight.as_mut_ptr(),
+                );
+                let (gm, cx, m) = (
+                    me.global_mvs.as_mut_ptr(),
+                    me.mode_context.as_mut_ptr(),
+                    (*xd).mi.read(),
+                );
+                av1_find_mv_refs(cm, xd, m, rf as MV_REFERENCE_FRAME, mc, rs, wt, nl, gm, cx);
+                let p = if me.ref_mv_count[rf] > 0 {
+                    &raw const (*xd).ref_mv_stack[rf][0].this_mv.as_mv
+                } else {
+                    &raw const me.global_mvs[rf].as_mv
+                };
+                (rf, get_fullmv_from_mv(p))
+            };
+            ref_mvs[rf] = fmv;
+            self.init_sms_tree_mvs(self.sms_tree, &ref_mvs);
+        }
+
+        #[inline(always)]
+        fn aux_or_offsets(
+            &mut self,
+            offsets: Option<(i32, i32, BLOCK_SIZE)>,
+            part_blk: Option<&PartitionBlkParams>,
+            pc_tree: Option<&PC_TREE>,
+        ) -> (
+            Option<BLOCK_SIZE>,
+            Option<BLOCK_SIZE>,
+            bool,
+            i16,
+            [Option<PARTITION_TYPE>; 4],
+            PartitionSearchInfo,
+            i32,
+            i32,
+        ) {
+            let bp_p: *const PartitionBlkParams =
+                part_blk.map_or(::core::ptr::null(), |b| b as *const _);
+            let (cpi, x, has_off) = (self.cpi, self.x, offsets.is_some());
+            let mut sp = [None; 4];
+            // SAFETY: `self.cpi`, `self.x`, and optional `pc_tree` split pointers are valid.
+            let (lb, ab, whole, dq, pi, q, bd) = unsafe {
+                let (cm, xd) = (&raw const (*cpi).common, &raw const (*x).e_mbd);
+                if let Some((r, c, bs)) = offsets {
+                    set_offsets_for_motion_search(cpi, x, r, c, bs);
+                }
+                let (lm, am) = ((*xd).left_mbmi, (*xd).above_mbmi);
+                let lb = (if has_off {
+                    !lm.is_null()
+                } else {
+                    (*xd).left_available
+                })
+                .then(|| (*lm).bsize);
+                let ab = (if has_off {
+                    !am.is_null()
+                } else {
+                    (*xd).up_available
+                })
+                .then(|| (*am).bsize);
+                let whole =
+                    !bp_p.is_null() && av1_is_whole_blk_in_frame(bp_p, &raw const (*cm).mi_params);
+                if let Some(pc) = pc_tree {
+                    if (*cpi).sf.part_sf.prune_ext_part_using_split_info >= 2 {
+                        for (i, s) in sp.iter_mut().enumerate() {
+                            let ch = pc.split[i];
+                            if !ch.is_null() {
+                                *s = Some((*ch).partitioning);
+                            }
+                        }
+                    }
+                }
+                let dqp = (*x).plane[0].dequant_QTX;
+                let dq = if dqp.is_null() { 0 } else { dqp.read() };
+                (
+                    lb,
+                    ab,
+                    whole,
+                    dq,
+                    (*x).part_search_info,
+                    (*x).qindex,
+                    (*xd).bd,
+                )
+            };
+            (lb, ab, whole, dq, sp, pi, q, bd)
+        }
+
+        #[inline(always)]
+        fn aux_read(
+            &mut self,
+            part_blk: Option<&PartitionBlkParams>,
+            pc_tree: Option<&PC_TREE>,
+        ) -> (
+            Option<BLOCK_SIZE>,
+            Option<BLOCK_SIZE>,
+            bool,
+            i16,
+            [Option<PARTITION_TYPE>; 4],
+            PartitionSearchInfo,
+        ) {
+            let (lb, ab, w, dq, sp, pi, _, _) = self.aux_or_offsets(None, part_blk, pc_tree);
+            (lb, ab, w, dq, sp, pi)
+        }
+
+        #[inline(always)]
+        pub(super) fn early_term_none_entry(
+            &mut self,
+            rdc: &RD_STATS,
+            st: &mut PartitionSearchState,
+        ) {
+            core::simple_motion_search_early_term_none_env(self, rdc, st);
+        }
+
+        #[inline(always)]
+        pub(super) fn ml_early_term_entry(
+            &mut self,
+            b: i64,
+            nr: i64,
+            sr: i64,
+            srd: [i64; 4],
+            st: &mut PartitionSearchState,
+        ) {
+            core::ml_early_term_after_split_env(self, b, nr, sr, srd, st);
+        }
+
+        #[inline(always)]
+        pub(super) fn ml_prune_rect_entry(
+            &mut self,
+            b: i64,
+            nr: i64,
+            srd: [i64; 4],
+            st: &mut PartitionSearchState,
+        ) {
+            core::ml_prune_rect_partition_env(self, b, nr, srd, st);
+        }
+
+        #[inline(always)]
+        pub(super) fn ml_prune_4_entry(
+            &mut self,
+            pc: i32,
+            b: i64,
+            st: &PartitionSearchState,
+            al: &mut [i32; 2],
+            var: u32,
+        ) {
+            core::ml_prune_4_partition_env(self, pc, b, st, al, var);
+        }
+
+        #[inline(always)]
+        pub(super) fn ml_predict_breakout_entry(
+            &mut self,
+            rd: &RD_STATS,
+            var: u32,
+            bd: i32,
+            st: &mut PartitionSearchState,
+        ) {
+            let dq = self.aux_read(None, None).3;
+            core::ml_predict_breakout_env(self, rd, dq, var, bd, st);
+        }
+
+        #[inline(always)]
+        pub(super) fn prune_before_entry(
+            &mut self,
+            st: &mut PartitionSearchState,
+        ) -> PartitionSearchInfo {
+            let (lb, ab, whole, _, _, mut pi) = self.aux_read(Some(&st.part_blk_params), None);
+            core::prune_partitions_before_search_env(self, lb, ab, whole, &mut pi, st);
+            pi
+        }
+
+        #[inline(always)]
+        #[allow(clippy::too_many_arguments)]
+        pub(super) fn prune_ab_entry(
+            &mut self,
+            pc: &PC_TREE,
+            var: i32,
+            b: i64,
+            win: Option<&RD_RECT_PART_WIN_INFO>,
+            ext: bool,
+            st: &mut PartitionSearchState,
+        ) -> [i32; 4] {
+            let sp = self.aux_read(None, Some(pc)).4;
+            let w = win.map(|x| x.rect_part_win);
+            core::prune_ab_partitions_env(self, pc.partitioning, var, b, w, sp, ext, st)
+        }
     }
 }
+
+use strategy_ctx::StrategyCtx;
 
 #[inline]
 fn nn_predict(features: &[f32], cfg: &'static SyncNnConfig, reduce_prec: i32, output: &mut [f32]) {
@@ -45214,7 +45301,7 @@ pub unsafe extern "C-unwind" fn av1_init_simple_motion_search_mvs_for_sb(
     r: i32,
     c: i32,
 ) {
-    StrategyCtx::new(cpi.cast_mut(), x, sms).init_sb_mvs(ti, r, c);
+    StrategyCtx::new(cpi.cast_mut(), x, sms).init_sb_mvs((!ti.is_null()).then(|| &*ti), r, c);
 }
 
 #[cfg(test)]
@@ -45227,7 +45314,7 @@ mod tests {
         start_mvs: &[FULLPEL_MV; 8],
     ) {
         StrategyCtx::new(::core::ptr::null_mut(), ::core::ptr::null_mut(), sms_tree)
-            .init_sms_tree_mvs(sms_tree, start_mvs);
+            .init_root_sms_mvs(start_mvs);
     }
 
     unsafe fn get_min_bsize(
@@ -45240,7 +45327,7 @@ mod tests {
             ::core::ptr::null_mut(),
             sms_tree.cast_mut(),
         )
-        .collect_min_bsize(sms_tree.cast_mut(), min_bw, min_bh);
+        .collect_root_min_bsize(min_bw, min_bh);
     }
 
     #[test]
@@ -45641,5 +45728,78 @@ mod tests {
             get_min_bsize(&raw const root, &mut min_bw, &mut min_bh);
         }
         assert_eq!((min_bw, min_bh), (0, 0));
+    }
+
+    #[test]
+    fn partition_strategy_header_concurrent_cpi_td_mutation_miri() {
+        let mut cpi = boxed_zeroed::<AV1_COMP>();
+        let mut seq = boxed_zeroed::<SequenceHeader>();
+        seq.sb_size = BLOCK_64X64;
+        cpi.common.seq_params = &raw mut *seq;
+        cpi.common.width = 640;
+        cpi.common.height = 480;
+        cpi.common.superres_upscaled_width = 640;
+        cpi.common.mi_params.mi_rows = 120;
+        cpi.common.mi_params.mi_cols = 160;
+        cpi.common.current_frame.frame_type = INTER_FRAME as FRAME_TYPE;
+        cpi.oxcf.part_cfg.enable_ab_partitions = true;
+        cpi.ref_frame_flags = 7;
+
+        let mut x_worker = boxed_zeroed::<MACROBLOCK>();
+        x_worker.qindex = 42;
+        x_worker.e_mbd.bd = 8;
+        x_worker.rdmult = 1234;
+
+        #[derive(Copy, Clone)]
+        struct SendPtr<T>(*mut T);
+        impl<T> SendPtr<T> {
+            fn get(self) -> *mut T {
+                self.0
+            }
+        }
+        // SAFETY: test-only wrapper passing disjoint raw pointers into `std::thread::scope`.
+        unsafe impl<T> Send for SendPtr<T> {}
+        // SAFETY: test-only wrapper sharing disjoint raw pointers across `std::thread::scope`.
+        unsafe impl<T> Sync for SendPtr<T> {}
+
+        let cpi_ptr = SendPtr(&raw mut *cpi);
+        let x_ptr = SendPtr(&raw mut *x_worker);
+        let barrier = std::sync::Barrier::new(2);
+
+        std::thread::scope(|s| {
+            let b_ref = &barrier;
+            let worker = s.spawn(move || {
+                b_ref.wait();
+                for _ in 0..8 {
+                    // SAFETY: `cpi_ptr` points to a valid `AV1_COMP` whose immutable per-frame
+                    // fields are disjoint from `cpi.td`; `x_ptr` is exclusively owned by this thread.
+                    let (hdr, path) = unsafe {
+                        let ctx =
+                            StrategyCtx::new(cpi_ptr.get(), x_ptr.get(), ::core::ptr::null_mut());
+                        ctx.header_and_path()
+                    };
+                    assert_eq!(hdr.width, 640);
+                    assert_eq!(hdr.height, 480);
+                    assert_eq!(hdr.sb_size, BLOCK_64X64);
+                    assert!(!hdr.is_intra_only);
+                    assert!(hdr.not_scaled);
+                    assert!(hdr.enable_ab_partitions);
+                    assert_eq!(hdr.qindex, 42);
+                    assert_eq!(hdr.bd, 8);
+                    assert!(path.is_none());
+                }
+            });
+
+            barrier.wait();
+            for i in 0..8 {
+                // SAFETY: thread 0 exclusively owns `cpi.td`, which is disjoint from the
+                // immutable per-frame fields read by `StrategyCtx::header_and_path`.
+                unsafe {
+                    (*cpi_ptr.0).td.mb.qindex = i;
+                    (*cpi_ptr.0).td.mb.rdmult = i * 10;
+                }
+            }
+            worker.join().expect("worker panicked");
+        });
     }
 }

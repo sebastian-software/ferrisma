@@ -5531,19 +5531,19 @@ mod core {
 
     #[inline]
     pub(super) fn is_stat_gen_p(p: &super::EncParts<'_>) -> bool {
-        let lap = p.ppi.as_ref().map_or(0, |q| *q.lap_enabled);
+        let lap = *p.ppi.as_ref().expect("with_cpi_ppi").lap_enabled;
         is_stat_generation_stage(p.oxcf.pass, *p.compressor_stage, lap)
     }
 
     #[inline]
     pub(super) fn is_stat_cons_p(p: &super::EncParts<'_>) -> bool {
-        let lap = p.ppi.as_ref().map_or(0, |q| *q.lap_enabled);
+        let lap = *p.ppi.as_ref().expect("with_cpi_ppi").lap_enabled;
         is_stat_consumption_stage(p.oxcf.pass, *p.compressor_stage, lap, p.oxcf.mode)
     }
 
     #[inline]
     pub(super) fn has_no_stats_p(p: &super::EncParts<'_>) -> bool {
-        let lap = p.ppi.as_ref().map_or(0, |q| *q.lap_enabled);
+        let lap = *p.ppi.as_ref().expect("with_cpi_ppi").lap_enabled;
         has_no_stats_stage(p.oxcf.pass, *p.compressor_stage, lap, p.oxcf.mode)
     }
 
@@ -5575,7 +5575,7 @@ mod core {
 
     #[inline]
     pub(super) fn num_planes_p(p: &super::EncParts<'_>) -> i32 {
-        let mono = p.ppi.as_ref().map_or(0, |q| q.seq_params.monochrome);
+        let mono = p.ppi.as_ref().expect("with_cpi_ppi").seq_params.monochrome;
         if mono != 0 {
             1
         } else {
@@ -5597,7 +5597,7 @@ mod core {
 
     #[inline]
     pub(super) fn is_cdef_used_p(p: &super::EncParts<'_>) -> bool {
-        let en = p.ppi.as_ref().map_or(0, |q| q.seq_params.enable_cdef);
+        let en = p.ppi.as_ref().expect("with_cpi_ppi").seq_params.enable_cdef;
         is_cdef_used(en, p.features.coded_lossless, p.tiles.large_scale)
     }
 
@@ -5606,13 +5606,15 @@ mod core {
         let en = p
             .ppi
             .as_ref()
-            .map_or(0, |q| q.seq_params.enable_restoration);
+            .expect("with_cpi_ppi")
+            .seq_params
+            .enable_restoration;
         is_restoration_used(en, p.features.all_lossless, p.tiles.large_scale)
     }
 
     #[inline]
     pub(super) fn use_rtc_ref_one_layer_p(p: &super::EncParts<'_>) -> bool {
-        let q = p.ppi.as_ref().expect("ppi initialized");
+        let q = p.ppi.as_ref().expect("with_cpi_ppi");
         use_rtc_reference_structure_one_layer(
             is_one_pass_rt_p(p),
             *q.number_spatial_layers,
@@ -5774,7 +5776,7 @@ mod core {
 
     pub(super) fn set_tile_info(env: &mut super::EncEnv<'_>) {
         env.call_cfg(super::CfgCall::GetTileLimits);
-        env.with_cpi(|p| {
+        env.with_cpi_ppi(|p| {
             let l2 = p.ppi.as_ref().expect("ppi").seq_params.mib_size_log2;
             let sb_cols = (p.mi_params.mi_cols + (1 << l2) - 1) >> l2;
             configure_tile_cols(
@@ -5785,7 +5787,7 @@ mod core {
             );
         });
         env.call_cfg(super::CfgCall::CalcTileCols);
-        env.with_cpi(|p| {
+        env.with_cpi_ppi(|p| {
             let l2 = p.ppi.as_ref().expect("ppi").seq_params.mib_size_log2;
             let sb_rows = (p.mi_params.mi_rows + (1 << l2) - 1) >> l2;
             configure_tile_rows(p.tiles, &p.oxcf.tile_cfg, sb_rows);
@@ -5816,7 +5818,7 @@ mod core {
         tier: i32,
     ) {
         let (br, mt, mtc, mcr, dur) = env.query_target_level_limits(target_level, tier);
-        env.with_cpi(|p| {
+        env.with_cpi_ppi_mut(|p, ppi| {
             if let Some(bl) = apply_target_level_limits(
                 &mut p.oxcf.rc_cfg,
                 &mut p.oxcf.tile_cfg,
@@ -5826,7 +5828,7 @@ mod core {
                 mcr,
                 dur,
             ) {
-                p.ppi.as_mut().expect("ppi").twopass_bits_left(bl);
+                ppi.expect("ppi").twopass_bits_left(bl);
             }
         });
     }
@@ -5836,7 +5838,7 @@ mod core {
         oxcf: &AV1EncoderConfig,
         is_sb_size_changed: bool,
     ) {
-        let lap_lag = env.with_cpi(|p| {
+        let lap_lag = env.with_cpi_ppi(|p| {
             let lap = p.ppi.as_ref().expect("ppi");
             if *lap.lap_enabled != 0 && *p.compressor_stage as i32 == LAP_STAGE as i32 {
                 p.oxcf.gf_cfg.lag_in_frames
@@ -5846,14 +5848,14 @@ mod core {
         });
         env.with_cpi(|p| *p.oxcf = *oxcf);
         env.call_cfg(super::CfgCall::UpdateFg(oxcf));
-        let (target_lvl0, tier0) = env.with_cpi(|p| {
+        let (target_lvl0, tier0) = env.with_cpi_ppi_mut(|p, ppi| {
             *p.superres_mode =
                 if oxcf.superres_cfg.superres_mode as u32 == AOM_SUPERRES_AUTO as i32 as u32 {
                     AOM_SUPERRES_NONE
                 } else {
                     oxcf.superres_cfg.superres_mode
                 };
-            let q = p.ppi.as_mut().expect("ppi");
+            let q = ppi.expect("ppi");
             q.level_params.target_seq_level_idx = p.oxcf.target_seq_level_idx;
             q.level_params.keep_level_stats = 0;
             for i in 0..MAX_NUM_OPERATING_POINTS as usize {
@@ -5871,11 +5873,21 @@ mod core {
         if (target_lvl0 as i32) < SEQ_LEVELS as i32 {
             config_target_level(env, target_lvl0, tier0);
         }
-        env.with_cpi(|p| {
-            let no_stats = has_no_stats_p(p);
-            let one_pass_rt = is_one_pass_rt_p(p);
+        env.with_cpi_ppi_mut(|p, ppi| {
+            let q = ppi.expect("ppi");
+            let no_stats = has_no_stats_stage(
+                p.oxcf.pass,
+                *p.compressor_stage,
+                *q.lap_enabled,
+                p.oxcf.mode,
+            );
+            let one_pass_rt = is_one_pass_rt_params(
+                no_stats,
+                p.oxcf.gf_cfg.lag_in_frames,
+                p.oxcf.mode,
+                p.svc.number_spatial_layers,
+            );
             let fn0 = p.current_frame.frame_number == 0;
-            let q = p.ppi.as_mut().expect("ppi");
             if no_stats && oxcf.rc_cfg.mode as u32 == AOM_Q as i32 as u32 {
                 q.p_rc.baseline_gf_interval = FIXED_GF_INTERVAL;
             } else if !one_pass_rt || fn0 {
@@ -5891,11 +5903,11 @@ mod core {
             q.p_rc.buffer_level = q.p_rc.buffer_level.min(q.p_rc.maximum_buffer_size);
         });
         env.call_cfg(super::CfgCall::ResetSegHpAndFramerate);
-        let (last_w, last_h, need_realloc) = env.with_cpi(|p| {
+        let (last_w, last_h, need_realloc) = env.with_cpi_ppi_mut(|p, ppi| {
             p.rc.worst_quality = oxcf.rc_cfg.worst_allowed_q;
             p.rc.best_quality = oxcf.rc_cfg.best_allowed_q;
             if is_lossless_requested(&p.oxcf.rc_cfg) {
-                p.ppi.as_mut().expect("ppi").p_rc.avg_frame_qindex = [0; FRAME_TYPES as usize];
+                ppi.expect("ppi").p_rc.avg_frame_qindex = [0; FRAME_TYPES as usize];
             }
             p.features.interp_filter = if oxcf.tile_cfg.enable_large_scale_tile {
                 EIGHTTAP_REGULAR
@@ -5951,7 +5963,7 @@ mod core {
             });
             env.call_cfg(super::CfgCall::ReallocCyclicRefreshMaps(mr, mc));
         }
-        let use_svc = env.with_cpi(|p| {
+        let use_svc = env.with_cpi_ppi(|p| {
             p.rc.is_src_frame_alt_ref = 0;
             let q = p.ppi.as_ref().expect("ppi");
             if q.rtc_ref.set_ref_frame_config == 0 {
@@ -5983,7 +5995,7 @@ mod core {
             *p.is_dropped_frame = false;
         });
         env.call_cfg(super::CfgCall::AllocCompressorData);
-        env.with_cpi(|p| {
+        env.with_cpi_ppi_mut(|p, ppi| {
             *p.data_alloc_width = if oxcf.frm_dim_cfg.forced_max_frame_width != 0 {
                 oxcf.frm_dim_cfg.forced_max_frame_width
             } else {
@@ -6000,7 +6012,7 @@ mod core {
             *p.spatial_layer_id = 0;
             *p.temporal_layer_id = 0;
             *p.src_sad_blk_alloc_size = 0;
-            let q = p.ppi.as_mut().expect("ppi");
+            let q = ppi.expect("ppi");
             q.rtc_ref.set_ref_frame_config = 0;
             q.rtc_ref.non_reference_frame = 0;
             q.rtc_ref.ref_frame_comp = [0; 3];
@@ -6039,8 +6051,8 @@ mod core {
             }
         });
         env.call_cfg(super::CfgCall::RcInit);
-        env.with_cpi(|p| {
-            let seq = &p.ppi.as_ref().expect("ppi").seq_params;
+        env.with_cpi_ppi(|p| {
+            let seq = p.ppi.as_ref().expect("ppi").seq_params;
             init_frame_info(p.frame_info, *p.width, *p.height, p.mi_params, seq);
             p.frame_index_set.show_frame_count = 0;
             p.current_frame.frame_number = 0;
@@ -6087,8 +6099,8 @@ mod core {
         subsampling_x: i32,
         subsampling_y: i32,
     ) -> aom_codec_err_t {
-        let need_setup = env.with_cpi(|p| {
-            let seq = &mut p.ppi.as_mut().expect("ppi").seq_params;
+        let need_setup = env.with_cpi_ppi_mut(|p, ppi| {
+            let seq = &mut ppi.expect("ppi").seq_params;
             let need = !*p.frame_size_related_setup_done
                 || seq.use_highbitdepth as i32 != use_highbitdepth
                 || seq.subsampling_x != subsampling_x
@@ -6113,8 +6125,8 @@ mod core {
     }
 
     pub(super) fn set_size_literal(env: &mut super::EncEnv<'_>, width: i32, height: i32) -> i32 {
-        let (hbd, sx, sy) = env.with_cpi(|p| {
-            let seq = &p.ppi.as_ref().expect("ppi").seq_params;
+        let (hbd, sx, sy) = env.with_cpi_ppi(|p| {
+            let seq = p.ppi.as_ref().expect("ppi").seq_params;
             (
                 seq.use_highbitdepth as i32,
                 seq.subsampling_x,
@@ -6160,7 +6172,8 @@ mod core {
     }
 
     pub(super) fn set_frame_size(env: &mut super::EncEnv<'_>, width: i32, height: i32) {
-        let (cur_w, cur_h, stat_cons) = env.with_cpi(|p| (*p.width, *p.height, is_stat_cons_p(p)));
+        let (cur_w, cur_h, stat_cons) =
+            env.with_cpi_ppi(|p| (*p.width, *p.height, is_stat_cons_p(p)));
         if width != cur_w || height != cur_h {
             set_size_literal(env, width, height);
             env.with_cpi(|p| {
@@ -6176,7 +6189,7 @@ mod core {
     }
 
     pub(super) fn set_screen_content_options(env: &mut super::EncEnv<'_>) {
-        let action = env.with_cpi(|p| {
+        let action = env.with_cpi_ppi(|p| {
             let fsc = p
                 .ppi
                 .as_ref()
@@ -6295,7 +6308,7 @@ mod core {
     pub(super) fn loopfilter_frame(env: &mut super::EncEnv<'_>) {
         env.call_enc(super::EncCall::SyncRdmult);
         let (lossless_req, coded_all, use_lpf, use_cdef, use_sr, use_lr, skip_flags, non_ref) = env
-            .with_cpi(|p| {
+            .with_cpi_ppi(|p| {
                 let lr = is_lossless_requested(&p.oxcf.rc_cfg);
                 let ca = p.features.coded_lossless && p.features.all_lossless;
                 let ul = is_loopfilter_used(p.features.coded_lossless, p.tiles.large_scale)
@@ -6351,7 +6364,7 @@ mod core {
                     2818,
                     c"cdef_restoration_frame"
                 );
-                let (nw, do_ext) = env.with_cpi(|p| {
+                let (nw, do_ext) = env.with_cpi_ppi(|p| {
                     let nw = p.mt_info.num_mod_workers[MOD_CDEF as usize];
                     let ext = if nw > 1 {
                         i32::from(extend_borders_mt_p(p, MOD_CDEF, 0))
@@ -6382,7 +6395,7 @@ mod core {
     }
 
     pub(super) fn extend_frame_borders(env: &mut super::EncEnv<'_>) {
-        let (np, mask) = env.with_cpi(|p| {
+        let (np, mask) = env.with_cpi_ppi(|p| {
             let np = num_planes_p(p);
             let mut m = 0_u32;
             for plane in 0..np {
@@ -6472,7 +6485,7 @@ mod core {
             amb_err,
             is_kfgfarf,
             is_intra,
-        ) = env.with_cpi(|p| {
+        ) = env.with_cpi_ppi(|p| {
             let q_ppi = p.ppi.as_ref().expect("ppi");
             let intra = is_intra_only_p(p);
             let gi = *p.gf_frame_index as usize;
@@ -6624,7 +6637,7 @@ mod core {
 
     pub(super) fn encode_without_recode(env: &mut super::EncEnv<'_>) -> i32 {
         let (resize_pending, use_svc, mut filter_scaler, mut phase_scaler, save_ctx) = env
-            .with_cpi(|p| {
+            .with_cpi_ppi(|p| {
                 let rp = is_frame_resize_pending(*p.width, *p.height, p.resize_pending_params);
                 let us = *p.ppi.as_ref().expect("ppi").use_svc != 0;
                 let (fs, ps) = if us {
@@ -6654,13 +6667,15 @@ mod core {
             phase_scaler = p;
         }
         env.call_cfg(super::CfgCall::PerFrameScratch);
-        env.with_cpi(|p| {
-            if p.current_frame.frame_type as i32 == KEY_FRAME as i32
+        let copy_probs = env.with_cpi(|p| {
+            p.current_frame.frame_type as i32 == KEY_FRAME as i32
                 || (p.sf.inter_sf.extra_prune_warped != 0 && p.refresh_frame.golden_frame)
-            {
-                copy_frame_prob_info(p.sf, p.ppi.as_mut().expect("ppi").frame_probs);
-            }
         });
+        if copy_probs {
+            env.with_cpi_ppi_mut(|p, ppi| {
+                copy_frame_prob_info(p.sf, ppi.expect("ppi").frame_probs);
+            });
+        }
         env.scale_sources_and_refs(filter_scaler, phase_scaler, true, resize_pending, 0);
         env.call_enc(super::EncCall::SetupQuantAndFrame(q, true, false));
         let check_os = env.with_cpi(|p| {
@@ -6690,7 +6705,7 @@ mod core {
             env.call_enc(super::EncCall::PickHighPrecMv(q));
         }
         env.call_enc(super::EncCall::EncodeFrame);
-        let (upd_mot, adj_gf) = env.with_cpi(|p| {
+        let (upd_mot, adj_gf) = env.with_cpi_ppi(|p| {
             let intra = is_intra_only_p(p);
             let um = p.rc.rtc_external_ratectrl == 0 && !intra;
             let ag = !intra
@@ -6716,7 +6731,7 @@ mod core {
     pub(super) fn encode_with_recode_loop(
         env: &mut super::EncEnv<'_>,
         size: &mut usize,
-        dest: super::OutBuf<'_>,
+        dest: &mut [MaybeUninit<u8>],
     ) -> i32 {
         let (allow_recode, min_cr, need_interp) = env.with_cpi(|p| {
             (
@@ -6750,13 +6765,18 @@ mod core {
         let (mut q_low, mut q_high) = (bottom_index, top_index);
         env.call_enc(super::EncCall::SetMvSearchParams);
         env.call_cfg(super::CfgCall::PerFrameScratch);
-        let extra_sc = env.with_cpi(|p| {
-            if p.current_frame.frame_type as i32 == KEY_FRAME as i32 {
-                copy_frame_prob_info(p.sf, p.ppi.as_mut().expect("ppi").frame_probs);
-            }
+        let (is_kf, extra_sc) = env.with_cpi(|p| {
             *p.num_frame_recode = 0;
-            p.sf.hl_sf.disable_extra_sc_testing == 0 && *p.use_ducky_encode == 0
+            (
+                p.current_frame.frame_type as i32 == KEY_FRAME as i32,
+                p.sf.hl_sf.disable_extra_sc_testing == 0 && *p.use_ducky_encode == 0,
+            )
         });
+        if is_kf {
+            env.with_cpi_ppi_mut(|p, ppi| {
+                copy_frame_prob_info(p.sf, ppi.expect("ppi").frame_probs);
+            });
+        }
         if extra_sc {
             env.call_enc(super::EncCall::DetermineScTools(q));
         }
@@ -6843,7 +6863,7 @@ mod core {
     pub(super) fn encode_with_recode_loop_and_filter(
         env: &mut super::EncEnv<'_>,
         size: &mut usize,
-        dest: super::OutBuf<'_>,
+        dest: &mut [MaybeUninit<u8>],
         mut sse: Option<&mut i64>,
         mut rate: Option<&mut i64>,
         largest_tile_id: &mut i32,
@@ -6874,8 +6894,8 @@ mod core {
             }
             return err;
         }
-        let (need_amb, pipe_lpf, allow_ibc, ext_bdr, is_film, post_drop, use_ducky) =
-            env.with_cpi(|p| {
+        let (need_amb, pipe_lpf, allow_ibc, ext_bdr, is_film, post_drop, use_ducky) = env
+            .with_cpi_ppi(|p| {
                 let q = p.ppi.as_ref().expect("ppi");
                 (
                     q.p_rc.next_key_frame_forced != 0 && p.rc.frames_to_key == 1,
@@ -6926,10 +6946,10 @@ mod core {
     pub(super) fn encode_with_and_without_superres(
         env: &mut super::EncEnv<'_>,
         size: &mut usize,
-        dest: super::OutBuf<'_>,
+        dest: &mut [MaybeUninit<u8>],
         largest_tile_id: &mut i32,
     ) -> i32 {
-        let (en_sr, auto_type, update_type, bit_depth) = env.with_cpi(|p| {
+        let (en_sr, auto_type, update_type, bit_depth) = env.with_cpi_ppi(|p| {
             let q = p.ppi.as_ref().expect("ppi");
             (
                 q.seq_params.enable_superres != 0,
@@ -7153,7 +7173,7 @@ mod core {
     pub(super) fn encode_frame_to_data_rate(
         env: &mut super::EncEnv<'_>,
         size: &mut usize,
-        dest: super::OutBuf<'_>,
+        dest: &mut [MaybeUninit<u8>],
     ) -> i32 {
         c_assert!(
             env.call_enc(super::EncCall::HasSource) != 0,
@@ -7163,31 +7183,36 @@ mod core {
             c"encode_frame_to_data_rate"
         );
         env.call_enc(super::EncCall::PrepareFrameToDataRate);
-        let show_existing = env.with_cpi(|p| {
+        let (is_sframe, show_existing) = env.with_cpi(|p| {
             p.tiles.large_scale = u32::from(p.oxcf.tile_cfg.enable_large_scale_tile);
             p.tiles.single_tile_decoding = u32::from(p.oxcf.tile_cfg.enable_single_tile_decoding);
             *p.last_frame_type = p.current_frame.frame_type;
             if is_intra_only_p(p) {
                 *p.frames_since_last_update = 0;
             }
-            if is_sframe_p(p) {
-                let gfg = &mut p.ppi.as_mut().expect("ppi").gf_group;
-                let sz = gfg.size as usize;
-                gfg.update_type[sz] = GF_UPDATE as i32 as FRAME_UPDATE_TYPE;
-            }
-            encode_show_existing_frame(
-                *p.show_existing_frame,
-                p.features.error_resilient_mode,
-                p.current_frame.frame_type,
+            (
+                is_sframe_p(p),
+                encode_show_existing_frame(
+                    *p.show_existing_frame,
+                    p.features.error_resilient_mode,
+                    p.current_frame.frame_type,
+                ),
             )
         });
+        if is_sframe {
+            env.with_cpi_ppi_mut(|_, ppi| {
+                let gfg = &mut ppi.expect("ppi").gf_group;
+                let sz = gfg.size as usize;
+                gfg.update_type[sz] = GF_UPDATE as i32 as FRAME_UPDATE_TYPE;
+            });
+        }
         if show_existing {
             env.call_enc(super::EncCall::FinalizeFrame);
             let mut largest_tile_id = 0_i32;
             if env.pack_bitstream(dest, size, &mut largest_tile_id) != AOM_CODEC_OK as i32 {
                 return AOM_CODEC_ERROR as i32;
             }
-            env.with_cpi(|p| {
+            env.with_cpi_ppi(|p| {
                 let q = p.ppi.as_ref().expect("ppi");
                 if q.seq_params.frame_id_numbers_present_flag != 0
                     && p.current_frame.frame_type as i32 == KEY_FRAME as i32
@@ -7206,7 +7231,7 @@ mod core {
             }
             return AOM_CODEC_OK as i32;
         }
-        let (need_fpmt_assert, fpl) = env.with_cpi(|p| {
+        let (need_fpmt_assert, fpl) = env.with_cpi_ppi(|p| {
             let q = p.ppi.as_ref().expect("ppi");
             let gi = *p.gf_frame_index as usize;
             let need = !*p.do_frame_data_update
@@ -7243,7 +7268,7 @@ mod core {
             }
             env.with_cpi(|p| *p.superres_mode = orig_mode);
         }
-        let show = env.with_cpi(|p| {
+        let show = env.with_cpi_ppi(|p| {
             let q = p.ppi.as_ref().expect("ppi");
             if q.seq_params.frame_id_numbers_present_flag != 0 {
                 for i in 0..REF_FRAMES as usize {
@@ -7279,16 +7304,13 @@ mod core {
 
     pub(super) fn encode(
         env: &mut super::EncEnv<'_>,
-        dest: super::OutBuf<'_>,
+        dest: &mut [MaybeUninit<u8>],
         frame_input: &EncodeFrameInput,
         frame_params: &EncodeFrameParams,
         frame_size: &mut usize,
     ) -> i32 {
-        env.call_enc(super::EncCall::SetFrameInputPtrs(
-            frame_input.source,
-            frame_input.last_source,
-        ));
-        let (is_stat_gen, is_enc_pass, tpl_check) = env.with_cpi(|p| {
+        env.call_enc(super::EncCall::SetFrameInputPtrs(frame_input));
+        let (is_stat_gen, is_enc_pass, tpl_check) = env.with_cpi_ppi(|p| {
             p.current_frame.refresh_frame_flags = frame_params.refresh_frame_flags;
             p.features.error_resilient_mode = frame_params.error_resilient_mode != 0;
             p.features.primary_ref_frame = frame_params.primary_ref_frame;
@@ -7358,13 +7380,17 @@ mod core {
     pub(super) fn receive_raw_frame(
         env: &mut super::EncEnv<'_>,
         frame_flags: aom_enc_frame_flags_t,
-        sd: super::Yv12Ref<'_>,
+        sd: &YV12_BUFFER_CONFIG,
         time_stamp: i64,
         end_time: i64,
     ) -> i32 {
-        let (sx, sy, use_hbd) = env.yv12_subsampling_hbd(sd);
-        let (val_res, do_denoise) = env.with_cpi(|p| {
-            let seq = &p.ppi.as_ref().expect("ppi").seq_params;
+        let (sx, sy, use_hbd) = (
+            sd.subsampling_x,
+            sd.subsampling_y,
+            i32::from(sd.flags & YV12_FLAG_HIGHBITDEPTH != 0),
+        );
+        let (val_res, do_denoise) = env.with_cpi_ppi(|p| {
+            let seq = p.ppi.as_ref().expect("ppi").seq_params;
             let v = validate_raw_frame_profile(seq.profile, seq.monochrome, seq.bit_depth, sx, sy);
             let dn = p.oxcf.noise_level > 0.0_f32
                 && !(p.oxcf.pass as u32 == AOM_RC_FIRST_PASS as i32 as u32
@@ -7397,7 +7423,7 @@ mod core {
     }
 
     pub(super) fn refresh_reference_frames(env: &mut super::EncEnv<'_>) {
-        let (reduce, flags, refresh_all) = env.with_cpi(|p| {
+        let (reduce, flags, refresh_all) = env.with_cpi_ppi(|p| {
             let q = p.ppi.as_ref().expect("ppi");
             let red = reduce_num_ref_buffers(
                 is_one_pass_rt_p(p),
@@ -7435,7 +7461,7 @@ mod core {
             need_init_lvl,
             use_svc,
             set_ref_cfg,
-        ) = env.with_cpi(|p| {
+        ) = env.with_cpi_ppi(|p| {
             let sg = is_stat_gen_p(p);
             let ns = has_no_stats_p(p);
             let gi = *p.gf_frame_index as usize;
@@ -7477,9 +7503,9 @@ mod core {
         if cpi_data.pop_lookahead == 1 {
             env.call_enc(super::EncCall::LookaheadPop(cpi_data.flush));
         }
-        env.with_cpi(|p| {
+        env.with_cpi_ppi_mut(|p, ppi| {
             if *p.show_frame != 0 {
-                let q = p.ppi.as_mut().expect("ppi");
+                let q = ppi.expect("ppi");
                 *q.ts_start_last_show_frame = cpi_data.ts_frame_start;
                 *q.ts_end_last_show_frame = cpi_data.ts_frame_end;
             }
@@ -7499,8 +7525,8 @@ mod core {
                 env.call_enc(super::EncCall::TwopassPostencodeUpdate);
             }
             env.call_enc(super::EncCall::UpdateFbAndRcCounts);
-            env.with_cpi(|p| {
-                let q = p.ppi.as_mut().expect("ppi");
+            env.with_cpi_ppi_mut(|p, ppi| {
+                let q = ppi.expect("ppi");
                 if *p.do_frame_data_update && *p.show_existing_frame == 0 {
                     *q.filter_level = p.lf.backup_filter_level;
                     *q.filter_level_u = p.lf.backup_filter_level_u;
@@ -7780,19 +7806,6 @@ mod core {
 }
 
 // ---- Private invariant-carrying boundary handles (disjoint field projections, zero whole-struct `&mut`) ----
-
-#[derive(Clone, Copy)]
-struct OutBuf<'a> {
-    ptr: *mut u8,
-    len: usize,
-    _m: ::core::marker::PhantomData<&'a mut [MaybeUninit<u8>]>,
-}
-
-#[derive(Clone, Copy)]
-struct Yv12Ref<'a> {
-    ptr: *const YV12_BUFFER_CONFIG,
-    _m: ::core::marker::PhantomData<&'a YV12_BUFFER_CONFIG>,
-}
 
 #[derive(Clone, Copy)]
 enum AllocKind {
@@ -8173,2964 +8186,3181 @@ unsafe fn checked_alloc<T>(
     p
 }
 
-struct PpiParts<'a> {
-    seq_params: &'a mut SequenceHeader,
-    p_rc: &'a mut PRIMARY_RATE_CONTROL,
-    gf_group: &'a mut GF_GROUP,
-    rtc_ref: &'a mut RTC_REF,
-    level_params: &'a mut AV1LevelParams,
-    fn_ptr: &'a mut [aom_variance_fn_ptr_t; 22],
-    frame_probs: &'a mut FrameProbInfo,
-    twopass_bits_left_ref: &'a mut i64,
-    filter_level: &'a mut [i32; 2],
-    filter_level_u: &'a mut i32,
-    filter_level_v: &'a mut i32,
-    mv_stats: &'a mut MV_STATS,
-    ts_start_last_show_frame: &'a mut i64,
-    ts_end_last_show_frame: &'a mut i64,
-    use_svc: &'a mut i32,
-    b_calculate_psnr: &'a mut i32,
-    b_freeze_internal_state: &'a mut i32,
-    lap_enabled: &'a mut i32,
-    seq_params_locked: &'a mut i32,
-    number_spatial_layers: &'a mut u32,
-    number_temporal_layers: &'a mut u32,
-    buffer_removal_time_present: &'a mut bool,
-    frames_left: &'a mut i32,
-    num_fp_contexts: &'a mut i32,
-    fb_of_context_type: &'a mut [i32; 8],
-    valid_gm_model_found: &'a mut [i32; 7],
-    ref_frame_map_copy: &'a mut [*mut RefCntBuffer; 8],
-    num_workers: &'a i32,
-}
+mod env_boundary {
+    use super::*;
 
-impl PpiParts<'_> {
-    #[inline]
-    fn twopass_bits_left(&mut self, v: i64) {
-        *self.twopass_bits_left_ref = v;
+    pub(super) struct PpiParts<'a> {
+        pub(super) seq_params: &'a mut SequenceHeader,
+        pub(super) p_rc: &'a mut PRIMARY_RATE_CONTROL,
+        pub(super) gf_group: &'a mut GF_GROUP,
+        pub(super) rtc_ref: &'a mut RTC_REF,
+        pub(super) level_params: &'a mut AV1LevelParams,
+        pub(super) fn_ptr: &'a mut [aom_variance_fn_ptr_t; 22],
+        pub(super) frame_probs: &'a mut FrameProbInfo,
+        pub(super) twopass_bits_left_ref: &'a mut i64,
+        pub(super) filter_level: &'a mut [i32; 2],
+        pub(super) filter_level_u: &'a mut i32,
+        pub(super) filter_level_v: &'a mut i32,
+        pub(super) mv_stats: &'a mut MV_STATS,
+        pub(super) ts_start_last_show_frame: &'a mut i64,
+        pub(super) ts_end_last_show_frame: &'a mut i64,
+        pub(super) use_svc: &'a mut i32,
+        pub(super) b_calculate_psnr: &'a mut i32,
+        pub(super) lap_enabled: &'a mut i32,
+        pub(super) seq_params_locked: &'a mut i32,
+        pub(super) number_spatial_layers: &'a mut u32,
+        pub(super) number_temporal_layers: &'a mut u32,
+        pub(super) buffer_removal_time_present: &'a mut bool,
+        pub(super) frames_left: &'a mut i32,
+        pub(super) num_fp_contexts: &'a mut i32,
+        pub(super) fb_of_context_type: &'a mut [i32; 8],
+        pub(super) valid_gm_model_found: &'a mut [i32; 7],
+        pub(super) ref_frame_map_copy: &'a mut [*mut RefCntBuffer; 8],
     }
-}
 
-struct EncParts<'a> {
-    ppi: Option<PpiParts<'a>>,
-    oxcf: &'a mut AV1EncoderConfig,
-    rc: &'a mut RATE_CONTROL,
-    svc: &'a mut SVC,
-    sf: &'a mut SPEED_FEATURES,
-    roi: &'a mut aom_roi_map_t,
-    active_map: &'a mut ActiveMap,
-    ext_flags: &'a mut ExternalFlags,
-    refresh_frame: &'a mut RefreshFrameInfo,
-    gm_search_done: &'a mut bool,
-    mv_stats: &'a mut MV_STATS,
-    frame_info: &'a mut FRAME_INFO,
-    frame_index_set: &'a mut FRAME_INDEX_SET,
-    time_stamps: &'a mut TimeStamps,
-    force_intpel_info: &'a mut ForceIntegerMVInfo,
-    enc_quant_dequant_params: &'a mut EncQuantDequantParams,
-    resize_pending_params: &'a mut ResizePendingParams,
-    mt_info: &'a mut MultiThreadInfo,
-    ducky_encode_info: &'a mut DuckyEncodeInfo,
-    features: &'a mut FeatureFlags,
-    current_frame: &'a mut CurrentFrame,
-    seg: &'a mut segmentation,
-    lf: &'a mut loopfilter,
-    tiles: &'a mut CommonTileParams,
-    delta_q_info: &'a mut DeltaQInfo,
-    mi_params: &'a mut CommonModeInfoParams,
-    rst_info: &'a mut [RestorationInfo; 3],
-    remapped_ref_idx: &'a mut [i32; 8],
-    ref_frame_id: &'a mut [i32; 8],
-    ref_frame_map: &'a mut [*mut RefCntBuffer; 8],
-    global_motion: &'a mut [WarpedMotionParams; 8],
-    quant_params: &'a mut CommonQuantParams,
-    film_grain_params: &'a mut aom_film_grain_t,
-    mv_search_params: &'a mut MotionVectorSearchParams,
-    rd_mult_base: &'a i32,
-    num_tg: &'a mut i32,
-    twopass_frame: &'a mut TWO_PASS_FRAME,
-    consec_zero_mv_alloc_size: &'a mut i32,
-    ref_refresh_index: &'a mut i32,
-    refresh_idx_available: &'a mut bool,
-    ref_idx_to_skip: &'a mut i32,
-    width: &'a mut i32,
-    height: &'a mut i32,
-    render_width: &'a mut i32,
-    render_height: &'a mut i32,
-    show_frame: &'a mut i32,
-    showable_frame: &'a mut i32,
-    show_existing_frame: &'a mut i32,
-    superres_scale_denominator: &'a mut u8,
-    superres_upscaled_width: &'a mut i32,
-    superres_upscaled_height: &'a mut i32,
-    current_frame_id: &'a mut i32,
-    spatial_layer_id: &'a mut i32,
-    temporal_layer_id: &'a mut i32,
-    superres_mode: &'a mut aom_superres_mode,
-    ambient_err: &'a mut i64,
-    num_frame_recode: &'a mut i32,
-    speed: &'a mut i32,
-    do_border_pad: &'a mut bool,
-    do_frame_data_update: &'a mut bool,
-    is_dropped_frame: &'a mut bool,
-    use_ducky_encode: &'a mut i32,
-    alloc_pyramid: &'a mut bool,
-    data_alloc_width: &'a mut i32,
-    data_alloc_height: &'a mut i32,
-    frame_size_related_setup_done: &'a mut bool,
-    initial_mbs: &'a mut i32,
-    use_screen_content_tools: &'a mut i32,
-    is_screen_content_type: &'a mut i32,
-    rt_reduce_num_ref_buffers: &'a mut i32,
-    ref_frame_flags: &'a mut i32,
-    gf_frame_index: &'a mut u8,
-    existing_fb_idx_to_show: &'a mut i32,
-    frames_since_last_update: &'a mut i32,
-    last_frame_type: &'a mut FRAME_TYPE,
-    scaled_last_source_available: &'a mut i32,
-    framerate: &'a mut f64,
-    src_sad_blk_alloc_size: &'a mut i32,
-    palette_pixel_num: &'a mut i32,
-    compressor_stage: &'a mut COMPRESSOR_STAGE,
-    do_update_frame_probs_txtype: &'a mut [i32; 10],
-    do_update_frame_probs_obmc: &'a mut [i32; 10],
-    do_update_frame_probs_warp: &'a mut [i32; 10],
-    do_update_frame_probs_interpfilter: &'a mut [i32; 10],
-    do_update_vbr_bits_off_target_fast: &'a mut i32,
-}
-
-struct FpmtInitState {
-    check_refresh_idx: bool,
-    ref_refresh_idx: i32,
-    cur_frame_num: i32,
-    show_frame_count: i32,
-    frames_since_key: i32,
-    frames_to_key: i32,
-    frames_to_fwd_kf: i32,
-    stats_in: *const FIRSTPASS_STATS,
-    first_pairs: [RefFrameMapPair; 8],
-    pairs: [RefFrameMapPair; 8],
-}
-
-enum PpiCall<'b> {
-    InternalError(aom_codec_err_t, &'static [u8]),
-    InitDecModelTiming,
-    InitResourceAvailTiming,
-    UpdateFgSeq(&'b AV1EncoderConfig),
-    SelectAndSetSbSize(&'b AV1EncoderConfig),
-    SetPrimaryRcBufSizes(&'b AV1EncoderConfig),
-    PrimaryRcInit(&'b AV1EncoderConfig),
-    AllocTplSbRdmult(usize),
-    FpmtIncRefCounts(i32),
-}
-
-struct PpiEnv<'a> {
-    ppi: *mut AV1_PRIMARY,
-    _m: ::core::marker::PhantomData<&'a mut ()>,
-}
-
-impl<'a> PpiEnv<'a> {
-    #[inline]
-    fn new(ppi: *mut AV1_PRIMARY) -> Self {
-        Self {
-            ppi,
-            _m: ::core::marker::PhantomData,
+    impl PpiParts<'_> {
+        #[inline]
+        pub(super) fn twopass_bits_left(&mut self, v: i64) {
+            *self.twopass_bits_left_ref = v;
         }
     }
 
-    #[inline]
-    fn with_ppi<R>(&mut self, f: impl FnOnce(PpiParts<'_>) -> R) -> R {
-        // SAFETY: `self.ppi` is a valid `AV1_PRIMARY`; projected fields are strictly disjoint.
-        let parts = unsafe { project_ppi(self.ppi) };
-        f(parts)
+    /// Shared read-only projection of `AV1_PRIMARY` fields used on worker/FPMT paths.
+    pub(super) struct PpiRead<'a> {
+        pub(super) seq_params: &'a SequenceHeader,
+        pub(super) p_rc: &'a PRIMARY_RATE_CONTROL,
+        pub(super) gf_group: &'a GF_GROUP,
+        pub(super) rtc_ref: &'a RTC_REF,
+        pub(super) level_params: &'a AV1LevelParams,
+        pub(super) use_svc: &'a i32,
+        pub(super) b_calculate_psnr: &'a i32,
+        pub(super) b_freeze_internal_state: &'a i32,
+        pub(super) lap_enabled: &'a i32,
+        pub(super) seq_params_locked: &'a i32,
+        pub(super) number_spatial_layers: &'a u32,
+        pub(super) number_temporal_layers: &'a u32,
+        pub(super) ref_frame_map_copy: &'a [*mut RefCntBuffer; 8],
+        pub(super) num_workers: &'a i32,
     }
 
-    #[inline]
-    fn call(&mut self, op: PpiCall<'_>) {
-        // SAFETY: `self.ppi` is valid per `PpiEnv` construction invariants.
-        unsafe {
-            let (p, seq) = (self.ppi, &raw mut (*self.ppi).seq_params);
-            match op {
-                PpiCall::InternalError(c, m) => {
-                    aom_internal_error(&raw mut (*p).error, c, m.as_ptr().cast())
-                }
-                PpiCall::InitDecModelTiming => {
-                    av1_set_aom_dec_model_info(&mut (*seq).decoder_model_info);
-                    av1_set_dec_model_op_parameters(&mut (*seq).op_params[0]);
-                }
-                PpiCall::InitResourceAvailTiming => {
-                    av1_set_resource_availability_parameters(&mut (*seq).op_params[0])
-                }
-                PpiCall::UpdateFgSeq(o) => av1_update_film_grain_parameters_seq(p, o),
-                PpiCall::SelectAndSetSbSize(o) => {
-                    let sb = av1_select_sb_size(
-                        o,
-                        o.frm_dim_cfg.width,
-                        o.frm_dim_cfg.height,
-                        (*p).number_spatial_layers as i32,
-                    );
-                    set_sb_size(seq, sb);
-                }
-                PpiCall::SetPrimaryRcBufSizes(o) => set_primary_rc_buffer_sizes(o, p),
-                PpiCall::PrimaryRcInit(o) => av1_primary_rc_init(o, &raw mut (*p).p_rc),
-                PpiCall::AllocTplSbRdmult(n) => {
-                    (*p).tpl_sb_rdmult_scaling_factors =
-                        checked_alloc(&raw mut (*p).error, AllocKind::Calloc(n, 8), 0)
-                }
-                PpiCall::FpmtIncRefCounts(map) => {
-                    let bp = (*(*p).cpi).common.buffer_pool;
-                    for i in 0..(*bp).num_frame_bufs as i32 {
-                        if map & (1 << i) != 0 {
-                            (*(*bp).frame_bufs.offset(i as isize)).ref_count += 1;
+    pub(super) struct EncParts<'a> {
+        pub(super) ppi: Option<PpiRead<'a>>,
+        pub(super) oxcf: &'a mut AV1EncoderConfig,
+        pub(super) rc: &'a mut RATE_CONTROL,
+        pub(super) svc: &'a mut SVC,
+        pub(super) sf: &'a mut SPEED_FEATURES,
+        pub(super) roi: &'a mut aom_roi_map_t,
+        pub(super) active_map: &'a mut ActiveMap,
+        pub(super) ext_flags: &'a mut ExternalFlags,
+        pub(super) refresh_frame: &'a mut RefreshFrameInfo,
+        pub(super) gm_search_done: &'a mut bool,
+        pub(super) mv_stats: &'a mut MV_STATS,
+        pub(super) frame_info: &'a mut FRAME_INFO,
+        pub(super) frame_index_set: &'a mut FRAME_INDEX_SET,
+        pub(super) time_stamps: &'a mut TimeStamps,
+        pub(super) force_intpel_info: &'a mut ForceIntegerMVInfo,
+        pub(super) enc_quant_dequant_params: &'a mut EncQuantDequantParams,
+        pub(super) resize_pending_params: &'a mut ResizePendingParams,
+        pub(super) mt_info: &'a mut MultiThreadInfo,
+        pub(super) ducky_encode_info: &'a mut DuckyEncodeInfo,
+        pub(super) features: &'a mut FeatureFlags,
+        pub(super) current_frame: &'a mut CurrentFrame,
+        pub(super) seg: &'a mut segmentation,
+        pub(super) lf: &'a mut loopfilter,
+        pub(super) tiles: &'a mut CommonTileParams,
+        pub(super) delta_q_info: &'a mut DeltaQInfo,
+        pub(super) mi_params: &'a mut CommonModeInfoParams,
+        pub(super) rst_info: &'a mut [RestorationInfo; 3],
+        pub(super) remapped_ref_idx: &'a mut [i32; 8],
+        pub(super) ref_frame_id: &'a mut [i32; 8],
+        pub(super) ref_frame_map: &'a mut [*mut RefCntBuffer; 8],
+        pub(super) global_motion: &'a mut [WarpedMotionParams; 8],
+        pub(super) quant_params: &'a mut CommonQuantParams,
+        pub(super) film_grain_params: &'a mut aom_film_grain_t,
+        pub(super) mv_search_params: &'a mut MotionVectorSearchParams,
+        pub(super) rd_mult_base: &'a i32,
+        pub(super) num_tg: &'a mut i32,
+        pub(super) twopass_frame: &'a mut TWO_PASS_FRAME,
+        pub(super) consec_zero_mv_alloc_size: &'a mut i32,
+        pub(super) ref_refresh_index: &'a mut i32,
+        pub(super) refresh_idx_available: &'a mut bool,
+        pub(super) ref_idx_to_skip: &'a mut i32,
+        pub(super) width: &'a mut i32,
+        pub(super) height: &'a mut i32,
+        pub(super) render_width: &'a mut i32,
+        pub(super) render_height: &'a mut i32,
+        pub(super) show_frame: &'a mut i32,
+        pub(super) showable_frame: &'a mut i32,
+        pub(super) show_existing_frame: &'a mut i32,
+        pub(super) superres_scale_denominator: &'a mut u8,
+        pub(super) superres_upscaled_width: &'a mut i32,
+        pub(super) superres_upscaled_height: &'a mut i32,
+        pub(super) current_frame_id: &'a mut i32,
+        pub(super) spatial_layer_id: &'a mut i32,
+        pub(super) temporal_layer_id: &'a mut i32,
+        pub(super) superres_mode: &'a mut aom_superres_mode,
+        pub(super) ambient_err: &'a mut i64,
+        pub(super) num_frame_recode: &'a mut i32,
+        pub(super) speed: &'a mut i32,
+        pub(super) do_border_pad: &'a mut bool,
+        pub(super) do_frame_data_update: &'a mut bool,
+        pub(super) is_dropped_frame: &'a mut bool,
+        pub(super) use_ducky_encode: &'a mut i32,
+        pub(super) alloc_pyramid: &'a mut bool,
+        pub(super) data_alloc_width: &'a mut i32,
+        pub(super) data_alloc_height: &'a mut i32,
+        pub(super) frame_size_related_setup_done: &'a mut bool,
+        pub(super) initial_mbs: &'a mut i32,
+        pub(super) use_screen_content_tools: &'a mut i32,
+        pub(super) is_screen_content_type: &'a mut i32,
+        pub(super) rt_reduce_num_ref_buffers: &'a mut i32,
+        pub(super) ref_frame_flags: &'a mut i32,
+        pub(super) gf_frame_index: &'a mut u8,
+        pub(super) existing_fb_idx_to_show: &'a mut i32,
+        pub(super) frames_since_last_update: &'a mut i32,
+        pub(super) last_frame_type: &'a mut FRAME_TYPE,
+        pub(super) scaled_last_source_available: &'a mut i32,
+        pub(super) framerate: &'a mut f64,
+        pub(super) src_sad_blk_alloc_size: &'a mut i32,
+        pub(super) palette_pixel_num: &'a mut i32,
+        pub(super) compressor_stage: &'a mut COMPRESSOR_STAGE,
+        pub(super) do_update_frame_probs_txtype: &'a mut [i32; 10],
+        pub(super) do_update_frame_probs_obmc: &'a mut [i32; 10],
+        pub(super) do_update_frame_probs_warp: &'a mut [i32; 10],
+        pub(super) do_update_frame_probs_interpfilter: &'a mut [i32; 10],
+        pub(super) do_update_vbr_bits_off_target_fast: &'a mut i32,
+    }
+
+    pub(super) struct FpmtInitState {
+        pub(super) check_refresh_idx: bool,
+        pub(super) ref_refresh_idx: i32,
+        cur_frame_num: i32,
+        show_frame_count: i32,
+        frames_since_key: i32,
+        frames_to_key: i32,
+        frames_to_fwd_kf: i32,
+        stats_in: *const FIRSTPASS_STATS,
+        first_pairs: [RefFrameMapPair; 8],
+        pairs: [RefFrameMapPair; 8],
+    }
+
+    pub(super) enum PpiCall<'b> {
+        InternalError(aom_codec_err_t, &'static [u8]),
+        InitDecModelTiming,
+        InitResourceAvailTiming,
+        UpdateFgSeq(&'b AV1EncoderConfig),
+        SelectAndSetSbSize(&'b AV1EncoderConfig),
+        SetPrimaryRcBufSizes(&'b AV1EncoderConfig),
+        PrimaryRcInit(&'b AV1EncoderConfig),
+        AllocTplSbRdmult(usize),
+        FpmtIncRefCounts(i32),
+    }
+
+    pub(super) struct PpiEnv<'a> {
+        ppi: *mut AV1_PRIMARY,
+        _m: ::core::marker::PhantomData<&'a mut ()>,
+    }
+
+    impl<'a> PpiEnv<'a> {
+        // SAFETY: `ppi` must point to a valid, initialized `AV1_PRIMARY` that is exclusively
+        // accessible by this thread for the duration `'a` (single-threaded setup/FPMT
+        // dispatch/header extraction; no concurrent FPMT worker threads are active).
+        #[inline]
+        pub(super) unsafe fn new(ppi: *mut AV1_PRIMARY) -> Self {
+            Self {
+                ppi,
+                _m: ::core::marker::PhantomData,
+            }
+        }
+
+        #[inline]
+        pub(super) fn with_ppi<R>(&mut self, f: impl FnOnce(PpiParts<'_>) -> R) -> R {
+            // SAFETY: `self.ppi` is a valid exclusively-accessible `AV1_PRIMARY` per `PpiEnv::new`;
+            // projected fields are strictly disjoint.
+            let parts = unsafe { project_ppi(self.ppi) };
+            f(parts)
+        }
+
+        #[inline]
+        pub(super) fn call(&mut self, op: PpiCall<'_>) {
+            // SAFETY: `self.ppi` is valid and exclusively owned per `PpiEnv::new`.
+            unsafe {
+                let (p, seq) = (self.ppi, &raw mut (*self.ppi).seq_params);
+                match op {
+                    PpiCall::InternalError(c, m) => {
+                        aom_internal_error(&raw mut (*p).error, c, m.as_ptr().cast())
+                    }
+                    PpiCall::InitDecModelTiming => {
+                        av1_set_aom_dec_model_info(&mut (*seq).decoder_model_info);
+                        av1_set_dec_model_op_parameters(&mut (*seq).op_params[0]);
+                    }
+                    PpiCall::InitResourceAvailTiming => {
+                        av1_set_resource_availability_parameters(&mut (*seq).op_params[0])
+                    }
+                    PpiCall::UpdateFgSeq(o) => av1_update_film_grain_parameters_seq(p, o),
+                    PpiCall::SelectAndSetSbSize(o) => {
+                        let sb = av1_select_sb_size(
+                            o,
+                            o.frm_dim_cfg.width,
+                            o.frm_dim_cfg.height,
+                            (*p).number_spatial_layers as i32,
+                        );
+                        set_sb_size(seq, sb);
+                    }
+                    PpiCall::SetPrimaryRcBufSizes(o) => set_primary_rc_buffer_sizes(o, p),
+                    PpiCall::PrimaryRcInit(o) => av1_primary_rc_init(o, &raw mut (*p).p_rc),
+                    PpiCall::AllocTplSbRdmult(n) => {
+                        (*p).tpl_sb_rdmult_scaling_factors =
+                            checked_alloc(&raw mut (*p).error, AllocKind::Calloc(n, 8), 0)
+                    }
+                    PpiCall::FpmtIncRefCounts(map) => {
+                        let bp = (*(*p).cpi).common.buffer_pool;
+                        for i in 0..(*bp).num_frame_bufs as i32 {
+                            if map & (1 << i) != 0 {
+                                (*(*bp).frame_bufs.offset(i as isize)).ref_count += 1;
+                            }
                         }
                     }
                 }
             }
         }
-    }
 
-    #[inline]
-    fn fpmt_ptr(&self, idx: Option<usize>) -> *mut AV1_COMP {
-        // SAFETY: `self.ppi` has valid `cpi` and `parallel_cpi[idx]`.
-        unsafe {
-            match idx {
-                None => (*self.ppi).cpi,
-                Some(i) => (*self.ppi).parallel_cpi[i],
-            }
+        #[inline]
+        fn with_fpmt_cpi<R>(
+            &mut self,
+            idx: Option<usize>,
+            f: impl FnOnce(&mut EncEnv<'_>) -> R,
+        ) -> R {
+            // SAFETY: `self.ppi` is exclusively owned per `PpiEnv::new`, and `cpi` /
+            // `parallel_cpi[idx]` are valid initialized `AV1_COMP` pointers.
+            let mut env = unsafe {
+                let ptr = match idx {
+                    None => (*self.ppi).cpi,
+                    Some(i) => (*self.ppi).parallel_cpi[i],
+                };
+                EncEnv::new(ptr)
+            };
+            f(&mut env)
         }
-    }
 
-    #[inline]
-    fn find_parallel_cpi(&mut self) -> (usize, i32, usize) {
-        let fc = self.fpmt_ptr(None);
-        let target = EncEnv::new(fc).with_cpi(|p| *p.gf_frame_index);
-        let n = self.with_ppi(|p| *p.num_fp_contexts as usize);
-        for i in 1..n {
-            let c = self.fpmt_ptr(Some(i));
-            let (gi, sef) =
-                EncEnv::new(c).with_cpi(|p| (*p.gf_frame_index, *p.show_existing_frame));
-            if target == gi {
-                // SAFETY: `i - 1 < num_fp_contexts - 1`.
-                let fsz = unsafe { (*self.ppi).parallel_frames_data[i - 1].frame_size };
-                return (i, sef, fsz);
-            }
-        }
-        (0, 0, 0)
-    }
-
-    #[inline]
-    fn copy_parallel_frame(&mut self, idx: usize, first_data: &mut AV1_COMP_DATA) {
-        let dst = first_data.cx_data as *mut u8;
-        // SAFETY: `idx` is in `1..num_fp_contexts` and `first_data.cx_data` fits `frame_size`.
-        let d = unsafe {
-            let p = self.ppi;
-            let cf = &raw mut (*(*p).cpi).common.cur_frame;
-            if !(*cf).is_null() {
-                (**cf).ref_count -= 1;
-                *cf = ::core::ptr::null_mut();
-            }
-            ((*p).cpi, (*p).parallel_cpi[idx]) = ((*p).parallel_cpi[idx], (*p).parallel_cpi[0]);
-            (*p).parallel_cpi[0] = (*p).cpi;
-            let d = (*p).parallel_frames_data[idx - 1];
-            ::core::ptr::copy_nonoverlapping(d.cx_data as *const u8, dst, d.frame_size);
-            d
-        };
-        (
-            first_data.lib_flags,
-            first_data.ts_frame_start,
-            first_data.ts_frame_end,
-            first_data.frame_size,
-        ) = (d.lib_flags, d.ts_frame_start, d.ts_frame_end, d.frame_size);
-        let fc = self.fpmt_ptr(None);
-        if EncEnv::new(fc).with_cpi(|p| *p.show_frame != 0) {
-            first_data.pop_lookahead = 1;
-        }
-    }
-
-    #[inline]
-    fn fpmt_start_info(&mut self) -> (i32, usize, i32) {
-        let fc = self.fpmt_ptr(None);
-        let gi = EncEnv::new(fc).with_cpi(|p| *p.gf_frame_index as usize);
-        self.with_ppi(|p| {
-            (
-                p.gf_group.frame_parallel_level[gi] as i32,
-                gi,
-                p.gf_group.size,
-            )
-        })
-    }
-
-    #[inline]
-    fn fpmt_init_first(&mut self, gi: usize, used_map: &mut i32) -> FpmtInitState {
-        let (is_intnl, disp, depth, arf_off, ts_s, ts_e) = self.with_ppi(|p| {
-            (
-                p.gf_group.update_type[gi] as i32 == INTNL_ARF_UPDATE as i32,
-                p.gf_group.display_idx[gi],
-                p.gf_group.layer_depth[gi],
-                p.gf_group.arf_src_offset[gi] as i32,
-                *p.ts_start_last_show_frame,
-                *p.ts_end_last_show_frame,
-            )
-        });
-        let fc = self.fpmt_ptr(None);
-        let mut fc_env = EncEnv::new(fc);
-        let mut fp = [RefFrameMapPair {
-            pyr_level: 0,
-            disp_order: 0,
-        }; 8];
-        let (cfn, sfc, fsk, ftk, ftf, si) = fc_env.with_cpi(|p| {
-            *p.do_frame_data_update = false;
-            if arf_off == 0 {
-                (p.time_stamps.prev_ts_start, p.time_stamps.prev_ts_end) = (ts_s, ts_e);
-            }
-            (
-                p.current_frame.frame_number as i32,
-                p.frame_index_set.show_frame_count,
-                p.rc.frames_since_key,
-                p.rc.frames_to_key,
-                p.rc.frames_to_fwd_kf,
-                p.twopass_frame.stats_in,
-            )
-        });
-        let (fpp, ofn, gii) = (fp.as_mut_ptr(), cfn + arf_off, gi as i32);
-        // SAFETY: `fc` is valid for FPMT initialization.
-        let rri = unsafe {
-            let cf = &raw mut (*fc).common.cur_frame;
-            if !(*cf).is_null() {
-                (**cf).ref_count -= 1;
-                *cf = ::core::ptr::null_mut();
-            }
-            init_ref_map_pair(fc, fpp);
-            if is_intnl {
-                (*fc).ref_refresh_index = av1_calc_refresh_idx_for_intnl_arf(fc, fpp, gii);
-                (*fc).refresh_idx_available = true;
-            }
-            av1_get_ref_frames(
-                fpp,
-                ofn,
-                fc,
-                gii,
-                1,
-                (&raw mut (*fc).common.remapped_ref_idx).cast(),
-            );
-            scale_refs_fpmt_raw(fc, used_map);
-            (*fc).ref_refresh_index
-        };
-        let mut pairs = fp;
-        if is_intnl && (rri as usize) < REF_FRAMES as usize {
-            (
-                pairs[rri as usize].disp_order,
-                pairs[rri as usize].pyr_level,
-            ) = (disp, depth);
-        }
-        FpmtInitState {
-            check_refresh_idx: is_intnl,
-            ref_refresh_idx: rri,
-            cur_frame_num: cfn,
-            show_frame_count: sfc,
-            frames_since_key: fsk,
-            frames_to_key: ftk,
-            frames_to_fwd_kf: ftf,
-            stats_in: si,
-            first_pairs: fp,
-            pairs,
-        }
-    }
-
-    #[inline]
-    fn fpmt_step_frame(
-        &mut self,
-        first_data: &AV1_COMP_DATA,
-        gi0: usize,
-        i: usize,
-        st: &mut FpmtInitState,
-        count: &mut i32,
-        used_map: &mut i32,
-    ) -> bool {
-        let (prev_arf0, fpl, ftype, ut_i, ut_0, arf_i, src_i, stop) = self.with_ppi(|p| {
-            let g = &*p.gf_group;
-            (
-                g.arf_src_offset[i - 1] == 0,
-                g.frame_parallel_level[i],
-                g.frame_type[i],
-                g.update_type[i] as i32,
-                g.update_type[gi0] as i32,
-                g.arf_src_offset[i] as i32,
-                g.src_offset[i],
-                core::should_stop_parallel_frame_scan(g, i),
-            )
-        });
-        let fc = self.fpmt_ptr(None);
-        let (fwd, fr, rc_snap, max_mv, first_ts, rfm, fc_rri) = EncEnv::new(fc).with_cpi(|p| {
-            (
-                p.oxcf.kf_cfg.fwd_kf_dist,
-                *p.framerate,
-                (
-                    p.rc.active_worst_quality,
-                    p.rc.avg_frame_bandwidth,
-                    p.rc.max_frame_bandwidth,
-                    p.rc.min_frame_bandwidth,
-                    p.rc.intervals_till_gf_calculate_due,
-                ),
-                p.mv_search_params.max_mv_magnitude,
-                p.time_stamps.first_ts_start,
-                *p.ref_frame_map,
-                *p.ref_refresh_index,
-            )
-        });
-        if prev_arf0 {
-            st.cur_frame_num += 1;
-            st.show_frame_count += 1;
-            if st.frames_to_fwd_kf <= 0 {
-                st.frames_to_fwd_kf = fwd;
-            }
-            if st.frames_to_key != 0 {
-                st.frames_since_key += 1;
-                st.frames_to_key -= 1;
-                st.frames_to_fwd_kf -= 1;
-            }
-            // SAFETY: `st.stats_in` advances across valid firstpass stats.
-            st.stats_in = unsafe { st.stats_in.add(1) };
-        }
-        if fpl == 2 {
-            let cur = self.fpmt_ptr(Some(*count as usize));
-            let stage = EncEnv::new(cur).with_cpi(|p| {
-                (
-                    *p.gf_frame_index,
-                    *p.framerate,
-                    p.current_frame.frame_number,
-                    p.current_frame.frame_type,
-                    p.frame_index_set.show_frame_count,
-                ) = (
-                    i as u8,
-                    fr,
-                    st.cur_frame_num as u32,
-                    ftype,
-                    st.show_frame_count,
-                );
-                (
-                    p.rc.frames_since_key,
-                    p.rc.frames_to_key,
-                    p.rc.frames_to_fwd_kf,
-                ) = (st.frames_since_key, st.frames_to_key, st.frames_to_fwd_kf);
-                (
-                    p.rc.active_worst_quality,
-                    p.rc.avg_frame_bandwidth,
-                    p.rc.max_frame_bandwidth,
-                    p.rc.min_frame_bandwidth,
-                    p.rc.intervals_till_gf_calculate_due,
-                ) = rc_snap;
-                p.mv_search_params.max_mv_magnitude = max_mv;
-                if ut_i == INTNL_ARF_UPDATE as i32 {
-                    p.lf.mode_ref_delta_enabled = 1;
+        #[inline]
+        pub(super) fn find_parallel_cpi(&mut self) -> (usize, i32, usize) {
+            let target = self.with_fpmt_cpi(None, |e| e.with_cpi(|p| *p.gf_frame_index));
+            let n = self.with_ppi(|p| *p.num_fp_contexts as usize);
+            for i in 1..n {
+                let (gi, sef) = self.with_fpmt_cpi(Some(i), |e| {
+                    e.with_cpi(|p| (*p.gf_frame_index, *p.show_existing_frame))
+                });
+                if target == gi {
+                    // SAFETY: `i - 1 < num_fp_contexts - 1`.
+                    let fsz = unsafe { (*self.ppi).parallel_frames_data[i - 1].frame_size };
+                    return (i, sef, fsz);
                 }
-                (
-                    *p.do_frame_data_update,
-                    p.time_stamps.first_ts_start,
-                    *p.ref_frame_map,
-                    p.twopass_frame.stats_in,
-                ) = (false, first_ts, rfm, st.stats_in);
-                if ut_0 == INTNL_ARF_UPDATE as i32 {
-                    (*p.refresh_idx_available, *p.ref_idx_to_skip) = (true, fc_rri);
-                } else {
-                    (
-                        *p.ref_idx_to_skip,
-                        *p.ref_refresh_index,
-                        *p.refresh_idx_available,
-                    ) = (INVALID_IDX, INVALID_IDX, false);
+            }
+            (0, 0, 0)
+        }
+
+        #[inline]
+        pub(super) fn copy_parallel_frame(&mut self, idx: usize, first_data: &mut AV1_COMP_DATA) {
+            let dst = first_data.cx_data as *mut u8;
+            // SAFETY: `idx` is in `1..num_fp_contexts` and `first_data.cx_data` fits `frame_size`.
+            let d = unsafe {
+                let p = self.ppi;
+                let cf = &raw mut (*(*p).cpi).common.cur_frame;
+                if !(*cf).is_null() {
+                    (**cf).ref_count -= 1;
+                    *cf = ::core::ptr::null_mut();
                 }
-                *p.compressor_stage
+                ((*p).cpi, (*p).parallel_cpi[idx]) = ((*p).parallel_cpi[idx], (*p).parallel_cpi[0]);
+                (*p).parallel_cpi[0] = (*p).cpi;
+                let d = (*p).parallel_frames_data[idx - 1];
+                ::core::ptr::copy_nonoverlapping(d.cx_data as *const u8, dst, d.frame_size);
+                d
+            };
+            (
+                first_data.lib_flags,
+                first_data.ts_frame_start,
+                first_data.ts_frame_end,
+                first_data.frame_size,
+            ) = (d.lib_flags, d.ts_frame_start, d.ts_frame_end, d.frame_size);
+            if self.with_fpmt_cpi(None, |e| e.with_cpi(|p| *p.show_frame != 0)) {
+                first_data.pop_lookahead = 1;
+            }
+        }
+
+        #[inline]
+        pub(super) fn fpmt_start_info(&mut self) -> (i32, usize, i32) {
+            let gi = self.with_fpmt_cpi(None, |e| e.with_cpi(|p| *p.gf_frame_index as usize));
+            self.with_ppi(|p| {
+                (
+                    p.gf_group.frame_parallel_level[gi] as i32,
+                    gi,
+                    p.gf_group.size,
+                )
+            })
+        }
+
+        #[inline]
+        pub(super) fn fpmt_init_first(&mut self, gi: usize, used_map: &mut i32) -> FpmtInitState {
+            let (is_intnl, disp, depth, arf_off, ts_s, ts_e) = self.with_ppi(|p| {
+                (
+                    p.gf_group.update_type[gi] as i32 == INTNL_ARF_UPDATE as i32,
+                    p.gf_group.display_idx[gi],
+                    p.gf_group.layer_depth[gi],
+                    p.gf_group.arf_src_offset[gi] as i32,
+                    *p.ts_start_last_show_frame,
+                    *p.ts_end_last_show_frame,
+                )
             });
-            let is_ia = ut_0 == INTNL_ARF_UPDATE as i32;
-            let (lf, tr, fl, ci) = (
-                if is_ia { first_data.lib_flags } else { 0 },
-                first_data.timestamp_ratio,
-                first_data.flush,
-                (*count - 1) as usize,
-            );
-            let (pp, fp, ofn, ii) = (
-                st.pairs.as_mut_ptr(),
-                st.first_pairs.as_mut_ptr(),
-                st.cur_frame_num + arf_i,
-                i as i32,
-            );
-            // SAFETY: `self.ppi`, `cur`, `parallel_frames_data`, and `lookahead` are valid.
-            unsafe {
-                let cd = &mut (*self.ppi).parallel_frames_data[ci];
-                (cd.lib_flags, cd.timestamp_ratio, cd.flush, cd.frame_size) = (lf, tr, fl, 0);
-                if arf_i == 0 {
-                    let prev = av1_lookahead_peek((*self.ppi).lookahead, src_i - 1, stage);
+            let mut fp = [RefFrameMapPair {
+                pyr_level: 0,
+                disp_order: 0,
+            }; 8];
+            let (cfn, sfc, fsk, ftk, ftf, si) = self.with_fpmt_cpi(None, |fc_env| {
+                fc_env.with_cpi(|p| {
+                    *p.do_frame_data_update = false;
+                    if arf_off == 0 {
+                        (p.time_stamps.prev_ts_start, p.time_stamps.prev_ts_end) = (ts_s, ts_e);
+                    }
                     (
-                        (*cur).time_stamps.prev_ts_start,
-                        (*cur).time_stamps.prev_ts_end,
-                    ) = ((*prev).ts_start, (*prev).ts_end);
+                        p.current_frame.frame_number as i32,
+                        p.frame_index_set.show_frame_count,
+                        p.rc.frames_since_key,
+                        p.rc.frames_to_key,
+                        p.rc.frames_to_fwd_kf,
+                        p.twopass_frame.stats_in,
+                    )
+                })
+            });
+            let (fpp, ofn, gii) = (fp.as_mut_ptr(), cfn + arf_off, gi as i32);
+            // SAFETY: `(*self.ppi).cpi` is valid for FPMT initialization.
+            let rri = unsafe {
+                let fc = (*self.ppi).cpi;
+                let cf = &raw mut (*fc).common.cur_frame;
+                if !(*cf).is_null() {
+                    (**cf).ref_count -= 1;
+                    *cf = ::core::ptr::null_mut();
                 }
-                if is_ia {
-                    (*cur).ref_refresh_index = av1_calc_refresh_idx_for_intnl_arf(cur, pp, ii);
+                init_ref_map_pair(fc, fpp);
+                if is_intnl {
+                    (*fc).ref_refresh_index = av1_calc_refresh_idx_for_intnl_arf(fc, fpp, gii);
+                    (*fc).refresh_idx_available = true;
                 }
                 av1_get_ref_frames(
-                    fp,
+                    fpp,
                     ofn,
-                    cur,
-                    ii,
+                    fc,
+                    gii,
                     1,
-                    (&raw mut (*cur).common.remapped_ref_idx).cast(),
+                    (&raw mut (*fc).common.remapped_ref_idx).cast(),
                 );
-                scale_refs_fpmt_raw(cur, used_map);
-            }
-            *count += 1;
-        }
-        if stop {
-            let last = self.fpmt_ptr(Some((*count - 1) as usize));
-            EncEnv::new(last).with_cpi(|p| *p.do_frame_data_update = true);
-        }
-        stop
-    }
-
-    fn init_sc_decisions(&mut self) {
-        let fc = self.fpmt_ptr(None);
-        let vals = EncEnv::new(fc).with_cpi(|p| {
-            (
-                p.features.allow_screen_content_tools,
-                p.features.allow_intrabc,
-                *p.use_screen_content_tools,
-                *p.is_screen_content_type,
-            )
-        });
-        let n = self.with_ppi(|p| *p.num_fp_contexts as usize);
-        for i in 1..n {
-            let c = self.fpmt_ptr(Some(i));
-            EncEnv::new(c).with_cpi(|p| {
-                (
-                    p.features.allow_screen_content_tools,
-                    p.features.allow_intrabc,
-                    *p.use_screen_content_tools,
-                    *p.is_screen_content_type,
-                ) = vals
-            });
-        }
-    }
-
-    fn get_global_headers(&mut self) -> *mut aom_fixed_buf_t {
-        let mut hb = [0_u8; 512];
-        // SAFETY: `self.ppi` and `(*self.ppi).cpi` are valid.
-        let (seq_sz, idc, lp, fhc) = unsafe {
-            let p = self.ppi;
-            (
-                av1_write_sequence_header_obu(&raw mut (*p).seq_params, hb.as_mut_ptr(), hb.len()),
-                (*p).seq_params.has_nonzero_operating_point_idc,
-                &raw mut (*p).level_params,
-                &raw mut (*(*p).cpi).frame_header_count,
-            )
-        };
-        let Some(sz) = core::pack_global_header_obu(&mut hb, seq_sz, |b| {
-            // SAFETY: `lp` and `fhc` are valid pointers; `b` is a valid writable header buffer.
-            unsafe {
-                av1_write_obu_header(lp, fhc, OBU_SEQUENCE_HEADER, idc, false, 0, b.as_mut_ptr())
-                    as usize
-            }
-        }) else {
-            return ::core::ptr::null_mut();
-        };
-        // SAFETY: allocates `aom_fixed_buf_t` and `sz` bytes via `malloc`, copying `hb[..sz]`.
-        unsafe {
-            let gh = malloc(::core::mem::size_of::<aom_fixed_buf_t>()) as *mut aom_fixed_buf_t;
-            if gh.is_null() {
-                return ::core::ptr::null_mut();
-            }
-            (*gh).buf = malloc(sz);
-            if (*gh).buf.is_null() {
-                free(gh as *mut _);
-                return ::core::ptr::null_mut();
-            }
-            ::core::ptr::copy_nonoverlapping(hb.as_ptr(), (*gh).buf as *mut u8, sz);
-            (*gh).sz = sz;
-            gh
-        }
-    }
-}
-
-// SAFETY: `ppi` must be a valid non-null `AV1_PRIMARY` exclusively accessible for `'a`.
-#[inline]
-unsafe fn project_ppi<'a>(ppi: *mut AV1_PRIMARY) -> PpiParts<'a> {
-    PpiParts {
-        seq_params: &mut *(&raw mut (*ppi).seq_params),
-        p_rc: &mut *(&raw mut (*ppi).p_rc),
-        gf_group: &mut *(&raw mut (*ppi).gf_group),
-        rtc_ref: &mut *(&raw mut (*ppi).rtc_ref),
-        level_params: &mut *(&raw mut (*ppi).level_params),
-        fn_ptr: &mut *(&raw mut (*ppi).fn_ptr),
-        frame_probs: &mut *(&raw mut (*ppi).frame_probs),
-        twopass_bits_left_ref: &mut *(&raw mut (*ppi).twopass.bits_left),
-        filter_level: &mut *(&raw mut (*ppi).filter_level),
-        filter_level_u: &mut *(&raw mut (*ppi).filter_level_u),
-        filter_level_v: &mut *(&raw mut (*ppi).filter_level_v),
-        mv_stats: &mut *(&raw mut (*ppi).mv_stats),
-        ts_start_last_show_frame: &mut *(&raw mut (*ppi).ts_start_last_show_frame),
-        ts_end_last_show_frame: &mut *(&raw mut (*ppi).ts_end_last_show_frame),
-        use_svc: &mut *(&raw mut (*ppi).use_svc),
-        b_calculate_psnr: &mut *(&raw mut (*ppi).b_calculate_psnr),
-        b_freeze_internal_state: &mut *(&raw mut (*ppi).b_freeze_internal_state),
-        lap_enabled: &mut *(&raw mut (*ppi).lap_enabled),
-        seq_params_locked: &mut *(&raw mut (*ppi).seq_params_locked),
-        number_spatial_layers: &mut *(&raw mut (*ppi).number_spatial_layers),
-        number_temporal_layers: &mut *(&raw mut (*ppi).number_temporal_layers),
-        buffer_removal_time_present: &mut *(&raw mut (*ppi).buffer_removal_time_present),
-        frames_left: &mut *(&raw mut (*ppi).frames_left),
-        num_fp_contexts: &mut *(&raw mut (*ppi).num_fp_contexts),
-        fb_of_context_type: &mut *(&raw mut (*ppi).fb_of_context_type),
-        valid_gm_model_found: &mut *(&raw mut (*ppi).valid_gm_model_found),
-        ref_frame_map_copy: &mut *(&raw mut (*ppi).ref_frame_map_copy),
-        num_workers: &*(&raw const (*ppi).p_mt_info.num_workers),
-    }
-}
-
-// SAFETY: `cpi` must be a valid non-null `AV1_COMP` with valid `common.buffer_pool`.
-#[inline]
-unsafe fn scale_refs_fpmt_raw(cpi: *mut AV1_COMP, used_map: &mut i32) {
-    let (cm, pool, ns) = (
-        &raw const (*cpi).common,
-        (*cpi).common.buffer_pool,
-        has_no_stats_stage(cpi) == 0,
-    );
-    for rf in (LAST_FRAME as i32)..=(ALTREF_FRAME as i32) {
-        let slot = (rf - 1) as usize;
-        if (*cpi).ref_frame_flags & av1_ref_frame_flag_list[rf as usize] as i32 != 0 {
-            let r0 = get_ref_frame_yv12_buf(cm, rf as MV_REFERENCE_FRAME);
-            if r0.is_null() {
-                (*cpi).scaled_ref_buf[slot] = ::core::ptr::null_mut();
-                continue;
-            }
-            let (rw, rh, ..) = yv12_info(&*r0);
-            assert_enc_cond(
-                rw == (*cm).width && rh == (*cm).height,
-                c"ref->y_crop_width == cm->width && ref->y_crop_height == cm->height",
-                c"upstream/aom/av1/encoder/encoder.c",
-                5549,
-                c"scale_references_fpmt",
-            );
-            let buf = get_ref_frame_buf(cm, rf as MV_REFERENCE_FRAME);
-            (*cpi).scaled_ref_buf[slot] = buf;
-            for i in 0..(*pool).num_frame_bufs as i32 {
-                if (*pool).frame_bufs.offset(i as isize) == buf {
-                    *used_map |= 1 << i;
-                }
-            }
-        } else if ns {
-            (*cpi).scaled_ref_buf[slot] = ::core::ptr::null_mut();
-        }
-    }
-}
-
-enum CfgCall<'b> {
-    GetTileLimits,
-    CalcTileCols,
-    CalcTileRows,
-    UpdateFrameSizePre,
-    ReallocSegMaps(i32, i32),
-    UpdateFg(&'b AV1EncoderConfig),
-    ChangeConfigInitBufs,
-    ResetSegHpAndFramerate,
-    FreeBeforeResizeRealloc,
-    AllocCompressorData,
-    ReallocCyclicRefreshMaps(i32, i32),
-    UpdateLayerCtxChangeConfig(i64),
-    CheckResetRcFlag,
-    LinkTdCounts,
-    InitSfIdentityAndNoise,
-    CreateCompAllocFc(bool),
-    RcInit,
-    CreateCompFinish(&'b AV1EncoderConfig, i32, usize),
-    CreateCompInitQuantLpfLr,
-    SetupInitialWidth,
-    InternalError(aom_codec_err_t, &'static [u8]),
-    SetError(aom_codec_err_t, &'static [u8]),
-    AllocMbModeInfo,
-    InitNoiseEstimate,
-    SetFrameSizeBuffersAndRefs,
-    SourceLastTl0IfNeeded,
-    PerFrameScratch,
-    DisableRoiSeg,
-}
-
-enum EncCall<'b> {
-    SetTargetRate,
-    SyncRdmult,
-    PickFilterLevel,
-    ApplyLpfMt,
-    SaveLrBoundary(i32),
-    CdefSearch,
-    CdefApply(i32, i32),
-    SuperresPostEncode,
-    PickLr,
-    ApplyLr(i32),
-    ExtendPlaneRow(i32),
-    UpdateRateCorr(i32),
-    RegulateQ(i32, i32),
-    InitLevelInfo,
-    TrySmoothBufUnderOver,
-    ScaleHighQ(i32),
-    SetSizeIndependentVarsRest,
-    SaveAllCtx,
-    RestoreAllCtx,
-    SetupFrameSizeAndPrev,
-    SetupFrameSizeOnly,
-    SetMvSearchParams,
-    SetupQuantAndFrame(i32, bool, bool),
-    ApplyMapsAndSeg(bool),
-    PickHighPrecMv(i32),
-    EncodeFrame,
-    UpdateMotionStat,
-    AdjustGfRefreshQpRt,
-    CacheScaledLastSource,
-    SetupInterpMask,
-    SuperresInRecodeAllowed,
-    DetermineScTools(i32),
-    EncodeFrameAndMvStats(bool, i32),
-    FinalizeFrame,
-    CopySeqToCurBuf,
-    SetPostprocDefaults,
-    SetFilmGrainRand,
-    RecordDuckyPsnr(usize),
-    HasSource,
-    PrepareFrameToDataRate,
-    FinishShowExisting(usize),
-    PreEncodeSetupAndDrop,
-    FinishFrameToDataRate(i32),
-    SetFrameInputPtrs(*mut YV12_BUFFER_CONFIG, *mut YV12_BUFFER_CONFIG),
-    SavePrevGopArfIfReady,
-    RunFirstPass(i64),
-    ApplyDenoise(Yv12Ref<'b>, i64, i64),
-    LookaheadPush(Yv12Ref<'b>, i64, i64, i32, aom_enc_frame_flags_t),
-    AssignRefreshRefs(i32),
-    GeneratePsnrPacket,
-    LookaheadPop(i32),
-    PostEncodeGmAndStats,
-    PostEncodeFpmtPreRefresh,
-    PostEncodeRcUpdate(u64),
-    UpdateLevelInfo(usize, i64, i64),
-    TwopassPostencodeUpdate,
-    UpdateFbAndRcCounts,
-    SvcUpdateRefreshed,
-    SaveLayerContext,
-}
-
-struct EncEnv<'a> {
-    cpi: *mut AV1_COMP,
-    _m: ::core::marker::PhantomData<&'a mut ()>,
-}
-
-impl<'a> EncEnv<'a> {
-    #[inline]
-    fn new(cpi: *mut AV1_COMP) -> Self {
-        Self {
-            cpi,
-            _m: ::core::marker::PhantomData,
-        }
-    }
-
-    #[inline]
-    fn with_cpi<R>(&mut self, f: impl FnOnce(&mut EncParts<'_>) -> R) -> R {
-        // SAFETY: `self.cpi` is a valid `AV1_COMP`; every projected field is strictly disjoint.
-        let mut parts = unsafe {
-            let (cpi, cm, ppi_ptr) = (self.cpi, &raw mut (*self.cpi).common, (*self.cpi).ppi);
-            EncParts {
-                ppi: (!ppi_ptr.is_null()).then(|| project_ppi(ppi_ptr)),
-                oxcf: &mut *(&raw mut (*cpi).oxcf),
-                rc: &mut *(&raw mut (*cpi).rc),
-                svc: &mut *(&raw mut (*cpi).svc),
-                sf: &mut *(&raw mut (*cpi).sf),
-                roi: &mut *(&raw mut (*cpi).roi),
-                active_map: &mut *(&raw mut (*cpi).active_map),
-                ext_flags: &mut *(&raw mut (*cpi).ext_flags),
-                refresh_frame: &mut *(&raw mut (*cpi).refresh_frame),
-                gm_search_done: &mut *(&raw mut (*cpi).gm_info.search_done),
-                mv_stats: &mut *(&raw mut (*cpi).mv_stats),
-                frame_info: &mut *(&raw mut (*cpi).frame_info),
-                frame_index_set: &mut *(&raw mut (*cpi).frame_index_set),
-                time_stamps: &mut *(&raw mut (*cpi).time_stamps),
-                force_intpel_info: &mut *(&raw mut (*cpi).force_intpel_info),
-                enc_quant_dequant_params: &mut *(&raw mut (*cpi).enc_quant_dequant_params),
-                resize_pending_params: &mut *(&raw mut (*cpi).resize_pending_params),
-                mt_info: &mut *(&raw mut (*cpi).mt_info),
-                ducky_encode_info: &mut *(&raw mut (*cpi).ducky_encode_info),
-                features: &mut *(&raw mut (*cm).features),
-                current_frame: &mut *(&raw mut (*cm).current_frame),
-                seg: &mut *(&raw mut (*cm).seg),
-                lf: &mut *(&raw mut (*cm).lf),
-                tiles: &mut *(&raw mut (*cm).tiles),
-                delta_q_info: &mut *(&raw mut (*cm).delta_q_info),
-                mi_params: &mut *(&raw mut (*cm).mi_params),
-                rst_info: &mut *(&raw mut (*cm).rst_info),
-                remapped_ref_idx: &mut *(&raw mut (*cm).remapped_ref_idx),
-                ref_frame_id: &mut *(&raw mut (*cm).ref_frame_id),
-                ref_frame_map: &mut *(&raw mut (*cm).ref_frame_map),
-                global_motion: &mut *(&raw mut (*cm).global_motion),
-                quant_params: &mut *(&raw mut (*cm).quant_params),
-                film_grain_params: &mut *(&raw mut (*cm).film_grain_params),
-                mv_search_params: &mut *(&raw mut (*cpi).mv_search_params),
-                rd_mult_base: &*(&raw const (*cpi).rd.RDMULT),
-                num_tg: &mut *(&raw mut (*cpi).num_tg),
-                twopass_frame: &mut *(&raw mut (*cpi).twopass_frame),
-                consec_zero_mv_alloc_size: &mut *(&raw mut (*cpi).consec_zero_mv_alloc_size),
-                ref_refresh_index: &mut *(&raw mut (*cpi).ref_refresh_index),
-                refresh_idx_available: &mut *(&raw mut (*cpi).refresh_idx_available),
-                ref_idx_to_skip: &mut *(&raw mut (*cpi).ref_idx_to_skip),
-                width: &mut *(&raw mut (*cm).width),
-                height: &mut *(&raw mut (*cm).height),
-                render_width: &mut *(&raw mut (*cm).render_width),
-                render_height: &mut *(&raw mut (*cm).render_height),
-                show_frame: &mut *(&raw mut (*cm).show_frame),
-                showable_frame: &mut *(&raw mut (*cm).showable_frame),
-                show_existing_frame: &mut *(&raw mut (*cm).show_existing_frame),
-                superres_scale_denominator: &mut *(&raw mut (*cm).superres_scale_denominator),
-                superres_upscaled_width: &mut *(&raw mut (*cm).superres_upscaled_width),
-                superres_upscaled_height: &mut *(&raw mut (*cm).superres_upscaled_height),
-                current_frame_id: &mut *(&raw mut (*cm).current_frame_id),
-                spatial_layer_id: &mut *(&raw mut (*cm).spatial_layer_id),
-                temporal_layer_id: &mut *(&raw mut (*cm).temporal_layer_id),
-                superres_mode: &mut *(&raw mut (*cpi).superres_mode),
-                ambient_err: &mut *(&raw mut (*cpi).ambient_err),
-                num_frame_recode: &mut *(&raw mut (*cpi).num_frame_recode),
-                speed: &mut *(&raw mut (*cpi).speed),
-                do_border_pad: &mut *(&raw mut (*cpi).do_border_pad),
-                do_frame_data_update: &mut *(&raw mut (*cpi).do_frame_data_update),
-                is_dropped_frame: &mut *(&raw mut (*cpi).is_dropped_frame),
-                use_ducky_encode: &mut *(&raw mut (*cpi).use_ducky_encode),
-                alloc_pyramid: &mut *(&raw mut (*cpi).alloc_pyramid),
-                data_alloc_width: &mut *(&raw mut (*cpi).data_alloc_width),
-                data_alloc_height: &mut *(&raw mut (*cpi).data_alloc_height),
-                frame_size_related_setup_done: &mut *(&raw mut (*cpi)
-                    .frame_size_related_setup_done),
-                initial_mbs: &mut *(&raw mut (*cpi).initial_mbs),
-                use_screen_content_tools: &mut *(&raw mut (*cpi).use_screen_content_tools),
-                is_screen_content_type: &mut *(&raw mut (*cpi).is_screen_content_type),
-                rt_reduce_num_ref_buffers: &mut *(&raw mut (*cpi).rt_reduce_num_ref_buffers),
-                ref_frame_flags: &mut *(&raw mut (*cpi).ref_frame_flags),
-                gf_frame_index: &mut *(&raw mut (*cpi).gf_frame_index),
-                existing_fb_idx_to_show: &mut *(&raw mut (*cpi).existing_fb_idx_to_show),
-                frames_since_last_update: &mut *(&raw mut (*cpi).frames_since_last_update),
-                last_frame_type: &mut *(&raw mut (*cpi).last_frame_type),
-                scaled_last_source_available: &mut *(&raw mut (*cpi).scaled_last_source_available),
-                framerate: &mut *(&raw mut (*cpi).framerate),
-                src_sad_blk_alloc_size: &mut *(&raw mut (*cpi).src_sad_blk_alloc_size),
-                palette_pixel_num: &mut *(&raw mut (*cpi).palette_pixel_num),
-                compressor_stage: &mut *(&raw mut (*cpi).compressor_stage),
-                do_update_frame_probs_txtype: &mut *(&raw mut (*cpi).do_update_frame_probs_txtype),
-                do_update_frame_probs_obmc: &mut *(&raw mut (*cpi).do_update_frame_probs_obmc),
-                do_update_frame_probs_warp: &mut *(&raw mut (*cpi).do_update_frame_probs_warp),
-                do_update_frame_probs_interpfilter: &mut *(&raw mut (*cpi)
-                    .do_update_frame_probs_interpfilter),
-                do_update_vbr_bits_off_target_fast: &mut *(&raw mut (*cpi)
-                    .do_update_vbr_bits_off_target_fast),
-            }
-        };
-        f(&mut parts)
-    }
-
-    #[inline]
-    fn raw_alloc(&mut self, slot: u8, idx: usize, kind: AllocKind, id: usize) {
-        let nl: *mut *mut ::core::ffi::c_void = ::core::ptr::null_mut();
-        // SAFETY: `self.cpi` and its error jump scope are valid per `EncEnv`.
-        unsafe {
-            let (c, cm) = (self.cpi, &raw mut (*self.cpi).common);
-            let (err, td) = ((*cm).error, &raw mut (*c).td);
-            let (x, xd) = (&raw mut (*td).mb, &raw mut (*td).mb.e_mbd);
-            let (dst, mir, mode) = match slot {
-                0 => (vp(&raw mut (*c).enc_seg.map), nl, 1),
-                1 => (vp(&raw mut (*c).active_map.map), nl, 1),
-                2 => (vp(&raw mut (*(*c).ppi).level_params.level_info[idx]), nl, 2),
-                3 => (vp(&raw mut (*x).palette_buffer), nl, 2),
-                4 => (
-                    vp(&raw mut (*x).tmp_conv_dst),
-                    vp(&raw mut (*xd).tmp_conv_dst),
-                    2,
-                ),
-                5 => (
-                    vp(&raw mut (*x).tmp_pred_bufs[idx]),
-                    vp(&raw mut (*xd).tmp_obmc_bufs[idx]),
-                    2,
-                ),
-                6 => (
-                    vp(&raw mut (*x).upsample_pred),
-                    vp(&raw mut (*xd).tmp_upsample_pred),
-                    2,
-                ),
-                7 => (
-                    vp(&raw mut (*td).mv_costs_alloc),
-                    vp(&raw mut (*x).mv_costs),
-                    0,
-                ),
-                8 => (vp(&raw mut (*(*c).cyclic_refresh).map), nl, 1),
-                9 => {
-                    let lc = (*c).svc.layer_context.offset(idx as isize);
-                    (*lc).sb_index = 0;
-                    (*lc).actual_num_seg1_blocks = 0;
-                    (*lc).actual_num_seg2_blocks = 0;
-                    (*lc).counter_encode_maxq_scene_change = 0;
-                    (vp(&raw mut (*lc).map), nl, 1)
-                }
-                10 if idx == 0 => (vp(&raw mut (*cm).fc), nl, 3),
-                10 => (vp(&raw mut (*cm).default_frame_context), nl, 3),
-                11 => (
-                    vp(&raw mut (*x).intrabc_hash_info.hash_value_buffer[idx]),
-                    nl,
-                    0,
-                ),
-                12 => (
-                    vp(&raw mut (*c).consec_zero_mv),
-                    nl,
-                    if idx == 2 { 4 } else { u8::from(idx != 0) },
-                ),
-                13 => (vp(&raw mut (*c).ssim_rdmult_scaling_factors), nl, 0),
-                14 => (vp(&raw mut (*c).tpl_rdmult_scaling_factors), nl, 0),
-                15 => (
-                    vp(&raw mut (*td).pixel_gradient_info),
-                    vp(&raw mut (*x).pixel_gradient_info),
-                    2,
-                ),
-                16 => (
-                    vp(&raw mut (*td).src_var_info_of_4x4_sub_blocks),
-                    vp(&raw mut (*x).src_var_info_of_4x4_sub_blocks),
-                    2,
-                ),
-                _ => {
-                    if !(*td).vt64x64.is_null() && idx as i32 != (*td).num_64x64_blocks {
-                        aom_free((*td).vt64x64 as *mut _);
-                        (*td).vt64x64 = ::core::ptr::null_mut();
-                    }
-                    (vp(&raw mut (*td).vt64x64), nl, 2)
-                }
+                scale_refs_fpmt_raw(fc, used_map);
+                (*fc).ref_refresh_index
             };
-            if mode == 1 || mode == 4 {
-                aom_free(*dst);
+            let mut pairs = fp;
+            if is_intnl && (rri as usize) < REF_FRAMES as usize {
+                (
+                    pairs[rri as usize].disp_order,
+                    pairs[rri as usize].pyr_level,
+                ) = (disp, depth);
             }
-            if mode != 2 || (*dst).is_null() {
-                let p: *mut ::core::ffi::c_void = checked_alloc(err, kind, id);
-                if mode == 3 {
-                    memset(p, 0, ::core::mem::size_of::<FRAME_CONTEXT>());
-                } else if let (4, AllocKind::Malloc(n)) = (mode, kind) {
-                    memset(p, 0, n);
-                }
-                *dst = p;
-                if slot >= 17 {
-                    (*td).num_64x64_blocks = idx as i32;
-                }
+            FpmtInitState {
+                check_refresh_idx: is_intnl,
+                ref_refresh_idx: rri,
+                cur_frame_num: cfn,
+                show_frame_count: sfc,
+                frames_since_key: fsk,
+                frames_to_key: ftk,
+                frames_to_fwd_kf: ftf,
+                stats_in: si,
+                first_pairs: fp,
+                pairs,
             }
-            if !mir.is_null() {
-                *mir = *dst;
+        }
+
+        #[inline]
+        pub(super) fn fpmt_step_frame(
+            &mut self,
+            first_data: &AV1_COMP_DATA,
+            gi0: usize,
+            i: usize,
+            st: &mut FpmtInitState,
+            count: &mut i32,
+            used_map: &mut i32,
+        ) -> bool {
+            let (prev_arf0, fpl, ftype, ut_i, ut_0, arf_i, src_i, stop) = self.with_ppi(|p| {
+                let g = &*p.gf_group;
+                (
+                    g.arf_src_offset[i - 1] == 0,
+                    g.frame_parallel_level[i],
+                    g.frame_type[i],
+                    g.update_type[i] as i32,
+                    g.update_type[gi0] as i32,
+                    g.arf_src_offset[i] as i32,
+                    g.src_offset[i],
+                    core::should_stop_parallel_frame_scan(g, i),
+                )
+            });
+            let (fwd, fr, rc_snap, max_mv, first_ts, rfm, fc_rri) =
+                self.with_fpmt_cpi(None, |fc_env| {
+                    fc_env.with_cpi(|p| {
+                        (
+                            p.oxcf.kf_cfg.fwd_kf_dist,
+                            *p.framerate,
+                            (
+                                p.rc.active_worst_quality,
+                                p.rc.avg_frame_bandwidth,
+                                p.rc.max_frame_bandwidth,
+                                p.rc.min_frame_bandwidth,
+                                p.rc.intervals_till_gf_calculate_due,
+                            ),
+                            p.mv_search_params.max_mv_magnitude,
+                            p.time_stamps.first_ts_start,
+                            *p.ref_frame_map,
+                            *p.ref_refresh_index,
+                        )
+                    })
+                });
+            if prev_arf0 {
+                st.cur_frame_num += 1;
+                st.show_frame_count += 1;
+                if st.frames_to_fwd_kf <= 0 {
+                    st.frames_to_fwd_kf = fwd;
+                }
+                if st.frames_to_key != 0 {
+                    st.frames_since_key += 1;
+                    st.frames_to_key -= 1;
+                    st.frames_to_fwd_kf -= 1;
+                }
+                // SAFETY: `st.stats_in` advances across valid firstpass stats.
+                st.stats_in = unsafe { st.stats_in.add(1) };
+            }
+            if fpl == 2 {
+                let cur_idx = *count as usize;
+                let stage = self.with_fpmt_cpi(Some(cur_idx), |cur_env| {
+                    cur_env.with_cpi(|p| {
+                        (
+                            *p.gf_frame_index,
+                            *p.framerate,
+                            p.current_frame.frame_number,
+                            p.current_frame.frame_type,
+                            p.frame_index_set.show_frame_count,
+                        ) = (
+                            i as u8,
+                            fr,
+                            st.cur_frame_num as u32,
+                            ftype,
+                            st.show_frame_count,
+                        );
+                        (
+                            p.rc.frames_since_key,
+                            p.rc.frames_to_key,
+                            p.rc.frames_to_fwd_kf,
+                        ) = (st.frames_since_key, st.frames_to_key, st.frames_to_fwd_kf);
+                        (
+                            p.rc.active_worst_quality,
+                            p.rc.avg_frame_bandwidth,
+                            p.rc.max_frame_bandwidth,
+                            p.rc.min_frame_bandwidth,
+                            p.rc.intervals_till_gf_calculate_due,
+                        ) = rc_snap;
+                        p.mv_search_params.max_mv_magnitude = max_mv;
+                        if ut_i == INTNL_ARF_UPDATE as i32 {
+                            p.lf.mode_ref_delta_enabled = 1;
+                        }
+                        (
+                            *p.do_frame_data_update,
+                            p.time_stamps.first_ts_start,
+                            *p.ref_frame_map,
+                            p.twopass_frame.stats_in,
+                        ) = (false, first_ts, rfm, st.stats_in);
+                        if ut_0 == INTNL_ARF_UPDATE as i32 {
+                            (*p.refresh_idx_available, *p.ref_idx_to_skip) = (true, fc_rri);
+                        } else {
+                            (
+                                *p.ref_idx_to_skip,
+                                *p.ref_refresh_index,
+                                *p.refresh_idx_available,
+                            ) = (INVALID_IDX, INVALID_IDX, false);
+                        }
+                        *p.compressor_stage
+                    })
+                });
+                let is_ia = ut_0 == INTNL_ARF_UPDATE as i32;
+                let (lf, tr, fl, ci) = (
+                    if is_ia { first_data.lib_flags } else { 0 },
+                    first_data.timestamp_ratio,
+                    first_data.flush,
+                    (*count - 1) as usize,
+                );
+                let (pp, fp, ofn, ii) = (
+                    st.pairs.as_mut_ptr(),
+                    st.first_pairs.as_mut_ptr(),
+                    st.cur_frame_num + arf_i,
+                    i as i32,
+                );
+                // SAFETY: `self.ppi`, `parallel_cpi[cur_idx]`, `parallel_frames_data`, and `lookahead` are valid.
+                unsafe {
+                    let cur = (*self.ppi).parallel_cpi[cur_idx];
+                    let cd = &mut (*self.ppi).parallel_frames_data[ci];
+                    (cd.lib_flags, cd.timestamp_ratio, cd.flush, cd.frame_size) = (lf, tr, fl, 0);
+                    if arf_i == 0 {
+                        let prev = av1_lookahead_peek((*self.ppi).lookahead, src_i - 1, stage);
+                        (
+                            (*cur).time_stamps.prev_ts_start,
+                            (*cur).time_stamps.prev_ts_end,
+                        ) = ((*prev).ts_start, (*prev).ts_end);
+                    }
+                    if is_ia {
+                        (*cur).ref_refresh_index = av1_calc_refresh_idx_for_intnl_arf(cur, pp, ii);
+                    }
+                    av1_get_ref_frames(
+                        fp,
+                        ofn,
+                        cur,
+                        ii,
+                        1,
+                        (&raw mut (*cur).common.remapped_ref_idx).cast(),
+                    );
+                    scale_refs_fpmt_raw(cur, used_map);
+                }
+                *count += 1;
+            }
+            if stop {
+                let last_idx = (*count - 1) as usize;
+                self.with_fpmt_cpi(Some(last_idx), |e| {
+                    e.with_cpi(|p| *p.do_frame_data_update = true)
+                });
+            }
+            stop
+        }
+
+        pub(super) fn init_sc_decisions(&mut self) {
+            let vals = self.with_fpmt_cpi(None, |e| {
+                e.with_cpi(|p| {
+                    (
+                        p.features.allow_screen_content_tools,
+                        p.features.allow_intrabc,
+                        *p.use_screen_content_tools,
+                        *p.is_screen_content_type,
+                    )
+                })
+            });
+            let n = self.with_ppi(|p| *p.num_fp_contexts as usize);
+            for i in 1..n {
+                self.with_fpmt_cpi(Some(i), |e| {
+                    e.with_cpi(|p| {
+                        (
+                            p.features.allow_screen_content_tools,
+                            p.features.allow_intrabc,
+                            *p.use_screen_content_tools,
+                            *p.is_screen_content_type,
+                        ) = vals
+                    })
+                });
+            }
+        }
+
+        pub(super) fn get_global_headers(&mut self) -> *mut aom_fixed_buf_t {
+            let mut hb = [0_u8; 512];
+            // SAFETY: `self.ppi` and `(*self.ppi).cpi` are valid.
+            let (seq_sz, idc, lp, fhc) = unsafe {
+                let p = self.ppi;
+                (
+                    av1_write_sequence_header_obu(
+                        &raw mut (*p).seq_params,
+                        hb.as_mut_ptr(),
+                        hb.len(),
+                    ),
+                    (*p).seq_params.has_nonzero_operating_point_idc,
+                    &raw mut (*p).level_params,
+                    &raw mut (*(*p).cpi).frame_header_count,
+                )
+            };
+            let Some(sz) = core::pack_global_header_obu(&mut hb, seq_sz, |b| {
+                // SAFETY: `lp` and `fhc` are valid pointers; `b` is a valid writable header buffer.
+                unsafe {
+                    av1_write_obu_header(
+                        lp,
+                        fhc,
+                        OBU_SEQUENCE_HEADER,
+                        idc,
+                        false,
+                        0,
+                        b.as_mut_ptr(),
+                    ) as usize
+                }
+            }) else {
+                return ::core::ptr::null_mut();
+            };
+            // SAFETY: allocates `aom_fixed_buf_t` and `sz` bytes via `malloc`, copying `hb[..sz]`.
+            unsafe {
+                let gh = malloc(::core::mem::size_of::<aom_fixed_buf_t>()) as *mut aom_fixed_buf_t;
+                if gh.is_null() {
+                    return ::core::ptr::null_mut();
+                }
+                (*gh).buf = malloc(sz);
+                if (*gh).buf.is_null() {
+                    free(gh as *mut _);
+                    return ::core::ptr::null_mut();
+                }
+                ::core::ptr::copy_nonoverlapping(hb.as_ptr(), (*gh).buf as *mut u8, sz);
+                (*gh).sz = sz;
+                gh
             }
         }
     }
 
+    // SAFETY: `ppi` must be a valid non-null `AV1_PRIMARY` exclusively accessible for `'a`
+    // (no concurrent FPMT worker threads are reading/writing `ppi`).
     #[inline]
-    fn raw_cfg(
-        &mut self,
-        k: u8,
-        a: i64,
-        b: usize,
-        o: Option<&AV1EncoderConfig>,
-        msg: &'static [u8],
-    ) -> i32 {
-        // SAFETY: `self.cpi` and its nested buffers/error jump scope are valid per `EncEnv`.
-        unsafe {
-            let (cpi, cm) = (self.cpi, &raw mut (*self.cpi).common);
-            let (seq, mip, xd, err) = (
-                (*cm).seq_params,
-                &raw mut (*cm).mi_params,
-                &raw mut (*cpi).td.mb.e_mbd,
-                (*cm).error,
-            );
-            let (w, h, np) = ((*cm).width, (*cm).height, av1_num_planes(cm));
-            match k {
-                0 => av1_get_tile_limits(cm),
-                1 => av1_calculate_tile_cols(
-                    seq,
-                    (*mip).mi_rows,
-                    (*mip).mi_cols,
-                    &raw mut (*cm).tiles,
-                ),
-                2 => av1_calculate_tile_rows(seq, (*mip).mi_rows, &raw mut (*cm).tiles),
-                3 => ((*mip).set_mb_mi).expect("non-null")(
-                    mip,
-                    w,
-                    h,
-                    (*cpi).sf.part_sf.default_min_partition_size,
-                ),
-                4 => {
-                    let qp = &*(&raw const (*cm).quant_params);
-                    for i in 0..np as usize {
-                        let pl = &raw mut (*xd).plane[i];
-                        core::copy_macroblockd_plane_quant(
-                            (*pl).plane_type,
-                            i,
-                            &mut *(&raw mut (*pl).seg_dequant_QTX),
-                            &mut *(&raw mut (*pl).seg_iqmatrix),
-                            qp,
-                        );
-                    }
-                    ((*xd).mi_stride, (*xd).error_info) = ((*mip).mi_stride, err);
-                    cfl_init(&raw mut (*xd).cfl, seq);
-                    if a != 0 {
-                        set_sb_size(
-                            seq,
-                            av1_select_sb_size(&raw const (*cpi).oxcf, w, h, b as i32),
-                        );
-                    }
+    unsafe fn project_ppi<'a>(ppi: *mut AV1_PRIMARY) -> PpiParts<'a> {
+        PpiParts {
+            seq_params: &mut *(&raw mut (*ppi).seq_params),
+            p_rc: &mut *(&raw mut (*ppi).p_rc),
+            gf_group: &mut *(&raw mut (*ppi).gf_group),
+            rtc_ref: &mut *(&raw mut (*ppi).rtc_ref),
+            level_params: &mut *(&raw mut (*ppi).level_params),
+            fn_ptr: &mut *(&raw mut (*ppi).fn_ptr),
+            frame_probs: &mut *(&raw mut (*ppi).frame_probs),
+            twopass_bits_left_ref: &mut *(&raw mut (*ppi).twopass.bits_left),
+            filter_level: &mut *(&raw mut (*ppi).filter_level),
+            filter_level_u: &mut *(&raw mut (*ppi).filter_level_u),
+            filter_level_v: &mut *(&raw mut (*ppi).filter_level_v),
+            mv_stats: &mut *(&raw mut (*ppi).mv_stats),
+            ts_start_last_show_frame: &mut *(&raw mut (*ppi).ts_start_last_show_frame),
+            ts_end_last_show_frame: &mut *(&raw mut (*ppi).ts_end_last_show_frame),
+            use_svc: &mut *(&raw mut (*ppi).use_svc),
+            b_calculate_psnr: &mut *(&raw mut (*ppi).b_calculate_psnr),
+            lap_enabled: &mut *(&raw mut (*ppi).lap_enabled),
+            seq_params_locked: &mut *(&raw mut (*ppi).seq_params_locked),
+            number_spatial_layers: &mut *(&raw mut (*ppi).number_spatial_layers),
+            number_temporal_layers: &mut *(&raw mut (*ppi).number_temporal_layers),
+            buffer_removal_time_present: &mut *(&raw mut (*ppi).buffer_removal_time_present),
+            frames_left: &mut *(&raw mut (*ppi).frames_left),
+            num_fp_contexts: &mut *(&raw mut (*ppi).num_fp_contexts),
+            fb_of_context_type: &mut *(&raw mut (*ppi).fb_of_context_type),
+            valid_gm_model_found: &mut *(&raw mut (*ppi).valid_gm_model_found),
+            ref_frame_map_copy: &mut *(&raw mut (*ppi).ref_frame_map_copy),
+        }
+    }
+
+    // SAFETY: `cpi` must be a valid non-null `AV1_COMP` with valid `common.buffer_pool`.
+    #[inline]
+    unsafe fn scale_refs_fpmt_raw(cpi: *mut AV1_COMP, used_map: &mut i32) {
+        let (cm, pool, ns) = (
+            &raw const (*cpi).common,
+            (*cpi).common.buffer_pool,
+            has_no_stats_stage(cpi) == 0,
+        );
+        for rf in (LAST_FRAME as i32)..=(ALTREF_FRAME as i32) {
+            let slot = (rf - 1) as usize;
+            if (*cpi).ref_frame_flags & av1_ref_frame_flag_list[rf as usize] as i32 != 0 {
+                let r0 = get_ref_frame_yv12_buf(cm, rf as MV_REFERENCE_FRAME);
+                if r0.is_null() {
+                    (*cpi).scaled_ref_buf[slot] = ::core::ptr::null_mut();
+                    continue;
                 }
-                5 => {
-                    if !(*cpi).cyclic_refresh.is_null() {
-                        av1_cyclic_refresh_free((*cpi).cyclic_refresh);
-                        (*cpi).cyclic_refresh = ::core::ptr::null_mut();
-                    }
-                    assert_enc_cond(
-                        (*err).setjmp != 0,
-                        c"((cm)->error)->setjmp",
-                        c"upstream/aom/av1/encoder/encoder_alloc.h",
-                        126,
-                        c"realloc_segmentation_maps",
-                    );
-                    (*cpi).cyclic_refresh = av1_cyclic_refresh_alloc(a as i32, b as i32);
-                    if (*cpi).cyclic_refresh.is_null() {
-                        checked_alloc::<u8>(err, AllocKind::Malloc(usize::MAX), 2);
+                let (rw, rh, ..) = yv12_info(&*r0);
+                assert_enc_cond(
+                    rw == (*cm).width && rh == (*cm).height,
+                    c"ref->y_crop_width == cm->width && ref->y_crop_height == cm->height",
+                    c"upstream/aom/av1/encoder/encoder.c",
+                    5549,
+                    c"scale_references_fpmt",
+                );
+                let buf = get_ref_frame_buf(cm, rf as MV_REFERENCE_FRAME);
+                (*cpi).scaled_ref_buf[slot] = buf;
+                for i in 0..(*pool).num_frame_bufs as i32 {
+                    if (*pool).frame_bufs.offset(i as isize) == buf {
+                        *used_map |= 1 << i;
                     }
                 }
-                6 => av1_update_film_grain_parameters(cpi, o.unwrap()),
-                7 => {
-                    ((*xd).bd, (*xd).global_motion) = (
-                        (*seq).bit_depth as i32,
-                        (&raw mut (*cm).global_motion).cast(),
-                    );
-                    if a != 0 && (*cpi).td.mb.comp_rd_buffer.pred0.is_null() {
-                        alloc_compound_type_rd_buffers(err, &raw mut (*cpi).td.mb.comp_rd_buffer);
+            } else if ns {
+                (*cpi).scaled_ref_buf[slot] = ::core::ptr::null_mut();
+            }
+        }
+    }
+
+    pub(super) enum CfgCall<'b> {
+        GetTileLimits,
+        CalcTileCols,
+        CalcTileRows,
+        UpdateFrameSizePre,
+        ReallocSegMaps(i32, i32),
+        UpdateFg(&'b AV1EncoderConfig),
+        ChangeConfigInitBufs,
+        ResetSegHpAndFramerate,
+        FreeBeforeResizeRealloc,
+        AllocCompressorData,
+        ReallocCyclicRefreshMaps(i32, i32),
+        UpdateLayerCtxChangeConfig(i64),
+        CheckResetRcFlag,
+        LinkTdCounts,
+        InitSfIdentityAndNoise,
+        CreateCompAllocFc(bool),
+        RcInit,
+        CreateCompFinish(&'b AV1EncoderConfig, i32, usize),
+        CreateCompInitQuantLpfLr,
+        SetupInitialWidth,
+        InternalError(aom_codec_err_t, &'static [u8]),
+        SetError(aom_codec_err_t, &'static [u8]),
+        AllocMbModeInfo,
+        InitNoiseEstimate,
+        SetFrameSizeBuffersAndRefs,
+        SourceLastTl0IfNeeded,
+        PerFrameScratch,
+        DisableRoiSeg,
+    }
+
+    pub(super) enum EncCall<'b> {
+        SetTargetRate,
+        SyncRdmult,
+        PickFilterLevel,
+        ApplyLpfMt,
+        SaveLrBoundary(i32),
+        CdefSearch,
+        CdefApply(i32, i32),
+        SuperresPostEncode,
+        PickLr,
+        ApplyLr(i32),
+        ExtendPlaneRow(i32),
+        UpdateRateCorr(i32),
+        RegulateQ(i32, i32),
+        InitLevelInfo,
+        TrySmoothBufUnderOver,
+        ScaleHighQ(i32),
+        SetSizeIndependentVarsRest,
+        SaveAllCtx,
+        RestoreAllCtx,
+        SetupFrameSizeAndPrev,
+        SetupFrameSizeOnly,
+        SetMvSearchParams,
+        SetupQuantAndFrame(i32, bool, bool),
+        ApplyMapsAndSeg(bool),
+        PickHighPrecMv(i32),
+        EncodeFrame,
+        UpdateMotionStat,
+        AdjustGfRefreshQpRt,
+        CacheScaledLastSource,
+        SetupInterpMask,
+        SuperresInRecodeAllowed,
+        DetermineScTools(i32),
+        EncodeFrameAndMvStats(bool, i32),
+        FinalizeFrame,
+        CopySeqToCurBuf,
+        SetPostprocDefaults,
+        SetFilmGrainRand,
+        RecordDuckyPsnr(usize),
+        HasSource,
+        PrepareFrameToDataRate,
+        FinishShowExisting(usize),
+        PreEncodeSetupAndDrop,
+        FinishFrameToDataRate(i32),
+        SetFrameInputPtrs(&'b EncodeFrameInput),
+        SavePrevGopArfIfReady,
+        RunFirstPass(i64),
+        ApplyDenoise(&'b YV12_BUFFER_CONFIG, i64, i64),
+        LookaheadPush(&'b YV12_BUFFER_CONFIG, i64, i64, i32, aom_enc_frame_flags_t),
+        AssignRefreshRefs(i32),
+        GeneratePsnrPacket,
+        LookaheadPop(i32),
+        PostEncodeGmAndStats,
+        PostEncodeFpmtPreRefresh,
+        PostEncodeRcUpdate(u64),
+        UpdateLevelInfo(usize, i64, i64),
+        TwopassPostencodeUpdate,
+        UpdateFbAndRcCounts,
+        SvcUpdateRefreshed,
+        SaveLayerContext,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum PpiMode {
+        None,
+        Shared,
+        Exclusive,
+    }
+
+    pub(super) struct EncEnv<'a> {
+        cpi: *mut AV1_COMP,
+        _m: ::core::marker::PhantomData<&'a mut ()>,
+    }
+
+    impl<'a> EncEnv<'a> {
+        // SAFETY:
+        // - `cpi` must point to a valid, initialized `AV1_COMP` exclusively owned by this
+        //   thread for the duration `'a`.
+        // - `(*cpi).ppi` (when non-null) may be shared concurrently across FPMT worker
+        //   threads; shared read-only fields projected by `with_cpi_ppi` must remain
+        //   immutable while workers run, and `with_cpi_ppi_mut` may only be reached on
+        //   single-threaded paths (config/init/keyframe/S-frame/CBR-drop/post-encode).
+        #[inline]
+        pub(super) unsafe fn new(cpi: *mut AV1_COMP) -> Self {
+            Self {
+                cpi,
+                _m: ::core::marker::PhantomData,
+            }
+        }
+
+        #[inline]
+        fn with_cpi_mode<R>(
+            &mut self,
+            mode: PpiMode,
+            f: impl FnOnce(&mut EncParts<'_>, Option<&mut PpiParts<'_>>) -> R,
+        ) -> R {
+            // SAFETY: `self.cpi` is an exclusively-owned `AV1_COMP` per `EncEnv::new`;
+            // every projected `AV1_COMP` / `AV1_COMMON` field is strictly disjoint.
+            // `(*cpi).ppi` is untouched for `PpiMode::None`, projected as shared `&`
+            // references to immutable fields for `PpiMode::Shared` (safe under concurrent
+            // FPMT workers), and projected exclusively for `PpiMode::Exclusive` (only on
+            // single-threaded paths).
+            let (mut parts, mut ppi_mut) = unsafe {
+                let (cpi, cm) = (self.cpi, &raw mut (*self.cpi).common);
+                let ppi_ptr = (*cpi).ppi;
+                let (ppi_read, ppi_mut) = match mode {
+                    PpiMode::None => (None, None),
+                    PpiMode::Shared => (
+                        (!ppi_ptr.is_null()).then(|| PpiRead {
+                            seq_params: &*(&raw const (*ppi_ptr).seq_params),
+                            p_rc: &*(&raw const (*ppi_ptr).p_rc),
+                            gf_group: &*(&raw const (*ppi_ptr).gf_group),
+                            rtc_ref: &*(&raw const (*ppi_ptr).rtc_ref),
+                            level_params: &*(&raw const (*ppi_ptr).level_params),
+                            use_svc: &*(&raw const (*ppi_ptr).use_svc),
+                            b_calculate_psnr: &*(&raw const (*ppi_ptr).b_calculate_psnr),
+                            b_freeze_internal_state: &*(&raw const (*ppi_ptr)
+                                .b_freeze_internal_state),
+                            lap_enabled: &*(&raw const (*ppi_ptr).lap_enabled),
+                            seq_params_locked: &*(&raw const (*ppi_ptr).seq_params_locked),
+                            number_spatial_layers: &*(&raw const (*ppi_ptr).number_spatial_layers),
+                            number_temporal_layers: &*(&raw const (*ppi_ptr)
+                                .number_temporal_layers),
+                            ref_frame_map_copy: &*(&raw const (*ppi_ptr).ref_frame_map_copy),
+                            num_workers: &*(&raw const (*ppi_ptr).p_mt_info.num_workers),
+                        }),
+                        None,
+                    ),
+                    PpiMode::Exclusive => {
+                        (None, (!ppi_ptr.is_null()).then(|| project_ppi(ppi_ptr)))
+                    }
+                };
+                let parts = EncParts {
+                    ppi: ppi_read,
+                    oxcf: &mut *(&raw mut (*cpi).oxcf),
+                    rc: &mut *(&raw mut (*cpi).rc),
+                    svc: &mut *(&raw mut (*cpi).svc),
+                    sf: &mut *(&raw mut (*cpi).sf),
+                    roi: &mut *(&raw mut (*cpi).roi),
+                    active_map: &mut *(&raw mut (*cpi).active_map),
+                    ext_flags: &mut *(&raw mut (*cpi).ext_flags),
+                    refresh_frame: &mut *(&raw mut (*cpi).refresh_frame),
+                    gm_search_done: &mut *(&raw mut (*cpi).gm_info.search_done),
+                    mv_stats: &mut *(&raw mut (*cpi).mv_stats),
+                    frame_info: &mut *(&raw mut (*cpi).frame_info),
+                    frame_index_set: &mut *(&raw mut (*cpi).frame_index_set),
+                    time_stamps: &mut *(&raw mut (*cpi).time_stamps),
+                    force_intpel_info: &mut *(&raw mut (*cpi).force_intpel_info),
+                    enc_quant_dequant_params: &mut *(&raw mut (*cpi).enc_quant_dequant_params),
+                    resize_pending_params: &mut *(&raw mut (*cpi).resize_pending_params),
+                    mt_info: &mut *(&raw mut (*cpi).mt_info),
+                    ducky_encode_info: &mut *(&raw mut (*cpi).ducky_encode_info),
+                    features: &mut *(&raw mut (*cm).features),
+                    current_frame: &mut *(&raw mut (*cm).current_frame),
+                    seg: &mut *(&raw mut (*cm).seg),
+                    lf: &mut *(&raw mut (*cm).lf),
+                    tiles: &mut *(&raw mut (*cm).tiles),
+                    delta_q_info: &mut *(&raw mut (*cm).delta_q_info),
+                    mi_params: &mut *(&raw mut (*cm).mi_params),
+                    rst_info: &mut *(&raw mut (*cm).rst_info),
+                    remapped_ref_idx: &mut *(&raw mut (*cm).remapped_ref_idx),
+                    ref_frame_id: &mut *(&raw mut (*cm).ref_frame_id),
+                    ref_frame_map: &mut *(&raw mut (*cm).ref_frame_map),
+                    global_motion: &mut *(&raw mut (*cm).global_motion),
+                    quant_params: &mut *(&raw mut (*cm).quant_params),
+                    film_grain_params: &mut *(&raw mut (*cm).film_grain_params),
+                    mv_search_params: &mut *(&raw mut (*cpi).mv_search_params),
+                    rd_mult_base: &*(&raw const (*cpi).rd.RDMULT),
+                    num_tg: &mut *(&raw mut (*cpi).num_tg),
+                    twopass_frame: &mut *(&raw mut (*cpi).twopass_frame),
+                    consec_zero_mv_alloc_size: &mut *(&raw mut (*cpi).consec_zero_mv_alloc_size),
+                    ref_refresh_index: &mut *(&raw mut (*cpi).ref_refresh_index),
+                    refresh_idx_available: &mut *(&raw mut (*cpi).refresh_idx_available),
+                    ref_idx_to_skip: &mut *(&raw mut (*cpi).ref_idx_to_skip),
+                    width: &mut *(&raw mut (*cm).width),
+                    height: &mut *(&raw mut (*cm).height),
+                    render_width: &mut *(&raw mut (*cm).render_width),
+                    render_height: &mut *(&raw mut (*cm).render_height),
+                    show_frame: &mut *(&raw mut (*cm).show_frame),
+                    showable_frame: &mut *(&raw mut (*cm).showable_frame),
+                    show_existing_frame: &mut *(&raw mut (*cm).show_existing_frame),
+                    superres_scale_denominator: &mut *(&raw mut (*cm).superres_scale_denominator),
+                    superres_upscaled_width: &mut *(&raw mut (*cm).superres_upscaled_width),
+                    superres_upscaled_height: &mut *(&raw mut (*cm).superres_upscaled_height),
+                    current_frame_id: &mut *(&raw mut (*cm).current_frame_id),
+                    spatial_layer_id: &mut *(&raw mut (*cm).spatial_layer_id),
+                    temporal_layer_id: &mut *(&raw mut (*cm).temporal_layer_id),
+                    superres_mode: &mut *(&raw mut (*cpi).superres_mode),
+                    ambient_err: &mut *(&raw mut (*cpi).ambient_err),
+                    num_frame_recode: &mut *(&raw mut (*cpi).num_frame_recode),
+                    speed: &mut *(&raw mut (*cpi).speed),
+                    do_border_pad: &mut *(&raw mut (*cpi).do_border_pad),
+                    do_frame_data_update: &mut *(&raw mut (*cpi).do_frame_data_update),
+                    is_dropped_frame: &mut *(&raw mut (*cpi).is_dropped_frame),
+                    use_ducky_encode: &mut *(&raw mut (*cpi).use_ducky_encode),
+                    alloc_pyramid: &mut *(&raw mut (*cpi).alloc_pyramid),
+                    data_alloc_width: &mut *(&raw mut (*cpi).data_alloc_width),
+                    data_alloc_height: &mut *(&raw mut (*cpi).data_alloc_height),
+                    frame_size_related_setup_done: &mut *(&raw mut (*cpi)
+                        .frame_size_related_setup_done),
+                    initial_mbs: &mut *(&raw mut (*cpi).initial_mbs),
+                    use_screen_content_tools: &mut *(&raw mut (*cpi).use_screen_content_tools),
+                    is_screen_content_type: &mut *(&raw mut (*cpi).is_screen_content_type),
+                    rt_reduce_num_ref_buffers: &mut *(&raw mut (*cpi).rt_reduce_num_ref_buffers),
+                    ref_frame_flags: &mut *(&raw mut (*cpi).ref_frame_flags),
+                    gf_frame_index: &mut *(&raw mut (*cpi).gf_frame_index),
+                    existing_fb_idx_to_show: &mut *(&raw mut (*cpi).existing_fb_idx_to_show),
+                    frames_since_last_update: &mut *(&raw mut (*cpi).frames_since_last_update),
+                    last_frame_type: &mut *(&raw mut (*cpi).last_frame_type),
+                    scaled_last_source_available: &mut *(&raw mut (*cpi)
+                        .scaled_last_source_available),
+                    framerate: &mut *(&raw mut (*cpi).framerate),
+                    src_sad_blk_alloc_size: &mut *(&raw mut (*cpi).src_sad_blk_alloc_size),
+                    palette_pixel_num: &mut *(&raw mut (*cpi).palette_pixel_num),
+                    compressor_stage: &mut *(&raw mut (*cpi).compressor_stage),
+                    do_update_frame_probs_txtype: &mut *(&raw mut (*cpi)
+                        .do_update_frame_probs_txtype),
+                    do_update_frame_probs_obmc: &mut *(&raw mut (*cpi).do_update_frame_probs_obmc),
+                    do_update_frame_probs_warp: &mut *(&raw mut (*cpi).do_update_frame_probs_warp),
+                    do_update_frame_probs_interpfilter: &mut *(&raw mut (*cpi)
+                        .do_update_frame_probs_interpfilter),
+                    do_update_vbr_bits_off_target_fast: &mut *(&raw mut (*cpi)
+                        .do_update_vbr_bits_off_target_fast),
+                };
+                (parts, ppi_mut)
+            };
+            f(&mut parts, ppi_mut.as_mut())
+        }
+
+        #[inline]
+        pub(super) fn with_cpi<R>(&mut self, f: impl FnOnce(&mut EncParts<'_>) -> R) -> R {
+            self.with_cpi_mode(PpiMode::None, |p, _| f(p))
+        }
+
+        #[inline]
+        pub(super) fn with_cpi_ppi<R>(&mut self, f: impl FnOnce(&mut EncParts<'_>) -> R) -> R {
+            self.with_cpi_mode(PpiMode::Shared, |p, _| f(p))
+        }
+
+        #[inline]
+        pub(super) fn with_cpi_ppi_mut<R>(
+            &mut self,
+            f: impl FnOnce(&mut EncParts<'_>, Option<&mut PpiParts<'_>>) -> R,
+        ) -> R {
+            self.with_cpi_mode(PpiMode::Exclusive, f)
+        }
+
+        #[inline]
+        fn raw_alloc(&mut self, slot: u8, idx: usize, kind: AllocKind, id: usize) {
+            let nl: *mut *mut ::core::ffi::c_void = ::core::ptr::null_mut();
+            // SAFETY: `self.cpi` and its error jump scope are valid per `EncEnv`.
+            unsafe {
+                let (c, cm) = (self.cpi, &raw mut (*self.cpi).common);
+                let (err, td) = ((*cm).error, &raw mut (*c).td);
+                let (x, xd) = (&raw mut (*td).mb, &raw mut (*td).mb.e_mbd);
+                let (dst, mir, mode) = match slot {
+                    0 => (vp(&raw mut (*c).enc_seg.map), nl, 1),
+                    1 => (vp(&raw mut (*c).active_map.map), nl, 1),
+                    2 => (vp(&raw mut (*(*c).ppi).level_params.level_info[idx]), nl, 2),
+                    3 => (vp(&raw mut (*x).palette_buffer), nl, 2),
+                    4 => (
+                        vp(&raw mut (*x).tmp_conv_dst),
+                        vp(&raw mut (*xd).tmp_conv_dst),
+                        2,
+                    ),
+                    5 => (
+                        vp(&raw mut (*x).tmp_pred_bufs[idx]),
+                        vp(&raw mut (*xd).tmp_obmc_bufs[idx]),
+                        2,
+                    ),
+                    6 => (
+                        vp(&raw mut (*x).upsample_pred),
+                        vp(&raw mut (*xd).tmp_upsample_pred),
+                        2,
+                    ),
+                    7 => (
+                        vp(&raw mut (*td).mv_costs_alloc),
+                        vp(&raw mut (*x).mv_costs),
+                        0,
+                    ),
+                    8 => (vp(&raw mut (*(*c).cyclic_refresh).map), nl, 1),
+                    9 => {
+                        let lc = (*c).svc.layer_context.offset(idx as isize);
+                        (*lc).sb_index = 0;
+                        (*lc).actual_num_seg1_blocks = 0;
+                        (*lc).actual_num_seg2_blocks = 0;
+                        (*lc).counter_encode_maxq_scene_change = 0;
+                        (vp(&raw mut (*lc).map), nl, 1)
+                    }
+                    10 if idx == 0 => (vp(&raw mut (*cm).fc), nl, 3),
+                    10 => (vp(&raw mut (*cm).default_frame_context), nl, 3),
+                    11 => (
+                        vp(&raw mut (*x).intrabc_hash_info.hash_value_buffer[idx]),
+                        nl,
+                        0,
+                    ),
+                    12 => (
+                        vp(&raw mut (*c).consec_zero_mv),
+                        nl,
+                        if idx == 2 { 4 } else { u8::from(idx != 0) },
+                    ),
+                    13 => (vp(&raw mut (*c).ssim_rdmult_scaling_factors), nl, 0),
+                    14 => (vp(&raw mut (*c).tpl_rdmult_scaling_factors), nl, 0),
+                    15 => (
+                        vp(&raw mut (*td).pixel_gradient_info),
+                        vp(&raw mut (*x).pixel_gradient_info),
+                        2,
+                    ),
+                    16 => (
+                        vp(&raw mut (*td).src_var_info_of_4x4_sub_blocks),
+                        vp(&raw mut (*x).src_var_info_of_4x4_sub_blocks),
+                        2,
+                    ),
+                    _ => {
+                        if !(*td).vt64x64.is_null() && idx as i32 != (*td).num_64x64_blocks {
+                            aom_free((*td).vt64x64 as *mut _);
+                            (*td).vt64x64 = ::core::ptr::null_mut();
+                        }
+                        (vp(&raw mut (*td).vt64x64), nl, 2)
+                    }
+                };
+                if mode == 1 || mode == 4 {
+                    aom_free(*dst);
+                }
+                if mode != 2 || (*dst).is_null() {
+                    let p: *mut ::core::ffi::c_void = checked_alloc(err, kind, id);
+                    if mode == 3 {
+                        memset(p, 0, ::core::mem::size_of::<FRAME_CONTEXT>());
+                    } else if let (4, AllocKind::Malloc(n)) = (mode, kind) {
+                        memset(p, 0, n);
+                    }
+                    *dst = p;
+                    if slot >= 17 {
+                        (*td).num_64x64_blocks = idx as i32;
                     }
                 }
-                8 => {
-                    av1_reset_segment_features(cm);
-                    av1_set_high_precision_mv(cpi, 1, 0);
-                    av1_new_framerate(cpi, (*cpi).framerate);
+                if !mir.is_null() {
+                    *mir = *dst;
                 }
-                9 => {
-                    av1_free_context_buffers(cm);
-                    av1_free_shared_coeff_buffer(&raw mut (*cpi).td.shared_coeff_buf);
-                    av1_free_sms_tree(&raw mut (*cpi).td);
-                    av1_free_pmc((*cpi).td.firstpass_ctx, np);
-                    (*cpi).td.firstpass_ctx = ::core::ptr::null_mut();
-                }
-                10 => {
-                    if a != 0 {
-                        av1_alloc_txb_buf(cpi);
-                    }
-                    aom_free((*cpi).td.mv_costs_alloc as *mut _);
-                    (*cpi).td.mv_costs_alloc = ::core::ptr::null_mut();
-                    av1_setup_shared_coeff_buffer(seq, &raw mut (*cpi).td.shared_coeff_buf, err);
-                    if av1_setup_sms_tree(cpi, &raw mut (*cpi).td) != 0 {
-                        aom_internal_error(err, AOM_CODEC_MEM_ERROR, ERR_SMS.as_ptr().cast());
-                    }
-                    (*cpi).td.firstpass_ctx =
-                        av1_alloc_pmc(cpi, BLOCK_16X16, &raw mut (*cpi).td.shared_coeff_buf);
-                    if (*cpi).td.firstpass_ctx.is_null() {
-                        aom_internal_error(err, AOM_CODEC_MEM_ERROR, ERR_PMC.as_ptr().cast());
-                    }
-                }
-                11 => av1_update_layer_context_change_config(cpi, a),
-                12 => check_reset_rc_flag(cpi),
-                13 => (*cpi).td.counts = &raw mut (*cpi).counts,
-                14 => av1_setup_scale_factors_for_frame(&raw mut (*cm).sf_identity, 1, 1, 1, 1),
-                15 => {
-                    (*mip).free_mi = Some(enc_free_mi);
-                    (*mip).setup_mi = Some(enc_setup_mi);
-                    (*mip).set_mb_mi = Some(if a != 0 {
-                        stat_stage_set_mb_mi
-                    } else {
-                        enc_set_mb_mi
-                    });
-                }
-                16 => {
-                    av1_rc_init(&raw const (*cpi).oxcf, &raw mut (*cpi).rc);
-                    (*cpi).tile_data = ::core::ptr::null_mut();
-                    (*cpi).last_show_frame_buf = ::core::ptr::null_mut();
-                }
-                17 => {
-                    let fpi = &raw mut (*(*cpi).ppi).twopass.firstpass_info;
-                    if a == 0 {
-                        let sb = o.unwrap().twopass_stats_in.buf as *mut FIRSTPASS_STATS;
-                        let sc = (*(*cpi).ppi).twopass.stats_buf_ctx;
-                        (
-                            (*sc).stats_in_start,
-                            (*cpi).twopass_frame.stats_in,
-                            (*sc).stats_in_end,
-                        ) = (sb, sb, sb.offset(b as isize - 1));
-                        av1_firstpass_info_init(fpi, sb, b as i32 - 1);
-                        av1_init_second_pass(cpi);
-                    } else {
-                        av1_firstpass_info_init(fpi, ::core::ptr::null_mut(), 0);
-                        av1_init_single_pass_lap(cpi);
-                    }
-                }
-                18 => {
-                    if a != 0 {
-                        alloc_obmc_buffers(&raw mut (*cpi).td.mb.obmc_buffer, err);
-                    }
-                    (*cpi).td.mb.intrabc_hash_info.crc_initialized = 0;
-                    (*cpi).mb_weber_stats = ::core::ptr::null_mut();
-                    (*cpi).mb_delta_q = ::core::ptr::null_mut();
-                    (*cpi).second_pass_log_stream = ::core::ptr::null_mut();
-                }
-                19 => {
-                    av1_set_speed_features_framesize_independent(cpi, a as i32);
-                    av1_set_speed_features_framesize_dependent(cpi, a as i32);
-                }
-                20 => {
-                    av1_init_quantizer(
-                        &raw mut (*cpi).enc_quant_dequant_params,
-                        &raw mut (*cm).quant_params,
-                        (*seq).bit_depth,
-                        (*cpi).oxcf.algo_cfg.sharpness,
-                    );
-                    av1_qm_init(&raw mut (*cm).quant_params, np);
-                    av1_loop_filter_init(cm);
-                    av1_loop_restoration_precal();
-                }
-                21 => {
-                    if a != 0 && !av1_tf_info_alloc(&raw mut (*(*cpi).ppi).tf_info, cpi) {
-                        return 1;
-                    }
-                    if !(*cm).cur_frame.is_null() {
-                        (*(*cm).cur_frame).ref_count -= 1;
-                        (*cm).cur_frame = ::core::ptr::null_mut();
-                    }
-                    for i in 0..REF_FRAMES as usize {
-                        if !(*cm).ref_frame_map[i].is_null() {
-                            (*(*cm).ref_frame_map[i]).ref_count -= 1;
-                            (*cm).ref_frame_map[i] = ::core::ptr::null_mut();
+            }
+        }
+
+        #[inline]
+        fn raw_cfg(
+            &mut self,
+            k: u8,
+            a: i64,
+            b: usize,
+            o: Option<&AV1EncoderConfig>,
+            msg: &'static [u8],
+        ) -> i32 {
+            // SAFETY: `self.cpi` and its nested buffers/error jump scope are valid per `EncEnv`.
+            unsafe {
+                let (cpi, cm) = (self.cpi, &raw mut (*self.cpi).common);
+                let (seq, mip, xd, err) = (
+                    (*cm).seq_params,
+                    &raw mut (*cm).mi_params,
+                    &raw mut (*cpi).td.mb.e_mbd,
+                    (*cm).error,
+                );
+                let (w, h, np) = ((*cm).width, (*cm).height, av1_num_planes(cm));
+                match k {
+                    0 => av1_get_tile_limits(cm),
+                    1 => av1_calculate_tile_cols(
+                        seq,
+                        (*mip).mi_rows,
+                        (*mip).mi_cols,
+                        &raw mut (*cm).tiles,
+                    ),
+                    2 => av1_calculate_tile_rows(seq, (*mip).mi_rows, &raw mut (*cm).tiles),
+                    3 => ((*mip).set_mb_mi).expect("non-null")(
+                        mip,
+                        w,
+                        h,
+                        (*cpi).sf.part_sf.default_min_partition_size,
+                    ),
+                    4 => {
+                        let qp = &*(&raw const (*cm).quant_params);
+                        for i in 0..np as usize {
+                            let pl = &raw mut (*xd).plane[i];
+                            core::copy_macroblockd_plane_quant(
+                                (*pl).plane_type,
+                                i,
+                                &mut *(&raw mut (*pl).seg_dequant_QTX),
+                                &mut *(&raw mut (*pl).seg_iqmatrix),
+                                qp,
+                            );
+                        }
+                        ((*xd).mi_stride, (*xd).error_info) = ((*mip).mi_stride, err);
+                        cfl_init(&raw mut (*xd).cfl, seq);
+                        if a != 0 {
+                            set_sb_size(
+                                seq,
+                                av1_select_sb_size(&raw const (*cpi).oxcf, w, h, b as i32),
+                            );
                         }
                     }
-                    #[cfg(debug_assertions)]
-                    for i in 0..(*(*cm).buffer_pool).num_frame_bufs as isize {
-                        let rc = (*(*(*cm).buffer_pool).frame_bufs.offset(i)).ref_count;
+                    5 => {
+                        if !(*cpi).cyclic_refresh.is_null() {
+                            av1_cyclic_refresh_free((*cpi).cyclic_refresh);
+                            (*cpi).cyclic_refresh = ::core::ptr::null_mut();
+                        }
                         assert_enc_cond(
-                            rc == 0,
-                            c"pool->frame_bufs[i].ref_count == 0",
-                            c"upstream/aom/av1/encoder/encoder.c",
-                            2570,
-                            c"init_ref_frame_bufs",
+                            (*err).setjmp != 0,
+                            c"((cm)->error)->setjmp",
+                            c"upstream/aom/av1/encoder/encoder_alloc.h",
+                            126,
+                            c"realloc_segmentation_maps",
                         );
+                        (*cpi).cyclic_refresh = av1_cyclic_refresh_alloc(a as i32, b as i32);
+                        if (*cpi).cyclic_refresh.is_null() {
+                            checked_alloc::<u8>(err, AllocKind::Malloc(usize::MAX), 2);
+                        }
                     }
-                }
-                22 => aom_internal_error(err, a as aom_codec_err_t, msg.as_ptr().cast()),
-                23 => aom_set_error(err, a as aom_codec_err_t, msg.as_ptr().cast()),
-                24 => alloc_mb_mode_info_buffers(cpi),
-                25 => av1_noise_estimate_init(&raw mut (*cpi).noise_estimate, w, h),
-                26 => {
-                    alloc_frame_mvs(cm, (*cm).cur_frame);
-                    let ac = &raw mut (*cm).above_contexts;
-                    let nr = (*ac).num_planes < np
-                        || (*ac).num_mi_cols < (*mip).mi_cols
-                        || (*ac).num_tile_rows < (*cm).tiles.rows;
-                    if nr {
-                        av1_free_above_context_buffers(ac);
-                        if av1_alloc_above_context_buffers(ac, (*cm).tiles.rows, (*mip).mi_cols, np)
-                            != 0
-                        {
+                    6 => av1_update_film_grain_parameters(cpi, o.unwrap()),
+                    7 => {
+                        ((*xd).bd, (*xd).global_motion) = (
+                            (*seq).bit_depth as i32,
+                            (&raw mut (*cm).global_motion).cast(),
+                        );
+                        if a != 0 && (*cpi).td.mb.comp_rd_buffer.pred0.is_null() {
+                            alloc_compound_type_rd_buffers(
+                                err,
+                                &raw mut (*cpi).td.mb.comp_rd_buffer,
+                            );
+                        }
+                    }
+                    8 => {
+                        av1_reset_segment_features(cm);
+                        av1_set_high_precision_mv(cpi, 1, 0);
+                        av1_new_framerate(cpi, (*cpi).framerate);
+                    }
+                    9 => {
+                        av1_free_context_buffers(cm);
+                        av1_free_shared_coeff_buffer(&raw mut (*cpi).td.shared_coeff_buf);
+                        av1_free_sms_tree(&raw mut (*cpi).td);
+                        av1_free_pmc((*cpi).td.firstpass_ctx, np);
+                        (*cpi).td.firstpass_ctx = ::core::ptr::null_mut();
+                    }
+                    10 => {
+                        if a != 0 {
+                            av1_alloc_txb_buf(cpi);
+                        }
+                        aom_free((*cpi).td.mv_costs_alloc as *mut _);
+                        (*cpi).td.mv_costs_alloc = ::core::ptr::null_mut();
+                        av1_setup_shared_coeff_buffer(
+                            seq,
+                            &raw mut (*cpi).td.shared_coeff_buf,
+                            err,
+                        );
+                        if av1_setup_sms_tree(cpi, &raw mut (*cpi).td) != 0 {
+                            aom_internal_error(err, AOM_CODEC_MEM_ERROR, ERR_SMS.as_ptr().cast());
+                        }
+                        (*cpi).td.firstpass_ctx =
+                            av1_alloc_pmc(cpi, BLOCK_16X16, &raw mut (*cpi).td.shared_coeff_buf);
+                        if (*cpi).td.firstpass_ctx.is_null() {
+                            aom_internal_error(err, AOM_CODEC_MEM_ERROR, ERR_PMC.as_ptr().cast());
+                        }
+                    }
+                    11 => av1_update_layer_context_change_config(cpi, a),
+                    12 => check_reset_rc_flag(cpi),
+                    13 => (*cpi).td.counts = &raw mut (*cpi).counts,
+                    14 => av1_setup_scale_factors_for_frame(&raw mut (*cm).sf_identity, 1, 1, 1, 1),
+                    15 => {
+                        (*mip).free_mi = Some(enc_free_mi);
+                        (*mip).setup_mi = Some(enc_setup_mi);
+                        (*mip).set_mb_mi = Some(if a != 0 {
+                            stat_stage_set_mb_mi
+                        } else {
+                            enc_set_mb_mi
+                        });
+                    }
+                    16 => {
+                        av1_rc_init(&raw const (*cpi).oxcf, &raw mut (*cpi).rc);
+                        (*cpi).tile_data = ::core::ptr::null_mut();
+                        (*cpi).last_show_frame_buf = ::core::ptr::null_mut();
+                    }
+                    17 => {
+                        let fpi = &raw mut (*(*cpi).ppi).twopass.firstpass_info;
+                        if a == 0 {
+                            let sb = o.unwrap().twopass_stats_in.buf as *mut FIRSTPASS_STATS;
+                            let sc = (*(*cpi).ppi).twopass.stats_buf_ctx;
+                            (
+                                (*sc).stats_in_start,
+                                (*cpi).twopass_frame.stats_in,
+                                (*sc).stats_in_end,
+                            ) = (sb, sb, sb.offset(b as isize - 1));
+                            av1_firstpass_info_init(fpi, sb, b as i32 - 1);
+                            av1_init_second_pass(cpi);
+                        } else {
+                            av1_firstpass_info_init(fpi, ::core::ptr::null_mut(), 0);
+                            av1_init_single_pass_lap(cpi);
+                        }
+                    }
+                    18 => {
+                        if a != 0 {
+                            alloc_obmc_buffers(&raw mut (*cpi).td.mb.obmc_buffer, err);
+                        }
+                        (*cpi).td.mb.intrabc_hash_info.crc_initialized = 0;
+                        (*cpi).mb_weber_stats = ::core::ptr::null_mut();
+                        (*cpi).mb_delta_q = ::core::ptr::null_mut();
+                        (*cpi).second_pass_log_stream = ::core::ptr::null_mut();
+                    }
+                    19 => {
+                        av1_set_speed_features_framesize_independent(cpi, a as i32);
+                        av1_set_speed_features_framesize_dependent(cpi, a as i32);
+                    }
+                    20 => {
+                        av1_init_quantizer(
+                            &raw mut (*cpi).enc_quant_dequant_params,
+                            &raw mut (*cm).quant_params,
+                            (*seq).bit_depth,
+                            (*cpi).oxcf.algo_cfg.sharpness,
+                        );
+                        av1_qm_init(&raw mut (*cm).quant_params, np);
+                        av1_loop_filter_init(cm);
+                        av1_loop_restoration_precal();
+                    }
+                    21 => {
+                        if a != 0 && !av1_tf_info_alloc(&raw mut (*(*cpi).ppi).tf_info, cpi) {
                             return 1;
                         }
-                    }
-                    let bp = av1_get_enc_border_size(
-                        av1_is_resize_needed(&raw const (*cpi).oxcf),
-                        a & 2 != 0,
-                        (*seq).sb_size,
-                    );
-                    (*cpi).oxcf.border_in_pixels = bp;
-                    let (sx, sy, hb, al, py) = (
-                        (*seq).subsampling_x,
-                        (*seq).subsampling_y,
-                        (*seq).use_highbitdepth as i32,
-                        (*cm).features.byte_alignment,
-                        (*cpi).alloc_pyramid,
-                    );
-                    let (z0, z1, fb) = (
-                        ::core::ptr::null_mut(),
-                        ::core::ptr::null_mut(),
-                        &raw mut (*(*cm).cur_frame).buf,
-                    );
-                    if aom_realloc_frame_buffer(fb, w, h, sx, sy, hb, bp, al, z0, None, z1, py, 0)
-                        != 0
-                    {
-                        return 2;
-                    }
-                    if a & 1 != 0 {
-                        av1_init_cdef_worker(cpi);
-                    }
-                    if b & 1 != 0 {
-                        av1_alloc_restoration_buffers(cm, b & 2 != 0);
-                        if b & 4 != 0 {
-                            av1_init_lr_mt_buffers(cpi);
+                        if !(*cm).cur_frame.is_null() {
+                            (*(*cm).cur_frame).ref_count -= 1;
+                            (*cm).cur_frame = ::core::ptr::null_mut();
+                        }
+                        for i in 0..REF_FRAMES as usize {
+                            if !(*cm).ref_frame_map[i].is_null() {
+                                (*(*cm).ref_frame_map[i]).ref_count -= 1;
+                                (*cm).ref_frame_map[i] = ::core::ptr::null_mut();
+                            }
+                        }
+                        #[cfg(debug_assertions)]
+                        for i in 0..(*(*cm).buffer_pool).num_frame_bufs as isize {
+                            let rc = (*(*(*cm).buffer_pool).frame_bufs.offset(i)).ref_count;
+                            assert_enc_cond(
+                                rc == 0,
+                                c"pool->frame_bufs[i].ref_count == 0",
+                                c"upstream/aom/av1/encoder/encoder.c",
+                                2570,
+                                c"init_ref_frame_bufs",
+                            );
                         }
                     }
-                }
-                27 => {
-                    let buf = get_ref_frame_buf(cm, a as MV_REFERENCE_FRAME);
-                    if !buf.is_null() {
-                        let (sf, (rw, rh, ..)) = (
-                            get_ref_scale_factors(cm, a as MV_REFERENCE_FRAME),
-                            yv12_info(&(*buf).buf),
+                    22 => aom_internal_error(err, a as aom_codec_err_t, msg.as_ptr().cast()),
+                    23 => aom_set_error(err, a as aom_codec_err_t, msg.as_ptr().cast()),
+                    24 => alloc_mb_mode_info_buffers(cpi),
+                    25 => av1_noise_estimate_init(&raw mut (*cpi).noise_estimate, w, h),
+                    26 => {
+                        alloc_frame_mvs(cm, (*cm).cur_frame);
+                        let ac = &raw mut (*cm).above_contexts;
+                        let nr = (*ac).num_planes < np
+                            || (*ac).num_mi_cols < (*mip).mi_cols
+                            || (*ac).num_tile_rows < (*cm).tiles.rows;
+                        if nr {
+                            av1_free_above_context_buffers(ac);
+                            if av1_alloc_above_context_buffers(
+                                ac,
+                                (*cm).tiles.rows,
+                                (*mip).mi_cols,
+                                np,
+                            ) != 0
+                            {
+                                return 1;
+                            }
+                        }
+                        let bp = av1_get_enc_border_size(
+                            av1_is_resize_needed(&raw const (*cpi).oxcf),
+                            a & 2 != 0,
+                            (*seq).sb_size,
                         );
-                        av1_setup_scale_factors_for_frame(sf, rw, rh, w, h);
-                        if av1_is_scaled(sf) != 0 {
-                            aom_extend_frame_borders_c(&raw mut (*buf).buf, np);
+                        (*cpi).oxcf.border_in_pixels = bp;
+                        let (sx, sy, hb, al, py) = (
+                            (*seq).subsampling_x,
+                            (*seq).subsampling_y,
+                            (*seq).use_highbitdepth as i32,
+                            (*cm).features.byte_alignment,
+                            (*cpi).alloc_pyramid,
+                        );
+                        let (z0, z1, fb) = (
+                            ::core::ptr::null_mut(),
+                            ::core::ptr::null_mut(),
+                            &raw mut (*(*cm).cur_frame).buf,
+                        );
+                        if aom_realloc_frame_buffer(
+                            fb, w, h, sx, sy, hb, bp, al, z0, None, z1, py, 0,
+                        ) != 0
+                        {
+                            return 2;
                         }
-                        return av1_is_valid_scale(sf);
+                        if a & 1 != 0 {
+                            av1_init_cdef_worker(cpi);
+                        }
+                        if b & 1 != 0 {
+                            av1_alloc_restoration_buffers(cm, b & 2 != 0);
+                            if b & 4 != 0 {
+                                av1_init_lr_mt_buffers(cpi);
+                            }
+                        }
                     }
-                }
-                28 => {
-                    let (tl0, o) = (&raw mut (*cpi).svc.source_last_TL0, &(*cpi).oxcf);
-                    let (tw, th, ..) = yv12_info(&*tl0);
-                    let (dw, dh, sx, sy, hb, bp, al) = (
-                        o.frm_dim_cfg.width,
-                        o.frm_dim_cfg.height,
-                        (*seq).subsampling_x,
-                        (*seq).subsampling_y,
-                        (*seq).use_highbitdepth as i32,
-                        o.border_in_pixels,
-                        (*cm).features.byte_alignment,
-                    );
-                    let sf = (*(*cpi).source).flags;
-                    if yv12_needs_realloc(
-                        (*tl0).buffer_alloc_sz,
-                        tw,
-                        th,
-                        (*tl0).subsampling_x,
-                        (*tl0).subsampling_y,
-                        (*tl0).flags,
-                        dw,
-                        dh,
-                        sx,
-                        sy,
-                        sf,
-                    ) {
-                        return aom_alloc_frame_buffer(tl0, dw, dh, sx, sy, hb, bp, al, false, 0);
+                    27 => {
+                        let buf = get_ref_frame_buf(cm, a as MV_REFERENCE_FRAME);
+                        if !buf.is_null() {
+                            let (sf, (rw, rh, ..)) = (
+                                get_ref_scale_factors(cm, a as MV_REFERENCE_FRAME),
+                                yv12_info(&(*buf).buf),
+                            );
+                            av1_setup_scale_factors_for_frame(sf, rw, rh, w, h);
+                            if av1_is_scaled(sf) != 0 {
+                                aom_extend_frame_borders_c(&raw mut (*buf).buf, np);
+                            }
+                            return av1_is_valid_scale(sf);
+                        }
                     }
+                    28 => {
+                        let (tl0, o) = (&raw mut (*cpi).svc.source_last_TL0, &(*cpi).oxcf);
+                        let (tw, th, ..) = yv12_info(&*tl0);
+                        let (dw, dh, sx, sy, hb, bp, al) = (
+                            o.frm_dim_cfg.width,
+                            o.frm_dim_cfg.height,
+                            (*seq).subsampling_x,
+                            (*seq).subsampling_y,
+                            (*seq).use_highbitdepth as i32,
+                            o.border_in_pixels,
+                            (*cm).features.byte_alignment,
+                        );
+                        let sf = (*(*cpi).source).flags;
+                        if yv12_needs_realloc(
+                            (*tl0).buffer_alloc_sz,
+                            tw,
+                            th,
+                            (*tl0).subsampling_x,
+                            (*tl0).subsampling_y,
+                            (*tl0).flags,
+                            dw,
+                            dh,
+                            sx,
+                            sy,
+                            sf,
+                        ) {
+                            return aom_alloc_frame_buffer(
+                                tl0, dw, dh, sx, sy, hb, bp, al, false, 0,
+                            );
+                        }
+                    }
+                    29 => {
+                        return i32::from(is_gradient_caching_for_hog_enabled(cpi))
+                            | (i32::from(is_src_var_for_4x4_sub_blocks_caching_enabled(cpi)) << 1)
+                    }
+                    31 => {
+                        av1_setup_scale_factors_for_frame(&raw mut (*cm).sf_identity, w, h, w, h);
+                        set_ref_ptrs(
+                            cm,
+                            xd,
+                            LAST_FRAME as MV_REFERENCE_FRAME,
+                            LAST_FRAME as MV_REFERENCE_FRAME,
+                        );
+                    }
+                    _ => av1_disable_segmentation(&raw mut (*cm).seg),
                 }
-                29 => {
-                    return i32::from(is_gradient_caching_for_hog_enabled(cpi))
-                        | (i32::from(is_src_var_for_4x4_sub_blocks_caching_enabled(cpi)) << 1)
-                }
-                31 => {
-                    av1_setup_scale_factors_for_frame(&raw mut (*cm).sf_identity, w, h, w, h);
-                    set_ref_ptrs(
-                        cm,
-                        xd,
-                        LAST_FRAME as MV_REFERENCE_FRAME,
-                        LAST_FRAME as MV_REFERENCE_FRAME,
-                    );
-                }
-                _ => av1_disable_segmentation(&raw mut (*cm).seg),
+                0
             }
-            0
         }
-    }
 
-    #[inline]
-    fn call_cfg(&mut self, op: CfgCall<'_>) -> i32 {
-        match op {
-            CfgCall::GetTileLimits => self.raw_cfg(0, 0, 0, None, b""),
-            CfgCall::CalcTileCols => self.raw_cfg(1, 0, 0, None, b""),
-            CfgCall::CalcTileRows => self.raw_cfg(2, 0, 0, None, b""),
-            CfgCall::UpdateFrameSizePre => {
-                self.raw_cfg(3, 0, 0, None, b"");
-                let (ul, nsl) = self.with_cpi(|p| {
-                    let pp = p.ppi.as_ref().unwrap();
-                    (
-                        *pp.seq_params_locked == 0,
-                        *pp.number_spatial_layers as usize,
-                    )
-                });
-                self.raw_cfg(4, i64::from(ul), nsl, None, b"")
-            }
-            CfgCall::ReallocSegMaps(mr, mc) => {
-                let sz = (mr * mc) as usize;
-                self.raw_alloc(0, 0, AllocKind::Calloc(sz, 1), 1);
-                self.raw_cfg(5, i64::from(mr), mc as usize, None, b"");
-                self.raw_alloc(1, 0, AllocKind::Calloc(sz, 1), 3);
-                0
-            }
-            CfgCall::UpdateFg(o) => self.raw_cfg(6, 0, 0, Some(o), b""),
-            CfgCall::ChangeConfigInitBufs => {
-                let (kls, kfm, hbd) = self.with_cpi(|p| {
-                    let pp = p.ppi.as_ref().unwrap();
-                    (
-                        pp.level_params.keep_level_stats,
-                        p.oxcf.kf_cfg.key_freq_max,
-                        pp.seq_params.use_highbitdepth as i32,
-                    )
-                });
-                self.raw_cfg(7, i64::from(kfm != 0), 0, None, b"");
-                for i in 0..MAX_NUM_OPERATING_POINTS as usize {
-                    if (kls >> i) & 1 != 0 {
+        #[inline]
+        pub(super) fn call_cfg(&mut self, op: CfgCall<'_>) -> i32 {
+            match op {
+                CfgCall::GetTileLimits => self.raw_cfg(0, 0, 0, None, b""),
+                CfgCall::CalcTileCols => self.raw_cfg(1, 0, 0, None, b""),
+                CfgCall::CalcTileRows => self.raw_cfg(2, 0, 0, None, b""),
+                CfgCall::UpdateFrameSizePre => {
+                    self.raw_cfg(3, 0, 0, None, b"");
+                    let (ul, nsl) = self.with_cpi_ppi(|p| {
+                        let pp = p.ppi.as_ref().unwrap();
+                        (
+                            *pp.seq_params_locked == 0,
+                            *pp.number_spatial_layers as usize,
+                        )
+                    });
+                    self.raw_cfg(4, i64::from(ul), nsl, None, b"")
+                }
+                CfgCall::ReallocSegMaps(mr, mc) => {
+                    let sz = (mr * mc) as usize;
+                    self.raw_alloc(0, 0, AllocKind::Calloc(sz, 1), 1);
+                    self.raw_cfg(5, i64::from(mr), mc as usize, None, b"");
+                    self.raw_alloc(1, 0, AllocKind::Calloc(sz, 1), 3);
+                    0
+                }
+                CfgCall::UpdateFg(o) => self.raw_cfg(6, 0, 0, Some(o), b""),
+                CfgCall::ChangeConfigInitBufs => {
+                    let (kls, kfm, hbd) = self.with_cpi_ppi(|p| {
+                        let pp = p.ppi.as_ref().unwrap();
+                        (
+                            pp.level_params.keep_level_stats,
+                            p.oxcf.kf_cfg.key_freq_max,
+                            pp.seq_params.use_highbitdepth as i32,
+                        )
+                    });
+                    self.raw_cfg(7, i64::from(kfm != 0), 0, None, b"");
+                    for i in 0..MAX_NUM_OPERATING_POINTS as usize {
+                        if (kls >> i) & 1 != 0 {
+                            self.raw_alloc(
+                                2,
+                                i,
+                                AllocKind::Calloc(1, ::core::mem::size_of::<AV1LevelInfo>()),
+                                4,
+                            );
+                        }
+                    }
+                    self.raw_alloc(
+                        3,
+                        0,
+                        AllocKind::Memalign(16, ::core::mem::size_of::<PALETTE_BUFFER>()),
+                        5,
+                    );
+                    self.raw_alloc(
+                        4,
+                        0,
+                        AllocKind::Memalign(
+                            32,
+                            128 * 128 * ::core::mem::size_of::<CONV_BUF_TYPE>(),
+                        ),
+                        6,
+                    );
+                    if kfm != 0 {
+                        for i in 0..2 {
+                            self.raw_alloc(5, i, AllocKind::Memalign(32, 2 * 3 * 128 * 128), 7);
+                        }
+                    }
+                    self.raw_alloc(
+                        6,
+                        0,
+                        AllocKind::Memalign(16, ((1 + hbd) * 160 * 128) as usize),
+                        8,
+                    );
+                    0
+                }
+                CfgCall::ResetSegHpAndFramerate => self.raw_cfg(8, 0, 0, None, b""),
+                CfgCall::FreeBeforeResizeRealloc => self.raw_cfg(9, 0, 0, None, b""),
+                CfgCall::AllocCompressorData => {
+                    self.raw_cfg(3, 0, 0, None, b"");
+                    let (ns, kfm) = self.with_cpi_ppi(|p| {
+                        let lap = *p.ppi.as_ref().unwrap().lap_enabled;
+                        (
+                            !core::is_stat_generation_stage(p.oxcf.pass, *p.compressor_stage, lap),
+                            p.oxcf.kf_cfg.key_freq_max,
+                        )
+                    });
+                    self.raw_cfg(10, i64::from(ns), 0, None, b"");
+                    if kfm != 0 {
                         self.raw_alloc(
-                            2,
-                            i,
-                            AllocKind::Calloc(1, ::core::mem::size_of::<AV1LevelInfo>()),
-                            4,
+                            7,
+                            0,
+                            AllocKind::Calloc(1, ::core::mem::size_of::<MvCosts>()),
+                            9,
                         );
                     }
+                    0
                 }
-                self.raw_alloc(
-                    3,
-                    0,
-                    AllocKind::Memalign(16, ::core::mem::size_of::<PALETTE_BUFFER>()),
-                    5,
-                );
-                self.raw_alloc(
-                    4,
-                    0,
-                    AllocKind::Memalign(32, 128 * 128 * ::core::mem::size_of::<CONV_BUF_TYPE>()),
-                    6,
-                );
-                if kfm != 0 {
+                CfgCall::ReallocCyclicRefreshMaps(mr, mc) => {
+                    let n = (mr * mc) as usize;
+                    self.raw_alloc(8, 0, AllocKind::Calloc(n, 1), 10);
+                    let (nsl, ntl) = self
+                        .with_cpi(|p| (p.svc.number_spatial_layers, p.svc.number_temporal_layers));
+                    if nsl > 1 {
+                        for sl in 0..nsl {
+                            self.raw_alloc(9, (sl * ntl) as usize, AllocKind::Calloc(n, 1), 11);
+                        }
+                    }
+                    0
+                }
+                CfgCall::UpdateLayerCtxChangeConfig(bw) => self.raw_cfg(11, bw, 0, None, b""),
+                CfgCall::CheckResetRcFlag => self.raw_cfg(12, 0, 0, None, b""),
+                CfgCall::LinkTdCounts => self.raw_cfg(13, 0, 0, None, b""),
+                CfgCall::InitSfIdentityAndNoise => {
+                    self.raw_cfg(14, 0, 0, None, b"");
+                    self.raw_cfg(25, 0, 0, None, b"")
+                }
+                CfgCall::CreateCompAllocFc(s) => {
+                    self.raw_cfg(15, i64::from(s), 0, None, b"");
+                    let sz = ::core::mem::size_of::<FRAME_CONTEXT>();
+                    self.raw_alloc(10, 0, AllocKind::Memalign(32, sz), 12);
+                    self.raw_alloc(10, 1, AllocKind::Memalign(32, sz), 13);
+                    0
+                }
+                CfgCall::RcInit => self.raw_cfg(16, 0, 0, None, b""),
+                CfgCall::CreateCompFinish(oxcf, cz, sn) => {
+                    let (cons, lap, kfm) = self.with_cpi_ppi(|p| {
+                        let lap = *p.ppi.as_ref().unwrap().lap_enabled;
+                        (
+                            core::is_stat_consumption_stage(
+                                p.oxcf.pass,
+                                *p.compressor_stage,
+                                lap,
+                                p.oxcf.mode,
+                            ),
+                            lap,
+                            p.oxcf.kf_cfg.key_freq_max,
+                        )
+                    });
+                    if cons {
+                        let pkts =
+                            oxcf.twopass_stats_in.sz / ::core::mem::size_of::<FIRSTPASS_STATS>();
+                        self.raw_cfg(17, i64::from(lap), pkts, Some(oxcf), b"");
+                    }
+                    self.raw_cfg(18, i64::from(kfm != 0), 0, None, b"");
                     for i in 0..2 {
-                        self.raw_alloc(5, i, AllocKind::Memalign(32, 2 * 3 * 128 * 128), 7);
+                        self.raw_alloc(11, i, AllocKind::Malloc(4096 * 4), 14);
                     }
+                    self.raw_cfg(19, i64::from(oxcf.speed), 0, None, b"");
+                    self.raw_alloc(12, 0, AllocKind::Calloc(cz as usize, 1), 15);
+                    self.with_cpi(|p| *p.consec_zero_mv_alloc_size = cz);
+                    self.raw_alloc(13, 0, AllocKind::Calloc(sn, 8), 16);
+                    self.raw_alloc(14, 0, AllocKind::Calloc(sn, 8), 17);
+                    0
                 }
-                self.raw_alloc(
-                    6,
-                    0,
-                    AllocKind::Memalign(16, ((1 + hbd) * 160 * 128) as usize),
-                    8,
-                );
-                0
-            }
-            CfgCall::ResetSegHpAndFramerate => self.raw_cfg(8, 0, 0, None, b""),
-            CfgCall::FreeBeforeResizeRealloc => self.raw_cfg(9, 0, 0, None, b""),
-            CfgCall::AllocCompressorData => {
-                self.raw_cfg(3, 0, 0, None, b"");
-                let (ns, kfm) = self.with_cpi(|p| {
-                    let lap = *p.ppi.as_ref().unwrap().lap_enabled;
-                    (
-                        !core::is_stat_generation_stage(p.oxcf.pass, *p.compressor_stage, lap),
-                        p.oxcf.kf_cfg.key_freq_max,
-                    )
-                });
-                self.raw_cfg(10, i64::from(ns), 0, None, b"");
-                if kfm != 0 {
-                    self.raw_alloc(
-                        7,
-                        0,
-                        AllocKind::Calloc(1, ::core::mem::size_of::<MvCosts>()),
-                        9,
-                    );
-                }
-                0
-            }
-            CfgCall::ReallocCyclicRefreshMaps(mr, mc) => {
-                let n = (mr * mc) as usize;
-                self.raw_alloc(8, 0, AllocKind::Calloc(n, 1), 10);
-                let (nsl, ntl) =
-                    self.with_cpi(|p| (p.svc.number_spatial_layers, p.svc.number_temporal_layers));
-                if nsl > 1 {
-                    for sl in 0..nsl {
-                        self.raw_alloc(9, (sl * ntl) as usize, AllocKind::Calloc(n, 1), 11);
+                CfgCall::CreateCompInitQuantLpfLr => self.raw_cfg(20, 0, 0, None, b""),
+                CfgCall::SetupInitialWidth => {
+                    let (sp, ns) = self.with_cpi_ppi(|p| {
+                        let lap = *p.ppi.as_ref().unwrap().lap_enabled;
+                        (
+                            p.oxcf.speed,
+                            !core::is_stat_generation_stage(p.oxcf.pass, *p.compressor_stage, lap),
+                        )
+                    });
+                    self.raw_cfg(19, i64::from(sp), 0, None, b"");
+                    if self.raw_cfg(21, i64::from(ns), 0, None, b"") != 0 {
+                        return 1;
                     }
+                    self.init_motion_estimation();
+                    0
                 }
-                0
-            }
-            CfgCall::UpdateLayerCtxChangeConfig(bw) => self.raw_cfg(11, bw, 0, None, b""),
-            CfgCall::CheckResetRcFlag => self.raw_cfg(12, 0, 0, None, b""),
-            CfgCall::LinkTdCounts => self.raw_cfg(13, 0, 0, None, b""),
-            CfgCall::InitSfIdentityAndNoise => {
-                self.raw_cfg(14, 0, 0, None, b"");
-                self.raw_cfg(25, 0, 0, None, b"")
-            }
-            CfgCall::CreateCompAllocFc(s) => {
-                self.raw_cfg(15, i64::from(s), 0, None, b"");
-                let sz = ::core::mem::size_of::<FRAME_CONTEXT>();
-                self.raw_alloc(10, 0, AllocKind::Memalign(32, sz), 12);
-                self.raw_alloc(10, 1, AllocKind::Memalign(32, sz), 13);
-                0
-            }
-            CfgCall::RcInit => self.raw_cfg(16, 0, 0, None, b""),
-            CfgCall::CreateCompFinish(oxcf, cz, sn) => {
-                let (cons, lap, kfm) = self.with_cpi(|p| {
-                    let lap = *p.ppi.as_ref().unwrap().lap_enabled;
-                    (
-                        core::is_stat_consumption_stage(
+                CfgCall::InternalError(c, m) => self.raw_cfg(22, c as i64, 0, None, m),
+                CfgCall::SetError(c, m) => self.raw_cfg(23, c as i64, 0, None, m),
+                CfgCall::AllocMbModeInfo => self.raw_cfg(24, 0, 0, None, b""),
+                CfgCall::InitNoiseEstimate => self.raw_cfg(25, 0, 0, None, b""),
+                CfgCall::SetFrameSizeBuffersAndRefs => {
+                    let (a_fl, b_fl, io, dr) = self.with_cpi_ppi(|p| {
+                        let pp = p.ppi.as_ref().unwrap();
+                        let lap = *pp.lap_enabled;
+                        let ns =
+                            !core::is_stat_generation_stage(p.oxcf.pass, *p.compressor_stage, lap);
+                        let lr = core::is_restoration_used(
+                            pp.seq_params.enable_restoration,
+                            p.features.all_lossless,
+                            p.tiles.large_scale,
+                        );
+                        if lr {
+                            let np = if pp.seq_params.monochrome != 0 { 1 } else { 3 };
+                            for i in 0..np {
+                                p.rst_info[i].frame_restoration_type = RESTORE_NONE;
+                            }
+                        }
+                        let io = p.current_frame.frame_type as i32 == KEY_FRAME as i32
+                            || p.current_frame.frame_type as i32 == INTRA_ONLY_FRAME as i32;
+                        let dr = core::has_no_stats_stage(
                             p.oxcf.pass,
                             *p.compressor_stage,
                             lap,
                             p.oxcf.mode,
-                        ),
-                        lap,
-                        p.oxcf.kf_cfg.key_freq_max,
-                    )
-                });
-                if cons {
-                    let pkts = oxcf.twopass_stats_in.sz / ::core::mem::size_of::<FIRSTPASS_STATS>();
-                    self.raw_cfg(17, i64::from(lap), pkts, Some(oxcf), b"");
-                }
-                self.raw_cfg(18, i64::from(kfm != 0), 0, None, b"");
-                for i in 0..2 {
-                    self.raw_alloc(11, i, AllocKind::Malloc(4096 * 4), 14);
-                }
-                self.raw_cfg(19, i64::from(oxcf.speed), 0, None, b"");
-                self.raw_alloc(12, 0, AllocKind::Calloc(cz as usize, 1), 15);
-                self.with_cpi(|p| *p.consec_zero_mv_alloc_size = cz);
-                self.raw_alloc(13, 0, AllocKind::Calloc(sn, 8), 16);
-                self.raw_alloc(14, 0, AllocKind::Calloc(sn, 8), 17);
-                0
-            }
-            CfgCall::CreateCompInitQuantLpfLr => self.raw_cfg(20, 0, 0, None, b""),
-            CfgCall::SetupInitialWidth => {
-                let (sp, ns) = self.with_cpi(|p| {
-                    let lap = *p.ppi.as_ref().unwrap().lap_enabled;
-                    (
-                        p.oxcf.speed,
-                        !core::is_stat_generation_stage(p.oxcf.pass, *p.compressor_stage, lap),
-                    )
-                });
-                self.raw_cfg(19, i64::from(sp), 0, None, b"");
-                if self.raw_cfg(21, i64::from(ns), 0, None, b"") != 0 {
-                    return 1;
-                }
-                self.init_motion_estimation();
-                0
-            }
-            CfgCall::InternalError(c, m) => self.raw_cfg(22, c as i64, 0, None, m),
-            CfgCall::SetError(c, m) => self.raw_cfg(23, c as i64, 0, None, m),
-            CfgCall::AllocMbModeInfo => self.raw_cfg(24, 0, 0, None, b""),
-            CfgCall::InitNoiseEstimate => self.raw_cfg(25, 0, 0, None, b""),
-            CfgCall::SetFrameSizeBuffersAndRefs => {
-                let (a_fl, b_fl, io, dr) = self.with_cpi(|p| {
-                    let pp = p.ppi.as_ref().unwrap();
-                    let lap = *pp.lap_enabled;
-                    let ns = !core::is_stat_generation_stage(p.oxcf.pass, *p.compressor_stage, lap);
-                    let lr = core::is_restoration_used(
-                        pp.seq_params.enable_restoration,
-                        p.features.all_lossless,
-                        p.tiles.large_scale,
-                    );
-                    if lr {
-                        let np = if pp.seq_params.monochrome != 0 { 1 } else { 3 };
-                        for i in 0..np {
-                            p.rst_info[i].frame_restoration_type = RESTORE_NONE;
-                        }
+                        ) && p.oxcf.rc_cfg.mode as u32 == AOM_CBR as u32
+                            && p.svc.spatial_layer_id > 0
+                            && p.oxcf.rc_cfg.target_bandwidth == 0;
+                        let a_fl =
+                            i64::from(ns) | (i64::from(p.oxcf.kf_cfg.key_freq_max == 0) << 1);
+                        let b_fl = usize::from(lr)
+                            | (usize::from(!p.sf.lpf_sf.disable_sgr_filter) << 1)
+                            | (usize::from(*pp.num_workers > 1) << 2);
+                        (a_fl, b_fl, io, dr)
+                    });
+                    let rc = self.raw_cfg(26, a_fl, b_fl, None, b"");
+                    if rc == 1 {
+                        self.raw_cfg(22, AOM_CODEC_MEM_ERROR as i64, 0, None, ERR_CTX);
+                    } else if rc == 2 {
+                        self.raw_cfg(22, AOM_CODEC_MEM_ERROR as i64, 0, None, ERR_FB);
                     }
-                    let io = p.current_frame.frame_type as i32 == KEY_FRAME as i32
-                        || p.current_frame.frame_type as i32 == INTRA_ONLY_FRAME as i32;
-                    let dr = core::has_no_stats_stage(
-                        p.oxcf.pass,
-                        *p.compressor_stage,
-                        lap,
-                        p.oxcf.mode,
-                    ) && p.oxcf.rc_cfg.mode as u32 == AOM_CBR as u32
-                        && p.svc.spatial_layer_id > 0
-                        && p.oxcf.rc_cfg.target_bandwidth == 0;
-                    let a_fl = i64::from(ns) | (i64::from(p.oxcf.kf_cfg.key_freq_max == 0) << 1);
-                    let b_fl = usize::from(lr)
-                        | (usize::from(!p.sf.lpf_sf.disable_sgr_filter) << 1)
-                        | (usize::from(*pp.num_workers > 1) << 2);
-                    (a_fl, b_fl, io, dr)
-                });
-                let rc = self.raw_cfg(26, a_fl, b_fl, None, b"");
-                if rc == 1 {
-                    self.raw_cfg(22, AOM_CODEC_MEM_ERROR as i64, 0, None, ERR_CTX);
-                } else if rc == 2 {
-                    self.raw_cfg(22, AOM_CODEC_MEM_ERROR as i64, 0, None, ERR_FB);
+                    self.init_motion_estimation();
+                    let mut vr = 0_i32;
+                    for rf in (LAST_FRAME as i32)..=(ALTREF_FRAME as i32) {
+                        vr |= self.raw_cfg(27, i64::from(rf), 0, None, b"");
+                    }
+                    self.raw_cfg(31, 0, 0, None, b"");
+                    if !io && vr == 0 && !dr {
+                        self.raw_cfg(22, AOM_CODEC_CORRUPT_FRAME as i64, 0, None, ERR_REF);
+                    }
+                    0
                 }
-                self.init_motion_estimation();
-                let mut vr = 0_i32;
-                for rf in (LAST_FRAME as i32)..=(ALTREF_FRAME as i32) {
-                    vr |= self.raw_cfg(27, i64::from(rf), 0, None, b"");
+                CfgCall::SourceLastTl0IfNeeded => {
+                    let en = self.with_cpi_ppi(|p| {
+                        *p.ppi.as_ref().unwrap().use_svc != 0
+                            || p.oxcf.rc_cfg.drop_frames_water_mark > 0
+                    });
+                    if en && self.raw_cfg(28, 0, 0, None, b"") != 0 {
+                        self.raw_cfg(22, AOM_CODEC_MEM_ERROR as i64, 0, None, ERR_TL0);
+                    }
+                    0
                 }
-                self.raw_cfg(31, 0, 0, None, b"");
-                if !io && vr == 0 && !dr {
-                    self.raw_cfg(22, AOM_CODEC_CORRUPT_FRAME as i64, 0, None, ERR_REF);
+                CfgCall::PerFrameScratch => {
+                    let fl = self.raw_cfg(29, 0, 0, None, b"");
+                    let (mono, sb, pst) = self.with_cpi_ppi(|p| {
+                        let s = p.ppi.as_ref().unwrap().seq_params;
+                        (
+                            s.monochrome as usize,
+                            s.sb_size,
+                            p.sf.part_sf.partition_search_type as i32,
+                        )
+                    });
+                    if fl & 1 != 0 {
+                        let pt = (PLANE_TYPES as usize) >> mono;
+                        self.raw_alloc(
+                            15,
+                            0,
+                            AllocKind::Malloc(
+                                ::core::mem::size_of::<PixelLevelGradientInfo>() * pt * 128 * 128,
+                            ),
+                            18,
+                        );
+                    }
+                    if fl & 2 != 0 {
+                        let n =
+                            mi_size_wide[sb as usize] as usize * mi_size_high[sb as usize] as usize;
+                        self.raw_alloc(
+                            16,
+                            0,
+                            AllocKind::Malloc(::core::mem::size_of::<Block4x4VarInfo>() * n),
+                            19,
+                        );
+                    }
+                    if pst == VAR_BASED_PARTITION as i32 {
+                        let n64 = if sb as i32 == BLOCK_64X64 as i32 {
+                            1
+                        } else {
+                            4
+                        };
+                        self.raw_alloc(
+                            17,
+                            n64,
+                            AllocKind::Malloc(::core::mem::size_of::<VP64x64>() * n64),
+                            20,
+                        );
+                    }
+                    0
                 }
-                0
-            }
-            CfgCall::SourceLastTl0IfNeeded => {
-                let en = self.with_cpi(|p| {
-                    *p.ppi.as_ref().unwrap().use_svc != 0
-                        || p.oxcf.rc_cfg.drop_frames_water_mark > 0
-                });
-                if en && self.raw_cfg(28, 0, 0, None, b"") != 0 {
-                    self.raw_cfg(22, AOM_CODEC_MEM_ERROR as i64, 0, None, ERR_TL0);
+                CfgCall::DisableRoiSeg => {
+                    self.raw_cfg(30, 0, 0, None, b"");
+                    self.with_cpi(|p| p.roi.enabled = 0);
+                    0
                 }
-                0
-            }
-            CfgCall::PerFrameScratch => {
-                let fl = self.raw_cfg(29, 0, 0, None, b"");
-                let (mono, sb, pst) = self.with_cpi(|p| {
-                    let s = &p.ppi.as_ref().unwrap().seq_params;
-                    (
-                        s.monochrome as usize,
-                        s.sb_size,
-                        p.sf.part_sf.partition_search_type as i32,
-                    )
-                });
-                if fl & 1 != 0 {
-                    let pt = (PLANE_TYPES as usize) >> mono;
-                    self.raw_alloc(
-                        15,
-                        0,
-                        AllocKind::Malloc(
-                            ::core::mem::size_of::<PixelLevelGradientInfo>() * pt * 128 * 128,
-                        ),
-                        18,
-                    );
-                }
-                if fl & 2 != 0 {
-                    let n = mi_size_wide[sb as usize] as usize * mi_size_high[sb as usize] as usize;
-                    self.raw_alloc(
-                        16,
-                        0,
-                        AllocKind::Malloc(::core::mem::size_of::<Block4x4VarInfo>() * n),
-                        19,
-                    );
-                }
-                if pst == VAR_BASED_PARTITION as i32 {
-                    let n64 = if sb as i32 == BLOCK_64X64 as i32 {
-                        1
-                    } else {
-                        4
-                    };
-                    self.raw_alloc(
-                        17,
-                        n64,
-                        AllocKind::Malloc(::core::mem::size_of::<VP64x64>() * n64),
-                        20,
-                    );
-                }
-                0
-            }
-            CfgCall::DisableRoiSeg => {
-                self.raw_cfg(30, 0, 0, None, b"");
-                self.with_cpi(|p| p.roi.enabled = 0);
-                0
             }
         }
-    }
 
-    #[inline]
-    fn raw_enc(
-        &mut self,
-        k: u8,
-        a: i64,
-        b: i64,
-        c: i64,
-        p0: *const YV12_BUFFER_CONFIG,
-        p1: *mut YV12_BUFFER_CONFIG,
-    ) -> i32 {
-        let (f_mt, f_st): (cdef_init_fb_row_t, cdef_init_fb_row_t) =
-            (Some(av1_cdef_init_fb_row_mt), Some(av1_cdef_init_fb_row));
-        let (ai, bi, ci) = (a as i32, b as i32, c as i32);
-        // SAFETY: `self.cpi` and all encoder frame/filter/RC buffers are valid per `EncEnv`.
-        unsafe {
-            let (cpi, cm, ppi) = (self.cpi, &raw mut (*self.cpi).common, (*self.cpi).ppi);
-            let (xd, mt, seq) = (
-                &raw mut (*cpi).td.mb.e_mbd,
-                &raw mut (*cpi).mt_info,
-                (*cm).seq_params,
-            );
-            let (w, h, np) = ((*cm).width, (*cm).height, av1_num_planes(cm));
-            let fb = if (*cm).cur_frame.is_null() {
-                ::core::ptr::null_mut()
-            } else {
-                &raw mut (*(*cm).cur_frame).buf
-            };
-            match k {
-                0 => av1_set_target_rate(cpi, w, h),
-                1 => (*cpi).td.mb.rdmult = ai,
-                2 => av1_pick_filter_level((*cpi).source, cpi, (*cpi).sf.lpf_sf.lpf_pick),
-                3 => {
-                    let (wk, ls) = ((*mt).workers, &raw mut (*mt).lf_row_sync);
-                    av1_loop_filter_frame_mt(fb, cm, xd, 0, np, 0, wk, bi, ls, ai);
-                }
-                4 => av1_loop_restoration_save_boundary_lines(fb, cm, ai),
-                5 => av1_cdef_search(cpi),
-                6 if a > 1 => {
-                    let (cw, wk, cs) = ((*mt).cdef_worker, (*mt).workers, &raw mut (*mt).cdef_sync);
-                    av1_cdef_frame_mt(cm, xd, cw, wk, cs, ai, f_mt, bi);
-                }
-                6 => av1_cdef_frame(fb, cm, xd, f_st),
-                7 => av1_superres_post_encode(cpi),
-                8 => av1_pick_filter_restoration((*cpi).source, cpi),
-                9 if a > 1 => {
-                    let (wk, ls, lr) = (
-                        (*mt).workers,
-                        &raw mut (*mt).lr_row_sync,
-                        &raw mut (*cpi).lr_ctxt,
-                    );
-                    av1_loop_restoration_filter_frame_mt(fb, cm, 0, wk, ai, ls, lr as *mut _, 1);
-                }
-                9 => {
-                    av1_loop_restoration_filter_frame(fb, cm, 0, &raw mut (*cpi).lr_ctxt as *mut _)
-                }
-                10 => aom_extend_frame_borders_plane_row_c(
-                    fb,
-                    ai,
-                    0,
-                    yv12_info(&*fb).6[usize::from(a > 0)],
-                ),
-                11 => av1_rc_update_rate_correction_factors(cpi, ai, w, h),
-                12 => return av1_rc_regulate_q(cpi, (*cpi).rc.this_frame_target, ai, bi, w, h),
-                13 => av1_init_level_info(cpi),
-                14 => {
-                    let dm = (&raw const (*(*ppi).level_params.level_info[0]).decoder_models)
-                        .cast::<DECODER_MODEL>()
-                        .offset(a as isize);
-                    return if (*dm).status as i32 == DECODER_MODEL_OK as i32 {
-                        av1_decoder_model_try_smooth_buf(cpi, b as usize, dm) as i32
-                    } else {
-                        -1
-                    };
-                }
-                15 => {
-                    let (bd, rc) = ((*seq).bit_depth, &(*cpi).rc);
-                    let qv = av1_convert_qindex_to_q(ai, bd)
-                        * (rc.projected_frame_size as f64 / rc.max_frame_bandwidth as f64);
-                    return av1_find_qindex(qv, bd, rc.best_quality, rc.worst_quality);
-                }
-                16 => {
-                    av1_set_speed_features_framesize_independent(cpi, ai);
-                    av1_set_rd_speed_thresholds(cpi);
-                }
-                17 => av1_save_all_coding_context(cpi),
-                18 => restore_all_coding_context(cpi),
-                19 => {
-                    av1_setup_frame_size(cpi);
-                    if a != 0 {
-                        (*cm).prev_frame = get_primary_ref_frame_buf(cm);
+        #[inline]
+        #[allow(clippy::too_many_arguments)]
+        fn raw_enc(
+            &mut self,
+            k: u8,
+            a: i64,
+            b: i64,
+            c: i64,
+            sd: Option<&YV12_BUFFER_CONFIG>,
+            fi: Option<&EncodeFrameInput>,
+            fl: aom_enc_frame_flags_t,
+        ) -> i32 {
+            let (f_mt, f_st): (cdef_init_fb_row_t, cdef_init_fb_row_t) =
+                (Some(av1_cdef_init_fb_row_mt), Some(av1_cdef_init_fb_row));
+            let (ai, bi, ci) = (a as i32, b as i32, c as i32);
+            let sd_p: *const YV12_BUFFER_CONFIG = sd.map_or(::core::ptr::null(), |s| s as *const _);
+            // SAFETY: `self.cpi` is an exclusively-owned, initialized `AV1_COMP` per `EncEnv::new`.
+            // Per-operation-group invariants verified by `call_enc`:
+            // - 0..=10 (target rate, rdmult, LPF, CDEF, superres, LR, border extension): `cur_frame`
+            //   and `source` buffers, `mt_info` worker pools, and `lr_ctxt` are initialized for `(w, h, np)`.
+            // - 11..=15 (rate control & decoder model): `rc`, `seq_params`, and `ppi.level_params.level_info[0]`
+            //   are valid when target level `a < SEQ_LEVELS` is enabled.
+            // - 16..=21 (speed features, context save/restore, frame size, MV search, quantizer/frame setup):
+            //   `oxcf`, `seq_params`, `enc_quant_dequant_params`, and `cm.fc` are initialized.
+            // - 22..=28 (active/ROI/AQ/seg maps, orig_source copy, high-prec MV, encode_frame, SVC layer_context,
+            //   scaled_last_source cache, interp mask): `source`/`unscaled_source`, `seg`, `cur_frame`,
+            //   `svc.layer_context[a]`, and error jump scope are valid for the current frame.
+            // - 29..=42 (superres recode check, SC tools, MV stats, finalize, seq color copy, postproc,
+            //   ducky PSNR, Haar energy, pre-encode drop/var buffers, post-encode seg/tile ctx, frame input ptrs):
+            //   `cur_frame`, `source`, `unfiltered_source`, `tile_data[c]`, and `fi` (arm 42) are valid;
+            //   `ppi` accesses in arms 38/42 are read-only or single-threaded.
+            // - 43..=60 (TPL prev-GOP ARF copy, firstpass, denoise/film grain, lookahead push/pop, ref map,
+            //   PSNR packet, post-encode RC/level/twopass/SVC updates): invoked only on single-threaded
+            //   lifecycle/receive/post-encode paths where `ppi` (`tpl_data`, `lookahead`, `twopass`,
+            //   `output_pkt_list`, `rtc_ref`) is exclusively accessible; `sd` is valid in arms 45–46.
+            unsafe {
+                let (cpi, cm, ppi) = (self.cpi, &raw mut (*self.cpi).common, (*self.cpi).ppi);
+                let (xd, mt, seq) = (
+                    &raw mut (*cpi).td.mb.e_mbd,
+                    &raw mut (*cpi).mt_info,
+                    (*cm).seq_params,
+                );
+                let (w, h, np) = ((*cm).width, (*cm).height, av1_num_planes(cm));
+                let fb = if (*cm).cur_frame.is_null() {
+                    ::core::ptr::null_mut()
+                } else {
+                    &raw mut (*(*cm).cur_frame).buf
+                };
+                match k {
+                    0 => av1_set_target_rate(cpi, w, h),
+                    1 => (*cpi).td.mb.rdmult = ai,
+                    2 => av1_pick_filter_level((*cpi).source, cpi, (*cpi).sf.lpf_sf.lpf_pick),
+                    3 => {
+                        let (wk, ls) = ((*mt).workers, &raw mut (*mt).lf_row_sync);
+                        av1_loop_filter_frame_mt(fb, cm, xd, 0, np, 0, wk, bi, ls, ai);
                     }
-                }
-                20 => av1_set_mv_search_params(cpi),
-                21 => {
-                    let (o, qc) = (&(*cpi).oxcf, &(*cpi).oxcf.q_cfg);
-                    let (ec, eh, ia) = (
-                        i32::from(qc.enable_chroma_deltaq),
-                        i32::from(qc.enable_hdr_deltaq),
-                        o.mode as i32 == ALLINTRA as i32,
-                    );
-                    av1_set_quantizer(
-                        cm,
-                        qc.qm_minlevel,
-                        qc.qm_maxlevel,
-                        ai,
-                        ec,
-                        eh,
-                        ia,
-                        o.tune_cfg.tuning,
-                    );
-                    av1_set_speed_features_qindex_dependent(cpi, o.speed);
-                    let (eq, qp) = (
-                        &raw mut (*cpi).enc_quant_dequant_params,
-                        &raw mut (*cm).quant_params,
-                    );
-                    av1_init_quantizer(eq, qp, (*seq).bit_depth, o.algo_cfg.sharpness);
-                    av1_set_variance_partition_thresholds(cpi, ai, 0);
-                    if b != 0 {
-                        av1_setup_frame(cpi);
-                    } else if c != 0 && get_primary_ref_frame_buf(cm).is_null() {
-                        av1_default_coef_probs(&mut *(*cm).fc, (*cm).quant_params.base_qindex);
-                        av1_setup_frame_contexts(cm);
+                    4 => av1_loop_restoration_save_boundary_lines(fb, cm, ai),
+                    5 => av1_cdef_search(cpi),
+                    6 if a > 1 => {
+                        let (cw, wk, cs) =
+                            ((*mt).cdef_worker, (*mt).workers, &raw mut (*mt).cdef_sync);
+                        av1_cdef_frame_mt(cm, xd, cw, wk, cs, ai, f_mt, bi);
                     }
-                }
-                22 => match a {
-                    0 => av1_apply_active_map(cpi),
-                    1 => av1_apply_roi_map(cpi),
-                    2 => av1_cyclic_refresh_setup(cpi),
-                    3 => av1_vaq_frame_setup(cpi),
-                    4 => av1_setup_in_frame_q_adj(cpi),
-                    5 if b == 0 && !(*cm).prev_frame.is_null() => {
-                        segfeatures_copy(&raw mut (*cm).seg, &raw const (*(*cm).prev_frame).seg);
-                        (*cm).seg.enabled = (*(*cm).prev_frame).seg.enabled;
-                    }
-                    5 => av1_calculate_segdata(&raw mut (*cm).seg),
-                    6 => {
-                        segfeatures_copy(&raw mut (*(*cm).cur_frame).seg, &raw const (*cm).seg);
-                        (*(*cm).cur_frame).seg.enabled = (*cm).seg.enabled;
-                    }
-                    _ => {
-                        let (og, cr) = (&raw mut (*cpi).orig_source, (*cpi).source);
-                        let ((cw, ch, ..), (ow, oh, ..)) = (yv12_info(&*cr), yv12_info(&*og));
-                        let (sx, sy, fl) = ((*cr).subsampling_x, (*cr).subsampling_y, (*cr).flags);
-                        let (hb, bp, al) = (
-                            i32::from(fl & YV12_FLAG_HIGHBITDEPTH != 0),
-                            (*cpi).oxcf.border_in_pixels,
-                            (*cm).features.byte_alignment,
+                    6 => av1_cdef_frame(fb, cm, xd, f_st),
+                    7 => av1_superres_post_encode(cpi),
+                    8 => av1_pick_filter_restoration((*cpi).source, cpi),
+                    9 if a > 1 => {
+                        let (wk, ls, lr) = (
+                            (*mt).workers,
+                            &raw mut (*mt).lr_row_sync,
+                            &raw mut (*cpi).lr_ctxt,
                         );
-                        let need = yv12_needs_realloc(
-                            (*og).buffer_alloc_sz,
-                            ow,
-                            oh,
-                            (*og).subsampling_x,
-                            (*og).subsampling_y,
-                            (*og).flags,
-                            cw,
-                            ch,
-                            sx,
-                            sy,
-                            fl,
-                        );
-                        if need
-                            && aom_alloc_frame_buffer(og, cw, ch, sx, sy, hb, bp, al, false, 0) != 0
-                        {
-                            return 1;
-                        }
-                        aom_yv12_copy_y_c(cr, og, 1);
-                        aom_yv12_copy_u_c(cr, og, 1);
-                        aom_yv12_copy_v_c(cr, og, 1);
-                    }
-                },
-                23 => av1_pick_and_set_high_precision_mv(cpi, ai),
-                24 => av1_encode_frame(cpi),
-                25 => return (*(*cpi).svc.layer_context.offset(a as isize)).is_key_frame,
-                26 => av1_adjust_gf_refresh_qp_one_pass_rt(cpi),
-                27 => {
-                    let (u, ss, sl) = (
-                        (*cpi).unscaled_source,
-                        &raw mut (*cpi).scaled_source,
-                        &raw mut (*cpi).scaled_last_source,
-                    );
-                    let ((sw, sh, _, _, _, sb, _), (lw, lh, _, _, _, lb, _), (uw, uh, ..)) =
-                        (yv12_info(&*ss), yv12_info(&*sl), yv12_info(&*u));
-                    let ok = !sb.is_null()
-                        && !lb.is_null()
-                        && sw == lw
-                        && sh == lh
-                        && (w != uw || h != uh);
-                    if ok {
-                        aom_yv12_copy_y_c(ss, sl, 1);
-                        aom_yv12_copy_u_c(ss, sl, 1);
-                        aom_yv12_copy_v_c(ss, sl, 1);
-                    }
-                    return i32::from(ok);
-                }
-                28 => {
-                    (*cpi).interp_search_flags.interp_filter_search_mask =
-                        av1_setup_interp_filter_search_mask(cpi)
-                }
-                29 => return av1_superres_in_recode_allowed(cpi),
-                30 => av1_determine_sc_tools_with_encoding(cpi, ai),
-                31 => {
-                    if b != 0 {
-                        memset(
-                            &raw mut (*cpi).mv_stats as *mut _,
+                        av1_loop_restoration_filter_frame_mt(
+                            fb,
+                            cm,
                             0,
-                            ::core::mem::size_of::<MV_STATS>(),
+                            wk,
+                            ai,
+                            ls,
+                            lr as *mut _,
+                            1,
                         );
                     }
-                    if c != 0 && av1_frame_allows_smart_mv(cpi) != 0 {
-                        av1_collect_mv_stats(cpi, ai);
-                    }
-                }
-                32 => av1_finalize_encoded_frame(cpi),
-                33 => {
-                    copy_seq_color_to_yv12(&mut *fb, &*seq, (*cm).render_width, (*cm).render_height)
-                }
-                34 => set_postproc_filter_default_params(cm),
-                35 => return rand() & 0xffff,
-                36 => {
-                    let mut ps = ::core::mem::zeroed::<PSNR_STATS>();
-                    aom_calc_psnr((*cpi).source, fb, &raw mut ps);
-                    let fr = &mut (*cpi).ducky_encode_info.frame_result;
-                    (fr.global_order_idx, fr.rate, fr.dist, fr.psnr) = (
-                        (*(*cm).cur_frame).display_order_hint as i32,
-                        ai * 8,
-                        ps.sse[0] as i64,
-                        ps.psnr[0],
-                    );
-                }
-                37 => return i32::from(!(*cpi).source.is_null()),
-                38 => {
-                    ((*xd).cur_buf, (*(*cm).cur_frame).frame_type) =
-                        ((*cpi).source, (*cm).current_frame.frame_type);
-                    if a != 0
-                        && is_fp_wavelet_energy_invalid((*(*ppi).twopass.stats_buf_ctx).total_stats)
-                            != 0
-                    {
-                        let uf = (*cpi).unfiltered_source;
-                        let (uw, uh, _, _, us, ub, _) = yv12_info(&*uf);
-                        let (nr, nc) =
-                            core::compute_haar_energy_grid(uw, uh, (*cpi).is_screen_content_type);
-                        let we = av1_haar_ac_sad_mxn_uint8_input(
-                            ub,
-                            us,
-                            (*uf).flags & YV12_FLAG_HIGHBITDEPTH,
-                            nr,
-                            nc,
-                        );
-                        (*cpi).twopass_frame.frame_avg_haar_energy =
-                            log1p(core::compute_haar_energy_per_mb(we, bi));
-                    }
-                    let (rm, wm) = (
-                        frame_might_allow_ref_frame_mvs(cm) != 0,
-                        frame_might_allow_warped_motion(cm) != 0,
-                    );
-                    return i32::from(rm) | (i32::from(wm) << 1);
-                }
-                39 => {
-                    if a != 0 {
-                        (*cpi).last_show_frame_buf = (*cm).cur_frame;
-                    }
-                    if b != 0 {
-                        let (cw, ch, ..) = yv12_info(&*fb);
-                        (*cpi).source = realloc_and_scale_source(cpi, cw, ch);
-                    }
-                }
-                40 => match a {
-                    0 => {
-                        let (u, f) = (
-                            (*cpi).unscaled_last_source,
-                            &raw mut (*cpi).force_intpel_info,
-                        );
-                        return i32::from(
-                            !u.is_null() && av1_is_integer_mv((*cpi).source, u, f) != 0,
-                        );
-                    }
-                    1 => (*xd).cur_frame_force_integer_mv = bi,
-                    2 => av1_reset_segment_features(cm),
-                    3 => return av1_rc_drop_frame(cpi),
-                    4 => {
-                        av1_setup_frame_size(cpi);
-                        av1_set_mv_search_params(cpi);
-                        av1_rc_postencode_update_drop_frame(cpi);
-                        release_scaled_references(cpi);
-                    }
-                    5 => av1_set_mb_ssim_rdmult_scaling(cpi),
-                    6 => {
-                        av1_init_mb_wiener_var_buffer(cpi);
-                        av1_set_mb_wiener_variance(cpi);
-                    }
-                    7 => {
-                        av1_init_mb_ur_var_buffer(cpi);
-                        av1_set_mb_ur_variance(cpi);
-                    }
-                    8 => {
-                        let yb = yv12_info(&*(*cpi).source).5;
-                        let (b0, b1) = if (*(*cpi).source).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
-                            let p = CONVERT_TO_SHORTPTR(yb);
-                            ((*p & 0xff) as u8, (*p.add(1) & 0xff) as u8)
+                    9 => av1_loop_restoration_filter_frame(
+                        fb,
+                        cm,
+                        0,
+                        &raw mut (*cpi).lr_ctxt as *mut _,
+                    ),
+                    10 => aom_extend_frame_borders_plane_row_c(
+                        fb,
+                        ai,
+                        0,
+                        yv12_info(&*fb).6[usize::from(a > 0)],
+                    ),
+                    11 => av1_rc_update_rate_correction_factors(cpi, ai, w, h),
+                    12 => return av1_rc_regulate_q(cpi, (*cpi).rc.this_frame_target, ai, bi, w, h),
+                    13 => av1_init_level_info(cpi),
+                    14 => {
+                        let dm = (&raw const (*(*ppi).level_params.level_info[0]).decoder_models)
+                            .cast::<DECODER_MODEL>()
+                            .offset(a as isize);
+                        return if (*dm).status as i32 == DECODER_MODEL_OK as i32 {
+                            av1_decoder_model_try_smooth_buf(cpi, b as usize, dm) as i32
                         } else {
-                            (*yb, *yb.add(1))
+                            -1
                         };
-                        return i32::from(b0) | (i32::from(b1) << 8);
                     }
-                    9 => return (*(*cpi).cyclic_refresh).counter_encode_maxq_scene_change,
-                    _ => {
-                        aom_invalidate_pyramid((*(*cpi).source).y_pyramid);
-                        av1_invalidate_corner_list((*(*cpi).source).corners);
+                    15 => {
+                        let (bd, rc) = ((*seq).bit_depth, &(*cpi).rc);
+                        let qv = av1_convert_qindex_to_q(ai, bd)
+                            * (rc.projected_frame_size as f64 / rc.max_frame_bandwidth as f64);
+                        return av1_find_qindex(qv, bd, rc.best_quality, rc.worst_quality);
                     }
-                },
-                41 => {
-                    if a != 0 && !(*cm).last_frame_seg_map.is_null() {
-                        let n = ((*(*cm).cur_frame).mi_cols * (*(*cm).cur_frame).mi_rows) as usize;
-                        ::core::ptr::copy_nonoverlapping(
-                            (*cm).last_frame_seg_map,
-                            (*(*cm).cur_frame).seg_map,
-                            n,
+                    16 => {
+                        av1_set_speed_features_framesize_independent(cpi, ai);
+                        av1_set_rd_speed_thresholds(cpi);
+                    }
+                    17 => av1_save_all_coding_context(cpi),
+                    18 => restore_all_coding_context(cpi),
+                    19 => {
+                        av1_setup_frame_size(cpi);
+                        if a != 0 {
+                            (*cm).prev_frame = get_primary_ref_frame_buf(cm);
+                        }
+                    }
+                    20 => av1_set_mv_search_params(cpi),
+                    21 => {
+                        let (o, qc) = (&(*cpi).oxcf, &(*cpi).oxcf.q_cfg);
+                        let (ec, eh, ia) = (
+                            i32::from(qc.enable_chroma_deltaq),
+                            i32::from(qc.enable_hdr_deltaq),
+                            o.mode as i32 == ALLINTRA as i32,
+                        );
+                        av1_set_quantizer(
+                            cm,
+                            qc.qm_minlevel,
+                            qc.qm_maxlevel,
+                            ai,
+                            ec,
+                            eh,
+                            ia,
+                            o.tune_cfg.tuning,
+                        );
+                        av1_set_speed_features_qindex_dependent(cpi, o.speed);
+                        let (eq, qp) = (
+                            &raw mut (*cpi).enc_quant_dequant_params,
+                            &raw mut (*cm).quant_params,
+                        );
+                        av1_init_quantizer(eq, qp, (*seq).bit_depth, o.algo_cfg.sharpness);
+                        av1_set_variance_partition_thresholds(cpi, ai, 0);
+                        if b != 0 {
+                            av1_setup_frame(cpi);
+                        } else if c != 0 && get_primary_ref_frame_buf(cm).is_null() {
+                            av1_default_coef_probs(&mut *(*cm).fc, (*cm).quant_params.base_qindex);
+                            av1_setup_frame_contexts(cm);
+                        }
+                    }
+                    22 => match a {
+                        0 => av1_apply_active_map(cpi),
+                        1 => av1_apply_roi_map(cpi),
+                        2 => av1_cyclic_refresh_setup(cpi),
+                        3 => av1_vaq_frame_setup(cpi),
+                        4 => av1_setup_in_frame_q_adj(cpi),
+                        5 if b == 0 && !(*cm).prev_frame.is_null() => {
+                            segfeatures_copy(
+                                &raw mut (*cm).seg,
+                                &raw const (*(*cm).prev_frame).seg,
+                            );
+                            (*cm).seg.enabled = (*(*cm).prev_frame).seg.enabled;
+                        }
+                        5 => av1_calculate_segdata(&raw mut (*cm).seg),
+                        6 => {
+                            segfeatures_copy(&raw mut (*(*cm).cur_frame).seg, &raw const (*cm).seg);
+                            (*(*cm).cur_frame).seg.enabled = (*cm).seg.enabled;
+                        }
+                        _ => {
+                            let (og, cr) = (&raw mut (*cpi).orig_source, (*cpi).source);
+                            let ((cw, ch, ..), (ow, oh, ..)) = (yv12_info(&*cr), yv12_info(&*og));
+                            let (sx, sy, fl) =
+                                ((*cr).subsampling_x, (*cr).subsampling_y, (*cr).flags);
+                            let (hb, bp, al) = (
+                                i32::from(fl & YV12_FLAG_HIGHBITDEPTH != 0),
+                                (*cpi).oxcf.border_in_pixels,
+                                (*cm).features.byte_alignment,
+                            );
+                            let need = yv12_needs_realloc(
+                                (*og).buffer_alloc_sz,
+                                ow,
+                                oh,
+                                (*og).subsampling_x,
+                                (*og).subsampling_y,
+                                (*og).flags,
+                                cw,
+                                ch,
+                                sx,
+                                sy,
+                                fl,
+                            );
+                            if need
+                                && aom_alloc_frame_buffer(og, cw, ch, sx, sy, hb, bp, al, false, 0)
+                                    != 0
+                            {
+                                return 1;
+                            }
+                            aom_yv12_copy_y_c(cr, og, 1);
+                            aom_yv12_copy_u_c(cr, og, 1);
+                            aom_yv12_copy_v_c(cr, og, 1);
+                        }
+                    },
+                    23 => av1_pick_and_set_high_precision_mv(cpi, ai),
+                    24 => av1_encode_frame(cpi),
+                    25 => return (*(*cpi).svc.layer_context.offset(a as isize)).is_key_frame,
+                    26 => av1_adjust_gf_refresh_qp_one_pass_rt(cpi),
+                    27 => {
+                        let (u, ss, sl) = (
+                            (*cpi).unscaled_source,
+                            &raw mut (*cpi).scaled_source,
+                            &raw mut (*cpi).scaled_last_source,
+                        );
+                        let ((sw, sh, _, _, _, sb, _), (lw, lh, _, _, _, lb, _), (uw, uh, ..)) =
+                            (yv12_info(&*ss), yv12_info(&*sl), yv12_info(&*u));
+                        let ok = !sb.is_null()
+                            && !lb.is_null()
+                            && sw == lw
+                            && sh == lh
+                            && (w != uw || h != uh);
+                        if ok {
+                            aom_yv12_copy_y_c(ss, sl, 1);
+                            aom_yv12_copy_u_c(ss, sl, 1);
+                            aom_yv12_copy_v_c(ss, sl, 1);
+                        }
+                        return i32::from(ok);
+                    }
+                    28 => {
+                        (*cpi).interp_search_flags.interp_filter_search_mask =
+                            av1_setup_interp_filter_search_mask(cpi)
+                    }
+                    29 => return av1_superres_in_recode_allowed(cpi),
+                    30 => av1_determine_sc_tools_with_encoding(cpi, ai),
+                    31 => {
+                        if b != 0 {
+                            memset(
+                                &raw mut (*cpi).mv_stats as *mut _,
+                                0,
+                                ::core::mem::size_of::<MV_STATS>(),
+                            );
+                        }
+                        if c != 0 && av1_frame_allows_smart_mv(cpi) != 0 {
+                            av1_collect_mv_stats(cpi, ai);
+                        }
+                    }
+                    32 => av1_finalize_encoded_frame(cpi),
+                    33 => copy_seq_color_to_yv12(
+                        &mut *fb,
+                        &*seq,
+                        (*cm).render_width,
+                        (*cm).render_height,
+                    ),
+                    34 => set_postproc_filter_default_params(cm),
+                    35 => return rand() & 0xffff,
+                    36 => {
+                        let mut ps = ::core::mem::zeroed::<PSNR_STATS>();
+                        aom_calc_psnr((*cpi).source, fb, &raw mut ps);
+                        let fr = &mut (*cpi).ducky_encode_info.frame_result;
+                        (fr.global_order_idx, fr.rate, fr.dist, fr.psnr) = (
+                            (*(*cm).cur_frame).display_order_hint as i32,
+                            ai * 8,
+                            ps.sse[0] as i64,
+                            ps.psnr[0],
                         );
                     }
-                    if b != 0 {
-                        release_scaled_references(cpi);
-                    }
-                    if (*cm).show_frame != 0 {
-                        (*cpi).last_show_frame_buf = (*cm).cur_frame;
-                    }
-                    if c >= 0 {
-                        *(*cm).fc = (*(*cpi).tile_data.offset(c as isize)).tctx;
-                        av1_reset_cdf_symbol_counters(&mut *(*cm).fc);
-                    }
-                    if (*cm).tiles.large_scale == 0 {
-                        (*(*cm).cur_frame).frame_context = *(*cm).fc;
-                    }
-                }
-                42 => {
-                    (
-                        (*cpi).unscaled_source,
-                        (*cpi).source,
-                        (*cpi).unscaled_last_source,
-                    ) = (p0.cast_mut(), p0.cast_mut(), p1)
-                }
-                43 => {
-                    let td = &raw mut (*ppi).tpl_data;
-                    if av1_tpl_stats_ready(td, ai) == 0 {
-                        return 0;
-                    }
-                    (*td).prev_gop_arf_disp_order = -1;
-                    let (cnp, mut ok) = (if b != 0 { 1 } else { np }, true);
-                    let (o, sx, sy, hb) = (
-                        &(*cpi).oxcf,
-                        (*seq).subsampling_x,
-                        (*seq).subsampling_y,
-                        (*seq).use_highbitdepth as i32,
-                    );
-                    let (dw, dh, bp, al, py) = (
-                        o.frm_dim_cfg.width,
-                        o.frm_dim_cfg.height,
-                        o.border_in_pixels,
-                        (*cm).features.byte_alignment,
-                        (*cpi).alloc_pyramid,
-                    );
-                    let rec = if !(*td).tpl_frame.is_null() {
-                        (*(*td).tpl_frame.add(a as usize)).rec_picture
-                    } else {
-                        ::core::ptr::null_mut()
-                    };
-                    let pairs = [
-                        (&raw mut (*td).prev_gop_arf_src, (*cpi).source),
-                        (&raw mut (*td).prev_gop_arf_tpl_recon, rec),
-                    ];
-                    for (idx, (dst, src)) in pairs.into_iter().enumerate() {
-                        let (z0, z1) = (::core::ptr::null_mut(), ::core::ptr::null_mut());
-                        if aom_realloc_frame_buffer(
-                            dst, dw, dh, sx, sy, hb, bp, al, z0, None, z1, py, bi,
-                        ) != 0
+                    37 => return i32::from(!(*cpi).source.is_null()),
+                    38 => {
+                        ((*xd).cur_buf, (*(*cm).cur_frame).frame_type) =
+                            ((*cpi).source, (*cm).current_frame.frame_type);
+                        if a != 0
+                            && is_fp_wavelet_energy_invalid(
+                                (*(*ppi).twopass.stats_buf_ctx).total_stats,
+                            ) != 0
                         {
-                            return (idx + 1) as i32;
+                            let uf = (*cpi).unfiltered_source;
+                            let (uw, uh, _, _, us, ub, _) = yv12_info(&*uf);
+                            let (nr, nc) = core::compute_haar_energy_grid(
+                                uw,
+                                uh,
+                                (*cpi).is_screen_content_type,
+                            );
+                            let we = av1_haar_ac_sad_mxn_uint8_input(
+                                ub,
+                                us,
+                                (*uf).flags & YV12_FLAG_HIGHBITDEPTH,
+                                nr,
+                                nc,
+                            );
+                            (*cpi).twopass_frame.frame_avg_haar_energy =
+                                log1p(core::compute_haar_energy_per_mb(we, bi));
                         }
-                        if !src.is_null() {
-                            let ((_, _, sw, sh, ..), (_, _, rw, rh, ..)) =
-                                (yv12_info(&*src), yv12_info(&*dst));
-                            if sw == rw && sh == rh {
-                                aom_yv12_copy_frame_c(src, dst, cnp);
-                                continue;
+                        let (rm, wm) = (
+                            frame_might_allow_ref_frame_mvs(cm) != 0,
+                            frame_might_allow_warped_motion(cm) != 0,
+                        );
+                        return i32::from(rm) | (i32::from(wm) << 1);
+                    }
+                    39 => {
+                        if a != 0 {
+                            (*cpi).last_show_frame_buf = (*cm).cur_frame;
+                        }
+                        if b != 0 {
+                            let (cw, ch, ..) = yv12_info(&*fb);
+                            (*cpi).source = realloc_and_scale_source(cpi, cw, ch);
+                        }
+                    }
+                    40 => match a {
+                        0 => {
+                            let (u, f) = (
+                                (*cpi).unscaled_last_source,
+                                &raw mut (*cpi).force_intpel_info,
+                            );
+                            return i32::from(
+                                !u.is_null() && av1_is_integer_mv((*cpi).source, u, f) != 0,
+                            );
+                        }
+                        1 => (*xd).cur_frame_force_integer_mv = bi,
+                        2 => av1_reset_segment_features(cm),
+                        3 => return av1_rc_drop_frame(cpi),
+                        4 => {
+                            av1_setup_frame_size(cpi);
+                            av1_set_mv_search_params(cpi);
+                            av1_rc_postencode_update_drop_frame(cpi);
+                            release_scaled_references(cpi);
+                        }
+                        5 => av1_set_mb_ssim_rdmult_scaling(cpi),
+                        6 => {
+                            av1_init_mb_wiener_var_buffer(cpi);
+                            av1_set_mb_wiener_variance(cpi);
+                        }
+                        7 => {
+                            av1_init_mb_ur_var_buffer(cpi);
+                            av1_set_mb_ur_variance(cpi);
+                        }
+                        8 => {
+                            let yb = yv12_info(&*(*cpi).source).5;
+                            let (b0, b1) = if (*(*cpi).source).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
+                                let p = CONVERT_TO_SHORTPTR(yb);
+                                ((*p & 0xff) as u8, (*p.add(1) & 0xff) as u8)
+                            } else {
+                                (*yb, *yb.add(1))
+                            };
+                            return i32::from(b0) | (i32::from(b1) << 8);
+                        }
+                        9 => return (*(*cpi).cyclic_refresh).counter_encode_maxq_scene_change,
+                        _ => {
+                            aom_invalidate_pyramid((*(*cpi).source).y_pyramid);
+                            av1_invalidate_corner_list((*(*cpi).source).corners);
+                        }
+                    },
+                    41 => {
+                        if a != 0 && !(*cm).last_frame_seg_map.is_null() {
+                            let n =
+                                ((*(*cm).cur_frame).mi_cols * (*(*cm).cur_frame).mi_rows) as usize;
+                            ::core::ptr::copy_nonoverlapping(
+                                (*cm).last_frame_seg_map,
+                                (*(*cm).cur_frame).seg_map,
+                                n,
+                            );
+                        }
+                        if b != 0 {
+                            release_scaled_references(cpi);
+                        }
+                        if (*cm).show_frame != 0 {
+                            (*cpi).last_show_frame_buf = (*cm).cur_frame;
+                        }
+                        if c >= 0 {
+                            *(*cm).fc = (*(*cpi).tile_data.offset(c as isize)).tctx;
+                            av1_reset_cdf_symbol_counters(&mut *(*cm).fc);
+                        }
+                        if (*cm).tiles.large_scale == 0 {
+                            (*(*cm).cur_frame).frame_context = *(*cm).fc;
+                        }
+                    }
+                    42 => {
+                        let inp = fi.expect("frame_input");
+                        (
+                            (*cpi).unscaled_source,
+                            (*cpi).source,
+                            (*cpi).unscaled_last_source,
+                        ) = (inp.source, inp.source, inp.last_source)
+                    }
+                    43 => {
+                        let td = &raw mut (*ppi).tpl_data;
+                        if av1_tpl_stats_ready(td, ai) == 0 {
+                            return 0;
+                        }
+                        (*td).prev_gop_arf_disp_order = -1;
+                        let (cnp, mut ok) = (if b != 0 { 1 } else { np }, true);
+                        let (o, sx, sy, hb) = (
+                            &(*cpi).oxcf,
+                            (*seq).subsampling_x,
+                            (*seq).subsampling_y,
+                            (*seq).use_highbitdepth as i32,
+                        );
+                        let (dw, dh, bp, al, py) = (
+                            o.frm_dim_cfg.width,
+                            o.frm_dim_cfg.height,
+                            o.border_in_pixels,
+                            (*cm).features.byte_alignment,
+                            (*cpi).alloc_pyramid,
+                        );
+                        let rec = if !(*td).tpl_frame.is_null() {
+                            (*(*td).tpl_frame.add(a as usize)).rec_picture
+                        } else {
+                            ::core::ptr::null_mut()
+                        };
+                        let pairs = [
+                            (&raw mut (*td).prev_gop_arf_src, (*cpi).source),
+                            (&raw mut (*td).prev_gop_arf_tpl_recon, rec),
+                        ];
+                        for (idx, (dst, src)) in pairs.into_iter().enumerate() {
+                            let (z0, z1) = (::core::ptr::null_mut(), ::core::ptr::null_mut());
+                            if aom_realloc_frame_buffer(
+                                dst, dw, dh, sx, sy, hb, bp, al, z0, None, z1, py, bi,
+                            ) != 0
+                            {
+                                return (idx + 1) as i32;
+                            }
+                            if !src.is_null() {
+                                let ((_, _, sw, sh, ..), (_, _, rw, rh, ..)) =
+                                    (yv12_info(&*src), yv12_info(&*dst));
+                                if sw == rw && sh == rh {
+                                    aom_yv12_copy_frame_c(src, dst, cnp);
+                                    continue;
+                                }
+                            }
+                            ok = false;
+                        }
+                        if ok {
+                            (*td).prev_gop_arf_disp_order = c;
+                        }
+                    }
+                    44 if b != 0 => av1_noop_first_pass_frame(cpi, a),
+                    44 => av1_first_pass(cpi, a),
+                    45 => {
+                        let bd = (*seq).bit_depth as i32;
+                        if c != 0 {
+                            let mut ynl = 0.0;
+                            av1_estimate_noise_level(
+                                sd_p,
+                                &raw mut ynl,
+                                AOM_PLANE_Y,
+                                AOM_PLANE_Y,
+                                bd,
+                                16,
+                            );
+                            (*cpi).oxcf.noise_level = core::adjust_allintra_noise_level(ynl);
+                        }
+                        if (*cpi).denoise_and_model.is_null() {
+                            (*cpi).denoise_and_model = aom_denoise_and_model_alloc(
+                                bd,
+                                (*cpi).oxcf.noise_block_size,
+                                (*cpi).oxcf.noise_level,
+                            );
+                            if (*cpi).denoise_and_model.is_null() {
+                                return 1;
                             }
                         }
-                        ok = false;
-                    }
-                    if ok {
-                        (*td).prev_gop_arf_disp_order = c;
-                    }
-                }
-                44 if b != 0 => av1_noop_first_pass_frame(cpi, a),
-                44 => av1_first_pass(cpi, a),
-                45 => {
-                    let bd = (*seq).bit_depth as i32;
-                    if c != 0 {
-                        let mut ynl = 0.0;
-                        av1_estimate_noise_level(
-                            p0,
-                            &raw mut ynl,
-                            AOM_PLANE_Y,
-                            AOM_PLANE_Y,
-                            bd,
-                            16,
-                        );
-                        (*cpi).oxcf.noise_level = core::adjust_allintra_noise_level(ynl);
-                    }
-                    if (*cpi).denoise_and_model.is_null() {
-                        (*cpi).denoise_and_model = aom_denoise_and_model_alloc(
-                            bd,
-                            (*cpi).oxcf.noise_block_size,
-                            (*cpi).oxcf.noise_level,
-                        );
-                        if (*cpi).denoise_and_model.is_null() {
-                            return 1;
-                        }
-                    }
-                    if (*cpi).film_grain_table.is_null() {
-                        (*cpi).film_grain_table =
-                            aom_calloc(1, ::core::mem::size_of::<aom_film_grain_table_t>())
-                                as *mut _;
                         if (*cpi).film_grain_table.is_null() {
-                            return 2;
+                            (*cpi).film_grain_table =
+                                aom_calloc(1, ::core::mem::size_of::<aom_film_grain_table_t>())
+                                    as *mut _;
+                            if (*cpi).film_grain_table.is_null() {
+                                return 2;
+                            }
+                        }
+                        let fg = &raw mut (*cm).film_grain_params;
+                        if aom_denoise_and_model_run(
+                            (*cpi).denoise_and_model,
+                            sd_p,
+                            fg,
+                            (*cpi).oxcf.enable_dnl_denoising,
+                        ) != 0
+                            && (*fg).apply_grain != 0
+                        {
+                            aom_film_grain_table_append((*cpi).film_grain_table, a, b, fg);
                         }
                     }
-                    let fg = &raw mut (*cm).film_grain_params;
-                    if aom_denoise_and_model_run(
-                        (*cpi).denoise_and_model,
-                        p0,
-                        fg,
-                        (*cpi).oxcf.enable_dnl_denoising,
-                    ) != 0
-                        && (*fg).apply_grain != 0
-                    {
-                        aom_film_grain_table_append((*cpi).film_grain_table, a, b, fg);
+                    46 => {
+                        return av1_lookahead_push(
+                            (*ppi).lookahead,
+                            sd_p,
+                            a,
+                            b,
+                            ci,
+                            (*cpi).alloc_pyramid,
+                            fl,
+                        )
                     }
-                }
-                46 => {
-                    return av1_lookahead_push(
-                        (*ppi).lookahead,
-                        p0,
-                        a,
-                        b,
-                        ci,
-                        (*cpi).alloc_pyramid,
-                        p1 as usize as aom_enc_frame_flags_t,
-                    )
-                }
-                47 => {
-                    let rmp = (&raw mut (*cm).ref_frame_map).cast::<*mut RefCntBuffer>();
-                    for rf in 0..a as isize {
-                        if (b >> rf) & 1 == 1 {
-                            assign_frame_buffer_p(rmp.offset(rf), (*cm).cur_frame);
+                    47 => {
+                        let rmp = (&raw mut (*cm).ref_frame_map).cast::<*mut RefCntBuffer>();
+                        for rf in 0..a as isize {
+                            if (b >> rf) & 1 == 1 {
+                                assign_frame_buffer_p(rmp.offset(rf), (*cm).cur_frame);
+                            }
                         }
                     }
-                }
-                48 => {
-                    let (mut ps, ibd, bd) = (
-                        ::core::mem::zeroed::<PSNR_STATS>(),
-                        a as u32,
-                        (*xd).bd as u32,
-                    );
-                    aom_calc_highbd_psnr((*cpi).source, fb, &raw mut ps, bd, ibd);
-                    let sh = ((*(*cpi).source).flags & YV12_FLAG_HIGHBITDEPTH != 0) && ibd < bd;
-                    let mut pkt = aom_codec_cx_pkt {
-                        kind: AOM_CODEC_PSNR_PKT,
-                        data: aom_codec_cx_pkt_data {
-                            psnr: core::build_psnr_pkt(&ps, sh),
-                        },
-                    };
-                    aom_codec_pkt_list_add((*ppi).output_pkt_list, &raw mut pkt);
-                }
-                49 => {
-                    av1_lookahead_pop((*ppi).lookahead, ai, (*cpi).compressor_stage);
-                }
-                50 => {
-                    let tl = (*(*ppi).twopass.stats_buf_ctx).total_left_stats;
-                    if !(*cpi).twopass_frame.this_frame.is_null() && !tl.is_null() {
-                        core::subtract_stats(&mut *tl, &*(*cpi).twopass_frame.this_frame);
+                    48 => {
+                        let (mut ps, ibd, bd) = (
+                            ::core::mem::zeroed::<PSNR_STATS>(),
+                            a as u32,
+                            (*xd).bd as u32,
+                        );
+                        aom_calc_highbd_psnr((*cpi).source, fb, &raw mut ps, bd, ibd);
+                        let sh = ((*(*cpi).source).flags & YV12_FLAG_HIGHBITDEPTH != 0) && ibd < bd;
+                        let mut pkt = aom_codec_cx_pkt {
+                            kind: AOM_CODEC_PSNR_PKT,
+                            data: aom_codec_cx_pkt_data {
+                                psnr: core::build_psnr_pkt(&ps, sh),
+                            },
+                        };
+                        aom_codec_pkt_list_add((*ppi).output_pkt_list, &raw mut pkt);
+                    }
+                    49 => {
+                        av1_lookahead_pop((*ppi).lookahead, ai, (*cpi).compressor_stage);
+                    }
+                    50 => {
+                        let tl = (*(*ppi).twopass.stats_buf_ctx).total_left_stats;
+                        if !(*cpi).twopass_frame.this_frame.is_null() && !tl.is_null() {
+                            core::subtract_stats(&mut *tl, &*(*cpi).twopass_frame.this_frame);
+                        }
+                    }
+                    51 => av1_rc_postencode_update(cpi, a as u64),
+                    52 => av1_update_level_info(cpi, a as usize, b, c),
+                    53 => av1_twopass_postencode_update(cpi),
+                    54 => return get_current_frame_ref_type(cpi) as i32,
+                    55 => return get_ref_frame_map_idx(cm, a as MV_REFERENCE_FRAME),
+                    56 => {
+                        let fpi = &raw mut (*ppi).twopass.firstpass_info;
+                        if (*fpi).past_stats_count > FIRSTPASS_INFO_STATS_PAST_MIN {
+                            av1_firstpass_info_move_cur_index_and_pop(fpi);
+                        } else {
+                            av1_firstpass_info_move_cur_index(fpi);
+                        }
+                    }
+                    57 => {
+                        return is_frame_droppable(
+                            &raw const (*ppi).rtc_ref,
+                            &raw const (*cpi).ext_flags.refresh_frame,
+                        )
+                    }
+                    58 => {
+                        av1_svc_update_buffer_slot_refreshed(cpi);
+                        av1_svc_set_reference_was_previous(cpi);
+                    }
+                    59 => av1_save_layer_context(cpi),
+                    _ => {
+                        (*(*cpi).svc.layer_context.offset(a as isize))
+                            .rc
+                            .avg_frame_low_motion = bi
                     }
                 }
-                51 => av1_rc_postencode_update(cpi, a as u64),
-                52 => av1_update_level_info(cpi, a as usize, b, c),
-                53 => av1_twopass_postencode_update(cpi),
-                54 => return get_current_frame_ref_type(cpi) as i32,
-                55 => return get_ref_frame_map_idx(cm, a as MV_REFERENCE_FRAME),
-                56 => {
-                    let fpi = &raw mut (*ppi).twopass.firstpass_info;
-                    if (*fpi).past_stats_count > FIRSTPASS_INFO_STATS_PAST_MIN {
-                        av1_firstpass_info_move_cur_index_and_pop(fpi);
-                    } else {
-                        av1_firstpass_info_move_cur_index(fpi);
-                    }
-                }
-                57 => {
-                    return is_frame_droppable(
-                        &raw const (*ppi).rtc_ref,
-                        &raw const (*cpi).ext_flags.refresh_frame,
-                    )
-                }
-                58 => {
-                    av1_svc_update_buffer_slot_refreshed(cpi);
-                    av1_svc_set_reference_was_previous(cpi);
-                }
-                59 => av1_save_layer_context(cpi),
-                _ => {
-                    (*(*cpi).svc.layer_context.offset(a as isize))
-                        .rc
-                        .avg_frame_low_motion = bi
-                }
+                0
             }
-            0
         }
-    }
 
-    #[inline]
-    fn call_enc(&mut self, op: EncCall<'_>) -> i32 {
-        let (np, nm) = (::core::ptr::null(), ::core::ptr::null_mut());
-        match op {
-            EncCall::SetTargetRate => self.raw_enc(0, 0, 0, 0, np, nm),
-            EncCall::SyncRdmult => {
-                let rdm = self.with_cpi(|p| *p.rd_mult_base);
-                self.raw_enc(1, i64::from(rdm), 0, 0, np, nm)
-            }
-            EncCall::PickFilterLevel => self.raw_enc(2, 0, 0, 0, np, nm),
-            EncCall::ApplyLpfMt => {
-                let (ol, nw) = self.with_cpi(|p| {
-                    (
-                        core::get_lpf_opt_level(p.sf),
-                        p.mt_info.num_mod_workers[MOD_LPF as usize],
-                    )
-                });
-                self.raw_enc(3, i64::from(ol), i64::from(nw), 0, np, nm)
-            }
-            EncCall::SaveLrBoundary(st) => self.raw_enc(4, i64::from(st), 0, 0, np, nm),
-            EncCall::CdefSearch => self.raw_enc(5, 0, 0, 0, np, nm),
-            EncCall::CdefApply(nw, ext) => {
-                self.raw_enc(6, i64::from(nw), i64::from(ext), 0, np, nm)
-            }
-            EncCall::SuperresPostEncode => self.raw_enc(7, 0, 0, 0, np, nm),
-            EncCall::PickLr => self.raw_enc(8, 0, 0, 0, np, nm),
-            EncCall::ApplyLr(nw) => self.raw_enc(9, i64::from(nw), 0, 0, np, nm),
-            EncCall::ExtendPlaneRow(pl) => self.raw_enc(10, i64::from(pl), 0, 0, np, nm),
-            EncCall::UpdateRateCorr(st) => self.raw_enc(11, i64::from(st), 0, 0, np, nm),
-            EncCall::RegulateQ(lo, hi) => self.raw_enc(12, i64::from(lo), i64::from(hi), 0, np, nm),
-            EncCall::InitLevelInfo => self.raw_enc(13, 0, 0, 0, np, nm),
-            EncCall::TrySmoothBufUnderOver => {
-                let (tl, pfs) = self.with_cpi(|p| {
-                    (
-                        p.ppi.as_ref().unwrap().level_params.target_seq_level_idx[0] as i32,
-                        p.rc.projected_frame_size,
-                    )
-                });
-                if tl >= SEQ_LEVELS as i32 {
-                    return 0;
+        #[inline]
+        pub(super) fn call_enc(&mut self, op: EncCall<'_>) -> i32 {
+            match op {
+                EncCall::SetTargetRate => self.raw_enc(0, 0, 0, 0, None, None, 0),
+                EncCall::SyncRdmult => {
+                    let rdm = self.with_cpi(|p| *p.rd_mult_base);
+                    self.raw_enc(1, i64::from(rdm), 0, 0, None, None, 0)
                 }
-                let st = self.raw_enc(14, i64::from(tl), i64::from(pfs), 0, np, nm);
-                i32::from(
-                    st == SMOOTHING_BUFFER_UNDERFLOW as i32
-                        || st == SMOOTHING_BUFFER_OVERFLOW as i32,
-                )
-            }
-            EncCall::ScaleHighQ(qh) => self.raw_enc(15, i64::from(qh), 0, 0, np, nm),
-            EncCall::SetSizeIndependentVarsRest => {
-                let sp = self.with_cpi(|p| {
-                    for i in (LAST_FRAME as usize)..=(ALTREF_FRAME as usize) {
-                        p.global_motion[i] = default_warp_params;
-                    }
-                    *p.speed
-                });
-                self.raw_enc(16, i64::from(sp), 0, 0, np, nm)
-            }
-            EncCall::SaveAllCtx => self.raw_enc(17, 0, 0, 0, np, nm),
-            EncCall::RestoreAllCtx => self.raw_enc(18, 0, 0, 0, np, nm),
-            EncCall::SetupFrameSizeAndPrev => self.raw_enc(19, 1, 0, 0, np, nm),
-            EncCall::SetupFrameSizeOnly => self.raw_enc(19, 0, 0, 0, np, nm),
-            EncCall::SetMvSearchParams => self.raw_enc(20, 0, 0, 0, np, nm),
-            EncCall::SetupQuantAndFrame(q, ds, ir) => {
-                self.raw_enc(21, i64::from(q), i64::from(ds), i64::from(ir), np, nm)
-            }
-            EncCall::ApplyMapsAndSeg(nr) => {
-                let (aq, roi_en, seg_en, seg_ud, psnr_tf) = self.with_cpi(|p| {
-                    let pp = p.ppi.as_ref().unwrap();
-                    let ps = core::is_psnr_calc_enabled(
-                        *pp.b_calculate_psnr,
-                        core::is_stat_generation_stage(
-                            p.oxcf.pass,
-                            *p.compressor_stage,
-                            *pp.lap_enabled,
-                        ),
-                        *p.show_frame,
-                        *p.is_dropped_frame,
-                    );
-                    (
-                        p.oxcf.q_cfg.aq_mode as i32,
-                        p.roi.enabled != 0,
-                        p.seg.enabled != 0,
-                        p.seg.update_data,
-                        nr && ps && p.sf.rt_sf.use_rtc_tf != 0,
-                    )
-                });
-                if nr {
-                    self.raw_enc(22, 0, 0, 0, np, nm);
-                    if roi_en {
-                        self.raw_enc(22, 1, 0, 0, np, nm);
-                    } else if aq == CYCLIC_REFRESH_AQ as i32 {
-                        self.raw_enc(22, 2, 0, 0, np, nm);
-                    }
-                } else if aq == VARIANCE_AQ as i32 {
-                    self.raw_enc(22, 3, 0, 0, np, nm);
-                } else if aq == COMPLEXITY_AQ as i32 {
-                    self.raw_enc(22, 4, 0, 0, np, nm);
-                }
-                if seg_en {
-                    self.raw_enc(22, 5, i64::from(seg_ud), 0, np, nm);
-                } else {
-                    self.with_cpi(|p| {
-                        p.seg.enabled = 0;
-                        p.seg.update_map = 0;
-                        p.seg.update_data = 0;
-                        p.seg.temporal_update = 0;
-                        p.seg.feature_data = [[0; 8]; 8];
-                        p.seg.feature_mask = [0; 8];
-                        p.seg.last_active_segid = 0;
-                        p.seg.segid_preskip = 0;
+                EncCall::PickFilterLevel => self.raw_enc(2, 0, 0, 0, None, None, 0),
+                EncCall::ApplyLpfMt => {
+                    let (ol, nw) = self.with_cpi(|p| {
+                        (
+                            core::get_lpf_opt_level(p.sf),
+                            p.mt_info.num_mod_workers[MOD_LPF as usize],
+                        )
                     });
+                    self.raw_enc(3, i64::from(ol), i64::from(nw), 0, None, None, 0)
                 }
-                self.raw_enc(22, 6, 0, 0, np, nm);
-                if psnr_tf && self.raw_enc(22, 7, 0, 0, np, nm) != 0 {
-                    self.raw_cfg(22, AOM_CODEC_MEM_ERROR as i64, 0, None, ERR_ORIG);
+                EncCall::SaveLrBoundary(st) => self.raw_enc(4, i64::from(st), 0, 0, None, None, 0),
+                EncCall::CdefSearch => self.raw_enc(5, 0, 0, 0, None, None, 0),
+                EncCall::CdefApply(nw, ext) => {
+                    self.raw_enc(6, i64::from(nw), i64::from(ext), 0, None, None, 0)
                 }
-                0
-            }
-            EncCall::PickHighPrecMv(q) => self.raw_enc(23, i64::from(q), 0, 0, np, nm),
-            EncCall::EncodeFrame => self.raw_enc(24, 0, 0, 0, np, nm),
-            EncCall::UpdateMotionStat => {
-                let (us, tid, sl, nsl, ntl, avg, cz, mr, mc) = self.with_cpi(|p| {
-                    (
-                        *p.ppi.as_ref().unwrap().use_svc != 0,
-                        p.svc.temporal_layer_id,
-                        p.svc.spatial_layer_id,
-                        p.svc.number_spatial_layers,
-                        p.svc.number_temporal_layers,
-                        p.rc.avg_frame_low_motion,
-                        p.rc.cnt_zeromv,
-                        p.mi_params.mi_rows,
-                        p.mi_params.mi_cols,
+                EncCall::SuperresPostEncode => self.raw_enc(7, 0, 0, 0, None, None, 0),
+                EncCall::PickLr => self.raw_enc(8, 0, 0, 0, None, None, 0),
+                EncCall::ApplyLr(nw) => self.raw_enc(9, i64::from(nw), 0, 0, None, None, 0),
+                EncCall::ExtendPlaneRow(pl) => self.raw_enc(10, i64::from(pl), 0, 0, None, None, 0),
+                EncCall::UpdateRateCorr(st) => self.raw_enc(11, i64::from(st), 0, 0, None, None, 0),
+                EncCall::RegulateQ(lo, hi) => {
+                    self.raw_enc(12, i64::from(lo), i64::from(hi), 0, None, None, 0)
+                }
+                EncCall::InitLevelInfo => self.raw_enc(13, 0, 0, 0, None, None, 0),
+                EncCall::TrySmoothBufUnderOver => {
+                    let (tl, pfs) = self.with_cpi_ppi(|p| {
+                        (
+                            p.ppi.as_ref().unwrap().level_params.target_seq_level_idx[0] as i32,
+                            p.rc.projected_frame_size,
+                        )
+                    });
+                    if tl >= SEQ_LEVELS as i32 {
+                        return 0;
+                    }
+                    let st = self.raw_enc(14, i64::from(tl), i64::from(pfs), 0, None, None, 0);
+                    i32::from(
+                        st == SMOOTHING_BUFFER_UNDERFLOW as i32
+                            || st == SMOOTHING_BUFFER_OVERFLOW as i32,
                     )
-                });
-                if !us || (self.raw_enc(25, i64::from(tid), 0, 0, np, nm) == 0 && sl == nsl - 1) {
-                    let na = core::update_motion_stat_avg(avg, cz, mr, mc);
-                    self.with_cpi(|p| p.rc.avg_frame_low_motion = na);
-                    if us && sl == nsl - 1 {
-                        for i in 0..(nsl - 1) {
-                            self.raw_enc(60, i64::from(i * ntl + tid), i64::from(na), 0, np, nm);
+                }
+                EncCall::ScaleHighQ(qh) => self.raw_enc(15, i64::from(qh), 0, 0, None, None, 0),
+                EncCall::SetSizeIndependentVarsRest => {
+                    let sp = self.with_cpi(|p| {
+                        for i in (LAST_FRAME as usize)..=(ALTREF_FRAME as usize) {
+                            p.global_motion[i] = default_warp_params;
+                        }
+                        *p.speed
+                    });
+                    self.raw_enc(16, i64::from(sp), 0, 0, None, None, 0)
+                }
+                EncCall::SaveAllCtx => self.raw_enc(17, 0, 0, 0, None, None, 0),
+                EncCall::RestoreAllCtx => self.raw_enc(18, 0, 0, 0, None, None, 0),
+                EncCall::SetupFrameSizeAndPrev => self.raw_enc(19, 1, 0, 0, None, None, 0),
+                EncCall::SetupFrameSizeOnly => self.raw_enc(19, 0, 0, 0, None, None, 0),
+                EncCall::SetMvSearchParams => self.raw_enc(20, 0, 0, 0, None, None, 0),
+                EncCall::SetupQuantAndFrame(q, ds, ir) => self.raw_enc(
+                    21,
+                    i64::from(q),
+                    i64::from(ds),
+                    i64::from(ir),
+                    None,
+                    None,
+                    0,
+                ),
+                EncCall::ApplyMapsAndSeg(nr) => {
+                    let (aq, roi_en, psnr_tf) = self.with_cpi_ppi(|p| {
+                        let pp = p.ppi.as_ref().unwrap();
+                        let ps = core::is_psnr_calc_enabled(
+                            *pp.b_calculate_psnr,
+                            core::is_stat_generation_stage(
+                                p.oxcf.pass,
+                                *p.compressor_stage,
+                                *pp.lap_enabled,
+                            ),
+                            *p.show_frame,
+                            *p.is_dropped_frame,
+                        );
+                        (
+                            p.oxcf.q_cfg.aq_mode as i32,
+                            p.roi.enabled != 0,
+                            nr && ps && p.sf.rt_sf.use_rtc_tf != 0,
+                        )
+                    });
+                    if nr {
+                        self.raw_enc(22, 0, 0, 0, None, None, 0);
+                        if roi_en {
+                            self.raw_enc(22, 1, 0, 0, None, None, 0);
+                        } else if aq == CYCLIC_REFRESH_AQ as i32 {
+                            self.raw_enc(22, 2, 0, 0, None, None, 0);
+                        }
+                    } else if aq == VARIANCE_AQ as i32 {
+                        self.raw_enc(22, 3, 0, 0, None, None, 0);
+                    } else if aq == COMPLEXITY_AQ as i32 {
+                        self.raw_enc(22, 4, 0, 0, None, None, 0);
+                    }
+                    // Re-read segmentation flags after active-map / ROI / AQ setup, which
+                    // populate `cm->seg.enabled` and `cm->seg.update_data`.
+                    let (seg_en, seg_ud) =
+                        self.with_cpi(|p| (p.seg.enabled != 0, p.seg.update_data));
+                    if seg_en {
+                        self.raw_enc(22, 5, i64::from(seg_ud), 0, None, None, 0);
+                    } else {
+                        self.with_cpi(|p| {
+                            p.seg.enabled = 0;
+                            p.seg.update_map = 0;
+                            p.seg.update_data = 0;
+                            p.seg.temporal_update = 0;
+                            p.seg.feature_data = [[0; 8]; 8];
+                            p.seg.feature_mask = [0; 8];
+                            p.seg.last_active_segid = 0;
+                            p.seg.segid_preskip = 0;
+                        });
+                    }
+                    self.raw_enc(22, 6, 0, 0, None, None, 0);
+                    if psnr_tf && self.raw_enc(22, 7, 0, 0, None, None, 0) != 0 {
+                        self.raw_cfg(22, AOM_CODEC_MEM_ERROR as i64, 0, None, ERR_ORIG);
+                    }
+                    0
+                }
+                EncCall::PickHighPrecMv(q) => self.raw_enc(23, i64::from(q), 0, 0, None, None, 0),
+                EncCall::EncodeFrame => self.raw_enc(24, 0, 0, 0, None, None, 0),
+                EncCall::UpdateMotionStat => {
+                    let (us, tid, sl, nsl, ntl, avg, cz, mr, mc) = self.with_cpi_ppi(|p| {
+                        (
+                            *p.ppi.as_ref().unwrap().use_svc != 0,
+                            p.svc.temporal_layer_id,
+                            p.svc.spatial_layer_id,
+                            p.svc.number_spatial_layers,
+                            p.svc.number_temporal_layers,
+                            p.rc.avg_frame_low_motion,
+                            p.rc.cnt_zeromv,
+                            p.mi_params.mi_rows,
+                            p.mi_params.mi_cols,
+                        )
+                    });
+                    if !us
+                        || (self.raw_enc(25, i64::from(tid), 0, 0, None, None, 0) == 0
+                            && sl == nsl - 1)
+                    {
+                        let na = core::update_motion_stat_avg(avg, cz, mr, mc);
+                        self.with_cpi(|p| p.rc.avg_frame_low_motion = na);
+                        if us && sl == nsl - 1 {
+                            for i in 0..(nsl - 1) {
+                                self.raw_enc(
+                                    60,
+                                    i64::from(i * ntl + tid),
+                                    i64::from(na),
+                                    0,
+                                    None,
+                                    None,
+                                    0,
+                                );
+                            }
                         }
                     }
+                    0
                 }
-                0
-            }
-            EncCall::AdjustGfRefreshQpRt => self.raw_enc(26, 0, 0, 0, np, nm),
-            EncCall::CacheScaledLastSource => {
-                let ok = self.with_cpi(|p| {
-                    p.current_frame.frame_number > 1 && *p.ppi.as_ref().unwrap().use_svc == 0
-                });
-                if ok && self.raw_enc(27, 0, 0, 0, np, nm) != 0 {
-                    self.with_cpi(|p| *p.scaled_last_source_available = 1);
+                EncCall::AdjustGfRefreshQpRt => self.raw_enc(26, 0, 0, 0, None, None, 0),
+                EncCall::CacheScaledLastSource => {
+                    let ok = self.with_cpi_ppi(|p| {
+                        p.current_frame.frame_number > 1 && *p.ppi.as_ref().unwrap().use_svc == 0
+                    });
+                    if ok && self.raw_enc(27, 0, 0, 0, None, None, 0) != 0 {
+                        self.with_cpi(|p| *p.scaled_last_source_available = 1);
+                    }
+                    0
                 }
-                0
-            }
-            EncCall::SetupInterpMask => self.raw_enc(28, 0, 0, 0, np, nm),
-            EncCall::SuperresInRecodeAllowed => self.raw_enc(29, 0, 0, 0, np, nm),
-            EncCall::DetermineScTools(q) => self.raw_enc(30, i64::from(q), 0, 0, np, nm),
-            EncCall::EncodeFrameAndMvStats(dm, q) => {
-                self.raw_enc(24, 0, 0, 0, np, nm);
-                let (clear_mv, do_collect) = self.with_cpi(|p| {
-                    (
-                        p.mv_stats.valid != 0 && dm,
-                        p.sf.hl_sf.high_precision_mv_usage as i32 == LAST_MV_DATA as i32 && dm,
-                    )
-                });
-                if clear_mv || do_collect {
-                    self.raw_enc(
-                        31,
-                        i64::from(q),
-                        i64::from(clear_mv),
-                        i64::from(do_collect),
-                        np,
-                        nm,
-                    );
+                EncCall::SetupInterpMask => self.raw_enc(28, 0, 0, 0, None, None, 0),
+                EncCall::SuperresInRecodeAllowed => self.raw_enc(29, 0, 0, 0, None, None, 0),
+                EncCall::DetermineScTools(q) => self.raw_enc(30, i64::from(q), 0, 0, None, None, 0),
+                EncCall::EncodeFrameAndMvStats(dm, q) => {
+                    self.raw_enc(24, 0, 0, 0, None, None, 0);
+                    let (clear_mv, do_collect) = self.with_cpi(|p| {
+                        (
+                            p.mv_stats.valid != 0 && dm,
+                            p.sf.hl_sf.high_precision_mv_usage as i32 == LAST_MV_DATA as i32 && dm,
+                        )
+                    });
+                    if clear_mv || do_collect {
+                        self.raw_enc(
+                            31,
+                            i64::from(q),
+                            i64::from(clear_mv),
+                            i64::from(do_collect),
+                            None,
+                            None,
+                            0,
+                        );
+                    }
+                    0
                 }
-                0
-            }
-            EncCall::FinalizeFrame => {
-                self.raw_enc(32, 0, 0, 0, np, nm);
-                self.with_cpi(|p| p.rc.coefficient_size = 0);
-                0
-            }
-            EncCall::CopySeqToCurBuf => self.raw_enc(33, 0, 0, 0, np, nm),
-            EncCall::SetPostprocDefaults => self.raw_enc(34, 0, 0, 0, np, nm),
-            EncCall::SetFilmGrainRand => {
-                let r = self.raw_enc(35, 0, 0, 0, np, nm) as u16;
-                self.with_cpi(|p| {
-                    let mono = p.ppi.as_ref().unwrap().seq_params.monochrome;
-                    core::set_grain_syn_params(p.film_grain_params, mono, r);
-                });
-                0
-            }
-            EncCall::RecordDuckyPsnr(sz) => {
-                self.raw_enc(36, sz as i64, 0, 0, np, nm);
-                self.with_cpi(|p| {
-                    p.ducky_encode_info.frame_result.q_index = p.quant_params.base_qindex;
-                    p.ducky_encode_info.frame_result.rdmult = *p.rd_mult_base;
-                });
-                0
-            }
-            EncCall::HasSource => self.raw_enc(37, 0, 0, 0, np, nm),
-            EncCall::PrepareFrameToDataRate => {
-                let (want_haar, nmbs) = self.with_cpi(|p| {
-                    let lap = *p.ppi.as_ref().unwrap().lap_enabled;
-                    let ns = core::has_no_stats_stage(
-                        p.oxcf.pass,
-                        *p.compressor_stage,
-                        lap,
-                        p.oxcf.mode,
-                    );
-                    let rt = core::is_one_pass_rt_params(
-                        ns,
-                        p.oxcf.gf_cfg.lag_in_frames,
-                        p.oxcf.mode,
-                        p.svc.number_spatial_layers,
-                    );
-                    let nm = if p.oxcf.resize_cfg.resize_mode as i32 != RESIZE_NONE as i32 {
-                        *p.initial_mbs
-                    } else {
-                        p.mi_params.MBs
-                    };
-                    (
-                        !rt && p.oxcf.q_cfg.deltaq_mode as i32 == DELTA_Q_PERCEPTUAL as i32,
-                        nm,
-                    )
-                });
-                let fl = self.raw_enc(38, i64::from(want_haar), i64::from(nmbs), 0, np, nm);
-                self.with_cpi(|p| {
-                    p.features.allow_ref_frame_mvs =
-                        p.features.allow_ref_frame_mvs && (fl & 1 != 0) && p.tiles.large_scale == 0;
-                    p.features.allow_warped_motion =
-                        p.oxcf.motion_mode_cfg.allow_warped_motion && (fl & 2 != 0);
-                });
-                0
-            }
-            EncCall::FinishShowExisting(sz) => {
-                let (sf, ps, dk) = self.with_cpi(|p| {
-                    let pp = p.ppi.as_ref().unwrap();
-                    let ps = core::is_psnr_calc_enabled(
-                        *pp.b_calculate_psnr,
-                        core::is_stat_generation_stage(
+                EncCall::FinalizeFrame => {
+                    self.raw_enc(32, 0, 0, 0, None, None, 0);
+                    self.with_cpi(|p| p.rc.coefficient_size = 0);
+                    0
+                }
+                EncCall::CopySeqToCurBuf => self.raw_enc(33, 0, 0, 0, None, None, 0),
+                EncCall::SetPostprocDefaults => self.raw_enc(34, 0, 0, 0, None, None, 0),
+                EncCall::SetFilmGrainRand => {
+                    let r = self.raw_enc(35, 0, 0, 0, None, None, 0) as u16;
+                    self.with_cpi_ppi(|p| {
+                        let mono = p.ppi.as_ref().unwrap().seq_params.monochrome;
+                        core::set_grain_syn_params(p.film_grain_params, mono, r);
+                    });
+                    0
+                }
+                EncCall::RecordDuckyPsnr(sz) => {
+                    self.raw_enc(36, sz as i64, 0, 0, None, None, 0);
+                    self.with_cpi(|p| {
+                        p.ducky_encode_info.frame_result.q_index = p.quant_params.base_qindex;
+                        p.ducky_encode_info.frame_result.rdmult = *p.rd_mult_base;
+                    });
+                    0
+                }
+                EncCall::HasSource => self.raw_enc(37, 0, 0, 0, None, None, 0),
+                EncCall::PrepareFrameToDataRate => {
+                    let (want_haar, nmbs) = self.with_cpi_ppi(|p| {
+                        let lap = *p.ppi.as_ref().unwrap().lap_enabled;
+                        let ns = core::has_no_stats_stage(
                             p.oxcf.pass,
                             *p.compressor_stage,
-                            *pp.lap_enabled,
-                        ),
-                        *p.show_frame,
-                        *p.is_dropped_frame,
-                    );
-                    (*p.show_frame != 0, ps, *p.use_ducky_encode != 0)
-                });
-                self.raw_enc(0, 0, 0, 0, np, nm);
-                self.raw_enc(39, i64::from(sf), i64::from(ps), 0, np, nm);
-                if dk {
-                    self.call_enc(EncCall::RecordDuckyPsnr(sz));
+                            lap,
+                            p.oxcf.mode,
+                        );
+                        let rt = core::is_one_pass_rt_params(
+                            ns,
+                            p.oxcf.gf_cfg.lag_in_frames,
+                            p.oxcf.mode,
+                            p.svc.number_spatial_layers,
+                        );
+                        let nm = if p.oxcf.resize_cfg.resize_mode as i32 != RESIZE_NONE as i32 {
+                            *p.initial_mbs
+                        } else {
+                            p.mi_params.MBs
+                        };
+                        (
+                            !rt && p.oxcf.q_cfg.deltaq_mode as i32 == DELTA_Q_PERCEPTUAL as i32,
+                            nm,
+                        )
+                    });
+                    let fl =
+                        self.raw_enc(38, i64::from(want_haar), i64::from(nmbs), 0, None, None, 0);
+                    self.with_cpi(|p| {
+                        p.features.allow_ref_frame_mvs = p.features.allow_ref_frame_mvs
+                            && (fl & 1 != 0)
+                            && p.tiles.large_scale == 0;
+                        p.features.allow_warped_motion =
+                            p.oxcf.motion_mode_cfg.allow_warped_motion && (fl & 2 != 0);
+                    });
+                    0
                 }
-                0
-            }
-            EncCall::PreEncodeSetupAndDrop => {
-                let (
-                    io,
-                    is_sf,
-                    ns,
-                    no_st,
-                    sc,
-                    nonrd,
-                    fimv,
-                    seg_en,
-                    cbr_drop_cand,
-                    tun,
-                    dq,
-                    fid_p,
-                    cur_fid,
-                    fid_len,
-                    sf_dist,
-                    cr,
-                    rp,
-                    gm_en,
-                ) = self.with_cpi(|p| {
-                    let pp = p.ppi.as_ref().unwrap();
-                    let lap = *pp.lap_enabled;
-                    let ft = p.current_frame.frame_type as i32;
-                    let io = ft == KEY_FRAME as i32 || ft == INTRA_ONLY_FRAME as i32;
-                    let is_sf = ft == S_FRAME as i32;
-                    let ns = !core::is_stat_generation_stage(p.oxcf.pass, *p.compressor_stage, lap);
-                    let no_st = core::has_no_stats_stage(
-                        p.oxcf.pass,
-                        *p.compressor_stage,
-                        lap,
-                        p.oxcf.mode,
-                    );
-                    p.lf.mode_ref_delta_update = 0;
-                    *p.num_tg = if p.oxcf.tile_cfg.mtu == 0 {
-                        p.oxcf.tile_cfg.num_tile_groups as i32
-                    } else {
-                        DEFAULT_MAX_NUM_TG
-                    };
-                    let cbr = no_st && p.oxcf.rc_cfg.mode as u32 == AOM_CBR as u32;
-                    let sl_zero = p.svc.spatial_layer_id > 0 && p.oxcf.rc_cfg.target_bandwidth == 0;
-                    let rp =
-                        core::is_frame_resize_pending(*p.width, *p.height, p.resize_pending_params);
-                    (
+                EncCall::FinishShowExisting(sz) => {
+                    let (sf, ps, dk) = self.with_cpi_ppi(|p| {
+                        let pp = p.ppi.as_ref().unwrap();
+                        let ps = core::is_psnr_calc_enabled(
+                            *pp.b_calculate_psnr,
+                            core::is_stat_generation_stage(
+                                p.oxcf.pass,
+                                *p.compressor_stage,
+                                *pp.lap_enabled,
+                            ),
+                            *p.show_frame,
+                            *p.is_dropped_frame,
+                        );
+                        (*p.show_frame != 0, ps, *p.use_ducky_encode != 0)
+                    });
+                    self.raw_enc(0, 0, 0, 0, None, None, 0);
+                    self.raw_enc(39, i64::from(sf), i64::from(ps), 0, None, None, 0);
+                    if dk {
+                        self.call_enc(EncCall::RecordDuckyPsnr(sz));
+                    }
+                    0
+                }
+                EncCall::PreEncodeSetupAndDrop => {
+                    let (
                         io,
                         is_sf,
                         ns,
                         no_st,
-                        p.features.allow_screen_content_tools,
-                        p.sf.rt_sf.use_nonrd_pick_mode == 0,
-                        pp.seq_params.force_integer_mv,
-                        p.seg.enabled != 0,
-                        (cbr, sl_zero),
-                        p.oxcf.tune_cfg.tuning as u32,
-                        p.oxcf.q_cfg.deltaq_mode as i32,
-                        pp.seq_params.frame_id_numbers_present_flag != 0,
-                        *p.current_frame_id,
-                        pp.seq_params.frame_id_length,
-                        p.oxcf.kf_cfg.sframe_dist,
-                        p.oxcf.q_cfg.aq_mode as i32 == CYCLIC_REFRESH_AQ as i32,
+                        sc,
+                        nonrd,
+                        fimv,
+                        seg_en,
+                        cbr_drop_cand,
+                        tun,
+                        dq,
+                        fid_p,
+                        cur_fid,
+                        fid_len,
+                        sf_dist,
+                        cr,
                         rp,
-                        p.oxcf.tool_cfg.enable_global_motion && !io,
-                    )
-                });
-                let _ = no_st;
-                let force_int = if ns && sc && !io && nonrd {
-                    if fimv == 2 {
-                        self.raw_enc(40, 0, 0, 0, np, nm) != 0
+                        gm_en,
+                    ) = self.with_cpi_ppi(|p| {
+                        let pp = p.ppi.as_ref().unwrap();
+                        let lap = *pp.lap_enabled;
+                        let ft = p.current_frame.frame_type as i32;
+                        let io = ft == KEY_FRAME as i32 || ft == INTRA_ONLY_FRAME as i32;
+                        let is_sf = ft == S_FRAME as i32;
+                        let ns =
+                            !core::is_stat_generation_stage(p.oxcf.pass, *p.compressor_stage, lap);
+                        let no_st = core::has_no_stats_stage(
+                            p.oxcf.pass,
+                            *p.compressor_stage,
+                            lap,
+                            p.oxcf.mode,
+                        );
+                        p.lf.mode_ref_delta_update = 0;
+                        *p.num_tg = if p.oxcf.tile_cfg.mtu == 0 {
+                            p.oxcf.tile_cfg.num_tile_groups as i32
+                        } else {
+                            DEFAULT_MAX_NUM_TG
+                        };
+                        let cbr = no_st && p.oxcf.rc_cfg.mode as u32 == AOM_CBR as u32;
+                        let sl_zero =
+                            p.svc.spatial_layer_id > 0 && p.oxcf.rc_cfg.target_bandwidth == 0;
+                        let rp = core::is_frame_resize_pending(
+                            *p.width,
+                            *p.height,
+                            p.resize_pending_params,
+                        );
+                        (
+                            io,
+                            is_sf,
+                            ns,
+                            no_st,
+                            p.features.allow_screen_content_tools,
+                            p.sf.rt_sf.use_nonrd_pick_mode == 0,
+                            pp.seq_params.force_integer_mv,
+                            p.seg.enabled != 0,
+                            (cbr, sl_zero),
+                            p.oxcf.tune_cfg.tuning as u32,
+                            p.oxcf.q_cfg.deltaq_mode as i32,
+                            pp.seq_params.frame_id_numbers_present_flag != 0,
+                            *p.current_frame_id,
+                            pp.seq_params.frame_id_length,
+                            p.oxcf.kf_cfg.sframe_dist,
+                            p.oxcf.q_cfg.aq_mode as i32 == CYCLIC_REFRESH_AQ as i32,
+                            rp,
+                            p.oxcf.tool_cfg.enable_global_motion && !io,
+                        )
+                    });
+                    let _ = no_st;
+                    let force_int = if ns && sc && !io && nonrd {
+                        if fimv == 2 {
+                            self.raw_enc(40, 0, 0, 0, None, None, 0) != 0
+                        } else {
+                            fimv != 0
+                        }
                     } else {
-                        fimv != 0
+                        false
+                    };
+                    self.with_cpi(|p| p.features.cur_frame_force_integer_mv = force_int);
+                    self.raw_enc(40, 1, i64::from(force_int), 0, None, None, 0);
+                    if io || is_sf {
+                        self.raw_enc(40, 2, 0, 0, None, None, 0);
+                        if seg_en {
+                            self.with_cpi(|p| (p.seg.update_map, p.seg.update_data) = (1, 1));
+                        }
                     }
+                    if cbr_drop_cand.0 {
+                        if cbr_drop_cand.1 || self.raw_enc(40, 3, 0, 0, None, None, 0) != 0 {
+                            self.with_cpi(|p| *p.is_dropped_frame = true);
+                        }
+                        if self.with_cpi(|p| *p.is_dropped_frame) {
+                            self.raw_enc(40, 4, 0, 0, None, None, 0);
+                            self.with_cpi_ppi_mut(|p, ppi| {
+                                let gi = *p.gf_frame_index as usize;
+                                ppi.unwrap().gf_group.is_frame_dropped[gi] = true;
+                            });
+                            return 1;
+                        }
+                    }
+                    if tun == AOM_TUNE_SSIM as u32
+                        || tun == AOM_TUNE_IQ as u32
+                        || tun == AOM_TUNE_SSIMULACRA2 as u32
+                    {
+                        self.raw_enc(40, 5, 0, 0, None, None, 0);
+                    }
+                    if dq == DELTA_Q_PERCEPTUAL_AI as i32 && nonrd {
+                        self.raw_enc(40, 6, 0, 0, None, None, 0);
+                    }
+                    if dq == DELTA_Q_USER_RATING_BASED as i32 {
+                        self.raw_enc(40, 7, 0, 0, None, None, 0);
+                    }
+                    if fid_p {
+                        let b2 = (cur_fid == -1).then(|| {
+                            let v = self.raw_enc(40, 8, 0, 0, None, None, 0);
+                            ((v & 0xff) as u8, ((v >> 8) & 0xff) as u8)
+                        });
+                        let nfid = core::compute_next_frame_id(cur_fid, fid_len, sf_dist, b2);
+                        self.with_cpi(|p| *p.current_frame_id = nfid);
+                    }
+                    let cr_cnt = if cr {
+                        self.raw_enc(40, 9, 0, 0, None, None, 0)
+                    } else {
+                        0
+                    };
+                    self.update_cdf_disable_safe(io, rp, cr, cr_cnt);
+                    if gm_en {
+                        self.raw_enc(40, 10, 0, 0, None, None, 0);
+                    }
+                    0
+                }
+                EncCall::FinishFrameToDataRate(tid) => {
+                    let (cp_seg, rel_ref, back_ctx) = self.with_cpi_ppi(|p| {
+                        let pp = p.ppi.as_ref().unwrap();
+                        let io = p.current_frame.frame_type as i32 == KEY_FRAME as i32
+                            || p.current_frame.frame_type as i32 == INTRA_ONLY_FRAME as i32;
+                        (
+                            p.seg.enabled != 0 && p.seg.update_map == 0,
+                            pp.gf_group.frame_parallel_level[*p.gf_frame_index as usize] == 0
+                                && !io,
+                            if p.features.refresh_frame_context as i32
+                                == REFRESH_FRAME_CONTEXT_BACKWARD as i32
+                            {
+                                tid
+                            } else {
+                                -1
+                            },
+                        )
+                    });
+                    self.raw_enc(
+                        41,
+                        i64::from(cp_seg),
+                        i64::from(rel_ref),
+                        i64::from(back_ctx),
+                        None,
+                        None,
+                        0,
+                    )
+                }
+                EncCall::SetFrameInputPtrs(fi) => self.raw_enc(42, 0, 0, 0, None, Some(fi), 0),
+                EncCall::SavePrevGopArfIfReady => {
+                    let (gi, ay, doh) = self.with_cpi(|p| {
+                        (
+                            *p.gf_frame_index,
+                            p.sf.tpl_sf.use_y_only_rate_distortion != 0,
+                            p.current_frame.display_order_hint as i64,
+                        )
+                    });
+                    let rc = self.raw_enc(43, i64::from(gi), i64::from(ay), doh, None, None, 0);
+                    if rc == 1 {
+                        self.raw_cfg(22, AOM_CODEC_MEM_ERROR as i64, 0, None, ERR_TPL_SRC);
+                    } else if rc == 2 {
+                        self.raw_cfg(22, AOM_CODEC_MEM_ERROR as i64, 0, None, ERR_TPL_REC);
+                    }
+                    0
+                }
+                EncCall::RunFirstPass(d) => {
+                    let fqp = self.with_cpi(|p| p.oxcf.q_cfg.use_fixed_qp_offsets != 0);
+                    self.raw_enc(44, d, i64::from(fqp), 0, None, None, 0)
+                }
+                EncCall::ApplyDenoise(sd, ts, te) => {
+                    let ai = self.with_cpi(|p| p.oxcf.mode as i32 == ALLINTRA as i32);
+                    match self.raw_enc(45, ts, te, i64::from(ai), Some(sd), None, 0) {
+                        1 => {
+                            self.raw_cfg(23, AOM_CODEC_MEM_ERROR as i64, 0, None, ERR_DNM);
+                            -1
+                        }
+                        2 => {
+                            self.raw_cfg(23, AOM_CODEC_MEM_ERROR as i64, 0, None, ERR_FGT);
+                            -1
+                        }
+                        _ => 0,
+                    }
+                }
+                EncCall::LookaheadPush(sd, ts, te, hbd, fl) => {
+                    self.raw_enc(46, ts, te, i64::from(hbd), Some(sd), None, fl)
+                }
+                EncCall::AssignRefreshRefs(n) => {
+                    let rff = self.with_cpi(|p| p.current_frame.refresh_frame_flags);
+                    self.raw_enc(47, i64::from(n), i64::from(rff), 0, None, None, 0)
+                }
+                EncCall::GeneratePsnrPacket => {
+                    let ibd = self.with_cpi(|p| p.oxcf.input_cfg.input_bit_depth);
+                    self.raw_enc(48, i64::from(ibd), 0, 0, None, None, 0)
+                }
+                EncCall::LookaheadPop(fl) => self.raw_enc(49, i64::from(fl), 0, 0, None, None, 0),
+                EncCall::PostEncodeGmAndStats => {
+                    self.with_cpi_ppi_mut(|p, ppi| {
+                        let gi = *p.gf_frame_index as usize;
+                        let pp = ppi.unwrap();
+                        core::update_gm_stats(
+                            p.global_motion,
+                            pp.valid_gm_model_found,
+                            pp.gf_group.update_type[gi],
+                        );
+                    });
+                    self.raw_enc(50, 0, 0, 0, None, None, 0)
+                }
+                EncCall::PostEncodeFpmtPreRefresh => {
+                    self.with_cpi_ppi(|p| {
+                        let gi = *p.gf_frame_index as usize;
+                        let pp = p.ppi.as_ref().unwrap();
+                        if pp.gf_group.frame_parallel_level[gi] == 2
+                            && pp.gf_group.frame_parallel_level[gi - 1] == 1
+                            && pp.gf_group.update_type[gi - 1] as i32 == INTNL_ARF_UPDATE as i32
+                        {
+                            *p.ref_frame_map = *pp.ref_frame_map_copy;
+                        }
+                    });
+                    0
+                }
+                EncCall::PostEncodeRcUpdate(fsz) => {
+                    self.with_cpi_ppi_mut(|p, ppi| {
+                        let gi = *p.gf_frame_index as usize;
+                        let pp = ppi.unwrap();
+                        if pp.gf_group.frame_parallel_level[gi] == 1
+                            && pp.gf_group.update_type[gi] as i32 == INTNL_ARF_UPDATE as i32
+                        {
+                            *pp.ref_frame_map_copy = *p.ref_frame_map;
+                        }
+                    });
+                    self.raw_enc(51, fsz as i64, 0, 0, None, None, 0)
+                }
+                EncCall::UpdateLevelInfo(fsz, ts, te) => {
+                    self.raw_enc(52, fsz as i64, ts, te, None, None, 0)
+                }
+                EncCall::TwopassPostencodeUpdate => self.raw_enc(53, 0, 0, 0, None, None, 0),
+                EncCall::UpdateFbAndRcCounts => {
+                    let (ra, sf, sef, is_kf, rff, ftk) = self.with_cpi(|p| {
+                        let ft = p.current_frame.frame_type;
+                        let io =
+                            ft as i32 == KEY_FRAME as i32 || ft as i32 == INTRA_ONLY_FRAME as i32;
+                        let sef = core::encode_show_existing_frame(
+                            *p.show_existing_frame,
+                            p.features.error_resilient_mode,
+                            ft,
+                        );
+                        (
+                            io || p.features.error_resilient_mode
+                                || p.ext_flags.use_primary_ref_none,
+                            *p.show_frame != 0,
+                            sef,
+                            ft as i32 == KEY_FRAME as i32,
+                            p.current_frame.refresh_frame_flags,
+                            p.rc.frames_to_key,
+                        )
+                    });
+                    let rt = self.raw_enc(54, 0, 0, 0, None, None, 0) as usize;
+                    let slot = if ra {
+                        self.raw_enc(
+                            55,
+                            if sf { GOLDEN_FRAME } else { ALTREF_FRAME } as i64,
+                            0,
+                            0,
+                            None,
+                            None,
+                            0,
+                        )
+                    } else {
+                        -1
+                    };
+                    let drop = !sf && self.raw_enc(57, 0, 0, 0, None, None, 0) != 0;
+                    if sf && ftk != 0 {
+                        self.raw_enc(56, 0, 0, 0, None, None, 0);
+                    }
+                    self.with_cpi_ppi_mut(|p, ppi| {
+                        let pp = ppi.unwrap();
+                        core::update_fb_of_context_type(
+                            pp.fb_of_context_type,
+                            rt,
+                            ra,
+                            slot,
+                            sef,
+                            is_kf,
+                            rff,
+                        );
+                        if sf
+                            && p.rc.frames_to_key != 0
+                            && p.svc.spatial_layer_id == p.svc.number_spatial_layers - 1
+                        {
+                            p.rc.frames_since_key += 1;
+                            p.rc.frames_to_key -= 1;
+                            p.rc.frames_to_fwd_kf -= 1;
+                            p.rc.frames_since_scene_change += 1;
+                        }
+                        if (sf || drop) && p.rc.frames_till_gf_update_due > 0 {
+                            p.rc.frames_till_gf_update_due -= 1;
+                        }
+                        core::update_gf_group_index(p.gf_frame_index);
+                    });
+                    0
+                }
+                EncCall::SvcUpdateRefreshed => self.raw_enc(58, 0, 0, 0, None, None, 0),
+                EncCall::SaveLayerContext => self.raw_enc(59, 0, 0, 0, None, None, 0),
+            }
+        }
+
+        #[inline]
+        fn update_cdf_disable_safe(
+            &mut self,
+            is_intra: bool,
+            resize_pending: bool,
+            cr: bool,
+            cr_cnt: i32,
+        ) {
+            self.with_cpi_ppi(|p| {
+                let ppi = p.ppi.as_ref().unwrap();
+                let sel = match p.oxcf.algo_cfg.cdf_update_mode {
+                    1 if p.sf.rt_sf.selective_cdf_update != 0
+                        && !(p.sf.rt_sf.disable_cdf_update_non_reference_frame
+                            && ppi.rtc_ref.non_reference_frame != 0
+                            && p.rc.frames_since_key > 2) =>
+                    {
+                        true
+                    }
+                    2 if p.oxcf.mode as i32 != GOOD as i32
+                        && p.oxcf.mode as i32 != ALLINTRA as i32 =>
+                    {
+                        true
+                    }
+                    _ => false,
+                };
+                let sel_dis = if sel {
+                    core::selective_disable_cdf_rtc(
+                        p.svc.number_spatial_layers,
+                        p.svc.number_temporal_layers,
+                        p.svc.temporal_layer_id,
+                        is_intra,
+                        resize_pending,
+                        p.rc.high_source_sad,
+                        p.rc.frames_since_key,
+                        cr,
+                        cr_cnt,
+                        *p.frames_since_last_update,
+                        p.rc.frame_source_sad,
+                    )
                 } else {
                     false
                 };
-                self.with_cpi(|p| p.features.cur_frame_force_integer_mv = force_int);
-                self.raw_enc(40, 1, i64::from(force_int), 0, np, nm);
-                if io || is_sf {
-                    self.raw_enc(40, 2, 0, 0, np, nm);
-                    if seg_en {
-                        self.with_cpi(|p| (p.seg.update_map, p.seg.update_data) = (1, 1));
-                    }
-                }
-                if cbr_drop_cand.0 {
-                    if cbr_drop_cand.1 || self.raw_enc(40, 3, 0, 0, np, nm) != 0 {
-                        self.with_cpi(|p| *p.is_dropped_frame = true);
-                    }
-                    if self.with_cpi(|p| *p.is_dropped_frame) {
-                        self.raw_enc(40, 4, 0, 0, np, nm);
-                        self.with_cpi(|p| {
-                            let gi = *p.gf_frame_index as usize;
-                            p.ppi.as_mut().unwrap().gf_group.is_frame_dropped[gi] = true;
-                        });
-                        return 1;
-                    }
-                }
-                if tun == AOM_TUNE_SSIM as u32
-                    || tun == AOM_TUNE_IQ as u32
-                    || tun == AOM_TUNE_SSIMULACRA2 as u32
-                {
-                    self.raw_enc(40, 5, 0, 0, np, nm);
-                }
-                if dq == DELTA_Q_PERCEPTUAL_AI as i32 && nonrd {
-                    self.raw_enc(40, 6, 0, 0, np, nm);
-                }
-                if dq == DELTA_Q_USER_RATING_BASED as i32 {
-                    self.raw_enc(40, 7, 0, 0, np, nm);
-                }
-                if fid_p {
-                    let b2 = (cur_fid == -1).then(|| {
-                        let v = self.raw_enc(40, 8, 0, 0, np, nm);
-                        ((v & 0xff) as u8, ((v >> 8) & 0xff) as u8)
-                    });
-                    let nfid = core::compute_next_frame_id(cur_fid, fid_len, sf_dist, b2);
-                    self.with_cpi(|p| *p.current_frame_id = nfid);
-                }
-                let cr_cnt = if cr {
-                    self.raw_enc(40, 9, 0, 0, np, nm)
-                } else {
-                    0
-                };
-                self.update_cdf_disable_safe(io, rp, cr, cr_cnt);
-                if gm_en {
-                    self.raw_enc(40, 10, 0, 0, np, nm);
-                }
-                0
-            }
-            EncCall::FinishFrameToDataRate(tid) => {
-                let (cp_seg, rel_ref, back_ctx) = self.with_cpi(|p| {
-                    let pp = p.ppi.as_ref().unwrap();
-                    let io = p.current_frame.frame_type as i32 == KEY_FRAME as i32
-                        || p.current_frame.frame_type as i32 == INTRA_ONLY_FRAME as i32;
-                    (
-                        p.seg.enabled != 0 && p.seg.update_map == 0,
-                        pp.gf_group.frame_parallel_level[*p.gf_frame_index as usize] == 0 && !io,
-                        if p.features.refresh_frame_context as i32
-                            == REFRESH_FRAME_CONTEXT_BACKWARD as i32
-                        {
-                            tid
-                        } else {
-                            -1
-                        },
-                    )
-                });
-                self.raw_enc(
-                    41,
-                    i64::from(cp_seg),
-                    i64::from(rel_ref),
-                    i64::from(back_ctx),
-                    np,
-                    nm,
-                )
-            }
-            EncCall::SetFrameInputPtrs(src, last) => self.raw_enc(42, 0, 0, 0, src, last),
-            EncCall::SavePrevGopArfIfReady => {
-                let (gi, ay, doh) = self.with_cpi(|p| {
-                    (
-                        *p.gf_frame_index,
-                        p.sf.tpl_sf.use_y_only_rate_distortion != 0,
-                        p.current_frame.display_order_hint as i64,
-                    )
-                });
-                let rc = self.raw_enc(43, i64::from(gi), i64::from(ay), doh, np, nm);
-                if rc == 1 {
-                    self.raw_cfg(22, AOM_CODEC_MEM_ERROR as i64, 0, None, ERR_TPL_SRC);
-                } else if rc == 2 {
-                    self.raw_cfg(22, AOM_CODEC_MEM_ERROR as i64, 0, None, ERR_TPL_REC);
-                }
-                0
-            }
-            EncCall::RunFirstPass(d) => {
-                let fqp = self.with_cpi(|p| p.oxcf.q_cfg.use_fixed_qp_offsets != 0);
-                self.raw_enc(44, d, i64::from(fqp), 0, np, nm)
-            }
-            EncCall::ApplyDenoise(sd, ts, te) => {
-                let ai = self.with_cpi(|p| p.oxcf.mode as i32 == ALLINTRA as i32);
-                match self.raw_enc(45, ts, te, i64::from(ai), sd.ptr, nm) {
-                    1 => {
-                        self.raw_cfg(23, AOM_CODEC_MEM_ERROR as i64, 0, None, ERR_DNM);
-                        -1
-                    }
-                    2 => {
-                        self.raw_cfg(23, AOM_CODEC_MEM_ERROR as i64, 0, None, ERR_FGT);
-                        -1
-                    }
-                    _ => 0,
-                }
-            }
-            EncCall::LookaheadPush(sd, ts, te, hbd, fl) => {
-                self.raw_enc(46, ts, te, i64::from(hbd), sd.ptr, fl as usize as *mut _)
-            }
-            EncCall::AssignRefreshRefs(n) => {
-                let rff = self.with_cpi(|p| p.current_frame.refresh_frame_flags);
-                self.raw_enc(47, i64::from(n), i64::from(rff), 0, np, nm)
-            }
-            EncCall::GeneratePsnrPacket => {
-                let ibd = self.with_cpi(|p| p.oxcf.input_cfg.input_bit_depth);
-                self.raw_enc(48, i64::from(ibd), 0, 0, np, nm)
-            }
-            EncCall::LookaheadPop(fl) => self.raw_enc(49, i64::from(fl), 0, 0, np, nm),
-            EncCall::PostEncodeGmAndStats => {
-                self.with_cpi(|p| {
-                    let gi = *p.gf_frame_index as usize;
-                    let pp = p.ppi.as_mut().unwrap();
-                    core::update_gm_stats(
-                        p.global_motion,
-                        pp.valid_gm_model_found,
-                        pp.gf_group.update_type[gi],
-                    );
-                });
-                self.raw_enc(50, 0, 0, 0, np, nm)
-            }
-            EncCall::PostEncodeFpmtPreRefresh => {
-                self.with_cpi(|p| {
-                    let gi = *p.gf_frame_index as usize;
-                    let pp = p.ppi.as_mut().unwrap();
-                    if pp.gf_group.frame_parallel_level[gi] == 2
-                        && pp.gf_group.frame_parallel_level[gi - 1] == 1
-                        && pp.gf_group.update_type[gi - 1] as i32 == INTNL_ARF_UPDATE as i32
-                    {
-                        *p.ref_frame_map = *pp.ref_frame_map_copy;
-                    }
-                });
-                0
-            }
-            EncCall::PostEncodeRcUpdate(fsz) => {
-                self.with_cpi(|p| {
-                    let gi = *p.gf_frame_index as usize;
-                    let pp = p.ppi.as_mut().unwrap();
-                    if pp.gf_group.frame_parallel_level[gi] == 1
-                        && pp.gf_group.update_type[gi] as i32 == INTNL_ARF_UPDATE as i32
-                    {
-                        *pp.ref_frame_map_copy = *p.ref_frame_map;
-                    }
-                });
-                self.raw_enc(51, fsz as i64, 0, 0, np, nm)
-            }
-            EncCall::UpdateLevelInfo(fsz, ts, te) => self.raw_enc(52, fsz as i64, ts, te, np, nm),
-            EncCall::TwopassPostencodeUpdate => self.raw_enc(53, 0, 0, 0, np, nm),
-            EncCall::UpdateFbAndRcCounts => {
-                let (ra, sf, sef, is_kf, rff, ftk) = self.with_cpi(|p| {
-                    let ft = p.current_frame.frame_type;
-                    let io = ft as i32 == KEY_FRAME as i32 || ft as i32 == INTRA_ONLY_FRAME as i32;
-                    let sef = core::encode_show_existing_frame(
-                        *p.show_existing_frame,
-                        p.features.error_resilient_mode,
-                        ft,
-                    );
-                    (
-                        io || p.features.error_resilient_mode || p.ext_flags.use_primary_ref_none,
-                        *p.show_frame != 0,
-                        sef,
-                        ft as i32 == KEY_FRAME as i32,
-                        p.current_frame.refresh_frame_flags,
-                        p.rc.frames_to_key,
-                    )
-                });
-                let rt = self.raw_enc(54, 0, 0, 0, np, nm) as usize;
-                let slot = if ra {
-                    self.raw_enc(
-                        55,
-                        if sf { GOLDEN_FRAME } else { ALTREF_FRAME } as i64,
-                        0,
-                        0,
-                        np,
-                        nm,
-                    )
-                } else {
-                    -1
-                };
-                let drop = !sf && self.raw_enc(57, 0, 0, 0, np, nm) != 0;
-                if sf && ftk != 0 {
-                    self.raw_enc(56, 0, 0, 0, np, nm);
-                }
-                self.with_cpi(|p| {
-                    let pp = p.ppi.as_mut().unwrap();
-                    core::update_fb_of_context_type(
-                        pp.fb_of_context_type,
-                        rt,
-                        ra,
-                        slot,
-                        sef,
-                        is_kf,
-                        rff,
-                    );
-                    if sf
-                        && p.rc.frames_to_key != 0
-                        && p.svc.spatial_layer_id == p.svc.number_spatial_layers - 1
-                    {
-                        p.rc.frames_since_key += 1;
-                        p.rc.frames_to_key -= 1;
-                        p.rc.frames_to_fwd_kf -= 1;
-                        p.rc.frames_since_scene_change += 1;
-                    }
-                    if (sf || drop) && p.rc.frames_till_gf_update_due > 0 {
-                        p.rc.frames_till_gf_update_due -= 1;
-                    }
-                    core::update_gf_group_index(p.gf_frame_index);
-                });
-                0
-            }
-            EncCall::SvcUpdateRefreshed => self.raw_enc(58, 0, 0, 0, np, nm),
-            EncCall::SaveLayerContext => self.raw_enc(59, 0, 0, 0, np, nm),
-        }
-    }
-
-    #[inline]
-    fn update_cdf_disable_safe(
-        &mut self,
-        is_intra: bool,
-        resize_pending: bool,
-        cr: bool,
-        cr_cnt: i32,
-    ) {
-        self.with_cpi(|p| {
-            let ppi = p.ppi.as_ref().unwrap();
-            let sel = match p.oxcf.algo_cfg.cdf_update_mode {
-                1 if p.sf.rt_sf.selective_cdf_update != 0
-                    && !(p.sf.rt_sf.disable_cdf_update_non_reference_frame
-                        && ppi.rtc_ref.non_reference_frame != 0
-                        && p.rc.frames_since_key > 2) =>
-                {
-                    true
-                }
-                2 if p.oxcf.mode as i32 != GOOD as i32 && p.oxcf.mode as i32 != ALLINTRA as i32 => {
-                    true
-                }
-                _ => false,
-            };
-            let sel_dis = if sel {
-                core::selective_disable_cdf_rtc(
-                    p.svc.number_spatial_layers,
-                    p.svc.number_temporal_layers,
-                    p.svc.temporal_layer_id,
+                p.features.disable_cdf_update = core::compute_disable_cdf_update(
+                    p.oxcf.algo_cfg.cdf_update_mode,
+                    p.features.disable_cdf_update,
+                    p.oxcf.mode,
                     is_intra,
-                    resize_pending,
-                    p.rc.high_source_sad,
+                    *p.show_frame,
+                    p.sf.rt_sf.disable_cdf_update_non_reference_frame,
+                    ppi.rtc_ref.non_reference_frame,
                     p.rc.frames_since_key,
-                    cr,
-                    cr_cnt,
-                    *p.frames_since_last_update,
-                    p.rc.frame_source_sad,
-                )
-            } else {
-                false
-            };
-            p.features.disable_cdf_update = core::compute_disable_cdf_update(
-                p.oxcf.algo_cfg.cdf_update_mode,
-                p.features.disable_cdf_update,
-                p.oxcf.mode,
-                is_intra,
-                *p.show_frame,
-                p.sf.rt_sf.disable_cdf_update_non_reference_frame,
-                ppi.rtc_ref.non_reference_frame,
-                p.rc.frames_since_key,
-                p.sf.rt_sf.selective_cdf_update,
-                sel_dis,
-            );
-        });
-    }
-
-    #[inline]
-    fn query_target_level_limits(
-        &self,
-        lvl: AV1_LEVEL,
-        tier: i32,
-    ) -> (f64, i32, i32, f64, Option<f64>) {
-        let (mut mt, mut mtc) = (0_i32, 0_i32);
-        // SAFETY: `self.cpi` has valid `ppi`, `seq_params`, and `twopass.stats_buf_ctx`.
-        unsafe {
-            let seq = (*self.cpi).common.seq_params;
-            let br = av1_get_max_bitrate_for_level(lvl, tier, (*seq).profile) as f64;
-            av1_get_max_tiles_for_level(lvl, &raw mut mt, &raw mut mtc);
-            let mcr = av1_get_min_cr_for_level(lvl, tier, (*seq).still_picture as i32) as f64;
-            let st = (*(*(*self.cpi).ppi).twopass.stats_buf_ctx).total_stats;
-            (br, mt, mtc, mcr, (!st.is_null()).then(|| (*st).duration))
+                    p.sf.rt_sf.selective_cdf_update,
+                    sel_dis,
+                );
+            });
         }
-    }
 
-    #[inline]
-    fn sc_src_dims_and_fast(&self) -> (i32, i32, bool) {
-        // SAFETY: `unfiltered_source` is valid for screen-content estimation.
-        let (nn, w, h, f) = unsafe {
-            let uf = (*self.cpi).unfiltered_source;
-            (
-                !(*uf).c2rust_unnamed_4.c2rust_unnamed.y_buffer.is_null(),
-                (*uf).c2rust_unnamed.c2rust_unnamed.y_width,
-                (*uf).c2rust_unnamed_0.c2rust_unnamed.y_height,
-                (*self.cpi).sf.hl_sf.screen_detection_mode2_fast_detection != 0,
-            )
-        };
-        c_assert!(
-            nn,
-            c"src != NULL",
-            c"upstream/aom/av1/encoder/encoder.c",
-            2061,
-            c"estimate_screen_content"
-        );
-        (w, h, f)
-    }
-
-    #[inline]
-    fn sc_eval_block(&self, r: i32, c: i32, aa: bool, thresh: i32) -> (i32, bool, i32) {
-        let (mut cnt, mut down, mut dil) = (
-            [0_i32; 256],
-            [0_u8; 256],
-            [MaybeUninit::<u8>::uninit(); 256],
-        );
-        let (bw, bh, mut nc, nl) = (
-            kBlockWidth as i32,
-            kBlockHeight as i32,
-            0_i32,
-            ::core::ptr::null_mut(),
-        );
-        // SAFETY: `unfiltered_source` luma plane covers `[r..r+16, c..c+16]` with `stride`.
-        let (bs, st, hbd, bd) = unsafe {
-            let uf = (*self.cpi).unfiltered_source;
-            let (_, _, _, _, st, s, _) = yv12_info(&*uf);
-            (
-                s.offset((r as isize) * (st as isize) + c as isize),
-                st,
-                (*uf).flags & YV12_FLAG_HIGHBITDEPTH,
-                (*(*self.cpi).common.seq_params).bit_depth as i32,
-            )
-        };
-        let mut buf = buf_2d {
-            buf: bs,
-            buf0: nl,
-            width: 0,
-            height: 0,
-            stride: st,
-        };
-        let var_of = |b: &mut buf_2d| -> i32 {
-            // SAFETY: `self.cpi` and `b` cover a 16x16 luma block.
+        #[inline]
+        pub(super) fn query_target_level_limits(
+            &self,
+            lvl: AV1_LEVEL,
+            tier: i32,
+        ) -> (f64, i32, i32, f64, Option<f64>) {
+            let (mut mt, mut mtc) = (0_i32, 0_i32);
+            // SAFETY: `self.cpi` has valid `ppi`, `seq_params`, and `twopass.stats_buf_ctx`.
             unsafe {
-                av1_get_perpixel_variance(
-                    self.cpi,
-                    &raw const (*self.cpi).td.mb.e_mbd,
-                    b as *mut _,
-                    BLOCK_16X16,
-                    AOM_PLANE_Y,
-                    hbd,
-                ) as i32
+                let seq = (*self.cpi).common.seq_params;
+                let br = av1_get_max_bitrate_for_level(lvl, tier, (*seq).profile) as f64;
+                av1_get_max_tiles_for_level(lvl, &raw mut mt, &raw mut mtc);
+                let mcr = av1_get_min_cr_for_level(lvl, tier, (*seq).still_picture as i32) as f64;
+                let st = (*(*(*self.cpi).ppi).twopass.stats_buf_ctx).total_stats;
+                (br, mt, mtc, mcr, (!st.is_null()).then(|| (*st).duration))
             }
-        };
-        if !aa {
-            let z = ::core::ptr::null_mut();
-            // SAFETY: `bs` covers 16x16 luma samples with stride `st`.
-            unsafe {
-                if hbd != 0 {
-                    av1_count_colors_highbd(
-                        bs,
-                        st,
-                        16,
-                        16,
-                        bd,
-                        z,
-                        cnt.as_mut_ptr(),
-                        &raw mut nc,
-                        z,
-                    );
-                } else {
-                    av1_count_colors(bs, st, 16, 16, cnt.as_mut_ptr(), &raw mut nc);
+        }
+
+        #[inline]
+        pub(super) fn sc_src_dims_and_fast(&self) -> (i32, i32, bool) {
+            // SAFETY: `unfiltered_source` is valid for screen-content estimation.
+            let (nn, w, h, f) = unsafe {
+                let uf = (*self.cpi).unfiltered_source;
+                (
+                    !(*uf).c2rust_unnamed_4.c2rust_unnamed.y_buffer.is_null(),
+                    (*uf).c2rust_unnamed.c2rust_unnamed.y_width,
+                    (*uf).c2rust_unnamed_0.c2rust_unnamed.y_height,
+                    (*self.cpi).sf.hl_sf.screen_detection_mode2_fast_detection != 0,
+                )
+            };
+            c_assert!(
+                nn,
+                c"src != NULL",
+                c"upstream/aom/av1/encoder/encoder.c",
+                2061,
+                c"estimate_screen_content"
+            );
+            (w, h, f)
+        }
+
+        #[inline]
+        pub(super) fn sc_eval_block(
+            &self,
+            r: i32,
+            c: i32,
+            aa: bool,
+            thresh: i32,
+        ) -> (i32, bool, i32) {
+            let (mut cnt, mut down, mut dil) = (
+                [0_i32; 256],
+                [0_u8; 256],
+                [MaybeUninit::<u8>::uninit(); 256],
+            );
+            let (bw, bh, mut nc, nl) = (
+                kBlockWidth as i32,
+                kBlockHeight as i32,
+                0_i32,
+                ::core::ptr::null_mut(),
+            );
+            // SAFETY: `unfiltered_source` luma plane covers `[r..r+16, c..c+16]` with `stride`.
+            let (bs, st, hbd, bd) = unsafe {
+                let uf = (*self.cpi).unfiltered_source;
+                let (_, _, _, _, st, s, _) = yv12_info(&*uf);
+                (
+                    s.offset((r as isize) * (st as isize) + c as isize),
+                    st,
+                    (*uf).flags & YV12_FLAG_HIGHBITDEPTH,
+                    (*(*self.cpi).common.seq_params).bit_depth as i32,
+                )
+            };
+            let mut buf = buf_2d {
+                buf: bs,
+                buf0: nl,
+                width: 0,
+                height: 0,
+                stride: st,
+            };
+            let var_of = |b: &mut buf_2d| -> i32 {
+                // SAFETY: `self.cpi` and `b` cover a 16x16 luma block.
+                unsafe {
+                    av1_get_perpixel_variance(
+                        self.cpi,
+                        &raw const (*self.cpi).td.mb.e_mbd,
+                        b as *mut _,
+                        BLOCK_16X16,
+                        AOM_PLANE_Y,
+                        hbd,
+                    ) as i32
                 }
+            };
+            if !aa {
+                let z = ::core::ptr::null_mut();
+                // SAFETY: `bs` covers 16x16 luma samples with stride `st`.
+                unsafe {
+                    if hbd != 0 {
+                        av1_count_colors_highbd(
+                            bs,
+                            st,
+                            16,
+                            16,
+                            bd,
+                            z,
+                            cnt.as_mut_ptr(),
+                            &raw mut nc,
+                            z,
+                        );
+                    } else {
+                        av1_count_colors(bs, st, 16, 16, cnt.as_mut_ptr(), &raw mut nc);
+                    }
+                }
+                return (
+                    nc,
+                    true,
+                    if nc > 1 && nc <= thresh {
+                        var_of(&mut buf)
+                    } else {
+                        0
+                    },
+                );
             }
-            return (
-                nc,
-                true,
-                if nc > 1 && nc <= thresh {
+            let slen = (bh as usize - 1) * (st as usize) + bw as usize;
+            // SAFETY: `bs` covers `slen` samples (`u16` when `hbd != 0`, `u8` otherwise).
+            let (bstr, bslice, mut ut) = unsafe {
+                let (blk, bstr, bslice) = if hbd != 0 {
+                    core::downconvert_hbd_block_16x16(
+                        ::core::slice::from_raw_parts(CONVERT_TO_SHORTPTR(bs), slen),
+                        st as usize,
+                        bd,
+                        &mut down,
+                    );
+                    (down.as_ptr(), bw, &down[..])
+                } else {
+                    (bs as *const u8, st, ::core::slice::from_raw_parts(bs, slen))
+                };
+                (
+                    bstr,
+                    bslice,
+                    av1_count_colors_with_threshold(blk, bstr, bh, bw, thresh, &raw mut nc),
+                )
+            };
+            let var = if nc > 1 && ut {
+                if nc > 4 {
+                    core::dilate_block(
+                        bslice,
+                        bstr as usize,
+                        &mut dil,
+                        bw as usize,
+                        bh as usize,
+                        bw as usize,
+                    );
+                    let mut nc2 = 0_i32;
+                    // SAFETY: `core::dilate_block` initialized all 256 bytes of `dil`.
+                    ut = unsafe {
+                        av1_count_colors_with_threshold(
+                            dil.as_ptr().cast(),
+                            bw,
+                            bh,
+                            bw,
+                            6,
+                            &raw mut nc2,
+                        )
+                    };
+                }
+                if ut {
                     var_of(&mut buf)
                 } else {
                     0
-                },
-            );
-        }
-        let slen = (bh as usize - 1) * (st as usize) + bw as usize;
-        // SAFETY: `bs` covers `slen` samples (`u16` when `hbd != 0`, `u8` otherwise).
-        let (bstr, bslice, mut ut) = unsafe {
-            let (blk, bstr, bslice) = if hbd != 0 {
-                core::downconvert_hbd_block_16x16(
-                    ::core::slice::from_raw_parts(CONVERT_TO_SHORTPTR(bs), slen),
-                    st as usize,
-                    bd,
-                    &mut down,
-                );
-                (down.as_ptr(), bw, &down[..])
-            } else {
-                (bs as *const u8, st, ::core::slice::from_raw_parts(bs, slen))
-            };
-            (
-                bstr,
-                bslice,
-                av1_count_colors_with_threshold(blk, bstr, bh, bw, thresh, &raw mut nc),
-            )
-        };
-        let var = if nc > 1 && ut {
-            if nc > 4 {
-                core::dilate_block(
-                    bslice,
-                    bstr as usize,
-                    &mut dil,
-                    bw as usize,
-                    bh as usize,
-                    bw as usize,
-                );
-                let mut nc2 = 0_i32;
-                // SAFETY: `core::dilate_block` initialized all 256 bytes of `dil`.
-                ut = unsafe {
-                    av1_count_colors_with_threshold(
-                        dil.as_ptr().cast(),
-                        bw,
-                        bh,
-                        bw,
-                        6,
-                        &raw mut nc2,
-                    )
-                };
-            }
-            if ut {
-                var_of(&mut buf)
+                }
             } else {
                 0
-            }
-        } else {
-            0
-        };
-        (nc, ut, var)
-    }
-
-    #[inline]
-    fn compute_frame_size_bounds(&mut self) -> (i32, i32) {
-        let (mut u, mut o) = (0_i32, 0_i32);
-        // SAFETY: `self.cpi` is valid.
-        unsafe {
-            av1_rc_compute_frame_size_bounds(
-                self.cpi,
-                (*self.cpi).rc.this_frame_target,
-                &raw mut u,
-                &raw mut o,
-            );
+            };
+            (nc, ut, var)
         }
-        (u, o)
-    }
 
-    #[inline]
-    fn get_cur_y_sse(&mut self) -> i64 {
-        // SAFETY: `self.cpi`, `source`, and `cur_frame` are valid.
-        unsafe {
-            let (s, cb) = (
-                (*self.cpi).source,
-                &raw mut (*(*self.cpi).common.cur_frame).buf,
-            );
-            if (*(*self.cpi).common.seq_params).use_highbitdepth != 0 {
-                aom_highbd_get_y_sse(s, cb)
-            } else {
-                aom_get_y_sse(s, cb)
+        #[inline]
+        pub(super) fn compute_frame_size_bounds(&mut self) -> (i32, i32) {
+            let (mut u, mut o) = (0_i32, 0_i32);
+            // SAFETY: `self.cpi` is valid.
+            unsafe {
+                av1_rc_compute_frame_size_bounds(
+                    self.cpi,
+                    (*self.cpi).rc.this_frame_target,
+                    &raw mut u,
+                    &raw mut o,
+                );
+            }
+            (u, o)
+        }
+
+        #[inline]
+        pub(super) fn get_cur_y_sse(&mut self) -> i64 {
+            // SAFETY: `self.cpi`, `source`, and `cur_frame` are valid.
+            unsafe {
+                let (s, cb) = (
+                    (*self.cpi).source,
+                    &raw mut (*(*self.cpi).common.cur_frame).buf,
+                );
+                if (*(*self.cpi).common.seq_params).use_highbitdepth != 0 {
+                    aom_highbd_get_y_sse(s, cb)
+                } else {
+                    aom_get_y_sse(s, cb)
+                }
             }
         }
-    }
 
-    #[inline]
-    fn set_size_dependent_vars(&mut self) -> (i32, i32, i32) {
-        let (mut q, mut b, mut t) = (0_i32, 0_i32, 0_i32);
-        // SAFETY: `self.cpi` is valid.
-        unsafe {
-            av1_set_size_dependent_vars(self.cpi, &raw mut q, &raw mut b, &raw mut t);
-        }
-        (q, b, t)
-    }
-
-    #[inline]
-    fn cm_and_unscaled_dims(&self) -> (i32, i32, i32, i32) {
-        // SAFETY: `self.cpi` and `unscaled_source` are valid.
-        unsafe {
-            let (cm, (uw, uh, ..)) = (
-                &raw const (*self.cpi).common,
-                yv12_info(&*(*self.cpi).unscaled_source),
-            );
-            ((*cm).width, (*cm).height, uw, uh)
-        }
-    }
-
-    #[inline]
-    fn scale_sources_and_refs(
-        &mut self,
-        filt: InterpFilter,
-        phase: i32,
-        no_rec: bool,
-        resize_p: bool,
-        loop_cnt: i32,
-    ) {
-        let (w, h, bp, pyr, io, csz, cz_sz, slsa, tne, nsl, en_sr, rff, fpl0) =
-            self.with_cpi(|p| {
-                let pp = p.ppi.as_ref().unwrap();
-                let ft = p.current_frame.frame_type as i32;
-                let io = ft == KEY_FRAME as i32 || ft == INTRA_ONLY_FRAME as i32;
-                (
-                    *p.width,
-                    *p.height,
-                    p.oxcf.border_in_pixels,
-                    *p.alloc_pyramid,
-                    io,
-                    (p.mi_params.mi_rows * p.mi_params.mi_cols) >> 2,
-                    *p.consec_zero_mv_alloc_size,
-                    *p.scaled_last_source_available,
-                    p.sf.rt_sf.use_temporal_noise_estimate != 0,
-                    p.svc.number_spatial_layers,
-                    p.oxcf.superres_cfg.enable_superres,
-                    *p.ref_frame_flags,
-                    pp.gf_group.frame_parallel_level[*p.gf_frame_index as usize] == 0,
-                )
-            });
-        let do_cz = no_rec && (io || resize_p);
-        // SAFETY: `self.cpi` and its source/reference frame buffers are valid.
-        let (clear_gm, need_cz_alloc, cz_nonnull, ref_bad_mask) = unsafe {
-            let (cpi, cm) = (self.cpi, &raw mut (*self.cpi).common);
-            let clear_gm = !no_rec
-                && loop_cnt > 0
-                && !(*cpi).source.is_null()
-                && (*cpi).gm_info.search_done
-                && {
-                    let (sw, sh, ..) = yv12_info(&*(*cpi).source);
-                    sw != w || sh != h
-                };
-            (*cpi).source = av1_realloc_and_scale_if_required(
-                cm,
-                (*cpi).unscaled_source,
-                &raw mut (*cpi).scaled_source,
-                filt,
-                phase,
-                no_rec,
-                false,
-                bp,
-                pyr,
-            );
-            let cz_nn = !(*cpi).consec_zero_mv.is_null();
-            let need_cz = do_cz && cz_nn && cz_sz < csz;
-            if do_cz && !need_cz && cz_nn {
-                memset((*cpi).consec_zero_mv as *mut _, 0, csz as usize);
+        #[inline]
+        pub(super) fn set_size_dependent_vars(&mut self) -> (i32, i32, i32) {
+            let (mut q, mut b, mut t) = (0_i32, 0_i32, 0_i32);
+            // SAFETY: `self.cpi` is valid.
+            unsafe {
+                av1_set_size_dependent_vars(self.cpi, &raw mut q, &raw mut b, &raw mut t);
             }
-            if no_rec && slsa != 0 {
-                (*cpi).last_source = &raw mut (*cpi).scaled_last_source;
-            } else if !(*cpi).unscaled_last_source.is_null() {
-                (*cpi).last_source = av1_realloc_and_scale_if_required(
+            (q, b, t)
+        }
+
+        #[inline]
+        pub(super) fn cm_and_unscaled_dims(&self) -> (i32, i32, i32, i32) {
+            // SAFETY: `self.cpi` and `unscaled_source` are valid.
+            unsafe {
+                let (cm, (uw, uh, ..)) = (
+                    &raw const (*self.cpi).common,
+                    yv12_info(&*(*self.cpi).unscaled_source),
+                );
+                ((*cm).width, (*cm).height, uw, uh)
+            }
+        }
+
+        #[inline]
+        pub(super) fn scale_sources_and_refs(
+            &mut self,
+            filt: InterpFilter,
+            phase: i32,
+            no_rec: bool,
+            resize_p: bool,
+            loop_cnt: i32,
+        ) {
+            let (w, h, bp, pyr, io, csz, cz_sz, slsa, tne, nsl, en_sr, fpl0) =
+                self.with_cpi_ppi(|p| {
+                    let pp = p.ppi.as_ref().unwrap();
+                    let ft = p.current_frame.frame_type as i32;
+                    let io = ft == KEY_FRAME as i32 || ft == INTRA_ONLY_FRAME as i32;
+                    (
+                        *p.width,
+                        *p.height,
+                        p.oxcf.border_in_pixels,
+                        *p.alloc_pyramid,
+                        io,
+                        (p.mi_params.mi_rows * p.mi_params.mi_cols) >> 2,
+                        *p.consec_zero_mv_alloc_size,
+                        *p.scaled_last_source_available,
+                        p.sf.rt_sf.use_temporal_noise_estimate != 0,
+                        p.svc.number_spatial_layers,
+                        p.oxcf.superres_cfg.enable_superres,
+                        pp.gf_group.frame_parallel_level[*p.gf_frame_index as usize] == 0,
+                    )
+                });
+            let do_cz = no_rec && (io || resize_p);
+            // SAFETY: `self.cpi` and its source/reference frame buffers and error jump scope are valid.
+            // Preserves exact C order: clear `gm_info.search_done` -> scale `source` -> grow & zero
+            // `consec_zero_mv` -> update `last_source` -> `av1_update_noise_estimate` -> clear invalid
+            // golden/altref `ref_frame_flags` -> `av1_scale_references`.
+            unsafe {
+                let (cpi, cm) = (self.cpi, &raw mut (*self.cpi).common);
+                if !no_rec
+                    && loop_cnt > 0
+                    && !(*cpi).source.is_null()
+                    && (*cpi).gm_info.search_done
+                    && {
+                        let (sw, sh, ..) = yv12_info(&*(*cpi).source);
+                        sw != w || sh != h
+                    }
+                {
+                    (*cpi).gm_info.search_done = false;
+                }
+                (*cpi).source = av1_realloc_and_scale_if_required(
                     cm,
-                    (*cpi).unscaled_last_source,
-                    &raw mut (*cpi).scaled_last_source,
+                    (*cpi).unscaled_source,
+                    &raw mut (*cpi).scaled_source,
                     filt,
                     phase,
                     no_rec,
@@ -11138,334 +11368,351 @@ impl<'a> EncEnv<'a> {
                     bp,
                     pyr,
                 );
-            }
-            if no_rec && tne {
-                av1_update_noise_estimate(cpi);
-            }
-            let mut bm = 0_i32;
-            if no_rec && nsl == 1 {
-                for (rf, fl, cnd) in [
-                    (GOLDEN_FRAME, AOM_GOLD_FLAG as i32, !en_sr),
-                    (ALTREF_FRAME, AOM_ALT_FLAG as i32, true),
-                ] {
-                    if cnd && rff & av1_ref_frame_flag_list[rf as usize] as i32 != 0 {
-                        let r = get_ref_frame_yv12_buf(cm, rf as MV_REFERENCE_FRAME);
-                        if r.is_null() || {
-                            let (rw, rh, ..) = yv12_info(&*r);
-                            rw != w || rh != h
-                        } {
-                            bm |= fl;
+                if do_cz {
+                    if !(*cpi).consec_zero_mv.is_null() && cz_sz < csz {
+                        aom_free((*cpi).consec_zero_mv as *mut _);
+                        (*cpi).consec_zero_mv = ::core::ptr::null_mut();
+                        (*cpi).consec_zero_mv_alloc_size = 0;
+                        (*cpi).consec_zero_mv =
+                            checked_alloc((*cm).error, AllocKind::Malloc(csz as usize), 21);
+                        (*cpi).consec_zero_mv_alloc_size = csz;
+                    }
+                    c_assert!(
+                        !(*cpi).consec_zero_mv.is_null(),
+                        c"cpi->consec_zero_mv != NULL",
+                        c"upstream/aom/av1/encoder/encoder.c",
+                        3084,
+                        c"encode_without_recode"
+                    );
+                    memset((*cpi).consec_zero_mv as *mut _, 0, csz as usize);
+                }
+                if no_rec && slsa != 0 {
+                    (*cpi).last_source = &raw mut (*cpi).scaled_last_source;
+                    (*cpi).scaled_last_source_available = 0;
+                } else if !(*cpi).unscaled_last_source.is_null() {
+                    (*cpi).last_source = av1_realloc_and_scale_if_required(
+                        cm,
+                        (*cpi).unscaled_last_source,
+                        &raw mut (*cpi).scaled_last_source,
+                        filt,
+                        phase,
+                        no_rec,
+                        false,
+                        bp,
+                        pyr,
+                    );
+                }
+                if no_rec && tne {
+                    av1_update_noise_estimate(cpi);
+                }
+                if no_rec && nsl == 1 {
+                    for (rf, fl, cnd) in [
+                        (GOLDEN_FRAME, AOM_GOLD_FLAG as i32, !en_sr),
+                        (ALTREF_FRAME, AOM_ALT_FLAG as i32, true),
+                    ] {
+                        if cnd
+                            && (*cpi).ref_frame_flags & av1_ref_frame_flag_list[rf as usize] as i32
+                                != 0
+                        {
+                            let r = get_ref_frame_yv12_buf(cm, rf as MV_REFERENCE_FRAME);
+                            if r.is_null() || {
+                                let (rw, rh, ..) = yv12_info(&*r);
+                                rw != w || rh != h
+                            } {
+                                (*cpi).ref_frame_flags ^= fl;
+                            }
                         }
                     }
                 }
-            }
-            if fpl0 && !io {
-                if !no_rec && loop_cnt > 0 {
-                    release_scaled_references(cpi);
+                if fpl0 && !io {
+                    if !no_rec && loop_cnt > 0 {
+                        release_scaled_references(cpi);
+                    }
+                    av1_scale_references(cpi, filt, phase, i32::from(no_rec));
                 }
-                av1_scale_references(cpi, filt, phase, i32::from(no_rec));
             }
-            (clear_gm, need_cz, cz_nn, bm)
-        };
-        if clear_gm {
-            self.with_cpi(|p| *p.gm_search_done = false);
         }
-        if need_cz_alloc {
-            self.raw_alloc(12, 2, AllocKind::Malloc(csz as usize), 21);
-            self.with_cpi(|p| *p.consec_zero_mv_alloc_size = csz);
-        } else if do_cz {
-            c_assert!(
-                cz_nonnull,
-                c"cpi->consec_zero_mv != NULL",
-                c"upstream/aom/av1/encoder/encoder.c",
-                3084,
-                c"encode_without_recode"
-            );
-        }
-        if no_rec && slsa != 0 {
-            self.with_cpi(|p| *p.scaled_last_source_available = 0);
-        }
-        if ref_bad_mask != 0 {
-            self.with_cpi(|p| *p.ref_frame_flags ^= ref_bad_mask);
-        }
-    }
 
-    #[inline]
-    fn init_motion_estimation(&mut self) {
-        let (w, h, fw, fh, bp) = self.with_cpi(|p| {
-            (
-                *p.width,
-                *p.height,
-                p.oxcf.frm_dim_cfg.width,
-                p.oxcf.frm_dim_cfg.height,
-                p.oxcf.border_in_pixels,
-            )
-        });
-        let y_s = aom_calc_y_stride((w + 7) & !7, bp);
-        // SAFETY: `self.cpi` has valid `unscaled_source`/`lookahead` and optional `cur_frame`.
-        let (la_s, fpf_s, scaled) = unsafe {
-            let (cpi, cm) = (self.cpi, &raw const (*self.cpi).common);
-            let src = if !(*cpi).unscaled_source.is_null() {
-                &*(*cpi).unscaled_source
-            } else {
-                &(*(*(*(*cpi).ppi).lookahead).buf).img
+        #[inline]
+        fn init_motion_estimation(&mut self) {
+            let (w, h, fw, fh, bp) = self.with_cpi(|p| {
+                (
+                    *p.width,
+                    *p.height,
+                    p.oxcf.frm_dim_cfg.width,
+                    p.oxcf.frm_dim_cfg.height,
+                    p.oxcf.border_in_pixels,
+                )
+            });
+            let y_s = aom_calc_y_stride((w + 7) & !7, bp);
+            // SAFETY: `self.cpi` has valid `unscaled_source`/`lookahead` and optional `cur_frame`.
+            let (la_s, fpf_s, scaled) = unsafe {
+                let (cpi, cm) = (self.cpi, &raw const (*self.cpi).common);
+                let src = if !(*cpi).unscaled_source.is_null() {
+                    &*(*cpi).unscaled_source
+                } else {
+                    &(*(*(*(*cpi).ppi).lookahead).buf).img
+                };
+                let fpf = if !(*cm).cur_frame.is_null() {
+                    yv12_info(&(*(*cm).cur_frame).buf).4
+                } else {
+                    y_s
+                };
+                (yv12_info(src).4, fpf, av1_superres_scaled(cm) != 0)
             };
-            let fpf = if !(*cm).cur_frame.is_null() {
-                yv12_info(&(*(*cm).cur_frame).buf).4
-            } else {
+            let src_s = if fw != w || fh != h || scaled {
                 y_s
+            } else {
+                la_s
             };
-            (yv12_info(src).4, fpf, av1_superres_scaled(cm) != 0)
-        };
-        let src_s = if fw != w || fh != h || scaled {
-            y_s
-        } else {
-            la_s
-        };
-        let need = self.with_cpi(|p| {
-            core::should_update_motion_estimation(
-                &p.mv_search_params.search_site_cfg,
-                y_s,
-                src_s,
-                fpf_s,
-            )
-        });
-        if !need {
-            return;
+            let need = self.with_cpi(|p| {
+                core::should_update_motion_estimation(
+                    &p.mv_search_params.search_site_cfg,
+                    y_s,
+                    src_s,
+                    fpf_s,
+                )
+            });
+            if !need {
+                return;
+            }
+            self.with_cpi(|p| {
+                let cfg = &mut p.mv_search_params.search_site_cfg;
+                // SAFETY: `av1_init_motion_compensation[i]` and `av1_init_motion_fpf` initialize search-site config entries.
+                unsafe {
+                    for i in (DIAMOND as usize)..(NUM_DISTINCT_SEARCH_METHODS as usize) {
+                        let (f, lvl) = (
+                            av1_init_motion_compensation[i].expect("non-null"),
+                            i32::from(i == NSTEP_8PT as usize || i == CLAMPED_DIAMOND as usize),
+                        );
+                        f(&raw mut cfg[SS_CFG_SRC as usize][i], y_s, lvl);
+                        f(&raw mut cfg[SS_CFG_LOOKAHEAD as usize][i], src_s, lvl);
+                    }
+                    av1_init_motion_fpf(&raw mut cfg[SS_CFG_FPF as usize][DIAMOND as usize], fpf_s);
+                }
+                let d = cfg[SS_CFG_FPF as usize][DIAMOND as usize];
+                for i in (NSTEP as usize)..(NUM_DISTINCT_SEARCH_METHODS as usize) {
+                    cfg[SS_CFG_FPF as usize][i] = d;
+                }
+            });
         }
-        self.with_cpi(|p| {
-            let cfg = &mut p.mv_search_params.search_site_cfg;
-            // SAFETY: `av1_init_motion_compensation[i]` and `av1_init_motion_fpf` initialize search-site config entries.
+
+        #[inline]
+        pub(super) fn check_overshoot_cbr(&mut self, mut q: i32) -> Option<i32> {
+            // SAFETY: `self.cpi` is valid.
+            unsafe { (av1_encodedframe_overshoot_cbr(self.cpi, &raw mut q) != 0).then_some(q) }
+        }
+
+        #[inline]
+        pub(super) fn pack_bitstream(
+            &mut self,
+            dest: &mut [MaybeUninit<u8>],
+            size: &mut usize,
+            tid: &mut i32,
+        ) -> i32 {
+            // SAFETY: `self.cpi` and `dest` (writable for `dest.len()` bytes) are valid.
             unsafe {
-                for i in (DIAMOND as usize)..(NUM_DISTINCT_SEARCH_METHODS as usize) {
-                    let (f, lvl) = (
-                        av1_init_motion_compensation[i].expect("non-null"),
-                        i32::from(i == NSTEP_8PT as usize || i == CLAMPED_DIAMOND as usize),
-                    );
-                    f(&raw mut cfg[SS_CFG_SRC as usize][i], y_s, lvl);
-                    f(&raw mut cfg[SS_CFG_LOOKAHEAD as usize][i], src_s, lvl);
-                }
-                av1_init_motion_fpf(&raw mut cfg[SS_CFG_FPF as usize][DIAMOND as usize], fpf_s);
+                av1_pack_bitstream(
+                    self.cpi,
+                    dest.as_mut_ptr().cast::<u8>(),
+                    dest.len(),
+                    size as *mut usize,
+                    tid as *mut i32,
+                )
             }
-            let d = cfg[SS_CFG_FPF as usize][DIAMOND as usize];
-            for i in (NSTEP as usize)..(NUM_DISTINCT_SEARCH_METHODS as usize) {
-                cfg[SS_CFG_FPF as usize][i] = d;
-            }
-        });
-    }
-
-    #[inline]
-    fn check_overshoot_cbr(&mut self, mut q: i32) -> Option<i32> {
-        // SAFETY: `self.cpi` is valid.
-        unsafe { (av1_encodedframe_overshoot_cbr(self.cpi, &raw mut q) != 0).then_some(q) }
-    }
-
-    #[inline]
-    fn pack_bitstream(&mut self, dest: OutBuf<'_>, size: &mut usize, tid: &mut i32) -> i32 {
-        // SAFETY: `self.cpi` and `dest` (writable for `dest.len`) are valid.
-        unsafe {
-            av1_pack_bitstream(
-                self.cpi,
-                dest.ptr,
-                dest.len,
-                size as *mut usize,
-                tid as *mut i32,
-            )
         }
-    }
 
-    #[inline]
-    fn postencode_drop_cbr(&mut self, size: &mut usize) -> bool {
-        // SAFETY: `self.cpi` is valid.
-        unsafe { av1_postencode_drop_cbr(self.cpi, size as *mut usize) != 0 }
-    }
-
-    #[inline]
-    fn superres_rdmult(&mut self) -> i64 {
-        let (bd, ut, q, tun, md) = self.with_cpi(|p| {
-            let pp = p.ppi.as_ref().unwrap();
-            (
-                pp.seq_params.bit_depth,
-                pp.gf_group.update_type[*p.gf_frame_index as usize],
-                p.quant_params.base_qindex,
-                p.oxcf.tune_cfg.tuning,
-                p.oxcf.mode,
-            )
-        });
-        // SAFETY: pure read-only RD multiplier lookup.
-        unsafe { av1_compute_rd_mult_based_on_qindex(bd, ut, q, tun, md) as i64 }
-    }
-
-    #[inline]
-    fn yv12_subsampling_hbd(&self, sd: Yv12Ref<'_>) -> (i32, i32, i32) {
-        // SAFETY: `sd.ptr` is a valid non-null `YV12_BUFFER_CONFIG`.
-        unsafe {
-            (
-                (*sd.ptr).subsampling_x,
-                (*sd.ptr).subsampling_y,
-                i32::from((*sd.ptr).flags & YV12_FLAG_HIGHBITDEPTH != 0),
-            )
+        #[inline]
+        pub(super) fn postencode_drop_cbr(&mut self, size: &mut usize) -> bool {
+            // SAFETY: `self.cpi` is valid.
+            unsafe { av1_postencode_drop_cbr(self.cpi, size as *mut usize) != 0 }
         }
-    }
 
-    #[inline]
-    fn run_encode_strategy(&mut self, cd: &mut AV1_COMP_DATA) -> i32 {
-        let use_svc = self.with_cpi(|p| *p.ppi.as_ref().unwrap().use_svc != 0);
-        let (fs, lf, ts, te, pl) = (
-            &raw mut cd.frame_size,
-            &raw mut cd.lib_flags,
-            &raw mut cd.ts_frame_start,
-            &raw mut cd.ts_frame_end,
-            &raw mut cd.pop_lookahead,
-        );
-        let (cx, sz, tr, fl) = (
-            cd.cx_data as *mut u8,
-            cd.cx_data_sz,
-            cd.timestamp_ratio,
-            cd.flush,
-        );
-        // SAFETY: `self.cpi` and `cd` (`cx_data` writable for `cx_data_sz`) are valid.
-        unsafe {
-            let (cpi, cm) = (self.cpi, &raw mut (*self.cpi).common);
-            if use_svc {
-                av1_one_pass_cbr_svc_start_layer(cpi);
-            }
-            av1_set_high_precision_mv(cpi, 1, 0);
-            if assign_cur_frame_new_fb(cm).is_null() {
-                aom_internal_error((*cm).error, AOM_CODEC_ERROR, ERR_CUR_FB.as_ptr().cast());
-            }
-            av1_encode_strategy(cpi, fs, cx, sz, lf, ts, te, tr, pl, fl)
+        #[inline]
+        pub(super) fn superres_rdmult(&mut self) -> i64 {
+            let (bd, ut, q, tun, md) = self.with_cpi_ppi(|p| {
+                let pp = p.ppi.as_ref().unwrap();
+                (
+                    pp.seq_params.bit_depth,
+                    pp.gf_group.update_type[*p.gf_frame_index as usize],
+                    p.quant_params.base_qindex,
+                    p.oxcf.tune_cfg.tuning,
+                    p.oxcf.mode,
+                )
+            });
+            // SAFETY: pure read-only RD multiplier lookup.
+            unsafe { av1_compute_rd_mult_based_on_qindex(bd, ut, q, tun, md) as i64 }
         }
-    }
 
-    #[inline]
-    fn install_roi_map(&mut self, src: &[u8]) -> i32 {
-        // SAFETY: `self.cpi` is valid; allocates and copies `src.len()` bytes.
-        unsafe {
-            let roi = &raw mut (*self.cpi).roi;
-            if !(*roi).roi_map.is_null() {
-                aom_free((*roi).roi_map as *mut _);
-                (*roi).roi_map = ::core::ptr::null_mut();
-            }
-            let nm = aom_malloc(src.len()) as *mut u8;
-            (*roi).roi_map = nm;
-            if nm.is_null() {
-                return AOM_CODEC_MEM_ERROR as i32;
-            }
-            ::core::ptr::copy_nonoverlapping(src.as_ptr(), nm, src.len());
-            AOM_CODEC_OK as i32
-        }
-    }
-
-    #[inline]
-    fn with_active_map_buf<R>(&mut self, len: usize, f: impl FnOnce(&mut [u8]) -> R) -> R {
-        // SAFETY: `active_map.map` is allocated for `len` initialized bytes.
-        let s = unsafe { ::core::slice::from_raw_parts_mut((*self.cpi).active_map.map, len) };
-        f(s)
-    }
-
-    #[inline]
-    fn with_seg_map_buf<R>(
-        &self,
-        enabled: bool,
-        len: usize,
-        f: impl FnOnce(Option<&[u8]>) -> R,
-    ) -> R {
-        // SAFETY: when `enabled`, `enc_seg.map` is allocated for `len` bytes.
-        let s =
-            unsafe { enabled.then(|| ::core::slice::from_raw_parts((*self.cpi).enc_seg.map, len)) };
-        f(s)
-    }
-
-    fn set_mv_search_params(&mut self) {
-        self.with_cpi(|p| {
-            let ut = p.ppi.as_ref().unwrap().gf_group.update_type[*p.gf_frame_index as usize];
-            let io = p.current_frame.frame_type as i32 == KEY_FRAME as i32
-                || p.current_frame.frame_type as i32 == INTRA_ONLY_FRAME as i32;
-            core::update_mv_search_params(
-                p.mv_search_params,
-                *p.width,
-                *p.height,
-                p.sf.mv_sf.auto_mv_step_size,
-                io,
-                *p.show_frame,
-                ut,
-                *p.do_frame_data_update,
+        #[inline]
+        pub(super) fn run_encode_strategy(&mut self, cd: &mut AV1_COMP_DATA) -> i32 {
+            let use_svc = self.with_cpi_ppi(|p| *p.ppi.as_ref().unwrap().use_svc != 0);
+            let (fs, lf, ts, te, pl) = (
+                &raw mut cd.frame_size,
+                &raw mut cd.lib_flags,
+                &raw mut cd.ts_frame_start,
+                &raw mut cd.ts_frame_end,
+                &raw mut cd.pop_lookahead,
             );
-        });
-    }
-
-    fn derive_skip_postproc(&mut self, ul: i32, uc: i32, us: i32, ur: i32) -> u32 {
-        self.with_cpi(|p| {
-            let pp = p.ppi.as_ref().unwrap();
-            core::derive_skip_apply_postproc_filters(
-                pp.rtc_ref.non_reference_frame,
-                p.oxcf.algo_cfg.skip_postproc_filtering,
-                *pp.b_calculate_psnr,
-                p.oxcf.mode,
-                p.sf.lpf_sf.cdef_pick_method,
-                ul != 0,
-                uc != 0,
-                us != 0,
-                ur != 0,
-            )
-        })
-    }
-
-    fn init_ref_map_pair_safe(&mut self, out: &mut [MaybeUninit<RefFrameMapPair>; 8]) {
-        let (is_kf, rfm) = self.with_cpi(|p| {
-            (
-                p.ppi.as_ref().unwrap().gf_group.update_type[*p.gf_frame_index as usize] as i32
-                    == KF_UPDATE as i32,
-                *p.ref_frame_map,
-            )
-        });
-        let mut entries: [Option<(usize, i32, u32, u32)>; 8] = [None; 8];
-        if !is_kf {
-            for (i, slot) in entries.iter_mut().enumerate() {
-                let b = rfm[i];
-                if !b.is_null() {
-                    // SAFETY: non-null `ref_frame_map[i]` points to an initialized `RefCntBuffer`.
-                    *slot = Some(unsafe {
-                        (
-                            b as usize,
-                            (*b).ref_count,
-                            (*b).display_order_hint,
-                            (*b).pyramid_level,
-                        )
-                    });
+            let (cx, sz, tr, fl) = (
+                cd.cx_data as *mut u8,
+                cd.cx_data_sz,
+                cd.timestamp_ratio,
+                cd.flush,
+            );
+            // SAFETY: `self.cpi` and `cd` (`cx_data` writable for `cx_data_sz`) are valid.
+            unsafe {
+                let (cpi, cm) = (self.cpi, &raw mut (*self.cpi).common);
+                if use_svc {
+                    av1_one_pass_cbr_svc_start_layer(cpi);
                 }
+                av1_set_high_precision_mv(cpi, 1, 0);
+                if assign_cur_frame_new_fb(cm).is_null() {
+                    aom_internal_error((*cm).error, AOM_CODEC_ERROR, ERR_CUR_FB.as_ptr().cast());
+                }
+                av1_encode_strategy(cpi, fs, cx, sz, lf, ts, te, tr, pl, fl)
             }
         }
-        core::init_ref_map_pair(is_kf, entries, out);
-    }
 
-    fn get_preview_frame(&mut self, dest: &mut YV12_BUFFER_CONFIG) -> i32 {
-        let (ok, w, h, sx, sy) = self.with_cpi(|p| {
-            let s = &p.ppi.as_ref().unwrap().seq_params;
-            (
-                *p.show_frame != 0 && !p.oxcf.algo_cfg.skip_postproc_filtering,
-                *p.width,
-                *p.height,
-                s.subsampling_x,
-                s.subsampling_y,
-            )
-        });
-        if !ok {
-            return -1;
+        #[inline]
+        pub(super) fn install_roi_map(&mut self, src: &[u8]) -> i32 {
+            // SAFETY: `self.cpi` is valid; allocates and copies `src.len()` bytes.
+            unsafe {
+                let roi = &raw mut (*self.cpi).roi;
+                if !(*roi).roi_map.is_null() {
+                    aom_free((*roi).roi_map as *mut _);
+                    (*roi).roi_map = ::core::ptr::null_mut();
+                }
+                let nm = aom_malloc(src.len()) as *mut u8;
+                (*roi).roi_map = nm;
+                if nm.is_null() {
+                    return AOM_CODEC_MEM_ERROR as i32;
+                }
+                ::core::ptr::copy_nonoverlapping(src.as_ptr(), nm, src.len());
+                AOM_CODEC_OK as i32
+            }
         }
-        // SAFETY: `self.cpi` has valid `common.cur_frame` (checked for null).
-        let Some(buf) = (unsafe {
-            let cf = (*self.cpi).common.cur_frame;
-            (!cf.is_null()).then(|| (*cf).buf)
-        }) else {
-            return -1;
-        };
-        *dest = buf;
-        fill_preview_dims(dest, w, h, sx, sy);
-        0
+
+        #[inline]
+        pub(super) fn with_active_map_buf<R>(
+            &mut self,
+            len: usize,
+            f: impl FnOnce(&mut [u8]) -> R,
+        ) -> R {
+            // SAFETY: `active_map.map` is allocated for `len` initialized bytes.
+            let s = unsafe { ::core::slice::from_raw_parts_mut((*self.cpi).active_map.map, len) };
+            f(s)
+        }
+
+        #[inline]
+        pub(super) fn with_seg_map_buf<R>(
+            &self,
+            enabled: bool,
+            len: usize,
+            f: impl FnOnce(Option<&[u8]>) -> R,
+        ) -> R {
+            // SAFETY: when `enabled`, `enc_seg.map` is allocated for `len` bytes.
+            let s = unsafe {
+                enabled.then(|| ::core::slice::from_raw_parts((*self.cpi).enc_seg.map, len))
+            };
+            f(s)
+        }
+
+        pub(super) fn set_mv_search_params(&mut self) {
+            self.with_cpi_ppi(|p| {
+                let ut = p.ppi.as_ref().unwrap().gf_group.update_type[*p.gf_frame_index as usize];
+                let io = p.current_frame.frame_type as i32 == KEY_FRAME as i32
+                    || p.current_frame.frame_type as i32 == INTRA_ONLY_FRAME as i32;
+                core::update_mv_search_params(
+                    p.mv_search_params,
+                    *p.width,
+                    *p.height,
+                    p.sf.mv_sf.auto_mv_step_size,
+                    io,
+                    *p.show_frame,
+                    ut,
+                    *p.do_frame_data_update,
+                );
+            });
+        }
+
+        pub(super) fn derive_skip_postproc(&mut self, ul: i32, uc: i32, us: i32, ur: i32) -> u32 {
+            self.with_cpi_ppi(|p| {
+                let pp = p.ppi.as_ref().unwrap();
+                core::derive_skip_apply_postproc_filters(
+                    pp.rtc_ref.non_reference_frame,
+                    p.oxcf.algo_cfg.skip_postproc_filtering,
+                    *pp.b_calculate_psnr,
+                    p.oxcf.mode,
+                    p.sf.lpf_sf.cdef_pick_method,
+                    ul != 0,
+                    uc != 0,
+                    us != 0,
+                    ur != 0,
+                )
+            })
+        }
+
+        pub(super) fn init_ref_map_pair_safe(
+            &mut self,
+            out: &mut [MaybeUninit<RefFrameMapPair>; 8],
+        ) {
+            let (is_kf, rfm) = self.with_cpi_ppi(|p| {
+                (
+                    p.ppi.as_ref().unwrap().gf_group.update_type[*p.gf_frame_index as usize] as i32
+                        == KF_UPDATE as i32,
+                    *p.ref_frame_map,
+                )
+            });
+            let mut entries: [Option<(usize, i32, u32, u32)>; 8] = [None; 8];
+            if !is_kf {
+                for (i, slot) in entries.iter_mut().enumerate() {
+                    let b = rfm[i];
+                    if !b.is_null() {
+                        // SAFETY: non-null `ref_frame_map[i]` points to an initialized `RefCntBuffer`.
+                        *slot = Some(unsafe {
+                            (
+                                b as usize,
+                                (*b).ref_count,
+                                (*b).display_order_hint,
+                                (*b).pyramid_level,
+                            )
+                        });
+                    }
+                }
+            }
+            core::init_ref_map_pair(is_kf, entries, out);
+        }
+
+        pub(super) fn get_preview_frame(&mut self, dest: &mut YV12_BUFFER_CONFIG) -> i32 {
+            let (ok, w, h, sx, sy) = self.with_cpi_ppi(|p| {
+                let s = p.ppi.as_ref().unwrap().seq_params;
+                (
+                    *p.show_frame != 0 && !p.oxcf.algo_cfg.skip_postproc_filtering,
+                    *p.width,
+                    *p.height,
+                    s.subsampling_x,
+                    s.subsampling_y,
+                )
+            });
+            if !ok {
+                return -1;
+            }
+            // SAFETY: `self.cpi` has valid `common.cur_frame` (checked for null).
+            let Some(buf) = (unsafe {
+                let cf = (*self.cpi).common.cur_frame;
+                (!cf.is_null()).then(|| (*cf).buf)
+            }) else {
+                return -1;
+            };
+            *dest = buf;
+            fill_preview_dims(dest, w, h, sx, sy);
+            0
+        }
     }
 }
+
+use env_boundary::{CfgCall, EncCall, EncEnv, EncParts, PpiCall, PpiEnv};
 
 // ---- Boundary shims: MI callbacks, public predicates, lifecycle, and frame entry points ----
 
@@ -11774,7 +12021,7 @@ pub(crate) extern "C-unwind" fn is_switchable_motion_mode_allowed(
     core::is_switchable_motion_mode_allowed(allow_warped_motion, enable_obmc)
 }
 
-// SAFETY: `cpi`, `dq`, `dlf`, `sk`, `rf` (8 `i32`s each), and optional `map` (`rows*cols`) must be valid.
+// SAFETY: `cpi`, `dq`, `dlf`, `sk`, `rf` (8 `i32`s each), and optional `map` (`rows*cols` when dimensions match `mi_rows*mi_cols`) must be valid.
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C-unwind" fn av1_set_roi_map(
     cpi: *mut AV1_COMP,
@@ -11786,8 +12033,13 @@ pub unsafe extern "C-unwind" fn av1_set_roi_map(
     sk: *mut i32,
     rf: *mut i32,
 ) -> i32 {
-    let m = (!map.is_null())
-        .then(|| ::core::slice::from_raw_parts(map, rows.wrapping_mul(cols) as usize));
+    let mp = &(*cpi).common.mi_params;
+    let dims_ok = mp.mi_rows >= 0
+        && mp.mi_cols >= 0
+        && mp.mi_rows as u32 == rows
+        && mp.mi_cols as u32 == cols;
+    let m = (!map.is_null() && dims_ok)
+        .then(|| ::core::slice::from_raw_parts(map, (rows as usize) * (cols as usize)));
     core::set_roi_map(
         &mut EncEnv::new(cpi),
         m,
@@ -11800,27 +12052,34 @@ pub unsafe extern "C-unwind" fn av1_set_roi_map(
     )
 }
 
-// SAFETY: `cpi` and optional `new_map` (`rows*cols` bytes) must be valid.
+// SAFETY: `cpi` and optional `new_map` (`rows*cols` bytes when dimensions match `mb_rows*mb_cols`) must be valid.
 pub unsafe extern "C-unwind" fn av1_set_active_map(
     cpi: *mut AV1_COMP,
     new_map: *mut u8,
     rows: i32,
     cols: i32,
 ) -> i32 {
-    let m = (!new_map.is_null() && rows >= 0 && cols >= 0)
-        .then(|| ::core::slice::from_raw_parts(new_map, (rows * cols) as usize));
+    let mp = &(*cpi).common.mi_params;
+    let dims_ok = rows >= 0 && cols >= 0 && rows == mp.mb_rows && cols == mp.mb_cols;
+    let m = (!new_map.is_null() && dims_ok)
+        .then(|| ::core::slice::from_raw_parts(new_map, (rows as usize) * (cols as usize)));
     core::set_active_map(&mut EncEnv::new(cpi), m, rows, cols)
 }
 
-// SAFETY: `cpi` and optional `new_map` (`rows*cols` writable bytes) must be valid.
+// SAFETY: `cpi` and optional `new_map` (`rows*cols` writable bytes when dimensions match `mb_rows*mb_cols`) must be valid.
 pub unsafe extern "C-unwind" fn av1_get_active_map(
     cpi: *mut AV1_COMP,
     new_map: *mut u8,
     rows: i32,
     cols: i32,
 ) -> i32 {
-    let out = (!new_map.is_null() && rows >= 0 && cols >= 0).then(|| {
-        ::core::slice::from_raw_parts_mut(new_map.cast::<MaybeUninit<u8>>(), (rows * cols) as usize)
+    let mp = &(*cpi).common.mi_params;
+    let dims_ok = rows >= 0 && cols >= 0 && rows == mp.mb_rows && cols == mp.mb_cols;
+    let out = (!new_map.is_null() && dims_ok).then(|| {
+        ::core::slice::from_raw_parts_mut(
+            new_map.cast::<MaybeUninit<u8>>(),
+            (rows as usize) * (cols as usize),
+        )
     });
     core::get_active_map(&mut EncEnv::new(cpi), out, rows, cols)
 }
@@ -12254,17 +12513,15 @@ pub unsafe extern "C-unwind" fn av1_encode(
     fp: *const EncodeFrameParams,
     fsz: *mut usize,
 ) -> i32 {
-    core::encode(
-        &mut EncEnv::new(cpi),
-        OutBuf {
-            ptr: dest,
-            len,
-            _m: ::core::marker::PhantomData,
+    let dest_slice = ::core::slice::from_raw_parts_mut(
+        if dest.is_null() {
+            ::core::ptr::NonNull::dangling().as_ptr()
+        } else {
+            dest.cast::<MaybeUninit<u8>>()
         },
-        &*fi,
-        &*fp,
-        &mut *fsz,
-    )
+        len,
+    );
+    core::encode(&mut EncEnv::new(cpi), dest_slice, &*fi, &*fp, &mut *fsz)
 }
 
 // SAFETY: `cpi` and `sd` must be valid, non-null pointers to initialized structs.
@@ -12275,16 +12532,7 @@ pub unsafe extern "C-unwind" fn av1_receive_raw_frame(
     ts: i64,
     te: i64,
 ) -> i32 {
-    core::receive_raw_frame(
-        &mut EncEnv::new(cpi),
-        fl,
-        Yv12Ref {
-            ptr: sd,
-            _m: ::core::marker::PhantomData,
-        },
-        ts,
-        te,
-    )
+    core::receive_raw_frame(&mut EncEnv::new(cpi), fl, &*sd, ts, te)
 }
 
 // SAFETY: `cpi` and `cd` must be valid, non-null pointers to initialized structs with valid `ppi`.
@@ -13177,6 +13425,101 @@ mod tests {
             &mut q_high_at_cap
         ));
         assert_eq!((q_above, q_low_at_cap, q_high_at_cap), (170, 100, 160));
+    }
+
+    #[test]
+    fn test_enc_env_concurrent_fpmt_shared_ppi_miri() {
+        fn boxed_zeroed<T>() -> Box<T> {
+            let layout = ::core::alloc::Layout::new::<T>();
+            // SAFETY: all-zero bit pattern is valid for the C struct fields inspected below.
+            unsafe {
+                let ptr = std::alloc::alloc_zeroed(layout).cast::<T>();
+                assert!(!ptr.is_null());
+                Box::from_raw(ptr)
+            }
+        }
+
+        let mut ppi = boxed_zeroed::<AV1_PRIMARY>();
+        ppi.seq_params.monochrome = 0;
+        ppi.seq_params.enable_cdef = 1;
+        ppi.seq_params.enable_restoration = 1;
+        ppi.lap_enabled = 0;
+        ppi.use_svc = 0;
+        ppi.gf_group.frame_parallel_level[1] = 1;
+        ppi.gf_group.frame_parallel_level[2] = 2;
+
+        let mut cpi0 = boxed_zeroed::<AV1_COMP>();
+        let mut cpi1 = boxed_zeroed::<AV1_COMP>();
+        cpi0.ppi = &raw mut *ppi;
+        cpi1.ppi = &raw mut *ppi;
+        cpi0.gf_frame_index = 1;
+        cpi1.gf_frame_index = 2;
+
+        #[derive(Copy, Clone)]
+        struct SendPtr<T>(*mut T);
+        impl<T> SendPtr<T> {
+            fn get(self) -> *mut T {
+                self.0
+            }
+        }
+        // SAFETY: test-only wrapper passing disjoint raw pointers into `std::thread::scope`.
+        unsafe impl<T> Send for SendPtr<T> {}
+        // SAFETY: test-only wrapper sharing disjoint raw pointers across `std::thread::scope`.
+        unsafe impl<T> Sync for SendPtr<T> {}
+
+        let cpi0_ptr = SendPtr(&raw mut *cpi0);
+        let cpi1_ptr = SendPtr(&raw mut *cpi1);
+        let barrier = std::sync::Barrier::new(2);
+
+        std::thread::scope(|s| {
+            let b_ref = &barrier;
+            let worker = s.spawn(move || {
+                b_ref.wait();
+                for i in 0..8 {
+                    // SAFETY: `cpi1_ptr` is exclusively owned by worker 1; `ppi` is shared
+                    // read-only across concurrent FPMT workers via `with_cpi_ppi`.
+                    let (fpl, np, cdef) = unsafe {
+                        let mut env = EncEnv::new(cpi1_ptr.get());
+                        env.with_cpi(|p| {
+                            *p.speed = i;
+                            *p.num_frame_recode = i;
+                        });
+                        env.with_cpi_ppi(|p| {
+                            let q = p.ppi.as_ref().expect("ppi");
+                            (
+                                q.gf_group.frame_parallel_level[*p.gf_frame_index as usize],
+                                core::num_planes_p(p),
+                                core::is_cdef_used_p(p),
+                            )
+                        })
+                    };
+                    assert_eq!((fpl, np, cdef), (2, 3, true));
+                }
+            });
+
+            barrier.wait();
+            for i in 0..8 {
+                // SAFETY: `cpi0_ptr` is exclusively owned by worker 0; `ppi` is shared
+                // read-only across concurrent FPMT workers via `with_cpi_ppi`.
+                let (fpl, np, lr) = unsafe {
+                    let mut env = EncEnv::new(cpi0_ptr.0);
+                    env.with_cpi(|p| {
+                        *p.speed = i + 1;
+                        p.features.disable_cdf_update = (i & 1) != 0;
+                    });
+                    env.with_cpi_ppi(|p| {
+                        let q = p.ppi.as_ref().expect("ppi");
+                        (
+                            q.gf_group.frame_parallel_level[*p.gf_frame_index as usize],
+                            core::num_planes_p(p),
+                            core::is_restoration_used_p(p),
+                        )
+                    })
+                };
+                assert_eq!((fpl, np, lr), (1, 3, true));
+            }
+            worker.join().expect("worker panicked");
+        });
     }
 
     #[cfg(all(feature = "encode", not(miri)))]
