@@ -1885,19 +1885,28 @@ mod raw_host {
     }
 
     #[inline(always)]
-    fn pad_col_u8(dst: &mut [u8], st: usize, n: usize) {
-        let p = dst[(n - 1) * st - 1];
-        for i in 0..n {
-            dst[(n + i) * st - 1] = p;
+    fn set_chroma_subsampling(planes: &mut [MACROBLOCKD_PLANE; 3], ss_x: i32, ss_y: i32) {
+        for p in &mut planes[1..3] {
+            (p.subsampling_x, p.subsampling_y) = (ss_x, ss_y);
         }
     }
 
     #[inline(always)]
-    fn pad_col_u16(dst: &mut [u16], st: usize, n: usize) {
-        let p = dst[(n - 1) * st - 1];
-        for i in 0..n {
-            dst[(n + i) * st - 1] = p;
-        }
+    fn config_tpl_subpel(sms: &mut SUBPEL_MOTION_SEARCH_PARAMS, stop: SUBPEL_FORCE_STOP) {
+        sms.forced_stop = stop;
+        sms.var_params.subpel_search_type = USE_2_TAPS as SUBPEL_SEARCH_TYPE;
+        sms.mv_cost_params.mv_cost_type = MV_COST_NONE as MV_COST_TYPE;
+    }
+
+    #[inline(always)]
+    fn assert_subpel_in_range(ok: bool) {
+        c_assert!(
+            ok,
+            c"av1_is_subpelmv_in_range(&ms_params.mv_limits, subpel_start_mv)",
+            c"upstream/aom/av1/encoder/tpl_model.c",
+            341,
+            c"motion_estimation"
+        );
     }
 
     #[inline(always)]
@@ -1950,25 +1959,33 @@ mod raw_host {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     #[inline(always)]
-    fn fill_mi_grid(
-        mi: &mut [*mut MB_MODE_INFO],
-        mbmi: *mut MB_MODE_INFO,
+    fn mi_grid_fill_bounds(
         mw: i32,
         mh: i32,
         mi_st: i32,
+        mi_row: i32,
+        mi_col: i32,
+        mi_rows: i32,
+        mi_cols: i32,
         right_e: i32,
         bot_e: i32,
-    ) {
-        let (mx, my) = (
-            (right_e >> (3 + MI_SIZE_LOG2)) + mw,
-            (bot_e >> (3 + MI_SIZE_LOG2)) + mh,
-        );
-        for idy in 0..mh.min(my) {
-            for idx in 0..mw.min(mx) {
-                mi[(idx + idy * mi_st) as usize] = mbmi;
-            }
+    ) -> (usize, usize) {
+        let mx = i64::from(right_e >> (3 + MI_SIZE_LOG2)) + i64::from(mw);
+        let my = i64::from(bot_e >> (3 + MI_SIZE_LOG2)) + i64::from(mh);
+        let w = i64::from(mw).min(mx).max(0);
+        let h = i64::from(mh).min(my).max(0);
+        if w > 0 && h > 0 {
+            assert!(
+                mi_st > 0
+                    && i64::from(mi_col) + w <= i64::from(mi_st)
+                    && i64::from(mi_col) + w <= i64::from(mi_cols)
+                    && i64::from(mi_row) + h <= i64::from(mi_rows),
+                "tpl finish_block mi_grid OOB"
+            );
         }
+        (w as usize, h as usize)
     }
 
     #[inline(always)]
@@ -2105,8 +2122,6 @@ mod raw_host {
         s_w: i32,
         d_st: i32,
         uv_st: i32,
-        ss_x: i32,
-        ss_y: i32,
         sb: *mut u8,
         rb: [*mut u8; 3],
         hbd: bool,
@@ -2168,10 +2183,11 @@ mod raw_host {
             &'b mut [i32; 5],
             &'b mut FULLPEL_MV_STATS,
         ),
-        MeSubpelPrep(MV, FULLPEL_MV, &'b mut [i32; 5]),
-        MeSubpelRun(
-            &'b mut SUBPEL_MOTION_SEARCH_PARAMS,
+        MeSubpel(
             MV,
+            MV,
+            SUBPEL_FORCE_STOP,
+            &'b mut [i32; 5],
             &'b mut FULLPEL_MV_STATS,
         ),
         InterCfg(usize),
@@ -2208,7 +2224,6 @@ mod raw_host {
         Begin(BeginRawOut),
         MePrep(*mut u8, i32, i32, i32, i32),
         MeFull(u32, FULLPEL_MV, SUBPEL_FORCE_STOP),
-        MeSubPrep(Box<SUBPEL_MOTION_SEARCH_PARAMS>, bool),
         MeSubRun(u32, MV),
         InterCfg(bool, i32),
         CompMvs([int_mv; 2]),
@@ -2271,6 +2286,11 @@ mod raw_host {
                         &raw const (*cb).c2rust_unnamed_4.c2rust_unnamed,
                     );
                     let hbd = is_cur_buf_hbd(xd) != 0;
+                    set_chroma_subsampling(
+                        &mut (*xd).plane,
+                        (*cb).subsampling_x,
+                        (*cb).subsampling_y,
+                    );
                     set_mode_info_offsets(mp, &raw mut (*cpi).mbmi_ext_info, h.x, xd, mr, mc);
                     let tile = (*xd).tile;
                     set_mi_row_col(
@@ -2292,8 +2312,6 @@ mod raw_host {
                         s_w: (*cb).c2rust_unnamed.c2rust_unnamed.y_width,
                         d_st: (*rp).c2rust_unnamed_3.c2rust_unnamed.y_stride,
                         uv_st: (*rp).c2rust_unnamed_3.c2rust_unnamed.uv_stride,
-                        ss_x: (*cb).subsampling_x,
-                        ss_y: (*cb).subsampling_y,
                         sb: (*sb).y_buffer,
                         rb: [(*rb).y_buffer, (*rb).u_buffer, (*rb).v_buffer],
                         hbd,
@@ -2316,15 +2334,19 @@ mod raw_host {
                     RefSt(ok, ok && (*td).src_ref_frame[r] == (*td).ref_frame[r])
                 }
                 PadCol(pl, off, st, n, hbd) => {
-                    let (dst, len) = (h.rec_buffer_pool[pl].offset(off), (2 * n * st) as usize);
+                    let (st, n) = (st as isize, n as isize);
                     if hbd {
-                        pad_col_u16(
-                            slice::from_raw_parts_mut(CONVERT_TO_SHORTPTR(dst), len),
-                            st as usize,
-                            n as usize,
-                        );
+                        let d = CONVERT_TO_SHORTPTR(h.rec_buffer_pool[pl].wrapping_offset(off));
+                        let p = *d.offset((n - 1) * st - 1);
+                        for i in 0..n {
+                            *d.offset((n + i) * st - 1) = p;
+                        }
                     } else {
-                        pad_col_u8(slice::from_raw_parts_mut(dst, len), st as usize, n as usize);
+                        let d = h.rec_buffer_pool[pl].offset(off);
+                        let p = *d.offset((n - 1) * st - 1);
+                        for i in 0..n {
+                            *d.offset((n + i) * st - 1) = p;
+                        }
                     }
                     Unit
                 }
@@ -2482,20 +2504,20 @@ mod raw_host {
                     ) as u32;
                     RowPrimOut::MeFull(bsme, fmv, (*sf).subpel_force_stop)
                 }
-                MeSubpelPrep(mut cmv, bfmv, cl) => {
-                    let mut sms: Box<SUBPEL_MOTION_SEARCH_PARAMS> = Box::new(mem::zeroed());
+                MeSubpel(mut cmv, sub_s, stop, cl, stats) => {
+                    let mut sms: SUBPEL_MOTION_SEARCH_PARAMS = mem::zeroed();
                     av1_make_default_subpel_ms_params(
-                        &raw mut *sms,
+                        &raw mut sms,
                         cpi,
                         h.x,
                         h.bsize,
                         &raw mut cmv,
                         cl.as_mut_ptr(),
                     );
-                    let ok = av1_is_subpelmv_in_range(&raw const sms.mv_limits, mv_of(&bfmv)) != 0;
-                    MeSubPrep(sms, ok)
-                }
-                MeSubpelRun(sms, sub_s, stats) => {
+                    config_tpl_subpel(&mut sms, stop);
+                    assert_subpel_in_range(
+                        av1_is_subpelmv_in_range(&raw const sms.mv_limits, sub_s) != 0,
+                    );
                     let (mut bmv, mut dist, mut sse) = (MV { row: 0, col: 0 }, 0i32, 0u32);
                     let sme = (*cpi)
                         .mv_search_params
@@ -2503,7 +2525,7 @@ mod raw_host {
                         .expect("non-null")(
                         xd,
                         cm,
-                        sms,
+                        &raw mut sms,
                         sub_s,
                         stats,
                         &raw mut bmv,
@@ -2747,15 +2769,23 @@ mod raw_host {
                         tpl_panic("null xd.mi");
                     }
                     let mi_st = (*cm).mi_params.mi_stride;
-                    fill_mi_grid(
-                        slice::from_raw_parts_mut((*xd).mi, (mh * mi_st) as usize),
-                        *(*xd).mi,
+                    let (w, ht) = mi_grid_fill_bounds(
                         mw,
                         mh,
                         mi_st,
+                        h.mi_row,
+                        h.mi_col,
+                        h.mi_rows,
+                        h.mi_cols,
                         (*xd).mb_to_right_edge,
                         (*xd).mb_to_bottom_edge,
                     );
+                    if w > 0 {
+                        let (mi, mbmi) = ((*xd).mi, *(*xd).mi);
+                        for idy in 0..ht {
+                            slice::from_raw_parts_mut(mi.add(idy * mi_st as usize), w).fill(mbmi);
+                        }
+                    }
                     let tf = (*td).tpl_frame.offset((*td).frame_idx as isize);
                     if (*tf).tpl_stats_ptr.is_null() {
                         tpl_panic("null tpl_stats_ptr");
@@ -3103,25 +3133,10 @@ mod raw_host {
                     },
                 );
             }
-            let RowPrimOut::MeSubPrep(mut sms, in_range) =
-                self.row_prim(RowPrim::MeSubpelPrep(cmv_mv, bfmv, &mut cl))
-            else {
-                unreachable!()
-            };
-            sms.forced_stop = stop;
-            sms.var_params.subpel_search_type = USE_2_TAPS as SUBPEL_SEARCH_TYPE;
-            sms.mv_cost_params.mv_cost_type = MV_COST_NONE as MV_COST_TYPE;
             stats.err_cost = 0;
             let sub_s = mv_of(&bfmv);
-            c_assert!(
-                in_range,
-                c"av1_is_subpelmv_in_range(&ms_params.mv_limits, subpel_start_mv)",
-                c"upstream/aom/av1/encoder/tpl_model.c",
-                341,
-                c"motion_estimation"
-            );
             let RowPrimOut::MeSubRun(sme, bmv) =
-                self.row_prim(RowPrim::MeSubpelRun(&mut sms, sub_s, &mut stats))
+                self.row_prim(RowPrim::MeSubpel(cmv_mv, sub_s, stop, &mut cl, &mut stats))
             else {
                 unreachable!()
             };
@@ -3186,25 +3201,7 @@ mod raw_host {
             )) else {
                 unreachable!()
             };
-            let mi_cols = self.mi_cols;
-            let p8 = self.with_x_mut(|x, tb| {
-                let xd = &mut x.e_mbd;
-                (
-                    xd.mb_to_left_edge,
-                    xd.mb_to_right_edge,
-                    xd.mi_row,
-                    xd.mi_col,
-                ) = (
-                    -(mi_col * 32),
-                    (mi_cols - mi_width - mi_col) * 8,
-                    mi_row,
-                    mi_col,
-                );
-                for pl in 1..3 {
-                    (xd.plane[pl].subsampling_x, xd.plane[pl].subsampling_y) = (b.ss_x, b.ss_y);
-                }
-                tb.expect("null tpl_tmp_buffers").predictor8
-            });
+            let p8 = self.with_x_mut(|_, tb| tb.expect("null tpl_tmp_buffers").predictor8);
             self.set_begin_bufs(
                 b.s_st,
                 b.s_w,
@@ -3219,6 +3216,15 @@ mod raw_host {
             let m = b.meta;
             if m.left && mi_row + tx_size_high_unit[tx_size as usize] < m.tile_row_end {
                 let d_off = plane_offset(mi_row, mi_col, 0, 0, self.dst_buffer_stride);
+                assert!(
+                    self.dst_buffer_stride > 0
+                        && self.bw > 0
+                        && i64::from(self.bw)
+                            .checked_mul(2)
+                            .and_then(|v| v.checked_mul(i64::from(self.dst_buffer_stride)))
+                            .is_some(),
+                    "tpl pad_col invalid stride/bw"
+                );
                 self.row_prim(RowPrim::PadCol(
                     0,
                     d_off,
@@ -5425,6 +5431,367 @@ mod tests {
 
             drop(Box::from_raw(cpi.cast::<MaybeUninit<AV1_COMP>>()));
             drop(Box::from_raw(ppi.cast::<MaybeUninit<AV1_PRIMARY>>()));
+        }
+    }
+
+    #[test]
+    fn raw_tpl_row_host_edge_subsampling_finish_grid_and_pad_col_miri_safe() {
+        use super::core::TplRowHost;
+
+        struct SyncPtr<T>(*mut T);
+        unsafe impl<T> Send for SyncPtr<T> {}
+        unsafe impl<T> Sync for SyncPtr<T> {}
+
+        // Part 1: Blocker 1 — non-multiple-of-16 width (`mi_cols = 50`, `mi_col = 48`, `mw = 4`)
+        // preserves `set_mi_row_col`'s `* 32` `mb_to_right_edge = -64` and sets chroma subsampling
+        // before `set_mi_row_col`, and tight-grid `finish_block` writes only in-bounds columns.
+        {
+            let ppi =
+                Box::into_raw(Box::new(MaybeUninit::<AV1_PRIMARY>::zeroed())).cast::<AV1_PRIMARY>();
+            let cpi = Box::into_raw(Box::new(MaybeUninit::<AV1_COMP>::zeroed())).cast::<AV1_COMP>();
+            let mut x0 = Box::new(unsafe { MaybeUninit::<MACROBLOCK>::zeroed().assume_init() });
+            let mut tmp_bufs = unsafe { MaybeUninit::<TplBuffers>::zeroed().assume_init() };
+            let mut pred_buf = [0u8; 16 * 16];
+            let mut y_buf = vec![0u8; 32 * 256];
+            let mut u_buf = vec![0u8; 16 * 128];
+            let mut v_buf = vec![0u8; 16 * 128];
+            let mut yv = unsafe { MaybeUninit::<YV12_BUFFER_CONFIG>::zeroed().assume_init() };
+            let mut mbmi_alloc =
+                vec![unsafe { MaybeUninit::<MB_MODE_INFO>::zeroed().assume_init() }; 8 * 50];
+            let mut mi_grid = vec![ptr::null_mut::<MB_MODE_INFO>(); 8 * 50];
+            let mut tx_type_map = vec![0u8; 8 * 50];
+            let mut ext_frame =
+                vec![
+                    unsafe { MaybeUninit::<MB_MODE_INFO_EXT_FRAME>::zeroed().assume_init() };
+                    8 * 50
+                ];
+            let mut stats_arr = [core::zero_tpl_dep_stats(); 16];
+            // SAFETY: all structs and tight allocations are exclusively owned by this test.
+            unsafe {
+                yv.c2rust_unnamed.c2rust_unnamed.y_width = 200;
+                yv.c2rust_unnamed_0.c2rust_unnamed.y_height = 32;
+                yv.c2rust_unnamed_3.c2rust_unnamed.y_stride = 256;
+                yv.c2rust_unnamed_3.c2rust_unnamed.uv_stride = 128;
+                yv.c2rust_unnamed_4.c2rust_unnamed.y_buffer = y_buf.as_mut_ptr();
+                yv.c2rust_unnamed_4.c2rust_unnamed.u_buffer = u_buf.as_mut_ptr();
+                yv.c2rust_unnamed_4.c2rust_unnamed.v_buffer = v_buf.as_mut_ptr();
+                yv.subsampling_x = 1;
+                yv.subsampling_y = 1;
+                let yv_ptr = &raw mut yv;
+                (*ppi).seq_params.bit_depth = AOM_BITS_8;
+                (*ppi).tpl_data.tpl_frame = (&raw mut (*ppi).tpl_data.tpl_stats_buffer)
+                    .cast::<TplDepFrame>()
+                    .offset((REF_FRAMES + 1) as isize);
+                (*(*ppi).tpl_data.tpl_frame).is_valid = 1;
+                (*(*ppi).tpl_data.tpl_frame).height = 2;
+                (*(*ppi).tpl_data.tpl_frame).stride = 8;
+                (*(*ppi).tpl_data.tpl_frame).rec_picture = yv_ptr;
+                (*(*ppi).tpl_data.tpl_frame).tpl_stats_ptr = stats_arr.as_mut_ptr();
+                (*cpi).ppi = ppi;
+                (*cpi).common.seq_params = &raw mut (*ppi).seq_params;
+                (*cpi).common.mi_params.mi_rows = 8;
+                (*cpi).common.mi_params.mi_cols = 50;
+                (*cpi).common.mi_params.mi_stride = 50;
+                (*cpi).common.mi_params.mi_alloc_bsize = BLOCK_4X4;
+                (*cpi).common.mi_params.mi_alloc_stride = 50;
+                (*cpi).common.mi_params.mi_alloc = mbmi_alloc.as_mut_ptr();
+                (*cpi).common.mi_params.mi_grid_base = mi_grid.as_mut_ptr();
+                (*cpi).common.mi_params.tx_type_map = tx_type_map.as_mut_ptr();
+                (*cpi).mbmi_ext_info.frame_base = ext_frame.as_mut_ptr();
+                x0.e_mbd.cur_buf = yv_ptr.cast_const();
+                x0.e_mbd.tile.mi_row_end = 8;
+                x0.e_mbd.tile.mi_col_end = 50;
+                x0.e_mbd.plane[1].subsampling_x = 0;
+                x0.e_mbd.plane[1].subsampling_y = 0;
+                tmp_bufs.predictor8 = pred_buf.as_mut_ptr();
+
+                let (mut host, _) = raw_host::RawTplRowHost::new(
+                    cpi,
+                    &raw mut *x0,
+                    &raw mut tmp_bufs,
+                    0,
+                    BLOCK_16X16,
+                    TX_16X16 as TX_SIZE,
+                );
+                let _ = host.begin_block(4, 48, 4, 4, BLOCK_16X16, TX_16X16 as TX_SIZE, 0);
+                assert_eq!(x0.e_mbd.mb_to_left_edge, -(48 * 32));
+                assert_eq!(x0.e_mbd.mb_to_right_edge, (50 - 4 - 48) * 32);
+                assert_eq!(x0.e_mbd.plane[1].subsampling_x, 1);
+                assert_eq!(x0.e_mbd.plane[2].subsampling_y, 1);
+                // Tight last-row `mi_col > 0` finish_block must only write cols 48..50 of rows 4..8.
+                host.finish_block(4, 48, 4, 4, 0, core::zero_tpl_dep_stats());
+                let expected = &raw mut mbmi_alloc[4 * 50 + 48];
+                for r in 4..8 {
+                    assert_eq!(mi_grid[r * 50 + 48], expected);
+                    assert_eq!(mi_grid[r * 50 + 49], expected);
+                    assert!(mi_grid[r * 50 + 47].is_null());
+                }
+
+                // Rule A negative check (valid under --release too): forged `mb_to_right_edge`
+                // that would overrun `mi_cols` panics cleanly instead of writing OOB.
+                let _ = host.begin_block(4, 48, 4, 4, BLOCK_16X16, TX_16X16 as TX_SIZE, 0);
+                x0.e_mbd.mb_to_right_edge = 320;
+                assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    host.finish_block(4, 48, 4, 4, 0, core::zero_tpl_dep_stats());
+                }))
+                .is_err());
+
+                drop(Box::from_raw(cpi.cast::<MaybeUninit<AV1_COMP>>()));
+                drop(Box::from_raw(ppi.cast::<MaybeUninit<AV1_PRIMARY>>()));
+            }
+        }
+
+        // Part 2: Blockers 2 & 3 — concurrent two-thread row-MT `PadCol` and `FinishBlock`
+        // sharing a tight `8x8` `mi_grid` and a `32x32` reconstruction plane under Miri SB + TB.
+        {
+            let ppi =
+                Box::into_raw(Box::new(MaybeUninit::<AV1_PRIMARY>::zeroed())).cast::<AV1_PRIMARY>();
+            let cpi = Box::into_raw(Box::new(MaybeUninit::<AV1_COMP>::zeroed())).cast::<AV1_COMP>();
+            let mut x0 = Box::new(unsafe { MaybeUninit::<MACROBLOCK>::zeroed().assume_init() });
+            let mut x1 = Box::new(unsafe { MaybeUninit::<MACROBLOCK>::zeroed().assume_init() });
+            let mut tb0 = unsafe { MaybeUninit::<TplBuffers>::zeroed().assume_init() };
+            let mut tb1 = unsafe { MaybeUninit::<TplBuffers>::zeroed().assume_init() };
+            let mut pred0 = [0u8; 16 * 16];
+            let mut pred1 = [0u8; 16 * 16];
+            let mut y_buf = vec![0u8; 32 * 32];
+            y_buf[15 * 32 + 15] = 0xA7;
+            let mut u_buf = vec![0u8; 16 * 16];
+            let mut v_buf = vec![0u8; 16 * 16];
+            let mut yv = unsafe { MaybeUninit::<YV12_BUFFER_CONFIG>::zeroed().assume_init() };
+            let mut mbmi_alloc =
+                vec![unsafe { MaybeUninit::<MB_MODE_INFO>::zeroed().assume_init() }; 8 * 8];
+            let mut mi_grid = vec![ptr::null_mut::<MB_MODE_INFO>(); 8 * 8];
+            let mut tx_type_map = vec![0u8; 8 * 8];
+            let mut ext_frame =
+                vec![
+                    unsafe { MaybeUninit::<MB_MODE_INFO_EXT_FRAME>::zeroed().assume_init() };
+                    8 * 8
+                ];
+            let mut stats_arr = [core::zero_tpl_dep_stats(); 4];
+            // SAFETY: worker 0 owns `(mi_row=0, mi_col=4)` + padded column `15` rows `16..32`;
+            // worker 1 owns `(mi_row=4, mi_col=0)` + pixels `(16..32, 0..15)` and `(0..32, 16..32)`.
+            unsafe {
+                yv.c2rust_unnamed.c2rust_unnamed.y_width = 32;
+                yv.c2rust_unnamed_0.c2rust_unnamed.y_height = 32;
+                yv.c2rust_unnamed_3.c2rust_unnamed.y_stride = 32;
+                yv.c2rust_unnamed_3.c2rust_unnamed.uv_stride = 16;
+                yv.c2rust_unnamed_4.c2rust_unnamed.y_buffer = y_buf.as_mut_ptr();
+                yv.c2rust_unnamed_4.c2rust_unnamed.u_buffer = u_buf.as_mut_ptr();
+                yv.c2rust_unnamed_4.c2rust_unnamed.v_buffer = v_buf.as_mut_ptr();
+                let yv_ptr = &raw mut yv;
+                (*ppi).seq_params.bit_depth = AOM_BITS_8;
+                (*ppi).tpl_data.tpl_frame = (&raw mut (*ppi).tpl_data.tpl_stats_buffer)
+                    .cast::<TplDepFrame>()
+                    .offset((REF_FRAMES + 1) as isize);
+                (*(*ppi).tpl_data.tpl_frame).is_valid = 1;
+                (*(*ppi).tpl_data.tpl_frame).height = 2;
+                (*(*ppi).tpl_data.tpl_frame).stride = 2;
+                (*(*ppi).tpl_data.tpl_frame).rec_picture = yv_ptr;
+                (*(*ppi).tpl_data.tpl_frame).tpl_stats_ptr = stats_arr.as_mut_ptr();
+                (*cpi).ppi = ppi;
+                (*cpi).common.seq_params = &raw mut (*ppi).seq_params;
+                (*cpi).common.mi_params.mi_rows = 8;
+                (*cpi).common.mi_params.mi_cols = 8;
+                (*cpi).common.mi_params.mi_stride = 8;
+                (*cpi).common.mi_params.mi_alloc_bsize = BLOCK_4X4;
+                (*cpi).common.mi_params.mi_alloc_stride = 8;
+                (*cpi).common.mi_params.mi_alloc = mbmi_alloc.as_mut_ptr();
+                (*cpi).common.mi_params.mi_grid_base = mi_grid.as_mut_ptr();
+                (*cpi).common.mi_params.tx_type_map = tx_type_map.as_mut_ptr();
+                (*cpi).mbmi_ext_info.frame_base = ext_frame.as_mut_ptr();
+                for (x, tb, pred) in [
+                    (&mut *x0, &mut tb0, &mut pred0),
+                    (&mut *x1, &mut tb1, &mut pred1),
+                ] {
+                    x.e_mbd.cur_buf = yv_ptr.cast_const();
+                    x.e_mbd.tile.mi_row_end = 8;
+                    x.e_mbd.tile.mi_col_end = 8;
+                    tb.predictor8 = pred.as_mut_ptr();
+                }
+
+                let cpi_s = SyncPtr(cpi);
+                let x0_s = SyncPtr(&raw mut *x0);
+                let x1_s = SyncPtr(&raw mut *x1);
+                let tb0_s = SyncPtr(&raw mut tb0);
+                let tb1_s = SyncPtr(&raw mut tb1);
+                let y_s = SyncPtr(y_buf.as_mut_ptr());
+
+                std::thread::scope(|s| {
+                    let c = &cpi_s;
+                    let (a, ta) = (&x0_s, &tb0_s);
+                    let (b, tb, yp) = (&x1_s, &tb1_s, &y_s);
+                    s.spawn(move || {
+                        let (mut h0, _) = raw_host::RawTplRowHost::new(
+                            c.0,
+                            a.0,
+                            ta.0,
+                            0,
+                            BLOCK_16X16,
+                            TX_16X16 as TX_SIZE,
+                        );
+                        let _ = h0.begin_block(0, 4, 4, 4, BLOCK_16X16, TX_16X16 as TX_SIZE, 0);
+                        h0.finish_block(0, 4, 4, 4, 1, core::zero_tpl_dep_stats());
+                    });
+                    s.spawn(move || {
+                        for r in 16..32usize {
+                            for col in 0..15usize {
+                                *yp.0.add(r * 32 + col) = 0x55;
+                            }
+                            for col in 16..32usize {
+                                *yp.0.add(r * 32 + col) = 0x33;
+                            }
+                        }
+                        let (mut h1, _) = raw_host::RawTplRowHost::new(
+                            c.0,
+                            b.0,
+                            tb.0,
+                            0,
+                            BLOCK_16X16,
+                            TX_16X16 as TX_SIZE,
+                        );
+                        let _ = h1.begin_block(4, 0, 4, 4, BLOCK_16X16, TX_16X16 as TX_SIZE, 0);
+                        h1.finish_block(4, 0, 4, 4, 2, core::zero_tpl_dep_stats());
+                    });
+                });
+
+                for r in 16..32usize {
+                    assert_eq!(y_buf[r * 32 + 15], 0xA7);
+                    assert_eq!(y_buf[r * 32 + 14], 0x55);
+                    assert_eq!(y_buf[r * 32 + 16], 0x33);
+                }
+                let p0 = &raw mut mbmi_alloc[4];
+                let p1 = &raw mut mbmi_alloc[4 * 8];
+                for r in 0..4 {
+                    for c in 4..8 {
+                        assert_eq!(mi_grid[r * 8 + c], p0);
+                    }
+                }
+                for r in 4..8 {
+                    for c in 0..4 {
+                        assert_eq!(mi_grid[r * 8 + c], p1);
+                    }
+                }
+
+                drop(Box::from_raw(cpi.cast::<MaybeUninit<AV1_COMP>>()));
+                drop(Box::from_raw(ppi.cast::<MaybeUninit<AV1_PRIMARY>>()));
+            }
+        }
+    }
+
+    #[cfg(all(not(miri), feature = "encode", feature = "decode"))]
+    #[test]
+    fn multiframe_tpl_non_mult16_width_200x136_roundtrip() {
+        use crate::{
+            DecodeConfig, Decoder, EncodeConfig, EncodeFlags, Encoder, EncoderControl, Frame,
+            Packet, PixelFormat, RateControlMode, Usage,
+        };
+
+        let (w, h, num_frames) = (200usize, 136usize, 20usize);
+        let cpus: &[i32] = if std::env::var_os("TPL_PARITY_ALL_CPU").is_some() {
+            &[1, 3, 6]
+        } else {
+            &[6]
+        };
+        for &cpu in cpus {
+            for threads in [1u32, 4u32] {
+                let mut cfg = EncodeConfig::default_for(Usage::GoodQuality).expect("default good");
+                cfg.set_size(w as u32, h as u32)
+                    .set_end_usage(RateControlMode::Vbr)
+                    .set_target_bitrate(250)
+                    .set_lag_in_frames(19)
+                    .set_limit(num_frames as u32)
+                    .set_threads(threads);
+                let mut enc = Encoder::open(&cfg).expect("open encoder");
+                enc.set_control(EncoderControl::CpuUsed(cpu))
+                    .expect("set cpu_used");
+                let mut packets = Vec::new();
+                for f in 0..num_frames {
+                    let mut y = vec![0u8; w * h];
+                    let mut u = vec![0u8; (w / 2) * (h / 2)];
+                    let mut v = vec![0u8; (w / 2) * (h / 2)];
+                    for row in 0..h {
+                        for col in 0..w {
+                            let x = col + f * 3;
+                            let yy = row + f * 2;
+                            let band = (((x / 16) + (yy / 16)) & 1) as u8 * 80;
+                            let grad = ((x.wrapping_mul(5) ^ yy.wrapping_mul(3)) & 0x3f) as u8;
+                            y[row * w + col] = 32u8.wrapping_add(band).wrapping_add(grad);
+                        }
+                    }
+                    for row in 0..(h / 2) {
+                        for col in 0..(w / 2) {
+                            let idx = row * (w / 2) + col;
+                            u[idx] = 96u8.wrapping_add((((col + f * 2) * 3) & 0x3f) as u8);
+                            v[idx] = 160u8.wrapping_sub((((row + f * 2) * 3) & 0x3f) as u8);
+                        }
+                    }
+                    let frame = Frame::from_u8(
+                        w as u32,
+                        h as u32,
+                        PixelFormat::I420,
+                        [&y, &u, &v],
+                        [w, w / 2, w / 2],
+                    )
+                    .expect("build frame");
+                    let mut pkts = enc
+                        .encode(&frame, f as i64, 1, EncodeFlags::NONE)
+                        .expect("encode frame");
+                    while let Some(pkt) = pkts.next_packet() {
+                        if let Packet::Frame(fp) = pkt {
+                            packets.push(fp.data.to_vec());
+                        }
+                    }
+                }
+                loop {
+                    let mut emitted = 0usize;
+                    {
+                        let mut pkts = enc.flush(-1, 0, EncodeFlags::NONE).expect("flush encoder");
+                        while let Some(pkt) = pkts.next_packet() {
+                            if let Packet::Frame(fp) = pkt {
+                                packets.push(fp.data.to_vec());
+                                emitted += 1;
+                            }
+                        }
+                    }
+                    if emitted == 0 {
+                        break;
+                    }
+                }
+                drop(enc);
+                let mut total_bytes = 0usize;
+                let mut fnv: u64 = 0xcbf29ce484222325;
+                for pkt in &packets {
+                    total_bytes += pkt.len();
+                    for &b in pkt {
+                        fnv ^= u64::from(b);
+                        fnv = fnv.wrapping_mul(0x100000001b3);
+                    }
+                }
+                if std::env::var_os("TPL_PARITY_ALL_CPU").is_some() {
+                    eprintln!(
+                        "TPL_200X136 cpu={cpu} threads={threads} pkts={} bytes={total_bytes} fnv={fnv:016x}",
+                        packets.len()
+                    );
+                }
+                let mut dec = Decoder::open(DecodeConfig {
+                    threads: 1,
+                    allow_lowbitdepth: true,
+                })
+                .expect("open decoder");
+                let mut decoded = 0usize;
+                for pkt in &packets {
+                    dec.decode(pkt).expect("decode packet");
+                    while let Some(pic) = dec.next_picture().expect("next picture") {
+                        assert_eq!(pic.width(), w as u32);
+                        assert_eq!(pic.height(), h as u32);
+                        decoded += 1;
+                    }
+                }
+                assert_eq!(
+                    decoded, num_frames,
+                    "200x136 TPL encode (cpu={cpu}, threads={threads})"
+                );
+            }
         }
     }
 }

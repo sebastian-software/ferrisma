@@ -3737,17 +3737,18 @@ mod raw_host {
                     woff >= 0 && wff > 0 && i64::from(woff) + i64::from(wff) <= i64::from(nw),
                     "ethread fpmt worker OOB"
                 );
-                self.fpmt_prepared[fi] = true;
             } else {
                 assert!(
                     self.fpmt_prepared[fi],
                     "RestoreFpmtFrame called before PrepareFpmtFrame"
                 );
-                self.fpmt_prepared[fi] = false;
                 assert!(woff >= 0, "RestoreFpmtFrame worker range OOB");
             }
-            self.ffi_main(MainFfi::FpmtBindRestore(is_prep, fi, woff, wff, hook))
-                .0
+            let r = self
+                .ffi_main(MainFfi::FpmtBindRestore(is_prep, fi, woff, wff, hook))
+                .0;
+            self.fpmt_prepared[fi] = is_prep;
+            r
         }
 
         fn compact_pack_bs(&mut self, num_tiles: usize) {
@@ -9841,6 +9842,35 @@ mod tests {
                 }))
                 .is_err());
             }
+
+            // 7. Cleanup 7: if `PrepareFpmtFrame` panics on null `workers`/`tile_thr_data`,
+            //    `fpmt_prepared[fi]` stays `false` so `RestoreFpmtFrame` still rejects it.
+            (*ppi_raw).num_fp_contexts = 1;
+            (*ppi_raw).p_mt_info.num_workers = 2;
+            (*ppi_raw).parallel_cpi[0] = cpi_raw;
+            (*ppi_raw).p_mt_info.workers = ptr::null_mut();
+            (*ppi_raw).p_mt_info.tile_thr_data = ptr::null_mut();
+            let mut fpmt_host = raw_host::RawEthreadHost::new(raw_host::RawEthreadInit::Ppi(
+                ppi_raw,
+                ptr::null(),
+                ptr::null_mut(),
+            ));
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                fpmt_host.op(core::EthreadOp::PrepareFpmtFrame {
+                    frame_idx: 0,
+                    worker_off: 0,
+                    workers_for_frame: 1,
+                    hook: core::HookKind::Fpmt,
+                });
+            }))
+            .is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                fpmt_host.op(core::EthreadOp::RestoreFpmtFrame {
+                    frame_idx: 0,
+                    worker_off: 0,
+                });
+            }))
+            .is_err());
 
             drop(Box::from_raw(tile.cast::<MaybeUninit<TileDataEnc>>()));
             drop(Box::from_raw(td.cast::<MaybeUninit<ThreadData>>()));

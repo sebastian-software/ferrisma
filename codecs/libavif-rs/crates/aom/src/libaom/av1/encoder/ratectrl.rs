@@ -5905,7 +5905,8 @@ mod raw_host {
         p: *const AV1_PRIMARY,
         seq_ok: bool,
         cr_ok: bool,
-        e: Option<&aom_internal_error_info>,
+        err_ok: bool,
+        err_setjmp: i32,
         use_svc: i32,
         cur_gi: usize,
     ) -> RcMeta {
@@ -5914,8 +5915,8 @@ mod raw_host {
             seq_ok,
             lc_ok: !s.layer_context.is_null(),
             cr_ok,
-            err_ok: e.is_some(),
-            err_setjmp: e.map_or(0, |x| x.setjmp),
+            err_ok,
+            err_setjmp,
             use_svc,
             cur_gi,
             svc: (
@@ -5935,7 +5936,7 @@ mod raw_host {
     fn apply_rcf_update_safe(
         rc: &mut RATE_CONTROL,
         cr: Option<&mut CYCLIC_REFRESH>,
-        p_rc: &mut PRIMARY_RATE_CONTROL,
+        primary_slot: Option<&mut f64>,
         bq: i32,
         r1: i32,
         cra: Option<(i32, f64)>,
@@ -5948,7 +5949,7 @@ mod raw_host {
             (c.percent_refresh_adjustment, c.rate_ratio_qdelta_adjustment) = (pa, ra);
         }
         match slot {
-            core_impl::RcfTargetSlot::Primary(i) => p_rc.rate_correction_factors[i] = f,
+            core_impl::RcfTargetSlot::Primary(_) => *primary_slot.expect("non-null ppi") = f,
             core_impl::RcfTargetSlot::FrameLevel(i) => {
                 rc.frame_level_rate_correction_factors[i] = f
             }
@@ -5958,7 +5959,7 @@ mod raw_host {
     fn apply_pick_q_safe(
         rec_sse: &mut u64,
         awq: &mut i32,
-        arf_q: &mut i32,
+        arf_q_slot: Option<&mut i32>,
         sm: bool,
         rs: Option<u64>,
         new_awq: Option<i32>,
@@ -5974,7 +5975,7 @@ mod raw_host {
             *awq = v;
         }
         if let Some(v) = new_aq {
-            *arf_q = v;
+            *arf_q_slot.expect("non-null ppi") = v;
         }
     }
 
@@ -6004,8 +6005,9 @@ mod raw_host {
                         p,
                         !(*cpi).common.seq_params.is_null(),
                         !(*cpi).cyclic_refresh.is_null(),
-                        e.as_ref(),
-                        p.as_ref().map_or(0, |x| x.use_svc),
+                        !e.is_null(),
+                        if e.is_null() { 0 } else { (*e).setjmp },
+                        if p.is_null() { 0 } else { (*p).use_svc },
                         (*cpi).gf_frame_index as usize,
                     ))
                 }
@@ -6184,16 +6186,18 @@ mod raw_host {
                     Out(RcOut::Unit)
                 }
                 ApplyRcfUpdate(bq, r1, cra, slot, f) => {
-                    apply_rcf_update_safe(
-                        &mut (*cpi).rc,
-                        (*cpi).cyclic_refresh.as_mut(),
-                        &mut (*(*cpi).ppi).p_rc,
-                        bq,
-                        r1,
-                        cra,
-                        slot,
-                        f,
-                    );
+                    let ps = match slot {
+                        core_impl::RcfTargetSlot::Primary(i) => {
+                            Some(&mut *(&raw mut (*(*cpi).ppi).p_rc.rate_correction_factors[i]))
+                        }
+                        core_impl::RcfTargetSlot::FrameLevel(_) => None,
+                    };
+                    let cr = if cra.is_some() {
+                        (*cpi).cyclic_refresh.as_mut()
+                    } else {
+                        None
+                    };
+                    apply_rcf_update_safe(&mut (*cpi).rc, cr, ps, bq, r1, cra, slot, f);
                     Out(RcOut::Unit)
                 }
                 CbrRecSseYv => {
@@ -6212,10 +6216,11 @@ mod raw_host {
                     Out(RcOut::I32(av1_rc_regulate_q(cpi, t, b, wq, w, ht)))
                 }
                 ApplyPickQ(sm, rs, awq, aq) => {
+                    let aq_slot = aq.map(|_| &mut *(&raw mut (*(*cpi).ppi).p_rc.arf_q));
                     apply_pick_q_safe(
                         &mut (*cpi).rec_sse,
                         &mut (*cpi).rc.active_worst_quality,
-                        &mut (*(*cpi).ppi).p_rc.arf_q,
+                        aq_slot,
                         sm,
                         rs,
                         awq,
@@ -6244,12 +6249,12 @@ mod raw_host {
                             (f.source, f.last_source)
                         });
                     let p = (*cpi).ppi;
-                    let (vf, sdf) = p.as_ref().map_or((None, None), |x| {
-                        (
-                            x.fn_ptr[BLOCK_64X64 as usize].vf,
-                            x.fn_ptr[BLOCK_64X64 as usize].sdf,
-                        )
-                    });
+                    let (vf, sdf) = if p.is_null() {
+                        (None, None)
+                    } else {
+                        let fp = &raw const (*p).fn_ptr[BLOCK_64X64 as usize];
+                        ((*fp).vf, (*fp).sdf)
+                    };
                     RawRcRes::FinYv(
                         !p.is_null(),
                         (!s.is_null()).then(|| po(s)),
@@ -7857,6 +7862,157 @@ mod tests {
             .is_err());
 
             drop(Box::from_raw(cpi.cast::<MaybeUninit<AV1_COMP>>()));
+            drop(Box::from_raw(ppi.cast::<MaybeUninit<AV1_PRIMARY>>()));
+        }
+    }
+
+    #[test]
+    fn raw_rc_host_fpmt_meta_and_narrow_p_rc_writes_miri_safe() {
+        use ::core::mem::MaybeUninit;
+        use core_impl::RcOps;
+
+        struct SyncPtr<T>(*mut T);
+        unsafe impl<T> Send for SyncPtr<T> {}
+        unsafe impl<T> Sync for SyncPtr<T> {}
+
+        let ppi =
+            Box::into_raw(Box::new(MaybeUninit::<AV1_PRIMARY>::zeroed())).cast::<AV1_PRIMARY>();
+        let cpi0 = Box::into_raw(Box::new(MaybeUninit::<AV1_COMP>::zeroed())).cast::<AV1_COMP>();
+        let cpi1 = Box::into_raw(Box::new(MaybeUninit::<AV1_COMP>::zeroed())).cast::<AV1_COMP>();
+        let cpi_null =
+            Box::into_raw(Box::new(MaybeUninit::<AV1_COMP>::zeroed())).cast::<AV1_COMP>();
+        let mut fin = unsafe { MaybeUninit::<EncodeFrameInput>::zeroed().assume_init() };
+        // SAFETY: all structs are exclusively owned by this test; concurrent threads access
+        // strictly disjoint fields (`ppi.use_svc`/`ppi.fn_ptr` vs `ppi.parallel_frames_data`,
+        // and per-`cpi` `rc`/`rec_sse` vs `ppi.p_rc`).
+        unsafe {
+            (*ppi).seq_params.bit_depth = AOM_BITS_8;
+            (*ppi).use_svc = 0;
+            for cpi in [cpi0, cpi1] {
+                (*cpi).ppi = ppi;
+                (*cpi).common.seq_params = &raw mut (*ppi).seq_params;
+                (*cpi).common.mi_params.MBs = 64;
+                (*cpi).rc.best_quality = 0;
+                (*cpi).rc.worst_quality = 255;
+            }
+            (*cpi_null).ppi = ptr::null_mut();
+
+            // Blocker 5 (Rule A): null `ppi` with `ApplyPickQ { arf_q: None }` and
+            // `ApplyRcfPlan(FrameLevel)` must succeed without touching `ppi`.
+            let null_host =
+                raw_host::RawRcHost::new(cpi_null, ptr::null(), raw_host::RcAccess::FpmtMut);
+            null_host.op(core_impl::RcOp::ApplyPickQ {
+                set_max: true,
+                rec_sse: Some(99),
+                awq: Some(140),
+                arf_q: None,
+            });
+            assert_eq!((*cpi_null).rec_sse, 99);
+            assert_eq!((*cpi_null).rc.active_worst_quality, 140);
+            null_host.op(core_impl::RcOp::ApplyRcfPlan(
+                core_impl::RcfWritePlan::Update {
+                    base_qindex: 100,
+                    rc_1_frame: 12,
+                    cr_adjust: None,
+                    slot: core_impl::RcfTargetSlot::FrameLevel(2),
+                    factor: 1.5,
+                },
+            ));
+            assert_eq!((*cpi_null).rc.frame_level_rate_correction_factors[2], 1.5);
+            // Negative Rule A checks: `arf_q: Some(_)` and `Primary(_)` with null `ppi` panic.
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                null_host.op(core_impl::RcOp::ApplyPickQ {
+                    set_max: false,
+                    rec_sse: None,
+                    awq: None,
+                    arf_q: Some(80),
+                });
+            }))
+            .is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                null_host.op(core_impl::RcOp::ApplyRcfPlan(
+                    core_impl::RcfWritePlan::Update {
+                        base_qindex: 100,
+                        rc_1_frame: 12,
+                        cr_adjust: None,
+                        slot: core_impl::RcfTargetSlot::Primary(0),
+                        factor: 1.5,
+                    },
+                ));
+            }))
+            .is_err());
+
+            // Blocker 4 + Blocker 5 (Rule B): concurrent FPMT threads reading `Meta`/`FrameInputYv`
+            // and running `ApplyRcfPlan(FrameLevel)` + `ApplyPickQ { arf_q: None }` while another
+            // thread mutates `ppi.parallel_frames_data[0]` and `ppi.p_rc`.
+            let ppi_s = SyncPtr(ppi);
+            let c0_s = SyncPtr(cpi0);
+            let c1_s = SyncPtr(cpi1);
+            let fin_s = SyncPtr(&raw mut fin);
+            std::thread::scope(|s| {
+                let (p, c0, c1, fi) = (&ppi_s, &c0_s, &c1_s, &fin_s);
+                s.spawn(move || {
+                    let ro = raw_host::RawRcHost::new(
+                        c0.0,
+                        fi.0.cast_const(),
+                        raw_host::RcAccess::ReadOnly,
+                    );
+                    let fpmt =
+                        raw_host::RawRcHost::new(c0.0, ptr::null(), raw_host::RcAccess::FpmtMut);
+                    for _ in 0..4 {
+                        let _ = ro.op(core_impl::RcOp::ReadBpmSnap);
+                        let _ = ro.op(core_impl::RcOp::SceneDetectInputInfo);
+                        fpmt.op(core_impl::RcOp::ApplyRcfPlan(
+                            core_impl::RcfWritePlan::Update {
+                                base_qindex: 110,
+                                rc_1_frame: 8,
+                                cr_adjust: None,
+                                slot: core_impl::RcfTargetSlot::FrameLevel(1),
+                                factor: 2.25,
+                            },
+                        ));
+                        fpmt.op(core_impl::RcOp::ApplyPickQ {
+                            set_max: false,
+                            rec_sse: Some(1234),
+                            awq: Some(180),
+                            arf_q: None,
+                        });
+                    }
+                });
+                s.spawn(move || {
+                    let fpmt1 =
+                        raw_host::RawRcHost::new(c1.0, ptr::null(), raw_host::RcAccess::FpmtMut);
+                    for k in 0..4i32 {
+                        (*p.0).parallel_frames_data[0].frame_size = k as usize;
+                        (*p.0).p_rc.arf_q = 60 + k;
+                        (*p.0).p_rc.rate_correction_factors[0] = 1.0 + f64::from(k);
+                        fpmt1.op(core_impl::RcOp::ApplyRcfPlan(
+                            core_impl::RcfWritePlan::Update {
+                                base_qindex: 90,
+                                rc_1_frame: 6,
+                                cr_adjust: None,
+                                slot: core_impl::RcfTargetSlot::FrameLevel(3),
+                                factor: 0.75,
+                            },
+                        ));
+                        fpmt1.op(core_impl::RcOp::ApplyPickQ {
+                            set_max: true,
+                            rec_sse: None,
+                            awq: Some(200),
+                            arf_q: None,
+                        });
+                    }
+                });
+            });
+            assert_eq!((*cpi0).rc.frame_level_rate_correction_factors[1], 2.25);
+            assert_eq!((*cpi0).rec_sse, 1234);
+            assert_eq!((*cpi1).rc.frame_level_rate_correction_factors[3], 0.75);
+            assert_eq!((*cpi1).rec_sse, u64::MAX);
+            assert_eq!((*ppi).p_rc.arf_q, 63);
+
+            drop(Box::from_raw(cpi_null.cast::<MaybeUninit<AV1_COMP>>()));
+            drop(Box::from_raw(cpi1.cast::<MaybeUninit<AV1_COMP>>()));
+            drop(Box::from_raw(cpi0.cast::<MaybeUninit<AV1_COMP>>()));
             drop(Box::from_raw(ppi.cast::<MaybeUninit<AV1_PRIMARY>>()));
         }
     }
