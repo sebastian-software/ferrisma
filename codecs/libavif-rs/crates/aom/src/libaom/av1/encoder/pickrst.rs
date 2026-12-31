@@ -2393,6 +2393,20 @@ mod raw_pickrst {
     use super::core_impl::{PickrstFrameMeta, PickrstOps, SearchFfi as F};
     use super::*;
 
+    #[derive(Copy, Clone)]
+    struct SgrInitState {
+        plane: i32,
+        h_start: i32,
+        h_end: i32,
+        v_start: i32,
+        v_end: i32,
+        fs: i32,
+        ep: i32,
+        done_rows: i32,
+        cur_row_h: i32,
+        cur_col_end: i32,
+    }
+
     pub(super) struct RawPickrstOps {
         src: *const YV12_BUFFER_CONFIG,
         cpi: *mut AV1_COMP,
@@ -2414,12 +2428,15 @@ mod raw_pickrst {
         error: *mut aom_internal_error_info,
         rusi_caps: [usize; 3],
         prepared: bool,
+        sgr_init: Option<SgrInitState>,
     }
 
     impl RawPickrstOps {
         // SAFETY: caller guarantees `src` and `cpi` point to valid, exclusively
-        // accessible compressor/frame state with `common.seq_params`, `common.cur_frame`,
-        // `common.error` (active `setjmp`), `td.mb.e_mbd.tile_ctx`, and `common.rst_tmpbuf`.
+        // accessible compressor/frame state with initialized `common.seq_params`,
+        // `common.cur_frame`, `common.rst_info[0..num_planes].boundaries`, `common.error`
+        // (active `setjmp`), `td.mb.e_mbd.tile_ctx`, and `common.rst_tmpbuf` (2 *
+        // `RESTORATION_UNITPELS_MAX` `i32`s).
         pub(super) unsafe fn new(src: *const YV12_BUFFER_CONFIG, cpi: *mut AV1_COMP) -> Self {
             let (cm, x) = (&raw mut (*cpi).common, &raw mut (*cpi).td.mb);
             let (seq, dgd) = ((*cm).seq_params, &raw const (*(*cm).cur_frame).buf);
@@ -2460,6 +2477,7 @@ mod raw_pickrst {
                 error: (*cm).error,
                 rusi_caps: [0; 3],
                 prepared: false,
+                sgr_init: None,
             }
         }
     }
@@ -2697,6 +2715,7 @@ mod raw_pickrst {
                 ));
             }
             self.prepared = true;
+            self.sgr_init = None;
         }
 
         fn setup_plane_unit_size(
@@ -2812,6 +2831,7 @@ mod raw_pickrst {
                 self.rusi_caps[p] = 0;
             }
             self.prepared = false;
+            self.sgr_init = None;
         }
 
         fn search_ffi(&mut self, op: F<'_>) -> i64 {
@@ -3000,7 +3020,16 @@ mod raw_pickrst {
                     check_limits(pl, l);
                     assert!((0..SGRPROJ_PARAMS).contains(&ep) && !f0.is_null());
                     let (lw, lh) = (l.h_end - l.h_start, l.v_end - l.v_start);
-                    assert!(ro >= 0 && co >= 0 && w > 0 && h > 0 && fs >= w);
+                    assert!(
+                        ro >= 0
+                            && co >= 0
+                            && w > 0
+                            && w <= RESTORATION_PROC_UNIT_SIZE
+                            && h > 0
+                            && h <= RESTORATION_PROC_UNIT_SIZE
+                            && fs >= w,
+                        "SgrApplyTile dimensions exceed 64x64 processing unit limit"
+                    );
                     assert!(
                         ro.checked_add(h).is_some_and(|e| e <= lh)
                             && co.checked_add(w).is_some_and(|e| e <= lw)
@@ -3013,6 +3042,44 @@ mod raw_pickrst {
                     assert!(end <= RESTORATION_UNITPELS_MAX);
                     let (db, ds, _, _) = plane_ptrs(pl);
                     assert!(!db.is_null() && ds >= self.plane_w[pl as usize]);
+                    let mut st = if ro == 0 && co == 0 {
+                        SgrInitState {
+                            plane: pl,
+                            h_start: l.h_start,
+                            h_end: l.h_end,
+                            v_start: l.v_start,
+                            v_end: l.v_end,
+                            fs,
+                            ep,
+                            done_rows: 0,
+                            cur_row_h: h,
+                            cur_col_end: 0,
+                        }
+                    } else {
+                        let prev = self.sgr_init.expect("SgrApplyTile out of order");
+                        assert!(
+                            prev.plane == pl
+                                && prev.h_start == l.h_start
+                                && prev.h_end == l.h_end
+                                && prev.v_start == l.v_start
+                                && prev.v_end == l.v_end
+                                && prev.fs == fs
+                                && prev.ep == ep
+                                && ro == prev.done_rows
+                                && co == prev.cur_col_end
+                                && (prev.cur_row_h == 0 || prev.cur_row_h == h),
+                            "SgrApplyTile tile coverage mismatch"
+                        );
+                        prev
+                    };
+                    st.cur_row_h = h;
+                    st.cur_col_end = co + w;
+                    if st.cur_col_end == lw {
+                        st.done_rows += h;
+                        st.cur_row_h = 0;
+                        st.cur_col_end = 0;
+                    }
+                    self.sgr_init = Some(st);
                     let dat = db.wrapping_offset(
                         (l.v_start + ro) as isize * ds as isize + (l.h_start + co) as isize,
                     );
@@ -3033,6 +3100,18 @@ mod raw_pickrst {
                     check_limits(pl, l);
                     assert!(!f0.is_null());
                     let (lw, lh) = (l.h_end - l.h_start, l.v_end - l.v_start);
+                    let st = self.sgr_init.expect("SgrCalcProj before SgrApplyTile");
+                    assert!(
+                        st.plane == pl
+                            && st.h_start == l.h_start
+                            && st.h_end == l.h_end
+                            && st.v_start == l.v_start
+                            && st.v_end == l.v_end
+                            && st.fs == fs
+                            && st.done_rows == lh
+                            && pr.r == av1_sgr_params[st.ep as usize].r,
+                        "SgrCalcProj requires initialized rst_tmpbuf covering limits"
+                    );
                     assert!(fs >= lw);
                     if lw > 0 && lh > 0 {
                         assert!((lh - 1)
@@ -3065,6 +3144,18 @@ mod raw_pickrst {
                     check_limits(pl, l);
                     assert!(!f0.is_null());
                     let (lw, lh) = (l.h_end - l.h_start, l.v_end - l.v_start);
+                    let st = self.sgr_init.expect("SgrProjErr before SgrApplyTile");
+                    assert!(
+                        st.plane == pl
+                            && st.h_start == l.h_start
+                            && st.h_end == l.h_end
+                            && st.v_start == l.v_start
+                            && st.v_end == l.v_end
+                            && st.fs == fs
+                            && st.done_rows == lh
+                            && pr.r == av1_sgr_params[st.ep as usize].r,
+                        "SgrProjErr requires initialized rst_tmpbuf covering limits"
+                    );
                     assert!(fs >= lw);
                     if lw > 0 && lh > 0 {
                         assert!((lh - 1)
@@ -3082,8 +3173,9 @@ mod raw_pickrst {
                     Call::SgrErr(sp, lw, lh, ss, dat, ds, fs, *xq, pr)
                 }
             };
-            // SAFETY: frame pointers were validated in `RawPickrstOps::new`; preparation state,
-            // plane index, limits against `plane_w`/`plane_h`, window size, and SGR tmpbuf bounds
+            // SAFETY: frame pointers, `rst_info.boundaries`, and `rst_tmpbuf` capacity follow
+            // `RawPickrstOps::new`; `prepared` state, plane index, limits against `plane_w`/
+            // `plane_h`, Wiener window, 64x64 SGR tile size, and initialized `sgr_init` region
             // are checked above.
             unsafe {
                 match call {
@@ -3535,5 +3627,52 @@ mod tests {
             ops.commit_plane_rtype(0, RESTORE_WIENER);
         }));
         assert!(p5.is_err());
+
+        // Round 2 Probes 4 & 14: prepared frame, SgrProjErr before SgrApplyTile, and 128x128 SgrApplyTile.
+        let mut dgd_big = vec![0_u8; 160 * 160];
+        let mut src_big = vec![0_u8; 160 * 160];
+        let mut rst_tmpbuf = vec![0_i32; (RESTORATION_UNITPELS_MAX as usize) * 2];
+        let mut err_info: aom_internal_error_info = unsafe { core::mem::zeroed() };
+        err_info.setjmp = 1;
+        unsafe {
+            cur_frame.buf.c2rust_unnamed_4.buffers[0] = dgd_big.as_mut_ptr().add(16 * 160 + 16);
+            cur_frame.buf.c2rust_unnamed_3.strides[0] = 160;
+            src.c2rust_unnamed_4.buffers[0] = src_big.as_mut_ptr().add(16 * 160 + 16);
+            src.c2rust_unnamed_3.strides[0] = 160;
+        }
+        cpi.common.superres_upscaled_width = 128;
+        cpi.common.superres_upscaled_height = 128;
+        cpi.common.rst_tmpbuf = rst_tmpbuf.as_mut_ptr();
+        cpi.common.error = &raw mut err_info;
+        let mut ops2 = unsafe { raw_pickrst::RawPickrstOps::new(&raw const *src, &raw mut *cpi) };
+        ops2.prepare_frame(128, 0, 0);
+        let lim128 = RestorationTileLimits {
+            h_start: 0,
+            h_end: 128,
+            v_start: 0,
+            v_end: 128,
+        };
+        let r2_p4 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ops2.search_ffi(SearchFfi::SgrProjErr(
+                0,
+                &lim128,
+                136,
+                &[0, 0],
+                &av1_sgr_params[0],
+            ));
+        }));
+        assert!(r2_p4.is_err());
+        let r2_p14 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ops2.search_ffi(SearchFfi::SgrApplyTile(0, &lim128, 0, 0, 0, 128, 128, 136));
+        }));
+        assert!(r2_p14.is_err());
+        ops2.cleanup_rusi();
+        unsafe {
+            aom_free(cpi.common.rst_info[0].unit_info.cast());
+            cpi.common.rst_info[0].unit_info = core::ptr::null_mut();
+            crate::aom_scale::generic::yv12config::aom_free_frame_buffer(
+                &raw mut cpi.trial_frame_rst,
+            );
+        }
     }
 }

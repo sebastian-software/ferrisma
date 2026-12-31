@@ -2197,11 +2197,16 @@ mod raw_denoise {
         finder_ready: bool,
         model_ready: bool,
         psd_cap: usize,
+        psd_initialized: bool,
+        flat_initialized: bool,
+        denoised_initialized: bool,
     }
 
     impl RawDenoiseOps {
         // SAFETY: caller guarantees `ctx` was allocated by `aom_denoise_and_model_alloc`
-        // and `sd` is a valid frame buffer (writable when `apply_denoise != 0`).
+        // (and when `!meta.need_realloc`, its `noise_psd` buffers were already initialized
+        // on a prior frame), and `sd` is a valid frame buffer whose planes match `sd.flags`
+        // high-bit-depth encoding and are writable when `apply_denoise != 0`.
         pub(super) unsafe fn new(
             ctx: *mut aom_denoise_and_model_t,
             sd: *const YV12_BUFFER_CONFIG,
@@ -2276,7 +2281,8 @@ mod raw_denoise {
             let finder_ready = !(*ctx).flat_block_finder.A.is_null()
                 && !(*ctx).flat_block_finder.AtA_inv.is_null()
                 && (*ctx).flat_block_finder.block_size == meta.bs;
-            let model_ready = !(*ctx).noise_model.coords.is_null();
+            let model_ready = !(*ctx).noise_model.coords.is_null()
+                && (*ctx).noise_model.params.use_highbd == meta.hbd;
             let psd_cap = if (*ctx).noise_psd.iter().all(|p| !p.is_null()) {
                 usize::try_from(meta.bs)
                     .ok()
@@ -2285,6 +2291,7 @@ mod raw_denoise {
             } else {
                 0
             };
+            let psd_initialized = !meta.need_realloc && psd_cap > 0;
             Self {
                 ctx,
                 bit_depth: (*ctx).bit_depth,
@@ -2302,6 +2309,9 @@ mod raw_denoise {
                 finder_ready,
                 model_ready,
                 psd_cap,
+                psd_initialized,
+                flat_initialized: false,
+                denoised_initialized: false,
             }
         }
     }
@@ -2349,7 +2359,13 @@ mod raw_denoise {
                 .and_then(|b| b.checked_mul(b))
                 .expect("psd size overflow");
             match &op {
-                O::ReallocBufs(_, _) | O::ReinitFinder | O::ReinitModel(_) => {}
+                O::ReallocBufs(_, _) | O::ReinitFinder => {}
+                O::ReinitModel(params) => {
+                    assert!(
+                        params.use_highbd == m.hbd && params.bit_depth == bd,
+                        "ReinitModel bit depth / highbd must match frame buffer"
+                    );
+                }
                 O::ReallocFlat(nbw, nbh) => {
                     assert!(*nbw > 0 && *nbh > 0, "invalid flat block dimensions");
                     let _ = (*nbw as usize)
@@ -2365,25 +2381,28 @@ mod raw_denoise {
                 }
                 O::WienerDenoise => {
                     assert!(
-                        self.denoised_cap[0] >= need_y
+                        self.psd_initialized
+                            && self.denoised_cap[0] >= need_y
                             && (m.monochrome != 0
                                 || (self.denoised_cap[1] >= need_uv
                                     && self.denoised_cap[2] >= need_uv))
                             && self.psd_cap >= need_psd
                             && !raw[0].is_null(),
-                        "WienerDenoise requires allocated denoised and PSD buffers"
+                        "WienerDenoise requires initialized PSD and allocated denoised buffers"
                     );
                 }
                 O::UpdateModel(_) => {
                     assert!(
                         self.model_ready
+                            && self.flat_initialized
+                            && self.denoised_initialized
                             && self.flat_cap >= need_flat
                             && self.denoised_cap[0] >= need_y
                             && (m.monochrome != 0
                                 || (self.denoised_cap[1] >= need_uv
                                     && self.denoised_cap[2] >= need_uv))
                             && !raw[0].is_null(),
-                        "UpdateModel requires initialized model, flat_blocks, and denoised buffers"
+                        "UpdateModel requires initialized model, flat_blocks, and denoised output"
                     );
                 }
                 O::SaveLatest | O::GetGrain(_) => {
@@ -2391,8 +2410,10 @@ mod raw_denoise {
                 }
                 O::CopyDenoised(chroma) => {
                     assert!(
-                        self.denoised_cap[0] >= need_y && !raw[0].is_null(),
-                        "CopyDenoised requires sufficient Y denoised buffer"
+                        self.denoised_initialized
+                            && self.denoised_cap[0] >= need_y
+                            && !raw[0].is_null(),
+                        "CopyDenoised requires initialized Y denoised buffer"
                     );
                     if *chroma {
                         assert!(
@@ -2400,7 +2421,7 @@ mod raw_denoise {
                                 && self.denoised_cap[2] >= need_uv
                                 && !raw[1].is_null()
                                 && !raw[2].is_null(),
-                            "CopyDenoised requires sufficient UV denoised buffers"
+                            "CopyDenoised requires initialized UV denoised buffers"
                         );
                     }
                 }
@@ -2408,9 +2429,11 @@ mod raw_denoise {
             let data: [*const u8; 3] = [raw[0], raw[1], raw[2]];
             let (stsp, subp) = (self.sts.as_ptr().cast_mut(), self.sub.as_ptr().cast_mut());
             let mut psd_fill = None;
-            // SAFETY: `ctx` and frame buffers `raw` were validated in `RawDenoiseOps::new`;
-            // buffer capacities (`denoised_cap`, `flat_cap`, `psd_cap`) and init flags
-            // (`finder_ready`, `model_ready`) are checked above before every dereference.
+            // SAFETY: `ctx` and frame buffers `raw` (with bit depth matching `m.hbd`) were
+            // validated in `RawDenoiseOps::new`; buffer capacities (`denoised_cap`, `flat_cap`,
+            // `psd_cap`), component readiness (`finder_ready`, `model_ready`), and per-stage
+            // initialization (`psd_initialized`, `flat_initialized`, `denoised_initialized`)
+            // are verified above before every read/write.
             let rc = unsafe {
                 match op {
                     O::ReallocBufs(yb, uvb) => {
@@ -2428,10 +2451,13 @@ mod raw_denoise {
                         (*ctx).flat_blocks = ::core::ptr::null_mut();
                         self.denoised_cap = [0; 3];
                         self.flat_cap = 0;
+                        self.psd_initialized = false;
+                        self.flat_initialized = false;
+                        self.denoised_initialized = false;
                         (*ctx).denoised = [
-                            alloc_typed(yb, false),
-                            alloc_typed(uvb, false),
-                            alloc_typed(uvb, false),
+                            alloc_typed(yb, true),
+                            alloc_typed(uvb, true),
+                            alloc_typed(uvb, true),
                         ];
                         if (*ctx).denoised.iter().all(|p| !p.is_null()) {
                             self.denoised_cap = [yb, uvb, uvb];
@@ -2444,6 +2470,7 @@ mod raw_denoise {
                         aom_free((*ctx).flat_blocks.cast());
                         (*ctx).flat_blocks = ::core::ptr::null_mut();
                         self.flat_cap = 0;
+                        self.flat_initialized = false;
                         let cap = (nbw as usize) * (nbh as usize);
                         ((*ctx).num_blocks_w, (*ctx).num_blocks_h, (*ctx).flat_blocks) =
                             (nbw, nbh, alloc_typed(cap, false));
@@ -2482,27 +2509,42 @@ mod raw_denoise {
                         ]);
                         1
                     }
-                    O::FindFlat => aom_flat_block_finder_run(
-                        &raw const (*ctx).flat_block_finder,
-                        data[0],
-                        m.yw,
-                        m.yh,
-                        m.ys,
-                        (*ctx).flat_blocks,
-                    ),
-                    O::WienerDenoise => aom_wiener_denoise_2d(
-                        data.as_ptr(),
-                        (&raw mut (*ctx).denoised).cast(),
-                        m.yw,
-                        m.yh,
-                        stsp,
-                        subp,
-                        (&raw mut (*ctx).noise_psd).cast(),
-                        m.bs,
-                        bd,
-                        m.hbd,
-                    ),
+                    O::FindFlat => {
+                        let nflat = aom_flat_block_finder_run(
+                            &raw const (*ctx).flat_block_finder,
+                            data[0],
+                            m.yw,
+                            m.yh,
+                            m.ys,
+                            (*ctx).flat_blocks,
+                        );
+                        self.flat_initialized = true;
+                        nflat
+                    }
+                    O::WienerDenoise => {
+                        let ok = aom_wiener_denoise_2d(
+                            data.as_ptr(),
+                            (&raw mut (*ctx).denoised).cast(),
+                            m.yw,
+                            m.yh,
+                            stsp,
+                            subp,
+                            (&raw mut (*ctx).noise_psd).cast(),
+                            m.bs,
+                            bd,
+                            m.hbd,
+                        );
+                        if ok != 0 {
+                            self.denoised_initialized = true;
+                        }
+                        ok
+                    }
                     O::UpdateModel(out) => {
+                        assert_eq!(
+                            (*ctx).noise_model.params.use_highbd,
+                            m.hbd,
+                            "UpdateModel noise_model use_highbd mismatch"
+                        );
                         let st = aom_noise_model_update(
                             &raw mut (*ctx).noise_model,
                             data.as_ptr(),
@@ -2549,6 +2591,7 @@ mod raw_denoise {
             };
             if let Some(psds) = psd_fill {
                 core::fill_default_noise_psd(psds, m.bs, m.sub_x, nl);
+                self.psd_initialized = true;
             }
             rc
         }
@@ -3194,6 +3237,41 @@ mod tests {
                 ops.op(DenoiseOp::FindFlat);
             }));
             assert!(p14.is_err());
+
+            // Round 2 Probe 10: ReallocBufs then WienerDenoise without FillDefaultPsd.
+            assert_eq!(ops.op(DenoiseOp::ReallocBufs(32 * 32, 16 * 16)), 1);
+            let r2_p10 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ops.op(DenoiseOp::WienerDenoise);
+            }));
+            assert!(r2_p10.is_err());
+
+            // Round 2 Probe 12: ReinitModel(use_highbd: 1) on 8-bit frame.
+            let bad_params = aom_noise_model_params_t {
+                shape: AOM_NOISE_SHAPE_SQUARE as aom_noise_shape,
+                lag: 3,
+                bit_depth: 8,
+                use_highbd: 1,
+            };
+            let r2_p12 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ops.op(DenoiseOp::ReinitModel(bad_params));
+            }));
+            assert!(r2_p12.is_err());
+
+            // Round 2 Probe 11: UpdateModel before WienerDenoise (even after valid ReinitModel + FindFlat).
+            assert_eq!(ops.op(DenoiseOp::ReallocFlat(2, 2)), 1);
+            let ok_params = aom_noise_model_params_t {
+                shape: AOM_NOISE_SHAPE_SQUARE as aom_noise_shape,
+                lag: 3,
+                bit_depth: 8,
+                use_highbd: 0,
+            };
+            assert_eq!(ops.op(DenoiseOp::ReinitModel(ok_params)), 1);
+            ops.op(DenoiseOp::FindFlat);
+            let mut upd = (0 as aom_noise_status_t, false);
+            let r2_p11 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ops.op(DenoiseOp::UpdateModel(&mut upd));
+            }));
+            assert!(r2_p11.is_err());
         }
         unsafe { aom_denoise_and_model_free(ctx) };
     }

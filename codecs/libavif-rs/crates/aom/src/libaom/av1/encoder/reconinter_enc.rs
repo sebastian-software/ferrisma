@@ -761,6 +761,7 @@ mod raw_recon {
         ref_stride: i32,
         comp_pred: *mut u8,
         bd: i32,
+        hbd: bool,
         max_w: i32,
         max_h: i32,
     }
@@ -780,6 +781,7 @@ mod raw_recon {
             ref_stride: 0,
             comp_pred: null_mut(),
             bd: 0,
+            hbd: false,
             max_w: 0,
             max_h: 0,
         };
@@ -818,13 +820,24 @@ mod raw_recon {
         #[inline]
         pub(super) fn for_single(
             xd: *mut MACROBLOCKD,
+            bsize: BLOCK_SIZE,
             ext_dst0: *mut *mut u8,
             ext_stride0: *mut i32,
         ) -> Self {
+            let (max_w, max_h) = if (bsize as usize) < BLOCK_SIZES_ALL as usize {
+                (
+                    i32::from(block_size_wide[bsize as usize]),
+                    i32::from(block_size_high[bsize as usize]),
+                )
+            } else {
+                (0, 0)
+            };
             Self {
                 xd,
                 ext_dst0,
                 ext_stride0,
+                max_w,
+                max_h,
                 ..Self::EMPTY
             }
         }
@@ -881,12 +894,14 @@ mod raw_recon {
             max_w: i32,
             max_h: i32,
             bd: i32,
+            hbd: bool,
         ) -> Self {
             Self {
                 ref_ptr,
                 ref_stride,
                 comp_pred,
                 bd,
+                hbd,
                 max_w,
                 max_h,
                 ..Self::EMPTY
@@ -989,12 +1004,18 @@ mod raw_recon {
         fn ffi(&mut self, op: F<'_>) -> i32 {
             let (xd, cm, a) = (self.a.xd, self.a.cm, &self.a);
             let fp_ptr = |f: UpsampledFilterRef| match f {
-                UpsampledFilterRef::Tap4(i) => (&raw const av1_interp_4tap)
-                    .cast::<InterpFilterParams>()
-                    .wrapping_add(i),
-                UpsampledFilterRef::Full(i) => (&raw const av1_interp_filter_params_list)
-                    .cast::<InterpFilterParams>()
-                    .wrapping_add(i),
+                UpsampledFilterRef::Tap4(i) => {
+                    assert!(i < 4, "av1_interp_4tap index out of bounds");
+                    (&raw const av1_interp_4tap)
+                        .cast::<InterpFilterParams>()
+                        .wrapping_add(i)
+                }
+                UpsampledFilterRef::Full(i) => {
+                    assert!(i < 5, "av1_interp_filter_params_list index out of bounds");
+                    (&raw const av1_interp_filter_params_list)
+                        .cast::<InterpFilterParams>()
+                        .wrapping_add(i)
+                }
             };
             match &op {
                 F::IsSub8x8(pl, _, _) => {
@@ -1006,7 +1027,9 @@ mod raw_recon {
                 F::ObmcAboveBsize => {
                     assert!(!a.above_mbmi.is_null(), "recon above_mbmi is null");
                 }
-                F::FilterTaps(_) => {}
+                F::FilterTaps(f) => {
+                    let _ = fp_ptr(*f);
+                }
                 F::Sub8x8Pred(pl, row, col, y, x, bw, bh, _, _, _, _) => {
                     assert!(
                         !xd.is_null()
@@ -1016,6 +1039,8 @@ mod raw_recon {
                             && (-1..=0).contains(col)
                             && *bw > 0
                             && *bh > 0
+                            && *bw <= MAX_SB_SIZE
+                            && *bh <= MAX_SB_SIZE
                             && *x >= 0
                             && *y >= 0
                     );
@@ -1027,6 +1052,8 @@ mod raw_recon {
                             && (0..2).contains(&r.ref_idx)
                             && r.bw > 0
                             && r.bh > 0
+                            && r.bw <= MAX_SB_SIZE
+                            && r.bh <= MAX_SB_SIZE
                     );
                     match r.kind {
                         PredKind::BigInter { .. } => assert!(!cm.is_null(), "recon cm is null"),
@@ -1035,7 +1062,12 @@ mod raw_recon {
                             assert!(!cm.is_null() && !a.above_mbmi.is_null());
                         }
                         PredKind::SingleBuf => {
-                            assert!(!a.ext_dst0.is_null() && !a.ext_stride0.is_null());
+                            assert!(
+                                !a.ext_dst0.is_null()
+                                    && !a.ext_stride0.is_null()
+                                    && r.bw <= a.max_w
+                                    && r.bh <= a.max_h
+                            );
                         }
                         PredKind::Scaled { .. } => {
                             assert!(
@@ -1076,21 +1108,51 @@ mod raw_recon {
                         assert!(!a.ext_dst1.is_null() && !a.ext_stride1.is_null());
                     }
                 }
-                F::Upsampled(_, _, w, h, _) => {
+                F::Upsampled(plan, fl, w, h, hbd) => {
+                    let _ = fp_ptr(*fl);
+                    assert_eq!(*hbd, a.hbd, "Upsampled hbd mismatch with adapter buffers");
                     assert!(
                         !a.ref_ptr.is_null()
                             && !a.comp_pred.is_null()
-                            && a.ref_stride > 0
+                            && a.ref_stride >= *w
                             && *w > 0
                             && *h > 0
                             && *w <= a.max_w
                             && *h <= a.max_h
+                            && *w <= MAX_SB_SIZE
+                            && *h <= MAX_SB_SIZE
                     );
+                    match *plan {
+                        UpsampledPlan::Copy => {}
+                        UpsampledPlan::Horiz { subpel_x } => {
+                            assert!((0..16).contains(&subpel_x));
+                        }
+                        UpsampledPlan::Vert { subpel_y } => {
+                            assert!((0..16).contains(&subpel_y));
+                        }
+                        UpsampledPlan::Both {
+                            subpel_x,
+                            subpel_y,
+                            intermediate_height,
+                            tap_offset,
+                        } => {
+                            assert!(
+                                (0..16).contains(&subpel_x)
+                                    && (0..16).contains(&subpel_y)
+                                    && (0..=4).contains(&tap_offset)
+                                    && intermediate_height >= *h
+                                    && intermediate_height <= *h + 2 * tap_offset + 2
+                                    && intermediate_height <= MAX_SB_SIZE * 2 + 32
+                            );
+                        }
+                    }
                 }
             }
             let mut p = core::default_inter_pred_params();
-            // SAFETY: required adapter pointers, plane/ref indices, and block dimensions are
-            // checked above; `xd.mi` and `*xd.mi` are null-checked before every dereference.
+            // SAFETY: required adapter pointers, filter table indices, plane/ref indices, bit
+            // depth (`a.hbd`), and block/plan dimensions are checked above; `xd.mi`, `*xd.mi`,
+            // destination buffers, and per-plane limits are checked before dereference; remaining
+            // buffer allocations and strides follow `RawReconOps::new`.
             unsafe {
                 match op {
                     F::IsSub8x8(pl, bs, ibc) => {
@@ -1184,10 +1246,13 @@ mod raw_recon {
                                 return 0;
                             }
                         }
-                        if matches!(
-                            r.kind,
-                            PredKind::BigInter { .. } | PredKind::LumaOnly | PredKind::Obmc { .. }
-                        ) {
+                        if matches!(r.kind, PredKind::BigInter { .. } | PredKind::LumaOnly) {
+                            assert!(
+                                !db.is_null()
+                                    && r.bw <= i32::from((*pd).width)
+                                    && r.bh <= i32::from((*pd).height)
+                            );
+                        } else if matches!(r.kind, PredKind::Obmc { .. }) {
                             assert!(!db.is_null());
                         }
                         let sf = if ibc != 0 {
@@ -1345,6 +1410,7 @@ mod raw_recon {
                         0
                     }
                     F::Wedge(k, pl, st, w, h, sw, sh, ms, hbd) => {
+                        assert_eq!(hbd, is_cur_buf_hbd(xd) != 0, "Wedge hbd mismatch");
                         let i = pl as isize;
                         let pd = &raw const (*xd).plane[pl as usize];
                         let (db, ds, bd) = ((*pd).dst.buf, (*pd).dst.stride, (*xd).bd);
@@ -1492,6 +1558,12 @@ mod raw_recon {
                                 intermediate_height: ih,
                                 tap_offset: to,
                             } => {
+                                let taps = i32::from((*f).taps);
+                                assert!(
+                                    to == (taps >> 1) - 1
+                                        && ih == (((h - 1) * 8 + (sy >> 1)) >> 3) + taps,
+                                    "Upsampled Both plan parameters mismatch filter taps"
+                                );
                                 let (kx, ky, ro, t_off) = (
                                     av1_get_interp_filter_subpel_kernel(f, sx),
                                     av1_get_interp_filter_subpel_kernel(f, sy),
@@ -1718,7 +1790,7 @@ pub unsafe extern "C-unwind" fn av1_build_inter_predictors_for_planes_single_buf
     s0: *mut i32,
 ) {
     core::build_inter_predictors_for_planes_single_buf_safe(
-        &mut raw_recon::RawReconOps::new(raw_recon::ReconArgs::for_single(xd, d0, s0)),
+        &mut raw_recon::RawReconOps::new(raw_recon::ReconArgs::for_single(xd, bs, d0, s0)),
         bs,
         pf,
         pt,
@@ -1790,7 +1862,7 @@ pub unsafe extern "C-unwind" fn aom_upsampled_pred_c(
     if !aom_upsampled_pred_scaled(xd, cm, mr, mc, mv, cp, w, h) {
         core::upsampled_pred_safe(
             &mut raw_recon::RawReconOps::new(raw_recon::ReconArgs::for_upsampled(
-                r, rs, cp, w, h, 0,
+                r, rs, cp, w, h, 0, false,
             )),
             w,
             h,
@@ -1877,7 +1949,7 @@ pub unsafe extern "C-unwind" fn aom_highbd_upsampled_pred_c(
     if !aom_upsampled_pred_scaled(xd, cm, mr, mc, mv, cp, w, h) {
         core::upsampled_pred_safe(
             &mut raw_recon::RawReconOps::new(raw_recon::ReconArgs::for_upsampled(
-                r, rs, cp, w, h, bd,
+                r, rs, cp, w, h, bd, true,
             )),
             w,
             h,
@@ -2112,7 +2184,7 @@ mod tests {
         }));
         assert!(p_single.is_err());
 
-        // Probe 8: IsCurBufHbd on for_upsampled (xd is null), plus Upsampled OOB dims.
+        // Probe 8: IsCurBufHbd on for_upsampled (xd is null), plus Round 2 Probes 5, 6, 7.
         let ref_buf = [0_u8; 64];
         let mut comp_buf = [0_u8; 64];
         let mut ups_ops = unsafe {
@@ -2123,12 +2195,45 @@ mod tests {
                 8,
                 8,
                 8,
+                false,
             ))
         };
         let p8 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = ups_ops.ffi(ReconFfi::IsCurBufHbd);
         }));
         assert!(p8.is_err());
+        // Round 2 Probe 5: FilterTaps(Full(1000)) OOB filter table index.
+        let r2_p5 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = ups_ops.ffi(ReconFfi::FilterTaps(UpsampledFilterRef::Full(1000)));
+        }));
+        assert!(r2_p5.is_err());
+        // Round 2 Probe 6: Upsampled with forged intermediate_height = 4096.
+        let r2_p6 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = ups_ops.ffi(ReconFfi::Upsampled(
+                UpsampledPlan::Both {
+                    subpel_x: 4,
+                    subpel_y: 4,
+                    intermediate_height: 4096,
+                    tap_offset: 3,
+                },
+                UpsampledFilterRef::Full(0),
+                8,
+                8,
+                false,
+            ));
+        }));
+        assert!(r2_p6.is_err());
+        // Round 2 Probe 7: Upsampled(..., hbd = true) on 8-bit adapter buffers.
+        let r2_p7 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = ups_ops.ffi(ReconFfi::Upsampled(
+                UpsampledPlan::Copy,
+                UpsampledFilterRef::Tap4(0),
+                8,
+                8,
+                true,
+            ));
+        }));
+        assert!(r2_p7.is_err());
         let p_ups_oob = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = ups_ops.ffi(ReconFfi::Upsampled(
                 UpsampledPlan::Copy,
