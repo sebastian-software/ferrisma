@@ -10,499 +10,783 @@
  */
 
 // Ported from upstream/aom/av1/decoder/decodetxb.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+// Transform-block coefficient decoding runs in safe Rust inside `mod core`;
+// only the `av1_read_coeffs_txb` entry shim crosses `unsafe`.
 
 use crate::aom::aom_codec::aom_internal_error;
-use crate::aom_dsp::aom_dsp_common::clamp;
-use crate::aom_dsp::bitreader::{aom_read_bit_, aom_read_symbol_};
+use crate::aom_dsp::bitreader::reader_parts;
 use crate::av1::common::blockd::{
     av1_get_tx_type, av1_set_entropy_contexts, get_plane_block_size, get_plane_type, is_inter_block,
 };
-use crate::av1::common::common_data::{tx_size_high_unit, tx_size_wide_unit, txsize_log2_minus4};
 use crate::av1::common::entropy::get_txsize_entropy_ctx;
-use crate::av1::common::idct::av1_get_tx_scale;
 use crate::av1::common::quant_common::av1_get_iqmatrix;
 use crate::av1::common::scan::get_scan;
 use crate::av1::common::txb_common::{
-    av1_eob_group_start, av1_eob_offset_bits, av1_nz_map_ctx_offset, get_br_ctx, get_br_ctx_eob,
-    get_lower_levels_ctx, get_lower_levels_ctx_eob, get_padded_idx, get_txb_bhl, get_txb_ctx,
-    get_txb_high, get_txb_wide, set_dc_sign, set_levels, tx_type_to_class,
+    av1_nz_map_ctx_offset, get_txb_ctx, get_txb_high, get_txb_wide, tx_type_to_class,
 };
 use crate::av1::decoder::decodemv::av1_read_tx_type;
 use crate::av1::decoder::types::*;
-use crate::av1::encoder::txb_rdopt_utils::get_dqv;
 use crate::platform::c_assert;
 use crate::types::*;
-use libc::memset;
 
 pub type br_cdf_arr = *mut [aom_cdf_prob; 5];
 pub type base_cdf_arr = *mut [aom_cdf_prob; 5];
-#[inline]
-unsafe extern "C-unwind" fn get_br_ctx_2d(levels: *const u8, c: i32, bhl: i32) -> i32 {
-    c_assert!(
-        c > 0,
-        c"c > 0",
-        c"upstream/aom/av1/common/txb_common.h",
-        76,
-        c"get_br_ctx_2d"
-    );
-    let col: i32 = c >> bhl;
-    let row: i32 = c - (col << bhl);
-    let stride: i32 = (1 << bhl) + TX_PAD_HOR;
-    let pos: i32 = col * stride + row;
-    let mut mag: i32 =
-        (if (*levels.offset((pos + 1) as isize) as i32) < 4 * (4 - 1) + 2 + 1 {
-            *levels.offset((pos + 1) as isize) as i32
-        } else {
-            4 * (4 - 1) + 2 + 1
-        }) + (if (*levels.offset((pos + stride) as isize) as i32) < 4 * (4 - 1) + 2 + 1 {
-            *levels.offset((pos + stride) as isize) as i32
-        } else {
-            4 * (4 - 1) + 2 + 1
-        }) + (if (*levels.offset((pos + 1 + stride) as isize) as i32) < 4 * (4 - 1) + 2 + 1 {
-            *levels.offset((pos + 1 + stride) as isize) as i32
-        } else {
-            4 * (4 - 1) + 2 + 1
-        });
-    mag = if (mag + 1 >> 1) < 6 { mag + 1 >> 1 } else { 6 };
-    if row | col < 2 {
-        return mag + 7;
+
+#[forbid(unsafe_code)]
+mod core {
+    use crate::aom_dsp::aom_dsp_common::clamp;
+    use crate::aom_dsp::bitreader::{read_bit, read_cdf};
+    use crate::aom_dsp::prob::update_cdf_slice;
+    use crate::av1::common::common_data::{
+        tx_size_high_unit, tx_size_wide_unit, txsize_log2_minus4,
+    };
+    use crate::av1::common::idct::av1_get_tx_scale;
+    use crate::av1::common::txb_common::{
+        av1_eob_group_start, av1_eob_offset_bits, clip_max3, get_br_ctx_eob,
+        get_lower_levels_ctx_eob, get_padded_idx, get_txb_bhl, get_txb_high, get_txb_wide,
+        nz_map_ctx_offset_1d,
+    };
+    use crate::av1::encoder::txb_rdopt_utils::core_impl::get_dqv_at;
+    use crate::platform::c_assert;
+    use crate::types::*;
+
+    #[inline]
+    fn read_symbol(
+        ec: &mut OdEcDecCore,
+        buf: &[u8],
+        allow_update_cdf: bool,
+        cdf: &mut [aom_cdf_prob],
+        nsymbs: usize,
+    ) -> i32 {
+        let ret = read_cdf(ec, buf, &cdf[..nsymbs]);
+        if allow_update_cdf {
+            update_cdf_slice(&mut cdf[..=nsymbs], ret as i8, nsymbs);
+        }
+        ret
     }
-    return mag + 14;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_lower_levels_ctx_2d(
-    mut levels: *const u8,
-    coeff_idx: i32,
-    bhl: i32,
-    tx_size: TX_SIZE,
-) -> i32 {
-    c_assert!(
-        coeff_idx > 0,
-        c"coeff_idx > 0",
-        c"upstream/aom/av1/common/txb_common.h",
-        238,
-        c"get_lower_levels_ctx_2d"
-    );
-    let mut mag: i32 = 0;
-    levels = levels.offset(get_padded_idx(coeff_idx, bhl) as isize);
-    mag = if (*levels.offset(((1 << bhl) + 4) as isize) as i32) < 3 {
-        *levels.offset(((1 << bhl) + 4) as isize) as i32
-    } else {
-        3
-    };
-    mag += if (*levels.offset(1) as i32) < 3 {
-        *levels.offset(1) as i32
-    } else {
-        3
-    };
-    mag += if (*levels.offset(((1 << bhl) + 4 + 1) as isize) as i32) < 3 {
-        *levels.offset(((1 << bhl) + 4 + 1) as isize) as i32
-    } else {
-        3
-    };
-    mag += if (*levels.offset(((2 << bhl) + (2 << 2)) as isize) as i32) < 3 {
-        *levels.offset(((2 << bhl) + (2 << 2)) as isize) as i32
-    } else {
-        3
-    };
-    mag += if (*levels.offset(2) as i32) < 3 {
-        *levels.offset(2) as i32
-    } else {
-        3
-    };
-    let ctx: i32 = if (mag + 1 >> 1) < 4 { mag + 1 >> 1 } else { 4 };
-    return ctx + i32::from(av1_nz_map_ctx_offset[tx_size as usize][coeff_idx as usize]);
-}
-unsafe extern "C-unwind" fn read_golomb(xd: *mut MACROBLOCKD, r: *mut aom_reader) -> i32 {
-    let mut x: i32 = 1;
-    let mut length: i32 = 0;
-    let mut i: i32 = 0;
-    while i == 0 {
-        i = aom_read_bit_(r);
-        length += 1;
-        if length > 20 {
-            aom_internal_error(
-                (*xd).error_info as *mut aom_internal_error_info,
-                AOM_CODEC_CORRUPT_FRAME,
-                b"Invalid length in read_golomb\0" as *const u8 as *const core::ffi::c_char,
-            );
+
+    #[inline]
+    pub(super) fn read_txb_skip(
+        ec: &mut OdEcDecCore,
+        buf: &[u8],
+        allow_update_cdf: bool,
+        ec_ctx: &mut FRAME_CONTEXT,
+        txs_ctx: TX_SIZE,
+        txb_skip_ctx: i32,
+    ) -> bool {
+        let cdf = &mut ec_ctx.txb_skip_cdf[txs_ctx as usize][txb_skip_ctx as usize];
+        read_symbol(ec, buf, allow_update_cdf, cdf, 2) != 0
+    }
+
+    #[inline]
+    pub(super) fn rec_eob_pos(eob_token: i32, extra: i32) -> i32 {
+        let mut eob = av1_eob_group_start[eob_token as usize] as i32;
+        if eob > 2 {
+            eob += extra;
+        }
+        eob
+    }
+
+    #[inline]
+    pub(super) fn read_golomb(ec: &mut OdEcDecCore, buf: &[u8]) -> Result<i32, &'static [u8]> {
+        let mut x: i32 = 1;
+        let mut length: i32 = 0;
+        let mut bit: i32 = 0;
+        while bit == 0 {
+            bit = read_bit(ec, buf);
+            length += 1;
+            if length > 20 {
+                return Err(b"Invalid length in read_golomb\0");
+            }
+        }
+        for _ in 0..(length - 1) {
+            x <<= 1;
+            x += read_bit(ec, buf);
+        }
+        Ok(x - 1)
+    }
+
+    #[inline]
+    fn get_br_ctx_2d_safe(levels: &[u8], origin: usize, c: i32, bhl: i32) -> usize {
+        c_assert!(
+            c > 0,
+            c"c > 0",
+            c"upstream/aom/av1/common/txb_common.h",
+            76,
+            c"get_br_ctx_2d"
+        );
+        let col = c >> bhl;
+        let row = c - (col << bhl);
+        let stride = (1 << bhl) + TX_PAD_HOR;
+        let pos = origin + (col * stride + row) as usize;
+        let s = stride as usize;
+        const BR_CAP: i32 = 4 * (4 - 1) + 2 + 1;
+        let mut mag = (levels[pos + 1] as i32).min(BR_CAP)
+            + (levels[pos + s] as i32).min(BR_CAP)
+            + (levels[pos + 1 + s] as i32).min(BR_CAP);
+        mag = ((mag + 1) >> 1).min(6);
+        if (row | col) < 2 {
+            (mag + 7) as usize
+        } else {
+            (mag + 14) as usize
         }
     }
-    i = 0;
-    while i < length - 1 {
-        x <<= 1;
-        x += aom_read_bit_(r);
-        i += 1;
-    }
-    return x - 1;
-}
-#[inline]
-extern "C-unwind" fn rec_eob_pos(eob_token: i32, extra: i32) -> i32 {
-    let mut eob: i32 = av1_eob_group_start[eob_token as usize] as i32;
-    if eob > 2 {
-        eob += extra;
-    }
-    return eob;
-}
-#[inline]
-unsafe extern "C-unwind" fn read_coeffs_reverse_2d(
-    r: *mut aom_reader,
-    tx_size: TX_SIZE,
-    start_si: i32,
-    end_si: i32,
-    scan: *const i16,
-    bhl: i32,
-    levels: *mut u8,
-    base_cdf: base_cdf_arr,
-    br_cdf: br_cdf_arr,
-) {
-    let mut c: i32 = end_si;
-    while c >= start_si {
-        let pos: i32 = *scan.offset(c as isize) as i32;
-        let coeff_ctx: i32 = get_lower_levels_ctx_2d(levels, pos, bhl, tx_size) as i32;
-        let nsymbs: i32 = 4;
-        let mut level: i32 = aom_read_symbol_(
-            r,
-            (*base_cdf.offset(coeff_ctx as isize)).as_mut_ptr(),
-            nsymbs,
-        );
-        if level > NUM_BASE_LEVELS {
-            let br_ctx: i32 = get_br_ctx_2d(levels, pos, bhl) as i32;
-            let cdf: *mut aom_cdf_prob = (*br_cdf.offset(br_ctx as isize)).as_mut_ptr();
-            let mut idx: i32 = 0;
-            while idx < COEFF_BASE_RANGE {
-                let k: i32 = aom_read_symbol_(r, cdf, 4) as i32;
-                level += k;
-                if k < BR_CDF_SIZE - 1 {
-                    break;
+
+    #[inline]
+    fn get_br_ctx_safe(
+        levels: &[u8],
+        origin: usize,
+        c: i32,
+        bhl: i32,
+        tx_class: TX_CLASS,
+    ) -> usize {
+        let col = c >> bhl;
+        let row = c - (col << bhl);
+        let stride = ((1 << bhl) + TX_PAD_HOR) as usize;
+        let pos = origin + (col as usize) * stride + (row as usize);
+        let mut mag = levels[pos + 1] as i32 + levels[pos + stride] as i32;
+        match tx_class as i32 {
+            0 => {
+                mag += levels[pos + stride + 1] as i32;
+                mag = ((mag + 1) >> 1).min(6);
+                if c == 0 {
+                    return mag as usize;
                 }
-                idx += BR_CDF_SIZE - 1;
-            }
-        }
-        *levels.offset(get_padded_idx(pos, bhl) as isize) = level as u8;
-        c -= 1;
-    }
-}
-#[inline]
-unsafe extern "C-unwind" fn read_coeffs_reverse(
-    r: *mut aom_reader,
-    tx_size: TX_SIZE,
-    tx_class: TX_CLASS,
-    start_si: i32,
-    end_si: i32,
-    scan: *const i16,
-    bhl: i32,
-    levels: *mut u8,
-    base_cdf: base_cdf_arr,
-    br_cdf: br_cdf_arr,
-) {
-    let mut c: i32 = end_si;
-    while c >= start_si {
-        let pos: i32 = *scan.offset(c as isize) as i32;
-        let coeff_ctx: i32 = get_lower_levels_ctx(levels, pos, bhl, tx_size, tx_class) as i32;
-        let nsymbs: i32 = 4;
-        let mut level: i32 = aom_read_symbol_(
-            r,
-            (*base_cdf.offset(coeff_ctx as isize)).as_mut_ptr(),
-            nsymbs,
-        );
-        if level > NUM_BASE_LEVELS {
-            let br_ctx: i32 = get_br_ctx(levels, pos, bhl, tx_class) as i32;
-            let cdf: *mut aom_cdf_prob = (*br_cdf.offset(br_ctx as isize)).as_mut_ptr();
-            let mut idx: i32 = 0;
-            while idx < COEFF_BASE_RANGE {
-                let k: i32 = aom_read_symbol_(r, cdf, 4) as i32;
-                level += k;
-                if k < BR_CDF_SIZE - 1 {
-                    break;
+                if row < 2 && col < 2 {
+                    return (mag + 7) as usize;
                 }
-                idx += BR_CDF_SIZE - 1;
             }
+            1 => {
+                mag += levels[pos + (stride << 1)] as i32;
+                mag = ((mag + 1) >> 1).min(6);
+                if c == 0 {
+                    return mag as usize;
+                }
+                if col == 0 {
+                    return (mag + 7) as usize;
+                }
+            }
+            2 => {
+                mag += levels[pos + 2] as i32;
+                mag = ((mag + 1) >> 1).min(6);
+                if c == 0 {
+                    return mag as usize;
+                }
+                if row == 0 {
+                    return (mag + 7) as usize;
+                }
+            }
+            _ => {}
         }
-        *levels.offset(get_padded_idx(pos, bhl) as isize) = level as u8;
-        c -= 1;
+        (mag + 14) as usize
     }
-}
-unsafe extern "C-unwind" fn read_coeffs_txb(
-    cm: *const AV1_COMMON,
-    dcb: *mut DecoderCodingBlock,
-    r: *mut aom_reader,
-    blk_row: i32,
-    blk_col: i32,
-    plane: i32,
-    txb_ctx: *const TXB_CTX,
-    tx_size: TX_SIZE,
-) -> u8 {
-    let xd: *mut MACROBLOCKD = &raw mut (*dcb).xd;
-    let ec_ctx: *mut FRAME_CONTEXT = (*xd).tile_ctx;
-    let max_value: i32 = (1 << 7 + (*xd).bd) - 1;
-    let min_value: i32 = -(1 << 7 + (*xd).bd);
-    let txs_ctx: TX_SIZE = get_txsize_entropy_ctx(tx_size) as TX_SIZE;
-    let plane_type: PLANE_TYPE = get_plane_type(plane) as PLANE_TYPE;
-    let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    let pd: *mut macroblockd_plane =
-        &raw mut *((*xd).plane).as_mut_ptr().offset(plane as isize) as *mut macroblockd_plane;
-    let dequant: *const i16 = ((*pd).seg_dequant_QTX[(*mbmi).segment_id() as usize]).as_mut_ptr();
-    let tcoeffs: *mut tran_low_t = ((*dcb).dqcoeff_block[plane as usize])
-        .offset((*dcb).cb_offset[plane as usize] as i32 as isize);
-    let shift: i32 = av1_get_tx_scale(tx_size) as i32;
-    let bhl: i32 = get_txb_bhl(tx_size) as i32;
-    let width: i32 = get_txb_wide(tx_size) as i32;
-    let height: i32 = get_txb_high(tx_size) as i32;
-    let mut cul_level: i32 = 0;
-    let mut dc_val: i32 = 0;
-    let mut levels_buf: [u8; 1312] = [0; 1312];
-    let levels: *mut u8 = set_levels(levels_buf.as_mut_ptr(), height) as *mut u8;
-    let all_zero: i32 = aom_read_symbol_(
-        r,
-        ((*ec_ctx).txb_skip_cdf[txs_ctx as usize][(*txb_ctx).txb_skip_ctx as usize]).as_mut_ptr(),
-        2,
-    ) as i32;
-    let eob_data: *mut eob_info =
-        ((*dcb).eob_data[plane as usize]).offset((*dcb).txb_offset[plane as usize] as i32 as isize);
-    let eob: *mut u16 = &raw mut (*eob_data).eob;
-    let max_scan_line: *mut u16 = &raw mut (*eob_data).max_scan_line;
-    *max_scan_line = 0 as u16;
-    *eob = 0 as u16;
-    if all_zero != 0 {
-        *max_scan_line = 0 as u16;
-        if plane == 0 {
-            *((*xd).tx_type_map).offset((blk_row * (*xd).tx_type_map_stride + blk_col) as isize) =
-                DCT_DCT as i32 as u8;
-        }
-        return 0 as u8;
-    }
-    if plane == AOM_PLANE_Y {
-        av1_read_tx_type(cm, xd, blk_row, blk_col, tx_size, r);
-    }
-    let tx_type: TX_TYPE = av1_get_tx_type(
-        xd,
-        plane_type,
-        blk_row,
-        blk_col,
-        tx_size,
-        (*cm).features.reduced_tx_set_used as i32,
-    ) as TX_TYPE;
-    let tx_class: TX_CLASS = tx_type_to_class[tx_type as usize];
-    let iqmatrix: *const qm_val_t =
-        av1_get_iqmatrix(&(*cm).quant_params, xd, plane, tx_size, tx_type);
-    let scan_order: *const SCAN_ORDER = get_scan(tx_size, tx_type) as *const SCAN_ORDER;
-    let scan: *const i16 = (*scan_order).scan;
-    let mut eob_extra: i32 = 0;
-    let mut eob_pt: i32 = 1;
-    let eob_multi_size: i32 = txsize_log2_minus4[tx_size as usize] as i32;
-    let eob_multi_ctx: i32 = if tx_class as i32 == TX_CLASS_2D as i32 {
-        0
-    } else {
-        1
-    };
-    match eob_multi_size {
-        0 => {
-            eob_pt = aom_read_symbol_(
-                r,
-                ((*ec_ctx).eob_flag_cdf16[plane_type as usize][eob_multi_ctx as usize])
-                    .as_mut_ptr(),
-                5,
-            ) + 1;
-        }
-        1 => {
-            eob_pt = aom_read_symbol_(
-                r,
-                ((*ec_ctx).eob_flag_cdf32[plane_type as usize][eob_multi_ctx as usize])
-                    .as_mut_ptr(),
-                6,
-            ) + 1;
-        }
-        2 => {
-            eob_pt = aom_read_symbol_(
-                r,
-                ((*ec_ctx).eob_flag_cdf64[plane_type as usize][eob_multi_ctx as usize])
-                    .as_mut_ptr(),
-                7,
-            ) + 1;
-        }
-        3 => {
-            eob_pt = aom_read_symbol_(
-                r,
-                ((*ec_ctx).eob_flag_cdf128[plane_type as usize][eob_multi_ctx as usize])
-                    .as_mut_ptr(),
-                8,
-            ) + 1;
-        }
-        4 => {
-            eob_pt = aom_read_symbol_(
-                r,
-                ((*ec_ctx).eob_flag_cdf256[plane_type as usize][eob_multi_ctx as usize])
-                    .as_mut_ptr(),
-                9,
-            ) + 1;
-        }
-        5 => {
-            eob_pt = aom_read_symbol_(
-                r,
-                ((*ec_ctx).eob_flag_cdf512[plane_type as usize][eob_multi_ctx as usize])
-                    .as_mut_ptr(),
-                10,
-            ) + 1;
-        }
-        6 | _ => {
-            eob_pt = aom_read_symbol_(
-                r,
-                ((*ec_ctx).eob_flag_cdf1024[plane_type as usize][eob_multi_ctx as usize])
-                    .as_mut_ptr(),
-                11,
-            ) + 1;
-        }
-    }
-    let eob_offset_bits: i32 = av1_eob_offset_bits[eob_pt as usize] as i32;
-    if eob_offset_bits > 0 {
-        let eob_ctx: i32 = eob_pt - 3;
-        let mut bit: i32 = aom_read_symbol_(
-            r,
-            ((*ec_ctx).eob_extra_cdf[txs_ctx as usize][plane_type as usize][eob_ctx as usize])
-                .as_mut_ptr(),
-            2,
+
+    #[inline]
+    fn get_lower_levels_ctx_2d_safe(
+        levels: &[u8],
+        origin: usize,
+        coeff_idx: i32,
+        bhl: i32,
+        nz_map_ctx_offset: &[i8],
+    ) -> usize {
+        c_assert!(
+            coeff_idx > 0,
+            c"coeff_idx > 0",
+            c"upstream/aom/av1/common/txb_common.h",
+            238,
+            c"get_lower_levels_ctx_2d"
         );
-        if bit != 0 {
-            eob_extra += 1 << eob_offset_bits - 1;
-        }
-        let mut i: i32 = 1;
-        while i < eob_offset_bits {
-            bit = aom_read_bit_(r);
-            if bit != 0 {
-                eob_extra += 1 << eob_offset_bits - 1 - i;
-            }
-            i += 1;
-        }
+        let base = origin + get_padded_idx(coeff_idx, bhl) as usize;
+        let s1 = ((1 << bhl) + 4) as usize;
+        let s2 = ((2 << bhl) + (2 << 2)) as usize;
+        let mag = (levels[base + s1] as i32).min(3)
+            + (levels[base + 1] as i32).min(3)
+            + (levels[base + s1 + 1] as i32).min(3)
+            + (levels[base + s2] as i32).min(3)
+            + (levels[base + 2] as i32).min(3);
+        let ctx = ((mag + 1) >> 1).min(4);
+        (ctx + nz_map_ctx_offset[coeff_idx as usize] as i32) as usize
     }
-    *eob = rec_eob_pos(eob_pt, eob_extra) as u16;
-    if *eob as i32 > 1 {
-        memset(
-            levels_buf.as_mut_ptr() as *mut core::ffi::c_void,
-            0,
-            (::core::mem::size_of::<u8>() as usize)
-                .wrapping_mul(((height + TX_PAD_HOR) * (width + TX_PAD_VER) + TX_PAD_END) as usize),
-        );
-    }
-    let c: i32 = *eob as i32 - 1;
-    let pos: i32 = *scan.offset(c as isize) as i32;
-    let coeff_ctx: i32 = get_lower_levels_ctx_eob(bhl, width, c) as i32;
-    let nsymbs: i32 = 3;
-    let mut cdf: *mut aom_cdf_prob = ((*ec_ctx).coeff_base_eob_cdf[txs_ctx as usize]
-        [plane_type as usize][coeff_ctx as usize])
-        .as_mut_ptr();
-    let mut level: i32 = aom_read_symbol_(r, cdf, nsymbs) + 1;
-    if level > NUM_BASE_LEVELS {
-        let br_ctx: i32 = get_br_ctx_eob(pos, bhl, tx_class) as i32;
-        cdf = ((*ec_ctx).coeff_br_cdf[(if (txs_ctx as i32) < TX_32X32 as i32 {
-            txs_ctx as i32
+
+    #[inline]
+    fn get_lower_levels_ctx_safe(
+        levels: &[u8],
+        origin: usize,
+        coeff_idx: i32,
+        bhl: i32,
+        tx_class: TX_CLASS,
+        nz_map_ctx_offset: &[i8],
+    ) -> usize {
+        let base = origin + get_padded_idx(coeff_idx, bhl) as usize;
+        let s1 = ((1 << bhl) + TX_PAD_HOR) as usize;
+        let mut mag = clip_max3[levels[base + s1] as usize] as i32
+            + clip_max3[levels[base + 1] as usize] as i32;
+        if tx_class as i32 == TX_CLASS_2D as i32 {
+            mag += clip_max3[levels[base + s1 + 1] as usize] as i32
+                + clip_max3[levels[base + ((2 << bhl) + (2 << TX_PAD_HOR_LOG2)) as usize] as usize]
+                    as i32
+                + clip_max3[levels[base + 2] as usize] as i32;
+        } else if tx_class as i32 == TX_CLASS_VERT as i32 {
+            mag += clip_max3[levels[base + 2] as usize] as i32
+                + clip_max3[levels[base + 3] as usize] as i32
+                + clip_max3[levels[base + 4] as usize] as i32;
         } else {
-            TX_32X32 as i32
-        }) as usize][plane_type as usize][br_ctx as usize])
-            .as_mut_ptr();
-        let mut idx: i32 = 0;
-        while idx < COEFF_BASE_RANGE {
-            let k: i32 = aom_read_symbol_(r, cdf, 4) as i32;
-            level += k;
-            if k < BR_CDF_SIZE - 1 {
-                break;
+            mag += clip_max3[levels[base + ((2 << bhl) + (2 << TX_PAD_HOR_LOG2)) as usize] as usize]
+                as i32
+                + clip_max3[levels[base + ((3 << bhl) + (3 << TX_PAD_HOR_LOG2)) as usize] as usize]
+                    as i32
+                + clip_max3[levels[base + ((4 << bhl) + (4 << TX_PAD_HOR_LOG2)) as usize] as usize]
+                    as i32;
+        }
+        if (tx_class as i32 | coeff_idx) == 0 {
+            return 0;
+        }
+        let ctx = ((mag + 1) >> 1).min(4);
+        match tx_class as i32 {
+            0 => (ctx + nz_map_ctx_offset[coeff_idx as usize] as i32) as usize,
+            1 => {
+                let col = (coeff_idx >> bhl) as usize;
+                (ctx + nz_map_ctx_offset_1d[col]) as usize
             }
-            idx += BR_CDF_SIZE - 1;
+            2 => {
+                let col = coeff_idx >> bhl;
+                let row = (coeff_idx - (col << bhl)) as usize;
+                (ctx + nz_map_ctx_offset_1d[row]) as usize
+            }
+            _ => 0,
         }
     }
-    *levels.offset(get_padded_idx(pos, bhl) as isize) = level as u8;
-    if *eob as i32 > 1 {
-        let base_cdf: base_cdf_arr = ((*ec_ctx).coeff_base_cdf[txs_ctx as usize]
-            [plane_type as usize])
-            .as_mut_ptr() as base_cdf_arr;
-        let br_cdf: br_cdf_arr = ((*ec_ctx).coeff_br_cdf[(if (txs_ctx as i32) < TX_32X32 as i32 {
-            txs_ctx as i32
-        } else {
-            TX_32X32 as i32
-        }) as usize][plane_type as usize])
-            .as_mut_ptr() as br_cdf_arr;
+
+    #[allow(clippy::too_many_arguments)]
+    fn read_coeffs_reverse_2d(
+        ec: &mut OdEcDecCore,
+        buf: &[u8],
+        allow_update_cdf: bool,
+        start_si: i32,
+        end_si: i32,
+        scan: &[i16],
+        nz_map_ctx_offset: &[i8],
+        bhl: i32,
+        levels: &mut [u8],
+        origin: usize,
+        base_cdf: &mut [[aom_cdf_prob; 5]],
+        br_cdf: &mut [[aom_cdf_prob; 5]],
+    ) {
+        let mut c = end_si;
+        while c >= start_si {
+            let pos = scan[c as usize] as i32;
+            let coeff_ctx =
+                get_lower_levels_ctx_2d_safe(levels, origin, pos, bhl, nz_map_ctx_offset);
+            let mut level = read_symbol(ec, buf, allow_update_cdf, &mut base_cdf[coeff_ctx], 4);
+            if level > NUM_BASE_LEVELS {
+                let br_ctx = get_br_ctx_2d_safe(levels, origin, pos, bhl);
+                let cdf = &mut br_cdf[br_ctx];
+                let mut idx = 0;
+                while idx < COEFF_BASE_RANGE {
+                    let k = read_symbol(ec, buf, allow_update_cdf, cdf, 4);
+                    level += k;
+                    if k < BR_CDF_SIZE - 1 {
+                        break;
+                    }
+                    idx += BR_CDF_SIZE - 1;
+                }
+            }
+            levels[origin + get_padded_idx(pos, bhl) as usize] = level as u8;
+            c -= 1;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn read_coeffs_reverse(
+        ec: &mut OdEcDecCore,
+        buf: &[u8],
+        allow_update_cdf: bool,
+        tx_class: TX_CLASS,
+        start_si: i32,
+        end_si: i32,
+        scan: &[i16],
+        nz_map_ctx_offset: &[i8],
+        bhl: i32,
+        levels: &mut [u8],
+        origin: usize,
+        base_cdf: &mut [[aom_cdf_prob; 5]],
+        br_cdf: &mut [[aom_cdf_prob; 5]],
+    ) {
+        let mut c = end_si;
+        while c >= start_si {
+            let pos = scan[c as usize] as i32;
+            let coeff_ctx =
+                get_lower_levels_ctx_safe(levels, origin, pos, bhl, tx_class, nz_map_ctx_offset);
+            let mut level = read_symbol(ec, buf, allow_update_cdf, &mut base_cdf[coeff_ctx], 4);
+            if level > NUM_BASE_LEVELS {
+                let br_ctx = get_br_ctx_safe(levels, origin, pos, bhl, tx_class);
+                let cdf = &mut br_cdf[br_ctx];
+                let mut idx = 0;
+                while idx < COEFF_BASE_RANGE {
+                    let k = read_symbol(ec, buf, allow_update_cdf, cdf, 4);
+                    level += k;
+                    if k < BR_CDF_SIZE - 1 {
+                        break;
+                    }
+                    idx += BR_CDF_SIZE - 1;
+                }
+            }
+            levels[origin + get_padded_idx(pos, bhl) as usize] = level as u8;
+            c -= 1;
+        }
+    }
+
+    pub(super) struct DecodedTxb {
+        pub(super) eob: u16,
+        pub(super) max_scan_line: u16,
+        pub(super) cul_level: u8,
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn decode_txb_multi_eob(
+        ec: &mut OdEcDecCore,
+        buf: &[u8],
+        allow_update_cdf: bool,
+        ec_ctx: &mut FRAME_CONTEXT,
+        txs_ctx: TX_SIZE,
+        plane_type: PLANE_TYPE,
+        tx_class: TX_CLASS,
+        eob: i32,
+        pos_eob: i32,
+        eob_level: i32,
+        bhl: i32,
+        origin: usize,
+        dc_sign_ctx: i32,
+        shift: i32,
+        min_value: tran_low_t,
+        max_value: tran_low_t,
+        dequant: &[i16; 2],
+        iqmatrix: Option<&[qm_val_t]>,
+        scan: &[i16],
+        nz_map_ctx_offset: &[i8],
+        levels_buf: &mut [u8],
+        mut emit_coeff: impl FnMut(u16, tran_low_t),
+    ) -> Result<DecodedTxb, &'static [u8]> {
+        let pt = plane_type as usize;
+        let br_txs_ctx = (txs_ctx as i32).min(TX_32X32 as i32) as usize;
+        levels_buf[origin + get_padded_idx(pos_eob, bhl) as usize] = eob_level as u8;
+
+        let base_cdf = &mut ec_ctx.coeff_base_cdf[txs_ctx as usize][pt];
+        let br_cdf = &mut ec_ctx.coeff_br_cdf[br_txs_ctx][pt];
         if tx_class as i32 == TX_CLASS_2D as i32 {
             read_coeffs_reverse_2d(
-                r,
-                tx_size,
+                ec,
+                buf,
+                allow_update_cdf,
                 1,
-                *eob as i32 - 1 - 1,
+                eob - 2,
                 scan,
+                nz_map_ctx_offset,
                 bhl,
-                levels,
+                levels_buf,
+                origin,
                 base_cdf,
                 br_cdf,
             );
             read_coeffs_reverse(
-                r, tx_size, tx_class, 0, 0, scan, bhl, levels, base_cdf, br_cdf,
+                ec,
+                buf,
+                allow_update_cdf,
+                tx_class,
+                0,
+                0,
+                scan,
+                nz_map_ctx_offset,
+                bhl,
+                levels_buf,
+                origin,
+                base_cdf,
+                br_cdf,
             );
         } else {
             read_coeffs_reverse(
-                r,
-                tx_size,
+                ec,
+                buf,
+                allow_update_cdf,
                 tx_class,
                 0,
-                *eob as i32 - 1 - 1,
+                eob - 2,
                 scan,
+                nz_map_ctx_offset,
                 bhl,
-                levels,
+                levels_buf,
+                origin,
                 base_cdf,
                 br_cdf,
             );
         }
+
+        let mut cul_level: i32 = 0;
+        let mut dc_val: i32 = 0;
+        let mut max_scan_line: i32 = 0;
+        for c in 0..eob {
+            let pos = scan[c as usize] as i32;
+            let mut coeff_level = levels_buf[origin + get_padded_idx(pos, bhl) as usize] as i32;
+            if coeff_level != 0 {
+                if pos > max_scan_line {
+                    max_scan_line = pos;
+                }
+                let sign = if c == 0 {
+                    read_symbol(
+                        ec,
+                        buf,
+                        allow_update_cdf,
+                        &mut ec_ctx.dc_sign_cdf[pt][dc_sign_ctx as usize],
+                        2,
+                    ) != 0
+                } else {
+                    read_bit(ec, buf) != 0
+                };
+                if coeff_level >= MAX_BASE_BR_RANGE {
+                    coeff_level += read_golomb(ec, buf)?;
+                }
+                if c == 0 {
+                    dc_val = if sign { -coeff_level } else { coeff_level };
+                }
+                coeff_level &= 0xfffff;
+                cul_level += coeff_level;
+                let dqv = get_dqv_at(dequant, pos as usize, iqmatrix);
+                let mut dq_coeff = ((coeff_level as i64 * dqv as i64) & 0xffffff_i64) as tran_low_t;
+                dq_coeff >>= shift;
+                if sign {
+                    dq_coeff = -dq_coeff;
+                }
+                emit_coeff(pos as u16, clamp(dq_coeff, min_value, max_value));
+            }
+        }
+
+        cul_level = cul_level.min((1 << 3) - 1);
+        if dc_val < 0 {
+            cul_level |= 1 << COEFF_CONTEXT_BITS;
+        } else if dc_val > 0 {
+            cul_level += 2 << COEFF_CONTEXT_BITS;
+        }
+
+        Ok(DecodedTxb {
+            eob: eob as u16,
+            max_scan_line: max_scan_line as u16,
+            cul_level: cul_level as u8,
+        })
     }
-    let mut c_0: i32 = 0;
-    while c_0 < *eob as i32 {
-        let pos_0: i32 = *scan.offset(c_0 as isize) as i32;
-        let mut sign: u8 = 0;
-        let mut level_0: tran_low_t =
-            *levels.offset(get_padded_idx(pos_0, bhl) as isize) as tran_low_t;
-        if level_0 != 0 {
-            *max_scan_line = (if *max_scan_line as i32 > pos_0 {
-                *max_scan_line as i32
-            } else {
-                pos_0
-            }) as u16;
-            if c_0 == 0 {
-                let dc_sign_ctx: i32 = (*txb_ctx).dc_sign_ctx;
-                sign = aom_read_symbol_(
-                    r,
-                    ((*ec_ctx).dc_sign_cdf[plane_type as usize][dc_sign_ctx as usize]).as_mut_ptr(),
-                    2,
-                ) as u8;
-            } else {
-                sign = aom_read_bit_(r) as u8;
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn decode_txb_coeffs(
+        ec: &mut OdEcDecCore,
+        buf: &[u8],
+        allow_update_cdf: bool,
+        ec_ctx: &mut FRAME_CONTEXT,
+        tx_size: TX_SIZE,
+        txs_ctx: TX_SIZE,
+        plane_type: PLANE_TYPE,
+        tx_class: TX_CLASS,
+        bd: i32,
+        dc_sign_ctx: i32,
+        dequant: &[i16; 2],
+        iqmatrix: Option<&[qm_val_t]>,
+        scan: &[i16],
+        nz_map_ctx_offset: &[i8],
+        mut emit_coeff: impl FnMut(u16, tran_low_t),
+    ) -> Result<DecodedTxb, &'static [u8]> {
+        let max_value = (1 << (7 + bd)) - 1;
+        let min_value = -(1 << (7 + bd));
+        let shift = av1_get_tx_scale(tx_size);
+        let bhl = get_txb_bhl(tx_size);
+        let width = get_txb_wide(tx_size);
+        let height = get_txb_high(tx_size);
+        let origin = (TX_PAD_TOP * (height + TX_PAD_HOR)) as usize;
+
+        let eob_multi_size = txsize_log2_minus4[tx_size as usize] as i32;
+        let eob_multi_ctx = usize::from(tx_class as i32 != TX_CLASS_2D as i32);
+        let pt = plane_type as usize;
+        let eob_pt = match eob_multi_size {
+            0 => {
+                read_symbol(
+                    ec,
+                    buf,
+                    allow_update_cdf,
+                    &mut ec_ctx.eob_flag_cdf16[pt][eob_multi_ctx],
+                    5,
+                ) + 1
             }
-            if level_0 >= MAX_BASE_BR_RANGE as tran_low_t {
-                level_0 = (level_0 as i32 + read_golomb(xd, r)) as tran_low_t;
+            1 => {
+                read_symbol(
+                    ec,
+                    buf,
+                    allow_update_cdf,
+                    &mut ec_ctx.eob_flag_cdf32[pt][eob_multi_ctx],
+                    6,
+                ) + 1
             }
-            if c_0 == 0 {
-                dc_val = (if sign as i32 != 0 { -level_0 } else { level_0 }) as i32;
+            2 => {
+                read_symbol(
+                    ec,
+                    buf,
+                    allow_update_cdf,
+                    &mut ec_ctx.eob_flag_cdf64[pt][eob_multi_ctx],
+                    7,
+                ) + 1
             }
-            level_0 = (level_0 as i32 & 0xfffff) as tran_low_t;
-            cul_level += level_0 as i32;
-            let mut dq_coeff: tran_low_t = 0;
-            dq_coeff = (level_0 as i64
-                * get_dqv(dequant, *scan.offset(c_0 as isize) as i32, iqmatrix) as i64
-                & 0xffffff as i64) as tran_low_t;
-            dq_coeff = dq_coeff >> shift;
-            if sign != 0 {
+            3 => {
+                read_symbol(
+                    ec,
+                    buf,
+                    allow_update_cdf,
+                    &mut ec_ctx.eob_flag_cdf128[pt][eob_multi_ctx],
+                    8,
+                ) + 1
+            }
+            4 => {
+                read_symbol(
+                    ec,
+                    buf,
+                    allow_update_cdf,
+                    &mut ec_ctx.eob_flag_cdf256[pt][eob_multi_ctx],
+                    9,
+                ) + 1
+            }
+            5 => {
+                read_symbol(
+                    ec,
+                    buf,
+                    allow_update_cdf,
+                    &mut ec_ctx.eob_flag_cdf512[pt][eob_multi_ctx],
+                    10,
+                ) + 1
+            }
+            _ => {
+                read_symbol(
+                    ec,
+                    buf,
+                    allow_update_cdf,
+                    &mut ec_ctx.eob_flag_cdf1024[pt][eob_multi_ctx],
+                    11,
+                ) + 1
+            }
+        };
+
+        let mut eob_extra = 0i32;
+        let eob_offset_bits = av1_eob_offset_bits[eob_pt as usize] as i32;
+        if eob_offset_bits > 0 {
+            let eob_ctx = (eob_pt - 3) as usize;
+            let bit = read_symbol(
+                ec,
+                buf,
+                allow_update_cdf,
+                &mut ec_ctx.eob_extra_cdf[txs_ctx as usize][pt][eob_ctx],
+                2,
+            );
+            if bit != 0 {
+                eob_extra += 1 << (eob_offset_bits - 1);
+            }
+            for i in 1..eob_offset_bits {
+                if read_bit(ec, buf) != 0 {
+                    eob_extra += 1 << (eob_offset_bits - 1 - i);
+                }
+            }
+        }
+
+        let eob = rec_eob_pos(eob_pt, eob_extra);
+        let br_txs_ctx = (txs_ctx as i32).min(TX_32X32 as i32) as usize;
+
+        let c_eob = eob - 1;
+        let pos_eob = scan[c_eob as usize] as i32;
+        let coeff_ctx = get_lower_levels_ctx_eob(bhl, width, c_eob) as usize;
+        let mut level = read_symbol(
+            ec,
+            buf,
+            allow_update_cdf,
+            &mut ec_ctx.coeff_base_eob_cdf[txs_ctx as usize][pt][coeff_ctx],
+            3,
+        ) + 1;
+        if level > NUM_BASE_LEVELS {
+            let br_ctx = get_br_ctx_eob(pos_eob, bhl, tx_class) as usize;
+            let cdf = &mut ec_ctx.coeff_br_cdf[br_txs_ctx][pt][br_ctx];
+            let mut idx = 0;
+            while idx < COEFF_BASE_RANGE {
+                let k = read_symbol(ec, buf, allow_update_cdf, cdf, 4);
+                level += k;
+                if k < BR_CDF_SIZE - 1 {
+                    break;
+                }
+                idx += BR_CDF_SIZE - 1;
+            }
+        }
+
+        if eob == 1 {
+            // Single DC coefficient: no level map zeroing needed (matches upstream C).
+            let sign = read_symbol(
+                ec,
+                buf,
+                allow_update_cdf,
+                &mut ec_ctx.dc_sign_cdf[pt][dc_sign_ctx as usize],
+                2,
+            ) != 0;
+            let mut coeff_level = level;
+            if coeff_level >= MAX_BASE_BR_RANGE {
+                coeff_level += read_golomb(ec, buf)?;
+            }
+            let dc_val = if sign { -coeff_level } else { coeff_level };
+            coeff_level &= 0xfffff;
+            let dqv = get_dqv_at(dequant, pos_eob as usize, iqmatrix);
+            let mut dq_coeff = ((coeff_level as i64 * dqv as i64) & 0xffffff_i64) as tran_low_t;
+            dq_coeff >>= shift;
+            if sign {
                 dq_coeff = -dq_coeff;
             }
-            *tcoeffs.offset(pos_0 as isize) =
-                clamp(dq_coeff as i32, min_value as i32, max_value as i32) as tran_low_t;
+            emit_coeff(pos_eob as u16, clamp(dq_coeff, min_value, max_value));
+            let mut cul_level = coeff_level.min((1 << 3) - 1);
+            if dc_val < 0 {
+                cul_level |= 1 << COEFF_CONTEXT_BITS;
+            } else if dc_val > 0 {
+                cul_level += 2 << COEFF_CONTEXT_BITS;
+            }
+            return Ok(DecodedTxb {
+                eob: 1,
+                max_scan_line: pos_eob.max(0) as u16,
+                cul_level: cul_level as u8,
+            });
         }
-        c_0 += 1;
+
+        // Size the zeroed levels buffer to the active block extent (matching C's memset).
+        let active_len = ((height + TX_PAD_HOR) * (width + TX_PAD_VER) + TX_PAD_END) as usize;
+        match active_len {
+            0..=80 => {
+                let mut levels_buf = [0u8; 80];
+                decode_txb_multi_eob(
+                    ec,
+                    buf,
+                    allow_update_cdf,
+                    ec_ctx,
+                    txs_ctx,
+                    plane_type,
+                    tx_class,
+                    eob,
+                    pos_eob,
+                    level,
+                    bhl,
+                    origin,
+                    dc_sign_ctx,
+                    shift,
+                    min_value,
+                    max_value,
+                    dequant,
+                    iqmatrix,
+                    scan,
+                    nz_map_ctx_offset,
+                    &mut levels_buf[..active_len],
+                    emit_coeff,
+                )
+            }
+            81..=160 => {
+                let mut levels_buf = [0u8; 160];
+                decode_txb_multi_eob(
+                    ec,
+                    buf,
+                    allow_update_cdf,
+                    ec_ctx,
+                    txs_ctx,
+                    plane_type,
+                    tx_class,
+                    eob,
+                    pos_eob,
+                    level,
+                    bhl,
+                    origin,
+                    dc_sign_ctx,
+                    shift,
+                    min_value,
+                    max_value,
+                    dequant,
+                    iqmatrix,
+                    scan,
+                    nz_map_ctx_offset,
+                    &mut levels_buf[..active_len],
+                    emit_coeff,
+                )
+            }
+            161..=416 => {
+                let mut levels_buf = [0u8; 416];
+                decode_txb_multi_eob(
+                    ec,
+                    buf,
+                    allow_update_cdf,
+                    ec_ctx,
+                    txs_ctx,
+                    plane_type,
+                    tx_class,
+                    eob,
+                    pos_eob,
+                    level,
+                    bhl,
+                    origin,
+                    dc_sign_ctx,
+                    shift,
+                    min_value,
+                    max_value,
+                    dequant,
+                    iqmatrix,
+                    scan,
+                    nz_map_ctx_offset,
+                    &mut levels_buf[..active_len],
+                    emit_coeff,
+                )
+            }
+            _ => {
+                let mut levels_buf = [0u8; 1312];
+                decode_txb_multi_eob(
+                    ec,
+                    buf,
+                    allow_update_cdf,
+                    ec_ctx,
+                    txs_ctx,
+                    plane_type,
+                    tx_class,
+                    eob,
+                    pos_eob,
+                    level,
+                    bhl,
+                    origin,
+                    dc_sign_ctx,
+                    shift,
+                    min_value,
+                    max_value,
+                    dequant,
+                    iqmatrix,
+                    scan,
+                    nz_map_ctx_offset,
+                    &mut levels_buf[..active_len],
+                    emit_coeff,
+                )
+            }
+        }
     }
-    cul_level = if ((1 << 3) - 1) < cul_level {
-        (1 << 3) - 1
-    } else {
-        cul_level
-    };
-    set_dc_sign(&mut cul_level, dc_val);
-    return cul_level as u8;
+
+    /// Returns `(txw, txh, tx_unit)` when an inter luma transform spans 64 samples
+    /// on either axis and must propagate `tx_type` across 16x16 units.
+    #[inline]
+    pub(super) fn large_inter_tx_type_propagation(tx_size: TX_SIZE) -> Option<(i32, i32, i32)> {
+        let txw = tx_size_wide_unit[tx_size as usize];
+        let txh = tx_size_high_unit[tx_size as usize];
+        if txw == tx_size_wide_unit[TX_64X64 as usize]
+            || txh == tx_size_high_unit[TX_64X64 as usize]
+        {
+            Some((txw, txh, tx_size_wide_unit[TX_16X16 as usize]))
+        } else {
+            None
+        }
+    }
 }
+
+// SAFETY: caller guarantees `cm`, `dcb`, and `r` point to valid initialized
+// decoder state for the current block, `plane` is in `0..3`, `(*dcb).xd.mi[0]`
+// and `(*dcb).xd.tile_ctx` are valid, `(*dcb).xd.error_info` has an active
+// `setjmp` target, and `dqcoeff_block`, `eob_data`, and `tx_type_map` have room
+// for the current transform block at `(row, col)`.
 pub unsafe extern "C-unwind" fn av1_read_coeffs_txb(
     cm: *const AV1_COMMON,
     dcb: *mut DecoderCodingBlock,
@@ -512,11 +796,10 @@ pub unsafe extern "C-unwind" fn av1_read_coeffs_txb(
     col: i32,
     tx_size: TX_SIZE,
 ) {
-    let xd: *mut MACROBLOCKD = &raw mut (*dcb).xd;
-    let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    let pd: *mut macroblockd_plane =
-        &raw mut *((*xd).plane).as_mut_ptr().offset(plane as isize) as *mut macroblockd_plane;
-    let bsize: BLOCK_SIZE = (*mbmi).bsize;
+    let xd = &raw mut (*dcb).xd;
+    let mbmi = *(*xd).mi;
+    let pd = (&raw mut (*xd).plane[plane as usize]) as *mut macroblockd_plane;
+    let bsize = (*mbmi).bsize;
     c_assert!(
         (bsize as i32) < BLOCK_SIZES_ALL as i32,
         c"bsize < BLOCK_SIZES_ALL",
@@ -524,9 +807,8 @@ pub unsafe extern "C-unwind" fn av1_read_coeffs_txb(
         336,
         c"av1_read_coeffs_txb"
     );
-    let plane_bsize: BLOCK_SIZE =
-        get_plane_block_size(bsize, (*pd).subsampling_x, (*pd).subsampling_y) as BLOCK_SIZE;
-    let mut txb_ctx: TXB_CTX = txb_ctx {
+    let plane_bsize = get_plane_block_size(bsize, (*pd).subsampling_x, (*pd).subsampling_y);
+    let mut txb_ctx = txb_ctx {
         txb_skip_ctx: 0,
         dc_sign_ctx: 0,
     };
@@ -534,8 +816,8 @@ pub unsafe extern "C-unwind" fn av1_read_coeffs_txb(
         plane_bsize,
         tx_size,
         plane,
-        ((*pd).above_entropy_context).offset(col as isize),
-        ((*pd).left_entropy_context).offset(row as isize),
+        (*pd).above_entropy_context.offset(col as isize),
+        (*pd).left_entropy_context.offset(row as isize),
         &raw mut txb_ctx,
     );
     c_assert!(
@@ -545,8 +827,99 @@ pub unsafe extern "C-unwind" fn av1_read_coeffs_txb(
         344,
         c"av1_read_coeffs_txb"
     );
-    let cul_level: u8 =
-        read_coeffs_txb(cm, dcb, r, row, col, plane, &raw mut txb_ctx, tx_size) as u8;
+
+    let txs_ctx = get_txsize_entropy_ctx(tx_size);
+    let plane_type = get_plane_type(plane);
+    let eob_data =
+        (*dcb).eob_data[plane as usize].offset((*dcb).txb_offset[plane as usize] as isize);
+    (*eob_data).max_scan_line = 0;
+    (*eob_data).eob = 0;
+
+    let allow_update_cdf = (*r).allow_update_cdf != 0;
+    let all_zero = {
+        let (ec, buf) = reader_parts(r);
+        let ec_ctx = &mut *(*xd).tile_ctx;
+        core::read_txb_skip(
+            ec,
+            buf,
+            allow_update_cdf,
+            ec_ctx,
+            txs_ctx,
+            txb_ctx.txb_skip_ctx,
+        )
+    };
+
+    let cul_level = if all_zero {
+        if plane == 0 {
+            (*xd)
+                .tx_type_map
+                .offset((row * (*xd).tx_type_map_stride + col) as isize)
+                .write(DCT_DCT as u8);
+        }
+        0u8
+    } else {
+        if plane == AOM_PLANE_Y {
+            av1_read_tx_type(cm, xd, row, col, tx_size, r);
+        }
+        let tx_type = av1_get_tx_type(
+            xd,
+            plane_type,
+            row,
+            col,
+            tx_size,
+            (*cm).features.reduced_tx_set_used as i32,
+        );
+        let tx_class = tx_type_to_class[tx_type as usize];
+        let iqmatrix_ptr = av1_get_iqmatrix(&(*cm).quant_params, xd, plane, tx_size, tx_type);
+        let scan_order = get_scan(tx_size, tx_type);
+        let txb_len = (get_txb_wide(tx_size) * get_txb_high(tx_size)) as usize;
+        let scan_slice = ::core::slice::from_raw_parts((*scan_order).scan, txb_len);
+        let nz_offset_slice = &av1_nz_map_ctx_offset[tx_size as usize][..txb_len];
+        let iqmatrix_slice =
+            (!iqmatrix_ptr.is_null()).then(|| ::core::slice::from_raw_parts(iqmatrix_ptr, txb_len));
+        let dequant = &(*pd).seg_dequant_QTX[(*mbmi).segment_id() as usize];
+        let bd = (*xd).bd;
+
+        let tcoeffs =
+            (*dcb).dqcoeff_block[plane as usize].offset((*dcb).cb_offset[plane as usize] as isize);
+        let decoded = {
+            let (ec, buf) = reader_parts(r);
+            let ec_ctx = &mut *(*xd).tile_ctx;
+            core::decode_txb_coeffs(
+                ec,
+                buf,
+                allow_update_cdf,
+                ec_ctx,
+                tx_size,
+                txs_ctx,
+                plane_type,
+                tx_class,
+                bd,
+                txb_ctx.dc_sign_ctx,
+                dequant,
+                iqmatrix_slice,
+                scan_slice,
+                nz_offset_slice,
+                |pos, val| tcoeffs.add(pos as usize).write(val),
+            )
+        };
+        match decoded {
+            Ok(res) => {
+                (*eob_data).eob = res.eob;
+                (*eob_data).max_scan_line = res.max_scan_line;
+                res.cul_level
+            }
+            Err(msg) => {
+                aom_internal_error(
+                    (*xd).error_info as *mut aom_internal_error_info,
+                    AOM_CODEC_CORRUPT_FRAME,
+                    msg.as_ptr().cast::<::core::ffi::c_char>(),
+                );
+                0
+            }
+        }
+    };
+
     av1_set_entropy_contexts(
         xd,
         pd,
@@ -557,35 +930,278 @@ pub unsafe extern "C-unwind" fn av1_read_coeffs_txb(
         col,
         row,
     );
-    if is_inter_block(mbmi) != 0 {
-        let plane_type: PLANE_TYPE = get_plane_type(plane) as PLANE_TYPE;
-        let tx_type: TX_TYPE = av1_get_tx_type(
+
+    if is_inter_block(mbmi) != 0 && plane == 0 {
+        let plane_type = get_plane_type(plane);
+        let tx_type = av1_get_tx_type(
             xd,
             plane_type,
             row,
             col,
             tx_size,
             (*cm).features.reduced_tx_set_used as i32,
-        ) as TX_TYPE;
-        if plane == 0 {
-            let txw: i32 = tx_size_wide_unit[tx_size as usize];
-            let txh: i32 = tx_size_high_unit[tx_size as usize];
-            if txw == tx_size_wide_unit[TX_64X64 as i32 as usize]
-                || txh == tx_size_high_unit[TX_64X64 as i32 as usize]
-            {
-                let tx_unit: i32 = tx_size_wide_unit[TX_16X16 as i32 as usize];
-                let stride: i32 = (*xd).tx_type_map_stride;
-                let mut idy: i32 = 0;
-                while idy < txh {
-                    let mut idx: i32 = 0;
-                    while idx < txw {
-                        *((*xd).tx_type_map).offset(((row + idy) * stride + col + idx) as isize) =
-                            tx_type as u8;
-                        idx += tx_unit;
-                    }
-                    idy += tx_unit;
+        );
+        if let Some((txw, txh, tx_unit)) = core::large_inter_tx_type_propagation(tx_size) {
+            let stride = (*xd).tx_type_map_stride;
+            let mut idy = 0;
+            while idy < txh {
+                let mut idx = 0;
+                while idx < txw {
+                    (*xd)
+                        .tx_type_map
+                        .offset(((row + idy) * stride + col + idx) as isize)
+                        .write(tx_type as u8);
+                    idx += tx_unit;
                 }
+                idy += tx_unit;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::aom_dsp::bitreader::aom_reader_init;
+    use crate::aom_dsp::bitwriter::{
+        aom_start_encode, aom_stop_encode, aom_write_bit, aom_write_symbol,
+    };
+
+    fn uniform_cdf<const N: usize>(nsymbs: usize) -> [aom_cdf_prob; N] {
+        let mut cdf = [0 as aom_cdf_prob; N];
+        for s in 0..nsymbs {
+            cdf[s] = ((CDF_PROB_TOP as usize) - (((s + 1) * (CDF_PROB_TOP as usize)) / nsymbs))
+                as aom_cdf_prob;
+        }
+        cdf
+    }
+
+    #[test]
+    fn rec_eob_pos_and_golomb_round_trip() {
+        assert_eq!(core::rec_eob_pos(1, 0), 1);
+        assert_eq!(core::rec_eob_pos(2, 0), 2);
+        assert_eq!(core::rec_eob_pos(3, 1), 4);
+        assert_eq!(core::rec_eob_pos(5, 7), 16);
+
+        // Encode Golomb value 13 (x = 14 = 0b1110 -> 3 leading zeros, 1, then bits 1,1,0).
+        let mut encoded = [0u8; 32];
+        let mut writer = aom_writer {
+            pos: 0,
+            buffer: ::core::ptr::null_mut(),
+            size: 0,
+            ec: od_ec_enc::default(),
+            allow_update_cdf: 0,
+        };
+        aom_start_encode(&mut writer, encoded.as_mut_ptr(), encoded.len());
+        for &b in &[0, 0, 0, 1, 1, 1, 0] {
+            unsafe { aom_write_bit(&raw mut writer, b) };
+        }
+        unsafe { aom_stop_encode(&raw mut writer) };
+
+        let mut reader: aom_reader = unsafe { ::core::mem::zeroed() };
+        assert_eq!(
+            unsafe { aom_reader_init(&raw mut reader, encoded.as_ptr(), writer.pos as usize) },
+            0
+        );
+        let (ec, buf) = unsafe { reader_parts(&raw mut reader) };
+        assert_eq!(core::read_golomb(ec, buf), Ok(13));
+    }
+
+    #[test]
+    fn read_golomb_rejects_excessive_leading_zeros() {
+        let mut encoded = [0u8; 32];
+        let mut writer = aom_writer {
+            pos: 0,
+            buffer: ::core::ptr::null_mut(),
+            size: 0,
+            ec: od_ec_enc::default(),
+            allow_update_cdf: 0,
+        };
+        aom_start_encode(&mut writer, encoded.as_mut_ptr(), encoded.len());
+        for _ in 0..25 {
+            unsafe { aom_write_bit(&raw mut writer, 0) };
+        }
+        unsafe { aom_stop_encode(&raw mut writer) };
+
+        let mut reader: aom_reader = unsafe { ::core::mem::zeroed() };
+        assert_eq!(
+            unsafe { aom_reader_init(&raw mut reader, encoded.as_ptr(), writer.pos as usize) },
+            0
+        );
+        let (ec, buf) = unsafe { reader_parts(&raw mut reader) };
+        assert!(core::read_golomb(ec, buf).is_err());
+    }
+
+    #[test]
+    fn decode_txb_4x4_dc_and_ac_round_trip() {
+        let mut enc_ctx: Box<FRAME_CONTEXT> = Box::new(unsafe { ::core::mem::zeroed() });
+        enc_ctx.eob_flag_cdf16[0][0] = uniform_cdf(5);
+        enc_ctx.coeff_base_eob_cdf[0][0][1] = uniform_cdf(3);
+        enc_ctx.coeff_base_cdf[0][0][0] = uniform_cdf(4);
+        enc_ctx.dc_sign_cdf[0][0] = uniform_cdf(2);
+        let mut dec_ctx = enc_ctx.clone();
+
+        let scan_order = unsafe { get_scan(TX_4X4 as TX_SIZE, DCT_DCT as TX_TYPE) };
+        let scan = unsafe { ::core::slice::from_raw_parts((*scan_order).scan, 16) };
+        let nz_off = &av1_nz_map_ctx_offset[TX_4X4 as usize][..16];
+
+        // Encode a 4x4 DCT_DCT block with eob = 2:
+        // scan[0] = pos 0 (DC): level = -2
+        // scan[1] = pos 1 (AC): level = +1
+        let mut encoded = [0u8; 64];
+        let mut writer = aom_writer {
+            pos: 0,
+            buffer: ::core::ptr::null_mut(),
+            size: 0,
+            ec: od_ec_enc::default(),
+            allow_update_cdf: 0,
+        };
+        writer.allow_update_cdf = 1;
+        aom_start_encode(&mut writer, encoded.as_mut_ptr(), encoded.len());
+        unsafe {
+            // eob_pt = 2 -> sym = 1
+            aom_write_symbol(
+                &raw mut writer,
+                1,
+                enc_ctx.eob_flag_cdf16[0][0].as_mut_ptr(),
+                5,
+            );
+            // c_eob = 1 -> eob coeff ctx for 4x4 at c=1 is 1 (1 <= 16/8 = 2); level=1 -> sym=0
+            aom_write_symbol(
+                &raw mut writer,
+                0,
+                enc_ctx.coeff_base_eob_cdf[0][0][1].as_mut_ptr(),
+                3,
+            );
+            // reverse coeff c = 0 (DC): tx_class|coeff_idx == 0 -> ctx = 0
+            aom_write_symbol(
+                &raw mut writer,
+                2,
+                enc_ctx.coeff_base_cdf[0][0][0].as_mut_ptr(),
+                4,
+            );
+            // DC sign = negative (1) with dc_sign_ctx = 0
+            aom_write_symbol(
+                &raw mut writer,
+                1,
+                enc_ctx.dc_sign_cdf[0][0].as_mut_ptr(),
+                2,
+            );
+            // AC sign = positive (0)
+            aom_write_bit(&raw mut writer, 0);
+            aom_stop_encode(&raw mut writer);
+        }
+
+        let mut reader: aom_reader = unsafe { ::core::mem::zeroed() };
+        assert_eq!(
+            unsafe { aom_reader_init(&raw mut reader, encoded.as_ptr(), writer.pos as usize) },
+            0
+        );
+        reader.allow_update_cdf = 1;
+
+        let dequant = [10i16, 20i16];
+        let mut out_coeffs = Vec::new();
+        let (ec, buf) = unsafe { reader_parts(&raw mut reader) };
+        let res = core::decode_txb_coeffs(
+            ec,
+            buf,
+            true,
+            &mut dec_ctx,
+            TX_4X4 as TX_SIZE,
+            TX_4X4 as TX_SIZE,
+            PLANE_TYPE_Y as PLANE_TYPE,
+            TX_CLASS_2D as TX_CLASS,
+            8,
+            0,
+            &dequant,
+            None,
+            scan,
+            nz_off,
+            |pos, val| out_coeffs.push((pos, val)),
+        )
+        .expect("valid 4x4 txb");
+
+        assert_eq!(res.eob, 2);
+        assert_eq!(out_coeffs.len(), 2);
+        assert_eq!(res.max_scan_line, scan[1] as u16);
+        assert_eq!(out_coeffs[0], (0, -20));
+        assert_eq!(out_coeffs[1], (scan[1] as u16, 20));
+        // cul_level = min(2+1, 7) = 3, with negative DC sign bit (1 << 3 = 8) -> 11
+        assert_eq!(res.cul_level, 3 | (1 << COEFF_CONTEXT_BITS));
+
+        // Also verify the eob == 1 DC-only fast path (zero level-buffer allocation).
+        let mut enc_dc: Box<FRAME_CONTEXT> = Box::new(unsafe { ::core::mem::zeroed() });
+        enc_dc.eob_flag_cdf16[0][0] = uniform_cdf(5);
+        enc_dc.coeff_base_eob_cdf[0][0][0] = uniform_cdf(3);
+        enc_dc.dc_sign_cdf[0][0] = uniform_cdf(2);
+        let mut dec_dc = enc_dc.clone();
+        let mut encoded_dc = [0u8; 32];
+        let mut writer_dc = aom_writer {
+            pos: 0,
+            buffer: ::core::ptr::null_mut(),
+            size: 0,
+            ec: od_ec_enc::default(),
+            allow_update_cdf: 0,
+        };
+        aom_start_encode(&mut writer_dc, encoded_dc.as_mut_ptr(), encoded_dc.len());
+        unsafe {
+            // eob_pt = 1 -> sym = 0
+            aom_write_symbol(
+                &raw mut writer_dc,
+                0,
+                enc_dc.eob_flag_cdf16[0][0].as_mut_ptr(),
+                5,
+            );
+            // c_eob = 0 -> ctx = 0, level = 2 -> sym = 1
+            aom_write_symbol(
+                &raw mut writer_dc,
+                1,
+                enc_dc.coeff_base_eob_cdf[0][0][0].as_mut_ptr(),
+                3,
+            );
+            // DC sign = positive (0)
+            aom_write_symbol(
+                &raw mut writer_dc,
+                0,
+                enc_dc.dc_sign_cdf[0][0].as_mut_ptr(),
+                2,
+            );
+            aom_stop_encode(&raw mut writer_dc);
+        }
+        let mut reader_dc: aom_reader = unsafe { ::core::mem::zeroed() };
+        assert_eq!(
+            unsafe {
+                aom_reader_init(
+                    &raw mut reader_dc,
+                    encoded_dc.as_ptr(),
+                    writer_dc.pos as usize,
+                )
+            },
+            0
+        );
+        let mut out_dc = Vec::new();
+        let (ec_dc, buf_dc) = unsafe { reader_parts(&raw mut reader_dc) };
+        let res_dc = core::decode_txb_coeffs(
+            ec_dc,
+            buf_dc,
+            false,
+            &mut dec_dc,
+            TX_4X4 as TX_SIZE,
+            TX_4X4 as TX_SIZE,
+            PLANE_TYPE_Y as PLANE_TYPE,
+            TX_CLASS_2D as TX_CLASS,
+            8,
+            0,
+            &dequant,
+            None,
+            scan,
+            nz_off,
+            |pos, val| out_dc.push((pos, val)),
+        )
+        .expect("valid DC-only 4x4 txb");
+        assert_eq!(res_dc.eob, 1);
+        assert_eq!(res_dc.max_scan_line, 0);
+        assert_eq!(out_dc, vec![(0, 20)]);
+        assert_eq!(res_dc.cul_level, 2 + (2 << COEFF_CONTEXT_BITS));
     }
 }
