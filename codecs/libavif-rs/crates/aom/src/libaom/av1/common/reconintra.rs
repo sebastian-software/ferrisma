@@ -2647,18 +2647,19 @@ mod raw_intra {
             mode: usize,
             tx_size: usize,
         },
+        DcPred {
+            has_left: usize,
+            has_top: usize,
+            tx_size: usize,
+        },
     }
 
     impl<T: core::ReconPixel> DstRows<T> {
         // SAFETY: caller guarantees `dst` is aligned for `T` and has `bh` writable (possibly
         // uninitialized) rows of `bw` elements separated by `stride` elements.
+        #[cfg(test)]
         #[inline]
         pub(super) unsafe fn new(dst: *mut T, stride: isize, bw: usize, bh: usize) -> Self {
-            Self::from_parts(dst, stride, bw, bh)
-        }
-
-        #[inline]
-        fn from_parts(dst: *mut T, stride: isize, bw: usize, bh: usize) -> Self {
             Self {
                 dst,
                 stride,
@@ -2670,63 +2671,9 @@ mod raw_intra {
         #[inline]
         pub(super) fn row_mut(&mut self, r: usize) -> &mut [MaybeUninit<T>] {
             assert!(r < self.bh);
-            let ptr = self.dst;
             let off = r as isize * self.stride;
-            let bw = self.bw;
             // SAFETY: `r < self.bh` and `DstRows::new` guarantees `bw` writable elements per row.
-            unsafe { ::core::slice::from_raw_parts_mut(ptr.offset(off).cast(), bw) }
-        }
-
-        #[inline]
-        #[allow(clippy::too_many_arguments)]
-        pub(super) fn dispatch_non_dir(
-            &mut self,
-            is_dc: bool,
-            has_left: usize,
-            has_top: usize,
-            mode: usize,
-            tx_size: usize,
-            above: &[T; core::NEIGHBOR_BUF_LEN],
-            left: &[T; core::NEIGHBOR_BUF_LEN],
-            bd: i32,
-        ) {
-            assert!(
-                !self.dst.is_null()
-                    && tx_size < TX_SIZES_ALL as usize
-                    && tx_size_wide[tx_size] as usize <= self.bw
-                    && tx_size_high[tx_size] as usize <= self.bh
-                    && if is_dc {
-                        has_left < 2 && has_top < 2
-                    } else {
-                        mode < INTRA_MODES as usize
-                    }
-                    && (!T::IS_HIGHBD || (8..=12).contains(&bd))
-            );
-            let (ab, lf) = (
-                above[core::EDGE_OFFSET..].as_ptr(),
-                left[core::EDGE_OFFSET..].as_ptr(),
-            );
-            let (d, st, tables) = (self.dst, self.stride, predictors());
-            // SAFETY: `!d.is_null()`, `tx_size` dimensions fit within `(self.bw, self.bh)` per
-            // `DstRows::new`, table indices and bit depth were checked above, `ab`/`lf` point into
-            // `[T; NEIGHBOR_BUF_LEN]`, and RTCD pointers are populated by `predictors()`.
-            unsafe {
-                if T::IS_HIGHBD {
-                    let f = if is_dc {
-                        tables.dc_pred_high[has_left][has_top][tx_size]
-                    } else {
-                        tables.pred_high[mode][tx_size]
-                    };
-                    f.expect("non-null")(d.cast(), st, ab.cast(), lf.cast(), bd);
-                } else {
-                    let f = if is_dc {
-                        tables.dc_pred[has_left][has_top][tx_size]
-                    } else {
-                        tables.pred[mode][tx_size]
-                    };
-                    f.expect("non-null")(d.cast(), st, ab.cast(), lf.cast());
-                }
-            }
+            unsafe { ::core::slice::from_raw_parts_mut(self.dst.offset(off).cast(), self.bw) }
         }
 
         #[inline]
@@ -2749,6 +2696,19 @@ mod raw_intra {
                     assert!(
                         tx_size < TX_SIZES_ALL as usize
                             && mode < INTRA_MODES as usize
+                            && tx_size_wide[tx_size] as usize <= self.bw
+                            && tx_size_high[tx_size] as usize <= self.bh
+                    );
+                }
+                DirCall::DcPred {
+                    has_left,
+                    has_top,
+                    tx_size,
+                } => {
+                    assert!(
+                        tx_size < TX_SIZES_ALL as usize
+                            && has_left < 2
+                            && has_top < 2
                             && tx_size_wide[tx_size] as usize <= self.bw
                             && tx_size_high[tx_size] as usize <= self.bh
                     );
@@ -2820,74 +2780,184 @@ mod raw_intra {
             let d = self.dst;
             let (d16, a16, l16) = (d.cast::<u16>(), ab.cast::<u16>(), lf.cast::<u16>());
             let (d8, a8, l8) = (d.cast::<u8>(), ab.cast::<u8>(), lf.cast::<u8>());
+            enum DirDispatch {
+                HbdZ1(
+                    unsafe extern "C-unwind" fn(
+                        *mut u16,
+                        isize,
+                        i32,
+                        i32,
+                        *const u16,
+                        *const u16,
+                        i32,
+                        i32,
+                        i32,
+                        i32,
+                    ),
+                    i32,
+                    i32,
+                    i32,
+                ),
+                HbdZ2(
+                    unsafe extern "C-unwind" fn(
+                        *mut u16,
+                        isize,
+                        i32,
+                        i32,
+                        *const u16,
+                        *const u16,
+                        i32,
+                        i32,
+                        i32,
+                        i32,
+                        i32,
+                    ),
+                    i32,
+                    i32,
+                    i32,
+                    i32,
+                ),
+                HbdPred(unsafe extern "C-unwind" fn(*mut u16, isize, *const u16, *const u16, i32)),
+                LbdFi(
+                    unsafe extern "C-unwind" fn(*mut u8, isize, TX_SIZE, *const u8, *const u8, i32),
+                    TX_SIZE,
+                    i32,
+                ),
+                LbdZ1(
+                    unsafe extern "C-unwind" fn(
+                        *mut u8,
+                        isize,
+                        i32,
+                        i32,
+                        *const u8,
+                        *const u8,
+                        i32,
+                        i32,
+                        i32,
+                    ),
+                    i32,
+                    i32,
+                    i32,
+                ),
+                LbdZ2(
+                    unsafe extern "C-unwind" fn(
+                        *mut u8,
+                        isize,
+                        i32,
+                        i32,
+                        *const u8,
+                        *const u8,
+                        i32,
+                        i32,
+                        i32,
+                        i32,
+                    ),
+                    i32,
+                    i32,
+                    i32,
+                    i32,
+                ),
+                LbdPred(unsafe extern "C-unwind" fn(*mut u8, isize, *const u8, *const u8)),
+            }
+            let disp = if T::IS_HIGHBD {
+                match call {
+                    DirCall::DrZ1 {
+                        upsample_above: u,
+                        dx,
+                        dy,
+                    } => DirDispatch::HbdZ1(
+                        av1_highbd_dr_prediction_z1.expect("non-null"),
+                        u,
+                        dx,
+                        dy,
+                    ),
+                    DirCall::DrZ2 {
+                        upsample_above: ua,
+                        upsample_left: ul,
+                        dx,
+                        dy,
+                    } => DirDispatch::HbdZ2(
+                        av1_highbd_dr_prediction_z2.expect("non-null"),
+                        ua,
+                        ul,
+                        dx,
+                        dy,
+                    ),
+                    DirCall::DrZ3 {
+                        upsample_left: u,
+                        dx,
+                        dy,
+                    } => DirDispatch::HbdZ1(
+                        av1_highbd_dr_prediction_z3.expect("non-null"),
+                        u,
+                        dx,
+                        dy,
+                    ),
+                    DirCall::Pred { mode, tx_size } => DirDispatch::HbdPred(
+                        predictors().pred_high[mode][tx_size].expect("non-null"),
+                    ),
+                    DirCall::DcPred {
+                        has_left,
+                        has_top,
+                        tx_size,
+                    } => DirDispatch::HbdPred(
+                        predictors().dc_pred_high[has_left][has_top][tx_size].expect("non-null"),
+                    ),
+                    DirCall::FilterIntra { .. } => unreachable!(),
+                }
+            } else {
+                match call {
+                    DirCall::FilterIntra { tx_size, mode } => DirDispatch::LbdFi(
+                        av1_filter_intra_predictor.expect("non-null"),
+                        tx_size,
+                        mode,
+                    ),
+                    DirCall::DrZ1 {
+                        upsample_above: u,
+                        dx,
+                        dy,
+                    } => DirDispatch::LbdZ1(av1_dr_prediction_z1.expect("non-null"), u, dx, dy),
+                    DirCall::DrZ2 {
+                        upsample_above: ua,
+                        upsample_left: ul,
+                        dx,
+                        dy,
+                    } => {
+                        DirDispatch::LbdZ2(av1_dr_prediction_z2.expect("non-null"), ua, ul, dx, dy)
+                    }
+                    DirCall::DrZ3 {
+                        upsample_left: u,
+                        dx,
+                        dy,
+                    } => DirDispatch::LbdZ1(av1_dr_prediction_z3.expect("non-null"), u, dx, dy),
+                    DirCall::Pred { mode, tx_size } => {
+                        DirDispatch::LbdPred(predictors().pred[mode][tx_size].expect("non-null"))
+                    }
+                    DirCall::DcPred {
+                        has_left,
+                        has_top,
+                        tx_size,
+                    } => DirDispatch::LbdPred(
+                        predictors().dc_pred[has_left][has_top][tx_size].expect("non-null"),
+                    ),
+                }
+            };
             // SAFETY: `!d.is_null()`, predictor/transform dimensions fit within `(self.bw, self.bh)`
-            // per `DstRows::new`, `ab`/`lf` point into `[T; NEIGHBOR_BUF_LEN]` at `EDGE_OFFSET` with
-            // `EDGE_OFFSET` leading and `MAX_NEIGHBOR` trailing elements, `dx`/`dy` (and `dx*dy <= 4096`
-            // for `DrZ2`) keep all neighbor reads within `[-EDGE_OFFSET..MAX_NEIGHBOR)`, table indices
-            // and bit depth were checked above, and RTCD statics are initialized.
+            // per `DstRows::new`, `ab`/`lf` point into `[T; NEIGHBOR_BUF_LEN]` at `EDGE_OFFSET`,
+            // `dx`/`dy` and indices were validated above, and RTCD statics are initialized.
             unsafe {
-                if T::IS_HIGHBD {
-                    match call {
-                        DirCall::DrZ1 {
-                            upsample_above: u,
-                            dx,
-                            dy,
-                        } => av1_highbd_dr_prediction_z1.expect("non-null")(
-                            d16, st, bw, bh, a16, l16, u, dx, dy, bd,
-                        ),
-                        DirCall::DrZ2 {
-                            upsample_above: ua,
-                            upsample_left: ul,
-                            dx,
-                            dy,
-                        } => av1_highbd_dr_prediction_z2.expect("non-null")(
-                            d16, st, bw, bh, a16, l16, ua, ul, dx, dy, bd,
-                        ),
-                        DirCall::DrZ3 {
-                            upsample_left: u,
-                            dx,
-                            dy,
-                        } => av1_highbd_dr_prediction_z3.expect("non-null")(
-                            d16, st, bw, bh, a16, l16, u, dx, dy, bd,
-                        ),
-                        DirCall::Pred { mode, tx_size } => predictors().pred_high[mode][tx_size]
-                            .expect("non-null")(
-                            d16, st, a16, l16, bd
-                        ),
-                        DirCall::FilterIntra { .. } => unreachable!(),
+                match disp {
+                    DirDispatch::HbdZ1(f, u, dx, dy) => f(d16, st, bw, bh, a16, l16, u, dx, dy, bd),
+                    DirDispatch::HbdZ2(f, ua, ul, dx, dy) => {
+                        f(d16, st, bw, bh, a16, l16, ua, ul, dx, dy, bd)
                     }
-                } else {
-                    match call {
-                        DirCall::FilterIntra { tx_size, mode } => av1_filter_intra_predictor
-                            .expect("non-null")(
-                            d8, st, tx_size, a8, l8, mode
-                        ),
-                        DirCall::DrZ1 {
-                            upsample_above: u,
-                            dx,
-                            dy,
-                        } => av1_dr_prediction_z1.expect("non-null")(
-                            d8, st, bw, bh, a8, l8, u, dx, dy,
-                        ),
-                        DirCall::DrZ2 {
-                            upsample_above: ua,
-                            upsample_left: ul,
-                            dx,
-                            dy,
-                        } => av1_dr_prediction_z2.expect("non-null")(
-                            d8, st, bw, bh, a8, l8, ua, ul, dx, dy,
-                        ),
-                        DirCall::DrZ3 {
-                            upsample_left: u,
-                            dx,
-                            dy,
-                        } => av1_dr_prediction_z3.expect("non-null")(
-                            d8, st, bw, bh, a8, l8, u, dx, dy,
-                        ),
-                        DirCall::Pred { mode, tx_size } => {
-                            predictors().pred[mode][tx_size].expect("non-null")(d8, st, a8, l8)
-                        }
+                    DirDispatch::HbdPred(f) => f(d16, st, a16, l16, bd),
+                    DirDispatch::LbdFi(f, ts, md) => f(d8, st, ts, a8, l8, md),
+                    DirDispatch::LbdZ1(f, u, dx, dy) => f(d8, st, bw, bh, a8, l8, u, dx, dy),
+                    DirDispatch::LbdZ2(f, ua, ul, dx, dy) => {
+                        f(d8, st, bw, bh, a8, l8, ua, ul, dx, dy)
                     }
+                    DirDispatch::LbdPred(f) => f(d8, st, a8, l8),
                 }
             }
         }
@@ -2903,25 +2973,6 @@ mod raw_intra {
     }
 
     impl<T: core::ReconPixel> IntraRef<T> {
-        #[inline]
-        fn from_parts(
-            ref_0: *const T,
-            ref_stride: isize,
-            n_top_px: i32,
-            n_topright_px: i32,
-            n_left_px: i32,
-            n_bottomleft_px: i32,
-        ) -> Self {
-            Self {
-                ref_0,
-                ref_stride,
-                n_top_px,
-                n_topright_px,
-                n_left_px,
-                n_bottomleft_px,
-            }
-        }
-
         #[inline]
         pub(super) fn load_raw_or_fill_val(
             &self,
@@ -2970,32 +3021,35 @@ mod raw_intra {
                 }
                 .ok_or(def)
             });
-            // SAFETY: `r0` covers the neighbor spans established by `IntraRef::from_parts`, and
-            // `total_left` was bounds-checked against `left_data`.
+            if let Some(Err(def)) = fb_off {
+                return Err(def);
+            }
+            let fb_ok = fb_off.and_then(|r| r.ok());
+            let left_dst = (fb_ok.is_none() && total_left > 0).then(|| {
+                &mut left_data.expect("left_data")
+                    [core::EDGE_OFFSET..core::EDGE_OFFSET + total_left]
+            });
+            // SAFETY: `r0` covers the neighbor spans established by `IntraRef`, and
+            // `left_dst` was bounds-checked against `left_data`.
             unsafe {
-                match fb_off {
-                    Some(Ok(o)) => Err(*r0.offset(o)),
-                    Some(Err(def)) => Err(def),
-                    None => {
-                        let ab = (total_top > 0)
-                            .then(|| ::core::slice::from_raw_parts(r0.offset(-rs), total_top))
-                            .unwrap_or(&[]);
-                        let (lf, al) = (
-                            (nl > 0).then(|| *r0.offset(-1)),
-                            (nt > 0 && nl > 0).then(|| *r0.offset(-rs - 1)),
-                        );
-                        if total_left > 0 {
-                            let left_dst = &mut left_data.expect("left_data")
-                                [core::EDGE_OFFSET..core::EDGE_OFFSET + total_left];
-                            let mut p = r0.offset(-1);
-                            for slot in left_dst {
-                                *slot = *p;
-                                p = p.offset(rs);
-                            }
-                        }
-                        Ok((ab, lf, al))
+                if let Some(o) = fb_ok {
+                    return Err(*r0.offset(o));
+                }
+                let ab = if total_top > 0 {
+                    ::core::slice::from_raw_parts(r0.offset(-rs), total_top)
+                } else {
+                    &[]
+                };
+                let (lf, al) = (
+                    (nl > 0).then(|| *r0.offset(-1)),
+                    (nt > 0 && nl > 0).then(|| *r0.offset(-rs - 1)),
+                );
+                if let Some(dst) = left_dst {
+                    for (i, s) in dst.iter_mut().enumerate() {
+                        *s = *r0.offset(-1 + i as isize * rs);
                     }
                 }
+                Ok((ab, lf, al))
             }
         }
     }
@@ -3034,35 +3088,64 @@ mod raw_intra {
             above[core::EDGE_OFFSET..].as_mut_ptr(),
             left[core::EDGE_OFFSET..].as_mut_ptr(),
         );
+        enum EdgeOp {
+            FltHbd(
+                unsafe extern "C-unwind" fn(*mut u16, i32, i32),
+                *mut u16,
+                i32,
+                i32,
+            ),
+            FltLbd(
+                unsafe extern "C-unwind" fn(*mut u8, i32, i32),
+                *mut u8,
+                i32,
+                i32,
+            ),
+            UpHbd(
+                unsafe extern "C-unwind" fn(*mut u16, i32, i32),
+                *mut u16,
+                i32,
+            ),
+            UpLbd(unsafe extern "C-unwind" fn(*mut u8, i32), *mut u8, i32),
+        }
         let hbd = T::IS_HIGHBD;
-        // SAFETY: `above` and `left` are valid `[T; NEIGHBOR_BUF_LEN]` arrays and all `n_px` were bounds-checked above.
-        unsafe {
-            if let Some((n, s)) = plan.above_filter {
-                if hbd {
-                    av1_highbd_filter_intra_edge.expect("non-null")(ab_f.cast(), n, s);
-                } else {
-                    av1_filter_intra_edge.expect("non-null")(ab_f.cast(), n, s);
-                }
+        let mk_flt = |p: *mut T, (n, s): (i32, i32)| {
+            if hbd {
+                EdgeOp::FltHbd(
+                    av1_highbd_filter_intra_edge.expect("non-null"),
+                    p.cast(),
+                    n,
+                    s,
+                )
+            } else {
+                EdgeOp::FltLbd(av1_filter_intra_edge.expect("non-null"), p.cast(), n, s)
             }
-            if let Some((n, s)) = plan.left_filter {
-                if hbd {
-                    av1_highbd_filter_intra_edge.expect("non-null")(lf_f.cast(), n, s);
-                } else {
-                    av1_filter_intra_edge.expect("non-null")(lf_f.cast(), n, s);
-                }
+        };
+        let mk_up = |p: *mut T, n: i32| {
+            if hbd {
+                EdgeOp::UpHbd(
+                    av1_highbd_upsample_intra_edge.expect("non-null"),
+                    p.cast(),
+                    n,
+                )
+            } else {
+                EdgeOp::UpLbd(av1_upsample_intra_edge.expect("non-null"), p.cast(), n)
             }
-            if let Some(n) = plan.upsample_above_n_px {
-                if hbd {
-                    av1_highbd_upsample_intra_edge.expect("non-null")(ab_u.cast(), n, bd);
-                } else {
-                    av1_upsample_intra_edge.expect("non-null")(ab_u.cast(), n);
-                }
-            }
-            if let Some(n) = plan.upsample_left_n_px {
-                if hbd {
-                    av1_highbd_upsample_intra_edge.expect("non-null")(lf_u.cast(), n, bd);
-                } else {
-                    av1_upsample_intra_edge.expect("non-null")(lf_u.cast(), n);
+        };
+        let ops = [
+            plan.above_filter.map(|a| mk_flt(ab_f, a)),
+            plan.left_filter.map(|l| mk_flt(lf_f, l)),
+            plan.upsample_above_n_px.map(|n| mk_up(ab_u, n)),
+            plan.upsample_left_n_px.map(|n| mk_up(lf_u, n)),
+        ];
+        for op in ops.into_iter().flatten() {
+            // SAFETY: `above` and `left` are valid `[T; NEIGHBOR_BUF_LEN]` arrays and all `n_px` were bounds-checked above.
+            unsafe {
+                match op {
+                    EdgeOp::FltHbd(f, p, n, s) => f(p, n, s),
+                    EdgeOp::FltLbd(f, p, n, s) => f(p, n, s),
+                    EdgeOp::UpHbd(f, p, n) => f(p, n, bd),
+                    EdgeOp::UpLbd(f, p, n) => f(p, n),
                 }
             }
         }
@@ -3080,62 +3163,78 @@ mod raw_intra {
         max_bh: usize,
     }
 
-    impl BlockEnv {
-        // SAFETY: caller guarantees `xd`, `*(*xd).mi`, `ref_0`, `dst` (covering `max_bh x max_bw`
-        // at `dst_stride`), and (when palette is used) `(*xd).plane[plane != 0].color_index_map`
-        // at `color_index_map_offset` (covering `wpx * hpx` bytes) satisfy `av1_predict_intra_block`.
-        #[inline]
-        #[allow(clippy::too_many_arguments)]
-        pub(super) unsafe fn new(
-            xd: *const MACROBLOCKD,
-            ref_0: *const u8,
-            ref_stride: i32,
-            dst: *mut u8,
-            dst_stride: i32,
-            wpx: i32,
-            hpx: i32,
-            tx_size: TX_SIZE,
-        ) -> Self {
-            let (txw, txh) = core::tx_dims(tx_size);
-            Self::from_parts(
-                xd,
-                ref_0,
-                ref_stride,
-                dst,
-                dst_stride,
-                wpx,
-                hpx,
-                txw as usize,
-                txh as usize,
-            )
-        }
+    pub(super) enum EntryOp {
+        Block(
+            *const MACROBLOCKD,
+            *const u8,
+            i32,
+            *mut u8,
+            i32,
+            i32,
+            i32,
+            TX_SIZE,
+        ),
+        Facade(*const AV1_COMMON, *mut MACROBLOCKD, i32, i32, i32),
+    }
 
+    pub(super) enum EntryEnv {
+        Block(BlockEnv),
+        Facade(FacadeEnv),
+    }
+
+    fn facade_dst_offset(
+        xd: &MACROBLOCKD,
+        plane: i32,
+        blk_col: i32,
+        blk_row: i32,
+    ) -> (*mut u8, isize) {
+        let pd = &xd.plane[plane as usize];
+        (
+            pd.dst.buf,
+            (blk_row as isize * pd.dst.stride as isize + blk_col as isize) << MI_SIZE_LOG2,
+        )
+    }
+
+    impl EntryEnv {
+        // SAFETY: caller guarantees all raw pointers in `op` satisfy `av1_predict_intra_block` or `av1_predict_intra_block_facade`.
         #[inline]
-        #[allow(clippy::too_many_arguments)]
-        fn from_parts(
-            xd: *const MACROBLOCKD,
-            ref_0: *const u8,
-            ref_stride: i32,
-            dst: *mut u8,
-            dst_stride: i32,
-            wpx: i32,
-            hpx: i32,
-            max_bw: usize,
-            max_bh: usize,
-        ) -> Self {
-            Self {
-                xd,
-                ref_0,
-                ref_stride,
-                dst,
-                dst_stride,
-                wpx,
-                hpx,
-                max_bw,
-                max_bh,
+        pub(super) unsafe fn new(op: EntryOp) -> Self {
+            match op {
+                EntryOp::Block(xd, r0, rs, d, ds, w, h, ts) => {
+                    let (tw, th) = core::tx_dims(ts);
+                    Self::Block(BlockEnv {
+                        xd,
+                        ref_0: r0,
+                        ref_stride: rs,
+                        dst: d,
+                        dst_stride: ds,
+                        wpx: w,
+                        hpx: h,
+                        max_bw: tw as usize,
+                        max_bh: th as usize,
+                    })
+                }
+                EntryOp::Facade(cm, xd, pl, bc, br) => {
+                    let (xr, mbmi, seq) = (&*xd, &**(*xd).mi, &*(*cm).seq_params);
+                    let (buf, off) = facade_dst_offset(xr, pl, bc, br);
+                    Self::Facade(FacadeEnv {
+                        xd,
+                        dst: buf.wrapping_offset(off),
+                        info: extract_facade_info(
+                            mbmi,
+                            &xr.plane[pl as usize],
+                            seq,
+                            &xr.lossless,
+                            &xr.cfl,
+                            pl,
+                        ),
+                    })
+                }
             }
         }
+    }
 
+    impl BlockEnv {
         #[inline]
         #[allow(clippy::too_many_arguments)]
         pub(super) fn run_block(
@@ -3187,40 +3286,57 @@ mod raw_intra {
             let y64 = i64::from(row_off) << MI_SIZE_LOG2;
             assert!(x64 + bw as i64 <= i64::from(wpx) && y64 + bh as i64 <= i64::from(hpx));
             let (x, y) = (x64 as usize, y64 as usize);
-            // SAFETY: non-null pointers, plane index, transform bounds, and palette map bounds
-            // `(y + bh) * wpx <= hpx * wpx` were validated above against `BlockEnv::new`.
-            let (is_hbd, bd, xd_ref, mbmi, am, lm, pal_map) = unsafe {
-                let (hbd, xr) = (is_cur_buf_hbd(xd) != 0, &*xd);
-                let m = &**xr.mi;
-                let (a, l) = if plane == 0 {
-                    (xr.above_mbmi.as_ref(), xr.left_mbmi.as_ref())
+            let pi = usize::from(plane != 0);
+            let map_len = (use_palette != 0).then(|| {
+                (y + bh)
+                    .checked_mul(wpx as usize)
+                    .expect("palette map overflow")
+            });
+            let pal_base = map_len.map(|len| (pi, len));
+            // SAFETY: non-null `xd`, `*xd.mi`, neighbor pointers, and palette map bounds were validated above.
+            let (is_hbd, xd_ref, mbmi, ap, lp, pm_ptr, pm_off) = unsafe {
+                let xr = &*xd;
+                let (ap, lp) = if plane == 0 {
+                    (xr.above_mbmi, xr.left_mbmi)
                 } else {
-                    (xr.chroma_above_mbmi.as_ref(), xr.chroma_left_mbmi.as_ref())
+                    (xr.chroma_above_mbmi, xr.chroma_left_mbmi)
                 };
-                let pm = if use_palette != 0 {
-                    let pi = usize::from(plane != 0);
-                    let base = xr.plane[pi].color_index_map;
-                    assert!(!base.is_null());
-                    let mp = base.offset(xr.color_index_map_offset[pi] as isize);
-                    let map_len = (y + bh)
-                        .checked_mul(wpx as usize)
-                        .expect("palette map overflow");
-                    Some(::core::slice::from_raw_parts(mp, map_len))
-                } else {
-                    None
-                };
-                (hbd, xr.bd, xr, m, a, l, pm)
+                (
+                    is_cur_buf_hbd(xd) != 0,
+                    xr,
+                    &**xr.mi,
+                    ap.as_ref(),
+                    lp.as_ref(),
+                    xr.plane[pi].color_index_map,
+                    xr.color_index_map_offset[pi] as isize,
+                )
             };
+            let pal_map = pal_base.map(|(_, len)| {
+                assert!(!pm_ptr.is_null());
+                // SAFETY: `pm_ptr` is non-null and covers `len` elements at `pm_off` per `EntryEnv::new`.
+                unsafe { ::core::slice::from_raw_parts(pm_ptr.offset(pm_off), len) }
+            });
+            let (am, lm) = (ap, lp);
+            let bd = xd_ref.bd;
             if let Some(map) = pal_map {
                 let ps = (plane * PALETTE_MAX_SIZE) as usize;
                 let pal =
                     &mbmi.palette_mode_info.palette_colors[ps..ps + PALETTE_MAX_SIZE as usize];
                 if is_hbd {
-                    let mut d =
-                        DstRows::from_parts(((dst as usize) << 1) as *mut u16, ds as isize, bw, bh);
+                    let mut d = DstRows {
+                        dst: ((dst as usize) << 1) as *mut u16,
+                        stride: ds as isize,
+                        bw,
+                        bh,
+                    };
                     predict_palette_safe(&mut d, map, pal, bw, bh, wpx as usize, x, y);
                 } else {
-                    let mut d = DstRows::from_parts(dst, ds as isize, bw, bh);
+                    let mut d = DstRows {
+                        dst,
+                        stride: ds as isize,
+                        bw,
+                        bh,
+                    };
                     predict_palette_safe(&mut d, map, pal, bw, bh, wpx as usize, x, y);
                 }
                 return;
@@ -3248,24 +3364,36 @@ mod raw_intra {
                     n_left_px: nl,
                 } => {
                     if is_hbd {
-                        let r = IntraRef::from_parts(
-                            ((ref_0 as usize) << 1) as *const u16,
-                            rs as isize,
-                            nt,
-                            -1,
-                            nl,
-                            -1,
-                        );
-                        let mut d = DstRows::from_parts(
-                            ((dst as usize) << 1) as *mut u16,
-                            ds as isize,
+                        let r = IntraRef {
+                            ref_0: ((ref_0 as usize) << 1) as *const u16,
+                            ref_stride: rs as isize,
+                            n_top_px: nt,
+                            n_topright_px: -1,
+                            n_left_px: nl,
+                            n_bottomleft_px: -1,
+                        };
+                        let mut d = DstRows {
+                            dst: ((dst as usize) << 1) as *mut u16,
+                            stride: ds as isize,
                             bw,
                             bh,
-                        );
+                        };
                         build_non_directional_safe(&r, &mut d, mode, tx_size, nt, nl, bd);
                     } else {
-                        let r = IntraRef::from_parts(ref_0, rs as isize, nt, -1, nl, -1);
-                        let mut d = DstRows::from_parts(dst, ds as isize, bw, bh);
+                        let r = IntraRef {
+                            ref_0,
+                            ref_stride: rs as isize,
+                            n_top_px: nt,
+                            n_topright_px: -1,
+                            n_left_px: nl,
+                            n_bottomleft_px: -1,
+                        };
+                        let mut d = DstRows {
+                            dst,
+                            stride: ds as isize,
+                            bw,
+                            bh,
+                        };
                         build_non_directional_safe(&r, &mut d, mode, tx_size, nt, nl, 8);
                     }
                 }
@@ -3279,20 +3407,20 @@ mod raw_intra {
                     intra_edge_filter_type: eft,
                 } => {
                     if is_hbd {
-                        let r = IntraRef::from_parts(
-                            ((ref_0 as usize) << 1) as *const u16,
-                            rs as isize,
-                            nt,
-                            ntr,
-                            nl,
-                            nbl,
-                        );
-                        let mut d = DstRows::from_parts(
-                            ((dst as usize) << 1) as *mut u16,
-                            ds as isize,
+                        let r = IntraRef {
+                            ref_0: ((ref_0 as usize) << 1) as *const u16,
+                            ref_stride: rs as isize,
+                            n_top_px: nt,
+                            n_topright_px: ntr,
+                            n_left_px: nl,
+                            n_bottomleft_px: nbl,
+                        };
+                        let mut d = DstRows {
+                            dst: ((dst as usize) << 1) as *mut u16,
+                            stride: ds as isize,
                             bw,
                             bh,
-                        );
+                        };
                         build_directional_and_filter_safe(
                             &r,
                             &mut d,
@@ -3309,8 +3437,20 @@ mod raw_intra {
                             bd,
                         );
                     } else {
-                        let r = IntraRef::from_parts(ref_0, rs as isize, nt, ntr, nl, nbl);
-                        let mut d = DstRows::from_parts(dst, ds as isize, bw, bh);
+                        let r = IntraRef {
+                            ref_0,
+                            ref_stride: rs as isize,
+                            n_top_px: nt,
+                            n_topright_px: ntr,
+                            n_left_px: nl,
+                            n_bottomleft_px: nbl,
+                        };
+                        let mut d = DstRows {
+                            dst,
+                            stride: ds as isize,
+                            bw,
+                            bh,
+                        };
                         build_directional_and_filter_safe(
                             &r,
                             &mut d,
@@ -3380,31 +3520,6 @@ mod raw_intra {
     }
 
     impl FacadeEnv {
-        // SAFETY: caller guarantees `cm`, `(*cm).seq_params`, `xd`, and `*(*xd).mi` are valid
-        // for the duration of `av1_predict_intra_block_facade`, and `plane` is in `0..3`.
-        #[inline]
-        pub(super) unsafe fn new(
-            cm: *const AV1_COMMON,
-            xd: *mut MACROBLOCKD,
-            plane: i32,
-            blk_col: i32,
-            blk_row: i32,
-        ) -> Self {
-            let pd = &raw const (*xd).plane[plane as usize];
-            let dst = (*pd).dst.buf.wrapping_offset(
-                (blk_row as isize * (*pd).dst.stride as isize + blk_col as isize) << MI_SIZE_LOG2,
-            );
-            let info = extract_facade_info(
-                &**(*xd).mi,
-                &*pd,
-                &*(*(&raw const (*cm).seq_params)),
-                &(*xd).lossless,
-                &(*xd).cfl,
-                plane,
-            );
-            Self { xd, dst, info }
-        }
-
         #[inline]
         pub(super) fn info(&self) -> &FacadeInfo {
             &self.info
@@ -3419,18 +3534,18 @@ mod raw_intra {
             tx_size: TX_SIZE,
         ) {
             let i = &self.info;
-            let (txw, txh) = core::tx_dims(tx_size);
-            let mut blk = BlockEnv::from_parts(
-                self.xd,
-                self.dst,
-                i.dst_stride,
-                self.dst,
-                i.dst_stride,
-                i.pd_width,
-                i.pd_height,
-                txw as usize,
-                txh as usize,
-            );
+            let (tw, th) = core::tx_dims(tx_size);
+            let mut blk = BlockEnv {
+                xd: self.xd,
+                ref_0: self.dst,
+                ref_stride: i.dst_stride,
+                dst: self.dst,
+                dst_stride: i.dst_stride,
+                wpx: i.pd_width,
+                hpx: i.pd_height,
+                max_bw: tw as usize,
+                max_bh: th as usize,
+            };
             blk.run_block(
                 i.sb_size,
                 i.enable_intra_edge_filter,
@@ -3455,23 +3570,187 @@ mod raw_intra {
                 match op {
                     #[cfg(debug_assertions)]
                     CflOp::IsCflAllowed => crate::av1::common::cfl::is_cfl_allowed(xd) != 0,
-                    CflOp::StoreDcPred { pred_plane, width } => {
-                        cfl_store_dc_pred(xd, d, pred_plane, width);
-                        (*xd).cfl.dc_pred_is_cached[pred_plane as usize] = true;
+                    CflOp::StoreDcPred {
+                        pred_plane: pp,
+                        width: w,
+                    } => {
+                        cfl_store_dc_pred(xd, d, pp, w);
+                        (*xd).cfl.dc_pred_is_cached[pp as usize] = true;
                         true
                     }
                     CflOp::LoadDcPred {
-                        tx_size,
-                        pred_plane,
+                        tx_size: ts,
+                        pred_plane: pp,
                     } => {
-                        cfl_load_dc_pred(xd, d, ds, tx_size, pred_plane);
+                        cfl_load_dc_pred(xd, d, ds, ts, pp);
                         true
                     }
-                    CflOp::CflPredict { plane, tx_size } => {
-                        av1_cfl_predict_block(xd, d, ds, tx_size, plane);
+                    CflOp::CflPredict {
+                        plane: p,
+                        tx_size: ts,
+                    } => {
+                        av1_cfl_predict_block(xd, d, ds, ts, p);
                         true
                     }
                 }
+            }
+        }
+    }
+
+    pub(super) enum ShimOp<T> {
+        Z1(*mut T, isize, i32, i32, *const T, i32, i32, i32),
+        Z2(
+            *mut T,
+            isize,
+            i32,
+            i32,
+            *const T,
+            *const T,
+            i32,
+            i32,
+            i32,
+            i32,
+        ),
+        Z3(*mut T, isize, i32, i32, *const T, i32, i32, i32),
+        Flt(*mut T, i32, i32),
+        Up(*mut T, i32, i32),
+        Fi(*mut T, isize, TX_SIZE, *const T, *const T, i32),
+    }
+
+    pub(super) struct ShimCall<T>(ShimOp<T>);
+
+    impl<T: core::ReconPixel> ShimCall<T> {
+        // SAFETY: caller guarantees all raw pointers in `op` satisfy the selected intra-pred shim preconditions.
+        #[inline(always)]
+        pub(super) unsafe fn new(op: ShimOp<T>) -> Self {
+            Self(op)
+        }
+
+        #[inline(always)]
+        pub(super) fn run(self) {
+            use ::core::slice::{from_raw_parts as sl, from_raw_parts_mut as slm};
+            let mut up_buf = [T::default(); 17];
+            enum Span<T: core::ReconPixel> {
+                One(DstRows<T>, *const T, isize, usize),
+                Two(DstRows<T>, *const T, isize, usize, *const T, isize, usize),
+                Flt(*mut T, usize, i32),
+                Up(*mut T, usize, i32, i32),
+            }
+            let (kind, span) = match self.0 {
+                ShimOp::Z1(d, st, bw, bh, ab, ua, dx, dy) => (
+                    (0u8, bw, bh, ua, 0, dx, dy, 0 as TX_SIZE),
+                    Span::One(
+                        DstRows {
+                            dst: d,
+                            stride: st,
+                            bw: bw as usize,
+                            bh: bh as usize,
+                        },
+                        ab,
+                        0,
+                        (((bw + bh - 1) << ua) + 1) as usize,
+                    ),
+                ),
+                ShimOp::Z2(d, st, bw, bh, ab, lf, ua, ul, dx, dy) => (
+                    (1, bw, bh, ua, ul, dx, dy, 0 as TX_SIZE),
+                    Span::Two(
+                        DstRows {
+                            dst: d,
+                            stride: st,
+                            bw: bw as usize,
+                            bh: bh as usize,
+                        },
+                        ab,
+                        -(1isize << ua),
+                        ((bw << ua) + 1) as usize,
+                        lf,
+                        -(1isize << ul),
+                        ((bh << ul) + 1) as usize,
+                    ),
+                ),
+                ShimOp::Z3(d, st, bw, bh, lf, ul, dx, dy) => (
+                    (2, bw, bh, ul, 0, dx, dy, 0 as TX_SIZE),
+                    Span::One(
+                        DstRows {
+                            dst: d,
+                            stride: st,
+                            bw: bw as usize,
+                            bh: bh as usize,
+                        },
+                        lf,
+                        0,
+                        (((bw + bh - 1) << ul) + 1) as usize,
+                    ),
+                ),
+                ShimOp::Flt(p, sz, s) if s != 0 && sz > 0 => (
+                    (3, 0, 0, 0, 0, 0, 0, 0 as TX_SIZE),
+                    Span::Flt(p, sz as usize, s),
+                ),
+                ShimOp::Flt(..) => return,
+                ShimOp::Up(p, sz, bd) => (
+                    (4, 0, 0, 0, 0, 0, 0, 0 as TX_SIZE),
+                    Span::Up(p, sz.clamp(0, 16) as usize, sz, bd),
+                ),
+                ShimOp::Fi(d, st, ts, ab, lf, m) => {
+                    let (bw, bh) = core::tx_dims(ts);
+                    (
+                        (5, bw, bh, m, 0, 0, 0, ts),
+                        Span::Two(
+                            DstRows {
+                                dst: d,
+                                stride: st,
+                                bw: bw as usize,
+                                bh: bh as usize,
+                            },
+                            ab,
+                            -1,
+                            bw as usize + 1,
+                            lf,
+                            0,
+                            bh as usize,
+                        ),
+                    )
+                }
+            };
+            enum Out<'a, T: core::ReconPixel> {
+                One(DstRows<T>, &'a [T]),
+                Two(DstRows<T>, &'a [T], &'a [T]),
+                Flt(&'a mut [T], i32),
+                Up(usize, &'a mut [MaybeUninit<T>], i32, i32),
+            }
+            // SAFETY: `ShimCall::new` guarantees all raw pointers in `self.0` cover the spans computed above.
+            let out = unsafe {
+                match span {
+                    Span::One(d, p, o, n) => Out::One(d, sl(p.offset(o), n)),
+                    Span::Two(d, a, ao, an, l, lo, ln) => {
+                        Out::Two(d, sl(a.offset(ao), an), sl(l.offset(lo), ln))
+                    }
+                    Span::Flt(p, n, s) => Out::Flt(slm(p, n), s),
+                    Span::Up(p, n, sz, bd) => {
+                        up_buf[..n + 1].copy_from_slice(sl(p.offset(-1), n + 1));
+                        Out::Up(n, slm(p.offset(-2).cast(), 2 * n + 1), sz, bd)
+                    }
+                }
+            };
+            let (tag, bw, bh, a0, a1, dx, dy, ts) = kind;
+            match (tag, out) {
+                (0, Out::One(mut d, a)) => {
+                    super::dr_prediction_z1_safe(&mut d, bw, bh, a, a0, dx, dy)
+                }
+                (1, Out::Two(mut d, a, l)) => {
+                    super::dr_prediction_z2_safe(&mut d, bh, a, l, a0, a1, dx, dy)
+                }
+                (2, Out::One(mut d, l)) => {
+                    super::dr_prediction_z3_safe(&mut d, bw, bh, l, a0, dx, dy)
+                }
+                (3, Out::Flt(s, st)) => core::filter_intra_edge(s, st),
+                (4, Out::Up(n, o, sz, bd)) => {
+                    super::upsample_intra_edge_safe(&up_buf[..n + 1], o, sz, bd)
+                }
+                (5, Out::Two(mut d, a, l)) => {
+                    super::filter_intra_predictor_safe(&mut d, ts, a, l, a0, 8)
+                }
+                _ => unreachable!(),
             }
         }
     }
@@ -3883,16 +4162,19 @@ fn build_non_directional_safe<T: core::ReconPixel>(
         need_above_left,
         bd,
     );
-    dst.dispatch_non_dir(
-        u32::from(mode) == DC_PRED,
-        usize::from(n_left_px > 0),
-        usize::from(n_top_px > 0),
-        mode as usize,
-        tx_size as usize,
-        &above_data.0,
-        &left_data.0,
-        bd,
-    );
+    let call = if u32::from(mode) == DC_PRED {
+        raw_intra::DirCall::DcPred {
+            has_left: usize::from(n_left_px > 0),
+            has_top: usize::from(n_top_px > 0),
+            tx_size: tx_size as usize,
+        }
+    } else {
+        raw_intra::DirCall::Pred {
+            mode: mode as usize,
+            tx_size: tx_size as usize,
+        }
+    };
+    dst.dispatch_dir(call, &above_data.0, &left_data.0, bd);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3995,26 +4277,26 @@ fn predict_intra_block_facade_safe(
     env.predict_intra(plane, blk_col, blk_row, tx_size);
 }
 
-// SAFETY: caller guarantees `dst` has `bh` writable rows of `bw` `u8` at `stride` and
-// `above` has `((bw + bh - 1) << upsample_above) + 1` initialized `u8` not overlapping `dst`.
+use raw_intra::{EntryEnv as EE, EntryOp as EO, ShimCall as SC, ShimOp as SO};
+
+// SAFETY: caller guarantees `dst` has `bh` writable rows of `bw` `u8` at `st` and
+// `ab` has `((bw + bh - 1) << ua) + 1` initialized `u8` not overlapping `dst`.
 pub unsafe extern "C-unwind" fn av1_dr_prediction_z1_c(
     dst: *mut u8,
-    stride: isize,
+    st: isize,
     bw: i32,
     bh: i32,
-    above: *const u8,
-    _left: *const u8,
-    upsample_above: i32,
+    ab: *const u8,
+    _lf: *const u8,
+    ua: i32,
     dx: i32,
     dy: i32,
 ) {
-    let ab = ::core::slice::from_raw_parts(above, (((bw + bh - 1) << upsample_above) + 1) as usize);
-    let mut d = raw_intra::DstRows::new(dst, stride, bw as usize, bh as usize);
-    dr_prediction_z1_safe(&mut d, bw, bh, ab, upsample_above, dx, dy);
+    SC::new(SO::Z1(dst, st, bw, bh, ab, ua, dx, dy)).run();
 }
 
-// SAFETY: caller guarantees `dst` has `bh` writable rows of `bw` `u8` at `stride`,
-// `above` and `left` are initialized over the Z2 reference ranges, and `dst` does not overlap them.
+// SAFETY: caller guarantees `dst` has `bh` writable rows of `bw` `u8` at `st`,
+// `ab` and `lf` are initialized over the Z2 reference ranges, and `dst` does not overlap them.
 pub unsafe extern "C-unwind" fn av1_dr_prediction_z2_c(
     dst: *mut u8,
     st: isize,
@@ -4027,61 +4309,56 @@ pub unsafe extern "C-unwind" fn av1_dr_prediction_z2_c(
     dx: i32,
     dy: i32,
 ) {
-    let a = ::core::slice::from_raw_parts(ab.offset(-(1isize << ua)), ((bw << ua) + 1) as usize);
-    let l = ::core::slice::from_raw_parts(lf.offset(-(1isize << ul)), ((bh << ul) + 1) as usize);
-    dr_prediction_z2_safe(
-        &mut raw_intra::DstRows::new(dst, st, bw as usize, bh as usize),
-        bh,
-        a,
-        l,
-        ua,
-        ul,
-        dx,
-        dy,
-    );
+    SC::new(SO::Z2(dst, st, bw, bh, ab, lf, ua, ul, dx, dy)).run();
 }
 
-// SAFETY: caller guarantees `dst` has `bh` writable rows of `bw` `u8` at `stride` and
-// `left` has `((bw + bh - 1) << upsample_left) + 1` initialized `u8` not overlapping `dst`.
+// SAFETY: caller guarantees `dst` has `bh` writable rows of `bw` `u8` at `st` and
+// `lf` has `((bw + bh - 1) << ul) + 1` initialized `u8` not overlapping `dst`.
 pub unsafe extern "C-unwind" fn av1_dr_prediction_z3_c(
     dst: *mut u8,
-    stride: isize,
+    st: isize,
     bw: i32,
     bh: i32,
-    _above: *const u8,
-    left: *const u8,
-    upsample_left: i32,
+    _ab: *const u8,
+    lf: *const u8,
+    ul: i32,
     dx: i32,
     dy: i32,
 ) {
-    let lf = ::core::slice::from_raw_parts(left, (((bw + bh - 1) << upsample_left) + 1) as usize);
-    let mut d = raw_intra::DstRows::new(dst, stride, bw as usize, bh as usize);
-    dr_prediction_z3_safe(&mut d, bw, bh, lf, upsample_left, dx, dy);
+    SC::new(SO::Z3(dst, st, bw, bh, lf, ul, dx, dy)).run();
 }
 
-// SAFETY: caller guarantees `dst` and `above` are aligned for `u16`, `dst` has `bh` writable
-// rows of `bw` `u16` at `stride`, `above` has `((bw + bh - 1) << upsample_above) + 1`
-// initialized `u16`, and `dst` does not overlap `above`.
+// SAFETY: caller guarantees `p` points to `sz` (`0 <= sz <= 129`) initialized writable `u8`
+// elements and `strength` is in `0..=3`.
+pub unsafe extern "C-unwind" fn av1_filter_intra_edge_c(p: *mut u8, sz: i32, strength: i32) {
+    SC::new(SO::Flt(p, sz, strength)).run();
+}
+
+// SAFETY: caller guarantees `p` is initialized for `-1..sz` (`0 <= sz <= 16`) and writable
+// (possibly uninitialized) for `-2..=(2 * sz - 2)`.
+pub unsafe extern "C-unwind" fn av1_upsample_intra_edge_c(p: *mut u8, sz: i32) {
+    SC::new(SO::Up(p, sz, 8)).run();
+}
+
+// SAFETY: caller guarantees `dst` has `bh` writable rows of `bw` `u16` at `st` and
+// `ab` has `((bw + bh - 1) << ua) + 1` initialized `u16` not overlapping `dst`.
 pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z1_c(
     dst: *mut u16,
-    stride: isize,
+    st: isize,
     bw: i32,
     bh: i32,
-    above: *const u16,
-    _left: *const u16,
-    upsample_above: i32,
+    ab: *const u16,
+    _lf: *const u16,
+    ua: i32,
     dx: i32,
     dy: i32,
     _bd: i32,
 ) {
-    let ab = ::core::slice::from_raw_parts(above, (((bw + bh - 1) << upsample_above) + 1) as usize);
-    let mut d = raw_intra::DstRows::new(dst, stride, bw as usize, bh as usize);
-    dr_prediction_z1_safe(&mut d, bw, bh, ab, upsample_above, dx, dy);
+    SC::new(SO::Z1(dst, st, bw, bh, ab, ua, dx, dy)).run();
 }
 
-// SAFETY: caller guarantees `dst`, `above`, and `left` are aligned for `u16`, `dst` has `bh`
-// writable rows of `bw` `u16` at `stride`, `above` and `left` are initialized over the full
-// Z2 reference ranges, and `dst` does not overlap `above` or `left`.
+// SAFETY: caller guarantees `dst` has `bh` writable rows of `bw` `u16` at `st`,
+// `ab` and `lf` are initialized over the Z2 reference ranges, and `dst` does not overlap them.
 pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z2_c(
     dst: *mut u16,
     st: isize,
@@ -4095,38 +4372,40 @@ pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z2_c(
     dy: i32,
     _bd: i32,
 ) {
-    let a = ::core::slice::from_raw_parts(ab.offset(-(1isize << ua)), ((bw << ua) + 1) as usize);
-    let l = ::core::slice::from_raw_parts(lf.offset(-(1isize << ul)), ((bh << ul) + 1) as usize);
-    dr_prediction_z2_safe(
-        &mut raw_intra::DstRows::new(dst, st, bw as usize, bh as usize),
-        bh,
-        a,
-        l,
-        ua,
-        ul,
-        dx,
-        dy,
-    );
+    SC::new(SO::Z2(dst, st, bw, bh, ab, lf, ua, ul, dx, dy)).run();
 }
 
-// SAFETY: caller guarantees `dst` and `left` are aligned for `u16`, `dst` has `bh` writable
-// rows of `bw` `u16` at `stride`, `left` has `((bw + bh - 1) << upsample_left) + 1`
-// initialized `u16`, and `dst` does not overlap `left`.
+// SAFETY: caller guarantees `dst` has `bh` writable rows of `bw` `u16` at `st` and
+// `lf` has `((bw + bh - 1) << ul) + 1` initialized `u16` not overlapping `dst`.
 pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z3_c(
     dst: *mut u16,
-    stride: isize,
+    st: isize,
     bw: i32,
     bh: i32,
-    _above: *const u16,
-    left: *const u16,
-    upsample_left: i32,
+    _ab: *const u16,
+    lf: *const u16,
+    ul: i32,
     dx: i32,
     dy: i32,
     _bd: i32,
 ) {
-    let lf = ::core::slice::from_raw_parts(left, (((bw + bh - 1) << upsample_left) + 1) as usize);
-    let mut d = raw_intra::DstRows::new(dst, stride, bw as usize, bh as usize);
-    dr_prediction_z3_safe(&mut d, bw, bh, lf, upsample_left, dx, dy);
+    SC::new(SO::Z3(dst, st, bw, bh, lf, ul, dx, dy)).run();
+}
+
+// SAFETY: caller guarantees `p` points to `sz` (`0 <= sz <= 129`) initialized writable `u16`
+// elements and `strength` is in `0..=3`.
+pub unsafe extern "C-unwind" fn av1_highbd_filter_intra_edge_c(
+    p: *mut u16,
+    sz: i32,
+    strength: i32,
+) {
+    SC::new(SO::Flt(p, sz, strength)).run();
+}
+
+// SAFETY: caller guarantees `p` is initialized for `-1..sz` (`0 <= sz <= 16`) and writable
+// (possibly uninitialized) for `-2..=(2 * sz - 2)`.
+pub unsafe extern "C-unwind" fn av1_highbd_upsample_intra_edge_c(p: *mut u16, sz: i32, bd: i32) {
+    SC::new(SO::Up(p, sz, bd)).run();
 }
 
 // SAFETY: caller guarantees `dst` has `tx_size_high[tx_size]` writable rows of
@@ -4140,61 +4419,7 @@ pub unsafe extern "C-unwind" fn av1_filter_intra_predictor_c(
     left: *const u8,
     mode: i32,
 ) {
-    let (bw, bh) = core::tx_dims(tx_size);
-    let (ab, lf) = (
-        ::core::slice::from_raw_parts(above.offset(-1), bw as usize + 1),
-        ::core::slice::from_raw_parts(left, bh as usize),
-    );
-    let mut d = raw_intra::DstRows::new(dst, stride, bw as usize, bh as usize);
-    filter_intra_predictor_safe(&mut d, tx_size, ab, lf, mode, 8);
-}
-
-// SAFETY: caller guarantees `p` points to `sz` (`0 <= sz <= 129`) initialized writable `u8`
-// elements and `strength` is in `0..=3`.
-pub unsafe extern "C-unwind" fn av1_filter_intra_edge_c(p: *mut u8, sz: i32, strength: i32) {
-    if strength != 0 && sz > 0 {
-        core::filter_intra_edge(::core::slice::from_raw_parts_mut(p, sz as usize), strength);
-    }
-}
-
-// SAFETY: caller guarantees `p` is initialized for `-1..sz` (`0 <= sz <= 16`) and writable
-// (possibly uninitialized) for `-2..=(2 * sz - 2)`.
-pub unsafe extern "C-unwind" fn av1_upsample_intra_edge_c(p: *mut u8, sz: i32) {
-    let n = sz.clamp(0, 16) as usize;
-    let mut buf = [0u8; 17];
-    buf[..n + 1].copy_from_slice(::core::slice::from_raw_parts(p.offset(-1), n + 1));
-    upsample_intra_edge_safe(
-        &buf[..n + 1],
-        ::core::slice::from_raw_parts_mut(p.offset(-2).cast(), 2 * n + 1),
-        sz,
-        8,
-    );
-}
-
-// SAFETY: caller guarantees `p` is aligned for `u16`, points to `sz` (`0 <= sz <= 129`)
-// initialized writable `u16` elements, and `strength` is in `0..=3`.
-pub unsafe extern "C-unwind" fn av1_highbd_filter_intra_edge_c(
-    p: *mut u16,
-    sz: i32,
-    strength: i32,
-) {
-    if strength != 0 && sz > 0 {
-        core::filter_intra_edge(::core::slice::from_raw_parts_mut(p, sz as usize), strength);
-    }
-}
-
-// SAFETY: caller guarantees `p` is aligned for `u16`, initialized for `-1..sz` (`0 <= sz <= 16`),
-// and writable (possibly uninitialized) for `-2..=(2 * sz - 2)`.
-pub unsafe extern "C-unwind" fn av1_highbd_upsample_intra_edge_c(p: *mut u16, sz: i32, bd: i32) {
-    let n = sz.clamp(0, 16) as usize;
-    let mut buf = [0u16; 17];
-    buf[..n + 1].copy_from_slice(::core::slice::from_raw_parts(p.offset(-1), n + 1));
-    upsample_intra_edge_safe(
-        &buf[..n + 1],
-        ::core::slice::from_raw_parts_mut(p.offset(-2).cast(), 2 * n + 1),
-        sz,
-        bd,
-    );
+    SC::new(SO::Fi(dst, stride, tx_size, above, left, mode)).run();
 }
 
 // SAFETY: caller guarantees `xd` and `*xd.mi` are valid, `ref_0` and `dst` point to valid
@@ -4220,8 +4445,9 @@ pub unsafe extern "C-unwind" fn av1_predict_intra_block(
     ro: i32,
     pl: i32,
 ) {
-    let mut env = raw_intra::BlockEnv::new(xd, r0, rs, dst, ds, wpx, hpx, ts);
-    env.run_block(sbs, ef, wpx, hpx, ts, md, ad, up, fm, co, ro, pl);
+    if let EE::Block(mut e) = EE::new(EO::Block(xd, r0, rs, dst, ds, wpx, hpx, ts)) {
+        e.run_block(sbs, ef, wpx, hpx, ts, md, ad, up, fm, co, ro, pl);
+    }
 }
 
 // SAFETY: caller guarantees `cm`, `cm.seq_params`, `xd`, and `*xd.mi` are valid,
@@ -4230,13 +4456,14 @@ pub unsafe extern "C-unwind" fn av1_predict_intra_block(
 pub unsafe extern "C-unwind" fn av1_predict_intra_block_facade(
     cm: *const AV1_COMMON,
     xd: *mut MACROBLOCKD,
-    plane: i32,
-    blk_col: i32,
-    blk_row: i32,
-    tx_size: TX_SIZE,
+    pl: i32,
+    bc: i32,
+    br: i32,
+    ts: TX_SIZE,
 ) {
-    let mut env = raw_intra::FacadeEnv::new(cm, xd, plane, blk_col, blk_row);
-    predict_intra_block_facade_safe(&mut env, plane, blk_col, blk_row, tx_size);
+    if let EE::Facade(mut e) = EE::new(EO::Facade(cm, xd, pl, bc, br)) {
+        predict_intra_block_facade_safe(&mut e, pl, bc, br, ts);
+    }
 }
 
 pub extern "C-unwind" fn av1_init_intra_predictors() {
@@ -4252,9 +4479,9 @@ pub(crate) extern "C-unwind" fn av1_is_directional_mode(mode: PREDICTION_MODE) -
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn av1_allow_intrabc(cm: *const AV1_COMMON) -> i32 {
     core::allow_intrabc(
-        *(&raw const (*cm).current_frame.frame_type),
-        *(&raw const (*cm).features.allow_screen_content_tools),
-        *(&raw const (*cm).features.allow_intrabc),
+        (*cm).current_frame.frame_type,
+        (*cm).features.allow_screen_content_tools,
+        (*cm).features.allow_intrabc,
     )
 }
 
@@ -4471,12 +4698,12 @@ mod tests {
         // SAFETY: `buf` covers 4x4 writable bytes at stride 4.
         let mut dst = unsafe { raw_intra::DstRows::new(buf.as_mut_ptr(), 4, 4, 4) };
         // Dispatching TX_16X16 into a 4x4 `DstRows` must panic before invoking RTCD.
-        dst.dispatch_non_dir(
-            false,
-            1,
-            1,
-            V_PRED as usize,
-            TX_16X16 as usize,
+        dst.dispatch_dir(
+            raw_intra::DirCall::DcPred {
+                has_left: 1,
+                has_top: 1,
+                tx_size: TX_16X16 as usize,
+            },
             &above,
             &left,
             8,
@@ -4541,16 +4768,20 @@ mod tests {
             let mut pal_map = [0u8; 64];
             xd.plane[0].color_index_map = pal_map.as_mut_ptr();
             let mut dst = [0u8; 64];
-            let mut env = raw_intra::BlockEnv::new(
-                &raw const *xd,
-                dst.as_ptr(),
-                8,
-                dst.as_mut_ptr(),
-                8,
-                8,
-                8,
-                TX_4X4 as TX_SIZE,
-            );
+            let raw_intra::EntryEnv::Block(mut env) =
+                raw_intra::EntryEnv::new(raw_intra::EntryOp::Block(
+                    &raw const *xd,
+                    dst.as_ptr(),
+                    8,
+                    dst.as_mut_ptr(),
+                    8,
+                    8,
+                    8,
+                    TX_4X4 as TX_SIZE,
+                ))
+            else {
+                unreachable!()
+            };
             // `row_off = 2` -> `y = 8`, so `y + bh = 12 > hpx = 8` must panic.
             env.run_block(
                 BLOCK_64X64,

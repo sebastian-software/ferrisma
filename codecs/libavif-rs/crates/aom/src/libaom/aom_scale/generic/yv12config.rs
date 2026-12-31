@@ -393,15 +393,80 @@ mod core {
         ybf.use_external_reference_buffers = 0;
     }
 
+    pub(super) enum ReallocStep<'a> {
+        CallExtCb(usize),
+        AllocInternal(usize),
+        ApplyAndTakeExtras(&'a FrameBufferLayout, *mut u8, *mut u8, *mut u8),
+        AllocPyr,
+        AllocCorners,
+        FreePyr(*mut crate::types::ImagePyramid),
+        FreeCorners(*mut crate::types::CornerList),
+        Finish(
+            *mut crate::types::ImagePyramid,
+            *mut crate::types::CornerList,
+        ),
+    }
+
+    pub(super) enum ReallocVal {
+        None,
+        Ptr(*mut u8),
+        ExtFb(i32, *mut u8, usize),
+        Extras(
+            *mut crate::types::ImagePyramid,
+            *mut crate::types::CornerList,
+        ),
+        Pyr(*mut crate::types::ImagePyramid),
+        Corners(*mut crate::types::CornerList),
+    }
+
+    pub(super) fn set_ext_buf(
+        ybf: &mut YV12_BUFFER_CONFIG,
+        fb: &crate::types::aom_codec_frame_buffer_t,
+        rc: i32,
+        sz: usize,
+    ) -> ReallocVal {
+        if rc >= 0 {
+            ybf.buffer_alloc = align_ext_fb_base(fb.data, fb.size, sz).unwrap_or(null_mut());
+        }
+        ReallocVal::ExtFb(rc, fb.data, fb.size)
+    }
+
+    pub(super) fn take_extras(
+        ybf: &mut YV12_BUFFER_CONFIG,
+        l: &FrameBufferLayout,
+        yb: *mut u8,
+        ub: *mut u8,
+        vb: *mut u8,
+    ) -> ReallocVal {
+        apply_layout_fields(ybf, l, yb, ub, vb);
+        ReallocVal::Extras(
+            ::core::mem::replace(&mut ybf.y_pyramid, null_mut()),
+            ::core::mem::replace(&mut ybf.corners, null_mut()),
+        )
+    }
+
+    pub(super) fn finish_ybf(
+        ybf: &mut YV12_BUFFER_CONFIG,
+        p: *mut crate::types::ImagePyramid,
+        c: *mut crate::types::CornerList,
+    ) -> ReallocVal {
+        ybf.y_pyramid = p;
+        ybf.corners = c;
+        ybf.corrupted = 0;
+        ReallocVal::None
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn realloc_flow(
         ybf_null: bool,
+        fb_null: bool,
         g: [i32; 7],
         pyr: bool,
         yo: bool,
         has_cb: bool,
         cur_alloc_sz: usize,
-        mut acquire_buf: impl FnMut(bool, &FrameBufferLayout) -> Option<*mut u8>,
-        mut apply_and_extras: impl FnMut(&FrameBufferLayout, *mut u8, *mut u8, *mut u8, bool) -> bool,
+        cur_buf: *mut u8,
+        mut step: impl FnMut(ReallocStep<'_>) -> ReallocVal,
     ) -> i32 {
         const ERR: i32 = crate::types::AOM_CODEC_MEM_ERROR as i32;
         if ybf_null {
@@ -411,30 +476,104 @@ mod core {
         else {
             return ERR;
         };
-        let need_alloc = has_cb || l.frame_size > cur_alloc_sz;
-        let Some(base) = acquire_buf(need_alloc, &l) else {
-            return ERR;
+        let base = if has_cb {
+            let Some(sz) = validate_ext_fb_target(&l, fb_null) else {
+                return ERR;
+            };
+            let ReallocVal::ExtFb(rc, data, fb_sz) = step(ReallocStep::CallExtCb(sz)) else {
+                return ERR;
+            };
+            if rc < 0 {
+                return ERR;
+            }
+            let Some(aligned) = align_ext_fb_base(data, fb_sz, sz) else {
+                return ERR;
+            };
+            aligned
+        } else if l.frame_size > cur_alloc_sz {
+            let ReallocVal::Ptr(a) = step(ReallocStep::AllocInternal(l.frame_size)) else {
+                return ERR;
+            };
+            if a.is_null() {
+                return ERR;
+            }
+            a
+        } else {
+            cur_buf
         };
         let Some((yb, ub, vb)) = compute_plane_ptrs(base, &l) else {
             return ERR;
         };
-        if !apply_and_extras(&l, yb, ub, vb, pyr) {
+        let ReallocVal::Extras(op, oc) = step(ReallocStep::ApplyAndTakeExtras(&l, yb, ub, vb))
+        else {
             return ERR;
+        };
+        if !op.is_null() {
+            step(ReallocStep::FreePyr(op));
         }
+        if !oc.is_null() {
+            step(ReallocStep::FreeCorners(oc));
+        }
+        let (np, nc) = if pyr {
+            let ReallocVal::Pyr(p) = step(ReallocStep::AllocPyr) else {
+                return ERR;
+            };
+            if p.is_null() {
+                return ERR;
+            }
+            let ReallocVal::Corners(c) = step(ReallocStep::AllocCorners) else {
+                step(ReallocStep::FreePyr(p));
+                return ERR;
+            };
+            if c.is_null() {
+                step(ReallocStep::FreePyr(p));
+                return ERR;
+            }
+            (p, c)
+        } else {
+            (null_mut(), null_mut())
+        };
+        step(ReallocStep::Finish(np, nc));
         0
     }
 
-    pub(super) fn copy_metadata_flow(
-        dst_sz: usize,
-        mut clone_entry: impl FnMut(usize) -> bool,
-        mut on_fail: impl FnMut(),
+    pub(super) fn free_frame_buffer_flow(
+        ybf_null: bool,
+        has_alloc: bool,
+        has_pyr: bool,
+        has_corners: bool,
+        mut free_parts: impl FnMut(bool, bool, bool),
     ) -> i32 {
+        if ybf_null {
+            return crate::types::AOM_CODEC_MEM_ERROR as i32;
+        }
+        free_parts(has_alloc, has_pyr, has_corners);
+        0
+    }
+
+    pub(super) fn copy_metadata_flow<D: Copy>(
+        invalid: bool,
+        same: bool,
+        mut alloc_dst: impl FnMut() -> Option<(D, usize, usize)>,
+        mut clone_entry: impl FnMut(D, usize) -> bool,
+        mut finish: impl FnMut(D, Option<usize>),
+    ) -> i32 {
+        if invalid {
+            return -1;
+        }
+        if same {
+            return 0;
+        }
+        let Some((dst, src_sz, dst_sz)) = alloc_dst() else {
+            return -1;
+        };
         for i in 0..dst_sz {
-            if !clone_entry(i) {
-                on_fail();
+            if !clone_entry(dst, i) {
+                finish(dst, None);
                 return -1;
             }
         }
+        finish(dst, Some(src_sz));
         0
     }
 }
@@ -461,10 +600,8 @@ pub unsafe extern "C-unwind" fn aom_free_frame_buffer(ybf: *mut YV12_BUFFER_CONF
     if !(*ybf).corners.is_null() {
         av1_free_corner_list((*ybf).corners);
     }
-    (
-        aom_remove_metadata_from_frame_buffer(ybf),
-        ::core::ptr::write_bytes(ybf, 0, 1),
-    );
+    aom_remove_metadata_from_frame_buffer(ybf);
+    ybf.write_bytes(0, 1);
     0
 }
 
@@ -487,63 +624,50 @@ pub unsafe extern "C-unwind" fn aom_realloc_frame_buffer(
     pyr: bool,
     yo: i32,
 ) -> i32 {
-    let cur_sz = if ybf.is_null() {
-        0
+    use core::{ReallocStep as S, ReallocVal as V};
+    let (csz, cbuf) = if ybf.is_null() {
+        (0, null_mut())
     } else {
-        (*ybf).buffer_alloc_sz
+        ((*ybf).buffer_alloc_sz, (*ybf).buffer_alloc)
     };
     core::realloc_flow(
         ybf.is_null(),
+        fb.is_null(),
         [w, h, sx, sy, hbd, b, align],
         pyr,
         yo != 0,
         cb.is_some(),
-        cur_sz,
-        |need, l| {
-            if let Some(get_fb) = cb {
-                let sz = core::validate_ext_fb_target(l, fb.is_null())?;
-                if get_fb(priv_, sz, fb) < 0 {
-                    return None;
-                }
-                (*ybf).buffer_alloc = core::align_ext_fb_base((*fb).data, (*fb).size, sz)?;
-            } else if need {
-                let old = ::core::mem::replace(&mut (*ybf).buffer_alloc, null_mut());
-                ((*ybf).buffer_alloc_sz = 0, aom_free(old.cast()));
-                let a = aom_memalign(core::BUFFER_ALLOC_ALIGN, l.frame_size).cast::<u8>();
-                if a.is_null() {
-                    return None;
-                }
-                if l.frame_size > 0 {
-                    a.write_bytes(0, l.frame_size);
-                }
-                ((*ybf).buffer_alloc, (*ybf).buffer_alloc_sz) = (a, l.frame_size);
+        csz,
+        cbuf,
+        |st| match st {
+            S::CallExtCb(sz) => {
+                let rc = cb.unwrap()(priv_, sz, fb);
+                core::set_ext_buf(&mut *ybf, &*fb, rc, sz)
             }
-            Some((*ybf).buffer_alloc)
-        },
-        |l, yb, ub, vb, want_pyr| {
-            core::apply_layout_fields(&mut *ybf, l, yb, ub, vb);
-            let op = ::core::mem::replace(&mut (*ybf).y_pyramid, null_mut());
-            let oc = ::core::mem::replace(&mut (*ybf).corners, null_mut());
-            if !op.is_null() {
-                aom_free_pyramid(op);
-            }
-            if !oc.is_null() {
-                av1_free_corner_list(oc);
-            }
-            if want_pyr {
-                let p = aom_alloc_pyramid(w, h, hbd != 0);
-                if p.is_null() {
-                    return false;
+            S::AllocInternal(sz) => {
+                aom_free(::core::mem::replace(&mut (*ybf).buffer_alloc, null_mut()).cast());
+                (*ybf).buffer_alloc_sz = 0;
+                let a = aom_memalign(core::BUFFER_ALLOC_ALIGN, sz).cast::<u8>();
+                if !a.is_null() {
+                    if sz > 0 {
+                        a.write_bytes(0, sz);
+                    }
+                    ((*ybf).buffer_alloc, (*ybf).buffer_alloc_sz) = (a, sz);
                 }
-                let c = av1_alloc_corner_list();
-                if c.is_null() {
-                    aom_free_pyramid(p);
-                    return false;
-                }
-                ((*ybf).y_pyramid, (*ybf).corners) = (p, c);
+                V::Ptr(a)
             }
-            (*ybf).corrupted = 0;
-            true
+            S::ApplyAndTakeExtras(l, yb, ub, vb) => core::take_extras(&mut *ybf, l, yb, ub, vb),
+            S::AllocPyr => V::Pyr(aom_alloc_pyramid(w, h, hbd != 0)),
+            S::AllocCorners => V::Corners(av1_alloc_corner_list()),
+            S::FreePyr(p) => {
+                aom_free_pyramid(p);
+                V::None
+            }
+            S::FreeCorners(c) => {
+                av1_free_corner_list(c);
+                V::None
+            }
+            S::Finish(p, c) => core::finish_ybf(&mut *ybf, p, c),
         },
     )
 }
@@ -565,22 +689,9 @@ pub unsafe extern "C-unwind" fn aom_alloc_frame_buffer(
     if ybf.is_null() {
         return AOM_CODEC_MEM_ERROR as i32;
     }
+    let z = null_mut();
     aom_free_frame_buffer(ybf);
-    aom_realloc_frame_buffer(
-        ybf,
-        w,
-        h,
-        sx,
-        sy,
-        hbd,
-        b,
-        a,
-        null_mut(),
-        None,
-        null_mut(),
-        pyr,
-        yo,
-    )
+    aom_realloc_frame_buffer(ybf, w, h, sx, sy, hbd, b, a, z, None, z.cast(), pyr, yo)
 }
 
 // SAFETY: caller guarantees `ybf` is either null or points to a valid
@@ -602,39 +713,39 @@ pub unsafe extern "C-unwind" fn aom_copy_metadata_to_frame_buffer(
     ybf: *mut YV12_BUFFER_CONFIG,
     arr: *const aom_metadata_array_t,
 ) -> i32 {
-    if ybf.is_null() || arr.is_null() || (*arr).metadata_array.is_null() {
-        return -1;
-    }
-    if (*ybf).metadata == arr.cast_mut() {
-        return 0;
-    }
-    aom_remove_metadata_from_frame_buffer(ybf);
-    let (sz, dst) = ((*arr).sz, aom_img_metadata_array_alloc((*arr).sz));
-    if dst.is_null() {
-        return -1;
-    }
-    (*ybf).metadata = dst;
-    let r = core::copy_metadata_flow(
-        (*dst).sz,
-        |i| {
-            let sp = *(*arr).metadata_array.add(i);
-            let cp = if sp.is_null() {
-                null_mut()
-            } else {
-                aom_img_metadata_alloc((*sp).type_0, (*sp).payload, (*sp).sz, (*sp).insert_flag)
-            };
-            *(*dst).metadata_array.add(i) = cp;
-            !cp.is_null()
-        },
-        || {
+    let invalid = ybf.is_null() || arr.is_null() || (*arr).metadata_array.is_null();
+    let alloc = || {
+        aom_remove_metadata_from_frame_buffer(ybf);
+        let dst = aom_img_metadata_array_alloc((*arr).sz);
+        (!dst.is_null()).then(|| {
+            (*ybf).metadata = dst;
+            (dst, (*arr).sz, (*dst).sz)
+        })
+    };
+    let clone = |dst: *mut aom_metadata_array_t, i| {
+        let sp = *(*arr).metadata_array.add(i);
+        let cp = if sp.is_null() {
+            null_mut()
+        } else {
+            aom_img_metadata_alloc((*sp).type_0, (*sp).payload, (*sp).sz, (*sp).insert_flag)
+        };
+        *(*dst).metadata_array.add(i) = cp;
+        !cp.is_null()
+    };
+    let finish = |dst: *mut aom_metadata_array_t, ok| match ok {
+        Some(sz) => (*dst).sz = sz,
+        None => {
             aom_img_metadata_array_free(dst);
             (*ybf).metadata = null_mut();
-        },
-    );
-    if r == 0 {
-        (*dst).sz = sz;
-    }
-    r
+        }
+    };
+    core::copy_metadata_flow(
+        invalid,
+        !invalid && (*ybf).metadata == arr.cast_mut(),
+        alloc,
+        clone,
+        finish,
+    )
 }
 
 #[cfg(test)]

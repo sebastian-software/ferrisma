@@ -11,10 +11,7 @@
 
 // Ported from upstream/aom/av1/common/mvref_common.c and mvref_common.h.
 
-use ::core::mem::MaybeUninit;
-
-use crate::aom::aom_codec::aom_internal_error;
-use crate::av1::common::av1_common_int::{av1_num_planes, frame_is_intra_only, get_ref_frame_buf};
+use crate::av1::common::av1_common_int::av1_num_planes;
 use crate::types::*;
 
 #[derive(Copy, Clone)]
@@ -2152,6 +2149,199 @@ pub(crate) mod core {
         (((mi_rows + MAX_MIB_SIZE) >> 1) * (mi_stride >> 1)) as usize
     }
 
+    #[inline]
+    pub(super) fn block_geom_from_refs(
+        mp: &CommonModeInfoParams,
+        seq: &SequenceHeader,
+        xd: &MACROBLOCKD,
+        mi0: &MB_MODE_INFO,
+    ) -> BlockGeom {
+        BlockGeom {
+            tile: xd.tile,
+            mi_row: xd.mi_row,
+            mi_col: xd.mi_col,
+            mi_rows: mp.mi_rows,
+            mi_cols: mp.mi_cols,
+            width: xd.width,
+            height: xd.height,
+            up_available: xd.up_available,
+            left_available: xd.left_available,
+            is_last_vertical_rect: xd.is_last_vertical_rect,
+            is_first_horizontal_rect: xd.is_first_horizontal_rect,
+            partition: mi0.partition,
+            sb_size: seq.sb_size,
+            mb_to_left_edge: xd.mb_to_left_edge,
+            mb_to_right_edge: xd.mb_to_right_edge,
+            mb_to_top_edge: xd.mb_to_top_edge,
+            mb_to_bottom_edge: xd.mb_to_bottom_edge,
+        }
+    }
+
+    #[inline]
+    pub(super) fn mbmi_is_inter(c: &MB_MODE_INFO) -> bool {
+        c.use_intrabc() != 0 || i32::from(c.ref_frame[0]) > INTRA_FRAME
+    }
+
+    #[inline]
+    pub(super) fn candidate_info_from_mbmi(c: &MB_MODE_INFO, mv: [MV; 2]) -> CandidateInfo {
+        CandidateInfo {
+            bsize: c.bsize,
+            mode: c.mode,
+            is_inter: mbmi_is_inter(c),
+            ref_frame: c.ref_frame,
+            mv,
+        }
+    }
+
+    #[inline]
+    pub(super) fn best_ref_mvs(mut m: [MV; 2], hp: i32, is_int: i32) -> (int_mv, int_mv) {
+        lower_mv_precision(&mut m[0], hp, is_int);
+        lower_mv_precision(&mut m[1], hp, is_int);
+        (int_mv { as_mv: m[0] }, int_mv { as_mv: m[1] })
+    }
+
+    #[inline]
+    pub(super) fn apply_frame_buf_refs(
+        cf: &mut RefCntBuffer,
+        cur: &CurrentFrame,
+        base_qindex: i32,
+        refs: [Option<(u32, u32)>; 7],
+    ) {
+        cf.order_hint = cur.order_hint;
+        cf.display_order_hint = cur.display_order_hint;
+        cf.pyramid_level = cur.pyramid_level;
+        cf.base_qindex = base_qindex;
+        cf.filter_level = [-1, -1];
+        for (s, entry) in refs.into_iter().enumerate() {
+            if let Some((oh, doh)) = entry {
+                cf.ref_order_hints[s] = oh;
+                cf.ref_display_order_hint[s] = doh;
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn mf_ref_meta_from_buf(b: &RefCntBuffer) -> (MfRefMeta, u32) {
+        (
+            MfRefMeta {
+                frame_type: b.frame_type,
+                mi_rows: b.mi_rows,
+                mi_cols: b.mi_cols,
+                order_hint: b.order_hint as i32,
+                ref_order_hints: b.ref_order_hints,
+            },
+            b.display_order_hint,
+        )
+    }
+
+    #[inline]
+    pub(super) fn collect_neighbors_from_opt(
+        above: Option<&MB_MODE_INFO>,
+        left: Option<&MB_MODE_INFO>,
+    ) -> [u8; 8] {
+        let rf = |m: &MB_MODE_INFO| mbmi_is_inter(m).then_some(m.ref_frame);
+        collect_neighbors_ref_counts(above.and_then(rf), left.and_then(rf))
+    }
+
+    #[inline]
+    pub(super) fn is_dv_valid_from_xd(
+        dv: MV,
+        xd: &MACROBLOCKD,
+        num_planes: i32,
+        r: i32,
+        c: i32,
+        bs: BLOCK_SIZE,
+        ml2: i32,
+    ) -> i32 {
+        let (sx, sy) = if xd.is_chroma_ref && num_planes > 1 {
+            (xd.plane[1].subsampling_x, xd.plane[1].subsampling_y)
+        } else {
+            (0, 0)
+        };
+        is_dv_valid(
+            dv,
+            &xd.tile,
+            xd.is_chroma_ref,
+            num_planes,
+            sx,
+            sy,
+            r,
+            c,
+            bs,
+            ml2,
+        )
+    }
+
+    #[inline]
+    pub(super) fn find_mv_refs_flow(
+        cm: &AV1_COMMON,
+        seq: &SequenceHeader,
+        xd: &MACROBLOCKD,
+        mi0: &MB_MODE_INFO,
+        mi: &MB_MODE_INFO,
+        cur_oh: i32,
+        rf_in: MV_REFERENCE_FRAME,
+        mut write_gm: impl FnMut(int_mv),
+        unbox_mv: impl Fn(int_mv) -> MV,
+        read_cand: impl Fn(isize) -> CandidateInfo,
+        read_tpl: impl Fn(isize) -> Option<(MV, u8)>,
+        ref_oh: impl Fn(MV_REFERENCE_FRAME) -> i32,
+        write_out: impl FnMut(u8, i16, bool, &[CandidateMvPair], &[u16], &[MV; 2]),
+    ) {
+        let g = block_geom_from_refs(&cm.mi_params, seq, xd, mi0);
+        let xms = xd.mi_stride as isize;
+        let ts = (cm.mi_params.mi_stride >> 1) as isize;
+        let f = &cm.features;
+        run_find_mv_refs(
+            g,
+            rf_in,
+            mi.bsize,
+            &cm.global_motion,
+            cm.ref_frame_sign_bias,
+            f.allow_ref_frame_mvs,
+            i32::from(f.allow_high_precision_mv),
+            i32::from(f.cur_frame_force_integer_mv),
+            seq.order_hint_info,
+            cur_oh,
+            &mut write_gm,
+            unbox_mv,
+            |ro, co| read_cand(ro as isize * xms + co as isize),
+            |ro, co| {
+                read_tpl(((g.mi_row + ro) >> 1) as isize * ts + ((g.mi_col + co) >> 1) as isize)
+            },
+            ref_oh,
+            write_out,
+        );
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) struct MfRefMeta {
+        pub frame_type: FRAME_TYPE,
+        pub mi_rows: i32,
+        pub mi_cols: i32,
+        pub order_hint: i32,
+        pub ref_order_hints: [u32; 7],
+    }
+
+    pub(super) fn run_find_samples_from_refs(
+        mp: &CommonModeInfoParams,
+        seq: &SequenceHeader,
+        xd: &MACROBLOCKD,
+        mi0: &MB_MODE_INFO,
+        mut read_nb: impl FnMut(isize, i32) -> SampleNeighbor,
+        copy_out: impl FnMut(&[i32], &[i32]),
+    ) -> u8 {
+        let geom = block_geom_from_refs(mp, seq, xd, mi0);
+        let rf0 = i32::from(mi0.ref_frame[0]);
+        let ms = xd.mi_stride as isize;
+        run_find_samples(
+            &geom,
+            rf0,
+            |r, c| read_nb(r as isize * ms + c as isize, rf0),
+            copy_out,
+        )
+    }
+
     pub(super) fn run_find_samples(
         geom: &BlockGeom,
         rf0: i32,
@@ -2171,51 +2361,530 @@ pub(crate) mod core {
     }
 }
 
-// SAFETY: caller guarantees `c` points to a readable `MB_MODE_INFO`.
-#[inline]
-unsafe fn read_candidate_info(c: *const MB_MODE_INFO) -> core::CandidateInfo {
-    let rf = (*c).ref_frame;
-    let inter = (*c).use_intrabc() != 0 || i32::from(rf[0]) > INTRA_FRAME;
-    let z = MV { row: 0, col: 0 };
-    let m0 = if inter { (*c).mv[0].as_mv } else { z };
-    let m1 = if inter && i32::from(rf[1]) > INTRA_FRAME {
-        (*c).mv[1].as_mv
-    } else {
-        z
-    };
-    core::CandidateInfo {
-        bsize: (*c).bsize,
-        mode: (*c).mode,
-        is_inter: inter,
-        ref_frame: rf,
-        mv: [m0, m1],
+mod env {
+    use ::core::mem::MaybeUninit;
+
+    use crate::aom::aom_codec::aom_internal_error;
+    use crate::av1::common::av1_common_int::{frame_is_intra_only, get_ref_frame_buf};
+    use crate::types::*;
+
+    use super::core;
+
+    #[derive(Clone, Copy)]
+    pub(super) enum CmMutKind {
+        BufRefs,
+        SignBias,
+        RefSide,
+        MotionField,
+        SkipMode,
+    }
+
+    pub(super) enum MvOp {
+        CmMut(*mut AV1_COMMON, CmMutKind),
+        CopyMvs(*const AV1_COMMON, *const MB_MODE_INFO, i32, i32, i32, i32),
+        FindMv(
+            *const AV1_COMMON,
+            *const MACROBLOCKD,
+            *mut MB_MODE_INFO,
+            MV_REFERENCE_FRAME,
+            *mut u8,
+            *mut [CANDIDATE_MV; 8],
+            *mut [u16; 8],
+            *mut [int_mv; 2],
+            *mut int_mv,
+            *mut i16,
+        ),
+        FindSamp(*const AV1_COMMON, *mut MACROBLOCKD, *mut i32, *mut i32),
+        SetRefs(*mut AV1_COMMON, *mut i32, i32, i32),
+    }
+
+    enum FsCmd<'a> {
+        Nb(isize),
+        Copy(&'a [i32], &'a [i32]),
+    }
+
+    enum RawCmd {
+        CopyInit,
+        CopyFill(isize, usize, MV_REF),
+        SetRefs,
+        RefBuf(usize),
+        WriteRefs([i32; 7]),
+        ErrRef(*const i8),
+        ReadCm,
+        RefMeta(MV_REFERENCE_FRAME),
+        WriteBufRefs(i32, [Option<(u32, u32)>; 7]),
+        WriteBias([i32; 8]),
+        WriteSide([i8; 8]),
+        WriteSkip((i32, i32, i32)),
+        TplInit(usize),
+        MfCell(usize, isize),
+        FmCand(isize),
+        FmTpl(isize),
+        FmRefOh(MV_REFERENCE_FRAME),
+        Unbox(int_mv),
+        WrGm(int_mv),
+        WrHdr(u8, i16),
+        WrSlot(usize, int_mv, Option<int_mv>, u16),
+        WrList(int_mv, int_mv),
+    }
+
+    enum RawRes<'a> {
+        None,
+        CopyMeta(&'a MB_MODE_INFO, i32, [i8; 8]),
+        SetRefs(OrderHintInfo, i32, [bool; 8]),
+        RefBuf(i32, i32),
+        Cm(&'a AV1_COMMON, &'a SequenceHeader, i32, bool),
+        RefMeta(Option<(core::MfRefMeta, u32)>),
+        MfCell(MV_REFERENCE_FRAME, int_mv),
+        Mbmi(&'a MB_MODE_INFO),
+        Tpl(Option<(MV, u8)>),
+        Oh(i32),
+        Mv(MV),
+    }
+
+    pub(super) struct MvCall(MvOp);
+
+    impl MvCall {
+        // SAFETY: caller guarantees all raw pointers in `op` satisfy the selected entry point's preconditions.
+        #[inline(always)]
+        pub(super) unsafe fn new(op: MvOp) -> Self {
+            Self(op)
+        }
+
+        #[inline(always)]
+        fn samp_io(&self, cmd: FsCmd<'_>) -> Option<&MB_MODE_INFO> {
+            let MvOp::FindSamp(_, xd, pts, pts_r) = self.0 else {
+                unreachable!()
+            };
+            // SAFETY: `MvCall::new` guarantees neighbor `off` in `(*xd).mi` and `pts`/`pts_r` are valid.
+            unsafe {
+                match cmd {
+                    FsCmd::Nb(off) => Some(&**(*xd).mi.offset(off)),
+                    FsCmd::Copy(lp, lr) => {
+                        ::core::ptr::copy_nonoverlapping(lp.as_ptr(), pts, lp.len());
+                        ::core::ptr::copy_nonoverlapping(lr.as_ptr(), pts_r, lr.len());
+                        None
+                    }
+                }
+            }
+        }
+
+        #[inline(always)]
+        pub(super) fn run_u8(self) -> u8 {
+            let MvOp::FindSamp(cm, xd, _, _) = self.0 else {
+                unreachable!()
+            };
+            let z = MV { row: 0, col: 0 };
+            // SAFETY: `MvCall::new` guarantees `cm`, `xd`, and `*xd.mi` are valid.
+            let (mp, seq, xr, m0) =
+                unsafe { (&(*cm).mi_params, &*(*cm).seq_params, &*xd, &**(*xd).mi) };
+            core::run_find_samples_from_refs(
+                mp,
+                seq,
+                xr,
+                m0,
+                |off, rf0| {
+                    let nb = self.samp_io(FsCmd::Nb(off)).unwrap();
+                    let rf = nb.ref_frame;
+                    let mv0 = if i32::from(rf[0]) == rf0 && i32::from(rf[1]) == NONE_FRAME {
+                        // SAFETY: `nb.mv[0]` is initialized when `rf[0] == rf0 && rf[1] == NONE_FRAME`.
+                        unsafe { nb.mv[0].as_mv }
+                    } else {
+                        z
+                    };
+                    core::SampleNeighbor {
+                        bsize: nb.bsize,
+                        ref_frame: rf,
+                        mv0,
+                    }
+                },
+                |lp, lr| {
+                    self.samp_io(FsCmd::Copy(lp, lr));
+                },
+            )
+        }
+
+        #[inline(always)]
+        fn step(&self, cmd: RawCmd) -> RawRes<'_> {
+            use ::core::slice::from_raw_parts_mut as slm;
+            // SAFETY: `MvCall::new` guarantees every raw pointer in `self.0` satisfies its entry point's preconditions.
+            unsafe {
+                match (&self.0, cmd) {
+                    (MvOp::CopyMvs(cm, mi, ..), RawCmd::CopyInit) => {
+                        RawRes::CopyMeta(&**mi, (**cm).mi_params.mi_cols, (**cm).ref_frame_side)
+                    }
+                    (MvOp::CopyMvs(cm, ..), RawCmd::CopyFill(o, n, e)) => {
+                        slm((*((**cm).cur_frame)).mvs.offset(o).cast(), n)
+                            .fill(MaybeUninit::new(e));
+                        RawRes::None
+                    }
+                    (MvOp::SetRefs(cm, ..), RawCmd::SetRefs) => RawRes::SetRefs(
+                        (*((**cm).seq_params)).order_hint_info,
+                        (**cm).current_frame.order_hint as i32,
+                        (**cm).ref_frame_map.map(|p| !p.is_null()),
+                    ),
+                    (MvOp::SetRefs(cm, ..), RawCmd::RefBuf(i)) => {
+                        let p = (**cm).ref_frame_map[i];
+                        RawRes::RefBuf((*p).ref_count, (*p).order_hint as i32)
+                    }
+                    (MvOp::SetRefs(_, d, ..), RawCmd::WriteRefs(r)) => {
+                        ::core::ptr::copy_nonoverlapping(r.as_ptr(), *d, 7);
+                        RawRes::None
+                    }
+                    (MvOp::SetRefs(cm, ..), RawCmd::ErrRef(m)) => {
+                        aom_internal_error((**cm).error, AOM_CODEC_CORRUPT_FRAME, m);
+                        RawRes::None
+                    }
+                    (MvOp::CmMut(cm, _), RawCmd::ReadCm) => {
+                        let seq = &*((**cm).seq_params);
+                        let coh = if seq.order_hint_info.enable_order_hint != 0 {
+                            (*((**cm).cur_frame)).order_hint as i32
+                        } else {
+                            0
+                        };
+                        RawRes::Cm(&**cm, seq, coh, frame_is_intra_only(*cm) != 0)
+                    }
+                    (MvOp::CmMut(cm, _), RawCmd::RefMeta(r)) => RawRes::RefMeta(
+                        get_ref_frame_buf(*cm, r)
+                            .as_ref()
+                            .map(core::mf_ref_meta_from_buf),
+                    ),
+                    (MvOp::CmMut(cm, _), RawCmd::WriteBufRefs(q, p)) => {
+                        core::apply_frame_buf_refs(
+                            &mut *((**cm).cur_frame),
+                            &(**cm).current_frame,
+                            q,
+                            p,
+                        );
+                        RawRes::None
+                    }
+                    (MvOp::CmMut(cm, _), RawCmd::WriteBias(b)) => {
+                        (&mut *(&raw mut (**cm).ref_frame_sign_bias))[1..=7]
+                            .copy_from_slice(&b[1..=7]);
+                        RawRes::None
+                    }
+                    (MvOp::CmMut(cm, _), RawCmd::WriteSide(s)) => {
+                        (**cm).ref_frame_side = s;
+                        RawRes::None
+                    }
+                    (MvOp::CmMut(cm, _), RawCmd::WriteSkip(s)) => {
+                        let sm = &mut (**cm).current_frame.skip_mode_info;
+                        (sm.skip_mode_allowed, sm.ref_frame_idx_0, sm.ref_frame_idx_1) = s;
+                        RawRes::None
+                    }
+                    (MvOp::CmMut(cm, _), RawCmd::TplInit(sz)) => {
+                        core::init_tpl_mvs(slm((**cm).tpl_mvs.cast(), sz));
+                        RawRes::None
+                    }
+                    (MvOp::CmMut(cm, _), RawCmd::MfCell(rf, i)) => {
+                        let c = &*(*get_ref_frame_buf(*cm, rf as MV_REFERENCE_FRAME))
+                            .mvs
+                            .offset(i);
+                        RawRes::MfCell(c.ref_frame, c.mv)
+                    }
+                    (MvOp::FindMv(_, xd, ..), RawCmd::FmCand(o)) => {
+                        RawRes::Mbmi(&**(**xd).mi.offset(o))
+                    }
+                    (MvOp::FindMv(cm, ..), RawCmd::FmTpl(o)) => {
+                        let c = *(**cm).tpl_mvs.offset(o);
+                        RawRes::Tpl(
+                            (c.mfmv0.as_int != INVALID_MV)
+                                .then(|| (c.mfmv0.as_mv, c.ref_frame_offset)),
+                        )
+                    }
+                    (MvOp::FindMv(cm, ..), RawCmd::FmRefOh(r)) => RawRes::Oh(
+                        (&raw const (*get_ref_frame_buf(*cm, r)).order_hint).read() as i32,
+                    ),
+                    (_, RawCmd::Unbox(imv)) => RawRes::Mv(imv.as_mv),
+                    (MvOp::FindMv(_, _, _, rf, _, _, _, _, g, _), RawCmd::WrGm(v)) => {
+                        g.offset(*rf as isize).write(v);
+                        RawRes::None
+                    }
+                    (MvOp::FindMv(_, _, _, rf, c, _, _, _, _, m), RawCmd::WrHdr(n, mc)) => {
+                        (
+                            c.offset(*rf as isize).write(n),
+                            m.offset(*rf as isize).write(mc),
+                        );
+                        RawRes::None
+                    }
+                    (MvOp::FindMv(_, _, _, rf, _, s, w, ..), RawCmd::WrSlot(i, tm, cmv, wt)) => {
+                        let sd = s.offset(*rf as isize).cast::<CANDIDATE_MV>().add(i);
+                        (
+                            (*sd).this_mv = tm,
+                            w.offset(*rf as isize).cast::<u16>().add(i).write(wt),
+                        );
+                        if let Some(c) = cmv {
+                            (*sd).comp_mv = c;
+                        }
+                        RawRes::None
+                    }
+                    (MvOp::FindMv(_, _, _, rf, _, _, _, l, ..), RawCmd::WrList(m0, m1)) => {
+                        let p = l.offset(*rf as isize).cast::<int_mv>();
+                        (p.write(m0), p.add(1).write(m1));
+                        RawRes::None
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
+
+        #[inline(always)]
+        pub(super) fn run(self) {
+            let z = MV { row: 0, col: 0 };
+            let unbox = |imv: int_mv| {
+                let RawRes::Mv(m) = self.step(RawCmd::Unbox(imv)) else {
+                    unreachable!()
+                };
+                m
+            };
+            match self.0 {
+                MvOp::CopyMvs(_, _, r, c, xm, ym) => {
+                    let RawRes::CopyMeta(mr, cols, side) = self.step(RawCmd::CopyInit) else {
+                        unreachable!()
+                    };
+                    let rf = mr.ref_frame;
+                    let mvs = [0, 1].map(|i| {
+                        if i32::from(rf[i]) > INTRA_FRAME {
+                            unbox(mr.mv[i])
+                        } else {
+                            z
+                        }
+                    });
+                    core::run_copy_frame_mvs(xm, ym, cols, r, c, rf, mvs, &side, |o, n, e| {
+                        self.step(RawCmd::CopyFill(o, n, e));
+                    });
+                }
+                MvOp::SetRefs(_, _, lst, gld) => {
+                    let RawRes::SetRefs(oh, cur_oh, present) = self.step(RawCmd::SetRefs) else {
+                        unreachable!()
+                    };
+                    let sohs = ::core::array::from_fn(|i| {
+                        present[i].then(|| {
+                            let RawRes::RefBuf(rc, o) = self.step(RawCmd::RefBuf(i)) else {
+                                unreachable!()
+                            };
+                            core::assert_ref_buf_live(rc);
+                            o
+                        })
+                    });
+                    match core::compute_frame_refs(&oh, cur_oh, &sohs, lst, gld) {
+                        Ok(r) => self.step(RawCmd::WriteRefs(r)),
+                        Err(e) => self.step(RawCmd::ErrRef(core::frame_ref_error_msg(e).as_ptr())),
+                    };
+                }
+                MvOp::CmMut(_, kind) => {
+                    let (oh, cur_oh, c_oh, intra_only, base_q, rm, mr, mc, ms, base) = {
+                        let RawRes::Cm(cmr, seqr, cur_oh, intra_only) = self.step(RawCmd::ReadCm)
+                        else {
+                            unreachable!()
+                        };
+                        (
+                            seqr.order_hint_info,
+                            cur_oh,
+                            cmr.current_frame.order_hint as i32,
+                            intra_only,
+                            cmr.quant_params.base_qindex,
+                            cmr.current_frame.reference_mode,
+                            cmr.mi_params.mi_rows,
+                            cmr.mi_params.mi_cols,
+                            cmr.mi_params.mi_stride,
+                            cmr.tpl_mvs,
+                        )
+                    };
+                    let refs_full: [Option<(core::MfRefMeta, u32)>; 7] =
+                        ::core::array::from_fn(|i| {
+                            let RawRes::RefMeta(m) = self.step(RawCmd::RefMeta(
+                                (LAST_FRAME + i as i32) as MV_REFERENCE_FRAME,
+                            )) else {
+                                unreachable!()
+                            };
+                            m
+                        });
+                    let refs = refs_full.map(|x| x.map(|(m, _)| m));
+                    match kind {
+                        CmMutKind::BufRefs => {
+                            let pairs = refs_full.map(|x| x.map(|(m, d)| (m.order_hint as u32, d)));
+                            self.step(RawCmd::WriteBufRefs(base_q, pairs));
+                        }
+                        CmMutKind::SignBias => {
+                            let rohs = refs.map(|x| x.map(|m| m.order_hint as u32));
+                            self.step(RawCmd::WriteBias(core::compute_frame_sign_bias(
+                                &oh, c_oh, &rohs,
+                            )));
+                        }
+                        CmMutKind::RefSide => {
+                            let rohs = refs.map(|x| {
+                                (oh.enable_order_hint != 0)
+                                    .then_some(x)
+                                    .flatten()
+                                    .map(|m| m.order_hint as u32)
+                            });
+                            self.step(RawCmd::WriteSide(core::compute_ref_frame_side(
+                                &oh, cur_oh, &rohs,
+                            )));
+                        }
+                        CmMutKind::SkipMode => {
+                            let rohs = refs.map(|x| x.map(|m| m.order_hint));
+                            self.step(RawCmd::WriteSkip(core::compute_skip_mode_info(
+                                &oh, intra_only, rm, c_oh, &rohs,
+                            )));
+                        }
+                        CmMutKind::MotionField => {
+                            if oh.enable_order_hint == 0 {
+                                return;
+                            }
+                            let sz = core::tpl_mvs_len(mr, ms);
+                            self.step(RawCmd::TplInit(sz));
+                            let roh = refs.map(|r| r.map_or(0, |m| m.order_hint));
+                            let alt = refs[0].map_or(0, |m| {
+                                m.ref_order_hints[(ALTREF_FRAME - LAST_FRAME) as usize] as i32
+                            });
+                            // SAFETY: `tpl_mvs` was just initialized over `sz` entries above and is exclusively owned here.
+                            let tpl = unsafe { ::core::slice::from_raw_parts_mut(base, sz) };
+                            core::run_motion_field_schedule(
+                                &oh,
+                                cur_oh,
+                                refs[0].is_some(),
+                                alt,
+                                &roh,
+                                |rf, dir| {
+                                    let Some(m) = refs[(rf as i32 - LAST_FRAME) as usize] else {
+                                        return false;
+                                    };
+                                    core::run_mf_projection(
+                                        &oh,
+                                        cur_oh,
+                                        m.frame_type,
+                                        m.mi_rows,
+                                        m.mi_cols,
+                                        mr,
+                                        mc,
+                                        ms >> 1,
+                                        m.order_hint,
+                                        m.ref_order_hints,
+                                        dir,
+                                        |idx| {
+                                            let RawRes::MfCell(r, mv) =
+                                                self.step(RawCmd::MfCell(rf as usize, idx))
+                                            else {
+                                                unreachable!()
+                                            };
+                                            (
+                                                r,
+                                                if i32::from(r) > INTRA_FRAME {
+                                                    unbox(mv)
+                                                } else {
+                                                    z
+                                                },
+                                            )
+                                        },
+                                        tpl,
+                                    )
+                                },
+                            );
+                        }
+                    }
+                }
+                MvOp::FindMv(cm, xd, mi, rf_in, _, _, _, list, gmvs, _) => {
+                    // SAFETY: `MvCall::new` guarantees `cm`, `seq_params`, `xd`, `*xd.mi`, `mi` are valid;
+                    // `cur_frame.order_hint` is read via raw pointer to avoid concurrent tile aliasing.
+                    let (cm_r, seq_r, xd_r, mi0_r, mi_r, cur_oh) = unsafe {
+                        let cur = (*cm).cur_frame;
+                        let coh = if (*cm).features.allow_ref_frame_mvs && !cur.is_null() {
+                            (&raw const (*cur).order_hint).read() as i32
+                        } else {
+                            0
+                        };
+                        (&*cm, &*(*cm).seq_params, &*xd, &**(*xd).mi, &*mi, coh)
+                    };
+                    core::find_mv_refs_flow(
+                        cm_r,
+                        seq_r,
+                        xd_r,
+                        mi0_r,
+                        mi_r,
+                        cur_oh,
+                        rf_in,
+                        |imv| {
+                            if !gmvs.is_null() {
+                                self.step(RawCmd::WrGm(imv));
+                            }
+                        },
+                        unbox,
+                        |off| {
+                            let RawRes::Mbmi(c) = self.step(RawCmd::FmCand(off)) else {
+                                unreachable!()
+                            };
+                            let inter = core::mbmi_is_inter(c);
+                            core::candidate_info_from_mbmi(
+                                c,
+                                [
+                                    if inter { unbox(c.mv[0]) } else { z },
+                                    if inter && i32::from(c.ref_frame[1]) > INTRA_FRAME {
+                                        unbox(c.mv[1])
+                                    } else {
+                                        z
+                                    },
+                                ],
+                            )
+                        },
+                        |off| {
+                            let RawRes::Tpl(t) = self.step(RawCmd::FmTpl(off)) else {
+                                unreachable!()
+                            };
+                            t
+                        },
+                        |r| {
+                            let RawRes::Oh(o) = self.step(RawCmd::FmRefOh(r)) else {
+                                unreachable!()
+                            };
+                            o
+                        },
+                        |n, mc, comp, ents, wts, mvl| {
+                            self.step(RawCmd::WrHdr(n, mc));
+                            for (i, e) in ents.iter().enumerate() {
+                                self.step(RawCmd::WrSlot(
+                                    i,
+                                    int_mv { as_mv: e.this_mv },
+                                    comp.then_some(int_mv { as_mv: e.comp_mv }),
+                                    wts[i],
+                                ));
+                            }
+                            if !comp && !list.is_null() {
+                                self.step(RawCmd::WrList(
+                                    int_mv { as_mv: mvl[0] },
+                                    int_mv { as_mv: mvl[1] },
+                                ));
+                            }
+                        },
+                    );
+                }
+                MvOp::FindSamp(..) => unreachable!(),
+            }
+        }
     }
 }
 
-// SAFETY: caller guarantees `cm` and `xd` are valid readable structs.
-#[inline]
-unsafe fn read_block_geom(cm: *const AV1_COMMON, xd: *const MACROBLOCKD) -> core::BlockGeom {
-    let (mp, mi0) = (&raw const (*cm).mi_params, *(*xd).mi);
-    core::BlockGeom {
-        tile: (*xd).tile,
-        mi_row: (*xd).mi_row,
-        mi_col: (*xd).mi_col,
-        mi_rows: (*mp).mi_rows,
-        mi_cols: (*mp).mi_cols,
-        width: (*xd).width,
-        height: (*xd).height,
-        up_available: (*xd).up_available,
-        left_available: (*xd).left_available,
-        is_last_vertical_rect: (*xd).is_last_vertical_rect,
-        is_first_horizontal_rect: (*xd).is_first_horizontal_rect,
-        partition: (*mi0).partition,
-        sb_size: (*(*cm).seq_params).sb_size,
-        mb_to_left_edge: (*xd).mb_to_left_edge,
-        mb_to_right_edge: (*xd).mb_to_right_edge,
-        mb_to_top_edge: (*xd).mb_to_top_edge,
-        mb_to_bottom_edge: (*xd).mb_to_bottom_edge,
-    }
+use env::{CmMutKind as CMK, MvCall as E, MvOp as EO};
+
+macro_rules! define_cm_mut_shims {
+    ($(($name:ident, $kind:ident)),* $(,)?) => {
+        $(
+            // SAFETY: caller guarantees `cm` and its referenced frame/sequence buffers are valid.
+            pub unsafe extern "C-unwind" fn $name(cm: *mut AV1_COMMON) {
+                E::new(EO::CmMut(cm, CMK::$kind)).run();
+            }
+        )*
+    };
 }
+
+define_cm_mut_shims!(
+    (av1_setup_frame_buf_refs, BufRefs),
+    (av1_setup_frame_sign_bias, SignBias),
+    (av1_calculate_ref_frame_side, RefSide),
+    (av1_setup_motion_field, MotionField),
+    (av1_setup_skip_mode_allowed, SkipMode),
+);
 
 // SAFETY: caller guarantees `oh` points to an initialized readable `OrderHintInfo`.
 #[inline]
@@ -2258,32 +2927,7 @@ pub unsafe extern "C-unwind" fn av1_copy_frame_mvs(
     xm: i32,
     ym: i32,
 ) {
-    let (rf, z, base) = (
-        (*mi).ref_frame,
-        MV { row: 0, col: 0 },
-        (*(*cm).cur_frame).mvs,
-    );
-    let mvs = [0, 1].map(|i| {
-        if i32::from(rf[i]) > INTRA_FRAME {
-            (*mi).mv[i].as_mv
-        } else {
-            z
-        }
-    });
-    core::run_copy_frame_mvs(
-        xm,
-        ym,
-        (*cm).mi_params.mi_cols,
-        r,
-        c,
-        rf,
-        mvs,
-        &(*cm).ref_frame_side,
-        |o, n, e| {
-            ::core::slice::from_raw_parts_mut(base.offset(o).cast::<MaybeUninit<MV_REF>>(), n)
-                .fill(MaybeUninit::new(e));
-        },
-    );
+    E::new(EO::CopyMvs(cm, mi, r, c, xm, ym)).run();
 }
 
 // SAFETY: caller guarantees `cm`, `xd`, and `mi` are valid readable pointers and
@@ -2300,75 +2944,10 @@ pub unsafe extern "C-unwind" fn av1_find_mv_refs(
     gmvs: *mut int_mv,
     mctx: *mut i16,
 ) {
-    let (g, f, cur) = (
-        read_block_geom(cm, xd),
-        &raw const (*cm).features,
-        (*cm).cur_frame,
-    );
-    let (arfm, hp, fi) = (
-        (*f).allow_ref_frame_mvs,
-        i32::from((*f).allow_high_precision_mv),
-        i32::from((*f).cur_frame_force_integer_mv),
-    );
-    let cur_oh = if arfm && !cur.is_null() {
-        (*cur).order_hint as i32
-    } else {
-        0
-    };
-    let (xmi, xms, tpl, ts, ri) = (
-        (*xd).mi,
-        (*xd).mi_stride as isize,
-        (*cm).tpl_mvs,
-        ((*cm).mi_params.mi_stride >> 1) as isize,
-        rf_in as isize,
-    );
-    core::run_find_mv_refs(
-        g,
-        rf_in,
-        (*mi).bsize,
-        &(*cm).global_motion,
-        (*cm).ref_frame_sign_bias,
-        arfm,
-        hp,
-        fi,
-        (*(*cm).seq_params).order_hint_info,
-        cur_oh,
-        |imv| {
-            if !gmvs.is_null() {
-                gmvs.offset(ri).write(imv);
-            }
-        },
-        |imv| imv.as_mv,
-        |ro, co| read_candidate_info(*xmi.offset(ro as isize * xms + co as isize)),
-        |ro, co| {
-            let c =
-                tpl.offset(((g.mi_row + ro) >> 1) as isize * ts + ((g.mi_col + co) >> 1) as isize);
-            let m = (*c).mfmv0;
-            (m.as_int != INVALID_MV).then(|| (m.as_mv, (*c).ref_frame_offset))
-        },
-        |r| (*get_ref_frame_buf(cm, r)).order_hint as i32,
-        |n, mc, comp, ents, wts, mvl| {
-            (cnt.offset(ri).write(n), mctx.offset(ri).write(mc));
-            let (sd, wd) = (
-                stack.offset(ri).cast::<CANDIDATE_MV>(),
-                wt.offset(ri).cast::<u16>(),
-            );
-            for (i, e) in ents.iter().enumerate() {
-                (*sd.add(i)).this_mv = int_mv { as_mv: e.this_mv };
-                if comp {
-                    (*sd.add(i)).comp_mv = int_mv { as_mv: e.comp_mv };
-                }
-                wd.add(i).write(wts[i]);
-            }
-            if !comp && !list.is_null() {
-                let ld = list.offset(ri).cast::<int_mv>();
-                (
-                    ld.write(int_mv { as_mv: mvl[0] }),
-                    ld.add(1).write(int_mv { as_mv: mvl[1] }),
-                );
-            }
-        },
-    );
+    E::new(EO::FindMv(
+        cm, xd, mi, rf_in, cnt, stack, wt, list, gmvs, mctx,
+    ))
+    .run();
 }
 
 // SAFETY: caller guarantees `mvlist` has 2 initialized writable `int_mv`s and
@@ -2380,150 +2959,13 @@ pub unsafe extern "C-unwind" fn av1_find_best_ref_mvs(
     near: *mut int_mv,
     is_int: i32,
 ) {
-    let mut m = [(*mvlist).as_mv, (*mvlist.add(1)).as_mv];
-    for v in &mut m {
-        core::lower_mv_precision(v, hp, is_int);
-    }
-    let (m0, m1) = (int_mv { as_mv: m[0] }, int_mv { as_mv: m[1] });
+    let (m0, m1) = core::best_ref_mvs([(*mvlist).as_mv, (*mvlist.add(1)).as_mv], hp, is_int);
     (
         mvlist.write(m0),
         mvlist.add(1).write(m1),
         nearest.write(m0),
         near.write(m1),
     );
-}
-
-// SAFETY: caller guarantees `cm` and `(*cm).cur_frame` are valid writable pointers.
-pub unsafe extern "C-unwind" fn av1_setup_frame_buf_refs(cm: *mut AV1_COMMON) {
-    let cf = (*cm).cur_frame;
-    ((*cf).order_hint, (*cf).display_order_hint) = (
-        (*cm).current_frame.order_hint,
-        (*cm).current_frame.display_order_hint,
-    );
-    ((*cf).pyramid_level, (*cf).base_qindex, (*cf).filter_level) = (
-        (*cm).current_frame.pyramid_level,
-        (*cm).quant_params.base_qindex,
-        [-1, -1],
-    );
-    for rf in LAST_FRAME..=ALTREF_FRAME {
-        let b = get_ref_frame_buf(cm, rf as MV_REFERENCE_FRAME);
-        if !b.is_null() {
-            let s = (rf - LAST_FRAME) as usize;
-            ((*cf).ref_order_hints[s], (*cf).ref_display_order_hint[s]) =
-                ((*b).order_hint, (*b).display_order_hint);
-        }
-    }
-}
-
-// SAFETY: caller guarantees `cm` and `(*cm).seq_params` are valid and `ref_frame_sign_bias` is writable.
-pub unsafe extern "C-unwind" fn av1_setup_frame_sign_bias(cm: *mut AV1_COMMON) {
-    let rohs: [Option<u32>; 7] = ::core::array::from_fn(|i| {
-        let b = get_ref_frame_buf(cm, (LAST_FRAME + i as i32) as MV_REFERENCE_FRAME);
-        (!b.is_null()).then(|| (*b).order_hint)
-    });
-    let bias = core::compute_frame_sign_bias(
-        &(*(*cm).seq_params).order_hint_info,
-        (*cm).current_frame.order_hint as i32,
-        &rohs,
-    );
-    for rf in LAST_FRAME..=ALTREF_FRAME {
-        (*cm).ref_frame_sign_bias[rf as usize] = bias[rf as usize];
-    }
-}
-
-// SAFETY: caller guarantees `cm`, `(*cm).seq_params`, and `(*cm).cur_frame` are valid and `ref_frame_side` is writable.
-pub unsafe extern "C-unwind" fn av1_calculate_ref_frame_side(cm: *mut AV1_COMMON) {
-    let oh = (*(*cm).seq_params).order_hint_info;
-    let cur = if oh.enable_order_hint != 0 {
-        (*(*cm).cur_frame).order_hint as i32
-    } else {
-        0
-    };
-    let rohs: [Option<u32>; 7] = ::core::array::from_fn(|i| {
-        let b = (oh.enable_order_hint != 0)
-            .then(|| get_ref_frame_buf(cm, (LAST_FRAME + i as i32) as MV_REFERENCE_FRAME))?;
-        (!b.is_null()).then(|| (*b).order_hint)
-    });
-    (*cm).ref_frame_side = core::compute_ref_frame_side(&oh, cur, &rohs);
-}
-
-// SAFETY: caller guarantees `cm` is valid, `tpl_mvs` covers the frame's buffer,
-// and `sf`'s reference buffer (when non-null and inter with matching dims) has valid `mvs`.
-unsafe fn motion_field_projection(
-    cm: *const AV1_COMMON,
-    oh: &OrderHintInfo,
-    cur_oh: i32,
-    sf: MV_REFERENCE_FRAME,
-    dir: i32,
-    tpl: &mut [TPL_MV_REF],
-) -> bool {
-    let b = get_ref_frame_buf(cm, sf);
-    if b.is_null() {
-        return false;
-    }
-    let (mp, base) = (&raw const (*cm).mi_params, (*b).mvs);
-    core::run_mf_projection(
-        oh,
-        cur_oh,
-        (*b).frame_type,
-        (*b).mi_rows,
-        (*b).mi_cols,
-        (*mp).mi_rows,
-        (*mp).mi_cols,
-        (*mp).mi_stride >> 1,
-        (*b).order_hint as i32,
-        (*b).ref_order_hints,
-        dir,
-        |idx| {
-            let c = base.offset(idx);
-            let rf = (*c).ref_frame;
-            (
-                rf,
-                if i32::from(rf) > INTRA_FRAME {
-                    (*c).mv.as_mv
-                } else {
-                    MV { row: 0, col: 0 }
-                },
-            )
-        },
-        tpl,
-    )
-}
-
-// SAFETY: caller guarantees `cm` is valid, single-threaded for frame setup, and
-// `(*cm).tpl_mvs` covers `((mi_rows + MAX_MIB_SIZE) >> 1) * (mi_stride >> 1)` entries.
-pub unsafe extern "C-unwind" fn av1_setup_motion_field(cm: *mut AV1_COMMON) {
-    let oh = (*(*cm).seq_params).order_hint_info;
-    if oh.enable_order_hint == 0 {
-        return;
-    }
-    let (sz, base) = (
-        core::tpl_mvs_len((*cm).mi_params.mi_rows, (*cm).mi_params.mi_stride),
-        (*cm).tpl_mvs,
-    );
-    core::init_tpl_mvs(::core::slice::from_raw_parts_mut(base.cast(), sz));
-    let (tpl, cur) = (
-        ::core::slice::from_raw_parts_mut(base, sz),
-        (*(*cm).cur_frame).order_hint as i32,
-    );
-    let rbuf = ::core::array::from_fn::<_, 7, _>(|i| {
-        get_ref_frame_buf(cm, (LAST_FRAME + i as i32) as MV_REFERENCE_FRAME)
-    });
-    let roh = rbuf.map(|b| {
-        if b.is_null() {
-            0
-        } else {
-            (*b).order_hint as i32
-        }
-    });
-    let alt = if !rbuf[0].is_null() {
-        (*rbuf[0]).ref_order_hints[(ALTREF_FRAME - LAST_FRAME) as usize] as i32
-    } else {
-        0
-    };
-    core::run_motion_field_schedule(&oh, cur, !rbuf[0].is_null(), alt, &roh, |rf, dir| {
-        motion_field_projection(cm, &oh, cur, rf, dir, tpl)
-    });
 }
 
 // SAFETY: caller guarantees `mv` is readable, `0 <= len <= 8`, and `pts`/`pts_r`
@@ -2555,51 +2997,7 @@ pub unsafe extern "C-unwind" fn av1_findSamples(
     pts: *mut i32,
     pts_r: *mut i32,
 ) -> u8 {
-    let (geom, xmi, ms) = (read_block_geom(cm, xd), (*xd).mi, (*xd).mi_stride as isize);
-    let rf0 = i32::from((**xmi).ref_frame[0]);
-    core::run_find_samples(
-        &geom,
-        rf0,
-        |r, c| {
-            let nb = *xmi.offset(r as isize * ms + c as isize);
-            let rf = (*nb).ref_frame;
-            let mv0 = if i32::from(rf[0]) == rf0 && i32::from(rf[1]) == NONE_FRAME {
-                (*nb).mv[0].as_mv
-            } else {
-                MV { row: 0, col: 0 }
-            };
-            core::SampleNeighbor {
-                bsize: (*nb).bsize,
-                ref_frame: rf,
-                mv0,
-            }
-        },
-        |lp, lr| {
-            ::core::ptr::copy_nonoverlapping(lp.as_ptr(), pts, lp.len());
-            ::core::ptr::copy_nonoverlapping(lr.as_ptr(), pts_r, lr.len());
-        },
-    )
-}
-
-// SAFETY: caller guarantees `cm` and `(*cm).seq_params` are valid and `skip_mode_info` is writable.
-pub unsafe extern "C-unwind" fn av1_setup_skip_mode_allowed(cm: *mut AV1_COMMON) {
-    let rohs: [Option<i32>; 7] = ::core::array::from_fn(|i| {
-        let b = get_ref_frame_buf(cm, (LAST_FRAME + i as i32) as MV_REFERENCE_FRAME);
-        (!b.is_null()).then(|| (*b).order_hint as i32)
-    });
-    let (a, i0, i1) = core::compute_skip_mode_info(
-        &(*(*cm).seq_params).order_hint_info,
-        frame_is_intra_only(cm) != 0,
-        (*cm).current_frame.reference_mode,
-        (*cm).current_frame.order_hint as i32,
-        &rohs,
-    );
-    let sk = &raw mut (*cm).current_frame.skip_mode_info;
-    (
-        (*sk).skip_mode_allowed,
-        (*sk).ref_frame_idx_0,
-        (*sk).ref_frame_idx_1,
-    ) = (a, i0, i1);
+    E::new(EO::FindSamp(cm, xd, pts, pts_r)).run_u8()
 }
 
 // SAFETY: caller guarantees `cm`, `seq_params`, `error` are valid, `ref_frame_map`
@@ -2610,41 +3008,16 @@ pub unsafe extern "C-unwind" fn av1_set_frame_refs(
     lst: i32,
     gld: i32,
 ) {
-    let rmap = (*cm).ref_frame_map;
-    let sohs: [Option<i32>; 8] = ::core::array::from_fn(|i| {
-        (!rmap[i].is_null()).then(|| {
-            core::assert_ref_buf_live((*rmap[i]).ref_count);
-            (*rmap[i]).order_hint as i32
-        })
-    });
-    match core::compute_frame_refs(
-        &(*(*cm).seq_params).order_hint_info,
-        (*cm).current_frame.order_hint as i32,
-        &sohs,
-        lst,
-        gld,
-    ) {
-        Ok(r) => ::core::ptr::copy_nonoverlapping(r.as_ptr(), remapped, r.len()),
-        Err(e) => aom_internal_error(
-            (*cm).error,
-            AOM_CODEC_CORRUPT_FRAME,
-            core::frame_ref_error_msg(e).as_ptr(),
-        ),
-    }
+    E::new(EO::SetRefs(cm, remapped, lst, gld)).run();
 }
 
 // SAFETY: caller guarantees `xd` is valid and `above_mbmi`/`left_mbmi` are readable when available.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn av1_collect_neighbors_ref_counts(xd: *mut MACROBLOCKD) {
-    let rd = |m: *const MB_MODE_INFO| {
-        ((*m).use_intrabc() != 0 || i32::from((*m).ref_frame[0]) > INTRA_FRAME)
-            .then(|| (*m).ref_frame)
-    };
-    let (a, l) = (
-        (*xd).up_available.then(|| rd((*xd).above_mbmi)).flatten(),
-        (*xd).left_available.then(|| rd((*xd).left_mbmi)).flatten(),
+    (*xd).neighbors_ref_counts = core::collect_neighbors_from_opt(
+        (*xd).up_available.then(|| &*(*xd).above_mbmi),
+        (*xd).left_available.then(|| &*(*xd).left_mbmi),
     );
-    (*xd).neighbors_ref_counts = core::collect_neighbors_ref_counts(a, l);
 }
 
 // SAFETY: caller guarantees `w` has readable entries at `idx` and `idx + 1`.
@@ -2677,13 +3050,7 @@ pub(crate) unsafe extern "C-unwind" fn av1_is_dv_valid(
     bs: BLOCK_SIZE,
     ml2: i32,
 ) -> i32 {
-    let (cr, np) = ((*xd).is_chroma_ref, av1_num_planes(cm));
-    let (sx, sy) = if cr && np > 1 {
-        ((*xd).plane[1].subsampling_x, (*xd).plane[1].subsampling_y)
-    } else {
-        (0, 0)
-    };
-    core::is_dv_valid(dv, &(*xd).tile, cr, np, sx, sy, r, c, bs, ml2)
+    core::is_dv_valid_from_xd(dv, &*xd, av1_num_planes(cm), r, c, bs, ml2)
 }
 
 // SAFETY: caller guarantees `rf` points to 2 readable `MV_REFERENCE_FRAME`s and `mctx` covers `ref_frame_type(rf)`.
@@ -2704,6 +3071,8 @@ pub(crate) unsafe extern "C-unwind" fn av1_ref_frame_type(rf: *const MV_REFERENC
 
 #[cfg(test)]
 mod tests {
+    use ::core::mem::MaybeUninit;
+
     use super::*;
 
     fn order_hint_7bit() -> OrderHintInfo {

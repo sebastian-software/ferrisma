@@ -24,11 +24,11 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 80.02 % |
-| Function-body lines | 275,686 |
-| Safe function-body lines | 220,618 |
-| `unsafe` function-body lines | 55,068 |
-| `unsafe` regions | 4,198 |
+| Safe share of function-body lines | 80.43 % |
+| Function-body lines | 276,502 |
+| Safe function-body lines | 222,396 |
+| `unsafe` function-body lines | 54,106 |
+| `unsafe` regions | 4,170 |
 | Regions without a `SAFETY:` comment | 0 |
 | Modules | 324 |
 | Modules without an `unsafe` region | 47 |
@@ -47,7 +47,7 @@ No region is a measured exception so far.
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 0 | 0 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 1,525 | 0 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 2,668 | 0 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 2,640 | 0 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -668,51 +668,39 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/noise_util.rs` | `fn aom_normalized_cross_correlation` | translated C | caller guarantees that when `n > 0`, `a` and `b` each point to `n` readable `f64` values. |
 | `libaom/aom_dsp/noise_util.rs` | `fn aom_noise_data_validate` | translated C | caller guarantees `w > 0`, `h > 0`, and `data` points to `w * h` readable `f64` values. |
 | `libaom/aom_dsp/prob.rs` | `fn update_cdf` | translated C | caller guarantees `cdf` points to at least `nsymbs + 1` writable `aom_cdf_prob` entries (the AV1 `CDF_SIZE(nsymbs)` layout) with `1 <= nsymbs < 17`. |
+| `libaom/aom_dsp/psnr.rs` | `unsafe` block in `meta_from_config` | translated C | union fields of `YV12_BUFFER_CONFIG` are same-layout arrays/structs of `i32`/`*mut u8`. |
 | `libaom/aom_dsp/psnr.rs` | `fn new` | translated C | caller guarantees `a` is non-null and points to a valid `YV12_BUFFER_CONFIG` whose plane buffers remain valid for `'a` over their configured dimensions (and border when `border > 0`), using `CONVERT_TO_BYTEPTR` encoding whenever `YV12_FLAG_HIGHBITDEPTH` is set. |
 | `libaom/aom_dsp/psnr.rs` | `unsafe` block in `var_2d` | translated C | `checked_rect_offset` verified `plane < 3`, `highbd == self.is_hbd()`, non-null `base`, positive dims, in-bounds rect, and non-overflowing offsets. |
-| `libaom/aom_dsp/psnr.rs` | `unsafe` block in `sse_op` | translated C | `checked_rect_offset` validated both non-null planes, bitdepth, and bounds. |
+| `libaom/aom_dsp/psnr.rs` | `unsafe` block in `sse_op` | translated C | `checked_rect_offset` validated both non-null planes, bitdepth, and 16x16 bounds. |
+| `libaom/aom_dsp/psnr.rs` | `unsafe` block in `sse_op` | translated C | `checked_rect_offset` validated both non-null HBD planes and row bounds. |
+| `libaom/aom_dsp/psnr.rs` | `unsafe` block in `sse_op` | translated C | `checked_rect_offset` validated both non-null 8-bit planes and row bounds. |
 | `libaom/aom_dsp/psnr.rs` | `fn new` | translated C | caller guarantees `ptr` is non-null, aligned, and valid for writes to `PSNR_STATS` (it may point to uninitialized memory) for `'a`. |
 | `libaom/aom_dsp/psnr.rs` | `unsafe` block in `write_stats` | translated C | `PsnrOut::new` validated non-null aligned writable `self.ptr`. |
-| `libaom/aom_dsp/psnr.rs` | `fn aom_get_y_var` | translated C | caller guarantees `a` points to a valid 8-bit `YV12_BUFFER_CONFIG` whose Y plane covers `[h..h+w] x [v..v+ht]`. |
-| `libaom/aom_dsp/psnr.rs` | `fn aom_get_u_var` | translated C | caller guarantees `a` points to a valid 8-bit `YV12_BUFFER_CONFIG` whose U plane covers `[h..h+w] x [v..v+ht]`. |
-| `libaom/aom_dsp/psnr.rs` | `fn aom_get_v_var` | translated C | caller guarantees `a` points to a valid 8-bit `YV12_BUFFER_CONFIG` whose V plane covers `[h..h+w] x [v..v+ht]`. |
-| `libaom/aom_dsp/psnr.rs` | `fn aom_get_y_sse_part` | translated C | caller guarantees `a` and `b` point to valid 8-bit `YV12_BUFFER_CONFIG` buffers whose Y planes cover `[h..h+w] x [v..v+ht]`. |
-| `libaom/aom_dsp/psnr.rs` | `fn aom_get_y_sse` | translated C | caller guarantees `a` and `b` point to valid 8-bit `YV12_BUFFER_CONFIG` buffers with matching Y crop dimensions. |
-| `libaom/aom_dsp/psnr.rs` | `fn aom_get_u_sse_part` | translated C | caller guarantees `a` and `b` point to valid 8-bit `YV12_BUFFER_CONFIG` buffers whose U planes cover `[h..h+w] x [v..v+ht]`. |
-| `libaom/aom_dsp/psnr.rs` | `fn aom_get_u_sse` | translated C | caller guarantees `a` and `b` point to valid 8-bit `YV12_BUFFER_CONFIG` buffers with matching UV crop dimensions. |
-| `libaom/aom_dsp/psnr.rs` | `fn aom_get_v_sse_part` | translated C | caller guarantees `a` and `b` point to valid 8-bit `YV12_BUFFER_CONFIG` buffers whose V planes cover `[h..h+w] x [v..v+ht]`. |
-| `libaom/aom_dsp/psnr.rs` | `fn aom_highbd_get_y_var` | translated C | caller guarantees `a` points to a valid high-bitdepth `YV12_BUFFER_CONFIG` whose Y plane covers `[h..h+w] x [v..v+ht]`. |
-| `libaom/aom_dsp/psnr.rs` | `fn aom_highbd_get_u_var` | translated C | caller guarantees `a` points to a valid high-bitdepth `YV12_BUFFER_CONFIG` whose U plane covers `[h..h+w] x [v..v+ht]`. |
-| `libaom/aom_dsp/psnr.rs` | `fn aom_highbd_get_v_var` | translated C | caller guarantees `a` points to a valid high-bitdepth `YV12_BUFFER_CONFIG` whose V plane covers `[h..h+w] x [v..v+ht]`. |
-| `libaom/aom_dsp/psnr.rs` | `fn aom_highbd_get_y_sse_part` | translated C | caller guarantees `a` and `b` point to valid high-bitdepth `YV12_BUFFER_CONFIG` buffers whose Y planes cover `[h..h+w] x [v..v+ht]`. |
-| `libaom/aom_dsp/psnr.rs` | `fn aom_highbd_get_y_sse` | translated C | caller guarantees `a` and `b` point to valid high-bitdepth `YV12_BUFFER_CONFIG` buffers with matching Y crop dimensions. |
-| `libaom/aom_dsp/psnr.rs` | `fn aom_highbd_get_u_sse_part` | translated C | caller guarantees `a` and `b` point to valid high-bitdepth `YV12_BUFFER_CONFIG` buffers whose U planes cover `[h..h+w] x [v..v+ht]`. |
-| `libaom/aom_dsp/psnr.rs` | `fn aom_highbd_get_v_sse_part` | translated C | caller guarantees `a` and `b` point to valid high-bitdepth `YV12_BUFFER_CONFIG` buffers whose V planes cover `[h..h+w] x [v..v+ht]`. |
+| `libaom/aom_dsp/psnr.rs` | `unsafe` block in `write_stats` | translated C | `PsnrOut::new` validated non-null aligned writable `self.ptr`. |
+| `libaom/aom_dsp/psnr.rs` | `fn $name` | translated C | caller guarantees `a` points to a valid `YV12_BUFFER_CONFIG` matching `$hbd` whose plane `$plane` covers `[h..h+w] x [v..v+ht]`. |
+| `libaom/aom_dsp/psnr.rs` | `fn $name` | translated C | caller guarantees `a` and `b` point to valid `YV12_BUFFER_CONFIG` buffers matching `$hbd` whose plane `$plane` covers `[h..h+w] x [v..v+ht]`. |
+| `libaom/aom_dsp/psnr.rs` | `fn $name` | translated C | caller guarantees `a` and `b` point to valid `YV12_BUFFER_CONFIG` buffers matching `$hbd` with matching crop dimensions for plane `$plane`. |
 | `libaom/aom_dsp/psnr.rs` | `fn aom_get_sse_plane` | translated C | caller guarantees `a` and `b` point to valid `YV12_BUFFER_CONFIG` buffers with matching crop dimensions for `p` (`0..=2`), and highbd flags set when `hbd != 0`. |
 | `libaom/aom_dsp/psnr.rs` | `fn aom_calc_highbd_psnr` | translated C | caller guarantees `a` and `b` point to valid `YV12_BUFFER_CONFIG` buffers with matching Y and UV crop dimensions and readable planes, and `psnr` is valid for writes (it may point to uninitialized `PSNR_STATS`). |
 | `libaom/aom_dsp/psnr.rs` | `fn aom_calc_psnr` | translated C | caller guarantees `a` and `b` point to valid 8-bit `YV12_BUFFER_CONFIG` buffers with matching Y and UV crop dimensions and readable planes, and `psnr` is valid for writes (it may point to uninitialized `PSNR_STATS`). |
 | `libaom/aom_dsp/pyramid.rs` | `fn aom_alloc_pyramid` | translated C | caller guarantees `width > 0` and `height > 0` (matching upstream `get_msb` precondition). Returned pyramid must be freed with `aom_free_pyramid`. |
-| `libaom/aom_dsp/pyramid.rs` | `fn fill_pyramid_locked` | translated C | caller holds `(*fp).mutex`, guarantees `f` points to a valid `YV12_BUFFER_CONFIG`, `fp` points to an allocated `ImagePyramid`, and `0 < n_levels <= (*fp).max_levels`. Accesses `layers` strictly via raw pointers so concurrent readers on `layers[0..filled_levels]` never alias. |
-| `libaom/aom_dsp/pyramid.rs` | `fn aom_compute_pyramid` | translated C | caller guarantees `pyr` points to an allocated `ImagePyramid` and `frame` points to a valid `YV12_BUFFER_CONFIG` matching `pyr`'s dimensions. |
+| `libaom/aom_dsp/pyramid.rs` | `fn aom_compute_pyramid` | translated C | caller guarantees `pyr` points to an allocated `ImagePyramid` and `frame` points to a valid `YV12_BUFFER_CONFIG` matching `pyr`'s dimensions. Accesses `layers` strictly via raw pointers so concurrent readers on `layers[0..filled_levels]` never alias. |
 | `libaom/aom_dsp/pyramid.rs` | `fn aom_is_pyramid_valid` | translated C | caller guarantees `pyr` points to an allocated `ImagePyramid`. |
 | `libaom/aom_dsp/pyramid.rs` | `fn aom_invalidate_pyramid` | translated C | caller guarantees `pyr` is either null or points to an allocated `ImagePyramid`. |
 | `libaom/aom_dsp/pyramid.rs` | `fn aom_free_pyramid` | translated C | caller guarantees `pyr` is either null or points to an exclusively owned `ImagePyramid` allocated by `aom_alloc_pyramid` with no concurrent users. |
-| `libaom/aom_dsp/quantize.rs` | `fn aom_quantize_b_adaptive_helper_c` | translated C | caller guarantees `z`, `r`, `q`, `qs`, and `d` each point to at least 2 readable `i16` entries; `e` is valid for writes; and when `n > 0`, `c` and `s` (and non-null `qm`/`iqm`) point to `n` readable entries, `qc` and `dq` point to `n` non-aliasing writable (possibly uninitialized) `tran_low_t` entries, and `s` values are in `0..n`. |
-| `libaom/aom_dsp/quantize.rs` | `fn aom_quantize_b_helper_c` | translated C | caller guarantees the same buffer validity, length, non-aliasing, and scan-range preconditions as `aom_quantize_b_adaptive_helper_c`, plus non-null `is` points to `n` readable entries. |
-| `libaom/aom_dsp/quantize.rs` | `fn aom_highbd_quantize_b_adaptive_helper_c` | translated C | caller guarantees the same buffer validity, length, non-aliasing, and scan-range preconditions as `aom_quantize_b_adaptive_helper_c`. |
-| `libaom/aom_dsp/quantize.rs` | `fn aom_highbd_quantize_b_helper_c` | translated C | caller guarantees the same buffer validity, length, non-aliasing, and scan-range preconditions as `aom_quantize_b_helper_c`. |
-| `libaom/aom_dsp/quantize.rs` | `fn aom_quantize_b_adaptive_c` | translated C | caller upholds `aom_quantize_b_adaptive_helper_c`'s buffer contract. |
-| `libaom/aom_dsp/quantize.rs` | `fn aom_quantize_b_32x32_adaptive_c` | translated C | caller upholds `aom_quantize_b_adaptive_helper_c`'s buffer contract. |
-| `libaom/aom_dsp/quantize.rs` | `fn aom_quantize_b_64x64_adaptive_c` | translated C | caller upholds `aom_quantize_b_adaptive_helper_c`'s buffer contract. |
-| `libaom/aom_dsp/quantize.rs` | `fn aom_highbd_quantize_b_adaptive_c` | translated C | caller upholds `aom_highbd_quantize_b_adaptive_helper_c`'s buffer contract. |
-| `libaom/aom_dsp/quantize.rs` | `fn aom_highbd_quantize_b_32x32_adaptive_c` | translated C | caller upholds `aom_highbd_quantize_b_adaptive_helper_c`'s buffer contract. |
-| `libaom/aom_dsp/quantize.rs` | `fn aom_highbd_quantize_b_64x64_adaptive_c` | translated C | caller upholds `aom_highbd_quantize_b_adaptive_helper_c`'s buffer contract. |
-| `libaom/aom_dsp/quantize.rs` | `fn aom_quantize_b_c` | translated C | caller upholds `aom_quantize_b_helper_c`'s buffer contract. |
-| `libaom/aom_dsp/quantize.rs` | `fn aom_quantize_b_32x32_c` | translated C | caller upholds `aom_quantize_b_helper_c`'s buffer contract. |
-| `libaom/aom_dsp/quantize.rs` | `fn aom_quantize_b_64x64_c` | translated C | caller upholds `aom_quantize_b_helper_c`'s buffer contract. |
-| `libaom/aom_dsp/quantize.rs` | `fn aom_highbd_quantize_b_c` | translated C | caller upholds `aom_highbd_quantize_b_helper_c`'s buffer contract. |
-| `libaom/aom_dsp/quantize.rs` | `fn aom_highbd_quantize_b_32x32_c` | translated C | caller upholds `aom_highbd_quantize_b_helper_c`'s buffer contract. |
-| `libaom/aom_dsp/quantize.rs` | `fn aom_highbd_quantize_b_64x64_c` | translated C | caller upholds `aom_highbd_quantize_b_helper_c`'s buffer contract. |
+| `libaom/aom_dsp/quantize.rs` | `unsafe` block in `simd_qmatrix_fast` | translated C | CPU feature detection above verified AVX2/NEON support; all arguments are safe slices. |
+| `libaom/aom_dsp/quantize.rs` | `fn quantize_raw` | translated C | caller guarantees `z`, `r`, `q`, `qs`, and `d` each point to at least 2 readable `i16` entries; `e` is valid for writes; and when `n > 0`, `c` and `s` (and non-null `is`/`qm`/`iqm`) point to `n` readable entries, `qc` and `dq` point to `n` non-aliasing writable (possibly uninitialized) `tran_low_t` entries, and `s` values are in `0..n`. |
+| `libaom/aom_dsp/quantize.rs` | `fn $name` | translated C | caller upholds `quantize_raw`'s buffer, length, non-aliasing, and scan-range contract. |
+| `libaom/aom_dsp/quantize.rs` | `fn $name` | translated C | caller upholds `quantize_raw`'s buffer, length, non-aliasing, and scan-range contract. |
+| `libaom/aom_dsp/quantize.rs` | `fn aom_highbd_quantize_b_adaptive_c` | translated C | caller upholds `quantize_raw`'s buffer, length, non-aliasing, and scan-range contract. |
+| `libaom/aom_dsp/quantize.rs` | `fn aom_highbd_quantize_b_32x32_adaptive_c` | translated C | caller upholds `quantize_raw`'s buffer, length, non-aliasing, and scan-range contract. |
+| `libaom/aom_dsp/quantize.rs` | `fn aom_highbd_quantize_b_64x64_adaptive_c` | translated C | caller upholds `quantize_raw`'s buffer, length, non-aliasing, and scan-range contract. |
+| `libaom/aom_dsp/quantize.rs` | `fn aom_quantize_b_c` | translated C | caller upholds `quantize_raw`'s buffer, length, non-aliasing, and scan-range contract. |
+| `libaom/aom_dsp/quantize.rs` | `fn aom_quantize_b_32x32_c` | translated C | caller upholds `quantize_raw`'s buffer, length, non-aliasing, and scan-range contract. |
+| `libaom/aom_dsp/quantize.rs` | `fn aom_quantize_b_64x64_c` | translated C | caller upholds `quantize_raw`'s buffer, length, non-aliasing, and scan-range contract. |
+| `libaom/aom_dsp/quantize.rs` | `fn aom_highbd_quantize_b_c` | translated C | caller upholds `quantize_raw`'s buffer, length, non-aliasing, and scan-range contract. |
+| `libaom/aom_dsp/quantize.rs` | `fn aom_highbd_quantize_b_32x32_c` | translated C | caller upholds `quantize_raw`'s buffer, length, non-aliasing, and scan-range contract. |
+| `libaom/aom_dsp/quantize.rs` | `fn aom_highbd_quantize_b_64x64_c` | translated C | caller upholds `quantize_raw`'s buffer, length, non-aliasing, and scan-range contract. |
 | `libaom/aom_dsp/sad.rs` | `fn $sad_fn` | translated C | caller guarantees `src` and `ref_0` point to valid `$w x $h` strided byte buffers. |
 | `libaom/aom_dsp/sad.rs` | `fn $sad_4d_fn` | translated C | caller guarantees `src` points to a `$w x $h` strided byte buffer, `ref_array` points to 4 pointers each covering a `$w x $h` strided byte buffer, and `sad_array` points to 4 writable `u32` elements. |
 | `libaom/aom_dsp/sad.rs` | `fn $sad_3d_fn` | translated C | delegates directly to `$sad_4d_fn` (matching the prior translated C implementation); caller guarantees the same 4-entry `ref_array` and `sad_array` preconditions. |
@@ -743,139 +731,138 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/sum_squares.rs` | `fn aom_var_2d_u16_c` | translated C | caller guarantees `width > 0 && height > 0` and `src` is a `CONVERT_TO_BYTEPTR`-encoded pointer to `height` readable rows of `width` `u16` samples at `src_stride`. |
 | `libaom/aom_dsp/sum_squares.rs` | `fn aom_sum_sse_2d_i16_c` | translated C | caller guarantees `sum` points to an initialized writable `i32` accumulator (not aliasing `src`), and when `width > 0 && height > 0`, `src` points to `height` readable rows of `width` `i16` values at `src_stride`. |
 | `libaom/aom_dsp/variance.rs` | `fn from_raw` | translated C | caller guarantees that for every `y in 0..height`, `base.offset((y as isize) * stride)` is properly aligned and points to `width` initialized, readable `T` elements valid for `'a`. |
-| `libaom/aom_dsp/variance.rs` | `unsafe` block in `row` | translated C | `y < self.height` is checked above; `Plane2D::from_raw` guarantees that `base.offset((y as isize) * stride)` points to `self.width` initialized, aligned, readable elements for `'a`. |
+| `libaom/aom_dsp/variance.rs` | `unsafe` block in `row` | translated C | `y < self.height` is checked above; `Plane2D::from_raw` guarantees that `base.offset(off)` points to `self.width` initialized, aligned, readable elements for `'a`. |
+| `libaom/aom_dsp/variance.rs` | `fn new` | translated C | caller guarantees `a`/`b` cover `W x H` at `as_`/`bs` (for `BD`) and `sse` is writable. |
+| `libaom/aom_dsp/variance.rs` | `unsafe` block in `step` | translated C | `VarMse::new` guarantees `a`/`b` cover `W x H` for `BD` and `sse` is writable. |
+| `libaom/aom_dsp/variance.rs` | `fn new` | translated C | caller guarantees all pointers in `op` satisfy the selected subpel/OBMC preconditions. |
+| `libaom/aom_dsp/variance.rs` | `unsafe` block in `step` | translated C | `SubCall::new` guarantees raw pointers in `self.0` cover their required extents for `BD`. |
+| `libaom/aom_dsp/variance.rs` | `fn new` | translated C | caller guarantees all raw pointers in `op` satisfy the operation's preconditions. |
+| `libaom/aom_dsp/variance.rs` | `unsafe` block in `step` | translated C | `MiscCall::new` guarantees raw pointers in `self.0` satisfy the operation's preconditions. |
 | `libaom/aom_dsp/variance.rs` | `fn aom_get_mb_ss_c` | translated C | caller guarantees `a` points to 256 initialized, readable, aligned `i16` values. |
 | `libaom/aom_dsp/variance.rs` | `fn aom_sse_odd_size` | translated C | caller guarantees `a` and `b` point to valid strided 2D buffers of `w x h` bytes. |
 | `libaom/aom_dsp/variance.rs` | `fn aom_get_var_sse_sum_8x8_quad_c` | translated C | caller guarantees `a` and `b` point to valid 32x8 strided byte buffers, `s8`, `m8`, and `v8` each point to 4 writable elements, and `ts`/`tm` are writable. |
 | `libaom/aom_dsp/variance.rs` | `fn aom_get_var_sse_sum_16x16_dual_c` | translated C | caller guarantees `a` and `b` point to valid 32x16 strided byte buffers, `s16` and `v16` each point to 2 writable elements, and `ts`/`tm` are writable. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_comp_avg_pred_c` | translated C | caller guarantees `p` points to `w * h` readable bytes, `r` points to a `w x h` strided byte buffer, and `cp` points to `w * h` writable bytes (disjoint or equal to `r` with `rs == w`). |
+| `libaom/aom_dsp/variance.rs` | `fn aom_comp_avg_pred_c` | translated C | caller guarantees `p`, `r`, and `cp` satisfy 8-bit average prediction preconditions. |
 | `libaom/aom_dsp/variance.rs` | `fn aom_highbd_sse_odd_size` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` high-bitdepth handles covering `w x h` `u16` samples at strides `as_` and `bs`. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_var_filter_block2d_bil_first_pass` | translated C | caller guarantees `s8` is a valid `CONVERT_TO_BYTEPTR` handle readable at `s` and `s.offset(step)` over `ow x oh` at stride `sppl`, `out` is `ow * oh` writable disjoint `u16`s, and `f` points to 2 readable bytes. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_var_filter_block2d_bil_second_pass` | translated C | caller guarantees `s` is readable at `s` and `s.offset(step)` over `ow x oh` at stride `sppl`, `out` is `ow * oh` writable disjoint `u16`s, and `f` points to 2 readable bytes. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_comp_avg_pred_c` | translated C | caller guarantees `cp8`, `p8`, and `r8` are valid `CONVERT_TO_BYTEPTR` handles for `w x h` `u16` blocks, with `cp8` disjoint or equal to `r8` (`rs == w`). |
-| `libaom/aom_dsp/variance.rs` | `fn aom_comp_mask_pred_c` | translated C | caller guarantees `p`, `r`, and `m` cover `w x h` readable bytes at their strides, and `cp` covers `w * h` writable bytes (disjoint or equal to `r` with `rs == w`). |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_comp_mask_pred_c` | translated C | caller guarantees `cp8`, `p8`, and `r8` are valid `CONVERT_TO_BYTEPTR` handles and `m` covers `w x h` bytes at `ms`, with `cp8` disjoint or equal to `r8` (`rs == w`). |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_var_filter_block2d_bil_first_pass` | translated C | caller guarantees `s8` is a valid `CONVERT_TO_BYTEPTR` handle covering `ow x oh` `u16`s at `s8` and `s8 + step`, `out` is disjoint `ow * oh` `u16`s, and `f` points to 2 bytes. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_var_filter_block2d_bil_second_pass` | translated C | caller guarantees `s` covers `ow x oh` `u16`s at `s` and `s + step`, `out` is disjoint `ow * oh` `u16`s, and `f` points to 2 bytes. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_comp_avg_pred_c` | translated C | caller guarantees `cp8`, `p8`, and `r8` are valid `CONVERT_TO_BYTEPTR` handles. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_comp_mask_pred_c` | translated C | caller guarantees `cp`, `p`, `r`, and `m` satisfy 8-bit masked prediction preconditions. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_comp_mask_pred_c` | translated C | caller guarantees `cp8`, `p8`, `r8`, and `m` satisfy highbd masked prediction preconditions. |
 | `libaom/aom_dsp/variance.rs` | `fn aom_mse_wxh_16bit_c` | translated C | caller guarantees `d` and `s` point to valid `w x h` strided buffers. |
 | `libaom/aom_dsp/variance.rs` | `fn aom_mse_16xh_16bit_c` | translated C | caller guarantees `d` covers `(16 / w) * w` columns by `h` rows at `ds`, and `s` points to `(16 / w) * w * h` readable `u16` elements. |
 | `libaom/aom_dsp/variance.rs` | `fn aom_mse_wxh_16bit_highbd_c` | translated C | caller guarantees `d` and `s` point to valid `w x h` strided `u16` buffers. |
 | `libaom/aom_dsp/variance.rs` | `fn aom_calc_variance_stat_c` | translated C | caller guarantees `s` points to a valid `bw x bh` strided byte buffer (<= 128x128). |
 | `libaom/aom_dsp/variance.rs` | `fn aom_highbd_calc_variance_stat_c` | translated C | caller guarantees `s` points to a valid `bw x bh` strided `u16` buffer (<= 128x128). |
-| `libaom/aom_dsp/variance.rs` | `fn var_mse_shim` | translated C | caller guarantees `a` and `b` point to valid `W x H` strided buffers (byte buffers when `BD == 0`, `CONVERT_TO_BYTEPTR` `u16` handles otherwise) and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn write_sse` | translated C | caller guarantees `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_variance128x128_c` | translated C | caller guarantees `a` and `b` point to valid 128x128 strided byte buffers and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_variance128x64_c` | translated C | caller guarantees `a` and `b` point to valid 128x64 strided byte buffers and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_variance64x128_c` | translated C | caller guarantees `a` and `b` point to valid 64x128 strided byte buffers and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_variance64x64_c` | translated C | caller guarantees `a` and `b` point to valid 64x64 strided byte buffers and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_variance64x32_c` | translated C | caller guarantees `a` and `b` point to valid 64x32 strided byte buffers and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_variance32x64_c` | translated C | caller guarantees `a` and `b` point to valid 32x64 strided byte buffers and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_variance32x32_c` | translated C | caller guarantees `a` and `b` point to valid 32x32 strided byte buffers and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_variance32x16_c` | translated C | caller guarantees `a` and `b` point to valid 32x16 strided byte buffers and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_variance16x32_c` | translated C | caller guarantees `a` and `b` point to valid 16x32 strided byte buffers and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_variance16x16_c` | translated C | caller guarantees `a` and `b` point to valid 16x16 strided byte buffers and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_variance16x8_c` | translated C | caller guarantees `a` and `b` point to valid 16x8 strided byte buffers and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_variance8x16_c` | translated C | caller guarantees `a` and `b` point to valid 8x16 strided byte buffers and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_variance8x8_c` | translated C | caller guarantees `a` and `b` point to valid 8x8 strided byte buffers and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_variance8x4_c` | translated C | caller guarantees `a` and `b` point to valid 8x4 strided byte buffers and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_variance4x8_c` | translated C | caller guarantees `a` and `b` point to valid 4x8 strided byte buffers and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_variance4x4_c` | translated C | caller guarantees `a` and `b` point to valid 4x4 strided byte buffers and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_variance4x16_c` | translated C | caller guarantees `a` and `b` point to valid 4x16 strided byte buffers and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_variance16x4_c` | translated C | caller guarantees `a` and `b` point to valid 16x4 strided byte buffers and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_variance8x32_c` | translated C | caller guarantees `a` and `b` point to valid 8x32 strided byte buffers and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_variance32x8_c` | translated C | caller guarantees `a` and `b` point to valid 32x8 strided byte buffers and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_variance16x64_c` | translated C | caller guarantees `a` and `b` point to valid 16x64 strided byte buffers and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_variance64x16_c` | translated C | caller guarantees `a` and `b` point to valid 64x16 strided byte buffers and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance128x128_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles covering 128x128 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance128x64_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles covering 128x64 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance64x128_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles covering 64x128 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance64x64_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles covering 64x64 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance64x32_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles covering 64x32 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance32x64_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles covering 32x64 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance32x32_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles covering 32x32 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance32x16_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles covering 32x16 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance16x32_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles covering 16x32 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance16x16_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles covering 16x16 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance16x8_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles covering 16x8 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance8x16_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles covering 8x16 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance8x8_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles covering 8x8 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance8x4_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles covering 8x4 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance4x8_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles covering 4x8 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance4x4_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles covering 4x4 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance4x16_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles covering 4x16 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance16x4_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles covering 16x4 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance8x32_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles covering 8x32 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance32x8_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles covering 32x8 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance16x64_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles covering 16x64 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance64x16_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 8-bit handles covering 64x16 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance128x128_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles covering 128x128 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance128x64_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles covering 128x64 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance64x128_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles covering 64x128 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance64x64_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles covering 64x64 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance64x32_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles covering 64x32 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance32x64_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles covering 32x64 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance32x32_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles covering 32x32 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance32x16_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles covering 32x16 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance16x32_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles covering 16x32 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance16x16_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles covering 16x16 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance16x8_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles covering 16x8 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance8x16_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles covering 8x16 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance8x8_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles covering 8x8 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance8x4_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles covering 8x4 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance4x8_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles covering 4x8 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance4x4_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles covering 4x4 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance4x16_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles covering 4x16 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance16x4_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles covering 16x4 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance8x32_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles covering 8x32 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance32x8_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles covering 32x8 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance16x64_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles covering 16x64 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance64x16_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 10-bit handles covering 64x16 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance128x128_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles covering 128x128 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance128x64_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles covering 128x64 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance64x128_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles covering 64x128 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance64x64_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles covering 64x64 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance64x32_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles covering 64x32 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance32x64_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles covering 32x64 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance32x32_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles covering 32x32 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance32x16_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles covering 32x16 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance16x32_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles covering 16x32 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance16x16_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles covering 16x16 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance16x8_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles covering 16x8 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance8x16_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles covering 8x16 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance8x8_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles covering 8x8 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance8x4_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles covering 8x4 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance4x8_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles covering 4x8 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance4x4_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles covering 4x4 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance4x16_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles covering 4x16 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance16x4_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles covering 16x4 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance8x32_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles covering 8x32 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance32x8_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles covering 32x8 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance16x64_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles covering 16x64 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance64x16_c` | translated C | caller guarantees `a` and `b` are valid `CONVERT_TO_BYTEPTR` 12-bit handles covering 64x16 `u16`s at their strides and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_mse16x16_c` | translated C | caller guarantees `a` and `b` point to valid 16x16 strided byte buffers and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_mse16x8_c` | translated C | caller guarantees `a` and `b` point to valid 16x8 strided byte buffers and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_mse8x16_c` | translated C | caller guarantees `a` and `b` point to valid 8x16 strided byte buffers and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_mse8x8_c` | translated C | caller guarantees `a` and `b` point to valid 8x8 strided byte buffers and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_mse16x16_c` | translated C | caller guarantees `src` and `ref_0` are valid `CONVERT_TO_BYTEPTR` 8-bit handles covering 16x16 `u16`s at their strides and `sse` is valid for a `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_mse16x8_c` | translated C | caller guarantees `src` and `ref_0` are valid `CONVERT_TO_BYTEPTR` 8-bit handles covering 16x8 `u16`s at their strides and `sse` is valid for a `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_mse8x16_c` | translated C | caller guarantees `src` and `ref_0` are valid `CONVERT_TO_BYTEPTR` 8-bit handles covering 8x16 `u16`s at their strides and `sse` is valid for a `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_mse8x8_c` | translated C | caller guarantees `src` and `ref_0` are valid `CONVERT_TO_BYTEPTR` 8-bit handles covering 8x8 `u16`s at their strides and `sse` is valid for a `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_mse16x16_c` | translated C | caller guarantees `src` and `ref_0` are valid `CONVERT_TO_BYTEPTR` 10-bit handles covering 16x16 `u16`s at their strides and `sse` is valid for a `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_mse16x8_c` | translated C | caller guarantees `src` and `ref_0` are valid `CONVERT_TO_BYTEPTR` 10-bit handles covering 16x8 `u16`s at their strides and `sse` is valid for a `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_mse8x16_c` | translated C | caller guarantees `src` and `ref_0` are valid `CONVERT_TO_BYTEPTR` 10-bit handles covering 8x16 `u16`s at their strides and `sse` is valid for a `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_mse8x8_c` | translated C | caller guarantees `src` and `ref_0` are valid `CONVERT_TO_BYTEPTR` 10-bit handles covering 8x8 `u16`s at their strides and `sse` is valid for a `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_mse16x16_c` | translated C | caller guarantees `src` and `ref_0` are valid `CONVERT_TO_BYTEPTR` 12-bit handles covering 16x16 `u16`s at their strides and `sse` is valid for a `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_mse16x8_c` | translated C | caller guarantees `src` and `ref_0` are valid `CONVERT_TO_BYTEPTR` 12-bit handles covering 16x8 `u16`s at their strides and `sse` is valid for a `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_mse8x16_c` | translated C | caller guarantees `src` and `ref_0` are valid `CONVERT_TO_BYTEPTR` 12-bit handles covering 8x16 `u16`s at their strides and `sse` is valid for a `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_mse8x8_c` | translated C | caller guarantees `src` and `ref_0` are valid `CONVERT_TO_BYTEPTR` 12-bit handles covering 8x8 `u16`s at their strides and `sse` is valid for a `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn $sub_fn` | translated C | caller guarantees `a` covers `($w + 1) x ($h + 1)` bytes at `a_stride`, `b` covers `$w x $h` bytes at `b_stride`, `xoffset`/`yoffset` are in `0..8`, and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn $sub_avg_fn` | translated C | caller guarantees `a` covers `($w + 1) x ($h + 1)` bytes at `a_s`, `b` covers `$w x $h` bytes at `b_s`, `sec` covers `$w * $h` bytes, `xo`/`yo` are in `0..8`, and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn $masked_fn` | translated C | caller guarantees `s` covers `($w + 1) x ($h + 1)` bytes at `ss`, `r` and `m` cover `$w x $h` bytes at their strides, `sec` covers `$w * $h` bytes, `xo`/`yo` are in `0..8`, and `sse` is writable. |
-| `libaom/aom_dsp/variance.rs` | `fn $obmc_fn` | translated C | caller guarantees `p` covers `$w x $h` bytes at `ps`, `w` and `m` each point to `$w * $h` readable `i32`s, and `sse` is writable. |
-| `libaom/aom_dsp/variance.rs` | `fn $obmc_sub_fn` | translated C | caller guarantees `p` covers `($w + 1) x ($h + 1)` bytes at `ps`, `w` and `m` each point to `$w * $h` readable `i32`s, `xo`/`yo` are in `0..8`, and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn $highbd_sub_fn` | translated C | caller guarantees `s` and `d` are valid `CONVERT_TO_BYTEPTR` handles covering `($w + 1) x ($h + 1)` and `$w x $h` `u16`s respectively, `xo`/`yo` are in `0..8`, and `sse` is valid for a single `u32` write. |
-| `libaom/aom_dsp/variance.rs` | `fn $highbd_sub_avg_fn` | translated C | caller guarantees `s`, `d`, and `sec` are valid `CONVERT_TO_BYTEPTR` handles covering their required `u16` extents, `xo`/`yo` are in `0..8`, and `sse` is writable. |
-| `libaom/aom_dsp/variance.rs` | `fn $highbd_masked_fn` | translated C | caller guarantees `s`, `r`, and `sec` are valid `CONVERT_TO_BYTEPTR` handles, `m` covers `$w x $h` bytes at `ms`, `xo`/`yo` are in `0..8`, and `sse` is writable. |
-| `libaom/aom_dsp/variance.rs` | `fn $highbd_obmc_fn` | translated C | caller guarantees `p` is a valid `CONVERT_TO_BYTEPTR` handle covering `$w x $h` `u16`s at `ps`, `w` and `m` each point to `$w * $h` readable `i32`s, and `sse` is writable. |
-| `libaom/aom_dsp/variance.rs` | `fn $highbd_obmc_sub_fn` | translated C | caller guarantees `p` is a valid `CONVERT_TO_BYTEPTR` handle covering `($w + 1) x ($h + 1)` `u16`s at `ps`, `w` and `m` each point to `$w * $h` readable `i32`s, `xo`/`yo` in `0..8`, and `sse` is writable. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_variance128x128_c` | translated C | caller guarantees `a` and `b` point to valid 128x128 strided buffers matching bit depth 0, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_variance128x64_c` | translated C | caller guarantees `a` and `b` point to valid 128x64 strided buffers matching bit depth 0, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_variance64x128_c` | translated C | caller guarantees `a` and `b` point to valid 64x128 strided buffers matching bit depth 0, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_variance64x64_c` | translated C | caller guarantees `a` and `b` point to valid 64x64 strided buffers matching bit depth 0, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_variance64x32_c` | translated C | caller guarantees `a` and `b` point to valid 64x32 strided buffers matching bit depth 0, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_variance32x64_c` | translated C | caller guarantees `a` and `b` point to valid 32x64 strided buffers matching bit depth 0, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_variance32x32_c` | translated C | caller guarantees `a` and `b` point to valid 32x32 strided buffers matching bit depth 0, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_variance32x16_c` | translated C | caller guarantees `a` and `b` point to valid 32x16 strided buffers matching bit depth 0, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_variance16x32_c` | translated C | caller guarantees `a` and `b` point to valid 16x32 strided buffers matching bit depth 0, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_variance16x16_c` | translated C | caller guarantees `a` and `b` point to valid 16x16 strided buffers matching bit depth 0, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_variance16x8_c` | translated C | caller guarantees `a` and `b` point to valid 16x8 strided buffers matching bit depth 0, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_variance8x16_c` | translated C | caller guarantees `a` and `b` point to valid 8x16 strided buffers matching bit depth 0, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_variance8x8_c` | translated C | caller guarantees `a` and `b` point to valid 8x8 strided buffers matching bit depth 0, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_variance8x4_c` | translated C | caller guarantees `a` and `b` point to valid 8x4 strided buffers matching bit depth 0, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_variance4x8_c` | translated C | caller guarantees `a` and `b` point to valid 4x8 strided buffers matching bit depth 0, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_variance4x4_c` | translated C | caller guarantees `a` and `b` point to valid 4x4 strided buffers matching bit depth 0, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_variance4x16_c` | translated C | caller guarantees `a` and `b` point to valid 4x16 strided buffers matching bit depth 0, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_variance16x4_c` | translated C | caller guarantees `a` and `b` point to valid 16x4 strided buffers matching bit depth 0, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_variance8x32_c` | translated C | caller guarantees `a` and `b` point to valid 8x32 strided buffers matching bit depth 0, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_variance32x8_c` | translated C | caller guarantees `a` and `b` point to valid 32x8 strided buffers matching bit depth 0, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_variance16x64_c` | translated C | caller guarantees `a` and `b` point to valid 16x64 strided buffers matching bit depth 0, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_variance64x16_c` | translated C | caller guarantees `a` and `b` point to valid 64x16 strided buffers matching bit depth 0, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance128x128_c` | translated C | caller guarantees `a` and `b` point to valid 128x128 strided buffers matching bit depth 8, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance128x64_c` | translated C | caller guarantees `a` and `b` point to valid 128x64 strided buffers matching bit depth 8, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance64x128_c` | translated C | caller guarantees `a` and `b` point to valid 64x128 strided buffers matching bit depth 8, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance64x64_c` | translated C | caller guarantees `a` and `b` point to valid 64x64 strided buffers matching bit depth 8, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance64x32_c` | translated C | caller guarantees `a` and `b` point to valid 64x32 strided buffers matching bit depth 8, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance32x64_c` | translated C | caller guarantees `a` and `b` point to valid 32x64 strided buffers matching bit depth 8, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance32x32_c` | translated C | caller guarantees `a` and `b` point to valid 32x32 strided buffers matching bit depth 8, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance32x16_c` | translated C | caller guarantees `a` and `b` point to valid 32x16 strided buffers matching bit depth 8, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance16x32_c` | translated C | caller guarantees `a` and `b` point to valid 16x32 strided buffers matching bit depth 8, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance16x16_c` | translated C | caller guarantees `a` and `b` point to valid 16x16 strided buffers matching bit depth 8, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance16x8_c` | translated C | caller guarantees `a` and `b` point to valid 16x8 strided buffers matching bit depth 8, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance8x16_c` | translated C | caller guarantees `a` and `b` point to valid 8x16 strided buffers matching bit depth 8, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance8x8_c` | translated C | caller guarantees `a` and `b` point to valid 8x8 strided buffers matching bit depth 8, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance8x4_c` | translated C | caller guarantees `a` and `b` point to valid 8x4 strided buffers matching bit depth 8, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance4x8_c` | translated C | caller guarantees `a` and `b` point to valid 4x8 strided buffers matching bit depth 8, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance4x4_c` | translated C | caller guarantees `a` and `b` point to valid 4x4 strided buffers matching bit depth 8, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance4x16_c` | translated C | caller guarantees `a` and `b` point to valid 4x16 strided buffers matching bit depth 8, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance16x4_c` | translated C | caller guarantees `a` and `b` point to valid 16x4 strided buffers matching bit depth 8, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance8x32_c` | translated C | caller guarantees `a` and `b` point to valid 8x32 strided buffers matching bit depth 8, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance32x8_c` | translated C | caller guarantees `a` and `b` point to valid 32x8 strided buffers matching bit depth 8, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance16x64_c` | translated C | caller guarantees `a` and `b` point to valid 16x64 strided buffers matching bit depth 8, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_variance64x16_c` | translated C | caller guarantees `a` and `b` point to valid 64x16 strided buffers matching bit depth 8, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance128x128_c` | translated C | caller guarantees `a` and `b` point to valid 128x128 strided buffers matching bit depth 10, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance128x64_c` | translated C | caller guarantees `a` and `b` point to valid 128x64 strided buffers matching bit depth 10, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance64x128_c` | translated C | caller guarantees `a` and `b` point to valid 64x128 strided buffers matching bit depth 10, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance64x64_c` | translated C | caller guarantees `a` and `b` point to valid 64x64 strided buffers matching bit depth 10, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance64x32_c` | translated C | caller guarantees `a` and `b` point to valid 64x32 strided buffers matching bit depth 10, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance32x64_c` | translated C | caller guarantees `a` and `b` point to valid 32x64 strided buffers matching bit depth 10, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance32x32_c` | translated C | caller guarantees `a` and `b` point to valid 32x32 strided buffers matching bit depth 10, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance32x16_c` | translated C | caller guarantees `a` and `b` point to valid 32x16 strided buffers matching bit depth 10, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance16x32_c` | translated C | caller guarantees `a` and `b` point to valid 16x32 strided buffers matching bit depth 10, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance16x16_c` | translated C | caller guarantees `a` and `b` point to valid 16x16 strided buffers matching bit depth 10, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance16x8_c` | translated C | caller guarantees `a` and `b` point to valid 16x8 strided buffers matching bit depth 10, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance8x16_c` | translated C | caller guarantees `a` and `b` point to valid 8x16 strided buffers matching bit depth 10, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance8x8_c` | translated C | caller guarantees `a` and `b` point to valid 8x8 strided buffers matching bit depth 10, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance8x4_c` | translated C | caller guarantees `a` and `b` point to valid 8x4 strided buffers matching bit depth 10, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance4x8_c` | translated C | caller guarantees `a` and `b` point to valid 4x8 strided buffers matching bit depth 10, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance4x4_c` | translated C | caller guarantees `a` and `b` point to valid 4x4 strided buffers matching bit depth 10, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance4x16_c` | translated C | caller guarantees `a` and `b` point to valid 4x16 strided buffers matching bit depth 10, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance16x4_c` | translated C | caller guarantees `a` and `b` point to valid 16x4 strided buffers matching bit depth 10, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance8x32_c` | translated C | caller guarantees `a` and `b` point to valid 8x32 strided buffers matching bit depth 10, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance32x8_c` | translated C | caller guarantees `a` and `b` point to valid 32x8 strided buffers matching bit depth 10, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance16x64_c` | translated C | caller guarantees `a` and `b` point to valid 16x64 strided buffers matching bit depth 10, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_variance64x16_c` | translated C | caller guarantees `a` and `b` point to valid 64x16 strided buffers matching bit depth 10, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance128x128_c` | translated C | caller guarantees `a` and `b` point to valid 128x128 strided buffers matching bit depth 12, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance128x64_c` | translated C | caller guarantees `a` and `b` point to valid 128x64 strided buffers matching bit depth 12, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance64x128_c` | translated C | caller guarantees `a` and `b` point to valid 64x128 strided buffers matching bit depth 12, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance64x64_c` | translated C | caller guarantees `a` and `b` point to valid 64x64 strided buffers matching bit depth 12, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance64x32_c` | translated C | caller guarantees `a` and `b` point to valid 64x32 strided buffers matching bit depth 12, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance32x64_c` | translated C | caller guarantees `a` and `b` point to valid 32x64 strided buffers matching bit depth 12, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance32x32_c` | translated C | caller guarantees `a` and `b` point to valid 32x32 strided buffers matching bit depth 12, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance32x16_c` | translated C | caller guarantees `a` and `b` point to valid 32x16 strided buffers matching bit depth 12, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance16x32_c` | translated C | caller guarantees `a` and `b` point to valid 16x32 strided buffers matching bit depth 12, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance16x16_c` | translated C | caller guarantees `a` and `b` point to valid 16x16 strided buffers matching bit depth 12, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance16x8_c` | translated C | caller guarantees `a` and `b` point to valid 16x8 strided buffers matching bit depth 12, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance8x16_c` | translated C | caller guarantees `a` and `b` point to valid 8x16 strided buffers matching bit depth 12, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance8x8_c` | translated C | caller guarantees `a` and `b` point to valid 8x8 strided buffers matching bit depth 12, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance8x4_c` | translated C | caller guarantees `a` and `b` point to valid 8x4 strided buffers matching bit depth 12, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance4x8_c` | translated C | caller guarantees `a` and `b` point to valid 4x8 strided buffers matching bit depth 12, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance4x4_c` | translated C | caller guarantees `a` and `b` point to valid 4x4 strided buffers matching bit depth 12, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance4x16_c` | translated C | caller guarantees `a` and `b` point to valid 4x16 strided buffers matching bit depth 12, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance16x4_c` | translated C | caller guarantees `a` and `b` point to valid 16x4 strided buffers matching bit depth 12, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance8x32_c` | translated C | caller guarantees `a` and `b` point to valid 8x32 strided buffers matching bit depth 12, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance32x8_c` | translated C | caller guarantees `a` and `b` point to valid 32x8 strided buffers matching bit depth 12, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance16x64_c` | translated C | caller guarantees `a` and `b` point to valid 16x64 strided buffers matching bit depth 12, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_variance64x16_c` | translated C | caller guarantees `a` and `b` point to valid 64x16 strided buffers matching bit depth 12, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_mse16x16_c` | translated C | caller guarantees `a` and `b` point to valid 16x16 strided buffers matching bit depth 0, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_mse16x8_c` | translated C | caller guarantees `a` and `b` point to valid 16x8 strided buffers matching bit depth 0, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_mse8x16_c` | translated C | caller guarantees `a` and `b` point to valid 8x16 strided buffers matching bit depth 0, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_mse8x8_c` | translated C | caller guarantees `a` and `b` point to valid 8x8 strided buffers matching bit depth 0, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_mse16x16_c` | translated C | caller guarantees `a` and `b` point to valid 16x16 strided buffers matching bit depth 8, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_mse16x8_c` | translated C | caller guarantees `a` and `b` point to valid 16x8 strided buffers matching bit depth 8, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_mse8x16_c` | translated C | caller guarantees `a` and `b` point to valid 8x16 strided buffers matching bit depth 8, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_8_mse8x8_c` | translated C | caller guarantees `a` and `b` point to valid 8x8 strided buffers matching bit depth 8, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_mse16x16_c` | translated C | caller guarantees `a` and `b` point to valid 16x16 strided buffers matching bit depth 10, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_mse16x8_c` | translated C | caller guarantees `a` and `b` point to valid 16x8 strided buffers matching bit depth 10, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_mse8x16_c` | translated C | caller guarantees `a` and `b` point to valid 8x16 strided buffers matching bit depth 10, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_10_mse8x8_c` | translated C | caller guarantees `a` and `b` point to valid 8x8 strided buffers matching bit depth 10, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_mse16x16_c` | translated C | caller guarantees `a` and `b` point to valid 16x16 strided buffers matching bit depth 12, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_mse16x8_c` | translated C | caller guarantees `a` and `b` point to valid 16x8 strided buffers matching bit depth 12, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_mse8x16_c` | translated C | caller guarantees `a` and `b` point to valid 8x16 strided buffers matching bit depth 12, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn aom_highbd_12_mse8x8_c` | translated C | caller guarantees `a` and `b` point to valid 8x8 strided buffers matching bit depth 12, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn $sub_fn` | translated C | caller guarantees `a`/`b` cover `($w+1)x($h+1)` and `$w x $h` for `$bd`, `xo`/`yo` are in `0..8`, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn $sub_avg_fn` | translated C | caller guarantees `a`, `b`, and `sec` cover required extents for `$bd`, `xo`/`yo` are in `0..8`, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn $masked_fn` | translated C | caller guarantees `s`, `r`, `sec`, `m` cover required extents for `$bd`, `xo`/`yo` are in `0..8`, and `sse` is valid for a single `u32` write. |
+| `libaom/aom_dsp/variance.rs` | `fn $obmc_fn` | translated C | caller guarantees `p` covers `$w x $h` for `$bd`, `w` and `m` each point to `$w * $h` readable `i32`s, and `sse` is writable. |
+| `libaom/aom_dsp/variance.rs` | `fn $obmc_sub_fn` | translated C | caller guarantees `p` covers `($w+1)x($h+1)` for `$bd`, `w` and `m` each point to `$w * $h` readable `i32`s, `xo`/`yo` in `0..8`, and `sse` is writable. |
 | `libaom/aom_mem/aom_mem.rs` | `unsafe` block in `aom_memalign` | translated C | `aligned_size` is positive (`>= ADDRESS_STORAGE_SIZE`) and bounded by `AOM_MAX_ALLOCABLE_MEMORY` (`<= isize::MAX`). When `malloc` succeeds, it returns a live allocation of `aligned_size` bytes. `offset` lies in `ADDRESS_STORAGE_SIZE..=padding`, so `x` is aligned to `align`, `[offset - ADDRESS_STORAGE_SIZE..offset]` lies inside the allocation for storing `addr`, and `[offset..offset + payload_size]` stays in bounds. |
 | `libaom/aom_mem/aom_mem.rs` | `unsafe` block in `aom_calloc` | translated C | `aom_malloc(total_size)` returned a live allocation with at least `total_size` writable bytes starting at `x`. |
 | `libaom/aom_mem/aom_mem.rs` | `fn aom_free` | translated C | `memblk` must either be null or a live pointer previously returned by `aom_memalign`, `aom_malloc`, or `aom_calloc` that has not yet been freed. |
@@ -886,21 +873,20 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_scale/generic/yv12config.rs` | `fn aom_alloc_frame_buffer` | translated C | caller guarantees `ybf` is either null or points to a valid `YV12_BUFFER_CONFIG` (zero-initialized or previously allocated). |
 | `libaom/aom_scale/generic/yv12config.rs` | `fn aom_remove_metadata_from_frame_buffer` | translated C | caller guarantees `ybf` is either null or points to a valid `YV12_BUFFER_CONFIG` whose non-null `metadata` pointer was allocated by `aom_img_metadata_array_alloc`. |
 | `libaom/aom_scale/generic/yv12config.rs` | `fn aom_copy_metadata_to_frame_buffer` | translated C | caller guarantees `ybf` and `arr` are either null or point to valid `YV12_BUFFER_CONFIG` and `aom_metadata_array_t` structs, and when `(*arr).metadata_array` is non-null it points to `(*arr).sz` readable non-null `aom_metadata_t` entries. |
-| `libaom/aom_scale/generic/yv12extend.rs` | `fn exec_typed` | translated C | caller guarantees `vop` spans are non-null, bounds-checked, aligned for `T`, and non-overlapping as required by `extend_row_lr` / `copy_uninit_row`. |
+| `libaom/aom_scale/generic/yv12extend.rs` | `unsafe` block in `meta_from_config` | translated C | union fields of `YV12_BUFFER_CONFIG` are same-layout arrays/structs of `i32`/`*mut u8`. |
+| `libaom/aom_scale/generic/yv12extend.rs` | `fn extend_lr_raw` | translated C | caller guarantees `p` is non-null, aligned for `T`, readable for `w` elements, and writable for `l` elements before `p` and `r` elements after `p + w`. |
+| `libaom/aom_scale/generic/yv12extend.rs` | `fn copy_row_raw` | translated C | caller guarantees `s` and `d` are non-null, aligned for `T`, non-overlapping, and valid for `len` `MaybeUninit<T>` reads and writes respectively. |
+| `libaom/aom_scale/generic/yv12extend.rs` | `unsafe` block in `exec_typed` | translated C | `run_plane_op` validated non-null, aligned, in-bounds extend spans. |
+| `libaom/aom_scale/generic/yv12extend.rs` | `unsafe` block in `exec_typed` | translated C | `run_plane_op` validated non-null, aligned, in-bounds, non-overlapping spans. |
+| `libaom/aom_scale/generic/yv12extend.rs` | `fn new` | translated C | caller guarantees `ybf` is either null or points to an initialized `YV12_BUFFER_CONFIG` owned by libaom with `np` active planes for `'a`. |
+| `libaom/aom_scale/generic/yv12extend.rs` | `unsafe` block in `realloc_with_new_border` | translated C | `self.ybf` is non-null, initialized, and exclusively owned per `ReallocTarget::new`, and `np` was validated to `0..=3` above. |
 | `libaom/aom_scale/generic/yv12extend.rs` | `fn new` | translated C | caller guarantees `ybf` is non-null and points to a valid `YV12_BUFFER_CONFIG` whose plane buffers remain valid for `'a` over their configured dimensions and borders without aliasing concurrent writers on any rows touched by this handle. |
-| `libaom/aom_scale/generic/yv12extend.rs` | `unsafe` block in `run_plane_op` | translated C | all spans were bounds-, non-null-, overflow-, bitdepth-, and non-overlap-checked above. |
+| `libaom/aom_scale/generic/yv12extend.rs` | `fn $copy_fn` | translated C | caller guarantees `s` and `d` point to valid `YV12_BUFFER_CONFIG` buffers whose plane `$plane` does not overlap and covers the selected dimensions. |
+| `libaom/aom_scale/generic/yv12extend.rs` | `fn $part_fn` | translated C | caller guarantees `s` and `d` point to valid `YV12_BUFFER_CONFIG` buffers whose plane `$plane` rectangles are in-bounds and non-overlapping. |
+| `libaom/aom_scale/generic/yv12extend.rs` | `fn $coloc_fn` | translated C | caller guarantees `s` and `d` satisfy `$part_fn` for `(hs..he, vs..ve)`. |
 | `libaom/aom_scale/generic/yv12extend.rs` | `fn aom_extend_frame_borders_plane_row_c` | translated C | caller guarantees `ybf` points to a valid `YV12_BUFFER_CONFIG`, `p` is in `0..3`, and the selected plane buffer covers `[vs..ve]` active rows plus its configured borders without aliasing concurrent writers. |
 | `libaom/aom_scale/generic/yv12extend.rs` | `fn aom_extend_frame_borders_c` | translated C | caller guarantees `ybf` points to a valid `YV12_BUFFER_CONFIG` with `np` active planes (in `0..=3`), each with initialized active samples and writable border storage of width/height `(*ybf).border`. |
 | `libaom/aom_scale/generic/yv12extend.rs` | `fn aom_yv12_copy_frame_c` | translated C | caller guarantees `s` and `d` point to valid non-aliasing `YV12_BUFFER_CONFIG` buffers of matching dimensions and bit depth with `np` planes (in `0..=3`), and `d` has writable border storage. |
-| `libaom/aom_scale/generic/yv12extend.rs` | `fn aom_yv12_copy_y_c` | translated C | caller guarantees `s` and `d` point to valid `YV12_BUFFER_CONFIG` buffers whose luma planes do not overlap and cover the selected dimensions. |
-| `libaom/aom_scale/generic/yv12extend.rs` | `fn aom_yv12_copy_u_c` | translated C | caller guarantees `s` and `d` point to valid `YV12_BUFFER_CONFIG` buffers whose U planes do not overlap and cover the selected dimensions. |
-| `libaom/aom_scale/generic/yv12extend.rs` | `fn aom_yv12_copy_v_c` | translated C | caller guarantees `s` and `d` point to valid `YV12_BUFFER_CONFIG` buffers whose V planes do not overlap and cover the selected dimensions. |
-| `libaom/aom_scale/generic/yv12extend.rs` | `fn aom_yv12_partial_copy_y_c` | translated C | caller guarantees `s` and `d` point to valid `YV12_BUFFER_CONFIG` buffers whose luma rectangles `(h1..he, v1..ve)` and `(h2.., v2..)` are in-bounds and non-overlapping. |
-| `libaom/aom_scale/generic/yv12extend.rs` | `fn aom_yv12_partial_coloc_copy_y_c` | translated C | caller guarantees `s` and `d` satisfy the bounds and non-overlap preconditions of `aom_yv12_partial_copy_y_c` for `(hs..he, vs..ve)`. |
-| `libaom/aom_scale/generic/yv12extend.rs` | `fn aom_yv12_partial_copy_u_c` | translated C | caller guarantees `s` and `d` point to valid `YV12_BUFFER_CONFIG` buffers whose U rectangles `(h1..he, v1..ve)` and `(h2.., v2..)` are in-bounds and non-overlapping. |
-| `libaom/aom_scale/generic/yv12extend.rs` | `fn aom_yv12_partial_coloc_copy_u_c` | translated C | caller guarantees `s` and `d` satisfy the bounds and non-overlap preconditions of `aom_yv12_partial_copy_u_c` for `(hs..he, vs..ve)`. |
-| `libaom/aom_scale/generic/yv12extend.rs` | `fn aom_yv12_partial_copy_v_c` | translated C | caller guarantees `s` and `d` point to valid `YV12_BUFFER_CONFIG` buffers whose V rectangles `(h1..he, v1..ve)` and `(h2.., v2..)` are in-bounds and non-overlapping. |
-| `libaom/aom_scale/generic/yv12extend.rs` | `fn aom_yv12_partial_coloc_copy_v_c` | translated C | caller guarantees `s` and `d` satisfy the bounds and non-overlap preconditions of `aom_yv12_partial_copy_v_c` for `(hs..he, vs..ve)`. |
 | `libaom/aom_scale/generic/yv12extend.rs` | `fn aom_yv12_realloc_with_new_border_c` | translated C | caller guarantees `ybf` is either null or points to an initialized `YV12_BUFFER_CONFIG` owned by libaom with `np` active planes. |
 | `libaom/aom_util/aom_thread.rs` | `fn thread_entry` | translated C | `arg` is a live `*mut AVxWorkerImpl` initialized by `reset` whose `mutex`, `cond`, `state`, and immutable `thread_name` stay valid until this entry returns and `end` joins the thread. Any `AVxWorkerHook` submitted via `launch` satisfies its caller-guaranteed data-pointer validity until `sync` or `end`. |
 | `libaom/aom_util/aom_thread.rs` | `fn init` | translated C | caller guarantees `worker` is a valid, exclusively owned pointer to writable (possibly uninitialized) `AVxWorker` storage. |
@@ -1094,10 +1080,10 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/av1_txfm.rs` | `fn av1_round_shift_array_c` | translated C | caller guarantees that when `size > 0 && bit != 0`, `arr` points to `size` initialized, writable `i32` elements. |
 | `libaom/av1/common/av1_txfm.rs` | `fn get_flip_cfg` | translated C | caller guarantees `ud_flip` and `lr_flip` are valid, writable pointers to `i32`. |
 | `libaom/av1/common/av1_txfm.rs` | `fn set_flip_cfg` | translated C | caller guarantees `cfg` is a valid, writable pointer to `TXFM_2D_FLIP_CFG`. |
-| `libaom/av1/common/blockd.rs` | `fn is_intrabc_block` | translated C | caller guarantees `mbmi` points to an initialized `MB_MODE_INFO`. |
-| `libaom/av1/common/blockd.rs` | `fn is_inter_block` | translated C | caller guarantees `mbmi` points to an initialized `MB_MODE_INFO`. |
-| `libaom/av1/common/blockd.rs` | `fn av1_left_block_mode` | translated C | caller guarantees `mi` is null or points to an initialized `MB_MODE_INFO`. |
-| `libaom/av1/common/blockd.rs` | `fn av1_above_block_mode` | translated C | caller guarantees `mi` is null or points to an initialized `MB_MODE_INFO`. |
+| `libaom/av1/common/blockd.rs` | `fn $name` | translated C | caller guarantees `mbmi` points to an initialized `MB_MODE_INFO`. |
+| `libaom/av1/common/blockd.rs` | `fn $name` | translated C | caller guarantees `mi` is null or points to an initialized `MB_MODE_INFO`. |
+| `libaom/av1/common/blockd.rs` | `fn new` | translated C | caller guarantees pointers in `op` satisfy the selected entry point's preconditions. |
+| `libaom/av1/common/blockd.rs` | `unsafe` block in `step` | translated C | `BlockdCall::new` guarantees pointers in `self.0` satisfy the selected op's preconditions. |
 | `libaom/av1/common/blockd.rs` | `fn av1_set_entropy_contexts` | translated C | caller guarantees `xd` and `pd` point to initialized structs, `p` is in `0..MAX_MB_PLANE`, and `pd.{above,left}_entropy_context` shifted by `aoff`/`loff` have `tx_size_{wide,high}_unit[ts]` non-overlapping writable entries. |
 | `libaom/av1/common/blockd.rs` | `fn av1_reset_entropy_context` | translated C | caller guarantees `xd` points to an initialized `MACROBLOCKD`, `np` is in `1..=MAX_MB_PLANE`, and each active plane's entropy context pointers cover the plane's MI width and height in writable entries. |
 | `libaom/av1/common/blockd.rs` | `fn av1_reset_loop_filter_delta` | translated C | caller guarantees `xd` points to a valid writable `MACROBLOCKD`. |
@@ -1106,18 +1092,12 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/blockd.rs` | `fn av1_get_block_dimensions` | translated C | caller guarantees `xd` points to an initialized `MACROBLOCKD`, `plane` is in `0..MAX_MB_PLANE`, and each non-null out-pointer is valid for writes. |
 | `libaom/av1/common/blockd.rs` | `fn av1_get_tx_size` | translated C | caller guarantees `xd` points to an initialized `MACROBLOCKD`, `plane` is in `0..MAX_MB_PLANE`, and `*xd.mi` points to an initialized `MB_MODE_INFO`. |
 | `libaom/av1/common/blockd.rs` | `fn av1_get_tx_type` | translated C | caller guarantees `xd` and `*xd.mi` point to initialized structs and `xd.tx_type_map` covers `(r, c)` when reading the transform-type map. |
-| `libaom/av1/common/blockd.rs` | `fn check_num_overlappable_neighbors` | translated C | caller guarantees `mbmi` points to an initialized `MB_MODE_INFO`. |
 | `libaom/av1/common/blockd.rs` | `fn get_bit_depth_info` | translated C | caller guarantees `xd` and `xd.cur_buf` point to initialized structs. |
 | `libaom/av1/common/blockd.rs` | `fn get_buf_by_bd` | translated C | caller guarantees `xd` and `xd.cur_buf` point to initialized structs. |
 | `libaom/av1/common/blockd.rs` | `fn get_default_tx_type` | translated C | caller guarantees `xd` and `*xd.mi` point to initialized structs. |
 | `libaom/av1/common/blockd.rs` | `fn get_vartx_max_txsize` | translated C | caller guarantees `xd` and `*xd.mi` point to initialized structs. |
-| `libaom/av1/common/blockd.rs` | `fn has_second_ref` | translated C | caller guarantees `mbmi` points to an initialized `MB_MODE_INFO`. |
-| `libaom/av1/common/blockd.rs` | `fn has_uni_comp_refs` | translated C | caller guarantees `mbmi` points to an initialized `MB_MODE_INFO`. |
 | `libaom/av1/common/blockd.rs` | `fn is_cur_buf_hbd` | translated C | caller guarantees `xd` and `xd.cur_buf` point to initialized structs. |
 | `libaom/av1/common/blockd.rs` | `fn is_global_mv_block` | translated C | caller guarantees `mbmi` points to an initialized `MB_MODE_INFO`. |
-| `libaom/av1/common/blockd.rs` | `fn is_interintra_allowed` | translated C | caller guarantees `mbmi` points to an initialized `MB_MODE_INFO`. |
-| `libaom/av1/common/blockd.rs` | `fn is_interintra_pred` | translated C | caller guarantees `mbmi` points to an initialized `MB_MODE_INFO`. |
-| `libaom/av1/common/blockd.rs` | `fn is_neighbor_overlappable` | translated C | caller guarantees `mbmi` points to an initialized `MB_MODE_INFO`. |
 | `libaom/av1/common/blockd.rs` | `fn is_nontrans_global_motion` | translated C | caller guarantees `xd` and `mbmi` point to initialized structs, and `xd.global_motion` covers `REF_FRAMES` entries when `mbmi` is >=8x8 global motion. |
 | `libaom/av1/common/blockd.rs` | `fn motion_mode_allowed` | translated C | caller guarantees `xd` and `m` point to initialized structs, `gm` covers `m.ref_frame[0]` when `cur_frame_force_integer_mv == 0`, and `xd.block_ref_scale_factors[0]` is valid when warped motion is checked. |
 | `libaom/av1/common/blockd.rs` | `fn update_txk_array` | translated C | caller guarantees `xd` points to an initialized `MACROBLOCKD` with non-negative `tx_type_map_stride`, `blk_row`, and `blk_col`, and `xd.tx_type_map` covers `(blk_row, blk_col)` and, for 64-wide/high transforms, all `(blk_row + idy, blk_col + idx)` cells written at stride `xd.tx_type_map_stride`. Writes strictly the target block's cells via raw pointers so concurrent workers may update disjoint blocks in the frame-wide `tx_type_map`. |
@@ -1169,31 +1149,30 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/convolve.rs` | `unsafe` block in `row_mut` | translated C | `y < h` and `conv` is exclusively writable per `raw_conv::open`. |
 | `libaom/av1/common/convolve.rs` | `fn subpel_slice` | translated C | caller guarantees `params` is valid and covers `subpel_idx..subpel_idx + count`. |
 | `libaom/av1/common/convolve.rs` | `fn wiener_filter` | translated C | caller guarantees `filter` points to 8 readable `i16`s when `(step_q4 & 15) == 0`, or into a 256-byte-aligned `[InterpKernel; 16]` table otherwise. |
+| `libaom/av1/common/convolve.rs` | `fn new` | translated C | caller guarantees `b` buffers and all raw pointers in `op` satisfy the preconditions of the selected convolution kernel. |
+| `libaom/av1/common/convolve.rs` | `unsafe` block in `exec` | translated C | `ConvCall::new` guarantees `flts` points to 2 valid filter params and `cp` is valid for reading `ConvolveParams`. |
+| `libaom/av1/common/convolve.rs` | `unsafe` block in `exec` | translated C | `ConvCall::new` guarantees `fx` and `fy` are valid filter params. |
+| `libaom/av1/common/convolve.rs` | `unsafe` block in `exec` | translated C | `ConvCall::new` guarantees `b` satisfies `copy_fn`. |
+| `libaom/av1/common/convolve.rs` | `unsafe` block in `exec` | translated C | `ConvCall::new` guarantees non-null `cp_p` points to valid `ConvolveParams`. |
+| `libaom/av1/common/convolve.rs` | `unsafe` block in `exec` | translated C | `ConvCall::new` guarantees `p` is valid (and covers `cnt` filters when `cnt > 0`). |
+| `libaom/av1/common/convolve.rs` | `unsafe` block in `exec` | translated C | `ConvCall::new` guarantees `p` is valid (and covers `cnt` filters when `cnt > 0`). |
+| `libaom/av1/common/convolve.rs` | `unsafe` block in `exec` | translated C | `ConvCall::new` guarantees `p` points to 64 RS filter kernels. |
+| `libaom/av1/common/convolve.rs` | `unsafe` block in `exec` | translated C | `ConvCall::new` guarantees `wcp`, `fx`, `fy` satisfy Wiener preconditions. |
+| `libaom/av1/common/convolve.rs` | `unsafe` block in `exec` | translated C | `ConvCall::new` guarantees `b` and `cp_opt` cover the spans computed in `spec`. |
 | `libaom/av1/common/convolve.rs` | `fn av1_convolve_horiz_rs_c` | translated C | caller guarantees `src`, `dst`, and `x_filters` satisfy 8-bit horizontal RS preconditions. |
 | `libaom/av1/common/convolve.rs` | `fn av1_highbd_convolve_horiz_rs_c` | translated C | caller guarantees `src`, `dst`, and `x_filters` satisfy highbd horizontal RS preconditions. |
-| `libaom/av1/common/convolve.rs` | `fn av1_convolve_2d_sr_c` | translated C | caller guarantees `src`, `dst`, `filter_params_x`, `filter_params_y`, and `conv_params` satisfy 8-bit 2D SR convolution preconditions. |
-| `libaom/av1/common/convolve.rs` | `fn av1_convolve_y_sr_c` | translated C | caller guarantees `src`, `dst`, and `filter_params_y` satisfy 8-bit vertical SR preconditions. |
-| `libaom/av1/common/convolve.rs` | `fn av1_convolve_x_sr_c` | translated C | caller guarantees `src`, `dst`, `filter_params_x`, and `conv_params` satisfy 8-bit horizontal SR preconditions. |
-| `libaom/av1/common/convolve.rs` | `fn av1_convolve_2d_sr_intrabc_c` | translated C | caller guarantees 8-bit 2D IntraBC convolution preconditions. |
-| `libaom/av1/common/convolve.rs` | `fn av1_convolve_y_sr_intrabc_c` | translated C | caller guarantees 8-bit vertical IntraBC convolution preconditions. |
-| `libaom/av1/common/convolve.rs` | `fn av1_convolve_x_sr_intrabc_c` | translated C | caller guarantees 8-bit horizontal IntraBC convolution preconditions. |
-| `libaom/av1/common/convolve.rs` | `fn av1_dist_wtd_convolve_2d_c` | translated C | caller guarantees 8-bit 2D dist-weighted convolution preconditions. |
-| `libaom/av1/common/convolve.rs` | `fn av1_dist_wtd_convolve_y_c` | translated C | caller guarantees 8-bit vertical dist-weighted convolution preconditions. |
-| `libaom/av1/common/convolve.rs` | `fn av1_dist_wtd_convolve_x_c` | translated C | caller guarantees 8-bit horizontal dist-weighted convolution preconditions. |
-| `libaom/av1/common/convolve.rs` | `fn av1_dist_wtd_convolve_2d_copy_c` | translated C | caller guarantees 8-bit dist-weighted 2D copy preconditions. |
-| `libaom/av1/common/convolve.rs` | `fn av1_convolve_2d_scale_c` | translated C | caller guarantees 8-bit 2D scaled convolution preconditions. |
+| `libaom/av1/common/convolve.rs` | `fn $c_2d` | translated C | caller guarantees `src`, `dst`, `fx`, `fy`, and `cp` satisfy 2D SR convolution preconditions. |
+| `libaom/av1/common/convolve.rs` | `fn $c_y` | translated C | caller guarantees `src`, `dst`, and `fy` satisfy vertical SR convolution preconditions. |
+| `libaom/av1/common/convolve.rs` | `fn $c_x` | translated C | caller guarantees `src`, `dst`, `fx`, and `cp` satisfy horizontal SR convolution preconditions. |
+| `libaom/av1/common/convolve.rs` | `fn $c_i2d` | translated C | caller guarantees 2D IntraBC convolution preconditions. |
+| `libaom/av1/common/convolve.rs` | `fn $c_iy` | translated C | caller guarantees vertical IntraBC convolution preconditions. |
+| `libaom/av1/common/convolve.rs` | `fn $c_ix` | translated C | caller guarantees horizontal IntraBC convolution preconditions. |
+| `libaom/av1/common/convolve.rs` | `fn $c_d2d` | translated C | caller guarantees 2D dist-weighted convolution preconditions. |
+| `libaom/av1/common/convolve.rs` | `fn $c_dy` | translated C | caller guarantees vertical dist-weighted convolution preconditions. |
+| `libaom/av1/common/convolve.rs` | `fn $c_dx` | translated C | caller guarantees horizontal dist-weighted convolution preconditions. |
+| `libaom/av1/common/convolve.rs` | `fn $c_dc` | translated C | caller guarantees dist-weighted 2D copy preconditions. |
+| `libaom/av1/common/convolve.rs` | `fn $c_sc` | translated C | caller guarantees 2D scaled convolution preconditions. |
 | `libaom/av1/common/convolve.rs` | `fn av1_convolve_2d_facade` | translated C | caller guarantees `interp_filters` points to 2 valid filter params, `conv_params` is valid, and `src`/`dst` satisfy the selected 8-bit convolution kernel's preconditions. |
-| `libaom/av1/common/convolve.rs` | `fn av1_highbd_convolve_x_sr_c` | translated C | caller guarantees highbd horizontal SR convolution preconditions. |
-| `libaom/av1/common/convolve.rs` | `fn av1_highbd_convolve_y_sr_c` | translated C | caller guarantees highbd vertical SR convolution preconditions. |
-| `libaom/av1/common/convolve.rs` | `fn av1_highbd_convolve_2d_sr_c` | translated C | caller guarantees highbd 2D SR convolution preconditions. |
-| `libaom/av1/common/convolve.rs` | `fn av1_highbd_convolve_2d_sr_intrabc_c` | translated C | caller guarantees highbd 2D IntraBC convolution preconditions. |
-| `libaom/av1/common/convolve.rs` | `fn av1_highbd_convolve_y_sr_intrabc_c` | translated C | caller guarantees highbd vertical IntraBC convolution preconditions. |
-| `libaom/av1/common/convolve.rs` | `fn av1_highbd_convolve_x_sr_intrabc_c` | translated C | caller guarantees highbd horizontal IntraBC convolution preconditions. |
-| `libaom/av1/common/convolve.rs` | `fn av1_highbd_dist_wtd_convolve_2d_c` | translated C | caller guarantees highbd 2D dist-weighted convolution preconditions. |
-| `libaom/av1/common/convolve.rs` | `fn av1_highbd_dist_wtd_convolve_x_c` | translated C | caller guarantees highbd horizontal dist-weighted convolution preconditions. |
-| `libaom/av1/common/convolve.rs` | `fn av1_highbd_dist_wtd_convolve_y_c` | translated C | caller guarantees highbd vertical dist-weighted convolution preconditions. |
-| `libaom/av1/common/convolve.rs` | `fn av1_highbd_dist_wtd_convolve_2d_copy_c` | translated C | caller guarantees highbd dist-weighted 2D copy preconditions. |
-| `libaom/av1/common/convolve.rs` | `fn av1_highbd_convolve_2d_scale_c` | translated C | caller guarantees highbd 2D scaled convolution preconditions. |
 | `libaom/av1/common/convolve.rs` | `fn av1_highbd_convolve_2d_facade` | translated C | caller guarantees `interp_filters` points to 2 valid filter params, `conv_params` is valid, and `src8`/`dst8` are `CONVERT_TO_BYTEPTR`-encoded `u16` buffers satisfying highbd preconditions. |
 | `libaom/av1/common/convolve.rs` | `fn av1_wiener_convolve_add_src_c` | translated C | caller guarantees 8-bit Wiener convolution preconditions. |
 | `libaom/av1/common/convolve.rs` | `fn av1_highbd_wiener_convolve_add_src_c` | translated C | caller guarantees `src`/`dst` are `CONVERT_TO_BYTEPTR`-encoded `u16` buffers satisfying highbd Wiener preconditions. |
@@ -1219,8 +1198,14 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/mv.rs` | `fn get_mv_from_fullmv` | translated C | caller guarantees `full_mv` points to an initialized readable `FULLPEL_MV`. |
 | `libaom/av1/common/mv.rs` | `fn gm_get_motion_vector` | translated C | caller guarantees `gm` points to an initialized readable `WarpedMotionParams`. |
 | `libaom/av1/common/mv.rs` | `fn integer_mv_precision` | translated C | caller guarantees `mv` points to an initialized writable `MV`. |
-| `libaom/av1/common/mvref_common.rs` | `fn read_candidate_info` | translated C | caller guarantees `c` points to a readable `MB_MODE_INFO`. |
-| `libaom/av1/common/mvref_common.rs` | `fn read_block_geom` | translated C | caller guarantees `cm` and `xd` are valid readable structs. |
+| `libaom/av1/common/mvref_common.rs` | `fn new` | translated C | caller guarantees all raw pointers in `op` satisfy the selected entry point's preconditions. |
+| `libaom/av1/common/mvref_common.rs` | `unsafe` block in `samp_io` | translated C | `MvCall::new` guarantees neighbor `off` in `(*xd).mi` and `pts`/`pts_r` are valid. |
+| `libaom/av1/common/mvref_common.rs` | `unsafe` block in `run_u8` | translated C | `MvCall::new` guarantees `cm`, `xd`, and `*xd.mi` are valid. |
+| `libaom/av1/common/mvref_common.rs` | `unsafe` block in `run_u8` | translated C | `nb.mv[0]` is initialized when `rf[0] == rf0 && rf[1] == NONE_FRAME`. |
+| `libaom/av1/common/mvref_common.rs` | `unsafe` block in `step` | translated C | `MvCall::new` guarantees every raw pointer in `self.0` satisfies its entry point's preconditions. |
+| `libaom/av1/common/mvref_common.rs` | `unsafe` block in `run` | translated C | `tpl_mvs` was just initialized over `sz` entries above and is exclusively owned here. |
+| `libaom/av1/common/mvref_common.rs` | `unsafe` block in `run` | translated C | `MvCall::new` guarantees `cm`, `seq_params`, `xd`, `*xd.mi`, `mi` are valid; `cur_frame.order_hint` is read via raw pointer to avoid concurrent tile aliasing. |
+| `libaom/av1/common/mvref_common.rs` | `fn $name` | translated C | caller guarantees `cm` and its referenced frame/sequence buffers are valid. |
 | `libaom/av1/common/mvref_common.rs` | `fn get_relative_dist` | translated C | caller guarantees `oh` points to an initialized readable `OrderHintInfo`. |
 | `libaom/av1/common/mvref_common.rs` | `fn lower_mv_precision` | translated C | caller guarantees `mv` points to an initialized writable `MV`. |
 | `libaom/av1/common/mvref_common.rs` | `fn av1_set_ref_frame` | translated C | caller guarantees `rf` points to 2 writable `MV_REFERENCE_FRAME` slots. |
@@ -1228,14 +1213,8 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/mvref_common.rs` | `fn av1_copy_frame_mvs` | translated C | caller guarantees `cm` and `mi` are valid and `cur_frame.mvs` has disjointly writable storage for the half-resolution block region. |
 | `libaom/av1/common/mvref_common.rs` | `fn av1_find_mv_refs` | translated C | caller guarantees `cm`, `xd`, and `mi` are valid readable pointers and all output arrays have writable slots at index `rf_in`. |
 | `libaom/av1/common/mvref_common.rs` | `fn av1_find_best_ref_mvs` | translated C | caller guarantees `mvlist` has 2 initialized writable `int_mv`s and `nearest`/`near` point to writable `int_mv` slots. |
-| `libaom/av1/common/mvref_common.rs` | `fn av1_setup_frame_buf_refs` | translated C | caller guarantees `cm` and `(*cm).cur_frame` are valid writable pointers. |
-| `libaom/av1/common/mvref_common.rs` | `fn av1_setup_frame_sign_bias` | translated C | caller guarantees `cm` and `(*cm).seq_params` are valid and `ref_frame_sign_bias` is writable. |
-| `libaom/av1/common/mvref_common.rs` | `fn av1_calculate_ref_frame_side` | translated C | caller guarantees `cm`, `(*cm).seq_params`, and `(*cm).cur_frame` are valid and `ref_frame_side` is writable. |
-| `libaom/av1/common/mvref_common.rs` | `fn motion_field_projection` | translated C | caller guarantees `cm` is valid, `tpl_mvs` covers the frame's buffer, and `sf`'s reference buffer (when non-null and inter with matching dims) has valid `mvs`. |
-| `libaom/av1/common/mvref_common.rs` | `fn av1_setup_motion_field` | translated C | caller guarantees `cm` is valid, single-threaded for frame setup, and `(*cm).tpl_mvs` covers `((mi_rows + MAX_MIB_SIZE) >> 1) * (mi_stride >> 1)` entries. |
 | `libaom/av1/common/mvref_common.rs` | `fn av1_selectSamples` | translated C | caller guarantees `mv` is readable, `0 <= len <= 8`, and `pts`/`pts_r` point to disjoint initialized arrays of `2 * len` writable `i32`s. |
 | `libaom/av1/common/mvref_common.rs` | `fn av1_findSamples` | translated C | caller guarantees `cm` and `xd` are valid with valid neighbor pointers and `pts`/`pts_r` each cover `2 * LEAST_SQUARES_SAMPLES_MAX` writable `i32`s. |
-| `libaom/av1/common/mvref_common.rs` | `fn av1_setup_skip_mode_allowed` | translated C | caller guarantees `cm` and `(*cm).seq_params` are valid and `skip_mode_info` is writable. |
 | `libaom/av1/common/mvref_common.rs` | `fn av1_set_frame_refs` | translated C | caller guarantees `cm`, `seq_params`, `error` are valid, `ref_frame_map` entries are null or live, and `remapped` covers 7 writable `i32`s. |
 | `libaom/av1/common/mvref_common.rs` | `fn av1_collect_neighbors_ref_counts` | translated C | caller guarantees `xd` is valid and `above_mbmi`/`left_mbmi` are readable when available. |
 | `libaom/av1/common/mvref_common.rs` | `fn av1_drl_ctx` | translated C | caller guarantees `w` has readable entries at `idx` and `idx + 1`. |
@@ -1245,47 +1224,40 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/mvref_common.rs` | `fn av1_ref_frame_type` | translated C | caller guarantees `rf` points to 2 readable `MV_REFERENCE_FRAME`s. |
 | `libaom/av1/common/obmc.rs` | `fn foreach_overlappable_nb_above` | translated C | caller guarantees `cm` and `xd` are valid pointers, `fun` is non-null, and when `(*xd).up_available` is true, `(*xd).mi` points into an MI pointer grid with valid above-row neighbors covering `[mi_col, min(mi_col + width, mi_cols))` (including `(pos & !1) + 1` when an above neighbor has 4px width). No `&*xd` or `&mut *xd` reference is held across `fun` calls. |
 | `libaom/av1/common/obmc.rs` | `fn foreach_overlappable_nb_left` | translated C | caller guarantees `cm` and `xd` are valid pointers, `fun` is non-null, and when `(*xd).left_available` is true, `(*xd).mi` points into an MI pointer grid with valid left-column neighbors covering `[mi_row, min(mi_row + height, mi_rows))` (including `(pos & !1) + 1` when a left neighbor has 4px height). No `&*xd` or `&mut *xd` reference is held across `fun` calls. |
+| `libaom/av1/common/pred_common.rs` | `fn $name` | translated C | caller guarantees `xd` is valid and `above_mbmi`/`left_mbmi` are valid when available. |
+| `libaom/av1/common/pred_common.rs` | `fn $name` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
+| `libaom/av1/common/pred_common.rs` | `fn $name` | translated C | caller guarantees `xd` is valid and any non-null `above_mbmi`/`left_mbmi` are valid. |
+| `libaom/av1/common/pred_common.rs` | `fn $name` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
+| `libaom/av1/common/pred_common.rs` | `fn $name` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid, and `above_mbmi`/`left_mbmi` when available. |
+| `libaom/av1/common/pred_common.rs` | `fn new` | translated C | caller guarantees pointers in `op` satisfy the selected entry point's preconditions. |
+| `libaom/av1/common/pred_common.rs` | `unsafe` block in `run_i32` | translated C | `PredCall::new` guarantees `xd` and `*xd.mi` are valid. |
+| `libaom/av1/common/pred_common.rs` | `unsafe` block in `run_i32` | translated C | `PredCall::new` guarantees `*mi` and available neighbors are valid. |
+| `libaom/av1/common/pred_common.rs` | `unsafe` block in `run_i32` | translated C | `PredCall::new` guarantees left neighbor is valid when `left_available`. |
+| `libaom/av1/common/pred_common.rs` | `unsafe` block in `run_i32` | translated C | `PredCall::new` guarantees above neighbor is valid when `up_available`. |
+| `libaom/av1/common/pred_common.rs` | `unsafe` block in `run_i32` | translated C | `PredCall::new` guarantees `xd` is valid. |
+| `libaom/av1/common/pred_common.rs` | `unsafe` block in `run_i32` | translated C | `PredCall::new` guarantees non-null neighbor pointers are valid. |
+| `libaom/av1/common/pred_common.rs` | `unsafe` block in `run_i32` | translated C | `PredCall::new` guarantees `cache` covers `n` writable `u16`s. |
+| `libaom/av1/common/pred_common.rs` | `unsafe` block in `run_i32` | translated C | `PredCall::new` guarantees `cm`, `xd`, and `*xd.mi` are valid. |
+| `libaom/av1/common/pred_common.rs` | `unsafe` block in `run_i32` | translated C | `PredCall::new` guarantees `cm.cur_frame` and `cm.seq_params` are valid. |
+| `libaom/av1/common/pred_common.rs` | `unsafe` block in `run_i32` | translated C | `PredCall::new` guarantees `cm.seq_params` is valid. |
+| `libaom/av1/common/pred_common.rs` | `unsafe` block in `run_i32` | translated C | `PredCall::new` guarantees `cm` and ref frame buffers are valid. |
+| `libaom/av1/common/pred_common.rs` | `unsafe` block in `run_i32` | translated C | `PredCall::new` guarantees `cm` and ref frame buffers are valid. |
+| `libaom/av1/common/pred_common.rs` | `unsafe` block in `run_i32` | translated C | non-null ref frame buffer is valid per `PredCall::new`. |
+| `libaom/av1/common/pred_common.rs` | `unsafe` block in `run_i32` | translated C | non-null ref frame buffer is valid per `PredCall::new`. |
+| `libaom/av1/common/pred_common.rs` | `unsafe` block in `run_i32` | translated C | `oh` points to valid `OrderHintInfo` from `cm.seq_params`. |
+| `libaom/av1/common/pred_common.rs` | `unsafe` block in `run_i32` | translated C | `oh` points to valid `OrderHintInfo` from `cm.seq_params`. |
+| `libaom/av1/common/pred_common.rs` | `unsafe` block in `run_i32` | translated C | `PredCall::new` guarantees non-null neighbor pointers are valid. |
+| `libaom/av1/common/pred_common.rs` | `unsafe` block in `run_i32` | translated C | `PredCall::new` guarantees `xd` and `*xd.mi` are valid. |
+| `libaom/av1/common/pred_common.rs` | `unsafe` block in `run_i32` | translated C | `PredCall::new` guarantees above neighbor and txfm context when `up_available`. |
+| `libaom/av1/common/pred_common.rs` | `unsafe` block in `run_i32` | translated C | `PredCall::new` guarantees left neighbor and txfm context when `left_available`. |
+| `libaom/av1/common/pred_common.rs` | `unsafe` block in `run_u8` | translated C | `PredCall::new` guarantees `cm`, `cur_frame`, and `xd` are valid. |
+| `libaom/av1/common/pred_common.rs` | `unsafe` block in `run_u8` | translated C | `PredCall::new` guarantees available neighbor cells in `sm` are readable. |
+| `libaom/av1/common/pred_common.rs` | `unsafe` block in `run_u8` | translated C | `PredCall::new` guarantees `cdf_index` is writable. |
+| `libaom/av1/common/pred_common.rs` | `unsafe` block in `run_u8` | translated C | `PredCall::new` guarantees `mp` is valid. |
+| `libaom/av1/common/pred_common.rs` | `unsafe` block in `run_u8` | translated C | `PredCall::new` guarantees `seg_ids` covers the clipped block rows. |
 | `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_switchable_interp` | translated C | caller guarantees `xd` is valid and `xd.mi` points to a valid `MB_MODE_INFO` pointer; neighbor pointers at `-1` and `-mi_stride` are valid when `left_available`/`up_available`. |
 | `libaom/av1/common/pred_common.rs` | `fn av1_get_palette_cache` | translated C | caller guarantees `xd` is valid, any non-null `above_mbmi`/`left_mbmi` are valid, and `cache` is writable for `above_n + left_n` `u16`s when non-empty. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_intra_inter_context` | translated C | caller guarantees `xd` is valid, and `above_mbmi`/`left_mbmi` are valid when available. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_reference_mode_context` | translated C | caller guarantees `xd` is valid, and `above_mbmi`/`left_mbmi` are valid when available. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_comp_reference_type_context` | translated C | caller guarantees `xd` is valid, and `above_mbmi`/`left_mbmi` are valid when available. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_uni_comp_ref_p` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_uni_comp_ref_p1` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_uni_comp_ref_p2` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_comp_ref_p` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_comp_ref_p1` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_comp_ref_p2` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_comp_bwdref_p` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_comp_bwdref_p1` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_single_ref_p1` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_single_ref_p2` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_single_ref_p3` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_single_ref_p4` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_single_ref_p5` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_single_ref_p6` | translated C | caller guarantees `xd` points to a valid `MACROBLOCKD`. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_comp_reference_type_cdf` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid, and `above_mbmi`/`left_mbmi` when available. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_palette_mode_ctx` | translated C | caller guarantees `xd` is valid and any non-null `above_mbmi`/`left_mbmi` are valid. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_cdf_comp_bwdref_p` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_cdf_comp_bwdref_p1` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_cdf_comp_ref_p` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_cdf_comp_ref_p1` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_cdf_comp_ref_p2` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_cdf_single_ref_p1` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_cdf_single_ref_p2` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_cdf_single_ref_p3` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_cdf_single_ref_p4` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_cdf_single_ref_p5` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_cdf_single_ref_p6` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_cdf_uni_comp_ref_p` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_cdf_uni_comp_ref_p1` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_cdf_uni_comp_ref_p2` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_pred_context_seg_id` | translated C | caller guarantees `xd` is valid and any non-null `above_mbmi`/`left_mbmi` are valid. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_reference_mode_cdf` | translated C | caller guarantees `xd` and `xd.tile_ctx` are valid, and `above_mbmi`/`left_mbmi` when available. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_skip_mode_context` | translated C | caller guarantees `xd` is valid and any non-null `above_mbmi`/`left_mbmi` are valid. |
-| `libaom/av1/common/pred_common.rs` | `fn av1_get_skip_txfm_context` | translated C | caller guarantees `xd` is valid and any non-null `above_mbmi`/`left_mbmi` are valid. |
 | `libaom/av1/common/pred_common.rs` | `fn av1_get_spatial_seg_pred` | translated C | caller guarantees `cm`, `cm.cur_frame`, and `xd` are valid, `cdf_index` is writable, and each available neighbor cell in `cm.cur_frame.seg_map` is valid with no concurrent writers. |
-| `libaom/av1/common/pred_common.rs` | `fn get_comp_group_idx_context` | translated C | caller guarantees `xd` is valid and any non-null `above_mbmi`/`left_mbmi` are valid. |
 | `libaom/av1/common/pred_common.rs` | `fn get_comp_index_context` | translated C | caller guarantees `cm`, `cm.cur_frame`, `cm.seq_params`, `xd`, and `*xd.mi` are valid, and any non-null `above_mbmi`/`left_mbmi` point to valid `MB_MODE_INFO` structs. |
 | `libaom/av1/common/pred_common.rs` | `fn get_segment_id` | translated C | caller guarantees `mp` is valid and the clipped block's rows in `seg_ids` are valid initialized `u8` entries with no concurrent writers. |
 | `libaom/av1/common/pred_common.rs` | `fn get_tx_size_context` | translated C | caller guarantees `xd` and `*xd.mi` are valid, and neighbor pointers are valid when available. |
@@ -1331,27 +1303,27 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/reconinter.rs` | `fn init_subpel_params` | translated C | caller guarantees `src_mv` and `inter_pred_params` are readable and `subpel_params` is writable. |
 | `libaom/av1/common/reconinter.rs` | `fn is_sub8x8_inter` | translated C | caller guarantees `xd` is readable, `plane` is in `0..3`, and `(*xd).mi` covers sub-8x8 neighbors. |
 | `libaom/av1/common/reconinter.rs` | `fn set_default_interp_filters` | translated C | caller guarantees `mbmi` points to a writable `MB_MODE_INFO`. |
-| `libaom/av1/common/reconintra.rs` | `fn new` | translated C | caller guarantees `dst` is aligned for `T` and has `bh` writable (possibly uninitialized) rows of `bw` elements separated by `stride` elements. |
 | `libaom/av1/common/reconintra.rs` | `unsafe` block in `row_mut` | translated C | `r < self.bh` and `DstRows::new` guarantees `bw` writable elements per row. |
-| `libaom/av1/common/reconintra.rs` | `unsafe` block in `dispatch_non_dir` | translated C | `!d.is_null()`, `tx_size` dimensions fit within `(self.bw, self.bh)` per `DstRows::new`, table indices and bit depth were checked above, `ab`/`lf` point into `[T; NEIGHBOR_BUF_LEN]`, and RTCD pointers are populated by `predictors()`. |
-| `libaom/av1/common/reconintra.rs` | `unsafe` block in `dispatch_dir` | translated C | `!d.is_null()`, predictor/transform dimensions fit within `(self.bw, self.bh)` per `DstRows::new`, `ab`/`lf` point into `[T; NEIGHBOR_BUF_LEN]` at `EDGE_OFFSET` with `EDGE_OFFSET` leading and `MAX_NEIGHBOR` trailing elements, `dx`/`dy` (and `dx*dy <= 4096` for `DrZ2`) keep all neighbor reads within `[-EDGE_OFFSET..MAX_NEIGHBOR)`, table indices and bit depth were checked above, and RTCD statics are initialized. |
-| `libaom/av1/common/reconintra.rs` | `unsafe` block in `load_raw_or_fill_val` | translated C | `r0` covers the neighbor spans established by `IntraRef::from_parts`, and `total_left` was bounds-checked against `left_data`. |
+| `libaom/av1/common/reconintra.rs` | `unsafe` block in `dispatch_dir` | translated C | `!d.is_null()`, predictor/transform dimensions fit within `(self.bw, self.bh)` per `DstRows::new`, `ab`/`lf` point into `[T; NEIGHBOR_BUF_LEN]` at `EDGE_OFFSET`, `dx`/`dy` and indices were validated above, and RTCD statics are initialized. |
+| `libaom/av1/common/reconintra.rs` | `unsafe` block in `load_raw_or_fill_val` | translated C | `r0` covers the neighbor spans established by `IntraRef`, and `left_dst` was bounds-checked against `left_data`. |
 | `libaom/av1/common/reconintra.rs` | `unsafe` block in `apply_edge_filters_and_upsample` | translated C | `above` and `left` are valid `[T; NEIGHBOR_BUF_LEN]` arrays and all `n_px` were bounds-checked above. |
-| `libaom/av1/common/reconintra.rs` | `fn new` | translated C | caller guarantees `xd`, `*(*xd).mi`, `ref_0`, `dst` (covering `max_bh x max_bw` at `dst_stride`), and (when palette is used) `(*xd).plane[plane != 0].color_index_map` at `color_index_map_offset` (covering `wpx * hpx` bytes) satisfy `av1_predict_intra_block`. |
-| `libaom/av1/common/reconintra.rs` | `unsafe` block in `run_block` | translated C | non-null pointers, plane index, transform bounds, and palette map bounds `(y + bh) * wpx <= hpx * wpx` were validated above against `BlockEnv::new`. |
-| `libaom/av1/common/reconintra.rs` | `fn new` | translated C | caller guarantees `cm`, `(*cm).seq_params`, `xd`, and `*(*xd).mi` are valid for the duration of `av1_predict_intra_block_facade`, and `plane` is in `0..3`. |
+| `libaom/av1/common/reconintra.rs` | `fn new` | translated C | caller guarantees all raw pointers in `op` satisfy `av1_predict_intra_block` or `av1_predict_intra_block_facade`. |
+| `libaom/av1/common/reconintra.rs` | `unsafe` block in `run_block` | translated C | non-null `xd`, `*xd.mi`, neighbor pointers, and palette map bounds were validated above. |
+| `libaom/av1/common/reconintra.rs` | `unsafe` block in `run_block` | translated C | `pm_ptr` is non-null and covers `len` elements at `pm_off` per `EntryEnv::new`. |
 | `libaom/av1/common/reconintra.rs` | `unsafe` block in `cfl_op` | translated C | `xd` and `d` satisfy `FacadeEnv::new` preconditions. |
-| `libaom/av1/common/reconintra.rs` | `fn av1_dr_prediction_z1_c` | translated C | caller guarantees `dst` has `bh` writable rows of `bw` `u8` at `stride` and `above` has `((bw + bh - 1) << upsample_above) + 1` initialized `u8` not overlapping `dst`. |
-| `libaom/av1/common/reconintra.rs` | `fn av1_dr_prediction_z2_c` | translated C | caller guarantees `dst` has `bh` writable rows of `bw` `u8` at `stride`, `above` and `left` are initialized over the Z2 reference ranges, and `dst` does not overlap them. |
-| `libaom/av1/common/reconintra.rs` | `fn av1_dr_prediction_z3_c` | translated C | caller guarantees `dst` has `bh` writable rows of `bw` `u8` at `stride` and `left` has `((bw + bh - 1) << upsample_left) + 1` initialized `u8` not overlapping `dst`. |
-| `libaom/av1/common/reconintra.rs` | `fn av1_highbd_dr_prediction_z1_c` | translated C | caller guarantees `dst` and `above` are aligned for `u16`, `dst` has `bh` writable rows of `bw` `u16` at `stride`, `above` has `((bw + bh - 1) << upsample_above) + 1` initialized `u16`, and `dst` does not overlap `above`. |
-| `libaom/av1/common/reconintra.rs` | `fn av1_highbd_dr_prediction_z2_c` | translated C | caller guarantees `dst`, `above`, and `left` are aligned for `u16`, `dst` has `bh` writable rows of `bw` `u16` at `stride`, `above` and `left` are initialized over the full Z2 reference ranges, and `dst` does not overlap `above` or `left`. |
-| `libaom/av1/common/reconintra.rs` | `fn av1_highbd_dr_prediction_z3_c` | translated C | caller guarantees `dst` and `left` are aligned for `u16`, `dst` has `bh` writable rows of `bw` `u16` at `stride`, `left` has `((bw + bh - 1) << upsample_left) + 1` initialized `u16`, and `dst` does not overlap `left`. |
-| `libaom/av1/common/reconintra.rs` | `fn av1_filter_intra_predictor_c` | translated C | caller guarantees `dst` has `tx_size_high[tx_size]` writable rows of `tx_size_wide[tx_size]` `u8` at `stride`, `above` is initialized for `-1..bw`, `left` is initialized for `0..bh`, `mode < 5`, and `dst` does not overlap `above` or `left`. |
+| `libaom/av1/common/reconintra.rs` | `fn new` | translated C | caller guarantees all raw pointers in `op` satisfy the selected intra-pred shim preconditions. |
+| `libaom/av1/common/reconintra.rs` | `unsafe` block in `run` | translated C | `ShimCall::new` guarantees all raw pointers in `self.0` cover the spans computed above. |
+| `libaom/av1/common/reconintra.rs` | `fn av1_dr_prediction_z1_c` | translated C | caller guarantees `dst` has `bh` writable rows of `bw` `u8` at `st` and `ab` has `((bw + bh - 1) << ua) + 1` initialized `u8` not overlapping `dst`. |
+| `libaom/av1/common/reconintra.rs` | `fn av1_dr_prediction_z2_c` | translated C | caller guarantees `dst` has `bh` writable rows of `bw` `u8` at `st`, `ab` and `lf` are initialized over the Z2 reference ranges, and `dst` does not overlap them. |
+| `libaom/av1/common/reconintra.rs` | `fn av1_dr_prediction_z3_c` | translated C | caller guarantees `dst` has `bh` writable rows of `bw` `u8` at `st` and `lf` has `((bw + bh - 1) << ul) + 1` initialized `u8` not overlapping `dst`. |
 | `libaom/av1/common/reconintra.rs` | `fn av1_filter_intra_edge_c` | translated C | caller guarantees `p` points to `sz` (`0 <= sz <= 129`) initialized writable `u8` elements and `strength` is in `0..=3`. |
 | `libaom/av1/common/reconintra.rs` | `fn av1_upsample_intra_edge_c` | translated C | caller guarantees `p` is initialized for `-1..sz` (`0 <= sz <= 16`) and writable (possibly uninitialized) for `-2..=(2 * sz - 2)`. |
-| `libaom/av1/common/reconintra.rs` | `fn av1_highbd_filter_intra_edge_c` | translated C | caller guarantees `p` is aligned for `u16`, points to `sz` (`0 <= sz <= 129`) initialized writable `u16` elements, and `strength` is in `0..=3`. |
-| `libaom/av1/common/reconintra.rs` | `fn av1_highbd_upsample_intra_edge_c` | translated C | caller guarantees `p` is aligned for `u16`, initialized for `-1..sz` (`0 <= sz <= 16`), and writable (possibly uninitialized) for `-2..=(2 * sz - 2)`. |
+| `libaom/av1/common/reconintra.rs` | `fn av1_highbd_dr_prediction_z1_c` | translated C | caller guarantees `dst` has `bh` writable rows of `bw` `u16` at `st` and `ab` has `((bw + bh - 1) << ua) + 1` initialized `u16` not overlapping `dst`. |
+| `libaom/av1/common/reconintra.rs` | `fn av1_highbd_dr_prediction_z2_c` | translated C | caller guarantees `dst` has `bh` writable rows of `bw` `u16` at `st`, `ab` and `lf` are initialized over the Z2 reference ranges, and `dst` does not overlap them. |
+| `libaom/av1/common/reconintra.rs` | `fn av1_highbd_dr_prediction_z3_c` | translated C | caller guarantees `dst` has `bh` writable rows of `bw` `u16` at `st` and `lf` has `((bw + bh - 1) << ul) + 1` initialized `u16` not overlapping `dst`. |
+| `libaom/av1/common/reconintra.rs` | `fn av1_highbd_filter_intra_edge_c` | translated C | caller guarantees `p` points to `sz` (`0 <= sz <= 129`) initialized writable `u16` elements and `strength` is in `0..=3`. |
+| `libaom/av1/common/reconintra.rs` | `fn av1_highbd_upsample_intra_edge_c` | translated C | caller guarantees `p` is initialized for `-1..sz` (`0 <= sz <= 16`) and writable (possibly uninitialized) for `-2..=(2 * sz - 2)`. |
+| `libaom/av1/common/reconintra.rs` | `fn av1_filter_intra_predictor_c` | translated C | caller guarantees `dst` has `tx_size_high[tx_size]` writable rows of `tx_size_wide[tx_size]` `u8` at `stride`, `above` is initialized for `-1..bw`, `left` is initialized for `0..bh`, `mode < 5`, and `dst` does not overlap `above` or `left`. |
 | `libaom/av1/common/reconintra.rs` | `fn av1_predict_intra_block` | translated C | caller guarantees `xd` and `*xd.mi` are valid, `ref_0` and `dst` point to valid pixel buffers (packed short-pointers when HBD) for the requested plane and block geometry, and when `use_palette != 0`, `xd.plane[plane != 0].color_index_map` is valid over the block. |
 | `libaom/av1/common/reconintra.rs` | `fn av1_predict_intra_block_facade` | translated C | caller guarantees `cm`, `cm.seq_params`, `xd`, and `*xd.mi` are valid, `xd.plane[plane].dst.buf` has valid storage for `(blk_row, blk_col)` and `tx_size`, and `av1_rtcd()` / `av1_init_intra_predictors()` have been initialized. |
 | `libaom/av1/common/reconintra.rs` | `fn av1_allow_intrabc` | translated C | caller guarantees `cm` points to a valid `AV1_COMMON`. |
@@ -4282,25 +4254,25 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/flow_estimation/ransac.rs` | 1 | 0 | 275 | 9 | translated C |
 | `libaom/aom_dsp/fwd_txfm.rs` | 2 | 0 | 95 | 18 | translated C |
 | `libaom/aom_dsp/grain_table.rs` | 5 | 0 | 524 | 93 | translated C |
-| `libaom/aom_dsp/intrapred.rs` | 383 | 0 | 145 | 407 | translated C |
+| `libaom/aom_dsp/intrapred.rs` | 383 | 0 | 151 | 397 | translated C |
 | `libaom/aom_dsp/loopfilter.rs` | 42 | 0 | 238 | 54 | translated C |
 | `libaom/aom_dsp/noise_model.rs` | 29 | 0 | 1,605 | 635 | translated C |
 | `libaom/aom_dsp/noise_util.rs` | 8 | 0 | 126 | 38 | translated C |
 | `libaom/aom_dsp/prob.rs` | 1 | 0 | 20 | 3 | translated C |
-| `libaom/aom_dsp/psnr.rs` | 23 | 0 | 291 | 80 | translated C |
-| `libaom/aom_dsp/pyramid.rs` | 6 | 0 | 197 | 122 | translated C |
-| `libaom/aom_dsp/quantize.rs` | 16 | 0 | 230 | 122 | translated C |
+| `libaom/aom_dsp/psnr.rs` | 15 | 0 | 323 | 37 | translated C |
+| `libaom/aom_dsp/pyramid.rs` | 5 | 0 | 259 | 96 | translated C |
+| `libaom/aom_dsp/quantize.rs` | 13 | 0 | 249 | 31 | translated C |
 | `libaom/aom_dsp/sad.rs` | 12 | 0 | 52 | 16 | translated C |
 | `libaom/aom_dsp/sad_av1.rs` | 4 | 0 | 53 | 21 | translated C |
 | `libaom/aom_dsp/sse.rs` | 2 | 0 | 8 | 24 | translated C |
 | `libaom/aom_dsp/ssim.rs` | 4 | 0 | 120 | 42 | translated C |
 | `libaom/aom_dsp/subtract.rs` | 2 | 0 | 5 | 22 | translated C |
 | `libaom/aom_dsp/sum_squares.rs` | 5 | 0 | 52 | 12 | translated C |
-| `libaom/aom_dsp/variance.rs` | 134 | 0 | 619 | 300 | translated C |
+| `libaom/aom_dsp/variance.rs` | 133 | 0 | 988 | 190 | translated C |
 | `libaom/aom_mem/aom_mem.rs` | 4 | 0 | 31 | 27 | translated C |
 | `libaom/aom_ports/mem_ops.rs` | 1 | 0 | 7 | 1 | translated C |
-| `libaom/aom_scale/generic/yv12config.rs` | 5 | 0 | 261 | 131 | translated C |
-| `libaom/aom_scale/generic/yv12extend.rs` | 16 | 0 | 324 | 72 | translated C |
+| `libaom/aom_scale/generic/yv12config.rs` | 5 | 0 | 337 | 102 | translated C |
+| `libaom/aom_scale/generic/yv12extend.rs` | 15 | 0 | 351 | 59 | translated C |
 | `libaom/aom_util/aom_thread.rs` | 8 | 0 | 193 | 116 | translated C |
 | `libaom/av1/av1_cx_iface.rs` | 44 | 0 | 3,489 | 1,107 | translated C |
 | `libaom/av1/av1_dx_iface.rs` | 34 | 0 | 338 | 842 | translated C |
@@ -4311,22 +4283,22 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/av1_inv_txfm2d.rs` | 20 | 0 | 239 | 29 | translated C |
 | `libaom/av1/common/av1_loopfilter.rs` | 11 | 0 | 1,142 | 125 | translated C |
 | `libaom/av1/common/av1_txfm.rs` | 3 | 0 | 90 | 11 | translated C |
-| `libaom/av1/common/blockd.rs` | 27 | 0 | 548 | 182 | translated C |
+| `libaom/av1/common/blockd.rs` | 21 | 0 | 722 | 88 | translated C |
 | `libaom/av1/common/cdef.rs` | 12 | 0 | 594 | 352 | translated C |
 | `libaom/av1/common/cdef_block.rs` | 13 | 0 | 263 | 135 | translated C |
 | `libaom/av1/common/cfl.rs` | 16 | 0 | 406 | 158 | translated C |
-| `libaom/av1/common/convolve.rs` | 35 | 0 | 1,309 | 209 | translated C |
+| `libaom/av1/common/convolve.rs` | 34 | 0 | 1,642 | 79 | translated C |
 | `libaom/av1/common/entropymode.rs` | 3 | 0 | 191 | 37 | translated C |
 | `libaom/av1/common/filter.rs` | 3 | 0 | 23 | 6 | translated C |
 | `libaom/av1/common/frame_buffers.rs` | 5 | 0 | 31 | 62 | translated C |
 | `libaom/av1/common/idct.rs` | 4 | 0 | 134 | 38 | translated C |
 | `libaom/av1/common/mv.rs` | 7 | 0 | 104 | 8 | translated C |
-| `libaom/av1/common/mvref_common.rs` | 24 | 0 | 1,554 | 346 | translated C |
+| `libaom/av1/common/mvref_common.rs` | 24 | 0 | 1,905 | 183 | translated C |
 | `libaom/av1/common/obmc.rs` | 2 | 0 | 67 | 18 | translated C |
-| `libaom/av1/common/pred_common.rs` | 44 | 0 | 386 | 164 | translated C |
+| `libaom/av1/common/pred_common.rs` | 37 | 0 | 474 | 37 | translated C |
 | `libaom/av1/common/quant_common.rs` | 5 | 0 | 92 | 25 | translated C |
 | `libaom/av1/common/reconinter.rs` | 37 | 0 | 932 | 484 | translated C |
-| `libaom/av1/common/reconintra.rs` | 26 | 0 | 2,419 | 286 | translated C |
+| `libaom/av1/common/reconintra.rs` | 26 | 0 | 2,660 | 160 | translated C |
 | `libaom/av1/common/resize.rs` | 17 | 0 | 1,354 | 225 | translated C |
 | `libaom/av1/common/restoration.rs` | 26 | 0 | 1,595 | 384 | translated C |
 | `libaom/av1/common/scale.rs` | 6 | 0 | 41 | 20 | translated C |
